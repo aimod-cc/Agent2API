@@ -85,3 +85,28 @@ impl FrozenHttpClient {
         Ok(&self.inner.client)
     }
 }
+
+/// 仅供 CodeArts 心跳使用的保温客户端：保留一条空闲连接，重启握手成本从
+/// 3 个 RTT 降到 1 个 RTT。**绝不能用于推理 POST** —— 池化的 checkout 竞争
+/// 可能让底层库静默重发请求（见本文件头部注释），推理请求仍走零池客户端。
+///
+/// 只允许直连：非直连路径持有本机桥租约，长期缓存会让桥无法按 TTL 回收。
+pub(crate) async fn build_heartbeat_client(
+    path: chain::SelectedPath,
+) -> Result<reqwest::Client, String> {
+    let endpoint = chain::freeze_path(path).await?;
+    endpoint.check()?;
+    if endpoint.proxy().is_some() {
+        return Err("心跳保温客户端只支持直连".to_string());
+    }
+    let timeouts = crate::server::config::timeout_settings();
+    super::base_builder(&timeouts)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .http1_only()
+        .pool_max_idle_per_host(1)
+        .pool_idle_timeout(Some(std::time::Duration::from_secs(90)))
+        .build()
+        .map_err(|_| "无法创建心跳保温客户端".to_string())
+}
