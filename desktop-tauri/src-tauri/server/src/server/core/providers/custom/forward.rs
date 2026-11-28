@@ -122,7 +122,7 @@ pub(crate) async fn forward(
     // 最终地址之后**再过一次读侧迁移（提供商层已在 `custom_providers::item_of`
     // 过了一遍，账号覆盖项只在这里能碰到）。
     let base_url = custom_providers::migrate_base_url(&base_url, quirks.emulate_opencode);
-    // 放在原生/转换路径分派之前，使所有客户端入口使用同一份计费来源元数据。
+    // 放在原生/转换路径分派之前，统一适配计费来源与历史消息。
     let attributed_body = mistral_vibe_body(body, &provider, protocol)?;
     let body = attributed_body.as_ref();
     let user_agent = crate::server::core::user_agent::override_value(provider_id, &credential.user_agent);
@@ -626,7 +626,7 @@ async fn forward_translated(
     }
 }
 
-/// 仅为显式选择 Vibe 适配的提供商补计费来源，保留调用端已有元数据。
+/// Vibe 适配：补计费来源，并清理 Mistral 消息 schema 不接受的 Chat 推理字段。
 fn mistral_vibe_body<'a>(
     body: &'a Value,
     provider: &Value,
@@ -650,6 +650,17 @@ fn mistral_vibe_body<'a>(
         GatewayError::with_status(400, "Mistral Vibe metadata 必须是 JSON 对象或 null")
     })?;
     metadata.entry("call_source").or_insert_with(|| "vibe_code".into());
+    if let Some(messages) = object.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages {
+            if message.get("role").and_then(Value::as_str) != Some("assistant") {
+                continue;
+            }
+            if let Some(message) = message.as_object_mut() {
+                message.remove("reasoning_content");
+                message.remove("reasoning");
+            }
+        }
+    }
     Ok(Cow::Owned(outbound))
 }
 
@@ -680,6 +691,64 @@ mod vibe_tests {
         let body = json!({"metadata": {"call_source": "explicit"}});
         assert_eq!(mistral_vibe_body(&body, &provider, "chat_completions").unwrap().as_ref(), &body);
         assert!(mistral_vibe_body(&json!({"metadata": "invalid"}), &provider, "chat_completions").is_err());
+    }
+
+    #[test]
+    fn vibe_history_strips_reasoning_from_every_assistant_turn() {
+        let provider = json!({"clientEmulation": "mistral-vibe"});
+        for reasoning in [json!("analysis"), json!(""), Value::Null] {
+            let body = json!({"messages": [
+                {"role": "user", "content": "Keep the reasoning_content key in this text."},
+                {"role": "assistant", "content": "first", "reasoning_content": reasoning},
+                {"role": "user", "content": "Continue"},
+                {"role": "assistant", "content": [{"type": "text", "text": "second"}],
+                 "reasoning_content": reasoning, "reasoning": "alias"},
+                {"role": "user", "content": "Next"}
+            ]});
+            let result = mistral_vibe_body(&body, &provider, "chat_completions").unwrap();
+            let mut expected = body.clone();
+            for index in [1, 3] {
+                let message = expected["messages"][index].as_object_mut().unwrap();
+                message.remove("reasoning_content");
+                message.remove("reasoning");
+            }
+            expected["metadata"] = json!({"call_source": "vibe_code"});
+            assert_eq!(result.as_ref(), &expected);
+            assert_eq!(body["messages"][1]["reasoning_content"], reasoning);
+        }
+    }
+
+    #[test]
+    fn vibe_history_preserves_tool_calls_and_tool_results() {
+        let body = json!({"messages": [
+            {"role": "user", "content": "Search"},
+            {"role": "assistant", "content": null, "reasoning_content": "Plan search",
+             "tool_calls": [{"id": "call12345", "type": "function", "function": {
+                 "name": "search", "arguments": "{\"reasoning_content\":\"user data\"}"
+             }}]},
+            {"role": "tool", "tool_call_id": "call12345", "content": "{\"reasoning_content\":\"result\"}"}
+        ]});
+        let provider = json!({"clientEmulation": "mistral-vibe"});
+        let result = mistral_vibe_body(&body, &provider, "chat_completions").unwrap();
+        assert!(result["messages"][1].get("reasoning_content").is_none());
+        assert!(result["messages"][1]["content"].is_null());
+        assert_eq!(result["messages"][1]["tool_calls"], body["messages"][1]["tool_calls"]);
+        assert_eq!(result["messages"][2], body["messages"][2]);
+    }
+
+    #[test]
+    fn vibe_history_adaptation_is_scoped_to_configured_chat_provider() {
+        let body = json!({"messages": [{"role": "assistant", "content": "answer", "reasoning_content": "analysis"}]});
+        for (provider, protocol) in [
+            (json!({"presetKey": "mistral"}), "chat_completions"),
+            (json!({"clientEmulation": "opencode"}), "chat_completions"),
+            (json!({"clientEmulation": "mistral-vibe"}), "responses"),
+            (json!({"clientEmulation": "mistral-vibe"}), "anthropic"),
+        ] {
+            let result = mistral_vibe_body(&body, &provider, protocol).unwrap();
+            assert!(matches!(result, Cow::Borrowed(_)));
+            assert_eq!(result.as_ref(), &body);
+        }
     }
 }
 
