@@ -52,6 +52,7 @@ function stringOf(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/** 主单位：usage.unit > account 额度来源单位 > totalLeft 默认积分。 */
 function unitOf(data: UsageObject): string {
   const direct = stringOf(data.unit)
   if (direct) return direct
@@ -87,6 +88,7 @@ function amountOf(value: unknown, unit: string): string {
   return [formatNumberForUnit(number, unit), label].filter(Boolean).join(' ')
 }
 
+/** 额度来源展示：不限 > 剩余/总量 > 剩余百分比 > 上游预生成文本。 */
 function sourceView(source: UsageObject): string {
   const unit = stringOf(source.unit)
   if (source.unlimited === true) return t('不限')
@@ -101,6 +103,7 @@ function sourceView(source: UsageObject): string {
   return stringOf(source.view)
 }
 
+/** 钱包展示：优先 balanceView，其次实际余额字段，并附带可用的总量。 */
 function walletView(wallet: UsageObject): string {
   const supplied = stringOf(wallet.balanceView)
   if (supplied) return t(supplied)
@@ -112,6 +115,7 @@ function walletView(wallet: UsageObject): string {
   return total ? `${read} / ${total}` : read
 }
 
+/** 积分包展示：文字读数优先；没有余额数字时，才回退到剩余百分比。 */
 function creditPackView(pack: UsageObject): string {
   const supplied = stringOf(pack.balanceView)
   if (supplied) return t(supplied)
@@ -149,6 +153,7 @@ function freshnessOf(row: UsageRow, successOnly = false): string {
   return at > 0 ? usageAgeText(at, t, Date.now()) : ''
 }
 
+/** 明细生成顺序固定；key 只参与去重，不能作为用户可见名称。 */
 function summaryRows(data: UsageObject): UsageDisplayRow[] {
   const rows: UsageDisplayRow[] = []
   const unit = unitOf(data)
@@ -238,6 +243,7 @@ function summaryRows(data: UsageObject): UsageDisplayRow[] {
   return dedupeRows(rows)
 }
 
+/** 补充读数进入 messages；无名称钱包显示“明细”，同一文本只保留一次。 */
 function supplementReadingsOf(data: UsageObject, format: (value: number) => string): string[] {
   const readings: string[] = []
   const subscription = objectOf(data.subscription)
@@ -259,12 +265,13 @@ function supplementReadingsOf(data: UsageObject, format: (value: number) => stri
   return [...new Set(readings)]
 }
 
-/** 账号级主读数；窗口明细存在时仍需保留这个摘要，百分比窗口由窗口行本身表达。 */
+/** 账号级主读数的优先级；窗口明细存在时仍保留这个摘要，百分比窗口由行本身表达。 */
 function accountBalanceSummary(data: UsageObject): string {
   const wallets = Array.isArray(data.wallets) ? data.wallets : []
   const fallbackWallet = balanceWalletOf(wallets)
   const fallbackStat = creditStatisticsWalletsOf(data)
     ?.find(wallet => usageNumberOrNull(wallet.creditRemaining) !== null) || null
+  // 数字余额是可靠性兜底；钱包和统计来源只在前面都无读数时参与。
   let summary = usageAvailableViewOf(data, t)
   if (!summary && (usageNumberOrNull(data.available) !== null || data.unlimited === true)) {
     const unit = unitOf(data)
@@ -296,6 +303,7 @@ function accountBalanceSummary(data: UsageObject): string {
     }
   }
   if (!summary) {
+    // account 来源只负责账号总量，其他来源已经进入明细行。
     const sources = Array.isArray(data.quotaSources) ? data.quotaSources.map(objectOf).filter(Boolean) as UsageObject[] : []
     const primary = sources.find(source => source.id === 'account')
     if (primary) {
@@ -312,7 +320,7 @@ function accountBalanceSummary(data: UsageObject): string {
   return summary
 }
 
-/** 把查询行里的嵌套 usage 归一成手机端列表/详情共用的可读视图。 */
+/** 把查询行里的嵌套 usage 归一成列表/详情共用视图；分支顺序不能按 provider 改写。 */
 export function usageDisplayOf(row: UsageRow | null | undefined): UsageDisplay {
   if (!row) {
     return {
@@ -326,6 +334,7 @@ export function usageDisplayOf(row: UsageRow | null | undefined): UsageDisplay {
   }
 
   const freshness = freshnessOf(row, Boolean(row.error))
+  // stale 是配置边界提示：无论原状态如何，都追加提示并优先使用 warning 色调。
   const finish = (display: UsageDisplay): UsageDisplay => {
     const nextMessages = [...display.messages, ...(row.stale ? [t('配置已变更，请重新查询')] : [])]
     return {
@@ -372,19 +381,24 @@ export function usageDisplayOf(row: UsageRow | null | undefined): UsageDisplay {
     })
   }
 
+  // 先完整生成明细，再判断摘要；只有明细的 plans 等结果也应算可识别读数。
   const rows = summaryRows(data)
   const messages = supplementReadingsOf(data, formatUsageNumber).filter(message =>
     !rows.some(row => message === row.label || message.startsWith(`${row.label} `)),
   )
   const warnings = usageWarningsOf(data).map(line => t(line))
 
-  if (Object.prototype.hasOwnProperty.call(data, 'totalLeft')) {
+  const totalLeft = usageNumberOrNull(data.totalLeft)
+  if (totalLeft !== null || data.unlimited === true) {
     const unit = unitOf(data)
-    const total = data.unlimited === true ? '∞' : amountOf(data.totalLeft, unit)
+    const suppliedView = usageAvailableViewOf(data, t)
+    // “无额度”是结构降级提示，不能覆盖仍可解析的数字 totalLeft。
+    const primaryView = suppliedView === t('无额度') ? '' : suppliedView
+    const total = data.unlimited === true ? '∞' : amountOf(totalLeft, unit)
     return finish({
       status: 'ready',
       tone: warnings.length ? 'warning' : 'ok',
-      summary: t('可用 {total}', { total }),
+      summary: primaryView || t('可用 {total}', { total }),
       rows,
       messages: [...new Set([...messages, ...warnings])],
       freshness,
@@ -413,7 +427,7 @@ export function usageDisplayOf(row: UsageRow | null | undefined): UsageDisplay {
 
   if (hasBalanceShape) {
     const summary = accountBalanceSummary(data)
-    if (summary || rows.length) {
+    if (summary) {
       return finish({
         status: 'ready',
         tone: warnings.length ? 'warning' : 'ok',
@@ -445,10 +459,23 @@ export function usageDisplayOf(row: UsageRow | null | undefined): UsageDisplay {
       : amountOf(legacyBalance, unitOf(data))
     return finish({
       status: 'ready',
-      tone: 'ok',
+      tone: warnings.length ? 'warning' : 'ok',
       summary: legacySummary ? t(legacySummary) : t('可用 {value}', { value: legacyValue }),
       rows: dedupeRows([...rows, ...legacyRows]),
-      messages: [...messages, ...warnings],
+      messages: [...new Set([...messages, ...warnings])],
+      freshness,
+    })
+  }
+
+  // 只有 plans 等现代明细、没有余额字段也没有 legacy 字段时，rows 本身就是有效读数。
+  if (rows.length) {
+    const summary = accountBalanceSummary(data)
+    return finish({
+      status: 'ready',
+      tone: warnings.length ? 'warning' : 'ok',
+      summary: summary || t('明细'),
+      rows,
+      messages: [...new Set([...messages, ...warnings])],
       freshness,
     })
   }
