@@ -144,7 +144,7 @@ const MAX_HEADER_VALUE_CHARS: usize = 512;
 /// 对应给每个工具补 `type: "custom"`。空串 = 按默认（无 type）。
 pub const TOOL_TYPE_CUSTOM: &str = "custom";
 
-/// 客户端形态伪装的唯一合法值：OpenCode 官方 CLI。开着它时转发会按官方客户端的
+/// OpenCode 官方 CLI 的客户端形态适配值。开着它时转发会按官方客户端的
 /// 形状补齐请求（`Bearer public` 匿名凭证、`ses_…` 会话头、`bash` / `read` 桩
 /// 工具），否则 OpenCode Zen 的免费档一律 403 `FreeTierError`（实现与实测记录
 /// 见 `providers::custom::emulation`）。空串 = 不伪装（默认）。
@@ -153,6 +153,8 @@ pub const TOOL_TYPE_CUSTOM: &str = "custom";
 /// 「OpenCode Zen」会写入它），不能按 baseUrl 猜 —— 猜错的后果是给别的上游
 /// 塞两个假工具。
 pub const CLIENT_EMULATION_OPENCODE: &str = "opencode";
+/// 显式使用 Mistral Vibe 的请求来源标记；普通 Mistral API 保持原有计费路径。
+pub const CLIENT_EMULATION_MISTRAL_VIBE: &str = "mistral-vibe";
 
 /// ── 余额查询方案（`balanceScheme`）────────────────────────────
 ///
@@ -465,7 +467,7 @@ fn tool_type_of(value: Option<&Value>) -> String {
     }
 }
 
-/// 读侧归一：客户端形态伪装。目前只有 `opencode` 一个合法值（空 = 不伪装）。
+/// 读侧归一：客户端形态适配；空值表示不适配。
 ///
 /// 与 `tool_type_of` 同一口径：认不出的值按「不伪装」处理 —— 伪装会改写请求体，
 /// 宁可少伪装一次（表现为上游 403，能查）也不要把一个手改坏的值当成开关打开。
@@ -473,6 +475,8 @@ fn client_emulation_of(value: Option<&Value>) -> String {
     let text = value.and_then(Value::as_str).map(str::trim).unwrap_or("");
     if text.eq_ignore_ascii_case(CLIENT_EMULATION_OPENCODE) {
         CLIENT_EMULATION_OPENCODE.to_string()
+    } else if text.eq_ignore_ascii_case(CLIENT_EMULATION_MISTRAL_VIBE) {
+        CLIENT_EMULATION_MISTRAL_VIBE.to_string()
     } else {
         String::new()
     }
@@ -1572,8 +1576,8 @@ fn validate_tool_type(value: Option<&Value>) -> Result<String, String> {
     Err("anthropicToolType 只支持 \"custom\"（留空表示不补 type）".to_string())
 }
 
-/// 客户端形态伪装：空 = 不伪装；`opencode` = 按 OpenCode 官方 CLI 的形状补齐
-/// 请求（见 `providers::custom::emulation`）。其余值一律拒绝 —— 与
+/// 客户端形态适配：空 = 不适配；`opencode` 补齐 OpenCode 请求形状，
+/// `mistral-vibe` 补齐 Vibe 的计费来源元数据。其余值一律拒绝 —— 与
 /// `validate_tool_type` 同一理由：它是请求体修正的开关，拼错等于静默改变
 /// 转发行为（而且这里改的是**请求体内容**，后果比一个头更重）。
 fn validate_client_emulation(value: Option<&Value>) -> Result<String, String> {
@@ -1585,8 +1589,11 @@ fn validate_client_emulation(value: Option<&Value>) -> Result<String, String> {
     if text.eq_ignore_ascii_case(CLIENT_EMULATION_OPENCODE) {
         return Ok(CLIENT_EMULATION_OPENCODE.to_string());
     }
+    if text.eq_ignore_ascii_case(CLIENT_EMULATION_MISTRAL_VIBE) {
+        return Ok(CLIENT_EMULATION_MISTRAL_VIBE.to_string());
+    }
     Err(format!(
-        "clientEmulation 只支持 \"{CLIENT_EMULATION_OPENCODE}\"（留空表示不伪装上游客户端）"
+        "clientEmulation 只支持 \"{CLIENT_EMULATION_OPENCODE}\" 或 \"{CLIENT_EMULATION_MISTRAL_VIBE}\"（留空表示不适配上游客户端）"
     ))
 }
 

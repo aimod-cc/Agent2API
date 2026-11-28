@@ -1,6 +1,7 @@
 //! 自定义上游的发送入口。相同协议交给原生分支，其他请求使用 Chat 转换链。
 //! 账号选路、重试与冷却由 provider_loop 持有；发送分支持有流式连接直至结束。
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
@@ -121,6 +122,9 @@ pub(crate) async fn forward(
     // 最终地址之后**再过一次读侧迁移（提供商层已在 `custom_providers::item_of`
     // 过了一遍，账号覆盖项只在这里能碰到）。
     let base_url = custom_providers::migrate_base_url(&base_url, quirks.emulate_opencode);
+    // 放在原生/转换路径分派之前，使所有客户端入口使用同一份计费来源元数据。
+    let attributed_body = mistral_vibe_body(body, &provider, protocol)?;
+    let body = attributed_body.as_ref();
     let user_agent = crate::server::core::user_agent::override_value(provider_id, &credential.user_agent);
     if let Some(native_protocol) = native_protocol {
         if WireProtocol::from_provider(protocol) != Some(native_protocol) {
@@ -619,6 +623,63 @@ async fn forward_translated(
         )
         .await?;
         Ok(ForwardOutcome::Completion { body: aggregated.body })
+    }
+}
+
+/// 仅为显式选择 Vibe 适配的提供商补计费来源，保留调用端已有元数据。
+fn mistral_vibe_body<'a>(
+    body: &'a Value,
+    provider: &Value,
+    protocol: &str,
+) -> Result<Cow<'a, Value>, GatewayError> {
+    if protocol != custom_providers::PROTOCOL_CHAT_COMPLETIONS
+        || provider.get("clientEmulation").and_then(Value::as_str)
+            != Some(custom_providers::CLIENT_EMULATION_MISTRAL_VIBE)
+    {
+        return Ok(Cow::Borrowed(body));
+    }
+    let mut outbound = body.clone();
+    let object = outbound.as_object_mut().ok_or_else(|| {
+        GatewayError::with_status(400, "Mistral Vibe 请求正文必须是 JSON 对象")
+    })?;
+    let metadata = object.entry("metadata").or_insert(Value::Null);
+    if metadata.is_null() {
+        *metadata = serde_json::json!({});
+    }
+    let metadata = metadata.as_object_mut().ok_or_else(|| {
+        GatewayError::with_status(400, "Mistral Vibe metadata 必须是 JSON 对象或 null")
+    })?;
+    metadata.entry("call_source").or_insert_with(|| "vibe_code".into());
+    Ok(Cow::Owned(outbound))
+}
+
+#[cfg(test)]
+mod vibe_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn vibe_attribution_is_opt_in_and_preserves_metadata() {
+        let provider = json!({"clientEmulation": "mistral-vibe"});
+        let body = json!({"model": "example", "metadata": {"session_id": "keep"}});
+        let result = mistral_vibe_body(&body, &provider, "chat_completions").unwrap();
+        assert_eq!(result["metadata"], json!({"session_id": "keep", "call_source": "vibe_code"}));
+        assert_eq!(body["metadata"], json!({"session_id": "keep"}));
+        let ordinary = json!({"presetKey": "mistral"});
+        assert!(matches!(mistral_vibe_body(&body, &ordinary, "chat_completions").unwrap(), Cow::Borrowed(_)));
+        assert!(matches!(mistral_vibe_body(&body, &provider, "responses").unwrap(), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn vibe_attribution_handles_nullable_and_explicit_metadata() {
+        let provider = json!({"clientEmulation": "mistral-vibe"});
+        for body in [json!({}), json!({"metadata": null})] {
+            let result = mistral_vibe_body(&body, &provider, "chat_completions").unwrap();
+            assert_eq!(result["metadata"]["call_source"], "vibe_code");
+        }
+        let body = json!({"metadata": {"call_source": "explicit"}});
+        assert_eq!(mistral_vibe_body(&body, &provider, "chat_completions").unwrap().as_ref(), &body);
+        assert!(mistral_vibe_body(&json!({"metadata": "invalid"}), &provider, "chat_completions").is_err());
     }
 }
 
