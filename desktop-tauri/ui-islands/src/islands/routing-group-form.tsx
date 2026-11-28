@@ -1,11 +1,14 @@
 import * as React from 'react'
-import { Field, FieldLabel, Input } from '@ui'
+import { Button, Field, FieldLabel, Input } from '@ui'
 import { t } from '../i18n'
 import { providerOf } from './accounts-domain'
 import type { AccountRecord } from './accounts-shared'
-import type { RouteGroup, RouteMember, RouteModelChoice } from './routing-types'
+import type { RouteGroup, RouteMember, RouteModelChoice, RouteModelMatcher } from './routing-types'
+import { RoutingSelect } from './routing-select'
 
-export type RoutingGroupFields = Pick<RouteGroup, 'name' | 'model' | 'description'>
+export type RoutingGroupFields = Pick<RouteGroup, 'name' | 'model' | 'description' | 'matchers'>
+export const normalizedMatchers = (fields: RoutingGroupFields) => (fields.matchers || []).map(matcher => ({ ...matcher, pattern: matcher.pattern.trim().toLowerCase() }))
+export const matcherLabel = (mode: RouteModelMatcher['mode']) => ({ exact: t('精确匹配'), prefix: t('前缀匹配'), suffix: t('后缀匹配'), contains: t('包含匹配') })[mode]
 export const ROUTING_MEMBER_LIMIT = 256
 export const routeModelKey = (choice: RouteModelChoice) => `${choice.provider}\0${choice.model.toLowerCase()}`
 
@@ -23,6 +26,13 @@ export function routeGroupFieldsError(fields: RoutingGroupFields, reserved: stri
   if (reserved.some(value => value.toLowerCase() === alias && value.toLowerCase() !== originalModel.toLowerCase())) {
     return t('对外模型 ID 已被占用，请换一个名称')
   }
+  const matchers = normalizedMatchers(fields)
+  if (matchers.length > 64 || matchers.some(matcher => !matcher.pattern || matcher.pattern.length > 256 || /[\u0000-\u001f\u007f]/.test(matcher.pattern))) {
+    return t('匹配文本不能为空，最长 256 个字符，最多添加 64 条规则')
+  }
+  if (new Set(matchers.map(matcher => `${matcher.mode}\0${matcher.pattern}`)).size !== matchers.length) {
+    return t('模型匹配规则重复，请删除重复项')
+  }
   return ''
 }
 
@@ -36,10 +46,25 @@ export function RoutingGroupForm({ value, onChange, disabled = false }: {
   value: RoutingGroupFields; onChange(value: RoutingGroupFields): void; disabled?: boolean
 }) {
   const id = React.useId()
-  return <div className='routing-group-form'>
+  const matchers = value.matchers || []
+  return <><div className='routing-group-form'>
     <Field><FieldLabel htmlFor={`${id}-name`}>{t('组名')}</FieldLabel><Input id={`${id}-name`} maxLength={64} disabled={disabled}
       value={value.name} placeholder={t('例如：日常省钱')} onChange={event => onChange({ ...value, name: event.currentTarget.value })} /></Field>
     <Field><FieldLabel htmlFor={`${id}-model`}>{t('对外模型 ID')}</FieldLabel><Input id={`${id}-model`} maxLength={256} disabled={disabled}
       className='font-mono' value={value.model} placeholder='budget-chat' onChange={event => onChange({ ...value, model: event.currentTarget.value })} /></Field>
-  </div>
+  </div><div className='mt-4 space-y-2'>
+    <FieldLabel>{t('模型别名与重定向')}</FieldLabel>
+    <p className='routing-config-note'>{t('匹配到的请求使用本组的参与模型。可用精确别名，也可按前缀、后缀或包含文本匹配。')}</p>
+    {matchers.map((matcher, index) => <div className='flex items-center gap-2' key={index}>
+      <RoutingSelect label={t('匹配方式')} value={matcher.mode} disabled={disabled}
+        options={[[ 'exact', t('精确匹配') ], ['prefix', t('前缀匹配')], ['suffix', t('后缀匹配')], ['contains', t('包含匹配')]]}
+        onChange={mode => onChange({ ...value, matchers: matchers.map((item, position) => position === index ? { ...item, mode: mode as typeof matcher.mode } : item) })} />
+      <Input className='min-w-0 flex-1 font-mono' aria-label={t('匹配文本')} maxLength={256} disabled={disabled} value={matcher.pattern}
+        placeholder='deepseek-v4.1-flash' onChange={event => onChange({ ...value, matchers: matchers.map((item, position) => position === index ? { ...item, pattern: event.currentTarget.value } : item) })} />
+      <Button variant='ghost' size='sm' disabled={disabled} onClick={() => onChange({ ...value, matchers: matchers.filter((_, position) => position !== index) })}>{t('删除')}</Button>
+    </div>)}
+    <Button variant='outline' size='sm' disabled={disabled || matchers.length >= 64}
+      onClick={() => onChange({ ...value, matchers: [...matchers, { mode: 'exact', pattern: '' }] })}>{t('添加匹配规则')}</Button>
+    {matchers.length ? <p className='routing-config-note'>{t('对外模型 ID 优先于精确别名；其他规则优先匹配文本更长的规则，同长度依次为前缀、后缀、包含。')}</p> : null}
+  </div></>
 }

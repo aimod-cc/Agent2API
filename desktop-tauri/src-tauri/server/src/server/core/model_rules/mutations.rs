@@ -79,7 +79,7 @@ pub fn add_mapping(
 ) -> Result<ModelRules> {
     let catalog = Catalog::current();
     mutate(|rules| {
-        if config::routing_profiles().group_for_model(alias).is_some() {
+        if config::routing_profiles().group_for_id(alias).is_some() {
             return Err(conflict("该对外模型 ID 已被自定义路由组占用"));
         }
         let target = provider
@@ -196,7 +196,7 @@ pub fn add_mapping(
 pub fn add_custom(provider: &str, id: &str) -> Result<ModelRules> {
     let catalog = Catalog::current();
     mutate(|rules| {
-        if config::routing_profiles().group_for_model(id).is_some() {
+        if config::routing_profiles().group_for_id(id).is_some() {
             return Err(conflict("该模型 ID 已被自定义路由组占用"));
         }
         if catalog.native_exists(provider, id)

@@ -1217,5 +1217,16 @@
   "验证、风控与明确拒绝": "Verification, security checks, and explicit rejection",
   "默认自动参与；新增可用提供商无需再添加路由，明确停用项保持不变。": "Participation is automatic by default. New available providers need no extra routing setup; explicitly disabled providers remain disabled.",
   "默认规则": "Default rules",
-  "默认路由": "Default route"
+  "默认路由": "Default route",
+  "模型别名与重定向": "Model aliases and redirects",
+  "匹配到的请求使用本组的参与模型。可用精确别名，也可按前缀、后缀或包含文本匹配。": "Matching requests use the models included in this group. Add exact aliases or match a prefix, suffix, or contained text.",
+  "精确匹配": "Exact match",
+  "前缀匹配": "Prefix match",
+  "后缀匹配": "Suffix match",
+  "包含匹配": "Contains",
+  "匹配文本": "Match text",
+  "添加匹配规则": "Add match rule",
+  "对外模型 ID 优先于精确别名；其他规则优先匹配文本更长的规则，同长度依次为前缀、后缀、包含。": "Public model IDs take precedence over exact aliases. Other rules prefer longer text; ties prefer prefix, then suffix, then contains.",
+  "匹配文本不能为空，最长 256 个字符，最多添加 64 条规则": "Match text is required and limited to 256 characters. Add up to 64 rules.",
+  "模型匹配规则重复，请删除重复项": "Remove duplicate model match rules."
 }

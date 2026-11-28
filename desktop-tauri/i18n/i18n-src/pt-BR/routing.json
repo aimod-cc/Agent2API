@@ -1217,5 +1217,16 @@
   "验证、风控与明确拒绝": "Verificação, segurança e rejeição explícita",
   "默认自动参与；新增可用提供商无需再添加路由，明确停用项保持不变。": "A participação é automática por padrão. Novos provedores disponíveis não precisam de configuração extra de rotas; os desativados explicitamente permanecem desativados.",
   "默认规则": "Regras padrão",
-  "默认路由": "Roteamento padrão"
+  "默认路由": "Roteamento padrão",
+  "模型别名与重定向": "Aliases e redirecionamentos de modelos",
+  "匹配到的请求使用本组的参与模型。可用精确别名，也可按前缀、后缀或包含文本匹配。": "Solicitações correspondentes usam os modelos incluídos neste grupo. Adicione aliases exatos ou regras de prefixo, sufixo ou texto contido.",
+  "精确匹配": "Correspondência exata",
+  "前缀匹配": "Correspondência de prefixo",
+  "后缀匹配": "Correspondência de sufixo",
+  "包含匹配": "Contém",
+  "匹配文本": "Texto para correspondência",
+  "添加匹配规则": "Adicionar regra de correspondência",
+  "对外模型 ID 优先于精确别名；其他规则优先匹配文本更长的规则，同长度依次为前缀、后缀、包含。": "IDs públicos de modelo têm prioridade sobre aliases exatos. As demais regras priorizam textos mais longos; em caso de empate, prefixo, sufixo e texto contido, nessa ordem.",
+  "匹配文本不能为空，最长 256 个字符，最多添加 64 条规则": "O texto é obrigatório e limitado a 256 caracteres. Adicione até 64 regras.",
+  "模型匹配规则重复，请删除重复项": "Remova as regras de correspondência de modelo duplicadas."
 }

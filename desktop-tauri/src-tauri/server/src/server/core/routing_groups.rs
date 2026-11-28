@@ -208,8 +208,10 @@ pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accoun
 
 pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut Vec<Value>) {
     let accounts = store.routing_snapshot();
-    for group in config::routing_profiles().groups.values() {
-        if !key_scope::allows_model(scope, &group.model) || data.iter().any(|item| model_id(item).eq_ignore_ascii_case(&group.model)) { continue; }
+    let profiles = config::routing_profiles();
+    let mut entries = HashMap::new();
+    for group in profiles.groups.values() {
+        if !key_scope::allows_model(scope, &group.model) { continue; }
         let members: Vec<_> = group.members.iter().filter(|member| member.included && key_scope::allows_provider(scope, &member.provider)
             && provider_active(&member.provider)
             && accounts.available_providers.contains(&member.provider) && member.accounts.iter().any(|id|
@@ -232,7 +234,31 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
         item["input_modalities"] = json!(modalities);
         item["created"] = 0.into();
         item["is_default"] = false.into();
-        data.push(item);
+        entries.insert(group.id.clone(), item);
+    }
+    // 已有目录名称被重定向后，能力声明也必须来自实际路由组。
+    data.retain_mut(|item| {
+        let model = model_id(item);
+        let Some(group) = profiles.group_for_model(&model) else { return true; };
+        let Some(entry) = entries.get(&group.id) else { return false; };
+        if !key_scope::allows_model(scope, &model) { return false; }
+        *item = entry.clone();
+        item["id"] = model.into();
+        true
+    });
+    for group in profiles.groups.values() {
+        let Some(entry) = entries.get(&group.id) else { continue; };
+        let names = std::iter::once(group.model.as_str()).chain(group.matchers.iter()
+            .filter(|matcher| matcher.mode == config::routing_groups::ModelMatchMode::Exact)
+            .map(|matcher| matcher.pattern.as_str()));
+        for name in names {
+            if !key_scope::allows_model(scope, name)
+                || profiles.group_for_model(name).is_none_or(|selected| selected.id != group.id)
+                || data.iter().any(|item| model_id(item).eq_ignore_ascii_case(name)) { continue; }
+            let mut item = entry.clone();
+            item["id"] = name.into();
+            data.push(item);
+        }
     }
 }
 
