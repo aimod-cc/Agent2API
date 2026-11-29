@@ -721,4 +721,14 @@ mod tests {
             .expect("agent2api.service 必须写明 LimitNOFILE");
         assert!(limit > 1024, "LimitNOFILE={limit} 没有高过 systemd 的默认软限 1024");
     }
+
+    /// 只认整数秒：systemd 还接受 `ms` / `min` 这类单位。`650ms` 若被当成 650 秒，
+    /// 上面那条「宽限盖得住关停预算」的断言就会放过一个实际只有 0.65 秒的配置。
+    #[test]
+    fn numeric_setting_only_accepts_whole_seconds() {
+        assert_eq!(numeric_setting("TimeoutStopSec=650ms", "TimeoutStopSec"), None);
+        assert_eq!(numeric_setting("TimeoutStopSec=1min", "TimeoutStopSec"), None);
+        assert_eq!(numeric_setting("TimeoutStopSec=65", "TimeoutStopSec"), Some(65));
+        assert_eq!(numeric_setting("stop_grace_period: 65s", "stop_grace_period"), Some(65));
+    }
 }
