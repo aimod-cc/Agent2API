@@ -456,4 +456,25 @@ mod tests {
         store.clear_policy_cooldown(&id, "m-cap");
         assert!(store.policy_cooldown_for("workbuddy-intl", "m-cap").is_some(), "别家的提供商级冷却不应被解除");
     }
+
+    /// 只解除了提供商级冷却（账号自己没有 `@account` 条目）时，返回值也要为真：
+    /// 转发成功路径靠它发「已恢复可用」事件，否则这次恢复是静默的。
+    #[test]
+    fn cooldown_cap_success_clearing_only_provider_cooldown_reports_recovery() {
+        use crate::server::core::providers::DEFAULT_PROVIDER_ID;
+        let (_guard, store, id) = temp_store("cap-report");
+        let rule = rate_limit_rule();
+        store.mark_policy_cooldown(&id, "m-cap", CooldownScope::Provider, 429, None, Some(logging::now_ms() + 3_600_000),
+            "限流", &rule, 0).expect("提供商级冷却应当写入");
+        assert!(store.policy_cooldown_for(DEFAULT_PROVIDER_ID, "m-cap").is_some());
+        assert!(
+            store.clear_policy_cooldown(&id, "m-cap"),
+            "解除了仍在生效的提供商级冷却，应当如实报告"
+        );
+        // 已经清干净了：再来一次没有东西可解除
+        assert!(
+            !store.clear_policy_cooldown(&id, "m-cap"),
+            "没有解除任何生效中的冷却时不应报告"
+        );
+    }
 }
