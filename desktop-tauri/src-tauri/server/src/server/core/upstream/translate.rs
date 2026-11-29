@@ -457,3 +457,123 @@ impl Stream for AntigravityToChatStream {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! 翻译器进入终态（这里是单行超限）之后，壳要立刻停读上游：错误帧和 `[DONE]`
+    //! 已经交给下游，上游连接和请求槽位不该再被占着等它自己结束。
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// 吐完 `items` 之后永远挂起的上游流，模拟一个不肯结束的上游；
+    /// 记下自己被 poll 了几次、有没有被 drop。
+    struct EndlessUpstream {
+        items: std::vec::IntoIter<Bytes>,
+        polls: Arc<AtomicUsize>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl futures::Stream for EndlessUpstream {
+        type Item = Result<Bytes, std::io::Error>;
+        fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            match self.items.next() {
+                Some(bytes) => Poll::Ready(Some(Ok(bytes))),
+                None => Poll::Pending,
+            }
+        }
+    }
+
+    impl Drop for EndlessUpstream {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// 上游依次给出 `first`、`after` 两个分片，之后永远挂起。
+    fn response(first: Bytes, after: Bytes, polls: &Arc<AtomicUsize>, dropped: &Arc<AtomicBool>) -> reqwest::Response {
+        let upstream = EndlessUpstream {
+            items: vec![first, after].into_iter(),
+            polls: polls.clone(),
+            dropped: dropped.clone(),
+        };
+        reqwest::Response::from(
+            axum::http::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(reqwest::Body::wrap_stream(upstream))
+                .expect("测试夹具的响应构造不应失败"),
+        )
+    }
+
+    fn telemetry() -> Arc<crate::server::core::upstream::usage::RequestTelemetry> {
+        Arc::new(crate::server::core::upstream::usage::RequestTelemetry::new())
+    }
+
+    /// 把壳收干。翻译器到了终态它就该结束；上游永远挂起时若还在读，这里会超时。
+    async fn drain<S: Stream<Item = Result<Bytes, std::io::Error>> + Unpin>(stream: &mut S) -> String {
+        use futures::StreamExt;
+        let output = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut output = Vec::new();
+            while let Some(frame) = stream.next().await {
+                output.extend_from_slice(&frame.expect("壳应正常结束"));
+            }
+            output
+        })
+        .await
+        .unwrap_or_else(|_| panic!("翻译器已进入终态，壳不该还在等上游"));
+        String::from_utf8(output).expect("下发的是 UTF-8")
+    }
+
+    /// 第一个分片：一条完整事件加一段不带换行的超长数据
+    fn oversized(first_event: &[u8]) -> Bytes {
+        use crate::server::core::protocol::MAX_LINE_BYTES;
+        let mut first = first_event.to_vec();
+        first.extend(vec![b'a'; MAX_LINE_BYTES + 1]);
+        Bytes::from(first)
+    }
+
+    fn probes() -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
+        (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Anthropic 壳：单行超限、折出错误帧之后，壳随即结束并放掉上游。
+    #[tokio::test]
+    async fn line_buffer_limit_ends_anthropic_shell_once_translator_finishes() {
+        use crate::server::core::protocol::LINE_TOO_LONG_MESSAGE;
+        let (polls, dropped) = probes();
+        let first = oversized(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"before\"}}\n\n");
+        let mut shell = AnthropicToChatStream::new(
+            response(first, Bytes::from_static(b"data: {\"type\":\"message_stop\"}\n\n"), &polls, &dropped),
+            "m",
+            &telemetry(),
+        );
+        let output = drain(&mut shell).await;
+        assert!(output.contains("before"), "超限之前已完整的帧照常下发");
+        assert!(output.contains(LINE_TOO_LONG_MESSAGE), "超限要折出错误帧");
+        assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
+        drop(shell);
+        assert!(dropped.load(Ordering::SeqCst), "壳结束后应放掉上游");
+    }
+
+    /// AI SDK NDJSON 壳：同上。
+    #[tokio::test]
+    async fn line_buffer_limit_ends_ai_sdk_ndjson_shell_once_translator_finishes() {
+        use crate::server::core::protocol::LINE_TOO_LONG_MESSAGE;
+        let (polls, dropped) = probes();
+        let first = oversized(b"{\"type\":\"text-delta\",\"text\":\"before\"}\n");
+        let mut shell = AiSdkNdjsonToChatStream::new(
+            response(first, Bytes::from_static(b"{\"type\":\"finish\"}\n"), &polls, &dropped),
+            "m",
+            &telemetry(),
+        );
+        let output = drain(&mut shell).await;
+        assert!(output.contains("before"), "超限之前已完整的帧照常下发");
+        assert!(output.contains(LINE_TOO_LONG_MESSAGE), "超限要折出错误帧");
+        assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
+        drop(shell);
+        assert!(dropped.load(Ordering::SeqCst), "壳结束后应放掉上游");
+    }
+}

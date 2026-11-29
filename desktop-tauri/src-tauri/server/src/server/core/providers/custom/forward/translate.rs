@@ -114,3 +114,119 @@ impl futures::Stream for ProtocolTranslateStream {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! 翻译器进入终态（这里是单行超限）之后，包装层要立刻停读上游：错误帧和
+    //! `[DONE]` 已经发给客户端，上游连接和请求槽位不该再被占着等它自己结束。
+    use super::*;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+
+    /// 吐完 `items` 之后永远挂起的上游流，模拟一个不肯结束的上游；
+    /// 记下自己被 poll 了几次、有没有被 drop。
+    struct EndlessUpstream {
+        items: std::vec::IntoIter<bytes::Bytes>,
+        polls: Arc<AtomicUsize>,
+        dropped: Arc<AtomicBool>,
+    }
+
+    impl futures::Stream for EndlessUpstream {
+        type Item = Result<bytes::Bytes, std::io::Error>;
+        fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.polls.fetch_add(1, Ordering::SeqCst);
+            match self.items.next() {
+                Some(bytes) => Poll::Ready(Some(Ok(bytes))),
+                None => Poll::Pending,
+            }
+        }
+    }
+
+    impl Drop for EndlessUpstream {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// 一条该协议的 `text_delta` 事件（`text` 为事件里的增量文字）
+    fn delta_event(kind: OutboundKind, text: &str) -> bytes::Bytes {
+        let line = match kind {
+            OutboundKind::Responses => format!(
+                "event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"{text}\"}}\n\n"
+            ),
+            OutboundKind::Anthropic => format!(
+                "data: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n"
+            ),
+        };
+        bytes::Bytes::from(line)
+    }
+
+    /// 一个 `ProtocolTranslateStream`：第一个分片里是一条完整事件加一段不带换行的超长
+    /// 数据，之后还有一条事件，最后永远挂起。连同上游的 poll 计数与 drop 标记一起返回。
+    fn endless(kind: OutboundKind) -> (ProtocolTranslateStream, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        use crate::server::core::protocol::MAX_LINE_BYTES;
+        let mut first = delta_event(kind, "before").to_vec();
+        first.extend(vec![b'a'; MAX_LINE_BYTES + 1]);
+        let polls = Arc::new(AtomicUsize::new(0));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let upstream = EndlessUpstream {
+            items: vec![bytes::Bytes::from(first), delta_event(kind, "after")].into_iter(),
+            polls: polls.clone(),
+            dropped: dropped.clone(),
+        };
+        let response = reqwest::Response::from(
+            axum::http::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(reqwest::Body::wrap_stream(upstream))
+                .expect("测试夹具的响应构造不应失败"),
+        );
+        let telemetry = Arc::new(RequestTelemetry::new());
+        (ProtocolTranslateStream::new(kind, "m", response, &telemetry), polls, dropped)
+    }
+
+    /// 把包装层收干。翻译器到了终态它就该结束；上游永远挂起时若还在读，这里会超时。
+    async fn drain(stream: &mut ProtocolTranslateStream) -> String {
+        use futures::StreamExt;
+        let output = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut output = Vec::new();
+            while let Some(frame) = stream.next().await {
+                output.extend_from_slice(&frame.expect("包装层应正常结束"));
+            }
+            output
+        })
+        .await
+        .unwrap_or_else(|_| panic!("翻译器已进入终态，包装层不该还在等上游"));
+        String::from_utf8(output).expect("下发的是 UTF-8")
+    }
+
+    /// Responses 兼容模式：单行超限、折出错误帧之后，包装层随即结束并放掉上游。
+    #[tokio::test]
+    async fn line_buffer_limit_ends_custom_translate_stream_once_translator_finishes_responses() {
+        let (mut stream, polls, dropped) = endless(OutboundKind::Responses);
+        let output = drain(&mut stream).await;
+        assert!(output.contains("before"), "超限之前已完整的帧照常下发");
+        assert!(output.contains(crate::server::core::protocol::LINE_TOO_LONG_MESSAGE), "超限要折出错误帧");
+        assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+        assert!(!output.contains("after"), "终态之后上游的内容不该再下发");
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
+        drop(stream);
+        assert!(dropped.load(Ordering::SeqCst), "包装层结束后应放掉上游");
+    }
+
+    /// Anthropic 兼容模式：同上。
+    #[tokio::test]
+    async fn line_buffer_limit_ends_custom_translate_stream_once_translator_finishes_anthropic() {
+        let (mut stream, polls, dropped) = endless(OutboundKind::Anthropic);
+        let output = drain(&mut stream).await;
+        assert!(output.contains("before"), "超限之前已完整的帧照常下发");
+        assert!(output.contains(crate::server::core::protocol::LINE_TOO_LONG_MESSAGE), "超限要折出错误帧");
+        assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+        assert!(!output.contains("after"), "终态之后上游的内容不该再下发");
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
+        drop(stream);
+        assert!(dropped.load(Ordering::SeqCst), "包装层结束后应放掉上游");
+    }
+}
