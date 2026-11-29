@@ -335,6 +335,7 @@ pub fn panel_router(state: ServerState) -> Router {
             get(api::routing_api::get_routing).put(api::routing_api::put_routing),
         )
         .route("/api/routing/errors", get(api::routing_errors::get).put(api::routing_errors::put))
+        .route("/api/routing/parallel", get(api::routing_parallel::get).put(api::routing_parallel::put))
         .route("/api/routing/queue", get(api::routing_api::get_routing_queue))
         .route("/api/routing/workspace", get(api::routing_workspace::get_workspace))
         .route("/api/routing/groups", get(api::routing_groups::get_groups).put(api::routing_groups::put_group))

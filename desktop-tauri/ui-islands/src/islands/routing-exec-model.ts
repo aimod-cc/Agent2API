@@ -20,6 +20,8 @@ export function execAttemptMatches(candidate: TraceCandidate, attempt: TraceAtte
 }
 
 export function execLastAttempt(row: ReplayRow, attempts = traceAttempts(row)): TraceAttempt | undefined {
+  const winner = attempts.find(attempt => attempt.parallelOutcome === 'winner')
+  if (winner) return winner
   const last = attempts[attempts.length - 1]
   return last && (last.inferred || last.index + 1 >= (row.attempts || 1)) ? last : undefined
 }
@@ -68,8 +70,12 @@ export function execAccounts(row: ReplayRow): ExecAccount[] {
   const fromAttempt = (attempt: TraceAttempt, candidate?: TraceCandidate): ExecAccount => {
     const current = carrier.carrying && (carrier.last ? carrier.last.index === attempt.index
       : Boolean(candidate && carrier.candidate && execCandidateKey(carrier.candidate) === execCandidateKey(candidate)))
-    const cancelled = isTraceCancelled(row) && carrier.last?.index === attempt.index
+    const parallelCancelled = attempt.parallelOutcome === 'cancelled'
+    const cancelled = parallelCancelled || (isTraceCancelled(row) && carrier.last?.index === attempt.index)
     const state = attemptState(row, attempt)
+    const winnerLabel = attempt.parallelOutcome === 'winner'
+      ? (attempt.parallelBatch ? `${attempt.parallelBatch} · ${t('并发胜出')}` : t('并发胜出'))
+      : null
     return {
       key: candidate ? execCandidateKey(candidate) : `attempt:${attempt.index}`,
       name: candidate?.name || execAttemptName(attempt),
@@ -77,11 +83,13 @@ export function execAccounts(row: ReplayRow): ExecAccount[] {
       model: candidate?.model || attempt.model,
       current,
       kind: 'tried',
-      label: cancelled ? t('已取消') : current ? isTraceRunning(row) ? t('当前承载') : t('最终承载')
-        : state === 'failed' ? t('尝试失败') : state === 'success' ? t('上游已响应') : state === 'running' ? tracePhase(row.phase) : t('结果未记录'),
-      tone: cancelled ? 'muted' : current ? 'accent' : state === 'failed' ? 'fail' : 'muted',
-      reason: errorText(cancelled ? row.error : state === 'failed' ? attempt.error || attempt.notice : attempt.reason || candidate?.reason || attempt.notice)
-        || (attempt.status != null ? `HTTP ${attempt.status}` : t('没有保存调用明细')),
+      label: parallelCancelled ? t('并发取消') : cancelled ? t('已取消') : winnerLabel || (current ? isTraceRunning(row) ? t('当前承载') : t('最终承载')
+        : state === 'failed' ? t('尝试失败') : state === 'success' ? t('上游已响应') : state === 'running' ? tracePhase(row.phase) : t('结果未记录')),
+      tone: cancelled ? 'muted' : current || attempt.parallelOutcome === 'winner' ? 'accent' : state === 'failed' ? 'fail' : 'muted',
+      reason: parallelCancelled
+        ? errorText(attempt.notice) || t('其他候选已率先返回有效内容，主动取消，不计入失败')
+        : errorText(cancelled ? row.error : state === 'failed' ? attempt.error || attempt.notice : attempt.reason || candidate?.reason || attempt.notice)
+          || (attempt.status != null ? `HTTP ${attempt.status}` : t('没有保存调用明细')),
     }
   }
   const entries = candidates.map((candidate): ExecAccount => {
@@ -139,7 +147,8 @@ export function execTiming(row: ReplayRow, now: number) {
     const started = relative(row, attempt.startedAt)
     const responded = relative(row, attempt.responseAt)
     const state = attemptState(row, attempt)
-    const cancelled = isTraceCancelled(row) && attempt.index === last?.index
+    const parallelCancelled = attempt.parallelOutcome === 'cancelled'
+    const cancelled = parallelCancelled || (isTraceCancelled(row) && attempt.index === last?.index)
     const finished = relative(row, attempt.finishedAt) ?? (state === 'running' && attempt.index === last?.index ? total : null)
     const nextStart = relative(row, attempts[index + 1]?.startedAt)
     const end = finished ?? responded
@@ -163,10 +172,13 @@ export function execTiming(row: ReplayRow, now: number) {
     return {
       attempt, duration: started != null && finished != null && finished >= started ? finished - started : null,
       response: responded, segments,
-      label: cancelled ? t('已取消') : state === 'running' ? tracePhase(row.phase) : state === 'failed'
-        ? [attempt.status != null ? String(attempt.status) : '', t('失败')].filter(Boolean).join(' · ')
+      label: parallelCancelled ? t('已取消 · 不计失败')
+        : cancelled ? t('已取消')
+        : attempt.parallelOutcome === 'winner' ? t('并发胜出')
+        : state === 'running' ? tracePhase(row.phase)
+        : state === 'failed' ? [attempt.status != null ? String(attempt.status) : '', t('失败')].filter(Boolean).join(' · ')
         : state === 'success' ? t('成功') : t('结果未记录'),
-      tone: cancelled ? 'muted' : state === 'failed' ? 'fail' : state === 'running' ? 'accent' : 'muted',
+      tone: cancelled ? 'muted' : attempt.parallelOutcome === 'winner' ? 'accent' : state === 'failed' ? 'fail' : state === 'running' ? 'accent' : 'muted',
     }
   })
   const scale = Math.max(total ?? 0, ...timings.flatMap(timing => timing.segments.map(segment => segment.end)), 1)

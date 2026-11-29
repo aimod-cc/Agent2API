@@ -71,6 +71,7 @@ pub(crate) mod captcha;
 pub(crate) mod compact_routes;
 pub(crate) mod error_policy;
 mod error_policy_types;
+pub(crate) mod parallel_policy;
 pub(crate) mod runtime_capacity;
 pub(crate) mod title_routes;
 pub(crate) mod client_identification;
@@ -148,6 +149,7 @@ pub struct RuntimeConfig {
     /// 失败请求就用新值，不重启进程），解析一次存下来最省事。
     retry: RetrySettings,
     error_policy: std::sync::Arc<error_policy::ErrorPolicySnapshot>,
+    parallel_policy: std::sync::Arc<parallel_policy::ParallelPolicySnapshot>,
     /// 上游请求的四项超时（设置页「通用 → 请求超时」区域）。
     ///
     /// 与 retry 同一理由：转发层**每次发送 / 每次分片**都要取它（改完设置
@@ -295,6 +297,10 @@ pub struct RuntimeConfig {
 impl RuntimeConfig {
     pub(crate) fn error_policy_snapshot(&self) -> std::sync::Arc<error_policy::ErrorPolicySnapshot> {
         self.error_policy.clone()
+    }
+
+    pub(crate) fn parallel_policy_snapshot(&self) -> std::sync::Arc<parallel_policy::ParallelPolicySnapshot> {
+        self.parallel_policy.clone()
     }
 
     /// 当前是否存在启用的 Key 配置（含旧字段和环境变量）；不表示模型可免鉴权。
@@ -602,6 +608,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
         scheduled,
         retry,
         error_policy: error_policy::from_raw(&raw),
+        parallel_policy: parallel_policy::from_raw(&raw),
         timeouts,
         queue,
         captcha_pool,

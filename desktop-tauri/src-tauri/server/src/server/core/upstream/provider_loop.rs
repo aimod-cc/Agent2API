@@ -155,9 +155,13 @@ impl RetryBudget {
         Self { total, remaining: total, wait_remaining_ms: policy.settings.wait_budget_seconds.saturating_mul(1000), policy, model: String::new() }
     }
 
-    fn from_snapshot(policy: std::sync::Arc<config::error_policy::ErrorPolicySnapshot>) -> Self {
+    pub(super) fn from_snapshot(policy: std::sync::Arc<config::error_policy::ErrorPolicySnapshot>) -> Self {
         let total = policy.settings.resends as usize;
         Self { total, remaining: total, wait_remaining_ms: policy.settings.wait_budget_seconds.saturating_mul(1000), policy, model: String::new() }
+    }
+
+    pub(super) fn zero_resends(policy: std::sync::Arc<config::error_policy::ErrorPolicySnapshot>) -> Self {
+        Self { total: 0, remaining: 0, wait_remaining_ms: 0, policy, model: String::new() }
     }
 
     pub(super) fn take_retry(&mut self, delay_ms: u64) -> bool {
@@ -553,6 +557,31 @@ pub(super) async fn forward_with_providers(
             if with_mapping { "，含映射" } else { "" },
         ),
     );
+    if ctx.images.is_none()
+        && ctx.pinned_account.is_none()
+        && !ctx.ignore_model_gate
+        && !ctx.compact_routed
+        && !ctx.title_routed
+        && !ctx.routing.requires_account()
+        && ctx.direct_provider.is_none()
+        && ctx.vision.is_none()
+    {
+        let group_id = ctx.routing.group.as_ref().map(|group| group.id.as_str());
+        if let Some(parallel) = ctx.parallel_policy.settings.resolve_for(group_id, &model) {
+            if let Some(outcome) = super::parallel_loop::try_forward_parallel(
+                service,
+                &ctx,
+                &provider_ids,
+                &parallel,
+                slot,
+                connections,
+            )
+            .await?
+            {
+                return Ok(outcome);
+            }
+        }
+    }
     crate::server::core::plugin_host::account_egress::scope(
         ctx.telemetry,
         attempt_queue(service, &ctx, &provider_ids, slot, connections),
@@ -1926,7 +1955,7 @@ enum Gate {
 }
 
 /// 聚合完成的日志（门控两分支共用，措辞只有一处）。
-fn log_aggregated(aggregated: &super::aggregate::AggregatedCompletion) {
+pub(super) fn log_aggregated(aggregated: &super::aggregate::AggregatedCompletion) {
     let choice = aggregated.body.get("choices").and_then(|value| value.get(0));
     let content_chars = choice
         .and_then(|choice| choice.pointer("/message/content"))
@@ -2031,7 +2060,7 @@ fn mark_conversation_limited(
 /// 明细记账的定稿粒度与无状态路径对齐：成功时记**上游真实状态码**（流式在
 /// `ForwardOutcome::Stream.status`、聚合完成恒为 200 —— 非 2xx 在 forward
 /// 内部已经分类成错误了），失败时记网关错误的状态码与文案。
-async fn attempt_custom(
+pub(super) async fn attempt_custom(
     service: &UpstreamService,
     ctx: &ProviderContext<'_>,
     target: RouteTarget,
@@ -2270,7 +2299,7 @@ async fn attempt_custom(
 /// `ForwardStream`，原生透传流（`Native`）则由 [`SlotHoldingStream`] 持槽，
 /// 「槽位占到响应体发完」的语义在各形态上一致。
 /// 账号级连接计数（`connections`）与它同一处理：成功转为流式时一同移交给流。
-async fn attempt_stateful(
+pub(super) async fn attempt_stateful(
     service: &UpstreamService,
     ctx: &ProviderContext<'_>,
     provider_id: &str,
@@ -2540,7 +2569,7 @@ impl futures::Stream for SlotHoldingStream {
 ///
 /// 独立出来是因为成功路径在 401 刷新重试之后才到达，而那时 `target` 与
 /// `session` 都还在作用域里 —— 抽成函数让「成功到底清了什么」一眼可见。
-async fn cap_cleared(
+pub(super) async fn cap_cleared(
     service: &UpstreamService,
     target: &RouteTarget,
     model: &str,
@@ -2578,7 +2607,7 @@ async fn cap_cleared(
 }
 
 /// 上游请求体里的模型名（缺失/非字符串给空串，与改造前一致）
-fn model_of(body: &Value) -> String {
+pub(super) fn model_of(body: &Value) -> String {
     body.get("model")
         .and_then(Value::as_str)
         .unwrap_or("")
@@ -2591,7 +2620,7 @@ fn model_of(body: &Value) -> String {
 /// 就会出现「日志说 `gpt-5.6-luna`、账号页说 `deepseek-v4.1-flash`」这种
 /// 看起来像记错账号的分歧。所以两者都用真名，仅在请求名不同（映射生效）时
 /// 补一段 `请求名 →` 前缀，用户仍能对上「我刚发的那个名字」。
-fn limit_model_label(requested: &str, wire: &str) -> String {
+pub(super) fn limit_model_label(requested: &str, wire: &str) -> String {
     let requested = requested.trim();
     let wire = wire.trim();
     if wire.is_empty() {
@@ -2617,7 +2646,7 @@ fn limit_model_label(requested: &str, wire: &str) -> String {
 ///
 /// 其余 provider（以及没开开关的本两家）得到全关的 `FramePolicy`，下发帧
 /// 逐字节不变（workbuddy 那条「透传逐字节不变」的硬要求只在开关打开时让路一次）。
-fn frame_policy_of(adapter: &dyn ProviderAdapter, model: &str) -> super::sse::FramePolicy {
+pub(super) fn frame_policy_of(adapter: &dyn ProviderAdapter, model: &str) -> super::sse::FramePolicy {
     super::sse::FramePolicy::assembled(
         adapter
             .sse_model_rewrite()

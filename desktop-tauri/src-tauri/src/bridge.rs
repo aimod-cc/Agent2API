@@ -399,6 +399,8 @@ const BRIDGE_JS: &str = r#"
     // ── 账号路由（策略 / 粘性 / 退避 / 垫底 / 熔断 + 队列可见化）──
     getRoutingErrors: () => call('GET', '/api/routing/errors'),
     saveRoutingErrors: payload => call('PUT', '/api/routing/errors', payload),
+    getRoutingParallel: () => call('GET', '/api/routing/parallel'),
+    saveRoutingParallel: payload => call('PUT', '/api/routing/parallel', payload),
     getRoutingConfig: () => call('GET', '/api/routing'),
     getRoutingWorkspace: model => call('GET', '/api/routing/workspace' + toQuery({ model })),
     saveRoutingProfile: payload => call('PUT', '/api/routing/profile', payload || {}),

@@ -28,8 +28,9 @@ export function RoutingExecDuration({ row, now }: { row: ReplayRow; now: number 
           `${t('响应到达')} ${timing.response == null ? '—' : `+${formatDuration(timing.response)}`}`,
           attempt.retries?.length ? `${t('同账号内部重试')} ${attempt.retries.length}` : '',
         ].filter(Boolean).join(' · ')
+        const ownerLabel = attempt.parallelBatch ? `${attempt.parallelBatch} · ${execAttemptName(attempt)}` : execAttemptName(attempt)
         return <div className='routing-exec-bar-row' data-multi={multi ? '' : undefined} key={attempt.index}>
-          {multi ? <span className='routing-exec-bar-owner' title={[traceProvider(attempt.provider, attempt.providerLabel), execAttemptName(attempt), attempt.model].filter(Boolean).join(' · ')}>{execAttemptName(attempt)}</span> : null}
+          {multi ? <span className='routing-exec-bar-owner' title={[attempt.parallelBatch, traceProvider(attempt.provider, attempt.providerLabel), execAttemptName(attempt), attempt.model].filter(Boolean).join(' · ')}>{ownerLabel}</span> : null}
           <div className='routing-exec-bar-cell'>
             {segments.length ? <div className='routing-exec-bar-track' role='img' aria-label={segments.map(segment => segment.label).join(' · ')}>
               {segments.map((segment, index) => <span key={index} data-tone={segment.tone} title={segment.label}
@@ -37,7 +38,7 @@ export function RoutingExecDuration({ row, now }: { row: ReplayRow; now: number 
             </div> : null}
             <span className='routing-exec-bar-note'>{info}</span>
             {attempt.errorPolicy ? <span className='routing-exec-bar-note'>{errorPolicyDescription(attempt.errorPolicy, t)}</span> : null}
-            {!multi && attempt.notice ? <span className='routing-exec-bar-note'>{errorText(attempt.notice)}</span> : null}
+            {(!multi || attempt.parallelOutcome === 'cancelled') && attempt.notice ? <span className='routing-exec-bar-note'>{errorText(attempt.notice)}</span> : null}
           </div>
           {multi ? <span className='routing-exec-bar-result' data-tone={timing.tone}>{timing.label}</span> : null}
         </div>

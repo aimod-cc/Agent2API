@@ -2038,6 +2038,8 @@ pub fn shim_js() -> &'static str {
     // ── 账号路由（与 bridge.rs 的同名方法成对，缺一边会报「桥接方法缺失」）──
     getRoutingErrors: function () { return call('GET', '/api/routing/errors'); },
     saveRoutingErrors: function (payload) { return call('PUT', '/api/routing/errors', payload); },
+    getRoutingParallel: function () { return call('GET', '/api/routing/parallel'); },
+    saveRoutingParallel: function (payload) { return call('PUT', '/api/routing/parallel', payload); },
     getRoutingConfig: function () { return call('GET', '/api/routing'); },
     getRoutingWorkspace: function (model) { return call('GET', '/api/routing/workspace' + toQuery({ model: model })); },
     saveRoutingProfile: function (payload) { return call('PUT', '/api/routing/profile', payload || {}); },

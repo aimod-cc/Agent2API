@@ -192,6 +192,7 @@ pub mod role_compat;
 // `core::protocol::responses` 的 Responses 事件重建层，见该文件模块头
 pub mod reasoning_collapse;
 pub mod routing_errors;
+pub mod routing_parallel;
 pub mod routing_api;
 pub mod routing_flow;
 pub mod routing_groups;

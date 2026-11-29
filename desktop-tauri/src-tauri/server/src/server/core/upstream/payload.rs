@@ -77,6 +77,7 @@ pub(super) struct ProviderContext<'a> {
     pub native: Option<&'a crate::server::core::protocol::native::NativeRequest>,
     pub routing: super::route_context::RequestRouting,
     pub error_policy: Arc<crate::server::config::error_policy::ErrorPolicySnapshot>,
+    pub parallel_policy: Arc<crate::server::config::parallel_policy::ParallelPolicySnapshot>,
     pub vision: Option<Arc<super::vision_compat::RequestVision>>,
     pub direct_provider: Option<String>,
     pub direct_model: Option<String>,

@@ -553,6 +553,8 @@ pub struct RequestTelemetry {
     /// 轮询）手上只有 telemetry，令牌放这里它们才够得着；接线在入口 handler
     /// （`api::chat` / `api::protocol` 在 `record_started` 之后装入）。
     cancel: Mutex<Option<Arc<super::cancellation::CancelToken>>>,
+    /// 并发请求胜出分支的回传镜像：分支胜出后把后续流式用量/首字/错误同步回主请求遥测。
+    mirror: Mutex<Option<Arc<RequestTelemetry>>>,
 }
 
 impl Default for RequestTelemetry {
@@ -579,6 +581,7 @@ impl RequestTelemetry {
             capture: Mutex::new(None),
             live: Mutex::new(LiveWrite::default()),
             cancel: Mutex::new(None),
+            mirror: Mutex::new(None),
         }
     }
 
@@ -601,6 +604,123 @@ impl RequestTelemetry {
         telemetry.prompt_request = Mutex::new(self.prompt_request());
         telemetry.ensure_id(&super::request::new_request_id());
         telemetry
+    }
+
+    /// 并发请求单个分支的隔离遥测：独立 ReplayGuard 与独立取消令牌，不直接回写进行中行。
+    pub(crate) fn for_parallel_branch(
+        &self,
+        cancel: Arc<super::cancellation::CancelToken>,
+    ) -> Arc<Self> {
+        let mut telemetry = Self::new();
+        telemetry.model_key = self.model_key.clone();
+        telemetry.prompt_request = Mutex::new(self.prompt_request());
+        telemetry.ensure_id(&self.id());
+        telemetry.set_cancel_token(cancel);
+        Arc::new(telemetry)
+    }
+
+    fn mirror_target(&self) -> Option<Arc<RequestTelemetry>> {
+        self.mirror
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 并发请求某一路胜出后：把胜出分支的当前快照与全量尝试链合并到主请求遥测，
+    /// 并把胜出分支后续流式上报镜像回主遥测（确保 Token 用量/首字/错误完整归属主请求）。
+    pub(crate) fn adopt_parallel_winner(
+        self: &Arc<Self>,
+        winner: &Arc<Self>,
+        attempts: Vec<AttemptDetail>,
+        parallel_summary: Value,
+    ) {
+        let snap = winner.snapshot();
+        {
+            let mut guard = self.lock();
+            guard.provider = snap.provider;
+            guard.account_id = snap.account_id;
+            guard.account_name = snap.account_name;
+            guard.upstream_model = snap.upstream_model;
+            guard.upstream_reasoning = snap.upstream_reasoning;
+            guard.upstream_protocol = snap.upstream_protocol;
+            guard.quota_channel = snap.quota_channel;
+            if snap.prompt_tokens > 0 || snap.completion_tokens > 0 || snap.total_tokens > 0 || snap.credit.is_some() {
+                guard.prompt_tokens = snap.prompt_tokens;
+                guard.completion_tokens = snap.completion_tokens;
+                guard.total_tokens = snap.total_tokens;
+                guard.cache_read_tokens = snap.cache_read_tokens;
+                guard.cache_creation_tokens = snap.cache_creation_tokens;
+                guard.cache_creation_1h_tokens = snap.cache_creation_1h_tokens;
+                guard.reasoning_tokens = snap.reasoning_tokens;
+                guard.credit = snap.credit;
+            }
+            if guard.first_frame_at.is_none() {
+                guard.first_frame_at = snap.first_frame_at;
+            }
+            if guard.first_content_at.is_none() {
+                guard.first_content_at = snap.first_content_at;
+            }
+            if guard.first_response_at.is_none() {
+                guard.first_response_at = snap.first_response_at;
+            }
+            if guard.stream_timing.is_none() {
+                guard.stream_timing = snap.stream_timing;
+            }
+            guard.sensitive_hits = snap.sensitive_hits;
+            guard.privacy_hits = snap.privacy_hits;
+            guard.privacy_reversible = guard.privacy_reversible || snap.privacy_reversible;
+            guard.attempts = attempts.len().max(1) as i64;
+            guard.attempts_detail = attempts.into_iter().take(MAX_ATTEMPT_DETAILS).collect();
+            let mut route = guard.route.take().unwrap_or_else(|| serde_json::json!({}));
+            if let Some(obj) = route.as_object_mut() {
+                obj.insert("parallel".into(), parallel_summary);
+                if let Some(winner_route) = snap.route.as_ref().and_then(Value::as_object) {
+                    if let Some(picked) = winner_route.get("picked") {
+                        obj.insert("picked".into(), picked.clone());
+                    }
+                    if let Some(picked_cand) = winner_route.get("pickedCandidate") {
+                        obj.insert("pickedCandidate".into(), picked_cand.clone());
+                    }
+                }
+            }
+            guard.route = Some(route);
+            guard.route_revision = guard.route_revision.wrapping_add(1);
+            if guard.first_content_at.is_some() || guard.first_response_at.is_some() {
+                self.enter_phase(&mut guard, LogPhase::Streaming);
+            }
+            self.flush_live(&guard);
+        }
+        let mut mirror = winner
+            .mirror
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *mirror = Some(Arc::clone(self));
+    }
+
+    /// 并发请求所有尝试均失败时：把全部真实尝试与并发摘要写入主请求遥测。
+    pub(crate) fn record_parallel_all_failed(
+        &self,
+        attempts: Vec<AttemptDetail>,
+        parallel_summary: Value,
+    ) {
+        let mut guard = self.lock();
+        if let Some(last) = attempts.last() {
+            guard.provider = Some(last.provider.clone());
+            guard.account_id = last.account_id.clone();
+            guard.account_name = last.account.clone();
+            if !last.model.is_empty() {
+                guard.upstream_model = last.model.clone();
+            }
+        }
+        guard.attempts = attempts.len().max(1) as i64;
+        guard.attempts_detail = attempts.into_iter().take(MAX_ATTEMPT_DETAILS).collect();
+        let mut route = guard.route.take().unwrap_or_else(|| serde_json::json!({}));
+        if let Some(obj) = route.as_object_mut() {
+            obj.insert("parallel".into(), parallel_summary);
+        }
+        guard.route = Some(route);
+        guard.route_revision = guard.route_revision.wrapping_add(1);
+        self.flush_live(&guard);
     }
 
     /// 不进入统计快照或插件参数；调用方只能借用现有对象，不能替换它。
@@ -1016,6 +1136,10 @@ impl RequestTelemetry {
         guard.cache_creation_1h_tokens = tokens.cache_creation_1h;
         guard.reasoning_tokens = tokens.reasoning;
         guard.credit = tokens.credit;
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.report_usage(usage);
+        }
     }
 
     /// 记一次「上游传输层首字节已到达」（仅作兜底，不提前锁死语义首字，也不切流式阶段）。
@@ -1023,6 +1147,10 @@ impl RequestTelemetry {
         let mut guard = self.lock();
         if guard.first_frame_at.is_none() {
             guard.first_frame_at = Some(logging::now_ms());
+        }
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.note_transport_frame();
         }
     }
 
@@ -1038,6 +1166,10 @@ impl RequestTelemetry {
         }
         self.enter_phase(&mut guard, LogPhase::Streaming);
         self.flush_live(&guard);
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.note_first_content(at_ms);
+        }
     }
 
     /// 流结束时写入紧凑采样摘要（若摘要含语义首字，同步校准 `first_content_at` 与 `first_response_at`）。
@@ -1049,7 +1181,11 @@ impl RequestTelemetry {
             }
             guard.first_response_at = guard.first_content_at;
         }
-        guard.stream_timing = Some(summary);
+        guard.stream_timing = Some(summary.clone());
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.commit_stream_timing(summary);
+        }
     }
 
     /// 记一次「上游首帧已到达」（非流式 JSON / 图片等无内容增量流的路径使用）。
@@ -1068,6 +1204,10 @@ impl RequestTelemetry {
         // 一秒内就有了）。**幂等**，所以每帧调到这里也只会触发一次回写 ——
         // 靠的是指纹闸（`flush_live`），不是这个 if
         self.flush_live(&guard);
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.note_first_frame();
+        }
     }
 
     /// 记一条中断 / 异常原因（成功请求不会被调用）。
@@ -1086,6 +1226,10 @@ impl RequestTelemetry {
         let mut guard = self.lock();
         if guard.error.is_none() {
             guard.error = Some(message.to_string());
+        }
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.note_error(message);
         }
     }
 
