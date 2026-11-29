@@ -33,6 +33,7 @@ use serde_json::{json, Map, Value};
 use super::{
     chat_frame, content_parts, content_text, is_truthy, json_text, native_tool, random_id,
     string_field, string_value, SseLineBuffer, FIELD_CACHE_CONTROL, FIELD_IS_ERROR,
+    LINE_TOO_LONG_MESSAGE,
 };
 use super::anthropic::{parse_json_object, tool_result_parts, DEFAULT_MAX_TOKENS, ToolResultParts};
 use super::responses::ConvertError;
@@ -567,6 +568,13 @@ impl ChatFromAnthropicStream {
                 }
             }
         }
+        // 单行超过上限（见 `protocol::MAX_LINE_BYTES`）：滞留的半行已被行缓冲丢弃，这条
+        // 流不可能再完整。折成错误帧并置 finished —— 没有 `message_stop` 时按 stop 兜底
+        // 是给「上游没发完」的流的，一条已知残缺的流不能被报成成功的补全；同一行走
+        // 非流式聚合器也是超限报错。
+        if self.buffer.overflowed() {
+            out.extend(self.fail_message(LINE_TOO_LONG_MESSAGE));
+        }
         out
     }
 
@@ -1001,5 +1009,32 @@ mod tests {
             }
             Ok(_) => panic!("empty upstream must not aggregate to a successful completion"),
         }
+    }
+
+    /// 半行超过单行上限（`protocol::MAX_LINE_BYTES`）：同一 chunk 里已完整的帧照常产出，
+    /// 随后折出错误帧 + [DONE] 并结束这条流 —— 不截断后继续解析，之后的字节与收尾都
+    /// 不再产出。没有 `message_stop` 时按 stop 兜底是给「上游没发完」的流的，一条已知
+    /// 残缺的流不能被报成成功的补全；同一行走非流式聚合器也是超限报错。
+    #[test]
+    fn an_oversized_line_fails_the_stream_at_the_line_buffer_limit() {
+        use crate::server::core::protocol::MAX_LINE_BYTES;
+        let mut stream = ChatFromAnthropicStream::new("glm-5.3");
+        // 同一个 chunk：一条完整事件，后面跟着一段不带换行的超长数据
+        let mut chunk = b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"before\"}}\n\n".to_vec();
+        chunk.extend(vec![b'a'; MAX_LINE_BYTES + 1]);
+        let output = output_text(&stream.push(&chunk));
+        let error_at = output
+            .find("上游返回的单行数据过大，已中断")
+            .expect("单行超限：必须折出错误帧");
+        assert!(
+            output.find("before").expect("超限之前已完整的帧照常产出") < error_at,
+            "错误帧必须排在已产出的内容之后"
+        );
+        assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+        assert!(
+            stream.push(b"data: {\"type\":\"message_stop\"}\n\n").is_empty(),
+            "流已结束：之后的字节不再产出任何帧"
+        );
+        assert!(stream.finish().is_empty(), "流已结束：收尾不能再走成功路径");
     }
 }

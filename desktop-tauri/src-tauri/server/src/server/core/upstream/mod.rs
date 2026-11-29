@@ -100,6 +100,7 @@ use axum::http::HeaderMap;
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::auth::AuthService;
 use crate::server::core::proxies::ResolvedProxy;
+use crate::server::core::protocol::LINE_TOO_LONG_MESSAGE;
 use crate::server::errors::GatewayError;
 use crate::server::logging;
 
@@ -877,6 +878,20 @@ impl Stream for ForwardStream {
                     for frame in self.coalescer.push(&bytes[..]) {
                         self.pending.push_back(frame);
                     }
+                    // 单行超过上限（见 `protocol::MAX_LINE_BYTES`）：合并器已丢弃滞留的
+                    // 半行，这条流不可能再完整。就地断流：丢掉上游（不再读它），换成
+                    // 一条只吐一个错误的流，下一轮就走下面传输中断那条收尾路径（已累积
+                    // 的思考 → 错误帧 → [DONE]）；同一行走非流式聚合器时的 502 同一结论。
+                    if self.coalescer.overflowed() {
+                        drop(self.inner.take());
+                        let failure: futures::stream::BoxStream<
+                            'static,
+                            Result<Bytes, std::io::Error>,
+                        > = Box::pin(futures::stream::iter([Err(std::io::Error::other(
+                            LINE_TOO_LONG_MESSAGE,
+                        ))]));
+                        self.inner = Some(failure);
+                    }
                 }
                 std::task::Poll::Ready(Some(Err(error))) => {
                     // 上游流式传输中断：那是**正常路径**（客户端断开、上游主动结束），
@@ -890,10 +905,12 @@ impl Stream for ForwardStream {
                     // 错误描述已在构造时折进 io::Error（见 inner 字段说明）
                     // 手动终止的旁路流给的就是原文（见 from_translated）；
                     // 空闲守卫给的也是自带前缀的原文（见 stall::IDLE_TIMEOUT_PREFIX）
-                    // —— 两者都不加「上游流式传输中断」前缀：那不是上游的不正常中断
+                    // —— 两者都不加「上游流式传输中断」前缀：那不是上游的不正常中断。
+                    // 单行超限的文案同样原样用（见上面 Ok 分支的说明）：它自己已经说完
                     let text = error.to_string();
                     let message = if text == cancellation::MANUAL_TERMINATED
                         || text.starts_with(stall::IDLE_TIMEOUT_PREFIX)
+                        || text == LINE_TOO_LONG_MESSAGE
                     {
                         text
                     } else {
@@ -1013,4 +1030,53 @@ pub(super) fn format_reset_text(reset_at: f64) -> String {
     utc.with_timezone(&offset)
         .format("%Y/%m/%d %H:%M:%S")
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 把一条转发流收干，返回下发给客户端的全部字节
+    async fn drain(mut stream: ForwardStream) -> String {
+        use futures::StreamExt;
+        let mut output = Vec::new();
+        while let Some(frame) = stream.next().await {
+            output.extend_from_slice(&frame.unwrap());
+        }
+        String::from_utf8(output).unwrap()
+    }
+
+    /// 上游发完一帧正常数据后吐出一行不带换行的超长数据，后面还有内容：
+    /// 单行超过上限时转发流必须就地断流 —— 已完整的帧照常下发，随后是
+    /// 「错误帧 + [DONE]」，超限之后的内容一个字节都不再下发。
+    #[tokio::test]
+    async fn forward_stream_closes_with_an_error_frame_at_the_line_buffer_limit() {
+        use crate::server::core::protocol::MAX_LINE_BYTES;
+        let upstream = futures::stream::iter(vec![
+            Ok::<_, std::io::Error>(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"before\"},\"finish_reason\":null}]}\n\n",
+            )),
+            Ok(Bytes::from(vec![b'a'; MAX_LINE_BYTES + 1])),
+            Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"after\"},\"finish_reason\":null}]}\n\n",
+            )),
+        ]);
+        let stream = ForwardStream::from_translated(
+            Box::pin(upstream),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            Arc::new(usage::RequestTelemetry::new()),
+            FramePolicy::default(),
+        );
+        let output = drain(stream).await;
+        let error_at = output
+            .find("上游返回的单行数据过大，已中断")
+            .expect("单行超限后必须下发错误帧");
+        assert!(
+            output.find("before").expect("超限之前已完整的帧照常下发") < error_at,
+            "错误帧必须排在已下发的内容之后"
+        );
+        assert!(!output.contains("after"), "超限之后的内容不该再下发");
+        assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+    }
 }

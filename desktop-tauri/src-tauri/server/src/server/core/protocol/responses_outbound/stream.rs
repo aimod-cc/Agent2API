@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 
 use super::super::{
     chat_frame, freeform, is_truthy, json_text, random_id, string_field, string_value,
-    SseLineBuffer, FIELD_ENCRYPTED_CONTENT,
+    SseLineBuffer, FIELD_ENCRYPTED_CONTENT, LINE_TOO_LONG_MESSAGE,
 };
 
 /// 上游 Responses SSE 字节流 → 标准 Chat SSE 字节流。
@@ -82,7 +82,15 @@ impl ChatFromResponsesStream {
             return Vec::new();
         }
         let payloads = self.buffer.push(chunk);
-        self.consume_payloads(payloads)
+        let mut out = self.consume_payloads(payloads);
+        // 单行超过上限（见 `protocol::MAX_LINE_BYTES`）：滞留的半行已被行缓冲丢弃，这条
+        // 流不可能再完整。兼容模式在 EOF 按 stop 兜底是给「上游没发完」的流的，一条已知
+        // 残缺的流不能被报成成功的补全；同一行走非流式聚合器也是超限报错。
+        // 严格模式不动：它本来就在 EOF 按「完成事件到达前结束」报错。
+        if !self.strict && self.buffer.overflowed() {
+            out.extend(self.fail_message(LINE_TOO_LONG_MESSAGE));
+        }
+        out
     }
 
     /// 冲刷最后一行；严格模式在没有明确终态时输出错误，而不是 stop/tool_calls。
@@ -602,4 +610,60 @@ fn tool_keys(event: &Value, item: &Value) -> Vec<ToolKey> {
         }
     }
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::protocol::MAX_LINE_BYTES;
+
+    fn output_text(frames: &[Bytes]) -> String {
+        frames
+            .iter()
+            .map(|frame| String::from_utf8_lossy(frame).into_owned())
+            .collect()
+    }
+
+    /// 半行超过单行上限（`protocol::MAX_LINE_BYTES`）：同一 chunk 里已完整的帧照常产出，
+    /// 随后折出错误帧 + [DONE] 并结束这条流 —— 不截断后继续解析，之后的字节与收尾都
+    /// 不再产出。兼容模式在 EOF 按 stop 兜底是给「上游没发完」的流的，一条已知残缺的流
+    /// 不能被报成成功的补全；同一行走非流式聚合器也是超限报错。
+    #[test]
+    fn an_oversized_line_fails_the_compat_stream_at_the_line_buffer_limit() {
+        let mut stream = ChatFromResponsesStream::new("m");
+        // 同一个 chunk：一条完整事件，后面跟着一段不带换行的超长数据
+        let mut chunk = b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"before\"}\n\n".to_vec();
+        chunk.extend(vec![b'a'; MAX_LINE_BYTES + 1]);
+        let output = output_text(&stream.push(&chunk));
+        let error_at = output
+            .find("上游返回的单行数据过大，已中断")
+            .expect("单行超限：必须折出错误帧");
+        assert!(
+            output.find("before").expect("超限之前已完整的帧照常产出") < error_at,
+            "错误帧必须排在已产出的内容之后"
+        );
+        assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+        assert!(
+            stream
+                .push(b"event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n")
+                .is_empty(),
+            "流已结束：之后的字节不再产出任何帧"
+        );
+        assert!(stream.finish().is_empty(), "流已结束：收尾不能再走成功路径");
+    }
+
+    /// 严格模式的行为不变：单行超限后它不在当时收尾，照旧留到 EOF 按「完成事件到达前
+    /// 结束」报错（与改动前同一条文案），不走成功收尾。
+    #[test]
+    fn an_oversized_line_still_fails_the_strict_stream_at_the_line_buffer_limit() {
+        let mut stream = ChatFromResponsesStream::new_strict("m");
+        let oversized = vec![b'a'; MAX_LINE_BYTES + 1];
+        assert!(stream.push(&oversized).is_empty(), "严格模式沿用既有行为：留到 EOF 才收尾");
+        let output = output_text(&stream.finish());
+        assert!(
+            output.contains("上游 Responses 流在完成事件到达前结束，回复可能不完整"),
+            "严格模式沿用既有的截断报错，文案不变"
+        );
+        assert!(output.ends_with("data: [DONE]\n\n"), "以 [DONE] 收尾");
+    }
 }

@@ -42,7 +42,10 @@
 
 use serde_json::{json, Value};
 
-use super::{chat_frame, is_truthy, json_text, random_id, string_field, string_value};
+use super::{
+    chat_frame, is_truthy, json_text, random_id, string_field, string_value, LINE_TOO_LONG_MESSAGE,
+    MAX_LINE_BYTES,
+};
 
 /// OpenAI 侧认得的 `finish_reason` 全集（照抄参考实现的 `OPENAI_FINISH_REASONS`）。
 const OPENAI_FINISH_REASONS: [&str; 5] = [
@@ -136,16 +139,22 @@ fn to_openai_finish_reason(reason: &str) -> String {
 #[derive(Default)]
 struct NdjsonLineBuffer {
     tail: Vec<u8>,
+    /// 滞留的半行已超过单行上限（见 [`Self::overflowed`]）
+    overflowed: bool,
 }
 
 impl NdjsonLineBuffer {
     fn new() -> Self {
-        Self { tail: Vec::new() }
+        Self { tail: Vec::new(), overflowed: false }
     }
 
     /// 吃一段字节，吐出其中**完整**的行（已按参考口径过滤空行 / `[DONE]` / 注释行）
     fn push(&mut self, chunk: &[u8]) -> Vec<String> {
         let mut out = Vec::new();
+        // 已超限的流不再缓冲任何字节（见下面超限处的说明）
+        if self.overflowed {
+            return out;
+        }
         self.tail.extend_from_slice(chunk);
         let mut start = 0usize;
         while let Some(offset) = self.tail[start..].iter().position(|byte| *byte == b'\n') {
@@ -157,17 +166,29 @@ impl NdjsonLineBuffer {
             start = end + 1;
         }
         self.tail.drain(..start);
+        // 滞留的半行超过上限：上游一直不发换行，再收下去内存就没有上界。丢弃这一截并
+        // 判定这条流失败（口径与 `SseLineBuffer` 一致，见那里的说明）。
+        if self.tail.len() > MAX_LINE_BYTES {
+            self.tail = Vec::new();
+            self.overflowed = true;
+        }
         out
     }
 
     /// 流结束：把残留的半行也当一行处理（判据与 [`Self::push`] 相同）
     fn finish(&mut self) -> Vec<String> {
-        if self.tail.is_empty() {
+        // 超限的流：半行已在超限时丢弃，这里不能再把它当成一行
+        if self.overflowed || self.tail.is_empty() {
             return Vec::new();
         }
         let line = String::from_utf8_lossy(&self.tail).to_string();
         self.tail.clear();
         keep_line(&line).into_iter().collect()
+    }
+
+    /// 滞留的半行是否已超过单行上限（置位后本缓冲不再产出任何行）
+    fn overflowed(&self) -> bool {
+        self.overflowed
     }
 }
 
@@ -226,6 +247,12 @@ impl ChatFromAiSdkNdjsonStream {
             if self.finished {
                 break;
             }
+        }
+        // 单行超过上限：滞留的半行已被行缓冲丢弃，这条流不可能再完整。折成可重试的
+        // 错误帧并置 finished —— 不截断后继续解析，也不留给 EOF 去报「响应被截断」
+        // （那要等上游肯结束；同一条行走非流式聚合器是超限报错）。
+        if self.buffer.overflowed() {
+            out.extend(self.fail_message(LINE_TOO_LONG_MESSAGE, "upstream_error", 502, None));
         }
         out
     }
@@ -628,4 +655,68 @@ fn number_of(value: &Value, keys: &[&str]) -> i64 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::protocol::MAX_LINE_BYTES;
+
+    fn text_of(frames: &[bytes::Bytes]) -> String {
+        frames
+            .iter()
+            .map(|frame| String::from_utf8_lossy(frame).to_string())
+            .collect()
+    }
+
+    /// 一行 `text-delta`（**不含**行尾换行），总长正好是 `line_bytes`
+    fn text_delta_line(line_bytes: usize) -> Vec<u8> {
+        let mut line = br#"{"type":"text-delta","text":""#.to_vec();
+        // 留出收尾的 `"}`
+        line.resize(line_bytes - 2, b'a');
+        line.extend_from_slice(b"\"}");
+        line
+    }
+
+    /// 单行上限的边界：跨 chunk 滞留的半行**恰好**等于上限时不算超限，
+    /// 补上换行后这一行照常翻译 —— 上限只拦「超了」。
+    #[test]
+    fn ndjson_stream_translates_a_line_at_exactly_the_line_buffer_limit() {
+        let mut machine = ChatFromAiSdkNdjsonStream::new("m");
+        let line = text_delta_line(MAX_LINE_BYTES);
+        assert!(machine.push(&line[..line.len() / 2]).is_empty(), "不带换行的半行不产出帧");
+        assert!(machine.push(&line[line.len() / 2..]).is_empty(), "不带换行的半行不产出帧");
+        let text = text_of(&machine.push(b"\n"));
+        assert!(text.contains(r#""content":"aaa"#), "半行恰好等于上限：这一行照常翻译");
+        assert!(!text.contains(r#""error""#), "贴着上限的行不能被当成失败");
+    }
+
+    /// 半行超过上限：折出 `upstream_error` 错误帧 + `[DONE]` 并结束这条流 ——
+    /// 不截断后继续解析，之后的字节与收尾都不再产出任何帧。
+    #[test]
+    fn ndjson_stream_fails_with_an_upstream_error_at_the_line_buffer_limit() {
+        let mut machine = ChatFromAiSdkNdjsonStream::new("m");
+        let before = machine.push(br#"{"type":"text-delta","text":"before"}
+"#);
+        assert!(text_of(&before).contains("before"), "超限之前的内容照常下发");
+
+        let oversized = vec![b'a'; MAX_LINE_BYTES + 1];
+        let out = machine.push(&oversized);
+        assert_eq!(out.len(), 2, "单行超限：只下发错误帧与 [DONE]");
+        assert_eq!(
+            out[0],
+            chat_frame(&json!({
+                "error": {
+                    "message": "上游返回的单行数据过大，已中断",
+                    "type": "upstream_error",
+                    "status": 502,
+                },
+            }))
+        );
+        assert_eq!(out[1], bytes::Bytes::from_static(b"data: [DONE]\n\n"));
+
+        assert!(machine.push(br#"{"type":"finish"}
+"#).is_empty(), "流已终止：之后的字节不再产出");
+        assert!(machine.finish().is_empty(), "流已终止：收尾不再补帧");
+    }
 }
