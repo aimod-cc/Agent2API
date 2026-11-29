@@ -23,6 +23,15 @@ const MAX_WAIT_MS: u64 = 10_000;
 const RETRY_BASE_MS: i64 = 60_000;
 const RETRY_MAX_MS: i64 = 3_600_000;
 
+/// 计算自动上传失败后的退避时长（毫秒）：在「连续失败指数退避（1–60 分钟）」与
+/// 「最小自动上传间隔」之间取较大值，既保护失败通道，也遵守用户设定的间隔下限。
+pub(crate) fn retry_backoff_ms(interval_minutes: u32, failures: u32) -> i64 {
+    RETRY_BASE_MS
+        .saturating_mul(1i64 << failures.saturating_sub(1).min(6))
+        .min(RETRY_MAX_MS)
+        .max(i64::from(interval_minutes) * 60_000)
+}
+
 static CHANGE_TX: OnceLock<Sender<()>> = OnceLock::new();
 static SUPPRESS_DEPTH: AtomicUsize = AtomicUsize::new(0);
 
@@ -204,16 +213,7 @@ async fn run_once(db: &Db) -> RunOutcome {
         Err(error) => {
             // 退避在 SETTINGS_LOCK 内按「当前间隔」计算：上传期间用户可能把间隔
             // 改小了，用开始时那份快照算会把旧的长退避写回去
-            let record = settings::record_auto_failure(
-                &settings,
-                |minutes, failures| {
-                    RETRY_BASE_MS
-                        .saturating_mul(1i64 << failures.saturating_sub(1).min(6))
-                        .min(RETRY_MAX_MS)
-                        .max(i64::from(minutes) * 60_000)
-                },
-                &error,
-            );
+            let record = settings::record_auto_failure(&settings, retry_backoff_ms, &error);
             let detail = record
                 .save_error
                 .as_deref()

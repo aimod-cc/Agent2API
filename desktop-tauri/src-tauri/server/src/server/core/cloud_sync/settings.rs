@@ -261,18 +261,24 @@ impl CloudSyncSettings {
     /// 用户把间隔从 3 天改回 5 分钟后，若不动 `retry_at`，下一次上传仍要等满
     /// 三天 —— 界面上的新间隔形同虚设。
     ///
-    /// ── 为什么是「收紧到新间隔」而不是直接清空 ──────────────────
-    /// 清空等于让失败退避失效，改完设置立刻重试，刚失败的通道会被连着打；
-    /// 收紧到「上次尝试 + 新间隔」既保留退避（至少再等一个新间隔），又让新
-    /// 间隔真正生效。只收紧不推迟：改大间隔时原值更早，保持不动。
-    fn tighten_retry_after_interval_change(&mut self, minutes: u32) {
+    /// ── 为什么只在改小时收紧且保留指数退避下限 ──────────────────
+    /// 1. 调大间隔时（例如 5 分钟连续失败已退避到 60 分钟，用户改大到 15 分钟）
+    ///    绝不能把既有的 60 分钟退避反向缩短成 15 分钟；
+    /// 2. 改小间隔时按新间隔与当前连续失败次数重算退避上限，既摆脱旧的大间隔
+    ///    等待，也不绕过连续失败累积出的指数退避保护。
+    fn tighten_retry_after_interval_change(&mut self, previous_minutes: u32, new_minutes: u32) {
+        if new_minutes >= previous_minutes {
+            return;
+        }
         let Some(retry_at) = self.status.retry_at else {
             return;
         };
         let Some(anchor) = self.status.last_attempt_at.filter(|at| *at > 0) else {
             return;
         };
-        let ceiling = anchor.saturating_add(i64::from(minutes) * 60_000);
+        let backoff =
+            super::auto_sync::retry_backoff_ms(new_minutes, self.status.consecutive_failures);
+        let ceiling = anchor.saturating_add(backoff);
         if ceiling < retry_at {
             self.status.retry_at = Some(ceiling);
         }
@@ -570,10 +576,11 @@ pub(crate) fn apply_save(input: SaveInput) -> Result<CloudSyncSettings, String> 
                 "最小自动上传间隔必须是 1–{MAX_AUTO_SYNC_INTERVAL_MINUTES} 分钟的整数"
             ));
         }
-        if minutes != settings.auto_sync_interval_minutes {
+        let previous_interval = settings.auto_sync_interval_minutes;
+        if minutes != previous_interval {
             settings.auto_sync_interval_minutes = minutes;
-            // 间隔变了，旧的失败退避是按旧间隔算的，改小后不能继续把上传推后
-            settings.tighten_retry_after_interval_change(minutes);
+            // 间隔改小时，旧的失败退避是按旧间隔算的，需按新间隔收紧（改大时不动）
+            settings.tighten_retry_after_interval_change(previous_interval, minutes);
         }
     }
     settings.provider = input.provider;
@@ -677,5 +684,66 @@ mod tests {
         settings.normalize();
         // S3 那半边全空也不该拦住 WebDAV 的保存
         assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn normalize_accepts_three_day_interval_and_resets_out_of_range() {
+        let mut settings = CloudSyncSettings {
+            auto_sync_interval_minutes: MAX_AUTO_SYNC_INTERVAL_MINUTES,
+            ..CloudSyncSettings::default()
+        };
+        settings.normalize();
+        assert_eq!(settings.auto_sync_interval_minutes, 4_320);
+
+        settings.auto_sync_interval_minutes = MAX_AUTO_SYNC_INTERVAL_MINUTES + 1;
+        settings.normalize();
+        assert_eq!(settings.auto_sync_interval_minutes, DEFAULT_AUTO_SYNC_INTERVAL_MINUTES);
+    }
+
+    #[test]
+    fn tighten_retry_shrinks_long_interval_backoff_but_preserves_raising_and_exponential_floor() {
+        let anchor = 1_700_000_000_000i64;
+
+        // 3 天间隔失败 1 次后改小为 5 分钟：退避应从 3 天收紧为 5 分钟
+        let mut settings = CloudSyncSettings {
+            auto_sync_interval_minutes: 5,
+            status: SyncStatus {
+                last_attempt_at: Some(anchor),
+                retry_at: Some(anchor + 4_320 * 60_000),
+                consecutive_failures: 1,
+                ..SyncStatus::default()
+            },
+            ..CloudSyncSettings::default()
+        };
+        settings.tighten_retry_after_interval_change(4_320, 5);
+        assert_eq!(settings.status.retry_at, Some(anchor + 5 * 60_000));
+
+        // 5 分钟间隔连续失败 7 次（退避 60 分钟），调大为 15 分钟：不应反过来缩短到 15 分钟
+        let mut raised = CloudSyncSettings {
+            auto_sync_interval_minutes: 15,
+            status: SyncStatus {
+                last_attempt_at: Some(anchor),
+                retry_at: Some(anchor + 60 * 60_000),
+                consecutive_failures: 7,
+                ..SyncStatus::default()
+            },
+            ..CloudSyncSettings::default()
+        };
+        raised.tighten_retry_after_interval_change(5, 15);
+        assert_eq!(raised.status.retry_at, Some(anchor + 60 * 60_000));
+
+        // 30 分钟间隔连续失败 7 次（退避 60 分钟），改小为 5 分钟：仍应尊重 60 分钟指数退避下限
+        let mut reduced_with_failures = CloudSyncSettings {
+            auto_sync_interval_minutes: 5,
+            status: SyncStatus {
+                last_attempt_at: Some(anchor),
+                retry_at: Some(anchor + 60 * 60_000),
+                consecutive_failures: 7,
+                ..SyncStatus::default()
+            },
+            ..CloudSyncSettings::default()
+        };
+        reduced_with_failures.tighten_retry_after_interval_change(30, 5);
+        assert_eq!(reduced_with_failures.status.retry_at, Some(anchor + 60 * 60_000));
     }
 }
