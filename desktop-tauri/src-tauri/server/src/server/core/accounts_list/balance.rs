@@ -12,6 +12,7 @@ pub(super) fn summary<'a>(members: impl Iterator<Item = &'a Value>, records: &Ha
     let mut total = 0;
     let mut counted = 0;
     let mut failed = 0;
+    let mut verification_required = 0;
     let mut pending = 0;
     let mut uncountable = 0;
     let mut partial = 0;
@@ -26,7 +27,11 @@ pub(super) fn summary<'a>(members: impl Iterator<Item = &'a Value>, records: &Ha
         if account["isGuest"] == true { pending += 1; continue; }
         let Some(record) = records.get(routing::account_id(account).unwrap_or("")) else { pending += 1; continue; };
         if record.error.is_some() {
-            if matches!(record.code.as_deref(), Some("usage_not_configured" | "usage_unavailable")) { uncountable += 1; }
+            if crate::server::core::usage_query::is_verification_required(record.code.as_deref()) { verification_required += 1; }
+            else if matches!(
+                record.code.as_deref(),
+                Some("usage_not_configured" | "usage_unavailable" | "account_origin_authorization_required" | "account_origin_proxy_unsupported")
+            ) { uncountable += 1; }
             else { failed += 1; }
             continue;
         }
@@ -56,7 +61,8 @@ pub(super) fn summary<'a>(members: impl Iterator<Item = &'a Value>, records: &Ha
         + 86_400_000 - i64::from(offset) * 60_000;
     let today = packs.iter().filter(|pack| pack["expireAt"].as_i64().unwrap_or(0) < tomorrow).cloned().collect::<Vec<_>>();
     json!({ "counted": counted, "total": total, "sum": if counted > 0 && additive != Some(false) { Some((sum * 100.0).round() / 100.0) } else { None },
-        "unlimited": unlimited, "unit": unit, "failed": failed, "uncountable": uncountable, "pending": pending, "partial": partial,
+        "unlimited": unlimited, "unit": unit, "failed": failed, "verificationRequired": verification_required,
+        "uncountable": uncountable, "pending": pending, "partial": partial,
         "scope": if filtered { "filtered" } else { "group" }, "additive": additive != Some(false), "ratio": ratio,
         "expiring": { "count": packs.len(), "todayCount": today.len(), "amounts": amounts(&packs), "todayAmounts": amounts(&today) } })
 }
@@ -305,5 +311,36 @@ mod tests {
         let ratio = ratio_of(&legacy_rounded_only, None).expect("ratio");
         assert_eq!(ratio["percent"].as_f64(), Some(100.0));
         assert_eq!(ratio["windows"][0]["percent"].as_f64(), Some(100.0));
+    }
+
+    #[test]
+    fn verification_required_accounts_are_not_counted_as_failed() {
+        let accounts = vec![
+            json!({ "id": "a1", "provider": "antigravity" }),
+            json!({ "id": "a2", "provider": "antigravity" }),
+            json!({ "id": "a3", "provider": "antigravity" }),
+        ];
+        let mut records = std::collections::HashMap::new();
+        for (id, code) in [
+            ("a1", "usage_verification_required"),
+            ("a2", "antigravity_account_action"),
+            ("a3", "antigravity_service_restricted"),
+        ] {
+            records.insert(id.to_string(), crate::server::core::usage_records::UsageRecord {
+                usage: None,
+                error: Some("detail".to_string()),
+                diagnostics: None,
+                code: Some(code.to_string()),
+                remaining: None,
+                unlimited: false,
+                last_success_at: 0,
+                last_attempt_at: 1000,
+                query_config: String::new(),
+                query_request_id: String::new(),
+            });
+        }
+        let result = super::summary(accounts.iter(), &records, false, 1000, 0);
+        assert_eq!(result["verificationRequired"].as_u64(), Some(2));
+        assert_eq!(result["failed"].as_u64(), Some(1));
     }
 }

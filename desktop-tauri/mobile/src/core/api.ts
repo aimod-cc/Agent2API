@@ -786,7 +786,7 @@ export function fetchCustomProviders(signal?: AbortSignal): Promise<{ providers?
 
 export type AccountStatusFilter = 'all' | 'enabled' | 'disabled' | 'limited' | 'relogin' | 'expired'
 export type AccountExpiryFilter = 'all' | 'soon' | 'expired' | 'longlived'
-export type AccountUsageFilter = 'all' | 'has' | 'unqueried' | 'failed'
+export type AccountUsageFilter = 'all' | 'has' | 'verification' | 'unqueried' | 'failed'
 
 export type AccountQueryFilters = {
   q?: string

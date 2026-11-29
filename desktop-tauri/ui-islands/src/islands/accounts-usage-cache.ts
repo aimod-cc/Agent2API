@@ -1,7 +1,11 @@
 import { getStore } from './accounts-store'
 import { t } from '../i18n'
 import { formatTime, type AccountRecord, type UsageEntry } from './accounts-shared'
-import { mergeUsageQueryRow, usageFailureMessage, usageQueryFailureStatus, usageQueryNoticeOf, USAGE_NOT_CONFIGURED_CODE, type UsageQueryDiagnostics, type UsageQueryRow } from '../../../ui-shared/usage-query-state'
+import {
+  isUsageVerificationRequiredCode, mergeUsageQueryRow, usageFailureMessage, usageQueryFailureStatus,
+  usageQueryNoticeOf, usageQueryNoticeToneOf, USAGE_NOT_CONFIGURED_CODE,
+  type UsageQueryDiagnostics, type UsageQueryRow,
+} from '../../../ui-shared/usage-query-state'
 
 export const NOT_CONFIGURED_CODE = USAGE_NOT_CONFIGURED_CODE
 
@@ -16,13 +20,26 @@ export function markUsageStale(id: string): void {
   if (row) saveUsageRow({ ...row, stale: true })
 }
 
-export function usageFailureOf(entry: UsageEntry): { message: string; notConfigured: boolean; notice: string | null } | null {
+export function usageFailureOf(entry: UsageEntry): {
+  message: string
+  notConfigured: boolean
+  notice: string | null
+  noticeTone: 'warn' | 'muted'
+  verificationRequired: boolean
+} | null {
   if (entry === undefined || entry === null) return null
-  if (typeof entry === 'string') return { message: entry, notConfigured: false, notice: null }
+  if (typeof entry === 'string') {
+    return { message: entry, notConfigured: false, notice: null, noticeTone: 'muted', verificationRequired: false }
+  }
   if (!entry.error) return null
-  return { message: usageFailureMessage({ error: String(entry.error), code: entry.code as UsageQueryRow['code'],
-    diagnostics: entry.diagnostics as UsageQueryDiagnostics | undefined }, t), notConfigured: entry.code === NOT_CONFIGURED_CODE,
-    notice: usageQueryNoticeOf(entry.code, t) }
+  return {
+    message: usageFailureMessage({ error: String(entry.error), code: entry.code as UsageQueryRow['code'],
+      diagnostics: entry.diagnostics as UsageQueryDiagnostics | undefined }, t),
+    notConfigured: entry.code === NOT_CONFIGURED_CODE,
+    notice: usageQueryNoticeOf(entry.code, t),
+    noticeTone: usageQueryNoticeToneOf(entry.code),
+    verificationRequired: isUsageVerificationRequiredCode(entry.code),
+  }
 }
 
 function object(value: unknown): Record<string, unknown> | null {
