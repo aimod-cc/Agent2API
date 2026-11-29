@@ -1319,7 +1319,12 @@ fn attach_cors(headers: &mut axum::http::HeaderMap) {
 async fn require_api_key(mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     if path.starts_with("/v1/") {
-        let access = if path == "/v1/messages/count_tokens" {
+        // `GET /v1/responses` 是 WebSocket 握手入口（或返回 426 的普通探针），
+        // 握手阶段只验 Key 有效性，不预占单次调用的用量租约；每轮真实
+        // `response.create` 对话由 `responses_ws` 逐轮执行 `authenticate_call`。
+        let is_responses_ws_handshake =
+            path == "/v1/responses" && *request.method() == Method::GET;
+        let access = if path == "/v1/messages/count_tokens" || is_responses_ws_handshake {
             api::model_access::authenticate(request.headers(), "")
         } else {
             api::model_access::authenticate_call(request.headers(), "")
