@@ -24,12 +24,12 @@ export function newRouteId() {
 export function routeGroupFieldsError(fields: RoutingGroupFields, reserved: string[], originalModel = '') {
   const alias = normalizeRouteModel(fields.model)
   if (!fields.name.trim() || !alias) return t('请填写组名和对外模型 ID')
-  if (Array.from(alias).length > 256 || /[\u0000-\u001f\u007f]/.test(alias)) return t('对外模型 ID 格式不正确')
+  if (Array.from(alias).length > 256 || /[\u0000-\u001f\u007f-\u009f]/.test(alias)) return t('对外模型 ID 格式不正确')
   if (reserved.some(value => normalizeRouteModel(value) === alias && normalizeRouteModel(value) !== normalizeRouteModel(originalModel))) {
     return t('对外模型 ID 已被占用，请换一个名称')
   }
   const matchers = normalizedMatchers(fields)
-  if (matchers.length > 64 || matchers.some(matcher => !matcher.pattern || Array.from(matcher.pattern).length > 256 || /[\u0000-\u001f\u007f]/.test(matcher.pattern))) {
+  if (matchers.length > 64 || matchers.some(matcher => !matcher.pattern || Array.from(matcher.pattern).length > 256 || /[\u0000-\u001f\u007f-\u009f]/.test(matcher.pattern))) {
     return t('匹配文本不能为空，最长 256 个字符，最多添加 64 条规则')
   }
   if (new Set(matchers.map(matcher => `${matcher.mode}\0${matcher.pattern}`)).size !== matchers.length) {
