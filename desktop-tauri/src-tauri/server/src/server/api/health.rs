@@ -59,6 +59,7 @@ pub async fn handle(State(state): State<ServerState>) -> Response {
         "status": if healthy { "ok" } else { "degraded" },
         "transport": "upstream-api",
         "product": "WorkBuddy",
+        "version": env!("CARGO_PKG_VERSION"),
         "upstreamConfigured": healthy,
         "upstreamBaseUrl": summary.get("baseUrl").cloned().unwrap_or(Value::Null),
         "authSource": summary.get("authSource").cloned().unwrap_or(Value::Null),

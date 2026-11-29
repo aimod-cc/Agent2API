@@ -93,6 +93,9 @@ fn launched_by_autostart() -> bool {
     std::env::args().any(|arg| arg == AUTOSTART_FLAG)
 }
 
+/// 启动期提示长时间未确认时强制结束的上限（理由见 `startup_notice`）。
+const FORCE_EXIT_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// 启动期致命错误的用户提示与收尾：显示可读原因 → 结束进程。
 ///
 /// ── 为什么不是 `return Err(...)` ─────────────────────────────
@@ -101,6 +104,51 @@ fn launched_by_autostart() -> bool {
 /// 「旧数据在哪、为什么失败、怎么恢复」这些关键信息。这里改为显式路径：
 /// 错误原样（含路径与系统错误，不含文件内容）走控制台 + 原生错误对话框，
 /// 用户确认后以非零码结束进程，全程不写任何配置文件。
+///
+/// 对话框的显示方式与看门狗见 [`startup_notice`]，本函数与「另一份实例已在
+/// 运行」的提示（`refuse_duplicate_instance`）共用它。
+///
+/// 两条分支都在任何后端启动前登记专用退出状态，不为了退出再初始化库或插件。
+fn report_startup_failure(app: &tauri::AppHandle, error: &str) {
+    // 控制台诊断保持原有语言和内容；只有面向用户的原生对话框参与本地化。
+    let log_message = format!(
+        "Agent2API 启动已中止：{error}\n\n\
+         本次未改动、未删除任何旧数据，也未创建新配置目录。\
+         排除原因（磁盘空间、文件占用、权限）后重新打开本程序即可自动重试迁移。"
+    );
+    eprintln!("[Startup] ❌ {log_message}");
+    startup_notice(
+        app,
+        native_ui::text(native_ui::TextKey::StartupFailureTitle),
+        native_ui::startup_failure_message(error),
+        MessageDialogKind::Error,
+    );
+}
+
+/// 本程序的另一份实例已在别的登录会话里运行：结束本次启动（issue #737）。
+///
+/// 开机自启触发的那一份静默退出 —— 用户没有主动打开，没有可提示的对象，
+/// 退出码取 0，与单实例插件拦下同会话的重复启动时一致。用户手动打开的弹
+/// 一次提示：必须说清「网关已经在跑、只是不在这个会话里」，否则用户看到的
+/// 是「点了图标没反应」。
+///
+/// 调用点只排在配置目录迁移与首次读设置之后（端口取自设置），早于其余
+/// 一切初始化：此时没有窗口、托盘和后端。
+fn refuse_duplicate_instance(app: &tauri::AppHandle, sibling_pid: u32) {
+    if launched_by_autostart() {
+        eprintln!("[Startup] 本程序的另一份实例已在运行（PID {sibling_pid}），本次自启不重复启动");
+        std::process::exit(0);
+    }
+    eprintln!("[Startup] 本程序的另一份实例已在运行（PID {sibling_pid}），本次启动已取消");
+    startup_notice(
+        app,
+        native_ui::text(native_ui::TextKey::DuplicateInstanceTitle),
+        native_ui::text(native_ui::TextKey::DuplicateInstanceMessage).to_string(),
+        MessageDialogKind::Info,
+    );
+}
+
+/// 启动期的「一次提示 → 退出」：只给后端、窗口与托盘都还不存在的分支用。
 ///
 /// ── 对话框为什么用非阻塞 `show` ─────────────────────────────
 /// setup 钩子跑在主线程上，`blocking_show` 的文档明确要求不能在主线程调用
@@ -113,26 +161,13 @@ fn launched_by_autostart() -> bool {
 /// 没有托盘、却仍占着单实例锁」的僵尸：用户再点图标只会把消息发给这个
 /// 隐形进程，永远启动不起来。看门狗保证失败路径一定有终点；超时足够长
 /// （5 分钟），正常用户读提示的时间远小于它。
-///
-/// 迁移失败分支在任何后端启动前登记专用退出状态；不为了退出再初始化库或插件。
-/// 五分钟看门狗仅保留在这个无后端、无窗口和无托盘的启动失败分支。
-fn report_startup_failure(app: &tauri::AppHandle, error: &str) {
-    /// 用户长时间不确认时强制结束的上限
-    const FORCE_EXIT_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
-
-    // 控制台诊断保持原有语言和内容；只有面向用户的原生对话框参与本地化。
-    let log_message = format!(
-        "Agent2API 启动已中止：{error}\n\n\
-         本次未改动、未删除任何旧数据，也未创建新配置目录。\
-         排除原因（磁盘空间、文件占用、权限）后重新打开本程序即可自动重试迁移。"
-    );
+fn startup_notice(app: &tauri::AppHandle, title: &str, message: String, kind: MessageDialogKind) {
     exit::mark_startup_failure(app);
-    eprintln!("[Startup] ❌ {log_message}");
     let handle = app.clone();
     app.dialog()
-        .message(native_ui::startup_failure_message(error))
-        .title(native_ui::text(native_ui::TextKey::StartupFailureTitle))
-        .kind(MessageDialogKind::Error)
+        .message(message)
+        .title(title)
+        .kind(kind)
         .buttons(MessageDialogButtons::OkCustom(
             native_ui::text(native_ui::TextKey::Ok).to_string(),
         ))
@@ -140,7 +175,7 @@ fn report_startup_failure(app: &tauri::AppHandle, error: &str) {
 
     std::thread::spawn(|| {
         std::thread::sleep(FORCE_EXIT_AFTER);
-        eprintln!("[Startup] ⚠️  错误提示长时间未确认，强制结束本次启动");
+        eprintln!("[Startup] ⚠️  提示长时间未确认，强制结束本次启动");
         std::process::exit(1);
     });
 }
@@ -282,6 +317,11 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // 启动期已被拒绝（目录迁移失败 / 另一登录会话已有实例）：当前进程没有后端
+            // 与托盘，只在等用户确认原生提示后退出，不能再唤出空主窗口。
+            if exit::early_failure(&app.state::<AppState>()) {
+                return;
+            }
             #[cfg(target_os = "linux")]
             if _args.iter().any(|arg| arg == graphics::COMPATIBILITY_FLAG) {
                 graphics::confirm_compatibility_restart(app);
@@ -405,6 +445,18 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 state.window.set_close_to_tray(app_settings.close_to_tray);
                 state.window.set_lightweight(app_settings.lightweight_mode);
+            }
+
+            // ── 另一份实例已在别的登录会话里运行（issue #737）──────────
+            // 单实例互斥体属于登录会话内的命名空间：同一用户注销后重新登录
+            // （或被远程桌面工具注销后重连）时，开机自启会在新会话里再拉起一份，
+            // 插件拦不住。必须赶在其余一切初始化之前拦下 —— 两份实例会同时
+            // 打开同一份数据库与插件注册表，而「清理旧版网关」的旧判定认不出
+            // 它是自己人，会把正在服务的那一份强制结束（见 backend::instance）。
+            // 端口取自设置，所以只能排在配置目录迁移与首次读设置之后。
+            if let Some(sibling_pid) = backend::duplicate_instance() {
+                refuse_duplicate_instance(&handle, sibling_pid);
+                return Ok(());
             }
 
             // ── 旧「当前用户」级安装的清理 + 自启登记刷新（1.x → perMachine 迁移）──
