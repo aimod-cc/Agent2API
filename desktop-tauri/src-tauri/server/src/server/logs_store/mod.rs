@@ -151,6 +151,17 @@ pub struct Query {
     pub end: Option<i64>,
 }
 
+impl Query {
+    /// 是否带了**生效**的筛选条件（DELETE 的护栏判据：一个都没带 = 全清）。
+    ///
+    /// 判据取自过滤计划本身，与查询、删除共用同一份：护栏只认进了过滤计划的条件，
+    /// `level=debug` 这种不收窄的参数不算（见 `sql::FilterPlan::is_empty`）。进了
+    /// WHERE 的区间如果是恒真的（例如 `sinceId=0`），护栏拦不住，与改动前一致。
+    pub fn has_filters(&self) -> bool {
+        !sql::FilterPlan::of(self).is_empty()
+    }
+}
+
 pub(crate) fn normalize_level(value: &str) -> String {
     let lower = value.trim().to_lowercase();
     if matches!(lower.as_str(), "verbose" | "trace") {
@@ -636,4 +647,76 @@ pub struct NewEntry<'a> {
     pub message: &'a str,
     pub data: Option<&'a Value>,
     pub ts: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    //! `DELETE /api/logs` 的护栏判据（[`Query::has_filters`]）。
+    //!
+    //! 护栏要挡的是「看着带了筛选、实际一条都筛不掉」的请求：那种请求走
+    //! `clear_where` 就是全清，必须回到显式 `all=1` 那道门。handler 依赖的
+    //! 全局日志库是进程级单例（`logging::init_store` 的 OnceLock），用例驱动
+    //! 不了它，所以钉在判据本身上。
+
+    use super::*;
+
+    fn query_with_level(level: &str) -> Query {
+        Query {
+            level: Some(level.to_string()),
+            ..Default::default()
+        }
+    }
+
+    /// `level=debug` 的 rank 是 0：不产生 WHERE 片段，Rust 侧的 `>= 0` 也恒真，
+    /// 一条都筛不掉 —— 对删除来说它就是全清，不能当成「有筛选」放过护栏。
+    #[test]
+    fn clear_guard_level_debug_is_not_a_filter() {
+        assert!(
+            !query_with_level("debug").has_filters(),
+            "level=debug 筛不掉任何一条日志，不带 all=1 时必须被护栏拦下"
+        );
+    }
+
+    /// 同一个缺口换一种写法（大小写 / 首尾空白）：过滤计划会先归一化，
+    /// 护栏不能只认字面的 `debug`。
+    #[test]
+    fn clear_guard_normalized_level_debug_is_not_a_filter() {
+        assert!(
+            !query_with_level(" Debug ").has_filters(),
+            "归一化后仍是 debug，同样筛不掉任何一条日志"
+        );
+    }
+
+    /// 不带任何筛选 = 全清，必须显式 `all=1`。
+    #[test]
+    fn clear_guard_empty_query_is_not_filtered() {
+        assert!(!Query::default().has_filters());
+    }
+
+    /// 关键词不下推 SQL、只在 Rust 侧筛：它是实实在在的筛选，
+    /// 护栏不能因为「没有 WHERE 片段」就把它打回全清。
+    #[test]
+    fn clear_guard_keyword_only_is_a_filter() {
+        let query = Query {
+            keyword: Some("timeout".to_string()),
+            ..Default::default()
+        };
+        assert!(query.has_filters());
+    }
+
+    /// debug 视图同样只在 Rust 侧筛（只留 debug 行）。
+    #[test]
+    fn clear_guard_debug_view_only_is_a_filter() {
+        let query = Query {
+            view: LogView::Debug,
+            ..Default::default()
+        };
+        assert!(query.has_filters());
+    }
+
+    /// `level=info` 及以上会下推 SQL，是正常的筛选。
+    #[test]
+    fn clear_guard_level_info_is_a_filter() {
+        assert!(query_with_level("info").has_filters());
+    }
 }
