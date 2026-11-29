@@ -82,7 +82,7 @@ pub fn wrap(
             };
             match item {
                 Some(Ok(bytes)) => {
-                    state.telemetry.note_first_frame();
+                    state.telemetry.note_transport_frame();
                     if let Err(error) = state.feed(&bytes) { state.fail(error); }
                 }
                 Some(Err(error)) => state.fail(failed(format!("网页响应中断，未返回工具调用：{error}"))),

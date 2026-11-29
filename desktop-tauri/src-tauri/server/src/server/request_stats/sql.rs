@@ -82,7 +82,7 @@ pub(super) const REQUEST_COLUMNS: &str = "id, ts, model, account_id, account_nam
      client_reasoning, upstream_reasoning, phase, phase_started_at, is_test, route, client, \
      api_key_id, api_key_name, api_key_source, credit, client_evidence, \
      cache_creation_tokens, cache_creation_1h_tokens, cost_usd, privacy_hits, origin, \
-     client_protocol, upstream_protocol";
+     client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms";
 
 /// 列表页轻量查询列：跳过四个大 JSON 文本列，仅在 SQL 里判定极轻量布尔/字符串提示，
 /// 彻底省掉整页行上的 JSON 解析与超大对象序列化开销。
@@ -111,7 +111,8 @@ pub(super) const REQUEST_LIST_SELECT: &str = "row_id, id, ts, model, account_id,
      CASE WHEN privacy_hits <> '' AND privacy_hits <> '[]' AND instr(privacy_hits, '\"block\"') > 0 THEN 'block' \
           WHEN privacy_hits <> '' AND privacy_hits <> '[]' AND instr(privacy_hits, '\"mask\"') > 0 THEN 'mask' \
           WHEN privacy_hits <> '' AND privacy_hits <> '[]' AND instr(privacy_hits, '\"warn\"') > 0 THEN 'warn' \
-          ELSE '' END AS privacy_action, origin, client_protocol, upstream_protocol";
+          ELSE '' END AS privacy_action, origin, client_protocol, upstream_protocol, \
+     is_stream, reasoning_tokens, decode_tokens, decode_ms";
 
 // `request_daily`（按天聚合）那一支的列常量、编解码与读-改-写语句在
 // `daily.rs` —— 两张表的语句分文件后各自独立演化。
@@ -194,6 +195,10 @@ pub(super) fn decode_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
         origin: row.get(35)?,
         client_protocol: row.get(36)?,
         upstream_protocol: row.get(37)?,
+        is_stream: row.get::<_, Option<i64>>(38)?.map(|value| value != 0),
+        reasoning_tokens: row.get::<_, Option<i64>>(39)?.unwrap_or(0),
+        decode_tokens: row.get(40)?,
+        decode_ms: row.get(41)?,
     })
 }
 
@@ -243,6 +248,10 @@ pub(super) fn decode_request_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<R
         origin: row.get(41)?,
         client_protocol: row.get(42)?,
         upstream_protocol: row.get(43)?,
+        is_stream: row.get::<_, Option<i64>>(44)?.map(|value| value != 0),
+        reasoning_tokens: row.get::<_, Option<i64>>(45)?.unwrap_or(0),
+        decode_tokens: row.get(46)?,
+        decode_ms: row.get(47)?,
     })
 }
 
@@ -612,7 +621,7 @@ pub(super) fn select_detail_by_row_id(
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params![row_id])?;
     let Some(row) = rows.next()? else { return Ok(None); };
-    Ok(Some((row.get(38)?, decode_request(row)?)))
+    Ok(Some((row.get(42)?, decode_request(row)?)))
 }
 
 pub(super) fn select_detail_by_id(
@@ -627,7 +636,7 @@ pub(super) fn select_detail_by_id(
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params![id, ts])?;
     let Some(row) = rows.next()? else { return Ok(None); };
-    Ok(Some((row.get(38)?, decode_request(row)?)))
+    Ok(Some((row.get(42)?, decode_request(row)?)))
 }
 
 /// 取区间 `[from_ms, to_ms]` 内的**完整明细**，按写入顺序（ts 升序、同 ts 按 row_id）。
@@ -676,7 +685,7 @@ pub(super) const REQUEST_REPRICE_COLUMNS: &str = "id, ts, model, account_id, acc
           ELSE NULL END AS route, \
      client, api_key_id, api_key_name, api_key_source, credit, client_evidence, \
      cache_creation_tokens, cache_creation_1h_tokens, cost_usd, '[]' AS privacy_hits, origin, \
-     client_protocol, upstream_protocol";
+     client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms";
 
 pub(super) fn select_between_with_row_id(
     conn: &Connection,
@@ -693,7 +702,7 @@ pub(super) fn select_between_with_row_id(
     let mut rows = stmt.query(params![from_ms, to_ms])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        let row_id: i64 = row.get(38)?;
+        let row_id: i64 = row.get(42)?;
         out.push((row_id, decode_request(row)?));
     }
     Ok(out)
@@ -900,7 +909,8 @@ pub(super) fn update_running_request(
          is_test = ?22, route = ?23, client = ?24, \
          api_key_id = ?25, api_key_name = ?26, api_key_source = ?27, credit = ?28, client_evidence = ?29, \
          cache_creation_tokens = ?30, cache_creation_1h_tokens = ?31, cost_usd = ?32, privacy_hits = ?33, \
-         origin = ?34, client_protocol = ?35, upstream_protocol = ?36 \
+         origin = ?34, client_protocol = ?35, upstream_protocol = ?36, \
+         is_stream = ?37, reasoning_tokens = ?38, decode_tokens = ?39, decode_ms = ?40 \
          WHERE id = ?1 AND status = 0",
         params![
             entry.id,
@@ -943,6 +953,10 @@ pub(super) fn update_running_request(
             entry.origin,
             entry.client_protocol,
             entry.upstream_protocol,
+            entry.is_stream.map(|value| value as i64),
+            entry.reasoning_tokens,
+            entry.decode_tokens,
+            entry.decode_ms,
         ],
     )
 }
@@ -971,9 +985,10 @@ pub(super) fn insert_request(conn: &Connection, entry: &RequestEntry) -> rusqlit
          sensitive_hits, client_reasoning, upstream_reasoning, is_test, route, client, \
          api_key_id, api_key_name, api_key_source, credit, client_evidence, \
          cache_creation_tokens, cache_creation_1h_tokens, cost_usd, privacy_hits, origin, \
-         client_protocol, upstream_protocol) \
+         client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-         ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)",
+         ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, \
+         ?37, ?38, ?39, ?40)",
         params![
             entry.id,
             entry.ts,
@@ -1011,6 +1026,10 @@ pub(super) fn insert_request(conn: &Connection, entry: &RequestEntry) -> rusqlit
             entry.origin,
             entry.client_protocol,
             entry.upstream_protocol,
+            entry.is_stream.map(|value| value as i64),
+            entry.reasoning_tokens,
+            entry.decode_tokens,
+            entry.decode_ms,
         ],
     )?;
     Ok(())

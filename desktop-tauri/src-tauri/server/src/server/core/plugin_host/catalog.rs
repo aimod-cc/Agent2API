@@ -608,6 +608,7 @@ async fn apply_automatic_tracked(
             pack.support_state == super::PackSupportState::Supported
                 && pack.enabled
                 && pack.signed
+                && matches!(pack.source, super::install::PackInstallSource::Official)
                 && entry["version"].as_str().is_some_and(|version| {
                     crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
                 })
@@ -655,6 +656,7 @@ pub fn spawn() {
                 if let Err(error) = refresh(false).await {
                     logging::verbose("[Plugin]", &format!("插件自动检查：{error}"));
                 }
+                super::third_party::catalog::refresh_all(false).await;
             }
             tokio::select! {
                 _ = signal().notified() => {},

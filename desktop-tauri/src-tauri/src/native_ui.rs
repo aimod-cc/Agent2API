@@ -54,6 +54,8 @@ pub(crate) enum TextKey {
     CompatibilityRestartFailed,
     StartupFailureTitle,
     StartupFailureMessage,
+    DuplicateInstanceTitle,
+    DuplicateInstanceMessage,
     ExitFailureTitle,
     ExitCleanupFailed,
     ExitActionFailed,
@@ -82,7 +84,7 @@ pub(crate) enum TextKey {
 
 impl TextKey {
     #[cfg(test)]
-    const ALL: [Self; 31] = [
+    const ALL: [Self; 33] = [
         Self::TrayShowMain,
         Self::TrayCheckUpdate,
         Self::TrayQuit,
@@ -91,6 +93,8 @@ impl TextKey {
         Self::CompatibilityRestartFailed,
         Self::StartupFailureTitle,
         Self::StartupFailureMessage,
+        Self::DuplicateInstanceTitle,
+        Self::DuplicateInstanceMessage,
         Self::ExitFailureTitle,
         Self::ExitCleanupFailed,
         Self::ExitActionFailed,
@@ -218,6 +222,22 @@ pub(crate) fn text_for(locale: Locale, key: TextKey) -> &'static str {
             "Agent2API の起動を中止しました：{error}\n\n既存のデータの変更・削除は行わず、新しい設定ディレクトリも作成していません。原因（ディスク容量、ファイルの占有、権限）を解決してからアプリを再度開くと、移行が自動的に再試行されます。",
             "Agent2API 시작이 중단되었습니다: {error}\n\n기존 데이터를 변경하거나 삭제하지 않았으며 새 구성 디렉터리도 만들지 않았습니다. 원인(디스크 공간, 파일 사용 중, 권한)을 해결한 후 프로그램을 다시 열면 마이그레이션이 자동으로 다시 시도됩니다.",
             "A inicialização do Agent2API foi interrompida: {error}\n\nNenhum dado existente foi alterado ou excluído e nenhum novo diretório de configuração foi criado. Resolva a causa (espaço em disco, arquivos em uso ou permissões) e abra o programa novamente para tentar a migração automaticamente.",
+        ],
+        TextKey::DuplicateInstanceTitle => [
+            "Agent2API 已在运行",
+            "Agent2API 已在執行",
+            "Agent2API Is Already Running",
+            "Agent2API は既に実行されています",
+            "Agent2API가 이미 실행 중입니다",
+            "O Agent2API já está em execução",
+        ],
+        TextKey::DuplicateInstanceMessage => [
+            "本程序已在另一个登录会话中运行（例如另一个远程桌面连接），同一时间只能运行一份。本会话不再重复启动，已在运行的网关不受影响。",
+            "本程式已在另一個登入工作階段中執行（例如另一個遠端桌面連線），同一時間只能執行一份。本工作階段不再重複啟動，已在執行的閘道不受影響。",
+            "Agent2API is already running in another sign-in session (for example, another Remote Desktop connection), and only one instance can run at a time. It was not started again in this session; the running gateway is unaffected.",
+            "Agent2API は別のサインイン セッション（別のリモート デスクトップ接続など）で既に実行されており、同時に実行できるのは 1 つだけです。このセッションでは再度起動しません。実行中のゲートウェイには影響しません。",
+            "Agent2API가 다른 로그인 세션(예: 다른 원격 데스크톱 연결)에서 이미 실행 중이며 한 번에 하나만 실행할 수 있습니다. 이 세션에서는 다시 시작하지 않습니다. 실행 중인 게이트웨이에는 영향이 없습니다.",
+            "O Agent2API já está em execução em outra sessão de logon (por exemplo, outra conexão de Área de Trabalho Remota), e apenas uma instância pode ser executada por vez. Ele não foi iniciado novamente nesta sessão; o gateway em execução não é afetado.",
         ],
         TextKey::ExitFailureTitle => [
             "Agent2API 未完成退出操作",

@@ -4,6 +4,7 @@ import {
   kindLabels,
   ruleLabel,
   scopeLabels,
+  toErrorRule,
   type CooldownMode,
   type CooldownScope,
   type ErrorAction,
@@ -107,14 +108,14 @@ export function RoutingErrorRuleSheet({
       setError(t('冷却时间需为 1–86400 秒，上限不能小于首次时间。'))
       return
     }
-    onSave({
+    onSave(toErrorRule({
       ...draft,
       name: draft.name.trim(),
       provider: draft.provider.trim(),
       code: draft.code.trim(),
       model: draft.model.trim(),
       statuses: [...new Set(vals.map(Number))],
-    })
+    }))
     onClose()
   }
 

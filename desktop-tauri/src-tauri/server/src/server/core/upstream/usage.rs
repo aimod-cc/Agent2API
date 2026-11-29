@@ -71,6 +71,7 @@ pub struct UsageTokens {
     pub cache_read: i64,
     pub cache_creation: i64,
     pub cache_creation_1h: i64,
+    pub reasoning: i64,
     pub credit: Option<f64>,
 }
 
@@ -115,6 +116,7 @@ pub fn extract_usage(usage: &Value) -> Option<UsageTokens> {
         cache_read: tokens.cache_read.unwrap_or(0).saturating_add(tokens.deferred_cache_read.unwrap_or(0)),
         cache_creation: tokens.cache_creation.unwrap_or(0).saturating_add(tokens.deferred_cache_write.unwrap_or(0)),
         cache_creation_1h: tokens.cache_creation_1h.unwrap_or(0),
+        reasoning: tokens.reasoning.unwrap_or(0),
         credit: usage.as_object().and_then(|object| first_amount(object, CREDIT_KEYS)),
     })
 }
@@ -275,6 +277,7 @@ pub struct TelemetrySnapshot {
     pub cache_read_tokens: i64,
     pub cache_creation_tokens: i64,
     pub cache_creation_1h_tokens: i64,
+    pub reasoning_tokens: i64,
     /// 上游按请求上报的**积分消耗**（WorkBuddy 的 `usage.credit`；`None` = 这一家
     /// 不提供该读数，落库为 NULL，前端显示「—」而不是 0）。
     ///
@@ -282,19 +285,15 @@ pub struct TelemetrySnapshot {
     /// 终态记账只保留最后那次上游 `usage` 里的值（与 prompt / completion 同源）。
     pub credit: Option<f64>,
     pub quota_channel: String,
-    /// 上游首帧到达的**绝对时刻**（毫秒 Unix 时间戳；None = 全程没有帧到达，
-    /// 例如转发前就失败 / 请求尚未开始下发）。
-    ///
-    /// 为什么存绝对时刻而不是相对耗时：采集点（响应流）与记账点（请求收尾）
-    /// 分布在两处，「请求开始时刻」只有记账点知道 —— 存绝对值让采集点完全
-    /// 不需要知道口径，减法在记账点做一次（`record_entry`），与 durationMs
-    /// 用同一个 `started_at`，两列的参考点不可能各说各话。
-    ///
-    /// 对应 OmniProxy 请求日志的 `ttfb_ms`（time to first byte）：它回答
-    /// 「上游多久开始吐内容」，把「等上游出首字」与「生成完整段内容」两段
-    /// 耗时分开 —— 只有 durationMs 时，一个 30 秒的请求看不出是上游慢
-    /// 还是内容长。
+    /// 上游首字/首帧到达的**绝对时刻**（毫秒 Unix 时间戳；流式场景由首个真实内容帧写入，
+    /// 非流式或空内容流退回传输首帧 `first_frame_at`）。
     pub first_response_at: Option<i64>,
+    /// 传输层首个字节到达的绝对时刻（仅作无内容增量时的首响兜底，不直接触发流式阶段）。
+    pub first_frame_at: Option<i64>,
+    /// 流式响应首个真实内容增量（正文/思考/工具调用）到达的绝对时刻。
+    pub first_content_at: Option<i64>,
+    /// 流式响应结束时由 `StreamTimingTracker` 提交的紧凑采样摘要。
+    pub stream_timing: Option<super::stream_timing::StreamTimingSummary>,
     /// 当前所处的转发阶段（见 [`LogPhase`]；槽位一建出来就是「连接中」）。
     ///
     /// 只在**在途**期间有意义：收尾记账不把它写进明细（终态行的 `phase` 列
@@ -650,7 +649,8 @@ impl RequestTelemetry {
     }
 
     pub(super) fn response_started(&self) -> bool {
-        self.lock().first_response_at.is_some()
+        let guard = self.lock();
+        guard.first_response_at.is_some() || guard.first_frame_at.is_some()
     }
 
     /// 本条请求是否已被手动终止（循环顶的同步判据；令牌缺省时恒 false）
@@ -1014,25 +1014,53 @@ impl RequestTelemetry {
         guard.cache_read_tokens = tokens.cache_read;
         guard.cache_creation_tokens = tokens.cache_creation;
         guard.cache_creation_1h_tokens = tokens.cache_creation_1h;
+        guard.reasoning_tokens = tokens.reasoning;
         guard.credit = tokens.credit;
     }
 
-    /// 记一次「上游首帧已到达」。
-    ///
-    /// **首次为准**（与 note_error 相同、与 report_usage 相反）：首帧只有一次，
-    /// 重跑计数只会把「第一个字节什么时候到的」改写成「后来某次调用的时刻」。
-    /// 采集点在响应流上（Streaming 的 RecordingStream / 聚合的第一个 chunk），
-    /// 同一条流上会被反复调用，幂等性由这里的 None 判断保证。
-    ///
-    /// ── 阶段为什么不受「首次为准」限制 ──────────────────────────
-    /// 首帧事实只有一次（首响那一列），但阶段是**当前状态**：换号重试之后
-    /// 新的一轮同样要回到「响应中」。所以阶段切换在 if **之外** ——
-    /// 第二次及以后的首帧都该把阶段推回来（`enter_phase` 对同阶段是空操作，
-    /// 所以流式路径每帧的调用不会造成重复写库）。
+    /// 记一次「上游传输层首字节已到达」（仅作兜底，不提前锁死语义首字，也不切流式阶段）。
+    pub fn note_transport_frame(&self) {
+        let mut guard = self.lock();
+        if guard.first_frame_at.is_none() {
+            guard.first_frame_at = Some(logging::now_ms());
+        }
+    }
+
+    /// 记一次「流式首个真实内容增量已到达」（跳过空壳与心跳事件）。
+    pub fn note_first_content(&self, at_ms: i64) {
+        let mut guard = self.lock();
+        if guard.first_content_at.is_none() {
+            guard.first_content_at = Some(at_ms);
+            guard.first_response_at = Some(at_ms);
+        }
+        if guard.first_frame_at.is_none() {
+            guard.first_frame_at = Some(at_ms);
+        }
+        self.enter_phase(&mut guard, LogPhase::Streaming);
+        self.flush_live(&guard);
+    }
+
+    /// 流结束时写入紧凑采样摘要（若摘要含语义首字，同步校准 `first_content_at` 与 `first_response_at`）。
+    pub fn commit_stream_timing(&self, summary: super::stream_timing::StreamTimingSummary) {
+        let mut guard = self.lock();
+        if let Some(at) = summary.first_content_at {
+            if guard.first_content_at.is_none() {
+                guard.first_content_at = Some(at);
+            }
+            guard.first_response_at = guard.first_content_at;
+        }
+        guard.stream_timing = Some(summary);
+    }
+
+    /// 记一次「上游首帧已到达」（非流式 JSON / 图片等无内容增量流的路径使用）。
     pub fn note_first_frame(&self) {
         let mut guard = self.lock();
+        let now = logging::now_ms();
+        if guard.first_frame_at.is_none() {
+            guard.first_frame_at = Some(now);
+        }
         if guard.first_response_at.is_none() {
-            guard.first_response_at = Some(logging::now_ms());
+            guard.first_response_at = Some(now);
         }
         // 阶段：首帧到了 → 响应中
         self.enter_phase(&mut guard, LogPhase::Streaming);

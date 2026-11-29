@@ -33,7 +33,8 @@ const PATH: &str = "/v2/chat/completions";
 const ORIGINS: [&str; 3] = [
     "https://www.workbuddy.cn", "https://copilot.tencent.com", "https://wb.tencentbuddy.com",
 ];
-pub(in crate::server::core::plugin_host) const MAX_BODY: usize = 14 * 1024 * 1024;
+/// 固定入口接受的对话正文字节数，与插件通道的单条消息上限对齐；超限在发往上游前拦下并给出可读原因。
+pub(in crate::server::core::plugin_host) const MAX_BODY: usize = 128 * 1024 * 1024;
 const MAX_ENCODED: usize = ((MAX_BODY + 2) / 3) * 4;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_NODES: usize = 65_536;

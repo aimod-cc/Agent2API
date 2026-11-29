@@ -635,6 +635,27 @@ pub(super) fn build_accounts(totals: &[AccountAccum]) -> Vec<Value> {
 /// 序列化失败理论上不可能（字段全是 i64 / String / Option<String>），但仍然
 /// 不做 unwrap（panic=abort 下会带走整个应用）：退化成一个空对象，
 /// 前端那一行显示空白，比进程消失好。
+fn resolve_display_protocols<'a>(
+    origin: &str,
+    client: &str,
+    provider: &str,
+    client_protocol: &'a str,
+    upstream_protocol: &'a str,
+) -> (&'a str, &'a str) {
+    if !client_protocol.is_empty() || !upstream_protocol.is_empty() {
+        return (client_protocol, upstream_protocol);
+    }
+    if origin == super::record::ORIGIN_LOCAL_DIRECT {
+        let fallback = crate::server::core::local_direct::protocol::default_local_direct_protocol(
+            client, provider,
+        );
+        if !fallback.is_empty() {
+            return (fallback, fallback);
+        }
+    }
+    (client_protocol, upstream_protocol)
+}
+
 pub(super) fn entry_json(
     entry: &RequestEntry,
     pricing: &crate::server::core::model_pricing::ModelPricingSettings,
@@ -680,6 +701,15 @@ pub(super) fn entry_json(
                 None => Value::Null,
             },
         );
+        let (client_protocol, upstream_protocol) = resolve_display_protocols(
+            &entry.origin,
+            &entry.source.client,
+            &entry.provider,
+            &entry.client_protocol,
+            &entry.upstream_protocol,
+        );
+        object.insert("clientProtocol".into(), json!(client_protocol));
+        object.insert("upstreamProtocol".into(), json!(upstream_protocol));
         object.insert("costUsd".to_string(), json!(cost_usd));
         object.insert("costPriced".to_string(), Value::Bool(priced));
         object.insert("priceSource".to_string(), json!(price_source));
@@ -770,9 +800,20 @@ pub(super) fn list_entry_json(
     if !row.client_user_agent.is_empty() {
         object.insert("clientUserAgent".into(), Value::String(row.client_user_agent.clone()));
     }
+    let (client_protocol, upstream_protocol) = resolve_display_protocols(
+        &row.origin,
+        &row.client,
+        &row.provider,
+        &row.client_protocol,
+        &row.upstream_protocol,
+    );
     object.insert("origin".into(), json!(row.origin));
-    object.insert("clientProtocol".into(), json!(row.client_protocol));
-    object.insert("upstreamProtocol".into(), json!(row.upstream_protocol));
+    object.insert("clientProtocol".into(), json!(client_protocol));
+    object.insert("upstreamProtocol".into(), json!(upstream_protocol));
+    object.insert("isStream".into(), json!(row.is_stream));
+    object.insert("reasoningTokens".into(), json!(row.reasoning_tokens));
+    object.insert("decodeTokens".into(), json!(row.decode_tokens));
+    object.insert("decodeMs".into(), json!(row.decode_ms));
     Value::Object(object)
 }
 

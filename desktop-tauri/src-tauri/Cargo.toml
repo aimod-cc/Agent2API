@@ -4,10 +4,10 @@ version = "3.6.1"
 description = "Agent2API 桌面端 — AI 路由网关与 Agent 客户端接管"
 authors = ["Agent2API"]
 edition = "2021"
-# MSRV 由 rusqlite 0.40 → libsqlite3-sys 0.38 决定（它的声明值是 1.88）。
-# 本机工具链是 1.95，能编；但声明值必须与实际要求一致 —— 声明 1.77 却
-# 要求 1.88，会让「照着 rust-version 装旧工具链」的构建直接失败。
-rust-version = "1.88"
+# MSRV 由 tauri-plugin-single-instance 2.5+ 决定（声明值为 1.90；此前由 rusqlite 0.40 决定为 1.88）。
+# 本机工具链是 1.95，能编；但声明值必须与实际要求一致 —— 声明过低
+# 会让「照着 rust-version 装旧工具链」的构建直接失败。
+rust-version = "1.90"
 license = "AGPL-3.0-only"
 repository = "https://github.com/aimod-cc/Agent2API"
 homepage = "https://github.com/aimod-cc/Agent2API"
@@ -52,7 +52,7 @@ agent2api-server = { path = "server" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-autostart = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = "2.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 后端已改为「壳进程内 HTTP 服务器」，相应开启所需特性：

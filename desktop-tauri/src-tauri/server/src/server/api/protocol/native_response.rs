@@ -30,6 +30,7 @@ pub(in crate::server::api) fn respond(
             pipeline::sse_response(status, Box::new(stream))
         }
         NativeBody::Json(body) => {
+            context.is_stream = false;
             context.raw_response = pipeline::capture_raw_json(&body);
             pipeline::record_entry(&context, None);
             guard.complete();

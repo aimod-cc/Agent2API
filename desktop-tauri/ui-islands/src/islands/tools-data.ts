@@ -10,7 +10,7 @@ import { t } from '../i18n'
 import type { ProviderKeyUpdate, SearchProviderRow } from '../../../ui-shared/tools-provider-keys'
 
 export type ToolProtocol = 'skill' | 'mcp' | 'api'
-export type ToolServiceId = 'web-search' | 'vision' | 'image-generation'
+export type ToolServiceId = 'web-search' | 'vision' | 'image-generation' | 'plugin-builder'
 
 export type SkillVariantInfo = {
   id: 'node' | 'python'
@@ -31,8 +31,12 @@ export type ToolService = {
   package_name: string
   version: string
   timeout_seconds: number
+  standalone?: boolean
+  requires_api_key?: boolean
   recommended_variant?: string
   variants?: SkillVariantInfo[]
+  docs_url?: string
+  files?: string[]
 }
 
 export type ProviderRow = SearchProviderRow
@@ -98,7 +102,17 @@ export type InstallInfo = {
   version: string
   timeout_seconds: number
   mcp: { server_name: string; url: string; tools: string[]; bridge_url: string }
-  skill?: { name: string; version: string; recommended_variant: string; variants: SkillVariantInfo[] }
+  skill?: {
+    name: string
+    version: string
+    standalone?: boolean
+    requires_api_key?: boolean
+    recommended_variant?: string
+    variants?: SkillVariantInfo[]
+    docs_url?: string
+    files?: string[]
+    skill_md?: string
+  }
 }
 
 export const PROTOCOL_LABELS: Record<ToolProtocol, string> = { skill: 'Skill', mcp: 'MCP', api: 'API' }
@@ -113,12 +127,14 @@ export const SERVICE_NAME: Record<string, string> = {
   'web-search': t('网络搜索'),
   vision: t('视觉分析'),
   'image-generation': t('图片生成'),
+  'plugin-builder': t('Agent2API插件制作'),
 }
 
 export const SERVICE_DESC: Record<string, string> = {
   'web-search': t('聚合标准搜索服务及已启用搜索能力的账号插件；网页抓取仍使用标准服务。'),
   vision: t('把图片与提示词交给后台配置的视觉模型分析，并把模型回复返回给调用方的大模型。'),
   'image-generation': t('使用已有账号生成或编辑图片，支持任务查询与本机文件保存。'),
+  'plugin-builder': t('为本机 AI 编程客户端安装官方插件制作规范与模板，覆盖提供商、定时任务和用量采集三类插件。'),
 }
 
 /** 接入协议说明（列表页与详情页共用同一份文案） */
@@ -200,7 +216,7 @@ export const fetchInstallTargets = (service: ToolServiceId, protocol: 'skill' | 
 
 export const fetchApiKeys = (): Promise<{ keys: ApiKeyOption[] }> => callJson('GET', '/api/tools/api-keys')
 
-export const installSkill = (body: { variant: string; api_key_id: string; clients: string[] }) =>
+export const installSkill = (body: { service_id?: ToolServiceId; variant?: string; api_key_id?: string; clients: string[] }) =>
   callJson<{ results: InstallOutcome[] }>('POST', '/api/tools/install-skill', body)
 
 export const installMcp = (body: { service_id: string; mode: string; api_key_id: string; clients: string[]; output_directory?: string; reference_directories?: string[] }) =>

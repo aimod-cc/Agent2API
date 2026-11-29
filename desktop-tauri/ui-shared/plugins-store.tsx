@@ -93,6 +93,7 @@ export type PluginStoreCardProps = {
   icon?: string | null
   artwork?: PluginArtworkKind
   highlightedSource?: boolean
+  sourceVariant?: 'brand' | 'info' | 'outline'
   sourceLabel?: string
   badges?: React.ReactNode
   status: PluginDisplayStatus
@@ -122,9 +123,10 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
   return Boolean(target instanceof Element && target.closest('button, input, a, [role="checkbox"], [role="switch"]'))
 }
 
-export const PluginStoreCard = React.memo(function PluginStoreCard({ name, description, version, icon, artwork, highlightedSource = false, sourceLabel, badges, status,
+export const PluginStoreCard = React.memo(function PluginStoreCard({ name, description, version, icon, artwork, highlightedSource = false, sourceVariant, sourceLabel, badges, status,
   providerCount, enabledCount, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
   const { pending, failed, running, statusText } = resolveStatusInfo(status, startup, t)
+  const resolvedSourceVariant = sourceVariant ?? (highlightedSource ? 'brand' : 'outline')
   return <Card render={<article />} data-plugin-card='' aria-label={name}
     onClick={event => {
       if (isInteractiveTarget(event.target)) return
@@ -145,9 +147,9 @@ export const PluginStoreCard = React.memo(function PluginStoreCard({ name, descr
       <div className='min-w-0 flex-1'>
         <h3 className='m-0 truncate text-[13.5px] font-semibold leading-5' title={name}>{name}</h3>
         <div className='mt-1 flex flex-wrap items-center gap-1'>
-          <Badge variant={highlightedSource ? 'brand' : 'outline'} shape='tag'
-            className={cn('font-normal', !highlightedSource && 'bg-muted text-muted-foreground dark:bg-surface-2')}>
-            {sourceLabel ?? t('社区插件')}
+          <Badge variant={resolvedSourceVariant} shape='tag'
+            className={cn('font-normal', resolvedSourceVariant === 'outline' && 'bg-muted text-muted-foreground dark:bg-surface-2')}>
+            {sourceLabel ?? t('社区')}
           </Badge>
           {badges}
         </div>
@@ -180,9 +182,10 @@ export const PluginStoreCard = React.memo(function PluginStoreCard({ name, descr
   </Card>
 })
 
-export const PluginStoreListRow = React.memo(function PluginStoreListRow({ name, description, version, icon, artwork, highlightedSource = false, sourceLabel, badges, status,
+export const PluginStoreListRow = React.memo(function PluginStoreListRow({ name, description, version, icon, artwork, highlightedSource = false, sourceVariant, sourceLabel, badges, status,
   providerCount, enabledCount, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
   const { pending, failed, running, statusText } = resolveStatusInfo(status, startup, t)
+  const resolvedSourceVariant = sourceVariant ?? (highlightedSource ? 'brand' : 'outline')
   return <article data-plugin-row='' data-selected={selection?.checked ? 'true' : undefined} aria-label={name}
     onClick={event => {
       if (isInteractiveTarget(event.target)) return
@@ -207,9 +210,9 @@ export const PluginStoreListRow = React.memo(function PluginStoreListRow({ name,
       <div className='min-w-0 flex-1'>
         <div className='flex min-w-0 flex-wrap items-center gap-1.5'>
           <h3 className='m-0 truncate text-[13px] font-medium leading-5 text-foreground' title={name}>{name}</h3>
-          <Badge variant={highlightedSource ? 'brand' : 'outline'} shape='tag'
-            className={cn('font-normal', !highlightedSource && 'bg-muted text-muted-foreground dark:bg-surface-2')}>
-            {sourceLabel ?? t('社区插件')}
+          <Badge variant={resolvedSourceVariant} shape='tag'
+            className={cn('font-normal', resolvedSourceVariant === 'outline' && 'bg-muted text-muted-foreground dark:bg-surface-2')}>
+            {sourceLabel ?? t('社区')}
           </Badge>
           {badges}
           {providerCount !== undefined && providerCount > 1 ? (

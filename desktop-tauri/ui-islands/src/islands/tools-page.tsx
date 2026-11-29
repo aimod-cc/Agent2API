@@ -133,7 +133,7 @@ export function ToolsPage() {
                     </TableCell>
                     <TableCell>{service.capability_count}</TableCell>
                     <TableCell><Badge variant='outline'>v{service.version}</Badge></TableCell>
-                    <TableCell><code className='whitespace-nowrap text-[11.5px]'>{service.endpoint}</code></TableCell>
+                    <TableCell><code className='whitespace-nowrap text-[11.5px]'>{service.endpoint || service.package_name}</code></TableCell>
                     <TableCell><Button size='sm' variant='ghost' onClick={() => setDetail(service)}>{t('详情')}</Button></TableCell>
                     {desktop ? <TableCell>
                       <div className='flex flex-wrap gap-1.5'>

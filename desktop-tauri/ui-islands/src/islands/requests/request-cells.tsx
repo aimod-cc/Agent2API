@@ -9,6 +9,12 @@ import { ClientBrand, ProviderBrand } from './request-brand'
 import { visionDetail } from '../../../../ui-shared/request-vision-detail'
 import { describeRequestProtocol } from '../../../../ui-shared/request-protocol'
 import { formatCost, pricingSourceLabel, usePricingDisplay, type ModelPricingInfo } from '../model-pricing'
+import {
+  SPEED_HEADER_TIP,
+  measureRequestSpeed,
+  speedCellTooltip,
+  speedTone,
+} from './request-speed'
 
 export type RequestEntry = {
   rowId?: number
@@ -18,6 +24,7 @@ export type RequestEntry = {
   clientReasoning?: string; upstreamReasoning?: string
   clientProtocol?: string; upstreamProtocol?: string
   durationMs?: number; firstResponseMs?: number | null
+  isStream?: boolean | null; reasoningTokens?: number; decodeTokens?: number | null; decodeMs?: number | null
   promptTokens?: number; completionTokens?: number; totalTokens?: number; cacheReadTokens?: number
   cacheCreationTokens?: number; cacheCreation1hTokens?: number
   costUsd?: number | null; costPriced?: boolean; priceSource?: ModelPricingInfo['source']
@@ -80,33 +87,7 @@ function formatDurationCompact(ms: unknown): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 
-const SPEED_TIP = t('生成速度：输出 token ÷ 流式段用时（总用时 − 首响）；流式段不足总用时一半时按总用时计')
-const STREAM_MS_FLOOR = 500
-
 type MetricTone = 'good' | 'info' | 'warn' | 'bad' | ''
-
-function tokensPerSecondNumber(entry: RequestEntry): number | null {
-  const tokens = Number(entry.completionTokens) || 0
-  const duration = Number(entry.durationMs) || 0
-  if (tokens <= 0 || duration <= 0) return null
-  const first = Number(entry.firstResponseMs)
-  const streamMs = Number.isFinite(first) && first > 0 && first < duration ? duration - first : 0
-  const streaming = streamMs >= STREAM_MS_FLOOR && streamMs * 2 >= duration
-  return tokens / ((streaming ? streamMs : duration) / 1000)
-}
-
-function formatTokensPerSecondValue(rate: number | null): string {
-  if (rate === null) return ''
-  return rate >= 100 ? String(Math.round(rate)) : rate.toFixed(1)
-}
-
-function speedTone(rate: number | null): MetricTone {
-  if (rate === null) return ''
-  if (rate >= 60) return 'good'
-  if (rate >= 30) return 'info'
-  if (rate >= 15) return 'warn'
-  return 'bad'
-}
 
 function ttftTone(ms: unknown): MetricTone {
   const value = Number(ms)
@@ -514,13 +495,19 @@ export function RequestCell({
 
     case 'speed': {
       if (running) return <span key={key} className={className}><span className='req-speed-line is-dim'>—</span></span>
-      const rate = ok ? tokensPerSecondNumber(entry) : null
-      const speed = formatTokensPerSecondValue(rate)
-      const tip = speed ? `${t('生成速度')}：${speed} tok/s\n${SPEED_TIP}` : SPEED_TIP
+      if (!ok) {
+        return (
+          <span key={key} className={className} title={t('失败请求不计算生成速度')}>
+            <span className='req-speed-line is-dim'>—</span>
+          </span>
+        )
+      }
+      const speedInfo = measureRequestSpeed(entry)
+      const tip = speedCellTooltip(speedInfo, formatDurationExact, formatTokens)
       return (
         <span key={key} className={className} title={tip}>
-          {speed ? (
-            <span className={`req-speed-line${toneClass(speedTone(rate))}`}>{speed} tok/s</span>
+          {speedInfo.text ? (
+            <span className={`req-speed-line${toneClass(speedTone(speedInfo.rate))}`}>{speedInfo.text}</span>
           ) : (
             <span className='req-speed-line is-dim'>—</span>
           )}
@@ -645,7 +632,7 @@ export function headRow(columns: VisibleColumn[], namesHidden: boolean): React.R
       {columns.map(column => (
         <span key={column.key} data-col={column.key}
           className={`${column.sel.slice(1)}${column.key === 'dur' || column.key === 'speed' || column.key === 'billing' ? ' req-num' : ''}`}
-          title={column.key === 'speed' ? SPEED_TIP : undefined}>
+          title={column.key === 'speed' ? SPEED_HEADER_TIP : undefined}>
           {column.key === 'target' ? (
             <span className='req-target-label'>
               {column.label}

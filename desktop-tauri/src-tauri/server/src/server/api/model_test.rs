@@ -643,7 +643,9 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
     let finished_at = logging::now_ms();
     let snapshot = telemetry.snapshot();
     let ttfb_ms = snapshot
-        .first_response_at
+        .first_content_at
+        .or(snapshot.first_response_at)
+        .or(snapshot.first_frame_at)
         .map(|at| (at - started_at).max(0));
 
     // 记账（进请求日志，报表侧按 is_test 排除）：与 /v1/* 用的是同一个
@@ -660,6 +662,7 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         raw_request,
         raw_response: outcome.raw_response.clone(),
         is_test: true,
+        is_stream: stream,
         source: access.source.clone(),
     };
     pipeline::record_entry(&context, None);

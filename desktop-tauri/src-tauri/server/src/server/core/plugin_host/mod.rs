@@ -63,6 +63,7 @@ pub(crate) use stream_events::StreamEvents;
 pub mod startup;
 mod support;
 mod switching;
+pub mod third_party;
 pub mod update;
 pub(crate) mod usage_policy;
 pub(crate) mod wasm;

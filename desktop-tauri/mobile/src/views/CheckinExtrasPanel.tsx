@@ -24,11 +24,13 @@ import {
   type OnboardingResult,
   type PlanEntry,
 } from '../core/api'
+import { openExternalUrl } from '../core/servers'
 import { formatDateTime, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
 import { store } from '../core/store'
-import { CommonCard, ConnectedButtonGroup, EmptyBlock, SectionHeader, TonalChip } from '../ui/components'
+import { CommonCard, CommonSwitch, ConnectedButtonGroup, EmptyBlock, SectionHeader, TonalChip } from '../ui/components'
 import { ProviderAvatar } from '../ui/icons'
+import { officeaceAgreementLinks, officeaceConsented } from '../../../ui-shared/checkin-officeace-agreements'
 
 export function OnboardingSectionPanel({
   items,
@@ -41,6 +43,8 @@ export function OnboardingSectionPanel({
 }) {
   const [results, setResults] = useState<Record<string, OnboardingResult>>({})
   const [subs, setSubs] = useState<Record<string, OfficeaceSubscriptionState>>({})
+  // 开通前必须先看完服务声明并手动打开确认；换账号或重新查询后各自独立。
+  const [consents, setConsents] = useState<Record<string, boolean>>({})
   const [busyId, setBusyId] = useState('')
   const [errors, setErrors] = useState<Record<string, string>>({})
 
@@ -90,6 +94,7 @@ export function OnboardingSectionPanel({
     try {
       const res = await getOfficeaceSubscription(id)
       setSubs(prev => ({ ...prev, [id]: res }))
+      setConsents(prev => ({ ...prev, [id]: false }))
     } catch (err) {
       store.toast(err instanceof Error ? err.message : String(err), 'danger')
     } finally {
@@ -101,7 +106,7 @@ export function OnboardingSectionPanel({
     if (busyId) return
     setBusyId(`act:${id}`)
     try {
-      const res = await activateOfficeaceSubscription(id, true)
+      const res = await activateOfficeaceSubscription(id, true, officeaceConsented(subs[id]?.agreements))
       store.toast(res.message || t('已发起开通请求'), 'success')
       setBusyId('')
       await checkOfficeace(id)
@@ -161,30 +166,58 @@ export function OnboardingSectionPanel({
             ) : null}
 
             {item.provider === 'officeace' ? (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 10 }}>
-                <span style={{ fontSize: 12.5, color: 'var(--fc-text-muted)' }}>
-                  {sub ? `${t('试用资格')}：${sub.status}` : t('可查询并激活免费试用订阅')}
-                </span>
-                <div style={{ display: 'inline-flex', gap: 6 }}>
-                  <button
-                    type='button'
-                    className='fc-btn is-sm'
-                    disabled={Boolean(busyId)}
-                    onClick={() => void checkOfficeace(item.id)}
-                  >
-                    {busyId === `sub:${item.id}` ? t('查询中…') : t('查状态')}
-                  </button>
-                  {sub?.canActivate ? (
+              <div style={{ marginTop: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12.5, color: 'var(--fc-text-muted)' }}>
+                    {sub ? `${t('试用资格')}：${sub.status}` : t('可查询并激活免费试用订阅')}
+                  </span>
+                  <div style={{ display: 'inline-flex', gap: 6 }}>
                     <button
                       type='button'
-                      className='fc-btn is-sm is-primary'
+                      className='fc-btn is-sm'
                       disabled={Boolean(busyId)}
-                      onClick={() => void activateOfficeace(item.id)}
+                      onClick={() => void checkOfficeace(item.id)}
                     >
-                      {busyId === `act:${item.id}` ? t('开通中…') : t('激活试用')}
+                      {busyId === `sub:${item.id}` ? t('查询中…') : t('查状态')}
                     </button>
-                  ) : null}
+                    {sub?.canActivate ? (
+                      <button
+                        type='button'
+                        className='fc-btn is-sm is-primary'
+                        disabled={Boolean(busyId) || !consents[item.id]}
+                        onClick={() => void activateOfficeace(item.id)}
+                      >
+                        {busyId === `act:${item.id}` ? t('开通中…') : t('激活试用')}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
+                {sub?.canActivate ? (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 10 }}>
+                      <CommonSwitch
+                        checked={Boolean(consents[item.id])}
+                        disabled={Boolean(busyId)}
+                        onChange={next => setConsents(prev => ({ ...prev, [item.id]: next }))}
+                      />
+                      <span style={{ fontSize: 12, color: 'var(--fc-text-muted)', flex: 1 }}>
+                        {t('我已阅读并同意以下服务声明，仅授权开通零元体验套餐，不自动续费')}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                      {officeaceAgreementLinks(sub.agreements, t).map(link => (
+                        <button
+                          key={link.url}
+                          type='button'
+                          className='fc-btn is-sm is-tonal'
+                          onClick={() => void openExternalUrl(link.url)}
+                        >
+                          {link.title}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : null}
               </div>
             ) : null}
 

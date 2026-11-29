@@ -51,7 +51,14 @@ pub struct Manifest {
 
 pub const MIN_MEMORY_MIB: usize = 8;
 pub const DEFAULT_MEMORY_MIB: usize = 128;
+/// `wasm.json` 可以声明的内存上限；声明格式与合法范围不随运行期兜底变化。
 pub const MAX_MEMORY_MIB: usize = 256;
+/// 对话调用的保底运行内存：宿主兜底抬高，旧包不必改声明。
+pub const CONVERSATION_MEMORY_MIB: usize = 256;
+/// 单个实例运行内存的封顶：按入站体积放大后最多到这里。
+pub const PEAK_MEMORY_MIB: usize = 1024;
+/// 每字节入站消息为实例预留的内存倍数：输入副本、解析后的请求树与插件改写出的正文各占一份，另留余量给分配器。
+const MEMORY_PER_INPUT_BYTE: usize = 8;
 
 fn memory_default() -> usize { DEFAULT_MEMORY_MIB }
 fn concurrency_default() -> usize { 8 }
@@ -270,9 +277,12 @@ impl Options {
     pub(crate) fn source_digest(&self) -> &[u8; 32] { &self.source_digest }
 
     /// 宿主兜底抬高单次运行内存上限，避免旧包因签名锁定无法修改而卡在 64 MiB。
-    pub(super) fn effective_memory_mib(&self, is_conversation: bool) -> usize {
-        let floor = if is_conversation { MAX_MEMORY_MIB } else { DEFAULT_MEMORY_MIB };
-        self.manifest.memory_mib.max(floor).min(MAX_MEMORY_MIB)
+    /// 再按入站体积放大：普通调用保底 128 MiB、对话调用保底 256 MiB，最大消息（128 MiB）给到 1 GiB；
+    /// 包自身声明得更高时仍以声明为准。上限只是封顶，实例仍按实际需要增长，小请求不会多占内存。
+    pub(super) fn effective_memory_mib(&self, is_conversation: bool, input_bytes: usize) -> usize {
+        let floor = if is_conversation { CONVERSATION_MEMORY_MIB } else { DEFAULT_MEMORY_MIB };
+        let scaled = input_bytes.saturating_mul(MEMORY_PER_INPUT_BYTE).div_ceil(1024 * 1024);
+        self.manifest.memory_mib.max(floor).max(scaled).min(PEAK_MEMORY_MIB)
     }
 
     pub fn allows(&self, capability: &str) -> bool {

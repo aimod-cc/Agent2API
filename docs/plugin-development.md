@@ -1,0 +1,103 @@
+# Agent2API 插件开发总览
+
+Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与主程序解耦，支持本地导入测试、自定义源分发，或按规范发布到 GitHub 参与社区收录。
+
+---
+
+## 一、三类插件对比与选型
+
+| 插件类型 | 适用场景 | 技术栈与沙箱 | 网络权限 | 安装包形态 | 专项开发指南 |
+| --- | --- | --- | --- | --- | --- |
+| **提供商插件**<br>（Provider Plugin） | 接入新的 AI 服务、网页客户端或 Agent 账号体系（对话、模型目录、续期、余额、签到等） | Rust 编译为 `wasm32-unknown-unknown`（无 WASI 沙箱） | 仅允许访问 `wasm.json` 中声明的 HTTPS `origins` 白名单 | `{id}-{version}-wasm32-unknown-unknown.zip`（≤ 24 MiB） | [提供商插件开发指南](./provider-plugins.md) |
+| **定时任务插件**<br>（Scheduled Task Plugin） | 定时签到、账号保活、网页监控、自定义表单交互与消息通知 | 单文件 JavaScript（QuickJS-NG 隔离沙箱） | 仅允许访问声明的公网 `domains` 白名单，禁止内网地址 | 单文件 `.js`（≤ 256 KB）或 `{id}-{version}-task-script.zip`（≤ 2 MB） | [定时任务类插件制作指南](./task-plugins.md) |
+| **用量采集插件**<br>（Local Usage Collector） | 离线只读采集本机 AI 客户端（桌面端 / CLI / WSL）的本地对话与 Token 用量 | Rust 编译为 `wasm32-unknown-unknown`（无 WASI 沙箱） | **彻底断网**（禁止申请任何联网能力） | `{id}-{version}-wasm32-unknown-unknown.zip`（≤ 16 MiB） | [用量采集插件开发指南](./collector-plugins.md) |
+
+---
+
+## 二、统一安全原则
+
+无论开发哪一类插件，Agent2API 宿主均会在加载与运行期强制执行以下安全边界：
+
+1. **最小权限声明**：插件必须以声明式清单明确列出所需的宿主能力与访问范围（联网域名白名单或本地只读目录白名单），未声明的能力在运行期会被直接拒绝。
+2. **禁止可执行网页**：所有 WASM 插件均不得携带 `ui/` 目录或自定义可执行网页，登录表单、设置项和状态视图统一通过声明式结构交由主程序在桌面端、网页端和手机端原生渲染。
+3. **三态签名校验**：
+   - 官方构建包带有内置 Ed25519 签名；
+   - 第三方未签名包**允许安装**，但界面会明确标注「第三方未签名」并在安装/升级前弹窗展示全部权限声明，由用户确认后才落盘启用；
+   - 伪造签名或内容被篡改的包会被一律拒绝。
+4. **防串源劫持**：主程序会记录每个已安装插件的来源，禁止任何非官方源覆盖升级已安装的官方插件，也不允许不同第三方源互相顶替同一个包标识；静默自动更新仅对官方签名包生效。
+5. **运行期体积与内存上限**：提供商插件与主程序之间的单条消息上限为 **128 MiB**（用旧版 SDK 构建、未上报上限的插件仍按 16 MiB 运行），单次调用的资源池为 128 MiB；实例内存由主程序兜底（普通调用保底 128 MiB、对话调用保底 256 MiB）并按入站体积放大，封顶 1 GiB。完整数值、生效版本与旧插件兼容说明见[提供商插件开发指南 · 协议变更记录](./provider-plugins.md#六协议变更记录)。
+
+---
+
+## 三、第三方插件发布与分发方式
+
+### 方式 1：GitHub 打标签自动收录（推荐，适用于提供商 WASM 插件）
+
+外部开发者无需向官方提交合并申请，只需完成三步即可被官网后台定时扫描并收录进客户端的 **「Agent2API 社区」** 发现区：
+
+1. **开源仓库根目录放置清单**：在发布版本对应的 Git tag 根目录下包含合法的 `pack.json` 与 `wasm.json`（及可选图标文件），确保 `id` 不与官方插件重名、`protocol: 1`、`abi: 1`。
+2. **发布正式 GitHub Release**：上传命名符合 `{id}-{version}-wasm32-unknown-unknown.zip` 的沙箱压缩包（建议同时上传 `{包名}.sha256`；GitHub 也会自动提供附件 SHA-256 摘要）。
+3. **给仓库打上标签**：在 GitHub 仓库主页的 Topics 中添加 **`agent2api-plugin`**。
+
+后续发新版本时，只需在自己的仓库发布新的 Release，后台定时扫描会自动同步最新版本、星标数与下载统计。
+
+### 方式 2：自建自定义插件源（适用于团队内部或独立社区商店）
+
+你可以在任意支持 **HTTPS 公网访问** 的静态站点托管一份 `schemaVersion: 1` 格式的 JSON 目录，用户在客户端 **「插件 → 插件设置 → 插件源」** 中填入该网址即可订阅：
+
+```json
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-11-28T00:00:00Z",
+  "enabled": true,
+  "plugins": [
+    {
+      "id": "my-awesome-provider",
+      "name": "My Awesome Provider",
+      "description": "一句话说明插件支持的能力与账号方式",
+      "category": "agent",
+      "protocol": 1,
+      "abi": 1,
+      "providers": [{ "id": "my-awesome", "label": "My Awesome" }],
+      "origins": ["https://api.example.com"],
+      "requires": ["http.v1", "chat.stream.v1", "accounts.cas.v1"],
+      "repository": "owner/my-awesome-provider",
+      "homepage": "https://github.com/owner/my-awesome-provider",
+      "icon": "https://example.com/icons/my-awesome.png",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "prerelease": false,
+      "publishedAt": "2026-11-28T00:00:00Z",
+      "notes": "首次发布",
+      "page": "https://github.com/owner/my-awesome-provider/releases/tag/v0.1.0",
+      "asset": {
+        "name": "my-awesome-provider-0.1.0-wasm32-unknown-unknown.zip",
+        "target": "wasm32-unknown-unknown",
+        "url": "https://github.com/owner/my-awesome-provider/releases/download/v0.1.0/my-awesome-provider-0.1.0-wasm32-unknown-unknown.zip",
+        "size": 123456,
+        "sha256": "64位小写十六进制SHA256"
+      }
+    }
+  ]
+}
+```
+
+> **安全限制**：自定义源地址与包下载地址均强制要求 `https://` 公网地址，网关会自动拒绝本机及内网 IP，并对每次重定向重新校验。
+
+### 方式 3：GitHub 仓库直装或本地文件导入
+
+- **GitHub 仓库直装**：在客户端 **「插件 → 更多操作 → 从 GitHub 仓库安装沙箱插件…」** 中输入 `owner/repo` 或完整仓库链接，网关会自动读取最新 Release 中的 WASM 包并弹出权限确认窗口。
+- **本地文件导入**：
+  - 提供商插件 / 用量采集插件 `.zip` / 定时任务插件 `.zip`：在 **「插件 → 更多操作 → 从文件安装…」** 中拖入即可预览安装；
+  - 定时任务单文件 `.js`：在 **「定时任务 → 任务插件 → 导入脚本/包」** 中直接导入，或在内置可视化编辑器中在线制作与试跑。
+
+---
+
+## 四、官方参考仓库
+
+| 仓库 | 内容 |
+| --- | --- |
+| [Agent2Providers](https://github.com/ProvidersPlugin/Agent2Providers) | Agent / 客户端 WASM 提供商插件源码与 `agent2api-wasm-sdk` |
+| [Agent2WebProviders](https://github.com/ProvidersPlugin/Agent2WebProviders) | 网页端 WASM 提供商插件源码（`provider_category: "web"`） |
+| [Agent2TaskPlugins](https://github.com/ProvidersPlugin/Agent2TaskPlugins) | 定时任务类插件源码与打包脚本 |
+| [Agent2LocalCollectors](https://github.com/ProvidersPlugin/Agent2LocalCollectors) | 本机离线用量采集 WASM 插件源码与 `agent2api-collector-sdk` |

@@ -300,7 +300,8 @@ fn envelope_budget(params: &Value) -> Result<(), proto::WireError> {
         params,
     };
     serde_json::to_writer(BudgetWriter { bytes: 0 }, &envelope).map_err(|_| {
-        limit("DeepSeek 图片资源化后其余请求内容与调用信封仍超过 16 MiB，请缩短非图片内容")
+        limit(&format!("DeepSeek 图片资源化后其余请求内容与调用信封仍超过 {} MiB，请缩短非图片内容",
+            super::MAX_MESSAGE / (1024 * 1024)))
     })
 }
 

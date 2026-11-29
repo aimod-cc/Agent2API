@@ -79,9 +79,9 @@ fn effective(settings: &CapacitySettings, resources: monitor::Resources) -> Limi
     let auto_memory = (resources.total_bytes / 2) as usize;
     let memory_bytes = if settings.memory_mib == 0 { auto_memory.max(16 * MIB) }
         else { settings.memory_mib.saturating_mul(MIB).min((resources.total_bytes * 3 / 4) as usize).max(16 * MIB) };
-    let process_ceiling = resources.total_bytes.saturating_mul(4) / 5;
+    let process_ceiling = resources.total_bytes.saturating_mul(9) / 10;
     let memory_ceiling = resources.container_bytes.unwrap_or(resources.process_bytes) >= process_ceiling;
-    // 仅在 macOS 内核压力达到 4 级（critical）或本进程/容器占用 ≥ 总内存 4/5 时判为内存紧张；
+    // 仅在 macOS 内核压力达到 4 级（critical）或本进程/容器占用 ≥ 总内存 9/10 时判为内存紧张；
     // 不再看「系统可用内存 < 总内存 10%」，避免其它程序吃内存或文件缓存误伤网关。
     let host_memory_pressure = resources.os_pressure_level.is_some_and(|level| level >= 4);
     let memory_pressure = host_memory_pressure || memory_ceiling;

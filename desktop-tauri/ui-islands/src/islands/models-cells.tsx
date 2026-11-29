@@ -12,7 +12,7 @@ import {
   exactTokens, formatTokens, normalizeOverrides, type CapabilityKey,
 } from './model-capability'
 import {
-  formatUnitPrice, pricingSourceLabel, usePricingDisplay,
+  formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, usePricingDisplay,
 } from './model-pricing'
 import {
   bindingKeyOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, levelOf, models,
@@ -142,8 +142,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
       const conflicts = on ? [] : enabledBindingConflicts(providerId, alias, row.id)
       const busy = state.pending.has(bindingKeyOf(alias, row.id, providerId))
       return (
-        <span className={cn('alias', !on && 'map-off')} key={`${alias}\u0001${binding.isDefault ? 'd' : 'm'}`}
-          onClick={event => event.stopPropagation()}>
+        <span className={cn('alias', !on && 'map-off')} key={`${alias}\u0001${binding.isDefault ? 'd' : 'm'}`}>
           <Switch size='sm' checked={on} disabled={busy}
             title={on ? t('映射已启用，点击关闭') : conflicts.length
               ? t('启用后将自动关闭该提供商的其他同名绑定：{bindings}', { bindings: conflicts.map(b => `${b.alias} → ${b.target}`).join('、') })
@@ -324,8 +323,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
         return (
           <TableCell className={cellClass('cell-model', column.align)}>
             <div className='mid'>
-              <span className='t' data-copy={row.id} title={t('点击复制：{name}', { name: row.id })}
-                onClick={e => e.stopPropagation()}>{row.id}</span>
+              <span className='t' data-copy={row.id} title={t('点击复制：{name}', { name: row.id })}>{row.id}</span>
               {row.upstreamStatus === 'undeployed' ? (
                 <Badge variant='warning' shape='tag' className='mm-inline-badge'
                   title={t('上游目录列出了这个模型，但推理端尚未识别；保留在清单中，后续探测成功后自动清除标记')}>
@@ -407,7 +405,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
               <span className='mm-cost-top'>
                 {priced && eff ? (
                   <span className='max-w-full truncate font-mono text-[11.5px] font-medium'>
-                    {eff.input === 0 && eff.output === 0
+                    {isExplicitFreePrice(info)
                       ? t('免费')
                       : `${formatUnitPrice(eff.input, pricingDisplay.currency, pricingDisplay.exchangeRate, srcCurrency)} / ${formatUnitPrice(eff.output, pricingDisplay.currency, pricingDisplay.exchangeRate, srcCurrency)}`}
                   </span>

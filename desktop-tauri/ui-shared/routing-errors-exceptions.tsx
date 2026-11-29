@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Badge, Button, Card, CardAction, CardContent, CardHeader, Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ui'
 import { ErrorIcon } from './routing-errors-controls'
 import { SearchableSelect } from './searchable-select'
-import { actionLabels, cooldownSummary, kindLabels, mergeProviderRules, type ErrorRule, type ErrorSettings, type ErrorTranslate, type PluginErrorRule, type ProviderRuleEntry } from './routing-errors-types'
+import { actionLabels, cooldownSummary, kindLabels, matchesPluginRuleOverride, mergeProviderRules, type ErrorRule, type ErrorSettings, type ErrorTranslate, type PluginErrorRule, type ProviderRuleEntry } from './routing-errors-types'
 
 function ruleSummary(rule: ErrorRule, settings: ErrorSettings, t: ErrorTranslate): string {
   const parts = [rule.statuses.join(', ') || kindLabels(t)[rule.kind]]
@@ -148,7 +148,7 @@ export function ErrorProviderExceptions({
                   size='sm'
                   onClick={() => onChange({
                     ...settings,
-                    overrides: settings.overrides.filter(item => item.id !== entry.id && item.id !== entry.pluginDefault?.pluginRuleId),
+                    overrides: settings.overrides.filter(item => entry.pluginDefault ? !matchesPluginRuleOverride(item, entry.pluginDefault) : item.id !== entry.id),
                   })}
                 >{t('恢复默认')}</Button> : null}
                 {entry.custom ? <Button

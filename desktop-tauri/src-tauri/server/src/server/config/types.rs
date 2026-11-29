@@ -316,7 +316,7 @@ pub struct ProviderPromptPatch {
     pub inline: Option<String>,
 }
 
-/// 系统提示词设置（设置页「通用 → 系统提示词」）。
+/// 系统提示词设置（设置页「网关 → 系统提示词」）。
 ///
 /// 与 `RetrySettings` 同一取舍：几个值总是一起用（转发层逐请求取一次、
 /// 接口一起返回），打包成一个值让调用方一次拿到，不必多次读锁。

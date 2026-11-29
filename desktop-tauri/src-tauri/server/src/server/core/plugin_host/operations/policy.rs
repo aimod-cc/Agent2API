@@ -30,6 +30,7 @@ impl InstallPolicy {
                 let allowed = settings.auto_update && installed.is_some_and(|pack| {
                     super::super::support::installed_state(&pack) == super::super::PackSupportState::Supported
                         && pack.enabled && pack.signed
+                        && matches!(pack.effective_source(), super::super::install::PackInstallSource::Official)
                         && compare_versions(&asset.version, &pack.version) == Some(1)
                 });
                 if !allowed || !settings.auto_check || settings.channels() != channels {

@@ -8,7 +8,7 @@ import { t } from '../i18n'
 import { providerOf } from './accounts-domain'
 import type { AccountRecord } from './accounts-shared'
 import { RoutingProviderMark } from './routing-canvas-controls'
-import { createRouteMembers, newRouteId, normalizedMatchers, routeGroupFieldsError, routeModelKey, RoutingGroupForm, type RoutingGroupFields } from './routing-group-form'
+import { createRouteMembers, newRouteId, normalizeRouteModel, normalizedMatchers, routeGroupFieldsError, routeModelKey, RoutingGroupForm, type RoutingGroupFields } from './routing-group-form'
 import { RoutingModelPicker, RoutingModelSummaryBar } from './routing-model-picker'
 import { sortRoutingModels } from './routing-model-order'
 import { RouteIcon } from './routing-ui'
@@ -111,7 +111,7 @@ export function RoutingCreateDialog({ workspace, choices, accounts, lastUsed, re
       const message = routeGroupFieldsError(fields, reserved)
       if (message) { setError(message); return }
       if (!picked.length) { setError(t('请选择模型')); return }
-      if (!onCreateGroup({ id: newRouteId(), name: fields.name.trim(), model: fields.model.trim().toLowerCase(), description: fields.description.trim(),
+      if (!onCreateGroup({ id: newRouteId(), name: fields.name.trim(), model: normalizeRouteModel(fields.model), description: fields.description.trim(),
         matchers: normalizedMatchers(fields), strategy: 'order', sticky: 'auto', members: createRouteMembers(picked, accounts) })) {
         setError(t('路由数据正在更新，请稍后重试')); return
       }

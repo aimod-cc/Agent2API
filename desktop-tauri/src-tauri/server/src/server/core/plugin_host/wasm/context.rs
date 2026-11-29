@@ -121,6 +121,8 @@ pub struct Context {
     pub guards: HashMap<String, OwnedMutexGuard<()>>,
     pub calls: u32,
     pub(super) spin_calls: u32,
+    /// 本次调用插件能接受的单条消息上限（字节）。实例化后由插件 SDK 上报的值覆盖；旧 SDK 沿用历史上限。
+    pub(super) message_limit: usize,
 }
 
 impl Context {
@@ -141,6 +143,7 @@ impl Context {
             sink, head_sent: false, upstream_protocol_explicit: false, upstream_protocol_noted: false,
             resources: HashMap::new(), http_handles: HashMap::new(), converters: HashMap::new(),
             blobs: Default::default(), progress: Default::default(), guards: HashMap::new(), calls: 0, spin_calls: 0,
+            message_limit: super::LEGACY_MAX_MESSAGE,
         }
     }
 

@@ -72,6 +72,8 @@ export function TaskPluginsSection({
   jobCounts,
   embedded = false,
   hideContent = false,
+  hideEmpty = false,
+  sectionHeader,
   drawer,
   scrollRef,
   importRequest = 0,
@@ -88,6 +90,8 @@ export function TaskPluginsSection({
   jobCounts?: ReadonlyMap<string, number>
   embedded?: boolean
   hideContent?: boolean
+  hideEmpty?: boolean
+  sectionHeader?: React.ReactNode
   drawer?: {
     open: boolean
     onOpenChange: (open: boolean) => void
@@ -298,8 +302,9 @@ export function TaskPluginsSection({
     }
   }
 
-  const galleryContent = (
+  const galleryContent = hideEmpty && totalCount === 0 ? null : (
     <section ref={sectionRef} className='@container/plugin-gallery min-w-0 shrink-0' aria-label={t('定时任务插件')}>
+      {sectionHeader}
       {!embedded && !drawer ? (
         <PluginSectionHeading
           t={t}
@@ -450,7 +455,7 @@ export function TaskPluginsSection({
                         <PluginDownloadCount downloads={item.downloads} t={t} className='text-[11px] text-muted-foreground' />
                       </div>
                       <div className='mt-1 flex gap-1'>
-                        <Badge variant='brand' shape='tag'>{t('官方商店')}</Badge>
+                        <Badge variant='brand' shape='tag'>{t('官方')}</Badge>
                       </div>
                     </div>
                   </CardHeader>
@@ -492,7 +497,7 @@ export function TaskPluginsSection({
                   </Button>
                 </div>
               </div>
-              <SheetDescription className='sr-only'>{t('管理定时任务插件与官方商店')}</SheetDescription>
+              <SheetDescription className='sr-only'>{t('管理与安装定时任务插件')}</SheetDescription>
             </SheetHeader>
             <div className='flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline px-5 py-3'>
               <SegmentedControl<PluginStatusFilter>
@@ -502,7 +507,7 @@ export function TaskPluginsSection({
                 options={[
                   { value: 'all', label: t('全部'), count: installed.length + storeUninstalledCount },
                   { value: 'installed', label: t('已安装'), count: installed.length },
-                  { value: 'missing', label: t('官方商店'), count: storeUninstalledCount },
+                  { value: 'missing', label: t('未安装'), count: storeUninstalledCount },
                   { value: 'updatable', label: t('可更新'), count: updates.length },
                 ]}
               />

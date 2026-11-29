@@ -1,0 +1,4 @@
+ALTER TABLE requests ADD COLUMN is_stream INTEGER;
+ALTER TABLE requests ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE requests ADD COLUMN decode_tokens INTEGER;
+ALTER TABLE requests ADD COLUMN decode_ms INTEGER;

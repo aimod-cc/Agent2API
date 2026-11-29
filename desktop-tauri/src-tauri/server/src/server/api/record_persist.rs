@@ -60,7 +60,35 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
     let mut snapshot = context.telemetry.snapshot();
     let finished_at = logging::now_ms();
     let duration_ms = finished_at - context.started_at;
-    let first_response_ms = snapshot.first_response_at.map(|at| (at - context.started_at).max(0));
+    let first_response_ms = snapshot
+        .first_content_at
+        .or(snapshot.first_response_at)
+        .or(snapshot.first_frame_at)
+        .map(|at| (at - context.started_at).max(0));
+    let attempt_started_at = snapshot.attempts_detail.last().and_then(|item| item.started_at);
+    let speed_protocol = if !context.client_protocol.is_empty() {
+        context.client_protocol.as_str()
+    } else {
+        snapshot.upstream_protocol.as_str()
+    };
+    let (decode_tokens, decode_ms) = if context.is_stream {
+        match snapshot.stream_timing.as_ref().and_then(|summary| {
+            crate::server::core::upstream::stream_timing::compute_decode_metrics(
+                snapshot.completion_tokens,
+                snapshot.reasoning_tokens,
+                context.started_at,
+                attempt_started_at,
+                finished_at,
+                speed_protocol,
+                summary,
+            )
+        }) {
+            Some((tokens, ms)) => (Some(tokens), Some(ms)),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
     let error = snapshot.error.clone().or(fallback_error).map(|text| {
         if context.raw_request.is_some() || context.raw_response.is_some()
             || context.telemetry.capture().is_some() || crate::server::core::debug_traffic::enabled()
@@ -100,6 +128,10 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
     entry.cache_read_tokens = snapshot.cache_read_tokens;
     entry.cache_creation_tokens = snapshot.cache_creation_tokens;
     entry.cache_creation_1h_tokens = snapshot.cache_creation_1h_tokens;
+    entry.reasoning_tokens = snapshot.reasoning_tokens;
+    entry.is_stream = Some(context.is_stream);
+    entry.decode_tokens = decode_tokens;
+    entry.decode_ms = decode_ms;
     entry.credit = snapshot.credit;
 
     // 限额沿用上游实际消耗，不能改用失败清零后的报表读数。

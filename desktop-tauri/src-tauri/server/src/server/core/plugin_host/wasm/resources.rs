@@ -4,7 +4,8 @@ use agent2api_provider_protocol as proto;
 use base64::Engine;
 use serde_json::{json, Value};
 
-const MAX_BYTES: usize = 96 * 1024 * 1024;
+/// 单次调用的资源池总量：插件分片写入、由主程序持有原字节的大正文都从这里出，与单条消息上限对齐。
+pub(super) const MAX_BYTES: usize = 128 * 1024 * 1024;
 const MAX_RESOURCES: usize = 16;
 
 #[derive(Default)]
@@ -119,7 +120,10 @@ impl Resources {
         let bytes = base64::engine::general_purpose::STANDARD.decode(data)
             .map_err(|_| super::error("资源分片编码无效"))?;
         if self.allocated.load(Ordering::Acquire).saturating_add(bytes.len()) > MAX_BYTES {
-            return Err(proto::WireError::with_code("单次调用资源总量超过 96 MiB", "plugin_resource_limit"));
+            return Err(proto::WireError::with_code(
+                format!("单次调用资源总量超过 {} MiB", MAX_BYTES / (1024 * 1024)),
+                "plugin_resource_limit",
+            ));
         }
         let resource = self.entries.get_mut(id).ok_or_else(|| super::error("资源不属于当前调用"))?;
         let ResourceData::Building(buffer) = &mut resource.data else { return Err(super::error("资源已封存")); };

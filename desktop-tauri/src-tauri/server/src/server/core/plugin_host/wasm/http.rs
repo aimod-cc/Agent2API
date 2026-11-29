@@ -205,7 +205,7 @@ fn form(resources: &Resources, multipart: &Value, deadline: HttpDeadline) -> Res
         let bytes = resources.raw(file["resource"].as_str().ok_or_else(super::errors::protocol)?)?;
         deadline.check()?;
         total += bytes.len();
-        if total > 96 * 1024 * 1024 { return Err(super::error("上传总量超过资源限制")); }
+        if total > super::resources::MAX_BYTES { return Err(super::error("上传总量超过资源限制")); }
         let part = reqwest::multipart::Part::stream(reqwest::Body::from(bytes))
             .file_name(filename.to_string()).mime_str(file["content_type"].as_str().unwrap_or("application/octet-stream"))
             .map_err(|_| super::error("上传文件类型无效"))?;

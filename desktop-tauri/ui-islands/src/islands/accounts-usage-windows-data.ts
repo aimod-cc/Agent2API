@@ -20,6 +20,8 @@ export type UsageWindowReading = {
   unlimited: boolean
   resetsAt: number | null
   expiresAt: number | null
+  /** 到失效时刻会消失的额度（脚本插件宿主已从 Magpie 的 runsOut 透传；缺省为 null） */
+  expiresAmount: number | null
   aside: boolean
   constrainedByModel: boolean
   modelResetsAt: number | null
@@ -315,6 +317,7 @@ export function usageWindows(entry: UsageEntry, now = Date.now()): UsageWindowRe
       unlimited,
       resetsAt: validTimestamp(row.resetsAt),
       expiresAt: validTimestamp(row.expiresAt),
+      expiresAmount: usageNumberOrNull(row.expiresAmount),
       aside: row.aside === true,
       constrainedByModel,
       modelResetsAt: validTimestamp(row.modelResetsAt),

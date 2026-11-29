@@ -78,7 +78,7 @@ async fn summarize(state: &ServerState, id: &str, access: ModelAccess) -> Result
     }).await;
     let mut context = RecordContext { stats: state.request_stats(), telemetry, started_at: started, model: requested,
         client_model: model, client_reasoning: String::new(), client_protocol: "chat_completions".to_string(),
-        status: 200, raw_request: None, raw_response: None, is_test: true, source: access.source };
+        status: 200, raw_request: None, raw_response: None, is_test: true, is_stream: false, source: access.source };
     guard.complete();
     let body = match outcome {
         Ok(ForwardOutcome::Completion { body }) => { pipeline::record_entry(&context, None); body }

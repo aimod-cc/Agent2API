@@ -2125,8 +2125,8 @@ pub fn shim_js() -> &'static str {
     getOfficeaceSubscription: function (id) {
       return call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription');
     },
-    activateOfficeaceSubscription: function (id, confirmAgreements) {
-      return call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription/activate', { confirmAgreements: confirmAgreements === true });
+    activateOfficeaceSubscription: function (id, confirmAgreements, agreements) {
+      return call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription/activate', { confirmAgreements: confirmAgreements === true, agreements: Array.isArray(agreements) ? agreements : [] });
     },
     // ── Loomy 新手任务（查询 / 一键领取）──
     // 与桌面 `bridge.rs` 的同名方法成对维护：签到后界面查询任务状态、有未领取才

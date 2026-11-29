@@ -309,6 +309,14 @@ mod model_match_tests {
     }
 
     #[test]
+    fn model_match_longest_text_counts_characters() {
+        let mut profiles = profiles();
+        profiles.groups.get_mut("flash").unwrap().matchers = vec![serde_json::from_value(json!({"mode":"contains","pattern":"高级"})).unwrap()];
+        profiles.groups.get_mut("other").unwrap().matchers = vec![serde_json::from_value(json!({"mode":"contains","pattern":"model"})).unwrap()];
+        assert_eq!(profiles.group_for_model("高级model").unwrap().id, "other");
+    }
+
+    #[test]
     fn model_match_equal_scores_are_stable_across_config_roundtrips() {
         let mut profiles = profiles();
         profiles.groups.get_mut("other").unwrap().matchers = vec![serde_json::from_value(json!({"mode":"contains","pattern":"flash-deepseek-v4"})).unwrap()];

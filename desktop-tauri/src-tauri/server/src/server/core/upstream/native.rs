@@ -183,10 +183,14 @@ async fn collect_native(
     let mut collector = collect::Collector::new(protocol);
     let mut observer = Observer::default();
     let mut buffer = Vec::new();
+    let mut timing = super::stream_timing::StreamTimingTracker::new();
     while let Some(item) = source.next().await {
         let bytes = item.map_err(stream_error)?;
         if !bytes.is_empty() {
-            telemetry.note_first_frame();
+            telemetry.note_transport_frame();
+            if let Some(at) = timing.feed(&bytes) {
+                telemetry.note_first_content(at);
+            }
         }
         if let Some(capture) = capture {
             capture.push(&bytes);
@@ -204,6 +208,7 @@ async fn collect_native(
                 observer.observe(protocol, &event, telemetry);
                 collector.push(&event, frame.len())?;
                 if collector.is_done() {
+                    telemetry.commit_stream_timing(timing.finish());
                     return collector.finish();
                 }
             }
@@ -215,6 +220,7 @@ async fn collect_native(
             ));
         }
     }
+    telemetry.commit_stream_timing(timing.finish());
     if !buffer.is_empty() {
         return Err(GatewayError::with_status(
             502,
@@ -527,7 +533,7 @@ impl Stream for NativeStream {
                         capture.push(&bytes);
                     }
                     if !bytes.is_empty() {
-                        self.telemetry.note_first_frame();
+                        self.telemetry.note_transport_frame();
                     }
                     if let Err(error) = self.feed(&bytes) {
                         self.fail(error);

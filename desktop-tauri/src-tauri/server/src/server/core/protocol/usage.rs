@@ -51,6 +51,9 @@ impl TokenUsage {
             reasoning: preferred_count([
                 token_count(usage.pointer("/completion_tokens_details/reasoning_tokens")),
                 token_count(usage.pointer("/output_tokens_details/reasoning_tokens")),
+                token_count(object.get("reasoning_tokens")),
+                token_count(object.get("reasoningTokens")),
+                token_count(object.get("thoughtsTokenCount")),
             ]),
             deferred_prompt: token_count(usage.pointer("/magpie_deferred/prompt_tokens")),
             deferred_completion: token_count(usage.pointer("/magpie_deferred/completion_tokens")),

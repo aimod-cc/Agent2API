@@ -54,6 +54,39 @@ function filterByTab(catalog: CatalogModel[], tab: CatalogTab, keyword: string):
 }
 
 /**
+ * 目录条目的「ID 在左、展示名在右」。路由只认模型 ID，所以 ID 是主文字；
+ * 展示名只在与之不同时作为补充，空间不够时先让展示名让位、保住 ID。
+ */
+export function CatalogEntryText({ id, name, idClass }: { id: string; name?: string; idClass?: string }) {
+  return (
+    <span className='grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(0,1fr)] items-center gap-2 text-left'>
+      <code className={cn('truncate text-[12.5px] font-medium text-foreground', idClass)}>{id}</code>
+      {name && name !== id ? <span className='min-w-0 truncate text-[11.5px] text-muted-foreground'>{name}</span> : null}
+    </span>
+  )
+}
+
+/** 路由组条目，同上：组 ID 在左，展示名在右，第二行是成员模型。 */
+export function CatalogGroupText({ item }: { item: CatalogModel }) {
+  return (
+    <div className='flex min-w-0 flex-1 items-center gap-2 text-left'>
+      <div className='min-w-0 flex-1'>
+        <div className='flex min-w-0 items-center gap-1.5'>
+          <code className='truncate text-[12.5px] font-medium text-foreground'>{item.id}</code>
+          {item.memberCount != null ? (
+            <span className='shrink-0 text-[11px] text-muted-foreground'>· {t('{n} 个模型', { n: item.memberCount })}</span>
+          ) : null}
+        </div>
+        {item.groupSummary ? <div className='truncate text-[11px] text-muted-foreground'>{item.groupSummary}</div> : null}
+      </div>
+      {item.name !== item.id ? (
+        <span className='max-w-[34%] shrink-0 truncate text-[11px] text-muted-foreground'>{item.name}</span>
+      ) : null}
+    </div>
+  )
+}
+
+/**
  * 场景 B：多模型客户端（Codex / OpenCode / WorkBuddy 等）等高左右双栏工作台
  * 左栏纯「路由组 | 模型」两档切换，右栏固定高度展示已选模型与参数调整，互不挤压。
  */
@@ -223,23 +256,8 @@ export function SplitModelsWorkspace({
                             disabled={disabled || (!checked && remaining <= 0)}
                             onCheckedChange={v => toggleItem(item, Boolean(v))}
                           />
-                          <div className='min-w-0 flex-1'>
-                            <div className='flex items-center gap-1.5'>
-                              <span className='truncate text-[12.5px] font-medium text-foreground'>{item.name}</span>
-                              {item.memberCount != null ? (
-                                <span className='shrink-0 text-[11px] text-muted-foreground'>
-                                  · {t('{n} 个模型', { n: item.memberCount })}
-                                </span>
-                              ) : null}
-                            </div>
-                            {item.groupSummary ? (
-                              <div className='truncate text-[11px] text-muted-foreground'>{item.groupSummary}</div>
-                            ) : null}
-                          </div>
-                          <code className='hidden max-w-[30%] shrink-0 truncate text-[11px] text-muted-foreground sm:inline'>
-                            {item.id}
-                          </code>
-                        </label>
+                        <CatalogGroupText item={item} />
+                      </label>
                       )
                     })
                   ) : (
@@ -255,10 +273,7 @@ export function SplitModelsWorkspace({
                           disabled={disabled || (!checked && remaining <= 0)}
                           onCheckedChange={v => toggleItem(item, Boolean(v))}
                         />
-                        <span className='min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground'>{item.name}</span>
-                        {item.name !== item.id ? (
-                          <code className='max-w-[42%] shrink-0 truncate text-[11px] text-muted-foreground'>{item.id}</code>
-                        ) : null}
+                        <CatalogEntryText id={item.id} name={item.name} />
                       </label>
                     )
                   })
@@ -352,12 +367,15 @@ export function SplitModelsWorkspace({
                         className='agent-selected-card-toggle'
                         onClick={() => setExpandedKey(expanded ? null : key)}
                       >
-                        <div className='flex items-center gap-1.5'>
+                        <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5'>
                           {isGroup ? <Badge variant='brand' shape='tag'>{t('路由组')}</Badge> : null}
-                          <span className='truncate text-[13px] font-semibold text-foreground'>
-                            {item.name || item.id || t('模型 {n}', { n: index + 1 })}
-                          </span>
+                          <code className='max-w-full truncate text-[13px] font-semibold text-foreground'>
+                            {item.id || item.name || t('模型 {n}', { n: index + 1 })}
+                          </code>
                           {isDefault ? <Badge variant='success' shape='tag'>{t('默认')}</Badge> : null}
+                          {item.id && item.name && item.name !== item.id ? (
+                            <span className='min-w-0 max-w-full truncate text-[11.5px] text-muted-foreground'>{item.name}</span>
+                          ) : null}
                         </div>
                         <div className='mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground'>
                           {isGroup && known?.memberCount != null ? (
@@ -632,16 +650,7 @@ export function SingleModelWorkspace({
             matches.map(item => (
               <Label key={item.id} className='agent-picker-row' data-checked={draft.model === item.id ? '' : undefined}>
                 <RadioGroupItem value={item.id} disabled={disabled} />
-                <div className='min-w-0 flex-1'>
-                  <div className='flex items-center gap-1.5'>
-                    <span className='truncate text-[13px] font-medium text-foreground'>{item.name}</span>
-                    {item.memberCount != null ? (
-                      <span className='text-[11px] text-muted-foreground'>· {t('{n} 个模型', { n: item.memberCount })}</span>
-                    ) : null}
-                  </div>
-                  {item.groupSummary ? <div className='truncate text-[11.5px] text-muted-foreground'>{item.groupSummary}</div> : null}
-                </div>
-                <code className='shrink-0 text-[11px] text-muted-foreground'>{item.id}</code>
+                <CatalogGroupText item={item} />
               </Label>
             ))
           ) : (
@@ -649,11 +658,10 @@ export function SingleModelWorkspace({
           )
         ) : matches.length > 0 ? (
           matches.map(item => (
-            <Label key={item.id} className='agent-picker-row' data-checked={draft.model === item.id ? '' : undefined}>
-              <RadioGroupItem value={item.id} disabled={disabled} />
-              <span className='min-w-0 flex-1 truncate text-[13px] font-medium text-foreground'>{item.name}</span>
-              {item.name !== item.id ? <code className='shrink-0 text-[11px] text-muted-foreground'>{item.id}</code> : null}
-            </Label>
+              <Label key={item.id} className='agent-picker-row' data-checked={draft.model === item.id ? '' : undefined}>
+                <RadioGroupItem value={item.id} disabled={disabled} />
+                <CatalogEntryText id={item.id} name={item.name} idClass='text-[13px]' />
+              </Label>
           ))
         ) : (
           <Empty className='py-10'>{t('没有匹配的模型')}</Empty>

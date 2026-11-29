@@ -351,7 +351,7 @@ pub async fn chat(State(state): State<ServerState>, headers: HeaderMap, body: By
                 stats: state.request_stats(), telemetry, started_at, model: requested_model,
                 client_model: model, client_reasoning: reasoning.unwrap_or_default(),
                 client_protocol: "chat_completions".to_string(), status: i64::from(response.status),
-                raw_request: None, raw_response: None, is_test: true, source: access.source,
+                raw_request: None, raw_response: None, is_test: true, is_stream: false, source: access.source,
             };
             super::protocol::native_response::respond(response, context, &mut guard)
         }
@@ -369,6 +369,7 @@ pub async fn chat(State(state): State<ServerState>, headers: HeaderMap, body: By
                 raw_request: None,
                 raw_response: None,
                 is_test: true,
+                is_stream: true,
                 source: access.source.clone(),
             };
             // 记账移交给响应流（它与流的生命周期同长）；守卫不再兜底
@@ -416,6 +417,7 @@ pub async fn chat(State(state): State<ServerState>, headers: HeaderMap, body: By
                     raw_request: None,
                     raw_response,
                     is_test: true,
+                    is_stream: false,
                     source: access.source.clone(),
                 },
                 None,
@@ -439,6 +441,7 @@ pub async fn chat(State(state): State<ServerState>, headers: HeaderMap, body: By
                     raw_request: None,
                     raw_response: None,
                     is_test: true,
+                    is_stream: false,
                     source: access.source.clone(),
                 },
                 Some(message.clone()),

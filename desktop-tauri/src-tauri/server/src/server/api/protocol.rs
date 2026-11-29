@@ -272,6 +272,7 @@ pub async fn responses_endpoint(
         raw_response: None,
         // 真实流量：不是模型测试（见 `RecordContext::is_test`）
         is_test: false,
+        is_stream: stream,
         // 来源客户端：入口判好带进来（见 `RecordContext::client`）
         source: source.clone(),
     };
@@ -308,7 +309,7 @@ pub async fn responses_endpoint(
             }
             // 下游要非流式：内部收流，聚合成本协议的 JSON
             let mut collector = responses::ResponsesCollector::new();
-            let received = collect_stream(source, &mut |chunk| collector.push(chunk)).await;
+            let received = collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
             collector.finish();
             let body = collector.into_response(&model, &request, reasoning_collapse && received);
             // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
@@ -495,6 +496,7 @@ pub async fn messages_endpoint(
         raw_response: None,
         // 真实流量：不是模型测试（见 `RecordContext::is_test`）
         is_test: false,
+        is_stream: stream,
         // 来源客户端：入口判好带进来（见 `RecordContext::client`）
         source: source.clone(),
     };
@@ -527,7 +529,7 @@ pub async fn messages_endpoint(
                 return sse_response(status, transformed);
             }
             let mut collector = anthropic::AnthropicCollector::new();
-            collect_stream(source, &mut |chunk| collector.push(chunk)).await;
+            collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
             collector.finish();
             let body = collector.into_response(&model);
             // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
@@ -573,19 +575,31 @@ pub async fn messages_endpoint(
 /// 上游流已经过 `ReasoningCoalescer`，所以这里拿到的字节就是标准 Chat SSE。
 async fn collect_stream(
     mut source: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
+    telemetry: &RequestTelemetry,
     sink: &mut impl FnMut(&[u8]),
 ) -> bool {
     use futures::StreamExt;
+    let mut timing = crate::server::core::upstream::stream_timing::StreamTimingTracker::new();
     while let Some(item) = source.next().await {
         match item {
-            Ok(chunk) => sink(&chunk),
+            Ok(chunk) => {
+                if !chunk.is_empty() {
+                    telemetry.note_transport_frame();
+                }
+                if let Some(at) = timing.feed(&chunk) {
+                    telemetry.note_first_content(at);
+                }
+                sink(&chunk);
+            }
             // 部分内容保留，但接收失败不能用于推断最终回答阶段。
             Err(error) => {
+                telemetry.commit_stream_timing(timing.finish());
                 logging::verbose("[Model]", &format!("聚合时上游中断: {error}"));
                 return false;
             }
         }
     }
+    telemetry.commit_stream_timing(timing.finish());
     true
 }
 

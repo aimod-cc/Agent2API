@@ -229,7 +229,7 @@ impl ErrorSettings {
         for item in plugin_rules {
             let rule = &item.rule;
             if rule.kind != kind || !matches_condition(rule, status, codes, provider, model) { continue; }
-            if self.overrides.iter().any(|over| over.id == rule.id) { continue; }
+            if self.overrides.iter().any(|over| over.id == rule.id || (over.provider == rule.provider && over.id == item.plugin_rule_id)) { continue; }
             let score = (!rule.model.is_empty(), !rule.code.is_empty(), !rule.statuses.is_empty());
             if best.is_none_or(|(_, prev)| score > prev) { best = Some((item, score)); }
         }
@@ -251,7 +251,7 @@ impl ErrorSettings {
             let rule = &item.rule;
             if rule.provider != provider || (rule.code.is_empty() && rule.statuses.is_empty())
                 || !matches_condition(rule, status, codes, provider, model) { continue; }
-            if self.overrides.iter().any(|over| over.id == rule.id) { continue; }
+            if self.overrides.iter().any(|over| over.id == rule.id || (over.provider == rule.provider && over.id == item.plugin_rule_id)) { continue; }
             let score = (!rule.model.is_empty(), !rule.code.is_empty(), !rule.statuses.is_empty());
             if best.is_none_or(|(_, prev)| score > prev) { best = Some((item, score)); }
         }

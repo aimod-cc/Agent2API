@@ -469,14 +469,14 @@
 }
 .req-row .req-speed-line.is-dim { color: var(--text-3); }
 
-/* ─── ⑦ 用量 / 缓存列（右对齐：↑in · ↓out + 缓存命中或合计）─── */
+/* ─── ⑦ 用量 / 缓存列（默认居中：↑in · ↓out + 缓存命中或合计）─── */
 .req-row .req-usage {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: 2px;
   min-width: 0;
-  text-align: right;
+  text-align: center;
 }
 .req-usage-line {
   overflow: hidden;
@@ -521,16 +521,16 @@
 .req-row .req-speed-line.is-tone-warn,
 .req-row .req-speed-line.is-tone-bad { font-weight: 500; }
 
-/* ─── ⑧ 花费列（右对齐：预估费用 + 积分消耗）─── */
+/* ─── ⑧ 花费列（默认居中：预估费用 + 积分消耗）─── */
 .req-row .req-billing {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: 2px;
   min-width: 0;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  text-align: center;
   white-space: nowrap;
 }
 .req-billing-line {

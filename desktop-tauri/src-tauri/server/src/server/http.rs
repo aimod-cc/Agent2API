@@ -217,7 +217,8 @@ pub fn panel_router(state: ServerState) -> Router {
         // 不挂 protected 的理由与上面那条逐字相同。
         .route("/plugins/runtime/{*rest}", get(api::plugin_theme::serve))
         // 仅按内容摘要提供已缓存图片；公开读取不触发下载，也不接受磁盘路径。
-        .route("/plugins/script-icons/{file}", get(api::plugin_icons::serve));
+        .route("/plugins/script-icons/{file}", get(api::plugin_icons::serve))
+        .route("/plugins/collector-icons/{pack_id}", get(api::local_collectors::serve_icon));
 
     // 需鉴权：Node 版对这些路径都调用了 checkApiKey
     let protected = Router::new()
@@ -698,6 +699,10 @@ pub fn panel_router(state: ServerState) -> Router {
         )
         .route("/api/task-plugins/{id}/export", get(api::task_plugins::export_single))
         .route("/api/task-plugins/{id}/permissions", post(api::task_plugins::patch))
+        .route("/api/local-collectors", get(api::local_collectors::list))
+        .route("/api/local-collectors/install-store", post(api::local_collectors::install_store))
+        .route("/api/local-collectors/enable", post(api::local_collectors::set_enabled))
+        .route("/api/local-collectors/uninstall", post(api::local_collectors::uninstall))
         .route("/api/task-jobs", get(api::task_jobs::list).post(api::task_jobs::create))
         .route("/api/task-jobs/validate-cron", post(api::task_jobs::validate_cron))
         .route("/api/task-jobs/cron-preview", post(api::task_jobs::cron_preview))
@@ -759,6 +764,16 @@ pub fn panel_router(state: ServerState) -> Router {
         // 「安装」同样能 spawn 任意二进制，敏感度与 /api/plugins/install 同级。
         .route("/api/plugins/release", get(api::plugins::release))
         .route("/api/plugins/install-from-release", post(api::plugins::install_from_release))
+        .route(
+            "/api/plugins/sources",
+            get(api::plugin_third_party::list_sources)
+                .post(api::plugin_third_party::add_source)
+                .patch(api::plugin_third_party::update_source)
+                .delete(api::plugin_third_party::delete_source),
+        )
+        .route("/api/plugins/sources/refresh", post(api::plugin_third_party::refresh_sources))
+        .route("/api/plugins/third-party/prepare", post(api::plugin_third_party::prepare_install))
+        .route("/api/plugins/third-party/confirm", post(api::plugin_third_party::confirm_install))
         // 出站词表与提供商范围修改请求正文，必须沿用管理面鉴权。
         .route(
             "/api/sanitize",

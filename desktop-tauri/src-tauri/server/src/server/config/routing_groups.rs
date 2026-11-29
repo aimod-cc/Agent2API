@@ -31,7 +31,7 @@ impl ModelMatcher {
             ModelMatchMode::Suffix => (model.ends_with(&pattern), 2),
             ModelMatchMode::Contains => (model.contains(&pattern), 1),
         };
-        (matched && !pattern.is_empty()).then_some((u8::from(self.mode == ModelMatchMode::Exact), pattern.len(), kind))
+        (matched && !pattern.is_empty()).then_some((u8::from(self.mode == ModelMatchMode::Exact), pattern.chars().count(), kind))
     }
 }
 

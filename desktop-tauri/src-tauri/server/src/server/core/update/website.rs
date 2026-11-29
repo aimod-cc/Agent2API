@@ -14,6 +14,8 @@ pub const CDN_FEEDS_BASE: &str = "https://cdn.agent2api.dev/agent2api/feeds";
 pub const CDN_APP_INDEX_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/updates/app.json";
 pub const CDN_RELEASES_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/updates/releases.json";
 pub const CDN_PLUGIN_CATALOG_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json";
+pub const CDN_COMMUNITY_WASM_CATALOG_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/plugins/community-wasm.json";
+pub const API_COMMUNITY_WASM_CATALOG_URL: &str = "https://agent2api.dev/api/plugins/community-wasm/catalog";
 pub const CDN_COMMUNITY_CATALOG_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/community/catalog.json";
 pub const CDN_COMMUNITY_DISTRIBUTION_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/community/distribution.json";
 pub const CDN_COMMUNITY_REGISTRY_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/community/registry.json";
@@ -106,6 +108,13 @@ pub fn plugin_download_url(value: &str) -> bool {
         let valid_path = (origin == ORIGIN && url.path().starts_with("/downloads/plugins/"))
             || (origin == CDN_ORIGIN && url.path().starts_with("/agent2api/plugins/"));
         valid_path && url.query().is_none()
+    })
+}
+
+pub fn community_wasm_download_url(value: &str) -> bool {
+    trusted_url(value) && url::Url::parse(value).is_ok_and(|url| {
+        url.origin().ascii_serialization() == ORIGIN
+            && url.path() == "/api/plugins/community-wasm/download"
     })
 }
 
@@ -204,7 +213,8 @@ pub async fn fetch_bytes(value: &str, limit: usize) -> Result<Vec<u8>, UpdateErr
         if origin == ORIGIN {
             url.path().starts_with("/plugin-assets/") || url.path().starts_with("/api/media/")
         } else if origin == CDN_ORIGIN {
-            url.path().starts_with("/advertisements/") && url.query().is_none()
+            (url.path().starts_with("/advertisements/") || url.path().starts_with("/agent2api/community-icons/"))
+                && url.query().is_none()
         } else {
             false
         }

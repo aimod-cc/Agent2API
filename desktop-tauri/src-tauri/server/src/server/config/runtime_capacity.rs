@@ -37,12 +37,13 @@ pub struct CapacitySettings {
 }
 
 impl Default for CapacitySettings {
+    /// 排队内存默认 512 MiB：最大对话消息（128 MiB）按内存估算约占两倍，默认值要能让它排得进队。
     fn default() -> Self {
         Self {
             mode: CapacityMode::Auto, max_conversations: 1024, max_interactive: 64,
             max_background: 32, background_per_provider: 8, max_images: 16,
             max_connections: 4096, memory_mib: 0, queue_requests: 2048,
-            queue_memory_mib: 256, queue_wait_seconds: 10, provider_limits: BTreeMap::new(),
+            queue_memory_mib: 512, queue_wait_seconds: 10, provider_limits: BTreeMap::new(),
         }
     }
 }

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use agent2api_provider_protocol as proto;
 use serde_json::{json, Value};
-use wasmtime::{Caller, InstancePre, Linker, Memory, Module, Store, StoreLimitsBuilder};
+use wasmtime::{Caller, Instance, InstancePre, Linker, Memory, Module, Store, StoreLimitsBuilder};
 
 use super::context::{Context, Shared, Sink};
 
@@ -14,9 +14,25 @@ struct State {
     diagnostics: Arc<super::diagnostics::Invocation>,
     input_bytes: usize,
     // 入站消息超过单次调用上限时在这里留下尺寸；不借用文案判断。
-    input_oversize: Option<(usize, usize)>,
+    input_oversize: Option<InputOversize>,
     reply: Vec<u8>,
     reply_memory: crate::server::core::runtime_capacity::MemoryBudget,
+}
+
+/// 入站消息被拦下时的尺寸与原因。
+#[derive(Clone, Copy)]
+struct InputOversize {
+    size: usize,
+    limit: usize,
+    /// 插件没有上报上限（旧版 SDK），沿用的是历史值；提示更新插件而不是让用户以为只能缩小请求。
+    legacy: bool,
+}
+
+/// 入站消息信封；借用 params 直接序列化，不为大请求再复制一份请求树。
+#[derive(serde::Serialize)]
+struct Envelope<'a> {
+    method: &'a str,
+    params: &'a Value,
 }
 
 impl State {
@@ -78,6 +94,14 @@ enum InvocationContext {
 fn memory(caller: &mut Caller<'_, State>) -> wasmtime::Result<Memory> {
     caller.get_export("memory").and_then(|export| export.into_memory())
         .ok_or_else(|| wasmtime::Error::msg("Wasm 缺少内存导出"))
+}
+
+/// 插件 SDK 通过 `a2a_message_limit` 上报自己能接受的单条消息上限（字节）。
+/// 旧版 SDK 没有这个导出，返回 `None`，由调用方沿用历史上限；上报值至多采信到主程序上限。
+async fn plugin_message_limit(store: &mut Store<State>, instance: &Instance) -> wasmtime::Result<Option<usize>> {
+    let Ok(report) = instance.get_typed_func::<(), i32>(&mut *store, "a2a_message_limit") else { return Ok(None) };
+    let bytes = report.call_async(&mut *store, ()).await?;
+    Ok(usize::try_from(bytes).ok().filter(|bytes| *bytes > 0).map(|bytes| bytes.min(super::MAX_MESSAGE)))
 }
 
 fn read(caller: &mut Caller<'_, State>, pointer: i32, length: i32) -> wasmtime::Result<Vec<u8>> {
@@ -506,7 +530,10 @@ impl Runtime {
                         "authorization" | "x-api-key" | "api-key" | "cookie" | "proxy-authorization"));
                 }
             }
-            let memory_limit_mib = self.shared.options.effective_memory_mib(method == proto::methods::gateway::CONVERSATION);
+            // 先序列化入站消息：实例内存上限、计算额度与超限判断都以真实字节数为准。
+            let bytes = serde_json::to_vec(&Envelope { method, params: &params })
+                .map_err(|_| super::error("Wasm 输入消息序列化失败"))?;
+            let memory_limit_mib = self.shared.options.effective_memory_mib(method == proto::methods::gateway::CONVERSATION, bytes.len());
             let limits = StoreLimitsBuilder::new().memory_size(memory_limit_mib * 1024 * 1024)
                 .instances(1).memories(1).tables(2).table_elements(100_000).trap_on_grow_failure(true).build();
             let memory = capacity::MemoryBudget::new();
@@ -516,17 +543,21 @@ impl Runtime {
             let adaptive = class == Class::Conversation && context.conversation.is_some();
             let budget = super::fuel::Budget::new(adaptive, interactive);
             let mut store = InvocationStore(Store::new(self.module.engine(), State { context, limits, budget, diagnostics: diagnostics.clone(),
-                input_bytes: 0, input_oversize: None, reply: Vec::new(), reply_memory: capacity::MemoryBudget::new() }));
+                input_bytes: bytes.len(), input_oversize: None, reply: Vec::new(), reply_memory: capacity::MemoryBudget::new() }));
             store.limiter(|state| &mut state.limits);
             store.fuel_async_yield_interval(Some(super::fuel::YIELD_INTERVAL)).map_err(|_| super::error("Wasm 调度配置失败"))?;
-            let result = self.execute(&mut store, method, params).await;
-            if let Some((size, limit)) = store.data().input_oversize {
-                // 消息在实例化前就放不下：明确告诉调用方尺寸，而不是折成笼统的资源错误。
-                let hint = if method == proto::methods::gateway::CONVERSATION {
-                    "；请新建会话或减少图片后重试"
-                } else { "" };
-                let message = format!("本次请求约 {:.1} MiB，超过插件单次调用上限 {:.0} MiB{hint}",
-                    size as f64 / capacity::MIB as f64, limit as f64 / capacity::MIB as f64);
+            let result = self.execute(&mut store, bytes).await;
+            if let Some(InputOversize { size, limit, legacy }) = store.data().input_oversize {
+                // 消息在进入实例前就放不下：明确告诉调用方尺寸，而不是折成笼统的资源错误。
+                let message = if legacy {
+                    let hint = if method == proto::methods::gateway::CONVERSATION { "，或新建会话、减少图片后重试" } else { "" };
+                    format!("本次请求约 {:.1} MiB，超过当前插件版本的单次调用上限 {:.0} MiB；请更新插件后重试{hint}",
+                        size as f64 / capacity::MIB as f64, limit as f64 / capacity::MIB as f64)
+                } else {
+                    let hint = if method == proto::methods::gateway::CONVERSATION { "；请新建会话或减少图片后重试" } else { "" };
+                    format!("本次请求约 {:.1} MiB，超过插件单次调用上限 {:.0} MiB{hint}",
+                        size as f64 / capacity::MIB as f64, limit as f64 / capacity::MIB as f64)
+                };
                 store.data().capture(store.get_fuel().ok(), Some("input"));
                 return Err(proto::WireError::with_code(message, "plugin_request_too_large"));
             }
@@ -590,14 +621,10 @@ impl Runtime {
         result
     }
 
-    async fn execute(&self, store: &mut Store<State>, method: &str, params: Value) -> wasmtime::Result<Value> {
-        let input = json!({ "method": method, "params": params });
-        let bytes = serde_json::to_vec(&input)?;
-        drop(input);
-        store.data_mut().input_bytes = bytes.len();
-        if bytes.len() > store.data().context.message_limit() {
-            let limit = store.data().context.message_limit();
-            store.data_mut().input_oversize = Some((bytes.len(), limit));
+    async fn execute(&self, store: &mut Store<State>, bytes: Vec<u8>) -> wasmtime::Result<Value> {
+        // 第一道闸按主程序上限拦下明显超限的消息；插件自己的上限要等实例化后由 SDK 上报。
+        if bytes.len() > super::MAX_MESSAGE {
+            store.data_mut().input_oversize = Some(InputOversize { size: bytes.len(), limit: super::MAX_MESSAGE, legacy: false });
             return Err(wasmtime::Error::msg("Wasm 输入消息过大"));
         }
         let fuel = store.data_mut().budget.input(bytes.len());
@@ -608,6 +635,14 @@ impl Runtime {
         let abi = instance.get_typed_func::<(), i32>(&mut *store, "a2a_abi_version")?;
         if abi.call_async(&mut *store, ()).await? != super::manifest::ABI as i32 {
             return Err(wasmtime::Error::msg("Wasm 导出接口版本不一致"));
+        }
+        let reported = plugin_message_limit(store, &instance).await?;
+        let limit = reported.unwrap_or(super::LEGACY_MAX_MESSAGE);
+        store.data_mut().context.message_limit = limit;
+        if bytes.len() > limit {
+            // 旧插件写不进这么大的输入；在分配前拦下，提示更新插件。
+            store.data_mut().input_oversize = Some(InputOversize { size: bytes.len(), limit, legacy: reported.is_none() });
+            return Err(wasmtime::Error::msg("Wasm 输入消息超过插件上报的上限"));
         }
         let allocate = instance.get_typed_func::<i32, i32>(&mut *store, "a2a_alloc")?;
         let call = instance.get_typed_func::<(i32, i32), i64>(&mut *store, "a2a_call")?;

@@ -28,6 +28,7 @@ import {
 type InstallDraft = { name: string; version: string; id?: string }
 type ScriptCardOptions = {
   viewMode: PluginViewMode
+  compactSource?: boolean
   selection?: PluginCardSelection
   selecting?: boolean
   selected?: boolean
@@ -64,6 +65,7 @@ const ScriptInstalledRow = React.memo(function ScriptInstalledRow({
   operation,
   icon,
   viewMode,
+  compactSource,
   locked,
   selection,
   selecting,
@@ -83,6 +85,7 @@ const ScriptInstalledRow = React.memo(function ScriptInstalledRow({
   operation?: ScriptOperation
   icon?: string
   viewMode: PluginViewMode
+  compactSource?: boolean
   locked: boolean
   selection?: PluginCardSelection
   selecting?: boolean
@@ -120,7 +123,8 @@ const ScriptInstalledRow = React.memo(function ScriptInstalledRow({
     downloads={pack.downloads ?? matchedRecommendation?.downloads}
     icon={icon}
     highlightedSource={scriptOfficialBadge(pack)}
-    sourceLabel={scriptSourceLabel(pack, t)}
+    sourceVariant={scriptOfficialBadge(pack) ? 'info' : 'outline'}
+    sourceLabel={scriptSourceLabel(pack, t, compactSource)}
     badges={update ? <Badge variant='warning' shape='tag'>{updateLabel(update, t)}</Badge> : undefined}
     metadata={<ScriptRepository item={pack} onOpenExternal={onOpenExternal} t={t} />}
     status={!pack.enabled ? 'disabled' : pack.running && !pack.error ? 'running' : 'unavailable'}
@@ -153,6 +157,7 @@ const ScriptRecommendedRow = React.memo(function ScriptRecommendedRow({
   operation,
   icon,
   viewMode,
+  compactSource,
   locked,
   selection,
   selecting,
@@ -169,6 +174,7 @@ const ScriptRecommendedRow = React.memo(function ScriptRecommendedRow({
   operation?: ScriptOperation
   icon?: string
   viewMode: PluginViewMode
+  compactSource?: boolean
   locked: boolean
   selection?: PluginCardSelection
   selecting?: boolean
@@ -197,7 +203,8 @@ const ScriptRecommendedRow = React.memo(function ScriptRecommendedRow({
     downloads={item.downloads}
     onDetails={handleDetails}
     highlightedSource={scriptOfficialBadge(item)}
-    sourceLabel={scriptSourceLabel(item, t)}
+    sourceVariant={scriptOfficialBadge(item) ? 'info' : 'outline'}
+    sourceLabel={scriptSourceLabel(item, t, compactSource)}
     icon={icon}
     status='missing'
     providerCount={item.providers.length > 1 ? item.providers.length : undefined}
@@ -443,6 +450,7 @@ export function useScriptPluginsController({
       operation={scriptOperationMatches(operation, pack) ? operation : undefined}
       icon={iconUrl(pack.icon)}
       viewMode={options.viewMode}
+      compactSource={options.compactSource}
       locked={locked}
       selection={options.selection}
       selecting={options.selecting}
@@ -465,6 +473,7 @@ export function useScriptPluginsController({
       operation={scriptOperationMatches(operation, item) ? operation : undefined}
       icon={iconUrl(item.icon)}
       viewMode={options.viewMode}
+      compactSource={options.compactSource}
       locked={locked}
       selection={options.selection}
       selecting={options.selecting}
