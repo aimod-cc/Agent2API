@@ -32,6 +32,14 @@ impl TranslateMachine {
             Self::Anthropic(machine) => machine.finish(),
         }
     }
+
+    /// 翻译器到了终态（收到完成事件，或单行超限折出错误帧）：包装层据此停读上游
+    fn is_finished(&self) -> bool {
+        match self {
+            Self::Responses(machine) => machine.is_finished(),
+            Self::Anthropic(machine) => machine.is_finished(),
+        }
+    }
 }
 
 impl ProtocolTranslateStream {
@@ -105,6 +113,10 @@ impl futures::Stream for ProtocolTranslateStream {
                     for frame in self.machine.push(&bytes) {
                         self.pending.push_back(frame);
                     }
+                    // 翻译器到了终态：错误帧与 [DONE] 已经在 pending 里，不必再等上游
+                    // 自己结束 —— 继续读只会让上游连接与请求槽位被占着，上游持续发送时
+                    // 空闲守卫也不会触发。先把 pending 吐完即返回 None，上游随包装层放掉。
+                    self.upstream_done = self.machine.is_finished();
                 }
                 std::task::Poll::Ready(Some(Err(error))) => {
                     self.upstream_done = true;

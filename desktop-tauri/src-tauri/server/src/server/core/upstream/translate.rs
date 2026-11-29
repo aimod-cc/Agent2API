@@ -134,6 +134,10 @@ impl Stream for AnthropicToChatStream {
                     for frame in self.machine.push(&bytes[..]) {
                         self.pending.push_back(frame);
                     }
+                    // 转换器到了终态（收到 message_stop，或单行超限折出错误帧）：收尾帧与
+                    // [DONE] 已在 pending 里，不必再等上游自己结束 —— 继续读只会让上游连接
+                    // 与请求槽位被占着，上游持续发送时空闲守卫也不会触发。
+                    self.upstream_done = self.machine.is_finished();
                 }
                 Poll::Ready(Some(Err(error))) => {
                     self.upstream_done = true;
@@ -235,6 +239,10 @@ impl Stream for AiSdkNdjsonToChatStream {
                     for frame in self.machine.push(&bytes[..]) {
                         self.pending.push_back(frame);
                     }
+                    // 转换器到了终态（收到 finish，或单行超限折出错误帧）：收尾帧与 [DONE]
+                    // 已在 pending 里，不必再等上游自己结束 —— 继续读只会让上游连接与
+                    // 请求槽位被占着，上游持续发送时空闲守卫也不会触发。
+                    self.upstream_done = self.machine.is_finished();
                 }
                 Poll::Ready(Some(Err(error))) => {
                     self.upstream_done = true;

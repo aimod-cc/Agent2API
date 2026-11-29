@@ -237,6 +237,11 @@ impl ChatFromAiSdkNdjsonStream {
         }
     }
 
+    /// 正常终态或错误终态都返回 true；包装层据此及时关闭仍未断开的上游。
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
     /// 吃一段上游字节，吐出要下发的 chat SSE 帧
     pub fn push(&mut self, chunk: &[u8]) -> Vec<bytes::Bytes> {
         let mut out = Vec::new();
