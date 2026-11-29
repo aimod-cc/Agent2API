@@ -34,7 +34,7 @@ use crate::server::core::providers::catalog::{
 use crate::server::core::upstream::usage::{RequestTelemetry, TelemetrySnapshot};
 use crate::server::errors::GatewayError;
 use crate::server::logging;
-use crate::server::request_stats::{RequestStats, RunningProgress};
+use crate::server::request_stats::{RequestStats, RunningProgress, MAX_MODEL_CHARS};
 use crate::server::ServerState;
 
 mod raw;
@@ -125,6 +125,10 @@ pub mod terminal {
 ///   ② 路由全链（原生 + 映射）全关闭 → 404（`model_not_found`）
 ///   ③ **广告视图里没有** → 404（带相近模型提示，`model_not_found`）
 ///
+/// 点名的名字超过 `MAX_MODEL_CHARS` 个字符时在 ① 之前直接 400：后面的每一步都要拿
+/// 这个名字去查表，相近模型提示还是 O(n·m) 的编辑距离，而名字可以任意长（网关面
+/// 关了 `DefaultBodyLimit`）。真实模型 id 一般几十个字符，碰不到这条。
+///
 /// ── ② 与 ③ 的状态码为什么是 404（本轮修正）────────────────────
 /// 这两个判定的语义都是「这个模型对你（下游）不存在」：② 是网关主动关闭、
 /// ③ 是目录里压根没有。改造前用 400 表达「请求有问题」，但 OpenAI 兼容协议
@@ -196,6 +200,12 @@ fn resolve_model_for(
         object.remove("_wb_route_continue");
     }
     let requested = model_field_text(payload);
+    if requested.chars().count() > MAX_MODEL_CHARS {
+        // 文案不回显名字：这条摘要会原样进请求日志的 error 列，也会回给客户端
+        return Err(GatewayError::bad_request(format!(
+            "模型名过长：最多 {MAX_MODEL_CHARS} 个字符"
+        )));
+    }
     // 客户端是否**点名**了模型：默认值注入后这个事实就丢了，先记下来
     let client_named = !requested.is_empty();
     if !client_named {

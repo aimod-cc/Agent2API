@@ -474,3 +474,137 @@ fn usage_summary_accounts_include_provider_for_local_direct_and_legacy_daily_row
     assert!(unknown_row.get("provider").is_none());
     assert!(unknown_row.get("providerLabel").is_none());
 }
+
+// ─── 模型名的长度上限、日报模型维度的上限 ─────────────────────
+
+/// 与 [`temp_stats`] 相同，但把库句柄一并交出：要直接断言**落库的聚合行**的用例用。
+fn temp_stats_with_db() -> (tempfile::TempDir, Db, RequestStats) {
+    crate::server::logging::process_started_at();
+    let dir = tempfile::tempdir().expect("应当能创建临时目录");
+    let db = Db::open(&dir.path().join("agent2api.db")).expect("应当能创建临时数据库");
+    let stats = RequestStats::with_db(Some(db.clone()), Retention::default);
+    (dir, db, stats)
+}
+
+/// 记 `count` 条模型名各不相同的请求，全部落在同一时刻（返回那个时刻）。
+///
+/// `upstream_model` 清空：统计键回落到明细的 `model` —— 转发前就失败的请求就是这种行，
+/// 模型名完全来自请求体。
+fn record_models(stats: &RequestStats, name_of: impl Fn(usize) -> String, count: usize) -> i64 {
+    let now = crate::server::logging::now_ms();
+    for index in 0..count {
+        let mut item = entry(&format!("distinct-{index}"), now);
+        item.model = name_of(index);
+        item.upstream_model = String::new();
+        stats.record(item);
+    }
+    now
+}
+
+/// 读某一天（由时刻定出）聚合行的一个标量列；`select` 是只带一个 `?1` 日期参数的查询。
+fn daily_scalar<T: rusqlite::types::FromSql>(db: &Db, day_ts: i64, select: &str) -> T {
+    let date = super::clock::date_key(super::clock::day_of(day_ts));
+    db.with(|conn| conn.query_row(select, rusqlite::params![date], |row| row.get(0)))
+        .expect("统计库应当可用")
+        .expect("当天的聚合行应当存在")
+}
+
+#[test]
+fn model_length_is_clamped_before_storage() {
+    let (_dir, stats) = temp_stats();
+    let now = crate::server::logging::now_ms();
+    // 多字节字符：按**字符数**截到上限，不能按字节切在字符中间
+    let over_limit = "长".repeat(300);
+    let mut item = entry("too-long", now);
+    item.model = over_limit.clone();
+    item.client_model = over_limit.clone();
+    item.upstream_model = over_limit.clone();
+    stats.record(item);
+    let page = stats.query_requests(&RequestQuery::default());
+    let row = &page["entries"][0];
+    for field in ["model", "clientModel", "upstreamModel"] {
+        let stored = row[field].as_str().expect("三个模型名列都应当是字符串");
+        assert_eq!(stored.chars().count(), 256, "{field} 入库前应截到 256 个字符");
+        assert!(over_limit.starts_with(stored), "{field} 应保留名字的开头");
+    }
+}
+
+#[test]
+fn model_length_at_limit_is_stored_unchanged() {
+    let (_dir, stats) = temp_stats();
+    let now = crate::server::logging::now_ms();
+    let at_limit = "m".repeat(256);
+    let mut item = entry("at-limit", now);
+    item.model = at_limit.clone();
+    item.client_model = at_limit.clone();
+    item.upstream_model = at_limit.clone();
+    stats.record(item);
+    let page = stats.query_requests(&RequestQuery::default());
+    let row = &page["entries"][0];
+    for field in ["model", "clientModel", "upstreamModel"] {
+        assert_eq!(row[field], at_limit, "{field} 恰好 256 个字符应原样入库");
+    }
+}
+
+#[test]
+fn model_length_daily_model_entries_are_capped() {
+    let (_dir, stats) = temp_stats();
+    record_models(&stats, |index| format!("model-{index}"), 201);
+    let summary = stats.usage_summary("all", None, None, None, None);
+    let models = summary["models"].as_array().expect("模型用量应为数组");
+    // 模型维度最多 200 个条目；第 201 个模型的那次请求记到「其他」
+    assert!(
+        models.len() <= 201,
+        "模型用量有 {} 行，超过 200 个模型加「其他」",
+        models.len()
+    );
+    let other = models
+        .iter()
+        .find(|row| row["model"] == "其他")
+        .expect("超出上限的模型应归入「其他」");
+    assert_eq!(other["requests"], 1);
+    // 归并只改分组、不改总量
+    let requests: i64 = models.iter().map(|row| row["requests"].as_i64().unwrap_or(0)).sum();
+    assert_eq!(requests, summary["overview"]["requests"].as_i64().unwrap_or(0));
+}
+
+#[test]
+fn model_length_daily_model_entries_at_cap_are_kept() {
+    let (_dir, stats) = temp_stats();
+    record_models(&stats, |index| format!("model-{index}"), 200);
+    let summary = stats.usage_summary("all", None, None, None, None);
+    let models = summary["models"].as_array().expect("模型用量应为数组");
+    assert_eq!(models.len(), 200, "恰好 200 个模型应各占一行");
+    assert!(
+        models.iter().all(|row| row["model"] != "其他"),
+        "没超上限就不该出现「其他」"
+    );
+}
+
+#[test]
+fn model_length_daily_model_bytes_are_capped() {
+    let (_dir, db, stats) = temp_stats_with_db();
+    // 每个名字 256 个汉字（768 字节，仍在长度上限内）：条数远没到 200，字节却早已超预算
+    let now = record_models(&stats, |index| format!("{}{index:03}", "宽".repeat(253)), 120);
+    let bytes: i64 = daily_scalar(
+        &db,
+        now,
+        "SELECT length(CAST(model_tokens AS BLOB)) FROM request_daily WHERE date = ?1",
+    );
+    assert!(bytes as usize <= 64 * 1024, "model_tokens 落库 {bytes} 字节，超过 64 KiB 预算");
+}
+
+#[test]
+fn model_length_daily_key_models_are_capped() {
+    let (_dir, db, stats) = temp_stats_with_db();
+    let now = record_models(&stats, |index| format!("model-{index}"), 201);
+    let raw: String = daily_scalar(&db, now, "SELECT api_key_stats FROM request_daily WHERE date = ?1");
+    let keys: Vec<Value> = serde_json::from_str(&raw).expect("api_key_stats 应是 JSON 数组");
+    let models = keys[0]["models"].as_array().expect("每把 Key 应带模型分表");
+    assert!(models.len() <= 201, "单把 Key 的模型分表有 {} 个条目", models.len());
+    let other = models
+        .iter()
+        .find(|row| row["model"] == "其他")
+        .expect("超出上限的模型应归入「其他」");
+    assert_eq!(other["requests"], 1);
+}

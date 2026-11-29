@@ -428,4 +428,8 @@ pub(super) fn fold_into_daily(day: &mut DailyEntry, item: &RequestEntry) {
         item_cost,
         item_unpriced,
     );
+    // 模型维度有界：条目数或序列化字节数超限时，用量最小的条目并入「其他」桶。
+    // 记账、整行重算与各路回填都从这一个入口累加，放在这里，运行期的累加写路径
+    // 都受它约束。
+    day.bound_model_lists();
 }
