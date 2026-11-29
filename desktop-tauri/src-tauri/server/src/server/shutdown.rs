@@ -675,6 +675,8 @@ mod tests {
     }
 
     /// 取随包文件里 `键=值` / `键: 值` 的数值；注释行不算，只认纯数字与 `65s` 这类以秒为单位的写法。
+    /// systemd 还接受 `ms` / `min` 等单位，这里一律当没写：`650ms` 若被当成 650 秒，
+    /// 上面几条「宽限盖得住关停预算」的断言就会放过一个实际不到一秒的配置。
     fn numeric_setting(text: &str, key: &str) -> Option<u64> {
         text.lines().find_map(|line| {
             let line = line.trim();
@@ -686,7 +688,7 @@ mod tests {
                 return None;
             }
             let value = value.trim().trim_matches(['"', '\'']);
-            value.trim_end_matches(char::is_alphabetic).parse().ok()
+            value.strip_suffix('s').unwrap_or(value).parse().ok()
         })
     }
 
