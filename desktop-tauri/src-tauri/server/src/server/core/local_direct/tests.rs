@@ -42,14 +42,10 @@ fn path_guard_blocks_outside_and_traversal() {
     assert!(guard
         .check_allowed(&secret.join("private.txt").to_string_lossy())
         .is_err());
-    // `..` 穿越必须拦截
-    let traversal = format!(
-        "{}{}{}",
-        allowed.to_string_lossy(),
-        std::path::MAIN_SEPARATOR,
-        "..\\secret\\private.txt"
-    );
-    assert!(guard.check_allowed(&traversal).is_err());
+    // `..` 穿越必须拦截。用平台自己的分隔符拼：反斜杠在类 Unix 平台上只是普通文件名，
+    // 写死成 `..\` 时这条路径仍落在允许目录之内，断言在 Linux 与 macOS 上会稳定失败
+    let traversal = allowed.join("..").join("secret").join("private.txt");
+    assert!(guard.check_allowed(&traversal.to_string_lossy()).is_err());
 }
 
 #[test]
