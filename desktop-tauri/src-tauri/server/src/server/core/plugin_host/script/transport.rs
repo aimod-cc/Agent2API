@@ -341,6 +341,15 @@ pub fn convert(params: &Value) -> Result<Value, proto::WireError> {
             .map_err(error)
         }
         "chat" => {
+            // 按 key 写入只对对象成立：serde_json 的可变索引遇到字符串、数组
+            // 这类值会 panic，而 release 档 `panic = "abort"`，脚本插件一次 rpc
+            // 就能带走整个进程 —— 形状不对回错误。缺省（null）照旧补成对象。
+            if !body.is_object() && !body.is_null() {
+                return Err(proto::WireError::with_code(
+                    "协议转换请求体必须是对象",
+                    "bad_params",
+                ));
+            }
             let mut body = body.clone();
             body["model"] = json!(model);
             Ok(body)
@@ -349,5 +358,37 @@ pub fn convert(params: &Value) -> Result<Value, proto::WireError> {
             "脚本插件使用了尚未支持的模型协议",
             proto::WireError::UNSUPPORTED,
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::convert;
+    use serde_json::json;
+
+    /// 回归：chat 协议的 `body` 不是对象时回 `bad_params`，而不是按 key 写入。
+    ///
+    /// 旧实现直接 `body["model"] = …`：serde_json 的可变索引遇到字符串、数组
+    /// 这类值会 panic，而 release 档 `panic = "abort"`，脚本插件一次 rpc
+    /// （`script.protocol.request`）就能带走整个进程。
+    #[test]
+    fn convert_rejects_non_object_chat_body_without_panicking() {
+        for body in [json!("x"), json!(["x"])] {
+            let error = convert(&json!({ "protocol": "chat", "model": "m", "body": body }))
+                .expect_err("非对象请求体必须被拒绝");
+            assert_eq!(error.code.as_deref(), Some("bad_params"));
+        }
+    }
+
+    /// 对象请求体照常写入 model，不能被上面的修复误伤。
+    #[test]
+    fn convert_sets_model_on_object_chat_body_without_panicking() {
+        let converted = convert(&json!({
+            "protocol": "chat",
+            "model": "m",
+            "body": { "messages": [] },
+        }))
+        .expect("对象请求体必须转换成功");
+        assert_eq!(converted, json!({ "model": "m", "messages": [] }));
     }
 }

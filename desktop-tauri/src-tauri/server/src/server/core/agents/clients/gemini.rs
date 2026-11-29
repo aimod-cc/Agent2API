@@ -97,8 +97,14 @@ pub fn env_value(text: &str, key: &str) -> Option<String> {
         if raw.starts_with('"') {
             return serde_json::from_str::<String>(raw).ok();
         }
-        if raw.starts_with('\'') && raw.ends_with('\'') {
-            return Some(raw[1..raw.len() - 1].into());
+        // 用 strip_prefix / strip_suffix 而不是 raw[1..len - 1]：值只有一个 `'`
+        // 时「开头且结尾」同时成立，下标切片成了 raw[1..0] → panic（release 档
+        // `panic = "abort"`，会带走整个进程）。没闭合就落到下面按普通值处理。
+        if let Some(inner) = raw
+            .strip_prefix('\'')
+            .and_then(|rest| rest.strip_suffix('\''))
+        {
+            return Some(inner.into());
         }
         return Some(raw.split(" #").next().unwrap_or("").trim().into());
     }
@@ -151,4 +157,41 @@ pub(super) fn merge_env(original: &str, updates: &[(&str, Option<String>)]) -> R
         "\n"
     };
     Ok(lines.join(newline) + newline)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_value;
+
+    /// 回归：单引号没闭合时按普通值处理，不得 panic。
+    ///
+    /// 旧实现判完「以 `'` 开头且以 `'` 结尾」就取 `raw[1..len - 1]`：值只有
+    /// 一个 `'` 时成了 `raw[1..0]` → panic。文件是本机 `~/.gemini/.env`，
+    /// release 档 `panic = "abort"`，打开「Agent 配置」页就会带走整个进程。
+    #[test]
+    fn env_value_keeps_unclosed_single_quote_without_panicking() {
+        // 没闭合：引号当普通字符保留
+        assert_eq!(
+            env_value("GEMINI_API_KEY='abc\n", "GEMINI_API_KEY").as_deref(),
+            Some("'abc")
+        );
+        // 只有一个引号：旧实现在这里取 `raw[1..0]`
+        assert_eq!(
+            env_value("GEMINI_API_KEY='\n", "GEMINI_API_KEY").as_deref(),
+            Some("'")
+        );
+    }
+
+    /// 单引号闭合时取出引号里的值，不能被上面的修复误伤。
+    #[test]
+    fn env_value_unwraps_closed_single_quotes_without_panicking() {
+        assert_eq!(
+            env_value("GEMINI_API_KEY='abc'\n", "GEMINI_API_KEY").as_deref(),
+            Some("abc")
+        );
+        assert_eq!(
+            env_value("GEMINI_API_KEY=''\n", "GEMINI_API_KEY").as_deref(),
+            Some("")
+        );
+    }
 }

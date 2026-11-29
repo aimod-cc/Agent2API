@@ -155,7 +155,14 @@ fn resolve_base_endpoint(credentials: &S3Credentials) -> (String, String) {
 /// 组装虚拟主机风格的 host（若用户已在 Endpoint 中带了 `{bucket}.` 前缀则自动去重）
 fn build_virtual_host(bucket: &str, host: &str) -> String {
     let prefix = format!("{bucket}.");
-    if host.len() > prefix.len() && host[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+    // 用 get 而不是直接切片：端点主机含多字节字符时，prefix.len() 可能正好落在
+    // 字符中间，直接切会 panic（release 档 `panic = "abort"`）。切不到就当前缀
+    // 不存在，照常拼 `{bucket}.{host}`。
+    if host.len() > prefix.len()
+        && host
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+    {
         host.to_string()
     } else if let Some((authority, path_rest)) = host.split_once('/') {
         format!("{bucket}.{authority}/{path_rest}")
@@ -534,5 +541,25 @@ mod tests {
         assert!(authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/"));
         assert!(authorization.contains("/us-east-1/s3/aws4_request"));
         assert!(authorization.contains("SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date"));
+    }
+
+    /// 回归：桶名前缀的切点落在多字节字符中间时不得 panic。
+    ///
+    /// 旧实现判完字节长度就 `host[..prefix.len()]`：桶 `ab` 的前缀 `ab.` 是
+    /// 3 字节，主机 `abé.example.com` 的第 3 字节落在 `é` 中间 → panic。端点
+    /// 是云同步设置里填的，release 档 `panic = "abort"`，测试连接或上传一次
+    /// 就带走整个进程。前缀对不上就照常拼 `{bucket}.{host}`。
+    #[test]
+    fn build_virtual_host_prefixes_multibyte_host_without_panicking() {
+        assert_eq!(
+            build_virtual_host("ab", "abé.example.com"),
+            "ab.abé.example.com"
+        );
+    }
+
+    /// 已带 `{bucket}.` 前缀的主机去重（忽略大小写），不能被上面的修复误伤。
+    #[test]
+    fn build_virtual_host_dedups_existing_bucket_prefix_without_panicking() {
+        assert_eq!(build_virtual_host("ab", "AB.example.com"), "AB.example.com");
     }
 }
