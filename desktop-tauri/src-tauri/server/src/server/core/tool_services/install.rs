@@ -91,21 +91,32 @@ pub fn install_skill(
     client_ids: &[String],
 ) -> Vec<InstallOutcome> {
     let mut outcomes = Vec::new();
-    if service != super::WEB_SEARCH_SERVICE_ID {
-        return client_ids
-            .iter()
-            .map(|id| InstallOutcome::failed(id, id, "该服务没有 Skill 安装包"))
-            .collect();
-    }
-    let files = super::build_skill_files(base_url, variant);
-    let mut contents: Vec<(String, String)> = files
-        .into_iter()
-        .map(|file| (file.path.to_string(), file.content))
-        .collect();
-    contents.push((
-        ".agent2api.json".into(),
-        format!("{}\n", serde_json::to_string_pretty(&json!({ "api_key": api_key })).unwrap_or_default()),
-    ));
+    let contents: Vec<(String, String)> = match service {
+        super::WEB_SEARCH_SERVICE_ID => {
+            let mut items: Vec<(String, String)> = super::build_skill_files(base_url, variant)
+                .into_iter()
+                .map(|file| (file.path.to_string(), file.content))
+                .collect();
+            items.push((
+                ".agent2api.json".into(),
+                format!(
+                    "{}\n",
+                    serde_json::to_string_pretty(&json!({ "api_key": api_key })).unwrap_or_default()
+                ),
+            ));
+            items
+        }
+        super::PLUGIN_BUILDER_SERVICE_ID => super::build_plugin_builder_skill_files()
+            .into_iter()
+            .map(|file| (file.path.to_string(), file.content))
+            .collect(),
+        _ => {
+            return client_ids
+                .iter()
+                .map(|id| InstallOutcome::failed(id, id, "该服务没有 Skill 安装包"))
+                .collect();
+        }
+    };
 
     for client_id in client_ids {
         let Some(def) = agents::find(client_id) else {

@@ -571,6 +571,7 @@ pub(super) async fn execute_with_telemetry(
             raw_request,
             raw_response,
             is_test: is_assistant,
+            is_stream: false,
             source,
         },
         error,

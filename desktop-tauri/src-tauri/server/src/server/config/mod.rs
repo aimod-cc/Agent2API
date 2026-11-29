@@ -273,7 +273,7 @@ pub struct RuntimeConfig {
     /// （见 `KEY_MODELS_DEV_ENABLED`）。低频读取（只在模型元数据刷新发起时问
     /// 一次），与 `captcha_enabled` 同一模式解析一次存下来。
     models_dev_enabled: bool,
-    /// 系统提示词设置（设置页「通用 → 系统提示词」）。
+    /// 系统提示词设置（设置页「网关 → 系统提示词」）。
     ///
     /// 与 `sanitize_fingerprints` 同一理由（转发层逐请求取一次，改完下一个请求
     /// 生效），另外多一件事：**提示词文件在构造快照时就读完**（见 `prompt_from`），

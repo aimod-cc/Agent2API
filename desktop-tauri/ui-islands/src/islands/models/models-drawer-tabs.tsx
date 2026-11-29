@@ -36,6 +36,7 @@ import {
 } from '../model-capability'
 import {
   formatUnitPrice,
+  isExplicitFreePrice,
   pricingSourceLabel,
   updateCachedDisplay,
   usePricingDisplay,
@@ -493,7 +494,7 @@ export function DrawerPricingTab({
           <h3>{t('单价与计价方式')}</h3>
           <Badge variant='outline' shape='tag'>
             {model.pricing?.priced && eff
-              ? (eff.input === 0 && eff.output === 0
+              ? (isExplicitFreePrice(model.pricing)
                 ? t('免费')
                 : `${formatUnitPrice(eff.input, display.currency, display.exchangeRate, srcCur)} / ${formatUnitPrice(eff.output, display.currency, display.exchangeRate, srcCur)}`)
               : t('未定价')}

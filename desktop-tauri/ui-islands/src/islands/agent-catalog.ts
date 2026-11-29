@@ -33,7 +33,7 @@ export async function loadCatalog(gatewayKeyId?: string): Promise<CatalogModel[]
     ...model,
     name: model.name || model.id,
     routingGroup: Boolean(model.routingGroup),
-    label: model.name && model.name !== model.id ? `${model.name} · ${model.id}` : model.id,
+    label: model.name && model.name !== model.id ? `${model.id} · ${model.name}` : model.id,
   }))
 }
 

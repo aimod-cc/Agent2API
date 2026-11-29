@@ -198,6 +198,75 @@ impl AuthService {
         })
     }
 
+    /// 一次性读取当前账号并派生 `/health` 所需的 `(summary, status)`，避免一次健康检查锁两次数据库。
+    pub fn health_snapshot(&self) -> (Value, Value) {
+        let current = self.store.get_current_entry();
+        let Some(entry) = current else {
+            return (
+                json!({
+                    "configured": false,
+                    "baseUrl": Value::Null,
+                    "unavailableReason": UNCONFIGURED_REASON,
+                }),
+                self.unconfigured_status(),
+            );
+        };
+        let session = &entry.session;
+        let auth = session.get("auth").cloned().unwrap_or(Value::Null);
+        let expires_at = auth.get("expiresAt").and_then(Value::as_f64).unwrap_or(0.0);
+        let refresh_token = auth
+            .get("refreshToken")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let account = session.get("account").cloned().unwrap_or(Value::Null);
+        let account_uid = account.get("uid").cloned().unwrap_or(Value::Null);
+        let nullable_text = |key: &str| -> Value {
+            account
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(|value| Value::String(value.to_string()))
+                .unwrap_or(Value::Null)
+        };
+        let expires_val = if expires_at > 0.0 {
+            json_number(expires_at)
+        } else {
+            Value::Null
+        };
+        let summary = json!({
+            "configured": true,
+            "baseUrl": session.get("endpoint").cloned().unwrap_or(Value::Null),
+            "authSource": if refresh_token.is_empty() {
+                "静态 token"
+            } else {
+                "auth.json（可自动刷新）"
+            },
+            "currentAccountId": account_uid,
+            "tokenExpiresAt": expires_val,
+            "canRefresh": !refresh_token.is_empty(),
+        });
+        let status = json!({
+            "loggedIn": true,
+            "endpoint": session.get("endpoint").cloned().unwrap_or(Value::Null),
+            "prefixPath": session.get("prefixPath").cloned().unwrap_or(Value::Null),
+            "edition": session.get("edition").cloned().unwrap_or(Value::Null),
+            "platform": session.get("platform").cloned().unwrap_or(Value::Null),
+            "accountUid": nullable_text("uid"),
+            "nickname": nullable_text("nickname"),
+            "accountType": account
+                .get("type")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("personal"),
+            "enterpriseId": nullable_text("enterpriseId"),
+            "currentAccountId": entry.id,
+            "tokenExpiresAt": expires_val,
+            "canRefresh": !refresh_token.is_empty(),
+            "authFile": self.auth_file(),
+        });
+        (summary, status)
+    }
+
     /// 上游配置摘要（对照 workbuddy-upstream-client.mjs 的 `getConfigSummary`）。
     ///
     /// **纯本地**：只查凭证是否存在，不发任何网络请求。它不做 token 临期刷新，

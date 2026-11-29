@@ -67,7 +67,11 @@ use agent2api_provider_protocol as proto;
 use context::Sink;
 use runtime::Runtime;
 
-const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+/// 单次调用消息上限，主程序与插件之间四个方向共用：入站请求、插件输出、插件发起的宿主调用与宿主回应。
+const MAX_MESSAGE: usize = 128 * 1024 * 1024;
+/// 旧版 SDK 没有导出 `a2a_message_limit`，这类插件仍按历史上限运行；
+/// 超过它的请求在进入实例前拦下并提示更新插件，而不是进实例后以协议错误失败。
+pub(super) const LEGACY_MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
 pub(super) struct Embedded {
     pub runtime: tokio::sync::RwLock<Option<Arc<Runtime>>>,
@@ -95,9 +99,11 @@ pub(crate) fn allocation() -> &'static str { compilation::allocation() }
 
 pub(crate) fn contract() -> serde_json::Value {
     serde_json::json!({ "abi": manifest::ABI, "capabilities": manifest::CAPABILITIES,
-        "limits": { "messageBytes": MAX_MESSAGE, "streamChunkBytes": 64 * 1024, "resourceBytes": 96 * 1024 * 1024,
+        "limits": { "messageBytes": MAX_MESSAGE, "legacyMessageBytes": LEGACY_MAX_MESSAGE,
+            "streamChunkBytes": 64 * 1024, "resourceBytes": resources::MAX_BYTES,
             "stackBytes": compilation::MAX_WASM_STACK_BYTES,
             "defaultMemoryMib": manifest::DEFAULT_MEMORY_MIB, "maxMemoryMib": manifest::MAX_MEMORY_MIB,
+            "conversationMemoryMib": manifest::CONVERSATION_MEMORY_MIB, "peakMemoryMib": manifest::PEAK_MEMORY_MIB,
             "accountStateBytes": 2 * 1024 * 1024, "conversationTtlMs": 86_400_000,
             "publicImageBytes": resource_fetch::MAX_IMAGE_BYTES, "publicDownloadBytes": resource_fetch::MAX_TOTAL_BYTES,
             "protocolConverters": protocol::MAX_CONVERTERS, "protocolChunkBytes": protocol::MAX_CHUNK_BYTES,

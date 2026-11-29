@@ -6,7 +6,7 @@ import { errorMessage } from './plugins-shared'
 import { t } from '../i18n'
 
 export function PluginPageTools({ disabled, fileDisabled, scriptDisabled, scriptsAvailable, checking,
-  onRefresh, onCheck, onSettings, onFile, onScript, onDiagnostics, onMissing }: {
+  onRefresh, onCheck, onSettings, onFile, onGithubInstall, onScript, onDiagnostics, onMissing }: {
   disabled: boolean
   fileDisabled: boolean
   scriptDisabled: boolean
@@ -16,6 +16,7 @@ export function PluginPageTools({ disabled, fileDisabled, scriptDisabled, script
   onCheck: () => void
   onSettings: () => void
   onFile: () => void
+  onGithubInstall?: () => void
   onScript: () => void
   onDiagnostics: () => void
   onMissing?: () => void
@@ -26,6 +27,7 @@ export function PluginPageTools({ disabled, fileDisabled, scriptDisabled, script
     { label: t('刷新'), disabled, action: onRefresh },
     { label: t('插件设置'), disabled, action: onSettings },
     { label: t('从文件安装…'), disabled: fileDisabled, action: onFile },
+    ...(onGithubInstall ? [{ label: t('从 GitHub 仓库安装沙箱插件…'), disabled, action: onGithubInstall }] : []),
     ...(scriptsAvailable ? [{ label: t('从 npm / GitHub 安装'), disabled: scriptDisabled, action: onScript }] : []),
     ...(onMissing ? [{ label: t('补全缺失插件'), disabled, action: onMissing }] : []),
     { label: t('诊断信息'), disabled: false, action: onDiagnostics },

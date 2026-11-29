@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Badge, Button, Checkbox, Spinner } from '@ui'
+import { officeaceAgreementLinks, officeaceConsented } from './checkin-officeace-agreements'
 import type { OfficeaceSubscriptionApi, OfficeaceSubscriptionState, OfficeaceSubscriptionStatus } from './checkin-officeace-types'
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
@@ -40,10 +42,21 @@ function description(status: OfficeaceSubscriptionStatus | undefined, t: Transla
   }
 }
 
-export function OfficeaceSubscription({ accountId, api, t, active = true, disabled = false, onChange }: {
+/** 服务声明外链：桌面端 webview 会静默丢弃 target=_blank 的新窗口请求，统一交给系统浏览器 */
+function AgreementLink({ href, openExternal, children }: {
+  href: string
+  openExternal: (url: string) => void | Promise<void>
+  children: ReactNode
+}) {
+  return <a className='text-primary underline underline-offset-2' href={href} target='_blank' rel='noreferrer'
+    onClick={event => { event.preventDefault(); void openExternal(href) }}>{children}</a>
+}
+
+export function OfficeaceSubscription({ accountId, api, t, openExternal, active = true, disabled = false, onChange }: {
   accountId: string
   api: OfficeaceSubscriptionApi
   t: Translate
+  openExternal: (url: string) => void | Promise<void>
   active?: boolean
   disabled?: boolean
   onChange?: () => void
@@ -68,6 +81,10 @@ export function OfficeaceSubscription({ accountId, api, t, active = true, disabl
     const current = ++generation.current
     return () => { if (generation.current === current) generation.current += 1 }
   }, [accountId])
+
+  // 声明清单变了（重新查询后多出或少了一条）就收回勾选：不能拿对旧清单的确认去开通。
+  const agreementKey = JSON.stringify(officeaceConsented(data?.agreements))
+  useEffect(() => { setConsent(false) }, [agreementKey])
 
   const query = async () => {
     if (lock.current || disabled) return
@@ -113,7 +130,7 @@ export function OfficeaceSubscription({ accountId, api, t, active = true, disabl
     setMessage('')
     pollCount.current = 0
     try {
-      const result = await api.activate(accountId, consent)
+      const result = await api.activate(accountId, consent, officeaceConsented(data.agreements))
       if (generation.current !== current) return
       if (!result || !['activated', 'already_active', 'skipped', 'pending'].includes(result.status)) {
         throw new Error(t('后端未返回有效的套餐状态'))
@@ -169,8 +186,8 @@ export function OfficeaceSubscription({ accountId, api, t, active = true, disabl
         <span>{t('我已阅读并同意以下服务声明，仅授权开通零元体验套餐，不自动续费')}</span>
       </label>
       <div className='flex flex-wrap gap-3 pl-5 text-xs'>
-        <a className='text-primary underline underline-offset-2' href='https://www.huaweicloud.com/declaration/officeace.html' target='_blank' rel='noreferrer'>{t('果办服务声明')}</a>
-        <a className='text-primary underline underline-offset-2' href='https://www.huaweicloud.com/declaration/agentarts.html' target='_blank' rel='noreferrer'>{t('AgentArts 服务声明')}</a>
+        {officeaceAgreementLinks(data?.agreements, t).map(item =>
+          <AgreementLink key={item.url} href={item.url} openExternal={openExternal}>{item.title}</AgreementLink>)}
       </div>
     </div> : null}
     {data?.autoRenew === false ? <Badge variant='success' shape='tag'>{t('已确认不自动续费')}</Badge> : null}

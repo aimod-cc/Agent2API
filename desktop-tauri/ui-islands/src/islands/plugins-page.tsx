@@ -1,53 +1,48 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
-import {
-  Button, Card, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader,
-  DialogTitle, Empty, EmptyDescription, EmptyTitle,
-} from '@ui'
-import { InstalledPluginCard, StorePluginCard } from './plugins-cards'
-import { PluginNotesDialog, type PluginNotes } from './plugins-notes'
-import { PluginPackSettingsDialog } from './plugins-pack-settings'
-import { PluginSettingsDialog } from './plugins-settings'
-import { api, bridge, errorMessage, pluginDescription, pluginName, toast } from './plugins-shared'
-import { clampMaxPackBytes, LEGACY_MAX_PACK_BYTES, PluginFileInstallDialog, PluginFileInstallProgress, usePluginFileInstall } from './plugins-file-install'
-import { pluginOperationNotice, type ScriptPackage, type ScriptRecommendation } from '../../../ui-shared/plugins'
+import type { PluginNotes } from './plugins-notes'
+import type { PluginSettingsPaneId } from './plugins-settings'
+import { api, bridge, errorMessage, pluginName, toast } from './plugins-shared'
+import { clampMaxPackBytes, LEGACY_MAX_PACK_BYTES, usePluginFileInstall } from './plugins-file-install'
+import { pluginOperationNotice } from '../../../ui-shared/plugins'
 import type { PackSummary, PluginMutation, PluginOperation, PluginUpdate, PluginsPayload, ReleaseState, StorePlugin } from './plugins-types'
+import { useThirdPartyWasmController } from './plugins-third-party-controller'
 import { t } from '../i18n'
 import { useScriptPluginsController } from '../../../ui-shared/plugins-scripts-controller'
-import { PluginStreamFooter, usePluginStream } from '../../../ui-shared/plugins-stream-footer'
-import { isRecommendationInstalled, scriptRecommendations } from '../../../ui-shared/plugins-script-display'
-import { PLUGIN_GRID_CLASS, PluginInstallButton, type PluginViewMode } from '../../../ui-shared/plugins-store'
-import { PluginDetailsDialog, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
-import { PluginDiagnostics } from './plugins-page-tools'
+import type { PluginViewMode } from '../../../ui-shared/plugins-store'
+import type { PluginDetailsPane } from '../../../ui-shared/plugins-details'
 import { useGatewayBase } from './port-panel'
-import { PluginStartupDialog, subscribePluginDiagnostics, takePluginDiagnostics } from '../../../ui-shared/plugin-startup-view'
-import { getPluginStartup, refreshPluginStartup, subscribePluginStartup } from '../../../ui-shared/plugin-startup'
+import { subscribePluginDiagnostics, takePluginDiagnostics } from '../../../ui-shared/plugin-startup-view'
+import { getPluginStartup, subscribePluginStartup } from '../../../ui-shared/plugin-startup'
 import { openExternal } from './update-shared'
-import { PluginPageToolbar, type PluginSortKey } from './plugins-toolbar'
-import { PluginCategoryRail, pluginRailSubtitle, pluginRailTitle, type PluginRailKey } from './plugins-rail'
-import { applicablePluginItems, missingPluginItems, pluginBatchItems, type PluginBatchAction, type PluginBatchItem } from '../../../ui-shared/plugins-batch-items'
-import { usePluginBatch, waitScriptOperation, type PluginRequest } from '../../../ui-shared/plugins-batch-runner'
-import { PluginBatchDialog, PluginBatchProgress, PluginBatchToolbar } from '../../../ui-shared/plugins-batch-view'
-import { PluginMissingBanner, PluginMissingDialog } from '../../../ui-shared/plugins-missing'
-import { PluginCatalogStatus } from '../../../ui-shared/plugins-catalog-status'
-import { ScriptCatalogStatus } from '../../../ui-shared/plugins-script-catalog'
-import { ScriptOperationCard, scriptOperationMatches } from '../../../ui-shared/plugins-script-progress'
+import type { PluginSortKey } from './plugins-toolbar'
+import { normalizePluginRailKey, PluginCategoryRail, type PluginRailKey } from './plugins-rail'
+import { applicablePluginItems, type PluginBatchAction, type PluginBatchItem } from '../../../ui-shared/plugins-batch-items'
+import { usePluginBatch } from '../../../ui-shared/plugins-batch-runner'
+import { usePluginStream } from '../../../ui-shared/plugins-stream-footer'
+import { scriptOperationMatches } from '../../../ui-shared/plugins-script-progress'
 import { summarizeNetworkError } from '../../../ui-shared/updates'
-import { buildUnifiedRows, filterAndSortRows, indexScriptPackages, type UnifiedPluginRow } from './plugins-rows'
+import { filterAndSortRows, type ProviderFilterState } from './plugins-rows'
 import type { PluginStatusFilter } from '../../../ui-shared/plugins-filters'
-import { TaskPluginsSection } from '../../../ui-shared/task-plugins-section'
-import { PluginScheduledFilterBar, usePluginsTaskData } from './plugins-scheduled-pane'
-import { PluginErrorBanner, type PluginErrorBannerState } from '../../../ui-shared/plugins-error-banner'
+import { usePluginsTaskData } from './plugins-scheduled-pane'
+import { usePluginsCollectorData } from './plugins-collectors-pane'
+import type { PluginErrorBannerState } from '../../../ui-shared/plugins-error-banner'
+import type { OverviewTypeFilter } from './plugins-filter-bar'
+import { PluginsPageDialogs } from './plugins-dialogs'
+import { PluginsGalleryPane } from './plugins-gallery-pane'
+import { usePluginsCatalogModel } from './plugins-catalog-model'
 import '../styles/plugins-page.css'
 
 const VIEW_MODE_KEY = 'agent2api-plugins-view-mode'
 
-const EMPTY_PACKS: PackSummary[] = []
-const EMPTY_STORE: StorePlugin[] = []
-const EMPTY_OPERATIONS: PluginOperation[] = []
-const EMPTY_UPDATES: PluginUpdate[] = []
-const EMPTY_SCRIPTS: ScriptPackage[] = []
+const DEFAULT_PROVIDER_FILTERS: ProviderFilterState = {
+  ecosystem: 'all',
+  agent2apiTier: 'all',
+  magpieTier: 'all',
+  onlyTrusted: false,
+  installStatus: 'all',
+}
 
 type ConditionalPluginsResponse =
   | (PluginsPayload & { maxPackBytes?: unknown; unchanged?: false })
@@ -70,6 +65,7 @@ function PluginsPage(): React.ReactElement {
   const [syncError, setSyncError] = React.useState('')
   const [busy, setBusy] = React.useState('')
   const [settingsOpen, setSettingsOpen] = React.useState(false)
+  const [settingsInitialPane, setSettingsInitialPane] = React.useState<PluginSettingsPaneId>('check')
   const [settingsPackId, setSettingsPackId] = React.useState<string | null>(null)
   const [detailsPane, setDetailsPane] = React.useState<PluginDetailsPane>('settings')
   const [detailsStore, setDetailsStore] = React.useState<StorePlugin | null>(null)
@@ -77,6 +73,10 @@ function PluginsPage(): React.ReactElement {
   const [notes, setNotes] = React.useState<PluginNotes | null>(null)
   const [rail, setRail] = React.useState<PluginRailKey>('installed')
   const [railTouched, setRailTouched] = React.useState(false)
+  const [overviewType, setOverviewType] = React.useState<OverviewTypeFilter>('all')
+  const [providerFilters, setProviderFilters] = React.useState<ProviderFilterState>(DEFAULT_PROVIDER_FILTERS)
+  const [taskStatus, setTaskStatus] = React.useState<PluginStatusFilter>('all')
+  const [collectorStatus, setCollectorStatus] = React.useState<PluginStatusFilter>('all')
   const [search, setSearch] = React.useState('')
   const deferredSearch = React.useDeferredValue(search)
   const [sortBy, setSortBy] = React.useState<PluginSortKey>('default')
@@ -90,7 +90,6 @@ function PluginsPage(): React.ReactElement {
   }, [])
   const [scriptBusy, setScriptBusy] = React.useState(false)
   const [scriptInstallRequest, setScriptInstallRequest] = React.useState(0)
-  const [taskStatus, setTaskStatus] = React.useState<PluginStatusFilter>('all')
   const [taskImportRequest, setTaskImportRequest] = React.useState(0)
   const [taskCreateRequest, setTaskCreateRequest] = React.useState(0)
   const [selecting, setSelecting] = React.useState(false)
@@ -98,6 +97,7 @@ function PluginsPage(): React.ReactElement {
   const [missingOpen, setMissingOpen] = React.useState(false)
   const listRef = React.useRef<HTMLDivElement>(null)
   const taskData = usePluginsTaskData()
+  const collectorData = usePluginsCollectorData()
   const seenOperations = React.useRef(new Set<string>())
   const previousSignature = React.useRef('')
   const lastRevision = React.useRef('')
@@ -118,15 +118,34 @@ function PluginsPage(): React.ReactElement {
     try { window.localStorage.setItem(VIEW_MODE_KEY, next) } catch { /* ignore */ }
   }, [])
 
-  const selectRail = React.useCallback((next: PluginRailKey) => {
+  const updateProviderFilters = React.useCallback((patch: Partial<ProviderFilterState>) => {
+    setProviderFilters(prev => ({ ...prev, ...patch }))
+  }, [])
+
+  const resetProviderFilters = React.useCallback(() => {
+    setProviderFilters(DEFAULT_PROVIDER_FILTERS)
+  }, [])
+
+  const selectRail = React.useCallback((rawNext: PluginRailKey | string) => {
+    const next = normalizePluginRailKey(rawNext)
     setRailTouched(true)
     setRail(next)
+    setOverviewType('all')
     if (next === 'scheduled') {
       setSelecting(false)
       setSelected(new Set())
+      setTaskStatus('all')
       void taskData.load()
+    } else if (next === 'local-collectors') {
+      setSelecting(false)
+      setSelected(new Set())
+      setCollectorStatus('all')
+      void collectorData.load()
+    } else if (next === 'installed' || next === 'updatable' || next === 'error') {
+      void taskData.load()
+      void collectorData.load()
     }
-  }, [taskData.load])
+  }, [taskData.load, collectorData.load])
 
   const synchronize = React.useCallback(async (result: PluginMutation): Promise<void> => {
     const app = bridge().wbApp
@@ -150,9 +169,7 @@ function PluginsPage(): React.ReactElement {
         const response = await api<ConditionalPluginsResponse>('GET', path)
         if (!mounted.current) return
         if ('unchanged' in response && response.unchanged === true) {
-          if (typeof response.revision === 'string' && response.revision) {
-            lastRevision.current = response.revision
-          }
+          if (typeof response.revision === 'string' && response.revision) lastRevision.current = response.revision
           setError('')
           return
         }
@@ -195,12 +212,12 @@ function PluginsPage(): React.ReactElement {
   }, [synchronize])
 
   const forceLoad = React.useCallback(async () => {
-    await Promise.all([load({ force: true }), taskData.load()])
-  }, [load, taskData.load])
+    await Promise.all([load({ force: true }), taskData.load(), collectorData.load()])
+  }, [load, taskData.load, collectorData.load])
 
   const pageLoad = React.useCallback(async () => {
-    await Promise.all([load(), taskData.load()])
-  }, [load, taskData.load])
+    await Promise.all([load(), taskData.load(), collectorData.load()])
+  }, [load, taskData.load, collectorData.load])
 
   React.useEffect(() => {
     mounted.current = true
@@ -210,8 +227,12 @@ function PluginsPage(): React.ReactElement {
 
   React.useEffect(() => {
     currentLoad = pageLoad
-    return () => { if (currentLoad === pageLoad) currentLoad = null }
-  }, [pageLoad])
+    currentOpenRail = selectRail
+    return () => {
+      if (currentLoad === pageLoad) currentLoad = null
+      if (currentOpenRail === selectRail) currentOpenRail = null
+    }
+  }, [pageLoad, selectRail])
 
   const run = React.useCallback(async (key: string, action: () => Promise<void>): Promise<void> => {
     if (busyRef.current || scriptBusyRef.current || fileOperationLocked.current || mutationLocked.current) return
@@ -289,6 +310,10 @@ function PluginsPage(): React.ReactElement {
   })
 
   const onTaskPluginInstalled = React.useCallback(() => taskData.refresh(), [taskData.refresh])
+  const onCollectorInstalled = React.useCallback(async () => {
+    await collectorData.refresh()
+    void window.wbAgentPanel?.refreshLocalDirect?.()
+  }, [collectorData.refresh])
   const rememberFileOp = React.useCallback((operation: PluginOperation) => {
     if (!operation.active) seenOperations.current.add(`${operation.id}:${operation.updatedAt}`)
     setPayload(previous => previous ? {
@@ -305,57 +330,31 @@ function PluginsPage(): React.ReactElement {
     disabled: Boolean(busy) || scriptBusy || batch.running,
     accept,
     onTaskPluginInstalled,
+    onCollectorInstalled,
     refresh: forceLoad,
     remember: rememberFileOp,
   })
   fileOperationLocked.current = fileInstall.running
   mutationLocked.current = Boolean(busy) || batch.running
 
-  const packs = payload?.packs || EMPTY_PACKS
-  const host = payload?.host
-  const catalog = payload?.catalog
-  const store = React.useMemo(
-    () => (catalog?.plugins || EMPTY_STORE).filter(item => item.category !== 'scheduled_task'),
-    [catalog?.plugins],
-  )
-  const storeById = React.useMemo(() => new Map(store.map(item => [item.id, item])), [store])
-  const detailsItem = detailsStore ? storeById.get(detailsStore.id) || detailsStore : null
-  const detailsInstallable = Boolean(detailsItem?.version && !detailsItem.error
-    && detailsItem.platforms.some(platform => platform.target === 'wasm32-unknown-unknown'))
-  const installedIds = React.useMemo(() => new Set(packs.map(pack => pack.id)), [packs])
-  const unpublishedCount = React.useMemo(
-    () => store.filter(item => !installedIds.has(item.id) && !item.version).length,
-    [store, installedIds],
-  )
-  const storePlugins = React.useMemo(
-    () => store.filter(item => !installedIds.has(item.id) && Boolean(item.version)),
-    [store, installedIds],
-  )
-  const operations = payload?.operations || EMPTY_OPERATIONS
-  const operationById = React.useMemo(() => new Map(operations.map(item => [item.id, item])), [operations])
-  const active = operations.some(operation => operation.active)
   const target = payload?.target || ''
   const locked = Boolean(busy) || scriptBusy || batch.running || fileInstall.running
-  const settingsPack = packs.find(pack => pack.id === settingsPackId)
-  const settingsOperation = settingsPackId ? operationById.get(settingsPackId) : undefined
-
-  const updates = payload?.updates || EMPTY_UPDATES
-  const updatesById = React.useMemo(() => new Map(updates.map(item => [item.id, item])), [updates])
-  const scripts = payload?.scripts
-  const scriptItems = scripts?.packages || EMPTY_SCRIPTS
-  const recommendations = React.useMemo(
-    () => (scripts ? scriptRecommendations(scripts) : ([] as ScriptRecommendation[])),
-    [scripts],
-  )
-  const missingScripts = React.useMemo(() => {
-    const scriptsByName = indexScriptPackages(scriptItems)
-    return recommendations.filter(item => {
-      const sameName = scriptsByName.get(item.name)
-      return !sameName || !isRecommendationInstalled(item, sameName)
-    })
-  }, [recommendations, scriptItems])
   const resolveIcon = React.useCallback((path: string) => `${gatewayBase.replace(/\/+$/, '')}${path}`, [gatewayBase])
   const scriptRequest = React.useCallback((path: string, body: Record<string, unknown>) => api('POST', path, body), [])
+
+  const {
+    packs, host, catalog, installedIds, storeById, detailsItem, detailsInstallable,
+    unpublishedCount, operations, operationById, active, settingsPack, settingsOperation,
+    updatesById, scripts, allRows, providerCounts, showCustomSources,
+    batchItems, batchItemByKey, pendingUpdates, missing, missingAccounts,
+  } = usePluginsCatalogModel({
+    payload,
+    startupSnapshot: startupView.value,
+    detailsStore,
+    settingsPackId,
+    resolveIcon,
+    t,
+  })
 
   const scriptCtrl = useScriptPluginsController({
     state: scripts,
@@ -369,40 +368,57 @@ function PluginsPage(): React.ReactElement {
     onOpenExternal: openExternal,
   })
 
-  const { allRows, railCounts } = React.useMemo(() => buildUnifiedRows({
-    packs,
-    storeById,
-    storePlugins,
-    host,
-    updatesById,
-    scripts,
-    scriptItems,
-    recommendations,
-    missingScripts,
-    startupSnapshot: startupView.value,
-    t,
-  }), [packs, storeById, storePlugins, host, updatesById, scripts, scriptItems, recommendations, missingScripts, startupView.value])
+  React.useEffect(() => {
+    if (!showCustomSources && providerFilters.ecosystem === 'custom') {
+      setProviderFilters(prev => ({ ...prev, ecosystem: 'all' }))
+    }
+    if (!scripts && providerFilters.ecosystem === 'magpie') {
+      setProviderFilters(prev => ({ ...prev, ecosystem: 'all', magpieTier: 'all' }))
+    }
+  }, [showCustomSources, scripts, providerFilters.ecosystem])
 
-  // 新装软件无任何已装插件时，自动定位到「全部插件」方便直接挑选安装
+  const taskUpdatable = taskData.loaded ? taskData.updatableCount : (payload?.taskUpdateCount ?? 0)
+  const collectorUpdatable = collectorData.loaded ? collectorData.updatableCount : (payload?.collectorUpdateCount ?? 0)
+  const mergedRailCounts = React.useMemo(() => ({
+    installed: providerCounts.installed + taskData.installedCount + collectorData.installedCount,
+    updatable: providerCounts.updatable + taskUpdatable + collectorUpdatable,
+    error: providerCounts.error + collectorData.errorCount,
+    providers: providerCounts.total,
+    scheduled: taskData.totalCount,
+    scheduledUpdatable: taskUpdatable,
+    localCollectors: collectorData.totalCount,
+    localCollectorsUpdatable: collectorUpdatable,
+  }), [
+    providerCounts.installed, providerCounts.updatable, providerCounts.error, providerCounts.total,
+    taskData.installedCount, taskData.totalCount, taskUpdatable,
+    collectorData.installedCount, collectorData.totalCount, collectorData.errorCount, collectorUpdatable,
+  ])
+
   React.useEffect(() => {
     if (!payload || railTouched) return
-    if (railCounts.installed === 0 && railCounts.all > 0 && rail === 'installed') {
-      setRail('all')
+    if (mergedRailCounts.installed === 0 && mergedRailCounts.providers > 0 && rail === 'installed') {
+      setRail('providers')
     }
-  }, [payload, railTouched, railCounts.installed, railCounts.all, rail])
+  }, [payload, railTouched, mergedRailCounts.installed, mergedRailCounts.providers, rail])
 
-  // 异常清零后自动切回已安装
   React.useEffect(() => {
-    if (rail === 'error' && railCounts.error === 0) setRail('installed')
-  }, [rail, railCounts.error])
+    if (rail === 'error' && mergedRailCounts.error === 0) setRail('installed')
+  }, [rail, mergedRailCounts.error])
+
+  React.useEffect(() => {
+    if (!payload) return
+    bridge().wbApp?.updatePluginsBadge?.(mergedRailCounts.updatable)
+  }, [payload, mergedRailCounts.updatable])
 
   const deferredKeyword = deferredSearch.trim().toLocaleLowerCase()
   const filteredRows = React.useMemo(
-    () => filterAndSortRows(allRows, rail, deferredKeyword, sortBy),
-    [allRows, rail, deferredKeyword, sortBy],
+    () => filterAndSortRows(allRows, rail, providerFilters, deferredKeyword, sortBy),
+    [allRows, rail, providerFilters, deferredKeyword, sortBy],
   )
-
-  const streamResetKey = React.useMemo(() => JSON.stringify([rail, deferredKeyword, sortBy]), [rail, deferredKeyword, sortBy])
+  const streamResetKey = React.useMemo(
+    () => JSON.stringify([rail, overviewType, providerFilters, deferredKeyword, sortBy]),
+    [rail, overviewType, providerFilters, deferredKeyword, sortBy],
+  )
   const stream = usePluginStream(filteredRows.length, streamResetKey)
   const visibleRows = React.useMemo(() => stream.slice(filteredRows), [stream, filteredRows])
 
@@ -431,15 +447,6 @@ function PluginsPage(): React.ReactElement {
   }, [load, pollBusy])
 
   const hasAny = allRows.length > 0
-  const batchItems = React.useMemo(() => pluginBatchItems(payload, t, resolveIcon), [payload, resolveIcon])
-  const batchItemByKey = React.useMemo(() => new Map(batchItems.map(item => [item.key, item])), [batchItems])
-  const pendingUpdates = React.useMemo(() => applicablePluginItems(batchItems, 'update'), [batchItems])
-  const missing = React.useMemo(() => missingPluginItems(payload, batchItems, t, resolveIcon), [payload, batchItems, resolveIcon])
-  const missingAccounts = React.useMemo(() => (
-    missing.required.reduce((total, item) => total + item.accounts, 0)
-    + missing.bindable.reduce((total, item) => total + item.provider.count, 0)
-    + missing.unresolved.reduce((total, item) => total + item.count, 0)
-  ), [missing])
   const selectableVisibleKeys = React.useMemo(
     () => filteredRows.map(row => row.selectionKey).filter(key => !batchItemByKey.get(key)?.active),
     [filteredRows, batchItemByKey],
@@ -488,7 +495,7 @@ function PluginsPage(): React.ReactElement {
 
   React.useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0
-  }, [rail, deferredKeyword, sortBy, taskStatus])
+  }, [rail, overviewType, providerFilters, deferredKeyword, sortBy, taskStatus, collectorStatus])
 
   React.useEffect(() => {
     if (settingsPackId && payload && !settingsPack) setSettingsPackId(null)
@@ -504,7 +511,12 @@ function PluginsPage(): React.ReactElement {
   }, [mutation])
   const handlePackSettings = React.useCallback((id: string) => openPackDetails(id, 'settings'), [openPackDetails])
   const handlePackAbout = React.useCallback((id: string) => openPackDetails(id, 'about'), [openPackDetails])
-  const handleInstallStore = React.useCallback((id: string) => { void start(id, false) }, [start])
+  const thirdParty = useThirdPartyWasmController({ mounted, setPayload })
+
+  const handleInstallStore = React.useCallback((item: StorePlugin) => {
+    if (!thirdParty.installStoreItem(item)) void start(item.id, false)
+  }, [thirdParty.installStoreItem, start])
+  const handleOpenGithubInstall = thirdParty.openGithubInstall
   const handleOpenStoreDetails = React.useCallback((item: StorePlugin) => setDetailsStore(item), [])
   const handleShowStoreNotes = React.useCallback((item: StorePlugin) => {
     setNotes({
@@ -524,7 +536,14 @@ function PluginsPage(): React.ReactElement {
   const handleOpenMissing = React.useCallback(() => setMissingOpen(true), [])
   const handleRefreshStore = React.useCallback(() => { void refreshStore() }, [refreshStore])
   const handleCheck = React.useCallback(() => { void check() }, [check])
-  const handleOpenSettings = React.useCallback(() => setSettingsOpen(true), [])
+  const handleOpenSettings = React.useCallback(() => {
+    setSettingsInitialPane('check')
+    setSettingsOpen(true)
+  }, [])
+  const handleManageCustomSources = React.useCallback(() => {
+    setSettingsInitialPane('sources')
+    setSettingsOpen(true)
+  }, [])
   const handleOpenScript = React.useCallback(() => setScriptInstallRequest(value => value + 1), [])
   const handleOpenDiagnostics = React.useCallback(() => setDiagnosticsOpen(true), [])
   const handleExitBatch = React.useCallback(() => { setSelecting(false); setSelected(new Set()) }, [])
@@ -539,24 +558,32 @@ function PluginsPage(): React.ReactElement {
   }, [])
   const scrollListToTop = React.useCallback(() => { listRef.current?.scrollTo({ top: 0, behavior: 'smooth' }) }, [])
 
+  const isOverviewRail = rail === 'installed' || rail === 'updatable'
+  const isErrorRail = rail === 'error'
   const isScheduledRail = rail === 'scheduled'
-  const mergedRailCounts = React.useMemo(() => ({
-    ...railCounts,
-    scheduled: taskData.totalCount,
-    scheduledUpdatable: taskData.updatableCount,
-  }), [railCounts, taskData.totalCount, taskData.updatableCount])
+  const isCollectorRail = rail === 'local-collectors'
 
-  React.useEffect(() => {
-    if (!payload) return
-    const taskUpdatable = taskData.loaded ? taskData.updatableCount : (payload.taskUpdateCount ?? 0)
-    bridge().wbApp?.updatePluginsBadge?.(railCounts.updatable + taskUpdatable)
-  }, [payload, railCounts.updatable, taskData.loaded, taskData.updatableCount])
-  const toolbarCount = isScheduledRail ? taskData.countMatching(taskStatus, deferredKeyword) : filteredRows.length
-  const showCommunityCatalogStatus = (rail === 'all' || rail === 'community') && Boolean(catalog?.error)
-  const isMagpieRail = rail === 'magpie-official' || rail === 'magpie-recommended' || rail === 'magpie-third-party'
-  const showScriptCatalogStatus = Boolean(
-    scripts?.catalog && (isMagpieRail || (rail === 'all' && (scripts.catalog.refreshing || scripts.catalog.marketError || scripts.catalog.githubError)))
-  )
+  const effectiveTaskStatus: PluginStatusFilter = isScheduledRail
+    ? taskStatus
+    : rail === 'updatable' ? 'updatable' : 'installed'
+  const effectiveCollectorStatus: PluginStatusFilter = isCollectorRail
+    ? collectorStatus
+    : rail === 'updatable' ? 'updatable' : 'installed'
+
+  const matchingTasksCount = taskData.countMatching(effectiveTaskStatus, deferredKeyword)
+  const matchingCollectorsCount = collectorData.countMatching(deferredKeyword, effectiveCollectorStatus, isErrorRail)
+  const toolbarCount = isScheduledRail
+    ? matchingTasksCount
+    : isCollectorRail
+      ? matchingCollectorsCount
+      : isErrorRail
+        ? filteredRows.length + matchingCollectorsCount
+        : isOverviewRail
+          ? (overviewType === 'all' ? filteredRows.length + matchingTasksCount + matchingCollectorsCount
+            : overviewType === 'providers' ? filteredRows.length
+              : overviewType === 'scheduled' ? matchingTasksCount : matchingCollectorsCount)
+          : filteredRows.length
+
   const topBanner: PluginErrorBannerState | null = isScheduledRail
     ? (taskData.error ? {
       message: taskData.error,
@@ -564,308 +591,184 @@ function PluginsPage(): React.ReactElement {
       onRetry: () => { void taskData.refresh() },
       onDismiss: taskData.clearError,
     } : null)
-    : error ? {
-      message: error,
-      retryDisabled: locked,
-      onRetry: () => { void forceLoad() },
-      onDismiss: () => setError(''),
-    } : syncError ? {
-      message: syncError,
-      retryDisabled: locked,
-      onRetry: () => {
-        void bridge().wbApp?.refresh?.().then(refreshed => {
-          if (mounted.current && refreshed === true) setSyncError('')
-        })
-      },
-      onDismiss: () => setSyncError(''),
-    } : scriptCtrl.failureBanner
-
-  const renderRow = (row: UnifiedPluginRow) => {
-    const selectionDisabled = locked || batchItemByKey.get(row.selectionKey)?.active === true
-    const rowSelected = selected.has(row.selectionKey)
-    if (row.kind === 'native-installed') {
-      const pack = row.pack
-      const operation = operationById.get(pack.id)
-      return <InstalledPluginCard key={row.key} viewMode={viewMode} pack={pack} store={row.store}
-        host={host || null} update={updatesById.get(pack.id)} operation={operation} disabled={locked || operation?.active === true}
-        selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
-        selectionKey={row.selectionKey} onToggleSelect={handleToggleSelect}
-        onEnabled={handleEnablePack} onSettings={handlePackSettings} onDetails={handlePackAbout} />
-    }
-    if (row.kind === 'native-store') {
-      const item = row.item
-      const operation = operationById.get(item.id)
-      return <StorePluginCard key={row.key} viewMode={viewMode} item={item} target={target}
-        operation={operation} disabled={locked}
-        selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
-        selectionKey={row.selectionKey} onToggleSelect={handleToggleSelect}
-        onInstall={handleInstallStore} onDetails={handleOpenStoreDetails} onNotes={handleShowStoreNotes} />
-    }
-    if (row.kind === 'script-installed') {
-      return scriptCtrl.renderInstalled(row.pack, {
-        viewMode,
-        selecting,
-        selected: rowSelected,
-        selectionDisabled,
-        selectionKey: row.selectionKey,
-        onToggleSelect: handleToggleSelect,
-      })
-    }
-    return scriptCtrl.renderRecommended(row.item, {
-      viewMode,
-      selecting,
-      selected: rowSelected,
-      selectionDisabled,
-      selectionKey: row.selectionKey,
-      onToggleSelect: handleToggleSelect,
-    })
-  }
+    : isCollectorRail
+      ? (collectorData.error ? {
+        message: collectorData.error,
+        retryDisabled: locked,
+        onRetry: () => { void collectorData.refresh() },
+        onDismiss: collectorData.clearError,
+      } : null)
+      : error ? {
+        message: error,
+        retryDisabled: locked,
+        onRetry: () => { void forceLoad() },
+        onDismiss: () => setError(''),
+      } : syncError ? {
+        message: syncError,
+        retryDisabled: locked,
+        onRetry: () => {
+          void bridge().wbApp?.refresh?.().then(refreshed => {
+            if (mounted.current && refreshed === true) setSyncError('')
+          })
+        },
+        onDismiss: () => setSyncError(''),
+      } : scriptCtrl.failureBanner
 
   return <>
     <div className='plugins-page-layout'>
-      <PluginCategoryRail value={rail} counts={mergedRailCounts} scriptsAvailable={Boolean(scripts)} onChange={selectRail} />
+      <PluginCategoryRail value={rail} counts={mergedRailCounts} onChange={selectRail} />
 
-      <div className='plugins-main-pane'>
-        <div className='plugins-fixed-area'>
-          <PluginPageToolbar
-            title={pluginRailTitle(rail)}
-            count={toolbarCount}
-            subtitle={pluginRailSubtitle(rail)}
-            search={search}
-            sort={sortBy}
-            viewMode={viewMode}
-            selecting={selecting}
-            locked={locked}
-            checking={busy === 'check' || catalog?.checking === true}
-            scriptsAvailable={Boolean(scripts)}
-            scriptActive={scripts?.operation.active === true}
-            scheduledMode={isScheduledRail}
-            updateCount={pendingUpdates.length}
-            updateDisabled={locked || active || scripts?.operation.active === true}
-            onSearch={setSearch}
-            onSort={setSortBy}
-            onViewMode={setViewMode}
-            onSelect={handleToggleSelectMode}
-            onUpdateAll={handleUpdateAll}
-            onTaskImport={handleTaskImport}
-            onTaskCreate={handleTaskCreate}
-            onFile={fileInstall.show}
-            onMissing={handleOpenMissing}
-            onRefresh={handleRefreshStore}
-            onCheck={handleCheck}
-            onSettings={handleOpenSettings}
-            onScript={handleOpenScript}
-            onDiagnostics={handleOpenDiagnostics}
-          />
-          {topBanner ? <PluginErrorBanner {...topBanner} t={t} /> : null}
-          {!isScheduledRail && (missing.required.length || missing.bindable.length || missing.unresolved.length) ? <PluginMissingBanner
-            count={missing.required.length + missing.bindable.length + missing.unresolved.length}
-            accounts={missingAccounts} onOpen={handleOpenMissing} t={t} /> : null}
-          {isScheduledRail ? <PluginScheduledFilterBar
-            status={taskStatus}
-            totalCount={taskData.totalCount}
-            installedCount={taskData.installedCount}
-            storeUninstalledCount={taskData.storeUninstalledCount}
-            updatableCount={taskData.updatableCount}
-            onStatusChange={setTaskStatus}
-            t={t}
-          /> : null}
-          {!isScheduledRail && selecting ? <PluginBatchToolbar items={batchItems}
-            visibleKeys={selectableVisibleKeys}
-            selected={selected} disabled={locked} onSelection={changeSelection} onAction={confirmBatch}
-            onExit={handleExitBatch} t={t} /> : null}
-          {batch.backgroundVisible ? <PluginBatchProgress model={batch} t={t} /> : null}
-          {fileInstall.backgroundVisible ? <PluginFileInstallProgress model={fileInstall} t={t} /> : null}
-        </div>
-
-        <div ref={listRef} className='plugins-scroll-list'>
-          {isScheduledRail && !taskData.loaded && !taskData.payload ? (
-            <Card className='shrink-0'><Empty>
-              <EmptyTitle>{t('正在读取插件列表…')}</EmptyTitle>
-            </Empty></Card>
-          ) : null}
-          <TaskPluginsSection
-            payload={taskData.payload}
-            status={taskStatus}
-            query={deferredSearch}
-            request={api}
-            refresh={taskData.refresh}
-            jobCounts={taskData.jobCounts}
-            embedded
-            hideContent={!isScheduledRail || (!taskData.loaded && !taskData.payload)}
-            scrollRef={listRef}
-            importRequest={taskImportRequest}
-            createRequest={taskCreateRequest}
-            t={t}
-            notify={handleTaskNotify}
-            onOpenScheduledPage={handleOpenScheduledPage}
-          />
-
-          {!isScheduledRail ? <>
-            {showCommunityCatalogStatus ? (
-              <PluginCatalogStatus catalog={catalog} refreshing={busy === 'refresh' || busy === 'check' || catalog?.checking === true}
-                disabled={locked} onRetry={refreshStore} t={t} />
-            ) : null}
-            {showScriptCatalogStatus && scripts?.catalog ? (
-              <ScriptCatalogStatus catalog={scripts.catalog} request={scriptRequest}
-                refresh={forceLoad} disabled={locked} t={t} />
-            ) : null}
-
-            {!payload ? (
-              <Card className='shrink-0'><Empty>
-                <EmptyTitle>{t('正在读取插件列表…')}</EmptyTitle>
-              </Empty></Card>
-            ) : filteredRows.length === 0 && !unmatchedScriptOperation ? (
-              <Card className='shrink-0'><Empty>
-                <EmptyTitle>
-                  {!hasAny && catalog?.checking ? t('正在读取插件列表…')
-                    : rail === 'updatable' && !deferredKeyword ? t('所有已安装插件均为最新版本')
-                      : rail === 'installed' && !deferredKeyword ? t('还没有安装任何插件')
-                        : hasAny ? t('没有符合筛选条件的插件') : t('暂无可安装的插件')}
-                </EmptyTitle>
-                <EmptyDescription>
-                  {rail === 'installed' && !deferredKeyword && hasAny
-                    ? t('可以从左侧「插件商店」挑选并安装需要的提供商插件。')
-                    : rail === 'updatable' && !deferredKeyword
-                      ? t('可在右上角更多操作中随时检查更新。')
-                      : hasAny ? t('试试更换搜索词，或切换到其他插件分类查看。')
-                        : summarizeNetworkError(catalog?.reason, t).summary || (unpublishedCount > 0
-                          ? t('插件发布后会显示在这里。')
-                          : t('可以点击「刷新」读取插件仓库，或从本地 zip 安装插件。'))}
-                </EmptyDescription>
-                {search.trim() ? (
-                  <Button variant='outline' size='sm' className='mt-2' onClick={() => setSearch('')}>{t('清除筛选')}</Button>
-                ) : rail !== 'all' && hasAny ? (
-                  <Button variant='outline' size='sm' className='mt-2' onClick={() => selectRail('all')}>{t('浏览全部插件')}</Button>
-                ) : !hasAny && catalog?.error ? (
-                  <Button variant='outline' size='sm' className='mt-2' disabled={locked || catalog.checking}
-                    onClick={() => void refreshStore()}>{t('刷新重试')}</Button>
-                ) : null}
-              </Empty></Card>
-            ) : (
-              <section className='@container/plugin-gallery min-w-0 shrink-0' aria-label={pluginRailTitle(rail)}>
-                {viewMode === 'cards' ? (
-                  <div className={PLUGIN_GRID_CLASS}>
-                    {unmatchedScriptOperation ? <ScriptOperationCard operation={scriptCtrl.operation} t={t} /> : null}
-                    {visibleRows.map(renderRow)}
-                  </div>
-                ) : (
-                  <>
-                    {unmatchedScriptOperation ? <div className='mb-3'><ScriptOperationCard operation={scriptCtrl.operation} t={t} /></div> : null}
-                    <div className='plugins-list-stack'>
-                      {visibleRows.map(renderRow)}
-                    </div>
-                  </>
-                )}
-                <PluginStreamFooter
-                  stream={stream}
-                  scrollRef={listRef}
-                  onScrollTop={scrollListToTop}
-                  t={t}
-                />
-              </section>
-            )}
-
-            <p className='m-0 shrink-0 text-[11.5px] leading-relaxed text-muted-foreground'>
-              {t('插件独立安装与更新。卸载后账号数据仍会保留；脚本插件共用一个按需下载的运行时。')}
-            </p>
-          </> : null}
-        </div>
-      </div>
+      <PluginsGalleryPane
+        rail={rail}
+        payload={payload}
+        host={host}
+        scripts={scripts}
+        catalog={catalog}
+        target={target}
+        toolbarCount={toolbarCount}
+        search={search}
+        deferredKeyword={deferredKeyword}
+        deferredSearch={deferredSearch}
+        sortBy={sortBy}
+        viewMode={viewMode}
+        selecting={selecting}
+        selected={selected}
+        locked={locked}
+        busy={busy}
+        active={active}
+        hasAny={hasAny}
+        unpublishedCount={unpublishedCount}
+        showCustomSources={showCustomSources}
+        overviewType={overviewType}
+        providerFilters={providerFilters}
+        providerCounts={providerCounts}
+        taskStatus={taskStatus}
+        collectorStatus={collectorStatus}
+        taskData={taskData}
+        collectorData={collectorData}
+        taskUpdatable={taskUpdatable}
+        collectorUpdatable={collectorUpdatable}
+        matchingTasksCount={matchingTasksCount}
+        matchingCollectorsCount={matchingCollectorsCount}
+        effectiveTaskStatus={effectiveTaskStatus}
+        effectiveCollectorStatus={effectiveCollectorStatus}
+        filteredRows={filteredRows}
+        visibleRows={visibleRows}
+        stream={stream}
+        unmatchedScriptOperation={unmatchedScriptOperation}
+        scriptCtrl={scriptCtrl}
+        batchItems={batchItems}
+        batchItemByKey={batchItemByKey}
+        selectableVisibleKeys={selectableVisibleKeys}
+        pendingUpdatesCount={pendingUpdates.length}
+        missingCount={missing.required.length + missing.bindable.length + missing.unresolved.length}
+        missingAccounts={missingAccounts}
+        batch={batch}
+        fileInstall={fileInstall}
+        topBanner={topBanner}
+        operationById={operationById}
+        updatesById={updatesById}
+        taskImportRequest={taskImportRequest}
+        taskCreateRequest={taskCreateRequest}
+        listRef={listRef}
+        resolveIcon={resolveIcon}
+        scriptRequest={scriptRequest}
+        onSelectRail={selectRail}
+        onOverviewTypeChange={next => {
+          setOverviewType(next)
+          if (next !== 'all' && next !== 'providers') {
+            setSelecting(false)
+            setSelected(new Set())
+          }
+        }}
+        onProviderFiltersChange={updateProviderFilters}
+        onResetProviderFilters={resetProviderFilters}
+        onManageCustomSources={handleManageCustomSources}
+        onTaskStatusChange={setTaskStatus}
+        onCollectorStatusChange={setCollectorStatus}
+        onSearch={setSearch}
+        onSort={setSortBy}
+        onViewMode={setViewMode}
+        onToggleSelectMode={handleToggleSelectMode}
+        onChangeSelection={changeSelection}
+        onToggleSelect={handleToggleSelect}
+        onConfirmBatch={confirmBatch}
+        onUpdateAll={handleUpdateAll}
+        onExitBatch={handleExitBatch}
+        onTaskImport={handleTaskImport}
+        onTaskCreate={handleTaskCreate}
+        onFileInstall={fileInstall.show}
+        onGithubInstall={handleOpenGithubInstall}
+        onOpenMissing={handleOpenMissing}
+        onRefreshStore={handleRefreshStore}
+        onForceLoad={forceLoad}
+        onCheck={handleCheck}
+        onOpenSettings={handleOpenSettings}
+        onOpenScript={handleOpenScript}
+        onOpenDiagnostics={handleOpenDiagnostics}
+        onEnablePack={handleEnablePack}
+        onPackSettings={handlePackSettings}
+        onPackAbout={handlePackAbout}
+        onInstallStore={handleInstallStore}
+        onOpenStoreDetails={handleOpenStoreDetails}
+        onShowStoreNotes={handleShowStoreNotes}
+        onTaskNotify={handleTaskNotify}
+        onOpenScheduledPage={handleOpenScheduledPage}
+        onScrollToTop={scrollListToTop}
+      />
     </div>
 
-    {scriptCtrl.dialogs}
-    <PluginFileInstallDialog
-      model={fileInstall}
+    <PluginsPageDialogs
+      payload={payload}
+      packs={packs}
+      operations={operations}
+      updatesById={updatesById}
+      storeById={storeById}
+      locked={locked}
       maxPackBytes={maxPackBytes}
-      onOpenScheduledTasks={() => { fileInstall.close(); bridge().wbApp?.showPage?.('scheduled') }}
-      t={t}
+      fileInstall={fileInstall}
+      batch={batch}
+      missing={missing}
+      missingOpen={missingOpen}
+      onCloseMissing={() => setMissingOpen(false)}
+      settingsOpen={settingsOpen}
+      settingsInitialPane={settingsInitialPane}
+      onCloseSettings={() => setSettingsOpen(false)}
+      onCheck={check}
+      onOpenGithubInstall={handleOpenGithubInstall}
+      diagnosticsOpen={diagnosticsOpen}
+      onCloseDiagnostics={() => setDiagnosticsOpen(false)}
+      startupId={startupId}
+      onCloseStartup={() => setStartupId(null)}
+      detailsItem={detailsItem}
+      detailsInstallable={detailsInstallable}
+      onCloseDetails={() => setDetailsStore(null)}
+      onInstallStore={handleInstallStore}
+      settingsPack={settingsPack}
+      settingsOperation={settingsOperation}
+      detailsPane={detailsPane}
+      onClosePackSettings={() => setSettingsPackId(null)}
+      onMutation={mutation}
+      onStartPack={start}
+      onPrepareThirdParty={thirdParty.prepare}
+      notes={notes}
+      onSetNotes={setNotes}
+      confirmRemove={confirmRemove}
+      onSetConfirmRemove={setConfirmRemove}
+      scriptDialogs={scriptCtrl.dialogs}
+      thirdPartyDialogs={thirdParty.dialogs}
+      onForceLoad={forceLoad}
+      onSynchronize={synchronize}
+      onSetPayload={setPayload}
+      onUpdateRevision={rev => { lastRevision.current = rev }}
     />
-    <PluginBatchDialog model={batch} disabled={locked} t={t} />
-    {missingOpen ? <PluginMissingDialog required={missing.required} bindable={missing.bindable} unresolved={missing.unresolved}
-      disabled={locked} t={t} onClose={() => setMissingOpen(false)}
-      onInstall={items => { setMissingOpen(false); void batch.execute('install', items) }}
-      onBindAlias={async ({ packageId, original, alias }) => {
-        const response = await api<{ operation?: import('../../../ui-shared/plugins').ScriptOperation }>('POST', '/api/plugins/scripts/change', {
-          id: packageId, action: 'bind_alias', original, alias,
-        })
-        if (response?.operation) {
-          const finalOp = await waitScriptOperation(response.operation, api as PluginRequest, t)
-          if (finalOp.error || finalOp.stage === 'failed') throw new Error(finalOp.error || t('插件操作失败'))
-        }
-        refreshPluginStartup()
-        const next = await api<PluginsPayload>('GET', '/api/plugins')
-        lastRevision.current = typeof next.revision === 'string' ? next.revision : ''
-        setPayload(next)
-        await synchronize(next)
-        await forceLoad()
-      }} /> : null}
-    <PluginSettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} onChanged={check} />
-    <PluginDiagnostics open={diagnosticsOpen} payload={payload} onClose={() => setDiagnosticsOpen(false)} />
-    {startupId ? <PluginStartupDialog id={startupId}
-      name={packs.find(pack => pack.id === startupId)?.name || payload?.scripts?.packages.find(pack => pack.id === startupId)?.name || startupId}
-      status={packs.find(pack => pack.id === startupId)?.startup || payload?.scripts?.packages.find(pack => pack.id === startupId)?.startup}
-      script={startupId.startsWith('script-')} t={t} onClose={() => setStartupId(null)}
-      retry={async () => {
-        if (startupId.startsWith('script-')) await api('POST', '/api/plugins/scripts/change', { id: startupId, action: 'reload' })
-        else await api('POST', '/api/plugins/reload', { id: startupId })
-        refreshPluginStartup()
-        await forceLoad()
-      }} /> : null}
-    {detailsItem ? <PluginDetailsDialog name={pluginName(detailsItem.id, detailsItem.name)}
-      description={pluginDescription(detailsItem.id, detailsItem.description)} version={detailsItem.version}
-      sourceLabel={t('社区插件')} downloads={detailsItem.downloads} icon={detailsItem.icon} artwork={detailsItem.id === 'agent2api-web-providers' ? 'web' : 'providers'}
-      t={t} onClose={() => setDetailsStore(null)}
-      metadata={detailsItem.error ? <div className='text-xs text-warning'>{errorMessage(detailsItem.reason)}</div>
-        : detailsItem.version && !detailsInstallable ? <p className='m-0 text-xs text-warning'>{t('当前平台暂无包')}</p> : null}
-      aboutActions={detailsItem.version ? <Button variant='link' size='sm' onClick={() => {
-        setDetailsStore(null)
-        setNotes({ name: pluginName(detailsItem.id, detailsItem.name), version: detailsItem.version || '',
-          notes: detailsItem.notes, page: detailsItem.page, prerelease: detailsItem.prerelease })
-      }}>{t('更新日志')}</Button> : null}
-      primaryAction={<PluginInstallButton t={t} disabled={locked || !detailsInstallable || operations.some(item => item.id === detailsItem.id && item.active)}
-        onClick={() => { setDetailsStore(null); void start(detailsItem.id, false) }} />} /> : null}
-    {settingsPack ? <PluginPackSettingsDialog key={settingsPack.id} pack={settingsPack} initialPane={detailsPane}
-      store={storeById.get(settingsPack.id)} update={updatesById.get(settingsPack.id)} operation={settingsOperation}
-      disabled={locked || settingsOperation?.active === true} onClose={() => setSettingsPackId(null)}
-      onEnabled={enabled => void mutation(`enable:${settingsPack.id}`, '/api/plugins/enable', { id: settingsPack.id, enabled })}
-      onProvider={(provider, enabled) => void mutation(`provider:${provider.id}`, '/api/plugins/provider', {
-        id: settingsPack.id, provider: provider.id, enabled,
-      })}
-      onUpdate={() => void start(settingsPack.id, true)}
-      onReload={async () => { await api('POST', '/api/plugins/reload', { id: settingsPack.id }); await forceLoad() }}
-      onNotes={() => {
-        const update = updatesById.get(settingsPack.id)
-        setSettingsPackId(null)
-        setNotes({ name: pluginName(settingsPack.id, settingsPack.name), version: update?.latest || settingsPack.version,
-          notes: update?.notes, page: update?.page, prerelease: update?.prerelease })
-      }}
-      onRemove={() => { setConfirmRemove(settingsPack); setSettingsPackId(null) }} /> : null}
-    <PluginNotesDialog value={notes} onClose={() => setNotes(null)} />
-    <Dialog open={confirmRemove !== null} onOpenChange={next => { if (!next) setConfirmRemove(null) }}>
-      <DialogContent className='text-foreground'>
-        <DialogHeader><DialogTitle>{t('卸载插件包')}</DialogTitle></DialogHeader>
-        <DialogBody><p className='text-[13px]'>
-          {t('确定卸载「{name}」吗？卸载后这个包里的提供商将无法转发，也无法添加账号。账号数据本身不会被删除，重新安装后可以继续使用。', {
-            name: confirmRemove ? pluginName(confirmRemove.id, confirmRemove.name) : '',
-          })}
-        </p></DialogBody>
-        <DialogFooter>
-          <span className='flex-1' /><Button variant='outline' onClick={() => setConfirmRemove(null)}>{t('取消')}</Button>
-          <Button variant='destructive' disabled={locked} onClick={() => {
-            const pack = confirmRemove
-            setConfirmRemove(null)
-            if (pack) void mutation(`remove:${pack.id}`, '/api/plugins/uninstall', { id: pack.id })
-          }}>{t('卸载')}</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   </>
 }
 
 const PAGE_SELECTOR = '.page[data-page="plugins"]'
 let mounted = false
 let currentLoad: (() => Promise<void>) | null = null
+let currentOpenRail: ((rail: PluginRailKey | string) => void) | null = null
 
 function mount(): void {
   if (mounted) return
@@ -880,9 +783,12 @@ mountOnPage('plugins', PAGE_SELECTOR, mount)
 
 declare global {
   interface Window {
-    wbPluginsPage?: { load(): Promise<void> }
+    wbPluginsPage?: { load(): Promise<void>; openRail?(rail: PluginRailKey | string): void }
     wbScheduledPage?: { load(): Promise<void>; openCreateForPlugin?(pluginId: string): void }
   }
 }
 
-window.wbPluginsPage = { async load() { await currentLoad?.() } }
+window.wbPluginsPage = {
+  async load() { await currentLoad?.() },
+  openRail(rail: PluginRailKey | string) { currentOpenRail?.(rail) },
+}

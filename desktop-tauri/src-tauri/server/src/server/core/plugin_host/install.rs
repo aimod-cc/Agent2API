@@ -262,6 +262,45 @@ fn sha256_file(path: &Path) -> Option<String> {
     )
 }
 
+/// 插件的安装来源（用于防串源劫持、界面分区标识与更新路由）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PackInstallSource {
+    Official,
+    CommunityWasm {
+        repository: String,
+    },
+    CustomSource {
+        source_id: String,
+        source_name: String,
+        catalog_url: String,
+    },
+    GithubRepo {
+        repository: String,
+    },
+    Local,
+}
+
+impl PackInstallSource {
+    pub fn same_origin(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Official, Self::Official) => true,
+            (Self::Local, Self::Local) => true,
+            (Self::CommunityWasm { repository: a }, Self::CommunityWasm { repository: b }) => {
+                a.eq_ignore_ascii_case(b)
+            }
+            (Self::GithubRepo { repository: a }, Self::GithubRepo { repository: b }) => {
+                a.eq_ignore_ascii_case(b)
+            }
+            (
+                Self::CustomSource { source_id: a, .. },
+                Self::CustomSource { source_id: b, .. },
+            ) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// 注册表里的一个包。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InstalledPack {
@@ -289,6 +328,9 @@ pub struct InstalledPack {
     /// 包清单里的 provider 列表（缓存，免得每次都读 pack.json）。
     #[serde(default)]
     pub manifest_providers: Vec<proto::PackProvider>,
+    /// 安装来源；旧记录缺省时按签名状态回退推导。
+    #[serde(default)]
+    pub source: Option<PackInstallSource>,
 }
 
 fn yes() -> bool {
@@ -296,6 +338,15 @@ fn yes() -> bool {
 }
 
 impl InstalledPack {
+    pub fn effective_source(&self) -> PackInstallSource {
+        self.source.clone().unwrap_or_else(|| {
+            if self.signed {
+                PackInstallSource::Official
+            } else {
+                PackInstallSource::Local
+            }
+        })
+    }
     pub(super) fn single_provider_id(&self) -> Option<&str> {
         match self.manifest_providers.as_slice() {
             [provider] => Some(provider.id.as_str()),

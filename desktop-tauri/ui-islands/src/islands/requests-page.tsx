@@ -135,8 +135,8 @@ const COLUMNS: Column[] = [
   { key: 'protocol', label: t('协议'), desc: t('请求协议与协议转换'), sel: '.req-protocol', track: '148px' },
   { key: 'dur', label: t('用时'), desc: t('总耗时与首字响应'), sel: '.req-dur', track: '88px', align: 'right' },
   { key: 'speed', label: t('速度'), desc: t('输出生成速度'), sel: '.req-speed', track: '88px', align: 'center' },
-  { key: 'usage', label: t('用量 / 缓存'), desc: t('输入输出与缓存命中率'), sel: '.req-usage', track: '148px', align: 'right' },
-  { key: 'billing', label: t('花费'), desc: t('预估费用与积分消耗'), sel: '.req-billing', track: '82px', align: 'right' },
+  { key: 'usage', label: t('用量 / 缓存'), desc: t('输入输出与缓存命中率'), sel: '.req-usage', track: '148px', align: 'center', legacyAlign: 'right' },
+  { key: 'billing', label: t('花费'), desc: t('预估费用与积分消耗'), sel: '.req-billing', track: '82px', align: 'center', legacyAlign: 'right' },
   { key: 'error', label: t('错误'), desc: t('关闭时失败行自动在底部显示报错条'), sel: '.req-error-cell', track: 'minmax(160px, 1.2fr)', visible: false },
   { key: 'detail', label: t('详情'), desc: t('点击整行可直接打开抽屉，按需显示按钮'), sel: '.req-detail', track: '58px', align: 'right', visible: false },
 ]

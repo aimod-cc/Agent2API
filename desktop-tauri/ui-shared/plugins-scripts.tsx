@@ -212,7 +212,7 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
             { value: 'all', label: t('全部'), count: publisherCount('all') },
             { value: 'official', label: t('Magpie 官方'), count: publisherCount('official') },
             { value: 'recommended', label: t('Magpie 推荐'), count: publisherCount('recommended') },
-            { value: 'third-party', label: t('第三方'), count: publisherCount('third-party') },
+            { value: 'third-party', label: t('Magpie 社区'), count: publisherCount('third-party') },
           ]} /> : null}
         hint={t('Magpie 官方与社区插件，共用一个按需下载的运行时')}
         actions={<>{selection && onSelectGroup ? <Button variant='link' size='xs' onClick={onSelectGroup}>{t('全选本组')}</Button> : null}

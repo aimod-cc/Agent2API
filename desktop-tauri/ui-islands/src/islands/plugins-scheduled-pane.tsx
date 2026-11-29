@@ -163,7 +163,7 @@ export function PluginScheduledFilterBar({
         options={[
           { value: 'all', label: t('全部'), count: totalCount },
           { value: 'installed', label: t('已安装'), count: installedCount },
-          { value: 'missing', label: t('官方商店'), count: storeUninstalledCount },
+          { value: 'missing', label: t('未安装'), count: storeUninstalledCount },
           { value: 'updatable', label: t('可更新'), count: updatableCount },
         ]}
       />

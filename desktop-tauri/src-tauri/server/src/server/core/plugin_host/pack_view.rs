@@ -30,6 +30,8 @@ struct CachedPackDisk {
     provider_category: super::ProviderCategory,
     compatibility_error: Option<String>,
     icon: Option<String>,
+    wasm_origins: Vec<String>,
+    wasm_requires: Vec<String>,
 }
 
 fn pack_disk_cache() -> &'static Mutex<HashMap<PathBuf, Arc<CachedPackDisk>>> {
@@ -102,6 +104,12 @@ fn cached_pack_disk(dir: &Path) -> Arc<CachedPackDisk> {
         .and_then(|item| super::compatibility::validate(dir, item))
         .err();
     let (icon_path, icon_stamp, icon) = pack_icon_with_path(dir, manifest.as_ref().ok());
+    let (wasm_origins, wasm_requires) = manifest
+        .as_ref()
+        .ok()
+        .and_then(|item| super::wasm::manifest::read(dir, item).ok().flatten())
+        .map(|options| (options.manifest.origins, options.manifest.requires))
+        .unwrap_or_default();
     let entry = Arc::new(CachedPackDisk {
         pack_json_stamp,
         wasm_json_stamp,
@@ -113,6 +121,8 @@ fn cached_pack_disk(dir: &Path) -> Arc<CachedPackDisk> {
         provider_category,
         compatibility_error,
         icon,
+        wasm_origins,
+        wasm_requires,
     });
     let mut guard = pack_disk_cache()
         .lock()
@@ -195,6 +205,12 @@ pub struct PackSummary {
     /// 体积上限见 [`ICON_MAX_BYTES`]：列表每次操作后都要重取，几 MB 的图
     /// 会让面板变卡。
     pub icon: Option<String>,
+    /// 安装来源（official / community_wasm / custom_source / github_repo / local）。
+    pub source: super::install::PackInstallSource,
+    /// Wasm 沙箱声明的联网域名白名单。
+    pub wasm_origins: Vec<String>,
+    /// Wasm 沙箱声明的宿主能力列表。
+    pub wasm_requires: Vec<String>,
     /// 这个包贡献的界面页面（空 = 纯后端包）。
     ///
     /// ── 客户端怎么用 ────────────────────────────────────────────
@@ -443,6 +459,9 @@ pub fn list_packs() -> Vec<PackSummary> {
                 protocol,
                 homepage,
                 icon: disk.icon.clone(),
+                source: pack.effective_source(),
+                wasm_origins: disk.wasm_origins.clone(),
+                wasm_requires: disk.wasm_requires.clone(),
                 ui: Vec::new(),
             }
         })

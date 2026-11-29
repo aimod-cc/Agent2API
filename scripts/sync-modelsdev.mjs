@@ -262,8 +262,15 @@ async function main() {
   }
   const canonicalCount = index.size
 
-  // ── 第二遍：api.json 的档位与价格（lab 家优先，其次 provider id 字典序）──
-  const isCodingPlanProvider = (pid) => pid.endsWith('-coding-plan') || pid.endsWith('-plan')
+  // ── 第二遍：api.json 的档位与价格（lab 家优先，跳过包月套餐与全 0 占位价）──
+  const isCodingPlanProvider = (pid) => String(pid ?? '').toLowerCase().includes('-plan')
+  const isZeroCost = (cost) =>
+    cost.input === 0
+    && cost.output === 0
+    && !(cost.cacheRead > 0)
+    && !(cost.cacheWrite > 0)
+    && !(cost.cacheWrite1h > 0)
+    && !(Array.isArray(cost.tiers) && cost.tiers.length > 0)
   const isCnCatalogVariant = (pid) =>
     ['zhipuai', 'moonshotai-cn', 'minimax-cn', 'alibaba-cn', 'stepfun-cn', 'tencent-tokenhub-cn'].includes(pid)
   const costPriority = (canonical, pid) => {
@@ -273,14 +280,11 @@ async function main() {
       || (lab === 'bytedance-seed' && pid === 'volcengine')
       || (lab === 'huawei' && pid === 'huawei-maas')
       || (lab === 'tencent' && pid === 'tencent-tokenhub')
-    if (intlMatch || (lab && lab === pid && !isCnCatalogVariant(pid) && !isCodingPlanProvider(pid))) {
+    if (intlMatch || (lab && lab === pid && !isCnCatalogVariant(pid))) {
       return 3
     }
     if (isCnCatalogVariant(pid) && lab && (lab === pid || pid.startsWith(`${lab}-`))) {
       return 2
-    }
-    if (isCodingPlanProvider(pid) && lab && pid.startsWith(`${lab}-`)) {
-      return 1
     }
     return 0
   }
@@ -288,6 +292,7 @@ async function main() {
   const picked = new Map()
   const pickedCosts = new Map()
   for (const [providerId, provider] of providers) {
+    const skipCostProvider = isCodingPlanProvider(providerId)
     for (const entry of Object.values(provider?.models ?? {})) {
       const canonical = typeof entry?.canonical_model_id === 'string' && entry.canonical_model_id
         ? entry.canonical_model_id
@@ -306,12 +311,14 @@ async function main() {
           picked.set(key, { ...levels, isLab, providerId })
         }
       }
-      const cost = costOf(entry, canonical || key)
-      if (cost) {
-        const prio = costPriority(canonical || '', providerId)
-        const prevCost = pickedCosts.get(key)
-        if (!prevCost || prio > prevCost.prio) {
-          pickedCosts.set(key, { cost, prio })
+      if (!skipCostProvider) {
+        const cost = costOf(entry, canonical || key)
+        if (cost && !isZeroCost(cost)) {
+          const prio = costPriority(canonical || '', providerId)
+          const prevCost = pickedCosts.get(key)
+          if (!prevCost || prio > prevCost.prio) {
+            pickedCosts.set(key, { cost, prio })
+          }
         }
       }
     }

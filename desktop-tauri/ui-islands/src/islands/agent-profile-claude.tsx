@@ -17,7 +17,7 @@ import {
 import { t } from '../i18n'
 import { AgentIcon } from './agent-actions'
 import type { CatalogModel } from './agent-catalog'
-import { SplitModelsWorkspace } from './agent-profile-models'
+import { CatalogEntryText, CatalogGroupText, SplitModelsWorkspace } from './agent-profile-models'
 import type { AgentClient, AgentProfile } from './agent-types'
 
 type CatalogTab = 'group' | 'model'
@@ -105,10 +105,7 @@ export function TargetModelCombobox({
           {current ? (
             <>
               {current.routingGroup ? <Badge variant='brand' shape='tag' className='shrink-0'>{t('路由组')}</Badge> : null}
-              <span className='truncate text-[13px] font-medium text-foreground'>{current.name}</span>
-              {current.name !== current.id ? (
-                <code className='hidden truncate text-[11px] text-muted-foreground sm:inline'>{current.id}</code>
-              ) : null}
+              <CatalogEntryText id={current.id} name={current.name} idClass='text-[13px]' />
             </>
           ) : value ? (
             <span className='truncate font-mono text-[12.5px] text-foreground'>{value}</span>
@@ -170,20 +167,7 @@ export function TargetModelCombobox({
                   className={cn('agent-combo-item', item.id === value && 'is-selected')}
                   onClick={() => pick(item.id)}
                 >
-                  <div className='flex min-w-0 flex-1 flex-col gap-0.5 text-left'>
-                    <div className='flex items-center gap-1.5'>
-                      <span className='truncate text-[12.5px] font-medium text-foreground'>{item.name}</span>
-                      {item.memberCount != null ? (
-                        <span className='shrink-0 text-[11px] text-muted-foreground'>
-                          · {t('{n} 个模型', { n: item.memberCount })}
-                        </span>
-                      ) : null}
-                    </div>
-                    {item.groupSummary ? (
-                      <span className='truncate text-[11px] text-muted-foreground'>{item.groupSummary}</span>
-                    ) : null}
-                  </div>
-                  <code className='hidden max-w-[34%] shrink-0 truncate text-[11px] text-muted-foreground sm:inline'>{item.id}</code>
+                  <CatalogGroupText item={item} />
                   {item.id === value ? <span className='shrink-0 text-primary-fg'><AgentIcon name='check' size={13} /></span> : null}
                 </button>
               ))
@@ -198,10 +182,7 @@ export function TargetModelCombobox({
                 className={cn('agent-combo-item', item.id === value && 'is-selected')}
                 onClick={() => pick(item.id)}
               >
-                <span className='min-w-0 flex-1 truncate text-left text-[12.5px] text-foreground'>{item.name}</span>
-                {item.name !== item.id ? (
-                  <code className='max-w-[44%] shrink-0 truncate text-[11px] text-muted-foreground'>{item.id}</code>
-                ) : null}
+                <CatalogEntryText id={item.id} name={item.name} />
                 {item.id === value ? <span className='shrink-0 text-primary-fg'><AgentIcon name='check' size={13} /></span> : null}
               </button>
             ))

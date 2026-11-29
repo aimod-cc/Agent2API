@@ -134,7 +134,7 @@ fn check_content(bytes: &[u8], mime: &str) -> Result<(), proto::WireError> {
 pub(super) async fn download(url: &str, remaining: usize, downloaded: &mut usize,
     ordinary: OrdinaryPolicy) -> Result<Image, proto::WireError> {
     if *downloaded >= MAX_TOTAL_BYTES { return Err(limit("单次调用公共图片下载累计超过 64 MiB")); }
-    if remaining == 0 { return Err(limit("单次调用资源总量超过 96 MiB")); }
+    if remaining == 0 { return Err(limit("单次调用资源总量超过 128 MiB")); }
     reference(url)?;
     ordinary.check_public_url(url)?;
     let url = Url::parse(url).map_err(|_| invalid("公共图片地址格式无效"))?;
@@ -183,7 +183,7 @@ async fn request(mut url: Url, remaining: usize, downloaded: &mut usize,
         }
         let budget = MAX_IMAGE_BYTES.min(remaining).min(MAX_TOTAL_BYTES.saturating_sub(*downloaded));
         if response.content_length().is_some_and(|length| length > budget as u64) {
-            return Err(limit("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 96 MiB 限制"));
+            return Err(limit("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 128 MiB 限制"));
         }
         let memory = crate::server::core::runtime_capacity::MemoryBudget::new();
         let mut bytes = Vec::new();
@@ -191,7 +191,7 @@ async fn request(mut url: Url, remaining: usize, downloaded: &mut usize,
             // 即使这片越界、之后图片无效或下载失败，也不返还已经读取的累计预算。
             *downloaded = (*downloaded).saturating_add(chunk.len());
             if *downloaded > MAX_TOTAL_BYTES || bytes.len().saturating_add(chunk.len()) > budget {
-                return Err(limit("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 96 MiB 限制"));
+                return Err(limit("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 128 MiB 限制"));
             }
             memory.grow(chunk.len())?;
             bytes.extend_from_slice(&chunk);

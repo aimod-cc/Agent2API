@@ -399,7 +399,13 @@ function ModelsPage() {
       <TableRow
         key={`${model.provider || ''}\u0001${model.id}`}
         className={cn('mm-row-clickable', off && 'off', picked && 'sel', activeDrawer && 'mm-row-active')}
-        onClick={() => openDrawer(model, 'mapping')}
+        onClick={event => {
+          const target = event.target as HTMLElement | null
+          if (target?.closest('[data-copy], [data-copy-from], button, input, a, [role="switch"], [role="checkbox"], .alias')) {
+            return
+          }
+          openDrawer(model, 'mapping')
+        }}
       >
         <ModelCell model={model} selection={selection} togglePick={togglePick}
           setTestTarget={setTestTarget} onOpenDrawer={openDrawer} columns={columns} />

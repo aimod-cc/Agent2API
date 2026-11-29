@@ -243,7 +243,7 @@ pub async fn chat_completions(
             let context = RecordContext {
                 stats, telemetry, started_at, model: requested_model.clone(), client_model,
                 client_reasoning, client_protocol: "chat_completions".to_string(), status: i64::from(response.status), raw_request, raw_response: None,
-                is_test: false, source: request_source,
+                is_test: false, is_stream: false, source: request_source,
             };
             super::protocol::native_response::respond(response, context, &mut guard)
         }
@@ -274,6 +274,7 @@ pub async fn chat_completions(
                 raw_response: None,
                 // 转发主链路：不是模型测试（见 `RecordContext::is_test`）
                 is_test: false,
+                is_stream: true,
                 // 来源客户端：入口判好带进来（见 `RecordContext::client`）
                 source: request_source.clone(),
             };
@@ -317,6 +318,7 @@ pub async fn chat_completions(
                     raw_response,
                     // 转发主链路：不是模型测试
                     is_test: false,
+                    is_stream: false,
                     // 来源客户端：入口判好带进来
                     source: request_source.clone(),
                 },
@@ -352,6 +354,7 @@ pub async fn chat_completions(
                     raw_response: None,
                     // 转发主链路：不是模型测试
                     is_test: false,
+                    is_stream: false,
                     // 来源客户端：入口判好带进来
                     source: request_source.clone(),
                 },

@@ -8,7 +8,7 @@ import {
 } from '../core/api'
 import { copyText, providerDisplayName, syncProviderLabels } from '../core/format'
 import { t } from '../core/i18n'
-import { formatUnitPrice, pricingSourceLabel, syncPricingDisplay, usePricingDisplay } from '../core/pricing'
+import { formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, syncPricingDisplay, usePricingDisplay } from '../core/pricing'
 import { serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
@@ -193,7 +193,7 @@ export function ModelsView() {
           const srcCurrency = eff?.currency || p?.currency || 'usd'
           const priceText =
             p?.priced && eff
-              ? eff.input === 0 && eff.output === 0
+              ? isExplicitFreePrice(p)
                 ? t('免费')
                 : `${formatUnitPrice(eff.input, pricing.currency, pricing.exchangeRate, srcCurrency)} / ${formatUnitPrice(eff.output, pricing.currency, pricing.exchangeRate, srcCurrency)}`
               : t('未定价')

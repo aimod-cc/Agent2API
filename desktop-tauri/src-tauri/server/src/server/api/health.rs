@@ -48,8 +48,18 @@ pub async fn handle(State(state): State<ServerState>) -> Response {
         return raw_json(json!({ "status": "ok" }));
     }
     let snapshot = config::current();
-    let summary = state.auth().get_config_summary();
-    let status = state.auth().get_status();
+    let auth = state.auth().clone();
+    let (summary, status) = match crate::server::core::blocking::run(move || auth.health_snapshot()).await {
+        Ok(pair) => pair,
+        Err(_) => (
+            json!({
+                "configured": false,
+                "baseUrl": Value::Null,
+                "unavailableReason": UNCONFIGURED_REASON,
+            }),
+            state.auth().unconfigured_status(),
+        ),
+    };
     let healthy = summary
         .get("configured")
         .and_then(Value::as_bool)

@@ -9,6 +9,13 @@ export type PackProvider = {
   overriddenBy?: string | null
 }
 
+export type PackInstallSource =
+  | { kind: 'official' }
+  | { kind: 'community_wasm'; repository: string }
+  | { kind: 'custom_source'; source_id: string; source_name: string; catalog_url: string }
+  | { kind: 'github_repo'; repository: string }
+  | { kind: 'local' }
+
 export type PackSummary = {
   id: string
   name: string
@@ -26,6 +33,9 @@ export type PackSummary = {
   protocol: number
   homepage?: string | null
   icon?: string | null
+  source?: PackInstallSource
+  wasmOrigins?: string[]
+  wasmRequires?: string[]
   providers: PackProvider[]
   host?: HostState
   startup?: PluginLoadStatus | null
@@ -63,9 +73,68 @@ export type StorePlugin = {
   homepage?: string | null
   icon?: string | null
   downloads?: number | null
-  category?: 'agent' | 'web' | 'scheduled_task' | string
+  stars?: number | null
+  repository?: string | null
+  origins?: string[]
+  requires?: string[]
+  verified?: boolean
+  sourceKind?: 'official' | 'community_wasm' | 'custom_source'
+  sourceId?: string | null
+  sourceName?: string | null
+  category?: 'agent' | 'web' | 'scheduled_task' | 'local_collector' | string
   providers?: Array<{ id: string; label?: string }>
   requireSigned?: boolean
+}
+
+export type CommunityWasmCatalogState = {
+  available: boolean
+  enabled: boolean
+  checked: boolean
+  checking: boolean
+  checkedAt?: number
+  lastAttemptAt?: number
+  retryAt?: number
+  error: boolean
+  reason?: string | null
+  plugins: StorePlugin[]
+}
+
+export type CustomPluginSourceState = {
+  id: string
+  name: string
+  url: string
+  enabled: boolean
+  createdAt: number
+  checked: boolean
+  checking: boolean
+  checkedAt?: number
+  error: boolean
+  reason?: string | null
+  plugins: StorePlugin[]
+}
+
+export type ThirdPartyPrepareResult = {
+  token: string
+  source: PackInstallSource
+  sourceLabel: string
+  pack: {
+    id: string
+    name: string
+    version: string
+    description: string
+    signed: boolean
+    sha256: string
+    previousVersion?: string | null
+    providers: Array<{ id: string; label?: string }>
+    origins: string[]
+    requires: string[]
+    verified: boolean
+    addedOrigins: string[]
+    addedRequires: string[]
+    permissionsExpanded: boolean
+    repository?: string | null
+    homepage?: string | null
+  }
 }
 
 export type ReleaseState = {
@@ -101,6 +170,9 @@ export type PluginUpdate = {
   reason: string | null
   error: boolean
   catalogError?: boolean
+  sourceKind?: 'official' | 'community_wasm' | 'custom_source'
+  sourceId?: string | null
+  repository?: string | null
 }
 
 export type PluginOperation = {
@@ -274,8 +346,11 @@ export type PluginsPayload = {
   protocol: number
   pluginsDir: string
   catalog: ReleaseState
+  communityWasmCatalog?: CommunityWasmCatalogState
+  customSources?: CustomPluginSourceState[]
   updates: PluginUpdate[]
   taskUpdateCount?: number
+  collectorUpdateCount?: number
   operations: PluginOperation[]
 }
 

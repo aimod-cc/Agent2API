@@ -5,26 +5,29 @@ import {
   Sidebar, Switch,
 } from '@ui'
 import { UpdateNetworkSettings } from './update-network-settings'
+import { PluginSourcesPane } from './plugins-sources-pane'
 import { api, toast } from './plugins-shared'
 import type { PluginSettings } from './plugins-types'
 import { RuntimeCapacityPanel } from '../../../ui-shared/runtime-capacity-panel'
 import { t } from '../i18n'
 
-type PaneId = 'capacity' | 'check' | 'channel' | 'automatic' | 'network'
+export type PluginSettingsPaneId = 'capacity' | 'check' | 'channel' | 'automatic' | 'sources' | 'network'
 
-export function PluginSettingsDialog({ open, onClose, onChanged }: {
+export function PluginSettingsDialog({ open, initialPane = 'check', onClose, onChanged, onInstallGithub }: {
   open: boolean
+  initialPane?: PluginSettingsPaneId
   onClose: () => void
   onChanged: () => Promise<void>
+  onInstallGithub?: () => void
 }) {
   const [settings, setSettings] = React.useState<PluginSettings | null>(null)
   const [draft, setDraft] = React.useState('')
   const [busy, setBusy] = React.useState(false)
-  const [pane, setPane] = React.useState<PaneId>('check')
+  const [pane, setPane] = React.useState<PluginSettingsPaneId>(initialPane)
   const contentRef = React.useRef<HTMLDivElement>(null)
-  const panes: Array<[PaneId, string]> = [
+  const panes: Array<[PluginSettingsPaneId, string]> = [
     ['capacity', t('运行容量')], ['check', t('检查计划')], ['channel', t('更新通道')], ['automatic', t('自动更新插件')],
-    ['network', t('出网代理')],
+    ['sources', t('插件源')], ['network', t('出网代理')],
   ]
   const modes = [
     { value: 'follow', label: t('跟随软件') },
@@ -34,13 +37,13 @@ export function PluginSettingsDialog({ open, onClose, onChanged }: {
   React.useEffect(() => {
     if (!open) return
     let alive = true
-    setPane('check')
+    setPane(initialPane)
     setSettings(null)
     void api<PluginSettings>('GET', '/api/plugins/settings').then(value => {
       if (alive) { setSettings(value); setDraft(String(value.interval)) }
     }).catch(error => toast(t('读取设置失败：{error}', { error: String(error) }), 'err'))
     return () => { alive = false }
-  }, [open])
+  }, [open, initialPane])
 
   async function save(patch: Partial<PluginSettings>): Promise<void> {
     if (busy || !settings) return
@@ -176,6 +179,12 @@ export function PluginSettingsDialog({ open, onClose, onChanged }: {
                 </p>
               </div>
             </div> : null}
+            {open && pane === 'sources' ? (
+              <PluginSourcesPane
+                onChanged={onChanged}
+                onInstallGithub={onInstallGithub ? () => { onClose(); onInstallGithub() } : undefined}
+              />
+            ) : null}
             {open && pane === 'network' ? <UpdateNetworkSettings plugin /> : null}
           </div>
         </DialogBody>

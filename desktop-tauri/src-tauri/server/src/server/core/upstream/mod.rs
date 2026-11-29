@@ -59,6 +59,7 @@ pub(crate) mod http_dns;
 mod network_fallback;
 pub mod refusal;
 pub mod request;
+pub mod stream_timing;
 pub mod native;
 mod native_payload;
 mod payload;

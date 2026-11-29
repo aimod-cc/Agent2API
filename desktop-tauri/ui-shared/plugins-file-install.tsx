@@ -18,8 +18,20 @@ export function clampMaxPackBytes(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? Math.min(value, HARD_MAX_PACK_BYTES) : LEGACY_MAX_PACK_BYTES
 }
 
-type Preview = { id: string; name: string; version: string; signed: boolean; sha256: string; previousVersion?: string | null; enabled: boolean; kind?: 'provider' | 'task_script' }
+type Preview = {
+  id: string
+  name: string
+  version: string
+  signed: boolean
+  sha256: string
+  previousVersion?: string | null
+  enabled: boolean
+  kind?: 'provider' | 'task_script' | 'local_collector'
+  offlineOnly?: boolean
+  allowedRoots?: Array<{ label: string; rel?: string; wsl?: boolean; auxiliary?: boolean }>
+}
 type TaskInstallResult = { kind: 'task_script'; taskPlugin: { id: string; name: string; version: string } }
+type CollectorInstallResult = { kind: 'local_collector'; collectorPack: { id: string; collectorId: string; name: string; version: string } }
 type FileState = 'preparing' | 'ready' | 'installing' | 'installed' | 'warning' | 'unconfirmed' | 'failed' | 'invalid' | 'duplicate'
 export type PluginFileResult = { key: string; file: File; state: FileState; preview?: Preview; error?: string; percent?: number | null }
 
@@ -57,9 +69,9 @@ function summarizeFileInstall(results: PluginFileResult[]): FileInstallSummary {
   }
 }
 
-export function usePluginFileInstall({ maxPackBytes, previewAvailable, disabled, accept, onTaskPluginInstalled, refresh, remember, request, t, scope = '' }: {
+export function usePluginFileInstall({ maxPackBytes, previewAvailable, disabled, accept, onTaskPluginInstalled, onCollectorInstalled, refresh, remember, request, t, scope = '' }: {
   request: PluginRequest; t: PluginTranslate; scope?: string
-  maxPackBytes: number; previewAvailable: boolean; disabled: boolean; accept(result: PluginMutation): Promise<void>; onTaskPluginInstalled?(): Promise<void> | void; refresh(): Promise<void>; remember(operation: PluginOperation): void
+  maxPackBytes: number; previewAvailable: boolean; disabled: boolean; accept(result: PluginMutation): Promise<void>; onTaskPluginInstalled?(): Promise<void> | void; onCollectorInstalled?(): Promise<void> | void; refresh(): Promise<void>; remember(operation: PluginOperation): void
 }) {
   const [open, setOpen] = React.useState(false)
   const [results, setResults] = React.useState<PluginFileResult[]>([])
@@ -141,7 +153,7 @@ export function usePluginFileInstall({ maxPackBytes, previewAvailable, disabled,
         try {
           const packB64 = await readPack(item.file, maxPackBytes, t)
           if (!alive.current || scopeRef.current !== scope || sessionRef.current !== session) return
-          let response: PluginMutation | { operation: PluginOperation } | TaskInstallResult
+          let response: PluginMutation | { operation: PluginOperation } | TaskInstallResult | CollectorInstallResult
           if (!item.preview) throw new Error(t('无法读取插件包信息，请更新网关后重试'))
           const query = new URLSearchParams({ background: 'true', expected_id: item.preview.id, expected_version: item.preview.version, expected_sha256: item.preview.sha256 })
           try { response = await request('POST', `/api/plugins/install?${query}`, { packB64 }, { retry: 'never' }) }
@@ -152,6 +164,12 @@ export function usePluginFileInstall({ maxPackBytes, previewAvailable, disabled,
           if ('taskPlugin' in response) {
             if (!alive.current || scopeRef.current !== scope || sessionRef.current !== session) return
             try { await onTaskPluginInstalled?.() } catch {}
+            update(item.key, { state: 'installed', error: undefined, percent: 100 })
+            continue
+          }
+          if ('collectorPack' in response) {
+            if (!alive.current || scopeRef.current !== scope || sessionRef.current !== session) return
+            try { await onCollectorInstalled?.() } catch {}
             update(item.key, { state: 'installed', error: undefined, percent: 100 })
             continue
           }
@@ -243,7 +261,7 @@ const isFailedFile = (item: PluginFileResult) => item.state === 'failed' || item
 
 type PendingStartAction = 'install' | 'retry'
 
-export function PluginFileInstallDialog({ model, maxPackBytes, onOpenScheduledTasks, t }: { model: ReturnType<typeof usePluginFileInstall>; maxPackBytes: number; onOpenScheduledTasks?(): void; t: PluginTranslate }) {
+export function PluginFileInstallDialog({ model, maxPackBytes, onOpenScheduledTasks, onOpenLocalDirect, t }: { model: ReturnType<typeof usePluginFileInstall>; maxPackBytes: number; onOpenScheduledTasks?(): void; onOpenLocalDirect?(): void; t: PluginTranslate }) {
   const input = React.useRef<HTMLInputElement>(null)
   const rowsRef = React.useRef<HTMLDivElement>(null)
   const cancelConfirmRef = React.useRef<HTMLButtonElement>(null)
@@ -252,6 +270,7 @@ export function PluginFileInstallDialog({ model, maxPackBytes, onOpenScheduledTa
   const [filter, setFilter] = React.useState<FileFilter>('all')
   const { ready, failed, succeeded, done, total, skipped, current, unconfirmed } = summarizeFileInstall(model.results)
   const installedTaskPlugins = model.results.some(item => item.state === 'installed' && item.preview?.kind === 'task_script')
+  const installedCollectors = model.results.some(item => item.state === 'installed' && item.preview?.kind === 'local_collector')
   const pendingCount = model.results.filter(isPendingFile).length
   const installedCount = model.results.filter(isInstalledFile).length
   const failedCount = model.results.filter(isFailedFile).length
@@ -383,6 +402,7 @@ export function PluginFileInstallDialog({ model, maxPackBytes, onOpenScheduledTa
         <>
           <Button variant='outline' onClick={model.close}>{model.installing ? t('收起') : model.phase === 'done' ? t('完成') : t('取消')}</Button>
           {model.phase === 'done' && installedTaskPlugins && onOpenScheduledTasks ? <Button variant='outline' onClick={onOpenScheduledTasks}>{t('前往定时任务')}</Button> : null}
+          {model.phase === 'done' && installedCollectors && onOpenLocalDirect ? <Button variant='outline' onClick={onOpenLocalDirect}>{t('前往本机直连采集')}</Button> : null}
           {!model.running && failed && !unconfirmed ? <Button variant='outline' onClick={() => requestStart('retry')}>{t('重试失败项')}</Button> : null}
           {!model.running && ready && !unconfirmed ? <Button onClick={() => requestStart('install')}>{t('开始安装（{count}）', { count: ready })}</Button> : null}
         </>
@@ -413,14 +433,24 @@ export function PluginFileInstallDialog({ model, maxPackBytes, onOpenScheduledTa
             <p className='m-0 flex flex-wrap items-center gap-2 text-sm'>
               {item.preview?.name || item.file.name}
               {item.preview?.kind === 'task_script' ? <Badge variant='secondary' shape='tag'>{t('定时任务')}</Badge> : null}
+              {item.preview?.kind === 'local_collector' ? <Badge variant='secondary' shape='tag'>{t('本机采集')}</Badge> : null}
+              {item.preview?.offlineOnly ? <Badge variant='outline' shape='tag'>{t('离线只读')}</Badge> : null}
               {item.preview ? <Badge variant={item.preview.signed ? 'outline' : 'warning'} shape='tag'>{item.preview.signed ? t('已签名') : t('未签名')}</Badge> : null}
             </p>
             <p className='m-0 mt-1 break-all text-xs text-muted-foreground'>
               {item.preview && !item.preview.previousVersion ? `${t('版本')} ${item.preview.version} · ` : ''}{item.file.name}
             </p>
+            {item.preview?.kind === 'local_collector' && item.preview.allowedRoots?.length ? (
+              <p className='m-0 mt-1 text-xs text-muted-foreground'>
+                {t('只读目录范围：{roots}', {
+                  roots: item.preview.allowedRoots.filter(r => !r.auxiliary).map(r => r.label).join('、') || item.preview.allowedRoots.map(r => r.label).join('、'),
+                })}
+              </p>
+            ) : null}
             {item.preview?.previousVersion ? <p className='m-0 mt-1 text-xs text-muted-foreground'>{t('已装版本 {current} · 文件版本 {next}', { current: item.preview.previousVersion, next: item.preview.version })}</p> : null}
             {item.preview?.enabled === false ? <p className='m-0 mt-1 text-xs text-muted-foreground'>{t('安装后保留原有停用状态')}</p> : null}
             {item.preview?.kind === 'task_script' && item.state === 'installed' ? <p className='m-0 mt-1 text-xs text-muted-foreground'>{t('已安装至「定时任务 → 任务插件」')}</p> : null}
+            {item.preview?.kind === 'local_collector' && item.state === 'installed' ? <p className='m-0 mt-1 text-xs text-muted-foreground'>{t('已安装至「Agent 配置 → 本机直连采集」')}</p> : null}
             {item.error ? <p className={`m-0 mt-1 break-words text-xs ${item.state === 'failed' || item.state === 'invalid' ? 'text-destructive' : 'text-warning'}`}>{item.error}</p> : null}
           </div>
           <div className='plugins-file-state'>

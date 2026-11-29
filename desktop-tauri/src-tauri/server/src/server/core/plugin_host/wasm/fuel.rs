@@ -1,12 +1,17 @@
 use serde_json::{json, Value};
 
 pub(super) const BASE_FUEL: u64 = 2_000_000_000;
-pub(super) const MAX_INPUT_FUEL: u64 = 8_000_000_000;
-pub(super) const INPUT_FUEL_PER_BYTE: u64 = 2048;
+/// 入站消息最多能换到的计算额度。解析、校验并改写最大消息（128 MiB）所需的量级，
+/// 与单条消息上限配套；16 MiB 的请求拿到的额度与过去相当。
+pub(super) const MAX_INPUT_FUEL: u64 = 64_000_000_000;
+/// 每字节入站消息追加的额度：取「上限减基础额度」除以最大消息字节数，额度随体积线性增长到上限。
+pub(super) const INPUT_FUEL_PER_BYTE: u64 = 462;
 pub(super) const YIELD_INTERVAL: u64 = 100_000;
 
 pub(super) struct Budget {
     adaptive: bool,
+    /// 验证码调用不随入站体积追加额度，只有固定的单次总额。
+    fixed: bool,
     base: u64,
     granted: u64,
     window: u64,
@@ -16,7 +21,7 @@ impl Budget {
     pub(super) fn new(adaptive: bool, verification: bool) -> Self {
         let adaptive = adaptive && !verification;
         let base = if verification { super::verification::FUEL } else { BASE_FUEL };
-        Self { adaptive, base, granted: 0, window: base }
+        Self { adaptive, fixed: verification, base, granted: 0, window: base }
     }
 
     pub(super) fn is_adaptive(&self) -> bool {
@@ -24,9 +29,12 @@ impl Budget {
     }
 
     pub(super) fn input(&mut self, bytes: usize) -> u64 {
-        self.granted = if self.adaptive {
-            self.base.saturating_add((bytes as u64).saturating_mul(INPUT_FUEL_PER_BYTE)).min(MAX_INPUT_FUEL)
-        } else { self.base };
+        // 大消息的解析与改写开销与体积成正比，不按体积追加就会在中途耗尽额度；
+        // 追加部分封顶于 MAX_INPUT_FUEL - base，非自适应调用的单次总额也同步抬高。
+        let extra = if self.fixed { 0 } else {
+            (bytes as u64).saturating_mul(INPUT_FUEL_PER_BYTE).min(MAX_INPUT_FUEL.saturating_sub(self.base))
+        };
+        self.granted = self.base.saturating_add(extra);
         self.window = self.granted;
         self.granted
     }

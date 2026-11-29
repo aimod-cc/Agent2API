@@ -40,6 +40,17 @@ export function AgentPage() {
   const [tab, setTab] = React.useState<string>('config')
   const [directSelected, setDirectSelected] = React.useState(false)
   const localDirect = useLocalDirect()
+  React.useEffect(() => {
+    currentOpenLocalDirect = () => {
+      setDirectSelected(true)
+      void localDirect.refresh()
+    }
+    currentRefreshLocalDirect = localDirect.refresh
+    return () => {
+      currentOpenLocalDirect = null
+      currentRefreshLocalDirect = null
+    }
+  }, [localDirect.refresh])
   const client = selectedClient()
   const list = visibleClients(store)
   const stats = counts(store)
@@ -204,6 +215,8 @@ export default AgentPage
 
 const PAGE_SELECTOR = '.page[data-page="agent"]'
 let mounted = false
+let currentOpenLocalDirect: (() => void) | null = null
+let currentRefreshLocalDirect: (() => Promise<void>) | null = null
 function mount(): void {
   if (mounted) return
   const section = document.querySelector<HTMLElement>(PAGE_SELECTOR)
@@ -212,5 +225,17 @@ function mount(): void {
   void import('react-dom/client').then(({createRoot})=>createRoot(section).render(<AgentPage/>))
 }
 mountOnPage('agent', PAGE_SELECTOR, mount)
-declare global { interface Window { wbAgentPanel?:{load:(optionsOrSilent?: boolean | LoadOptions)=>Promise<void>} } }
-window.wbAgentPanel = {load:loadPanel}
+declare global {
+  interface Window {
+    wbAgentPanel?: {
+      load: (optionsOrSilent?: boolean | LoadOptions) => Promise<void>
+      openLocalDirect?: () => void
+      refreshLocalDirect?: () => Promise<void>
+    }
+  }
+}
+window.wbAgentPanel = {
+  load: loadPanel,
+  openLocalDirect: () => { currentOpenLocalDirect?.() },
+  refreshLocalDirect: async () => { await currentRefreshLocalDirect?.() },
+}

@@ -269,6 +269,18 @@ pub struct RequestEntry {
     pub client_protocol: String,
     #[serde(rename = "upstreamProtocol", default)]
     pub upstream_protocol: String,
+    /// 是否为流式响应（`None` = v39 前的历史记录或本机直连未采样）。
+    #[serde(rename = "isStream", default)]
+    pub is_stream: Option<bool>,
+    /// 上游单报的思考 token 数（未单报或失败为 0）。
+    #[serde(rename = "reasoningTokens", default)]
+    pub reasoning_tokens: i64,
+    /// 精准测速的有效分子（输出或正文 token 数；`None` = 不具备可靠测速条件）。
+    #[serde(rename = "decodeTokens", default)]
+    pub decode_tokens: Option<i64>,
+    /// 精准测速的有效分母（首内容到尾内容毫秒数；`None` = 不具备可靠测速条件）。
+    #[serde(rename = "decodeMs", default)]
+    pub decode_ms: Option<i64>,
 }
 
 pub(crate) const ORIGIN_GATEWAY: &str = "gateway";
@@ -433,6 +445,9 @@ impl RequestEntry {
         copy.cache_read_tokens = 0;
         copy.cache_creation_tokens = 0;
         copy.cache_creation_1h_tokens = 0;
+        copy.reasoning_tokens = 0;
+        copy.decode_tokens = None;
+        copy.decode_ms = None;
         copy.credit = None;
         copy.cost_usd = None;
         copy
@@ -510,6 +525,14 @@ pub struct NewRequestEntry {
     pub client_protocol: String,
     /// 实际发给上游的协议（空串 = 未发到上游 / 未记录）。
     pub upstream_protocol: String,
+    /// 是否为流式响应（`None` = 本机直连等无网关流采样路径）。
+    pub is_stream: Option<bool>,
+    /// 上游单报的思考 token 数。
+    pub reasoning_tokens: i64,
+    /// 精准测速有效输出 token 数。
+    pub decode_tokens: Option<i64>,
+    /// 精准测速有效生成时长（毫秒）。
+    pub decode_ms: Option<i64>,
 }
 
 impl NewRequestEntry {
@@ -556,6 +579,10 @@ impl NewRequestEntry {
             origin: ORIGIN_GATEWAY.to_string(),
             client_protocol: String::new(),
             upstream_protocol: String::new(),
+            is_stream: None,
+            reasoning_tokens: 0,
+            decode_tokens: None,
+            decode_ms: None,
         }
     }
 
@@ -731,6 +758,24 @@ impl NewRequestEntry {
             origin: normalize_origin_value(&self.origin),
             client_protocol: crate::server::core::upstream::usage::normalize_protocol(&self.client_protocol),
             upstream_protocol: crate::server::core::upstream::usage::normalize_protocol(&self.upstream_protocol),
+            is_stream: self.is_stream,
+            reasoning_tokens: token(self.reasoning_tokens),
+            decode_tokens: if discard_usage {
+                None
+            } else {
+                match (self.decode_tokens, self.decode_ms) {
+                    (Some(tokens), Some(ms)) if tokens > 0 && ms > 0 => Some(tokens),
+                    _ => None,
+                }
+            },
+            decode_ms: if discard_usage {
+                None
+            } else {
+                match (self.decode_tokens, self.decode_ms) {
+                    (Some(tokens), Some(ms)) if tokens > 0 && ms > 0 => Some(ms),
+                    _ => None,
+                }
+            },
         }
     }
 }
@@ -1032,4 +1077,8 @@ pub(super) struct RequestListRow {
     pub origin: String,
     pub client_protocol: String,
     pub upstream_protocol: String,
+    pub is_stream: Option<bool>,
+    pub reasoning_tokens: i64,
+    pub decode_tokens: Option<i64>,
+    pub decode_ms: Option<i64>,
 }

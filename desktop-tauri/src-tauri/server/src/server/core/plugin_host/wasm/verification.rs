@@ -256,7 +256,7 @@ impl Context {
     }
 
     pub(super) fn message_limit(&self) -> usize {
-        if self.verification.is_some() { MAX_MESSAGE } else { super::MAX_MESSAGE }
+        if self.verification.is_some() { MAX_MESSAGE } else { self.message_limit }
     }
 
     /// 一个入口统一约束短通道，返回 Some 时已完成处理（账号仅返回绑定快照）。

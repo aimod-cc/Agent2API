@@ -131,6 +131,18 @@ impl ModelPrice {
         }
     }
 
+    /// 是否所有计价字段均为 0 且无阶梯价。
+    /// 在 models.dev 等第三方目录中，全 0 往往表示包月套餐、未公布定价的预览模型或单家免费档，
+    /// 不等同于跨渠道通用的官方基准免费价。
+    pub fn is_zero(&self) -> bool {
+        self.input == 0.0
+            && self.output == 0.0
+            && self.cache_read == 0.0
+            && self.cache_write == 0.0
+            && self.cache_write_1h == 0.0
+            && self.tiers.is_empty()
+    }
+
     pub fn at_prompt(&self, total_input_tokens: i64) -> FlatPrice {
         let mut flat = FlatPrice {
             input: self.input,

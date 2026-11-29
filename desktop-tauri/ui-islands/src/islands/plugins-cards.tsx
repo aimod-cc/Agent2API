@@ -2,11 +2,27 @@ import * as React from 'react'
 import { Badge, Button, Progress, Switch } from '@ui'
 import { errorMessage, formatSize, formatTime, pluginDescription, pluginName } from './plugins-shared'
 import { summarizeNetworkError } from '../../../ui-shared/updates'
-import type { HostState, PackSummary, PluginOperation, PluginUpdate, StorePlugin } from './plugins-types'
+import type { HostState, PackInstallSource, PackSummary, PluginOperation, PluginUpdate, StorePlugin } from './plugins-types'
 import { t } from '../i18n'
 import { PluginInstallButton, PluginSettingsButton, PluginStoreItem, type PluginCardSelection, type PluginViewMode } from '../../../ui-shared/plugins-store'
 import { requestPluginDiagnostics, usePluginLoadStatus } from '../../../ui-shared/plugin-startup-view'
 import { pluginFailed } from '../../../ui-shared/plugin-startup'
+
+export function packSourceLabel(source: PackInstallSource | undefined, signed: boolean): string {
+  if (source?.kind === 'community_wasm') return t('社区')
+  if (source?.kind === 'custom_source') {
+    return source.source_name ? t('自定义源 · {name}', { name: source.source_name }) : t('自定义源')
+  }
+  if (source?.kind === 'github_repo') return t('GitHub 仓库')
+  if (source?.kind === 'local') return t('本地导入')
+  return signed ? t('官方') : t('第三方')
+}
+
+export function storeSourceLabel(item: StorePlugin): string {
+  if (item.sourceKind === 'community_wasm') return t('社区')
+  if (item.sourceKind === 'custom_source') return item.sourceName || t('自定义源')
+  return t('官方')
+}
 
 export function OperationProgress({ operation }: { operation: PluginOperation }) {
   const stage = operation.stage === 'downloading' ? t('正在下载…')
@@ -85,12 +101,13 @@ export const StorePluginCard = React.memo(function StorePluginCard({
   selectionKey?: string
   onToggleSelect?: (key: string, checked: boolean) => void
   viewMode?: PluginViewMode
-  onInstall: (id: string) => void
+  onInstall: (item: StorePlugin) => void
   onNotes: (item: StorePlugin) => void
   onDetails: (item: StorePlugin) => void
 }) {
   const platform = item.platforms.find(platform => platform.target === 'wasm32-unknown-unknown')
   const installable = Boolean(item.version && platform && !item.error)
+  const isOfficial = !item.sourceKind || item.sourceKind === 'official'
   const resolvedSelection = React.useMemo<PluginCardSelection | undefined>(() => {
     if (selection) return selection
     if (!selecting || !selectionKey || !onToggleSelect) return undefined
@@ -100,14 +117,16 @@ export const StorePluginCard = React.memo(function StorePluginCard({
       onChange: checked => onToggleSelect(selectionKey, checked),
     }
   }, [selection, selecting, selectionKey, selected, selectionDisabled, onToggleSelect])
-  const handleInstall = React.useCallback(() => onInstall(item.id), [onInstall, item.id])
+  const handleInstall = React.useCallback(() => onInstall(item), [onInstall, item])
   const handleNotes = React.useCallback(() => onNotes(item), [onNotes, item])
   const handleDetails = React.useCallback(() => onDetails(item), [onDetails, item])
   return <PluginStoreItem viewMode={viewMode} t={t} name={pluginName(item.id, item.name)} description={pluginDescription(item.id, item.description)}
     version={item.version} icon={item.icon} artwork={item.id === 'agent2api-web-providers' ? 'web' : 'providers'}
+    sourceLabel={storeSourceLabel(item)} highlightedSource={isOfficial}
     downloads={item.downloads}
     status='missing' selection={resolvedSelection} onDetails={handleDetails}
     badges={<>{item.prerelease ? <BetaBadge /> : null}
+      {item.stars && item.stars > 0 ? <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge> : null}
       {!item.version ? <Badge variant='outline' shape='tag'>{t('暂未发布')}</Badge> : null}</>}
     actions={<PluginInstallButton size={viewMode === 'list' ? 'xs' : 'sm'} t={t} disabled={disabled || operation?.active === true || !installable} onClick={handleInstall} />}
     footerAction={item.version ? <Button variant='link' size='xs' onClick={handleNotes}>{t('更新日志')}</Button> : null}
@@ -161,6 +180,8 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
   const handleDetails = React.useCallback(() => onDetails(pack.id), [onDetails, pack.id])
   return <PluginStoreItem viewMode={viewMode} t={t} name={name} description={pluginDescription(pack.id, store?.description || pack.description)}
     version={pack.version} icon={pack.icon || store?.icon} artwork={pack.id === 'agent2api-web-providers' ? 'web' : 'providers'}
+    sourceLabel={packSourceLabel(pack.source, pack.signed)}
+    highlightedSource={pack.source?.kind === 'official' || (!pack.source && pack.signed)}
     downloads={store?.downloads}
     status={!pack.enabled ? 'disabled' : running ? 'running' : 'unavailable'} startup={startup} selection={resolvedSelection}
     onDetails={handleDetails}
@@ -171,6 +192,7 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
     badges={<>
       {pack.updateRequired ? <Badge variant='destructive' shape='tag'>{t('接口不兼容')}</Badge>
         : update?.available ? <Badge variant='brand' shape='tag'>{t('有更新')}{update.latest ? ` v${update.latest}` : ''}</Badge> : null}
+      {!pack.signed ? <Badge variant='warning' shape='tag' className='font-normal'>{t('未签名')}</Badge> : null}
       {pack.version.includes('-') ? <BetaBadge /> : null}
       {pack.unavailableReason ? <Badge variant='secondary' shape='tag'>{legacy ? t('旧插件已停止支持') : t('暂未开放')}</Badge> : null}
       {!pack.unavailableReason && singleOverridden ? <Badge variant='secondary' shape='tag'>{t('由其他插件接管')}</Badge> : null}

@@ -21,18 +21,6 @@ fn default_interval() -> u64 {
     DEFAULT_POLL_INTERVAL_SECS
 }
 
-fn default_agents() -> BTreeMap<String, LocalDirectAgentConfig> {
-    let mut map = BTreeMap::new();
-    map.insert(
-        "antigravity".to_string(),
-        LocalDirectAgentConfig {
-            enabled: true,
-            custom_paths: Vec::new(),
-        },
-    );
-    map
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalDirectAgentConfig {
@@ -58,7 +46,7 @@ pub struct LocalDirectSettings {
     pub enabled: bool,
     #[serde(default = "default_interval")]
     pub poll_interval_secs: u64,
-    #[serde(default = "default_agents")]
+    #[serde(default)]
     pub agents: BTreeMap<String, LocalDirectAgentConfig>,
 }
 
@@ -67,24 +55,24 @@ impl Default for LocalDirectSettings {
         Self {
             enabled: true,
             poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
-            agents: default_agents(),
+            agents: BTreeMap::new(),
         }
     }
 }
 
 impl LocalDirectSettings {
-    pub fn agent_enabled(&self, agent_id: &str) -> bool {
+    pub fn agent_enabled(&self, collector_id: &str, pack_default_enabled: bool) -> bool {
         self.enabled
             && self
                 .agents
-                .get(agent_id)
+                .get(collector_id)
                 .map(|cfg| cfg.enabled)
-                .unwrap_or(false)
+                .unwrap_or(pack_default_enabled)
     }
 
-    pub fn custom_paths_for(&self, agent_id: &str) -> &[String] {
+    pub fn custom_paths_for(&self, collector_id: &str) -> &[String] {
         self.agents
-            .get(agent_id)
+            .get(collector_id)
             .map(|cfg| cfg.custom_paths.as_slice())
             .unwrap_or(&[])
     }
@@ -114,7 +102,9 @@ fn dedup_paths(paths: Vec<String>) -> Result<Vec<String>, String> {
             continue;
         };
         if out.len() >= MAX_CUSTOM_PATHS_PER_AGENT {
-            return Err(format!("每个 Agent 最多支持 {MAX_CUSTOM_PATHS_PER_AGENT} 个自定义目录"));
+            return Err(format!(
+                "每个采集插件最多支持 {MAX_CUSTOM_PATHS_PER_AGENT} 个自定义目录"
+            ));
         }
         #[cfg(windows)]
         let key = clean.to_ascii_lowercase();
@@ -132,12 +122,24 @@ pub fn normalize_settings(mut settings: LocalDirectSettings) -> Result<LocalDire
         .poll_interval_secs
         .clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS);
 
-    let known_ids = super::registry::known_agent_ids();
+    // 保留全部已有条目（含已卸载插件的历史自定义路径，重装后自动恢复），同时去重路径。
     let mut cleaned = BTreeMap::new();
-    for id in known_ids {
-        let mut entry = settings.agents.remove(*id).unwrap_or_default();
+    for (id, mut entry) in settings.agents {
+        let slug = id.trim().to_ascii_lowercase();
+        if !super::manifest::is_valid_slug(&slug) {
+            continue;
+        }
         entry.custom_paths = dedup_paths(entry.custom_paths)?;
-        cleaned.insert((*id).to_string(), entry);
+        cleaned.insert(slug, entry);
+    }
+    // 为已安装但尚未建条目的采集插件补齐默认配置。
+    for pack in super::manifest::list_installed() {
+        cleaned
+            .entry(pack.collector_id.clone())
+            .or_insert_with(|| LocalDirectAgentConfig {
+                enabled: pack.enabled,
+                custom_paths: Vec::new(),
+            });
     }
     settings.agents = cleaned;
     Ok(settings)
@@ -145,11 +147,11 @@ pub fn normalize_settings(mut settings: LocalDirectSettings) -> Result<LocalDire
 
 pub fn load() -> LocalDirectSettings {
     let Some(text) = access::kv_get(KV_KEY) else {
-        return LocalDirectSettings::default();
+        return normalize_settings(LocalDirectSettings::default()).unwrap_or_default();
     };
     let parsed: LocalDirectSettings = match serde_json::from_str(&text) {
         Ok(value) => value,
-        Err(_) => return LocalDirectSettings::default(),
+        Err(_) => return normalize_settings(LocalDirectSettings::default()).unwrap_or_default(),
     };
     normalize_settings(parsed).unwrap_or_default()
 }
@@ -162,7 +164,26 @@ pub fn save(settings: &LocalDirectSettings) -> Result<LocalDirectSettings, Strin
     Ok(normalized)
 }
 
-/// 将前端部分更新 JSON 合并进当前配置并持久化。
+pub fn ensure_collector_entry(collector_id: &str, default_enabled: bool) {
+    let mut current = load();
+    current
+        .agents
+        .entry(collector_id.to_string())
+        .or_insert_with(|| LocalDirectAgentConfig {
+            enabled: default_enabled,
+            custom_paths: Vec::new(),
+        });
+    let _ = save(&current);
+}
+
+pub fn set_collector_enabled(collector_id: &str, enabled: bool) {
+    let mut current = load();
+    let entry = current.agents.entry(collector_id.to_string()).or_default();
+    entry.enabled = enabled;
+    let _ = save(&current);
+}
+
+/// 将前端部分更新 JSON 合并进当前配置并持久化，同时回写对应已安装采集插件的启停状态。
 pub fn update_from_json(payload: &Value) -> Result<LocalDirectSettings, String> {
     let obj = payload
         .as_object()
@@ -174,22 +195,33 @@ pub fn update_from_json(payload: &Value) -> Result<LocalDirectSettings, String> 
     if let Some(secs) = obj.get("pollIntervalSecs").and_then(Value::as_u64) {
         current.poll_interval_secs = secs;
     }
+    let mut registry = super::manifest::CollectorRegistry::load();
+    let mut registry_dirty = false;
+
     if let Some(agents) = obj.get("agents").and_then(Value::as_object) {
         for (id, raw_cfg) in agents {
-            if !super::registry::known_agent_ids().contains(&id.as_str()) {
-                return Err(format!("不支持的本机直连 Agent: {id}"));
+            let slug = id.trim().to_ascii_lowercase();
+            let installed_pack = registry.packs.iter_mut().find(|p| p.collector_id == slug);
+            if installed_pack.is_none() && !current.agents.contains_key(&slug) {
+                return Err(format!("未安装对应的本机采集插件：{id}"));
             }
             let Some(cfg_obj) = raw_cfg.as_object() else {
-                return Err(format!("Agent {id} 的配置必须是对象"));
+                return Err(format!("采集插件 {id} 的配置必须是对象"));
             };
-            let entry = current.agents.entry(id.clone()).or_default();
+            let entry = current.agents.entry(slug.clone()).or_default();
             if let Some(enabled) = cfg_obj.get("enabled").and_then(Value::as_bool) {
                 entry.enabled = enabled;
+                if let Some(pack) = installed_pack {
+                    if pack.enabled != enabled {
+                        pack.enabled = enabled;
+                        registry_dirty = true;
+                    }
+                }
             }
             if let Some(paths_val) = cfg_obj.get("customPaths") {
                 let paths_arr = paths_val
                     .as_array()
-                    .ok_or_else(|| format!("Agent {id} 的自定义路径必须是数组"))?;
+                    .ok_or_else(|| format!("采集插件 {id} 的自定义路径必须是数组"))?;
                 let mut next = Vec::with_capacity(paths_arr.len());
                 for item in paths_arr {
                     let s = item
@@ -200,6 +232,9 @@ pub fn update_from_json(payload: &Value) -> Result<LocalDirectSettings, String> 
                 entry.custom_paths = next;
             }
         }
+    }
+    if registry_dirty {
+        registry.save()?;
     }
     save(&current)
 }
