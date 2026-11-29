@@ -244,6 +244,8 @@ impl AccountStore {
         }).map_err(|_| "提供商共享冷却清除失败".to_string())
     }
 
+    /// 清掉这个账号的账号级冷却，以及本家作用于该模型的共享冷却。
+    /// 返回是否解除了**仍在生效**的冷却：转发成功路径靠它发「已恢复可用」事件。
     pub(crate) fn clear_policy_cooldown(&self, account_id: &str, model: &str) -> bool {
         let guard = self.guard();
         let Some(mut record) = self.record_by_id(&guard, account_id) else { return false };
@@ -267,19 +269,21 @@ impl AccountStore {
             }
         }
         let provider = record.provider().to_string();
+        let mut cleared_shared = false;
         let _ = self.with_conn(&guard, |conn| {
             let mut state = load_providers(conn)?;
             let before = state.clone();
             if let Some(object) = state.get_mut(&provider).and_then(Value::as_object_mut) {
                 // 这家提供商的这个模型刚请求成功：作用于它的共享冷却已被证伪，未到期也一并解除
-                object.remove(model);
-                object.remove("@provider");
+                let in_effect = |entry: &Value| entry["resetAt"].as_i64().is_some_and(|at| at > now);
+                if object.remove(model).is_some_and(|entry| in_effect(&entry)) { cleared_shared = true; }
+                if object.remove("@provider").is_some_and(|entry| in_effect(&entry)) { cleared_shared = true; }
                 if object.is_empty() { state.as_object_mut().map(|object| object.remove(&provider)); }
             }
             if state != before { save_providers(conn, &state)?; }
             Ok(())
         });
-        cleared_account
+        cleared_account || cleared_shared
     }
 }
 
