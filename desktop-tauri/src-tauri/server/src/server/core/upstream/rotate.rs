@@ -828,11 +828,12 @@ fn filter_limiter_blocked(
     }
     let facts = crate::server::core::limiter::sources::facts();
     let counts = crate::server::core::limiter::counter::facts();
+    let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let now = logging::now_ms();
     let blocked_ids: std::collections::HashSet<String> = accounts
         .iter()
-        .filter(|account| crate::server::core::limiter::evaluate::blocked(
-            account, &keys.for_account(account), &facts, &counts, now,
+        .filter(|account| crate::server::core::limiter::evaluate::blocked_cached(
+            account, &keys.for_account(account), &facts, &counts, now, &mut free_cache,
         ))
         .map(crate::server::core::routing_groups::attempt_key)
         .collect();
