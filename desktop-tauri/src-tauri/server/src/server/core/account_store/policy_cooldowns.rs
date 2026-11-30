@@ -146,7 +146,7 @@ fn pick_policy_cooldown(state: &Value, provider: &str, model: &str, now: i64) ->
         .cloned()
 }
 
-/// [`AccountStore::clear_policy_cooldown`] 实际解除的、仍在生效的冷却，按范围分开。
+/// [`AccountStore::clear_policy_cooldown`] 清掉并落盘成功的冷却，按范围分开。
 /// 三个字段对应它清的三个键：账号自己的 `@account`、本家对这个模型的共享条目、
 /// 本家全部模型的 `@provider` —— 恢复事件要说清解除的是哪一层。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -255,7 +255,10 @@ impl AccountStore {
     }
 
     /// 清掉这个账号的账号级冷却，以及本家作用于该模型的共享冷却。
-    /// 返回实际解除的、**仍在生效**的冷却（按范围分开）：转发成功路径靠它发恢复事件。
+    ///
+    /// 返回**落盘成功**的清除结果（按范围分开；写库失败的范围按未解除报）：
+    /// 转发成功路径靠它发恢复事件，冷却还在就不能说已解除。共享条目只报仍在生效的；
+    /// 账号级条目清掉了就报，与改动前一致。
     pub(crate) fn clear_policy_cooldown(&self, account_id: &str, model: &str) -> ClearedCooldown {
         let guard = self.guard();
         let Some(mut record) = self.record_by_id(&guard, account_id) else { return ClearedCooldown::default() };
@@ -275,26 +278,27 @@ impl AccountStore {
                     record.set("routingCooldowns", limits);
                 }
                 record.set_updated_at(now);
-                let _ = self.with_conn(&guard, |conn| sql::update_in_place(conn, &record));
+                // 写库失败时条目还在：不算解除
+                cleared_account &= self.with_conn(&guard, |conn| sql::update_in_place(conn, &record)).is_ok();
             }
         }
         let provider = record.provider().to_string();
-        let mut cleared_model = false;
-        let mut cleared_provider = false;
-        let _ = self.with_conn(&guard, |conn| {
+        // 结果由写库这一步给出：任何一步出错都按未解除报
+        let cleared_shared = self.with_conn(&guard, |conn| {
             let mut state = load_providers(conn)?;
             let before = state.clone();
+            let mut cleared = ClearedCooldown::default();
             if let Some(object) = state.get_mut(&provider).and_then(Value::as_object_mut) {
                 // 这家提供商的这个模型刚请求成功：作用于它的共享冷却已被证伪，未到期也一并解除
                 let in_effect = |entry: &Value| entry["resetAt"].as_i64().is_some_and(|at| at > now);
-                if object.remove(model).is_some_and(|entry| in_effect(&entry)) { cleared_model = true; }
-                if object.remove("@provider").is_some_and(|entry| in_effect(&entry)) { cleared_provider = true; }
+                cleared.model = object.remove(model).is_some_and(|entry| in_effect(&entry));
+                cleared.provider = object.remove("@provider").is_some_and(|entry| in_effect(&entry));
                 if object.is_empty() { state.as_object_mut().map(|object| object.remove(&provider)); }
             }
             if state != before { save_providers(conn, &state)?; }
-            Ok(())
-        });
-        ClearedCooldown { account: cleared_account, model: cleared_model, provider: cleared_provider }
+            Ok(cleared)
+        }).unwrap_or_default();
+        ClearedCooldown { account: cleared_account, ..cleared_shared }
     }
 }
 
