@@ -79,6 +79,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::server::config;
+use crate::server::core::account_store::policy_cooldowns::ClearedCooldown;
 use crate::server::core::custom_providers;
 use crate::server::core::protocol::strip_internal_fields;
 use crate::server::core::providers::adapter::{
@@ -2584,26 +2585,43 @@ pub(super) async fn cap_cleared(
     let id = account_id.to_string();
     let wire_model = model.to_string();
     let cleared = crate::server::core::blocking::run(move || {
-        let policy = store.clear_policy_cooldown(&id, &wire_model);
+        let cooldown = store.clear_policy_cooldown(&id, &wire_model);
         let model_limit = store.clear_rate_limit(&id, &wire_model);
-        policy || model_limit
+        (cooldown, model_limit)
     }).await;
-    if !matches!(cleared, Ok(true)) {
+    let Ok((cooldown, model_limit)) = cleared else {
         return;
-    }
+    };
     let label = account_label(target.account.as_ref(), account_id, session);
-    rotate::report_limit_event(
-        "info",
-        &format!("账号「{label}」对模型 {model_label} 已恢复可用"),
-        None,
-        Some(&label),
-        model,
-        None,
-        0,
-        0,
-        None,
-        provider_id,
-    );
+    for message in recovered_event_messages(cooldown, model_limit, &label, model_label, provider_id) {
+        rotate::report_limit_event(
+            "info",
+            &message,
+            None,
+            Some(&label),
+            model,
+            None,
+            0,
+            0,
+            None,
+            provider_id,
+        );
+    }
+}
+
+/// 请求成功后要上报的恢复事件文案。
+pub(super) fn recovered_event_messages(
+    cleared: ClearedCooldown,
+    model_limit: bool,
+    label: &str,
+    model_label: &str,
+    _provider: &str,
+) -> Vec<String> {
+    if cleared.any() || model_limit {
+        vec![format!("账号「{label}」对模型 {model_label} 已恢复可用")]
+    } else {
+        Vec::new()
+    }
 }
 
 /// 上游请求体里的模型名（缺失/非字符串给空串，与改造前一致）

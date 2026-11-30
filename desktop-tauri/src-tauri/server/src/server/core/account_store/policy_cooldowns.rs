@@ -146,6 +146,22 @@ fn pick_policy_cooldown(state: &Value, provider: &str, model: &str, now: i64) ->
         .cloned()
 }
 
+/// [`AccountStore::clear_policy_cooldown`] 实际解除的、仍在生效的冷却，按范围分开。
+/// 三个字段对应它清的三个键：账号自己的 `@account`、本家对这个模型的共享条目、
+/// 本家全部模型的 `@provider` —— 恢复事件要说清解除的是哪一层。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ClearedCooldown {
+    pub account: bool,
+    pub model: bool,
+    pub provider: bool,
+}
+
+impl ClearedCooldown {
+    pub fn any(self) -> bool {
+        self.account || self.model || self.provider
+    }
+}
+
 impl AccountStore {
     pub(crate) fn mark_policy_cooldown(&self, account_id: &str, model: &str, scope: CooldownScope,
         status: i32, code: Option<i64>, reset_at: Option<i64>, message: &str, rule: &ErrorRule, floor_ms: u64) -> Option<Value> {
@@ -245,10 +261,10 @@ impl AccountStore {
     }
 
     /// 清掉这个账号的账号级冷却，以及本家作用于该模型的共享冷却。
-    /// 返回是否解除了**仍在生效**的冷却：转发成功路径靠它发「已恢复可用」事件。
-    pub(crate) fn clear_policy_cooldown(&self, account_id: &str, model: &str) -> bool {
+    /// 返回实际解除的、**仍在生效**的冷却（按范围分开）：转发成功路径靠它发恢复事件。
+    pub(crate) fn clear_policy_cooldown(&self, account_id: &str, model: &str) -> ClearedCooldown {
         let guard = self.guard();
-        let Some(mut record) = self.record_by_id(&guard, account_id) else { return false };
+        let Some(mut record) = self.record_by_id(&guard, account_id) else { return ClearedCooldown::default() };
         let now = logging::now_ms();
         let mut cleared_account = false;
         if let Some(mut limits) = record.get("routingCooldowns").filter(|value| value.is_object()).cloned() {
@@ -269,21 +285,22 @@ impl AccountStore {
             }
         }
         let provider = record.provider().to_string();
-        let mut cleared_shared = false;
+        let mut cleared_model = false;
+        let mut cleared_provider = false;
         let _ = self.with_conn(&guard, |conn| {
             let mut state = load_providers(conn)?;
             let before = state.clone();
             if let Some(object) = state.get_mut(&provider).and_then(Value::as_object_mut) {
                 // 这家提供商的这个模型刚请求成功：作用于它的共享冷却已被证伪，未到期也一并解除
                 let in_effect = |entry: &Value| entry["resetAt"].as_i64().is_some_and(|at| at > now);
-                if object.remove(model).is_some_and(|entry| in_effect(&entry)) { cleared_shared = true; }
-                if object.remove("@provider").is_some_and(|entry| in_effect(&entry)) { cleared_shared = true; }
+                if object.remove(model).is_some_and(|entry| in_effect(&entry)) { cleared_model = true; }
+                if object.remove("@provider").is_some_and(|entry| in_effect(&entry)) { cleared_provider = true; }
                 if object.is_empty() { state.as_object_mut().map(|object| object.remove(&provider)); }
             }
             if state != before { save_providers(conn, &state)?; }
             Ok(())
         });
-        cleared_account || cleared_shared
+        ClearedCooldown { account: cleared_account, model: cleared_model, provider: cleared_provider }
     }
 }
 
@@ -461,8 +478,8 @@ mod tests {
         assert!(store.policy_cooldown_for("workbuddy-intl", "m-cap").is_some(), "别家的提供商级冷却不应被解除");
     }
 
-    /// 只解除了提供商级冷却（账号自己没有 `@account` 条目）时，返回值也要为真：
-    /// 转发成功路径靠它发「已恢复可用」事件，否则这次恢复是静默的。
+    /// 只解除了提供商级冷却（账号自己没有 `@account` 条目）时也要如实报告：
+    /// 转发成功路径靠它发恢复事件，否则这次恢复是静默的。
     #[test]
     fn cooldown_cap_success_clearing_only_provider_cooldown_reports_recovery() {
         use crate::server::core::providers::DEFAULT_PROVIDER_ID;
@@ -471,14 +488,67 @@ mod tests {
         store.mark_policy_cooldown(&id, "m-cap", CooldownScope::Provider, 429, None, Some(logging::now_ms() + 3_600_000),
             "限流", &rule, 0).expect("提供商级冷却应当写入");
         assert!(store.policy_cooldown_for(DEFAULT_PROVIDER_ID, "m-cap").is_some());
-        assert!(
+        assert_eq!(
             store.clear_policy_cooldown(&id, "m-cap"),
-            "解除了仍在生效的提供商级冷却，应当如实报告"
+            ClearedCooldown { provider: true, ..ClearedCooldown::default() },
+            "解除了仍在生效的提供商级冷却，应当按范围如实报告"
         );
         // 已经清干净了：再来一次没有东西可解除
-        assert!(
-            !store.clear_policy_cooldown(&id, "m-cap"),
+        assert_eq!(
+            store.clear_policy_cooldown(&id, "m-cap"),
+            ClearedCooldown::default(),
             "没有解除任何生效中的冷却时不应报告"
+        );
+    }
+
+    /// 清掉的三个键各报各的：恢复事件据此分条，不把「这一家共享的冷却被解除」
+    /// 说成「这个账号恢复了」。
+    #[test]
+    fn cooldown_cap_success_reports_each_cleared_scope_separately() {
+        use crate::server::core::providers::DEFAULT_PROVIDER_ID;
+        let (_guard, store, id) = temp_store("cap-scopes");
+        let rule = rate_limit_rule();
+        let reset_at = logging::now_ms() + 3_600_000;
+
+        // 账号自己的账号级冷却
+        store.mark_policy_cooldown(&id, "m-cap", CooldownScope::Account, 429, None, Some(reset_at), "限流", &rule, 0)
+            .expect("账号级冷却应当写入");
+        assert_eq!(
+            store.clear_policy_cooldown(&id, "m-cap"),
+            ClearedCooldown { account: true, ..ClearedCooldown::default() }
+        );
+
+        // 整家的共享冷却
+        store.mark_policy_cooldown(&id, "m-cap", CooldownScope::Provider, 429, None, Some(reset_at), "限流", &rule, 0)
+            .expect("提供商级冷却应当写入");
+        assert_eq!(
+            store.clear_policy_cooldown(&id, "m-cap"),
+            ClearedCooldown { provider: true, ..ClearedCooldown::default() }
+        );
+
+        // 本家只对这个模型的共享条目（旧数据 / 导入才有的形状，现在没有写入路径）：直接落库
+        {
+            let guard = store.guard();
+            store.with_conn(&guard, |conn| {
+                let mut state = load_providers(conn)?;
+                state[DEFAULT_PROVIDER_ID] = json!({ "m-cap": { "resetAt": reset_at } });
+                save_providers(conn, &state)
+            }).expect("共享条目应当写入");
+        }
+        assert!(store.policy_cooldown_for(DEFAULT_PROVIDER_ID, "m-cap").is_some());
+        assert_eq!(
+            store.clear_policy_cooldown(&id, "m-cap"),
+            ClearedCooldown { model: true, ..ClearedCooldown::default() }
+        );
+
+        // 账号级与整家的同时生效：各报各的
+        for scope in [CooldownScope::Account, CooldownScope::Provider] {
+            store.mark_policy_cooldown(&id, "m-cap", scope, 429, None, Some(reset_at), "限流", &rule, 0)
+                .expect("冷却应当写入");
+        }
+        assert_eq!(
+            store.clear_policy_cooldown(&id, "m-cap"),
+            ClearedCooldown { account: true, model: false, provider: true }
         );
     }
 }
