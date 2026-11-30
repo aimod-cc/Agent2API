@@ -365,8 +365,9 @@ fn cooldown_cap_recovery_events_name_the_scope_that_was_cleared() {
         [format!("提供商「{provider}」对模型 m-cap 的共享冷却已解除（账号「主号」请求成功）")]
     );
 
-    // 整家的共享条目被解除：说的是全部模型，不再单说这个模型
-    let whole = [format!("提供商「{provider}」的共享冷却已解除，全部模型恢复可用（账号「主号」请求成功）")];
+    // 整家的共享条目被解除：说的是「对全部模型的那一条」，不再单说这个模型；
+    // 也不说「全部模型恢复可用」——按模型的共享条目或账号级冷却可能还在
+    let whole = [format!("提供商「{provider}」对全部模型的共享冷却已解除（账号「主号」请求成功）")];
     assert_eq!(events(cleared(false, false, true), false), whole);
     assert_eq!(events(cleared(false, true, true), false), whole);
 

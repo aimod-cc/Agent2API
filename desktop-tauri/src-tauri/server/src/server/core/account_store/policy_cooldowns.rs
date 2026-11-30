@@ -545,4 +545,43 @@ mod tests {
             ClearedCooldown { account: true, model: false, provider: true }
         );
     }
+
+    /// 写库失败时冷却还在，不能报「已解除」：恢复事件的依据必须是落盘成功的结果。
+    #[test]
+    fn cooldown_cap_success_reports_nothing_when_the_write_fails() {
+        use crate::server::core::providers::DEFAULT_PROVIDER_ID;
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("policy-cooldowns");
+        // 同一个底层连接的句柄：待会儿用它把连接切成只读
+        let handle = db.clone();
+        let store = AccountStore::with_db(Some(db));
+        let id = store
+            .add_account(&json!({ "auth": { "accessToken": "at" }, "account": { "uid": "cap-readonly" } }), None, None)
+            .expect("临时账号应当能建起来")["id"]
+            .as_str()
+            .expect("公开形态应带 id")
+            .to_string();
+        let rule = rate_limit_rule();
+        let reset_at = logging::now_ms() + 3_600_000;
+        for scope in [CooldownScope::Account, CooldownScope::Provider] {
+            store.mark_policy_cooldown(&id, "m-cap", scope, 429, None, Some(reset_at), "限流", &rule, 0)
+                .expect("冷却应当写入");
+        }
+
+        // 之后的写库一律失败，读不受影响
+        handle.with(|conn| conn.execute_batch("PRAGMA query_only = 1;")).expect("应当拿得到连接").expect("应当能设 PRAGMA");
+        assert_eq!(
+            store.clear_policy_cooldown(&id, "m-cap"),
+            ClearedCooldown::default(),
+            "写库失败时冷却还在，不能报「已解除」"
+        );
+        assert!(store.policy_cooldown_for(DEFAULT_PROVIDER_ID, "m-cap").is_some(), "写库失败，冷却应当原样留着");
+
+        handle.with(|conn| conn.execute_batch("PRAGMA query_only = 0;")).expect("应当拿得到连接").expect("应当能恢复 PRAGMA");
+        assert_eq!(
+            store.clear_policy_cooldown(&id, "m-cap"),
+            ClearedCooldown { account: true, model: false, provider: true },
+            "写库恢复后照常解除并如实报告"
+        );
+        assert!(store.policy_cooldown_for(DEFAULT_PROVIDER_ID, "m-cap").is_none());
+    }
 }
