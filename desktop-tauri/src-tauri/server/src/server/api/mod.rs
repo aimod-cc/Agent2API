@@ -168,6 +168,9 @@ pub mod prompt;
 pub mod privacy;
 pub mod prompt_rules;
 pub mod protocol;
+// `/v1/responses` 的 WebSocket 入口：复用 POST handler 产出的 SSE 帧，
+// 连接内补齐 `previous_response_id`，见该文件模块头
+pub mod responses_ws;
 pub mod proxies;
 pub mod qoder_umid;
 pub mod queue_api;
@@ -189,6 +192,7 @@ pub mod role_compat;
 // `core::protocol::responses` 的 Responses 事件重建层，见该文件模块头
 pub mod reasoning_collapse;
 pub mod routing_errors;
+pub mod routing_parallel;
 pub mod routing_api;
 pub mod routing_flow;
 pub mod routing_groups;

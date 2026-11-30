@@ -258,12 +258,14 @@ pub(super) fn log_result(job: &super::jobs::Job, row: &Value) {
     let error = row["error"].as_str();
     let not_configured = code == Some("usage_not_configured") || error == Some("没有可用凭证");
     let unavailable = code == Some("usage_unavailable");
+    let verification = super::is_verification_required(code);
     let waiting = super::recovery::requires_action(code);
     let timeout = matches!(code, Some("usage_timeout" | "usage_queue_timeout"));
     let reason = row["diagnostics"]["reason"].as_str().and_then(FailureKind::from_name);
     let summary = if error.is_none() { "余额查询完成".to_string() }
         else if not_configured { "余额查询未配置".to_string() }
         else if unavailable { "当前账号暂无可查额度".to_string() }
+        else if verification { "账号待验证".to_string() }
         else if waiting { "余额查询等待账号设置".to_string() }
         else if code == Some("usage_queue_timeout") { "余额查询排队超时".to_string() }
         else if timeout { "余额查询超时".to_string() }
@@ -271,8 +273,9 @@ pub(super) fn log_result(job: &super::jobs::Job, row: &Value) {
             format!("余额查询失败：{}", reason.label())
         }
         else { "余额查询失败".to_string() };
-    let level = if error.is_none() || not_configured || unavailable || waiting { "debug" } else { "warn" };
+    let level = if error.is_none() || not_configured || unavailable || verification || waiting { "debug" } else { "warn" };
     let outcome = if error.is_none() { "success" } else if unavailable { "unavailable" }
+        else if verification { "verification_required" }
         else if waiting { "needs_action" } else if timeout { "timeout" } else { "failed" };
     crate::server::logging::log_event(level, "account", &summary, Some(json!({
         "provider": provider, "providerLabel": crate::server::core::providers::label_of(provider),

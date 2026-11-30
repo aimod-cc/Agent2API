@@ -56,6 +56,20 @@ export type RouteDecision = {
   blockedTotal?: number
   ordered?: RouteEntry[]
   blocked?: RouteEntry[]
+  parallel?: {
+    enabled?: boolean
+    targetKey?: string
+    concurrency?: number
+    refillAttempts?: number
+    spreadMode?: string
+    triggerMode?: string
+    attemptsStarted?: number
+    failedCount?: number
+    cancelledCount?: number
+    winnerBatch?: string
+    winnerAccount?: string
+    winnerProvider?: string
+  }
 }
 export type RouteSettings = {
   routingStrategy: string
@@ -119,6 +133,8 @@ export type RouteAttempt = {
   error?: string | null
   notice?: string | null
   bodyBytes?: number | null
+  parallelBatch?: string
+  parallelOutcome?: 'winner' | 'cancelled' | 'failed'
   errorPolicy?: import('../../../ui-shared/routing-errors-types').ErrorPolicyRecord
   retries?: Array<{ reason?: string; status?: number | null; delayMs?: number }>
 }

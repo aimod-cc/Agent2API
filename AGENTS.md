@@ -45,3 +45,11 @@
 4. **官网开发文档页（`Agent2API-Website`）**：同步更新 `/plugin-docs` 页面（`src/site/plugin-docs-content.ts` 模板与 `src/i18n/plugin-docs/` 六语内容）。
 
 **必须写明变更内容与迁移影响**：每次协议调整，都要在对应文档与 Skill 中明确记录「**变更了什么**、**从哪个版本起生效**、**是否兼容旧插件以及旧插件需要如何修改**」，并在提交/发布说明中体现，避免第三方开发者继续按旧协议开发或已有插件无提示失效。
+
+## 原型图必须使用项目组件库
+
+制作界面原型图时，**必须直接使用本项目私有组件库 `@ui`（`desktop-tauri/ui-kit/src`）与既有样式令牌**（`desktop-tauri/ui-kit/styles/globals.css`、`aliases.css`、`shell.css` 及目标页面 CSS），严禁手写脱离项目风格的静态 HTML/CSS 另起炉灶或引入其他第三方组件库。
+
+- **源码与产物落点**：原型源码放在 `desktop-tauri/ui-islands/prototype/`（不参与正式发版构建，不得混入 `desktop-tauri/ui/islands/`），通过独立构建脚本打包成单文件可离线打开的 HTML 预览稿输出至 `prototypes/<名称>-preview.html`（参考 `routing-priority-build.mjs`）。
+- **保持真实软件一致性**：1:1 沿用目标页面的真实侧栏、画布结构和深浅色主题切换，图标优先复用 `desktop-tauri/ui/icons.js`；使用 `Select` 时需为 `SelectValue` 显式传入当前选项的展示文案。
+- **纯前端隔离运行**：原型只使用模拟数据演示交互流程，不得连接或修改真实账号、数据库与生产配置。

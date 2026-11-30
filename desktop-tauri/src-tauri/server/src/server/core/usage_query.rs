@@ -147,8 +147,15 @@ pub fn resolve_batch_targets(
     Ok((targets, skipped))
 }
 
+pub(crate) fn is_verification_required(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("usage_verification_required" | "antigravity_verification_required" | "antigravity_account_action")
+    )
+}
+
 fn no_usage_retry(code: Option<&str>) -> bool {
-    recovery::requires_action(code) || code.is_some_and(|code| matches!(code,
+    recovery::requires_action(code) || is_verification_required(code) || code.is_some_and(|code| matches!(code,
         "usage_not_configured" | "account_proxy_unavailable" | "refresh_token_expired" | "credential_refresh_unavailable" | "plugin_busy")
         || code.starts_with("cline_refresh_"))
 }

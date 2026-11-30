@@ -1,5 +1,6 @@
 import { apiCall } from './client'
 import type { ErrorPolicyView, ErrorSettings } from '../../../ui-shared/routing-errors-types'
+import type { ParallelPolicyView, ParallelSettings } from '../../../ui-shared/routing-parallel-types'
 
 export type {
   CooldownMode,
@@ -24,6 +25,24 @@ export {
   scopeLabels,
   toErrorRule,
 } from '../../../ui-shared/routing-errors-types'
+
+export type {
+  ParallelCandidate,
+  ParallelOverride,
+  ParallelPolicyView,
+  ParallelSettings,
+  ParallelSpreadMode,
+  ParallelTarget,
+  ParallelTriggerMode,
+} from '../../../ui-shared/routing-parallel-types'
+
+export {
+  effectiveParallelFor,
+  findTargetOverride,
+  isTargetEnabled,
+  parallelPolicyValidation,
+  withTargetOverride,
+} from '../../../ui-shared/routing-parallel-types'
 
 export type StickyEntry = {
   id: string
@@ -64,6 +83,17 @@ export function fetchRoutingErrors(signal?: AbortSignal): Promise<ErrorPolicyVie
 
 export function saveRoutingErrors(settings: ErrorSettings, revision: string): Promise<ErrorPolicyView> {
   return apiCall<ErrorPolicyView>('/api/routing/errors', {
+    method: 'PUT',
+    body: { settings, revision },
+  })
+}
+
+export function fetchRoutingParallel(signal?: AbortSignal): Promise<ParallelPolicyView> {
+  return apiCall<ParallelPolicyView>('/api/routing/parallel', { signal })
+}
+
+export function saveRoutingParallel(settings: ParallelSettings, revision: string): Promise<ParallelPolicyView> {
+  return apiCall<ParallelPolicyView>('/api/routing/parallel', {
     method: 'PUT',
     body: { settings, revision },
   })

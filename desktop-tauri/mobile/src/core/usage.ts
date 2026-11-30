@@ -20,6 +20,7 @@ import {
   usageAgeText,
   usageFailureMessage,
   usageQueryNoticeOf,
+  usageQueryNoticeToneOf,
 } from '../../../ui-shared/usage-query-state'
 
 type UsageObject = Record<string, unknown>
@@ -346,10 +347,11 @@ export function usageDisplayOf(row: UsageRow | null | undefined): UsageDisplay {
 
   if (row.error) {
     const notice = usageQueryNoticeOf(row.code, t)
+    const noticeTone = usageQueryNoticeToneOf(row.code) === 'warn' ? 'warning' : 'muted'
     const message = usageFailureMessage(row, t)
     return finish({
       status: notice ? 'notice' : 'error',
-      tone: notice ? 'muted' : 'danger',
+      tone: notice ? noticeTone : 'danger',
       summary: notice || t('查询失败'),
       rows: [],
       messages: [message].filter(Boolean),

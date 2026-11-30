@@ -63,6 +63,8 @@ pub mod stream_timing;
 pub mod native;
 mod native_payload;
 mod payload;
+mod parallel_exec;
+mod parallel_loop;
 mod provider_loop;
 mod plugin_forward;
 pub(crate) mod replay_guard;
@@ -569,6 +571,7 @@ impl UpstreamService {
             native: native.as_ref(),
             routing,
             error_policy: config.error_policy_snapshot(),
+            parallel_policy: config.parallel_policy_snapshot(),
             vision,
             direct_provider: resumed_vision.as_ref().map(|resumed| resumed.provider.clone()),
             direct_model: resumed_vision.as_ref().map(|resumed| resumed.model.clone()),

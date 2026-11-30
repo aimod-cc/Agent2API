@@ -51,6 +51,9 @@ fn try_update_raw_fields_inner<T, E>(
         next.retry = super::parse::retry_from(&next.raw);
         next.routing = super::parse::routing_from(&next.raw);
     }
+    if next.raw.get(super::parallel_policy::KEY_PARALLEL_POLICY) != previous.raw.get(super::parallel_policy::KEY_PARALLEL_POLICY) {
+        next.parallel_policy = super::parallel_policy::from_raw(&next.raw);
+    }
     if next.raw.get(super::KEY_ROUTING_PROFILES) != previous.raw.get(super::KEY_ROUTING_PROFILES) {
         next.routing_profiles = super::routing_profiles::from_raw(&next.raw);
     }

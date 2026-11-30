@@ -30,7 +30,7 @@ export function routeGroupFieldsError(fields: RoutingGroupFields, reserved: stri
   }
   const matchers = normalizedMatchers(fields)
   if (matchers.length > 64 || matchers.some(matcher => !matcher.pattern || Array.from(matcher.pattern).length > 256 || /[\u0000-\u001f\u007f-\u009f]/.test(matcher.pattern))) {
-    return t('匹配文本不能为空，最长 256 个字符，最多添加 64 条规则')
+    return t('匹配文本不能为空或包含控制字符，最长 256 个字符，最多添加 64 条规则')
   }
   if (new Set(matchers.map(matcher => `${matcher.mode}\0${matcher.pattern}`)).size !== matchers.length) {
     return t('模型匹配规则重复，请删除重复项')

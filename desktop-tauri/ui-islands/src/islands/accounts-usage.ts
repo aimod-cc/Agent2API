@@ -181,7 +181,7 @@ export async function queryUsageOnce(id: string): Promise<void> {
     const entry = usageEntries().get(id)
     const failure = usageFailureOf(entry)
     const empty = usageEmptyStateOf(entry, t)
-    if (failure?.notice) toast(failure.message, 'ok')
+    if (failure?.notice) toast(failure.message, failure.noticeTone === 'warn' ? 'warn' : 'ok')
     else if (failure) toast(t('余额查询失败：{message}', { message: failure.message }), 'err')
     else if (empty) toast(empty.detail, 'ok')
     else toast(t('✅ 已更新余额'))

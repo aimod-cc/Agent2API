@@ -114,6 +114,7 @@ export function RoutingExecSnapshot({ row, onConfig }: { row: ReplayRow; onConfi
       <div><dt>{t('选路方式')}</dt><dd>{routeStrategy(strategy, Boolean(snapshot?.groupId))}</dd></div>
       <div><dt>{t('会话粘滞')}</dt><dd>{sticky ? stickyLabel(sticky) : t('未记录')}</dd></div>
       {priority ? <div><dt>{t('生效优先级')}</dt><dd>{prioritySummaryText(priority, sticky)}</dd></div> : null}
+      {row.route?.parallel?.enabled ? <div><dt>{t('并发请求')}</dt><dd>{t('{n} 路 · 补位 {m}', { n: row.route.parallel.concurrency ?? 2, m: row.route.parallel.refillAttempts ?? 0 })}</dd></div> : null}
       {row.upstreamModel ? <div className='is-wide'><dt>{t('上游模型')}</dt><dd className='routing-exec-mono'>{row.upstreamModel}</dd></div> : null}
     </dl>
     {snapshot?.members?.length ? <Collapsible className='routing-exec-member-toggle'>

@@ -35,6 +35,7 @@ export type AccountGroupBalance = {
   unlimited: number
   unit: string
   failed: number
+  verificationRequired?: number
   uncountable: number
   pending: number
   partial: number
