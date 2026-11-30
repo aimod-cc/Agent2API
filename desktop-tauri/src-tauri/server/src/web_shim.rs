@@ -2110,7 +2110,7 @@ pub fn shim_js() -> &'static str {
     getAllBalances: function (id) {
       return call('GET', '/api/accounts/usage' + (id ? '?id=' + encodeURIComponent(id) : ''));
     },
-    startBalanceQuery: function (id, replace) { return call('POST', '/api/accounts/usage/start', { id: id || null, replace: replace === true }); },
+    startBalanceQuery: function (target, replace) { return Array.isArray(target) ? call('POST', '/api/accounts/usage/start', { ids: target, replace: replace === true }) : call('POST', '/api/accounts/usage/start', { id: target || null, replace: replace === true }); },
     cancelBalanceQuery: function (id, requestId) { return call('POST', '/api/accounts/usage/cancel', { id: id, requestId: requestId }); },
     getBalancesSnapshot: function (ids) { return Array.isArray(ids) ? call('POST', '/api/accounts/usage/snapshot', { ids: ids }) : call('GET', '/api/accounts/usage/snapshot'); },
     getAccountConnections: function () { return call('GET', '/api/accounts/connections'); },
