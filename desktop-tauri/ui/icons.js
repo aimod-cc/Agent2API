@@ -101,6 +101,10 @@
       + '<path d="M4 12h5"/><circle cx="3.5" cy="12" r="1.5"/>'
       + '<path d="M9 12c3 0 3-6 6-6h4"/><path d="m17 3 3 3-3 3"/>'
       + '<path d="M9 12c3 0 3 6 6 6h4"/><path d="m17 15 3 3-3 3"/></g>',
+    // 并发请求：三条并行支路同时向右发出（竞速与补位）
+    parallel: '<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+      + '<path d="M3 12h4"/><path d="M7 12c2.5 0 2.5-6 5.5-6H20"/><path d="M7 12h13"/><path d="M7 12c2.5 0 2.5 6 5.5 6H20"/>'
+      + '<path d="m17.5 3.5 2.5 2.5-2.5 2.5"/><path d="m17.5 9.5 2.5 2.5-2.5 2.5"/><path d="m17.5 15.5 2.5 2.5-2.5 2.5"/></g>',
     // 重试：环形箭头
     refresh: '<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
       + '<path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></g>',

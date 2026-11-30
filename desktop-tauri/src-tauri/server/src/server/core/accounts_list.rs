@@ -92,7 +92,7 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
     let mut mobile_counts = json!({
         "status": { "all": 0, "enabled": 0, "disabled": 0, "limited": 0, "relogin": 0, "expired": 0 },
         "expiry": { "all": 0, "soon": 0, "expired": 0, "longlived": 0 },
-        "usage": { "all": 0, "has": 0, "unqueried": 0, "failed": 0 },
+        "usage": { "all": 0, "has": 0, "verification": 0, "unqueried": 0, "failed": 0 },
     });
     let mut matched = Vec::new();
     let mut list_limited = HashMap::new();
@@ -258,7 +258,14 @@ fn matches_query(account: &Value, keyword: &str, feature: &Value, mobile: bool) 
 fn usage_state(account: &Value, record: Option<&usage_records::UsageRecord>) -> &'static str {
     if !super::usage_query::supports_usage(account) { return "unqueried"; }
     match record {
-        Some(record) if record.error.is_some() => if matches!(record.code.as_deref(), Some("usage_not_configured" | "usage_unavailable")) { "unqueried" } else { "failed" },
+        Some(record) if record.error.is_some() => {
+            if super::usage_query::is_verification_required(record.code.as_deref()) { "verification" }
+            else if matches!(
+                record.code.as_deref(),
+                Some("usage_not_configured" | "usage_unavailable" | "account_origin_authorization_required" | "account_origin_proxy_unsupported")
+            ) { "unqueried" }
+            else { "failed" }
+        }
         Some(record) if record.usage.is_some() => "has",
         _ => "unqueried",
     }

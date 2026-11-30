@@ -29,6 +29,8 @@ pub(super) fn stored_attempt_details(list: &[usage::AttemptDetail]) -> Vec<Attem
             notice: item.notice.clone(),
             body_bytes: item.body_bytes,
             error_policy: item.error_policy.clone(),
+            parallel_batch: item.parallel_batch.clone(),
+            parallel_outcome: item.parallel_outcome.clone(),
         })
         .collect()
 }

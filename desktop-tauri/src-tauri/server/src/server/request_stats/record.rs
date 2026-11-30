@@ -382,6 +382,12 @@ pub struct AttemptDetail {
     pub body_bytes: Option<i64>,
     #[serde(rename = "errorPolicy", default, skip_serializing_if = "Option::is_none")]
     pub error_policy: Option<Value>,
+    /// 并发请求批次标签（例如 "首发 #1" / "补位 #1" / "超时补发"）
+    #[serde(rename = "parallelBatch", default, skip_serializing_if = "Option::is_none")]
+    pub parallel_batch: Option<String>,
+    /// 并发请求单路结果（"winner" / "cancelled" / "failed"）
+    #[serde(rename = "parallelOutcome", default, skip_serializing_if = "Option::is_none")]
+    pub parallel_outcome: Option<String>,
 }
 
 /// 一次尝试内部的退避重试（存储契约，与采集侧同形各自定义）。
@@ -720,6 +726,8 @@ impl NewRequestEntry {
                     // 体字节数原样透传（None = 这一轮没发出去；采集侧的理由见 usage 的字段说明）
                     body_bytes: item.body_bytes,
                     error_policy: item.error_policy,
+                    parallel_batch: item.parallel_batch.filter(|text| !text.trim().is_empty()),
+                    parallel_outcome: item.parallel_outcome.filter(|text| !text.trim().is_empty()),
                 })
                 .collect(),
             sensitive_hits: self

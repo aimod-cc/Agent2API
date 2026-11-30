@@ -559,7 +559,7 @@ export function usageSummary(entry: UsageEntry): { text: string; kind: string; t
   const failure = usageFailureOf(entry)
   if (failure) {
     return failure.notice
-      ? { text: failure.notice, kind: 'muted', title: failure.message }
+      ? { text: failure.notice, kind: failure.noticeTone, title: failure.message }
       : { text: t('查询失败'), kind: 'bad', title: failure.message }
   }
   if (typeof entry !== 'object' || entry === null) return { text: t('无数据'), kind: 'muted', title: String(entry) }
@@ -1084,8 +1084,10 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
           : t('该提供商尚未接入余额查询')}>—</span>
     )
   }
+  const entryFailure = usageFailureOf(entry)
   const rawSummary = usageSummary(entry)
-  const creditRows = supportsCreditDetail(account) && !usageFailureOf(entry) ? creditRowsOf(entry, now) : []
+  const hasReading = !entryFailure && (rawSummary.kind === 'ok' || rawSummary.kind === 'warn')
+  const creditRows = supportsCreditDetail(account) && !entryFailure ? creditRowsOf(entry, now) : []
   const expiring = creditExpirySummaryOf(creditRows.flatMap(row => row.expiry ? [row.expiry] : []), now)
   const expiryText = creditExpiryText(expiring, t, numberText, creditExpiryUnitOf(entry))
   const summary = expiryText.detail ? { ...rawSummary, title: [rawSummary.title, expiryText.detail].filter(Boolean).join(' · ') } : rawSummary
@@ -1109,7 +1111,7 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
   // 「待生效 N 份」徽章：注意力只在读数可用（ok / warn）时才有意义 —— 查询失败 /
   // 未配置那几档连读数都没有，挂一条「领到了几份」反而更让人糊涂。usageDetail 那一支
   // （CodeArts）没有套餐清单，不画。
-  const pending = summary.kind === 'ok' || summary.kind === 'warn' ? pendingPlans(entry) : []
+  const pending = hasReading ? pendingPlans(entry) : []
   const pendingBadge = pending.length ? (
     <Badge variant='warning' shape='tag' title={pendingPlansTitle(pending)}>
       {t('待生效 {n} 份', { n: pending.length })}
@@ -1127,7 +1129,7 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
       title: summary.title,
     }
     : null
-  const windows = summary.kind === 'ok' || summary.kind === 'warn' ? usageWindows(entry, now) : []
+  const windows = hasReading ? usageWindows(entry, now) : []
   if (windows.length) {
     const detail = creditDetail ? (
       <CreditDetailButton variant='sum' {...creditDetail}>{t('积分明细')}</CreditDetailButton>
@@ -1141,8 +1143,7 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
     )
   }
   if (supportsUsageDetail(account)) {
-    const usable = summary.kind === 'ok' || summary.kind === 'warn'
-    const detail = usable ? usageDetailOf(entry) : null
+    const detail = hasReading ? usageDetailOf(entry) : null
     if (detail) {
       return <UsageDetailCell summary={summary} detail={detail} blockedBadge={blockedBadge} tokenSub={tokenSub} />
     }
@@ -1158,7 +1159,7 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
   }
   // 失败 / 未配置那些档不画进度条：读数本身就不是「还剩多少」，
   // 给它配个进度条会把一句错误装饰成一条可信的读数
-  const pool = summary.kind === 'ok' || summary.kind === 'warn' ? usagePool(entry) : null
+  const pool = hasReading ? usagePool(entry) : null
   if (!pool) {
     // 有明细时读数整行就是按钮（`.usage-toggle`，与 CodeArts 那格同款）；
     // 没有时仍是那条不可点的纯读数

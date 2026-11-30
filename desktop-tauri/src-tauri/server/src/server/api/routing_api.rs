@@ -235,10 +235,11 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
     // 原因写明是限制器而不是限流 —— 两回事）
     let facts = crate::server::core::limiter::sources::facts();
     let limiter_counts = crate::server::core::limiter::counter::facts();
+    let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let limiter_blocked: HashSet<String> = scoped
         .iter()
-        .filter(|account| crate::server::core::limiter::evaluate::blocked(
-            account, &keys.for_account(account), &facts, &limiter_counts, now,
+        .filter(|account| crate::server::core::limiter::evaluate::blocked_cached(
+            account, &keys.for_account(account), &facts, &limiter_counts, now, &mut free_cache,
         ))
         .filter_map(|account| routing::account_id(account).map(str::to_string))
         .collect();

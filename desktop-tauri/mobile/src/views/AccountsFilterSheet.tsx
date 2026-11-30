@@ -51,6 +51,7 @@ const EXPIRY_OPTIONS: ReadonlyArray<{ id: AccountExpiryFilter; label: string }> 
 const USAGE_OPTIONS: ReadonlyArray<{ id: AccountUsageFilter; label: string }> = [
   { id: 'all', label: '不限' },
   { id: 'has', label: '已有余额' },
+  { id: 'verification', label: '待验证' },
   { id: 'unqueried', label: '未查询' },
   { id: 'failed', label: '查询失败' },
 ]

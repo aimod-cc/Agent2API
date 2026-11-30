@@ -4,13 +4,25 @@ type Translate = (key: string, params?: Record<string, string | number>) => stri
 
 export const USAGE_NOT_CONFIGURED_CODE = 'usage_not_configured'
 export const USAGE_UNAVAILABLE_CODE = 'usage_unavailable'
+export const USAGE_VERIFICATION_REQUIRED_CODE = 'usage_verification_required'
+
+export function isUsageVerificationRequiredCode(code: unknown): boolean {
+  return code === USAGE_VERIFICATION_REQUIRED_CODE
+    || code === 'antigravity_verification_required'
+    || code === 'antigravity_account_action'
+}
 
 export function usageQueryNoticeOf(code: unknown, t: Translate): string | null {
   if (code === USAGE_NOT_CONFIGURED_CODE) return t('未配置查询')
   if (code === USAGE_UNAVAILABLE_CODE) return t('暂无可查额度')
+  if (isUsageVerificationRequiredCode(code)) return t('待验证')
   if (code === 'account_origin_authorization_required') return t('待授权')
   if (code === 'account_origin_proxy_unsupported') return t('需直连')
   return null
+}
+
+export function usageQueryNoticeToneOf(code: unknown): 'warn' | 'muted' {
+  return isUsageVerificationRequiredCode(code) ? 'warn' : 'muted'
 }
 
 export type UsageQueryDiagnostics = {

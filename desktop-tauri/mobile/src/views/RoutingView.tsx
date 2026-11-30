@@ -26,9 +26,10 @@ import {
 import { ProviderAvatar } from '../ui/icons'
 import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
 import { RoutingErrorsPanel } from './RoutingErrorsPanel'
+import { RoutingParallelPanel } from './RoutingParallelPanel'
 import { RoutingStickySheet } from './RoutingStickySheet'
 
-type RoutingTab = 'strategy' | 'queue' | 'errors'
+type RoutingTab = 'strategy' | 'queue' | 'parallel' | 'errors'
 
 const STRATEGY_OPTIONS: ReadonlyArray<PickerOption> = [
   { value: 'order', label: '顺序优先（按账号优先级）', subtitle: '优先使用排在前面的健康账号，最稳定' },
@@ -59,6 +60,7 @@ export function RoutingView() {
   const [picker, setPicker] = useState<'strategy' | 'sticky' | 'priority' | null>(null)
   const [stickySheetOpen, setStickySheetOpen] = useState(false)
   const [errorsNonce, setErrorsNonce] = useState(0)
+  const [parallelNonce, setParallelNonce] = useState(0)
 
   const [breakerThreshold, setBreakerThreshold] = useState('3')
   const [breakerTimeout, setBreakerTimeout] = useState('60')
@@ -139,6 +141,7 @@ export function RoutingView() {
         options={[
           { id: 'strategy', label: t('调度策略') },
           { id: 'queue', label: t('候选队列') },
+          { id: 'parallel', label: t('并发请求') },
           { id: 'errors', label: t('错误处理') },
         ]}
       />
@@ -206,6 +209,7 @@ export function RoutingView() {
             disabled={loading}
             onClick={() => {
               if (tab === 'errors') setErrorsNonce(n => n + 1)
+              else if (tab === 'parallel') setParallelNonce(n => n + 1)
               else void loadRouting()
             }}
             title={t('刷新')}
@@ -447,6 +451,8 @@ export function RoutingView() {
             </DashboardCard>
           ) : null}
         </>
+      ) : tab === 'parallel' ? (
+        <RoutingParallelPanel refreshNonce={parallelNonce} />
       ) : (
         <RoutingErrorsPanel refreshNonce={errorsNonce} />
       )}

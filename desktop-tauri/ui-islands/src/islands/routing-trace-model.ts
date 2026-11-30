@@ -36,6 +36,9 @@ export function traceCandidates(row: ReplayRow): TraceCandidate[] {
     .filter(entry => { const key = entry.candidateId || `${entry.memberId || ''}:${entry.id}`; if (seen.has(key)) return false; seen.add(key); return true })
 }
 export function attemptState(row: ReplayRow, attempt: TraceAttempt): TraceState {
+  if (attempt.parallelOutcome === 'cancelled') return 'pending'
+  if (attempt.parallelOutcome === 'winner') return 'success'
+  if (attempt.parallelOutcome === 'failed') return 'failed'
   const entries = traceAttempts(row)
   const last = attempt.index === Math.max(...entries.map(item => item.index)) && (attempt.index + 1 >= (row.attempts || 1) || attempt.inferred)
   if (attempt.error || (attempt.status != null && (attempt.status < 200 || attempt.status >= 300))) return 'failed'
@@ -45,6 +48,8 @@ export function attemptState(row: ReplayRow, attempt: TraceAttempt): TraceState 
   return 'unknown'
 }
 export function attemptLabel(row: ReplayRow, attempt: TraceAttempt): string {
+  if (attempt.parallelOutcome === 'cancelled') return t('已取消 · 不计失败')
+  if (attempt.parallelOutcome === 'winner') return t('并发胜出')
   const state = attemptState(row, attempt)
   if (state === 'running') return tracePhase(row.phase)
   if (state === 'failed') return t('尝试失败')
@@ -71,6 +76,15 @@ export function requestSummary(row: ReplayRow): string {
   const switches = Math.max(0, (row.attempts || 1) - 1)
   if (isTraceRunning(row)) return t('请求仍在处理中，当前阶段：{phase}', { phase: tracePhase(row.phase) })
   if (!isTraceSuccess(row)) return errorText(row.error, 180) || t('请求未成功完成')
+  if (row.route?.parallel?.enabled) {
+    const info = row.route.parallel
+    return t('并发发出 {started} 路，{account} 率先响应胜出（取消 {cancelled} 路，失败 {failed} 路）', {
+      started: info.attemptsStarted ?? row.attempts ?? 1,
+      account: info.winnerAccount || row.accountName || traceProvider(row.provider, row.providerLabel),
+      cancelled: info.cancelledCount ?? 0,
+      failed: info.failedCount ?? 0,
+    })
+  }
   if (switches) return t('经过 {n} 次切换后成功，最终承载：{account}', { n: switches, account: row.accountName || traceProvider(row.provider, row.providerLabel) })
   if (row.route?.stickyHit) return t('命中会话粘性，沿用原账号完成请求')
   return t('请求成功完成，未发生账号切换')

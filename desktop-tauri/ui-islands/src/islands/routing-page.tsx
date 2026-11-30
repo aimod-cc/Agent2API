@@ -10,6 +10,14 @@ import { adoptAccountSorting } from './accounts-sort'
 import { GroupSettingsDialog } from './accounts-group-settings'
 import { RoutingErrorsPanel } from '../../../ui-shared/routing-errors-panel'
 import { routingErrorsApi } from './routing-errors-api'
+import { RoutingParallelPanel } from '../../../ui-shared/routing-parallel-panel'
+import {
+  PARALLEL_POLICY_CHANGED,
+  withTargetOverride,
+  type ParallelOverride,
+  type ParallelPolicyView,
+} from '../../../ui-shared/routing-parallel-types'
+import { routingParallelApi } from './routing-parallel-api'
 import { RoutingStickyDialog } from './routing-sticky'
 import { RoutingConfigPanel } from './routing-config-panel'
 import { RoutingGroupPanel } from './routing-group-panel'
@@ -39,6 +47,11 @@ export function RoutingPage() {
   const [errorsReload, setErrorsReload] = React.useState(0)
   const [errorsTab, setErrorsTab] = React.useState<'rules' | 'protection'>('rules')
   const [errorsMounted, setErrorsMounted] = React.useState(false)
+  const [parallelOpen, setParallelOpen] = React.useState(false)
+  const [parallelDirty, setParallelDirty] = React.useState(false)
+  const [parallelReload, setParallelReload] = React.useState(0)
+  const [parallelMounted, setParallelMounted] = React.useState(false)
+  const [parallelView, setParallelView] = React.useState<ParallelPolicyView | null>(null)
   // 选中的特殊路由（null = 走原来的账号路由配置视图）
   const [specialKey, setSpecialKey] = React.useState<SpecialKey | null>(null)
   const [selected, setSelected] = React.useState<ReplayRow | null>(null)
@@ -67,7 +80,7 @@ export function RoutingPage() {
   const specialEditors = { compact: compactEditor, vision: visionEditor, title: titleEditor } as const
   const activeSpecial = specialKey ? specialEditors[specialKey] : null
   const specialDirty = (compactEditor.dirty ? 1 : 0) + (visionEditor.dirty ? 1 : 0) + (titleEditor.dirty ? 1 : 0)
-  const dirtyCount = editor.dirtyCount + groups.dirtyCount + specialDirty + Number(errorsDirty)
+  const dirtyCount = editor.dirtyCount + groups.dirtyCount + specialDirty + Number(errorsDirty) + Number(parallelDirty)
   const [modal, setModal] = React.useState<
     | { kind: 'sticky' }
     | { kind: 'account' | 'sort'; id: string }
@@ -83,9 +96,21 @@ export function RoutingPage() {
   const profile = editor.draft?.mode === 'inherit' ? workspace?.inheritedProfile : editor.draft?.profile
   const strategy = groups.draft?.group.strategy || profile?.strategy || workspace?.globalSettings?.routingStrategy || workspace?.settings.routingStrategy
   const sticky = groups.draft?.group.sticky || profile?.sticky || workspace?.globalSettings?.routingSticky || workspace?.settings.routingSticky
-  const scopeModel = errorsOpen || specialKey ? '' : groups.draft?.group.model || editor.scope
+  const scopeModel = errorsOpen || parallelOpen || specialKey ? '' : groups.draft?.group.model || editor.scope
 
+  const refreshParallelSummary = React.useCallback(async () => {
+    try {
+      const next = await routingParallelApi.load()
+      setParallelView(next)
+    } catch { /* 下次打开并发面板时重试 */ }
+  }, [])
   React.useEffect(() => { void editor.load('') }, [editor.load])
+  React.useEffect(() => { void refreshParallelSummary() }, [refreshParallelSummary])
+  React.useEffect(() => {
+    const sync = () => { void refreshParallelSummary() }
+    window.addEventListener(PARALLEL_POLICY_CHANGED, sync)
+    return () => window.removeEventListener(PARALLEL_POLICY_CHANGED, sync)
+  }, [refreshParallelSummary])
   React.useEffect(() => { if (sortSnapshot) adoptAccountSorting(sortSnapshot) }, [sortSnapshot])
   React.useEffect(() => {
     if (!replay.workspace || accountControl.busy || editor.busy || sortingState.sortBusy || sortingSyncBusy) return
@@ -138,8 +163,9 @@ export function RoutingPage() {
 
   const openRequest = (row: ReplayRow) => { setSelected(row); setMode('replay') }
   const clearNonAccountViews = () => {
-    // 切回账号路由 / 路由组前必须同时退出错误处理和特殊路由，否则左栏选中态与画布会被后者继续占住。
+    // 切回账号路由 / 路由组前必须同时退出错误处理、并发请求和特殊路由，否则左栏选中态与画布会被后者继续占住。
     setErrorsOpen(false)
+    setParallelOpen(false)
     setSpecialKey(null)
   }
   const openScope = (model: string) => {
@@ -157,6 +183,7 @@ export function RoutingPage() {
   const openSpecial = (key: SpecialKey) => {
     if (busyRef.current || groups.busy) return
     setErrorsOpen(false)
+    setParallelOpen(false)
     groups.select('')
     setSpecialKey(key)
   }
@@ -177,6 +204,10 @@ export function RoutingPage() {
       if (!errorsDirty || await confirmDialog(t('重新读取会丢弃未保存的错误处理修改。'), { title: t('重新读取配置'), confirmText: t('重新读取') })) setErrorsReload(value => value + 1)
       return
     }
+    if (parallelOpen) {
+      if (!parallelDirty || await confirmDialog(t('重新读取会丢弃未保存的并发请求修改。'), { title: t('重新读取配置'), confirmText: t('重新读取') })) setParallelReload(value => value + 1)
+      return
+    }
     if (specialKey) {
       const current = specialEditors[specialKey]
       if (current.loading || current.saving) return
@@ -192,7 +223,7 @@ export function RoutingPage() {
     void editor.load(editor.scope, true)
   }
   React.useEffect(() => {
-    requestTrace = row => { if (row) setSelected({ ...row }); setSpecialKey(null); setMode('replay') }
+    requestTrace = row => { if (row) setSelected({ ...row }); setErrorsOpen(false); setParallelOpen(false); setSpecialKey(null); setMode('replay') }
     refreshWorkspace = replay.refresh
     return () => { requestTrace = undefined; refreshWorkspace = undefined }
   }, [replay.refresh])
@@ -202,16 +233,36 @@ export function RoutingPage() {
     ...(groups.data?.catalog || []).map(choice => choice.model), ...groupModels]
   // 特殊请求路由的编辑器已在上面创建，这里不再重复声明。
   const openErrors = React.useCallback((tab: 'rules' | 'protection' = 'rules') => {
-    setErrorsMounted(true); setErrorsOpen(true); setErrorsTab(tab); setSpecialKey(null); groups.select(''); setMode('config')
+    setErrorsMounted(true); setErrorsOpen(true); setParallelOpen(false); setErrorsTab(tab); setSpecialKey(null); groups.select(''); setMode('config')
+  }, [groups.select])
+  const openParallel = React.useCallback(() => {
+    setParallelMounted(true); setParallelOpen(true); setErrorsOpen(false); setSpecialKey(null); groups.select(''); setMode('config')
   }, [groups.select])
   React.useEffect(() => {
     const open = () => openErrors()
     window.addEventListener('wb:routing-errors-open', open)
     return () => window.removeEventListener('wb:routing-errors-open', open)
   }, [openErrors])
+  React.useEffect(() => {
+    const open = () => openParallel()
+    window.addEventListener('wb:routing-parallel-open', open)
+    return () => window.removeEventListener('wb:routing-parallel-open', open)
+  }, [openParallel])
   const onErrorsSaved = React.useCallback(() => { refreshRouting() }, [refreshRouting])
+  const onParallelSaved = React.useCallback(() => { void refreshParallelSummary(); refreshRouting() }, [refreshParallelSummary, refreshRouting])
+  const saveQuickParallel = React.useCallback(async (targetId: string, enabled: boolean, override: ParallelOverride | null) => {
+    const latest = await routingParallelApi.load()
+    const nextSettings = withTargetOverride(latest.settings, targetId, enabled, override)
+    const saved = await routingParallelApi.save({ settings: nextSettings, revision: latest.revision })
+    setParallelView(saved)
+    setParallelReload(value => value + 1)
+    window.dispatchEvent(new CustomEvent(PARALLEL_POLICY_CHANGED))
+    refreshRouting()
+  }, [refreshRouting])
   const rail = <RoutingRail editor={pageEditor} groups={groups} workspace={workspace} onModel={openScope} onGroup={openGroup}
     errors={errorsOpen} errorsDirty={errorsDirty} onErrors={() => { if (!busyRef.current && !groups.busy) openErrors() }}
+    parallel={parallelOpen} parallelDirty={parallelDirty} parallelSettings={parallelView?.settings || null}
+    onParallel={() => { if (!busyRef.current && !groups.busy) openParallel() }}
     special={specialKey} onSpecial={openSpecial}
     onAdd={() => setModal({ kind: 'create' })} />
   const accountSettings = (id: string) => {
@@ -231,7 +282,9 @@ export function RoutingPage() {
         { value: 'replay', label: <><RouteIcon name='requests' />{t('请求回放')}</> },
       ]} />
       <span className='routing-page-policy'>{mode === 'config'
-        ? errorsOpen ? t('全局错误规则 · 所有路由共用') : specialKey ? t('特殊请求路由 · 只改写模型，不改选账号规则')
+        ? errorsOpen ? t('全局错误规则 · 所有路由共用')
+          : parallelOpen ? t('并发请求 · 按需为指定模型多路发车提速')
+          : specialKey ? t('特殊请求路由 · 只改写模型，不改选账号规则')
           : workspace ? `${groups.draft && strategy === 'provider' ? t('成员内轮询') : strategyLabel(strategy)} · ${t('粘滞 {mode}', { mode: stickyLabel(sticky) })}` : ''
         : t('历史只读，不影响当前配置')}</span>
       <div className='routing-page-actions'>
@@ -253,23 +306,28 @@ export function RoutingPage() {
       </div> : null}
       {sortingError ? <div className='routing-page-error' role='alert'><RouteIcon name='info' /><span>{sortingError}</span>
         <Button variant='ghost' size='sm' disabled={sortingSyncBusy} onClick={() => void reloadSorting()}>{t('重试')}</Button></div> : null}
-      {/* 特殊请求路由只有一份规则列表，用平底画布；账号路由那边保留点阵画布 */}
-      <RoutingConfigShell plain={Boolean(specialKey) || errorsOpen}>
+      {/* 特殊请求路由、错误处理与并发请求只有平铺配置，用平底画布；账号路由保留点阵画布 */}
+      <RoutingConfigShell plain={Boolean(specialKey) || errorsOpen || parallelOpen}>
         {rail}
         {errorsMounted ? <div className='routing-errors-host' hidden={!errorsOpen}>
           <RoutingErrorsPanel api={routingErrorsApi} t={t} active={errorsOpen && mode === 'config'} reloadToken={errorsReload} initialTab={errorsTab} onDirty={setErrorsDirty} onSaved={onErrorsSaved} />
         </div> : null}
-        {errorsOpen ? null : specialKey === 'compact' ? <CompactSpecialPanel editor={compactEditor} /> :
+        {parallelMounted ? <div className='routing-parallel-host' hidden={!parallelOpen}>
+          <RoutingParallelPanel api={routingParallelApi} t={t} active={parallelOpen && mode === 'config'} reloadToken={parallelReload} onDirty={setParallelDirty} onSaved={onParallelSaved} />
+        </div> : null}
+        {errorsOpen || parallelOpen ? null : specialKey === 'compact' ? <CompactSpecialPanel editor={compactEditor} /> :
           specialKey === 'vision' ? <VisionSpecialPanel editor={visionEditor} /> :
             specialKey === 'title' ? <TitleSpecialPanel editor={titleEditor} /> :
               groups.selected ? <RoutingGroupPanel key={groups.selected} editor={groups} accounts={replay.workspace?.accounts || workspace?.accounts || []}
                 reserved={reserved} baseUrl={host().wbPortPanel?.gatewayBase() || `http://127.0.0.1:${workspace?.gateway.port || 3065}`}
                 globalPriority={workspace?.globalSettings?.routingPriority || workspace?.settings.routingPriority || 'sticky'}
                 onAccount={accountSettings} sorting={sorting} now={replay.now} onSort={groupSettings} lastUsed={modelLastUsed}
+                parallelSettings={parallelView?.settings || null} onOpenParallel={openParallel} onSaveParallel={saveQuickParallel}
                 refreshToken={replay.refreshToken} paused={pageEditor.busy} onWorkspace={replay.acceptWorkspace} /> :
                 <RoutingConfigPanel key={editor.scope} editor={pageEditor} scope={editor.scope} now={replay.now} accountControl={accountControl}
                   refreshToken={replay.refreshToken} onWorkspace={replay.acceptWorkspace}
                   onAccount={accountSettings} onSort={groupSettings}
+                  parallelSettings={parallelView?.settings || null} onOpenParallel={openParallel} onSaveParallel={saveQuickParallel}
                   onProtection={() => openErrors('protection')} />}
         {/* 右栏：选中特殊路由时并排显示这条路由最近命中的请求（原型的「配置在左、记录在右」） */}
         {specialKey ? <RoutingSpecialHits kind={specialKey} refreshToken={refreshToken}

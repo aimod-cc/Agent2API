@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use super::{counter, groups, sources, types::*};
+use crate::server::core::{custom_providers, providers};
 
 #[cfg(test)]
 #[path = "evaluate_tests.rs"]
@@ -91,7 +94,26 @@ pub fn read(account: &Value, condition: &Condition, facts: &sources::Facts, coun
     reading
 }
 
-pub fn state(account: &Value, group: &Group, facts: &sources::Facts, counts: &counter::Facts, now: i64) -> GroupState {
+struct MatchedBranch {
+    account_scope: bool,
+    models: Vec<String>,
+    balance_only: bool,
+}
+
+impl MatchedBranch {
+    fn covers(&self, model: &str) -> bool {
+        self.account_scope
+            || (!model.is_empty() && self.models.iter().any(|wanted| wanted.eq_ignore_ascii_case(model)))
+    }
+}
+
+fn evaluate_group(
+    account: &Value,
+    group: &Group,
+    facts: &sources::Facts,
+    counts: &counter::Facts,
+    now: i64,
+) -> (GroupState, Vec<MatchedBranch>) {
     let readings: Vec<Reading> = group.conditions.iter().map(|condition| read(account, condition, facts, counts, now)).collect();
     // 与优先于或，只有成立的合取分支才能贡献拦截范围。
     let mut branches: Vec<Vec<usize>> = Vec::new();
@@ -102,36 +124,302 @@ pub fn state(account: &Value, group: &Group, facts: &sources::Facts, counts: &co
     let mut hit = false;
     let mut account_hit = false;
     let mut models = Vec::new();
+    let mut matched_branches = Vec::new();
     if group.enabled {
         for branch in branches {
             if !branch.iter().all(|index| readings[*index].hit) { continue; }
             hit = true;
             let mut branch_models = Vec::new();
+            let mut balance_only = true;
             for index in branch {
+                if !exemptable_balance_condition(account, &group.conditions[index], facts, &readings[index]) {
+                    balance_only = false;
+                }
                 for model in &readings[index].models {
                     if !branch_models.iter().any(|existing: &String| existing.eq_ignore_ascii_case(model)) {
                         branch_models.push(model.clone());
                     }
                 }
             }
+            let account_scope = group.target == Target::Account || branch_models.is_empty();
             if branch_models.is_empty() { account_hit = true; }
-            for model in branch_models {
-                if !models.iter().any(|existing: &String| existing.eq_ignore_ascii_case(&model)) {
-                    models.push(model);
+            for model in &branch_models {
+                if !models.iter().any(|existing: &String| existing.eq_ignore_ascii_case(model)) {
+                    models.push(model.clone());
                 }
             }
+            matched_branches.push(MatchedBranch { account_scope, models: branch_models, balance_only });
         }
     }
-    GroupState { hit, account: hit && (group.target == Target::Account || account_hit), models, conditions: readings }
+    let group_state = GroupState {
+        hit,
+        account: hit && (group.target == Target::Account || account_hit),
+        models,
+        conditions: readings,
+    };
+    (group_state, matched_branches)
+}
+
+pub fn state(account: &Value, group: &Group, facts: &sources::Facts, counts: &counter::Facts, now: i64) -> GroupState {
+    evaluate_group(account, group, facts, counts, now).0
+}
+
+fn non_negative_finite(value: f64) -> Option<f64> {
+    (value.is_finite() && value >= 0.0 && !value.is_sign_negative()).then_some(value)
+}
+
+/// 模型条目里的倍率读数；`None` = 目录没有可判定的有效计费信息。
+///
+/// 字段优先级：`billingEffectiveMultiplier` > `billingMultiplier` >
+/// `pointsMultiplier` > `credits` / `creditMultiplier` 展示串。
+/// 仅接受有限且非负的值；遇到明确负数（如上游用 `-1` 表示未知/异常）立即返回 `None`，
+/// 不降级猜测低优先级字段，也不把负数当成免费。
+fn multiplier_of(model: &Value) -> Option<f64> {
+    for key in [
+        "billingEffectiveMultiplier",
+        "billingMultiplier",
+        "pointsMultiplier",
+    ] {
+        let Some(value) = model.get(key) else { continue };
+        if let Some(number) = value.as_f64() {
+            return non_negative_finite(number);
+        }
+    }
+    // 展示串形态：`x0.00 credits` / `x0.0` / `x0.5 credits` / `0.7x` / `免费` / `free`。
+    // `creditMultiplier` 与 `credits` 为各插件实际输出的倍率字段。
+    for key in ["credits", "creditMultiplier"] {
+        let Some(value) = model.get(key) else { continue };
+        if let Some(number) = value.as_f64() {
+            return non_negative_finite(number);
+        }
+        let Some(text) = value.as_str() else { continue };
+        let text = text.trim();
+        if text == "免费" || text.eq_ignore_ascii_case("free") {
+            return Some(0.0);
+        }
+        let text = text
+            .strip_prefix('x')
+            .or_else(|| text.strip_prefix('X'))
+            .or_else(|| text.strip_prefix('×'))
+            .unwrap_or(text)
+            .trim();
+        let Some(number) = text.split_whitespace().next() else { continue };
+        let number = number
+            .strip_suffix('x')
+            .or_else(|| number.strip_suffix('X'))
+            .or_else(|| number.strip_suffix('×'))
+            .unwrap_or(number);
+        if let Ok(value) = number.parse::<f64>() {
+            return non_negative_finite(value);
+        }
+    }
+    None
+}
+
+/// 某家原始模型清单：跳过元数据补齐与能力覆盖，仅读取包含计费倍率的原始目录。
+fn raw_manifest(provider: &str) -> Vec<Value> {
+    if custom_providers::is_custom_provider_id(provider) {
+        custom_providers::models_of(provider)
+    } else {
+        providers::adapter::adapter_by_id(provider)
+            .map(|adapter| adapter.list_models())
+            .unwrap_or_default()
+    }
+}
+
+/// 按 `id` 优先、`name` 兜底查找模型目录条目，避免他模型展示名覆盖精确 ID。
+fn find_model_entry<'a>(manifest: &'a [Value], model: &str) -> Option<&'a Value> {
+    let model = model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    manifest
+        .iter()
+        .find(|entry| {
+            entry
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(model))
+        })
+        .or_else(|| {
+            manifest.iter().find(|entry| {
+                entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(model))
+            })
+        })
+}
+
+/// 某家上游模型当前的倍率；目录里找不到或读数无效时返回 `None`。
+fn model_multiplier(provider: &str, model: &str) -> Option<f64> {
+    if provider.is_empty() || model.trim().is_empty() {
+        return None;
+    }
+    let manifest = raw_manifest(provider);
+    let entry = find_model_entry(&manifest, model)?;
+    multiplier_of(entry)
+}
+
+fn is_zero_multiplier(multiplier: f64) -> bool {
+    multiplier == 0.0 && !multiplier.is_sign_negative()
+}
+
+/// 严格等于 0 的限时免费模型：通用积分/余额限制不应生效。
+fn is_free_model(provider: &str, model: &str) -> bool {
+    model_multiplier(provider, model).is_some_and(is_zero_multiplier)
+}
+
+fn is_credit_balance_unit(unit: &str) -> bool {
+    let trimmed = unit.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    matches!(trimmed, "积分" | "点" | "点数" | "魔粒" | "元" | "$" | "¥")
+        || trimmed.eq_ignore_ascii_case("credit")
+        || trimmed.eq_ignore_ascii_case("credits")
+        || trimmed.eq_ignore_ascii_case("point")
+        || trimmed.eq_ignore_ascii_case("points")
+        || trimmed.eq_ignore_ascii_case("usd")
+        || trimmed.eq_ignore_ascii_case("cny")
+        || trimmed.eq_ignore_ascii_case("rmb")
+}
+
+/// 判断一条命中条件是否属于「可由 0 倍率免费模型豁免的通用积分/余额条件」。
+///
+/// 不豁免以下情形：
+/// - 本地 Token / 请求数保护（`reading.local`）；
+/// - 明确绑定到具体模型的条件或额度来源；
+/// - 次数（`次`）、时间窗口百分比（`%`）、每日免费 Token（`tokens`）等非积分余额类额度。
+fn exemptable_balance_condition(
+    account: &Value,
+    condition: &Condition,
+    facts: &sources::Facts,
+    reading: &Reading,
+) -> bool {
+    if reading.local || !counter::models_for(condition).is_empty() {
+        return false;
+    }
+    let id = account.get("id").and_then(Value::as_str).unwrap_or("");
+    let record = facts.get(id).filter(|facts| sources::current_for(account, facts));
+    let account_primary = condition.source_id.is_empty() || condition.source_id == "account";
+    if account_primary {
+        let unit = record
+            .map(|record| record.unit.trim())
+            .filter(|unit| !unit.is_empty())
+            .or_else(|| {
+                record
+                    .and_then(|record| record.sources.iter().find(|source| source.id == "account"))
+                    .map(|source| source.unit.trim())
+                    .filter(|unit| !unit.is_empty())
+            })
+            .or_else(|| {
+                condition
+                    .source
+                    .as_ref()
+                    .map(|source| source.unit.trim())
+                    .filter(|unit| !unit.is_empty())
+            })
+            .unwrap_or("");
+        if unit.is_empty() {
+            return !matches!(condition.metric, Metric::RemainingPercent | Metric::UsedPercent);
+        }
+        return is_credit_balance_unit(unit);
+    }
+    let source = record.and_then(|record| record.sources.iter().find(|source| source.id == condition.source_id));
+    let unit = source
+        .map(|source| source.unit.trim())
+        .filter(|unit| !unit.is_empty())
+        .or_else(|| {
+            condition
+                .source
+                .as_ref()
+                .map(|source| source.unit.trim())
+                .filter(|unit| !unit.is_empty())
+        })
+        .unwrap_or("");
+    is_credit_balance_unit(unit)
+}
+
+/// 单次选号/预览批次共享的免费模型查询缓存，避免遍历多账号时重复构建目录。
+#[derive(Default)]
+pub struct FreeModelCache {
+    entries: HashMap<(String, String), bool>,
+}
+
+impl FreeModelCache {
+    fn is_free_with(&mut self, provider: &str, model: &str, lookup: impl FnOnce(&str, &str) -> bool) -> bool {
+        let model = model.trim();
+        if provider.is_empty() || model.is_empty() {
+            return false;
+        }
+        let key = (provider.to_ascii_lowercase(), model.to_ascii_lowercase());
+        if let Some(&cached) = self.entries.get(&key) {
+            return cached;
+        }
+        let free = lookup(provider, model);
+        self.entries.insert(key, free);
+        free
+    }
+
+    fn is_free(&mut self, provider: &str, model: &str) -> bool {
+        self.is_free_with(provider, model, is_free_model)
+    }
+}
+
+fn blocked_with_lookup(
+    account: &Value,
+    model: &str,
+    facts: &sources::Facts,
+    counts: &counter::Facts,
+    now: i64,
+    mut lookup_free: impl FnMut(&str, &str) -> bool,
+) -> bool {
+    let model = model.trim();
+    let mut free: Option<bool> = None;
+    groups::effective_groups(account).iter().any(|group| {
+        if group.action != Action::Skip || !group.enabled { return false; }
+        let (_, branches) = evaluate_group(account, group, facts, counts, now);
+        let mut covered = false;
+        let mut all_balance_only = true;
+        for branch in &branches {
+            if !branch.covers(model) { continue; }
+            covered = true;
+            if !branch.balance_only {
+                all_balance_only = false;
+                break;
+            }
+        }
+        if !covered { return false; }
+        // 倍率严格为 0 的限时免费模型不消耗账号积分：仅当覆盖当前模型的全部成立分支
+        // 均为通用积分/余额条件时才豁免；任意本地保护、非积分额度或模型限定条件命中仍照常拦截。
+        if all_balance_only && !model.is_empty() {
+            let is_free = *free.get_or_insert_with(|| {
+                let provider = crate::server::core::routing::provider_of(account);
+                lookup_free(provider, model)
+            });
+            if is_free { return false; }
+        }
+        true
+    })
+}
+
+pub fn blocked_cached(
+    account: &Value,
+    model: &str,
+    facts: &sources::Facts,
+    counts: &counter::Facts,
+    now: i64,
+    cache: &mut FreeModelCache,
+) -> bool {
+    blocked_with_lookup(account, model, facts, counts, now, |provider, model| {
+        cache.is_free(provider, model)
+    })
 }
 
 pub fn blocked(account: &Value, model: &str, facts: &sources::Facts, counts: &counter::Facts, now: i64) -> bool {
-    groups::effective_groups(account).iter().any(|group| {
-        if group.action != Action::Skip { return false; }
-        let state = state(account, group, facts, counts, now);
-        if !state.hit { return false; }
-        state.account || (!model.is_empty() && state.models.iter().any(|wanted| wanted.eq_ignore_ascii_case(model)))
-    })
+    let mut cache = FreeModelCache::default();
+    blocked_cached(account, model, facts, counts, now, &mut cache)
 }
 
 pub fn disable_hit(account: &Value, facts: &sources::Facts, counts: &counter::Facts, now: i64) -> bool {

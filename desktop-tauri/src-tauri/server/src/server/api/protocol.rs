@@ -124,6 +124,52 @@ async fn forward_chat(
 
 // ─── POST /v1/responses ─────────────────────────────────────
 
+/// 单轮内部调用的取消句柄（供 `responses_ws` 在客户端断线时主动叫停上游）。
+///
+/// 同时记录 `request_id` 与对应的 `CancelToken`：
+///   - 响应流已交接给下游时，按 `request_id` 触发全局取消并直接置位令牌，
+///     立即唤醒 `CancellableStream` 与后台上游任务；
+///   - 响应尚未产出前断线时，调用方先丢弃 handler future（让 `DisconnectGuard`
+///     按「客户端断开连接」正确落账），再置位令牌确保派生的后台任务同步停止。
+pub(super) struct TurnCancelHandle {
+    state: std::sync::Mutex<(bool, Option<String>, Option<Arc<cancellation::CancelToken>>)>,
+}
+
+impl TurnCancelHandle {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: std::sync::Mutex::new((false, None, None)),
+        })
+    }
+
+    fn bind(&self, request_id: String, token: Arc<cancellation::CancelToken>) {
+        let already_cancelled = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.1 = Some(request_id.clone());
+            guard.2 = Some(token.clone());
+            guard.0
+        };
+        if already_cancelled {
+            let _ = cancellation::cancel(&request_id);
+            token.cancel();
+        }
+    }
+
+    pub(super) fn cancel(&self) {
+        let (request_id, token) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.0 = true;
+            (guard.1.clone(), guard.2.clone())
+        };
+        if let Some(id) = request_id {
+            let _ = cancellation::cancel(&id);
+        }
+        if let Some(token) = token {
+            token.cancel();
+        }
+    }
+}
+
 /// POST /v1/responses
 pub async fn responses_endpoint(
     State(state): State<ServerState>,
@@ -135,6 +181,40 @@ pub async fn responses_endpoint(
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
     body: Bytes,
+) -> Response {
+    responses_endpoint_inner(state, headers, key_scope, key_identity, key_source, body, None).await
+}
+
+/// 供 `responses_ws` 复用的可取消入口：在登记取消令牌时同步绑定给调用方。
+pub(super) async fn responses_endpoint_cancellable(
+    state: ServerState,
+    headers: HeaderMap,
+    key_scope: Option<Extension<KeyScope>>,
+    key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
+    key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    body: Bytes,
+    cancel_handle: Arc<TurnCancelHandle>,
+) -> Response {
+    responses_endpoint_inner(
+        state,
+        headers,
+        key_scope,
+        key_identity,
+        key_source,
+        body,
+        Some(cancel_handle),
+    )
+    .await
+}
+
+async fn responses_endpoint_inner(
+    state: ServerState,
+    headers: HeaderMap,
+    key_scope: Option<Extension<KeyScope>>,
+    key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
+    key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    body: Bytes,
+    cancel_handle: Option<Arc<TurnCancelHandle>>,
 ) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
     let started_at = logging::now_ms();
@@ -175,11 +255,14 @@ pub async fn responses_endpoint(
             return error.payload_response();
         }
     };
-    if !chat_body
+    // 空数组同样不是可用的对话：`messages_from_input` 在既无 instructions
+    // 也无 input 时返回空表，放过去只会让上游用自家文案拒绝 —— 实测豆包
+    // 通道回的是「messages 必须包含消息」，客户端看到的是提供商内部表述。
+    let has_messages = chat_body
         .get("messages")
-        .map(Value::is_array)
-        .unwrap_or(false)
-    {
+        .and_then(Value::as_array)
+        .is_some_and(|messages| !messages.is_empty());
+    if !has_messages {
         let error = GatewayError::bad_request("input 必须能转换成对话消息");
         record_early_failure(&state, started_at, "", &client_reasoning, "responses", &source, &error);
         return error.payload_response();
@@ -241,6 +324,9 @@ pub async fn responses_endpoint(
     // 与同一套语义：登记后详情页可终止这条请求；handler 被 axum 取消时
     // 由守卫的 Drop 补 408 终态。三条出口见下面的 complete / handoff）
     if let Some(token) = cancellation::register(&telemetry_id) {
+        if let Some(handle) = cancel_handle.as_ref() {
+            handle.bind(telemetry_id.clone(), token.clone());
+        }
         telemetry.set_cancel_token(token);
     }
     let mut guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
@@ -339,6 +425,14 @@ pub async fn responses_endpoint(
             pipeline::record_entry(&context, None);
             // 记账已完成：解除断线兜底并注销取消令牌
             guard.complete();
+            // 下游要流式（WS 入口恒为 true）：把聚合体补成 SSE 事件序列。
+            // 直接回 JSON 的话，WS 层只看到 200 + application/json，无法区分
+            // 「成功但没流」和「错误响应」，整轮结果与历史都会丢。
+            if stream {
+                let frames = responses::completion_events(&response);
+                let body = futures::stream::iter(frames.into_iter().map(Ok::<_, std::io::Error>));
+                return sse_response(StatusCode::OK, Box::new(body));
+            }
             json_response(response)
         }
         Err(error) => {

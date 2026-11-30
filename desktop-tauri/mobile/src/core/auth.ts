@@ -161,7 +161,10 @@ export async function authenticate(input: {
   }
   if (input.captcha) body.captcha = input.captcha
 
-  const path = input.mode === 'setup' ? '/api/panel/setup' : '/api/panel/login'
+  const path =
+    input.mode === 'setup'
+      ? '/api/panel/setup?auth-mode=body'
+      : '/api/panel/login?auth-mode=body'
   try {
     const response = await fetch(url(path), {
       method: 'POST',
