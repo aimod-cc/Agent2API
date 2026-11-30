@@ -2609,11 +2609,11 @@ pub(super) async fn cap_cleared(
     }
 }
 
-/// 请求成功后要上报的恢复事件文案，按实际解除的范围分条。
+/// 请求成功后要上报的恢复事件文案：清掉几样就报几条。
 ///
 /// 共享冷却挡的是这一家的全部账号，解除它不是「这个账号恢复了」；整家的条目
-/// （`@provider`）被解除时说「对全部模型的那一条」——按模型的共享条目或账号级
-/// 冷却可能还在，不说全部模型都可用。
+/// （`@provider`）说的是「对全部模型的那一条」——按模型的共享条目或账号级冷却
+/// 可能还在，不说全部模型都可用。
 pub(super) fn recovered_event_messages(
     cleared: ClearedCooldown,
     model_limit: bool,
@@ -2630,7 +2630,8 @@ pub(super) fn recovered_event_messages(
         messages.push(format!(
             "提供商「{provider}」对全部模型的共享冷却已解除（账号「{label}」请求成功）"
         ));
-    } else if cleared.model {
+    }
+    if cleared.model {
         messages.push(format!(
             "提供商「{provider}」对模型 {model_label} 的共享冷却已解除（账号「{label}」请求成功）"
         ));
