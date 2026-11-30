@@ -360,22 +360,20 @@ fn cooldown_cap_recovery_events_name_the_scope_that_was_cleared() {
     assert_eq!(events(cleared(false, false, false), true), account);
 
     // 只解除了本家对这个模型的共享冷却
-    assert_eq!(
-        events(cleared(false, true, false), false),
-        [format!("提供商「{provider}」对模型 m-cap 的共享冷却已解除（账号「主号」请求成功）")]
-    );
+    let model_shared = format!("提供商「{provider}」对模型 m-cap 的共享冷却已解除（账号「主号」请求成功）");
+    assert_eq!(events(cleared(false, true, false), false), [model_shared.clone()]);
 
-    // 整家的共享条目被解除：说的是「对全部模型的那一条」，不再单说这个模型；
-    // 也不说「全部模型恢复可用」——按模型的共享条目或账号级冷却可能还在
-    let whole = [format!("提供商「{provider}」对全部模型的共享冷却已解除（账号「主号」请求成功）")];
-    assert_eq!(events(cleared(false, false, true), false), whole);
-    assert_eq!(events(cleared(false, true, true), false), whole);
+    // 整家的共享条目被解除：说的是「对全部模型的那一条」；不说「全部模型恢复可用」——
+    // 按模型的共享条目或账号级冷却可能还在
+    let whole = format!("提供商「{provider}」对全部模型的共享冷却已解除（账号「主号」请求成功）");
+    assert_eq!(events(cleared(false, false, true), false), [whole.clone()]);
 
-    // 账号级与共享的同时解除：各报一条
-    let both = events(cleared(true, false, true), false);
-    assert_eq!(both.len(), 2, "两层各解除了一样，就该各报一条：{both:?}");
-    assert_eq!(both[0], account[0]);
-    assert_eq!(both[1], whole[0]);
+    // 清掉几样就报几条：整家的与本模型的两条共享条目同时在（旧数据 / 导入才有的形状）
+    assert_eq!(events(cleared(false, true, true), false), [whole.clone(), model_shared.clone()]);
+    // 账号级与整家的同时解除
+    assert_eq!(events(cleared(true, false, true), false), [account[0].clone(), whole.clone()]);
+    // 三样同时解除
+    assert_eq!(events(cleared(true, true, true), false), [account[0].clone(), whole, model_shared]);
 
     // 什么都没解除：不发事件
     assert!(events(cleared(false, false, false), false).is_empty());
