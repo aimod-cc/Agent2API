@@ -62,7 +62,7 @@ use crate::server::core::protocol::ai_sdk_ndjson::ChatFromAiSdkNdjsonStream;
 /// 空闲超时」在流式路径由 `ForwardStream` 补错误帧收尾、在聚合路径转 502，
 /// 与 chat 路径的错误语义逐条相同。
 pub struct AnthropicToChatStream {
-    /// 上游字节流（已描述错误、已装空闲守卫）
+    /// 上游字节流（已描述错误、已装空闲守卫；翻译器到了终态就换成空流，当场放掉上游）
     inner: futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>>,
     /// 协议状态机（上游事件 → chat 帧）
     machine: ChatFromAnthropicStream,
@@ -136,8 +136,12 @@ impl Stream for AnthropicToChatStream {
                     }
                     // 转换器到了终态（收到 message_stop，或单行超限折出错误帧）：收尾帧与
                     // [DONE] 已在 pending 里，不必再等上游自己结束 —— 继续读只会让上游连接
-                    // 与请求槽位被占着，上游持续发送时空闲守卫也不会触发。
+                    // 与请求槽位被占着，上游持续发送时空闲守卫也不会触发。上游当场放掉，
+                    // 不等壳被下游放掉（下游停读时壳会一直活着）；pending 吐完即返回 None。
                     self.upstream_done = self.machine.is_finished();
+                    if self.upstream_done {
+                        self.inner = futures::stream::empty::<Result<Bytes, std::io::Error>>().boxed();
+                    }
                 }
                 Poll::Ready(Some(Err(error))) => {
                     self.upstream_done = true;
@@ -166,7 +170,7 @@ impl Stream for AnthropicToChatStream {
 /// 一起交进来，成败由这台状态机折出的错误帧表达（聚合器据此转 502、
 /// 流式路径原样把错误帧透给客户端）。
 pub struct AiSdkNdjsonToChatStream {
-    /// 上游字节流（已描述错误、已装空闲守卫）
+    /// 上游字节流（已描述错误、已装空闲守卫；翻译器到了终态就换成空流，当场放掉上游）
     inner: futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>>,
     /// 协议状态机（上游 NDJSON 事件 → chat 帧）
     machine: ChatFromAiSdkNdjsonStream,
@@ -241,8 +245,12 @@ impl Stream for AiSdkNdjsonToChatStream {
                     }
                     // 转换器到了终态（收到 finish，或单行超限折出错误帧）：收尾帧与 [DONE]
                     // 已在 pending 里，不必再等上游自己结束 —— 继续读只会让上游连接与
-                    // 请求槽位被占着，上游持续发送时空闲守卫也不会触发。
+                    // 请求槽位被占着，上游持续发送时空闲守卫也不会触发。上游当场放掉，
+                    // 不等壳被下游放掉（下游停读时壳会一直活着）；pending 吐完即返回 None。
                     self.upstream_done = self.machine.is_finished();
+                    if self.upstream_done {
+                        self.inner = futures::stream::empty::<Result<Bytes, std::io::Error>>().boxed();
+                    }
                 }
                 Poll::Ready(Some(Err(error))) => {
                     self.upstream_done = true;

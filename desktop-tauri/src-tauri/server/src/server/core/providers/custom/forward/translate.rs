@@ -115,8 +115,12 @@ impl futures::Stream for ProtocolTranslateStream {
                     }
                     // 翻译器到了终态：错误帧与 [DONE] 已经在 pending 里，不必再等上游
                     // 自己结束 —— 继续读只会让上游连接与请求槽位被占着，上游持续发送时
-                    // 空闲守卫也不会触发。先把 pending 吐完即返回 None，上游随包装层放掉。
+                    // 空闲守卫也不会触发。上游当场放掉，不等包装层被下游放掉（下游停读时
+                    // 它会一直活着）；之后把 pending 吐完即返回 None。
                     self.upstream_done = self.machine.is_finished();
+                    if self.upstream_done {
+                        self.inner = futures::stream::empty::<Result<bytes::Bytes, std::io::Error>>().boxed();
+                    }
                 }
                 std::task::Poll::Ready(Some(Err(error))) => {
                     self.upstream_done = true;
