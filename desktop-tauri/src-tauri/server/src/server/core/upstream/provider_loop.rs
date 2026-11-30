@@ -2609,19 +2609,32 @@ pub(super) async fn cap_cleared(
     }
 }
 
-/// 请求成功后要上报的恢复事件文案。
+/// 请求成功后要上报的恢复事件文案，按实际解除的范围分条。
+///
+/// 共享冷却挡的是这一家的全部账号，解除它不是「这个账号恢复了」；整家的条目
+/// （`@provider`）被解除时全部模型都恢复，不再单说这个模型。
 pub(super) fn recovered_event_messages(
     cleared: ClearedCooldown,
     model_limit: bool,
     label: &str,
     model_label: &str,
-    _provider: &str,
+    provider: &str,
 ) -> Vec<String> {
-    if cleared.any() || model_limit {
-        vec![format!("账号「{label}」对模型 {model_label} 已恢复可用")]
-    } else {
-        Vec::new()
+    let mut messages = Vec::new();
+    if cleared.account || model_limit {
+        messages.push(format!("账号「{label}」对模型 {model_label} 已恢复可用"));
     }
+    let provider = crate::server::core::providers::label_of(provider);
+    if cleared.provider {
+        messages.push(format!(
+            "提供商「{provider}」的共享冷却已解除，全部模型恢复可用（账号「{label}」请求成功）"
+        ));
+    } else if cleared.model {
+        messages.push(format!(
+            "提供商「{provider}」对模型 {model_label} 的共享冷却已解除（账号「{label}」请求成功）"
+        ));
+    }
+    messages
 }
 
 /// 上游请求体里的模型名（缺失/非字符串给空串，与改造前一致）

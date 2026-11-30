@@ -156,12 +156,6 @@ pub(crate) struct ClearedCooldown {
     pub provider: bool,
 }
 
-impl ClearedCooldown {
-    pub fn any(self) -> bool {
-        self.account || self.model || self.provider
-    }
-}
-
 impl AccountStore {
     pub(crate) fn mark_policy_cooldown(&self, account_id: &str, model: &str, scope: CooldownScope,
         status: i32, code: Option<i64>, reset_at: Option<i64>, message: &str, rule: &ErrorRule, floor_ms: u64) -> Option<Value> {
