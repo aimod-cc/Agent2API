@@ -129,8 +129,9 @@ impl futures::Stream for ProtocolTranslateStream {
 
 #[cfg(test)]
 mod tests {
-    //! 翻译器进入终态（这里是单行超限）之后，包装层要立刻停读上游：错误帧和
-    //! `[DONE]` 已经发给客户端，上游连接和请求槽位不该再被占着等它自己结束。
+    //! 翻译器进入终态（这里是单行超限）之后，包装层要立刻停读上游并把它放掉：
+    //! 错误帧和 `[DONE]` 已经发给客户端，上游连接和请求槽位不该再被占着等它自己结束，
+    //! 也不该等到包装层被下游放掉——下游停读时包装层会一直活着。
     use super::*;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -224,8 +225,9 @@ mod tests {
         assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
         assert!(!output.contains("after"), "终态之后上游的内容不该再下发");
         assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
-        drop(stream);
-        assert!(dropped.load(Ordering::SeqCst), "包装层结束后应放掉上游");
+        // 包装层还被持有（下游停读时它会一直活着）：上游也必须已经放掉
+        assert!(dropped.load(Ordering::SeqCst), "翻译器到了终态就该放掉上游，不等包装层被下游放掉");
+        assert!(stream.machine.is_finished(), "上游是在翻译器的终态被放掉的");
     }
 
     /// Anthropic 兼容模式：同上。
@@ -238,7 +240,8 @@ mod tests {
         assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
         assert!(!output.contains("after"), "终态之后上游的内容不该再下发");
         assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
-        drop(stream);
-        assert!(dropped.load(Ordering::SeqCst), "包装层结束后应放掉上游");
+        // 包装层还被持有（下游停读时它会一直活着）：上游也必须已经放掉
+        assert!(dropped.load(Ordering::SeqCst), "翻译器到了终态就该放掉上游，不等包装层被下游放掉");
+        assert!(stream.machine.is_finished(), "上游是在翻译器的终态被放掉的");
     }
 }

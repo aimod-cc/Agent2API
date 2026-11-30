@@ -468,8 +468,9 @@ impl Stream for AntigravityToChatStream {
 
 #[cfg(test)]
 mod tests {
-    //! 翻译器进入终态（这里是单行超限）之后，壳要立刻停读上游：错误帧和 `[DONE]`
-    //! 已经交给下游，上游连接和请求槽位不该再被占着等它自己结束。
+    //! 翻译器进入终态（这里是单行超限）之后，壳要立刻停读上游并把它放掉：错误帧和
+    //! `[DONE]` 已经交给下游，上游连接和请求槽位不该再被占着等它自己结束，也不该
+    //! 等到壳被下游放掉——下游停读时壳会一直活着。
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -561,8 +562,9 @@ mod tests {
         assert!(output.contains(LINE_TOO_LONG_MESSAGE), "超限要折出错误帧");
         assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
         assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
-        drop(shell);
-        assert!(dropped.load(Ordering::SeqCst), "壳结束后应放掉上游");
+        // 壳还被持有（下游停读时它会一直活着）：上游也必须已经放掉
+        assert!(dropped.load(Ordering::SeqCst), "翻译器到了终态就该放掉上游，不等壳被下游放掉");
+        assert!(shell.machine.is_finished(), "上游是在翻译器的终态被放掉的");
     }
 
     /// AI SDK NDJSON 壳：同上。
@@ -581,7 +583,8 @@ mod tests {
         assert!(output.contains(LINE_TOO_LONG_MESSAGE), "超限要折出错误帧");
         assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
         assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
-        drop(shell);
-        assert!(dropped.load(Ordering::SeqCst), "壳结束后应放掉上游");
+        // 壳还被持有（下游停读时它会一直活着）：上游也必须已经放掉
+        assert!(dropped.load(Ordering::SeqCst), "翻译器到了终态就该放掉上游，不等壳被下游放掉");
+        assert!(shell.machine.is_finished(), "上游是在翻译器的终态被放掉的");
     }
 }
