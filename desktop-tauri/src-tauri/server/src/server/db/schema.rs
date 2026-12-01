@@ -366,7 +366,11 @@ pub fn is_reserved(key: &str) -> bool {
 /// 请求日志新增「积分」列读它。与 token 四列刻意不同：这一列**可空 REAL** ——
 /// `NULL` = 这一家没上报（旧行 / 不提供该读数），0 = 确实零消耗；用 0 兜底会
 /// 把「没读到」画成「花了 0 积分」，比缺一列更难排查。
-pub const SCHEMA_VERSION: i64 = 39;
+///
+/// ── 版本 40：补齐报表覆盖索引 ────────────────────────────────
+/// 趋势查询读取完成状态、错误与输出 Token，来源筛选还需要 `origin`。
+/// 重建 v15 的索引以覆盖这些列，避免在共享连接锁内逐行读取请求明细。
+pub const SCHEMA_VERSION: i64 = 40;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1116,6 +1120,7 @@ fn apply_version(
         37 => conn.execute_batch(include_str!("schema_request_protocol.sql")),
         38 => conn.execute_batch(include_str!("schema_api_key_usage.sql")),
         39 => conn.execute_batch(include_str!("schema_request_speed.sql")),
+        40 => conn.execute_batch(include_str!("schema_summary_index.sql")),
         _ => Ok(()),
     }
 }

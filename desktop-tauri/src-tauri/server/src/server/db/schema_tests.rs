@@ -80,6 +80,98 @@ fn migration_failure_does_not_advance_the_version_and_can_be_retried() {
 }
 
 #[test]
+fn v39_summary_index_upgrade_covers_report_queries_and_preserves_results() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=39 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 39).unwrap();
+    conn.execute_batch(
+        "INSERT INTO requests (ts, model, upstream_model, status, error, is_test, origin,
+                               total_tokens, cache_read_tokens, prompt_tokens, completion_tokens)
+         VALUES (100, 'test', 'wire', 200, NULL, 1, 'gateway', 10, 2, 7, 3),
+                (200, 'running', 'wire', 0, NULL, 0, 'gateway', 10, 2, 7, 3),
+                (300, 'ok', 'wire', 200, NULL, 0, 'gateway', 10, 2, 7, 3),
+                (400, 'failed', 'wire', 500, NULL, 0, 'gateway', 10, 2, 6, 4),
+                (500, 'interrupted', 'wire', 200, '', 0, 'gateway', 10, 2, 5, 5),
+                (600, 'local', 'wire', 201, NULL, 0, 'local_direct', 10, 2, 4, 6),
+                (99, 'old', 'wire', 200, NULL, 0, 'gateway', 10, 2, 7, 3),
+                (901, 'future', 'wire', 200, NULL, 0, 'gateway', 10, 2, 7, 3);",
+    )
+    .unwrap();
+
+    // Keep the projection and predicates aligned with cache_report::select_summary_rows.
+    let summary_sql = "SELECT ts, model, upstream_model, total_tokens, cache_read_tokens, \
+                       prompt_tokens, completion_tokens, \
+                       (status >= 200 AND status < 300 AND error IS NULL) \
+                       FROM requests WHERE ts >= 100 AND ts <= 900 \
+                       AND is_test = 0 AND status <> 0";
+    let select = |sql: &str| {
+        let mut rows = conn
+            .prepare(sql)
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, bool>(7)?,
+                ))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        rows.sort_unstable();
+        rows
+    };
+    let before = select(summary_sql);
+    assert_eq!(
+        before,
+        [(300, 3, true), (400, 4, false), (500, 5, false), (600, 6, true)]
+    );
+
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), SCHEMA_VERSION);
+    assert_eq!(select(summary_sql), before);
+    for (origin_clause, expected, expected_cache) in [
+        ("", before.clone(), (8, 22)),
+        (" AND origin = 'gateway'", before[..3].to_vec(), (6, 18)),
+        (" AND origin = 'local_direct'", before[3..].to_vec(), (2, 4)),
+    ] {
+        let sql = format!("{summary_sql}{origin_clause}");
+        assert_eq!(select(&sql), expected);
+        // The cache-window aggregate also runs under the shared database lock.
+        let cache_sql = format!(
+            "SELECT COALESCE(SUM(CASE WHEN ts >= 300 THEN cache_read_tokens END), 0), \
+             COALESCE(SUM(CASE WHEN ts >= 300 THEN prompt_tokens END), 0) \
+             FROM requests WHERE ts >= 100 AND ts <= 900 AND is_test = 0{origin_clause}"
+        );
+        let cache: (i64, i64) = conn
+            .query_row(&cache_sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        assert_eq!(cache, expected_cache);
+        for query in [&sql, &cache_sql] {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+                .unwrap()
+                .query_map([], |row| row.get(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(
+                plan.iter()
+                    .any(|step| step.contains("USING COVERING INDEX idx_requests_summary")),
+                "query={query}, plan={plan:?}"
+            );
+        }
+    }
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM requests", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 8);
+}
+
+#[test]
 fn v36_migrates_local_direct_antigravity_requests_and_daily_provider_stats() {
     let conn = Connection::open_in_memory().unwrap();
     let mut cleaned = 0;
