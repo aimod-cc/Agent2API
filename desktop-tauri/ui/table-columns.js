@@ -188,7 +188,17 @@
       id: 'fetch-models-custom',
       mode: 'table',
       root: '#fm-table-custom',
-      columns: ['pick', 'model', 'state'].map(key => ({ key })),
+      columns: [
+        { key: 'pick', minWidth: 42 },
+        { key: 'model', minWidth: 160 },
+        { key: 'state', minWidth: 88 },
+        { key: 'op', minWidth: 74 },
+      ],
+      columnsOf() {
+        const root = document.querySelector(this.root);
+        if (!root) return this.columns;
+        return this.columns.filter(column => Boolean(root.querySelector(`th[data-col="${column.key}"]`)));
+      },
     },
     // 自动维护「执行明细」弹窗的表（ui-shared/maintenance-details.tsx 动态创建，关闭即移除）。
     {

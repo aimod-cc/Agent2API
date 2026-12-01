@@ -45,7 +45,7 @@
     if (!internals || typeof internals.invoke !== 'function') {
       throw new Error(wbI18n.t('桌面运行时不可用（Tauri 未初始化）'));
     }
-    return internals.invoke('api_request', { request: { method, path, body } });
+    return internals.invoke('api_request', { connection: window.wbServerConnection, request: { method, path, body } });
   }
 
   /** 一条活动 → 给人看的一行。状态用中文，但保留上游原码（排障时要对得上）。 */

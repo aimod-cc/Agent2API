@@ -1,12 +1,12 @@
 import * as React from 'react'
 import { Badge, Button, Progress, Switch } from '@ui'
-import { errorMessage, formatSize, formatTime, pluginDescription, pluginName } from './plugins-shared'
+import { errorMessage, formatSize, formatTime, packLoadFailed, pluginDescription, pluginName } from './plugins-shared'
 import { summarizeNetworkError } from '../../../ui-shared/updates'
 import type { HostState, PackInstallSource, PackSummary, PluginOperation, PluginUpdate, StorePlugin } from './plugins-types'
 import { t } from '../i18n'
 import { PluginInstallButton, PluginSettingsButton, PluginStoreItem, type PluginCardSelection, type PluginViewMode } from '../../../ui-shared/plugins-store'
 import { requestPluginDiagnostics, usePluginLoadStatus } from '../../../ui-shared/plugin-startup-view'
-import { pluginFailed } from '../../../ui-shared/plugin-startup'
+import { pluginInstallFailure } from '../../../ui-shared/plugins'
 
 export function packSourceLabel(source: PackInstallSource | undefined, signed: boolean): string {
   if (source?.kind === 'community_wasm') return t('社区')
@@ -44,6 +44,22 @@ export function OperationProgress({ operation }: { operation: PluginOperation })
   </div>
 }
 
+export function PluginInstallHistory({ operation }: { operation?: PluginOperation }) {
+  if (!operation || operation.active) return null
+  const failed = operation.stage === 'failed' || Boolean(operation.error || operation.hostError)
+  if (!failed && !operation.done) return null
+  const detail = failed ? pluginInstallFailure(operation, t, true) : errorMessage(operation.result?.installNotice)
+  return <div className='text-[12px] text-muted-foreground'>
+    <div className='flex flex-wrap items-baseline gap-x-2 gap-y-1'>
+      <span className='font-medium text-foreground'>{t('最近安装')}</span>
+      {operation.updatedAt > 0 ? <span>{formatTime(operation.updatedAt)}</span> : null}
+      {operation.version ? <span className='tabular-nums'>v{operation.version}</span> : null}
+      <span>{failed ? t('未完成') : t('成功')}</span>
+    </div>
+    {detail ? <p className='m-0 mt-1 whitespace-pre-wrap break-words'>{detail}</p> : null}
+  </div>
+}
+
 export function PluginUpdateDetails({ pack, update, operation, disabled, onUpdate, onNotes }: {
   pack: PackSummary
   update?: PluginUpdate
@@ -76,9 +92,7 @@ export function PluginUpdateDetails({ pack, update, operation, disabled, onUpdat
     </div>
     {update?.reason && (update.error || required) ? <div className='text-[12px] text-destructive'>{summarizeNetworkError(update.reason, t).summary}</div> : null}
     {!pack.entryPresent ? <p className='m-0 text-[12px] text-destructive'>{t('插件包的可执行文件不在磁盘上（可能被手工删除或移动），请重新安装。')}</p> : null}
-    {operation?.error ? <p className='m-0 text-[12px] text-destructive'>{errorMessage(operation.error)}</p> : null}
-    {operation?.hostError ? <p className='m-0 text-[12px] text-warning'>{operation.hostError}</p> : null}
-    {operation?.active ? <OperationProgress operation={operation} /> : null}
+    {operation?.active ? <OperationProgress operation={operation} /> : <PluginInstallHistory operation={operation} />}
   </div>
 }
 
@@ -133,7 +147,6 @@ export const StorePluginCard = React.memo(function StorePluginCard({
     feedback={<>
       {item.version && !platform ? <p className='m-0 text-[12px] text-warning'>{t('当前平台暂无包')}</p> : null}
       {item.error ? <div className='text-[12px] text-destructive'>{summarizeNetworkError(item.reason, t).summary}</div> : null}
-      {operation?.error ? <p className='m-0 text-[12px] text-destructive'>{errorMessage(operation.error)}</p> : null}
       {operation?.active ? <OperationProgress operation={operation} /> : null}
     </>} />
 })
@@ -162,7 +175,9 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
   const startup = usePluginLoadStatus(pack.id, pack.startup)
   const packHost = pack.host === undefined ? host : pack.host
   const legacy = pack.supportState === 'legacy_unsupported'
-  const running = !legacy && pack.enabled && packHost?.running === true && pack.entryPresent && !pack.updateRequired
+  const running = !legacy && pack.enabled && (packHost?.ready ?? packHost?.running) === true && pack.entryPresent && !pack.updateRequired
+  const loadFailed = pack.enabled && packLoadFailed(startup, packHost)
+  const loadError = loadFailed ? (startup ? startup.error : packHost?.lastError) : null
   const name = pluginName(pack.id, store?.name || pack.name)
   const singleOverridden = !legacy && pack.providers.length === 1 && Boolean(pack.providers[0]?.overriddenBy)
   const multiProvider = pack.providers.length > 1
@@ -185,7 +200,7 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
     downloads={store?.downloads}
     status={!pack.enabled ? 'disabled' : running ? 'running' : 'unavailable'} startup={startup} selection={resolvedSelection}
     onDetails={handleDetails}
-    footerAction={pack.enabled && (pluginFailed(startup) || startup?.phase === 'blocked' || (!startup && packHost?.lastError))
+    footerAction={loadFailed
       ? <Button variant='link' size='xs' onClick={() => requestPluginDiagnostics(pack.id)}>{t('加载诊断')}</Button> : null}
     providerCount={multiProvider ? pack.providers.length : undefined}
     enabledCount={multiProvider ? (legacy ? 0 : pack.providers.filter(provider => provider.enabled && !provider.overriddenBy).length) : undefined}
@@ -208,11 +223,7 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
         {pack.compatibilityError || t('插件与当前网关的公共接口不兼容，暂未加载。')}
         <Button variant='link' size='xs' onClick={handleSettings}>{t('查看详情')}</Button>
       </p> : null}
-      {update?.error && !update.catalogError && !pack.updateRequired ? <div className='text-[12px] text-destructive'>{summarizeNetworkError(update.reason, t).summary}</div> : null}
-      {operation?.error ? <p className='m-0 break-words text-[12px] text-destructive'>{errorMessage(operation.error)}</p> : null}
-      {pack.enabled && (startup ? (pluginFailed(startup) || startup.phase === 'blocked') && startup.error : packHost?.lastError)
-        ? <p className='m-0 line-clamp-2 break-words text-[12px] text-destructive'>{startup?.error || packHost?.lastError}</p> : null}
-      {operation?.hostError ? <p className='m-0 break-words text-[12px] text-warning'>{operation.hostError}</p> : null}
+      {loadError ? <p className='m-0 line-clamp-2 break-words text-[12px] text-destructive'>{loadError}</p> : null}
       {operation?.active ? <OperationProgress operation={operation} /> : null}
     </>} />
 })

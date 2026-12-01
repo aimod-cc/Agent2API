@@ -199,6 +199,7 @@ pub(super) async fn forward(
         protocol,
         route_model.unwrap_or(requested),
         stream,
+        native::StreamStart::CheckResponses,
         telemetry.clone(),
         slot,
         connections,

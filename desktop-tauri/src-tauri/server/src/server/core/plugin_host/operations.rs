@@ -19,6 +19,12 @@ use policy::InstallPolicy;
 
 static OPERATION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchTimeout {
+    pub running_version: Option<String>,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Operation {
@@ -36,6 +42,8 @@ pub struct Operation {
     pub required_version: Option<String>,
     pub error: Option<String>,
     pub host_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub switch_timeout: Option<SwitchTimeout>,
     pub updated_at: i64,
     pub result: Option<Value>,
 }
@@ -93,8 +101,8 @@ impl Drop for OperationGuard {
 fn mutate(id: &str, update: impl FnOnce(&mut Operation)) {
     if let Ok(mut tasks) = tasks().lock() {
         if let Some(task) = tasks.get_mut(id) {
-            update(task);
             task.updated_at = logging::now_ms();
+            update(task);
         }
     }
 }
@@ -158,6 +166,9 @@ pub fn snapshot_with_states(states: &HashMap<String, task_state::TaskState>) -> 
             operation.active = false;
             operation.stage = "failed".to_string();
             operation.error = Some("上次插件安装中断，请重试".to_string());
+        } else {
+            // 旧记录里的 updatedAt 是最后一次进度的时间，任务排期另存了真正的结束时间。
+            operation.updated_at = operation.updated_at.max(state.last_run_at);
         }
         operation.result = None;
         operations.insert(id.to_string(), operation);

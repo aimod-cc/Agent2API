@@ -1,3 +1,5 @@
+import { hasServerSettings, target } from './desktop-connection'
+import { DesktopServers } from './desktop-servers'
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { flushSync } from 'react-dom'
@@ -644,7 +646,7 @@ function DisplayPane() {
         </CardContent>
       </Card>
 
-      <GraphicsSettingsPanel />
+      {!target() && <GraphicsSettingsPanel />}
 
       <Card render={<section />} className='panel'>
         <PanelHead title={t('语言设置')} tip={TIPS.displayLanguage} />
@@ -1743,6 +1745,7 @@ function useAdminPanels(category: string): Set<string> {
         }).__TAURI_INTERNALS__
         if (!internals?.invoke) return
         const result = await internals.invoke('api_request', {
+      connection: window.wbServerConnection,
           request: { method: 'GET', path: '/api/plugins', body: null },
         })
         const envelope = result as { data?: { adminPanels?: string[] } } | null
@@ -1819,6 +1822,7 @@ function SettingsPage() {
       </div>
 
       <div className='settings-panes' ref={panesRef}>
+        {hasServerSettings() && snap.category === 'server' && <div className='settings-pane active' data-cat='server'><DesktopServers /></div>}
         <div className={paneClass('general')} data-cat='general'>
           <GeneralPane snap={snap} />
         </div>
@@ -1829,7 +1833,7 @@ function SettingsPage() {
           <DisplayPane />
         </div>
         <div className={paneClass('gateway')} data-cat='gateway'>
-          <NetworkAccessPanel snap={snap} />
+          {!target() && <NetworkAccessPanel snap={snap} /> }
           {/* 图片兼容已搬到「路由 → 特殊请求路由 → 图片兼容」：它与账号路由是同一层
               （都在模型解析时改写请求），留在设置页会让「改哪只模型」散落在两处。 */}
           <ClientIdentificationPanel api={clientIdentificationApi} t={t} active={snap.category === 'gateway'} />

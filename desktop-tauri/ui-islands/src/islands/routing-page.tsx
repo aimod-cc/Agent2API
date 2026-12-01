@@ -1,3 +1,4 @@
+import { target } from './desktop-connection'
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
@@ -319,7 +320,7 @@ export function RoutingPage() {
           specialKey === 'vision' ? <VisionSpecialPanel editor={visionEditor} /> :
             specialKey === 'title' ? <TitleSpecialPanel editor={titleEditor} /> :
               groups.selected ? <RoutingGroupPanel key={groups.selected} editor={groups} accounts={replay.workspace?.accounts || workspace?.accounts || []}
-                reserved={reserved} baseUrl={host().wbPortPanel?.gatewayBase() || `http://127.0.0.1:${workspace?.gateway.port || 3065}`}
+                reserved={reserved} baseUrl={target()?.base || host().wbPortPanel?.gatewayBase() || `http://127.0.0.1:${workspace?.gateway.port || 3065}`}
                 globalPriority={workspace?.globalSettings?.routingPriority || workspace?.settings.routingPriority || 'sticky'}
                 onAccount={accountSettings} sorting={sorting} now={replay.now} onSort={groupSettings} lastUsed={modelLastUsed}
                 parallelSettings={parallelView?.settings || null} onOpenParallel={openParallel} onSaveParallel={saveQuickParallel}
