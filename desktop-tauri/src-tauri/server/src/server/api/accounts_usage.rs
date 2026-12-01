@@ -108,5 +108,5 @@ pub async fn accounts_usage_snapshot(state: &ServerState, query: &str) -> Respon
         };
         return crate::server::core::blocking::in_place(|| ok_json(super::accounts_usage_snapshot::snapshot(state.store(), &ids)));
     }
-    ok_json(usage_query::snapshot(state.store()))
+    crate::server::core::blocking::in_place(|| ok_json(usage_query::snapshot(state.store())))
 }

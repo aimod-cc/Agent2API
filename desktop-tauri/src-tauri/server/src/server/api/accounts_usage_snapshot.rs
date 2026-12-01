@@ -12,19 +12,20 @@ pub(super) fn snapshot(store: &AccountStore, ids: &[String]) -> Value {
     accounts.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
     accounts.dedup_by(|left, right| left["id"] == right["id"]);
     let now = crate::server::logging::now_ms();
+    let records = usage_records::cached_snapshot();
     let mut at = 0;
     let mut results = Vec::new();
     for account in &accounts {
         if account["isGuest"] == true { continue; }
         let id = routing::account_id(account).unwrap_or("");
-        let record = usage_records::load(id);
+        let Some(record) = records.get(id) else { continue; };
         at = at.max(record.last_attempt_at);
         let stale = !record.query_config.is_empty() && account["usageConfigKey"].as_str() != Some(record.query_config.as_str());
         if let Some(error) = record.error.as_deref() {
             results.push(json!({ "id": id, "name": account["name"], "usage": null, "error": error,
                 "code": record.code, "diagnostics": record.diagnostics, "at": record.last_attempt_at, "lastUsage": record.usage,
                 "lastSuccessAt": record.last_success_at, "requestId": record.query_request_id, "stale": stale }));
-        } else if let Some(usage) = record.usage {
+        } else if let Some(usage) = record.usage.as_ref() {
             results.push(json!({ "id": id, "name": account["name"], "usage": usage, "error": null,
                 "at": record.last_attempt_at, "lastSuccessAt": record.last_success_at, "requestId": record.query_request_id, "stale": stale }));
         }

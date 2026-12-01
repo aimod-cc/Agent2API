@@ -210,6 +210,11 @@ fn refresh_inner(accounts: &[serde_json::Value], replace: bool) {
         }
     }
     let mut slot = match slot().lock() { Ok(slot) => slot, Err(_) => return };
+    if queries.is_empty() {
+        if replace { slot.clear(); }
+        else { slot.retain(|(id, _), _| !ids.contains(&id.as_str())); }
+        return;
+    }
     let fresh = db.with(|conn| -> rusqlite::Result<Facts> {
         let watermark: i64 = conn.query_row("SELECT COALESCE(MAX(row_id), 0) FROM account_limiter_events", [], |row| row.get(0))?;
         let mut facts = Facts::new();
