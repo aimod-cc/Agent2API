@@ -132,6 +132,7 @@ export async function applyUserAgentAfterCreate(
   if (!internals?.invoke) return
   try {
     await internals.invoke('api_request', {
+      connection: window.wbServerConnection,
       request: {
         method: 'PATCH',
         path: `/api/accounts/${encodeURIComponent(accountId)}`,

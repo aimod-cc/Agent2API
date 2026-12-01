@@ -23,9 +23,9 @@ description: Agent2API（workbuddy）仓库的协作与发版规范 —— 分�
 | 环节 | 对应工程 / 地址 | 职责说明 |
 |---|---|---|
 | **主程序源码** | `aimod-cc/Agent2API`（当前仓库） | 源码、文档、`.github/workflows/build.yml`（推 `v*` tag 只做派发，不编译） |
-| **独立 WASM 插件源码** | `Agent2Providers` / `Agent2WebProviders`（子目录 `plugin/`） | 单提供商独立 WASM 包与 SDK；均支持单包 `wasm-build.yml`（`wasm-<id>-v*`）与批量 `build.yml`（`v*`）派发构建 |
+| **独立插件源码** | `Agent2Providers` / `Agent2WebProviders` / `Agent2TaskPlugins` / `Agent2LocalCollectors`（子目录 `plugin/`） | 单提供商独立 WASM 包与 SDK、定时任务插件与本机用量采集插件；分别通过 `wasm-build.yml`（`wasm-<id>-v*`）、`task-build.yml`（`task-<id>-v*`）、`collector-build.yml`（`collector-<id>-v*`）及批量 `build.yml`（`v*`）派发构建 |
 | **主程序构建仓库** | `Agent2Builder/agent2api-releases` | `release.yml` 构建全平台包，`publish-installers.yml` 校验安装包、镜像源码仓库并向官网后台上报发布，`docker.yml` 发布双架构镜像。**主程序签名密钥只在这里** |
-| **插件构建仓库** | `Agent2Builder/agent2api-providers-releases` | `wasm-release.yml` / `wasm-batch-release.yml` / `publish-wasm-artifacts.yml` 构建并签名 WASM 插件包、同步发布到官网后台 |
+| **插件构建仓库** | `Agent2Builder/agent2api-providers-releases` | `wasm-release.yml` / `wasm-batch-release.yml` / `task-release.yml` / `collector-release.yml` / `publish-wasm-artifacts.yml` 构建并签名各类型插件包、同步发布到官网后台 |
 | **官网、后台与 R2 / CDN** | `Agent2API-Website`（`agent2api.dev`）、`Agent2API-Admin`（`oyl.agent2api.dev`）、`cdn.agent2api.dev` | 接收 CI 带签名上报（`/api/ci/releases`、`/api/ci/plugins`），托管安装包与插件包，并生成 CDN feed（`cdn.agent2api.dev/agent2api/feeds/...`）供客户端优先读取，兜底走 `agent2api.dev/api/...` |
 
 ### 为什么这么分
@@ -312,7 +312,7 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 独立 WASM 插件不再打进主程序安装包，也不再发布五平台原生压缩包；单包与批量构建统一在 `Agent2Builder/agent2api-providers-releases` 完成（改版本、写日志与推 tag 同样适用「先问人、后推送」两条红线）：
 
 0. **先扫描实际有改动的包并核对跨仓库依赖**：
-   - 运行 `node scripts/release-plugins.mjs`（或 `npm run release:plugins`）一次巡检 `plugin/Agent2Providers` 与 `plugin/Agent2WebProviders`：对比每个 `wasm/<id>` 自上次 `wasm-<id>-v*` tag 以来的源码改动、共享模块依赖（`wasm/sdk`、`*-common`、`#[path = "..."]` 跨目录引用）以及是否声明了最新主程序才支持的新宿主能力。
+   - 运行 `node scripts/release-plugins.mjs`（或 `npm run release:plugins`）一次巡检 `plugin/Agent2Providers`、`plugin/Agent2WebProviders`、`plugin/Agent2TaskPlugins` 与 `plugin/Agent2LocalCollectors`：对比每个子包自上次发版 tag 以来的源码改动、共享模块依赖（`wasm/sdk`、`sdk`、`*-common`、`#[path = "..."]` 跨目录引用）以及是否声明了最新主程序才支持的新宿主能力。
    - **只发有改动的包**：不要对未改动插件顺手打新包；多插件同轮发版时，每个单包提交与 `git tag` 各自写**只属于本插件**的「核心更新 / 其他更新」日志，不把无关插件内容混入。
    - **先后依赖顺序（联动必看）**：
      - 若本次网页插件用到 `Agent2Providers/wasm/sdk` 的新改动，**必须先提交并推送 `Agent2Providers` 的 `beta` 分支**，再推 `Agent2WebProviders` 的单包 tag（网页单包工作流默认按 `sdk_ref=beta` 检出上游 SDK）。
@@ -355,7 +355,7 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 | 仓库 | 归属账号 / `gh auth token --user` | 常见动作 |
 |---|---|---|
 | `aimod-cc/Agent2API` | `aimod-cc` | 推主程序分支 / tag、查看源码仓库 CI、查看镜像 Release |
-| `ProvidersPlugin/Agent2Providers`、`ProvidersPlugin/Agent2WebProviders` | `aimodcc` | 推插件 `beta` / `main` / tag、手动触发 `wasm-build.yml` |
+| `ProvidersPlugin/Agent2Providers`、`Agent2WebProviders`、`Agent2TaskPlugins`、`Agent2LocalCollectors` | `aimodcc` | 推插件 `beta` / `main` / tag、手动触发单包构建工作流 |
 | `Agent2Builder/agent2api-releases`、`Agent2Builder/agent2api-providers-releases` | `Agent2Builder` | 查看构建 run、检查双边产物 Release、补跑 `publish-installers.yml` |
 
 推送插件标签或核对 CDN 目录时，直接使用 `node scripts/release-plugins.mjs push-tags --yes` / `verify` 会自动绑定对应账号凭据与 GitHub 代理。

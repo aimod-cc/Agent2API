@@ -130,6 +130,7 @@
       return Promise.reject(new Error(wbI18n.t('桌面运行时不可用（Tauri 未初始化）')));
     }
     return internals.invoke('api_request', {
+        connection: window.wbServerConnection,
       request: { method, path, body: body === undefined ? null : body },
     });
   }

@@ -668,6 +668,7 @@ pub(super) async fn execute_single_target_for_parallel(
                         crate::server::core::protocol::native::WireProtocol::Responses,
                         &model,
                         ctx.stream,
+                        super::native::StreamStart::Immediate,
                         branch_telemetry.clone(),
                         &mut no_slot,
                         &mut branch_connections,

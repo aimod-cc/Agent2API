@@ -295,11 +295,11 @@ export function LocalCollectorsSection({
           <EmptyDescription>
             {keyword || status !== 'all'
               ? t('切换筛选条件或调整搜索词后再查看。')
-              : t('本机采集插件运行在离线只读沙箱中，不联网、不改写文件。可以从本地安装采集插件 zip 包。')}
+              : t('本机采集插件运行在离线只读沙箱中，不联网、不改写文件。可通过右上角更多操作安装本地采集插件包。')}
           </EmptyDescription>
           {!keyword && status === 'all' ? (
             <Button variant='outline' size='sm' className='mt-2' onClick={onFileInstall}>
-              {t('从本地安装采集插件')}
+              {t('安装插件')}
             </Button>
           ) : null}
         </Empty>
