@@ -5,7 +5,7 @@ import {
 import { PluginNotesDialog, type PluginNotes } from './plugins-notes'
 import { PluginPackSettingsDialog } from './plugins-pack-settings'
 import { PluginSettingsDialog, type PluginSettingsPaneId } from './plugins-settings'
-import { storeSourceLabel } from './plugins-cards'
+import { PluginInstallHistory, storeSourceLabel } from './plugins-cards'
 import { api, bridge, errorMessage, pluginDescription, pluginName } from './plugins-shared'
 import { PluginFileInstallDialog, type PluginFileInstallModel } from './plugins-file-install'
 import { PluginDetailsDialog, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
@@ -216,6 +216,7 @@ export function PluginsPageDialogs({
               </div>
             </div>
           ) : null}
+          <PluginInstallHistory operation={operations.find(operation => operation.id === detailsItem.id)} />
           {detailsItem.error ? <div className='text-warning'>{errorMessage(detailsItem.reason)}</div>
             : detailsItem.version && !detailsInstallable ? <p className='m-0 text-warning'>{t('当前平台暂无包')}</p> : null}
         </div>}

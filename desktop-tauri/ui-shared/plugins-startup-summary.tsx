@@ -25,7 +25,7 @@ export function PluginStartupSummary({ id, status: fallback, enabled, running = 
   const [retryError, setRetryError] = React.useState('')
   const unsupported = status?.phase === 'unsupported'
   const pending = enabled && pluginPending(status)
-  const failed = enabled && (pluginFailed(status) || status?.phase === 'blocked' || (!status && Boolean(error)))
+  const failed = enabled && (pluginFailed(status) || status?.phase === 'blocked' || (!status && !running && Boolean(error)))
   const ready = enabled && (status ? status.phase === 'ready' : running)
   const label = unsupported ? t('旧插件已停止支持') : !enabled ? t('已停用') : ready ? t('运行中') : failed && !status ? t('加载失败') : pluginPhaseLabel(status, t)
   const message = unsupported && status ? pluginPhaseDetail(status, t) : failed ? status ? pluginPhaseDetail(status, t) : error : ''

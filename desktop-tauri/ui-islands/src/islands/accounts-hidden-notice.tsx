@@ -23,6 +23,7 @@ async function removeRetiredProviderAccounts(provider: string): Promise<void> {
   const invoke = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: (command: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__?.invoke
   if (!invoke) throw new Error(t('桌面运行时不可用（Tauri 未初始化）'))
   const result = await invoke('api_request', {
+      connection: window.wbServerConnection,
     request: { method: 'POST', path: '/api/accounts/retired/remove', body: { provider } },
   })
   if (result && typeof result === 'object' && (result as { success?: boolean }).success === false) {

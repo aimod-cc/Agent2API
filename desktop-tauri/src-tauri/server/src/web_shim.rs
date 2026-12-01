@@ -45,6 +45,9 @@
 pub fn shim_js() -> &'static str {
     r#"(function () {
   'use strict';
+  // 桌面远端模式只借用浏览器端登录和文件流程；传输与凭证仍由绑定目标的桌面壳管理。
+  var desktop = window.workbuddyDesktop && window.workbuddyDesktop.target ? window.workbuddyDesktop : null;
+  var gatewayLocation = desktop ? new URL(desktop.target.base) : window.location;
 
   // ── 清掉登录页转来的放行标记（`?from=login`）─────────────
   // 服务端在 `/` 上会拦「会话无效的导航」并送回登录页（见
@@ -465,23 +468,23 @@ pub fn shim_js() -> &'static str {
   // （链接是面板自己拼的，用户没改过任何参数），所以在发起登录前先按同一
   // 口径检查面板地址，不满足就弹指引拦下，不送用户去授权页吃那句报错。
   function raccoonCallbackOriginProblem() {
-    var hostname = window.location.hostname;
-    var port = String(window.location.port || '');
+    var hostname = gatewayLocation.hostname;
+    var port = String(gatewayLocation.port || '');
     var loopback = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
-    if (window.location.protocol === 'http:' && loopback && port !== '') return null;
+    if (gatewayLocation.protocol === 'http:' && loopback && port !== '') return null;
     var reason;
-    if (window.location.protocol !== 'http:') {
+    if (gatewayLocation.protocol !== 'http:') {
       reason = '小浣熊授权页只接受 http:// 的回调地址，当前面板以 '
-        + window.location.protocol + ' 访问';
+        + gatewayLocation.protocol + ' 访问';
     } else if (!loopback) {
       reason = '小浣熊授权页只接受 127.0.0.1 / localhost 的回调地址，当前面板主机是 ' + hostname;
     } else {
       reason = '小浣熊授权页要求回调地址带显式端口，当前面板地址未带（默认端口访问）';
     }
-    var displayPort = port || (window.location.protocol === 'https:' ? '443' : '80');
+    var displayPort = port || (gatewayLocation.protocol === 'https:' ? '443' : '80');
     var html = '<div style="margin-bottom:10px;">小浣熊官方授权页只接受<strong>浏览器本机的回环地址</strong>'
       + '（127.0.0.1 / localhost，http 且带端口）作为登录回调；当前面板地址是 <code>'
-      + escapeHtml(window.location.origin) + '</code>，继续发起只会看到「授权链接无效」。</div>'
+      + escapeHtml(gatewayLocation.origin) + '</code>，继续发起只会看到「授权链接无效」。</div>'
       + '<div style="margin-bottom:6px;">可行的做法：</div>'
       + '<div style="margin-bottom:6px;">① 在打开面板的这台电脑上，改用 <code>http://localhost:'
       + escapeHtml(displayPort) + '</code> 访问面板后再登录；面板部署在别的机器时，先做端口转发'
@@ -508,12 +511,12 @@ pub fn shim_js() -> &'static str {
     if (problem) throw new Error(problem.reason);
     var authorizeUrl;
     try {
-      authorizeUrl = new URL(authUrl, window.location.href);
+      authorizeUrl = new URL(authUrl, gatewayLocation.href);
     } catch (error) {
       throw new Error('小浣熊授权地址无效，无法建立远程回调');
     }
     // 通用中转路由：网关只把查询串转给插件，参数名与协议形态由插件解释
-    var callbackUrl = new URL('/api/session/login/remote-callback', window.location.origin);
+    var callbackUrl = new URL('/api/session/login/remote-callback', gatewayLocation.origin);
     callbackUrl.searchParams.set('state', state);
     authorizeUrl.searchParams.set('login_source', 'web');
     authorizeUrl.searchParams.set('redirect', callbackUrl.toString());
@@ -700,7 +703,7 @@ pub fn shim_js() -> &'static str {
     // 到期前先把令牌换掉：这一步让「access 过期 → 401 → 续期」不再发生，
     // 也就没有那条每 2 小时一次的 401（见 `ensureFreshSession`）。
     // 只在首轮做：重试那一趟（retried=true）刚刚续过期，再判一次纯属多余。
-    if (!retried) await ensureFreshSession();
+    if (!desktop && !retried) await ensureFreshSession();
     var requestMethod = String(method).toUpperCase();
     var requestPath = '';
     try { requestPath = new URL(path, window.location.href).pathname; } catch (e) { /* 交给原请求处理无效路径 */ }
@@ -727,6 +730,12 @@ pub fn shim_js() -> &'static str {
       checkManagedFlow(loginOwner, requestPath === '/api/session/login/cancel');
       if (requestPath === '/api/session/login/interaction' && (loginOwner.readOnlyOnly || loginOwner.saved === null
         || loginOwner.saved === true || loginOwner.phase !== 'waiting')) throw new Error(MANAGED_SAVE_UNKNOWN);
+    }
+    if (desktop) {
+      var data = await desktop.remoteRequest(method, path, body, selectedKey);
+      if (requestGeneration !== managementGeneration && (noAuthReplay || managedRead)) throw new Error('管理会话已变化，请重新操作');
+      if (loginOwner && loginOwner.managed && requestPath.indexOf('/api/session/login/') === 0) checkManagedFlow(loginOwner, requestPath === '/api/session/login/cancel');
+      return data;
     }
     var headers = { 'Accept': 'application/json' };
     if (apiKey) headers['x-api-key'] = apiKey;
@@ -1149,7 +1158,7 @@ pub fn shim_js() -> &'static str {
     loginActive = true;
     loginProvider = provider;
     emitLogin();
-    if (!dynamic) {
+    if (!dynamic && !desktop) {
       try {
         popup = window.open('about:blank', 'a2a-login');
         if (popup) popup.opener = null;
@@ -1218,6 +1227,9 @@ pub fn shim_js() -> &'static str {
         flow.authUrl = authUrl;
         if (config.autoOpenBrowser === false) {
           flow.browserOpened = false;
+        } else if (desktop) {
+          await desktop.openReleasePage(authUrl);
+          flow.browserOpened = true;
         } else if (popup && !popup.closed) {
           popup.location.href = authUrl;
           flow.browserOpened = true;
@@ -1339,7 +1351,7 @@ pub fn shim_js() -> &'static str {
   /** 网页端的「文件对话框」：拉成 Blob 触发浏览器下载 */
   async function downloadFile(method, path, filename) {
     var headers = authHeaders({ 'Accept': '*/*' });
-    var response = await fetch(path, { method: method, headers: headers });
+    var response = await fetchAuthed(path, function () { return { method: method, headers: headers }; });
     if (!response.ok) throw new Error('导出失败（HTTP ' + response.status + '）');
     var blob = await response.blob();
     // 管理 API 的响应带 { success, data } 信封：落盘前剥掉，存 data 本体 ——
@@ -1415,6 +1427,11 @@ pub fn shim_js() -> &'static str {
    * 401 的响应体很小（错误 JSON），`clone()` 读它不影响后续正常路径。
    */
   async function fetchAuthed(path, buildInit, retried) {
+    if (desktop) {
+      var init = buildInit();
+      // 整库走桌面文件对话框；日志和账号下载与对话流走同一条原生连接。
+      return desktop.remoteFetch(path, { method: init.method || 'GET' });
+    }
     // 与 httpCall 同一取向：到期前先续期，别让这条非 JSON 请求去撞 401
     if (!retried) await ensureFreshSession();
     var response = await fetch(path, buildInit());
@@ -1706,7 +1723,7 @@ pub fn shim_js() -> &'static str {
   // ── 装配对外接口 ─────────────────────────────────────────
   // __TAURI_INTERNALS__ 先装：界面里两处直接 internals.invoke('api_request')
   // （sms-login 的兜底与添加账号的 postAccount）依赖它存在。
-  window.__TAURI_INTERNALS__ = {
+  if (!desktop) window.__TAURI_INTERNALS__ = {
     invoke: function (command, args) {
       return invokeShell(command, args).catch(asError).then(function (value) {
         if (value instanceof Error) throw value;
@@ -1719,7 +1736,7 @@ pub fn shim_js() -> &'static str {
     },
   };
 
-  window.workbuddyDesktop = {
+  var webApi = {
     // 平台标识：界面据此裁剪本机功能（导入桌面端登录态等在 web 下隐藏）
     platform: 'web',
 
@@ -1737,13 +1754,14 @@ pub fn shim_js() -> &'static str {
         flow.methodIndex = options.methodIndex;
         flow.requestId = typeof options.requestId === 'string' ? options.requestId.trim() : '';
         flow.method = await selectedLoginMethod(target, options);
+        if (desktop && flow.method.localOnly) throw new Error('此登录方式仅适用于本机网关');
         if (flow.canceled) throw canceledError();
         if (target === 'raccoon') {
           var problem = raccoonCallbackOriginProblem();
           if (problem) await reportRaccoonCallbackProblem(problem);
         }
         var body = { provider: target, mode: 'external', methodIndex: options.methodIndex, locale: options.locale || 'zh-CN' };
-        if (target === 'raccoon') body.callbackOrigin = window.location.origin;
+        if (target === 'raccoon') body.callbackOrigin = gatewayLocation.origin;
         if (flow.requestId) body.requestId = flow.requestId;
         if (Object.prototype.hasOwnProperty.call(options, 'inputs')) body.inputs = options.inputs;
         if (Object.prototype.hasOwnProperty.call(options, 'proxy')) body.proxy = options.proxy;
@@ -2693,6 +2711,12 @@ pub fn shim_js() -> &'static str {
     saveModelPricing: function (payload) { return call('PUT', '/api/model-pricing', payload || {}); },
     refreshFxRate: function () { return call('POST', '/api/model-pricing/fx/refresh', {}); },
   };
+
+  if (desktop) {
+    ['startLogin', 'startAutoclawOauthLogin', 'cancelLogin', 'getLoginState', 'onLoginState', 'onLoginProgress',
+      'exportLogs', 'exportAccounts', 'exportAccountFiles', 'importAccounts',
+      'getSystemInfo', 'cloudSyncUpload', 'cloudSyncDownload', 'importCloudSyncKey'].forEach(function (name) { desktop[name] = webApi[name]; });
+  } else { window.workbuddyDesktop = webApi; }
 
   // 把筛选条件转成查询串（与桌面 bridge 的 toQuery 同语义：空值跳过）
   function toQuery(query) {

@@ -109,7 +109,7 @@ pub(super) async fn try_forward_parallel<'a>(
     }
 
     let degraded = crate::server::core::degrade::active();
-    let max_attempts = parallel.concurrency.saturating_add(parallel.refill_attempts);
+    let mut max_attempts = parallel.concurrency.saturating_add(parallel.refill_attempts);
     let sticky_solo = parallel.bypass_when_sticky_hit && initial_plan.sticky_first;
     let is_hedged = !sticky_solo && parallel.trigger_mode == ParallelTriggerMode::Hedged;
     let mut desired_window = if sticky_solo || is_hedged {
@@ -546,12 +546,22 @@ pub(super) async fn try_forward_parallel<'a>(
                             Some(&error),
                         ));
 
+                        let keep_in_flight = error.reason.as_deref() == Some(super::native::UNCONFIRMED_START)
+                            && error.code.as_deref() == Some("upstream_submission_unconfirmed");
                         let prio = failure_priority(&error);
                         if best_failure.as_ref().is_none_or(|(best_p, _)| prio >= *best_p) {
                             best_failure = Some((prio, error));
                         }
 
                         if disposition.hard_stop {
+                            if keep_in_flight {
+                                // 本路一直没有可交付事件：禁止再发新请求，但不能用心跳超限
+                                // 或读超时撤销已经发出的其他路（它们不属于重放）。
+                                max_attempts = attempts_started;
+                                hedge_sleep = None;
+                                pending_refills.clear();
+                                continue;
+                            }
                             cancel_all_branches(&active_meta);
                             active_meta.clear();
                             in_flight.clear();

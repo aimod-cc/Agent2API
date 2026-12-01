@@ -68,7 +68,9 @@ axum = "0.8"
 # 打包与交叉编译都没有额外平台负担。
 # socks：账号出网代理支持 socks5（切片 3）—— 没有它 `http://` 之外的代理
 # URI 会被 reqwest 拒绝（unknown proxy scheme），自定义 socks5 出口直接不可用。
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls", "socks"] }
+# 远端备份在所选目录内暂存，传输完整后才覆盖目标文件。
+tempfile = "3"
 # 请求体去重键（后续切片：转发链路）
 sha2 = "0.10"
 # 签到调度时刻、token 过期时间的本地时间处理（后续切片）

@@ -2,6 +2,7 @@
 
 mod collect;
 mod plugin;
+mod responses_start;
 pub(crate) use plugin::receive_plugin;
 #[cfg(test)]
 mod tests;
@@ -57,11 +58,19 @@ pub fn response_headers(headers: &HeaderMap) -> HeaderMap {
     kept
 }
 
+pub(super) const UNCONFIRMED_START: &str = "responses_start_unconfirmed";
+
+pub(crate) enum StreamStart {
+    Immediate,
+    CheckResponses,
+}
+
 pub(crate) async fn receive(
     response: reqwest::Response,
     protocol: WireProtocol,
     requested: &str,
     stream: bool,
+    start: StreamStart,
     telemetry: Arc<RequestTelemetry>,
     slot: &mut Option<InFlightGuard>,
     connections: &mut ConnectionGuard,
@@ -79,6 +88,9 @@ pub(crate) async fn receive(
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"))
         });
     let capture = telemetry.capture();
+    let check_start = event_stream && stream && protocol == WireProtocol::Responses
+        && matches!(start, StreamStart::CheckResponses);
+    let reset_at = check_start.then(|| super::retry_after::reset_at(response.headers())).flatten();
     if let Some(capture) = &capture {
         capture.attach_response(status, response.headers());
     }
@@ -93,6 +105,17 @@ pub(crate) async fn receive(
     );
     let source = cancellation::cancellable(source, telemetry.cancel_token());
     if event_stream && stream {
+        // 预读发生在连接与去重槽移交之前。采集真实上游字节只做一次，失败的
+        // 前导帧不进入 NativeStream 的首响、用量与整条请求的错误记录。
+        let (source, capture) = if check_start {
+            let source = if let Some(capture) = capture {
+                source.inspect(move |item| {
+                    if let Ok(bytes) = item { capture.push(bytes); }
+                }).boxed()
+            } else { source };
+            let budget = Duration::from_millis(crate::server::config::timeout_settings().headers_ms());
+            (responses_start::check(source, status, reset_at, budget).await?, None)
+        } else { (source, capture) };
         let body = NativeBody::Stream(Box::new(NativeStream {
             source,
             protocol,
@@ -230,19 +253,28 @@ async fn collect_native(
     collector.finish()
 }
 
-fn frame_end(buffer: &[u8]) -> Option<usize> {
-    let mut start = 0;
-    for (index, byte) in buffer.iter().enumerate() {
-        if *byte != b'\n' {
-            continue;
-        }
-        let line = &buffer[start..index];
+fn next_frame_end(buffer: &[u8], scan: &mut usize, line_start: &mut usize) -> Option<usize> {
+    for index in *scan..buffer.len() {
+        if buffer[index] != b'\n' { continue; }
+        let line = &buffer[*line_start..index];
+        *line_start = index + 1;
         if line.is_empty() || line == b"\r" {
-            return Some(index + 1);
+            *scan = index + 1;
+            return Some(*scan);
         }
-        start = index + 1;
     }
+    *scan = buffer.len();
     None
+}
+
+fn frame_end(buffer: &[u8]) -> Option<usize> {
+    next_frame_end(buffer, &mut 0, &mut 0)
+}
+
+fn event_name(bytes: &[u8]) -> &str {
+    bytes.split(|byte| *byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"event:"))
+        .last().and_then(|name| std::str::from_utf8(name).ok()).unwrap_or("").trim()
 }
 
 fn event_json(bytes: &[u8]) -> Result<Option<Value>, GatewayError> {
@@ -383,13 +415,7 @@ impl NativeStream {
             self.fail(io::Error::other("上游原生事件超过 8 MiB，已停止接收"));
             return;
         }
-        let mut event_name = String::new();
-        for line in bytes.split(|byte| *byte == b'\n') {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            if let Some(value) = line.strip_prefix(b"event:") {
-                event_name = String::from_utf8_lossy(value).trim().to_string();
-            }
-        }
+        let event_name = event_name(&bytes);
         let mut event = match event_json(&bytes) {
             Ok(Some(event)) => event,
             Ok(None) => {
@@ -407,7 +433,7 @@ impl NativeStream {
         let kind = event
             .get("type")
             .and_then(Value::as_str)
-            .unwrap_or(&event_name)
+            .unwrap_or(event_name)
             .to_string();
         self.saw_message |= match self.protocol {
             WireProtocol::Anthropic => {
@@ -475,24 +501,16 @@ impl NativeStream {
     fn feed(&mut self, bytes: &[u8]) -> Result<(), io::Error> {
         self.buffer.extend_from_slice(bytes);
         let mut start = 0;
-        let mut line_start = self.line_start;
         let mut frames = Vec::new();
-        for (index, byte) in self.buffer.iter().enumerate().skip(self.scan_from) {
-            if *byte != b'\n' {
-                continue;
+        while let Some(end) = next_frame_end(&self.buffer, &mut self.scan_from, &mut self.line_start) {
+            if end - start > MAX_EVENT_BYTES {
+                return Err(io::Error::other("上游原生事件超过 8 MiB，已停止接收"));
             }
-            let line = &self.buffer[line_start..index];
-            if line.is_empty() || line == b"\r" {
-                if index + 1 - start > MAX_EVENT_BYTES {
-                    return Err(io::Error::other("上游原生事件超过 8 MiB，已停止接收"));
-                }
-                frames.push(self.buffer[start..=index].to_vec());
-                start = index + 1;
-            }
-            line_start = index + 1;
+            frames.push(self.buffer[start..end].to_vec());
+            start = end;
         }
-        self.scan_from = self.buffer.len().saturating_sub(start);
-        self.line_start = line_start.saturating_sub(start);
+        self.scan_from -= start;
+        self.line_start -= start;
         if start > 0 {
             self.buffer.drain(..start);
         }

@@ -326,6 +326,80 @@ async fn debug_capture_contains_only_upstream_bytes_once() {
 }
 
 #[tokio::test]
+async fn checked_responses_limit_is_attempt_local_and_preserves_retry_after() {
+    let prelude = ": heartbeat\r\n\r\n".to_string()
+        + &event("response.created", json!({"response":{"id":"discard","status":"in_progress","output":[]}}))
+        + &event("response.output_item.added", json!({"item":{"type":"message","content":[]}}))
+        + &event("response.output_text.delta", json!({"delta":""}));
+    for failure in [
+        event("error", json!({"code":"rate_limit_exceeded","message":"Too many tokens","error":{"type":"too_many_requests","headers":{"Retry-After":"31"}}})),
+        event("response.failed", json!({"response":{"status":"failed","output":[],"error":{"code":"rate_limit_exceeded","headers":{"retry-after-ms":31000}}}})),
+        event("error", json!({"error":{"status":429,"message":"slow down","retry_after_secs":31}})),
+    ] {
+        let wire = prelude.clone() + &failure;
+        let response = axum::http::Response::builder().status(200)
+            .header("content-type", "text/event-stream").header("retry-after-ms", "21000")
+            .body(reqwest::Body::wrap_stream(source(chunks(&wire, 1)))).unwrap().into();
+        let telemetry = Arc::new(RequestTelemetry::new());
+        let capture = Arc::new(TrafficCapture::begin("responses-early-limit"));
+        telemetry.set_capture(capture.clone());
+        let error = receive(response, WireProtocol::Responses, "wire", true, StreamStart::CheckResponses,
+            telemetry.clone(), &mut None, &mut ConnectionGuard::new(Connections::new())).await.err().unwrap();
+        assert_eq!(error.status_code, 429);
+        assert!(error.is_quota_limit() && error.message.contains("HTTP 200"));
+        assert!(matches!(error.retry_after_secs, Some(30..=31)));
+        assert!(!telemetry.response_started());
+        assert!(telemetry.snapshot().error.is_none());
+        assert_eq!(capture.captured_body(), wire);
+    }
+}
+
+#[tokio::test]
+async fn checked_responses_commits_once_without_waiting_for_completion() {
+    let prelude = event("response.in_progress", json!({"response":{"output":[]}}));
+    let later = event("error", json!({"code":"rate_limit_exceeded"}));
+    for first in [
+        event("response.output_text.delta", json!({"delta":"rate_limit_exceeded"})),
+        event("response.reasoning_summary_text.delta", json!({"delta":"想"})),
+        event("response.output_item.added", json!({"item":{"type":"function_call","arguments":""}})),
+        event("response.output_item.added", json!({"item":{"type":"reasoning","encrypted_content":"opaque"}})),
+        event("response.completed", json!({"response":{"status":"completed","output":[]}})),
+        event("future.extension", json!({"opaque":true})),
+        event("error", json!({"error":{"code":"insufficient_quota","type":"too_many_requests","status":429}})),
+        event("error", json!({"code":429,"error":{"type":"insufficient_quota"}})),
+        event("response.failed", json!({"response":{"output":[{"type":"web_search_call"}],"error":{"code":"rate_limit_exceeded"}}})),
+    ] {
+        let text = prelude.clone() + &first;
+        // 在上游保持连接但不再发数据时也必须立刻放行。
+        let src = source(chunks(&text, 2)).chain(futures::stream::pending()).boxed();
+        let mut ready = responses_start::check(src, 200, None, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(ready.next().await.unwrap().unwrap().as_ref(), text.as_bytes());
+        // 正文和后续报错即使粘在同一个网络包里，也只能转发，不能再重放。
+        let wire = text + &later;
+        let mut ready = responses_start::check(source(chunks(&wire, wire.len())), 200, None, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(ready.next().await.unwrap().unwrap().as_ref(), wire.as_bytes());
+        assert!(ready.next().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn checked_responses_bounds_heartbeats_and_honors_cancel() {
+    let token = Arc::new(cancellation::CancelToken::new());
+    let upstream = cancellation::cancellable(futures::stream::pending().boxed(), Some(token.clone()));
+    token.cancel();
+    let e = responses_start::check(upstream, 200, None, Duration::from_secs(1)).await.err().unwrap();
+    assert_eq!(e.message, cancellation::MANUAL_TERMINATED);
+    assert!(e.code.is_none());
+    let upstream = source(vec![Bytes::from_static(b":ping\n\n")]).chain(futures::stream::pending()).boxed();
+    let e = responses_start::check(upstream, 200, None, Duration::from_millis(20)).await.err().unwrap();
+    assert_eq!(e.status_code, 504);
+    let many = Bytes::from(":ping\n\n".repeat(300));
+    let e = responses_start::check(source(vec![many]), 200, None, Duration::from_secs(1)).await.err().unwrap();
+    assert_eq!(e.status_code, 502);
+    assert!(!e.is_quota_limit());
+}
+
+#[tokio::test]
 async fn plain_json_keeps_native_fields_and_rewrites_only_model() {
     let input = json!({"id":"msg_1","type":"message","model":"wire","content":[{"type":"thinking","thinking":"","signature":"signed"}],
         "usage":{"input_tokens":10,"cache_read_input_tokens":20,"output_tokens":5},"future":true});
@@ -343,6 +417,7 @@ async fn plain_json_keeps_native_fields_and_rewrites_only_model() {
         WireProtocol::Anthropic,
         "alias",
         false,
+        StreamStart::Immediate,
         telemetry.clone(),
         &mut None,
         &mut ConnectionGuard::new(Connections::new()),
@@ -374,6 +449,7 @@ async fn malformed_json_body_is_not_a_success() {
         WireProtocol::Anthropic,
         "alias",
         false,
+        StreamStart::Immediate,
         Arc::new(RequestTelemetry::new()),
         &mut None,
         &mut ConnectionGuard::new(Connections::new()),

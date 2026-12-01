@@ -39,7 +39,13 @@ pub enum ApiRetry {
 
 /// 统一的管理 API 入口：返回后端 data，出错时返回可读消息。
 #[tauri::command]
-pub async fn api_request(request: ApiRequest) -> Result<Value, String> {
+pub async fn api_request(request: ApiRequest, connection: Option<String>) -> Result<Value, String> {
+    if crate::remote::remote() {
+        return crate::remote::request(
+            connection.as_deref(), &request.method, &request.path,
+            request.body.as_ref(), request.api_key.as_deref(), false,
+        ).await;
+    }
     match request.api_key.as_deref() {
         Some(key) => gateway::call_with_api_key(&request.method, &request.path, request.body.as_ref(), key).await,
         None if matches!(request.retry, Some(ApiRetry::Never)) => {
@@ -50,7 +56,8 @@ pub async fn api_request(request: ApiRequest) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn sync_branding_title(app: AppHandle) -> Result<(), String> {
+pub async fn sync_branding_title(app: AppHandle, connection: Option<String>) -> Result<(), String> {
+    if crate::remote::remote() { return crate::remote::title(&app, connection.as_deref()); }
     let branding = gateway::call("GET", "/api/panel/branding", None).await?;
     let name = branding.get("displayName").and_then(Value::as_str).unwrap_or("Agent2API");
     let title = if name == "Agent2API" {
@@ -68,7 +75,11 @@ pub async fn sync_branding_title(app: AppHandle) -> Result<(), String> {
 
 /// 取原始文本（导出日志用）
 #[tauri::command]
-pub async fn api_request_text(method: String, path: String) -> Result<String, String> {
+pub async fn api_request_text(method: String, path: String, connection: Option<String>) -> Result<String, String> {
+    if crate::remote::remote() {
+        return crate::remote::request(connection.as_deref(), &method, &path, None, None, true)
+            .await.map(|v| v.as_str().unwrap_or_default().to_owned());
+    }
     gateway::call_text(&method, &path).await
 }
 
@@ -81,7 +92,8 @@ pub async fn api_request_text(method: String, path: String) -> Result<String, St
 /// 之所以做成可反复查询而不是只发一次事件：事件可能在界面订阅之前就发出去了
 /// （窗口还在加载），那时用户只能看到一个灰着的状态灯，不知道发生了什么。
 #[tauri::command]
-pub async fn backend_status(app: AppHandle) -> Result<Value, String> {
+pub async fn backend_status(app: AppHandle, connection: Option<String>) -> Result<Value, String> {
+    if crate::remote::remote() { return crate::remote::status(connection.as_deref()).await; }
     let port = gateway::proxy_port();
     let phase = crate::startup::phase();
     let ready = phase == "ready" && backend::is_ready(port).await;
@@ -104,7 +116,8 @@ pub async fn backend_status(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn wait_for_backend() -> Result<Value, String> {
+pub async fn wait_for_backend(connection: Option<String>) -> Result<Value, String> {
+    if crate::remote::remote() { return crate::remote::ready_target(connection.as_deref()); }
     crate::startup::wait().await?;
     Ok(json!({ "ready": true, "port": gateway::proxy_port() }))
 }
@@ -386,7 +399,10 @@ pub async fn change_lan_access(app: AppHandle, enabled: bool, panel: bool) -> Re
 
 /// 界面直连网关时的管理凭证；模型调用必须另外选择并携带模型 Key。
 #[tauri::command]
-pub async fn direct_credentials() -> Result<Value, String> {
+pub async fn direct_credentials(connection: Option<String>, base: Option<String>, refresh: Option<bool>) -> Result<Value, String> {
+    if crate::remote::remote() {
+        return crate::remote::direct(connection.as_deref(), base.as_deref(), refresh.unwrap_or(false)).await;
+    }
     crate::startup::wait().await?;
     Ok(Value::Object(crate::panel_session::credential_headers()?))
 }
@@ -613,7 +629,7 @@ pub async fn pick_agent_config_file(
 /// 那种情况下配置文件仍是 true，界面会显示成「已开启」，与实际不符。
 #[tauri::command]
 pub async fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
-    crate::startup::wait().await?;
+    if !crate::remote::remote() { crate::startup::wait().await?; }
     let mut current = settings::load();
     if let Ok(enabled) = app.autolaunch().is_enabled() {
         current.autostart = enabled;
@@ -621,6 +637,7 @@ pub async fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
     // 顺手把缓存与磁盘对齐：拦截关窗时要用到最新值
     app.state::<AppState>().window.set_close_to_tray(current.close_to_tray);
     app.state::<AppState>().window.set_lightweight(current.lightweight_mode);
+    if crate::remote::remote() { current.panel_session = Default::default(); }
     Ok(current)
 }
 
@@ -637,12 +654,15 @@ pub async fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
 /// 端口不归这个命令管，就原样保留磁盘上的值。
 #[tauri::command]
 pub async fn save_app_settings(app: AppHandle, patch: AppSettings) -> Result<AppSettings, String> {
-    crate::startup::wait().await?;
+    if !crate::remote::remote() { crate::startup::wait().await?; }
     let mut saved = patch;
     let current = settings::load();
     // 端口与图形加速各有独立保存入口，旧界面的全量提交也不能重置它们。
     saved.proxy_port = current.proxy_port;
     saved.hardware_acceleration = current.hardware_acceleration;
+    saved.lan_access = current.lan_access;
+    saved.lan_panel = current.lan_panel;
+    saved.panel_session = current.panel_session;
 
     let autolaunch = app.autolaunch();
     let currently_enabled = autolaunch.is_enabled().unwrap_or(false);
@@ -663,6 +683,7 @@ pub async fn save_app_settings(app: AppHandle, patch: AppSettings) -> Result<App
     // 立即生效：配置改完不用重启，下一次关窗就走新行为
     app.state::<AppState>().window.set_close_to_tray(saved.close_to_tray);
     app.state::<AppState>().window.set_lightweight(saved.lightweight_mode);
+    if crate::remote::remote() { saved.panel_session = Default::default(); }
     Ok(saved)
 }
 
@@ -898,7 +919,10 @@ pub async fn export_database(
     app: AppHandle,
     #[allow(non_snake_case)] includeLogs: Option<bool>,
     password: String,
+    connection: Option<String>,
 ) -> Result<Value, String> {
+    let remote = crate::remote::remote();
+    if remote { crate::remote::ready_target(connection.as_deref())?; }
     if password.chars().count() < 12 || password.len() > 1024 {
         return Err("备份密码需要至少 12 位，且不能超过 1024 字节".into());
     }
@@ -917,6 +941,11 @@ pub async fn export_database(
     let path = target
         .into_path()
         .map_err(|error| format!("保存路径无效: {error}"))?;
+    if remote {
+        return crate::remote::backup::download(
+            connection.as_deref().ok_or("缺少服务器标识")?, &path, includeLogs.unwrap_or(true), password,
+        ).await;
+    }
     let payload = json!({
         "filePath": path.to_string_lossy(),
         // 前端不传（旧壳直调）时按完整导出
@@ -943,14 +972,16 @@ pub async fn export_database(
 /// 正常（实测一台机器 61 秒就被壳掐断，后端其实还在跑）。**超时的那一方必须
 /// 是后端**：它自己失败会回一条带原因的 500，而壳提前掐断只会让用户看到
 /// 「连接本地代理超时」，还误以为数据没进去。
-const BACKUP_TRANSFER_TIMEOUT_MS: u64 = 30 * 60 * 1000;
+pub(crate) const BACKUP_TRANSFER_TIMEOUT_MS: u64 = 30 * 60 * 1000;
 
 /// 整库恢复：选择加密包或旧 SQL，后端校验后整体替换数据库。
 ///
 /// 覆盖前的确认弹窗由前端负责（文案里说明「本机数据会先自动备份到
 /// backups/ 目录」「恢复后需重新登录面板」）；这里只做选文件与转发。
 #[tauri::command]
-pub async fn import_database(app: AppHandle, password: Option<String>) -> Result<Value, String> {
+pub async fn import_database(app: AppHandle, password: Option<String>, connection: Option<String>) -> Result<Value, String> {
+    let remote = crate::remote::remote();
+    if remote { crate::remote::ready_target(connection.as_deref())?; }
     let file = app
         .dialog()
         .file()
@@ -964,6 +995,11 @@ pub async fn import_database(app: AppHandle, password: Option<String>) -> Result
     let path = target
         .into_path()
         .map_err(|error| format!("文件路径无效: {error}"))?;
+    if remote {
+        return crate::remote::backup::upload(
+            connection.as_deref().ok_or("缺少服务器标识")?, &path, password.unwrap_or_default(),
+        ).await;
+    }
     let payload = json!({ "filePath": path.to_string_lossy(), "password": password.unwrap_or_default() });
     // 即便放宽到 30 分钟，请求仍可能先于后端收尾而超时（超大库 / 极慢盘）。
     // 那时**不能**报失败：后端照旧在跑，进度弹窗还在轮询。所以超时后去问一次

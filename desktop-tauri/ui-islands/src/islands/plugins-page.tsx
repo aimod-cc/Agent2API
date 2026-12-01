@@ -5,7 +5,7 @@ import type { PluginNotes } from './plugins-notes'
 import type { PluginSettingsPaneId } from './plugins-settings'
 import { api, bridge, errorMessage, pluginName, toast } from './plugins-shared'
 import { clampMaxPackBytes, LEGACY_MAX_PACK_BYTES, usePluginFileInstall } from './plugins-file-install'
-import { pluginOperationNotice } from '../../../ui-shared/plugins'
+import { pluginOperationNotice, samePackOperation } from '../../../ui-shared/plugins'
 import type { PackSummary, PluginMutation, PluginOperation, PluginUpdate, PluginsPayload, ReleaseState, StorePlugin } from './plugins-types'
 import { useThirdPartyWasmController } from './plugins-third-party-controller'
 import { t } from '../i18n'
@@ -98,7 +98,8 @@ function PluginsPage(): React.ReactElement {
   const listRef = React.useRef<HTMLDivElement>(null)
   const taskData = usePluginsTaskData()
   const collectorData = usePluginsCollectorData()
-  const seenOperations = React.useRef(new Set<string>())
+  // 仅单个、由本页发起的安装需要弹窗；本地导入和批量操作有各自的结果面板。
+  const pendingNotices = React.useRef(new Map<string, PluginOperation>())
   const previousSignature = React.useRef('')
   const lastRevision = React.useRef('')
   const lastPacksSignature = React.useRef('')
@@ -193,16 +194,14 @@ function PluginsPage(): React.ReactElement {
         setPayload(next)
         if (packsUiChanged) void bridge().wbApp?.refreshPluginPages?.(next)
         setError('')
-        if (changed) await synchronize(next)
         for (const operation of next.operations || []) {
-          if (operation.active) continue
-          const key = `${operation.id}:${operation.updatedAt}`
-          if (seenOperations.current.has(key)) continue
-          seenOperations.current.add(key)
-          if (Date.now() - operation.updatedAt > 30_000) continue
+          const initial = pendingNotices.current.get(operation.id)
+          if (operation.active || !initial || !samePackOperation(initial, operation)) continue
+          pendingNotices.current.delete(operation.id)
           const notice = pluginOperationNotice(next, operation, t)
           if (notice) toast(notice.message, notice.kind)
         }
+        if (changed) await synchronize(next)
       } catch (cause) {
         if (mounted.current) setError(errorMessage(cause))
       }
@@ -265,24 +264,38 @@ function PluginsPage(): React.ReactElement {
   const accept = React.useCallback(async (result: PluginMutation): Promise<void> => {
     setPayload(previous => previous ? { ...previous, ...result } : previous)
     await synchronize(result)
-    if (result.hostError) toast(result.hostError, 'err')
-    else if (result.installNotice) toast(t(result.installNotice), 'ok')
     await forceLoad()
   }, [synchronize, forceLoad])
 
   const mutation = React.useCallback(async (key: string, path: string, body: unknown): Promise<void> => {
-    await run(key, async () => { await accept(await api<PluginMutation>('POST', path, body)) })
+    await run(key, async () => {
+      const result = await api<PluginMutation>('POST', path, body)
+      await accept(result)
+      if (result.hostError) toast(result.hostError, 'err')
+      else if (result.installNotice) toast(t(result.installNotice), 'ok')
+    })
   }, [run, accept])
+
+  const rememberPackOperation = React.useCallback((operation: PluginOperation) => {
+    setPayload(previous => previous ? {
+      ...previous,
+      operations: [...(previous.operations || []).filter(item => item.id !== operation.id), operation],
+    } : previous)
+  }, [])
+
+  const trackInstall = React.useCallback((operation: PluginOperation) => {
+    pendingNotices.current.set(operation.id, operation)
+    lastRevision.current = ''
+    rememberPackOperation(operation)
+  }, [rememberPackOperation])
 
   const start = React.useCallback(async (id: string, update: boolean): Promise<void> => {
     await run(`start:${id}`, async () => {
       const result = await api<{ operation: PluginOperation }>('POST', update
         ? '/api/plugins/update' : '/api/plugins/install-from-release', { id, target: targetRef.current })
-      setPayload(previous => previous ? {
-        ...previous, operations: [...(previous.operations || []).filter(item => item.id !== id), result.operation],
-      } : previous)
+      trackInstall(result.operation)
     })
-  }, [run])
+  }, [run, trackInstall])
 
   const batchSynchronize = React.useCallback(async () => {
     const next = await api<PluginsPayload>('GET', '/api/plugins')
@@ -314,14 +327,6 @@ function PluginsPage(): React.ReactElement {
     await collectorData.refresh()
     void window.wbAgentPanel?.refreshLocalDirect?.()
   }, [collectorData.refresh])
-  const rememberFileOp = React.useCallback((operation: PluginOperation) => {
-    if (!operation.active) seenOperations.current.add(`${operation.id}:${operation.updatedAt}`)
-    setPayload(previous => previous ? {
-      ...previous,
-      operations: [...(previous.operations || []).filter(item => item.id !== operation.id), operation],
-    } : previous)
-  }, [])
-
   const fileInstall = usePluginFileInstall({
     request: api,
     t,
@@ -332,7 +337,7 @@ function PluginsPage(): React.ReactElement {
     onTaskPluginInstalled,
     onCollectorInstalled,
     refresh: forceLoad,
-    remember: rememberFileOp,
+    remember: rememberPackOperation,
   })
   fileOperationLocked.current = fileInstall.running
   mutationLocked.current = Boolean(busy) || batch.running
@@ -511,7 +516,7 @@ function PluginsPage(): React.ReactElement {
   }, [mutation])
   const handlePackSettings = React.useCallback((id: string) => openPackDetails(id, 'settings'), [openPackDetails])
   const handlePackAbout = React.useCallback((id: string) => openPackDetails(id, 'about'), [openPackDetails])
-  const thirdParty = useThirdPartyWasmController({ mounted, setPayload })
+  const thirdParty = useThirdPartyWasmController({ mounted, onStarted: trackInstall })
 
   const handleInstallStore = React.useCallback((item: StorePlugin) => {
     if (!thirdParty.installStoreItem(item)) void start(item.id, false)

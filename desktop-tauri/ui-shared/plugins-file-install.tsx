@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { Alert, AlertDialog, AlertDialogBody, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, Badge, Button, Input, Progress, SegmentedControl, Spinner } from '@ui'
-import type { PluginMutation, PluginOperation, PluginsPayload } from './plugins'
+import { pluginInstallFailure, type PluginMutation, type PluginOperation, type PluginsPayload } from './plugins'
 import { PluginOperationUnconfirmed, waitPackOperation, type PluginRequest } from './plugins-batch-runner'
 import type { PluginTranslate } from './plugins-store'
 import { readFileAsDataUrl } from './file-read'
@@ -177,7 +177,7 @@ export function usePluginFileInstall({ maxPackBytes, previewAvailable, disabled,
           if ('operation' in response) {
             if (!response.operation) throw new PluginOperationUnconfirmed(t('安装结果尚未确认，请查看插件状态后再重试'))
             const operation = await waitPackOperation(response.operation, request, t, operation => { remember(operation); update(item.key, { percent: operation.stage === 'downloading' ? operation.percent : null }) })
-            if (operation.error) throw new Error(operation.error)
+            if (operation.error) throw new Error(pluginInstallFailure(operation, t))
             if (!operation.done && !operation.hostError) throw new Error(t('插件安装未完成'))
             let state: PluginsPayload
             try { state = await request('GET', '/api/plugins') }

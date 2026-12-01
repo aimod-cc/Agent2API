@@ -37,19 +37,25 @@ fn target_platform() -> &'static str {
 /// 走 `format!` 得把它们全转义成 `{{}}`，改一次脚本就要小心翼翼地对一遍括号。
 /// 一个不会被误伤的长占位名更稳。
 pub fn bridge_js() -> String {
-    BRIDGE_JS
+    let mut script = BRIDGE_JS
+        .replace("/*__REMOTE_STREAM__*/", include_str!("remote/stream.js"))
+        .replace("/*__DESKTOP_CONNECTION__*/", include_str!("remote/context.js"))
+        .replace("__AGENT2API_REMOTE__", if crate::remote::remote() { "true" } else { "false" })
         .replace("__AGENT2API_PLATFORM__", target_platform())
-        .replace("__AGENT2API_TITLE__", crate::app_title())
+        .replace("__AGENT2API_TITLE__", crate::app_title());
+    if crate::remote::remote() { script.push_str(agent2api_server::web_shim::shim_js()); }
+    script
 }
 
 const BRIDGE_JS: &str = r#"
 (() => {
+  /*__DESKTOP_CONNECTION__*/
   const invokeRaw = (command, args) => {
     const internals = window.__TAURI_INTERNALS__;
     if (!internals || typeof internals.invoke !== 'function') {
       return Promise.reject(new Error('桌面运行时不可用（Tauri 未初始化）'));
     }
-    return internals.invoke(command, args);
+    return internals.invoke(command, target ? { ...args, connection: target.connection } : args);
   };
 
   /**
@@ -150,6 +156,9 @@ const BRIDGE_JS: &str = r#"
   });
 
   window.workbuddyDesktop = {
+    target,
+    remoteRequest: (method, path, body, apiKey) => invoke('api_request', { request: { method, path, body, apiKey } }),
+    serverAction: (action, input = {}) => invoke('server_action', { action, input }),
     // ── 平台 ──
     // 壳的编译目标平台（'macos' / 'windows' / 'linux'）。界面用它裁剪
     // 各平台不可用的功能（见文件头「平台标识」一节）。
@@ -164,7 +173,7 @@ const BRIDGE_JS: &str = r#"
     // ── 界面直连网关的管理凭证 ────────────────────────────────
     // 桌面页面与 HTTP 网关跨源，不能靠 cookie；桥返回本机壳的短效会话。
     // 模型调用仍由界面显式选择 Key，管理会话不能替代模型授权。
-    directCredentials: () => invoke('direct_credentials'),
+    directCredentials: refresh => invoke('direct_credentials', { base: target?.base, refresh: refresh === true }),
     saveAssistantImage: id => invoke('save_assistant_image', { id: String(id || '') }),
     saveToolImage: id => invoke('save_tool_image', { id: String(id || '') }),
 
@@ -1133,5 +1142,17 @@ const BRIDGE_JS: &str = r#"
     saveModelPricing: payload => call('PUT', '/api/model-pricing', payload || {}),
     refreshFxRate: () => call('POST', '/api/model-pricing/fx/refresh', {}),
   };
+  if (target) {
+    const api = window.workbuddyDesktop;
+    /*__REMOTE_STREAM__*/
+    // 这些操作依赖同机路径；渲染层按能力决定是否展示，底层还有独立的命令白名单。
+    for (const name of ['changePort', 'checkPort', 'localIp', 'changeLanAccess', 'panelAdminStatus', 'panelRegister',
+      'pickDesktopClient', 'pickAgentConfigFile', 'pickFolder', 'openManagedLogin', 'saveAssistantImage', 'saveToolImage']) delete api[name];
+    api.panelSessionStatus = () => api.getBackendStatus().then(s => ({ authenticated: s.ready, registered: s.probe?.panel?.registered }));
+    api.panelLogout = api.panelSessionClear = () => api.serverAction('logout');
+    // 多个页面同时读状态时共用一次探测，不放大对慢速远端的请求。
+    let pending;
+    api.getBackendStatus = () => pending || (pending = invoke('backend_status').finally(() => { pending = null; }));
+  }
 })();
 "#;
