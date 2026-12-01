@@ -78,6 +78,7 @@ export function TaskPluginEditorDialog({
   const [tab, setTab] = React.useState<'ui' | 'basic' | 'code'>('ui')
   const [codeText, setCodeText] = React.useState('')
   const [codeNotice, setCodeNotice] = React.useState<{ kind: 'success' | 'warning'; text: string } | null>(null)
+  const codeTextareaRef = React.useRef<HTMLTextAreaElement>(null)
   const [newDomain, setNewDomain] = React.useState('')
   const [createJob, setCreateJob] = React.useState(autoCreateDefaultJob)
   const [saving, setSaving] = React.useState(false)
@@ -302,6 +303,21 @@ export function TaskPluginEditorDialog({
                 }}
               >
                 {t('套用：网页监控通知模板')}
+              </Button>
+              <Button
+                size='xs'
+                variant='outline'
+                onClick={() => {
+                  setTab('code')
+                  setCodeText('')
+                  setCodeNotice({
+                    kind: 'success',
+                    text: t('把别人分享的定时任务脚本文本直接粘贴到下方，系统会自动解析表单与权限。'),
+                  })
+                  window.setTimeout(() => codeTextareaRef.current?.focus(), 0)
+                }}
+              >
+                {t('粘贴分享脚本')}
               </Button>
             </div>
           ) : null}
@@ -594,10 +610,19 @@ export function TaskPluginEditorDialog({
                     <Alert variant={codeNotice.kind === 'success' ? 'success' : 'warning'}>{codeNotice.text}</Alert>
                   ) : null}
                   <Textarea
+                    ref={codeTextareaRef}
                     rows={22}
                     className='min-h-[380px] flex-1 font-mono text-xs leading-relaxed'
                     value={codeText}
+                    placeholder='/* @agent2api-task-plugin ... */'
                     onChange={e => setCodeText(e.currentTarget.value)}
+                    onPaste={e => {
+                      const pasted = e.clipboardData?.getData('text') || ''
+                      if (pasted.includes('@agent2api-task-plugin') && (!codeText.trim() || e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === codeText.length)) {
+                        e.preventDefault()
+                        void syncCodeToVisual(pasted)
+                      }
+                    }}
                   />
                 </div>
               )}

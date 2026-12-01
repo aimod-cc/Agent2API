@@ -752,11 +752,12 @@ fn remove_legacy_target(target: &Path, is_dir: bool, ok_msg: &str, label: &str) 
 /// 兼容同步退出入口：只申请关闭，不代表初始化、HTTP或插件清理已完成。
 /// 真正退出/重启的调用方必须改为等待 shutdown_and_wait；本模块不执行最终退出。
 pub fn shutdown(state: &AppState) {
-    lifecycle::request_shutdown(&state.backend);
+    if !crate::remote::remote() { lifecycle::request_shutdown(&state.backend); }
 }
 
 /// 申请并等待同一次关闭；等待者取消不会取消后台清理，失败仍保留旧句柄。
 pub async fn shutdown_and_wait(state: &AppState) -> Result<(), String> {
+    if crate::remote::remote() { return Ok(()); }
     lifecycle::shutdown_and_wait(&state.backend).await
 }
 

@@ -1803,7 +1803,7 @@ async fn attempt_queue(
             };
             return super::native::receive(response,
                 crate::server::core::protocol::native::WireProtocol::Responses,
-                &model, ctx.stream, ctx.telemetry.clone(), slot, connections,
+                &model, ctx.stream, super::native::StreamStart::Immediate, ctx.telemetry.clone(), slot, connections,
             ).await.map(ForwardOutcome::Native);
         }
         if response_protocol

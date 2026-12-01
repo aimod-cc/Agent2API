@@ -4,7 +4,8 @@ import { t } from '../i18n'
 import type { AccountRecord } from './accounts-shared'
 import { isDesktopAccount, isEnabled, providerOf } from './accounts-domain'
 import { getStore, subscribe, togglePick, snapshot, groupSortRules } from './accounts-store'
-import { usageRowOf } from './accounts-usage-cache'
+import { usageRowOf, usageSettlementOf } from './accounts-usage-cache'
+import { usageQueuePositionOf } from './accounts-usage-tasks'
 import { tokenUsageOf } from './accounts-usage'
 import { statesOf } from './accounts-limiter-model'
 import { clearLimits } from './accounts-data'
@@ -32,7 +33,9 @@ export const AccountTableRow = React.memo(function AccountTableRow({ account, ra
   useDisplayClock()
   const picked = React.useSyncExternalStore(subscribe, () => getStore().selected.has(account.id))
   React.useSyncExternalStore(subscribe, () => usageRowOf(account.id))
+  React.useSyncExternalStore(subscribe, () => usageSettlementOf(account.id))
   React.useSyncExternalStore(subscribe, () => getStore().usageTasks.get(account.id))
+  React.useSyncExternalStore(subscribe, () => usageQueuePositionOf(account.id))
   React.useSyncExternalStore(subscribe, () => getStore().usageStarting.has(account.id) || getStore().usageStarting.has('*'))
   React.useSyncExternalStore(subscribe, () => getStore().usageInflight.has(account.id))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(statesOf(account)))
