@@ -291,6 +291,7 @@ fn item_of(object: &Map<String, Value>) -> Value {
         "headers": headers_of(object.get("headers")),
         "anthropicToolType": tool_type_of(object.get("anthropicToolType")),
         "clientEmulation": client_emulation,
+        "stripAssistantReasoning": object.get("stripAssistantReasoning").and_then(Value::as_bool).unwrap_or(false),
         // 余额查询方案：**读侧也会按 baseUrl 兜底识别**（存量记录没有这个键，
         // 见 BALANCE_SCHEMES 的说明），所以这里给的不是原始值而是归一结果
         "balanceScheme": balance_scheme_of_record(object),
@@ -767,6 +768,7 @@ pub fn create(payload: &Value) -> Result<Value, String> {
         "headers": validate_headers(object.get("headers"))?,
         "anthropicToolType": validate_tool_type(object.get("anthropicToolType"))?,
         "clientEmulation": validate_client_emulation(object.get("clientEmulation"))?,
+        "stripAssistantReasoning": validate_strip_assistant_reasoning(object.get("stripAssistantReasoning"))?,
         // 余额查询方案（预置卡片提交，见 BALANCE_SCHEMES 的说明）
         "balanceScheme": validate_balance_scheme(object.get("balanceScheme"))?,
     });
@@ -845,6 +847,9 @@ pub fn update(id: &str, payload: &Value) -> Result<Value, String> {
             "clientEmulation".to_string(),
             Value::String(validate_client_emulation(Some(value))?),
         );
+    }
+    if let Some(value) = object.get("stripAssistantReasoning") {
+        merged.insert("stripAssistantReasoning".to_string(), Value::Bool(validate_strip_assistant_reasoning(Some(value))?));
     }
     // 余额查询方案：与上面同一 patch 语义（带键才动）。编辑弹窗不发它 ——
     // 方案是「这一家是谁」的派生事实，用户改协议 / 改名不该顺手把它改掉；
@@ -1572,6 +1577,10 @@ fn validate_tool_type(value: Option<&Value>) -> Result<String, String> {
     Err("anthropicToolType 只支持 \"custom\"（留空表示不补 type）".to_string())
 }
 
+fn validate_strip_assistant_reasoning(value: Option<&Value>) -> Result<bool, String> {
+    value.map(|value| value.as_bool().ok_or_else(|| "stripAssistantReasoning 必须是布尔值".to_string())).unwrap_or(Ok(false))
+}
+
 /// 客户端形态伪装：空 = 不伪装；`opencode` = 按 OpenCode 官方 CLI 的形状补齐
 /// 请求（见 `providers::custom::emulation`）。其余值一律拒绝 —— 与
 /// `validate_tool_type` 同一理由：它是请求体修正的开关，拼错等于静默改变
@@ -1610,4 +1619,21 @@ fn validate_balance_scheme(value: Option<&Value>) -> Result<String, String> {
         "balanceScheme 只支持 {}（留空表示不查询余额）",
         BALANCE_SCHEMES.join(" / ")
     ))
+}
+
+#[cfg(test)]
+mod reasoning_compat_tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_compat_option_defaults_off_and_requires_boolean() {
+        assert!(!validate_strip_assistant_reasoning(None).unwrap());
+        assert!(validate_strip_assistant_reasoning(Some(&json!(true))).unwrap());
+        assert!(!validate_strip_assistant_reasoning(Some(&json!(false))).unwrap());
+        for value in [json!("true"), json!(1), Value::Null] {
+            assert!(validate_strip_assistant_reasoning(Some(&value)).is_err());
+        }
+        assert_eq!(item_of(&Map::new())["stripAssistantReasoning"], false);
+        assert_eq!(item_of(json!({"stripAssistantReasoning":true}).as_object().unwrap())["stripAssistantReasoning"], true);
+    }
 }

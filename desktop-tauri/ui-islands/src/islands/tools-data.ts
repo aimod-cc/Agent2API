@@ -1,3 +1,4 @@
+import { target } from './desktop-connection'
 /**
  * 「工具服务」页的数据层：类型、网关请求与少量展示映射。
  *
@@ -155,7 +156,7 @@ export const PROVIDER_KEY_PAGES: Record<string, string> = {
 /** 是否运行在桌面壳里（浏览器 / 网关托管的网页端不显示「本机接入」） */
 export function isDesktopShell(): boolean {
   const bridge = (window as unknown as { workbuddyDesktop?: { platform?: string } }).workbuddyDesktop
-  return bridge ? bridge.platform !== 'web' : false
+  return bridge ? !target() && bridge.platform !== 'web' : false
 }
 
 export function formatTime(value: number | null): string {

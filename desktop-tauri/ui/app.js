@@ -431,10 +431,9 @@ async function pushPanelToken(target) {
   try {
     const headers = await api.directCredentials?.();
     if (!headers) return;
-    // `*` 作为 targetOrigin 是刻意的：iframe 的源是网关地址，而网关地址可能是
-    // 局域网 IP 的任意端口（用户自己配的），壳侧算不出它。消息体里只有凭证，
-    // 接收方是我们自己托管的插件页面 —— 与「把凭证给 iframe」这个前提同级。
-    target.postMessage({ type: 'agent2api:panel-credentials', headers }, '*');
+    const base = api.target?.base || window.wbPortPanel?.gatewayBase?.();
+    if (!base || target !== pluginPageHost()?.querySelector('iframe')?.contentWindow) return;
+    target.postMessage({ type: 'agent2api:panel-credentials', headers }, new URL(base).origin);
   } catch {
     /* 没有凭证就不传 */
   }
@@ -639,10 +638,11 @@ function renderTopbarStatus() {
       ? [{ text: badge.textContent, kind: badge.dataset.tone || "" }]
       : [];
   };
-  const gateway = optional => chip(ready ? wbI18n.t("网关运行中") : wbI18n.t("未就绪"), ready ? "ok" : "bad", optional);
+  const remotePhase = window.wbPortPanel?.phase?.();
+  const gateway = optional => api?.target ? chip(ready ? wbI18n.t('远端已连接') : remotePhase === 'login' ? wbI18n.t('远端需登录') : remotePhase ? wbI18n.t('远端连接断开') : wbI18n.t('检测中…'), ready ? 'ok' : remotePhase === 'login' ? 'warn' : 'bad', optional) : chip(ready ? wbI18n.t("网关运行中") : wbI18n.t("未就绪"), ready ? "ok" : "bad", optional);
   const views = {
     accounts: () => [chip(wbI18n.t("{n} 个启用", { n: enabled }), enabled ? "ok" : ""), ...(limited ? [chip(wbI18n.t("{n} 个已限流", { n: limited }), "warn")] : [])],
-    gateway: () => [chip(ready ? isWebPanel() ? wbI18n.t("网关运行中") : wbI18n.t("监听 127.0.0.1") : wbI18n.t("未就绪"), ready ? "ok" : "bad"), chip(port, "", true)],
+    gateway: () => api?.target ? [gateway(), chip(port, "", true)] : [chip(ready ? isWebPanel() ? wbI18n.t("网关运行中") : wbI18n.t("监听 127.0.0.1") : wbI18n.t("未就绪"), ready ? "ok" : "bad"), chip(port, "", true)],
     keys: () => mirror("keys-status"),
     docs: () => [gateway(), chip(port, "", true)],
     logs: () => mirror("logs-badge"),
@@ -1416,12 +1416,13 @@ window.wbApp = {
 // 第一个可见页。一个菜单都不剩时保持原值（那种情况下用户会看到侧边栏的提示语，
 // 页面本身仍是可用的，没必要再猜一个）。
 function restoredPage() {
+  if (api?.target) return 'settings';
   const saved = localStorage.getItem(PAGE_KEY) || 'overview';
-  const api = sidebarApi();
-  const layout = api?.readLayout?.();
-  if (!layout || !api) return saved;
-  if (api.isVisible(layout, saved)) return saved;
-  return api.firstVisibleKey(layout) || saved;
+  const sidebar = sidebarApi();
+  const layout = sidebar?.readLayout?.();
+  if (!layout || !sidebar) return saved;
+  if (sidebar.isVisible(layout, saved)) return saved;
+  return sidebar.firstVisibleKey(layout) || saved;
 }
 const initialPage = restoredPage();
 async function restoreInitialPage() {
@@ -1432,6 +1433,7 @@ async function restoreInitialPage() {
     catch (error) { console.warn('读取托盘更新请求失败:', error); }
   }
   showPage(checkUpdate ? 'settings' : initialPage, { persist: false, checkUpdate });
+  if (api.target && !checkUpdate) window.wbSettingsPanel?.showCategory?.('server');
   restorePortPanel();
   window.dispatchEvent(new Event('wb:app-ready'));
 }
@@ -1486,11 +1488,11 @@ document.addEventListener('DOMContentLoaded', () => {
   // 数据结构升级：这次更新把数据存储换成了单个 SQLite 库，启动时后端只探测
   // 「还有没有旧文件没搬进库」，有待迁移就直接导入（**不弹窗** —— 升级没有
   // 选项也不能取消，弹窗只是多余的一道坎）。它关系到账号是否为空，保持尽早跑。
-  void window.wbUpgradePanel?.check?.();
+  if (!api.target) void window.wbUpgradePanel?.check?.();
   // 以下三项都不影响当前页首帧：更新徽标读的是后端缓存，插件页菜单晚半秒出现
   // 也不会挡住操作，侧边栏布局是跨设备同步。统一等首屏画完再做。
   afterFirstPaint(() => {
-    void window.wbUpdatePanel?.syncFromCache?.();
+    if (!api.target) void window.wbUpdatePanel?.syncFromCache?.();
     // 插件申报的页面 → 侧边栏动态菜单。首帧侧边栏先按内置页画出来（不闪空白），
     // 拿到清单后再补上插件页（多一次重画）。
     void refreshPluginPages();

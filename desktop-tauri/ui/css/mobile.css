@@ -347,7 +347,7 @@
     transform: rotate(45deg);
     flex: 0 0 auto;
   }
-  .settings-nav-item.active { background: transparent; color: var(--text); }
+  .settings-nav .settings-nav-item.active[data-active] { background: transparent; color: var(--text); }
   .settings-nav-item.active::after { border-color: var(--text-3); }
   .settings-layout:not(.is-detail) .settings-panes { display: none; }
   .settings-layout.is-detail .settings-nav { display: none; }

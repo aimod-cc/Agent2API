@@ -1,3 +1,4 @@
+import { target } from './desktop-connection'
 import * as React from 'react'
 import {
   Alert,
@@ -167,6 +168,8 @@ export function OauthSettingsPanel() {
   }, [load])
 
   const resolveBaseOrigin = React.useCallback((publicBaseUrl: string) => {
+    const selected = target()
+    if (selected && !publicBaseUrl.trim()) return selected.base
     const custom = publicBaseUrl.trim().replace(/\/+$/, '')
     if (custom) return custom
     const bridge = shared().workbuddyDesktop

@@ -28,10 +28,14 @@ pub(super) async fn install(
         let scope = ChangeScope::between(&before, &after, &id, Some(&record));
         let Some(switch) = scope.begin() else {
             set_stage(&id, "waiting");
-            drop(mutation);
             if tokio::time::Instant::now() >= deadline {
+                let running_version = before.packs.iter().find(|pack| pack.id == id && pack.enabled)
+                    .filter(|_| plugin_host::runtime::host_for_pack(&id).is_some_and(|host| host.ready()))
+                    .map(|pack| pack.version.clone());
+                super::mutate(&id, |op| op.switch_timeout = Some(super::SwitchTimeout { running_version }));
                 return Err("插件仍有在途请求、登录或后台任务，等待切换超时；未替换原插件，请稍后重试".to_string());
             }
+            drop(mutation);
             tokio::time::sleep_until((tokio::time::Instant::now() + Duration::from_millis(500)).min(deadline)).await;
             continue;
         };
