@@ -652,6 +652,29 @@ export async function removeModel(id: string, modelId: string): Promise<{ remove
   })
 }
 
+/** 批量移除模型（如「获取模型」弹窗清理失效模型）：一次整表提交完成，连带删掉指向它们的映射。 */
+export async function removeModels(
+  id: string,
+  modelIds: readonly unknown[],
+): Promise<{ removed: number; removedMappings: number }> {
+  const keys = new Set(
+    (Array.isArray(modelIds) ? modelIds : [])
+      .map(value => norm(value))
+      .filter(Boolean),
+  )
+  if (!keys.size) return { removed: 0, removedMappings: 0 }
+  return submit(id, draft => {
+    const beforeModels = draft.models.length
+    const beforeMappings = draft.mappings.length
+    draft.models = draft.models.filter(model => !keys.has(norm(model.id)))
+    draft.mappings = draft.mappings.filter(mapping => !keys.has(norm(mapping.target)))
+    return {
+      removed: beforeModels - draft.models.length,
+      removedMappings: beforeMappings - draft.mappings.length,
+    }
+  })
+}
+
 /**
  * 从上游拉清单并并入（对应内置家的「刷新模型清单」）：服务端代拉、不落盘，已存在的 id
  * 跳过（忽略大小写），只提交新增的那些。
@@ -699,6 +722,7 @@ export type CustomSourceApi = {
   addModels: typeof addModels
   setModelProtocol: typeof setModelProtocol
   removeModel: typeof removeModel
+  removeModels: typeof removeModels
   setCapabilities: typeof setCapabilities
   fetchModels: typeof fetchModels
 }
@@ -724,6 +748,7 @@ shared().wbModelsCustom = {
   addModels,
   setModelProtocol,
   removeModel,
+  removeModels,
   setCapabilities,
   fetchModels,
 }

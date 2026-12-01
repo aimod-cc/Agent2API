@@ -7,7 +7,7 @@ import { PluginPackSettingsDialog } from './plugins-pack-settings'
 import { PluginSettingsDialog, type PluginSettingsPaneId } from './plugins-settings'
 import { PluginInstallHistory, storeSourceLabel } from './plugins-cards'
 import { api, bridge, errorMessage, pluginDescription, pluginName } from './plugins-shared'
-import { PluginFileInstallDialog, type PluginFileInstallModel } from './plugins-file-install'
+import { UnifiedPluginInstallDialog, type PluginFileInstallModel, type UnifiedInstallTab } from './plugins-file-install'
 import { PluginDetailsDialog, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
 import { PluginInstallButton } from '../../../ui-shared/plugins-store'
 import { PluginBatchDialog } from '../../../ui-shared/plugins-batch-view'
@@ -37,6 +37,9 @@ export function PluginsPageDialogs({
   locked,
   maxPackBytes,
   fileInstall,
+  installTab,
+  installTabRequest,
+  onStartedThirdParty,
   batch,
   missing,
   missingOpen,
@@ -45,7 +48,7 @@ export function PluginsPageDialogs({
   settingsInitialPane,
   onCloseSettings,
   onCheck,
-  onOpenGithubInstall,
+  onOpenRemoteInstall,
   diagnosticsOpen,
   onCloseDiagnostics,
   startupId,
@@ -80,6 +83,9 @@ export function PluginsPageDialogs({
   locked: boolean
   maxPackBytes: number
   fileInstall: PluginFileInstallModel
+  installTab: UnifiedInstallTab
+  installTabRequest: number
+  onStartedThirdParty: (operation: PluginOperation) => void
   batch: PluginBatchModel
   missing: MissingPluginsState
   missingOpen: boolean
@@ -88,7 +94,7 @@ export function PluginsPageDialogs({
   settingsInitialPane: PluginSettingsPaneId
   onCloseSettings: () => void
   onCheck: () => Promise<void>
-  onOpenGithubInstall: () => void
+  onOpenRemoteInstall: () => void
   diagnosticsOpen: boolean
   onCloseDiagnostics: () => void
   startupId: string | null
@@ -117,15 +123,24 @@ export function PluginsPageDialogs({
 }) {
   return <>
     {scriptDialogs}
-    <PluginFileInstallDialog
-      model={fileInstall}
+    <UnifiedPluginInstallDialog
+      fileModel={fileInstall}
+      initialTab={installTab}
+      tabRequest={installTabRequest}
       maxPackBytes={maxPackBytes}
+      request={api}
+      scripts={payload?.scripts}
+      disabled={locked}
+      onStartedThirdParty={onStartedThirdParty}
+      onRefresh={onForceLoad}
+      onSourceAdded={onCheck}
       onOpenScheduledTasks={() => { fileInstall.close(); bridge().wbApp?.showPage?.('scheduled') }}
       onOpenLocalDirect={() => {
         fileInstall.close()
         bridge().wbApp?.showPage?.('agent')
         window.wbAgentPanel?.openLocalDirect?.()
       }}
+      onOpenExternal={openExternal}
       t={t}
     />
     <PluginBatchDialog model={batch} disabled={locked} t={t} />
@@ -160,7 +175,7 @@ export function PluginsPageDialogs({
       initialPane={settingsInitialPane}
       onClose={onCloseSettings}
       onChanged={onCheck}
-      onInstallGithub={onOpenGithubInstall}
+      onInstallGithub={onOpenRemoteInstall}
     />
     {thirdPartyDialogs}
     <PluginDiagnostics open={diagnosticsOpen} payload={payload} onClose={onCloseDiagnostics} />
