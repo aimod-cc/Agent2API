@@ -108,7 +108,7 @@ export function PluginSourcesPane({
     <div className='flex flex-col gap-4'>
       <div className='settings-dlg-pane-head'>
         <h3>{t('自定义插件源')}</h3>
-        <p>{t('添加第三方 HTTPS 插件目录网址，或直接从 GitHub 仓库安装沙箱插件。自定义源直连拉取，默认不自动静默更新。')}</p>
+        <p>{t('添加第三方 HTTPS 插件目录网址，或直接打开在线安装指定仓库和包。自定义源直连拉取，默认不自动静默更新。')}</p>
       </div>
 
       <form className='flex flex-col gap-2 rounded-md border border-hairline bg-surface/60 p-3' onSubmit={event => void handleAdd(event)}>
@@ -131,7 +131,7 @@ export function PluginSourcesPane({
         <div className='flex flex-wrap items-center justify-between gap-2'>
           {onInstallGithub ? (
             <Button type='button' variant='outline' size='sm' onClick={onInstallGithub}>
-              {t('从 GitHub 仓库直接安装…')}
+              {t('直接安装插件…')}
             </Button>
           ) : <span />}
           <Button type='submit' size='sm' disabled={adding || !name.trim() || !url.trim()}>

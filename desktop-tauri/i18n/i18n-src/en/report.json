@@ -208,7 +208,7 @@
   "积分消耗显示数量": "Number of items in credit usage",
   "空白表示未测得消耗，不等于没有使用": "A gap means no measurable usage, not necessarily zero usage",
   "筛选统计项目": "Filter report items",
-  "管理": "",
+  "管理": "Manage",
   "累计": "Total",
   "累计请求 {n} 条": "{n} requests in total",
   "约合 ${usd} · 汇率 {rate}": "Approx. ${usd} · Rate {rate}",

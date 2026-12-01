@@ -30,12 +30,15 @@ impl PreparedTaskZip {
         json!({
             "id": self.plugin.id,
             "name": self.plugin.name,
+            "description": self.plugin.description,
             "version": self.plugin.version,
             "signed": self.plugin.signed,
             "sha256": self.sha256,
             "previousVersion": existing.as_ref().map(|item| item.version.as_str()),
             "enabled": existing.as_ref().map(|item| item.enabled).unwrap_or(true),
             "kind": TASK_SCRIPT_TARGET.replace('-', "_"),
+            "domains": self.plugin.domains,
+            "declaresNotify": self.plugin.declares_notify,
         })
     }
 

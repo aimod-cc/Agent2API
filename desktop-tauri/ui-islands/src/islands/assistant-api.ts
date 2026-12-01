@@ -1,3 +1,4 @@
+import { target } from './desktop-connection'
 /**
  * AI 助手的直连管理 API 层：网关地址、管理凭证、JSON 信封与错误归一化。
  *
@@ -52,6 +53,7 @@ type DesktopBridge = {
   getBackendStatus?: () => Promise<BackendStatus | null | undefined>
   waitForBackend?: () => Promise<BackendStatus | null | undefined>
   /** 当前管理凭证；网页端 refresh=true 时先静默续期，桌面端由壳自行换证。 */
+  remoteFetch?: (path: string, options: { method: string; body?: unknown; signal?: AbortSignal; apiKey?: string }, refresh: boolean) => Promise<Response>
   directCredentials?: (refresh?: boolean) => Promise<unknown>
 }
 
@@ -61,6 +63,8 @@ function bridge(): DesktopBridge | undefined {
 
 /** 当前该用哪个基址发请求（见模块头两条路） */
 export async function gatewayBase(force = false): Promise<string> {
+  const selected = target()
+  if (selected) return selected.base
   if (cachedBase && !force) return cachedBase
   const api = bridge()
   if (api?.platform === 'web') {
@@ -168,22 +172,27 @@ export async function requestDirect(
   const api = bridge()
   if (api?.platform !== 'web' && api?.waitForBackend) await api.waitForBackend()
   const base = await gatewayBase()
-  const headers: Record<string, string> = { ...(await directAuthHeaders(retried)) }
-  if (options.apiKey !== undefined) {
-    headers['x-api-key'] = options.apiKey
-    headers.Authorization = `Bearer ${options.apiKey}`
-  }
-  const payload = options.body === undefined ? undefined : JSON.stringify(options.body)
-  if (payload !== undefined) headers['Content-Type'] = 'application/json'
   let response: Response
   try {
-    response = await fetch(base + path, {
-      method: options.method,
-      headers,
-      body: payload,
-      signal: options.signal,
-      credentials: CREDENTIALS,
-    })
+    if (target()) {
+      if (!api?.remoteFetch) throw new Error(t('桌面运行时不可用'))
+      response = await api.remoteFetch(path, options, retried)
+    } else {
+      const headers: Record<string, string> = { ...(await directAuthHeaders(retried)) }
+      if (options.apiKey !== undefined) {
+        headers['x-api-key'] = options.apiKey
+        headers.Authorization = `Bearer ${options.apiKey}`
+      }
+      const payload = options.body === undefined ? undefined : JSON.stringify(options.body)
+      if (payload !== undefined) headers['Content-Type'] = 'application/json'
+      response = await fetch(base + path, {
+        method: options.method,
+        headers,
+        body: payload,
+        signal: options.signal,
+        credentials: CREDENTIALS,
+      })
+    }
   } catch (error) {
     // 用户主动停止（abort）不是故障，原样交回 —— 调用方按 signal.aborted 区分
     if (options.signal?.aborted) throw error
@@ -198,7 +207,7 @@ export async function requestDirect(
       || kind === 'invalid_api_key' && options.apiKey === undefined)
     const webRetry = api?.platform === 'web' && kind === 'panel_login_required' && options.apiKey === undefined
       && (options.method === 'GET' || !path.startsWith('/api/assistant/images/'))
-    if (desktopRecovery || webRetry) {
+    if ((desktopRecovery && (!target() || options.method === 'GET')) || webRetry) {
       await response.text().catch(() => '')
       return requestDirect(path, options, true)
     }

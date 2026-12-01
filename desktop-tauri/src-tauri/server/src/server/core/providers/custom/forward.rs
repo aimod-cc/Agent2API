@@ -1,6 +1,7 @@
 //! 自定义上游的发送入口。相同协议交给原生分支，其他请求使用 Chat 转换链。
 //! 账号选路、重试与冷却由 provider_loop 持有；发送分支持有流式连接直至结束。
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
@@ -121,6 +122,8 @@ pub(crate) async fn forward(
     // 最终地址之后**再过一次读侧迁移（提供商层已在 `custom_providers::item_of`
     // 过了一遍，账号覆盖项只在这里能碰到）。
     let base_url = custom_providers::migrate_base_url(&base_url, quirks.emulate_opencode);
+    let compatible_body = strip_assistant_reasoning(body, &provider, protocol);
+    let body = compatible_body.as_ref();
     let user_agent = crate::server::core::user_agent::override_value(provider_id, &credential.user_agent);
     if let Some(native_protocol) = native_protocol {
         if WireProtocol::from_provider(protocol) != Some(native_protocol) {
@@ -622,6 +625,25 @@ async fn forward_translated(
     }
 }
 
+fn strip_assistant_reasoning<'a>(body: &'a Value, provider: &Value, protocol: &str) -> Cow<'a, Value> {
+    if protocol != custom_providers::PROTOCOL_CHAT_COMPLETIONS
+        || provider.get("stripAssistantReasoning").and_then(Value::as_bool) != Some(true)
+        || !body.get("messages").and_then(Value::as_array).is_some_and(|messages| messages.iter().any(|message|
+            message["role"] == "assistant" && (message.get("reasoning_content").is_some() || message.get("reasoning").is_some()))) {
+        return Cow::Borrowed(body);
+    }
+    let mut outbound = body.clone();
+    if let Some(messages) = outbound.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages.iter_mut().filter(|message| message["role"] == "assistant") {
+            if let Some(message) = message.as_object_mut() {
+                message.remove("reasoning_content");
+                message.remove("reasoning");
+            }
+        }
+    }
+    Cow::Owned(outbound)
+}
+
 /// 请求体改写：返回（要发出去的体, SSE/聚合回写参数）。
 ///
 /// ── 两道改写的细节（与内置家的对应关系）────────────────────────
@@ -826,4 +848,41 @@ pub fn cooldown_model(provider_id: &str, requested: &str) -> String {
         return String::new();
     }
     custom_providers::wire_model_for(provider_id, requested).0
+}
+
+#[cfg(test)]
+mod reasoning_compat_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reasoning_compat_strips_only_assistant_history_fields() {
+        let body = json!({"model":"example","reasoning_effort":"high","metadata":{"session":"keep"},"messages":[
+            {"role":"user","content":"question","reasoning":"keep"},
+            {"role":"assistant","content":null,"reasoning_content":"private thought","reasoning":{"content":"thought"},
+                "tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"call-1","content":"result","reasoning":"keep"}
+        ]});
+        let result = strip_assistant_reasoning(&body, &json!({"stripAssistantReasoning":true}), "chat_completions");
+        let mut expected = body.clone();
+        expected["messages"][1].as_object_mut().unwrap().remove("reasoning_content");
+        expected["messages"][1].as_object_mut().unwrap().remove("reasoning");
+        assert_eq!(result.as_ref(), &expected);
+        assert!(body["messages"][1].get("reasoning_content").is_some());
+    }
+
+    #[test]
+    fn reasoning_compat_is_explicit_and_chat_only() {
+        let body = json!({"messages":[{"role":"assistant","reasoning_content":"keep"}]});
+        for provider in [json!({}), json!({"stripAssistantReasoning":false}), json!({"stripAssistantReasoning":"true"})] {
+            assert!(matches!(strip_assistant_reasoning(&body, &provider, "chat_completions"), Cow::Borrowed(_)));
+        }
+        let provider = json!({"stripAssistantReasoning":true});
+        for protocol in ["responses","anthropic"] {
+            assert!(matches!(strip_assistant_reasoning(&body, &provider, protocol), Cow::Borrowed(_)));
+        }
+        for body in [Value::Null, json!({}), json!({"messages":[{"role":"assistant","content":"answer"}]})] {
+            assert!(matches!(strip_assistant_reasoning(&body, &provider, "chat_completions"), Cow::Borrowed(_)));
+        }
+    }
 }

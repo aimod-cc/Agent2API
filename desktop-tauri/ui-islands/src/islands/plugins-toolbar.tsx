@@ -29,8 +29,6 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
   selecting,
   locked,
   checking,
-  scriptsAvailable,
-  scriptActive,
   scheduledMode = false,
   collectorMode = false,
   showProviderTools = true,
@@ -41,15 +39,12 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
   onViewMode,
   onSelect,
   onUpdateAll,
-  onTaskImport,
   onTaskCreate,
-  onFile,
-  onGithubInstall,
+  onInstall,
   onMissing,
   onRefresh,
   onCheck,
   onSettings,
-  onScript,
   onDiagnostics,
 }: {
   title: string
@@ -61,8 +56,6 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
   selecting: boolean
   locked: boolean
   checking: boolean
-  scriptsAvailable: boolean
-  scriptActive: boolean
   scheduledMode?: boolean
   collectorMode?: boolean
   showProviderTools?: boolean
@@ -73,15 +66,12 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
   onViewMode(value: PluginViewMode): void
   onSelect(): void
   onUpdateAll(): void
-  onTaskImport?: () => void
   onTaskCreate?: () => void
-  onFile(): void
-  onGithubInstall?(): void
+  onInstall(): void
   onMissing(): void
   onRefresh(): void
   onCheck(): void
   onSettings(): void
-  onScript(): void
   onDiagnostics(): void
 }) {
   return (
@@ -167,25 +157,18 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
               {t('全部更新')}
             </Button>
           ) : null}
-        </> : !scheduledMode && !collectorMode ? null : collectorMode ? (
-          <Button size='sm' disabled={locked} onClick={onFile}>{t('安装采集插件包')}</Button>
-        ) : <>
-          {onTaskImport ? <Button variant='outline' size='sm' onClick={onTaskImport}>{t('导入脚本/包')}</Button> : null}
-          {onTaskCreate ? <Button size='sm' onClick={onTaskCreate}>{t('新建定时任务插件')}</Button> : null}
-        </>}
+        </> : scheduledMode && onTaskCreate ? (
+          <Button size='sm' onClick={onTaskCreate}>{t('新建定时任务插件')}</Button>
+        ) : null}
 
         <PluginPageTools
           disabled={locked}
-          fileDisabled={locked}
-          scriptDisabled={locked || scriptActive}
-          scriptsAvailable={scriptsAvailable}
+          installDisabled={locked}
           checking={checking}
           onRefresh={onRefresh}
           onCheck={onCheck}
           onSettings={onSettings}
-          onFile={onFile}
-          onGithubInstall={onGithubInstall}
-          onScript={onScript}
+          onInstall={onInstall}
           onDiagnostics={onDiagnostics}
           onMissing={onMissing}
         />

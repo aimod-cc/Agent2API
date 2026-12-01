@@ -78,6 +78,7 @@ export function TaskPluginsSection({
   scrollRef,
   importRequest = 0,
   createRequest = 0,
+  onInstallPlugin,
   t,
   notify,
 }: {
@@ -99,6 +100,7 @@ export function TaskPluginsSection({
   scrollRef?: React.RefObject<HTMLElement | null>
   importRequest?: number
   createRequest?: number
+  onInstallPlugin?: () => void
   t: TaskTranslate
   notify?: (message: string, kind?: 'ok' | 'err') => void
 }) {
@@ -133,10 +135,14 @@ export function TaskPluginsSection({
 
   const openImport = React.useCallback(() => {
     drawer?.onOpenChange(false)
+    if (onInstallPlugin) {
+      onInstallPlugin()
+      return
+    }
     setImportError('')
     setImportDragging(false)
     setImportOpen(true)
-  }, [drawer])
+  }, [drawer, onInstallPlugin])
 
   React.useEffect(() => {
     if (importRequest > lastImportRequest.current) {
@@ -314,7 +320,7 @@ export function TaskPluginsSection({
           actions={
             <>
               <Button variant='outline' size='sm' onClick={openImport}>
-                {t('导入脚本/包')}
+                {onInstallPlugin ? t('安装插件') : t('导入脚本/包')}
               </Button>
               <Button size='sm' onClick={() => openEditor({ plugin: templateLoginCheckin(), isNew: true })}>
                 {t('新建定时任务插件')}
@@ -339,7 +345,7 @@ export function TaskPluginsSection({
                   {t('新建定时任务插件')}
                 </Button>
                 <Button variant='outline' size='sm' onClick={openImport}>
-                  {t('导入脚本/包')}
+                  {onInstallPlugin ? t('安装插件') : t('导入脚本/包')}
                 </Button>
               </div>
             ) : null}
@@ -491,7 +497,9 @@ export function TaskPluginsSection({
               <div className='flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 pr-8'>
                 <SheetTitle className='m-0'>{t('插件管理')}</SheetTitle>
                 <div className='flex flex-wrap items-center gap-2'>
-                  <Button variant='outline' size='sm' onClick={openImport}>{t('导入脚本/包')}</Button>
+                  <Button variant='outline' size='sm' onClick={openImport}>
+                    {onInstallPlugin ? t('安装插件') : t('导入脚本/包')}
+                  </Button>
                   <Button size='sm' onClick={() => openEditor({ plugin: templateLoginCheckin(), isNew: true })}>
                     {t('新建定时任务插件')}
                   </Button>

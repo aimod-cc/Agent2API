@@ -1203,7 +1203,7 @@ export type MethodId = (typeof ADD_METHODS)[number]['id']
  * 浏览器直连网关本来就用不了这些壳侧功能，多显示一个选项不会误导谁，
  * 而误裁掉一个**本来可用**的功能会让 Windows 用户莫名其妙少一项。
  */
-export const platform = (): string => shared().workbuddyDesktop?.platform || ''
+export const platform = (): string => window.wbServerConnection ? 'web' : shared().workbuddyDesktop?.platform || ''
 
 /**
  * 桌面端导入在这一家、这个平台是否可用。

@@ -42,14 +42,13 @@ fn path_guard_blocks_outside_and_traversal() {
     assert!(guard
         .check_allowed(&secret.join("private.txt").to_string_lossy())
         .is_err());
-    // `..` 穿越必须拦截
-    let traversal = format!(
-        "{}{}{}",
-        allowed.to_string_lossy(),
-        std::path::MAIN_SEPARATOR,
-        "..\\secret\\private.txt"
-    );
-    assert!(guard.check_allowed(&traversal).is_err());
+    // `..` 穿越必须拦截（使用跨平台路径拼接，同时覆盖存在与不存在的目标文件）
+    let traversal = allowed.join("..").join("secret").join("private.txt");
+    assert!(guard.check_allowed(&traversal.to_string_lossy()).is_err());
+    let missing_traversal = allowed.join("..").join("secret").join("missing.txt");
+    assert!(guard
+        .check_allowed(&missing_traversal.to_string_lossy())
+        .is_err());
 }
 
 #[test]
