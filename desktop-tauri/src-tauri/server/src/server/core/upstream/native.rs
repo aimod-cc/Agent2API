@@ -3,6 +3,7 @@
 mod collect;
 mod plugin;
 mod responses_start;
+mod sniff;
 pub(crate) use plugin::receive_plugin;
 #[cfg(test)]
 mod tests;
@@ -65,6 +66,67 @@ pub(crate) enum StreamStart {
     CheckResponses,
 }
 
+fn header_is_event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("content-type")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| {
+            value
+                .split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"))
+        })
+}
+
+fn header_is_markup(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("content-type")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| {
+            matches!(
+                value
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "text/html"
+                    | "application/xhtml+xml"
+                    | "text/javascript"
+                    | "application/javascript"
+                    | "text/ecmascript"
+                    | "application/ecmascript"
+            )
+        })
+}
+
+fn describe_content_type(headers: &HeaderMap) -> String {
+    let values: Vec<&str> = headers
+        .get_all("content-type")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .collect();
+    if values.is_empty() {
+        return "(未返回)".to_string();
+    }
+    let clean: String = values
+        .join(", ")
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(80)
+        .collect();
+    if clean.is_empty() {
+        "(未返回)".to_string()
+    } else {
+        clean
+    }
+}
+
 pub(crate) async fn receive(
     response: reqwest::Response,
     protocol: WireProtocol,
@@ -77,23 +139,17 @@ pub(crate) async fn receive(
 ) -> Result<NativeResponse, GatewayError> {
     let status = response.status().as_u16();
     let headers = response_headers(response.headers());
-    let event_stream = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/event-stream"))
-        });
+    let header_event_stream = header_is_event_stream(response.headers());
+    let header_markup = header_is_markup(response.headers());
+    let content_type = describe_content_type(response.headers());
+    let header_reset = super::retry_after::reset_at(response.headers());
     let capture = telemetry.capture();
-    let check_start = event_stream && stream && protocol == WireProtocol::Responses
-        && matches!(start, StreamStart::CheckResponses);
-    let reset_at = check_start.then(|| super::retry_after::reset_at(response.headers())).flatten();
     if let Some(capture) = &capture {
         capture.attach_response(status, response.headers());
     }
+    let timeouts = crate::server::config::timeout_settings();
+    let body_budget = Duration::from_millis(timeouts.body_ms());
+    let body_deadline = tokio::time::Instant::now() + body_budget;
     let source = response.bytes_stream().map(|item| {
         item.map_err(|error| {
             io::Error::other(crate::server::core::egress::describe_error_detail(&error))
@@ -101,9 +157,53 @@ pub(crate) async fn receive(
     });
     let source = stall::idle_guard(
         Box::pin(source),
-        Duration::from_millis(crate::server::config::timeout_settings().stream_idle_ms()),
+        Duration::from_millis(timeouts.stream_idle_ms()),
     );
     let source = cancellation::cancellable(source, telemetry.cancel_token());
+    let (event_stream, source) = if header_event_stream {
+        (true, source)
+    } else if header_markup {
+        (false, source)
+    } else {
+        let headers_budget = Duration::from_millis(timeouts.headers_ms());
+        let (sniff_deadline, timeout_message) = if stream {
+            (
+                tokio::time::Instant::now() + headers_budget,
+                format!("等待上游原生响应超时({}秒)", headers_budget.as_secs()),
+            )
+        } else {
+            (
+                body_deadline,
+                format!("非流式响应超时({}秒)", body_budget.as_secs()),
+            )
+        };
+        match sniff::detect_event_stream(source, sniff_deadline, timeout_message).await {
+            Ok((detected, replayed)) => {
+                if detected {
+                    crate::server::logging::verbose(
+                        "[Upstream]",
+                        &format!(
+                            "上游原生响应未声明 text/event-stream（HTTP {status}，Content-Type: {content_type}），已按内容识别为 SSE 流"
+                        ),
+                    );
+                }
+                (detected, replayed)
+            }
+            Err((error, peeked)) => {
+                if let Some(capture) = &capture {
+                    for chunk in &peeked {
+                        capture.push(chunk);
+                    }
+                }
+                return Err(error);
+            }
+        }
+    };
+    let check_start = event_stream
+        && stream
+        && protocol == WireProtocol::Responses
+        && matches!(start, StreamStart::CheckResponses);
+    let reset_at = check_start.then_some(header_reset).flatten();
     if event_stream && stream {
         // 预读发生在连接与去重槽移交之前。采集真实上游字节只做一次，失败的
         // 前导帧不进入 NativeStream 的首响、用量与整条请求的错误记录。
@@ -113,7 +213,7 @@ pub(crate) async fn receive(
                     if let Ok(bytes) = item { capture.push(bytes); }
                 }).boxed()
             } else { source };
-            let budget = Duration::from_millis(crate::server::config::timeout_settings().headers_ms());
+            let budget = Duration::from_millis(timeouts.headers_ms());
             (responses_start::check(source, status, reset_at, budget).await?, None)
         } else { (source, capture) };
         let body = NativeBody::Stream(Box::new(NativeStream {
@@ -142,14 +242,13 @@ pub(crate) async fn receive(
         });
     }
     if event_stream {
-        let budget = Duration::from_millis(crate::server::config::timeout_settings().body_ms());
-        let mut body = tokio::time::timeout(
-            budget,
+        let mut body = tokio::time::timeout_at(
+            body_deadline,
             collect_native(source, protocol, &telemetry, capture.as_deref()),
         )
         .await
         .map_err(|_| {
-            GatewayError::with_status(502, format!("非流式响应超时({}秒)", budget.as_secs()))
+            GatewayError::with_status(502, format!("非流式响应超时({}秒)", body_budget.as_secs()))
         })??;
         rewrite_response_model(protocol, &mut body, requested);
         return Ok(NativeResponse {
@@ -159,7 +258,6 @@ pub(crate) async fn receive(
             body: NativeBody::Json(body),
         });
     }
-    let budget = Duration::from_millis(crate::server::config::timeout_settings().body_ms());
     let read = async {
         let mut source = source;
         let mut bytes = Vec::new();
@@ -179,12 +277,22 @@ pub(crate) async fn receive(
             }
             bytes.extend_from_slice(&chunk);
         }
+        if bytes.is_empty() {
+            let message = format!("上游原生响应为空（HTTP {status}，Content-Type: {content_type}）");
+            crate::server::logging::verbose("[Upstream]", &message);
+            return Err(GatewayError::with_status(502, message));
+        }
         serde_json::from_slice::<Value>(&bytes).map_err(|error| {
-            GatewayError::with_status(502, format!("上游原生响应不是有效 JSON：{error}"))
+            let message = format!(
+                "上游原生响应不是有效 JSON（HTTP {status}，Content-Type: {content_type}，{} 字节）：{error}",
+                bytes.len()
+            );
+            crate::server::logging::verbose("[Upstream]", &message);
+            GatewayError::with_status(502, message)
         })
     };
-    let mut body = tokio::time::timeout(budget, read).await.map_err(|_| {
-        GatewayError::with_status(502, format!("非流式响应超时({}秒)", budget.as_secs()))
+    let mut body = tokio::time::timeout_at(body_deadline, read).await.map_err(|_| {
+        GatewayError::with_status(502, format!("非流式响应超时({}秒)", body_budget.as_secs()))
     })??;
     let mut observer = Observer::default();
     observer.observe(protocol, &body, &telemetry);
@@ -273,7 +381,10 @@ fn frame_end(buffer: &[u8]) -> Option<usize> {
 
 fn event_name(bytes: &[u8]) -> &str {
     bytes.split(|byte| *byte == b'\n')
-        .filter_map(|line| line.strip_prefix(b"event:"))
+        .filter_map(|line| {
+            let line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
+            line.strip_prefix(b"event:")
+        })
         .last().and_then(|name| std::str::from_utf8(name).ok()).unwrap_or("").trim()
 }
 
@@ -282,6 +393,7 @@ fn event_json(bytes: &[u8]) -> Result<Option<Value>, GatewayError> {
     let mut has_data = false;
     for line in bytes.split(|byte| *byte == b'\n') {
         let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
         if let Some(value) = line.strip_prefix(b"data:") {
             if has_data {
                 data.push(b'\n');
@@ -480,7 +592,7 @@ impl NativeStream {
         }
         let mut written = false;
         for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-            if line.starts_with(b"data:") {
+            if line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line).starts_with(b"data:") {
                 if !written {
                     out.extend_from_slice(b"data: ");
                     out.extend_from_slice(&encoded);
