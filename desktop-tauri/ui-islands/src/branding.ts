@@ -1,3 +1,4 @@
+import { displayName, target } from './islands/desktop-connection'
 import * as React from 'react'
 import { applyDocumentBranding, createBrandingStore, normalizeBranding, useBrandingRefresh, type BrandingPatch } from '../../ui-shared/branding'
 import { t } from './i18n'
@@ -13,6 +14,8 @@ type BrandBridge = {
 const bridge = () => (window as unknown as { workbuddyDesktop?: BrandBridge }).workbuddyDesktop
 
 async function baseUrl(): Promise<string> {
+  const selected = target()
+  if (selected) return selected.base
   const api = bridge()
   if (api?.platform && api.platform !== 'web') {
     const state = await api.waitForBackend?.()
@@ -22,7 +25,7 @@ async function baseUrl(): Promise<string> {
   return window.location.origin
 }
 
-export const desktopBranding = createBrandingStore(() => 'local', async () => {
+export const desktopBranding = createBrandingStore(() => target()?.connection || 'local', async () => {
   const base = await baseUrl()
   const response = await fetch(new URL('/api/panel/branding', base), { cache: 'no-store' })
   if (!response.ok) throw new Error(t('无法读取品牌设置'))
@@ -42,13 +45,14 @@ export async function saveBranding(patch: BrandingPatch) {
 
 export function useDesktopBranding(page?: string) {
   const branding = desktopBranding.useValue()
-  useBrandingRefresh(desktopBranding, 'local')
+  useBrandingRefresh(desktopBranding, target()?.connection || 'local')
   React.useEffect(() => {
     const api = bridge()
     const dev = api?.title?.startsWith('[Dev]') ? '[Dev] ' : ''
     const title = page ? `${dev}${branding.displayName} · ${page}`
       : branding.displayName === 'Agent2API' ? api?.title || t('Agent2API · 多提供商本地网关') : `${dev}${branding.displayName}`
-    applyDocumentBranding(branding, title)
+    const selected = target()
+    applyDocumentBranding(branding, selected ? `${dev}${branding.displayName} · ${displayName(selected)}` : title)
     void api?.syncBrandingTitle?.().catch(() => {})
   }, [branding, page])
   return branding

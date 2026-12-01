@@ -30,6 +30,14 @@ import {
 import { mountOnPage } from '../island-lazy'
 import { t } from '../i18n'
 import { api, bridge, errorMessage, toast } from './plugins-shared'
+import {
+  clampMaxPackBytes,
+  PluginFileInstallProgress,
+  UnifiedPluginInstallDialog,
+  usePluginFileInstall,
+} from './plugins-file-install'
+import type { PluginMutation, PluginsPayload } from './plugins-types'
+import { openExternal } from './update-shared'
 import { TaskPluginsSection } from '../../../ui-shared/task-plugins-section'
 import type { PluginStatusFilter } from '../../../ui-shared/plugins-filters'
 import {
@@ -102,7 +110,7 @@ function ScheduledJobsPage(): React.ReactElement {
   const [error, setError] = React.useState('')
   const [search, setSearch] = React.useState('')
   const [pluginFilter, setPluginFilter] = React.useState('all')
-  const [importRequest, setImportRequest] = React.useState(0)
+  const [pluginsMeta, setPluginsMeta] = React.useState<(PluginsPayload & { maxPackBytes?: unknown }) | null>(null)
   const [busyJobId, setBusyJobId] = React.useState('')
 
   const [draft, setDraft] = React.useState<TaskJobDraft | null>(null)
@@ -152,6 +160,40 @@ function ScheduledJobsPage(): React.ReactElement {
       }
     }
   }, [])
+
+  const syncInstalledPack = React.useCallback(async (result: PluginMutation) => {
+    const app = bridge().wbApp
+    await Promise.all([app?.refresh?.(), app?.refreshPluginPages?.(result)])
+    void window.wbPluginsPage?.load?.()
+  }, [])
+
+  const refreshAfterInstall = React.useCallback(async () => {
+    await load()
+    void window.wbPluginsPage?.load?.()
+  }, [load])
+
+  const fileInstall = usePluginFileInstall({
+    request: api,
+    t,
+    maxPackBytes: clampMaxPackBytes(pluginsMeta?.maxPackBytes),
+    previewAvailable: pluginsMeta ? pluginsMeta.supportsPackPreview === true : true,
+    disabled: false,
+    accept: syncInstalledPack,
+    onTaskPluginInstalled: load,
+    onCollectorInstalled: async () => {
+      void window.wbPluginsPage?.load?.()
+      void window.wbAgentPanel?.refreshLocalDirect?.()
+    },
+    refresh: refreshAfterInstall,
+    remember: () => { /* background progress handled by plugins page */ },
+  })
+
+  const openUnifiedInstall = React.useCallback(() => {
+    fileInstall.show()
+    void api<PluginsPayload & { maxPackBytes?: unknown }>('GET', '/api/plugins')
+      .then(res => { if (mounted.current) setPluginsMeta(res) })
+      .catch(() => undefined)
+  }, [fileInstall.show])
 
   React.useEffect(() => {
     mounted.current = true
@@ -403,7 +445,7 @@ function ScheduledJobsPage(): React.ReactElement {
                   onChange={e => setPluginQuery(e.currentTarget.value)} />
                 <InputGroupAddon><svg viewBox='0 0 16 16' className='size-3.5' fill='none' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' aria-hidden='true'><circle cx='6.8' cy='6.8' r='4.6' /><path d='M10.3 10.3 14 14' /></svg></InputGroupAddon>
               </InputGroup>
-              <Button variant='outline' size='sm' onClick={() => setImportRequest(v => v + 1)}>{t('导入脚本/包')}</Button>
+              <Button variant='outline' size='sm' onClick={openUnifiedInstall}>{t('安装插件')}</Button>
               <Button size='sm' onClick={openNewEditor}>{t('编写脚本任务')}</Button>
             </>
           )}
@@ -427,6 +469,7 @@ function ScheduledJobsPage(): React.ReactElement {
       ) : null}
 
       {error ? <Alert variant='destructive'>{error}</Alert> : null}
+      {fileInstall.backgroundVisible ? <PluginFileInstallProgress model={fileInstall} t={t} /> : null}
 
       {activeTab === 'jobs' ? (
         !loaded ? (
@@ -452,7 +495,7 @@ function ScheduledJobsPage(): React.ReactElement {
                   : <Button size='sm' onClick={() => setActiveTab('plugins')}>{t('查看任务插件')}</Button>}
                 <Button variant='outline' size='sm' onClick={openNewEditor}>{t('编写脚本任务')}</Button>
                 {enabledPlugins.length === 0 ? (
-                  <Button variant='outline' size='sm' onClick={() => setImportRequest(v => v + 1)}>{t('导入脚本/包')}</Button>
+                  <Button variant='outline' size='sm' onClick={openUnifiedInstall}>{t('安装插件')}</Button>
                 ) : null}
               </> : <Button variant='outline' size='sm' onClick={() => { setSearch(''); setPluginFilter('all') }}>{t('清除筛选')}</Button>}
             </div>
@@ -656,12 +699,27 @@ function ScheduledJobsPage(): React.ReactElement {
         jobCounts={jobCounts}
         embedded
         hideContent={activeTab !== 'plugins'}
-        importRequest={importRequest}
+        onInstallPlugin={openUnifiedInstall}
         t={t}
         notify={(msg, kind) => toast(msg, kind === 'err' ? 'err' : 'ok')}
         onOpenScheduledPage={pluginId => {
           if (pluginId) openCreateForPlugin(pluginId)
         }}
+      />
+      <UnifiedPluginInstallDialog
+        fileModel={fileInstall}
+        maxPackBytes={clampMaxPackBytes(pluginsMeta?.maxPackBytes)}
+        request={api}
+        scripts={pluginsMeta?.scripts}
+        disabled={fileInstall.running}
+        onRefresh={refreshAfterInstall}
+        onOpenLocalDirect={() => {
+          fileInstall.close()
+          bridge().wbApp?.showPage?.('agent')
+          window.wbAgentPanel?.openLocalDirect?.()
+        }}
+        onOpenExternal={openExternal}
+        t={t}
       />
     </div>
   )

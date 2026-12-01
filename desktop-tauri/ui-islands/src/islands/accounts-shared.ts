@@ -363,7 +363,7 @@ export type AccountsBridge = {
    */
   batchAccounts(payload: BatchAccountsPayload): Promise<BatchAccountsResult | null | undefined>
   getAllBalances(id?: string): Promise<{ results?: Array<Record<string, unknown>> } | null | undefined>
-  startBalanceQuery(id?: string, replace?: boolean): Promise<UsageQueryStart>
+  startBalanceQuery(target?: string | string[], replace?: boolean): Promise<UsageQueryStart>
   cancelBalanceQuery(id: string, requestId: string): Promise<{ cancelled: boolean }>
   /**
    * 用量快照（后端 `usage_query::snapshot`）：余额结论之外还带 Token 限制器的

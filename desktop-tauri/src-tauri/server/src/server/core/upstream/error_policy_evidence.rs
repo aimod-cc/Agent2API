@@ -195,7 +195,7 @@ pub(super) fn scope(body: &Value) -> CooldownScope {
     }
 }
 
-pub(super) fn reset(body: &Value, now: i64) -> Option<i64> {
+pub(in crate::server::core::upstream) fn reset(body: &Value, now: i64) -> Option<i64> {
     let mut latest = None;
     for value in [body, &body["error"], &body["detail"]] {
         for key in ["resetAt", "reset_at", "resetsAt", "resets_at"] {

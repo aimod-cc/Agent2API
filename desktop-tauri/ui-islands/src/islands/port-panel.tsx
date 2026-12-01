@@ -1,3 +1,4 @@
+import { target, hasServerSettings, displayName, openServerSettings } from './desktop-connection'
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -94,7 +95,7 @@ function webOrigin(): string | null {
 
 /** 本次该展示的网关基址：web 模式信地址栏，桌面模式用壳侧上报的真实端口 */
 function gatewayBaseFor(port: number, current: string): string {
-  return webOrigin() ?? (port ? `http://127.0.0.1:${port}` : current)
+  return target()?.base ?? webOrigin() ?? (port ? `http://127.0.0.1:${port}` : current)
 }
 
 /**
@@ -122,6 +123,8 @@ type PortFailure = {
 
 /** `getBackendStatus` 的返回；null = 还没查过（不是「不正常」） */
 type BackendStatus = {
+  phase?: string
+  base?: string
   ready?: boolean
   port?: number
   portFromEnv?: boolean
@@ -357,7 +360,12 @@ function SidebarStatus({ container }: { container: HTMLElement }) {
   }
 
   /** 完整说明（可能上百字）只进 title 与弹窗：状态条只有一行 */
-  const title = failure
+  const selected = target()
+  if (selected) {
+    text = t('远端 · {name}', {name: displayName(selected)})
+    dotVariant = ready ? 'success' : backend?.phase === 'login' ? 'warning' : backend ? 'destructive' : 'muted'
+  } else if (hasServerSettings() && ready) { text = t('本机 · {port}', {port}) }
+  const title = selected ? `${text} · ${selected.base}` : failure
     ? failure.message ?? ''
     : ready === true
       ? t('本地网关正在监听 {url}，可直接调用 OpenAI 兼容接口', { url: gatewayBase })
@@ -459,7 +467,7 @@ function SidebarStatus({ container }: { container: HTMLElement }) {
 
   return (
     <>
-      <div className='status-line'>
+      <div className='status-line' role={hasServerSettings() ? 'button' : undefined} tabIndex={hasServerSettings() ? 0 : undefined} onClick={hasServerSettings() ? openServerSettings : undefined} onKeyDown={e => { if(hasServerSettings() && (e.key === 'Enter' || e.key === ' ')) {e.preventDefault();openServerSettings()} }}>
         <StatusDot variant={dotVariant} pulse={ready === true} />
         <span className='txt'>{text}</span>
       </div>
@@ -695,6 +703,7 @@ function unmountPortModal(): void {
  * 重复点击先拆上一份（与 conc-dialog 同一手法）。
  */
 async function openPortModal(): Promise<void> {
+  if (target()) { openServerSettings(); return }
   let status = getSnapshot().backend
   if (!status) {
     status = (await shared().workbuddyDesktop?.getBackendStatus().catch(() => null)) ?? null
@@ -719,7 +728,7 @@ if (document.readyState === 'loading') {
   mountSidebarStatus()
 }
 
-window.wbPortPanel = { render, sync, portLabel, isReady, gatewayBase: () => snapshot.gatewayBase }
+window.wbPortPanel = { render, sync, portLabel, isReady, phase: () => snapshot.backend?.phase, gatewayBase: () => snapshot.gatewayBase }
 
 declare global {
   interface Window {
@@ -732,6 +741,7 @@ declare global {
       /** 网关地址（不含协议），顶栏徽标用 */
       portLabel(): string
       /** 网关进程是否在监听，顶栏徽标用 */
+      phase(): string | undefined
       isReady(): boolean
       /**
        * 网关基址（含协议）。插件页的 iframe 用它拼绝对地址 —— 桌面端的页面

@@ -39,6 +39,7 @@ mod script_login;
 mod monkeycode_login;
 mod native_ui;
 mod panel_session;
+mod remote;
 mod settings;
 mod startup;
 mod state;
@@ -231,7 +232,7 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::We
     // 的那三项（Tauri 在 additional_browser_args 的文档警告里说明了这一点）。
     // 后面三项才是本 PR 新增的保活开关，与前缀互不冲突，可以并在一串里。
     #[cfg(target_os = "windows")]
-    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(false)
         // WebView2 的原生拖拽与网页拖拽互斥，主窗口的文件上传使用网页拖拽。
         .disable_drag_drop_handler()
@@ -248,7 +249,7 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::We
     // `hidden_title` 只隐藏系统画的标题文字（不影响窗口标题本身，它仍供系统
     // 的窗口菜单 / 任务切换使用），不隐藏三键。
     #[cfg(target_os = "macos")]
-    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(true)
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
@@ -263,7 +264,7 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::We
         .traffic_light_position(tauri::LogicalPosition::new(20.0, 20.0));
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(false);
 
     builder
@@ -340,7 +341,11 @@ pub fn run() {
             tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![AUTOSTART_FLAG])),
         )
         .manage(AppState::new())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(remote::guard(tauri::generate_handler![
+            remote::server_action,
+            remote::stream::remote_stream_open,
+            remote::stream::remote_stream_read,
+            remote::stream::remote_stream_close,
             commands::api_request,
             commands::api_request_text,
             commands::sync_branding_title,
@@ -401,7 +406,7 @@ pub fn run() {
             commands::window_toggle_maximize,
             commands::window_close,
             commands::window_is_maximized,
-        ])
+        ]))
         .setup(|app| {
             let handle = app.handle().clone();
             panel_session::initialize(&handle);
@@ -440,6 +445,13 @@ pub fn run() {
             // 轻量模式要等设置页读过/存过一次（get_app_settings / save_app_settings）
             // 才写进缓存，于是「开机自启 → 直接关窗」这条路径上缓存恒为默认 false，
             // 关窗走了隐藏、轻量模式形同没开。
+            let switching_server = match remote::initialize() {
+                Ok(switching) => switching,
+                Err(error) => {
+                    startup_notice(&handle, native_ui::text(native_ui::TextKey::StartupFailureTitle), error, MessageDialogKind::Error);
+                    return Ok(());
+                }
+            };
             let app_settings = settings::load();
             {
                 let state = app.state::<AppState>();
@@ -454,7 +466,7 @@ pub fn run() {
             // 打开同一份数据库与插件注册表，而「清理旧版网关」的旧判定认不出
             // 它是自己人，会把正在服务的那一份强制结束（见 backend::instance）。
             // 端口取自设置，所以只能排在配置目录迁移与首次读设置之后。
-            if let Some(sibling_pid) = backend::duplicate_instance() {
+            if let Some(sibling_pid) = (!remote::remote()).then(backend::duplicate_instance).flatten() {
                 refuse_duplicate_instance(&handle, sibling_pid);
                 return Ok(());
             }
@@ -536,9 +548,14 @@ pub fn run() {
             // 建窗参数（无装饰标题栏、WebView2 保活、桥注入等）只在
             // create_main_window 一处声明：轻量模式下托盘重建也走它，
             // 两边必须长得一模一样。
-            let autostarted = launched_by_autostart();
+            let autostarted = launched_by_autostart() && !switching_server;
             if !(autostarted && app_settings.lightweight_mode) {
                 create_main_window(&handle, !autostarted)?;
+            }
+
+            if remote::remote() {
+                startup::stop(); // 纯客户端不初始化本机数据库、插件、定时任务或监听端口。
+                return Ok(());
             }
 
             // 后端负责维护任务的持久化排期，桌面壳不额外触发刷新。

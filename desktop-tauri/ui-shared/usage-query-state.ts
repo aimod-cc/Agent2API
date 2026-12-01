@@ -104,6 +104,17 @@ export function usageAgeText(at: number, t: Translate, now: number): string {
   return t('{n} 天前更新', { n: Math.floor(elapsed / 86_400_000) })
 }
 
+/** 紧凑相对时间（用于余额框内同行右侧、失败分栏标签等窄位）。 */
+export function usageCompactAgeText(at: number, t: Translate, now: number): string {
+  if (!Number.isFinite(at) || at <= 0) return ''
+  const elapsed = Math.max(0, now - at)
+  if (elapsed < 10_000) return t('刚刚')
+  if (elapsed < 60_000) return t('{n} 秒前', { n: Math.floor(elapsed / 1000) })
+  if (elapsed < 3_600_000) return t('{n} 分钟前', { n: Math.floor(elapsed / 60_000) })
+  if (elapsed < 86_400_000) return t('{n} 小时前', { n: Math.floor(elapsed / 3_600_000) })
+  return t('{n} 天前', { n: Math.floor(elapsed / 86_400_000) })
+}
+
 export function usageFailureLabel(reason: unknown, t: Translate): string {
   switch (reason) {
     case 'connect_timeout': return t('连接超时')

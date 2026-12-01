@@ -17,14 +17,16 @@ import { shared, toast, type AccountRecord, type ColSettingsHandle } from './acc
 import { isDesktopAccount, providerOf, supportsUsage } from './accounts-domain'
 import { ACCOUNT_COLUMNS, bindColumnGrips, columnWidths, tableMinWidth } from './accounts-columns'
 import {
-  allAccounts, accountUsageRevision, accountBalanceRevision, bump, clearFilter, ensureProxyPoolOptions,
-  filterActive, getStore, groupSortRules, groupView, hiddenAccounts, installAccountsApi, normalizeProviderFilter, openBatchDialog,
-  providerSummaryList, queryAllUsage, cancelAllUsage, refreshList, reorderQueue, seats, segmentCounts,
-  setAllGroupsCollapsed, setAllPicked, setProviderFilter, setSearchFilter, setSegmentFilter,
-  snapshot, subscribe, subscribeProxyPool, syncGroupTotalPreference,
-  tokenUsageOf, usageEntryOf, GROUP_TOTAL_FILTERED_KEY,
+  allAccounts, accountUsageRevision, accountBalanceRevision, bump, clearFilter, dismissUsageBatch,
+  ensureProxyPoolOptions, failedUsageAccountIds, filterActive, getStore, groupSortRules, groupView,
+  hiddenAccounts, installAccountsApi, normalizeProviderFilter, openBatchDialog, providerSummaryList,
+  queryAllUsage, queryFailedUsage, querySelectedUsage, cancelAllUsage, refreshList, reorderQueue,
+  seats, segmentCounts, setAllGroupsCollapsed, setAllPicked, setProviderFilter, setSearchFilter,
+  setSegmentFilter, setUsageFailedOnly, snapshot, subscribe, subscribeProxyPool,
+  syncGroupTotalPreference, tokenUsageOf, usageEntryOf, usageFailureStatusOf, GROUP_TOTAL_FILTERED_KEY,
 } from './accounts-data'
 import { TableHead } from './accounts-panels'
+import { CloseSmallIcon, computeBatchMetrics, UsageBatchBanner } from './accounts-usage-feedback'
 import { AccountTableRow } from './accounts-table-row'
 import { bindQueueDrag, type QueueDrop } from './accounts-queue-drag'
 import { DesktopLaunchRecovery } from './accounts-desktop-recovery'
@@ -140,16 +142,37 @@ function AccountsPage() {
   }
   const listView = { snapshot: snapshotData, groups: allGroups, counts: localCounts, sorting: store.sorting }
   const accountList = useAccountsList(listQuery, !paging.paged, listRevision, listView, balanceRevision)
-  const pageRows = React.useMemo(() => (accountList.data?.accounts || (snapshotData?.indexOnly ? [] : paging.slice(shown)))
+  const rawPageRows = React.useMemo(() => (accountList.data?.accounts || (snapshotData?.indexOnly ? [] : paging.slice(shown)))
     .filter(account => !store.collapsed.has(providerOf(account))), [accountList.data?.accounts, snapshotData, paging.slice, shown, store.collapsed])
+  const isAccountUsageFailed = React.useCallback((account: AccountRecord) => {
+    const task = store.usageTasks.get(account.id)
+    return task?.status === 'failed' || task?.status === 'timeout' || Boolean(usageFailureStatusOf(account))
+  }, [store.usageTasks, usageRevision])
+  const pageRows = React.useMemo(
+    () => (store.usageFailedOnly ? rawPageRows.filter(isAccountUsageFailed) : rawPageRows),
+    [rawPageRows, store.usageFailedOnly, isAccountUsageFailed],
+  )
+  const failedUsageIds = React.useMemo(() => failedUsageAccountIds(), [snapshotData, store.usageTasks, usageRevision])
+  const batchMetrics = React.useMemo(
+    () => (store.usageBatch && !store.usageBatch.dismissed ? computeBatchMetrics(store.usageBatch, store.usageTasks) : null),
+    [store.usageBatch, store.usageTasks, usageRevision],
+  )
+  const anyUsageInflight = store.usageBusy || store.usageInflight.size > 0
+  const selectedUsageIds = React.useMemo(
+    () => [...store.selected].filter(id => {
+      const account = all.find(item => item.id === id)
+      return Boolean(account && supportsUsage(account) && account.available !== false)
+    }),
+    [store.selected, all],
+  )
   const counts = (accountList.data?.counts as Record<string, number> | undefined) || localCounts
   const groups = React.useMemo(() => {
     const summaries = new Map((accountList.data?.groups || []).map(group => [group.provider, group]))
     const pageProviders = new Set(pageRows.map(providerOf))
     return allGroups.filter(group => pageProviders.has(group.provider)
-      || store.collapsed.has(group.provider) && (summaries.get(group.provider)?.matched ?? group.accounts.length) > 0)
+      || (!store.usageFailedOnly && store.collapsed.has(group.provider) && (summaries.get(group.provider)?.matched ?? group.accounts.length) > 0))
       .map(group => ({ ...group, summary: summaries.get(group.provider) }))
-  }, [allGroups, accountList.data?.groups, pageRows, store.collapsed])
+  }, [allGroups, accountList.data?.groups, pageRows, store.collapsed, store.usageFailedOnly])
   React.useEffect(() => { if (accountList.data) setRemoteTotal(accountList.data.displayTotal) }, [accountList.data?.displayTotal])
   React.useEffect(() => {
     pageFilter.current = filterSignature
@@ -459,12 +482,45 @@ function AccountsPage() {
                 shared().wbAccountAddForms?.syncAddProvider?.()
               }}>{t('添加账号')}</Button>
             <Button id='btn-query-usage' variant='outline'
-              disabled={store.usageStarting.has('*') || !all.some(supportsUsage)}
-              title={t('查询全部账号的余额（含已禁用账号 —— 禁用只表示不参与转发）')}
-              onClick={() => void queryAllUsage()}>{store.usageStarting.has('*') ? t('启动中…') : store.usageBusy ? t('重新查询') : t('查询余额')}</Button>
-            {store.usageBusy ? <Button variant='outline' onClick={() => void cancelAllUsage()}>{t('取消查询')}</Button> : null}
+              data-active={anyUsageInflight ? 'true' : undefined}
+              className={cn('uq-toolbar-usage', anyUsageInflight && !store.usageStarting.has('*') && 'is-running')}
+              disabled={store.usageStarting.has('*') || (!anyUsageInflight && !all.some(supportsUsage))}
+              title={anyUsageInflight
+                ? t('正在查询余额，点击可取消当前查询')
+                : t('查询全部账号的余额（含已禁用账号 —— 禁用只表示不参与转发）')}
+              onClick={() => void (anyUsageInflight ? cancelAllUsage() : queryAllUsage())}>
+              {store.usageStarting.has('*') ? (
+                <>
+                  <Spinner className='size-3.5' />
+                  <span>{t('启动中…')}</span>
+                </>
+              ) : anyUsageInflight ? (
+                <>
+                  <span className='uq-idle-label'>
+                    <Spinner className='size-3.5' />
+                    <span>
+                      {batchMetrics?.active
+                        ? t('查询中 {done}/{total}', { done: batchMetrics.done, total: batchMetrics.total })
+                        : t('查询中 ({n})', { n: store.usageInflight.size })}
+                    </span>
+                  </span>
+                  <span className='uq-hover-label'>
+                    <CloseSmallIcon />
+                    <span>{t('取消查询')}</span>
+                  </span>
+                </>
+              ) : t('查询余额')}
+            </Button>
           </div>
         </div>
+
+        <UsageBatchBanner
+          onlyFailed={store.usageFailedOnly}
+          onToggleOnlyFailed={() => setUsageFailedOnly(!store.usageFailedOnly)}
+          onCancelAll={() => void cancelAllUsage()}
+          onRetryFailed={() => void queryFailedUsage()}
+          onDismiss={() => dismissUsageBatch()}
+        />
 
         {store.listError || accountList.error ? (
           <Alert variant='destructive' className='acct-load-error' role='alert'>
@@ -498,6 +554,17 @@ function AccountsPage() {
               ? t('{groups} 家 · 显示 {rows} 行', { groups: groups.length, rows: visibleIds.length })
               : ''}
           </span>
+          {store.usageFailedOnly ? (
+            <Button variant='ghost' size='xs' className='link-btn'
+              onClick={() => setUsageFailedOnly(false)}>{t('清除「仅看失败」')}</Button>
+          ) : null}
+          {!batchMetrics && !anyUsageInflight && failedUsageIds.length > 0 ? (
+            <Button variant='ghost' size='xs' className='link-btn text-destructive'
+              title={t('仅重新查询上次余额查询失败的账号')}
+              onClick={() => void queryFailedUsage()}>
+              {t('重试 {n} 个失败账号', { n: failedUsageIds.length })}
+            </Button>
+          ) : null}
           {filterActive() ? (
             <Button id='btn-clear-filter' variant='ghost' size='xs'
               title={t('清空搜索与三个筛选档位，回到全部账号')}
@@ -530,6 +597,13 @@ function AccountsPage() {
             {/* 批量操作只在**勾了账号**时出现：没勾选时它是一颗永远点不动的灰按钮，占着位置
                 还让人以为少了什么。清空选择也不必再给一颗「取消选择」—— 同一行左边那颗
                 「全选当前筛选结果」的勾就能取消全选，而逐行取消是行上的勾，都不缺入口 */}
+            {active && selectedUsageIds.length > 0 ? (
+              <Button variant='outline'
+                title={t('仅查询当前已勾选账号的余额')}
+                onClick={() => void querySelectedUsage(selectedUsageIds)}>
+                {t('查已选余额 ({n})', { n: selectedUsageIds.length })}
+              </Button>
+            ) : null}
             {active ? (
               <Button id='btn-batch-open' variant='default'
                 onClick={() => openBatchDialog([...store.selected], 'enable')}>{t('批量操作')}</Button>
@@ -557,6 +631,13 @@ function AccountsPage() {
               {filterActive() ? (
                 <Button size='default' variant='ghost' type='button' className='link-btn' onClick={() => clearFilter()}>{t('清除筛选')}</Button>
               ) : null}
+            </Empty>
+          ) : store.usageFailedOnly && !pageRows.length ? (
+            <Empty className='empty'>
+              {t('当前没有查询失败的账号')}
+              <Button size='default' variant='ghost' type='button' className='link-btn' onClick={() => setUsageFailedOnly(false)}>
+                {t('清除「仅看失败」')}
+              </Button>
             </Empty>
           ) : (
             <Table container={false} className='acct-table' ref={setTableElement}

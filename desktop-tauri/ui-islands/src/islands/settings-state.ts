@@ -2753,7 +2753,7 @@ export async function load({ checkUpdate = false }: { checkUpdate?: boolean } = 
     loadPricingSettings().catch(() => null),
     reconnectDbRestore(),
     // 托盘只检查版本，不能恢复下载任务后顺带启动已完成的安装包。
-    checkUpdate ? shared().wbUpdatePanel?.check?.() : shared().wbUpdatePanel?.load?.(),
+    !window.wbServerConnection && (checkUpdate ? shared().wbUpdatePanel?.check?.() : shared().wbUpdatePanel?.load?.()),
     // 「版本信息」也是独立岛（system-info-pane.tsx）：同样在切进设置页时重拉 ——
     // 版本 / 运行时长 / 在途请求这些读数会随时间变，缓存一份旧的没有意义
     shared().wbSystemInfoPane?.load?.(),

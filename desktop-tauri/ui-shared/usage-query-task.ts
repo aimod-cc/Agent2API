@@ -10,7 +10,8 @@ export type UsageQueryTask = {
   code?: string | number | null
   diagnostics?: UsageQueryDiagnostics | null
   startedAt: number
-  deadlineAt: number
+  runningAt?: number | null
+  deadlineAt?: number | null
 }
 
 export type UsageQueryStart = { queries: UsageQueryTask[]; skipped?: number }

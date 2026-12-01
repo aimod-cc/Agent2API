@@ -208,7 +208,7 @@
   "积分消耗显示数量": "Quantidade exibida no uso de créditos",
   "空白表示未测得消耗，不等于没有使用": "Uma lacuna indica falta de medição, não necessariamente consumo zero",
   "筛选统计项目": "Filtrar itens do relatório",
-  "管理": "",
+  "管理": "Gerenciar",
   "累计": "Acumulado",
   "累计请求 {n} 条": "{n} requisições no total",
   "约合 ${usd} · 汇率 {rate}": "Aprox. ${usd} · Câmbio {rate}",
