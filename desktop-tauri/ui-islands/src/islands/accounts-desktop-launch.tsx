@@ -26,7 +26,7 @@ export function DesktopLaunchButton({ account }: { account: AccountRecord }) {
   const native = window as unknown as NativeWindow
   const provider = providerOf(account)
   const clients = launchClients(shared().wbApp?.getState?.()?.desktopLaunch, provider)
-  if (native.workbuddyDesktop?.platform !== 'windows' || !native.__TAURI_INTERNALS__?.invoke || !clients.length) return null
+  if (window.wbServerConnection || native.workbuddyDesktop?.platform !== 'windows' || !native.__TAURI_INTERNALS__?.invoke || !clients.length) return null
   const unavailable = account.desktopLaunchAvailable === false || account.needsRelogin === true
   const request: LaunchRequest = (method, path, body, options) => api(method, path, body, options)
   return <>

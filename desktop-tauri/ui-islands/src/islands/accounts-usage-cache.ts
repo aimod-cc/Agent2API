@@ -9,15 +9,31 @@ import {
 
 export const NOT_CONFIGURED_CODE = USAGE_NOT_CONFIGURED_CODE
 
+export type UsageSettlementOutcome = 'updated' | 'unchanged' | 'failed' | 'timeout' | 'cancelled'
+
+/** 本次查询刚落地的瞬时反馈（用于 4.5s 内显示绿闪 / 差额 / 「已核对 · 未变」 / 新失败高亮） */
+export type UsageSettlement = {
+  requestId?: string
+  outcome: UsageSettlementOutcome
+  delta: number | null
+  settledAt: number
+}
+
 const usageMap = new Map<string, UsageEntry>()
 const queryRows = new Map<string, UsageQueryRow>()
+const settlements = new Map<string, UsageSettlement>()
 
 export const usageEntries = (): ReadonlyMap<string, UsageEntry> => usageMap
 export const usageRowOf = (id: string): UsageQueryRow | undefined => queryRows.get(id)
+export const usageSettlementOf = (id: string): UsageSettlement | undefined => settlements.get(id)
 
 export function markUsageStale(id: string): void {
   const row = queryRows.get(id)
   if (row) saveUsageRow({ ...row, stale: true })
+}
+
+export function recordUsageCancelled(id: string, requestId?: string): void {
+  settlements.set(id, { requestId, outcome: 'cancelled', delta: null, settledAt: Date.now() })
 }
 
 export function usageFailureOf(entry: UsageEntry): {
@@ -44,6 +60,27 @@ export function usageFailureOf(entry: UsageEntry): {
 
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function extractNumericAmount(usage: Record<string, unknown> | null | undefined): { value: number; unit: string } | null {
+  if (!usage || usage.unlimited === true) return null
+  const raw = Object.prototype.hasOwnProperty.call(usage, 'totalLeft') ? usage.totalLeft : usage.available
+  if (raw === null || raw === undefined || raw === '') return null
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return null
+  return { value: num, unit: String(usage.unit || '') }
+}
+
+function usageContentEqual(
+  prev: Record<string, unknown> | null | undefined,
+  next: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!prev || !next) return false
+  try {
+    return JSON.stringify(prev) === JSON.stringify(next)
+  } catch {
+    return false
+  }
 }
 
 function saveUsageRow(row: UsageQueryRow): void {
@@ -87,6 +124,43 @@ export function putUsageRow(value: Record<string, unknown>, at: number): boolean
   if (previous && Number(previous.at) > Number(row.at)) return false
   const settled = mergeUsageQueryRow(row, previous)
   if (previous && JSON.stringify(previous) === JSON.stringify(settled)) return false
+
+  // 只对「本次会话中确实刚完成的查询」记录瞬时落地反馈，避免首次进入页面加载历史缓存时误闪
+  const now = Date.now()
+  const isFreshAttempt = Boolean(
+    (task && row.requestId && task.requestId === row.requestId)
+    || (previous && Number(row.at) > Number(previous.at || 0) && now - Number(row.at) < 12_000),
+  )
+  if (isFreshAttempt) {
+    const isTimeout = row.code === 'usage_timeout' || row.code === 'usage_queue_timeout'
+    if (row.error) {
+      settlements.set(id, {
+        requestId: row.requestId,
+        outcome: isTimeout ? 'timeout' : 'failed',
+        delta: null,
+        settledAt: now,
+      })
+    } else if (row.usage) {
+      const prevWasOk = Boolean(previous && !previous.error && previous.usage)
+      const unchanged = prevWasOk && usageContentEqual(previous?.usage, row.usage)
+      let delta: number | null = null
+      if (prevWasOk && !unchanged) {
+        const beforeNum = extractNumericAmount(previous?.usage)
+        const afterNum = extractNumericAmount(row.usage)
+        if (beforeNum && afterNum && beforeNum.unit === afterNum.unit) {
+          const diff = Number((afterNum.value - beforeNum.value).toFixed(2))
+          if (diff !== 0) delta = diff
+        }
+      }
+      settlements.set(id, {
+        requestId: row.requestId,
+        outcome: unchanged ? 'unchanged' : 'updated',
+        delta,
+        settledAt: now,
+      })
+    }
+  }
+
   saveUsageRow(settled)
   return true
 }
@@ -99,6 +173,12 @@ export function usageEntryOf(account: AccountRecord): UsageEntry {
 export function usageUpdatedAtOf(account: AccountRecord): number {
   const row = queryRows.get(account.id)
   const at = row?.lastSuccessAt ?? 0
+  return Number.isFinite(at) && at > 0 && at <= 8.64e15 ? at : 0
+}
+
+export function usageAttemptAtOf(account: AccountRecord): number {
+  const row = queryRows.get(account.id)
+  const at = row?.at ?? 0
   return Number.isFinite(at) && at > 0 && at <= 8.64e15 ? at : 0
 }
 
@@ -115,6 +195,7 @@ export function pruneUsageCache(validIds: Set<string>): boolean {
     if (validIds.has(id)) continue
     usageMap.delete(id)
     queryRows.delete(id)
+    settlements.delete(id)
     touched = true
   }
   return touched

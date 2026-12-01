@@ -1,7 +1,6 @@
 import * as React from 'react'
 import { api, errorMessage } from './plugins-shared'
-import type { PluginOperation, PluginsPayload, StorePlugin, ThirdPartyPrepareResult } from './plugins-types'
-import { GithubWasmInstallDialog } from './plugins-github-install'
+import type { PluginOperation, StorePlugin, ThirdPartyPrepareResult } from './plugins-types'
 import { ThirdPartyInstallPreviewDialog } from '../../../ui-shared/plugins-third-party-dialog'
 import { openExternal } from './update-shared'
 import { t } from '../i18n'
@@ -24,12 +23,11 @@ const EMPTY_PREVIEW: PreviewState = {
 
 export function useThirdPartyWasmController({
   mounted,
-  setPayload,
+  onStarted,
 }: {
   mounted: React.MutableRefObject<boolean>
-  setPayload: React.Dispatch<React.SetStateAction<PluginsPayload | null>>
+  onStarted: (operation: PluginOperation) => void
 }) {
-  const [githubInstallOpen, setGithubInstallOpen] = React.useState(false)
   const [preview, setPreview] = React.useState<PreviewState>(EMPTY_PREVIEW)
 
   const prepare = React.useCallback((body: Record<string, unknown>): void => {
@@ -53,22 +51,13 @@ export function useThirdPartyWasmController({
     })
       .then(result => {
         if (!mounted.current) return
-        setPayload(previous => previous ? {
-          ...previous,
-          operations: [...(previous.operations || []).filter(item => item.id !== result.operation.id), result.operation],
-        } : previous)
+        onStarted(result.operation)
         setPreview(EMPTY_PREVIEW)
       })
       .catch(cause => {
         if (mounted.current) setPreview(previous => ({ ...previous, submitting: false, error: errorMessage(cause) }))
       })
-  }, [mounted, preview.data, preview.submitting, setPayload])
-
-  const openGithubInstall = React.useCallback(() => setGithubInstallOpen(true), [])
-  const submitGithubInstall = React.useCallback((repository: string) => {
-    setGithubInstallOpen(false)
-    prepare({ sourceKind: 'github_repo', repository })
-  }, [prepare])
+  }, [mounted, preview.data, preview.submitting, onStarted])
 
   const installStoreItem = React.useCallback((item: StorePlugin): boolean => {
     if (item.sourceKind === 'community_wasm') {
@@ -82,13 +71,7 @@ export function useThirdPartyWasmController({
     return false
   }, [prepare])
 
-  const dialogs = <>
-    <GithubWasmInstallDialog
-      open={githubInstallOpen}
-      busy={preview.loading || preview.submitting}
-      onClose={() => setGithubInstallOpen(false)}
-      onSubmit={submitGithubInstall}
-    />
+  const dialogs = (
     <ThirdPartyInstallPreviewDialog
       open={preview.open}
       loading={preview.loading}
@@ -100,7 +83,7 @@ export function useThirdPartyWasmController({
       onOpenExternal={openExternal}
       t={t}
     />
-  </>
+  )
 
-  return { prepare, openGithubInstall, installStoreItem, dialogs }
+  return { prepare, installStoreItem, dialogs }
 }

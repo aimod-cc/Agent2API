@@ -49,7 +49,7 @@
  */
 
 import * as React from 'react'
-import { Meter, Popover, PopoverContent, PopoverTrigger, Button } from '@ui'
+import { Meter, Popover, PopoverContent, PopoverTrigger, Button, cn } from '@ui'
 import { t } from '../i18n'
 import { formatTime, numberText, type UsageEntry } from './accounts-shared'
 import { creditPacksOf, snapshotReadingOf, usageUnitLabel, type UsageAggregate } from '../../../ui-shared/usage-readings'
@@ -57,6 +57,9 @@ import {
   creditExpiryLabel, creditExpiryRatioOf, creditExpirySummaryOf, creditExpiryText, creditExpiryUnitOf,
   expiringCreditOf, isCreditExpiringToday, type ExpiringCredit,
 } from '../../../ui-shared/credit-expiry'
+import {
+  UsageDeltaChip, UsageFailurePopover, UsageInlineRightStatus, type UsageFeedbackState,
+} from './accounts-usage-feedback'
 
 /** 明细里的一行（`creditRowsOf` 的产物；渲染输入与 `usageDetailOf` 的行同形） */
 export type CreditRow = {
@@ -333,7 +336,7 @@ function CreditRowView({ row, now }: { row: CreditRow; now: number }) {
  * `subscriptionLine` 由调用方用 `subscriptionText` 拼好递进来（套餐 / 到期 /
  * 余量那一行）：那份措辞是悬停提示的既有产物，两处各写一份迟早会漂。
  */
-export function CreditDetailButton({ rows, now, expiryUnit, subscriptionLine, aggregate, variant, kind, title, children }: {
+export function CreditDetailButton({ rows, now, expiryUnit, subscriptionLine, aggregate, variant, kind, title, feedback, children }: {
   rows: CreditRow[]
   now: number
   expiryUnit: string
@@ -344,15 +347,11 @@ export function CreditDetailButton({ rows, now, expiryUnit, subscriptionLine, ag
   kind: string
   /** 悬停提示（读数那份摘要，与没挂入口时逐字相同） */
   title: string
+  /** 余额查询实时反馈态（单行盒内融合：查询中 / 排队 / 刚更新 / 失败右侧分栏） */
+  feedback?: UsageFeedbackState
   children: React.ReactNode
 }) {
   const [open, setOpen] = React.useState(false)
-  /**
-   * 末尾那组「已用完 / 已过期」的开合，**默认收起**：上游发得勤的时候这一列能有
-   * 几十份，全是花不出去的，铺在上面会把还能花的挤到看不见的地方 —— 第一眼该看到
-   * 的是"我还能用哪几笔"。开合状态跟着这个组件走（弹层关掉再开还是原样）：
-   * 一个刚刚展开过的人在重新打开时又要再点一次，只会觉得它坏了。
-   */
   const [spentOpen, setSpentOpen] = React.useState(false)
   const liveRows = rows.filter(row => !row.spent)
   const spentRows = rows.filter(row => row.spent)
@@ -375,51 +374,170 @@ export function CreditDetailButton({ rows, now, expiryUnit, subscriptionLine, ag
       ? `usage-toggle usage-toggle-has-soon${visualSoonPercent !== null ? ' has-ratio' : ''} ${kind}`
       : `usage-toggle ${kind}`
 
-  /**
-   * 滚动容器本身（挂载时归零、当初始焦点，见下面两段注释）。
-   *
-   * 用**回调 ref** 而不是 useRef + useEffect：要抢在浏览器把"获得焦点的元素
-   * 滚进视野"之前把位置定下来，回调 ref 是节点刚插进 DOM 的那一刻，最早。
-   */
   const boxRef = React.useRef<HTMLDivElement | null>(null)
   const attachBox = React.useCallback((node: HTMLDivElement | null) => {
     boxRef.current = node
-    // 每次挂载都从最上面开始。节点既然是新的，这里本来就是 0 —— 写出来是为了
-    // 钉住这条约定：明细从上往下读（能花的在最前面），弹层不该带着上次的滚动位置重开。
     if (node) node.scrollTop = 0
   }, [])
 
-  /**
-   * 初始焦点落在**容器**上，而不是"弹层里第一个可聚焦的元素"。
-   *
-   * 库的默认行为是后者（见 PopoverPopup 的 `initialFocus` 文档），而这个弹层里唯一
-   * 可聚焦的元素是末尾那个「已用完 / 已过期」组表头 —— 它就贴在列表最底部。于是
-   * 浏览器为了把获得焦点的它滚进视野，会把整个滚动容器拉到最底部：用户报的"一打开
-   * 就停在底部、每次都要先往上滚"就是这么来的（实测：先点过组表头再重开，
-   * scrollTop 直接是 59/236 这种"刚好够露出那个按钮"的值，而不是 0）。
-   *
-   * 落在容器上就没事：容器的盒子本来就整块可见，滚不到它；键盘用户按 Tab 也照样
-   * 进得来（下一个可聚焦的正是那个组表头）。容器因此带 tabIndex={-1}。
-   */
   const initialFocus = React.useCallback(() => boxRef.current ?? null, [])
 
-  /**
-   * 展开分组后把新行带进一眼。
-   *
-   * 那个表头平时就贴在滚动容器的**底部**，点开之后新行全在下方视野外 ——
-   * 不滚这一下，点击的可见反馈只剩一个三角翻面，看着像没反应。
-   * `block: 'nearest'` 只滚必需的那点距离，不做整屏跳。
-   *
-   * 必须放在 layout effect 里（而不是 onClick 的 rAF 里）：React 19 的提交是异步的，
-   * rAF 常常跑在新行还没进 DOM 的时候，`querySelector` 拿不到东西（第一版就是这么
-   * 静默失效的）。滚的是**第一行新行**而不是整个组：组比容器还高时，对整组用
-   * 'nearest' 会把组的**底边**对齐到容器底部（规范如此），结果又变回"一展开就在底部"。
-   */
   React.useLayoutEffect(() => {
     if (!spentOpen) return
     const first = boxRef.current?.querySelector('.usage-pop-spent .usage-pop-row')
     if (first instanceof HTMLElement) first.scrollIntoView({ block: 'nearest' })
   }, [spentOpen])
+
+  const popoverBody = (
+    <PopoverContent align='center' sideOffset={6} className='w-[320px]' initialFocus={initialFocus}>
+      <div className='usage-pop-credit' ref={attachBox} tabIndex={-1}>
+        {subscriptionLine ? <div className='usage-pop-sub'>{subscriptionLine}</div> : null}
+        {aggregate ? <div className='usage-pop-total'>
+          <span className='k'>{aggregate.label}</span>
+          <span className='v'>{aggregate.unlimited ? t('不限') : numberText(aggregate.remaining)}
+            {!aggregate.unlimited && aggregate.unit ? <> <small>{aggregate.unit}</small></> : null}
+          </span>
+        </div> : null}
+        <div className='usage-pop-group'>{detailLabel}</div>
+        {expiring.count > 0 ? (
+          <>
+            <div className='usage-pop-soon'>
+              <span>{expiryText.summary}</span>
+              {expiryText.today ? <span>{expiryText.today}</span> : null}
+            </div>
+            {soonRows.map((row, index) => <CreditRowView key={`soon-${row.name}-${index}`} row={row} now={now} />)}
+          </>
+        ) : null}
+        {restRows.map((row, index) => <CreditRowView key={`${row.name}-${index}`} row={row} now={now} />)}
+        {spentRows.length > 0 ? (
+          <div className='usage-pop-spent'>
+            <Button size='default' variant='ghost'
+              type='button'
+              className='usage-pop-spent-head'
+              aria-expanded={spentOpen}
+              title={t('展开或收起（默认收起）')}
+              onClick={() => setSpentOpen(value => !value)}
+            >
+              <span className='caret' aria-hidden />
+              <span>{t('已用完 / 已过期')}</span>
+              <span className='n'>{t('{count} 份', { count: spentRows.length })}</span>
+            </Button>
+            {spentOpen
+              ? spentRows.map((row, index) => (
+                <CreditRowView key={`spent-${row.name}-${index}`} row={row} now={now} />
+              ))
+              : null}
+          </div>
+        ) : null}
+        {feedback?.lastSuccessAt ? (
+          <div className='mt-2 border-t border-hairline pt-2 text-[10.5px] text-subtle'>
+            {t('上次成功查询：{time}', { time: formatTime(feedback.lastSuccessAt) })}
+          </div>
+        ) : null}
+      </div>
+    </PopoverContent>
+  )
+
+  // 带查询反馈态的「单行盒内融合」形态（固定 36px 高度，零跳动）
+  if (feedback && variant === 'sum') {
+    const isRunning = feedback.phase === 'running' || feedback.phase === 'starting'
+    const isQueued = feedback.phase === 'queued'
+    const hasDelta = feedback.flashOk && feedback.settlement?.outcome === 'updated'
+      && feedback.settlement.delta !== null && feedback.settlement.delta !== 0
+    return (
+      <div
+        className={cn(
+          'uq-pill-shell',
+          hasSumSoon && visualSoonPercent !== null && 'has-soon-bar',
+          isRunning && 'is-running',
+          isQueued && 'is-queued',
+          feedback.hasFailure && 'is-failed',
+          feedback.flashOk && 'is-flash-ok',
+          feedback.flashErr && 'is-flash-err',
+        )}
+      >
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            render={
+              <button
+                type='button'
+                className='uq-pill-main'
+                title={title}
+                aria-label={detailLabel}
+              />
+            }
+          >
+            <span className={cn('uq-pill-val', kind)}>{children}</span>
+            <UsageDeltaChip feedback={feedback} />
+            {hasSumSoon && !hasDelta ? (
+              <span className={cn('uq-pill-soon', soonToday && 'is-today')}>{expiryText.badge}</span>
+            ) : null}
+            <UsageInlineRightStatus feedback={feedback} showCaret />
+            {hasSumSoon && visualSoonPercent !== null ? (
+              <span className='uq-pill-soon-bar' aria-hidden='true'>
+                {safePercent !== null && safePercent > 0 ? (
+                  <span className='usage-soon-safe' style={{ width: `${safePercent}%` }} />
+                ) : null}
+                <span
+                  className={cn('usage-soon-risk', soonToday && 'is-today', safePercent === 0 && 'is-full')}
+                  style={{ width: `${visualSoonPercent}%` }}
+                />
+              </span>
+            ) : null}
+          </PopoverTrigger>
+          {popoverBody}
+        </Popover>
+        {feedback.hasFailure ? (
+          <UsageFailurePopover feedback={feedback} variant='segment' hasReading />
+        ) : null}
+        {isRunning ? (
+          <div className='uq-shimmer-track' aria-hidden='true'>
+            <div className='uq-shimmer-bar' />
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  // 带查询反馈态的「主额度桶」形态（零跳动，失败分栏内联于右侧）
+  if (feedback && variant === 'pool') {
+    const isRunning = feedback.phase === 'running' || feedback.phase === 'starting'
+    return (
+      <div
+        className={cn(
+          'uq-pool-shell',
+          isRunning && 'is-running',
+          feedback.hasFailure && 'is-failed',
+          feedback.flashOk && 'is-flash-ok',
+          feedback.flashErr && 'is-flash-err',
+        )}
+      >
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            render={
+              <button
+                type='button'
+                className='uq-pool-main'
+                title={title}
+                aria-label={detailLabel}
+              />
+            }
+          >
+            {children}
+          </PopoverTrigger>
+          {popoverBody}
+        </Popover>
+        {feedback.hasFailure ? (
+          <UsageFailurePopover feedback={feedback} variant='segment' hasReading />
+        ) : null}
+        {isRunning ? (
+          <div className='uq-shimmer-track' aria-hidden='true'>
+            <div className='uq-shimmer-bar' />
+          </div>
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -448,56 +566,7 @@ export function CreditDetailButton({ rows, now, expiryUnit, subscriptionLine, ag
         ) : <span className='val'>{children}</span>}
         <span className='caret' aria-hidden>▾</span>
       </PopoverTrigger>
-      {/* `align='center'`：浮层以读数按钮为中心展开。原来是 'end'（右缘对齐），
-          而这一列的按钮本身就靠右，弹层再向右贴齐就整个甩到表格右外侧，读起来像
-          挂在了「操作」列下面。居中后它落在自己的格子上，与哪一行是哪一行对得上。 */}
-      <PopoverContent align='center' sideOffset={6} className='w-[320px]' initialFocus={initialFocus}>
-
-        <div className='usage-pop-credit' ref={attachBox} tabIndex={-1}>
-          {subscriptionLine ? <div className='usage-pop-sub'>{subscriptionLine}</div> : null}
-          {aggregate ? <div className='usage-pop-total'>
-            <span className='k'>{aggregate.label}</span>
-            <span className='v'>{aggregate.unlimited ? t('不限') : numberText(aggregate.remaining)}
-              {!aggregate.unlimited && aggregate.unit ? <> <small>{aggregate.unit}</small></> : null}
-            </span>
-          </div> : null}
-          <div className='usage-pop-group'>{detailLabel}</div>
-          {expiring.count > 0 ? (
-            <>
-              <div className='usage-pop-soon'>
-                <span>{expiryText.summary}</span>
-                {expiryText.today ? <span>{expiryText.today}</span> : null}
-              </div>
-              {soonRows.map((row, index) => <CreditRowView key={`soon-${row.name}-${index}`} row={row} now={now} />)}
-            </>
-          ) : null}
-          {restRows.map((row, index) => <CreditRowView key={`${row.name}-${index}`} row={row} now={now} />)}
-          {spentRows.length > 0 ? (
-            <div className='usage-pop-spent'>
-              <Button size='default' variant='ghost'
-                type='button'
-                className='usage-pop-spent-head'
-                aria-expanded={spentOpen}
-                title={t('展开或收起（默认收起）')}
-                onClick={() => setSpentOpen(value => !value)}
-              >
-                {/* ⚠️ 这个 span 必须**空着**：三角由 CSS 的 border 画
-                    （见 page-accounts-table.css 的 .usage-pop-spent-head .caret），
-                    里面再塞一个 ▾ 字形就会叠出两个箭头 —— 一个 border 画的、
-                    一个字形溢出的（width/height 是 0，字形照样画得出来）。 */}
-                <span className='caret' aria-hidden />
-                <span>{t('已用完 / 已过期')}</span>
-                <span className='n'>{t('{count} 份', { count: spentRows.length })}</span>
-              </Button>
-              {spentOpen
-                ? spentRows.map((row, index) => (
-                  <CreditRowView key={`spent-${row.name}-${index}`} row={row} now={now} />
-                ))
-                : null}
-            </div>
-          ) : null}
-        </div>
-      </PopoverContent>
+      {popoverBody}
     </Popover>
   )
 }

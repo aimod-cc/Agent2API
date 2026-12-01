@@ -76,7 +76,7 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
         {pack.unavailableReason ? <Alert>{t(pack.unavailableReason)}</Alert> : null}
         {!pack.unavailableReason && singleProvider?.overriddenBy ? <Alert>{t('已由其他插件接管，请到对应插件中管理。')}</Alert> : null}
         <PluginStartupSummary id={pack.id} status={startup} enabled={pack.enabled}
-          running={pack.host?.running && pack.entryPresent && !pack.updateRequired} error={pack.host?.lastError}
+          running={(pack.host?.ready ?? pack.host?.running) && pack.entryPresent && !pack.updateRequired} error={pack.host?.lastError}
           disabled={locked} onDiagnostics={diagnostics} retry={onReload} t={t} />
         <div className='flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground'>
           <span className={pack.signed ? undefined : 'text-warning'}>{pack.signed ? t('已签名') : t('未签名')}</span>

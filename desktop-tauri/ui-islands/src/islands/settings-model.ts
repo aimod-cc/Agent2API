@@ -1,3 +1,4 @@
+import { hasServerSettings } from './desktop-connection'
 /**
  * Agent2API · 设置页的**模型层**（桥类型 / 字段表 / 纯函数 / 页面文案）。
  *
@@ -508,6 +509,7 @@ export async function openExternal(url: string): Promise<void> {
  * 改名会让两者当场失配 —— 用户看到的只是标签，id 是内部契约。
  */
 export const CATEGORIES = [
+  ...(hasServerSettings() ? [{ id: 'server', label: t('服务器'), icon: 'globe' }] : []),
   { id: 'account', label: t('账户'), icon: 'accounts' },
   { id: 'notifications', label: t('通知'), icon: 'bell' },
   { id: 'general', label: t('通用'), icon: 'sliders' },
@@ -527,7 +529,7 @@ export const CATEGORIES = [
   // 是同一件事的两端：出问题了先来这儿截图，再去那儿提 issue。
   // `system` 是新的内部 id，不与任何既有分类 / localStorage 取值冲突。
   { id: 'system', label: t('版本信息'), icon: 'info' },
-  { id: 'about', label: t('更新'), icon: 'download' },
+  ...(!window.wbServerConnection ? [{ id: 'about', label: t('更新'), icon: 'download' }] : []),
 ] as const
 
 /**
