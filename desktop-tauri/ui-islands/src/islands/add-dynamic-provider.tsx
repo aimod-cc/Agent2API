@@ -87,7 +87,7 @@ export function DynamicProviderBlock({
   settingsRef.current = settings
   const supportsUsage = providerFeatures(provider).usage
   const uaEditable = userAgentEditable(provider)
-  const isDesktop = shared().workbuddyDesktop?.platform !== 'web'
+  const isDesktop = !window.wbServerConnection && shared().workbuddyDesktop?.platform !== 'web'
   const defaultBrowserMode: 'external' | 'embedded' = isDesktop ? 'embedded' : 'external'
   const [mode, setMode] = React.useState<'external' | 'embedded'>(defaultBrowserMode)
   const [noAutoOpen, setNoAutoOpen] = useLoginNoAutoOpen()
@@ -122,7 +122,7 @@ export function DynamicProviderBlock({
   const requestingRef = React.useRef(false)
   const loadedRef = React.useRef(false)
   const loadedAvailability = React.useRef('')
-  const localActionsAvailable = shared().workbuddyDesktop?.platform === 'windows'
+  const localActionsAvailable = !window.wbServerConnection && shared().workbuddyDesktop?.platform === 'windows'
     && Boolean(shared().__TAURI_INTERNALS__?.invoke) && accountProviderAvailable(provider)
   const localAction = localActionsAvailable && methodsState.phase === 'ready' && provider === 'chatglm' ? 'local:chatglm-import' : ''
   const localActionSelected = Boolean(localAction && selected === localAction)
@@ -265,7 +265,7 @@ export function DynamicProviderBlock({
         const locale = window.wbI18n?.locale() || 'zh-CN'
         const result = await accountRequest('GET', `/api/session/login/methods?provider=${encodeURIComponent(provider)}&locale=${encodeURIComponent(locale)}`)
         const parsed = parseMethods(result, provider)
-        if (shared().workbuddyDesktop?.platform === 'web') parsed.methods = parsed.methods.filter(method => !method.desktopOnly)
+        if (!isDesktop) parsed.methods = parsed.methods.filter(method => (!window.wbServerConnection || !method.localOnly) && !method.desktopOnly)
         accept(parsed)
       } catch (failure) {
         if (!current) return
@@ -820,7 +820,7 @@ export function DynamicProviderBlock({
     {localActionsAvailable && provider === 'chatglm' ? <PluginDesktopImport
       active={active && localActionSelected} disabled={locked || loginView.waiting} source={shared().workbuddyDesktop}
       scopeIdentity={JSON.stringify([window.location.origin, bootId(), availability])} footerHost={footerHost} preserveOnHide
-      current={() => shared().workbuddyDesktop?.platform === 'windows' && Boolean(shared().__TAURI_INTERNALS__?.invoke) && accountProviderAvailable('chatglm')}
+      current={() => !window.wbServerConnection && shared().workbuddyDesktop?.platform === 'windows' && Boolean(shared().__TAURI_INTERNALS__?.invoke) && accountProviderAvailable('chatglm')}
       request={desktopImportRequest} onSaved={async importedAccount => {
         const extraWarning = await settings.applySettingsAfterCreate(importedAccount?.id, provider, { supportsUsage, uaEditable })
         settings.resetAll()

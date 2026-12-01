@@ -88,7 +88,7 @@ const DOMAIN_RULES = [
   // 「设置 → 版本信息」面板（桌面端 system-info-pane.tsx 与手机端
   // SystemInfoSheet.tsx 共用同一批文案：版本 / 环境 / 路径 / 开关）。
   // 归 settings 域 —— 它读的就是设置页的分类之一，文案与设置页其它面板同类。
-  { domain: 'settings', files: ['plugin-provider-settings.tsx', 'branding.ts', 'units.js', 'SettingsPage.tsx', 'SettingsView.tsx', 'SettingsSheets.tsx', 'ForwardingSheets.tsx', 'NotificationSheet.tsx', 'OauthSheet.tsx', 'MorePage.tsx', 'PwaNotice.tsx', 'ServersPage.tsx', 'LoginPage.tsx', 'system-info-pane.tsx', 'SystemInfoSheet.tsx', 'sidebar-layout.js', 'vision-compat.ts', 'prompt-rules.ts'], prefixes: ['settings-', 'sidebar-', 'client-identification', 'provider-settings'] },
+  { domain: 'settings', files: ['plugin-provider-settings.tsx', 'branding.ts', 'units.js', 'SettingsPage.tsx', 'SettingsView.tsx', 'SettingsSheets.tsx', 'ForwardingSheets.tsx', 'NotificationSheet.tsx', 'OauthSheet.tsx', 'MorePage.tsx', 'PwaNotice.tsx', 'ServersPage.tsx', 'LoginPage.tsx', 'system-info-pane.tsx', 'SystemInfoSheet.tsx', 'sidebar-layout.js', 'vision-compat.ts', 'prompt-rules.ts'], prefixes: ['settings-', 'desktop-server', 'desktop-connection', 'sidebar-', 'client-identification', 'provider-settings'] },
   // AI 助手（侧边栏「智能」组的一级页 + 设置页「AI 助手」分类）：
   // 对话页、工具集、设置面板三块
   { domain: 'assistant', files: ['AssistantPage.tsx', 'ChatView.tsx', 'AssistantHistory.tsx', 'AssistantModelPicker.tsx', 'assistant.ts', 'assistantTools.ts', 'MarkdownLite.tsx'], prefixes: ['assistant-'] },
