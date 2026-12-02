@@ -31,7 +31,12 @@ fn same_target(def: &ClientDef, saved: &Profile, live: &Profile) -> bool {
     if def.id == "zed" && saved.protocol != live.protocol { return false; }
     if saved.native.source_id.is_empty() && (saved.protocol != live.protocol
         || saved.base_url.trim_end_matches('/') != live.base_url.trim_end_matches('/')) { return false; }
-    clients::native_id(saved) == live.native.source_id
+    let target = if def.id == "vscode-copilot" && saved.native.source_id.is_empty() {
+        saved.name.trim().to_string()
+    } else {
+        clients::native_id(saved)
+    };
+    target == live.native.source_id
 }
 
 fn same_content(def: &ClientDef, path: &Path, saved: &Profile, live: &Profile) -> bool {
@@ -97,6 +102,7 @@ pub fn list(def: &ClientDef, path: &Path, saved: &[Profile], live: &[Profile], w
             editable,
             deletable: writable,
             status: if def.toggle { if current.enabled { "enabled" } else { "disabled" } }
+                else if def.writable && !def.default_model && current.enabled { "enabled" }
                 else if def.default_model && current.enabled && current.default { "active" } else { "available" },
             profile,
             live_id: Some(current.id.clone()),

@@ -44,7 +44,7 @@ pub fn declared_fields(def: &ClientDef, path: &std::path::Path) -> Value {
         "codex" => { fields.retain(|field| *field != "maxOutputTokens"); fields.push("supportsTools"); }
         "zcode" | "opencode" => { fields.extend(["supportsTools", "supportsVideo"]); if def.id == "opencode" { fields.push("supportsReasoning"); } }
         "kimi-code" => { fields.extend(["supportsReasoning", "supportsVideo"]); if super::paths::kimi_legacy(path) { fields.retain(|field| *field != "maxOutputTokens"); } else { fields.push("supportsTools"); } }
-        "workbuddy" | "cline" => fields.extend(["supportsTools", "supportsReasoning"]),
+        "workbuddy" | "cline" | "vscode-copilot" => fields.extend(["supportsTools", "supportsReasoning"]),
         "zed" => fields.push("supportsTools"),
         "crush" | "dsh" => fields.push("supportsReasoning"),
         _ => fields.clear(),

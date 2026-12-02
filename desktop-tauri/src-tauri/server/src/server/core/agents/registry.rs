@@ -149,6 +149,14 @@ pub const CLIENTS: &[ClientDef] = &[
         needs_restart: true, note: "可读取原生模型选择；没有经过验证的任意网关基址字段，暂不开放写入。",
         docs: "https://cursor.com/docs/cli/reference/configuration",
     },
+    ClientDef {
+        id: "vscode-copilot", name: "VS Code Copilot", vendor: "GitHub", hue: 205, letter: "VC",
+        icon: "vscode-copilot.svg", icon_full: true, format: ConfigFormat::Jsonc, binaries: &["code", "code-insiders"],
+        behavior: "providers", protocols: &["openai_chat", "responses", "anthropic"], writable: true, gateway: true,
+        models: true, effort: true, default_model: false, toggle: false, env_key: false,
+        needs_restart: true, note: "写入 VS Code 聊天自定义接口配置（chatLanguageModels.json），保留原有 Copilot 会员与其它提供商设置；实际对话模型在 VS Code 聊天选择器中切换。",
+        docs: "https://code.visualstudio.com/docs/copilot/customization/language-models",
+    },
 ];
 
 pub fn find(id: &str) -> Option<&'static ClientDef> {
