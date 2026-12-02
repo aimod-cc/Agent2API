@@ -629,3 +629,108 @@ impl Drop for CoordinatorGuard {
         }
     }
 }
+
+#[cfg(test)]
+impl Shared {
+    /// 测试用：不挂统计、不启动协调任务的最小共享状态，只用来观察关停请求。
+    pub(super) fn isolated() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State {
+                deadline: None,
+                outcomes: [None, Some(Outcome::complete()), None, None],
+                listener_errors: [None, None],
+                plugins_claimed: false,
+                stats_claimed: false,
+                completion: None,
+                coordinator_lost: false,
+                startup_failed: false,
+                jobs_retained: false,
+                stats: None,
+                jobs: std::array::from_fn(|_| None),
+                blocking_stats: None,
+                coordinator: None,
+                compatibility: None,
+            }),
+            changed: Notify::new(),
+            panel_events_stop: tokio_util::sync::CancellationToken::new(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 首个截止到达后，进程还要汇总结果、上报日志、收尾运行时才退出；
+    /// 外部停机宽限至少要比进程内的关停预算多出这段时间。
+    const STOP_GRACE_SLACK: Duration = Duration::from_secs(5);
+
+    /// 读仓库根下的随包文件（本 crate 位于 desktop-tauri/src-tauri/server）。
+    fn packaged(relative: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join(relative);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("读不到随包文件 {}：{error}", path.display()))
+    }
+
+    /// 取随包文件里 `键=值` / `键: 值` 的数值；注释行不算，只认纯数字与 `65s` 这类以秒为单位的写法。
+    /// systemd 还接受 `ms` / `min` 等单位，这里一律当没写：`650ms` 若被当成 650 秒，
+    /// 上面几条「宽限盖得住关停预算」的断言就会放过一个实际不到一秒的配置。
+    fn numeric_setting(text: &str, key: &str) -> Option<u64> {
+        text.lines().find_map(|line| {
+            let line = line.trim();
+            if line.starts_with('#') {
+                return None;
+            }
+            let (name, value) = line.split_once(['=', ':'])?;
+            if name.trim() != key {
+                return None;
+            }
+            let value = value.trim().trim_matches(['"', '\'']);
+            value.strip_suffix('s').unwrap_or(value).parse().ok()
+        })
+    }
+
+    #[test]
+    fn systemd_stop_grace_covers_in_process_shutdown_budget() {
+        let unit = packaged("packaging/linux/agent2api.service");
+        let grace = numeric_setting(&unit, "TimeoutStopSec")
+            .expect("agent2api.service 必须写明 TimeoutStopSec");
+        assert!(
+            Duration::from_secs(grace) >= SHUTDOWN_TIMEOUT + STOP_GRACE_SLACK,
+            "systemd 的停机宽限 {grace} 秒盖不住进程内的关停预算 {SHUTDOWN_TIMEOUT:?}，在途排空与统计落盘会被 SIGKILL 截断"
+        );
+    }
+
+    #[test]
+    fn compose_stop_grace_covers_in_process_shutdown_budget() {
+        let compose = packaged("docker-compose.yml");
+        // Docker 默认只给 10 秒：样例里不写，容器形态的优雅停机就不成立。
+        let grace = numeric_setting(&compose, "stop_grace_period")
+            .expect("docker-compose.yml 必须写明 stop_grace_period");
+        assert!(
+            Duration::from_secs(grace) >= SHUTDOWN_TIMEOUT + STOP_GRACE_SLACK,
+            "Docker 的停机宽限 {grace} 秒盖不住进程内的关停预算 {SHUTDOWN_TIMEOUT:?}，在途排空与统计落盘会被 SIGKILL 截断"
+        );
+    }
+
+    #[test]
+    fn systemd_nofile_limit_is_raised_to_avoid_emfile_shutdown() {
+        let unit = packaged("packaging/linux/agent2api.service");
+        // systemd 默认软限 1024：千余个空闲连接就能把 fd 占满，accept 开始报「打开的文件过多」。
+        let limit = numeric_setting(&unit, "LimitNOFILE")
+            .expect("agent2api.service 必须写明 LimitNOFILE");
+        assert!(limit > 1024, "LimitNOFILE={limit} 没有高过 systemd 的默认软限 1024");
+    }
+
+    /// 只认整数秒：systemd 还接受 `ms` / `min` 这类单位。`650ms` 若被当成 650 秒，
+    /// 上面那条「宽限盖得住关停预算」的断言就会放过一个实际只有 0.65 秒的配置。
+    #[test]
+    fn numeric_setting_only_accepts_whole_seconds() {
+        assert_eq!(numeric_setting("TimeoutStopSec=650ms", "TimeoutStopSec"), None);
+        assert_eq!(numeric_setting("TimeoutStopSec=1min", "TimeoutStopSec"), None);
+        assert_eq!(numeric_setting("TimeoutStopSec=65", "TimeoutStopSec"), Some(65));
+        assert_eq!(numeric_setting("stop_grace_period: 65s", "stop_grace_period"), Some(65));
+    }
+}
