@@ -79,6 +79,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::server::config;
+use crate::server::core::account_store::policy_cooldowns::ClearedCooldown;
 use crate::server::core::custom_providers;
 use crate::server::core::protocol::strip_internal_fields;
 use crate::server::core::providers::adapter::{
@@ -2584,26 +2585,58 @@ pub(super) async fn cap_cleared(
     let id = account_id.to_string();
     let wire_model = model.to_string();
     let cleared = crate::server::core::blocking::run(move || {
-        let policy = store.clear_policy_cooldown(&id, &wire_model);
+        let cooldown = store.clear_policy_cooldown(&id, &wire_model);
         let model_limit = store.clear_rate_limit(&id, &wire_model);
-        policy || model_limit
+        (cooldown, model_limit)
     }).await;
-    if !matches!(cleared, Ok(true)) {
+    let Ok((cooldown, model_limit)) = cleared else {
         return;
-    }
+    };
     let label = account_label(target.account.as_ref(), account_id, session);
-    rotate::report_limit_event(
-        "info",
-        &format!("账号「{label}」对模型 {model_label} 已恢复可用"),
-        None,
-        Some(&label),
-        model,
-        None,
-        0,
-        0,
-        None,
-        provider_id,
-    );
+    for message in recovered_event_messages(cooldown, model_limit, &label, model_label, provider_id) {
+        rotate::report_limit_event(
+            "info",
+            &message,
+            None,
+            Some(&label),
+            model,
+            None,
+            0,
+            0,
+            None,
+            provider_id,
+        );
+    }
+}
+
+/// 请求成功后要上报的恢复事件文案：清掉几样就报几条。
+///
+/// 共享冷却挡的是这一家的全部账号，解除它不是「这个账号恢复了」；整家的条目
+/// （`@provider`）说的是「对全部模型的那一条」——按模型的共享条目或账号级冷却
+/// 可能还在，不说全部模型都可用。
+pub(super) fn recovered_event_messages(
+    cleared: ClearedCooldown,
+    model_limit: bool,
+    label: &str,
+    model_label: &str,
+    provider: &str,
+) -> Vec<String> {
+    let mut messages = Vec::new();
+    if cleared.account || model_limit {
+        messages.push(format!("账号「{label}」对模型 {model_label} 已恢复可用"));
+    }
+    let provider = crate::server::core::providers::label_of(provider);
+    if cleared.provider {
+        messages.push(format!(
+            "提供商「{provider}」对全部模型的共享冷却已解除（账号「{label}」请求成功）"
+        ));
+    }
+    if cleared.model {
+        messages.push(format!(
+            "提供商「{provider}」对模型 {model_label} 的共享冷却已解除（账号「{label}」请求成功）"
+        ));
+    }
+    messages
 }
 
 /// 上游请求体里的模型名（缺失/非字符串给空串，与改造前一致）
