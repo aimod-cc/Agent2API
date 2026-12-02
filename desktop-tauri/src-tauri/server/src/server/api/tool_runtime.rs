@@ -13,8 +13,9 @@
 //! 同一把钥匙；账号型搜索遵守 Key 的提供商白名单，独立搜索 API 不按模型过滤。
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{State, Request};
 use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
@@ -23,6 +24,13 @@ use crate::server::core::key_scope::KeyScope;
 use crate::server::core::tool_services::{self, McpRequestContext, McpServerKind, SearchErrorCode};
 use crate::server::http::parse_body;
 use crate::server::ServerState;
+
+/// search / fetch 类工具请求（skill、REST 与网络搜索 MCP）的请求体上限。
+/// 正文只是 `{queries:[]}` / `{urls:[]}`（各至多 10 条）这类小 JSON，2 MiB 足够。
+/// 网关面整体不设上限（见 `gateway_router`），这几条路由要自己表达。
+pub const MAX_SEARCH_REQUEST_BYTES: usize = 2 * 1024 * 1024;
+/// 视觉分析 MCP 的请求体上限：图片可以内联成 data URI，与图片 MCP 同一口径。
+pub const MAX_VISION_REQUEST_BYTES: usize = super::image_input::MAX_REQUEST_BYTES;
 
 fn base_url(headers: &HeaderMap, state: &ServerState) -> String {
     let host = headers
@@ -56,6 +64,27 @@ fn with_port(host: &str, port: u16) -> String {
 
 fn authorized(headers: &HeaderMap) -> bool {
     model_access::authenticate(headers, "tool").is_ok()
+}
+
+fn unauthorized() -> Response {
+    json_response(
+        StatusCode::UNAUTHORIZED,
+        json!({ "error": { "code": "unauthorized", "message": "Missing or invalid API key. Pass it as \"Authorization: Bearer <Agent2API API Key>\"." } }),
+    )
+}
+
+/// `/api/web-search/search|fetch` 的前置 Key 校验。这两条路由不挂 `require_api_key`
+/// （见 `gateway_router` 的说明），而容量准入排在 handler 之前 —— 不先校验的话，
+/// 无效 Key 的请求也要先取并发票、进排队，读完请求体后才被 handler 拒绝。
+/// handler 内仍会再校验一次并取出 Key 的限制，这里的响应与 handler 自己回的 401
+/// 是同一个。
+pub async fn require_tool_key(mut request: Request, next: Next) -> Response {
+    let Ok(access) = model_access::authenticate(request.headers(), "tool") else {
+        return unauthorized();
+    };
+    // 容量准入按调用方记并发数，与 `require_api_key` 一样把命中的 Key 身份带下去
+    request.extensions_mut().insert(access.source.api_key);
+    next.run(request).await
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -163,10 +192,7 @@ async fn skill_operation(state: &ServerState, scope: Option<&KeyScope>, body: By
 /// POST /skill/web-search/search
 pub async fn skill_search(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(access) = model_access::authenticate(&headers, "tool") else {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": { "code": "unauthorized", "message": "Missing or invalid API key. Pass it as \"Authorization: Bearer <Agent2API API Key>\"." } }),
-        );
+        return unauthorized();
     };
     skill_operation(&state, access.scope.as_ref(), body, "search").await
 }
@@ -174,10 +200,7 @@ pub async fn skill_search(State(state): State<ServerState>, headers: HeaderMap, 
 /// POST /skill/web-search/fetch
 pub async fn skill_fetch(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
     if !authorized(&headers) {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": { "code": "unauthorized", "message": "Missing or invalid API key. Pass it as \"Authorization: Bearer <Agent2API API Key>\"." } }),
-        );
+        return unauthorized();
     }
     skill_operation(&state, None, body, "fetch").await
 }
@@ -211,10 +234,7 @@ async fn api_operation(state: &ServerState, scope: Option<&KeyScope>, body: Byte
 /// POST /api/web-search/search
 pub async fn api_search(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(access) = model_access::authenticate(&headers, "tool") else {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": { "code": "unauthorized", "message": "Missing or invalid API key. Pass it as \"Authorization: Bearer <Agent2API API Key>\"." } }),
-        );
+        return unauthorized();
     };
     api_operation(&state, access.scope.as_ref(), body, "search").await
 }
@@ -222,10 +242,7 @@ pub async fn api_search(State(state): State<ServerState>, headers: HeaderMap, bo
 /// POST /api/web-search/fetch
 pub async fn api_fetch(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
     if !authorized(&headers) {
-        return json_response(
-            StatusCode::UNAUTHORIZED,
-            json!({ "error": { "code": "unauthorized", "message": "Missing or invalid API key. Pass it as \"Authorization: Bearer <Agent2API API Key>\"." } }),
-        );
+        return unauthorized();
     }
     api_operation(&state, None, body, "fetch").await
 }
