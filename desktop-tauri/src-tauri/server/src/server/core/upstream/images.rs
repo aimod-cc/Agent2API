@@ -96,7 +96,9 @@ async fn collect_body(
     }
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
-    let mut lines = SseLineBuffer::new();
+    // 生图的 Gemini SSE 一帧就是一张图的 base64，单行可以远大于对话行：这条路径的单行上限
+    // 跟本函数自己的总预算走（96 MiB），不用对话默认的 8 MiB；总量检查在上面，超了就地报错。
+    let mut lines = SseLineBuffer::with_limit(MAX_RESPONSE_BYTES);
     let mut total = 0usize;
     let mut images = Vec::new();
     let mut usage = None;
@@ -750,4 +752,66 @@ fn failure_from(payload: &Value, http_status: u16) -> ImageFailure {
 
 pub(super) fn output_error(message: impl Into<String>) -> GatewayError {
     GatewayError::with_status(502, message).with_code("image_generation_error")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 生图的 Gemini SSE 一帧就是一张图的 base64，单行可以远大于对话行：这条路径的单行上限
+    /// 跟它自己的 96 MiB 总预算走，不能被对话默认的单行上限拦下。
+    ///
+    /// 分两片到达：第一片不带换行、刚超过默认单行上限；第二片补完这一行。总量远低于 96 MiB。
+    #[tokio::test]
+    async fn gemini_image_sse_accepts_a_single_line_above_the_default_line_buffer_limit() {
+        use crate::server::core::protocol::MAX_LINE_BYTES;
+        use base64::Engine as _;
+
+        let head = br#"data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":""#;
+        let tail = br#""}}]},"finishReason":"STOP"}]}"#;
+        // 6 MiB 原始字节 → base64 正好 8 MiB 个字符，这一行因此刚超过默认上限
+        let data = base64::engine::general_purpose::STANDARD.encode(vec![0u8; MAX_LINE_BYTES / 4 * 3]);
+        let mut line = Vec::with_capacity(head.len() + data.len() + tail.len() + 2);
+        line.extend_from_slice(head);
+        line.extend_from_slice(data.as_bytes());
+        line.extend_from_slice(tail);
+        line.extend_from_slice(b"\n\n");
+        assert!(line.len() > MAX_LINE_BYTES, "这一行必须超过默认单行上限");
+
+        let (first, second) = line.split_at(MAX_LINE_BYTES + 1);
+        let chunks = futures::stream::iter(vec![
+            Ok::<_, std::convert::Infallible>(bytes::Bytes::copy_from_slice(first)),
+            Ok(bytes::Bytes::copy_from_slice(second)),
+        ]);
+        let response = reqwest::Response::from(
+            axum::http::Response::builder()
+                .status(200)
+                .header("content-type", "text/event-stream")
+                .body(reqwest::Body::wrap_stream(chunks))
+                .unwrap(),
+        );
+        let transport = super::super::request::TransportRequest {
+            url: String::new(),
+            headers: Vec::new(),
+            payload: String::new(),
+            proxy: None,
+            system_proxy_when_unset: false,
+        };
+        let telemetry = Arc::new(RequestTelemetry::new());
+
+        let failure = match collect_body(response, ImageResponseKind::Gemini, &transport, &telemetry).await {
+            Ok(result) => {
+                let images = result["data"].as_array().expect("生图结果带 data 数组");
+                assert_eq!(images.len(), 1, "这一张图要被收下");
+                assert_eq!(images[0]["b64_json"].as_str().map(str::len), Some(data.len()));
+                return;
+            }
+            Err(failure) => failure,
+        };
+        panic!(
+            "单行超过对话默认上限的生图 SSE 应当照常收下，却失败了：{} {}",
+            failure.status,
+            failure.body["message"].as_str().unwrap_or("")
+        );
+    }
 }
