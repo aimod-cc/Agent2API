@@ -36,6 +36,7 @@ where
                     | "window_toggle_maximize"
                     | "window_close"
                     | "window_is_maximized"
+                    | "window_is_hidden"
                     | "get_app_settings"
                     | "save_app_settings"
                     | "get_graphics_settings"

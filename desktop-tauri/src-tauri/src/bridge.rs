@@ -1080,6 +1080,7 @@ const BRIDGE_JS: &str = r#"
     // 开启时被壳拦成隐藏（托盘继续转发），否则正常退出
     windowClose: () => invoke('window_close'),
     windowIsMaximized: () => invoke('window_is_maximized'),
+    windowIsHidden: () => invoke('window_is_hidden'),
     // 窗口尺寸变化（含最大化 / 还原 / 拖拽缩放）。Tauri 的内置窗口事件
     // `tauri://resize` 每次变化都会发出，界面订阅后重查 windowIsMaximized
     // 即可让标题栏图标保持同步（事件名收在桥里，界面不出现 Tauri 字样）。
@@ -1088,6 +1089,11 @@ const BRIDGE_JS: &str = r#"
     // 与 invoke 一样是调用时才取值，不依赖桥接脚本的注入时序
     onWindowResize: callback =>
       on('tauri://resize', callback, {
+        kind: 'WebviewWindow',
+        label: window.__TAURI_INTERNALS__.metadata.currentWebview.label,
+      }),
+    onWindowVisibilityChange: callback =>
+      on('wb:window-visibility', callback, {
         kind: 'WebviewWindow',
         label: window.__TAURI_INTERNALS__.metadata.currentWebview.label,
       }),

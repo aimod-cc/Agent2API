@@ -48,6 +48,8 @@ pub struct WindowState {
     pub close_to_tray: AtomicBool,
     /// 轻量模式：关窗时销毁窗口（释放 WebView2 内存）而不是隐藏
     pub lightweight: AtomicBool,
+    /// 主窗口当前是否处于隐藏或最小化状态（用于去重派发显隐变更事件）。
+    hidden: AtomicBool,
     /// 窗口重建期间保留托盘请求，页面就绪后只领取一次。
     pending_update_check: AtomicBool,
 }
@@ -67,6 +69,10 @@ impl WindowState {
 
     pub fn lightweight(&self) -> bool {
         self.lightweight.load(Ordering::SeqCst)
+    }
+
+    pub fn set_hidden(&self, value: bool) -> bool {
+        self.hidden.swap(value, Ordering::SeqCst)
     }
 
     pub fn request_update_check(&self) {

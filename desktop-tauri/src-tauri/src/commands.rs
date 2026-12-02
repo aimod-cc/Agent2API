@@ -1260,7 +1260,9 @@ pub fn set_zoom(app: AppHandle, scale: f64) -> Result<f64, String> {
 #[tauri::command]
 pub fn window_minimize(app: AppHandle) -> Result<(), String> {
     let window = main_window(&app)?;
-    window.minimize().map_err(|error| format!("最小化窗口失败: {error}"))
+    window.minimize().map_err(|error| format!("最小化窗口失败: {error}"))?;
+    crate::sync_window_visibility(&app, true);
+    Ok(())
 }
 
 /// 切换主窗口最大化 / 还原（标题栏「最大化」按钮）。
@@ -1303,6 +1305,15 @@ pub fn window_close(app: AppHandle) -> Result<(), String> {
 pub fn window_is_maximized(app: AppHandle) -> Result<bool, String> {
     let window = main_window(&app)?;
     window.is_maximized().map_err(|error| format!("查询窗口状态失败: {error}"))
+}
+
+/// 查询主窗口当前是否被最小化或隐藏，便于前端在初始化或恢复时同步暂停/恢复循环动画。
+#[tauri::command]
+pub fn window_is_hidden(app: AppHandle) -> Result<bool, String> {
+    let window = main_window(&app)?;
+    let hidden = window.is_minimized().unwrap_or(false) || !window.is_visible().unwrap_or(true);
+    crate::sync_window_visibility(&app, hidden);
+    Ok(hidden)
 }
 
 /// 取主窗口句柄：四个窗口命令共用的一步查找（不存在时报可读错误）。

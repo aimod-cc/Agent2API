@@ -1,9 +1,3 @@
-@property --sponsor-angle {
-  syntax: '<angle>';
-  initial-value: 0deg;
-  inherits: false;
-}
-
 .sponsor-card {
   --sponsor-accent: var(--ui-primary);
   --sponsor-tint: var(--ui-primary-soft);
@@ -20,6 +14,10 @@
   --sponsor-accent: #986719;
   --sponsor-tint: #d6a13e14;
   --sponsor-line: #d6a13e99;
+  --sponsor-card-bg: linear-gradient(120deg, var(--sponsor-tint), var(--ui-surface) 72%), var(--ui-surface);
+  --sponsor-inner-radius: calc(var(--radius-lg, 14px) - 3px);
+  overflow: hidden;
+  background: var(--sponsor-card-bg);
   box-shadow: 0 3px 14px #c3902420;
 }
 
@@ -32,21 +30,47 @@
 [data-theme='dark'] .sponsor-card--gold { --sponsor-accent: #f1c86d; }
 [data-theme='dark'] .sponsor-card--blue { --sponsor-accent: #8eb8ff; }
 
+/* 用预光栅化的静态 conic-gradient 配合 transform 旋转，避免 @property 逐帧重绘渐变和双层 mask；
+   窗口最小化或隐藏时通过 data-app-hidden 同步暂停动画。 */
 .sponsor-card--gold::before,
 .acct-add-dialog .add-provider-card.is-sponsored::before {
   content: '';
   position: absolute;
-  inset: 0;
-  z-index: 1;
-  padding: 2px;
-  border-radius: inherit;
-  background: conic-gradient(from var(--sponsor-angle), #b7802755, #e8bf65 16%, #fff1bd 22%, #b7802755 33%, #b7802755 64%, #e8bf65 78%, #fff1bd 84%, #b7802755 95%);
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
+  left: 50%;
+  top: 50%;
+  z-index: 0;
+  width: max(150%, 600px);
+  aspect-ratio: 1;
+  background: conic-gradient(
+    #b7802755,
+    #e8bf65 16%,
+    #fff1bd 22%,
+    #b7802755 33%,
+    #b7802755 64%,
+    #e8bf65 78%,
+    #fff1bd 84%,
+    #b7802755 95%
+  );
+  transform: translate(-50%, -50%) rotate(0deg);
   pointer-events: none;
   animation: sponsor-gold-border 7s linear infinite;
+}
+
+.sponsor-card--gold::after,
+.acct-add-dialog .add-provider-card.is-sponsored::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  z-index: 1;
+  border-radius: var(--sponsor-inner-radius, calc(var(--radius-md, 10px) - 3px));
+  background: var(--sponsor-card-bg);
+  pointer-events: none;
+}
+
+.sponsor-card--gold > *,
+.acct-add-dialog .add-provider-card.is-sponsored > * {
+  position: relative;
+  z-index: 2;
 }
 
 .sponsor-card .sponsor-card-content {
@@ -104,7 +128,12 @@
 }
 
 @keyframes sponsor-gold-border {
-  to { --sponsor-angle: 360deg; }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+
+:root[data-app-hidden='true'] .sponsor-card--gold::before,
+:root[data-app-hidden='true'] .acct-add-dialog .add-provider-card.is-sponsored::before {
+  animation-play-state: paused;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -116,6 +145,8 @@
   .sponsor-card,
   .acct-add-dialog .add-provider-card.is-sponsored { border-color: CanvasText; }
   .sponsor-card--gold::before,
-  .acct-add-dialog .add-provider-card.is-sponsored::before { display: none; }
+  .sponsor-card--gold::after,
+  .acct-add-dialog .add-provider-card.is-sponsored::before,
+  .acct-add-dialog .add-provider-card.is-sponsored::after { display: none; }
   .sponsor-card-link { color: LinkText; }
 }

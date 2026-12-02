@@ -8,6 +8,7 @@ import './desktop-tooltip'
 import './desktop-titlebar'
 import './island-registry'
 import './desktop-tray'
+import './window-visibility'
 import './plugin-startup'
 import './advertisements'
 
