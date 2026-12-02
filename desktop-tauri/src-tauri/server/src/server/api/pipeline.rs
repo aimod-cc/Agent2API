@@ -200,7 +200,7 @@ fn resolve_model_for(
         object.remove("_wb_route_continue");
     }
     let requested = model_field_text(payload);
-    if requested.chars().count() > MAX_MODEL_CHARS {
+    if requested.chars().nth(MAX_MODEL_CHARS).is_some() {
         // 文案不回显名字：这条摘要会原样进请求日志的 error 列，也会回给客户端
         return Err(GatewayError::bad_request(format!(
             "模型名过长：最多 {MAX_MODEL_CHARS} 个字符"

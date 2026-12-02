@@ -556,15 +556,20 @@ pub struct NewRequestEntry {
     pub decode_ms: Option<i64>,
 }
 
-/// 把模型名截到 `MAX_MODEL_CHARS` 个字符以内（没超限原样返回）。
+/// 把模型名截到 `MAX_MODEL_CHARS` 个字符以内（没超限零拷贝借用）。
 ///
-/// 按字符而不是字节截：切在多字节字符中间会 panic，而 release 是 `panic=abort`。
-fn clamp_model_name(text: &str) -> String {
-    if text.chars().count() <= MAX_MODEL_CHARS {
-        text.to_string()
+/// 按字符而不是字节截：切在多字节字符中间会 panic，而 release 是 `panic=abort`；
+/// 用 `.chars().nth(MAX_MODEL_CHARS)` 判定长度可在超长串上立即短路，不必扫描全串。
+pub(super) fn clamp_model_cow(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().nth(MAX_MODEL_CHARS).is_none() {
+        std::borrow::Cow::Borrowed(text)
     } else {
-        text.chars().take(MAX_MODEL_CHARS).collect()
+        std::borrow::Cow::Owned(text.chars().take(MAX_MODEL_CHARS).collect())
     }
+}
+
+fn clamp_model_name(text: &str) -> String {
+    clamp_model_cow(text).into_owned()
 }
 
 impl NewRequestEntry {
@@ -1005,20 +1010,45 @@ fn model_accum_ceiling(list: &[ModelAccum]) -> usize {
 /// 把一张按模型累计的表夹回有界。
 ///
 /// 条数与序列化字节数都没超限就原样返回（记账每次都走这里，常态下一次序列化都
-/// 不做）。超了就按「请求数 → token 数降序、名字升序」排一遍 —— 与报表的模型用量
-/// 同序 —— 保留排在前面、装得下的那些，其余并进「其他」桶：让位的是用量最小的
-/// 长尾，四个累计字段都并入桶里，各维之和仍等于当天总量。
-fn bound_model_accum(list: &mut Vec<ModelAccum>) {
-    if list.len() <= MAX_MODEL_ENTRIES
+/// 不做；表里已带「其他」桶时允许 `MAX_MODEL_ENTRIES + 1` 条，避免触发归并后当日
+/// 后续每次正常请求都重复重排）。超了则先摘出已有的「其他」桶，再将真实模型按
+/// 「有真实 token 消耗优先 → 请求数 → token 数降序、名字升序」排一遍 —— 避免
+/// 大量 0-token 的 400/404 失败请求挤占名额 —— 保留排在前面、装得下的那些，其余
+/// 四个累计字段一并归入「其他」桶，各维之和仍等于总量。
+pub(super) fn bound_model_accum(list: &mut Vec<ModelAccum>) {
+    let has_overflow = list.iter().any(|item| item.model == OVERFLOW_MODEL);
+    let max_entries = MAX_MODEL_ENTRIES + usize::from(has_overflow);
+    if list.len() <= max_entries
         && (model_accum_ceiling(list) <= MAX_MODEL_TOKENS_BYTES
             || serde_json::to_vec(list).is_ok_and(|bytes| bytes.len() <= MAX_MODEL_TOKENS_BYTES))
     {
         return;
     }
+    let mut overflow = ModelAccum {
+        model: OVERFLOW_MODEL.to_string(),
+        requests: 0,
+        tokens: 0,
+        cost_usd: 0.0,
+        unpriced_requests: 0,
+    };
+    let mut has_bucket_data = false;
+    let mut idx = 0;
+    while idx < list.len() {
+        if list[idx].model == OVERFLOW_MODEL {
+            let existing = list.swap_remove(idx);
+            overflow.requests += existing.requests;
+            overflow.tokens += existing.tokens;
+            overflow.cost_usd += existing.cost_usd;
+            overflow.unpriced_requests += existing.unpriced_requests;
+            has_bucket_data = true;
+        } else {
+            idx += 1;
+        }
+    }
     list.sort_by(|left, right| {
-        right
-            .requests
-            .cmp(&left.requests)
+        (right.tokens > 0)
+            .cmp(&(left.tokens > 0))
+            .then(right.requests.cmp(&left.requests))
             .then(right.tokens.cmp(&left.tokens))
             .then(left.model.cmp(&right.model))
     });
@@ -1035,28 +1065,15 @@ fn bound_model_accum(list: &mut Vec<ModelAccum>) {
         keep -= 1;
         used -= sizes[keep];
     }
-    let mut overflow = ModelAccum {
-        model: OVERFLOW_MODEL.to_string(),
-        requests: 0,
-        tokens: 0,
-        cost_usd: 0.0,
-        unpriced_requests: 0,
-    };
     for item in list.drain(keep..) {
         overflow.requests += item.requests;
         overflow.tokens += item.tokens;
         overflow.cost_usd += item.cost_usd;
         overflow.unpriced_requests += item.unpriced_requests;
+        has_bucket_data = true;
     }
-    match list.iter_mut().find(|item| item.model == OVERFLOW_MODEL) {
-        // 桶可能已经在表里（上一轮归并留下的）：并进去而不是再立一个
-        Some(bucket) => {
-            bucket.requests += overflow.requests;
-            bucket.tokens += overflow.tokens;
-            bucket.cost_usd += overflow.cost_usd;
-            bucket.unpriced_requests += overflow.unpriced_requests;
-        }
-        None => list.push(overflow),
+    if has_bucket_data {
+        list.push(overflow);
     }
 }
 
