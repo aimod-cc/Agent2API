@@ -46,7 +46,19 @@
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   pointer-events: none;
+  /* Paused by default: animating the registered --sponsor-angle repaints the
+     conic-gradient + dual-layer mask every frame, and WebView2 keeps CSS
+     animations running while the host window is minimized or occluded, which
+     pins the GPU for hours. Runs only while the card is hovered/focused. */
   animation: sponsor-gold-border 7s linear infinite;
+  animation-play-state: paused;
+}
+
+.sponsor-card--gold:hover::before,
+.sponsor-card--gold:focus-within::before,
+.acct-add-dialog .add-provider-card.is-sponsored:hover::before,
+.acct-add-dialog .add-provider-card.is-sponsored:focus-within::before {
+  animation-play-state: running;
 }
 
 .sponsor-card .sponsor-card-content {
