@@ -1,5 +1,6 @@
 use crate::server::core::limiter;
 
+use super::record::{clamp_model_cow, MAX_MODEL_CHARS};
 use super::{daily, lifecycle, now_ms, retention, sql, stale_cutoff, NewRequestEntry, RequestSource, RequestStats, RunningProgress, MAX_RAW_ROWS};
 
 pub(crate) struct LimiterEvent<'a> {
@@ -141,12 +142,14 @@ impl RequestStats {
         if id.is_empty() {
             return;
         }
+        let model = clamp_model_cow(model);
+        let client_model = clamp_model_cow(client_model);
         let bounds = self.retention_bounds();
         let maintain = self.should_maintain();
         let guard = self.guard();
         let outcome = self.with_conn_mut(&guard, |conn| {
             let tx = conn.transaction()?;
-            sql::insert_started_request(&tx, id, ts, model, client_model, client_reasoning, client_protocol, source, is_test)?;
+            sql::insert_started_request(&tx, id, ts, &model, &client_model, client_reasoning, client_protocol, source, is_test)?;
             let finished = lifecycle::finish_stale(&tx, stale_cutoff(), now_ms())?;
             let mut trimmed = 0usize;
             if maintain {
@@ -163,7 +166,7 @@ impl RequestStats {
                 self.origin_daily_cache.note_recorded_many(&finished);
             }
             self.filters_cache.note_written(
-                model,
+                &model,
                 "",
                 "",
                 &source.client,
@@ -193,6 +196,12 @@ impl RequestStats {
         if id.is_empty() {
             return;
         }
+        let clamped_progress = (progress.upstream_model.chars().nth(MAX_MODEL_CHARS).is_some()).then(|| {
+            let mut copy = progress.clone();
+            copy.upstream_model = clamp_model_cow(&progress.upstream_model).into_owned();
+            copy
+        });
+        let progress = clamped_progress.as_ref().unwrap_or(progress);
         let guard = self.guard();
         let updated = self
             .with_conn_mut(&guard, |conn| sql::update_running_progress(conn, id, progress))

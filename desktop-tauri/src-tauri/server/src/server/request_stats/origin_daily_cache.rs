@@ -21,7 +21,7 @@ use rusqlite::{params, Connection};
 
 use super::aggregate::fold_into_daily;
 use super::clock::{date_key, day_of};
-use super::record::{DailyEntry, ModelAccum, RequestEntry};
+use super::record::{bound_model_accum, DailyEntry, ModelAccum, RequestEntry};
 use super::report::{model_stat_key, push_account_accum, push_model_accum, push_provider_accum};
 use super::source::{ApiKeyAccum, ApiKeyIdentity, ClientAccum, UsageAccum};
 use super::source_report::{merge_client, merge_key};
@@ -200,7 +200,7 @@ pub(super) fn select_daily_for_origin_stream(
         };
         let label = recorded_client_name.trim();
         merge_client(&mut day.client_stats, &client, label, &usage);
-        merge_key(
+        let key_entry = merge_key(
             &mut day.api_key_stats,
             &ApiKeyAccum {
                 identity: ApiKeyIdentity {
@@ -223,6 +223,7 @@ pub(super) fn select_daily_for_origin_stream(
                 }],
             },
         );
+        bound_model_accum(&mut key_entry.models);
 
         day.requests += 1;
         if success {
@@ -242,6 +243,7 @@ pub(super) fn select_daily_for_origin_stream(
             item_cost,
             item_unpriced,
         );
+        bound_model_accum(&mut day.model_tokens);
         push_provider_accum(
             &mut day.provider_stats,
             &provider,

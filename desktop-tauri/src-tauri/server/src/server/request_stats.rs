@@ -228,7 +228,7 @@ use maintenance::VacuumStatus;
 pub use maintenance::CompactStart;
 pub use record::{
     AttemptDetail, NewRequestEntry, PrivacyHit, RequestEntry, RequestQuery, RetryEvent,
-    RunningProgress, SensitiveHit, DEFAULT_LIMIT, MAX_LIMIT, MAX_RAW_ROWS,
+    RunningProgress, SensitiveHit, DEFAULT_LIMIT, MAX_LIMIT, MAX_MODEL_CHARS, MAX_RAW_ROWS,
 };
 
 /// 报表的**明细窗口**：从明细读行时按它下界，不必把整张明细表读回内存。
