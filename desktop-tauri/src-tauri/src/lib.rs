@@ -300,7 +300,7 @@ pub fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     create_main_window(app, true).ok()
 }
 
-/// 安装桌面端异步运行时（8 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载溢出。
+/// 安装桌面端异步运行时（16 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
 fn install_desktop_runtime() {
     // Tauri 要求传入的异步运行时底层对象在进程存活期间不得被销毁。
     static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =

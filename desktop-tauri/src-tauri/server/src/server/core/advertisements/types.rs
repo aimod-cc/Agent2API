@@ -163,9 +163,7 @@ fn safe_image(value: &str) -> bool {
 }
 
 pub fn image_url(path: &str) -> String {
-    if path.is_empty() {
-        String::new()
-    } else if path.starts_with(&format!("{CDN_ORIGIN}/")) {
+    if path.is_empty() || path.starts_with("assets/") || path.starts_with(&format!("{CDN_ORIGIN}/")) {
         path.to_string()
     } else {
         format!("{WEBSITE_ORIGIN}{path}")

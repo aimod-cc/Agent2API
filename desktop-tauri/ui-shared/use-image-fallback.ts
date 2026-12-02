@@ -1,7 +1,7 @@
 import * as React from 'react'
 
 export function useImageFallback(...sources: Array<string | null | undefined>) {
-  const candidates = sources.filter((value): value is string => typeof value === 'string' && value.length > 0)
+  const candidates = [...new Set(sources.filter((value): value is string => typeof value === 'string' && value.length > 0))]
   const key = JSON.stringify(candidates)
   const [failed, setFailed] = React.useState<{ key: string; sources: string[] }>({ key, sources: [] })
   const failures = failed.key === key ? failed.sources : []

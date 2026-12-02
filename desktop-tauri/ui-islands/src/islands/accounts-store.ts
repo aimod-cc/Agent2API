@@ -222,9 +222,13 @@ export function snapshot(): AccountsSnapshot | null | undefined {
   return shared().wbApp?.getState?.()?.accounts
 }
 
+const EMPTY_ACCOUNTS: AccountRecord[] = []
+let indexedAccounts: AccountRecord[] = EMPTY_ACCOUNTS
+let accountIndex = new Map<string, AccountRecord>()
+
 export function allAccounts(): AccountRecord[] {
   const list = snapshot()?.accounts
-  return Array.isArray(list) ? list : []
+  return Array.isArray(list) ? list : EMPTY_ACCOUNTS
 }
 
 /** 插件未就绪的账号摘要；旧后端只有数量时使用中性的「未加载」原因。 */
@@ -271,8 +275,14 @@ export function hiddenAccounts(): HiddenAccountsSummary {
   return { total: Number.isFinite(total) && total > 0 ? total : 0, byProvider, providers }
 }
 
+/** 按快照数组引用缓存索引，避免单条与批量查询反复线性扫描。 */
 export function findAccount(id: string): AccountRecord | null {
-  const account = allAccounts().find(account => account.id === id)
+  const accounts = allAccounts()
+  if (accounts !== indexedAccounts) {
+    indexedAccounts = accounts
+    accountIndex = new Map(accounts.map(account => [account.id, account]))
+  }
+  const account = accountIndex.get(id)
   return account ? cachedAccount(account) : null
 }
 

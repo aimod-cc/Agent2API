@@ -780,6 +780,7 @@ impl ServerState {
         core::scheduled_tasks::spawn(state.store.clone(), state.update.clone());
         core::task_plugins::spawn_scheduler();
         core::upstream_versions::spawn();
+        state.advertisements.warm_up();
         // 配置更新和插件热加载会唤醒排程，关闭时保持等待而不是省掉调度循环。
         core::growth_scheduler::spawn(state.store.clone());
         // ZCode 活动套餐的「推理要不要验证码令牌」由上游配置说 —— 那份同步
