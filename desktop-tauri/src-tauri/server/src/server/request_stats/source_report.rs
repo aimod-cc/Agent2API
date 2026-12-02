@@ -34,7 +34,7 @@ pub(super) fn merge_client(list: &mut Vec<ClientAccum>, client: &str, label: &st
     }
 }
 
-fn merge_key(list: &mut Vec<ApiKeyAccum>, incoming: &ApiKeyAccum) {
+pub(super) fn merge_key(list: &mut Vec<ApiKeyAccum>, incoming: &ApiKeyAccum) {
     if let Some(item) = list.iter_mut().find(|item| {
         item.identity.id == incoming.identity.id && item.identity.source == incoming.identity.source
     }) {

@@ -89,31 +89,6 @@ struct GatewayCandidate {
     cache_creation_tokens: i64,
 }
 
-pub(super) fn select_reprice_for_origin(
-    conn: &Connection,
-    origin: &str,
-    from_ms: Option<i64>,
-) -> rusqlite::Result<Vec<RequestEntry>> {
-    let mut sql = format!(
-        "SELECT {} FROM requests WHERE origin = ?1 AND is_test = 0 AND status <> 0",
-        sql::REQUEST_REPRICE_COLUMNS
-    );
-    if from_ms.is_some() {
-        sql.push_str(" AND ts >= ?2");
-    }
-    sql.push_str(" ORDER BY ts ASC, row_id ASC");
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = match from_ms {
-        Some(ts) => stmt.query(params![origin, ts])?,
-        None => stmt.query(params![origin])?,
-    };
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        out.push(sql::decode_request(row)?);
-    }
-    Ok(out)
-}
-
 pub(super) fn has_local_direct_requests(conn: &Connection) -> bool {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM requests WHERE origin = ?1 AND is_test = 0 LIMIT 1)",
@@ -512,6 +487,7 @@ impl RequestStats {
                     let mut report = LocalDirectIngestReport::default();
                     let mut updated_existing = 0usize;
                     let mut dirty_days: BTreeMap<String, DailyEntry> = BTreeMap::new();
+                    let mut inserted_entries: Vec<RequestEntry> = Vec::new();
 
                     for (entry, reference) in chunk {
                         if reference.source_key.is_empty()
@@ -581,6 +557,7 @@ impl RequestStats {
                                 }
                             };
                             fold_into_daily(day, entry);
+                            inserted_entries.push(entry.clone());
                         }
                         report.inserted += 1;
                     }
@@ -623,11 +600,12 @@ impl RequestStats {
                     }
 
                     tx.commit()?;
-                    Ok((report, updated_existing))
+                    Ok((report, updated_existing, inserted_entries))
                 })
             };
 
-            let (rep, upd) = step?;
+            let (rep, upd, inserted_entries) = step?;
+            self.origin_daily_cache.note_recorded_many(&inserted_entries);
             total_report.inserted += rep.inserted;
             total_report.deduped_existing += rep.deduped_existing;
             total_report.deduped_gateway += rep.deduped_gateway;

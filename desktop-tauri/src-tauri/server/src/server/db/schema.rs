@@ -370,7 +370,12 @@ pub fn is_reserved(key: &str) -> bool {
 /// ── 版本 40：补齐报表覆盖索引 ────────────────────────────────
 /// 趋势查询读取完成状态、错误与输出 Token，来源筛选还需要 `origin`。
 /// 重建 v15 的索引以覆盖这些列，避免在共享连接锁内逐行读取请求明细。
-pub const SCHEMA_VERSION: i64 = 40;
+///
+/// ── 版本 41：补齐签到记录 / 请求日志 / Key 用量复合与覆盖索引 ──
+/// 移除 `checkin_records` 已冗余的单列索引并补齐按提供商/结果/来源的时间倒序索引；
+/// 补齐 `requests(provider, ts DESC, row_id DESC)`；升级 `api_key_usage_events`
+/// 索引以覆盖 `tokens` / `requests`，消除批量汇总回表。
+pub const SCHEMA_VERSION: i64 = 41;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1121,6 +1126,7 @@ fn apply_version(
         38 => conn.execute_batch(include_str!("schema_api_key_usage.sql")),
         39 => conn.execute_batch(include_str!("schema_request_speed.sql")),
         40 => conn.execute_batch(include_str!("schema_summary_index.sql")),
+        41 => conn.execute_batch(include_str!("schema_v41_indexes.sql")),
         _ => Ok(()),
     }
 }

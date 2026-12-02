@@ -5,6 +5,8 @@ import { t } from '../core/i18n'
 import { store } from '../core/store'
 import { BottomSheet, CommonCard, EmptyBlock, SearchField, TonalChip } from '../ui/components'
 
+const STICKY_PAGE_SIZE = 50
+
 const STICKY_NAMES: Record<string, string> = {
   auto: '自动识别',
   session: '整段会话固定',
@@ -28,6 +30,7 @@ export function RoutingStickySheet({
   const [now, setNow] = useState(Date.now())
   const [offset, setOffset] = useState(0)
   const [search, setSearch] = useState('')
+  const [shown, setShown] = useState(STICKY_PAGE_SIZE)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
 
@@ -48,8 +51,13 @@ export function RoutingStickySheet({
 
   useEffect(() => {
     if (!open) return
+    setShown(STICKY_PAGE_SIZE)
     void load()
   }, [open, load])
+
+  useEffect(() => {
+    setShown(STICKY_PAGE_SIZE)
+  }, [search])
 
   useEffect(() => {
     if (!open) return
@@ -66,6 +74,7 @@ export function RoutingStickySheet({
           .includes(q),
       )
     : active
+  const displayed = visible.slice(0, shown)
 
   const handleClear = async (entry?: StickyEntry) => {
     if (busy) return
@@ -149,37 +158,49 @@ export function RoutingStickySheet({
           description={t('解除绑定不会关闭会话或清理历史，仅让下一次请求重新选号')}
         />
       ) : (
-        visible.map(entry => (
-          <CommonCard key={entry.id}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={{ fontSize: 14.5, fontWeight: 700 }}>{entry.accountName}</div>
-                <div style={{ fontSize: 12, color: 'var(--fc-text-secondary)', marginTop: 2 }}>
-                  {providerDisplayName(entry.provider, entry.providerLabel)} ·{' '}
-                  <span className='fc-mono'>{entry.model}</span>
+        <>
+          {displayed.map(entry => (
+            <CommonCard key={entry.id}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: 14.5, fontWeight: 700 }}>{entry.accountName}</div>
+                  <div style={{ fontSize: 12, color: 'var(--fc-text-secondary)', marginTop: 2 }}>
+                    {providerDisplayName(entry.provider, entry.providerLabel)} ·{' '}
+                    <span className='fc-mono'>{entry.model}</span>
+                  </div>
                 </div>
+                <button
+                  type='button'
+                  className='fc-btn is-sm is-tonal'
+                  disabled={busy}
+                  onClick={() => void handleClear(entry)}
+                >
+                  {t('解除')}
+                </button>
               </div>
-              <button
-                type='button'
-                className='fc-btn is-sm is-tonal'
-                disabled={busy}
-                onClick={() => void handleClear(entry)}
-              >
-                {t('解除')}
-              </button>
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8, alignItems: 'center' }}>
-              <TonalChip>{entry.source === 'content-hash' ? t('内容哈希') : entry.source}</TonalChip>
-              {entry.keyPreview ? <TonalChip>{entry.keyPreview}</TonalChip> : null}
-              <span style={{ fontSize: 12, color: 'var(--fc-text-muted)' }}>
-                {t('命中 {n} 次', { n: entry.hits })} · {t('剩余 {d}', { d: formatDuration(entry.expiresAt - now) })}
-              </span>
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)', marginTop: 4 }}>
-              {t('最近使用')}：{formatDateTime(entry.lastSeen)}
-            </div>
-          </CommonCard>
-        ))
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8, alignItems: 'center' }}>
+                <TonalChip>{entry.source === 'content-hash' ? t('内容哈希') : entry.source}</TonalChip>
+                {entry.keyPreview ? <TonalChip>{entry.keyPreview}</TonalChip> : null}
+                <span style={{ fontSize: 12, color: 'var(--fc-text-muted)' }}>
+                  {t('命中 {n} 次', { n: entry.hits })} · {t('剩余 {d}', { d: formatDuration(entry.expiresAt - now) })}
+                </span>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)', marginTop: 4 }}>
+                {t('最近使用')}：{formatDateTime(entry.lastSeen)}
+              </div>
+            </CommonCard>
+          ))}
+          {visible.length > displayed.length ? (
+            <button
+              type='button'
+              className='fc-btn is-tonal is-sm'
+              style={{ width: '100%' }}
+              onClick={() => setShown(count => count + STICKY_PAGE_SIZE)}
+            >
+              {t('加载更多（已显示 {shown} / {total}）', { shown: displayed.length, total: visible.length })}
+            </button>
+          ) : null}
+        </>
       )}
     </BottomSheet>
   )

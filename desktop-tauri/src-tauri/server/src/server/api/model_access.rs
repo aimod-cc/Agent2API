@@ -75,10 +75,15 @@ pub fn check_usage_limit(scope: Option<&KeyScope>) -> Result<Option<std::sync::A
     let Some(scope) = scope else {
         return Ok(None);
     };
-    let (Some(key_id), Some(limit)) = (scope.key_id(), scope.usage_limit()) else {
+    let Some(key_id) = scope.key_id() else {
         return Ok(None);
     };
-    let lease = key_usage::check_and_reserve(key_id, scope.key_name().unwrap_or(""), limit)?;
+    let lease = key_usage::check_and_reserve(
+        key_id,
+        scope.key_name().unwrap_or(""),
+        scope.usage_limit(),
+        scope.max_concurrent(),
+    )?;
     Ok(Some(std::sync::Arc::new(lease)))
 }
 
@@ -119,6 +124,7 @@ pub fn key_choices() -> Vec<Value> {
             "allowedProviders": [],
             "allowedModels": [],
             "usageLimit": null,
+            "maxConcurrent": null,
         }));
     }
     choices

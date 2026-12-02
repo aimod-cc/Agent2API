@@ -414,6 +414,9 @@ export function KeyEditorSheet({
   const [allowedProviders, setAllowedProviders] = useState<string[]>(
     () => item?.allowedProviders || [],
   )
+  const [maxConcurrentInput, setMaxConcurrentInput] = useState<string>(() =>
+    item?.maxConcurrent && item.maxConcurrent > 0 ? String(item.maxConcurrent) : '',
+  )
   const [usageDraft, setUsageDraft] = useState(() => mobileDraftFromLimit(item?.usageLimit))
   const [providers, setProviders] = useState<ProviderSummary[]>([])
   const [busy, setBusy] = useState(false)
@@ -449,6 +452,20 @@ export function KeyEditorSheet({
 
   const handleSave = async () => {
     if (!name.trim() || busy) return
+    const concTrimmed = maxConcurrentInput.trim()
+    let parsedConcurrent: number | null = null
+    if (concTrimmed) {
+      const n = Number(concTrimmed)
+      if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) {
+        store.toast('最大并发必须是非负整数（0 或留空表示不限制）', 'danger')
+        return
+      }
+      if (n > 10_000) {
+        store.toast('最大并发不能超过 10,000', 'danger')
+        return
+      }
+      parsedConcurrent = n === 0 ? null : n
+    }
     const parsedUsage = parseMobileUsageDraft(usageDraft)
     if (!parsedUsage.ok) {
       store.toast(parsedUsage.error, 'danger')
@@ -460,6 +477,7 @@ export function KeyEditorSheet({
         await updateKey(item.id, {
           name: name.trim(),
           allowedProviders,
+          maxConcurrent: parsedConcurrent,
           usageLimit: parsedUsage.value,
         })
         store.toast('已更新 API Key', 'success')
@@ -469,6 +487,7 @@ export function KeyEditorSheet({
           key: customKey.trim() || undefined,
           allowedProviders,
           allowedModels: [],
+          maxConcurrent: parsedConcurrent,
           usageLimit: parsedUsage.value,
         })
         store.toast('已创建 API Key', 'success')
@@ -561,6 +580,51 @@ export function KeyEditorSheet({
           </div>
         </CommonCard>
       ) : null}
+
+      <CommonCard>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <span style={{ fontSize: 13, fontWeight: 700 }}>最大并发</span>
+          {isEdit && currentItem?.maxConcurrent ? (
+            <TonalChip tone='primary'>
+              {`当前 ${currentItem.enabled !== false ? Math.max(0, currentItem.inFlight ?? 0) : 0} / ${currentItem.maxConcurrent}`}
+            </TonalChip>
+          ) : null}
+        </div>
+        <input
+          type='number'
+          min={0}
+          max={10000}
+          step={1}
+          inputMode='numeric'
+          className='fc-input fc-mono'
+          value={maxConcurrentInput}
+          disabled={busy}
+          onChange={e => setMaxConcurrentInput(e.target.value)}
+          placeholder='留空或 0 表示不限制'
+        />
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {[null, 1, 3, 5, 10].map(preset => {
+            const label = preset === null ? '不限' : String(preset)
+            const active = preset === null
+              ? (!maxConcurrentInput.trim() || maxConcurrentInput.trim() === '0')
+              : maxConcurrentInput.trim() === String(preset)
+            return (
+              <button
+                key={label}
+                type='button'
+                disabled={busy}
+                className={`fc-btn is-sm is-pill ${active ? 'is-primary' : ''}`}
+                onClick={() => setMaxConcurrentInput(preset === null ? '' : String(preset))}
+              >
+                {label}
+              </button>
+            )
+          })}
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)', lineHeight: 1.5 }}>
+          同一时刻最多同时处理的请求数，超出直接返回 429 拦截。
+        </div>
+      </CommonCard>
 
       <KeyUsageLimitCard
         draft={usageDraft}

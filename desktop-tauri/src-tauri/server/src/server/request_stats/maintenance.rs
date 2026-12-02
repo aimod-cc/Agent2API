@@ -57,6 +57,7 @@ impl RequestStats {
         if let Some(result) = outcome {
             if !raw_only && result.deleted > 0 {
                 self.filters_cache.invalidate();
+                self.origin_daily_cache.invalidate();
             }
             if result.deleted > 0 || result.raw > 0 {
                 crate::server::core::panel_events::notify_requests();

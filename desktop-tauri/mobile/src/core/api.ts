@@ -695,6 +695,8 @@ export type GatewayKey = {
   createdAt?: number
   allowedProviders?: string[]
   allowedModels?: string[]
+  maxConcurrent?: number | null
+  inFlight?: number
   usageLimit?: KeyUsageLimit | null
   usage?: KeyUsageSnapshot | null
 }
@@ -715,6 +717,7 @@ export function createKey(payload: {
   key?: string
   allowedProviders: string[]
   allowedModels: string[]
+  maxConcurrent?: number | null
   usageLimit?: KeyUsageLimit | null
 }): Promise<KeysPayload & { created?: GatewayKey }> {
   return apiCall('/api/keys', { method: 'POST', body: payload })
@@ -727,6 +730,7 @@ export function updateKey(
     enabled?: boolean
     allowedProviders?: string[]
     allowedModels?: string[]
+    maxConcurrent?: number | null
     usageLimit?: KeyUsageLimit | null
   },
 ): Promise<KeysPayload> {
@@ -794,6 +798,8 @@ export type AccountQueryFilters = {
   providers?: string[]
   expiry?: AccountExpiryFilter
   usage?: AccountUsageFilter
+  offset?: number
+  pageSize?: number
 }
 
 export type AccountQueryCounts = {
@@ -819,6 +825,13 @@ export type AccountQueryResponse = {
   counts?: AccountQueryCounts
   groups?: AccountQueryGroup[]
   accounts: Account[]
+  providers?: Array<{ id?: string; label?: string }>
+  currentAccountId?: string | null
+  currentAccountIds?: Record<string, string | null>
+  total?: number
+  displayTotal?: number
+  offset?: number
+  pageSize?: number
   summary?: AccountListSummary
 }
 
@@ -826,9 +839,10 @@ export function queryAccounts(
   filters: AccountQueryFilters,
   signal?: AbortSignal,
 ): Promise<AccountQueryResponse> {
+  const { pageSize = 50, offset = 0, ...rest } = filters
   return apiCall<AccountQueryResponse>('/api/accounts/query', {
     method: 'POST',
-    body: { mobile: true, pageSize: 200, ...filters },
+    body: { mobile: true, pageSize, offset, ...rest },
     signal,
   })
 }

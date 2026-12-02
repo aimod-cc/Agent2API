@@ -196,7 +196,7 @@ export type RoutingBridge = {
   saveRoutingProfile(payload: { model: string | null; profile: RouteProfile | null; orderChange?: RouteOrderChange; revision?: string } | { migrateGlobalAccounts: string }): Promise<RoutingWorkspace>
   batchAccounts(payload: BatchAccountsPayload): Promise<BatchAccountsResult | null | undefined>
   setRoutingConfig(patch: Partial<RouteSettings>): Promise<RouteSettings>
-  getRoutingReplays(query: { model?: string; offset: number; limit: number; status?: string }): Promise<{ entries: ReplayRow[]; matched: number; available?: boolean }>
+  getRoutingReplays(query: { model?: string; offset: number; limit: number; status?: string; includeCount?: 0 | 1 | boolean }): Promise<{ entries: ReplayRow[]; matched: number; available?: boolean }>
   getRoutingTrace(query: { model?: string; offset: number; limit: number; status?: string; search?: string; startDate?: string; endDate?: string }): Promise<{ entries: ReplayRow[]; matched: number; available?: boolean }>
   getRoutingTraceRequest(query: { id: string; ts?: number }): Promise<ReplayRow>
   getStatsRequestFilters(): Promise<{ models?: string[] }>

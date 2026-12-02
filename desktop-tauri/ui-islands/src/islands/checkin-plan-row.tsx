@@ -19,20 +19,84 @@ export function claimedPlansToday(claimPlans: Record<string, number> | null | un
   }).map(([id]) => id)
 }
 
+type PlanRowCacheEntry = {
+  preview: PreviewResult | null
+  results: Record<string, ClaimResult>
+}
+
+/** 跨翻页保留体验套餐查询与领取结果，避免切换页码后重置为未查询 */
+const planRowCache = new Map<string, PlanRowCacheEntry>()
+
+export function getCachedPlanRow(accountId: string): PlanRowCacheEntry | undefined {
+  return planRowCache.get(accountId)
+}
+
+export function setCachedPlanPreview(accountId: string, preview: PreviewResult | null): void {
+  const current = planRowCache.get(accountId)
+  const keptResults = current
+    ? Object.fromEntries(Object.entries(current.results)
+      .filter(([, receipt]) => receipt.ok || receipt.failure === 'already_claimed'))
+    : {}
+  if (!preview && Object.keys(keptResults).length === 0) {
+    planRowCache.delete(accountId)
+    return
+  }
+  planRowCache.set(accountId, { preview, results: keptResults })
+}
+
+export function planRowSummary(
+  row: PlanEntry,
+  preview: PreviewResult | null,
+  results: Record<string, ClaimResult>,
+  now = Date.now(),
+): { claimed: boolean; claimable: number; claimedCount: number; uncertain: boolean } {
+  const plans = (preview?.plans ?? []).filter(plan => !planActivityEnded(plan, now))
+  const stored = claimedPlansToday(row.claimPlans)
+  const stateOf = (plan: PreviewPlan) => {
+    const result = results[String(plan.planId || '')]
+    if (planClaimResultApplies(plan, result)) {
+      if (result.ok || result.failure === 'already_claimed') return 'claimed'
+      return result.failure === 'ineligible' ? 'ineligible' : 'unknown'
+    }
+    const at = Number(row.claimPlans?.[String(plan.planId || '')])
+    if (Number.isFinite(at) && at > 0 && planClaimResultApplies(plan, { ok: true, claimedAt: at })) return 'claimed'
+    return planClaimState(plan, plan.claimState ? [] : stored)
+  }
+  const claimable = plans.filter(plan => plan.planId && stateOf(plan) === 'claimable').length
+  const claimedCount = preview ? plans.filter(plan => stateOf(plan) === 'claimed').length : stored.length
+  const uncertain = plans.some(plan => stateOf(plan) === 'unknown')
+  return { claimed: claimedCount > 0 && claimable === 0 && !uncertain, claimable, claimedCount, uncertain }
+}
+
 export function PlanRow({ row, disabled, onReport }: {
   row: PlanEntry
   disabled: boolean
   onReport: PlansRowReporter
 }): React.ReactElement {
   const now = useDisplayClock()
-  const [preview, setPreview] = React.useState<PreviewResult | null>(null)
-  const [results, setResults] = React.useState<Record<string, ClaimResult>>({})
+  const [preview, setPreviewState] = React.useState<PreviewResult | null>(() => planRowCache.get(row.id)?.preview ?? null)
+  const [results, setResultsState] = React.useState<Record<string, ClaimResult>>(() => planRowCache.get(row.id)?.results ?? {})
   const [busy, setBusy] = React.useState<'query' | 'claim' | ''>('')
   const [error, setError] = React.useState('')
   const lock = React.useRef(false)
   const mounted = React.useRef(true)
   const controller = React.useRef<AbortController | null>(null)
   const key = `plan:${row.id}`
+
+  const setPreview = React.useCallback((next: PreviewResult | null) => {
+    setPreviewState(next)
+    const current = planRowCache.get(row.id)
+    planRowCache.set(row.id, { preview: next, results: current?.results ?? {} })
+  }, [row.id])
+
+  const setResults = React.useCallback((updater: (current: Record<string, ClaimResult>) => Record<string, ClaimResult>) => {
+    setResultsState(current => {
+      const next = updater(current)
+      const cached = planRowCache.get(row.id)
+      planRowCache.set(row.id, { preview: cached?.preview ?? null, results: next })
+      return next
+    })
+  }, [row.id])
 
   React.useEffect(() => {
     mounted.current = true

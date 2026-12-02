@@ -147,6 +147,8 @@
   .models-table td.cell-act,
   .models-table td.cell-key,
   .models-table td.cell-name,
+  .models-table td.cell-concurrency,
+  .models-table td.cell-usage,
   .models-table td.cell-time { grid-column: 1 / -1; }
   .acct-table td:has(button),
   .models-table td:has(button) { grid-column: 1 / -1; }

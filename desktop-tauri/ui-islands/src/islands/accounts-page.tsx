@@ -127,7 +127,7 @@ function AccountsPage() {
   const shown = React.useMemo(() => filteredGroups.flatMap(group => group.accounts), [filteredGroups])
   const seatMap = React.useMemo(() => seats(), [snapshotData, store.sorting])
   const columns = visibleColumns()
-  /** 默认每页 50 条；选择全部时按滚动窗口分批读取，不一次展开全部账号。 */
+  /** 默认每页 50 条；选择全部时按滚动窗口每批 50 条分批读取，不一次展开全部账号。 */
   const [remoteTotal, setRemoteTotal] = React.useState(shown.length)
   const paging = useClientPaging(snapshotData?.indexOnly ? remoteTotal : shown.length, 'accounts', { defaultSize: 50 })
   const filterSignature = JSON.stringify(store.filter)
@@ -138,7 +138,7 @@ function AccountsPage() {
     enabled: store.filter.enabled, limit: store.filter.limit,
     collapsed: [...store.collapsed], groupTotalFiltered: store.groupTotalFiltered,
     offset: paging.paged && !filterChanged ? (paging.page - 1) * Number(paging.size) : 0,
-    pageSize: paging.paged ? Number(paging.size) : 100,
+    pageSize: paging.paged ? Number(paging.size) : 50,
   }
   const listView = { snapshot: snapshotData, groups: allGroups, counts: localCounts, sorting: store.sorting }
   const accountList = useAccountsList(listQuery, !paging.paged, listRevision, listView, balanceRevision)

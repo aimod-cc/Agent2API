@@ -61,7 +61,7 @@ export function RoutingPage() {
   const [sortingSyncBusy, setSortingSyncBusy] = React.useState(false)
   const [sortingError, setSortingError] = React.useState('')
   const sortSequence = React.useRef(0)
-  const replay = useRoutingReplay(true, mode === 'config' ? '' : undefined, mode === 'replay' || Boolean(specialKey))
+  const replay = useRoutingReplay(true, mode === 'config' ? '' : undefined, mode === 'replay')
   const refreshRouting = React.useCallback(() => { replay.invalidateWorkspace(); replay.refresh() }, [replay.invalidateWorkspace, replay.refresh])
   const editor = useRoutingEditor(refreshRouting)
   const groups = useRouteGroups(refreshRouting, () => { void editor.load('') })

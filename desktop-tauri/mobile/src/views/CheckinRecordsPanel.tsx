@@ -24,19 +24,28 @@ const RANGE_OPTIONS: PickerOption<CheckinRecordRange>[] = [
 
 const OUTCOME_OPTIONS: PickerOption[] = [
   { value: 'all', label: '全部结果' },
-  { value: 'succeeded', label: '仅成功' },
-  { value: 'skipped', label: '已跳过' },
-  { value: 'failed', label: '仅失败' },
+  { value: 'success', label: '成功领取' },
+  { value: 'already', label: '今日已领' },
+  { value: 'pending', label: '未领取' },
+  { value: 'captcha', label: '需要人工验证' },
+  { value: 'failed', label: '失败' },
 ]
 
 const KIND_OPTIONS: PickerOption[] = [
-  { value: 'all', label: '全部来源' },
-  { value: 'schedule', label: '定时执行' },
-  { value: 'manual', label: '手动执行' },
-  { value: 'keepalive', label: '对话保活' },
-  { value: 'travel', label: '猫猫旅行' },
-  { value: 'plugin', label: '插件任务' },
+  { value: 'all', label: '全部类型' },
+  { value: 'manual', label: '手动签到' },
+  { value: 'schedule', label: '定时签到' },
+  { value: 'makeup', label: '定时补签' },
 ]
+
+const SOURCE_LABELS: Record<string, string> = {
+  schedule: '定时',
+  makeup: '补签',
+  startup: '补签',
+  manual: '手动',
+  single: '单签',
+  activity: '活动',
+}
 
 export function CheckinRecordsStickyControls({
   filters,
@@ -53,7 +62,7 @@ export function CheckinRecordsStickyControls({
 
   const rangeLabel = RANGE_OPTIONS.find(x => x.value === (filters.range || 'today'))?.label || t('今天')
   const outcomeLabel = OUTCOME_OPTIONS.find(x => x.value === (filters.outcome || 'all'))?.label || t('全部结果')
-  const kindLabel = KIND_OPTIONS.find(x => x.value === (filters.kind || 'all'))?.label || t('全部来源')
+  const kindLabel = KIND_OPTIONS.find(x => x.value === (filters.kind || 'all'))?.label || t('全部类型')
   const providerList: PickerOption[] = [
     { value: 'all', label: t('全部提供商') },
     ...providerOptions.map(p => ({ value: p.id, label: p.label })),
@@ -120,7 +129,7 @@ export function CheckinRecordsStickyControls({
       />
       <PickerSheet
         open={picker === 'kind'}
-        title={t('记录来源')}
+        title={t('签到类型')}
         options={KIND_OPTIONS.map(o => ({ ...o, label: t(o.label) }))}
         value={filters.kind || 'all'}
         onSelect={kind => onChange({ kind })}
@@ -138,8 +147,13 @@ export function CheckinRecordsStickyControls({
   )
 }
 
-function outcomeBadge(outcome?: string): { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' } {
-  if (outcome === 'succeeded' || outcome === 'claimed' || outcome === 'ok') return { label: t('成功'), tone: 'success' }
+function outcomeBadge(outcome?: string): { label: string; tone: 'success' | 'primary' | 'warning' | 'danger' | 'neutral' } {
+  if (outcome === 'success' || outcome === 'succeeded' || outcome === 'claimed' || outcome === 'ok') {
+    return { label: t('成功领取'), tone: 'success' }
+  }
+  if (outcome === 'already') return { label: t('今日已领'), tone: 'primary' }
+  if (outcome === 'pending') return { label: t('未领取'), tone: 'warning' }
+  if (outcome === 'captcha') return { label: t('需要人工验证'), tone: 'warning' }
   if (outcome === 'skipped') return { label: t('跳过'), tone: 'neutral' }
   if (outcome === 'confirming') return { label: t('待确认'), tone: 'warning' }
   if (outcome === 'failed' || outcome === 'error') return { label: t('失败'), tone: 'danger' }
@@ -243,7 +257,7 @@ export function CheckinRecordsPanel({
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                 {row.provider ? <TonalChip>{row.provider}</TonalChip> : null}
-                {row.source ? <TonalChip>{row.source}</TonalChip> : null}
+                {row.source ? <TonalChip>{t(SOURCE_LABELS[row.source] || row.source)}</TonalChip> : null}
                 {row.keptActive ? <TonalChip tone='primary'>{t('已保活')}</TonalChip> : null}
                 <span style={{ fontSize: 12, color: 'var(--fc-text-dim)', alignSelf: 'center' }}>
                   {formatDateTime(row.ts)}

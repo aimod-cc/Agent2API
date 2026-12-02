@@ -3,6 +3,10 @@ import {
   Badge,
   Button,
   Input,
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+  InputGroupText,
   Label,
   SegmentedControl,
   Select,
@@ -54,7 +58,7 @@ export function UsageLimitEditor({
   const modeOptions = React.useMemo(
     () => [
       { value: 'none' as const, label: t('不限制') },
-      { value: 'tokens' as const, label: t('按 Token 用量') },
+      { value: 'tokens' as const, label: t('按 Token') },
       { value: 'requests' as const, label: t('按请求次数') },
     ],
     [],
@@ -99,9 +103,9 @@ export function UsageLimitEditor({
   )
 
   return (
-    <div className='space-y-3'>
+    <div className='flex flex-col gap-3'>
       <div className='flex flex-wrap items-center justify-between gap-2.5'>
-        <Label className='text-[12.5px] whitespace-nowrap text-subtle'>{t('用量限制')}</Label>
+        <Label className='keys-sub-label'>{t('用量限制')}</Label>
         <SegmentedControl
           options={modeOptions}
           value={draft.mode}
@@ -113,84 +117,104 @@ export function UsageLimitEditor({
       {draft.mode !== 'none' ? (() => {
         const activeMetric = draft.mode
         return (
-        <>
-          <div className='key-usage-grid'>
-            {LIMIT_PERIODS.map(period => {
-              const field = draft.fields[period]
-              const usedValue = usage
-                ? activeMetric === 'tokens'
-                  ? usage[period].tokens
-                  : usage[period].requests
-                : null
-              const converted =
-                activeMetric === 'tokens' && field.unit !== 'unit' && field.amount.trim()
-                  ? Math.round(Number(field.amount) * tokenMultiplier(field.unit))
-                  : 0
-              const showPreview =
-                activeMetric === 'tokens' &&
-                field.unit !== 'unit' &&
-                Number.isSafeInteger(converted) &&
-                converted > 0
+          <>
+            <div className='key-usage-grid'>
+              {LIMIT_PERIODS.map(period => {
+                const field = draft.fields[period]
+                const usedValue = usage
+                  ? activeMetric === 'tokens'
+                    ? usage[period].tokens
+                    : usage[period].requests
+                  : null
+                const converted =
+                  activeMetric === 'tokens' && field.unit !== 'unit' && field.amount.trim()
+                    ? Math.round(Number(field.amount) * tokenMultiplier(field.unit))
+                    : 0
+                const showPreview =
+                  activeMetric === 'tokens' &&
+                  field.unit !== 'unit' &&
+                  Number.isSafeInteger(converted) &&
+                  converted > 0
 
-              return (
-                <div key={period} className='key-usage-field'>
-                  <div className='key-usage-field-head'>
-                    <Label htmlFor={`key-limit-${period}`} className='text-[12px] text-subtle'>
-                      {periodFullLabel(period)}
-                    </Label>
-                    {target && usedValue !== null ? (
-                      <span className='key-usage-used'>
-                        {t('已用 {value}', {
-                          value: formatMetricShort(activeMetric, usedValue),
-                        })}
-                      </span>
+                return (
+                  <div key={period} className='key-usage-field'>
+                    <div className='key-usage-field-head'>
+                      <Label htmlFor={`key-limit-${period}`} className='text-[11.5px] font-medium text-subtle'>
+                        {periodFullLabel(period)}
+                      </Label>
+                      {target && usedValue !== null ? (
+                        <span className='key-usage-used'>
+                          {t('已用 {value}', {
+                            value: formatMetricShort(activeMetric, usedValue),
+                          })}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className='key-usage-input-row'>
+                      {activeMetric === 'tokens' ? (
+                        <>
+                          <Input
+                            id={`key-limit-${period}`}
+                            type='number'
+                            min={0}
+                            step='any'
+                            className='font-mono tabular-nums'
+                            placeholder={t('不限制')}
+                            value={field.amount}
+                            disabled={saving}
+                            onChange={event => updateField(period, { amount: event.currentTarget.value })}
+                          />
+                          <Select
+                            value={field.unit}
+                            disabled={saving}
+                            onValueChange={unit => {
+                              if (unit) updateField(period, { unit: unit as TokenUnit })
+                            }}
+                          >
+                            <SelectTrigger className='w-[70px] shrink-0' aria-label={t('Token 单位')}>
+                              <SelectValue>{tokenUnitLabel(field.unit)}</SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              {TOKEN_UNITS.map(unit => (
+                                <SelectItem key={unit} value={unit}>
+                                  {tokenUnitLabel(unit)}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </>
+                      ) : (
+                        <InputGroup>
+                          <InputGroupInput
+                            id={`key-limit-${period}`}
+                            type='number'
+                            min={0}
+                            step={1}
+                            className='font-mono tabular-nums'
+                            placeholder={t('不限制')}
+                            value={field.amount}
+                            disabled={saving}
+                            onChange={event => updateField(period, { amount: event.currentTarget.value })}
+                          />
+                          <InputGroupAddon align='inline-end'>
+                            <InputGroupText className='text-[11.5px]'>{t('次')}</InputGroupText>
+                          </InputGroupAddon>
+                        </InputGroup>
+                      )}
+                    </div>
+
+                    {showPreview ? (
+                      <div className='key-usage-preview'>= {formatExact(converted)} Token</div>
                     ) : null}
                   </div>
-                  <div className='key-usage-input-row'>
-                    <Input
-                      id={`key-limit-${period}`}
-                      type='number'
-                      min={0}
-                      step={activeMetric === 'requests' ? 1 : 'any'}
-                      placeholder={t('不限制')}
-                      value={field.amount}
-                      disabled={saving}
-                      onChange={event => updateField(period, { amount: event.currentTarget.value })}
-                    />
-                    {activeMetric === 'tokens' ? (
-                      <Select
-                        value={field.unit}
-                        disabled={saving}
-                        onValueChange={unit => {
-                          if (unit) updateField(period, { unit: unit as TokenUnit })
-                        }}
-                      >
-                        <SelectTrigger className='w-[74px] shrink-0' aria-label={t('Token 单位')}>
-                          <SelectValue>{tokenUnitLabel(field.unit)}</SelectValue>
-                        </SelectTrigger>
-                        <SelectContent>
-                          {TOKEN_UNITS.map(unit => (
-                            <SelectItem key={unit} value={unit}>
-                              {tokenUnitLabel(unit)}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      <span className='key-usage-suffix'>{t('次')}</span>
-                    )}
-                  </div>
-                  {showPreview ? (
-                    <div className='key-usage-preview'>= {formatExact(converted)} Token</div>
-                  ) : null}
-                </div>
-              )
-            })}
-          </div>
-          <p className='text-[11.5px] text-muted-foreground'>
-            {t('每日、每周、每月按本地时间自动重置，累计总量不自动重置；留空表示该周期不限制，达到上限后将拦截新的模型调用。')}
-          </p>
-        </>
+                )
+              })}
+            </div>
+            <p className='keys-hint-line'>
+              {t('日 / 周 / 月按本地时间自动重置，累计总量不自动重置；留空表示该周期不限制。')}
+            </p>
+          </>
         )
       })() : null}
 
@@ -224,6 +248,64 @@ export function UsageLimitEditor({
           ) : null}
         </div>
       ) : null}
+    </div>
+  )
+}
+
+/* ─── 表格行内的「并发上限」单元格（Issue #739） ─────────────── */
+
+export function ConcurrencyCell({ entry }: { entry: KeyEntry }) {
+  const max = entry.maxConcurrent
+  const enabled = entry.enabled !== false
+  const current = enabled ? Math.max(0, entry.inFlight ?? 0) : 0
+
+  if (!max || max <= 0) {
+    const tip = current > 0
+      ? t('未限制并发；当前有 {n} 个请求正在运行', { n: current })
+      : t('未设置最大并发限制')
+    return (
+      <div className='keys-conc-cell' title={tip}>
+        <span className='text-muted-foreground'>{t('不限')}</span>
+        {current > 0 ? (
+          <div className='keys-conc-sub'>
+            <span className='keys-dot is-ok' />
+            <span>{t('{n} 运行中', { n: current })}</span>
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
+  const ratio = Math.min(1, current / max)
+  const isFull = current >= max
+  const isBusy = !isFull && ratio >= 0.75
+  const tone = !enabled ? 'muted' : isFull ? 'warn' : isBusy ? 'warn' : current > 0 ? 'ok' : 'idle'
+
+  const tip = [
+    t('并发上限：同一时刻最多 {max} 个请求', { max }),
+    t('当前运行中：{current} / {max}', { current, max }),
+    t('超出并发上限时返回 HTTP 429，不扣用量额度、不发往上游'),
+  ].join('\n')
+
+  return (
+    <div className='keys-conc-cell' title={tip}>
+      <div className='keys-conc-head'>
+        <span className={`keys-dot is-${tone}`} />
+        <span className={`keys-conc-nums ${isFull && enabled ? 'is-warn' : ''}`}>
+          {current} / {max}
+        </span>
+        {isFull && enabled ? (
+          <Badge shape='tag' variant='warning' className='ml-0.5 px-1.5 text-[10px]'>
+            {t('已满')}
+          </Badge>
+        ) : null}
+      </div>
+      <div className='key-usage-track'>
+        <div
+          className={`keys-bar-fill is-${tone}`}
+          style={{ width: `${Math.round(ratio * 100)}%` }}
+        />
+      </div>
     </div>
   )
 }
@@ -278,9 +360,9 @@ export function UsageCell({ entry }: { entry: KeyEntry }) {
     const hasUsed = Boolean(usage && (usage.total.tokens > 0 || usage.total.requests > 0))
     return (
       <div className='key-usage-cell' title={title}>
-        <span className='muted'>{t('不限制')}</span>
+        <span className='text-muted-foreground'>{t('不限')}</span>
         {hasUsed && usage ? (
-          <div className='mname'>
+          <div className='keys-usage-sub'>
             {t('已用 {tokens} · {requests} 次', {
               tokens: formatCompactTokens(usage.total.tokens),
               requests: formatExact(usage.total.requests),
