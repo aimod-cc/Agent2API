@@ -194,7 +194,7 @@ pub fn mask_text(text: &str, home: &str) -> String {
         return text.to_string();
     }
     let body_matches = if cfg!(windows) {
-        body.len() >= home.len() && body[..home.len()].eq_ignore_ascii_case(home)
+        starts_with_home_ignore_case(body, home)
     } else {
         body.starts_with(home)
     };
@@ -212,6 +212,17 @@ pub fn mask_text(text: &str, home: &str) -> String {
     } else {
         format!("{prefix}~{}{rest}", std::path::MAIN_SEPARATOR)
     }
+}
+
+/// `body` 是否以主目录 `home` 开头：忽略 ASCII 大小写（Windows 路径比较的
+/// 口径，见模块头）。
+///
+/// 用 get 而不是直接切片：路径里有多字节字符（中文用户名、中文目录）时，
+/// `home.len()` 可能正好落在字符中间，直接切片会 panic —— release 档
+/// `panic = "abort"`，一次 panic 就是整个进程退出。切不到即视为不是主目录前缀。
+fn starts_with_home_ignore_case(body: &str, home: &str) -> bool {
+    body.get(..home.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(home))
 }
 
 fn now_ms() -> i64 {
@@ -345,5 +356,45 @@ fn macos_version() -> String {
         String::new()
     } else {
         format!("macOS {version}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    use super::mask_text;
+    use super::starts_with_home_ignore_case;
+
+    /// 回归：`home.len()` 落在多字节字符中间时不得 panic。
+    ///
+    /// `C:\Users\Bob` 是 12 字节；正文的第 12 字节落在第 4 个 `é` 的两个字节
+    /// 之间。旧实现判完字节长度就 `body[..home.len()]` → panic；release 档
+    /// `panic = "abort"`，Windows 上打开「版本信息」并勾「隐藏用户名」就会
+    /// 带走整个进程。切不到字符边界，就说明不是主目录前缀。
+    #[test]
+    fn starts_with_home_ignore_case_rejects_multibyte_text_without_panicking() {
+        assert!(!starts_with_home_ignore_case(
+            r"D:\xyééééé",
+            r"C:\Users\Bob"
+        ));
+    }
+
+    /// 只差大小写的前缀照常命中，不能被上面的修复误伤。
+    #[test]
+    fn starts_with_home_ignore_case_matches_home_prefix_without_panicking() {
+        assert!(starts_with_home_ignore_case(
+            r"c:\users\bob\.agent2api",
+            r"C:\Users\Bob"
+        ));
+    }
+
+    /// 同一条回归走完整的脱敏路径：命中不了主目录就原样返回。忽略大小写的
+    /// 比较只在 Windows 上走（`mask_text` 里的 `cfg!(windows)`），所以只在
+    /// Windows 上跑。
+    #[cfg(windows)]
+    #[test]
+    fn mask_text_keeps_multibyte_text_without_panicking() {
+        let text = r"D:\xyééééé";
+        assert_eq!(mask_text(text, r"C:\Users\Bob"), text);
     }
 }
