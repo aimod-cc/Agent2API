@@ -198,7 +198,7 @@ pub async fn stats_logs(State(_state): State<ServerState>) -> Response {
 
 /// DELETE /api/logs?level=&category=&keyword=&start=&end=&all=
 ///
-/// 带筛选参数时**只删命中的条目**（「清空筛选结果」—— 与 GET 同一份过滤链，
+/// 带生效的筛选参数时**只删命中的条目**（「清空筛选结果」—— 与 GET 同一份过滤链，
 /// 界面上筛出什么就删什么）；清空全部必须**显式**带 `all=1`
 /// （不带的空请求给 400）—— 护栏的理由见下面 `explicit_all` 的注释。
 /// 全清沿用 `clear()` 的原语义（id 重新从 1 数起，导航徽标的已读水位有对应处理）。
@@ -209,14 +209,7 @@ pub async fn clear_logs(State(_state): State<ServerState>, Query(params): Query<
         Err(response) => return response,
     };
     let query = match log_query(&params) { Ok(query) => query, Err(response) => return response };
-    let has_filters = query.level.as_deref().map_or(false, |level| logs_store::LEVELS.contains(&level.trim().to_lowercase().as_str()))
-        || query.category.as_deref().map_or(false, |category| logs_store::CATEGORIES.iter().any(|(key, _)| *key == category.trim().to_lowercase()))
-        || query.keyword.as_deref().map_or(false, |keyword| !keyword.trim().is_empty())
-        || query.start.is_some()
-        || query.end.is_some()
-        || query.until_id.is_some()
-        || query.since_id.is_some()
-        || query.view != LogView::All;
+    let has_filters = query.has_filters();
 
     if !has_filters {
         // ── 护栏：无筛选参数时必须显式声明 all=1 才全清 ──────────────

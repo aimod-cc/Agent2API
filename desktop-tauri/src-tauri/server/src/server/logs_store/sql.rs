@@ -136,6 +136,21 @@ impl FilterPlan {
         }
     }
 
+    /// 没有任何**生效**的筛选：按这份计划查 / 删，命中的就是整张表
+    /// （`DELETE /api/logs` 的护栏判据，见 `Query::has_filters`）。
+    ///
+    /// 不能只看 `where_sql` 空不空，两个方向都会判错：
+    ///   · 关键词与 debug 视图不下推 SQL、只在 `matches` 里筛 —— WHERE 是空的，
+    ///     却实实在在只命中一部分；
+    ///   · `level=debug` 反过来：rank 是 0，不产生 WHERE 片段，`>= 0` 也恒真
+    ///     —— 看着像筛选，实际一条都筛不掉，单独出现时就是全清。
+    pub(super) fn is_empty(&self) -> bool {
+        self.where_sql.is_empty()
+            && self.keyword.is_none()
+            && self.view == LogView::All
+            && self.level.is_none_or(|rank| rank == level_rank("debug"))
+    }
+
     // 历史插件的分类和级别先按兼容规则还原，再筛选；关键词沿用 Unicode 大小写折叠。
     //
     // 关键词**不能**下推给 SQL：SQLite 的 LIKE / lower() 只折叠 ASCII 大小写，
