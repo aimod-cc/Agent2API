@@ -1,6 +1,6 @@
 [package]
 name = "agent2api-server"
-version = "3.5.0-beta.7"
+version = "3.6.2-beta.2"
 description = "Agent2API 网关本体 — AI 路由网关与 Agent 客户端接管（桌面端与 headless 服务器共用）"
 authors = ["Agent2API"]
 edition = "2021"
@@ -80,7 +80,10 @@ flate2 = "1"
 # npm 插件包使用 tar.gz；不执行安装脚本。
 tar = "0.4"
 url = "2"
-axum = { version = "0.8", features = ["multipart"] }
+# `ws`：`/v1/responses` 的 WebSocket 入口（Responses API 的 WS 传输，
+# 见 api::responses_ws）。只是入站 upgrade 需要的 feature，
+# 出站 wss（MonkeyCode）仍走 tokio-tungstenite。
+axum = { version = "0.8", features = ["multipart", "ws"] }
 # 出站请求：rustls（纯 Rust，不依赖系统 openssl）+ socks5 出网代理。
 # `system-proxy` 打开 hyper-util 的系统代理匹配器（Windows / macOS 系统设置 +
 # 环境变量）：只有「跟随系统代理」那条出口（`egress::client_for_system_proxy`，
@@ -96,7 +99,7 @@ hyper-util = { version = "0.1.20", features = ["client-proxy", "client-proxy-sys
 # 的 Mozilla 根集，只是两家依赖锁在 0.26 / 1.x 两个版本上，属同一套数据，
 # 不是第二套 TLS 栈；刻意不用 native-roots，免得再拉平台证书库那一串依赖）。
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
-# 只读 Clash Verge 配置，不管理或运行代理内核。
+# 解析 DSH 等代理客户端的 YAML 配置。
 serde_yaml = "0.9"
 # DSH 的 Cordis 配置含序列、注释和 !!js 标签，编辑时保留未触及的语法树。
 yaml-edit = { version = "=0.3.6", default-features = false }
@@ -115,6 +118,10 @@ jsonc-parser = { version = "=0.33.1", features = ["cst", "serde_json"] }
 # ALTCHA 机器人校验的 challenge 签名（HMAC-SHA256，见 server/altcha.rs）
 hmac = "0.12"
 chrono = "0.4"
+chrono-tz = "0.10"
+croner = "5.0"
+rquickjs = { version = "0.14", features = ["futures"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 futures = "0.3"
 tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["io"] }
@@ -122,6 +129,10 @@ bytes = "1"
 # CatPaw 适配器的内联图片压缩（providers/catpaw/image_compress.rs）
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 base64 = "0.22"
+# 本地隐私脱敏：离线校验钱包私钥格式与邮箱顶级域名，不联网、不导出密钥。
+bs58 = { version = "0.5", features = ["check"] }
+data-encoding = "2"
+psl = "2"
 # Qoder 网页登录的 PKCE verifier / nonce
 getrandom = "0.2"
 # P-256 密钥（两家共用一份依赖）：

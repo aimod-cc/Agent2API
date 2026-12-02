@@ -38,13 +38,14 @@ fn parse_object(
     state: &ServerState,
     started_at: i64,
     path: &str,
+    client_protocol: &str,
     body: &Bytes,
     source: &crate::server::request_stats::RequestSource,
 ) -> Result<Value, Response> {
     let parsed = serde_json::from_slice::<Value>(body).ok();
     let Some(payload) = parsed.filter(Value::is_object) else {
         let error = GatewayError::bad_request("请求体必须是 JSON 对象");
-        record_early_failure(state, started_at, "", "", source, &error);
+        record_early_failure(state, started_at, "", "", client_protocol, source, &error);
         logging::verbose("[Model]", &format!("← POST {path} 请求体不是 JSON 对象"));
         return Err(error.payload_response());
     };
@@ -123,6 +124,52 @@ async fn forward_chat(
 
 // ─── POST /v1/responses ─────────────────────────────────────
 
+/// 单轮内部调用的取消句柄（供 `responses_ws` 在客户端断线时主动叫停上游）。
+///
+/// 同时记录 `request_id` 与对应的 `CancelToken`：
+///   - 响应流已交接给下游时，按 `request_id` 触发全局取消并直接置位令牌，
+///     立即唤醒 `CancellableStream` 与后台上游任务；
+///   - 响应尚未产出前断线时，调用方先丢弃 handler future（让 `DisconnectGuard`
+///     按「客户端断开连接」正确落账），再置位令牌确保派生的后台任务同步停止。
+pub(super) struct TurnCancelHandle {
+    state: std::sync::Mutex<(bool, Option<String>, Option<Arc<cancellation::CancelToken>>)>,
+}
+
+impl TurnCancelHandle {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: std::sync::Mutex::new((false, None, None)),
+        })
+    }
+
+    fn bind(&self, request_id: String, token: Arc<cancellation::CancelToken>) {
+        let already_cancelled = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.1 = Some(request_id.clone());
+            guard.2 = Some(token.clone());
+            guard.0
+        };
+        if already_cancelled {
+            let _ = cancellation::cancel(&request_id);
+            token.cancel();
+        }
+    }
+
+    pub(super) fn cancel(&self) {
+        let (request_id, token) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.0 = true;
+            (guard.1.clone(), guard.2.clone())
+        };
+        if let Some(id) = request_id {
+            let _ = cancellation::cancel(&id);
+        }
+        if let Some(token) = token {
+            token.cancel();
+        }
+    }
+}
+
 /// POST /v1/responses
 pub async fn responses_endpoint(
     State(state): State<ServerState>,
@@ -135,6 +182,40 @@ pub async fn responses_endpoint(
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
     body: Bytes,
 ) -> Response {
+    responses_endpoint_inner(state, headers, key_scope, key_identity, key_source, body, None).await
+}
+
+/// 供 `responses_ws` 复用的可取消入口：在登记取消令牌时同步绑定给调用方。
+pub(super) async fn responses_endpoint_cancellable(
+    state: ServerState,
+    headers: HeaderMap,
+    key_scope: Option<Extension<KeyScope>>,
+    key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
+    key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    body: Bytes,
+    cancel_handle: Arc<TurnCancelHandle>,
+) -> Response {
+    responses_endpoint_inner(
+        state,
+        headers,
+        key_scope,
+        key_identity,
+        key_source,
+        body,
+        Some(cancel_handle),
+    )
+    .await
+}
+
+async fn responses_endpoint_inner(
+    state: ServerState,
+    headers: HeaderMap,
+    key_scope: Option<Extension<KeyScope>>,
+    key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
+    key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    body: Bytes,
+    cancel_handle: Option<Arc<TurnCancelHandle>>,
+) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
     let started_at = logging::now_ms();
     // 请求来源客户端（UA 识别，见 `core::client`）：早失败路径与收尾记账共用
@@ -143,7 +224,7 @@ pub async fn responses_endpoint(
     let reasoning_collapse = source.behavior_client == crate::server::core::client::CLIENT_CODEX
         && config::third_party_reasoning_collapse();
     let path = "/v1/responses";
-    let raw = match parse_object(&state, started_at, path, &body, &source) {
+    let raw = match parse_object(&state, started_at, path, "responses", &body, &source) {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -170,17 +251,20 @@ pub async fn responses_endpoint(
         Ok(body) => body,
         Err(message) => {
             let error = GatewayError::bad_request(message);
-            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, &source, &error);
+            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, "responses", &source, &error);
             return error.payload_response();
         }
     };
-    if !chat_body
+    // 空数组同样不是可用的对话：`messages_from_input` 在既无 instructions
+    // 也无 input 时返回空表，放过去只会让上游用自家文案拒绝 —— 实测豆包
+    // 通道回的是「messages 必须包含消息」，客户端看到的是提供商内部表述。
+    let has_messages = chat_body
         .get("messages")
-        .map(Value::is_array)
-        .unwrap_or(false)
-    {
+        .and_then(Value::as_array)
+        .is_some_and(|messages| !messages.is_empty());
+    if !has_messages {
         let error = GatewayError::bad_request("input 必须能转换成对话消息");
-        record_early_failure(&state, started_at, "", &client_reasoning, &source, &error);
+        record_early_failure(&state, started_at, "", &client_reasoning, "responses", &source, &error);
         return error.payload_response();
     }
 
@@ -189,7 +273,7 @@ pub async fn responses_endpoint(
     let requested_model = match super::request_prepare::resolve_client_model(&state, &mut chat_body, scope.as_ref(), special).await {
         Ok(model) => model,
         Err(error) => {
-            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, &source, &error);
+            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, "responses", &source, &error);
             return error.payload_response();
         }
     };
@@ -225,6 +309,7 @@ pub async fn responses_endpoint(
         &requested_model,
         &client_model,
         &client_reasoning,
+        "responses",
         &source,
         false,
     ).await;
@@ -239,6 +324,9 @@ pub async fn responses_endpoint(
     // 与同一套语义：登记后详情页可终止这条请求；handler 被 axum 取消时
     // 由守卫的 Drop 补 408 终态。三条出口见下面的 complete / handoff）
     if let Some(token) = cancellation::register(&telemetry_id) {
+        if let Some(handle) = cancel_handle.as_ref() {
+            handle.bind(telemetry_id.clone(), token.clone());
+        }
         telemetry.set_cancel_token(token);
     }
     let mut guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
@@ -261,6 +349,7 @@ pub async fn responses_endpoint(
         // 下游原始名取自客户端原始请求体（转换前的 model 字段）
         client_model,
         client_reasoning,
+        client_protocol: "responses".to_string(),
         status: 200,
         // 下游原始请求体：客户端发来的那一份（协议翻译前）——仅调试模式
         // 开启时采集（`capture_raw_body`）。响应侧非流式在聚合完成后补，
@@ -269,6 +358,7 @@ pub async fn responses_endpoint(
         raw_response: None,
         // 真实流量：不是模型测试（见 `RecordContext::is_test`）
         is_test: false,
+        is_stream: stream,
         // 来源客户端：入口判好带进来（见 `RecordContext::client`）
         source: source.clone(),
     };
@@ -305,7 +395,7 @@ pub async fn responses_endpoint(
             }
             // 下游要非流式：内部收流，聚合成本协议的 JSON
             let mut collector = responses::ResponsesCollector::new();
-            let received = collect_stream(source, &mut |chunk| collector.push(chunk)).await;
+            let received = collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
             collector.finish();
             let body = collector.into_response(&model, &request, reasoning_collapse && received);
             // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
@@ -335,6 +425,14 @@ pub async fn responses_endpoint(
             pipeline::record_entry(&context, None);
             // 记账已完成：解除断线兜底并注销取消令牌
             guard.complete();
+            // 下游要流式（WS 入口恒为 true）：把聚合体补成 SSE 事件序列。
+            // 直接回 JSON 的话，WS 层只看到 200 + application/json，无法区分
+            // 「成功但没流」和「错误响应」，整轮结果与历史都会丢。
+            if stream {
+                let frames = responses::completion_events(&response);
+                let body = futures::stream::iter(frames.into_iter().map(Ok::<_, std::io::Error>));
+                return sse_response(StatusCode::OK, Box::new(body));
+            }
             json_response(response)
         }
         Err(error) => {
@@ -377,7 +475,7 @@ pub async fn messages_endpoint(
     // 请求来源客户端（UA 识别，见 `core::client`）：早失败路径与收尾记账共用
     let source = pipeline::request_source(&headers, key_identity);
     let path = "/v1/messages";
-    let raw = match parse_object(&state, started_at, path, &body, &source) {
+    let raw = match parse_object(&state, started_at, path, "anthropic", &body, &source) {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -396,7 +494,7 @@ pub async fn messages_endpoint(
         Ok(body) => body,
         Err(message) => {
             let error = GatewayError::bad_request(message);
-            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), "", &source, &error);
+            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), "", "anthropic", &source, &error);
             return anthropic_error_response(&error);
         }
     };
@@ -407,7 +505,7 @@ pub async fn messages_endpoint(
     let requested_model = match super::request_prepare::resolve_client_model(&state, &mut chat_body, scope.as_ref(), special).await {
         Ok(model) => model,
         Err(error) => {
-            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, &source, &error);
+            record_early_failure(&state, started_at, &pipeline::model_field_text(&raw), &client_reasoning, "anthropic", &source, &error);
             return anthropic_error_response(&error);
         }
     };
@@ -446,6 +544,7 @@ pub async fn messages_endpoint(
         &requested_model,
         &client_model,
         &client_reasoning,
+        "anthropic",
         &source,
         false,
     ).await;
@@ -482,6 +581,7 @@ pub async fn messages_endpoint(
         // 下游原始名取自客户端原始请求体（转换前的 model 字段）
         client_model,
         client_reasoning,
+        client_protocol: "anthropic".to_string(),
         status: 200,
         // 下游原始请求体：客户端发来的那一份（协议翻译前）——仅调试模式
         // 开启时采集（`capture_raw_body`）。响应侧非流式在聚合完成后补，
@@ -490,6 +590,7 @@ pub async fn messages_endpoint(
         raw_response: None,
         // 真实流量：不是模型测试（见 `RecordContext::is_test`）
         is_test: false,
+        is_stream: stream,
         // 来源客户端：入口判好带进来（见 `RecordContext::client`）
         source: source.clone(),
     };
@@ -522,7 +623,7 @@ pub async fn messages_endpoint(
                 return sse_response(status, transformed);
             }
             let mut collector = anthropic::AnthropicCollector::new();
-            collect_stream(source, &mut |chunk| collector.push(chunk)).await;
+            collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
             collector.finish();
             let body = collector.into_response(&model);
             // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
@@ -568,19 +669,31 @@ pub async fn messages_endpoint(
 /// 上游流已经过 `ReasoningCoalescer`，所以这里拿到的字节就是标准 Chat SSE。
 async fn collect_stream(
     mut source: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
+    telemetry: &RequestTelemetry,
     sink: &mut impl FnMut(&[u8]),
 ) -> bool {
     use futures::StreamExt;
+    let mut timing = crate::server::core::upstream::stream_timing::StreamTimingTracker::new();
     while let Some(item) = source.next().await {
         match item {
-            Ok(chunk) => sink(&chunk),
+            Ok(chunk) => {
+                if !chunk.is_empty() {
+                    telemetry.note_transport_frame();
+                }
+                if let Some(at) = timing.feed(&chunk) {
+                    telemetry.note_first_content(at);
+                }
+                sink(&chunk);
+            }
             // 部分内容保留，但接收失败不能用于推断最终回答阶段。
             Err(error) => {
+                telemetry.commit_stream_timing(timing.finish());
                 logging::verbose("[Model]", &format!("聚合时上游中断: {error}"));
                 return false;
             }
         }
     }
+    telemetry.commit_stream_timing(timing.finish());
     true
 }
 

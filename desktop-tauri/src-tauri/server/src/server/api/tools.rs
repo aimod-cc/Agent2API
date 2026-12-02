@@ -137,7 +137,7 @@ pub async fn get_selection() -> Response {
     ok_json(tool_services::provider_selection())
 }
 
-/// PUT /api/tools/provider-selection `{search_providers?, fetch_provider?}`
+/// PUT /api/tools/provider-selection `{search_providers?, fetch_provider?, max_global_sources?, long_query_policy?}`
 pub async fn put_selection(body: Bytes) -> Response {
     let payload = match parse_body(&body) {
         Ok(value) => value,
@@ -146,20 +146,35 @@ pub async fn put_selection(body: Bytes) -> Response {
     let Some(object) = payload.as_object() else {
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
-    let search = object.get("search_providers").map(|value| {
-        value
-            .as_array()
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
-            .unwrap_or_default()
-    });
-    let fetch = object.get("fetch_provider").and_then(Value::as_str).map(str::to_string);
-    match tool_services::update_selection(search, fetch) {
+    let search = match object.get("search_providers") {
+        None => None,
+        Some(Value::Array(items)) => Some(items.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>()),
+        Some(_) => return errors::management_error(400, "search_providers 必须是数组"),
+    };
+    let fetch = match object.get("fetch_provider") {
+        None => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => return errors::management_error(400, "fetch_provider 必须是字符串"),
+    };
+    let max_global_sources = match object.get("max_global_sources") {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_u64().and_then(|v| usize::try_from(v).ok()) {
+            Some(n) => Some(n),
+            None => return errors::management_error(400, "max_global_sources 必须是正整数"),
+        },
+    };
+    let long_query_policy = match object.get("long_query_policy") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => return errors::management_error(400, "long_query_policy 必须是字符串"),
+    };
+    match tool_services::update_selection(search, fetch, max_global_sources, long_query_policy) {
         Ok(value) => ok_json(value),
         Err(error) => errors::management_error(400, error),
     }
 }
 
-/// PUT /api/tools/providers/{provider} `{api_key?, account_id?, enabled?}`
+/// PUT /api/tools/providers/{provider} `{api_key?, account_id?, enabled?, max_results?}`
 pub async fn put_provider(State(state): State<ServerState>, Path(provider): Path<String>, body: Bytes) -> Response {
     if !tool_services::is_search_provider(&provider) {
         return errors::management_error(400, "未知的搜索提供商");
@@ -187,6 +202,14 @@ pub async fn put_provider(State(state): State<ServerState>, Path(provider): Path
         Some(Value::String(value)) => Some(value.as_str()),
         Some(_) => return errors::management_error(400, "account_id 必须是字符串或 null"),
     };
+    let max_results = match object.get("max_results") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => match value.as_u64().and_then(|v| usize::try_from(v).ok()).filter(|v| *v >= 1) {
+            Some(n) => Some(Some(n)),
+            None => return errors::management_error(400, "max_results 必须是正整数或 null"),
+        },
+    };
     let keys = match object.get("keys") {
         None => None,
         Some(Value::Array(items)) if items.len() <= tool_services::MAX_PROVIDER_KEYS => {
@@ -198,7 +221,7 @@ pub async fn put_provider(State(state): State<ServerState>, Path(provider): Path
         Some(Value::Array(_)) => return errors::management_error(400, "每家提供商最多保存 100 个密钥"),
         Some(_) => return errors::management_error(400, "keys 必须是数组"),
     };
-    match tool_services::update_provider(state.store(), &provider, api_key, enabled, account_id, keys) {
+    match tool_services::update_provider(state.store(), &provider, api_key, enabled, account_id, keys, max_results) {
         Ok(value) => ok_json(value),
         Err(error) => errors::management_error(400, error),
     }
@@ -370,6 +393,7 @@ pub async fn install_info(State(state): State<ServerState>, headers: HeaderMap, 
             tools.push("get_image_result");
             tools
         }
+        tool_services::PLUGIN_BUILDER_SERVICE_ID => Vec::new(),
         _ => vec!["image_analyze"],
     };
     let mut value = json!({
@@ -393,8 +417,20 @@ pub async fn install_info(State(state): State<ServerState>, headers: HeaderMap, 
         value["skill"] = json!({
             "name": tool_services::WEB_SEARCH_SKILL_NAME,
             "version": tool_services::WEB_SEARCH_SKILL_VERSION,
+            "standalone": false,
+            "requires_api_key": true,
             "recommended_variant": tool_services::recommended_skill_variant(),
             "variants": tool_services::skill_variants(),
+        });
+    } else if service == tool_services::PLUGIN_BUILDER_SERVICE_ID {
+        value["skill"] = json!({
+            "name": tool_services::PLUGIN_BUILDER_SKILL_NAME,
+            "version": tool_services::PLUGIN_BUILDER_SKILL_VERSION,
+            "standalone": true,
+            "requires_api_key": false,
+            "docs_url": tool_services::PLUGIN_BUILDER_DOCS_URL,
+            "files": tool_services::PLUGIN_BUILDER_SKILL_FILES,
+            "skill_md": tool_services::plugin_builder_skill_markdown(),
         });
     }
     ok_json(value)
@@ -420,7 +456,7 @@ fn outcomes_json(outcomes: Vec<tool_services::InstallOutcome>) -> Value {
     json!({ "results": outcomes.iter().map(tool_services::InstallOutcome::to_json).collect::<Vec<_>>() })
 }
 
-/// POST /api/tools/install-skill `{api_key_id, variant, clients}`
+/// POST /api/tools/install-skill `{service_id?, api_key_id?, variant?, clients}`
 pub async fn install_skill(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
     let payload = match parse_body(&body) {
         Ok(value) => value,
@@ -429,6 +465,19 @@ pub async fn install_skill(State(state): State<ServerState>, headers: HeaderMap,
     let Some(object) = payload.as_object() else {
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
+    let service = text_field(object, "service_id");
+    let service = if service.is_empty() { tool_services::WEB_SEARCH_SERVICE_ID } else { service };
+    if !tool_services::is_service(service) || !tool_services::service_protocols(service).contains(&"skill") {
+        return errors::management_error(400, "该服务不支持 Skill 安装");
+    }
+    let clients = client_ids(object);
+    if clients.is_empty() {
+        return errors::management_error(400, "请至少选择一个客户端");
+    }
+    if tool_services::is_standalone_skill(service) {
+        let outcomes = tool_services::install_skill(service, "", "", "", &clients);
+        return ok_json(outcomes_json(outcomes));
+    }
     let variant = text_field(object, "variant");
     if !tool_services::is_skill_variant(variant) {
         return errors::management_error(400, "Skill 运行时变体无效");
@@ -437,12 +486,8 @@ pub async fn install_skill(State(state): State<ServerState>, headers: HeaderMap,
         Ok(key) => key,
         Err(response) => return response,
     };
-    let clients = client_ids(object);
-    if clients.is_empty() {
-        return errors::management_error(400, "请至少选择一个客户端");
-    }
     let outcomes = tool_services::install_skill(
-        tool_services::WEB_SEARCH_SERVICE_ID,
+        service,
         variant,
         &base_url(&headers, &state),
         &key,
@@ -500,7 +545,7 @@ pub async fn install_mcp(State(state): State<ServerState>, headers: HeaderMap, b
     ok_json(outcomes_json(outcomes))
 }
 
-/// POST /api/tools/uninstall-skill `{service_id, clients}`
+/// POST /api/tools/uninstall-skill `{service_id?, clients}`
 pub async fn uninstall_skill(body: Bytes) -> Response {
     let payload = match parse_body(&body) {
         Ok(value) => value,
@@ -509,11 +554,16 @@ pub async fn uninstall_skill(body: Bytes) -> Response {
     let Some(object) = payload.as_object() else {
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
+    let service = text_field(object, "service_id");
+    let service = if service.is_empty() { tool_services::WEB_SEARCH_SERVICE_ID } else { service };
+    if !tool_services::is_service(service) || !tool_services::service_protocols(service).contains(&"skill") {
+        return errors::management_error(400, "该服务不支持 Skill 卸载");
+    }
     let clients = client_ids(object);
     if clients.is_empty() {
         return errors::management_error(400, "请至少选择一个客户端");
     }
-    ok_json(outcomes_json(tool_services::uninstall_skill(tool_services::WEB_SEARCH_SERVICE_ID, &clients)))
+    ok_json(outcomes_json(tool_services::uninstall_skill(service, &clients)))
 }
 
 /// POST /api/tools/uninstall-mcp `{service_id, clients}`

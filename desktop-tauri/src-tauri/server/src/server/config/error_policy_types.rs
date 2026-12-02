@@ -20,7 +20,7 @@ pub enum ErrorAction { SwitchAccount, RetryThenSwitch, RefreshThenSwitch, Switch
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CooldownMode { Upstream, Fixed, Protection, None }
+pub enum CooldownMode { Upstream, Fixed, Protection, Deprioritize, None }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +50,34 @@ pub struct ErrorRule {
     pub fallback_cap_seconds: u64,
     pub scope: CooldownScope,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginErrorRule {
+    #[serde(flatten)]
+    pub rule: ErrorRule,
+    pub plugin_rule_id: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginErrorClassification {
+    pub kind: ErrorKind,
+    pub statuses: Vec<u16>,
+    pub codes: Vec<String>,
+    pub scope: Option<CooldownScope>,
+    pub hard_stop: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeclaredErrorPolicy {
+    pub rules: Vec<PluginErrorRule>,
+    pub classifications: Vec<PluginErrorClassification>,
+}
+
+/// 换账号上限的上界：与转发层 `MAX_ROUTE_ATTEMPTS` 对齐。
+pub const MAX_SWITCHES: u64 = 100;
 
 fn all_providers() -> String { "*".into() }
 fn enabled() -> bool { true }
@@ -116,7 +144,7 @@ impl Default for ErrorSettings {
     }
 }
 
-pub fn default_rules() -> Vec<ErrorRule> {
+pub fn v1_default_rules() -> Vec<ErrorRule> {
     use CooldownMode::*;
     use ErrorAction::*;
     use ErrorKind::*;
@@ -156,6 +184,50 @@ pub fn default_rules() -> Vec<ErrorRule> {
     ]
 }
 
+pub fn v2_default_balance_rule() -> ErrorRule {
+    ErrorRule {
+        id: ErrorKind::Balance.id().into(),
+        name: "余额不足".into(),
+        kind: ErrorKind::Balance,
+        statuses: vec![402],
+        code: String::new(),
+        provider: "*".into(),
+        model: String::new(),
+        enabled: true,
+        action: ErrorAction::SwitchAccount,
+        cooldown: CooldownMode::Upstream,
+        fallback_seconds: 600,
+        exponential: false,
+        fallback_cap_seconds: 1800,
+        scope: CooldownScope::Account,
+    }
+}
+
+pub fn default_rules() -> Vec<ErrorRule> {
+    use CooldownMode::*;
+    use ErrorAction::*;
+    use ErrorKind::*;
+    let rule = |kind: ErrorKind, name: &str, statuses: &[u16], action, cooldown, fallback_seconds, exponential, fallback_cap_seconds, scope| ErrorRule {
+        id: kind.id().into(), name: name.into(), kind, statuses: statuses.to_vec(), code: String::new(), provider: "*".into(),
+        model: String::new(), enabled: true, action, cooldown, fallback_seconds, exponential, fallback_cap_seconds, scope,
+    };
+    vec![
+        rule(RateLimit, "请求限流", &[429], SwitchAccount, Upstream, 60, false, 1800, CooldownScope::Auto),
+        rule(Quota, "额度耗尽", &[429], SwitchAccount, Upstream, 600, true, 1800, CooldownScope::Auto),
+        rule(Auth, "登录失效", &[401], RefreshThenSwitch, Fixed, 300, true, 1800, CooldownScope::Account),
+        rule(Balance, "余额不足", &[402], SwitchAccount, Upstream, 600, true, 21_600, CooldownScope::Account),
+        rule(Transient, "连接或服务异常", &[408, 500, 502, 503, 504], RetryThenSwitch, Protection, 60, false, 1800, CooldownScope::Auto),
+        rule(Unsupported, "能力不支持", &[501], SwitchProvider, Deprioritize, 1800, false, 1800, CooldownScope::Auto),
+        rule(BadRequest, "请求有误", &[400, 413, 422], SwitchProvider, Deprioritize, 1800, false, 1800, CooldownScope::Auto),
+        rule(Content, "内容被拒绝", &[], SwitchProvider, Deprioritize, 1800, false, 1800, CooldownScope::Provider),
+        rule(Unknown, "其他错误", &[], SwitchAccount, Deprioritize, 1800, false, 1800, CooldownScope::Auto),
+    ]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleSource { Override, Plugin, Global }
+
 impl ErrorSettings {
     pub fn validate(&self) -> Result<(), String> {
         let bounds = [
@@ -169,12 +241,12 @@ impl ErrorSettings {
         for (value, min, max, name) in bounds {
             if !(min..=max).contains(&value) { return Err(format!("{name}必须是 {min}–{max} 的整数")); }
         }
-        if self.rules.len() != 9 || self.overrides.len() > 100 { return Err("全局错误规则必须完整，提供商例外最多 100 条".into()); }
+        if self.rules.len() != 9 || self.overrides.len() > 200 { return Err("全局错误规则必须完整，提供商例外最多 200 条".into()); }
         if self.rules_version > RULES_VERSION { return Err("这份设置来自更新的版本，请升级后再保存".into()); }
         let mut ids = std::collections::HashSet::new();
         let mut kinds = std::collections::HashSet::new();
         for (rule, global) in self.rules.iter().map(|rule| (rule, true)).chain(self.overrides.iter().map(|rule| (rule, false))) {
-            for (text, max, name) in [(&rule.id, 80, "规则标识"), (&rule.name, 100, "规则名称"), (&rule.provider, 256, "提供商"), (&rule.model, 256, "模型"), (&rule.code, 256, "业务码")] {
+            for (text, max, name) in [(&rule.id, 128, "规则标识"), (&rule.name, 100, "规则名称"), (&rule.provider, 256, "提供商"), (&rule.model, 256, "模型"), (&rule.code, 256, "业务码")] {
                 if text.len() > max || text.chars().any(char::is_control) || text.trim() != text { return Err(format!("{name}包含空白、控制字符或超过长度上限")); }
             }
             if rule.id.is_empty() || rule.name.is_empty() || rule.provider.is_empty() || !ids.insert(&rule.id) { return Err("规则标识、名称或提供商为空，或规则标识重复".into()); }
@@ -186,26 +258,61 @@ impl ErrorSettings {
             if rule.kind != ErrorKind::Auth && rule.action == ErrorAction::RefreshThenSwitch {
                 return Err("仅登录失效规则可以使用凭证续期".into());
             }
-            // 请求有误 / 内容被拒：既可以换号（默认）、跳过这一家，也可以透传下游；
-            // 冷却只能是「固定时长 / 失败退避 / 不冷却」—— 上游这类响应通常不带
-            // `resetAt`，按上游时间冷却等于把账号无限期挂住。
-            if matches!(rule.kind, ErrorKind::BadRequest | ErrorKind::Content) && (rule.cooldown == CooldownMode::Upstream
-                || !matches!(rule.action, ErrorAction::ReturnError | ErrorAction::SwitchAccount | ErrorAction::SwitchProvider)) {
-                return Err("已识别的请求错误和内容拒绝只能选择换账号、跳过该提供商或返回下游，且不能按上游时间冷却".into());
-            }
-            if rule.kind == ErrorKind::Unknown && !rule.enabled { return Err("其他错误的兜底规则不能关闭".into()); }
+        if self.rules.len() != 9 || self.overrides.len() > 200 { return Err("全局错误规则必须完整，提供商例外最多 200 条".into()); }
+        if self.rules_version > RULES_VERSION { return Err("这份设置来自更新的版本，请升级后再保存".into()); }
         }
         Ok(())
     }
 
     pub fn resolve(&self, kind: ErrorKind, status: u16, code: &str, provider: &str, model: &str) -> &ErrorRule {
-        self.overrides.iter().find(|rule| rule.enabled && rule.kind == kind
-            && (rule.provider == "*" || rule.provider == provider) && (rule.model.is_empty() || rule.model == model)
-            && (rule.code.is_empty() || rule.code == code) && (rule.statuses.is_empty() || rule.statuses.contains(&status)))
-            .or_else(|| self.rules.iter().find(|rule| rule.enabled && rule.kind == kind))
-            .or_else(|| self.rules.iter().find(|rule| rule.kind == ErrorKind::Unknown))
-            .unwrap_or(&self.rules[0])
+        let codes = if code.is_empty() { Vec::new() } else { vec![code] };
+        self.resolve_with(&[], kind, status, &codes, provider, model).0
     }
+
+    pub fn resolve_with<'a>(&'a self, plugin_rules: &'a [PluginErrorRule], kind: ErrorKind, status: u16, codes: &[&str], provider: &str, model: &str) -> (&'a ErrorRule, RuleSource) {
+        if let Some(rule) = self.overrides.iter().find(|rule| rule.kind == kind && matches_condition(rule, status, codes, provider, model)) {
+            return (rule, RuleSource::Override);
+        }
+        let mut best: Option<(&PluginErrorRule, (bool, bool, bool))> = None;
+        for item in plugin_rules {
+            let rule = &item.rule;
+            if rule.kind != kind || !matches_condition(rule, status, codes, provider, model) { continue; }
+            if self.overrides.iter().any(|over| over.id == rule.id || (over.provider == rule.provider && over.id == item.plugin_rule_id)) { continue; }
+            let score = (!rule.model.is_empty(), !rule.code.is_empty(), !rule.statuses.is_empty());
+            if best.is_none_or(|(_, prev)| score > prev) { best = Some((item, score)); }
+        }
+        if let Some((item, _)) = best { return (&item.rule, RuleSource::Plugin); }
+        let global = self.rules.iter().find(|rule| rule.enabled && rule.kind == kind)
+            .or_else(|| self.rules.iter().find(|rule| rule.kind == ErrorKind::Unknown))
+            .unwrap_or(&self.rules[0]);
+        (global, RuleSource::Global)
+    }
+
+    pub fn infer_exception_kind(&self, plugin_rules: &[PluginErrorRule], status: u16, codes: &[&str], provider: &str, model: &str) -> Option<ErrorKind> {
+        if let Some(rule) = self.overrides.iter().find(|rule| rule.provider == provider
+            && (!rule.code.is_empty() || !rule.statuses.is_empty())
+            && matches_condition(rule, status, codes, provider, model)) {
+            return Some(rule.kind);
+        }
+        let mut best: Option<(&PluginErrorRule, (bool, bool, bool))> = None;
+        for item in plugin_rules {
+            let rule = &item.rule;
+            if rule.provider != provider || (rule.code.is_empty() && rule.statuses.is_empty())
+                || !matches_condition(rule, status, codes, provider, model) { continue; }
+            if self.overrides.iter().any(|over| over.id == rule.id || (over.provider == rule.provider && over.id == item.plugin_rule_id)) { continue; }
+            let score = (!rule.model.is_empty(), !rule.code.is_empty(), !rule.statuses.is_empty());
+            if best.is_none_or(|(_, prev)| score > prev) { best = Some((item, score)); }
+        }
+        best.map(|(item, _)| item.rule.kind)
+    }
+}
+
+fn matches_condition(rule: &ErrorRule, status: u16, codes: &[&str], provider: &str, model: &str) -> bool {
+    rule.enabled
+        && (rule.provider == "*" || rule.provider == provider)
+        && (rule.model.is_empty() || rule.model == model)
+        && (rule.code.is_empty() || codes.iter().any(|code| *code == rule.code))
+        && (rule.statuses.is_empty() || rule.statuses.contains(&status))
 }
 
 #[cfg(test)]

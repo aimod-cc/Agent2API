@@ -11,7 +11,7 @@ mod private;
 
 static ALLOCATION: AtomicU8 = AtomicU8::new(0);
 pub(super) const MAX_WASM_STACK_BYTES: usize = 512 * 1024;
-const MAX_WASM_MEMORY_BYTES: usize = super::manifest::MAX_MEMORY_MIB * 1024 * 1024;
+const MAX_WASM_MEMORY_BYTES: usize = super::manifest::PEAK_MEMORY_MIB * 1024 * 1024;
 
 pub(super) fn allocation() -> &'static str {
     match ALLOCATION.load(Ordering::Acquire) {

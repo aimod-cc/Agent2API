@@ -22,8 +22,9 @@ import { errorMessage, shared, toast } from './settings-model'
 import { t } from '../i18n'
 import { Alert } from '@ui'
 import {
-  emptyForm, formFromView, formatDateText, formatTime, payloadOf, PROVIDER_S3, PROVIDER_WEBDAV,
-  S3_PRESETS, WEBDAV_PRESETS, type CloudSyncView, type Form, type RemoteInfo,
+  detectS3PresetId, emptyForm, formFromView, formatDateText, formatTime, payloadOf,
+  PROVIDER_S3, PROVIDER_WEBDAV, S3_PRESETS, S3_URL_STYLE_OPTIONS, WEBDAV_PRESETS,
+  type CloudSyncView, type Form, type RemoteInfo,
 } from './settings-cloud-sync-model'
 
 /**
@@ -54,6 +55,35 @@ import {
 type Busy = 'load' | 'test' | 'save' | 'upload' | 'download' | 'remote' | 'key' | null
 type DialogKind = 'upload' | 'download' | 'key' | null
 
+/**
+ * 最小自动上传间隔的可选档位（分钟）。
+ *
+ * 为什么给到 3 天：云盘按上传流量计费，快照是几 MB 量级，天级间隔才能让用户在
+ * 「换台机器接着用」与「不把月度流量额度一次耗光」之间自己选。档位与后端
+ * `MAX_AUTO_SYNC_INTERVAL_MINUTES` 一一对应，改上限时两处一起改。
+ */
+const AUTO_SYNC_INTERVAL_PRESETS = [5, 15, 30, 60, 180, 360, 720, 1_440, 4_320] as const
+
+/**
+ * 间隔 → 界面文案。60 分钟以上按小时 / 天显示（1440 分钟写「1 天」比「1440 分钟」
+ * 好认），非整点的旧配置仍回落分钟，避免出现「1.5 小时」这类不好读的写法。
+ *
+ * 数值为 1 时走单独的键：词典是纯键值替换、没有复数引擎，英文里
+ * 「{hours} hours」会拼成「1 hours」。中文 / 日文 / 韩文看不出差别，但英文与
+ * 葡语必须分两条键。
+ */
+function formatIntervalLabel(minutes: number): string {
+  if (minutes >= 1_440 && minutes % 1_440 === 0) {
+    const days = minutes / 1_440
+    return days === 1 ? t('1 天') : t('{days} 天', { days })
+  }
+  if (minutes >= 60 && minutes % 60 === 0) {
+    const hours = minutes / 60
+    return hours === 1 ? t('1 小时') : t('{hours} 小时', { hours })
+  }
+  return minutes === 1 ? t('1 分钟') : t('{minutes} 分钟', { minutes })
+}
+
 export function CloudSyncPanel() {
   const bridge = shared().workbuddyDesktop
   const [view, setView] = React.useState<CloudSyncView | null>(null)
@@ -69,10 +99,13 @@ export function CloudSyncPanel() {
   const [remote, setRemote] = React.useState<RemoteInfo | null>(null)
   const [dialog, setDialog] = React.useState<DialogKind>(null)
   const [keyPassword, setKeyPassword] = React.useState('')
+  const [s3PresetOverride, setS3PresetOverride] = React.useState<string | null>(null)
 
   const isWebDav = form.provider === PROVIDER_WEBDAV
   const webdavPreset = WEBDAV_PRESETS.find(item => item.baseUrl && form.webdavBaseUrl.includes(new URL(item.baseUrl).host))
-  const s3Preset = S3_PRESETS.find(item => item.id !== 'custom' && item.label === 'Cloudflare R2' && form.s3Region === 'auto') ?? S3_PRESETS[0]
+  const detectedS3PresetId = s3PresetOverride ?? detectS3PresetId(form.s3Endpoint, form.s3Region)
+  const s3Preset = S3_PRESETS.find(item => item.id === detectedS3PresetId) ?? S3_PRESETS[0]
+  const s3UrlStyleOption = S3_URL_STYLE_OPTIONS.find(item => item.id === form.s3UrlStyle) ?? S3_URL_STYLE_OPTIONS[0]
 
   /** 取一次设置并铺进表单（保留用户正在编辑的密码输入） */
   const load = React.useCallback((keepPassword = false, silent = false): Promise<void> => {
@@ -420,7 +453,10 @@ export function CloudSyncPanel() {
                           disabled={disabled}
                           onValueChange={value => {
                             const preset = S3_PRESETS.find(item => item.id === value)
-                            if (preset) patch({ s3Region: preset.regionPlaceholder })
+                            if (preset) {
+                              setS3PresetOverride(preset.id)
+                              patch({ s3Region: preset.regionPlaceholder })
+                            }
                           }}
                         >
                           <SelectTrigger className='min-w-[220px]'>
@@ -484,8 +520,34 @@ export function CloudSyncPanel() {
                         value={form.s3Endpoint}
                         disabled={disabled}
                         placeholder={t('留空使用 AWS 官方地址')}
-                        onChange={event => patch({ s3Endpoint: event.target.value })}
+                        onChange={event => {
+                          setS3PresetOverride(null)
+                          patch({ s3Endpoint: event.target.value })
+                        }}
                       />
+                    </div>
+                    <div className='retention-row'>
+                      <Label htmlFor='cloud-s3-url-style'>{t('地址风格')}</Label>
+                      <div className='routing-row'>
+                        <Select
+                          value={s3UrlStyleOption.id}
+                          disabled={disabled}
+                          onValueChange={value => {
+                            if (value) patch({ s3UrlStyle: String(value) })
+                          }}
+                        >
+                          <SelectTrigger id='cloud-s3-url-style' className='min-w-[220px]'>
+                            <SelectValue>{s3UrlStyleOption.label}</SelectValue>
+                          </SelectTrigger>
+                          <SelectContent>
+                            {S3_URL_STYLE_OPTIONS.map(item => (
+                              <SelectItem key={item.id} value={item.id}>
+                                {item.label}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
                     </div>
                     <div className='retention-row'>
                       <Label htmlFor='cloud-s3-ua'>{t('自定义 User-Agent')}</Label>
@@ -561,11 +623,11 @@ export function CloudSyncPanel() {
                   <Select value={String(form.autoSyncIntervalMinutes)} disabled={disabled || !form.autoSync || !form.enabled}
                     onValueChange={value => { if (value !== null) patch({ autoSyncIntervalMinutes: Number(value) }) }}>
                     <SelectTrigger id='cloud-auto-sync-interval' className='min-w-[220px]'>
-                      <SelectValue>{t('{minutes} 分钟', { minutes: form.autoSyncIntervalMinutes })}</SelectValue>
+                      <SelectValue>{formatIntervalLabel(form.autoSyncIntervalMinutes)}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
-                      {[...new Set([5, 15, 30, 60, form.autoSyncIntervalMinutes])].sort((a, b) => a - b).map(minutes => (
-                        <SelectItem key={minutes} value={String(minutes)}>{t('{minutes} 分钟', { minutes })}</SelectItem>
+                      {[...new Set([...AUTO_SYNC_INTERVAL_PRESETS, form.autoSyncIntervalMinutes])].sort((a, b) => a - b).map(minutes => (
+                        <SelectItem key={minutes} value={String(minutes)}>{formatIntervalLabel(minutes)}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>

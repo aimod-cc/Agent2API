@@ -113,7 +113,7 @@ fn env_port(name: &str) -> Option<u16> {
 
 /// 管理 API 的响应信封：`{ success, data, error }`。
 /// 解析失败时保留原文，便于把上游的真实报错透给用户。
-fn unwrap_envelope(text: &str, status: u16) -> Result<Value, String> {
+pub(crate) fn unwrap_envelope(text: &str, status: u16) -> Result<Value, String> {
     let payload: Value = match serde_json::from_str(text) {
         Ok(value) => value,
         // 非 JSON：直接把原文当错误说明（例如反向代理返回的 HTML 错误页）
@@ -318,6 +318,7 @@ async fn call_with_retry_policy(
                         || path == "/api/travel-schedule/run"
                         || path.ends_with("/growth/travel") || path.ends_with("/growth/task") || path.ends_with("/growth/school")
                         || path == "/api/checkin-activity"
+                        || path == "/api/checkin-activity/reset"
                         || path.ends_with("/campaigns/claim") || path.ends_with("/campaigns/redeem")
                         || path.ends_with("/onboarding/claim")
                         || path.strip_prefix("/api/accounts/").and_then(|rest| rest.strip_suffix("/zcode-claim"))

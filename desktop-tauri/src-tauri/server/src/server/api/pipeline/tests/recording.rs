@@ -32,7 +32,9 @@ fn context_for(stats: Arc<RequestStats>) -> (RecordContext, Arc<RequestTelemetry
         model: "test-model".to_string(),
         client_model: "test-model".to_string(),
         client_reasoning: String::new(),
+        client_protocol: "chat_completions".to_string(),
         is_test: false,
+        is_stream: true,
         source: Default::default(),
         status: 200,
         raw_request: None,
@@ -203,4 +205,54 @@ async fn io_error_is_forwarded_and_does_not_replace_the_recorded_cause() {
     let row = only_row(&stats);
     assert_eq!(row["error"], "上游连接中断");
     assert_eq!(row["totalTokens"], 0);
+}
+
+#[tokio::test]
+async fn streaming_records_semantic_ttft_and_precision_decode_metrics() {
+    let (_dir, stats) = temp_stats();
+    let (context, telemetry) = context_for(stats.clone());
+    telemetry.report_usage(&serde_json::json!({
+        "prompt_tokens": 200, "completion_tokens": 60, "total_tokens": 260
+    }));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+    let producer = tokio::spawn(async move {
+        let _ = tx.send(Ok(Bytes::from_static(
+            b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+        )));
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        for _ in 0..6 {
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"token \"}}]}\n\n",
+            )));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n")));
+    });
+    let input = futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    let mut stream = RecordingStream::with_terminals(Box::new(Box::pin(input)), context, terminal::CHAT);
+    while let Some(chunk) = stream.next().await {
+        assert!(chunk.is_ok());
+    }
+    let _ = producer.await;
+    drop(stream);
+
+    let list_row = only_row(&stats);
+    assert_eq!(list_row["isStream"], true);
+    assert_eq!(list_row["decodeTokens"], 60);
+    let decode_ms = list_row["decodeMs"].as_i64().expect("应当记录有效生成时长");
+    assert!(decode_ms >= 200, "decodeMs={decode_ms}");
+    let first_ms = list_row["firstResponseMs"].as_i64().expect("应当记录语义首字");
+    assert!(first_ms >= 60, "首字应跳过空 role 帧，firstResponseMs={first_ms}");
+
+    let list_page = stats.query_requests(&RequestQuery {
+        limit: Some(5),
+        list_only: true,
+        ..Default::default()
+    });
+    let light_row = &list_page["entries"][0];
+    assert_eq!(light_row["isStream"], true);
+    assert_eq!(light_row["decodeTokens"], 60);
+    assert_eq!(light_row["decodeMs"], decode_ms);
 }

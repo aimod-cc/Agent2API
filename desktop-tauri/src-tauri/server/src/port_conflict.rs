@@ -49,7 +49,8 @@ pub struct Occupant {
     pub name: String,
     /// 可执行文件绝对路径；查不到时为空串
     pub path: String,
-    /// 是不是本进程自己（界面据此说「网关已在运行」，而不是「被别人占了」）
+    /// 是不是本程序自己（含同一可执行文件的另一份实例，例如另一个登录会话里的实例，见 issue #737）。
+    /// 界面据此说「网关已在运行，无需重复启动」，并隐藏「结束占用进程」按钮。
     pub is_self: bool,
     /// 可执行文件是否位于系统目录（`%SystemRoot%`）之内。
     ///
@@ -105,7 +106,7 @@ impl PortConflict {
 
     /// 这个冲突能不能靠「结束进程」解决。
     ///
-    /// 判据不止看 kind：系统目录里的进程、本进程自己，都不该由界面提供结束操作。
+    /// 判据不止看 kind：系统目录里的进程、本程序自身（含另一登录会话里的实例），都不该由界面提供结束操作。
     /// 界面据此决定按钮的显隐 —— 给一个点了必然失败（或不该成功）的按钮，
     /// 比不给更糟。
     pub fn can_end_occupant(&self) -> bool {
@@ -134,7 +135,7 @@ fn describe(kind: ConflictKind, port: u16, occupant: Option<&Occupant>, detail: 
     match kind {
         ConflictKind::Occupied => match occupant {
             Some(who) if who.is_self => format!(
-                "端口 {port} 正被本程序占用（PID {}）。网关已在运行，无需重复启动。",
+                "端口 {port} 正被本程序占用（PID {}，可能在另一个登录会话中运行）。网关已在运行，无需重复启动。",
                 who.pid
             ),
             Some(who) => format!(

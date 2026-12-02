@@ -13,11 +13,11 @@ pub(super) fn add_to_daily(conn: &Connection, entry: &RequestEntry) -> rusqlite:
 }
 
 /// 收尾与日报在同一个事务里完成；重复收尾不能把同一请求再累计一次。
-pub(super) fn finish_stale(conn: &Connection, cutoff: i64, now: i64) -> rusqlite::Result<()> {
+pub(super) fn finish_stale(conn: &Connection, cutoff: i64, now: i64) -> rusqlite::Result<Vec<RequestEntry>> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM requests WHERE status = 0 AND ts < ?1)", params![cutoff], |row| row.get(0),
     )?;
-    if !exists { return Ok(()); }
+    if !exists { return Ok(Vec::new()); }
     super::source_backfill::backfill_sources(conn)?;
     let mut entries = {
         let mut stmt = conn.prepare(&format!(
@@ -34,10 +34,13 @@ pub(super) fn finish_stale(conn: &Connection, cutoff: i64, now: i64) -> rusqlite
         entry.prompt_tokens = 0;
         entry.completion_tokens = 0;
         entry.cache_read_tokens = 0;
+        entry.cache_creation_tokens = 0;
+        entry.cache_creation_1h_tokens = 0;
         entry.credit = None;
+        entry.cost_usd = None;
         add_to_daily(conn, entry)?;
     }
-    Ok(())
+    Ok(entries)
 }
 
 impl RequestStats {
@@ -46,7 +49,7 @@ impl RequestStats {
         if id.is_empty() { return; }
         let bounds = self.retention_bounds();
         let guard = self.guard();
-        let ok = self.with_conn_mut(&guard, |conn| {
+        let finished = self.with_conn_mut(&guard, |conn| {
             let tx = conn.transaction()?;
             sql::update_running_progress(&tx, id, progress)?;
             let mut entries = {
@@ -64,13 +67,18 @@ impl RequestStats {
                 entry.prompt_tokens = 0;
                 entry.completion_tokens = 0;
                 entry.cache_read_tokens = 0;
+                entry.cache_creation_tokens = 0;
+                entry.cache_creation_1h_tokens = 0;
                 entry.credit = None;
+                entry.cost_usd = None;
                 add_to_daily(&tx, entry)?;
             }
             daily::delete_daily_before(&tx, &bounds.daily_key)?;
-            tx.commit()
-        }).is_some();
-        if ok {
+            tx.commit()?;
+            Ok(entries)
+        });
+        if let Some(entries) = finished {
+            self.origin_daily_cache.note_recorded_many(&entries);
             crate::server::core::panel_events::notify_requests();
         }
     }

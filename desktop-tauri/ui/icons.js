@@ -52,7 +52,11 @@
     logs: '<path d="M6 2h8l4 4v16H6V2Zm2 2v16h8V7h-3V4H8Zm2 6h6v2h-6v-2Zm0 4h6v2h-6v-2Z"/>',
     // 请求日志：列表（点 + 行），与 OmniProxy 的请求日志入口同一意象
     requests: '<path d="M4 5.5A1.5 1.5 0 1 1 5.5 4 1.5 1.5 0 0 1 4 5.5ZM8 4h12v2.5H8V4Zm-4 7.5A1.5 1.5 0 1 1 5.5 10 1.5 1.5 0 0 1 4 11.5ZM8 10h12v2.5H8V10Zm-4 7.5A1.5 1.5 0 1 1 5.5 16 1.5 1.5 0 0 1 4 17.5ZM8 16h12v2.5H8V16Z"/>',
-    // 定时任务：时钟（圆 + 时针分针）
+    // 定时任务：时钟 + 播放箭头（区别于自动维护的纯时钟）
+    scheduled: '<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+      + '<path d="M12 3a9 9 0 1 0 8.5 11.9"/><path d="M12 7.5V12l2.8 1.7"/>'
+      + '<path d="m16.5 15.8 4.2 2.4-4.2 2.4v-4.8Z" fill="currentColor" stroke="none"/></g>',
+    // 自动维护：时钟（圆 + 时针分针）
     tasks: '<path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 2a7 7 0 1 1 0 14 7 7 0 0 1 0-14Zm-1 3v5.4l3.8 2.3 1-1.7-2.8-1.7V8h-2Z"/>',
     // 设置：齿轮
     settings: '<path d="m20.1 12.9-.1-.9.1-.9 2-1.5-2-3.5-2.3 1a7.6 7.6 0 0 0-1.6-.9L15.9 3h-4l-.3 2.5c-.6.2-1.1.5-1.6.9l-2.3-1-2 3.5 2 1.5-.1.9.1.9-2 1.5 2 3.5 2.3-1c.5.4 1 .7 1.6.9l.3 2.5h4l.3-2.5c.6-.2 1.1-.5 1.6-.9l2.3 1 2-3.5-2-1.5ZM13.9 15a3 3 0 1 1 0-6 3 3 0 0 1 0 6Z"/>',
@@ -97,6 +101,10 @@
       + '<path d="M4 12h5"/><circle cx="3.5" cy="12" r="1.5"/>'
       + '<path d="M9 12c3 0 3-6 6-6h4"/><path d="m17 3 3 3-3 3"/>'
       + '<path d="M9 12c3 0 3 6 6 6h4"/><path d="m17 15 3 3-3 3"/></g>',
+    // 并发请求：三条并行支路同时向右发出（竞速与补位）
+    parallel: '<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+      + '<path d="M3 12h4"/><path d="M7 12c2.5 0 2.5-6 5.5-6H20"/><path d="M7 12h13"/><path d="M7 12c2.5 0 2.5 6 5.5 6H20"/>'
+      + '<path d="m17.5 3.5 2.5 2.5-2.5 2.5"/><path d="m17.5 9.5 2.5 2.5-2.5 2.5"/><path d="m17.5 15.5 2.5 2.5-2.5 2.5"/></g>',
     // 重试：环形箭头
     refresh: '<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
       + '<path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></g>',
@@ -106,6 +114,10 @@
     // 安全：盾牌
     shield: '<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
       + '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></g>',
+    // 通知：铃铛
+    bell: '<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+      + '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/>'
+      + '<path d="M13.73 21a2 2 0 0 1-3.46 0"/></g>',
     // 数据：数据库（三层圆柱）
     database: '<g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
       + '<ellipse cx="12" cy="5" rx="9" ry="3"/>'

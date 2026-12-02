@@ -71,6 +71,7 @@ pub(crate) mod captcha;
 pub(crate) mod compact_routes;
 pub(crate) mod error_policy;
 mod error_policy_types;
+pub(crate) mod parallel_policy;
 pub(crate) mod runtime_capacity;
 pub(crate) mod title_routes;
 pub(crate) mod client_identification;
@@ -82,6 +83,7 @@ mod mutations;
 pub(crate) mod plugin_task_grants;
 pub(crate) use mutations::{try_update_raw_field, try_update_raw_fields};
 pub(crate) mod parse;
+mod privacy_config;
 pub(crate) mod routing_groups;
 mod routing_profiles;
 pub(crate) mod routing_workspace;
@@ -95,9 +97,10 @@ pub use account_sort::{
     AddedSortDirection, BalanceSortDirection, CreditSortDirection,
 };
 pub use assistant_config::*;
+pub use privacy_config::{save_privacy_settings, PrivacySaveError, KEY_PRIVACY_REDACTION};
 pub use sanitize_config::{
-    set_sanitize_settings, SanitizePatch, SanitizeSettings, KEY_SANITIZE_PROVIDERS,
-    KEY_SANITIZE_RULES, MAX_SANITIZE_PROVIDERS,
+    default_sanitize_providers, set_sanitize_settings, SanitizePatch, SanitizeSettings,
+    KEY_SANITIZE_PROVIDERS, KEY_SANITIZE_RULES, MAX_SANITIZE_PROVIDERS,
 };
 pub use routing_groups::{RoutingGroup, RoutingMember};
 pub use routing_profiles::{
@@ -146,6 +149,7 @@ pub struct RuntimeConfig {
     /// 失败请求就用新值，不重启进程），解析一次存下来最省事。
     retry: RetrySettings,
     error_policy: std::sync::Arc<error_policy::ErrorPolicySnapshot>,
+    parallel_policy: std::sync::Arc<parallel_policy::ParallelPolicySnapshot>,
     /// 上游请求的四项超时（设置页「通用 → 请求超时」区域）。
     ///
     /// 与 retry 同一理由：转发层**每次发送 / 每次分片**都要取它（改完设置
@@ -195,6 +199,7 @@ pub struct RuntimeConfig {
     debug_mode: bool,
     /// 规则在配置读取 / 保存时编译，请求间共享，同一次转发使用完整快照。
     sanitize: SanitizeSettings,
+    privacy: privacy_config::PrivacyConfigSnapshot,
     /// 开发者角色兼容开关（设置页「网关 → 开发者角色兼容」）。
     ///
     /// 与 `sanitize_fingerprints` 同一理由：转发层**每次发送前**都要判一次
@@ -270,7 +275,7 @@ pub struct RuntimeConfig {
     /// （见 `KEY_MODELS_DEV_ENABLED`）。低频读取（只在模型元数据刷新发起时问
     /// 一次），与 `captcha_enabled` 同一模式解析一次存下来。
     models_dev_enabled: bool,
-    /// 系统提示词设置（设置页「通用 → 系统提示词」）。
+    /// 系统提示词设置（设置页「网关 → 系统提示词」）。
     ///
     /// 与 `sanitize_fingerprints` 同一理由（转发层逐请求取一次，改完下一个请求
     /// 生效），另外多一件事：**提示词文件在构造快照时就读完**（见 `prompt_from`），
@@ -292,6 +297,10 @@ pub struct RuntimeConfig {
 impl RuntimeConfig {
     pub(crate) fn error_policy_snapshot(&self) -> std::sync::Arc<error_policy::ErrorPolicySnapshot> {
         self.error_policy.clone()
+    }
+
+    pub(crate) fn parallel_policy_snapshot(&self) -> std::sync::Arc<parallel_policy::ParallelPolicySnapshot> {
+        self.parallel_policy.clone()
     }
 
     /// 当前是否存在启用的 Key 配置（含旧字段和环境变量）；不表示模型可免鉴权。
@@ -599,6 +608,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
         scheduled,
         retry,
         error_policy: error_policy::from_raw(&raw),
+        parallel_policy: parallel_policy::from_raw(&raw),
         timeouts,
         queue,
         captcha_pool,
@@ -619,6 +629,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
         // 「写坏回落」同一取向 —— 这个开关控制是否把凭据落盘，宁可少采
         debug_mode: raw.get(KEY_DEBUG_MODE).and_then(Value::as_bool).unwrap_or(false),
         sanitize: sanitize_config::from_raw(&raw),
+        privacy: privacy_config::from_raw(&raw),
         // 只有字面 `false` 算关闭：**默认开**（缺失 → true）。改写语义无损
         // （developer 与 system 在 OpenAI 语义上等价），而默认关会让发 developer
         // 角色的客户端（新版 OpenAI SDK、Claude Code 等）一上来就撞不认识该角色
@@ -984,14 +995,7 @@ pub fn init(db: Option<Db>) -> RuntimeConfig {
         true
     });
     let _ = DB.set(db);
-    let snapshot = build(read_raw());
-    crate::server::core::providers::catalog::invalidate();
-    if plugin_task_grants::publish(snapshot.clone()) {
-        model_key_source::published(&snapshot, true);
-    } else {
-        model_key_source::fail_closed();
-    }
-    crate::server::core::providers::catalog::invalidate();
+    let (snapshot, _) = publish_reload_locked(read_raw(), true);
     snapshot
 }
 
@@ -1007,17 +1011,60 @@ pub fn init(db: Option<Db>) -> RuntimeConfig {
 /// 没有任何旧文件时不必多读一次库。
 pub fn reload() -> RuntimeConfig {
     let _update = plugin_task_grants::update_lock();
+    let (snapshot, _) = publish_reload_locked(read_raw(), true);
+    snapshot
+}
+
+/// 仅在数据库已初始化且当前可读时从库重载配置并发布全新 Key 代次；
+/// 库不可用时不做任何覆盖，避免回落空旧文件破坏内存配置。
+pub(crate) fn try_reload_from_db() -> bool {
+    let _update = plugin_task_grants::update_lock();
+    let Some(raw) = snapshot_from_db() else {
+        return false;
+    };
+    let (_, published) = publish_reload_locked(raw, true);
+    published
+}
+
+fn snapshot_from_db() -> Option<Map<String, Value>> {
+    let db = db()?;
+    let (raw, migrated) = sql::read_snapshot(&db)?;
+    Some(if migrated { raw } else { merge_legacy(raw) })
+}
+
+fn publish_reload_locked(
+    raw: Map<String, Value>,
+    clear_replacement: bool,
+) -> (RuntimeConfig, bool) {
     if CONFIG_UPDATE_LOCK.is_poisoned() { model_key_source::fail_closed(); }
-    model_key_source::before_reload();
-    plugin_task_grants::before_reload();
-    let snapshot = build(read_raw());
+    if clear_replacement {
+        model_key_source::before_reload();
+        plugin_task_grants::before_reload();
+    }
+    let snapshot = build(raw);
     crate::server::core::providers::catalog::invalidate();
-    if plugin_task_grants::publish(snapshot.clone()) {
-        model_key_source::published(&snapshot, true);
+    let published = plugin_task_grants::publish(snapshot.clone());
+    if published {
+        CONFIG_UPDATE_LOCK.clear_poison();
+        model_key_source::republish_from_db(&snapshot, clear_replacement);
     } else {
         model_key_source::fail_closed();
     }
     crate::server::core::providers::catalog::invalidate();
+    (snapshot, published)
+}
+
+pub(super) fn write_snapshot_or_recover() -> Option<RuntimeConfig> {
+    if CONFIG_UPDATE_LOCK.is_poisoned() || model_key_source::is_failed() {
+        model_key_source::fail_closed();
+        if let Some(raw) = snapshot_from_db() {
+            let (_, _) = publish_reload_locked(raw, false);
+        }
+    }
+    let snapshot = plugin_task_grants::write_snapshot();
+    if snapshot.is_none() {
+        model_key_source::fail_closed();
+    }
     snapshot
 }
 
@@ -1314,9 +1361,7 @@ where
     let _usage_guard = crate::server::core::usage_query::config::lock();
     // 读改写必须串行，否则两个模型的独立配置会互相覆盖。
     let _update_guard = plugin_task_grants::update_lock();
-    if CONFIG_UPDATE_LOCK.is_poisoned() { model_key_source::fail_closed(); }
-    let Some(mut next) = plugin_task_grants::write_snapshot() else {
-        model_key_source::fail_closed();
+    let Some(mut next) = write_snapshot_or_recover() else {
         return false;
     };
     let previous = next.clone();
@@ -1913,6 +1958,12 @@ pub fn set_routing(patch: RoutingPatch) -> bool {
                 .raw
                 .insert(KEY_ROUTING_STICKY.to_string(), Value::from(sticky.as_str()));
             next.sticky = sticky;
+        }
+        if let Some(priority) = patch.priority {
+            config
+                .raw
+                .insert(KEY_ROUTING_PRIORITY.to_string(), Value::from(priority.as_str()));
+            next.priority = priority;
         }
         let mut write_bool = |key: &str, value: bool, slot: &mut bool| {
             config.raw.insert(key.to_string(), Value::Bool(value));
@@ -2748,5 +2799,60 @@ mod auto_continue_tests {
                 });
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod retry_and_error_policy_tests {
+    use super::*;
+    use super::error_policy_types::{ErrorAction, ErrorKind, ErrorSettings, MAX_SWITCHES};
+    use serde_json::json;
+
+    #[test]
+    fn defaults_keep_transient_resends_and_raise_switch_limit() {
+        let retry = RetrySettings::default();
+        assert_eq!(retry.count, 3);
+        assert_eq!(retry.account_switch_count, 32);
+
+        let settings = ErrorSettings::default();
+        assert_eq!(settings.resends, 3);
+        assert_eq!(settings.switches, 32);
+        assert_eq!(
+            settings.resolve(ErrorKind::Transient, 502, "", "*", "*").action,
+            ErrorAction::RetryThenSwitch,
+        );
+
+        assert_eq!(MAX_SWITCHES, 100);
+        let mut at_max = ErrorSettings::default();
+        at_max.switches = MAX_SWITCHES;
+        assert!(at_max.validate().is_ok());
+        let mut over_max = at_max;
+        over_max.switches = MAX_SWITCHES + 1;
+        assert!(over_max.validate().is_err());
+    }
+
+    #[test]
+    fn user_configured_switch_limit_is_preserved_and_bounded_to_100() {
+        let empty = build(Map::new());
+        assert_eq!(empty.retry.account_switch_count, 32);
+        assert_eq!(empty.error_policy.settings.switches, 32);
+
+        let mut custom = Map::new();
+        custom.insert(KEY_RETRY_ACCOUNT_SWITCH_COUNT.to_string(), json!(5));
+        let kept = build(custom);
+        assert_eq!(kept.retry.account_switch_count, 5);
+        assert_eq!(kept.error_policy.settings.switches, 5);
+
+        let mut at_100 = Map::new();
+        at_100.insert(KEY_RETRY_ACCOUNT_SWITCH_COUNT.to_string(), json!(100));
+        let max_cfg = build(at_100);
+        assert_eq!(max_cfg.retry.account_switch_count, 100);
+        assert_eq!(max_cfg.error_policy.settings.switches, 100);
+
+        let mut over_100 = Map::new();
+        over_100.insert(KEY_RETRY_ACCOUNT_SWITCH_COUNT.to_string(), json!(101));
+        let fallback_cfg = build(over_100);
+        assert_eq!(fallback_cfg.retry.account_switch_count, 32);
+        assert_eq!(fallback_cfg.error_policy.settings.switches, 32);
     }
 }

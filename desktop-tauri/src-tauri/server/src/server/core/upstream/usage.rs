@@ -69,6 +69,9 @@ pub struct UsageTokens {
     pub completion: i64,
     pub total: i64,
     pub cache_read: i64,
+    pub cache_creation: i64,
+    pub cache_creation_1h: i64,
+    pub reasoning: i64,
     pub credit: Option<f64>,
 }
 
@@ -111,6 +114,9 @@ pub fn extract_usage(usage: &Value) -> Option<UsageTokens> {
         completion: tokens.completion.unwrap_or(0).saturating_add(tokens.deferred_completion.unwrap_or(0)),
         total: tokens.total_tokens().saturating_add(tokens.deferred_prompt.unwrap_or(0)).saturating_add(tokens.deferred_completion.unwrap_or(0)),
         cache_read: tokens.cache_read.unwrap_or(0).saturating_add(tokens.deferred_cache_read.unwrap_or(0)),
+        cache_creation: tokens.cache_creation.unwrap_or(0).saturating_add(tokens.deferred_cache_write.unwrap_or(0)),
+        cache_creation_1h: tokens.cache_creation_1h.unwrap_or(0),
+        reasoning: tokens.reasoning.unwrap_or(0),
         credit: usage.as_object().and_then(|object| first_amount(object, CREDIT_KEYS)),
     })
 }
@@ -263,10 +269,15 @@ pub struct TelemetrySnapshot {
     /// `outbound_reasoning` 返回 None）、「关闭思考」档被注入闸拦下。
     /// 请求日志的模型列用它给上游模型名带 `(等级)` 后缀。
     pub upstream_reasoning: String,
+    /// 实际发给上游的协议（空串 = 尚未选定上游或转发前已失败）。
+    pub upstream_protocol: String,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
     pub total_tokens: i64,
     pub cache_read_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_creation_1h_tokens: i64,
+    pub reasoning_tokens: i64,
     /// 上游按请求上报的**积分消耗**（WorkBuddy 的 `usage.credit`；`None` = 这一家
     /// 不提供该读数，落库为 NULL，前端显示「—」而不是 0）。
     ///
@@ -274,19 +285,15 @@ pub struct TelemetrySnapshot {
     /// 终态记账只保留最后那次上游 `usage` 里的值（与 prompt / completion 同源）。
     pub credit: Option<f64>,
     pub quota_channel: String,
-    /// 上游首帧到达的**绝对时刻**（毫秒 Unix 时间戳；None = 全程没有帧到达，
-    /// 例如转发前就失败 / 请求尚未开始下发）。
-    ///
-    /// 为什么存绝对时刻而不是相对耗时：采集点（响应流）与记账点（请求收尾）
-    /// 分布在两处，「请求开始时刻」只有记账点知道 —— 存绝对值让采集点完全
-    /// 不需要知道口径，减法在记账点做一次（`record_entry`），与 durationMs
-    /// 用同一个 `started_at`，两列的参考点不可能各说各话。
-    ///
-    /// 对应 OmniProxy 请求日志的 `ttfb_ms`（time to first byte）：它回答
-    /// 「上游多久开始吐内容」，把「等上游出首字」与「生成完整段内容」两段
-    /// 耗时分开 —— 只有 durationMs 时，一个 30 秒的请求看不出是上游慢
-    /// 还是内容长。
+    /// 上游首字/首帧到达的**绝对时刻**（毫秒 Unix 时间戳；流式场景由首个真实内容帧写入，
+    /// 非流式或空内容流退回传输首帧 `first_frame_at`）。
     pub first_response_at: Option<i64>,
+    /// 传输层首个字节到达的绝对时刻（仅作无内容增量时的首响兜底，不直接触发流式阶段）。
+    pub first_frame_at: Option<i64>,
+    /// 流式响应首个真实内容增量（正文/思考/工具调用）到达的绝对时刻。
+    pub first_content_at: Option<i64>,
+    /// 流式响应结束时由 `StreamTimingTracker` 提交的紧凑采样摘要。
+    pub stream_timing: Option<super::stream_timing::StreamTimingSummary>,
     /// 当前所处的转发阶段（见 [`LogPhase`]；槽位一建出来就是「连接中」）。
     ///
     /// 只在**在途**期间有意义：收尾记账不把它写进明细（终态行的 `phase` 列
@@ -326,6 +333,8 @@ pub struct TelemetrySnapshot {
     /// 见 `payload::send_body` 的说明：跨家降级时每个在范围内的家各处理一次，
     /// 合并计数才是「这次请求命中了什么」的正确读数。
     pub sensitive_hits: Vec<SensitiveHit>,
+    pub privacy_hits: Vec<PrivacyHit>,
+    pub privacy_reversible: bool,
     /// **每一次上游尝试的明细**（按发生顺序，与账号轮换链一一对应）。
     ///
     /// ── 为什么需要它（Agent2API 请求日志改造）───────────────────
@@ -366,6 +375,36 @@ pub struct SensitiveHit {
     pub word: String,
     /// 本次请求里命中的次数
     pub count: i64,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PrivacyHit {
+    pub kind: String,
+    pub count: i64,
+    pub action: String,
+    #[serde(default)]
+    pub restored: i64,
+}
+
+/// 把下游 / 上游协议标识归一到统一字面量，便于判定是否发生协议转换。
+pub fn normalize_protocol(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    match trimmed.as_str() {
+        "" => String::new(),
+        "chat" | "chat_completions" | "openai_chat" | "openai"
+        | "/chat/completions" | "/v1/chat/completions" => "chat_completions".to_string(),
+        "responses" | "openai_responses" | "/responses" | "/v1/responses" => "responses".to_string(),
+        "anthropic" | "messages" | "anthropic_messages" | "/messages" | "/v1/messages" => "anthropic".to_string(),
+        "gemini" | "antigravity_gemini" | ":generatecontent" | ":streamgeneratecontent" => "gemini".to_string(),
+        "images_generations" | "image_generations" | "/images/generations" | "/v1/images/generations" => "images_generations".to_string(),
+        "images_edits" | "image_edits" | "/images/edits" | "/v1/images/edits" => "images_edits".to_string(),
+        "images" | "openai_images" | "/images" => "images".to_string(),
+        "claude_cli" => "claude_cli".to_string(),
+        "ai_sdk_ndjson" => "ai_sdk_ndjson".to_string(),
+        "chatglm_snapshot" => "chatglm_snapshot".to_string(),
+        "proprietary" => "proprietary".to_string(),
+        _ => trimmed,
+    }
 }
 
 /// 按字符截断（超出部分用 `…` 收尾）。
@@ -425,6 +464,7 @@ struct LiveStamp {
     account_name: String,
     upstream_model: String,
     upstream_reasoning: String,
+    upstream_protocol: String,
     attempts: i64,
     /// 首响的**绝对时刻**（与快照同形，转换在 api 层做）
     first_response_at: Option<i64>,
@@ -441,6 +481,7 @@ struct LiveStamp {
     last_finished_at: Option<i64>,
     route_revision: u64,
     sensitive: usize,
+    privacy: usize,
 }
 
 impl LiveStamp {
@@ -452,6 +493,7 @@ impl LiveStamp {
             account_name: snapshot.account_name.clone(),
             upstream_model: snapshot.upstream_model.clone(),
             upstream_reasoning: snapshot.upstream_reasoning.clone(),
+            upstream_protocol: snapshot.upstream_protocol.clone(),
             attempts: snapshot.attempts,
             first_response_at: snapshot.first_response_at,
             phase: snapshot.phase,
@@ -464,6 +506,7 @@ impl LiveStamp {
             last_finished_at: last.and_then(|item| item.finished_at),
             route_revision: snapshot.route_revision,
             sensitive: snapshot.sensitive_hits.len(),
+            privacy: snapshot.privacy_hits.len(),
         }
     }
 }
@@ -510,6 +553,8 @@ pub struct RequestTelemetry {
     /// 轮询）手上只有 telemetry，令牌放这里它们才够得着；接线在入口 handler
     /// （`api::chat` / `api::protocol` 在 `record_started` 之后装入）。
     cancel: Mutex<Option<Arc<super::cancellation::CancelToken>>>,
+    /// 并发请求胜出分支的回传镜像：分支胜出后把后续流式用量/首字/错误同步回主请求遥测。
+    mirror: Mutex<Option<Arc<RequestTelemetry>>>,
 }
 
 impl Default for RequestTelemetry {
@@ -536,6 +581,7 @@ impl RequestTelemetry {
             capture: Mutex::new(None),
             live: Mutex::new(LiveWrite::default()),
             cancel: Mutex::new(None),
+            mirror: Mutex::new(None),
         }
     }
 
@@ -558,6 +604,123 @@ impl RequestTelemetry {
         telemetry.prompt_request = Mutex::new(self.prompt_request());
         telemetry.ensure_id(&super::request::new_request_id());
         telemetry
+    }
+
+    /// 并发请求单个分支的隔离遥测：独立 ReplayGuard 与独立取消令牌，不直接回写进行中行。
+    pub(crate) fn for_parallel_branch(
+        &self,
+        cancel: Arc<super::cancellation::CancelToken>,
+    ) -> Arc<Self> {
+        let mut telemetry = Self::new();
+        telemetry.model_key = self.model_key.clone();
+        telemetry.prompt_request = Mutex::new(self.prompt_request());
+        telemetry.ensure_id(&self.id());
+        telemetry.set_cancel_token(cancel);
+        Arc::new(telemetry)
+    }
+
+    fn mirror_target(&self) -> Option<Arc<RequestTelemetry>> {
+        self.mirror
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 并发请求某一路胜出后：把胜出分支的当前快照与全量尝试链合并到主请求遥测，
+    /// 并把胜出分支后续流式上报镜像回主遥测（确保 Token 用量/首字/错误完整归属主请求）。
+    pub(crate) fn adopt_parallel_winner(
+        self: &Arc<Self>,
+        winner: &Arc<Self>,
+        attempts: Vec<AttemptDetail>,
+        parallel_summary: Value,
+    ) {
+        let snap = winner.snapshot();
+        {
+            let mut guard = self.lock();
+            guard.provider = snap.provider;
+            guard.account_id = snap.account_id;
+            guard.account_name = snap.account_name;
+            guard.upstream_model = snap.upstream_model;
+            guard.upstream_reasoning = snap.upstream_reasoning;
+            guard.upstream_protocol = snap.upstream_protocol;
+            guard.quota_channel = snap.quota_channel;
+            if snap.prompt_tokens > 0 || snap.completion_tokens > 0 || snap.total_tokens > 0 || snap.credit.is_some() {
+                guard.prompt_tokens = snap.prompt_tokens;
+                guard.completion_tokens = snap.completion_tokens;
+                guard.total_tokens = snap.total_tokens;
+                guard.cache_read_tokens = snap.cache_read_tokens;
+                guard.cache_creation_tokens = snap.cache_creation_tokens;
+                guard.cache_creation_1h_tokens = snap.cache_creation_1h_tokens;
+                guard.reasoning_tokens = snap.reasoning_tokens;
+                guard.credit = snap.credit;
+            }
+            if guard.first_frame_at.is_none() {
+                guard.first_frame_at = snap.first_frame_at;
+            }
+            if guard.first_content_at.is_none() {
+                guard.first_content_at = snap.first_content_at;
+            }
+            if guard.first_response_at.is_none() {
+                guard.first_response_at = snap.first_response_at;
+            }
+            if guard.stream_timing.is_none() {
+                guard.stream_timing = snap.stream_timing;
+            }
+            guard.sensitive_hits = snap.sensitive_hits;
+            guard.privacy_hits = snap.privacy_hits;
+            guard.privacy_reversible = guard.privacy_reversible || snap.privacy_reversible;
+            guard.attempts = attempts.len().max(1) as i64;
+            guard.attempts_detail = attempts.into_iter().take(MAX_ATTEMPT_DETAILS).collect();
+            let mut route = guard.route.take().unwrap_or_else(|| serde_json::json!({}));
+            if let Some(obj) = route.as_object_mut() {
+                obj.insert("parallel".into(), parallel_summary);
+                if let Some(winner_route) = snap.route.as_ref().and_then(Value::as_object) {
+                    if let Some(picked) = winner_route.get("picked") {
+                        obj.insert("picked".into(), picked.clone());
+                    }
+                    if let Some(picked_cand) = winner_route.get("pickedCandidate") {
+                        obj.insert("pickedCandidate".into(), picked_cand.clone());
+                    }
+                }
+            }
+            guard.route = Some(route);
+            guard.route_revision = guard.route_revision.wrapping_add(1);
+            if guard.first_content_at.is_some() || guard.first_response_at.is_some() {
+                self.enter_phase(&mut guard, LogPhase::Streaming);
+            }
+            self.flush_live(&guard);
+        }
+        let mut mirror = winner
+            .mirror
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *mirror = Some(Arc::clone(self));
+    }
+
+    /// 并发请求所有尝试均失败时：把全部真实尝试与并发摘要写入主请求遥测。
+    pub(crate) fn record_parallel_all_failed(
+        &self,
+        attempts: Vec<AttemptDetail>,
+        parallel_summary: Value,
+    ) {
+        let mut guard = self.lock();
+        if let Some(last) = attempts.last() {
+            guard.provider = Some(last.provider.clone());
+            guard.account_id = last.account_id.clone();
+            guard.account_name = last.account.clone();
+            if !last.model.is_empty() {
+                guard.upstream_model = last.model.clone();
+            }
+        }
+        guard.attempts = attempts.len().max(1) as i64;
+        guard.attempts_detail = attempts.into_iter().take(MAX_ATTEMPT_DETAILS).collect();
+        let mut route = guard.route.take().unwrap_or_else(|| serde_json::json!({}));
+        if let Some(obj) = route.as_object_mut() {
+            obj.insert("parallel".into(), parallel_summary);
+        }
+        guard.route = Some(route);
+        guard.route_revision = guard.route_revision.wrapping_add(1);
+        self.flush_live(&guard);
     }
 
     /// 不进入统计快照或插件参数；调用方只能借用现有对象，不能替换它。
@@ -606,7 +769,8 @@ impl RequestTelemetry {
     }
 
     pub(super) fn response_started(&self) -> bool {
-        self.lock().first_response_at.is_some()
+        let guard = self.lock();
+        guard.first_response_at.is_some() || guard.first_frame_at.is_some()
     }
 
     /// 本条请求是否已被手动终止（循环顶的同步判据；令牌缺省时恒 false）
@@ -738,6 +902,7 @@ impl RequestTelemetry {
         guard.attempts += 1;
         guard.account_id = account_id.unwrap_or("").to_string();
         guard.account_name = account_name.to_string();
+        guard.upstream_protocol.clear();
         if !provider.is_empty() {
             guard.provider = Some(provider.to_string());
         }
@@ -933,6 +1098,27 @@ impl RequestTelemetry {
         self.flush_live(&guard);
     }
 
+    /// 记录「这一次尝试实际发给上游的协议」（覆盖式，最后一次为准）。
+    pub fn note_upstream_protocol(&self, protocol: &str) {
+        let normalized = normalize_protocol(protocol);
+        if normalized.is_empty() {
+            return;
+        }
+        let mut guard = self.lock();
+        if guard.upstream_protocol != normalized {
+            guard.upstream_protocol = normalized;
+            self.flush_live(&guard);
+        }
+    }
+
+    pub fn clear_upstream_protocol(&self) {
+        let mut guard = self.lock();
+        if !guard.upstream_protocol.is_empty() {
+            guard.upstream_protocol.clear();
+            self.flush_live(&guard);
+        }
+    }
+
     /// 上报一次 usage（覆盖式，最后一次为准；字段名兼容见 `extract_usage`）。
     ///
     /// **不做在途回写**：进行中行在前端不显示用量（`usageCell` 对进行中的行给空），
@@ -946,25 +1132,71 @@ impl RequestTelemetry {
         guard.completion_tokens = tokens.completion;
         guard.total_tokens = tokens.total;
         guard.cache_read_tokens = tokens.cache_read;
+        guard.cache_creation_tokens = tokens.cache_creation;
+        guard.cache_creation_1h_tokens = tokens.cache_creation_1h;
+        guard.reasoning_tokens = tokens.reasoning;
         guard.credit = tokens.credit;
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.report_usage(usage);
+        }
     }
 
-    /// 记一次「上游首帧已到达」。
-    ///
-    /// **首次为准**（与 note_error 相同、与 report_usage 相反）：首帧只有一次，
-    /// 重跑计数只会把「第一个字节什么时候到的」改写成「后来某次调用的时刻」。
-    /// 采集点在响应流上（Streaming 的 RecordingStream / 聚合的第一个 chunk），
-    /// 同一条流上会被反复调用，幂等性由这里的 None 判断保证。
-    ///
-    /// ── 阶段为什么不受「首次为准」限制 ──────────────────────────
-    /// 首帧事实只有一次（首响那一列），但阶段是**当前状态**：换号重试之后
-    /// 新的一轮同样要回到「响应中」。所以阶段切换在 if **之外** ——
-    /// 第二次及以后的首帧都该把阶段推回来（`enter_phase` 对同阶段是空操作，
-    /// 所以流式路径每帧的调用不会造成重复写库）。
+    /// 记一次「上游传输层首字节已到达」（仅作兜底，不提前锁死语义首字，也不切流式阶段）。
+    pub fn note_transport_frame(&self) {
+        let mut guard = self.lock();
+        if guard.first_frame_at.is_none() {
+            guard.first_frame_at = Some(logging::now_ms());
+        }
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.note_transport_frame();
+        }
+    }
+
+    /// 记一次「流式首个真实内容增量已到达」（跳过空壳与心跳事件）。
+    pub fn note_first_content(&self, at_ms: i64) {
+        let mut guard = self.lock();
+        if guard.first_content_at.is_none() {
+            guard.first_content_at = Some(at_ms);
+            guard.first_response_at = Some(at_ms);
+        }
+        if guard.first_frame_at.is_none() {
+            guard.first_frame_at = Some(at_ms);
+        }
+        self.enter_phase(&mut guard, LogPhase::Streaming);
+        self.flush_live(&guard);
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.note_first_content(at_ms);
+        }
+    }
+
+    /// 流结束时写入紧凑采样摘要（若摘要含语义首字，同步校准 `first_content_at` 与 `first_response_at`）。
+    pub fn commit_stream_timing(&self, summary: super::stream_timing::StreamTimingSummary) {
+        let mut guard = self.lock();
+        if let Some(at) = summary.first_content_at {
+            if guard.first_content_at.is_none() {
+                guard.first_content_at = Some(at);
+            }
+            guard.first_response_at = guard.first_content_at;
+        }
+        guard.stream_timing = Some(summary.clone());
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.commit_stream_timing(summary);
+        }
+    }
+
+    /// 记一次「上游首帧已到达」（非流式 JSON / 图片等无内容增量流的路径使用）。
     pub fn note_first_frame(&self) {
         let mut guard = self.lock();
+        let now = logging::now_ms();
+        if guard.first_frame_at.is_none() {
+            guard.first_frame_at = Some(now);
+        }
         if guard.first_response_at.is_none() {
-            guard.first_response_at = Some(logging::now_ms());
+            guard.first_response_at = Some(now);
         }
         // 阶段：首帧到了 → 响应中
         self.enter_phase(&mut guard, LogPhase::Streaming);
@@ -972,6 +1204,10 @@ impl RequestTelemetry {
         // 一秒内就有了）。**幂等**，所以每帧调到这里也只会触发一次回写 ——
         // 靠的是指纹闸（`flush_live`），不是这个 if
         self.flush_live(&guard);
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.note_first_frame();
+        }
     }
 
     /// 记一条中断 / 异常原因（成功请求不会被调用）。
@@ -990,6 +1226,10 @@ impl RequestTelemetry {
         let mut guard = self.lock();
         if guard.error.is_none() {
             guard.error = Some(message.to_string());
+        }
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.note_error(message);
         }
     }
 
@@ -1027,7 +1267,67 @@ impl RequestTelemetry {
             }
         }
         // 在途回写：脱敏命中在发送体处理那一刻就有值，不必等收尾
-        // （「敏」那枚标签因此能在转发期间就出现）
+        // （「替换」那枚标签因此能在转发期间就出现）
+        self.flush_live(&guard);
+    }
+
+    pub fn note_privacy_hits(&self, records: &[crate::server::core::privacy::PrivacyHitRecord]) {
+        if records.is_empty() {
+            return;
+        }
+        let mut guard = self.lock();
+        for rec in records {
+            let action = rec.action.as_str();
+            let count = rec.count as i64;
+            match guard
+                .privacy_hits
+                .iter_mut()
+                .find(|hit| hit.kind == rec.kind && hit.action == action)
+            {
+                Some(hit) => hit.count += count,
+                None => guard.privacy_hits.push(PrivacyHit {
+                    kind: rec.kind.clone(),
+                    count,
+                    action: action.to_string(),
+                    restored: 0,
+                }),
+            }
+        }
+        self.flush_live(&guard);
+    }
+
+    pub fn mark_privacy_reversible(&self) {
+        let mut guard = self.lock();
+        guard.privacy_reversible = true;
+    }
+
+    pub fn needs_privacy_restore(&self) -> bool {
+        self.lock().privacy_reversible
+    }
+
+    pub fn note_privacy_restored(&self, restored: &[(String, usize)]) {
+        if restored.is_empty() {
+            return;
+        }
+        let mut guard = self.lock();
+        for (kind, count) in restored {
+            let add = *count as i64;
+            let idx = guard
+                .privacy_hits
+                .iter()
+                .position(|hit| hit.kind == *kind && hit.action == "mask")
+                .or_else(|| guard.privacy_hits.iter().position(|hit| hit.kind == *kind));
+            if let Some(idx) = idx {
+                guard.privacy_hits[idx].restored += add;
+            } else {
+                guard.privacy_hits.push(PrivacyHit {
+                    kind: kind.clone(),
+                    count: 0,
+                    action: "mask".to_string(),
+                    restored: add,
+                });
+            }
+        }
         self.flush_live(&guard);
     }
 

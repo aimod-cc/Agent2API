@@ -221,6 +221,23 @@ impl ChatRequestPlan {
             policy: super::policy::ChatPolicy::default(),
         }
     }
+
+    /// 图片生成与编辑端点的请求计划（响应格式由 [`super::images::ImageResponseKind`] 决定）。
+    pub fn images(
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Value,
+        response: super::images::ImageResponseKind,
+    ) -> Self {
+        Self {
+            url,
+            headers,
+            body,
+            response: UpstreamResponse::Images(response),
+            reasoning: None,
+            policy: super::policy::ChatPolicy::default(),
+        }
+    }
 }
 
 /// 上游响应的协议（**请求体与响应必须同源**：这套标记由适配器在构造请求时
@@ -328,6 +345,64 @@ pub enum UpstreamErrorClass {
         /// 上游业务码（原样进 GatewayError 的 `upstream_code`）
         upstream_code: Option<i64>,
     },
+}
+
+/// 账号型网页搜索插件声明的能力边界（由 `web-search.capabilities` 返回）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebSearchCapability {
+    pub max_query_chars: usize,
+    pub supports_max_results: bool,
+    pub default_max_results: Option<usize>,
+    pub max_results_limit: Option<usize>,
+}
+
+impl WebSearchCapability {
+    /// 解析插件返回的 `web-search.capabilities` 元数据；旧版未申报条数参数时保持兼容关闭。
+    pub fn from_metadata(metadata: &Value) -> Option<Self> {
+        if metadata.get("version").and_then(Value::as_u64) != Some(1)
+            || metadata.get("search").and_then(Value::as_bool) != Some(true)
+        {
+            return None;
+        }
+        let max_query_chars = metadata
+            .get("max_query_chars")
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|value| (1..=16000).contains(value))?;
+        let supports_max_results = metadata
+            .get("supports_max_results")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let max_results_limit = if supports_max_results {
+            metadata
+                .get("max_results_limit")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|value| (1..=1000).contains(value))
+                .or(Some(10))
+        } else {
+            None
+        };
+        let default_max_results = if supports_max_results {
+            let limit = max_results_limit.unwrap_or(10);
+            Some(
+                metadata
+                    .get("default_max_results")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| usize::try_from(value).ok())
+                    .map(|value| value.clamp(1, limit))
+                    .unwrap_or_else(|| limit.min(10)),
+            )
+        } else {
+            None
+        };
+        Some(Self {
+            max_query_chars,
+            supports_max_results,
+            default_max_results,
+            max_results_limit,
+        })
+    }
 }
 
 /// 一次「可退避重试」的建议（见模块头扩展 1）。
@@ -516,6 +591,10 @@ pub trait ProviderAdapter: Send + Sync {
 
     fn supports_image_editing(&self) -> bool {
         false
+    }
+
+    fn web_search_capability(&self) -> Option<WebSearchCapability> {
+        None
     }
 
     fn forwards_images(&self) -> bool { false }
@@ -1962,6 +2041,10 @@ impl ProviderAdapter for BuiltinAdapter {
 
     fn supports_image_editing(&self) -> bool {
         adapter_for(self.0).supports_image_editing()
+    }
+
+    fn web_search_capability(&self) -> Option<WebSearchCapability> {
+        adapter_for(self.0).web_search_capability()
     }
 
     fn build_image_request_async<'a>(

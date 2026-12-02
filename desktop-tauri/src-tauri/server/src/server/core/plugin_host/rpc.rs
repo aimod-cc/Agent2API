@@ -172,6 +172,7 @@ pub struct RpcAdapter {
     stop_on_error: bool,
     image_editing: bool,
     image_models: Vec<Value>,
+    web_search: Option<crate::server::core::providers::adapter::WebSearchCapability>,
     /// `finish_reason` 拒答集合（握手时取回）。
     ///
     /// ── 为什么存的是 `&'static [&'static str]` 而不是 `Box<[...]>` ──
@@ -208,6 +209,7 @@ impl RpcAdapter {
             image_editing: false,
             image_models: info.default_models.into_iter()
                 .filter(crate::server::core::providers::images::model_is_image).collect(),
+            web_search: None,
             refusal_finishes: leak_slice(info.refusal_finishes),
             refusal_markers: leak_slice(info.refusal_markers),
         }
@@ -265,6 +267,20 @@ impl RpcAdapter {
             && self.host.options.wasm.as_ref().is_none_or(|options| options.allows("images.v1"));
         if !self.image_generation {
             self.image_models.clear();
+        }
+        if self.host.options.wasm.is_some() || self.host.options.script {
+            let mut params = self.with_account("");
+            if let Some(object) = params.as_object_mut() {
+                object.insert("action".into(), Value::String("web-search.capabilities".into()));
+                object.insert("payload".into(), Value::Object(serde_json::Map::new()));
+            }
+            let search = self
+                .control(proto::methods::gateway::ADMIN_ACTION, params)
+                .await
+                .ok()
+                .as_ref()
+                .and_then(crate::server::core::providers::adapter::WebSearchCapability::from_metadata);
+            self.web_search = search;
         }
     }
 
@@ -340,6 +356,8 @@ impl RpcAdapter {
         let usage_query = crate::server::core::usage_query::is_account_query(provider, &account);
         let query_deadline = crate::server::core::usage_query::account_query_deadline(provider, &account)
             .filter(|_| host.options.wasm.is_some());
+        let query_cancel = crate::server::core::usage_query::account_query_cancel(provider, &account);
+        let cancel = cancel.or_else(|| query_cancel.clone());
         let timeout = query_deadline.map_or(timeout, |deadline| timeout.min(deadline.saturating_duration_since(tokio::time::Instant::now())));
         let query_reservation = super::wasm::query_queue::capture(provider, &account, &method);
         let query_trace = crate::server::core::usage_query::diagnostics::capture(provider, &account);
@@ -353,13 +371,15 @@ impl RpcAdapter {
             let _lease = lease;
             crate::server::core::usage_query::diagnostics::scope(query_trace,
                 super::wasm::query_queue::scope(query_reservation,
-                crate::server::core::usage_query::scope_query_deadline(query_deadline,
-                    crate::server::core::usage_query::scope_account_query(provider, &account, usage_query,
-                        super::wasm::desktop_credentials::supplied_scope(supplied_credentials,
-                            super::wasm::desktop_credentials::import_scope(provider, desktop_selected,
-                                crate::server::core::runtime_capacity::caller_scope(capacity_caller,
-                                    crate::server::core::runtime_capacity::background_if(capacity_background,
-                                        host.call_coded_with_cancel(&method, params, timeout, cancel.as_ref()))),
+                crate::server::core::usage_query::scope_query_cancel(query_cancel,
+                    crate::server::core::usage_query::scope_query_deadline(query_deadline,
+                        crate::server::core::usage_query::scope_account_query(provider, &account, usage_query,
+                            super::wasm::desktop_credentials::supplied_scope(supplied_credentials,
+                                super::wasm::desktop_credentials::import_scope(provider, desktop_selected,
+                                    crate::server::core::runtime_capacity::caller_scope(capacity_caller,
+                                        crate::server::core::runtime_capacity::background_if(capacity_background,
+                                            host.call_coded_with_cancel(&method, params, timeout, cancel.as_ref()))),
+                                ),
                             ),
                         ),
                     ),
@@ -608,6 +628,12 @@ impl ProviderAdapter for RpcAdapter {
 
     fn supports_image_editing(&self) -> bool {
         self.metadata().image_editing
+    }
+
+    fn web_search_capability(
+        &self,
+    ) -> Option<crate::server::core::providers::adapter::WebSearchCapability> {
+        self.metadata().web_search.clone()
     }
 
     fn forwards_images(&self) -> bool { self.metadata().host.options.wasm.is_some() }
@@ -1463,7 +1489,7 @@ impl ProviderAdapter for RpcAdapter {
                 }
             };
 
-            let head = match first {
+            let mut head = match first {
                 super::StreamEvent::Head(head) => head,
                 // 与控制面还原同一状态/业务码；只有显式 provider_http 才交分类器。
                 super::StreamEvent::Done(Err(error)) => {
@@ -1539,6 +1565,20 @@ impl ProviderAdapter for RpcAdapter {
                 }
             };
 
+            let mut observed_protocol: Option<String> = None;
+            head.headers.retain(|name, value| {
+                if name.eq_ignore_ascii_case("x-agent2api-upstream-protocol") {
+                    if !value.trim().is_empty() {
+                        observed_protocol = Some(value.clone());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            if let Some(protocol) = observed_protocol.as_deref() {
+                telemetry.note_upstream_protocol(protocol);
+            }
             let conversation = opening.take().and_then(ErrorBodyScope::handoff_conversation);
             execution.finish_stream(id, head.status, stream, events, None, wire_model, telemetry, Some(head.headers), lease, conversation, workbuddy_failure, prepared_tools.and_then(|prepared| prepared.context))
                 .await
@@ -2206,7 +2246,16 @@ impl RpcAdapter {
             if strict::applies(self.id) {
                 return Err(strict::conversation(self.id, status, class, &error, response_headers.as_ref()));
             }
-            return Err(conversation_error(status, class, &error));
+            let mut failure = conversation_error(status, class, &error);
+            if failure.code.is_none() {
+                if let Some(code) = error.get("code").or_else(|| error.get("providerCode"))
+                    .or_else(|| error.pointer("/error/code")).and_then(Value::as_str)
+                    .filter(|text| !text.is_empty() && text.len() <= 256)
+                {
+                    failure.code = Some(code.to_string());
+                }
+            }
+            return Err(failure);
         }
 
         if self.id == "catpaw" && self.host.options.wasm.is_some()

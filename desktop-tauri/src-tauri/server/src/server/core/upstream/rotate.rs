@@ -230,7 +230,8 @@ fn select_target_account_sync(
     // 的计时由它维持。
     let settings = request_routing.settings;
     let ttl = routing::sticky_ttl_ms(settings.sticky);
-    let snap = service.route.snapshot_for_model(conv_key, keys.request_model(), now, ttl);
+    let mut snap = service.route.snapshot_for_model(conv_key, keys.request_model(), now, ttl);
+    service.route.merge_scoped_sunk(&accounts, keys, now, &mut snap.sunk);
     // 轮转游标只在「本请求的第一次选路」前进：429 顺延的后续选路沿用同一
     // 起点往后走，否则一条请求会连跳好几位。
     //
@@ -287,6 +288,7 @@ fn select_target_account_sync(
             cursor,
             provider_cursors: provider_cursors.as_ref(),
             sticky_account: snap.sticky_hit.as_deref(),
+            sticky_beats_order: settings.priority.sticky_beats_order(),
         },
     );
     // 粘性命中项没有排到第 1 位：这一次请求用不上它，照常消耗一格环位重排。
@@ -307,6 +309,7 @@ fn select_target_account_sync(
                 cursor,
                 provider_cursors: provider_cursors.as_ref(),
                 sticky_account: snap.sticky_hit.as_deref(),
+                sticky_beats_order: settings.priority.sticky_beats_order(),
             },
         );
     }
@@ -344,7 +347,7 @@ fn select_target_account_sync(
                 Some(decision),
             ));
         }
-        excluded.push(entry.id.clone());
+        excluded.push(crate::server::core::routing_groups::attempt_key(&entry.account));
     }
 
     let enabled: Vec<Value> = candidates
@@ -379,7 +382,7 @@ fn select_target_account_sync(
         ).with_route_snapshot(decision.clone()));
     }
 
-    if super::account_admission::all_busy(&candidates, &counts, tried_ids) {
+    if super::account_admission::all_busy(&candidates, &counts, &excluded) {
         return Err(GatewayError::with_status(503, "当前路由内的账号均已达到并发上限")
             .with_code("account_busy").with_route_snapshot(decision.clone()));
     }
@@ -519,6 +522,183 @@ fn select_target_account_sync(
         proxy_notice: None,
         decision: Some(decision),
     })
+}
+
+/// 并发请求的一轮实时选路快照。
+pub(super) struct ParallelCandidatesPlan {
+    /// 按当前路由排序（临期积分/余额/轮询/粘滞/冷却/熔断）排好的可用候选列表。
+    pub candidates: Vec<RouteTarget>,
+    /// 排在第 1 位的候选是否命中当前会话的健康粘滞绑定。
+    pub sticky_first: bool,
+    /// 完整路由决策快照（写入请求日志供回放查看）。
+    pub decision: Value,
+}
+
+/// 为并发请求规划当前可用候选清单（只读、可反复在补位前实时刷新）。
+/// `advance_rotation` 仅在本次请求的第一次规划时传 `true`，避免一次请求消耗多格轮换游标。
+pub(super) async fn plan_parallel_candidates(
+    service: &UpstreamService,
+    providers: &[&str],
+    keys: &routing::CooldownKeys<'_>,
+    excluded_ids: &[String],
+    conv_key: &str,
+    request_routing: &super::route_context::RequestRouting,
+    advance_rotation: bool,
+) -> ParallelCandidatesPlan {
+    let service = service.clone();
+    let providers: Vec<String> = providers.iter().map(|id| id.to_string()).collect();
+    let model = keys.request_model().to_string();
+    let excluded_ids = excluded_ids.to_vec();
+    let conv_key = conv_key.to_string();
+    let request_routing = request_routing.clone();
+    crate::server::core::blocking::run(move || {
+        let providers: Vec<&str> = providers.iter().map(String::as_str).collect();
+        plan_parallel_candidates_sync(
+            &service,
+            &providers,
+            &routing::CooldownKeys::new(&model),
+            &excluded_ids,
+            &conv_key,
+            &request_routing,
+            advance_rotation,
+        )
+    })
+    .await
+    .unwrap_or_else(|_| ParallelCandidatesPlan {
+        candidates: Vec::new(),
+        sticky_first: false,
+        decision: json!({}),
+    })
+}
+
+fn plan_parallel_candidates_sync(
+    service: &UpstreamService,
+    providers: &[&str],
+    keys: &routing::CooldownKeys<'_>,
+    excluded_ids: &[String],
+    conv_key: &str,
+    request_routing: &super::route_context::RequestRouting,
+    advance_rotation: bool,
+) -> ParallelCandidatesPlan {
+    let accounts = scoped_accounts(service, providers, keys.request_model(), None, Some(request_routing));
+    if accounts.is_empty() {
+        return ParallelCandidatesPlan {
+            candidates: Vec::new(),
+            sticky_first: false,
+            decision: json!({}),
+        };
+    }
+    let (candidates_pool, balance_blocked_ids) = filter_limiter_blocked(&accounts, keys, None);
+    let counts = request_connection_counts(service, excluded_ids, request_routing.group.is_some());
+    let now = logging::now_ms();
+    let settings = request_routing.settings;
+    let ttl = routing::sticky_ttl_ms(settings.sticky);
+    let mut snap = service.route.snapshot_for_model(conv_key, keys.request_model(), now, ttl);
+    service.route.merge_scoped_sunk(&accounts, keys, now, &mut snap.sunk);
+
+    let wants_rotation = advance_rotation && settings.strategy != config::RouteStrategy::Order;
+    let take_rotation = || match settings.strategy {
+        config::RouteStrategy::Rotate => (Some(service.route.rotate_take(keys.request_model())), None),
+        config::RouteStrategy::Provider => (
+            None,
+            Some(service.route.rotate_take_per_provider(
+                keys.request_model(),
+                &routing::provider_sizes(&candidates_pool),
+            )),
+        ),
+        config::RouteStrategy::Order => (None, None),
+    };
+    let (mut cursor, mut provider_cursors) = if wants_rotation && snap.sticky_hit.is_none() {
+        take_rotation()
+    } else {
+        (None, None)
+    };
+    let mut plan = routing::plan_route(
+        &accounts,
+        keys,
+        &counts,
+        excluded_ids,
+        now,
+        &routing::PlanMeta {
+            strategy: settings.strategy,
+            sunk: &snap.sunk,
+            resting: &snap.resting,
+            open: &snap.open,
+            limiter_blocked: &balance_blocked_ids,
+            cursor,
+            provider_cursors: provider_cursors.as_ref(),
+            sticky_account: snap.sticky_hit.as_deref(),
+            sticky_beats_order: settings.priority.sticky_beats_order(),
+        },
+    );
+    let sticky_first = snap.sticky_hit.as_deref().is_some_and(|hit| {
+        plan.ordered
+            .first()
+            .is_some_and(|entry| crate::server::core::routing_groups::attempt_key(&entry.account) == hit)
+    });
+    if wants_rotation && snap.sticky_hit.is_some() && !sticky_first {
+        (cursor, provider_cursors) = take_rotation();
+        plan = routing::plan_route(
+            &accounts,
+            keys,
+            &counts,
+            excluded_ids,
+            now,
+            &routing::PlanMeta {
+                strategy: settings.strategy,
+                sunk: &snap.sunk,
+                resting: &snap.resting,
+                open: &snap.open,
+                limiter_blocked: &balance_blocked_ids,
+                cursor,
+                provider_cursors: provider_cursors.as_ref(),
+                sticky_account: snap.sticky_hit.as_deref(),
+                sticky_beats_order: settings.priority.sticky_beats_order(),
+            },
+        );
+    }
+    let mut decision = decision_json(&plan, &settings, now);
+    decision["scope"] = Value::String(request_routing.scope.clone());
+    decision["configSnapshot"] = request_routing.json();
+    if let Some(blocked) = decision.get_mut("blocked").and_then(Value::as_array_mut) {
+        blocked.extend(
+            request_routing
+                .group_projection
+                .blocked
+                .iter()
+                .take(12usize.saturating_sub(blocked.len()))
+                .cloned(),
+        );
+    }
+    decision["blockedTotal"] = (plan.blocked.len() + request_routing.group_projection.blocked.len()).into();
+    if !conv_key.is_empty() {
+        decision["sessionId"] = Value::String(super::route_sticky::entry_id(conv_key, keys.request_model()));
+        if ttl > 0 {
+            decision["stickyId"] = decision["sessionId"].clone();
+        }
+    }
+
+    let mut targets = Vec::new();
+    for entry in &plan.ordered {
+        if let Some(picked_session) = service.store.get_session_by_id(&entry.id) {
+            let mut single_decision = decision.clone();
+            single_decision["picked"] = Value::String(entry.id.clone());
+            single_decision["pickedCandidate"] =
+                Value::String(crate::server::core::routing_groups::attempt_key(&entry.account));
+            targets.push(with_proxy_notice(
+                entry.account.clone(),
+                picked_session.proxy,
+                picked_session.proxy_error,
+                entry.id.clone(),
+                Some(single_decision),
+            ));
+        }
+    }
+    ParallelCandidatesPlan {
+        candidates: targets,
+        sticky_first,
+        decision,
+    }
 }
 
 /// 把 `plan.blocked`（以及排在队尾等槽位的「并发已满」）聚成一句可读文本。
@@ -878,7 +1058,8 @@ pub(super) fn pick_next_account(
     // 顺延不走粘性（粘住的是「答对了的账号」，刚失败的那个不该被粘回来）；
     // 空会话键使 sticky_lookup 直接返回 None，其余快照（垫底 / 休息 / 熔断）
     // 照常参与排序
-    let snap = service.route.snapshot("", now, 0);
+    let mut snap = service.route.snapshot("", now, 0);
+    service.route.merge_scoped_sunk(&candidates, keys, now, &mut snap.sunk);
     let meta = routing::PlanMeta {
         strategy: settings.strategy,
         sunk: &snap.sunk,
@@ -888,6 +1069,7 @@ pub(super) fn pick_next_account(
         cursor: None,
         provider_cursors: None,
         sticky_account: None,
+        sticky_beats_order: settings.priority.sticky_beats_order(),
     };
     let plan = routing::plan_route(&candidates, keys, &counts, tried_ids, now, &meta);
     if let Some(entry) = plan.ordered.into_iter().next() {
@@ -993,6 +1175,7 @@ fn decision_json(
     json!({
         "strategy": settings.strategy.as_str(),
         "sticky": settings.sticky.as_str(),
+        "priority": settings.priority.as_str(),
         "stickyHit": plan.sticky_hit,
         "picked": plan.ordered.first().map(|entry| entry.id.clone()).unwrap_or_default(),
         "ordered": plan.ordered.iter().take(DECISION_LIST_CAP).map(entry_json).collect::<Vec<_>>(),
@@ -1033,11 +1216,12 @@ fn filter_limiter_blocked(
     }
     let facts = crate::server::core::limiter::sources::facts();
     let counts = crate::server::core::limiter::counter::facts();
+    let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let now = logging::now_ms();
     let blocked_ids: std::collections::HashSet<String> = accounts
         .iter()
-        .filter(|account| crate::server::core::limiter::evaluate::blocked(
-            account, &keys.for_account(account), &facts, &counts, now,
+        .filter(|account| crate::server::core::limiter::evaluate::blocked_cached(
+            account, &keys.for_account(account), &facts, &counts, now, &mut free_cache,
         ))
         .map(crate::server::core::routing_groups::attempt_key)
         .collect();

@@ -111,7 +111,6 @@ impl Context {
                 self.desktop_launch.as_ref().ok_or_else(|| super::error("本机启动来源已失效"))?.validate(self)?;
                 Ok(result)
             }
-            "credentials.legacy.take" => super::legacy_credentials::take(self, &params),
             "credential.kiro.external.refresh" => super::external_refresh::invoke(self, &params).await,
             "crypto.deepseek.pow.solve" => super::deepseek_pow::solve(self, &params).await,
             "crypto.monkeycode.cap.solve" => super::monkeycode_cap::solve(self, &params).await,
@@ -403,6 +402,15 @@ impl Context {
                 if params["body"].as_str().is_some_and(|body| body.len() > super::MAX_MESSAGE) {
                     return Err(super::error("插件请求体过大"));
                 }
+                if !websocket
+                    && self.conversation.is_some()
+                    && !self.upstream_protocol_explicit
+                    && params["method"].as_str().unwrap_or("GET").eq_ignore_ascii_case("POST")
+                {
+                    if let Some(inferred) = infer_upstream_protocol_from_url(text(&params, "url")) {
+                        self.note_upstream_protocol(inferred, false);
+                    }
+                }
                 let id = format!("wasm-{}", crate::server::core::protocol::random_id("net"));
                 // 沿用旧入口：这些字段始终由宿主覆盖；绝对 deadline 只走 Rust 类型，不读 JSON。
                 params["id"] = json!(id);
@@ -418,6 +426,8 @@ impl Context {
                     result
                 } else {
                     if let Some((result, handle)) = self.workbuddy_http(&params, deadline).await? {
+                        let id = handle.id().to_string();
+                        self.attach_http_rejection_observer(&id, &result);
                         return self.keep_http(result, handle, deadline);
                     }
                     if let Some((result, handle)) = self.doubao_http(&params, deadline).await? {
@@ -430,13 +440,17 @@ impl Context {
                         let body = super::http::body(self, &params, deadline)?;
                         deadline.check()?;
                         self.guard_http_submission(&params)?;
-                        let (result,handle) = script::open_pinned_body(&params, body, client, deadline.cap_at(self.call_deadline)).await?;
+                        let opened = script::open_pinned_body(&params, body, client, deadline.cap_at(self.call_deadline)).await;
+                        self.finish_http_submission(&opened);
+                        let (result, handle) = opened?;
                         return self.keep_http(result,handle,deadline);
                     }
                     let body = super::http::body(self, &params, deadline)?;
                     deadline.check()?;
                     self.guard_http_submission(&params)?;
-                    let (result, handle) = script::open_body_with_policy(&params, body, self.system_proxy_when_unset, deadline).await?;
+                    let opened = script::open_body_with_policy(&params, body, self.system_proxy_when_unset, deadline).await;
+                    self.finish_http_submission(&opened);
+                    let (result, handle) = opened?;
                     self.keep_http(result, handle, deadline)
                 }
             }
@@ -446,6 +460,7 @@ impl Context {
                     Some(handle) => handle.read().await,
                     None => Err(super::error("当前调用的 HTTP 连接已结束")),
                 };
+                self.observe_http_rejection(&id, &result);
                 if let (Some(turn),Ok(value)) = (&mut self.doubao_turn,&result) {
                     if let Err(error) = super::doubao_turn::observe(turn,&id,value) { self.forget_http(&id); return Err(error); }
                 }
@@ -480,6 +495,12 @@ impl Context {
                 sink.events.send(super::super::StreamEvent::Head(proto::StreamHead {
                     status, headers: headers.into_iter().collect(), upstream: proto::UpstreamKind::Chat,
                 })).map_err(|_| super::error("下游请求已结束"))?;
+                if self.conversation.is_some() && !self.upstream_protocol_noted {
+                    self.note_upstream_protocol("proprietary", false);
+                }
+                if (200..400).contains(&status) {
+                    self.confirm_stream_started();
+                }
                 self.head_sent = true;
                 Ok(Value::Null)
             }
@@ -501,5 +522,28 @@ impl Context {
             }
             _ => Err(proto::WireError::with_code("插件请求了未支持的主程序能力", proto::WireError::NO_METHOD)),
         }
+    }
+}
+
+fn infer_upstream_protocol_from_url(raw: &str) -> Option<&'static str> {
+    let parsed = url::Url::parse(raw).ok()?;
+    let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
+    if path.ends_with("/chat/completions") {
+        Some("chat_completions")
+    } else if path.ends_with("/responses") {
+        Some("responses")
+    } else if path.ends_with("/messages") {
+        Some("anthropic")
+    } else if path.contains(":streamgeneratecontent")
+        || path.contains(":generatecontent")
+        || path.ends_with("/generatecontent")
+    {
+        Some("gemini")
+    } else if path.ends_with("/images/generations") {
+        Some("images_generations")
+    } else if path.ends_with("/images/edits") {
+        Some("images_edits")
+    } else {
+        None
     }
 }

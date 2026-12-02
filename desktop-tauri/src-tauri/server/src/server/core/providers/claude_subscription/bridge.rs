@@ -33,6 +33,7 @@ pub(super) async fn forward(
     stream: bool,
     telemetry: &Arc<RequestTelemetry>,
 ) -> Result<ForwardOutcome, GatewayError> {
+    telemetry.note_upstream_protocol("claude_cli");
     let link = accounts::load(store, account)?;
     link.check_profile()?;
     let mut request = Request::parse(body)?;
@@ -92,7 +93,11 @@ pub(super) async fn forward(
         Output::Failed(error) => return Err(error),
         other => other,
     };
-    telemetry.note_first_frame();
+    if stream {
+        telemetry.note_transport_frame();
+    } else {
+        telemetry.note_first_frame();
+    }
     let id = format!("chatcmpl-{}", process::token()?);
     if stream {
         Ok(ForwardOutcome::Stream {
@@ -224,7 +229,7 @@ impl Stream for ClaudeStream {
                 Poll::Ready(Some(Err(std::io::Error::other("Claude 回复在完整终帧前中断"))))
             }
             Poll::Ready(Some(Output::Delta(delta))) => {
-                self.telemetry.note_first_frame();
+                self.telemetry.note_transport_frame();
                 Poll::Ready(Some(Ok(self.frame(delta, None, None))))
             }
             Poll::Ready(Some(Output::Done(reply))) => {

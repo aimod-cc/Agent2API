@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use agent2api_provider_protocol as proto;
 
-use super::install::{self, InstalledPack, PackRegistry, PackSummary, SignatureState};
+use super::install::{self, InstalledPack, PackInstallSource, PackRegistry, PackSummary, SignatureState};
 
 // 安装与下载共用有限的 ZIP 硬上限；解压总量与文件数仍由 install 独立限制。
 pub(crate) const MAX_PACK_BYTES: usize = 24 * 1024 * 1024;
@@ -22,6 +22,7 @@ pub struct PreparedPack {
     sha256: String,
     signed: bool,
     artifact: Option<Arc<provenance::VerifiedArtifact>>,
+    source: Option<PackInstallSource>,
 }
 
 impl Drop for PreparedPack {
@@ -101,6 +102,7 @@ pub fn prepare(
             sha256: install::sha256_hex(bytes),
             signed: signature.is_signed(),
             artifact,
+            source: None,
         })
     })();
     if prepared.is_err() {
@@ -111,11 +113,42 @@ pub fn prepare(
 
 impl PreparedPack {
     pub fn id(&self) -> &str { &self.manifest.id }
+    pub fn name(&self) -> &str { super::pack_view::display_name(&self.manifest.name) }
+    pub fn version(&self) -> &str { &self.manifest.version }
+    pub fn sha256(&self) -> &str { &self.sha256 }
+    pub fn signed(&self) -> bool { self.signed }
+    pub fn homepage(&self) -> Option<String> { self.manifest.homepage.clone() }
+    pub fn providers(&self) -> &[proto::PackProvider] { &self.manifest.providers }
+
+    pub fn with_source(mut self, source: PackInstallSource) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    pub fn description(&self) -> String {
+        std::fs::read_to_string(self.staging.join("pack.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value["description"].as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+
+    pub fn wasm_permissions(&self) -> (Vec<String>, Vec<String>, bool) {
+        match super::wasm::manifest::read(&self.staging, &self.manifest) {
+            Ok(Some(options)) => (
+                options.manifest.origins,
+                options.manifest.requires,
+                options.manifest.verified,
+            ),
+            _ => (Vec::new(), Vec::new(), false),
+        }
+    }
 
     pub(crate) fn preview(&self) -> serde_json::Value {
         let registry = PackRegistry::load();
         let previous = registry.packs.iter().find(|pack| pack.id == self.manifest.id);
         let record = self.record(&registry);
+        let (origins, requires, verified) = self.wasm_permissions();
         serde_json::json!({
             "id": self.manifest.id,
             "name": super::pack_view::display_name(&self.manifest.name),
@@ -125,6 +158,9 @@ impl PreparedPack {
             "previousVersion": previous.map(|pack| &pack.version),
             "enabled": record.enabled,
             "providers": self.manifest.providers,
+            "origins": origins,
+            "requires": requires,
+            "verified": verified,
         })
     }
 
@@ -140,7 +176,14 @@ impl PreparedPack {
                 .unwrap_or(provider.default_enabled);
             (id, enabled)
         }).collect();
-        InstalledPack {
+        let source = self.source.clone().or_else(|| {
+            if self.signed {
+                Some(PackInstallSource::Official)
+            } else {
+                Some(PackInstallSource::Local)
+            }
+        });
+        let mut pack = InstalledPack {
             id: self.manifest.id.clone(), version: self.manifest.version.clone(),
             enabled: previous.map(|pack| pack.enabled).unwrap_or(true)
                 && self.manifest.providers.iter().any(|provider|
@@ -149,7 +192,10 @@ impl PreparedPack {
             entry: self.entry.clone(), sha256: self.sha256.clone(), signed: self.signed,
             installed_at: crate::server::logging::now_ms(),
             manifest_providers: self.manifest.providers.clone(),
-        }
+            source,
+        };
+        pack.normalize_single_provider();
+        pack
     }
 
     pub fn install(self) -> Result<PackSummary, String> {
@@ -183,6 +229,21 @@ impl PreparedPack {
             return Err(format!("提供商 {} 已由脚本插件接管，请先停用对应脚本插件", provider.id));
         }
         let record = self.record(&registry);
+        if let Some(previous) = registry.packs.iter().find(|pack| pack.id == self.manifest.id) {
+            let existing_source = previous.effective_source();
+            let incoming_source = record.effective_source();
+            if matches!(existing_source, PackInstallSource::Official)
+                && !matches!(incoming_source, PackInstallSource::Official | PackInstallSource::Local)
+            {
+                return Err("该插件已由官方来源安装，不能从第三方来源覆盖更新；如需更换来源请先卸载原插件".to_string());
+            }
+            if !matches!(incoming_source, PackInstallSource::Local)
+                && !matches!(existing_source, PackInstallSource::Local)
+                && !existing_source.same_origin(&incoming_source)
+            {
+                return Err("该插件已由其他来源安装，不能跨来源直接覆盖；如需更换来源请先卸载原插件".to_string());
+            }
+        }
         // 准备失败不撤销；开始目录/登记变更前再次核对原ZIP事实，并永久关闭旧代次。
         if let Some(artifact) = &self.artifact { artifact.recheck(&self.staging)?; }
         let change = change.unwrap_or_else(|| provenance::begin_file_change(&self.manifest.id));

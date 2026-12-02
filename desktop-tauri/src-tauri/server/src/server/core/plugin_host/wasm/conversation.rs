@@ -3,10 +3,11 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 
-mod ordinary_http;
+pub(super) mod ordinary_http;
 mod catpaw_material;
 pub(super) use catpaw_material::CatPawMaterial;
 pub(in crate::server::core::plugin_host) use ordinary_http::{WorkBuddyExecution, WORKBUDDY_MAX_BODY};
+pub(in crate::server::core::plugin_host::wasm) use ordinary_http::HttpRejectionObserver;
 mod source_ref;
 mod task_call;
 pub(super) use source_ref::{SourceGate, SourceRef};
@@ -128,7 +129,7 @@ impl ConversationOwner {
         host: &Arc<Host>,
         provider: &str,
         account: &str,
-        telemetry: &RequestTelemetry,
+        telemetry: &Arc<RequestTelemetry>,
         egress: Result<EgressSelection, EgressError>,
     ) -> Result<(Self, ConversationCall), GatewayError> {
         let request = telemetry.id();
@@ -191,6 +192,7 @@ impl ConversationOwner {
             output: output.clone(),
             signal: signal.clone(),
             egress,
+            telemetry: Arc::downgrade(telemetry),
             provider: provider.to_string(),
             account: account.to_string(),
             request,
@@ -256,6 +258,7 @@ pub(in crate::server::core::plugin_host) struct ConversationCall {
     // 锁顺序：Signal → Host生命周期 → Runtime只读 → Table → ScopeGate → Record → replay。
     signal: Arc<Signal>,
     egress: Result<Arc<ConversationEgress>, EgressError>,
+    telemetry: Weak<RequestTelemetry>,
     provider: String,
     account: String,
     request: String,
@@ -268,6 +271,12 @@ pub(in crate::server::core::plugin_host) struct ConversationCall {
 
 impl ConversationCall {
     pub(super) fn request_id(&self) -> &str { &self.request }
+
+    pub(super) fn note_upstream_protocol(&self, protocol: &str) {
+        if let Some(telemetry) = self.telemetry.upgrade() {
+            telemetry.note_upstream_protocol(protocol);
+        }
+    }
 
     pub(super) fn capacity_caller(&self) -> &str { &self.capacity_caller }
 

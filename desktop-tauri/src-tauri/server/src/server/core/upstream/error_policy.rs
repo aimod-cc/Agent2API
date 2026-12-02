@@ -1,17 +1,18 @@
 use serde_json::{json, Value};
 
-use crate::server::config::error_policy::{self as config, CooldownMode, CooldownScope, ErrorAction, ErrorKind, ErrorRule};
+use crate::server::config::error_policy::{self as config, CooldownMode, CooldownScope, DeclaredErrorPolicy, ErrorAction, ErrorKind, ErrorRule, RuleSource};
 use crate::server::core::providers::adapter::UpstreamErrorClass;
 use crate::server::errors::GatewayError;
 use crate::server::logging;
 
 #[path = "error_policy_evidence.rs"]
 mod evidence;
-pub(super) use evidence::{detail, gateway_class};
+pub(super) use evidence::{detail, gateway_class, reset as reset_from_body};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ErrorDecision {
     pub rule: ErrorRule,
+    pub rule_source: RuleSource,
     pub kind: ErrorKind,
     pub action: ErrorAction,
     pub scope: CooldownScope,
@@ -30,7 +31,8 @@ impl ErrorDecision {
     pub fn refreshes(&self) -> bool { !self.hard_stop && self.action == ErrorAction::RefreshThenSwitch }
     pub fn switches(&self) -> bool { !self.hard_stop && self.action != ErrorAction::ReturnError }
     pub fn skips_provider(&self) -> bool { self.scope == CooldownScope::Provider || self.action == ErrorAction::SwitchProvider }
-    pub fn cooldown(&self) -> bool { self.rule.cooldown != CooldownMode::None && !self.hard_stop }
+    pub fn deprioritizes(&self) -> bool { !self.hard_stop && self.rule.cooldown == CooldownMode::Deprioritize }
+    pub fn cooldown(&self) -> bool { !self.hard_stop && !matches!(self.rule.cooldown, CooldownMode::None | CooldownMode::Deprioritize) }
     pub(crate) fn cooldown_rule(&self, settings: &config::ErrorSettings) -> Option<ErrorRule> {
         if !self.cooldown() { return None; }
         let mut rule = self.rule.clone();
@@ -55,36 +57,66 @@ pub(crate) fn decide(provider: &str, model: &str, class: &UpstreamErrorClass, st
 
 pub(crate) fn decide_with(snapshot: &config::ErrorPolicySnapshot, provider: &str, model: &str, class: &UpstreamErrorClass,
     status: u16, body: &Value, local: bool, explicit_stop: bool) -> ErrorDecision {
+    let declared = crate::server::core::plugin_host::error_rules::for_provider(provider);
+    decide_with_declared(snapshot, &declared, provider, model, class, status, body, local, explicit_stop)
+}
+
+pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, declared: &DeclaredErrorPolicy,
+    provider: &str, model: &str, class: &UpstreamErrorClass,
+    status: u16, body: &Value, local: bool, explicit_stop: bool) -> ErrorDecision {
     let settings = &snapshot.settings;
-    let code = evidence::machine_code(body);
-    let mut kind = evidence::kind(provider, class, status, &code);
-    // 429/402 里包着的「积分/余额/套餐」按文案还原（见 `evidence::resource_kind`）：
+    let codes = evidence::candidate_codes(body);
+    let code = codes.first().cloned().unwrap_or_default();
+    let code_refs: Vec<&str> = codes.iter().map(String::as_str).collect();
+    // 「会话槽位已满」按文案先认出来：CodeArts 这类家按同时进行的对话数限流，
+    // 超了回 400「Concurrent chats have reached the upper limit」，插件把它归成
+    // 409 送进来。它既不是「请求有误」也不是「账号没权限」，换一个账号立刻能答，
+    // 所以归成限流（换账号 + 账号级冷却），而不是硬终止（见 `evidence::capacity_full`）。
+    let capacity_full = evidence::capacity_full(body, &code);
+    let classified = evidence::match_classification(&declared.classifications, status, &codes);
+    let mut kind = evidence::kind(provider, class, status, &code, &codes, &declared.classifications);
+    if (kind == ErrorKind::Unknown || (matches!(status, 400 | 403 | 409) && kind == ErrorKind::BadRequest))
+        && !(local && matches!(code.as_str(), "bad_params" | "plugin_request_too_large" | "web_tools_invalid_request"))
+    {
+        if let Some(inferred) = settings.infer_exception_kind(&declared.rules, status, &code_refs, provider, model) {
+            kind = inferred;
+        }
+    }
+    let classified_specific = classified.is_some_and(|item| {
+        !item.codes.is_empty() && !matches!(item.kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Unknown)
+    });
+    if !local && !classified_specific
+        && matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Unknown)
+        && evidence::balance_message_signal(body, class)
+    {
+        kind = ErrorKind::Balance;
+    }
+    // 429/402 里包着的「积分/余额/套餐」按文案再还原一次（见 `evidence::resource_kind`）：
     // 这类是账号级资源耗尽，方向是「排掉这个账号、换下一家」，而不是「等一会儿
     // 在同一账号重试」。不还原的话，路由组会拿同一个账号换着成员模型再撞一次。
     if matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Balance | ErrorKind::Unknown) {
         if let Some(actual) = evidence::resource_kind(body.get("message").and_then(Value::as_str).unwrap_or("")) { kind = actual; }
     }
-    // ── 上游「会话槽位已满」按限流处置 ─────────────────────────
-    // 文案证据优先于状态码：CodeArts 这类家按同时进行的对话数限流，超了回
-    // 400「Concurrent chats have reached the upper limit」，插件把它归成 409
-    // 送进来。它既不是「请求有误」也不是「账号没权限」，换一个账号立刻能答，
-    // 所以按限流走：换账号 + 账号级冷却，而不是硬终止（详见
-    // `evidence::capacity_full`）。
-    let capacity_full = evidence::capacity_full(body, &code);
     if capacity_full { kind = ErrorKind::RateLimit; }
-    let mut rule = settings.resolve(kind, status, &code, provider, model).clone();
+    let (resolved, rule_source) = settings.resolve_with(&declared.rules, kind, status, &code_refs, provider, model);
+    let mut rule = resolved.clone();
     let upstream_scope = evidence::scope(body);
     let mut scope = match (rule.scope, upstream_scope) {
         (_, CooldownScope::Provider) => CooldownScope::Provider,
         (CooldownScope::Auto | CooldownScope::Model, CooldownScope::Account) => CooldownScope::Account,
-        (CooldownScope::Auto, _) => upstream_scope,
+        (CooldownScope::Auto, _) => {
+            if upstream_scope == CooldownScope::Model {
+                classified.and_then(|c| c.scope).unwrap_or(upstream_scope)
+            } else {
+                upstream_scope
+            }
+        }
         (scope, _) => scope,
     };
     let account_model = matches!(code.as_str(), "account_model_unavailable" | "account_model_permissions_unknown" | "model_not_available_for_account");
-    // 「请求有误 / 内容被拒」不再写死成硬终止（#644）：默认它们也换号，
-    // 因为换一家/换一个账号的审核与参数兼容性仍可能不同。想让它们直接回到
-    // 下游，用例外名单（`overrides` 里的 `ReturnError`）显式表达。
-    let hard_stop = explicit_stop || evidence::hard_stop(status, &code);
+    let hard_stop = explicit_stop
+        || evidence::hard_stop(status, &code, &codes)
+        || (rule_source != RuleSource::Override && classified.is_some_and(|c| c.hard_stop));
     let mut action = if hard_stop { ErrorAction::ReturnError } else { rule.action };
     // 没有拿到上游响应（status 0）= 链路/本地问题：换账号解决不了，避免把
     // 整个候选队列当成「试错池」白打一遍。
@@ -129,12 +161,12 @@ pub(crate) fn decide_with(snapshot: &config::ErrorPolicySnapshot, provider: &str
             reset_at = Some(reset_at.unwrap_or(*at).max(*at));
         }
     }
+    let exception = rule_source != RuleSource::Global;
     // 槽位满没有「几点恢复」可依（上游只让你自己腾位置）：先给 30 秒，让这个
     // 账号退出轮转。到期回来再试；仍满就再让位 —— 比默认的 10 分钟限流冷却
     // 短，比「原地撞下一堵墙」稳。
     if capacity_full && reset_at.is_none() { reset_at = Some(now + 30_000); }
-    let exception = settings.overrides.iter().any(|item| item.id == rule.id);
-    ErrorDecision { rule, kind, action, scope, reset_at, hard_stop, exception, capacity: capacity_full, model: model.to_string(),
+    ErrorDecision { rule, rule_source, kind, action, scope, reset_at, hard_stop, exception, capacity: capacity_full, model: model.to_string(),
         interval_ms: settings.interval_seconds.saturating_mul(1000), floor_ms: if matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota) {
             settings.cooldown_floor_seconds.saturating_mul(1000)
         } else { 0 } }
@@ -186,7 +218,8 @@ pub(super) fn plugin_stops(_provider: &str, policy: &crate::server::core::provid
     _class: &UpstreamErrorClass, status: u16, body: &Value) -> bool {
     if !policy.stop { return false; }
     let code = evidence::machine_code(body);
-    policy.stop_switching || evidence::hard_stop(status, &code)
+    let codes = evidence::candidate_codes(body);
+    policy.stop_switching || evidence::hard_stop(status, &code, &codes)
 }
 
 pub(super) fn attach(error: &mut GatewayError, decision: &ErrorDecision) {
@@ -203,18 +236,46 @@ pub(crate) fn note(telemetry: &super::usage::RequestTelemetry, decision: &ErrorD
         ErrorAction::RefreshThenSwitch => "续期一次，失败再换号", ErrorAction::SwitchProvider => "跳过提供商",
         ErrorAction::ReturnError => "直接返回错误",
     };
-    telemetry.note_error_policy(json!({ "ruleId": decision.rule.id, "ruleName": decision.rule.name,
-        "kind": decision.kind, "action": decision.action, "scope": decision.scope,
-        "resetAt": decision.reset_at, "timeSource": if !decision.cooldown() { "none" } else if decision.reset_at.is_some() { "upstream" } else { "fallback" },
-        "exception": decision.exception, "reason": reason.unwrap_or(action) }));
+    let time_source = if decision.deprioritizes() {
+        "sink"
+    } else if !decision.cooldown() {
+        "none"
+    } else if decision.reset_at.is_some() {
+        "upstream"
+    } else {
+        "fallback"
+    };
+    telemetry.note_error_policy(json!({
+        "ruleId": decision.rule.id,
+        "ruleName": decision.rule.name,
+        "source": decision.rule_source,
+        "kind": decision.kind,
+        "action": decision.action,
+        "scope": decision.scope,
+        "cooldownMode": decision.rule.cooldown,
+        "resetAt": decision.reset_at,
+        "timeSource": time_source,
+        "exception": decision.exception,
+        "reason": reason.unwrap_or(action)
+    }));
 }
 
 pub(super) fn remember_cooldown(service: &super::UpstreamService, settings: &config::ErrorSettings, account_id: &str, model: &str,
     error: &GatewayError, decision: &ErrorDecision) -> Option<Value> {
     if account_id.is_empty() { return None; }
     let rule = decision.cooldown_rule(settings)?;
-    crate::server::core::blocking::in_place(|| service.store.mark_policy_cooldown(account_id, model, decision.scope,
-        error.status_code, error.upstream_code, decision.reset_at, &error.message, &rule, decision.floor_ms))
+    let balance_baseline = if decision.kind == ErrorKind::Balance && decision.scope == CooldownScope::Account {
+        crate::server::core::usage_records::balance_facts()
+            .get(account_id)
+            .and_then(|fact| fact.remaining)
+            .filter(|value| value.is_finite())
+    } else {
+        None
+    };
+    crate::server::core::blocking::in_place(|| service.store.mark_policy_cooldown_with_baseline(
+        account_id, model, decision.scope, error.status_code, error.upstream_code,
+        decision.reset_at, &error.message, &rule, decision.floor_ms, balance_baseline,
+    ))
 }
 
 pub(super) fn exclude_provider(service: &super::UpstreamService, providers: &[&str], model: &str, provider: &str,

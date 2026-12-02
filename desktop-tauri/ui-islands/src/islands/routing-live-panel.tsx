@@ -5,6 +5,8 @@ import { formatDuration, RouteIcon, stickyLabel, strategyLabel } from './routing
 import { RoutingStateText } from './routing-state-text'
 import type { RouteEntry, RoutePreview } from './routing-types'
 
+const LIVE_PAGE_SIZE = 50
+
 /** 服务端只读预演；紧凑摘要与完整候选共用同一结果。 */
 export function RoutingLivePanel({ workspace, model, loading, error, dirty, globalScope, modelsAvailable, onOpenScope, onRefresh, preview = false, compact = false }: {
   workspace: Pick<RoutePreview, 'customized' | 'queue'> | null
@@ -20,15 +22,28 @@ export function RoutingLivePanel({ workspace, model, loading, error, dirty, glob
   onRefresh(): void
 }) {
   const [now, setNow] = React.useState(() => Date.now())
-  React.useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [])
+  const [shownAvailable, setShownAvailable] = React.useState(LIVE_PAGE_SIZE)
+  const [shownBlocked, setShownBlocked] = React.useState(LIVE_PAGE_SIZE)
 
   const customized = Boolean(workspace?.customized)
   const queue = workspace?.queue
   const available = queue?.ordered || []
   const blocked = queue?.blocked || []
+  const hasFutureReset = available.some(entry => Boolean(entry.resetAt && entry.resetAt > now))
+    || blocked.some(entry => Boolean(entry.resetAt && entry.resetAt > now))
+
+  React.useEffect(() => {
+    setShownAvailable(LIVE_PAGE_SIZE)
+    setShownBlocked(LIVE_PAGE_SIZE)
+  }, [model])
+
+  React.useEffect(() => {
+    if (!hasFutureReset) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now())
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [hasFutureReset])
   const next = available[0]
   const badge = preview ? { dot: 'warning' as const, text: t('草稿预演') } : dirty
     ? { dot: 'warning' as const, text: t('按已保存配置') }
@@ -103,26 +118,38 @@ export function RoutingLivePanel({ workspace, model, loading, error, dirty, glob
 
       {available.length ? <>
         <div className='routing-live-subhead'><span>{t('可用候选')}</span><span>{available.length}</span></div>
-        <div className='routing-live-list'>{available.map((entry, index) => <div className='routing-live-row' key={entry.candidateId || `${entry.memberId || ''}:${entry.id}`}>
+        <div className='routing-live-list'>{available.slice(0, shownAvailable).map((entry, index) => <div className='routing-live-row' key={entry.candidateId || `${entry.memberId || ''}:${entry.id}`}>
           <span className='routing-live-rank'>{index + 1}</span>
           <div className='routing-live-main'>
             <div className='routing-live-title'><b>{entry.name}</b><RoutingStateText state={entry.state} /></div>
             <p className='routing-live-row-reason'>{entry.reason}</p>
           </div>
           {side(entry)}
-        </div>)}</div>
+        </div>)}
+          {available.length > shownAvailable ? <div className='flex justify-center py-1.5'>
+            <Button variant='ghost' size='sm' onClick={() => setShownAvailable(count => count + LIVE_PAGE_SIZE)}>
+              {t('加载更多（已显示 {shown} / {total}）', { shown: Math.min(shownAvailable, available.length), total: available.length })}
+            </Button>
+          </div> : null}
+        </div>
       </> : null}
 
       {blocked.length ? <>
         <div className='routing-live-subhead'><span>{t('被跳过')}</span><span>{blocked.length}</span></div>
-        <div className='routing-live-list'>{blocked.map(entry => <div className='routing-live-row is-blocked' key={entry.candidateId || `${entry.memberId || ''}:${entry.id}`}>
+        <div className='routing-live-list'>{blocked.slice(0, shownBlocked).map(entry => <div className='routing-live-row is-blocked' key={entry.candidateId || `${entry.memberId || ''}:${entry.id}`}>
           <span className='routing-live-rank'>–</span>
           <div className='routing-live-main'>
             <div className='routing-live-title'><b>{entry.name}</b><RoutingStateText state={entry.state} /></div>
             <p className='routing-live-row-reason'>{entry.reason}</p>
           </div>
           {side(entry)}
-        </div>)}</div>
+        </div>)}
+          {blocked.length > shownBlocked ? <div className='flex justify-center py-1.5'>
+            <Button variant='ghost' size='sm' onClick={() => setShownBlocked(count => count + LIVE_PAGE_SIZE)}>
+              {t('加载更多（已显示 {shown} / {total}）', { shown: Math.min(shownBlocked, blocked.length), total: blocked.length })}
+            </Button>
+          </div> : null}
+        </div>
       </> : null}
 
       <div className='routing-live-foot'>

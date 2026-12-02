@@ -190,19 +190,94 @@ pub async fn stats_summary(State(state): State<ServerState>, Query(params): Quer
     // runtime 线程」这一半。
     let api_key = text_of(&params, "apiKey");
     if api_key.as_deref().is_some_and(|value| crate::server::request_stats::ApiKeyIdentity::from_filter(value).is_none()) {
-        return errors::management_error(400, "apiKey 取值非法（需要 key:<id>、env、none 或 unknown）");
+        return errors::management_error(400, "apiKey 取值非法（需要 key:<id>、env、none、local_direct 或 unknown）");
+    }
+    let client = params.get("client").map(|value| {
+        let trimmed = value.trim();
+        if trimmed == "__unknown__" { String::new() } else { trimmed.to_string() }
+    });
+    let origin = text_of(&params, "origin");
+    if let Some(ref val) = origin {
+        let lower = val.trim().to_ascii_lowercase();
+        if !matches!(
+            lower.as_str(),
+            "all" | "gateway" | "local_direct" | "local-direct" | "localdirect"
+        ) {
+            return errors::management_error(400, "origin 取值非法（需要 all、gateway 或 local_direct）");
+        }
     }
     let stats = state.request_stats();
-    let count_only = params.get("view").is_some_and(|view| view == "requestCount") && requested == "today" && api_key.is_none();
+    let count_only = params.get("view").is_some_and(|view| view == "requestCount")
+        && requested == "today"
+        && api_key.is_none()
+        && client.is_none()
+        && origin.as_deref().is_none_or(|v| v.eq_ignore_ascii_case("all"));
     let result = tokio::task::spawn_blocking(move || {
-        if count_only { stats.today_request_count() }
-        else { stats.usage_summary(&requested, custom, api_key.as_deref()) }
-    }).await;
+        if count_only {
+            stats.today_request_count()
+        } else {
+            stats.usage_summary(&requested, custom, api_key.as_deref(), client.as_deref(), origin.as_deref())
+        }
+    })
+    .await;
     match result {
         Ok(value) => ok_json(value),
         // 任务被取消（runtime 关闭中）或 panic：给一个可读的 500 而不是让
         // axum 把一个无 body 的错误连接丢给前端
         Err(error) => errors::management_error(500, format!("报表计算任务失败: {error}")),
+    }
+}
+
+/// `GET /api/stats/credits` —— 积分报表：按账号、按本地自然日给出**实测**的积分消耗。
+///
+/// 数据来源是余额快照（`core::credit_snapshots`）：每次余额查询成功，把每个积分
+/// 钱包的已用量记一行；某账号某天的消耗 = 当天相邻两条快照的已用量增量之和。
+/// 上游按积分计费（CodeArts / WorkBuddy）而请求响应里没有积分，这是唯一可靠的来源。
+///
+/// 参数与 [`stats_summary`] 同一套：`range`（同一白名单、同一默认值）、`custom`
+/// 时的 `startDate` / `endDate`，校验也在路由层做（理由同上，避免两层容错度不一致）。
+/// 「今天」的切法、区间的夹取与请求报表共用存储层的同一份实现，两张报表对照着看
+/// 不会错位。
+///
+/// 响应形状见 `credit_snapshots::report` 的文档。两点与请求报表不同：
+///   - 不接受 `apiKey` / `client` / `origin` 筛选 —— 积分是按账号扣的，
+///     快照里没有「这条是哪个 Key 发的」；
+///   - 没有数据是正常结果（`accounts` 为空、`firstSnapshotAt` 为 null），
+///     库不可用才是 500。
+pub async fn stats_credits(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
+    let requested = text_of(&params, "range").unwrap_or_else(|| DEFAULT_RANGE.to_string());
+    if !RANGES.contains(&requested.as_str()) {
+        return errors::management_error(
+            400,
+            format!("range 取值非法: {requested}（合法值: {}）", RANGES.join("、")),
+        );
+    }
+    let custom = if requested == "custom" {
+        let start = match parse_day_param(&params, "startDate") {
+            Ok(value) => value,
+            Err(message) => return errors::management_error(400, message),
+        };
+        let end = match parse_day_param(&params, "endDate") {
+            Ok(value) => value,
+            Err(message) => return errors::management_error(400, message),
+        };
+        if start > end {
+            return errors::management_error(
+                400,
+                format!("开始日期不能晚于结束日期（startDate={}, endDate={}）", start, end),
+            );
+        }
+        Some((start, end))
+    } else {
+        None
+    };
+    let stats = state.request_stats();
+    // 同步读库，放进 `spawn_blocking`（理由见 `stats_summary`）
+    let result = tokio::task::spawn_blocking(move || stats.credit_report(&requested, custom)).await;
+    match result {
+        Ok(Some(value)) => ok_json(value),
+        Ok(None) => errors::management_error(500, "积分快照库不可用"),
+        Err(error) => errors::management_error(500, format!("积分报表计算任务失败: {error}")),
     }
 }
 
@@ -252,6 +327,7 @@ fn filter_from_params(params: &Params) -> RequestQuery {
         // 闭开区间 [start, end)：翻页时上一页末尾的 ts 可直接当下页的 end
         start: parse_query_ms(params.get("start")),
         end: parse_query_ms(params.get("end")),
+        origin: text_of(params, "origin"),
         list_only: params.get("view").is_some_and(|value| value.trim() == "list"),
     }
 }
@@ -259,7 +335,7 @@ fn filter_from_params(params: &Params) -> RequestQuery {
 fn checked_filter(params: &Params) -> Result<RequestQuery, Response> {
     let mut filter = filter_from_params(params);
     if filter.api_key.as_deref().is_some_and(|value| crate::server::request_stats::ApiKeyIdentity::from_filter(value).is_none()) {
-        return Err(errors::management_error(400, "apiKey 取值非法（需要 key:<id>、env、none 或 unknown）"));
+        return Err(errors::management_error(400, "apiKey 取值非法（需要 key:<id>、env、none、local_direct 或 unknown）"));
     }
     if let Some((start, end)) = date_bounds(params).map_err(|message| errors::management_error(400, message))? {
         filter.start = Some(start);
@@ -394,10 +470,25 @@ pub async fn stats_request_raw(
     let Some(id) = text_of(&params, "id") else {
         return errors::management_error(400, "缺少 id 参数");
     };
-    match state.request_stats().raw_body(&id) {
-        Some(value) => ok_json(value),
-        None => errors::management_error(404, format!("未找到该请求的原始报文（id: {id}）")),
+    let stats = state.request_stats();
+    if let Some(value) = stats.raw_body(&id) {
+        return ok_json(value);
     }
+    let row_id = params
+        .get("rowId")
+        .and_then(|value| value.trim().parse::<i64>().ok());
+    if let Some(reference) = stats.local_direct_ref_by_request(row_id, Some(&id)) {
+        let preview = tokio::task::spawn_blocking(move || {
+            crate::server::core::local_direct::preview::build_live_preview(&reference)
+        })
+        .await;
+        return match preview {
+            Ok(Ok(value)) => ok_json(value),
+            Ok(Err(err)) => errors::management_error(i32::from(err.status), err.message),
+            Err(err) => errors::management_error(500, format!("读取本机对话原文失败: {err}")),
+        };
+    }
+    errors::management_error(404, format!("未找到该请求的原始报文（id: {id}）"))
 }
 
 /// GET /api/stats/requests/clear-preview —— 清理弹窗的预览统计。

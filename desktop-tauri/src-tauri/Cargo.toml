@@ -1,13 +1,13 @@
 [package]
 name = "workbuddy-proxy-desktop"
-version = "3.5.0-beta.7"
+version = "3.6.2-beta.2"
 description = "Agent2API 桌面端 — AI 路由网关与 Agent 客户端接管"
 authors = ["Agent2API"]
 edition = "2021"
-# MSRV 由 rusqlite 0.40 → libsqlite3-sys 0.38 决定（它的声明值是 1.88）。
-# 本机工具链是 1.95，能编；但声明值必须与实际要求一致 —— 声明 1.77 却
-# 要求 1.88，会让「照着 rust-version 装旧工具链」的构建直接失败。
-rust-version = "1.88"
+# MSRV 由 tauri-plugin-single-instance 2.5+ 决定（声明值为 1.90；此前由 rusqlite 0.40 决定为 1.88）。
+# 本机工具链是 1.95，能编；但声明值必须与实际要求一致 —— 声明过低
+# 会让「照着 rust-version 装旧工具链」的构建直接失败。
+rust-version = "1.90"
 license = "AGPL-3.0-only"
 # workspace 拆出 `server/` 之后本 crate 与它各有一个 bin，`tauri dev` 调的是
 # 裸 `cargo run`（不带 --bin）：不指定 default-run 就会报
@@ -32,7 +32,10 @@ default-members = [".", "server"]
 
 [lib]
 name = "workbuddy_proxy_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# 桌面端仅由 src/main.rs 作为 Rust 库链接；移动端走 Capacitor 网页打包，
+# 不使用 Tauri Mobile 的原生静态库/动态库，去掉 staticlib/cdylib 可避免
+# 每次编译额外生成数 GB 的无用 .lib/.dll 并加快链接。
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -53,7 +56,7 @@ agent2api-server = { path = "server" }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-autostart = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = "2.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 后端已改为「壳进程内 HTTP 服务器」，相应开启所需特性：
@@ -69,7 +72,9 @@ axum = "0.8"
 # 打包与交叉编译都没有额外平台负担。
 # socks：账号出网代理支持 socks5（切片 3）—— 没有它 `http://` 之外的代理
 # URI 会被 reqwest 拒绝（unknown proxy scheme），自定义 socks5 出口直接不可用。
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls", "socks"] }
+# 远端备份在所选目录内暂存，传输完整后才覆盖目标文件。
+tempfile = "3"
 # 请求体去重键（后续切片：转发链路）
 sha2 = "0.10"
 # 签到调度时刻、token 过期时间的本地时间处理（后续切片）
@@ -181,6 +186,7 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 tauri = { version = "2", features = ["tray-icon", "image-png", "devtools"] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_NetworkManagement_IpHelper",
   "Win32_Networking_WinSock",
   "Win32_System_Diagnostics_ToolHelp",
@@ -205,6 +211,16 @@ windows = { version = "0.61", features = ["Win32_Security_Cryptography"] }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+# 开发与测试模式（[profile.test] 自动继承 [profile.dev]）：
+# 默认 debug = 2 会在 Windows MSVC 下生成单个 2~3 GB 的中间库与数 GB 的增量缓存。
+# 改为仅保留行号表（报错堆栈仍显示精确文件名和行号），并关闭第三方依赖的调试符号，
+# 可大幅压低本地编译缓存体积并提速增量编译，不影响正式发布版配置。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 panic = "abort"

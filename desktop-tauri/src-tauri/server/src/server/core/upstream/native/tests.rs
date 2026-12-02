@@ -326,6 +326,80 @@ async fn debug_capture_contains_only_upstream_bytes_once() {
 }
 
 #[tokio::test]
+async fn checked_responses_limit_is_attempt_local_and_preserves_retry_after() {
+    let prelude = ": heartbeat\r\n\r\n".to_string()
+        + &event("response.created", json!({"response":{"id":"discard","status":"in_progress","output":[]}}))
+        + &event("response.output_item.added", json!({"item":{"type":"message","content":[]}}))
+        + &event("response.output_text.delta", json!({"delta":""}));
+    for failure in [
+        event("error", json!({"code":"rate_limit_exceeded","message":"Too many tokens","error":{"type":"too_many_requests","headers":{"Retry-After":"31"}}})),
+        event("response.failed", json!({"response":{"status":"failed","output":[],"error":{"code":"rate_limit_exceeded","headers":{"retry-after-ms":31000}}}})),
+        event("error", json!({"error":{"status":429,"message":"slow down","retry_after_secs":31}})),
+    ] {
+        let wire = prelude.clone() + &failure;
+        let response = axum::http::Response::builder().status(200)
+            .header("content-type", "text/event-stream").header("retry-after-ms", "21000")
+            .body(reqwest::Body::wrap_stream(source(chunks(&wire, 1)))).unwrap().into();
+        let telemetry = Arc::new(RequestTelemetry::new());
+        let capture = Arc::new(TrafficCapture::begin("responses-early-limit"));
+        telemetry.set_capture(capture.clone());
+        let error = receive(response, WireProtocol::Responses, "wire", true, StreamStart::CheckResponses,
+            telemetry.clone(), &mut None, &mut ConnectionGuard::new(Connections::new())).await.err().unwrap();
+        assert_eq!(error.status_code, 429);
+        assert!(error.is_quota_limit() && error.message.contains("HTTP 200"));
+        assert!(matches!(error.retry_after_secs, Some(30..=31)));
+        assert!(!telemetry.response_started());
+        assert!(telemetry.snapshot().error.is_none());
+        assert_eq!(capture.captured_body(), wire);
+    }
+}
+
+#[tokio::test]
+async fn checked_responses_commits_once_without_waiting_for_completion() {
+    let prelude = event("response.in_progress", json!({"response":{"output":[]}}));
+    let later = event("error", json!({"code":"rate_limit_exceeded"}));
+    for first in [
+        event("response.output_text.delta", json!({"delta":"rate_limit_exceeded"})),
+        event("response.reasoning_summary_text.delta", json!({"delta":"想"})),
+        event("response.output_item.added", json!({"item":{"type":"function_call","arguments":""}})),
+        event("response.output_item.added", json!({"item":{"type":"reasoning","encrypted_content":"opaque"}})),
+        event("response.completed", json!({"response":{"status":"completed","output":[]}})),
+        event("future.extension", json!({"opaque":true})),
+        event("error", json!({"error":{"code":"insufficient_quota","type":"too_many_requests","status":429}})),
+        event("error", json!({"code":429,"error":{"type":"insufficient_quota"}})),
+        event("response.failed", json!({"response":{"output":[{"type":"web_search_call"}],"error":{"code":"rate_limit_exceeded"}}})),
+    ] {
+        let text = prelude.clone() + &first;
+        // 在上游保持连接但不再发数据时也必须立刻放行。
+        let src = source(chunks(&text, 2)).chain(futures::stream::pending()).boxed();
+        let mut ready = responses_start::check(src, 200, None, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(ready.next().await.unwrap().unwrap().as_ref(), text.as_bytes());
+        // 正文和后续报错即使粘在同一个网络包里，也只能转发，不能再重放。
+        let wire = text + &later;
+        let mut ready = responses_start::check(source(chunks(&wire, wire.len())), 200, None, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(ready.next().await.unwrap().unwrap().as_ref(), wire.as_bytes());
+        assert!(ready.next().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn checked_responses_bounds_heartbeats_and_honors_cancel() {
+    let token = Arc::new(cancellation::CancelToken::new());
+    let upstream = cancellation::cancellable(futures::stream::pending().boxed(), Some(token.clone()));
+    token.cancel();
+    let e = responses_start::check(upstream, 200, None, Duration::from_secs(1)).await.err().unwrap();
+    assert_eq!(e.message, cancellation::MANUAL_TERMINATED);
+    assert!(e.code.is_none());
+    let upstream = source(vec![Bytes::from_static(b":ping\n\n")]).chain(futures::stream::pending()).boxed();
+    let e = responses_start::check(upstream, 200, None, Duration::from_millis(20)).await.err().unwrap();
+    assert_eq!(e.status_code, 504);
+    let many = Bytes::from(":ping\n\n".repeat(300));
+    let e = responses_start::check(source(vec![many]), 200, None, Duration::from_secs(1)).await.err().unwrap();
+    assert_eq!(e.status_code, 502);
+    assert!(!e.is_quota_limit());
+}
+
+#[tokio::test]
 async fn plain_json_keeps_native_fields_and_rewrites_only_model() {
     let input = json!({"id":"msg_1","type":"message","model":"wire","content":[{"type":"thinking","thinking":"","signature":"signed"}],
         "usage":{"input_tokens":10,"cache_read_input_tokens":20,"output_tokens":5},"future":true});
@@ -343,6 +417,7 @@ async fn plain_json_keeps_native_fields_and_rewrites_only_model() {
         WireProtocol::Anthropic,
         "alias",
         false,
+        StreamStart::Immediate,
         telemetry.clone(),
         &mut None,
         &mut ConnectionGuard::new(Connections::new()),
@@ -374,6 +449,7 @@ async fn malformed_json_body_is_not_a_success() {
         WireProtocol::Anthropic,
         "alias",
         false,
+        StreamStart::Immediate,
         Arc::new(RequestTelemetry::new()),
         &mut None,
         &mut ConnectionGuard::new(Connections::new()),
@@ -460,4 +536,184 @@ async fn oversized_complete_event_obeys_the_same_limit_as_a_fragment() {
     ))
     .await;
     assert!(telemetry.snapshot().error.is_some());
+}
+
+#[tokio::test]
+async fn responses_sse_without_event_stream_header_works_for_stream_and_nonstream() {
+    let wire = event(
+        "response.created",
+        json!({"sequence_number":0,"response":{"id":"resp_codex","model":"gpt-6.1-sol","status":"in_progress","output":[]}}),
+    ) + &event(
+        "response.output_text.delta",
+        json!({"sequence_number":1,"delta":"Hi!"}),
+    ) + &event(
+        "response.completed",
+        json!({"sequence_number":2,"response":{"id":"resp_codex","model":"gpt-6.1-sol","status":"completed",
+            "output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi!"}]}],
+            "usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}),
+    );
+
+    for content_type in [None, Some("text/plain"), Some("application/octet-stream")] {
+        for streaming in [true, false] {
+            let mut builder = axum::http::Response::builder().status(200);
+            if let Some(ct) = content_type {
+                builder = builder.header("content-type", ct);
+            }
+            let response: reqwest::Response = builder
+                .body(reqwest::Body::wrap_stream(source(chunks(&wire, 1))))
+                .unwrap()
+                .into();
+            let telemetry = Arc::new(RequestTelemetry::new());
+            let capture = Arc::new(TrafficCapture::begin("codex-missing-ct"));
+            telemetry.set_capture(capture.clone());
+            let output = receive(
+                response,
+                WireProtocol::Responses,
+                "alias-model",
+                streaming,
+                StreamStart::Immediate,
+                telemetry.clone(),
+                &mut None,
+                &mut ConnectionGuard::new(Connections::new()),
+            )
+            .await
+            .unwrap();
+            match output.body {
+                NativeBody::Stream(mut stream) => {
+                    assert!(streaming);
+                    let mut collected = Vec::new();
+                    while let Some(chunk) = stream.next().await {
+                        collected.extend_from_slice(&chunk.unwrap());
+                    }
+                    let text = String::from_utf8(collected).unwrap();
+                    assert!(text.contains("\"model\":\"alias-model\""));
+                    assert!(text.contains("\"delta\":\"Hi!\""));
+                }
+                NativeBody::Json(body) => {
+                    assert!(!streaming);
+                    assert_eq!(body["id"], "resp_codex");
+                    assert_eq!(body["model"], "alias-model");
+                }
+            }
+            assert_eq!(capture.captured_body(), wire);
+            assert_eq!(telemetry.snapshot().total_tokens, 7);
+        }
+    }
+
+    // 流式模式下看到首个事件即刻交出流，不得等上游 EOF 才返回。
+    let first = event(
+        "response.created",
+        json!({"sequence_number":0,"response":{"id":"resp_live","model":"gpt-6.1-sol","status":"in_progress","output":[]}}),
+    );
+    let response: reqwest::Response = axum::http::Response::builder()
+        .status(200)
+        .body(reqwest::Body::wrap_stream(
+            source(vec![Bytes::from(first.clone())]).chain(futures::stream::pending()),
+        ))
+        .unwrap()
+        .into();
+    let output = tokio::time::timeout(
+        Duration::from_secs(1),
+        receive(
+            response,
+            WireProtocol::Responses,
+            "gpt-6.1-sol",
+            true,
+            StreamStart::Immediate,
+            Arc::new(RequestTelemetry::new()),
+            &mut None,
+            &mut ConnectionGuard::new(Connections::new()),
+        ),
+    )
+    .await
+    .expect("应立即交出流式响应")
+    .unwrap();
+    let NativeBody::Stream(mut stream) = output.body else {
+        panic!("expected Stream");
+    };
+    let head = tokio::time::timeout(Duration::from_secs(1), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(head.as_ref(), first.as_bytes());
+}
+
+#[tokio::test]
+async fn data_only_sse_with_heartbeat_and_bom_without_header_is_detected() {
+    let wire = "\u{feff}: keepalive\r\n\r\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_2\",\"model\":\"wire\",\"status\":\"in_progress\",\"output\":[]}}\r\n\r\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_2\",\"model\":\"wire\",\"status\":\"completed\",\"output\":[]}}\r\n\r\n";
+    let response: reqwest::Response = axum::http::Response::builder()
+        .status(200)
+        .body(reqwest::Body::wrap_stream(source(chunks(wire, 3))))
+        .unwrap()
+        .into();
+    let output = receive(
+        response,
+        WireProtocol::Responses,
+        "wire",
+        false,
+        StreamStart::Immediate,
+        Arc::new(RequestTelemetry::new()),
+        &mut None,
+        &mut ConnectionGuard::new(Connections::new()),
+    )
+    .await
+    .unwrap();
+    let NativeBody::Json(body) = output.body else {
+        panic!("expected JSON");
+    };
+    assert_eq!(body["id"], "resp_2");
+}
+
+#[tokio::test]
+async fn non_sse_html_and_empty_200_return_502_with_content_type_and_keep_capture() {
+    let html = "<!DOCTYPE html><html><body>challenge</body></html>";
+    for (ct, expected_ct) in [(Some("text/html; charset=utf-8"), "text/html; charset=utf-8"), (None, "(未返回)")] {
+        let mut builder = axum::http::Response::builder().status(200);
+        if let Some(ct) = ct {
+            builder = builder.header("content-type", ct);
+        }
+        let response: reqwest::Response = builder.body(html).unwrap().into();
+        let telemetry = Arc::new(RequestTelemetry::new());
+        let capture = Arc::new(TrafficCapture::begin("html-200"));
+        telemetry.set_capture(capture.clone());
+        let error = receive(
+            response,
+            WireProtocol::Responses,
+            "gpt-6.1-sol",
+            true,
+            StreamStart::Immediate,
+            telemetry,
+            &mut None,
+            &mut ConnectionGuard::new(Connections::new()),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error.status_code, 502);
+        assert!(error.message.contains(expected_ct), "{}", error.message);
+        assert_eq!(capture.captured_body(), if ct.is_some() { "[redacted]" } else { html });
+    }
+
+    let response: reqwest::Response = axum::http::Response::builder()
+        .status(200)
+        .body("")
+        .unwrap()
+        .into();
+    let error = receive(
+        response,
+        WireProtocol::Responses,
+        "gpt-6.1-sol",
+        true,
+        StreamStart::Immediate,
+        Arc::new(RequestTelemetry::new()),
+        &mut None,
+        &mut ConnectionGuard::new(Connections::new()),
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(error.status_code, 502);
+    assert!(error.message.contains("上游原生响应为空"), "{}", error.message);
+    assert!(error.message.contains("(未返回)"), "{}", error.message);
 }

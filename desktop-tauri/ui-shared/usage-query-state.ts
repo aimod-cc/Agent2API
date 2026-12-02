@@ -4,13 +4,25 @@ type Translate = (key: string, params?: Record<string, string | number>) => stri
 
 export const USAGE_NOT_CONFIGURED_CODE = 'usage_not_configured'
 export const USAGE_UNAVAILABLE_CODE = 'usage_unavailable'
+export const USAGE_VERIFICATION_REQUIRED_CODE = 'usage_verification_required'
+
+export function isUsageVerificationRequiredCode(code: unknown): boolean {
+  return code === USAGE_VERIFICATION_REQUIRED_CODE
+    || code === 'antigravity_verification_required'
+    || code === 'antigravity_account_action'
+}
 
 export function usageQueryNoticeOf(code: unknown, t: Translate): string | null {
   if (code === USAGE_NOT_CONFIGURED_CODE) return t('未配置查询')
   if (code === USAGE_UNAVAILABLE_CODE) return t('暂无可查额度')
+  if (isUsageVerificationRequiredCode(code)) return t('待验证')
   if (code === 'account_origin_authorization_required') return t('待授权')
   if (code === 'account_origin_proxy_unsupported') return t('需直连')
   return null
+}
+
+export function usageQueryNoticeToneOf(code: unknown): 'warn' | 'muted' {
+  return isUsageVerificationRequiredCode(code) ? 'warn' : 'muted'
 }
 
 export type UsageQueryDiagnostics = {
@@ -90,6 +102,17 @@ export function usageAgeText(at: number, t: Translate, now: number): string {
   if (elapsed < 3_600_000) return t('{n} 分钟前更新', { n: Math.floor(elapsed / 60_000) })
   if (elapsed < 86_400_000) return t('{n} 小时前更新', { n: Math.floor(elapsed / 3_600_000) })
   return t('{n} 天前更新', { n: Math.floor(elapsed / 86_400_000) })
+}
+
+/** 紧凑相对时间（用于余额框内同行右侧、失败分栏标签等窄位）。 */
+export function usageCompactAgeText(at: number, t: Translate, now: number): string {
+  if (!Number.isFinite(at) || at <= 0) return ''
+  const elapsed = Math.max(0, now - at)
+  if (elapsed < 10_000) return t('刚刚')
+  if (elapsed < 60_000) return t('{n} 秒前', { n: Math.floor(elapsed / 1000) })
+  if (elapsed < 3_600_000) return t('{n} 分钟前', { n: Math.floor(elapsed / 60_000) })
+  if (elapsed < 86_400_000) return t('{n} 小时前', { n: Math.floor(elapsed / 3_600_000) })
+  return t('{n} 天前', { n: Math.floor(elapsed / 86_400_000) })
 }
 
 export function usageFailureLabel(reason: unknown, t: Translate): string {

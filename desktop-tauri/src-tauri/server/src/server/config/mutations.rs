@@ -31,9 +31,7 @@ fn try_update_raw_fields_inner<T, E>(
 ) -> Result<T, E> {
     let _usage_guard = usage.then(crate::server::core::usage_query::config::lock);
     let _guard = plugin_task_grants::update_lock();
-    if super::CONFIG_UPDATE_LOCK.is_poisoned() { model_key_source::fail_closed(); }
-    let Some(mut next) = plugin_task_grants::write_snapshot() else {
-        model_key_source::fail_closed();
+    let Some(mut next) = super::write_snapshot_or_recover() else {
         return Err(storage_error());
     };
     let previous = next.clone();
@@ -53,6 +51,9 @@ fn try_update_raw_fields_inner<T, E>(
         next.retry = super::parse::retry_from(&next.raw);
         next.routing = super::parse::routing_from(&next.raw);
     }
+    if next.raw.get(super::parallel_policy::KEY_PARALLEL_POLICY) != previous.raw.get(super::parallel_policy::KEY_PARALLEL_POLICY) {
+        next.parallel_policy = super::parallel_policy::from_raw(&next.raw);
+    }
     if next.raw.get(super::KEY_ROUTING_PROFILES) != previous.raw.get(super::KEY_ROUTING_PROFILES) {
         next.routing_profiles = super::routing_profiles::from_raw(&next.raw);
     }
@@ -68,12 +69,17 @@ fn try_update_raw_fields_inner<T, E>(
     if next.raw.get(super::vision_compat::KEY_VISION_COMPAT) != previous.raw.get(super::vision_compat::KEY_VISION_COMPAT) {
         next.vision_compat = super::vision_compat::from_raw(&next.raw);
     }
+    if next.raw.get(super::KEY_PRIVACY_REDACTION) != previous.raw.get(super::KEY_PRIVACY_REDACTION) {
+        next.privacy = super::privacy_config::from_raw(&next.raw);
+    }
     if [super::prompt_rules::KEY_PROMPT_RULES, super::KEY_PROMPT_MODE, super::KEY_PROMPT_FILE,
         super::KEY_PROMPT_TEXT, super::KEY_PROMPT_PROVIDERS, super::KEY_PROMPT_GATEWAY,
         super::KEY_PROMPT_GATEWAY_TEXT].iter().any(|key| next.raw.get(*key) != previous.raw.get(*key)) {
         next.prompt = super::prompt_from(&next.raw);
     }
     if !save_raw(&next.raw) {
+        // 落库失败时内存仍维持 previous，必须立即用 previous 重建新代次，避免 before_change 撤销后长期停在 401。
+        model_key_source::published(&previous, false);
         return Err(storage_error());
     }
     let changed = fingerprint != synced_fingerprint(&next.raw);

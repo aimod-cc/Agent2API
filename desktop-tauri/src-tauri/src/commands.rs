@@ -14,6 +14,7 @@ use tauri_plugin_dialog::DialogExt;
 use crate::backend;
 use crate::gateway;
 use crate::login::{self, LoginState};
+use crate::native_ui::{self, TextKey};
 use crate::settings::{self, AppSettings};
 use crate::state::AppState;
 
@@ -38,7 +39,13 @@ pub enum ApiRetry {
 
 /// 统一的管理 API 入口：返回后端 data，出错时返回可读消息。
 #[tauri::command]
-pub async fn api_request(request: ApiRequest) -> Result<Value, String> {
+pub async fn api_request(request: ApiRequest, connection: Option<String>) -> Result<Value, String> {
+    if crate::remote::remote() {
+        return crate::remote::request(
+            connection.as_deref(), &request.method, &request.path,
+            request.body.as_ref(), request.api_key.as_deref(), false,
+        ).await;
+    }
     match request.api_key.as_deref() {
         Some(key) => gateway::call_with_api_key(&request.method, &request.path, request.body.as_ref(), key).await,
         None if matches!(request.retry, Some(ApiRetry::Never)) => {
@@ -49,7 +56,8 @@ pub async fn api_request(request: ApiRequest) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn sync_branding_title(app: AppHandle) -> Result<(), String> {
+pub async fn sync_branding_title(app: AppHandle, connection: Option<String>) -> Result<(), String> {
+    if crate::remote::remote() { return crate::remote::title(&app, connection.as_deref()); }
     let branding = gateway::call("GET", "/api/panel/branding", None).await?;
     let name = branding.get("displayName").and_then(Value::as_str).unwrap_or("Agent2API");
     let title = if name == "Agent2API" {
@@ -67,7 +75,11 @@ pub async fn sync_branding_title(app: AppHandle) -> Result<(), String> {
 
 /// 取原始文本（导出日志用）
 #[tauri::command]
-pub async fn api_request_text(method: String, path: String) -> Result<String, String> {
+pub async fn api_request_text(method: String, path: String, connection: Option<String>) -> Result<String, String> {
+    if crate::remote::remote() {
+        return crate::remote::request(connection.as_deref(), &method, &path, None, None, true)
+            .await.map(|v| v.as_str().unwrap_or_default().to_owned());
+    }
     gateway::call_text(&method, &path).await
 }
 
@@ -80,7 +92,8 @@ pub async fn api_request_text(method: String, path: String) -> Result<String, St
 /// 之所以做成可反复查询而不是只发一次事件：事件可能在界面订阅之前就发出去了
 /// （窗口还在加载），那时用户只能看到一个灰着的状态灯，不知道发生了什么。
 #[tauri::command]
-pub async fn backend_status(app: AppHandle) -> Result<Value, String> {
+pub async fn backend_status(app: AppHandle, connection: Option<String>) -> Result<Value, String> {
+    if crate::remote::remote() { return crate::remote::status(connection.as_deref()).await; }
     let port = gateway::proxy_port();
     let phase = crate::startup::phase();
     let ready = phase == "ready" && backend::is_ready(port).await;
@@ -103,7 +116,8 @@ pub async fn backend_status(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn wait_for_backend() -> Result<Value, String> {
+pub async fn wait_for_backend(connection: Option<String>) -> Result<Value, String> {
+    if crate::remote::remote() { return crate::remote::ready_target(connection.as_deref()); }
     crate::startup::wait().await?;
     Ok(json!({ "ready": true, "port": gateway::proxy_port() }))
 }
@@ -359,7 +373,7 @@ pub async fn change_lan_access(app: AppHandle, enabled: bool, panel: bool) -> Re
 
     let mut created_key = None;
     if enabled && crate::server::config::current().active_api_keys().is_empty() {
-        let entry = crate::server::core::api_keys::add("默认", None, Vec::new(), Vec::new())
+        let entry = crate::server::core::api_keys::add("默认", None, Vec::new(), Vec::new(), None, None)
             .map_err(|message| format!("自动创建网关 Key 失败: {message}"))?;
         crate::server::logging::log(
             "[Config]",
@@ -385,7 +399,10 @@ pub async fn change_lan_access(app: AppHandle, enabled: bool, panel: bool) -> Re
 
 /// 界面直连网关时的管理凭证；模型调用必须另外选择并携带模型 Key。
 #[tauri::command]
-pub async fn direct_credentials() -> Result<Value, String> {
+pub async fn direct_credentials(connection: Option<String>, base: Option<String>, refresh: Option<bool>) -> Result<Value, String> {
+    if crate::remote::remote() {
+        return crate::remote::direct(connection.as_deref(), base.as_deref(), refresh.unwrap_or(false)).await;
+    }
     crate::startup::wait().await?;
     Ok(Value::Object(crate::panel_session::credential_headers()?))
 }
@@ -523,10 +540,10 @@ pub async fn export_logs(app: AppHandle, query: Option<String>) -> Result<Value,
     let default_name = format!("workbuddy-logs-{stamp}.jsonl");
     let file = tauri_plugin_dialog::DialogExt::dialog(&app)
         .file()
-        .set_title("导出运行日志")
+        .set_title(native_ui::text(TextKey::ExportLogs))
         .set_file_name(&default_name)
         .add_filter("JSON Lines", &["jsonl"])
-        .add_filter("全部文件", &["*"])
+        .add_filter(native_ui::text(TextKey::AllFiles), &["*"])
         .blocking_save_file();
 
     let Some(target) = file else {
@@ -551,7 +568,7 @@ pub async fn export_logs(app: AppHandle, query: Option<String>) -> Result<Value,
 pub async fn pick_folder(app: AppHandle, default_dir: Option<String>) -> Result<Value, String> {
     let mut builder = tauri_plugin_dialog::DialogExt::dialog(&app)
         .file()
-        .set_title("选择文件夹");
+        .set_title(native_ui::text(TextKey::SelectFolder));
     if let Some(dir) = default_dir.filter(|text| !text.trim().is_empty()) {
         let path = std::path::PathBuf::from(dir);
         if path.is_dir() {
@@ -567,6 +584,44 @@ pub async fn pick_folder(app: AppHandle, default_dir: Option<String>) -> Result<
     Ok(json!({ "canceled": false, "path": path.to_string_lossy() }))
 }
 
+#[tauri::command]
+pub async fn pick_agent_config_file(
+    app: AppHandle,
+    default_path: Option<String>,
+) -> Result<Value, String> {
+    if app.get_webview_window(crate::MAIN_WINDOW_LABEL).is_none() {
+        return Err("本机配置文件选择仅用于桌面主窗口".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut picker = tauri_plugin_dialog::DialogExt::dialog(&app)
+            .file()
+            .set_title(native_ui::text(TextKey::SelectClientConfigFile))
+            .add_filter(
+                native_ui::text(TextKey::ConfigFiles),
+                &["json", "jsonc", "toml", "yaml", "yml", "env"],
+            )
+            .add_filter(native_ui::text(TextKey::AllFiles), &["*"]);
+        if let Some(dir) = default_path
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .map(std::path::Path::new)
+            .and_then(|path| if path.is_dir() { Some(path) } else { path.parent() })
+            .filter(|dir| dir.is_dir())
+        {
+            picker = picker.set_directory(dir);
+        }
+        let Some(file) = picker.blocking_pick_file() else {
+            return Ok(json!({ "canceled": true }));
+        };
+        let path = file
+            .into_path()
+            .map_err(|error| format!("配置文件路径无效: {error}"))?;
+        Ok(json!({ "canceled": false, "path": path.to_string_lossy() }))
+    })
+    .await
+    .map_err(|_| "配置文件选择未完成".to_string())?
+}
+
 /// 读取应用设置。
 ///
 /// `autostart` 以系统注册表的实际状态为准，而不是设置文件里的值：
@@ -574,7 +629,7 @@ pub async fn pick_folder(app: AppHandle, default_dir: Option<String>) -> Result<
 /// 那种情况下配置文件仍是 true，界面会显示成「已开启」，与实际不符。
 #[tauri::command]
 pub async fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
-    crate::startup::wait().await?;
+    if !crate::remote::remote() { crate::startup::wait().await?; }
     let mut current = settings::load();
     if let Ok(enabled) = app.autolaunch().is_enabled() {
         current.autostart = enabled;
@@ -582,6 +637,7 @@ pub async fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
     // 顺手把缓存与磁盘对齐：拦截关窗时要用到最新值
     app.state::<AppState>().window.set_close_to_tray(current.close_to_tray);
     app.state::<AppState>().window.set_lightweight(current.lightweight_mode);
+    if crate::remote::remote() { current.panel_session = Default::default(); }
     Ok(current)
 }
 
@@ -598,12 +654,15 @@ pub async fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
 /// 端口不归这个命令管，就原样保留磁盘上的值。
 #[tauri::command]
 pub async fn save_app_settings(app: AppHandle, patch: AppSettings) -> Result<AppSettings, String> {
-    crate::startup::wait().await?;
+    if !crate::remote::remote() { crate::startup::wait().await?; }
     let mut saved = patch;
     let current = settings::load();
     // 端口与图形加速各有独立保存入口，旧界面的全量提交也不能重置它们。
     saved.proxy_port = current.proxy_port;
     saved.hardware_acceleration = current.hardware_acceleration;
+    saved.lan_access = current.lan_access;
+    saved.lan_panel = current.lan_panel;
+    saved.panel_session = current.panel_session;
 
     let autolaunch = app.autolaunch();
     let currently_enabled = autolaunch.is_enabled().unwrap_or(false);
@@ -624,6 +683,7 @@ pub async fn save_app_settings(app: AppHandle, patch: AppSettings) -> Result<App
     // 立即生效：配置改完不用重启，下一次关窗就走新行为
     app.state::<AppState>().window.set_close_to_tray(saved.close_to_tray);
     app.state::<AppState>().window.set_lightweight(saved.lightweight_mode);
+    if crate::remote::remote() { saved.panel_session = Default::default(); }
     Ok(saved)
 }
 
@@ -654,10 +714,10 @@ pub async fn export_accounts(app: AppHandle) -> Result<Value, String> {
     let file = app
         .dialog()
         .file()
-        .set_title("导出账号")
+        .set_title(native_ui::text(TextKey::ExportAccounts))
         .set_file_name(&default_name)
         .add_filter("JSON", &["json"])
-        .add_filter("全部文件", &["*"])
+        .add_filter(native_ui::text(TextKey::AllFiles), &["*"])
         .blocking_save_file();
 
     let Some(target) = file else {
@@ -676,33 +736,134 @@ pub async fn export_accounts(app: AppHandle) -> Result<Value, String> {
     }))
 }
 
-/// 从文件导入账号（merge 语义：按身份匹配，命中更新、未命中追加）。
+/// 从一个或多个文件导入账号（merge 语义：按身份匹配，命中更新、未命中追加）。
 ///
 /// 兼容整体导出文件 `{ version, exportedAt, customProviders, accounts }`、
-/// 单账号对象与直接的账号数组 `[...]`。`customProviders` 段（v2 起的自定义提供商定义）
-/// 原样透传给后端 —— 账号的 provider 字段指向这些定义，丢了它们自定义账号
-/// 就导不回。
+/// 单账号对象与直接的账号数组 `[...]`。支持一次多选多个 JSON 文件合并导入，
+/// 单个文件读取或格式异常不阻断其余有效文件。
 #[tauri::command]
 pub async fn import_accounts(app: AppHandle) -> Result<Value, String> {
-    let file = app
+    let files = app
         .dialog()
         .file()
-        .set_title("导入账号")
+        .set_title(native_ui::text(TextKey::ImportAccounts))
         .add_filter("JSON", &["json"])
-        .add_filter("全部文件", &["*"])
-        .blocking_pick_file();
+        .add_filter(native_ui::text(TextKey::AllFiles), &["*"])
+        .blocking_pick_files();
 
-    let Some(target) = file else {
+    let Some(targets) = files.filter(|items| !items.is_empty()) else {
         return Ok(json!({ "canceled": true }));
     };
-    let path = target
-        .into_path()
-        .map_err(|error| format!("文件路径无效: {error}"))?;
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("读取文件失败: {error}"))?;
 
-    let parsed: Value = serde_json::from_str(&text)
-        .map_err(|error| format!("文件不是有效 JSON: {error}"))?;
+    let multi = targets.len() > 1;
+    let mut all_accounts: Vec<Value> = Vec::new();
+    let mut custom_provider_order: Vec<String> = Vec::new();
+    let mut custom_provider_map: std::collections::HashMap<String, Value> =
+        std::collections::HashMap::new();
+    let mut custom_provider_extra: Vec<Value> = Vec::new();
+    let mut file_errors: Vec<Value> = Vec::new();
+
+    for target in targets {
+        let path = match target.into_path() {
+            Ok(path) => path,
+            Err(error) => {
+                let message = format!("文件路径无效: {error}");
+                if !multi {
+                    return Err(message);
+                }
+                file_errors.push(json!({ "id": "未知文件", "message": message }));
+                continue;
+            }
+        };
+        let label = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("未知文件")
+            .to_string();
+        let parsed = std::fs::read_to_string(&path)
+            .map_err(|error| format!("读取文件失败: {error}"))
+            .and_then(|text| parse_import_file_text(&text));
+        match parsed {
+            Ok((accounts, custom_providers)) => {
+                all_accounts.extend(accounts);
+                if let Some(definitions) = custom_providers {
+                    for definition in definitions {
+                        if let Some(id) = definition
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                        {
+                            if !custom_provider_map.contains_key(id) {
+                                custom_provider_order.push(id.to_string());
+                            }
+                            custom_provider_map.insert(id.to_string(), definition);
+                        } else {
+                            custom_provider_extra.push(definition);
+                        }
+                    }
+                }
+            }
+            Err(message) => {
+                if !multi {
+                    return Err(message);
+                }
+                file_errors.push(json!({ "id": label, "message": message }));
+            }
+        }
+    }
+
+    if all_accounts.is_empty() {
+        if file_errors.is_empty() {
+            return Err("所选文件中没有可导入的账号".to_string());
+        }
+        return Ok(json!({
+            "total": 0,
+            "added": 0,
+            "updated": 0,
+            "skipped": 0,
+            "failed": file_errors.len(),
+            "errors": file_errors,
+            "customProviders": { "added": 0, "updated": 0 },
+        }));
+    }
+
+    let mut payload = json!({ "accounts": all_accounts, "mode": "merge" });
+    let mut merged_providers: Vec<Value> = custom_provider_order
+        .into_iter()
+        .filter_map(|id| custom_provider_map.remove(&id))
+        .collect();
+    merged_providers.extend(custom_provider_extra);
+    if !merged_providers.is_empty() {
+        payload["customProviders"] = Value::Array(merged_providers);
+    }
+
+    let mut result = gateway::call("POST", "/api/accounts/import", Some(&payload)).await?;
+    if !file_errors.is_empty() {
+        if let Some(object) = result.as_object_mut() {
+            let prev_failed = object.get("failed").and_then(Value::as_u64).unwrap_or(0);
+            object.insert(
+                "failed".to_string(),
+                Value::from(prev_failed + file_errors.len() as u64),
+            );
+            let existing = object
+                .get("errors")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut combined = file_errors;
+            combined.extend(existing);
+            object.insert("errors".to_string(), Value::Array(combined));
+        }
+    }
+    Ok(result)
+}
+
+fn parse_import_file_text(text: &str) -> Result<(Vec<Value>, Option<Vec<Value>>), String> {
+    let trimmed = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let parsed: Value =
+        serde_json::from_str(trimmed).map_err(|error| format!("文件不是有效 JSON: {error}"))?;
     let document = unwrap_envelope_file(parsed);
     let accounts = match &document {
         Value::Object(map) if map.contains_key("accounts") => map
@@ -710,20 +871,26 @@ pub async fn import_accounts(app: AppHandle) -> Result<Value, String> {
             .and_then(Value::as_array)
             .cloned()
             .ok_or("文件中缺少 accounts 数组")?,
-        Value::Object(map) if map.get("id").and_then(Value::as_str)
-            .is_some_and(|id| !id.trim().is_empty()) => vec![document.clone()],
+        Value::Object(map)
+            if map
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.trim().is_empty()) =>
+        {
+            vec![document.clone()]
+        }
         Value::Array(items) => items.clone(),
         _ => return Err("文件内容既不是导出文件、单账号文件，也不是账号数组".to_string()),
     };
-
-    let mut payload = json!({ "accounts": accounts, "mode": "merge" });
-    if let Value::Object(map) = &document {
-        if let Some(definitions) = map.get("customProviders") {
-            payload["customProviders"] = definitions.clone();
-        }
-    }
-
-    gateway::call("POST", "/api/accounts/import", Some(&payload)).await
+    let custom_providers = match &document {
+        Value::Object(map) => match map.get("customProviders") {
+            Some(Value::Array(definitions)) => Some(definitions.clone()),
+            Some(_) => return Err("customProviders 必须是数组".to_string()),
+            None => None,
+        },
+        _ => None,
+    };
+    Ok((accounts, custom_providers))
 }
 
 /// 网页端旧版「导出」把管理 API 的 `{ success, data }` 响应信封整个存成了
@@ -752,7 +919,10 @@ pub async fn export_database(
     app: AppHandle,
     #[allow(non_snake_case)] includeLogs: Option<bool>,
     password: String,
+    connection: Option<String>,
 ) -> Result<Value, String> {
+    let remote = crate::remote::remote();
+    if remote { crate::remote::ready_target(connection.as_deref())?; }
     if password.chars().count() < 12 || password.len() > 1024 {
         return Err("备份密码需要至少 12 位，且不能超过 1024 字节".into());
     }
@@ -761,9 +931,9 @@ pub async fn export_database(
     let file = app
         .dialog()
         .file()
-        .set_title("整库备份")
+        .set_title(native_ui::text(TextKey::BackupDatabase))
         .set_file_name(&default_name)
-        .add_filter("Agent2API 加密备份", &["a2ab"])
+        .add_filter(native_ui::text(TextKey::EncryptedBackup), &["a2ab"])
         .blocking_save_file();
     let Some(target) = file else {
         return Ok(json!({ "canceled": true }));
@@ -771,6 +941,11 @@ pub async fn export_database(
     let path = target
         .into_path()
         .map_err(|error| format!("保存路径无效: {error}"))?;
+    if remote {
+        return crate::remote::backup::download(
+            connection.as_deref().ok_or("缺少服务器标识")?, &path, includeLogs.unwrap_or(true), password,
+        ).await;
+    }
     let payload = json!({
         "filePath": path.to_string_lossy(),
         // 前端不传（旧壳直调）时按完整导出
@@ -797,20 +972,22 @@ pub async fn export_database(
 /// 正常（实测一台机器 61 秒就被壳掐断，后端其实还在跑）。**超时的那一方必须
 /// 是后端**：它自己失败会回一条带原因的 500，而壳提前掐断只会让用户看到
 /// 「连接本地代理超时」，还误以为数据没进去。
-const BACKUP_TRANSFER_TIMEOUT_MS: u64 = 30 * 60 * 1000;
+pub(crate) const BACKUP_TRANSFER_TIMEOUT_MS: u64 = 30 * 60 * 1000;
 
 /// 整库恢复：选择加密包或旧 SQL，后端校验后整体替换数据库。
 ///
 /// 覆盖前的确认弹窗由前端负责（文案里说明「本机数据会先自动备份到
 /// backups/ 目录」「恢复后需重新登录面板」）；这里只做选文件与转发。
 #[tauri::command]
-pub async fn import_database(app: AppHandle, password: Option<String>) -> Result<Value, String> {
+pub async fn import_database(app: AppHandle, password: Option<String>, connection: Option<String>) -> Result<Value, String> {
+    let remote = crate::remote::remote();
+    if remote { crate::remote::ready_target(connection.as_deref())?; }
     let file = app
         .dialog()
         .file()
-        .set_title("整库恢复")
-        .add_filter("Agent2API 备份", &["a2ab", "sql"])
-        .add_filter("全部文件", &["*"])
+        .set_title(native_ui::text(TextKey::RestoreDatabase))
+        .add_filter(native_ui::text(TextKey::DatabaseBackup), &["a2ab", "sql"])
+        .add_filter(native_ui::text(TextKey::AllFiles), &["*"])
         .blocking_pick_file();
     let Some(target) = file else {
         return Ok(json!({ "canceled": true }));
@@ -818,6 +995,11 @@ pub async fn import_database(app: AppHandle, password: Option<String>) -> Result
     let path = target
         .into_path()
         .map_err(|error| format!("文件路径无效: {error}"))?;
+    if remote {
+        return crate::remote::backup::upload(
+            connection.as_deref().ok_or("缺少服务器标识")?, &path, password.unwrap_or_default(),
+        ).await;
+    }
     let payload = json!({ "filePath": path.to_string_lossy(), "password": password.unwrap_or_default() });
     // 即便放宽到 30 分钟，请求仍可能先于后端收尾而超时（超大库 / 极慢盘）。
     // 那时**不能**报失败：后端照旧在跑，进度弹窗还在轮询。所以超时后去问一次

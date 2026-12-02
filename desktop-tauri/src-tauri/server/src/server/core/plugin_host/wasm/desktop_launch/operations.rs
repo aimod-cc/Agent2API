@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{binding::{Binding, Call}, declaration, paths, storage, windows};
+use super::{binding::{Binding, Call}, declaration, paths, proxy, storage, windows};
 use crate::server::{access::local_session::Source, core::account_store::AccountStore, db::Db};
 use crate::server::core::plugin_host::Host;
 
@@ -24,6 +24,16 @@ pub struct Selection {
     pub provider: String,
     pub account: String,
     pub client: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PrepareSelection {
+    pub provider: String,
+    pub account: String,
+    pub client: String,
+    #[serde(default)]
+    pub use_proxy: Option<bool>,
 }
 
 pub(super) struct State {
@@ -47,9 +57,11 @@ pub(super) struct Operation {
     pub executable: PathBuf,
     pub targets: Arc<BTreeMap<String, storage::Target>>,
     pub setting: settings::Setting,
+    pub launch_args: Vec<String>,
     pub restart: bool,
     pub hot_switch: bool,
     pub initial_running: bool,
+    pub proxy: proxy::LaunchProxyState,
     pub pending_backup: Option<String>,
     pub cancel: CancellationToken,
     pub deadline: Instant,
@@ -65,10 +77,22 @@ impl Operation {
         if self.cancel.is_cancelled() { return Err("本次启动已取消".into()); }
         if Instant::now() >= self.deadline { return Err("本次启动确认已过期".into()); }
         self.binding.current()?;
-        if settings::read(&self.db, &self.binding.provider, &self.binding.client.id)?.path != self.setting.path {
-            return Err("本机客户端路径设置已变化，请重新确认".into());
+        if settings::read(&self.db, &self.binding.provider, &self.binding.client.id)? != self.setting {
+            return Err("本机客户端设置已变化，请重新确认".into());
         }
         paths::identity(&self.binding.client, &self.executable)
+    }
+
+    pub fn check_proxy(&self) -> Result<(), String> {
+        let origin = self.binding.origin()?;
+        origin.check_proxy()?;
+        if self.proxy.enabled && !self.proxy.available {
+            return Err(self.proxy.error.clone().unwrap_or_else(|| "当前账号代理不可用，无法带代理启动".into()));
+        }
+        if let Some(expected) = &self.proxy.resolved {
+            proxy::reverify(origin.initial_proxy(), expected)?;
+        }
+        Ok(())
     }
 
     pub fn public(&self) -> Value {
@@ -78,13 +102,15 @@ impl Operation {
             "phase": state.phase, "message": state.message, "error": state.error,
             "committed": state.committed, "started": state.started, "restored": state.restored,
             "running": state.client_running, "requiresRestart": self.restart, "hotSwitch": self.hot_switch,
+            "switchOnly": self.binding.client.switch_only,
+            "proxy": self.proxy.to_json(),
             "executable": self.executable.display().to_string(), "package": self.binding.package,
             "resources": self.binding.client.resources.iter().map(|resource| json!({ "id": resource.id, "label": resource.label,
                 "location": self.targets.get(&resource.id).map(storage::Target::display) })).collect::<Vec<_>>(),
             "backup": state.backup, "pendingBackup": self.pending_backup,
             "remainingMs": self.deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
             "canRestore": (state.backup.is_some() || self.pending_backup.is_some()) && !state.restored && !state.worker,
-            "canRetryStart": state.committed && !state.started && !state.restored && !state.worker })
+            "canRetryStart": !self.binding.client.switch_only && state.committed && !state.started && !state.restored && !state.worker })
     }
 
     pub fn finish(&self, phase: &'static str, message: impl Into<String>, error: bool) {
@@ -105,14 +131,18 @@ pub(super) fn find(manager: &Source, intent: &str) -> Result<Arc<Operation>, Str
     Ok(operation)
 }
 
-fn valid(selection: &Selection) -> Result<(), String> {
-    if !declaration::identifier(&selection.provider) || !declaration::identifier(&selection.client)
-        || !declaration::text(&selection.account, 512) { return Err("本机启动选择无效".into()); }
+fn valid_parts(provider: &str, client: &str, account: &str) -> Result<(), String> {
+    if !declaration::identifier(provider) || !declaration::identifier(client)
+        || !declaration::text(account, 512) { return Err("本机启动选择无效".into()); }
     Ok(())
 }
 
-pub async fn prepare(manager: Source, store: AccountStore, db: Db, selection: Selection) -> Result<Value, String> {
-    valid(&selection)?;
+fn valid(selection: &Selection) -> Result<(), String> {
+    valid_parts(&selection.provider, &selection.client, &selection.account)
+}
+
+pub async fn prepare(manager: Source, store: AccountStore, db: Db, selection: PrepareSelection) -> Result<Value, String> {
+    valid_parts(&selection.provider, &selection.client, &selection.account)?;
     let binding = Binding::capture(&store, &selection.provider, &selection.account, &selection.client)?;
     let check = binding.invoke(Call::new(&binding, manager.clone(), None, None), declaration::CHECK).await?;
     binding.current()?;
@@ -121,28 +151,37 @@ pub async fn prepare(manager: Source, store: AccountStore, db: Db, selection: Se
     if check["available"] != true {
         return Err(binding.failure(check["reason"].as_str().filter(|reason| !reason.is_empty()).unwrap_or("该账号没有可切换的完整凭证").to_string()));
     }
-    binding.origin()?.check(binding.origin()?.initial())?;
+    let origin = binding.origin()?;
+    origin.check(origin.initial())?;
+    origin.check_proxy()?;
+    let proxy_supported = binding.client.proxy_launch.is_some();
+    let raw_proxy = origin.initial_proxy().clone();
+    let requested_use_proxy = selection.use_proxy;
     let setting = settings::read(&db, &binding.provider, &binding.client.id)?;
+    let launch_args = if binding.client.switch_only { Vec::new() } else { settings::parse_args(&setting.args)? };
+    let launch_args_for_probe = launch_args.clone();
     let client = binding.client.clone();
     let override_path = setting.path.clone();
-    let (executable, targets, running, hot_switch, pending) = crate::server::core::blocking::run(move || {
+    let (executable, targets, running, hot_switch, proxy_state, pending) = crate::server::core::blocking::run(move || {
+        let proxy_state = proxy::prepare_state(proxy_supported, &raw_proxy, requested_use_proxy)?;
         let executable = paths::detect(&client, &override_path)?.ok_or("没有找到本机客户端，请先选择程序位置")?;
         let targets = storage::targets(&client, &executable)?;
         for target in targets.values() { target.probe()?; }
-        let running = windows::running(&executable)?;
-        let hot_switch = if running {
+        let running = windows::running(&executable, client.switch_only)?;
+        let hot_switch = if running && !client.switch_only && proxy_state.resolved.is_none() {
             windows::hot_switch_targets(&executable, client.hot_switch.as_ref())?.is_some()
+                && windows::running_has_args(&executable, &launch_args_for_probe)?
         } else {
             false
         };
         let pending = storage::Journal::pending(&executable, &targets)?;
-        Ok::<_, String>((executable, targets, running, hot_switch, pending))
+        Ok::<_, String>((executable, targets, running, hot_switch, proxy_state, pending))
     }).await.map_err(|_| "本机客户端检查中断")??;
     binding.current()?;
     if !manager.is_current() { return Err("本机管理会话已变化".into()); }
     let id = random_id()?;
-    let operation = Arc::new(Operation { id: id.clone(), manager, binding, db, executable, targets: Arc::new(targets), setting,
-        restart: running && !hot_switch, hot_switch, initial_running: running, pending_backup: pending, cancel: CancellationToken::new(), deadline: Instant::now() + Duration::from_secs(180),
+    let operation = Arc::new(Operation { id: id.clone(), manager, binding, db, executable, targets: Arc::new(targets), setting, launch_args,
+        restart: running && !hot_switch, hot_switch, initial_running: running, proxy: proxy_state, pending_backup: pending, cancel: CancellationToken::new(), deadline: Instant::now() + Duration::from_secs(180),
         state: Mutex::new(State { phase: "awaiting_confirmation", message: String::new(), confirmed: false, worker: false,
             committed: false, started: false, restored: false, client_running: running, backup: None, error: false }), changed: Notify::new(),
         expected: Mutex::new(None), recovery_only: false });
@@ -171,7 +210,10 @@ pub fn cancel(manager: Source, intent: &str) -> Result<Value, String> {
     let operation = find(&manager, intent)?;
     operation.cancel.cancel();
     let mut state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
-    if !state.worker && !state.committed { state.phase = "canceled"; state.message = "本次启动已取消".into(); }
+    if !state.worker && !state.committed {
+        state.phase = "canceled";
+        state.message = if operation.binding.client.switch_only { "本次切换已取消" } else { "本次启动已取消" }.into();
+    }
     drop(state);
     Ok(operation.public())
 }
@@ -186,11 +228,14 @@ pub fn confirm(manager: Source, intent: &str, restart_confirmed: bool) -> Result
     let client = operation.binding.client.clone();
     let executable = operation.executable.clone();
     let targets = operation.targets.clone();
+    let use_proxy = operation.proxy.resolved.is_some();
+    let launch_args = operation.launch_args.clone();
     let (running, hot_switch, pending) = crate::server::core::blocking::in_place(move || {
         paths::identity(&client, &executable)?;
-        let running = windows::running(&executable)?;
-        let hot_switch = if running {
+        let running = windows::running(&executable, client.switch_only)?;
+        let hot_switch = if running && !client.switch_only && !use_proxy {
             windows::hot_switch_targets(&executable, client.hot_switch.as_ref())?.is_some()
+                && windows::running_has_args(&executable, &launch_args)?
         } else {
             false
         };
@@ -198,10 +243,17 @@ pub fn confirm(manager: Source, intent: &str, restart_confirmed: bool) -> Result
     })?;
     operation.check()?;
     operation.binding.origin()?.check(operation.binding.origin()?.initial())?;
+    operation.check_proxy()?;
     if operation.pending_backup.is_some() || pending.is_some() { return Err("上次本机切换未完整结束，请先恢复原凭证".into()); }
     if running && !operation.initial_running { return Err("客户端在准备后已启动，请重新确认".into()); }
     if operation.hot_switch && running && !hot_switch { return Err("客户端后台服务状态已变化，请重新确认".into()); }
-    if operation.restart && !restart_confirmed { return Err("客户端正在运行，请确认已保存内容并允许重启".into()); }
+    if operation.restart && !restart_confirmed {
+        return Err(if operation.binding.client.switch_only {
+            "客户端正在运行，请确认已保存内容并允许关闭后切换"
+        } else {
+            "客户端正在运行，请确认已保存内容并允许重启"
+        }.into());
+    }
     {
         let state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
         if state.confirmed || state.worker || state.phase != "awaiting_confirmation" { drop(state); return Ok(operation.public()); }
@@ -233,23 +285,37 @@ pub async fn settings(manager: Source, store: AccountStore, db: Db, selection: S
     binding.current()?;
     if !manager.is_current() { return Err("本机管理会话已变化".into()); }
     Ok(json!({ "provider": selection.provider, "client": binding.client.id, "path": setting.path,
+        "args": if binding.client.switch_only { "" } else { setting.args.as_str() },
+        "switchOnly": binding.client.switch_only,
         "detected": detected.as_ref().ok().and_then(|path| path.as_ref()).map(|path| path.display().to_string()),
-        "error": detected.err(), "revision": settings::revision(&binding.package, &setting.path),
+        "error": detected.err(), "revision": settings::revision(&binding.package, &setting),
         "permission": "per_operation_confirmation" }))
 }
 
-pub async fn configure(manager: Source, store: AccountStore, db: Db, selection: Selection, path: String, revision: &str) -> Result<Value, String> {
+pub async fn configure(manager: Source, store: AccountStore, db: Db, selection: Selection, path: Option<String>, args: Option<String>, revision: &str) -> Result<Value, String> {
     valid(&selection)?;
     let binding = Binding::capture(&store, &selection.provider, &selection.account, &selection.client)?;
     let previous = settings::read(&db, &selection.provider, &selection.client)?;
-    if settings::revision(&binding.package, &previous.path) != revision || path.len() > 2048 { return Err("插件或程序路径设置已变化，请重新读取".into()); }
-    if !path.is_empty() {
-        let client = binding.client.clone(); let candidate = path.clone();
+    if settings::revision(&binding.package, &previous) != revision { return Err("插件或客户端设置已变化，请重新读取".into()); }
+    let path_supplied = path.is_some();
+    let next_path = path.unwrap_or_else(|| previous.path.clone());
+    let next_args = if binding.client.switch_only {
+        if args.as_deref().is_some_and(|value| !value.trim().is_empty()) {
+            return Err("当前客户端不支持配置启动参数".into());
+        }
+        String::new()
+    } else {
+        args.map(|value| value.trim().to_string()).unwrap_or_else(|| previous.args.clone())
+    };
+    if next_path.len() > 2048 { return Err("本机客户端路径无效".into()); }
+    settings::parse_args(&next_args)?;
+    if !next_path.is_empty() && (path_supplied || next_path != previous.path) {
+        let client = binding.client.clone(); let candidate = next_path.clone();
         crate::server::core::blocking::run(move || paths::identity(&client, &PathBuf::from(candidate))).await.map_err(|_| "程序路径检查中断")??;
     }
     if !manager.is_current() { return Err("本机管理会话已变化，未保存程序路径".into()); }
     binding.current()?;
-    settings::save(&db, &selection.provider, &selection.client, settings::Setting { path }, &previous.path)?;
+    settings::save(&db, &selection.provider, &selection.client, settings::Setting { path: next_path, args: next_args }, &previous)?;
     settings(manager, store, db, selection).await
 }
 

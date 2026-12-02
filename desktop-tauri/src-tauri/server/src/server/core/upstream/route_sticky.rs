@@ -109,11 +109,7 @@ impl StickySessions {
         })).collect()
     }
 
-    /// 某个候选失败后解除该会话的绑定（仅当绑定的正是这个候选）。
-    ///
-    /// 粘性只在成功时建立；失败不解除的后果是「同一会话的下一条请求仍然先撞
-    /// 同一个失败账号」—— 429 时表现为「这个会话每次先吃一个 429」。
-    /// `generation` 与 `bind` 同款守卫：期间有人手动清空过，就不动新状态。
+    /// 某个候选失败后解除该会话的绑定（仅当绑定的正是这个候选且世代未变）。
     pub(super) fn forget(&self, key: &str, model: &str, candidate: &str, generation: u64) {
         if key.is_empty() || candidate.is_empty() { return; }
         let Ok(mut table) = self.table.lock() else { return };
@@ -133,5 +129,26 @@ impl StickySessions {
         });
         table.generation = table.generation.wrapping_add(1);
         before - table.entries.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forget_removes_only_matching_candidate_in_current_generation() {
+        let sticky = StickySessions::default();
+        let gen = sticky.generation();
+        sticky.bind("k1", "m1", "a1", "test", 1000, 60_000, gen);
+        // 候选不匹配时不解绑（避免覆盖新成功绑定的候选）
+        sticky.forget("k1", "m1", "a2", gen);
+        assert_eq!(sticky.lookup("k1", "m1", 1001, 60_000).as_deref(), Some("a1"));
+        // 世代过期时不解绑
+        sticky.forget("k1", "m1", "a1", gen.wrapping_add(1));
+        assert_eq!(sticky.lookup("k1", "m1", 1002, 60_000).as_deref(), Some("a1"));
+        // 匹配候选且同世代时立即解绑
+        sticky.forget("k1", "m1", "a1", gen);
+        assert!(sticky.lookup("k1", "m1", 1003, 60_000).is_none());
     }
 }

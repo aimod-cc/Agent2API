@@ -74,9 +74,14 @@ pub fn snapshot_with_states(states: &HashMap<String, task_state::TaskState>) -> 
 }
 
 fn retain_wasm_platforms(item: &mut Value) {
+    let expected = if item["category"].as_str() == Some("scheduled_task") {
+        crate::server::core::task_plugins::types::TASK_SCRIPT_TARGET
+    } else {
+        super::wasm::manifest::TARGET
+    };
     if let Some(platforms) = item["platforms"].as_array_mut() {
         let had_assets = !platforms.is_empty();
-        platforms.retain(|platform| platform["target"] == super::wasm::manifest::TARGET);
+        platforms.retain(|platform| platform["target"] == expected);
         if had_assets && platforms.is_empty() && item["error"] != true {
             item["reason"] = json!(super::support::LEGACY_REASON);
         }
@@ -289,9 +294,11 @@ async fn fetch_catalog(channels: crate::server::config::UpdateChannels) -> Resul
             .cloned()
             .unwrap_or_else(|| Value::Null);
         let icon = icons.remove(id).unwrap_or(icon);
+        let downloads = entry["downloads"].as_u64().unwrap_or(0);
         let mut value = json!({
             "id": id, "name": super::pack_view::display_name(text("name")), "description": text("description"),
             "order": entry["order"], "category": entry["category"],
+            "downloads": downloads,
             "providers": entry.get("providers").cloned().unwrap_or_else(|| json!([])),
             "repository": repo,
             "homepage": detail.homepage,
@@ -569,6 +576,27 @@ async fn apply_automatic_tracked(
         {
             continue;
         }
+        if entry["category"].as_str() == Some("scheduled_task") {
+            let should_update = crate::server::core::task_plugins::store::get_plugin(id)
+                .ok()
+                .flatten()
+                .is_some_and(|pack| {
+                    pack.enabled
+                        && pack.signed
+                        && entry["version"].as_str().is_some_and(|version| {
+                            crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
+                        })
+                });
+            if should_update {
+                let version = entry["version"].as_str().unwrap_or("").to_string();
+                let outcome = match crate::server::core::task_plugins::store_remote::install_from_store(id).await {
+                    Ok(_) => Ok(version),
+                    Err(error) => Err(error),
+                };
+                outcomes.insert(id.to_string(), outcome);
+            }
+            continue;
+        }
         if entry["protocol"].as_u64().is_some_and(|protocol| {
             protocol != agent2api_provider_protocol::PROTOCOL_VERSION as u64
         }) {
@@ -580,6 +608,7 @@ async fn apply_automatic_tracked(
             pack.support_state == super::PackSupportState::Supported
                 && pack.enabled
                 && pack.signed
+                && matches!(pack.source, super::install::PackInstallSource::Official)
                 && entry["version"].as_str().is_some_and(|version| {
                     crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
                 })
@@ -627,6 +656,7 @@ pub fn spawn() {
                 if let Err(error) = refresh(false).await {
                     logging::verbose("[Plugin]", &format!("插件自动检查：{error}"));
                 }
+                super::third_party::catalog::refresh_all(false).await;
             }
             tokio::select! {
                 _ = signal().notified() => {},

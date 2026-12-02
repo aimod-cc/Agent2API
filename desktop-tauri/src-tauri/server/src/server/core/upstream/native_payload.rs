@@ -15,16 +15,17 @@ pub(super) fn filter_candidates(
     let Some(native) = ctx.native.filter(|native| native.requires_native()) else {
         return Ok(candidates);
     };
+    let requested = ctx
+        .direct_model
+        .as_deref()
+        .unwrap_or_else(|| ctx.body["model"].as_str().unwrap_or(""));
     candidates.retain(|provider| {
-        crate::server::core::custom_providers::get(provider).and_then(|owner| {
-            owner
-                .get("protocol")
-                .and_then(Value::as_str)
-                .and_then(WireProtocol::from_provider)
-        }) == Some(native.protocol)
+        crate::server::core::custom_providers::effective_protocol_for(provider, Some(requested))
+            .as_deref()
+            .and_then(WireProtocol::from_provider)
+            == Some(native.protocol)
             || crate::server::core::providers::subscriptions::native_protocol(provider) == Some(native.protocol)
-            || crate::server::core::plugin_host::script::native::protocol(provider,
-                ctx.direct_model.as_deref().unwrap_or_else(|| ctx.body["model"].as_str().unwrap_or(""))) == Some(native.protocol)
+            || crate::server::core::plugin_host::script::native::protocol(provider, requested) == Some(native.protocol)
             || crate::server::core::plugin_host::script::native::has_protocol(provider, native.protocol)
     });
     if candidates.is_empty() {
@@ -38,16 +39,23 @@ pub(super) fn filter_candidates(
     Ok(candidates)
 }
 
-pub(super) fn eligible(ctx: &ProviderContext<'_>, provider: &str) -> Result<bool, GatewayError> {
+pub(super) fn eligible(
+    ctx: &ProviderContext<'_>,
+    provider: &str,
+    account: Option<&Value>,
+) -> Result<bool, GatewayError> {
     let Some(native) = ctx.native else {
         return Ok(false);
     };
-    let protocol = crate::server::core::custom_providers::get(provider).and_then(|owner| {
-        owner
-            .get("protocol")
-            .and_then(Value::as_str)
-            .and_then(WireProtocol::from_provider)
-    });
+    let requested = ctx
+        .direct_model
+        .as_deref()
+        .or_else(|| account.and_then(crate::server::core::routing_groups::candidate_model))
+        .or_else(|| ctx.body.get("model").and_then(Value::as_str))
+        .unwrap_or("");
+    let protocol = crate::server::core::custom_providers::effective_protocol_for(provider, Some(requested))
+        .as_deref()
+        .and_then(WireProtocol::from_provider);
     let same = protocol == Some(native.protocol);
     if native.requires_native() && !same {
         return Err(GatewayError::bad_request(format!(
@@ -66,16 +74,28 @@ pub(super) fn prepare(
     provider: &str,
     account: Option<&Value>,
     degraded: bool,
-) -> super::payload::SendBody<'static> {
+) -> Result<super::payload::SendBody<'static>, GatewayError> {
     let mut body = native.routed(ctx.body);
     if ctx.compact_routed || ctx.title_routed {
         crate::server::core::compact_routing::parameters::clear_source_reasoning(&mut body);
     }
+    let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("").trim();
+    let direct_or_group = ctx
+        .direct_model
+        .as_deref()
+        .or_else(|| account.and_then(crate::server::core::routing_groups::candidate_model));
+    let prompt_upstream_model = direct_or_group
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            crate::server::core::providers::catalog::effective_upstream_model(
+                requested, provider, account,
+            )
+        });
     let preserve_content = native.protocol == WireProtocol::Anthropic;
     if preserve_content || native.requires_native() {
         // 第一轮的内容同样会被后续签名绑定，不能等出现签名才停止改写。
         if !ctx.preserve_system_prompt
-            && ctx.prompt.for_provider(provider).mode != PromptMode::Passthrough
+            && ctx.prompt.for_provider(provider, &prompt_upstream_model).mode != PromptMode::Passthrough
             || ctx.sanitize.applies_to(provider)
             || ctx.image_compress.enabled
             || degraded
@@ -87,7 +107,7 @@ pub(super) fn prepare(
             });
         }
     } else {
-        let prompt = ctx.prompt.for_provider(provider);
+        let prompt = ctx.prompt.for_provider(provider, &prompt_upstream_model);
         if !ctx.preserve_system_prompt {
             apply_prompt(
                 &mut body,
@@ -128,6 +148,30 @@ pub(super) fn prepare(
             }
         }
     }
+    if ctx.privacy.applies_to(provider) {
+        match crate::server::core::privacy::mask_native_body(
+            &body,
+            native.protocol,
+            &ctx.privacy,
+            &ctx.privacy_vault,
+        ) {
+            crate::server::core::privacy::PrivacyBodyOutcome::Unchanged => {}
+            crate::server::core::privacy::PrivacyBodyOutcome::Warned { hits } => {
+                ctx.telemetry.note_privacy_hits(&hits);
+            }
+            crate::server::core::privacy::PrivacyBodyOutcome::Masked { body: masked, hits } => {
+                ctx.telemetry.note_privacy_hits(&hits);
+                if ctx.privacy.settings.reversible {
+                    ctx.telemetry.mark_privacy_reversible();
+                }
+                body = masked;
+            }
+            crate::server::core::privacy::PrivacyBodyOutcome::Blocked { message, hits } => {
+                ctx.telemetry.note_privacy_hits(&hits);
+                return Err(GatewayError::bad_request(message).with_code("privacy_blocked"));
+            }
+        }
+    }
     let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("");
     let wire_model = ctx
         .direct_model
@@ -162,11 +206,11 @@ pub(super) fn prepare(
             }
         }
     }
-    super::payload::SendBody {
+    Ok(super::payload::SendBody {
         body: std::borrow::Cow::Owned(body),
         wire_model,
         wire_reasoning: None,
-    }
+    })
 }
 
 fn apply_prompt(

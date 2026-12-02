@@ -3,7 +3,7 @@ import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
 import { Badge, Button, SegmentedControl, Spinner } from '@ui'
 import {
-  loadCenter, loadRecords, patch, store, subscribe,
+  invalidateCenter, loadCenter, loadCenterIfStale, loadRecords, patch, store, subscribe,
 } from './checkin-store'
 import { CenterTab, CheckinStats } from './checkin-center-tab'
 import { CHECKIN_SECTION_OPTIONS, type CheckinSection } from './checkin-types'
@@ -71,27 +71,77 @@ function CheckinPage(): React.ReactElement {
   useStore()
   const [tab, setTab] = React.useState<Tab>(activeTab)
 
-  // 首屏拉快照 + 记录（记录页要显示总数，进页面就拉一次）
+  // 首屏只拉聚合快照；「签到记录」总数已随快照返回，明细切到记录标签再按需加载
   React.useEffect(() => {
     if (!store.loaded) void loadCenter()
-    if (!store.recordsLoaded) void loadRecords()
   }, [])
 
-  // 自动签到执行中短轮询：那是唯一「后台会自己变」的场景（与旧实现同一取舍）
+  // 有任务执行中保持 3 秒短轮询；空闲停留在「定时签到」页时仅在接近计划到期点
+  // 捕获启动或每 60 秒低频刷新一次，避免无任务执行时持续空转抢库锁。
   React.useEffect(() => {
+    const ACTIVE_POLL_MS = 3_000
+    const IDLE_SCHEDULE_POLL_MS = 60_000
+    let lastIdlePollAt = Date.now()
+    let triggeredDueAt = 0
+
+    const earliestDueAt = (): number => {
+      const center = store.center
+      if (!center) return 0
+      let earliest = 0
+      const consider = (value: unknown) => {
+        const stamp = Number(value)
+        if (!Number.isFinite(stamp) || stamp <= 0) return
+        if (earliest === 0 || stamp < earliest) earliest = stamp
+      }
+      if (center.auto?.enabled) {
+        for (const entry of center.auto.schedules ?? []) {
+          if (entry.enabled) consider(entry.nextRunAt)
+        }
+      }
+      for (const row of center.pluginTasks ?? []) {
+        if (!row.task.enabled) continue
+        for (const run of row.runs ?? []) consider(run.nextRunAt)
+      }
+      return earliest
+    }
+
     const timer = window.setInterval(() => {
       const page = (window as unknown as { wbApp?: { currentPage?: string } }).wbApp?.currentPage
-      if (document.hidden || page !== 'checkin') return
-      if (store.center?.auto?.running || store.center?.travel?.running || store.center?.pluginTasks?.some(pluginTaskRunning)
-        || activeTab === 'schedule' && (store.center?.auto?.enabled || store.center?.pluginTasks?.some(row => row.task.enabled))) void loadCenter()
-    }, 3000)
+      if (document.hidden || page !== 'checkin' || store.saving) return
+      const center = store.center
+      const running = Boolean(
+        center?.auto?.running
+        || center?.travel?.running
+        || center?.pluginTasks?.some(pluginTaskRunning),
+      )
+      const now = Date.now()
+      if (running) {
+        lastIdlePollAt = now
+        void loadCenter()
+        return
+      }
+      if (activeTab !== 'schedule') return
+      const hasScheduled = Boolean(
+        center?.auto?.enabled
+        || center?.pluginTasks?.some(row => row.task.enabled),
+      )
+      if (!hasScheduled) return
+      const dueAt = earliestDueAt()
+      const hitDue = dueAt > 0 && now >= dueAt && dueAt !== triggeredDueAt
+      if (hitDue || now - lastIdlePollAt >= IDLE_SCHEDULE_POLL_MS) {
+        lastIdlePollAt = now
+        if (hitDue) triggeredDueAt = dueAt
+        void loadCenter()
+      }
+    }, ACTIVE_POLL_MS)
     return () => window.clearInterval(timer)
   }, [])
 
   const switchTab = (next: string) => {
-    const section = CHECKIN_SECTION_OPTIONS.find(option => option.value === next)
+    const normalized = next === 'onboarding' || next === 'plans' || next === 'growth' ? 'benefits' : next
+    const section = CHECKIN_SECTION_OPTIONS.find(option => option.value === normalized)
     const value: Tab = section ? 'center'
-      : (TABS as readonly string[]).includes(next) ? next as Tab : 'center'
+      : (TABS as readonly string[]).includes(normalized) ? normalized as Tab : 'center'
     activeTab = value
     setTab(value)
     if (section) patch({ centerSection: section.value })
@@ -112,6 +162,11 @@ function CheckinPage(): React.ReactElement {
   const center = store.center
   const error = store.loadError
   const view: CheckinView = tab === 'center' ? store.centerSection : tab
+  const refreshActive = () => {
+    void loadCenter(true)
+    if (tab === 'records') void loadRecords()
+    else patch({ recordsStale: true })
+  }
 
   return (
     <div className={`ck-page${tab === 'records' ? ' ck-page-records' : ''}`}>
@@ -128,7 +183,7 @@ function CheckinPage(): React.ReactElement {
         </div>
         <div className="ck-task-actions">
           <AutoBadge />
-          <Button size='default' variant='ghost' type="button" className="ck-refresh" onClick={() => { void loadCenter(); void loadRecords() }}>
+          <Button size='default' variant='ghost' type="button" className="ck-refresh" onClick={refreshActive}>
             刷新
           </Button>
         </div>
@@ -137,7 +192,7 @@ function CheckinPage(): React.ReactElement {
       {error ? (
         <div className="ck-page-error">
           <span>{error}</span>
-          <Button size='default' variant='ghost' type="button" className="ck-error-retry" onClick={() => { void loadCenter(); void loadRecords() }}>
+          <Button size='default' variant='ghost' type="button" className="ck-error-retry" onClick={refreshActive}>
             重试
           </Button>
         </div>
@@ -206,12 +261,20 @@ declare global {
      */
     wbCheckin?: {
       load(): Promise<void>
+      enter(): Promise<void>
+      invalidate(): void
       refresh(): void
     }
   }
 }
 
 window.wbCheckin = {
-  load: loadCenter,
-  refresh: () => { void loadCenter(true); void loadRecords() },
+  load: () => loadCenter(true),
+  enter: loadCenterIfStale,
+  invalidate: invalidateCenter,
+  refresh: () => {
+    void loadCenter(true)
+    if (activeTab === 'records') void loadRecords()
+    else patch({ recordsStale: true })
+  },
 }

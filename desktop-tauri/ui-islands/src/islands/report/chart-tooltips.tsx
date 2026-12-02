@@ -5,6 +5,7 @@ import { dayLabel, formatInt, formatPercent, formatTokens, formatUsagePercent, h
 import { t } from '../../i18n'
 import type { CacheTrendRow, DailyTrendRow, ModelSlice } from './chart-data'
 import { measured } from './usage-data'
+import { formatCredit, type CreditPoint } from './credit-data'
 
 export type ChartTooltipProps = Pick<TooltipContentProps, 'active' | 'payload' | 'coordinate'> & {
   container: React.RefObject<HTMLDivElement | null>
@@ -106,6 +107,16 @@ export function DailyTooltip(props: ChartTooltipProps & { metric?: 'tokens' | 'r
   </ChartTooltip>
 }
 
+export function CreditTooltip({ row, ...props }: ChartTooltipProps & { row?: CreditPoint }) {
+  if (!props.active || !row) return null
+  return <ChartTooltip {...props} compact>
+    <div className='report-tooltip-title'>{dayLabel(row.date)}<span>{row.date}</span></div>
+    <DataRow label={t('实测积分')}><strong>{row.value === null ? t('未测得') : formatCredit(row.value)}</strong></DataRow>
+    {row.resets > 0 && <p className='report-tooltip-note'>{t('已用额度回落 {n} 次，读数偏低', { n: row.resets })}</p>}
+    {row.partial && <p className='report-tooltip-note'>{t('当天有账号只有一条余额记录，读数不完整')}</p>}
+  </ChartTooltip>
+}
+
 export function CacheTooltip(props: ChartTooltipProps) {
   const row = props.payload?.find(item => item.payload)?.payload as CacheTrendRow | undefined
   if (!props.active || !row) return null
@@ -128,6 +139,7 @@ export function DonutTooltip(props: ChartTooltipProps) {
     <div className='report-tooltip-title'>{row.name}<span>{formatUsagePercent(row.percentage)}</span></div>
     <DataRow label={t('Token')}><TokenValue value={row.tokens} /></DataRow>
     <DataRow label={t('总请求数')}><strong>{formatInt(row.requests)}</strong></DataRow>
+    {row.mergedSources ? <p className='report-tooltip-note'>{t('已合并：{sources}', { sources: row.mergedSources.join('、') })}</p> : null}
     {row.members ? <p className='report-tooltip-note'>{t('仅在饼图合并，右侧列表完整保留每个项目')}</p> : null}
   </ChartTooltip>
 }

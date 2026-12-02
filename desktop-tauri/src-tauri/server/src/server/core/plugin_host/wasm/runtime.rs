@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use agent2api_provider_protocol as proto;
 use serde_json::{json, Value};
-use wasmtime::{Caller, InstancePre, Linker, Memory, Module, Store, StoreLimitsBuilder};
+use wasmtime::{Caller, Instance, InstancePre, Linker, Memory, Module, Store, StoreLimitsBuilder};
 
 use super::context::{Context, Shared, Sink};
 
@@ -14,9 +14,25 @@ struct State {
     diagnostics: Arc<super::diagnostics::Invocation>,
     input_bytes: usize,
     // 入站消息超过单次调用上限时在这里留下尺寸；不借用文案判断。
-    input_oversize: Option<(usize, usize)>,
+    input_oversize: Option<InputOversize>,
     reply: Vec<u8>,
     reply_memory: crate::server::core::runtime_capacity::MemoryBudget,
+}
+
+/// 入站消息被拦下时的尺寸与原因。
+#[derive(Clone, Copy)]
+struct InputOversize {
+    size: usize,
+    limit: usize,
+    /// 插件没有上报上限（旧版 SDK），沿用的是历史值；提示更新插件而不是让用户以为只能缩小请求。
+    legacy: bool,
+}
+
+/// 入站消息信封；借用 params 直接序列化，不为大请求再复制一份请求树。
+#[derive(serde::Serialize)]
+struct Envelope<'a> {
+    method: &'a str,
+    params: &'a Value,
 }
 
 impl State {
@@ -78,6 +94,14 @@ enum InvocationContext {
 fn memory(caller: &mut Caller<'_, State>) -> wasmtime::Result<Memory> {
     caller.get_export("memory").and_then(|export| export.into_memory())
         .ok_or_else(|| wasmtime::Error::msg("Wasm 缺少内存导出"))
+}
+
+/// 插件 SDK 通过 `a2a_message_limit` 上报自己能接受的单条消息上限（字节）。
+/// 旧版 SDK 没有这个导出，返回 `None`，由调用方沿用历史上限；上报值至多采信到主程序上限。
+async fn plugin_message_limit(store: &mut Store<State>, instance: &Instance) -> wasmtime::Result<Option<usize>> {
+    let Ok(report) = instance.get_typed_func::<(), i32>(&mut *store, "a2a_message_limit") else { return Ok(None) };
+    let bytes = report.call_async(&mut *store, ()).await?;
+    Ok(usize::try_from(bytes).ok().filter(|bytes| *bytes > 0).map(|bytes| bytes.min(super::MAX_MESSAGE)))
 }
 
 fn read(caller: &mut Caller<'_, State>, pointer: i32, length: i32) -> wasmtime::Result<Vec<u8>> {
@@ -158,40 +182,51 @@ impl Runtime {
     pub(super) fn module_digest(&self) -> &str { &self.module_digest }
 
     pub async fn invoke(&self, method: &str, params: Value, timeout: Duration, sink: Option<Sink>) -> Result<Value, proto::WireError> {
-        self.invoke_inner(method, params, timeout, sink, InvocationContext::Ordinary).await
+        self.invoke_inner(method, params, timeout, sink, None, InvocationContext::Ordinary).await
+    }
+
+    pub async fn invoke_with_cancel(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        sink: Option<Sink>,
+        cancel: Option<tokio_util::sync::CancellationToken>,
+    ) -> Result<Value, proto::WireError> {
+        self.invoke_inner(method, params, timeout, sink, cancel, InvocationContext::Ordinary).await
     }
 
     pub(super) async fn invoke_doubao_image(&self, call: super::conversation::ConversationCall,
         mut ended: super::conversation::ExecutionGuard, params: Value, timeout: Duration,
     ) -> Result<Value, proto::WireError> {
-        let result = self.invoke_inner("images.generate", params, timeout, None, InvocationContext::DoubaoImage(call)).await;
+        let result = self.invoke_inner("images.generate", params, timeout, None, None, InvocationContext::DoubaoImage(call)).await;
         ended.finish(result.is_ok());
         result
     }
 
-    pub(super) async fn invoke_claim(&self, method: &str, params: Value, timeout: Duration,
-        owner: super::verification::lease::Owner) -> Result<Value, proto::WireError> {
-        self.invoke_inner(method, params, timeout, None, InvocationContext::Claim(ClaimContext::Ordinary(owner))).await
+    pub(super) async fn invoke_claim_with_cancel(&self, method: &str, params: Value, timeout: Duration,
+        owner: super::verification::lease::Owner, cancel: Option<tokio_util::sync::CancellationToken>) -> Result<Value, proto::WireError> {
+        self.invoke_inner(method, params, timeout, None, cancel, InvocationContext::Claim(ClaimContext::Ordinary(owner))).await
     }
 
     pub(super) async fn invoke_checkin(&self, call: super::checkin_call::CheckinCallRef,
         params: Value, timeout: Duration, owner: Option<super::verification::lease::Owner>,
         persistence: super::checkin_call::persistence::PersistenceSlot,
     ) -> Result<Value, proto::WireError> {
-        self.invoke_inner(proto::methods::gateway::CHECKIN_CLAIM, params, timeout, None,
+        self.invoke_inner(proto::methods::gateway::CHECKIN_CLAIM, params, timeout, None, None,
             InvocationContext::Claim(ClaimContext::Checkin { owner, call, persistence })).await
     }
 
     pub(super) async fn invoke_verification(&self, call: super::verification::VerificationCall) -> Result<Value, proto::WireError> {
         let params = call.params();
         let timeout = call.remaining();
-        self.invoke_inner("admin.action", params, timeout, None, InvocationContext::Verification(call)).await
+        self.invoke_inner("admin.action", params, timeout, None, None, InvocationContext::Verification(call)).await
     }
 
     pub(super) async fn invoke_managed(&self, call: crate::server::core::login::managed::Call,
         params: Value, timeout: Duration, kiro: Option<Arc<super::managed::kiro_execution::KiroExecution>>,
     ) -> Result<Value, proto::WireError> {
-        self.invoke_inner(call.method(), params, timeout, None, InvocationContext::Managed { call, kiro }).await
+        self.invoke_inner(call.method(), params, timeout, None, None, InvocationContext::Managed { call, kiro }).await
     }
 
     pub(super) async fn invoke_doubao_rewards(&self, call: Arc<super::doubao_rewards::Call>,
@@ -200,17 +235,17 @@ impl Runtime {
         let method = if params["claim"].as_str().is_some_and(|claim| !claim.is_empty()) {
             proto::methods::gateway::CLAIM
         } else { proto::methods::gateway::CLAIM_STATUS };
-        self.invoke_inner(method, params, timeout, None, InvocationContext::DoubaoRewards(call)).await
+        self.invoke_inner(method, params, timeout, None, None, InvocationContext::DoubaoRewards(call)).await
     }
 
     pub(super) async fn invoke_desktop_launch(&self, call: super::desktop_launch::binding::Call,
         method: &str, params: Value, timeout: Duration) -> Result<Value, proto::WireError> {
-        self.invoke_inner(method, params, timeout, None, InvocationContext::DesktopLaunch(call)).await
+        self.invoke_inner(method, params, timeout, None, None, InvocationContext::DesktopLaunch(call)).await
     }
 
     pub(super) async fn invoke_desktop_import(&self, call: super::native::chatglm::DesktopCall,
         params: Value, timeout: Duration) -> Result<Value, proto::WireError> {
-        self.invoke_inner(proto::methods::gateway::ACCOUNT_NORMALIZE, params, timeout, None,
+        self.invoke_inner(proto::methods::gateway::ACCOUNT_NORMALIZE, params, timeout, None, None,
             InvocationContext::DesktopImport(call)).await
     }
 
@@ -220,7 +255,7 @@ impl Runtime {
         if !input.matches(&ended) {
             return Err(proto::WireError::with_code("Wasm 对话结束守卫不属于本次调用", "forbidden"));
         }
-        let result = self.invoke_inner(proto::methods::gateway::CONVERSATION, Value::Null, timeout, Some(sink),
+        let result = self.invoke_inner(proto::methods::gateway::CONVERSATION, Value::Null, timeout, Some(sink), None,
             InvocationContext::Conversation(input)).await;
         // 只记录执行返回/中断，不把插件 JSON 的业务状态当成任务成功。
         ended.finish(result.is_ok());
@@ -228,8 +263,11 @@ impl Runtime {
     }
 
     async fn invoke_inner(&self, method: &str, params: Value, timeout: Duration, sink: Option<Sink>,
+        external_cancel: Option<tokio_util::sync::CancellationToken>,
         entry: InvocationContext) -> Result<Value, proto::WireError> {
-        let cancel = sink.as_ref().map(|sink| sink.cancel.clone()).unwrap_or_else(|| self.shared.cancel.child_token());
+        let cancel = sink.as_ref().map(|sink| sink.cancel.clone())
+            .or(external_cancel)
+            .unwrap_or_else(|| self.shared.cancel.child_token());
         use crate::server::core::runtime_capacity::{self as capacity, Class};
         let interactive = matches!(&entry, InvocationContext::Verification(_));
         let (account, caller, input_bytes) = match &entry {
@@ -246,10 +284,12 @@ impl Runtime {
             else if capacity::background() || matches!(method, "tasks.run" | "usage.query" | "checkin.claim" | "claim" | "claim.status" | "models.refresh") {
                 Class::Background
             } else { Class::Interactive };
+        let usage_query = method == proto::methods::gateway::USAGE_QUERY
+            || crate::server::core::usage_query::is_account_query(&self.shared.options.provider, &account);
         let call_deadline = crate::server::core::usage_query::account_query_deadline(&self.shared.options.provider, &account)
             .map_or(tokio::time::Instant::now() + timeout, |deadline| deadline.min(tokio::time::Instant::now() + timeout));
         let query_reserved = !interactive && super::query_queue::reserved(&self.shared, &account, method)?;
-        let diagnostics = super::diagnostics::Invocation::new(&self.shared.options.provider, method, &self.module_digest);
+        let diagnostics = super::diagnostics::Invocation::new(&self.shared.options.provider, method, &self.module_digest, usage_query);
         // 面包屑：wasm 调用是栈溢出高危区（debug 构建下加载/执行插件曾把默认
         // 2 MiB 栈打穿，见 `server::lib::worker_stack_bytes`）。万一崩在这里，
         // 控制台最后一行就是「哪个 provider 的哪个方法」。
@@ -376,18 +416,11 @@ impl Runtime {
                     && crate::server::core::usage_query::is_account_query(&self.shared.options.provider, &context.account);
             context.desktop_selected = super::desktop_credentials::selected_import(&self.shared.options.provider)
                 && (method == "login.start" || method == proto::methods::gateway::ACCOUNT_NORMALIZE);
-            if method == proto::methods::gateway::ACCOUNT_NORMALIZE && super::desktop_credentials::supplied_import() {
-                if super::legacy_credentials::selected(&self.shared.options.provider, &params)? {
-                    context.permission("credentials.legacy-import.v1")?;
-                    let credentials = super::legacy_credentials::prepare(&self.shared.options.provider)?;
-                    if matches!(self.shared.options.provider.as_str(), "autoclaw" | "autoclaw-intl") {
-                        context.supplied_credentials = Some(super::desktop_credentials::supplied_tokens(
-                            &json!({ "source": { "kind": "manual", "payload": credentials } }))?);
-                    }
-                    context.supplied_legacy_credentials = Some(credentials);
-                } else if matches!(self.shared.options.provider.as_str(), "autoclaw" | "autoclaw-intl") {
-                    context.supplied_credentials = Some(super::desktop_credentials::supplied_tokens(&params)?);
-                }
+            if method == proto::methods::gateway::ACCOUNT_NORMALIZE
+                && super::desktop_credentials::supplied_import()
+                && matches!(self.shared.options.provider.as_str(), "autoclaw" | "autoclaw-intl")
+            {
+                context.supplied_credentials = Some(super::desktop_credentials::supplied_tokens(&params)?);
             }
             if method == proto::methods::gateway::ACCOUNT_NORMALIZE && super::desktop_credentials::supplied_import()
                 && self.shared.options.provider == "kuku" && params["source"]["kind"] == "file_base64" {
@@ -504,7 +537,10 @@ impl Runtime {
                         "authorization" | "x-api-key" | "api-key" | "cookie" | "proxy-authorization"));
                 }
             }
-            let memory_limit_mib = self.shared.options.effective_memory_mib(method == proto::methods::gateway::CONVERSATION);
+            // 先序列化入站消息：实例内存上限、计算额度与超限判断都以真实字节数为准。
+            let bytes = serde_json::to_vec(&Envelope { method, params: &params })
+                .map_err(|_| super::error("Wasm 输入消息序列化失败"))?;
+            let memory_limit_mib = self.shared.options.effective_memory_mib(method == proto::methods::gateway::CONVERSATION, bytes.len());
             let limits = StoreLimitsBuilder::new().memory_size(memory_limit_mib * 1024 * 1024)
                 .instances(1).memories(1).tables(2).table_elements(100_000).trap_on_grow_failure(true).build();
             let memory = capacity::MemoryBudget::new();
@@ -514,17 +550,21 @@ impl Runtime {
             let adaptive = class == Class::Conversation && context.conversation.is_some();
             let budget = super::fuel::Budget::new(adaptive, interactive);
             let mut store = InvocationStore(Store::new(self.module.engine(), State { context, limits, budget, diagnostics: diagnostics.clone(),
-                input_bytes: 0, input_oversize: None, reply: Vec::new(), reply_memory: capacity::MemoryBudget::new() }));
+                input_bytes: bytes.len(), input_oversize: None, reply: Vec::new(), reply_memory: capacity::MemoryBudget::new() }));
             store.limiter(|state| &mut state.limits);
             store.fuel_async_yield_interval(Some(super::fuel::YIELD_INTERVAL)).map_err(|_| super::error("Wasm 调度配置失败"))?;
-            let result = self.execute(&mut store, method, params).await;
-            if let Some((size, limit)) = store.data().input_oversize {
-                // 消息在实例化前就放不下：明确告诉调用方尺寸，而不是折成笼统的资源错误。
-                let hint = if method == proto::methods::gateway::CONVERSATION {
-                    "；请新建会话或减少图片后重试"
-                } else { "" };
-                let message = format!("本次请求约 {:.1} MiB，超过插件单次调用上限 {:.0} MiB{hint}",
-                    size as f64 / capacity::MIB as f64, limit as f64 / capacity::MIB as f64);
+            let result = self.execute(&mut store, bytes).await;
+            if let Some(InputOversize { size, limit, legacy }) = store.data().input_oversize {
+                // 消息在进入实例前就放不下：明确告诉调用方尺寸，而不是折成笼统的资源错误。
+                let message = if legacy {
+                    let hint = if method == proto::methods::gateway::CONVERSATION { "，或新建会话、减少图片后重试" } else { "" };
+                    format!("本次请求约 {:.1} MiB，超过当前插件版本的单次调用上限 {:.0} MiB；请更新插件后重试{hint}",
+                        size as f64 / capacity::MIB as f64, limit as f64 / capacity::MIB as f64)
+                } else {
+                    let hint = if method == proto::methods::gateway::CONVERSATION { "；请新建会话或减少图片后重试" } else { "" };
+                    format!("本次请求约 {:.1} MiB，超过插件单次调用上限 {:.0} MiB{hint}",
+                        size as f64 / capacity::MIB as f64, limit as f64 / capacity::MIB as f64)
+                };
                 store.data().capture(store.get_fuel().ok(), Some("input"));
                 return Err(proto::WireError::with_code(message, "plugin_request_too_large"));
             }
@@ -577,7 +617,10 @@ impl Runtime {
         let result = tokio::select! {
             biased;
             _ = self.shared.cancel.cancelled() => Err(proto::WireError::with_code("Wasm 插件已关闭", "plugin_unavailable")),
-            _ = cancel.cancelled() => Err(proto::WireError::with_code("Wasm 调用已取消", proto::WireError::ABORTED)),
+            _ = cancel.cancelled() => Err(proto::WireError::with_code(
+                if method.starts_with("login.") { "登录已取消" } else { "Wasm 调用已取消" },
+                proto::WireError::ABORTED,
+            )),
             result = tokio::time::timeout_at(call_deadline, work) => result
                 .unwrap_or_else(|_| Err(proto::WireError::with_code("Wasm 插件调用超时", "timeout"))),
         };
@@ -585,14 +628,10 @@ impl Runtime {
         result
     }
 
-    async fn execute(&self, store: &mut Store<State>, method: &str, params: Value) -> wasmtime::Result<Value> {
-        let input = json!({ "method": method, "params": params });
-        let bytes = serde_json::to_vec(&input)?;
-        drop(input);
-        store.data_mut().input_bytes = bytes.len();
-        if bytes.len() > store.data().context.message_limit() {
-            let limit = store.data().context.message_limit();
-            store.data_mut().input_oversize = Some((bytes.len(), limit));
+    async fn execute(&self, store: &mut Store<State>, bytes: Vec<u8>) -> wasmtime::Result<Value> {
+        // 第一道闸按主程序上限拦下明显超限的消息；插件自己的上限要等实例化后由 SDK 上报。
+        if bytes.len() > super::MAX_MESSAGE {
+            store.data_mut().input_oversize = Some(InputOversize { size: bytes.len(), limit: super::MAX_MESSAGE, legacy: false });
             return Err(wasmtime::Error::msg("Wasm 输入消息过大"));
         }
         let fuel = store.data_mut().budget.input(bytes.len());
@@ -603,6 +642,14 @@ impl Runtime {
         let abi = instance.get_typed_func::<(), i32>(&mut *store, "a2a_abi_version")?;
         if abi.call_async(&mut *store, ()).await? != super::manifest::ABI as i32 {
             return Err(wasmtime::Error::msg("Wasm 导出接口版本不一致"));
+        }
+        let reported = plugin_message_limit(store, &instance).await?;
+        let limit = reported.unwrap_or(super::LEGACY_MAX_MESSAGE);
+        store.data_mut().context.message_limit = limit;
+        if bytes.len() > limit {
+            // 旧插件写不进这么大的输入；在分配前拦下，提示更新插件。
+            store.data_mut().input_oversize = Some(InputOversize { size: bytes.len(), limit, legacy: reported.is_none() });
+            return Err(wasmtime::Error::msg("Wasm 输入消息超过插件上报的上限"));
         }
         let allocate = instance.get_typed_func::<i32, i32>(&mut *store, "a2a_alloc")?;
         let call = instance.get_typed_func::<(i32, i32), i64>(&mut *store, "a2a_call")?;

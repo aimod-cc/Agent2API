@@ -1,0 +1,465 @@
+/* 余额格的折叠件：同名多笔附加读数折成一行、到期时间轴、「额度详情」弹层的总额块。
+   规则在 accounts-usage-folds-data.ts，这里是它们的样子。 */
+
+/* ─── 主读数下方的那一行 ─── */
+.usage-fold-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 6px;
+  padding: 2px 3px;
+  margin-inline: -3px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+  transition: background-color 140ms ease;
+}
+
+.usage-fold-line:hover {
+  background: var(--control);
+}
+
+.usage-fold-ico {
+  flex: none;
+  opacity: 0.85;
+}
+
+.usage-fold-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.usage-fold-title b,
+.usage-fold-earliest b {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.usage-fold-sep {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  opacity: 0.55;
+}
+
+.usage-fold-earliest {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usage-fold-earliest.warn,
+.usage-fold-earliest.warn b {
+  color: var(--warn);
+}
+
+.usage-fold-caret {
+  flex: none;
+  margin-left: auto;
+  opacity: 0.55;
+}
+
+/* 被封顶收起的主读数：「+N 个窗口」 */
+.usage-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  border: 1px dashed var(--border-strong);
+  color: var(--text-3);
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.usage-more:hover {
+  color: var(--text-2);
+  border-color: var(--text-3);
+}
+
+.usage-more .usage-fold-caret {
+  margin-left: 0;
+}
+
+/* ─── 悬停提示里的小面板（折叠行 / +N 窗口共用） ─── */
+.usage-fold-board {
+  width: 256px;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-fold-board-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-1);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.usage-fold-board-hint {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.usage-fold-board-hint.warn {
+  color: var(--warn);
+}
+
+.usage-fold-board-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.usage-fold-board-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  padding: 3px 0;
+}
+
+.usage-fold-board-row + .usage-fold-board-row {
+  border-top: 1px solid var(--hairline);
+}
+
+.usage-fold-board-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+
+.usage-fold-board-val {
+  flex: none;
+  font-weight: 600;
+}
+
+.usage-fold-board-val.ok { color: var(--ok); }
+.usage-fold-board-val.warn { color: var(--warn); }
+.usage-fold-board-val.muted { color: var(--text-3); }
+
+.usage-fold-board-at {
+  flex: none;
+  color: var(--text-3);
+  font-size: 10px;
+}
+
+.usage-fold-board-note {
+  padding-top: 5px;
+  border-top: 1px solid var(--hairline);
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+/* ─── 到期时间轴：同名多笔按到期日从早到晚竖排 ───
+   悬停提示里用 .is-compact 紧凑档；弹层里用默认档 */
+.usage-timeline {
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 竖向轨道线穿过所有圆点 */
+.usage-timeline::before {
+  content: '';
+  position: absolute;
+  left: 5.5px;
+  top: 14px;
+  bottom: 14px;
+  width: 1px;
+  background: var(--border);
+}
+
+.usage-tl-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 12px minmax(0, auto) minmax(0, 1fr);
+  column-gap: 9px;
+  align-items: center;
+  padding: 5px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-tl-dot {
+  grid-column: 1;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface-raised);
+  box-sizing: border-box;
+}
+
+.usage-tl-item.is-earliest .usage-tl-dot {
+  border-color: var(--text-2);
+  background: var(--text-2);
+}
+
+.usage-tl-item.is-soon .usage-tl-dot {
+  border-color: var(--warn);
+  background: var(--warn);
+}
+
+.usage-tl-item.is-latest .usage-tl-dot {
+  border-style: dotted;
+}
+
+.usage-tl-date {
+  grid-column: 2;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.usage-tl-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 14px;
+  color: var(--text-3);
+  vertical-align: 1px;
+}
+
+.usage-tl-item.is-earliest .usage-tl-tag {
+  background: var(--text-2);
+  color: var(--surface);
+}
+
+.usage-tl-item.is-soon .usage-tl-tag {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.usage-tl-amounts {
+  grid-column: 3;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.usage-tl-unit {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--text-3);
+}
+
+.usage-tl-count {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 14px;
+  color: var(--text-3);
+}
+
+.usage-timeline.is-compact .usage-tl-item {
+  padding: 3px 0;
+  column-gap: 7px;
+}
+
+.usage-timeline.is-compact .usage-tl-date {
+  font-size: 10.5px;
+}
+
+.usage-timeline.is-compact .usage-tl-amounts {
+  font-size: 11px;
+}
+
+.usage-timeline.is-compact .usage-tl-unit {
+  font-size: 9.5px;
+}
+
+/* 展示串拆不出「金额 / 日期」时：整句按插件顺序列出 */
+.usage-tl-fallback {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-tl-fallback li + li {
+  border-top: 1px solid var(--hairline);
+}
+
+.usage-tl-fallback.is-compact {
+  font-size: 10.5px;
+}
+
+/* ─── 「额度详情」弹层：带附加读数的账号走总额块 + 分段 ─── */
+.usage-window-pop.usage-window-pop-sections:not(.usage-window-pop-wide) {
+  width: 328px;
+}
+
+.usage-window-pop-sections .usage-window-pop-body {
+  padding: 12px 14px 12px;
+}
+
+/* 标题行：标题在左、套餐标签靠右 */
+.usage-pop-head {
+  justify-content: space-between;
+}
+
+.usage-pop-group {
+  margin: 8px 0 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.usage-pop-group:first-child {
+  margin-top: 0;
+}
+
+.usage-pop-divider {
+  height: 1px;
+  margin: 12px 0 10px;
+  background: var(--hairline);
+}
+
+.usage-pop-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+
+.usage-pop-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.usage-pop-section-hint {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-pop-section-hint.warn {
+  color: var(--warn);
+}
+
+.usage-pop-note {
+  margin-top: 7px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+/* 只有一条主读数时的「总额」块 */
+.usage-hero {
+  display: flex;
+  flex-direction: column;
+}
+
+.usage-hero-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.usage-hero-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.usage-hero-value {
+  margin-top: 2px;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--text-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-hero-value.ok { color: var(--ok); }
+.usage-hero-value.warn { color: var(--warn); }
+.usage-hero-value.muted { color: var(--text-2); }
+
+.usage-hero-note {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-hero-note.warn {
+  color: var(--warn);
+}
+
+/* ─── 容器断点：列拖窄时 ─── */
+@container account-quota (max-width: 240px) {
+  /* 时间轴的金额换到日期下方一行 */
+  .usage-tl-item {
+    grid-template-columns: 12px minmax(0, 1fr);
+    row-gap: 1px;
+  }
+
+  .usage-tl-amounts {
+    grid-column: 2;
+    text-align: left;
+    font-weight: 500;
+  }
+}
+
+@container account-quota (max-width: 200px) {
+  .usage-fold-earliest {
+    display: none;
+  }
+}

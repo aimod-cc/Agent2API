@@ -45,6 +45,9 @@
 pub fn shim_js() -> &'static str {
     r#"(function () {
   'use strict';
+  // 桌面远端模式只借用浏览器端登录和文件流程；传输与凭证仍由绑定目标的桌面壳管理。
+  var desktop = window.workbuddyDesktop && window.workbuddyDesktop.target ? window.workbuddyDesktop : null;
+  var gatewayLocation = desktop ? new URL(desktop.target.base) : window.location;
 
   // ── 清掉登录页转来的放行标记（`?from=login`）─────────────
   // 服务端在 `/` 上会拦「会话无效的导航」并送回登录页（见
@@ -465,23 +468,23 @@ pub fn shim_js() -> &'static str {
   // （链接是面板自己拼的，用户没改过任何参数），所以在发起登录前先按同一
   // 口径检查面板地址，不满足就弹指引拦下，不送用户去授权页吃那句报错。
   function raccoonCallbackOriginProblem() {
-    var hostname = window.location.hostname;
-    var port = String(window.location.port || '');
+    var hostname = gatewayLocation.hostname;
+    var port = String(gatewayLocation.port || '');
     var loopback = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
-    if (window.location.protocol === 'http:' && loopback && port !== '') return null;
+    if (gatewayLocation.protocol === 'http:' && loopback && port !== '') return null;
     var reason;
-    if (window.location.protocol !== 'http:') {
+    if (gatewayLocation.protocol !== 'http:') {
       reason = '小浣熊授权页只接受 http:// 的回调地址，当前面板以 '
-        + window.location.protocol + ' 访问';
+        + gatewayLocation.protocol + ' 访问';
     } else if (!loopback) {
       reason = '小浣熊授权页只接受 127.0.0.1 / localhost 的回调地址，当前面板主机是 ' + hostname;
     } else {
       reason = '小浣熊授权页要求回调地址带显式端口，当前面板地址未带（默认端口访问）';
     }
-    var displayPort = port || (window.location.protocol === 'https:' ? '443' : '80');
+    var displayPort = port || (gatewayLocation.protocol === 'https:' ? '443' : '80');
     var html = '<div style="margin-bottom:10px;">小浣熊官方授权页只接受<strong>浏览器本机的回环地址</strong>'
       + '（127.0.0.1 / localhost，http 且带端口）作为登录回调；当前面板地址是 <code>'
-      + escapeHtml(window.location.origin) + '</code>，继续发起只会看到「授权链接无效」。</div>'
+      + escapeHtml(gatewayLocation.origin) + '</code>，继续发起只会看到「授权链接无效」。</div>'
       + '<div style="margin-bottom:6px;">可行的做法：</div>'
       + '<div style="margin-bottom:6px;">① 在打开面板的这台电脑上，改用 <code>http://localhost:'
       + escapeHtml(displayPort) + '</code> 访问面板后再登录；面板部署在别的机器时，先做端口转发'
@@ -508,12 +511,12 @@ pub fn shim_js() -> &'static str {
     if (problem) throw new Error(problem.reason);
     var authorizeUrl;
     try {
-      authorizeUrl = new URL(authUrl, window.location.href);
+      authorizeUrl = new URL(authUrl, gatewayLocation.href);
     } catch (error) {
       throw new Error('小浣熊授权地址无效，无法建立远程回调');
     }
     // 通用中转路由：网关只把查询串转给插件，参数名与协议形态由插件解释
-    var callbackUrl = new URL('/api/session/login/remote-callback', window.location.origin);
+    var callbackUrl = new URL('/api/session/login/remote-callback', gatewayLocation.origin);
     callbackUrl.searchParams.set('state', state);
     authorizeUrl.searchParams.set('login_source', 'web');
     authorizeUrl.searchParams.set('redirect', callbackUrl.toString());
@@ -700,7 +703,7 @@ pub fn shim_js() -> &'static str {
     // 到期前先把令牌换掉：这一步让「access 过期 → 401 → 续期」不再发生，
     // 也就没有那条每 2 小时一次的 401（见 `ensureFreshSession`）。
     // 只在首轮做：重试那一趟（retried=true）刚刚续过期，再判一次纯属多余。
-    if (!retried) await ensureFreshSession();
+    if (!desktop && !retried) await ensureFreshSession();
     var requestMethod = String(method).toUpperCase();
     var requestPath = '';
     try { requestPath = new URL(path, window.location.href).pathname; } catch (e) { /* 交给原请求处理无效路径 */ }
@@ -712,6 +715,7 @@ pub fn shim_js() -> &'static str {
       || requestPath.indexOf('/api/plugins/enrollment/') === 0
       || requestMethod === 'POST' && (requestPath === '/api/accounts/refresh' || requestPath === '/api/accounts/refresh-expiring'
         || requestPath === '/api/accounts/checkin' || requestPath === '/api/checkin-activity'
+        || requestPath === '/api/checkin-activity/reset'
         || requestPath === '/api/plugins/tasks/run' || requestPath === '/api/travel-schedule/run'
         || requestPath.endsWith('/growth/travel') || requestPath.endsWith('/growth/task') || requestPath.endsWith('/growth/school')
         || requestPath.endsWith('/campaigns/claim') || requestPath.endsWith('/campaigns/redeem')
@@ -726,6 +730,12 @@ pub fn shim_js() -> &'static str {
       checkManagedFlow(loginOwner, requestPath === '/api/session/login/cancel');
       if (requestPath === '/api/session/login/interaction' && (loginOwner.readOnlyOnly || loginOwner.saved === null
         || loginOwner.saved === true || loginOwner.phase !== 'waiting')) throw new Error(MANAGED_SAVE_UNKNOWN);
+    }
+    if (desktop) {
+      var data = await desktop.remoteRequest(method, path, body, selectedKey);
+      if (requestGeneration !== managementGeneration && (noAuthReplay || managedRead)) throw new Error('管理会话已变化，请重新操作');
+      if (loginOwner && loginOwner.managed && requestPath.indexOf('/api/session/login/') === 0) checkManagedFlow(loginOwner, requestPath === '/api/session/login/cancel');
+      return data;
     }
     var headers = { 'Accept': 'application/json' };
     if (apiKey) headers['x-api-key'] = apiKey;
@@ -931,9 +941,9 @@ pub fn shim_js() -> &'static str {
       return typeof value === 'string' && value;
     }).join('\n') : '';
   }
-  function loginSnapshot() {
+  function loginSnapshot(includeAuthUrl) {
     var flow = loginActive && currentFlow;
-    return {
+    var snapshot = {
       active: loginActive, provider: loginProvider,
       mode: flow ? flow.mode : null, edition: flow ? flow.edition : null,
       instructions: flow ? [flow.instructions].concat(flow.notices || []).filter(Boolean).join('\n') : '',
@@ -947,12 +957,20 @@ pub fn shim_js() -> &'static str {
       manualCallback: !!(flow && flow.dynamic && flow.manualCallback),
       callbackInput: flow && flow.dynamic ? flow.callbackInput : 'url',
     };
+    if (includeAuthUrl && flow && flow.dynamic && flow.authUrl) {
+      snapshot.authUrl = flow.authUrl;
+      snapshot.browserOpened = flow.browserOpened === true;
+    }
+    return snapshot;
   }
   function emitLogin() {
-    var payload = loginSnapshot();
-    var notify = function (cb) { try { cb(payload); } catch (e) { /* 不记录可能含登录 URL 的异常 */ } };
-    loginListeners.forEach(notify);
-    loginProgressListeners.forEach(notify);
+    var statePayload = loginSnapshot(false);
+    var progressPayload = loginSnapshot(true);
+    var notify = function (payload) {
+      return function (cb) { try { cb(payload); } catch (e) { /* 不记录可能含登录 URL 的异常 */ } };
+    };
+    loginListeners.forEach(notify(statePayload));
+    loginProgressListeners.forEach(notify(progressPayload));
     // 复用安全粘贴 dialog 的纯文本节点，轮询进度不能作为 HTML 解释。
     if (activeOverlay) {
       var text = activeOverlay.overlay.querySelector('[data-a2a-login-progress]');
@@ -1132,6 +1150,7 @@ pub fn shim_js() -> &'static str {
       state: '', provider: provider, canceled: false, dynamic: dynamic, managed: false,
       managementGeneration: managementGeneration, sourceLost: false, phase: undefined, saved: undefined,
       mode: config.mode || 'embedded', edition: config.edition || 'cn',
+      authUrl: '', browserOpened: false,
       instructions: '', hint: '', notices: [], manualCallback: false, callbackInput: 'url', started: null, callbackTargets: [],
       pollIntervalMs: 3000, deadline: 0,
     };
@@ -1139,7 +1158,7 @@ pub fn shim_js() -> &'static str {
     loginActive = true;
     loginProvider = provider;
     emitLogin();
-    if (!dynamic) {
+    if (!dynamic && !desktop) {
       try {
         popup = window.open('about:blank', 'a2a-login');
         if (popup) popup.opener = null;
@@ -1205,8 +1224,16 @@ pub fn shim_js() -> &'static str {
         flow.callbackTargets = loginCallbackTargets(authUrl);
         // 旧版没有白名单契约，保留原 SSO 行为；动态版严格采用真实 allowedHosts。
         authUrl = checkedLoginUrl(authUrl, dynamic ? started : null, flow.callbackTargets);
-        if (popup && !popup.closed) popup.location.href = authUrl;
-        else {
+        flow.authUrl = authUrl;
+        if (config.autoOpenBrowser === false) {
+          flow.browserOpened = false;
+        } else if (desktop) {
+          await desktop.openReleasePage(authUrl);
+          flow.browserOpened = true;
+        } else if (popup && !popup.closed) {
+          popup.location.href = authUrl;
+          flow.browserOpened = true;
+        } else {
           var opened = false;
           try {
             // 先拿同源空页句柄再断开 opener；直接 noopener 会在成功时也返回 null，
@@ -1218,6 +1245,7 @@ pub fn shim_js() -> &'static str {
               opened = true;
             }
           } catch (e) { /* 显示安全链接兜底 */ }
+          flow.browserOpened = opened;
           if (!opened) showLinkFallback(authUrl);
         }
       } else if (popup && !popup.closed) {
@@ -1323,7 +1351,7 @@ pub fn shim_js() -> &'static str {
   /** 网页端的「文件对话框」：拉成 Blob 触发浏览器下载 */
   async function downloadFile(method, path, filename) {
     var headers = authHeaders({ 'Accept': '*/*' });
-    var response = await fetch(path, { method: method, headers: headers });
+    var response = await fetchAuthed(path, function () { return { method: method, headers: headers }; });
     if (!response.ok) throw new Error('导出失败（HTTP ' + response.status + '）');
     var blob = await response.blob();
     // 管理 API 的响应带 { success, data } 信封：落盘前剥掉，存 data 本体 ——
@@ -1399,6 +1427,11 @@ pub fn shim_js() -> &'static str {
    * 401 的响应体很小（错误 JSON），`clone()` 读它不影响后续正常路径。
    */
   async function fetchAuthed(path, buildInit, retried) {
+    if (desktop) {
+      var init = buildInit();
+      // 整库走桌面文件对话框；日志和账号下载与对话流走同一条原生连接。
+      return desktop.remoteFetch(path, { method: init.method || 'GET' });
+    }
     // 与 httpCall 同一取向：到期前先续期，别让这条非 JSON 请求去撞 401
     if (!retried) await ensureFreshSession();
     var response = await fetch(path, buildInit());
@@ -1534,11 +1567,12 @@ pub fn shim_js() -> &'static str {
    * File（流式上传），账号导入要读成文本解析，两者的后续步骤没有交集。
    * 解析口径与桌面壳 `commands.rs::import_accounts` 对齐，见 buildImportPayload。
    */
-  function pickFile(accept) {
+  function pickFile(accept, multiple) {
     return new Promise(function (resolve, reject) {
       var input = document.createElement('input');
       input.type = 'file';
       input.accept = accept;
+      if (multiple) input.multiple = true;
       input.setAttribute('aria-hidden', 'true');
       input.tabIndex = -1;
       // 视觉隐藏而非 display:none（理由见上）
@@ -1578,12 +1612,12 @@ pub fn shim_js() -> &'static str {
       }
 
       input.addEventListener('change', function () {
-        var file = input.files && input.files[0];
-        if (!file) { settleCancel(); return; }
+        var files = input.files ? Array.prototype.slice.call(input.files) : [];
+        if (!files.length) { settleCancel(); return; }
         picked = true;          // 同步置位：兜底那条链不再当取消
         settled = true;
         cleanup();
-        resolve({ canceled: false, file: file });
+        resolve({ canceled: false, file: files[0], files: files });
       });
 
       document.body.appendChild(input);
@@ -1593,18 +1627,70 @@ pub fn shim_js() -> &'static str {
     });
   }
 
-  /** 网页端的「导入账号」：选 .json → 解析 → `POST /api/accounts/import` */
+  /** 网页端的「导入账号」：支持一次多选多个 .json → 合并解析 → `POST /api/accounts/import` */
   async function importAccountsViaFile() {
-    var picked = await pickFile('.json');
+    var picked = await pickFile('.json', true);
     if (picked.canceled) return { canceled: true };
-    var text = await picked.file.text();
-    var payload;
-    try {
-      payload = buildImportPayload(JSON.parse(text));
-    } catch (error) {
-      throw asError(error);
+    var files = Array.isArray(picked.files) && picked.files.length ? picked.files : (picked.file ? [picked.file] : []);
+    if (!files.length) return { canceled: true };
+    var multi = files.length > 1;
+    var allAccounts = [];
+    var providerOrder = [];
+    var providerMap = Object.create(null);
+    var extraProviders = [];
+    var fileErrors = [];
+
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      try {
+        var text = (await file.text()).replace(/^\uFEFF/, '');
+        var part = buildImportPayload(JSON.parse(text));
+        for (var j = 0; j < part.accounts.length; j++) allAccounts.push(part.accounts[j]);
+        if (part.customProviders !== undefined) {
+          if (!Array.isArray(part.customProviders)) throw new Error('customProviders 必须是数组');
+          for (var k = 0; k < part.customProviders.length; k++) {
+            var def = part.customProviders[k];
+            var defId = def && typeof def === 'object' && typeof def.id === 'string' ? def.id.trim() : '';
+            if (defId) {
+              if (!Object.prototype.hasOwnProperty.call(providerMap, defId)) providerOrder.push(defId);
+              providerMap[defId] = def;
+            } else {
+              extraProviders.push(def);
+            }
+          }
+        }
+      } catch (error) {
+        var err = asError(error);
+        if (!multi) throw err;
+        fileErrors.push({ id: file.name || '未知文件', message: err.message || '读取或解析失败' });
+      }
     }
-    return call('POST', '/api/accounts/import', payload);
+
+    if (!allAccounts.length) {
+      if (!fileErrors.length) throw new Error('所选文件中没有可导入的账号');
+      return {
+        total: 0,
+        added: 0,
+        updated: 0,
+        skipped: 0,
+        failed: fileErrors.length,
+        errors: fileErrors,
+        customProviders: { added: 0, updated: 0 },
+      };
+    }
+
+    var payload = { accounts: allAccounts };
+    var mergedProviders = [];
+    for (var p = 0; p < providerOrder.length; p++) mergedProviders.push(providerMap[providerOrder[p]]);
+    for (var q = 0; q < extraProviders.length; q++) mergedProviders.push(extraProviders[q]);
+    if (mergedProviders.length) payload.customProviders = mergedProviders;
+
+    var result = await call('POST', '/api/accounts/import', payload);
+    if (fileErrors.length && result && typeof result === 'object') {
+      result.failed = (Number(result.failed) || 0) + fileErrors.length;
+      result.errors = fileErrors.concat(Array.isArray(result.errors) ? result.errors : []);
+    }
+    return result;
   }
 
   /**
@@ -1637,7 +1723,7 @@ pub fn shim_js() -> &'static str {
   // ── 装配对外接口 ─────────────────────────────────────────
   // __TAURI_INTERNALS__ 先装：界面里两处直接 internals.invoke('api_request')
   // （sms-login 的兜底与添加账号的 postAccount）依赖它存在。
-  window.__TAURI_INTERNALS__ = {
+  if (!desktop) window.__TAURI_INTERNALS__ = {
     invoke: function (command, args) {
       return invokeShell(command, args).catch(asError).then(function (value) {
         if (value instanceof Error) throw value;
@@ -1650,7 +1736,7 @@ pub fn shim_js() -> &'static str {
     },
   };
 
-  window.workbuddyDesktop = {
+  var webApi = {
     // 平台标识：界面据此裁剪本机功能（导入桌面端登录态等在 web 下隐藏）
     platform: 'web',
 
@@ -1668,18 +1754,24 @@ pub fn shim_js() -> &'static str {
         flow.methodIndex = options.methodIndex;
         flow.requestId = typeof options.requestId === 'string' ? options.requestId.trim() : '';
         flow.method = await selectedLoginMethod(target, options);
+        if (desktop && flow.method.localOnly) throw new Error('此登录方式仅适用于本机网关');
         if (flow.canceled) throw canceledError();
         if (target === 'raccoon') {
           var problem = raccoonCallbackOriginProblem();
           if (problem) await reportRaccoonCallbackProblem(problem);
         }
         var body = { provider: target, mode: 'external', methodIndex: options.methodIndex, locale: options.locale || 'zh-CN' };
-        if (target === 'raccoon') body.callbackOrigin = window.location.origin;
+        if (target === 'raccoon') body.callbackOrigin = gatewayLocation.origin;
         if (flow.requestId) body.requestId = flow.requestId;
         if (Object.prototype.hasOwnProperty.call(options, 'inputs')) body.inputs = options.inputs;
         if (Object.prototype.hasOwnProperty.call(options, 'proxy')) body.proxy = options.proxy;
         return call('POST', '/api/session/login/start', body);
-      }, { dynamic: true, mode: mode || 'embedded', edition: edition || 'cn' });
+      }, {
+        dynamic: true,
+        mode: mode || 'embedded',
+        edition: edition || 'cn',
+        autoOpenBrowser: !(options && options.autoOpenBrowser === false),
+      });
     },
     submitLoginCallback: function (state, callbackUrl) {
       return call('POST', '/api/session/login/callback', {
@@ -1910,6 +2002,7 @@ pub fn shim_js() -> &'static str {
     createKey: function (payload) { return call('POST', '/api/keys', payload || {}); },
     updateKey: function (id, patch) { return call('PATCH', '/api/keys/' + encodeURIComponent(id), patch); },
     deleteKey: function (id) { return call('DELETE', '/api/keys/' + encodeURIComponent(id)); },
+    resetKeyUsage: function (id) { return call('POST', '/api/keys/' + encodeURIComponent(id) + '/reset-usage', {}); },
 
     // ── 多账号 ──
     getAccounts: function (query) { return call('GET', '/api/accounts' + toQuery(query)); },
@@ -1963,6 +2056,8 @@ pub fn shim_js() -> &'static str {
     // ── 账号路由（与 bridge.rs 的同名方法成对，缺一边会报「桥接方法缺失」）──
     getRoutingErrors: function () { return call('GET', '/api/routing/errors'); },
     saveRoutingErrors: function (payload) { return call('PUT', '/api/routing/errors', payload); },
+    getRoutingParallel: function () { return call('GET', '/api/routing/parallel'); },
+    saveRoutingParallel: function (payload) { return call('PUT', '/api/routing/parallel', payload); },
     getRoutingConfig: function () { return call('GET', '/api/routing'); },
     getRoutingWorkspace: function (model) { return call('GET', '/api/routing/workspace' + toQuery({ model: model })); },
     saveRoutingProfile: function (payload) { return call('PUT', '/api/routing/profile', payload || {}); },
@@ -1993,13 +2088,16 @@ pub fn shim_js() -> &'static str {
     // Agent（本机 AI 客户端的配置接管；与桌面壳 bridge.rs 的同名方法成对
     // 存在 —— 只加一边时另一形态下的页面会报「桥接方法缺失」。契约见
     // api::agents 的模块头：写操作都返回整份 {clients}，就地替换）
-    getAgents: function () { return call('GET', '/api/agents'); },
+    getAgents: function (options) { return call('GET', '/api/agents' + (options && options.refresh ? '?refresh=1' : '')); },
     getAgentModels: function (gatewayKeyId) { return call('GET', '/api/agents/models' + (gatewayKeyId == null ? '' : '?gatewayKeyId=' + encodeURIComponent(gatewayKeyId))); },
     saveAgentProfiles: function (payload) { return call('POST', '/api/agents/profiles', payload || {}); },
     applyAgentProfile: function (payload) { return call('POST', '/api/agents/apply', payload || {}); },
     previewAgentProfile: function (payload) { return call('POST', '/api/agents/preview', payload || {}); },
     restoreAgentClient: function (payload) { return call('POST', '/api/agents/restore', payload || {}); },
     importAgentClient: function (payload) { return call('POST', '/api/agents/import', payload || {}); },
+    getLocalDirectStatus: function () { return call('GET', '/api/agents/local-direct'); },
+    saveLocalDirectSettings: function (payload) { return call('PUT', '/api/agents/local-direct', payload || {}); },
+    syncLocalDirect: function (payload) { return call('POST', '/api/agents/local-direct/sync', payload || {}); },
     // 代理池（「网络代理」页；与桌面壳 bridge.rs 的同名方法成对存在，
     // 契约见 api::proxies 的模块头 —— 只加一边时另一形态下的页面会报
     // 「桥接方法缺失」，标题栏那一族有同样的教训）
@@ -2007,7 +2105,11 @@ pub fn shim_js() -> &'static str {
     createProxyPoolItem: function (payload) { return call('POST', '/api/proxies/pool', payload || {}); },
     updateProxyPoolItem: function (payload) { return call('POST', '/api/proxies/pool/update', payload || {}); },
     setProxyPoolItemEnabled: function (payload) { return call('POST', '/api/proxies/pool/enable', payload || {}); },
-    removeProxyPoolItem: function (id) { return call('POST', '/api/proxies/pool/remove', { id: String(id || '') }); },
+    removeProxyPoolItem: function (id, options) {
+      var body = { id: String(id || '') };
+      if (options && options.resetUpdateProxy === true) body.resetUpdateProxy = true;
+      return call('POST', '/api/proxies/pool/remove', body);
+    },
     testProxyPoolItem: function (id) { return call('POST', '/api/proxies/pool/test', { id: String(id || '') }); },
     syncClashToProxyPool: function () { return call('POST', '/api/proxies/pool/sync-clash', {}); },
     // 代理设置（「网络代理」页的设置弹窗；与桌面壳 bridge.rs 的同名方法
@@ -2017,6 +2119,7 @@ pub fn shim_js() -> &'static str {
     // 文件夹选择框是**壳的能力**（web 版没有壳）：回 `unsupported`，界面据此提示
     // 手输路径 —— 只回 `canceled` 的话，点一下按钮什么都不会发生，用户会以为卡了
     pickFolder: function () { return Promise.resolve({ canceled: true, unsupported: true }); },
+    pickAgentConfigFile: function () { return Promise.resolve({ canceled: true, unsupported: true }); },
 
     // ── 积分 / 签到 ──
     getUsage: function () { return call('GET', '/api/usage'); },
@@ -2025,7 +2128,7 @@ pub fn shim_js() -> &'static str {
     getAllBalances: function (id) {
       return call('GET', '/api/accounts/usage' + (id ? '?id=' + encodeURIComponent(id) : ''));
     },
-    startBalanceQuery: function (id, replace) { return call('POST', '/api/accounts/usage/start', { id: id || null, replace: replace === true }); },
+    startBalanceQuery: function (target, replace) { return Array.isArray(target) ? call('POST', '/api/accounts/usage/start', { ids: target, replace: replace === true }) : call('POST', '/api/accounts/usage/start', { id: target || null, replace: replace === true }); },
     cancelBalanceQuery: function (id, requestId) { return call('POST', '/api/accounts/usage/cancel', { id: id, requestId: requestId }); },
     getBalancesSnapshot: function (ids) { return Array.isArray(ids) ? call('POST', '/api/accounts/usage/snapshot', { ids: ids }) : call('GET', '/api/accounts/usage/snapshot'); },
     getAccountConnections: function () { return call('GET', '/api/accounts/connections'); },
@@ -2042,8 +2145,8 @@ pub fn shim_js() -> &'static str {
     getOfficeaceSubscription: function (id) {
       return call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription');
     },
-    activateOfficeaceSubscription: function (id, confirmAgreements) {
-      return call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription/activate', { confirmAgreements: confirmAgreements === true });
+    activateOfficeaceSubscription: function (id, confirmAgreements, agreements) {
+      return call('POST', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/officeace-subscription/activate', { confirmAgreements: confirmAgreements === true, agreements: Array.isArray(agreements) ? agreements : [] });
     },
     // ── Loomy 新手任务（查询 / 一键领取）──
     // 与桌面 `bridge.rs` 的同名方法成对维护：签到后界面查询任务状态、有未领取才
@@ -2161,8 +2264,10 @@ pub fn shim_js() -> &'static str {
     getTravelSchedule: function () { return call('GET', '/api/travel-schedule'); },
     saveTravelSchedule: function (patch) { return call('POST', '/api/travel-schedule', patch); },
     runTravelScheduleNow: function () { return call('POST', '/api/travel-schedule/run', {}); },
-    // WorkBuddy 国际版日活任务的手动粒度入口（mode: full | claim | keepalive）
+    // WorkBuddy 国际版日活任务的手动粒度入口（mode: full | claim | keepalive）及详情/重置
     runCheckinActivity: function (id, mode) { return call('POST', '/api/checkin-activity', { id: id, mode: mode }); },
+    getCheckinActivityStatus: function (id) { return call('GET', '/api/checkin-activity/status?id=' + encodeURIComponent(String(id || ''))); },
+    resetCheckinActivity: function (id) { return call('POST', '/api/checkin-activity/reset', { id: id }); },
     // 签到中心的聚合快照（与 bridge.rs 的同名方法同一路径）
     getCheckinCenter: function () { return call('GET', '/api/checkin-center'); },
     // Qoder UMID 组件（设备风控身份）的状态与安装（与 bridge.rs 的同名方法成对）。
@@ -2249,12 +2354,17 @@ pub fn shim_js() -> &'static str {
     startWindowsServiceUpdate: function (payload) { return call('POST', '/api/update/windows-service', payload); },
     restartService: function () { return call('POST', '/api/update/restart', {}); },
 
-    // ── 出站指纹脱敏 ──
+    // ── 关键词替换（原指纹脱敏）──
     getSanitize: function () { return call('GET', '/api/sanitize'); },
     saveSanitize: function (patch) {
       return call('PUT', '/api/sanitize', typeof patch === 'boolean'
         ? { sanitizeBlacklistFingerprints: patch } : patch);
     },
+
+    // ── 隐私脱敏 ──
+    getPrivacy: function () { return call('GET', '/api/privacy'); },
+    savePrivacy: function (patch) { return call('PUT', '/api/privacy', patch || {}); },
+    testPrivacy: function (payload) { return call('POST', '/api/privacy/test', payload || {}); },
 
     // ── 开发者角色兼容 ──
     // 与桌面桥（src/bridge.rs 的 getDeveloperRoleCompat / saveDeveloperRoleCompat）
@@ -2330,7 +2440,7 @@ pub fn shim_js() -> &'static str {
     getLogStats: function () { return call('GET', '/api/logs/stats'); },
     // 插件页面清单（侧边栏动态菜单用）。与 desktop 壳的 bridge.rs 同名方法
     // **必须成对维护** —— 只改一边会让 headless 面板里插件页静默消失。
-    getPlugins: function () { return call('GET', '/api/plugins'); },
+    getPlugins: function (rev) { return call('GET', rev ? '/api/plugins' + toQuery({ rev: rev }) : '/api/plugins'); },
     // 侧边栏布局（分组 / 顺序 / 显隐）。与 desktop 壳 bridge.rs 的同名方法
     // **必须成对维护** —— 漏了这一边，网页端就改不到库里的那份布局，
     // 「在 WebUI 里隐藏的菜单客户端也跟着隐藏」这条功能等于不存在。
@@ -2351,6 +2461,17 @@ pub fn shim_js() -> &'static str {
         startDate: dates && dates.start,
         endDate: dates && dates.end,
         apiKey: options && options.apiKey,
+        client: options && options.client,
+        origin: options && options.origin,
+      }));
+    },
+    // 积分报表（按账号 × 天的实测积分消耗）。档位与 dates 的口径同上，
+    // 与桌面壳 bridge.rs 的同名方法成对维护。
+    getStatsCredits: function (range, dates) {
+      return call('GET', '/api/stats/credits' + toQuery({
+        range: range,
+        startDate: dates && dates.start,
+        endDate: dates && dates.end,
       }));
     },
     getStatsRequests: function (query) { return call('GET', '/api/stats/requests' + toQuery(query)); },
@@ -2358,8 +2479,10 @@ pub fn shim_js() -> &'static str {
     getStatsRequestFilters: function () { return call('GET', '/api/stats/requests/filters'); },
     clearStatsRequests: function (query) { return call('DELETE', '/api/stats/requests' + toQuery(query)); },
     // 按 id 取单条请求的原始正文（详情弹窗「预览对话」的数据源；找不到给 404）
-    getStatsRequestRaw: function (id) {
-      return call('GET', '/api/stats/requests/raw' + toQuery({ id: id }));
+    getStatsRequestRaw: function (id, rowId) {
+      return call('GET', '/api/stats/requests/raw' + toQuery(
+        id && typeof id === 'object' ? id : { id: id, rowId: rowId }
+      ));
     },
     // 掐掉一条在途请求（请求日志的「终止」与模型测试弹窗共用；桌面壳的
     // invoke 没有 abort，这是前端唯一能中止在途请求的手段）。
@@ -2571,7 +2694,29 @@ pub fn shim_js() -> &'static str {
     importDatabase: function (password) { return importDatabase(password); },
     // 恢复进度：网页端与桌面端同一条后端端点（见 api::backup_api）
     getBackupProgress: function () { return call('GET', '/api/backup/progress'); },
+
+    // ── 系统通知（设置页「通知」）──
+    getNotifications: function () { return call('GET', '/api/notifications'); },
+    saveNotifications: function (payload) { return call('PUT', '/api/notifications', payload || {}); },
+    testNotification: function (payload) { return call('POST', '/api/notifications/test', payload || {}); },
+
+    // ── 面板 OAuth 第三方登录（设置页「账户」）──
+    getOauthSettings: function () { return call('GET', '/api/panel/oauth/settings'); },
+    saveOauthSettings: function (payload) { return call('PUT', '/api/panel/oauth/settings', payload || {}); },
+    startOauthBind: function (payload) { return call('POST', '/api/panel/oauth/bind-url', payload || {}); },
+    pollOauthState: function (state) { return call('GET', '/api/panel/oauth/poll' + toQuery({ state: state })); },
+
+    // ── 模型计价 ──
+    getModelPricing: function () { return call('GET', '/api/model-pricing'); },
+    saveModelPricing: function (payload) { return call('PUT', '/api/model-pricing', payload || {}); },
+    refreshFxRate: function () { return call('POST', '/api/model-pricing/fx/refresh', {}); },
   };
+
+  if (desktop) {
+    ['startLogin', 'startAutoclawOauthLogin', 'cancelLogin', 'getLoginState', 'onLoginState', 'onLoginProgress',
+      'exportLogs', 'exportAccounts', 'exportAccountFiles', 'importAccounts',
+      'getSystemInfo', 'cloudSyncUpload', 'cloudSyncDownload', 'importCloudSyncKey'].forEach(function (name) { desktop[name] = webApi[name]; });
+  } else { window.workbuddyDesktop = webApi; }
 
   // 把筛选条件转成查询串（与桌面 bridge 的 toQuery 同语义：空值跳过）
   function toQuery(query) {

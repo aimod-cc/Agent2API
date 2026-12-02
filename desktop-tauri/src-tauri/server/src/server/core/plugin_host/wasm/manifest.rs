@@ -13,14 +13,14 @@ pub const CAPABILITIES: &[&str] = &[
     "login.forms.v1", "checkin.rolling.v1", "errors.v1", "accounts.identity.v1",
     "catalog.accounts.v1", "state.v1", "resources.v1", "images.v1", "tasks.v1",
     "login.interaction.v1", "login.callback.v1", "login.captcha.geetest.v1", "login.captcha.alicom4.v1", "native.helpers.v1",
-    "settings.schema.v1", "login.sms.v1", "login.device.v1", "resources.fetch-public.v1", "protocol.convert.v1",
+    "settings.schema.v1", "login.sms.v1", "login.sms.alicom4.v1", "login.device.v1", "resources.fetch-public.v1", "protocol.convert.v1",
     "http.account-origin.v1", "runtime.platform.v1", "verification.account.v1", "verification.claim.v1",
     "runtime.architecture.v1", "runtime.client-fingerprint.v1", "request.context.v1",
     "login.managed.v1", "login.loopback.v1", "login.captcha.aliyun.v1",
     "resources.inbound-images.v1", "login.desktop.chatglm.v1", "http.catpaw-turn.v1",
     "claim.doubao-tasks.v1", "http.managed-task.v1",
     "http.codearts-session.v1", "login.codearts.v1", "desktop.credentials.v1", "http.doubao-turn.v1",
-    "crypto.deepseek-pow.v1", "crypto.monkeycode-cap.v1", "desktop.launch.v1", "resources.cookie-file.v1", "credential.kiro-external-refresh.v1", "credentials.legacy-import.v1",
+    "crypto.deepseek-pow.v1", "crypto.monkeycode-cap.v1", "desktop.launch.v1", "resources.cookie-file.v1", "credential.kiro-external-refresh.v1",
 ];
 
 #[derive(Clone, Debug, Deserialize)]
@@ -51,7 +51,14 @@ pub struct Manifest {
 
 pub const MIN_MEMORY_MIB: usize = 8;
 pub const DEFAULT_MEMORY_MIB: usize = 128;
+/// `wasm.json` 可以声明的内存上限；声明格式与合法范围不随运行期兜底变化。
 pub const MAX_MEMORY_MIB: usize = 256;
+/// 对话调用的保底运行内存：宿主兜底抬高，旧包不必改声明。
+pub const CONVERSATION_MEMORY_MIB: usize = 256;
+/// 单个实例运行内存的封顶：按入站体积放大后最多到这里。
+pub const PEAK_MEMORY_MIB: usize = 1024;
+/// 每字节入站消息为实例预留的内存倍数：输入副本、解析后的请求树与插件改写出的正文各占一份，另留余量给分配器。
+const MEMORY_PER_INPUT_BYTE: usize = 8;
 
 fn memory_default() -> usize { DEFAULT_MEMORY_MIB }
 fn concurrency_default() -> usize { 8 }
@@ -116,7 +123,6 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
         ("settings.schema.v1", &["settings.v1"][..]),
         ("resources.fetch-public.v1", &["resources.v1"][..]),
         ("credential.kiro-external-refresh.v1", &["accounts.cas.v1", "accounts.identity.v1", "locks.v1"][..]),
-        ("credentials.legacy-import.v1", &["accounts.cas.v1", "login.forms.v1"][..]),
         ("resources.cookie-file.v1", &["accounts.cas.v1", "login.forms.v1"][..]),
         ("resources.inbound-images.v1", &["resources.v1", "chat.stream.v1"][..]),
         ("login.desktop.chatglm.v1", &["login.forms.v1", "accounts.cas.v1"][..]),
@@ -127,6 +133,7 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
         ("verification.claim.v1", &["verification.account.v1"][..]),
         ("login.interaction.v1", &["login.forms.v1", "state.v1"][..]),
         ("login.sms.v1", &["login.forms.v1", "http.v1"][..]),
+        ("login.sms.alicom4.v1", &["login.sms.v1", "login.captcha.alicom4.v1"][..]),
         ("login.device.v1", &["login.sms.v1"][..]),
         ("login.captcha.geetest.v1", &["login.interaction.v1"][..]),
         ("login.captcha.alicom4.v1", &["login.interaction.v1"][..]),
@@ -146,6 +153,9 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
     }
     if requires("crypto.monkeycode-cap.v1") && !matches!(manifest.providers[0].id.as_str(), "monkeycode" | "monkeycode-intl") {
         return Err("MonkeyCode 官方计算验证不能跨提供商使用".into());
+    }
+    if requires("login.sms.alicom4.v1") && manifest.providers[0].id.as_str() != "codar" {
+        return Err("短信 Alicom4 人机验证能力不能跨提供商使用".into());
     }
     if requires("desktop.credentials.v1") && super::desktop_credentials::helper(manifest.providers[0].id.as_str())
         .is_none_or(|id| !spec.helpers.iter().any(|helper| helper == id)) {
@@ -177,10 +187,6 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
     }
     if requires("credential.kiro-external-refresh.v1") && manifest.providers[0].id.as_str() != "kiro" {
         return Err("Kiro外部授权续期只能由对应插件使用".into());
-    }
-    if requires("credentials.legacy-import.v1") && !matches!(manifest.providers[0].id.as_str(),
-        "raccoon" | "autoclaw" | "autoclaw-intl" | "catpaw" | "workbuddy" | "workbuddy-intl") {
-        return Err("旧环境凭据导入仅允许已迁移的固定提供商".into());
     }
     if requires("resources.cookie-file.v1") && manifest.providers[0].id.as_str() != "kuku" {
         return Err("Cookie数据库文件解析只能由库库插件使用".into());
@@ -271,9 +277,12 @@ impl Options {
     pub(crate) fn source_digest(&self) -> &[u8; 32] { &self.source_digest }
 
     /// 宿主兜底抬高单次运行内存上限，避免旧包因签名锁定无法修改而卡在 64 MiB。
-    pub(super) fn effective_memory_mib(&self, is_conversation: bool) -> usize {
-        let floor = if is_conversation { MAX_MEMORY_MIB } else { DEFAULT_MEMORY_MIB };
-        self.manifest.memory_mib.max(floor).min(MAX_MEMORY_MIB)
+    /// 再按入站体积放大：普通调用保底 128 MiB、对话调用保底 256 MiB，最大消息（128 MiB）给到 1 GiB；
+    /// 包自身声明得更高时仍以声明为准。上限只是封顶，实例仍按实际需要增长，小请求不会多占内存。
+    pub(super) fn effective_memory_mib(&self, is_conversation: bool, input_bytes: usize) -> usize {
+        let floor = if is_conversation { CONVERSATION_MEMORY_MIB } else { DEFAULT_MEMORY_MIB };
+        let scaled = input_bytes.saturating_mul(MEMORY_PER_INPUT_BYTE).div_ceil(1024 * 1024);
+        self.manifest.memory_mib.max(floor).max(scaled).min(PEAK_MEMORY_MIB)
     }
 
     pub fn allows(&self, capability: &str) -> bool {

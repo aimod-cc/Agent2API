@@ -1,16 +1,24 @@
 import { t } from '../i18n'
 import { summarizeNetworkError, updateErrorMessage } from '../../../ui-shared/updates'
 import { pluginPackName } from '../../../ui-shared/plugins'
-import type { PluginMutation } from './plugins-types'
+import { pluginFailed, type PluginLoadStatus } from '../../../ui-shared/plugin-startup'
+import type { HostState, PluginMutation } from './plugins-types'
+
+export function packLoadFailed(startup: PluginLoadStatus | null | undefined, host: HostState | undefined): boolean {
+  return startup ? pluginFailed(startup) || startup.phase === 'blocked'
+    : Boolean(!(host?.ready ?? host?.running) && host?.lastError)
+}
 
 export type PluginBridge = {
   __TAURI_INTERNALS__?: {
     invoke?: (command: string, args?: unknown) => Promise<unknown>
   }
   wbApp?: {
-    toast?: (message: string, kind?: 'err' | 'ok') => void
+    toast?: (message: string, kind?: 'err' | 'ok' | 'warn') => void
     refresh?: () => Promise<boolean>
     refreshPluginPages?: (payload?: PluginMutation) => Promise<void> | void
+    updatePluginsBadge?: (count: number) => void
+    showPage?: (page: string) => void
     readonly currentPage?: string
   }
 }
@@ -23,7 +31,7 @@ export function errorMessage(error: unknown): string {
   return updateErrorMessage(error, t)
 }
 
-export function toast(message: string, kind?: 'err' | 'ok'): void {
+export function toast(message: string, kind?: 'err' | 'ok' | 'warn'): void {
   bridge().wbApp?.toast?.(kind === 'err' ? summarizeNetworkError(message, t).summary : errorMessage(message), kind)
 }
 
@@ -31,6 +39,7 @@ export async function api<T>(method: string, path: string, body?: unknown, optio
   const invoke = bridge().__TAURI_INTERNALS__?.invoke
   if (!invoke) throw new Error(t('桌面运行时不可用（Tauri 未初始化）'))
   const result = await invoke('api_request', {
+      connection: window.wbServerConnection,
     request: { method, path, body: body === undefined ? null : body, ...(options ? { retry: options.retry } : {}) },
   })
   if (result && typeof result === 'object' && 'success' in result) {
@@ -42,7 +51,7 @@ export async function api<T>(method: string, path: string, body?: unknown, optio
 }
 
 export function formatTime(value: number): string {
-  return value ? new Date(value).toLocaleString() : '—'
+  return value ? new Date(value).toLocaleString(document.documentElement.lang || undefined) : '—'
 }
 
 export function formatSize(bytes: number): string {
@@ -88,5 +97,6 @@ export function pluginDescription(id: string, description?: string | null): stri
   if (id === 'agent2api-web-providers') {
     return t('为 Agent2API 扩展网页提供商，支持智谱清言的模型调用、访客与登录账号、凭证续期、模型目录、积分查询、签到和任务领取。')
   }
-  return description || t('作者尚未提供插件介绍。')
+  const trimmed = description?.trim()
+  return trimmed ? t(trimmed) : t('作者尚未提供插件介绍。')
 }

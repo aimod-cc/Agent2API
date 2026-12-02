@@ -101,14 +101,25 @@
       id: 'models',
       mode: 'table',
       root: '.page[data-page="gateway"] table.models-table',
-      columns: ['check', 'model', 'rate', 'visibility', 'source', 'budget', 'caps', 'alias', 'act'].map(key => ({ key })),
+      // 与 models-panel-state.ts 的 COLUMNS、models-page.tsx 的 <colgroup> 顺序一致（方案 A 精简 6 列默认视图）。
+      columns: [
+        { key: 'check', minWidth: 38 },
+        { key: 'model', minWidth: 168 },
+        { key: 'rate', minWidth: 64 },
+        { key: 'pricing', minWidth: 110 },
+        { key: 'visibility', minWidth: 66 },
+        { key: 'source', minWidth: 62 },
+        { key: 'spec', minWidth: 126 },
+        { key: 'alias', minWidth: 260 },
+        { key: 'act', minWidth: 96 },
+      ],
       columnsOf: visibleColumnsOf(() => window.wbModelsPanel?.visibleColumns?.()),
     },
     {
       id: 'keys',
       mode: 'table',
       root: 'table.keys-table',
-      columns: ['name', 'key', 'time', 'state', 'act'].map(key => ({ key })),
+      columns: ['name', 'key', 'concurrency', 'usage', 'time', 'state', 'act'].map(key => ({ key })),
       columnsOf: visibleColumnsOf(() => window.wbKeysPanel?.visibleColumns?.()),
     },
     // 代理池（islands/proxies-page.tsx）：默认列宽写在 <col> 的类上（Tailwind 的
@@ -131,23 +142,18 @@
       /** 行宽下限的变量名（见 rowSpanOf）：行与表头靠它撑到内容宽，溢出那截才有背景 */
       spanVar: '--req-row-min',
       columns: [
-        { key: 'time', sel: '.req-time', track: '92px' },
-        { key: 'target', sel: '.req-target', track: 'minmax(0, 1.1fr)' },
-        { key: 'retry', sel: '.req-retry', track: '52px' },
+        { key: 'time', sel: '.req-time', track: '74px' },
         { key: 'status', sel: '.req-status', track: '96px' },
-        { key: 'model', sel: '.req-model', track: 'minmax(0, 1.3fr)' },
-        // 客户端（来源 UA 的归类，见后端 core::client）：同列的 track 与
-        // page-requests.css 的 grid-template-columns 默认值必须同步
-        { key: 'client', sel: '.req-client', track: '110px' },
-        { key: 'apiKey', sel: '.req-api-key', track: '140px' },
-        { key: 'dur', sel: '.req-dur', track: '96px' },
-        { key: 'speed', sel: '.req-speed', track: '96px' },
-        // 积分消耗（WorkBuddy 的 usage.credit）：与 page-requests.css 的默认
-        // grid-template-columns 同步；数值右对齐，宽度只够放「0.06」这类读数。
-        { key: 'credit', sel: '.req-credit', track: '72px' },
-        { key: 'usage', sel: '.req-usage', track: 'minmax(0, 1.6fr)' },
-        { key: 'error', sel: '.req-error-cell', track: 'minmax(0, 1.2fr)' },
-        { key: 'detail', sel: '.req-detail', track: '60px' },
+        { key: 'source', sel: '.req-source', track: 'minmax(116px, 0.95fr)' },
+        { key: 'target', sel: '.req-target', track: 'minmax(144px, 1.15fr)' },
+        { key: 'model', sel: '.req-model', track: 'minmax(156px, 1.4fr)' },
+        { key: 'protocol', sel: '.req-protocol', track: '148px' },
+        { key: 'dur', sel: '.req-dur', track: '88px' },
+        { key: 'speed', sel: '.req-speed', track: '88px' },
+        { key: 'usage', sel: '.req-usage', track: '148px' },
+        { key: 'billing', sel: '.req-billing', track: '82px' },
+        { key: 'error', sel: '.req-error-cell', track: 'minmax(160px, 1.2fr)' },
+        { key: 'detail', sel: '.req-detail', track: '58px' },
       ],
       /**
        * 当前该渲染哪些列、按什么顺序（见上面 visibleColumnsOf 的说明）。
@@ -182,7 +188,31 @@
       id: 'fetch-models-custom',
       mode: 'table',
       root: '#fm-table-custom',
-      columns: ['pick', 'model', 'state'].map(key => ({ key })),
+      columns: [
+        { key: 'pick', minWidth: 42 },
+        { key: 'model', minWidth: 160 },
+        { key: 'state', minWidth: 88 },
+        { key: 'op', minWidth: 74 },
+      ],
+      columnsOf() {
+        const root = document.querySelector(this.root);
+        if (!root) return this.columns;
+        return this.columns.filter(column => Boolean(root.querySelector(`th[data-col="${column.key}"]`)));
+      },
+    },
+    // 自动维护「执行明细」弹窗的表（ui-shared/maintenance-details.tsx 动态创建，关闭即移除）。
+    {
+      id: 'maintenance-detail',
+      mode: 'table',
+      root: '#maintenance-detail-table',
+      columns: [
+        { key: 'target', minWidth: 130 },
+        { key: 'scope', minWidth: 150 },
+        { key: 'status', minWidth: 76 },
+        { key: 'change', minWidth: 112 },
+        { key: 'reason', minWidth: 200 },
+        { key: 'action', minWidth: 96 },
+      ],
     },
   ];
 
@@ -341,9 +371,12 @@
 
   // ─── 拖动 ────────────────────────────────────
 
-  /** 默认轨道里的像素值（弹性轨道没有，返回 0） */
+  /** 默认轨道里的最小像素值（含固定像素轨道及 minmax(Npx, …) 的下限） */
+  const MINMAX_TRACK = /^minmax\(\s*(\d+(?:\.\d+)?)px\s*,/;
   function fixedPxOf(table, column) {
-    const fixed = FIXED_TRACK.exec(table.mode === 'grid' ? column.track || '' : '');
+    if (table.mode !== 'grid') return 0;
+    const track = column.track || '';
+    const fixed = FIXED_TRACK.exec(track) || MINMAX_TRACK.exec(track);
     return fixed ? Math.round(parseFloat(fixed[1])) : 0;
   }
 
@@ -363,7 +396,7 @@
     const { overrides } = stateOf(table);
     let min = 0;
     for (const column of columns) {
-      min += overrides[column.key] || Math.max(MIN_WIDTH, fixedPxOf(table, column));
+      min += overrides[column.key] || Math.max(column.minWidth ?? MIN_WIDTH, fixedPxOf(table, column));
     }
     return Math.round(min);
   }

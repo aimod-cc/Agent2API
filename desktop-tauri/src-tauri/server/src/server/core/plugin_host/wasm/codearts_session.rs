@@ -12,6 +12,81 @@ use crate::server::core::egress::managed::FrozenHttpClient;
 
 const ORIGIN: &str = "https://snap-access.cn-north-4.myhuaweicloud.com";
 const HEARTBEAT: &str = "/snap-manager/v1/chat-session/heartbeat";
+const ROTATED_TOKEN_KEYS: &[&str] = &[
+    "access_key_id",
+    "accessToken",
+    "secret_access_key",
+    "security_token",
+    "refresh_token",
+    "refreshToken",
+    "expires_at",
+    "expiration",
+    "expiresAt",
+    "needsRelogin",
+    "needsReloginReason",
+];
+const NESTED_CREDENTIAL_KEYS: &[&str] = &["codearts_provider_credential", "credential", "auth"];
+
+fn needs_relogin(record: &Value) -> bool {
+    record["needsRelogin"] == true
+        || record["public"]["needsRelogin"] == true
+        || record["secret"]["needsRelogin"] == true
+}
+
+fn secret_field(secret: &Value, name: &str) -> Result<Zeroizing<String>, proto::WireError> {
+    secret[name]
+        .as_str()
+        .filter(|value| !value.is_empty() && value.len() <= 8192 && !value.chars().any(char::is_control))
+        .map(|value| Zeroizing::new(value.to_string()))
+        .ok_or_else(invalid)
+}
+
+fn renewable_oauth_session(secret: &Value) -> bool {
+    let body = secret
+        .get("codearts_provider_credential")
+        .or_else(|| secret.get("credential"))
+        .filter(|value| value.is_object())
+        .unwrap_or(secret);
+    let non_empty = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|text| !text.is_empty())
+    };
+    let has_domain = non_empty(body.get("domain_id").or_else(|| body.get("account_id")));
+    let has_user = non_empty(body.get("user_id").or_else(|| body.get("principal_id")));
+    let oauth = body.get("oauth_context");
+    let has_verifier = non_empty(oauth.and_then(|v| v.pointer("/pkce_pair/code_verifier")));
+    let has_dpop = non_empty(oauth.and_then(|v| v.pointer("/dpop_key_pair/private_key_jwk/d")));
+    has_domain && has_user && has_verifier && has_dpop
+}
+
+fn strip_rotated_tokens(secret: &Value) -> Value {
+    let mut normalized = secret.clone();
+    let strip = |map: &mut serde_json::Map<String, Value>| {
+        for key in ROTATED_TOKEN_KEYS {
+            map.remove(*key);
+        }
+    };
+    if let Some(root) = normalized.as_object_mut() {
+        strip(root);
+        for key in NESTED_CREDENTIAL_KEYS {
+            if let Some(Value::Object(nested)) = root.get_mut(*key) {
+                strip(nested);
+            }
+        }
+    }
+    normalized
+}
+
+fn same_codearts_session(original: &Value, current: &Value) -> bool {
+    if original == current {
+        return true;
+    }
+    renewable_oauth_session(original)
+        && renewable_oauth_session(current)
+        && strip_rotated_tokens(original) == strip_rotated_tokens(current)
+}
 
 pub(super) struct Session {
     pub(super) id: String,
@@ -39,9 +114,6 @@ struct Heartbeat {
     shared: std::sync::Weak<super::context::Shared>,
     account: String,
     original_secret: Value,
-    access: Zeroizing<String>,
-    secret: Zeroizing<String>,
-    security: Zeroizing<String>,
     agent: String,
     id: String,
     client: FrozenHttpClient,
@@ -75,12 +147,9 @@ impl Context {
         let client = tokio::time::timeout_at(deadline,FrozenHttpClient::from_path(path)).await
             .map_err(|_| invalid())?.map_err(|_| invalid())?;
         let record = self.shared.callbacks.store_get("codearts".into(),self.account.clone()).await?;
-        if record["provider"] != "codearts" || record["public"]["enabled"] == false { return Err(invalid()); }
+        if record["provider"] != "codearts" || record["public"]["enabled"] == false || needs_relogin(&record) { return Err(invalid()); }
         let secret = &record["secret"];
-        let field = |name: &str| -> Result<Zeroizing<String>,proto::WireError> {
-            secret[name].as_str().filter(|value| !value.is_empty() && value.len() <= 8192 && !value.chars().any(char::is_control))
-                .map(|value| Zeroizing::new(value.to_string())).ok_or_else(invalid)
-        };
+        let _ = (secret_field(secret, "access_key_id")?, secret_field(secret, "secret_access_key")?, secret_field(secret, "security_token")?);
         let component = |name: &str| -> Result<Option<&str>, proto::WireError> {
             match secret.get(name).filter(|value| !value.is_null()) {
                 None => Ok(None),
@@ -104,7 +173,6 @@ impl Context {
         getrandom::getrandom(&mut random).map_err(|_| invalid())?;
         let id = format!("{:032x}",u128::from_be_bytes(random));
         let heartbeat = Heartbeat { shared:Arc::downgrade(&self.shared), account:self.account.clone(), original_secret:secret.clone(),
-            access:field("access_key_id")?,secret:field("secret_access_key")?,security:field("security_token")?,
             id:id.clone(),agent:crate::server::core::user_agent::override_value(
                 "codearts", record["public"]["userAgent"].as_str().unwrap_or(""),
             ).to_string(),client:client.clone(),_slot:slot };
@@ -146,22 +214,32 @@ impl Heartbeat {
     async fn send(&self,status: &str) -> Result<(),proto::WireError> {
         let shared = self.shared.upgrade().ok_or_else(invalid)?;
         let record = shared.callbacks.store_get("codearts".into(), self.account.clone()).await?;
-        if record["secret"] != self.original_secret || record["public"]["enabled"] == false { return Err(invalid()); }
+        if record["provider"] != "codearts"
+            || record["public"]["enabled"] == false
+            || needs_relogin(&record)
+            || !same_codearts_session(&self.original_secret, &record["secret"])
+        {
+            return Err(invalid());
+        }
+        let current_secret = &record["secret"];
+        let access = secret_field(current_secret, "access_key_id")?;
+        let secret = secret_field(current_secret, "secret_access_key")?;
+        let security = secret_field(current_secret, "security_token")?;
         let date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let mut random = [0u8;16]; getrandom::getrandom(&mut random).map_err(|_| invalid())?;
         let trace = format!("{:032x}",u128::from_be_bytes(random));
         let mut headers = vec![("content-type","application/json".to_string()),("accept","application/json".to_string()),
             ("x-language","en-us".to_string()),("x-client-type","kernel".to_string()),("user-session-id",self.id.clone()),
-            ("x-snap-traceid",trace),("x-security-token",self.security.to_string()),("x-sdk-date",date.clone()),
+            ("x-snap-traceid",trace),("x-security-token",security.to_string()),("x-sdk-date",date.clone()),
             ("host","snap-access.cn-north-4.myhuaweicloud.com".to_string())];
         headers.sort_by_key(|(name,_)| *name);
         let names = headers.iter().map(|(name,_)| *name).collect::<Vec<_>>().join(";");
         let canonical = headers.iter().map(|(name,value)| format!("{name}:{}\n",value.trim())).collect::<String>();
         let input = format!("PUT\n{HEARTBEAT}/\nstatus={status}\n{canonical}\n{names}\n{:x}",Sha256::digest(b"{}"));
         let to_sign = format!("SDK-HMAC-SHA256\n{date}\n{:x}",Sha256::digest(input));
-        let mut mac = Hmac::<Sha256>::new_from_slice(self.secret.as_bytes()).map_err(|_| invalid())?;
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|_| invalid())?;
         mac.update(to_sign.as_bytes());
-        let auth = format!("SDK-HMAC-SHA256 Access={}, SignedHeaders={names}, Signature={:x}",self.access.as_str(),mac.finalize().into_bytes());
+        let auth = format!("SDK-HMAC-SHA256 Access={}, SignedHeaders={names}, Signature={:x}",access.as_str(),mac.finalize().into_bytes());
         let client = self.client.client().map_err(|_| invalid())?;
         let mut request = client.put(format!("{ORIGIN}{HEARTBEAT}?status={status}")).body("{}").header("authorization",auth);
         for (name,value) in headers { request = request.header(name,value); }

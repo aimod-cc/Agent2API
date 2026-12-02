@@ -157,7 +157,7 @@ pub struct RequestEntry {
     /// 「重试」列只能显示一个没有信息量的「重试」标记。本字段就是那段历史。
     ///
     /// 条数上限：采集侧保证 `attempt_details.len() <= attempts`，而 `attempts`
-    /// 的上界是 `MAX_ROUTE_ATTEMPTS + 1`（32+1）。采集侧另有
+    /// 的上界是 `MAX_ROUTE_ATTEMPTS + 1`（100+1）。采集侧另有
     /// `MAX_ATTEMPT_DETAILS`（24）的体积闸 —— 截断时明细会比 `attempts` 短，
     /// 前端据此显示「只保留前 N 条」（见 requests-panel）。
     ///
@@ -207,6 +207,8 @@ pub struct RequestEntry {
     /// 模式的原始报文（请求日志的「详情」列）比看那行日志更完整。
     #[serde(rename = "sensitiveHits", default)]
     pub sensitive_hits: Vec<SensitiveHit>,
+    #[serde(rename = "privacyHits", default)]
+    pub privacy_hits: Vec<PrivacyHit>,
     /// **在途请求当前所处的转发阶段**（`connecting` / `waiting` / `streaming` /
     /// `retrying` / `queued`；空串 = 不在途 —— 终态行、旧行、转发前就失败的行）。
     ///
@@ -255,6 +257,45 @@ pub struct RequestEntry {
     /// 请求发生时的统计分类与识别依据；旧行没有依据，不重新猜测来源。
     #[serde(flatten)]
     pub source: RequestSource,
+    #[serde(rename = "cacheCreationTokens", default)]
+    pub cache_creation_tokens: i64,
+    #[serde(rename = "cacheCreation1hTokens", default)]
+    pub cache_creation_1h_tokens: i64,
+    #[serde(rename = "costUsd", default)]
+    pub cost_usd: Option<f64>,
+    #[serde(default = "default_origin")]
+    pub origin: String,
+    #[serde(rename = "clientProtocol", default)]
+    pub client_protocol: String,
+    #[serde(rename = "upstreamProtocol", default)]
+    pub upstream_protocol: String,
+    /// 是否为流式响应（`None` = v39 前的历史记录或本机直连未采样）。
+    #[serde(rename = "isStream", default)]
+    pub is_stream: Option<bool>,
+    /// 上游单报的思考 token 数（未单报或失败为 0）。
+    #[serde(rename = "reasoningTokens", default)]
+    pub reasoning_tokens: i64,
+    /// 精准测速的有效分子（输出或正文 token 数；`None` = 不具备可靠测速条件）。
+    #[serde(rename = "decodeTokens", default)]
+    pub decode_tokens: Option<i64>,
+    /// 精准测速的有效分母（首内容到尾内容毫秒数；`None` = 不具备可靠测速条件）。
+    #[serde(rename = "decodeMs", default)]
+    pub decode_ms: Option<i64>,
+}
+
+pub(crate) const ORIGIN_GATEWAY: &str = "gateway";
+pub(crate) const ORIGIN_LOCAL_DIRECT: &str = "local_direct";
+
+pub(super) fn default_origin() -> String {
+    ORIGIN_GATEWAY.to_string()
+}
+
+pub(super) fn normalize_origin_value(raw: &str) -> String {
+    if raw.trim() == ORIGIN_LOCAL_DIRECT {
+        ORIGIN_LOCAL_DIRECT.to_string()
+    } else {
+        ORIGIN_GATEWAY.to_string()
+    }
 }
 
 /// 一个被命中的敏感词及其次数（存储契约）。
@@ -269,6 +310,18 @@ pub struct SensitiveHit {
     /// 本次请求里命中的次数
     #[serde(default)]
     pub count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PrivacyHit {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub count: i64,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub restored: i64,
 }
 
 /// 单次上游尝试的明细（存储契约）。
@@ -329,6 +382,12 @@ pub struct AttemptDetail {
     pub body_bytes: Option<i64>,
     #[serde(rename = "errorPolicy", default, skip_serializing_if = "Option::is_none")]
     pub error_policy: Option<Value>,
+    /// 并发请求批次标签（例如 "首发 #1" / "补位 #1" / "超时补发"）
+    #[serde(rename = "parallelBatch", default, skip_serializing_if = "Option::is_none")]
+    pub parallel_batch: Option<String>,
+    /// 并发请求单路结果（"winner" / "cancelled" / "failed"）
+    #[serde(rename = "parallelOutcome", default, skip_serializing_if = "Option::is_none")]
+    pub parallel_outcome: Option<String>,
 }
 
 /// 一次尝试内部的退避重试（存储契约，与采集侧同形各自定义）。
@@ -390,8 +449,21 @@ impl RequestEntry {
         copy.completion_tokens = 0;
         copy.total_tokens = 0;
         copy.cache_read_tokens = 0;
+        copy.cache_creation_tokens = 0;
+        copy.cache_creation_1h_tokens = 0;
+        copy.reasoning_tokens = 0;
+        copy.decode_tokens = None;
+        copy.decode_ms = None;
         copy.credit = None;
+        copy.cost_usd = None;
         copy
+    }
+
+    pub fn has_billable_tokens(&self) -> bool {
+        self.prompt_tokens > 0
+            || self.completion_tokens > 0
+            || self.cache_read_tokens > 0
+            || self.cache_creation_tokens > 0
     }
 }
 
@@ -419,6 +491,8 @@ pub struct NewRequestEntry {
     pub completion_tokens: i64,
     pub total_tokens: i64,
     pub cache_read_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_creation_1h_tokens: i64,
     /// 上游按请求上报的积分消耗（可空：`None` = 没上报，不是 0；见
     /// `RequestEntry::credit`）
     pub credit: Option<f64>,
@@ -444,12 +518,27 @@ pub struct NewRequestEntry {
     pub route: Value,
     /// 本次请求命中的敏感词（见 `RequestEntry::sensitive_hits`）。空表 = 没命中。
     pub sensitive_hits: Vec<SensitiveHit>,
+    pub privacy_hits: Vec<PrivacyHit>,
     /// 这条请求是不是模型测试发起的（见 `RequestEntry::is_test`；默认 false）。
     pub is_test: bool,
     /// 请求来源客户端（入口由 `User-Agent` 判别后带入，见 `RequestEntry::client`；
     /// 不采集的路径为空串）。模型测试没有下游 UA，保持空串 —— 「谁发起的」
     /// 那件事已经由 `is_test` 表达，这里不编一个 `test` 值出来。
     pub source: RequestSource,
+    /// 来源通道：`"gateway"`（经本网关转发）或 `"local_direct"`（本地采集直连请求）。
+    pub origin: String,
+    /// 下游请求的协议（空串 = 未记录 / 非网关请求）。
+    pub client_protocol: String,
+    /// 实际发给上游的协议（空串 = 未发到上游 / 未记录）。
+    pub upstream_protocol: String,
+    /// 是否为流式响应（`None` = 本机直连等无网关流采样路径）。
+    pub is_stream: Option<bool>,
+    /// 上游单报的思考 token 数。
+    pub reasoning_tokens: i64,
+    /// 精准测速有效输出 token 数。
+    pub decode_tokens: Option<i64>,
+    /// 精准测速有效生成时长（毫秒）。
+    pub decode_ms: Option<i64>,
 }
 
 impl NewRequestEntry {
@@ -470,6 +559,8 @@ impl NewRequestEntry {
             completion_tokens: 0,
             total_tokens: 0,
             cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            cache_creation_1h_tokens: 0,
             credit: None,
             provider: None,
             client_model: String::new(),
@@ -484,12 +575,20 @@ impl NewRequestEntry {
             // 没走到选路时保持 Null（与旧行同一形态，展示层不渲染）
             route: Value::Null,
             sensitive_hits: Vec::new(),
+            privacy_hits: Vec::new(),
             // 默认是真实流量；模型测试那一条由 `api::model_test` 显式改成 true
             // （`RecordContext::is_test` 一路带过来）
             is_test: false,
             // 客户端同样「有采集才有值」：入口取到 UA 才填（见 `RequestEntry::client`），
             // 拿不到 UA 的路径保持空串，前端显示占位符
             source: RequestSource::default(),
+            origin: ORIGIN_GATEWAY.to_string(),
+            client_protocol: String::new(),
+            upstream_protocol: String::new(),
+            is_stream: None,
+            reasoning_tokens: 0,
+            decode_tokens: None,
+            decode_ms: None,
         }
     }
 
@@ -528,6 +627,29 @@ impl NewRequestEntry {
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty())
             .unwrap_or_default();
+        let cw = token(self.cache_creation_tokens);
+        let cw1h = token(self.cache_creation_1h_tokens);
+        let prompt_norm = token(self.prompt_tokens);
+        let completion_norm = token(self.completion_tokens);
+        let cache_read_norm = token(self.cache_read_tokens);
+        let cost_usd = if discard_usage {
+            None
+        } else {
+            let um = self.upstream_model.trim();
+            crate::server::core::model_pricing::calc_request_cost_usd(
+                &crate::server::core::model_pricing::settings(),
+                &provider,
+                &self.model,
+                um,
+                ts,
+                prompt_norm,
+                completion_norm,
+                cache_read_norm,
+                cw,
+                cw1h,
+            )
+            .flatten()
+        };
         RequestEntry {
             ts,
             // 关联 id 透传（trim 的理由同 provider）：空串 = 没生成 / 旧行
@@ -604,6 +726,8 @@ impl NewRequestEntry {
                     // 体字节数原样透传（None = 这一轮没发出去；采集侧的理由见 usage 的字段说明）
                     body_bytes: item.body_bytes,
                     error_policy: item.error_policy,
+                    parallel_batch: item.parallel_batch.filter(|text| !text.trim().is_empty()),
+                    parallel_outcome: item.parallel_outcome.filter(|text| !text.trim().is_empty()),
                 })
                 .collect(),
             sensitive_hits: self
@@ -615,6 +739,17 @@ impl NewRequestEntry {
                 })
                 .filter(|hit| !hit.word.is_empty())
                 .collect(),
+            privacy_hits: self
+                .privacy_hits
+                .into_iter()
+                .map(|hit| PrivacyHit {
+                    kind: hit.kind.trim().to_string(),
+                    count: hit.count.max(0),
+                    action: hit.action.trim().to_string(),
+                    restored: hit.restored.max(0),
+                })
+                .filter(|hit| !hit.kind.is_empty() && (hit.count > 0 || hit.restored > 0))
+                .collect(),
             // 终态行的两个阶段列恒为空：阶段是**在途**读数（合法值只有
             // `LogPhase` 的四个字面量），一条已经收尾的行没有「当前阶段」——
             // 写入侧不给值，读侧也就不必为「终态行带着阶段」写分支
@@ -625,6 +760,30 @@ impl NewRequestEntry {
             is_test: self.is_test,
             // 分类在入口定稿，收尾时不因设置变动重新归类。
             source: self.source.normalized(),
+            cache_creation_tokens: cw,
+            cache_creation_1h_tokens: cw1h,
+            cost_usd,
+            origin: normalize_origin_value(&self.origin),
+            client_protocol: crate::server::core::upstream::usage::normalize_protocol(&self.client_protocol),
+            upstream_protocol: crate::server::core::upstream::usage::normalize_protocol(&self.upstream_protocol),
+            is_stream: self.is_stream,
+            reasoning_tokens: token(self.reasoning_tokens),
+            decode_tokens: if discard_usage {
+                None
+            } else {
+                match (self.decode_tokens, self.decode_ms) {
+                    (Some(tokens), Some(ms)) if tokens > 0 && ms > 0 => Some(tokens),
+                    _ => None,
+                }
+            },
+            decode_ms: if discard_usage {
+                None
+            } else {
+                match (self.decode_tokens, self.decode_ms) {
+                    (Some(tokens), Some(ms)) if tokens > 0 && ms > 0 => Some(ms),
+                    _ => None,
+                }
+            },
         }
     }
 }
@@ -712,6 +871,8 @@ pub struct RunningProgress {
     /// 实际随上游请求发出的思考等级（与 `upstream_model` 同点同时采集，
     /// 空串 = 还没有等级随行；口径见 `RequestEntry::upstream_reasoning`）
     pub upstream_reasoning: String,
+    /// 实际发给上游的协议（空串 = 尚未确定）
+    pub upstream_protocol: String,
     /// 到此刻为止**已经发出去**的账号数（口径同 `TelemetrySnapshot::attempts`，
     /// 恒 ≥1；前端「重试」列的标签与悬停面板的「共 N 次尝试」读它）
     pub attempts: i64,
@@ -734,6 +895,7 @@ pub struct RunningProgress {
     pub route: Option<Value>,
     /// 本次请求命中的脱敏规则（空表 = 没命中）
     pub sensitive_hits: Vec<SensitiveHit>,
+    pub privacy_hits: Vec<PrivacyHit>,
 }
 
 /// 按天聚合行（契约字段名与任务约定逐字一致）。
@@ -790,6 +952,10 @@ pub struct DailyEntry {
     /// 来源维度回填版本，旧行默认 0；用于一次性修正历史回填口径。
     #[serde(rename = "sourceStatsVersion", default)]
     pub source_stats_version: i64,
+    #[serde(rename = "costUsd", default)]
+    pub cost_usd: f64,
+    #[serde(rename = "unpricedRequests", default)]
+    pub unpriced_requests: i64,
 }
 
 impl DailyEntry {
@@ -808,6 +974,8 @@ impl DailyEntry {
             client_stats: Vec::new(),
             api_key_stats: Vec::new(),
             source_stats_version: SOURCE_STATS_VERSION,
+            cost_usd: 0.0,
+            unpriced_requests: 0,
         }
     }
 }
@@ -820,6 +988,10 @@ pub struct ModelAccum {
     pub requests: i64,
     #[serde(default)]
     pub tokens: i64,
+    #[serde(rename = "costUsd", default)]
+    pub cost_usd: f64,
+    #[serde(rename = "unpricedRequests", default)]
+    pub unpriced_requests: i64,
 }
 
 /// 单个 provider 在某天的累计（聚合行的组成部分，W4 新增）。
@@ -840,6 +1012,10 @@ pub struct ProviderAccum {
     pub successful: i64,
     #[serde(default)]
     pub tokens: i64,
+    #[serde(rename = "costUsd", default)]
+    pub cost_usd: f64,
+    #[serde(rename = "unpricedRequests", default)]
+    pub unpriced_requests: i64,
 }
 
 /// 单个账号在某天的累计（聚合行的组成部分）。
@@ -862,12 +1038,18 @@ pub struct AccountAccum {
     pub account_id: String,
     #[serde(rename = "accountName", default)]
     pub account_name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
     #[serde(default)]
     pub requests: i64,
     #[serde(default)]
     pub successful: i64,
     #[serde(default)]
     pub tokens: i64,
+    #[serde(rename = "costUsd", default)]
+    pub cost_usd: f64,
+    #[serde(rename = "unpricedRequests", default)]
+    pub unpriced_requests: i64,
 }
 
 /// 明细查询条件（「模型请求日志」页用）——
@@ -897,6 +1079,8 @@ pub struct RequestQuery {
     pub start: Option<i64>,
     /// 结束毫秒时间戳（**开**区间上界）
     pub end: Option<i64>,
+    /// 来源通道筛选：`"gateway"` / `"local_direct"` / None（全部）。
+    pub origin: Option<String>,
     /// `view=list` 时仅查询表格展示列与轻量标记，大字段（路由回放 / 重试链 / 脱敏词 / 证据）点开详情再查。
     pub list_only: bool,
 }
@@ -918,6 +1102,9 @@ pub(super) struct RequestListRow {
     pub completion_tokens: i64,
     pub total_tokens: i64,
     pub cache_read_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_creation_1h_tokens: i64,
+    pub cost_usd: Option<f64>,
     pub provider: String,
     pub client_model: String,
     pub upstream_model: String,
@@ -934,9 +1121,18 @@ pub(super) struct RequestListRow {
     pub has_route: bool,
     pub vision_mode: String,
     pub has_sensitive_hits: bool,
+    pub has_privacy_hits: bool,
+    pub privacy_action: String,
     pub has_process_facts: bool,
     pub internal_retries: i64,
     pub has_client_evidence: bool,
     pub recorded_client_name: String,
     pub client_user_agent: String,
+    pub origin: String,
+    pub client_protocol: String,
+    pub upstream_protocol: String,
+    pub is_stream: Option<bool>,
+    pub reasoning_tokens: i64,
+    pub decode_tokens: Option<i64>,
+    pub decode_ms: Option<i64>,
 }

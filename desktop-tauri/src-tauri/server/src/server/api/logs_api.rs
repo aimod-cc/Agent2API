@@ -230,7 +230,13 @@ pub async fn clear_logs(State(_state): State<ServerState>, Query(params): Query<
                 "未指定筛选条件：要清空全部日志请显式带 all=1",
             );
         }
-        let stats = store.clear();
+        let stats = match tokio::task::spawn_blocking(move || store.clear()).await {
+            Ok(value) => value,
+            Err(error) => {
+                logging::log("[Logs]", &format!("❌ 日志清空任务失败: {error}"));
+                return crate::server::errors::management_error(500, "日志清空失败");
+            }
+        };
         logging::log("[Logs]", "运行日志已清空");
         return match serde_json::to_value(stats) {
             Ok(value) => ok_json(value),
@@ -241,7 +247,13 @@ pub async fn clear_logs(State(_state): State<ServerState>, Query(params): Query<
         };
     }
 
-    let (removed, stats) = store.clear_where(&query);
+    let (removed, stats) = match tokio::task::spawn_blocking(move || store.clear_where(&query)).await {
+        Ok(value) => value,
+        Err(error) => {
+            logging::log("[Logs]", &format!("❌ 按筛选清空日志任务失败: {error}"));
+            return crate::server::errors::management_error(500, "日志清空失败");
+        }
+    };
     logging::log(
         "[Logs]",
         &format!("已按筛选条件清空 {removed} 条日志"),

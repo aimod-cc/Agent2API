@@ -1,6 +1,6 @@
 use crate::server::core::upstream::usage;
 use crate::server::logging;
-use crate::server::request_stats::{AttemptDetail, LimiterEvent, NewRequestEntry, RetryEvent, SensitiveHit};
+use crate::server::request_stats::{AttemptDetail, LimiterEvent, NewRequestEntry, PrivacyHit, RetryEvent, SensitiveHit};
 
 use super::pipeline::{truncate_chars, RecordContext, ERROR_SUMMARY_CHARS};
 
@@ -29,6 +29,8 @@ pub(super) fn stored_attempt_details(list: &[usage::AttemptDetail]) -> Vec<Attem
             notice: item.notice.clone(),
             body_bytes: item.body_bytes,
             error_policy: item.error_policy.clone(),
+            parallel_batch: item.parallel_batch.clone(),
+            parallel_outcome: item.parallel_outcome.clone(),
         })
         .collect()
 }
@@ -40,6 +42,17 @@ pub(super) fn stored_sensitive_hits(list: &[usage::SensitiveHit]) -> Vec<Sensiti
     }).collect()
 }
 
+pub(super) fn stored_privacy_hits(list: &[usage::PrivacyHit]) -> Vec<PrivacyHit> {
+    list.iter()
+        .map(|hit| PrivacyHit {
+            kind: hit.kind.clone(),
+            count: hit.count,
+            action: hit.action.clone(),
+            restored: hit.restored,
+        })
+        .collect()
+}
+
 pub fn record_entry(context: &RecordContext, fallback_error: Option<String>) {
     crate::server::core::blocking::in_place(|| persist(context, fallback_error));
 }
@@ -49,7 +62,35 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
     let mut snapshot = context.telemetry.snapshot();
     let finished_at = logging::now_ms();
     let duration_ms = finished_at - context.started_at;
-    let first_response_ms = snapshot.first_response_at.map(|at| (at - context.started_at).max(0));
+    let first_response_ms = snapshot
+        .first_content_at
+        .or(snapshot.first_response_at)
+        .or(snapshot.first_frame_at)
+        .map(|at| (at - context.started_at).max(0));
+    let attempt_started_at = snapshot.attempts_detail.last().and_then(|item| item.started_at);
+    let speed_protocol = if !context.client_protocol.is_empty() {
+        context.client_protocol.as_str()
+    } else {
+        snapshot.upstream_protocol.as_str()
+    };
+    let (decode_tokens, decode_ms) = if context.is_stream {
+        match snapshot.stream_timing.as_ref().and_then(|summary| {
+            crate::server::core::upstream::stream_timing::compute_decode_metrics(
+                snapshot.completion_tokens,
+                snapshot.reasoning_tokens,
+                context.started_at,
+                attempt_started_at,
+                finished_at,
+                speed_protocol,
+                summary,
+            )
+        }) {
+            Some((tokens, ms)) => (Some(tokens), Some(ms)),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
     let error = snapshot.error.clone().or(fallback_error).map(|text| {
         if context.raw_request.is_some() || context.raw_response.is_some()
             || context.telemetry.capture().is_some() || crate::server::core::debug_traffic::enabled()
@@ -74,8 +115,11 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
     entry.upstream_model = snapshot.upstream_model;
     entry.client_reasoning = context.client_reasoning.clone();
     entry.upstream_reasoning = snapshot.upstream_reasoning;
+    entry.client_protocol = context.client_protocol.clone();
+    entry.upstream_protocol = snapshot.upstream_protocol;
     entry.attempt_details = stored_attempt_details(&snapshot.attempts_detail);
     entry.sensitive_hits = stored_sensitive_hits(&snapshot.sensitive_hits);
+    entry.privacy_hits = stored_privacy_hits(&snapshot.privacy_hits);
     entry.route = snapshot.route.unwrap_or(serde_json::Value::Null);
     entry.is_test = context.is_test;
     entry.source = context.source.clone();
@@ -84,6 +128,12 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
     entry.completion_tokens = snapshot.completion_tokens;
     entry.total_tokens = snapshot.total_tokens;
     entry.cache_read_tokens = snapshot.cache_read_tokens;
+    entry.cache_creation_tokens = snapshot.cache_creation_tokens;
+    entry.cache_creation_1h_tokens = snapshot.cache_creation_1h_tokens;
+    entry.reasoning_tokens = snapshot.reasoning_tokens;
+    entry.is_stream = Some(context.is_stream);
+    entry.decode_tokens = decode_tokens;
+    entry.decode_ms = decode_ms;
     entry.credit = snapshot.credit;
 
     // 限额沿用上游实际消耗，不能改用失败清零后的报表读数。

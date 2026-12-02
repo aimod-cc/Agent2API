@@ -17,11 +17,14 @@
 //! ── 升级迁移（1.0.x → 1.1.0）───────────────────────────────
 //! 已装旧版的用户覆盖安装后，有两个遗留问题要在**新版首次启动**时自动处理：
 //!   1. 旧版拉起的 node 子进程变孤儿继续监听 3065 → `reclaim_port_from_legacy`
-//!      在确认是「自家旧版网关」后自动结束它（判定链见函数注释）；
-//!   2. 旧版安装目录里残留的 resources\node.exe（88MB）+ server.cjs →
-//!      `cleanup_legacy_resources` 在服务就绪后清掉。
+//!      在确认是「自家旧版网关」后自动结束它（判定链见函数注释；只认旧版随包
+//!      分发的 node.exe，本程序自己的任何实例都不在清理之列，见 `instance`）；
+//!   2. 旧版安装目录里残留的 resources\node.exe（88MB）+ server.cjs 及 _up_\ui →
+//!      Windows 安装版由 NSIS 钩子在提权安装/升级阶段清理；`cleanup_legacy_resources`
+//!      仅作为普通可写目录的启动期兜底（无写入权限时静默跳过，不再报错）。
 //! 两个都只在升级后的第一次启动有实际动作，正常启动零开销。
 
+mod instance;
 pub(crate) mod lifecycle;
 
 use std::collections::HashMap;
@@ -83,6 +86,15 @@ pub async fn is_ready(port: u16) -> bool {
         client.get(format!("http://127.0.0.1:{port}/health")).timeout(HEALTH_TIMEOUT).send().await,
         Ok(response) if response.status().is_success()
     )
+}
+
+/// 网关端口上是否已有本程序的另一份实例在监听，是则返回它的 PID。
+///
+/// 单实例插件只在同一个登录会话内生效，另一个会话里的那一份要靠这里识别
+/// （issue #737，判定见 `instance` 模块）。启动最早期的检查据此决定本次是否
+/// 退出，必须早于任何初始化。
+pub(crate) fn duplicate_instance() -> Option<u32> {
+    instance::own_instance_on_port(proxy_port())
 }
 
 /// 确保后端可用：构造服务状态 → 绑定端口 → 异步 accept 循环 → 本地自检。
@@ -294,7 +306,7 @@ pub fn occupant_of(port: u16) -> Option<Occupant> {
         pid,
         name,
         path: path.clone(),
-        is_self: pid == self_pid,
+        is_self: pid == self_pid || instance::same_executable(&path),
         system: inside_system_dir(&path),
     })
 }
@@ -308,14 +320,13 @@ pub fn occupant_of(port: u16) -> Option<Occupant> {
 /// 返回结束后的端口状态：`Ok(())` 表示端口已可 bind（可以重试启动了）；
 /// Err 是仍然存在的冲突（例如系统保留段 —— 那里根本没有进程可杀）。
 pub fn end_occupant(port: u16, occupant: &Occupant) -> Result<(), PortConflict> {
-    // 本进程自己：结束它等于让界面所在的程序退出，这是用户无法预期的行为，
-    // 一律拒绝（界面在这种情况下也不该给出这个按钮，这里是第二道闸）。
-    if occupant.is_self {
+    // 本进程或本程序的另一份实例（issue #737）：一律拒绝结束（界面也不会给出按钮，这里是第二道闸）。
+    if occupant.is_self || instance::same_executable(&occupant.path) {
         return Err(PortConflict::new(
             ConflictKind::Other,
             port,
             None,
-            "该进程就是本程序自己，不能结束",
+            "该进程是本程序正在运行的实例，不能结束",
         ));
     }
     if occupant.system {
@@ -380,9 +391,10 @@ pub fn wait_port_released(port: u16) -> Result<(), PortConflict> {
 /// （让调用方走端口占用的报错提示）：
 ///   1. 端口上的服务应答 /health 且 `product == "WorkBuddy"` —— 自家网关的
 ///      特征字段；别的程序恰好占了 3065 时绝不乱杀；
-///   2. 监听该端口的进程，其可执行文件位于**本应用安装目录**之内
-///      （即旧版随包分发的 resources\node.exe）。用户自己 `npm start`
-///      起的系统 node 在安装目录之外 —— 只提示、不杀；
+///   2. 监听该端口的进程，其可执行文件是**本应用安装目录里的 node.exe**
+///      （即旧版随包分发的 resources\node.exe）。用户自己 `npm start` 起的
+///      系统 node 在安装目录之外，本程序自己的实例（另一个登录会话里的那一份，
+///      issue #737）则是 agent2api.exe —— 两者都只提示、不杀；
 ///   3. 结束进程树成功，且端口在宽限期内释放（旧服务的 /health 不再应答）。
 async fn reclaim_port_from_legacy(port: u16) -> bool {
     if !health_reports_workbuddy(port).await {
@@ -395,11 +407,21 @@ async fn reclaim_port_from_legacy(port: u16) -> bool {
         );
         return false;
     };
-    if !inside_install_dir(&exe_path) {
+    if instance::same_executable(&exe_path) {
         server::logging::log(
             "[Server]",
             &format!(
-                "端口 {port} 被 WorkBuddy 网关占用，但进程不在本应用安装目录（{exe_path}），\
+                "端口 {port} 已被本程序的另一份实例占用（PID {pid}），不自动结束 —— \
+                 它通常在另一个登录会话里，请先从那一侧的托盘退出"
+            ),
+        );
+        return false;
+    }
+    if !instance::is_legacy_node_runtime(&exe_path) {
+        server::logging::log(
+            "[Server]",
+            &format!(
+                "端口 {port} 被 WorkBuddy 网关占用，但进程不是本应用安装目录里的 node.exe（{exe_path}），\
                  不自动结束 —— 可能是你自己用 npm start 起的服务"
             ),
         );
@@ -645,28 +667,6 @@ async fn health_reports_workbuddy(port: u16) -> bool {
     payload.get("product").and_then(|value| value.as_str()) == Some("WorkBuddy")
 }
 
-/// 进程的可执行文件是否位于本应用安装目录之内。
-///
-/// 两侧都 canonicalize 再比前缀：消除大小写差异、8.3 短路径与
-/// `\\?\` verbatim 前缀的形态差（进程路径返回的是普通盘符路径，
-/// canonicalize 后两侧形态一致，starts_with 才可靠）。
-fn inside_install_dir(candidate: &str) -> bool {
-    let Ok(current) = std::env::current_exe() else {
-        return false;
-    };
-    let Ok(current) = current.canonicalize() else {
-        return false;
-    };
-    let Some(install_dir) = current.parent() else {
-        return false;
-    };
-    let Ok(target) = std::fs::canonicalize(candidate) else {
-        // 进程可能恰好在这两条命令之间退出了 —— 文件没了就当不匹配
-        return false;
-    };
-    target.starts_with(install_dir)
-}
-
 /// 进程的可执行文件是否位于系统目录（`%SystemRoot%`）之内。
 ///
 /// 用来拦下「结束进程」按钮：svchost 这类系统组件既可能承载别的服务，
@@ -685,15 +685,12 @@ fn inside_system_dir(candidate: &str) -> bool {
     target.starts_with(root)
 }
 
-/// 清理旧版安装目录里残留的 Node 运行时。
+/// 清理旧版安装目录里残留的 Node 运行时与磁盘界面副本（启动期兜底）。
 ///
-/// NSIS 覆盖安装只覆盖同名文件，旧版多出来的 resources\node.exe（约 88MB）
-/// 与 resources\server.cjs 会一直躺在安装目录占磁盘。这里在服务就绪后清一次；
-/// 删除失败（被占用/权限不足）只记日志，下次启动再试。
-///
-/// 以当前可执行文件的父目录推导安装目录（而不是 Tauri 的 resource_dir，
-/// 后者可能带 `\\?\` verbatim 前缀，与磁盘上的真实路径形态不一致）。
-/// 开发态（target/debug 下）不存在 resources 子目录，天然跳过。
+/// Windows 系统盘安装目录（Program Files）平时对普通进程只读，清理主要由
+/// NSIS 安装/升级钩子在提权阶段完成；本函数主要覆盖普通可写目录场景。
+/// 遇到无写入权限（`PermissionDenied`）时安静跳过且仅写调试日志，避免每次
+/// 启动都在系统事件里刷出「拒绝访问」红色错误。
 fn cleanup_legacy_resources() {
     let Some(install_dir) = std::env::current_exe()
         .ok()
@@ -701,39 +698,53 @@ fn cleanup_legacy_resources() {
     else {
         return;
     };
+    cleanup_legacy_resources_in(&install_dir);
+}
+
+fn cleanup_legacy_resources_in(install_dir: &Path) {
     let resources = install_dir.join("resources");
+    let mut removed_resource = false;
     for name in ["node.exe", "server.cjs"] {
         let target = resources.join(name);
         if !target.exists() {
             continue;
         }
-        match std::fs::remove_file(&target) {
-            Ok(()) => {
-                server::logging::log("[Server]", &format!("已清理旧版残留的资源文件（升级迁移）: {name}"))
-            }
-            Err(error) => {
-                server::logging::log(
-                    "[Server]",
-                    &format!("清理旧版残留 {name} 失败（下次启动再试）: {error}"),
-                )
-            }
+        let ok_msg = format!("已清理旧版残留的资源文件（升级迁移）: {name}");
+        match remove_legacy_target(&target, false, &ok_msg, &format!("旧版残留 {name}")) {
+            Ok(()) => removed_resource = true,
+            Err(true) => return,
+            Err(false) => {}
         }
     }
-    // 旧版曾通过 bundle.resources 把 ../ui 拷贝到 _up_/ui；改走内嵌资源后覆盖安装顺手清理旧副本。
+    if removed_resource {
+        let _ = std::fs::remove_dir(&resources);
+    }
+
+    // 旧版曾把 ../ui 拷贝到 _up_/ui；外层还含新版协议（_up_/_up_），仅在空时移除 _up_。
     let legacy_up = install_dir.join("_up_");
     let legacy_ui = legacy_up.join("ui");
-    if legacy_ui.is_dir() {
-        match std::fs::remove_dir_all(&legacy_ui) {
-            Ok(()) => {
-                let _ = std::fs::remove_dir(&legacy_up);
-                server::logging::log("[Server]", "已清理旧版残留的磁盘界面副本（_up_/ui）");
-            }
-            Err(error) => {
-                server::logging::log(
-                    "[Server]",
-                    &format!("清理旧版磁盘界面副本失败（下次启动再试）: {error}"),
-                )
-            }
+    if legacy_ui.is_dir()
+        && remove_legacy_target(&legacy_ui, true, "已清理旧版残留的磁盘界面副本（_up_/ui）", "旧版磁盘界面副本（_up_/ui）").is_ok()
+    {
+        let _ = std::fs::remove_dir(&legacy_up);
+    }
+}
+
+/// 删除单个旧版残留目标；无权限返回 `Err(true)`（调用方可早退），其余错误返回 `Err(false)`。
+fn remove_legacy_target(target: &Path, is_dir: bool, ok_msg: &str, label: &str) -> Result<(), bool> {
+    let result = if is_dir { std::fs::remove_dir_all(target) } else { std::fs::remove_file(target) };
+    match result {
+        Ok(()) => {
+            server::logging::log("[Server]", ok_msg);
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            server::logging::verbose("[Server]", &format!("跳过清理{label}（当前进程无写入权限，将在下次安装或升级时自动清理）"));
+            Err(true)
+        }
+        Err(error) => {
+            server::logging::verbose("[Server]", &format!("暂未清理{label}（下次启动或升级再试）: {error}"));
+            Err(false)
         }
     }
 }
@@ -741,11 +752,12 @@ fn cleanup_legacy_resources() {
 /// 兼容同步退出入口：只申请关闭，不代表初始化、HTTP或插件清理已完成。
 /// 真正退出/重启的调用方必须改为等待 shutdown_and_wait；本模块不执行最终退出。
 pub fn shutdown(state: &AppState) {
-    lifecycle::request_shutdown(&state.backend);
+    if !crate::remote::remote() { lifecycle::request_shutdown(&state.backend); }
 }
 
 /// 申请并等待同一次关闭；等待者取消不会取消后台清理，失败仍保留旧句柄。
 pub async fn shutdown_and_wait(state: &AppState) -> Result<(), String> {
+    if crate::remote::remote() { return Ok(()); }
     lifecycle::shutdown_and_wait(&state.backend).await
 }
 
@@ -753,4 +765,36 @@ pub async fn shutdown_and_wait(state: &AppState) -> Result<(), String> {
 #[allow(dead_code)]
 pub fn running_port(state: &AppState) -> Option<u16> {
     lifecycle::running_port(&state.backend)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cleanup_legacy_resources_in;
+
+    #[test]
+    fn cleanup_legacy_resources_cleans_legacy_and_preserves_licenses() {
+        let root = std::env::temp_dir().join(format!("agent2api-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let resources = root.join("resources");
+        let legacy_ui = root.join("_up_").join("ui");
+        let keep_licenses = root.join("_up_").join("_up_");
+        for dir in [&resources, &legacy_ui, &keep_licenses] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(resources.join("node.exe"), b"stub").unwrap();
+        std::fs::write(resources.join("server.cjs"), b"stub").unwrap();
+        std::fs::write(legacy_ui.join("index.html"), b"<html></html>").unwrap();
+        std::fs::write(keep_licenses.join("LICENSE"), b"AGPL").unwrap();
+
+        cleanup_legacy_resources_in(&root);
+        assert!(!resources.exists() && !legacy_ui.exists() && keep_licenses.join("LICENSE").is_file());
+
+        std::fs::remove_dir_all(&keep_licenses).unwrap();
+        std::fs::create_dir_all(&legacy_ui).unwrap();
+        std::fs::write(legacy_ui.join("app.js"), b"console.log(1)").unwrap();
+        cleanup_legacy_resources_in(&root);
+        assert!(!root.join("_up_").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

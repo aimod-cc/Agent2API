@@ -1,4 +1,4 @@
-import { usageFailureDetail, usageFailureLabel, usageRouteText, usageStopText, type UsageQueryDiagnostics } from './usage-query-state'
+import { isUsageVerificationRequiredCode, usageFailureDetail, usageFailureLabel, usageRouteText, usageStopText, type UsageQueryDiagnostics } from './usage-query-state'
 
 export type LogView = 'important' | 'all' | 'debug'
 export type LogEntry = {
@@ -118,6 +118,7 @@ function logComponent(component: string, t: Translate): string {
     case 'Maintenance': return t('系统维护')
     case 'Update': return t('软件版本检查')
     case 'Plugin': return t('插件')
+    case 'LocalDirect': return t('本机采集')
     default: return component
   }
 }
@@ -135,13 +136,15 @@ function pluginShutdownState(entry: LogEntry): 'normal' | 'remote_unknown' | 'fa
 
 export function logSummary(entry: LogEntry, t: Translate): string {
   if (logText(entry, 'action') === 'usage.query') {
+    const code = logText(entry, 'code')
+    if (isUsageVerificationRequiredCode(code)) return t('账号待验证')
     const diagnostics = entry.data?.diagnostics as UsageQueryDiagnostics | undefined
     const reason = usageFailureLabel(diagnostics?.reason, t)
-    if (logText(entry, 'detail') && reason && logText(entry, 'code').startsWith('usage_network_')) {
+    if (logText(entry, 'detail') && reason && code.startsWith('usage_network_')) {
       return t('余额查询失败：{reason}', { reason })
     }
-    if (logText(entry, 'code') === 'usage_queue_timeout') return t('余额查询排队超时')
-    if (logText(entry, 'code') === 'usage_timeout') return t('余额查询超时')
+    if (code === 'usage_queue_timeout') return t('余额查询排队超时')
+    if (code === 'usage_timeout') return t('余额查询超时')
   }
   if (logText(entry, 'action') === 'plugin.startup.summary') {
     const ready = logNumber(entry, 'readyCount') ?? 0
@@ -178,6 +181,9 @@ export function logSummary(entry: LogEntry, t: Translate): string {
     case '补充系统消息': return t('补充系统消息')
     case '余额查询完成': return t('余额查询完成')
     case '余额查询未配置': return t('余额查询未配置')
+    case '当前账号暂无可查额度': return t('当前账号暂无可查额度')
+    case '账号待验证': return t('账号待验证')
+    case '余额查询等待账号设置': return t('余额查询等待账号设置')
     case '余额查询失败': return t('余额查询失败')
     default: return summary || '—'
   }

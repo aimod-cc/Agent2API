@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Alert, Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Spinner } from '@ui'
+import { Alert, Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Spinner, Switch } from '@ui'
 import { launchMessage, launchPending, launchPhaseText, readLaunchResult, readLaunchSettings, type LaunchClient, type LaunchRequest, type LaunchResult, type LaunchSelection, type LaunchSettings, type LaunchTranslate } from './plugin-desktop-launch'
 
 const BASE = '/api/plugins/desktop-launch'
@@ -21,6 +21,7 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
   const [client, setClient] = React.useState(clients[0]?.id || '')
   const [settings, setSettings] = React.useState<LaunchSettings | null>(null)
   const [path, setPath] = React.useState('')
+  const [args, setArgs] = React.useState('')
   const [result, setResult] = React.useState<LaunchResult | null>(null)
   const [busy, setBusy] = React.useState(false)
   const [notice, setNotice] = React.useState('')
@@ -31,6 +32,7 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
   const generation = React.useRef(0)
   const session = React.useRef(managementGeneration)
   const resultRef = React.useRef<LaunchResult | null>(null)
+  const useProxyRef = React.useRef<boolean | undefined>(undefined)
   const pending = React.useRef(false)
   const [restoreConfirm, setRestoreConfirm] = React.useState(false)
   const [restartConfirm, setRestartConfirm] = React.useState(false)
@@ -39,8 +41,11 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
   const selected = clients.find(item => item.id === client)
   const processing = !!result && launchPending(result.phase)
   const locked = busy || processing
+  const switchOnly = result ? result.switchOnly : !!settings?.switchOnly
   const activeClient = result?.client.label || selected?.label
+  const argsDirty = !!settings && !settings.switchOnly && args.trim() !== settings.args
   const pathInput = React.useId()
+  const argsInput = React.useId()
 
   React.useEffect(() => {
     alive.current = true
@@ -92,18 +97,30 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
     }
   }
 
-  async function load() {
-    setSettings(null)
+  async function cancelPending(clearView: boolean) {
     const previous = resultRef.current
     if (previous?.phase === 'awaiting_confirmation') {
       await request('POST', `${BASE}/cancel`, { intent: previous.intent }, { retry: 'never' })
     }
-    setResult(null)
+    if (clearView) setResult(null)
     resultRef.current = null
     sent.current.clear()
     setUnknown(false)
     setRestoreConfirm(false)
     setRestartConfirm(false)
+  }
+
+  async function prepareLaunch(nextUseProxy = useProxyRef.current): Promise<LaunchResult> {
+    const payload = nextUseProxy === undefined ? selection : { ...selection, useProxy: nextUseProxy }
+    const value = readLaunchResult(await request('POST', `${BASE}/prepare`, payload, { retry: 'never' }))
+    accept(value)
+    return value
+  }
+
+  async function load() {
+    useProxyRef.current = undefined
+    setSettings(null)
+    await cancelPending(true)
     setShowPath(false)
     if (recoveryBackup) {
       accept(await request('POST', `${BASE}/recovery-prepare`, { backup: recoveryBackup }, { retry: 'never' }))
@@ -113,9 +130,24 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
     if (!alive.current || session.current !== managementGeneration) return
     setSettings(value)
     setPath(value.path || value.detected || '')
+    setArgs(value.args || '')
     setShowPath(!value.detected || !!value.error)
     if (!value.detected || value.error) return
-    accept(await request('POST', `${BASE}/prepare`, selection, { retry: 'never' }))
+    await prepareLaunch()
+  }
+
+  async function toggleProxy(nextEnabled: boolean) {
+    if (!result || result.phase !== 'awaiting_confirmation' || locked) return
+    useProxyRef.current = nextEnabled
+    await action(async () => {
+      try {
+        await cancelPending(false)
+        await prepareLaunch(nextEnabled)
+      } catch (error) {
+        if (alive.current) setResult(null)
+        throw error
+      }
+    })
   }
 
   React.useEffect(() => { if (client) void action(load) }, [client])
@@ -146,13 +178,68 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
   async function savePath() {
     if (!settings) return
     await action(async () => {
-      await request('PATCH', `${BASE}/settings`, { selection, path: path.trim(), revision: settings.revision }, { retry: 'never' })
+      const payload = settings.switchOnly
+        ? { selection, path: path.trim(), revision: settings.revision }
+        : { selection, path: path.trim(), args: args.trim(), revision: settings.revision }
+      await request('PATCH', `${BASE}/settings`, payload, { retry: 'never' })
       await load()
     })
   }
 
+  async function persistArgs(): Promise<LaunchResult | null> {
+    if (!settings) return null
+    const next = readLaunchSettings(
+      await request('PATCH', `${BASE}/settings`, { selection, args: args.trim(), revision: settings.revision }, { retry: 'never' }),
+      selection
+    )
+    if (!alive.current || session.current !== managementGeneration) return null
+    setSettings(next)
+    setArgs(next.args || '')
+    if (!next.detected || next.error) {
+      await cancelPending(true)
+      return null
+    }
+    try {
+      await cancelPending(false)
+      return await prepareLaunch()
+    } catch (error) {
+      if (alive.current) setResult(null)
+      throw error
+    }
+  }
+
+  async function saveArgs() {
+    if (!settings || !argsDirty) return
+    await action(async () => { await persistArgs() })
+  }
+
   async function execute(kind: 'confirm' | 'restore' | 'retry-start') {
     if (!result || pending.current || session.current !== managementGeneration) return
+    if (kind === 'confirm' && argsDirty) {
+      const prevRequiresRestart = result.requiresRestart
+      const prevHotSwitch = result.hotSwitch
+      await action(async () => {
+        const fresh = await persistArgs()
+        if (!fresh || fresh.phase !== 'awaiting_confirmation' || fresh.pendingBackup
+          || fresh.remainingMs === 0 || (fresh.proxy.enabled && !fresh.proxy.available)) return
+        if (fresh.requiresRestart && (!prevRequiresRestart || prevHotSwitch)) return
+        const freshKey = `confirm:${fresh.intent}`
+        if (sent.current.has(freshKey)) return
+        sent.current.add(freshKey)
+        try {
+          const value = await request('POST', `${BASE}/confirm`, {
+            intent: fresh.intent,
+            confirmed: true,
+            restartConfirmed: fresh.requiresRestart,
+          }, { retry: 'never' })
+          accept(value)
+        } catch (error) {
+          setUnknown(true)
+          throw error
+        }
+      })
+      return
+    }
     const key = `${kind}:${result.intent}`
     if (sent.current.has(key)) return
     sent.current.add(key)
@@ -193,10 +280,10 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
 
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
     <DialogContent className='desktop-launch-dialog w-[min(560px,calc(100vw-32px))]'>
-      <DialogHeader className='py-4'><DialogTitle>{recoveryBackup ? t('恢复原凭证') : result?.hotSwitch ? t('切换客户端账号') : t('启动客户端')}</DialogTitle></DialogHeader>
+      <DialogHeader className='py-4'><DialogTitle>{recoveryBackup ? t('恢复原凭证') : (result?.hotSwitch || switchOnly) ? t('切换客户端账号') : t('启动客户端')}</DialogTitle></DialogHeader>
       <DialogBody className='gap-4 py-4'>
-        <DialogDescription>{recoveryBackup ? t('关闭客户端并恢复上次切换前的登录凭证') : result?.hotSwitch ? t('在线切换当前客户端的登录账号，无需重启') : t('将本机客户端切换到此账号后启动')}</DialogDescription>
-        <dl className='grid grid-cols-[72px_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm'>
+        <DialogDescription>{recoveryBackup ? t('关闭客户端并恢复上次切换前的登录凭证') : result?.hotSwitch ? t('在线切换当前客户端的登录账号，无需重启') : switchOnly ? t('将本机客户端切换到此账号，不自动启动') : t('将本机客户端切换到此账号后启动')}</DialogDescription>
+        <dl className='grid grid-cols-[84px_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm'>
           <dt className='text-muted-foreground'>{t('账号')}</dt><dd className='break-words'>{name}</dd>
           <dt className='text-muted-foreground'>{t('客户端')}</dt><dd>
             {clients.length > 1 && !locked && !result?.committed ? <Select value={client} onValueChange={value => {
@@ -206,6 +293,34 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
               <SelectContent>{clients.map(item => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent>
             </Select> : activeClient}
           </dd>
+          {result?.proxy.supported && result.proxy.configured && !recoveryBackup ? <>
+            <dt className='self-center text-muted-foreground'>{t('账号代理')}</dt>
+            <dd className='flex min-w-0 items-center justify-between gap-3'>
+              <span className='flex min-w-0 items-center gap-1.5'>
+                <span className='truncate' title={result.proxy.address ? `${result.proxy.label} (${result.proxy.address})` : result.proxy.label}>{launchMessage(result.proxy.label, t)}</span>
+                {result.proxy.address && !result.proxy.label.includes(result.proxy.address)
+                  ? <span className='shrink-0 text-xs text-muted-foreground'>{result.proxy.address}</span> : null}
+              </span>
+              <Switch checked={result.proxy.enabled} disabled={locked || result.phase !== 'awaiting_confirmation'}
+                aria-label={t('使用账号代理启动')} onCheckedChange={checked => void toggleProxy(checked === true)} />
+            </dd>
+          </> : null}
+          {!recoveryBackup && settings && !settings.switchOnly ? <>
+            <dt className='self-center text-muted-foreground'><label htmlFor={argsInput}>{t('启动参数')}</label></dt>
+            <dd className='flex min-w-0 items-center gap-2'>
+              <Input id={argsInput} className='min-w-0 flex-1 font-mono text-xs' value={args}
+                disabled={locked || !!result?.committed || !!result?.restored}
+                placeholder={t('例如 --remote-debugging-port=0')}
+                onChange={event => setArgs(event.currentTarget.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && argsDirty && !locked && !result?.committed && !result?.restored) {
+                    event.preventDefault()
+                    void saveArgs()
+                  }
+                }} />
+              {argsDirty && !result?.committed && !result?.restored ? <Button size='sm' variant='outline' disabled={locked} onClick={() => void saveArgs()}>{t('保存')}</Button> : null}
+            </dd>
+          </> : null}
         </dl>
         {settings && (showPath || !result) ? <div className='flex flex-col gap-2'>
           <Label htmlFor={pathInput}>{t('程序位置')}</Label>
@@ -218,7 +333,10 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
           <div className='flex items-center gap-2'>
             <Button size='sm' variant='outline' disabled={locked} onClick={() => void savePath()}>{t('保存并继续')}</Button>
             <Button size='sm' variant='ghost' disabled={locked} onClick={() => { setPath(''); void action(async () => {
-              await request('PATCH', `${BASE}/settings`, { selection, path: '', revision: settings.revision }, { retry: 'never' }); await load()
+              const payload = settings.switchOnly
+                ? { selection, path: '', revision: settings.revision }
+                : { selection, path: '', args: args.trim(), revision: settings.revision }
+              await request('PATCH', `${BASE}/settings`, payload, { retry: 'never' }); await load()
             }) }}>{t('自动探测')}</Button>
           </div>
           {settings.error ? <p className='text-xs text-warning'>{launchMessage(settings.error, t)}</p> : null}
@@ -239,12 +357,18 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
               ? t('仅恢复备份中的登录凭证，完成后客户端保持关闭')
               : result.hotSwitch
                 ? t('确认后将备份并替换上述登录凭证，仅重载后台服务，已打开的窗口与内容保持不变')
-                : t('确认后将备份并替换上述登录凭证；不会改变反代优先级')}</p>
-            {result.requiresRestart && !result.hotSwitch && !recoveryBackup ? <Alert variant='warning'>{t('客户端正在运行，继续会关闭并重启，请先保存未完成的内容')}</Alert> : null}
+                : result.switchOnly
+                  ? t('确认后将备份并替换上述登录凭证，不会自动启动客户端；不会改变反代优先级')
+                  : t('确认后将备份并替换上述登录凭证；不会改变反代优先级')}</p>
+            {result.proxy.enabled && !result.proxy.available && result.proxy.error && !recoveryBackup
+              ? <Alert variant='warning'>{launchMessage(result.proxy.error, t)}</Alert> : null}
+            {result.requiresRestart && !result.hotSwitch && !recoveryBackup ? <Alert variant='warning'>{result.switchOnly
+              ? t('客户端正在运行，继续会关闭客户端后切换，请先保存未完成的内容')
+              : t('客户端正在运行，继续会关闭并重启，请先保存未完成的内容')}</Alert> : null}
             {result.pendingBackup && !recoveryBackup ? <Alert variant='warning'>{t('上次切换未完整结束，请先恢复原凭证')}</Alert> : null}
           </> : <div role='status' className='flex flex-col gap-2'>
-            <p className='flex items-center gap-2 text-sm'>{processing ? <Spinner className='size-4' /> : null}{launchPhaseText(result.phase, t)}</p>
-            {result.message && launchMessage(result.message, t) !== launchPhaseText(result.phase, t)
+            <p className='flex items-center gap-2 text-sm'>{processing ? <Spinner className='size-4' /> : null}{launchPhaseText(result.phase, t, result.switchOnly)}</p>
+            {result.message && launchMessage(result.message, t) !== launchPhaseText(result.phase, t, result.switchOnly)
               ? <p className={`text-xs ${result.error ? 'text-warning' : 'text-muted-foreground'}`}>{launchMessage(result.message, t)}</p> : null}
           </div>}
         </> : null}
@@ -270,8 +394,8 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
         {restartConfirm && !locked && !unknown ? <Button onClick={() => { setRestartConfirm(false); void execute('retry-start') }}>
           {t('确认关闭并重启')}</Button> : null}
         {result?.phase === 'awaiting_confirmation' && !result.pendingBackup && !showPath && !restoreConfirm && !restartConfirm ? <Button
-          disabled={locked || unknown || sent.current.has(`confirm:${result.intent}`) || result.remainingMs === 0}
-          onClick={() => void execute('confirm')}>{result.hotSwitch ? t('立即切换') : result.requiresRestart ? t('切换并重启') : t('切换并启动')}</Button> : null}
+          disabled={locked || unknown || sent.current.has(`confirm:${result.intent}`) || result.remainingMs === 0 || (result.proxy.enabled && !result.proxy.available)}
+          onClick={() => void execute('confirm')}>{result.hotSwitch ? t('立即切换') : result.switchOnly ? (result.requiresRestart ? t('关闭并切换') : t('立即切换')) : result.requiresRestart ? t('切换并重启') : t('切换并启动')}</Button> : null}
       </DialogFooter>
     </DialogContent>
   </Dialog>

@@ -25,9 +25,9 @@
 use serde_json::{json, Map, Value};
 
 use super::{
-    content_parts, content_text, event_frame, freeform, is_truthy, json_text, native_tool,
-    random_id, responses_phase, string_field, string_value, tool_plan, SseLineBuffer, TOOL_IMAGE_PLACEHOLDER,
-    FIELD_ENCRYPTED_CONTENT,
+    content_parts, content_text, event_frame, freeform, is_newline_only, is_truthy, json_text,
+    native_tool, random_id, responses_phase, string_field, string_value, tool_plan,
+    SseLineBuffer, TOOL_IMAGE_PLACEHOLDER, FIELD_ENCRYPTED_CONTENT,
 };
 use crate::server::logging;
 
@@ -1013,54 +1013,70 @@ pub fn responses_from_chat(
         .unwrap_or_default();
 
     let mut output: Vec<Value> = Vec::new();
-    let reasoning = {
-        let from_field = string_field(&message, "reasoning_content");
-        if from_field.is_empty() { string_field(&message, "reasoning") } else { from_field }
-    };
-    if !reasoning.is_empty() {
-        output.push(json!({
-            "type": "reasoning",
-            "id": random_id("rs"),
-            "summary": [{ "type": "summary_text", "text": reasoning }],
-        }));
-    }
-    let text = content_text(message.get("content").unwrap_or(&Value::Null));
-    let tool_calls = message.get("tool_calls").and_then(Value::as_array).filter(|calls| !calls.is_empty());
+    // 上游把失败写在 `finish_reason` 里时（如 ZCode 活动套餐通道的
+    // `network_error`）不能落成 `completed`，也不能把残缺正文或工具调用
+    // 放进可执行的 `output` 列表 —— 判据与流式的 `ResponsesStream::finish`
+    // 保持一致（`finish_failure` 命中时 `output` 为空、写 `status: failed`
+    // 与 `error`）。
+    let failure = finish_failure(Some(&finish));
     let incomplete = responses_phase::incomplete_reason(Some(&finish));
-    // 没有工具调用时始终给一条 message 项（哪怕文本为空）：
-    // 客户端的 `output_text` 解析依赖它存在，缺失会被当成「响应损坏」
-    if !text.is_empty() || tool_calls.is_none() {
-        let mut item = json!({
-            "type": "message",
-            "id": random_id("msg"),
-            "status": "completed",
-            "role": "assistant",
-            "content": [{ "type": "output_text", "text": text, "annotations": [], "logprobs": [] }],
-        });
-        if reasoning_collapse {
-            responses_phase::apply(&mut item, responses_phase::message_phase(
-                Some(&finish), tool_calls.is_some(),
-                responses_phase::response_is_successful(chat) && responses_phase::response_is_successful(&message),
-            ));
+    let mut output_text = String::new();
+    if failure.is_none() {
+        let reasoning = {
+            let from_field = string_field(&message, "reasoning_content");
+            if from_field.is_empty() { string_field(&message, "reasoning") } else { from_field }
+        };
+        if !reasoning.is_empty() {
+            output.push(json!({
+                "type": "reasoning",
+                "id": random_id("rs"),
+                "summary": [{ "type": "summary_text", "text": reasoning }],
+            }));
         }
-        output.push(item);
-    }
-    if let Some(calls) = tool_calls {
-        for call in calls {
-            let name = call.pointer("/function/name").map(string_value).unwrap_or_default();
-            let arguments = call
-                .pointer("/function/arguments")
-                .map(json_text)
-                .unwrap_or_else(|| "{}".to_string());
-            let call_id = {
-                let raw = string_field(call, "id");
-                if raw.is_empty() { random_id("call") } else { raw }
-            };
-            output.push(tool_call_item(&name, &call_id, &arguments, &plan));
+        let text = content_text(message.get("content").unwrap_or(&Value::Null));
+        let tool_calls = message.get("tool_calls").and_then(Value::as_array).filter(|calls| !calls.is_empty());
+        // 没有工具调用时始终给一条 message 项（哪怕文本为空）：
+        // 客户端的 `output_text` 解析依赖它存在，缺失会被当成「响应损坏」
+        if !text.is_empty() || tool_calls.is_none() {
+            let mut item = json!({
+                "type": "message",
+                "id": random_id("msg"),
+                "status": "completed",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": text, "annotations": [], "logprobs": [] }],
+            });
+            if reasoning_collapse {
+                responses_phase::apply(&mut item, responses_phase::message_phase(
+                    Some(&finish), tool_calls.is_some(),
+                    responses_phase::response_is_successful(chat) && responses_phase::response_is_successful(&message),
+                ));
+            }
+            output.push(item);
         }
+        if let Some(calls) = tool_calls {
+            for call in calls {
+                let name = call.pointer("/function/name").map(string_value).unwrap_or_default();
+                let arguments = call
+                    .pointer("/function/arguments")
+                    .map(json_text)
+                    .unwrap_or_else(|| "{}".to_string());
+                let call_id = {
+                    let raw = string_field(call, "id");
+                    if raw.is_empty() { random_id("call") } else { raw }
+                };
+                output.push(tool_call_item(&name, &call_id, &arguments, &plan));
+            }
+        }
+        output_text = text;
     }
 
-    let status = if incomplete.is_some() { "incomplete" } else { "completed" };
+    let status = if failure.is_some() {
+        "failed"
+    } else if incomplete.is_some() {
+        "incomplete"
+    } else {
+        "completed"
+    };
     let created = chat
         .get("created")
         .and_then(Value::as_i64)
@@ -1079,9 +1095,17 @@ pub fn responses_from_chat(
         created,
         incomplete,
     );
+    if let Some((code, message)) = failure {
+        if let Some(map) = body.as_object_mut() {
+            map.insert(
+                "error".to_string(),
+                json!({ "code": code, "message": message }),
+            );
+        }
+    }
     if let Some(map) = body.as_object_mut() {
         // output_text 是官方 SDK 的便捷字段（把所有 message 项的文本拼起来）
-        map.insert("output_text".to_string(), Value::String(text));
+        map.insert("output_text".to_string(), Value::String(output_text));
     }
     body
 }
@@ -1210,6 +1234,8 @@ pub struct ResponsesStream {
     text_index: i64,
     text_id: String,
     text: String,
+    /// 思考尚未转入正文前暂存的纯换行分片，防止未开启全局保活剥除时拆断思考项
+    pending_leading_newlines: String,
     /// 思考项（reasoning）：先于文本出现，遇到文本或工具时要先收尾
     reasoning_open: bool,
     reasoning_closed: bool,
@@ -1268,6 +1294,7 @@ impl ResponsesStream {
             text_index: -1,
             text_id: String::new(),
             text: String::new(),
+            pending_leading_newlines: String::new(),
             reasoning_open: false,
             reasoning_closed: false,
             reasoning_index: -1,
@@ -1354,9 +1381,13 @@ impl ResponsesStream {
             return out;
         }
         out.extend(self.close_reasoning());
-        // 上游什么都没给（空流）：补一条空 message，否则客户端解析不到 output
+        // 上游什么都没给（空流），或只暂存了纯换行正文：补一条 message 项，否则客户端解析不到 output
         if !self.text_open && self.tools.is_empty() {
             out.extend(self.open_text());
+        }
+        if self.text_open && !self.pending_leading_newlines.is_empty() {
+            let prefix = std::mem::take(&mut self.pending_leading_newlines);
+            out.extend(self.push_text_delta(&prefix));
         }
         let incomplete = responses_phase::incomplete_reason(self.finish_reason.as_deref());
         let phase = responses_phase::message_phase(
@@ -1452,6 +1483,18 @@ impl ResponsesStream {
             if from_field.is_empty() { string_field(delta, "reasoning") } else { from_field }
         };
         if !reasoning.is_empty() {
+            // 思考仍在继续时，此前在思考期暂存的纯换行分片只是保活噪声，直接清掉以免拆断思考。
+            if !self.text_open && self.reasoning_open && !self.reasoning_closed {
+                self.pending_leading_newlines.clear();
+            }
+            // 若前一段思考已关闭，先收尾打开的正文再开新的 reasoning 项，避免向已完结项续发 delta。
+            if self.reasoning_closed {
+                let phase = if self.reasoning_collapse { Some("commentary") } else { None };
+                out.extend(self.close_text(phase));
+                self.reasoning_open = false;
+                self.reasoning_closed = false;
+                self.reasoning.clear();
+            }
             out.extend(self.open_reasoning());
             self.reasoning.push_str(&reasoning);
             out.push(self.event(
@@ -1464,20 +1507,19 @@ impl ResponsesStream {
                 }),
             ));
         }
-        // 正文增量：思考必须先收尾（同一时刻只能有一个项在写）
+        // 正文增量：思考必须先收尾（同一时刻只能有一个项在写）；思考期暂存纯换行以防保活帧拆断思考
         if let Some(text) = delta.get("content").and_then(Value::as_str).filter(|text| !text.is_empty()) {
-            out.extend(self.close_reasoning());
-            out.extend(self.open_text());
-            self.text.push_str(text);
-            out.push(self.event(
-                "response.output_text.delta",
-                json!({
-                    "output_index": self.text_index,
-                    "item_id": self.text_id,
-                    "content_index": 0,
-                    "delta": text,
-                }),
-            ));
+            if !self.text_open && self.reasoning_open && !self.reasoning_closed && is_newline_only(text) {
+                self.pending_leading_newlines.push_str(text);
+            } else {
+                let prefix = std::mem::take(&mut self.pending_leading_newlines);
+                out.extend(self.close_reasoning());
+                out.extend(self.open_text());
+                if !prefix.is_empty() {
+                    out.extend(self.push_text_delta(&prefix));
+                }
+                out.extend(self.push_text_delta(text));
+            }
         }
         // 工具调用增量
         if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -1491,7 +1533,8 @@ impl ResponsesStream {
     fn consume_tool(&mut self, call: &Value) -> Vec<bytes::Bytes> {
         let mut out = Vec::new();
         let key = call.get("index").and_then(Value::as_i64).unwrap_or(0);
-        // 工具调用与正文互斥：先把文本与思考收尾
+        // 工具调用与正文互斥：丢弃尚未转正文的纯换行保活暂存，再把文本与思考收尾
+        self.pending_leading_newlines.clear();
         out.extend(self.close_reasoning());
         // 有工具调用时，已经写出的正文属于过程说明，阶段补 commentary
         out.extend(self.close_text(Some("commentary")));
@@ -1728,6 +1771,7 @@ impl ResponsesStream {
             return Vec::new();
         }
         self.text_open = true;
+        self.text.clear();
         self.text_index = self.next_index;
         self.next_index += 1;
         self.text_id = random_id("msg");
@@ -1755,6 +1799,19 @@ impl ResponsesStream {
                 }),
             ),
         ]
+    }
+
+    fn push_text_delta(&mut self, delta: &str) -> Vec<bytes::Bytes> {
+        self.text.push_str(delta);
+        vec![self.event(
+            "response.output_text.delta",
+            json!({
+                "output_index": self.text_index,
+                "item_id": self.text_id,
+                "content_index": 0,
+                "delta": delta,
+            }),
+        )]
     }
 
     /// `phase` 为 `None` 时不补阶段标记（截断收尾走这条）。
@@ -1906,6 +1963,329 @@ pub fn response_event(sequence: &mut i64, event: &str, mut data: Value) -> bytes
         map.insert("sequence_number".to_string(), Value::from(current));
     }
     event_frame(event, &data)
+}
+
+/// 上游走了聚合路径（`ForwardOutcome::Completion`）但下游要流式时，
+/// 把聚合出来的 response 对象补成完整的流式事件序列。
+///
+/// ── 为什么需要它 ────────────────────────────────────────────
+/// 部分有状态适配器（如 CatPaw）直接回 `Completion` 而不给流。此时若按
+/// 「下游的 stream 标志」硬回 `application/json`，WS 入口（恒为流式）会拿到
+/// 一个 200 的 JSON 而不是 SSE，只能把它当成失败 —— 整轮历史也因此提交不了。
+///
+/// ── 为什么要逐项补 `output_item.done` ─────────────────────────
+/// 终态事件不够：Codex 的 `ResponseCompleted` 只解析 `id` / `usage` /
+/// `usage_metadata`（见 openai/codex 的 `sse/responses.rs`），输出项是靠
+/// `response.output_item.done` 收集的。只发终态的话，客户端拿到的是一轮
+/// 「成功但没有任何输出」的响应。
+pub fn completion_events(response: &Value) -> Vec<bytes::Bytes> {
+    let mut sequence = 0;
+    let mut frames = Vec::new();
+    let mut in_progress = response.clone();
+    if let Some(map) = in_progress.as_object_mut() {
+        map.insert("status".to_string(), Value::String("in_progress".to_string()));
+        map.insert("output".to_string(), Value::Array(Vec::new()));
+        map.insert("completed_at".to_string(), Value::Null);
+        map.insert("error".to_string(), Value::Null);
+    }
+    frames.push(response_event(
+        &mut sequence,
+        "response.created",
+        json!({ "response": in_progress }),
+    ));
+    let status = response.get("status").and_then(Value::as_str);
+    let terminal = match status {
+        Some("incomplete") => "response.incomplete",
+        Some("failed") => "response.failed",
+        _ => "response.completed",
+    };
+    if status == Some("failed") {
+        // 失败回合绝不下发已完成输出项（特别是工具调用），避免客户端在
+        // `response.failed` 之前误执行失败回合的工具；有结构化 error 时
+        // 同步补发一条 error 事件，与 `ResponsesStream::finish` 对齐。
+        if let Some(error) = response.get("error").filter(|value| value.is_object()) {
+            let code = error.get("code").cloned().unwrap_or(Value::Null);
+            let message = string_field(error, "message");
+            let message = if message.is_empty() {
+                "上游返回失败状态".to_string()
+            } else {
+                message
+            };
+            frames.push(response_event(
+                &mut sequence,
+                "error",
+                json!({ "code": code, "message": message, "param": Value::Null }),
+            ));
+        }
+    } else if let Some(items) = response.get("output").and_then(Value::as_array) {
+        // 按 Responses 流式协议为每一项补齐 added / delta / done：
+        // 既满足按 output_item.done 收集项的 Codex，也满足按 output_text.delta
+        // 渲染正文的官方 SDK 与第三方流式客户端。
+        for (index, item) in items.iter().enumerate() {
+            push_completion_item_events(&mut frames, &mut sequence, index as i64, item);
+        }
+    }
+    frames.push(response_event(
+        &mut sequence,
+        terminal,
+        json!({ "response": response.clone() }),
+    ));
+    frames
+}
+
+/// 将单个聚合输出项展开为标准的 `added → delta → done` 流式事件序列。
+fn push_completion_item_events(
+    frames: &mut Vec<bytes::Bytes>,
+    sequence: &mut i64,
+    output_index: i64,
+    item: &Value,
+) {
+    let kind = string_field(item, "type");
+    match kind.as_str() {
+        "message" => {
+            let item_id = {
+                let raw = string_field(item, "id");
+                if raw.is_empty() { random_id("msg") } else { raw }
+            };
+            let role = {
+                let raw = string_field(item, "role");
+                if raw.is_empty() { "assistant".to_string() } else { raw }
+            };
+            frames.push(response_event(
+                sequence,
+                "response.output_item.added",
+                json!({
+                    "output_index": output_index,
+                    "item": {
+                        "type": "message",
+                        "id": item_id,
+                        "status": "in_progress",
+                        "role": role,
+                        "content": [],
+                    },
+                }),
+            ));
+            if let Some(parts) = item.get("content").and_then(Value::as_array) {
+                for (content_index, part) in parts.iter().enumerate() {
+                    if string_field(part, "type") != "output_text" {
+                        continue;
+                    }
+                    let text = string_field(part, "text");
+                    frames.push(response_event(
+                        sequence,
+                        "response.content_part.added",
+                        json!({
+                            "output_index": output_index,
+                            "item_id": item_id,
+                            "content_index": content_index as i64,
+                            "part": { "type": "output_text", "text": "", "annotations": [] },
+                        }),
+                    ));
+                    if !text.is_empty() {
+                        frames.push(response_event(
+                            sequence,
+                            "response.output_text.delta",
+                            json!({
+                                "output_index": output_index,
+                                "item_id": item_id,
+                                "content_index": content_index as i64,
+                                "delta": text,
+                            }),
+                        ));
+                    }
+                    frames.push(response_event(
+                        sequence,
+                        "response.output_text.done",
+                        json!({
+                            "output_index": output_index,
+                            "item_id": item_id,
+                            "content_index": content_index as i64,
+                            "text": text,
+                        }),
+                    ));
+                    frames.push(response_event(
+                        sequence,
+                        "response.content_part.done",
+                        json!({
+                            "output_index": output_index,
+                            "item_id": item_id,
+                            "content_index": content_index as i64,
+                            "part": part.clone(),
+                        }),
+                    ));
+                }
+            }
+            frames.push(response_event(
+                sequence,
+                "response.output_item.done",
+                json!({ "output_index": output_index, "item": item.clone() }),
+            ));
+        }
+        "reasoning" => {
+            let item_id = {
+                let raw = string_field(item, "id");
+                if raw.is_empty() { random_id("rs") } else { raw }
+            };
+            frames.push(response_event(
+                sequence,
+                "response.output_item.added",
+                json!({
+                    "output_index": output_index,
+                    "item": {
+                        "type": "reasoning",
+                        "id": item_id,
+                        "status": "in_progress",
+                        "summary": [],
+                    },
+                }),
+            ));
+            if let Some(parts) = item.get("summary").and_then(Value::as_array) {
+                for (summary_index, part) in parts.iter().enumerate() {
+                    let text = string_field(part, "text");
+                    frames.push(response_event(
+                        sequence,
+                        "response.reasoning_summary_part.added",
+                        json!({
+                            "output_index": output_index,
+                            "item_id": item_id,
+                            "summary_index": summary_index as i64,
+                            "part": { "type": "summary_text", "text": "" },
+                        }),
+                    ));
+                    if !text.is_empty() {
+                        frames.push(response_event(
+                            sequence,
+                            "response.reasoning_summary_text.delta",
+                            json!({
+                                "output_index": output_index,
+                                "item_id": item_id,
+                                "summary_index": summary_index as i64,
+                                "delta": text,
+                            }),
+                        ));
+                    }
+                    frames.push(response_event(
+                        sequence,
+                        "response.reasoning_summary_text.done",
+                        json!({
+                            "output_index": output_index,
+                            "item_id": item_id,
+                            "summary_index": summary_index as i64,
+                            "text": text,
+                        }),
+                    ));
+                    frames.push(response_event(
+                        sequence,
+                        "response.reasoning_summary_part.done",
+                        json!({
+                            "output_index": output_index,
+                            "item_id": item_id,
+                            "summary_index": summary_index as i64,
+                            "part": part.clone(),
+                        }),
+                    ));
+                }
+            }
+            frames.push(response_event(
+                sequence,
+                "response.output_item.done",
+                json!({ "output_index": output_index, "item": item.clone() }),
+            ));
+        }
+        "function_call" => {
+            let item_id = {
+                let raw = string_field(item, "id");
+                if raw.is_empty() { random_id("fc") } else { raw }
+            };
+            let call_id = string_field(item, "call_id");
+            let name = string_field(item, "name");
+            let arguments = string_field(item, "arguments");
+            let mut added_item = item.clone();
+            if let Some(map) = added_item.as_object_mut() {
+                map.insert("id".to_string(), Value::String(item_id.clone()));
+                map.insert("status".to_string(), Value::String("in_progress".to_string()));
+                map.insert("arguments".to_string(), Value::String(String::new()));
+            }
+            frames.push(response_event(
+                sequence,
+                "response.output_item.added",
+                json!({ "output_index": output_index, "item": added_item }),
+            ));
+            let namespace = item.get("namespace").cloned();
+            if !arguments.is_empty() {
+                let mut delta = json!({
+                    "output_index": output_index,
+                    "item_id": item_id,
+                    "call_id": call_id,
+                    "name": name,
+                    "delta": arguments,
+                });
+                if let (Some(ns), Some(map)) = (namespace.clone(), delta.as_object_mut()) {
+                    map.insert("namespace".to_string(), ns);
+                }
+                frames.push(response_event(
+                    sequence,
+                    "response.function_call_arguments.delta",
+                    delta,
+                ));
+            }
+            let mut done = json!({
+                "output_index": output_index,
+                "item_id": item_id,
+                "call_id": call_id,
+                "name": name,
+                "arguments": arguments,
+            });
+            if let (Some(ns), Some(map)) = (namespace, done.as_object_mut()) {
+                map.insert("namespace".to_string(), ns);
+            }
+            frames.push(response_event(
+                sequence,
+                "response.function_call_arguments.done",
+                done,
+            ));
+            frames.push(response_event(
+                sequence,
+                "response.output_item.done",
+                json!({ "output_index": output_index, "item": item.clone() }),
+            ));
+        }
+        "custom_tool_call" => {
+            let item_id = {
+                let raw = string_field(item, "id");
+                if raw.is_empty() { random_id("ctc") } else { raw }
+            };
+            let input = string_field(item, "input");
+            let mut added_item = item.clone();
+            if let Some(map) = added_item.as_object_mut() {
+                map.insert("id".to_string(), Value::String(item_id.clone()));
+                map.insert("status".to_string(), Value::String("in_progress".to_string()));
+                map.insert("input".to_string(), Value::String(String::new()));
+            }
+            frames.push(response_event(
+                sequence,
+                "response.output_item.added",
+                json!({ "output_index": output_index, "item": added_item }),
+            ));
+            frames.push(response_event(
+                sequence,
+                "response.custom_tool_call_input.done",
+                json!({ "output_index": output_index, "item_id": item_id, "input": input }),
+            ));
+            frames.push(response_event(
+                sequence,
+                "response.output_item.done",
+                json!({ "output_index": output_index, "item": item.clone() }),
+            ));
+        }
+        _ => {
+            frames.push(response_event(
+                sequence,
+                "response.output_item.done",
+                json!({ "output_index": output_index, "item": item.clone() }),
+            ));
+        }
+    }
 }
 
 /// 非流式聚合：把 Chat SSE 字节流收成一个 Responses 响应对象。
@@ -2204,5 +2584,151 @@ mod tests {
             true,
         );
         assert_eq!(commentary["output"][0]["phase"], "commentary");
+    }
+
+    /// 聚合体补成流式事件时，序号连续、created 为空 output、正文具备完整
+    /// added/delta/done 生命周期、终态带完整内容。
+    #[test]
+    fn completion_events_form_a_valid_stream() {
+        let response = json!({
+            "id": "resp_done",
+            "object": "response",
+            "status": "completed",
+            "output": [{ "type": "message", "content": [{ "type": "output_text", "text": "完成" }] }],
+        });
+        let frames = completion_events(&response);
+
+        let mut buffer = SseLineBuffer::new();
+        let mut payloads = Vec::new();
+        for frame in &frames {
+            payloads.extend(buffer.push(frame));
+        }
+        let events: Vec<Value> = payloads
+            .into_iter()
+            .flatten()
+            .filter_map(|data| serde_json::from_str(&data).ok())
+            .collect();
+
+        let kinds: Vec<&str> = events
+            .iter()
+            .filter_map(|event| event["type"].as_str())
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "response.created",
+                "response.output_item.added",
+                "response.content_part.added",
+                "response.output_text.delta",
+                "response.output_text.done",
+                "response.content_part.done",
+                "response.output_item.done",
+                "response.completed",
+            ]
+        );
+        for (index, event) in events.iter().enumerate() {
+            assert_eq!(event["sequence_number"], index as i64);
+        }
+        assert_eq!(events[0]["response"]["status"], "in_progress");
+        assert_eq!(events[0]["response"]["output"].as_array().map(Vec::len), Some(0));
+        assert_eq!(events[3]["delta"], "完成");
+        assert_eq!(events[6]["output_index"], 0);
+        assert_eq!(events[6]["item"]["type"], "message");
+        assert_eq!(events[7]["response"]["id"], "resp_done");
+        assert_eq!(events[7]["response"]["output"].as_array().map(Vec::len), Some(1));
+    }
+
+    /// 非正常收尾的聚合体用对应的终态事件名，不冒充 completed；
+    /// 失败聚合体即使携带残留工具项，也绝不在 `response.failed` 前下发已完成项。
+    #[test]
+    fn completion_events_use_matching_terminal_event() {
+        let incomplete = json!({ "id": "resp_i", "status": "incomplete", "output": [] });
+        let failed = json!({
+            "id": "resp_f",
+            "status": "failed",
+            "error": { "code": "upstream_network_error", "message": "上游断流" },
+            "output": [{
+                "type": "function_call",
+                "id": "fc_1",
+                "status": "completed",
+                "call_id": "call_1",
+                "name": "shell",
+                "arguments": "{}"
+            }],
+        });
+        let collect = |response: &Value| -> Vec<Value> {
+            let frames = completion_events(response);
+            let mut buffer = SseLineBuffer::new();
+            let mut out = Vec::new();
+            for frame in &frames {
+                for data in buffer.push(frame).into_iter().flatten() {
+                    if let Ok(value) = serde_json::from_str::<Value>(&data) {
+                        out.push(value);
+                    }
+                }
+            }
+            out
+        };
+        let incomplete_events = collect(&incomplete);
+        assert_eq!(incomplete_events.last().unwrap()["type"], "response.incomplete");
+
+        let failed_events = collect(&failed);
+        let failed_kinds: Vec<&str> = failed_events
+            .iter()
+            .filter_map(|event| event["type"].as_str())
+            .collect();
+        assert_eq!(failed_kinds, vec!["response.created", "error", "response.failed"]);
+        assert_eq!(failed_events[1]["code"], "upstream_network_error");
+    }
+
+    /// `finish_reason` 里的失败信号要落到 `status: failed` 与 `error`，
+    /// 且清空 `output`（即便附带工具调用也不能成为已完成可执行项），与流式一致。
+    #[test]
+    fn completion_with_network_error_is_failed() {
+        let response = responses_from_chat(
+            &json!({
+                "id": "chatcmpl_x",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": { "name": "shell", "arguments": "{}" }
+                        }]
+                    },
+                    "finish_reason": "network_error"
+                }]
+            }),
+            "m",
+            &json!({}),
+            false,
+        );
+        assert_eq!(response["status"], "failed");
+        assert_eq!(response["output"].as_array().map(Vec::len), Some(0));
+        assert_eq!(response["error"]["code"], "upstream_network_error");
+        assert!(response["error"]["message"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()));
+    }
+
+    /// 正常的 `stop` 不受失败判定影响。
+    #[test]
+    fn completion_with_stop_is_completed() {
+        let response = responses_from_chat(
+            &json!({
+                "id": "chatcmpl_y",
+                "choices": [{
+                    "message": { "role": "assistant", "content": "好" },
+                    "finish_reason": "stop"
+                }]
+            }),
+            "m",
+            &json!({}),
+            false,
+        );
+        assert_eq!(response["status"], "completed");
+        assert_eq!(response["error"], Value::Null);
     }
 }

@@ -1,12 +1,12 @@
 import * as React from 'react'
 import {
-  Alert, Badge, Button, Card, Checkbox, Dialog, DialogBody, DialogContent, DialogDescription,
+  Badge, Button, Card, Dialog, DialogBody, DialogContent, DialogDescription,
   DialogFooter, DialogHeader, DialogTitle, Empty, EmptyDescription, EmptyTitle, Input, Label, SegmentedControl, Switch,
 } from '@ui'
 import type { ScriptOperation, ScriptPackage, ScriptPluginsState, ScriptRecommendation } from './plugins'
 import { matchesPluginStatus, matchesScriptPublisher, scriptPublisher, type PluginStatusFilter, type ScriptPublisherFilter } from './plugins-filters'
 import { ScriptOperationCard, ScriptOperationProgress, scriptOperationMatches } from './plugins-script-progress'
-import { PLUGIN_GRID_CLASS, PluginGetButton, PluginSectionHeading, PluginSettingsButton, PluginStoreCard, type PluginTranslate } from './plugins-store'
+import { PLUGIN_GRID_CLASS, PluginInstallButton, PluginSectionHeading, PluginSettingsButton, PluginStoreCard, type PluginTranslate } from './plugins-store'
 import { ScriptPluginSettings } from './plugins-script-settings'
 import { PluginDetailsDialog, type PluginDetailsPane } from './plugins-details'
 import { ScriptPluginInstallNotice } from './plugins-script-install-notice'
@@ -15,7 +15,8 @@ import { getPluginStartup, pluginFailed, pluginPending, refreshPluginStartup, st
 import { requestPluginDiagnostics } from './plugin-startup-view'
 import { isRecommendationInstalled, matchesRecommendedPlugin, matchesScriptPlugin, recommendationKey, recommendedDescription, reinstallRequest, scriptOfficialBadge, scriptPluginDescription, scriptPluginName, scriptRecommendations, scriptSourceLabel, scriptUpdate, updateLabel } from './plugins-script-display'
 import { ScriptCatalogStatus, ScriptRepository, scriptUnavailableReason, type PluginOpenExternal } from './plugins-script-catalog'
-import { ScriptPaginationFooter, useScriptPagination } from './plugins-script-pagination'
+import { PluginErrorBanner, formatScriptOperationFailure, resolveScriptOperationRetry, type PluginErrorBannerState } from './plugins-error-banner'
+import { PluginStreamFooter, usePluginStream } from './plugins-stream-footer'
 import { scriptSelectionKey } from './plugins-batch-items'
 import type { PluginCardSelection } from './plugins-store'
 
@@ -58,12 +59,13 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
   const [settingsId, setSettingsId] = React.useState<string | null>(null)
   const [detailsPane, setDetailsPane] = React.useState<PluginDetailsPane>('settings')
   const [detailsRecommendation, setDetailsRecommendation] = React.useState<ScriptRecommendation | null>(null)
-  const [trusted, setTrusted] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
+  const [dismissedKey, setDismissedKey] = React.useState('')
   const [operationTarget, setOperationTarget] = React.useState<ScriptOperation['target']>()
   const pending = React.useRef(false)
   const lastInstallRequest = React.useRef(0)
+  const sectionRef = React.useRef<HTMLElement>(null)
   const prefix = React.useId()
   const locked = disabled || busy || state.operation.active
   const recommended = scriptRecommendations(state)
@@ -91,13 +93,14 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
   gallery.sort((left, right) => publisherRank[scriptPublisher(left.value)] - publisherRank[scriptPublisher(right.value)]
     || (right.value.stars ?? -1) - (left.value.stars ?? -1))
   const count = gallery.length
-  const page = useScriptPagination(count, JSON.stringify([publisher, status, query.trim().toLocaleLowerCase(), galleryVisible]), galleryVisible)
-  const visibleGallery = gallery.filter((entry, index) => index < page.visible || scriptOperationMatches(operation, entry.value))
+  const stream = usePluginStream(count, JSON.stringify([publisher, status, query.trim().toLocaleLowerCase(), galleryVisible]))
+  const visibleGallery = stream.slice(gallery)
   const catalogPending = Boolean(state.catalog && (state.catalog.refreshing
     || (!state.catalog.marketCheckedAt && !state.catalog.marketError)
     || (!state.catalog.githubCheckedAt && !state.catalog.githubError)))
   const catalogFailed = Boolean(state.catalog?.marketError || state.catalog?.githubError)
-  const unmatchedOperation = operation.active && !gallery.some(entry => scriptOperationMatches(operation, entry.value))
+  const operationInGallery = gallery.some(entry => scriptOperationMatches(operation, entry.value))
+  const unmatchedOperation = operation.active && !visibleGallery.some(entry => scriptOperationMatches(operation, entry.value))
   const iconUrl = (value?: string | null) => {
     const path = cachedPluginIconPath(value)
     return path ? resolveIcon(path) : undefined
@@ -106,12 +109,13 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
   React.useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
   React.useEffect(() => () => { onBusyChange?.(false) }, [onBusyChange])
   React.useEffect(() => {
-    if (!state.operation.active) setOperationTarget(undefined)
+    if (state.operation.active) setDismissedKey('')
+    else setOperationTarget(undefined)
   }, [state.operation.active, state.operation.updatedAt])
   React.useEffect(() => {
     if (installRequest <= lastInstallRequest.current) return
     lastInstallRequest.current = installRequest
-    setTrusted(false); setError(''); setSettingsId(null); setDetailsRecommendation(null); setInstallNotice(null); setInstall({ name: '', version: '' })
+    setError(''); setSettingsId(null); setDetailsRecommendation(null); setInstallNotice(null); setInstall({ name: '', version: '' })
   }, [installRequest])
   React.useEffect(() => {
     if (settingsId && !settingsPack) setSettingsId(null)
@@ -123,7 +127,7 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
   async function act(path: string, body: Record<string, unknown>): Promise<boolean> {
     if (pending.current || locked) return false
     pending.current = true
-    setBusy(true); setError('')
+    setBusy(true); setError(''); setDismissedKey('')
     const id = typeof body.id === 'string' ? body.id : undefined
     const pack = state.packages.find(pack => pack.id === id)
     setOperationTarget({ id, name: pack?.name, source: typeof body.name === 'string' ? body.name.trim() : undefined })
@@ -140,7 +144,7 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
   }
 
   function openInstall(value: Install): void {
-    setSettingsId(null); setDetailsRecommendation(null); setTrusted(false); setError(''); setInstallNotice(null); setInstall(value)
+    setSettingsId(null); setDetailsRecommendation(null); setError(''); setInstallNotice(null); setInstall(value)
   }
 
   function openDetails(pack: ScriptPackage, pane: PluginDetailsPane): void {
@@ -148,7 +152,7 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
   }
 
   async function confirmInstall(): Promise<void> {
-    if (!installNotice || !trusted || locked || pending.current) return
+    if (!installNotice || locked || pending.current) return
     const source = installNotice.name.trim()
     const accepted = await act('/api/plugins/scripts/install', {
       id: installNotice.id, name: source, source, version: installNotice.version.trim(), trusted: true,
@@ -159,18 +163,56 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
   }
 
   const starting = state.packages.some(pack => pluginPending(startupForPack(pack.id, pack.startup)))
-  const failure = error || state.error || (!starting && (state.hostError || state.runtime.error || state.operation.error))
+  const failureBanner: PluginErrorBannerState | null = (() => {
+    if (error) return { message: error, onDismiss: () => setError('') }
+    if (state.error) {
+      const key = `state:${state.error}`
+      return dismissedKey === key ? null : {
+        message: state.error, retryDisabled: locked,
+        onRetry: () => { setDismissedKey(''); void refresh() },
+        onDismiss: () => setDismissedKey(key),
+      }
+    }
+    if (starting) return null
+    const hostOrRuntime = state.hostError || state.runtime.error || ''
+    if (hostOrRuntime) {
+      const key = `host:${hostOrRuntime}`
+      return dismissedKey === key ? null : {
+        message: hostOrRuntime, retryDisabled: locked,
+        onRetry: () => { setDismissedKey(''); void refresh() },
+        onDismiss: () => setDismissedKey(key),
+      }
+    }
+    if (state.operation.error) {
+      const op = state.operation
+      const key = `op:${op.operationId || op.updatedAt || ''}:${op.error}`
+      if (dismissedKey === key) return null
+      return {
+        message: formatScriptOperationFailure(op, state.packages, recommended, t),
+        retryDisabled: locked,
+        onRetry: resolveScriptOperationRetry(op, state.packages, { run: act, openInstall }),
+        onDismiss: () => {
+          setDismissedKey(key)
+          void request('/api/plugins/scripts/change', {
+            action: 'dismiss_error',
+            operationId: op.operationId || undefined,
+          }).then(() => refresh()).catch(() => undefined)
+        },
+      }
+    }
+    return null
+  })()
 
   return <>
-    {failure ? <Alert variant='destructive' className='whitespace-pre-wrap break-words'>{failure}</Alert> : null}
-    {galleryVisible || count > 0 || unmatchedOperation ? <section className='@container/plugin-gallery min-w-0' aria-label={t('Magpie 插件')}>
-      <PluginSectionHeading t={t} title={t('Magpie 插件')} count={count + Number(unmatchedOperation)}
+    {failureBanner ? <PluginErrorBanner {...failureBanner} t={t} /> : null}
+    {galleryVisible || count > 0 || unmatchedOperation ? <section ref={sectionRef} className='@container/plugin-gallery min-w-0' aria-label={t('Magpie 插件')}>
+      <PluginSectionHeading t={t} title={t('Magpie 插件')} count={count + Number(operation.active && !operationInGallery)}
         filters={galleryVisible ? <SegmentedControl<ScriptPublisherFilter> value={publisher} onValueChange={changePublisher}
           aria-label={`${t('Magpie 插件')} · ${t('来源')}`} className='max-w-full flex-wrap' options={[
             { value: 'all', label: t('全部'), count: publisherCount('all') },
             { value: 'official', label: t('Magpie 官方'), count: publisherCount('official') },
             { value: 'recommended', label: t('Magpie 推荐'), count: publisherCount('recommended') },
-            { value: 'third-party', label: t('第三方'), count: publisherCount('third-party') },
+            { value: 'third-party', label: t('Magpie 社区'), count: publisherCount('third-party') },
           ]} /> : null}
         hint={t('Magpie 官方与社区插件，共用一个按需下载的运行时')}
         actions={<>{selection && onSelectGroup ? <Button variant='link' size='xs' onClick={onSelectGroup}>{t('全选本组')}</Button> : null}
@@ -186,15 +228,15 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
             const item = entry.value
             const unavailable = item.installable === false ? scriptUnavailableReason(item, t) : ''
             return <PluginStoreCard key={`recommended:${recommendationKey(item)}`} t={t} name={item.label}
-              description={recommendedDescription(item, t)} version={item.version}
+              description={recommendedDescription(item, t)} version={item.version} downloads={item.downloads}
               onDetails={() => { setSettingsId(null); setDetailsRecommendation(item) }}
               highlightedSource={scriptOfficialBadge(item)} sourceLabel={scriptSourceLabel(item, t)}
-              icon={iconUrl(item.icon)} status='missing' providerCount={item.providers.length || undefined}
+              icon={iconUrl(item.icon)} status='missing' providerCount={item.providers.length > 1 ? item.providers.length : undefined}
               selection={selection?.(scriptSelectionKey(item))}
               metadata={<ScriptRepository item={item} onOpenExternal={onOpenExternal} t={t} />}
               feedback={<>{unavailable ? <p className='m-0 break-words text-xs text-muted-foreground'>{unavailable}</p> : null}{progress}</>}
               actions={unavailable ? <Badge variant='secondary' shape='tag'>{t('暂不可安装')}</Badge>
-                : <PluginGetButton t={t} disabled={locked} onClick={() => openInstall({ name: item.source || item.name, version: item.selector ?? item.version })} />} />
+                : <PluginInstallButton t={t} disabled={locked} onClick={() => openInstall({ name: item.source || item.name, version: item.selector ?? item.version })} />} />
           }
           const pack = entry.value
           const startup = startupForPack(pack.id, pack.startup)
@@ -202,7 +244,7 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
           const update = scriptUpdate(state, pack.id)
           const showDiagnostics = pack.enabled && (pluginFailed(startup) || startup?.phase === 'blocked' || (!startup && pack.error))
           return <PluginStoreCard key={`installed:${pack.id}`} t={t} name={name} description={scriptPluginDescription(pack, recommended, t)}
-            version={pack.version} icon={iconUrl(pack.icon)} highlightedSource={scriptOfficialBadge(pack)} sourceLabel={scriptSourceLabel(pack, t)}
+            version={pack.version} downloads={pack.downloads} icon={iconUrl(pack.icon)} highlightedSource={scriptOfficialBadge(pack)} sourceLabel={scriptSourceLabel(pack, t)}
             badges={update ? <Badge variant='warning' shape='tag'>{updateLabel(update, t)}</Badge> : undefined}
             metadata={<ScriptRepository item={pack} onOpenExternal={onOpenExternal} t={t} />}
             status={!pack.enabled ? 'disabled' : pack.running && !pack.error ? 'running' : 'unavailable'} startup={startup}
@@ -214,7 +256,8 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
               {update && !selection ? <Button variant='outline' size='sm' disabled={locked}
                 onClick={() => openInstall(reinstallRequest(pack))}>{t('更新')}</Button> : null}
             </> : null}
-            providerCount={pack.providers.length} enabledCount={pack.providers.filter(provider => provider.enabled).length}
+            providerCount={pack.providers.length > 1 ? pack.providers.length : undefined}
+            enabledCount={pack.providers.length > 1 ? pack.providers.filter(provider => provider.enabled).length : undefined}
             actions={<>
               <PluginSettingsButton name={name} t={t} onClick={() => openDetails(pack, 'settings')} />
               <Switch checked={pack.enabled} disabled={locked} aria-label={`${t('启用')} ${name}`}
@@ -227,7 +270,7 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
             </>} />
         })}
       </div>
-      {galleryVisible ? <ScriptPaginationFooter page={page} total={count} t={t} /> : null}
+      {galleryVisible ? <PluginStreamFooter stream={stream} t={t} /> : null}
       {galleryVisible && count === 0 && !unmatchedOperation ? <Card><Empty>
         <EmptyTitle>{catalogPending ? t('正在读取插件清单…') : catalogFailed ? t('插件清单暂未完整读取')
           : !recommended.length && !state.packages.length ? t('暂无可安装的插件') : t('没有符合筛选条件的插件')}</EmptyTitle>
@@ -238,12 +281,13 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
       </Empty></Card> : null}
     </section> : null}
     {detailsItem ? <PluginDetailsDialog name={detailsItem.label} version={detailsItem.version} sourceLabel={scriptSourceLabel(detailsItem, t)}
+      downloads={detailsItem.downloads}
       description={recommendedDescription(detailsItem, t)} icon={iconUrl(detailsItem.icon)} t={t} onClose={() => setDetailsRecommendation(null)}
       metadata={<>
         <ScriptRepository item={detailsItem} onOpenExternal={onOpenExternal} t={t} />
         {detailsItem.installable === false ? <p className='m-0 text-xs text-warning'>{scriptUnavailableReason(detailsItem, t)}</p> : null}
       </>}
-      primaryAction={<PluginGetButton t={t} disabled={locked || detailsItem.installable === false}
+      primaryAction={<PluginInstallButton t={t} disabled={locked || detailsItem.installable === false}
         onClick={() => openInstall({ name: detailsItem.source || detailsItem.name, version: detailsItem.selector ?? detailsItem.version })} />} /> : null}
     {settingsPack ? <ScriptPluginSettings key={settingsPack.id} pack={settingsPack} icon={iconUrl(settingsPack.icon)} recommended={recommended} t={t}
       initialPane={detailsPane}
@@ -256,15 +300,15 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
       if (!open) { if (busy || installNotice) details.cancel(); else setInstall(null) }
     }}>
       <DialogContent className='text-foreground'>
-        <DialogHeader><DialogTitle>{t('安装脚本插件')}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{install?.id ? t('更新脚本插件') : t('安装脚本插件')}</DialogTitle></DialogHeader>
         <DialogBody className='gap-4'>
           <DialogDescription className='text-xs leading-relaxed text-subtle'>{t('仅安装你信任的 npm 包、GitHub 仓库或 Magpie 社区分发包；完整性校验不等于安全审计。')}</DialogDescription>
           <div className='space-y-2'><Label htmlFor={`${prefix}-package`}>{t('npm 包名、GitHub 地址或 magpie:包名')}</Label>
             <Input id={`${prefix}-package`} value={install?.name || ''} disabled={busy} autoComplete='off' placeholder='@scope/plugin / https://github.com/owner/repo'
-              onChange={event => { setInstall(value => value ? { ...value, name: event.target.value } : value); setTrusted(false) }} /></div>
+              onChange={event => { setInstall(value => value ? { ...value, name: event.target.value } : value) }} /></div>
           <div className='space-y-2'><Label htmlFor={`${prefix}-version`}>{github ? t('分支、标签或提交（留空使用默认分支）') : t('插件版本（留空使用 latest）')}</Label>
             <Input id={`${prefix}-version`} value={install?.version || ''} disabled={busy} placeholder={github ? t('默认分支') : 'latest'} autoComplete='off'
-              onChange={event => { setInstall(value => value ? { ...value, version: event.target.value } : value); setTrusted(false) }} /></div>
+              onChange={event => { setInstall(value => value ? { ...value, version: event.target.value } : value) }} /></div>
           {github ? <p className='m-0 text-xs leading-relaxed text-muted-foreground'>{t('从 GitHub 官方源下载固定提交。仓库须包含可运行的提供商入口；安装运行依赖，但不执行构建和安装脚本。')}</p> : null}
           {magpie ? <p className='m-0 text-xs leading-relaxed text-muted-foreground'>{t('从 Magpie 社区官方分发目录下载，核验 SHA-512；更新与重装继续使用此来源。')}</p> : null}
           <p className='m-0 text-xs leading-relaxed text-muted-foreground'>{t('也可输入 file: 加网关电脑上的插件目录或 tgz 文件绝对路径；本地插件会复制安装，不修改源目录。')}</p>
@@ -275,20 +319,17 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
             <p className='m-0'>{t('兼容 OpenCode v1 / Magpie 提供商插件及其运行依赖；不加载界面、独立工具或 Pi 扩展。')}</p>
             <p className='m-0'>{t('支持自动授权、设备码、手动授权码和插件声明的凭据表单；本机读取作用于网关电脑。')}</p>
           </div>
-          <Alert variant='warning'>{t('脚本不是安全沙箱，可以访问网关所在电脑的文件和网络。不要安装来历不明的插件。')}</Alert>
-          <Label className='flex items-start gap-2 text-xs leading-relaxed'><Checkbox checked={trusted} disabled={busy} onCheckedChange={value => setTrusted(value === true)} />
-            {t('我信任此插件来源，并允许它在网关电脑上运行。')}</Label>
           {error ? <p role='alert' className='m-0 text-xs text-destructive'>{error}</p> : null}
         </DialogBody>
         <DialogFooter><Button variant='outline' disabled={busy} onClick={() => setInstall(null)}>{t('取消')}</Button>
-          <Button disabled={locked || !trusted || !install?.name.trim()} onClick={() => {
-            if (install && trusted && !locked && !pending.current) {
+          <Button disabled={locked || !install?.name.trim()} onClick={() => {
+            if (install && install.name.trim() && !locked && !pending.current) {
               setError('')
               setInstallNotice({ ...install, name: install.name.trim(), version: install.version.trim() })
             }
-          }}>{t('继续安装')}</Button></DialogFooter>
-        <ScriptPluginInstallNotice open={installNotice !== null} source={installNotice?.name || ''}
-          version={installNotice?.version || ''} disabled={locked || !trusted} busy={busy} error={error} t={t}
+          }}>{install?.id ? t('继续更新') : t('继续安装')}</Button></DialogFooter>
+        <ScriptPluginInstallNotice open={installNotice !== null} updating={Boolean(installNotice?.id)} source={installNotice?.name || ''}
+          version={installNotice?.version || ''} disabled={locked} busy={busy} error={error} t={t}
           onCancel={() => { setInstallNotice(null); setError('') }} onConfirm={() => void confirmInstall()} />
       </DialogContent>
     </Dialog>

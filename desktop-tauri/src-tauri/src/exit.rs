@@ -320,6 +320,10 @@ pub(crate) fn on_exit(app: &AppHandle) {
     }
 }
 
+pub(crate) fn early_failure(state: &AppState) -> bool {
+    state.exit.lock().early_failure
+}
+
 pub(crate) fn mark_startup_failure(app: &AppHandle) {
     let shared = coordinator(app);
     let mut state = shared.lock();

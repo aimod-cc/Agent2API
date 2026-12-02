@@ -7,6 +7,7 @@ mod dependencies;
 mod download;
 mod website;
 pub(crate) mod icons;
+pub(crate) mod identities;
 mod login_ui;
 mod local;
 pub(super) mod model_catalog;
@@ -29,13 +30,14 @@ mod websocket;
 
 pub(crate) use login_ui::{decorate as decorate_login, remember as remember_login};
 pub(super) use websocket::{abort as abort_ws, open as open_ws, open_with_policy as open_ws_with_policy, read as read_ws, send as send_ws};
-pub use operations::{change, install, operation};
+pub use operations::{bind_alias, change, dismiss_error, install, operation, reconcile_after_restore};
 pub(super) use protocol::{close as close_stream, open as open_stream, push as push_stream};
 pub(super) use runtime::{host, observe_concurrency, package_for_provider, registered_label};
 pub use runtime::{concurrency_default, known_provider, provider_icons, provider_state, snapshot, start};
 pub use updates::check as check_updates;
 pub(crate) use updates::{refresh_outcomes as refresh_update_outcomes, snapshot as updates_snapshot};
 pub(crate) use catalog::{refresh_now as refresh_catalog_now, status as catalog_status};
+pub(crate) use model_catalog::refresh_if_active as refresh_model_catalog_if_active;
 pub fn refresh_catalog() -> serde_json::Value {
     catalog::wake(true);
     catalog::status()

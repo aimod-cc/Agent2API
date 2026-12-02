@@ -38,8 +38,35 @@ fn response(result: Result<Value, String>) -> Response {
     }
 }
 
-pub async fn list_agents(State(state): State<ServerState>) -> Response {
-    ok_json(agents::snapshot(state.port))
+async fn run_json(action: impl FnOnce() -> Result<Value, String> + Send + 'static) -> Response {
+    match crate::server::core::blocking::run(action).await {
+        Ok(result) => response(result),
+        Err(error) => management_error(500, error.to_string()),
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ListQuery {
+    refresh: Option<String>,
+}
+
+pub async fn list_agents(
+    State(state): State<ServerState>,
+    Query(query): Query<ListQuery>,
+) -> Response {
+    let force_refresh = matches!(
+        query.refresh.as_deref().map(str::trim),
+        Some("1" | "true" | "TRUE")
+    );
+    match crate::server::core::blocking::run(move || {
+        agents::snapshot_with_options(state.port, force_refresh)
+    })
+    .await
+    {
+        Ok(value) => ok_json(value),
+        Err(error) => management_error(500, error.to_string()),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -49,12 +76,15 @@ pub struct ModelQuery {
 }
 
 pub async fn list_models(State(state): State<ServerState>, Query(query): Query<ModelQuery>) -> Response {
-    response(agents::catalog::models(state.store(), query.gateway_key_id.as_deref())
-        .map(|models| json!({ "models": models })))
+    run_json(move || {
+        agents::catalog::models(state.store(), query.gateway_key_id.as_deref())
+            .map(|models| json!({ "models": models }))
+    })
+    .await
 }
 
 pub async fn save_profiles(State(state): State<ServerState>, body: Bytes) -> Response {
-    response((|| {
+    run_json(move || {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         // 路径偏好不改变客户端自身的配置加载位置。
@@ -101,7 +131,8 @@ pub async fn save_profiles(State(state): State<ServerState>, body: Bytes) -> Res
         }
         agents::store::save_client(state.db(), def.id, &profiles, text(&payload, "revision"))?;
         Ok(agents::snapshot(state.port))
-    })())
+    })
+    .await
 }
 
 fn same_profile(a: &Profile, b: &Profile) -> bool {
@@ -166,7 +197,7 @@ fn selected_profile(
 }
 
 pub async fn preview_profile(State(state): State<ServerState>, body: Bytes) -> Response {
-    response((|| {
+    run_json(move || {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
@@ -182,15 +213,13 @@ pub async fn preview_profile(State(state): State<ServerState>, body: Bytes) -> R
         }
         let profile = selected_profile(def, &payload, true)?;
         agents::catalog::validate_profile(state.store(), &profile)?;
-        if action == "quick-connect" {
-            return agents::quick_connect::create_preview(def, &path, &profile, state.port);
-        }
         agents::preview::create(def, &path, &profile, &operation(def, &payload)?, state.port)
-    })())
+    })
+    .await
 }
 
 pub async fn apply_profile(State(state): State<ServerState>, body: Bytes) -> Response {
-    response((|| {
+    run_json(move || {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
@@ -200,24 +229,21 @@ pub async fn apply_profile(State(state): State<ServerState>, body: Bytes) -> Res
         } else if action == "native-edit" || action == "native-delete" {
             agents::native::apply(def, &path, &payload, state.port)?
         } else {
-            let profile = selected_profile(def, &payload, action == "quick-connect")?;
+            let profile = selected_profile(def, &payload, false)?;
             agents::catalog::validate_profile(state.store(), &profile)?;
-            if action == "quick-connect" {
-                agents::quick_connect::apply(def, &path, &profile, text(&payload, "token"), state.port)?
-            } else {
-                agents::apply::apply(def, &path, &profile, &operation(def, &payload)?, text(&payload, "token"), state.port)?
-            }
+            agents::apply::apply(def, &path, &profile, &operation(def, &payload)?, text(&payload, "token"), state.port)?
         };
         let mut snapshot = agents::snapshot(state.port);
         if let Some(object) = snapshot.as_object_mut() {
             object.insert("applied".into(), applied);
         }
         Ok(snapshot)
-    })())
+    })
+    .await
 }
 
 pub async fn restore_client(State(state): State<ServerState>, body: Bytes) -> Response {
-    response((|| {
+    run_json(move || {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
@@ -232,11 +258,12 @@ pub async fn restore_client(State(state): State<ServerState>, body: Bytes) -> Re
             object.insert("restored".into(), restored);
         }
         Ok(snapshot)
-    })())
+    })
+    .await
 }
 
 pub async fn import_client(State(state): State<ServerState>, body: Bytes) -> Response {
-    response((|| {
+    run_json(move || {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
@@ -284,5 +311,94 @@ pub async fn import_client(State(state): State<ServerState>, body: Bytes) -> Res
             object.insert("imported".into(), json!({"clientId":def.id,"count":count}));
         }
         Ok(snapshot)
-    })())
+    })
+    .await
+}
+
+pub async fn get_local_direct(State(state): State<ServerState>) -> Response {
+    let stats = state.request_stats();
+    match crate::server::core::blocking::run(move || {
+        Ok::<Value, String>(crate::server::core::local_direct::status_json(&stats))
+    })
+    .await
+    {
+        Ok(Ok(value)) => ok_json(value),
+        Ok(Err(error)) => management_error(400, error),
+        Err(error) => management_error(500, error.to_string()),
+    }
+}
+
+pub async fn update_local_direct(
+    State(state): State<ServerState>,
+    body: Bytes,
+) -> Response {
+    let body = match payload(&body) {
+        Ok(value) => value,
+        Err(error) => return management_error(400, error),
+    };
+    let stats = state.request_stats();
+    let updated = match crate::server::core::blocking::run(move || {
+        let saved = crate::server::core::local_direct::settings::update_from_json(&body)?;
+        crate::server::core::local_direct::notify_settings_changed();
+        Ok::<(bool, Value), String>((
+            saved.enabled,
+            crate::server::core::local_direct::status_json(&stats),
+        ))
+    })
+    .await
+    {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(error)) => return management_error(400, error),
+        Err(error) => return management_error(500, error.to_string()),
+    };
+
+    if updated.0 {
+        crate::server::core::local_direct::trigger_background_sync(
+            state.request_stats(),
+            Some(state.store().clone()),
+            false,
+            None,
+        );
+    }
+    let mut status = updated.1;
+    if let Some(obj) = status.as_object_mut() {
+        obj.insert("success".to_string(), Value::Bool(true));
+    }
+    ok_json(status)
+}
+
+pub async fn sync_local_direct(
+    State(state): State<ServerState>,
+    body: Bytes,
+) -> Response {
+    let parsed = if body.is_empty() {
+        Value::Null
+    } else {
+        match payload(&body) {
+            Ok(value) => value,
+            Err(error) => return management_error(400, error),
+        }
+    };
+    let force_rescan = parsed
+        .get("forceRescan")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let agent_id = parsed
+        .get("agentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    match crate::server::core::local_direct::sync_now(
+        state.request_stats(),
+        Some(state.store().clone()),
+        force_rescan,
+        agent_id,
+    )
+    .await
+    {
+        Ok(value) => ok_json(value),
+        Err(error) => management_error(500, error),
+    }
 }

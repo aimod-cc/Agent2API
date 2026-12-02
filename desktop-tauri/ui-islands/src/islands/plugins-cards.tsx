@@ -1,11 +1,28 @@
+import * as React from 'react'
 import { Badge, Button, Progress, Switch } from '@ui'
-import { errorMessage, formatSize, formatTime, pluginDescription, pluginName } from './plugins-shared'
+import { errorMessage, formatSize, formatTime, packLoadFailed, pluginDescription, pluginName } from './plugins-shared'
 import { summarizeNetworkError } from '../../../ui-shared/updates'
-import type { HostState, PackSummary, PluginOperation, PluginUpdate, StorePlugin } from './plugins-types'
+import type { HostState, PackInstallSource, PackSummary, PluginOperation, PluginUpdate, StorePlugin } from './plugins-types'
 import { t } from '../i18n'
-import { PluginGetButton, PluginSettingsButton, PluginStoreCard, type PluginCardSelection } from '../../../ui-shared/plugins-store'
+import { PluginInstallButton, PluginSettingsButton, PluginStoreItem, type PluginCardSelection, type PluginViewMode } from '../../../ui-shared/plugins-store'
 import { requestPluginDiagnostics, usePluginLoadStatus } from '../../../ui-shared/plugin-startup-view'
-import { pluginFailed } from '../../../ui-shared/plugin-startup'
+import { pluginInstallFailure } from '../../../ui-shared/plugins'
+
+export function packSourceLabel(source: PackInstallSource | undefined, signed: boolean): string {
+  if (source?.kind === 'community_wasm') return t('社区')
+  if (source?.kind === 'custom_source') {
+    return source.source_name ? t('自定义源 · {name}', { name: source.source_name }) : t('自定义源')
+  }
+  if (source?.kind === 'github_repo') return t('GitHub 仓库')
+  if (source?.kind === 'local') return t('本地导入')
+  return signed ? t('官方') : t('第三方')
+}
+
+export function storeSourceLabel(item: StorePlugin): string {
+  if (item.sourceKind === 'community_wasm') return t('社区')
+  if (item.sourceKind === 'custom_source') return item.sourceName || t('自定义源')
+  return t('官方')
+}
 
 export function OperationProgress({ operation }: { operation: PluginOperation }) {
   const stage = operation.stage === 'downloading' ? t('正在下载…')
@@ -24,6 +41,22 @@ export function OperationProgress({ operation }: { operation: PluginOperation })
       </span>
     </div>
     <Progress value={download ? operation.percent : null} aria-label={stage} />
+  </div>
+}
+
+export function PluginInstallHistory({ operation }: { operation?: PluginOperation }) {
+  if (!operation || operation.active) return null
+  const failed = operation.stage === 'failed' || Boolean(operation.error || operation.hostError)
+  if (!failed && !operation.done) return null
+  const detail = failed ? pluginInstallFailure(operation, t, true) : errorMessage(operation.result?.installNotice)
+  return <div className='text-[12px] text-muted-foreground'>
+    <div className='flex flex-wrap items-baseline gap-x-2 gap-y-1'>
+      <span className='font-medium text-foreground'>{t('最近安装')}</span>
+      {operation.updatedAt > 0 ? <span>{formatTime(operation.updatedAt)}</span> : null}
+      {operation.version ? <span className='tabular-nums'>v{operation.version}</span> : null}
+      <span>{failed ? t('未完成') : t('成功')}</span>
+    </div>
+    {detail ? <p className='m-0 mt-1 whitespace-pre-wrap break-words'>{detail}</p> : null}
   </div>
 }
 
@@ -59,9 +92,7 @@ export function PluginUpdateDetails({ pack, update, operation, disabled, onUpdat
     </div>
     {update?.reason && (update.error || required) ? <div className='text-[12px] text-destructive'>{summarizeNetworkError(update.reason, t).summary}</div> : null}
     {!pack.entryPresent ? <p className='m-0 text-[12px] text-destructive'>{t('插件包的可执行文件不在磁盘上（可能被手工删除或移动），请重新安装。')}</p> : null}
-    {operation?.error ? <p className='m-0 text-[12px] text-destructive'>{errorMessage(operation.error)}</p> : null}
-    {operation?.hostError ? <p className='m-0 text-[12px] text-warning'>{operation.hostError}</p> : null}
-    {operation?.active ? <OperationProgress operation={operation} /> : null}
+    {operation?.active ? <OperationProgress operation={operation} /> : <PluginInstallHistory operation={operation} />}
   </div>
 }
 
@@ -69,34 +100,61 @@ function BetaBadge() {
   return <Badge variant='warning' shape='tag' className='font-normal'>{t('beta 版')}</Badge>
 }
 
-export function StorePluginCard({ item, target, operation, disabled, selection, onInstall, onNotes, onDetails }: {
+export const StorePluginCard = React.memo(function StorePluginCard({
+  item, target: _target, operation, disabled, selection, selecting, selected, selectionDisabled, selectionKey,
+  onToggleSelect, viewMode = 'cards', onInstall, onNotes, onDetails,
+}: {
   item: StorePlugin
   target: string
   operation?: PluginOperation
   disabled: boolean
   selection?: PluginCardSelection
-  onInstall: () => void
-  onNotes: () => void
-  onDetails: () => void
+  selecting?: boolean
+  selected?: boolean
+  selectionDisabled?: boolean
+  selectionKey?: string
+  onToggleSelect?: (key: string, checked: boolean) => void
+  viewMode?: PluginViewMode
+  onInstall: (item: StorePlugin) => void
+  onNotes: (item: StorePlugin) => void
+  onDetails: (item: StorePlugin) => void
 }) {
   const platform = item.platforms.find(platform => platform.target === 'wasm32-unknown-unknown')
   const installable = Boolean(item.version && platform && !item.error)
-  return <PluginStoreCard t={t} name={pluginName(item.id, item.name)} description={pluginDescription(item.id, item.description)}
+  const isOfficial = !item.sourceKind || item.sourceKind === 'official'
+  const resolvedSelection = React.useMemo<PluginCardSelection | undefined>(() => {
+    if (selection) return selection
+    if (!selecting || !selectionKey || !onToggleSelect) return undefined
+    return {
+      checked: Boolean(selected),
+      disabled: selectionDisabled,
+      onChange: checked => onToggleSelect(selectionKey, checked),
+    }
+  }, [selection, selecting, selectionKey, selected, selectionDisabled, onToggleSelect])
+  const handleInstall = React.useCallback(() => onInstall(item), [onInstall, item])
+  const handleNotes = React.useCallback(() => onNotes(item), [onNotes, item])
+  const handleDetails = React.useCallback(() => onDetails(item), [onDetails, item])
+  return <PluginStoreItem viewMode={viewMode} t={t} name={pluginName(item.id, item.name)} description={pluginDescription(item.id, item.description)}
     version={item.version} icon={item.icon} artwork={item.id === 'agent2api-web-providers' ? 'web' : 'providers'}
-    status='missing' selection={selection} onDetails={onDetails}
+    sourceLabel={storeSourceLabel(item)} highlightedSource={isOfficial}
+    downloads={item.downloads}
+    status='missing' selection={resolvedSelection} onDetails={handleDetails}
     badges={<>{item.prerelease ? <BetaBadge /> : null}
+      {item.stars && item.stars > 0 ? <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge> : null}
       {!item.version ? <Badge variant='outline' shape='tag'>{t('暂未发布')}</Badge> : null}</>}
-    actions={<PluginGetButton t={t} disabled={disabled || operation?.active === true || !installable} onClick={onInstall} />}
-    footerAction={item.version ? <Button variant='link' size='xs' onClick={onNotes}>{t('更新日志')}</Button> : null}
+    actions={<PluginInstallButton size={viewMode === 'list' ? 'xs' : 'sm'} t={t} disabled={disabled || operation?.active === true || !installable} onClick={handleInstall} />}
+    footerAction={item.version ? <Button variant='link' size='xs' onClick={handleNotes}>{t('更新日志')}</Button> : null}
     feedback={<>
       {item.version && !platform ? <p className='m-0 text-[12px] text-warning'>{t('当前平台暂无包')}</p> : null}
       {item.error ? <div className='text-[12px] text-destructive'>{summarizeNetworkError(item.reason, t).summary}</div> : null}
-      {operation?.error ? <p className='m-0 text-[12px] text-destructive'>{errorMessage(operation.error)}</p> : null}
       {operation?.active ? <OperationProgress operation={operation} /> : null}
     </>} />
-}
+})
 
-export function InstalledPluginCard({ pack, store, host, update, operation, disabled, selection, onEnabled, onSettings, onDetails }: {
+export const InstalledPluginCard = React.memo(function InstalledPluginCard({
+  pack, store, host, update, operation, disabled, selection, selecting, selected, selectionDisabled, selectionKey,
+  onToggleSelect, viewMode = 'cards', onEnabled, onSettings, onDetails,
+}: {
   pack: PackSummary
   store?: StorePlugin
   host: HostState
@@ -104,44 +162,68 @@ export function InstalledPluginCard({ pack, store, host, update, operation, disa
   operation?: PluginOperation
   disabled: boolean
   selection?: PluginCardSelection
-  onEnabled: (enabled: boolean) => void
-  onSettings: () => void
-  onDetails: () => void
+  selecting?: boolean
+  selected?: boolean
+  selectionDisabled?: boolean
+  selectionKey?: string
+  onToggleSelect?: (key: string, checked: boolean) => void
+  viewMode?: PluginViewMode
+  onEnabled: (id: string, enabled: boolean) => void
+  onSettings: (id: string) => void
+  onDetails: (id: string) => void
 }) {
   const startup = usePluginLoadStatus(pack.id, pack.startup)
   const packHost = pack.host === undefined ? host : pack.host
   const legacy = pack.supportState === 'legacy_unsupported'
-  const running = !legacy && pack.enabled && packHost?.running === true && pack.entryPresent && !pack.updateRequired
+  const running = !legacy && pack.enabled && (packHost?.ready ?? packHost?.running) === true && pack.entryPresent && !pack.updateRequired
+  const loadFailed = pack.enabled && packLoadFailed(startup, packHost)
+  const loadError = loadFailed ? (startup ? startup.error : packHost?.lastError) : null
   const name = pluginName(pack.id, store?.name || pack.name)
-  return <PluginStoreCard t={t} name={name} description={pluginDescription(pack.id, store?.description || pack.description)}
+  const singleOverridden = !legacy && pack.providers.length === 1 && Boolean(pack.providers[0]?.overriddenBy)
+  const multiProvider = pack.providers.length > 1
+  const resolvedSelection = React.useMemo<PluginCardSelection | undefined>(() => {
+    if (selection) return selection
+    if (!selecting || !selectionKey || !onToggleSelect) return undefined
+    return {
+      checked: Boolean(selected),
+      disabled: selectionDisabled,
+      onChange: checked => onToggleSelect(selectionKey, checked),
+    }
+  }, [selection, selecting, selectionKey, selected, selectionDisabled, onToggleSelect])
+  const handleEnabled = React.useCallback((enabled: boolean) => onEnabled(pack.id, enabled), [onEnabled, pack.id])
+  const handleSettings = React.useCallback(() => onSettings(pack.id), [onSettings, pack.id])
+  const handleDetails = React.useCallback(() => onDetails(pack.id), [onDetails, pack.id])
+  return <PluginStoreItem viewMode={viewMode} t={t} name={name} description={pluginDescription(pack.id, store?.description || pack.description)}
     version={pack.version} icon={pack.icon || store?.icon} artwork={pack.id === 'agent2api-web-providers' ? 'web' : 'providers'}
-    status={!pack.enabled ? 'disabled' : running ? 'running' : 'unavailable'} startup={startup} selection={selection}
-    onDetails={onDetails}
-    footerAction={pack.enabled && (pluginFailed(startup) || startup?.phase === 'blocked' || (!startup && packHost?.lastError))
+    sourceLabel={packSourceLabel(pack.source, pack.signed)}
+    highlightedSource={pack.source?.kind === 'official' || (!pack.source && pack.signed)}
+    downloads={store?.downloads}
+    status={!pack.enabled ? 'disabled' : running ? 'running' : 'unavailable'} startup={startup} selection={resolvedSelection}
+    onDetails={handleDetails}
+    footerAction={loadFailed
       ? <Button variant='link' size='xs' onClick={() => requestPluginDiagnostics(pack.id)}>{t('加载诊断')}</Button> : null}
-    providerCount={pack.providers.length} enabledCount={legacy ? 0 : pack.providers.filter(provider => provider.enabled && !provider.overriddenBy).length}
+    providerCount={multiProvider ? pack.providers.length : undefined}
+    enabledCount={multiProvider ? (legacy ? 0 : pack.providers.filter(provider => provider.enabled && !provider.overriddenBy).length) : undefined}
     badges={<>
       {pack.updateRequired ? <Badge variant='destructive' shape='tag'>{t('接口不兼容')}</Badge>
         : update?.available ? <Badge variant='brand' shape='tag'>{t('有更新')}{update.latest ? ` v${update.latest}` : ''}</Badge> : null}
+      {!pack.signed ? <Badge variant='warning' shape='tag' className='font-normal'>{t('未签名')}</Badge> : null}
       {pack.version.includes('-') ? <BetaBadge /> : null}
       {pack.unavailableReason ? <Badge variant='secondary' shape='tag'>{legacy ? t('旧插件已停止支持') : t('暂未开放')}</Badge> : null}
+      {!pack.unavailableReason && singleOverridden ? <Badge variant='secondary' shape='tag'>{t('由其他插件接管')}</Badge> : null}
       {!pack.entryPresent ? <Badge variant='destructive' shape='tag'>{t('文件缺失')}</Badge> : null}
     </>}
     actions={<>
-      <PluginSettingsButton t={t} name={name} onClick={onSettings} />
-      <Switch checked={!legacy && pack.enabled} disabled={disabled || Boolean(pack.unavailableReason)} aria-label={`${t('启用')} ${name}`} onCheckedChange={onEnabled} />
+      <PluginSettingsButton t={t} name={name} onClick={handleSettings} />
+      <Switch checked={!legacy && pack.enabled} disabled={disabled || Boolean(pack.unavailableReason)} aria-label={`${t('启用')} ${name}`} onCheckedChange={handleEnabled} />
     </>}
     feedback={<>
       {pack.unavailableReason ? <p className='m-0 text-[12px] leading-relaxed text-muted-foreground'>{t(pack.unavailableReason)}</p> : null}
       {pack.updateRequired ? <p className='m-0 text-[12px] leading-relaxed text-destructive'>
         {pack.compatibilityError || t('插件与当前网关的公共接口不兼容，暂未加载。')}
-        <Button variant='link' size='xs' onClick={onSettings}>{t('查看详情')}</Button>
+        <Button variant='link' size='xs' onClick={handleSettings}>{t('查看详情')}</Button>
       </p> : null}
-      {update?.error && !update.catalogError && !pack.updateRequired ? <div className='text-[12px] text-destructive'>{summarizeNetworkError(update.reason, t).summary}</div> : null}
-      {operation?.error ? <p className='m-0 break-words text-[12px] text-destructive'>{errorMessage(operation.error)}</p> : null}
-      {pack.enabled && (startup ? (pluginFailed(startup) || startup.phase === 'blocked') && startup.error : packHost?.lastError)
-        ? <p className='m-0 line-clamp-2 break-words text-[12px] text-destructive'>{startup?.error || packHost?.lastError}</p> : null}
-      {operation?.hostError ? <p className='m-0 break-words text-[12px] text-warning'>{operation.hostError}</p> : null}
+      {loadError ? <p className='m-0 line-clamp-2 break-words text-[12px] text-destructive'>{loadError}</p> : null}
       {operation?.active ? <OperationProgress operation={operation} /> : null}
     </>} />
-}
+})

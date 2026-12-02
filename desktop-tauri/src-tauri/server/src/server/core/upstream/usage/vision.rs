@@ -57,10 +57,16 @@ impl RequestTelemetry {
         let mut guard = self.lock();
         guard.error = None;
         guard.first_response_at = None;
+        guard.first_frame_at = None;
+        guard.first_content_at = None;
+        guard.stream_timing = None;
         guard.prompt_tokens = 0;
         guard.completion_tokens = 0;
         guard.total_tokens = 0;
         guard.cache_read_tokens = 0;
+        guard.cache_creation_tokens = 0;
+        guard.cache_creation_1h_tokens = 0;
+        guard.reasoning_tokens = 0;
         guard.credit = None;
         self.enter_phase(&mut guard, super::LogPhase::Connecting);
         self.flush_live(&guard);

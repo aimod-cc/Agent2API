@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, Empty, InputGroup, InputGroupAddon, InputGroupInput, Label, confirmDialog } from '@ui'
+import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, Empty, InputGroup, InputGroupAddon, InputGroupInput, Label, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import type { AccountRecord, AccountSorting } from './accounts-shared'
 import { displayNameOf } from './accounts-domain'
@@ -11,16 +11,29 @@ import { RoutingActions } from './routing-canvas-controls'
 import { RoutingCanvasLayout, RoutingDraftFooter, RoutingRefreshError } from './routing-canvas-layout'
 import { useRoutingCanvasActivity } from './routing-canvas-activity'
 import { RoutingMemberCard } from './routing-member-card'
+import { RoutingPriorityDialog, RoutingPriorityRow } from './routing-priority-dialog'
 import { routingAccountSections, routingCollapsedSections, useRoutingExpansion } from './routing-account-sections'
 import { IconButton, RouteIcon } from './routing-ui'
-import { notify, type RouteGroup, type RouteMember, type RoutingWorkspace } from './routing-types'
+import { errorMessage, notify, type RouteAccountOrderMode, type RouteGroup, type RouteMember, type RoutingWorkspace } from './routing-types'
+import { RoutingParallelTargetDialog } from '../../../ui-shared/routing-parallel-dialog'
+import {
+  effectiveParallelFor,
+  groupTargetId,
+  isTargetEnabled,
+  type ParallelOverride,
+  type ParallelSettings,
+} from '../../../ui-shared/routing-parallel-types'
 
-export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUrl, sorting, now, refreshToken, paused, onWorkspace, onAccount, onSort }: {
-  editor: RouteGroupEditor; accounts: AccountRecord[]; lastUsed?: Record<string, number>; reserved: string[]; baseUrl: string; sorting?: AccountSorting | null; now: number
+export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUrl, sorting, globalPriority, now, refreshToken, paused, onWorkspace, onAccount, onSort, parallelSettings, onOpenParallel, onSaveParallel }: {
+  editor: RouteGroupEditor; accounts: AccountRecord[]; lastUsed?: Record<string, number>; reserved: string[]; baseUrl: string; sorting?: AccountSorting | null; globalPriority?: string; now: number
   refreshToken: number; paused: boolean; onWorkspace(workspace: RoutingWorkspace): void
   onAccount(id: string): void; onSort(provider: string): void
+  parallelSettings?: ParallelSettings | null; onOpenParallel?(): void
+  onSaveParallel?(targetId: string, enabled: boolean, override: ParallelOverride | null): Promise<void>
 }) {
-  const [dialog, setDialog] = React.useState<'edit' | 'add' | 'example' | null>(null)
+  const [dialog, setDialog] = React.useState<'edit' | 'add' | 'example' | 'priority' | 'parallel' | null>(null)
+  const [parallelBusy, setParallelBusy] = React.useState(false)
+  const [parallelError, setParallelError] = React.useState('')
   const [accountMember, setAccountMember] = React.useState<string | null>(null)
   const { setOpened, sectionOpen, setSectionOpen, search, setSearch, query, isOpen } = useRoutingExpansion()
   const group = editor.draft?.group
@@ -59,6 +72,16 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
     const target = member.accounts[member.accounts.indexOf(id) + direction]
     if (target) editMember(member.id, next => reorderRoute(next.accounts, id, target, direction > 0))
   }
+  const setMemberOrderMode = (member: RouteMember, mode: RouteAccountOrderMode) => {
+    const liveOrder = sorting?.accountOrder?.[member.provider]
+    editMember(member.id, next => {
+      next.accountOrderMode = mode
+      if (mode === 'manual' && liveOrder?.length) {
+        const rank = new Map(liveOrder.map((id, i) => [id, i]))
+        next.accounts = [...next.accounts].sort((a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER))
+      }
+    })
+  }
   const removeAll = async () => {
     if (await confirmDialog(t('只移出本路由，账号状态和其他路由不变；保存后此入口将没有可用路由。'), {
       title: t('全部移出本路由'), confirmText: t('全部移出'),
@@ -81,6 +104,7 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
     onOpen={open => setOpened(current => ({ ...current, [member.id]: open }))} onJoin={on => editMember(member.id, next => { next.included = on })}
     onMove={direction => move(member.id, direction)} onAccounts={() => setAccountMember(member.id)} onMoveAccount={(id, direction) => moveAccount(member, id, direction)}
     onToggleAccount={id => editMember(member.id, next => { next.accounts = next.accounts.includes(id) ? next.accounts.filter(key => key !== id) : [...next.accounts, id] })}
+    onOrderMode={mode => setMemberOrderMode(member, mode)}
     onAccount={onAccount} sorting={sorting} now={now} onSort={() => onSort(member.provider)} />
   const selectedAccountMember = group.members.find(member => member.id === accountMember)
   const members = <section className='routing-groups-column'>
@@ -130,19 +154,79 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
             <div className='routing-rule-field'><Label>{t('路由策略')}</Label><RoutingSelect label={t('路由策略')} value={group.strategy} disabled={locked}
               options={[[ 'order', t('顺序优先') ], ['rotate', t('负载均衡')], ['provider', t('成员内轮询')]]} onChange={value => update(next => { next.strategy = value })} /></div>
             <div className='routing-rule-field'><Label>{t('会话粘滞')}</Label><RoutingSelect label={t('会话粘滞')} value={group.sticky} disabled={locked}
-              options={[[ 'auto', t('自动') ], ['session', t('会话内')], ['turn', t('每轮')], ['off', t('关闭')]]} onChange={value => update(next => { next.sticky = value })} /></div>
+              options={[[ 'auto', t('自动') ], ['session', t('会话内')], ['turn', t('每轮')], ['off', t('已停用')]]} onChange={value => update(next => { next.sticky = value })} /></div>
           </div>
           <p className='routing-config-note'>{group.sticky === 'auto' || group.sticky === 'session' ? t('同一会话优先保持模型与账号，不可用时才顺延。') : t('每轮重新选路，不保留跨请求的账号绑定。')}</p>
+          <RoutingPriorityRow
+            priority={group.priority}
+            globalPriority={globalPriority || 'sticky'}
+            sticky={group.sticky}
+            disabled={locked}
+            onOpen={() => setDialog('priority')}
+          />
+          {parallelSettings ? (() => {
+            const targetId = groupTargetId(group.id)
+            const eff = effectiveParallelFor(parallelSettings, targetId)
+            const listed = isTargetEnabled(parallelSettings, targetId)
+            const summaryText = eff.enabled
+              ? t('{n} 路并发 · 补位 {m}{mode}', { n: eff.concurrency, m: eff.refillAttempts, mode: eff.isOverride ? t(' · 单独配置') : '' })
+              : listed && !parallelSettings.enabled
+                ? t('已勾选 · 待开启总开关')
+                : t('未开启')
+            return <div className='routing-protection-summary'><RouteIcon name='parallel' size={14} /><span>{t('并发请求')}</span>
+              <Badge variant={eff.enabled ? 'brand' : 'ghost'} shape='tag'>{summaryText}</Badge>
+              <Button variant='link' size='sm' disabled={locked} onClick={() => {
+                if (!onSaveParallel) { onOpenParallel?.(); return }
+                setParallelError(''); setDialog('parallel')
+              }}>{t('配置')}</Button>
+            </div>
+          })() : null}
           <Button variant='link' size='sm' className='routing-group-example' onClick={() => setDialog('example')}>{t('调用示例')}</Button>
         </div>
         <RoutingDraftFooter dirty={dirty} busy={editor.busy} disabled={locked} error={editor.error} onDiscard={editor.discard} onSave={() => void editor.save()} />
       </div>
     </RoutingCanvasLayout>
     <RoutingDragOverlay state={drag.state} />
+    {dialog === 'parallel' && parallelSettings && onSaveParallel ? (() => {
+      const targetId = groupTargetId(group.id)
+      const providerCount = new Set(active.map(member => member.provider)).size
+      const accountCount = active.reduce((sum, member) => {
+        const providerAccounts = accounts.filter(account => account.provider === member.provider && account.enabled !== false)
+        return sum + (member.accounts.length ? providerAccounts.filter(account => member.accounts.includes(account.id)).length : providerAccounts.length)
+      }, 0)
+      return <RoutingParallelTargetDialog
+        target={{ id: targetId, kind: 'group', label: group.name, providerCount, accountCount }}
+        settings={parallelSettings}
+        busy={parallelBusy}
+        error={parallelError}
+        t={t}
+        onOpenOverview={onOpenParallel ? () => { setDialog(null); onOpenParallel() } : undefined}
+        onClose={() => { if (!parallelBusy) setDialog(null) }}
+        onSave={async (enabled, override) => {
+          setParallelBusy(true); setParallelError('')
+          try {
+            await onSaveParallel(targetId, enabled, override)
+            setDialog(null)
+          } catch (err) {
+            setParallelError(errorMessage(err))
+          } finally {
+            setParallelBusy(false)
+          }
+        }}
+      />
+    })() : null}
+    {dialog === 'priority' ? <RoutingPriorityDialog
+      title={group.name}
+      value={group.priority}
+      globalValue={globalPriority || 'sticky'}
+      sticky={group.sticky}
+      onChange={next => update(target => { target.priority = next })}
+      onClose={() => setDialog(null)}
+    /> : null}
     {dialog === 'edit' ? <RoutingGroupDialog group={group} reserved={reserved} onSave={group => update(next => Object.assign(next, group))} onClose={() => setDialog(null)} /> : null}
     {dialog === 'add' ? <RoutingMemberDialog choices={(editor.data?.catalog || []).filter(choice => choice.model.toLowerCase() !== group.model.toLowerCase()
       && !Object.values(editor.drafts).some(draft => draft.group.model.toLowerCase() === choice.model.toLowerCase()))} members={group.members} accounts={accounts} lastUsed={lastUsed} onAdd={members => update(next => { next.members.push(...members) })} onClose={() => setDialog(null)} /> : null}
-    {selectedAccountMember ? <RoutingMemberAccounts member={selectedAccountMember} accounts={accounts} onSave={ids => editMember(selectedAccountMember.id, member => { member.accounts = ids })} onClose={() => setAccountMember(null)} /> : null}
+    {selectedAccountMember ? <RoutingMemberAccounts member={selectedAccountMember} accounts={accounts} sorting={sorting} onSave={ids => editMember(selectedAccountMember.id, member => { member.accounts = ids })} onClose={() => setAccountMember(null)} /> : null}
     {dialog === 'example' ? <Dialog open onOpenChange={open => { if (!open) setDialog(null) }}><DialogContent>
       <DialogHeader><DialogTitle>{t('调用示例')}</DialogTitle></DialogHeader><DialogBody><p className='text-sm text-muted-foreground'>{t('保存路由后，在客户端填写此模型 ID。密钥使用你自己的网关 Key。')}</p><pre className='routing-group-code'>{snippet}</pre></DialogBody>
       <DialogFooter><Button variant='outline' onClick={() => setDialog(null)}>{t('关闭')}</Button><Button onClick={() => void copy(snippet)}>{t('复制')}</Button></DialogFooter>

@@ -1,32 +1,76 @@
 use serde_json::Value;
 
-use crate::server::config::error_policy::{CooldownScope, ErrorKind};
+use crate::server::config::error_policy::{CooldownScope, ErrorKind, PluginErrorClassification};
 use crate::server::core::providers::adapter::UpstreamErrorClass;
 use crate::server::errors::GatewayError;
 
-pub(super) fn machine_code(body: &Value) -> String {
+pub(super) fn candidate_codes(body: &Value) -> Vec<String> {
+    let mut codes = Vec::new();
     for key in ["providerCode", "provider_code", "code", "upstreamCode", "upstream_code", "type"] {
         for value in [body, &body["error"], &body["detail"]] {
-            if let Some(text) = value.get(key).and_then(Value::as_str).filter(|text| !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control)) { return text.to_string(); }
-            if let Some(number) = value.get(key).and_then(Value::as_i64) { return number.to_string(); }
+            if let Some(text) = value.get(key).and_then(Value::as_str)
+                .filter(|text| !text.is_empty() && text.len() <= 256 && !text.chars().any(char::is_control))
+            {
+                if !codes.iter().any(|existing| existing == text) {
+                    codes.push(text.to_string());
+                }
+            }
+            if let Some(number) = value.get(key).and_then(Value::as_i64) {
+                let text = number.to_string();
+                if !codes.iter().any(|existing| existing == &text) {
+                    codes.push(text);
+                }
+            }
         }
     }
-    String::new()
+    codes
 }
 
-pub(super) fn kind(provider: &str, class: &UpstreamErrorClass, status: u16, code: &str) -> ErrorKind {
+pub(super) fn machine_code(body: &Value) -> String {
+    candidate_codes(body).into_iter().next().unwrap_or_default()
+}
+
+pub(super) fn match_classification<'a>(
+    classifications: &'a [PluginErrorClassification],
+    status: u16,
+    codes: &[String],
+) -> Option<&'a PluginErrorClassification> {
+    let mut best: Option<(&PluginErrorClassification, (bool, bool))> = None;
+    for item in classifications {
+        let code_ok = item.codes.is_empty() || item.codes.iter().any(|c| codes.iter().any(|cand| cand == c));
+        let status_ok = item.statuses.is_empty() || item.statuses.contains(&status);
+        if !code_ok || !status_ok { continue; }
+        let score = (!item.codes.is_empty(), !item.statuses.is_empty());
+        if best.is_none_or(|(_, prev)| score > prev) {
+            best = Some((item, score));
+        }
+    }
+    best.map(|(item, _)| item)
+}
+
+pub(super) fn kind(
+    provider: &str,
+    class: &UpstreamErrorClass,
+    status: u16,
+    code: &str,
+    codes: &[String],
+    classifications: &[PluginErrorClassification],
+) -> ErrorKind {
+    if let Some(declared) = match_classification(classifications, status, codes) {
+        return declared.kind;
+    }
     if matches!(class, UpstreamErrorClass::ContentBlocked { .. }) { return ErrorKind::Content; }
     if matches!(class, UpstreamErrorClass::TokenExpired { .. }) { return ErrorKind::Auth; }
     let upstream = match class {
         UpstreamErrorClass::QuotaLimited { upstream_code, .. } | UpstreamErrorClass::Fatal { upstream_code, .. } => *upstream_code,
         _ => None,
-    }.or_else(|| code.parse::<i64>().ok());
-    if matches!(provider, "workbuddy" | "workbuddy-intl") {
+    }.or_else(|| codes.iter().find_map(|cand| cand.parse::<i64>().ok()));
+    if classifications.is_empty() && matches!(provider, "workbuddy" | "workbuddy-intl") {
         if matches!(upstream, Some(14003 | 6001 | 6002 | 6005 | 6006)) { return ErrorKind::Transient; }
         if matches!(upstream, Some(14001 | 14012 | 14013 | 14014 | 14018 | 14019)) { return ErrorKind::Quota; }
         if matches!(upstream, Some(6003 | 6004)) { return ErrorKind::RateLimit; }
     }
-    if matches!(provider, "zcode" | "zcode-intl") {
+    if classifications.is_empty() && matches!(provider, "zcode" | "zcode-intl") {
         if matches!(upstream, Some(1005 | 1308 | 1310)) { return ErrorKind::Quota; }
         if upstream == Some(1113) { return ErrorKind::Balance; }
     }
@@ -105,14 +149,107 @@ pub(super) fn capacity_full(body: &Value, code: &str) -> bool {
     MARKERS.iter().any(|marker| text.contains(marker))
 }
 
-pub(super) fn scope(body: &Value) -> CooldownScope {    match body.get("credentialScope").or_else(|| body.get("credential_scope")).or_else(|| body.get("scope")).and_then(Value::as_str) {
+pub(super) fn balance_message_signal(body: &Value, class: &UpstreamErrorClass) -> bool {
+    let mut parts: Vec<&str> = Vec::new();
+    for candidate in [
+        body.get("message").and_then(Value::as_str),
+        body.pointer("/error/message").and_then(Value::as_str),
+        body.pointer("/detail/message").and_then(Value::as_str),
+    ] {
+        if let Some(text) = candidate.map(str::trim).filter(|text| !text.is_empty()) {
+            parts.push(text);
+        }
+    }
+    let class_message = match class {
+        UpstreamErrorClass::QuotaLimited { message, .. }
+        | UpstreamErrorClass::ContentBlocked { message, .. }
+        | UpstreamErrorClass::Fatal { message, .. }
+        | UpstreamErrorClass::TokenExpired { message } => message.trim(),
+    };
+    if !class_message.is_empty() && !parts.contains(&class_message) {
+        parts.push(class_message);
+    }
+    if parts.is_empty() {
+        return false;
+    }
+    let combined: String = parts.join(" ").chars().take(4096).collect();
+    let lower = combined.to_lowercase();
+    if [
+        "不是余额不足",
+        "非余额不足",
+        "并非余额不足",
+        "不是积分不足",
+        "不是积分余额不足",
+        "不是账号额度不足",
+        "不是额度不足",
+        "not insufficient",
+        "not a balance",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+    {
+        return false;
+    }
+    if [
+        "rate limit",
+        "ratelimit",
+        "too many requests",
+        "too many",
+        "限流",
+        "过于频繁",
+        "频率",
+        "rpm",
+        "tpm",
+        "qps",
+        "并发",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+    {
+        return false;
+    }
+    [
+        "上游返回 402",
+        "上游返回 http 402",
+        "http 402",
+        "status 402",
+        "status: 402",
+        "\"status\":402",
+        "payment required",
+        "payment_required",
+        "积分余额不足",
+        "余额不足",
+        "积分不足",
+        "积分已用完",
+        "积分耗尽",
+        "没有可用积分",
+        "可用积分为 0",
+        "欠费",
+        "余额已用完",
+        "余额耗尽",
+        "insufficient balance",
+        "insufficient_balance",
+        "insufficient credit",
+        "insufficient_credit",
+        "credit balance",
+        "credits exhausted",
+        "credit exhausted",
+        "out of credit",
+        "no credit",
+        "billing hard limit",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+}
+
+pub(super) fn scope(body: &Value) -> CooldownScope {
+    match body.get("credentialScope").or_else(|| body.get("credential_scope")).or_else(|| body.get("scope")).and_then(Value::as_str) {
         Some("provider") => CooldownScope::Provider,
         Some("account" | "credential" | "subscription" | "oauth" | "token") => CooldownScope::Account,
-        _ => CooldownScope::Model,
     }
 }
 
-pub(super) fn reset(body: &Value, now: i64) -> Option<i64> {
+pub(in crate::server::core::upstream) fn reset(body: &Value, now: i64) -> Option<i64> {
     let mut latest = None;
     for value in [body, &body["error"], &body["detail"]] {
         for key in ["resetAt", "reset_at", "resetsAt", "resets_at"] {
@@ -158,38 +295,98 @@ pub(in crate::server::core::upstream) fn gateway_class(error: &GatewayError) -> 
 
 /// 「不要再换号、直接把错误交回下游」的硬终止判据。
 ///
-/// ── 为什么 403 / 权限类不再在这里 ─────────────────────────
-/// 上游 403（账号被风控、凭证对该模型无权、订阅级禁止）是**账号级**结论：
-/// 换下一个账号或另一家仍可能成功，属于「应该顺延」而不是「整条请求没救」。
-/// #644 之后它们走默认的换号规则（并落账号级冷却/熔断）。
+/// 只保留两类**物理上换号也救不回来**的失败：
+///   1. 再发一次可能造成重复执行 / 重复计费 / 状态错乱（`*unconfirmed*`、
+///      `claude_session_*`、`request_replay_blocked`、响应已开始写）；
+///   2. 用户已取消（429/499 里的 499、`aborted` / `cancelled`）。
 ///
-/// ── 为什么「忙 / 插件协议错 / 插件崩了 / 原生助手不可用」也不再在这里
-///    （2026-11-21 再收窄）────────────────────────────────────
-/// 它们的共同点是「这一次没发出去，或者这次失败与账号无关」——
-/// 而这两点恰恰是**换一个候选仍然有救**，不是「这条请求到此为止」。
-/// 实测：一条 `pro` 组请求在 WorkBuddy 回 400「Illegal API invocation from an
-/// unapproved channel」后**没有任何换号动作**（明细里那一轮的 `errorPolicy` 是
-/// null，统一规则压根没跑），下游拿到 400；同一时刻 autoclaw / codearts / quwork
-/// 都还能答。旧列表把 `plugin_protocol_error` / `plugin_trap` / `*_busy` /
-/// `runtime_upstream_error` 全归成硬终止，等于「插件一抖，整条请求就死」。
+/// 403 / 权限类、`plugin_busy` / `account_busy` / `gateway_busy`、插件协议错与
+/// 插件崩溃、`native_helper_unavailable` 一律**不**算硬终止：它们的共同点是
+/// 「这一次没成，换一个候选仍然有救」。实测一条 `pro` 组请求在 WorkBuddy 回
+/// 400「Illegal API invocation from an unapproved channel」后没有任何换号动作
+/// （明细里 `errorPolicy` 是 null），下游拿到 400，而同一时刻 autoclaw /
+/// codearts / quwork 都还能答 —— 旧名单等于「插件一抖，整条请求就死」。
 ///
-/// 现在只保留「再发一次可能造成重复执行 / 重复计费 / 状态错乱」与「用户已取消」
-/// 两类 —— 这是唯一不能靠换候选解决的失败形态。
-///
-/// ── 409 也不再整档算硬终止（2026-11-25）────────────────────
-/// 409（Conflict）的本义是「这次没成」，不是「已经执行了一次」。把它整档当
-/// 硬终止的代价是：任何把容量/冲突类 400 归成 409 的家（CodeArts 的
-/// 「Concurrent chats have reached the upper limit」就是），都会在下游拿到
-/// 409 的同时**一个人都不换**。真正需要防重复执行的形态都有独立证据码，
-/// 下面按 `code` 判（`*unconfirmed*` / `request_replay_blocked` / 响应已开始写 /
-/// 已取消），不依赖状态码。
-pub(super) fn hard_stop(status: u16, code: &str) -> bool {
-    matches!(status, 428 | 499)
-        || code.ends_with("cleanup_unconfirmed")
-        || code.contains("unconfirmed")
-        || code.starts_with("claude_session_")
-        || matches!(code, "validation_required"
-            // 响应字节已经在往客户端写：此刻换号只会让下游收到半条流 + 另一家的续文
-            | "claude_response_started" | "plugin_response_started" | "runtime_stream_interrupted"
-            | "request_replay_blocked" | "aborted" | "cancelled")
+/// 插件可以通过 `DeclaredErrorPolicy` 声明自己的硬终止码，但仍要过这里同一套
+/// 判据：声明不能把「忙」升格成「整条没救」。
+pub(super) fn hard_stop(status: u16, code: &str, codes: &[String]) -> bool {
+    let stop = |item: &str| {
+        item.ends_with("cleanup_unconfirmed")
+            || item.contains("unconfirmed")
+            || item.starts_with("claude_session_")
+            || matches!(
+                item,
+                "validation_required"
+                    | "claude_response_started"
+                    | "plugin_response_started"
+                    | "runtime_stream_interrupted"
+                    | "request_replay_blocked"
+                    | "aborted"
+                    | "cancelled"
+            )
+    };
+    matches!(status, 428 | 499) || (!code.is_empty() && stop(code)) || codes.iter().any(|item| stop(item))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::config::error_policy::{
+        CooldownScope, DeclaredErrorPolicy, ErrorPolicySnapshot, PluginErrorClassification,
+    };
+    use crate::server::core::upstream::error_policy::decide_with_declared;
+    use serde_json::json;
+
+    #[test]
+    fn nested_402_in_429_is_classified_as_account_balance() {
+        let snapshot = ErrorPolicySnapshot::default();
+        let class = UpstreamErrorClass::QuotaLimited {
+            status: 429,
+            message: "上游返回 429: 上游返回 402: 积分余额不足，请获取积分后再试".into(),
+            upstream_code: None,
+            reset_at: None,
+        };
+        let body = json!({
+            "code": "loomy_quota",
+            "message": "上游返回 429: 上游返回 402: 积分余额不足，请获取积分后再试"
+        });
+        let decision = decide_with_declared(&snapshot, &DeclaredErrorPolicy::default(), "loomy", "gpt-5", &class, 429, &body, false, false);
+        assert_eq!(decision.kind, ErrorKind::Balance);
+        assert_eq!(decision.scope, CooldownScope::Account);
+        assert!(decision.rule.exponential);
+        assert_eq!(decision.rule.fallback_cap_seconds, 21_600);
+    }
+
+    #[test]
+    fn negated_and_rate_limit_messages_are_not_misclassified_as_balance() {
+        let snapshot = ErrorPolicySnapshot::default();
+        let declared = DeclaredErrorPolicy {
+            classifications: vec![PluginErrorClassification {
+                kind: ErrorKind::Unsupported,
+                statuses: vec![],
+                codes: vec!["1311".into()],
+                scope: None,
+                hard_stop: false,
+            }],
+            rules: vec![],
+        };
+        let zcode = UpstreamErrorClass::Fatal {
+            status: 403,
+            message: "ZCode 当前订阅未开放所选模型权限（1311），不是余额不足".into(),
+            upstream_code: Some(1311),
+        };
+        let zcode_body = json!({ "code": 1311, "message": "ZCode 当前订阅未开放所选模型权限（1311），不是余额不足" });
+        let zcode_decision = decide_with_declared(&snapshot, &declared, "zcode", "claude", &zcode, 403, &zcode_body, false, false);
+        assert_eq!(zcode_decision.kind, ErrorKind::Unsupported);
+
+        let rate = UpstreamErrorClass::QuotaLimited {
+            status: 429,
+            message: "AStudio 当前积分或额度不足，或请求过于频繁".into(),
+            upstream_code: None,
+            reset_at: None,
+        };
+        let rate_body = json!({ "message": "AStudio 当前积分或额度不足，或请求过于频繁" });
+        let rate_decision = decide_with_declared(&snapshot, &DeclaredErrorPolicy::default(), "astudio", "m", &rate, 429, &rate_body, false, false);
+        assert_eq!(rate_decision.kind, ErrorKind::RateLimit);
+    }
 }

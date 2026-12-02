@@ -66,6 +66,9 @@ use rusqlite::Connection;
 #[path = "schema_tests.rs"]
 mod tests;
 
+#[path = "schema_local_direct_v36.rs"]
+mod local_direct_v36;
+
 /// `kv` 表里**不属于网关配置**的固定键名（模块头「两类键名绝不能相撞」讲的
 /// 就是它与配置顶层键的关系）。
 ///
@@ -194,6 +197,10 @@ pub const RESERVED_KV_KEYS: &[&str] = &[
     // 与上面的 `modelCatalogCache` 是两码事：那个存各家上游的**模型清单**，
     // 这个存模型的**元数据**（能力位 / 思考档位），刷新链路与失效语义各不同。
     "modelsDevCatalog",
+    // 模型计价模块本地缓存（USD→CNY 汇率、models.dev 完整价格索引、历史费用回填标记），不进云同步。
+    "fxRateCache",
+    "modelsDevProviderPrices",
+    "modelPricingBackfilled",
     // 云同步的配置与同步状态（core::cloud_sync）：整份
     // `{provider, webdav:{…}, s3:{…}, syncPassword(信封), enabled, autoSync,
     //   remoteRoot, profile, status:{lastSyncAt, lastSnapshotId, …}}` 一个键。
@@ -207,6 +214,10 @@ pub const RESERVED_KV_KEYS: &[&str] = &[
     // 上游客户端版本号的持久化缓存、同步排期与手动冷却（core::upstream_versions）。
     // 属于本机同步状态而非配置项；不进云同步，也不能在修改普通配置时被误删。
     "upstreamVersionCache",
+    // 脚本插件包与提供商标识的跨机映射（core::plugin_host::script::identities），随云同步迁移。
+    "scriptPluginIdentities",
+    // 本机直连 Agent 采集配置与目录列表（core::local_direct），属于本机配置，不随网关配置保存被清空。
+    "localDirectAgents",
 ];
 
 /// 这个键是否属于「其它零散状态」（即不归网关配置管）。
@@ -355,7 +366,16 @@ pub fn is_reserved(key: &str) -> bool {
 /// 请求日志新增「积分」列读它。与 token 四列刻意不同：这一列**可空 REAL** ——
 /// `NULL` = 这一家没上报（旧行 / 不提供该读数），0 = 确实零消耗；用 0 兜底会
 /// 把「没读到」画成「花了 0 积分」，比缺一列更难排查。
-pub const SCHEMA_VERSION: i64 = 30;
+///
+/// ── 版本 40：补齐报表覆盖索引 ────────────────────────────────
+/// 趋势查询读取完成状态、错误与输出 Token，来源筛选还需要 `origin`。
+/// 重建 v15 的索引以覆盖这些列，避免在共享连接锁内逐行读取请求明细。
+///
+/// ── 版本 41：补齐签到记录 / 请求日志 / Key 用量复合与覆盖索引 ──
+/// 移除 `checkin_records` 已冗余的单列索引并补齐按提供商/结果/来源的时间倒序索引；
+/// 补齐 `requests(provider, ts DESC, row_id DESC)`；升级 `api_key_usage_events`
+/// 索引以覆盖 `tokens` / `requests`，消除批量汇总回表。
+pub const SCHEMA_VERSION: i64 = 41;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1096,6 +1116,17 @@ fn apply_version(
         28 => conn.execute_batch(include_str!("schema_model_recency.sql")),
         29 => conn.execute_batch(include_str!("schema_usage_query.sql")),
         30 => conn.execute_batch(include_str!("schema_usage_diagnostics.sql")),
+        31 => conn.execute_batch(include_str!("schema_checkin_records_index.sql")),
+        32 => conn.execute_batch(include_str!("schema_model_pricing.sql")),
+        33 => conn.execute_batch(include_str!("schema_task_plugins.sql")),
+        34 => conn.execute_batch(include_str!("schema_privacy_redaction.sql")),
+        35 => conn.execute_batch(include_str!("schema_local_direct.sql")),
+        36 => local_direct_v36::migrate_local_direct_antigravity(conn),
+        37 => conn.execute_batch(include_str!("schema_request_protocol.sql")),
+        38 => conn.execute_batch(include_str!("schema_api_key_usage.sql")),
+        39 => conn.execute_batch(include_str!("schema_request_speed.sql")),
+        40 => conn.execute_batch(include_str!("schema_summary_index.sql")),
+        41 => conn.execute_batch(include_str!("schema_v41_indexes.sql")),
         _ => Ok(()),
     }
 }

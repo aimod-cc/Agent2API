@@ -18,28 +18,97 @@ pub async fn startup() -> Response {
     ok_json(plugin_host::startup::snapshot())
 }
 
+#[derive(serde::Deserialize, Default)]
+pub struct ListQuery {
+    #[serde(default)]
+    rev: Option<String>,
+}
+
+struct Sha256Writer(sha2::Sha256);
+
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use sha2::Digest;
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub async fn list(
     axum::extract::State(state): axum::extract::State<crate::server::ServerState>,
+    axum::extract::Query(query): axum::extract::Query<ListQuery>,
 ) -> Response {
-    let packs = plugin_host::list_packs();
-    let states = crate::server::core::task_state::read_all().unwrap_or_default();
-    let catalog = plugin_host::catalog::snapshot_with_states(&states);
-    let mut result = plugin_host::management_snapshot_with_packs(&packs);
-    result["target"] = json!(plugin_host::host_target());
-    result["protocol"] = json!(agent2api_provider_protocol::PROTOCOL_VERSION);
-    result["maxPackBytes"] = json!(MAX_PACK_BYTES);
-    result["supportsPackPreview"] = json!(true);
-    result["pluginsDir"] = json!(plugin_host::plugins_dir_display());
-    result["updates"] = plugin_host::catalog::updates_with_packs(&packs, &catalog)["updates"].clone();
-    result["catalog"] = catalog;
-    result["operations"] = plugin_host::operations::snapshot_with_states(&states)["operations"].clone();
-    result["scripts"] = plugin_host::script::snapshot();
-    result["startup"] = plugin_host::startup::snapshot();
-    result["capacity"] = crate::server::core::runtime_capacity::snapshot();
-    let accounts = crate::server::core::blocking::in_place(|| state.store().plugin_account_summary());
-    result["accountCounts"] = accounts["counts"].clone();
-    result["hiddenAccounts"] = accounts["hidden"].clone();
-    ok_json(result)
+    let store = state.store().clone();
+    let expected_rev = query.rev;
+    let built = tokio::task::spawn_blocking(move || -> Value {
+        let packs = plugin_host::list_packs();
+        let states = crate::server::core::task_state::read_all().unwrap_or_default();
+        let catalog = plugin_host::catalog::snapshot_with_states(&states);
+        let mut result = plugin_host::management_snapshot_with_packs(&packs);
+        result["target"] = json!(plugin_host::host_target());
+        result["protocol"] = json!(agent2api_provider_protocol::PROTOCOL_VERSION);
+        result["maxPackBytes"] = json!(MAX_PACK_BYTES);
+        result["supportsPackPreview"] = json!(true);
+        result["pluginsDir"] = json!(plugin_host::plugins_dir_display());
+        let mut updates = plugin_host::catalog::updates_with_packs(&packs, &catalog)["updates"].clone();
+        let third_party_updates = plugin_host::third_party::catalog::updates_for_packs(&packs, &states);
+        if let Some(items) = updates.as_array_mut() {
+            for item in items.iter_mut() {
+                if let Some(id) = item["id"].as_str() {
+                    if let Some(override_entry) = third_party_updates.get(id) {
+                        *item = override_entry.clone();
+                    }
+                }
+            }
+        }
+        result["updates"] = updates;
+        result["taskUpdateCount"] = json!(
+            crate::server::core::task_plugins::store_remote::updatable_count_with_catalog(&catalog)
+        );
+        result["collectorUpdateCount"] = json!(
+            crate::server::core::local_direct::store_remote::updatable_count_with_catalog(&catalog)
+        );
+        result["catalog"] = catalog;
+        result["communityWasmCatalog"] = plugin_host::third_party::catalog::community_snapshot_with_states(&states);
+        result["customSources"] = plugin_host::third_party::catalog::custom_sources_snapshot_with_states(&states);
+        result["operations"] = plugin_host::operations::snapshot_with_states(&states)["operations"].clone();
+        result["scripts"] = plugin_host::script::snapshot();
+        result["startup"] = plugin_host::startup::snapshot();
+        let accounts = store.plugin_account_summary();
+        result["accountCounts"] = accounts["counts"].clone();
+        result["hiddenAccounts"] = accounts["hidden"].clone();
+
+        let startup_now = result
+            .get_mut("startup")
+            .and_then(Value::as_object_mut)
+            .and_then(|obj| obj.remove("now"));
+        let rev = {
+            use sha2::Digest;
+            let mut writer = Sha256Writer(sha2::Sha256::new());
+            let _ = serde_json::to_writer(&mut writer, &result);
+            format!("{:x}", writer.0.finalize())
+        };
+        if expected_rev.as_deref() == Some(rev.as_str()) {
+            return json!({ "unchanged": true, "revision": rev });
+        }
+        if let Some(now) = startup_now {
+            if let Some(obj) = result.get_mut("startup").and_then(Value::as_object_mut) {
+                obj.insert("now".to_string(), now);
+            }
+        }
+        result["capacity"] = crate::server::core::runtime_capacity::snapshot();
+        result["revision"] = json!(rev);
+        result
+    })
+    .await;
+    match built {
+        Ok(result) => ok_json(result),
+        Err(error) => management_error(500, format!("插件状态读取中断：{error}")),
+    }
 }
 
 pub async fn install_script(body: Bytes) -> Response {
@@ -97,6 +166,21 @@ pub async fn change_script(body: Bytes) -> Response {
     };
     let id = payload["id"].as_str().unwrap_or("").to_string();
     let action = payload["action"].as_str().unwrap_or("").to_string();
+    if action == "dismiss_error" {
+        let operation_id = payload["operationId"].as_str().filter(|value| !value.is_empty());
+        return match plugin_host::script::dismiss_error(operation_id) {
+            Ok(operation) => ok_json(json!({ "operation": operation })),
+            Err(error) => management_error(400, error),
+        };
+    }
+    if action == "bind_alias" {
+        let original = payload["original"].as_str().unwrap_or("").to_string();
+        let alias = payload["alias"].as_str().unwrap_or("").to_string();
+        return match plugin_host::script::bind_alias(id, original, alias) {
+            Ok(operation) => ok_json(json!({ "operation": operation })),
+            Err(error) => management_error(400, error),
+        };
+    }
     let enabled = payload["enabled"].as_bool();
     let provider = payload["provider"].as_str().map(str::to_string);
     match plugin_host::script::change(id, action, enabled, provider) {
@@ -152,7 +236,11 @@ pub struct InstallQuery {
     expected_sha256: Option<String>,
 }
 
-pub async fn install(axum::extract::Query(query): axum::extract::Query<InstallQuery>, body: Bytes) -> Response {
+pub async fn install(
+    axum::extract::State(state): axum::extract::State<crate::server::ServerState>,
+    axum::extract::Query(query): axum::extract::Query<InstallQuery>,
+    body: Bytes,
+) -> Response {
     let bytes = match pack_bytes(&body) {
         Ok(bytes) => bytes,
         Err(error) => return management_error(400, error),
@@ -162,6 +250,79 @@ pub async fn install(axum::extract::Query(query): axum::extract::Query<InstallQu
     }
     let expected_id = query.expected_id.clone();
     let expected_version = query.expected_version.clone();
+    if crate::server::core::local_direct::manifest::looks_like_collector_zip(&bytes) {
+        let prepared = match tokio::task::spawn_blocking(move || {
+            crate::server::core::local_direct::manifest::prepare_zip_bytes(
+                &bytes,
+                expected_id.as_deref(),
+                expected_version.as_deref(),
+                false,
+            )
+        })
+        .await
+        {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(error)) => return management_error(400, error),
+            Err(error) => return management_error(500, format!("采集插件校验任务中断：{error}")),
+        };
+        let preview = prepared.preview();
+        if query
+            .expected_sha256
+            .as_deref()
+            .is_some_and(|expected| preview["sha256"].as_str() != Some(expected))
+        {
+            return management_error(400, "插件包与预览时的内容不同，请重新选择文件");
+        }
+        if query.preview {
+            return ok_json(json!({ "preview": preview }));
+        }
+        return match tokio::task::spawn_blocking(move || prepared.install()).await {
+            Ok(Ok(saved)) => {
+                if crate::server::core::local_direct::settings::load().enabled && saved.enabled {
+                    crate::server::core::local_direct::trigger_background_sync(
+                        state.request_stats(),
+                        Some(state.store().clone()),
+                        false,
+                        Some(saved.collector_id.clone()),
+                    );
+                }
+                ok_json(json!({ "kind": "local_collector", "collectorPack": saved }))
+            }
+            Ok(Err(error)) => management_error(400, format!("安装失败：{error}")),
+            Err(error) => management_error(500, format!("采集插件安装任务中断：{error}")),
+        };
+    }
+    if crate::server::core::task_plugins::store_remote::looks_like_task_plugin_zip(&bytes) {
+        let prepared = match tokio::task::spawn_blocking(move || {
+            crate::server::core::task_plugins::store_remote::prepare_zip_bytes(
+                &bytes,
+                expected_id.as_deref(),
+                expected_version.as_deref(),
+            )
+        })
+        .await
+        {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(error)) => return management_error(400, error),
+            Err(error) => return management_error(500, format!("插件校验任务中断：{error}")),
+        };
+        let preview = prepared.preview();
+        if query
+            .expected_sha256
+            .as_deref()
+            .is_some_and(|expected| preview["sha256"].as_str() != Some(expected))
+        {
+            return management_error(400, "插件包与预览时的内容不同，请重新选择文件");
+        }
+        if query.preview {
+            return ok_json(json!({ "preview": preview }));
+        }
+        return match tokio::task::spawn_blocking(move || prepared.install()).await {
+            Ok(Ok(saved)) => ok_json(json!({ "kind": "task_script", "taskPlugin": saved })),
+            Ok(Err(error)) => management_error(400, format!("安装失败：{error}")),
+            Err(error) => management_error(500, format!("插件安装任务中断：{error}")),
+        };
+    }
     let prepared = match tokio::task::spawn_blocking(move || {
         plugin_host::prepare_pack(&bytes, expected_id.as_deref(), expected_version.as_deref(), false)
     })
@@ -253,15 +414,28 @@ pub async fn set_provider(body: Bytes) -> Response {
 }
 
 pub async fn check_update() -> Response {
-    match plugin_host::catalog::refresh(true).await {
-        Ok(_) => ok_json(plugin_host::catalog::updates()),
-        Err(error) => {
-            let mut result = plugin_host::catalog::updates();
-            result["error"] = json!(true);
-            result["reason"] = json!(error);
-            ok_json(result)
+    let (official_res, _) = tokio::join!(
+        plugin_host::catalog::refresh(true),
+        plugin_host::third_party::catalog::refresh_all(true),
+    );
+    let mut result = plugin_host::catalog::updates();
+    let packs = plugin_host::list_packs();
+    let states = crate::server::core::task_state::read_all().unwrap_or_default();
+    let third_party_updates = plugin_host::third_party::catalog::updates_for_packs(&packs, &states);
+    if let Some(items) = result["updates"].as_array_mut() {
+        for item in items.iter_mut() {
+            if let Some(id) = item["id"].as_str() {
+                if let Some(override_entry) = third_party_updates.get(id) {
+                    *item = override_entry.clone();
+                }
+            }
         }
     }
+    if let Err(error) = official_res {
+        result["error"] = json!(true);
+        result["reason"] = json!(error);
+    }
+    ok_json(result)
 }
 
 pub async fn run_update(body: Bytes) -> Response {
@@ -297,7 +471,11 @@ async fn start_operation(body: Bytes, action: &str) -> Response {
 pub async fn release() -> Response {
     plugin_host::script::refresh_catalog();
     plugin_host::script::icons::wake(true);
-    match plugin_host::catalog::refresh(true).await {
+    let (official_res, _) = tokio::join!(
+        plugin_host::catalog::refresh(true),
+        plugin_host::third_party::catalog::refresh_all(true),
+    );
+    match official_res {
         Ok(result) => ok_json(result),
         Err(error) => {
             let mut result = plugin_host::catalog::snapshot();

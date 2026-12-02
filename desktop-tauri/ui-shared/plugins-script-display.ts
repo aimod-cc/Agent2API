@@ -3,11 +3,11 @@ import type { PluginTranslate } from './plugins-store'
 
 import { scriptPublisher, type ScriptPublisherInfo } from './plugins-filters'
 
-export function scriptSourceLabel(item: ScriptPublisherInfo, t: PluginTranslate): string {
+export function scriptSourceLabel(item: ScriptPublisherInfo, t: PluginTranslate, compact = false): string {
   switch (scriptPublisher(item)) {
-    case 'official': return t('Magpie 官方')
-    case 'recommended': return t('Magpie 推荐')
-    default: return t('第三方')
+    case 'official': return compact ? t('官方') : t('Magpie 官方')
+    case 'recommended': return compact ? t('推荐') : t('Magpie 推荐')
+    default: return compact ? t('社区') : t('Magpie 社区')
   }
 }
 
@@ -23,12 +23,13 @@ export function scriptUpdate(state: ScriptPluginsState | undefined, id: string):
 /**
  * 「可更新」徽章的文案。
  *
- * npm 与 magpie 分发来源的最新版是版本号，就写出来（「可更新 v0.2.3」）；GitHub
- * 来源的最新版是一个提交短号，数字开头之外的情况不拼 `v` —— 「可更新 v6f3a1b」
- * 读起来像版本号，会让人以为它真有版本。
+ * npm 与 magpie 分发来源的最新版是带点号的版本号，就写出来（「可更新 v0.2.3」）；
+ * GitHub 来源的最新版是一段十六进制提交短号（也可能以数字开头，如 `4d9d2f32d7c2`），
+ * 仅展示「可更新」，避免「可更新 v4d9d2f32d7c2」让人误以为它真有版本号。
  */
 export function updateLabel(update: ScriptUpdate, t: PluginTranslate): string {
-  return /^\d/.test(update.latest) ? t('可更新 v{version}', { version: update.latest }) : t('可更新')
+  const isVersion = /^\d+\.\d+/.test(update.latest) && !/^[0-9a-f]{7,40}$/i.test(update.latest)
+  return isVersion ? t('可更新 v{version}', { version: update.latest }) : t('可更新')
 }
 
 /**
@@ -37,7 +38,7 @@ export function updateLabel(update: ScriptUpdate, t: PluginTranslate): string {
  * magpie 源与 npm 源把版本留空 = 让后端取最新（`magpie:` 走官方分发索引的
  * latest、npm 走 dist-tags.latest），GitHub 源带原来的分支/标签（后端按它的
  * 当前提交装）。三处入口（卡片上的「更新」、设置面板的「更新／重装」、
- * 推荐卡的「获取」）必须是同一份请求，别各写一遍。
+ * 推荐卡的「安装」）必须是同一份请求，别各写一遍。
  */
 export function reinstallRequest(pack: ScriptPackage): { id: string; name: string; version: string } {
   return {
@@ -113,16 +114,24 @@ export function scriptPluginDescription(pack: ScriptPackage, recommended: Script
   return t('作者尚未提供插件介绍。')
 }
 
+function allSummaryTexts(summary?: Record<string, string> | null): string[] {
+  if (!summary || typeof summary !== 'object') return []
+  return Object.values(summary).filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+}
+
 export function matchesScriptPlugin(pack: ScriptPackage, recommended: ScriptRecommendation[], query: string, t: PluginTranslate): boolean {
   const keyword = query.trim().toLocaleLowerCase()
+  const matched = recommended.find(item => isRecommendationInstalled(item, [pack]))
   return !keyword || [pack.id, pack.name, pack.repository, pack.source?.kind === 'github' ? pack.source.repository : '', scriptPluginName(pack, recommended, t),
-    scriptPluginDescription(pack, recommended, t), scriptSourceLabel(pack, t), ...pack.providers.map(provider => `${provider.id} ${t(provider.label)}`)]
+    scriptPluginDescription(pack, recommended, t), ...allSummaryTexts(pack.summary), ...allSummaryTexts(matched?.summary),
+    scriptSourceLabel(pack, t), ...pack.providers.map(provider => `${provider.id} ${provider.label} ${t(provider.label)}`)]
     .join(' ').toLocaleLowerCase().includes(keyword)
 }
 
 export function matchesRecommendedPlugin(item: ScriptRecommendation, query: string, t: PluginTranslate): boolean {
   const keyword = query.trim().toLocaleLowerCase()
-  return !keyword || [item.name, item.source, item.repository, item.label, t(item.label), scriptSourceLabel(item, t), ...item.providers, recommendedDescription(item, t)]
+  return !keyword || [item.name, item.source, item.repository, item.label, t(item.label), scriptSourceLabel(item, t),
+    ...item.providers, recommendedDescription(item, t), ...allSummaryTexts(item.summary)]
     .join(' ').toLocaleLowerCase().includes(keyword)
 }
 

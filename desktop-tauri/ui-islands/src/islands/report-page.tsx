@@ -2,6 +2,7 @@ import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
 import { Badge, Empty, SegmentedControl, type SegmentedControlOption, PageHeader, PageTitle, PageDescription } from '@ui'
+import { updateCachedDisplay } from './model-pricing'
 import {
   RANGES, DEFAULT_RANGE, RANGE_KEY, RANGE_LABEL, RANGE_OPTION_LABEL,
   CUSTOM_RANGE,
@@ -15,9 +16,10 @@ import { RankPanel } from './report/rank-panel'
 import { ActivityPanel } from './report/activity-panel'
 import { CacheWindows, CacheTrendPanel } from './report/cache-panels'
 import { ReportUsageDonuts } from './report/usage-donuts'
+import { applyReportMerge, readMergeRules, saveMergeRules, type MergeRules } from './report/report-merge'
 import { SourceStatsPanel } from './report/source-stats'
-import { ApiKeyUsageDialog } from './report/api-key-detail'
 import { ReportDailyTrend } from './report/daily-trend-panel'
+import { CreditPanel, type CreditReport } from './report/credit-panel'
 import { DateRangeFields } from './date-range-fields'
 import { updateCustomRange } from '../../../ui-shared/date-range'
 import { PageAutoRefresh, pageRefreshStore, usePageAutoRefresh } from './page-auto-refresh'
@@ -31,8 +33,10 @@ type IntervalTask = { id?: string; enabled?: boolean; interval?: number; unit?: 
 
 /** 本页用到的壳侧接口（见 bridge.rs 的统计那一段） */
 type StatsBridge = {
-  /** GET /api/stats/summary?range=<档位>[&startDate=&endDate=]（dates 只在自定义区间时给） */
-  getStatsSummary(range: string, dates?: CustomRange): Promise<StatsSummary | null | undefined>
+  /** GET /api/stats/summary?range=<档位>[&startDate=&endDate=&origin=] */
+  getStatsSummary(range: string, dates?: CustomRange, options?: { apiKey?: string; client?: string; origin?: string }): Promise<StatsSummary | null | undefined>
+  /** GET /api/stats/credits?range=<档位>[&startDate=&endDate=]（积分报表；老版本后端没有这个方法，用前先判空） */
+  getStatsCredits?(range: string, dates?: CustomRange): Promise<CreditReport | null | undefined>
 }
 
 /** 账号行徽章要读的那点账号信息（wbApp 状态里的一条） */
@@ -82,6 +86,12 @@ function errorMessage(error: unknown, depth = 0): string {
 const RANGE_OPTIONS: readonly SegmentedControlOption<string>[] = RANGES.map(value => ({
   value, label: RANGE_OPTION_LABEL[value],
 }))
+
+const ORIGIN_OPTIONS: readonly SegmentedControlOption<string>[] = [
+  { value: 'all', label: t('全部') },
+  { value: 'gateway', label: t('网关') },
+  { value: 'local_direct', label: t('本机直连') },
+]
 
 /**
  * 各面板头上那枚小问号的说明（原文逐字照抄 index.html 的 data-tip，一条都不能少、
@@ -136,22 +146,46 @@ function TipQ({ text }: { text: string }) {
 }
 
 /**
+ * 从本机直连虚拟账号 ID（`local-direct:<provider>:<identity>`）提取提供商 ID，
+ * 兜底旧版后端未返回 `provider` 字段的情况。
+ */
+function inferLocalDirectProvider(accountId: string): string {
+  if (!accountId.startsWith('local-direct:')) return ''
+  const seg = accountId.slice('local-direct:'.length).split(':')[0]?.trim() || ''
+  return seg && seg.toLowerCase() !== 'unknown' ? seg : ''
+}
+
+/**
  * 账号行的提供商徽章：与账号页「提供商」列**同一枚**（`pbadge p-<provider>`，配色按
  * provider id 生成，带 edition 的家把「国际版 / 国内版」拼在同一枚里，判定走
  * wbAccountsModel.editionSuffix）。
  *
- * 查的是**当前账号表**（wbApp 的状态）：报表聚合里没有 provider 维度，后端补这一维要动记账
- * 链路且历史数据没有；而「这条账号属于哪家」现查现用就是准确的。账号已删除（聚合里的历史名字
- * 快照）或后端的「未知账号」行查不到归属，不给徽章 —— 空壳徽章是噪音。
+ * 优先匹配当前账号表（保留国内版 / 国际版等账号级后缀），未命中时（本机直连 Antigravity、
+ * 插件停用隐藏账号、已删除账号或首屏账号表未到达）回退到后端返回的 provider / providerLabel
+ * 与 `local-direct:<provider>:` 前缀；仅对真正没有归属的「未知账号」省略徽章。
  */
-function ProviderBadge({ accountId }: { accountId: string }) {
-  const account = (shared().wbApp?.getState?.()?.accounts?.accounts || [])
-    .find(item => item?.id === accountId)
-  const provider = typeof account?.provider === 'string' ? account.provider : ''
+function ProviderBadge({ accountId, provider: rowProvider, providerLabel: rowProviderLabel }: {
+  accountId: string
+  provider?: string
+  providerLabel?: string
+}) {
+  const account = accountId
+    ? (shared().wbApp?.getState?.()?.accounts?.accounts || []).find(item => item?.id === accountId)
+    : undefined
+  const provider = (typeof account?.provider === 'string' && account.provider.trim())
+    || (typeof rowProvider === 'string' && rowProvider.trim())
+    || inferLocalDirectProvider(accountId)
   if (!provider) return null
-  const label = shared().wbProviders?.labelOf?.(provider) || provider
+  const catalogLabel = shared().wbProviders?.labelOf?.(provider) || ''
+  const rawLabel = (catalogLabel && catalogLabel !== provider ? catalogLabel : '')
+    || (typeof rowProviderLabel === 'string' ? rowProviderLabel.trim() : '')
+    || catalogLabel
+    || provider
   const suffix = (account && shared().wbAccountsModel?.editionSuffix?.(account)) || ''
-  const text = suffix ? `${label} ${suffix}` : label
+  const displayLabel = t(rawLabel)
+  const text = suffix && !rawLabel.includes(suffix) && !displayLabel.includes(suffix)
+    ? `${displayLabel} ${suffix}`
+    : displayLabel
   return <Badge variant='outline' shape='tag' className={`pbadge p-${provider}`} title={t('提供商：{text}', { text })}>{text}</Badge>
 }
 
@@ -169,12 +203,25 @@ type PageData = { summary: StatsSummary | null; error: string | null }
 
 const EMPTY_DATA: PageData = { summary: null, error: null }
 
+/**
+ * 积分报表的读数。与主报表分开学着放：两个接口各自成败，
+ * 积分接口挂了只让「积分消耗」那张卡显示错误，不该把整页换成错误态。
+ */
+type CreditData = { report: CreditReport | null; error: string | null }
+
+const EMPTY_CREDIT: CreditData = { report: null, error: null }
+
 function ReportPage() {
   const [data, setData] = React.useState<PageData>(EMPTY_DATA)
+  const [credit, setCredit] = React.useState<CreditData>(EMPTY_CREDIT)
+  /** 积分报表正在加载（首次）：之后的重拉不闪加载态，旧读数留在屏幕上直到新数据到 */
+  const [creditLoading, setCreditLoading] = React.useState(true)
   const [range, setRange] = React.useState<string>(readRange)
+  const [origin, setOrigin] = React.useState<string>('all')
   /** 自定义区间（起止本地自然日）：只有档位选中「自定义」时随请求发出 */
   const [custom, setCustom] = React.useState<CustomRange>(readCustomRange)
-  const [inspectedKey, setInspectedKey] = React.useState<StatsGroup | null>(null)
+  const [providerMergeRules, setProviderMergeRules] = React.useState<MergeRules>(() => readMergeRules('provider'))
+  const [modelMergeRules, setModelMergeRules] = React.useState<MergeRules>(() => readMergeRules('model'))
   const auto = usePageAutoRefresh('reportAutoRefresh')
   /** 单位口径（中文亿/万 ⇄ 英文 M/k）变了就整页重算：数值一个都没变，变的只是「怎么写成字」，
    *  所以拨一下开关是瞬时的 —— 不必重新拉一次报表 */
@@ -183,6 +230,7 @@ function ReportPage() {
   /** 当前档位：异步回调（loadPanel）必须立刻读到最新值，state 的更新要等下一次渲染，
    *  所以写入时同时落 ref 与 state，读一律走 ref.current */
   const rangeRef = React.useRef(range)
+  const originRef = React.useRef(origin)
   /** 自定义区间同理（见 rangeRef 的说明）：日期一次改一个端，异步回调必须读到配好对的那份 */
   const customRef = React.useRef(custom)
   /**
@@ -200,6 +248,8 @@ function ReportPage() {
    */
   const signatureRef = React.useRef('')
   const loadingRef = React.useRef(0)
+  /** 积分报表的「最后一次请求胜出」序号（语义同 loadPanel 里的 seq；它写在回调里，这里声明在组件作用域） */
+  const creditSeq = React.useRef(0)
 
   const applyData = React.useCallback((next: PageData, signature: string) => {
     signatureRef.current = signature
@@ -207,6 +257,32 @@ function ReportPage() {
   }, [])
 
   /* ─── 加载 ─────────────────────────────── */
+
+  /**
+   * 拉一次积分报表。与主报表分开请求、由 loadPanel 带着一起走（换档位 / 改日期 / 轮询 /
+   * 切到本页都会经过 loadPanel，这样四条触发路径不用各写一遍）。
+   *
+   * 同样是「最后一次请求胜出」；老版本后端的桥上没有 getStatsCredits，那就整张卡不显示
+   * （credit 留在 EMPTY_CREDIT，JSX 里判 report 与 error 都为空即隐藏），不报错。
+   * 必须声明在 loadPanel 之前：那里引用了它（const 有暂时性死区）。
+   */
+  const loadCredits = React.useCallback(async (requested: string): Promise<void> => {
+    const api = shared().workbuddyDesktop
+    if (typeof api?.getStatsCredits !== 'function') return
+    const token = ++creditSeq.current
+    const dates = requested === CUSTOM_RANGE ? customRef.current : undefined
+    try {
+      const payload = await api.getStatsCredits(requested, dates)
+      if (token !== creditSeq.current) return
+      if (!payload || typeof payload !== 'object') throw new Error(t('后端未返回积分报表数据'))
+      setCredit({ report: payload, error: null })
+    } catch (error) {
+      if (token !== creditSeq.current) return
+      setCredit({ report: null, error: errorMessage(error) || t('未知错误') })
+    } finally {
+      if (token === creditSeq.current) setCreditLoading(false)
+    }
+  }, [])
 
   /**
    * 拉一次报表。不做互斥锁，而是「最后一次请求胜出」：用户连点几档范围时，用锁会把后面几次
@@ -220,13 +296,23 @@ function ReportPage() {
     // 自定义区间的两个日期跟在这条请求上（后端只在 range=custom 时读它们；
     // 其余档位不带，避免出现「档位与日期各说各话」的请求）
     const dates = requested === CUSTOM_RANGE ? customRef.current : undefined
+    // 积分报表跟着同一个档位走：不 await，它自己管自己的成败与加载态
+    void loadCredits(requested)
     try {
       const api = shared().workbuddyDesktop
       if (!api) throw new Error('后端桥不可用')
-      const payload = await api.getStatsSummary(requested, dates)
+      const originArg = originRef.current !== 'all' ? { origin: originRef.current } : undefined
+      const payload = await api.getStatsSummary(requested, dates, originArg)
       if (token !== seq) return summaryValue
       if (!payload || typeof payload !== 'object') throw new Error('后端未返回报表数据')
       summaryValue = payload
+      if (payload.currency || payload.exchangeRate || payload.fx) {
+        updateCachedDisplay({
+          currency: payload.currency,
+          exchangeRate: payload.exchangeRate,
+          fx: payload.fx,
+        })
+      }
       // 内容与上一轮完全一致就不落 state（见 signatureRef 的说明）：轮询到「没有变化」
       // 是常态，那一轮不该付整页重渲染的代价
       const signature = JSON.stringify(payload)
@@ -245,7 +331,7 @@ function ReportPage() {
     } finally {
       loadingRef.current -= 1
     }
-  }, [applyData])
+  }, [applyData, loadCredits])
 
   /** 外部直接塞一份数据（契约里的 render）：不带参数 = 只重绘（旧实现的能力，React 里状态
    *  没变就没有重绘的必要）；传 null 只清 lastSummary 的读数，视图不动（与旧实现 renderAll
@@ -253,7 +339,14 @@ function ReportPage() {
   const renderData = React.useCallback((next?: StatsSummary | null): void => {
     if (next === undefined) return
     summaryValue = next || null
-    if (next) applyData({ summary: next, error: null }, JSON.stringify(next))
+    if (next) {
+      updateCachedDisplay({
+        currency: next.currency,
+        exchangeRate: next.exchangeRate,
+        fx: next.fx,
+      })
+      applyData({ summary: next, error: null }, JSON.stringify(next))
+    }
   }, [applyData])
 
   /** 换档位：内存为准，localStorage 只负责跨次启动恢复；换完立刻重拉一次 */
@@ -265,6 +358,14 @@ function ReportPage() {
     try {
       localStorage.setItem(RANGE_KEY, value)
     } catch { /* 存储不可用时只影响下次启动，本次会话照常 */ }
+    void loadPanel()
+  }, [loadPanel])
+
+  const changeOrigin = React.useCallback((next: string): void => {
+    const value = next === 'gateway' || next === 'local_direct' ? next : 'all'
+    if (value === originRef.current) return
+    originRef.current = value
+    setOrigin(value)
     void loadPanel()
   }, [loadPanel])
 
@@ -324,6 +425,14 @@ function ReportPage() {
     return () => { window.clearInterval(timer) }
   }, [auto.enabled, auto.ms, loadPanel])
 
+  const updateProviderMergeRules = React.useCallback((next: MergeRules) => {
+    setProviderMergeRules(saveMergeRules('provider', next))
+  }, [])
+
+  const updateModelMergeRules = React.useCallback((next: MergeRules) => {
+    setModelMergeRules(saveMergeRules('model', next))
+  }, [])
+
   /** 单位口径变了就原地重绘（见 setUnitsTick 的说明） */
   React.useEffect(() => {
     const onChange = () => setUnitsTick(tick => tick + 1)
@@ -331,9 +440,33 @@ function ReportPage() {
     return () => window.removeEventListener('wb-units-changed', onChange)
   }, [])
 
+  /** 同源其他标签页调整了合并规则时自动同步 */
+  React.useEffect(() => {
+    const onStorage = () => {
+      setProviderMergeRules(readMergeRules('provider'))
+      setModelMergeRules(readMergeRules('model'))
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
   /* ─── 渲染 ─────────────────────────────── */
 
-  const { summary, error } = data
+  const { summary: rawSummary, error } = data
+  const lookupProviderLabel = React.useCallback(
+    (id: string) => shared().wbProviders?.labelOf?.(id),
+    [],
+  )
+  const summary = React.useMemo(
+    () => applyReportMerge(
+      rawSummary,
+      providerMergeRules,
+      modelMergeRules,
+      { unknownProvider: t('未知'), unknownModel: t('未知模型') },
+      lookupProviderLabel,
+    ),
+    [rawSummary, providerMergeRules, modelMergeRules, lookupProviderLabel],
+  )
   // 概览小格的说明文字用后端回显的档位（与这份数据同一轮），后端没回显才退回本地档位
   const rangeKey = summary && RANGES.includes(summary.range ?? '') ? (summary.range as string) : range
 
@@ -341,6 +474,8 @@ function ReportPage() {
   const providerList: StatsGroup[] | null = summary && Array.isArray(summary.providers) ? summary.providers : null
   const accountList: StatsGroup[] | null = summary && Array.isArray(summary.accounts) ? summary.accounts : null
   const modelList: StatsGroup[] | null = summary && Array.isArray(summary.models) ? summary.models : null
+  const rawProviderList: StatsGroup[] | null = rawSummary && Array.isArray(rawSummary.providers) ? rawSummary.providers : null
+  const rawModelList: StatsGroup[] | null = rawSummary && Array.isArray(rawSummary.models) ? rawSummary.models : null
 
   /** 各板块的公共三态：错误态 / 正在加载 / 内容 */
   const errorBlock = error ? placeholder(t('读取报表失败：{error}', { error }), 'empty report-error') : null
@@ -358,7 +493,12 @@ function ReportPage() {
           <div><PageTitle>{t('统计报表')}</PageTitle><PageDescription>{t('查看用量、调用来源与缓存表现')}</PageDescription></div>
           <div className='report-period-control'>
             <div className='report-date-caption' id='report-range-label'>{summary ? `${summary.startDate || '—'} — ${summary.endDate || '—'}` : RANGE_LABEL[rangeKey]} <TipQ text={TIP_RANGE} /></div>
-            <SegmentedControl options={RANGE_OPTIONS} value={range} onValueChange={changeRange} aria-label={t('报表时间范围')} />
+            <div className='report-period-controls'>
+              {rawSummary?.hasLocalDirect || origin !== 'all' ? (
+                <SegmentedControl options={ORIGIN_OPTIONS} value={origin} onValueChange={changeOrigin} aria-label={t('统计数据来源')} />
+              ) : null}
+              <SegmentedControl options={RANGE_OPTIONS} value={range} onValueChange={changeRange} aria-label={t('报表时间范围')} />
+            </div>
             {range === CUSTOM_RANGE ? <DateRangeFields dates={custom} onChange={changeCustomDate} /> : null}
           </div>
         </PageHeader>
@@ -369,7 +509,7 @@ function ReportPage() {
         {accountList ? (
           <RankPanel panelId='report-accounts-panel' listId='report-accounts' labelId='report-accounts-label'
             title={t('Top 账号')} tip={TIP_ACCOUNTS} rows={accountList}
-            badge={id => <ProviderBadge accountId={id} />} emptyText={t('所选范围内还没有账号用量')} />
+            badge={row => <ProviderBadge accountId={row.id} provider={row.provider} providerLabel={row.providerLabel} />} emptyText={t('所选范围内还没有账号用量')} />
         ) : null}
         {providerList ? (
           <RankPanel panelId='report-providers-panel' listId='report-providers' labelId='report-providers-label'
@@ -378,18 +518,37 @@ function ReportPage() {
         ) : null}
       </div>
 
-      <ReportUsageDonuts models={modelList} providers={providerList} />
+      {/* ── 积分消耗（按账号 × 天的实测积分，紧跟账号排行；老版本后端没有这个接口时整卡不显示）── */}
+      {credit.report || credit.error ? (
+        <CreditPanel report={credit.report} error={credit.error} loading={creditLoading ? loadingBlock : null} />
+      ) : null}
+
+      <ReportUsageDonuts
+        models={modelList}
+        providers={providerList}
+        rawModels={rawModelList}
+        rawProviders={rawProviderList}
+        modelMergeRules={modelMergeRules}
+        providerMergeRules={providerMergeRules}
+        onModelMergeRulesChange={updateModelMergeRules}
+        onProviderMergeRulesChange={updateProviderMergeRules}
+        lookupProviderLabel={lookupProviderLabel}
+      />
 
       <ActivityPanel summary={summary} loading={loading} />
       <CacheWindows summary={summary} loading={loading} />
       <ReportDailyTrend summary={summary} loading={loading} />
       <CacheTrendPanel summary={summary} loading={loading} colors={modelColors} />
 
-      {summary?.clients ? <SourceStatsPanel kind='clients' rows={summary.clients} summary={summary} /> : null}
-      {summary?.apiKeys ? <SourceStatsPanel kind='apiKeys' rows={summary.apiKeys} summary={summary} onInspect={setInspectedKey} /> : null}
+      {(summary?.clients || summary?.apiKeys) ? (
+        <SourceStatsPanel
+          summary={summary}
+          range={range}
+          dates={range === CUSTOM_RANGE ? custom : undefined}
+          origin={origin}
+        />
+      ) : null}
       </div>
-      {inspectedKey ? <ApiKeyUsageDialog target={inspectedKey} range={range}
-        dates={range === CUSTOM_RANGE ? custom : undefined} onClose={() => setInspectedKey(null)} /> : null}
     </>
   )
 }

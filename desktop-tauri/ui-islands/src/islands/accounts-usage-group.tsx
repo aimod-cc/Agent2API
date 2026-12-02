@@ -30,6 +30,7 @@ type GroupBalance = {
   unlimited: number
   unit: string
   failed: number
+  verificationRequired?: number
   uncountable: number
   pending: number
   partial: number
@@ -63,8 +64,14 @@ function groupRatioOf(windows: UsageWindowReading[], rawValue: number | null): G
     }
   })
   const shortReadings = readings.filter(row => row.shortWindow && (row.percent !== null || row.unlimited))
-  const candidates = (shortReadings.length ? shortReadings : readings)
-    .flatMap(row => row.unlimited ? [100] : row.percent === null ? [] : [row.percent])
+  const exhaustedWithoutShort = [...exhaustedGroups].some(group =>
+    !measured.some(row => row.group === group && isShortWindow(row) && (row.percent !== null || row.unlimited)),
+  )
+  const candidates = [
+    ...(shortReadings.length ? shortReadings : readings)
+      .flatMap(row => row.unlimited ? [100] : row.percent === null ? [] : [row.percent]),
+    ...(shortReadings.length && exhaustedWithoutShort ? [0] : []),
+  ]
   if (candidates.length) {
     return {
       percent: Math.min(...candidates),
@@ -82,7 +89,7 @@ function groupRatioOf(windows: UsageWindowReading[], rawValue: number | null): G
 export function groupBalanceOf(members: AccountRecord[], scope: 'group' | 'filtered' = 'group', now = Date.now()): GroupBalance {
   const out: GroupBalance = {
     counted: 0, total: members.length, sum: null, unlimited: 0, unit: '',
-    failed: 0, uncountable: 0, pending: 0, partial: 0, scope,
+    failed: 0, verificationRequired: 0, uncountable: 0, pending: 0, partial: 0, scope,
     additive: true, ratio: null, expiring: creditExpirySummaryOf([], now),
   }
   const expiring: ExpiringCredit[] = []
@@ -93,7 +100,8 @@ export function groupBalanceOf(members: AccountRecord[], scope: 'group' | 'filte
     if (entry === undefined || entry === null) { out.pending++; continue }
     const failure = usageFailureOf(entry)
     if (failure) {
-      if (!failure.notice) out.failed++
+      if (failure.verificationRequired) out.verificationRequired = (out.verificationRequired ?? 0) + 1
+      else if (!failure.notice) out.failed++
       else out.uncountable++
       continue
     }
@@ -103,7 +111,7 @@ export function groupBalanceOf(members: AccountRecord[], scope: 'group' | 'filte
     if (entry.unlimited === true) { out.unlimited++; continue }
     const hasTotalLeft = Object.prototype.hasOwnProperty.call(entry, 'totalLeft')
     const rawValue = usageNumberOrNull(hasTotalLeft ? entry.totalLeft : entry.available)
-    const ratio = groupRatioOf(usageWindows(entry), rawValue)
+    const ratio = groupRatioOf(usageWindows(entry, now), rawValue)
     const unit = String(entry.unit || t('积分')).trim()
     const entryMode: 'additive' | 'ratio' | null =
       rawValue === null && ratio === null ? null : unit === '%' || rawValue === null ? 'ratio' : 'additive'
@@ -168,6 +176,7 @@ function groupBalanceTitle(balance: GroupBalance): string {
   }
   if (balance.pending) parts.push(t('{n} 个还没查到（未查询或正在查询）', { n: balance.pending }))
   if (balance.failed) parts.push(t('{n} 个查询失败', { n: balance.failed }))
+  if (balance.verificationRequired) parts.push(t('{n} 个账号待验证，未计入', { n: balance.verificationRequired }))
   if (balance.uncountable) {
     parts.push(balance.additive
       ? t('{n} 个读数没有绝对数（只给比例或无额度），未计入', { n: balance.uncountable })

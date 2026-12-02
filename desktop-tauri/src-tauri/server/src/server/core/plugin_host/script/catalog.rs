@@ -13,10 +13,6 @@ pub(crate) async fn refresh_now(force: bool) -> Result<(usize, usize, Option<Str
     refresh::refresh_now(force).await
 }
 
-pub(super) fn github_commit(repository: &str) -> Option<String> {
-    github_commit_for(repository, "")
-}
-
 pub(super) fn github_commit_for(repository: &str, reference: &str) -> Option<String> {
     cache::entries()
         .iter()
@@ -51,7 +47,7 @@ pub(super) fn package_metadata(package: &Package) -> Value {
     };
     json!({ "publisher": "third-party", "magpieOfficial": false, "magpieRecommended": false,
         "repositoryUrl": repository.as_ref().map(|repo| format!("https://github.com/{repo}")),
-        "repository": repository, "stars": Value::Null, "starsAt": 0 })
+        "repository": repository, "stars": Value::Null, "starsAt": 0, "downloads": 0 })
 }
 
 pub(super) fn package_name(package: &Package, _names: &std::collections::BTreeMap<String, String>) -> String {

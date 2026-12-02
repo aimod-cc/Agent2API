@@ -9,9 +9,6 @@ mod gate;
 mod json_text;
 mod network;
 pub(in crate::server::core::plugin_host::wasm) mod parse;
-mod claim;
-
-pub(in crate::server::core::plugin_host::wasm::checkin_call) use claim::DailyRun;
 
 use std::sync::{atomic::{AtomicBool, AtomicU8, Ordering}, Arc, Weak};
 
@@ -38,7 +35,7 @@ pub(in crate::server::core::plugin_host::wasm) enum DailyError {
     QueryUnknown,
     ResponseInvalid,
     ResponseRejected,
-    PendingConfirmation,
+    DesktopOnly,
     NoActivity,
     NoDaily,
     AmbiguousDaily,

@@ -141,6 +141,7 @@ async fn aggregate_frame_stream_inner(
     // 「上游开始吐内容」的时刻。非流式请求的用时要等聚合完才有意义，
     // 首响补上了「上游是快是慢」这半边（与流式路径同口径：首次为准）。
     let mut first_chunk_seen = false;
+    let mut timing = super::stream_timing::StreamTimingTracker::new();
     while let Some(item) = stream.next().await {
         let chunk = item.map_err(|error| {
             // 手动终止的旁路流给的就是原文（见上面的说明）：折成 408 的
@@ -158,9 +159,12 @@ async fn aggregate_frame_stream_inner(
             // `aggregate_sse_completion`、翻译流在 `ProtocolTranslateStream`）
             GatewayError::with_status(502, format!("上游流式传输中断: {error}"))
         })?;
-        if !first_chunk_seen {
+        if !first_chunk_seen && !chunk.is_empty() {
             first_chunk_seen = true;
-            telemetry.note_first_frame();
+            telemetry.note_transport_frame();
+        }
+        if let Some(at) = timing.feed(&chunk) {
+            telemetry.note_first_content(at);
         }
         // 原始字节由输入侧（HTTP 字节流或协议翻译流）采集，聚合器只消费 chat 帧。
         buffer.extend_from_slice(&chunk);
@@ -186,6 +190,7 @@ async fn aggregate_frame_stream_inner(
     if let Some(frame) = acc.native_tools.flush(&json!({ "id": acc.id, "model": acc.model, "created": acc.created })) {
         acc.consume_chunk(&frame, &telemetry)?;
     }
+    telemetry.commit_stream_timing(timing.finish());
     Ok(acc.into_completion())
 }
 
