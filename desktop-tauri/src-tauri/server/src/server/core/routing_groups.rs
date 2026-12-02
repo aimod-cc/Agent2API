@@ -179,7 +179,7 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
             match sorting.account_order.get(&member.provider) {
                 Some(ids) if !ids.is_empty() => {
                     for id in ids {
-                        if let Some(account) = by_id.get(id.as_str()).filter(in_provider) {
+                        if let Some(account) = by_id.get(id.as_str()).copied().filter(in_provider) {
                             candidates.push((id.clone(), (*account).clone()));
                         }
                     }

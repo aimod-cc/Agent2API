@@ -77,17 +77,14 @@ pub struct DeclaredErrorPolicy {
 }
 
 /// 换账号上限的上界：与转发层 `MAX_ROUTE_ATTEMPTS` 对齐。
-pub const MAX_SWITCHES: u64 = 100;
-
-fn all_providers() -> String { "*".into() }
-fn enabled() -> bool { true }
-
-/// 换账号上限的上界：与转发层 `MAX_ROUTE_ATTEMPTS` 对齐。
 ///
 /// 路由的意义是「试到有候选能答上来为止」，所以默认值取一个足够大的数 ——
 /// 队列里有几个可用账号就试几个。上限放到 100（而不是 32）：账号多的部署
 /// 一次排队就能排到几十个候选，「配了 100 却只换 32 次」等于又给队列截了尾。
 pub const MAX_SWITCHES: u64 = 100;
+
+fn all_providers() -> String { "*".into() }
+fn enabled() -> bool { true }
 
 /// 默认规则集的版本号。
 ///

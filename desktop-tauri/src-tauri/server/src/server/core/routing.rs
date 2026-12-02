@@ -638,7 +638,6 @@ pub fn plan_route(
     meta: &PlanMeta<'_>,
 ) -> RoutePlan {
     let mut ordered: Vec<Value> = Vec::new();
-    let mut queued: Vec<Value> = Vec::new();
     let mut blocked: Vec<PlanEntry> = Vec::new();
     // 「忙」单独一队：并发满不等于不可用（见收集循环里那处说明）。
     let mut queued: Vec<Value> = Vec::new();

@@ -246,6 +246,7 @@ pub(super) fn scope(body: &Value) -> CooldownScope {
     match body.get("credentialScope").or_else(|| body.get("credential_scope")).or_else(|| body.get("scope")).and_then(Value::as_str) {
         Some("provider") => CooldownScope::Provider,
         Some("account" | "credential" | "subscription" | "oauth" | "token") => CooldownScope::Account,
+        _ => CooldownScope::Model,
     }
 }
 
