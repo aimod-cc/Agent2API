@@ -242,6 +242,10 @@ function ModelsPage() {
   const mappedCount = providerModels.filter(model => (model.aliases || []).length > 0).length
   const paging = useClientPaging(shown.length, 'models')
 
+  React.useEffect(() => {
+    paging.goto(1)
+  }, [provider, keyword, state.stateFilter, state.visibilityFilter, state.sourceFilter])
+
   const selectedModels = all.filter(model => selection.has(rowKeyOf(model)))
   const togglePick = (key: string, next: boolean): void => {
     const nextSet = new Set(selection)

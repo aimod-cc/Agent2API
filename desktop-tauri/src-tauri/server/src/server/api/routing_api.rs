@@ -191,7 +191,10 @@ pub async fn get_routing_queue(
         .map(|value| value.trim())
         .filter(|value| !value.is_empty())
         .map(str::to_string);
-    ok_json(queue_json(&state, model))
+    match tokio::task::spawn_blocking(move || queue_json(&state, model)).await {
+        Ok(value) => ok_json(value),
+        Err(error) => errors::management_error(500, format!("读取候选队列失败: {error}")),
+    }
 }
 
 pub(crate) fn queue_json(state: &ServerState, model: Option<String>) -> Value {

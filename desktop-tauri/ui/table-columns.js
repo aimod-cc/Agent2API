@@ -119,7 +119,7 @@
       id: 'keys',
       mode: 'table',
       root: 'table.keys-table',
-      columns: ['name', 'key', 'time', 'state', 'act'].map(key => ({ key })),
+      columns: ['name', 'key', 'concurrency', 'usage', 'time', 'state', 'act'].map(key => ({ key })),
       columnsOf: visibleColumnsOf(() => window.wbKeysPanel?.visibleColumns?.()),
     },
     // 代理池（islands/proxies-page.tsx）：默认列宽写在 <col> 的类上（Tailwind 的

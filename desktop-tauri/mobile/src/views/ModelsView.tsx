@@ -22,12 +22,15 @@ import {
 } from '../ui/components'
 import { GlyphIcon, ProviderAvatar } from '../ui/icons'
 
+const PAGE_SIZE = 50
+
 export function ModelsView() {
   const { server, revision, navTabs } = useStore()
   const pricing = usePricingDisplay()
   const [manage, setManage] = useState<ManageView | null>(null)
   const [keyword, setKeyword] = useState('')
   const [refreshing, setRefreshing] = useState(false)
+  const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE)
 
   const loadModels = async (signal?: AbortSignal) => {
     const id = serverIdentity()
@@ -74,6 +77,13 @@ export function ModelsView() {
       return id.includes(q) || prov.includes(q) || aliases.includes(q)
     })
   }, [models, keyword])
+
+  useEffect(() => {
+    setVisibleLimit(PAGE_SIZE)
+  }, [keyword])
+
+  const shownModels = useMemo(() => filteredModels.slice(0, visibleLimit), [filteredModels, visibleLimit])
+  const hasMoreModels = shownModels.length < filteredModels.length
 
   const handleRefreshCatalog = async () => {
     if (refreshing) return
@@ -185,7 +195,8 @@ export function ModelsView() {
           description={t('请确认已添加账号并点击右上角刷新目录')}
         />
       ) : (
-        filteredModels.slice(0, 120).map((m, idx) => {
+        <>
+          {shownModels.map((m, idx) => {
           const id = m.id || m.name || `model-${idx}`
           const enabled = m.enabled !== false
           const p = m.pricing
@@ -279,7 +290,18 @@ export function ModelsView() {
               </div>
             </RecordCard>
           )
-        })
+        })}
+          {hasMoreModels ? (
+            <button
+              type='button'
+              className='fc-btn is-sm'
+              style={{ width: '100%' }}
+              onClick={() => setVisibleLimit(n => n + PAGE_SIZE)}
+            >
+              {t('加载更多（已显示 {shown} / {total}）', { shown: shownModels.length, total: filteredModels.length })}
+            </button>
+          ) : null}
+        </>
       )}
     </CommonScaffold>
   )

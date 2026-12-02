@@ -257,3 +257,115 @@ fn v36_migrates_local_direct_antigravity_requests_and_daily_provider_stats() {
     assert_eq!(merged[0]["tokens"], 350);
     assert_eq!(merged[0]["unpricedRequests"], 1);
 }
+
+#[test]
+fn v40_to_v41_indexes_cover_checkin_requests_and_key_usage_queries() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=40 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 40).unwrap();
+
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), SCHEMA_VERSION);
+
+    let explain = |sql: &str| -> Vec<String> {
+        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+
+    let checkin_provider = explain(
+        "SELECT row_id FROM checkin_records WHERE provider = 'workbuddy' ORDER BY ts DESC, row_id DESC LIMIT 50",
+    );
+    assert!(
+        checkin_provider.iter().any(|s| s.contains("idx_checkin_records_provider_ts")),
+        "plan={checkin_provider:?}"
+    );
+
+    let checkin_outcome = explain(
+        "SELECT row_id FROM checkin_records WHERE outcome = 'failed' ORDER BY ts DESC, row_id DESC LIMIT 50",
+    );
+    assert!(
+        checkin_outcome.iter().any(|s| s.contains("idx_checkin_records_outcome_ts")),
+        "plan={checkin_outcome:?}"
+    );
+
+    let checkin_source = explain(
+        "SELECT row_id FROM checkin_records WHERE source = 'schedule' ORDER BY ts DESC, row_id DESC LIMIT 50",
+    );
+    assert!(
+        checkin_source.iter().any(|s| s.contains("idx_checkin_records_source_ts")),
+        "plan={checkin_source:?}"
+    );
+
+    let req_provider = explain(
+        "SELECT row_id FROM requests WHERE provider = 'workbuddy' ORDER BY ts DESC, row_id DESC LIMIT 50",
+    );
+    assert!(
+        req_provider.iter().any(|s| s.contains("idx_requests_provider_ts")),
+        "plan={req_provider:?}"
+    );
+
+    let key_usage_all = explain(
+        "SELECT key_id, COALESCE(SUM(CASE WHEN ts >= 100 AND ts < 200 THEN tokens ELSE 0 END), 0), \
+         COALESCE(SUM(requests), 0) FROM api_key_usage_events GROUP BY key_id",
+    );
+    assert!(
+        key_usage_all
+            .iter()
+            .any(|s| s.contains("USING COVERING INDEX idx_api_key_usage_events_key_ts")),
+        "plan={key_usage_all:?}"
+    );
+
+    let key_usage_one = explain(
+        "SELECT COALESCE(SUM(tokens), 0), COALESCE(SUM(requests), 0) \
+         FROM api_key_usage_events WHERE key_id = 'k1'",
+    );
+    assert!(
+        key_usage_one
+            .iter()
+            .any(|s| s.contains("USING COVERING INDEX idx_api_key_usage_events_key_ts")),
+        "plan={key_usage_one:?}"
+    );
+
+    let flow_running = explain(
+        "SELECT row_id FROM requests WHERE status = 0 AND error IS NULL AND ts >= 1000 \
+         ORDER BY ts DESC, row_id DESC LIMIT 100",
+    );
+    assert!(
+        flow_running.iter().any(|s| s.contains("idx_requests_status"))
+            && !flow_running.iter().any(|s| s.contains("TEMP B-TREE")),
+        "plan={flow_running:?}"
+    );
+
+    let flow_window = explain(
+        "SELECT row_id FROM requests WHERE (status <> 0 OR error IS NOT NULL) \
+         AND (ts + CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) >= 1000",
+    );
+    assert!(
+        flow_window.iter().any(|s| s.contains("idx_requests_finished_ts")),
+        "plan={flow_window:?}"
+    );
+
+    let replays_all = explain(
+        "SELECT row_id FROM requests WHERE route IS NOT NULL ORDER BY ts DESC, row_id DESC LIMIT 50",
+    );
+    assert!(
+        replays_all.iter().any(|s| s.contains("idx_requests_route_ts")),
+        "plan={replays_all:?}"
+    );
+
+    let replays_model = explain(
+        "SELECT row_id FROM requests WHERE route IS NOT NULL AND model = 'claude-sonnet' COLLATE NOCASE \
+         ORDER BY ts DESC, row_id DESC LIMIT 50",
+    );
+    assert!(
+        replays_model.iter().any(|s| s.contains("idx_requests_route_model_ts")),
+        "plan={replays_model:?}"
+    );
+}

@@ -212,12 +212,15 @@ pub fn authorized_models() -> Result<(Vec<String>, crate::server::request_stats:
     let id = bound_id.or_else(first_key_id).ok_or_else(|| GatewayError::with_status(401, "日活保活会调用模型，请先在「网关 Key」页创建一把 Key（或设置环境变量 Key）"))?;
     let (scope, identity) = access_for_id(&id)?;
     validate_scope(&models, &scope)?;
-    if let (Some(key_id), Some(limit)) = (scope.key_id(), scope.usage_limit()) {
-        let _lease = crate::server::core::key_usage::check_and_reserve(
-            key_id,
-            scope.key_name().unwrap_or(""),
-            limit,
-        )?;
+    if let Some(key_id) = scope.key_id() {
+        if scope.usage_limit().is_some() || scope.max_concurrent().is_some() {
+            let _lease = crate::server::core::key_usage::check_and_reserve(
+                key_id,
+                scope.key_name().unwrap_or(""),
+                scope.usage_limit(),
+                scope.max_concurrent(),
+            )?;
+        }
     }
     Ok((models, identity))
 }

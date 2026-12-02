@@ -119,6 +119,7 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
         let search = matches_query(account, &keyword, feature, query.mobile);
         if query.mobile && search {
             increment(&mut mobile_counts["status"], "all");
+            increment(&mut mobile_counts["status"], if enabled { "enabled" } else { "disabled" });
             if enabled && is_limited { increment(&mut mobile_counts["status"], "limited"); }
             if account["needsRelogin"] == true { increment(&mut mobile_counts["status"], "relogin"); }
             if expired { increment(&mut mobile_counts["status"], "expired"); }

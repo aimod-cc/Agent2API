@@ -186,6 +186,20 @@ export function KeysView() {
                   {(item.allowedModels?.length || 0) > 0 ? (
                     <TonalChip>{t('限 {n} 模型', { n: item.allowedModels?.length || 0 })}</TonalChip>
                   ) : null}
+                  {item.maxConcurrent && item.maxConcurrent > 0 ? (
+                    <TonalChip
+                      tone={
+                        item.enabled !== false && (item.inFlight ?? 0) >= item.maxConcurrent
+                          ? 'warning'
+                          : 'neutral'
+                      }
+                    >
+                      {t('并发 {cur}/{max}', {
+                        cur: item.enabled !== false ? Math.max(0, item.inFlight ?? 0) : 0,
+                        max: item.maxConcurrent,
+                      })}
+                    </TonalChip>
+                  ) : null}
                   {item.usage?.exceeded ? (
                     <TonalChip tone='danger'>{t('已达上限')}</TonalChip>
                   ) : null}

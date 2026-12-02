@@ -82,6 +82,7 @@ mod report;
 mod cache_report;
 mod counts;
 mod filters_cache;
+mod origin_daily_cache;
 mod model_recency;
 mod routing;
 mod trace;
@@ -329,6 +330,7 @@ pub struct RequestStats {
     model_recency: Arc<model_recency::ModelRecency>,
     counts: counts::CountsCache,
     filters_cache: filters_cache::FilterOptionsCache,
+    origin_daily_cache: origin_daily_cache::OriginDailyCache,
 }
 
 impl RequestStats {
@@ -371,6 +373,7 @@ impl RequestStats {
             model_recency: Arc::new(model_recency::ModelRecency::default()),
             counts: counts::CountsCache::default(),
             filters_cache: filters_cache::FilterOptionsCache::new(),
+            origin_daily_cache: origin_daily_cache::OriginDailyCache::default(),
         }
     }
 
@@ -560,21 +563,31 @@ impl RequestStats {
         let loaded = {
             let guard = self.guard();
             self.with_conn(&guard, |conn| {
+                let has_local_direct = local_direct::has_local_direct_requests(conn);
                 let daily = match origin_filter {
-                    None => daily::select_daily_map(conn)?,
-                    Some(origin_val) => aggregate::select_daily_for_origin(conn, origin_val, range, custom)?,
+                    None => Arc::new(daily::select_daily_map(conn)?),
+                    Some(origin_val) if !has_local_direct => {
+                        if origin_val == record::ORIGIN_GATEWAY {
+                            Arc::new(daily::select_daily_map(conn)?)
+                        } else {
+                            Arc::new(std::collections::BTreeMap::new())
+                        }
+                    }
+                    Some(origin_val) => {
+                        let database = crate::server::db::query_cache_generation();
+                        self.origin_daily_cache.get_or_load(conn, database, origin_val)?
+                    }
                 };
                 // 四档命中率在 SQL 侧聚合（一次索引扫描出四组合计）
                 let cache_totals = sql::sum_cache_windows(conn, now, &windows, origin_filter)?;
                 // 报表侧排除模型测试（见 `select_summary_rows` 的说明）：
                 // 趋势图与排行回答的是「真实流量长什么样」
                 let entries = sql::select_summary_rows(conn, now - SUMMARY_WINDOW_MS, now, origin_filter)?;
-                let has_local_direct = local_direct::has_local_direct_requests(conn);
                 Ok((daily, cache_totals, entries, has_local_direct))
             })
         };
         let (daily, cache_totals, entries, has_local_direct) = loaded.unwrap_or_default();
-        let mut summary = summarize(&daily, &cache_totals, &entries, range, now, custom);
+        let mut summary = summarize(daily.as_ref(), &cache_totals, &entries, range, now, custom);
         if let Some(rows) = summary.get_mut("accounts").and_then(Value::as_array_mut) {
             let missing: Vec<String> = rows
                 .iter()
@@ -615,7 +628,7 @@ impl RequestStats {
             })
         });
         let mut sources = source_report::source_summary(
-            &daily,
+            daily.as_ref(),
             start,
             end,
             api_key,
@@ -874,6 +887,7 @@ impl RequestStats {
         }).is_some();
         if ok {
             self.filters_cache.invalidate();
+            self.origin_daily_cache.invalidate();
             crate::server::core::panel_events::notify_requests();
         }
         // 显式裁剪（启动 / 改保留期）之后重置节拍：下一次记账从新的一批开始。
@@ -989,6 +1003,7 @@ impl RequestStats {
         match outcome {
             Some(changed) if !changed.is_empty() => {
                 self.filters_cache.invalidate();
+                self.origin_daily_cache.invalidate();
                 crate::server::core::panel_events::notify_requests();
                 logging::log(
                 "[Stats]",
@@ -1059,6 +1074,9 @@ impl RequestStats {
         if only_if_unmarked && all_ok {
             let guard = self.guard();
             let _ = self.with_conn(&guard, mark_pricing_backfilled);
+        }
+        if any_updated {
+            self.origin_daily_cache.invalidate();
         }
         if any_updated || (only_if_unmarked && all_ok) {
             crate::server::core::panel_events::notify_requests();

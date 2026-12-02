@@ -4,6 +4,10 @@ export type UsageLimitMetric = 'tokens' | 'requests'
 export type UsageLimitMode = 'none' | UsageLimitMetric
 export type LimitPeriodKey = 'daily' | 'weekly' | 'monthly' | 'total'
 export type TokenUnit = 'unit' | 'wan' | 'yi'
+export type KeyStatusFilter = 'all' | 'enabled' | 'disabled' | 'limited'
+
+export const MAX_KEY_CONCURRENT = 10_000
+export const CONCURRENCY_PRESETS: readonly (number | null)[] = [null, 1, 3, 5, 10]
 
 export type KeyUsageLimit = {
   metric: UsageLimitMetric
@@ -38,6 +42,10 @@ export type KeyEntry = {
   createdAt?: number
   allowedProviders?: string[]
   allowedModels?: string[]
+  /** 同一时刻最多并发请求数；null 或 0 = 不限制 */
+  maxConcurrent?: number | null
+  /** 当前运行中的并发请求数 */
+  inFlight?: number
   usageLimit?: KeyUsageLimit | null
   usage?: KeyUsageSnapshot | null
 }
@@ -60,6 +68,7 @@ export type KeysBridge = {
     key?: string
     allowedProviders: string[]
     allowedModels: string[]
+    maxConcurrent?: number | null
     usageLimit?: KeyUsageLimit | null
   }): Promise<KeysPayload | null | undefined>
   updateKey(
@@ -69,6 +78,7 @@ export type KeysBridge = {
       enabled?: boolean
       allowedProviders?: string[]
       allowedModels?: string[]
+      maxConcurrent?: number | null
       usageLimit?: KeyUsageLimit | null
     },
   ): Promise<KeysPayload | null | undefined>
@@ -104,6 +114,7 @@ export type SharedWindow = {
     register(spec: {
       id: string
       label?: string
+      schemaVersion?: number
       columns: readonly ColumnDecl[]
       mount?: () => Element | null
       onChange?: () => void
@@ -139,6 +150,29 @@ export function providerLabel(id: string): string {
 
 export function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.map(item => String(item)) : []
+}
+
+export function isKeyRestricted(k: KeyEntry): boolean {
+  const hasProviders = Array.isArray(k.allowedProviders) && k.allowedProviders.length > 0
+  const hasModels = Array.isArray(k.allowedModels) && k.allowedModels.length > 0
+  const hasConcurrency = Boolean(k.maxConcurrent && k.maxConcurrent > 0)
+  const hasUsage = Boolean(
+    k.usageLimit && (k.usageLimit.daily || k.usageLimit.weekly || k.usageLimit.monthly || k.usageLimit.total),
+  )
+  return hasProviders || hasModels || hasConcurrency || hasUsage
+}
+
+export function generatePreviewKey(): string {
+  const bytes = new Uint8Array(16)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+  return `sk-a2a-${hex}`
 }
 
 export function tokenMultiplier(unit: TokenUnit): number {
@@ -200,11 +234,34 @@ export function periodFullLabel(period: LimitPeriodKey): string {
   }
 }
 
+export function formatKeyTimeShort(ms?: number): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return '—'
+  const date = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 export function formatResetTime(ms?: number): string {
   if (!ms || !Number.isFinite(ms)) return ''
   const date = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+export function parseMaxConcurrentDraft(
+  raw: string,
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, value: null }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num < 0) {
+    return { ok: false, error: t('最大并发必须是非负整数（0 或留空表示不限制）') }
+  }
+  if (num === 0) return { ok: true, value: null }
+  if (num > MAX_KEY_CONCURRENT) {
+    return { ok: false, error: t('最大并发不能超过 {max}', { max: formatExact(MAX_KEY_CONCURRENT) }) }
+  }
+  return { ok: true, value: num }
 }
 
 export type PeriodFieldDraft = {
