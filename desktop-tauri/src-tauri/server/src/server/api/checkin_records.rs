@@ -10,7 +10,7 @@
 //! records 按时间倒序。DELETE → `{success:true, removed}`（removed = 删除条数）。
 //!
 //! ── DELETE 的护栏（照抄 logs 的规则）────────────────────────
-//! 带任一筛选参数时只删命中的条目（与 GET 同一份过滤链 —— 界面上筛出什么
+//! 带生效的筛选参数时只删命中的条目（与 GET 同一份过滤链 —— 界面上筛出什么
 //! 就删什么）；清空全部必须**显式**带 `all=1`，不带的空请求给 400。护栏的
 //! 完整理由见 `api::logs_api::clear_logs`：筛选清空漏传参数曾经把全部日志
 //! 删掉，用多一个参数把这类事故变成一条 400。
@@ -84,14 +84,60 @@ pub async fn clear_records(
                 "未指定筛选条件：要清空全部签到记录请显式带 all=1",
             );
         }
-        let removed = checkin_records::clear_all().unwrap_or(0);
-        crate::server::logging::log("[Checkin]", &format!("签到记录已全部清空（{removed} 条）"));
-        return ok_json(json!({ "success": true, "removed": removed }));
+        return all_cleared_response(checkin_records::clear_all());
     }
     match checkin_records::clear_where(&query) {
         Some(removed) => ok_json(json!({ "success": true, "removed": removed })),
         // 库不可用：删没删得掉说不清，如实报错（查询侧降级为空表是安全的，
         // 删除侧降级会谎报成功）
         None => crate::server::errors::management_error(500, "签到记录删除失败（库不可用）"),
+    }
+}
+
+/// `all=1` 全清的响应。`clear_all` 给 `None` 表示库不可用：一条都没删，
+/// 如实回 500（与筛选删除分支同一口径）—— 回 200 会让调用方以为历史已清空。
+fn all_cleared_response(removed: Option<usize>) -> Response {
+    match removed {
+        Some(removed) => {
+            crate::server::logging::log("[Checkin]", &format!("签到记录已全部清空（{removed} 条）"));
+            ok_json(json!({ "success": true, "removed": removed }))
+        }
+        None => crate::server::errors::management_error(500, "签到记录清空失败（库不可用）"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! `DELETE /api/checkin-records?all=1` 的响应映射（[`all_cleared_response`]）。
+    //!
+    //! 台账句柄是进程级单例，用例驱动不了 handler（也没法稳定造出「库不可用」），
+    //! 所以钉在「`clear_all` 的结果 → 响应」这一步上。
+
+    use axum::http::StatusCode;
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    async fn body_of(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    /// 库不可用时一条都没删：必须如实报错，不能回「已全部清空」。
+    #[tokio::test]
+    async fn clear_guard_unavailable_db_is_an_error() {
+        let response = all_cleared_response(None);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body_of(response).await["success"], json!(false));
+    }
+
+    /// 库可用时照常回报删除条数。
+    #[tokio::test]
+    async fn clear_guard_reports_removed_count() {
+        let response = all_cleared_response(Some(3));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_of(response).await["data"]["removed"], json!(3));
     }
 }

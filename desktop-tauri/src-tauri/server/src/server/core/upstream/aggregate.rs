@@ -24,15 +24,12 @@ use std::sync::Arc;
 use futures::StreamExt;
 use serde_json::{json, Map, Value};
 
+use crate::server::core::protocol::{LINE_TOO_LONG_MESSAGE, MAX_LINE_BYTES};
 use crate::server::errors::GatewayError;
 
 use super::cancellation;
 use super::sse::{is_newline_keepalive, FramePolicy, ModelRewrite};
 use super::usage::RequestTelemetry;
-
-/// 流式读取的上限保护：单条 SSE 行长度（解析失败的行会原样丢掉，
-/// 但不能让一条畸形行把内存吃满）
-const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 /// 聚合后的完整响应 + 调试用的 chunk 计数
 pub struct AggregatedCompletion {
@@ -178,7 +175,7 @@ async fn aggregate_frame_stream_inner(
             acc.consume_line(&line, &telemetry)?;
         }
         if buffer.len() > MAX_LINE_BYTES {
-            return Err(GatewayError::with_status(502, "上游返回的单行数据过大，已中断"));
+            return Err(GatewayError::with_status(502, LINE_TOO_LONG_MESSAGE));
         }
     }
     // 尾行（上游没以换行结尾）
@@ -625,5 +622,22 @@ mod tests {
         // 两条路径口径必须一致：同一个请求要不要流式，正文不该长得不一样
         assert_eq!(fold(false), "A\n B", "关掉时照旧逐字拼接");
         assert_eq!(fold(true), "A B", "开启时非流式客户端也拿不到那一记换行");
+    }
+
+    /// 非流式聚合器对「单行超过上限」的结论：502。流式路径的断流收尾（错误帧 +
+    /// `[DONE]`、同一条文案）就是与它对齐的 —— 两条路径对同一条上游流不该有不同结论。
+    #[tokio::test]
+    async fn an_oversized_line_is_rejected_with_502_at_the_line_buffer_limit() {
+        let oversized = bytes::Bytes::from(vec![b'a'; MAX_LINE_BYTES + 1]);
+        let frames = futures::stream::iter(vec![Ok::<_, std::io::Error>(oversized)]);
+        let result =
+            aggregate_frame_stream(Box::pin(frames), Arc::new(RequestTelemetry::new()), FramePolicy::default()).await;
+        match result {
+            Err(error) => {
+                assert_eq!(error.status_code, 502);
+                assert_eq!(error.message, "上游返回的单行数据过大，已中断");
+            }
+            Ok(_) => panic!("单行超过上限的流不能被聚合成成功的补全"),
+        }
     }
 }

@@ -1,3 +1,17 @@
+use std::sync::{atomic::AtomicBool, Arc};
+
+use serde_json::json;
+
+use crate::server::ServerState;
+use crate::server::config;
+use crate::server::core::{
+    account_store::AccountStore, auth::AuthService, auto_checkin::AutoCheckin,
+    billing::BillingService, login::LoginService, update::UpdateManager,
+    upstream::UpstreamService,
+};
+use crate::server::db::Db;
+use crate::server::request_stats::{RequestStats, Retention};
+
 use super::{terminal, RecordContext, RecordingStream, TerminalFrames, TerminalScan};
 
 mod recording;
@@ -160,4 +174,92 @@ fn empty_terminal_table_never_retains_response_bytes() {
     assert!(!scan.push(UNSPACED_DONE.as_bytes()));
     assert!(!scan.seen);
     assert!(scan.window.is_empty());
+}
+
+// ─── 请求体 model 的长度上限 ─────────────────────────────────
+
+/// 一个只带临时库的服务状态：没有账号、没有自定义提供商，模型目录是空的。
+///
+/// 只能在 `test_support::isolated` 给出的隔离进程里建（配置快照是进程级状态）。
+fn isolated_state() -> (tempfile::TempDir, ServerState) {
+    crate::server::logging::process_started_at();
+    let dir = tempfile::tempdir().expect("创建临时目录失败");
+    let db = Db::open(&dir.path().join("agent2api.db")).expect("打开库失败");
+    config::init(Some(db.clone()));
+    let store = AccountStore::with_db(Some(db.clone()));
+    let auth = AuthService::new(store.clone());
+    let billing = BillingService::new(auth.clone());
+    let state = ServerState {
+        port: 0,
+        panel_port: None,
+        host: "127.0.0.1".parse().unwrap(),
+        local_panel: false,
+        config_dir: dir.path().to_path_buf(),
+        ui_dir: None,
+        ui_assets: None,
+        login: LoginService::new(store.clone()),
+        upstream: UpstreamService::new(store.clone(), auth.clone()),
+        auto_checkin: AutoCheckin::new(store.clone(), billing.clone()),
+        update: UpdateManager::new(dir.path().join("updates")),
+        store,
+        auth,
+        billing,
+        request_stats: Arc::new(RequestStats::with_db(Some(db.clone()), Retention::default)),
+        advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(db.clone())),
+        panel_events_stop: tokio_util::sync::CancellationToken::new(),
+        db: Some(db),
+        upgrade_pending: Arc::new(AtomicBool::new(false)),
+        startup_maintenance: Arc::new(AtomicBool::new(false)),
+    };
+    (dir, state)
+}
+
+#[test]
+fn model_length_over_limit_is_rejected_with_400() {
+    crate::test_support::isolated(
+        concat!(module_path!(), "::model_length_over_limit_is_rejected_with_400"),
+        || {
+            let (_dir, state) = isolated_state();
+            let mut payload = json!({ "model": "m".repeat(257) });
+            let error = super::resolve_model(&state, &mut payload, None)
+                .expect_err("超过 256 个字符的模型名应在模型解析入口被拒");
+            assert_eq!(error.http_status().as_u16(), 400);
+        },
+    );
+}
+
+#[test]
+fn model_length_at_limit_passes_through() {
+    crate::test_support::isolated(
+        concat!(module_path!(), "::model_length_at_limit_passes_through"),
+        || {
+            let (_dir, state) = isolated_state();
+            let at_limit = "m".repeat(256);
+            let mut payload = json!({ "model": at_limit });
+            let resolved = super::resolve_model(&state, &mut payload, None)
+                .expect("恰好 256 个字符的模型名不应被长度上限拒绝");
+            // 隔离环境里一家可用提供商都没有：未知名字不会被目录否掉
+            // （`resolve_model` 说明里的第二条例外），于是临界值应当原样通过
+            assert_eq!(resolved, at_limit);
+        },
+    );
+}
+
+#[test]
+fn model_length_rejection_does_not_echo_the_name() {
+    crate::test_support::isolated(
+        concat!(module_path!(), "::model_length_rejection_does_not_echo_the_name"),
+        || {
+            let (_dir, state) = isolated_state();
+            let over_limit = "m".repeat(257);
+            let mut payload = json!({ "model": over_limit });
+            let error = super::resolve_model(&state, &mut payload, None)
+                .expect_err("超过 256 个字符的模型名应在模型解析入口被拒");
+            // 这条摘要会原样进请求日志的 error 列：不能把被拒的名字再抄一遍
+            assert!(
+                !error.message.contains(over_limit.as_str()),
+                "拒绝文案不应回显超长的模型名"
+            );
+        },
+    );
 }

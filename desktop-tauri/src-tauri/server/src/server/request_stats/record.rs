@@ -37,6 +37,21 @@ pub const MAX_RAW_ROWS: usize = 1000;
 pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 500;
 
+/// 模型名的长度上限（字符数）。
+///
+/// 两处用同一个数，缺一不可：
+///   - **入口**：请求体的 `model` 超过它直接 400（`api::pipeline::resolve_model`），
+///     不进路由组 / 目录 / 相近模型提示（后者是 O(n·m) 的编辑距离），也不往转发层送；
+///   - **入库**：没走那道门的写入方（本机直连采集、插件上报的用量……）由
+///     `NewRequestEntry::normalize` 截到它。
+///
+/// 为什么必须有：网关面关了 `DefaultBodyLimit`，而 `model` 原样进 `requests` 的
+/// 两个名列与当天聚合行 —— 没有上限时，一条被拒的请求也能把任意长的串写进统计库，
+/// 此后每次记账都要把带着它的聚合行整行读出再写回。256 与
+/// `config::routing_profiles::normalize_model` 的模型名上限同值；真实模型 id 一般
+/// 几十个字符（自定义提供商的模型 id 上限是 128，见 `core::custom_providers`）。
+pub const MAX_MODEL_CHARS: usize = 256;
+
 /// 一条请求日志。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RequestEntry {
@@ -541,6 +556,22 @@ pub struct NewRequestEntry {
     pub decode_ms: Option<i64>,
 }
 
+/// 把模型名截到 `MAX_MODEL_CHARS` 个字符以内（没超限零拷贝借用）。
+///
+/// 按字符而不是字节截：切在多字节字符中间会 panic，而 release 是 `panic=abort`；
+/// 用 `.chars().nth(MAX_MODEL_CHARS)` 判定长度可在超长串上立即短路，不必扫描全串。
+pub(super) fn clamp_model_cow(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().nth(MAX_MODEL_CHARS).is_none() {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(text.chars().take(MAX_MODEL_CHARS).collect())
+    }
+}
+
+fn clamp_model_name(text: &str) -> String {
+    clamp_model_cow(text).into_owned()
+}
+
 impl NewRequestEntry {
     /// 用最少的必填项起头，其余字段直接改结构体字段补 ——
     /// 记账点早期可能只有模型/状态码，token 数要等上游响应解包后才有。
@@ -660,7 +691,9 @@ impl NewRequestEntry {
             ts,
             // 关联 id 透传（trim 的理由同 provider）：空串 = 没生成 / 旧行
             id: self.id.trim().to_string(),
-            model: self.model,
+            // 三个模型名列夹到 MAX_MODEL_CHARS：入口那道 400 管不到的写入方
+            // 也走这里，统计库里不留超长的名字
+            model: clamp_model_name(&self.model),
             account_id: self.account_id,
             account_name: self.account_name,
             status: self.status,
@@ -678,8 +711,8 @@ impl NewRequestEntry {
             provider,
             // 双名透传（trim 的理由与 provider 相同：空白不该造出一个
             // 「看起来不同的名字」）；空串语义 = 没有点名 / 没有发出去
-            client_model: self.client_model.trim().to_string(),
-            upstream_model: self.upstream_model.trim().to_string(),
+            client_model: clamp_model_name(self.client_model.trim()),
+            upstream_model: clamp_model_name(self.upstream_model.trim()),
             // 两个等级列同一口径：trim 后透传，空串 = 没有等级
             client_reasoning: self.client_reasoning.trim().to_string(),
             upstream_reasoning: self.upstream_reasoning.trim().to_string(),
@@ -990,6 +1023,116 @@ impl DailyEntry {
             cost_usd: 0.0,
             unpriced_requests: 0,
         }
+    }
+
+    /// 把模型维度夹回有界：当天总表与每把 Key 的分表各过一遍 [`bound_model_accum`]。
+    ///
+    /// 由 `aggregate::fold_into_daily` 在每条明细累加完之后调用 —— 那是聚合行在
+    /// 运行期唯一的累加入口（记账、整行重算、各路回填都从它走）。不经它直接写
+    /// 聚合行的只有一次性导入旧聚合文件、以及按明细重建后的回写，两者的输入要么
+    /// 是历史数据、要么已经过这里。
+    pub(super) fn bound_model_lists(&mut self) {
+        bound_model_accum(&mut self.model_tokens);
+        for key in &mut self.api_key_stats {
+            bound_model_accum(&mut key.models);
+        }
+    }
+}
+
+/// 一张按模型累计的表（当天的 `model_tokens`、每把 Key 的 `models` 分表）的条目上限。
+///
+/// 这张表每遇到一个**新名字**就长一条，而名字来自请求体。200 与筛选下拉的候选
+/// 上限（`MAX_FILTER_OPTIONS`）同口径：真实使用的模型名在几十个量级。
+const MAX_MODEL_ENTRIES: usize = 200;
+
+/// 同一张表序列化后的字节预算。
+///
+/// 条数没到上限，长名字一样能把一列撑大（名字上限 256 个字符，汉字是 3 字节）。
+/// 聚合行每次记账都要整行读出、累加、再整行写回，这两个数就是那笔开销的上界。
+const MAX_MODEL_TOKENS_BYTES: usize = 64 * 1024;
+
+/// 超出上限的条目并入的桶。
+const OVERFLOW_MODEL: &str = "其他";
+
+/// 「其他」桶连同数组括号在内序列化后的字节上界（键名、标点与四个数值合计不到 160）。
+const OVERFLOW_BUCKET_BYTES: usize = 256;
+
+/// 一个模型条目序列化后的字节**上界**：键名与标点 65 字节、四个数值最多 84 字节，
+/// 模型名每个字符转义后最多 6 字节（`\u00XX`）—— 留出余量按
+/// `160 + 6 × 名字字节数` 估，外加数组括号与逗号。
+///
+/// 只用来让记账热路径免掉一次序列化：上界没过预算的表一定装得下。
+fn model_accum_ceiling(list: &[ModelAccum]) -> usize {
+    list.iter().map(|item| item.model.len() * 6 + 160).sum::<usize>() + list.len() + 1
+}
+
+/// 把一张按模型累计的表夹回有界。
+///
+/// 条数与序列化字节数都没超限就原样返回（记账每次都走这里，常态下一次序列化都
+/// 不做；表里已带「其他」桶时允许 `MAX_MODEL_ENTRIES + 1` 条，避免触发归并后当日
+/// 后续每次正常请求都重复重排）。超了则先摘出已有的「其他」桶，再将真实模型按
+/// 「有真实 token 消耗优先 → 请求数 → token 数降序、名字升序」排一遍 —— 避免
+/// 大量 0-token 的 400/404 失败请求挤占名额 —— 保留排在前面、装得下的那些，其余
+/// 四个累计字段一并归入「其他」桶，各维之和仍等于总量。
+pub(super) fn bound_model_accum(list: &mut Vec<ModelAccum>) {
+    let has_overflow = list.iter().any(|item| item.model == OVERFLOW_MODEL);
+    let max_entries = MAX_MODEL_ENTRIES + usize::from(has_overflow);
+    if list.len() <= max_entries
+        && (model_accum_ceiling(list) <= MAX_MODEL_TOKENS_BYTES
+            || serde_json::to_vec(list).is_ok_and(|bytes| bytes.len() <= MAX_MODEL_TOKENS_BYTES))
+    {
+        return;
+    }
+    let mut overflow = ModelAccum {
+        model: OVERFLOW_MODEL.to_string(),
+        requests: 0,
+        tokens: 0,
+        cost_usd: 0.0,
+        unpriced_requests: 0,
+    };
+    let mut has_bucket_data = false;
+    let mut idx = 0;
+    while idx < list.len() {
+        if list[idx].model == OVERFLOW_MODEL {
+            let existing = list.swap_remove(idx);
+            overflow.requests += existing.requests;
+            overflow.tokens += existing.tokens;
+            overflow.cost_usd += existing.cost_usd;
+            overflow.unpriced_requests += existing.unpriced_requests;
+            has_bucket_data = true;
+        } else {
+            idx += 1;
+        }
+    }
+    list.sort_by(|left, right| {
+        (right.tokens > 0)
+            .cmp(&(left.tokens > 0))
+            .then(right.requests.cmp(&left.requests))
+            .then(right.tokens.cmp(&left.tokens))
+            .then(left.model.cmp(&right.model))
+    });
+    // 字节数只算保留候选（排序后的前 MAX_MODEL_ENTRIES 个）：让位的那一段不参与预算
+    let sizes: Vec<usize> = list
+        .iter()
+        .take(MAX_MODEL_ENTRIES)
+        .map(|item| serde_json::to_vec(item).map_or(0, |bytes| bytes.len()))
+        .collect();
+    // 保留前 `keep` 个，其余并入「其他」；字节预算按「保留条目 + 桶 + 两者之间的逗号」算
+    let mut keep = MAX_MODEL_ENTRIES.min(list.len());
+    let mut used: usize = sizes[..keep].iter().sum();
+    while keep > 0 && used + keep + OVERFLOW_BUCKET_BYTES > MAX_MODEL_TOKENS_BYTES {
+        keep -= 1;
+        used -= sizes[keep];
+    }
+    for item in list.drain(keep..) {
+        overflow.requests += item.requests;
+        overflow.tokens += item.tokens;
+        overflow.cost_usd += item.cost_usd;
+        overflow.unpriced_requests += item.unpriced_requests;
+        has_bucket_data = true;
+    }
+    if has_bucket_data {
+        list.push(overflow);
     }
 }
 

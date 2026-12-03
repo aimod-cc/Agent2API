@@ -326,14 +326,13 @@ pub struct Query {
 }
 
 impl Query {
-    /// 是否带了任一筛选条件（DELETE 的护栏判据：一个都没带 = 全清）
+    /// 是否带了**进得了 WHERE** 的筛选条件（DELETE 的护栏判据：一个都没带 = 全清）。
+    ///
+    /// 直接拿 `clause` 的结果来判断，护栏与实际生效的条件不可能漂移：`kind`
+    /// 传三档之外的值（移动端下拉里就有 keepalive / travel / plugin）时 `clause`
+    /// 不认、不进 WHERE，这样的请求走 `clear_where` 就是整表删除。
     pub fn has_filters(&self) -> bool {
-        self.outcome.as_deref().is_some_and(|text| !text.is_empty())
-            || self.kind.as_deref().is_some_and(|text| !text.is_empty())
-            || self.provider.as_deref().is_some_and(|text| !text.is_empty())
-            || self.keyword.as_deref().is_some_and(|text| !text.is_empty())
-            || self.start.is_some()
-            || self.end.is_some()
+        !self.clause().0.is_empty()
     }
 
     /// 拼 WHERE 子句与原生类型参数（查询与删除共用同一份过滤链 —— 「筛出什么就删什么」）
@@ -527,4 +526,55 @@ pub fn clear_where(query: &Query) -> Option<usize> {
 pub fn clear_all() -> Option<usize> {
     let db = database()?;
     db.with_mut(|conn| conn.execute("DELETE FROM checkin_records", []).ok()).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    //! `DELETE /api/checkin-records` 的护栏判据（[`Query::has_filters`]）。
+    //!
+    //! 台账句柄是进程级单例（模块顶上的 `DB`），用例驱动不了 handler，所以钉在
+    //! 判据本身上。护栏与真正进 WHERE 的条件必须是同一份：凡是「带着参数却一条
+    //! 都筛不掉」的请求，走 `clear_where` 就是整表删除。
+
+    use super::*;
+
+    fn query_with_kind(kind: &str) -> Query {
+        Query {
+            kind: Some(kind.to_string()),
+            ..Default::default()
+        }
+    }
+
+    /// `kind` 不在三档之内（移动端的下拉里就有 keepalive / travel / plugin）：
+    /// `clause` 不认这个值、不进 WHERE，删除就是整表 —— 必须回到 `all=1` 那道门。
+    #[test]
+    fn clear_guard_unknown_kind_is_not_a_filter() {
+        assert!(
+            !query_with_kind("keepalive").has_filters(),
+            "kind=keepalive 进不了 WHERE，不带 all=1 时必须被护栏拦下"
+        );
+    }
+
+    /// 只剩空白的 `kind`：`clause` trim 之后当没筛，护栏不能因为原串非空就放行。
+    #[test]
+    fn clear_guard_blank_kind_is_not_a_filter() {
+        assert!(
+            !query_with_kind("   ").has_filters(),
+            "纯空白的 kind 进不了 WHERE，不带 all=1 时必须被护栏拦下"
+        );
+    }
+
+    /// 三档已知的 `kind` 照常算筛选（「筛出什么删什么」不受影响）。
+    #[test]
+    fn clear_guard_known_kinds_are_filters() {
+        for kind in ["manual", "schedule", "makeup"] {
+            assert!(query_with_kind(kind).has_filters(), "kind={kind} 应算筛选");
+        }
+    }
+
+    /// 不带任何筛选 = 全清，必须显式 `all=1`。
+    #[test]
+    fn clear_guard_empty_query_is_not_filtered() {
+        assert!(!Query::default().has_filters());
+    }
 }

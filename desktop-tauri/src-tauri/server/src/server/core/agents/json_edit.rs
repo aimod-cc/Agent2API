@@ -110,6 +110,17 @@ fn identity(value: &Value) -> Option<String> {
     ) {
         return serde_json::to_string(&(provider, model)).ok();
     }
+    if value.get("providerId").is_none()
+        && value.get("id").is_none()
+        && value.get("modelId").is_none()
+    {
+        if let (Some(vendor), Some(name)) = (
+            value.get("vendor").and_then(Value::as_str),
+            value.get("name").and_then(Value::as_str),
+        ) {
+            return serde_json::to_string(&(vendor, name)).ok();
+        }
+    }
     value
         .get("providerId")
         .or_else(|| value.get("id"))

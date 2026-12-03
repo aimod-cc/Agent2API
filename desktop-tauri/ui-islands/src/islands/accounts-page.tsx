@@ -18,7 +18,7 @@ import { isDesktopAccount, providerOf, supportsUsage } from './accounts-domain'
 import { ACCOUNT_COLUMNS, bindColumnGrips, columnWidths, tableMinWidth } from './accounts-columns'
 import {
   allAccounts, accountUsageRevision, accountBalanceRevision, bump, clearFilter, dismissUsageBatch,
-  ensureProxyPoolOptions, failedUsageAccountIds, filterActive, getStore, groupSortRules, groupView,
+  ensureProxyPoolOptions, failedUsageAccountIds, filterActive, findAccount, getStore, groupSortRules, groupView,
   hiddenAccounts, installAccountsApi, normalizeProviderFilter, openBatchDialog, providerSummaryList,
   queryAllUsage, queryFailedUsage, querySelectedUsage, cancelAllUsage, refreshList, reorderQueue,
   seats, segmentCounts, setAllGroupsCollapsed, setAllPicked, setProviderFilter, setSearchFilter,
@@ -160,10 +160,10 @@ function AccountsPage() {
   const anyUsageInflight = store.usageBusy || store.usageInflight.size > 0
   const selectedUsageIds = React.useMemo(
     () => [...store.selected].filter(id => {
-      const account = all.find(item => item.id === id)
+      const account = findAccount(id)
       return Boolean(account && supportsUsage(account) && account.available !== false)
     }),
-    [store.selected, all],
+    [store.selected, all, listRevision],
   )
   const counts = (accountList.data?.counts as Record<string, number> | undefined) || localCounts
   const groups = React.useMemo(() => {

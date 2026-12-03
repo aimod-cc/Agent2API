@@ -214,6 +214,12 @@ impl AccountStore {
         self.snapshot(&state, Visibility::UserFacing)
     }
 
+    /// 按 id 读取并投影单条账号的公开形态（不做展示过滤，供维护快照复用）。
+    pub(crate) fn public_account_snapshot(&self, id: &str) -> Option<Value> {
+        let record = self.read_record(id)?;
+        Some(self.public_account(&record))
+    }
+
     /// 全部账号 proxy 指向的池条目 id 集合（去重）。
     ///
     /// 判据是 `proxy.source == "pool"`（**落库的原始形态**，`normalize_account_proxy`

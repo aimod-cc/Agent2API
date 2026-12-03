@@ -2673,7 +2673,9 @@ pub fn shim_js() -> &'static str {
       return Promise.reject(new Error(SHELL_UNAVAILABLE + '：浏览器里没有应用窗口'));
     },
     windowIsMaximized: function () { return Promise.resolve(false); },
+    windowIsHidden: function () { return Promise.resolve(false); },
     onWindowResize: function () { return function () {}; },
+    onWindowVisibilityChange: function () { return function () {}; },
 
     // ── 应用设置与账号导入导出 ──
     getAppSettings: function () { return invokeShell('get_app_settings'); },

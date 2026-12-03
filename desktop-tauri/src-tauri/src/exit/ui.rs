@@ -53,6 +53,7 @@ pub(super) fn error(app: &AppHandle, shared: &Arc<Coordinator>, message: &'stati
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
+                crate::sync_window_visibility(&app_dialog, false);
             }
             // 托盘启动没有窗口时也可直接显示原生提示，不为错误再建一份WebView。
             let done = owner.clone();

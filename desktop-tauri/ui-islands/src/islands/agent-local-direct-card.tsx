@@ -77,6 +77,7 @@ function fallbackAgentIcon(id: string): { src: string; full: boolean } {
   if (key.includes('gemini')) return { src: 'assets/agents/gemini-cli.svg', full: true }
   if (key.includes('opencode')) return { src: 'assets/agents/opencode.svg', full: true }
   if (key.includes('cline')) return { src: 'assets/agents/cline.png', full: true }
+  if (key.includes('copilot') || key.includes('vscode')) return { src: 'assets/agents/vscode-copilot.svg', full: true }
   return { src: '', full: false }
 }
 

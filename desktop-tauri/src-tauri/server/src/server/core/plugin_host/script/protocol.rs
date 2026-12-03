@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use crate::server::core::protocol::{
     anthropic_outbound::ChatFromAnthropicStream, responses_outbound::ChatFromResponsesStream,
     antigravity_stream::ChatFromAntigravityStream,
-    SseLineBuffer,
+    SseLineBuffer, LINE_TOO_LONG_MESSAGE,
 };
 
 enum Machine {
@@ -112,6 +112,14 @@ pub fn push(params: &Value) -> Result<Value, proto::WireError> {
         .map_err(|_| error("脚本响应编码无效"))?;
     let finish = params["finish"].as_bool().unwrap_or(false);
     let mut events = item.lines.push(&bytes);
+    // 单行超过上限（见 `protocol::MAX_LINE_BYTES`）：行缓冲已丢弃滞留的半行，这条流
+    // 不可能再完整。分片编码后最大 96 KiB（解码后 72 KiB），超限的那一片里不可能还
+    // 夹着完整的行（夹着的话剩下的半行远到不了上限），所以先于 events 判定不丢东西。
+    // 按资源上限终止并移除会话（与下面 4 MiB 的输出上限同一处置），不截断后继续解析。
+    if item.lines.overflowed() {
+        items.remove(id);
+        return Err(proto::WireError::with_code(LINE_TOO_LONG_MESSAGE, "plugin_resource_limit"));
+    }
     if finish {
         events.extend(item.lines.finish());
     }
@@ -204,5 +212,58 @@ pub fn clear() {
     if let Ok(mut items) = conversions().lock() {
         // Wasm 转换器归各自 Context 持有，不随独立脚本宿主重载而释放。
         items.retain(|id, _| id.starts_with("wasm-"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::protocol::MAX_LINE_BYTES;
+
+    /// 单片大小：远低于 `push` 的 96 KiB 分片上限，所以每一片单独看都合法。
+    const PIECE_BYTES: usize = 64 * 1024;
+
+    /// 一次 `script.stream.push` 的参数：`data` 是 base64 后的原始分片
+    fn chunk(id: &str, bytes: &[u8]) -> Value {
+        json!({ "id": id, "data": base64::engine::general_purpose::STANDARD.encode(bytes) })
+    }
+
+    fn open_anthropic_conversion() -> String {
+        open(&json!({ "protocol": "anthropic" }))
+            .expect("开一个 Anthropic 协议的响应转换")["id"]
+            .as_str()
+            .expect("open 必须回会话 id")
+            .to_string()
+    }
+
+    /// 单行上限的边界：分片累计到**恰好**等于上限、全程不带换行，转换照常接受 ——
+    /// 上限只拦「超了」，不能把贴着上限的合法流一并拦掉。
+    #[test]
+    fn script_conversion_accepts_a_half_line_at_exactly_the_line_buffer_limit() {
+        let id = open_anthropic_conversion();
+        let piece = vec![b'a'; PIECE_BYTES];
+        for _ in 0..(MAX_LINE_BYTES / PIECE_BYTES) {
+            assert!(push(&chunk(&id, &piece)).is_ok(), "半行恰好等于上限：每一片都该被接受");
+        }
+        close(&json!({ "id": id }));
+    }
+
+    /// 半行超过上限：转换以资源上限错误终止、会话随之移除 —— 不截断后继续解析。
+    #[test]
+    fn script_conversion_fails_with_a_resource_limit_at_the_line_buffer_limit() {
+        let id = open_anthropic_conversion();
+        let piece = vec![b'a'; PIECE_BYTES];
+        let mut sent = 0usize;
+        let mut outcome = Ok(json!({}));
+        while sent <= MAX_LINE_BYTES {
+            outcome = push(&chunk(&id, &piece));
+            sent += PIECE_BYTES;
+        }
+        let error = outcome.expect_err("半行超过上限：这一次 push 必须被拒绝");
+        assert_eq!(error.code.as_deref(), Some("plugin_resource_limit"));
+        assert_eq!(error.message, "上游返回的单行数据过大，已中断");
+        // 会话已移除：之后再推，报的是「会话已结束」，而不是同一条超限错误
+        let after = push(&chunk(&id, b"x")).expect_err("转换已终止：会话不该还留着");
+        assert_eq!(after.message, "脚本响应转换会话已结束");
     }
 }

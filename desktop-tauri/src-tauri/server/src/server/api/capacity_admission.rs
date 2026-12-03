@@ -107,6 +107,17 @@ pub async fn admit(mut request: Request, next: Next) -> Response {
     }
     let class = match request.uri().path() {
         "/v1/chat/completions" | "/v1/responses" | "/v1/messages" => Class::Request,
+        // count_tokens 与工具端点同样把请求体整包读进内存：一样占并发票、记内存
+        // 预算，否则它们绕过全部容量治理（路径与 `gateway_router` 的登记对应）。
+        // `/mcp/vision` 不在此列：它内部用 HTTP 回调本机的 `/v1/chat/completions`
+        // 做视觉分析，那一跳已经过这里的准入；外层再占一张，一次视觉分析就要两张
+        // 并发票（`对话并发` 设为 1 时会等到排队超时）。外层只挂请求体上限。
+        "/v1/messages/count_tokens"
+        | "/skill/web-search/search"
+        | "/skill/web-search/fetch"
+        | "/api/web-search/search"
+        | "/api/web-search/fetch"
+        | "/mcp/web-search" => Class::Request,
         "/v1/images/generations" | "/v1/images/edits" => Class::ImageRequest,
         _ => return next.run(request).await,
     };

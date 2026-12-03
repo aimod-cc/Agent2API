@@ -19,6 +19,12 @@ pub const MCP_MODERN_VERSION: &str = "2026-07-28";
 pub const MCP_LEGACY_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 pub const MCP_LIST_TTL_MS: u64 = 3_600_000;
 
+/// 一个批量请求（JSON-RPC 数组）最多带几条消息。
+///
+/// 每条 `tools/call` 自身还能带 10 条查询或网址，不设上限时一个请求就能放大成
+/// 成千上万次付费上游调用；8 条足够真实的批量用法。
+pub const MAX_BATCH_REQUESTS: usize = 8;
+
 pub const PARSE_ERROR: i64 = -32700;
 pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
@@ -340,6 +346,14 @@ pub async fn dispatch(
         return Some(rpc_error(Value::Null, PARSE_ERROR, "Request body must be a JSON-RPC 2.0 message"));
     }
     let messages: Vec<&Value> = match body {
+        // 整批按一条无效请求回（JSON-RPC 2.0：批量本身不合法时只回一个错误对象），一条都不执行
+        Value::Array(items) if items.len() > MAX_BATCH_REQUESTS => {
+            return Some(rpc_error(
+                Value::Null,
+                INVALID_REQUEST,
+                format!("A batch must contain at most {MAX_BATCH_REQUESTS} requests"),
+            ));
+        }
         Value::Array(items) => items.iter().collect(),
         other => vec![other],
     };
@@ -356,5 +370,133 @@ pub async fn dispatch(
         Some(Value::Array(responses))
     } else {
         Some(responses.remove(0))
+    }
+}
+
+#[cfg(test)]
+mod body_limit_tests {
+    //! MCP 批量条数上限的回归用例。
+    //!
+    //! 用 `ping` 探批量：它不碰上下文里的存储、配置与网络，响应只取决于分发本身，
+    //! 所以整组用例不需要任何上游。
+
+    use super::*;
+    use crate::server::{
+        config,
+        core::{
+            account_store::AccountStore,
+            auth::AuthService,
+            auto_checkin::AutoCheckin,
+            billing::BillingService,
+            login::LoginService,
+            update::UpdateManager,
+            upstream::UpstreamService,
+        },
+        db::Db,
+        request_stats::{RequestSource, RequestStats, Retention},
+        ServerState,
+    };
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    /// `ping` 用不到上下文里的任何东西，但 `McpRequestContext` 按值带着整份
+    /// `ServerState`，只能照 `keys_api` / `native_gateway_tests` 的写法搭一份最小的。
+    fn context() -> (McpRequestContext, tempfile::TempDir) {
+        let directory = tempfile::tempdir().expect("创建临时目录失败");
+        let db = Db::open(&directory.path().join("agent2api.db")).expect("打开库失败");
+        config::init(Some(db.clone()));
+        let store = AccountStore::with_db(Some(db.clone()));
+        let auth = AuthService::new(store.clone());
+        let billing = BillingService::new(auth.clone());
+        let state = ServerState {
+            port: 0,
+            panel_port: None,
+            host: "127.0.0.1".parse().unwrap(),
+            local_panel: false,
+            config_dir: directory.path().to_path_buf(),
+            ui_dir: None,
+            ui_assets: None,
+            login: LoginService::new(store.clone()),
+            upstream: UpstreamService::new(store.clone(), auth.clone()),
+            auto_checkin: AutoCheckin::new(store.clone(), billing.clone()),
+            update: UpdateManager::new(directory.path().join("updates")),
+            store,
+            auth,
+            billing,
+            request_stats: Arc::new(RequestStats::with_db(Some(db.clone()), Retention::default)),
+            advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(db.clone())),
+            panel_events_stop: tokio_util::sync::CancellationToken::new(),
+            db: Some(db),
+            upgrade_pending: Arc::new(AtomicBool::new(false)),
+            startup_maintenance: Arc::new(AtomicBool::new(false)),
+        };
+        let context = McpRequestContext {
+            base_url: String::new(),
+            store: state.store().clone(),
+            scope: None,
+            key_source: None,
+            state,
+            source: RequestSource::default(),
+            owner: String::new(),
+        };
+        (context, directory)
+    }
+
+    fn ping_batch(count: usize) -> Value {
+        Value::Array(
+            (1..=count)
+                .map(|id| json!({ "jsonrpc": "2.0", "id": id, "method": "ping" }))
+                .collect(),
+        )
+    }
+
+    /// 批量超过上限：整批按一条无效请求回，一条都不执行。
+    #[test]
+    fn body_limits_mcp_rejects_batch_over_cap() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_mcp_rejects_batch_over_cap"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (context, _directory) = context();
+                    let response = dispatch(
+                        &ping_batch(MAX_BATCH_REQUESTS + 1),
+                        McpServerKind::WebSearch,
+                        &context,
+                    )
+                    .await
+                    .expect("超限的批量应返回整包的错误响应");
+                    assert!(
+                        response.is_object(),
+                        "超限的批量应回单个错误对象，而不是逐条响应的数组：{response}"
+                    );
+                    assert_eq!(response["error"]["code"], json!(INVALID_REQUEST));
+                });
+            },
+        );
+    }
+
+    /// 批量正好等于上限：逐条照常响应。
+    #[test]
+    fn body_limits_mcp_serves_batch_at_cap() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_mcp_serves_batch_at_cap"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (context, _directory) = context();
+                    let response = dispatch(
+                        &ping_batch(MAX_BATCH_REQUESTS),
+                        McpServerKind::WebSearch,
+                        &context,
+                    )
+                    .await
+                    .expect("批量应返回响应数组");
+                    let responses = response.as_array().expect("批量响应应是数组");
+                    assert_eq!(responses.len(), MAX_BATCH_REQUESTS);
+                    assert!(
+                        responses.iter().all(|item| item.get("result").is_some()),
+                        "上限以内的批量应逐条响应：{response}"
+                    );
+                });
+            },
+        );
     }
 }

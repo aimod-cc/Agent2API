@@ -161,7 +161,11 @@ fn valid_session_id(text: &str) -> bool {
     if rest.len() != 12 + 14 {
         return false;
     }
-    let (hex, tail) = rest.split_at(12);
+    // 长度是字节数：多字节字符可能恰好凑够 26 字节，却把第 12 字节切在字符
+    // 中间。用 get 而不是 split_at（本模块的硬约束是不 panic），切不到即不合格。
+    let (Some(hex), Some(tail)) = (rest.get(..12), rest.get(12..)) else {
+        return false;
+    };
     hex.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         && tail.bytes().all(|byte| BASE62.contains(&byte))
 }
@@ -388,4 +392,29 @@ fn stub_tool(name: &str) -> Value {
             },
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 回归：种子恰好 26 字节、但第 12 字节落在多字节字符中间时不得 panic。
+    ///
+    /// 种子取自请求体首条 user 消息的 content（[`conversation_seed`]），调用方
+    /// 往里写什么都有可能。旧实现只判字节长度就 `split_at(12)`：11 个 `a` +
+    /// `é`（2 字节）+ 13 个 `b` 正好 26 字节，切点落在 `é` 的两个字节之间 →
+    /// panic；release 档 `panic = "abort"`，一条请求就能带走整个进程。
+    #[test]
+    fn session_id_rederives_multibyte_seed_without_panicking() {
+        let seed = format!("ses_{}é{}", "a".repeat(11), "b".repeat(13));
+        // 含非 ASCII 字符，形状不合格：不当会话 id 原样放行，照常重新派生
+        assert_ne!(session_id(&seed), seed);
+    }
+
+    /// 合格的会话 id 原样返回（保住调用方自带的亲和键），不能被上面的修复误伤。
+    #[test]
+    fn session_id_keeps_acceptable_id_without_panicking() {
+        let seed = "ses_ecbcb548affe0123456789abcd";
+        assert_eq!(session_id(seed), seed);
+    }
 }

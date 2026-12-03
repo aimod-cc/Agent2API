@@ -52,7 +52,7 @@ mod update;
 use agent2api_server::port_conflict;
 use agent2api_server::server;
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -267,7 +267,7 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::We
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(false);
 
-    builder
+    let window = builder
         .title(app_title())
         .inner_size(WIN_WIDTH, WIN_HEIGHT)
         .min_inner_size(WIN_MIN_WIDTH, WIN_MIN_HEIGHT)
@@ -275,7 +275,17 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::We
         .maximized(true)
         .visible(visible)
         .initialization_script(bridge::bridge_js())
-        .build()
+        .build()?;
+    app.state::<state::AppState>().window.set_hidden(!visible);
+    Ok(window)
+}
+
+/// 同步并向主窗口去重派发「窗口已最小化或隐藏」状态，供页面暂停耗 GPU 的循环动画。
+pub(crate) fn sync_window_visibility(app: &AppHandle, hidden: bool) {
+    let previous = app.state::<state::AppState>().window.set_hidden(hidden);
+    if previous != hidden {
+        let _ = app.emit_to(MAIN_WINDOW_LABEL, "wb:window-visibility", hidden);
+    }
 }
 
 /// 确保主窗口存在并返回它：没有（轻量模式销毁后 / 尚未创建）就按建窗参数重建。
@@ -290,7 +300,7 @@ pub fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     create_main_window(app, true).ok()
 }
 
-/// 安装桌面端异步运行时（8 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载溢出。
+/// 安装桌面端异步运行时（16 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
 fn install_desktop_runtime() {
     // Tauri 要求传入的异步运行时底层对象在进程存活期间不得被销毁。
     static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
@@ -406,6 +416,7 @@ pub fn run() {
             commands::window_toggle_maximize,
             commands::window_close,
             commands::window_is_maximized,
+            commands::window_is_hidden,
         ]))
         .setup(|app| {
             let handle = app.handle().clone();
@@ -596,12 +607,27 @@ pub fn run() {
                             let _ = window.destroy();
                         } else {
                             let _ = window.hide();
+                            sync_window_visibility(app, true);
                         }
                     }
                 } else if !exit::exit_in_flight(&state) {
                     let _ = exit::request_quit(app, 0);
                 } else {
                     exit::show_failure(app);
+                }
+            }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true),
+                ..
+            } => {
+                if label != MAIN_WINDOW_LABEL {
+                    return;
+                }
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let hidden = window.is_minimized().unwrap_or(false)
+                        || !window.is_visible().unwrap_or(true);
+                    sync_window_visibility(app, hidden);
                 }
             }
             tauri::RunEvent::ExitRequested { api, code, .. } => {

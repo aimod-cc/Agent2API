@@ -135,6 +135,7 @@ pub fn show_main_window(app: &AppHandle) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    crate::sync_window_visibility(app, false);
 }
 
 fn request_update_check(app: &AppHandle) {

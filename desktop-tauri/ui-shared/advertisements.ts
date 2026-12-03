@@ -25,7 +25,6 @@ let reader: Reader | null = null
 let identity = () => ''
 let sourceIdentity = ''
 let current: readonly Advertisement[] = EMPTY
-let expiresAt = 0
 let requestGeneration = 0
 let inFlight = false
 let timer: ReturnType<typeof setInterval> | null = null
@@ -38,27 +37,47 @@ export function configureAdvertisements(read: Reader, source: () => string): voi
 }
 
 export function resetAdvertisements(): void {
+  const nextSource = identity()
+  const switched = sourceIdentity !== '' && nextSource !== sourceIdentity
   requestGeneration++
   inFlight = false
   if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null }
-  sourceIdentity = identity()
-  expiresAt = 0
-  publish(EMPTY)
-  if (listeners.size) void refresh()
+  sourceIdentity = nextSource
+  if (switched) publish(EMPTY)
+  if (reader) void refresh()
 }
 
 function publish(items: readonly Advertisement[]): void {
+  if (items.length === 0 && current.length === 0) return
   current = items
   for (const listener of listeners) listener()
 }
 
-function expire(): void {
-  if (expiresAt && performance.now() >= expiresAt) { expiresAt = 0; publish(EMPTY) }
+function activeItemsAt(items: readonly Advertisement[], serverTime: number): readonly Advertisement[] {
+  return items
+    .filter(ad => (ad.startsAt === null || ad.startsAt <= serverTime) && (ad.endsAt === null || ad.endsAt > serverTime))
+    .sort((left, right) => left.order - right.order || left.id.localeCompare(right.id))
+}
+
+const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000
+
+function scheduleNextEnd(items: readonly Advertisement[], serverTime: number, started: number): void {
+  if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null }
+  const endTimes = items.filter(ad => ad.endsAt !== null).map(ad => started + ad.endsAt! - serverTime)
+  if (!endTimes.length) return
+  const nextEnd = Math.min(...endTimes)
+  const delay = Math.min(MAX_TIMEOUT_MS, Math.max(0, nextEnd - performance.now()) + 1)
+  expiryTimer = setTimeout(() => {
+    const nowServerTime = serverTime + Math.max(0, performance.now() - started)
+    const remaining = activeItemsAt(items, nowServerTime)
+    if (remaining.length !== items.length) publish(remaining)
+    if (remaining.length) scheduleNextEnd(remaining, nowServerTime, performance.now())
+    if (listeners.size) void refresh()
+  }, delay)
 }
 
 async function refresh(): Promise<void> {
   if (sourceIdentity !== identity()) { resetAdvertisements(); return }
-  expire()
   if (!reader || inFlight) return
   inFlight = true
   const generation = requestGeneration
@@ -70,25 +89,20 @@ async function refresh(): Promise<void> {
     if (!result || result.schemaVersion !== 1 || typeof result.enabled !== 'boolean'
       || typeof result.expiresInSeconds !== 'number' || !Number.isFinite(result.expiresInSeconds)
       || result.expiresInSeconds < 0 || result.expiresInSeconds > 3600 || !Array.isArray(result.items) || result.items.length > 100) {
-      expiresAt = 0; publish(EMPTY); return
+      return
     }
-    expiresAt = started + result.expiresInSeconds * 1000
     const serverTime = result.serverTime
-    const items = result.enabled && expiresAt > performance.now() ? result.items.filter(validAdvertisement)
-      .filter(ad => typeof serverTime === 'number' && (ad.startsAt === null || ad.startsAt <= serverTime)
-        && (ad.endsAt === null || ad.endsAt > serverTime))
-      .sort((left, right) => left.order - right.order || left.id.localeCompare(right.id)) : EMPTY
-    publish(items)
-    if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null }
-    if (result.expiresInSeconds > 0 && items.length) {
-      const nextEnd = typeof serverTime === 'number' ? Math.min(expiresAt,
-        ...items.filter(ad => ad.endsAt !== null).map(ad => started + ad.endsAt! - serverTime)) : expiresAt
-      expiryTimer = setTimeout(() => {
-        expiresAt = 0; publish(EMPTY); if (listeners.size) void refresh()
-      }, Math.max(0, nextEnd - performance.now()) + 1)
+    if (!result.enabled) {
+      if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null }
+      publish(EMPTY)
+      return
     }
+    if (typeof serverTime !== 'number') return
+    const items = activeItemsAt(result.items.filter(validAdvertisement), serverTime)
+    publish(items)
+    scheduleNextEnd(items, serverTime, started)
   } catch {
-    expire()
+    // 读取失败时保留上一次明确获得的展示状态，不因临时网络或桥接异常清空广告。
   } finally { if (generation === requestGeneration) inFlight = false }
 }
 
@@ -111,6 +125,7 @@ function safeLink(value: unknown): boolean {
 function safeImage(value: unknown): boolean {
   if (value === '') return true
   if (typeof value !== 'string') return false
+  if (/^assets\/(?:[\w-]+\/)*[\w-]+\.(?:png|jpg|jpeg|webp)$/.test(value)) return true
   try {
     const url = new URL(value)
     if (url.search || url.hash) return false

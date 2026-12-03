@@ -112,6 +112,14 @@ pub fn remove_models(def: &ClientDef, plan: &mut Plan, old: &Profile, wanted: &H
                     for model in &removed { remove(&mut value, &["providers", id, "models", model]); }
                 }
             }
+            "vscode-copilot" => {
+                let target = if plan.profile.native.source_id.is_empty() {
+                    id
+                } else {
+                    plan.profile.native.source_id.as_str()
+                };
+                super::vscode::remove_models(&mut value, target, &removed);
+            }
             _ => {}
         }
         change.after = Some(files::render(format, &original, &value)?);

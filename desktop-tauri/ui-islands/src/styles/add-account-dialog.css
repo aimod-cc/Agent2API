@@ -188,10 +188,17 @@
 .acct-add-dialog .add-provider-card.is-sponsored:hover {
   position: relative;
   isolation: isolate;
+  overflow: hidden;
+  --sponsor-inner-radius: calc(var(--radius-md, 10px) - 3px);
+  --sponsor-card-bg: linear-gradient(120deg, #d6a13e14, var(--surface) 72%), var(--surface);
   border-color: #d6a13e;
-  background: linear-gradient(120deg, #d6a13e14, var(--surface) 72%);
+  background: var(--sponsor-card-bg);
 }
-.acct-add-dialog .add-provider-card.is-sponsored:hover { border-color: #e8bf65; background: color-mix(in srgb, #d6a13e 12%, var(--surface)); }
+.acct-add-dialog .add-provider-card.is-sponsored:hover {
+  --sponsor-card-bg: color-mix(in srgb, #d6a13e 12%, var(--surface));
+  border-color: #e8bf65;
+  background: var(--sponsor-card-bg);
+}
 .acct-add-dialog .add-provider-card:focus-visible { box-shadow: var(--ring); }
 .acct-add-dialog .add-provider-card.is-new,
 .acct-add-dialog .add-provider-card.is-new:hover { border-style: dashed; background: transparent; }

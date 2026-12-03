@@ -461,6 +461,14 @@ fn anthropic_models_view(body: &Value) -> Value {
     })
 }
 
+/// `count_tokens` 的请求体上限。
+///
+/// 客户端发来的是它准备发给 `/v1/messages` 的同一份请求：整段上下文，长上下文
+/// 加 base64 图片时有好几 MB。上限取太小会把这类客户端打成 413，所以与管理面
+/// 的 [`crate::server::http::MAX_BODY_SIZE`] 同为 32 MiB；但它不转发上游，没有谁
+/// 替它表达上限，这个数只能由网关自己给（挂在路由上，见 `gateway_router`）。
+pub const MAX_COUNT_TOKENS_BYTES: usize = 32 * 1024 * 1024;
+
 /// POST /v1/messages/count_tokens
 ///
 /// Anthropic 的官方契约里这是**独立端点**（Claude Code 启动时会探它）。

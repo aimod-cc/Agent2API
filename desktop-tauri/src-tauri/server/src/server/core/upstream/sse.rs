@@ -66,6 +66,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde_json::Value;
 
+use crate::server::core::protocol::MAX_LINE_BYTES;
 use crate::server::logging;
 
 use super::usage::RequestTelemetry;
@@ -224,6 +225,8 @@ pub struct ReasoningCoalescer {
     /// 内容损坏。这里按字节缓冲、只在完整行上解码，行为上更正确；
     /// 对「正常分片」的输出与 Node 完全一致。
     tail: Vec<u8>,
+    /// 滞留的半行已超过单行上限（见 [`Self::overflowed`]）
+    overflowed: bool,
     /// usage 旁路槽（可选）：见 `report_usage` 与 `usage.rs` 的模块说明。
     /// 放在这里是因为**本状态机就是 SSE 逐行解析的唯一入口** —— 上游每个
     /// `data:` 帧都会经过 `handle_line`，顺手读一眼 `usage` 不需要再插一层
@@ -249,6 +252,7 @@ impl ReasoningCoalescer {
             acc: String::new(),
             meta: FrameMeta::default(),
             tail: Vec::new(),
+            overflowed: false,
             telemetry: None,
             rewrite: None,
             strip_newline_chunks: false,
@@ -273,6 +277,10 @@ impl ReasoningCoalescer {
     /// 吃一段上游字节，吐出要下发给客户端的帧（0..n 个）
     pub fn push(&mut self, chunk: &[u8]) -> Vec<Frame> {
         let mut out: Vec<Frame> = Vec::new();
+        // 已超限的流不再缓冲任何字节（见下面超限处的说明）
+        if self.overflowed {
+            return out;
+        }
         self.tail.extend_from_slice(chunk);
         // 逐行消费：只处理到最后一个 '\n' 为止，剩下的（半行）留在 tail 里
         let mut start = 0usize;
@@ -283,7 +291,24 @@ impl ReasoningCoalescer {
             start = end + 1;
         }
         self.tail.drain(..start);
+        // 滞留的半行超过上限：上游一直不发换行，再收下去内存就没有上界。丢弃这一截并
+        // 判定这条流失败 —— 既不整行透传、也不截断后继续解析。判据放在消费完整行
+        // **之后**：一个分片里可以有很多条完整的短行，只有剩下没见到换行的那一截才
+        // 占着内存。与非流式聚合器同一口径（断流收尾由 `ForwardStream` 做）。
+        if self.tail.len() > MAX_LINE_BYTES {
+            self.tail = Vec::new();
+            self.overflowed = true;
+        }
         out
+    }
+
+    /// 滞留的半行是否已超过单行上限。
+    ///
+    /// 置位后 [`Self::push`] 不再产出任何帧（后续字节不再缓冲）。转发流据此断流收尾
+    /// （错误帧 + `[DONE]`），不要按「流正常结束」收尾 —— 那会把一次已知的截断报成
+    /// 成功的补全。
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
     }
 
     /// 流结束：冲刷累积的 reasoning。
@@ -903,6 +928,38 @@ mod tests {
         assert!(
             feed(&mut coalescer, "data: [DONE]\n\n").trim() == "data: [DONE]",
             "acc 已清空，[DONE] 处不该再补一帧空的思考"
+        );
+    }
+
+    /// 单行上限的边界（`protocol::MAX_LINE_BYTES`）：跨 chunk 滞留的半行**恰好**等于
+    /// 上限时不算超限。分两片送、全程不带换行，补上换行后它是一条完整的非 `data:`
+    /// 行（原样透传），紧随其后的正常帧照常下发 —— 上限只拦「超了」，不能把贴着
+    /// 上限的合法流一并拦掉。
+    #[test]
+    fn coalescer_passes_a_half_line_at_exactly_the_line_buffer_limit() {
+        use crate::server::core::protocol::MAX_LINE_BYTES;
+        let mut coalescer = ReasoningCoalescer::new();
+        let head = frame(json!({ "content": "甲" }));
+        assert_eq!(feed(&mut coalescer, &head), head, "半行之前的那一帧照常透传");
+        let half = vec![b'a'; MAX_LINE_BYTES];
+        assert!(coalescer.push(&half[..MAX_LINE_BYTES / 2]).is_empty());
+        assert!(coalescer.push(&half[MAX_LINE_BYTES / 2..]).is_empty(), "不带换行的半行不产出帧");
+        let tail = frame(json!({ "content": "乙" }));
+        let out = feed(&mut coalescer, &format!("\n\n{tail}"));
+        assert!(out.ends_with(tail.as_str()), "半行恰好等于上限：补上换行后，后面的帧照常下发");
+    }
+
+    /// 半行超过上限：这条流已被判定为失败，超限的那一行**不再下发** —— 既不整行
+    /// 透传、也不截断后继续解析。上游后来补上的换行与 `[DONE]` 一并作废，什么都不产出。
+    #[test]
+    fn coalescer_drops_an_oversized_half_line_at_the_line_buffer_limit() {
+        use crate::server::core::protocol::MAX_LINE_BYTES;
+        let mut coalescer = ReasoningCoalescer::new();
+        let oversized = vec![b'a'; MAX_LINE_BYTES + 1];
+        assert!(coalescer.push(&oversized).is_empty());
+        assert!(
+            coalescer.push(b"data: [DONE]\n\n").is_empty(),
+            "超限之后上游补上的换行与后续帧都不该再下发"
         );
     }
 }
