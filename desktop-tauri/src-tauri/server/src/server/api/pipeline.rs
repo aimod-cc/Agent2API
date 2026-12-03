@@ -503,10 +503,30 @@ pub fn live_row_sink(
     started_at: i64,
 ) -> impl Fn(&TelemetrySnapshot) + Send + Sync {
     let live = super::live_progress::sink(stats, id);
-    move |snapshot| live(running_progress(snapshot, started_at))
+    // `route` 是整份候选清单（几 KB 到几十 KB），只有在**尝试次数真的变了**
+    // （选了新候选 / 换号重试）时才会变。其余每秒一次的进度回写只更新
+    // phase / attemptDetails 这类小字段，不再重写这个大 JSON —— 长流式请求
+    // 跑几分钟就是几百次几 KB 的页重写，是转发期写盘的主要来源。
+    let last_attempts = std::sync::atomic::AtomicI64::new(i64::MIN);
+    // 选路快照第一次出现（`route` 由 Null 变成 Some）时也要写一次 ——
+    // 那一次 `attempts` 可能还是 1，与上一拍相同，只靠次数判重会漏掉它。
+    let route_written = std::sync::atomic::AtomicBool::new(false);
+    move |snapshot| {
+        let attempts = snapshot.attempts.max(1);
+        let attempts_changed =
+            last_attempts.swap(attempts, std::sync::atomic::Ordering::Relaxed) != attempts;
+        let first_route = snapshot.route.is_some()
+            && !route_written.swap(true, std::sync::atomic::Ordering::Relaxed);
+        let include_route = attempts_changed || first_route;
+        live(running_progress(snapshot, started_at, include_route))
+    }
 }
 
-pub(super) fn running_progress(snapshot: &TelemetrySnapshot, started_at: i64) -> RunningProgress {
+pub(super) fn running_progress(
+    snapshot: &TelemetrySnapshot,
+    started_at: i64,
+    include_route: bool,
+) -> RunningProgress {
     RunningProgress {
         provider: snapshot.provider.clone().unwrap_or_default(),
         account_id: snapshot.account_id.clone(),
@@ -523,7 +543,9 @@ pub(super) fn running_progress(snapshot: &TelemetrySnapshot, started_at: i64) ->
         // 初始连接阶段没有单独时间戳，沿用请求开始时刻。
         phase_started_at: snapshot.phase_started_at.or(Some(started_at)),
         attempt_details: stored_attempt_details(&snapshot.attempts_detail),
-        route: snapshot.route.clone(),
+        // `include_route=false` 表示本轮进度没有新的尝试（调用方按 attempts
+        // 判重），不重复写这份大字段；SQL 侧 `COALESCE(?13, route)` 会保留原值。
+        route: if include_route { snapshot.route.clone() } else { None },
         sensitive_hits: stored_sensitive_hits(&snapshot.sensitive_hits),
         privacy_hits: stored_privacy_hits(&snapshot.privacy_hits),
     }

@@ -604,6 +604,12 @@ impl NewRequestEntry {
         // 错误帧只能靠 `error` 表达。空串摘要按没有错误算（下面 filter 同口径）。
         let failed = !(200..300).contains(&self.status)
             || self.error.as_deref().is_some_and(|text| !text.is_empty());
+        // `route` 的压缩判据与上面的「失败」**不同**：只有非 2xx 才留全量。
+        // 2xx 带 error 的是「响应头已发出、之后断流/客户端中断」，它确实算失败
+        // （token 照旧清零），但候选清单没必要留全量 —— 实测这种行 route 能到
+        // 70 KB（blocked 上百条 + configSnapshot 6.6 KB），而它恰恰是断流重试
+        // 密集时写入量最大的那一类。留摘要同样够排障。
+        let route_failed = !(200..300).contains(&self.status);
         // 辅助识图即使被截断或拒答也可能已计费，只保留其实际报告的读数。
         let measured_vision = self.route.pointer("/visionCompatibility/mode").and_then(Value::as_str) == Some("assist_call");
         let discard_usage = failed && !measured_vision;
@@ -677,8 +683,8 @@ impl NewRequestEntry {
             // 两个等级列同一口径：trim 后透传，空串 = 没有等级
             client_reasoning: self.client_reasoning.trim().to_string(),
             upstream_reasoning: self.upstream_reasoning.trim().to_string(),
-            // 决策快照：成功只留摘要，失败保留全量（见 `stored_route`）
-            route: stored_route(self.route, failed),
+            // 决策快照：只有非 2xx 留全量，其余（含 2xx 断流）落摘要（见 `stored_route`）
+            route: stored_route(self.route, route_failed),
             // ── 两个明细字段的归一（本次改造）───────────────────────
             // 都做「清掉空项 + 夹到合理形状」，让读侧（SQL false 编码、前端渲染）
             // 拿到的永远是可直接消费的表：
@@ -788,10 +794,13 @@ impl NewRequestEntry {
     }
 }
 
-/// 成功请求落库时保留的 `ordered` 条数（只留队头几个，够看「首选是谁」）。
+/// 摘要里保留的 `ordered` 条数（只留队头几个，够看「首选是谁」）。
 const ROUTE_SUMMARY_ORDERED: usize = 3;
 
-/// 落库前的 `route` 压缩：**成功只留摘要，失败保留全量**。
+/// 摘要里保留的 `blocked` 条数（只留前几个 + 总数，够看「谁被跳过、为什么」）。
+const ROUTE_SUMMARY_BLOCKED: usize = 3;
+
+/// 落库前的 `route` 压缩：**非 2xx 留全量，其余只留摘要**。
 ///
 /// ── 为什么（2026-11-25 实库测量）──────────────────────────────
 /// `route` 是整份候选清单（`ordered` / `blocked` 各最多 200 条），实测平均
@@ -799,16 +808,17 @@ const ROUTE_SUMMARY_ORDERED: usize = 3;
 /// 已经涨到 10.4 GB：列表统计、详情反序列化、数据库压缩全都被这份 JSON 拖慢，
 /// 这是「软件越用越卡」的主因之一。
 ///
-/// 成功请求排障几乎不看候选清单 —— 要看的是「最后谁扛下来、当时一共多少候选、
-/// 别人为什么被跳过」，摘要就够；真需要逐条候选的是**失败**请求（为什么没换号、
-/// 卡在谁身上），那边原样保留。
+/// 2026-12-03 复测：摘要化之后 2xx 行已降到 1–4 KB，但**「HTTP 200 + error」**
+/// （响应头已发出、之后断流/客户端中断）那一类仍走全量，单行 70 KB 上下 ——
+/// 断流重试密集时它反而是写入量最大的一撮。判据因此收到「只有非 2xx 才全量」，
+/// 2xx 断流同样落摘要。
 ///
 /// ── 形状刻意保持兼容 ────────────────────────────────────────
-/// `ordered` / `blocked` 仍是数组（只是截短 / 清空），读侧的
+/// `ordered` / `blocked` 仍是数组（只是截短），读侧的
 /// `json_extract(route,'$.stickyHit')` 和 `$.ordered` 循环不会遇到 None；
-/// `compact: true` 是给前端的一句明示（成功行只保留了摘要）。
+/// `compact: true` 是给前端的一句明示（这一行只保留了摘要）。
 fn stored_route(route: Value, failed: bool) -> Value {
-    // 失败一律全量；Null / 非对象（旧行、没走到选路）原样返回
+    // 非 2xx 一律全量；Null / 非对象（旧行、没走到选路）原样返回
     if failed || !route.is_object() { return route; }
     let Some(object) = route.as_object() else { return route };
     let mut kept = serde_json::Map::new();
@@ -827,9 +837,12 @@ fn stored_route(route: Value, failed: bool) -> Value {
         .map(|list| Value::Array(list.iter().take(ROUTE_SUMMARY_ORDERED).cloned().collect()))
         .unwrap_or_else(|| Value::Array(Vec::new()));
     kept.insert("ordered".into(), ordered);
-    // 被跳过者清空，但 `blockedByReason` 保留 —— 「70 个里 33 个限流」这一句
-    // 才是成功请求里真正有用的信息
-    kept.insert("blocked".into(), Value::Array(Vec::new()));
+    // 被跳过者只留前几个，`blockedTotal` / `blockedByReason` 仍在 ——
+    // 「一共跳了多少、都因为什么」这句是摘要里真正有用的信息
+    let blocked = object.get("blocked").and_then(Value::as_array)
+        .map(|list| Value::Array(list.iter().take(ROUTE_SUMMARY_BLOCKED).cloned().collect()))
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    kept.insert("blocked".into(), blocked);
     kept.insert("compact".into(), Value::Bool(true));
     Value::Object(kept)
 }

@@ -96,7 +96,8 @@ impl Drop for DisconnectGuard {
             };
             let finished_at = crate::server::logging::now_ms();
             snapshot.finish_trace(finished_at, Some(&error));
-            let progress = pipeline::running_progress(&snapshot, self.started_at);
+            // 终态补写：这一笔要把完整 route 带上（此后不会再有机会写它）
+            let progress = pipeline::running_progress(&snapshot, self.started_at, true);
             // 必须与终态同事务保存，不能等限频队列再写回。
             crate::server::core::blocking::in_place(|| {
                 self.stats.finalize_interrupted(&self.id, &error, &progress, finished_at);
