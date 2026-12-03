@@ -890,9 +890,18 @@ pub fn error_response(
 
 /// 调试落盘：原始 body + 一行 meta（覆盖写；**失败不影响请求**）。
 ///
+/// 只在调试模式（`debugMode`）开启时执行，关着时**不写任何文件**；
+/// 与 `debug_traffic` / `request_raw` 的采集共用同一个开关。
+///
 /// 与 Node 版一致：目录不存在时创建，任何 IO 失败都静默吞掉 ——
 /// 调试落盘是排障辅助，不能因为它失败就让用户的请求失败。
 pub fn write_debug_files(body: &[u8], method: &str, path: &str, user_agent: &str) {
+    // 调试模式关着就不落盘：一次请求体动辄几百 KB，每个请求覆盖写一遍会持续
+    // 吃磁盘（实测单次 0.3–0.7 MB，请求少时反而是最大的一笔写）。这份快照
+    // 只对「复现最近一次入站请求」有用，没有常驻成本的必要。
+    if !config::debug_mode_enabled() {
+        return;
+    }
     let dir = config::config_dir().join(DEBUG_DIR);
     if std::fs::create_dir_all(&dir).is_err() {
         return;
