@@ -12,9 +12,18 @@ import { formatCost, pricingSourceLabel, usePricingDisplay, type ModelPricingInf
 import {
   SPEED_HEADER_TIP,
   measureRequestSpeed,
+  resolveStreamState,
   speedCellTooltip,
   speedTone,
 } from './request-speed'
+import {
+  phaseElapsedMsOf,
+  phaseElapsedText,
+  phaseLabelOf,
+  phaseOf,
+  phaseTitleOf,
+} from './request-phase'
+import { ProcessSignalIcon, UpwardMapArrowIcon, type SignalIconKind } from './request-signal-icons'
 
 export type RequestEntry = {
   rowId?: number
@@ -37,7 +46,9 @@ export type RequestEntry = {
   hasProcessFacts?: boolean
   internalRetries?: number
   hasSensitiveHits?: boolean
+  sensitiveHitCount?: number
   hasPrivacyHits?: boolean
+  privacyHitCount?: number
   privacyAction?: string
   hasClientEvidence?: boolean
   clientUserAgent?: string
@@ -191,91 +202,210 @@ function stopRowClick(event: React.MouseEvent): void {
   event.stopPropagation()
 }
 
-function ProcessTags({ entry }: { entry: RequestEntry }) {
-  const attempts = Number(entry.attempts) || 1
+type ProcessSignalItem = {
+  key: 'retry' | 'privacy' | 'sensitive'
+  hoverKind: 'chain' | 'privacy' | 'sensitive'
+  iconKind: SignalIconKind
+  shortWord: string
+  displayCount: number
+  compactCount: number
+  ariaLabel: string
+  toneClass: string
+}
+
+function resolvePrivacyAction(entry: RequestEntry, privacyHits: { action?: unknown }[]): 'block' | 'warn' | 'mask' {
+  const raw = String(
+    entry.privacyAction
+      || (privacyHits.some(hit => hit?.action === 'block')
+        ? 'block'
+        : privacyHits.some(hit => hit?.action === 'warn')
+          ? 'warn'
+          : 'mask'),
+  )
+  if (raw === 'block') return 'block'
+  if (raw === 'warn') return 'warn'
+  return 'mask'
+}
+
+/** 统一「状态 / 处理」双行定轨单元格：第 1 行放状态圆点与码/阶段，第 2 行放永不折行的分段图标信号条 */
+function UnifiedStatusProcessCell({ entry }: { entry: RequestEntry }) {
+  const running = isRunning(entry)
+  const ok = isOk(entry)
+  const status = Number(entry.status) || 0
   const identity = rowIdentity(entry)
-  const tags: React.ReactNode[] = []
 
-  if (entry.origin === 'local_direct') {
-    tags.push(
-      <span key='local-direct' className='req-micro-tag is-local'
-        title={t('本机直接发起（未经过本网关），由本地记录采集统计')}>
-        {t('直连')}
-      </span>,
-    )
-  }
+  const attempts = Number(entry.attempts) || 1
+  const showRetry = Boolean(entry.hasProcessFacts ?? shared().wbRequestHover?.hasProcessFacts?.(entry) ?? attempts > 1)
+  const retryCount = attempts > 1 ? attempts : (Number(entry.internalRetries) || countRetries(entry))
 
-  if (entry.isTest) {
-    tags.push(
-      <span key='test' className='req-micro-tag is-neutral'
-        title={t('面板内发起的模型调用，消耗额度并记录 Key，不计入生产报表')}>
-        {clientRequestLabel(entry)}
-      </span>,
-    )
-  }
-
-  const showChain = entry.hasProcessFacts ?? shared().wbRequestHover?.hasProcessFacts?.(entry) ?? attempts > 1
-  if (showChain) {
-    const count = attempts > 1 ? attempts : (Number(entry.internalRetries) || countRetries(entry))
-    tags.push(
-      <button key='chain' type='button'
-        className='req-micro-tag is-warn req-hover-tag'
-        data-req-hover='chain' data-req-id={identity}
-        onClick={stopRowClick}>
-        {count > 1 ? t('重试 {n}', { n: count }) : t('重试')}
-      </button>,
-    )
-  }
-
-  const hasSensitive = entry.hasSensitiveHits ?? (Array.isArray(entry.sensitiveHits) && entry.sensitiveHits.length > 0)
-  if (hasSensitive) {
-    tags.push(
-      <button key='sensitive' type='button'
-        className='req-micro-tag is-sens req-hover-tag'
-        data-req-hover='sensitive' data-req-id={identity}
-        aria-label={t('命中了关键词替换')}
-        onClick={stopRowClick}>
-        {t('替换')}
-      </button>,
-    )
-  }
+  const sensHits = Array.isArray(entry.sensitiveHits) ? entry.sensitiveHits : []
+  const hasSensitive = Boolean(entry.hasSensitiveHits ?? sensHits.length > 0)
+  const sensCount = Number(entry.sensitiveHitCount) || sensHits.length
 
   const privacyHits = Array.isArray(entry.privacyHits) ? entry.privacyHits as { action?: unknown }[] : []
-  const hasPrivacy = entry.hasPrivacyHits ?? privacyHits.length > 0
-  if (hasPrivacy) {
-    const action = String(
-      entry.privacyAction
-        || (privacyHits.some(hit => hit?.action === 'block')
-          ? 'block'
-          : privacyHits.some(hit => hit?.action === 'warn')
-            ? 'warn'
-            : 'mask'),
+  const hasPrivacy = Boolean(entry.hasPrivacyHits ?? privacyHits.length > 0)
+  const privCount = Number(entry.privacyHitCount) || privacyHits.length
+  const privAction = hasPrivacy ? resolvePrivacyAction(entry, privacyHits) : null
+
+  const phaseKey = running ? phaseOf(entry) : ''
+  const mergeRetryIntoStatus = running && phaseKey === 'retrying' && showRetry
+  const mergeBlockIntoStatus = !running && !ok && hasPrivacy && privAction === 'block'
+
+  let statusNode: React.ReactNode
+  if (running) {
+    const elapsed = phaseElapsedText(phaseElapsedMsOf(entry))
+    const baseTip = phaseTitleOf(entry)
+    const tip = elapsed ? t('{tip}（当前阶段已持续 {time}）', { tip: baseTip, time: elapsed }) : baseTip
+    const label = mergeRetryIntoStatus
+      ? (retryCount > 1 ? t('重试中 · 第{n}轮', { n: retryCount }) : t('重试中'))
+      : phaseLabelOf(entry)
+    const tone = phaseKey === 'waiting'
+      ? 'is-info'
+      : phaseKey === 'retrying' || phaseKey === 'queued'
+        ? 'is-warn'
+        : 'is-ok'
+
+    statusNode = mergeRetryIntoStatus ? (
+      <button
+        type='button'
+        className={`req-dot-status req-dot-btn ${tone} req-hover-tag`}
+        data-req-hover='chain'
+        data-req-id={identity}
+        title={tip}
+        onClick={stopRowClick}
+      >
+        <span className='req-dot is-pulse' aria-hidden='true' />
+        <span className='req-dot-label'>{label}</span>
+      </button>
+    ) : (
+      <span className={`req-dot-status ${tone}`} title={tip}>
+        <span className='req-dot is-pulse' aria-hidden='true' />
+        <span className='req-dot-label'>{label}</span>
+      </span>
     )
-    const tone = action === 'block'
-      ? 'is-privacy-block'
-      : action === 'warn'
-        ? 'is-privacy-warn'
-        : 'is-privacy'
-    tags.push(
-      <button key='privacy' type='button'
-        className={`req-micro-tag ${tone} req-hover-tag`}
-        data-req-hover='privacy' data-req-id={identity}
-        aria-label={t('命中了隐私脱敏')}
-        onClick={stopRowClick}>
-        {t('脱敏')}
-      </button>,
+  } else if (ok) {
+    statusNode = (
+      <span className='req-dot-status is-ok' title={t('HTTP {status} 成功', { status: String(status) })}>
+        <span className='req-dot' aria-hidden='true' />
+        <span className='req-dot-label is-mono'>{status}</span>
+      </span>
+    )
+  } else if (mergeBlockIntoStatus) {
+    statusNode = (
+      <button
+        type='button'
+        className='req-dot-status req-dot-btn is-bad req-hover-tag'
+        data-req-hover='privacy'
+        data-req-id={identity}
+        onClick={stopRowClick}
+      >
+        <span className='req-dot' aria-hidden='true' />
+        <span className='req-dot-label is-mono'>{status || 400} · {t('已拦截')}</span>
+      </button>
+    )
+  } else {
+    const bodyStageError = status >= 200 && status < 300
+    const errText = bodyStageError ? t('{status} 中断', { status: String(status) }) : String(status || t('失败'))
+    const errTip = bodyStageError
+      ? t('HTTP {status}，但响应体阶段出错', { status })
+      : status > 0
+        ? t('HTTP {status} 请求失败', { status: String(status) })
+        : t('请求未拿到上游状态码即失败')
+    statusNode = (
+      <span className='req-dot-status is-bad' title={errTip}>
+        <span className='req-dot' aria-hidden='true' />
+        <span className='req-dot-label is-mono'>{errText}</span>
+      </span>
     )
   }
 
-  if (!tags.length) return null
-  return <span className='req-micro-tags'>{tags}</span>
+  const actions: ProcessSignalItem[] = []
+  if (showRetry && !mergeRetryIntoStatus) {
+    actions.push({
+      key: 'retry',
+      hoverKind: 'chain',
+      iconKind: 'retry',
+      shortWord: t('重试'),
+      displayCount: retryCount,
+      compactCount: Math.max(1, retryCount),
+      ariaLabel: retryCount > 1 ? t('重试 {n} 轮', { n: retryCount }) : t('触发重试'),
+      toneClass: 'is-warn',
+    })
+  }
+  if (hasPrivacy && !mergeBlockIntoStatus && privAction) {
+    const isWarn = privAction === 'warn'
+    const isBlock = privAction === 'block'
+    const count = Math.max(1, privCount)
+    actions.push({
+      key: 'privacy',
+      hoverKind: 'privacy',
+      iconKind: isWarn || isBlock ? 'privacy_warn' : 'privacy_mask',
+      shortWord: isBlock ? t('拦截') : isWarn ? t('告警') : t('脱敏'),
+      displayCount: isBlock ? 1 : privCount,
+      compactCount: count,
+      ariaLabel: isWarn ? t('隐私告警 {n} 处', { n: count }) : t('隐私脱敏 {n} 处', { n: count }),
+      toneClass: isBlock ? 'is-privacy-block' : isWarn ? 'is-privacy-warn' : 'is-privacy',
+    })
+  }
+  if (hasSensitive) {
+    const count = Math.max(1, sensCount)
+    actions.push({
+      key: 'sensitive',
+      hoverKind: 'sensitive',
+      iconKind: 'sensitive',
+      shortWord: t('替换'),
+      displayCount: sensCount,
+      compactCount: count,
+      ariaLabel: t('关键词替换 {n} 处', { n: count }),
+      toneClass: 'is-sens',
+    })
+  }
+
+  return (
+    <span className='req-proc-cell'>
+      {statusNode}
+      {actions.length === 1 ? (
+        <span className='req-signal-strip is-single'>
+          <button
+            type='button'
+            className={`req-signal-seg is-labeled ${actions[0].toneClass} req-hover-tag`}
+            data-req-hover={actions[0].hoverKind}
+            data-req-id={identity}
+            aria-label={actions[0].ariaLabel}
+            onClick={stopRowClick}
+          >
+            <ProcessSignalIcon kind={actions[0].iconKind} size={11} />
+            <span className='req-sig-word'>{actions[0].shortWord}</span>
+            {actions[0].displayCount > 1 ? <span className='req-sig-num'>{actions[0].displayCount}</span> : null}
+          </button>
+        </span>
+      ) : actions.length > 1 ? (
+        <span className='req-signal-strip is-multi' role='group' aria-label={t('网关处理动作')}>
+          {actions.map(item => (
+            <button
+              key={item.key}
+              type='button'
+              className={`req-signal-seg is-compact ${item.toneClass} req-hover-tag`}
+              data-req-hover={item.hoverKind}
+              data-req-id={identity}
+              aria-label={item.ariaLabel}
+              onClick={stopRowClick}
+            >
+              <ProcessSignalIcon kind={item.iconKind} size={11} />
+              <span className='req-sig-num'>{item.compactCount}</span>
+            </button>
+          ))}
+        </span>
+      ) : null}
+    </span>
+  )
 }
 
 function RunningStatusInline({ entry }: { entry: RequestEntry }) {
   const phase = window.wbRequestPhase
   if (!phase?.badgeHtml) {
     return (
-      <span className='req-tag-run' title={t('请求正在转发中，用时列显示的是已用时')}>
+      <span className='req-tag-run' title={t('请求正在转发中，耗时列显示的是已用时')}>
         <span className='req-live-dot' aria-hidden='true' />
         {t('进行中')}
       </span>
@@ -305,6 +435,7 @@ export function RequestCell({
   const className = `${base} ta-${align}`
   const running = isRunning(entry)
   const ok = isOk(entry)
+  const failed = !running && !ok
   const assistCall = !ok && (entry.visionMode === 'assist_call' || visionDetail(entry.route)?.mode === 'assist_call')
 
   switch (key) {
@@ -317,47 +448,24 @@ export function RequestCell({
       const shortDate = d.getFullYear() === nowYear ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : fullDate
       const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
       const status = Number(entry.status) || 0
-      return (
-        <span key={key} className={className} title={`${fullDate} ${clock}`}>
-          <span className='req-time-clock'>
-            <span>{clock}</span>
-            {statusHidden && !running && !ok ? (
-              <span className='req-tag-err'>{status || t('失败')}</span>
-            ) : null}
-          </span>
-          <span className='req-time-date'>
-            <span>{shortDate}</span>
-            {statusHidden && running ? <RunningStatusInline entry={entry} /> : null}
-          </span>
-        </span>
-      )
-    }
-
-    case 'status': {
-      if (running) {
-        const elapsed = window.wbRequestPhase?.elapsedLineHtml?.(entry) ?? ''
-        return (
-          <span key={key} className={className}>
-            <RunningStatusInline entry={entry} />
-            {elapsed ? <HtmlContent className='req-status-line' html={elapsed} render={<span />} /> : null}
-          </span>
-        )
-      }
-      const status = Number(entry.status) || 0
-      const title = !ok && status >= 200 && status < 300
+      const bodyStageErr = !running && !ok && status >= 200 && status < 300
+      const errTitle = bodyStageErr
         ? t('HTTP {status}，但响应体阶段出错', { status })
         : undefined
       return (
-        <span key={key} className={className}>
-          {ok ? (
-            <span className='req-status-ok'>
-              <span className='req-ok-dot' aria-hidden='true' />
-              <span>{status}</span>
-            </span>
-          ) : (
-            <span className='req-tag-err' title={title}>{status || t('失败')}</span>
-          )}
-          <ProcessTags entry={entry} />
+        <span key={key} className={className} title={`${fullDate} ${clock}`}>
+          <span className='req-ts-top'>
+            <span className='req-time-clock'>{clock}</span>
+            {statusHidden && !running && !ok ? (
+              <span className='req-tag-err' title={errTitle}>
+                {bodyStageErr ? t('{status} 中断', { status: String(status) }) : (status || t('失败'))}
+              </span>
+            ) : null}
+          </span>
+          <span className='req-ts-sub'>
+            <span>{shortDate}</span>
+            {statusHidden && running ? <RunningStatusInline entry={entry} /> : null}
+          </span>
         </span>
       )
     }
@@ -366,11 +474,26 @@ export function RequestCell({
       const clientLabel = clientRequestLabel(entry)
       const keyLabel = apiKeyRequestLabel(entry)
       const clientTitle = entry.clientEvidence?.userAgent || entry.clientUserAgent || t('来源客户端：{client}', { client: clientLabel })
+      const testSub = keyLabel && keyLabel !== clientLabel ? keyLabel : t('面板内置')
       const showKeySub = keyLabel && keyLabel !== clientLabel
       return (
         <span key={key} className={className}>
           <ClientBrand entry={entry} label={clientLabel} title={clientTitle} />
-          {showKeySub ? (
+          {entry.origin === 'local_direct' ? (
+            <span
+              className='req-sub-indent'
+              title={t('本机直接发起（未经过本网关），由本地记录采集统计')}
+            >
+              {t('本机直连')}
+            </span>
+          ) : entry.isTest ? (
+            <span
+              className='req-sub-indent req-sub-internal'
+              title={t('面板内发起的模型调用，消耗额度并记录 Key，不计入生产报表')}
+            >
+              {testSub}
+            </span>
+          ) : showKeySub ? (
             <span className='req-sub-indent' title={entry.apiKeyId || keyLabel}>{keyLabel}</span>
           ) : null}
         </span>
@@ -419,17 +542,17 @@ export function RequestCell({
       const isMapped = Boolean(client && upstream && upstream.toLowerCase() !== client.toLowerCase())
       const mainText = isMapped ? tag(upstream, upstreamLevel) : tag(shown, upstreamLevel || clientLevel)
       const subText = isMapped ? tag(client, clientLevel) : ''
+      const tipLines = [
+        isMapped ? t('转发到上游的模型：{model}', { model: mainText }) : mainText,
+        subText ? t('下游请求的模型：{model}', { model: subText }) : '',
+      ].filter(Boolean)
       return (
-        <span key={key} className={`${className} req-model-stack`}>
-          <span className='req-model-main-row'>
-            <span className='req-model-line' title={isMapped ? t('转发到上游的模型：{model}', { model: mainText }) : mainText}>
-              {mainText || '—'}
-            </span>
-            {statusHidden ? <ProcessTags entry={entry} /> : null}
-          </span>
+        <span key={key} className={`${className} req-model-stack`} title={tipLines.join('\n')}>
+          <span className='req-model-line'>{mainText || '—'}</span>
           {subText ? (
-            <span className='req-model-line sub' title={t('下游请求的模型：{model}', { model: subText })}>
-              ↳ {subText}
+            <span className='req-model-sub req-map-sub'>
+              <UpwardMapArrowIcon />
+              <span className='req-map-sub-text'>{subText}</span>
             </span>
           ) : null}
         </span>
@@ -437,25 +560,22 @@ export function RequestCell({
     }
 
     case 'protocol': {
-      const proto = describeRequestProtocol(entry.clientProtocol, entry.upstreamProtocol, t)
-      if (!proto.mainLabel) {
-        return (
-          <span key={key} className={`${className} req-protocol-stack`}>
-            <span className='req-model-line is-empty'>—</span>
-          </span>
-        )
-      }
-      const mainTitle = proto.converted
-        ? t('转发到上游的协议：{protocol}', { protocol: proto.mainFullLabel })
-        : t('请求协议：{protocol}', { protocol: proto.mainFullLabel })
+      const proto = describeRequestProtocol(entry.clientProtocol, entry.upstreamProtocol, t, {
+        provider: entry.provider,
+        isStream: entry.isStream,
+      })
+      const protoTip = proto.converted
+        ? t('协议转换：{from} → {to}', { from: proto.subFullLabel, to: proto.mainFullLabel })
+        : proto.mainFullLabel
+          ? t('请求端点：{endpoint}', { endpoint: proto.mainFullLabel })
+          : undefined
       return (
-        <span key={key} className={`${className} req-protocol-stack`}>
-          <span className='req-model-line' title={mainTitle}>
-            {proto.mainLabel}
-          </span>
-          {proto.subLabel ? (
-            <span className='req-model-line sub' title={t('下游请求的协议：{protocol}', { protocol: proto.subFullLabel })}>
-              ↳ {proto.subLabel}
+        <span key={key} className={className} title={protoTip}>
+          <span className='req-proto-main'>{proto.mainLabel || '—'}</span>
+          {proto.converted && proto.subLabel ? (
+            <span className='req-proto-sub req-map-sub'>
+              <UpwardMapArrowIcon />
+              <span className='req-map-sub-text'>{proto.subLabel}</span>
             </span>
           ) : null}
         </span>
@@ -463,54 +583,68 @@ export function RequestCell({
     }
 
     case 'dur': {
+      const streamState = resolveStreamState(entry)
+      const first = formatFirstResponseCompact(entry.firstResponseMs)
       if (running) {
-        const first = formatFirstResponseCompact(entry.firstResponseMs)
-        const firstCls = `req-dur-line sub${toneClass(ttftTone(entry.firstResponseMs))}`
+        const firstTone = ttftTone(entry.firstResponseMs)
+        const showFirst = streamState === 'stream' || Boolean(first)
+        const tipLines = [
+          `${t('已用时')}：${formatElapsed(entry.ts)}`,
+          first ? `${t('首字响应')}：${formatDurationExact(entry.firstResponseMs)}` : '',
+        ].filter(Boolean)
         return (
-          <span key={key} className={className}>
-            <span className='req-dur-line is-tone-info' title={t('已用时（请求仍在转发中）')}>{formatElapsed(entry.ts)}</span>
-            {first ? (
-              <span className={firstCls} title={t('首响：上游首帧到达的耗时（请求仍在转发中）')}>
-                {t('首字 {time}', { time: first })}
+          <span key={key} className={className} title={tipLines.join('\n')}>
+            <span className='req-dur-main is-run'>{formatElapsed(entry.ts)}</span>
+            {showFirst ? (
+              <span className={`req-dur-sub${toneClass(firstTone)}`}>
+                {first ? t('首字 {time}', { time: first }) : t('首字 等待中')}
               </span>
-            ) : (
-              <span className='req-dur-line sub'>{t('进行中')}</span>
-            )}
+            ) : null}
           </span>
         )
       }
-      const first = formatFirstResponseCompact(entry.firstResponseMs)
-      const firstCls = `req-dur-line sub${ok ? toneClass(ttftTone(entry.firstResponseMs)) : ''}`
+
+      const totalMs = Math.max(0, Number(entry.durationMs) || 0)
+      const firstTone = !failed ? ttftTone(entry.firstResponseMs) : ''
+      const showFirst = !failed && (streamState === 'stream' || Boolean(first))
       const tipLines = [
         `${t('总耗时')}：${formatDurationExact(entry.durationMs)}`,
         first ? `${t('首字响应')}：${formatDurationExact(entry.firstResponseMs)}` : '',
       ].filter(Boolean)
       return (
         <span key={key} className={className} title={tipLines.join('\n')}>
-          <span className='req-dur-line'>{formatDurationCompact(entry.durationMs)}</span>
-          {first ? <span className={firstCls}>{t('首字 {time}', { time: first })}</span> : null}
+          <span className={`req-dur-main${failed ? ' is-bad' : ''}`}>
+            {formatDurationCompact(totalMs)}
+          </span>
+          {showFirst ? (
+            <span className={`req-dur-sub${toneClass(firstTone)}`}>
+              {first ? t('首字 {time}', { time: first }) : `${t('首字')} —`}
+            </span>
+          ) : null}
         </span>
       )
     }
 
     case 'speed': {
-      if (running) return <span key={key} className={className}><span className='req-speed-line is-dim'>—</span></span>
-      if (!ok) {
-        return (
-          <span key={key} className={className} title={t('失败请求不计算生成速度')}>
-            <span className='req-speed-line is-dim'>—</span>
-          </span>
-        )
-      }
-      const speedInfo = measureRequestSpeed(entry)
-      const tip = speedCellTooltip(speedInfo, formatDurationExact, formatTokens)
+      const streamState = resolveStreamState(entry)
+      const speedInfo = !running && !failed ? measureRequestSpeed(entry) : null
+      const showRate = Boolean(speedInfo?.text) && streamState !== 'non_stream'
+      const tip = running
+        ? t('请求仍在转发中')
+        : failed
+          ? t('失败请求不计算生成速度')
+          : speedCellTooltip(speedInfo!, formatDurationExact, formatTokens)
+      const modePill = streamState === 'stream' ? (
+        <span className='req-mode-stream'>{t('流式')}</span>
+      ) : streamState === 'non_stream' ? (
+        <span className='req-mode-sync'>{t('非流式')}</span>
+      ) : null
       return (
         <span key={key} className={className} title={tip}>
-          {speedInfo.text ? (
-            <span className={`req-speed-line${toneClass(speedTone(speedInfo.rate))}`}>{speedInfo.text}</span>
-          ) : (
-            <span className='req-speed-line is-dim'>—</span>
-          )}
+          {modePill}
+          <span className={`req-speed-val${showRate ? toneClass(speedTone(speedInfo!.rate)) : ' is-dim'}`}>
+            {showRate ? speedInfo!.text : '—'}
+          </span>
         </span>
       )
     }
@@ -593,6 +727,14 @@ export function RequestCell({
           {hasCost && hasCredit ? (
             <span className='req-billing-line sub'>{t('{credit} 积分', { credit: numberText(credit) })}</span>
           ) : null}
+        </span>
+      )
+    }
+
+    case 'process': {
+      return (
+        <span key={key} className={className}>
+          <UnifiedStatusProcessCell entry={entry} />
         </span>
       )
     }

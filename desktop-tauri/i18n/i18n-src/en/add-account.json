@@ -93,6 +93,7 @@
   "OfficeAce 果办": "OfficeAce",
   "OpenAI 不支持当前请求来源的国家或地区，请核对软件的出网设置；浏览器授权与软件请求可能使用不同线路": "OpenAI does not support the country or region of this request. Check the app’s outbound network settings; browser authorization and app requests may use different routes.",
   "OpenAI 兼容填到 /v1；无需追加 /chat/completions 或 /responses": "For OpenAI-compatible, enter up to /v1 (no need to append /chat/completions or /responses)",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings 或 /rerank": "",
   "OpenAI 未接受本应用的套餐授权，请核对账号或工作区的使用权限": "OpenAI did not accept this app’s plan authorization. Check the account or workspace permissions.",
   "OpenAI 未接受本应用的注册信息，请重新发起登录": "OpenAI did not accept this app’s registration. Start sign-in again.",
   "OpenAI 未接受本次请求，请查看原始响应确认原因": "OpenAI did not accept this request. Check the original response for the reason.",
@@ -141,6 +142,7 @@
   "{name}要粘一个 JSON 对象（形如 {sample}）": "{name} requires a JSON object (like {sample})",
   "{name}：{reason}": "{name}: {reason}",
   "{n} 个账号": "{n} accounts",
+  "{n} 个账号#one": "{n} account",
   "{n} 个账号，点击添加": "{n} accounts, click to add",
   "{n} 秒后重发": "Resend in {n}s",
   "{seconds}s 后重发": "Resend in {seconds}s",
@@ -774,6 +776,11 @@
   "相同协议和地址的提供商已经存在。可以继续新建独立提供商，或明确选择已有提供商添加账号。": "A provider with the same protocol and address already exists. Create a separate provider, or select an existing one to add an account.",
   "看全部匹配": "See all matches",
   "短信登录失败，请重试": "SMS sign-in failed. Please try again.",
+  "硅基流动": "SiliconFlow",
+  "硅基流动 国内版": "SiliconFlow (China)",
+  "硅基流动 国际版": "SiliconFlow (International)",
+  "硅基流动国内站（siliconflow.cn）API Key，与国际站账号及余额不互通": "SiliconFlow China (siliconflow.cn) API Key; accounts and balances are not shared with the International site",
+  "硅基流动国际站（siliconflow.com）API Key，与国内站账号及余额不互通": "SiliconFlow International (siliconflow.com) API Key; accounts and balances are not shared with the China site",
   "确定删除自定义提供商「<strong>{name}</strong>」？将同时删除该提供商下 <strong>{count}</strong> 个账号，删除后无法恢复。": "Delete custom provider \"<strong>{name}</strong>\"? This will also delete <strong>{count}</strong> accounts under it; deletion cannot be undone.",
   "确认 CodeArts 本次首次登记": "",
   "确认只发送一次。网络错误、重新登录或会话恢复后不会自动重发，也不会恢复确认勾选。": "Confirmation is sent only once. It will not resend or restore checks after network errors, relogin, or session recovery.",
@@ -1074,6 +1081,5 @@
   "（有效期 {window}）": "(valid {window})",
   "（订阅池，模型名带 cline-pass/ 前缀，需要账号有对应订阅）。": " (subscription pool; model names carry the cline-pass/ prefix and the account needs the matching subscription).",
   "，下一次最快 {minutes} 分钟后": ", earliest next attempt in {minutes} min",
-  "，并从 {n} 把 Key 的可用提供商里移除": ", and removed it from the allowed providers of {n} keys",
-  "{n} 个账号#one": "{n} account"
+  "，并从 {n} 把 Key 的可用提供商里移除": ", and removed it from the allowed providers of {n} keys"
 }

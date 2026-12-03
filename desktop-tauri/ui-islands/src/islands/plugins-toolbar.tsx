@@ -1,6 +1,6 @@
 import * as React from 'react'
 import {
-  Button, InputGroup, InputGroupAddon, InputGroupInput,
+  Button, SearchInput,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@ui'
 import { PluginPageTools } from './plugins-page-tools'
@@ -85,21 +85,13 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
       </div>
 
       <div className='plugins-toolbar-actions'>
-        <InputGroup className='plugins-search rounded-sm border-hairline bg-surface'>
-          <InputGroupInput
-            type='search'
-            value={search}
-            placeholder={scheduledMode ? t('搜索任务插件') : t('搜索插件')}
-            aria-label={scheduledMode ? t('搜索任务插件') : t('搜索插件')}
-            onChange={event => onSearch(event.currentTarget.value)}
-          />
-          <InputGroupAddon>
-            <svg viewBox='0 0 16 16' className='size-3.5' fill='none' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' aria-hidden='true'>
-              <circle cx='6.8' cy='6.8' r='4.6' />
-              <path d='M10.3 10.3 14 14' />
-            </svg>
-          </InputGroupAddon>
-        </InputGroup>
+        <SearchInput
+          className='plugins-search'
+          value={search}
+          placeholder={scheduledMode ? t('搜索任务插件') : t('搜索插件')}
+          aria-label={scheduledMode ? t('搜索任务插件') : t('搜索插件')}
+          onValueChange={onSearch}
+        />
 
         {!scheduledMode && !collectorMode && showProviderTools ? <>
           <Select value={sort} onValueChange={next => { if (next) onSort(next as PluginSortKey) }}>

@@ -1,5 +1,6 @@
 //! 定时任务插件的远程目录读取、ZIP 签名校验、导入安装与版本更新。
 
+use std::collections::HashMap;
 use std::io::Read;
 
 use base64::Engine;
@@ -13,8 +14,11 @@ use super::types::{
     parse_single_file, validate_and_normalize_plugin, TaskPlugin, HEADER_MARKER, MAX_SCRIPT_BYTES,
     TASK_SCRIPT_TARGET,
 };
-use crate::server::core::plugin_host::{catalog, OFFICIAL_PUBKEYS};
-use crate::server::core::update::{compare_versions, website};
+use crate::server::core::{
+    plugin_host::{catalog, third_party, PackInstallSource, OFFICIAL_PUBKEYS},
+    task_state,
+    update::{compare_versions, website},
+};
 
 const MAX_ZIP_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 128;
@@ -22,9 +26,74 @@ const MAX_ZIP_ENTRIES: usize = 128;
 pub struct PreparedTaskZip {
     plugin: TaskPlugin,
     sha256: String,
+    homepage: Option<String>,
+}
+
+pub fn check_source_conflict(
+    plugin_id: &str,
+    incoming: &PackInstallSource,
+    version: &str,
+) -> Result<Option<String>, String> {
+    let existing = store::get_plugin(plugin_id)?;
+    let Some(prev) = existing else {
+        return Ok(None);
+    };
+    let prev_source = prev.effective_source();
+    if matches!(prev_source, PackInstallSource::Official)
+        && !matches!(incoming, PackInstallSource::Official | PackInstallSource::Local)
+    {
+        return Err("该插件已由官方来源安装，不能从第三方来源覆盖更新；如需更换来源请先卸载原插件".to_string());
+    }
+    if !matches!(incoming, PackInstallSource::Local)
+        && !matches!(prev_source, PackInstallSource::Local)
+        && !prev_source.same_origin(incoming)
+    {
+        return Err("该插件已由其他来源安装，不能跨来源直接覆盖；如需更换来源请先卸载原插件".to_string());
+    }
+    if !matches!(incoming, PackInstallSource::Local)
+        && compare_versions(version, &prev.version) == Some(-1)
+    {
+        return Err(format!(
+            "已安装更高版本（v{}），不能降级到 v{version}",
+            prev.version
+        ));
+    }
+    Ok(Some(prev.version))
 }
 
 impl PreparedTaskZip {
+    pub fn id(&self) -> &str { &self.plugin.id }
+    pub fn name(&self) -> &str { &self.plugin.name }
+    pub fn version(&self) -> &str { &self.plugin.version }
+    pub fn description(&self) -> &str { &self.plugin.description }
+    pub fn signed(&self) -> bool { self.plugin.signed }
+    pub fn sha256(&self) -> &str { &self.sha256 }
+    pub fn domains(&self) -> &[String] { &self.plugin.domains }
+    pub fn declares_notify(&self) -> bool { self.plugin.declares_notify }
+    pub fn fields_count(&self) -> usize { self.plugin.fields.len() }
+    pub fn actions_count(&self) -> usize { self.plugin.actions.len() }
+    pub fn status_fields_count(&self) -> usize { self.plugin.status_fields.len() }
+    pub fn homepage(&self) -> Option<&str> { self.homepage.as_deref() }
+
+    pub fn with_source_info(mut self, info: PackInstallSource) -> Self {
+        match &info {
+            PackInstallSource::Official => {
+                self.plugin.source = "official".to_string();
+            }
+            PackInstallSource::Local => {
+                self.plugin.source = if self.plugin.signed { "official" } else { "local" }.to_string();
+            }
+            PackInstallSource::CommunityWasm { .. }
+            | PackInstallSource::CustomSource { .. }
+            | PackInstallSource::GithubRepo { .. } => {
+                self.plugin.source = "third-party".to_string();
+                self.plugin.signed = false;
+            }
+        }
+        self.plugin.source_info = Some(info);
+        self
+    }
+
     pub fn preview(&self) -> Value {
         let existing = store::get_plugin(&self.plugin.id).ok().flatten();
         json!({
@@ -43,6 +112,8 @@ impl PreparedTaskZip {
     }
 
     pub fn install(self) -> Result<TaskPlugin, String> {
+        let incoming = self.plugin.effective_source();
+        check_source_conflict(&self.plugin.id, &incoming, &self.plugin.version)?;
         store::upsert_plugin(self.plugin, true)
     }
 }
@@ -118,7 +189,7 @@ pub fn prepare_zip_bytes(
     expected_id: Option<&str>,
     expected_version: Option<&str>,
 ) -> Result<PreparedTaskZip, String> {
-    let plugin = import_zip_bytes(bytes, false)?;
+    let (plugin, homepage) = import_zip_bytes_with_meta(bytes, false)?;
     if expected_id.is_some_and(|id| id != plugin.id)
         || expected_version.is_some_and(|version| version != plugin.version)
     {
@@ -127,71 +198,198 @@ pub fn prepare_zip_bytes(
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let sha256: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Ok(PreparedTaskZip { plugin, sha256 })
+    Ok(PreparedTaskZip { plugin, sha256, homepage })
 }
 
 /// 从官网社区插件目录快照里提取「定时任务类」商店条目与可用更新。
 pub fn store_snapshot(installed: &[TaskPlugin]) -> (Vec<Value>, Vec<Value>) {
-    store_snapshot_with_catalog(installed, &catalog::snapshot())
+    let states = task_state::read_all().unwrap_or_default();
+    let snap = catalog::snapshot_with_states(&states);
+    store_snapshot_with_catalog_and_states(installed, &snap, &states)
 }
 
 /// 复用已读取的社区插件目录快照，避免同一响应内重复读库。
 pub fn store_snapshot_with_catalog(installed: &[TaskPlugin], snap: &Value) -> (Vec<Value>, Vec<Value>) {
-    let Some(items) = snap["plugins"].as_array() else {
-        return (Vec::new(), Vec::new());
-    };
+    let states = task_state::read_all().unwrap_or_default();
+    store_snapshot_with_catalog_and_states(installed, snap, &states)
+}
+
+fn push_task_store_item(
+    item: &Value,
+    installed: &[TaskPlugin],
+    source_kind: &str,
+    source_id: Option<&str>,
+    source_name: Option<&str>,
+    require_signed: bool,
+    store_items: &mut Vec<Value>,
+) {
+    if item["category"].as_str() != Some("scheduled_task") || item["error"] == true {
+        return;
+    }
+    let id = item["id"].as_str().unwrap_or("");
+    if id.is_empty() {
+        return;
+    }
+    let asset = item["platforms"]
+        .as_array()
+        .and_then(|list| list.iter().find(|p| p["target"].as_str() == Some(TASK_SCRIPT_TARGET)))
+        .cloned();
+    if source_kind != "official" && asset.is_none() {
+        return;
+    }
+    let installed_pack = installed.iter().find(|p| p.id == id);
+    let remote_ver = item["version"].as_str().unwrap_or("");
+    let same_source = installed_pack.is_some_and(|pack| match (pack.effective_source(), source_kind) {
+        (PackInstallSource::Official, "official") => true,
+        (PackInstallSource::CommunityWasm { repository }, "community_wasm") => item["repository"]
+            .as_str()
+            .is_some_and(|repo| repo.eq_ignore_ascii_case(&repository)),
+        (PackInstallSource::CustomSource { source_id: sid, .. }, "custom_source") => {
+            source_id == Some(sid.as_str())
+        }
+        _ => false,
+    });
+    let updatable = same_source
+        && !remote_ver.is_empty()
+        && asset.is_some()
+        && installed_pack.is_some_and(|pack| compare_versions(remote_ver, &pack.version) == Some(1));
+
+    store_items.push(json!({
+        "id": id,
+        "name": item["name"],
+        "description": item["description"],
+        "version": item["version"],
+        "icon": item["icon"],
+        "downloads": item["downloads"].as_u64().unwrap_or(0),
+        "stars": item["stars"].as_u64().unwrap_or(0),
+        "repository": item["repository"],
+        "homepage": item["homepage"],
+        "page": item["page"],
+        "notes": item["notes"],
+        "publishedAt": item["publishedAt"],
+        "prerelease": item["prerelease"],
+        "requireSigned": require_signed,
+        "sourceKind": source_kind,
+        "sourceId": source_id,
+        "sourceName": source_name,
+        "domains": item["domains"],
+        "notify": item["notify"],
+        "fieldsCount": item["fieldsCount"],
+        "actionsCount": item["actionsCount"],
+        "statusFieldsCount": item["statusFieldsCount"],
+        "installed": installed_pack.is_some(),
+        "updatable": updatable,
+        "asset": asset,
+    }));
+}
+
+pub fn store_snapshot_with_catalog_and_states(
+    installed: &[TaskPlugin],
+    snap: &Value,
+    states: &HashMap<String, task_state::TaskState>,
+) -> (Vec<Value>, Vec<Value>) {
     let mut store_items = Vec::new();
     let mut updates = Vec::new();
+    let mut official_ids = std::collections::HashSet::new();
 
-    for item in items {
-        if item["category"].as_str() != Some("scheduled_task") {
-            continue;
+    if let Some(items) = snap["plugins"].as_array() {
+        for item in items {
+            if item["category"].as_str() == Some("scheduled_task") {
+                if let Some(id) = item["id"].as_str() {
+                    official_ids.insert(id.to_string());
+                }
+                push_task_store_item(item, installed, "official", None, Some("官方"), true, &mut store_items);
+            }
         }
-        let id = item["id"].as_str().unwrap_or("");
-        if id.is_empty() {
-            continue;
-        }
-        let remote_ver = item["version"].as_str().unwrap_or("");
-        let asset = item["platforms"]
-            .as_array()
-            .and_then(|list| {
-                list.iter()
-                    .find(|p| p["target"].as_str() == Some(TASK_SCRIPT_TARGET))
-            })
-            .cloned();
+    }
 
-        let installed_pack = installed.iter().find(|p| p.id == id);
-        let updatable = match (installed_pack, remote_ver.is_empty(), asset.is_some()) {
-            (Some(pack), false, true) => compare_versions(remote_ver, &pack.version) == Some(1),
-            _ => false,
+    let community = third_party::catalog::community_snapshot_with_states(states);
+    if community["enabled"] != false {
+        if let Some(items) = community["plugins"].as_array() {
+            for item in items {
+                let id = item["id"].as_str().unwrap_or("");
+                if official_ids.contains(id) {
+                    continue;
+                }
+                push_task_store_item(
+                    item,
+                    installed,
+                    "community_wasm",
+                    None,
+                    Some("Agent2API 社区"),
+                    false,
+                    &mut store_items,
+                );
+            }
+        }
+    }
+
+    let custom_sources = third_party::catalog::custom_sources_snapshot_with_states(states);
+    if let Some(sources) = custom_sources.as_array() {
+        for source in sources {
+            if source["enabled"] != true {
+                continue;
+            }
+            let sid = source["id"].as_str();
+            let sname = source["name"].as_str();
+            if let Some(items) = source["plugins"].as_array() {
+                for item in items {
+                    let id = item["id"].as_str().unwrap_or("");
+                    if official_ids.contains(id) {
+                        continue;
+                    }
+                    push_task_store_item(
+                        item,
+                        installed,
+                        "custom_source",
+                        sid,
+                        sname,
+                        false,
+                        &mut store_items,
+                    );
+                }
+            }
+        }
+    }
+
+    // 针对每一个已安装插件，严格按安装来源匹配更新条目。
+    for pack in installed {
+        let matched = match pack.effective_source() {
+            PackInstallSource::Official => store_items.iter().find(|entry| {
+                entry["id"] == pack.id && entry["sourceKind"] == "official"
+            }),
+            PackInstallSource::CommunityWasm { repository } => store_items.iter().find(|entry| {
+                entry["id"] == pack.id
+                    && entry["sourceKind"] == "community_wasm"
+                    && entry["repository"]
+                        .as_str()
+                        .is_some_and(|repo| repo.eq_ignore_ascii_case(&repository))
+            }),
+            PackInstallSource::CustomSource { source_id, .. } => store_items.iter().find(|entry| {
+                entry["id"] == pack.id
+                    && entry["sourceKind"] == "custom_source"
+                    && entry["sourceId"].as_str() == Some(source_id.as_str())
+            }),
+            PackInstallSource::GithubRepo { .. } | PackInstallSource::Local => None,
         };
-        if updatable {
-            updates.push(json!({
-                "id": id,
-                "current": installed_pack.map(|p| p.version.as_str()).unwrap_or(""),
-                "latest": remote_ver,
-                "notes": item["notes"],
-                "publishedAt": item["publishedAt"],
-                "prerelease": item["prerelease"],
-                "asset": asset,
-            }));
+        let Some(item) = matched else { continue };
+        let Some(remote_ver) = item["version"].as_str() else { continue };
+        if item["asset"].is_null() || compare_versions(remote_ver, &pack.version) != Some(1) {
+            continue;
         }
-        store_items.push(json!({
-            "id": id,
-            "name": item["name"],
-            "description": item["description"],
-            "version": item["version"],
-            "icon": item["icon"],
-            "downloads": item["downloads"].as_u64().unwrap_or(0),
-            "homepage": item["homepage"],
-            "page": item["page"],
+        updates.push(json!({
+            "id": pack.id,
+            "current": pack.version,
+            "latest": remote_ver,
             "notes": item["notes"],
+            "page": item["page"],
             "publishedAt": item["publishedAt"],
             "prerelease": item["prerelease"],
-            "requireSigned": true,
-            "installed": installed_pack.is_some(),
-            "updatable": updatable,
-            "asset": asset,
+            "asset": item["asset"],
+            "sourceKind": item["sourceKind"],
+            "sourceId": item["sourceId"],
+            "sourceName": item["sourceName"],
+            "repository": item["repository"],
         }));
     }
 
@@ -200,13 +398,21 @@ pub fn store_snapshot_with_catalog(installed: &[TaskPlugin], snap: &Value) -> (V
 
 /// 计算当前可更新的定时任务类插件数量（纯本地缓存比对，不触发外网请求）。
 pub fn updatable_count_with_catalog(snap: &Value) -> usize {
+    let states = task_state::read_all().unwrap_or_default();
+    updatable_count_with_catalog_and_states(snap, &states)
+}
+
+pub fn updatable_count_with_catalog_and_states(
+    snap: &Value,
+    states: &HashMap<String, task_state::TaskState>,
+) -> usize {
     let Ok(installed) = store::list_plugins() else {
         return 0;
     };
     if installed.is_empty() {
         return 0;
     }
-    store_snapshot_with_catalog(&installed, snap).1.len()
+    store_snapshot_with_catalog_and_states(&installed, snap, states).1.len()
 }
 
 /// 从远程目录下载并安装（或更新）一个官方定时任务类插件。
@@ -249,11 +455,19 @@ pub async fn install_from_store(plugin_id: &str) -> Result<TaskPlugin, String> {
         }
     }
     plugin.source = "official".to_string();
+    plugin.source_info = Some(PackInstallSource::Official);
     store::upsert_plugin(plugin, true)
 }
 
 /// 导入 ZIP 包（支持官方 ed25519 签名验证与第三方未签名包）。
 pub fn import_zip_bytes(bytes: &[u8], require_official_signature: bool) -> Result<TaskPlugin, String> {
+    import_zip_bytes_with_meta(bytes, require_official_signature).map(|(plugin, _)| plugin)
+}
+
+fn import_zip_bytes_with_meta(
+    bytes: &[u8],
+    require_official_signature: bool,
+) -> Result<(TaskPlugin, Option<String>), String> {
     if bytes.len() > MAX_ZIP_BYTES {
         return Err("插件安装包超过 2 MB 上限".to_string());
     }
@@ -316,9 +530,15 @@ pub fn import_zip_bytes(bytes: &[u8], require_official_signature: bool) -> Resul
     }
 
     let mut signed = false;
+    let mut homepage: Option<String> = None;
     if let Some(pack_raw) = pack_json_raw {
         let manifest: Value = serde_json::from_str(&pack_raw)
             .map_err(|error| format!("pack.json 格式无效：{error}"))?;
+        homepage = manifest["homepage"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| s.starts_with("https://"))
+            .map(str::to_string);
         if let Some(manifest_id) = manifest["id"].as_str().map(str::trim).filter(|v| !v.is_empty()) {
             if !manifest_id.eq_ignore_ascii_case(&plugin.id) {
                 return Err(format!(
@@ -339,6 +559,7 @@ pub fn import_zip_bytes(bytes: &[u8], require_official_signature: bool) -> Resul
             verify_task_zip_signature(&manifest, &script_text, sig)?;
             signed = true;
             plugin.source = "official".to_string();
+            plugin.source_info = Some(PackInstallSource::Official);
         }
     }
 
@@ -346,7 +567,7 @@ pub fn import_zip_bytes(bytes: &[u8], require_official_signature: bool) -> Resul
         return Err("商店插件包缺少有效的官方数字签名，已拒绝安装".to_string());
     }
     plugin.signed = signed;
-    validate_and_normalize_plugin(plugin)
+    Ok((validate_and_normalize_plugin(plugin)?, homepage))
 }
 
 /// 验证官方 ed25519 签名：覆盖 `task-script-v1\n{id}\n{version}\n{sha256(script.js)}`。

@@ -5,7 +5,7 @@ import { mountOnPage } from '../island-lazy'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { t } from '../i18n'
-import { Button, Checkbox, Input, ResponsiveSheet, SegmentedControl, cn, Card, Label, Empty, Table } from '@ui'
+import { Button, Checkbox, ResponsiveSheet, SearchInput, SegmentedControl, cn, Card, Label, Empty, Table } from '@ui'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { TableFooter, useClientPaging } from './table-shell'
 import { useAccountsList } from './accounts-list-hook'
@@ -435,9 +435,13 @@ function AccountsPage() {
               （accounts-domain 的 matchesFilter），命中的行留在它自己的组里 */}
           <div className='group'>
             <span className='label'>{t('搜索')}</span>
-            <Input className='acct-search' type='search' value={store.filter.q}
-              placeholder={t('账号名 / 邮箱 / 备注')} aria-label={t('搜索账号')}
-              onChange={event => setSearchFilter(event.currentTarget.value)} />
+            <SearchInput
+              className='acct-search w-[clamp(150px,22vw,220px)]'
+              value={store.filter.q}
+              placeholder={t('账号名 / 邮箱 / 备注')}
+              aria-label={t('搜索账号')}
+              onValueChange={setSearchFilter}
+            />
           </div>
           <div className='divider' />
 

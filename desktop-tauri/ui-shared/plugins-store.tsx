@@ -1,7 +1,137 @@
 import * as React from 'react'
-import { Badge, Button, Card, Checkbox, StatusDot, Spinner, cn } from '@ui'
+import {
+  Badge, Button, Card, Checkbox, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Spinner, StatusDot, cn,
+} from '@ui'
+import type { PackInstallSource } from './plugins'
 import { pluginFailed, pluginPending, pluginPhaseLabel, type PluginLoadStatus } from './plugin-startup'
 import { PluginArtwork, type PluginArtworkKind } from './plugin-artwork'
+
+export type ThirdPartyInstallCategory = 'agent' | 'web' | 'local_collector' | 'scheduled_task'
+export type ThirdPartyPrepareInput =
+  | { sourceKind: 'community_wasm'; id: string; category?: ThirdPartyInstallCategory }
+  | { sourceKind: 'custom_source'; id: string; sourceId: string; category?: ThirdPartyInstallCategory }
+
+export type PluginSourceBucket = 'all' | 'official' | 'community' | 'custom' | 'local'
+
+export type PluginSourceBadgeMeta = {
+  bucket: Exclude<PluginSourceBucket, 'all'>
+  label: string
+  variant: 'brand' | 'info' | 'warning' | 'outline'
+}
+
+export function resolveInstalledSourceMeta(
+  source: PackInstallSource | null | undefined,
+  signed: boolean,
+  t: PluginTranslate,
+  options?: { officialLabel?: string; localLabel?: string; unsignedThirdPartyLabel?: string; forceLocalBucket?: boolean },
+): PluginSourceBadgeMeta {
+  if (source?.kind === 'community_wasm') {
+    return { bucket: 'community', label: t('社区'), variant: 'outline' }
+  }
+  if (source?.kind === 'custom_source') {
+    const label = source.source_name ? t('自定义源 · {name}', { name: source.source_name }) : t('自定义源')
+    return { bucket: 'custom', label, variant: 'info' }
+  }
+  if (source?.kind === 'github_repo') {
+    return { bucket: 'custom', label: t('GitHub 仓库'), variant: 'warning' }
+  }
+  if (source?.kind === 'local') {
+    return { bucket: 'local', label: options?.localLabel ?? t('本地导入'), variant: 'outline' }
+  }
+  if (source?.kind === 'official' || signed) {
+    return { bucket: 'official', label: options?.officialLabel ?? t('官方'), variant: 'brand' }
+  }
+  if (options?.forceLocalBucket) {
+    return { bucket: 'local', label: options.localLabel ?? t('本地自建'), variant: 'outline' }
+  }
+  return { bucket: 'local', label: options?.unsignedThirdPartyLabel ?? t('第三方未签名'), variant: 'warning' }
+}
+
+export function resolveStoreSourceMeta(
+  sourceKind: string | null | undefined,
+  sourceName: string | null | undefined,
+  t: PluginTranslate,
+): PluginSourceBadgeMeta {
+  if (sourceKind === 'community_wasm') {
+    return { bucket: 'community', label: t('社区'), variant: 'outline' }
+  }
+  if (sourceKind === 'custom_source') {
+    return { bucket: 'custom', label: sourceName || t('自定义源'), variant: 'info' }
+  }
+  return { bucket: 'official', label: t('官方'), variant: 'brand' }
+}
+
+export function resolveThirdPartyStoreTarget(
+  item: { id: string; sourceKind?: 'official' | 'community_wasm' | 'custom_source'; sourceId?: string | null },
+  category: ThirdPartyInstallCategory,
+): ThirdPartyPrepareInput | null {
+  if (item.sourceKind === 'community_wasm') {
+    return { sourceKind: 'community_wasm', id: item.id, category }
+  }
+  if (item.sourceKind === 'custom_source' && item.sourceId) {
+    return { sourceKind: 'custom_source', id: item.id, sourceId: item.sourceId, category }
+  }
+  return null
+}
+
+export function resolveThirdPartyUpdateTarget(
+  id: string,
+  category: ThirdPartyInstallCategory,
+  sourceInfo?: PackInstallSource | null,
+  update?: { sourceKind?: string; sourceId?: string | null } | null,
+): ThirdPartyPrepareInput | null {
+  if (sourceInfo?.kind === 'community_wasm' || update?.sourceKind === 'community_wasm') {
+    return { sourceKind: 'community_wasm', id, category }
+  }
+  if (sourceInfo?.kind === 'custom_source' || update?.sourceKind === 'custom_source') {
+    const sourceId = (sourceInfo?.kind === 'custom_source' ? sourceInfo.source_id : undefined) || update?.sourceId || ''
+    if (sourceId) return { sourceKind: 'custom_source', id, sourceId, category }
+  }
+  return null
+}
+
+function sourceFilterLabel(value: PluginSourceBucket, t: PluginTranslate): string {
+  switch (value) {
+    case 'all': return t('全部来源')
+    case 'official': return t('官方')
+    case 'community': return t('社区')
+    case 'custom': return t('自定义源')
+    case 'local': return t('本地')
+  }
+}
+
+export function PluginSourceFilterSelect({
+  value,
+  onChange,
+  hasCommunity,
+  hasCustom,
+  hasLocal,
+  t,
+}: {
+  value: PluginSourceBucket
+  onChange: (next: PluginSourceBucket) => void
+  hasCommunity: boolean
+  hasCustom: boolean
+  hasLocal: boolean
+  t: PluginTranslate
+}) {
+  if (!hasCommunity && !hasCustom) return null
+  return (
+    <Select value={value} onValueChange={next => { if (next) onChange(next as PluginSourceBucket) }}>
+      <SelectTrigger className='h-[28px] w-[112px] px-2 text-xs' aria-label={t('来源筛选')}>
+        <SelectValue>{sourceFilterLabel(value, t)}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value='all'>{t('全部来源')}</SelectItem>
+        <SelectItem value='official'>{t('官方')}</SelectItem>
+        {hasCommunity ? <SelectItem value='community'>{t('社区')}</SelectItem> : null}
+        {hasCustom ? <SelectItem value='custom'>{t('自定义源')}</SelectItem> : null}
+        {hasLocal ? <SelectItem value='local'>{t('本地')}</SelectItem> : null}
+      </SelectContent>
+    </Select>
+  )
+}
 
 export { PluginArtwork, type PluginArtworkKind } from './plugin-artwork'
 export type PluginTranslate = (key: string, params?: Record<string, string | number>) => string

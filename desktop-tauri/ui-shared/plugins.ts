@@ -113,12 +113,25 @@ export type CustomPluginSourceState = {
   plugins: StorePlugin[]
 }
 
+export type ThirdPartyAllowedRoot = {
+  base: string
+  env?: string
+  fallbackRel?: string
+  rel?: string
+  kind: string
+  label: string
+  wsl?: boolean
+  auxiliary?: boolean
+}
+
 export type ThirdPartyPrepareResult = {
   token: string
   source: PackInstallSource
   sourceLabel: string
   pack: {
+    kind?: 'provider' | 'local_collector' | 'scheduled_task'
     id: string
+    collectorId?: string
     name: string
     version: string
     description: string
@@ -131,11 +144,27 @@ export type ThirdPartyPrepareResult = {
     verified: boolean
     addedOrigins: string[]
     addedRequires: string[]
+    allowedRoots?: ThirdPartyAllowedRoot[]
+    allowedRootLabels?: string[]
+    addedRoots?: string[]
+    offlineOnly?: boolean
+    domains?: string[]
+    declaresNotify?: boolean
+    fieldsCount?: number
+    actionsCount?: number
+    statusFieldsCount?: number
+    addedDomains?: string[]
+    notifyAdded?: boolean
     permissionsExpanded: boolean
     repository?: string | null
     homepage?: string | null
   }
 }
+
+export type ThirdPartyConfirmResult =
+  | { kind?: 'provider'; operation: PluginOperation }
+  | { kind: 'local_collector'; collectorPack: Record<string, unknown> }
+  | { kind: 'task_script'; taskPlugin: Record<string, unknown> }
 
 export type ReleaseState = {
   available: boolean

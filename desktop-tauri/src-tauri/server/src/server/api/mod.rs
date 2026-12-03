@@ -113,6 +113,7 @@ mod date_range;
 // 进行中行的断线兜底守卫（从 pipeline.rs 拆出：那边已近 1000 行，而它是
 // 「handler 被 axum 取消时补 408 终态」这一件事的完整封装，见该文件模块头）
 pub mod disconnect_guard;
+pub mod embeddings;
 pub mod health;
 // 「从其他工具导入」的扫描接口（当前来源：cc-switch；存储读取见
 // `core::import_ccswitch`）
@@ -191,6 +192,7 @@ pub mod role_compat;
 // /api/developer-role-compat 同形的单开关端点，实施点在
 // `core::protocol::responses` 的 Responses 事件重建层，见该文件模块头
 pub mod reasoning_collapse;
+pub mod rerank;
 pub mod routing_errors;
 pub mod routing_parallel;
 pub mod routing_api;

@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { store, useStore } from './core/store'
+import { ConnectionBanner } from './ui/ConnectionBanner'
 import { NavigationDock, ToastHost } from './ui/components'
 import { AccountDetailSheet } from './views/AccountSheets'
 import { AddAccountSheet } from './views/CheckinAndAddSheets'
@@ -129,6 +130,7 @@ export function App() {
     return (
       <>
         <AuthGateView mode={authLost} />
+        <ConnectionBanner />
         <ActiveSheetHost />
         <ToastHost />
       </>
@@ -146,6 +148,7 @@ export function App() {
       {tab === 'keys' ? <KeysView /> : null}
       {tab === 'chat' ? <ChatView /> : null}
       {tab === 'settings' ? <SettingsView /> : null}
+      <ConnectionBanner />
       <NavigationDock />
       <ActiveSheetHost />
       <ToastHost />

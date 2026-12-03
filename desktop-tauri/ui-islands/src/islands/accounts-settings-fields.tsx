@@ -151,9 +151,19 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
     { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
     { value: 'responses', label: 'OpenAI - Responses' },
     { value: 'anthropic', label: 'Anthropic - Messages' },
+    { value: 'embeddings', label: 'OpenAI - Embeddings' },
+    { value: 'rerank', label: 'Rerank (/rerank)' },
   ]
   const current = protocols.find(option => option.value === protocol)?.label || protocol
-  const suffix = protocol === 'anthropic' ? '/v1/messages' : protocol === 'responses' ? '/responses' : '/chat/completions'
+  const suffix = protocol === 'anthropic'
+    ? '/v1/messages'
+    : protocol === 'responses'
+      ? '/responses'
+      : protocol === 'embeddings'
+        ? '/embeddings'
+        : protocol === 'rerank'
+          ? '/rerank'
+          : '/chat/completions'
   // 请求端点按**这个账号实际会用的地址**算：账号上的覆盖项优先于提供商的 Base URL。
   // 早先版本新建提供商时会把地址抄进首个账号，改提供商地址不生效就是它挡的
   // （issue #455）—— 预览必须如实反映这一点，否则界面显示的和实际发出的又是两个值。

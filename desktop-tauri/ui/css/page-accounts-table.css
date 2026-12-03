@@ -749,6 +749,8 @@ body.queue-dragging * { cursor: grabbing; }
    交互对齐 ⋯ 菜单：点开、点外关闭、Esc 收起（组件库 Popover 负责）。
    悬停提示仍是 summary.title 那份单行摘要，弹层是「要看构成」时的入口。 */
 .usage-cell { display: block; min-width: 0; font-variant-numeric: tabular-nums; }
+.usage-cell:has(> .uq-pill-shell) { text-align: center; }
+.usage-cell:has(> .uq-pill-shell) > .usage-plan { justify-content: center; }
 
 .usage-plan {
   display: flex;

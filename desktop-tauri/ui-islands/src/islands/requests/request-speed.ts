@@ -21,6 +21,8 @@ export type SpeedReason =
   | 'unmeasurable'
   | 'no_data'
 
+export type StreamState = 'stream' | 'non_stream' | 'unknown'
+
 export type SpeedMeasurement = {
   rate: number | null
   text: string
@@ -33,7 +35,7 @@ export type SpeedMeasurement = {
 }
 
 export const SPEED_HEADER_TIP = t(
-  '生成速度：按流式首内容到尾内容耗时计算，已排除首字等待、非流式、过短样本与上游缓冲突发',
+  '传输方式（流式 / 非流式）与流式输出生成速度；非流式整包返回不计算吐字速度',
 )
 
 const MIN_DECODE_TOKENS = 20
@@ -41,14 +43,26 @@ const MIN_DECODE_MS = 200
 const MAX_DECODE_TPS = 10_000
 const HELD_SHARE = 4
 const HELD_WINDOW_MS = 1_000
-const LOCAL_EXACT_MIN_TOKENS = 50
-const LOCAL_EXACT_MIN_MS = 500
+const LOCAL_EXACT_MIN_TOKENS = 40
+const LOCAL_EXACT_MIN_MS = 400
+const LOCAL_HELD_WINDOW_MS = 400
+const LOCAL_BURST_MAX_TPS = 1_500
 const LOCAL_E2E_MIN_TOKENS = 200
 const LOCAL_E2E_MIN_MS = 1_000
 
 function positiveNumber(value: unknown): number | null {
   const num = Number(value)
   return Number.isFinite(num) && num > 0 ? num : null
+}
+
+/** 统一判定请求传输方式，与后端统计 SQL 口径一致 */
+export function resolveStreamState(entry: SpeedInput): StreamState {
+  if (entry.isStream === true) return 'stream'
+  if (entry.isStream === false) return 'non_stream'
+  const first = positiveNumber(entry.firstResponseMs)
+  const duration = positiveNumber(entry.durationMs)
+  if (first !== null && duration !== null && duration > first) return 'stream'
+  return 'unknown'
 }
 
 function formatRateNumber(rate: number): string {
@@ -110,10 +124,15 @@ export function measureRequestSpeed(entry: SpeedInput): SpeedMeasurement {
   if (entry.origin === 'local_direct') {
     if (first !== null && first < duration) {
       const genMs = duration - first
-      const burst = genMs < HELD_WINDOW_MS && first > genMs * HELD_SHARE
+      const burst = genMs < LOCAL_HELD_WINDOW_MS && first > genMs * HELD_SHARE
       if (!burst && completion >= LOCAL_EXACT_MIN_TOKENS && genMs >= LOCAL_EXACT_MIN_MS) {
         const rate = completion / (genMs / 1000)
-        if (Number.isFinite(rate) && rate > 0 && rate <= MAX_DECODE_TPS) {
+        if (
+          Number.isFinite(rate)
+          && rate > 0
+          && !(genMs < HELD_WINDOW_MS && rate > LOCAL_BURST_MAX_TPS)
+          && rate <= MAX_DECODE_TPS
+        ) {
           return {
             rate,
             text: `≈ ${formatRateNumber(rate)} tok/s`,

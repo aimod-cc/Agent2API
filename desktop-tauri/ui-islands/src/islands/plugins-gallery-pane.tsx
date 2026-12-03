@@ -8,7 +8,7 @@ import type { HostState, PackSummary, PluginOperation, PluginUpdate, PluginsPayl
 import { t } from '../i18n'
 import type { ScriptPluginsController } from '../../../ui-shared/plugins-scripts-controller'
 import { PluginStreamFooter, type PluginStreamState } from '../../../ui-shared/plugins-stream-footer'
-import { PLUGIN_GRID_CLASS, type PluginViewMode } from '../../../ui-shared/plugins-store'
+import { PLUGIN_GRID_CLASS, type PluginViewMode, type ThirdPartyPrepareInput } from '../../../ui-shared/plugins-store'
 import { PluginPageToolbar, type PluginSortKey } from './plugins-toolbar'
 import { pluginRailSubtitle, pluginRailTitle, type PluginRailKey } from './plugins-rail'
 import type { PluginBatchItem } from '../../../ui-shared/plugins-batch-items'
@@ -123,6 +123,7 @@ export function PluginsGalleryPane({
   onOpenStoreDetails,
   onShowStoreNotes,
   onTaskNotify,
+  onPrepareThirdParty,
   onOpenScheduledPage,
   onScrollToTop,
 }: {
@@ -210,6 +211,7 @@ export function PluginsGalleryPane({
   onOpenStoreDetails: (item: StorePlugin) => void
   onShowStoreNotes: (item: StorePlugin) => void
   onTaskNotify: (message: string, kind?: 'ok' | 'err') => void
+  onPrepareThirdParty: (input: ThirdPartyPrepareInput) => void
   onOpenScheduledPage: (pluginId?: string) => void
   onScrollToTop: () => void
 }) {
@@ -528,6 +530,7 @@ export function PluginsGalleryPane({
           scrollRef={listRef}
           createRequest={taskCreateRequest}
           onInstallPlugin={onOpenInstall}
+          onPrepareThirdParty={onPrepareThirdParty}
           t={t}
           notify={onTaskNotify}
           onOpenScheduledPage={onOpenScheduledPage}
@@ -550,6 +553,7 @@ export function PluginsGalleryPane({
               void window.wbAgentPanel?.refreshLocalDirect?.()
             }}
             onFileInstall={onOpenInstall}
+            onPrepareThirdParty={onPrepareThirdParty}
             onOpenLocalDirect={() => {
               bridge().wbApp?.showPage?.('agent')
               window.wbAgentPanel?.openLocalDirect?.()

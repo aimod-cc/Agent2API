@@ -16,6 +16,8 @@ pub const CDN_RELEASES_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/up
 pub const CDN_PLUGIN_CATALOG_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/plugins/catalog.json";
 pub const CDN_COMMUNITY_WASM_CATALOG_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/plugins/community-wasm.json";
 pub const API_COMMUNITY_WASM_CATALOG_URL: &str = "https://agent2api.dev/api/plugins/community-wasm/catalog";
+pub const CDN_COMMUNITY_PLUGINS_CATALOG_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/plugins/community-plugins.json";
+pub const API_COMMUNITY_PLUGINS_CATALOG_URL: &str = "https://agent2api.dev/api/plugins/community-plugins/catalog";
 pub const CDN_COMMUNITY_CATALOG_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/community/catalog.json";
 pub const CDN_COMMUNITY_DISTRIBUTION_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/community/distribution.json";
 pub const CDN_COMMUNITY_REGISTRY_URL: &str = "https://cdn.agent2api.dev/agent2api/feeds/community/registry.json";
@@ -115,6 +117,16 @@ pub fn community_wasm_download_url(value: &str) -> bool {
     trusted_url(value) && url::Url::parse(value).is_ok_and(|url| {
         url.origin().ascii_serialization() == ORIGIN
             && url.path() == "/api/plugins/community-wasm/download"
+    })
+}
+
+pub fn community_plugins_download_url(value: &str) -> bool {
+    trusted_url(value) && url::Url::parse(value).is_ok_and(|url| {
+        url.origin().ascii_serialization() == ORIGIN
+            && matches!(
+                url.path(),
+                "/api/plugins/community-plugins/download" | "/api/plugins/community-wasm/download"
+            )
     })
 }
 

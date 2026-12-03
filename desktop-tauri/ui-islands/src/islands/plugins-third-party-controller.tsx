@@ -1,7 +1,8 @@
 import * as React from 'react'
-import { api, errorMessage } from './plugins-shared'
-import type { PluginOperation, StorePlugin, ThirdPartyPrepareResult } from './plugins-types'
+import { api, errorMessage, toast } from './plugins-shared'
+import type { PluginOperation, StorePlugin, ThirdPartyConfirmResult, ThirdPartyPrepareResult } from './plugins-types'
 import { ThirdPartyInstallPreviewDialog } from '../../../ui-shared/plugins-third-party-dialog'
+import type { ThirdPartyPrepareInput } from '../../../ui-shared/plugins-store'
 import { openExternal } from './update-shared'
 import { t } from '../i18n'
 
@@ -24,13 +25,17 @@ const EMPTY_PREVIEW: PreviewState = {
 export function useThirdPartyWasmController({
   mounted,
   onStarted,
+  onTaskPluginInstalled,
+  onCollectorInstalled,
 }: {
   mounted: React.MutableRefObject<boolean>
-  onStarted: (operation: PluginOperation) => void
+  onStarted?: (operation: PluginOperation) => void
+  onTaskPluginInstalled?: () => Promise<void> | void
+  onCollectorInstalled?: () => Promise<void> | void
 }) {
   const [preview, setPreview] = React.useState<PreviewState>(EMPTY_PREVIEW)
 
-  const prepare = React.useCallback((body: Record<string, unknown>): void => {
+  const prepare = React.useCallback((body: ThirdPartyPrepareInput | Record<string, unknown>): void => {
     setPreview({ open: true, loading: true, submitting: false, error: '', data: null })
     void api<ThirdPartyPrepareResult>('POST', '/api/plugins/third-party/prepare', body)
       .then(data => {
@@ -44,20 +49,33 @@ export function useThirdPartyWasmController({
   const confirm = React.useCallback((): void => {
     const current = preview.data
     if (!current || preview.submitting) return
+    const isUpdate = Boolean(current.pack.previousVersion)
     setPreview(previous => ({ ...previous, submitting: true, error: '' }))
-    void api<{ operation: PluginOperation }>('POST', '/api/plugins/third-party/confirm', {
+    void api<ThirdPartyConfirmResult>('POST', '/api/plugins/third-party/confirm', {
       token: current.token,
       sha256: current.pack.sha256,
     })
-      .then(result => {
+      .then(async result => {
         if (!mounted.current) return
-        onStarted(result.operation)
-        setPreview(EMPTY_PREVIEW)
+        if (result.kind === 'local_collector') {
+          await onCollectorInstalled?.()
+          if (mounted.current) {
+            toast(isUpdate ? t('本机采集插件已更新') : t('本机采集插件安装成功'), 'ok')
+          }
+        } else if (result.kind === 'task_script') {
+          await onTaskPluginInstalled?.()
+          if (mounted.current) {
+            toast(isUpdate ? t('定时任务插件已更新') : t('定时任务插件已安装'), 'ok')
+          }
+        } else {
+          onStarted?.(result.operation)
+        }
+        if (mounted.current) setPreview(EMPTY_PREVIEW)
       })
       .catch(cause => {
         if (mounted.current) setPreview(previous => ({ ...previous, submitting: false, error: errorMessage(cause) }))
       })
-  }, [mounted, preview.data, preview.submitting, onStarted])
+  }, [mounted, preview.data, preview.submitting, onStarted, onCollectorInstalled, onTaskPluginInstalled])
 
   const installStoreItem = React.useCallback((item: StorePlugin): boolean => {
     if (item.sourceKind === 'community_wasm') {

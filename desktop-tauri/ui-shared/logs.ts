@@ -1,4 +1,4 @@
-import { isUsageVerificationRequiredCode, usageFailureDetail, usageFailureLabel, usageRouteText, usageStopText, type UsageQueryDiagnostics } from './usage-query-state'
+import { isUsageVerificationRequiredCode, usageFailureDetail, usageFailureLabel, usageFailureMessage, usageRouteText, usageStopText, type UsageQueryDiagnostics } from './usage-query-state'
 
 export type LogView = 'important' | 'all' | 'debug'
 export type LogEntry = {
@@ -204,6 +204,29 @@ export function formatLogDuration(ms: number | undefined, t: Translate): string 
   return t('{minutes} 分 {seconds} 秒', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })
 }
 
+function compactLogReason(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function usageContextReason(entry: LogEntry, t: Translate): string {
+  const detail = compactLogReason(logText(entry, 'detail'))
+  const code = logText(entry, 'code')
+  const diagnostics = entry.data?.diagnostics as UsageQueryDiagnostics | undefined
+  const requests = Array.isArray(diagnostics?.requests) ? diagnostics.requests : []
+  const failures = Array.isArray(diagnostics?.failures) ? diagnostics.failures : []
+  const lastFailError = typeof failures.at(-1)?.error === 'string' ? compactLogReason(failures.at(-1)!.error!) : ''
+  const lastReqDetail = typeof requests.at(-1)?.detail === 'string' ? compactLogReason(requests.at(-1)!.detail!) : ''
+  const human = compactLogReason(usageFailureMessage({ error: detail || lastFailError, code, diagnostics }, t))
+  const label = compactLogReason(usageFailureLabel(diagnostics?.reason, t))
+  const stop = compactLogReason(usageStopText(diagnostics, t))
+  const main = human || label || lastReqDetail
+  const pieces = [main, stop].filter(Boolean)
+  if (!pieces.length) return ''
+  const summary = logSummary(entry, t)
+  const combined = [...new Set(pieces)].filter(piece => piece !== summary)
+  return combined.join(' · ')
+}
+
 export function logContext(entry: LogEntry, t: Translate): string {
   const parts = [logText(entry, 'accountName') || logText(entry, 'account'), logText(entry, 'model')]
   const from = logText(entry, 'from')
@@ -223,15 +246,22 @@ export function logContext(entry: LogEntry, t: Translate): string {
   const status = logText(entry, 'status')
   if (status) parts.push(`HTTP ${status}`)
   if (action === 'plugin.startup' && logText(entry, 'phase') !== 'ready') {
-    parts.push(t('相关功能暂不可用，原因见详情'))
+    const detail = compactLogReason(logText(entry, 'detail') || logText(entry, 'reason'))
+    parts.push(detail || t('相关功能暂不可用，原因见详情'))
   } else if (action === 'plugin.failure' || action === 'plugin.exit') {
-    parts.push(t('相关功能暂不可用，原因见详情'))
-  } else if (action === 'usage.query' && entry.data?.diagnostics) {
-    const attempts = (entry.data.diagnostics as UsageQueryDiagnostics).attempts
+    const detail = compactLogReason(logText(entry, 'detail') || logText(entry, 'reason'))
+    parts.push(detail || t('相关功能暂不可用，原因见详情'))
+  } else if (action === 'usage.query') {
+    const diagnostics = entry.data?.diagnostics as UsageQueryDiagnostics | undefined
+    const attempts = diagnostics?.attempts
     if (typeof attempts === 'number' && attempts > 1) parts.push(t('尝试 {n} 次', { n: attempts }))
+    const reason = usageContextReason(entry, t)
+    if (reason) parts.push(reason)
   } else {
-    const detail = logText(entry, 'detail')
-    if (detail && entry.level !== 'debug' && !action.startsWith('plugin.')) parts.push(detail)
+    const detail = compactLogReason(logText(entry, 'detail') || (entry.level !== 'debug' ? (logText(entry, 'reason') || logText(entry, 'error')) : ''))
+    if (detail && entry.level !== 'debug' && !action.startsWith('plugin.') && detail !== logSummary(entry, t)) {
+      parts.push(detail)
+    }
   }
   return parts.filter(Boolean).join(' · ')
 }

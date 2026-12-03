@@ -907,6 +907,7 @@ async function syncRequestsBadge() {
       start: lastSeenReqTs,
       limit: 1,
       view: 'list',
+      summary: '0',
     });
     // 等待期间进了请求日志页：这次结果已过期，别拿旧数把刚清掉的角标又点亮
     if (currentPage === 'requests') return;
@@ -931,7 +932,7 @@ async function syncRunningRequests() {
   if (currentPage === 'requests') return;
   runningQueryBusy = true;
   try {
-    const result = await api.getStatsRequests({ status: 'running', limit: 1, view: 'list' });
+    const result = await api.getStatsRequests({ status: 'running', limit: 1, view: 'list', summary: '0' });
     runningRequests = Number(result?.matched) || 0;
   } catch {
     return; // 保持上一次的显示：查询偶尔失败不该反过来抹掉已有提示
@@ -1425,6 +1426,20 @@ function restoredPage() {
   return sidebar.firstVisibleKey(layout) || saved;
 }
 const initialPage = restoredPage();
+function notifyWindowReady() {
+  if (!api?.windowReady) return;
+  let sent = false;
+  const send = () => {
+    if (sent) return;
+    sent = true;
+    void api.windowReady()?.catch?.(() => {});
+  };
+  // 隐藏窗口在部分平台可能暂停 rAF，用 60ms 兜底确保首屏 DOM 与 React 岛提交后立刻显窗。
+  window.setTimeout(send, 60);
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => window.setTimeout(send, 0));
+  }
+}
 async function restoreInitialPage() {
   let checkUpdate = false;
   // 先处理托盘意图，避免轻量模式重建时恢复旧更新页、顺带启动遗留安装包。
@@ -1436,6 +1451,7 @@ async function restoreInitialPage() {
   if (api.target && !checkUpdate) window.wbSettingsPanel?.showCategory?.('server');
   restorePortPanel();
   window.dispatchEvent(new Event('wb:app-ready'));
+  notifyWindowReady();
 }
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => { void restoreInitialPage(); }, { once: true });

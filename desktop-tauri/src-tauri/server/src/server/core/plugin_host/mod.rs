@@ -81,7 +81,7 @@ pub use bootstrap::{
 };
 pub use install::{
     install_zip, list_packs, resolve_ui_file, set_pack_enabled, set_provider_enabled, uninstall,
-    InstalledPack, PackProviderSummary, PackRegistry, PackSummary, PackUiSummary,
+    InstalledPack, PackInstallSource, PackProviderSummary, PackRegistry, PackSummary, PackUiSummary,
 };
 pub use pack_view::provider_icons;
 pub use registry::{install as install_provider, installed_ids, lookup, lookup_ready, remove, clear};

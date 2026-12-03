@@ -6,6 +6,7 @@ import {
   refreshPanelAuthIfExpiring,
   resolveUrl,
 } from './client'
+import { markNetworkFailure, markNetworkSuccess } from './network'
 import { serverIdentity } from './servers'
 
 /* ─── 对话（AI 助手） ────────────────────────────────────── */
@@ -130,12 +131,23 @@ export async function streamAssistantChat(options: {
       headers['x-api-key'] = options.apiKey
       headers.Authorization = `Bearer ${options.apiKey}`
     }
-    return fetch(target, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: options.signal,
-    })
+    try {
+      const resp = await fetch(target, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: options.signal,
+      })
+      if (resp.status !== 502 && resp.status !== 503 && resp.status !== 504) {
+        markNetworkSuccess(identity)
+      }
+      return resp
+    } catch (error) {
+      if (!options.signal?.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
+        markNetworkFailure(error instanceof Error ? error.message : String(error), identity)
+      }
+      throw error
+    }
   }
 
   await refreshPanelAuthIfExpiring()
@@ -147,11 +159,16 @@ export async function streamAssistantChat(options: {
   if (!response.ok || !response.body) {
     const text = await response.text().catch(() => '')
     let message = text.trim()
+    let parsedJson = false
     try {
       const parsed = JSON.parse(text)
+      parsedJson = true
       message = String(parsed?.error?.message || parsed?.error || message)
     } catch {
       /* ignore */
+    }
+    if (!parsedJson && (response.status === 502 || response.status === 503 || response.status === 504)) {
+      markNetworkFailure(`HTTP ${response.status}`, identity)
     }
     throw new ApiError(message || `HTTP ${response.status}`, response.status)
   }
@@ -227,6 +244,7 @@ export type RequestRow = {
   status?: number
   durationMs?: number
   firstResponseMs?: number | null
+  isStream?: boolean | null
   attempts?: number
   error?: string | null
   promptTokens?: number
@@ -262,6 +280,7 @@ export function fetchRequests(
   const query = new URLSearchParams()
   query.set('limit', String(params.limit || 40))
   query.set('view', 'list')
+  query.set('summary', '0')
   if (params.offset) query.set('offset', String(params.offset))
   if (params.status) query.set('status', params.status)
   if (params.model) query.set('model', params.model)
@@ -285,10 +304,12 @@ export function clearRequests(mode: 'raw' | 'all' = 'all'): Promise<unknown> {
 }
 
 export type LogEntry = {
+  id?: number
   ts?: number
   level?: string
   category?: string
   message?: string
+  data?: Record<string, unknown> | null
   provider?: string
   accountId?: string
   model?: string

@@ -1,4 +1,5 @@
 import { target } from './desktop-connection'
+import { reportBackendNetworkStatus } from '../connection-status'
 /**
  * AI 助手的直连管理 API 层：网关地址、管理凭证、JSON 信封与错误归一化。
  *
@@ -170,8 +171,14 @@ export async function requestDirect(
   retried = false,
 ): Promise<Response> {
   const api = bridge()
-  if (api?.platform !== 'web' && api?.waitForBackend) await api.waitForBackend()
-  const base = await gatewayBase()
+  let base: string
+  try {
+    if (api?.platform !== 'web' && api?.waitForBackend) await api.waitForBackend()
+    base = await gatewayBase()
+  } catch (error) {
+    reportBackendNetworkStatus(false, error instanceof Error ? error.message : String(error))
+    throw error
+  }
   let response: Response
   try {
     if (target()) {
@@ -196,7 +203,16 @@ export async function requestDirect(
   } catch (error) {
     // 用户主动停止（abort）不是故障，原样交回 —— 调用方按 signal.aborted 区分
     if (options.signal?.aborted) throw error
+    reportBackendNetworkStatus(false, error instanceof Error ? error.message : String(error))
     throw wrapFetchError(error, base)
+  }
+  if (response.status === 502 || response.status === 503 || response.status === 504) {
+    const raw = await response.clone().text().catch(() => '')
+    let isJson = false
+    try { JSON.parse(raw); isJson = true } catch { /* 网关代理错误页 */ }
+    reportBackendNetworkStatus(isJson, isJson ? '' : `HTTP ${response.status}`)
+  } else {
+    reportBackendNetworkStatus(true)
   }
   if (response.status === 401 && !retried) {
     type AuthFailure = { error?: { type?: string; code?: string } }

@@ -215,11 +215,19 @@ fn scan(input: ScanInput) -> ScanOutput {
 export_collector!(handle);
 ```
 
-## 4. Build & Local Test
+## 4. Build, Local Test & Third-Party Distribution
 
 Compile with `cargo build --release --target wasm32-unknown-unknown`, place `pack.json`, `wasm.json`, `mytool.wasm`, and `assets/` at ZIP root as `{id}-{version}-wasm32-unknown-unknown.zip`, and test via Agent2API **Plugins → More actions → Install from file** (or `node scripts/build.mjs <slug>` inside `Agent2LocalCollectors`).
 
+For third-party distribution: keep `pack.json` (`"category": "local_collector"`, `protocol: 1`) and `wasm.json` (`abi: 1`, zero `origins`, only read-only caps, non-empty `allowed_roots`) at the repository root, release `{id}-{version}-wasm32-unknown-unknown.zip` (≤ 16 MiB, ≤ 128 entries), and either add GitHub topic **`agent2api-plugin`**, share `owner/repo` for GitHub direct install, or list the entry in a `schemaVersion: 2` custom plugin source catalog.
+
 ## 5. Protocol Changelog
+
+### After `3.6.2-beta.2`: Unified Third-Party Distribution Support
+
+- **What changed**: Local usage collector plugins (`local_collector`) now support `#agent2api-plugin` GitHub topic auto-discovery, direct GitHub `owner/repo` installation, and `schemaVersion: 2` custom plugin sources (all showing offline read-only + `allowed_roots` permission previews before installation, with strict zero-`origins` and 4-capability enforcement).
+- **Effective from**: First Agent2API release after `3.6.2-beta.2` and unified community catalog (`community-plugins.json`, `schemaVersion: 2`).
+- **Compatibility & migration**: Existing collector plugins (`protocol: 1`, `abi: 1`) continue working unchanged. Existing third-party collector repos keeping `pack.json` and `wasm.json` at repo root only need a formal GitHub Release + topic `agent2api-plugin` (or a `schemaVersion: 2` source entry) to distribute directly.
 
 ### 2026-11: Optional `ScanRecord.protocol` Field for Native Protocol Display
 

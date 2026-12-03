@@ -29,7 +29,9 @@ export function apiExampleCode(origin: string) {
     setup: `export GATEWAY_URL="${base}"
 export GATEWAY_KEY="YOUR_GATEWAY_KEY"
 export CHAT_MODEL_ID="CHAT_MODEL_ID"
-export IMAGE_MODEL_ID="IMAGE_MODEL_ID"`,
+export IMAGE_MODEL_ID="IMAGE_MODEL_ID"
+export EMBEDDING_MODEL_ID="EMBEDDING_MODEL_ID"
+export RERANK_MODEL_ID="RERANK_MODEL_ID"`,
     models: `curl "${base}/v1/models" \\
   -H "Authorization: Bearer YOUR_GATEWAY_KEY"`,
     health: `curl "${base}/health"`,
@@ -40,6 +42,12 @@ export IMAGE_MODEL_ID="IMAGE_MODEL_ID"`,
       { id: 'IMAGE_MODEL_ID', object: 'model', owned_by: 'PROVIDER_ID', kind: 'image',
         supports_images: true, supports_image_generation: true, supports_image_editing: true,
         input_modalities: ['text', 'image'], output_modalities: ['image'] },
+      { id: 'EMBEDDING_MODEL_ID', object: 'model', owned_by: 'CUSTOM_PROVIDER_ID', kind: 'embedding',
+        supports_embeddings: true, supports_tool_call: false, supports_reasoning: false,
+        supports_image_generation: false, supports_image_editing: false },
+      { id: 'RERANK_MODEL_ID', object: 'model', owned_by: 'CUSTOM_PROVIDER_ID', kind: 'rerank',
+        supports_rerank: true, supports_tool_call: false, supports_reasoning: false,
+        supports_image_generation: false, supports_image_editing: false },
     ] }),
     chat: post('/v1/chat/completions', chat),
     chatStream: post('/v1/chat/completions', { ...chat, stream: true, stream_options: { include_usage: true } }, true),
@@ -97,6 +105,54 @@ export IMAGE_MODEL_ID="IMAGE_MODEL_ID"`,
     imageUrl: json({ created: 1700000000, data: [{ url: `${base}/v1/images/files/IMAGE_DOWNLOAD_TOKEN` }], output_format: 'png' }),
     download: `curl -L "${base}/v1/images/files/IMAGE_DOWNLOAD_TOKEN" \\
   -o generated.png`,
+    embeddings: post('/v1/embeddings', {
+      model: 'EMBEDDING_MODEL_ID',
+      input: 'Agent2API unifies chat, image and embedding models behind one gateway.',
+      encoding_format: 'float',
+    }),
+    embeddingsMultimodal: post('/v1/embeddings', {
+      model: 'Qwen/Qwen3-VL-Embedding-8B',
+      input: [
+        { text: 'Compare visual layout and caption semantics' },
+        { image: 'https://YOUR_IMAGE_HOST/reference.png' },
+      ],
+      dimensions: 1024,
+      encoding_format: 'float',
+    }),
+    embeddingsResponse: json({
+      object: 'list',
+      model: 'EMBEDDING_MODEL_ID',
+      data: [{ object: 'embedding', index: 0, embedding: [0.0124, -0.0318, 0.0087] }],
+      usage: { prompt_tokens: 14, total_tokens: 14 },
+    }),
+    rerank: post('/v1/rerank', {
+      model: 'RERANK_MODEL_ID',
+      query: 'What is the capital of France?',
+      documents: [
+        'Carrots are a healthy vegetable rich in vitamin A.',
+        'Paris is the capital and most populous city of France.',
+      ],
+      top_n: 2,
+      return_documents: true,
+    }),
+    rerankMultimodal: post('/v1/rerank', {
+      model: 'Qwen/Qwen3-VL-Reranker-8B',
+      query: 'Find the product image matching a red running shoe',
+      documents: [
+        { text: 'Blue canvas casual sneakers' },
+        { image: 'https://YOUR_IMAGE_HOST/red-shoe.png' },
+      ],
+      top_n: 2,
+      return_documents: true,
+    }),
+    rerankResponse: json({
+      id: 'rerank-EXAMPLE',
+      results: [
+        { index: 1, relevance_score: 0.9856, document: { text: 'Paris is the capital and most populous city of France.' } },
+        { index: 0, relevance_score: 0.0412, document: { text: 'Carrots are a healthy vegetable rich in vitamin A.' } },
+      ],
+      tokens: { input_tokens: 32, output_tokens: 0 },
+    }),
     imageSdk: `import base64
 import os
 from pathlib import Path

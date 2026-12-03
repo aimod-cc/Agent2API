@@ -1149,6 +1149,20 @@ pub struct AccountAccum {
     pub unpriced_requests: i64,
 }
 
+/// 统计摘要模式（供 `/api/stats/requests` 控制聚合代价）。
+///
+/// - `Full`：完整统计（含 `stream` / `costUsd`），保留给测试与全量摘要调用方；
+/// - `Facets`：仅统计列表顶部快捷chips需要的计数（失败 / 进行中 / 非流式 / 重试 / 敏感词 / 隐私脱敏），
+///   可完全命中局部覆盖索引，避免扫百万级请求表 heap；
+/// - `None`：仅返回列表行与匹配计数（用于 1s/5s/20s 后台角标轮询及移动端列表）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SummaryMode {
+    #[default]
+    Full,
+    Facets,
+    None,
+}
+
 /// 明细查询条件（「模型请求日志」页用）——
 /// 路由 `/api/stats/requests` 的查询串解析结果（见 `api::stats_api`）
 #[derive(Clone, Debug, Default)]
@@ -1178,8 +1192,14 @@ pub struct RequestQuery {
     pub end: Option<i64>,
     /// 来源通道筛选：`"gateway"` / `"local_direct"` / None（全部）。
     pub origin: Option<String>,
+    /// 传输方式筛选：`"stream"` / `"non_stream"` / None（全部）。
+    pub stream: Option<String>,
+    /// 网关处理事件筛选：`"retry"` / `"sensitive"` / `"privacy"` / None（全部）。
+    pub event: Option<String>,
     /// `view=list` 时仅查询表格展示列与轻量标记，大字段（路由回放 / 重试链 / 脱敏词 / 证据）点开详情再查。
     pub list_only: bool,
+    /// 摘要计算模式（由 `summary=0|facets|full` 控制，缺省为 `Full` 保持向后兼容）。
+    pub summary_mode: SummaryMode,
 }
 
 /// 列表页轻量行结构：不解码 `route` / `attempt_details` / `sensitive_hits` / `client_evidence` 大字段，只保留摘要标记。
@@ -1218,7 +1238,9 @@ pub(super) struct RequestListRow {
     pub has_route: bool,
     pub vision_mode: String,
     pub has_sensitive_hits: bool,
+    pub sensitive_hit_count: i64,
     pub has_privacy_hits: bool,
+    pub privacy_hit_count: i64,
     pub privacy_action: String,
     pub has_process_facts: bool,
     pub internal_retries: i64,

@@ -5,7 +5,7 @@
 //! 窗口句柄不在这里 —— 由 Tauri 的 `AppHandle::get_webview_window` 按标签查找，
 //! 避免自己维护一份可能失同步的副本。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::port_conflict::StartupFailure;
@@ -41,6 +41,12 @@ pub struct ActiveLogin {
     pub provider: String,
 }
 
+#[derive(Default)]
+struct RevealState {
+    generation: u64,
+    pending: bool,
+}
+
 /// 与窗口显示有关的开关；用户退出意图和最终放行由 exit 协调器分别持有。
 /// 同步窗口回调只读取缓存，不读磁盘。
 #[derive(Default)]
@@ -52,6 +58,10 @@ pub struct WindowState {
     hidden: AtomicBool,
     /// 窗口重建期间保留托盘请求，页面就绪后只领取一次。
     pending_update_check: AtomicBool,
+    /// 新建主窗口后是否正等待前端首屏绘制完成再展示（开机自启为 false）。
+    reveal: Mutex<RevealState>,
+    /// 缓存最近一次界面指定的窗口主题（0=跟随系统，1=浅色，2=深色），供轻量模式重建窗口复用底色。
+    preferred_theme: AtomicU8,
 }
 
 impl WindowState {
@@ -81,6 +91,45 @@ impl WindowState {
 
     pub fn take_update_check_request(&self) -> bool {
         self.pending_update_check.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn prepare_reveal(&self, pending: bool) -> u64 {
+        let mut guard = self.reveal.lock().unwrap_or_else(|e| e.into_inner());
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.pending = pending;
+        guard.generation
+    }
+
+    pub fn take_reveal_pending(&self) -> bool {
+        let mut guard = self.reveal.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::replace(&mut guard.pending, false)
+    }
+
+    pub fn take_reveal_if_generation(&self, generation: u64) -> bool {
+        let mut guard = self.reveal.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.generation == generation && guard.pending {
+            guard.pending = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_preferred_theme(&self, theme: Option<tauri::Theme>) {
+        let code = match theme {
+            Some(tauri::Theme::Light) => 1,
+            Some(tauri::Theme::Dark) => 2,
+            _ => 0,
+        };
+        self.preferred_theme.store(code, Ordering::Relaxed);
+    }
+
+    pub fn preferred_theme(&self) -> Option<tauri::Theme> {
+        match self.preferred_theme.load(Ordering::Relaxed) {
+            1 => Some(tauri::Theme::Light),
+            2 => Some(tauri::Theme::Dark),
+            _ => None,
+        }
     }
 }
 

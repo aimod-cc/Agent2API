@@ -399,6 +399,12 @@ pub fn normalize_protocol(raw: &str) -> String {
         "images_generations" | "image_generations" | "/images/generations" | "/v1/images/generations" => "images_generations".to_string(),
         "images_edits" | "image_edits" | "/images/edits" | "/v1/images/edits" => "images_edits".to_string(),
         "images" | "openai_images" | "/images" => "images".to_string(),
+        "embeddings" | "embedding" | "openai_embeddings" | "/embeddings" | "/v1/embeddings" => {
+            "embeddings".to_string()
+        }
+        "rerank" | "reranks" | "cohere_rerank" | "/rerank" | "/v1/rerank" | "/v2/rerank" => {
+            "rerank".to_string()
+        }
         "claude_cli" => "claude_cli".to_string(),
         "ai_sdk_ndjson" => "ai_sdk_ndjson".to_string(),
         "chatglm_snapshot" => "chatglm_snapshot".to_string(),

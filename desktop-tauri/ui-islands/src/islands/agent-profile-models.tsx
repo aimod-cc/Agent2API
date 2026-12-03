@@ -7,13 +7,10 @@ import {
   Field,
   FieldLabel,
   Input,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
   Label,
   RadioGroup,
   RadioGroupItem,
+  SearchInput,
   SegmentedControl,
   cn,
 } from '@ui'
@@ -224,24 +221,13 @@ export function SplitModelsWorkspace({
               </div>
 
               <div className='agent-split-search'>
-                <InputGroup>
-                  <InputGroupInput
-                    type='search'
-                    value={search}
-                    autoComplete='off'
-                    disabled={disabled}
-                    placeholder={tab === 'group' ? t('搜索路由组名称或 ID…') : t('搜索模型名称或 ID…')}
-                    onChange={e => setSearch(e.currentTarget.value)}
-                  />
-                  <InputGroupAddon aria-hidden='true'><AgentIcon name='search' size={13} /></InputGroupAddon>
-                  {search ? (
-                    <InputGroupAddon align='inline-end'>
-                      <InputGroupButton size='icon-xs' aria-label={t('清空')} onClick={() => setSearch('')}>
-                        <AgentIcon name='x' size={11} />
-                      </InputGroupButton>
-                    </InputGroupAddon>
-                  ) : null}
-                </InputGroup>
+                <SearchInput
+                  value={search}
+                  disabled={disabled}
+                  placeholder={tab === 'group' ? t('搜索路由组名称或 ID…') : t('搜索模型名称或 ID…')}
+                  clearLabel={t('清空')}
+                  onValueChange={setSearch}
+                />
               </div>
 
               <div className='agent-split-list'>
@@ -627,17 +613,14 @@ export function SingleModelWorkspace({
             setSearch('')
           }}
         />
-        <InputGroup className='ml-auto w-[260px]'>
-          <InputGroupInput
-            type='search'
-            value={search}
-            autoComplete='off'
-            disabled={disabled}
-            placeholder={tab === 'group' ? t('搜索路由组…') : t('搜索模型…')}
-            onChange={e => setSearch(e.currentTarget.value)}
-          />
-          <InputGroupAddon aria-hidden='true'><AgentIcon name='search' size={13} /></InputGroupAddon>
-        </InputGroup>
+        <SearchInput
+          className='ml-auto w-[260px]'
+          value={search}
+          disabled={disabled}
+          placeholder={tab === 'group' ? t('搜索路由组…') : t('搜索模型…')}
+          clearLabel={t('清空')}
+          onValueChange={setSearch}
+        />
       </div>
 
       <RadioGroup

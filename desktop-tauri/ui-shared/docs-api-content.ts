@@ -54,7 +54,9 @@ export function apiReferenceSections(origin: string): ApiSection[] {
       ],
       fields: [
         { name: 'data[].id', type: 'string', description: t('业务请求的 model 值。owned_by 表示目录条目的归属，不保证每次请求都由该提供商承载；同名模型与映射可能有多个路由。') },
-        { name: 'kind', type: 'chat | image', description: t('chat 用于三种对话入口；image 用于 /v1/images/generations 和 /v1/images/edits。不要把图片模型提交给对话入口。') },
+        { name: 'kind', type: 'chat | image | embedding | rerank', description: t('chat 用于三种对话入口；image 用于图片生成与编辑接口；embedding 用于 POST /v1/embeddings；rerank 用于 POST /v1/rerank。不要把非对话模型提交给对话入口。') },
+        { name: 'supports_embeddings', type: 'boolean', description: t('表示目录条目属于向量嵌入模型（例如自定义提供商中自动识别或显式指定为 OpenAI - Embeddings 协议的模型）。') },
+        { name: 'supports_rerank', type: 'boolean', description: t('表示目录条目属于文档重排模型（例如自定义提供商中自动识别或显式指定为 Rerank 协议的模型）。') },
         { name: 'supports_images', type: 'boolean', description: t('表示支持图片输入，不等于支持生成图片。对话模型可用于看图；编辑模型也可能声明此字段。') },
         { name: 'supports_image_generation', type: 'boolean', description: t('表示目录条目属于生图模型。调用还需要当前插件已接入生成能力，且存在获准使用的可用账号。') },
         { name: 'supports_image_editing', type: 'boolean', description: t('表示当前目录与插件声明支持参考图编辑。编辑前检查此字段，不要仅凭模型名称包含 image 判断。') },
@@ -136,6 +138,56 @@ export function apiReferenceSections(origin: string): ApiSection[] {
         example(t('估算输入 Token 数量'), code.countTokens), example(t('Token 估算响应'), code.countResponse, 'json')],
     },
     ...imageApiSections(code),
+    {
+      id: 'embeddings', title: t('向量嵌入'), path: 'POST /v1/embeddings',
+      description: t('生成文本或多模态特征向量，兼容 OpenAI Embeddings 协议。'),
+      paragraphs: [
+        t('支持接入自定义 OpenAI 兼容提供商（如硅基流动 SiliconFlow）的嵌入模型。同一家提供商下可同时混合启用对话模型与嵌入模型，网关会按模型 ID（如 Qwen3-VL-Embedding-8B、bge-m3、text-embedding-3-*）自动识别，也可在「模型管理」中手动将单个模型的请求协议设为 OpenAI - Embeddings。'),
+        t('嵌入请求固定为非流式 JSON，网关会原样透传多模态 input 与扩展参数，不会注入对话提示词或改写 stream 字段；若已开启本地隐私脱敏，嵌入接口会拒绝转发并返回 privacy_unsupported_endpoint。'),
+      ],
+      fields: [
+        { name: 'model', type: 'string', description: t('必填。目录中 kind=embedding 或 supports_embeddings=true 的模型 id 或别名，不支持省略也不使用默认对话模型。') },
+        { name: 'input', type: 'string | array | object', description: t('必填且不能为空。支持单条文本、字符串数组、token 整数数组，或 Qwen3-VL-Embedding 等多模态模型使用的图文对象及混合数组（如 {"text": ...}、{"image": ...}）。') },
+        { name: 'encoding_format', type: 'float | base64', description: t('可选。输出向量格式，支持 float 或 base64，缺省由上游决定。') },
+        { name: 'dimensions', type: 'integer', description: t('可选的正整数，指定期望的向量维度（取决于具体上游模型是否支持缩维）。') },
+        { name: 'user', type: 'string', description: t('可选的调用方标识，原样透传或交由上游记录，不影响网关 Key 鉴权与授权校验。') },
+      ],
+      points: [
+        t('请将 embedding 模型提交到 POST /v1/embeddings；把它发送到对话端点会返回 400（embedding_endpoint_required）。'),
+        t('同样，把对话或生图模型提交到 /v1/embeddings 会返回 400（embedding_not_supported），若模型命名特殊可在「模型管理」单独将其协议设为 OpenAI - Embeddings。'),
+      ],
+      examples: [
+        example(t('文本嵌入请求'), code.embeddings),
+        example(t('多模态图文嵌入请求'), code.embeddingsMultimodal),
+        example(t('嵌入响应结构'), code.embeddingsResponse, 'json'),
+      ],
+    },
+    {
+      id: 'rerank', title: t('文档重排（Rerank）'), path: 'POST /v1/rerank',
+      description: t('对召回的候选文本或多模态文档按相关性重新打分并排序，兼容硅基流动 / Cohere / Jina 重排协议。'),
+      paragraphs: [
+        t('支持在同一个自定义提供商下与大语言模型、嵌入模型混合使用。名称包含 rerank（例如 Qwen/Qwen3-Reranker-8B、Qwen/Qwen3-VL-Reranker-8B、BAAI/bge-reranker-v2-m3）的模型会自动识别并标记为重排模型；命名特殊的模型也可以在「模型管理」单独将请求协议设为 Rerank (/rerank)。'),
+        t('重排请求固定为非流式 JSON，网关原样透传多模态图文输入及 instruction、max_chunks_per_doc、overlap_tokens 等参数，并自动兼容提取 usage、tokens、meta.billed_units 等多种格式的 Token 用量。'),
+      ],
+      fields: [
+        { name: 'model', type: 'string', description: t('必填。目录中 kind=rerank 或 supports_rerank=true 的模型 id 或别名，不支持省略。') },
+        { name: 'query', type: 'string | object | array', description: t('必填且不能为空。支持检索问题文本，或 Qwen3-VL-Reranker 等多模态模型使用的图文对象及内容数组。') },
+        { name: 'documents', type: 'array', description: t('必填且不能为空数组。每项可为文本字符串、多模态图文对象（如 {"text": ...}、{"image": ...}）或内容块数组。') },
+        { name: 'top_n', type: 'integer', description: t('可选的正整数，限制只返回相关性排名前 N 的结果。') },
+        { name: 'return_documents', type: 'boolean', description: t('可选。为 true 时结果中包含原文档内容，为 false 或省略时仅返回索引和相关性分数。') },
+        { name: 'instruction', type: 'string', description: t('可选的重排指令（Qwen3-Reranker 等系列模型支持），原样透传给上游。') },
+        { name: 'max_chunks_per_doc / overlap_tokens', type: 'integer', description: t('可选的长文档切分块数上限与相邻分块重叠 Token 数，原样透传给 BGE / BCE 等支持该参数的上游。') },
+      ],
+      points: [
+        t('请将重排模型提交到 POST /v1/rerank；把它发送到对话端点会返回 rerank_endpoint_required，发送到嵌入端点会返回 embedding_not_supported。'),
+        t('开启本地隐私脱敏时，重排接口同样拒绝转发（privacy_unsupported_endpoint），避免占位符影响相关性打分结果。'),
+      ],
+      examples: [
+        example(t('文本重排请求'), code.rerank),
+        example(t('多模态图文重排请求'), code.rerankMultimodal),
+        example(t('重排响应结构'), code.rerankResponse, 'json'),
+      ],
+    },
     ...toolApiSections(origin),
     {
       id: 'errors', title: t('错误、限额与兼容边界'),

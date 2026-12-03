@@ -825,7 +825,6 @@
 
 .page[data-page="gateway"] .prov-rail [data-slot='nav-item'] { padding-top: 6px; padding-bottom: 6px; }
 .models-provider-search { flex: none; min-width: 0; padding: 0 8px 8px 0; }
-.models-provider-search input[type='search']::-webkit-search-cancel-button { -webkit-appearance: none; }
 .models-provider-empty { padding: 12px 8px; overflow-wrap: anywhere; }
 
 /* 条目区： aside 里唯一滚动的块（家数多了自己滚） */

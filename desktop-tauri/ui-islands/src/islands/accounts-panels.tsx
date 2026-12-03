@@ -48,7 +48,7 @@ import {
   displayNameOf, expiryMillis, formatIntervalSeconds, formatResetText,
   formatTokenCount, identifierKeyOf, identifierOf, isDesktopAccount, isEnabled, isFreePlan, planBadgeLabel,
   providerFeatures,
-  providerOf, supportsCreditDetail, supportsUsage, supportsUsageDetail,
+  providerOf, supportsCreditDetail, supportsCreditExpiry, supportsUsage, supportsUsageDetail,
   tokenBlockedOf, tokenCountdownText, tokenDisableTriggeredOf, tokenExpiryOf, tokenReadingForRule,
   tokenRulesOf, tokenWindowInfo, zcodePlanStateLabel,
 } from './accounts-domain'
@@ -59,7 +59,7 @@ import { UsageWindowsCell, usageWindows } from './accounts-usage-windows'
 import { GroupBalanceBadge, groupBalanceOf } from './accounts-usage-group'
 import { accountReloginText } from './accounts-authorization'
 import { credentialExpiryRowsOf, credentialExpiryText, type CredentialExpiryRow } from '../../../ui-shared/credential-expiry'
-import { balanceWalletOf, creditStatisticsWalletsOf, isSnapshotWallet, snapshotReadingsOf, usageAggregateOf, usageAvailableViewOf, usageEmptyStateOf, usageModelQuotasOf, usageSupplementReadingsOf, usageUnitLabel, usageWarningsOf, usageWindowLabel, usageWindowView } from '../../../ui-shared/usage-readings'
+import { balanceWalletOf, creditStatisticsWalletsOf, isSnapshotWallet, isUsageNoQuota, snapshotReadingsOf, usageAggregateOf, usageAvailableViewOf, usageEmptyStateOf, usageModelQuotasOf, usageSupplementReadingsOf, usageUnitLabel, usageWarningsOf, usageWindowLabel, usageWindowView } from '../../../ui-shared/usage-readings'
 import { LimitDetailButton, limitRowsOf } from './accounts-limit-detail'
 import { upstreamCooldownOf, upstreamSuspendedReasonOf } from '../../../ui-shared/account-upstream-state'
 import { LimiterStatus } from './accounts-limiter-status'
@@ -593,7 +593,7 @@ export function pendingPlansTitle(plans: Array<Record<string, unknown>>): string
  * 摘要文案刻意压到「数字 + 单位」，完整句（各钱包 / 套餐 / 到期）放进 title ——
  * 余额列是这张表里最窄的几列之一。
  */
-export function usageSummary(entry: UsageEntry): { text: string; kind: string; title: string } {
+export function usageSummary(entry: UsageEntry): { text: string; kind: string; title: string; noQuota?: boolean } {
   if (entry === undefined) return { text: t('未查询'), kind: 'muted', title: t('尚未查询该账号的余额') }
   if (entry === null) return { text: '—', kind: 'muted', title: '' }
   const failure = usageFailureOf(entry)
@@ -684,11 +684,13 @@ export function usageSummary(entry: UsageEntry): { text: string; kind: string; t
       data.statisticsError ? t('订阅统计未读到：{error}', { error: String(data.statisticsError) }) : '',
     ].filter(Boolean)
     const supplement = usageSupplementReadingsOf(data, t, numberText)
-    const missingNumber = numberOrNull(data.available) === null && !fallbackWallet && !data.availableView
-    const knownView = missingNumber && supplement.length ? supplement[0] : available
+    const noQuota = isUsageNoQuota(data)
+    const missingNumber = numberOrNull(data.available) === null && !fallbackWallet && (!data.availableView || noQuota)
+    const knownView = missingNumber && supplement.length && !noQuota ? supplement[0] : available
     return {
       text: knownView + (missing.length ? ' ⚠' : ''),
       kind: missing.length ? 'warn' : missingNumber ? 'muted' : 'ok',
+      noQuota,
       title: [...new Set([knownView, data.availableView ? String(data.availableView) : '', detail, readings, subscription, ...supplement, ...notes, ...missing].filter(Boolean))].join(' · '),
     }
   }
@@ -1115,7 +1117,7 @@ function UsageReadingCell({ account, entry, feedback }: {
   const now = feedback.now
   const entryFailure = usageFailureOf(entry)
   const rawSummary = usageSummary(entry)
-  const hasReading = !entryFailure && (rawSummary.kind === 'ok' || rawSummary.kind === 'warn')
+  const hasReading = !entryFailure && (rawSummary.kind === 'ok' || rawSummary.kind === 'warn' || rawSummary.noQuota === true)
   const creditRows = supportsCreditDetail(account) && !entryFailure ? creditRowsOf(entry, now) : []
   const expiring = creditExpirySummaryOf(creditRows.flatMap(row => row.expiry ? [row.expiry] : []), now)
   const expiryText = creditExpiryText(expiring, t, numberText, creditExpiryUnitOf(entry))
@@ -1145,6 +1147,7 @@ function UsageReadingCell({ account, entry, feedback }: {
       rows: creditRows,
       now,
       expiryUnit: creditExpiryUnitOf(entry),
+      creditExpirySupported: supportsCreditExpiry(providerOf(account)),
       subscriptionLine: creditSubscriptionOf(entry),
       aggregate: usageAggregateOf(entry, t),
       kind: summary.kind,
@@ -1171,12 +1174,13 @@ function UsageReadingCell({ account, entry, feedback }: {
       return <UsageDetailCell summary={summary} detail={detail} feedback={feedback} blockedBadge={blockedBadge} tokenSub={tokenSub} />
     }
     return (
-      <span className='usage-sum-wrap flex flex-col gap-1'>
+      <span className='usage-sum-wrap flex flex-col items-center gap-1'>
         <UsagePlainInlinePill
           text={summary.text}
           kind={summary.kind}
           title={summary.title}
           empty={!hasReading}
+          noQuota={Boolean(summary.noQuota)}
           feedback={feedback}
         />
         {blockedBadge}
@@ -1188,7 +1192,7 @@ function UsageReadingCell({ account, entry, feedback }: {
   const pool = hasReading ? usagePool(entry) : null
   if (!pool) {
     return (
-      <span className='usage-sum-wrap flex flex-col gap-1'>
+      <span className='usage-sum-wrap flex flex-col items-center gap-1'>
         {creditDetail ? (
           <CreditDetailButton variant='sum' {...creditDetail}>{summary.text}</CreditDetailButton>
         ) : (
@@ -1197,6 +1201,7 @@ function UsageReadingCell({ account, entry, feedback }: {
             kind={summary.kind}
             title={summary.title}
             empty={!hasReading}
+            noQuota={Boolean(summary.noQuota)}
             feedback={feedback}
           />
         )}
@@ -1297,7 +1302,7 @@ function UsageDetailCell({ summary, detail, feedback, blockedBadge, tokenSub }: 
           >
             <span className={cn('uq-pill-val', summary.kind)}>{summary.text}</span>
             <UsageDeltaChip feedback={feedback} />
-            <UsageInlineRightStatus feedback={feedback} showCaret />
+            <UsageInlineRightStatus feedback={feedback} showCaret separator />
           </PopoverTrigger>
           <PopoverContent align='center' sideOffset={6} className='usage-pop w-[288px]'>
             {detail.total !== null ? (

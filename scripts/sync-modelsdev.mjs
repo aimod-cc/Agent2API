@@ -272,7 +272,7 @@ async function main() {
     && !(cost.cacheWrite1h > 0)
     && !(Array.isArray(cost.tiers) && cost.tiers.length > 0)
   const isCnCatalogVariant = (pid) =>
-    ['zhipuai', 'moonshotai-cn', 'minimax-cn', 'alibaba-cn', 'stepfun-cn', 'tencent-tokenhub-cn'].includes(pid)
+    ['zhipuai', 'moonshotai-cn', 'minimax-cn', 'alibaba-cn', 'stepfun-cn', 'tencent-tokenhub-cn', 'siliconflow-cn'].includes(pid)
   const costPriority = (canonical, pid) => {
     const lab = labOf(canonical)
     const intlMatch =

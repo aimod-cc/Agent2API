@@ -10,10 +10,7 @@ import {
   Badge,
   Button,
   Checkbox,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
+  SearchInput,
   SegmentedControl,
   Table,
   TableBody,
@@ -42,25 +39,6 @@ const TABLE_COL_ID = 'fetch-models-custom'
 
 function norm(id: string): string {
   return id.trim().toLowerCase()
-}
-
-function SearchGlyph() {
-  return (
-    <svg
-      width='14'
-      height='14'
-      viewBox='0 0 24 24'
-      fill='none'
-      stroke='currentColor'
-      strokeWidth='2'
-      strokeLinecap='round'
-      strokeLinejoin='round'
-      aria-hidden='true'
-    >
-      <circle cx='10.5' cy='10.5' r='6.5' />
-      <path d='m16 16 4 4' />
-    </svg>
-  )
 }
 
 function RefreshGlyph({ spinning = false }: { spinning?: boolean }) {
@@ -236,27 +214,12 @@ export function ModelsFetchCustomPanel({
     <>
       {/* 第 1 行：搜索框 + 固定单行操作按钮（获取前后不折行、不跳位） */}
       <div className='flex shrink-0 flex-wrap items-center gap-2 sm:flex-nowrap'>
-        <InputGroup className='min-w-[140px] flex-1'>
-          <InputGroupInput
-            type='search'
-            placeholder={t('搜索模型 ID…')}
-            autoComplete='off'
-            value={keyword}
-            onChange={event => onKeywordChange(event.currentTarget.value)}
-          />
-          <InputGroupAddon aria-hidden='true'><SearchGlyph /></InputGroupAddon>
-          {keyword ? (
-            <InputGroupAddon align='inline-end'>
-              <InputGroupButton
-                size='icon-xs'
-                aria-label={t('清空搜索')}
-                onClick={() => onKeywordChange('')}
-              >
-                ×
-              </InputGroupButton>
-            </InputGroupAddon>
-          ) : null}
-        </InputGroup>
+        <SearchInput
+          className='min-w-[140px] flex-1'
+          placeholder={t('搜索模型 ID…')}
+          value={keyword}
+          onValueChange={onKeywordChange}
+        />
 
         <div className='flex shrink-0 items-center gap-1.5'>
           <Button

@@ -140,8 +140,36 @@
           if (!state || !Number.isInteger(state.port) || state.port < 1 || state.port > 65535) throw new Error('gateway');
           return 'http://127.0.0.1:' + state.port;
         }) : Promise.resolve('');
+      function emitNetStatus(ok, reason) {
+        try {
+          window.dispatchEvent(new CustomEvent('wb:network-status', {
+            detail: { ok: ok === true, reason: reason || '' },
+          }));
+        } catch (e) {}
+      }
       function panelFetch(path, options) {
-        return gatewayReady.then(function (base) { return fetch(base + path, options); });
+        return gatewayReady.then(function (base) {
+          return fetch(base + path, options).then(function (resp) {
+            if (resp.status === 502 || resp.status === 503 || resp.status === 504) {
+              return resp.clone().text().then(function (txt) {
+                var isJson = false;
+                try { JSON.parse(txt); isJson = true; } catch (e) {}
+                emitNetStatus(isJson, isJson ? '' : 'HTTP ' + resp.status);
+                return resp;
+              });
+            }
+            emitNetStatus(true);
+            return resp;
+          }, function (err) {
+            if (!options || !options.signal || !options.signal.aborted) {
+              emitNetStatus(false, err && err.message ? err.message : '');
+            }
+            throw err;
+          });
+        }, function (err) {
+          emitNetStatus(false, err && err.message ? err.message : '');
+          throw err;
+        });
       }
 
       // fnOS docker 管理页这类宿主中转入口会把 Set-Cookie/Cookie 掐掉。
@@ -307,45 +335,53 @@
       });
 
       var statusKnown = false;
-      var statusReady = Promise.all([
-        panelFetch('/api/panel/status', { cache: 'no-store' }).then(function (response) {
-          if (!response.ok) throw new Error('status');
-          return response.json();
-        }),
-        gatewayReady,
-      ]).then(function (result) {
-        var data = result[0] && result[0].data;
-        if (!data || typeof data.registered !== 'boolean') throw new Error('status');
-        isSetup = !data.registered;
-        tip.textContent = isSetup
-          ? '首次使用：创建一个管理员账号，用于登录此面板'
-          : '请输入管理员账号与密码';
-        button.textContent = isSetup ? '创建账号并进入面板' : '登录';
-        if (isSetup) $('password').placeholder = '设置密码（至少 8 位）';
-        captchaRequired = data.captchaEnabled !== false;
-        widget.style.display = captchaRequired ? '' : 'none';
-        if (data.captchaError) {
-          errorEl.textContent = data.captchaError;
+      function loadPanelStatus() {
+        return Promise.all([
+          panelFetch('/api/panel/status', { cache: 'no-store' }).then(function (response) {
+            if (!response.ok) throw new Error('status');
+            return response.json();
+          }),
+          gatewayReady,
+        ]).then(function (result) {
+          var data = result[0] && result[0].data;
+          if (!data || typeof data.registered !== 'boolean') throw new Error('status');
+          isSetup = !data.registered;
+          tip.textContent = isSetup
+            ? '首次使用：创建一个管理员账号，用于登录此面板'
+            : '请输入管理员账号与密码';
+          button.textContent = isSetup ? '创建账号并进入面板' : '登录';
+          if (isSetup) $('password').placeholder = '设置密码（至少 8 位）';
+          captchaRequired = data.captchaEnabled !== false;
+          widget.style.display = captchaRequired ? '' : 'none';
+          if (data.captchaError) {
+            errorEl.textContent = data.captchaError;
+            widget.setState('error');
+            return;
+          }
+          if (data.captchaProvider && data.captchaProvider !== 'altcha' && data.captchaProvider !== 'turnstile') throw new Error('provider');
+          widget.configure({
+            captchaEnabled: captchaRequired,
+            captchaProvider: data.captchaProvider || 'altcha',
+            turnstileSiteKey: data.turnstileSiteKey,
+            gatewayBase: result[1],
+          });
+          var oauth = data.oauth || {};
+          if (!isSetup && oauthSection && (oauth.google || oauth.github)) {
+            oauthSection.style.display = '';
+            if (oauthGoogleBtn) oauthGoogleBtn.style.display = oauth.google ? '' : 'none';
+            if (oauthGithubBtn) oauthGithubBtn.style.display = oauth.github ? '' : 'none';
+          }
+          statusKnown = true;
+        }).catch(function () {
+          tip.textContent = t('无法读取登录验证设置，请刷新页面重试');
           widget.setState('error');
-          return;
-        }
-        if (data.captchaProvider && data.captchaProvider !== 'altcha' && data.captchaProvider !== 'turnstile') throw new Error('provider');
-        widget.configure({
-          captchaEnabled: captchaRequired,
-          captchaProvider: data.captchaProvider || 'altcha',
-          turnstileSiteKey: data.turnstileSiteKey,
-          gatewayBase: result[1],
         });
-        var oauth = data.oauth || {};
-        if (!isSetup && oauthSection && (oauth.google || oauth.github)) {
-          oauthSection.style.display = '';
-          if (oauthGoogleBtn) oauthGoogleBtn.style.display = oauth.google ? '' : 'none';
-          if (oauthGithubBtn) oauthGithubBtn.style.display = oauth.github ? '' : 'none';
+      }
+      var statusReady = loadPanelStatus();
+      window.addEventListener('wb:backend-reconnected', function () {
+        if (!statusKnown) {
+          statusReady = loadPanelStatus();
         }
-        statusKnown = true;
-      }).catch(function () {
-        tip.textContent = t('无法读取登录验证设置，请刷新页面重试');
-        widget.setState('error');
       });
 
       async function doSubmit(username, password) {

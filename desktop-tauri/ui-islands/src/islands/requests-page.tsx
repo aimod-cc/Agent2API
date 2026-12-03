@@ -1,30 +1,24 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
-import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import {
   Badge, Button, SegmentedControl, Toggle,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-  type SegmentedControlOption,
   Card, CardHeader, CardContent, Empty,
 } from '@ui'
 import {
-  DEFAULT_PAGE_SIZE,
-  SERVER_PAGE_SIZES,
   TableFooter,
-  readPageSize,
   writePageSize,
   type PageSizeChoice,
 } from './table-shell'
 import { t } from '../i18n'
-import { DATE_RANGES, dateRangeQuery, readCustomRange, saveCustomRange, validCustomRange } from '../../../ui-shared/date-range'
+import { readCustomRange, saveCustomRange, validCustomRange } from '../../../ui-shared/date-range'
 import {
   ALL_CLIENTS,
   UNKNOWN_CLIENT,
   AdvancedFiltersPopover,
   LogDateFilters,
   clientFilterValue,
-  sourceParams,
   type LogDates,
   type LogDrilldown,
   type ProviderOption,
@@ -42,147 +36,44 @@ import {
   type RequestEntry,
   type VisibleColumn,
 } from './requests/request-cells'
+import { RequestQuickFacets, type RequestSummary } from './requests/request-summary-bar'
+import {
+  ALL_ORIGIN_LABEL,
+  ALL_STATUS_LABEL,
+  ALL_STREAM_LABEL,
+  CUSTOM_RANGE_KEY,
+  DEFAULT_FILTERS,
+  DEFAULT_RANGE,
+  EVENT_LABEL,
+  FILTER_OPTIONS_TTL_MS,
+  ORIGIN_OPTIONS,
+  PAGE_SIZES,
+  RANGES,
+  RANGE_OPTIONS,
+  STATUS_OPTIONS,
+  STREAM_OPTIONS,
+  buildFilterParams,
+  ensureRequestColumns,
+  getVisibleRequestColumns,
+  initialRequestPageSize,
+  loadSavedFilters,
+  numericSize,
+  persistFilters,
+  persistRange,
+  readRange,
+  shared,
+  type Filters,
+  type IntervalTask,
+} from './requests/requests-page-state'
 import { getStore as getAccountsStore, subscribe as subscribeAccounts } from './accounts-store'
 import { phaseOf, phaseLabelOf, phaseElapsedText, phaseBadgeHtml, phaseElapsedLineHtml } from './requests/request-phase'
 import { PageAutoRefresh, pageRefreshStore, usePageAutoRefresh } from './page-auto-refresh'
 import { requestDirect } from './assistant-api'
 import { subscribeScopedLiveRefresh, type ScopedRefreshController } from '../../../ui-shared/page-live-refresh'
 
-type RequestQueryResult = {
-  entries?: RequestEntry[]; total?: number; matched?: number
-  running?: number
-  currency?: 'usd' | 'cny'
-  exchangeRate?: number
-}
-
-type FilterOptionsResult = {
-  providers?: { id?: string; label?: string }[]; models?: string[]
-  clients?: SourceOption[]; apiKeys?: SourceOption[]
-}
-type IntervalTask = { id?: string; enabled?: boolean; interval?: number; unit?: string }
-
-type RequestsBridge = {
-  getStatsRequests(query: string): Promise<RequestQueryResult | null | undefined>
-  getStatsRequestFilters(): Promise<FilterOptionsResult | null | undefined>
-}
-
-type Align = 'left' | 'center' | 'right'
-type Column = {
-  key: string
-  label: string
-  desc?: string
-  sel: string
-  track: string
-  visible?: boolean
-  locked?: boolean
-  align?: Align
-  legacyAlign?: Align
-}
-
-type ColSettingsApi = {
-  register(spec: {
-    id: string
-    label?: string
-    schemaVersion?: number
-    columns: { key: string; label?: string; desc?: string; visible?: boolean; locked?: boolean; align?: Align; legacyAlign?: Align }[]
-    mount?: string | (() => Element | null)
-    onChange?: (config: unknown) => void
-  }): { apply<C extends { key: string }>(columns: C[]): (C & { align: Align })[] }
-}
-
-type DetailNavOptions = {
-  entries?: RequestEntry[]
-  index?: number
-  onSelectKey?: (key: string) => void
-  onClose?: () => void
-}
-
-type SharedWindow = {
-  workbuddyDesktop?: RequestsBridge
-  wbApp?: { readonly currentPage?: string; showPage?: (page: string) => void }
-  wbProviders?: { labelOf?: (id: string) => string }
-  wbFilterMemory?: {
-    load<T extends Record<string, string>>(key: string, defaults: T): T
-    save(key: string, patch: Record<string, string>): void
-  }
-  wbRequestHover?: {
-    bind?: (options?: { host?: HTMLElement | null; entryOf?: (tag: HTMLElement) => unknown }) => void
-    hasProcessFacts?: (entry: unknown) => boolean
-    beforeListRedraw?: () => void
-    afterListRedraw?: () => void
-  }
-  wbRequestDetail?: { open?: (id: string, row: RequestEntry | null, nav?: DetailNavOptions) => unknown }
-  wbRequestClearModal?: { open?: () => unknown }
-  wbColSettings?: ColSettingsApi
-  wbTableColumns?: { repaint?: (id: string) => void }
-  wbUnits?: { formatTokens?: (value: unknown) => string }
-}
-
-function shared(): SharedWindow {
-  return window as unknown as SharedWindow
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
-
-const COLUMNS: Column[] = [
-  { key: 'time', label: t('时间'), desc: t('时刻与短日期'), sel: '.req-time', track: '74px', locked: true },
-  { key: 'status', label: t('状态'), desc: t('状态码 / 阶段与重试、替换、脱敏标记'), sel: '.req-status', track: '96px' },
-  { key: 'source', label: t('来源'), desc: t('客户端软件与 API Key'), sel: '.req-source', track: 'minmax(116px, 0.95fr)' },
-  { key: 'target', label: t('提供商 / 账号'), desc: t('命中提供商与账号'), sel: '.req-target', track: 'minmax(144px, 1.15fr)' },
-  { key: 'model', label: t('模型'), desc: t('实际转发模型与原请求映射'), sel: '.req-model', track: 'minmax(156px, 1.4fr)' },
-  { key: 'protocol', label: t('协议'), desc: t('请求协议与协议转换'), sel: '.req-protocol', track: '148px' },
-  { key: 'dur', label: t('用时'), desc: t('总耗时与首字响应'), sel: '.req-dur', track: '88px', align: 'right' },
-  { key: 'speed', label: t('速度'), desc: t('输出生成速度'), sel: '.req-speed', track: '88px', align: 'center' },
-  { key: 'usage', label: t('用量 / 缓存'), desc: t('输入输出与缓存命中率'), sel: '.req-usage', track: '148px', align: 'center', legacyAlign: 'right' },
-  { key: 'billing', label: t('花费'), desc: t('预估费用与积分消耗'), sel: '.req-billing', track: '82px', align: 'center', legacyAlign: 'right' },
-  { key: 'error', label: t('错误'), desc: t('关闭时失败行自动在底部显示报错条'), sel: '.req-error-cell', track: 'minmax(160px, 1.2fr)', visible: false },
-  { key: 'detail', label: t('详情'), desc: t('点击整行可直接打开抽屉，按需显示按钮'), sel: '.req-detail', track: '58px', align: 'right', visible: false },
-]
-
-const PAGE_SIZES = SERVER_PAGE_SIZES
-
-function numericSize(choice: PageSizeChoice): number {
-  return typeof choice === 'number' && choice > 0 ? choice : DEFAULT_PAGE_SIZE
-}
-
-const RANGE_KEY = 'workbuddy-desktop-logs-requests-range'
-const RANGE_MIGRATED_KEY = 'workbuddy-desktop-logs-requests-range-v2'
-const CUSTOM_RANGE_KEY = 'workbuddy-desktop-requests-custom-range'
-const FILTERS_KEY = 'workbuddy-desktop-requests-filters'
-const FILTER_OPTIONS_TTL_MS = 120_000
-const RANGES: readonly string[] = DATE_RANGES
-const DEFAULT_RANGE = 'today'
-
-const RANGE_LABEL: Record<string, string> = {
-  today: t('今天'), yesterday: t('昨天'), 7: t('近 7 天'), 30: t('近 30 天'),
-  month: t('本月'), all: t('全部'), custom: t('自定义区间'),
-}
-const RANGE_OPTION_LABEL: Record<string, string> = {
-  today: t('今天'), yesterday: t('昨天'), 7: t('7 天'), 30: t('30 天'),
-  month: t('本月'), all: t('全部'), custom: t('自定义'),
-}
-const RANGE_OPTIONS: readonly SegmentedControlOption<string>[] = RANGES.map(value => ({
-  value, label: RANGE_OPTION_LABEL[value],
-}))
-
-const STATUS_OPTIONS: readonly { value: string; label: string }[] = [
-  { value: '', label: t('全部状态') },
-  { value: 'ok', label: t('成功') },
-  { value: 'error', label: t('失败') },
-]
-const ALL_STATUS_LABEL = t('全部状态')
-
-const ORIGIN_OPTIONS: readonly { value: string; label: string }[] = [
-  { value: '', label: t('全部来源') },
-  { value: 'gateway', label: t('网关转发') },
-  { value: 'local_direct', label: t('本机直连') },
-]
-const ALL_ORIGIN_LABEL = t('全部来源')
-
-type Filters = { status: string; origin: string; provider: string; model: string; client: string; apiKey: string }
-const DEFAULT_FILTERS: Filters = { status: '', origin: '', provider: '', model: '', client: ALL_CLIENTS, apiKey: '' }
 
 const initialRange = readRange()
 const current = {
@@ -191,18 +82,15 @@ const current = {
   runningOnly: false,
   dates: (initialRange === 'custom' ? readCustomRange(CUSTOM_RANGE_KEY) : null) as LogDates | null,
   offset: 0,
-  size: numericSize(readPageSize('requests', SERVER_PAGE_SIZES)),
+  size: initialRequestPageSize(),
 }
 
-let savedFilters: Filters = { ...DEFAULT_FILTERS }
 let filtersRestored = false
 let filtersTouched = false
 let entriesValue: RequestEntry[] = []
 let polling = false
 let seq = 0
 let filterOptionsAt = 0
-let colHandle: { apply<C extends { key: string }>(columns: C[]): (C & { align: Align })[] } | null = null
-let colTried = false
 
 type PanelHandle = {
   load(options?: LoadOptions): Promise<void>
@@ -214,59 +102,15 @@ let handle: PanelHandle | null = null
 
 type LoadOptions = { silent?: boolean; resetPage?: boolean }
 
-function readRange(): string {
-  try {
-    const migrated = localStorage.getItem(RANGE_MIGRATED_KEY)
-    const saved = localStorage.getItem(RANGE_KEY)
-    if (!migrated) {
-      localStorage.setItem(RANGE_MIGRATED_KEY, '1')
-      if (saved === 'all') {
-        localStorage.setItem(RANGE_KEY, DEFAULT_RANGE)
-        return DEFAULT_RANGE
-      }
-    }
-    return saved !== null && RANGES.includes(saved) ? saved : DEFAULT_RANGE
-  } catch {
-    return DEFAULT_RANGE
-  }
-}
-
-function persistRange(value: string): void {
-  try { localStorage.setItem(RANGE_KEY, value) } catch { /* ignore */ }
-}
-
 function readSavedFilters(): Filters {
-  const memory = shared().wbFilterMemory
-  if (!memory) return { ...DEFAULT_FILTERS }
+  if (!shared().wbFilterMemory) return { ...DEFAULT_FILTERS }
   filtersRestored = true
-  savedFilters = memory.load(FILTERS_KEY, { ...DEFAULT_FILTERS })
-  current.filters = { ...savedFilters }
-  return { ...savedFilters }
-}
-
-function persistFilters(filters: Filters): void {
-  savedFilters = { ...filters }
-  shared().wbFilterMemory?.save(FILTERS_KEY, {
-    status: filters.status || '',
-    origin: filters.origin || '',
-    provider: filters.provider || '',
-    model: filters.model || '',
-    client: filters.client || ALL_CLIENTS,
-    apiKey: filters.apiKey || '',
-  })
+  current.filters = loadSavedFilters()
+  return { ...current.filters }
 }
 
 function filterParams(): URLSearchParams {
-  const dates = current.range === 'custom' ? current.dates || readCustomRange(CUSTOM_RANGE_KEY) : { start: '', end: '' }
-  const params = new URLSearchParams(dateRangeQuery(current.range, dates))
-  const status = current.runningOnly ? 'running' : current.filters.status
-  if (status) params.set('status', status)
-  if (current.filters.origin) params.set('origin', current.filters.origin)
-  if (current.filters.provider) params.set('provider', current.filters.provider)
-  if (current.filters.model) params.set('model', current.filters.model)
-  sourceParams(params, current.filters, current.dates)
-  if (current.runningOnly) params.delete('completedOnly')
-  return params
+  return buildFilterParams(current.filters, current.range, current.runningOnly, current.dates)
 }
 
 function queryParams(): string {
@@ -274,6 +118,7 @@ function queryParams(): string {
   params.set('offset', String(current.offset))
   params.set('limit', String(current.size))
   params.set('view', 'list')
+  params.set('summary', 'facets')
   return params.toString()
 }
 
@@ -298,38 +143,18 @@ function applyAutoRefresh(task: IntervalTask | null): void {
   pageRefreshStore.apply('requestsAutoRefresh', task)
 }
 
-function ensureColumns(): void {
-  if (colTried) return
-  const api = shared().wbColSettings
-  if (!api) return
-  colTried = true
-  colHandle = api.register({
-    id: 'requests',
-    label: t('请求日志表'),
-    schemaVersion: 3,
-    columns: COLUMNS.map(({ key, label, desc, visible, locked, align, legacyAlign }) => ({
-      key, label, desc, visible, locked, align, legacyAlign,
-    })),
-    mount: () => document.querySelector('.page[data-page="requests"] .panel-head .head-actions'),
-    onChange: () => {
-      flushSync(() => handle?.repaint())
-      shared().wbTableColumns?.repaint?.('requests')
-    },
-  })
-}
-
 function visibleColumns(): VisibleColumn[] {
-  const applied = colHandle ? colHandle.apply(COLUMNS) : COLUMNS.filter(column => column.visible !== false)
-  return applied.map(column => ({ ...column, align: column.align || 'left' }))
+  return getVisibleRequestColumns()
 }
 
 type PanelData = {
   entries: RequestEntry[]; total: number; matched: number; running: number
+  summary: RequestSummary | null
   loadedAt: number; loaded: boolean; error: string
 }
 
 const EMPTY_DATA: PanelData = {
-  entries: [], total: 0, matched: 0, running: 0, loadedAt: 0, loaded: false, error: '',
+  entries: [], total: 0, matched: 0, running: 0, summary: null, loadedAt: 0, loaded: false, error: '',
 }
 
 function emptyText(data: PanelData): string {
@@ -374,8 +199,7 @@ function RequestsPage() {
 
   const restoreSavedFilters = React.useCallback((): void => {
     if (filtersRestored) return
-    const memory = shared().wbFilterMemory
-    if (!memory) return
+    if (!shared().wbFilterMemory) return
     filtersRestored = true
     if (filtersTouched) return
     applyFilters(readSavedFilters())
@@ -416,6 +240,7 @@ function RequestsPage() {
         total: Number(result?.total) || 0,
         matched: Number(result?.matched) || 0,
         running: Number(result?.running) || 0,
+        summary: result?.summary ?? null,
         loadedAt: now,
         loaded: true,
         error: '',
@@ -486,7 +311,7 @@ function RequestsPage() {
   }, [loadPanel, applyFilters, applyRange, applyRunningOnly])
 
   React.useLayoutEffect(() => {
-    ensureColumns()
+    ensureRequestColumns(() => handle?.repaint())
     setColumnsVersion(version => version + 1)
   }, [])
 
@@ -585,6 +410,15 @@ function RequestsPage() {
     void loadPanel({ resetPage: true })
   }
 
+  function onToggleFailedFacet(): void {
+    if (!runningOnly && filters.status === 'error') {
+      onSelectChange({ status: '' })
+      return
+    }
+    if (current.runningOnly) applyRunningOnly(false)
+    onSelectChange({ status: 'error' })
+  }
+
   function openEntryDetail(entry: RequestEntry, index: number): void {
     const id = entry.id ? String(entry.id) : ''
     if (!id && !entry.hasClientEvidence && !entry.clientEvidence && !entry.rowId) return
@@ -647,9 +481,13 @@ function RequestsPage() {
     const keyName = apiKeyOptions.find(item => item.value === filters.apiKey)?.label || filters.apiKey
     activeChips.push({ key: 'apiKey', label: `Key：${keyName}`, clear: () => onSelectChange({ apiKey: '' }) })
   }
+  if (filters.event && !data.summary) {
+    const eventName = EVENT_LABEL[filters.event] || filters.event
+    activeChips.push({ key: 'event', label: `${t('网关处理')}：${eventName}`, clear: () => onSelectChange({ event: '' }) })
+  }
 
   const showErrorInline = !columns.some(column => column.key === 'error')
-  const statusHidden = !columns.some(column => column.key === 'status')
+  const statusHidden = !columns.some(column => column.key === 'process')
   const rowKeys = uniqueRowKeys(data.entries)
   const driftMs = hasRunning && data.loadedAt > 0 ? Math.max(0, liveNow - data.loadedAt) : 0
   const rows = data.entries.map((entry, index) => {
@@ -688,8 +526,6 @@ function RequestsPage() {
       </div>
     )
   })
-
-  const rangeSummary = dates ? `${dates.start} ～ ${dates.end}` : RANGE_LABEL[range] || t('全部')
 
   return (
     <Card render={<section />} className='panel req-panel'>
@@ -731,6 +567,21 @@ function RequestsPage() {
             </SelectContent>
           </Select>
 
+          <Select value={filters.stream}
+            onValueChange={next => onSelectChange({ stream: String(next ?? '') })}>
+            <SelectTrigger id='req-stream' className='min-w-[102px]'
+              aria-label={t('按传输方式筛选')}>
+              <SelectValue>
+                {STREAM_OPTIONS.find(item => item.value === filters.stream)?.label ?? ALL_STREAM_LABEL}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {STREAM_OPTIONS.map(option => (
+                <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
           <Select value={filters.origin}
             onValueChange={next => onSelectChange({ origin: String(next ?? '') })}>
             <SelectTrigger id='req-origin' className='min-w-[106px]'
@@ -758,12 +609,23 @@ function RequestsPage() {
 
           <Toggle id='btn-req-running' variant='outline' size='default' pressed={runningOnly}
             onPressedChange={onRunningOnlyChange}
-            title={t('只显示正在转发中的请求（状态列按阶段显示：连接中 / 等待响应 / 响应中 / 重试中，用时列显示已用时）')}>
+            title={t('只显示正在转发中的请求（状态列按阶段显示：连接中 / 等待响应 / 响应中 / 重试中，耗时列显示已用时）')}>
             {t('仅看进行中')}
           </Toggle>
 
           <div className='spacer' />
-          <span className='panel-sub' id='req-summary'>{rangeSummary}</span>
+          {data.summary && !data.error ? (
+            <RequestQuickFacets
+              summary={data.summary}
+              status={filters.status}
+              stream={filters.stream}
+              event={filters.event}
+              runningOnly={runningOnly}
+              onToggleFailed={onToggleFailedFacet}
+              onToggleNonStream={() => onSelectChange({ stream: filters.stream === 'non_stream' ? '' : 'non_stream' })}
+              onToggleEvent={kind => onSelectChange({ event: filters.event === kind ? '' : kind })}
+            />
+          ) : null}
         </div>
 
         {activeChips.length > 0 ? (

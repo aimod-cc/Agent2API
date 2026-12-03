@@ -33,6 +33,7 @@ import type { PanelCaptchaStatus } from '../../../ui-shared/panel-captcha'
 import { t } from '../i18n'
 import { useDesktopBranding } from '../branding'
 import { BrandLogo } from '../../../ui-shared/brand-logo'
+import { ConnectionBanner } from '../connection-banner'
 
 /** 挂载点 id：login.html 里唯一的岛容器 */
 const HOST_ID = 'login-app'
@@ -189,7 +190,12 @@ function mount(): void {
   if (!host) return
   // 同步提交，理由见文件头
   flushSync(() => {
-    createRoot(host).render(<LoginPage />)
+    createRoot(host).render(
+      <>
+        <ConnectionBanner />
+        <LoginPage />
+      </>,
+    )
   })
 }
 

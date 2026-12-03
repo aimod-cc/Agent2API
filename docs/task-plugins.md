@@ -430,6 +430,18 @@ export async function onAction(action, ctx) {
    签名原文为 UTF-8 字符串：`task-script-v1\n{id}\n{version}\n{sha256_hex(script.js)}`。
 3. **管理后台录入**：在管理后台「插件管理」中新增插件，将类别选为 **「定时任务」**（`scheduled_task`），配置发布仓库与标签模板后同步即可出现在官网插件目录与客户端商店中，并支持自动检查更新。
 
+### 6.3 第三方发布与社区收录（`#agent2api-plugin` / 仓库直装 / 自定义源）
+
+无需向官方仓库提 PR，也可以将定时任务插件作为独立仓库面向全部用户分发：
+
+1. **GitHub Topic 自动收录（推荐）**：
+   - 在 GitHub 公开（非归档）仓库根目录放置 `pack.json`（含 `"category": "scheduled_task"`、`"target": "task-script"`）和 `script.js`（或 `plugin.js`，含 `@agent2api-task-plugin` 头部且 `id` / `version` 与 `pack.json` 一致）。
+   - 发布正式 GitHub Release 并上传 `*-task-script.zip`（≤ 2 MiB、≤ 128 个文件，不可冒用官方 `signature`）。
+   - 添加 GitHub Topic：**`agent2api-plugin`**。
+   - 注意：**零散单文件 `.js` 仓库不会进入社区自动收录**，请继续通过本地「导入脚本/包」分享，或打包为 `*-task-script.zip` 发布 Release。
+2. **GitHub 仓库直装**：用户可直接输入 `owner/repo` 或仓库 URL，查看域名白名单与通知权限后安装。
+3. **自定义插件源（`schemaVersion: 2`）**：可在公网 HTTPS JSON 目录中列出 `"category": "scheduled_task"` 与 `target: "task-script"` 条目（格式见 [插件开发总览](./plugin-development.md)）。
+
 ---
 
 ## 7. 附：让 AI 帮你写定时任务插件的提示词模板
@@ -448,3 +460,13 @@ export async function onAction(action, ctx) {
 我的具体需求是：
 【在这里描述你要自动化的网站、登录方式、需要定时做的事情和通知条件】
 ```
+
+---
+
+## 8. 协议与分发变更记录
+
+### 2026-12（3.6.2-beta.2 之后）：定时任务插件支持 `#agent2api-plugin` 自动收录、直装与自定义源
+
+- **变更内容**：统一社区目录（`community-plugins.json`，`schemaVersion: 2`）、GitHub `owner/repo` 直装以及自定义插件源均支持以 `*-task-script.zip` 形态分发 `scheduled_task` 插件，安装前强制展示域名白名单与通知权限预览，并记录来源以防止跨源覆盖。
+- **生效版本**：主程序 `3.6.2-beta.2` 之后的发布版本及同步更新后的社区巡检服务。
+- **兼容性与迁移**：既有单文件 `.js` 导入、`.zip` 本地导入和编辑器自建插件完全向后兼容；如需参与社区自动收录，只需补充根目录 `pack.json`（`"category": "scheduled_task"`、`"target": "task-script"`）、发布 `*-task-script.zip` 正式 Release 并添加 `agent2api-plugin` Topic。

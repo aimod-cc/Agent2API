@@ -133,6 +133,7 @@ export type CustomProviderRecord = {
 export type PresetRecord = {
   key: string
   name: string
+  aliases?: string[]
   sponsored?: boolean
   userAgentOverridable?: boolean
   protocol?: string

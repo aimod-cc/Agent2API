@@ -524,6 +524,8 @@ export type ManageModel = {
   aliases?: string[]
   supports_image_generation?: boolean
   supports_image_editing?: boolean
+  supports_embeddings?: boolean
+  supports_rerank?: boolean
   toolCallingMode?: string | null
   reasoningLevels?: string[] | null
   pricing?: import('./pricing').ModelPricingInfo | null
@@ -602,7 +604,7 @@ export function testModelOnline(
     model: string
     account_id?: string
     prompt?: string
-    protocol?: 'chat_completions' | 'responses' | 'anthropic'
+    protocol?: 'chat_completions' | 'responses' | 'anthropic' | 'embeddings' | 'rerank'
   },
   signal?: AbortSignal,
 ): Promise<ModelTestResponse> {

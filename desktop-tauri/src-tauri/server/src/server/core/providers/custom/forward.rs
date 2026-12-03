@@ -7,9 +7,13 @@ use std::sync::Arc;
 use axum::http::HeaderMap;
 use crate::server::core::protocol::native::WireProtocol;
 
+mod embeddings;
 mod native;
 mod errors;
+mod rerank;
 mod translate;
+pub(crate) use embeddings::forward as forward_embeddings;
+pub(crate) use rerank::forward as forward_rerank;
 use translate::ProtocolTranslateStream;
 
 use serde_json::Value;
@@ -71,6 +75,18 @@ pub(crate) async fn forward(
         custom_providers::PROTOCOL_CHAT_COMPLETIONS => None,
         custom_providers::PROTOCOL_RESPONSES => Some(OutboundKind::Responses),
         custom_providers::PROTOCOL_ANTHROPIC => Some(OutboundKind::Anthropic),
+        custom_providers::PROTOCOL_EMBEDDINGS => {
+            return Err(GatewayError::bad_request(
+                "该模型使用嵌入协议，请通过 POST /v1/embeddings 调用",
+            )
+            .with_code("embedding_endpoint_required"));
+        }
+        custom_providers::PROTOCOL_RERANK => {
+            return Err(GatewayError::bad_request(
+                "该模型使用重排协议，请通过 POST /v1/rerank 调用",
+            )
+            .with_code("rerank_endpoint_required"));
+        }
         other => {
             return Err(GatewayError::with_status(
                 400,
@@ -310,22 +326,22 @@ impl OutboundKind {
 /// GLM / MiniMax 的 `?beta=true` 与 `Anthropic-Beta`、OpenRouter 的来源头、
 /// MiniMax 的工具 type 补齐），手写的家没有这几个键 —— 提取时缺省即「无特判」，
 /// 旧记录不用迁移。
-struct ProviderQuirks {
+pub(super) struct ProviderQuirks {
     /// 原样追加到出站 URL 末尾的查询串（如 `?beta=true`）
-    url_suffix: String,
+    pub(super) url_suffix: String,
     /// 合并到默认头上的静态额外头（同名覆盖默认头）
-    headers: Vec<(String, String)>,
+    pub(super) headers: Vec<(String, String)>,
     /// 发 anthropic 上游时给每个工具补 `type: "custom"`（MiniMax 拒绝无 type 工具）
-    tool_type_custom: bool,
+    pub(super) tool_type_custom: bool,
     /// 是否按 **OpenCode 官方 CLI 的形状**补齐出站请求（`clientEmulation`，
     /// 见 [`emulation`]）：无 key 用匿名凭证 `public`、补官方会话头、请求体补
     /// 两个桩工具 —— OpenCode Zen 的免费档只有这个形状才放行。**会改写请求体**，
     /// 所以只在记录显式声明时生效。
-    emulate_opencode: bool,
+    pub(super) emulate_opencode: bool,
 }
 
 impl ProviderQuirks {
-    fn from_provider(provider: &Value) -> Self {
+    pub(super) fn from_provider(provider: &Value) -> Self {
         // 盘上数据已经过读侧归一（custom_providers::item_of），这里只做防
         // 御性提取：类型不对的值按缺省跳过，绝不让特判把转发拖成 panic
         let headers = provider
@@ -365,7 +381,7 @@ impl ProviderQuirks {
     /// 把特判头按名合并进默认头：同名（ASCII 不区分大小写）的默认头被覆盖，
     /// 其余追加在后面。覆盖默认凭证头（Authorization / x-api-key）意味着换一种
     /// 鉴权方式 —— 那是记录持有者的选择，这里只负责如实执行。
-    fn apply_to(&self, headers: &mut Vec<(String, String)>) {
+    pub(super) fn apply_to(&self, headers: &mut Vec<(String, String)>) {
         for (key, value) in &self.headers {
             match headers.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(key)) {
                 Some(slot) => slot.1 = value.clone(),
@@ -421,7 +437,7 @@ impl ProviderQuirks {
 
 /// 已经过提供商策略过滤的账号 User-Agent，在配套头拼好后覆盖同名头。
 /// 值在落库时完成校验；空串保留默认身份，不产生重复请求头。
-fn apply_user_agent_override(headers: &mut Vec<(String, String)>, user_agent: &str) {
+pub(super) fn apply_user_agent_override(headers: &mut Vec<(String, String)>, user_agent: &str) {
     crate::server::core::user_agent::apply(headers, user_agent);
 }
 
@@ -808,7 +824,7 @@ fn reset_text_at(reset_at: i64) -> String {
 
 /// 出口的可读描述（与 `upstream::describe_proxy` 同口径；那一个是
 /// `pub(super)`，为了一行 verbose 日志不值得放宽 —— 留一份两行实现）。
-fn describe_proxy(proxy: Option<&ResolvedProxy>) -> String {
+pub(super) fn describe_proxy(proxy: Option<&ResolvedProxy>) -> String {
     match proxy {
         Some(proxy) if !proxy.label.is_empty() => proxy.label.clone(),
         Some(proxy) => proxy.host.clone(),

@@ -1,7 +1,7 @@
 import * as React from 'react'
 import {
-  Badge, Button, Checkbox, Empty, InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput,
-  NavItem, NavList, Popover, PopoverContent, PopoverTrigger, cn,
+  Badge, Button, Checkbox, Empty,
+  NavItem, NavList, Popover, PopoverContent, PopoverTrigger, SearchInput, cn,
 } from '@ui'
 import { t } from '../i18n'
 import { providerOf } from './accounts-domain'
@@ -163,16 +163,16 @@ export function RoutingModelPicker({ choices, accounts, lastUsed, selected, onCh
     <div className='routing-model-columns'>
       <aside className='routing-model-providers'>
         <div className='routing-picker-pane-head'>
-          <InputGroup>
-            <InputGroupInput value={providerSearch} disabled={disabled} placeholder={t('搜索提供商')} aria-label={t('搜索提供商')}
-              onChange={event => { setProviderSearch(event.currentTarget.value); setProvider('') }} />
-            <InputGroupAddon align='inline-start'><RouteIcon name='search' size={13} /></InputGroupAddon>
-            {providerSearch ? <InputGroupAddon align='inline-end'>
-              <InputGroupButton size='icon-xs' aria-label={t('清空搜索')} disabled={disabled} onClick={() => setProviderSearch('')}>
-                <RouteIcon name='x' size={12} />
-              </InputGroupButton>
-            </InputGroupAddon> : null}
-          </InputGroup>
+          <SearchInput
+            value={providerSearch}
+            disabled={disabled}
+            placeholder={t('搜索提供商')}
+            aria-label={t('搜索提供商')}
+            onValueChange={next => {
+              setProviderSearch(next)
+              setProvider('')
+            }}
+          />
         </div>
         <div className='routing-picker-scroll routing-model-provider-scroll'>
           <NavList className='routing-model-provider-list' aria-label={t('选择提供商')}>
@@ -205,16 +205,13 @@ export function RoutingModelPicker({ choices, accounts, lastUsed, selected, onCh
             <span>{current ? t('{n} 个账号', { n: current.accounts }) : t('{providers} 家 · {accounts} 个账号', { providers: providers.length, accounts: totalAccounts })}</span>
           </div>
           <div className='routing-model-search-box'>
-            <InputGroup>
-              <InputGroupInput value={modelSearch} disabled={disabled} placeholder={t('搜索模型')} aria-label={t('搜索模型')}
-                onChange={event => setModelSearch(event.currentTarget.value)} />
-              <InputGroupAddon align='inline-start'><RouteIcon name='search' size={13} /></InputGroupAddon>
-              {modelSearch ? <InputGroupAddon align='inline-end'>
-                <InputGroupButton size='icon-xs' aria-label={t('清空搜索')} disabled={disabled} onClick={() => setModelSearch('')}>
-                  <RouteIcon name='x' size={12} />
-                </InputGroupButton>
-              </InputGroupAddon> : null}
-            </InputGroup>
+            <SearchInput
+              value={modelSearch}
+              disabled={disabled}
+              placeholder={t('搜索模型')}
+              aria-label={t('搜索模型')}
+              onValueChange={setModelSearch}
+            />
           </div>
         </div>
 

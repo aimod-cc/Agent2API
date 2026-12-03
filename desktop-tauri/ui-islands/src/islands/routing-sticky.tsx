@@ -1,7 +1,7 @@
 import * as React from 'react'
 import {
   Badge, Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
-  Empty, Input, confirmDialog,
+  Empty, SearchInput, confirmDialog,
 } from '@ui'
 import { t } from '../i18n'
 import { bridge, errorMessage, notify, type StickyEntry } from './routing-types'
@@ -61,7 +61,12 @@ export function RoutingStickyDialog({ model, onClose }: { model: string; onClose
       <div className='flex flex-wrap items-center gap-2'><Badge variant='brand' shape='tag'>{t('粘性：{mode}', { mode: stickyLabel(mode) })}</Badge><span className='text-xs text-muted-foreground'>{t('{n} 条活跃绑定', { n: active.length })}</span></div>
       <p className='text-xs text-muted-foreground'>{t('解除只清除网关的账号绑定，不删除聊天历史、不关闭粘性设置。后续成功请求仍可建立新的绑定；重启网关会清空这些进程本地记录。')}</p>
       {mode === 'off' || mode === 'turn' ? <p className='rounded-md bg-warning-soft p-3 text-xs text-warning'>{t('当前档位不保留跨请求粘滞，因此没有活跃绑定。')}</p> : null}
-      <Input placeholder={t('搜索模型、账号或会话来源')} value={search} onChange={event => setSearch(event.currentTarget.value)} />
+      <SearchInput
+        placeholder={t('搜索模型、账号或会话来源')}
+        aria-label={t('搜索模型、账号或会话来源')}
+        value={search}
+        onValueChange={setSearch}
+      />
       <div className='routing-sticky-list'>{displayed.map(entry => <div className='routing-sticky-row' key={entry.id}>
         <span className='routing-sticky-mark'><RouteIcon name='route' size={20} /></span><div className='routing-sticky-info'><b>{entry.accountName}</b><span>{entry.providerLabel} · {entry.model}</span><div><Badge variant='secondary' shape='tag'>{entry.source === 'content-hash' ? t('内容哈希') : entry.source}</Badge><code>{entry.keyPreview}</code><span>{t('命中 {n} 次', { n: entry.hits })}</span></div><span>{t('最近使用：{time}', { time: timeText(entry.lastSeen) })}</span></div>
         <div className='routing-sticky-time'><b>{formatDuration(entry.expiresAt - now)}</b><span>{t('后过期')}</span></div><Button variant='outline' size='sm' disabled={busy} onClick={() => void clear(entry)}>{t('解除')}</Button>

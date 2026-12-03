@@ -123,15 +123,33 @@ pub async fn prepare_install(body: Bytes) -> Response {
     }
 }
 
-pub async fn confirm_install(body: Bytes) -> Response {
+pub async fn confirm_install(
+    axum::extract::State(state): axum::extract::State<crate::server::ServerState>,
+    body: Bytes,
+) -> Response {
     let payload = match parse_body(&body) {
         Ok(payload) => payload,
         Err(error) => return management_error(400, error.message),
     };
     let token = payload["token"].as_str().unwrap_or("");
     let sha256 = payload["sha256"].as_str().unwrap_or("");
-    match third_party::install::confirm(token, sha256) {
-        Ok(result) => ok_json(result),
+    match third_party::install::confirm(token, sha256).await {
+        Ok(result) => {
+            if result["kind"] == "local_collector"
+                && result["collectorPack"]["enabled"] == true
+                && crate::server::core::local_direct::settings::load().enabled
+            {
+                if let Some(cid) = result["collectorPack"]["collectorId"].as_str() {
+                    crate::server::core::local_direct::trigger_background_sync(
+                        state.request_stats(),
+                        Some(state.store().clone()),
+                        false,
+                        Some(cid.to_string()),
+                    );
+                }
+            }
+            ok_json(result)
+        }
         Err(error) => management_error(400, error),
     }
 }

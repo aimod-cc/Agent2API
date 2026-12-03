@@ -8,9 +8,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
+  SearchInput,
   SegmentedControl,
 } from '@ui'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
@@ -584,16 +582,12 @@ function ModelsFetchModal({ options, onClose }: { options: OpenOptions; onClose:
                     aria-label={t('按获取状态筛选')}
                     className='shrink-0'
                   />
-                  <InputGroup className='w-[200px] flex-none'>
-                    <InputGroupInput
-                      type='search'
-                      placeholder={t('搜索提供商…')}
-                      autoComplete='off'
-                      value={keyword}
-                      onChange={event => setKeyword(event.currentTarget.value)}
-                    />
-                    <InputGroupAddon aria-hidden='true'>⌕</InputGroupAddon>
-                  </InputGroup>
+                  <SearchInput
+                    className='w-[200px] flex-none'
+                    placeholder={t('搜索提供商…')}
+                    value={keyword}
+                    onValueChange={setKeyword}
+                  />
                   <div className='mr-auto' />
                   {unfetchedRows.length > 0 && unfetchedRows.length < rows.length && (
                     <Button

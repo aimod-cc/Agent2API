@@ -27,7 +27,7 @@ pub(super) async fn prepare(body: &mut Value,options: &super::manifest::Options)
             let detail=part["image_url"]["detail"].as_str().filter(|detail|matches!(*detail,"auto"|"low"|"high")).unwrap_or("auto").to_string();
             let raw=if raw.starts_with("https://") {
                 let remaining = (32usize * 1024 * 1024).saturating_sub(downloaded);
-                let image=super::resource_fetch::download(&raw,remaining.min(6*1024*1024),&mut downloaded,policy).await?;
+                let image=super::resource_fetch::download(&raw,remaining.min(6*1024*1024),&mut downloaded,policy,&super::resource_fetch::Egress::default()).await?;
                 format!("data:{};base64,{}",image.mime,base64::engine::general_purpose::STANDARD.encode(image.bytes))
             } else { raw };
             let image=crate::server::core::blocking::run(move||normalize(&raw)).await.map_err(|_|invalid())??;

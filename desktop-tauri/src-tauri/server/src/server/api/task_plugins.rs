@@ -57,6 +57,12 @@ pub async fn update(Path(id): Path<String>, body: Bytes) -> Response {
     };
     plugin.id = existing.id;
     plugin.signed = existing.signed && existing.script_body == plugin.script_body;
+    if plugin.signed {
+        plugin.source_info = existing.source_info;
+    } else {
+        plugin.source = "local".to_string();
+        plugin.source_info = Some(crate::server::core::plugin_host::PackInstallSource::Local);
+    }
     match store::upsert_plugin(plugin, false) {
         Ok(saved) => ok_json(json!({ "plugin": saved })),
         Err(error) => management_error(400, error),

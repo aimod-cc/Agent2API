@@ -1,18 +1,37 @@
 import { apiCall, url, type PanelStatus } from './client'
+import { markNetworkFailure, markNetworkSuccess } from './network'
 import { activeServerId, readServerAuth, serverIdentity, storeServerAuth } from './servers'
 
 import { solve, type Challenge, type SolveProgress } from '../../../ui-shared/altcha'
 export type { SolveProgress } from '../../../ui-shared/altcha'
 
 export async function solveCaptcha(onProgress?: SolveProgress): Promise<string | null> {
-  const response = await fetch(url('/api/panel/captcha'), {
-    headers: { Accept: 'application/json' },
-    cache: 'no-store',
-  })
-  const payload = await response.json()
+  const identity = serverIdentity()
+  let response: Response
+  try {
+    response = await fetch(url('/api/panel/captcha'), {
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+    })
+  } catch (error) {
+    markNetworkFailure(error instanceof Error ? error.message : String(error), identity)
+    throw error
+  }
+  const text = await response.text()
+  let payload: unknown = null
+  try {
+    payload = text ? JSON.parse(text) : null
+  } catch {
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      markNetworkFailure(`HTTP ${response.status}`, identity)
+    }
+    throw new Error('无法获取登录校验信息')
+  }
+  markNetworkSuccess(identity)
   if (!response.ok) {
-    if (response.status === 400 && readError(payload?.error) === '机器人校验未启用') return null
-    throw new Error(readError(payload?.error) || '无法获取登录校验信息')
+    const err = (payload as { error?: unknown } | null)?.error
+    if (response.status === 400 && readError(err) === '机器人校验未启用') return null
+    throw new Error(readError(err) || '无法获取登录校验信息')
   }
   const challenge = payload as Challenge
   const number = await solve(challenge, onProgress)
@@ -64,6 +83,11 @@ export async function authenticate(input: {
           error?: unknown
         }
       | null
+    if (!payload && (response.status === 502 || response.status === 503 || response.status === 504)) {
+      markNetworkFailure(`HTTP ${response.status}`, identity)
+      return { error: `无法连接网关（HTTP ${response.status}）` }
+    }
+    if (payload) markNetworkSuccess(identity)
     if (!response.ok) {
       return { error: readError(payload?.error) || `HTTP ${response.status}` }
     }
@@ -75,7 +99,9 @@ export async function authenticate(input: {
     storeServerAuth(serverId, data.accessToken, data.refreshToken, data.expiresIn)
     return { access: data.accessToken, refresh: data.refreshToken }
   } catch (error) {
-    return { error: `无法连接网关：${error instanceof Error ? error.message : String(error)}` }
+    const msg = `无法连接网关：${error instanceof Error ? error.message : String(error)}`
+    markNetworkFailure(msg, identity)
+    return { error: msg }
   }
 }
 
@@ -151,6 +177,11 @@ export async function exchangeOauthTicket(ticket: string): Promise<AuthResult> {
           error?: unknown
         }
       | null
+    if (!payload && (response.status === 502 || response.status === 503 || response.status === 504)) {
+      markNetworkFailure(`HTTP ${response.status}`, identity)
+      return { error: `无法连接网关（HTTP ${response.status}）` }
+    }
+    if (payload) markNetworkSuccess(identity)
     if (!response.ok) {
       return { error: readError(payload?.error) || `HTTP ${response.status}` }
     }
@@ -162,6 +193,8 @@ export async function exchangeOauthTicket(ticket: string): Promise<AuthResult> {
     storeServerAuth(serverId, data.accessToken, data.refreshToken, data.expiresIn)
     return { access: data.accessToken, refresh: data.refreshToken }
   } catch (error) {
-    return { error: `无法连接网关：${error instanceof Error ? error.message : String(error)}` }
+    const msg = `无法连接网关：${error instanceof Error ? error.message : String(error)}`
+    markNetworkFailure(msg, identity)
+    return { error: msg }
   }
 }

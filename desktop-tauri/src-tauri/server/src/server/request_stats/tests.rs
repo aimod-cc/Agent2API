@@ -1,5 +1,6 @@
 use super::{
-    ApiKeyIdentity, NewRequestEntry, RequestQuery, RequestSource, RequestStats, Retention,
+    ApiKeyIdentity, AttemptDetail, NewRequestEntry, PrivacyHit, RequestQuery, RequestSource,
+    RequestStats, Retention, RetryEvent, SensitiveHit,
 };
 use crate::server::db::Db;
 use serde_json::{json, Value};
@@ -179,7 +180,10 @@ fn all_filters_compose_without_losing_the_new_fields() {
         start: Some(now),
         end: Some(now + 5),
         origin: None,
+        stream: None,
+        event: None,
         list_only: false,
+        summary_mode: super::SummaryMode::Full,
     };
     let page = stats.query_requests(&query);
     assert_eq!(page["total"], 5);
@@ -607,4 +611,224 @@ fn model_length_daily_key_models_are_capped() {
         .find(|row| row["model"] == "其他")
         .expect("超出上限的模型应归入「其他」");
     assert_eq!(other["requests"], 1);
+}
+
+#[test]
+fn list_query_supports_stream_event_filters_and_stable_summary() {
+    let (_dir, db, stats) = temp_stats_with_db();
+    let now = crate::server::logging::now_ms();
+
+    // 1) 显式流式 + 成功 + 敏感词（2 条规则）+ 隐私脱敏（1 条）
+    let mut stream_ok = entry("stream-ok", now);
+    stream_ok.is_stream = Some(true);
+    stream_ok.duration_ms = 2_400;
+    stream_ok.first_response_ms = Some(600);
+    stream_ok.sensitive_hits = vec![
+        SensitiveHit { word: "secret-a".into(), count: 2 },
+        SensitiveHit { word: "secret-b".into(), count: 1 },
+    ];
+    stream_ok.privacy_hits = vec![PrivacyHit {
+        kind: "email".into(),
+        count: 1,
+        action: "mask".into(),
+        restored: 1,
+    }];
+    stats.record(stream_ok);
+
+    // 2) 本机直连：is_stream=None 但首字 < 总耗时，应自动计入流式；同轮退避重试应命中 event=retry
+    let mut direct_stream = entry("direct-stream", now + 1);
+    direct_stream.origin = "local_direct".into();
+    direct_stream.is_stream = None;
+    direct_stream.duration_ms = 8_000;
+    direct_stream.first_response_ms = Some(2_000);
+    direct_stream.attempt_details = vec![AttemptDetail {
+        provider: "antigravity".into(),
+        account: "a@example.com".into(),
+        account_id: String::new(),
+        candidate_id: String::new(),
+        member_id: String::new(),
+        model: "gemini".into(),
+        reasoning: String::new(),
+        reason: String::new(),
+        sticky_hit: false,
+        started_at: None,
+        response_at: None,
+        finished_at: None,
+        status: Some(200),
+        error: None,
+        retries: vec![RetryEvent {
+            reason: "rate limit".into(),
+            status: Some(429),
+            delay_ms: 500,
+        }],
+        notice: None,
+        body_bytes: None,
+        error_policy: None,
+        parallel_batch: None,
+        parallel_outcome: None,
+    }];
+    stats.record(direct_stream);
+
+    // 3) 明确非流式 + 失败 + 隐私拦截 + 多轮尝试（失败行费用不应计入 costUsd 汇总）
+    let mut non_stream_fail = entry("sync-fail", now + 2);
+    non_stream_fail.status = 400;
+    non_stream_fail.error = Some("请求被隐私策略拦截".into());
+    non_stream_fail.is_stream = Some(false);
+    non_stream_fail.attempts = 2;
+    non_stream_fail.privacy_hits = vec![PrivacyHit {
+        kind: "api_key".into(),
+        count: 1,
+        action: "block".into(),
+        restored: 0,
+    }];
+    stats.record(non_stream_fail);
+
+    db.with(|conn| {
+        conn.execute("UPDATE requests SET cost_usd = 0.12 WHERE id = 'stream-ok'", [])?;
+        conn.execute("UPDATE requests SET cost_usd = 0.08 WHERE id = 'direct-stream'", [])?;
+        conn.execute("UPDATE requests SET cost_usd = 9.99 WHERE id = 'sync-fail'", [])
+    })
+    .expect("应能写入测试费用")
+    .expect("数据库操作应成功");
+
+    // 4) 未知传输模式（is_stream=None 且无有效首字）+ 进行中
+    stats.record_started(
+        "running-unknown",
+        now + 3,
+        "public-model",
+        "public-model",
+        "",
+        "chat_completions",
+        &source("zcode", "key:a"),
+        false,
+    );
+
+    // view=list 全量汇总
+    let base_page = stats.query_requests(&RequestQuery {
+        list_only: true,
+        ..Default::default()
+    });
+    let summary = &base_page["summary"];
+    assert_eq!(summary["total"], 4);
+    assert_eq!(summary["completed"], 3);
+    assert_eq!(summary["ok"], 2);
+    assert_eq!(summary["failed"], 1);
+    assert_eq!(summary["running"], 1);
+    assert_eq!(summary["stream"], 2);
+    assert_eq!(summary["nonStream"], 1);
+    assert_eq!(summary["retried"], 2);
+    assert_eq!(summary["sensitive"], 1);
+    assert_eq!(summary["privacy"], 2);
+    let cost = summary["costUsd"].as_f64().expect("应汇总成功请求的费用");
+    assert!((cost - 0.20).abs() < 1e-6, "costUsd 应为 0.20，实际 {cost}");
+
+    // 列表行轻量计数契约
+    let stream_row = base_page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "stream-ok")
+        .unwrap();
+    assert_eq!(stream_row["sensitiveHitCount"], 2);
+    assert_eq!(stream_row["privacyHitCount"], 1);
+
+    // 按流式 / 非流式筛选
+    assert_eq!(
+        ids(&stats, RequestQuery { stream: Some("stream".into()), list_only: true, ..Default::default() }),
+        ["direct-stream", "stream-ok"]
+    );
+    assert_eq!(
+        ids(&stats, RequestQuery { stream: Some("non_stream".into()), list_only: true, ..Default::default() }),
+        ["sync-fail"]
+    );
+
+    // 按网关处理事件筛选，并验证 summary 在快筛联动下保持基础基准稳定
+    assert_eq!(
+        ids(&stats, RequestQuery { event: Some("retry".into()), list_only: true, ..Default::default() }),
+        ["sync-fail", "direct-stream"]
+    );
+    assert_eq!(
+        ids(&stats, RequestQuery { event: Some("sensitive".into()), list_only: true, ..Default::default() }),
+        ["stream-ok"]
+    );
+    let privacy_filtered = stats.query_requests(&RequestQuery {
+        event: Some("privacy".into()),
+        list_only: true,
+        ..Default::default()
+    });
+    assert_eq!(privacy_filtered["matched"], 2);
+    assert_eq!(privacy_filtered["summary"]["total"], 4);
+    assert_eq!(privacy_filtered["summary"]["stream"], 2);
+}
+
+#[test]
+fn facets_and_none_summary_modes_and_model_union_page_match_full() {
+    use super::SummaryMode;
+
+    let (_dir, _db, stats) = temp_stats_with_db();
+    let now = crate::server::logging::now_ms();
+
+    let mut r1 = entry("m-1", now - 3000);
+    r1.model = "alias-a".into();
+    r1.upstream_model = "real-b".into();
+    r1.is_stream = Some(false);
+    stats.record(r1);
+
+    let mut r2 = entry("m-2", now - 2000);
+    r2.model = "real-b".into();
+    r2.upstream_model = "real-b".into();
+    r2.status = 502;
+    r2.error = Some("bad gateway".into());
+    r2.is_stream = Some(true);
+    r2.attempts = 2;
+    stats.record(r2);
+
+    let mut r3 = entry("m-3", now - 1000);
+    r3.model = "other".into();
+    r3.upstream_model = "real-b".into();
+    r3.is_stream = Some(true);
+    stats.record(r3);
+
+    // Facets 与 Full 在列表顶栏需要的计数维度上保持一致，None 则跳过 summary 与 total
+    let full = stats.query_requests(&RequestQuery {
+        list_only: true,
+        summary_mode: SummaryMode::Full,
+        ..Default::default()
+    });
+    let facets = stats.query_requests(&RequestQuery {
+        list_only: true,
+        summary_mode: SummaryMode::Facets,
+        ..Default::default()
+    });
+    assert_eq!(facets["total"], full["total"]);
+    assert_eq!(facets["matched"], full["matched"]);
+    assert_eq!(facets["running"], full["running"]);
+    assert_eq!(facets["summary"]["failed"], full["summary"]["failed"]);
+    assert_eq!(facets["summary"]["nonStream"], full["summary"]["nonStream"]);
+    assert_eq!(facets["summary"]["retried"], full["summary"]["retried"]);
+
+    let none = stats.query_requests(&RequestQuery {
+        status: Some("error".into()),
+        limit: Some(1),
+        list_only: true,
+        summary_mode: SummaryMode::None,
+        ..Default::default()
+    });
+    assert_eq!(none["matched"], 1);
+    assert!(none.get("summary").is_none());
+
+    // model top-K UNION 对 model 与 upstream_model 去重并按 ts DESC 精确分页
+    let model_page = stats.query_requests(&RequestQuery {
+        model: Some("real-b".into()),
+        list_only: true,
+        summary_mode: SummaryMode::Facets,
+        ..Default::default()
+    });
+    let ids: Vec<_> = model_page["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["m-3", "m-2", "m-1"]);
 }

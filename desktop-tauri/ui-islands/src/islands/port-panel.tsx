@@ -287,6 +287,7 @@ async function sync(): Promise<void> {
     }
     if (next.gatewayBase !== current.gatewayBase) paintGatewayAddress(next.gatewayBase)
     publish(next)
+    window.dispatchEvent(new CustomEvent('wb:backend-status', { detail: next.backend }))
     shared().wbApp?.renderTopbarStatus?.()
   } catch (error) {
     // 壳侧命令不可用（浏览器直开调试）或调用失败：保持上一次的结果，不清空
@@ -355,6 +356,9 @@ function SidebarStatus({ container }: { container: HTMLElement }) {
   } else if (failure) {
     dotVariant = 'destructive'
     text = t('{label} · {port}', { label: failure.label || t('网关启动失败'), port })
+  } else if (backend?.phase === 'offline') {
+    dotVariant = 'destructive'
+    text = t('未连接 · {port}', { port })
   } else if (ready === false) {
     text = t('网关启动中… · {port}', { port })
   }

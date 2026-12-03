@@ -191,6 +191,8 @@
     { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
     { value: 'responses', label: 'OpenAI - Responses' },
     { value: 'anthropic', label: 'Anthropic - Messages' },
+    { value: 'embeddings', label: 'OpenAI - Embeddings' },
+    { value: 'rerank', label: 'Rerank (/rerank)' },
   ];
 
   /** 按 id 取展示名：空值给空串、查不到就原样回显 id（调用方自行决定占位符） */

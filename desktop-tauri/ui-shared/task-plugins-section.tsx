@@ -43,7 +43,18 @@ import {
   useMediaQuery,
 } from '@ui'
 import { readFileAsDataUrl } from './file-read'
-import { PLUGIN_GRID_CLASS, PluginDownloadCount, PluginSectionHeading } from './plugins-store'
+import {
+  PLUGIN_GRID_CLASS,
+  PluginDownloadCount,
+  PluginSectionHeading,
+  PluginSourceFilterSelect,
+  resolveInstalledSourceMeta,
+  resolveStoreSourceMeta,
+  resolveThirdPartyStoreTarget,
+  resolveThirdPartyUpdateTarget,
+  type PluginSourceBucket,
+  type ThirdPartyPrepareInput,
+} from './plugins-store'
 import { PluginStreamFooter, usePluginStream } from './plugins-stream-footer'
 import type { PluginStatusFilter } from './plugins-filters'
 import {
@@ -79,6 +90,7 @@ export function TaskPluginsSection({
   importRequest = 0,
   createRequest = 0,
   onInstallPlugin,
+  onPrepareThirdParty,
   t,
   notify,
 }: {
@@ -101,12 +113,14 @@ export function TaskPluginsSection({
   importRequest?: number
   createRequest?: number
   onInstallPlugin?: () => void
+  onPrepareThirdParty?: (input: ThirdPartyPrepareInput) => void
   t: TaskTranslate
   notify?: (message: string, kind?: 'ok' | 'err') => void
 }) {
   const mobile = useMediaQuery('(max-width: 767px)')
   const [localStatus, setLocalStatus] = React.useState<PluginStatusFilter>('all')
   const [localQuery, setLocalQuery] = React.useState('')
+  const [sourceFilter, setSourceFilter] = React.useState<PluginSourceBucket>('all')
   const effectiveStatus = status ?? localStatus
   const effectiveQuery = query ?? localQuery
 
@@ -173,8 +187,21 @@ export function TaskPluginsSection({
     return trimmed ? t(trimmed) : t('定时任务脚本插件')
   }
 
+  const getInstalledSource = (p: TaskPlugin) => resolveInstalledSourceMeta(p.sourceInfo, p.signed, t, {
+    officialLabel: t('官方签名'),
+    localLabel: p.source === 'local' && !p.sourceInfo ? t('本地自建') : t('本地导入'),
+    forceLocalBucket: p.source === 'local',
+  })
+  const hasCommunity = installed.some(p => getInstalledSource(p).bucket === 'community')
+    || storeItems.some(item => !item.installed && item.sourceKind === 'community_wasm')
+  const hasCustom = installed.some(p => getInstalledSource(p).bucket === 'custom')
+    || storeItems.some(item => !item.installed && item.sourceKind === 'custom_source')
+  const hasLocal = installed.some(p => getInstalledSource(p).bucket === 'local')
+  const activeSourceFilter: PluginSourceBucket = hasCommunity || hasCustom ? sourceFilter : 'all'
+
   const visibleInstalled = installed.filter(p => {
     if (!matchText(p.name, p.description, p.id)) return false
+    if (activeSourceFilter !== 'all' && getInstalledSource(p).bucket !== activeSourceFilter) return false
     if (effectiveStatus === 'missing') return false
     if (effectiveStatus === 'updatable') return updates.some(u => u.id === p.id)
     return true
@@ -183,6 +210,8 @@ export function TaskPluginsSection({
   const visibleStore = storeItems.filter(item => {
     if (item.installed) return false
     if (!matchText(item.name, item.description, item.id)) return false
+    const sm = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
+    if (activeSourceFilter !== 'all' && sm.bucket !== activeSourceFilter) return false
     if (effectiveStatus === 'installed' || effectiveStatus === 'updatable') return false
     return true
   })
@@ -193,7 +222,7 @@ export function TaskPluginsSection({
     ...visibleInstalled.map(plugin => ({ kind: 'installed' as const, plugin })),
     ...visibleStore.map(item => ({ kind: 'store' as const, item })),
   ]
-  const stream = usePluginStream(totalCount, JSON.stringify([effectiveStatus, q]))
+  const stream = usePluginStream(totalCount, JSON.stringify([effectiveStatus, activeSourceFilter, q]))
   const visibleRows = stream.slice(taskRows)
 
   const patchPlugin = async (id: string, patch: { enabled?: boolean; notifyAllowed?: boolean }) => {
@@ -212,6 +241,13 @@ export function TaskPluginsSection({
   }
 
   const installFromStore = async (item: TaskPluginStoreItem | string) => {
+    if (typeof item !== 'string') {
+      const thirdPartyTarget = resolveThirdPartyStoreTarget(item, 'scheduled_task')
+      if (thirdPartyTarget && onPrepareThirdParty) {
+        onPrepareThirdParty(thirdPartyTarget)
+        return
+      }
+    }
     const id = typeof item === 'string' ? item : item.id
     setBusyId(id)
     try {
@@ -223,6 +259,15 @@ export function TaskPluginsSection({
     } finally {
       setBusyId('')
     }
+  }
+
+  const handleUpdatePlugin = (plugin: TaskPlugin, update: { id: string; sourceKind?: string; sourceId?: string | null }) => {
+    const thirdPartyTarget = resolveThirdPartyUpdateTarget(plugin.id, 'scheduled_task', plugin.sourceInfo, update)
+    if (thirdPartyTarget && onPrepareThirdParty) {
+      onPrepareThirdParty(thirdPartyTarget)
+      return
+    }
+    void installFromStore(plugin.id)
   }
 
   const uninstall = async (plugin: TaskPlugin) => {
@@ -311,6 +356,18 @@ export function TaskPluginsSection({
   const galleryContent = hideEmpty && totalCount === 0 ? null : (
     <section ref={sectionRef} className='@container/plugin-gallery min-w-0 shrink-0' aria-label={t('定时任务插件')}>
       {sectionHeader}
+      {(hasCommunity || hasCustom) ? (
+        <div className='mb-2 flex items-center justify-end'>
+          <PluginSourceFilterSelect
+            value={activeSourceFilter}
+            onChange={setSourceFilter}
+            hasCommunity={hasCommunity}
+            hasCustom={hasCustom}
+            hasLocal={hasLocal}
+            t={t}
+          />
+        </div>
+      ) : null}
       {!embedded && !drawer ? (
         <PluginSectionHeading
           t={t}
@@ -360,6 +417,7 @@ export function TaskPluginsSection({
                 const update = updates.find(u => u.id === plugin.id)
                 const busy = busyId === plugin.id
                 const usedJobs = jobCounts?.get(plugin.id) ?? 0
+                const sourceMeta = getInstalledSource(plugin)
                 return (
                   <Card key={plugin.id} className='flex flex-col'>
                     <CardHeader className='items-start border-b-0 pb-2'>
@@ -377,13 +435,7 @@ export function TaskPluginsSection({
                           <PluginDownloadCount downloads={storeDownloadsById.get(plugin.id)} t={t} className='text-[11px] text-muted-foreground' />
                         </div>
                         <div className='mt-1 flex flex-wrap gap-1'>
-                          {plugin.signed ? (
-                            <Badge variant='brand' shape='tag'>{t('官方签名')}</Badge>
-                          ) : plugin.source === 'local' ? (
-                            <Badge variant='outline' shape='tag'>{t('本地自建')}</Badge>
-                          ) : (
-                            <Badge variant='warning' shape='tag'>{t('第三方未签名')}</Badge>
-                          )}
+                          <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
                           {update ? (
                             <Badge variant='warning' shape='tag'>
                               {t('可更新 v{v}', { v: update.latest })}
@@ -415,7 +467,7 @@ export function TaskPluginsSection({
                     <CardFooter className='justify-between bg-surface-2/60'>
                       <div className='flex flex-wrap items-center gap-1.5'>
                         {update ? (
-                          <Button size='sm' disabled={busy} onClick={() => void installFromStore(plugin.id)}>
+                          <Button size='sm' disabled={busy} onClick={() => handleUpdatePlugin(plugin, update)}>
                             {busy ? <Spinner /> : null}{t('更新')}
                           </Button>
                         ) : null}
@@ -448,6 +500,7 @@ export function TaskPluginsSection({
               }
               const item = row.item
               const busy = busyId === item.id
+              const sourceMeta = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
               return (
                 <Card key={`store:${item.id}`} className='flex flex-col'>
                   <CardHeader className='items-start border-b-0 pb-2'>
@@ -460,8 +513,11 @@ export function TaskPluginsSection({
                         {item.version ? <span className='text-[11px] text-muted-foreground'>v{item.version}</span> : null}
                         <PluginDownloadCount downloads={item.downloads} t={t} className='text-[11px] text-muted-foreground' />
                       </div>
-                      <div className='mt-1 flex gap-1'>
-                        <Badge variant='brand' shape='tag'>{t('官方')}</Badge>
+                      <div className='mt-1 flex flex-wrap gap-1'>
+                        <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
+                        {item.stars && item.stars > 0 ? (
+                          <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge>
+                        ) : null}
                       </div>
                     </div>
                   </CardHeader>

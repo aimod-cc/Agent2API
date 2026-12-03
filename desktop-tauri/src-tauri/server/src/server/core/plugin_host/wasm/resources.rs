@@ -79,13 +79,18 @@ impl Resources {
         Ok(json!({ "id": id }))
     }
 
-    pub async fn fetch_public(&mut self, url: &str, ordinary: super::managed_task::OrdinaryPolicy) -> Result<Value, proto::WireError> {
+    pub async fn fetch_public(
+        &mut self,
+        url: &str,
+        ordinary: super::managed_task::OrdinaryPolicy,
+        egress: &super::resource_fetch::Egress,
+    ) -> Result<Value, proto::WireError> {
         if self.entries.len() >= MAX_RESOURCES {
             return Err(proto::WireError::with_code("单次调用资源数量超过 16 个", "plugin_resource_limit"));
         }
         let remaining = MAX_BYTES.saturating_sub(self.allocated.load(Ordering::Acquire));
         // 下载、检查全部完成后才登记资源；超时、取消和错误不会留下半成品。
-        let image = super::resource_fetch::download(url, remaining, &mut self.public_downloaded, ordinary).await?;
+        let image = super::resource_fetch::download(url, remaining, &mut self.public_downloaded, ordinary, egress).await?;
         let size = image.bytes.len();
         let id = crate::server::core::protocol::random_id("blob");
         self.entries.insert(id.clone(), Resource { mime: image.mime.into(), data: ResourceData::Sealed(bytes::Bytes::from_owner(TrackedBuffer::new(image.bytes, &self.allocated, &self.memory)?)) });
