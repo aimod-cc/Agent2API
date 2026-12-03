@@ -1011,6 +1011,7 @@ mod tests {
             cursor: None,
             provider_cursors: None,
             sticky_account: None,
+            sticky_beats_order: true,
         };
         let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
         let order: Vec<&str> = plan.ordered.iter().map(|entry| entry.id.as_str()).collect();
