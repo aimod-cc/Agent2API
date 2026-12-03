@@ -778,7 +778,7 @@ pub(super) fn scoped_accounts(
 ) -> Vec<Value> {
     let accounts = scoped_in_providers(service, providers, model, pinned, request_routing);
     let keys = routing::CooldownKeys::new(model);
-    let accounts: Vec<Value> = accounts.into_iter().map(|mut account| {
+    let mut accounts: Vec<Value> = accounts.into_iter().map(|mut account| {
         let provider = provider_of(&account).to_string();
         if let Some(entry) = service.store.policy_cooldown_for(&provider, &keys.for_account(&account)) {
             account["providerCooldown"] = entry;
@@ -788,10 +788,12 @@ pub(super) fn scoped_accounts(
         pinned.is_some() || !account.get("upstreamCooldownUntil").and_then(Value::as_i64)
             .is_some_and(|until| until > logging::now_ms())
     }).collect();
-    let routable: Vec<Value> = accounts.iter()
-        .filter(|account| !readiness::gated(provider_of(account)))
-        .cloned().collect();
-    if routable.is_empty() { accounts } else { routable }
+    // 先判「有没有可用的一家」，再原地筛掉 readiness 关掉的家 —— 旧实现是
+    // `accounts.iter().filter(...).cloned().collect()`，把整份账号 JSON 又深拷贝
+    // 了一遍；账号体平均 25 KB，这次拷贝完全没必要。
+    let any_routable = accounts.iter().any(|account| !readiness::gated(provider_of(account)));
+    if any_routable { accounts.retain(|account| !readiness::gated(provider_of(account))); }
+    accounts
 }
 
 /// 候选账号的**作用域过滤**（路由组 / 指定账号 / 路由作用范围），不含冷却判定。
@@ -826,6 +828,13 @@ pub(super) fn scoped_account_cap(
     pinned: Option<&str>,
     request_routing: Option<&super::route_context::RequestRouting>,
 ) -> usize {
+    // 常见路径（未指定账号、有请求级路由快照）：直接读捕获时算好的规模，
+    // 不再为 `.len()` 深拷贝整份账号 JSON（账号体平均 25 KB）。
+    if pinned.is_none() {
+        if let Some(routing) = request_routing {
+            return routing.scoped_account_count();
+        }
+    }
     scoped_in_providers(service, providers, model, pinned, request_routing).len()
 }
 

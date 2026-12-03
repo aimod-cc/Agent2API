@@ -20,6 +20,13 @@ pub(super) async fn select(service: &UpstreamService, providers: &[&str], keys: 
     // 带回转发层落库，否则请求日志里只剩一句「账号均忙」，看不出是并发满还是
     // 冷却/熔断/模型权限把它挡掉的。
     let mut last_snapshot: Option<Value> = None;
+    // 选中目标后并发槽又被别人抢走，重选一次是合理的；但连续空转重选会把
+    // 「克隆整份账号快照 + 重新排序 + 生成决策 JSON」执行几十遍 —— 每一步都在
+    // 阻塞线程池里跑，账号并发饱和时一条请求就能把几个核烧进去。这里给一个
+    // 小的连续重选上限，超过就落到底部的等待分支（100ms / 连接变更通知），
+    // 让出 CPU 后再按最新容量重排。
+    const MAX_IMMEDIATE_REBINDS: usize = 8;
+    let mut immediate_rebinds = 0usize;
     let notify = service.connections().changed_notify();
     loop {
         let wake = notify.notified();
@@ -35,7 +42,11 @@ pub(super) async fn select(service: &UpstreamService, providers: &[&str], keys: 
                 if connection.try_rebind(target.account_id.clone(), limit) { return Ok(target); }
                 if pinned.is_none() {
                     if let Some(key) = target.attempt_key() { excluded.push(key); }
-                    if excluded.len().saturating_sub(tried.len()) < super::MAX_ROUTE_ATTEMPTS { continue; }
+                    immediate_rebinds += 1;
+                    if immediate_rebinds <= MAX_IMMEDIATE_REBINDS
+                        && excluded.len().saturating_sub(tried.len()) < super::MAX_ROUTE_ATTEMPTS {
+                        continue;
+                    }
                 }
             }
             Err(error) => {
@@ -66,6 +77,7 @@ pub(super) async fn select(service: &UpstreamService, providers: &[&str], keys: 
         }
         excluded.clear();
         excluded.extend_from_slice(tried);
+        immediate_rebinds = 0;
     }
 }
 

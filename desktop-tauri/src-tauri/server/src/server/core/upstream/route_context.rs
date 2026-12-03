@@ -97,6 +97,15 @@ impl RequestRouting {
         self.require_account
     }
 
+    /// 这条请求的候选池规模，**不复制账号 JSON**。
+    ///
+    /// 只给「最多换几个账号」取下限用（见 `rotate::scoped_account_cap`）：
+    /// 旧实现为了拿一个 `.len()` 把整份候选账号深拷贝了一遍，而账号体平均
+    /// 25 KB —— 路由组看投影，普通档看 `positions`（捕获时已按模型档案排好）。
+    pub(super) fn scoped_account_count(&self) -> usize {
+        if self.group.is_some() { self.group_projection.accounts.len() } else { self.positions.len() }
+    }
+
     pub fn account_id(&self) -> Option<&str> {
         self.account_id.as_deref()
     }
