@@ -20,11 +20,11 @@ pub(super) async fn select(service: &UpstreamService, providers: &[&str], keys: 
     // 带回转发层落库，否则请求日志里只剩一句「账号均忙」，看不出是并发满还是
     // 冷却/熔断/模型权限把它挡掉的。
     let mut last_snapshot: Option<Value> = None;
-    // 选中目标后并发槽又被别人抢走，重选一次是合理的；但连续空转重选会把
-    // 「克隆整份账号快照 + 重新排序 + 生成决策 JSON」执行几十遍 —— 每一步都在
-    // 阻塞线程池里跑，账号并发饱和时一条请求就能把几个核烧进去。这里只给 2 次
-    // 立即重选，之后落到底部的等待分支，让出 CPU 后再按最新容量重排。
-    const MAX_IMMEDIATE_REBINDS: usize = 2;
+    // 选路层已经把「并发已满」的账号排在队尾、不再当作可直接发送的目标：
+    // 只要还有空位，一次排序就会挑到它；`try_rebind` 只在「挑中后瞬间被别的
+    // 请求抢走」时失败，此时排除该号继续找下一个空位，直到候选池真的全满。
+    // 上限沿用路由总尝试数，防止极端竞争下无限重排。
+    const MAX_IMMEDIATE_REBINDS: usize = super::MAX_ROUTE_ATTEMPTS;
     let mut immediate_rebinds = 0usize;
     let notify = service.connections().changed_notify();
     loop {
@@ -63,11 +63,11 @@ pub(super) async fn select(service: &UpstreamService, providers: &[&str], keys: 
         };
         if Instant::now() >= deadline { return Err(timed_out()); }
         let token = telemetry.cancel_token();
-        // 兜底轮询放到 1s：容量释放/新增都会 `Notify` 唤醒（`connections` 的
-        // add/sub/try_rebind 全都会通知），100ms 轮询只会在账号饱和时把每条
-        // 排队请求变成每秒 10 次「重克隆候选池 + 重排 + 决策快照」。
-        // 用 1s 兜底覆盖「通知恰好miss」的窗口，排队延迟最多多 1s。
-        let fallback_poll = Duration::from_secs(1);
+        // 兜底轮询用 3s：容量释放/新增都会 `Notify` 唤醒，所以正常情况槽位一空
+        // 就立刻重排；3s 只覆盖「通知恰好 miss」的窗口，避免账号饱和时把每条
+        // 排队请求变成高频重排。总时限仍由 `queue_wait_seconds` 控制，
+        // 超过后才返回 503 account_busy。
+        let fallback_poll = Duration::from_secs(3);
         tokio::select! {
             biased;
             _ = async { match token { Some(token) => token.cancelled().await, None => std::future::pending().await } } => {

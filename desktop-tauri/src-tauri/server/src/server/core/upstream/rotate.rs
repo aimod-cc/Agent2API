@@ -338,6 +338,12 @@ fn select_target_account_sync(
     }
     let mut excluded: Vec<String> = tried_ids.to_vec();
     for entry in &plan.ordered {
+        // 队尾这批是「并发已满、排队等槽位」的账号（state=concurrency）。它们
+        // 不是本轮可以直接发出去的目标：先返回它们只会让准入层 try_rebind 失败、
+        // 再把同一个号排除后重排 —— 用户看到的就是「轮了一遍还是账号均忙」。
+        // 真正的语义是：先在所有**有空位**的候选里按策略顺序挑；一个空位都
+        // 没有时落到下面的 `all_busy`，交给准入队列等槽位。
+        if entry.state == "concurrency" { continue; }
         if let Some(picked_session) = service.store.get_session_by_id(&entry.id) {
             return Ok(with_proxy_notice(
                 entry.account.clone(),
