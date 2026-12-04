@@ -105,15 +105,63 @@ fn busy() -> GatewayError {
         .with_code("account_busy").with_reason("account_busy").with_retry_after_seconds(1)
 }
 
-pub(super) fn all_busy(accounts: &[Value], counts: &std::collections::HashMap<String, usize>, tried: &[String]) -> bool {
+pub(super) fn all_busy(
+    accounts: &[Value],
+    counts: &std::collections::HashMap<String, usize>,
+    tried: &[String],
+    keys: &rotate::CooldownKeys<'_>,
+    now: i64,
+) -> bool {
     let mut found = false;
     for account in accounts {
         let Some(id) = crate::server::core::routing::account_id(account) else { continue; };
         if account["enabled"] == false || account["hasCredentials"] == false
             || tried.contains(&crate::server::core::routing_groups::attempt_key(account)) { continue; }
+        // 冷却中的账号不是「还有空位可用」，而是「暂时不可用」：它即使并发槽位空着，
+        // 本轮也发不出去。把它当成空闲会让 `all_busy` 误判为「没全忙」，
+        // 随后 `rotate` 把它的恢复时刻当成整条路由的冷却直接 429 ——
+        // 明明其它账号只是并发满、排一会儿就能上，请求却被提前掐死。
+        if crate::server::core::routing::rate_limit_reset_at(account, keys, now) > 0 {
+            continue;
+        }
         let limit = crate::server::core::routing::max_concurrent_of(account);
         if limit == 0 || counts.get(id).copied().unwrap_or(0) < limit as usize { return false; }
         found = true;
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cooling_account_does_not_count_as_spare_capacity() {
+        let now = 1_000_000_i64;
+        let keys = rotate::CooldownKeys::new("m");
+        let mut counts = std::collections::HashMap::new();
+        counts.insert("busy".to_string(), 1usize);
+        let accounts = vec![
+            json!({"id": "busy", "enabled": true, "hasCredentials": true, "maxConcurrent": 1}),
+            json!({"id": "cool", "enabled": true, "hasCredentials": true, "maxConcurrent": 1,
+                   "routingCooldowns": {"@account": {"resetAt": now + 15_000}}}),
+        ];
+        // busy 已满、cool 冷却中：整组没有能立刻发的账号，应进入排队而不是
+        // 因为 cool 的并发槽位空着就把它当成可用、随后报整条路由冷却。
+        assert!(all_busy(&accounts, &counts, &[], &keys, now));
+    }
+
+    #[test]
+    fn account_with_free_slot_is_not_busy() {
+        let now = 1_000_000_i64;
+        let keys = rotate::CooldownKeys::new("m");
+        let mut counts = std::collections::HashMap::new();
+        counts.insert("busy".to_string(), 1usize);
+        let accounts = vec![
+            json!({"id": "busy", "enabled": true, "hasCredentials": true, "maxConcurrent": 1}),
+            json!({"id": "free", "enabled": true, "hasCredentials": true, "maxConcurrent": 1}),
+        ];
+        assert!(!all_busy(&accounts, &counts, &[], &keys, now));
+    }
 }

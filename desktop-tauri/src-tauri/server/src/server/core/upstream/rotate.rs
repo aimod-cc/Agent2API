@@ -388,7 +388,7 @@ fn select_target_account_sync(
         ).with_route_snapshot(decision.clone()));
     }
 
-    if super::account_admission::all_busy(&candidates, &counts, &excluded) {
+    if super::account_admission::all_busy(&candidates, &counts, &excluded, keys, now) {
         return Err(GatewayError::with_status(503, "当前路由内的账号均已达到并发上限")
             .with_code("account_busy").with_route_snapshot(decision.clone()));
     }
@@ -402,7 +402,10 @@ fn select_target_account_sync(
             "固定生图账号受冷却、并发或额度限制，或已无可用凭证；未自动换号")
             .with_code("image_account_unavailable"));
     }
-    if pinned.is_none() {
+    // 只有「整条路由一个能排队/能试的候选都不剩」时才允许用冷却结论掐断请求。
+    // `ordered` 里还留着并发已满、排队等槽位的账号时，先交给下面的准入队列等；
+    // 此时若因为某一个冷却账号就把整条请求判 429，用户看到的就是「有号却直接中断」。
+    if pinned.is_none() && plan.ordered.is_empty() {
         let earliest = enabled.iter().map(|account| routing::rate_limit_reset_at(account, keys, now)).filter(|at| *at > now).min();
         if let Some(at) = earliest {
             // ── 兜底：全队列都在冷却，但冷却未必是上游说的 ────────────
@@ -441,6 +444,11 @@ fn select_target_account_sync(
         // 已达并发上限的账号不进「正常兜底」候选 —— 它们是 ② 的原料
         let limit = routing::max_concurrent_of(account);
         if limit > 0 && counts.get(id).copied().unwrap_or(0) >= limit as usize {
+            continue;
+        }
+        // 明确冷却中的账号也不进兜底：上游已说了恢复时间，提前重发只会再吃一次
+        // 429；这里放过它就等于绕过上面的冷却判断。
+        if routing::rate_limit_reset_at(account, keys, now) > 0 {
             continue;
         }
         let reset = routing::rate_limit_reset_at(account, keys, now);
@@ -482,7 +490,7 @@ fn select_target_account_sync(
     // 都只是被并发上限挤掉」时它会返回 false，请求一路掉到下面的收尾分支，
     // 报出「没有可用凭证」这种与事实相反的话。这里按**不看 tried** 的口径再判
     // 一次：还有凭证的账号全在并发上限上就返回排队超时，让准入循环继续等。
-    if super::account_admission::all_busy(&enabled, &counts, &[]) {
+    if super::account_admission::all_busy(&enabled, &counts, &[], keys, now) {
         return Err(GatewayError::with_status(503, "当前路由内的账号均达到并发上限，正在排队等待槽位")
             .with_code("account_busy").with_reason("account_busy").with_retry_after_seconds(1)
             .with_route_snapshot(decision.clone()));
