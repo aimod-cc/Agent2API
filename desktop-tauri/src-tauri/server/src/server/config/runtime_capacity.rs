@@ -43,9 +43,7 @@ impl Default for CapacitySettings {
             mode: CapacityMode::Auto, max_conversations: 1024, max_interactive: 64,
             max_background: 32, background_per_provider: 8, max_images: 16,
             max_connections: 4096, memory_mib: 0, queue_requests: 2048,
-            // 账号并发槽位被长流式请求占住时，10s 往往还没等到任何一条释放；
-            // 默认放到 30s，仍在上游「等待响应头」预算（默认 300s）之内。
-            queue_memory_mib: 512, queue_wait_seconds: 30, provider_limits: BTreeMap::new(),
+            queue_memory_mib: 512, queue_wait_seconds: 10, provider_limits: BTreeMap::new(),
         }
     }
 }
