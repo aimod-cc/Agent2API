@@ -266,6 +266,10 @@ export type AccountRecord = {
   rateLimits?: Record<string, RateLimitInfo>
   routingCooldowns?: Record<string, RateLimitInfo>
   providerCooldown?: RateLimitInfo
+  /** 运行期熔断：到期时刻（毫秒）。与限流/冷却分开，仅由账号列表接口注入。 */
+  breakerUntil?: number
+  /** 触发这次熔断时的连续失败次数（展示用，缺省未知）。 */
+  breakerFailures?: number
   upstreamCooldownUntil?: number | null
   upstreamBlockedReason?: string
   [key: string]: unknown

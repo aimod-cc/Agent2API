@@ -354,6 +354,16 @@ impl UpstreamService {
         (snapshot.sunk, snapshot.resting, snapshot.open)
     }
 
+    /// 账号级熔断明细（账号 id → 到期时刻 / 连续失败次数），供账号列表展示。
+    pub fn breaker_facts(&self, now: i64) -> HashMap<String, (i64, u32)> {
+        self.route.breaker_facts(now)
+    }
+
+    /// 手动测试成功时清除该账号熔断：测试证明它当下能用，不该再被熔断挡住。
+    pub fn clear_breaker(&self, account_id: &str) {
+        self.route.breaker_clear(account_id);
+    }
+
     pub fn route_queue_facts_for(
         &self,
         accounts: &[Value],

@@ -786,6 +786,12 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
     .await;
     let finished_at = logging::now_ms();
     let snapshot = telemetry.snapshot();
+    // 手动测试成功 = 这个账号此刻确实能打通上游。熔断是“连续失败保护”，
+    // 不该让一次成功测试只算半开计数、还要等第二次成功才撤销；直接清掉该账号
+    // 的熔断，测试结果与路由可用性才不会互相矛盾。只清熔断，不动限流/冷却。
+    if outcome.error.is_none() && !snapshot.account_id.is_empty() {
+        state.upstream().clear_breaker(&snapshot.account_id);
+    }
     let ttfb_ms = snapshot
         .first_content_at
         .or(snapshot.first_response_at)
