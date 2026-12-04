@@ -114,8 +114,12 @@ fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogM
             model: Model {
                 name: item.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(&id).to_string(),
                 id,
-                context_window: field("maxInputTokens", "max_input_tokens").and_then(Value::as_u64),
-                max_output_tokens: field("maxOutputTokens", "max_output_tokens").and_then(Value::as_u64),
+                context_window: field("maxInputTokens", "max_input_tokens")
+                    .and_then(|value| capability::normalize_value("maxInputTokens", value))
+                    .and_then(|value| value.as_u64()),
+                max_output_tokens: field("maxOutputTokens", "max_output_tokens")
+                    .and_then(|value| capability::normalize_value("maxOutputTokens", value))
+                    .and_then(|value| value.as_u64()),
                 supports_tools: field("supportsToolCall", "supports_tool_call").and_then(Value::as_bool),
                 supports_images: field("supportsImages", "supports_images").and_then(Value::as_bool),
                 supports_video: field("supportsVideo", "supports_video").and_then(Value::as_bool),

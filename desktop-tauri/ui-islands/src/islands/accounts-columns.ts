@@ -23,8 +23,12 @@ import type { Align } from './accounts-shared'
 export type AccountColumn = {
   key: string
   label: string
+  /** 列设置面板里的列说明 */
+  desc?: string
   /** 表头的悬停说明 */
   title?: string
+  /** 默认是否显示（不填即显示） */
+  visible?: boolean
   align: Align
   /** **上一版的默认对齐**，只被 table-col-settings 的 normalize 用来分辨旧存盘里那一档
    *  是「用户挑的」还是「旧默认值」—— 少了它，改过的默认对齐对老用户就不生效 */
@@ -79,6 +83,12 @@ export const ACCOUNT_COLUMNS: AccountColumn[] = [
   // 「余额」列只放读数（查询按钮在操作列）：一个只显示余额数字的列叫「余额 / 积分」
   // 会让人以为这里还能点。而「余额」这个词也容得下各家的不同叫法（积分 / 余额）
   { key: 'usage', label: t('余额'), align: 'center', legacyAlign: 'left' },
+  {
+    key: 'dailyburn', label: t('今日消耗'),
+    desc: t('默认隐藏，基于余额快照分段统计'),
+    title: t('该账号今日累计消耗积分（基于余额快照分段统计）；点击查看明细'),
+    align: 'center', visible: false,
+  },
   { key: 'actions', label: t('操作'), align: 'right' },
 ]
 
@@ -112,6 +122,7 @@ const DEFAULTS: Record<string, number> = {
   limits: 148,
   expiry: 132,
   usage: 308,
+  dailyburn: 112,
   actions: 200,
 }
 

@@ -824,6 +824,7 @@ pub(super) fn list_entry_json(
     object.insert("reasoningTokens".into(), json!(row.reasoning_tokens));
     object.insert("decodeTokens".into(), json!(row.decode_tokens));
     object.insert("decodeMs".into(), json!(row.decode_ms));
+    object.insert("decodeStatus".into(), json!(row.decode_status));
     Value::Object(object)
 }
 

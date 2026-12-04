@@ -50,6 +50,15 @@ export type AccountGroupBalance = {
   expiring: CreditExpirySummary
 }
 
+export type AccountGroupDailyBurn = {
+  used: number
+  counted: number
+  sampling: number
+  total: number
+  unit: string
+  lowEstimate: boolean
+}
+
 export type AccountListGroup = {
   provider: string
   rank: number
@@ -59,6 +68,7 @@ export type AccountListGroup = {
   limited: number
   matched: number
   balance?: AccountGroupBalance
+  dailyBurn?: AccountGroupDailyBurn | null
 }
 
 export type AccountListPage<T> = {

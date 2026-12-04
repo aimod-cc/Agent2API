@@ -615,6 +615,8 @@ pub fn snapshot(store: &AccountStore) -> Value {
         "skipped": 0,
         "tokenAt": now,
         "tokenUsage": token_usage,
+        "dailyBurn": crate::server::core::daily_credit_burn::snapshot_all(now),
+        "dailyBurnRev": crate::server::core::daily_credit_burn::revision(),
         "limiterStates": limiter_states,
         "quotaSources": quota_sources,
         "limiterModels": limiter_models,

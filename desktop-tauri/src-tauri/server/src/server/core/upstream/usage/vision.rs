@@ -60,6 +60,8 @@ impl RequestTelemetry {
         guard.first_frame_at = None;
         guard.first_content_at = None;
         guard.stream_timing = None;
+        guard.upstream_stream_timing = None;
+        guard.upstream_timing_rounds = 0;
         guard.prompt_tokens = 0;
         guard.completion_tokens = 0;
         guard.total_tokens = 0;

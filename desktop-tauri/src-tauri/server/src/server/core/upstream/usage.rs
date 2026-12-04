@@ -294,6 +294,9 @@ pub struct TelemetrySnapshot {
     pub first_content_at: Option<i64>,
     /// 流式响应结束时由 `StreamTimingTracker` 提交的紧凑采样摘要。
     pub stream_timing: Option<super::stream_timing::StreamTimingSummary>,
+    /// 思考合并前的上游流式采样摘要（单轮转发有效；多轮自动续写清零回落 `stream_timing`）。
+    pub upstream_stream_timing: Option<super::stream_timing::StreamTimingSummary>,
+    pub upstream_timing_rounds: usize,
     /// 当前所处的转发阶段（见 [`LogPhase`]；槽位一建出来就是「连接中」）。
     ///
     /// 只在**在途**期间有意义：收尾记账不把它写进明细（终态行的 `phase` 列
@@ -671,6 +674,10 @@ impl RequestTelemetry {
             }
             if guard.stream_timing.is_none() {
                 guard.stream_timing = snap.stream_timing;
+            }
+            if guard.upstream_timing_rounds == 0 && snap.upstream_timing_rounds > 0 {
+                guard.upstream_timing_rounds = snap.upstream_timing_rounds;
+                guard.upstream_stream_timing = snap.upstream_stream_timing;
             }
             guard.sensitive_hits = snap.sensitive_hits;
             guard.privacy_hits = snap.privacy_hits;
@@ -1191,6 +1198,24 @@ impl RequestTelemetry {
         drop(guard);
         if let Some(parent) = self.mirror_target() {
             parent.commit_stream_timing(summary);
+        }
+    }
+
+    /// 转发流在「思考合并」前记录的上游原始流式采样摘要。
+    ///
+    /// 单轮转发直接采用该摘要以消除合并缓冲引起的节奏失真；若触发自动续写产生多轮
+    /// `ForwardStream`，则清空上游摘要，由外层 `RecordingStream` 统一覆盖整条流。
+    pub fn commit_upstream_stream_timing(&self, summary: super::stream_timing::StreamTimingSummary) {
+        let mut guard = self.lock();
+        guard.upstream_timing_rounds = guard.upstream_timing_rounds.saturating_add(1);
+        if guard.upstream_timing_rounds == 1 {
+            guard.upstream_stream_timing = Some(summary.clone());
+        } else {
+            guard.upstream_stream_timing = None;
+        }
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.commit_upstream_stream_timing(summary);
         }
     }
 

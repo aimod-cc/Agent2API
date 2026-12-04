@@ -787,6 +787,8 @@ pub struct ForwardStream {
     /// **每个上游 chunk** 上，每次都加锁取一遍是纯浪费；而一条请求的采集器
     /// 在转发开始时就装好了，中途不会变。
     capture: Option<Arc<crate::server::core::debug_traffic::TrafficCapture>>,
+    /// 思考合并前的上游流式采样器：在 `ReasoningCoalescer` 攒帧前捕获真实到着节奏。
+    upstream_timing: Option<self::stream_timing::StreamTimingTracker>,
 }
 
 impl ForwardStream {
@@ -860,7 +862,20 @@ impl ForwardStream {
             telemetry,
             // 原始字节已由翻译流采集，不能把生成的 chat 帧再次混入报文。
             capture: None,
+            upstream_timing: Some(self::stream_timing::StreamTimingTracker::new()),
         }
+    }
+
+    fn finish_upstream_timing(&mut self) {
+        if let Some(timing) = self.upstream_timing.take() {
+            self.telemetry.commit_upstream_stream_timing(timing.finish());
+        }
+    }
+}
+
+impl Drop for ForwardStream {
+    fn drop(&mut self) {
+        self.finish_upstream_timing();
     }
 }
 
@@ -886,9 +901,10 @@ impl Stream for ForwardStream {
             match next {
                 std::task::Poll::Pending => return std::task::Poll::Pending,
                 std::task::Poll::Ready(None) => {
-                    // 先释放真实来源，再排收尾帧；外层记账槽仍保留到响应流结束。
+                    // 先释放真实来源并收口合并前计时，再排收尾帧；外层记账槽仍保留到响应流结束。
                     drop(self.inner.take());
                     self.upstream_done = true;
+                    self.finish_upstream_timing();
                     for frame in self.coalescer.finish() {
                         self.pending.push_back(frame);
                     }
@@ -899,6 +915,9 @@ impl Stream for ForwardStream {
                     // 我们改写 / 合并后的帧（那正是「上游到底发了什么」要回答的）
                     if let Some(capture) = &self.capture {
                         capture.push(&bytes);
+                    }
+                    if let Some(timing) = &mut self.upstream_timing {
+                        let _ = timing.feed(&bytes);
                     }
                     for frame in self.coalescer.push(&bytes[..]) {
                         self.pending.push_back(frame);
@@ -924,6 +943,7 @@ impl Stream for ForwardStream {
                     // 「错误帧 + [DONE]」收尾（与 Node 一致）。
                     drop(self.inner.take());
                     self.upstream_done = true;
+                    self.finish_upstream_timing();
                     for frame in self.coalescer.finish() {
                         self.pending.push_back(frame);
                     }
@@ -1103,5 +1123,48 @@ mod tests {
         );
         assert!(!output.contains("after"), "超限之后的内容不该再下发");
         assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+    }
+
+    #[tokio::test]
+    async fn forward_stream_records_pre_coalesce_reasoning_timing_before_buffering() {
+        let telemetry = Arc::new(usage::RequestTelemetry::new());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let producer = tokio::spawn(async move {
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think1 \"}}]}\n\n",
+            )));
+            tokio::time::sleep(std::time::Duration::from_millis(240)).await;
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think2\"}}]}\n\n",
+            )));
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n",
+            )));
+            let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n")));
+        });
+        let upstream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let stream = ForwardStream::from_translated(
+            Box::pin(upstream),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            telemetry.clone(),
+            FramePolicy::default(),
+        );
+        let output = drain(stream).await;
+        let _ = producer.await;
+        assert!(output.contains("think1 think2"), "合并输出应包含完整思考");
+
+        let snap = telemetry.snapshot();
+        assert_eq!(snap.upstream_timing_rounds, 1);
+        let summary = snap.upstream_stream_timing.expect("应当记录合并前上游计时摘要");
+        let first = summary.first_reasoning_at.expect("应捕获首帧思考时刻");
+        let last = summary.last_reasoning_at.expect("应捕获末帧思考时刻");
+        assert!(
+            last.saturating_sub(first) >= 200,
+            "合并前思考跨度应保留真实间隔: {}ms",
+            last.saturating_sub(first)
+        );
     }
 }

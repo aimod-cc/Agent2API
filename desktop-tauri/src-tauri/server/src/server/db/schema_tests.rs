@@ -469,3 +469,33 @@ fn v42_to_v43_indexes_cover_million_logs_and_requests() {
         "plan={req_non_stream:?}"
     );
 }
+
+#[test]
+fn v43_to_v44_adds_decode_status_preserving_existing_rows() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=43 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 43).unwrap();
+    conn.execute(
+        "INSERT INTO requests (ts, model, status, decode_tokens, decode_ms) \
+         VALUES (1700000001000, 'deepseek-v4.1-flash', 200, 120, 600)",
+        [],
+    )
+    .unwrap();
+
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), SCHEMA_VERSION);
+
+    let (tokens, ms, status): (Option<i64>, Option<i64>, String) = conn
+        .query_row(
+            "SELECT decode_tokens, decode_ms, decode_status FROM requests WHERE ts = 1700000001000",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(tokens, Some(120));
+    assert_eq!(ms, Some(600));
+    assert_eq!(status, "");
+}

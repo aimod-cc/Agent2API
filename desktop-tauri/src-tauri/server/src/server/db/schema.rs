@@ -387,7 +387,12 @@ pub fn is_reserved(key: &str) -> bool {
 ///   · `logs` 增加 `(level, category, routine)` 覆盖统计索引与 `important` 局部索引；
 ///   · `requests` 对齐 `(ts DESC, row_id DESC)`、`idx_requests_status` 缩为 `status=0` 局部索引，
 ///     并补齐 `model` / `upstream_model` / 成功 / 失败 / 非流式 / 重试 / 敏感词 / 隐私局部索引。
-pub const SCHEMA_VERSION: i64 = 43;
+///
+/// ── 版本 44：请求日志新增 `decode_status` 列 ──────────────────
+/// 区分精准测速（`exact`）、参考估算（`estimated`）与具体未测速原因（`non_stream` /
+/// `too_short` / `upstream_burst` / `hidden_reasoning` / `no_data`），消除前端统一
+/// 报错感提示；旧行默认空串沿用既有兜底逻辑。
+pub const SCHEMA_VERSION: i64 = 44;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1141,8 +1146,24 @@ fn apply_version(
         41 => conn.execute_batch(include_str!("schema_v41_indexes.sql")),
         42 => conn.execute_batch(include_str!("schema_task_plugins_source.sql")),
         43 => v43_upgrade_logs_and_indexes(conn),
+        44 => v44_upgrade_request_speed_status(conn),
         _ => Ok(()),
     }
+}
+
+/// 版本 44：为 `requests` 补齐 `decode_status` 列，记录测速判定状态。
+fn v44_upgrade_request_speed_status(conn: &Connection) -> rusqlite::Result<()> {
+    let has_col: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'decode_status'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_col == 0 {
+        conn.execute_batch(
+            "ALTER TABLE requests ADD COLUMN decode_status TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
 }
 
 /// 版本 43：为百万级日志 / 请求日志补齐 `routine` 列、回填存量兼容分类，并建立局部 / 覆盖索引。

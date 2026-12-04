@@ -207,6 +207,8 @@
 .cell-expiry { width: 132px; }
 /* 余额列供模型组与三个额度窗口并排，拖窄后纵向显示；主额度桶保持紧凑宽度。 */
 .cell-usage { width: 308px; }
+/* 今日消耗列（默认隐藏，在列设置中开启）：居中对齐等宽数字 + 偏低提示点 */
+.cell-dailyburn { width: 112px; }
 /* 操作列：四颗按钮的最坏情况（签到 / 已签到 / 余额 / 设置 / ⋯ 里同时出现的那四颗），
    本次改造从 250 收到 200 —— 理由见文件头的列宽预算。
    这个值是**量出来的**，不是估的：按 11.5px 字号、每颗按钮左右各 8px 内边距、
@@ -227,6 +229,7 @@
 .acct-row .cell-order,
 .acct-row .cell-proxy,
 .acct-row .cell-usage,
+.acct-row .cell-dailyburn,
 .acct-row .cell-actions { min-width: 0; }
 
 .acct-row:hover { background: var(--row-hover); }

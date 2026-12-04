@@ -34,6 +34,7 @@ export type RequestEntry = {
   clientProtocol?: string; upstreamProtocol?: string
   durationMs?: number; firstResponseMs?: number | null
   isStream?: boolean | null; reasoningTokens?: number; decodeTokens?: number | null; decodeMs?: number | null
+  decodeStatus?: string | null
   promptTokens?: number; completionTokens?: number; totalTokens?: number; cacheReadTokens?: number
   cacheCreationTokens?: number; cacheCreation1hTokens?: number
   costUsd?: number | null; costPriced?: boolean; priceSource?: ModelPricingInfo['source']
@@ -639,10 +640,15 @@ export function RequestCell({
       ) : streamState === 'non_stream' ? (
         <span className='req-mode-sync'>{t('非流式')}</span>
       ) : null
+      const speedCls = !showRate
+        ? ' is-dim'
+        : speedInfo!.estimated
+          ? ' is-estimated'
+          : toneClass(speedTone(speedInfo!.rate))
       return (
         <span key={key} className={className} title={tip}>
           {modePill}
-          <span className={`req-speed-val${showRate ? toneClass(speedTone(speedInfo!.rate)) : ' is-dim'}`}>
+          <span className={`req-speed-val${speedCls}`}>
             {showRate ? speedInfo!.text : '—'}
           </span>
         </span>

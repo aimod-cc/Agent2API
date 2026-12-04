@@ -310,8 +310,16 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
             item[public] = members.iter().all(|item| item.get(key).and_then(Value::as_bool) == Some(true)).into();
         }
         for (key, public) in [("maxInputTokens", "max_input_tokens"), ("maxOutputTokens", "max_output_tokens")] {
-            if members.iter().all(|item| item.get(key).and_then(Value::as_u64).is_some()) {
-                item[public] = members.iter().filter_map(|item| item.get(key).and_then(Value::as_u64)).min().map(Value::from).unwrap_or(Value::Null);
+            let values: Option<Vec<u64>> = members
+                .iter()
+                .map(|item| {
+                    item.get(key)
+                        .and_then(|value| capability::normalize_value(key, value))
+                        .and_then(|value| value.as_u64())
+                })
+                .collect();
+            if let Some(min) = values.and_then(|vals| vals.into_iter().min()) {
+                item[public] = Value::from(min);
             }
         }
         let mut modalities = vec!["text"];

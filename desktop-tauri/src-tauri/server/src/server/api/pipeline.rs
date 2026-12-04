@@ -720,7 +720,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 pub struct RecordingStream {
-    inner: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
+    inner: Option<Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>>,
     /// 收尾上下文；`take()` 走即表示「已记账」（保证恰好记一条）
     context: Option<RecordContext>,
     /// 收尾帧扫描器（`None` = 该入口没提供特征，等价于改前的行为）
@@ -748,7 +748,7 @@ impl RecordingStream {
         // 这里定格一次，本请求的响应侧行为此后不再看开关（见 `RawCapture` 的说明）
         let raw = RawCapture::new(crate::server::core::debug_traffic::enabled());
         Self {
-            inner,
+            inner: Some(inner),
             context: Some(context),
             terminal,
             raw,
@@ -762,6 +762,8 @@ impl RecordingStream {
     /// 或「正文就这么多」的时刻，此后不再有字节。
     fn settle(&mut self, fallback_error: Option<String>) {
         if let Some(mut context) = self.context.take() {
+            // 先释放内层流（触发 ForwardStream 等收口其上游采样摘要），再采集快照落账。
+            drop(self.inner.take());
             if let Some(timing) = self.timing.take() {
                 context.telemetry.commit_stream_timing(timing.finish());
             }
@@ -796,7 +798,10 @@ impl futures::Stream for RecordingStream {
         if this.context.is_none() {
             return std::task::Poll::Ready(None);
         }
-        let polled = this.inner.poll_next_unpin(cx);
+        let polled = match this.inner.as_mut() {
+            Some(inner) => inner.poll_next_unpin(cx),
+            None => std::task::Poll::Ready(None),
+        };
         match &polled {
             std::task::Poll::Ready(Some(Ok(bytes))) => {
                 // 传输首字节仅记兜底，真实语义首字与流速由 StreamTimingTracker 识别。

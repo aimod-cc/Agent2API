@@ -169,6 +169,8 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
         let provider = group["provider"].as_str().unwrap_or("").to_string();
         let members = balance_groups.get(provider.as_str()).map(Vec::as_slice).unwrap_or(&[]);
         group["balance"] = balance_cache::summary(&provider, members, &usage, query.group_total_filtered, now, query.utc_offset_minutes);
+        let member_ids: Vec<&str> = members.iter().filter_map(|account| routing::account_id(account)).collect();
+        group["dailyBurn"] = super::daily_credit_burn::group_summary(&member_ids, now);
     }
     let display = matched.iter().copied().filter(|account| !query.collapsed.iter().any(|id| id == routing::provider_of(account))).collect::<Vec<_>>();
     snapshot["matchedIds"] = json!(matched.iter().filter_map(|account| routing::account_id(account)).collect::<Vec<_>>());

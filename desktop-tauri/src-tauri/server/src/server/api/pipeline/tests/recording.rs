@@ -241,6 +241,7 @@ async fn streaming_records_semantic_ttft_and_precision_decode_metrics() {
     let list_row = only_row(&stats);
     assert_eq!(list_row["isStream"], true);
     assert_eq!(list_row["decodeTokens"], 60);
+    assert_eq!(list_row["decodeStatus"], "exact");
     let decode_ms = list_row["decodeMs"].as_i64().expect("应当记录有效生成时长");
     assert!(decode_ms >= 200, "decodeMs={decode_ms}");
     let first_ms = list_row["firstResponseMs"].as_i64().expect("应当记录语义首字");
@@ -255,4 +256,5 @@ async fn streaming_records_semantic_ttft_and_precision_decode_metrics() {
     assert_eq!(light_row["isStream"], true);
     assert_eq!(light_row["decodeTokens"], 60);
     assert_eq!(light_row["decodeMs"], decode_ms);
+    assert_eq!(light_row["decodeStatus"], "exact");
 }

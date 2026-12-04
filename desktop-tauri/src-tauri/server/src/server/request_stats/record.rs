@@ -296,6 +296,10 @@ pub struct RequestEntry {
     /// 精准测速的有效分母（首内容到尾内容毫秒数；`None` = 不具备可靠测速条件）。
     #[serde(rename = "decodeMs", default)]
     pub decode_ms: Option<i64>,
+    /// 测速状态与具体不可测速原因（`exact` / `estimated` / `non_stream` / `too_short` /
+    /// `upstream_burst` / `hidden_reasoning` / `no_data`，空串 = v44 前历史记录）。
+    #[serde(rename = "decodeStatus", default)]
+    pub decode_status: String,
 }
 
 pub(crate) const ORIGIN_GATEWAY: &str = "gateway";
@@ -469,6 +473,7 @@ impl RequestEntry {
         copy.reasoning_tokens = 0;
         copy.decode_tokens = None;
         copy.decode_ms = None;
+        copy.decode_status.clear();
         copy.credit = None;
         copy.cost_usd = None;
         copy
@@ -554,6 +559,8 @@ pub struct NewRequestEntry {
     pub decode_tokens: Option<i64>,
     /// 精准测速有效生成时长（毫秒）。
     pub decode_ms: Option<i64>,
+    /// 测速判定状态或不可测原因。
+    pub decode_status: String,
 }
 
 /// 把模型名截到 `MAX_MODEL_CHARS` 个字符以内（没超限零拷贝借用）。
@@ -620,6 +627,7 @@ impl NewRequestEntry {
             reasoning_tokens: 0,
             decode_tokens: None,
             decode_ms: None,
+            decode_status: String::new(),
         }
     }
 
@@ -817,7 +825,32 @@ impl NewRequestEntry {
                     _ => None,
                 }
             },
+            decode_status: if discard_usage {
+                String::new()
+            } else {
+                normalize_decode_status(
+                    &self.decode_status,
+                    self.decode_tokens.zip(self.decode_ms).is_some_and(|(t, m)| t > 0 && m > 0),
+                )
+            },
         }
+    }
+}
+
+fn normalize_decode_status(raw: &str, has_metrics: bool) -> String {
+    let trimmed = raw.trim();
+    if has_metrics {
+        return if trimmed == "estimated" {
+            "estimated".to_string()
+        } else {
+            "exact".to_string()
+        };
+    }
+    match trimmed {
+        "non_stream" | "too_short" | "upstream_burst" | "hidden_reasoning" | "no_data" => {
+            trimmed.to_string()
+        }
+        _ => String::new(),
     }
 }
 
@@ -1254,4 +1287,5 @@ pub(super) struct RequestListRow {
     pub reasoning_tokens: i64,
     pub decode_tokens: Option<i64>,
     pub decode_ms: Option<i64>,
+    pub decode_status: String,
 }

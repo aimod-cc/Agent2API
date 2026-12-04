@@ -3,7 +3,7 @@
 //! ── 为什么单独做一个轻量采样器 ─────────────────────────────────
 //! 仅靠「收到首个 HTTP 字节（TTFB）」和「总耗时」计算速度有四类系统性偏差：
 //!   1. 协议空壳与心跳：Anthropic `message_start`、Responses `response.created`、
-//!      Chat 空 role 帧、`: keepalive` 注释都会提前锁死首响，把等待算进吐字时间；
+//!      Chat 空 role 帧、`: keepalive` 注释与纯换行保活都会提前锁死首响，把等待算进吐字时间；
 //!   2. 非流式与假流式突发：上游缓冲突发（等 8 秒后 0.2 秒一次性吐完）会算出
 //!      数千 tok/s 的传输突发，而不是模型真实解码速度；
 //!   3. 隐藏/摘要思考：OpenAI Responses 加密思考或摘要、Claude `redacted_thinking`
@@ -11,12 +11,16 @@
 //!   4. 尾部收尾延迟：部分上游（如结算/统计回传）在最后一个内容分片之后仍会等待
 //!      数秒才关闭连接，用连接结束时刻作终点会把尾部等待算进生成时间。
 //!
-//! 本模块在透传或聚合流式字节时以零修改、有界内存的方式提取内容时间线，
-//! 统一服务于请求日志的「首字」与「速度」读数。
+//! 本模块在透传、思考合并之前或聚合流式字节时以零修改、有界内存的方式提取内容时间线，
+//! 统一服务于请求日志的「首字」与「速度」读数，并区分精确测速、参考估算与具体不可测速原因。
 
 use serde_json::Value;
 
 use crate::server::logging;
+
+#[cfg(test)]
+#[path = "stream_timing_tests.rs"]
+mod tests;
 
 /// 最多扫描的流式字节数（16 MiB），超限后停止解析，避免极端大响应占用过多 CPU。
 const MAX_SCAN_BYTES: usize = 16 * 1024 * 1024;
@@ -34,15 +38,77 @@ pub const MIN_DECODE_MS: i64 = 200;
 pub const MAX_DECODE_TPS: i64 = 10_000;
 
 /// 缓冲突发拦截常量（口径同 magpie）：
-/// - 中间 80% 内容流出跨度不足解码窗口的 1/4 → 上游先憋后突发；
+/// - 中间 80% 内容流出跨度不足解码窗口的 1/8 → 严重缓冲突发，直接判不可测；
+/// - 中间 80% 内容流出跨度不足解码窗口的 1/4（但 ≥ 1/8 且 ≥ 200ms）→ 温和停顿，降级为估算；
 /// - 解码窗口不足 1 秒且前置等待超过窗口 4 倍 → 长时间静默后瞬间吐完；
-/// - 正文速率超过可见思考速率 20 倍 → 正文被缓冲后集中释放。
+/// - 非思考输出速率超过可见思考速率 20 倍 → 短窗口视为突发放行，长窗口降级估算。
+const SEVERE_HELD_SHARE: i64 = 8;
 const HELD_SHARE: i64 = 4;
 const HELD_WINDOW_MS: i64 = 1_000;
 const THINK_PACE: i64 = 20;
 
 /// 可见思考流式节奏门槛：至少持续 200ms 才视为按真实生成节奏逐帧流出的思考。
 const MIN_VISIBLE_REASONING_MS: i64 = 200;
+
+/// 测速判定结果状态（前后端统一口径）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeStatus {
+    Exact,
+    Estimated,
+    NonStream,
+    TooShort,
+    UpstreamBurst,
+    HiddenReasoning,
+    NoData,
+}
+
+impl DecodeStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Estimated => "estimated",
+            Self::NonStream => "non_stream",
+            Self::TooShort => "too_short",
+            Self::UpstreamBurst => "upstream_burst",
+            Self::HiddenReasoning => "hidden_reasoning",
+            Self::NoData => "no_data",
+        }
+    }
+}
+
+/// 测速计算输出：包含有效分子分母与明确的判定状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodeMetricsOutcome {
+    pub status: DecodeStatus,
+    pub decode_tokens: Option<i64>,
+    pub decode_ms: Option<i64>,
+}
+
+impl DecodeMetricsOutcome {
+    pub const fn empty(status: DecodeStatus) -> Self {
+        Self {
+            status,
+            decode_tokens: None,
+            decode_ms: None,
+        }
+    }
+
+    pub const fn exact(tokens: i64, ms: i64) -> Self {
+        Self {
+            status: DecodeStatus::Exact,
+            decode_tokens: Some(tokens),
+            decode_ms: Some(ms),
+        }
+    }
+
+    pub const fn estimated(tokens: i64, ms: i64) -> Self {
+        Self {
+            status: DecodeStatus::Estimated,
+            decode_tokens: Some(tokens),
+            decode_ms: Some(ms),
+        }
+    }
+}
 
 /// 单条流结束后的紧凑计时摘要（不含采样数组，低开销挂入遥测快照）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -51,8 +117,8 @@ pub struct StreamTimingSummary {
     pub is_stream: bool,
     /// 首个真实内容事件（正文 / 思考 / 工具调用）的绝对时刻（毫秒）。
     pub first_content_at: Option<i64>,
-    /// 首个可见非思考正文事件的绝对时刻（毫秒）。
-    pub first_text_at: Option<i64>,
+    /// 首个可见非思考输出（正文或工具调用）事件的绝对时刻（毫秒）。
+    pub first_output_at: Option<i64>,
     /// 首个可见思考事件的绝对时刻（毫秒）。
     pub first_reasoning_at: Option<i64>,
     /// 最后一个可见思考事件的绝对时刻（毫秒）。
@@ -63,8 +129,8 @@ pub struct StreamTimingSummary {
     pub reasoning_hidden: bool,
     /// 从 `first_content_at` 起算的中间 80% 内容流出跨度（放大回 100%；0 表示未采样或已截断）。
     pub flow_from_content_ms: i64,
-    /// 从 `first_text_at` 起算的中间 80% 内容流出跨度（0 表示未采样或已截断）。
-    pub flow_from_text_ms: i64,
+    /// 从 `first_output_at` 起算的中间 80% 内容流出跨度（0 表示未采样或已截断）。
+    pub flow_from_output_ms: i64,
     /// 是否因超限而提前停止采样（此时 `last_content_at` 不再完整，回落到请求结束时刻）。
     pub truncated: bool,
 }
@@ -78,7 +144,7 @@ struct FlowMark {
 #[derive(Clone, Copy, Debug, Default)]
 struct EventKind {
     content: bool,
-    text: bool,
+    output: bool,
     reasoning: bool,
     hidden: bool,
 }
@@ -93,7 +159,7 @@ pub struct StreamTimingTracker {
     read_bytes: usize,
     pending: Vec<u8>,
     first_content_at: Option<i64>,
-    first_text_at: Option<i64>,
+    first_output_at: Option<i64>,
     first_reasoning_at: Option<i64>,
     last_reasoning_at: Option<i64>,
     last_content_at: Option<i64>,
@@ -178,20 +244,20 @@ impl StreamTimingTracker {
             .first_content_at
             .map(|from| self.flow_ms(from))
             .unwrap_or(0);
-        let flow_from_text_ms = self
-            .first_text_at
+        let flow_from_output_ms = self
+            .first_output_at
             .map(|from| self.flow_ms(from))
             .unwrap_or(0);
         StreamTimingSummary {
             is_stream: self.is_stream,
             first_content_at: self.first_content_at,
-            first_text_at: self.first_text_at,
+            first_output_at: self.first_output_at,
             first_reasoning_at: self.first_reasoning_at,
             last_reasoning_at: self.last_reasoning_at,
             last_content_at: self.last_content_at,
             reasoning_hidden: self.reasoning_hidden,
             flow_from_content_ms,
-            flow_from_text_ms,
+            flow_from_output_ms,
             truncated: self.truncated,
         }
     }
@@ -207,7 +273,7 @@ impl StreamTimingTracker {
             }
             self.last_reasoning_at = Some(now_ms);
         }
-        if !kind.content && !kind.text {
+        if !kind.content && !kind.output {
             return None;
         }
         let mut newly_first = None;
@@ -215,8 +281,8 @@ impl StreamTimingTracker {
             self.first_content_at = Some(now_ms);
             newly_first = Some(now_ms);
         }
-        if kind.text && self.first_text_at.is_none() {
-            self.first_text_at = Some(now_ms);
+        if kind.output && self.first_output_at.is_none() {
+            self.first_output_at = Some(now_ms);
         }
         self.last_content_at = Some(now_ms);
         self.mark_flow(now_ms, ev.len());
@@ -276,10 +342,7 @@ impl StreamTimingTracker {
     }
 }
 
-/// 根据流式采样摘要与用量计算有效 `(decode_tokens, decode_ms)`。
-///
-/// 返回 `None` 表示本次请求不具备可靠测速条件（非流式、输出过少、窗口过短、
-/// 缓冲突发或含无法剥离的隐藏思考），调用方应落空而非用总耗时凑数。
+/// 根据流式采样摘要与用量计算测速结果与明确状态。
 pub fn compute_decode_metrics(
     completion_tokens: i64,
     reasoning_tokens: i64,
@@ -288,11 +351,20 @@ pub fn compute_decode_metrics(
     finished_at: i64,
     protocol: &str,
     summary: &StreamTimingSummary,
-) -> Option<(i64, i64)> {
-    if !summary.is_stream || completion_tokens <= 0 {
-        return None;
+) -> DecodeMetricsOutcome {
+    if !summary.is_stream {
+        return DecodeMetricsOutcome::empty(DecodeStatus::NonStream);
     }
-    let first_content_at = summary.first_content_at?;
+    if completion_tokens <= 0 {
+        return DecodeMetricsOutcome::empty(DecodeStatus::NoData);
+    }
+    let Some(first_content_at) = summary.first_content_at else {
+        return DecodeMetricsOutcome::empty(if summary.reasoning_hidden {
+            DecodeStatus::HiddenReasoning
+        } else {
+            DecodeStatus::TooShort
+        });
+    };
     let end_at = if summary.truncated {
         finished_at
     } else {
@@ -313,17 +385,19 @@ pub fn compute_decode_metrics(
 
     let (tokens, start_at, flow_ms, excluded_reasoning) = if summary.reasoning_hidden {
         if reasoning > 0 {
-            let first_text_at = summary.first_text_at?;
+            let Some(first_output_at) = summary.first_output_at else {
+                return DecodeMetricsOutcome::empty(DecodeStatus::HiddenReasoning);
+            };
             (
                 completion_tokens.saturating_sub(reasoning),
-                first_text_at,
-                summary.flow_from_text_ms,
+                first_output_at,
+                summary.flow_from_output_ms,
                 true,
             )
         } else {
             // 存在加密/隐藏思考但上游未单报思考 token（例如 Claude redacted_thinking），
             // 输出总量混入了首字前生成的思考内容，不能用于测速。
-            return None;
+            return DecodeMetricsOutcome::empty(DecodeStatus::HiddenReasoning);
         }
     } else if reasoning > 0 {
         if paced_visible_reasoning {
@@ -333,15 +407,15 @@ pub fn compute_decode_metrics(
                 summary.flow_from_content_ms,
                 false,
             )
-        } else if let Some(first_text_at) = summary.first_text_at {
+        } else if let Some(first_output_at) = summary.first_output_at {
             (
                 completion_tokens.saturating_sub(reasoning),
-                first_text_at,
-                summary.flow_from_text_ms,
+                first_output_at,
+                summary.flow_from_output_ms,
                 true,
             )
         } else {
-            return None;
+            return DecodeMetricsOutcome::empty(DecodeStatus::TooShort);
         }
     } else {
         (
@@ -353,39 +427,107 @@ pub fn compute_decode_metrics(
     };
 
     if tokens < MIN_DECODE_TOKENS {
-        return None;
+        // 剔除思考后非思考部分较短，但全过程确有持续可见思考输出（如短暂思考 + 一句简短确认）：
+        // 若整体时长与输出量达标且未触发突发，回落为整体估算，避免误落为空。
+        if excluded_reasoning
+            && !summary.reasoning_hidden
+            && summary.first_reasoning_at.is_some()
+            && completion_tokens >= MIN_DECODE_TOKENS
+        {
+            return evaluate_window(
+                completion_tokens,
+                first_content_at,
+                end_at,
+                started_at,
+                attempt_started_at,
+                summary.flow_from_content_ms,
+                false,
+                0,
+                true,
+                first_content_at,
+            );
+        }
+        return DecodeMetricsOutcome::empty(DecodeStatus::TooShort);
     }
+
+    evaluate_window(
+        tokens,
+        start_at,
+        end_at,
+        started_at,
+        attempt_started_at,
+        flow_ms,
+        excluded_reasoning,
+        reasoning,
+        summary.truncated,
+        first_content_at,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_window(
+    tokens: i64,
+    start_at: i64,
+    end_at: i64,
+    started_at: i64,
+    attempt_started_at: Option<i64>,
+    flow_ms: i64,
+    excluded_reasoning: bool,
+    reasoning: i64,
+    force_estimated: bool,
+    first_content_at: i64,
+) -> DecodeMetricsOutcome {
     let decode_ms = end_at.saturating_sub(start_at);
-    if decode_ms < MIN_DECODE_MS {
-        return None;
-    }
-    if i128::from(tokens) * 1000 > i128::from(MAX_DECODE_TPS) * i128::from(decode_ms) {
-        return None;
-    }
-    // 缓冲突发拦截 1：内容实际流出跨度不到窗口的 1/4。
-    if flow_ms > 0 && flow_ms.saturating_mul(HELD_SHARE) < decode_ms {
-        return None;
-    }
-    // 缓冲突发拦截 2：窗口不足 1 秒且前置等待超过窗口 4 倍（排除重试耗时，取承载轮起点）。
     let wait_origin = attempt_started_at
         .filter(|at| *at >= started_at && *at <= start_at)
         .unwrap_or(started_at);
     let wait_ms = start_at.saturating_sub(wait_origin).max(0);
-    if decode_ms < HELD_WINDOW_MS && wait_ms > decode_ms.saturating_mul(HELD_SHARE) {
-        return None;
+
+    if decode_ms < MIN_DECODE_MS {
+        if tokens >= 40 && wait_ms > decode_ms.saturating_mul(HELD_SHARE) {
+            return DecodeMetricsOutcome::empty(DecodeStatus::UpstreamBurst);
+        }
+        return DecodeMetricsOutcome::empty(DecodeStatus::TooShort);
     }
-    // 缓冲突发拦截 3：剔除思考后，正文速率超过可见思考速率 20 倍说明正文是被憋完后突发放行的。
+    if i128::from(tokens) * 1000 > i128::from(MAX_DECODE_TPS) * i128::from(decode_ms) {
+        return DecodeMetricsOutcome::empty(DecodeStatus::UpstreamBurst);
+    }
+    // 缓冲突发拦截 1：前置等待超过窗口 4 倍且窗口不足 1 秒（长时间憋住后瞬间吐完）。
+    if decode_ms < HELD_WINDOW_MS && wait_ms > decode_ms.saturating_mul(HELD_SHARE) {
+        return DecodeMetricsOutcome::empty(DecodeStatus::UpstreamBurst);
+    }
+    // 缓冲突发拦截 2：内容实际流出跨度严重集中（不足 1/8 窗口，或长窗口下流出跨度不足 200ms）。
+    if flow_ms > 0
+        && ((flow_ms < MIN_DECODE_MS && decode_ms >= HELD_WINDOW_MS)
+            || flow_ms.saturating_mul(SEVERE_HELD_SHARE) < decode_ms)
+    {
+        return DecodeMetricsOutcome::empty(DecodeStatus::UpstreamBurst);
+    }
+
+    let mut estimated = force_estimated;
+    // 温和停顿（流出跨度在 1/8 ~ 1/4 之间）：存在真实流式间隔，保留为估算速度而非丢弃。
+    if flow_ms > 0 && flow_ms.saturating_mul(HELD_SHARE) < decode_ms {
+        estimated = true;
+    }
+    // 思考后速率校验：短窗口视为突发拦截，长窗口保留为参考估算。
     if excluded_reasoning && reasoning > 0 {
         let think_ms = start_at.saturating_sub(first_content_at).max(0);
         if think_ms > 0
             && i128::from(tokens) * i128::from(think_ms)
                 > i128::from(THINK_PACE) * i128::from(reasoning) * i128::from(decode_ms)
         {
-            return None;
+            if decode_ms < HELD_WINDOW_MS {
+                return DecodeMetricsOutcome::empty(DecodeStatus::UpstreamBurst);
+            }
+            estimated = true;
         }
     }
 
-    Some((tokens, decode_ms))
+    if estimated {
+        DecodeMetricsOutcome::estimated(tokens, decode_ms)
+    } else {
+        DecodeMetricsOutcome::exact(tokens, decode_ms)
+    }
 }
 
 fn trim_leading_ws(bytes: &[u8]) -> &[u8] {
@@ -430,6 +572,18 @@ fn may_carry_content_or_hidden(data: &[u8]) -> bool {
 
 fn non_empty_str(value: Option<&Value>) -> bool {
     value.and_then(Value::as_str).is_some_and(|text| !text.is_empty())
+}
+
+fn non_empty_non_newline_json(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::String(text)) => {
+            !text.is_empty() && !text.chars().all(|ch| ch == '\n' || ch == '\r')
+        }
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+        Some(_) => true,
+    }
 }
 
 fn non_empty_json(value: Option<&Value>) -> bool {
@@ -496,12 +650,13 @@ fn classify_event(ev: &[u8]) -> EventKind {
                 }
                 if non_empty_str(delta.get("text")) {
                     kind.content = true;
-                    kind.text = true;
+                    kind.output = true;
                 } else if non_empty_str(delta.get("thinking")) {
                     kind.content = true;
                     kind.reasoning = true;
                 } else if non_empty_str(delta.get("partial_json")) {
                     kind.content = true;
+                    kind.output = true;
                 }
             }
             return kind;
@@ -512,6 +667,7 @@ fn classify_event(ev: &[u8]) -> EventKind {
                 Some("tool_use" | "server_tool_use")
             ) {
                 kind.content = true;
+                kind.output = true;
             }
             return kind;
         }
@@ -519,7 +675,7 @@ fn classify_event(ev: &[u8]) -> EventKind {
         "response.output_text.delta" | "response.refusal.delta" => {
             if non_empty_json(value.get("delta")) {
                 kind.content = true;
-                kind.text = true;
+                kind.output = true;
             }
             return kind;
         }
@@ -533,6 +689,7 @@ fn classify_event(ev: &[u8]) -> EventKind {
         "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
             if non_empty_json(value.get("delta")) {
                 kind.content = true;
+                kind.output = true;
             }
             return kind;
         }
@@ -542,6 +699,7 @@ fn classify_event(ev: &[u8]) -> EventKind {
                 Some("function_call" | "custom_tool_call")
             ) {
                 kind.content = true;
+                kind.output = true;
             }
             return kind;
         }
@@ -570,12 +728,13 @@ fn classify_event(ev: &[u8]) -> EventKind {
                 kind.content = true;
                 kind.reasoning = true;
             }
-            if non_empty_json(delta.get("content")) || non_empty_json(delta.get("refusal")) {
+            if non_empty_non_newline_json(delta.get("content")) || non_empty_json(delta.get("refusal")) {
                 kind.content = true;
-                kind.text = true;
+                kind.output = true;
             }
             if non_empty_json(delta.get("tool_calls")) || non_empty_json(delta.get("function_call")) {
                 kind.content = true;
+                kind.output = true;
             }
         }
         return kind;
@@ -594,226 +753,15 @@ fn classify_event(ev: &[u8]) -> EventKind {
                     if is_thought {
                         kind.reasoning = true;
                     } else {
-                        kind.text = true;
+                        kind.output = true;
                     }
                 } else if non_empty_json(part.get("functionCall")) {
                     kind.content = true;
+                    kind.output = true;
                 }
             }
         }
     }
 
     kind
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn anthropic_skips_metadata_and_measures_real_decode_speed() {
-        let mut tracker = StreamTimingTracker::new();
-        // t=50ms: message_start & content_block_start(text) 都不算首字
-        assert_eq!(
-            tracker.feed_at(
-                b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\n",
-                1050,
-            ),
-            None
-        );
-        assert_eq!(
-            tracker.feed_at(
-                b"event: ping\ndata: {\"type\":\"ping\"}\n\n",
-                2000,
-            ),
-            None
-        );
-        assert_eq!(
-            tracker.feed_at(
-                b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
-                3000,
-            ),
-            None
-        );
-        // t=9000ms (相对开始 8s): 首个正文增量到达；之后 6 秒均匀输出 360 token
-        assert_eq!(
-            tracker.feed_at(
-                b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
-                9000,
-            ),
-            Some(9000)
-        );
-        for step in 1..=60 {
-            let at = 9000 + step * 100;
-            assert_eq!(
-                tracker.feed_at(
-                    b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\" word\"}}\n\n",
-                    at,
-                ),
-                None
-            );
-        }
-        // t=17000ms: 尾部结算等待 2 秒后才发 message_stop
-        let _ = tracker.feed_at(b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", 17000);
-        let summary = tracker.finish_at(17000);
-        assert!(summary.is_stream);
-        assert_eq!(summary.first_content_at, Some(9000));
-        assert_eq!(summary.last_content_at, Some(15000));
-        // 即使流式段 6s < 总用时 16s 的一半，也应精准算出 360 / 6s = 60 tok/s，并剔除尾部 2s
-        let metrics = compute_decode_metrics(360, 0, 1000, Some(1000), 17000, "anthropic", &summary);
-        assert_eq!(metrics, Some((360, 6000)));
-    }
-
-    #[test]
-    fn chat_skips_heartbeat_and_empty_role_delta() {
-        let mut tracker = StreamTimingTracker::new();
-        assert_eq!(tracker.feed_at(b": waiting for tool validation\n\n", 1200), None);
-        assert_eq!(
-            tracker.feed_at(
-                b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
-                1500,
-            ),
-            None
-        );
-        assert_eq!(
-            tracker.feed_at(
-                b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
-                3000,
-            ),
-            Some(3000)
-        );
-        for step in 1..=20 {
-            let _ = tracker.feed_at(
-                b"data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n",
-                3000 + step * 100,
-            );
-        }
-        let _ = tracker.feed_at(b"data: {\"choices\":[],\"usage\":{\"completion_tokens\":100}}\n\ndata: [DONE]\n\n", 6000);
-        let summary = tracker.finish_at(6000);
-        assert_eq!(summary.first_content_at, Some(3000));
-        assert_eq!(summary.last_content_at, Some(5000));
-        assert_eq!(
-            compute_decode_metrics(100, 0, 1000, None, 6000, "chat_completions", &summary),
-            Some((100, 2000))
-        );
-    }
-
-    #[test]
-    fn rejects_held_burst_after_long_wait() {
-        let mut tracker = StreamTimingTracker::new();
-        // 等待 8.2 秒后在 250ms 内一次性吐出 392 token（经典中转缓冲突发场景）
-        assert_eq!(
-            tracker.feed_at(b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n", 9200),
-            Some(9200)
-        );
-        let _ = tracker.feed_at(b"data: {\"choices\":[{\"delta\":{\"content\":\"bcdef\"}}]}\n\n", 9450);
-        let summary = tracker.finish_at(9500);
-        assert_eq!(
-            compute_decode_metrics(392, 0, 1000, Some(1000), 9500, "chat_completions", &summary),
-            None
-        );
-    }
-
-    #[test]
-    fn rejects_held_burst_by_flow_share() {
-        let mut tracker = StreamTimingTracker::new();
-        // 首字很快到了，随后静默 4.8 秒，最后 200ms 倾泻 20 个大块
-        assert_eq!(
-            tracker.feed_at(b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n", 1300),
-            Some(1300)
-        );
-        for step in 0..20 {
-            let _ = tracker.feed_at(
-                b"data: {\"choices\":[{\"delta\":{\"content\":\"012345678901234567890123456789\"}}]}\n\n",
-                6100 + step * 10,
-            );
-        }
-        let summary = tracker.finish_at(6400);
-        assert_eq!(
-            compute_decode_metrics(500, 0, 1000, Some(1000), 6400, "chat_completions", &summary),
-            None
-        );
-    }
-
-    #[test]
-    fn responses_excludes_reasoning_tokens_and_measures_answer() {
-        let mut tracker = StreamTimingTracker::new();
-        assert_eq!(
-            tracker.feed_at(
-                b"event: response.created\ndata: {\"type\":\"response.created\"}\n\n",
-                1100,
-            ),
-            None
-        );
-        assert_eq!(
-            tracker.feed_at(
-                b"event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"thinking\"}\n\n",
-                4000,
-            ),
-            Some(4000)
-        );
-        for step in 0..=40 {
-            let _ = tracker.feed_at(
-                b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ans \"}\n\n",
-                8000 + step * 100,
-            );
-        }
-        let summary = tracker.finish_at(12100);
-        // 总输出 1500（其中思考 1200，正文 300），正文在 8000..12000ms (4s) 流出 → 75 tok/s
-        assert_eq!(
-            compute_decode_metrics(1500, 1200, 1000, Some(1000), 12100, "responses", &summary),
-            Some((300, 4000))
-        );
-    }
-
-    #[test]
-    fn redacted_thinking_without_reasoning_split_returns_none() {
-        let mut tracker = StreamTimingTracker::new();
-        let _ = tracker.feed_at(
-            b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"redacted_thinking\"}}\n\n",
-            5000,
-        );
-        for step in 0..=15 {
-            let _ = tracker.feed_at(
-                b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok \"}}\n\n",
-                6000 + step * 100,
-            );
-        }
-        let summary = tracker.finish_at(7600);
-        assert!(summary.reasoning_hidden);
-        assert_eq!(
-            compute_decode_metrics(2000, 0, 1000, Some(1000), 7600, "anthropic", &summary),
-            None
-        );
-    }
-
-    #[test]
-    fn plain_json_is_marked_non_stream() {
-        let mut tracker = StreamTimingTracker::new();
-        assert_eq!(tracker.feed_at(b"{\"choices\":[{\"message\":{\"content\":\"hi\"}}]}", 1500), None);
-        let summary = tracker.finish_at(1500);
-        assert!(!summary.is_stream);
-        assert_eq!(
-            compute_decode_metrics(200, 0, 1000, Some(1000), 1500, "chat_completions", &summary),
-            None
-        );
-    }
-
-    #[test]
-    fn failover_attempt_start_prevents_false_burst_rejection() {
-        let mut tracker = StreamTimingTracker::new();
-        // 第一轮尝试在 1000ms 发起并耗时 10s 失败，第二轮在 11000ms 发起，
-        // 11300ms 出首字，700ms 内稳定输出 50 token → 真实等待仅 300ms，应正常测出速度。
-        for step in 0..=7 {
-            let _ = tracker.feed_at(
-                b"data: {\"choices\":[{\"delta\":{\"content\":\"tok\"}}]}\n\n",
-                11300 + step * 100,
-            );
-        }
-        let summary = tracker.finish_at(12100);
-        assert_eq!(
-            compute_decode_metrics(50, 0, 1000, Some(11000), 12100, "chat_completions", &summary),
-            Some((50, 700))
-        );
-    }
 }

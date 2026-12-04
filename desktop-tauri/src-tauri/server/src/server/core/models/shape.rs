@@ -77,11 +77,17 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
             _ => Value::String(String::new()),
         },
     );
-    if let Some(value) = model.get("maxOutputTokens").filter(|value| !value.is_null()) {
-        item.insert("max_output_tokens".to_string(), value.clone());
+    if let Some(value) = model
+        .get("maxOutputTokens")
+        .and_then(|value| crate::server::core::capability::normalize_value("maxOutputTokens", value))
+    {
+        item.insert("max_output_tokens".to_string(), value);
     }
-    if let Some(value) = model.get("maxInputTokens").filter(|value| !value.is_null()) {
-        item.insert("max_input_tokens".to_string(), value.clone());
+    if let Some(value) = model
+        .get("maxInputTokens")
+        .and_then(|value| crate::server::core::capability::normalize_value("maxInputTokens", value))
+    {
+        item.insert("max_input_tokens".to_string(), value);
     }
     // 两个模态位先取成局部量：下面的 `input_modalities` 必须与它们**同源**
     // —— 同一批生效值（含用户覆盖）、同一套真值判定，两处声明才不会漂移

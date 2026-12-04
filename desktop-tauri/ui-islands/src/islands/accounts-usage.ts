@@ -12,7 +12,9 @@ import { usageEmptyStateOf } from '../../../ui-shared/usage-readings'
 import { usageQueryDeadline } from '../../../ui-shared/usage-query-task'
 import { applyAccountLimited } from './accounts-limited-snapshot'
 import { applyUsageTasks, installUsageTaskSync, startUsageTasks, usageTaskRevision, waitUsageTask } from './accounts-usage-tasks'
+import { applyDailyBurnSnapshot, dailyBurnOf, dailyBurnRevision, pruneDailyBurn } from './accounts-daily-burn'
 export { cancelAllUsage, cancelUsageQuery, dismissUsageBatch, invalidateUsageTasks, usageQueuePositionOf } from './accounts-usage-tasks'
+export { dailyBurnOf, dailyBurnRevision, pruneDailyBurn } from './accounts-daily-burn'
 import { t } from '../i18n'
 
 export {
@@ -149,7 +151,9 @@ async function readBalancesSnapshot(): Promise<boolean> {
     const limiterApplied = adoptLimiterSnapshot(data)
     applyAccountLimited(data?.listLimited)
     const sortingApplied = !getStore().sortBusy && adoptAccountSorting(data?.sorting)
-    const tokenApplied = applyTokenUsage(data) || limiterApplied || sortingApplied
+    const burnApplied = applyDailyBurnSnapshot(data)
+    const tokenApplied = applyTokenUsage(data) || limiterApplied || sortingApplied || burnApplied
+    if (burnApplied) balanceRevision++
     if (tokenApplied) {
       listRevision++
       bump()

@@ -52,6 +52,7 @@ export type RequestRow = {
   reasoningTokens?: unknown
   decodeTokens?: unknown
   decodeMs?: unknown
+  decodeStatus?: unknown
   attempts?: unknown
   promptTokens?: unknown
   completionTokens?: unknown
