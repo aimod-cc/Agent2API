@@ -445,11 +445,12 @@ mod tests {
         assert_eq!(decision.scope, CooldownScope::Account);
     }
 
-    /// 但上游明确声明整家共享冷却时保留 Provider，不缩到账号级。
+    /// 上游正文裸称整家共享（`credentialScope: provider`）也只收到账号级；
+    /// 提供商级冷却只能来自管理员规则或插件声明的分类。
     #[test]
-    fn provider_scope_is_preserved_for_rate_limit() {
+    fn provider_scope_from_upstream_body_is_clamped_to_account() {
         let decision = decide(429, serde_json::json!({ "message": "rate limit exceeded", "credentialScope": "provider" }));
-        assert_eq!(decision.scope, CooldownScope::Provider);
+        assert_eq!(decision.scope, CooldownScope::Account);
     }
 
     /// 没有拿到上游响应（status 0）是链路问题：换账号解决不了，保持收尾。

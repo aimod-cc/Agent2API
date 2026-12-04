@@ -235,6 +235,18 @@ fn budget(total: usize) -> RetryBudget {
     b
 }
 
+/// 专门测「用户显式开启原地重发」的预算：默认 `resends=0` 且 Transient 直接换号，
+/// 这里把 Transient 规则改回 `RetryThenSwitch`，否则重试分支根本不会进入。
+fn retry_budget(total: usize) -> RetryBudget {
+    let mut b = budget(total);
+    let mut policy = (*b.policy).clone();
+    if let Some(rule) = policy.settings.rules.iter_mut().find(|rule| rule.kind == crate::server::config::error_policy::ErrorKind::Transient) {
+        rule.action = crate::server::config::error_policy::ErrorAction::RetryThenSwitch;
+    }
+    b.policy = Arc::new(policy);
+    b
+}
+
 #[tokio::test]
 async fn successful_response_does_not_spend_retry_budget() {
     let upstream = upstream(vec![SUCCESS]).await;
@@ -258,7 +270,7 @@ async fn successful_response_does_not_spend_retry_budget() {
 #[tokio::test]
 async fn a_transient_failure_can_retry_and_then_succeed() {
     let upstream = upstream(vec![TRANSIENT_ERROR, SUCCESS]).await;
-    let mut budget = budget(3);
+    let mut budget = retry_budget(3);
     let telemetry = telemetry();
     let adapter = TestAdapter {
         retry: true,
@@ -279,7 +291,7 @@ async fn a_transient_failure_can_retry_and_then_succeed() {
 #[tokio::test]
 async fn retry_limit_is_initial_send_plus_budget_and_is_shared_across_calls() {
     let upstream = upstream(vec![TRANSIENT_ERROR]).await;
-    let mut budget = budget(2);
+    let mut budget = retry_budget(2);
     let adapter = TestAdapter {
         retry: true,
         ..Default::default()
@@ -344,7 +356,7 @@ async fn deterministic_and_account_errors_are_not_resent_in_place() {
 }
 
 #[tokio::test]
-async fn provider_stop_and_suspension_override_retry_advice() {
+async fn provider_stop_skips_provider_and_suspension_blocks_retry() {
     for adapter in [
         TestAdapter {
             retry: true,
@@ -357,13 +369,22 @@ async fn provider_stop_and_suspension_override_retry_advice() {
             ..Default::default()
         },
     ] {
+        let provider_stop = adapter.stop;
+        let suspended = adapter.suspend;
         let upstream = upstream(vec![ERROR]).await;
-        let mut budget = RetryBudget::new(3);
+        let mut budget = retry_budget(3);
         let error =
             failure(send(&adapter, &upstream, &mut budget, &telemetry(), false, None).await);
-        assert!(error.stop || error.policy.suspend_account);
-        assert_eq!(upstream.hits.load(Ordering::SeqCst), 1);
+        // 这两类建议都只影响「本次请求怎么换」，不再把错误直接掐断交给下游。
+        assert!(!error.stop, "provider stop / suspend 不应终止下游");
+        assert_eq!(upstream.hits.load(Ordering::SeqCst), 1, "不应在原账号重发");
         assert_eq!(budget.remaining, 3);
+        if provider_stop {
+            assert!(error.policy.stop, "provider 的 stop 建议仍要能被上层识别为跳过这家");
+        }
+        if suspended {
+            assert!(error.policy.suspend_account, "suspend 建议要能暂停账号");
+        }
     }
 }
 

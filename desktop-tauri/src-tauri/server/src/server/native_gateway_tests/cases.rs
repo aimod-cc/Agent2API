@@ -410,11 +410,10 @@ async fn failover(h: &Harness) {
         .iter()
         .find(|record| record.id() == account)
         .unwrap();
-    let limits = record.get("rateLimits").cloned().unwrap_or(Value::Null);
-    assert!(
-        limits.get("fallback-model").is_some(),
-        "stored rate limits: {limits}"
-    );
+    // 429 限流默认按**账号**级冷却（routingCooldowns/@account），不再只写
+    // rateLimits 的模型键：同一账号换到别的模型仍会撞同一个池子。
+    let limits = record.get("routingCooldowns").and_then(|value| value.get("@account")).cloned().unwrap_or(Value::Null);
+    assert!(!limits.is_null(), "stored account cooldowns: {}", record.get("routingCooldowns").cloned().unwrap_or(Value::Null));
     let accounts = h.state.store().list_accounts();
     let limited = accounts["accounts"]
         .as_array()
@@ -423,12 +422,12 @@ async fn failover(h: &Harness) {
         .find(|row| row["id"] == account)
         .unwrap();
     assert_eq!(
-        limited["rateLimits"], limits,
-        "public account must include stored rate limits"
+        limited["routingCooldowns"], record.get("routingCooldowns").cloned().unwrap_or(Value::Null),
+        "public account must include stored account cooldowns"
     );
     assert_eq!(
-        h.state.store().route_account(&account).unwrap()["rateLimits"],
-        limits
+        h.state.store().route_account(&account).unwrap()["routingCooldowns"],
+        record.get("routingCooldowns").cloned().unwrap_or(Value::Null)
     );
 
     second.push(Reply::sse(chat_stream("fallback-model")));
@@ -449,10 +448,10 @@ async fn failover(h: &Harness) {
     );
     assert_eq!(second.count(), 2);
 
-    assert!(h.state.store().clear_rate_limit(&account, "fallback-model"));
+    h.state.store().clear_policy_cooldown(&account, "fallback-model");
     assert!(
-        h.state.store().route_account(&account).unwrap()["rateLimits"]
-            .get("fallback-model")
+        h.state.store().route_account(&account).unwrap()["routingCooldowns"]
+            .get("@account")
             .is_none()
     );
     first.push(Reply::sse(message_stream("fallback-model")));

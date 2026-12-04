@@ -2809,17 +2809,17 @@ mod retry_and_error_policy_tests {
     use serde_json::json;
 
     #[test]
-    fn defaults_keep_transient_resends_and_raise_switch_limit() {
+    fn defaults_do_not_resend_and_use_full_switch_budget() {
         let retry = RetrySettings::default();
-        assert_eq!(retry.count, 3);
+        assert_eq!(retry.count, 0, "默认不做同一账号原地重发");
         assert_eq!(retry.account_switch_count, 32);
 
         let settings = ErrorSettings::default();
-        assert_eq!(settings.resends, 3);
-        assert_eq!(settings.switches, 32);
+        assert_eq!(settings.resends, 0);
+        assert_eq!(settings.switches, MAX_SWITCHES);
         assert_eq!(
             settings.resolve(ErrorKind::Transient, 502, "", "*", "*").action,
-            ErrorAction::RetryThenSwitch,
+            ErrorAction::SwitchAccount,
         );
 
         assert_eq!(MAX_SWITCHES, 100);
@@ -2835,7 +2835,7 @@ mod retry_and_error_policy_tests {
     fn user_configured_switch_limit_is_preserved_and_bounded_to_100() {
         let empty = build(Map::new());
         assert_eq!(empty.retry.account_switch_count, 32);
-        assert_eq!(empty.error_policy.settings.switches, 32);
+        assert_eq!(empty.error_policy.settings.switches, MAX_SWITCHES);
 
         let mut custom = Map::new();
         custom.insert(KEY_RETRY_ACCOUNT_SWITCH_COUNT.to_string(), json!(5));

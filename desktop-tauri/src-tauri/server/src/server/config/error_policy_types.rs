@@ -213,11 +213,11 @@ pub fn default_rules() -> Vec<ErrorRule> {
         rule(Quota, "额度耗尽", &[429], SwitchAccount, Upstream, 600, true, 1800, CooldownScope::Auto),
         rule(Auth, "登录失效", &[401], RefreshThenSwitch, Fixed, 300, true, 1800, CooldownScope::Account),
         rule(Balance, "余额不足", &[402], SwitchAccount, Upstream, 600, true, 21_600, CooldownScope::Account),
-        rule(Transient, "连接或服务异常", &[408, 500, 502, 503, 504], RetryThenSwitch, Protection, 60, false, 1800, CooldownScope::Auto),
+        rule(Transient, "连接或服务异常", &[408, 500, 502, 503, 504], SwitchAccount, Protection, 60, false, 1800, CooldownScope::Auto),
         rule(Unsupported, "能力不支持", &[501], SwitchProvider, Deprioritize, 1800, false, 1800, CooldownScope::Auto),
-        rule(BadRequest, "请求有误", &[400, 413, 422], SwitchProvider, Deprioritize, 1800, false, 1800, CooldownScope::Auto),
-        rule(Content, "内容被拒绝", &[], SwitchProvider, Deprioritize, 1800, false, 1800, CooldownScope::Provider),
-        rule(Unknown, "其他错误", &[], SwitchAccount, Deprioritize, 1800, false, 1800, CooldownScope::Auto),
+        rule(BadRequest, "请求有误", &[400, 413, 422], SwitchAccount, Fixed, 60, false, 1800, CooldownScope::Model),
+        rule(Content, "内容被拒绝", &[], SwitchAccount, Fixed, 60, false, 1800, CooldownScope::Model),
+        rule(Unknown, "其他错误", &[], SwitchAccount, Fixed, 60, false, 1800, CooldownScope::Auto),
     ]
 }
 

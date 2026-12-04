@@ -92,6 +92,10 @@ pub(crate) fn isolated(test: &str, run: impl FnOnce()) {
     command
         .env(CHILD, test)
         .env("AGENT2API_PROXY_HOME", home.path())
+        // 全链路原生转发用例会在一层调用里递归过深；libtest 默认 2 MiB 测试线程
+        // 栈在 debug 下会溢出（与线上 worker 栈 64 MiB 的实测同源）。隔离子进程
+        // 显式给足同一量级，避免把「栈溢出」误报成业务回归。
+        .env("RUST_MIN_STACK", (64 * 1024 * 1024).to_string())
         .env("NO_PROXY", "localhost,127.0.0.1,::1")
         .env("no_proxy", "localhost,127.0.0.1,::1")
         .stdout(Stdio::from(stdout.try_clone().unwrap()))
