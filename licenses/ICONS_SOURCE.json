@@ -652,6 +652,13 @@
       ],
       "desktopFile": "desktop-tauri/ui/assets/providers/xiaomi-tokenplan.png",
       "change": "mapping only; existing PNG untouched; no new license asserted"
+    },
+    {
+      "presetKeys": [
+        "siliconflow-cn"
+      ],
+      "desktopFile": "desktop-tauri/ui/assets/providers/siliconflow.png",
+      "change": "mapping only; existing PNG untouched; no new license asserted"
     }
   ]
 }

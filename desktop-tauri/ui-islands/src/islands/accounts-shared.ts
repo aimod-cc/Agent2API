@@ -378,6 +378,8 @@ export type AccountsBridge = {
     results?: Array<Record<string, unknown>>
     tokenAt?: number
     tokenUsage?: Record<string, unknown>
+    dailyBurn?: Record<string, unknown>
+    dailyBurnRev?: number
     listLimited?: Record<string, boolean>
     sorting?: AccountSorting
   } | null | undefined>
@@ -546,7 +548,7 @@ export type SharedWindow = {
 export type ColSettingsSpec = {
   id: string
   label?: string
-  columns: Array<{ key: string; label: string; align: Align; legacyAlign?: Align }>
+  columns: Array<{ key: string; label: string; desc?: string; visible?: boolean; align: Align; legacyAlign?: Align }>
   mount?: () => Element | null
   onChange?: () => void
 }

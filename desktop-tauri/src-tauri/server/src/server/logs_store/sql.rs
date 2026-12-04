@@ -1,6 +1,8 @@
 //! 日志表 SQL 访问。调用方持有数据库锁，锁内不得再次写日志。
 //! id 使用 kv 高水位，删除历史记录不会复用已读水位。
 
+use std::collections::HashMap;
+
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
@@ -9,7 +11,7 @@ use super::{level_rank, presentation, LogEntry, LogView, Query, CATEGORIES, LEVE
 pub(super) const NEXT_ID_KEY: &str = "logsNextId";
 const COLUMNS: &str = "id, ts, level, category, message, data";
 
-fn decode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogEntry> {
+pub(super) fn decode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogEntry> {
     let id: i64 = row.get(0)?;
     let data: Option<String> = row.get(5)?;
     Ok(presentation::prepare(LogEntry {
@@ -46,62 +48,37 @@ pub(super) fn select_all_asc(conn: &Connection) -> rusqlite::Result<Vec<LogEntry
 }
 
 pub(super) struct FilterPlan {
-    where_sql: String,
-    binds: Vec<SqlValue>,
-    keyword: Option<String>,
-    level: Option<usize>,
-    category: Option<String>,
-    view: LogView,
+    pub(super) where_sql: String,
+    pub(super) binds: Vec<SqlValue>,
+    pub(super) keyword: Option<String>,
+    pub(super) level: Option<usize>,
+    pub(super) category: Option<String>,
+    pub(super) view: LogView,
+    base_where_without_level_sql: String,
+    base_binds_without_level: Vec<SqlValue>,
+    has_ts_bounds: bool,
+    union_levels: Option<&'static [&'static str]>,
 }
 
 impl FilterPlan {
     pub(super) fn of(query: &Query) -> Self {
-        let mut fragments = Vec::new();
-        let mut binds = Vec::new();
+        let mut base_fragments = Vec::new();
+        let mut base_binds = Vec::new();
         if let Some(from) = query.since_id {
-            fragments.push("id > ?");
-            binds.push(SqlValue::Integer(from.min(i64::MAX as u64) as i64));
+            base_fragments.push("id > ?");
+            base_binds.push(SqlValue::Integer(from.min(i64::MAX as u64) as i64));
         }
         if let Some(until) = query.until_id {
-            fragments.push("id <= ?");
-            binds.push(SqlValue::Integer(until.min(i64::MAX as u64) as i64));
+            base_fragments.push("id <= ?");
+            base_binds.push(SqlValue::Integer(until.min(i64::MAX as u64) as i64));
         }
         if let Some(start) = query.start {
-            fragments.push("ts >= ?");
-            binds.push(SqlValue::Integer(start));
+            base_fragments.push("ts >= ?");
+            base_binds.push(SqlValue::Integer(start));
         }
         if let Some(end) = query.end {
-            fragments.push("ts < ?");
-            binds.push(SqlValue::Integer(end));
-        }
-        let level = query
-            .level
-            .as_deref()
-            .map(|value| value.trim().to_lowercase())
-            .filter(|value| LEVELS.contains(&value.as_str()))
-            .map(|value| level_rank(&value));
-        // 视图与级别是枚举，能安全下推的只有「超集」形式：
-        //   · important / info 及以上 → 存储的 debug 行一定不是；存储的 info
-        //     行可能被 `prepare` 按旧插件兼容规则改判成 debug（下面 Rust 侧
-        //     的 matches 会再滤一次），所以 SQL 只做「排除 debug」。
-        //   · debug 视图不下推 —— 旧插件那批 info 行读出来才改判 debug，
-        //     SQL 先按 level='debug' 过滤会漏掉它们。
-        //   · warn / error 同样是超集（历史误判成 error 的账号配置变更会在
-        //     `prepare` 还原为 info，再由 Rust 侧 matches 滤掉）。
-        match query.view {
-            LogView::Important => fragments.push("level <> 'debug'"),
-            LogView::Debug | LogView::All => {}
-        }
-        if let Some(rank) = level {
-            if rank > level_rank("info") {
-                if rank == level_rank("error") {
-                    fragments.push("level = 'error'");
-                } else {
-                    fragments.push("level IN ('warn', 'error')");
-                }
-            } else if rank == level_rank("info") {
-                fragments.push("level <> 'debug'");
-            }
+            base_fragments.push("ts < ?");
+            base_binds.push(SqlValue::Integer(end));
         }
         let category = query
             .category
@@ -109,16 +86,62 @@ impl FilterPlan {
             .map(|value| value.trim().to_lowercase())
             .filter(|value| CATEGORIES.iter().any(|(key, _)| *key == value));
         if let Some(category) = category.as_ref() {
-            // 兼容读取会把存储的 server / plugin 按消息标签改判成别的分类，
-            // 所以 SQL 只能取「精确分类 + 这两个待改判来源」的超集，最终由
-            // Rust 侧 matches 精确筛。
-            fragments.push("(category = ? OR category IN ('server', 'plugin'))");
-            binds.push(SqlValue::Text(category.clone()));
+            // v43 迁移与写入阶段已将兼容分类统一落盘，可直接按 exact category 走索引。
+            base_fragments.push("category = ?");
+            base_binds.push(SqlValue::Text(category.clone()));
         }
+
+        let level = query
+            .level
+            .as_deref()
+            .map(|value| value.trim().to_lowercase())
+            .filter(|value| LEVELS.contains(&value.as_str()))
+            .map(|value| level_rank(&value));
+
+        let mut fragments = base_fragments.clone();
+        let binds = base_binds.clone();
+        let mut union_levels = None;
+
+        match query.view {
+            LogView::Important => {
+                // `level <> 'debug' AND routine = 0` 精确命中局部索引 idx_logs_important_*。
+                fragments.push("level <> 'debug' AND routine = 0");
+                base_fragments.push("routine = 0");
+            }
+            LogView::Debug => {
+                fragments.push("level = 'debug'");
+            }
+            LogView::All => {}
+        }
+
+        if let Some(rank) = level {
+            if rank == level_rank("error") {
+                fragments.push("level = 'error'");
+            } else if rank == level_rank("warn") {
+                fragments.push("level IN ('warn', 'error')");
+                if query.view != LogView::Debug {
+                    union_levels = Some(&["warn", "error"][..]);
+                }
+            } else if rank == level_rank("info") {
+                if query.view == LogView::All {
+                    fragments.push("level <> 'debug'");
+                    union_levels = Some(&["info", "warn", "error"][..]);
+                } else if query.view == LogView::Debug {
+                    // debug 视图再叠加 info 及以上，严格为空集。
+                    fragments.push("level <> 'debug'");
+                }
+            }
+        }
+
         let where_sql = if fragments.is_empty() {
             String::new()
         } else {
             format!(" WHERE {}", fragments.join(" AND "))
+        };
+        let base_where_without_level_sql = if base_fragments.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", base_fragments.join(" AND "))
         };
         let keyword = query
             .keyword
@@ -133,14 +156,22 @@ impl FilterPlan {
             level,
             category,
             view: query.view,
+            base_where_without_level_sql,
+            base_binds_without_level: base_binds,
+            has_ts_bounds: query.start.is_some() || query.end.is_some(),
+            union_levels,
         }
+    }
+
+    pub(super) fn can_use_fold_checkpoint(&self, query: &Query) -> bool {
+        self.keyword.is_none() && query.since_id.is_none() && query.until_id.is_none()
     }
 
     /// 没有任何**生效**的筛选：按这份计划查 / 删，命中的就是整张表
     /// （`DELETE /api/logs` 的护栏判据，见 `Query::has_filters`）。
     ///
     /// 不能只看 `where_sql` 空不空，两个方向都会判错：
-    ///   · 关键词与 debug 视图不下推 SQL、只在 `matches` 里筛 —— WHERE 是空的，
+    ///   · 关键词仅在 Rust 侧做 Unicode 折叠过滤 —— WHERE 可能是空的，
     ///     却实实在在只命中一部分；
     ///   · `level=debug` 反过来：rank 是 0，不产生 WHERE 片段，`>= 0` 也恒真
     ///     —— 看着像筛选，实际一条都筛不掉，单独出现时就是全清。
@@ -151,13 +182,7 @@ impl FilterPlan {
             && self.level.is_none_or(|rank| rank == level_rank("debug"))
     }
 
-    // 历史插件的分类和级别先按兼容规则还原，再筛选；关键词沿用 Unicode 大小写折叠。
-    //
-    // 关键词**不能**下推给 SQL：SQLite 的 LIKE / lower() 只折叠 ASCII 大小写，
-    // 而这里要的是 Unicode 折叠（葡语、土耳其语这类带重音的字母会差一批结果）。
-    // 分类 / 级别 / 视图是枚举，已经在 WHERE 里过滤；这一层仍保留同样的判断，
-    // 既兜住旧数据里大小写不规范的分类，也让「SQL 过滤」与「内存过滤」不会漂。
-    fn matches(&self, entry: &LogEntry) -> bool {
+    pub(super) fn matches(&self, entry: &LogEntry) -> bool {
         self.view.matches(entry)
             && self
                 .level
@@ -195,6 +220,89 @@ pub(super) fn stats_snapshot(
     Ok((total.max(0) as usize, max_id(conn)?, buckets))
 }
 
+pub(super) fn count_by_level(
+    conn: &Connection,
+    plan: &FilterPlan,
+) -> rusqlite::Result<(usize, HashMap<String, i64>)> {
+    let sql = format!("SELECT level, COUNT(*) FROM logs{} GROUP BY level", plan.where_sql);
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(params_from_iter(plan.binds.iter()))?;
+    let mut total = 0usize;
+    let mut counts = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let level: String = row.get(0)?;
+        let count = row.get::<_, i64>(1)?.max(0);
+        total = total.saturating_add(count as usize);
+        *counts.entry(level).or_insert(0) += count;
+    }
+    Ok((total, counts))
+}
+
+pub(super) fn select_page_fast(
+    conn: &Connection,
+    plan: &FilterPlan,
+    limit: usize,
+    offset: usize,
+) -> rusqlite::Result<Vec<LogEntry>> {
+    let use_union = plan.category.is_none()
+        && !plan.has_ts_bounds
+        && plan.union_levels.is_some_and(|levels| levels.len() > 1);
+    let (page_sql, binds) = if use_union {
+        let levels = plan.union_levels.unwrap_or(&[]);
+        let top = offset.saturating_add(limit) as i64;
+        let base_prefix = if plan.base_where_without_level_sql.is_empty() {
+            " WHERE ".to_string()
+        } else {
+            format!("{} AND ", plan.base_where_without_level_sql)
+        };
+        let mut branches = Vec::with_capacity(levels.len());
+        let mut binds = Vec::new();
+        for level in levels {
+            let level_cond = if plan.view == LogView::Important {
+                format!("level <> 'debug' AND level = '{level}'")
+            } else {
+                format!("level = '{level}'")
+            };
+            branches.push(format!(
+                "SELECT id FROM (SELECT id FROM logs{base_prefix}{level_cond} ORDER BY id DESC LIMIT ?)"
+            ));
+            binds.extend(plan.base_binds_without_level.iter().cloned());
+            binds.push(SqlValue::Integer(top));
+        }
+        let sql = format!(
+            "SELECT {COLUMNS} FROM logs \
+             WHERE id IN (SELECT id FROM ({}) ORDER BY id DESC LIMIT ? OFFSET ?) \
+             ORDER BY id DESC",
+            branches.join(" UNION ALL ")
+        );
+        binds.push(SqlValue::Integer(limit as i64));
+        binds.push(SqlValue::Integer(offset as i64));
+        (sql, binds)
+    } else {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM logs \
+             WHERE id IN (SELECT id FROM logs{} ORDER BY id DESC LIMIT ? OFFSET ?) \
+             ORDER BY id DESC",
+            plan.where_sql
+        );
+        let mut binds = plan.binds.clone();
+        binds.push(SqlValue::Integer(limit as i64));
+        binds.push(SqlValue::Integer(offset as i64));
+        (sql, binds)
+    };
+
+    let mut stmt = conn.prepare(&page_sql)?;
+    let mut rows = stmt.query(params_from_iter(binds.iter()))?;
+    let mut entries = Vec::with_capacity(limit.min(200));
+    let names = crate::server::core::plugin_host::startup::log_names();
+    while let Some(row) = rows.next()? {
+        let mut entry = decode_row(row)?;
+        super::plugin_events::enrich(&mut entry, &names);
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
 pub(super) fn select_matching_desc(
     conn: &Connection,
     plan: &FilterPlan,
@@ -217,16 +325,44 @@ pub(super) fn select_matching_desc(
     Ok(entries)
 }
 
+pub(super) fn delete_where(conn: &Connection, plan: &FilterPlan) -> rusqlite::Result<usize> {
+    if plan.keyword.is_none() {
+        return conn.execute(
+            &format!("DELETE FROM logs{}", plan.where_sql),
+            params_from_iter(plan.binds.iter()),
+        );
+    }
+    let sql = format!(
+        "SELECT {COLUMNS} FROM logs{} ORDER BY id DESC",
+        plan.where_sql
+    );
+    let mut ids = Vec::new();
+    {
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(plan.binds.iter()))?;
+        let names = crate::server::core::plugin_host::startup::log_names();
+        while let Some(row) = rows.next()? {
+            let mut entry = decode_row(row)?;
+            super::plugin_events::enrich(&mut entry, &names);
+            if plan.matches(&entry) {
+                ids.push(entry.id);
+            }
+        }
+    }
+    delete_by_ids(conn, &ids)
+}
+
 pub(super) fn insert(conn: &Connection, entry: &LogEntry) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO logs (id, ts, level, category, message, data) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO logs (id, ts, level, category, message, data, routine) VALUES (?, ?, ?, ?, ?, ?, ?)",
         params![
             entry.id as i64,
             entry.ts,
             entry.level,
             entry.category,
             entry.message,
-            entry.data.as_ref().map(|value| value.to_string())
+            entry.data.as_ref().map(|value| value.to_string()),
+            i64::from(entry.is_routine())
         ],
     )?;
     Ok(())
@@ -316,12 +452,13 @@ pub(super) fn trim_level_capacity(
     total: usize,
 ) -> rusqlite::Result<usize> {
     let max = super::level_capacity(total, level);
-    match level {
-        "debug" => trim_bucket(conn, "'debug'", max),
-        "warn" => trim_bucket(conn, "'warn'", max),
-        "error" => trim_bucket(conn, "'error'", max),
-        _ => trim_bucket(conn, "'info'", max),
-    }
+    let canonical = match level {
+        "debug" => "debug",
+        "warn" => "warn",
+        "error" => "error",
+        _ => "info",
+    };
+    trim_bucket(conn, canonical, max)
 }
 
 pub(super) fn trim_total_capacity(conn: &Connection, max: usize) -> rusqlite::Result<usize> {
@@ -335,16 +472,30 @@ pub(super) fn trim_total_capacity(conn: &Connection, max: usize) -> rusqlite::Re
     )
 }
 
-fn trim_bucket(conn: &Connection, levels: &str, max: usize) -> rusqlite::Result<usize> {
+fn trim_bucket(conn: &Connection, level: &str, max: usize) -> rusqlite::Result<usize> {
     let count: i64 = conn.query_row(
-        &format!("SELECT COUNT(*) FROM logs WHERE level IN ({levels})"),
-        [],
+        "SELECT COUNT(*) FROM logs WHERE level = ?1",
+        params![level],
         |row| row.get(0),
     )?;
     if count <= max as i64 {
         return Ok(0);
     }
-    conn.execute(&format!("DELETE FROM logs WHERE level IN ({levels}) AND id NOT IN (SELECT id FROM logs WHERE level IN ({levels}) ORDER BY id DESC LIMIT ?1)"), params![max as i64])
+    let keep_offset = max.saturating_sub(1) as i64;
+    let cutoff_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM logs WHERE level = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2",
+            params![level, keep_offset],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(cutoff_id) = cutoff_id else {
+        return Ok(0);
+    };
+    conn.execute(
+        "DELETE FROM logs WHERE level = ?1 AND id < ?2",
+        params![level, cutoff_id],
+    )
 }
 
 pub(super) fn delete_by_ids(conn: &Connection, ids: &[u64]) -> rusqlite::Result<usize> {

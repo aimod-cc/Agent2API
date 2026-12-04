@@ -215,6 +215,9 @@ impl Context {
                         Some("static") => script::resolve_proxy(&json!({ "config": record["proxy"]["config"] }))?,
                         _ => Value::Null,
                     };
+                    if record["proxy"]["state"] == "static" && record["proxy"]["config"]["source"] == "direct" {
+                        self.proxy_direct_override = true;
+                    }
                     self.system_proxy_when_unset &= record["proxy"]["state"] == "unset";
                     self.proxy_selected = true;
                 }
@@ -351,7 +354,14 @@ impl Context {
                 let url = params["url"].as_str().ok_or_else(||
                     proto::WireError::with_code("公共图片下载地址必须是文本", "bad_params"))?;
                 let ordinary = super::managed_task::OrdinaryPolicy::from_options(&self.shared.options)?;
-                self.blobs.fetch_public(url, ordinary).await
+                let account_proxy = crate::server::core::proxies::ResolvedProxy::from_json(&self.proxy)
+                    .map_err(|reason| super::error(format!("账号代理配置不可用，无法下载公共图片：{reason}")))?;
+                let egress = super::resource_fetch::Egress {
+                    account_proxy,
+                    direct_override: self.proxy_direct_override,
+                    system_proxy_when_unset: self.system_proxy_when_unset,
+                };
+                self.blobs.fetch_public(url, ordinary, &egress).await
             }
             "resource.create" | "resource.append" | "resource.seal" | "resource.read" | "resource.remove" => {
                 self.permission("resources.v1")?;

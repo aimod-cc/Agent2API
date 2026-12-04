@@ -89,6 +89,7 @@ pub fn is_domestic_cn_provider(provider_id: &str) -> bool {
             | "baidu-qianfan"
             | "stepfun-cn"
             | "tencent-tokenhub-cn"
+            | "siliconflow-cn"
             | "huawei-maas"
             | "iflytek"
             | "sensenova"
@@ -116,6 +117,7 @@ pub fn is_domestic_cn_provider(provider_id: &str) -> bool {
             | "moonshot-cn"
             | "stepfun-cn"
             | "tencent-tokenhub-cn"
+            | "siliconflow-cn"
             | "sensenova"
     ) {
         return true;

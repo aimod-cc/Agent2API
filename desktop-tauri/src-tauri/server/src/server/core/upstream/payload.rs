@@ -87,6 +87,8 @@ pub(super) struct ProviderContext<'a> {
     /// 客户端是否要流式（决定成功后的形态：SSE 透传 or 聚合）
     pub stream: bool,
     pub images: Option<crate::server::core::providers::images::ImageOperation>,
+    pub embeddings: bool,
+    pub rerank: bool,
     /// 客户端入站请求头（适配器契约的一部分；本期实现不读）
     pub client_headers: &'a HeaderMap,
     /// usage / 尝试次数旁路槽
@@ -207,7 +209,7 @@ pub(super) async fn send_body<'a>(
     account: Option<&Value>,
     degraded: bool,
 ) -> Result<SendBody<'a>, crate::server::errors::GatewayError> {
-    if ctx.images.is_some() {
+    if ctx.images.is_some() || ctx.embeddings || ctx.rerank {
         let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("");
         let wire = crate::server::core::providers::catalog::wire_target_for_provider(
             requested, provider_id, account,

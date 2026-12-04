@@ -49,7 +49,10 @@ pub(super) fn snapshot(store: &AccountStore, ids: &[String]) -> Value {
     }
     let wanted = ids.iter().map(String::as_str).collect::<HashSet<_>>();
     let queries = usage_query::jobs::states(store).into_iter().filter(|query| query["id"].as_str().is_some_and(|id| wanted.contains(id))).collect::<Vec<_>>();
+    let daily_burn = crate::server::core::daily_credit_burn::snapshot_for_ids(ids, now);
+    let daily_burn_rev = crate::server::core::daily_credit_burn::revision();
     json!({ "at": at, "queries": queries, "results": results, "skipped": 0, "tokenAt": now,
-        "tokenUsage": token_usage, "limiterStates": states, "quotaSources": quotas, "limiterModels": models,
+        "tokenUsage": token_usage, "dailyBurn": daily_burn, "dailyBurnRev": daily_burn_rev,
+        "limiterStates": states, "quotaSources": quotas, "limiterModels": models,
         "listLimited": limited, "partial": true })
 }

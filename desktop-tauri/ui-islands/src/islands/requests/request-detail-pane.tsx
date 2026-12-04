@@ -19,7 +19,8 @@ import type { ReplayRow, RouteDecision } from '../routing-types'
 import { numberText } from '../accounts-shared'
 import { ClientIcon, ProviderIcon } from './request-brand'
 import { formatModelWithReasoning } from './request-cells'
-import { measureRequestSpeed, speedDetailHint } from './request-speed'
+import { measureRequestSpeed, resolveStreamState, speedDetailHint } from './request-speed'
+import { RequestTimingWaterfall } from './request-timing-waterfall'
 import { privacyActionLabel, privacyKindLabel } from '../settings-privacy-model'
 
 export type AttemptDetail = {
@@ -51,6 +52,7 @@ export type RequestRow = {
   reasoningTokens?: unknown
   decodeTokens?: unknown
   decodeMs?: unknown
+  decodeStatus?: unknown
   attempts?: unknown
   promptTokens?: unknown
   completionTokens?: unknown
@@ -483,11 +485,15 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
   const privacyHits = Array.isArray(row.privacyHits) ? row.privacyHits : []
   const hasVision = Boolean(visionDetail(row.route))
   const hasProcessing = hits.length > 0 || privacyHits.length > 0
-  const proto = describeRequestProtocol(row.clientProtocol, row.upstreamProtocol, t)
+  const streamState = resolveStreamState(row)
+  const proto = describeRequestProtocol(row.clientProtocol, row.upstreamProtocol, t, {
+    provider: row.provider,
+    isStream: row.isStream,
+  })
   const protoTitle = proto.converted
     ? t('协议转换：{from} → {to}', { from: proto.subFullLabel, to: proto.mainFullLabel })
     : proto.mainFullLabel
-      ? t('请求协议：{protocol}', { protocol: proto.mainFullLabel })
+      ? t('请求端点：{endpoint}', { endpoint: proto.mainFullLabel })
       : ''
 
   return (
@@ -508,6 +514,11 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
               {proto.inlineText ? (
                 <Badge variant='outline' shape='tag' className='font-mono' title={protoTitle}>
                   {proto.inlineText}
+                </Badge>
+              ) : null}
+              {streamState !== 'unknown' ? (
+                <Badge variant={streamState === 'stream' ? 'success' : 'outline'} shape='tag'>
+                  {streamState === 'stream' ? t('流式') : t('非流式')}
                 </Badge>
               ) : null}
               {row.origin === 'local_direct' ? (
@@ -664,6 +675,8 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
           </TooltipContent>
         </Tooltip>
       </div>
+
+      <RequestTimingWaterfall row={row} />
 
       {hasVision ? (
         <div className='req-detail-group'>

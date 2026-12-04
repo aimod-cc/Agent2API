@@ -515,7 +515,12 @@ function PluginsPage(): React.ReactElement {
   }, [mutation])
   const handlePackSettings = React.useCallback((id: string) => openPackDetails(id, 'settings'), [openPackDetails])
   const handlePackAbout = React.useCallback((id: string) => openPackDetails(id, 'about'), [openPackDetails])
-  const thirdParty = useThirdPartyWasmController({ mounted, onStarted: trackInstall })
+  const thirdParty = useThirdPartyWasmController({
+    mounted,
+    onStarted: trackInstall,
+    onTaskPluginInstalled,
+    onCollectorInstalled,
+  })
 
   const handleInstallStore = React.useCallback((item: StorePlugin) => {
     if (!thirdParty.installStoreItem(item)) void start(item.id, false)
@@ -723,6 +728,7 @@ function PluginsPage(): React.ReactElement {
         onOpenStoreDetails={handleOpenStoreDetails}
         onShowStoreNotes={handleShowStoreNotes}
         onTaskNotify={handleTaskNotify}
+        onPrepareThirdParty={thirdParty.prepare}
         onOpenScheduledPage={handleOpenScheduledPage}
         onScrollToTop={scrollListToTop}
       />
@@ -740,6 +746,8 @@ function PluginsPage(): React.ReactElement {
       installTab={installTab}
       installTabRequest={installTabRequest}
       onStartedThirdParty={trackInstall}
+      onTaskPluginInstalled={onTaskPluginInstalled}
+      onCollectorInstalled={onCollectorInstalled}
       batch={batch}
       missing={missing}
       missingOpen={missingOpen}

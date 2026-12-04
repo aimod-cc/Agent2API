@@ -1147,6 +1147,8 @@ pub fn gateway_router(state: ServerState) -> Router {
         )
         .route("/v1/images/generations", post(api::images::generations))
         .route("/v1/images/edits", post(api::images::edits))
+        .route("/v1/embeddings", post(api::embeddings::create))
+        .route("/v1/rerank", post(api::rerank::create))
         // 工具服务的既有协议入口：/skill 与 /mcp 不在 /v1 也不在 /api 下，
         // `require_api_key` 对它们不做任何判定（见该中间件的分支），所以鉴权
         // 必须由 handler 自己做 —— 这正是 `api::tool_runtime` 的做法。

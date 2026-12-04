@@ -56,7 +56,21 @@ fn manifest(provider: &str) -> Vec<Value> {
             .cloned()
             .unwrap_or_default()
             .into_iter()
-            .map(|item| custom_providers::enrich_model(&item).0)
+            .map(|item| {
+                let mut enriched = custom_providers::enrich_model(&item).0;
+                let id = model_id(&enriched);
+                let effective = custom_providers::effective_protocol_of_provider(&owner, Some(&id));
+                if effective == custom_providers::PROTOCOL_EMBEDDINGS {
+                    if let Some(map) = enriched.as_object_mut() {
+                        map.insert("kind".into(), Value::String("embedding".into()));
+                    }
+                } else if effective == custom_providers::PROTOCOL_RERANK {
+                    if let Some(map) = enriched.as_object_mut() {
+                        map.insert("kind".into(), Value::String("rerank".into()));
+                    }
+                }
+                enriched
+            })
             .collect()
     } else { providers::catalog::manifest_for_provider(provider) }
 }
@@ -79,7 +93,12 @@ pub fn choices(store: &AccountStore) -> Vec<Value> {
         for item in models {
             let model = model_id(&item);
             if model.is_empty() || !seen.insert(model.to_ascii_lowercase()) { continue; }
-            if providers::images::model_is_image(&item) { continue; }
+            if providers::images::model_is_image(&item)
+                || providers::embeddings::model_is_embedding(&item)
+                || providers::rerank::model_is_rerank(&item)
+            {
+                continue;
+            }
             result.push(json!({ "provider": provider, "providerLabel": providers::label_of(&provider), "model": model,
                 "name": item.get("name").and_then(Value::as_str).unwrap_or(&model), "capabilities": capability::effective(&item),
                 "accountCount": accounts.accounts.iter().filter(|account| routing::provider_of(account) == provider).count() }));
@@ -181,6 +200,12 @@ fn member_block_reason(
     if providers::images::model_is_image(item) {
         return Some("生图模型不能用于对话路由".to_string());
     }
+    if providers::embeddings::model_is_embedding(item) {
+        return Some("嵌入模型不能用于对话路由".to_string());
+    }
+    if providers::rerank::model_is_rerank(item) {
+        return Some("重排模型不能用于对话路由".to_string());
+    }
     if !model_is_enabled {
         // 模型管理里的「启用 / 映射」开关与自定义模型启停开关控制全局可见性；
         // 关掉后路由组也不应继续转发，同时保留成员配置便于随时重新打开。
@@ -274,6 +299,8 @@ pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accoun
         let previous = old.and_then(|group| group.members.iter().find(|item| item.id == member.id && item.provider == member.provider && item.model == member.model));
         match catalog_model(&member.provider, &member.model) {
             Some(item) if providers::images::model_is_image(&item) => return Err("对话路由组不能加入生图模型".into()),
+            Some(item) if providers::embeddings::model_is_embedding(&item) => return Err("对话路由组不能加入嵌入模型".into()),
+            Some(item) if providers::rerank::model_is_rerank(&item) => return Err("对话路由组不能加入重排模型".into()),
             None if previous.is_none() => return Err(format!("提供商中找不到模型 {}，请刷新后重试", member.model)),
             _ => {},
         }
@@ -303,7 +330,13 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
                 member.accounts.iter().any(|id| accounts.accounts.iter().any(|account| routing::account_id(account) == Some(id)
                     && routing::provider_of(account) == member.provider && account.get("enabled") != Some(&Value::Bool(false))))
             })
-            .filter_map(|member| catalog_model(&member.provider, &member.model)).filter(|item| !providers::images::model_is_image(item)).collect();
+            .filter_map(|member| catalog_model(&member.provider, &member.model))
+            .filter(|item| {
+                !providers::images::model_is_image(item)
+                    && !providers::embeddings::model_is_embedding(item)
+                    && !providers::rerank::model_is_rerank(item)
+            })
+            .collect();
         if members.is_empty() { continue; }
         let mut item = json!({ "id": group.model, "name": group.name, "object": "model", "owned_by": "routing-group", "kind": "chat", "routing_group": true });
         for (key, public) in [("supportsToolCall", "supports_tool_call"), ("supportsImages", "supports_images"),
@@ -311,8 +344,16 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
             item[public] = members.iter().all(|item| item.get(key).and_then(Value::as_bool) == Some(true)).into();
         }
         for (key, public) in [("maxInputTokens", "max_input_tokens"), ("maxOutputTokens", "max_output_tokens")] {
-            if members.iter().all(|item| item.get(key).and_then(Value::as_u64).is_some()) {
-                item[public] = members.iter().filter_map(|item| item.get(key).and_then(Value::as_u64)).min().map(Value::from).unwrap_or(Value::Null);
+            let values: Option<Vec<u64>> = members
+                .iter()
+                .map(|item| {
+                    item.get(key)
+                        .and_then(|value| capability::normalize_value(key, value))
+                        .and_then(|value| value.as_u64())
+                })
+                .collect();
+            if let Some(min) = values.and_then(|vals| vals.into_iter().min()) {
+                item[public] = Value::from(min);
             }
         }
         let mut modalities = vec!["text"];

@@ -93,6 +93,7 @@
   "OfficeAce 果办": "OfficeAce",
   "OpenAI 不支持当前请求来源的国家或地区，请核对软件的出网设置；浏览器授权与软件请求可能使用不同线路": "A OpenAI não oferece suporte ao país ou região de origem desta solicitação. Verifique as configurações de saída do aplicativo; a autorização no navegador e as solicitações do aplicativo podem usar rotas diferentes",
   "OpenAI 兼容填到 /v1；无需追加 /chat/completions 或 /responses": "Para OpenAI-compatível, preencha até /v1 (sem adicionar /chat/completions ou /responses)",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings 或 /rerank": "",
   "OpenAI 未接受本应用的套餐授权，请核对账号或工作区的使用权限": "A OpenAI não aceitou a autorização de uso do plano para este aplicativo. Verifique as permissões da conta ou do espaço de trabalho",
   "OpenAI 未接受本应用的注册信息，请重新发起登录": "A OpenAI não aceitou o registro deste aplicativo. Inicie o login novamente",
   "OpenAI 未接受本次请求，请查看原始响应确认原因": "A OpenAI não aceitou esta solicitação. Consulte a resposta original para identificar o motivo",
@@ -141,6 +142,7 @@
   "{name}要粘一个 JSON 对象（形如 {sample}）": "{name}: cole um objeto JSON (no formato {sample})",
   "{name}：{reason}": "{name}: {reason}",
   "{n} 个账号": "{n} contas",
+  "{n} 个账号#one": "{n} conta",
   "{n} 个账号，点击添加": "{n} contas, clique para adicionar",
   "{n} 秒后重发": "Reenviar em {n}s",
   "{seconds}s 后重发": "Reenviar em {seconds}s",
@@ -774,6 +776,11 @@
   "相同协议和地址的提供商已经存在。可以继续新建独立提供商，或明确选择已有提供商添加账号。": "Já existe um provedor com o mesmo protocolo e endereço. Crie um provedor separado ou selecione um existente para adicionar uma conta.",
   "看全部匹配": "Ver todas as correspondências",
   "短信登录失败，请重试": "Falha no login por SMS. Tente novamente.",
+  "硅基流动": "SiliconFlow",
+  "硅基流动 国内版": "SiliconFlow (China)",
+  "硅基流动 国际版": "SiliconFlow (Internacional)",
+  "硅基流动国内站（siliconflow.cn）API Key，与国际站账号及余额不互通": "Chave de API do SiliconFlow China (siliconflow.cn); contas e saldos não são compartilhados com o site Internacional",
+  "硅基流动国际站（siliconflow.com）API Key，与国内站账号及余额不互通": "Chave de API do SiliconFlow Internacional (siliconflow.com); contas e saldos não são compartilhados com o site da China",
   "确定删除自定义提供商「<strong>{name}</strong>」？将同时删除该提供商下 <strong>{count}</strong> 个账号，删除后无法恢复。": "Excluir o provedor personalizado \"<strong>{name}</strong>\"? Isso também excluirá <strong>{count}</strong> contas desse provedor; a exclusão não pode ser desfeita.",
   "确认 CodeArts 本次首次登记": "",
   "确认只发送一次。网络错误、重新登录或会话恢复后不会自动重发，也不会恢复确认勾选。": "A confirmação é enviada apenas uma vez; não reenvia nem restaura a seleção após falhas de rede ou reconexão.",
@@ -1074,6 +1081,5 @@
   "（有效期 {window}）": "(validade {window})",
   "（订阅池，模型名带 cline-pass/ 前缀，需要账号有对应订阅）。": " (pool de assinatura; nomes de modelo com o prefixo cline-pass/, e a conta precisa da assinatura correspondente).",
   "，下一次最快 {minutes} 分钟后": ", próxima tentativa em pelo menos {minutes} min",
-  "，并从 {n} 把 Key 的可用提供商里移除": ", e removido dos provedores permitidos de {n} keys",
-  "{n} 个账号#one": "{n} conta"
+  "，并从 {n} 把 Key 的可用提供商里移除": ", e removido dos provedores permitidos de {n} keys"
 }

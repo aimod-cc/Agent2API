@@ -101,6 +101,7 @@ pub async fn save_profiles(State(state): State<ServerState>, body: Bytes) -> Res
             return Ok(agents::snapshot(state.port));
         }
         let current = agents::store::load_client(def.id)?;
+        let config_path = agents::paths::detect(def).path;
         let items = payload
             .get("profiles")
             .and_then(Value::as_array)
@@ -115,13 +116,13 @@ pub async fn save_profiles(State(state): State<ServerState>, body: Bytes) -> Res
                 .iter()
                 .find(|profile| profile.id == text(item, "id"));
             let mut profile = agents::store::from_request(item, old)?;
-            agents::model_config::normalize(def, &mut profile);
+            agents::model_config::normalize_at(def, Some(&config_path), &mut profile);
             if !ids.insert(profile.id.clone()) || profile.id.is_empty() {
                 return Err("方案 ID 不能为空或重复".into());
             }
             let unchanged = old.is_some_and(|old| same_profile(old, &profile));
             if !unchanged {
-                agents::validate::profile(def, &profile)?;
+                agents::validate::profile_at(def, Some(&config_path), &profile)?;
                 agents::validate::require_gateway_url(&profile, state.port)?;
                 profile.updated_at = crate::server::logging::now_ms();
             } else if let Some(old) = old {

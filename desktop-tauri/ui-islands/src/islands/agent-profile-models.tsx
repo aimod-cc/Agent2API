@@ -7,13 +7,10 @@ import {
   Field,
   FieldLabel,
   Input,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
   Label,
   RadioGroup,
   RadioGroupItem,
+  SearchInput,
   SegmentedControl,
   cn,
 } from '@ui'
@@ -224,24 +221,13 @@ export function SplitModelsWorkspace({
               </div>
 
               <div className='agent-split-search'>
-                <InputGroup>
-                  <InputGroupInput
-                    type='search'
-                    value={search}
-                    autoComplete='off'
-                    disabled={disabled}
-                    placeholder={tab === 'group' ? t('搜索路由组名称或 ID…') : t('搜索模型名称或 ID…')}
-                    onChange={e => setSearch(e.currentTarget.value)}
-                  />
-                  <InputGroupAddon aria-hidden='true'><AgentIcon name='search' size={13} /></InputGroupAddon>
-                  {search ? (
-                    <InputGroupAddon align='inline-end'>
-                      <InputGroupButton size='icon-xs' aria-label={t('清空')} onClick={() => setSearch('')}>
-                        <AgentIcon name='x' size={11} />
-                      </InputGroupButton>
-                    </InputGroupAddon>
-                  ) : null}
-                </InputGroup>
+                <SearchInput
+                  value={search}
+                  disabled={disabled}
+                  placeholder={tab === 'group' ? t('搜索路由组名称或 ID…') : t('搜索模型名称或 ID…')}
+                  clearLabel={t('清空')}
+                  onValueChange={setSearch}
+                />
               </div>
 
               <div className='agent-split-list'>
@@ -358,6 +344,14 @@ export function SplitModelsWorkspace({
                 const isDefault = client.supportsDefault && Boolean(item.id) && item.id === draft.model
                 const expanded = expandedKey === key
                 const levels = modelLevels(client, item.reasoningLevels, draft.protocol)
+                const showContext = fields.includes('contextWindow')
+                const showOutput = fields.includes('maxOutputTokens')
+                const showTools = visibleCapabilities.includes('supportsTools')
+                const showImages = visibleCapabilities.includes('supportsImages')
+                const showReasoning = visibleCapabilities.includes('supportsReasoning')
+                  || (client.supportsEffort && (item.supportsReasoning != null || levels.length > 0))
+                const showSummary = (isGroup && known?.memberCount != null)
+                  || showContext || showOutput || showTools || showImages || showReasoning
 
                 return (
                   <div key={key} className={cn('agent-selected-card', isDefault && 'is-default')}>
@@ -377,22 +371,24 @@ export function SplitModelsWorkspace({
                             <span className='min-w-0 max-w-full truncate text-[11.5px] text-muted-foreground'>{item.name}</span>
                           ) : null}
                         </div>
-                        <div className='mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground'>
-                          {isGroup && known?.memberCount != null ? (
-                            <span>
-                              {t('{n} 个成员模型', { n: known.memberCount })}
-                              {item.contextWindow != null ? ` · ${t('上下文')} ${formatTokenCount(item.contextWindow)}` : ''}
-                            </span>
-                          ) : (
-                            <>
-                              <span>{t('上下文')} <strong className='font-medium text-foreground'>{formatTokenCount(item.contextWindow)}</strong></span>
-                              {!legacyKimi ? <span>{t('输出')} <strong className='font-medium text-foreground'>{formatTokenCount(item.maxOutputTokens)}</strong></span> : null}
-                              <span>{t('工具')} <strong className={item.supportsTools ? 'text-success' : 'text-subtle'}>{item.supportsTools ? '✓' : item.supportsTools === false ? '✕' : '—'}</strong></span>
-                              <span>{t('图片')} <strong className={item.supportsImages ? 'text-success' : 'text-subtle'}>{item.supportsImages ? '✓' : item.supportsImages === false ? '✕' : '—'}</strong></span>
-                              <span>{t('思考')} <strong className={item.supportsReasoning ? 'text-success' : 'text-subtle'}>{item.supportsReasoning ? '✓' : item.supportsReasoning === false ? '✕' : '—'}</strong></span>
-                            </>
-                          )}
-                        </div>
+                        {showSummary ? (
+                          <div className='mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground'>
+                            {isGroup && known?.memberCount != null ? (
+                              <span>
+                                {t('{n} 个成员模型', { n: known.memberCount })}
+                                {showContext && item.contextWindow != null ? ` · ${t('上下文')} ${formatTokenCount(item.contextWindow)}` : ''}
+                              </span>
+                            ) : (
+                              <>
+                                {showContext ? <span>{t('上下文')} <strong className='font-medium text-foreground'>{formatTokenCount(item.contextWindow)}</strong></span> : null}
+                                {showOutput ? <span>{t('输出')} <strong className='font-medium text-foreground'>{formatTokenCount(item.maxOutputTokens)}</strong></span> : null}
+                                {showTools ? <span>{t('工具')} <strong className={item.supportsTools ? 'text-success' : 'text-subtle'}>{item.supportsTools ? '✓' : item.supportsTools === false ? '✕' : '—'}</strong></span> : null}
+                                {showImages ? <span>{t('图片')} <strong className={item.supportsImages ? 'text-success' : 'text-subtle'}>{item.supportsImages ? '✓' : item.supportsImages === false ? '✕' : '—'}</strong></span> : null}
+                                {showReasoning ? <span>{t('思考')} <strong className={item.supportsReasoning ? 'text-success' : 'text-subtle'}>{item.supportsReasoning ? '✓' : item.supportsReasoning === false ? '✕' : '—'}</strong></span> : null}
+                              </>
+                            )}
+                          </div>
+                        ) : null}
                       </button>
 
                       <div className='flex shrink-0 items-center gap-1'>
@@ -627,17 +623,14 @@ export function SingleModelWorkspace({
             setSearch('')
           }}
         />
-        <InputGroup className='ml-auto w-[260px]'>
-          <InputGroupInput
-            type='search'
-            value={search}
-            autoComplete='off'
-            disabled={disabled}
-            placeholder={tab === 'group' ? t('搜索路由组…') : t('搜索模型…')}
-            onChange={e => setSearch(e.currentTarget.value)}
-          />
-          <InputGroupAddon aria-hidden='true'><AgentIcon name='search' size={13} /></InputGroupAddon>
-        </InputGroup>
+        <SearchInput
+          className='ml-auto w-[260px]'
+          value={search}
+          disabled={disabled}
+          placeholder={tab === 'group' ? t('搜索路由组…') : t('搜索模型…')}
+          clearLabel={t('清空')}
+          onValueChange={setSearch}
+        />
       </div>
 
       <RadioGroup

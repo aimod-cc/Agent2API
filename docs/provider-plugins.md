@@ -294,13 +294,22 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
    - 在 GitHub 仓库 Topics 添加 **`agent2api-plugin`**，官网后台定时扫描通过校验后即自动上架。
 2. **自定义插件源或仓库直装**
    - 用户也可直接在客户端 **「插件 → 更多操作 → 从 GitHub 仓库安装沙箱插件…」** 输入 `owner/repo` 直装；
-   - 或按 [插件开发总览](./plugin-development.md) 中的 `schemaVersion: 1` 格式托管 JSON 目录供团队订阅。
+   - 或按 [插件开发总览](./plugin-development.md) 中的 `schemaVersion: 2`（向下兼容 `schemaVersion: 1`）格式托管 JSON 目录供团队订阅。
 
 ---
 
 ## 六、协议变更记录
 
 每次调整插件协议、宿主能力或体积 / 资源上限，都在这里记录「变了什么、从哪个版本起生效、旧插件怎么办」。
+
+### 2026-12（3.6.2-beta.2 之后）：社区目录与自定义插件源全面支持三类插件
+
+- **变更内容**
+  - `#agent2api-plugin` 社区自动收录与自定义插件源目录升级为 `schemaVersion: 2`（主清单 `community-plugins.json`），同时覆盖提供商（`agent` / `web`）、定时任务（`scheduled_task`）与本机直连采集（`local_collector`）。
+  - 为保障旧版本客户端兼容性，原 `community-wasm.json`（`schemaVersion: 1`）继续保留并仅提供提供商插件。
+- **生效版本**：主程序 `3.6.2-beta.2` 之后的发布版本及同步更新的社区巡检服务。
+- **兼容性与迁移**
+  - **既有第三方提供商插件与 `schemaVersion: 1` 自定义插件源 100% 向后兼容**，仓库结构、构建命令与清单字段无需任何修改。
 
 ### 2026-11：单条消息上限由 16 MiB 提到 128 MiB
 

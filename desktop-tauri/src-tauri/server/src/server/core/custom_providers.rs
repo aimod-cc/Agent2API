@@ -111,9 +111,19 @@ pub const PROTOCOL_CHAT_COMPLETIONS: &str = "chat_completions";
 pub const PROTOCOL_RESPONSES: &str = "responses";
 /// 协议枚举：Anthropic Messages
 pub const PROTOCOL_ANTHROPIC: &str = "anthropic";
+/// 协议枚举：OpenAI Embeddings
+pub const PROTOCOL_EMBEDDINGS: &str = "embeddings";
+/// 协议枚举：Rerank（Cohere / Jina / SiliconFlow /v1/rerank）
+pub const PROTOCOL_RERANK: &str = "rerank";
 
 /// 全部合法协议（校验用；顺序即错误文案与前端下拉的顺序）
-pub const PROTOCOLS: &[&str] = &[PROTOCOL_CHAT_COMPLETIONS, PROTOCOL_RESPONSES, PROTOCOL_ANTHROPIC];
+pub const PROTOCOLS: &[&str] = &[
+    PROTOCOL_CHAT_COMPLETIONS,
+    PROTOCOL_RESPONSES,
+    PROTOCOL_ANTHROPIC,
+    PROTOCOL_EMBEDDINGS,
+    PROTOCOL_RERANK,
+];
 
 /// 展示名长度上限（字符数；1~64 是契约）
 const MAX_NAME_CHARS: usize = 64;
@@ -666,7 +676,7 @@ pub fn protocol_of(id: &str) -> Option<String> {
     })
 }
 
-/// 针对已知多协议混合提供商（如 OpenCode Go），按模型 ID 推导默认推荐协议。
+/// 针对已知多协议混合提供商（如 OpenCode Go）及嵌入模型命名，按模型 ID 推导默认推荐协议。
 pub fn infer_preset_model_protocol(provider: &Value, model_id: &str) -> Option<&'static str> {
     let is_opencode_go = provider
         .get("presetKey")
@@ -676,23 +686,34 @@ pub fn infer_preset_model_protocol(provider: &Value, model_id: &str) -> Option<&
             .get("baseUrl")
             .and_then(Value::as_str)
             .is_some_and(is_opencode_go_endpoint);
-    if !is_opencode_go {
-        return None;
+    if is_opencode_go {
+        let trimmed = model_id.trim();
+        let bare = trimmed.rsplit('/').next().unwrap_or(trimmed).to_ascii_lowercase();
+        if bare.starts_with("claude") {
+            return Some(PROTOCOL_ANTHROPIC);
+        } else if bare.starts_with("gpt-")
+            || bare.starts_with("o1")
+            || bare.starts_with("o3")
+            || bare.starts_with("o4")
+            || bare.starts_with("codex")
+        {
+            return Some(PROTOCOL_RESPONSES);
+        }
     }
-    let trimmed = model_id.trim();
-    let bare = trimmed.rsplit('/').next().unwrap_or(trimmed).to_ascii_lowercase();
-    if bare.starts_with("claude") {
-        Some(PROTOCOL_ANTHROPIC)
-    } else if bare.starts_with("gpt-")
-        || bare.starts_with("o1")
-        || bare.starts_with("o3")
-        || bare.starts_with("o4")
-        || bare.starts_with("codex")
-    {
-        Some(PROTOCOL_RESPONSES)
-    } else {
-        None
+    let default_protocol = provider
+        .get("protocol")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or(PROTOCOL_CHAT_COMPLETIONS);
+    if default_protocol != PROTOCOL_ANTHROPIC {
+        if crate::server::core::providers::rerank::looks_like_rerank_model(model_id) {
+            return Some(PROTOCOL_RERANK);
+        }
+        if crate::server::core::providers::embeddings::looks_like_embedding_model(model_id) {
+            return Some(PROTOCOL_EMBEDDINGS);
+        }
     }
+    None
 }
 
 /// 解析某个自定义提供商在指定请求模型下的**实际生效协议**：

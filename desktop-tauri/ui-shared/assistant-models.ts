@@ -10,7 +10,14 @@ export function modelOptionsFrom(publicModels: unknown[]): ModelOption[] {
   for (const value of publicModels) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) continue
     const item = value as Record<string, unknown>
-    if (item.kind === 'image' || item.supports_image_generation === true) continue
+    if (
+      item.kind === 'image'
+      || item.supports_image_generation === true
+      || item.kind === 'embedding'
+      || item.supports_embeddings === true
+      || item.kind === 'rerank'
+      || item.supports_rerank === true
+    ) continue
     const name = typeof item.id === 'string' ? item.id.trim() : ''
     const key = name.toLowerCase()
     if (!name || seen.has(key)) continue

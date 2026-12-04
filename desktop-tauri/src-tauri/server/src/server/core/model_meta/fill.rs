@@ -29,6 +29,7 @@
 use serde_json::{json, Map, Value};
 
 use super::snapshot::{self, Record};
+use crate::server::core::capability;
 
 /// 六键与 models.dev 字段的对应关系（顺序与 `capability::KEYS` 一致）。
 ///
@@ -84,12 +85,17 @@ pub fn apply(item: &mut Value) {
                 }
             }
             for (key, pick) in TOKEN_BRIDGE {
-                match object.get(key) {
-                    Some(value) if !value.is_null() => {
+                match object.get(key).and_then(|value| capability::normalize_value(key, value)) {
+                    Some(normalized) => {
+                        object.insert(key.to_string(), normalized);
                         sources.insert(key.to_string(), json!("upstream"));
                     }
-                    _ => {
-                        if let Some(number) = pick(record) {
+                    None => {
+                        // 上游把未知上限写成 0 等无效值时按未声明处理，避免脏值阻断后续补全与下游校验。
+                        if object.get(key).is_some_and(|value| !value.is_null()) {
+                            object.remove(key);
+                        }
+                        if let Some(number) = pick(record).filter(|&n| n >= 1 && (n as f64) <= capability::MAX_TOKEN_VALUE) {
                             object.insert(key.to_string(), Value::from(number));
                             sources.insert(key.to_string(), json!("modelsdev"));
                         }
@@ -97,12 +103,25 @@ pub fn apply(item: &mut Value) {
                 }
             }
         }
-    } else if let Some(object) = item.as_object() {
+    } else if let Some(object) = item.as_object_mut() {
         // 没收录也要把上游声明记下来：管理页据此说明「这个值来自上游」，
-        // 而不是显示成「没数据」。
-        for key in BOOL_BRIDGE.iter().map(|(key, _)| *key).chain(TOKEN_BRIDGE.iter().map(|(key, _)| *key)) {
+        // 而不是显示成「没数据」；同时清掉上游传来的 0 等无效 Token 上限。
+        for (key, _) in BOOL_BRIDGE {
             if object.get(key).is_some_and(|value| !value.is_null()) {
                 sources.insert(key.to_string(), json!("upstream"));
+            }
+        }
+        for (key, _) in TOKEN_BRIDGE {
+            match object.get(key).and_then(|value| capability::normalize_value(key, value)) {
+                Some(normalized) => {
+                    object.insert(key.to_string(), normalized);
+                    sources.insert(key.to_string(), json!("upstream"));
+                }
+                None => {
+                    if object.get(key).is_some_and(|value| !value.is_null()) {
+                        object.remove(key);
+                    }
+                }
             }
         }
     }
@@ -259,5 +278,32 @@ mod tests {
             json!(["none", "low", "medium", "high", "xhigh"])
         );
         assert_eq!(undeclared["reasoningSource"], json!("modelsdev"));
+    }
+
+    #[test]
+    fn treats_zero_token_limits_as_undeclared() {
+        let mut known = json!({
+            "id": "mimo-v2.6-flash",
+            "maxInputTokens": 1_048_576,
+            "maxOutputTokens": 0
+        });
+        apply(&mut known);
+        assert_eq!(known["maxInputTokens"], json!(1_048_576));
+        assert_eq!(known["capSources"]["maxInputTokens"], json!("upstream"));
+        assert!(
+            known.get("maxOutputTokens").and_then(Value::as_u64).is_none_or(|v| v >= 1),
+            "已知模型的 0 输出上限应被清掉或由 models.dev 补全: {known}"
+        );
+
+        let mut unknown = json!({
+            "id": "unlisted-custom-model-zero-output-test",
+            "maxInputTokens": 1_048_576,
+            "maxOutputTokens": 0
+        });
+        apply(&mut unknown);
+        assert_eq!(unknown["maxInputTokens"], json!(1_048_576));
+        assert!(unknown.get("maxOutputTokens").is_none());
+        assert_eq!(unknown["capSources"]["maxInputTokens"], json!("upstream"));
+        assert!(unknown["capSources"].get("maxOutputTokens").is_none());
     }
 }

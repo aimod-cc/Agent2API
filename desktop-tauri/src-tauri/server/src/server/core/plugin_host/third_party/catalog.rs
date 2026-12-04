@@ -4,276 +4,26 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
-use crate::server::core::plugin_host::{
-    install::PackInstallSource,
-    packages::MAX_PACK_BYTES,
-    settings, wasm, PackSupportState, PackSummary,
+use crate::server::core::{
+    plugin_host::{install::PackInstallSource, packages::MAX_PACK_BYTES, settings, wasm, PackSupportState, PackSummary},
+    task_plugins::types as task_types,
+    task_state::{self, Claim, ManualBackoff},
+    update::{compare_versions, website},
 };
-use crate::server::core::task_state::{self, Claim, ManualBackoff};
-use crate::server::core::update::{compare_versions, website};
 use crate::server::logging;
 
 use super::net;
+use super::normalize::{normalize_plugin_item, valid_sha256};
 use super::sources::{self, CustomPluginSource};
 
 const COMMUNITY_KEY: &str = "pluginCommunityWasmCatalog";
 const CATALOG_INTERVAL_MS: i64 = 30 * 60_000;
 const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CATALOG_PLUGINS: usize = 200;
+const MAX_TASK_ZIP_BYTES: u64 = 2 * 1024 * 1024;
 
 pub(super) fn custom_source_key(id: &str) -> String {
     format!("pluginCustomSource:{id}")
-}
-
-fn valid_pack_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-}
-
-fn valid_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
-fn pick_release_for_channels(
-    item: &Value,
-    channels: crate::server::config::UpdateChannels,
-) -> Option<(String, String, bool, String, String, String, Value)> {
-    let mut candidates = Vec::new();
-    if let Some(releases) = item.get("releases").and_then(Value::as_array) {
-        for rel in releases {
-            let Some(version) = rel.get("version").and_then(Value::as_str) else { continue };
-            if compare_versions(version, version).is_none() { continue; }
-            let prerelease = rel.get("prerelease").and_then(Value::as_bool).unwrap_or(false)
-                || version.contains('-');
-            let Some(asset) = rel.get("asset").filter(|value| value.is_object()) else { continue };
-            candidates.push((
-                version.to_string(),
-                rel.get("tag").and_then(Value::as_str).unwrap_or("").to_string(),
-                prerelease,
-                rel.get("publishedAt").and_then(Value::as_str).unwrap_or("").to_string(),
-                rel.get("notes").and_then(Value::as_str).unwrap_or("").chars().take(8000).collect::<String>(),
-                rel.get("page").and_then(Value::as_str).unwrap_or("").to_string(),
-                asset.clone(),
-            ));
-        }
-    }
-    if candidates.is_empty() {
-        if let (Some(version), Some(asset)) = (
-            item.get("version").and_then(Value::as_str),
-            item.get("asset").filter(|value| value.is_object()),
-        ) {
-            if compare_versions(version, version).is_some() {
-                let prerelease = item.get("prerelease").and_then(Value::as_bool).unwrap_or(false)
-                    || version.contains('-');
-                candidates.push((
-                    version.to_string(),
-                    item.get("tag").and_then(Value::as_str).unwrap_or("").to_string(),
-                    prerelease,
-                    item.get("publishedAt").and_then(Value::as_str).unwrap_or("").to_string(),
-                    item.get("notes").and_then(Value::as_str).unwrap_or("").chars().take(8000).collect::<String>(),
-                    item.get("page").and_then(Value::as_str).unwrap_or("").to_string(),
-                    asset.clone(),
-                ));
-            }
-        }
-    }
-    let mut best: Option<(String, String, bool, String, String, String, Value)> = None;
-    for candidate in candidates {
-        if !channels.accepts(candidate.2) {
-            continue;
-        }
-        if best
-            .as_ref()
-            .is_none_or(|prev| compare_versions(&candidate.0, &prev.0) == Some(1))
-        {
-            best = Some(candidate);
-        }
-    }
-    best
-}
-
-fn normalize_plugin_item(
-    item: &Value,
-    source_kind: &str,
-    source_id: Option<&str>,
-    source_name: Option<&str>,
-    channels: crate::server::config::UpdateChannels,
-) -> Option<Value> {
-    let id = item.get("id").and_then(Value::as_str)?.trim();
-    if !valid_pack_id(id) {
-        return None;
-    }
-    let name = item
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(id);
-    let description = item
-        .get("description")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .chars()
-        .take(500)
-        .collect::<String>();
-    let protocol = item.get("protocol").and_then(Value::as_u64).unwrap_or(1) as u32;
-    let abi = item.get("abi").and_then(Value::as_u64).unwrap_or(1) as u32;
-    let category = match item.get("category").and_then(Value::as_str) {
-        Some("web") => "web",
-        _ => "agent",
-    };
-    let repository = item
-        .get("repository")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let homepage = item
-        .get("homepage")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| net::validate_public_https_url(value).is_ok())
-        .map(str::to_string)
-        .or_else(|| repository.as_ref().map(|repo| format!("https://github.com/{repo}")));
-    let icon = item
-        .get("icon")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| net::validate_public_https_url(value).is_ok())
-        .map(str::to_string);
-    let origins: Vec<String> = item
-        .get("origins")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .filter(|value| net::validate_public_https_url(value).is_ok())
-                .map(str::to_string)
-                .take(64)
-                .collect()
-        })
-        .unwrap_or_default();
-    let requires: Vec<String> = item
-        .get("requires")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .take(64)
-                .collect()
-        })
-        .unwrap_or_default();
-    let providers = item
-        .get("providers")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    let picked = pick_release_for_channels(item, channels);
-    let mut platforms = Vec::new();
-    let (version, tag, prerelease, published_at, notes, page, mut error, mut reason) =
-        if let Some((ver, tag, pre, pub_at, notes, page, asset)) = picked {
-            let target = asset
-                .get("target")
-                .and_then(Value::as_str)
-                .unwrap_or(wasm::manifest::TARGET);
-            let url = asset.get("url").and_then(Value::as_str).unwrap_or("");
-            let size = asset.get("size").and_then(Value::as_u64).unwrap_or(0);
-            let sha256 = asset
-                .get("sha256")
-                .and_then(Value::as_str)
-                .filter(|digest| valid_sha256(digest))
-                .map(|digest| digest.to_ascii_lowercase());
-            let url_ok = if source_kind == "community_wasm" {
-                website::community_wasm_download_url(url)
-            } else {
-                net::validate_public_https_url(url).is_ok()
-            };
-            if target == wasm::manifest::TARGET && url_ok && size <= MAX_PACK_BYTES as u64 {
-                platforms.push(json!({
-                    "target": wasm::manifest::TARGET,
-                    "url": url,
-                    "size": size,
-                    "sha256": sha256,
-                    "current": true,
-                    "requireSigned": false,
-                }));
-            }
-            let page_safe = (!page.is_empty() && net::validate_public_https_url(&page).is_ok())
-                .then_some(page)
-                .or_else(|| homepage.clone())
-                .unwrap_or_default();
-            (
-                Some(ver),
-                tag,
-                pre,
-                pub_at,
-                notes,
-                page_safe,
-                false,
-                None::<String>,
-            )
-        } else {
-            (
-                None,
-                String::new(),
-                false,
-                String::new(),
-                String::new(),
-                homepage.clone().unwrap_or_default(),
-                false,
-                Some("当前通道暂无可安装的版本".to_string()),
-            )
-        };
-
-    if protocol != agent2api_provider_protocol::PROTOCOL_VERSION {
-        error = true;
-        reason = Some(format!(
-            "插件要求协议 {protocol}，当前网关支持 {}",
-            agent2api_provider_protocol::PROTOCOL_VERSION
-        ));
-    } else if abi != wasm::manifest::ABI {
-        error = true;
-        reason = Some(format!("插件要求沙箱接口 {abi}，当前支持 {}", wasm::manifest::ABI));
-    } else if version.is_some() && platforms.is_empty() {
-        error = true;
-        reason = Some("插件下载地址无效或缺少合规的沙箱安装包".to_string());
-    }
-
-    Some(json!({
-        "id": id,
-        "name": name,
-        "description": description,
-        "category": category,
-        "protocol": protocol,
-        "abi": abi,
-        "providers": providers,
-        "origins": origins,
-        "requires": requires,
-        "verified": item.get("verified").and_then(Value::as_bool).unwrap_or(false),
-        "repository": repository,
-        "homepage": homepage,
-        "icon": icon,
-        "stars": item.get("stars").and_then(Value::as_u64).unwrap_or(0),
-        "downloads": item.get("downloads").and_then(Value::as_u64).unwrap_or(0),
-        "version": version,
-        "tag": tag,
-        "prerelease": prerelease,
-        "publishedAt": published_at,
-        "notes": notes,
-        "page": page,
-        "platforms": platforms,
-        "requireSigned": false,
-        "sourceKind": source_kind,
-        "sourceId": source_id,
-        "sourceName": source_name,
-        "error": error,
-        "reason": reason,
-    }))
 }
 
 fn parse_catalog_document(
@@ -286,8 +36,8 @@ fn parse_catalog_document(
         .get("schemaVersion")
         .or_else(|| doc.get("schema"))
         .and_then(Value::as_u64);
-    if schema != Some(1) {
-        return Err("插件目录格式版本不受支持（需要 schemaVersion: 1）".to_string());
+    if !matches!(schema, Some(1 | 2)) {
+        return Err("插件目录格式版本不受支持（需要 schemaVersion: 1 或 2）".to_string());
     }
     let enabled = doc.get("enabled").and_then(Value::as_bool).unwrap_or(true);
     let raw_plugins = doc
@@ -391,18 +141,26 @@ pub async fn refresh_community_wasm(manual: bool) -> Result<Value, String> {
         Claim::Acquired(guard) => guard,
         Claim::Deferred(_) => return Ok(community_snapshot()),
     };
-    let fetched = website::fetch_json_with_fallback(
-        website::CDN_COMMUNITY_WASM_CATALOG_URL,
-        website::API_COMMUNITY_WASM_CATALOG_URL,
+    let mut fetched = website::fetch_json_with_fallback(
+        website::CDN_COMMUNITY_PLUGINS_CATALOG_URL,
+        website::API_COMMUNITY_PLUGINS_CATALOG_URL,
         25_000,
     )
     .await;
+    if fetched.as_ref().is_ok_and(|resp| resp.status.as_u16() == 404) {
+        fetched = website::fetch_json_with_fallback(
+            website::CDN_COMMUNITY_WASM_CATALOG_URL,
+            website::API_COMMUNITY_WASM_CATALOG_URL,
+            25_000,
+        )
+        .await;
+    }
     match fetched {
         Ok(resp) if resp.status.is_success() => {
             match parse_catalog_document(&resp.value, "community_wasm", None, Some("Agent2API 社区")) {
                 Ok((enabled, plugins)) => {
                     let stored = json!({ "enabled": enabled, "plugins": plugins, "updatedAt": logging::now_ms() });
-                    let _ = guard.finish(true, "社区沙箱插件目录已刷新".to_string(), Some(stored), 0, CATALOG_INTERVAL_MS);
+                    let _ = guard.finish(true, "社区插件目录已刷新".to_string(), Some(stored), 0, CATALOG_INTERVAL_MS);
                     Ok(community_snapshot())
                 }
                 Err(error) => {
@@ -414,11 +172,11 @@ pub async fn refresh_community_wasm(manual: bool) -> Result<Value, String> {
         }
         Ok(resp) if resp.status.as_u16() == 404 => {
             let stored = json!({ "enabled": true, "plugins": [], "updatedAt": logging::now_ms() });
-            let _ = guard.finish(true, "社区沙箱插件目录暂为空".to_string(), Some(stored), 0, CATALOG_INTERVAL_MS);
+            let _ = guard.finish(true, "社区插件目录暂为空".to_string(), Some(stored), 0, CATALOG_INTERVAL_MS);
             Ok(community_snapshot())
         }
         Ok(resp) => {
-            let msg = format!("读取社区沙箱插件目录失败：HTTP {}", resp.status.as_u16());
+            let msg = format!("读取社区插件目录失败：HTTP {}", resp.status.as_u16());
             let prev = task_state::read(COMMUNITY_KEY).ok().and_then(|item| item.value);
             let _ = guard.finish(false, msg.clone(), prev, 0, CATALOG_INTERVAL_MS);
             Err(msg)
@@ -517,39 +275,43 @@ pub async fn inspect_github_repo(input: &str) -> Result<Value, String> {
         .as_array()
         .ok_or_else(|| "该仓库未发布可用的 Release".to_string())?;
     let channels = settings::current().channels();
-    let suffix = format!("-{}.zip", wasm::manifest::TARGET);
+    let wasm_suffix = format!("-{}.zip", wasm::manifest::TARGET);
+    let task_suffix = format!("-{}.zip", task_types::TASK_SCRIPT_TARGET);
 
-    let mut chosen: Option<(&Value, &Value)> = None;
-    let mut fallback: Option<(&Value, &Value)> = None;
+    let mut chosen: Option<(&Value, &Value, &str)> = None;
+    let mut fallback: Option<(&Value, &Value, &str)> = None;
     for release in list {
         if release.get("draft").and_then(Value::as_bool) == Some(true) {
             continue;
         }
         let Some(assets) = release.get("assets").and_then(Value::as_array) else { continue };
-        let Some(zip_asset) = assets.iter().find(|asset| {
-            asset
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| name.ends_with(&suffix))
-                && asset
-                    .get("size")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|size| size > 0 && size <= MAX_PACK_BYTES as u64)
-        }) else {
-            continue;
-        };
+        let picked = assets.iter().find_map(|asset| {
+            let name = asset.get("name").and_then(Value::as_str)?;
+            let size = asset.get("size").and_then(Value::as_u64)?;
+            if name.ends_with(&wasm_suffix) && size > 0 && size <= MAX_PACK_BYTES as u64 {
+                Some((asset, wasm::manifest::TARGET))
+            } else if name.ends_with(&task_suffix) && size > 0 && size <= MAX_TASK_ZIP_BYTES {
+                Some((asset, task_types::TASK_SCRIPT_TARGET))
+            } else {
+                None
+            }
+        });
+        let Some((zip_asset, target)) = picked else { continue };
         if fallback.is_none() {
-            fallback = Some((release, zip_asset));
+            fallback = Some((release, zip_asset, target));
         }
         let prerelease = release.get("prerelease").and_then(Value::as_bool).unwrap_or(false);
         if channels.accepts(prerelease) {
-            chosen = Some((release, zip_asset));
+            chosen = Some((release, zip_asset, target));
             break;
         }
     }
-    let (release, zip_asset) = chosen
+    let (release, zip_asset, target) = chosen
         .or(fallback)
-        .ok_or_else(|| "该仓库的 Release 中没有找到合规的 WASM 沙箱插件包（*-wasm32-unknown-unknown.zip）".to_string())?;
+        .ok_or_else(|| {
+            "该仓库的 Release 中没有找到合规的插件包（*-wasm32-unknown-unknown.zip 或 *-task-script.zip）"
+                .to_string()
+        })?;
     let tag = release
         .get("tag_name")
         .and_then(Value::as_str)
@@ -576,6 +338,7 @@ pub async fn inspect_github_repo(input: &str) -> Result<Value, String> {
     Ok(json!({
         "repository": repo,
         "tag": tag,
+        "target": target,
         "downloadUrl": download_url,
         "size": size,
         "sha256": sha256,
@@ -593,6 +356,12 @@ pub fn updates_for_packs(
     let mut map = HashMap::new();
     let community = community_snapshot_with_states(states);
     let custom_sources = custom_sources_snapshot_with_states(states);
+    let is_provider_entry = |item: &Value| {
+        !matches!(
+            item["category"].as_str(),
+            Some("local_collector" | "scheduled_task")
+        )
+    };
 
     for pack in packs {
         let supported = pack.support_state == PackSupportState::Supported;
@@ -602,7 +371,8 @@ pub fn updates_for_packs(
                     .as_array()
                     .and_then(|items| {
                         items.iter().find(|item| {
-                            item["id"] == pack.id
+                            is_provider_entry(item)
+                                && item["id"] == pack.id
                                 && item["repository"]
                                     .as_str()
                                     .is_some_and(|repo| repo.eq_ignore_ascii_case(repository))
@@ -629,7 +399,9 @@ pub fn updates_for_packs(
                 if let Some(source_val) = source_val {
                     let entry = source_val["plugins"]
                         .as_array()
-                        .and_then(|items| items.iter().find(|item| item["id"] == pack.id));
+                        .and_then(|items| {
+                            items.iter().find(|item| is_provider_entry(item) && item["id"] == pack.id)
+                        });
                     map.insert(
                         pack.id.clone(),
                         build_update_entry(

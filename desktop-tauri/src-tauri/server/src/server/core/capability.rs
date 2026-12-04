@@ -111,12 +111,15 @@ pub fn images_for_channel(provider: &str, item: &Value) -> Option<bool> {
     item.get("supportsImages").and_then(Value::as_bool)
 }
 
-/// 条目的生效能力：六个键齐全，未声明给 null，管理页不能把未知当成不支持。
+/// 条目的生效能力：六个键齐全，未声明或非法值（如 0 / 负数）给 null，管理页不能把未知当成不支持。
 pub fn effective(item: &Value) -> Value {
     let mut result = Map::new();
     for key in KEYS {
-        let value = item.get(key).filter(|value| !value.is_null()).cloned();
-        result.insert(key.to_string(), value.unwrap_or(Value::Null));
+        let value = item
+            .get(key)
+            .and_then(|value| normalize_value(key, value))
+            .unwrap_or(Value::Null);
+        result.insert(key.to_string(), value);
     }
     Value::Object(result)
 }

@@ -165,6 +165,12 @@ Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.
 
 ## 7. Protocol Change Log
 
+### After `3.6.2-beta.2` — Unified `community-plugins.json` & `schemaVersion: 2` Custom Sources
+
+- **What changed**: Community auto-discovery (`#agent2api-plugin`) and Custom Plugin Sources now support all three plugin categories (`agent`/`web`, `scheduled_task`, `local_collector`) via `community-plugins.json` (`schemaVersion: 2`). Legacy `community-wasm.json` (`schemaVersion: 1`) continues serving provider-only plugins for older clients.
+- **Effective from**: First Agent2API release after `3.6.2-beta.2`.
+- **Compatibility & migration**: 100% backward-compatible for all provider plugins (`protocol: 1`, `abi: 1`) and existing `schemaVersion: 1` custom sources; no changes required for provider repositories or builds.
+
 ### 2026-11 — Single message limit raised from 16 MiB to 128 MiB
 
 - **What changed**

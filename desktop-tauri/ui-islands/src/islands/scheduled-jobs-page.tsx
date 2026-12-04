@@ -9,9 +9,7 @@ import {
   Empty,
   EmptyDescription,
   EmptyTitle,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
+  SearchInput,
   SegmentedControl,
   Select,
   SelectContent,
@@ -38,6 +36,7 @@ import {
 } from './plugins-file-install'
 import type { PluginMutation, PluginsPayload } from './plugins-types'
 import { openExternal } from './update-shared'
+import { useThirdPartyWasmController } from './plugins-third-party-controller'
 import { TaskPluginsSection } from '../../../ui-shared/task-plugins-section'
 import type { PluginStatusFilter } from '../../../ui-shared/plugins-filters'
 import {
@@ -171,6 +170,15 @@ function ScheduledJobsPage(): React.ReactElement {
     await load()
     void window.wbPluginsPage?.load?.()
   }, [load])
+
+  const thirdParty = useThirdPartyWasmController({
+    mounted,
+    onTaskPluginInstalled: refreshAfterInstall,
+    onCollectorInstalled: async () => {
+      void window.wbPluginsPage?.load?.()
+      void window.wbAgentPanel?.refreshLocalDirect?.()
+    },
+  })
 
   const fileInstall = usePluginFileInstall({
     request: api,
@@ -422,11 +430,13 @@ function ScheduledJobsPage(): React.ReactElement {
         <div className='flex flex-wrap items-center gap-2'>
           {activeTab === 'jobs' ? (
             <>
-              <InputGroup className='w-52 rounded-sm border-hairline bg-surface'>
-                <InputGroupInput type='search' value={search} placeholder={t('搜索任务名称或插件')} aria-label={t('搜索任务名称或插件')}
-                  onChange={e => setSearch(e.currentTarget.value)} />
-                <InputGroupAddon><svg viewBox='0 0 16 16' className='size-3.5' fill='none' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' aria-hidden='true'><circle cx='6.8' cy='6.8' r='4.6' /><path d='M10.3 10.3 14 14' /></svg></InputGroupAddon>
-              </InputGroup>
+              <SearchInput
+                className='w-52'
+                value={search}
+                placeholder={t('搜索任务名称或插件')}
+                aria-label={t('搜索任务名称或插件')}
+                onValueChange={setSearch}
+              />
               {plugins.length > 0 ? (
                 <Select value={pluginFilter} onValueChange={val => setPluginFilter(val ?? 'all')}>
                   <SelectTrigger className='h-[28px] w-40 px-2.5 text-xs'><SelectValue>{selectedFilterLabel}</SelectValue></SelectTrigger>
@@ -440,11 +450,13 @@ function ScheduledJobsPage(): React.ReactElement {
             </>
           ) : (
             <>
-              <InputGroup className='w-52 rounded-sm border-hairline bg-surface'>
-                <InputGroupInput type='search' value={pluginQuery} placeholder={t('搜索任务插件')} aria-label={t('搜索任务插件')}
-                  onChange={e => setPluginQuery(e.currentTarget.value)} />
-                <InputGroupAddon><svg viewBox='0 0 16 16' className='size-3.5' fill='none' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' aria-hidden='true'><circle cx='6.8' cy='6.8' r='4.6' /><path d='M10.3 10.3 14 14' /></svg></InputGroupAddon>
-              </InputGroup>
+              <SearchInput
+                className='w-52'
+                value={pluginQuery}
+                placeholder={t('搜索任务插件')}
+                aria-label={t('搜索任务插件')}
+                onValueChange={setPluginQuery}
+              />
               <Button variant='outline' size='sm' onClick={openUnifiedInstall}>{t('安装插件')}</Button>
               <Button size='sm' onClick={openNewEditor}>{t('编写脚本任务')}</Button>
             </>
@@ -700,18 +712,25 @@ function ScheduledJobsPage(): React.ReactElement {
         embedded
         hideContent={activeTab !== 'plugins'}
         onInstallPlugin={openUnifiedInstall}
+        onPrepareThirdParty={thirdParty.prepare}
         t={t}
         notify={(msg, kind) => toast(msg, kind === 'err' ? 'err' : 'ok')}
         onOpenScheduledPage={pluginId => {
           if (pluginId) openCreateForPlugin(pluginId)
         }}
       />
+      {thirdParty.dialogs}
       <UnifiedPluginInstallDialog
         fileModel={fileInstall}
         maxPackBytes={clampMaxPackBytes(pluginsMeta?.maxPackBytes)}
         request={api}
         scripts={pluginsMeta?.scripts}
         disabled={fileInstall.running}
+        onTaskPluginInstalled={load}
+        onCollectorInstalled={async () => {
+          void window.wbPluginsPage?.load?.()
+          void window.wbAgentPanel?.refreshLocalDirect?.()
+        }}
         onRefresh={refreshAfterInstall}
         onOpenLocalDirect={() => {
           fileInstall.close()

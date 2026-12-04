@@ -60,7 +60,7 @@ pub fn plan(
     operation: &str,
     port: u16,
 ) -> Result<Plan, String> {
-    super::validate::profile(def, profile)?;
+    super::validate::profile_at(def, Some(path), profile)?;
     super::validate::require_gateway_url(profile, port)?;
     if !def.writable {
         return Err(def.note.into());
@@ -110,15 +110,11 @@ pub fn plan(
         }
         _ => return Err("这个客户端当前仅支持读取".into()),
     }
-    let mut writable_fields = super::model_config::declared_fields(def, path);
-    if def.id == "kimi-code" && profile.protocol != "anthropic" {
-        if let Some(fields) = writable_fields.as_array_mut() { fields.retain(|field| field != "maxOutputTokens"); }
-    }
     let unrepresented = profile.models.iter().any(|model| [
         ("contextWindow", model.context_window.is_some()), ("maxOutputTokens", model.max_output_tokens.is_some()),
         ("supportsTools", model.supports_tools.is_some()), ("supportsImages", model.supports_images.is_some()),
         ("supportsVideo", model.supports_video.is_some()), ("supportsReasoning", model.supports_reasoning.is_some()),
-    ].iter().any(|(key, present)| *present && !writable_fields.as_array().is_some_and(|fields| fields.iter().any(|field| field == key))));
+    ].iter().any(|(key, present)| *present && !super::model_config::supports_field(def, Some(path), &profile.protocol, key)));
     if unrepresented {
         warnings.push("模型能力来自网关目录；此客户端没有对应配置项的能力不会写入，其余字段按模型分别保存。".into());
     }
@@ -147,9 +143,7 @@ pub fn plan(
 }
 
 pub fn equivalent(def: &ClientDef, path: &Path, saved: &Profile, live: &Profile) -> bool {
-    let fields = super::model_config::declared_fields(def, path);
-    let supports = |key: &str| fields.as_array().is_some_and(|fields| fields.iter().any(|field| field == key))
-        && !(def.id == "kimi-code" && key == "maxOutputTokens" && saved.protocol != "anthropic");
+    let supports = |key: &str| super::model_config::supports_field(def, Some(path), &saved.protocol, key);
     let capability_matches = |key: &str, expected: Option<bool>, current: Option<bool>| {
         !supports(key) || expected.is_none() || (def.id == "kimi-code" && expected == Some(false)) || expected == current
     };

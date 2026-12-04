@@ -24,6 +24,8 @@ export function UnifiedPluginInstallDialog({
   scripts,
   disabled,
   onStartedThirdParty,
+  onTaskPluginInstalled,
+  onCollectorInstalled,
   onRefresh,
   onSourceAdded,
   onOpenScheduledTasks,
@@ -39,6 +41,8 @@ export function UnifiedPluginInstallDialog({
   scripts?: ScriptPluginsState | null
   disabled: boolean
   onStartedThirdParty?: (operation: PluginOperation) => void
+  onTaskPluginInstalled?: () => Promise<void> | void
+  onCollectorInstalled?: () => Promise<void> | void
   onRefresh: () => Promise<void>
   onSourceAdded?: () => Promise<void> | void
   onOpenScheduledTasks?: () => void
@@ -56,6 +60,8 @@ export function UnifiedPluginInstallDialog({
     scripts,
     disabled,
     onStartedThirdParty,
+    onTaskPluginInstalled,
+    onCollectorInstalled,
     onRefresh,
     onSourceAdded,
     onCompleted: () => {
@@ -217,7 +223,11 @@ export function UnifiedPluginInstallDialog({
             <>
               <span className='mr-auto text-xs text-muted-foreground'>
                 {remoteModel.preview?.kind === 'wasm'
-                  ? t('请核对联网域名与沙箱能力后确认')
+                  ? remoteModel.preview.data.pack.kind === 'local_collector'
+                    ? t('请核对声明的本机目录与权限后确认')
+                    : remoteModel.preview.data.pack.kind === 'scheduled_task'
+                      ? t('请核对域名白名单与通知权限后确认')
+                      : t('请核对联网域名与沙箱能力后确认')
                   : remoteModel.preview?.kind === 'script'
                     ? t('脚本插件非安全沙箱，确认信任后继续')
                     : remoteModel.preview?.kind === 'custom-source'

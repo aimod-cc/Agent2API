@@ -26,6 +26,8 @@ import {
   providerDisplayName,
 } from '../core/format'
 import { formatCost, pricingSourceLabel, syncPricingDisplay, usePricingDisplay } from '../core/pricing'
+import { t } from '../core/i18n'
+import { logContext, logSource, logSummary } from '../../../ui-shared/logs'
 import { describeRequestProtocol } from '../../../ui-shared/request-protocol'
 import { baseLabel, normalizeBase } from '../core/servers'
 import { store, useStore } from '../core/store'
@@ -222,6 +224,20 @@ export function ServersSheet({ onClose }: { onClose: () => void }) {
 
 /* ─── 2. 请求日志抽屉 ────────────────────────────────────── */
 
+function streamModeLabel(row: RequestRow): string {
+  if (row.isStream === true) return '流式'
+  if (row.isStream === false) return '非流式'
+  if (
+    row.firstResponseMs !== null
+    && row.firstResponseMs !== undefined
+    && row.firstResponseMs > 0
+    && (row.durationMs ?? 0) > row.firstResponseMs
+  ) {
+    return '流式'
+  }
+  return ''
+}
+
 type ReqFilter = 'all' | 'ok' | 'error' | 'running'
 
 const REQ_FILTERS: ReadonlyArray<{ id: ReqFilter; label: string }> = [
@@ -328,10 +344,18 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
               {selected.model || selected.clientModel || '未知模型'}
             </div>
             {(() => {
-              const proto = describeRequestProtocol(selected.clientProtocol, selected.upstreamProtocol)
-              return proto.inlineText ? (
+              const proto = describeRequestProtocol(selected.clientProtocol, selected.upstreamProtocol, undefined, {
+                provider: selected.provider,
+                isStream: selected.isStream,
+              })
+              const streamLabel = streamModeLabel(selected)
+              return proto.inlineText || streamLabel ? (
                 <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
-                  协议：<span className='fc-mono'>{proto.inlineText}</span>
+                  {proto.inlineText ? (
+                    <>协议：<span className='fc-mono'>{proto.inlineText}</span></>
+                  ) : null}
+                  {proto.inlineText && streamLabel ? ' · ' : null}
+                  {streamLabel || null}
                 </div>
               ) : null
             })()}
@@ -382,7 +406,11 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
         entries.map((row, idx) => {
           const ok = row.status && row.status >= 200 && row.status < 300
           const running = !row.status
-          const proto = describeRequestProtocol(row.clientProtocol, row.upstreamProtocol)
+          const proto = describeRequestProtocol(row.clientProtocol, row.upstreamProtocol, undefined, {
+            provider: row.provider,
+            isStream: row.isStream,
+          })
+          const streamLabel = streamModeLabel(row)
           return (
             <RecordCard
               key={row.rowId || row.id || idx}
@@ -412,7 +440,7 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
                   {running ? '进行中' : `HTTP ${row.status}`}
                 </TonalChip>
               </div>
-              {proto.mainLabel ? (
+              {proto.mainLabel || streamLabel ? (
                 <div
                   className='fc-mono'
                   style={{
@@ -423,7 +451,11 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
                     color: 'var(--fc-text-secondary)',
                   }}
                 >
-                  <span>{proto.mainLabel}</span>
+                  <span>
+                    {proto.mainLabel || ''}
+                    {proto.mainLabel && streamLabel ? ' · ' : ''}
+                    {streamLabel || ''}
+                  </span>
                   {proto.subLabel ? (
                     <span style={{ color: 'var(--fc-text-tertiary)' }}>↳ {proto.subLabel}</span>
                   ) : null}
@@ -569,11 +601,29 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
           const lvl = (entry.level || 'info').toLowerCase()
           const tone =
             lvl === 'error' ? 'danger' : lvl === 'warn' || lvl === 'warning' ? 'warning' : 'neutral'
+          const source = logSource(entry, t)
+          const summary = logSummary(entry, t)
+          const context = logContext(entry, t)
           return (
-            <RecordCard key={`${entry.ts}-${idx}`}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <TonalChip tone={tone}>{(entry.level || 'INFO').toUpperCase()}</TonalChip>
-                <span className='fc-mono' style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)' }}>
+            <RecordCard key={`${entry.id ?? entry.ts}-${idx}`}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <TonalChip tone={tone}>{(entry.level || 'INFO').toUpperCase()}</TonalChip>
+                  {source && source !== '—' ? (
+                    <span
+                      style={{
+                        fontSize: 11.5,
+                        color: 'var(--fc-text-secondary)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {source}
+                    </span>
+                  ) : null}
+                </div>
+                <span className='fc-mono' style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)', flexShrink: 0 }}>
                   {formatDateTime(entry.ts)}
                 </span>
               </div>
@@ -585,8 +635,20 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
                   whiteSpace: 'pre-wrap',
                 }}
               >
-                {entry.message}
+                {summary}
               </div>
+              {context ? (
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    lineHeight: 1.45,
+                    color: 'var(--fc-text-tertiary)',
+                    wordBreak: 'break-word',
+                  }}
+                >
+                  {context}
+                </div>
+              ) : null}
             </RecordCard>
           )
         })

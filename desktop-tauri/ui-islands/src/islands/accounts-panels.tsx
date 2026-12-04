@@ -48,7 +48,7 @@ import {
   displayNameOf, expiryMillis, formatIntervalSeconds, formatResetText,
   formatTokenCount, identifierKeyOf, identifierOf, isDesktopAccount, isEnabled, isFreePlan, planBadgeLabel,
   providerFeatures,
-  providerOf, supportsCreditDetail, supportsUsage, supportsUsageDetail,
+  providerOf, supportsCreditDetail, supportsCreditExpiry, supportsUsage, supportsUsageDetail,
   tokenBlockedOf, tokenCountdownText, tokenDisableTriggeredOf, tokenExpiryOf, tokenReadingForRule,
   tokenRulesOf, tokenWindowInfo, zcodePlanStateLabel,
 } from './accounts-domain'
@@ -57,9 +57,11 @@ import { creditExpirySummaryOf, creditExpiryText, creditExpiryUnitOf } from '../
 import { useDisplayClock } from '../../../ui-shared/use-display-clock'
 import { UsageWindowsCell, usageWindows } from './accounts-usage-windows'
 import { GroupBalanceBadge, groupBalanceOf } from './accounts-usage-group'
+import { dailyBurnRevision, groupDailyBurnOf } from './accounts-daily-burn'
+import { GroupDailyBurnBadge } from './accounts-daily-burn-cell'
 import { accountReloginText } from './accounts-authorization'
 import { credentialExpiryRowsOf, credentialExpiryText, type CredentialExpiryRow } from '../../../ui-shared/credential-expiry'
-import { balanceWalletOf, creditStatisticsWalletsOf, isSnapshotWallet, snapshotReadingsOf, usageAggregateOf, usageAvailableViewOf, usageEmptyStateOf, usageModelQuotasOf, usageSupplementReadingsOf, usageUnitLabel, usageWarningsOf, usageWindowLabel, usageWindowView } from '../../../ui-shared/usage-readings'
+import { balanceWalletOf, creditStatisticsWalletsOf, isSnapshotWallet, isUsageNoQuota, snapshotReadingsOf, usageAggregateOf, usageAvailableViewOf, usageEmptyStateOf, usageModelQuotasOf, usageSupplementReadingsOf, usageUnitLabel, usageWarningsOf, usageWindowLabel, usageWindowView } from '../../../ui-shared/usage-readings'
 import { LimitDetailButton, limitRowsOf } from './accounts-limit-detail'
 import { upstreamCooldownOf, upstreamSuspendedReasonOf } from '../../../ui-shared/account-upstream-state'
 import { LimiterStatus } from './accounts-limiter-status'
@@ -194,7 +196,7 @@ function GroupMenu({ group, ids, collapsed }: { group: AccountGroup; ids: string
  * 样式刻意保持中性（surface 底 + 一条 hairline）：一家一色会让整页像调色板，
  * 而「哪一段是哪一家」由家名与图标已经说清楚了。
  */
-export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualIndex, measure, stickyTop, groupLocked, groupLockTitle }: {
+export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualIndex, measure, stickyTop, groupLocked, groupLockTitle, showDailyBurn }: {
   group: AccountGroup
   collapsed: boolean
   colSpan: number
@@ -204,9 +206,11 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualInde
   stickyTop?: number
   groupLocked?: boolean
   groupLockTitle?: string
+  showDailyBurn?: boolean
 }) {
   const now = useDisplayClock()
   const { src: icon, onError: onIconError } = useProviderIcon(group.provider)
+  React.useSyncExternalStore(subscribe, dailyBurnRevision)
   // 合计口径：默认整组（`members`），设置里打开「按筛选」后改用可见行（`accounts`）。
   // 分页不参与 —— 见 groupBalanceOf 的说明。
   const filtered = getStore().groupTotalFiltered
@@ -221,6 +225,9 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualInde
       part === 'daily' ? t('每日') : part === 'weekly' ? t('每周') : part === 'monthly' ? t('每月') : part === '5h' ? t('{n} 小时', { n: 5 }) : part).join(' · ') })),
   } : null } : worthSumming && members.some(supportsUsage)
     ? groupBalanceOf(members, filtered ? 'filtered' : 'group', now)
+    : null
+  const groupDailyBurn = showDailyBurn && (group.summary?.total ?? group.members.length) > 1
+    ? (group.summary?.dailyBurn ?? (worthSumming && members.some(supportsUsage) ? groupDailyBurnOf(members) : null))
     : null
   /**
    * 整条分组带可点折叠。
@@ -275,6 +282,7 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualInde
           })}</span>
           {pageCount !== undefined ? <span className='grp-stat'>{t('本页 {n} 个', { n: pageCount })}</span> : null}
           {balance && (group.summary?.total ?? group.members.length) > 1 ? <GroupBalanceBadge balance={balance} /> : null}
+          {groupDailyBurn ? <GroupDailyBurnBadge summary={groupDailyBurn} /> : null}
           {sortSummary ? (
             <Button size='default' variant='ghost' type='button' className='grp-sort-mark'
               title={t('当前排序规则：{rules}。点击调整', { rules: sortSummary })}
@@ -593,7 +601,7 @@ export function pendingPlansTitle(plans: Array<Record<string, unknown>>): string
  * 摘要文案刻意压到「数字 + 单位」，完整句（各钱包 / 套餐 / 到期）放进 title ——
  * 余额列是这张表里最窄的几列之一。
  */
-export function usageSummary(entry: UsageEntry): { text: string; kind: string; title: string } {
+export function usageSummary(entry: UsageEntry): { text: string; kind: string; title: string; noQuota?: boolean } {
   if (entry === undefined) return { text: t('未查询'), kind: 'muted', title: t('尚未查询该账号的余额') }
   if (entry === null) return { text: '—', kind: 'muted', title: '' }
   const failure = usageFailureOf(entry)
@@ -684,11 +692,13 @@ export function usageSummary(entry: UsageEntry): { text: string; kind: string; t
       data.statisticsError ? t('订阅统计未读到：{error}', { error: String(data.statisticsError) }) : '',
     ].filter(Boolean)
     const supplement = usageSupplementReadingsOf(data, t, numberText)
-    const missingNumber = numberOrNull(data.available) === null && !fallbackWallet && !data.availableView
-    const knownView = missingNumber && supplement.length ? supplement[0] : available
+    const noQuota = isUsageNoQuota(data)
+    const missingNumber = numberOrNull(data.available) === null && !fallbackWallet && (!data.availableView || noQuota)
+    const knownView = missingNumber && supplement.length && !noQuota ? supplement[0] : available
     return {
       text: knownView + (missing.length ? ' ⚠' : ''),
       kind: missing.length ? 'warn' : missingNumber ? 'muted' : 'ok',
+      noQuota,
       title: [...new Set([knownView, data.availableView ? String(data.availableView) : '', detail, readings, subscription, ...supplement, ...notes, ...missing].filter(Boolean))].join(' · '),
     }
   }
@@ -1115,7 +1125,7 @@ function UsageReadingCell({ account, entry, feedback }: {
   const now = feedback.now
   const entryFailure = usageFailureOf(entry)
   const rawSummary = usageSummary(entry)
-  const hasReading = !entryFailure && (rawSummary.kind === 'ok' || rawSummary.kind === 'warn')
+  const hasReading = !entryFailure && (rawSummary.kind === 'ok' || rawSummary.kind === 'warn' || rawSummary.noQuota === true)
   const creditRows = supportsCreditDetail(account) && !entryFailure ? creditRowsOf(entry, now) : []
   const expiring = creditExpirySummaryOf(creditRows.flatMap(row => row.expiry ? [row.expiry] : []), now)
   const expiryText = creditExpiryText(expiring, t, numberText, creditExpiryUnitOf(entry))
@@ -1145,6 +1155,7 @@ function UsageReadingCell({ account, entry, feedback }: {
       rows: creditRows,
       now,
       expiryUnit: creditExpiryUnitOf(entry),
+      creditExpirySupported: supportsCreditExpiry(providerOf(account)),
       subscriptionLine: creditSubscriptionOf(entry),
       aggregate: usageAggregateOf(entry, t),
       kind: summary.kind,
@@ -1171,12 +1182,13 @@ function UsageReadingCell({ account, entry, feedback }: {
       return <UsageDetailCell summary={summary} detail={detail} feedback={feedback} blockedBadge={blockedBadge} tokenSub={tokenSub} />
     }
     return (
-      <span className='usage-sum-wrap flex flex-col gap-1'>
+      <span className='usage-sum-wrap flex flex-col items-center gap-1'>
         <UsagePlainInlinePill
           text={summary.text}
           kind={summary.kind}
           title={summary.title}
           empty={!hasReading}
+          noQuota={Boolean(summary.noQuota)}
           feedback={feedback}
         />
         {blockedBadge}
@@ -1188,7 +1200,7 @@ function UsageReadingCell({ account, entry, feedback }: {
   const pool = hasReading ? usagePool(entry) : null
   if (!pool) {
     return (
-      <span className='usage-sum-wrap flex flex-col gap-1'>
+      <span className='usage-sum-wrap flex flex-col items-center gap-1'>
         {creditDetail ? (
           <CreditDetailButton variant='sum' {...creditDetail}>{summary.text}</CreditDetailButton>
         ) : (
@@ -1197,6 +1209,7 @@ function UsageReadingCell({ account, entry, feedback }: {
             kind={summary.kind}
             title={summary.title}
             empty={!hasReading}
+            noQuota={Boolean(summary.noQuota)}
             feedback={feedback}
           />
         )}
@@ -1297,7 +1310,7 @@ function UsageDetailCell({ summary, detail, feedback, blockedBadge, tokenSub }: 
           >
             <span className={cn('uq-pill-val', summary.kind)}>{summary.text}</span>
             <UsageDeltaChip feedback={feedback} />
-            <UsageInlineRightStatus feedback={feedback} showCaret />
+            <UsageInlineRightStatus feedback={feedback} showCaret separator />
           </PopoverTrigger>
           <PopoverContent align='center' sideOffset={6} className='usage-pop w-[288px]'>
             {detail.total !== null ? (
@@ -1708,13 +1721,15 @@ export function MoreMenu({ account, atFront }: { account: AccountRecord; atFront
  * 各列的对齐类（ta-*）由 syncStaticHead 统一贴（它按用户配置给），所以这里不写 ——
  * 写了反而会与它的结果打架。数据行相反：完全按 visibleColumns() 逐列渲染。
  */
-export function TableHead({ namesHidden, allPicked, somePicked, disabled, onToggleAll, selectionLabel }: {
+export function TableHead({ namesHidden, allPicked, somePicked, disabled, onToggleAll, selectionLabel, burnSortDesc, onToggleBurnSort }: {
   namesHidden: boolean
   allPicked: boolean
   somePicked: boolean
   disabled: boolean
   onToggleAll: (picked: boolean) => void
   selectionLabel?: string
+  burnSortDesc?: boolean
+  onToggleBurnSort?: () => void
 }) {
   const grip = <span className='col-grip' title={t('拖动调整列宽（双击还原）')} />
   return (
@@ -1762,6 +1777,21 @@ export function TableHead({ namesHidden, allPicked, somePicked, disabled, onTogg
         </UiTableHead>
         <UiTableHead className='cell-usage' data-col='usage'>
           <span className='th-label'>{t('余额')}</span>{grip}
+        </UiTableHead>
+        <UiTableHead className='cell-dailyburn' data-col='dailyburn'>
+          <button
+            type='button'
+            className={cn('dcb-th-sort', burnSortDesc && 'is-active')}
+            title={burnSortDesc
+              ? t('当前按今日消耗从高到低查看（不改转发顺位），点击恢复默认顺序')
+              : t('点击按今日消耗从高到低查看（仅调整当前视图展示，不改转发顺位）')}
+            aria-pressed={burnSortDesc}
+            onClick={() => onToggleBurnSort?.()}
+          >
+            <span>{t('今日消耗')}</span>
+            <span aria-hidden='true'>{burnSortDesc ? '↓' : '⇅'}</span>
+          </button>
+          {grip}
         </UiTableHead>
         {/* 最后一列不给把手：它绝对定位在右缘，钉在表格右缘会顶出一条横向滚动条 */}
         <UiTableHead className='cell-actions' data-col='actions'><span className='th-label'>{t('操作')}</span></UiTableHead>

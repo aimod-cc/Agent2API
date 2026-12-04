@@ -40,6 +40,8 @@ export function PluginsPageDialogs({
   installTab,
   installTabRequest,
   onStartedThirdParty,
+  onTaskPluginInstalled,
+  onCollectorInstalled,
   batch,
   missing,
   missingOpen,
@@ -86,6 +88,8 @@ export function PluginsPageDialogs({
   installTab: UnifiedInstallTab
   installTabRequest: number
   onStartedThirdParty: (operation: PluginOperation) => void
+  onTaskPluginInstalled: () => Promise<void> | void
+  onCollectorInstalled: () => Promise<void> | void
   batch: PluginBatchModel
   missing: MissingPluginsState
   missingOpen: boolean
@@ -132,6 +136,8 @@ export function PluginsPageDialogs({
       scripts={payload?.scripts}
       disabled={locked}
       onStartedThirdParty={onStartedThirdParty}
+      onTaskPluginInstalled={onTaskPluginInstalled}
+      onCollectorInstalled={onCollectorInstalled}
       onRefresh={onForceLoad}
       onSourceAdded={onCheck}
       onOpenScheduledTasks={() => { fileInstall.close(); bridge().wbApp?.showPage?.('scheduled') }}

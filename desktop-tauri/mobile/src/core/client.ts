@@ -12,6 +12,7 @@ import {
   storeServerKey,
   type PanelAuth,
 } from './servers'
+import { markNetworkFailure, markNetworkSuccess } from './network'
 
 export type PanelStatus = {
   registered?: boolean
@@ -218,20 +219,25 @@ async function requestApi<T>(
     if (init.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
       throw error
     }
-    throw new ApiError(
-      `无法连接网关：${error instanceof Error ? error.message : String(error)}`,
-      0,
-    )
+    const netMsg = `无法连接网关：${error instanceof Error ? error.message : String(error)}`
+    markNetworkFailure(netMsg, identity)
+    throw new ApiError(netMsg, 0)
   }
 
   const text = await response.text()
   requireCurrentServer(identity)
+  if (isGatewayProxyError(response.status, text)) {
+    const proxyMsg = `网关服务暂不可用（HTTP ${response.status}）`
+    markNetworkFailure(proxyMsg, identity)
+    throw new ApiError(proxyMsg, response.status)
+  }
   let payload: unknown = null
   try {
     payload = text ? JSON.parse(text) : null
   } catch {
     throw new ApiError(text.trim() || `网关返回了空响应（HTTP ${response.status}）`, response.status)
   }
+  markNetworkSuccess(identity)
 
   if (response.status === 401 && !init.quiet) {
     const type = readErrorType(payload)
@@ -279,11 +285,29 @@ function errorMessage(error: unknown, status: number): string {
   return `HTTP ${status}`
 }
 
+function isGatewayProxyError(status: number, text: string): boolean {
+  if (status !== 502 && status !== 503 && status !== 504) return false
+  if (!text.trim()) return true
+  try {
+    JSON.parse(text)
+    return false
+  } catch {
+    return true
+  }
+}
+
 export async function ping(): Promise<boolean> {
+  const identity = serverIdentity()
   try {
     const response = await fetch(url('/health'), { headers: { Accept: 'application/json' } })
-    return response.ok
-  } catch {
+    if (response.ok) {
+      markNetworkSuccess(identity)
+      return true
+    }
+    markNetworkFailure(`HTTP ${response.status}`, identity)
+    return false
+  } catch (error) {
+    markNetworkFailure(error instanceof Error ? error.message : String(error), identity)
     return false
   }
 }
@@ -313,7 +337,25 @@ export async function probe(base: string): Promise<{ ok: boolean; version?: stri
 }
 
 export async function panelStatus(): Promise<PanelStatus> {
-  const response = await fetch(url('/api/panel/status'), { headers: { Accept: 'application/json' } })
-  const payload = (await response.json().catch(() => null)) as { data?: PanelStatus } | null
+  const identity = serverIdentity()
+  let response: Response
+  try {
+    response = await fetch(url('/api/panel/status'), { headers: { Accept: 'application/json' } })
+  } catch (error) {
+    markNetworkFailure(error instanceof Error ? error.message : String(error), identity)
+    throw error
+  }
+  const text = await response.text()
+  if (isGatewayProxyError(response.status, text)) {
+    markNetworkFailure(`HTTP ${response.status}`, identity)
+    throw new ApiError(`网关服务暂不可用（HTTP ${response.status}）`, response.status)
+  }
+  let payload: { data?: PanelStatus } | null = null
+  try {
+    payload = text ? (JSON.parse(text) as { data?: PanelStatus } | null) : null
+  } catch {
+    payload = null
+  }
+  if (payload) markNetworkSuccess(identity)
   return payload?.data || {}
 }

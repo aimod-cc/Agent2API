@@ -3,8 +3,19 @@ import {
   Badge, Button, Card, Dialog, DialogBody, DialogContent, DialogFooter,
   DialogHeader, DialogTitle, Empty, EmptyDescription, EmptyTitle, Switch,
 } from '@ui'
-import { PLUGIN_GRID_CLASS } from '../../../ui-shared/plugins-store'
+import {
+  PLUGIN_GRID_CLASS,
+  PluginDownloadCount,
+  PluginSourceFilterSelect,
+  resolveInstalledSourceMeta,
+  resolveStoreSourceMeta,
+  resolveThirdPartyStoreTarget,
+  resolveThirdPartyUpdateTarget,
+  type PluginSourceBucket,
+  type ThirdPartyPrepareInput,
+} from '../../../ui-shared/plugins-store'
 import type { PluginStatusFilter } from '../../../ui-shared/plugins-filters'
+import type { PackInstallSource } from './plugins-types'
 import { api, errorMessage, toast } from './plugins-shared'
 import { t } from '../i18n'
 
@@ -26,6 +37,7 @@ export type InstalledCollectorCard = {
   signed: boolean
   verified: boolean
   source: string
+  sourceInfo?: PackInstallSource | null
   homepage?: string | null
   iconUrl: string
   enabled: boolean
@@ -45,6 +57,13 @@ export type StoreCollectorEntry = {
   description?: string
   version?: string
   icon?: string
+  downloads?: number
+  stars?: number
+  repository?: string | null
+  homepage?: string | null
+  sourceKind?: 'official' | 'community_wasm' | 'custom_source'
+  sourceId?: string | null
+  sourceName?: string | null
   installed?: boolean
   updatable?: boolean
 }
@@ -53,7 +72,7 @@ export type LocalCollectorsPayload = {
   enabled: boolean
   packs: InstalledCollectorCard[]
   store: StoreCollectorEntry[]
-  updates: Array<{ id: string; current: string; latest: string }>
+  updates: Array<{ id: string; current: string; latest: string; sourceKind?: string; sourceId?: string | null; sourceName?: string | null }>
   updatableCount: number
 }
 
@@ -200,6 +219,7 @@ export function LocalCollectorsSection({
   resolveIcon,
   onRefresh,
   onFileInstall,
+  onPrepareThirdParty,
   onOpenLocalDirect,
 }: {
   payload: LocalCollectorsPayload | null
@@ -212,17 +232,35 @@ export function LocalCollectorsSection({
   resolveIcon: (path: string) => string
   onRefresh: () => Promise<void>
   onFileInstall: () => void
+  onPrepareThirdParty?: (input: ThirdPartyPrepareInput) => void
   onOpenLocalDirect: () => void
 }) {
   const [busyId, setBusyId] = React.useState('')
   const [removing, setRemoving] = React.useState<InstalledCollectorCard | null>(null)
+  const [sourceFilter, setSourceFilter] = React.useState<PluginSourceBucket>('all')
   const keyword = query.trim().toLowerCase()
   const match = (name: string, desc: string, id: string) =>
     !keyword || `${name} ${desc} ${id}`.toLowerCase().includes(keyword)
 
+  const getInstalledSource = (pack: InstalledCollectorCard) => resolveInstalledSourceMeta(pack.sourceInfo, pack.signed, t, {
+    officialLabel: t('官方'),
+    localLabel: t('本地导入'),
+    unsignedThirdPartyLabel: t('未签名'),
+  })
+  const allPacks = payload?.packs ?? []
+  const allStore = payload?.store ?? []
+  const hasCommunity = allPacks.some(p => getInstalledSource(p).bucket === 'community')
+    || allStore.some(item => !item.installed && item.sourceKind === 'community_wasm')
+  const hasCustom = allPacks.some(p => getInstalledSource(p).bucket === 'custom')
+    || allStore.some(item => !item.installed && item.sourceKind === 'custom_source')
+  const hasLocal = allPacks.some(p => getInstalledSource(p).bucket === 'local')
+  const activeSourceFilter: PluginSourceBucket = !onlyErrored && (hasCommunity || hasCustom) ? sourceFilter : 'all'
+
   const updatesById = new Map((payload?.updates ?? []).map(u => [u.id, u]))
-  const installed = (payload?.packs ?? []).filter(pack => {
+  const storeDownloadsById = new Map(allStore.map(item => [item.id, item.downloads ?? 0]))
+  const installed = allPacks.filter(pack => {
     if (!match(pack.name, pack.description, pack.packId)) return false
+    if (activeSourceFilter !== 'all' && getInstalledSource(pack).bucket !== activeSourceFilter) return false
     if (onlyErrored) return pack.enabled && Boolean(pack.lastError)
     if (status === 'missing') return false
     if (status === 'updatable') return updatesById.has(pack.packId)
@@ -230,7 +268,11 @@ export function LocalCollectorsSection({
   })
   const storeAvailable = onlyErrored || status === 'installed' || status === 'updatable'
     ? []
-    : (payload?.store ?? []).filter(item => !item.installed && match(item.name, item.description || '', item.id))
+    : allStore.filter(item => {
+      if (item.installed || !match(item.name, item.description || '', item.id)) return false
+      const sm = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
+      return activeSourceFilter === 'all' || sm.bucket === activeSourceFilter
+    })
 
   async function toggleEnabled(pack: InstalledCollectorCard, enabled: boolean) {
     if (busyId || locked) return
@@ -257,6 +299,24 @@ export function LocalCollectorsSection({
     } finally {
       setBusyId('')
     }
+  }
+
+  function handleUpdateCollector(pack: InstalledCollectorCard, update: LocalCollectorsPayload['updates'][number]) {
+    const target = resolveThirdPartyUpdateTarget(pack.packId, 'local_collector', pack.sourceInfo, update)
+    if (target && onPrepareThirdParty) {
+      onPrepareThirdParty(target)
+      return
+    }
+    void installStore(pack.packId)
+  }
+
+  function handleInstallStoreItem(item: StoreCollectorEntry) {
+    const target = resolveThirdPartyStoreTarget(item, 'local_collector')
+    if (target && onPrepareThirdParty) {
+      onPrepareThirdParty(target)
+      return
+    }
+    void installStore(item.id)
   }
 
   async function confirmUninstall() {
@@ -286,24 +346,41 @@ export function LocalCollectorsSection({
     )
   }
 
+  const sourceFilterBar = !onlyErrored && (hasCommunity || hasCustom) ? (
+    <div className='flex items-center justify-end'>
+      <PluginSourceFilterSelect
+        value={activeSourceFilter}
+        onChange={setSourceFilter}
+        hasCommunity={hasCommunity}
+        hasCustom={hasCustom}
+        hasLocal={hasLocal}
+        t={t}
+      />
+    </div>
+  ) : null
+
   if (installed.length === 0 && storeAvailable.length === 0) {
     if (hideEmpty) return null
+    const hasFilter = Boolean(keyword || status !== 'all' || activeSourceFilter !== 'all')
     return (
-      <Card className='shrink-0'>
-        <Empty>
-          <EmptyTitle>{keyword || status !== 'all' ? t('没有匹配的本机采集插件') : t('尚未安装本机采集插件')}</EmptyTitle>
-          <EmptyDescription>
-            {keyword || status !== 'all'
-              ? t('切换筛选条件或调整搜索词后再查看。')
-              : t('本机采集插件运行在离线只读沙箱中，不联网、不改写文件。可通过右上角更多操作安装本地采集插件包。')}
-          </EmptyDescription>
-          {!keyword && status === 'all' ? (
-            <Button variant='outline' size='sm' className='mt-2' onClick={onFileInstall}>
-              {t('安装插件')}
-            </Button>
-          ) : null}
-        </Empty>
-      </Card>
+      <>
+        {sourceFilterBar}
+        <Card className='shrink-0'>
+          <Empty>
+            <EmptyTitle>{hasFilter ? t('没有匹配的本机采集插件') : t('尚未安装本机采集插件')}</EmptyTitle>
+            <EmptyDescription>
+              {hasFilter
+                ? t('切换筛选条件或调整搜索词后再查看。')
+                : t('本机采集插件运行在离线只读沙箱中，不联网、不改写文件。可通过右上角更多操作安装本地采集插件包。')}
+            </EmptyDescription>
+            {!hasFilter ? (
+              <Button variant='outline' size='sm' className='mt-2' onClick={onFileInstall}>
+                {t('安装插件')}
+              </Button>
+            ) : null}
+          </Empty>
+        </Card>
+      </>
     )
   }
 
@@ -311,6 +388,7 @@ export function LocalCollectorsSection({
     <>
       <section className='@container/plugin-gallery flex min-w-0 shrink-0 flex-col gap-3' aria-label={t('本机采集插件')}>
         {sectionHeader}
+        {sourceFilterBar}
         {installed.length > 0 ? (
           <div className={PLUGIN_GRID_CLASS}>
             {installed.map(pack => {
@@ -318,6 +396,8 @@ export function LocalCollectorsSection({
               const tokenText = formatTokens(pack.totalTokens)
               const update = updatesById.get(pack.packId)
               const disabled = locked || busyId === pack.packId
+              const sourceMeta = getInstalledSource(pack)
+              const downloads = storeDownloadsById.get(pack.packId)
               return (
                 <Card key={pack.packId} className='flex flex-col gap-3 p-4'>
                   <div className='flex items-start gap-3'>
@@ -326,8 +406,9 @@ export function LocalCollectorsSection({
                       <div className='flex flex-wrap items-center gap-1.5'>
                         <span className='truncate text-sm font-semibold text-foreground'>{pack.name}</span>
                         <Badge variant='outline' shape='tag' className='tabular-nums'>v{pack.version}</Badge>
-                        {!pack.signed ? <Badge variant='warning' shape='tag'>{t('未签名')}</Badge> : null}
+                        <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
                         <Badge variant='secondary' shape='tag'>{t('离线只读')}</Badge>
+                        {downloads && downloads > 0 ? <PluginDownloadCount downloads={downloads} t={t} className='text-[11px] text-muted-foreground' /> : null}
                       </div>
                       {pack.description ? (
                         <p className='m-0 mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground'>{pack.description}</p>
@@ -357,7 +438,7 @@ export function LocalCollectorsSection({
                     </Button>
                     <div className='flex items-center gap-1.5'>
                       {update ? (
-                        <Button type='button' size='xs' disabled={disabled} onClick={() => void installStore(pack.packId)}>
+                        <Button type='button' size='xs' disabled={disabled} onClick={() => handleUpdateCollector(pack, update)}>
                           {t('更新至 v{ver}', { ver: update.latest })}
                         </Button>
                       ) : null}
@@ -376,6 +457,7 @@ export function LocalCollectorsSection({
           <div className={PLUGIN_GRID_CLASS}>
             {storeAvailable.map(item => {
               const disabled = locked || busyId === item.id
+              const sourceMeta = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
               return (
                 <Card key={item.id} className='flex flex-col gap-3 p-4'>
                   <div className='flex items-start gap-3'>
@@ -384,7 +466,13 @@ export function LocalCollectorsSection({
                       <div className='flex flex-wrap items-center gap-1.5'>
                         <span className='truncate text-sm font-semibold text-foreground'>{item.name}</span>
                         {item.version ? <Badge variant='outline' shape='tag'>v{item.version}</Badge> : null}
-                        <Badge variant='brand' shape='tag'>{t('官方')}</Badge>
+                        <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
+                        {item.stars && item.stars > 0 ? (
+                          <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge>
+                        ) : null}
+                        {item.downloads && item.downloads > 0 ? (
+                          <PluginDownloadCount downloads={item.downloads} t={t} className='text-[11px] text-muted-foreground' />
+                        ) : null}
                       </div>
                       {item.description ? (
                         <p className='m-0 mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground'>{item.description}</p>
@@ -392,7 +480,7 @@ export function LocalCollectorsSection({
                     </div>
                   </div>
                   <div className='mt-auto flex justify-end border-t border-hairline pt-2.5'>
-                    <Button type='button' size='xs' disabled={disabled} onClick={() => void installStore(item.id)}>
+                    <Button type='button' size='xs' disabled={disabled} onClick={() => handleInstallStoreItem(item)}>
                       {busyId === item.id ? t('安装中…') : t('安装')}
                     </Button>
                   </div>

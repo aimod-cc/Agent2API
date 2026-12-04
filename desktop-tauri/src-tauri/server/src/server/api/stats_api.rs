@@ -328,7 +328,18 @@ fn filter_from_params(params: &Params) -> RequestQuery {
         start: parse_query_ms(params.get("start")),
         end: parse_query_ms(params.get("end")),
         origin: text_of(params, "origin"),
+        stream: text_of(params, "stream"),
+        event: text_of(params, "event"),
         list_only: params.get("view").is_some_and(|value| value.trim() == "list"),
+        summary_mode: match params
+            .get("summary")
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("0" | "false" | "none") => crate::server::request_stats::SummaryMode::None,
+            Some("facets") => crate::server::request_stats::SummaryMode::Facets,
+            _ => crate::server::request_stats::SummaryMode::Full,
+        },
     }
 }
 

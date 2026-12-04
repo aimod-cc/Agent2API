@@ -103,6 +103,16 @@ export function CloseSmallIcon({ size = 11 }: { size?: number }) {
   )
 }
 
+function EmptyCircleSmallIcon({ size = 11.5 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='1.65'
+      strokeLinecap='round' aria-hidden='true' className='shrink-0'>
+      <circle cx='8' cy='8' r='5.6' />
+      <path d='M5.3 8h5.4' />
+    </svg>
+  )
+}
+
 function WarnSmallIcon() {
   return (
     <svg width='13' height='13' viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='1.7'
@@ -342,78 +352,103 @@ export function UsageFailurePopover({
 export function UsageInlineRightStatus({
   feedback,
   showCaret,
+  separator = false,
 }: {
   feedback: UsageFeedbackState
   showCaret: boolean
+  separator?: boolean
 }) {
+  const sep = separator ? <span className='uq-pill-sep' aria-hidden='true'>·</span> : null
   if (feedback.phase === 'running' || feedback.phase === 'starting') {
     return (
-      <span className='uq-pill-status is-running' role='status'>
-        <Spinner className='size-3' />
-        <span>
-          {feedback.phase === 'starting'
-            ? t('启动中…')
-            : t('查询中 {sec}s', { sec: feedback.elapsedSeconds.toFixed(1) })}
+      <>
+        {sep}
+        <span className='uq-pill-status is-running' role='status'>
+          <Spinner className='size-3' />
+          <span>
+            {feedback.phase === 'starting'
+              ? t('启动中…')
+              : t('查询中 {sec}s', { sec: feedback.elapsedSeconds.toFixed(1) })}
+          </span>
         </span>
-      </span>
+      </>
     )
   }
   if (feedback.phase === 'queued') {
     return (
-      <span className='uq-pill-status is-queued' role='status'>
-        <ClockSmallIcon size={11} />
-        <span>
-          {feedback.queuePosition
-            ? t('排队 · 前{n}', { n: feedback.queuePosition })
-            : t('排队中')}
+      <>
+        {sep}
+        <span className='uq-pill-status is-queued' role='status'>
+          <ClockSmallIcon size={11} />
+          <span>
+            {feedback.queuePosition
+              ? t('排队 · 前{n}', { n: feedback.queuePosition })
+              : t('排队中')}
+          </span>
         </span>
-      </span>
+      </>
     )
   }
   if (feedback.hasFailure) {
-    return showCaret ? <span className='uq-pill-caret is-push' aria-hidden='true'>▾</span> : null
+    return showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null
   }
   if (feedback.configChanged) {
     return (
-      <span className='uq-pill-status is-warn'>
-        <span>{t('配置已变')}</span>
-        {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
-      </span>
+      <>
+        {sep}
+        <span className='uq-pill-status is-warn'>
+          <span>{t('配置已变')}</span>
+          {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
+        </span>
+      </>
     )
   }
   if (feedback.cancelled) {
     return (
-      <span className='uq-pill-status'>
-        <span>{t('已取消')}</span>
-        {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
-      </span>
+      <>
+        {sep}
+        <span className='uq-pill-status'>
+          <span>{t('已取消')}</span>
+          {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
+        </span>
+      </>
     )
   }
   if (feedback.flashOk && feedback.settlement?.outcome === 'updated') {
     return (
-      <span className='uq-pill-status is-just-ok' role='status'>
-        <CheckCircleSmallIcon size={11} />
-        <span>{t('刚刚更新')}</span>
-        {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
-      </span>
+      <>
+        {sep}
+        <span className='uq-pill-status is-just-ok' role='status'>
+          <CheckCircleSmallIcon size={11} />
+          <span>{t('刚刚更新')}</span>
+          {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
+        </span>
+      </>
     )
   }
   if (feedback.flashOk && feedback.settlement?.outcome === 'unchanged') {
     return (
-      <span className='uq-pill-status is-just-ok' role='status'>
-        <CheckCircleSmallIcon size={11} />
-        <span>{t('已核对 · 未变')}</span>
-        {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
-      </span>
+      <>
+        {sep}
+        <span className='uq-pill-status is-just-ok' role='status'>
+          <CheckCircleSmallIcon size={11} />
+          <span>{t('已核对 · 未变')}</span>
+          {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
+        </span>
+      </>
     )
   }
   const age = feedback.lastSuccessAt ? usageCompactAgeText(feedback.lastSuccessAt, t, feedback.now) : ''
   if (!age && !showCaret) return null
+  if (!age) return showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null
   return (
-    <span className='uq-pill-status'>
-      {age ? <span>{age}</span> : null}
-      {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
-    </span>
+    <>
+      {sep}
+      <span className='uq-pill-status'>
+        <span>{age}</span>
+        {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
+      </span>
+    </>
   )
 }
 
@@ -426,28 +461,34 @@ export function UsageDeltaChip({ feedback }: { feedback: UsageFeedbackState }) {
   return <span className={cn('uq-delta-pill', delta < 0 && 'is-neg')}>{text}</span>
 }
 
-/** 单行无弹窗读数 / 空态 / 纯提示（统一 36px 高度，绝不跳动） */
+/** 单行无弹窗读数 / 无额度 / 空态 / 纯提示（统一 36px 高度，绝不跳动） */
 export function UsagePlainInlinePill({
   text,
   kind,
   title,
   empty,
+  noQuota = false,
   feedback,
 }: {
   text: string
   kind: string
   title: string
   empty: boolean
+  noQuota?: boolean
   feedback: UsageFeedbackState
 }) {
   const isRunning = feedback.phase === 'running' || feedback.phase === 'starting'
   const isQueued = feedback.phase === 'queued'
 
   if (empty) {
+    const emptyToneClass = !isRunning && !isQueued && !feedback.hasFailure && !feedback.configChanged && !feedback.cancelled
+      ? (kind === 'warn' ? 'is-warn-pill' : kind === 'bad' ? 'is-bad-pill' : '')
+      : ''
     return (
       <div
         className={cn(
           'uq-pill-shell is-empty is-readonly',
+          emptyToneClass,
           isRunning && 'is-running',
           isQueued && 'is-queued',
           feedback.hasFailure && 'is-failed',
@@ -502,6 +543,69 @@ export function UsagePlainInlinePill({
     )
   }
 
+  if (noQuota) {
+    const age = feedback.lastSuccessAt ? usageCompactAgeText(feedback.lastSuccessAt, t, feedback.now) : ''
+    const statusLabel = isRunning
+      ? (feedback.phase === 'starting' ? t('启动中…') : t('查询中 {sec}s', { sec: feedback.elapsedSeconds.toFixed(1) }))
+      : isQueued
+        ? (feedback.queuePosition ? t('排队 · 前{n}', { n: feedback.queuePosition }) : t('排队中'))
+        : feedback.hasFailure
+          ? ''
+          : feedback.configChanged
+            ? t('配置已变')
+            : feedback.cancelled
+              ? t('已取消')
+              : feedback.flashOk && feedback.settlement?.outcome === 'updated'
+                ? t('刚刚更新')
+                : feedback.flashOk && feedback.settlement?.outcome === 'unchanged'
+                  ? t('已核对 · 未变')
+                  : age
+    const statusToneClass = isRunning
+      ? 'is-running'
+      : isQueued
+        ? 'is-queued'
+        : feedback.configChanged
+          ? 'is-warn'
+          : feedback.flashOk
+            ? 'is-just-ok'
+            : ''
+
+    return (
+      <div
+        className={cn(
+          'uq-pill-shell is-readonly is-no-quota',
+          isRunning && 'is-running',
+          isQueued && 'is-queued',
+          feedback.hasFailure && 'is-failed',
+          feedback.flashOk && 'is-flash-ok',
+          feedback.flashErr && 'is-flash-err',
+        )}
+        title={title}
+      >
+        <div className='uq-pill-main is-no-quota'>
+          {isRunning ? <Spinner className='size-3 text-primary' /> : isQueued ? <ClockSmallIcon size={11} /> : <EmptyCircleSmallIcon size={11.5} />}
+          <span className={cn('uq-no-quota-label', kind === 'warn' && 'warn')}>{text}</span>
+          {statusLabel ? (
+            <>
+              <span className='uq-no-quota-sep' aria-hidden='true'>·</span>
+              <span className={cn('uq-no-quota-age', statusToneClass)} role={isRunning || isQueued || feedback.flashOk ? 'status' : undefined}>
+                {statusLabel}
+              </span>
+            </>
+          ) : null}
+        </div>
+        {feedback.hasFailure ? (
+          <UsageFailurePopover feedback={feedback} variant='segment' hasReading />
+        ) : null}
+        {isRunning ? (
+          <div className='uq-shimmer-track' aria-hidden='true'>
+            <div className='uq-shimmer-bar' />
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
   return (
     <div
       className={cn(
@@ -517,7 +621,7 @@ export function UsagePlainInlinePill({
       <div className='uq-pill-main'>
         <span className={cn('uq-pill-val', kind)}>{text}</span>
         <UsageDeltaChip feedback={feedback} />
-        <UsageInlineRightStatus feedback={feedback} showCaret={false} />
+        <UsageInlineRightStatus feedback={feedback} showCaret={false} separator />
       </div>
       {feedback.hasFailure ? (
         <UsageFailurePopover feedback={feedback} variant='segment' hasReading />

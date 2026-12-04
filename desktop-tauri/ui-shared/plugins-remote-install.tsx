@@ -4,10 +4,10 @@ import {
   Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Spinner, cn,
 } from '@ui'
-import type { PluginOperation, ScriptPluginsState, ThirdPartyPrepareResult } from './plugins'
+import type { PluginOperation, ScriptPluginsState, ThirdPartyConfirmResult, ThirdPartyPrepareResult } from './plugins'
 import type { PluginRequest } from './plugins-batch-runner'
 import { refreshPluginStartup } from './plugin-startup'
-import { capabilityDisplayLabel } from './plugins-third-party-dialog'
+import { ThirdPartyPermissionsBody } from './plugins-third-party-dialog'
 import type { PluginTranslate } from './plugins-store'
 
 export type RemoteParseMode = 'auto' | 'sandbox' | 'script'
@@ -74,6 +74,8 @@ export function usePluginRemoteInstall({
   scripts,
   disabled,
   onStartedThirdParty,
+  onTaskPluginInstalled,
+  onCollectorInstalled,
   onRefresh,
   onSourceAdded,
   onCompleted,
@@ -83,6 +85,8 @@ export function usePluginRemoteInstall({
   scripts?: ScriptPluginsState | null
   disabled: boolean
   onStartedThirdParty?: (operation: PluginOperation) => void
+  onTaskPluginInstalled?: () => Promise<void> | void
+  onCollectorInstalled?: () => Promise<void> | void
   onRefresh: () => Promise<void>
   onSourceAdded?: () => Promise<void> | void
   onCompleted: () => void
@@ -196,14 +200,22 @@ export function usePluginRemoteInstall({
     setStep('submitting')
     try {
       if (preview.kind === 'wasm') {
-        const result = await request<{ operation: PluginOperation }>(
+        const result = await request<ThirdPartyConfirmResult>(
           'POST',
           '/api/plugins/third-party/confirm',
           { token: preview.data.token, sha256: preview.data.pack.sha256 },
           { retry: 'never' },
         )
         if (!aliveRef.current || sessionRef.current !== session) return
-        onStartedThirdParty?.(result.operation)
+        if (result.kind === 'local_collector') {
+          await onCollectorInstalled?.()
+          await onRefresh()
+        } else if (result.kind === 'task_script') {
+          await onTaskPluginInstalled?.()
+          await onRefresh()
+        } else {
+          onStartedThirdParty?.(result.operation)
+        }
         reset()
         onCompleted()
         return
@@ -257,7 +269,7 @@ export function usePluginRemoteInstall({
       setError(errorMessage(cause))
       setStep('preview')
     }
-  }, [preview, busy, disabled, sourceName, request, onStartedThirdParty, onRefresh, onSourceAdded, onCompleted, reset, t])
+  }, [preview, busy, disabled, sourceName, request, onStartedThirdParty, onTaskPluginInstalled, onCollectorInstalled, onRefresh, onSourceAdded, onCompleted, reset, t])
 
   return {
     address,
@@ -346,96 +358,15 @@ export function PluginRemoteInstallPanel({
 
     if (model.preview.kind === 'wasm') {
       const data = model.preview.data
-      const pack = data.pack
-      const isUpdate = Boolean(pack.previousVersion)
-      const addedOriginSet = new Set(pack.addedOrigins || [])
-      const addedRequireSet = new Set(pack.addedRequires || [])
       return (
         <div className='flex flex-col gap-3 text-[13px]'>
           <div className='flex items-center justify-between gap-2'>
-            <span className='text-xs text-muted-foreground'>{t('已识别为隔离沙箱插件，请核对权限后安装')}</span>
+            <span className='text-xs text-muted-foreground'>{t('已识别为沙箱插件包，请核对权限后安装')}</span>
             <Button type='button' variant='link' size='xs' disabled={model.busy} onClick={model.backToInput}>
               ← {t('修改地址')}
             </Button>
           </div>
-
-          <div className='flex flex-col gap-1.5 rounded-md border border-hairline bg-surface p-3'>
-            <div className='flex flex-wrap items-center gap-1.5'>
-              <span className='text-[14px] font-semibold text-foreground'>{pack.name}</span>
-              <Badge variant='outline' shape='tag'>{data.sourceLabel}</Badge>
-              <Badge variant={pack.signed ? 'success' : 'warning'} shape='tag'>
-                {pack.signed ? t('官方签名') : t('第三方未签名')}
-              </Badge>
-            </div>
-            <div className='flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground'>
-              <span>{pack.previousVersion ? `v${pack.previousVersion} → v${pack.version}` : `v${pack.version}`}</span>
-              {pack.repository ? (
-                <>
-                  <span aria-hidden='true'>·</span>
-                  {onOpenExternal && pack.homepage ? (
-                    <button
-                      type='button'
-                      className='cursor-pointer border-0 bg-transparent p-0 text-xs text-primary underline-offset-2 hover:underline'
-                      onClick={() => onOpenExternal(pack.homepage!)}
-                    >
-                      {pack.repository}
-                    </button>
-                  ) : <span>{pack.repository}</span>}
-                </>
-              ) : null}
-            </div>
-            {pack.description ? <p className='m-0 mt-1 text-xs leading-relaxed text-subtle'>{pack.description}</p> : null}
-          </div>
-
-          {isUpdate && pack.permissionsExpanded ? (
-            <Alert variant='warning'>
-              {t('本次更新新增了联网白名单或宿主能力，请仔细核对下方标注「新增」的权限后再确认。')}
-            </Alert>
-          ) : null}
-
-          <div className='flex flex-col gap-1.5'>
-            <div className='text-xs font-medium text-foreground'>
-              {t('允许访问的网络域名（{count}）', { count: pack.origins.length })}
-            </div>
-            {pack.origins.length > 0 ? (
-              <div className='flex max-h-[124px] flex-wrap gap-1.5 overflow-y-auto rounded-md border border-hairline bg-surface-2 p-2.5'>
-                {pack.origins.map(origin => {
-                  const added = addedOriginSet.has(origin)
-                  return (
-                    <Badge key={origin} variant={added ? 'warning' : 'outline'} shape='tag' className='max-w-full break-all font-mono text-[11px] font-normal'>
-                      {origin}{added ? ` · ${t('新增')}` : ''}
-                    </Badge>
-                  )
-                })}
-              </div>
-            ) : (
-              <div className='text-xs text-muted-foreground'>{t('未申请外部网络访问')}</div>
-            )}
-          </div>
-
-          <div className='flex flex-col gap-1.5'>
-            <div className='text-xs font-medium text-foreground'>
-              {t('申请的沙箱能力（{count}）', { count: pack.requires.length })}
-            </div>
-            {pack.requires.length > 0 ? (
-              <div className='flex max-h-[124px] flex-wrap gap-1.5 overflow-y-auto rounded-md border border-hairline bg-surface-2 p-2.5'>
-                {pack.requires.map(cap => {
-                  const added = addedRequireSet.has(cap)
-                  return (
-                    <Badge key={cap} variant={added ? 'warning' : 'secondary'} shape='tag' className='font-normal'>
-                      {capabilityDisplayLabel(cap, t)}{added ? ` · ${t('新增')}` : ''}
-                    </Badge>
-                  )
-                })}
-              </div>
-            ) : (
-              <div className='text-xs text-muted-foreground'>{t('未申请额外宿主能力')}</div>
-            )}
-          </div>
-
-          <Alert>
-            {t('该插件运行在隔离沙箱中，不能读写本机任意文件或执行系统命令，联网被严格限制在上述域名内；但第三方代码未经官方逐行审计，请确认来源可信后再继续。')}
-          </Alert>
+          <ThirdPartyPermissionsBody preview={data} onOpenExternal={onOpenExternal} t={t} />
           {model.error ? <Alert variant='destructive'>{model.error}</Alert> : null}
         </div>
       )

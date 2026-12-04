@@ -172,12 +172,20 @@ pub mod terminal {
 /// 连「存在性」都不该向下游暴露：能列出却打不通，是比 404 更难解释的一种。
 ///
 /// 默认模型回落也必须收窄到 Key 的模型白名单；权限检查不因缺少账号而跳过。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResolveKind {
+    Chat,
+    Image,
+    Embedding,
+    Rerank,
+}
+
 pub fn resolve_model(
     state: &ServerState,
     payload: &mut Value,
     scope: Option<&KeyScope>,
 ) -> Result<String, GatewayError> {
-    resolve_model_for(state, payload, scope, false)
+    resolve_model_for(state, payload, scope, ResolveKind::Chat)
 }
 
 pub fn resolve_image_model(
@@ -185,14 +193,30 @@ pub fn resolve_image_model(
     payload: &mut Value,
     scope: Option<&KeyScope>,
 ) -> Result<String, GatewayError> {
-    resolve_model_for(state, payload, scope, true)
+    resolve_model_for(state, payload, scope, ResolveKind::Image)
+}
+
+pub fn resolve_embedding_model(
+    state: &ServerState,
+    payload: &mut Value,
+    scope: Option<&KeyScope>,
+) -> Result<String, GatewayError> {
+    resolve_model_for(state, payload, scope, ResolveKind::Embedding)
+}
+
+pub fn resolve_rerank_model(
+    state: &ServerState,
+    payload: &mut Value,
+    scope: Option<&KeyScope>,
+) -> Result<String, GatewayError> {
+    resolve_model_for(state, payload, scope, ResolveKind::Rerank)
 }
 
 fn resolve_model_for(
     state: &ServerState,
     payload: &mut Value,
     scope: Option<&KeyScope>,
-    image_generation: bool,
+    kind: ResolveKind,
 ) -> Result<String, GatewayError> {
     if let Some(object) = payload.as_object_mut() {
         object.remove(crate::server::core::compact_routing::ROUTE_FIELD);
@@ -209,6 +233,12 @@ fn resolve_model_for(
     // 客户端是否**点名**了模型：默认值注入后这个事实就丢了，先记下来
     let client_named = !requested.is_empty();
     if !client_named {
+        if kind == ResolveKind::Embedding {
+            return Err(GatewayError::bad_request("嵌入请求必须指定 model"));
+        }
+        if kind == ResolveKind::Rerank {
+            return Err(GatewayError::bad_request("重排请求必须指定 model"));
+        }
         // 客户端没点名 → 网关默认。三级回落链的候选集合走
         // `default_model_catalog()`（按「认不认默认模型概念」收窄后的聚合清单）：
         // 一家都不认时不注入 model，按「未指定」处理（让上游用它自己的默认）
@@ -266,7 +296,9 @@ fn resolve_model_for(
         if !key_scope::allows_model(scope, &requested_model) {
             return Err(GatewayError::with_status(404, "此路由组不在网关 Key 的可用模型列表里").with_code("model_not_found"));
         }
-        if image_generation { return Err(GatewayError::bad_request("对话路由组不能用于图片生成")); }
+        if kind == ResolveKind::Image { return Err(GatewayError::bad_request("对话路由组不能用于图片生成")); }
+        if kind == ResolveKind::Embedding { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
+        if kind == ResolveKind::Rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
         if let Some(object) = payload.as_object_mut() {
             object.insert("model".into(), group.model.clone().into());
             object.insert("_wb_route_group_id".into(), group.id.clone().into());
@@ -274,7 +306,7 @@ fn resolve_model_for(
         config::remember_request_model(&group.model);
         return Ok(group.model.clone());
     }
-    if !image_generation {
+    if kind == ResolveKind::Chat {
         if let Some(alias) = crate::server::core::trae_model_ids::legacy_model_alias(&requested_model) {
             if let Some(object) = payload.as_object_mut() {
                 object.insert("model".into(), Value::String(alias.clone()));
@@ -323,18 +355,70 @@ fn resolve_model_for(
             "模型 '{requested_model}' 不可用：不在这把网关 Key 的可用模型列表里"
         )).with_code("model_not_found"));
     }
-    if !image_generation && !requested_model.is_empty() {
+    if !requested_model.is_empty() {
         let providers = crate::server::core::providers::catalog::forwarding_providers(&requested_model);
-        if !providers.is_empty() && providers.iter().all(|provider| {
-            crate::server::core::providers::images::provider_model_is_image(provider, &requested_model)
-        }) {
+        if kind == ResolveKind::Chat
+            && !providers.is_empty()
+            && providers.iter().all(|provider| {
+                crate::server::core::providers::images::provider_model_is_image(provider, &requested_model)
+            })
+        {
             return Err(GatewayError::bad_request(format!(
                 "模型 '{requested_model}' 是图片生成模型，请使用 POST /v1/images/generations"
-            )).with_code("image_generation_required"));
+            ))
+            .with_code("image_generation_required"));
+        }
+        if kind == ResolveKind::Chat
+            && !providers.is_empty()
+            && providers.iter().all(|provider| {
+                crate::server::core::providers::embeddings::provider_model_is_embedding(provider, &requested_model)
+            })
+        {
+            return Err(GatewayError::bad_request(format!(
+                "模型 '{requested_model}' 是嵌入模型，请使用 POST /v1/embeddings"
+            ))
+            .with_code("embedding_endpoint_required"));
+        }
+        if kind == ResolveKind::Chat
+            && !providers.is_empty()
+            && providers.iter().all(|provider| {
+                crate::server::core::providers::rerank::provider_model_is_rerank(provider, &requested_model)
+            })
+        {
+            return Err(GatewayError::bad_request(format!(
+                "模型 '{requested_model}' 是重排模型，请使用 POST /v1/rerank"
+            ))
+            .with_code("rerank_endpoint_required"));
+        }
+        if kind == ResolveKind::Embedding
+            && !providers.is_empty()
+            && !providers.iter().any(|provider| {
+                crate::server::core::providers::embeddings::provider_model_is_embedding(provider, &requested_model)
+            })
+        {
+            let message = if providers.iter().all(|provider| {
+                crate::server::core::providers::rerank::provider_model_is_rerank(provider, &requested_model)
+            }) {
+                format!("模型 '{requested_model}' 是重排模型，请使用 POST /v1/rerank")
+            } else {
+                format!("模型 '{requested_model}' 不是嵌入模型，请使用对话接口或选择嵌入模型")
+            };
+            return Err(GatewayError::bad_request(message).with_code("embedding_not_supported"));
+        }
+        if kind == ResolveKind::Rerank
+            && !providers.is_empty()
+            && !providers.iter().any(|provider| {
+                crate::server::core::providers::rerank::provider_model_is_rerank(provider, &requested_model)
+            })
+        {
+            return Err(GatewayError::bad_request(format!(
+                "模型 '{requested_model}' 不是重排模型，请使用对应协议接口或在模型管理中调整请求协议"
+            ))
+            .with_code("rerank_not_supported"));
         }
     }
     // 记录本次实际用的模型（默认值已填充完毕），供账号页筛选默认选中
-    if !requested_model.is_empty() && !image_generation {
+    if !requested_model.is_empty() && kind == ResolveKind::Chat {
         config::remember_request_model(&requested_model);
     }
     Ok(requested_model)
@@ -658,7 +742,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 pub struct RecordingStream {
-    inner: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
+    inner: Option<Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>>,
     /// 收尾上下文；`take()` 走即表示「已记账」（保证恰好记一条）
     context: Option<RecordContext>,
     /// 收尾帧扫描器（`None` = 该入口没提供特征，等价于改前的行为）
@@ -686,7 +770,7 @@ impl RecordingStream {
         // 这里定格一次，本请求的响应侧行为此后不再看开关（见 `RawCapture` 的说明）
         let raw = RawCapture::new(crate::server::core::debug_traffic::enabled());
         Self {
-            inner,
+            inner: Some(inner),
             context: Some(context),
             terminal,
             raw,
@@ -700,6 +784,8 @@ impl RecordingStream {
     /// 或「正文就这么多」的时刻，此后不再有字节。
     fn settle(&mut self, fallback_error: Option<String>) {
         if let Some(mut context) = self.context.take() {
+            // 先释放内层流（触发 ForwardStream 等收口其上游采样摘要），再采集快照落账。
+            drop(self.inner.take());
             if let Some(timing) = self.timing.take() {
                 context.telemetry.commit_stream_timing(timing.finish());
             }
@@ -734,7 +820,10 @@ impl futures::Stream for RecordingStream {
         if this.context.is_none() {
             return std::task::Poll::Ready(None);
         }
-        let polled = this.inner.poll_next_unpin(cx);
+        let polled = match this.inner.as_mut() {
+            Some(inner) => inner.poll_next_unpin(cx),
+            None => std::task::Poll::Ready(None),
+        };
         match &polled {
             std::task::Poll::Ready(Some(Ok(bytes))) => {
                 // 传输首字节仅记兜底，真实语义首字与流速由 StreamTimingTracker 识别。

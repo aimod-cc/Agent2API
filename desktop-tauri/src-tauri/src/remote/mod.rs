@@ -32,6 +32,7 @@ where
                     | "set_ui_locale"
                     | "set_window_theme"
                     | "set_zoom"
+                    | "window_ready"
                     | "window_minimize"
                     | "window_toggle_maximize"
                     | "window_close"

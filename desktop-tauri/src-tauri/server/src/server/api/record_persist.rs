@@ -73,23 +73,35 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
     } else {
         snapshot.upstream_protocol.as_str()
     };
-    let (decode_tokens, decode_ms) = if context.is_stream {
-        match snapshot.stream_timing.as_ref().and_then(|summary| {
+    let (decode_tokens, decode_ms, decode_status) = if context.is_stream {
+        let pre_coalesce = (snapshot.upstream_timing_rounds == 1)
+            .then_some(snapshot.upstream_stream_timing.as_ref())
+            .flatten()
+            .filter(|summary| summary.is_stream);
+        let (timing_summary, timing_protocol) = match pre_coalesce {
+            Some(summary) => (Some(summary), "chat_completions"),
+            None => (snapshot.stream_timing.as_ref(), speed_protocol),
+        };
+        match timing_summary.map(|summary| {
             crate::server::core::upstream::stream_timing::compute_decode_metrics(
                 snapshot.completion_tokens,
                 snapshot.reasoning_tokens,
                 context.started_at,
                 attempt_started_at,
                 finished_at,
-                speed_protocol,
+                timing_protocol,
                 summary,
             )
         }) {
-            Some((tokens, ms)) => (Some(tokens), Some(ms)),
-            None => (None, None),
+            Some(outcome) => (
+                outcome.decode_tokens,
+                outcome.decode_ms,
+                outcome.status.as_str().to_string(),
+            ),
+            None => (None, None, String::new()),
         }
     } else {
-        (None, None)
+        (None, None, "non_stream".to_string())
     };
     let error = snapshot.error.clone().or(fallback_error).map(|text| {
         if context.raw_request.is_some() || context.raw_response.is_some()
@@ -134,6 +146,7 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
     entry.is_stream = Some(context.is_stream);
     entry.decode_tokens = decode_tokens;
     entry.decode_ms = decode_ms;
+    entry.decode_status = decode_status;
     entry.credit = snapshot.credit;
 
     // 限额沿用上游实际消耗，不能改用失败清零后的报表读数。

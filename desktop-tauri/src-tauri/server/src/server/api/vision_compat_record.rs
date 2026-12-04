@@ -16,6 +16,7 @@ pub(super) fn persist(context: &RecordContext) {
             .or(snapshot.first_frame_at)
             .map(|at| at.saturating_sub(call.started_at));
         entry.is_stream = Some(false);
+        entry.decode_status = "non_stream".to_string();
         entry.reasoning_tokens = snapshot.reasoning_tokens;
         entry.account_id = snapshot.account_id.clone();
         entry.account_name = snapshot.account_name;

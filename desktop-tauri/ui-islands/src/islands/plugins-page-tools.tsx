@@ -22,7 +22,8 @@ export function PluginPageTools({ disabled, installDisabled, checking,
     { label: checking ? t('检查中…') : t('检查更新'), disabled: disabled || checking, action: onCheck },
     { label: t('刷新'), disabled, action: onRefresh },
     { label: t('插件设置'), disabled, action: onSettings },
-    { label: t('安装插件…'), disabled: installDisabled, action: onInstall },
+    // 静态菜单项不带省略号，避免在宽裕的菜单里被误读成文字截断
+    { label: t('安装插件'), disabled: installDisabled, action: onInstall },
     ...(onMissing ? [{ label: t('补全缺失插件'), disabled, action: onMissing }] : []),
     { label: t('诊断信息'), disabled: false, action: onDiagnostics },
   ]
@@ -32,9 +33,9 @@ export function PluginPageTools({ disabled, installDisabled, checking,
         <circle cx='5' cy='12' r='1.7' /><circle cx='12' cy='12' r='1.7' /><circle cx='19' cy='12' r='1.7' />
       </svg>
     </PopoverTrigger>
-    <PopoverContent align='end' className='w-56 p-1.5'>
+    <PopoverContent align='end' className='w-max min-w-40 max-w-[min(280px,calc(100vw-24px))] p-1.5'>
       <PopoverTitle className='sr-only'>{t('更多操作')}</PopoverTitle>
-      {actions.map(item => <Button key={item.label} variant='ghost' className='justify-start' disabled={item.disabled}
+      {actions.map(item => <Button key={item.label} variant='ghost' className='w-full justify-start' disabled={item.disabled}
         onClick={() => { setOpen(false); item.action() }}>{item.label}</Button>)}
     </PopoverContent>
   </Popover>

@@ -141,17 +141,18 @@
       varName: '--req-cols',
       /** 行宽下限的变量名（见 rowSpanOf）：行与表头靠它撑到内容宽，溢出那截才有背景 */
       spanVar: '--req-row-min',
+      storeVersion: 7,
       columns: [
-        { key: 'time', sel: '.req-time', track: '74px' },
-        { key: 'status', sel: '.req-status', track: '96px' },
-        { key: 'source', sel: '.req-source', track: 'minmax(116px, 0.95fr)' },
-        { key: 'target', sel: '.req-target', track: 'minmax(144px, 1.15fr)' },
-        { key: 'model', sel: '.req-model', track: 'minmax(156px, 1.4fr)' },
-        { key: 'protocol', sel: '.req-protocol', track: '148px' },
-        { key: 'dur', sel: '.req-dur', track: '88px' },
-        { key: 'speed', sel: '.req-speed', track: '88px' },
-        { key: 'usage', sel: '.req-usage', track: '148px' },
-        { key: 'billing', sel: '.req-billing', track: '82px' },
+        { key: 'time', sel: '.req-time', track: '68px' },
+        { key: 'process', sel: '.req-process', track: '118px' },
+        { key: 'source', sel: '.req-source', track: 'minmax(92px, 0.78fr)' },
+        { key: 'target', sel: '.req-target', track: 'minmax(110px, 0.94fr)' },
+        { key: 'model', sel: '.req-model', track: 'minmax(132px, 1.2fr)' },
+        { key: 'protocol', sel: '.req-protocol', track: 'minmax(138px, 1.32fr)' },
+        { key: 'dur', sel: '.req-dur', track: '84px' },
+        { key: 'speed', sel: '.req-speed', track: '86px' },
+        { key: 'usage', sel: '.req-usage', track: '122px' },
+        { key: 'billing', sel: '.req-billing', track: '62px' },
         { key: 'error', sel: '.req-error-cell', track: 'minmax(160px, 1.2fr)' },
         { key: 'detail', sel: '.req-detail', track: '58px' },
       ],
@@ -227,10 +228,14 @@
     const overrides = {};
     try {
       const raw = JSON.parse(localStorage.getItem(STORE_PREFIX + table.id) || '{}');
-      for (const [key, value] of Object.entries(raw || {})) {
-        const width = Number(value);
-        if (table.columns.some(column => column.key === key) && Number.isFinite(width) && width >= MIN_WIDTH) {
-          overrides[key] = Math.round(width);
+      const versionMatch = !table.storeVersion || (raw && Number(raw._v) === table.storeVersion);
+      if (versionMatch) {
+        for (const [key, value] of Object.entries(raw || {})) {
+          if (key === '_v') continue;
+          const width = Number(value);
+          if (table.columns.some(column => column.key === key) && Number.isFinite(width) && width >= MIN_WIDTH) {
+            overrides[key] = Math.round(width);
+          }
         }
       }
     } catch { /* 存坏了就当没拖过：默认列宽照样能用 */ }
@@ -241,7 +246,9 @@
 
   function persist(table) {
     try {
-      localStorage.setItem(STORE_PREFIX + table.id, JSON.stringify(stateOf(table).overrides));
+      const payload = { ...stateOf(table).overrides };
+      if (table.storeVersion) payload._v = table.storeVersion;
+      localStorage.setItem(STORE_PREFIX + table.id, JSON.stringify(payload));
     } catch { /* 隐私模式等存不了就算了：本次会话内仍然生效 */ }
   }
 

@@ -67,10 +67,10 @@ pub async fn list(
         }
         result["updates"] = updates;
         result["taskUpdateCount"] = json!(
-            crate::server::core::task_plugins::store_remote::updatable_count_with_catalog(&catalog)
+            crate::server::core::task_plugins::store_remote::updatable_count_with_catalog_and_states(&catalog, &states)
         );
         result["collectorUpdateCount"] = json!(
-            crate::server::core::local_direct::store_remote::updatable_count_with_catalog(&catalog)
+            crate::server::core::local_direct::store_remote::updatable_count_with_catalog_and_states(&catalog, &states)
         );
         result["catalog"] = catalog;
         result["communityWasmCatalog"] = plugin_host::third_party::catalog::community_snapshot_with_states(&states);

@@ -6,15 +6,12 @@ import {
   Button,
   Card,
   CardHeader,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
   Popover,
   PopoverContent,
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
+  SearchInput,
   SegmentedControl,
   Switch,
   Table,
@@ -36,9 +33,7 @@ import {
   EyeOffIcon,
   InfoIcon,
   PlusIcon,
-  SearchIcon,
   TrashIcon,
-  XIcon,
 } from './keys/keys-icons'
 import {
   errorMessage,
@@ -475,32 +470,15 @@ function KeysPage() {
               ]}
             />
 
-            <InputGroup className='keys-search'>
-              <InputGroupAddon align='inline-start'>
-                <SearchIcon size={13.5} />
-              </InputGroupAddon>
-              <InputGroupInput
-                type='text'
-                placeholder={t('搜索名称、Key 尾号、提供商或模型…')}
-                value={query}
-                onChange={event => {
-                  setQuery(event.currentTarget.value)
-                  paging.goto(1)
-                }}
-              />
-              {query ? (
-                <InputGroupAddon align='inline-end'>
-                  <InputGroupButton
-                    size='icon-xs'
-                    variant='ghost'
-                    aria-label={t('清空搜索')}
-                    onClick={() => setQuery('')}
-                  >
-                    <XIcon size={12} />
-                  </InputGroupButton>
-                </InputGroupAddon>
-              ) : null}
-            </InputGroup>
+            <SearchInput
+              className='keys-search w-[268px] max-w-full max-[560px]:w-full'
+              placeholder={t('搜索名称、Key 尾号、提供商或模型…')}
+              value={query}
+              onValueChange={next => {
+                setQuery(next)
+                paging.goto(1)
+              }}
+            />
           </div>
         </CardHeader>
 

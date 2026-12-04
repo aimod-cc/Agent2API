@@ -87,14 +87,54 @@ const BRIDGE_JS: &str = r#"
     return new Error(String(failure ?? '操作失败'));
   };
 
+  const isConnectionFailure = (command, message) => {
+    if (command === 'remote_stream_open') {
+      return message.startsWith('无法连接') || message.startsWith('等待服务器') || message.startsWith('读取服务器响应失败');
+    }
+    if (command !== 'api_request' && command !== 'api_request_text') return false;
+    return (
+      message.startsWith('无法连接本地代理') ||
+      message.startsWith('本地网关仍在启动') ||
+      message.startsWith('本地网关启动失败') ||
+      message.startsWith('本地网关正在退出') ||
+      message.startsWith('本地网关启动状态不可用') ||
+      message.startsWith('无法连接服务器') ||
+      message.startsWith('等待服务器') ||
+      message.startsWith('读取服务器响应失败') ||
+      message.startsWith('服务器未返回 Agent2API 数据（HTTP 502') ||
+      message.startsWith('服务器未返回 Agent2API 数据（HTTP 503') ||
+      message.startsWith('服务器未返回 Agent2API 数据（HTTP 504') ||
+      message.startsWith('本地代理返回 HTTP 502') ||
+      message.startsWith('本地代理返回 HTTP 503') ||
+      message.startsWith('本地代理返回 HTTP 504')
+    );
+  };
+  const emitNetworkStatus = (ok, reason = '') => {
+    try {
+      window.dispatchEvent(new CustomEvent('wb:network-status', { detail: { ok, reason } }));
+    } catch { /* 忽略 */ }
+  };
+
   /**
    * 调用命令并把失败值归一成 Error —— **所有命令都走这里**（定义成 invoke
    * 而不是让各调用点自己包，避免将来新增方法时漏掉）。
    */
   const invoke = (command, args) =>
-    invokeRaw(command, args).catch(failure => {
-      throw asError(failure);
-    });
+    invokeRaw(command, args).then(
+      result => {
+        if (command === 'api_request' || command === 'api_request_text' || command === 'remote_stream_open') {
+          emitNetworkStatus(true);
+        }
+        return result;
+      },
+      failure => {
+        const error = asError(failure);
+        if (isConnectionFailure(command, error.message)) {
+          emitNetworkStatus(false, error.message);
+        }
+        throw error;
+      },
+    );
 
   /** 统一调用管理 API：返回后端 data，失败时抛错（界面按原有 try/catch 处理） */
   const call = (method, path, body) =>
@@ -1071,6 +1111,7 @@ const BRIDGE_JS: &str = r#"
     // 的薄映射，与其它命令一样统一走 invoke（错误归一成 Error）。
     // 网页版 shim 里对应给出拒绝 / 空实现（浏览器没有应用窗口）——
     // 标题栏在网页端根本不渲染（titlebar.js 的 platform 守卫），这里只是兜底。
+    windowReady: () => invoke('window_ready'),
     windowMinimize: () => invoke('window_minimize'),
     // 切换最大化 / 还原。「当前是否最大化」的事实来源是 windowIsMaximized
     // 的查询结果：双击标题栏的切换走 data-tauri-drag-region 的原生行为，

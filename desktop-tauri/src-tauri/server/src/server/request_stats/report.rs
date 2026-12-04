@@ -792,7 +792,13 @@ pub(super) fn list_entry_json(
         object.insert("visionMode".into(), Value::String(row.vision_mode.clone()));
     }
     object.insert("hasSensitiveHits".into(), Value::Bool(row.has_sensitive_hits));
+    if row.sensitive_hit_count > 0 {
+        object.insert("sensitiveHitCount".into(), json!(row.sensitive_hit_count));
+    }
     object.insert("hasPrivacyHits".into(), Value::Bool(row.has_privacy_hits));
+    if row.privacy_hit_count > 0 {
+        object.insert("privacyHitCount".into(), json!(row.privacy_hit_count));
+    }
     if !row.privacy_action.is_empty() {
         object.insert("privacyAction".into(), Value::String(row.privacy_action.clone()));
     }
@@ -818,6 +824,7 @@ pub(super) fn list_entry_json(
     object.insert("reasoningTokens".into(), json!(row.reasoning_tokens));
     object.insert("decodeTokens".into(), json!(row.decode_tokens));
     object.insert("decodeMs".into(), json!(row.decode_ms));
+    object.insert("decodeStatus".into(), json!(row.decode_status));
     Value::Object(object)
 }
 

@@ -51,6 +51,11 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let provider_meta = json!({
+        "protocol": provider.get("protocol").cloned().unwrap_or(Value::Null),
+        "baseUrl": provider.get("baseUrl").cloned().unwrap_or(Value::Null),
+        "presetKey": provider.get("presetKey").cloned().unwrap_or(Value::Null),
+    });
     let Some(models) = provider.get_mut("models").and_then(Value::as_array_mut) else {
         return;
     };
@@ -59,12 +64,27 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
         if mid.is_empty() {
             continue;
         }
+        let explicit_protocol = model
+            .get("protocol")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let effective_protocol = explicit_protocol
+            .map(str::to_string)
+            .unwrap_or_else(|| custom_providers::effective_protocol_of_provider(&provider_meta, Some(&mid)));
         let (enriched, cap_overrides) = custom_providers::enrich_model(model);
         let effective_caps = capability::effective(&enriched);
         let pricing_json = model_pricing::model_manage_pricing_json(pricing, &provider_id, &mid, now_ms);
         let Some(object) = model.as_object_mut() else {
             continue;
         };
+        if effective_protocol == custom_providers::PROTOCOL_EMBEDDINGS {
+            object.insert("kind".to_string(), json!("embedding"));
+        } else if effective_protocol == custom_providers::PROTOCOL_RERANK {
+            object.insert("kind".to_string(), json!("rerank"));
+        } else {
+            object.remove("kind");
+        }
         object.insert("effectiveCapabilities".to_string(), effective_caps);
         object.insert("capOverrides".to_string(), json!(cap_overrides));
         for key in [

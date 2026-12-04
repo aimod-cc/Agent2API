@@ -2,6 +2,7 @@ import { displayName, target } from './islands/desktop-connection'
 import * as React from 'react'
 import { applyDocumentBranding, createBrandingStore, normalizeBranding, useBrandingRefresh, type BrandingPatch } from '../../ui-shared/branding'
 import { t } from './i18n'
+import { reportBackendNetworkStatus } from './connection-status'
 
 type BrandBridge = {
   platform?: string
@@ -26,11 +27,24 @@ async function baseUrl(): Promise<string> {
 }
 
 export const desktopBranding = createBrandingStore(() => target()?.connection || 'local', async () => {
-  const base = await baseUrl()
-  const response = await fetch(new URL('/api/panel/branding', base), { cache: 'no-store' })
-  if (!response.ok) throw new Error(t('无法读取品牌设置'))
-  const payload = await response.json() as { data?: unknown }
-  return normalizeBranding(payload.data, base)
+  try {
+    const base = await baseUrl()
+    const response = await fetch(new URL('/api/panel/branding', base), { cache: 'no-store' })
+    if (!response.ok) {
+      if (response.status === 502 || response.status === 503 || response.status === 504) {
+        reportBackendNetworkStatus(false, `HTTP ${response.status}`)
+      }
+      throw new Error(t('无法读取品牌设置'))
+    }
+    const payload = await response.json() as { data?: unknown }
+    reportBackendNetworkStatus(true)
+    return normalizeBranding(payload.data, base)
+  } catch (error) {
+    if (error instanceof TypeError) {
+      reportBackendNetworkStatus(false, error.message)
+    }
+    throw error
+  }
 })
 
 export async function saveBranding(patch: BrandingPatch) {

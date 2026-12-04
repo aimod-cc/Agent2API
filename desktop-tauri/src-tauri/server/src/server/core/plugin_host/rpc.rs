@@ -369,6 +369,12 @@ impl RpcAdapter {
         // 调用方取消等待不能让已发送的管理动作失去保护，完成或超时后才释放租约。
         crate::spawn_task(async move {
             let _lease = lease;
+            // 在 9 层 task_local 作用域嵌套前先把最内层调用装箱到堆上，避免未优化调试构建把巨大状态机逐层展开撑爆工作线程栈。
+            let call: std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send>> = Box::pin(async move {
+                host.call_coded_with_cancel(&method, params, timeout, cancel.as_ref())
+                    .await
+                    .map_err(|error| rpc_error(provider, error, &method))
+            });
             crate::server::core::usage_query::diagnostics::scope(query_trace,
                 super::wasm::query_queue::scope(query_reservation,
                 crate::server::core::usage_query::scope_query_cancel(query_cancel,
@@ -377,14 +383,13 @@ impl RpcAdapter {
                             super::wasm::desktop_credentials::supplied_scope(supplied_credentials,
                                 super::wasm::desktop_credentials::import_scope(provider, desktop_selected,
                                     crate::server::core::runtime_capacity::caller_scope(capacity_caller,
-                                        crate::server::core::runtime_capacity::background_if(capacity_background,
-                                            host.call_coded_with_cancel(&method, params, timeout, cancel.as_ref()))),
+                                        crate::server::core::runtime_capacity::background_if(capacity_background, call)),
                                 ),
                             ),
                         ),
                     ),
                 ),
-            )).await.map_err(|error| rpc_error(provider, error, &method))
+            )).await
         }).await.map_err(|_| GatewayError::with_status(503, "插件调用任务中断"))?
     }
 

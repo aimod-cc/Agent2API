@@ -696,6 +696,19 @@ pub fn shim_js() -> &'static str {
     return new Error(String(failure == null ? '操作失败' : failure));
   }
 
+  function emitNetworkStatus(ok, reason) {
+    try {
+      window.dispatchEvent(new CustomEvent('wb:network-status', {
+        detail: { ok: ok === true, reason: reason || '' },
+      }));
+    } catch (e) { /* 忽略 */ }
+  }
+  function isGatewayProxyError(status, text) {
+    if (status !== 502 && status !== 503 && status !== 504) return false;
+    if (!text || !text.trim()) return true;
+    try { JSON.parse(text); return false; } catch (e) { return true; }
+  }
+
   // ── HTTP 调用：信封解包与桌面 gateway::unwrap_envelope 对齐 ──
   async function httpCall(method, path, body, retried, selectedKey) {
     var loginOwner = currentFlow;
@@ -764,9 +777,16 @@ pub fn shim_js() -> &'static str {
     try {
       response = await fetch(path, init);
     } catch (error) {
-      throw new Error('无法连接网关：' + (error && error.message ? error.message : error));
+      var netMsg = '无法连接网关：' + (error && error.message ? error.message : error);
+      emitNetworkStatus(false, netMsg);
+      throw new Error(netMsg);
     }
     var text = await response.text();
+    if (isGatewayProxyError(response.status, text)) {
+      var proxyMsg = '网关服务暂不可用（HTTP ' + response.status + '）';
+      emitNetworkStatus(false, proxyMsg);
+      throw new Error(proxyMsg);
+    }
     if (requestGeneration !== managementGeneration && (noAuthReplay || managedRead)) {
       throw new Error('管理会话已变化，本次请求未重发，请重新读取状态。');
     }
@@ -802,6 +822,7 @@ pub fn shim_js() -> &'static str {
     try { payload = JSON.parse(text); } catch (e) {
       throw new Error(text.trim() || '本地代理返回了空响应（HTTP ' + response.status + '）');
     }
+    emitNetworkStatus(true);
     var ok = response.status >= 200 && response.status < 300;
     var success = typeof payload.success === 'boolean' ? payload.success : undefined;
     if (!ok || success === false) {
@@ -1325,8 +1346,32 @@ pub fn shim_js() -> &'static str {
     },
     update_progress: function () { return call('GET', '/api/update/progress'); },
     cancel_update: function () { return call('POST', '/api/update/cancel', {}); },
-    backend_status: function () {
-      return Promise.resolve({ ready: true, port: null, portFromEnv: false, failure: null });
+    backend_status: async function () {
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = controller ? setTimeout(function () { controller.abort(); }, 4000) : null;
+      try {
+        var resp = await fetch('/health', {
+          cache: 'no-store',
+          headers: { 'Accept': 'application/json' },
+          signal: controller ? controller.signal : undefined,
+        });
+        if (!resp.ok) {
+          emitNetworkStatus(false, 'HTTP ' + resp.status);
+          return { ready: false, phase: 'offline', port: null, portFromEnv: false, failure: null };
+        }
+        var payload = await resp.json().catch(function () { return null; });
+        if (!payload || typeof payload.status !== 'string') {
+          emitNetworkStatus(false, '健康检查响应异常');
+          return { ready: false, phase: 'offline', port: null, portFromEnv: false, failure: null };
+        }
+        emitNetworkStatus(true);
+        return { ready: true, phase: 'ready', port: null, portFromEnv: false, failure: null };
+      } catch (error) {
+        emitNetworkStatus(false, error && error.message ? error.message : '无法连接网关');
+        return { ready: false, phase: 'offline', port: null, portFromEnv: false, failure: null };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     },
     port_occupant: function () { return Promise.resolve(null); },
     get_app_settings: function () {
@@ -1434,7 +1479,23 @@ pub fn shim_js() -> &'static str {
     }
     // 与 httpCall 同一取向：到期前先续期，别让这条非 JSON 请求去撞 401
     if (!retried) await ensureFreshSession();
-    var response = await fetch(path, buildInit());
+    var response;
+    try {
+      response = await fetch(path, buildInit());
+    } catch (error) {
+      emitNetworkStatus(false, error && error.message ? error.message : '无法连接网关');
+      throw error;
+    }
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      var rawProxyText = await response.clone().text().catch(function () { return ''; });
+      if (isGatewayProxyError(response.status, rawProxyText)) {
+        emitNetworkStatus(false, 'HTTP ' + response.status);
+      } else {
+        emitNetworkStatus(true);
+      }
+    } else {
+      emitNetworkStatus(true);
+    }
     if (response.status !== 401 || retried) return response;
     var probe = null;
     try { probe = JSON.parse(await response.clone().text()); } catch (e) { /* 非 JSON */ }

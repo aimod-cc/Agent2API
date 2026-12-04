@@ -183,7 +183,7 @@ pub async fn fetch_public_json(raw_url: &str, max_bytes: usize, timeout_ms: u64)
 }
 
 pub async fn download_community_wasm_asset(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
-    if !website::community_wasm_download_url(url) {
+    if !website::community_plugins_download_url(url) {
         return Err("社区沙箱插件下载地址不在官网受控分发路径内".to_string());
     }
     let headers = vec![

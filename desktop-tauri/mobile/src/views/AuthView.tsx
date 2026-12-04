@@ -228,6 +228,7 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
   const [oauthBusy, setOauthBusy] = useState<'google' | 'github' | null>(null)
   const [error, setError] = useState('')
   const genRef = useRef(0)
+  const statusKnownRef = useRef(false)
   const expiryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const prepareCaptcha = async (options?: { preserveError?: boolean }) => {
@@ -245,6 +246,7 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
         throw new Error('无法读取登录验证设置，请刷新重试')
       }
       setSetup(!status.registered)
+      statusKnownRef.current = true
       setStatusKnown(true)
       setOauthGoogle(status.oauth?.google === true)
       setOauthGithub(status.oauth?.github === true)
@@ -284,15 +286,21 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
 
   useEffect(() => {
     setBusy(false)
+    statusKnownRef.current = false
     setStatusKnown(false)
     if (mode === 'key') {
       setError('')
       return
     }
     void prepareCaptcha()
+    const onReconnected = () => {
+      if (!statusKnownRef.current) void prepareCaptcha()
+    }
+    window.addEventListener('wb:mobile-reconnected', onReconnected)
     return () => {
       genRef.current += 1
       clearTimeout(expiryRef.current)
+      window.removeEventListener('wb:mobile-reconnected', onReconnected)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, server?.base])

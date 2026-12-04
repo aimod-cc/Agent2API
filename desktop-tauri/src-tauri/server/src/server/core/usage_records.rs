@@ -305,6 +305,7 @@ pub fn write_result(account_id: &str, outcome: &UsageOutcome, query_config: &str
             crate::server::core::account_order::note_usage(account_id, usage, query_config);
             // 积分快照（本地定制）：在 `with_mut` 闭包之外调用，内部自己取库锁，不重入。
             crate::server::core::credit_snapshots::record(account_id, usage, now);
+            crate::server::core::daily_credit_burn::record(account_id, usage, now);
         }
     }
     match written {
@@ -337,6 +338,7 @@ pub fn prune_orphans() {
         )
         .ok()
     });
+    crate::server::core::daily_credit_burn::prune_orphans();
 }
 
 // ─── 余额数字的提取口径（与余额列同源）─────────────────────
@@ -621,5 +623,6 @@ pub(crate) fn reload_facts() {
     if let Ok(mut slot) = facts_slot().lock() {
         *slot = facts;
     }
+    crate::server::core::daily_credit_burn::reload();
 }
 

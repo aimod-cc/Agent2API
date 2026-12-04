@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Alert, Badge, Button, DialogSection, Input, Label, Switch } from '@ui'
+import { Alert, Badge, Button, DialogSection, Label, SearchInput, Switch } from '@ui'
 import { formatTime, pluginDescription, pluginName } from './plugins-shared'
 import type { PackProvider, PackSummary, PluginOperation, PluginUpdate, StorePlugin } from './plugins-types'
 import { PluginDetailsDialog, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
@@ -97,8 +97,14 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
           </span>
         </h3>
         <p className='m-0'>{t('这个包提供的提供商（可单独停用某一家）')}</p>
-        {pack.providers.length > 6 ? <Input type='search' value={search} placeholder={t('搜索提供商')} aria-label={t('搜索提供商')}
-          onChange={event => setSearch(event.currentTarget.value)} /> : null}
+        {pack.providers.length > 6 ? (
+          <SearchInput
+            value={search}
+            placeholder={t('搜索提供商')}
+            aria-label={t('搜索提供商')}
+            onValueChange={setSearch}
+          />
+        ) : null}
         <div className='max-h-[36vh] min-h-0 overflow-y-auto overscroll-contain'>
           {providers.map(provider => <div key={provider.id} className='flex items-center justify-between gap-3 border-t border-hairline py-2 first:border-t-0'>
             <Label htmlFor={`${idPrefix}-${provider.id}`} className='min-w-0 flex-1 flex-wrap text-[12.5px] text-foreground'>

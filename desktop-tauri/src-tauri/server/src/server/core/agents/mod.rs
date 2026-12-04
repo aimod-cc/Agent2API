@@ -140,7 +140,7 @@ fn client_view_with(
     };
     let writable = def.writable && !detection.unsupported && read_error.is_none();
     let (mut profiles, revision) = saved.as_ref().cloned().unwrap_or_default();
-    for profile in &mut profiles { model_config::normalize(def, profile); }
+    for profile in &mut profiles { model_config::normalize_at(def, Some(&detection.path), profile); }
     let applied = apply::applied_status_with_ids(def.id, &detection.path, backup_ids).unwrap_or_else(
         |error| json!({ "canUndo": false, "canDisconnect": false, "error": error }),
     );
@@ -155,7 +155,7 @@ fn client_view_with(
                 object.insert("inFile".into(), json!(in_file));
                 object.insert(
                     "validationError".into(),
-                    json!(validate::profile(def, profile).err()),
+                    json!(validate::profile_at(def, Some(&detection.path), profile).err()),
                 );
             }
             view

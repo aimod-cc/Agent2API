@@ -30,12 +30,20 @@ import {
 import { GlyphIcon, ProviderAvatar } from '../ui/icons'
 import { PickerSheet, type PickerOption } from '../ui/pickers'
 
-type ProtocolType = 'chat_completions' | 'responses' | 'anthropic'
+type ProtocolType = 'chat_completions' | 'responses' | 'anthropic' | 'embeddings' | 'rerank'
 
 const PROTOCOL_OPTIONS: ReadonlyArray<{ id: ProtocolType; label: string }> = [
   { id: 'chat_completions', label: 'OpenAI Chat' },
   { id: 'responses', label: 'Responses' },
   { id: 'anthropic', label: 'Anthropic' },
+]
+
+const EMBEDDING_PROTOCOL_OPTIONS: ReadonlyArray<{ id: ProtocolType; label: string }> = [
+  { id: 'embeddings', label: 'Embeddings' },
+]
+
+const RERANK_PROTOCOL_OPTIONS: ReadonlyArray<{ id: ProtocolType; label: string }> = [
+  { id: 'rerank', label: 'Rerank' },
 ]
 
 /* ─── 1. 在线模型测试抽屉 ────────────────────────────────── */
@@ -49,10 +57,20 @@ export function ModelTestSheet({
 }) {
   const modelId = model.id || model.name || ''
   const provider = model.provider || ''
-  const [protocol, setProtocol] = useState<ProtocolType>('chat_completions')
-  const [prompt, setPrompt] = useState('你好，请用一句话回答1+1等于几？')
+  const isEmbedding = model.kind === 'embedding' || model.supports_embeddings === true
+  const isRerank = model.kind === 'rerank' || model.supports_rerank === true
+  const initialProtocol: ProtocolType = isEmbedding ? 'embeddings' : isRerank ? 'rerank' : 'chat_completions'
+  const initialPrompt = isEmbedding ? '你好' : isRerank ? '人工智能' : '你好，请用一句话回答1+1等于几？'
+  const [protocol, setProtocol] = useState<ProtocolType>(() => initialProtocol)
+  const [prompt, setPrompt] = useState(() => initialPrompt)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<ModelTestResponse | null>(null)
+
+  useEffect(() => {
+    setProtocol(isEmbedding ? 'embeddings' : isRerank ? 'rerank' : 'chat_completions')
+    setPrompt(isEmbedding ? '你好' : isRerank ? '人工智能' : '你好，请用一句话回答1+1等于几？')
+    setResult(null)
+  }, [modelId, provider, isEmbedding, isRerank])
 
   const handleRunTest = async () => {
     if (!modelId || !provider || busy) return
@@ -63,7 +81,7 @@ export function ModelTestSheet({
         provider,
         model: modelId,
         prompt: prompt.trim() || '你好',
-        protocol,
+        protocol: isEmbedding ? 'embeddings' : isRerank ? 'rerank' : protocol,
       })
       setResult(res)
     } catch (err) {
@@ -108,7 +126,7 @@ export function ModelTestSheet({
           </span>
           <ConnectedButtonGroup
             inCard
-            options={PROTOCOL_OPTIONS}
+            options={isEmbedding ? EMBEDDING_PROTOCOL_OPTIONS : isRerank ? RERANK_PROTOCOL_OPTIONS : PROTOCOL_OPTIONS}
             value={protocol}
             onChange={setProtocol}
           />
@@ -119,7 +137,7 @@ export function ModelTestSheet({
           rows={2}
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
-          placeholder='输入测试提示词…'
+          placeholder={isEmbedding ? '输入测试文本…' : isRerank ? '输入测试查询语句…' : '输入测试提示词…'}
         />
 
         <button

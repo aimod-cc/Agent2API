@@ -5,7 +5,7 @@ import { mountOnPage } from '../island-lazy'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { t } from '../i18n'
-import { Button, Checkbox, Input, ResponsiveSheet, SegmentedControl, cn, Card, Label, Empty, Table } from '@ui'
+import { Button, Checkbox, ResponsiveSheet, SearchInput, SegmentedControl, cn, Card, Label, Empty, Table } from '@ui'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { TableFooter, useClientPaging } from './table-shell'
 import { useAccountsList } from './accounts-list-hook'
@@ -16,6 +16,7 @@ import { AccountsGroupOrder } from './accounts-group-order'
 import { shared, toast, type AccountRecord, type ColSettingsHandle } from './accounts-shared'
 import { isDesktopAccount, providerOf, supportsUsage } from './accounts-domain'
 import { ACCOUNT_COLUMNS, bindColumnGrips, columnWidths, tableMinWidth } from './accounts-columns'
+import { compareByDailyBurnDesc, dailyBurnRevision } from './accounts-daily-burn'
 import {
   allAccounts, accountUsageRevision, accountBalanceRevision, bump, clearFilter, dismissUsageBatch,
   ensureProxyPoolOptions, failedUsageAccountIds, filterActive, findAccount, getStore, groupSortRules, groupView,
@@ -55,9 +56,9 @@ let tableEl: HTMLTableElement | null = null
 /** 表头已经同步过的「表格在不在 + 可见列与对齐」签名：只有它变了才重排表头（见 syncHead） */
 let headSignature = ''
 
-/** 当前可见列（顺序即配置顺序；列设置未就绪时退回全部列） */
+/** 当前可见列（顺序即配置顺序；列设置未就绪时按默认显隐兜底，避免首帧闪出隐藏列） */
 function visibleColumns(): Array<(typeof ACCOUNT_COLUMNS)[number] & { align: 'left' | 'center' | 'right' }> {
-  return colHandle ? colHandle.apply(ACCOUNT_COLUMNS) : ACCOUNT_COLUMNS
+  return colHandle ? colHandle.apply(ACCOUNT_COLUMNS) : ACCOUNT_COLUMNS.filter(column => column.visible !== false)
 }
 
 /** 触发一次重绘（store 换快照 → 订阅者重画） */
@@ -127,6 +128,12 @@ function AccountsPage() {
   const shown = React.useMemo(() => filteredGroups.flatMap(group => group.accounts), [filteredGroups])
   const seatMap = React.useMemo(() => seats(), [snapshotData, store.sorting])
   const columns = visibleColumns()
+  const showDailyBurn = columns.some(column => column.key === 'dailyburn')
+  const [burnSortDesc, setBurnSortDesc] = React.useState(false)
+  const burnRevision = dailyBurnRevision()
+  React.useEffect(() => {
+    if (!showDailyBurn && burnSortDesc) setBurnSortDesc(false)
+  }, [showDailyBurn, burnSortDesc])
   /** 默认每页 50 条；选择全部时按滚动窗口每批 50 条分批读取，不一次展开全部账号。 */
   const [remoteTotal, setRemoteTotal] = React.useState(shown.length)
   const paging = useClientPaging(snapshotData?.indexOnly ? remoteTotal : shown.length, 'accounts', { defaultSize: 50 })
@@ -148,10 +155,22 @@ function AccountsPage() {
     const task = store.usageTasks.get(account.id)
     return task?.status === 'failed' || task?.status === 'timeout' || Boolean(usageFailureStatusOf(account))
   }, [store.usageTasks, usageRevision])
-  const pageRows = React.useMemo(
-    () => (store.usageFailedOnly ? rawPageRows.filter(isAccountUsageFailed) : rawPageRows),
-    [rawPageRows, store.usageFailedOnly, isAccountUsageFailed],
-  )
+  const pageRows = React.useMemo(() => {
+    const base = store.usageFailedOnly ? rawPageRows.filter(isAccountUsageFailed) : rawPageRows
+    if (!burnSortDesc || !showDailyBurn) return base
+    const byProvider = new Map<string, AccountRecord[]>()
+    const order: string[] = []
+    for (const account of base) {
+      const provider = providerOf(account)
+      const list = byProvider.get(provider)
+      if (list) list.push(account)
+      else {
+        order.push(provider)
+        byProvider.set(provider, [account])
+      }
+    }
+    return order.flatMap(provider => [...(byProvider.get(provider) || [])].sort(compareByDailyBurnDesc))
+  }, [rawPageRows, store.usageFailedOnly, isAccountUsageFailed, burnSortDesc, showDailyBurn, burnRevision])
   const failedUsageIds = React.useMemo(() => failedUsageAccountIds(), [snapshotData, store.usageTasks, usageRevision])
   const batchMetrics = React.useMemo(
     () => (store.usageBatch && !store.usageBatch.dismissed ? computeBatchMetrics(store.usageBatch, store.usageTasks) : null),
@@ -242,6 +261,8 @@ function AccountsPage() {
         columns: ACCOUNT_COLUMNS.map(column => ({
           key: column.key,
           label: column.label,
+          desc: column.desc,
+          visible: column.visible,
           align: column.align,
           legacyAlign: column.legacyAlign,
         })),
@@ -435,9 +456,13 @@ function AccountsPage() {
               （accounts-domain 的 matchesFilter），命中的行留在它自己的组里 */}
           <div className='group'>
             <span className='label'>{t('搜索')}</span>
-            <Input className='acct-search' type='search' value={store.filter.q}
-              placeholder={t('账号名 / 邮箱 / 备注')} aria-label={t('搜索账号')}
-              onChange={event => setSearchFilter(event.currentTarget.value)} />
+            <SearchInput
+              className='acct-search w-[clamp(150px,22vw,220px)]'
+              value={store.filter.q}
+              placeholder={t('账号名 / 邮箱 / 备注')}
+              aria-label={t('搜索账号')}
+              onValueChange={setSearchFilter}
+            />
           </div>
           <div className='divider' />
 
@@ -649,11 +674,12 @@ function AccountsPage() {
               <ColGroup />
               <TableHead namesHidden={store.namesHidden} allPicked={allPicked} somePicked={somePicked}
                 selectionLabel={paging.paged ? t('选择本页账号') : t('选择已加载账号')}
-                disabled={!visibleIds.length} onToggleAll={next => setAllPicked(visibleIds, next)} />
+                disabled={!visibleIds.length} onToggleAll={next => setAllPicked(visibleIds, next)}
+                burnSortDesc={burnSortDesc} onToggleBurnSort={() => setBurnSortDesc(prev => !prev)} />
               <AccountsListBody groups={groups} accounts={pageRows} collapsed={store.collapsed} columns={columns.length}
                 continuous={!paging.paged} loading={accountList.loading} total={accountList.data?.displayTotal ?? shown.length} scrollRef={listRef}
                 loadMore={accountList.loadMore} renderRow={renderRow}
-                groupLocked={groupGripLocked} groupLockTitle={groupUnavailableMessage} />
+                groupLocked={groupGripLocked} groupLockTitle={groupUnavailableMessage} showDailyBurn={showDailyBurn} />
             </Table>
           )}
         </div>
@@ -705,6 +731,7 @@ function ColGroup() {
       {col('limits')}
       {col('expiry')}
       {col('usage')}
+      {col('dailyburn')}
       {col('actions')}
     </colgroup>
   )

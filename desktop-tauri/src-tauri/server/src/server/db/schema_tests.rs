@@ -369,3 +369,133 @@ fn v40_to_v41_indexes_cover_checkin_requests_and_key_usage_queries() {
         "plan={replays_model:?}"
     );
 }
+
+#[test]
+fn v42_to_v43_indexes_cover_million_logs_and_requests() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=42 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 42).unwrap();
+
+    // 插入一条旧版例行日志与一条异常插件日志，验证 v43 一次性回填 routine 与索引命中。
+    conn.execute(
+        "INSERT INTO logs (id, ts, level, category, message, data) \
+         VALUES (1, 1700000001000, 'info', 'server', '[LocalDirect] 已导入 3 条本机直连请求', NULL), \
+                (2, 1700000002000, 'error', 'account', '余额查询超时', '{\"provider\":\"workbuddy\"}')",
+        [],
+    )
+    .unwrap();
+
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), SCHEMA_VERSION);
+
+    let routine1: i64 = conn
+        .query_row("SELECT routine FROM logs WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    let routine2: i64 = conn
+        .query_row("SELECT routine FROM logs WHERE id = 2", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(routine1, 1);
+    assert_eq!(routine2, 0);
+
+    let explain = |sql: &str| -> Vec<String> {
+        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+
+    let logs_important = explain(
+        "SELECT id FROM logs WHERE level <> 'debug' AND routine = 0 ORDER BY id DESC LIMIT 50",
+    );
+    assert!(
+        logs_important.iter().any(|s| s.contains("idx_logs_important_id")),
+        "plan={logs_important:?}"
+    );
+
+    let logs_stats = explain("SELECT level, category, COUNT(*) FROM logs GROUP BY level, category");
+    assert!(
+        logs_stats
+            .iter()
+            .any(|s| s.contains("idx_logs_level_category_routine")),
+        "plan={logs_stats:?}"
+    );
+
+    let logs_important_error = explain(
+        "SELECT id FROM logs WHERE level <> 'debug' AND routine = 0 AND level = 'error' ORDER BY id DESC LIMIT 50",
+    );
+    assert!(
+        logs_important_error
+            .iter()
+            .any(|s| s.contains("idx_logs_important_level_id")),
+        "plan={logs_important_error:?}"
+    );
+
+    let req_running = explain("SELECT COUNT(*) FROM requests WHERE status = 0");
+    assert!(
+        req_running.iter().any(|s| s.contains("idx_requests_status")),
+        "plan={req_running:?}"
+    );
+
+    let req_ok = explain(
+        "SELECT row_id FROM requests WHERE status >= 200 AND status < 300 AND error IS NULL ORDER BY ts DESC, row_id DESC LIMIT 50",
+    );
+    assert!(
+        req_ok.iter().any(|s| s.contains("idx_requests_ok_ts"))
+            && !req_ok.iter().any(|s| s.contains("TEMP B-TREE")),
+        "plan={req_ok:?}"
+    );
+
+    let req_failed = explain(
+        "SELECT row_id FROM requests WHERE status <> 0 AND (status < 200 OR status >= 300 OR error IS NOT NULL) ORDER BY ts DESC, row_id DESC LIMIT 50",
+    );
+    assert!(
+        req_failed.iter().any(|s| s.contains("idx_requests_failed_ts"))
+            && !req_failed.iter().any(|s| s.contains("TEMP B-TREE")),
+        "plan={req_failed:?}"
+    );
+
+    let req_non_stream = explain(
+        "SELECT COUNT(*) FROM requests WHERE is_stream = 0 AND ts >= 1700000000000 AND ts < 1700001000000",
+    );
+    assert!(
+        req_non_stream
+            .iter()
+            .any(|s| s.contains("idx_requests_non_stream_ts")),
+        "plan={req_non_stream:?}"
+    );
+}
+
+#[test]
+fn v43_to_v44_adds_decode_status_preserving_existing_rows() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=43 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 43).unwrap();
+    conn.execute(
+        "INSERT INTO requests (ts, model, status, decode_tokens, decode_ms) \
+         VALUES (1700000001000, 'deepseek-v4.1-flash', 200, 120, 600)",
+        [],
+    )
+    .unwrap();
+
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), SCHEMA_VERSION);
+
+    let (tokens, ms, status): (Option<i64>, Option<i64>, String) = conn
+        .query_row(
+            "SELECT decode_tokens, decode_ms, decode_status FROM requests WHERE ts = 1700000001000",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(tokens, Some(120));
+    assert_eq!(ms, Some(600));
+    assert_eq!(status, "");
+}

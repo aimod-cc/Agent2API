@@ -115,6 +115,7 @@ body.colset-dragging { cursor: grabbing; user-select: none; }
 .req-row > .req-source.ta-left,
 .req-row > .req-target.ta-left,
 .req-row > .req-model-stack.ta-left,
+.req-row > .req-protocol.ta-left,
 .req-row > .req-dur.ta-left,
 .req-row > .req-speed.ta-left,
 .req-row > .req-usage.ta-left,
@@ -125,6 +126,7 @@ body.colset-dragging { cursor: grabbing; user-select: none; }
 .req-row > .req-source.ta-center,
 .req-row > .req-target.ta-center,
 .req-row > .req-model-stack.ta-center,
+.req-row > .req-protocol.ta-center,
 .req-row > .req-dur.ta-center,
 .req-row > .req-speed.ta-center,
 .req-row > .req-usage.ta-center,
@@ -135,10 +137,22 @@ body.colset-dragging { cursor: grabbing; user-select: none; }
 .req-row > .req-source.ta-right,
 .req-row > .req-target.ta-right,
 .req-row > .req-model-stack.ta-right,
+.req-row > .req-protocol.ta-right,
 .req-row > .req-dur.ta-right,
 .req-row > .req-speed.ta-right,
 .req-row > .req-usage.ta-right,
 .req-row > .req-billing.ta-right { align-items: flex-end; }
+
+/* 状态 / 处理列是竖排双行容器（兼容旧 .req-action-group） */
+.req-row > .req-process.ta-left,
+.req-row > .req-process.ta-left > .req-proc-cell { align-items: flex-start; }
+.req-row > .req-process.ta-center,
+.req-row > .req-process.ta-center > .req-proc-cell { align-items: center; }
+.req-row > .req-process.ta-right,
+.req-row > .req-process.ta-right > .req-proc-cell { align-items: flex-end; }
+.req-row > .req-process.ta-left > .req-action-group { justify-content: flex-start; }
+.req-row > .req-process.ta-center > .req-action-group { justify-content: center; }
+.req-row > .req-process.ta-right > .req-action-group { justify-content: flex-end; }
 
 /* 居中或右对齐时取消第二行 Logo 缩进，避免视觉偏左 */
 .req-row > .ta-center .req-sub-indent,

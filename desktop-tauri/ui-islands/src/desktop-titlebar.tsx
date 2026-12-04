@@ -1,5 +1,6 @@
 import { displayName, target } from './islands/desktop-connection'
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { WindowControl, WindowTitleBar } from '@ui'
 import { t } from './i18n'
@@ -60,7 +61,7 @@ function mount() {
   document.body.prepend(container)
   document.body.classList.add('has-titlebar')
   document.title = bridge.title || t('Agent2API · 多提供商本地网关')
-  createRoot(container).render(<TitleBar api={bridge} />)
+  flushSync(() => createRoot(container).render(<TitleBar api={bridge} />))
 }
 
 mount()

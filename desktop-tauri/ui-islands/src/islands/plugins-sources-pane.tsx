@@ -131,7 +131,7 @@ export function PluginSourcesPane({
         <div className='flex flex-wrap items-center justify-between gap-2'>
           {onInstallGithub ? (
             <Button type='button' variant='outline' size='sm' onClick={onInstallGithub}>
-              {t('直接安装插件…')}
+              {t('直接安装插件')}
             </Button>
           ) : <span />}
           <Button type='submit' size='sm' disabled={adding || !name.trim() || !url.trim()}>

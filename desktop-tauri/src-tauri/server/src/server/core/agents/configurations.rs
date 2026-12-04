@@ -60,7 +60,7 @@ pub fn list(def: &ClientDef, path: &Path, saved: &[Profile], live: &[Profile], w
     let mut used = HashSet::new();
     let mut ids = saved.iter().map(|profile| profile.id.clone()).collect::<HashSet<_>>();
     let mut normalized = live.to_vec();
-    for profile in &mut normalized { model_config::normalize(def, profile); }
+    for profile in &mut normalized { model_config::normalize_at(def, Some(path), profile); }
     let mut ordered = normalized.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|profile| !profile.enabled);
     for current in ordered {
@@ -97,7 +97,7 @@ pub fn list(def: &ClientDef, path: &Path, saved: &[Profile], live: &[Profile], w
         let saved_ids = preferred.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
         used.extend(saved_ids.iter().cloned());
         let editable = writable && native::editable(def, current);
-        let validation_error = if editable && !current.enabled { validate::profile(def, &profile).err() } else { None };
+        let validation_error = if editable && !current.enabled { validate::profile_at(def, Some(path), &profile).err() } else { None };
         result.push(Configuration {
             editable,
             deletable: writable,
@@ -112,10 +112,10 @@ pub fn list(def: &ClientDef, path: &Path, saved: &[Profile], live: &[Profile], w
     }
     for saved in saved.iter().filter(|profile| !used.contains(&profile.id)) {
         let mut profile = saved.clone();
-        model_config::normalize(def, &mut profile);
+        model_config::normalize_at(def, Some(path), &mut profile);
         let editable = writable && (profile.native.source_id.is_empty() || native::editable(def, &profile));
         result.push(Configuration {
-            validation_error: validate::profile(def, &profile).err(),
+            validation_error: validate::profile_at(def, Some(path), &profile).err(),
             profile,
             live_id: None,
             saved_ids: vec![saved.id.clone()],

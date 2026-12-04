@@ -3,7 +3,7 @@ name: agent2api-plugin-builder
 description: Guide for building, packaging, testing, and publishing Agent2API third-party plugins across all three sandboxed plugin types: Provider Plugins (Agent & Web standalone WASM), Scheduled Task Plugins (QuickJS-NG single-file JS), and Local Usage Collector Plugins (offline read-only WASM). Use whenever the user wants to create, modify, debug, package, or publish an Agent2API plugin, provider adapter, check-in/keep-alive task script, or local client usage collector.
 metadata:
   author: Agent2API
-  version: "1.0.2"
+  version: "1.0.3"
 ---
 
 # Agent2API Plugin Builder
@@ -47,24 +47,29 @@ If the user only wants to connect a standard OpenAI / Anthropic / Gemini API-key
    - Collector ZIP: `{id}-{version}-wasm32-unknown-unknown.zip` (ZIP ≤ 16 MiB, ≤ 128 entries, files at ZIP root)
 5. Test local import in Agent2API (`Plugins → More actions → Install from file`, or `Scheduled Tasks → Task Plugins → Import script / ZIP`), inspect the permission preview, and verify core behavior.
 
-## 4. Publishing Third-Party Plugins
+## 4. Publishing Third-Party Plugins (All 3 Categories)
 
-### Option A: GitHub Topic Auto-Discovery (Recommended for Provider WASM)
-1. Host a **Public**, non-archived GitHub repository with `pack.json` (`protocol: 1`) and `wasm.json` (`abi: 1`) at the **repository root**.
-2. Publish a formal GitHub Release (not Draft / not Prerelease) whose asset is `{id}-{version}-wasm32-unknown-unknown.zip` (recommended: matching `.sha256`).
-3. Add GitHub repository topic: **`agent2api-plugin`**.
+Provider, Scheduled Task, and Usage Collector plugins all share the three third-party channels:
+
+### Option A: GitHub Topic Auto-Discovery (Recommended)
+1. Host a **Public**, non-archived GitHub repository tagged with topic **`agent2api-plugin`**.
+2. Put required manifests at the **repository root**:
+   - **Provider (`agent` / `web`)**: `pack.json` (`protocol: 1`) + `wasm.json` (`abi: 1`), release asset `*-wasm32-unknown-unknown.zip` (≤ 24 MiB).
+   - **Local Collector (`local_collector`)**: `pack.json` (`protocol: 1`, `"category": "local_collector"`) + `wasm.json` (`abi: 1`, zero `origins`, only the 4 read-only caps, non-empty `allowed_roots`), release asset `*-wasm32-unknown-unknown.zip` (≤ 16 MiB, ≤ 128 entries).
+   - **Scheduled Task (`scheduled_task`)**: `pack.json` (`"category": "scheduled_task"`, `"target": "task-script"`) + `script.js` (or `plugin.js`) with `@agent2api-task-plugin` header whose `id` and `version` match `pack.json`, release asset **`*-task-script.zip`** (≤ 2 MiB, ≤ 128 entries; standalone `.js` repos without a release `.zip` are not auto-indexed).
+3. Publish a formal GitHub Release (not Draft / not Prerelease) attaching the matching ZIP asset (and optional `.sha256`).
 4. Do not reuse official plugin ID prefixes or collide with already indexed IDs.
 
 ### Option B: Direct GitHub Install
-Users can paste `owner/repo` or the repository URL directly into Agent2API (`Plugins → More actions → Install sandbox plugin from GitHub`).
+Users can paste `owner/repo` or the repository URL directly into Agent2API (**Plugins → More actions → Install from GitHub** or remote install dialog). Agent2API inspects the release archive and shows category-specific permission previews (`origins` + caps for providers, `allowed_roots` + read-only caps for collectors, domain allowlist + notify for tasks) before installation.
 
-### Option C: Custom Plugin Source (`schemaVersion: 1`)
-Serve a static JSON file over public HTTPS (no localhost/private IPs) matching:
+### Option C: Custom Plugin Source (`schemaVersion: 2`, backward-compatible with `1`)
+Serve a static JSON file over public HTTPS (no localhost/private IPs) supporting all categories (`"agent"`, `"web"`, `"scheduled_task"`, `"local_collector"`):
 
 ```json
 {
-  "schemaVersion": 1,
-  "updatedAt": "2026-11-28T00:00:00Z",
+  "schemaVersion": 2,
+  "updatedAt": "2026-12-03T00:00:00Z",
   "enabled": true,
   "plugins": [
     {
@@ -82,7 +87,7 @@ Serve a static JSON file over public HTTPS (no localhost/private IPs) matching:
       "version": "0.1.0",
       "tag": "v0.1.0",
       "prerelease": false,
-      "publishedAt": "2026-11-28T00:00:00Z",
+      "publishedAt": "2026-12-03T00:00:00Z",
       "notes": "Initial release",
       "page": "https://github.com/owner/my-awesome-provider/releases/tag/v0.1.0",
       "asset": {
@@ -96,6 +101,11 @@ Serve a static JSON file over public HTTPS (no localhost/private IPs) matching:
   ]
 }
 ```
+
+- For `"scheduled_task"`, use `"target": "task-script"` in `asset` (or `platforms`) pointing to `*-task-script.zip`, plus `"domains"`, `"notify"`, `"fieldsCount"`, `"actionsCount"`, `"statusFieldsCount"`.
+- For `"local_collector"`, use `"category": "local_collector"`, `"target": "wasm32-unknown-unknown"`, zero `"origins"`, valid read-only `"requires"`, and `"allowedRoots"`.
+
+**Compatibility & Migration (effective after `3.6.2-beta.2`)**: Existing `schemaVersion: 1` custom sources and existing third-party provider plugins continue working with no changes; legacy clients stay on provider-only `community-wasm.json` (`schemaVersion: 1`), while newer clients read `community-plugins.json` (`schemaVersion: 2`). Scheduled task and collector repositories only need root `pack.json` (plus `wasm.json` for collectors) and a formal release ZIP + topic `agent2api-plugin` to join community discovery.
 
 ### Option D: Official Reference Repositories
 - Agent providers & `agent2api-wasm-sdk`: https://github.com/ProvidersPlugin/Agent2Providers

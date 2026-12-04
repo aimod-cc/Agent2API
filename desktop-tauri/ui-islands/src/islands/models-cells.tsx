@@ -252,6 +252,8 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
     }) + tokenOriginSuffix(row)
 
     const isImage = row.kind === 'image'
+    const isEmbedding = row.kind === 'embedding' || row.supports_embeddings === true || row.effectiveProtocol === 'embeddings'
+    const isRerank = row.kind === 'rerank' || row.supports_rerank === true || row.effectiveProtocol === 'rerank'
     const imageTags: Array<{ key: string; label: string; title: string }> = []
     if (isImage) {
       if (row.supports_image_generation) imageTags.push({ key: 'generate', label: t('图片生成'), title: 'POST /v1/images/generations' })
@@ -278,6 +280,14 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
             {imageTags.map(tag => (
               <span key={tag.key} className='binding-default' title={tag.title}>{tag.label}</span>
             ))}
+          </span>
+        ) : isEmbedding ? (
+          <span className='mm-spec-img-tags'>
+            <span className='binding-default' title='POST /v1/embeddings'>{t('向量嵌入')}</span>
+          </span>
+        ) : isRerank ? (
+          <span className='mm-spec-img-tags'>
+            <span className='binding-default' title='POST /v1/rerank'>{t('文档重排')}</span>
           </span>
         ) : (
           <span className='mm-spec-dots'>

@@ -8,6 +8,7 @@ export type SpeedInput = {
   isStream?: boolean | null
   decodeTokens?: unknown
   decodeMs?: unknown
+  decodeStatus?: unknown
   origin?: string
 }
 
@@ -15,11 +16,17 @@ export type SpeedTone = 'good' | 'info' | 'warn' | 'bad' | ''
 
 export type SpeedReason =
   | 'exact'
+  | 'estimated'
   | 'estimated_local'
   | 'legacy'
   | 'non_stream'
+  | 'too_short'
+  | 'upstream_burst'
+  | 'hidden_reasoning'
   | 'unmeasurable'
   | 'no_data'
+
+export type StreamState = 'stream' | 'non_stream' | 'unknown'
 
 export type SpeedMeasurement = {
   rate: number | null
@@ -33,22 +40,39 @@ export type SpeedMeasurement = {
 }
 
 export const SPEED_HEADER_TIP = t(
-  '生成速度：按流式首内容到尾内容耗时计算，已排除首字等待、非流式、过短样本与上游缓冲突发',
+  '传输方式（流式 / 非流式）与流式输出生成速度；非流式整包返回不计算吐字速度',
 )
 
 const MIN_DECODE_TOKENS = 20
 const MIN_DECODE_MS = 200
+const LEGACY_ESTIMATE_MIN_MS = 400
 const MAX_DECODE_TPS = 10_000
 const HELD_SHARE = 4
 const HELD_WINDOW_MS = 1_000
-const LOCAL_EXACT_MIN_TOKENS = 50
-const LOCAL_EXACT_MIN_MS = 500
+const LOCAL_EXACT_MIN_TOKENS = 40
+const LOCAL_EXACT_MIN_MS = 400
+const LOCAL_HELD_WINDOW_MS = 400
+const LOCAL_BURST_MAX_TPS = 1_500
 const LOCAL_E2E_MIN_TOKENS = 200
 const LOCAL_E2E_MIN_MS = 1_000
 
 function positiveNumber(value: unknown): number | null {
   const num = Number(value)
   return Number.isFinite(num) && num > 0 ? num : null
+}
+
+function normalizeDecodeStatus(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/** 统一判定请求传输方式，与后端统计 SQL 口径一致 */
+export function resolveStreamState(entry: SpeedInput): StreamState {
+  if (entry.isStream === true) return 'stream'
+  if (entry.isStream === false) return 'non_stream'
+  const first = positiveNumber(entry.firstResponseMs)
+  const duration = positiveNumber(entry.durationMs)
+  if (first !== null && duration !== null && duration > first) return 'stream'
+  return 'unknown'
 }
 
 function formatRateNumber(rate: number): string {
@@ -71,33 +95,72 @@ function emptyMeasurement(reason: SpeedReason, reasoningTokens = 0): SpeedMeasur
 export function measureRequestSpeed(entry: SpeedInput): SpeedMeasurement {
   const completion = positiveNumber(entry.completionTokens) ?? 0
   const reasoning = positiveNumber(entry.reasoningTokens) ?? 0
+  const status = normalizeDecodeStatus(entry.decodeStatus)
 
   // 1. 服务端已确认非流式（schema v39+）：直接不计算生成速度
-  if (entry.isStream === false) {
+  if (entry.isStream === false || status === 'non_stream') {
     return emptyMeasurement('non_stream', reasoning)
   }
 
-  // 2. 服务端已采样流式请求（schema v39+）：完全采信后端精准测速结果，不再用总耗时兜底
+  // 2. 服务端已采样流式请求（schema v39+ / v44+ 状态细化）
   if (entry.isStream === true) {
     const decodeTokens = positiveNumber(entry.decodeTokens)
     const decodeMs = positiveNumber(entry.decodeMs)
-    if (decodeTokens === null || decodeMs === null) {
-      return emptyMeasurement(completion > 0 ? 'unmeasurable' : 'no_data', reasoning)
+    if (decodeTokens !== null && decodeMs !== null) {
+      const rate = decodeTokens / (decodeMs / 1000)
+      if (!Number.isFinite(rate) || rate <= 0 || rate > MAX_DECODE_TPS) {
+        return emptyMeasurement('upstream_burst', reasoning)
+      }
+      const estimated = status === 'estimated'
+      return {
+        rate,
+        text: estimated ? `≈ ${formatRateNumber(rate)} tok/s` : `${formatRateNumber(rate)} tok/s`,
+        estimated,
+        reason: estimated ? 'estimated' : 'exact',
+        decodeTokens,
+        decodeMs,
+        reasoningTokens: reasoning,
+        excludedReasoning: reasoning > 0 && decodeTokens < completion,
+      }
     }
-    const rate = decodeTokens / (decodeMs / 1000)
-    if (!Number.isFinite(rate) || rate <= 0 || rate > MAX_DECODE_TPS) {
-      return emptyMeasurement('unmeasurable', reasoning)
+
+    if (
+      status === 'too_short'
+      || status === 'upstream_burst'
+      || status === 'hidden_reasoning'
+      || status === 'no_data'
+    ) {
+      return emptyMeasurement(status, reasoning)
     }
-    return {
-      rate,
-      text: `${formatRateNumber(rate)} tok/s`,
-      estimated: false,
-      reason: 'exact',
-      decodeTokens,
-      decodeMs,
-      reasoningTokens: reasoning,
-      excludedReasoning: reasoning > 0 && decodeTokens < completion,
+
+    if (completion <= 0) {
+      return emptyMeasurement('no_data', reasoning)
     }
+
+    // 兼容 v39~v43 未写 decodeStatus 的存量行：若具备稳定的输出时长与足够的输出量，展示中性参考估算值
+    const duration = positiveNumber(entry.durationMs)
+    const first = positiveNumber(entry.firstResponseMs)
+    if (duration !== null && first !== null && first < duration) {
+      const genMs = duration - first
+      const burst = genMs < HELD_WINDOW_MS && first > genMs * HELD_SHARE
+      if (!burst && completion >= MIN_DECODE_TOKENS && genMs >= LEGACY_ESTIMATE_MIN_MS) {
+        const rate = completion / (genMs / 1000)
+        if (Number.isFinite(rate) && rate > 0 && rate <= MAX_DECODE_TPS) {
+          return {
+            rate,
+            text: `≈ ${formatRateNumber(rate)} tok/s`,
+            estimated: true,
+            reason: 'estimated',
+            decodeTokens: completion,
+            decodeMs: genMs,
+            reasoningTokens: reasoning,
+            excludedReasoning: false,
+          }
+        }
+      }
+    }
+
+    return emptyMeasurement('unmeasurable', reasoning)
   }
 
   const duration = positiveNumber(entry.durationMs)
@@ -110,10 +173,15 @@ export function measureRequestSpeed(entry: SpeedInput): SpeedMeasurement {
   if (entry.origin === 'local_direct') {
     if (first !== null && first < duration) {
       const genMs = duration - first
-      const burst = genMs < HELD_WINDOW_MS && first > genMs * HELD_SHARE
+      const burst = genMs < LOCAL_HELD_WINDOW_MS && first > genMs * HELD_SHARE
       if (!burst && completion >= LOCAL_EXACT_MIN_TOKENS && genMs >= LOCAL_EXACT_MIN_MS) {
         const rate = completion / (genMs / 1000)
-        if (Number.isFinite(rate) && rate > 0 && rate <= MAX_DECODE_TPS) {
+        if (
+          Number.isFinite(rate)
+          && rate > 0
+          && !(genMs < HELD_WINDOW_MS && rate > LOCAL_BURST_MAX_TPS)
+          && rate <= MAX_DECODE_TPS
+        ) {
           return {
             rate,
             text: `≈ ${formatRateNumber(rate)} tok/s`,
@@ -146,8 +214,7 @@ export function measureRequestSpeed(entry: SpeedInput): SpeedMeasurement {
     return emptyMeasurement('unmeasurable', reasoning)
   }
 
-  // 4. v39 之前的历史网关记录：去掉「不足总用时一半退回总用时」的失真规则，
-  //    统一仅在有首响且满足最小输出、最小窗口与防突发条件时推算。
+  // 4. v39 之前的历史网关记录
   if (first === null || first >= duration) {
     return emptyMeasurement('unmeasurable', reasoning)
   }
@@ -198,6 +265,21 @@ export function speedDetailHint(
         tokens: formatTokens(info.decodeTokens),
         dur: formatDuration(info.decodeMs),
       })
+    case 'estimated':
+      if (info.excludedReasoning && info.reasoningTokens > 0 && info.decodeTokens && info.decodeMs) {
+        return t('正文 {tokens} token ÷ 生成 {dur}（已剔除思考 {reasoning} token，含分段停顿仅供参考）', {
+          tokens: formatTokens(info.decodeTokens),
+          dur: formatDuration(info.decodeMs),
+          reasoning: formatTokens(info.reasoningTokens),
+        })
+      }
+      if (info.decodeTokens && info.decodeMs) {
+        return t('输出 {tokens} token ÷ 生成 {dur}（含思考或分段返回，仅供参考）', {
+          tokens: formatTokens(info.decodeTokens),
+          dur: formatDuration(info.decodeMs),
+        })
+      }
+      return t('按输出阶段整体估算，仅供参考')
     case 'estimated_local':
       return t('本机直连按本地日志时间戳估算，仅供参考')
     case 'legacy':
@@ -206,9 +288,15 @@ export function speedDetailHint(
         dur: formatDuration(info.decodeMs),
       })
     case 'non_stream':
-      return t('非流式请求，不计算生成速度')
+      return t('非流式请求，整包一次性返回')
+    case 'too_short':
+      return t('输出内容较短，暂不计算速度')
+    case 'upstream_burst':
+      return t('服务商集中整批返回，无逐字过程')
+    case 'hidden_reasoning':
+      return t('包含未公开的思考过程，无法单独测速')
     case 'unmeasurable':
-      return t('样本过短、上游突发返回或含隐藏思考，暂不计算生成速度')
+      return t('输出过短或为集中整批返回，暂不计算速度')
     default:
       return SPEED_HEADER_TIP
   }

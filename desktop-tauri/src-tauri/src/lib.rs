@@ -181,6 +181,88 @@ fn startup_notice(app: &tauri::AppHandle, title: &str, message: String, kind: Me
     });
 }
 
+/// 启动时等待前端首屏绘制完成再显窗的兜底超时，防止脚本异常导致窗口一直停在隐藏态。
+const REVEAL_FALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(3000);
+
+/// 与前端 `ui-kit/styles/theme.css` 的 `--ui-background` 保持一致，避免 WebView 就绪前或缩放重绘露出纯白底色。
+pub(crate) fn background_color_for_theme(theme: tauri::Theme) -> tauri::window::Color {
+    match theme {
+        tauri::Theme::Dark => tauri::window::Color(0, 0, 0, 255),
+        tauri::Theme::Light | _ => tauri::window::Color(247, 247, 249, 255),
+    }
+}
+
+/// 将已存在的主窗口展示并聚焦，同步清理隐身暂停动画标记。
+///
+/// Windows 上从隐藏态首次呼出且带最大化标记时，短暂禁用 DWM 过渡动画，
+/// 避免看到窗口从默认居中尺寸缩放跳变到全屏工作区；显窗后立即排期恢复，
+/// 不影响后续用户手动最小化/还原的原生动效。
+pub(crate) fn show_and_focus_main_window(app: &AppHandle, window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    let suppressed_hwnd = {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        };
+        let was_hidden = !window.is_visible().unwrap_or(true);
+        let hwnd = was_hidden
+            .then(|| window.hwnd().ok().map(|h| h.0 as isize))
+            .flatten();
+        if let Some(raw) = hwnd {
+            let disabled: i32 = 1;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    raw as _,
+                    DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                    (&disabled as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
+        hwnd
+    };
+
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    sync_window_visibility(app, false);
+
+    #[cfg(target_os = "windows")]
+    if let Some(raw) = suppressed_hwnd {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        };
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            let lookup = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let Some(current) = lookup.get_webview_window(MAIN_WINDOW_LABEL) else {
+                    return;
+                };
+                if current.hwnd().ok().map(|h| h.0 as isize) == Some(raw) {
+                    let enabled: i32 = 0;
+                    unsafe {
+                        let _ = DwmSetWindowAttribute(
+                            raw as _,
+                            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                            (&enabled as *const i32).cast(),
+                            std::mem::size_of::<i32>() as u32,
+                        );
+                    }
+                }
+            });
+        });
+    }
+}
+
+/// 展示已创建的隐藏主窗口（供前端首屏就绪命令与超时兜底共用）。
+pub(crate) fn reveal_existing_main_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    show_and_focus_main_window(app, &window);
+}
+
 /// 创建主窗口 —— 启动建一次；轻量模式下窗口被销毁后，托盘按需重建也走这里。
 ///
 /// 建窗参数（标题 / 装饰与标题栏策略 / 尺寸 / 默认最大化 / 桥注入 /
@@ -188,9 +270,10 @@ fn startup_notice(app: &tauri::AppHandle, title: &str, message: String, kind: Me
 /// 的界面，任何参数漂移都会表现为「托盘叫回来的窗口和原来长得不一样」，
 /// 所以启动与重建必须共用同一份。
 ///
-/// `visible` 由调用方决定：启动时按「是否开机自启」静默（比先显示再隐藏
-/// 更干净，不会在任务栏闪一下），重建时恒为 true。
-fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::WebviewWindow> {
+/// 为避免先闪出未最大化且未着色的默认尺寸小窗再跳到最大化，建窗一律以
+/// `visible(false)` 起步；`show_on_ready` 为 `true` 时等待前端首屏绘制完成后
+/// 再展示（并带兜底超时），为 `false`（开机自启）则维持后台隐藏。
+fn create_main_window(app: &AppHandle, show_on_ready: bool) -> tauri::Result<tauri::WebviewWindow> {
     // ── 窗口装饰：两个平台各走一条，差别只在这一处 ────────────────
     // 共同点是**都保留 32px 自绘标题条**（titlebar.js 动态创建，与界面同一套
     // 配色），平台差异只在「这三键谁来画、标题栏归谁管」：
@@ -267,16 +350,41 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::We
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(false);
 
-    let window = builder
+    let preferred_theme = app.state::<state::AppState>().window.preferred_theme();
+    let mut builder = builder
         .title(app_title())
         .inner_size(WIN_WIDTH, WIN_HEIGHT)
         .min_inner_size(WIN_MIN_WIDTH, WIN_MIN_HEIGHT)
         .center()
         .maximized(true)
-        .visible(visible)
-        .initialization_script(bridge::bridge_js())
-        .build()?;
-    app.state::<state::AppState>().window.set_hidden(!visible);
+        .visible(false)
+        .initialization_script(bridge::bridge_js());
+    if let Some(theme) = preferred_theme {
+        builder = builder
+            .theme(Some(theme))
+            .background_color(background_color_for_theme(theme));
+    }
+    let window = builder.build()?;
+    if preferred_theme.is_none() {
+        let resolved = window.theme().unwrap_or(tauri::Theme::Light);
+        let _ = window.set_background_color(Some(background_color_for_theme(resolved)));
+    }
+    let state = app.state::<state::AppState>();
+    state.window.set_hidden(true);
+    let generation = state.window.prepare_reveal(show_on_ready);
+    if show_on_ready {
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(REVEAL_FALLBACK_TIMEOUT).await;
+            if app_handle
+                .state::<state::AppState>()
+                .window
+                .take_reveal_if_generation(generation)
+            {
+                reveal_existing_main_window(&app_handle);
+            }
+        });
+    }
     Ok(window)
 }
 
@@ -424,6 +532,7 @@ pub fn run() {
             native_ui::set_ui_locale,
             commands::open_release_page,
             // 自定义标题栏的窗口三键（窗口已 decorations(false)，见建窗处）
+            commands::window_ready,
             commands::window_minimize,
             commands::window_toggle_maximize,
             commands::window_close,
@@ -614,6 +723,7 @@ pub fn run() {
                 // 无论隐藏还是真退出都先同步拦截；清理失败时保留现有窗口显示原因。
                 api.prevent_close();
                 if state.window.close_to_tray() && !exit::requested(&state) {
+                    let _ = state.window.take_reveal_pending();
                     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                         if state.window.lightweight() {
                             // 轻量模式：直接销毁窗口 —— WebView2 那 6 个进程

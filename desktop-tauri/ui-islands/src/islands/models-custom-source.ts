@@ -45,6 +45,8 @@ export type ManageModel = {
   kind?: string
   supports_image_generation?: boolean
   supports_image_editing?: boolean
+  supports_embeddings?: boolean
+  supports_rerank?: boolean
   output_modalities?: string[]
   enabled: boolean
   aliases: string[]
@@ -94,7 +96,7 @@ export type ManageModel = {
   upstreamStatus?: 'undeployed' | null
   /** 自定义提供商模型显式指定的协议（空串 / undefined = 跟随提供商默认或模板推导） */
   protocol?: string
-  /** 自定义提供商模型实际生效的协议（chat_completions / responses / anthropic） */
+  /** 自定义提供商模型实际生效的协议（chat_completions / responses / anthropic / embeddings / rerank） */
   effectiveProtocol?: string
   /** 所属自定义提供商的默认协议 */
   providerProtocol?: string
@@ -135,6 +137,7 @@ export type ManageView = {
 /** 目录缓存里的一条自定义提供商记录（providers.js 的 customList()） */
 export type CustomProviderModelRecord = {
   id?: unknown
+  kind?: unknown
   enabled?: unknown
   reasoning?: unknown
   protocol?: unknown
@@ -168,6 +171,8 @@ export const CUSTOM_PROTOCOL_OPTIONS = [
   { value: 'chat_completions', label: 'OpenAI - Chat Completions', shortLabel: 'Chat Completions' },
   { value: 'responses', label: 'OpenAI - Responses', shortLabel: 'Responses' },
   { value: 'anthropic', label: 'Anthropic - Messages', shortLabel: 'Anthropic Messages' },
+  { value: 'embeddings', label: 'OpenAI - Embeddings', shortLabel: 'Embeddings' },
+  { value: 'rerank', label: 'Rerank (/rerank)', shortLabel: 'Rerank' },
 ] as const
 
 export type CustomProtocolValue = (typeof CUSTOM_PROTOCOL_OPTIONS)[number]['value']
@@ -196,11 +201,34 @@ export function previewCustomEndpointUrl(baseUrl: unknown, protocol: unknown, ur
   if (proto === 'responses') {
     return `${base}/responses${suffix}`
   }
+  if (proto === 'embeddings') {
+    return `${base}/embeddings${suffix}`
+  }
+  if (proto === 'rerank') {
+    return `${base}/rerank${suffix}`
+  }
   return `${base}/chat/completions${suffix}`
 }
 
-/** 针对 OpenCode Go 等多协议混合模板，按模型 ID 推导默认协议 */
-export function inferPresetModelProtocol(
+export function looksLikeRerankModel(modelId: unknown): boolean {
+  const trimmed = String(modelId ?? '').trim()
+  if (!trimmed) return false
+  const bare = (trimmed.split('/').pop() || trimmed).toLowerCase()
+  if (!bare) return false
+  return bare.includes('rerank') || bare.includes('re-rank')
+}
+
+export function looksLikeEmbeddingModel(modelId: unknown): boolean {
+  const trimmed = String(modelId ?? '').trim()
+  if (!trimmed) return false
+  const bare = (trimmed.split('/').pop() || trimmed).toLowerCase()
+  if (!bare || bare.includes('rerank')) return false
+  if (bare.includes('embedding')) return true
+  if (bare.split(/[-_.:]/).some(part => part === 'embed')) return true
+  return bare.startsWith('bge-')
+}
+
+export function inferOpencodeGoProtocol(
   provider: CustomProviderRecord | null | undefined,
   modelId: unknown,
 ): CustomProtocolValue | undefined {
@@ -220,6 +248,22 @@ export function inferPresetModelProtocol(
     || bare.startsWith('codex')
   ) {
     return 'responses'
+  }
+  return undefined
+}
+
+/** 针对 OpenCode Go 等多协议混合模板与嵌入模型命名，按模型 ID 推导默认协议 */
+export function inferPresetModelProtocol(
+  provider: CustomProviderRecord | null | undefined,
+  modelId: unknown,
+): CustomProtocolValue | undefined {
+  if (!provider) return undefined
+  const opencode = inferOpencodeGoProtocol(provider, modelId)
+  if (opencode) return opencode
+  const defaultProtocol = normalizeCustomProtocol(provider.protocol) || 'chat_completions'
+  if (defaultProtocol !== 'anthropic') {
+    if (looksLikeRerankModel(modelId)) return 'rerank'
+    if (looksLikeEmbeddingModel(modelId)) return 'embeddings'
   }
   return undefined
 }
@@ -403,6 +447,13 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
       provider: id,
       providerLabel: name,
       source: '',
+      kind: effectiveProtocol === 'embeddings'
+        ? 'embedding'
+        : effectiveProtocol === 'rerank'
+          ? 'rerank'
+          : (typeof raw?.kind === 'string' ? raw.kind : undefined),
+      supports_embeddings: effectiveProtocol === 'embeddings',
+      supports_rerank: effectiveProtocol === 'rerank',
       enabled: model.enabled,
       aliases: [],
       protocol: model.protocol || '',
@@ -557,7 +608,7 @@ export async function addModel(id: string, modelId: string, protocol?: string): 
       throw new Error(t('模型 ID「{id}」在该提供商已有启用绑定，请先关闭它再添加', { id: value }))
     }
     const provider = record(id)
-    const resolvedProtocol = normalizeCustomProtocol(protocol) || inferPresetModelProtocol(provider, value)
+    const resolvedProtocol = normalizeCustomProtocol(protocol) || inferOpencodeGoProtocol(provider, value)
     draft.models.push({
       id: value,
       enabled: true,
@@ -586,7 +637,7 @@ export async function addModels(id: string, modelIds: readonly unknown[]): Promi
       if (activeModelBindings(draft.models, draft.mappings, value, value).length) {
         throw new Error(t('模型 ID「{id}」在该提供商已有启用绑定，请先关闭它再添加', { id: value }))
       }
-      const inferred = inferPresetModelProtocol(provider, value)
+      const inferred = inferOpencodeGoProtocol(provider, value)
       draft.models.push({
         id: value,
         enabled: true,
@@ -694,7 +745,7 @@ export async function fetchModels(id: string): Promise<{ total: number; added: n
       if (activeModelBindings(draft.models, draft.mappings, value, value).length) {
         throw new Error(t('模型 ID「{id}」在该提供商已有启用绑定，请先关闭它再添加', { id: value }))
       }
-      const inferred = inferPresetModelProtocol(provider, value)
+      const inferred = inferOpencodeGoProtocol(provider, value)
       draft.models.push({
         id: value,
         enabled: true,

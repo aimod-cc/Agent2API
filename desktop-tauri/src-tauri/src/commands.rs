@@ -1206,10 +1206,16 @@ pub fn set_window_theme(app: AppHandle, theme: Option<String>) -> Result<(), Str
         Some("light") => Some(tauri::Theme::Light),
         _ => None,
     };
+    app.state::<AppState>().window.set_preferred_theme(theme);
     let window = app
         .get_webview_window(crate::MAIN_WINDOW_LABEL)
         .ok_or_else(|| "主窗口不存在".to_string())?;
-    window.set_theme(theme).map_err(|error| format!("设置窗口主题失败: {error}"))
+    window.set_theme(theme).map_err(|error| format!("设置窗口主题失败: {error}"))?;
+    let resolved = theme
+        .or_else(|| window.theme().ok())
+        .unwrap_or(tauri::Theme::Light);
+    let _ = window.set_background_color(Some(crate::background_color_for_theme(resolved)));
+    Ok(())
 }
 
 /// 设置主窗口的界面缩放（浏览器缩放同款：整体缩放整页，含布局与字号）。
@@ -1255,6 +1261,15 @@ pub fn set_zoom(app: AppHandle, scale: f64) -> Result<f64, String> {
 //
 // 拖动与双击最大化不在这里：那是 `data-tauri-drag-region` 的内建行为
 // （Tauri 2 core 脚本监听 mousedown），前端只声明属性，无需命令参与。
+
+/// 前端首屏渲染就绪通知：若主窗口处于待展示态（普通启动或轻量模式托盘重建），此时再展示并聚焦。
+/// 开机自启静默建窗时不置待展示标记，故不会意外弹出窗口。
+#[tauri::command]
+pub fn window_ready(app: AppHandle) {
+    if app.state::<AppState>().window.take_reveal_pending() {
+        crate::reveal_existing_main_window(&app);
+    }
+}
 
 /// 最小化主窗口（标题栏「最小化」按钮）。
 #[tauri::command]

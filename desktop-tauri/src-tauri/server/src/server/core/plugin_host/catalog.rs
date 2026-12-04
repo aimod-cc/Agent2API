@@ -583,6 +583,7 @@ async fn apply_automatic_tracked(
                 .is_some_and(|pack| {
                     pack.enabled
                         && pack.signed
+                        && matches!(pack.effective_source(), super::install::PackInstallSource::Official)
                         && entry["version"].as_str().is_some_and(|version| {
                             crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
                         })

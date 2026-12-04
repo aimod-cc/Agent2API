@@ -228,7 +228,8 @@ use maintenance::VacuumStatus;
 pub use maintenance::CompactStart;
 pub use record::{
     AttemptDetail, NewRequestEntry, PrivacyHit, RequestEntry, RequestQuery, RetryEvent,
-    RunningProgress, SensitiveHit, DEFAULT_LIMIT, MAX_LIMIT, MAX_MODEL_CHARS, MAX_RAW_ROWS,
+    RunningProgress, SensitiveHit, SummaryMode, DEFAULT_LIMIT, MAX_LIMIT, MAX_MODEL_CHARS,
+    MAX_RAW_ROWS,
 };
 
 /// 报表的**明细窗口**：从明细读行时按它下界，不必把整张明细表读回内存。
@@ -754,26 +755,69 @@ impl RequestStats {
                     database: crate::server::db::query_cache_generation(),
                     external,
                 };
-                let (total, matched, running) = self.counts.read(&tx, version, &plan)?;
+                let (total, matched, running, summary) = if filter.summary_mode == record::SummaryMode::None {
+                    let (matched, running) = self.counts.read_matching(&tx, version, &plan)?;
+                    let total = if plan.is_empty() { matched } else { 0 };
+                    (total, matched, running, None)
+                } else if filter.list_only {
+                    let base_filter = RequestQuery {
+                        status: None,
+                        stream: None,
+                        event: None,
+                        ..filter.clone()
+                    };
+                    let base_plan = sql::FilterPlan::of(&base_filter);
+                    let summary = self.counts.read_summary(&tx, version, &base_plan, filter.summary_mode)?;
+                    if base_plan == plan {
+                        let total = if base_plan.is_empty() {
+                            summary.total
+                        } else {
+                            self.counts.read_total(&tx, version)?
+                        };
+                        (total, summary.total, summary.running, Some(summary))
+                    } else {
+                        let (total, matched, running) = self.counts.read(&tx, version, &plan)?;
+                        (total, matched, running, Some(summary))
+                    }
+                } else {
+                    let (total, matched, running) = self.counts.read(&tx, version, &plan)?;
+                    (total, matched, running, None)
+                };
                 tx.commit()?;
-                Ok((total, matched, running, page_rows))
+                Ok((total, matched, running, summary, page_rows))
             })
         };
-        let (total, matched, running, page_rows) = loaded.unwrap_or((0, 0, 0, PageRows::Full(Vec::new())));
+        let (total, matched, running, summary, page_rows) = loaded.unwrap_or((0, 0, 0, None, PageRows::Full(Vec::new())));
         let pricing = crate::server::core::model_pricing::settings();
         let fx_snap = crate::server::core::model_pricing::fx::current_rate_soon();
         let rows: Vec<Value> = match page_rows {
             PageRows::List(entries) => entries.iter().map(|row| list_entry_json(row, &pricing)).collect(),
             PageRows::Full(entries) => entries.iter().map(|entry| entry_json(entry, &pricing)).collect(),
         };
-        json!({
+        let mut response = json!({
             "entries": rows,
             "total": total,
             "matched": matched,
             "running": running,
             "currency": pricing.currency,
             "exchangeRate": fx_snap.rate,
-        })
+        });
+        if let Some(summary) = summary {
+            response["summary"] = json!({
+                "total": summary.total,
+                "completed": summary.completed,
+                "ok": summary.ok,
+                "failed": summary.failed,
+                "running": summary.running,
+                "stream": summary.stream,
+                "nonStream": summary.non_stream,
+                "retried": summary.retried,
+                "sensitive": summary.sensitive,
+                "privacy": summary.privacy,
+                "costUsd": summary.cost_usd,
+            });
+        }
+        response
     }
 
     /// 按 `rowId` 或 `id` (+ 可选 `ts`) 读取单条请求的完整详情（含选路快照 / 尝试明细 / 敏感词 / 识别证据）。

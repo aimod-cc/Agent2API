@@ -39,11 +39,19 @@ export function usePluginsCatalogModel({
   const customSources = payload?.customSources || []
   const installedIds = React.useMemo(() => new Set(packs.map(pack => pack.id)), [packs])
   const communityWasmAll = React.useMemo(
-    () => (communityWasmCatalog?.enabled !== false ? communityWasmCatalog?.plugins || EMPTY_STORE : EMPTY_STORE),
+    () => (
+      communityWasmCatalog?.enabled !== false
+        ? (communityWasmCatalog?.plugins || EMPTY_STORE).filter(
+            item => item.category !== 'scheduled_task' && item.category !== 'local_collector',
+          )
+        : EMPTY_STORE
+    ),
     [communityWasmCatalog],
   )
   const customSourceAll = React.useMemo(
-    () => customSources.flatMap(source => (source.enabled ? source.plugins || [] : [])),
+    () => customSources
+      .flatMap(source => (source.enabled ? source.plugins || [] : []))
+      .filter(item => item.category !== 'scheduled_task' && item.category !== 'local_collector'),
     [customSources],
   )
   const storeById = React.useMemo(() => {

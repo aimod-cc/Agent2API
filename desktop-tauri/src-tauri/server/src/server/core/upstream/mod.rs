@@ -395,26 +395,34 @@ impl UpstreamService {
     ///     一个卡住的前序请求被无限期挂住。
     ///   - **槽位一直占到大半个响应结束**（流式请求也一样，见 InFlightGuard）。
     pub async fn forward(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, None).await
+        self.forward_request(request, None, false, false, false, None).await
     }
 
     pub async fn forward_native(&self, request: ForwardRequest, native: crate::server::core::protocol::native::NativeRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, Some(native)).await
+        self.forward_request(request, None, false, false, false, Some(native)).await
     }
 
     pub async fn forward_assistant(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, true, None).await
+        self.forward_request(request, None, false, false, true, None).await
     }
 
     pub async fn generate_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, false, false, None).await
     }
 
     pub async fn edit_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, false, false, None).await
     }
 
-    async fn forward_request(&self, mut request: ForwardRequest, images: Option<crate::server::core::providers::images::ImageOperation>, preserve_system_prompt: bool,
+    pub async fn create_embeddings(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
+        self.forward_request(request, None, true, false, false, None).await
+    }
+
+    pub async fn create_rerank(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
+        self.forward_request(request, None, false, true, false, None).await
+    }
+
+    async fn forward_request(&self, mut request: ForwardRequest, images: Option<crate::server::core::providers::images::ImageOperation>, embeddings: bool, rerank: bool, preserve_system_prompt: bool,
         native: Option<crate::server::core::protocol::native::NativeRequest>) -> Result<ForwardOutcome, GatewayError> {
         if let Some(rule) = super::update::required_update() {
             return Err(GatewayError::with_status(426, rule["message"].as_str().unwrap_or("当前版本需要强制更新")).with_code("update_required"));
@@ -440,13 +448,14 @@ impl UpstreamService {
         if cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
             return Err(cancellation::cancelled_error());
         }
-        let resumed_vision = if images.is_none() { vision_compat::resume(&mut request)? } else { None };
+        let non_chat = images.is_some() || embeddings || rerank;
+        let resumed_vision = if !non_chat { vision_compat::resume(&mut request)? } else { None };
         let route_model = request.body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
         let route_store = self.store.clone();
         let route_body = request.body.clone();
         let route_scope = request.allowed_providers.clone();
         let ignore_route = request.ignore_model_gate;
-        let vision = if resumed_vision.is_none() && images.is_none() && !request.ignore_model_gate {
+        let vision = if resumed_vision.is_none() && !non_chat && !request.ignore_model_gate {
             vision_compat::RequestVision::capture(&request.body)?
         } else { None };
         let route_vision = vision.clone();
@@ -479,7 +488,7 @@ impl UpstreamService {
             object.remove("_wb_route_group_id");
             object.remove("_wb_route_continue");
         }
-        if images.is_none() {
+        if !non_chat {
             if let Some(object) = upstream_body.as_object_mut() {
                 object.insert("stream".to_string(), Value::Bool(true));
             }
@@ -490,12 +499,14 @@ impl UpstreamService {
         // —— 严格上游对之后每一条用户消息都返回 400，整条会话报废。修在这里
         // （转发入口、选路之前）而不是各家适配器里：所有家、所有协议、所有
         // 重试轮次看到的历史因此完全一致。规则见 `protocol::history`。
-        let history = crate::server::core::protocol::history::sanitize_history(&mut upstream_body);
-        if history.notable() {
-            logging::verbose(
-                "[Upstream]",
-                &format!("历史 sanitize：{}", history.describe()),
-            );
+        if !non_chat {
+            let history = crate::server::core::protocol::history::sanitize_history(&mut upstream_body);
+            if history.notable() {
+                logging::verbose(
+                    "[Upstream]",
+                    &format!("历史 sanitize：{}", history.describe()),
+                );
+            }
         }
         // 内容处理的两个开关**按请求取一次快照**：同一次请求里各 provider 的判定用同一
         // 份值（请求进行中改设置不会让语义漂移）。上面那两处改动（stream 归一、
@@ -511,6 +522,18 @@ impl UpstreamService {
         if images.is_some() && privacy.settings.enabled {
             return Err(GatewayError::bad_request(
                 "隐私脱敏已开启，图片生成与编辑接口不支持本地脱敏，未转发",
+            )
+            .with_code("privacy_unsupported_endpoint"));
+        }
+        if embeddings && privacy.settings.enabled {
+            return Err(GatewayError::bad_request(
+                "隐私脱敏已开启，嵌入（Embeddings）接口不支持本地脱敏，未转发",
+            )
+            .with_code("privacy_unsupported_endpoint"));
+        }
+        if rerank && privacy.settings.enabled {
+            return Err(GatewayError::bad_request(
+                "隐私脱敏已开启，重排（Rerank）接口不支持本地脱敏，未转发",
             )
             .with_code("privacy_unsupported_endpoint"));
         }
@@ -580,6 +603,8 @@ impl UpstreamService {
             title_routed: title_route.is_some(),
             stream: request.stream,
             images,
+            embeddings,
+            rerank,
             client_headers: &request.client_headers,
             telemetry: &request.telemetry,
             sanitize,
@@ -599,12 +624,12 @@ impl UpstreamService {
         let outcome = if let Some(resumed) = resumed_vision {
             vision_compat::rewrite(outcome, &resumed.requested, self, request.telemetry.clone())
         } else { outcome };
-        let outcome = if images.is_none() {
+        let outcome = if !non_chat {
             usage_normalize::normalize_outcome(outcome, request.telemetry.clone())
         } else {
             outcome
         };
-        let should_restore = images.is_none()
+        let should_restore = !non_chat
             && privacy.settings.enabled
             && privacy.settings.reversible
             && (request.telemetry.needs_privacy_restore()
@@ -762,6 +787,8 @@ pub struct ForwardStream {
     /// **每个上游 chunk** 上，每次都加锁取一遍是纯浪费；而一条请求的采集器
     /// 在转发开始时就装好了，中途不会变。
     capture: Option<Arc<crate::server::core::debug_traffic::TrafficCapture>>,
+    /// 思考合并前的上游流式采样器：在 `ReasoningCoalescer` 攒帧前捕获真实到着节奏。
+    upstream_timing: Option<self::stream_timing::StreamTimingTracker>,
 }
 
 impl ForwardStream {
@@ -835,7 +862,20 @@ impl ForwardStream {
             telemetry,
             // 原始字节已由翻译流采集，不能把生成的 chat 帧再次混入报文。
             capture: None,
+            upstream_timing: Some(self::stream_timing::StreamTimingTracker::new()),
         }
+    }
+
+    fn finish_upstream_timing(&mut self) {
+        if let Some(timing) = self.upstream_timing.take() {
+            self.telemetry.commit_upstream_stream_timing(timing.finish());
+        }
+    }
+}
+
+impl Drop for ForwardStream {
+    fn drop(&mut self) {
+        self.finish_upstream_timing();
     }
 }
 
@@ -861,9 +901,10 @@ impl Stream for ForwardStream {
             match next {
                 std::task::Poll::Pending => return std::task::Poll::Pending,
                 std::task::Poll::Ready(None) => {
-                    // 先释放真实来源，再排收尾帧；外层记账槽仍保留到响应流结束。
+                    // 先释放真实来源并收口合并前计时，再排收尾帧；外层记账槽仍保留到响应流结束。
                     drop(self.inner.take());
                     self.upstream_done = true;
+                    self.finish_upstream_timing();
                     for frame in self.coalescer.finish() {
                         self.pending.push_back(frame);
                     }
@@ -874,6 +915,9 @@ impl Stream for ForwardStream {
                     // 我们改写 / 合并后的帧（那正是「上游到底发了什么」要回答的）
                     if let Some(capture) = &self.capture {
                         capture.push(&bytes);
+                    }
+                    if let Some(timing) = &mut self.upstream_timing {
+                        let _ = timing.feed(&bytes);
                     }
                     for frame in self.coalescer.push(&bytes[..]) {
                         self.pending.push_back(frame);
@@ -899,6 +943,7 @@ impl Stream for ForwardStream {
                     // 「错误帧 + [DONE]」收尾（与 Node 一致）。
                     drop(self.inner.take());
                     self.upstream_done = true;
+                    self.finish_upstream_timing();
                     for frame in self.coalescer.finish() {
                         self.pending.push_back(frame);
                     }
@@ -1078,5 +1123,48 @@ mod tests {
         );
         assert!(!output.contains("after"), "超限之后的内容不该再下发");
         assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+    }
+
+    #[tokio::test]
+    async fn forward_stream_records_pre_coalesce_reasoning_timing_before_buffering() {
+        let telemetry = Arc::new(usage::RequestTelemetry::new());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let producer = tokio::spawn(async move {
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think1 \"}}]}\n\n",
+            )));
+            tokio::time::sleep(std::time::Duration::from_millis(240)).await;
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think2\"}}]}\n\n",
+            )));
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n",
+            )));
+            let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n")));
+        });
+        let upstream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let stream = ForwardStream::from_translated(
+            Box::pin(upstream),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            telemetry.clone(),
+            FramePolicy::default(),
+        );
+        let output = drain(stream).await;
+        let _ = producer.await;
+        assert!(output.contains("think1 think2"), "合并输出应包含完整思考");
+
+        let snap = telemetry.snapshot();
+        assert_eq!(snap.upstream_timing_rounds, 1);
+        let summary = snap.upstream_stream_timing.expect("应当记录合并前上游计时摘要");
+        let first = summary.first_reasoning_at.expect("应捕获首帧思考时刻");
+        let last = summary.last_reasoning_at.expect("应捕获末帧思考时刻");
+        assert!(
+            last.saturating_sub(first) >= 200,
+            "合并前思考跨度应保留真实间隔: {}ms",
+            last.saturating_sub(first)
+        );
     }
 }

@@ -120,6 +120,8 @@ async function runScan(options: { force?: boolean } = {}): Promise<void> {
 function protocolLabel(protocol?: string): string {
   if (protocol === 'anthropic') return 'Anthropic'
   if (protocol === 'responses') return 'Responses'
+  if (protocol === 'embeddings') return 'Embeddings'
+  if (protocol === 'rerank') return 'Rerank'
   return String(protocol || '')
 }
 

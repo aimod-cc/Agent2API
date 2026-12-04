@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import '../styles/agent-redesign.css'
-import { Alert, Button, Card, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, EmptyDescription, EmptyTitle, InputGroup, InputGroupAddon, InputGroupInput, NavItem, NavList, SegmentedControl, Sidebar, Skeleton, Spinner, StatusDot, cn } from '@ui'
+import { Alert, Button, Card, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, EmptyDescription, EmptyTitle, NavItem, NavList, SearchInput, SegmentedControl, Sidebar, Skeleton, Spinner, StatusDot, cn } from '@ui'
 import { t } from '../i18n'
 import { clearFilters, counts, getAgentStore, isDesktopEnvironment, loadPanel, selectClient, selectedClient, setFilter, setQuery, subscribeAgentStore, visibleClients, type LoadOptions } from './agent-state'
 import { blankProfile, detectionLabel } from './agent-model'
@@ -68,7 +68,13 @@ export function AgentPage() {
 
   return <Card render={<section/>} className='panel agent-panel'>
     <div className='toolbar agent-toolbar'>
-      <InputGroup className='agent-search'><InputGroupInput type='search' placeholder={t('搜索客户端 / 配置文件…')} aria-label={t('搜索客户端')} value={store.query} autoComplete='off' onChange={event=>setQuery(event.currentTarget.value)}/><InputGroupAddon aria-hidden='true'><AgentIcon name='search' /></InputGroupAddon></InputGroup>
+      <SearchInput
+        className='agent-search'
+        placeholder={t('搜索客户端 / 配置文件…')}
+        aria-label={t('搜索客户端')}
+        value={store.query}
+        onValueChange={setQuery}
+      />
       <SegmentedControl value={store.filter} onValueChange={setFilter} aria-label={t('按状态筛选')} options={[
         {value:'all',label:t('全部'),count:initialLoading?undefined:stats.all},
         {value:'via',label:t('接入本网关'),count:initialLoading?undefined:stats.via},

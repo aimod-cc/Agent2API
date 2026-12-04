@@ -63,7 +63,7 @@ const MAX_NAME_CHARS = 64
 const MAX_ACCOUNT_NAME_CHARS = 100
 
 /** Base URL 的两种填法：Anthropic 走根地址，OpenAI 兼容要带 /v1（后端按协议拼路径） */
-const BASE_HINT_OPENAI = t('OpenAI 兼容填到 /v1；无需追加 /chat/completions 或 /responses')
+const BASE_HINT_OPENAI = t('OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings 或 /rerank')
 const BASE_HINT_ANTHROPIC = t('Anthropic 协议填根地址（无需追加 /v1/messages）')
 const BASE_PLACEHOLDER_OPENAI = 'https://open.bigmodel.cn/api/paas/v4'
 const BASE_PLACEHOLDER_ANTHROPIC = 'https://api.anthropic.com'
@@ -73,6 +73,8 @@ const FALLBACK_PROTOCOLS = [
   { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
   { value: 'responses', label: 'OpenAI - Responses' },
   { value: 'anthropic', label: 'Anthropic - Messages' },
+  { value: 'embeddings', label: 'OpenAI - Embeddings' },
+  { value: 'rerank', label: 'Rerank (/rerank)' },
 ]
 
 const PROTOCOL_ID = 'custom-protocol-select'
@@ -112,8 +114,8 @@ function detectTrailingEndpoint(baseUrl: string, protocol: string): string | nul
     if (/\/messages$/i.test(trimmed)) return trimmed.replace(/\/messages$/i, '')
     return null
   }
-  if (/\/(?:chat\/completions|responses|messages)$/i.test(trimmed)) {
-    return trimmed.replace(/\/(?:chat\/completions|responses|messages)$/i, '')
+  if (/\/(?:chat\/completions|responses|messages|embeddings|rerank)$/i.test(trimmed)) {
+    return trimmed.replace(/\/(?:chat\/completions|responses|messages|embeddings|rerank)$/i, '')
   }
   return null
 }

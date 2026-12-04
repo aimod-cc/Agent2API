@@ -56,6 +56,20 @@ export function usageAvailableViewOf(value: unknown, t: Translate): string {
   return noQuota ? t('无额度') : supplied
 }
 
+/** 已查询成功但明确暂无可用额度（区分于「未配置查询」与有数值的可用额度）。 */
+export function isUsageNoQuota(value: unknown): boolean {
+  const usage = object(value)
+  if (!usage || usage.unlimited === true) return false
+  if (usageNumberOrNull(usage.available) !== null) return false
+  if (Object.prototype.hasOwnProperty.call(usage, 'totalLeft')) return false
+  const wallets = Array.isArray(usage.wallets) ? usage.wallets : []
+  if (balanceWalletOf(wallets)) return false
+  const supplied = typeof usage.availableView === 'string' ? usage.availableView.trim() : ''
+  if (!supplied) return false
+  if (Array.isArray(usage.plans) && wallets.length === 0) return true
+  return supplied === '无额度' || supplied === '无额度窗口'
+}
+
 export function usageNumberOrNull(value: unknown): number | null {
   if (typeof value !== 'number' && typeof value !== 'string') return null
   if (typeof value === 'string' && !value.trim()) return null

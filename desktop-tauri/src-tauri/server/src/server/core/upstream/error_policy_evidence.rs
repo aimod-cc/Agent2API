@@ -325,6 +325,15 @@ pub(super) fn hard_stop(status: u16, code: &str, codes: &[String]) -> bool {
                     | "request_replay_blocked"
                     | "aborted"
                     | "cancelled"
+                    // beta 侧新增：只吸收「已经提交/已经产出，重发可能重复计费或
+                    // 重复执行」的物理不可恢复码；协议/传输/分类器/内置运行时这类
+                    // 「这次没成、换一家还有救」的码继续留给换号，不在这里终止。
+                    | "upstream_submission_unconfirmed"
+                    | "network_cleanup_unconfirmed"
+                    | "image_output_uncertain"
+                    | "image_result_uncertain"
+                    | "image_download_failed"
+                    | "codar_image_uncertain"
             )
     };
     matches!(status, 428 | 499) || (!code.is_empty() && stop(code)) || codes.iter().any(|item| stop(item))
@@ -438,5 +447,22 @@ mod tests {
         let body = json!({ "code": "rate_limit" });
         let decision = decide_with_declared(&snapshot, &DeclaredErrorPolicy::default(), "loomy", "gpt-5", &rate_limited(), 429, &body, false, false);
         assert_eq!(decision.scope, CooldownScope::Provider);
+    }
+
+    #[test]
+    fn image_uncertain_and_download_failed_are_hard_stop_without_cooldown() {
+        let snapshot = ErrorPolicySnapshot::default();
+        for code in ["image_output_uncertain", "image_result_uncertain", "image_download_failed"] {
+            let class = UpstreamErrorClass::Fatal {
+                status: 502,
+                message: "图片下载失败".into(),
+                upstream_code: None,
+            };
+            let body = json!({ "code": code, "message": "图片下载失败" });
+            let decision = decide_with_declared(&snapshot, &DeclaredErrorPolicy::default(), "workbuddy-intl", "hy-image-3.5", &class, 502, &body, false, false);
+            assert!(decision.hard_stop, "{code} must hard_stop");
+            assert!(!decision.switches(), "{code} must not switch accounts");
+            assert!(!decision.cooldown(), "{code} must not trigger cooldown");
+        }
     }
 }

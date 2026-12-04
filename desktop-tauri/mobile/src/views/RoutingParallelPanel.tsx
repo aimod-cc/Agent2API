@@ -23,6 +23,7 @@ import {
   EmptyBlock,
   ListGroup,
   ListItem,
+  SearchField,
   SectionHeader,
   TonalChip,
 } from '../ui/components'
@@ -336,16 +337,11 @@ export function RoutingParallelPanel({ refreshNonce }: { refreshNonce: number })
         trailing={<TonalChip tone={enabledCount > 0 ? 'primary' : 'neutral'}>{t('{n} 项启用', { n: enabledCount })}</TonalChip>}
       />
 
-      <CommonCard>
-        <input
-          type='text'
-          className='fc-input'
-          style={{ height: 38, fontSize: 13 }}
-          value={search}
-          onChange={e => setSearch(e.target.value)}
-          placeholder={t('搜索模型或路由组')}
-        />
-      </CommonCard>
+      <SearchField
+        value={search}
+        onChange={setSearch}
+        placeholder={t('搜索模型或路由组')}
+      />
 
       {targets.length === 0 ? (
         <EmptyBlock icon='route' title={t('没有匹配的模型或路由组')} />

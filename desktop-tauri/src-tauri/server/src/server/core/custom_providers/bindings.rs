@@ -283,8 +283,14 @@ pub fn public_models(provider: &Value) -> Vec<Value> {
             .find(|model| model_id(model).eq_ignore_ascii_case(&target))
             .unwrap_or(&fallback_entry);
         let (mut item, _) = enrich_model(target_entry);
+        let effective_protocol = super::effective_protocol_of_provider(provider, Some(&target));
         if let Some(object) = item.as_object_mut() {
             object.insert("id".to_string(), Value::String(name));
+            if effective_protocol == super::PROTOCOL_EMBEDDINGS {
+                object.insert("kind".to_string(), Value::String("embedding".to_string()));
+            } else if effective_protocol == super::PROTOCOL_RERANK {
+                object.insert("kind".to_string(), Value::String("rerank".to_string()));
+            }
         }
         result.push(item);
     }

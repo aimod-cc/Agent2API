@@ -1,3 +1,5 @@
+import type { PackInstallSource } from './plugins'
+
 export type TaskFieldType =
   | 'text'
   | 'password'
@@ -56,6 +58,7 @@ export type TaskPlugin = {
   description: string
   version: string
   source: 'official' | 'local' | 'third-party'
+  sourceInfo?: PackInstallSource | null
   signed: boolean
   enabled: boolean
   icon: string
@@ -80,12 +83,22 @@ export type TaskPluginStoreItem = {
   version: string | null
   icon: string | null
   downloads?: number | null
+  stars?: number | null
+  repository?: string | null
   homepage: string | null
   page: string | null
   notes: string | null
   publishedAt: string | null
   prerelease: boolean
   requireSigned: boolean
+  sourceKind?: 'official' | 'community_wasm' | 'custom_source'
+  sourceId?: string | null
+  sourceName?: string | null
+  domains?: string[]
+  notify?: boolean
+  fieldsCount?: number
+  actionsCount?: number
+  statusFieldsCount?: number
   installed: boolean
   updatable: boolean
   asset: { target: string; url: string; size: number; sha256?: string | null } | null
@@ -96,8 +109,13 @@ export type TaskPluginUpdate = {
   current: string
   latest: string
   notes?: string | null
+  page?: string | null
   publishedAt?: string | null
   prerelease?: boolean
+  sourceKind?: 'official' | 'community_wasm' | 'custom_source'
+  sourceId?: string | null
+  sourceName?: string | null
+  repository?: string | null
 }
 
 export type TaskPluginsPayload = {

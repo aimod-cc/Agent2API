@@ -7,6 +7,8 @@ import { getStore, subscribe, togglePick, snapshot, groupSortRules } from './acc
 import { usageRowOf, usageSettlementOf } from './accounts-usage-cache'
 import { usageQueuePositionOf } from './accounts-usage-tasks'
 import { tokenUsageOf } from './accounts-usage'
+import { dailyBurnOf } from './accounts-daily-burn'
+import { DailyBurnCell } from './accounts-daily-burn-cell'
 import { statesOf } from './accounts-limiter-model'
 import { clearLimits } from './accounts-data'
 import { activeGroupSortRules } from './accounts-group-settings'
@@ -40,6 +42,7 @@ export const AccountTableRow = React.memo(function AccountTableRow({ account, ra
   React.useSyncExternalStore(subscribe, () => getStore().usageInflight.has(account.id))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(statesOf(account)))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(tokenUsageOf(account)))
+  React.useSyncExternalStore(subscribe, () => dailyBurnOf(account.id))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(groupSortRules(providerOf(account))))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(snapshot()?.accountFeatures?.[providerOf(account)]))
   const cell = (key: string) => {
@@ -55,6 +58,7 @@ export const AccountTableRow = React.memo(function AccountTableRow({ account, ra
       case 'limits': return <LimitsCell account={account} onClear={model => void clearLimits(account.id, model)} />
       case 'expiry': return <ExpiryCell account={account} />
       case 'usage': return <UsageCell account={account} />
+      case 'dailyburn': return <DailyBurnCell account={account} />
       case 'actions': return <ActionsCell account={account} atFront={position <= 1} />
       default: return null
     }
