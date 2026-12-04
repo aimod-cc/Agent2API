@@ -300,17 +300,29 @@ pub fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     create_main_window(app, true).ok()
 }
 
-/// 安装桌面端异步运行时（16 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
-fn install_desktop_runtime() {
+/// 安装桌面端异步运行时（默认 64 MiB 线程栈），避免沿用 Tauri 默认的
+/// 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
+static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
+    std::sync::OnceLock::new();
+
+/// 取桌面端唯一的 Tokio 运行时。
+///
+/// 启动链必须**显式**在这个运行时上 `spawn`：`tauri::async_runtime::set` 只换
+/// 后续 spawn 用的 handle，Tauri 自身/插件在 `set` 之前已经排到默认运行时上的
+/// 任务仍跑在 2 MiB 栈线程里；启动链一旦落到那里，维护任务（`modelRefresh`）
+/// 或插件 init 就会溢栈。这里返回 `&'static Runtime`，调用方直接 `runtime.spawn`。
+fn desktop_runtime() -> &'static tokio::runtime::Runtime {
     // Tauri 要求传入的异步运行时底层对象在进程存活期间不得被销毁。
-    static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
-        std::sync::OnceLock::new();
     DESKTOP_RUNTIME.get_or_init(|| {
         let runtime =
             agent2api_server::build_runtime().expect("创建桌面端 Tokio 运行时失败");
         tauri::async_runtime::set(runtime.handle().clone());
         runtime
-    });
+    })
+}
+
+fn install_desktop_runtime() {
+    let _ = desktop_runtime();
 }
 
 pub fn run() {
@@ -570,7 +582,12 @@ pub fn run() {
             }
 
             // 后端负责维护任务的持久化排期，桌面壳不额外触发刷新。
-            tauri::async_runtime::spawn(async move {
+            //
+            // 显式投到 `desktop_runtime`（大栈），不要用 `tauri::async_runtime::spawn`：
+            // 后者在极端情况下仍可能落到 Tauri 默认运行时的小栈 worker 上，
+            // 启动链里的插件 init / `modelRefresh` 会直接把 2 MiB 栈打穿。
+            let background = desktop_runtime();
+            background.spawn(async move {
                 let started = backend::ensure_ready(&handle).await;
                 exit::startup_result(&handle, started);
             });

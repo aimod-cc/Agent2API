@@ -37,7 +37,7 @@ use std::sync::OnceLock;
 
 use tokio::runtime::{Handle, Runtime};
 
-/// 工作线程与阻塞池的栈大小（默认 32 MiB，可用环境变量覆盖）：
+/// 工作线程与阻塞池的栈大小（默认 64 MiB，可用环境变量覆盖）：
 /// Thin LTO / 调试构建下加载与执行 Wasm 插件会超出默认的 2 MiB 栈空间
 /// （`0xC00000FD STATUS_STACK_OVERFLOW`，注意这是**线程栈**不是堆内存，
 /// 机器空闲也照崩）。
@@ -47,21 +47,27 @@ use tokio::runtime::{Handle, Runtime};
 /// * 8 MiB ——启动期仍崩；
 /// * 16 MiB ——`wasm modelscope/init` 一处依旧溢栈（面包屑定位，见
 ///   `logging::stage`）；
-/// * **32 MiB ——不再崩**，故取作默认值。
+/// * 32 MiB ——曾经稳定，但 beta 合并后逐个插件顺序 init 时再次溢栈
+///   （崩在 `tokio-rt-worker`，面包屑停在 `wasm modelscope-intl/init` 附近）；
+/// * **64 MiB ——完整跑完全部插件的 `init`，故取作默认值**。
 ///
-/// 32 MiB 是**保留**的虚拟地址、按需提交，8 个 worker 的虚拟占用对物理内存
-/// 几乎没影响；真要再往上，用 `AGENT2API_THREAD_STACK_MB`（4–64）即可，
+/// 栈是**保留**的虚拟地址、按需提交，worker 与阻塞池的虚拟占用对物理内存
+/// 几乎没影响；真要再往上，用 `AGENT2API_THREAD_STACK_MB`（8–128）即可，
 /// 不必重新编译。
 pub fn worker_stack_bytes() -> usize {
+    // 32 MiB 在 beta 合并后已不够：实测同一份账号数据、同一个 debug 构建，
+    // 32 MiB 启动到 `wasm modelscope-intl/init` 就 0xC00000FD，64 MiB 能完整
+    // 跑完所有插件 init。release 的栈帧更小，但栈是保留虚拟地址、按需提交，
+    // 统一 64 MiB 换取不同构建形态行为一致。
     let mb = std::env::var("AGENT2API_THREAD_STACK_MB").ok()
         .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .map(|mb| mb.clamp(4, 64))
-        .unwrap_or(32);
+        .map(|mb| mb.clamp(8, 128))
+        .unwrap_or(64);
     mb * 1024 * 1024
 }
 
 /// 兼容旧调用的常量名（编译期默认值，实际取值见 [`worker_stack_bytes`]）。
-pub const WORKER_STACK_BYTES: usize = 32 * 1024 * 1024;
+pub const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 /// 惰性全局运行时：只承接「在非 Tokio 上下文里发起的后台任务」，
 /// 正常路径（handler / 既有任务体内）不会碰到它。
