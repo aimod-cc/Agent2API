@@ -3,7 +3,6 @@ import { createRoot } from 'react-dom/client'
 import { mountOnPage } from '../island-lazy'
 import { t } from '../i18n'
 import { MaintenancePanel } from '../../../ui-shared/maintenance-panel'
-import { api as pluginTaskRequest } from './plugins-shared'
 import type { MaintenanceApi, MaintenanceDetail, MaintenanceOverview, MaintenanceQuery, MaintenanceTask, MaintenanceTaskId, MaintenanceTaskPatch } from '../../../ui-shared/maintenance-types'
 
 type Host = {
@@ -46,7 +45,7 @@ function AutoMaintenancePage() {
     window.addEventListener('wb:maintenance-refresh', onRefresh)
     return () => { window.removeEventListener('wb:page', onPage); window.removeEventListener('wb:maintenance-refresh', onRefresh) }
   }, [])
-  return <MaintenancePanel api={api} active={active} revision={revision} pluginTaskRequest={pluginTaskRequest}
+  return <MaintenancePanel api={api} active={active} revision={revision}
     notify={(message, kind) => host().wbApp?.toast?.(message, kind)}
     onChanged={() => host().wbApp?.refresh?.()}
     onAccount={id => { host().wbApp?.showPage?.('accounts'); host().wbAccountPanel?.open(id) }} />

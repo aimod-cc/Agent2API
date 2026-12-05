@@ -18,6 +18,8 @@ export type SettingsSearchEntry = {
   selector?: string
   /** 按卡片标题兜底定位（无固定 id 的卡片） */
   heading?: string
+  /** 跳转到「插件」页并自动打开对应提供商所属插件的详情弹窗（空串仅打开插件页） */
+  pluginProvider?: string
   /** 是否在当前运行环境可见；省略表示始终可见 */
   visible?: (ctx: SettingsSearchContext) => boolean
 }
@@ -340,31 +342,31 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     heading: t('调试模式'),
   },
 
-  // ── 提供商 ──
+  // ── 插件（跨页快捷跳转）──
   {
     id: 'providers-panel',
-    category: 'providers',
-    title: t('提供商'),
-    summary: t('管理已安装提供商插件的专属运行配置与上游同步项'),
-    keywords: '提供商 插件 专属设置 同步 provider plugin settings',
-    heading: t('提供商'),
+    category: 'plugins',
+    pluginProvider: '',
+    title: t('插件与提供商设置'),
+    summary: t('前往「插件」页管理各提供商插件的专属参数、官方 CLI 环境与维护任务'),
+    keywords: '提供商 插件 专属设置 同步 agy cli antigravity officeace 探测 provider plugin settings',
   },
   {
     id: 'providers-captcha-pool',
-    category: 'providers',
+    category: 'plugins',
+    pluginProvider: 'zcode',
     title: t('验证码令牌池'),
-    summary: t('配置 ZCode 插件的验证码令牌池并发与预热参数'),
+    summary: t('前往 ZCode 插件详情配置验证码令牌池参数'),
     keywords: '验证码 令牌池 zcode captcha pool',
-    heading: t('验证码令牌池'),
     visible: ctx => ctx.adminPanels.has('captcha_pool'),
   },
   {
     id: 'providers-cline-headers',
-    category: 'providers',
+    category: 'plugins',
+    pluginProvider: 'cline-free',
     title: t('Cline 伪装头'),
-    summary: t('自定义发往 Cline 上游的默认与附加请求头'),
+    summary: t('前往 Cline 插件详情自定义发往上游的默认与附加请求头'),
     keywords: 'cline 伪装头 请求头 header',
-    heading: t('Cline 伪装头'),
     visible: ctx => ctx.adminPanels.has('upstream_headers'),
   },
 
@@ -567,6 +569,7 @@ export function searchSettings(
   CATEGORIES.forEach((cat, order) => {
     categoryMap.set(cat.id, { label: cat.label, icon: cat.icon, order })
   })
+  categoryMap.set('plugins', { label: t('插件'), icon: 'plugins', order: CATEGORIES.length + 1 })
 
   const base = SETTINGS_SEARCH_ENTRIES.filter(entry => {
     if (!categoryMap.has(entry.category)) return false

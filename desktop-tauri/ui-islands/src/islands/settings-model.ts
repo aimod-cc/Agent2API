@@ -519,7 +519,8 @@ export const CATEGORIES = [
   // 老用户 localStorage 里存着的 'assistant' 由 settings-state 的兜底回落到首项。
   { id: 'display', label: t('显示'), icon: 'display' },
   { id: 'gateway', label: t('网关'), icon: 'traffic' },
-  { id: 'providers', label: t('提供商'), icon: 'sliders' },
+  // 注：各提供商插件的专属设置、官方 CLI 环境与维护动作已统一收拢到「插件」页各自插件的详情弹窗，
+  // 不再在设置页单独拆分「提供商」分类；老用户 localStorage 里的 'providers' 由兜底回落到首项。
   { id: 'security', label: t('安全'), icon: 'shield' },
   { id: 'data', label: t('数据'), icon: 'database' },
   // 「版本信息」：软件版本 / 运行环境 / 路径 / 开关状态 / 关键计数，可一键

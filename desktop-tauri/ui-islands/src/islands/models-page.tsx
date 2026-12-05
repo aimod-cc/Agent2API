@@ -28,7 +28,7 @@ import * as customSource from './models-custom-source'
 import { ALL_CUSTOM, type ManageModel } from './models-custom-source'
 import { useProviderIcon } from './provider-icon'
 import { providerPresetIconOf } from './add-provider-metadata'
-import { openProviderSettings } from './settings-providers'
+import { openPluginDetailsForProvider } from './plugins-navigation'
 import {
   GROUP_LIMIT, MODEL_STATE_OPTIONS, builtinRailCounts,
   closeCapability, closeCustomModel, closeMapping, collapseGroup, customRailItems, directoryReady,
@@ -550,8 +550,8 @@ function ModelsPage() {
                     )
                   })() : null}
                   {view.providers?.some(item => item.provider === provider && item.settingsAvailable) ? (
-                    <Button variant='outline' size='sm' onClick={() => openProviderSettings(provider)}>
-                      {t('提供商设置')}
+                    <Button variant='outline' size='sm' onClick={() => openPluginDetailsForProvider(provider)}>
+                      {t('插件设置')}
                     </Button>
                   ) : null}
                   <Button id='btn-refresh-models'

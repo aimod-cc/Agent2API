@@ -32,6 +32,7 @@ import type { OverviewTypeFilter } from './plugins-filter-bar'
 import { PluginsPageDialogs } from './plugins-dialogs'
 import { PluginsGalleryPane } from './plugins-gallery-pane'
 import { usePluginsCatalogModel } from './plugins-catalog-model'
+import { clearPendingPluginProvider, peekPendingPluginProvider, subscribePluginProviderOpen } from './plugins-navigation'
 import '../styles/plugins-page.css'
 
 const VIEW_MODE_KEY = 'agent2api-plugins-view-mode'
@@ -505,6 +506,34 @@ function PluginsPage(): React.ReactElement {
     if (settingsPackId && payload && !settingsPack) setSettingsPackId(null)
     if (detailsStore && installedIds.has(detailsStore.id)) setDetailsStore(null)
   }, [payload, settingsPack, settingsPackId, detailsStore, installedIds])
+
+  const [pendingProviderOpen, setPendingProviderOpen] = React.useState<{ provider: string; seq: number } | null>(() => peekPendingPluginProvider())
+  React.useEffect(() => {
+    const existing = peekPendingPluginProvider()
+    if (existing) setPendingProviderOpen(existing)
+    return subscribePluginProviderOpen(target => setPendingProviderOpen(target))
+  }, [])
+  React.useEffect(() => {
+    if (!pendingProviderOpen) return
+    const { provider, seq } = pendingProviderOpen
+    if (!provider) {
+      selectRail('installed')
+      clearPendingPluginProvider(seq)
+      setPendingProviderOpen(null)
+      return
+    }
+    if (!payload) return
+    const matched = packs.find(pack => pack.id === provider || pack.providers.some(item => item.id === provider))
+    selectRail('installed')
+    if (matched) {
+      setDetailsPane('settings')
+      setSettingsPackId(matched.id)
+    } else {
+      setSearch(provider)
+    }
+    clearPendingPluginProvider(seq)
+    setPendingProviderOpen(null)
+  }, [pendingProviderOpen, payload, packs, selectRail])
 
   const openPackDetails = React.useCallback((id: string, pane: PluginDetailsPane): void => {
     setDetailsPane(pane)

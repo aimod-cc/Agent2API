@@ -7,6 +7,7 @@ import { requestPluginDiagnostics, usePluginLoadStatus } from '../../../ui-share
 import { PluginDiagnosticsMenu, PluginStartupSummary } from '../../../ui-shared/plugins-startup-summary'
 import { pluginPhaseLabel } from '../../../ui-shared/plugin-startup'
 import { packSourceLabel, PluginUpdateDetails } from './plugins-cards'
+import { PluginPackExtras } from './plugins-pack-extras'
 import { t } from '../i18n'
 
 export function PluginPackSettingsDialog({ pack, store, update, operation, disabled, initialPane, onClose, onEnabled, onProvider,
@@ -94,6 +95,8 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
           <PluginUpdateDetails pack={pack} update={update} operation={operation} disabled={locked} onUpdate={onUpdate} onNotes={onNotes} />
         </div>
       </div>
+
+      <PluginPackExtras pack={pack} disabled={locked} />
 
       {showProviders ? <DialogSection>
         <h3 className='m-0 flex items-baseline justify-between gap-3'>
