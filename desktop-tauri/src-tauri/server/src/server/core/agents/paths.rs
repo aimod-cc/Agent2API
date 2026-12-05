@@ -59,6 +59,9 @@ pub fn save_override(def: &ClientDef, raw: &str) -> Result<(), String> {
             "opencode" => path.file_name().is_some_and(|name| {
                 name == "opencode.json" || name == "opencode.jsonc" || name == "config.json"
             }),
+            "vscode-copilot" => path
+                .file_name()
+                .is_some_and(|name| name == "chatLanguageModels.json"),
             _ => path.file_name().is_some_and(|name| name == "settings.json"),
         };
         if !valid_name {
@@ -171,6 +174,19 @@ pub fn candidates(def: &ClientDef) -> Vec<PathBuf> {
                 }
             })
             .join("crush.json")],
+        "vscode-copilot" => {
+            let root = if cfg!(windows) {
+                env_dir("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming"))
+            } else if cfg!(target_os = "macos") {
+                home.join("Library").join("Application Support")
+            } else {
+                xdg
+            };
+            vec![
+                root.join("Code").join("User").join("chatLanguageModels.json"),
+                root.join("Code - Insiders").join("User").join("chatLanguageModels.json"),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -399,6 +415,12 @@ pub fn detect_with_context(
             path.with_file_name(".env").display()
         ));
     }
+    if def.id == "vscode-copilot" && path.with_file_name("settings.json").is_file() {
+        evidence.push(format!(
+            "发现 VS Code 用户配置: {}",
+            path.with_file_name("settings.json").display()
+        ));
+    }
     if override_path.is_some() {
         evidence.push("使用手动指定的配置路径".into());
     }
@@ -456,6 +478,7 @@ fn app_path(def: &ClientDef) -> Option<PathBuf> {
             "workbuddy" => vec!["WorkBuddy", "CodeBuddy"],
             "codex" => vec!["Codex"],
             "zed" => vec!["Zed"],
+            "vscode-copilot" => vec!["Visual Studio Code", "Visual Studio Code - Insiders"],
             _ => vec![],
         } {
             paths.push(PathBuf::from(format!("/Applications/{name}.app")));
@@ -471,10 +494,20 @@ fn app_path(def: &ClientDef) -> Option<PathBuf> {
                     ("CodeBuddy", "CodeBuddy.exe"),
                 ],
                 "zed" => vec![("Zed", "Zed.exe")],
+                "vscode-copilot" => vec![
+                    ("Microsoft VS Code", "Code.exe"),
+                    ("Microsoft VS Code Insiders", "Code - Insiders.exe"),
+                ],
                 _ => vec![],
             } {
                 paths.push(local.join("Programs").join(folder).join(exe));
                 paths.push(local.join(folder).join(exe));
+            }
+        }
+        if def.id == "vscode-copilot" {
+            if let Some(program_files) = env_dir("ProgramFiles") {
+                paths.push(program_files.join("Microsoft VS Code").join("Code.exe"));
+                paths.push(program_files.join("Microsoft VS Code Insiders").join("Code - Insiders.exe"));
             }
         }
     }

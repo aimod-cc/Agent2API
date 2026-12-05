@@ -1,5 +1,5 @@
 export type {
   CommunityWasmCatalogState, CustomPluginSourceState, HostState, PackInstallSource, PackProvider, PackSummary,
   PluginMutation, PluginOperation, PluginSettings, PluginUpdate, PluginsPayload, ReleasePlatform, ReleaseState,
-  ScriptPackage, StorePlugin, ThirdPartyPrepareResult,
+  ScriptPackage, StorePlugin, ThirdPartyConfirmResult, ThirdPartyPrepareResult,
 } from '../../../ui-shared/plugins'

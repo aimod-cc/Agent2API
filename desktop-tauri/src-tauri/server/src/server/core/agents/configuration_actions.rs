@@ -24,7 +24,7 @@ fn context(def: &ClientDef, payload: &Value, port: u16) -> Result<Context, Strin
     if revision != text(payload, "revision") {
         return Err("配置列表已被其他窗口修改，请重新检测后再操作".into());
     }
-    for profile in &mut profiles { model_config::normalize(def, profile); }
+    for profile in &mut profiles { model_config::normalize_at(def, Some(&detection.path), profile); }
     let mut live = discover::read(def, &detection.path)?;
     if native::revision(&live).as_deref() != Some(text(payload, "nativeRevision")) {
         return Err("客户端配置已被其他程序修改，请重新检测后再操作".into());
@@ -42,11 +42,11 @@ fn entry(def: &ClientDef, context: &Context, payload: &Value) -> Result<configur
         .ok_or_else(|| "配置列表已变化，请重新检测后再操作".into())
 }
 
-fn draft(def: &ClientDef, payload: &Value, old: Option<&Profile>) -> Result<Profile, String> {
+fn draft(def: &ClientDef, path: &Path, payload: &Value, old: Option<&Profile>) -> Result<Profile, String> {
     let value = payload.get("profile").ok_or("缺少配置内容")?;
     let mut profile = store::from_request(value, old)?;
     if old.is_some_and(|old| old.id != profile.id) { return Err("不能修改配置标识".into()); }
-    model_config::normalize(def, &mut profile);
+    model_config::normalize_at(def, Some(path), &mut profile);
     Ok(profile)
 }
 
@@ -55,7 +55,7 @@ fn validate_save(def: &ClientDef, path: &Path, profile: &Profile, live: Option<&
     if detection.unsupported { return Err(detection.note.unwrap_or_else(|| def.note.into())); }
     let mut definition = *def;
     if live.is_some_and(|profile| !profile.enabled) { definition.default_model = false; }
-    validate::profile(&definition, profile)?;
+    validate::profile_at(&definition, Some(path), profile)?;
     validate::require_gateway_url(profile, port)?;
     if paths::detect(def).path != path { return Err("客户端路径已变化，请重新检测".into()); }
     Ok(())
@@ -69,7 +69,7 @@ pub fn save(def: &ClientDef, payload: &Value, db: Option<&Db>, port: u16) -> Res
         return Err("此配置已存在于客户端，保存前必须预览并确认写入".into());
     }
     if old.as_ref().is_some_and(|entry| !entry.editable) { return Err("此配置暂不支持编辑，请在客户端中管理".into()); }
-    let mut profile = draft(def, payload, old.as_ref().map(|entry| &entry.profile))?;
+    let mut profile = draft(def, &context.path, payload, old.as_ref().map(|entry| &entry.profile))?;
     if creating && (context.profiles.iter().any(|item| item.id == profile.id) || context.live.iter().any(|item| item.id == profile.id)) {
         return Err("配置标识已存在，请重新新增".into());
     }
@@ -103,7 +103,7 @@ fn plan(def: &ClientDef, context: &Context, selected: &configurations::Configura
         "config-edit" => {
             let live = live.ok_or("配置已不在客户端中，请重新检测")?;
             if !native::editable(def, live) { return Err("此配置暂不支持编辑，请在客户端中管理".into()); }
-            let profile = draft(def, payload, Some(&selected.profile))?;
+            let profile = draft(def, &context.path, payload, Some(&selected.profile))?;
             if profile.protocol != live.protocol && def.id == "zed" && context.profiles.iter().any(|saved| !selected.saved_ids.contains(&saved.id)
                 && saved.native.source_id == live.native.source_id && saved.protocol == profile.protocol) {
                 return Err("目标协议已有独立配置，请编辑该配置，避免合并覆盖".into());
@@ -165,7 +165,7 @@ fn plan_save_use(
     if old.is_some_and(|entry| !entry.editable) {
         return Err("此配置暂不支持切换，请在客户端中管理".into());
     }
-    let mut profile = draft(def, payload, old.map(|entry| &entry.profile))?;
+    let mut profile = draft(def, &context.path, payload, old.map(|entry| &entry.profile))?;
     if old.is_none()
         && (context.profiles.iter().any(|item| item.id == profile.id)
             || context.live.iter().any(|item| item.id == profile.id))

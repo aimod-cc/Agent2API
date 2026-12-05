@@ -22,12 +22,13 @@
  */
 (() => {
   /** 协议值与后端 custom_providers::PROTOCOLS 逐字一致（勿改拼写） */
-  const P = { openai: 'chat_completions', anthropic: 'anthropic' };
+  const P = { openai: 'chat_completions', anthropic: 'anthropic', gemini: 'gemini' };
 
   /**
    * 预置清单。字段：
    *   key      卡片的稳定标记（data-provider="preset:<key>"），也是图标文件名
    *   name     模板展示名（有固定端点时预填名称，可改；自建站点名称由用户填写）。
+   *   aliases  可选的搜索别名列表（仅用于界面搜索匹配，不影响卡片展示名）。
    *   sponsored 关联官网广告的模板；推荐效果和显示由官网投放状态决定。
    *   icon     assets/providers/ 下的图标文件；没有收录的用首字母徽章
    *   protocol 预填协议（下拉仍可改）
@@ -101,6 +102,13 @@
       quirks: { headers: { ...ANTHROPIC_BETA_HEADERS } },
     },
     {
+      key: 'google-ai-studio', name: 'Google AI Studio',
+      aliases: ['Google', 'Gemini', 'AI Studio', 'Google Gemini', 'generativelanguage'],
+      icon: 'gemini-color.svg',
+      protocol: P.gemini, baseUrl: 'https://generativelanguage.googleapis.com',
+      hint: wbI18n.t('官方 Gemini API，填 Google AI Studio 密钥即可使用'),
+    },
+    {
       key: 'openrouter', name: 'OpenRouter', icon: 'openrouter.png',
       protocol: P.openai, baseUrl: 'https://openrouter.ai/api/v1',
       hint: wbI18n.t('一个 Key 用遍多家模型，模型名用「厂商/模型」全称（如 deepseek/deepseek-chat）'),
@@ -167,9 +175,14 @@
       },
     },
     {
-      key: 'siliconflow', name: 'SiliconFlow', icon: 'siliconflow.png',
+      key: 'siliconflow-cn', name: wbI18n.t('硅基流动 国内版'), aliases: ['硅基流动', 'SiliconFlow', '硅基流动国内站', 'siliconflow.cn'], icon: 'siliconflow.png',
+      protocol: P.openai, baseUrl: 'https://api.siliconflow.cn/v1',
+      hint: wbI18n.t('硅基流动国内站（siliconflow.cn）API Key，与国际站账号及余额不互通'),
+    },
+    {
+      key: 'siliconflow', name: wbI18n.t('硅基流动 国际版'), aliases: ['硅基流动', 'SiliconFlow', '硅基流动国际站', 'siliconflow.com'], icon: 'siliconflow.png',
       protocol: P.openai, baseUrl: 'https://api.siliconflow.com/v1',
-      hint: wbI18n.t('国内站为 https://api.siliconflow.cn/v1'),
+      hint: wbI18n.t('硅基流动国际站（siliconflow.com）API Key，与国内站账号及余额不互通'),
     },
     {
       key: 'volcengine-ark', name: '火山方舟', icon: 'volcengine-ark.png',

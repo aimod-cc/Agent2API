@@ -14,7 +14,7 @@
 //!   - `cacheTrend24h` 走**明细**：要精确到本地整点，按天的聚合行给不出这种
 //!     精度；也只取近 24 小时的窄列（`sql::select_summary_rows`）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{Datelike, Duration as ChronoDuration, NaiveDate};
 use serde_json::{json, Value};
@@ -168,6 +168,7 @@ pub(super) fn range_totals(
         provider_totals: Vec::new(),
         account_totals: Vec::new(),
     };
+    let mut model_index: HashMap<&str, usize> = HashMap::new();
     // 闭区间 [start, end]：定长日期串的字典序即时间序，所以直接按键取范围。
     // 这里构造两个 String 边界是有意的取舍 —— 报表调用频率是「用户点一下」级别，
     // 两次小分配远不如让 `range` 的边界类型一目了然重要。
@@ -182,14 +183,16 @@ pub(super) fn range_totals(
             totals.active_days += 1;
         }
         for acc in &day.model_tokens {
-            push_model_accum(
-                &mut totals.model_totals,
-                &acc.model,
-                acc.tokens,
-                acc.requests,
-                acc.cost_usd,
-                acc.unpriced_requests,
-            );
+            if let Some(&idx) = model_index.get(acc.model.as_str()) {
+                let target = &mut totals.model_totals[idx];
+                target.tokens += acc.tokens;
+                target.requests += acc.requests;
+                target.cost_usd += acc.cost_usd;
+                target.unpriced_requests += acc.unpriced_requests;
+            } else {
+                model_index.insert(acc.model.as_str(), totals.model_totals.len());
+                totals.model_totals.push(acc.clone());
+            }
         }
         for acc in &day.provider_stats {
             push_provider_accum(
@@ -216,6 +219,7 @@ pub(super) fn range_totals(
             );
         }
     }
+    super::record::bound_model_accum(&mut totals.model_totals);
 
     let covered_requests: i64 = totals.provider_totals.iter().map(|item| item.requests).sum();
     let covered_successful: i64 = totals.provider_totals.iter().map(|item| item.successful).sum();
@@ -788,7 +792,13 @@ pub(super) fn list_entry_json(
         object.insert("visionMode".into(), Value::String(row.vision_mode.clone()));
     }
     object.insert("hasSensitiveHits".into(), Value::Bool(row.has_sensitive_hits));
+    if row.sensitive_hit_count > 0 {
+        object.insert("sensitiveHitCount".into(), json!(row.sensitive_hit_count));
+    }
     object.insert("hasPrivacyHits".into(), Value::Bool(row.has_privacy_hits));
+    if row.privacy_hit_count > 0 {
+        object.insert("privacyHitCount".into(), json!(row.privacy_hit_count));
+    }
     if !row.privacy_action.is_empty() {
         object.insert("privacyAction".into(), Value::String(row.privacy_action.clone()));
     }
@@ -814,6 +824,7 @@ pub(super) fn list_entry_json(
     object.insert("reasoningTokens".into(), json!(row.reasoning_tokens));
     object.insert("decodeTokens".into(), json!(row.decode_tokens));
     object.insert("decodeMs".into(), json!(row.decode_ms));
+    object.insert("decodeStatus".into(), json!(row.decode_status));
     Value::Object(object)
 }
 

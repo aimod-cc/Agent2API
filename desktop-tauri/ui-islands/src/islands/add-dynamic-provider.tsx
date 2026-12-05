@@ -27,7 +27,7 @@ import { PluginLoginBrowser, PluginLoginFields, PluginLoginMethodPicker, PluginL
 import { PluginLoginExternalLink } from '../../../ui-shared/plugin-login-external-link'
 import { useLoginNoAutoOpen } from '../../../ui-shared/login-browser-prefs'
 import {
-  credentialFilePayloadForItem, credentialInputMethod, inspectSoftwareExport,
+  credentialFilePayloadForItem, credentialInputMethod, effectiveCredentialFile, inspectSoftwareExport, totalAccountCount,
   type CredentialUploadItem,
 } from '../../../ui-shared/plugin-credential-file'
 import {
@@ -87,7 +87,7 @@ export function DynamicProviderBlock({
   settingsRef.current = settings
   const supportsUsage = providerFeatures(provider).usage
   const uaEditable = userAgentEditable(provider)
-  const isDesktop = shared().workbuddyDesktop?.platform !== 'web'
+  const isDesktop = !window.wbServerConnection && shared().workbuddyDesktop?.platform !== 'web'
   const defaultBrowserMode: 'external' | 'embedded' = isDesktop ? 'embedded' : 'external'
   const [mode, setMode] = React.useState<'external' | 'embedded'>(defaultBrowserMode)
   const [noAutoOpen, setNoAutoOpen] = useLoginNoAutoOpen()
@@ -122,7 +122,7 @@ export function DynamicProviderBlock({
   const requestingRef = React.useRef(false)
   const loadedRef = React.useRef(false)
   const loadedAvailability = React.useRef('')
-  const localActionsAvailable = shared().workbuddyDesktop?.platform === 'windows'
+  const localActionsAvailable = !window.wbServerConnection && shared().workbuddyDesktop?.platform === 'windows'
     && Boolean(shared().__TAURI_INTERNALS__?.invoke) && accountProviderAvailable(provider)
   const localAction = localActionsAvailable && methodsState.phase === 'ready' && provider === 'chatglm' ? 'local:chatglm-import' : ''
   const localActionSelected = Boolean(localAction && selected === localAction)
@@ -265,7 +265,7 @@ export function DynamicProviderBlock({
         const locale = window.wbI18n?.locale() || 'zh-CN'
         const result = await accountRequest('GET', `/api/session/login/methods?provider=${encodeURIComponent(provider)}&locale=${encodeURIComponent(locale)}`)
         const parsed = parseMethods(result, provider)
-        if (shared().workbuddyDesktop?.platform === 'web') parsed.methods = parsed.methods.filter(method => !method.desktopOnly)
+        if (!isDesktop) parsed.methods = parsed.methods.filter(method => (!window.wbServerConnection || !method.localOnly) && !method.desktopOnly)
         accept(parsed)
       } catch (failure) {
         if (!current) return
@@ -536,7 +536,7 @@ export function DynamicProviderBlock({
         settings.setPane(settingsResult.pane)
         throw new Error(settingsResult.error)
       }
-      const fileField = method.file?.field
+      const fileField = effectiveCredentialFile(method)?.field
       const { items: batchItems, pastedExport } = resolveBatchImportItems(method, uploads, fields)
       const isBatch = batchItems.length > 1 || batchItems.some(item => item.exportKind === 'multi')
       if (isBatch) {
@@ -785,14 +785,17 @@ export function DynamicProviderBlock({
   const optionalName = method?.prompts.find(prompt => prompt.key === 'name' && prompt.type === 'text' && !prompt.secret && prompt.optional && !prompt.when)
   const formPrompts = method?.prompts.filter(prompt => prompt !== optionalName) || []
   const accountName = optionalName ? inputs[optionalName.key] ?? optionalName.default ?? '' : name
-  const pastedExport = !uploads.length && method?.file ? inspectSoftwareExport(inputs[method.file.field] || '') : undefined
+  const primaryCredential = effectiveCredentialFile(method)
+  const primaryText = primaryCredential ? (inputs[primaryCredential.field] || '') : ''
+  const pastedExport = !uploads.length && primaryCredential ? inspectSoftwareExport(primaryText) : undefined
   const isMultiImport = uploads.length > 1 || uploads.some(item => item.exportKind === 'multi') || pastedExport?.kind === 'multi'
+  const plannedAccountCount = primaryCredential ? totalAccountCount(uploads, primaryText) : 0
   const submitLabel = saving
     ? (importProgress && importProgress.total > 1
       ? t('导入中 ({current}/{total})…', { current: importProgress.current, total: importProgress.total })
       : t('添加中…'))
-    : uploads.length > 1
-      ? t('导入 {count} 个文件', { count: uploads.length })
+    : plannedAccountCount > 1
+      ? t('批量导入 {count} 个账号', { count: plannedAccountCount })
       : t('添加账号')
   const instructions = mergeLoginInstructions(methodsState.instructions, progress.managedLogin ? '' : method?.instructions,
     method?.browserMode === 'plugin' && !method.embeddedOnly ? pluginBrowserInstructions(provider) : '',
@@ -820,7 +823,7 @@ export function DynamicProviderBlock({
     {localActionsAvailable && provider === 'chatglm' ? <PluginDesktopImport
       active={active && localActionSelected} disabled={locked || loginView.waiting} source={shared().workbuddyDesktop}
       scopeIdentity={JSON.stringify([window.location.origin, bootId(), availability])} footerHost={footerHost} preserveOnHide
-      current={() => shared().workbuddyDesktop?.platform === 'windows' && Boolean(shared().__TAURI_INTERNALS__?.invoke) && accountProviderAvailable('chatglm')}
+      current={() => !window.wbServerConnection && shared().workbuddyDesktop?.platform === 'windows' && Boolean(shared().__TAURI_INTERNALS__?.invoke) && accountProviderAvailable('chatglm')}
       request={desktopImportRequest} onSaved={async importedAccount => {
         const extraWarning = await settings.applySettingsAfterCreate(importedAccount?.id, provider, { supportsUsage, uaEditable })
         settings.resetAll()

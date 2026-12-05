@@ -1,19 +1,27 @@
 import {
   errorMessage, shared, toast, type AccountRecord, type TokenReading,
 } from './accounts-shared'
-import { supportsCreditDetail, supportsUsage } from './accounts-domain'
+import { displayNameOf, supportsCreditDetail, supportsUsage } from './accounts-domain'
 import { allAccounts, bump, findAccount, getStore } from './accounts-store'
 import { adoptLimiterSnapshot } from './accounts-limiter-model'
 import { adoptAccountSorting, refreshAccountSorting } from './accounts-sort'
-import { putUsageRow, usageEntries, usageEntryOf, usageFailureOf } from './accounts-usage-cache'
+import {
+  putUsageRow, usageEntries, usageEntryOf, usageFailureOf, usageFailureStatusOf, usageSettlementOf,
+} from './accounts-usage-cache'
 import { usageEmptyStateOf } from '../../../ui-shared/usage-readings'
 import { usageQueryDeadline } from '../../../ui-shared/usage-query-task'
 import { applyAccountLimited } from './accounts-limited-snapshot'
 import { applyUsageTasks, installUsageTaskSync, startUsageTasks, usageTaskRevision, waitUsageTask } from './accounts-usage-tasks'
-export { cancelAllUsage, cancelUsageQuery, invalidateUsageTasks } from './accounts-usage-tasks'
+import { applyDailyBurnSnapshot, dailyBurnOf, dailyBurnRevision, pruneDailyBurn } from './accounts-daily-burn'
+export { cancelAllUsage, cancelUsageQuery, dismissUsageBatch, invalidateUsageTasks, usageQueuePositionOf } from './accounts-usage-tasks'
+export { dailyBurnOf, dailyBurnRevision, pruneDailyBurn } from './accounts-daily-burn'
 import { t } from '../i18n'
 
-export { NOT_CONFIGURED_CODE, pruneUsageCache, usageEntries, usageEntryOf, usageFailureOf, usageFailureStatusOf, usageUpdatedAtOf } from './accounts-usage-cache'
+export {
+  NOT_CONFIGURED_CODE, pruneUsageCache, usageAttemptAtOf, usageEntries, usageEntryOf, usageFailureOf,
+  usageFailureStatusOf, usageRowOf, usageSettlementOf, usageUpdatedAtOf,
+  type UsageSettlement, type UsageSettlementOutcome,
+} from './accounts-usage-cache'
 
 const tokenUsageMap = new Map<string, TokenReading[]>()
 let lastTokenAt = 0
@@ -128,9 +136,13 @@ export function syncBalancesSnapshot(): Promise<boolean> {
 async function readBalancesSnapshot(): Promise<boolean> {
   try {
     const revision = usageTaskRevision()
-    const dialog = getStore().dialog
+    const store = getStore()
+    const dialog = store.dialog
+    const batchIds = store.usageBatch && !store.usageBatch.dismissed
+      ? [...store.usageBatch.entries.keys()]
+      : []
     const scope = shared().wbApp?.getState?.()?.accounts?.indexOnly
-      ? [...new Set([...getStore().visibleUsageIds, ...getStore().usageInflight,
+      ? [...new Set([...store.visibleUsageIds, ...store.usageInflight, ...batchIds,
         ...(dialog?.kind === 'settings' ? [dialog.id] : [])])]
       : undefined
     const data = await usageQueryDeadline(Promise.resolve(shared().workbuddyDesktop?.getBalancesSnapshot?.(scope)), 5000)
@@ -139,7 +151,9 @@ async function readBalancesSnapshot(): Promise<boolean> {
     const limiterApplied = adoptLimiterSnapshot(data)
     applyAccountLimited(data?.listLimited)
     const sortingApplied = !getStore().sortBusy && adoptAccountSorting(data?.sorting)
-    const tokenApplied = applyTokenUsage(data) || limiterApplied || sortingApplied
+    const burnApplied = applyDailyBurnSnapshot(data)
+    const tokenApplied = applyTokenUsage(data) || limiterApplied || sortingApplied || burnApplied
+    if (burnApplied) balanceRevision++
     if (tokenApplied) {
       listRevision++
       bump()
@@ -168,7 +182,55 @@ export async function queryAllUsage(): Promise<void> {
   if (getStore().usageStarting.has('*')) return
   if (!batchUsageTargets().length) { toast(t('暂无可查询余额的账号'), 'err'); return }
   try {
-    await startUsageTasks(undefined, true)
+    await startUsageTasks(undefined, true, t('全部'))
+  } catch (error) {
+    toast(t('余额查询失败：{message}', { message: errorMessage(error) }), 'err')
+  }
+}
+
+export async function queryGroupUsage(label: string, ids: string[]): Promise<void> {
+  const eligible = ids.filter(id => {
+    const acc = findAccount(id)
+    return Boolean(acc && supportsUsage(acc) && acc.available !== false)
+  })
+  if (!eligible.length) { toast(t('本组暂无可查询余额的账号'), 'err'); return }
+  try {
+    await startUsageTasks(eligible, true, t('「{name}」', { name: label }))
+  } catch (error) {
+    toast(t('余额查询失败：{message}', { message: errorMessage(error) }), 'err')
+  }
+}
+
+export async function querySelectedUsage(ids: string[]): Promise<void> {
+  const eligible = ids.filter(id => {
+    const acc = findAccount(id)
+    return Boolean(acc && supportsUsage(acc) && acc.available !== false)
+  })
+  if (!eligible.length) { toast(t('已选账号暂无可查询余额的账号'), 'err'); return }
+  try {
+    await startUsageTasks(eligible, true, t('已选账号'))
+  } catch (error) {
+    toast(t('余额查询失败：{message}', { message: errorMessage(error) }), 'err')
+  }
+}
+
+export function failedUsageAccountIds(): string[] {
+  const out: string[] = []
+  for (const account of allAccounts()) {
+    if (!supportsUsage(account) || account.available === false) continue
+    const task = getStore().usageTasks.get(account.id)
+    if (task?.status === 'timeout' || task?.status === 'failed' || usageFailureStatusOf(account)) {
+      out.push(account.id)
+    }
+  }
+  return out
+}
+
+export async function queryFailedUsage(): Promise<void> {
+  const ids = failedUsageAccountIds()
+  if (!ids.length) { toast(t('当前没有查询失败的账号'), 'ok'); return }
+  try {
+    await startUsageTasks(ids, true, t('失败账号'))
   } catch (error) {
     toast(t('余额查询失败：{message}', { message: errorMessage(error) }), 'err')
   }
@@ -176,15 +238,20 @@ export async function queryAllUsage(): Promise<void> {
 
 export async function queryUsageOnce(id: string): Promise<void> {
   try {
-    const result = await queryUsageFor(id)
+    const result = await queryUsageFor(id, true)
     if (!result.results.length) return
+    const account = findAccount(id)
+    const who = account ? displayNameOf(account) : ''
+    const prefix = who ? `${who} · ` : ''
     const entry = usageEntries().get(id)
     const failure = usageFailureOf(entry)
     const empty = usageEmptyStateOf(entry, t)
-    if (failure?.notice) toast(failure.message, failure.noticeTone === 'warn' ? 'warn' : 'ok')
-    else if (failure) toast(t('余额查询失败：{message}', { message: failure.message }), 'err')
-    else if (empty) toast(empty.detail, 'ok')
-    else toast(t('✅ 已更新余额'))
+    const settlement = usageSettlementOf(id)
+    if (failure?.notice) toast(`${prefix}${failure.message}`, failure.noticeTone === 'warn' ? 'warn' : 'ok')
+    else if (failure) toast(t('{prefix}余额查询失败：{message}', { prefix, message: failure.message }), 'err')
+    else if (empty) toast(`${prefix}${empty.detail}`, 'ok')
+    else if (settlement?.outcome === 'unchanged') toast(t('✅ {prefix}已核对，余额无变化', { prefix }))
+    else toast(t('✅ {prefix}余额已更新', { prefix }))
   } catch (error) {
     toast(t('余额查询失败：{message}', { message: errorMessage(error) }), 'err')
   }

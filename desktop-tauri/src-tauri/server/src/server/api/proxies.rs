@@ -16,21 +16,30 @@ use crate::server::ServerState;
 use super::accounts::proxy_error;
 
 pub async fn list_proxies(state: &ServerState) -> Response {
-    let snapshot = state.store().list_accounts();
-    let accounts: Vec<Value> = snapshot.get("accounts").and_then(Value::as_array)
-        .map(|items| items.iter().map(|account| json!({
-            "id": account.get("id"),
-            "name": account.get("displayName").filter(|value| value.as_str().is_some_and(|text| !text.is_empty()))
-                .or_else(|| account.get("name")),
-            "priority": account.get("priority"),
-            "enabled": account.get("enabled"),
-            "proxy": account.get("proxy"),
-        })).collect()).unwrap_or_default();
-    ok_json(json!({
-        "accounts": accounts,
-        "clash": crate::server::core::proxies::clash_proxy_options(),
-        "note": "支持手动 HTTP / SOCKS5 地址与 EasyClash 端点；未配置代理时直连",
-    }))
+    let state = state.clone();
+    match crate::server::core::blocking::run(move || {
+        let snapshot = state.store().routing_snapshot();
+        let accounts: Vec<Value> = snapshot
+            .public_accounts
+            .iter()
+            .map(|account| json!({
+                "id": account.get("id"),
+                "name": account.get("displayName").filter(|value| value.as_str().is_some_and(|text| !text.is_empty()))
+                    .or_else(|| account.get("name")),
+                "priority": account.get("priority"),
+                "enabled": account.get("enabled"),
+                "proxy": account.get("proxy"),
+            }))
+            .collect();
+        json!({
+            "accounts": accounts,
+            "clash": crate::server::core::proxies::clash_proxy_options(),
+            "note": "支持手动 HTTP / SOCKS5 地址与 EasyClash 端点；未配置代理时直连",
+        })
+    }).await {
+        Ok(data) => ok_json(data),
+        Err(error) => management_error(error.status_code, error.message),
+    }
 }
 
 pub async fn system_proxy() -> Response {
@@ -86,11 +95,8 @@ pub async fn test_proxy(state: &ServerState, body: &Bytes) -> Response {
 
 fn pool_references(state: &ServerState) -> std::collections::HashMap<String, Vec<Value>> {
     let mut references: std::collections::HashMap<String, Vec<Value>> = std::collections::HashMap::new();
-    let snapshot = state.store().list_accounts();
-    let Some(accounts) = snapshot.get("accounts").and_then(Value::as_array) else {
-        return references;
-    };
-    for account in accounts {
+    let snapshot = state.store().routing_snapshot();
+    for account in &snapshot.public_accounts {
         let Some(config) = account.get("proxy").and_then(|proxy| proxy.get("config")) else { continue };
         let ids: Vec<String> = if crate::server::core::proxies::is_rotate_config(config) {
             crate::server::core::proxy_rotate::candidate_ids(config)
@@ -126,16 +132,28 @@ fn pool_payload(state: &ServerState) -> Value {
 }
 
 pub async fn pool_list(state: &ServerState) -> Response {
-    let _ = proxy_pool::sync_clash(false);
-    ok_json(pool_payload(state))
+    let state = state.clone();
+    match crate::server::core::blocking::run(move || {
+        let _ = proxy_pool::sync_clash(false);
+        pool_payload(&state)
+    }).await {
+        Ok(data) => ok_json(data),
+        Err(error) => management_error(error.status_code, error.message),
+    }
 }
 
 pub async fn pool_sync_clash(state: &ServerState) -> Response {
-    let report = proxy_pool::sync_clash(true);
-    let mut data = pool_payload(state);
-    data["changes"] = json!(report.changes);
-    data["syncError"] = json!(report.error);
-    ok_json(data)
+    let state = state.clone();
+    match crate::server::core::blocking::run(move || {
+        let report = proxy_pool::sync_clash(true);
+        let mut data = pool_payload(&state);
+        data["changes"] = json!(report.changes);
+        data["syncError"] = json!(report.error);
+        data
+    }).await {
+        Ok(data) => ok_json(data),
+        Err(error) => management_error(error.status_code, error.message),
+    }
 }
 
 pub async fn pool_create(state: &ServerState, body: &Bytes) -> Response {

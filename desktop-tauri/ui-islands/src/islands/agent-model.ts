@@ -2,7 +2,7 @@ import { t } from '../i18n'
 import { newId } from '../../../ui-shared/ids'
 import { catalogModel, type CatalogModel } from './agent-catalog'
 import type { AgentClient, AgentModel, AgentOperation, AgentProfile } from './agent-types'
-import { modelLevels } from './agent-model-config'
+import { modelFields, modelLevels } from './agent-model-config'
 
 export const AGENT_MODEL_LIMIT = 200
 
@@ -27,7 +27,7 @@ export function blankProfile(client: AgentClient, gateway: string): AgentProfile
   const protocol = client.protocols[0] || ''
   return {
     id: `p-${newId()}`, name: '', kind: client.supportsGateway ? 'gateway' : 'relay', protocol,
-    baseUrl: client.supportsGateway ? protocol === 'anthropic' ? gateway : `${gateway}/v1` : '',
+    baseUrl: client.supportsGateway ? (protocol === 'anthropic' || protocol === 'gemini') ? gateway : `${gateway}/v1` : '',
     model: '', provider: '', effort: '', enabled: true, default: false, note: '',
     models: [],
     claudeModels: { opus: '', sonnet: '', haiku: '', subagent: '' },
@@ -74,6 +74,9 @@ export function validateDraft(client: AgentClient, profile: AgentProfile): strin
   if (client.supportsModels && !(client.id === 'codex' && inherited && !profile.models.length)) {
     if (!profile.models.length) return t('请至少添加一个模型')
     if (profile.models.length > 200) return t('最多选择 {n} 个模型', { n: 200 })
+    const fields = modelFields(client, profile)
+    const checksContext = fields.includes('contextWindow')
+    const checksOutput = fields.includes('maxOutputTokens')
     const ids = new Set<string>()
     for (const model of profile.models) {
       if (!model.id.trim() || ids.has(model.id.trim())) return t('模型 ID 不能为空或重复')
@@ -81,7 +84,11 @@ export function validateDraft(client: AgentClient, profile: AgentProfile): strin
       if (model.effort && model.effort !== 'default' && !modelLevels(client, model.reasoningLevels, profile.protocol).includes(model.effort)) return t('模型或客户端不支持所选思考等级')
       if (['zed', 'kimi-code', 'crush'].includes(client.id) && !model.contextWindow) return t('这个客户端需要填写模型上下文窗口')
       if (client.id === 'crush' && (model.maxOutputTokens == null || model.supportsImages == null || model.supportsReasoning == null)) return t('Crush 需要明确填写输出上限、图片与思考能力')
-      if ([model.contextWindow, model.maxOutputTokens].some(value => value != null && (!Number.isInteger(value) || value < 1 || value > 100_000_000))) return t('Token 上限必须是 1 到 1 亿之间的整数')
+      const tokenValues = [
+        ...(checksContext ? [model.contextWindow] : []),
+        ...(checksOutput ? [model.maxOutputTokens] : []),
+      ]
+      if (tokenValues.some(value => value != null && (!Number.isInteger(value) || value < 1 || value > 100_000_000))) return t('Token 上限必须是 1 到 1 亿之间的整数')
     }
     if (client.supportsDefault && !profile.models.some(model => model.id === profile.model)) return t('默认模型必须来自模型列表')
   } else if (client.supportsDefault && !profile.model && !inherited) return t('请填写模型 ID')

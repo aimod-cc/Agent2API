@@ -62,6 +62,12 @@ pub fn for_detection(def: &ClientDef, detection: &paths::Detection) -> ResourceP
         "kimi-code" => ResourcePaths { prompt: None, skills: vec![home.join(".kimi/skills"), home.join(".config/agents/skills")],
             mcp: json_mcp(dir("KIMI_SHARE_DIR", home.join(".kimi")).join("mcp.json"), vec!["mcpServers"]),
             note: "支持 Kimi 用户级 Skill 与 MCP；Skill 路径独立于 KIMI_SHARE_DIR，项目 AGENTS.md 不在此页修改。" },
+        "vscode-copilot" => ResourcePaths {
+            prompt: None,
+            skills: vec![home.join(".copilot").join("skills"), home.join(".agents").join("skills")],
+            mcp: Some((parent.join("mcp.json"), ConfigFormat::Jsonc, vec!["servers"])),
+            note: "支持 VS Code Copilot 用户级 Skill（~/.copilot/skills 与 ~/.agents/skills）与用户级 mcp.json；自定义指令为多文件目录，暂不在此页修改。",
+        },
         _ => ResourcePaths { prompt: None, skills: Vec::new(), mcp: None,
             note: "这个客户端的用户级资源路径与写入格式尚未完成核实，暂不修改；模型配置仍可正常管理。" },
     }

@@ -6,6 +6,7 @@ import {
 import { t } from '../i18n'
 import { AgentIcon } from './agent-actions'
 import { errorMessage, isDesktopEnvironment } from './agent-state'
+import type { PackInstallSource } from '../../../ui-shared/plugins'
 
 export type LocalDirectRoot = {
   path: string
@@ -23,6 +24,7 @@ export type LocalDirectAgentStatus = {
   version?: string
   signed?: boolean
   source?: string
+  sourceInfo?: PackInstallSource | null
   iconUrl?: string
   pathHint?: string
   pathNote?: string

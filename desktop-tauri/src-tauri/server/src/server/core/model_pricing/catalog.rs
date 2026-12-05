@@ -311,6 +311,7 @@ fn is_cn_catalog_variant(pid: &str) -> bool {
             | "alibaba-cn"
             | "stepfun-cn"
             | "tencent-tokenhub-cn"
+            | "siliconflow-cn"
     )
 }
 
@@ -487,6 +488,7 @@ fn custom_provider_catalog_aliases(provider_id: &str) -> Vec<&'static str> {
         "groq" => return vec!["groq"],
         "nvidia" => return vec!["nvidia"],
         "huggingface" => return vec!["huggingface"],
+        "siliconflow-cn" => return vec!["siliconflow-cn", "siliconflow"],
         "siliconflow" => {
             return if base_url.contains(".siliconflow.cn") {
                 vec!["siliconflow-cn", "siliconflow"]

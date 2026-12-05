@@ -119,7 +119,13 @@ pub(super) fn strip_bearer_prefix(value: &str) -> String {
     if value.len() < PREFIX.len() {
         return value.to_string();
     }
-    let (head, rest) = value.split_at(PREFIX.len());
+    // 用 get 而不是 split_at：凭证串里有多字节字符时，第 6 字节可能落在字符
+    // 中间，直接切会 panic（release 档 `panic = "abort"`）；与 http.rs 的
+    // 同名函数同一写法，切不到即原样返回。
+    let Some(head) = value.get(..PREFIX.len()) else {
+        return value.to_string();
+    };
+    let rest = &value[PREFIX.len()..];
     if !head.eq_ignore_ascii_case(PREFIX) {
         return value.to_string();
     }
@@ -213,5 +219,27 @@ pub(super) fn object_or_empty(value: Option<&Value>) -> Map<String, Value> {
     match value {
         Some(Value::Object(map)) => map.clone(),
         _ => Map::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_bearer_prefix;
+
+    /// 回归：`Bearer ` 前缀的切点落在多字节字符中间时不得 panic。
+    ///
+    /// 取值来自账号记录里的 accessToken（手工编辑、导入、旧登录态迁移都可能
+    /// 带进脏数据）。旧实现判完字节长度 ≥ 6 就 `split_at(6)`：`abcde😀xxx` 的
+    /// 第 6 字节落在 emoji 中间 → panic；release 档 `panic = "abort"`，会带走
+    /// 整个进程。不是 Bearer 前缀就原样返回。
+    #[test]
+    fn strip_bearer_prefix_keeps_multibyte_token_without_panicking() {
+        assert_eq!(strip_bearer_prefix("abcde😀xxx"), "abcde😀xxx");
+    }
+
+    /// 真带 Bearer 前缀时照常剥掉，不能被上面的修复误伤。
+    #[test]
+    fn strip_bearer_prefix_strips_bearer_prefix_without_panicking() {
+        assert_eq!(strip_bearer_prefix("Bearer abc.def"), "abc.def");
     }
 }

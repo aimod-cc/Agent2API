@@ -15,10 +15,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
+  SearchInput,
 } from '@ui'
 import { formatTokens } from '../report-charts'
 import { t } from '../../i18n'
@@ -166,25 +163,12 @@ export function ReportMergeDialog({
           </div> : null}
         </div>
 
-        <InputGroup className='h-[30px]'>
-          <InputGroupAddon align='inline-start'>
-            <svg viewBox='0 0 12 12' className='size-3 text-muted-foreground' aria-hidden='true'>
-              <circle cx='5' cy='5' r='3.4' stroke='currentColor' strokeWidth='1.3' fill='none' />
-              <path d='M7.6 7.6 10.5 10.5' stroke='currentColor' strokeWidth='1.3' strokeLinecap='round' />
-            </svg>
-          </InputGroupAddon>
-          <InputGroupInput
-            placeholder={searchPlaceholder}
-            aria-label={searchPlaceholder}
-            value={query}
-            onChange={event => setQuery(event.currentTarget.value)}
-          />
-          {query ? <InputGroupAddon align='inline-end'>
-            <InputGroupButton type='button' size='icon-xs' aria-label={t('清空搜索')} onClick={() => setQuery('')}>
-              ×
-            </InputGroupButton>
-          </InputGroupAddon> : null}
-        </InputGroup>
+        <SearchInput
+          placeholder={searchPlaceholder}
+          aria-label={searchPlaceholder}
+          value={query}
+          onValueChange={setQuery}
+        />
 
         <div className='report-merge-list'>
           {filtered.length ? filtered.map(item => {

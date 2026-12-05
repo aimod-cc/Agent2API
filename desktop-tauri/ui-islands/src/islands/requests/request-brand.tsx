@@ -8,6 +8,7 @@ const EXTRA_PROVIDER_ICONS: Readonly<Record<string, string>> = {
   openai: 'assets/providers/openai.png',
   deepseek: 'assets/providers/deepseek.png',
   openrouter: 'assets/providers/openrouter.png',
+  'siliconflow-cn': 'assets/providers/siliconflow.png',
   siliconflow: 'assets/providers/siliconflow.png',
   groq: 'assets/providers/groq.svg',
   xai: 'assets/providers/xai.svg',

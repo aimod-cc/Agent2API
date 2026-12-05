@@ -16,6 +16,14 @@
   button:not(:disabled), [role='button']:not(:disabled) { cursor: pointer; }
   button:disabled { cursor: not-allowed; }
   [hidden]:not([hidden='until-found']) { display: none !important; }
+  input[type='search']::-webkit-search-cancel-button,
+  input[type='search']::-webkit-search-decoration,
+  input[type='search']::-webkit-search-results-button,
+  input[type='search']::-webkit-search-results-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+  }
 }
 
 @layer utilities {
@@ -23,3 +31,14 @@
 }
 
 @source '../src';
+
+/* 窗口最小化、隐藏到托盘或页面切入后台时暂停全站无限循环动画，避免空耗显卡与电量 */
+:root[data-app-hidden='true'] .uq-shimmer-bar,
+:root[data-app-hidden='true'] .req-live-dot,
+:root[data-app-hidden='true'] .asst-caret,
+:root[data-app-hidden='true'] .routing-canvas-edges .is-running path,
+:root[data-app-hidden='true'] .routing-canvas-legend path,
+:root[data-app-hidden='true'] .animate-spin,
+:root[data-app-hidden='true'] .animate-pulse {
+  animation-play-state: paused;
+}

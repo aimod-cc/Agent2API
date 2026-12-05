@@ -39,7 +39,7 @@ fn build_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>
         app,
         MENU_CHECK_UPDATE,
         native_ui::text_for(locale, TextKey::TrayCheckUpdate),
-        true,
+        !crate::remote::remote(),
         None::<&str>,
     )?;
     let separator = PredefinedMenuItem::separator(app)?;
@@ -129,12 +129,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 /// 前两种按 unminimize → show → set_focus 走一遍；
 /// 销毁的由 `ensure_main_window` 按建窗参数重建后再展示。
 pub fn show_main_window(app: &AppHandle) {
-    let Some(window) = crate::ensure_main_window(app) else {
+    if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW_LABEL) {
+        let _ = app.state::<AppState>().window.take_reveal_pending();
+        crate::show_and_focus_main_window(app, &window);
         return;
-    };
-    let _ = window.unminimize();
-    let _ = window.show();
-    let _ = window.set_focus();
+    }
+    // 轻量模式下重建窗口时走 `create_main_window(app, true)`，等首屏渲染就绪后再展示，避免闪白窗。
+    let _ = crate::ensure_main_window(app);
 }
 
 fn request_update_check(app: &AppHandle) {

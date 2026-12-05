@@ -1,6 +1,6 @@
 import * as React from 'react'
 import {
-  Button, InputGroup, InputGroupAddon, InputGroupInput,
+  Button, SearchInput,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@ui'
 import { PluginPageTools } from './plugins-page-tools'
@@ -29,8 +29,6 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
   selecting,
   locked,
   checking,
-  scriptsAvailable,
-  scriptActive,
   scheduledMode = false,
   collectorMode = false,
   showProviderTools = true,
@@ -41,15 +39,12 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
   onViewMode,
   onSelect,
   onUpdateAll,
-  onTaskImport,
   onTaskCreate,
-  onFile,
-  onGithubInstall,
+  onInstall,
   onMissing,
   onRefresh,
   onCheck,
   onSettings,
-  onScript,
   onDiagnostics,
 }: {
   title: string
@@ -61,8 +56,6 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
   selecting: boolean
   locked: boolean
   checking: boolean
-  scriptsAvailable: boolean
-  scriptActive: boolean
   scheduledMode?: boolean
   collectorMode?: boolean
   showProviderTools?: boolean
@@ -73,15 +66,12 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
   onViewMode(value: PluginViewMode): void
   onSelect(): void
   onUpdateAll(): void
-  onTaskImport?: () => void
   onTaskCreate?: () => void
-  onFile(): void
-  onGithubInstall?(): void
+  onInstall(): void
   onMissing(): void
   onRefresh(): void
   onCheck(): void
   onSettings(): void
-  onScript(): void
   onDiagnostics(): void
 }) {
   return (
@@ -95,21 +85,13 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
       </div>
 
       <div className='plugins-toolbar-actions'>
-        <InputGroup className='plugins-search rounded-sm border-hairline bg-surface'>
-          <InputGroupInput
-            type='search'
-            value={search}
-            placeholder={scheduledMode ? t('搜索任务插件') : t('搜索插件')}
-            aria-label={scheduledMode ? t('搜索任务插件') : t('搜索插件')}
-            onChange={event => onSearch(event.currentTarget.value)}
-          />
-          <InputGroupAddon>
-            <svg viewBox='0 0 16 16' className='size-3.5' fill='none' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' aria-hidden='true'>
-              <circle cx='6.8' cy='6.8' r='4.6' />
-              <path d='M10.3 10.3 14 14' />
-            </svg>
-          </InputGroupAddon>
-        </InputGroup>
+        <SearchInput
+          className='plugins-search'
+          value={search}
+          placeholder={scheduledMode ? t('搜索任务插件') : t('搜索插件')}
+          aria-label={scheduledMode ? t('搜索任务插件') : t('搜索插件')}
+          onValueChange={onSearch}
+        />
 
         {!scheduledMode && !collectorMode && showProviderTools ? <>
           <Select value={sort} onValueChange={next => { if (next) onSort(next as PluginSortKey) }}>
@@ -167,25 +149,18 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
               {t('全部更新')}
             </Button>
           ) : null}
-        </> : !scheduledMode && !collectorMode ? null : collectorMode ? (
-          <Button size='sm' disabled={locked} onClick={onFile}>{t('安装采集插件包')}</Button>
-        ) : <>
-          {onTaskImport ? <Button variant='outline' size='sm' onClick={onTaskImport}>{t('导入脚本/包')}</Button> : null}
-          {onTaskCreate ? <Button size='sm' onClick={onTaskCreate}>{t('新建定时任务插件')}</Button> : null}
-        </>}
+        </> : scheduledMode && onTaskCreate ? (
+          <Button size='sm' onClick={onTaskCreate}>{t('新建定时任务插件')}</Button>
+        ) : null}
 
         <PluginPageTools
           disabled={locked}
-          fileDisabled={locked}
-          scriptDisabled={locked || scriptActive}
-          scriptsAvailable={scriptsAvailable}
+          installDisabled={locked}
           checking={checking}
           onRefresh={onRefresh}
           onCheck={onCheck}
           onSettings={onSettings}
-          onFile={onFile}
-          onGithubInstall={onGithubInstall}
-          onScript={onScript}
+          onInstall={onInstall}
           onDiagnostics={onDiagnostics}
           onMissing={onMissing}
         />

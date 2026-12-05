@@ -4,15 +4,12 @@ import {
   BadgeDot,
   Button,
   CardHeader,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
   Popover,
   PopoverContent,
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
+  SearchInput,
   SegmentedControl,
   Select,
   SelectContent,
@@ -35,15 +32,6 @@ import {
   logCategory,
   type Filters,
 } from './logs-model'
-
-function SearchSvg() {
-  return (
-    <svg width='13' height='13' viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='1.5' strokeLinecap='round' aria-hidden='true'>
-      <circle cx='7.2' cy='7.2' r='4.6' />
-      <path d='m10.8 10.8 2.8 2.8' />
-    </svg>
-  )
-}
 
 function CalendarSvg() {
   return (
@@ -165,26 +153,15 @@ export function LogsToolbar({
           </SelectContent>
         </Select>
 
-        <InputGroup className='event-log-search w-auto min-w-[155px] flex-1'>
-          <InputGroupInput
-            type='search'
-            placeholder={t('搜索插件、消息、提供商或账号…')}
-            aria-label={t('搜索插件、消息、提供商或账号')}
-            autoComplete='off'
-            value={filters.keyword}
-            onChange={event => onChange({ keyword: event.currentTarget.value }, true)}
-          />
-          <InputGroupAddon align='inline-start' aria-hidden='true'>
-            <SearchSvg />
-          </InputGroupAddon>
-          {filters.keyword ? (
-            <InputGroupAddon align='inline-end'>
-              <InputGroupButton size='icon-xs' aria-label={t('清空')} onClick={() => onChange({ keyword: '' })}>
-                ×
-              </InputGroupButton>
-            </InputGroupAddon>
-          ) : null}
-        </InputGroup>
+        <SearchInput
+          className='event-log-search w-auto min-w-[155px] flex-1'
+          placeholder={t('搜索插件、消息、提供商或账号…')}
+          aria-label={t('搜索插件、消息、提供商或账号')}
+          value={filters.keyword}
+          clearLabel={t('清空')}
+          onChange={event => onChange({ keyword: event.currentTarget.value }, true)}
+          onClear={() => onChange({ keyword: '' })}
+        />
 
         <Popover>
           <PopoverTrigger

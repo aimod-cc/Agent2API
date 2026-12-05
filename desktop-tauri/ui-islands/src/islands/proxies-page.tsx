@@ -4,8 +4,8 @@ import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
 import {
-  Badge, Button, Card, CardHeader, Checkbox, InputGroup, InputGroupAddon,
-  InputGroupInput, ResponsiveSheet, SegmentedControl, Select, SelectContent,
+  Badge, Button, Card, CardHeader, Checkbox,
+  ResponsiveSheet, SearchInput, SegmentedControl, Select, SelectContent,
   SelectItem, SelectTrigger, SelectValue, Spinner, StatusDot, Switch, Table, TableBody, TableCell,
   TableHead, TableHeader, TableRow, cn,
 } from '@ui'
@@ -288,11 +288,13 @@ function ProxiesPage() {
         inlineClassName='flex flex-wrap items-center gap-2.5 border-b border-border px-4 py-3'
         bodyClassName='proxy-filter-body'
         actions={<Button variant='ghost' size='sm' onClick={clearFilters}>{t('清空')}</Button>}>
-        <InputGroup className='w-[clamp(150px,22vw,240px)]'>
-          <InputGroupInput type='search' value={keyword} aria-label={t('搜索代理')} placeholder={t('搜索名称 / 地址 / 端口')}
-            onChange={event => setKeyword(event.currentTarget.value)} />
-          <InputGroupAddon align='inline-start' aria-hidden='true'><SearchIcon /></InputGroupAddon>
-        </InputGroup>
+        <SearchInput
+          className='w-[clamp(150px,22vw,240px)]'
+          value={keyword}
+          aria-label={t('搜索代理')}
+          placeholder={t('搜索名称 / 地址 / 端口')}
+          onValueChange={setKeyword}
+        />
         <Select value={protocol} onValueChange={value => setProtocol(value || 'all')}>
           <SelectTrigger className='w-[120px]' aria-label={t('按协议筛选')}><SelectValue>{protocol === 'all' ? t('全部协议') : protocol.toUpperCase()}</SelectValue></SelectTrigger>
           <SelectContent><SelectItem value='all'>{t('全部协议')}</SelectItem><SelectItem value='http'>HTTP</SelectItem><SelectItem value='socks5'>SOCKS5</SelectItem></SelectContent>
@@ -355,10 +357,6 @@ function statusOptions(rows: ProxyPoolItem[]): Array<{ value: string; label: str
     { value: 'none', label: t('未检测'), count: rows.filter(item => stateOf(item) === 'none').length },
     { value: 'off', label: t('已禁用'), count: rows.filter(item => stateOf(item) === 'off').length },
   ]
-}
-
-function SearchIcon() {
-  return <svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' aria-hidden='true'><circle cx='11' cy='11' r='8' /><path d='m21 21-4.3-4.3' /></svg>
 }
 
 function PlusIcon() {

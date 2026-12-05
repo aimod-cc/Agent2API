@@ -5,6 +5,7 @@ import { AgentIcon } from './agent-actions'
 import { errorMessage, toast } from './agent-state'
 import { useGatewayBase } from './port-panel'
 import { LocalDirectPathDialog, type LocalDirectAgentStatus } from './agent-local-direct-dialog'
+import { resolveInstalledSourceMeta } from '../../../ui-shared/plugins-store'
 
 export type LocalDirectStatusPayload = {
   enabled: boolean
@@ -77,6 +78,7 @@ function fallbackAgentIcon(id: string): { src: string; full: boolean } {
   if (key.includes('gemini')) return { src: 'assets/agents/gemini-cli.svg', full: true }
   if (key.includes('opencode')) return { src: 'assets/agents/opencode.svg', full: true }
   if (key.includes('cline')) return { src: 'assets/agents/cline.png', full: true }
+  if (key.includes('copilot') || key.includes('vscode')) return { src: 'assets/agents/vscode-copilot.svg', full: true }
   return { src: '', full: false }
 }
 
@@ -351,6 +353,10 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
               const rootCount = (agent.detectedRoots || []).filter(r => r.exists).length
               const tokenText = formatTokens(agent.totalTokens)
               const active = status.enabled && agent.enabled
+              const sourceMeta = resolveInstalledSourceMeta(agent.sourceInfo, agent.signed !== false, t, {
+                officialLabel: t('官方'),
+                localLabel: t('本地导入'),
+              })
               return (
                 <div
                   key={agent.id}
@@ -363,8 +369,8 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
                       {agent.version ? (
                         <Badge variant='outline' shape='tag' className='tabular-nums'>v{agent.version}</Badge>
                       ) : null}
-                      {agent.signed === false ? (
-                        <Badge variant='warning' shape='tag'>{t('未签名')}</Badge>
+                      {sourceMeta.bucket !== 'official' ? (
+                        <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
                       ) : null}
                       {agent.requests > 0 ? (
                         <Badge variant='info' shape='tag' className='tabular-nums'>

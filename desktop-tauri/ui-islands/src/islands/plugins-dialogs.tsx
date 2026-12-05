@@ -5,10 +5,10 @@ import {
 import { PluginNotesDialog, type PluginNotes } from './plugins-notes'
 import { PluginPackSettingsDialog } from './plugins-pack-settings'
 import { PluginSettingsDialog, type PluginSettingsPaneId } from './plugins-settings'
-import { storeSourceLabel } from './plugins-cards'
+import { PluginInstallHistory, storeSourceLabel } from './plugins-cards'
 import { api, bridge, errorMessage, pluginDescription, pluginName } from './plugins-shared'
-import { PluginFileInstallDialog, type PluginFileInstallModel } from './plugins-file-install'
-import { PluginDetailsDialog, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
+import { UnifiedPluginInstallDialog, type PluginFileInstallModel, type UnifiedInstallTab } from './plugins-file-install'
+import { PluginDetailsDialog, PluginOriginsList, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
 import { PluginInstallButton } from '../../../ui-shared/plugins-store'
 import { PluginBatchDialog } from '../../../ui-shared/plugins-batch-view'
 import { PluginMissingDialog } from '../../../ui-shared/plugins-missing'
@@ -37,6 +37,11 @@ export function PluginsPageDialogs({
   locked,
   maxPackBytes,
   fileInstall,
+  installTab,
+  installTabRequest,
+  onStartedThirdParty,
+  onTaskPluginInstalled,
+  onCollectorInstalled,
   batch,
   missing,
   missingOpen,
@@ -45,7 +50,7 @@ export function PluginsPageDialogs({
   settingsInitialPane,
   onCloseSettings,
   onCheck,
-  onOpenGithubInstall,
+  onOpenRemoteInstall,
   diagnosticsOpen,
   onCloseDiagnostics,
   startupId,
@@ -80,6 +85,11 @@ export function PluginsPageDialogs({
   locked: boolean
   maxPackBytes: number
   fileInstall: PluginFileInstallModel
+  installTab: UnifiedInstallTab
+  installTabRequest: number
+  onStartedThirdParty: (operation: PluginOperation) => void
+  onTaskPluginInstalled: () => Promise<void> | void
+  onCollectorInstalled: () => Promise<void> | void
   batch: PluginBatchModel
   missing: MissingPluginsState
   missingOpen: boolean
@@ -88,7 +98,7 @@ export function PluginsPageDialogs({
   settingsInitialPane: PluginSettingsPaneId
   onCloseSettings: () => void
   onCheck: () => Promise<void>
-  onOpenGithubInstall: () => void
+  onOpenRemoteInstall: () => void
   diagnosticsOpen: boolean
   onCloseDiagnostics: () => void
   startupId: string | null
@@ -117,15 +127,26 @@ export function PluginsPageDialogs({
 }) {
   return <>
     {scriptDialogs}
-    <PluginFileInstallDialog
-      model={fileInstall}
+    <UnifiedPluginInstallDialog
+      fileModel={fileInstall}
+      initialTab={installTab}
+      tabRequest={installTabRequest}
       maxPackBytes={maxPackBytes}
+      request={api}
+      scripts={payload?.scripts}
+      disabled={locked}
+      onStartedThirdParty={onStartedThirdParty}
+      onTaskPluginInstalled={onTaskPluginInstalled}
+      onCollectorInstalled={onCollectorInstalled}
+      onRefresh={onForceLoad}
+      onSourceAdded={onCheck}
       onOpenScheduledTasks={() => { fileInstall.close(); bridge().wbApp?.showPage?.('scheduled') }}
       onOpenLocalDirect={() => {
         fileInstall.close()
         bridge().wbApp?.showPage?.('agent')
         window.wbAgentPanel?.openLocalDirect?.()
       }}
+      onOpenExternal={openExternal}
       t={t}
     />
     <PluginBatchDialog model={batch} disabled={locked} t={t} />
@@ -160,7 +181,7 @@ export function PluginsPageDialogs({
       initialPane={settingsInitialPane}
       onClose={onCloseSettings}
       onChanged={onCheck}
-      onInstallGithub={onOpenGithubInstall}
+      onInstallGithub={onOpenRemoteInstall}
     />
     {thirdPartyDialogs}
     <PluginDiagnostics open={diagnosticsOpen} payload={payload} onClose={onCloseDiagnostics} />
@@ -198,27 +219,45 @@ export function PluginsPageDialogs({
               {detailsItem.homepage ? (
                 <button
                   type='button'
-                  className='cursor-pointer border-0 bg-transparent p-0 text-xs text-primary underline-offset-2 hover:underline'
+                  className='cursor-pointer border-0 bg-transparent p-0 font-mono text-xs text-primary underline-offset-2 hover:underline'
                   onClick={() => openExternal(detailsItem.homepage!)}
                 >
                   {detailsItem.repository}
                 </button>
-              ) : <span>{detailsItem.repository}</span>}
+              ) : <span className='font-mono text-foreground'>{detailsItem.repository}</span>}
             </div>
           ) : null}
           {detailsItem.origins && detailsItem.origins.length > 0 ? (
-            <div className='flex flex-col gap-1'>
-              <div className='font-medium text-foreground'>{t('声明联网域名')}</div>
-              <div className='flex flex-wrap gap-1'>
-                {detailsItem.origins.map(origin => (
-                  <span key={origin} className='rounded border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[11px] text-subtle'>{origin}</span>
-                ))}
-              </div>
-            </div>
+            <PluginOriginsList origins={detailsItem.origins} t={t} />
           ) : null}
           {detailsItem.error ? <div className='text-warning'>{errorMessage(detailsItem.reason)}</div>
             : detailsItem.version && !detailsInstallable ? <p className='m-0 text-warning'>{t('当前平台暂无包')}</p> : null}
         </div>}
+        settings={(() => {
+          const historyOp = operations.find(operation => operation.id === detailsItem.id)
+          const notePreview = (detailsItem.notes || '').trim()
+          const showHistory = Boolean(historyOp && !historyOp.active && (historyOp.done || historyOp.stage === 'failed' || historyOp.error || historyOp.hostError))
+          if (!notePreview && !showHistory) return undefined
+          return (
+            <div className='divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
+              {notePreview ? (
+                <div className='flex flex-col gap-1.5 px-3.5 py-3'>
+                  <div className='text-[13px] font-semibold text-foreground'>
+                    {detailsItem.version ? `v${detailsItem.version} · ${t('更新日志')}` : t('更新日志')}
+                  </div>
+                  <p className='m-0 line-clamp-6 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-subtle'>
+                    {notePreview}
+                  </p>
+                </div>
+              ) : null}
+              {showHistory ? (
+                <div className='px-3.5 py-3'>
+                  <PluginInstallHistory operation={historyOp} />
+                </div>
+              ) : null}
+            </div>
+          )
+        })()}
         aboutActions={detailsItem.version ? (
           <Button variant='link' size='sm' onClick={() => {
             onCloseDetails()

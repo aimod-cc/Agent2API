@@ -2,6 +2,12 @@ import * as React from 'react'
 import {
   Badge,
   Button,
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Field,
   FieldLabel,
   Input,
@@ -11,12 +17,6 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Sheet,
-  SheetBody,
-  SheetContent,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
   Switch,
   cn,
 } from '@ui'
@@ -418,19 +418,19 @@ export function ModelConfigDrawer({
 
   if (!row) {
     return (
-      <Sheet open onOpenChange={open => { if (!open) onClose() }}>
-        <SheetContent side='right' className='w-[min(480px,92vw)]'>
-          <SheetHeader><SheetTitle>{t('模型配置')}</SheetTitle></SheetHeader>
-          <SheetBody>
+      <Dialog open onOpenChange={open => { if (!open) onClose() }}>
+        <DialogContent className='h-[min(580px,calc(100dvh-48px))] w-[min(640px,calc(100vw-32px))] text-foreground'>
+          <DialogHeader className='shrink-0'><DialogTitle>{t('模型配置')}</DialogTitle></DialogHeader>
+          <DialogBody className='min-h-0 flex-1 [scrollbar-gutter:stable]'>
             <p className='text-sm leading-relaxed text-subtle'>
               {t('这一行已不在当前清单里（模型被移除、或目录刷新后上游不再提供它）。')}
             </p>
-          </SheetBody>
-          <SheetFooter className='justify-end'>
+          </DialogBody>
+          <DialogFooter className='shrink-0 justify-end'>
             <Button variant='outline' onClick={onClose}>{t('关闭')}</Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     )
   }
 
@@ -458,9 +458,9 @@ export function ModelConfigDrawer({
   }
 
   return (
-    <Sheet open onOpenChange={open => { if (!open) onClose() }}>
-      <SheetContent side='right' className='w-[min(480px,92vw)]'>
-        <SheetHeader className='flex-col items-stretch gap-2.5 pr-12'>
+    <Dialog open onOpenChange={open => { if (!open) onClose() }}>
+      <DialogContent className='h-[min(580px,calc(100dvh-48px))] w-[min(640px,calc(100vw-32px))] text-foreground'>
+        <DialogHeader className='shrink-0 flex-col items-stretch gap-2.5 pr-12'>
           <div className='flex items-center justify-between gap-2'>
             <div className='flex min-w-0 items-center gap-2'>
               <Badge variant='outline' shape='tag'>{providerLabel}</Badge>
@@ -484,10 +484,10 @@ export function ModelConfigDrawer({
 
           <div className='flex min-w-0 items-center justify-between gap-2'>
             <div className='flex min-w-0 items-center gap-1.5'>
-              <SheetTitle className='cursor-pointer truncate font-mono text-[14.5px] font-semibold text-foreground'
+              <DialogTitle className='cursor-pointer truncate font-mono text-[14.5px] font-semibold text-foreground'
                 data-copy={row.id} title={t('点击复制：{name}', { name: row.id })}>
                 {row.id}
-              </SheetTitle>
+              </DialogTitle>
               <Button variant='ghost' size='icon-xs' data-copy={row.id} title={t('点击复制：{name}', { name: row.id })}>
                 <CopySmallIcon />
               </Button>
@@ -510,9 +510,9 @@ export function ModelConfigDrawer({
             options={DRAWER_TABS}
             aria-label={t('配置分类')}
           />
-        </SheetHeader>
+        </DialogHeader>
 
-        <SheetBody className='gap-4'>
+        <DialogBody className='min-h-0 flex-1 gap-4 [scrollbar-gutter:stable]'>
           {context.tab === 'mapping' ? <DrawerMappingTab model={row} /> : null}
           {context.tab === 'caps' ? <DrawerCapabilitiesTab model={row} /> : null}
           {context.tab === 'pricing' ? (
@@ -523,15 +523,15 @@ export function ModelConfigDrawer({
               onRemoved={onClose}
             />
           ) : null}
-        </SheetBody>
+        </DialogBody>
 
-        <SheetFooter className='justify-between'>
+        <DialogFooter className='shrink-0 justify-between'>
           <span className='text-[11.5px] text-muted-foreground'>
             {total > 1 ? t('支持 ↑ ↓ 切换上下模型') : ''}
           </span>
           <Button variant='outline' size='sm' onClick={onClose}>{t('关闭')}</Button>
-        </SheetFooter>
-      </SheetContent>
-    </Sheet>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

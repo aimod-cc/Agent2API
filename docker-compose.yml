@@ -21,6 +21,10 @@ services:
     image: agent2api:local
     container_name: agent2api
     restart: unless-stopped
+    # 优雅停机的宽限。进程内的关停预算是 55 秒（停 HTTP → 等在途请求、SSE 长连接、
+    # 插件与统计落盘），而 `docker stop` / `compose down` 默认只给 10 秒就 SIGKILL。
+    # 给到 65 秒，容器形态的优雅停机才真正成立。
+    stop_grace_period: 65s
     # 可选：给容器设内存上限。超限时内核杀掉进程，再由上面的 restart 策略拉起 ——
     # 表现为「重启一次」，而不是把宿主机（或同机其它服务）拖垮。小内存机器
     # （512M~1G 的 VPS / NAS）建议开，按实际并发量从 1g 起调。

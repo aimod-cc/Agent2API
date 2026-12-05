@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::server::core::plugin_host::OFFICIAL_PUBKEYS;
+use crate::server::core::plugin_host::{PackInstallSource, OFFICIAL_PUBKEYS};
 use crate::server::core::update::compare_versions;
 use crate::server::logging;
 
@@ -152,11 +152,25 @@ pub struct InstalledCollectorPack {
     pub signed: bool,
     pub verified: bool,
     pub source: String,
+    #[serde(default)]
+    pub source_info: Option<PackInstallSource>,
     pub sha256: String,
     pub installed_at: i64,
     pub requires: Vec<String>,
     pub allowed_roots: Vec<AllowedRootSpec>,
     pub memory_mib: usize,
+}
+
+impl InstalledCollectorPack {
+    pub fn effective_source(&self) -> PackInstallSource {
+        self.source_info.clone().unwrap_or_else(|| {
+            if self.signed || self.source == "official" {
+                PackInstallSource::Official
+            } else {
+                PackInstallSource::Local
+            }
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -181,6 +195,7 @@ pub struct PreparedCollectorZip {
     sha256: String,
     signed: bool,
     source: String,
+    source_info: Option<PackInstallSource>,
 }
 
 impl Drop for PreparedCollectorZip {
@@ -723,6 +738,11 @@ pub fn prepare_zip_bytes(
         } else {
             "local".to_string()
         };
+        let source_info = Some(if signed {
+            PackInstallSource::Official
+        } else {
+            PackInstallSource::Local
+        });
 
         Ok(PreparedCollectorZip {
             staging: staging.clone(),
@@ -732,6 +752,7 @@ pub fn prepare_zip_bytes(
             sha256: sha256_hex(bytes),
             signed,
             source,
+            source_info,
         })
     })();
 
@@ -741,9 +762,80 @@ pub fn prepare_zip_bytes(
     result
 }
 
+pub fn check_source_conflict(
+    pack_id: &str,
+    collector_id: Option<&str>,
+    incoming: &PackInstallSource,
+    version: Option<&str>,
+) -> Result<Option<String>, String> {
+    let registry = CollectorRegistry::load();
+    if let Some(cid) = collector_id {
+        if let Some(conflict) = registry
+            .packs
+            .iter()
+            .find(|p| p.collector_id == cid && p.id != pack_id)
+        {
+            return Err(format!(
+                "采集对象「{cid}」已由插件「{}」接管，请先卸载原插件",
+                conflict.id
+            ));
+        }
+    }
+    let Some(prev) = registry.packs.iter().find(|p| p.id == pack_id) else {
+        return Ok(None);
+    };
+    let existing = prev.effective_source();
+    if matches!(existing, PackInstallSource::Official)
+        && !matches!(incoming, PackInstallSource::Official | PackInstallSource::Local)
+    {
+        return Err("该插件已由官方来源安装，不能从第三方来源覆盖更新；如需更换来源请先卸载原插件".to_string());
+    }
+    if !matches!(incoming, PackInstallSource::Local)
+        && !matches!(existing, PackInstallSource::Local)
+        && !existing.same_origin(incoming)
+    {
+        return Err("该插件已由其他来源安装，不能跨来源直接覆盖；如需更换来源请先卸载原插件".to_string());
+    }
+    if let Some(ver) = version {
+        if !matches!(incoming, PackInstallSource::Local)
+            && compare_versions(ver, &prev.version) == Some(-1)
+        {
+            return Err(format!(
+                "已安装更高版本（v{}），不能降级到 v{ver}",
+                prev.version
+            ));
+        }
+    }
+    Ok(Some(prev.version.clone()))
+}
+
 impl PreparedCollectorZip {
+    pub fn id(&self) -> &str { &self.manifest.id }
+    pub fn collector_id(&self) -> &str { &self.manifest.collector.id }
+    pub fn name(&self) -> &str { self.manifest.name.trim() }
+    pub fn description(&self) -> &str { self.manifest.description.trim() }
+    pub fn version(&self) -> &str { &self.manifest.version }
+    pub fn signed(&self) -> bool { self.signed }
+    pub fn sha256(&self) -> &str { &self.sha256 }
+    pub fn homepage(&self) -> Option<&str> { self.manifest.homepage.as_deref() }
+    pub fn requires(&self) -> &[String] { &self.wasm_manifest.requires }
+    pub fn allowed_roots(&self) -> &[AllowedRootSpec] { &self.wasm_manifest.allowed_roots }
+
     pub fn with_source(mut self, source: impl Into<String>) -> Self {
         self.source = source.into();
+        self
+    }
+
+    pub fn with_source_info(mut self, info: PackInstallSource) -> Self {
+        self.source = match &info {
+            PackInstallSource::Official => "official",
+            PackInstallSource::CommunityWasm { .. } => "community",
+            PackInstallSource::CustomSource { .. } => "custom_source",
+            PackInstallSource::GithubRepo { .. } => "github_repo",
+            PackInstallSource::Local => "local",
+        }
+        .to_string();
+        self.source_info = Some(info);
         self
     }
 
@@ -784,17 +876,20 @@ impl PreparedCollectorZip {
     }
 
     pub fn install(mut self) -> Result<InstalledCollectorPack, String> {
+        let incoming_source = self.source_info.clone().unwrap_or_else(|| {
+            if self.signed || self.source == "official" {
+                PackInstallSource::Official
+            } else {
+                PackInstallSource::Local
+            }
+        });
+        check_source_conflict(
+            &self.manifest.id,
+            Some(&self.manifest.collector.id),
+            &incoming_source,
+            Some(&self.manifest.version),
+        )?;
         let mut registry = CollectorRegistry::load();
-        if let Some(conflict) = registry
-            .packs
-            .iter()
-            .find(|p| p.collector_id == self.manifest.collector.id && p.id != self.manifest.id)
-        {
-            return Err(format!(
-                "采集对象「{}」已由插件「{}」接管，请先卸载原插件",
-                self.manifest.collector.id, conflict.id
-            ));
-        }
 
         let target_dir = pack_version_dir(&self.manifest.id, &self.manifest.version);
         if let Some(parent) = target_dir.parent() {
@@ -834,6 +929,7 @@ impl PreparedCollectorZip {
             signed: self.signed,
             verified: self.wasm_manifest.verified,
             source: self.source.clone(),
+            source_info: Some(incoming_source),
             sha256: self.sha256.clone(),
             installed_at: logging::now_ms(),
             requires: self.wasm_manifest.requires.clone(),

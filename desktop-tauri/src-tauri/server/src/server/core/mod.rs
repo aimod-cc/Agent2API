@@ -64,6 +64,7 @@
 pub(crate) mod panel_events;
 pub mod account_order;
 pub mod advertisements;
+pub mod docs;
 pub mod accounts_list;
 mod account_order_balance;
 pub mod account_store;
@@ -94,6 +95,7 @@ pub(crate) mod title_routing;
 pub mod cloud_sync;
 pub mod credential_maintenance;
 pub mod credit_snapshots;
+pub mod daily_credit_burn;
 pub mod crypto;
 pub mod custom_providers;
 pub mod debug_traffic;

@@ -48,13 +48,31 @@ pub fn start_usage(state: &ServerState, body: &Bytes) -> Response {
         Ok(value) => value,
         Err(response) => return response,
     };
+    let ids = match payload.get("ids") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) if items.len() <= 3000 => {
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(id) = item.as_str().filter(|value| !value.is_empty() && value.len() <= 512) else {
+                    return management_error(400, "余额查询参数无效");
+                };
+                list.push(id.to_string());
+            }
+            Some(list)
+        }
+        Some(_) => return management_error(400, "余额查询参数无效"),
+    };
     if !payload.is_object() || payload.get("id").is_some_and(|value| !value.is_null() && !value.is_string())
         || payload.get("replace").is_some_and(|value| !value.is_boolean()) {
         return management_error(400, "余额查询参数无效");
     }
     let id = payload.get("id").and_then(Value::as_str).filter(|value| !value.is_empty());
     let replace = payload.get("replace").and_then(Value::as_bool).unwrap_or(false);
-    match usage_query::start_queries(state.store(), id, replace) {
+    let result = match ids {
+        Some(ids) => usage_query::start_queries_for_ids(state.store(), &ids, replace),
+        None => usage_query::start_queries(state.store(), id, replace),
+    };
+    match result {
         Ok(report) => ok_json(report),
         Err(error) => management_error(error.status_code as i32, error.message),
     }
@@ -90,5 +108,5 @@ pub async fn accounts_usage_snapshot(state: &ServerState, query: &str) -> Respon
         };
         return crate::server::core::blocking::in_place(|| ok_json(super::accounts_usage_snapshot::snapshot(state.store(), &ids)));
     }
-    ok_json(usage_query::snapshot(state.store()))
+    crate::server::core::blocking::in_place(|| ok_json(usage_query::snapshot(state.store())))
 }

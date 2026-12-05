@@ -147,6 +147,9 @@ pub fn redact_debug_body(bytes: &[u8], path: &str, compiled: &CompiledPrivacySet
         "/v1/responses" => crate::server::core::protocol::native::WireProtocol::Responses,
         "/v1/messages" => crate::server::core::protocol::native::WireProtocol::Anthropic,
         "/v1/chat/completions" => crate::server::core::protocol::native::WireProtocol::Chat,
+        _ if path.starts_with("/v1beta/") || parsed.get("contents").is_some() => {
+            crate::server::core::protocol::native::WireProtocol::Gemini
+        }
         _ if parsed.get("input").is_some() || parsed.get("instructions").is_some() => {
             crate::server::core::protocol::native::WireProtocol::Responses
         }

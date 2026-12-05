@@ -330,7 +330,7 @@ async fn responses_endpoint_inner(
         telemetry.set_cancel_token(token);
     }
     let mut guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
-    let outcome = forward_chat(
+    let outcome = Box::pin(forward_chat(
         &state,
         chat_body,
         native,
@@ -339,7 +339,7 @@ async fn responses_endpoint_inner(
         dedupe_key,
         scope,
         telemetry.clone(),
-    )
+    ))
     .await;
     let context = RecordContext {
         stats: state.request_stats(),
@@ -562,7 +562,7 @@ pub async fn messages_endpoint(
         telemetry.set_cancel_token(token);
     }
     let mut guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
-    let outcome = forward_chat(
+    let outcome = Box::pin(forward_chat(
         &state,
         chat_body,
         native,
@@ -571,7 +571,7 @@ pub async fn messages_endpoint(
         dedupe_key,
         scope,
         telemetry.clone(),
-    )
+    ))
     .await;
     let context = RecordContext {
         stats: state.request_stats(),
@@ -667,7 +667,7 @@ pub async fn messages_endpoint(
 /// 把一条转发流收干（非流式聚合用）。
 ///
 /// 上游流已经过 `ReasoningCoalescer`，所以这里拿到的字节就是标准 Chat SSE。
-async fn collect_stream(
+pub(super) async fn collect_stream(
     mut source: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
     telemetry: &RequestTelemetry,
     sink: &mut impl FnMut(&[u8]),

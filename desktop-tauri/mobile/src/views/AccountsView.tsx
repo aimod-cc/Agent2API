@@ -35,6 +35,8 @@ import {
   type AccountFilters,
 } from './AccountsFilterSheet'
 
+const PAGE_SIZE = 50
+
 const QUICK_FILTERS: ReadonlyArray<{ id: AccountStatusFilter; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'enabled', label: '已启用' },
@@ -88,35 +90,52 @@ export function AccountsView() {
   const [filterOpen, setFilterOpen] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [refreshingTokens, setRefreshingTokens] = useState(false)
+  const [matchedTotal, setMatchedTotal] = useState<number | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+
+  const queryPayload = (offset: number) => ({
+    q: keyword.trim() || undefined,
+    status: filters.status,
+    providers: filters.providers.length ? filters.providers : undefined,
+    expiry: filters.expiry,
+    usage: filters.usage,
+    offset,
+    pageSize: PAGE_SIZE,
+  })
 
   const loadAccounts = async (signal?: AbortSignal) => {
     const id = serverIdentity()
     if (!server?.base) return
     try {
-      const [qRes, baseRes, customRes] = await Promise.all([
-        queryAccounts(
-          {
-            q: keyword.trim() || undefined,
-            status: filters.status,
-            providers: filters.providers.length ? filters.providers : undefined,
-            expiry: filters.expiry,
-            usage: filters.usage,
-          },
-          signal,
-        ).catch(() => null),
-        fetchAccounts(signal).catch(() => null),
+      const [qRes, customRes] = await Promise.all([
+        queryAccounts(queryPayload(0), signal).catch(() => null),
         fetchCustomProviders(signal).catch(() => null),
       ])
+      const baseRes = qRes?.accounts ? null : await fetchAccounts(signal).catch(() => null)
       if (serverIdentity() !== id) return
+      if (qRes?.providers) syncProviderLabels(qRes.providers)
       if (baseRes?.providers) syncProviderLabels(baseRes.providers)
       if (session?.accounts?.providers) syncProviderLabels(session.accounts.providers)
       if (customRes?.providers) syncProviderLabels(customRes.providers)
       if (qRes?.accounts) {
         setAccounts(qRes.accounts)
+        setMatchedTotal(
+          typeof qRes.displayTotal === 'number'
+            ? qRes.displayTotal
+            : typeof qRes.total === 'number'
+              ? qRes.total
+              : qRes.accounts.length,
+        )
+        if (qRes.currentAccountId !== undefined) setCurrentId(qRes.currentAccountId)
+        if (qRes.currentAccountIds) setCurrentByProvider(qRes.currentAccountIds)
         if (qRes.counts) {
           const st = { ...qRes.counts.status }
-          if (!st.enabled && typeof qRes.summary?.enabled === 'number') st.enabled = qRes.summary.enabled
-          if (!st.disabled && typeof qRes.summary?.disabled === 'number') st.disabled = qRes.summary.disabled
+          if (!st.enabled && !keyword.trim() && typeof qRes.summary?.enabled === 'number') {
+            st.enabled = qRes.summary.enabled
+          }
+          if (!st.disabled && !keyword.trim() && typeof qRes.summary?.disabled === 'number') {
+            st.disabled = qRes.summary.disabled
+          }
           setCounts({ ...qRes.counts, status: st })
         } else {
           setCounts(null)
@@ -125,7 +144,7 @@ export function AccountsView() {
         for (const p of session?.accounts?.providers || []) {
           if (p.id && p.label) labelById.set(p.id.toLowerCase(), p.label)
         }
-        for (const p of baseRes?.providers || []) {
+        for (const p of qRes.providers || []) {
           if (p.id && p.label) labelById.set(p.id.toLowerCase(), p.label)
         }
         for (const p of customRes?.providers || []) {
@@ -143,6 +162,8 @@ export function AccountsView() {
         )
       } else if (baseRes?.accounts) {
         setAccounts(baseRes.accounts)
+        setCounts(null)
+        setMatchedTotal(null)
       }
       if (baseRes) {
         if (baseRes.currentAccountId !== undefined) setCurrentId(baseRes.currentAccountId)
@@ -150,6 +171,29 @@ export function AccountsView() {
       }
     } catch {
       /* handled by store or fallback to session */
+    }
+  }
+
+  const handleLoadMore = async () => {
+    if (loadingMore || matchedTotal === null || accounts.length >= matchedTotal) return
+    const id = serverIdentity()
+    setLoadingMore(true)
+    try {
+      const nextRes = await queryAccounts(queryPayload(accounts.length))
+      if (serverIdentity() !== id) return
+      if (nextRes?.accounts?.length) {
+        setAccounts(prev => {
+          const seen = new Set(prev.map(item => item.id))
+          const appended = nextRes.accounts.filter(item => !seen.has(item.id))
+          return appended.length ? [...prev, ...appended] : prev
+        })
+      }
+      if (typeof nextRes?.displayTotal === 'number') setMatchedTotal(nextRes.displayTotal)
+      else if (typeof nextRes?.total === 'number') setMatchedTotal(nextRes.total)
+    } catch (err) {
+      store.toast(err instanceof Error ? err.message : t('加载更多失败'), 'danger')
+    } finally {
+      setLoadingMore(false)
     }
   }
 
@@ -246,6 +290,15 @@ export function AccountsView() {
 
   const advCount = activeAdvancedFilterCount(filters)
   const totalCount = counts?.status?.all ?? accounts.length
+  const groupMatchedMap = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const g of groups) {
+      const gid = (g.id || g.provider || '').toLowerCase()
+      if (gid && typeof g.matched === 'number') map.set(gid, g.matched)
+    }
+    return map
+  }, [groups])
+  const hasMore = matchedTotal !== null && accounts.length < matchedTotal
 
   const stickyHeader = (
     <>
@@ -355,7 +408,13 @@ export function AccountsView() {
           >
             <SectionHeader
               title={providerDisplayName(provider)}
-              trailing={<span style={{ fontSize: 12, color: 'var(--fc-text-tertiary)' }}>{list.length} 个</span>}
+              trailing={
+                <span style={{ fontSize: 12, color: 'var(--fc-text-tertiary)' }}>
+                  {hasMore && (groupMatchedMap.get(provider) ?? 0) > list.length
+                    ? t('{shown} / {total} 个', { shown: list.length, total: groupMatchedMap.get(provider) ?? list.length })
+                    : t('{n} 个', { n: list.length })}
+                </span>
+              }
             />
             {list.map(acc => {
               const title = accountTitle(acc)
@@ -468,6 +527,22 @@ export function AccountsView() {
           </div>
         ))
       )}
+
+      {hasMore ? (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: '4px 0 8px' }}>
+          <button
+            type='button'
+            className='fc-btn is-sm'
+            style={{ width: '100%' }}
+            disabled={loadingMore}
+            onClick={() => void handleLoadMore()}
+          >
+            {loadingMore
+              ? t('正在加载…')
+              : t('加载更多（已显示 {shown} / {total}）', { shown: accounts.length, total: matchedTotal ?? accounts.length })}
+          </button>
+        </div>
+      ) : null}
 
       <AccountsFilterSheet
         open={filterOpen}

@@ -22,7 +22,7 @@ Agent2API 是一個 **AI 路由閘道 + Agent 客戶端接管**專案。它將�
 
 ## ✨ 核心特性
 
-- 🔌 **統一模型介面** —— 支援 OpenAI Chat / Responses / Images 與 Anthropic Messages 協定，以及統一模型清單；小浣熊、Loomy、Antigravity、ModelScope、WorkBuddy、豆包工作 提供文字生圖，小浣熊、Loomy、Antigravity、ModelScope 與 WorkBuddy 亦支援參考圖編輯；生圖與編輯也可由 AI 助手工具呼叫
+- 🔌 **統一模型介面** —— 支援 OpenAI Chat / Responses / Images 與 Anthropic Messages 協定，以及統一的模型清單；小浣熊、Loomy、ModelScope、WorkBuddy、豆包工作 提供文字生圖，小浣熊、Loomy、ModelScope 與 WorkBuddy 亦支援參考圖編輯；生圖與編輯也可由 AI 助手工具呼叫
 - 🧭 **AI 路由** —— 集中設定模型對應、帳號優先順序、負載平衡、工作階段黏性與失敗切換
 - 🤖 **Agent 客戶端接管** —— 管理本機客戶端的多套連線設定，匯入既有設定、預覽寫入內容並切換閘道或自訂服務
 - 🧩 **插件擴充** —— 額外供應商獨立安裝與更新，地區及額度池保持隔離。原基礎批包已補齊：CodeArts 對話、官方登入、託管續期與福利；CatPaw 對話、工具續接、圖片輸入與授權本機即時關聯；豆包工作對話、非同步回覆、圖片上傳及生圖、登入、本機匯入、簽到與任務領獎；MonkeyCode 國內及國際兩地獨立對話任務、工具橋、登入和每日簽到。MonkeyCode 任務及本機憑據讀取必須明確授權。Kiro 託管登入和明確登記後的 Cline Free 續期仍可使用；上述原始碼實作尚未以真實帳號驗收。

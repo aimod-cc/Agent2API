@@ -7,7 +7,7 @@ import {
 } from '../../../ui-shared/plugins-script-display'
 import type { PluginTranslate } from '../../../ui-shared/plugins-store'
 import type { PluginRailKey } from './plugins-rail'
-import { pluginDescription, pluginName } from './plugins-shared'
+import { packLoadFailed, pluginDescription, pluginName } from './plugins-shared'
 import type { PluginSortKey } from './plugins-toolbar'
 import type { HostState, PackSummary, PluginUpdate, StorePlugin } from './plugins-types'
 
@@ -191,7 +191,7 @@ export function buildUnifiedRows({
     const packHost = pack.host === undefined ? host : pack.host
     const errored = Boolean(
       pack.updateRequired || !pack.entryPresent
-      || (pack.enabled && (pluginFailed(startup) || startup?.phase === 'blocked' || (!startup && packHost?.lastError)))
+      || (pack.enabled && packLoadFailed(startup, packHost))
     )
     const name = pluginName(pack.id, entry?.name || pack.name)
     const searchText = [

@@ -53,7 +53,10 @@
 
 use serde_json::{json, Map, Value};
 
-use super::{chat_frame, is_truthy, json_text, random_id, string_field, string_value, SseLineBuffer};
+use super::{
+    chat_frame, is_truthy, json_text, random_id, string_field, string_value, SseLineBuffer,
+    LINE_TOO_LONG_MESSAGE,
+};
 
 /// 上游 `finishReason` → chat `finish_reason`（9router
 /// `toOpenAIFinish(reason, "gemini")` 的归一表 + Manager 的
@@ -67,23 +70,28 @@ fn map_finish_reason(raw: &str) -> String {
 }
 
 /// `usageMetadata` → chat usage（9router `USAGE_EXTRACTORS.gemini` 的口径：
-/// `candidatesTokenCount` 缺失时用 `total - prompt - thoughts` 反推）。
+/// `candidatesTokenCount` 缺失时用 `total - prompt - thoughts` 反推，保留 reasoning_tokens）。
 fn usage_metadata(usage: &Value) -> Value {
-    let number = |key: &str| usage.get(key).and_then(Value::as_i64).unwrap_or(0);
-    let prompt = number("promptTokenCount");
-    let thoughts = number("thoughtsTokenCount");
-    let mut candidates = number("candidatesTokenCount");
-    let total = number("totalTokenCount");
-    if candidates == 0 && total > 0 {
-        candidates = (total - prompt - thoughts).max(0);
-    }
-    let cached = number("cachedContentTokenCount");
-    json!({
+    let tokens = super::usage::TokenUsage::from_gemini(usage).unwrap_or_default();
+    let prompt = tokens.prompt.unwrap_or(0);
+    let completion = tokens.completion.unwrap_or(0);
+    let total = tokens.total_tokens();
+    let cached = tokens.cache_read.unwrap_or(0);
+    let mut out = json!({
         "prompt_tokens": prompt,
-        "completion_tokens": candidates + thoughts,
-        "total_tokens": if total > 0 { total } else { prompt + candidates + thoughts },
+        "completion_tokens": completion,
+        "total_tokens": total,
         "prompt_tokens_details": { "cached_tokens": cached },
-    })
+    });
+    if let Some(thoughts) = tokens.reasoning.filter(|value| *value > 0) {
+        if let Some(object) = out.as_object_mut() {
+            object.insert(
+                "completion_tokens_details".to_string(),
+                json!({ "reasoning_tokens": thoughts }),
+            );
+        }
+    }
+    out
 }
 
 /// 上游错误状态码 → 下行 `error.type`（与 `ai_sdk_ndjson` 的映射同形）
@@ -147,6 +155,11 @@ impl ChatFromAntigravityStream {
         }
     }
 
+    /// 状态机是否已进入终态（用于外层流立即停读上游）
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
     /// 吃一段上游字节，吐出要下发的 chat SSE 帧
     pub fn push(&mut self, chunk: &[u8]) -> Vec<bytes::Bytes> {
         let mut out = Vec::new();
@@ -163,6 +176,9 @@ impl ChatFromAntigravityStream {
             if self.finished {
                 break;
             }
+        }
+        if !self.finished && self.buffer.overflowed() {
+            out.extend(self.fail_message(LINE_TOO_LONG_MESSAGE, "upstream_error", 502, None));
         }
         out
     }
@@ -232,13 +248,18 @@ impl ChatFromAntigravityStream {
         if self.id.is_empty() {
             if let Some(id) = inner
                 .get("responseId")
+                .or_else(|| inner.get("response_id"))
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty())
             {
                 self.id = id.to_string();
             }
         }
-        if let Some(usage) = inner.get("usageMetadata").filter(|value| value.is_object()) {
+        if let Some(usage) = inner
+            .get("usageMetadata")
+            .or_else(|| inner.get("usage_metadata"))
+            .filter(|value| value.is_object())
+        {
             self.usage = Some(usage_metadata(usage));
         }
         let Some(candidate) = inner.pointer("/candidates/0") else {
@@ -255,6 +276,7 @@ impl ChatFromAntigravityStream {
         }
         if let Some(raw) = candidate
             .get("finishReason")
+            .or_else(|| candidate.get("finish_reason"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|reason| !reason.is_empty())
@@ -289,6 +311,7 @@ impl ChatFromAntigravityStream {
         }
         if let Some(call) = object
             .get("functionCall")
+            .or_else(|| object.get("function_call"))
             .and_then(Value::as_object)
             .filter(|call| !call.is_empty())
         {

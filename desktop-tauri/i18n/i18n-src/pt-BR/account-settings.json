@@ -1,4 +1,5 @@
 {
+  "OpenAI 兼容填到 /v1；Anthropic / Gemini 填根地址": "Compatível com OpenAI: preencha até /v1; Anthropic / Gemini: preencha o endereço raiz",
   "{count} 个分区有未保存的更改": "Alterações não salvas em {count} seções",
   "{count} 个账号共用": "Compartilhado por {count} contas",
   "{count} 个账号共用提供商的连接配置。": "{count} contas compartilham as configurações de conexão deste provedor.",

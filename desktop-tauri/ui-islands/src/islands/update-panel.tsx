@@ -12,6 +12,7 @@ import { startServiceUpdate, watchServiceUpdate, serviceTaskActive, type Service
 import { UpdateSettingsDialog } from './update-settings'
 import { QqGroupDialog } from './update-qq-group'
 import { SupportDialog } from './update-support-dialog'
+import { FeedbackCard } from './settings-feedback-card'
 import { t } from '../i18n'
 import { updatePageUrl } from '../../../ui-shared/updates'
 import { HtmlContent } from '@ui'
@@ -1136,6 +1137,7 @@ function UpdatePanel() {
     : ''
 
   return (
+    <>
     <Card render={<section />} className='panel' onClick={handleExternalClick}>
       <CardHeader className='panel-head'>
         <h2>{t('软件更新')}</h2>
@@ -1274,6 +1276,8 @@ function UpdatePanel() {
       {qqGroupOpen ? <QqGroupDialog open onClose={() => setQqGroupOpen(false)} /> : null}
       {supportOpen ? <SupportDialog open onClose={() => setSupportOpen(false)} /> : null}
     </Card>
+    <FeedbackCard />
+    </>
   )
 }
 

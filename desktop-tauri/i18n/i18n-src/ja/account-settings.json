@@ -1,4 +1,5 @@
 {
+  "OpenAI 兼容填到 /v1；Anthropic / Gemini 填根地址": "OpenAI 互換は /v1 まで、Anthropic / Gemini はルートアドレスを入力",
   "{count} 个分区有未保存的更改": "{count} 個のセクションに未保存の変更があります",
   "{count} 个账号共用": "{count} 個のアカウントで共有",
   "{count} 个账号共用提供商的连接配置。": "このプロバイダーの接続設定は {count} 個のアカウントで共有されています。",

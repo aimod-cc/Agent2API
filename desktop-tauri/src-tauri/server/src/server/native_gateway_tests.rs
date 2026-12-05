@@ -46,6 +46,7 @@ impl Reply {
 #[derive(Clone)]
 struct Captured {
     path: String,
+    query: String,
     headers: HeaderMap,
     body: Value,
 }
@@ -70,6 +71,7 @@ impl Mock {
                 async move {
                     received.lock().unwrap().push(Captured {
                         path: uri.path().to_string(),
+                        query: uri.query().unwrap_or("").to_string(),
                         headers,
                         body: serde_json::from_slice(&body).unwrap(),
                     });
@@ -175,6 +177,7 @@ impl Harness {
             billing,
             request_stats: Arc::new(RequestStats::with_db(Some(db.clone()), Retention::default)),
             advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(db.clone())),
+            docs: crate::server::core::docs::DocsCache::new(Some(db.clone())),
             panel_events_stop: tokio_util::sync::CancellationToken::new(),
             db: Some(db),
             upgrade_pending: Arc::new(AtomicBool::new(false)),
@@ -199,6 +202,8 @@ impl Harness {
     ) -> String {
         let base = if protocol == "anthropic" {
             format!("{}/anthropic", mock.url)
+        } else if protocol == "gemini" {
+            mock.url.clone()
         } else {
             format!("{}/v1", mock.url)
         };
@@ -278,6 +283,44 @@ impl Harness {
         (status, headers, bytes)
     }
 
+    async fn call_raw(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        headers: &[(&str, &str)],
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("user-agent", "GeminiCLI/0.1.0");
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let payload = body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty);
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            self.router.clone().oneshot(request.body(payload).unwrap()),
+        )
+        .await
+        .expect("gateway request timed out")
+        .unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024),
+        )
+        .await
+        .expect("gateway body timed out")
+        .unwrap()
+        .to_vec();
+        (status, headers, bytes)
+    }
+
     fn rows(&self) -> Vec<Value> {
         self.state
             .request_stats()
@@ -308,6 +351,19 @@ fn native_gateway_regression_matrix() {
             cases::run(&harness).await;
         });
     });
+}
+
+#[test]
+fn gemini_native_and_cross_protocol_gateway_roundtrip() {
+    crate::test_support::isolated(
+        concat!(module_path!(), "::gemini_native_and_cross_protocol_gateway_roundtrip"),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let harness = Harness::new();
+                cases::run_gemini(&harness).await;
+            });
+        },
+    );
 }
 
 async fn request_json(

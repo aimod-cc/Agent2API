@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "agent2api-server"
-version = "3.6.1"
+version = "3.6.2-beta.3"
 dependencies = [
  "aead-stream",
  "aes",
@@ -7784,7 +7784,7 @@ dependencies = [
 
 [[package]]
 name = "workbuddy-proxy-desktop"
-version = "3.6.1"
+version = "3.6.2-beta.3"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -7809,6 +7809,7 @@ dependencies = [
  "tauri-plugin-autostart",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "url",

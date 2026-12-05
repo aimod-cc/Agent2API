@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, Empty, InputGroup, InputGroupAddon, InputGroupInput, Label, confirmDialog } from '@ui'
+import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, Empty, Label, SearchInput, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import type { AccountRecord, AccountSorting } from './accounts-shared'
 import { displayNameOf } from './accounts-domain'
@@ -118,8 +118,13 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
         ]} />
       </div>
     </div>
-    <InputGroup className='routing-config-search'><InputGroupInput value={search} onChange={event => setSearch(event.currentTarget.value)}
-      placeholder={t('搜索提供商或模型')} aria-label={t('搜索提供商或模型')} /><InputGroupAddon><RouteIcon name='search' size={14} /></InputGroupAddon></InputGroup>
+    <SearchInput
+      className='routing-config-search'
+      value={search}
+      placeholder={t('搜索提供商或模型')}
+      aria-label={t('搜索提供商或模型')}
+      onValueChange={setSearch}
+    />
     <p className='routing-groups-hint'>{t('拖动把手或按 Alt + 方向键调整顺序，更多操作在右侧菜单。')}</p>
     <RoutingRefreshError error={live.error} onRetry={live.refresh} />
     <div className='routing-config-listcol' data-route-scroll>

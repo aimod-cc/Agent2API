@@ -6,6 +6,8 @@ import { t } from './i18n'
 import { useDesktopBranding } from './branding'
 import { BrandLogo } from '../../ui-shared/brand-logo'
 import { CheckinVerificationNotice } from './islands/checkin-verification-notice'
+import { ConnectionBanner } from './connection-banner'
+import { setConnectionRecoveredHandler } from './connection-status'
 
 type Menu = { key: string; label: string; icon: string }
 type Group = { label: string; items: Menu[] }
@@ -126,6 +128,7 @@ function Frame() {
         <section className={`page${page.startsWith('plugin:') ? ' active' : ''}`} data-page='__plugin__' id='plugin-page-host' />
       </div></div>
     </main>
+    <ConnectionBanner />
     <CheckinVerificationNotice />
   </AppFrame>
 }
@@ -133,6 +136,9 @@ function Frame() {
 function install() {
   const container = document.getElementById('desktop-app')
   if (!container) return
+  setConnectionRecoveredHandler((message) => {
+    toastManager.add({ id: 'desktop-connection-recovered', title: message, type: 'success', timeout: 3000 })
+  })
   const layout = host().wbSidebarLayout
   if (layout) groups = layout.renderGroups(layout.readLayout())
   host().wbShell = {

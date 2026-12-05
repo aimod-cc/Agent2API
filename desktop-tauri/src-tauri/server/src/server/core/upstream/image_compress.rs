@@ -33,6 +33,14 @@
 //! 图片解不开、编码失败、尺寸非法 —— 一律原样返回输入。宁可超重发出去（上游
 //! 报错可见），也不让整个进程被一张坏图带走。纯内存操作，无网络、无磁盘 IO。
 //!
+//! ── 解码上限 ────────────────────────────────────────────────
+//! 解码带显式 `Limits`（边长 8192、解码缓冲 256 MiB，与图片编辑入口同口径），并且
+//! **解码前先读尺寸头**：宽高超限、或「解码缓冲 + 重采样临时缓冲」两项之和超过
+//! 256 MiB 的图不解码、原样放行（见 `decode_bounded`）。后者是因为重采样的中间缓冲
+//! 不在 `Limits` 之内，一张极宽的图光它就能到 GB 级。这个上限卡的是这两项主要分配
+//! 之和，不是内存峰值的硬上界：横向重采样的输出、拍平成 RGB8 的一份拷贝、解码器
+//! 内部缓冲都不计入。
+//!
 //! ── 与 OmniProxy 的两处实现差异（语义等价或更保守）───────────
 //! 1. **透明图**：OmniProxy 把带 alpha 的图转 WebP；本模块统一**合成白底转
 //!    JPEG**（与 CatPaw 插件那份同一做法，且不需引 WebP 编码器）。画面观感
@@ -52,7 +60,7 @@ use base64::engine::DecodePaddingMode;
 use base64::Engine as _;
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, RgbImage};
+use image::{DynamicImage, ImageDecoder as _, RgbImage};
 use serde_json::Value;
 
 use crate::server::config::ImageCompressSettings;
@@ -205,8 +213,8 @@ fn compress_with_cache(uri: &str, settings: &ImageCompressSettings) -> Option<St
     next
 }
 
-/// 压缩单个 data URI；`None` = 保持原样（格式不符 / 低于阈值 / 动图 / 压缩后
-/// 反而更大 / 处理失败）。
+/// 压缩单个 data URI；`None` = 保持原样（格式不符 / 低于阈值 / 动图 / 超出解码上限 /
+/// 压缩后反而更大 / 处理失败）。
 fn compress_data_uri(uri: &str, settings: &ImageCompressSettings) -> Option<String> {
     let base64_body = split_data_uri(uri.trim())?;
     // 阈值判定在**解码前**、按 base64 文本长度估算解码后字节数（与 OmniProxy
@@ -229,7 +237,7 @@ fn compress_data_uri(uri: &str, settings: &ImageCompressSettings) -> Option<Stri
     if has_anim_chunk(&input) {
         return None;
     }
-    let decoded = image::load_from_memory(&input).ok()?;
+    let decoded = decode_bounded(&input, edge_limit(settings))?;
     let encoded = encode_jpeg(&decoded, settings)?;
     // 压完反而更大就保留原图（原实现的 `output.length >= input.length` 判定）
     if encoded.len() >= input.len() {
@@ -291,9 +299,59 @@ fn has_anim_chunk(bytes: &[u8]) -> bool {
     bytes.windows(4).any(|window| window == b"ANIM")
 }
 
+/// 解码上限：边长 8192、256 MiB 两个数与图片编辑入口（`api::image_input::inspect_bytes`）
+/// 一致；这里的 256 MiB 是单张图「解码缓冲 + 重采样临时缓冲」两项主要分配之和的上限，
+/// 比那边多算了一项重采样。
+const MAX_DECODE_EDGE: u32 = 8192;
+const MAX_WORKSET_BYTES: u64 = 256 * 1024 * 1024;
+
+/// 按上限解码：先只读到尺寸头为止，宽高或上述两项之和超限的图直接返回 `None`（不解码、
+/// 原样放行），此时还没分配任何像素缓冲。
+///
+/// 重采样的临时缓冲不在 image crate 的 `Limits` 之内：`imageops::resize` 先把原图竖向
+/// 采样成 `宽 × 新高` 的 RGBA32F 中间图（每像素 16 字节），再横向采样到目标尺寸。
+/// 中间图的宽度就是原图宽度，所以一张极宽的图哪怕只有 1 行高、解码缓冲不到
+/// 0.5 GiB，这份中间缓冲也能到 GB 级。这里按尺寸头把它估出来，连同解码缓冲一起
+/// 卡在上限内。
+fn decode_bounded(input: &[u8], edge_limit: u32) -> Option<DynamicImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(input))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_EDGE);
+    limits.max_image_height = Some(MAX_DECODE_EDGE);
+    limits.max_alloc = Some(MAX_WORKSET_BYTES);
+    reader.limits(limits);
+    let decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    // 解码缓冲这一项顺带覆盖了 `ImageReader::decode` 里的 max_alloc 检查
+    if decoder.total_bytes() + resample_bytes(width, height, edge_limit) > MAX_WORKSET_BYTES {
+        return None;
+    }
+    DynamicImage::from_decoder(decoder).ok()
+}
+
+/// 按尺寸头预估 `encode_jpeg` 重采样要用的临时缓冲字节数（上界）：`宽 × 新高 × 16`。
+/// 不需要缩的图是 0。
+fn resample_bytes(width: u32, height: u32, edge_limit: u32) -> u64 {
+    let long_edge = width.max(height);
+    if long_edge <= edge_limit {
+        return 0;
+    }
+    // 新高 = 高 × 长边上限 ÷ 长边，至少 1 行（与 image 的等比缩放同口径）；
+    // 这里不四舍五入，直接向上多算一行
+    let new_height = u64::from(height) * u64::from(edge_limit) / u64::from(long_edge) + 1;
+    u64::from(width) * new_height * 16
+}
+
+/// 长边上限（夹到 256~8192）。解码前估重采样开销和真正缩图必须用同一个值，所以抽出来。
+fn edge_limit(settings: &ImageCompressSettings) -> u32 {
+    settings.max_edge.clamp(256, 8192) as u32
+}
+
 /// 解码 → 等比缩到长边上限（不放大）→ 合成白底 → JPEG 编码。
 fn encode_jpeg(image: &DynamicImage, settings: &ImageCompressSettings) -> Option<Vec<u8>> {
-    let max_edge = settings.max_edge.clamp(256, 8192) as u32;
+    let max_edge = edge_limit(settings);
     let quality = settings.quality.clamp(1, 100) as u8;
     let long_edge = image.width().max(image.height());
     let shrunk;
@@ -485,5 +543,104 @@ impl Cache {
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::codecs::png::PngEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+    use serde_json::json;
+
+    /// 把一张 8 位灰度图的像素缓冲编成 PNG。
+    fn luma_png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(pixels, width, height, ExtendedColorType::L8)
+            .expect("测试夹具的 PNG 编码不应失败");
+        png
+    }
+
+    /// 压不动的噪声像素（xorshift64*）。要断言「超限的图原样放行」，得让这张图在
+    /// 正常情况下真的会被压走：纯色小图压成 JPEG 反而更大，会落进「压完更大就保留
+    /// 原图」那条分支，原样返回的原因就成了别的东西。
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 56) as u8
+            })
+            .collect()
+    }
+
+    /// 阈值设 0，多小的图都进压缩流程；其余是默认参数。
+    fn settings() -> ImageCompressSettings {
+        ImageCompressSettings {
+            enabled: true,
+            max_edge: 2048,
+            quality: 80,
+            threshold_kb: 0,
+        }
+    }
+
+    /// 一条只带这张图（`data:image/png;base64`）的用户消息。
+    fn body(png: &[u8]) -> Value {
+        json!({
+            "messages": [{
+                "role": "user",
+                "content": [{
+                    "type": "image_url",
+                    "image_url": {"url": format!("data:image/png;base64,{}", DATA_URL_BASE64.encode(png))},
+                }],
+            }],
+        })
+    }
+
+    fn image_uri(body: &Value) -> &str {
+        body.pointer("/messages/0/content/0")
+            .and_then(image_uri_of)
+            .expect("内容块里应有图片 data URI")
+    }
+
+    #[test]
+    fn decode_limit_skips_image_wider_than_8192() {
+        let mut body = body(&luma_png(8193, 1, &noise(8193)));
+        let before = body.clone();
+        let stats = compress_images_in_place(&mut body, &settings());
+        assert_eq!(stats, ImageCompressStats::default(), "宽 8193 的图不该被压缩");
+        assert!(image_uri(&body) == image_uri(&before), "原图应原样保留");
+    }
+
+    #[test]
+    fn decode_limit_skips_image_taller_than_8192() {
+        let mut body = body(&luma_png(1, 8193, &noise(8193)));
+        let before = body.clone();
+        let stats = compress_images_in_place(&mut body, &settings());
+        assert_eq!(stats, ImageCompressStats::default(), "高 8193 的图不该被压缩");
+        assert!(image_uri(&body) == image_uri(&before), "原图应原样保留");
+    }
+
+    #[test]
+    fn decode_limit_skips_image_whose_resampling_would_need_too_much_memory() {
+        // 7000×7000 两边都没超 8192，解码缓冲约 47 MiB 也不超限；但缩到长边 2048 时
+        // image 会先把原图竖向采样成 7000×2048 的 RGBA32F 中间图（每像素 16 字节，
+        // 约 219 MiB），两者相加越过单图工作集上限。图是纯色的，文件本身才两百多 KB。
+        let mut body = body(&luma_png(7000, 7000, &vec![0; 7000 * 7000]));
+        let before = body.clone();
+        let stats = compress_images_in_place(&mut body, &settings());
+        assert_eq!(stats, ImageCompressStats::default(), "重采样临时缓冲超限的图不该被压缩");
+        assert!(image_uri(&body) == image_uri(&before), "原图应原样保留");
+    }
+
+    #[test]
+    fn decode_limit_still_compresses_image_with_edge_of_8192() {
+        let mut body = body(&luma_png(8192, 1, &noise(8192)));
+        let stats = compress_images_in_place(&mut body, &settings());
+        assert_eq!(stats.compressed, 1);
+        assert!(image_uri(&body).starts_with("data:image/jpeg;base64,"), "上限以内的图应照常压成 JPEG");
     }
 }

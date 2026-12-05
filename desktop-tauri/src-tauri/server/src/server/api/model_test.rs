@@ -72,7 +72,7 @@ use axum::response::Response;
 use serde_json::{json, Value};
 
 use crate::server::core::key_scope::KeyScope;
-use crate::server::core::protocol::{anthropic, responses};
+use crate::server::core::protocol::{anthropic, gemini, responses};
 use crate::server::core::proxies::ResolvedProxy;
 use crate::server::core::providers::catalog;
 use crate::server::core::upstream::aggregate::aggregate_frame_stream;
@@ -112,12 +112,15 @@ const MAX_PROMPT_CHARS: usize = 4000;
 /// 「测试超时」，而不是一个误导性的传输层错误。
 const TEST_TIMEOUT: Duration = Duration::from_secs(50);
 
-/// 网关对话协议（三选一，与 `/v1/chat/completions`、`/v1/responses`、`/v1/messages` 一一对应）
+/// 模型测试协议（对话四选一 + 嵌入协议 Embeddings + 重排协议 Rerank）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TestProtocol {
     ChatCompletions,
     Responses,
     Anthropic,
+    Gemini,
+    Embeddings,
+    Rerank,
 }
 
 impl TestProtocol {
@@ -126,8 +129,11 @@ impl TestProtocol {
             "" | "chat" | "chat_completions" => Ok(Self::ChatCompletions),
             "responses" => Ok(Self::Responses),
             "anthropic" | "messages" => Ok(Self::Anthropic),
+            "gemini" | "google" | "google_gemini" => Ok(Self::Gemini),
+            "embeddings" | "embedding" | "openai_embeddings" => Ok(Self::Embeddings),
+            "rerank" | "reranks" | "cohere_rerank" => Ok(Self::Rerank),
             other => Err(format!(
-                "不支持的对话协议 {other}（可选 chat_completions / responses / anthropic）"
+                "不支持的测试协议 {other}（可选 chat_completions / responses / anthropic / gemini / embeddings / rerank）"
             )),
         }
     }
@@ -137,6 +143,9 @@ impl TestProtocol {
             Self::ChatCompletions => "chat_completions",
             Self::Responses => "responses",
             Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::Embeddings => "embeddings",
+            Self::Rerank => "rerank",
         }
     }
 }
@@ -242,6 +251,32 @@ fn build_anthropic_body(
     body
 }
 
+/// 组装 Google Gemini 下游请求体（对应 `POST /v1beta/models/{model}:generateContent`）。
+fn build_gemini_body(
+    model: &str,
+    prompt: &str,
+    system_prompt: &str,
+    reasoning: &str,
+) -> Value {
+    let mut body = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": prompt }] }
+        ],
+    });
+    if !system_prompt.is_empty() {
+        if let Some(object) = body.as_object_mut() {
+            object.insert(
+                "systemInstruction".to_string(),
+                json!({ "parts": [{ "text": system_prompt }] }),
+            );
+        }
+    }
+    if !reasoning.is_empty() {
+        gemini::set_thinking_effort(&mut body, model, reasoning);
+    }
+    body
+}
+
 /// 按所选协议构造「下游原始请求体」与「入站翻译后的 Chat 转发请求体」。
 fn build_protocol_request(
     protocol: TestProtocol,
@@ -276,6 +311,100 @@ fn build_protocol_request(
             }
             Ok((req, chat))
         }
+        TestProtocol::Gemini => {
+            let req = build_gemini_body(model, prompt, system_prompt, reasoning);
+            let mut chat = gemini::chat_from_gemini(&req, model)?;
+            if let Some(object) = chat.as_object_mut() {
+                object.insert("stream".to_string(), Value::Bool(stream));
+                if !reasoning.is_empty() {
+                    object.insert(
+                        "reasoning_effort".to_string(),
+                        Value::String(reasoning.to_string()),
+                    );
+                }
+            }
+            Ok((req, chat))
+        }
+        TestProtocol::Embeddings => {
+            let req = json!({
+                "model": model,
+                "input": prompt,
+            });
+            Ok((req.clone(), req))
+        }
+        TestProtocol::Rerank => {
+            let req = json!({
+                "model": model,
+                "query": prompt,
+                "documents": [
+                    format!("关于「{prompt}」的直接相关说明文档"),
+                    "这是一条用于对比打分的无关占位文档",
+                ],
+                "top_n": 2,
+                "return_documents": false,
+            });
+            Ok((req.clone(), req))
+        }
+    }
+}
+
+fn summarize_rerank_completion(response: &Value) -> String {
+    let Some(results) = response.get("results").and_then(Value::as_array) else {
+        return "重排完成，但响应缺少 results 数组".to_string();
+    };
+    let top = results
+        .iter()
+        .take(3)
+        .filter_map(|item| {
+            let index = item.get("index").and_then(Value::as_u64)?;
+            let score = item
+                .get("relevance_score")
+                .or_else(|| item.get("score"))
+                .and_then(Value::as_f64);
+            Some(match score {
+                Some(score) => format!("文档 #{index} (相关度 {score:.4})"),
+                None => format!("文档 #{index}"),
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("、");
+    if top.is_empty() {
+        format!("重排完成，共返回 {} 条结果", results.len())
+    } else {
+        format!(
+            "重排完成，共返回 {} 条结果（排序前 {}：{top}）",
+            results.len(),
+            results.len().min(3)
+        )
+    }
+}
+
+fn summarize_embedding_completion(response: &Value) -> String {
+    let items = response.get("data").and_then(Value::as_array);
+    let count = items.map_or(0, Vec::len);
+    let first = items.and_then(|list| list.first()).and_then(|item| item.get("embedding"));
+    match first {
+        Some(Value::Array(vector)) => {
+            let preview = vector
+                .iter()
+                .take(4)
+                .filter_map(|value| value.as_f64().map(|num| format!("{num:.4}")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if preview.is_empty() {
+                format!("已生成 {count} 条嵌入向量（维度 {}）", vector.len())
+            } else {
+                format!(
+                    "已生成 {count} 条嵌入向量（维度 {}，前几维示例: [{preview}, ...]）",
+                    vector.len()
+                )
+            }
+        }
+        Some(Value::String(encoded)) => format!(
+            "已生成 {count} 条嵌入向量（Base64 编码，长度 {} 字符）",
+            encoded.len()
+        ),
+        _ => format!("已生成 {count} 条嵌入结果"),
     }
 }
 
@@ -364,6 +493,31 @@ fn extract_anthropic_fields(response: &Value) -> (String, String) {
     (text_parts.join(""), thinking_parts.join(""))
 }
 
+/// 从 Gemini 响应体里提取回复正文与思考过程。
+fn extract_gemini_fields(response: &Value) -> (String, String) {
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut thinking_parts: Vec<String> = Vec::new();
+    if let Some(parts) = response
+        .pointer("/candidates/0/content/parts")
+        .and_then(Value::as_array)
+    {
+        for part in parts {
+            let Some(text) = part.get("text").and_then(Value::as_str) else {
+                continue;
+            };
+            if text.is_empty() {
+                continue;
+            }
+            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                thinking_parts.push(text.to_string());
+            } else {
+                text_parts.push(text.to_string());
+            }
+        }
+    }
+    (text_parts.join(""), thinking_parts.join(""))
+}
+
 /// 把聚合后的 Chat Completion 按所选下游协议翻译并提取结果。
 fn translate_completion(
     protocol: TestProtocol,
@@ -420,6 +574,32 @@ fn translate_completion(
                 raw_response,
             }
         }
+        TestProtocol::Gemini => {
+            let response_body = gemini::gemini_from_chat(&chat_completion, model);
+            let raw_response = pipeline::capture_raw_json(&response_body);
+            let (reply, reasoning_text) = extract_gemini_fields(&response_body);
+            TestOutcome {
+                status,
+                error: None,
+                reply,
+                reasoning_text,
+                raw_response,
+            }
+        }
+        TestProtocol::Embeddings => TestOutcome {
+            status,
+            error: None,
+            reply: summarize_embedding_completion(&chat_completion),
+            reasoning_text: String::new(),
+            raw_response: pipeline::capture_raw_json(&chat_completion),
+        },
+        TestProtocol::Rerank => TestOutcome {
+            status,
+            error: None,
+            reply: summarize_rerank_completion(&chat_completion),
+            reasoning_text: String::new(),
+            raw_response: pipeline::capture_raw_json(&chat_completion),
+        },
     }
 }
 
@@ -482,9 +662,20 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
     if model.is_empty() {
         return errors::management_error(400, "缺少 model");
     }
-    let early_protocol = TestProtocol::parse(&text_field(&payload, "protocol", 32))
-        .map(TestProtocol::as_str)
-        .unwrap_or("chat_completions");
+    let is_embedding =
+        crate::server::core::providers::embeddings::provider_model_is_embedding(&provider, &model);
+    let is_rerank =
+        crate::server::core::providers::rerank::provider_model_is_rerank(&provider, &model);
+    let protocol_raw = text_field(&payload, "protocol", 32);
+    let early_protocol = if protocol_raw.is_empty() && is_embedding {
+        "embeddings"
+    } else if protocol_raw.is_empty() && is_rerank {
+        "rerank"
+    } else {
+        TestProtocol::parse(&protocol_raw)
+            .map(TestProtocol::as_str)
+            .unwrap_or("chat_completions")
+    };
     let key_scope = access.scope.clone().unwrap_or_default();
     if !key_scope.allows_model(&model) {
         let error = errors::GatewayError::with_status(404, format!("模型 '{model}' 不在这把网关 Key 的可用模型列表里"))
@@ -512,11 +703,40 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
     if crate::server::core::providers::images::provider_model_is_image(&provider, &model) {
         return errors::management_error(400, "图片生成模型请通过 /v1/images/generations 调用，暂不支持对话测试");
     }
-    let protocol_raw = text_field(&payload, "protocol", 32);
-    let protocol = match TestProtocol::parse(&protocol_raw) {
-        Ok(protocol) => protocol,
-        Err(message) => return errors::management_error(400, message),
+    let protocol = if protocol_raw.is_empty() && is_embedding {
+        TestProtocol::Embeddings
+    } else if protocol_raw.is_empty() && is_rerank {
+        TestProtocol::Rerank
+    } else {
+        match TestProtocol::parse(&protocol_raw) {
+            Ok(protocol) => protocol,
+            Err(message) => return errors::management_error(400, message),
+        }
     };
+    if is_embedding && protocol != TestProtocol::Embeddings {
+        return errors::management_error(
+            400,
+            "嵌入模型请使用 Embeddings（/v1/embeddings）协议测试",
+        );
+    }
+    if is_rerank && protocol != TestProtocol::Rerank {
+        return errors::management_error(
+            400,
+            "重排模型请使用 Rerank（/v1/rerank）协议测试",
+        );
+    }
+    if !is_embedding && protocol == TestProtocol::Embeddings {
+        return errors::management_error(
+            400,
+            "当前模型未配置为嵌入协议，请切换为对应协议测试，或在模型管理中调整请求协议",
+        );
+    }
+    if !is_rerank && protocol == TestProtocol::Rerank {
+        return errors::management_error(
+            400,
+            "当前模型未配置为重排协议，请切换为对应协议测试，或在模型管理中调整请求协议",
+        );
+    }
     let account_id = text_field(&payload, "account_id", 128);
     let proxy_raw = text_field(&payload, "proxy", 128);
     let (proxy_override, proxy_label) = match parse_proxy_override(&proxy_raw) {
@@ -558,8 +778,12 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
     let system_prompt = text_field(&payload, "system_prompt", MAX_PROMPT_CHARS);
     let reasoning = text_field(&payload, "reasoning", 32);
     // 缺省按流式（与前端默认一致）：流式才看得到首字延迟，而那是这个测试
-    // 最有价值的一个读数
-    let stream = payload.get("stream").and_then(Value::as_bool).unwrap_or(true);
+    // 最有价值的一个读数；嵌入与重排请求固定非流式
+    let stream = if matches!(protocol, TestProtocol::Embeddings | TestProtocol::Rerank) {
+        false
+    } else {
+        payload.get("stream").and_then(Value::as_bool).unwrap_or(true)
+    };
 
     let (protocol_request, request_body) = match build_protocol_request(
         protocol,
@@ -718,7 +942,7 @@ async fn run_forward(
     test_scope: KeyScope,
 ) -> TestOutcome {
     let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
-    let forward = state.upstream().forward(ForwardRequest {
+    let request = ForwardRequest {
         body: request_body,
         stream,
         // 不去重（见模块头）：并发测多个账号时，去重会让它们互相等待
@@ -741,7 +965,14 @@ async fn run_forward(
         ignore_model_gate: true,
         // 本次测试临时指定的出网代理 / 直连（None = 跟随账号自身配置）
         proxy_override,
-    });
+    };
+    let forward = async {
+        match protocol {
+            TestProtocol::Embeddings => state.upstream().create_embeddings(request).await,
+            TestProtocol::Rerank => state.upstream().create_rerank(request).await,
+            _ => state.upstream().forward(request).await,
+        }
+    };
     // 总预算套在整段转发之外（含流式聚合）：测试是一次弹窗等待，必须有上界，
     // 否则一个卡住的上游会让弹窗一直转圈（见 TEST_TIMEOUT）
     match tokio::time::timeout_at(deadline, forward).await {

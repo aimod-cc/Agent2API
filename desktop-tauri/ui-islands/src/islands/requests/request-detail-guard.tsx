@@ -1,7 +1,7 @@
 import * as React from 'react'
 import {
   Alert, Button,
-  Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle,
+  Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from '@ui'
 import { t } from '../../i18n'
 
@@ -275,14 +275,14 @@ export class DetailErrorBoundary extends React.Component<DetailErrorBoundaryProp
 
     if (this.props.scope === 'sheet') {
       return (
-        <Sheet open onOpenChange={next => { if (!next) this.props.onClose?.() }}>
-          <SheetContent side='right' showHandle={false} className='w-[min(620px,92vw)]'>
-            <SheetHeader>
-              <SheetTitle className='truncate text-[15px] font-semibold text-foreground'>
+        <Dialog open onOpenChange={next => { if (!next) this.props.onClose?.() }}>
+          <DialogContent className='h-[min(620px,calc(100dvh-48px))] w-[min(780px,calc(100vw-32px))] text-foreground'>
+            <DialogHeader className='shrink-0'>
+              <DialogTitle className='truncate text-[15px] font-semibold text-foreground'>
                 {this.props.title || t('请求详情')}
-              </SheetTitle>
-            </SheetHeader>
-            <SheetBody className='gap-3'>
+              </DialogTitle>
+            </DialogHeader>
+            <DialogBody className='min-h-0 flex-1 gap-3 [scrollbar-gutter:stable]'>
               <Alert variant='destructive'>
                 {t('详情界面渲染失败，请重试或关闭后重新打开。')}
                 {detailMsg ? ` (${detailMsg})` : ''}
@@ -292,16 +292,16 @@ export class DetailErrorBoundary extends React.Component<DetailErrorBoundaryProp
                   <MemoryCopyButton text={fallbackText} label={t('复制已加载原文')} />
                 </div>
               ) : null}
-            </SheetBody>
-            <SheetFooter>
+            </DialogBody>
+            <DialogFooter className='shrink-0'>
               <div className='mr-auto' />
               <Button type='button' variant='outline' onClick={this.retry}>{t('重试')}</Button>
               {this.props.onClose ? (
                 <Button type='button' variant='ghost' onClick={this.props.onClose}>{t('关闭')}</Button>
               ) : null}
-            </SheetFooter>
-          </SheetContent>
-        </Sheet>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )
     }
 

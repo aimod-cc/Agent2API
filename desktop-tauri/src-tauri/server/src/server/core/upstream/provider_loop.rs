@@ -79,6 +79,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::server::config;
+use crate::server::core::account_store::policy_cooldowns::ClearedCooldown;
 use crate::server::core::custom_providers;
 use crate::server::core::protocol::strip_internal_fields;
 use crate::server::core::providers::adapter::{
@@ -467,6 +468,8 @@ pub(super) async fn forward_with_providers(
         vec![provider.clone()]
     } else if ctx.routing.group.is_some() {
         if ctx.images.is_some() { return Err(GatewayError::bad_request("对话路由组不能用于图片生成")); }
+        if ctx.embeddings { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
+        if ctx.rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
         ctx.routing.providers(Vec::new())
     } else if ctx.ignore_model_gate {
         ctx.key_scope
@@ -474,6 +477,10 @@ pub(super) async fn forward_with_providers(
             .unwrap_or_default()
     } else if let Some(operation) = ctx.images {
         ctx.routing.providers(crate::server::core::providers::images::operation_providers(&model, operation))
+    } else if ctx.embeddings {
+        ctx.routing.providers(crate::server::core::providers::embeddings::embedding_providers(&model))
+    } else if ctx.rerank {
+        ctx.routing.providers(crate::server::core::providers::rerank::rerank_providers(&model))
     } else {
         let available = crate::server::core::providers::catalog::forwarding_providers(&model);
         // 压缩目标在入口校验后被删除时应报错，不能落到普通请求的默认提供商兜底。
@@ -482,11 +489,13 @@ pub(super) async fn forward_with_providers(
         } else { available };
         ctx.routing.providers(available)
     };
-    let candidates: Vec<_> = if ctx.images.is_some() || ctx.routing.group.is_some() {
+    let candidates: Vec<_> = if ctx.images.is_some() || ctx.embeddings || ctx.rerank || ctx.routing.group.is_some() {
         candidates
     } else {
         candidates.into_iter().filter(|provider| {
             !crate::server::core::providers::images::provider_model_is_image(provider, &model)
+                && !crate::server::core::providers::embeddings::provider_model_is_embedding(provider, &model)
+                && !crate::server::core::providers::rerank::provider_model_is_rerank(provider, &model)
         }).collect()
     };
     if !ctx.compact_routed && ctx.routing.group.is_none() && crate::server::core::providers::catalog::providers_for_model(&model).is_empty() {
@@ -558,6 +567,8 @@ pub(super) async fn forward_with_providers(
         ),
     );
     if ctx.images.is_none()
+        && !ctx.embeddings
+        && !ctx.rerank
         && ctx.pinned_account.is_none()
         && !ctx.ignore_model_gate
         && !ctx.compact_routed
@@ -842,6 +853,20 @@ async fn attempt_queue(
 
                 }
             }
+        }
+        if ctx.embeddings {
+            return Err(GatewayError::bad_request(format!(
+                "提供商「{}」不支持 Embeddings 嵌入接口",
+                target.provider
+            ))
+            .with_code("embeddings_unsupported_provider"));
+        }
+        if ctx.rerank {
+            return Err(GatewayError::bad_request(format!(
+                "提供商「{}」不支持 Rerank 重排接口",
+                target.provider
+            ))
+            .with_code("rerank_unsupported_provider"));
         }
         // 查表与租约登记原子完成；切换期间等待新执行体，不消耗上游重试预算。
         let ready = crate::server::core::providers::adapter::adapter_by_id_ready(&target.provider);
@@ -1802,7 +1827,7 @@ async fn attempt_queue(
             };
             return super::native::receive(response,
                 crate::server::core::protocol::native::WireProtocol::Responses,
-                &model, ctx.stream, ctx.telemetry.clone(), slot, connections,
+                &model, ctx.stream, super::native::StreamStart::Immediate, ctx.telemetry.clone(), slot, connections,
             ).await.map(ForwardOutcome::Native);
         }
         if response_protocol
@@ -2091,7 +2116,7 @@ pub(super) async fn attempt_custom(
     // **即将发送**。`send_body` 对自定义 id 是零改写（它的模型名改写只认
     // modelRules），处理结果就是「提示词/脱敏后的客户端请求体」—— 自定义
     // 语义的改写（映射 alias → 真名、思考等级）在 forward 里做。
-    let native = if super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
+    let native = if !ctx.embeddings && !ctx.rerank && super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
     let send = match match native {
         Some(native) => super::native_payload::prepare(ctx, native, &provider_id, target.account.as_ref(), degraded),
         None => send_body(ctx, &provider_id, target.account.as_ref(), degraded).await,
@@ -2143,22 +2168,49 @@ pub(super) async fn attempt_custom(
             ctx.telemetry.finish_last_attempt(Some(i64::from(error.status_code)), Some(&error.message));
             return Err(error);
         }
-        match custom_forward::forward(
-            &service.store,
-            &provider_id,
-            target.account_id.as_deref().unwrap_or(""),
-            &send.body,
-            native.map(|native| native.protocol),
-            ctx.client_headers,
-            ctx.direct_model.as_ref().map(|_| model_of(ctx.body)).as_deref()
-                .or_else(|| ctx.routing.group.as_ref().map(|group| group.model.as_str())),
-            proxy.clone(),
-            ctx.stream,
-            ctx.telemetry,
-            slot,
-            connections,
-        )
-        .await
+        let direct_model = ctx.direct_model.as_ref().map(|_| model_of(ctx.body));
+        let route_model = direct_model.as_deref()
+            .or_else(|| ctx.routing.group.as_ref().map(|group| group.model.as_str()));
+        let attempt = if ctx.embeddings {
+            custom_forward::forward_embeddings(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                route_model,
+                proxy.clone(),
+                ctx.telemetry,
+            )
+            .await
+        } else if ctx.rerank {
+            custom_forward::forward_rerank(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                route_model,
+                proxy.clone(),
+                ctx.telemetry,
+            )
+            .await
+        } else {
+            custom_forward::forward(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                native.map(|native| native.protocol),
+                ctx.client_headers,
+                route_model,
+                proxy.clone(),
+                ctx.stream,
+                ctx.telemetry,
+                slot,
+                connections,
+            )
+            .await
+        };
+        match attempt
         {
             Ok(outcome) => {
                 // 成功：明细记**上游真实状态码**（流式在 outcome 里、聚合恒 200）。
@@ -2584,26 +2636,58 @@ pub(super) async fn cap_cleared(
     let id = account_id.to_string();
     let wire_model = model.to_string();
     let cleared = crate::server::core::blocking::run(move || {
-        let policy = store.clear_policy_cooldown(&id, &wire_model);
+        let cooldown = store.clear_policy_cooldown(&id, &wire_model);
         let model_limit = store.clear_rate_limit(&id, &wire_model);
-        policy || model_limit
+        (cooldown, model_limit)
     }).await;
-    if !matches!(cleared, Ok(true)) {
+    let Ok((cooldown, model_limit)) = cleared else {
         return;
-    }
+    };
     let label = account_label(target.account.as_ref(), account_id, session);
-    rotate::report_limit_event(
-        "info",
-        &format!("账号「{label}」对模型 {model_label} 已恢复可用"),
-        None,
-        Some(&label),
-        model,
-        None,
-        0,
-        0,
-        None,
-        provider_id,
-    );
+    for message in recovered_event_messages(cooldown, model_limit, &label, model_label, provider_id) {
+        rotate::report_limit_event(
+            "info",
+            &message,
+            None,
+            Some(&label),
+            model,
+            None,
+            0,
+            0,
+            None,
+            provider_id,
+        );
+    }
+}
+
+/// 请求成功后要上报的恢复事件文案：清掉几样就报几条。
+///
+/// 共享冷却挡的是这一家的全部账号，解除它不是「这个账号恢复了」；整家的条目
+/// （`@provider`）说的是「对全部模型的那一条」——按模型的共享条目或账号级冷却
+/// 可能还在，不说全部模型都可用。
+pub(super) fn recovered_event_messages(
+    cleared: ClearedCooldown,
+    model_limit: bool,
+    label: &str,
+    model_label: &str,
+    provider: &str,
+) -> Vec<String> {
+    let mut messages = Vec::new();
+    if cleared.account || model_limit {
+        messages.push(format!("账号「{label}」对模型 {model_label} 已恢复可用"));
+    }
+    let provider = crate::server::core::providers::label_of(provider);
+    if cleared.provider {
+        messages.push(format!(
+            "提供商「{provider}」对全部模型的共享冷却已解除（账号「{label}」请求成功）"
+        ));
+    }
+    if cleared.model {
+        messages.push(format!(
+            "提供商「{provider}」对模型 {model_label} 的共享冷却已解除（账号「{label}」请求成功）"
+        ));
+    }
+    messages
 }
 
 /// 上游请求体里的模型名（缺失/非字符串给空串，与改造前一致）

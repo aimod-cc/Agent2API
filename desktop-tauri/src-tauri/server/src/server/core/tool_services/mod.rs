@@ -27,6 +27,9 @@
 //! 打本进程网关的 `/v1/chat/completions`，协议转换、重试、故障转移与请求日志
 //! 全部复用网关管线（与 OmniProxy 的视觉服务同一做法）。
 
+pub mod custom_mcp;
+pub mod custom_skill;
+mod custom_skill_archive;
 mod account_search;
 mod bridge;
 mod image_bridge;
@@ -50,8 +53,8 @@ mod vision;
 
 pub use bridge::VISION_BRIDGE_SCRIPT;
 pub use install::{
-    install_mcp, install_skill, mcp_targets, skill_targets, uninstall_mcp, uninstall_skill,
-    InstallOutcome,
+    install_mcp, install_skill, installed_client_ids, mcp_targets, skill_targets, uninstall_mcp,
+    uninstall_mcp_by_name, uninstall_skill, uninstall_skill_by_package, InstallOutcome,
 };
 pub use mcp::{dispatch as mcp_dispatch, McpRequestContext, McpServerKind, McpSpec};
 pub use account_search::test_provider;
@@ -159,6 +162,12 @@ pub fn endpoint(service: &str, protocol: &str) -> &'static str {
 
 pub fn is_service(value: &str) -> bool {
     SERVICE_IDS.contains(&value)
+        || custom_mcp::find(value).is_some()
+        || custom_skill::find(value).is_some()
+}
+
+pub fn is_builtin_service(value: &str) -> bool {
+    SERVICE_IDS.contains(&value)
 }
 
 pub fn is_protocol(value: &str) -> bool {
@@ -166,10 +175,20 @@ pub fn is_protocol(value: &str) -> bool {
 }
 
 pub fn is_standalone_skill(service: &str) -> bool {
-    service == PLUGIN_BUILDER_SERVICE_ID
+    service == PLUGIN_BUILDER_SERVICE_ID || custom_skill::find(service).is_some()
+}
+
+pub fn is_custom_mcp(service: &str) -> bool {
+    custom_mcp::find(service).is_some()
 }
 
 pub fn supports_protocol(service: &str, protocol: &str) -> bool {
+    if custom_mcp::find(service).is_some() {
+        return protocol == "mcp";
+    }
+    if custom_skill::find(service).is_some() {
+        return protocol == "skill";
+    }
     if is_standalone_skill(service) {
         return protocol == "skill";
     }
@@ -206,6 +225,20 @@ pub fn package_name(service: &str) -> &'static str {
     }
 }
 
+pub fn package_name_owned(service: &str) -> String {
+    let builtin = package_name(service);
+    if !builtin.is_empty() {
+        return builtin.to_string();
+    }
+    if let Some(mcp) = custom_mcp::find(service) {
+        return mcp.server_name;
+    }
+    if let Some(skill) = custom_skill::find(service) {
+        return skill.slug;
+    }
+    String::new()
+}
+
 pub fn version(service: &str) -> &'static str {
     match service {
         WEB_SEARCH_SERVICE_ID => WEB_SEARCH_VERSION,
@@ -214,6 +247,17 @@ pub fn version(service: &str) -> &'static str {
         PLUGIN_BUILDER_SERVICE_ID => PLUGIN_BUILDER_SKILL_VERSION,
         _ => "",
     }
+}
+
+pub fn version_owned(service: &str) -> String {
+    let builtin = version(service);
+    if !builtin.is_empty() {
+        return builtin.to_string();
+    }
+    if let Some(skill) = custom_skill::find(service) {
+        return skill.version;
+    }
+    String::new()
 }
 
 /* ─── 配置形状 ─────────────────────────────────────────────── */
@@ -287,6 +331,10 @@ pub struct ToolConfig {
     pub vision: Option<VisionConfig>,
     #[serde(default, deserialize_with = "image_config::deserialize_stored")]
     pub image_generation: Option<image_config::ImageConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_mcps: Vec<custom_mcp::CustomMcpServer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_skills: Vec<custom_skill::CustomSkillRecord>,
 }
 
 impl Default for ToolConfig {
@@ -300,6 +348,8 @@ impl Default for ToolConfig {
             long_query_policy: default_long_query_policy(),
             vision: None,
             image_generation: None,
+            custom_mcps: Vec::new(),
+            custom_skills: Vec::new(),
         }
     }
 }
@@ -345,6 +395,8 @@ impl ToolConfig {
         if !matches!(self.long_query_policy.as_str(), "truncate" | "skip" | "error") {
             self.long_query_policy = default_long_query_policy();
         }
+        custom_mcp::normalize_list(&mut self.custom_mcps);
+        custom_skill::normalize_list(&mut self.custom_skills);
         self
     }
 }
@@ -395,6 +447,12 @@ fn try_update(mutate: impl FnOnce(&mut ToolConfig) -> Result<(), String>) -> Res
 /* ─── 开关与超时 ───────────────────────────────────────────── */
 
 pub fn is_enabled(service: &str, protocol: &str) -> bool {
+    if let Some(mcp) = custom_mcp::find(service) {
+        return protocol == "mcp" && mcp.enabled;
+    }
+    if let Some(skill) = custom_skill::find(service) {
+        return protocol == "skill" && skill.enabled;
+    }
     if !supports_protocol(service, protocol) {
         return false;
     }
@@ -412,6 +470,18 @@ pub fn is_enabled(service: &str, protocol: &str) -> bool {
 }
 
 pub fn set_enabled(service: &str, protocol: &str, enabled: bool) -> Result<Value, String> {
+    if custom_mcp::is_custom_mcp_id(service) {
+        if protocol != "mcp" {
+            return Err(format!("自定义 MCP {service} 不支持 {protocol} 协议"));
+        }
+        return custom_mcp::set_enabled(service, enabled);
+    }
+    if custom_skill::is_custom_skill_id(service) {
+        if protocol != "skill" {
+            return Err(format!("自定义 Skill {service} 不支持 {protocol} 协议"));
+        }
+        return custom_skill::set_enabled(service, enabled);
+    }
     if !supports_protocol(service, protocol) {
         return Err(format!("服务 {service} 不支持 {protocol} 协议"));
     }
@@ -426,6 +496,9 @@ pub fn set_enabled(service: &str, protocol: &str, enabled: bool) -> Result<Value
 }
 
 pub fn timeout_seconds(service: &str) -> u64 {
+    if let Some(mcp) = custom_mcp::find(service) {
+        return mcp.timeout_seconds;
+    }
     if is_standalone_skill(service) {
         return 0;
     }
@@ -434,6 +507,9 @@ pub fn timeout_seconds(service: &str) -> u64 {
 }
 
 pub fn set_timeout(service: &str, seconds: u64) -> Result<Value, String> {
+    if custom_mcp::is_custom_mcp_id(service) {
+        return custom_mcp::set_timeout(service, seconds);
+    }
     if !is_service(service) {
         return Err("未知的工具服务".into());
     }
@@ -454,6 +530,12 @@ pub fn set_timeout(service: &str, seconds: u64) -> Result<Value, String> {
 /* ─── 服务清单 ─────────────────────────────────────────────── */
 
 pub fn service_info(service: &str, protocol: &str) -> Value {
+    if let Some(mcp) = custom_mcp::find(service) {
+        return custom_mcp::service_info(&mcp);
+    }
+    if let Some(skill) = custom_skill::find(service) {
+        return custom_skill::service_info(&skill);
+    }
     let standalone = is_standalone_skill(service);
     let mut info = json!({
         "id": service,
@@ -485,6 +567,17 @@ pub fn list_services(protocol: Option<&str>) -> Vec<Value> {
             if protocol.is_none() || protocol == Some(supported) {
                 rows.push(service_info(service, supported));
             }
+        }
+    }
+    let config_value = load();
+    if protocol.is_none() || protocol == Some("skill") {
+        for skill in &config_value.custom_skills {
+            rows.push(custom_skill::service_info(skill));
+        }
+    }
+    if protocol.is_none() || protocol == Some("mcp") {
+        for mcp in &config_value.custom_mcps {
+            rows.push(custom_mcp::service_info(mcp));
         }
     }
     rows

@@ -20,12 +20,23 @@ export type AccountsDialog =
   | { kind: 'group'; provider: string }
   | null
 
+/** 批量余额查询的进度快照（全量 / 单组 / 重试失败 / 已选账号共用） */
+export type UsageBatchTracker = {
+  scopeLabel: string
+  entries: ReadonlyMap<string, string>
+  startedAt: number
+  finishedAt: number | null
+  dismissed: boolean
+}
+
 export type AccountsStore = {
   /** 每次变更 +1；React 靠它判断「该重画了」（快照对象同时被换掉） */
   version: number
   listBusy: boolean
   listError: string
   filter: AccountFilter
+  /** 仅看上次余额查询失败/超时的账号（临时视图筛选，不跨次启动落盘） */
+  usageFailedOnly: boolean
   /** 折叠起来的分组（provider id）。列表长了之后「只看某几家」靠它，见页头那颗按钮 */
   collapsed: ReadonlySet<string>
   selected: ReadonlySet<string>
@@ -34,6 +45,8 @@ export type AccountsStore = {
   namesHidden: boolean
   /** 批量查询余额在途（工具条按钮的文案与禁用态） */
   usageBusy: boolean
+  /** 顶部批量查询进度与汇总条数据 */
+  usageBatch: UsageBatchTracker | null
   /** 余额查询在途的账号（行上那颗「余额」按钮的去重闸） */
   usageInflight: ReadonlySet<string>
   usageTasks: ReadonlyMap<string, UsageQueryTask>
@@ -164,12 +177,14 @@ let store: AccountsStore = {
   listBusy: false,
   listError: '',
   filter: loadFilter(),
+  usageFailedOnly: false,
   collapsed: loadCollapsed(),
   selected: new Set<string>(),
   connections: new Map<string, number>(),
   dialog: null,
   namesHidden: loadNamesHidden(),
   usageBusy: false,
+  usageBatch: null,
   usageInflight: new Set<string>(),
   usageTasks: new Map(),
   usageStarting: new Set(),
@@ -207,9 +222,13 @@ export function snapshot(): AccountsSnapshot | null | undefined {
   return shared().wbApp?.getState?.()?.accounts
 }
 
+const EMPTY_ACCOUNTS: AccountRecord[] = []
+let indexedAccounts: AccountRecord[] = EMPTY_ACCOUNTS
+let accountIndex = new Map<string, AccountRecord>()
+
 export function allAccounts(): AccountRecord[] {
   const list = snapshot()?.accounts
-  return Array.isArray(list) ? list : []
+  return Array.isArray(list) ? list : EMPTY_ACCOUNTS
 }
 
 /** 插件未就绪的账号摘要；旧后端只有数量时使用中性的「未加载」原因。 */
@@ -256,8 +275,14 @@ export function hiddenAccounts(): HiddenAccountsSummary {
   return { total: Number.isFinite(total) && total > 0 ? total : 0, byProvider, providers }
 }
 
+/** 按快照数组引用缓存索引，避免单条与批量查询反复线性扫描。 */
 export function findAccount(id: string): AccountRecord | null {
-  const account = allAccounts().find(account => account.id === id)
+  const accounts = allAccounts()
+  if (accounts !== indexedAccounts) {
+    indexedAccounts = accounts
+    accountIndex = new Map(accounts.map(account => [account.id, account]))
+  }
+  const account = accountIndex.get(id)
   return account ? cachedAccount(account) : null
 }
 
@@ -378,12 +403,18 @@ export function filterActive(): boolean {
     || store.filter.enabled !== 'all'
     || store.filter.limit !== 'all'
     || store.filter.q.trim() !== ''
+    || store.usageFailedOnly
+}
+
+export function setUsageFailedOnly(next: boolean): void {
+  if (store.usageFailedOnly === next) return
+  patch({ usageFailedOnly: next })
 }
 
 /** 一键复位：搜索词 + 三个筛选档位（提供商 / 状态 / 限额）。
  *  筛选状态下列表被裁过，顺序拖不动 —— 想调整时点它 */
 export function clearFilter(): void {
-  patch({ filter: { provider: 'all', enabled: 'all', limit: 'all', q: '' } })
+  patch({ filter: { provider: 'all', enabled: 'all', limit: 'all', q: '' }, usageFailedOnly: false })
   persistFilter()
 }
 

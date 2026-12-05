@@ -68,7 +68,7 @@ const CORS_METHODS: &str = "GET, POST, PUT, PATCH, OPTIONS, DELETE";
 /// `require_api_key` 判；且 `Allow-Origin: *` 下浏览器不会替跨源请求带 cookie，
 /// 凭证只能显式放进请求头 —— 这正是手机端要的形态。
 const CORS_HEADERS: &str =
-    "Content-Type, Authorization, x-api-key, x-panel-token, x-panel-refresh, x-panel-auth-mode, x-agent2api-client, x-title, x-client-type, x-cerebras-3rd-party-integration";
+    "Content-Type, Authorization, x-api-key, x-goog-api-key, x-panel-token, x-panel-refresh, x-panel-auth-mode, x-agent2api-client, x-title, x-client-type, x-cerebras-3rd-party-integration";
 
 /// 组装完整路由（面板 + 网关**同端口**：默认形态与桌面壳）。
 ///
@@ -462,6 +462,20 @@ pub fn panel_router(state: ServerState) -> Router {
         // 见 `gateway_router` 的说明。
         .route("/api/tools/servers", get(api::tools::get_servers))
         .route("/api/tools/servers/{id}", axum::routing::patch(api::tools::patch_server))
+        .route("/api/tools/custom-mcps", post(api::tools_custom::create_mcp))
+        .route(
+            "/api/tools/custom-mcps/{id}",
+            get(api::tools_custom::get_mcp)
+                .put(api::tools_custom::update_mcp)
+                .delete(api::tools_custom::delete_mcp),
+        )
+        .route("/api/tools/custom-skills/inspect", post(api::tools_custom::inspect_skill))
+        .route("/api/tools/custom-skills", post(api::tools_custom::create_skill))
+        .route(
+            "/api/tools/custom-skills/{id}",
+            axum::routing::put(api::tools_custom::update_skill)
+                .delete(api::tools_custom::delete_skill),
+        )
         .route("/api/tools/providers", get(api::tools::get_providers))
         .route("/api/tools/api-keys", get(api::tools::list_api_keys))
         .route(
@@ -1018,6 +1032,8 @@ pub fn panel_router(state: ServerState) -> Router {
         // 注意：`/api/update`（没有尾斜杠）在 Node 里不命中前缀判定 → 全局 404，
         // 这里同样只注册 `{*rest}`（它要求至少一个非空段），行为一致。
         .route("/api/advertisements", get(api::advertisements::get))
+        .route("/api/docs", get(api::docs::get))
+        .route("/api/docs/refresh", post(api::docs::refresh))
         .route("/api/update/{*rest}", any(api::update::entry))
         // ── 切片 7 收尾时要知道的事 ─────────────────────────────
         // 管理 API 到此**全部就位**（切片 1-6 覆盖了 health/session/config/logs/
@@ -1099,15 +1115,28 @@ pub fn gateway_router(state: ServerState) -> Router {
 
     let open = Router::new()
         .route("/v1/models", get(api::chat::list_models))
+        .route("/v1beta/models", get(api::gemini::list_models))
         .route("/v1/images/files/{id}", get(api::images::download))
         // 工具服务的元数据与 REST 端点：GET 是免鉴权的服务说明；POST 由 handler
         // 自己校验网关 Key（与 /skill、/mcp 同一口径），所以放在不挂统一中间件的
         // 这一组 —— 放进 guarded 反而会被 `require_api_key` 的「/api/ 需面板会话
         // 或不受限 Key」判据挡住（工具服务不承载模型请求，Key 的模型白名单无关）。
         .route("/api/web-search", get(api::tool_runtime::api_metadata))
-        .route("/api/web-search/search", post(api::tool_runtime::api_search))
-        .route("/api/web-search/fetch", post(api::tool_runtime::api_fetch))
         .route("/skill/web-search", get(api::tool_runtime::skill_metadata))
+        // 两条 REST 搜索端点不挂 `require_api_key`，所以三样东西要自己带：请求体
+        // 上限、Key 校验、容量准入。Key 校验排在准入之外：无效 Key 的请求不取
+        // 并发票、也不进排队（handler 自己的 Key 校验排在 `Bytes` 提取之后，等不到
+        // 它）。准入与 /skill、/mcp 取同一张并发票。
+        .merge(
+            Router::new()
+                .route("/api/web-search/search", post(api::tool_runtime::api_search))
+                .route("/api/web-search/fetch", post(api::tool_runtime::api_fetch))
+                .route_layer(middleware::from_fn(api::capacity_admission::admit))
+                .route_layer(middleware::from_fn(api::tool_runtime::require_tool_key))
+                .route_layer(axum::extract::DefaultBodyLimit::max(
+                    api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
+                )),
+        )
         .with_state(state.clone());
     // 三条协议入口 + Anthropic 的 token 计数端点：都查 API Key。
     // 与 chat/completions 完全同构：都走同一套转发链路，差异只在出入口的
@@ -1125,21 +1154,57 @@ pub fn gateway_router(state: ServerState) -> Router {
             get(api::responses_ws::responses_ws).post(api::protocol::responses_endpoint),
         )
         .route("/v1/messages", post(api::protocol::messages_endpoint))
-        .route("/v1/messages/count_tokens", post(api::chat::count_tokens))
+        // GET /v1beta/models/{*spec} 与 POST /v1beta/models/{*spec} 共享同一通配路径，
+        // 必须登记在同一个 Router 的同一条 route 上避免 matchit 合并冲突；
+        // GET 在 require_api_key 中免拦截，由 get_model 自行做可选 KeyScope 鉴权。
+        .route(
+            "/v1beta/models/{*spec}",
+            get(api::gemini::get_model).post(api::gemini::dispatch_model_action),
+        )
+        // count_tokens 与下面的工具端点不转发上游：请求体多大没有谁替它们表达，
+        // 各自在路由上挂明确上限。这一层比函数末尾的 disable 更靠近 handler，
+        // 按 axum 的扩展覆盖规则（内层后写胜出）生效；对话入口保持不设上限。
+        .route(
+            "/v1/messages/count_tokens",
+            post(api::chat::count_tokens)
+                .route_layer(axum::extract::DefaultBodyLimit::max(api::chat::MAX_COUNT_TOKENS_BYTES)),
+        )
         .route("/v1/images/generations", post(api::images::generations))
         .route("/v1/images/edits", post(api::images::edits))
+        .route("/v1/embeddings", post(api::embeddings::create))
+        .route("/v1/rerank", post(api::rerank::create))
         // 工具服务的既有协议入口：/skill 与 /mcp 不在 /v1 也不在 /api 下，
         // `require_api_key` 对它们不做任何判定（见该中间件的分支），所以鉴权
         // 必须由 handler 自己做 —— 这正是 `api::tool_runtime` 的做法。
-        .route("/skill/web-search/search", post(api::tool_runtime::skill_search))
-        .route("/skill/web-search/fetch", post(api::tool_runtime::skill_fetch))
+        .route(
+            "/skill/web-search/search",
+            post(api::tool_runtime::skill_search)
+                .route_layer(axum::extract::DefaultBodyLimit::max(
+                    api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
+                )),
+        )
+        .route(
+            "/skill/web-search/fetch",
+            post(api::tool_runtime::skill_fetch)
+                .route_layer(axum::extract::DefaultBodyLimit::max(
+                    api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
+                )),
+        )
         .route(
             "/mcp/web-search",
-            post(api::tool_runtime::mcp_web_search).get(api::tool_runtime::mcp_unsupported),
+            post(api::tool_runtime::mcp_web_search)
+                .route_layer(axum::extract::DefaultBodyLimit::max(
+                    api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
+                ))
+                .get(api::tool_runtime::mcp_unsupported),
         )
         .route(
             "/mcp/vision",
-            post(api::tool_runtime::mcp_vision).get(api::tool_runtime::mcp_unsupported),
+            post(api::tool_runtime::mcp_vision)
+                .route_layer(axum::extract::DefaultBodyLimit::max(
+                    api::tool_runtime::MAX_VISION_REQUEST_BYTES,
+                ))
+                .get(api::tool_runtime::mcp_unsupported),
         )
         .route("/mcp/image-generation", post(api::tool_runtime::mcp_image_generation)
             .get(api::tool_runtime::mcp_unsupported).delete(api::tool_runtime::mcp_unsupported))
@@ -1156,7 +1221,9 @@ pub fn gateway_router(state: ServerState) -> Router {
         // 2MB（axum-core Request::with_limited_body），长上下文 + base64 图片
         // 的大请求体会被先拒成 413，客户端重试原样请求体只会白打转。这里的
         // disable 在合并形态下也压得过面板路由外层的 max —— 扩展是逐层 insert，
-        // 内层后写覆盖外层先写。上限交给上游自己表达。
+        // 内层后写覆盖外层先写。上限交给上游自己表达；没有上游可问的那几条
+        // （count_tokens、工具端点）在各自的路由上挂了明确上限，同一条规则让
+        // 它们压得过这里的 disable。
         .layer(axum::extract::DefaultBodyLimit::disable())
 }
 
@@ -1166,6 +1233,12 @@ async fn not_found(request: Request) -> Response {
     let method = request.method().as_str().to_string();
     let path = request.uri().path().to_string();
     logging::verbose("[HTTP]", &format!("← 404 {method} {path}"));
+    if path.starts_with("/v1beta/") {
+        return api::gemini::gemini_error_response(&errors::GatewayError::with_status(
+            404,
+            format!("Not found: {method} {path}"),
+        ));
+    }
     errors::not_found_response(&method, &path)
 }
 
@@ -1193,7 +1266,7 @@ async fn cors(request: Request, next: Next) -> Response {
     // 详细模式下记录每个入站请求（对应 Node 版 `if (opts.verbose && !path.startsWith('/v1/'))`）
     // ——只有开了 AGENT2API_VERBOSE=1（旧名 WORKBUDDY_VERBOSE 仍可读）才入库，
     // 普通启动只是控制台多一行
-    if logging::is_verbose() && !path.starts_with("/v1/") {
+    if logging::is_verbose() && !path.starts_with("/v1/") && !path.starts_with("/v1beta/") {
         let query = request.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
         logging::verbose("[HTTP]", &format!("← {method} {path}{query}"));
     }
@@ -1336,6 +1409,35 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
         let access = match access {
             Ok(access) => access,
             Err(error) => return error.payload_response(),
+        };
+        request.extensions_mut().insert(access.source.api_key);
+        if let Some(source) = access.key_source { request.extensions_mut().insert(source); }
+        if let Some(lease) = access.usage_lease { request.extensions_mut().insert(lease); }
+        if let Some(scope) = access.scope {
+            crate::server::core::key_scope::attach(&mut request, scope);
+        }
+        return next.run(request).await;
+    }
+    if path.starts_with("/v1beta/") {
+        if *request.method() == Method::GET {
+            return next.run(request).await;
+        }
+        let is_generate_call = *request.method() == Method::POST
+            && (path.ends_with(":generateContent")
+                || path.ends_with(":streamGenerateContent")
+                || path.ends_with("%3AgenerateContent")
+                || path.ends_with("%3agenerateContent")
+                || path.ends_with("%3AstreamGenerateContent")
+                || path.ends_with("%3astreamGenerateContent"));
+        let query = request.uri().query();
+        let access = if is_generate_call {
+            api::model_access::authenticate_gemini_call(request.headers(), query, "")
+        } else {
+            api::model_access::authenticate_gemini(request.headers(), query, "")
+        };
+        let access = match access {
+            Ok(access) => access,
+            Err(error) => return api::gemini::gemini_error_response(&error),
         };
         request.extensions_mut().insert(access.source.api_key);
         if let Some(source) = access.key_source { request.extensions_mut().insert(source); }
@@ -1681,6 +1783,477 @@ mod cors_tests {
         assert_eq!(
             headers.get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap(),
             CORS_HEADERS
+        );
+    }
+}
+
+#[cfg(test)]
+mod body_limit_tests {
+    //! 网关面按端点的请求体上限与容量准入的回归用例。
+    //!
+    //! ── 为什么要钉住这组行为（回归背景）────────────────────────
+    //! 网关面整体 `DefaultBodyLimit::disable()`（对话入口的大请求体是刻意的），
+    //! 而 `count_tokens` 与工具端点此前既没有自己的上限、也不在容量准入的路径
+    //! 表里：一把有效 Key 就能把任意大的请求体整包读进内存。这里用真实的
+    //! `gateway_router` 把行为钉住：这几条路由各有明确上限（超限 413、临界值
+    //! 照常处理），并且读请求体期间占着一张并发票 —— `/mcp/vision` 除外，见
+    //! `capacity_admission::admit` 路径表里的说明。
+    //!
+    //! 配置快照（网关 Key）是进程级状态，每个用例都跑在 `test_support::isolated`
+    //! 起的独立进程里。用例最远只走到 handler 的入参校验，不碰账号与上游。
+
+    use super::*;
+    use axum::body::{Body, Bytes};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+    use tower::ServiceExt;
+
+    use crate::server::{
+        config,
+        core::{
+            account_store::AccountStore,
+            auth::AuthService,
+            auto_checkin::AutoCheckin,
+            billing::BillingService,
+            login::LoginService,
+            runtime_capacity,
+            update::UpdateManager,
+            upstream::UpstreamService,
+        },
+        db::Db,
+        request_stats::{RequestStats, Retention},
+    };
+
+    const KEY: &str = "sk-body-limit-test";
+
+    /// 一份最小的 `ServerState` 与网关路由（照 `keys_api` / `native_gateway_tests`
+    /// 的写法搭），并注册一把不受限的网关 Key。
+    fn gateway() -> (Router, tempfile::TempDir) {
+        let directory = tempfile::tempdir().expect("创建临时目录失败");
+        let db = Db::open(&directory.path().join("agent2api.db")).expect("打开库失败");
+        config::init(Some(db.clone()));
+        assert!(
+            config::replace_api_keys(json!([{
+                "id": "body-limit",
+                "name": "body-limit",
+                "key": KEY,
+                "enabled": true,
+                "allowedProviders": [],
+                "allowedModels": [],
+            }])),
+            "注册测试 Key 失败"
+        );
+        let store = AccountStore::with_db(Some(db.clone()));
+        let auth = AuthService::new(store.clone());
+        let billing = BillingService::new(auth.clone());
+        let state = ServerState {
+            port: 0,
+            panel_port: None,
+            host: "127.0.0.1".parse().unwrap(),
+            local_panel: false,
+            config_dir: directory.path().to_path_buf(),
+            ui_dir: None,
+            ui_assets: None,
+            login: LoginService::new(store.clone()),
+            upstream: UpstreamService::new(store.clone(), auth.clone()),
+            auto_checkin: AutoCheckin::new(store.clone(), billing.clone()),
+            update: UpdateManager::new(directory.path().join("updates")),
+            store,
+            auth,
+            billing,
+            request_stats: Arc::new(RequestStats::with_db(Some(db.clone()), Retention::default)),
+            advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(db.clone())),
+            docs: crate::server::core::docs::DocsCache::new(Some(db.clone())),
+            panel_events_stop: tokio_util::sync::CancellationToken::new(),
+            db: Some(db),
+            upgrade_pending: Arc::new(AtomicBool::new(false)),
+            startup_maintenance: Arc::new(AtomicBool::new(false)),
+        };
+        (gateway_router(state), directory)
+    }
+
+    async fn post(router: &Router, path: &str, body: impl Into<Body>) -> Response {
+        router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(path)
+                    .header("x-api-key", KEY)
+                    .body(body.into())
+                    .expect("请求构造不应失败"),
+            )
+            .await
+            .expect("Router 的错误类型是 Infallible")
+    }
+
+    async fn json_body(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("读取响应体失败");
+        serde_json::from_slice(&bytes).expect("响应体应是 JSON")
+    }
+
+    /// 一份正好 `len` 字节的合法 count_tokens 请求：一条用户消息，内容用 `a` 填充
+    fn count_tokens_body(len: usize) -> Vec<u8> {
+        const HEAD: &str = r#"{"model":"m","messages":[{"role":"user","content":""#;
+        const TAIL: &str = r#""}]}"#;
+        let mut body = String::with_capacity(len);
+        body.push_str(HEAD);
+        body.extend(std::iter::repeat('a').take(len - HEAD.len() - TAIL.len()));
+        body.push_str(TAIL);
+        assert_eq!(body.len(), len);
+        body.into_bytes()
+    }
+
+    /// 工具端点、各自的请求体上限，以及「正好到上限但缺入参」的请求体会得到的
+    /// handler 响应（与 `gateway_router` 的登记逐条对应）
+    fn tool_routes() -> [(&'static str, usize, StatusCode); 6] {
+        [
+            (
+                "/skill/web-search/search",
+                api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/skill/web-search/fetch",
+                api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/api/web-search/search",
+                api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/api/web-search/fetch",
+                api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/mcp/web-search",
+                api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
+                StatusCode::OK,
+            ),
+            (
+                "/mcp/vision",
+                api::tool_runtime::MAX_VISION_REQUEST_BYTES,
+                StatusCode::OK,
+            ),
+        ]
+    }
+
+    /// 当前占着的网关并发票数（`Class::Request`）
+    fn request_tickets() -> u64 {
+        runtime_capacity::snapshot()["usage"]["requests"]
+            .as_u64()
+            .unwrap_or(0)
+    }
+
+    /// count_tokens 的请求体比上限多 1 字节：413，不再解析
+    #[test]
+    fn body_limits_count_tokens_rejects_oversized_request() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_count_tokens_rejects_oversized_request"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    let body = count_tokens_body(api::chat::MAX_COUNT_TOKENS_BYTES + 1);
+                    let response = post(&router, "/v1/messages/count_tokens", body).await;
+                    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+                });
+            },
+        );
+    }
+
+    /// count_tokens 的请求体正好等于上限：照常估算
+    #[test]
+    fn body_limits_count_tokens_allows_request_at_limit() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_count_tokens_allows_request_at_limit"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    let body = count_tokens_body(api::chat::MAX_COUNT_TOKENS_BYTES);
+                    let response = post(&router, "/v1/messages/count_tokens", body).await;
+                    assert_eq!(response.status(), StatusCode::OK);
+                    let payload = json_body(response).await;
+                    assert_eq!(payload["estimated"], json!(true));
+                    assert!(payload["input_tokens"].as_u64().unwrap_or(0) > 0);
+                });
+            },
+        );
+    }
+
+    /// 工具端点的请求体比上限多 1 字节：413，不进 handler
+    #[test]
+    fn body_limits_tool_endpoints_reject_oversized_requests() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_tool_endpoints_reject_oversized_requests"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    for (path, limit, _) in tool_routes() {
+                        let response = post(&router, path, vec![b' '; limit + 1]).await;
+                        assert_eq!(
+                            response.status(),
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "{path} 超过 {limit} 字节应被拒"
+                        );
+                    }
+                });
+            },
+        );
+    }
+
+    /// 工具端点的请求体正好等于上限：照常进到 handler，由各自的入参校验应答
+    #[test]
+    fn body_limits_tool_endpoints_allow_requests_at_limit() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_tool_endpoints_allow_requests_at_limit"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    for (path, limit, expected) in tool_routes() {
+                        // `{}` 再用空白补到正好等于上限：合法 JSON，但缺入参，handler 不会打上游
+                        let mut body = String::from("{}");
+                        body.push_str(&" ".repeat(limit - 2));
+                        assert_eq!(body.len(), limit);
+                        let response = post(&router, path, body).await;
+                        assert_eq!(
+                            response.status(),
+                            expected,
+                            "{path} 正好 {limit} 字节应照常处理"
+                        );
+                    }
+                });
+            },
+        );
+    }
+
+    /// 工具端点收到无效 Key：在读请求体之前就回 401。
+    ///
+    /// 请求体扣住永远不发完 —— handler 若先把 body 读进来才校验 Key，这个请求就完不成。
+    /// `/api/web-search/*` 不挂 `require_api_key`，这条对它们尤其要紧：读 body 期间
+    /// 正占着容量准入的并发票。
+    #[test]
+    fn body_limits_tool_endpoints_reject_invalid_key_before_reading_body() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_tool_endpoints_reject_invalid_key_before_reading_body"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    for path in [
+                        "/api/web-search/search",
+                        "/api/web-search/fetch",
+                        "/skill/web-search/search",
+                        "/mcp/web-search",
+                    ] {
+                        let body = Body::from_stream(futures::stream::once(
+                            std::future::pending::<Result<Bytes, std::io::Error>>(),
+                        ));
+                        let request = Request::builder()
+                            .method(Method::POST)
+                            .uri(path)
+                            .header("x-api-key", "not-a-valid-key")
+                            .body(body)
+                            .expect("请求构造不应失败");
+                        let response =
+                            tokio::time::timeout(Duration::from_secs(10), router.clone().oneshot(request))
+                                .await
+                                .unwrap_or_else(|_| panic!("{path} 无效 Key 不应等到读完请求体才拒绝"))
+                                .expect("Router 的错误类型是 Infallible");
+                        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+                    }
+                });
+            },
+        );
+    }
+
+    /// 探针：向 `path` 发一个扣住不发的请求体，等 handler 开始读它（鉴权与准入都已
+    /// 走完）时读一次容量快照；随后放行并读完响应。返回（读之前，读取期间，响应
+    /// 结束之后）三时刻的并发票数。
+    async fn request_tickets_around_body_read(router: &Router, path: &str) -> (u64, u64, u64) {
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let signal = started.clone();
+        let gate = release.clone();
+        let body = Body::from_stream(futures::stream::once(async move {
+            signal.notify_one();
+            gate.notified().await;
+            Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
+        }));
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(path)
+            .header("x-api-key", KEY)
+            .body(body)
+            .expect("请求构造不应失败");
+        let before = request_tickets();
+        let task = tokio::spawn(router.clone().oneshot(request));
+        tokio::time::timeout(Duration::from_secs(30), started.notified())
+            .await
+            .unwrap_or_else(|_| panic!("{path} 迟迟没有开始读请求体"));
+        let during = request_tickets();
+        release.notify_one();
+        let response = task
+            .await
+            .expect("请求任务不应 panic")
+            .expect("Router 的错误类型是 Infallible");
+        axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("读取响应体失败");
+        (before, during, request_tickets())
+    }
+
+    /// 读请求体期间占并发票的路径：`tool_routes` 里除 `/mcp/vision` 之外的全部
+    /// （它为什么不占，见 `body_limits_vision_endpoint_is_not_admitted_twice`）。
+    fn admitted_paths() -> Vec<&'static str> {
+        let mut paths = vec!["/v1/chat/completions", "/v1/messages/count_tokens"];
+        paths.extend(
+            tool_routes()
+                .iter()
+                .filter(|(path, _, _)| *path != "/mcp/vision")
+                .map(|(path, _, _)| *path),
+        );
+        paths
+    }
+
+    /// 容量准入：读请求体期间占着一张并发票，响应结束后释放。
+    ///
+    /// `/v1/chat/completions` 排在第一个：它是既有行为，用来确认探针本身没问题。
+    #[test]
+    fn body_limits_bounded_endpoints_hold_request_ticket() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_bounded_endpoints_hold_request_ticket"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    for path in admitted_paths() {
+                        let (before, during, after) = request_tickets_around_body_read(&router, path).await;
+                        assert_eq!(during, before + 1, "{path} 读请求体期间应占一张并发票");
+                        assert_eq!(after, before, "{path} 响应结束后应释放并发票");
+                    }
+                });
+            },
+        );
+    }
+
+    /// `/mcp/vision` 不进容量准入的路径表：它内部用 HTTP 回调本机的
+    /// `/v1/chat/completions` 做视觉分析，那一跳已经过容量准入（占并发票、按请求体
+    /// 记内存预算）。外层再占一张，一次视觉分析就要两张并发票 —— `对话并发` 设为 1
+    /// 时它会等到排队超时。外层只挂请求体上限（见 `tool_routes`）。
+    #[test]
+    fn body_limits_vision_endpoint_is_not_admitted_twice() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_vision_endpoint_is_not_admitted_twice"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    let (before, during, after) =
+                        request_tickets_around_body_read(&router, "/mcp/vision").await;
+                    assert_eq!(
+                        during, before,
+                        "/mcp/vision 读请求体期间不该再占并发票：内部的模型调用已经占过"
+                    );
+                    assert_eq!(after, before, "没有占过就不该有残留");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn gemini_v1beta_routes_auth_count_tokens_and_error_envelope() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::gemini_v1beta_routes_auth_count_tokens_and_error_envelope"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+
+                    // 1. GET /v1beta/models 无 Key 返回 { models: [...] }
+                    let req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/v1beta/models")
+                        .body(Body::empty())
+                        .unwrap();
+                    let resp = router.clone().oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::OK);
+                    let body = json_body(resp).await;
+                    assert!(body["models"].is_array());
+
+                    // 1b. GET /v1beta/models/{*spec} 无 Key 放行（不存在时返回 Gemini 404），带无效 Key 返回 401
+                    let req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/v1beta/models/nonexistent-gemini-model")
+                        .body(Body::empty())
+                        .unwrap();
+                    let resp = router.clone().oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+                    let body = json_body(resp).await;
+                    assert_eq!(body["error"]["code"], 404);
+                    assert_eq!(body["error"]["status"], "NOT_FOUND");
+
+                    let req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/v1beta/models/gemini-2.5-pro?key=bad-key")
+                        .body(Body::empty())
+                        .unwrap();
+                    let resp = router.clone().oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+                    let body = json_body(resp).await;
+                    assert_eq!(body["error"]["code"], 401);
+                    assert_eq!(body["error"]["status"], "UNAUTHENTICATED");
+
+                    // 2. POST /v1beta/models/... 无效 Key 返回 Gemini 错误信封（401 UNAUTHENTICATED）
+                    let req = Request::builder()
+                        .method(Method::POST)
+                        .uri("/v1beta/models/gemini-2.5-pro:countTokens?key=bad-key")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#))
+                        .unwrap();
+                    let resp = router.clone().oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+                    let body = json_body(resp).await;
+                    assert_eq!(body["error"]["code"], 401);
+                    assert_eq!(body["error"]["status"], "UNAUTHENTICATED");
+
+                    // 3. POST :countTokens 支持 x-goog-api-key 与 ?key= 鉴权，并返回 { totalTokens }
+                    for (uri, use_header) in [
+                        ("/v1beta/models/gemini-2.5-pro:countTokens", true),
+                        (&format!("/v1beta/models/google/gemini-2.5-pro:countTokens?key={KEY}"), false),
+                    ] {
+                        let mut builder = Request::builder()
+                            .method(Method::POST)
+                            .uri(uri)
+                            .header("content-type", "application/json");
+                        if use_header {
+                            builder = builder.header("x-goog-api-key", KEY);
+                        }
+                        let req = builder
+                            .body(Body::from(r#"{"contents":[{"role":"user","parts":[{"text":"hello world"}]}]}"#))
+                            .unwrap();
+                        let resp = router.clone().oneshot(req).await.unwrap();
+                        assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+                        let body = json_body(resp).await;
+                        assert!(body["totalTokens"].as_i64().unwrap_or(0) > 0);
+                    }
+
+                    // 4. 未知动作返回 Gemini 404 NOT_FOUND 错误信封
+                    let req = Request::builder()
+                        .method(Method::POST)
+                        .uri("/v1beta/models/gemini-2.5-pro:unknownAction")
+                        .header("x-goog-api-key", KEY)
+                        .body(Body::from("{}"))
+                        .unwrap();
+                    let resp = router.clone().oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+                    let body = json_body(resp).await;
+                    assert_eq!(body["error"]["code"], 404);
+                    assert_eq!(body["error"]["status"], "NOT_FOUND");
+                });
+            },
         );
     }
 }

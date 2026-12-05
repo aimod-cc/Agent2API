@@ -71,7 +71,8 @@ fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogM
     let mut result = Vec::new();
     for item in public.get("data").and_then(Value::as_array).into_iter().flatten() {
         let id = model_id(item);
-        if id.is_empty() || item.get("kind").and_then(Value::as_str) == Some("image") {
+        let kind = item.get("kind").and_then(Value::as_str);
+        if id.is_empty() || matches!(kind, Some("image") | Some("embedding") | Some("rerank")) {
             continue;
         }
         let provider = item.get("owned_by").and_then(Value::as_str).unwrap_or("");
@@ -113,8 +114,12 @@ fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogM
             model: Model {
                 name: item.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(&id).to_string(),
                 id,
-                context_window: field("maxInputTokens", "max_input_tokens").and_then(Value::as_u64),
-                max_output_tokens: field("maxOutputTokens", "max_output_tokens").and_then(Value::as_u64),
+                context_window: field("maxInputTokens", "max_input_tokens")
+                    .and_then(|value| capability::normalize_value("maxInputTokens", value))
+                    .and_then(|value| value.as_u64()),
+                max_output_tokens: field("maxOutputTokens", "max_output_tokens")
+                    .and_then(|value| capability::normalize_value("maxOutputTokens", value))
+                    .and_then(|value| value.as_u64()),
                 supports_tools: field("supportsToolCall", "supports_tool_call").and_then(Value::as_bool),
                 supports_images: field("supportsImages", "supports_images").and_then(Value::as_bool),
                 supports_video: field("supportsVideo", "supports_video").and_then(Value::as_bool),
@@ -138,7 +143,7 @@ pub fn validate_profile(store: &AccountStore, profile: &Profile) -> Result<(), S
     let (_, scope) = validate::gateway_credential(&profile.gateway_key_id)?;
     let available = providers::catalog::models_response(store, scope.as_ref());
     let ids = available.get("data").and_then(Value::as_array).into_iter().flatten()
-        .filter(|item| item.get("kind").and_then(Value::as_str) != Some("image"))
+        .filter(|item| !matches!(item.get("kind").and_then(Value::as_str), Some("image") | Some("embedding") | Some("rerank")))
         .map(|item| model_id(item).to_lowercase()).collect::<HashSet<_>>();
     let wanted = profile.models.iter().map(|model| model.id.as_str()).chain([
         profile.model.as_str(), profile.claude_models.opus.as_str(), profile.claude_models.sonnet.as_str(),

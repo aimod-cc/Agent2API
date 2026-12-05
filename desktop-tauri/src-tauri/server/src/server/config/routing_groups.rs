@@ -71,6 +71,13 @@ pub struct RoutingGroup {
 }
 
 impl RoutingGroup {
+    pub fn exact_aliases(&self) -> impl Iterator<Item = &str> {
+        self.matchers
+            .iter()
+            .filter(|matcher| matcher.mode == ModelMatchMode::Exact)
+            .map(|matcher| matcher.pattern.as_str())
+    }
+
     pub fn settings(&self, mut base: RoutingSettings) -> RoutingSettings {
         base.strategy = super::RouteStrategy::from_id(&self.strategy);
         base.sticky = super::StickyMode::from_id(&self.sticky);

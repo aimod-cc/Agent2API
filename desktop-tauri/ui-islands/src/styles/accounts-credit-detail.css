@@ -1,0 +1,342 @@
+/* 积分明细弹层：B1 标签流水（无按期过期的提供商）与 B2 日期时间轴（按期过期的积分包提供商） */
+
+.cd-pop-shell {
+  padding: 12px 14px 10px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.cd-pop-foot {
+  margin: 8px -14px -10px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--hairline);
+  background: var(--surface-2);
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+/* ─── B1：标签流水与简洁明细 ─── */
+.cd-b1-hero {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+  border: 1px solid var(--hairline);
+}
+
+.cd-b1-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cd-b1-label {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.cd-b1-hero-val {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.cd-b1-num {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ok);
+}
+
+.cd-b1-unit {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.cd-b1-net {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.cd-b1-net .is-in { color: var(--ok); }
+.cd-b1-net .is-sep { color: var(--text-3); opacity: 0.55; }
+.cd-b1-net .is-out { color: var(--text-3); }
+
+.cd-group-count {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.cd-b1-list {
+  max-height: 272px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-right: -6px;
+  padding-right: 6px;
+}
+
+.cd-b1-row {
+  padding: 8px 0;
+}
+
+.cd-b1-row + .cd-b1-row {
+  border-top: 1px solid var(--hairline);
+}
+
+.cd-b1-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cd-b1-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cd-cat-pill {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.cd-cat-pill.is-in {
+  background: var(--primary-soft);
+  color: var(--primary-fg);
+}
+
+.cd-cat-pill.is-out {
+  background: var(--surface-inset);
+  color: var(--text-3);
+}
+
+.cd-b1-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cd-amount-pill {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cd-amount-pill.is-in {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.cd-amount-pill.is-out {
+  background: var(--surface-inset);
+  color: var(--text-2);
+}
+
+.cd-b1-row-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.cd-expire-chip {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.cd-expire-chip.is-past {
+  color: var(--warn);
+}
+
+/* ─── B2：日期时间轴（有到期时间的积分包提供商）─── */
+.cd-b2-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.cd-b2-label {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.cd-b2-total {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ok);
+}
+
+.cd-b2-total small {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.cd-b2-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.cd-b2-meta .is-warn { color: var(--warn); }
+.cd-b2-meta .is-today { color: var(--danger); }
+
+.cd-b2-scroll {
+  max-height: 292px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-right: -6px;
+  padding: 8px 6px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cd-b2-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.cd-b2-day-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.cd-b2-day-sum {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ok);
+  white-space: nowrap;
+}
+
+.cd-b2-timeline {
+  position: relative;
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.cd-b2-timeline::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--hairline);
+}
+
+.cd-b2-item {
+  position: relative;
+}
+
+.cd-b2-dot {
+  position: absolute;
+  left: -13px;
+  top: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--surface-raised);
+  background: var(--ok);
+}
+
+.cd-b2-dot.warn { background: var(--warn); }
+.cd-b2-dot.bad { background: var(--danger); }
+.cd-b2-dot.muted { background: var(--text-3); }
+
+.cd-b2-item-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cd-b2-clock {
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.cd-b2-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cd-b2-val {
+  flex: 0 0 auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cd-b2-val.ok { color: var(--ok); }
+.cd-b2-val.warn { color: var(--warn); }
+.cd-b2-val.bad { color: var(--danger); }
+.cd-b2-val.muted { color: var(--text-3); font-weight: 500; }
+
+.cd-b2-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.cd-pop-shell .usage-pop-spent {
+  margin-top: 8px;
+}
+
+.cd-pop-shell .usage-pop-spent-head {
+  width: 100%;
+  margin: 6px 0 0;
+  padding: 6px 10px;
+  border-radius: var(--r-xs);
+}

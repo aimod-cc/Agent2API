@@ -49,6 +49,12 @@ export function phaseLabelOf(entry: unknown): string {
   return phase ? PHASES[phase].label : PHASE_FALLBACK_LABEL
 }
 
+/** 阶段悬停说明（用于状态圆点行 title） */
+export function phaseTitleOf(entry: unknown): string {
+  const phase = phaseOf(entry)
+  return PHASE_TITLES[phase] || PHASE_TITLES['']
+}
+
 /**
  * 阶段耗时 → 展示文案（N秒 / N分M秒，与「用时」列同族）。
  *
@@ -69,7 +75,7 @@ export function phaseElapsedText(ms: unknown): string {
  * 当前阶段计时的读数（毫秒），取不到给 null。优先用服务端现算的 `phaseElapsedMs`（与库里的
  * 阶段起点同一时钟，浏览器时钟偏了也不会离谱）；老响应没有该字段时用 phaseStartedAt 本地减一次。
  */
-function phaseElapsedMsOf(entry: unknown): number | null {
+export function phaseElapsedMsOf(entry: unknown): number | null {
   const raw: unknown = (entry as RequestEntry | null)?.phaseElapsedMs
   if (raw !== null && raw !== undefined && raw !== '') {
     const server = Number(raw)

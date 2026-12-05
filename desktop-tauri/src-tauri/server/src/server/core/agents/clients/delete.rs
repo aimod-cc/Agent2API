@@ -127,6 +127,9 @@ pub(super) fn plan(def: &ClientDef, path: &Path, profile: &Profile) -> Result<Pl
                 extra.push(env);
             }
         }
+        "vscode-copilot" => {
+            super::vscode::delete(&mut value, id);
+        }
         _ => return Err("这个客户端暂不支持删除原生配置".into()),
     }
     change.after = Some(files::render(def.format, &original, &value)?);

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, InputGroup, InputGroupAddon, InputGroupInput, Label, Spinner, confirmDialog } from '@ui'
+import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, Label, SearchInput, Spinner, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import { displayNameOf, providerOf } from './accounts-domain'
 import { RoutingDragOverlay, reorderRoute, useRoutingDrag, type RoutingDrop } from './routing-drag'
@@ -173,8 +173,13 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
         ] : [{ label: t('全部移出'), disabled: locked || !participating.length, onClick: () => void removeAll() }]} />
       </div>
     </div>
-    <InputGroup className='routing-config-search'><InputGroupInput value={search} placeholder={t('搜索提供商或账号')} aria-label={t('搜索提供商或账号')}
-      onChange={event => setSearch(event.currentTarget.value)} /><InputGroupAddon><RouteIcon name='search' size={14} /></InputGroupAddon></InputGroup>
+    <SearchInput
+      className='routing-config-search'
+      value={search}
+      placeholder={t('搜索提供商或账号')}
+      aria-label={t('搜索提供商或账号')}
+      onValueChange={setSearch}
+    />
     <p className='routing-groups-hint'>{t('拖动把手或按 Alt + 方向键调整顺序，更多操作在右侧菜单。')}</p>
     <RoutingRefreshError error={live.error} onRetry={live.refresh} />
     <div className='routing-config-listcol' data-route-scroll aria-busy={modelFilter.loading}>

@@ -45,6 +45,9 @@
 pub fn shim_js() -> &'static str {
     r#"(function () {
   'use strict';
+  // 桌面远端模式只借用浏览器端登录和文件流程；传输与凭证仍由绑定目标的桌面壳管理。
+  var desktop = window.workbuddyDesktop && window.workbuddyDesktop.target ? window.workbuddyDesktop : null;
+  var gatewayLocation = desktop ? new URL(desktop.target.base) : window.location;
 
   // ── 清掉登录页转来的放行标记（`?from=login`）─────────────
   // 服务端在 `/` 上会拦「会话无效的导航」并送回登录页（见
@@ -465,23 +468,23 @@ pub fn shim_js() -> &'static str {
   // （链接是面板自己拼的，用户没改过任何参数），所以在发起登录前先按同一
   // 口径检查面板地址，不满足就弹指引拦下，不送用户去授权页吃那句报错。
   function raccoonCallbackOriginProblem() {
-    var hostname = window.location.hostname;
-    var port = String(window.location.port || '');
+    var hostname = gatewayLocation.hostname;
+    var port = String(gatewayLocation.port || '');
     var loopback = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]';
-    if (window.location.protocol === 'http:' && loopback && port !== '') return null;
+    if (gatewayLocation.protocol === 'http:' && loopback && port !== '') return null;
     var reason;
-    if (window.location.protocol !== 'http:') {
+    if (gatewayLocation.protocol !== 'http:') {
       reason = '小浣熊授权页只接受 http:// 的回调地址，当前面板以 '
-        + window.location.protocol + ' 访问';
+        + gatewayLocation.protocol + ' 访问';
     } else if (!loopback) {
       reason = '小浣熊授权页只接受 127.0.0.1 / localhost 的回调地址，当前面板主机是 ' + hostname;
     } else {
       reason = '小浣熊授权页要求回调地址带显式端口，当前面板地址未带（默认端口访问）';
     }
-    var displayPort = port || (window.location.protocol === 'https:' ? '443' : '80');
+    var displayPort = port || (gatewayLocation.protocol === 'https:' ? '443' : '80');
     var html = '<div style="margin-bottom:10px;">小浣熊官方授权页只接受<strong>浏览器本机的回环地址</strong>'
       + '（127.0.0.1 / localhost，http 且带端口）作为登录回调；当前面板地址是 <code>'
-      + escapeHtml(window.location.origin) + '</code>，继续发起只会看到「授权链接无效」。</div>'
+      + escapeHtml(gatewayLocation.origin) + '</code>，继续发起只会看到「授权链接无效」。</div>'
       + '<div style="margin-bottom:6px;">可行的做法：</div>'
       + '<div style="margin-bottom:6px;">① 在打开面板的这台电脑上，改用 <code>http://localhost:'
       + escapeHtml(displayPort) + '</code> 访问面板后再登录；面板部署在别的机器时，先做端口转发'
@@ -508,12 +511,12 @@ pub fn shim_js() -> &'static str {
     if (problem) throw new Error(problem.reason);
     var authorizeUrl;
     try {
-      authorizeUrl = new URL(authUrl, window.location.href);
+      authorizeUrl = new URL(authUrl, gatewayLocation.href);
     } catch (error) {
       throw new Error('小浣熊授权地址无效，无法建立远程回调');
     }
     // 通用中转路由：网关只把查询串转给插件，参数名与协议形态由插件解释
-    var callbackUrl = new URL('/api/session/login/remote-callback', window.location.origin);
+    var callbackUrl = new URL('/api/session/login/remote-callback', gatewayLocation.origin);
     callbackUrl.searchParams.set('state', state);
     authorizeUrl.searchParams.set('login_source', 'web');
     authorizeUrl.searchParams.set('redirect', callbackUrl.toString());
@@ -693,6 +696,19 @@ pub fn shim_js() -> &'static str {
     return new Error(String(failure == null ? '操作失败' : failure));
   }
 
+  function emitNetworkStatus(ok, reason) {
+    try {
+      window.dispatchEvent(new CustomEvent('wb:network-status', {
+        detail: { ok: ok === true, reason: reason || '' },
+      }));
+    } catch (e) { /* 忽略 */ }
+  }
+  function isGatewayProxyError(status, text) {
+    if (status !== 502 && status !== 503 && status !== 504) return false;
+    if (!text || !text.trim()) return true;
+    try { JSON.parse(text); return false; } catch (e) { return true; }
+  }
+
   // ── HTTP 调用：信封解包与桌面 gateway::unwrap_envelope 对齐 ──
   async function httpCall(method, path, body, retried, selectedKey) {
     var loginOwner = currentFlow;
@@ -700,7 +716,7 @@ pub fn shim_js() -> &'static str {
     // 到期前先把令牌换掉：这一步让「access 过期 → 401 → 续期」不再发生，
     // 也就没有那条每 2 小时一次的 401（见 `ensureFreshSession`）。
     // 只在首轮做：重试那一趟（retried=true）刚刚续过期，再判一次纯属多余。
-    if (!retried) await ensureFreshSession();
+    if (!desktop && !retried) await ensureFreshSession();
     var requestMethod = String(method).toUpperCase();
     var requestPath = '';
     try { requestPath = new URL(path, window.location.href).pathname; } catch (e) { /* 交给原请求处理无效路径 */ }
@@ -727,6 +743,12 @@ pub fn shim_js() -> &'static str {
       checkManagedFlow(loginOwner, requestPath === '/api/session/login/cancel');
       if (requestPath === '/api/session/login/interaction' && (loginOwner.readOnlyOnly || loginOwner.saved === null
         || loginOwner.saved === true || loginOwner.phase !== 'waiting')) throw new Error(MANAGED_SAVE_UNKNOWN);
+    }
+    if (desktop) {
+      var data = await desktop.remoteRequest(method, path, body, selectedKey);
+      if (requestGeneration !== managementGeneration && (noAuthReplay || managedRead)) throw new Error('管理会话已变化，请重新操作');
+      if (loginOwner && loginOwner.managed && requestPath.indexOf('/api/session/login/') === 0) checkManagedFlow(loginOwner, requestPath === '/api/session/login/cancel');
+      return data;
     }
     var headers = { 'Accept': 'application/json' };
     if (apiKey) headers['x-api-key'] = apiKey;
@@ -755,9 +777,16 @@ pub fn shim_js() -> &'static str {
     try {
       response = await fetch(path, init);
     } catch (error) {
-      throw new Error('无法连接网关：' + (error && error.message ? error.message : error));
+      var netMsg = '无法连接网关：' + (error && error.message ? error.message : error);
+      emitNetworkStatus(false, netMsg);
+      throw new Error(netMsg);
     }
     var text = await response.text();
+    if (isGatewayProxyError(response.status, text)) {
+      var proxyMsg = '网关服务暂不可用（HTTP ' + response.status + '）';
+      emitNetworkStatus(false, proxyMsg);
+      throw new Error(proxyMsg);
+    }
     if (requestGeneration !== managementGeneration && (noAuthReplay || managedRead)) {
       throw new Error('管理会话已变化，本次请求未重发，请重新读取状态。');
     }
@@ -793,6 +822,7 @@ pub fn shim_js() -> &'static str {
     try { payload = JSON.parse(text); } catch (e) {
       throw new Error(text.trim() || '本地代理返回了空响应（HTTP ' + response.status + '）');
     }
+    emitNetworkStatus(true);
     var ok = response.status >= 200 && response.status < 300;
     var success = typeof payload.success === 'boolean' ? payload.success : undefined;
     if (!ok || success === false) {
@@ -1149,7 +1179,7 @@ pub fn shim_js() -> &'static str {
     loginActive = true;
     loginProvider = provider;
     emitLogin();
-    if (!dynamic) {
+    if (!dynamic && !desktop) {
       try {
         popup = window.open('about:blank', 'a2a-login');
         if (popup) popup.opener = null;
@@ -1218,6 +1248,9 @@ pub fn shim_js() -> &'static str {
         flow.authUrl = authUrl;
         if (config.autoOpenBrowser === false) {
           flow.browserOpened = false;
+        } else if (desktop) {
+          await desktop.openReleasePage(authUrl);
+          flow.browserOpened = true;
         } else if (popup && !popup.closed) {
           popup.location.href = authUrl;
           flow.browserOpened = true;
@@ -1313,8 +1346,32 @@ pub fn shim_js() -> &'static str {
     },
     update_progress: function () { return call('GET', '/api/update/progress'); },
     cancel_update: function () { return call('POST', '/api/update/cancel', {}); },
-    backend_status: function () {
-      return Promise.resolve({ ready: true, port: null, portFromEnv: false, failure: null });
+    backend_status: async function () {
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = controller ? setTimeout(function () { controller.abort(); }, 4000) : null;
+      try {
+        var resp = await fetch('/health', {
+          cache: 'no-store',
+          headers: { 'Accept': 'application/json' },
+          signal: controller ? controller.signal : undefined,
+        });
+        if (!resp.ok) {
+          emitNetworkStatus(false, 'HTTP ' + resp.status);
+          return { ready: false, phase: 'offline', port: null, portFromEnv: false, failure: null };
+        }
+        var payload = await resp.json().catch(function () { return null; });
+        if (!payload || typeof payload.status !== 'string') {
+          emitNetworkStatus(false, '健康检查响应异常');
+          return { ready: false, phase: 'offline', port: null, portFromEnv: false, failure: null };
+        }
+        emitNetworkStatus(true);
+        return { ready: true, phase: 'ready', port: null, portFromEnv: false, failure: null };
+      } catch (error) {
+        emitNetworkStatus(false, error && error.message ? error.message : '无法连接网关');
+        return { ready: false, phase: 'offline', port: null, portFromEnv: false, failure: null };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
     },
     port_occupant: function () { return Promise.resolve(null); },
     get_app_settings: function () {
@@ -1339,7 +1396,7 @@ pub fn shim_js() -> &'static str {
   /** 网页端的「文件对话框」：拉成 Blob 触发浏览器下载 */
   async function downloadFile(method, path, filename) {
     var headers = authHeaders({ 'Accept': '*/*' });
-    var response = await fetch(path, { method: method, headers: headers });
+    var response = await fetchAuthed(path, function () { return { method: method, headers: headers }; });
     if (!response.ok) throw new Error('导出失败（HTTP ' + response.status + '）');
     var blob = await response.blob();
     // 管理 API 的响应带 { success, data } 信封：落盘前剥掉，存 data 本体 ——
@@ -1415,9 +1472,30 @@ pub fn shim_js() -> &'static str {
    * 401 的响应体很小（错误 JSON），`clone()` 读它不影响后续正常路径。
    */
   async function fetchAuthed(path, buildInit, retried) {
+    if (desktop) {
+      var init = buildInit();
+      // 整库走桌面文件对话框；日志和账号下载与对话流走同一条原生连接。
+      return desktop.remoteFetch(path, { method: init.method || 'GET' });
+    }
     // 与 httpCall 同一取向：到期前先续期，别让这条非 JSON 请求去撞 401
     if (!retried) await ensureFreshSession();
-    var response = await fetch(path, buildInit());
+    var response;
+    try {
+      response = await fetch(path, buildInit());
+    } catch (error) {
+      emitNetworkStatus(false, error && error.message ? error.message : '无法连接网关');
+      throw error;
+    }
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      var rawProxyText = await response.clone().text().catch(function () { return ''; });
+      if (isGatewayProxyError(response.status, rawProxyText)) {
+        emitNetworkStatus(false, 'HTTP ' + response.status);
+      } else {
+        emitNetworkStatus(true);
+      }
+    } else {
+      emitNetworkStatus(true);
+    }
     if (response.status !== 401 || retried) return response;
     var probe = null;
     try { probe = JSON.parse(await response.clone().text()); } catch (e) { /* 非 JSON */ }
@@ -1706,7 +1784,7 @@ pub fn shim_js() -> &'static str {
   // ── 装配对外接口 ─────────────────────────────────────────
   // __TAURI_INTERNALS__ 先装：界面里两处直接 internals.invoke('api_request')
   // （sms-login 的兜底与添加账号的 postAccount）依赖它存在。
-  window.__TAURI_INTERNALS__ = {
+  if (!desktop) window.__TAURI_INTERNALS__ = {
     invoke: function (command, args) {
       return invokeShell(command, args).catch(asError).then(function (value) {
         if (value instanceof Error) throw value;
@@ -1719,7 +1797,7 @@ pub fn shim_js() -> &'static str {
     },
   };
 
-  window.workbuddyDesktop = {
+  var webApi = {
     // 平台标识：界面据此裁剪本机功能（导入桌面端登录态等在 web 下隐藏）
     platform: 'web',
 
@@ -1737,13 +1815,14 @@ pub fn shim_js() -> &'static str {
         flow.methodIndex = options.methodIndex;
         flow.requestId = typeof options.requestId === 'string' ? options.requestId.trim() : '';
         flow.method = await selectedLoginMethod(target, options);
+        if (desktop && flow.method.localOnly) throw new Error('此登录方式仅适用于本机网关');
         if (flow.canceled) throw canceledError();
         if (target === 'raccoon') {
           var problem = raccoonCallbackOriginProblem();
           if (problem) await reportRaccoonCallbackProblem(problem);
         }
         var body = { provider: target, mode: 'external', methodIndex: options.methodIndex, locale: options.locale || 'zh-CN' };
-        if (target === 'raccoon') body.callbackOrigin = window.location.origin;
+        if (target === 'raccoon') body.callbackOrigin = gatewayLocation.origin;
         if (flow.requestId) body.requestId = flow.requestId;
         if (Object.prototype.hasOwnProperty.call(options, 'inputs')) body.inputs = options.inputs;
         if (Object.prototype.hasOwnProperty.call(options, 'proxy')) body.proxy = options.proxy;
@@ -2110,7 +2189,7 @@ pub fn shim_js() -> &'static str {
     getAllBalances: function (id) {
       return call('GET', '/api/accounts/usage' + (id ? '?id=' + encodeURIComponent(id) : ''));
     },
-    startBalanceQuery: function (id, replace) { return call('POST', '/api/accounts/usage/start', { id: id || null, replace: replace === true }); },
+    startBalanceQuery: function (target, replace) { return Array.isArray(target) ? call('POST', '/api/accounts/usage/start', { ids: target, replace: replace === true }) : call('POST', '/api/accounts/usage/start', { id: target || null, replace: replace === true }); },
     cancelBalanceQuery: function (id, requestId) { return call('POST', '/api/accounts/usage/cancel', { id: id, requestId: requestId }); },
     getBalancesSnapshot: function (ids) { return Array.isArray(ids) ? call('POST', '/api/accounts/usage/snapshot', { ids: ids }) : call('GET', '/api/accounts/usage/snapshot'); },
     getAccountConnections: function () { return call('GET', '/api/accounts/connections'); },
@@ -2655,7 +2734,9 @@ pub fn shim_js() -> &'static str {
       return Promise.reject(new Error(SHELL_UNAVAILABLE + '：浏览器里没有应用窗口'));
     },
     windowIsMaximized: function () { return Promise.resolve(false); },
+    windowIsHidden: function () { return Promise.resolve(false); },
     onWindowResize: function () { return function () {}; },
+    onWindowVisibilityChange: function () { return function () {}; },
 
     // ── 应用设置与账号导入导出 ──
     getAppSettings: function () { return invokeShell('get_app_settings'); },
@@ -2693,6 +2774,12 @@ pub fn shim_js() -> &'static str {
     saveModelPricing: function (payload) { return call('PUT', '/api/model-pricing', payload || {}); },
     refreshFxRate: function () { return call('POST', '/api/model-pricing/fx/refresh', {}); },
   };
+
+  if (desktop) {
+    ['startLogin', 'startAutoclawOauthLogin', 'cancelLogin', 'getLoginState', 'onLoginState', 'onLoginProgress',
+      'exportLogs', 'exportAccounts', 'exportAccountFiles', 'importAccounts',
+      'getSystemInfo', 'cloudSyncUpload', 'cloudSyncDownload', 'importCloudSyncKey'].forEach(function (name) { desktop[name] = webApi[name]; });
+  } else { window.workbuddyDesktop = webApi; }
 
   // 把筛选条件转成查询串（与桌面 bridge 的 toQuery 同语义：空值跳过）
   function toQuery(query) {

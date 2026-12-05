@@ -119,6 +119,7 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
         let search = matches_query(account, &keyword, feature, query.mobile);
         if query.mobile && search {
             increment(&mut mobile_counts["status"], "all");
+            increment(&mut mobile_counts["status"], if enabled { "enabled" } else { "disabled" });
             if enabled && is_limited { increment(&mut mobile_counts["status"], "limited"); }
             if account["needsRelogin"] == true { increment(&mut mobile_counts["status"], "relogin"); }
             if expired { increment(&mut mobile_counts["status"], "expired"); }
@@ -168,6 +169,8 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
         let provider = group["provider"].as_str().unwrap_or("").to_string();
         let members = balance_groups.get(provider.as_str()).map(Vec::as_slice).unwrap_or(&[]);
         group["balance"] = balance_cache::summary(&provider, members, &usage, query.group_total_filtered, now, query.utc_offset_minutes);
+        let member_ids: Vec<&str> = members.iter().filter_map(|account| routing::account_id(account)).collect();
+        group["dailyBurn"] = super::daily_credit_burn::group_summary(&member_ids, now);
     }
     let display = matched.iter().copied().filter(|account| !query.collapsed.iter().any(|id| id == routing::provider_of(account))).collect::<Vec<_>>();
     snapshot["matchedIds"] = json!(matched.iter().filter_map(|account| routing::account_id(account)).collect::<Vec<_>>());
@@ -175,16 +178,35 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
     let display_total = display.len();
     let size = query.page_size.clamp(1, 200);
     let offset = if display_total == 0 { 0 } else { query.offset.min((display_total - 1) / size * size) };
-    snapshot["accounts"] = if query.metadata_only { json!([]) } else { json!(display.into_iter().skip(offset).take(size).map(|account| {
+    let page_accounts: Vec<&Value> = if query.metadata_only {
+        Vec::new()
+    } else {
+        display.into_iter().skip(offset).take(size).collect()
+    };
+    let antigravity_local_active = if !query.mobile
+        && crate::server::core::update::desktop_shell()
+        && page_accounts
+            .iter()
+            .any(|account| routing::provider_of(account) == "antigravity")
+    {
+        plugin_host::wasm::antigravity_acp::detect_local_active_accounts(store)
+    } else {
+        HashMap::new()
+    };
+    snapshot["accounts"] = json!(page_accounts.into_iter().map(|account| {
         let mut account = super::account_store::policy_cooldown_view::decorate_with_cooldowns(
             super::account_store::refresh_public_account(account), &cooldowns, "", now,
         );
-        if let Some(limited) = list_limited.get(routing::account_id(&account).unwrap_or("")) {
+        let id = routing::account_id(&account).unwrap_or("").to_string();
+        if let Some(limited) = list_limited.get(&id) {
             account["listLimited"] = json!(limited);
+        }
+        if let Some(clients) = antigravity_local_active.get(&id).filter(|list| !list.is_empty()) {
+            account["localActiveClients"] = json!(clients);
         }
         account["detailsLoaded"] = Value::Bool(true);
         account
-    }).collect::<Vec<_>>()) };
+    }).collect::<Vec<_>>());
     snapshot["summary"] = json!(summary);
     snapshot["groups"] = json!(groups);
     snapshot["counts"] = if query.mobile { mobile_counts } else { counts };
@@ -260,10 +282,7 @@ fn usage_state(account: &Value, record: Option<&usage_records::UsageRecord>) -> 
     match record {
         Some(record) if record.error.is_some() => {
             if super::usage_query::is_verification_required(record.code.as_deref()) { "verification" }
-            else if matches!(
-                record.code.as_deref(),
-                Some("usage_not_configured" | "usage_unavailable" | "account_origin_authorization_required" | "account_origin_proxy_unsupported")
-            ) { "unqueried" }
+            else if super::usage_query::is_usage_notice_code(record.code.as_deref()) { "unqueried" }
             else { "failed" }
         }
         Some(record) if record.usage.is_some() => "has",

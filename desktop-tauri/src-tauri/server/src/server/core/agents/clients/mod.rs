@@ -13,6 +13,7 @@ mod gemini;
 mod kimi;
 mod opencode;
 mod readonly;
+mod vscode;
 mod workbuddy;
 mod zcode;
 mod zcode_models;
@@ -46,6 +47,7 @@ pub fn read(def: &ClientDef, path: &Path, value: &Value) -> Result<Vec<Profile>,
         "zed" => zed::read(value),
         "crush" => crush::read_effective(path, value),
         "dsh" => dsh::read(path, value),
+        "vscode-copilot" => vscode::read(value),
         "qoder" | "cursor-cli" => readonly::read(def, value),
         _ => Err("没有经过验证的客户端适配器".into()),
     }
@@ -58,7 +60,7 @@ pub fn plan(
     operation: &str,
     port: u16,
 ) -> Result<Plan, String> {
-    super::validate::profile(def, profile)?;
+    super::validate::profile_at(def, Some(path), profile)?;
     super::validate::require_gateway_url(profile, port)?;
     if !def.writable {
         return Err(def.note.into());
@@ -83,13 +85,14 @@ pub fn plan(
     }
     let mut change = Change::load(path.to_path_buf())?;
     let original = files::text(change.before.as_deref())?;
-    let mut value = if def.id == "workbuddy" && original.trim().is_empty() {
+    let mut value = if matches!(def.id, "workbuddy" | "vscode-copilot") && original.trim().is_empty() {
         json!([])
     } else {
         files::parse(def.format, &original)?
     };
     let mut warnings = vec![def.note.into()];
     let mut extra = Vec::new();
+    let mut resolved_source_id: Option<String> = None;
     match def.id {
         "claude-code" => claude::write(&mut value, profile, &mut warnings)?,
         "codex" => extra = codex::write(path, &mut value, profile, operation, &mut warnings)?,
@@ -102,21 +105,20 @@ pub fn plan(
         "zed" => zed::write(&mut value, profile, operation, &mut warnings)?,
         "crush" => extra = crush::write(path, &mut value, profile, operation)?,
         "dsh" => extra = dsh::write(path, &mut value, profile, operation, &mut warnings)?,
+        "vscode-copilot" => {
+            resolved_source_id = Some(vscode::write(&mut value, profile)?);
+        }
         _ => return Err("这个客户端当前仅支持读取".into()),
-    }
-    let mut writable_fields = super::model_config::declared_fields(def, path);
-    if def.id == "kimi-code" && profile.protocol != "anthropic" {
-        if let Some(fields) = writable_fields.as_array_mut() { fields.retain(|field| field != "maxOutputTokens"); }
     }
     let unrepresented = profile.models.iter().any(|model| [
         ("contextWindow", model.context_window.is_some()), ("maxOutputTokens", model.max_output_tokens.is_some()),
         ("supportsTools", model.supports_tools.is_some()), ("supportsImages", model.supports_images.is_some()),
         ("supportsVideo", model.supports_video.is_some()), ("supportsReasoning", model.supports_reasoning.is_some()),
-    ].iter().any(|(key, present)| *present && !writable_fields.as_array().is_some_and(|fields| fields.iter().any(|field| field == key))));
+    ].iter().any(|(key, present)| *present && !super::model_config::supports_field(def, Some(path), &profile.protocol, key)));
     if unrepresented {
         warnings.push("模型能力来自网关目录；此客户端没有对应配置项的能力不会写入，其余字段按模型分别保存。".into());
     }
-    change.after = Some(if def.id == "workbuddy" && original.trim().is_empty() {
+    change.after = Some(if matches!(def.id, "workbuddy" | "vscode-copilot") && original.trim().is_empty() {
         serde_json::to_vec_pretty(&value).map_err(|e| format!("生成模型数组失败: {e}"))?
     } else {
         files::render(def.format, &original, &value)?
@@ -126,10 +128,14 @@ pub fn plan(
     for change in &changes {
         change.check()?;
     }
+    let mut planned_profile = profile.clone();
+    if let Some(source_id) = resolved_source_id {
+        planned_profile.native.source_id = source_id;
+    }
     let mut plan = Plan {
         changes,
         warnings,
-        profile: profile.clone(),
+        profile: planned_profile,
         operation: operation.into(),
     };
     edit::sync_cached_config(def, path, &mut plan, profile)?;
@@ -137,17 +143,27 @@ pub fn plan(
 }
 
 pub fn equivalent(def: &ClientDef, path: &Path, saved: &Profile, live: &Profile) -> bool {
-    let fields = super::model_config::declared_fields(def, path);
-    let supports = |key: &str| fields.as_array().is_some_and(|fields| fields.iter().any(|field| field == key))
-        && !(def.id == "kimi-code" && key == "maxOutputTokens" && saved.protocol != "anthropic");
+    let supports = |key: &str| super::model_config::supports_field(def, Some(path), &saved.protocol, key);
     let capability_matches = |key: &str, expected: Option<bool>, current: Option<bool>| {
         !supports(key) || expected.is_none() || (def.id == "kimi-code" && expected == Some(false)) || expected == current
     };
     let per_model_effort = saved.models.iter().any(|model| !model.effort.is_empty() && model.effort != "default");
     let base = |url: &str| {
-        url.trim_end_matches('/')
-            .trim_end_matches("/chat/completions")
-            .to_string()
+        let trimmed = url
+            .trim_end_matches('/')
+            .trim_end_matches("/chat/completions");
+        if def.id == "vscode-copilot" {
+            let trimmed = trimmed
+                .trim_end_matches("/responses")
+                .trim_end_matches("/messages");
+            if saved.protocol == "anthropic" {
+                trimmed.trim_end_matches("/v1").to_string()
+            } else {
+                trimmed.to_string()
+            }
+        } else {
+            trimmed.to_string()
+        }
     };
     if base(&saved.base_url) != base(&live.base_url) || saved.protocol != live.protocol {
         return false;
@@ -158,8 +174,12 @@ pub fn equivalent(def: &ClientDef, path: &Path, saved: &Profile, live: &Profile)
     if def.behavior == "single" && saved.model != live.model {
         return false;
     }
-    if matches!(def.id, "zcode" | "opencode" | "kimi-code" | "zed" | "crush" | "dsh") {
-        let target = native_id(saved);
+    if matches!(def.id, "zcode" | "opencode" | "kimi-code" | "zed" | "crush" | "dsh" | "vscode-copilot") {
+        let target = if def.id == "vscode-copilot" && saved.native.source_id.is_empty() {
+            saved.name.trim().to_string()
+        } else {
+            native_id(saved)
+        };
         if !live.native.source_id.is_empty() && live.native.source_id != target {
             return false;
         }

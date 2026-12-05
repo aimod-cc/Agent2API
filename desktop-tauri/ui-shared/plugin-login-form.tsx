@@ -9,11 +9,17 @@ import { t } from '../ui-kit/src/i18n'
 import {
   promptEnabled, promptValue, type Method, type Prompt,
 } from '../ui-islands/src/islands/add-account-dynamic-fields'
-import { PluginCredentialFile, type CredentialUploadItem } from './plugin-credential-file'
-import { SecretTextarea } from './plugin-secret-textarea'
+import {
+  effectiveCredentialFile,
+  isKeyPairPemPrompt,
+  multilineLoginPrompt,
+  PluginCredentialFile,
+  type CredentialUploadItem,
+} from './plugin-credential-file'
 import './plugin-login-form.css'
 
 export { SecretTextarea } from './plugin-secret-textarea'
+export { multilineLoginPrompt } from './plugin-credential-file'
 
 export function loginMethodTitle(method: Method): string {
   return method.label
@@ -40,11 +46,6 @@ export function PluginLoginMethodPicker({ methods, value, onChange, disabled, la
   </div>
 }
 
-export function multilineLoginPrompt(prompt: Pick<Prompt, 'key' | 'type' | 'label'>): boolean {
-  return prompt.type === 'text' && (/json|cookie|credential|private.?key|pem|snapshot/i.test(prompt.key)
-    || /JSON|Cookie|PEM/i.test(prompt.label))
-}
-
 export function PluginLoginFields({ method, values, onChange, prefix, disabled, prompts = method.prompts, uploads, onUploads, onReading }: {
   method: Method
   values: Record<string, string>
@@ -56,18 +57,27 @@ export function PluginLoginFields({ method, values, onChange, prefix, disabled, 
   onUploads?(value: CredentialUploadItem[]): void
   onReading?(value: boolean): void
 }): React.ReactElement {
+  const primaryFile = effectiveCredentialFile(method)
   return <div className='plugin-login-fields'>{prompts.map((prompt, index) => {
     if (!promptEnabled(prompt, method, values)) return null
     const id = `${prefix}-prompt-${index}-${prompt.key}`
     const value = promptValue(prompt, values)
     const label = <>{prompt.label}{prompt.optional ? <span className='plugin-login-optional'>{t('可选')}</span> : null}</>
-    if (method.file?.field === prompt.key) return <PluginCredentialFile key={`${method.id}:${prompt.key}`}
-      spec={method.file} value={value} uploads={uploads} disabled={disabled} onChange={value => onChange(prompt.key, value)}
+    if (primaryFile && primaryFile.field === prompt.key) return <PluginCredentialFile key={`${method.id}:${prompt.key}`}
+      id={id} label={label} spec={primaryFile} placeholder={prompt.placeholder} secret={prompt.secret} resetKey={method.id}
+      value={value} uploads={uploads} disabled={disabled} onChange={value => onChange(prompt.key, value)}
       onUploads={value => onUploads?.(value)} onReading={value => onReading?.(value)} />
-    if (multilineLoginPrompt(prompt)) return <SecretTextarea key={`${method.id}:${prompt.key}`} id={id} label={label}
-      secret={prompt.secret} resetKey={method.id} rows={5} maxLength={262144} value={value} disabled={disabled}
-      autoComplete='off' autoCapitalize='none' spellCheck={false} placeholder={prompt.placeholder}
-      onChange={event => onChange(prompt.key, event.currentTarget.value)} />
+    if (multilineLoginPrompt(prompt)) return <PluginCredentialFile key={`${method.id}:${prompt.key}`}
+      id={id} label={label}
+      spec={{
+        field: prompt.key,
+        accept: isKeyPairPemPrompt(prompt) ? '.pem,.key,.pub,.txt' : '.json,.info,.txt',
+        maxBytes: 262144,
+        binary: false,
+      }}
+      placeholder={prompt.placeholder} secret={prompt.secret} resetKey={method.id} multiple={false}
+      value={value} disabled={disabled} onChange={value => onChange(prompt.key, value)}
+      onReading={value => onReading?.(value)} />
     return <div key={`${method.id}:${prompt.key}`} className='plugin-login-field'>
       <Label htmlFor={id}>{label}</Label>
       {prompt.type === 'select' ? <SearchableSelect id={id} className='plugin-login-select' value={value}

@@ -7,7 +7,7 @@
  */
 
 import * as React from 'react'
-import { Button, Empty, Input, InputGroup, InputGroupAddon, InputGroupInput, Popover, PopoverContent, PopoverTrigger, RadioGroup, RadioGroupItem, StatusDot, Textarea, cn } from '@ui'
+import { Button, Empty, Input, Popover, PopoverContent, PopoverTrigger, RadioGroup, RadioGroupItem, SearchInput, StatusDot, Textarea, cn } from '@ui'
 import { t } from '../i18n'
 import { selectedModel, type ModelOption } from './assistant-models'
 import type { PermissionMode } from './assistant-state'
@@ -21,7 +21,6 @@ import {
   LayersIcon,
   MiniChevronIcon,
   PlusIcon,
-  SearchIcon,
   SendIcon,
   ShieldIcon,
   SlidersIcon,
@@ -308,11 +307,13 @@ export const AssistantComposer = React.memo(React.forwardRef<AssistantComposerHa
                     <Button size='default' variant='ghost' type='button' className='asst-back ml-auto' disabled={modelsLoading}
                       title={t('刷新列表')} aria-label={t('刷新列表')} onClick={onRefreshModels}>↻</Button>
                   </div>
-                  <InputGroup className='mb-1.5'>
-                    <InputGroupInput autoFocus value={keyword} placeholder={t('搜索模型…')}
-                      onChange={event => setKeyword(event.currentTarget.value)} />
-                    <InputGroupAddon><SearchIcon size={13} /></InputGroupAddon>
-                  </InputGroup>
+                  <SearchInput
+                    className='mb-1.5'
+                    autoFocus
+                    value={keyword}
+                    placeholder={t('搜索模型…')}
+                    onValueChange={setKeyword}
+                  />
                   <div className='asst-sub-list'>
                     {filteredModels.length === 0 ? (
                       <Empty className='asst-sub-empty'>

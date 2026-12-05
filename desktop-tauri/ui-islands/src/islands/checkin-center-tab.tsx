@@ -11,12 +11,13 @@ import {
 } from './checkin-types'
 import { CheckinUmid } from './checkin-umid'
 import { type PlansCounts } from './checkin-plans-section'
-import { BenefitsPanel } from './checkin-benefits-panel'
+import { BenefitsPanel, type BenefitsSlices } from './checkin-benefits-panel'
 import { ProviderRail, type ProviderOption } from './checkin-provider-rail'
 import { DailyAccountList } from './checkin-daily-panel'
 import { byStatus, filterOptions, type StatusFilter } from './checkin-shared'
 import { onboardingOf } from './checkin-onboarding'
 import { onboardingSummary } from './checkin-onboarding-cache'
+import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
 import { growthTaskCompleted, growthTaskRunnable } from '../../../ui-shared/checkin'
 import { accountCheckinStatus } from '../../../ui-shared/checkin-result'
@@ -211,14 +212,19 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
   const [benefitKind, setBenefitKind] = React.useState<BenefitKind>('all')
   // 活动福利的「已领 / 总数 / 可见数」由行内查询结果决定，所以由 PlansSection 上报
   const [plansCounts, setPlansCounts] = React.useState<PlansCounts>({
-    claimed: 0, total: 0, visible: 0, claimable: 0, busy: false, byProvider: {},
+    claimed: 0, total: 0, visible: 0, campaignVisible: 0, planVisible: 0, claimable: 0, busy: false, byProvider: {},
   })
+  const [plansReported, setPlansReported] = React.useState(false)
   const reportPlansCounts = React.useCallback((counts: PlansCounts) => {
+    setPlansReported(true)
     setPlansCounts(current => current.claimed === counts.claimed && current.total === counts.total
       && current.visible === counts.visible
+      && current.campaignVisible === counts.campaignVisible
+      && current.planVisible === counts.planVisible
       && current.claimable === counts.claimable && current.busy === counts.busy
       && JSON.stringify(current.byProvider) === JSON.stringify(counts.byProvider) ? current : counts)
   }, [])
+  const scrollRef = React.useRef<HTMLDivElement | null>(null)
   const filter = filters[section] ?? 'all'
   const rawProviderId = providerIds[section] ?? ''
   const setFilter = (next: StatusFilter) => setFilters(current => ({ ...current, [section]: next }))
@@ -381,6 +387,58 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
       ? t('今天还没有账号签到，切到「全部」看看哪些还没签。')
       : t('今天的账号都签完了。')
 
+  const dailyAccountCount = dutyEntries.reduce((sum, entry) => sum + entry.accounts.length, 0)
+  const dailyPaging = useClientPaging(dailyAccountCount, 'checkin-daily')
+  const pagedDutyEntries = (() => {
+    if (!dailyPaging.paged) return dutyEntries
+    const out: Array<{ group: typeof dutyEntries[number]['group']; accounts: typeof dutyEntries[number]['accounts']; continued?: boolean }> = []
+    let cursor = 0
+    for (const entry of dutyEntries) {
+      const from = Math.max(0, dailyPaging.rangeStart - 1 - cursor)
+      const to = Math.min(entry.accounts.length, dailyPaging.rangeEnd - cursor)
+      if (from < to) {
+        out.push({ group: entry.group, accounts: entry.accounts.slice(from, to), continued: from > 0 })
+      }
+      cursor += entry.accounts.length
+    }
+    return out
+  })()
+
+  const onboardingCount = showOnboarding ? onboardingRows.length : 0
+  const campaignVisibleCount = showActivity
+    ? (plansReported ? plansCounts.campaignVisible : scopedCampaigns.length)
+    : 0
+  const planVisibleCount = showActivity
+    ? (plansReported ? plansCounts.planVisible : scopedPlans.length)
+    : 0
+  const growthCount = showGrowth ? growthRows.length : 0
+  const benefitAccountCount = onboardingCount + campaignVisibleCount + planVisibleCount + growthCount
+  const benefitsPaging = useClientPaging(benefitAccountCount, 'checkin-benefits')
+  const benefitSlices: BenefitsSlices | undefined = benefitsPaging.paged ? (() => {
+    const winStart = Math.max(0, benefitsPaging.rangeStart - 1)
+    const winEnd = Math.max(winStart, benefitsPaging.rangeEnd)
+    const sliceOf = (offset: number, length: number) => {
+      const start = Math.max(0, Math.min(length, winStart - offset))
+      const end = Math.max(start, Math.min(length, winEnd - offset))
+      return { start, end }
+    }
+    const onboarding = sliceOf(0, onboardingCount)
+    const campaigns = sliceOf(onboardingCount, campaignVisibleCount)
+    const plans = sliceOf(onboardingCount + campaignVisibleCount, planVisibleCount)
+    const growth = sliceOf(onboardingCount + campaignVisibleCount + planVisibleCount, growthCount)
+    return { onboarding, campaigns, plans, growth }
+  })() : undefined
+
+  React.useEffect(() => {
+    dailyPaging.goto(1)
+  }, [providerIds.daily, filters.daily])
+  React.useEffect(() => {
+    benefitsPaging.goto(1)
+  }, [providerIds.benefits, filters.benefits, activeBenefitKind])
+  React.useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0
+  }, [section, providerId, filter, activeBenefitKind, dailyPaging.page, dailyPaging.size, benefitsPaging.page, benefitsPaging.size])
+
   const railVisible = railOptions.length > 0
 
   return (
@@ -468,10 +526,10 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
             })() : null}
 
             {/* 只有这一块滚动：页头、指标、分类与左栏都固定 */}
-            <div className="ck-task-scroll">
+            <div className="ck-task-scroll" ref={scrollRef}>
               {section === 'daily' ? (
                 <>
-                  <DailyAccountList entries={dutyEntries} showProvider={!providerId} />
+                  <DailyAccountList entries={pagedDutyEntries} showProvider={!providerId} />
                   <div className='px-4 pt-3'>
                     <CheckinPluginTasks center={center} provider={providerId} categories={['checkin']} />
                   </div>
@@ -490,15 +548,42 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
                   growthBusy={growthBusy}
                   plansCounts={plansCounts}
                   onPlansCountsChange={reportPlansCounts}
+                  slices={benefitSlices}
                 />
               )}
             </div>
 
-            <CardFooter className="ck-task-foot">
-              {section === 'daily'
-                ? t('单账号签到不受范围限制')
-                : t('点击账号行展开明细 · 资格、额度与有效期以官方返回为准，不会购买或订阅套餐')}
-            </CardFooter>
+            {section === 'daily' && dailyAccountCount > 0 ? (
+              <TableFooter
+                className="ck-task-foot"
+                leading={<span>{t('单账号签到不受范围限制')}</span>}
+                total={dailyAccountCount}
+                range={dailyPaging.paged ? { start: dailyPaging.rangeStart, end: dailyPaging.rangeEnd } : null}
+                page={dailyPaging.page}
+                pageCount={dailyPaging.pageCount}
+                size={dailyPaging.size}
+                onSizeChange={dailyPaging.setSize}
+                onPageChange={dailyPaging.goto}
+              />
+            ) : section === 'benefits' && benefitAccountCount > 0 ? (
+              <TableFooter
+                className="ck-task-foot"
+                leading={<span>{t('点击账号行展开明细 · 资格、额度与有效期以官方返回为准，不会购买或订阅套餐')}</span>}
+                total={benefitAccountCount}
+                range={benefitsPaging.paged ? { start: benefitsPaging.rangeStart, end: benefitsPaging.rangeEnd } : null}
+                page={benefitsPaging.page}
+                pageCount={benefitsPaging.pageCount}
+                size={benefitsPaging.size}
+                onSizeChange={benefitsPaging.setSize}
+                onPageChange={benefitsPaging.goto}
+              />
+            ) : (
+              <CardFooter className="ck-task-foot">
+                {section === 'daily'
+                  ? t('单账号签到不受范围限制')
+                  : t('点击账号行展开明细 · 资格、额度与有效期以官方返回为准，不会购买或订阅套餐')}
+              </CardFooter>
+            )}
           </Card>
         </div>
       ) : null}

@@ -80,7 +80,7 @@ type TestModelRequest = {
   /** 本次指定的思考等级；空 = 不写进请求体（映射上绑的等级因此照常生效） */
   reasoning?: string
   stream?: boolean
-  /** 本次测试使用的网关对话协议（chat_completions / responses / anthropic） */
+  /** 本次测试使用的网关协议（chat_completions / responses / anthropic / gemini / embeddings / rerank） */
   protocol?: string
   /** 本次测试临时指定的出网节点（空 = 跟随账号配置，direct = 直连，pool:<id> = 代理池节点） */
   proxy?: string
@@ -129,11 +129,14 @@ const DEFAULT_PROMPT = '你好'
 /** 提示词长度上限（与后端 `MAX_PROMPT_CHARS` 同值；超了后端会截断，这里先挡一道） */
 const MAX_PROMPT_CHARS = 4000
 
-/** 网关对话协议兜底选项（与 providers.js 的 PROTOCOL_OPTIONS 及后端 TestProtocol 一致） */
+/** 网关协议兜底选项（与 providers.js 的 PROTOCOL_OPTIONS 及后端 TestProtocol 一致） */
 const FALLBACK_PROTOCOLS: Array<{ value: string; label: string }> = [
   { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
   { value: 'responses', label: 'OpenAI - Responses' },
   { value: 'anthropic', label: 'Anthropic - Messages' },
+  { value: 'gemini', label: 'Google - Gemini' },
+  { value: 'embeddings', label: 'OpenAI - Embeddings' },
+  { value: 'rerank', label: 'Rerank (/rerank)' },
 ]
 
 /** 临时直连在节点下拉里的取值（与后端 parse_proxy_override 的 direct 分支对齐） */
@@ -239,13 +242,29 @@ function useClock(active: boolean): number {
 export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; onClose: () => void }) {
   const provider = target.provider
   const model = modelRowOf(provider, target.id)
+  const isEmbedding = Boolean(model && (
+    model.kind === 'embedding'
+    || model.supports_embeddings === true
+    || model.effectiveProtocol === 'embeddings'
+  ))
+  const isRerank = Boolean(model && (
+    model.kind === 'rerank'
+    || model.supports_rerank === true
+    || model.effectiveProtocol === 'rerank'
+  ))
+  const isNonChat = isEmbedding || isRerank
+  const defaultProtocol = isEmbedding ? 'embeddings' : isRerank ? 'rerank' : 'chat_completions'
 
   const usable = usableAccounts(provider)
   const positions = positionMap(allAccounts())
 
   const [systemPrompt, setSystemPrompt] = React.useState('')
   const [prompt, setPrompt] = React.useState(DEFAULT_PROMPT)
-  const [protocol, setProtocol] = React.useState('chat_completions')
+  const [protocol, setProtocol] = React.useState(() => defaultProtocol)
+
+  React.useEffect(() => {
+    setProtocol(defaultProtocol)
+  }, [target.provider, target.id, defaultProtocol])
   const [proxy, setProxy] = React.useState('')
   const [pool, setPool] = React.useState<PoolItem[] | null>(null)
   const [poolError, setPoolError] = React.useState('')
@@ -325,10 +344,10 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       model: target.id,
       account_id: slot.accountId,
       prompt: prompt.trim(),
-      system_prompt: systemPrompt.trim(),
-      reasoning,
-      stream,
-      protocol,
+      system_prompt: isNonChat ? '' : systemPrompt.trim(),
+      reasoning: isNonChat ? '' : reasoning,
+      stream: isNonChat ? false : stream,
+      protocol: isEmbedding ? 'embeddings' : isRerank ? 'rerank' : protocol,
       ...(proxy ? { proxy } : {}),
       test_id: slot.testId,
     }
@@ -443,7 +462,12 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
         : t('映射上未绑定思考等级，「跟随映射」等于这次不注入'),
   ].filter(Boolean).join(t('；')) + t('。')
 
-  const protocols = bridge().wbProviders?.PROTOCOL_OPTIONS || FALLBACK_PROTOCOLS
+  const baseProtocols = bridge().wbProviders?.PROTOCOL_OPTIONS || FALLBACK_PROTOCOLS
+  const protocols = isEmbedding
+    ? [{ value: 'embeddings', label: 'OpenAI - Embeddings' }]
+    : isRerank
+      ? [{ value: 'rerank', label: 'Rerank (/rerank)' }]
+      : baseProtocols.filter(item => item.value !== 'embeddings' && item.value !== 'rerank')
   const protocolLabel = protocols.find(item => item.value === protocol)?.label || protocol
   const proxyItems: Array<{ value: string; label: string; disabled?: boolean }> = [
     { value: '', label: t('跟随账号配置') },
@@ -552,18 +576,28 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
             onRefresh={() => { void keyState.refresh().catch(() => {}) }} t={t} />
           {selectedKey && !keyAllowed ? <p role='status' className='text-xs text-destructive'>{t('所选 API Key 无权调用此模型或提供商')}</p> : null}
 
-          <div className='flex flex-col gap-1.5'>
-            <Label htmlFor='model-test-system'>{t('系统提示词')}</Label>
-            <Textarea id='model-test-system' rows={2} maxLength={MAX_PROMPT_CHARS}
-              placeholder={t('留空则不携带；设置页的提示词模式照常生效')}
-              value={systemPrompt}
-              onChange={event => setSystemPrompt(event.currentTarget.value)} />
-          </div>
+          {!isNonChat ? (
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='model-test-system'>{t('系统提示词')}</Label>
+              <Textarea id='model-test-system' rows={2} maxLength={MAX_PROMPT_CHARS}
+                placeholder={t('留空则不携带；设置页的提示词模式照常生效')}
+                value={systemPrompt}
+                onChange={event => setSystemPrompt(event.currentTarget.value)} />
+            </div>
+          ) : null}
 
           <div className='flex flex-col gap-1.5'>
-            <Label htmlFor='model-test-prompt'>{t('用户提示词')}</Label>
+            <Label htmlFor='model-test-prompt'>
+              {isEmbedding ? t('测试文本') : isRerank ? t('测试查询') : t('用户提示词')}
+            </Label>
             <Textarea id='model-test-prompt' rows={2} maxLength={MAX_PROMPT_CHARS}
-              placeholder={t('留空用默认问候「你好」')}
+              placeholder={
+                isEmbedding
+                  ? t('留空用默认文本「你好」')
+                  : isRerank
+                    ? t('留空用默认查询，系统会自动附带两条对比文档测试重排打分')
+                    : t('留空用默认问候「你好」')
+              }
               value={prompt}
               onChange={event => setPrompt(event.currentTarget.value)} />
           </div>
@@ -571,13 +605,19 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
           <div className='grid grid-cols-2 gap-4'>
             <div className='flex flex-col gap-1.5'>
               <div className='flex items-center gap-1.5'>
-                <Label htmlFor='model-test-protocol'>{t('对话协议')}</Label>
+                <Label htmlFor='model-test-protocol'>{isNonChat ? t('测试协议') : t('对话协议')}</Label>
                 <Tooltip>
-                  <TooltipTrigger render={<span className='tip-q' tabIndex={0} aria-label={t('对话协议的说明')} />}>?</TooltipTrigger>
-                  <TooltipContent>{t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages）。')}</TooltipContent>
+                  <TooltipTrigger render={<span className='tip-q' tabIndex={0} aria-label={t('测试协议的说明')} />}>?</TooltipTrigger>
+                  <TooltipContent>
+                    {isEmbedding
+                      ? t('使用 POST /v1/embeddings 接口测试嵌入模型的向量生成与连通性。')
+                      : isRerank
+                        ? t('使用 POST /v1/rerank 接口测试重排模型的相关度排序与连通性。')
+                        : t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。')}
+                  </TooltipContent>
                 </Tooltip>
               </div>
-              <Select value={protocol} onValueChange={next => setProtocol(String(next))}>
+              <Select value={protocol} disabled={isNonChat} onValueChange={next => setProtocol(String(next))}>
                 <SelectTrigger id='model-test-protocol' className='w-full'>
                   <SelectValue className='min-w-0 truncate'>{protocolLabel}</SelectValue>
                 </SelectTrigger>
@@ -609,33 +649,35 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
             </div>
           </div>
 
-          <div className='grid grid-cols-2 gap-4'>
-            <div className='flex flex-col gap-1.5'>
-              <Label htmlFor='model-test-reasoning'>{t('思考等级')}</Label>
-              <Select value={reasoning} onValueChange={next => setReasoning(String(next))}>
-                <SelectTrigger id='model-test-reasoning' className='w-full'>
-                  <SelectValue>{reasoning ? t('{level}（本次指定）', { level: reasoning }) : followLabel}</SelectValue>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value=''>{followLabel}</SelectItem>
-                  {levelOptions.map(level => (
-                    <SelectItem key={level} value={level}>{t('{level}（本次指定）', { level })}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='flex flex-col gap-1.5'>
-              <div className='flex items-center gap-1.5'>
-                <Label htmlFor='model-test-stream'>{t('流式请求')}</Label>
-                <Tooltip>
-                  <TooltipTrigger render={<span className='tip-q' tabIndex={0} aria-label={t('流式请求的说明')} />}>?</TooltipTrigger>
-                  <TooltipContent>{t('默认开，与真实请求一致：可同时验证 SSE 链路与首字延迟。')}</TooltipContent>
-                </Tooltip>
+          {!isNonChat ? (
+            <div className='grid grid-cols-2 gap-4'>
+              <div className='flex flex-col gap-1.5'>
+                <Label htmlFor='model-test-reasoning'>{t('思考等级')}</Label>
+                <Select value={reasoning} onValueChange={next => setReasoning(String(next))}>
+                  <SelectTrigger id='model-test-reasoning' className='w-full'>
+                    <SelectValue>{reasoning ? t('{level}（本次指定）', { level: reasoning }) : followLabel}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value=''>{followLabel}</SelectItem>
+                    {levelOptions.map(level => (
+                      <SelectItem key={level} value={level}>{t('{level}（本次指定）', { level })}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
-              <Switch id='model-test-stream' checked={stream}
-                onCheckedChange={value => setStream(Boolean(value))} />
+              <div className='flex flex-col gap-1.5'>
+                <div className='flex items-center gap-1.5'>
+                  <Label htmlFor='model-test-stream'>{t('流式请求')}</Label>
+                  <Tooltip>
+                    <TooltipTrigger render={<span className='tip-q' tabIndex={0} aria-label={t('流式请求的说明')} />}>?</TooltipTrigger>
+                    <TooltipContent>{t('默认开，与真实请求一致：可同时验证 SSE 链路与首字延迟。')}</TooltipContent>
+                  </Tooltip>
+                </div>
+                <Switch id='model-test-stream' checked={stream}
+                  onCheckedChange={value => setStream(Boolean(value))} />
+              </div>
             </div>
-          </div>
+          ) : null}
 
           <div className='flex flex-col gap-1.5'>
             <div className='flex items-center gap-2'>

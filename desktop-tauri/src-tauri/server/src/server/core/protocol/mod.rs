@@ -34,6 +34,7 @@ pub mod antigravity_stream;
 pub mod chatglm_stream;
 pub mod ai_sdk_ndjson;
 pub mod freeform;
+pub mod gemini;
 pub mod history;
 pub mod native;
 pub mod native_tool;
@@ -198,6 +199,17 @@ pub fn json_number_of(value: &Value, keys: &[&str]) -> i64 {
     }
     0
 }
+
+/// 单行字节上限：跨 chunk 滞留的半行累计到这个长度还没见到换行，就判定上游异常。
+///
+/// 三处行缓冲（本文件的 [`SseLineBuffer`]、`ai_sdk_ndjson` 的 NDJSON 行缓冲、
+/// `upstream::sse` 的 reasoning 合并器）与非流式聚合器共用这一份：同一条上游流
+/// 不该因为「客户端要不要流式」而在不同的字节数上被拦下或放过。
+pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+/// 单行超过 [`MAX_LINE_BYTES`] 时的错误文案（流式路径的错误帧与非流式聚合器的 502 共用）。
+pub const LINE_TOO_LONG_MESSAGE: &str = "上游返回的单行数据过大，已中断";
+
 /// 把一段文本按 SSE 规范拆成一个个 `data:` 载荷。
 ///
 /// ── 为什么需要它（不能直接按 `\n` 切）────────────────────────
@@ -209,14 +221,32 @@ pub fn json_number_of(value: &Value, keys: &[&str]) -> i64 {
 ///
 /// 缓冲按**字节**而不是 String：思考内容里中文占大头，而分片完全可能把一个
 /// 3 字节的汉字切成两半，按 String 缓冲会把那一半解码成 U+FFFD（内容损坏）。
-#[derive(Default)]
 pub struct SseLineBuffer {
     tail: Vec<u8>,
+    /// 单行上限（字节）：默认 [`MAX_LINE_BYTES`]，自带更大预算的路径用 [`Self::with_limit`] 自定
+    max_line_bytes: usize,
+    /// 滞留的半行已超过单行上限（见 [`Self::overflowed`]）
+    overflowed: bool,
+}
+
+// 不用 derive：派生出来的 `Default` 会把单行上限置成 0，必须走 `new()` 的默认值
+impl Default for SseLineBuffer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl SseLineBuffer {
     pub fn new() -> Self {
-        Self { tail: Vec::new() }
+        Self { tail: Vec::new(), max_line_bytes: MAX_LINE_BYTES, overflowed: false }
+    }
+
+    /// 带调用方自定的单行上限（字节）；不给时是 [`MAX_LINE_BYTES`]。
+    ///
+    /// 给自带更大预算的路径用。例如生图的 Gemini SSE 一帧就是一张图的 base64，
+    /// 那条路径的总预算是 96 MiB，单行上限跟着它走，而不是对话默认的 8 MiB。
+    pub fn with_limit(max_line_bytes: usize) -> Self {
+        Self { max_line_bytes, ..Self::new() }
     }
 
     /// 吃一段字节，吐出其中**完整**的 `data:` 载荷（0..n 个）。
@@ -227,6 +257,10 @@ impl SseLineBuffer {
     /// 这也是参考实现 `event.type || frame.event` 的取值顺序）。
     pub fn push(&mut self, chunk: &[u8]) -> Vec<Option<String>> {
         let mut out: Vec<Option<String>> = Vec::new();
+        // 已超限的流不再缓冲任何字节（见下面超限处的说明）
+        if self.overflowed {
+            return out;
+        }
         self.tail.extend_from_slice(chunk);
         let mut start = 0usize;
         while let Some(offset) = self.tail[start..].iter().position(|byte| *byte == b'\n') {
@@ -236,6 +270,15 @@ impl SseLineBuffer {
             start = end + 1;
         }
         self.tail.drain(..start);
+        // 滞留的半行超过上限：上游一直不发换行，再收下去内存就没有上界。丢弃这一截并
+        // 判定这条流失败 —— 既不整行交出、也不截断后继续解析（残缺的 JSON 会被下游
+        // 静默丢弃，那等于把一次协议故障洗成一次内容变少的「成功」）。判据放在消费
+        // 完整行**之后**：一个分片里可以有很多条完整的短行，只有剩下没见到换行的
+        // 那一截才占着内存。与非流式聚合器同一口径。
+        if self.tail.len() > self.max_line_bytes {
+            self.tail = Vec::new();
+            self.overflowed = true;
+        }
         out
     }
 
@@ -249,13 +292,24 @@ impl SseLineBuffer {
     /// 流的最后一个内容分片会凭空消失。
     pub fn finish(&mut self) -> Vec<Option<String>> {
         let mut out: Vec<Option<String>> = Vec::new();
-        if self.tail.is_empty() {
+        // 超限的流：半行已在超限时丢弃，这里不能再把它当成一帧
+        if self.overflowed || self.tail.is_empty() {
             return out;
         }
         let line = String::from_utf8_lossy(&self.tail).to_string();
         self.tail.clear();
         Self::take_line(&line, &mut out);
         out
+    }
+
+    /// 滞留的半行是否已超过单行上限（默认 [`MAX_LINE_BYTES`]，或调用方经
+    /// [`Self::with_limit`] 给的值）。
+    ///
+    /// 置位后 [`Self::push`] 与 [`Self::finish`] 都不再产出任何载荷。调用方据此把这条流
+    /// 折成错误（chat 错误帧 + `[DONE]`）并结束它，不要按「流正常结束」收尾 —— 那会把
+    /// 一次已知的截断报成成功的补全。
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
     }
 
     /// 处理一行：只取 `data:` 行，跳过事件名/注释/空行
@@ -368,4 +422,75 @@ fn strip_on_object(value: &mut Value) {
 /// 文本是否非空且仅由换行符（LF/CR）组成（用于识别思考期穿插的保活换行分片）。
 pub(super) fn is_newline_only(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|ch| ch == '\n' || ch == '\r')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 单行上限的边界：跨 chunk 滞留的半行**恰好**等于上限时不算超限 ——
+    /// 分两片送、全程不带换行，补上换行后整行照常交出。上限只拦「超了」，
+    /// 不能把贴着上限的合法流一并拦掉。
+    #[test]
+    fn sse_line_buffer_delivers_a_half_line_at_exactly_the_line_buffer_limit() {
+        let mut buffer = SseLineBuffer::new();
+        // `data: ` + 载荷，总长恰好是上限
+        let mut line = b"data: ".to_vec();
+        line.resize(MAX_LINE_BYTES, b'a');
+        assert!(buffer.push(&line[..MAX_LINE_BYTES / 2]).is_empty());
+        assert!(buffer.push(&line[MAX_LINE_BYTES / 2..]).is_empty(), "不带换行的半行不产出载荷");
+        let payloads = buffer.push(b"\n");
+        assert_eq!(payloads.len(), 1, "半行恰好等于上限：补上换行后整行照常交出");
+        assert_eq!(payloads[0].as_deref().map(str::len), Some(MAX_LINE_BYTES - "data: ".len()));
+    }
+
+    /// 半行超过上限：这条流已被判定为失败，超限的那一行**不再交出** —— 既不整行、
+    /// 也不截断后继续解析。上游后来补上的换行与 `[DONE]` 一并作废，什么都不产出。
+    #[test]
+    fn sse_line_buffer_drops_an_oversized_half_line_at_the_line_buffer_limit() {
+        let mut buffer = SseLineBuffer::new();
+        let mut oversized = b"data: ".to_vec();
+        oversized.resize(MAX_LINE_BYTES + 1, b'a');
+        assert!(buffer.push(&oversized).is_empty());
+        assert!(
+            buffer.push(b"\n\ndata: [DONE]\n\n").is_empty(),
+            "超限的行即使后来等到换行也不能交出"
+        );
+        assert!(buffer.finish().is_empty(), "被截断的半行不能在流结束时被当成一帧");
+    }
+
+    /// 上限只管「没见到换行的那一截」：一个分片里有很多条完整的短行时，哪怕总长超过
+    /// 上限也照常全部交出 —— 所以判定必须在消费完整行之后做，不能拿「已缓冲 + 本片」
+    /// 的总长预判。
+    #[test]
+    fn sse_line_buffer_delivers_complete_lines_even_when_one_chunk_exceeds_the_line_buffer_limit() {
+        let mut buffer = SseLineBuffer::new();
+        // 三条各 4 MiB 的完整行放在同一个分片里：总长 12 MiB，超过上限
+        let mut line = b"data: ".to_vec();
+        line.resize(MAX_LINE_BYTES / 2, b'a');
+        line.push(b'\n');
+        let payloads = buffer.push(&line.repeat(3));
+        assert_eq!(payloads.len(), 3, "完整的行不受单行上限影响，三条都要交出");
+        assert!(payloads.iter().all(Option::is_some), "交出的都是载荷，不是 [DONE]");
+    }
+
+    /// 自带更大预算的路径可以自定单行上限：这里给 32 字节——半行恰好 32 字节不算超限，
+    /// 33 字节才丢弃。其余调用方不给上限，仍是默认的 [`MAX_LINE_BYTES`]。
+    #[test]
+    fn sse_line_buffer_applies_a_caller_supplied_line_buffer_limit() {
+        let mut line = b"data: ".to_vec();
+        line.resize(32, b'a');
+        let mut buffer = SseLineBuffer::with_limit(32);
+        assert!(buffer.push(&line).is_empty());
+        let payloads = buffer.push(b"\n");
+        assert_eq!(payloads.len(), 1, "半行恰好等于自定上限：不算超限");
+
+        line.push(b'a');
+        let mut buffer = SseLineBuffer::with_limit(32);
+        assert!(buffer.push(&line).is_empty());
+        assert!(
+            buffer.push(b"\n").is_empty(),
+            "半行超过自定上限：之后的字节不再交出"
+        );
+    }
 }

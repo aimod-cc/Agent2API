@@ -1,0 +1,279 @@
+/* 账号页「今日消耗」列、今日消耗明细弹层与分组带今日合计胶囊 */
+
+.acct-table th.cell-dailyburn,
+.acct-table td.cell-dailyburn {
+  text-align: center;
+}
+
+.dcb-th-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  margin: -2px -5px;
+  border: none;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.dcb-th-sort:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.dcb-th-sort.is-active {
+  color: var(--primary-fg);
+}
+
+.dcb-burn-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 56px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.dcb-burn-btn:hover {
+  border-color: var(--control-border-hover);
+  background: var(--control-bg);
+}
+
+.dcb-burn-btn[aria-expanded='true'] {
+  border-color: var(--primary-bd);
+  background: var(--primary-soft);
+}
+
+.dcb-burn-btn.is-burn {
+  color: color-mix(in srgb, var(--warn) 88%, var(--text));
+  background: color-mix(in srgb, var(--warn-soft) 45%, transparent);
+}
+
+.dcb-burn-btn.is-burn:hover {
+  border-color: var(--warn-bd);
+  background: color-mix(in srgb, var(--warn-soft) 72%, var(--control-bg));
+}
+
+.dcb-burn-btn.is-zero {
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.dcb-burn-btn.is-sampling {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.dcb-burn-btn.is-flash {
+  animation: uq-flash-ok 1.4s ease-out;
+}
+
+.dcb-low-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--warn);
+  flex: none;
+}
+
+/* 分组带今日消耗合计（跟随「今日消耗」列显隐联动） */
+.dcb-grp-burn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--warn-soft) 55%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn-bd) 65%, transparent);
+  color: color-mix(in srgb, var(--warn) 86%, var(--text));
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dcb-grp-burn.is-zero {
+  background: var(--surface-inset);
+  border-color: var(--hairline);
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+/* 今日消耗明细弹层 */
+.dcb-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcb-pop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dcb-pop-k {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.dcb-pop-v {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+  margin-top: 2px;
+  color: var(--text);
+}
+
+.dcb-pop-v small {
+  margin-left: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+
+.dcb-pop-v.is-burn {
+  color: color-mix(in srgb, var(--warn) 88%, var(--text));
+}
+
+.dcb-pop-v.is-zero,
+.dcb-pop-v.is-muted {
+  color: var(--text-2);
+}
+
+.dcb-pop-compare {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+  border: 1px solid var(--hairline);
+}
+
+.dcb-pop-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.dcb-pop-stat-k {
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.dcb-pop-stat-v {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dcb-pop-arrow {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.dcb-pop-warn,
+.dcb-pop-note {
+  padding: 7px 9px;
+  border-radius: var(--r-sm);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.dcb-pop-warn {
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-bd);
+  color: color-mix(in srgb, var(--warn) 90%, var(--text));
+}
+
+.dcb-pop-note {
+  background: var(--surface-inset);
+  border: 1px solid var(--hairline);
+  color: var(--text-2);
+}
+
+.dcb-pop-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+
+.dcb-pop-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dcb-pop-step {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+}
+
+.dcb-pop-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  flex: none;
+}
+
+.dcb-pop-dot.is-burn { background: var(--warn); }
+.dcb-pop-dot.is-gain { background: var(--ok); }
+.dcb-pop-dot.is-reset { background: var(--danger); }
+
+.dcb-pop-time {
+  color: var(--text-3);
+  width: 38px;
+  flex: none;
+}
+
+.dcb-pop-label {
+  color: var(--text-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dcb-pop-delta {
+  font-weight: 600;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.dcb-pop-delta.is-burn { color: color-mix(in srgb, var(--warn) 88%, var(--text)); }
+.dcb-pop-delta.is-gain { color: var(--ok); }
+.dcb-pop-delta.is-reset { color: var(--danger); }
+.dcb-pop-delta.is-neutral { color: var(--text-3); font-weight: 500; }
+
+.dcb-pop-bal {
+  color: var(--text);
+  font-weight: 500;
+  min-width: 48px;
+  text-align: right;
+}

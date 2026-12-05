@@ -4,8 +4,8 @@ import { createRoot } from 'react-dom/client'
 import type { PluginNotes } from './plugins-notes'
 import type { PluginSettingsPaneId } from './plugins-settings'
 import { api, bridge, errorMessage, pluginName, toast } from './plugins-shared'
-import { clampMaxPackBytes, LEGACY_MAX_PACK_BYTES, usePluginFileInstall } from './plugins-file-install'
-import { pluginOperationNotice } from '../../../ui-shared/plugins'
+import { clampMaxPackBytes, LEGACY_MAX_PACK_BYTES, usePluginFileInstall, type UnifiedInstallTab } from './plugins-file-install'
+import { pluginOperationNotice, samePackOperation } from '../../../ui-shared/plugins'
 import type { PackSummary, PluginMutation, PluginOperation, PluginUpdate, PluginsPayload, ReleaseState, StorePlugin } from './plugins-types'
 import { useThirdPartyWasmController } from './plugins-third-party-controller'
 import { t } from '../i18n'
@@ -89,8 +89,8 @@ function PluginsPage(): React.ReactElement {
     return subscribePluginDiagnostics(open)
   }, [])
   const [scriptBusy, setScriptBusy] = React.useState(false)
-  const [scriptInstallRequest, setScriptInstallRequest] = React.useState(0)
-  const [taskImportRequest, setTaskImportRequest] = React.useState(0)
+  const [installTab, setInstallTab] = React.useState<UnifiedInstallTab>('file')
+  const [installTabRequest, setInstallTabRequest] = React.useState(0)
   const [taskCreateRequest, setTaskCreateRequest] = React.useState(0)
   const [selecting, setSelecting] = React.useState(false)
   const [selected, setSelected] = React.useState(new Set<string>())
@@ -98,7 +98,8 @@ function PluginsPage(): React.ReactElement {
   const listRef = React.useRef<HTMLDivElement>(null)
   const taskData = usePluginsTaskData()
   const collectorData = usePluginsCollectorData()
-  const seenOperations = React.useRef(new Set<string>())
+  // 仅单个、由本页发起的安装需要弹窗；本地导入和批量操作有各自的结果面板。
+  const pendingNotices = React.useRef(new Map<string, PluginOperation>())
   const previousSignature = React.useRef('')
   const lastRevision = React.useRef('')
   const lastPacksSignature = React.useRef('')
@@ -193,16 +194,14 @@ function PluginsPage(): React.ReactElement {
         setPayload(next)
         if (packsUiChanged) void bridge().wbApp?.refreshPluginPages?.(next)
         setError('')
-        if (changed) await synchronize(next)
         for (const operation of next.operations || []) {
-          if (operation.active) continue
-          const key = `${operation.id}:${operation.updatedAt}`
-          if (seenOperations.current.has(key)) continue
-          seenOperations.current.add(key)
-          if (Date.now() - operation.updatedAt > 30_000) continue
+          const initial = pendingNotices.current.get(operation.id)
+          if (operation.active || !initial || !samePackOperation(initial, operation)) continue
+          pendingNotices.current.delete(operation.id)
           const notice = pluginOperationNotice(next, operation, t)
           if (notice) toast(notice.message, notice.kind)
         }
+        if (changed) await synchronize(next)
       } catch (cause) {
         if (mounted.current) setError(errorMessage(cause))
       }
@@ -265,24 +264,38 @@ function PluginsPage(): React.ReactElement {
   const accept = React.useCallback(async (result: PluginMutation): Promise<void> => {
     setPayload(previous => previous ? { ...previous, ...result } : previous)
     await synchronize(result)
-    if (result.hostError) toast(result.hostError, 'err')
-    else if (result.installNotice) toast(t(result.installNotice), 'ok')
     await forceLoad()
   }, [synchronize, forceLoad])
 
   const mutation = React.useCallback(async (key: string, path: string, body: unknown): Promise<void> => {
-    await run(key, async () => { await accept(await api<PluginMutation>('POST', path, body)) })
+    await run(key, async () => {
+      const result = await api<PluginMutation>('POST', path, body)
+      await accept(result)
+      if (result.hostError) toast(result.hostError, 'err')
+      else if (result.installNotice) toast(t(result.installNotice), 'ok')
+    })
   }, [run, accept])
+
+  const rememberPackOperation = React.useCallback((operation: PluginOperation) => {
+    setPayload(previous => previous ? {
+      ...previous,
+      operations: [...(previous.operations || []).filter(item => item.id !== operation.id), operation],
+    } : previous)
+  }, [])
+
+  const trackInstall = React.useCallback((operation: PluginOperation) => {
+    pendingNotices.current.set(operation.id, operation)
+    lastRevision.current = ''
+    rememberPackOperation(operation)
+  }, [rememberPackOperation])
 
   const start = React.useCallback(async (id: string, update: boolean): Promise<void> => {
     await run(`start:${id}`, async () => {
       const result = await api<{ operation: PluginOperation }>('POST', update
         ? '/api/plugins/update' : '/api/plugins/install-from-release', { id, target: targetRef.current })
-      setPayload(previous => previous ? {
-        ...previous, operations: [...(previous.operations || []).filter(item => item.id !== id), result.operation],
-      } : previous)
+      trackInstall(result.operation)
     })
-  }, [run])
+  }, [run, trackInstall])
 
   const batchSynchronize = React.useCallback(async () => {
     const next = await api<PluginsPayload>('GET', '/api/plugins')
@@ -314,14 +327,6 @@ function PluginsPage(): React.ReactElement {
     await collectorData.refresh()
     void window.wbAgentPanel?.refreshLocalDirect?.()
   }, [collectorData.refresh])
-  const rememberFileOp = React.useCallback((operation: PluginOperation) => {
-    if (!operation.active) seenOperations.current.add(`${operation.id}:${operation.updatedAt}`)
-    setPayload(previous => previous ? {
-      ...previous,
-      operations: [...(previous.operations || []).filter(item => item.id !== operation.id), operation],
-    } : previous)
-  }, [])
-
   const fileInstall = usePluginFileInstall({
     request: api,
     t,
@@ -332,7 +337,7 @@ function PluginsPage(): React.ReactElement {
     onTaskPluginInstalled,
     onCollectorInstalled,
     refresh: forceLoad,
-    remember: rememberFileOp,
+    remember: rememberPackOperation,
   })
   fileOperationLocked.current = fileInstall.running
   mutationLocked.current = Boolean(busy) || batch.running
@@ -362,7 +367,6 @@ function PluginsPage(): React.ReactElement {
     refresh: forceLoad,
     t,
     disabled: locked,
-    installRequest: scriptInstallRequest,
     onBusyChange: setScriptBusy,
     resolveIcon,
     onOpenExternal: openExternal,
@@ -511,12 +515,29 @@ function PluginsPage(): React.ReactElement {
   }, [mutation])
   const handlePackSettings = React.useCallback((id: string) => openPackDetails(id, 'settings'), [openPackDetails])
   const handlePackAbout = React.useCallback((id: string) => openPackDetails(id, 'about'), [openPackDetails])
-  const thirdParty = useThirdPartyWasmController({ mounted, setPayload })
+  const thirdParty = useThirdPartyWasmController({
+    mounted,
+    onStarted: trackInstall,
+    onTaskPluginInstalled,
+    onCollectorInstalled,
+  })
 
   const handleInstallStore = React.useCallback((item: StorePlugin) => {
     if (!thirdParty.installStoreItem(item)) void start(item.id, false)
   }, [thirdParty.installStoreItem, start])
-  const handleOpenGithubInstall = thirdParty.openGithubInstall
+  const openUnifiedInstall = React.useCallback((tab: UnifiedInstallTab = 'file') => {
+    setInstallTab(tab)
+    setInstallTabRequest(value => value + 1)
+    fileInstall.show()
+  }, [fileInstall.show])
+  React.useEffect(() => {
+    currentOpenInstall = openUnifiedInstall
+    return () => {
+      if (currentOpenInstall === openUnifiedInstall) currentOpenInstall = null
+    }
+  }, [openUnifiedInstall])
+  const handleOpenInstall = React.useCallback(() => openUnifiedInstall('file'), [openUnifiedInstall])
+  const handleOpenRemoteInstall = React.useCallback(() => openUnifiedInstall('remote'), [openUnifiedInstall])
   const handleOpenStoreDetails = React.useCallback((item: StorePlugin) => setDetailsStore(item), [])
   const handleShowStoreNotes = React.useCallback((item: StorePlugin) => {
     setNotes({
@@ -544,10 +565,8 @@ function PluginsPage(): React.ReactElement {
     setSettingsInitialPane('sources')
     setSettingsOpen(true)
   }, [])
-  const handleOpenScript = React.useCallback(() => setScriptInstallRequest(value => value + 1), [])
   const handleOpenDiagnostics = React.useCallback(() => setDiagnosticsOpen(true), [])
   const handleExitBatch = React.useCallback(() => { setSelecting(false); setSelected(new Set()) }, [])
-  const handleTaskImport = React.useCallback(() => setTaskImportRequest(value => value + 1), [])
   const handleTaskCreate = React.useCallback(() => setTaskCreateRequest(value => value + 1), [])
   const handleTaskNotify = React.useCallback((message: string, kind?: 'ok' | 'err') => {
     toast(message, kind === 'err' ? 'err' : 'ok')
@@ -668,7 +687,6 @@ function PluginsPage(): React.ReactElement {
         topBanner={topBanner}
         operationById={operationById}
         updatesById={updatesById}
-        taskImportRequest={taskImportRequest}
         taskCreateRequest={taskCreateRequest}
         listRef={listRef}
         resolveIcon={resolveIcon}
@@ -695,16 +713,13 @@ function PluginsPage(): React.ReactElement {
         onConfirmBatch={confirmBatch}
         onUpdateAll={handleUpdateAll}
         onExitBatch={handleExitBatch}
-        onTaskImport={handleTaskImport}
         onTaskCreate={handleTaskCreate}
-        onFileInstall={fileInstall.show}
-        onGithubInstall={handleOpenGithubInstall}
+        onOpenInstall={handleOpenInstall}
         onOpenMissing={handleOpenMissing}
         onRefreshStore={handleRefreshStore}
         onForceLoad={forceLoad}
         onCheck={handleCheck}
         onOpenSettings={handleOpenSettings}
-        onOpenScript={handleOpenScript}
         onOpenDiagnostics={handleOpenDiagnostics}
         onEnablePack={handleEnablePack}
         onPackSettings={handlePackSettings}
@@ -713,6 +728,7 @@ function PluginsPage(): React.ReactElement {
         onOpenStoreDetails={handleOpenStoreDetails}
         onShowStoreNotes={handleShowStoreNotes}
         onTaskNotify={handleTaskNotify}
+        onPrepareThirdParty={thirdParty.prepare}
         onOpenScheduledPage={handleOpenScheduledPage}
         onScrollToTop={scrollListToTop}
       />
@@ -727,6 +743,11 @@ function PluginsPage(): React.ReactElement {
       locked={locked}
       maxPackBytes={maxPackBytes}
       fileInstall={fileInstall}
+      installTab={installTab}
+      installTabRequest={installTabRequest}
+      onStartedThirdParty={trackInstall}
+      onTaskPluginInstalled={onTaskPluginInstalled}
+      onCollectorInstalled={onCollectorInstalled}
       batch={batch}
       missing={missing}
       missingOpen={missingOpen}
@@ -735,7 +756,7 @@ function PluginsPage(): React.ReactElement {
       settingsInitialPane={settingsInitialPane}
       onCloseSettings={() => setSettingsOpen(false)}
       onCheck={check}
-      onOpenGithubInstall={handleOpenGithubInstall}
+      onOpenRemoteInstall={handleOpenRemoteInstall}
       diagnosticsOpen={diagnosticsOpen}
       onCloseDiagnostics={() => setDiagnosticsOpen(false)}
       startupId={startupId}
@@ -769,6 +790,7 @@ const PAGE_SELECTOR = '.page[data-page="plugins"]'
 let mounted = false
 let currentLoad: (() => Promise<void>) | null = null
 let currentOpenRail: ((rail: PluginRailKey | string) => void) | null = null
+let currentOpenInstall: ((tab?: UnifiedInstallTab) => void) | null = null
 
 function mount(): void {
   if (mounted) return
@@ -783,7 +805,11 @@ mountOnPage('plugins', PAGE_SELECTOR, mount)
 
 declare global {
   interface Window {
-    wbPluginsPage?: { load(): Promise<void>; openRail?(rail: PluginRailKey | string): void }
+    wbPluginsPage?: {
+      load(): Promise<void>
+      openRail?(rail: PluginRailKey | string): void
+      openInstall?(tab?: UnifiedInstallTab): void
+    }
     wbScheduledPage?: { load(): Promise<void>; openCreateForPlugin?(pluginId: string): void }
   }
 }
@@ -791,4 +817,5 @@ declare global {
 window.wbPluginsPage = {
   async load() { await currentLoad?.() },
   openRail(rail: PluginRailKey | string) { currentOpenRail?.(rail) },
+  openInstall(tab?: UnifiedInstallTab) { currentOpenInstall?.(tab) },
 }

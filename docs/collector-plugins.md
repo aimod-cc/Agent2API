@@ -308,9 +308,21 @@ node scripts/build.mjs --check-only
 2. 预览确认白名单目录与只读权限后完成安装。
 3. 开启采集并触发一次扫描，在请求报表中核对模型名、Token 数、缓存读写数、时间戳及按需预览效果。
 
+### 4.3 第三方发布与社区收录（`#agent2api-plugin` / 仓库直装 / 自定义源）
+
+1. **GitHub Topic 自动收录（推荐）**：将 `pack.json`（`protocol: 1`、`"category": "local_collector"`）与 `wasm.json`（`abi: 1`、不得声明 `origins`、仅允许 4 项只读能力且 `allowed_roots` 非空）放在公开仓库根目录，发布正式 GitHub Release 并上传 `*-wasm32-unknown-unknown.zip`（≤ 16 MiB、≤ 128 个文件），为仓库添加 Topic：**`agent2api-plugin`**。
+2. **GitHub 仓库直装**：用户可直接粘贴 `owner/repo` 或仓库链接，在权限预览确认后安装与同源升级。
+3. **自建自定义插件源（`schemaVersion: 2`）**：可在公网 HTTPS JSON 清单中发布 `"category": "local_collector"` 条目，格式详见 [插件开发总览](./plugin-development.md)。
+
 ---
 
 ## 五、协议变更记录
+
+### 2026-12（3.6.2-beta.2 之后）：开放本机采集插件第三方收录、直装与自定义源
+
+- **变更内容**：统一通过 `#agent2api-plugin`、`schemaVersion: 2` 自定义插件源以及 GitHub `owner/repo` 直装支持本机采集插件（`local_collector`）；巡检器与客户端双重校验零 `origins`、4 项只读能力及非空 `allowed_roots`，并在安装与扩权前弹出确认窗口。
+- **生效版本**：主程序 `3.6.2-beta.2` 之后的发布版本及同步更新后的社区目录（`community-plugins.json`）。
+- **兼容性与迁移**：完全向后兼容既有采集插件与 `protocol: 1` / `abi: 1` 规范；第三方采集器仓库只需保留根目录规范清单、发布 `.zip` 正式 Release 并加上 `agent2api-plugin` Topic 即可自动收录。
 
 ### 2026-11：`ScanRecord` 新增可选 `protocol` 字段（展示本机直连原生协议）
 

@@ -1,7 +1,7 @@
 import * as React from 'react'
 import {
   Badge, Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, Empty,
-  InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, Label, RadioGroup, RadioGroupItem,
+  Label, RadioGroup, RadioGroupItem, SearchInput,
   SegmentedControl, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@ui'
 import { t } from '../i18n'
@@ -141,16 +141,13 @@ export function RoutingCreateDialog({ workspace, choices, accounts, lastUsed, re
       {type === 'model' ? <>
         <div className='routing-standalone-tools'>
           <div className='min-w-0 flex-1'>
-            <InputGroup>
-              <InputGroupInput value={search} disabled={locked} placeholder={t('搜索可添加的模型名称或提供商…')} aria-label={t('搜索模型')}
-                onChange={event => setSearch(event.currentTarget.value)} />
-              <InputGroupAddon align='inline-start'><RouteIcon name='search' size={13} /></InputGroupAddon>
-              {search ? <InputGroupAddon align='inline-end'>
-                <InputGroupButton size='icon-xs' aria-label={t('清空搜索')} disabled={locked} onClick={() => setSearch('')}>
-                  <RouteIcon name='x' size={12} />
-                </InputGroupButton>
-              </InputGroupAddon> : null}
-            </InputGroup>
+            <SearchInput
+              value={search}
+              disabled={locked}
+              placeholder={t('搜索可添加的模型名称或提供商…')}
+              aria-label={t('搜索模型')}
+              onValueChange={setSearch}
+            />
           </div>
           {standaloneProviders.length > 1 ? <Select value={providerFilter} disabled={locked} onValueChange={value => setProviderFilter(value || 'all')}>
             <SelectTrigger className='routing-standalone-provider-select' aria-label={t('按提供商筛选')}>

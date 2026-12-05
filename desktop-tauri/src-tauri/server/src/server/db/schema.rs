@@ -366,7 +366,33 @@ pub fn is_reserved(key: &str) -> bool {
 /// 请求日志新增「积分」列读它。与 token 四列刻意不同：这一列**可空 REAL** ——
 /// `NULL` = 这一家没上报（旧行 / 不提供该读数），0 = 确实零消耗；用 0 兜底会
 /// 把「没读到」画成「花了 0 积分」，比缺一列更难排查。
-pub const SCHEMA_VERSION: i64 = 39;
+///
+/// ── 版本 40：补齐报表覆盖索引 ────────────────────────────────
+/// 趋势查询读取完成状态、错误与输出 Token，来源筛选还需要 `origin`。
+/// 重建 v15 的索引以覆盖这些列，避免在共享连接锁内逐行读取请求明细。
+///
+/// ── 版本 41：补齐签到记录 / 请求日志 / Key 用量复合与覆盖索引 ──
+/// 移除 `checkin_records` 已冗余的单列索引并补齐按提供商/结果/来源的时间倒序索引；
+/// 补齐 `requests(provider, ts DESC, row_id DESC)`；升级 `api_key_usage_events`
+/// 索引以覆盖 `tokens` / `requests`，消除批量汇总回表。
+///
+/// ── 版本 42：定时任务插件表增加结构化安装来源（`source_info_json`）──
+/// 见 `schema_task_plugins_source.sql`：用于社区/自定义源/GitHub 来源的防串源
+/// 校验与同源更新匹配；旧行默认为空字符串，回退推导自 `source` / `signed`。
+///
+/// ── 版本 43：百万级「日志」与「请求日志」索引与 `routine` 列下推 ──
+/// 见 `schema_v43_million_logs_indexes.sql` 与 `v43_upgrade_logs_and_indexes`：
+///   · `logs` 增加 `routine` 整型列（0/1），存量日志按 `prepare_entry` 一次归档
+///     兼容分类 / 级别 / `routine`，避免运行时全表读取反序列化与反复改判；
+///   · `logs` 增加 `(level, category, routine)` 覆盖统计索引与 `important` 局部索引；
+///   · `requests` 对齐 `(ts DESC, row_id DESC)`、`idx_requests_status` 缩为 `status=0` 局部索引，
+///     并补齐 `model` / `upstream_model` / 成功 / 失败 / 非流式 / 重试 / 敏感词 / 隐私局部索引。
+///
+/// ── 版本 44：请求日志新增 `decode_status` 列 ──────────────────
+/// 区分精准测速（`exact`）、参考估算（`estimated`）与具体未测速原因（`non_stream` /
+/// `too_short` / `upstream_burst` / `hidden_reasoning` / `no_data`），消除前端统一
+/// 报错感提示；旧行默认空串沿用既有兜底逻辑。
+pub const SCHEMA_VERSION: i64 = 44;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1116,8 +1142,130 @@ fn apply_version(
         37 => conn.execute_batch(include_str!("schema_request_protocol.sql")),
         38 => conn.execute_batch(include_str!("schema_api_key_usage.sql")),
         39 => conn.execute_batch(include_str!("schema_request_speed.sql")),
+        40 => conn.execute_batch(include_str!("schema_summary_index.sql")),
+        41 => conn.execute_batch(include_str!("schema_v41_indexes.sql")),
+        42 => conn.execute_batch(include_str!("schema_task_plugins_source.sql")),
+        43 => v43_upgrade_logs_and_indexes(conn),
+        44 => v44_upgrade_request_speed_status(conn),
         _ => Ok(()),
     }
+}
+
+/// 版本 44：为 `requests` 补齐 `decode_status` 列，记录测速判定状态。
+fn v44_upgrade_request_speed_status(conn: &Connection) -> rusqlite::Result<()> {
+    let has_col: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'decode_status'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_col == 0 {
+        conn.execute_batch(
+            "ALTER TABLE requests ADD COLUMN decode_status TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
+}
+
+/// 版本 43：为百万级日志 / 请求日志补齐 `routine` 列、回填存量兼容分类，并建立局部 / 覆盖索引。
+fn v43_upgrade_logs_and_indexes(conn: &Connection) -> rusqlite::Result<()> {
+    let has_routine: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('logs') WHERE name = 'routine'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_routine == 0 {
+        conn.execute_batch("ALTER TABLE logs ADD COLUMN routine INTEGER NOT NULL DEFAULT 0;")?;
+    }
+
+    let mut last_id: i64 = 0;
+    const BATCH: usize = 4096;
+    loop {
+        let mut batch_max_id = last_id;
+        let mut fetched = 0usize;
+        let updates = {
+            let mut select = conn.prepare_cached(
+                "SELECT id, ts, level, category, message, data FROM logs \
+                 WHERE id > ?1 \
+                   AND (category IN ('server', 'plugin') \
+                     OR (category = 'account' AND level = 'error') \
+                     OR message LIKE '[%' \
+                     OR instr(COALESCE(data, ''), '\"routine\"') > 0) \
+                 ORDER BY id ASC LIMIT ?2",
+            )?;
+            let rows = select.query_map(rusqlite::params![last_id, BATCH as i64], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for item in rows {
+                let (id, ts, raw_level, raw_category, raw_message, raw_data_str) = item?;
+                fetched += 1;
+                batch_max_id = id;
+                let raw_data: Option<serde_json::Value> = raw_data_str
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok());
+                let prepared = crate::server::logs_store::prepare_entry(
+                    crate::server::logs_store::LogEntry {
+                        id: id.max(0) as u64,
+                        ts,
+                        level: raw_level.clone(),
+                        category: raw_category.clone(),
+                        message: raw_message.clone(),
+                        data: raw_data.clone(),
+                    },
+                );
+                let routine = prepared.is_routine();
+                if routine
+                    || prepared.level != raw_level
+                    || prepared.category != raw_category
+                    || prepared.message != raw_message
+                    || prepared.data != raw_data
+                {
+                    let data_json = prepared
+                        .data
+                        .as_ref()
+                        .and_then(|v| serde_json::to_string(v).ok());
+                    out.push((
+                        prepared.level,
+                        prepared.category,
+                        prepared.message,
+                        data_json,
+                        i64::from(routine),
+                        id,
+                    ));
+                }
+            }
+            out
+        };
+
+        if !updates.is_empty() {
+            let mut update = conn.prepare_cached(
+                "UPDATE logs SET level = ?, category = ?, message = ?, data = ?, routine = ? WHERE id = ?",
+            )?;
+            for (level, category, message, data_json, routine, id) in updates {
+                update.execute(rusqlite::params![
+                    level,
+                    category,
+                    message,
+                    data_json,
+                    routine,
+                    id
+                ])?;
+            }
+        }
+        if fetched < BATCH {
+            break;
+        }
+        last_id = batch_max_id;
+    }
+
+    conn.execute_batch(include_str!("schema_v43_million_logs_indexes.sql"))
 }
 
 /// 版本 22：把「模型目录刷新」那条任务的**失败冷却**清掉（数据修复，无 DDL）。

@@ -4,8 +4,11 @@ import { t } from '../i18n'
 import type { AccountRecord } from './accounts-shared'
 import { isDesktopAccount, isEnabled, providerOf } from './accounts-domain'
 import { getStore, subscribe, togglePick, snapshot, groupSortRules } from './accounts-store'
-import { usageRowOf } from './accounts-usage-cache'
+import { usageRowOf, usageSettlementOf } from './accounts-usage-cache'
+import { usageQueuePositionOf } from './accounts-usage-tasks'
 import { tokenUsageOf } from './accounts-usage'
+import { dailyBurnOf } from './accounts-daily-burn'
+import { DailyBurnCell } from './accounts-daily-burn-cell'
 import { statesOf } from './accounts-limiter-model'
 import { clearLimits } from './accounts-data'
 import { activeGroupSortRules } from './accounts-group-settings'
@@ -32,11 +35,14 @@ export const AccountTableRow = React.memo(function AccountTableRow({ account, ra
   useDisplayClock()
   const picked = React.useSyncExternalStore(subscribe, () => getStore().selected.has(account.id))
   React.useSyncExternalStore(subscribe, () => usageRowOf(account.id))
+  React.useSyncExternalStore(subscribe, () => usageSettlementOf(account.id))
   React.useSyncExternalStore(subscribe, () => getStore().usageTasks.get(account.id))
+  React.useSyncExternalStore(subscribe, () => usageQueuePositionOf(account.id))
   React.useSyncExternalStore(subscribe, () => getStore().usageStarting.has(account.id) || getStore().usageStarting.has('*'))
   React.useSyncExternalStore(subscribe, () => getStore().usageInflight.has(account.id))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(statesOf(account)))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(tokenUsageOf(account)))
+  React.useSyncExternalStore(subscribe, () => dailyBurnOf(account.id))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(groupSortRules(providerOf(account))))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(snapshot()?.accountFeatures?.[providerOf(account)]))
   const cell = (key: string) => {
@@ -52,6 +58,7 @@ export const AccountTableRow = React.memo(function AccountTableRow({ account, ra
       case 'limits': return <LimitsCell account={account} onClear={model => void clearLimits(account.id, model)} />
       case 'expiry': return <ExpiryCell account={account} />
       case 'usage': return <UsageCell account={account} />
+      case 'dailyburn': return <DailyBurnCell account={account} />
       case 'actions': return <ActionsCell account={account} atFront={position <= 1} />
       default: return null
     }

@@ -4,6 +4,7 @@
 
 mod plugin_events;
 mod presentation;
+mod query_stream;
 mod sql;
 
 pub(crate) use presentation::prepare as prepare_entry;
@@ -76,6 +77,9 @@ const MAINTENANCE_EVERY: u64 = 64;
 /// `LogStore` 字段，是为了覆盖迁移代码绕过 store 直接写表的那条路径
 /// （`sql_trim_capacity` 在模块内，能顺带 bump）。
 static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// 折叠流式检查点世代号：仅在 `prune` / `clear` / `clear_where` 实际删行时递增；
+/// 普通 `append` 只在尾部追加，不使 24 小时以前的干净历史检查点失效。
+static FOLD_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// 距离上次容量裁剪已经写入了多少条（进程级，单例 store 无冲突）。
 static APPENDS_SINCE_TRIM: AtomicU64 = AtomicU64::new(0);
 
@@ -86,6 +90,14 @@ fn bump_cache_epoch() {
 
 fn cache_epoch() -> u64 {
     CACHE_EPOCH.load(Ordering::Relaxed)
+}
+
+fn bump_fold_epoch() {
+    FOLD_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+fn fold_epoch() -> u64 {
+    FOLD_EPOCH.load(Ordering::Relaxed)
 }
 
 fn should_trim_now() -> bool {
@@ -107,6 +119,16 @@ pub struct LogEntry {
     pub message: String,
     #[serde(default)]
     pub data: Option<Value>,
+}
+
+impl LogEntry {
+    pub(crate) fn is_routine(&self) -> bool {
+        self.data
+            .as_ref()
+            .and_then(|data| data.get("routine"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -149,6 +171,17 @@ pub struct Query {
     pub start: Option<i64>,
     /// 时间区间为 [start, end)，单位毫秒。
     pub end: Option<i64>,
+}
+
+impl Query {
+    /// 是否带了**生效**的筛选条件（DELETE 的护栏判据：一个都没带 = 全清）。
+    ///
+    /// 判据取自过滤计划本身，与查询、删除共用同一份：护栏只认进了过滤计划的条件，
+    /// `level=debug` 这种不收窄的参数不算（见 `sql::FilterPlan::is_empty`）。进了
+    /// WHERE 的区间如果是恒真的（例如 `sinceId=0`），护栏拦不住，与改动前一致。
+    pub fn has_filters(&self) -> bool {
+        !sql::FilterPlan::of(self).is_empty()
+    }
 }
 
 pub(crate) fn normalize_level(value: &str) -> String {
@@ -227,6 +260,7 @@ pub struct LogStore {
     /// 全局统计（级别 / 分类条数）。日志页与导航角标都读它；没有新日志时
     /// 直接复用，避免每秒重扫整表。
     stats_cache: Mutex<Option<(u64, Stats)>>,
+    fold_cache: query_stream::FoldCheckpointCache,
 }
 
 struct CachedQuery {
@@ -251,6 +285,7 @@ impl LogStore {
             inner: Mutex::new(()),
             query_cache: Mutex::new(VecDeque::new()),
             stats_cache: Mutex::new(None),
+            fold_cache: query_stream::FoldCheckpointCache::default(),
         }
     }
 
@@ -329,6 +364,9 @@ impl LogStore {
         // 不必再从头攒 64 条才检查一次。即便这次没有删行，保留期上限本身可能
         // 已经变了（`Stats.max` 读的是配置），缓存也要失效。
         APPENDS_SINCE_TRIM.store(0, Ordering::Relaxed);
+        if removed > 0 {
+            bump_fold_epoch();
+        }
         bump_cache_epoch();
         removed
     }
@@ -359,20 +397,27 @@ impl LogStore {
                 data,
             });
             sql::insert(&tx, &record)?;
-            if trim_now {
-                sql::delete_expired(&tx, cutoff, Some(id))?;
-                sql::delete_expired_debug(&tx, debug_cutoff, Some(id))?;
+            let trimmed = if trim_now {
+                let mut deleted = sql::delete_expired(&tx, cutoff, Some(id))?;
+                deleted += sql::delete_expired_debug(&tx, debug_cutoff, Some(id))?;
                 let capacity = retention_capacity();
-                sql::trim_level_capacity(&tx, &record.level, capacity)?;
-                sql::trim_total_capacity(&tx, capacity)?;
-            }
+                deleted += sql::trim_level_capacity(&tx, &record.level, capacity)?;
+                deleted += sql::trim_total_capacity(&tx, capacity)?;
+                deleted
+            } else {
+                0
+            };
             tx.commit()?;
-            Ok(record)
+            Ok((record, trimmed > 0))
         });
-        if result.is_some() {
+        if let Some((record, trimmed)) = result {
+            if trimmed {
+                bump_fold_epoch();
+            }
             bump_cache_epoch();
+            return Some(record);
         }
-        result
+        None
     }
 
     pub fn query(&self, query: &Query) -> QueryResult {
@@ -394,36 +439,9 @@ impl LogStore {
             by_level: empty_level_map(),
             last_id: 0,
         };
-        let computed = self.with_conn(&guard, |conn| -> rusqlite::Result<QueryResult> {
-            let total = sql::count_all(conn)?;
-            let last_id = sql::max_id(conn)?;
-            let filtered = sql::select_matching_desc(conn, &plan)?;
-            let matched = filtered.len();
-            let mut counts: std::collections::HashMap<String, i64> =
-                std::collections::HashMap::new();
-            for entry in &filtered {
-                *counts.entry(entry.level.clone()).or_insert(0) += 1;
-            }
-            let by_level = level_map(LEVELS.iter().map(|level| {
-                (
-                    (*level).to_string(),
-                    counts.get(*level).copied().unwrap_or(0),
-                )
-            }));
-            let (grouped, groups) =
-                presentation::groups_paged(filtered, query.aggregate, query.offset, limit);
-            let entries = groups.iter().map(|group| group.entry.clone()).collect();
-            Ok(QueryResult {
-                entries,
-                groups,
-                total,
-                matched,
-                grouped,
-                offset: query.offset,
-                limit,
-                by_level,
-                last_id,
-            })
+        let epoch = fold_epoch();
+        let computed = self.with_conn(&guard, |conn| {
+            query_stream::execute_query(conn, query, &plan, limit, &self.fold_cache, epoch)
         });
         let Some(result) = computed else {
             return fallback;
@@ -469,19 +487,14 @@ impl LogStore {
             let plan = sql::FilterPlan::of(query);
             self.with_conn_mut(&guard, |conn| {
                 let tx = conn.transaction()?;
-                // 分类 / 级别在 SQL 里只做了「超集」过滤（旧插件日志读取时会
-                // 改判），所以删除仍要经过 Rust 侧 matches 精确筛一遍。
-                let ids: Vec<u64> = sql::select_matching_desc(&tx, &plan)?
-                    .iter()
-                    .map(|entry| entry.id)
-                    .collect();
-                let removed = sql::delete_by_ids(&tx, &ids)?;
+                let removed = sql::delete_where(&tx, &plan)?;
                 tx.commit()?;
                 Ok(removed)
             })
             .unwrap_or(0)
         };
         if removed > 0 {
+            bump_fold_epoch();
             bump_cache_epoch();
         }
         (removed, self.stats())
@@ -553,6 +566,7 @@ impl LogStore {
                 .is_some();
             if changed {
                 APPENDS_SINCE_TRIM.store(0, Ordering::Relaxed);
+                bump_fold_epoch();
                 bump_cache_epoch();
             }
         }
@@ -636,4 +650,76 @@ pub struct NewEntry<'a> {
     pub message: &'a str,
     pub data: Option<&'a Value>,
     pub ts: Option<i64>,
+}
+
+#[cfg(test)]
+mod tests {
+    //! `DELETE /api/logs` 的护栏判据（[`Query::has_filters`]）。
+    //!
+    //! 护栏要挡的是「看着带了筛选、实际一条都筛不掉」的请求：那种请求走
+    //! `clear_where` 就是全清，必须回到显式 `all=1` 那道门。handler 依赖的
+    //! 全局日志库是进程级单例（`logging::init_store` 的 OnceLock），用例驱动
+    //! 不了它，所以钉在判据本身上。
+
+    use super::*;
+
+    fn query_with_level(level: &str) -> Query {
+        Query {
+            level: Some(level.to_string()),
+            ..Default::default()
+        }
+    }
+
+    /// `level=debug` 的 rank 是 0：不产生 WHERE 片段，Rust 侧的 `>= 0` 也恒真，
+    /// 一条都筛不掉 —— 对删除来说它就是全清，不能当成「有筛选」放过护栏。
+    #[test]
+    fn clear_guard_level_debug_is_not_a_filter() {
+        assert!(
+            !query_with_level("debug").has_filters(),
+            "level=debug 筛不掉任何一条日志，不带 all=1 时必须被护栏拦下"
+        );
+    }
+
+    /// 同一个缺口换一种写法（大小写 / 首尾空白）：过滤计划会先归一化，
+    /// 护栏不能只认字面的 `debug`。
+    #[test]
+    fn clear_guard_normalized_level_debug_is_not_a_filter() {
+        assert!(
+            !query_with_level(" Debug ").has_filters(),
+            "归一化后仍是 debug，同样筛不掉任何一条日志"
+        );
+    }
+
+    /// 不带任何筛选 = 全清，必须显式 `all=1`。
+    #[test]
+    fn clear_guard_empty_query_is_not_filtered() {
+        assert!(!Query::default().has_filters());
+    }
+
+    /// 关键词不下推 SQL、只在 Rust 侧筛：它是实实在在的筛选，
+    /// 护栏不能因为「没有 WHERE 片段」就把它打回全清。
+    #[test]
+    fn clear_guard_keyword_only_is_a_filter() {
+        let query = Query {
+            keyword: Some("timeout".to_string()),
+            ..Default::default()
+        };
+        assert!(query.has_filters());
+    }
+
+    /// debug 视图同样只在 Rust 侧筛（只留 debug 行）。
+    #[test]
+    fn clear_guard_debug_view_only_is_a_filter() {
+        let query = Query {
+            view: LogView::Debug,
+            ..Default::default()
+        };
+        assert!(query.has_filters());
+    }
+
+    /// `level=info` 及以上会下推 SQL，是正常的筛选。
+    #[test]
+    fn clear_guard_level_info_is_a_filter() {
+        assert!(query_with_level("info").has_filters());
+    }
 }

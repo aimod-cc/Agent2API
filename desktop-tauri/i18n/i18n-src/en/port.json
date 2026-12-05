@@ -12,6 +12,7 @@
   "新端口": "New port",
   "更换端口": "Change port",
   "更换网关端口": "Change Gateway port",
+  "未连接 · {port}": "Disconnected · {port}",
   "本地网关正在监听 {url}，可直接调用 OpenAI 兼容接口": "The local Gateway is listening on {url}; the OpenAI-compatible API can be called directly",
   "校验中…": "Validating…",
   "正在检查… · {port}": "Checking… · {port}",

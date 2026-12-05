@@ -4,13 +4,10 @@ import {
   Button,
   Empty,
   Input,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
   Popover,
   PopoverContent,
   PopoverTrigger,
+  SearchInput,
   SegmentedControl,
   cn,
 } from '@ui'
@@ -132,23 +129,13 @@ export function TargetModelCombobox({
               setSearch('')
             }}
           />
-          <InputGroup className='min-w-0 flex-1'>
-            <InputGroupInput
-              type='search'
-              value={search}
-              autoComplete='off'
-              placeholder={tab === 'group' ? t('搜索路由组…') : t('搜索模型…')}
-              onChange={e => setSearch(e.currentTarget.value)}
-            />
-            <InputGroupAddon aria-hidden='true'><AgentIcon name='search' size={12} /></InputGroupAddon>
-            {search ? (
-              <InputGroupAddon align='inline-end'>
-                <InputGroupButton size='icon-xs' aria-label={t('清空')} onClick={() => setSearch('')}>
-                  <AgentIcon name='x' size={11} />
-                </InputGroupButton>
-              </InputGroupAddon>
-            ) : null}
-          </InputGroup>
+          <SearchInput
+            className='min-w-0 flex-1'
+            value={search}
+            placeholder={tab === 'group' ? t('搜索路由组…') : t('搜索模型…')}
+            clearLabel={t('清空')}
+            onValueChange={setSearch}
+          />
         </div>
 
         <div className='agent-combo-list'>

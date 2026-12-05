@@ -196,7 +196,10 @@ pub fn prepare(mut entry: LogEntry) -> LogEntry {
 }
 
 // 未携带账号上下文的记录不能确认属于同一操作，保守地逐条保留。
-fn group_key(entry: &LogEntry) -> Option<String> {
+pub(super) const MAX_FOLD_WINDOW_MS: i64 = 86_400_000;
+pub(super) const DEFAULT_FOLD_WINDOW_MS: i64 = 30_000;
+
+pub(super) fn group_key(entry: &LogEntry) -> Option<String> {
     if let Some(key) = super::plugin_events::group_key(entry) { return Some(key); }
     let data = entry.data.as_ref()?.as_object()?;
     let account = string_field(data, "account")
@@ -243,7 +246,7 @@ impl serde::Serialize for ContextField<'_> {
     }
 }
 
-fn group_window(entry: &LogEntry) -> i64 {
+pub(super) fn group_window(entry: &LogEntry) -> i64 {
     let credential_failure = entry.level == "error" && entry.data.as_ref().is_some_and(|data| {
         data.get("action").and_then(Value::as_str) == Some("credential.refresh")
             && data.get("outcome").and_then(Value::as_str) == Some("failed")
@@ -251,7 +254,27 @@ fn group_window(entry: &LogEntry) -> i64 {
                 .is_some_and(|stamp| stamp.len() == 2 && stamp.iter().all(Value::is_number))
     });
     // 凭证指纹属于分组键，更新凭证后的新故障不会并入旧组。
-    if credential_failure { 86_400_000 } else { 30_000 }
+    if credential_failure { MAX_FOLD_WINDOW_MS } else { DEFAULT_FOLD_WINDOW_MS }
+}
+
+/// 快速前置判断一条原始日志 JSON 文本在流式聚合时**有没有可能**产生折叠键。
+///
+/// 凡是返回 `false` 的行（非 debug 且没有账号 / 来源 / 插件启动字段）在页外统计阶段
+/// 可直接跳过 JSON 解析与 `group_key` 序列化，数学上等价于 `group_key(entry).is_none()`。
+pub(super) fn may_fold_raw(level: &str, message: &str, data_raw: Option<&str>) -> bool {
+    if message.starts_with('[') {
+        return true;
+    }
+    let Some(raw) = data_raw.map(str::trim).filter(|s| !s.is_empty() && *s != "null") else {
+        return false;
+    };
+    if level == "debug" {
+        return raw.starts_with('{');
+    }
+    raw.contains("\"account\"")
+        || raw.contains("\"accountId\"")
+        || raw.contains("\"from\"")
+        || (matches!(level, "warn" | "error") && raw.contains("\"plugin.startup\""))
 }
 
 /// 按页折叠并返回 `(分组总数, 当前页分组)`。

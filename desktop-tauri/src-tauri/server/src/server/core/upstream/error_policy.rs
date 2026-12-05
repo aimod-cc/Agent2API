@@ -7,7 +7,7 @@ use crate::server::logging;
 
 #[path = "error_policy_evidence.rs"]
 mod evidence;
-pub(super) use evidence::{detail, gateway_class};
+pub(super) use evidence::{detail, gateway_class, reset as reset_from_body};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ErrorDecision {
@@ -88,7 +88,7 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
     let rule = resolved.clone();
     let upstream_scope = evidence::scope(body);
     let mut scope = match (rule.scope, upstream_scope) {
-        (_, CooldownScope::Provider) => CooldownScope::Provider,
+        // 上游正文最多把影响扩大到账号（见 evidence::scope）；提供商级只由规则自己指定
         (CooldownScope::Auto | CooldownScope::Model, CooldownScope::Account) => CooldownScope::Account,
         (CooldownScope::Auto, _) => {
             if upstream_scope == CooldownScope::Model {

@@ -134,6 +134,12 @@ impl Context {
             "managed_task.create" | "managed_task.observe" | "managed_task.read" | "managed_task.status" | "managed_task.close" => {
                 self.managed_task_service(method, &params).await
             }
+            "agy.acp.status" | "agy.acp.install" | "agy.acp.models" | "agy.acp.usage"
+                | "agy.acp.refresh" | "agy.acp.verify_import"
+                | "agy.acp.login.start" | "agy.acp.login.callback" | "agy.acp.login.cancel"
+                | "agy.acp.chat" => {
+                super::antigravity_acp::invoke(self, method, &params).await
+            }
             "login.desktop.credentials.take" => {
                 self.permission("login.desktop.chatglm.v1")?;
                 self.desktop_import.as_ref().ok_or_else(||
@@ -210,11 +216,18 @@ impl Context {
                 ).to_string());
                 if !self.proxy_selected {
                     self.proxy = match record["proxy"]["state"].as_str() {
-                        Some("failed") => return Err(super::error("账号代理不可用")),
+                        Some("failed") => {
+                            let raw = record["proxy"]["message"].as_str().unwrap_or("");
+                            return Err(account_proxy_unavailable(raw));
+                        }
                         Some("resolved") => record["proxy"]["proxy"].clone(),
-                        Some("static") => script::resolve_proxy(&json!({ "config": record["proxy"]["config"] }))?,
+                        Some("static") => script::resolve_proxy(&json!({ "config": record["proxy"]["config"] }))
+                            .map_err(|error| account_proxy_unavailable(&error.message))?,
                         _ => Value::Null,
                     };
+                    if record["proxy"]["state"] == "static" && record["proxy"]["config"]["source"] == "direct" {
+                        self.proxy_direct_override = true;
+                    }
                     self.system_proxy_when_unset &= record["proxy"]["state"] == "unset";
                     self.proxy_selected = true;
                 }
@@ -351,7 +364,14 @@ impl Context {
                 let url = params["url"].as_str().ok_or_else(||
                     proto::WireError::with_code("公共图片下载地址必须是文本", "bad_params"))?;
                 let ordinary = super::managed_task::OrdinaryPolicy::from_options(&self.shared.options)?;
-                self.blobs.fetch_public(url, ordinary).await
+                let account_proxy = crate::server::core::proxies::ResolvedProxy::from_json(&self.proxy)
+                    .map_err(|reason| super::error(format!("账号代理配置不可用，无法下载公共图片：{reason}")))?;
+                let egress = super::resource_fetch::Egress {
+                    account_proxy,
+                    direct_override: self.proxy_direct_override,
+                    system_proxy_when_unset: self.system_proxy_when_unset,
+                };
+                self.blobs.fetch_public(url, ordinary, &egress).await
             }
             "resource.create" | "resource.append" | "resource.seal" | "resource.read" | "resource.remove" => {
                 self.permission("resources.v1")?;
@@ -523,6 +543,19 @@ impl Context {
             _ => Err(proto::WireError::with_code("插件请求了未支持的主程序能力", proto::WireError::NO_METHOD)),
         }
     }
+}
+
+fn account_proxy_unavailable(raw: &str) -> proto::WireError {
+    let redacted = super::super::redact_diagnostic(raw.trim());
+    let detail = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    let message = if detail.is_empty() {
+        "账号代理不可用".to_string()
+    } else if detail.starts_with("账号代理不可用") {
+        detail.chars().take(300).collect()
+    } else {
+        format!("账号代理不可用（{}）", detail.chars().take(300).collect::<String>())
+    };
+    proto::WireError::with_code(message, "account_proxy_unavailable")
 }
 
 fn infer_upstream_protocol_from_url(raw: &str) -> Option<&'static str> {

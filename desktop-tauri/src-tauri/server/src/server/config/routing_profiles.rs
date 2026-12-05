@@ -77,6 +77,16 @@ impl RoutingProfiles {
     pub fn group_for_id(&self, model: &str) -> Option<&super::RoutingGroup> {
         self.groups.values().find(|group| group.model.eq_ignore_ascii_case(model.trim()))
     }
+
+    pub fn group_for_exact_model(&self, model: &str) -> Option<&super::RoutingGroup> {
+        let model = model.trim();
+        self.group_for_id(model).or_else(|| {
+            self.groups.values().find(|group| {
+                group.exact_aliases().any(|alias| alias.eq_ignore_ascii_case(model))
+            })
+        })
+    }
+
     pub fn group_for_model(&self, model: &str) -> Option<&super::RoutingGroup> {
         if let Some(group) = self.group_for_id(model) { return Some(group); }
         // 精确别名优先，其余取更长的匹配文本；同长度按前缀、后缀、包含排序。
@@ -99,13 +109,18 @@ impl RoutingProfiles {
         self.model_profile(model).or(self.global.as_ref())
     }
 
-    pub fn settings_for(&self, model: &str, mut settings: super::RoutingSettings) -> super::RoutingSettings {
+    pub fn settings_for(&self, model: &str, settings: super::RoutingSettings) -> super::RoutingSettings {
+        let settings = self.settings_without_group(model, settings);
+        if let Some(group) = self.group_for_model(model) { return group.settings(settings); }
+        settings
+    }
+
+    pub(crate) fn settings_without_group(&self, model: &str, mut settings: super::RoutingSettings) -> super::RoutingSettings {
         for profile in [self.global.as_ref(), self.model_profile(model)].into_iter().flatten() {
             if let Some(strategy) = &profile.strategy { settings.strategy = super::RouteStrategy::from_id(strategy); }
             if let Some(sticky) = &profile.sticky { settings.sticky = super::StickyMode::from_id(sticky); }
             if let Some(priority) = &profile.priority { settings.priority = super::RoutingPriority::from_id(priority); }
         }
-        if let Some(group) = self.group_for_model(model) { return group.settings(settings); }
         settings
     }
 

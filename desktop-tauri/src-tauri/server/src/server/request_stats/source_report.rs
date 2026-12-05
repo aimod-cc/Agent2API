@@ -34,10 +34,14 @@ pub(super) fn merge_client(list: &mut Vec<ClientAccum>, client: &str, label: &st
     }
 }
 
-fn merge_key(list: &mut Vec<ApiKeyAccum>, incoming: &ApiKeyAccum) {
-    if let Some(item) = list.iter_mut().find(|item| {
+pub(super) fn merge_key<'a>(
+    list: &'a mut Vec<ApiKeyAccum>,
+    incoming: &ApiKeyAccum,
+) -> &'a mut ApiKeyAccum {
+    if let Some(index) = list.iter().position(|item| {
         item.identity.id == incoming.identity.id && item.identity.source == incoming.identity.source
     }) {
+        let item = &mut list[index];
         if incoming.usage.last_used_at >= item.usage.last_used_at && !incoming.identity.name.is_empty() {
             item.identity.name = incoming.identity.name.clone();
         }
@@ -55,8 +59,10 @@ fn merge_key(list: &mut Vec<ApiKeyAccum>, incoming: &ApiKeyAccum) {
                 model.unpriced_requests,
             );
         }
+        item
     } else {
         list.push(incoming.clone());
+        list.last_mut().expect("刚插入的元素必然存在")
     }
 }
 
@@ -191,6 +197,9 @@ pub(super) fn source_totals(
         for client in day_clients { merge_client(&mut clients, &client.client, &client.label, &client.usage); }
         for key in day_keys { merge_key(&mut keys, &key); }
     }
+    for key in &mut keys {
+        super::record::bound_model_accum(&mut key.models);
+    }
     (clients, keys)
 }
 
@@ -233,6 +242,7 @@ pub(super) fn select_client_models(
             unpriced_requests: row.get(4)?,
         });
     }
+    super::record::bound_model_accum(&mut out);
     Ok(out)
 }
 

@@ -22,7 +22,7 @@ Agent2API は **AI ルーティングゲートウェイと Agent クライアン
 
 ## ✨ 主な機能
 
-- 🔌 **統一モデル API** — OpenAI Chat / Responses / Images、Anthropic Messages と統一モデル一覧。Raccoon、Loomy、Antigravity、ModelScope、WorkBuddy、豆包工作 が画像生成を提供し、Raccoon、Loomy、Antigravity、ModelScope、WorkBuddy は参照画像の編集にも対応。生成と編集は AI アシスタントのツールからも利用可能
+- 🔌 **統一モデル API** — OpenAI Chat / Responses / Images、Anthropic Messages と統一モデル一覧。Raccoon、Loomy、ModelScope、WorkBuddy、豆包工作 が画像生成を提供し、Raccoon、Loomy、ModelScope、WorkBuddy は参照画像の編集にも対応。生成と編集は AI アシスタントのツールからも利用可能
 - 🧭 **AI ルーティング** — モデルマッピング、アカウント優先度、負荷分散、セッション固定、フェイルオーバー
 - 🤖 **Agent クライアント設定管理** — 複数の接続設定、既存設定のインポート、書き込みプレビュー、サービス切り替え
 - 🧩 **プラグイン拡張** — 追加プロバイダーは個別にインストール・更新し、地域と利用枠を分離します。基礎パッケージに CodeArts の会話・公式ログイン・管理付き更新・特典、CatPaw の会話・ツール継続・画像入力・許可制のローカルログイン連携、Doubao Work の会話・非同期応答・画像アップロードと生成・ログイン・ローカルインポート・チェックインとタスク報酬、MonkeyCode 中国版／国際版の独立した会話タスク・ツール橋渡し・ログイン・毎日チェックインを実装しました。MonkeyCode タスクとローカル認証情報の読み取りには明示的な許可が必要です。Kiro 管理付きログインと明示登録後の Cline Free 更新も利用できます。これらの実装は実アカウントでは未検証です。

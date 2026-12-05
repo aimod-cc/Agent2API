@@ -5,7 +5,9 @@ export function modelFields(client: AgentClient, profile?: AgentProfile): Array<
   if (client.modelFields) return client.modelFields.filter(field => client.id !== 'kimi-code' || field !== 'maxOutputTokens' || profile?.protocol === 'anthropic')
   if (client.id === 'claude-code') return []
   if (client.id === 'codex') return ['contextWindow', 'supportsTools', 'supportsImages']
-  return ['contextWindow', 'maxOutputTokens', 'supportsTools', 'supportsImages', 'supportsReasoning']
+  const defaults: Array<keyof AgentModel> = ['contextWindow', 'maxOutputTokens', 'supportsTools', 'supportsImages', 'supportsReasoning']
+  if (client.id === 'kimi-code' && profile?.protocol !== 'anthropic') return defaults.filter(field => field !== 'maxOutputTokens')
+  return defaults
 }
 
 export function modelLevels(client: AgentClient, levels: string[], protocol?: string): string[] {

@@ -8,7 +8,7 @@ import type { HostState, PackSummary, PluginOperation, PluginUpdate, PluginsPayl
 import { t } from '../i18n'
 import type { ScriptPluginsController } from '../../../ui-shared/plugins-scripts-controller'
 import { PluginStreamFooter, type PluginStreamState } from '../../../ui-shared/plugins-stream-footer'
-import { PLUGIN_GRID_CLASS, type PluginViewMode } from '../../../ui-shared/plugins-store'
+import { PLUGIN_GRID_CLASS, type PluginViewMode, type ThirdPartyPrepareInput } from '../../../ui-shared/plugins-store'
 import { PluginPageToolbar, type PluginSortKey } from './plugins-toolbar'
 import { pluginRailSubtitle, pluginRailTitle, type PluginRailKey } from './plugins-rail'
 import type { PluginBatchItem } from '../../../ui-shared/plugins-batch-items'
@@ -88,7 +88,6 @@ export function PluginsGalleryPane({
   topBanner,
   operationById,
   updatesById,
-  taskImportRequest,
   taskCreateRequest,
   listRef,
   resolveIcon,
@@ -109,16 +108,13 @@ export function PluginsGalleryPane({
   onConfirmBatch,
   onUpdateAll,
   onExitBatch,
-  onTaskImport,
   onTaskCreate,
-  onFileInstall,
-  onGithubInstall,
+  onOpenInstall,
   onOpenMissing,
   onRefreshStore,
   onForceLoad,
   onCheck,
   onOpenSettings,
-  onOpenScript,
   onOpenDiagnostics,
   onEnablePack,
   onPackSettings,
@@ -127,6 +123,7 @@ export function PluginsGalleryPane({
   onOpenStoreDetails,
   onShowStoreNotes,
   onTaskNotify,
+  onPrepareThirdParty,
   onOpenScheduledPage,
   onScrollToTop,
 }: {
@@ -179,7 +176,6 @@ export function PluginsGalleryPane({
   topBanner: PluginErrorBannerState | null
   operationById: Map<string, PluginOperation>
   updatesById: Map<string, PluginUpdate>
-  taskImportRequest: number
   taskCreateRequest: number
   listRef: React.RefObject<HTMLDivElement | null>
   resolveIcon: (path: string) => string
@@ -200,16 +196,13 @@ export function PluginsGalleryPane({
   onConfirmBatch: (action: 'install' | 'update' | 'uninstall' | 'enable' | 'disable') => void
   onUpdateAll: () => void
   onExitBatch: () => void
-  onTaskImport: () => void
   onTaskCreate: () => void
-  onFileInstall: () => void
-  onGithubInstall: () => void
+  onOpenInstall: () => void
   onOpenMissing: () => void
   onRefreshStore: () => void
   onForceLoad: () => Promise<void>
   onCheck: () => void
   onOpenSettings: () => void
-  onOpenScript: () => void
   onOpenDiagnostics: () => void
   onEnablePack: (id: string, enabled: boolean) => void
   onPackSettings: (id: string) => void
@@ -218,6 +211,7 @@ export function PluginsGalleryPane({
   onOpenStoreDetails: (item: StorePlugin) => void
   onShowStoreNotes: (item: StorePlugin) => void
   onTaskNotify: (message: string, kind?: 'ok' | 'err') => void
+  onPrepareThirdParty: (input: ThirdPartyPrepareInput) => void
   onOpenScheduledPage: (pluginId?: string) => void
   onScrollToTop: () => void
 }) {
@@ -226,6 +220,7 @@ export function PluginsGalleryPane({
   const isProvidersRail = rail === 'providers'
   const isScheduledRail = rail === 'scheduled'
   const isCollectorRail = rail === 'local-collectors'
+  const checking = busy === 'check' || catalog?.checking === true
 
   const showProvidersSection = isProvidersRail || isErrorRail || (isOverviewRail && (overviewType === 'all' || overviewType === 'providers'))
   const showTasksSection = isScheduledRail || (isOverviewRail && (overviewType === 'all' || overviewType === 'scheduled'))
@@ -311,9 +306,7 @@ export function PluginsGalleryPane({
           viewMode={viewMode}
           selecting={selecting}
           locked={locked}
-          checking={busy === 'check' || catalog?.checking === true}
-          scriptsAvailable={Boolean(scripts)}
-          scriptActive={scripts?.operation.active === true}
+          checking={checking}
           scheduledMode={isScheduledRail}
           collectorMode={isCollectorRail}
           showProviderTools={showProvidersSection}
@@ -324,15 +317,12 @@ export function PluginsGalleryPane({
           onViewMode={onViewMode}
           onSelect={onToggleSelectMode}
           onUpdateAll={onUpdateAll}
-          onTaskImport={onTaskImport}
           onTaskCreate={onTaskCreate}
-          onFile={onFileInstall}
-          onGithubInstall={onGithubInstall}
+          onInstall={onOpenInstall}
           onMissing={onOpenMissing}
           onRefresh={onRefreshStore}
           onCheck={onCheck}
           onSettings={onOpenSettings}
-          onScript={onOpenScript}
           onDiagnostics={onOpenDiagnostics}
         />
         {topBanner ? <PluginErrorBanner {...topBanner} t={t} /> : null}
@@ -440,15 +430,24 @@ export function PluginsGalleryPane({
                   : rail === 'error' && !deferredKeyword ? t('当前没有启动异常的插件')
                     : t('没有符合筛选条件的插件')}
             </EmptyTitle>
-            <EmptyDescription>
-              {rail === 'installed' && !deferredKeyword
-                ? t('可以从左侧「提供商」「定时任务」「本机采集」挑选并安装需要的插件。')
-                : rail === 'updatable' && !deferredKeyword
-                  ? t('可在右上角更多操作中随时检查更新。')
+            {rail === 'updatable' && !deferredKeyword ? null : (
+              <EmptyDescription>
+                {rail === 'installed' && !deferredKeyword
+                  ? t('可以从左侧「提供商」「定时任务」「本机采集」挑选并安装需要的插件。')
                   : t('试试更换搜索词，或切换到其他插件分类查看。')}
-            </EmptyDescription>
+              </EmptyDescription>
+            )}
             {search.trim() ? (
               <Button variant='outline' size='sm' className='mt-2' onClick={() => onSearch('')}>{t('清除筛选')}</Button>
+            ) : rail === 'updatable' ? (
+              <div className='mt-2 flex flex-wrap items-center justify-center gap-2'>
+                <Button size='sm' disabled={locked || checking} onClick={onCheck}>
+                  {checking ? t('检查中…') : t('检查更新')}
+                </Button>
+                {hasAny ? (
+                  <Button variant='outline' size='sm' onClick={() => onSelectRail('providers')}>{t('浏览提供商插件')}</Button>
+                ) : null}
+              </div>
             ) : hasAny ? (
               <Button variant='outline' size='sm' className='mt-2' onClick={() => onSelectRail('providers')}>{t('浏览提供商插件')}</Button>
             ) : null}
@@ -463,16 +462,16 @@ export function PluginsGalleryPane({
                   : rail === 'installed' && !deferredKeyword ? t('还没有安装提供商插件')
                     : hasAny ? t('没有符合筛选条件的插件') : t('暂无可安装的插件')}
             </EmptyTitle>
-            <EmptyDescription>
-              {rail === 'installed' && !deferredKeyword && hasAny
-                ? t('可以从左侧「提供商」挑选并安装需要的插件。')
-                : rail === 'updatable' && !deferredKeyword
-                  ? t('可在右上角更多操作中随时检查更新。')
+            {rail === 'updatable' && !deferredKeyword && (hasAny || !catalog?.error) ? null : (
+              <EmptyDescription>
+                {rail === 'installed' && !deferredKeyword && hasAny
+                  ? t('可以从左侧「提供商」挑选并安装需要的插件。')
                   : hasAny ? t('试试更换搜索词，或放宽来源与状态筛选条件。')
                     : summarizeNetworkError(catalog?.reason, t).summary || (unpublishedCount > 0
                       ? t('插件发布后会显示在这里。')
                       : t('可以点击「刷新」读取插件仓库，或从本地 zip 安装插件。'))}
-            </EmptyDescription>
+              </EmptyDescription>
+            )}
             {search.trim() || (isProvidersRail && hasProviderFilters) ? (
               <Button
                 variant='outline'
@@ -485,6 +484,15 @@ export function PluginsGalleryPane({
               >
                 {t('清除筛选')}
               </Button>
+            ) : rail === 'updatable' ? (
+              <div className='mt-2 flex flex-wrap items-center justify-center gap-2'>
+                <Button size='sm' disabled={locked || checking} onClick={onCheck}>
+                  {checking ? t('检查中…') : t('检查更新')}
+                </Button>
+                {hasAny ? (
+                  <Button variant='outline' size='sm' onClick={() => onSelectRail('providers')}>{t('浏览提供商插件')}</Button>
+                ) : null}
+              </div>
             ) : !isProvidersRail && hasAny ? (
               <Button variant='outline' size='sm' className='mt-2' onClick={() => onSelectRail('providers')}>{t('浏览提供商插件')}</Button>
             ) : !hasAny && catalog?.error ? (
@@ -539,8 +547,9 @@ export function PluginsGalleryPane({
           hideEmpty={isGroupedOverview}
           sectionHeader={isGroupedOverview ? <GroupHeading title={t('定时任务')} count={matchingTasksCount} /> : undefined}
           scrollRef={listRef}
-          importRequest={taskImportRequest}
           createRequest={taskCreateRequest}
+          onInstallPlugin={onOpenInstall}
+          onPrepareThirdParty={onPrepareThirdParty}
           t={t}
           notify={onTaskNotify}
           onOpenScheduledPage={onOpenScheduledPage}
@@ -562,7 +571,8 @@ export function PluginsGalleryPane({
               await collectorData.refresh()
               void window.wbAgentPanel?.refreshLocalDirect?.()
             }}
-            onFileInstall={onFileInstall}
+            onFileInstall={onOpenInstall}
+            onPrepareThirdParty={onPrepareThirdParty}
             onOpenLocalDirect={() => {
               bridge().wbApp?.showPage?.('agent')
               window.wbAgentPanel?.openLocalDirect?.()

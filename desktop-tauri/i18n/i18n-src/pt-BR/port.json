@@ -12,6 +12,7 @@
   "新端口": "Nova porta",
   "更换端口": "Trocar porta",
   "更换网关端口": "Trocar a porta do gateway",
+  "未连接 · {port}": "Desconectado · {port}",
   "本地网关正在监听 {url}，可直接调用 OpenAI 兼容接口": "O gateway local está escutando em {url}; é possível chamar diretamente a interface compatível com OpenAI",
   "校验中…": "Validando…",
   "正在检查… · {port}": "Verificando… · {port}",

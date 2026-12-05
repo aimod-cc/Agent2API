@@ -15,6 +15,11 @@ pub(in crate::server::core::plugin_host::wasm) struct OrdinaryPolicy {
 }
 
 impl OrdinaryPolicy {
+    #[cfg(test)]
+    pub(in crate::server::core::plugin_host::wasm) fn unguarded() -> Self {
+        Self { guarded: false, provider: "" }
+    }
+
     pub(in crate::server::core::plugin_host::wasm) fn from_options(options: &Options) -> Result<Self, proto::WireError> {
         let guarded = match &options.manifest.managed_task {
             Some(declaration) => declaration.matches_call(&options.provider, policy::ENTRY)

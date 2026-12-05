@@ -53,7 +53,7 @@ impl Job {
             "error": result.as_ref().and_then(|row| row.get("error")),
             "code": result.as_ref().and_then(|row| row.get("code")),
             "diagnostics": result.as_ref().and_then(|row| row.get("diagnostics")),
-            "startedAt": self.started_at, "deadlineAt": deadline_at })
+            "startedAt": self.started_at, "runningAt": *execution, "deadlineAt": deadline_at })
     }
 
     fn stop(&self, status: &str) {
@@ -90,7 +90,9 @@ pub(super) fn begin(store: &AccountStore, id: &str, replace: bool) -> Option<(Ar
         account, config, cancel: CancellationToken::new(), started_at: now, timeout_seconds,
         execution: Mutex::new(None), result, _memory: memory });
     registry.jobs.insert(id.to_string(), job.clone());
+    drop(registry);
     crate::server::core::usage_records::mark_attempt(id);
+    crate::server::core::panel_events::notify(crate::server::core::panel_events::Change::Usage);
     Some((job, true))
 }
 
@@ -101,6 +103,7 @@ pub(super) fn start_execution(job: &Arc<Job>) -> Option<tokio::time::Instant> {
     *job.execution.lock().unwrap_or_else(|error| error.into_inner()) = Some(logging::now_ms());
     drop(registry);
     crate::server::core::usage_records::mark_attempt(&job.id);
+    crate::server::core::panel_events::notify(crate::server::core::panel_events::Change::Usage);
     Some(deadline)
 }
 

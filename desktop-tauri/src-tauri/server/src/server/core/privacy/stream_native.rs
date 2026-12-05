@@ -17,7 +17,8 @@ use super::sse_frame::{parse_sse_frame, rewrite_sse_frame, SseFrameSplitter};
 use super::stream::{ByteStream, StreamChannelRestorer};
 use super::vault::{sorted_counts, RequestVault, MAX_RESTORE_EXPANSION};
 use super::walker::{
-    restore_json_encoded_string, unmask_json_response_with_mode, unmask_responses_item,
+    restore_json_encoded_string, restore_json_tree, unmask_json_response_with_mode,
+    unmask_responses_item,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,6 +30,7 @@ enum NativeChannel {
     ResponsesArgs(usize),
     ResponsesMcpArgs(usize),
     ResponsesCustomInput(usize),
+    GeminiText(usize),
 }
 
 pub(super) struct PrivacyNativeSseStream {
@@ -99,6 +101,7 @@ impl PrivacyNativeSseStream {
         let modified = match self.protocol {
             WireProtocol::Anthropic => self.handle_anthropic(&kind, &mut event),
             WireProtocol::Responses => self.handle_responses(&kind, &mut event),
+            WireProtocol::Gemini => self.handle_gemini(&mut event),
             WireProtocol::Chat => false,
         };
 
@@ -358,6 +361,69 @@ impl PrivacyNativeSseStream {
         }
     }
 
+    fn handle_gemini(&mut self, event: &mut Value) -> bool {
+        let mut modified = false;
+        let mut flush_candidates = Vec::new();
+        if let Some(candidates) = event.get_mut("candidates").and_then(Value::as_array_mut) {
+            for (pos, candidate) in candidates.iter_mut().enumerate() {
+                let cidx = candidate
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(pos);
+                let has_finish = candidate
+                    .get("finishReason")
+                    .or_else(|| candidate.get("finish_reason"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if let Some(parts) = candidate
+                    .pointer_mut("/content/parts")
+                    .and_then(Value::as_array_mut)
+                {
+                    for part in parts {
+                        if crate::server::core::protocol::gemini::part_is_thought_or_signed(part) {
+                            continue;
+                        }
+                        if let Some(Value::String(text)) = part.get_mut("text") {
+                            let ch = self
+                                .channels
+                                .entry(NativeChannel::GeminiText(cidx))
+                                .or_insert_with(|| StreamChannelRestorer::new(self.json_output));
+                            let next = ch.push(text, &self.vault, &mut self.stats);
+                            if next != *text {
+                                *text = next;
+                                modified = true;
+                            }
+                        }
+                        for fc_key in ["functionCall", "function_call"] {
+                            if let Some(args) =
+                                part.get_mut(fc_key).and_then(|fc| fc.get_mut("args"))
+                            {
+                                let mut counts = HashMap::new();
+                                let mut budget = MAX_RESTORE_EXPANSION;
+                                if restore_json_tree(args, &self.vault, &mut counts, &mut budget)
+                                    .unwrap_or(false)
+                                {
+                                    for (k, v) in counts {
+                                        *self.stats.entry(k).or_insert(0) += v;
+                                    }
+                                    modified = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if has_finish {
+                    flush_candidates.push(cidx);
+                }
+            }
+        }
+        for cidx in flush_candidates {
+            self.flush_native_channel(&NativeChannel::GeminiText(cidx));
+        }
+        modified
+    }
+
     fn absorb_fallback_stats(&mut self, hits: Vec<(String, usize)>) {
         if self.stats.is_empty() {
             for (k, v) in hits {
@@ -376,7 +442,7 @@ impl PrivacyNativeSseStream {
         }
         let frame = match key {
             NativeChannel::AnthropicText(idx) => Some((
-                "content_block_delta",
+                Some("content_block_delta"),
                 json!({
                     "type": "content_block_delta",
                     "index": idx,
@@ -384,7 +450,7 @@ impl PrivacyNativeSseStream {
                 }),
             )),
             NativeChannel::AnthropicJson(idx) => Some((
-                "content_block_delta",
+                Some("content_block_delta"),
                 json!({
                     "type": "content_block_delta",
                     "index": idx,
@@ -392,7 +458,7 @@ impl PrivacyNativeSseStream {
                 }),
             )),
             NativeChannel::ResponsesText(oidx, cidx) => Some((
-                "response.output_text.delta",
+                Some("response.output_text.delta"),
                 json!({
                     "type": "response.output_text.delta",
                     "output_index": oidx,
@@ -401,7 +467,7 @@ impl PrivacyNativeSseStream {
                 }),
             )),
             NativeChannel::ResponsesRefusal(oidx, cidx) => Some((
-                "response.refusal.delta",
+                Some("response.refusal.delta"),
                 json!({
                     "type": "response.refusal.delta",
                     "output_index": oidx,
@@ -410,7 +476,7 @@ impl PrivacyNativeSseStream {
                 }),
             )),
             NativeChannel::ResponsesArgs(oidx) => Some((
-                "response.function_call_arguments.delta",
+                Some("response.function_call_arguments.delta"),
                 json!({
                     "type": "response.function_call_arguments.delta",
                     "output_index": oidx,
@@ -418,7 +484,7 @@ impl PrivacyNativeSseStream {
                 }),
             )),
             NativeChannel::ResponsesMcpArgs(oidx) => Some((
-                "response.mcp_call_arguments.delta",
+                Some("response.mcp_call_arguments.delta"),
                 json!({
                     "type": "response.mcp_call_arguments.delta",
                     "output_index": oidx,
@@ -426,18 +492,30 @@ impl PrivacyNativeSseStream {
                 }),
             )),
             NativeChannel::ResponsesCustomInput(oidx) => Some((
-                "response.custom_tool_call_input.delta",
+                Some("response.custom_tool_call_input.delta"),
                 json!({
                     "type": "response.custom_tool_call_input.delta",
                     "output_index": oidx,
                     "delta": tail,
                 }),
             )),
+            NativeChannel::GeminiText(cidx) => Some((
+                None,
+                json!({
+                    "candidates": [{
+                        "index": cidx,
+                        "content": { "role": "model", "parts": [{ "text": tail }] },
+                    }],
+                }),
+            )),
         };
         if let Some((ev, payload)) = frame {
             if let Ok(encoded) = serde_json::to_string(&payload) {
-                self.pending
-                    .push_back(Ok(Bytes::from(format!("event: {ev}\ndata: {encoded}\n\n"))));
+                let raw = match ev {
+                    Some(name) => format!("event: {name}\ndata: {encoded}\n\n"),
+                    None => format!("data: {encoded}\n\n"),
+                };
+                self.pending.push_back(Ok(Bytes::from(raw)));
             }
         }
     }

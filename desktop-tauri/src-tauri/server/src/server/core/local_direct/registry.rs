@@ -48,6 +48,7 @@ pub fn agent_cards_json(
                 "signed": pack.signed,
                 "verified": pack.verified,
                 "source": pack.source,
+                "sourceInfo": pack.effective_source(),
                 "homepage": pack.homepage,
                 "iconUrl": icon_url,
                 "pathHint": pack.path_hint,
