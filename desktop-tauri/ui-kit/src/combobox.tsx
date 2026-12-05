@@ -76,12 +76,12 @@ function ComboboxTrigger({ className, children, ref, ...props }: ComboboxTrigger
       ...props,
       'data-slot': 'combobox-trigger',
       className: cn(
-        'inline-flex h-[30px] min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-md border border-control-border bg-control px-2.5',
+        'inline-flex h-[30px] min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-md border border-transparent bg-control px-2.5',
         'text-[12.5px] font-normal text-foreground',
-        'transition-colors duration-150 ease-out',
-        'hover:border-control-border-hover hover:bg-control-hover',
-        'focus-visible:border-primary focus-visible:shadow-focus focus-visible:outline-none',
-        'data-disabled:cursor-not-allowed data-disabled:bg-control data-disabled:text-muted-foreground data-disabled:opacity-60',
+        'transition-[background-color,box-shadow] duration-150 ease-out',
+        'hover:bg-control-hover',
+        'focus-visible:shadow-focus focus-visible:outline-none data-popup-open:shadow-focus',
+        'data-disabled:cursor-not-allowed data-disabled:bg-surface-3 data-disabled:text-muted-foreground data-disabled:opacity-55',
         className
       ),
       children: <>
@@ -115,7 +115,7 @@ function ComboboxContent({ className, sideOffset = 4, children, finalFocus, ...p
           data-slot='combobox-content'
           className={cn(
             'flex max-h-[min(280px,var(--available-height))] w-[max(var(--anchor-width),220px)] max-w-[var(--available-width)] flex-col overflow-hidden',
-            'rounded-lg border border-border-strong bg-raised shadow-3 outline-none',
+            'rounded-xl border border-transparent bg-raised shadow-3 outline-none',
             'data-open:animate-in data-open:fade-in-0',
             'data-closed:animate-out data-closed:fade-out-0',
             className
@@ -160,7 +160,7 @@ type ComboboxListProps = Omit<React.ComponentProps<typeof BaseCombobox.List>, 'c
 
 function ComboboxList({ className, ...props }: ComboboxListProps) {
   return <BaseCombobox.List data-slot='combobox-list'
-    className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain p-[5px]', className)} {...props} />
+    className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5', className)} {...props} />
 }
 
 type ComboboxItemProps = Omit<React.ComponentProps<typeof BaseCombobox.Item>, 'className'> & {
@@ -172,18 +172,18 @@ function ComboboxItem({ className, children, ...props }: ComboboxItemProps) {
     <BaseCombobox.Item
       data-slot='combobox-item'
       className={cn(
-        'grid cursor-pointer grid-cols-[14px_minmax(0,1fr)] items-center gap-2 rounded-sm px-[9px] py-[5px]',
+        'grid min-h-[30px] cursor-pointer grid-cols-[14px_minmax(0,1fr)] items-center gap-2 rounded-md px-2.5 py-[5px]',
         'text-[12.5px] leading-[1.4] text-foreground select-none outline-none',
-        'transition-colors duration-[120ms] ease-out',
-        'data-[highlighted]:bg-nav-hover',
-        'data-[selected]:bg-primary-soft data-[selected]:font-semibold data-[selected]:text-primary-fg',
-        'data-[highlighted]:data-[selected]:bg-primary-tint',
-        'data-disabled:pointer-events-none data-disabled:font-normal data-disabled:text-muted-foreground',
+        'transition-[background-color,transform] duration-150 ease-out active:scale-[0.98]',
+        'data-[highlighted]:bg-control',
+        'data-[selected]:font-medium data-[selected]:text-foreground',
+        'data-[highlighted]:data-[selected]:bg-control',
+        'data-disabled:pointer-events-none data-disabled:font-normal data-disabled:text-muted-foreground data-disabled:opacity-50',
         className
       )}
       {...props}
     >
-      <BaseCombobox.ItemIndicator className='col-start-1 flex text-primary'>
+      <BaseCombobox.ItemIndicator className='col-start-1 flex text-foreground'>
         <svg viewBox='0 0 12 12' className='size-3' aria-hidden='true'>
           <path d='M2.5 6.2 4.8 8.5 9.5 3.8' stroke='currentColor' strokeWidth='1.8' fill='none' strokeLinecap='round' strokeLinejoin='round' />
         </svg>

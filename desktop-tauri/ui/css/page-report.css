@@ -55,7 +55,7 @@
 .report-date-caption { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .report-date-range { display: inline-flex; align-items: center; gap: 8px; }
 .report-date-sep { color: var(--text-3); font-size: 12px; }
-.report-card, .report-overview-block { border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--ui-card); box-shadow: none; }
+.report-card, .report-overview-block { border: 1px solid transparent; border-radius: var(--r-lg); background: var(--ui-card); box-shadow: var(--shadow-1); }
 .report-card-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 44px; padding: 10px 16px 8px; border-bottom: 0; }
 .report-card-header [data-slot='card-title'] { flex: none; margin: 0; font-size: 13px; line-height: 20px; font-weight: 500; }
 .report-card-meta { color: var(--text-3); font-size: 11px; }
@@ -202,7 +202,7 @@ button.report-credit-row { border: 0; background: transparent; color: inherit; f
 .report-hm-cell.l2 { background: var(--hm-2); }
 .report-hm-cell.l3 { background: var(--hm-3); }
 .report-hm-cell.l4 { background: var(--hm-4); }
-.report-hm-tooltip { position: fixed; z-index: 95; pointer-events: none; padding: 6px 10px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--ui-raised); box-shadow: var(--shadow-2); color: var(--text); font-size: 11.5px; line-height: 1.5; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.report-hm-tooltip { position: fixed; z-index: 95; pointer-events: none; padding: 6px 10px; border: 1px solid transparent; border-radius: var(--r-md); background: var(--ui-raised); box-shadow: var(--shadow-3); color: var(--text); font-size: 11.5px; line-height: 1.5; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .report-hm-tooltip-sub { color: var(--text-3); font-size: 11px; }
 .report-activity-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 8px; color: var(--text-3); font-size: 11px; }
 .heat-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
@@ -278,7 +278,7 @@ button.report-credit-row { border: 0; background: transparent; color: inherit; f
 .report-error { color: var(--danger); }
 
 /* 图表提示通过组件库传送到 body，不能依赖 report-page 祖先。 */
-.report-chart-tooltip[data-slot='tooltip-content'] { width: min(400px, calc(100vw - 24px)); max-width: min(400px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--ui-card); box-shadow: var(--shadow-2); color: var(--text); font-size: 11px; line-height: 16px; pointer-events: auto; }
+.report-chart-tooltip[data-slot='tooltip-content'] { width: min(400px, calc(100vw - 24px)); max-width: min(400px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; padding: 10px 12px; border: 1px solid transparent; border-radius: var(--r-md); background: var(--ui-raised); box-shadow: var(--shadow-3); color: var(--text); font-size: 11px; line-height: 16px; pointer-events: auto; }
 .report-chart-tooltip-compact[data-slot='tooltip-content'] { width: min(320px, calc(100vw - 24px)); }
 .report-tooltip-title { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--hairline); font-size: 12px; font-weight: 500; line-height: 18px; overflow-wrap: anywhere; }
 .report-tooltip-title > span { color: var(--text-3); font-size: 11px; font-weight: 400; white-space: nowrap; }

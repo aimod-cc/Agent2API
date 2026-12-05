@@ -8,7 +8,7 @@
 .field {
   min-width: 0;
   padding: 12px 13px;
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--surface-inset);
 }
@@ -116,7 +116,7 @@
   gap: 10px 12px;
   flex-wrap: wrap;
   padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--hairline);
 }
 
 .toolbar .group { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
@@ -131,9 +131,9 @@
   position: relative;
   margin-bottom: 14px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   border-radius: var(--r-lg);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-1);
   overflow: hidden;
   overflow: clip;
 }

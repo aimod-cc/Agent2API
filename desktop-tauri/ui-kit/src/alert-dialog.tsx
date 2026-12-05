@@ -45,7 +45,7 @@ function AlertDialogOverlay({ className, ...props }: AlertDialogPrimitive.Backdr
     <AlertDialogPrimitive.Backdrop
       data-slot='alert-dialog-overlay'
       className={cn(
-        'fixed inset-0 isolate z-[38] bg-mask backdrop-blur-[3px]',
+        'fixed inset-0 isolate z-[38] bg-mask backdrop-blur-[6px]',
         'transition-opacity duration-150',
         'data-open:animate-in data-open:fade-in-0',
         'data-closed:animate-out data-closed:fade-out-0 data-closed:fill-mode-forwards data-closed:pointer-events-none',
@@ -77,8 +77,8 @@ function AlertDialogContent({
         data-slot='alert-dialog-content'
         className={cn(
           'fixed top-1/2 left-1/2 z-[38] flex max-h-[calc(100vh-48px)] w-[min(440px,calc(100vw-48px))] -translate-x-1/2 -translate-y-1/2 flex-col',
-          'overflow-hidden rounded-lg border border-border bg-surface shadow-3 outline-none',
-          'transition-[opacity,transform] duration-200 [transition-timing-function:cubic-bezier(.2,.9,.3,1)]',
+          'overflow-hidden rounded-xl border border-transparent bg-raised shadow-3 outline-none',
+          'transition-[opacity,transform] duration-200 [transition-timing-function:var(--ui-ease-fluid)]',
           'data-open:animate-in data-open:fade-in-0 data-open:zoom-in-[.985] data-open:slide-in-from-bottom-2.5',
           'data-closed:animate-out data-closed:fade-out-0 data-closed:fill-mode-forwards data-closed:pointer-events-none',
           className
@@ -114,7 +114,7 @@ function AlertDialogHeader({ className, ...props }: React.ComponentProps<'div'>)
     <div
       data-slot='alert-dialog-header'
       className={cn(
-        'flex flex-col gap-1 border-b border-hairline px-5 py-[15px]',
+        'flex flex-col gap-1 border-b border-hairline/65 px-5 py-[15px]',
         '[&_h2]:m-0 [&_h2]:text-[14.5px] [&_h2]:font-semibold',
         '[&_p]:m-0 [&_p]:text-xs [&_p]:leading-relaxed [&_p]:text-muted-foreground',
         className
@@ -141,7 +141,7 @@ function AlertDialogFooter({ className, ...props }: React.ComponentProps<'div'>)
     <div
       data-slot='alert-dialog-footer'
       className={cn(
-        'flex items-center justify-end gap-2 border-t border-hairline bg-surface-2 px-5 py-[13px]',
+        'flex items-center justify-end gap-2 border-t border-hairline/65 bg-transparent px-5 py-[13px]',
         className
       )}
       {...props}
@@ -164,8 +164,8 @@ function AlertDialogBanner({
         'rounded-md border px-3.5 py-3 text-xs leading-[1.65] text-subtle',
         '[&_strong]:font-semibold',
         tone === 'danger'
-          ? 'border-destructive-bd bg-destructive-soft [&_strong]:text-destructive'
-          : 'border-border bg-surface-inset [&_strong]:text-foreground',
+          ? 'border-transparent bg-destructive-soft [&_strong]:text-destructive'
+          : 'border-transparent bg-surface-inset [&_strong]:text-foreground',
         className
       )}
       {...props}

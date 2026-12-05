@@ -35,16 +35,12 @@ function InputGroup({ className, ...props }: React.ComponentProps<'div'>) {
       data-slot='input-group'
       role='group'
       className={cn(
-        'group/input-group relative flex h-[30px] w-full min-w-0 items-center rounded-md border border-control-border bg-control max-[767px]:h-10',
-        'transition-[border-color,box-shadow] duration-150 ease-out',
+        'group/input-group relative flex h-[30px] w-full min-w-0 items-center rounded-md border border-transparent bg-control max-[767px]:h-10',
+        'transition-[background-color,box-shadow] duration-150 ease-out',
         'outline-none',
-        // 焦点环与描边跟着内部控件的 focus-visible 走（容器自己不是焦点元素）
-        'has-[[data-slot=input-group-control]:focus-visible]:border-primary',
+        // 焦点环跟着内部控件的 focus-visible 走（容器自己不是焦点元素）
         'has-[[data-slot=input-group-control]:focus-visible]:shadow-focus',
-        // 悬停加深描边：控件 hover 时容器跟着变，观感与单个输入框一致。
-        // 必须排除 focus-visible —— 两条 has- 变体特异性相同，谁生效只看生成顺序，
-        // 不排除的话鼠标停在聚焦的输入框上会显示 hover 色而不是主色。
-        'has-[[data-slot=input-group-control]:hover:not(:focus-visible)]:border-control-border-hover',
+        'has-[[data-slot=input-group-control]:hover:not(:focus-visible)]:bg-control-hover',
         'has-[>textarea]:h-auto',
         // 前后 addon 占位后，控件在那一侧只需留一点间距
         'has-[>[data-align=inline-start]]:[&>[data-slot=input-group-control]]:pl-1.5',
@@ -155,7 +151,7 @@ function InputGroupInput({ className, ...props }: React.ComponentProps<'input'>)
       data-slot='input-group-control'
       className={cn(
         // 抹掉 Input 自带的那套：边框、圆角、底色、焦点环都归容器
-        'flex-1 rounded-none border-0 bg-transparent shadow-none focus:border-0 focus:shadow-none',
+        'flex-1 rounded-none border-0 bg-transparent shadow-none hover:bg-transparent focus:border-0 focus:bg-transparent focus:shadow-none',
         className
       )}
       {...props}
@@ -168,7 +164,7 @@ function InputGroupTextarea({ className, ...props }: React.ComponentProps<'texta
     <Textarea
       data-slot='input-group-control'
       className={cn(
-        'flex-1 resize-none rounded-none border-0 bg-transparent py-2 shadow-none focus:border-0 focus:shadow-none',
+        'flex-1 resize-none rounded-none border-0 bg-transparent py-2 shadow-none hover:bg-transparent focus:border-0 focus:bg-transparent focus:shadow-none',
         className
       )}
       {...props}

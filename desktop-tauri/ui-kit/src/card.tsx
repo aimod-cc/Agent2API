@@ -12,13 +12,13 @@ function Card({ className, size = 'default', render, ...props }: CardProps) {
       ...props,
       'data-slot': 'card',
       'data-size': size,
-      className: cn('group/card min-w-0 overflow-hidden rounded-lg border border-border bg-surface text-foreground shadow-1', className),
+      className: cn('group/card min-w-0 overflow-hidden rounded-lg border border-transparent bg-surface text-foreground shadow-1 dark:border-white/[0.06]', className),
     },
   })
 }
 
 function CardHeader({ className, ...props }: React.ComponentProps<'div'>) {
-  return <div data-slot='card-header' className={cn('flex flex-wrap items-center gap-2.5 border-b border-border px-4 py-3 group-data-[size=sm]/card:px-3 group-data-[size=sm]/card:py-2', className)} {...props} />
+  return <div data-slot='card-header' className={cn('flex flex-wrap items-center gap-2.5 border-b border-hairline/75 px-4 py-3 group-data-[size=sm]/card:px-3 group-data-[size=sm]/card:py-2', className)} {...props} />
 }
 
 function CardTitle({ className, ...props }: React.ComponentProps<'h3'>) {
@@ -38,7 +38,7 @@ function CardContent({ className, ...props }: React.ComponentProps<'div'>) {
 }
 
 function CardFooter({ className, ...props }: React.ComponentProps<'div'>) {
-  return <div data-slot='card-footer' className={cn('flex flex-wrap items-center gap-2 border-t border-border px-4 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground', className)} {...props} />
+  return <div data-slot='card-footer' className={cn('flex flex-wrap items-center gap-2 border-t border-hairline/75 px-4 py-2.5 text-[11.5px] leading-relaxed text-muted-foreground', className)} {...props} />
 }
 
 export { Card, CardHeader, CardTitle, CardDescription, CardAction, CardContent, CardFooter, type CardProps }

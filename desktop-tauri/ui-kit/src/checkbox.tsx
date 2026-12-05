@@ -18,10 +18,9 @@ function Checkbox({ className, ...props }: CheckboxPrimitive.Root.Props) {
     <CheckboxPrimitive.Root
       data-slot='checkbox'
       className={cn(
-        'group/checkbox relative inline-flex size-3.5 shrink-0 cursor-pointer items-center justify-center rounded-[3px] border border-control-border bg-control',
-        'outline-none transition-colors duration-150 ease-out',
-        'hover:border-control-border-hover',
-        // Base UI 在全选时挂 data-checked，部分选中时挂 data-indeterminate（aria-checked="mixed"）
+        'group/checkbox relative inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-[5px] border border-border-strong bg-control',
+        'outline-none transition-[background-color,border-color,transform] duration-150 ease-out active:scale-[0.94]',
+        'hover:border-control-border-hover hover:bg-control-hover',
         'data-checked:border-primary data-checked:bg-primary',
         'data-[indeterminate]:border-primary data-[indeterminate]:bg-primary',
         'focus-visible:shadow-focus',

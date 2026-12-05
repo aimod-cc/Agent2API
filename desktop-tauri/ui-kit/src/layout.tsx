@@ -54,7 +54,7 @@ function WindowTitleBar({ className, ...props }: React.ComponentProps<'header'>)
 function WindowControl({ className, action, ...props }: React.ComponentProps<typeof Button> & {
   action: 'minimize' | 'maximize' | 'close'
 }) {
-  return <Button data-slot='window-control' variant='ghost' className={cn('h-8 w-11 rounded-none p-0 shadow-none active:translate-y-0', action === 'close' && 'hover:bg-destructive hover:text-white', className)} {...props} />
+  return <Button data-slot='window-control' variant='ghost' className={cn('h-8 w-11 rounded-none p-0 shadow-none active:scale-100 active:translate-y-0', action === 'close' && 'hover:bg-destructive hover:text-white', className)} {...props} />
 }
 
 export { AppFrame, Sidebar, SidebarHeader, SidebarContent, SidebarFooter, SidebarGroupLabel, PageHeader, PageTitle, PageDescription, BottomNavigation, BottomNavigationItem, WindowTitleBar, WindowControl }

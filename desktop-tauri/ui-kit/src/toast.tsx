@@ -23,10 +23,10 @@ function ToastDescription({ className, ...props }: BaseToast.Description.Props) 
 
 function Toast({ className, ...props }: BaseToast.Root.Props) {
   return <BaseToast.Root data-slot='toast' className={cn(
-    'pointer-events-auto max-w-full rounded-lg border border-border bg-raised px-4 py-2.5 text-[12.5px] text-foreground shadow-3 outline-none',
-    'data-[type=success]:border-success-bd data-[type=success]:text-success',
-    'data-[type=error]:border-destructive-bd data-[type=error]:text-destructive',
-    'data-[type=warning]:border-warning-bd data-[type=warning]:text-warning',
+    'pointer-events-auto max-w-full rounded-xl border border-transparent bg-raised px-4 py-2.5 text-[12.5px] text-foreground shadow-3 outline-none',
+    'data-[type=success]:text-success',
+    'data-[type=error]:text-destructive',
+    'data-[type=warning]:text-warning',
     'data-limited:hidden data-ending-style:opacity-0 transition-opacity duration-150',
     typeof className === 'string' && className,
   )} {...props} />

@@ -71,7 +71,7 @@ function SegmentedControl<Value extends string>({
       ref={containerRef}
       data-slot='segmented-control'
       className={cn(
-        'relative inline-flex gap-0.5 rounded-md border border-hairline bg-control p-0.5 shadow-none',
+        'relative inline-flex gap-0.5 rounded-pill border border-transparent bg-surface-3 p-[3px] shadow-none',
         className
       )}
       value={value}
@@ -90,12 +90,12 @@ function SegmentedControl<Value extends string>({
           disabled={option.disabled}
           data-zero={option.count === 0 ? 'true' : undefined}
           className={cn(
-            'group/seg relative z-[1] inline-flex h-6 items-center gap-[5px] rounded-sm border-0 bg-transparent px-2.5',
+            'group/seg relative z-[1] inline-flex h-6 items-center gap-[5px] rounded-pill border-0 bg-transparent px-2.5',
             'text-xs font-normal whitespace-nowrap text-subtle select-none',
             'transition-[background-color,color] duration-150 ease-out',
-            'hover:bg-nav-hover hover:text-foreground focus-visible:outline-none focus-visible:shadow-focus',
+            'hover:text-foreground focus-visible:outline-none focus-visible:shadow-focus',
             // 选中项让出底色（底色归滑块画），只留文字色
-            'data-checked:bg-transparent data-checked:text-foreground data-checked:hover:bg-transparent',
+            'data-checked:bg-transparent data-checked:font-medium data-checked:text-foreground data-checked:hover:bg-transparent',
             'data-disabled:cursor-not-allowed data-disabled:opacity-40',
             // 计数为 0 的分段弱化；当前选中的那一档即使为 0 也保持正常
             'data-[zero=true]:data-unchecked:opacity-45'

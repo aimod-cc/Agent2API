@@ -1,4 +1,4 @@
-/* Agent2API · 桌面端、移动端与插件共享的唯一设计令牌源。
+/* Agent2API · 桌面端与插件共享的唯一设计令牌源（Hero UI v3 风格体系）。
    --ui-* 保存取值，aliases.css 兼容业务样式使用的旧变量名。
    主题由 data-theme 控制，system 分支通过媒体查询跟随系统。 */
 
@@ -27,11 +27,9 @@
   --color-popover-foreground: var(--ui-popover-foreground);
   --color-primary: var(--ui-primary);
   --color-primary-foreground: var(--ui-primary-foreground);
-  /* 品牌浅底 / 品牌深字：分段选中、导航选中这类「点亮」态用的那一对 */
   --color-primary-soft: var(--ui-primary-soft);
   --color-primary-fg: var(--ui-primary-fg);
   --color-primary-bd: var(--ui-primary-bd);
-  /* 选中项计数徽标的底：主色 16% 的透明 tint（不是实底，叠在滑块上） */
   --color-primary-tint: var(--ui-primary-tint);
   --color-secondary: var(--ui-secondary);
   --color-secondary-foreground: var(--ui-secondary-foreground);
@@ -53,15 +51,12 @@
   --color-input: var(--ui-input);
   --color-ring: var(--ui-ring);
 
-  /* 控件层：表单控件与按钮的填充、描边，比表面深一档 */
   --color-surface: var(--ui-surface);
   --color-surface-2: var(--ui-surface-2);
   --color-surface-inset: var(--ui-surface-inset);
-  /* 浮层底：比卡片亮一档，浮层才像浮在控件之上 */
   --color-raised: var(--ui-raised);
   --color-border-strong: var(--ui-border-strong);
   --color-hairline: var(--ui-hairline);
-  /* 弹窗遮罩：两个主题都压暗，基底固定为黑（用语义色会在深色主题刷白雾） */
   --color-mask: var(--ui-mask);
   --color-control: var(--ui-control-bg);
   --color-control-hover: var(--ui-control-hover);
@@ -69,9 +64,7 @@
   --color-control-border-hover: var(--ui-control-border-hover);
   --color-surface-3: var(--ui-surface-3);
   --color-primary-hover: var(--ui-primary-hover);
-  /* 主色底上的前景：从承载面向白提亮派生，浅色得纯白、深色得近白 */
   --color-primary-on: var(--ui-primary-on);
-  /* 语义色的柔底 / 描边（-soft 是「语义色 × 白」的实底，不是 alpha 叠加） */
   --color-destructive-soft: var(--ui-destructive-soft);
   --color-destructive-bd: var(--ui-destructive-bd);
   --color-destructive-hover: var(--ui-destructive-hover);
@@ -81,27 +74,26 @@
   --color-warning-bd: var(--ui-warning-bd);
   --color-info-soft: var(--ui-info-soft);
   --color-info-bd: var(--ui-info-bd);
-  /* 版本标签（国内版 / 国际版）的固定配色 */
   --color-cn: var(--ui-cn);
   --color-cn-soft: var(--ui-cn-soft);
   --color-cn-bd: var(--ui-cn-bd);
   --color-intl: var(--ui-intl);
   --color-intl-soft: var(--ui-intl-soft);
   --color-intl-bd: var(--ui-intl-bd);
-  /* 敏感词命中标签的紫（Badge 的 sensitive 档） */
   --color-sensitive: var(--ui-sensitive);
   --color-sensitive-soft: var(--ui-sensitive-soft);
   --color-sensitive-bd: var(--ui-sensitive-bd);
-  /* 次级文字中间档（--text-2）：muted-foreground 是第三档（--text-3） */
   --color-subtle: var(--ui-text-2);
   --color-nav-hover: var(--ui-nav-hover);
-  /* 导航项与侧栏共用同一套主题令牌。 */
   --color-sidebar-fg: var(--ui-sidebar-fg);
   --color-sidebar-muted: var(--ui-sidebar-muted);
   --color-rail-bg: var(--ui-rail-bg);
   --color-nav-selected-bg: var(--ui-nav-selected-bg);
   --color-nav-selected-border: var(--ui-nav-selected-border);
   --color-nav-selected-fg: var(--ui-nav-selected-fg);
+  --color-segment: var(--ui-segment-bg);
+  --color-switch-track: var(--ui-switch-track);
+  --color-switch-track-hover: var(--ui-switch-track-hover);
 
   --color-chart-1: var(--ui-chart-1);
   --color-chart-2: var(--ui-chart-2);
@@ -119,363 +111,390 @@
   --color-skeleton-base: var(--ui-skeleton-base);
   --color-skeleton-highlight: var(--ui-skeleton-highlight);
 
-  /* ── 圆角阶梯（全站唯一一份，别再往页面样式表里写 px）──────────────
-     依据 Apple 26 一代设计规范：
-       · 26 一代（Liquid Glass，WWDC 2025）把圆角整体调大，并立了**同心**
-         （concentric）这条规矩 —— 嵌套的圆角矩形共用同一个圆心，内层圆角 = 外层
-         圆角 − 两者间距；间距超过外层圆角时内层退化成直角。Apple 为此专门发了
-         `ConcentricRectangle`（SwiftUI）与 `UICornerConfiguration.containerConcentric`
-         （UIKit 26），HIG 的原文是「分组用更大的圆角，去对齐系统里控件的曲率」。
-       · 公开可查的取值：iOS 26 的按钮默认是胶囊、写死圆角的档位是 8pt
-         （`buttonBorderShape(.roundedRectangle(radius: 8))`）；macOS 26 的系统窗口
-         圆角 26pt、浮动侧栏 19pt、26 之前的老窗口 10pt。
-
-     所以这份阶梯的取法是：
-       · 小档 6 / 8 / 10 逐档相差 2px —— 容器内缩 2px 的内嵌块（分段控件的选项与
-         滑块就是这一种）正好落在下一档上，天然同心，不用一处一处算；
-       · 8 = Apple 那个按钮档位，10 = 本项目的控件档（按钮 / 输入 / 卡片 / 分组框）；
-       · 14 = 弹窗与面板；26 = 与 macOS 26 的系统窗口同圆（用到「跟系统窗口一样圆」
-         的地方才取它）；更小的图形细节（头像角标、图表图例点）不在这条线上，别硬套。 */
+  /* Hero UI 柔润圆角阶梯（兼顾桌面工具软件的紧凑控件尺寸） */
   --radius-xs: 6px;
-  --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
-  --radius-2xl: 22px;
-  --radius-3xl: 26px;
-  --radius-4xl: 30px;
+  --radius-sm: 9px;
+  --radius-md: 11px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  --radius-2xl: 24px;
+  --radius-3xl: 28px;
+  --radius-4xl: 32px;
   --radius-pill: 999px;
 
   --shadow-1: var(--ui-shadow-1);
   --shadow-2: var(--ui-shadow-2);
   --shadow-3: var(--ui-shadow-3);
   --shadow-glow: var(--ui-glow);
-  /* 焦点环：整条 box-shadow，组件里用 focus-visible:shadow-focus 引用 */
   --shadow-focus: var(--ui-focus-ring);
 }
 
 :root {
-  /* 基准圆角 = 弹窗 / 面板那一档（与上面的 --radius-lg 同一取值；保留这个变量名
-     是因为旧样式表里 `var(--radius)` / `var(--r-lg)` 还在用）。 */
-  --ui-radius: 14px;
-  /* 字体栈首位的 Public Sans 与设计稿一致，但项目尚未引入字体文件
-     （@fontsource-variable/public-sans），当前实际落在系统字体上 —— 与
-     既有界面同款。装上字体包即自动切换，无需改这里。 */
+  --ui-radius: 16px;
+  --ui-ease-fluid: cubic-bezier(0.32, 0.72, 0, 1);
   --ui-font-sans: 'Public Sans', 'Segoe UI', 'Microsoft YaHei', 'Microsoft YaHei UI',
     system-ui, sans-serif;
   --ui-font-mono: Consolas, 'Cascadia Mono', 'Courier New', monospace;
 
-  --ui-background: oklch(0.978 0.00265 286.35);
-  --ui-foreground: oklch(0.145 0 0);
+  /* ── Hero UI v3 浅色画布与中性表面阶梯 ────────────────────── */
+  --ui-background: oklch(0.9702 0 0);
+  --ui-foreground: oklch(0.2103 0.0059 285.89);
   --ui-card: oklch(1 0 0);
-  --ui-card-foreground: oklch(0.145 0 0);
+  --ui-card-foreground: oklch(0.2103 0.0059 285.89);
   --ui-popover: oklch(1 0 0);
-  --ui-popover-foreground: oklch(0.145 0 0);
-  --ui-primary: oklch(0.603 0.218 257.3);
-  --ui-primary-foreground: oklch(1 0 0);
-  --ui-secondary: oklch(0.95 0 0);
-  --ui-secondary-foreground: oklch(0.42 0.16 250);
-  --ui-muted: oklch(0.97 0 0);
-  --ui-muted-foreground: oklch(0.49 0 0);
-  /* 高亮/选中底 = 主蓝 10% 的 sRGB 淡影（#e5f2ff）；
-     oklch color-mix 蓝+白会 hue 跑偏成粉，禁用。 */
-  --ui-accent: color-mix(in srgb, var(--ui-primary) 10%, white);
-  --ui-accent-foreground: oklch(0.145 0 0);
-  --ui-destructive: oklch(0.577 0.245 27.325);
-  --ui-destructive-foreground: oklch(0.985 0 0);
-  --ui-success: oklch(0.596 0.145 163.225);
-  --ui-success-foreground: oklch(0.985 0 0);
-  --ui-warning: oklch(0.681 0.162 75.834);
-  --ui-warning-foreground: oklch(0.145 0 0);
-  --ui-info: oklch(0.588 0.158 241.966);
-  --ui-info-foreground: oklch(0.985 0 0);
-  --ui-neutral: oklch(0.708 0 0);
-  --ui-neutral-foreground: oklch(0.145 0 0);
-  --ui-border: oklch(0.145 0 0 / 10%);
-  --ui-input: oklch(0.93 0 0);
-  --ui-ring: oklch(0.708 0.16 249.003);
+  --ui-popover-foreground: oklch(0.2103 0.0059 285.89);
 
-  --ui-primary-soft: color-mix(in srgb, var(--ui-primary) 10%, white);
-  --ui-primary-fg: oklch(0.48 0.2 257.3);
-  --ui-primary-bd: color-mix(in srgb, var(--ui-primary) 28%, white);
-  --ui-primary-tint: color-mix(in srgb, var(--ui-primary) 16%, transparent);
-  --ui-primary-hover: oklch(0.543 0.218 257.3);
-  --ui-primary-on: color-mix(in srgb, var(--ui-surface) 8%, white);
-  --ui-surface: oklch(1 0 0);
-  --ui-surface-2: oklch(0.9767 0.00265 286.35);
-  --ui-surface-inset: oklch(0.93517 0.00535 286.3);
-  --ui-raised: oklch(1 0 0);
-  --ui-border-strong: oklch(0.145 0 0 / 20%);
-  --ui-hairline: oklch(0.145 0 0 / 8%);
-  --ui-mask: color-mix(in srgb, black 46%, transparent);
-  --ui-destructive-soft: color-mix(in srgb, var(--ui-destructive) 10%, white);
-  --ui-destructive-bd: color-mix(in srgb, var(--ui-destructive) 28%, white);
-  --ui-destructive-hover: color-mix(in srgb, var(--ui-destructive) 22%, var(--ui-surface));
-  --ui-success-soft: color-mix(in srgb, var(--ui-success) 10%, white);
-  --ui-success-bd: color-mix(in srgb, var(--ui-success) 28%, white);
-  --ui-warning-soft: color-mix(in srgb, var(--ui-warning) 10%, white);
-  --ui-warning-bd: color-mix(in srgb, var(--ui-warning) 28%, white);
-  --ui-info-soft: color-mix(in srgb, var(--ui-info) 10%, white);
-  --ui-info-bd: color-mix(in srgb, var(--ui-info) 28%, white);
-  --ui-cn: oklch(0.577 0.245 27.325);
-  --ui-cn-soft: color-mix(in srgb, var(--ui-cn) 10%, white);
-  --ui-cn-bd: color-mix(in srgb, var(--ui-cn) 28%, white);
-  --ui-intl: oklch(0.52 0.16 268);
-  --ui-intl-soft: color-mix(in srgb, var(--ui-intl) 10%, white);
-  --ui-intl-bd: color-mix(in srgb, var(--ui-intl) 28%, white);
-  /* 敏感词是独立状态，不能借用失败或地区标签的颜色。 */
-  --ui-sensitive: oklch(0.45 0.18 305);
+  /* Hero UI 品牌蓝与柔和派生色 */
+  --ui-primary: oklch(0.6204 0.195 253.83);
+  --ui-primary-foreground: oklch(0.9911 0 0);
+  --ui-primary-hover: color-mix(in srgb, oklch(0.6204 0.195 253.83) 88%, black);
+  --ui-primary-on: oklch(0.9911 0 0);
+  --ui-primary-soft: oklch(0.6204 0.195 253.83 / 13%);
+  --ui-primary-fg: oklch(0.47 0.18 253.83);
+  --ui-primary-bd: oklch(0.6204 0.195 253.83 / 26%);
+  --ui-primary-tint: oklch(0.6204 0.195 253.83 / 18%);
+
+  --ui-secondary: oklch(0.94 0.0015 286.375);
+  --ui-secondary-foreground: oklch(0.47 0.18 253.83);
+  --ui-muted: oklch(0.9524 0.0013 286.37);
+  --ui-muted-foreground: oklch(0.5517 0.0138 285.94);
+  --ui-text-2: oklch(0.38 0.008 285.9);
+  --ui-accent: oklch(0.6204 0.195 253.83 / 12%);
+  --ui-accent-foreground: oklch(0.2103 0.0059 285.89);
+
+  /* 语义状态色（Hero UI 柔和柔底 + 高对比易读深字） */
+  --ui-destructive: oklch(0.55 0.21 25.74);
+  --ui-destructive-foreground: oklch(0.9911 0 0);
+  --ui-destructive-soft: oklch(0.6532 0.2328 25.74 / 13%);
+  --ui-destructive-bd: oklch(0.6532 0.2328 25.74 / 26%);
+  --ui-destructive-hover: oklch(0.6532 0.2328 25.74 / 20%);
+
+  --ui-success: oklch(0.54 0.16 150.81);
+  --ui-success-foreground: oklch(0.9911 0 0);
+  --ui-success-soft: oklch(0.7329 0.1935 150.81 / 16%);
+  --ui-success-bd: oklch(0.7329 0.1935 150.81 / 30%);
+
+  --ui-warning: oklch(0.55 0.15 72.33);
+  --ui-warning-foreground: oklch(0.2103 0.0059 285.89);
+  --ui-warning-soft: oklch(0.7819 0.1585 72.33 / 18%);
+  --ui-warning-bd: oklch(0.7819 0.1585 72.33 / 34%);
+
+  --ui-info: oklch(0.54 0.16 248);
+  --ui-info-foreground: oklch(0.9911 0 0);
+  --ui-info-soft: oklch(0.6204 0.195 253.83 / 13%);
+  --ui-info-bd: oklch(0.6204 0.195 253.83 / 26%);
+
+  --ui-neutral: oklch(0.70 0.005 286);
+  --ui-neutral-foreground: oklch(0.2103 0.0059 285.89);
+
+  /* 版本标签与敏感词语义 */
+  --ui-cn: oklch(0.55 0.21 25.74);
+  --ui-cn-soft: oklch(0.6532 0.2328 25.74 / 13%);
+  --ui-cn-bd: oklch(0.6532 0.2328 25.74 / 26%);
+  --ui-intl: oklch(0.50 0.16 268);
+  --ui-intl-soft: oklch(0.54 0.16 268 / 13%);
+  --ui-intl-bd: oklch(0.54 0.16 268 / 26%);
+  --ui-sensitive: oklch(0.46 0.18 305);
   --ui-sensitive-soft: oklch(0.55 0.18 305 / 14%);
-  --ui-sensitive-bd: oklch(0.55 0.18 305 / 32%);
-  --ui-control-bg: oklch(0.95815 0 0);
-  --ui-control-hover: oklch(0.93214 0.00536 286.3);
-  --ui-control-border: oklch(0.145 0 0 / 14%);
-  --ui-control-border-hover: oklch(0.145 0 0 / 24%);
-  --ui-surface-3: oklch(0.95 0 0);
-  --ui-text-2: oklch(0.37 0 0);
-  --ui-nav-hover: oklch(0.145 0 0 / 5%);
-  --ui-sidebar-bg: oklch(0.92123 0.0046 258.33);
-  --ui-sidebar-fg: oklch(0.43287 0.01676 258.37);
-  --ui-sidebar-muted: oklch(0.512 0.02088 261.29);
-  --ui-rail-bg: oklch(0.955 0.004 286);
-  --ui-nav-selected-bg: var(--ui-primary);
-  --ui-nav-selected-border: var(--ui-primary);
-  --ui-nav-selected-fg: var(--ui-primary-foreground);
-  --ui-nav-count-bg: oklch(0.84405 0.05294 251.09);
-  --ui-table-bg: var(--ui-surface);
-  --ui-table-head-bg: var(--ui-surface);
-  --ui-row-hover: var(--ui-surface-2);
+  --ui-sensitive-bd: oklch(0.55 0.18 305 / 28%);
 
-  --ui-chart-1: oklch(0.72 0.18 250);
-  --ui-chart-2: oklch(0.65 0.15 200);
-  --ui-chart-3: oklch(0.7 0.12 280);
-  --ui-chart-4: oklch(0.68 0.19 325);
-  --ui-chart-5: oklch(0.68 0.16 155);
+  /* 表面与边界 */
+  --ui-surface: oklch(1 0 0);
+  --ui-surface-2: oklch(0.9524 0.0013 286.37);
+  --ui-surface-3: oklch(0.918 0.0025 286.37);
+  --ui-surface-inset: oklch(0.946 0.0015 286.37);
+  --ui-raised: oklch(1 0 0);
+  --ui-border: oklch(0.90 0.004 286.32);
+  --ui-border-strong: oklch(0.835 0.005 286.32);
+  --ui-hairline: oklch(0.925 0.004 286.32);
+  --ui-input: oklch(0.90 0.004 286.32);
+  --ui-ring: oklch(0.6204 0.195 253.83);
+  --ui-mask: color-mix(in srgb, black 44%, transparent);
+
+  /* 表单控件与开关、分段滑块 */
+  --ui-control-bg: oklch(0.94 0.0015 286.375);
+  --ui-control-hover: oklch(0.908 0.0025 286.375);
+  --ui-control-border: oklch(0.89 0.004 286.32);
+  --ui-control-border-hover: oklch(0.81 0.005 286.32);
+  --ui-segment-bg: oklch(1 0 0);
+  --ui-switch-track: oklch(0.865 0.004 286.3);
+  --ui-switch-track-hover: oklch(0.815 0.005 286.3);
+
+  /* 侧栏与导航（Hero UI 轻盈柔灰侧栏 + 纯白浮起胶囊选中态） */
+  --ui-nav-hover: oklch(0.2103 0.0059 285.89 / 5%);
+  --ui-sidebar-bg: oklch(0.958 0.0015 286.37);
+  --ui-sidebar-fg: oklch(0.42 0.008 285.9);
+  --ui-sidebar-muted: oklch(0.5517 0.0138 285.94);
+  --ui-rail-bg: oklch(0.962 0.0015 286.37);
+  --ui-nav-selected-bg: oklch(1 0 0);
+  --ui-nav-selected-border: transparent;
+  --ui-nav-selected-fg: oklch(0.2103 0.0059 285.89);
+  --ui-nav-count-bg: oklch(0.91 0.003 286.37);
+
+  /* 表格 */
+  --ui-table-bg: var(--ui-surface);
+  --ui-table-head-bg: var(--ui-surface-2);
+  --ui-row-hover: oklch(0.978 0.001 286.37);
+
+  /* 图表与骨架屏 */
+  --ui-chart-1: oklch(0.66 0.18 253);
+  --ui-chart-2: oklch(0.65 0.15 198);
+  --ui-chart-3: oklch(0.68 0.14 282);
+  --ui-chart-4: oklch(0.67 0.18 326);
+  --ui-chart-5: oklch(0.66 0.16 152);
   --ui-sidebar: var(--ui-sidebar-bg);
   --ui-sidebar-foreground: var(--ui-sidebar-fg);
-  --ui-sidebar-primary: oklch(0.64 0.197 253.892);
-  --ui-sidebar-primary-foreground: oklch(1 0 0);
-  --ui-sidebar-accent: color-mix(in srgb, var(--ui-primary) 10%, white);
-  --ui-sidebar-accent-foreground: oklch(0.579 0.196 255.909);
-  --ui-sidebar-border: var(--ui-border-strong);
-  --ui-sidebar-ring: oklch(0.58 0.2 250);
-  --ui-skeleton-base: oklch(0.97 0 0);
+  --ui-sidebar-primary: var(--ui-primary);
+  --ui-sidebar-primary-foreground: var(--ui-primary-foreground);
+  --ui-sidebar-accent: var(--ui-nav-selected-bg);
+  --ui-sidebar-accent-foreground: var(--ui-nav-selected-fg);
+  --ui-sidebar-border: var(--ui-hairline);
+  --ui-sidebar-ring: var(--ui-ring);
+  --ui-skeleton-base: oklch(0.945 0.0015 286.37);
   --ui-skeleton-highlight: oklch(0.985 0 0);
 
-  --ui-shadow-1: 0 1px 2px oklch(0.145 0 0 / 5%);
-  --ui-shadow-2: 0 1px 3px oklch(0.145 0 0 / 6%), 0 10px 26px -16px oklch(0.145 0 0 / 20%);
-  --ui-shadow-3: 0 2px 8px oklch(0.145 0 0 / 7%), 0 22px 54px -22px oklch(0.145 0 0 / 26%);
-  --ui-glow: 0 1px 2px oklch(0.145 0 0 / 6%),
-    0 10px 22px -12px color-mix(in srgb, var(--ui-primary) 45%, transparent);
-  /* 焦点环是整条 box-shadow，不是颜色 —— 组件里用 shadow-focus 工具类引用 */
-  --ui-focus-ring: 0 0 0 3px color-mix(in srgb, var(--ui-primary) 25%, transparent);
+  /* Hero UI 三层柔和弥散微影与焦点环 */
+  --ui-shadow-1: 0 2px 4px 0 rgba(0, 0, 0, 0.04), 0 1px 2px 0 rgba(0, 0, 0, 0.06), 0 0 1px 0 rgba(0, 0, 0, 0.06);
+  --ui-shadow-2: 0 2px 6px 0 rgba(0, 0, 0, 0.05), 0 8px 18px -6px rgba(0, 0, 0, 0.08), 0 0 1px 0 rgba(0, 0, 0, 0.06);
+  --ui-shadow-3: 0 2px 8px 0 rgba(0, 0, 0, 0.06), 0 -6px 12px 0 rgba(0, 0, 0, 0.03), 0 14px 28px 0 rgba(0, 0, 0, 0.08);
+  --ui-glow: 0 1px 2px 0 rgba(0, 0, 0, 0.06);
+  --ui-focus-ring: 0 0 0 2px var(--ui-primary);
 }
 
 :root[data-theme='dark'] {
-  --ui-background: oklch(0 0 0);
-  --ui-foreground: oklch(0.965 0 0);
-  --ui-card: oklch(0.19212 0.00399 286.02);
-  --ui-card-foreground: oklch(0.965 0 0);
-  --ui-popover: oklch(0.3 0.005 286);
-  --ui-popover-foreground: oklch(0.965 0 0);
-  --ui-primary: oklch(0.623 0.206 255.3);
-  --ui-primary-foreground: oklch(1 0 0);
-  --ui-secondary: oklch(0.335 0 0);
-  --ui-secondary-foreground: oklch(0.9 0.05 250);
-  --ui-muted: oklch(0.305 0 0);
-  --ui-muted-foreground: oklch(0.78 0 0);
-  /* 深色高亮 = 主色实底（苹果菜单/控件做法），配白字 */
-  --ui-accent: var(--ui-primary);
-  --ui-accent-foreground: oklch(1 0 0);
-  --ui-destructive: oklch(0.704 0.191 22.216);
-  --ui-destructive-foreground: oklch(0.985 0 0);
-  --ui-success: oklch(0.696 0.17 162.48);
-  --ui-success-foreground: oklch(0.145 0 0);
-  --ui-warning: oklch(0.769 0.188 70.08);
-  --ui-warning-foreground: oklch(0.145 0 0);
-  --ui-info: oklch(0.613 0.14 239.919);
-  --ui-info-foreground: oklch(0.145 0 0);
-  --ui-neutral: oklch(0.76 0 0);
-  --ui-neutral-foreground: oklch(0.155 0 0);
-  --ui-border: oklch(1 0 0 / 10%);
-  --ui-input: oklch(1 0 0 / 17%);
-  --ui-ring: oklch(0.554 0.148 250.726);
+  /* ── Hero UI v3 深色：柔和微冷深炭黑阶梯 ────────────────────── */
+  --ui-background: oklch(0.12 0.005 285.823);
+  --ui-foreground: oklch(0.9911 0 0);
+  --ui-card: oklch(0.2103 0.0059 285.89);
+  --ui-card-foreground: oklch(0.9911 0 0);
+  --ui-popover: oklch(0.228 0.006 285.89);
+  --ui-popover-foreground: oklch(0.9911 0 0);
 
-  --ui-primary-soft: oklch(0.623 0.206 255.3 / 15%);
-  --ui-primary-fg: oklch(0.75 0.12 255.3);
-  --ui-primary-bd: oklch(0.623 0.206 255.3 / 38%);
-  --ui-primary-tint: color-mix(in srgb, var(--ui-primary) 16%, transparent);
-  --ui-primary-hover: oklch(0.68 0.206 255.3);
-  --ui-primary-on: color-mix(in srgb, var(--ui-surface) 8%, white);
-  --ui-surface: oklch(0.19212 0.00399 286.02);
-  --ui-surface-2: oklch(0.28254 0.00726 285.93);
-  --ui-surface-inset: oklch(0.215 0.005 286);
-  --ui-raised: oklch(0.3 0.005 286);
-  --ui-border-strong: oklch(1 0 0 / 20%);
-  --ui-hairline: oklch(1 0 0 / 9%);
-  --ui-mask: color-mix(in srgb, black 46%, transparent);
-  --ui-destructive-soft: oklch(0.704 0.191 22.216 / 14%);
-  --ui-destructive-bd: oklch(0.704 0.191 22.216 / 32%);
-  --ui-destructive-hover: color-mix(in srgb, var(--ui-destructive) 22%, var(--ui-surface));
-  --ui-success-soft: oklch(0.696 0.17 162.48 / 14%);
-  --ui-success-bd: oklch(0.696 0.17 162.48 / 32%);
-  --ui-warning-soft: oklch(0.769 0.188 70.08 / 14%);
-  --ui-warning-bd: oklch(0.769 0.188 70.08 / 32%);
-  --ui-info-soft: oklch(0.613 0.14 239.919 / 14%);
-  --ui-info-bd: oklch(0.613 0.14 239.919 / 32%);
-  --ui-cn: oklch(0.704 0.191 22.216);
-  --ui-cn-soft: oklch(0.704 0.191 22.216 / 14%);
-  --ui-cn-bd: oklch(0.704 0.191 22.216 / 32%);
-  --ui-intl: oklch(0.68 0.14 268);
-  --ui-intl-soft: oklch(0.68 0.14 268 / 14%);
+  --ui-primary: oklch(0.6204 0.195 253.83);
+  --ui-primary-foreground: oklch(0.9911 0 0);
+  --ui-primary-hover: color-mix(in srgb, oklch(0.6204 0.195 253.83) 88%, white);
+  --ui-primary-on: oklch(0.9911 0 0);
+  --ui-primary-soft: oklch(0.6204 0.195 253.83 / 15%);
+  --ui-primary-fg: oklch(0.76 0.13 253.83);
+  --ui-primary-bd: oklch(0.6204 0.195 253.83 / 34%);
+  --ui-primary-tint: oklch(0.6204 0.195 253.83 / 22%);
+
+  --ui-secondary: oklch(0.274 0.006 286.033);
+  --ui-secondary-foreground: oklch(0.78 0.12 253.83);
+  --ui-muted: oklch(0.257 0.0037 286.14);
+  --ui-muted-foreground: oklch(0.705 0.015 286.067);
+  --ui-text-2: oklch(0.84 0.008 286.0);
+  --ui-accent: oklch(0.6204 0.195 253.83 / 18%);
+  --ui-accent-foreground: oklch(0.9911 0 0);
+
+  --ui-destructive: oklch(0.72 0.18 24.63);
+  --ui-destructive-foreground: oklch(0.9911 0 0);
+  --ui-destructive-soft: oklch(0.594 0.1967 24.63 / 18%);
+  --ui-destructive-bd: oklch(0.594 0.1967 24.63 / 34%);
+  --ui-destructive-hover: oklch(0.594 0.1967 24.63 / 26%);
+
+  --ui-success: oklch(0.76 0.17 150.81);
+  --ui-success-foreground: oklch(0.15 0.005 286);
+  --ui-success-soft: oklch(0.7329 0.1935 150.81 / 14%);
+  --ui-success-bd: oklch(0.7329 0.1935 150.81 / 28%);
+
+  --ui-warning: oklch(0.8203 0.1388 76.34);
+  --ui-warning-foreground: oklch(0.15 0.005 286);
+  --ui-warning-soft: oklch(0.8203 0.1388 76.34 / 14%);
+  --ui-warning-bd: oklch(0.8203 0.1388 76.34 / 28%);
+
+  --ui-info: oklch(0.74 0.14 248);
+  --ui-info-foreground: oklch(0.15 0.005 286);
+  --ui-info-soft: oklch(0.6204 0.195 253.83 / 14%);
+  --ui-info-bd: oklch(0.6204 0.195 253.83 / 28%);
+
+  --ui-neutral: oklch(0.74 0.008 286);
+  --ui-neutral-foreground: oklch(0.16 0.005 286);
+
+  --ui-cn: oklch(0.72 0.18 24.63);
+  --ui-cn-soft: oklch(0.594 0.1967 24.63 / 18%);
+  --ui-cn-bd: oklch(0.594 0.1967 24.63 / 34%);
+  --ui-intl: oklch(0.72 0.14 268);
+  --ui-intl-soft: oklch(0.68 0.14 268 / 15%);
   --ui-intl-bd: oklch(0.68 0.14 268 / 32%);
-  --ui-sensitive: oklch(0.82 0.12 305);
-  --ui-sensitive-soft: oklch(0.7 0.16 305 / 16%);
-  --ui-sensitive-bd: oklch(0.7 0.16 305 / 34%);
-  --ui-control-bg: oklch(0.36572 0.0085 285.97);
-  --ui-control-hover: oklch(0.40758 0.00993 285.95);
-  --ui-control-border: oklch(1 0 0 / 15%);
-  --ui-control-border-hover: oklch(1 0 0 / 25%);
-  --ui-surface-3: oklch(0.32737 0.0105 285.81);
-  --ui-text-2: oklch(0.85 0 0);
-  --ui-nav-hover: oklch(1 0 0 / 6%);
-  --ui-sidebar-bg: oklch(0.19212 0.00399 286.02);
-  --ui-sidebar-fg: oklch(0.79794 0.01342 266.68);
-  --ui-sidebar-muted: oklch(0.67832 0.0176 262.73);
-  --ui-rail-bg: oklch(0.24 0.005 286);
-  --ui-nav-selected-bg: var(--ui-primary);
-  --ui-nav-selected-border: var(--ui-primary);
-  --ui-nav-selected-fg: var(--ui-primary-foreground);
-  --ui-nav-count-bg: oklch(0.43273 0.06483 250.27);
+  --ui-sensitive: oklch(0.80 0.13 305);
+  --ui-sensitive-soft: oklch(0.70 0.16 305 / 16%);
+  --ui-sensitive-bd: oklch(0.70 0.16 305 / 34%);
 
-  --ui-chart-1: oklch(0.76 0.14 250);
-  --ui-chart-2: oklch(0.76 0.13 200);
+  --ui-surface: oklch(0.2103 0.0059 285.89);
+  --ui-surface-2: oklch(0.257 0.0037 286.14);
+  --ui-surface-3: oklch(0.23 0.005 285.95);
+  --ui-surface-inset: oklch(0.168 0.005 285.89);
+  --ui-raised: oklch(0.228 0.006 285.89);
+  --ui-border: oklch(0.285 0.006 286.033);
+  --ui-border-strong: oklch(0.36 0.007 286.033);
+  --ui-hairline: oklch(0.255 0.006 286.033);
+  --ui-input: oklch(0.30 0.006 286.033);
+  --ui-ring: oklch(0.6204 0.195 253.83);
+  --ui-mask: color-mix(in srgb, black 60%, transparent);
+
+  --ui-control-bg: oklch(0.274 0.006 286.033);
+  --ui-control-hover: oklch(0.315 0.007 286.033);
+  --ui-control-border: oklch(1 0 0 / 10%);
+  --ui-control-border-hover: oklch(1 0 0 / 18%);
+  --ui-segment-bg: oklch(0.3964 0.01 285.93);
+  --ui-switch-track: oklch(0.33 0.006 286.0);
+  --ui-switch-track-hover: oklch(0.385 0.007 286.0);
+
+  --ui-nav-hover: oklch(1 0 0 / 6%);
+  --ui-sidebar-bg: oklch(0.155 0.005 285.85);
+  --ui-sidebar-fg: oklch(0.79 0.012 286.0);
+  --ui-sidebar-muted: oklch(0.62 0.013 286.0);
+  --ui-rail-bg: oklch(0.175 0.005 285.89);
+  --ui-nav-selected-bg: oklch(0.274 0.006 286.033);
+  --ui-nav-selected-border: transparent;
+  --ui-nav-selected-fg: oklch(0.9911 0 0);
+  --ui-nav-count-bg: oklch(0.33 0.007 286.0);
+
+  --ui-table-bg: var(--ui-surface);
+  --ui-table-head-bg: var(--ui-surface-2);
+  --ui-row-hover: oklch(0.245 0.005 285.89);
+
+  --ui-chart-1: oklch(0.75 0.15 253);
+  --ui-chart-2: oklch(0.76 0.13 198);
   --ui-chart-3: oklch(0.76 0.13 285);
   --ui-chart-4: oklch(0.75 0.16 325);
-  --ui-chart-5: oklch(0.76 0.14 155);
+  --ui-chart-5: oklch(0.76 0.14 152);
   --ui-sidebar: var(--ui-sidebar-bg);
   --ui-sidebar-foreground: var(--ui-sidebar-fg);
-  --ui-sidebar-primary: oklch(0.588 0.123 246.488);
-  --ui-sidebar-primary-foreground: oklch(1 0 0);
-  --ui-sidebar-accent: oklch(1 0 0 / 9%);
-  --ui-sidebar-accent-foreground: var(--ui-primary);
-  --ui-sidebar-border: var(--ui-border-strong);
-  --ui-sidebar-ring: oklch(0.7 0.17 250);
-  --ui-skeleton-base: oklch(0.335 0 0);
-  --ui-skeleton-highlight: oklch(0.44 0 0);
+  --ui-sidebar-primary: var(--ui-primary);
+  --ui-sidebar-primary-foreground: var(--ui-primary-foreground);
+  --ui-sidebar-accent: var(--ui-nav-selected-bg);
+  --ui-sidebar-accent-foreground: var(--ui-nav-selected-fg);
+  --ui-sidebar-border: var(--ui-hairline);
+  --ui-sidebar-ring: var(--ui-ring);
+  --ui-skeleton-base: oklch(0.274 0.006 286.033);
+  --ui-skeleton-highlight: oklch(0.35 0.008 286.033);
 
-  --ui-shadow-1: 0 1px 2px oklch(0 0 0 / 40%);
-  --ui-shadow-2: 0 1px 2px oklch(0 0 0 / 40%), 0 12px 28px -18px oklch(0 0 0 / 80%);
-  --ui-shadow-3: 0 2px 10px oklch(0 0 0 / 45%), 0 26px 60px -24px oklch(0 0 0 / 85%);
-  --ui-glow: 0 1px 2px oklch(0 0 0 / 40%), 0 10px 22px -14px oklch(0.623 0.206 255.3 / 50%);
-  --ui-focus-ring: 0 0 0 3px oklch(0.623 0.206 255.3 / 30%);
+  /* Hero UI 深色：取消脏黑外影，改用细腻微光内描边 */
+  --ui-shadow-1: 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+  --ui-shadow-2: 0 0 1px 0 rgba(255, 255, 255, 0.16) inset;
+  --ui-shadow-3: 0 0 1px 0 rgba(255, 255, 255, 0.28) inset, 0 16px 40px -12px rgba(0, 0, 0, 0.55);
+  --ui-glow: none;
+  --ui-focus-ring: 0 0 0 2px var(--ui-primary);
 }
 
-/* system 模式跟随系统深浅，与 ui/css/tokens.css 同款写法。
-
-   ⚠️ 下面这一块的取值必须与上面 :root[data-theme='dark'] **逐字一致**，只换选择器。
-   两块都要有是 CSS 的硬约束：媒体查询没法并进选择器列表，而 `light-dark()` 在
-   旧 WebView 上不被支持（一旦不支持，整条声明会退化成未定义值，界面直接崩），
-   所以只能老老实实抄两遍。曾经因为只抄了一部分（漏了 --ui-surface 一族与全部
-   语义色的 -soft/-bd），「跟随系统」进深色时弹窗底仍是白的、字却是浅色，
-   在白底上几乎看不见 —— 改这里时请整块对照，别只补单个变量。 */
+/* system 模式跟随系统深浅。
+   ⚠️ 下面这一块的取值必须与上面 :root[data-theme='dark'] **逐字一致**，只换选择器。 */
 @media (prefers-color-scheme: dark) {
   :root[data-theme='system'] {
-    --ui-background: oklch(0 0 0);
-    --ui-foreground: oklch(0.965 0 0);
-    --ui-card: oklch(0.19212 0.00399 286.02);
-    --ui-card-foreground: oklch(0.965 0 0);
-    --ui-popover: oklch(0.3 0.005 286);
-    --ui-popover-foreground: oklch(0.965 0 0);
-    --ui-primary: oklch(0.623 0.206 255.3);
-    --ui-primary-foreground: oklch(1 0 0);
-    --ui-secondary: oklch(0.335 0 0);
-    --ui-secondary-foreground: oklch(0.9 0.05 250);
-    --ui-muted: oklch(0.305 0 0);
-    --ui-muted-foreground: oklch(0.78 0 0);
-    --ui-accent: var(--ui-primary);
-    --ui-accent-foreground: oklch(1 0 0);
-    --ui-destructive: oklch(0.704 0.191 22.216);
-    --ui-destructive-foreground: oklch(0.985 0 0);
-    --ui-success: oklch(0.696 0.17 162.48);
-    --ui-success-foreground: oklch(0.145 0 0);
-    --ui-warning: oklch(0.769 0.188 70.08);
-    --ui-warning-foreground: oklch(0.145 0 0);
-    --ui-info: oklch(0.613 0.14 239.919);
-    --ui-info-foreground: oklch(0.145 0 0);
-    --ui-neutral: oklch(0.76 0 0);
-    --ui-neutral-foreground: oklch(0.155 0 0);
-    --ui-border: oklch(1 0 0 / 10%);
-    --ui-input: oklch(1 0 0 / 17%);
-    --ui-ring: oklch(0.554 0.148 250.726);
+    --ui-background: oklch(0.12 0.005 285.823);
+    --ui-foreground: oklch(0.9911 0 0);
+    --ui-card: oklch(0.2103 0.0059 285.89);
+    --ui-card-foreground: oklch(0.9911 0 0);
+    --ui-popover: oklch(0.228 0.006 285.89);
+    --ui-popover-foreground: oklch(0.9911 0 0);
 
-    --ui-primary-soft: oklch(0.623 0.206 255.3 / 15%);
-    --ui-primary-fg: oklch(0.75 0.12 255.3);
-    --ui-primary-bd: oklch(0.623 0.206 255.3 / 38%);
-    --ui-primary-tint: color-mix(in srgb, var(--ui-primary) 16%, transparent);
-    --ui-primary-hover: oklch(0.68 0.206 255.3);
-    --ui-primary-on: color-mix(in srgb, var(--ui-surface) 8%, white);
-    --ui-surface: oklch(0.19212 0.00399 286.02);
-    --ui-surface-2: oklch(0.28254 0.00726 285.93);
-    --ui-surface-inset: oklch(0.215 0.005 286);
-    --ui-raised: oklch(0.3 0.005 286);
-    --ui-border-strong: oklch(1 0 0 / 20%);
-    --ui-hairline: oklch(1 0 0 / 9%);
-    --ui-mask: color-mix(in srgb, black 46%, transparent);
-    --ui-destructive-soft: oklch(0.704 0.191 22.216 / 14%);
-    --ui-destructive-bd: oklch(0.704 0.191 22.216 / 32%);
-    --ui-destructive-hover: color-mix(in srgb, var(--ui-destructive) 22%, var(--ui-surface));
-    --ui-success-soft: oklch(0.696 0.17 162.48 / 14%);
-    --ui-success-bd: oklch(0.696 0.17 162.48 / 32%);
-    --ui-warning-soft: oklch(0.769 0.188 70.08 / 14%);
-    --ui-warning-bd: oklch(0.769 0.188 70.08 / 32%);
-    --ui-info-soft: oklch(0.613 0.14 239.919 / 14%);
-    --ui-info-bd: oklch(0.613 0.14 239.919 / 32%);
-    --ui-cn: oklch(0.704 0.191 22.216);
-    --ui-cn-soft: oklch(0.704 0.191 22.216 / 14%);
-    --ui-cn-bd: oklch(0.704 0.191 22.216 / 32%);
-    --ui-intl: oklch(0.68 0.14 268);
-    --ui-intl-soft: oklch(0.68 0.14 268 / 14%);
+    --ui-primary: oklch(0.6204 0.195 253.83);
+    --ui-primary-foreground: oklch(0.9911 0 0);
+    --ui-primary-hover: color-mix(in srgb, oklch(0.6204 0.195 253.83) 88%, white);
+    --ui-primary-on: oklch(0.9911 0 0);
+    --ui-primary-soft: oklch(0.6204 0.195 253.83 / 15%);
+    --ui-primary-fg: oklch(0.76 0.13 253.83);
+    --ui-primary-bd: oklch(0.6204 0.195 253.83 / 34%);
+    --ui-primary-tint: oklch(0.6204 0.195 253.83 / 22%);
+
+    --ui-secondary: oklch(0.274 0.006 286.033);
+    --ui-secondary-foreground: oklch(0.78 0.12 253.83);
+    --ui-muted: oklch(0.257 0.0037 286.14);
+    --ui-muted-foreground: oklch(0.705 0.015 286.067);
+    --ui-text-2: oklch(0.84 0.008 286.0);
+    --ui-accent: oklch(0.6204 0.195 253.83 / 18%);
+    --ui-accent-foreground: oklch(0.9911 0 0);
+
+    --ui-destructive: oklch(0.72 0.18 24.63);
+    --ui-destructive-foreground: oklch(0.9911 0 0);
+    --ui-destructive-soft: oklch(0.594 0.1967 24.63 / 18%);
+    --ui-destructive-bd: oklch(0.594 0.1967 24.63 / 34%);
+    --ui-destructive-hover: oklch(0.594 0.1967 24.63 / 26%);
+
+    --ui-success: oklch(0.76 0.17 150.81);
+    --ui-success-foreground: oklch(0.15 0.005 286);
+    --ui-success-soft: oklch(0.7329 0.1935 150.81 / 14%);
+    --ui-success-bd: oklch(0.7329 0.1935 150.81 / 28%);
+
+    --ui-warning: oklch(0.8203 0.1388 76.34);
+    --ui-warning-foreground: oklch(0.15 0.005 286);
+    --ui-warning-soft: oklch(0.8203 0.1388 76.34 / 14%);
+    --ui-warning-bd: oklch(0.8203 0.1388 76.34 / 28%);
+
+    --ui-info: oklch(0.74 0.14 248);
+    --ui-info-foreground: oklch(0.15 0.005 286);
+    --ui-info-soft: oklch(0.6204 0.195 253.83 / 14%);
+    --ui-info-bd: oklch(0.6204 0.195 253.83 / 28%);
+
+    --ui-neutral: oklch(0.74 0.008 286);
+    --ui-neutral-foreground: oklch(0.16 0.005 286);
+
+    --ui-cn: oklch(0.72 0.18 24.63);
+    --ui-cn-soft: oklch(0.594 0.1967 24.63 / 18%);
+    --ui-cn-bd: oklch(0.594 0.1967 24.63 / 34%);
+    --ui-intl: oklch(0.72 0.14 268);
+    --ui-intl-soft: oklch(0.68 0.14 268 / 15%);
     --ui-intl-bd: oklch(0.68 0.14 268 / 32%);
-    --ui-sensitive: oklch(0.82 0.12 305);
-    --ui-sensitive-soft: oklch(0.7 0.16 305 / 16%);
-    --ui-sensitive-bd: oklch(0.7 0.16 305 / 34%);
-    --ui-control-bg: oklch(0.36572 0.0085 285.97);
-    --ui-control-hover: oklch(0.40758 0.00993 285.95);
-    --ui-control-border: oklch(1 0 0 / 15%);
-    --ui-control-border-hover: oklch(1 0 0 / 25%);
-    --ui-surface-3: oklch(0.32737 0.0105 285.81);
-    --ui-text-2: oklch(0.85 0 0);
-    --ui-nav-hover: oklch(1 0 0 / 6%);
-    --ui-sidebar-bg: oklch(0.19212 0.00399 286.02);
-    --ui-sidebar-fg: oklch(0.79794 0.01342 266.68);
-    --ui-sidebar-muted: oklch(0.67832 0.0176 262.73);
-    --ui-rail-bg: oklch(0.24 0.005 286);
-    --ui-nav-selected-bg: var(--ui-primary);
-    --ui-nav-selected-border: var(--ui-primary);
-    --ui-nav-selected-fg: var(--ui-primary-foreground);
-    --ui-nav-count-bg: oklch(0.43273 0.06483 250.27);
+    --ui-sensitive: oklch(0.80 0.13 305);
+    --ui-sensitive-soft: oklch(0.70 0.16 305 / 16%);
+    --ui-sensitive-bd: oklch(0.70 0.16 305 / 34%);
 
-    --ui-chart-1: oklch(0.76 0.14 250);
-    --ui-chart-2: oklch(0.76 0.13 200);
+    --ui-surface: oklch(0.2103 0.0059 285.89);
+    --ui-surface-2: oklch(0.257 0.0037 286.14);
+    --ui-surface-3: oklch(0.23 0.005 285.95);
+    --ui-surface-inset: oklch(0.168 0.005 285.89);
+    --ui-raised: oklch(0.228 0.006 285.89);
+    --ui-border: oklch(0.285 0.006 286.033);
+    --ui-border-strong: oklch(0.36 0.007 286.033);
+    --ui-hairline: oklch(0.255 0.006 286.033);
+    --ui-input: oklch(0.30 0.006 286.033);
+    --ui-ring: oklch(0.6204 0.195 253.83);
+    --ui-mask: color-mix(in srgb, black 60%, transparent);
+
+    --ui-control-bg: oklch(0.274 0.006 286.033);
+    --ui-control-hover: oklch(0.315 0.007 286.033);
+    --ui-control-border: oklch(1 0 0 / 10%);
+    --ui-control-border-hover: oklch(1 0 0 / 18%);
+    --ui-segment-bg: oklch(0.3964 0.01 285.93);
+    --ui-switch-track: oklch(0.33 0.006 286.0);
+    --ui-switch-track-hover: oklch(0.385 0.007 286.0);
+
+    --ui-nav-hover: oklch(1 0 0 / 6%);
+    --ui-sidebar-bg: oklch(0.155 0.005 285.85);
+    --ui-sidebar-fg: oklch(0.79 0.012 286.0);
+    --ui-sidebar-muted: oklch(0.62 0.013 286.0);
+    --ui-rail-bg: oklch(0.175 0.005 285.89);
+    --ui-nav-selected-bg: oklch(0.274 0.006 286.033);
+    --ui-nav-selected-border: transparent;
+    --ui-nav-selected-fg: oklch(0.9911 0 0);
+    --ui-nav-count-bg: oklch(0.33 0.007 286.0);
+
+    --ui-table-bg: var(--ui-surface);
+    --ui-table-head-bg: var(--ui-surface-2);
+    --ui-row-hover: oklch(0.245 0.005 285.89);
+
+    --ui-chart-1: oklch(0.75 0.15 253);
+    --ui-chart-2: oklch(0.76 0.13 198);
     --ui-chart-3: oklch(0.76 0.13 285);
     --ui-chart-4: oklch(0.75 0.16 325);
-    --ui-chart-5: oklch(0.76 0.14 155);
+    --ui-chart-5: oklch(0.76 0.14 152);
     --ui-sidebar: var(--ui-sidebar-bg);
     --ui-sidebar-foreground: var(--ui-sidebar-fg);
-    --ui-sidebar-primary: oklch(0.588 0.123 246.488);
-    --ui-sidebar-primary-foreground: oklch(1 0 0);
-    --ui-sidebar-accent: oklch(1 0 0 / 9%);
-    --ui-sidebar-accent-foreground: var(--ui-primary);
-    --ui-sidebar-border: var(--ui-border-strong);
-    --ui-sidebar-ring: oklch(0.7 0.17 250);
-    --ui-skeleton-base: oklch(0.335 0 0);
-    --ui-skeleton-highlight: oklch(0.44 0 0);
+    --ui-sidebar-primary: var(--ui-primary);
+    --ui-sidebar-primary-foreground: var(--ui-primary-foreground);
+    --ui-sidebar-accent: var(--ui-nav-selected-bg);
+    --ui-sidebar-accent-foreground: var(--ui-nav-selected-fg);
+    --ui-sidebar-border: var(--ui-hairline);
+    --ui-sidebar-ring: var(--ui-ring);
+    --ui-skeleton-base: oklch(0.274 0.006 286.033);
+    --ui-skeleton-highlight: oklch(0.35 0.008 286.033);
 
-    --ui-shadow-1: 0 1px 2px oklch(0 0 0 / 40%);
-    --ui-shadow-2: 0 1px 2px oklch(0 0 0 / 40%), 0 12px 28px -18px oklch(0 0 0 / 80%);
-    --ui-shadow-3: 0 2px 10px oklch(0 0 0 / 45%), 0 26px 60px -24px oklch(0 0 0 / 85%);
-    --ui-glow: 0 1px 2px oklch(0 0 0 / 40%), 0 10px 22px -14px oklch(0.623 0.206 255.3 / 50%);
-    --ui-focus-ring: 0 0 0 3px oklch(0.623 0.206 255.3 / 30%);
+    --ui-shadow-1: 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+    --ui-shadow-2: 0 0 1px 0 rgba(255, 255, 255, 0.16) inset;
+    --ui-shadow-3: 0 0 1px 0 rgba(255, 255, 255, 0.28) inset, 0 16px 40px -12px rgba(0, 0, 0, 0.55);
+    --ui-glow: none;
+    --ui-focus-ring: 0 0 0 2px var(--ui-primary);
   }
 }

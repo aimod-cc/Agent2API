@@ -21,30 +21,28 @@ import { cn } from './lib/cn'
  */
 
 const badgeVariants = cva(
-  'inline-flex w-fit shrink-0 items-center justify-center gap-[5px] overflow-hidden whitespace-nowrap border font-semibold',
+  'inline-flex w-fit shrink-0 items-center justify-center gap-[5px] overflow-hidden whitespace-nowrap border font-medium',
   {
     variants: {
       variant: {
         default: 'border-transparent bg-primary text-primary-foreground',
         secondary: 'border-transparent bg-secondary text-secondary-foreground',
-        destructive: 'border-destructive-bd bg-destructive-soft text-destructive',
-        outline: 'border-control-border bg-control text-subtle',
+        destructive: 'border-transparent bg-destructive-soft text-destructive',
+        outline: 'border-transparent bg-control text-subtle',
         ghost: 'border-transparent bg-transparent text-muted-foreground',
         link: 'border-transparent bg-transparent text-primary underline-offset-4 hover:underline',
-        /* 以下为项目扩展档：状态与版本语义色 */
-        success: 'border-success-bd bg-success-soft text-success',
-        warning: 'border-warning-bd bg-warning-soft text-warning',
-        info: 'border-info-bd bg-info-soft text-info',
-        brand: 'border-primary-bd bg-primary-soft text-primary-fg',
-        cn: 'border-cn-bd bg-cn-soft text-cn',
-        intl: 'border-intl-bd bg-intl-soft text-intl',
-        /* 敏感词命中：既不是「失败」（红）也不是「国际版」（靛蓝），
-           它是第三类事实，所以另起一档紫（取值见 theme.css 的 --ui-sensitive*） */
-        sensitive: 'border-sensitive-bd bg-sensitive-soft text-sensitive',
+        /* 以下为项目扩展档：状态与版本语义色（Hero UI 柔底无框 Chip） */
+        success: 'border-transparent bg-success-soft text-success',
+        warning: 'border-transparent bg-warning-soft text-warning',
+        info: 'border-transparent bg-info-soft text-info',
+        brand: 'border-transparent bg-primary-soft text-primary-fg',
+        cn: 'border-transparent bg-cn-soft text-cn',
+        intl: 'border-transparent bg-intl-soft text-intl',
+        sensitive: 'border-transparent bg-sensitive-soft text-sensitive',
       },
       shape: {
         pill: 'min-h-[21px] rounded-pill px-[9px] py-px text-[11.5px]',
-        tag: 'min-h-[19px] rounded-xs px-2 py-0 text-[11px]',
+        tag: 'min-h-[19px] rounded-sm px-2 py-0 text-[11px]',
       },
     },
     defaultVariants: { variant: 'default', shape: 'pill' },

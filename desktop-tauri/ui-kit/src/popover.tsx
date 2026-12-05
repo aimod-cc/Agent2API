@@ -93,7 +93,7 @@ function PopoverContent({
         <PopoverPrimitive.Popup
           data-slot='popover-content'
           className={cn(
-            'flex max-h-[min(70vh,560px)] flex-col overflow-hidden rounded-lg border border-border-strong bg-raised text-foreground shadow-3',
+            'flex max-h-[min(70vh,560px)] flex-col overflow-hidden rounded-xl border border-transparent bg-raised text-foreground shadow-3',
             'outline-none',
             // 入场：淡入 + 轻微上移。不做缩放 —— 浮层常常要「打开后立刻量尺寸摆位置」，
             // transform 会污染坐标（与 SelectContent 同一条取舍）

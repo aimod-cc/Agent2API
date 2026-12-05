@@ -26,13 +26,13 @@ function Input({ className, type, ref, ...props }: React.ComponentProps<'input'>
       type={type}
       data-slot='input'
       className={cn(
-        'h-[30px] w-full min-w-0 rounded-md border border-control-border bg-control px-2.5',
+        'h-[30px] w-full min-w-0 rounded-md border border-transparent bg-control px-2.5',
         'text-[12.5px] text-foreground outline-none max-[767px]:h-10 max-[767px]:text-base',
-        'transition-[border-color,box-shadow] duration-150 ease-out',
+        'transition-[background-color,box-shadow] duration-150 ease-out',
         'placeholder:text-muted-foreground',
-        'hover:border-control-border-hover',
-        'focus:border-primary focus:shadow-focus',
-        'disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-muted-foreground',
+        'hover:bg-control-hover',
+        'focus:bg-control focus:shadow-focus',
+        'disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-surface-3 disabled:text-muted-foreground disabled:opacity-55',
         'file:inline-flex file:border-0 file:bg-transparent file:text-foreground',
         className
       )}

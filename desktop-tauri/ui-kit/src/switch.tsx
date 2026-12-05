@@ -33,9 +33,12 @@ function Switch({ className, size = 'default', variant = 'default', ...props }: 
     <BaseSwitch.Root
       data-slot='switch'
       className={cn(
-        'relative inline-flex flex-none cursor-pointer items-center rounded-pill border-0 bg-border-strong p-0',
-        'transition-colors duration-[180ms] ease-out',
-        variant === 'success' ? 'data-checked:bg-success' : 'data-checked:bg-primary',
+        'relative inline-flex flex-none cursor-pointer items-center rounded-pill border-0 bg-switch-track p-0',
+        'shadow-[inset_0_1px_2px_rgba(0,0,0,0.08)] dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]',
+        'transition-[background-color,box-shadow] duration-200 ease-out hover:bg-switch-track-hover',
+        variant === 'success'
+          ? 'data-checked:bg-success data-checked:hover:bg-success/90 data-checked:shadow-none'
+          : 'data-checked:bg-primary data-checked:hover:bg-primary-hover data-checked:shadow-none',
         'focus-visible:shadow-focus focus-visible:outline-none',
         'data-disabled:cursor-not-allowed data-disabled:opacity-50',
         small ? 'h-[14px] w-6' : size === 'touch' ? 'h-6 w-10' : 'h-[21px] w-9',
@@ -46,8 +49,8 @@ function Switch({ className, size = 'default', variant = 'default', ...props }: 
       <BaseSwitch.Thumb
         data-slot='switch-thumb'
         className={cn(
-          'block rounded-full bg-primary-on shadow-1',
-          'transition-transform duration-[180ms] [transition-timing-function:cubic-bezier(.3,1.4,.6,1)]',
+          'block rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.22),0_0_1px_rgba(0,0,0,0.12)]',
+          'transition-transform duration-[240ms] [transition-timing-function:var(--ui-ease-fluid)]',
           small
             ? 'size-[10px] translate-x-0.5 data-checked:translate-x-[10px]'
             : size === 'touch'

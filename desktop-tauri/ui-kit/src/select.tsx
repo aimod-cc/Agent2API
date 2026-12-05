@@ -101,18 +101,13 @@ function SelectTrigger({ className, children, ref, ...props }: SelectTriggerProp
       ...props,
       'data-slot': 'select-trigger',
       className: cn(
-        'inline-flex h-[30px] min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-md border border-control-border bg-control px-2.5',
-        // 选中值（SelectValue 渲染出的 span）是触发器的 flex 子项，默认
-        // min-width:auto 不收缩：标签比触发器宽时会把边框撑破、文字溢出去
-        // （账号表代理列实测）。truncate 把 overflow 变 hidden，自动最小尺寸
-        // 随之归零，过长标签省略号收口 —— 完整值在展开的浮层与触发器的 title 里。
-        // 这条选择器会连箭头图标的 span 一起命中，truncate 不改 display，对它无影响。
+        'inline-flex h-[30px] min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-md border border-transparent bg-control px-2.5',
         '[&>span]:min-w-0 [&>span]:truncate',
         'text-[12.5px] font-normal text-foreground max-[767px]:h-10 max-[767px]:text-base',
-        'transition-colors duration-150 ease-out',
-        'hover:border-control-border-hover hover:bg-control-hover',
-        'focus-visible:border-primary focus-visible:shadow-focus focus-visible:outline-none',
-        'data-disabled:cursor-not-allowed data-disabled:bg-control data-disabled:text-muted-foreground data-disabled:opacity-60',
+        'transition-[background-color,box-shadow] duration-150 ease-out',
+        'hover:bg-control-hover',
+        'focus-visible:shadow-focus focus-visible:outline-none data-popup-open:shadow-focus',
+        'data-disabled:cursor-not-allowed data-disabled:bg-surface-3 data-disabled:text-muted-foreground data-disabled:opacity-55',
         className
       ),
       children: <>
@@ -154,7 +149,7 @@ function SelectContent({ className, sideOffset = 4, children, finalFocus, ...pro
         <BaseSelect.Popup
           data-slot='select-content'
           className={cn(
-            'max-h-[min(260px,var(--available-height))] min-w-[min(var(--anchor-width),var(--available-width))] max-w-[var(--available-width)] overflow-y-auto overscroll-contain rounded-lg border border-border-strong bg-raised p-[5px] shadow-3',
+            'max-h-[min(260px,var(--available-height))] min-w-[min(var(--anchor-width),var(--available-width))] max-w-[var(--available-width)] overflow-y-auto overscroll-contain rounded-xl border border-transparent bg-raised p-1.5 shadow-3',
             'outline-none',
             // 只淡入不做位移/缩放：打开后要立刻量尺寸摆位置，transform 会污染坐标
             'data-open:animate-in data-open:fade-in-0',
@@ -181,21 +176,18 @@ function SelectItem({ className, children, ...props }: SelectItemProps) {
     <BaseSelect.Item
       data-slot='select-item'
       className={cn(
-        'flex min-h-7 cursor-pointer items-center gap-2 rounded-sm px-[9px] text-[12.5px] leading-[1.4] text-foreground select-none',
-        'transition-colors duration-[120ms] ease-out',
-        'data-[highlighted]:bg-nav-hover',
-        // 用 data-[selected] 而不是 shadcn 的 data-selected 变体：后者只认
-        // [data-selected="true"]，而 Base UI 输出的是 data-selected=""（属性存在
-        // 即选中），空串匹配不上，选中项会静默失去底色与字重。
-        'data-[selected]:bg-primary-soft data-[selected]:font-semibold data-[selected]:text-primary-fg',
-        'data-[highlighted]:data-[selected]:bg-primary-tint',
-        'data-disabled:pointer-events-none data-disabled:font-normal data-disabled:text-muted-foreground',
+        'flex min-h-[30px] cursor-pointer items-center gap-2 rounded-md px-2.5 text-[12.5px] leading-[1.4] text-foreground select-none',
+        'transition-[background-color,transform] duration-150 ease-out active:scale-[0.98]',
+        'data-[highlighted]:bg-control',
+        'data-[selected]:font-medium data-[selected]:text-foreground',
+        'data-[highlighted]:data-[selected]:bg-control',
+        'data-disabled:pointer-events-none data-disabled:font-normal data-disabled:text-muted-foreground data-disabled:opacity-50',
         className
       )}
       {...props}
     >
       <BaseSelect.ItemText className='min-w-0 flex-1 truncate'>{children}</BaseSelect.ItemText>
-      <BaseSelect.ItemIndicator className='flex flex-none text-primary'>
+      <BaseSelect.ItemIndicator className='flex flex-none text-foreground'>
         <svg viewBox='0 0 12 12' className='size-3' aria-hidden='true'>
           <path d='M2.5 6.2 4.8 8.5 9.5 3.8' stroke='currentColor' strokeWidth='1.8' fill='none' strokeLinecap='round' strokeLinejoin='round' />
         </svg>

@@ -53,7 +53,7 @@ function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
       data-slot='table-row'
       className={cn(
         // 悬停行底色：整行 td 一起变，所以打在格子上的类要跟着行状态走
-        'transition-colors duration-100 hover:[&>td]:bg-control-hover',
+        'transition-colors duration-100 hover:[&>td]:bg-[var(--ui-row-hover)]',
         className
       )}
       {...props}
@@ -73,8 +73,9 @@ function TableHead({ className, children, sortDirection = false, onSortChange, s
     <th
       data-slot='table-head'
       className={cn(
-        'sticky top-0 z-[2] whitespace-nowrap border-b border-border bg-[var(--ui-table-head-bg)] px-2 py-2',
-        'text-left text-[10.5px] font-semibold tracking-[.05em] text-muted-foreground',
+        'sticky top-0 z-[2] whitespace-nowrap border-b border-hairline/75 bg-[var(--ui-table-head-bg)] px-2.5 py-2',
+        'text-left text-[11px] font-medium text-muted-foreground',
+        'relative not-last:not-[:has(.col-grip)]:after:pointer-events-none not-last:not-[:has(.col-grip)]:after:absolute not-last:not-[:has(.col-grip)]:after:top-1/2 not-last:not-[:has(.col-grip)]:after:right-0 not-last:not-[:has(.col-grip)]:after:h-3.5 not-last:not-[:has(.col-grip)]:after:w-px not-last:not-[:has(.col-grip)]:after:-translate-y-1/2 not-last:not-[:has(.col-grip)]:after:bg-border',
         className
       )}
       {...props}
@@ -103,7 +104,7 @@ function TableCell({ className, ...props }: React.ComponentProps<'td'>) {
   return (
     <td
       data-slot='table-cell'
-      className={cn('border-b border-hairline px-2 py-2 align-middle', className)}
+      className={cn('border-b border-hairline/70 px-2.5 py-2 align-middle', className)}
       {...props}
     />
   )

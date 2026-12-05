@@ -39,7 +39,7 @@ function TooltipContent({ className, sideOffset = 8, side = 'top', anchor, varia
           data-slot='tooltip-content'
           className={cn(
             'max-w-[min(320px,calc(100vw-16px))] rounded-md px-2.5 py-2 text-[11.5px] leading-[1.55] shadow-3',
-            variant === 'plain' ? 'border border-border bg-raised text-foreground' : 'bg-primary text-primary-on',
+            variant === 'plain' ? 'border border-transparent bg-raised text-foreground' : 'bg-primary text-primary-on',
             'break-words outline-none',
             'transition-[opacity,transform] duration-150 ease-out',
             'data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95',

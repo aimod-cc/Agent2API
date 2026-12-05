@@ -26,54 +26,45 @@ import { cn } from './lib/cn'
 const buttonVariants = cva(
   [
     'group/button inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border [font-family:inherit]',
-    'font-medium transition-[background-color,border-color,color,transform,box-shadow] duration-150 ease-out',
-    'outline-none select-none active:translate-y-[0.5px] focus-visible:shadow-focus',
+    'font-medium transition-[background-color,border-color,color,transform,box-shadow] duration-200 ease-out',
+    'outline-none select-none active:scale-[0.97] focus-visible:shadow-focus',
     'disabled:pointer-events-none disabled:opacity-45 disabled:shadow-none',
     '[&_svg]:pointer-events-none [&_svg]:shrink-0',
   ],
   {
     variants: {
       variant: {
-        /** 主按钮：平铺主色 + 近白文字 */
+        /** 主按钮：Hero UI 干净主蓝 + 雪白文字，去刺眼外发光 */
         default:
-          'border-primary bg-primary font-semibold text-primary-on shadow-glow hover:border-primary-hover hover:bg-primary-hover',
-        /** 默认按钮：控件底 + 控件描边 */
+          'border-transparent bg-primary font-medium text-primary-on shadow-none hover:bg-primary-hover',
+        /** 默认次级按钮：Hero UI 柔和浅灰填充 + 极淡清晰边界 */
         outline:
-          'border-control-border bg-control text-foreground shadow-1 hover:border-control-border-hover hover:bg-control-hover',
-        secondary: 'border-transparent bg-secondary text-secondary-foreground hover:bg-secondary/80',
+          'border-border/80 bg-control text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:bg-control-hover dark:border-white/10 dark:shadow-none',
+        secondary: 'border-transparent bg-secondary text-secondary-foreground hover:bg-control-hover',
         ghost:
-          'border-transparent bg-transparent text-subtle shadow-none hover:bg-control-hover hover:text-foreground',
-        /** 危险按钮：语义柔底 + 语义描边 */
+          'border-transparent bg-transparent text-subtle shadow-none hover:bg-control hover:text-foreground',
+        /** 危险按钮：Hero UI 无硬框语义柔红底 */
         destructive:
-          'border-destructive-bd bg-destructive-soft text-destructive hover:bg-destructive-hover',
-        /**
-         * 虚线描边按钮：语义是「入口」而不是「操作」—— 加一条映射、加一项白名单
-         * 这类「这里还能再添一个」的位置用它，与旁边那些实心按钮一眼分开
-         * （对应 ui/css 的 `.alias-add` / `.pv-add`）。
-         */
+          'border-transparent bg-destructive-soft text-destructive hover:bg-destructive-hover',
+        /** 虚线入口按钮 */
         dashed:
           'border-dashed border-border-strong bg-transparent text-muted-foreground shadow-none hover:border-primary hover:text-primary-fg',
-        link: 'border-transparent bg-transparent text-primary shadow-none underline-offset-4 hover:underline',
+        link: 'border-transparent bg-transparent text-primary shadow-none underline-offset-4 hover:underline active:scale-100',
       },
       size: {
-        default: 'h-[30px] rounded-md px-3 text-[12.5px]',
-        /**
-         * 药丸内的小件档（16px）：映射 chip 里的等级标与删除 ×。
-         * 再往下的 24px（xs / icon-xs）塞进 22px 高的药丸里会把整行撑高，
-         * 而 chip 的行高是表格行高的一部分 —— 撑高一行就是整张表变松。
-         */
+        default: 'h-[30px] rounded-pill px-3.5 text-[12.5px]',
         '2xs': 'h-4 rounded-pill px-1.5 text-[10px]',
-        xs: 'h-6 rounded-sm px-2 text-[11.5px]',
-        sm: 'h-[26px] rounded-sm px-2.5 text-[12px]',
-        lg: 'h-9 rounded-md px-4 text-[13px]',
-        icon: 'h-[30px] w-[30px] rounded-md p-0',
+        xs: 'h-6 rounded-pill px-2.5 text-[11.5px]',
+        sm: 'h-[26px] rounded-pill px-3 text-[12px]',
+        lg: 'h-9 rounded-pill px-4.5 text-[13px]',
+        icon: 'h-[30px] w-[30px] rounded-pill p-0',
         'icon-2xs': 'size-4 rounded-pill p-0',
-        'icon-xs': 'size-6 rounded-sm p-0',
-        'icon-sm': 'h-[26px] w-[26px] rounded-sm p-0',
-        'icon-lg': 'size-9 rounded-md p-0',
-        touch: 'h-[46px] rounded-md px-4 text-[14px]',
-        'touch-sm': 'h-[34px] rounded-sm px-3 text-[12.5px]',
-        'icon-touch': 'size-9 rounded-full p-0',
+        'icon-xs': 'size-6 rounded-pill p-0',
+        'icon-sm': 'h-[26px] w-[26px] rounded-pill p-0',
+        'icon-lg': 'size-9 rounded-pill p-0',
+        touch: 'h-[46px] rounded-pill px-4 text-[14px]',
+        'touch-sm': 'h-[34px] rounded-pill px-3 text-[12.5px]',
+        'icon-touch': 'size-9 rounded-pill p-0',
       },
     },
     defaultVariants: { variant: 'default', size: 'default' },

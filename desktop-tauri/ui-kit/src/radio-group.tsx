@@ -49,9 +49,9 @@ function RadioGroupItem({ className, children, ...props }: RadioGroupItemProps) 
     <Radio.Root
       data-slot='radio-group-item'
       className={cn(
-        'relative inline-flex size-3.5 flex-none cursor-pointer items-center justify-center rounded-full border border-control-border bg-control',
-        'outline-none transition-colors duration-150 ease-out',
-        'hover:border-control-border-hover',
+        'relative inline-flex size-4 flex-none cursor-pointer items-center justify-center rounded-full border border-border-strong bg-control',
+        'outline-none transition-[background-color,border-color,transform] duration-150 ease-out active:scale-[0.94]',
+        'hover:border-control-border-hover hover:bg-control-hover',
         'data-checked:border-primary data-checked:bg-primary',
         'focus-visible:shadow-focus',
         'data-disabled:cursor-not-allowed data-disabled:opacity-45',

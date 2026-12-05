@@ -5,11 +5,11 @@ function Alert({ className, variant = 'default', ...props }: React.ComponentProp
   variant?: 'default' | 'destructive' | 'warning' | 'success'
 }) {
   return <div data-slot='alert' role='alert' className={cn(
-    'rounded-md border px-3 py-2.5 text-[12.5px] leading-relaxed',
-    variant === 'default' && 'border-border bg-surface-2 text-subtle',
-    variant === 'destructive' && 'border-destructive-bd bg-destructive-soft text-destructive',
-    variant === 'warning' && 'border-warning-bd bg-warning-soft text-warning',
-    variant === 'success' && 'border-success-bd bg-success-soft text-success',
+    'rounded-md border border-transparent px-3.5 py-2.5 text-[12.5px] leading-relaxed',
+    variant === 'default' && 'bg-surface-2 text-subtle',
+    variant === 'destructive' && 'bg-destructive-soft text-destructive',
+    variant === 'warning' && 'bg-warning-soft text-warning',
+    variant === 'success' && 'bg-success-soft text-success',
     className,
   )} {...props} />
 }

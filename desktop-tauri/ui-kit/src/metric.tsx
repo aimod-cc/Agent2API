@@ -3,7 +3,7 @@ import { Card } from './card'
 import { cn } from './lib/cn'
 
 function MetricCard({ className, ...props }: React.ComponentProps<typeof Card>) {
-  return <Card data-slot='metric-card' className={cn('rounded-md bg-surface-inset px-3.5 py-3', className)} {...props} />
+  return <Card data-slot='metric-card' className={cn('rounded-md border-transparent bg-surface-inset px-3.5 py-3 shadow-none dark:border-transparent', className)} {...props} />
 }
 
 function MetricLabel({ className, ...props }: React.ComponentProps<'div'>) {

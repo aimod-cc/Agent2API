@@ -187,8 +187,8 @@ const REVEAL_FALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_m
 /// 与前端 `ui-kit/styles/theme.css` 的 `--ui-background` 保持一致，避免 WebView 就绪前或缩放重绘露出纯白底色。
 pub(crate) fn background_color_for_theme(theme: tauri::Theme) -> tauri::window::Color {
     match theme {
-        tauri::Theme::Dark => tauri::window::Color(0, 0, 0, 255),
-        tauri::Theme::Light | _ => tauri::window::Color(247, 247, 249, 255),
+        tauri::Theme::Dark => tauri::window::Color(6, 6, 7, 255),
+        tauri::Theme::Light | _ => tauri::window::Color(245, 245, 245, 255),
     }
 }
 

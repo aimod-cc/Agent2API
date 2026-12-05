@@ -47,7 +47,7 @@ function NavList({ className, render, children, ...props }: useRender.ComponentP
 
 const navItemVariants = cva(
   [
-    'relative flex h-auto w-full items-center justify-start gap-2.5 whitespace-normal text-left active:translate-y-0',
+    'relative flex h-auto w-full items-center justify-start gap-2.5 whitespace-normal text-left active:scale-100 active:translate-y-0',
     'border border-transparent rounded-md',
     'shadow-none',
     'transition-[background-color,border-color,color] duration-150 ease-out',

@@ -58,7 +58,7 @@ function SheetOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) {
     <DialogPrimitive.Backdrop
       data-slot='sheet-overlay'
       className={cn(
-        'fixed inset-0 isolate z-30 bg-mask backdrop-blur-[3px]',
+        'fixed inset-0 isolate z-30 bg-mask backdrop-blur-[6px]',
         'transition-opacity duration-200',
         'data-open:animate-in data-open:fade-in-0',
         'data-closed:animate-out data-closed:fade-out-0 data-closed:fill-mode-forwards data-closed:pointer-events-none',
@@ -107,13 +107,13 @@ function SheetContent({
       <DialogPrimitive.Popup
         data-slot='sheet-content'
         className={cn(
-          'fixed z-30 flex flex-col overflow-hidden border border-border bg-surface shadow-3 outline-none',
-          'transition-[opacity,transform] duration-200 [transition-timing-function:cubic-bezier(.32,.9,.3,1)]',
+          'fixed z-30 flex flex-col overflow-hidden border border-transparent bg-raised shadow-3 outline-none',
+          'transition-[opacity,transform] duration-200 [transition-timing-function:var(--ui-ease-fluid)]',
           'data-closed:pointer-events-none',
           centered
             ? [
                 'top-1/2 left-1/2 max-h-[calc(100vh-48px)] w-[min(560px,calc(100vw-48px))]',
-                '-translate-x-1/2 -translate-y-1/2 rounded-lg',
+                '-translate-x-1/2 -translate-y-1/2 rounded-xl',
                 'data-open:animate-in data-open:fade-in-0 data-open:zoom-in-[.985]',
                 'data-closed:animate-out data-closed:fade-out-0 data-closed:fill-mode-forwards',
               ]
@@ -200,7 +200,7 @@ function SheetFooter({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot='sheet-footer'
       className={cn(
-        'flex shrink-0 items-center gap-2 border-t border-hairline bg-surface-2 px-5 py-3 pb-[max(12px,env(safe-area-inset-bottom))]',
+        'flex shrink-0 items-center gap-2 border-t border-hairline/65 bg-transparent px-5 py-3 pb-[max(12px,env(safe-area-inset-bottom))]',
         className
       )}
       {...props}
