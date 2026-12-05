@@ -567,8 +567,13 @@ export function showCategory(category?: string | null): void {
     window.dispatchEvent(new Event('wb:routing-errors-open'))
     return
   }
-  const target = CATEGORIES.some(item => item.id === category)
-    ? String(category)
+  const normalized = category === 'timeout'
+    ? 'gateway'
+    : category === 'feedback'
+      ? 'about'
+      : category
+  const target = CATEGORIES.some(item => item.id === normalized)
+    ? String(normalized)
     : CATEGORIES[0].id
   publish({ category: target, scrollReset: snapshot.scrollReset + 1 })
 }
