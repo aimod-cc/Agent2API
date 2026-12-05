@@ -349,6 +349,18 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualInde
  */
 export function StatusCell({ account }: { account: AccountRecord }) {
   const enabled = isEnabled(account)
+  const breakerUntil = Number(account.breakerUntil) || 0
+  const [, forceBreakerTick] = React.useState(0)
+  React.useEffect(() => {
+    if (breakerUntil <= Date.now()) return
+    const timer = window.setInterval(() => {
+      if (Date.now() >= breakerUntil) {
+        window.clearInterval(timer)
+      }
+      forceBreakerTick(value => value + 1)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [breakerUntil])
   const tags = accountTags(account)
   // Token 限额的禁用档命中且账号已被禁用：补一枚红色徽章回答「为什么是禁的」
   // —— 禁用动作本身不带「为什么」的标记，当前窗口的消耗读数就是证据（与后端
@@ -368,8 +380,9 @@ export function StatusCell({ account }: { account: AccountRecord }) {
         onCheckedChange={next => void setAccountEnabled(account.id, next)} />
       {tags.length ? (
         <div className='status-tags'>
-          {tags.map(tag => (
-            <Badge key={tag.text} shape='tag' variant={tag.kind === 'bad' ? 'destructive' : 'secondary'}
+          {tags.map((tag, index) => (
+            <Badge key={`${tag.kind}-${index}`} shape='tag'
+              variant={tag.kind === 'bad' ? 'destructive' : tag.kind === 'warn' ? 'warning' : 'secondary'}
               title={tag.title}>{tag.text}</Badge>
           ))}
         </div>

@@ -816,10 +816,11 @@ pub(super) async fn apply_parallel_winner_hooks(
     };
 
     if let Some(account_id) = target.account_id.as_deref() {
-        if route_settings.breaker_enabled && !is_custom && !is_stateful {
+        let policy = &ctx.error_policy.settings;
+        if policy.breaker && !is_custom && !is_stateful {
             service
                 .route
-                .breaker_success(account_id, route_settings.breaker_success_threshold);
+                .breaker_success(account_id, policy.breaker_successes as i64);
         }
         service.route.backoff_clear(account_id);
         service

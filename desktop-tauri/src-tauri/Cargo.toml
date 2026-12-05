@@ -9,6 +9,8 @@ edition = "2021"
 # 会让「照着 rust-version 装旧工具链」的构建直接失败。
 rust-version = "1.90"
 license = "AGPL-3.0-only"
+# workspace 拆出 server/ 后有两个 bin，显式指定桌面端为默认入口，避免 `tauri dev` / 裸 `cargo run` 报歧义。
+default-run = "workbuddy-proxy-desktop"
 repository = "https://github.com/aimod-cc/Agent2API"
 homepage = "https://github.com/aimod-cc/Agent2API"
 

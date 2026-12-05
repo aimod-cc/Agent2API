@@ -38,6 +38,21 @@ export function AccountDetailSheet({
   const [busyAction, setBusyAction] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [proxyPickerOpen, setProxyPickerOpen] = useState(false)
+  const [breakerNow, setBreakerNow] = useState(() => Date.now())
+  const breakerUntil = Number(account.breakerUntil) || 0
+  const breakerRemaining = breakerUntil > breakerNow
+    ? Math.max(1, Math.ceil((breakerUntil - breakerNow) / 1000))
+    : 0
+
+  useEffect(() => {
+    if (breakerUntil <= Date.now()) return
+    const timer = window.setInterval(() => {
+      const now = Date.now()
+      setBreakerNow(now)
+      if (now >= breakerUntil) window.clearInterval(timer)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [breakerUntil])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -157,6 +172,20 @@ export function AccountDetailSheet({
             style={{ color: 'var(--fc-danger)', fontSize: 12.5, fontWeight: 600 }}
           >
             需重新登录：{account.needsReloginReason || '凭证已失效'}
+          </div>
+        ) : null}
+
+        {breakerRemaining > 0 ? (
+          <div
+            className='fc-inner-block'
+            style={{ color: 'var(--fc-warning)', fontSize: 12.5, fontWeight: 600 }}
+          >
+            <div>{t('熔断中 · 剩余 {seconds} 秒', { seconds: breakerRemaining })}</div>
+            <div style={{ fontSize: 11.5, fontWeight: 400, marginTop: 4, color: 'var(--fc-text-secondary)' }}>
+              {Number(account.breakerFailures) > 0
+                ? t('连续失败 {count} 次触发熔断，路由正在跳过该账号。到期后自动试探恢复，模型测试通过也会立即解除。', { count: Number(account.breakerFailures) })
+                : t('连续失败触发熔断，路由正在跳过该账号。到期后自动试探恢复，模型测试通过也会立即解除。')}
+            </div>
           </div>
         ) : null}
 

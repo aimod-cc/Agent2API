@@ -192,9 +192,9 @@ impl RequestStats {
         }
     }
 
-    pub fn update_running(&self, id: &str, progress: &RunningProgress) {
+    pub fn update_running(&self, id: &str, progress: &RunningProgress) -> bool {
         if id.is_empty() {
-            return;
+            return true;
         }
         let clamped_progress = (progress.upstream_model.chars().nth(MAX_MODEL_CHARS).is_some()).then(|| {
             let mut copy = progress.clone();
@@ -203,12 +203,16 @@ impl RequestStats {
         });
         let progress = clamped_progress.as_ref().unwrap_or(progress);
         let guard = self.guard();
-        let updated = self
-            .with_conn_mut(&guard, |conn| sql::update_running_progress(conn, id, progress))
-            .unwrap_or(0);
-        if updated > 0 {
-            self.filters_cache.note_written("", &progress.upstream_model, &progress.provider, "", "");
-            crate::server::core::panel_events::notify_requests();
+        let result = self.with_conn_mut(&guard, |conn| sql::update_running_progress(conn, id, progress));
+        match result {
+            Some(updated) => {
+                if updated > 0 {
+                    self.filters_cache.note_written("", &progress.upstream_model, &progress.provider, "", "");
+                    crate::server::core::panel_events::notify_requests();
+                }
+                true
+            }
+            None => false,
         }
     }
 }

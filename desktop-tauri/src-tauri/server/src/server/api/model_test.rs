@@ -866,6 +866,10 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
     .await;
     let finished_at = logging::now_ms();
     let snapshot = telemetry.snapshot();
+    // 手动模型测试通过即证明该账号当前可用，直接清除运行期熔断（不动限流/冷却）。
+    if outcome.error.is_none() && !snapshot.account_id.is_empty() {
+        state.upstream().clear_breaker(&snapshot.account_id);
+    }
     let ttfb_ms = snapshot
         .first_content_at
         .or(snapshot.first_response_at)

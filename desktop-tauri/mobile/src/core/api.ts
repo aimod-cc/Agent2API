@@ -51,6 +51,8 @@ export type Account = {
   rateLimits?: Record<string, RateLimitInfo>
   routingCooldowns?: Record<string, RateLimitInfo>
   providerCooldown?: RateLimitInfo
+  breakerUntil?: number
+  breakerFailures?: number
   upstreamCooldownUntil?: number | null
   upstreamBlockedReason?: string
   claimPlans?: Record<string, unknown>

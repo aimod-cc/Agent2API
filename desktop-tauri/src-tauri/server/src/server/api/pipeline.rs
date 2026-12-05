@@ -599,10 +599,22 @@ pub fn live_row_sink(
     started_at: i64,
 ) -> impl Fn(&TelemetrySnapshot) + Send + Sync {
     let live = super::live_progress::sink(stats, id);
-    move |snapshot| live(running_progress(snapshot, started_at))
+    // 只有路由快照版本实际递增（首次选路、真实选路替换占位、换号重选或改写挂载）时才随进度携带完整 route，
+    // 其余在途回写只更新轻量字段，避免每秒反复序列化写入大块 route JSON。
+    let last_route_revision = std::sync::atomic::AtomicU64::new(0);
+    move |snapshot| {
+        let include_route = snapshot.route.is_some()
+            && last_route_revision.swap(snapshot.route_revision, std::sync::atomic::Ordering::Relaxed)
+                != snapshot.route_revision;
+        live(running_progress(snapshot, started_at, include_route), snapshot.route_revision)
+    }
 }
 
-pub(super) fn running_progress(snapshot: &TelemetrySnapshot, started_at: i64) -> RunningProgress {
+pub(super) fn running_progress(
+    snapshot: &TelemetrySnapshot,
+    started_at: i64,
+    include_route: bool,
+) -> RunningProgress {
     RunningProgress {
         provider: snapshot.provider.clone().unwrap_or_default(),
         account_id: snapshot.account_id.clone(),
@@ -619,7 +631,8 @@ pub(super) fn running_progress(snapshot: &TelemetrySnapshot, started_at: i64) ->
         // 初始连接阶段没有单独时间戳，沿用请求开始时刻。
         phase_started_at: snapshot.phase_started_at.or(Some(started_at)),
         attempt_details: stored_attempt_details(&snapshot.attempts_detail),
-        route: snapshot.route.clone(),
+        // `include_route=false` 时不重复写大字段，SQL 侧 `COALESCE(?13, route)` 保留已有快照。
+        route: if include_route { snapshot.route.clone() } else { None },
         sensitive_hits: stored_sensitive_hits(&snapshot.sensitive_hits),
         privacy_hits: stored_privacy_hits(&snapshot.privacy_hits),
     }
@@ -959,9 +972,13 @@ pub fn error_response(
 
 /// 调试落盘：原始 body + 一行 meta（覆盖写；**失败不影响请求**）。
 ///
+/// 仅在开启调试模式（`debugMode`）时执行，关闭时不写任何调试文件，避免每个请求都覆写大请求体造成磁盘写放大。
 /// 与 Node 版一致：目录不存在时创建，任何 IO 失败都静默吞掉 ——
 /// 调试落盘是排障辅助，不能因为它失败就让用户的请求失败。
 pub fn write_debug_files(body: &[u8], method: &str, path: &str, user_agent: &str) {
+    if !config::debug_mode_enabled() {
+        return;
+    }
     let dir = config::config_dir().join(DEBUG_DIR);
     if std::fs::create_dir_all(&dir).is_err() {
         return;

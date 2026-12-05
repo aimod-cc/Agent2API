@@ -219,6 +219,17 @@ export function AccountsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revision, server?.base, keyword, filters])
 
+  const [breakerNow, setBreakerNow] = useState(() => Date.now())
+  const hasActiveBreaker = useMemo(
+    () => accounts.some(acc => (Number(acc.breakerUntil) || 0) > breakerNow),
+    [accounts, breakerNow],
+  )
+  useEffect(() => {
+    if (!hasActiveBreaker) return
+    const timer = window.setInterval(() => setBreakerNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveBreaker])
+
   const filtered = useMemo(() => {
     if (counts) return accounts
     const q = keyword.trim().toLowerCase()
@@ -505,17 +516,20 @@ export function AccountsView() {
                     }}
                   >
                     {isPrimary ? <TonalChip tone='primary'>首选</TonalChip> : null}
-                    {acc.needsRelogin ? (
-                      <TonalChip tone='danger'>需重新登录</TonalChip>
-                    ) : isAccountBalancePaused(acc) ? (
-                      <TonalChip tone='warning'>{t('余额不足暂停')}</TonalChip>
-                    ) : limited ? (
-                      <TonalChip tone='warning'>限流冷却中</TonalChip>
-                    ) : enabled ? (
-                      <TonalChip tone='success'>就绪</TonalChip>
-                    ) : (
-                      <TonalChip>已停用</TonalChip>
-                    )}
+                    {(() => {
+                      const breakerUntil = Number(acc.breakerUntil) || 0
+                      const breakerRemaining = breakerUntil > breakerNow
+                        ? Math.max(1, Math.ceil((breakerUntil - breakerNow) / 1000))
+                        : 0
+                      if (acc.needsRelogin) return <TonalChip tone='danger'>需重新登录</TonalChip>
+                      if (breakerRemaining > 0) {
+                        return <TonalChip tone='warning'>{t('熔断中 · 剩余 {seconds} 秒', { seconds: breakerRemaining })}</TonalChip>
+                      }
+                      if (isAccountBalancePaused(acc)) return <TonalChip tone='warning'>{t('余额不足暂停')}</TonalChip>
+                      if (limited) return <TonalChip tone='warning'>限流冷却中</TonalChip>
+                      if (enabled) return <TonalChip tone='success'>就绪</TonalChip>
+                      return <TonalChip>已停用</TonalChip>
+                    })()}
                     {usageText ? <TonalChip tone={usageTone}>{usageText}</TonalChip> : null}
                     {expiresAt ? (
                       <TonalChip>令牌 {formatRelativeTime(expiresAt)}</TonalChip>

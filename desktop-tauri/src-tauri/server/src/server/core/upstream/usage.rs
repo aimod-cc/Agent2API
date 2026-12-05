@@ -363,7 +363,7 @@ pub struct TelemetrySnapshot {
     pub attempts_detail: Vec<AttemptDetail>,
     pub route: Option<Value>,
     pub(crate) vision_calls: Vec<super::vision_compat::VisionCall>,
-    route_revision: u64,
+    pub route_revision: u64,
 }
 
 /// 一个被命中的敏感词及其次数（`TelemetrySnapshot::sensitive_hits` 的元素）。

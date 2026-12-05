@@ -53,6 +53,8 @@ export type RouteDecision = {
   configSnapshot?: { groupId?: string; groupName?: string; members?: Array<Omit<RouteMember, 'accounts'> & { accountCount: number }>; capturedAt: number; scope: string; strategy: string; sticky: string; priority?: string; providerScope?: RouteProviderScope; accountCount?: number; providerCount?: number }
   orderedTotal?: number
   blockedTotal?: number
+  queuedTotal?: number
+  blockedByReason?: Record<string, number>
   ordered?: RouteEntry[]
   blocked?: RouteEntry[]
   parallel?: {
