@@ -113,11 +113,20 @@ mod capture_tests;
 /// 去重等待上限（对照 Node 的 INFLIGHT_WAIT_MS）
 const INFLIGHT_WAIT_MS: u64 = 45_000;
 
-/// 选路循环的最大轮数（防病态数据下的无限回环）。
+/// 一轮完整候选扫描的最大账号数。与 `config::error_policy::MAX_SWITCHES`（100）对齐。
+pub(super) const MAX_ROUTE_ATTEMPTS_PER_ROUND: usize = 100;
+
+/// 路由重试轮数：一轮把当前可用候选扫完，轮末等 3 秒再扫下一轮。
+pub(super) const MAX_ROUTE_ROUNDS: usize = 3;
+
+/// 轮与轮之间的等待时间（给瞬时错误、并发释放和状态刷新留窗口）。
+pub(super) const ROUTE_ROUND_WAIT_MS: u64 = 3_000;
+
+/// 选路循环的最大尝试数（防病态数据下的无限回环）。
 ///
-/// 与 `config::error_policy::MAX_SWITCHES`（100）对齐，让高账号数部署在配置到
-/// 100 时不会在转发层被提前截断。
-pub(super) const MAX_ROUTE_ATTEMPTS: usize = 100;
+/// 100 个账号 × 3 轮 = 300 次；不能再用旧的 100 总上限，否则 100 个账号
+/// 刚好一轮就结束，根本到不了第二轮。
+pub(super) const MAX_ROUTE_ATTEMPTS: usize = MAX_ROUTE_ATTEMPTS_PER_ROUND * MAX_ROUTE_ROUNDS;
 
 /// 在途请求的完成信号（去重队列用）。
 ///

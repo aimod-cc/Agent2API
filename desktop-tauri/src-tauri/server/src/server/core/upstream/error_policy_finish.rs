@@ -54,7 +54,11 @@ pub(super) fn forget_sticky(
 
 pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_>, providers: &[&str], keys: &rotate::CooldownKeys<'_>,
     target: &RouteTarget, error: &mut GatewayError, tried: &mut Vec<String>, switches_left: &mut usize, switch_total: usize,
-    sticky: StickyContext<'_>) -> bool {
+    sticky: StickyContext<'_>, exhausted: &mut bool) -> bool {
+    // `exhausted` 只表达「本队列确实没有下一个可用对象」；硬终止、指定账号、
+    // 回放拦截等提前收尾不会把它置 true，调用方因此不会把硬终止误当成
+    // 「这一轮试完了」再去等 3 秒重试。
+    *exhausted = false;
     // 失败即解除会话绑定：粘性只在成功时建立，绑着一个刚失败的候选只会让
     // 同一会话的下一条请求先撞一次同样的错误（429 时表现为「每次都先吃一个
     // 429」）。解绑放在最前面 —— 哪怕这一次最终收尾（hard_stop / 无候选），
@@ -213,6 +217,7 @@ pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_
         // 只记录候选，能不能真的拿出一个对象由这次查找决定。走到这里说明剩下
         // 的候选**确实不可用**（限制器拦下 / 熔断中 / 冷却中 / 已禁用 / 无凭证），
         // 不是规则把它挡了 —— 兜底也不越过这几条。
+        *exhausted = true;
         return stop(&format!(
             "本队列已没有下一个可用对象（本轮已试 {} 个）：剩下的都在冷却、被限制器拦、熔断中、已禁用或无凭证",
             tried.len()));

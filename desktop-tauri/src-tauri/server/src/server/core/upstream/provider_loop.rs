@@ -106,7 +106,7 @@ use super::{
     account_display, account_label, cancellation, connections::ConnectionGuard, describe_proxy,
     refusal, rotate, ForwardOutcome, InFlightGuard, RouteTarget,
     UpstreamService,
-    MAX_ROUTE_ATTEMPTS,
+    MAX_ROUTE_ATTEMPTS, MAX_ROUTE_ROUNDS, ROUTE_ROUND_WAIT_MS,
 };
 
 #[cfg(test)]
@@ -198,6 +198,96 @@ pub(super) fn take_switch(switches_left: &mut usize, total: usize) -> bool {
     }
     *switches_left -= 1;
     true
+}
+
+/// 一轮候选扫完之后：前两轮等 3 秒再清空本轮已试集合重扫；第三轮不再重扫，
+/// 转入最后的并发准入队列（是否真的能排队由 `account_admission` 判定）。
+///
+/// `exhausted` 只会在 `finish_failure` 确认「没有下一个可用对象」时置 true；
+/// 硬终止 / 指定账号 / 回放拦截不会走到这里，避免把不可重试的失败误重试三轮。
+async fn route_round_after_exhaustion(
+    ctx: &ProviderContext<'_>,
+    tried_ids: &mut Vec<String>,
+    switches_left: &mut usize,
+    switch_total: usize,
+    round: &mut usize,
+    queue_phase: &mut bool,
+    exhausted: bool,
+) -> Result<bool, GatewayError> {
+    if !exhausted || *queue_phase { return Ok(false); }
+    if *round < MAX_ROUTE_ROUNDS {
+        logging::console_line("[Upstream]", &format!(
+            "路由第 {}/{} 轮候选耗尽，等待 {}ms 后重扫",
+            *round, MAX_ROUTE_ROUNDS, ROUTE_ROUND_WAIT_MS));
+        wait_route_round(ctx).await?;
+        *round += 1;
+        tried_ids.clear();
+        *switches_left = switch_total;
+        logging::console_line("[Upstream]", &format!("路由进入第 {}/{} 轮，本轮已试集合已清空", *round, MAX_ROUTE_ROUNDS));
+        return Ok(true);
+    }
+    *queue_phase = true;
+    tried_ids.clear();
+    *switches_left = switch_total;
+    let queue_wait = crate::server::core::runtime_capacity::limits().queue_wait_seconds;
+    logging::console_line("[Upstream]", &format!(
+        "路由 {} 轮候选均耗尽：转入并发准入队列，等待槽位最多 {} 秒；没有并发满的候选则直接 429",
+        MAX_ROUTE_ROUNDS, queue_wait));
+    Ok(true)
+}
+
+async fn wait_route_round(ctx: &ProviderContext<'_>) -> Result<(), GatewayError> {
+    let token = ctx.telemetry.cancel_token();
+    let delay = std::time::Duration::from_millis(ROUTE_ROUND_WAIT_MS);
+    match token {
+        Some(token) => tokio::select! {
+            biased;
+            _ = token.cancelled() => Err(cancellation::cancelled_error()),
+            _ = tokio::time::sleep(delay) => Ok(()),
+        },
+        None => { tokio::time::sleep(delay).await; Ok(()) },
+    }
+}
+
+fn route_rounds_exhausted_error(error: &GatewayError) -> GatewayError {
+    let mut out = GatewayError::with_status(429,
+        "连续 3 轮路由均未找到可用账号，且当前没有并发已满、可排队等待的候选；请稍后重试")
+        .with_code("route_unavailable").with_retry_after_seconds(1);
+    if let Some(snapshot) = error.route_snapshot() {
+        out = out.with_route_snapshot(snapshot.clone());
+    }
+    out
+}
+
+fn select_error_can_wait_round(error: &GatewayError) -> bool {
+    matches!(error.code.as_deref(), Some("route_empty" | "routing_cooldown" | "account_cooling_down"))
+}
+
+/// 失败处理统一入口：先跑统一错误规则，再决定是继续换号、进入下一轮，
+/// 还是交给调用方收尾。返回 `true` = 调用方应 `continue 'accounts`。
+#[allow(clippy::too_many_arguments)]
+async fn handle_upstream_failure(
+    service: &UpstreamService,
+    ctx: &ProviderContext<'_>,
+    providers: &[&str],
+    keys: &rotate::CooldownKeys<'_>,
+    target: &RouteTarget,
+    error: &mut GatewayError,
+    tried_ids: &mut Vec<String>,
+    switches_left: &mut usize,
+    switch_total: usize,
+    sticky: super::error_policy_finish::StickyContext<'_>,
+    route_round: &mut usize,
+    queue_phase: &mut bool,
+) -> Result<bool, GatewayError> {
+    let mut exhausted = false;
+    if super::error_policy_finish::finish_failure(
+        service, ctx, providers, keys, target, error, tried_ids, switches_left, switch_total,
+        sticky, &mut exhausted,
+    ) {
+        return Ok(true);
+    }
+    route_round_after_exhaustion(ctx, tried_ids, switches_left, switch_total, route_round, queue_phase, exhausted).await
 }
 
 /// 失败之后往队列的下一个账号**顺延**：动作 3 与「构造期本地失败」共用的一条路。
@@ -715,6 +805,10 @@ async fn attempt_queue(
     }
     let mut conversation_ids = None;
     let mut tried_ids: Vec<String> = Vec::new();
+    // 一轮 = 把当前可用候选扫一遍。前两轮扫完等 3 秒重扫，第三轮之后进入
+    // 并发准入队列；这样 100 个账号不会在旧的 100 次总上限下「刚好一轮就结束」。
+    let mut route_round = 1usize;
+    let mut queue_phase = false;
     // ── 两份独立的预算（见 config::RetrySettings）─────────────────────
     //   - `budget`：同一个账号上还能**原地重发**几次。整份请求共用一份，
     //     由 `send_with_retry` 逐次扣减 —— 于是它天然花在「第一个真正发出去的
@@ -748,6 +842,13 @@ async fn attempt_queue(
     let mut decision = ctx.telemetry.route_decision().unwrap_or_else(|| json!({}));
     decision["errorPolicyConfig"] = json!({ "revision": config::error_policy::revision(&ctx.error_policy),
         "resends": budget.total, "switches": switch_total, "waitBudgetSeconds": ctx.error_policy.settings.wait_budget_seconds });
+    // 路由轮次与最终排队预算是两套独立口径：`switches` 是一轮内的换号上限，
+    // `maxAttempts` 是 3 轮的总硬上限，`queueWaitSeconds` 是第 3 轮后的准入排队。
+    decision["routeRetryConfig"] = json!({
+        "rounds": MAX_ROUTE_ROUNDS, "roundWaitMs": ROUTE_ROUND_WAIT_MS,
+        "maxAttempts": MAX_ROUTE_ATTEMPTS,
+        "queueWaitSeconds": crate::server::core::runtime_capacity::limits().queue_wait_seconds,
+    });
     ctx.telemetry.set_route_decision(decision);
     // ── 系统提示词的降级标记（对应参考项目的 `degradedApplied`）────────
     // `true` = **降级期已生效**：进入本请求时降级期已经开着（状态机在别的请求
@@ -801,6 +902,26 @@ async fn attempt_queue(
                 // 才不会只剩一份占位快照（「谁可试 / 谁被什么挡住」全在这里）。
                 if let Some(snapshot) = error.route_snapshot() {
                     ctx.telemetry.set_route_decision(snapshot.clone());
+                }
+                // 选路阶段也可能「一个都选不出来」（全冷却 / 全熔断 / 全被限制器
+                // 拦下）。这同样算一轮扫完：前两轮等 3 秒再扫，第三轮仍空则按
+                // 约定 429；并发满不在这里处理，交给准入队列等槽位。
+                if route_round < MAX_ROUTE_ROUNDS && select_error_can_wait_round(&error) {
+                    logging::console_line("[Upstream]", &format!(
+                        "路由第 {}/{} 轮选路为空（{}），等待 {}ms 后重扫",
+                        route_round, MAX_ROUTE_ROUNDS, error.message, ROUTE_ROUND_WAIT_MS));
+                    wait_route_round(ctx).await?;
+                    route_round += 1;
+                    tried_ids.clear();
+                    switches_left = switch_total;
+                    continue 'accounts;
+                }
+                // 第三轮之后队列只剩「全部不可用」，且没有并发满的候选可排：
+                // 按约定直接 429，不再把 route_empty 伪装成 503。
+                if (queue_phase || route_round >= MAX_ROUTE_ROUNDS)
+                    && error.code.as_deref() == Some("route_empty")
+                {
+                    return Err(route_rounds_exhausted_error(&error));
                 }
                 return Err(error);
             }
@@ -881,8 +1002,9 @@ async fn attempt_queue(
                         return Err(cancellation::cancelled_error());
                     }
                     let mut error = error;
-                    if super::error_policy_finish::finish_failure(service, ctx, provider_ids, &cooldown_keys,
-                        &failed_target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky) {
+                    if handle_upstream_failure(service, ctx, provider_ids, &cooldown_keys,
+                        &failed_target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky,
+                        &mut route_round, &mut queue_phase).await? {
                         last_error = Some(error); continue 'accounts;
                     }
                     // 兜底也没能给出下一个：这时**不再把上游的 4xx 原样透给下游**
@@ -1030,8 +1152,9 @@ async fn attempt_queue(
                         }
                     }
                     let mut error = error;
-                    if super::error_policy_finish::finish_failure(service, ctx, provider_ids, &cooldown_keys,
-                        &failed_target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky) {
+                    if handle_upstream_failure(service, ctx, provider_ids, &cooldown_keys,
+                        &failed_target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky,
+                        &mut route_round, &mut queue_phase).await? {
                         last_error = Some(error); continue 'accounts;
                     }
                     return Err(exhausted_error(Some(error), tried_ids.len()));
@@ -1306,8 +1429,9 @@ async fn attempt_queue(
                     // `return Err` 等于绕过用户的整套错误处理设置。
                     if i32::from(readiness::LOCAL_PRECONDITION_STATUS) != error.status_code {
                         let mut error = error;
-                        if super::error_policy_finish::finish_failure(service, ctx, provider_ids, &cooldown_keys,
-                            &target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky) {
+                        if handle_upstream_failure(service, ctx, provider_ids, &cooldown_keys,
+                            &target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky,
+                            &mut route_round, &mut queue_phase).await? {
                             last_error = Some(error); continue 'accounts;
                         }
                         return Err(exhausted_error(Some(error), tried_ids.len()));
@@ -1744,8 +1868,9 @@ async fn attempt_queue(
                         return Err(failure.error);
                     }
                     let mut error = failure.error;
-                    if super::error_policy_finish::finish_failure(service, ctx, provider_ids, &cooldown_keys,
-                        &target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky) {
+                    if handle_upstream_failure(service, ctx, provider_ids, &cooldown_keys,
+                        &target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky,
+                        &mut route_round, &mut queue_phase).await? {
                         last_error = Some(error); continue 'accounts;
                     }
                     return Err(exhausted_error(Some(error), tried_ids.len()));
@@ -1849,8 +1974,9 @@ async fn attempt_queue(
                 let mut error = super::error_policy::classified_error(&class, &body);
                 super::error_policy::attach(&mut error, &decision);
                 ctx.telemetry.finish_last_attempt(Some(i64::from(error.status_code)), Some(&error.message));
-                if super::error_policy_finish::finish_failure(service, ctx, provider_ids, &cooldown_keys,
-                    &target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky) {
+                if handle_upstream_failure(service, ctx, provider_ids, &cooldown_keys,
+                    &target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky,
+                    &mut route_round, &mut queue_phase).await? {
                     last_error = Some(error); continue 'accounts;
                 }
                 return Err(exhausted_error(Some(error), tried_ids.len()));

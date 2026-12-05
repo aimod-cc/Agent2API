@@ -76,7 +76,7 @@ pub struct DeclaredErrorPolicy {
     pub classifications: Vec<PluginErrorClassification>,
 }
 
-/// 换账号上限的上界：与转发层 `MAX_ROUTE_ATTEMPTS` 对齐。
+/// 换账号上限的上界：转发层每一轮按这个数扫，3 轮由 `MAX_ROUTE_ROUNDS` 控制。
 ///
 /// 路由的意义是「试到有候选能答上来为止」，所以默认值取一个足够大的数 ——
 /// 队列里有几个可用账号就试几个。上限放到 100（而不是 32）：账号多的部署
