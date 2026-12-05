@@ -467,7 +467,7 @@ fn infer_balance_scheme(base_url: &str) -> Option<&'static str> {
 ///
 /// ── 为什么走 [`config::with_raw`] 而不是 `get()` ─────────────
 /// 消费方是账号公开形态的构建（`account_store::store_view`，**逐账号**调用），
-/// 而 `get()` 会经 `list()` 克隆整份配置（含提示词全文）。这里只需要一条记录
+/// 而 `get()` 会归一化命中的完整提供商记录。这里只需要一条记录
 /// 里的一个字段，借读锁现读即可（闭包内是纯内存动作，见 `with_raw` 的约束）。
 pub fn balance_scheme_of(provider_id: &str) -> Option<String> {
     let id = provider_id.trim();
@@ -728,9 +728,44 @@ pub fn get(id: &str) -> Option<Value> {
     if id.is_empty() {
         return None;
     }
-    read_items()
-        .into_iter()
-        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+    let record = config::with_raw(|raw| record_by_id(raw, id))??;
+    Some(item_of(&record))
+}
+
+fn record_by_id(raw: &Map<String, Value>, id: &str) -> Option<Map<String, Value>> {
+    raw.get(KEY_CUSTOM_PROVIDERS)?.as_array()?.iter()
+        .filter_map(Value::as_object)
+        .filter(|item| item.get("id").and_then(Value::as_str).map(str::trim) == Some(id))
+        // 与 list() 的稳定排序一致：旧数据 ID 重复时取最早的一条。
+        .min_by_key(|item| item.get("createdAt").and_then(Value::as_i64).unwrap_or(0))
+        .cloned()
+}
+
+#[cfg(test)]
+mod cpu_cache_tests {
+    use super::*;
+
+    #[test]
+    fn direct_lookup_matches_legacy_normalization_and_stable_duplicate_order() {
+        let raw = json!({ (KEY_CUSTOM_PROVIDERS): [
+            null, 12, {}, { "id": " " },
+            { "id": " custom-one ", "createdAt": 8, "name": "later" },
+            { "id": "custom-one", "createdAt": 1, "name": "first", "models": [{"id":"model"}] },
+            { "id": "custom-one", "createdAt": 1, "name": "second" },
+            { "id": "custom-old", "createdAt": "bad" },
+            { "id": "custom-old", "createdAt": 3 }
+        ]});
+        let raw = raw.as_object().unwrap();
+        let mut legacy: Vec<_> = raw[KEY_CUSTOM_PROVIDERS].as_array().unwrap().iter()
+            .filter_map(Value::as_object)
+            .filter(|item| item.get("id").and_then(Value::as_str).is_some_and(|id| !id.trim().is_empty()))
+            .map(item_of).collect();
+        legacy.sort_by_key(|item| item.get("createdAt").and_then(Value::as_i64).unwrap_or(0));
+        for id in ["custom-one", "custom-old", "missing"] {
+            let expected = legacy.iter().find(|item| item["id"].as_str() == Some(id)).cloned();
+            assert_eq!(record_by_id(raw, id).map(|record| item_of(&record)), expected);
+        }
+    }
 }
 
 /// 这个 id 是不是**已注册的自定义提供商**。
