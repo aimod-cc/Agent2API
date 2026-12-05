@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use futures::FutureExt;
-use super::Operation;
+use super::{LaunchMode, Operation};
 use crate::server::core::plugin_host::wasm::desktop_launch::{
     binding::Call, declaration::{self, CredentialPlan}, Secret, storage::{self, Edit, Journal},
     windows::{self, HotSwitchRespawn},
@@ -12,8 +12,9 @@ pub(super) async fn run(operation: Arc<Operation>) {
     match result {
         Ok(Ok(())) => {},
         Ok(Err(error)) => {
-            let phase = operation.state.lock().map(|state| if state.started { if operation.hot_switch || operation.binding.client.switch_only { "switched" } else { "started" } }
-                else if state.committed { "committed" } else if operation.cancel.is_cancelled() { "canceled" } else { "failed" }).unwrap_or("recovery_required");
+            let phase = operation.state.lock().map(|state| if state.started {
+                if operation.hot_switch || operation.binding.client.switch_only || operation.mode == LaunchMode::SwitchOnly { "switched" } else { "started" }
+            } else if state.committed { "committed" } else if operation.cancel.is_cancelled() { "canceled" } else { "failed" }).unwrap_or("recovery_required");
             operation.finish(phase, error, true);
         },
         Err(_) => operation.finish("recovery_required", "本机启动执行中断，请检查备份状态后恢复原凭证", true),
@@ -21,9 +22,14 @@ pub(super) async fn run(operation: Arc<Operation>) {
 }
 
 async fn execute(operation: Arc<Operation>) -> Result<(), String> {
+    if operation.mode == LaunchMode::RestartOnly {
+        return execute_restart_only(operation).await;
+    }
     operation.check()?;
     operation.binding.origin()?.check(operation.binding.origin()?.initial())?;
-    operation.check_proxy()?;
+    if operation.mode != LaunchMode::SwitchOnly {
+        operation.check_proxy()?;
+    }
     let call = Call::new(&operation.binding, operation.manager.clone(), Some(operation.executable.clone()), Some(operation.targets.clone()))
         .with_cancel(operation.cancel.clone());
     let result = Secret(operation.binding.invoke(call.clone(), declaration::PREPARE).await?);
@@ -36,6 +42,56 @@ async fn execute(operation: Arc<Operation>) -> Result<(), String> {
     let runner = operation.clone();
     // 真正写入的阻塞任务持有全部恢复材料；取消/HTTP超时不能提前释放客户端占位。
     tokio::task::spawn_blocking(move || commit(runner, plan, accepted, observed)).await.map_err(|_| "本机切换结果未确认，请检查备份状态")?
+}
+
+async fn execute_restart_only(operation: Arc<Operation>) -> Result<(), String> {
+    operation.check()?;
+    operation.check_proxy()?;
+    let runner = operation.clone();
+    tokio::task::spawn_blocking(move || restart_only(runner)).await.map_err(|_| "客户端启动结果未确认")?
+}
+
+fn restart_only(operation: Arc<Operation>) -> Result<(), String> {
+    let _lock = super::super::lock::client_lock(&operation.executable, &operation.targets)?;
+    operation.check()?;
+    operation.check_proxy()?;
+    let running = windows::running(&operation.executable, false)?;
+    if running && !operation.initial_running {
+        return Err("客户端在准备后已启动，请重新确认".into());
+    }
+    if running && !operation.restart {
+        return Err("客户端在准备后已启动，请重新确认重启".into());
+    }
+    {
+        let mut state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
+        state.client_running = running;
+        state.phase = if running { "closing" } else { "starting" };
+    }
+    if running {
+        windows::close(&operation.executable, false)?;
+        operation.state.lock().map_err(|_| "本机启动状态不可用")?.client_running = false;
+        operation.check()?;
+        if windows::running(&operation.executable, false)? {
+            return Err("客户端尚未完全关闭，未重启客户端".into());
+        }
+    }
+    operation.check()?;
+    operation.check_proxy()?;
+    operation.state.lock().map_err(|_| "本机启动状态不可用")?.phase = "starting";
+    windows::start(&operation.executable, operation.proxy.resolved.as_ref(), &operation.launch_args)?;
+    {
+        let mut state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
+        state.started = true;
+        state.client_running = true;
+    }
+    let message = match (running, operation.proxy.resolved.is_some()) {
+        (true, true) => "已使用账号代理重启客户端",
+        (true, false) => "客户端已重启",
+        (false, true) => "客户端已使用账号代理启动",
+        (false, false) => "客户端已启动",
+    };
+    operation.finish("started", message, false);
+    Ok(())
 }
 
 fn apply_edits(journal: &mut Journal) -> Result<(), String> {
@@ -83,12 +139,17 @@ fn commit(operation: Arc<Operation>, plan: CredentialPlan, accepted: Secret, obs
     let _lock = super::super::lock::client_lock(&operation.executable, &operation.targets)?;
     operation.check()?;
     operation.binding.origin()?.check(&accepted)?;
-    operation.check_proxy()?;
+    if operation.mode != LaunchMode::SwitchOnly {
+        operation.check_proxy()?;
+    }
     if Journal::pending(&operation.executable, &operation.targets)?.is_some() { return Err("上次本机切换未完整结束，请先恢复原凭证".into()); }
     let include_all_args = operation.binding.client.switch_only;
+    let keep_client_untouched = !operation.binding.client.switch_only && operation.mode == LaunchMode::SwitchOnly;
     let running = windows::running(&operation.executable, include_all_args)?;
-    if running && !operation.initial_running { return Err("客户端在准备后已启动，请重新确认".into()); }
-    if running && !operation.hot_switch && !operation.restart { return Err("客户端在准备后已启动，请重新确认重启".into()); }
+    if !keep_client_untouched {
+        if running && !operation.initial_running { return Err("客户端在准备后已启动，请重新确认".into()); }
+        if running && !operation.hot_switch && !operation.restart { return Err("客户端在准备后已启动，请重新确认重启".into()); }
+    }
     let edits = storage::edits(&plan, &operation.targets)?;
     for edit in &edits {
         if observed.get(&edit.resource).is_some_and(|before| before != &edit.before) {
@@ -103,23 +164,25 @@ fn commit(operation: Arc<Operation>, plan: CredentialPlan, accepted: Secret, obs
         let mut state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
         state.backup = Some(journal.id.clone());
         state.client_running = running;
-        state.phase = if operation.hot_switch && running { "writing" } else { "closing" };
+        state.phase = if keep_client_untouched || (operation.hot_switch && running) { "writing" } else { "closing" };
     }
-    if operation.hot_switch && running {
+    if !keep_client_untouched && operation.hot_switch && running {
         return commit_hot(operation, journal, accepted);
     }
     let prepared = (|| {
         operation.check()?;
         operation.binding.origin()?.check(&accepted)?;
-        if running { windows::close(&operation.executable, include_all_args)?; }
-        operation.state.lock().map_err(|_| "本机启动状态不可用")?.client_running = false;
-        operation.check()?;
-        operation.binding.origin()?.check(&accepted)?;
-        if windows::running(&operation.executable, include_all_args)? { return Err("客户端尚未完全关闭，未写入凭证".into()); }
-        // 客户端退出时可能回写凭证；与准备快照不符时停止，不能覆盖新状态。
-        let current = storage::edits(&plan, &operation.targets)?;
-        for (before, after) in journal.edits.iter().zip(&current) {
-            if before.before != after.before { return Err("客户端在退出时更新了登录态，请重新发起切换；原凭证未被覆盖".into()); }
+        if !keep_client_untouched {
+            if running { windows::close(&operation.executable, include_all_args)?; }
+            operation.state.lock().map_err(|_| "本机启动状态不可用")?.client_running = false;
+            operation.check()?;
+            operation.binding.origin()?.check(&accepted)?;
+            if windows::running(&operation.executable, include_all_args)? { return Err("客户端尚未完全关闭，未写入凭证".into()); }
+            // 客户端退出时可能回写凭证；与准备快照不符时停止，不能覆盖新状态。
+            let current = storage::edits(&plan, &operation.targets)?;
+            for (before, after) in journal.edits.iter().zip(&current) {
+                if before.before != after.before { return Err("客户端在退出时更新了登录态，请重新发起切换；原凭证未被覆盖".into()); }
+            }
         }
         operation.state.lock().map_err(|_| "本机启动状态不可用")?.phase = "writing";
         apply_edits(&mut journal)?;
@@ -131,7 +194,7 @@ fn commit(operation: Arc<Operation>, plan: CredentialPlan, accepted: Secret, obs
         if matches!(journal.phase.as_str(), "not_applied" | "rolled_back") {
             if let Ok(mut state) = operation.state.lock() { state.backup = None; }
         }
-        if !operation.binding.client.switch_only && journal.phase == "rolled_back" && running && operation.manager.is_current()
+        if !keep_client_untouched && !operation.binding.client.switch_only && journal.phase == "rolled_back" && running && operation.manager.is_current()
             && operation.binding.current().is_ok() && windows::running(&operation.executable, false) == Ok(false) {
             if windows::start(&operation.executable, None, &operation.launch_args).is_ok() {
                 if let Ok(mut state) = operation.state.lock() { state.client_running = true; }
@@ -140,16 +203,23 @@ fn commit(operation: Arc<Operation>, plan: CredentialPlan, accepted: Secret, obs
         return Err(message);
     }
     save_committed(&mut journal)?;
-    if operation.binding.client.switch_only {
+    if operation.binding.client.switch_only || keep_client_untouched {
         {
             let mut state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
             state.committed = true;
             state.started = true;
-            state.client_running = false;
+            if !keep_client_untouched {
+                state.client_running = false;
+            }
         }
         journal.phase = "switched".into();
+        let done_msg = if keep_client_untouched {
+            "已更换凭证，未重启客户端"
+        } else {
+            "已切换凭证，重新打开客户端即可生效"
+        };
         match journal.save() {
-            Ok(()) => operation.finish("switched", "已切换凭证，重新打开客户端即可生效", false),
+            Ok(()) => operation.finish("switched", done_msg, false),
             Err(_) => operation.finish("switched", "已切换凭证，但备份状态保存失败，备份已保留", true),
         }
         return Ok(());

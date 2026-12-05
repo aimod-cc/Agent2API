@@ -15,6 +15,7 @@ pub fn clear_source_reasoning(body: &mut Value) {
         output.remove("effort");
         if output.is_empty() { object.remove("output_config"); }
     }
+    crate::server::core::protocol::gemini::clear_thinking_config(body);
 }
 
 pub fn cap_output(body: &mut Cow<'_, Value>, provider: &str, model: &str) {

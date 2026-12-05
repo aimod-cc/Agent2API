@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::server::core::protocol::{anthropic_outbound, responses_outbound};
+use crate::server::core::protocol::{anthropic_outbound, gemini, responses_outbound};
 use crate::server::core::upstream::usage::RequestTelemetry;
 
 use super::OutboundKind;
@@ -16,6 +16,7 @@ pub(super) struct ProtocolTranslateStream {
 enum TranslateMachine {
     Responses(responses_outbound::ChatFromResponsesStream),
     Anthropic(anthropic_outbound::ChatFromAnthropicStream),
+    Gemini(gemini::ChatFromGeminiStream),
 }
 
 impl TranslateMachine {
@@ -23,6 +24,7 @@ impl TranslateMachine {
         match self {
             Self::Responses(machine) => machine.push(chunk),
             Self::Anthropic(machine) => machine.push(chunk),
+            Self::Gemini(machine) => machine.push(chunk),
         }
     }
 
@@ -30,6 +32,7 @@ impl TranslateMachine {
         match self {
             Self::Responses(machine) => machine.finish(),
             Self::Anthropic(machine) => machine.finish(),
+            Self::Gemini(machine) => machine.finish(),
         }
     }
 
@@ -38,6 +41,7 @@ impl TranslateMachine {
         match self {
             Self::Responses(machine) => machine.is_finished(),
             Self::Anthropic(machine) => machine.is_finished(),
+            Self::Gemini(machine) => machine.is_finished(),
         }
     }
 }
@@ -46,6 +50,7 @@ impl ProtocolTranslateStream {
     pub(super) fn new(
         kind: OutboundKind,
         model: &str,
+        session: &str,
         response: reqwest::Response,
         telemetry: &Arc<RequestTelemetry>,
     ) -> Self {
@@ -73,6 +78,9 @@ impl ProtocolTranslateStream {
                 ),
                 OutboundKind::Anthropic => TranslateMachine::Anthropic(
                     anthropic_outbound::ChatFromAnthropicStream::new(model),
+                ),
+                OutboundKind::Gemini => TranslateMachine::Gemini(
+                    gemini::ChatFromGeminiStream::new(model, session),
                 ),
             },
             pending: std::collections::VecDeque::new(),
@@ -176,6 +184,9 @@ mod tests {
             OutboundKind::Anthropic => format!(
                 "data: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n"
             ),
+            OutboundKind::Gemini => format!(
+                "data: {{\"candidates\":[{{\"content\":{{\"role\":\"model\",\"parts\":[{{\"text\":\"{text}\"}}]}},\"index\":0}}]}}\n\n"
+            ),
         };
         bytes::Bytes::from(line)
     }
@@ -201,7 +212,7 @@ mod tests {
                 .expect("测试夹具的响应构造不应失败"),
         );
         let telemetry = Arc::new(RequestTelemetry::new());
-        (ProtocolTranslateStream::new(kind, "m", response, &telemetry), polls, dropped)
+        (ProtocolTranslateStream::new(kind, "m", "", response, &telemetry), polls, dropped)
     }
 
     /// 把包装层收干。翻译器到了终态它就该结束；上游永远挂起时若还在读，这里会超时。
@@ -245,6 +256,20 @@ mod tests {
         assert!(!output.contains("after"), "终态之后上游的内容不该再下发");
         assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
         // 包装层还被持有（下游停读时它会一直活着）：上游也必须已经放掉
+        assert!(dropped.load(Ordering::SeqCst), "翻译器到了终态就该放掉上游，不等包装层被下游放掉");
+        assert!(stream.machine.is_finished(), "上游是在翻译器的终态被放掉的");
+    }
+
+    /// Gemini 兼容模式：单行超限、折出错误帧之后，包装层随即结束并放掉上游。
+    #[tokio::test]
+    async fn line_buffer_limit_ends_custom_translate_stream_once_translator_finishes_gemini() {
+        let (mut stream, polls, dropped) = endless(OutboundKind::Gemini);
+        let output = drain(&mut stream).await;
+        assert!(output.contains("before"), "超限之前已完整的帧照常下发");
+        assert!(output.contains(crate::server::core::protocol::LINE_TOO_LONG_MESSAGE), "超限要折出错误帧");
+        assert!(output.ends_with("data: [DONE]\n\n"), "错误帧之后以 [DONE] 收尾");
+        assert!(!output.contains("after"), "终态之后上游的内容不该再下发");
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
         assert!(dropped.load(Ordering::SeqCst), "翻译器到了终态就该放掉上游，不等包装层被下游放掉");
         assert!(stream.machine.is_finished(), "上游是在翻译器的终态被放掉的");
     }

@@ -440,3 +440,98 @@ async fn unmask_outcome_restores_bom_cr_opaque_and_anthropic_sse() {
     assert!(njoined.contains("sk-live-secret"));
     assert!(!njoined.contains(&ph2));
 }
+
+#[tokio::test]
+async fn gemini_privacy_masks_and_unmasks_without_touching_thought_or_signature() {
+    let compiled = CompiledPrivacySettings::compile(full_settings()).unwrap();
+    let req_vault = RequestVault::ephemeral_opaque();
+    let secret = "sk-proj-8fK2mQx7Lp4Rt9Vw3Yz6Ab1Cd";
+    let body = json!({
+        "systemInstruction": { "parts": [{ "text": format!("sys {secret}") }] },
+        "contents": [
+            { "role": "user", "parts": [{ "text": format!("my key is {secret}") }] },
+            {
+                "role": "model",
+                "parts": [
+                    { "text": format!("thought {secret}"), "thought": true },
+                    {
+                        "functionCall": { "name": "run", "args": { "token": secret } },
+                        "thoughtSignature": "opaque_sig_must_not_change"
+                    },
+                    {
+                        "functionCall": { "name": "run_unsigned", "args": { "token": secret } }
+                    }
+                ]
+            },
+            {
+                "role": "user",
+                "parts": [{
+                    "functionResponse": {
+                        "name": "run_unsigned",
+                        "response": { "out": secret },
+                        "parts": [{ "text": format!("part {secret}") }]
+                    }
+                }]
+            }
+        ],
+        "generationConfig": { "responseMimeType": "application/json" }
+    });
+    assert!(request_expects_json_output(&body, WireProtocol::Gemini));
+
+    let PrivacyBodyOutcome::Masked { body: masked, .. } =
+        mask_native_body(&body, WireProtocol::Gemini, &compiled, &req_vault)
+    else {
+        panic!("expected Gemini body to be masked");
+    };
+    assert!(!masked["systemInstruction"]["parts"][0]["text"].as_str().unwrap().contains(secret));
+    assert!(!masked["contents"][0]["parts"][0]["text"].as_str().unwrap().contains(secret));
+    // thought: true 与带 thoughtSignature 的 part 绝不可改写
+    assert!(masked["contents"][1]["parts"][0]["text"].as_str().unwrap().contains(secret));
+    assert_eq!(masked["contents"][1]["parts"][1]["functionCall"]["args"]["token"], secret);
+    assert_eq!(masked["contents"][1]["parts"][1]["thoughtSignature"], "opaque_sig_must_not_change");
+    // 无签名的 functionCall 与 functionResponse 正常遮罩
+    assert_ne!(masked["contents"][1]["parts"][2]["functionCall"]["args"]["token"], secret);
+    assert_ne!(masked["contents"][2]["parts"][0]["functionResponse"]["response"]["out"], secret);
+    assert!(!masked["contents"][2]["parts"][0]["functionResponse"]["parts"][0]["text"].as_str().unwrap().contains(secret));
+
+    // 原生 Gemini SSE 流式还原：不含 event: 行，且不碰 thought: true 与 thoughtSignature
+    let ph = masked["contents"][0]["parts"][0]["text"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("my key is ")
+        .unwrap()
+        .to_string();
+    let cut = ph.len() / 2;
+    let g1 = format!(
+        "data: {{\"candidates\":[{{\"index\":0,\"content\":{{\"role\":\"model\",\"parts\":[{{\"text\":\"{ph}\",\"thought\":true}},{{\"text\":\"val:{}\"}}]}}}}]}}\n\n",
+        &ph[..cut]
+    );
+    let g2 = format!(
+        "data: {{\"candidates\":[{{\"index\":0,\"content\":{{\"role\":\"model\",\"parts\":[{{\"text\":\"{}\"}}]}},\"finishReason\":\"STOP\"}}]}}\n\n",
+        &ph[cut..]
+    );
+    let telemetry = Arc::new(RequestTelemetry::new());
+    let outcome = ForwardOutcome::Native(NativeResponse {
+        protocol: WireProtocol::Gemini,
+        status: 200,
+        headers: axum::http::HeaderMap::new(),
+        body: NativeBody::Stream(Box::new(stream::iter(vec![
+            Ok(Bytes::from(g1)),
+            Ok(Bytes::from(g2)),
+        ]))),
+    });
+    let ForwardOutcome::Native(NativeResponse {
+        body: NativeBody::Stream(mut gstream),
+        ..
+    }) = unmask_outcome_with_options(outcome, telemetry, req_vault, false)
+    else {
+        panic!("expected gemini native stream");
+    };
+    let mut joined = String::new();
+    while let Some(item) = gstream.next().await {
+        joined.push_str(std::str::from_utf8(&item.unwrap()).unwrap());
+    }
+    assert!(!joined.contains("event:"), "Gemini SSE 还原帧不得包含 event: 行");
+    assert!(joined.contains(secret), "非 thought 文本必须还原出明文");
+    assert!(joined.contains(&format!("\"text\":\"{ph}\",\"thought\":true")), "thought 块不得被还原改写");
+}

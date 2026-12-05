@@ -26,7 +26,7 @@ pub(super) fn known(provider: &str, code: &str) -> bool {
         | "bad_params" | "not_found" | "unsupported" | "no_method" | "internal" | "busy"
         | "aborted" | "abort_err" | "ABORT_ERR" | "cancelled" | "canceled" | "timeout"
         | "network_timeout" | "upstream_timeout" | "transport_closed" | "protocol_error"
-        | "local_precondition" | "invalid_account" | "invalid_models" | "proxy_failed"
+        | "local_precondition" | "invalid_account" | "invalid_models" | "proxy_failed" | "account_proxy_unavailable"
         | "invalid_local_reference" | "network_cleanup_unconfirmed" | "credential_cleanup_unconfirmed"
         | "local_cleanup_unconfirmed" | "login_cleanup_unconfirmed" | "cleanup_failed"
         | "login_cancelled" | "login_timeout" | "upstream_queue" | "requestshape"

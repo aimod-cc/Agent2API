@@ -3,7 +3,7 @@ name: agent2api-plugin-builder
 description: Guide for building, packaging, testing, and publishing Agent2API third-party plugins across all three sandboxed plugin types: Provider Plugins (Agent & Web standalone WASM), Scheduled Task Plugins (QuickJS-NG single-file JS), and Local Usage Collector Plugins (offline read-only WASM). Use whenever the user wants to create, modify, debug, package, or publish an Agent2API plugin, provider adapter, check-in/keep-alive task script, or local client usage collector.
 metadata:
   author: Agent2API
-  version: "1.0.3"
+  version: "1.0.4"
 ---
 
 # Agent2API Plugin Builder

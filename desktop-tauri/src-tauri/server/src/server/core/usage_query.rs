@@ -154,10 +154,34 @@ pub(crate) fn is_verification_required(code: Option<&str>) -> bool {
     )
 }
 
+pub(crate) fn is_usage_notice_code(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "usage_not_configured"
+                | "usage_unavailable"
+                | "account_origin_authorization_required"
+                | "account_origin_proxy_unsupported"
+                | "antigravity_eligibility"
+                | "antigravity_scope_relogin"
+        )
+    )
+}
+
 fn no_usage_retry(code: Option<&str>) -> bool {
-    recovery::requires_action(code) || is_verification_required(code) || code.is_some_and(|code| matches!(code,
-        "usage_not_configured" | "account_proxy_unavailable" | "refresh_token_expired" | "credential_refresh_unavailable" | "plugin_busy")
-        || code.starts_with("cline_refresh_"))
+    recovery::requires_action(code)
+        || is_verification_required(code)
+        || is_usage_notice_code(code)
+        || code.is_some_and(|code| {
+            matches!(
+                code,
+                "account_proxy_unavailable"
+                    | "refresh_token_expired"
+                    | "credential_refresh_unavailable"
+                    | "plugin_busy"
+                    | "antigravity_service_restricted"
+            ) || code.starts_with("cline_refresh_")
+        })
 }
 
 /// 查询一个账号的余额 / 积分（**按账号所属 provider 分流到适配器**）。

@@ -239,8 +239,7 @@
 .asst-mo-text small { color: var(--text-3); font-size: 11px; line-height: 1.5; }
 .asst-pop-note { margin: 6px 8px 3px; color: var(--text-3); font-size: 10.5px; line-height: 1.6; }
 
-/* ─── 右侧设置抽屉（扁平发丝线分区）─── */
-.asst-drawer { width: min(396px, 94vw); }
+/* ─── 助手设置居中弹窗（扁平发丝线分区）─── */
 .asst-drawer-head { padding-left: 20px; }
 .asst-drawer-body { gap: 0; padding: 6px 20px 16px; }
 .asst-drawer-foot { padding: 10px 20px; }

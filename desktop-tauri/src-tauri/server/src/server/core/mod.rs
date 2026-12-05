@@ -64,6 +64,7 @@
 pub(crate) mod panel_events;
 pub mod account_order;
 pub mod advertisements;
+pub mod docs;
 pub mod accounts_list;
 mod account_order_balance;
 pub mod account_store;

@@ -22,7 +22,7 @@
  */
 (() => {
   /** 协议值与后端 custom_providers::PROTOCOLS 逐字一致（勿改拼写） */
-  const P = { openai: 'chat_completions', anthropic: 'anthropic' };
+  const P = { openai: 'chat_completions', anthropic: 'anthropic', gemini: 'gemini' };
 
   /**
    * 预置清单。字段：
@@ -100,6 +100,13 @@
       key: 'anthropic', name: 'Anthropic', icon: 'anthropic.png',
       protocol: P.anthropic, baseUrl: 'https://api.anthropic.com',
       quirks: { headers: { ...ANTHROPIC_BETA_HEADERS } },
+    },
+    {
+      key: 'google-ai-studio', name: 'Google AI Studio',
+      aliases: ['Google', 'Gemini', 'AI Studio', 'Google Gemini', 'generativelanguage'],
+      icon: 'gemini-color.svg',
+      protocol: P.gemini, baseUrl: 'https://generativelanguage.googleapis.com',
+      hint: wbI18n.t('官方 Gemini API，填 Google AI Studio 密钥即可使用'),
     },
     {
       key: 'openrouter', name: 'OpenRouter', icon: 'openrouter.png',

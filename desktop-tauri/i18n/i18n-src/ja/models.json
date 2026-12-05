@@ -361,6 +361,7 @@
   "按倍率排序": "倍率で並べ替え",
   "按可见性筛选": "表示状態で絞り込む",
   "按客户端发送的模型 ID 匹配，支持模型别名和对话路由组；每次只映射一次。": "クライアントが送信したモデル ID で照合します。モデルの別名と会話ルーティンググループに対応し、各リクエストのマッピングは1回のみです。",
+  "按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。": "選択したゲートウェイ対話プロトコルでリクエストを組み立て、レスポンス変換を検証します（Chat Completions / Responses / Anthropic Messages / Gemini）。",
   "按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages）。": "選択したゲートウェイ対話プロトコルでリクエストを組み立て、レスポンス変換を検証します（Chat Completions / Responses / Anthropic Messages）。",
   "按提供商分组排序，已启用模型优先；未知倍率排在末尾": "プロバイダーごとに並べ替え、有効なモデルを優先。倍率が不明なモデルは末尾に表示",
   "按提供商选择": "プロバイダーで選択",

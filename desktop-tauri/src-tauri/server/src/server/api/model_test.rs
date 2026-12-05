@@ -72,7 +72,7 @@ use axum::response::Response;
 use serde_json::{json, Value};
 
 use crate::server::core::key_scope::KeyScope;
-use crate::server::core::protocol::{anthropic, responses};
+use crate::server::core::protocol::{anthropic, gemini, responses};
 use crate::server::core::proxies::ResolvedProxy;
 use crate::server::core::providers::catalog;
 use crate::server::core::upstream::aggregate::aggregate_frame_stream;
@@ -112,12 +112,13 @@ const MAX_PROMPT_CHARS: usize = 4000;
 /// 「测试超时」，而不是一个误导性的传输层错误。
 const TEST_TIMEOUT: Duration = Duration::from_secs(50);
 
-/// 模型测试协议（对话三选一 + 嵌入协议 Embeddings + 重排协议 Rerank）。
+/// 模型测试协议（对话四选一 + 嵌入协议 Embeddings + 重排协议 Rerank）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TestProtocol {
     ChatCompletions,
     Responses,
     Anthropic,
+    Gemini,
     Embeddings,
     Rerank,
 }
@@ -128,10 +129,11 @@ impl TestProtocol {
             "" | "chat" | "chat_completions" => Ok(Self::ChatCompletions),
             "responses" => Ok(Self::Responses),
             "anthropic" | "messages" => Ok(Self::Anthropic),
+            "gemini" | "google" | "google_gemini" => Ok(Self::Gemini),
             "embeddings" | "embedding" | "openai_embeddings" => Ok(Self::Embeddings),
             "rerank" | "reranks" | "cohere_rerank" => Ok(Self::Rerank),
             other => Err(format!(
-                "不支持的测试协议 {other}（可选 chat_completions / responses / anthropic / embeddings / rerank）"
+                "不支持的测试协议 {other}（可选 chat_completions / responses / anthropic / gemini / embeddings / rerank）"
             )),
         }
     }
@@ -141,6 +143,7 @@ impl TestProtocol {
             Self::ChatCompletions => "chat_completions",
             Self::Responses => "responses",
             Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
             Self::Embeddings => "embeddings",
             Self::Rerank => "rerank",
         }
@@ -248,6 +251,32 @@ fn build_anthropic_body(
     body
 }
 
+/// 组装 Google Gemini 下游请求体（对应 `POST /v1beta/models/{model}:generateContent`）。
+fn build_gemini_body(
+    model: &str,
+    prompt: &str,
+    system_prompt: &str,
+    reasoning: &str,
+) -> Value {
+    let mut body = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": prompt }] }
+        ],
+    });
+    if !system_prompt.is_empty() {
+        if let Some(object) = body.as_object_mut() {
+            object.insert(
+                "systemInstruction".to_string(),
+                json!({ "parts": [{ "text": system_prompt }] }),
+            );
+        }
+    }
+    if !reasoning.is_empty() {
+        gemini::set_thinking_effort(&mut body, model, reasoning);
+    }
+    body
+}
+
 /// 按所选协议构造「下游原始请求体」与「入站翻译后的 Chat 转发请求体」。
 fn build_protocol_request(
     protocol: TestProtocol,
@@ -274,6 +303,20 @@ fn build_protocol_request(
             // 该模型的声明档位，保持原值写进 reasoning_effort，避免被通用映射改名
             if !reasoning.is_empty() {
                 if let Some(object) = chat.as_object_mut() {
+                    object.insert(
+                        "reasoning_effort".to_string(),
+                        Value::String(reasoning.to_string()),
+                    );
+                }
+            }
+            Ok((req, chat))
+        }
+        TestProtocol::Gemini => {
+            let req = build_gemini_body(model, prompt, system_prompt, reasoning);
+            let mut chat = gemini::chat_from_gemini(&req, model)?;
+            if let Some(object) = chat.as_object_mut() {
+                object.insert("stream".to_string(), Value::Bool(stream));
+                if !reasoning.is_empty() {
                     object.insert(
                         "reasoning_effort".to_string(),
                         Value::String(reasoning.to_string()),
@@ -450,6 +493,31 @@ fn extract_anthropic_fields(response: &Value) -> (String, String) {
     (text_parts.join(""), thinking_parts.join(""))
 }
 
+/// 从 Gemini 响应体里提取回复正文与思考过程。
+fn extract_gemini_fields(response: &Value) -> (String, String) {
+    let mut text_parts: Vec<String> = Vec::new();
+    let mut thinking_parts: Vec<String> = Vec::new();
+    if let Some(parts) = response
+        .pointer("/candidates/0/content/parts")
+        .and_then(Value::as_array)
+    {
+        for part in parts {
+            let Some(text) = part.get("text").and_then(Value::as_str) else {
+                continue;
+            };
+            if text.is_empty() {
+                continue;
+            }
+            if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                thinking_parts.push(text.to_string());
+            } else {
+                text_parts.push(text.to_string());
+            }
+        }
+    }
+    (text_parts.join(""), thinking_parts.join(""))
+}
+
 /// 把聚合后的 Chat Completion 按所选下游协议翻译并提取结果。
 fn translate_completion(
     protocol: TestProtocol,
@@ -498,6 +566,18 @@ fn translate_completion(
             let response_body = anthropic::anthropic_from_chat(&chat_completion, model);
             let raw_response = pipeline::capture_raw_json(&response_body);
             let (reply, reasoning_text) = extract_anthropic_fields(&response_body);
+            TestOutcome {
+                status,
+                error: None,
+                reply,
+                reasoning_text,
+                raw_response,
+            }
+        }
+        TestProtocol::Gemini => {
+            let response_body = gemini::gemini_from_chat(&chat_completion, model);
+            let raw_response = pipeline::capture_raw_json(&response_body);
+            let (reply, reasoning_text) = extract_gemini_fields(&response_body);
             TestOutcome {
                 status,
                 error: None,

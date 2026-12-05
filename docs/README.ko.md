@@ -22,7 +22,7 @@ Agent2API는 **AI 라우팅 게이트웨이와 Agent 클라이언트 설정 관�
 
 ## ✨ 핵심 기능
 
-- 🔌 **통합 모델 API** — OpenAI Chat / Responses / Images, Anthropic Messages 및 통합 모델 목록. Raccoon, Loomy, Antigravity, ModelScope, WorkBuddy, Doubao Work가 이미지 생성을 제공하며 Raccoon, Loomy, Antigravity, ModelScope, WorkBuddy는 참조 이미지 편집도 지원. 생성과 편집은 AI 어시스턴트 도구로도 사용 가능
+- 🔌 **통합 모델 API** — OpenAI Chat / Responses / Images, Anthropic Messages 및 통합 모델 목록. Raccoon, Loomy, ModelScope, WorkBuddy, Doubao Work가 이미지 생성을 제공하며 Raccoon, Loomy, ModelScope, WorkBuddy는 참조 이미지 편집도 지원. 생성과 편집은 AI 어시스턴트 도구로도 사용 가능
 - 🧭 **AI 라우팅** — 모델 매핑, 계정 우선순위, 부하 분산, 세션 고정 및 장애 전환
 - 🤖 **Agent 클라이언트 설정 관리** — 여러 연결 프로필, 기존 설정 가져오기, 쓰기 미리보기 및 서비스 전환
 - 🧩 **플러그인 확장** — 추가 공급자는 별도 설치·업데이트하며 지역과 사용량 풀을 분리합니다. 기존 기초 패키지에 CodeArts 대화·공식 로그인·관리형 갱신·혜택, CatPaw 대화·도구 후속 대화·이미지 입력·권한 기반 로컬 로그인 연동, Doubao Work 대화·비동기 응답·이미지 업로드 및 생성·로그인·로컬 가져오기·출석 및 작업 보상, MonkeyCode 중국판/국제판의 독립 대화 작업·도구 연결·로그인·일일 출석을 구현했습니다. MonkeyCode 작업과 로컬 자격 증명 읽기는 명시적 권한이 필요합니다. Kiro 관리형 로그인과 명시적으로 등록한 Cline Free 갱신도 사용할 수 있습니다. 이 구현은 실제 계정으로 검증하지 않았습니다.

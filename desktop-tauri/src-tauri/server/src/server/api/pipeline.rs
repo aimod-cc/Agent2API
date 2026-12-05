@@ -114,6 +114,8 @@ pub mod terminal {
         b"event:message_stop\n", b"event:message_stop\r\n",
         b"event: error\n", b"event: error\r\n", b"event:error\n", b"event:error\r\n",
     ];
+    /// Gemini SSE 没有独立哨兵行，且尾随 usageMetadata 可能在 finishReason 之后到达，按 EOF 正常收尾。
+    pub const GEMINI: super::TerminalFrames = &[];
 }
 
 // ─── 模型解析 ───────────────────────────────────────────────

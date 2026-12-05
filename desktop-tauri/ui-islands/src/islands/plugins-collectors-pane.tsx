@@ -245,7 +245,6 @@ export function LocalCollectorsSection({
   const getInstalledSource = (pack: InstalledCollectorCard) => resolveInstalledSourceMeta(pack.sourceInfo, pack.signed, t, {
     officialLabel: t('官方'),
     localLabel: t('本地导入'),
-    unsignedThirdPartyLabel: t('未签名'),
   })
   const allPacks = payload?.packs ?? []
   const allStore = payload?.store ?? []

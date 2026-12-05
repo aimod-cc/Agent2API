@@ -105,21 +105,37 @@ pub async fn admit(mut request: Request, next: Next) -> Response {
     if request.method() == axum::http::Method::GET && request.uri().path() == "/v1/responses" {
         return next.run(request).await;
     }
-    let class = match request.uri().path() {
-        "/v1/chat/completions" | "/v1/responses" | "/v1/messages" => Class::Request,
-        // count_tokens 与工具端点同样把请求体整包读进内存：一样占并发票、记内存
-        // 预算，否则它们绕过全部容量治理（路径与 `gateway_router` 的登记对应）。
-        // `/mcp/vision` 不在此列：它内部用 HTTP 回调本机的 `/v1/chat/completions`
-        // 做视觉分析，那一跳已经过这里的准入；外层再占一张，一次视觉分析就要两张
-        // 并发票（`对话并发` 设为 1 时会等到排队超时）。外层只挂请求体上限。
-        "/v1/messages/count_tokens"
-        | "/skill/web-search/search"
-        | "/skill/web-search/fetch"
-        | "/api/web-search/search"
-        | "/api/web-search/fetch"
-        | "/mcp/web-search" => Class::Request,
-        "/v1/images/generations" | "/v1/images/edits" => Class::ImageRequest,
-        _ => return next.run(request).await,
+    let req_path = request.uri().path();
+    let is_gemini_request = *request.method() == axum::http::Method::POST
+        && req_path.starts_with("/v1beta/models/")
+        && (req_path.ends_with(":generateContent")
+            || req_path.ends_with(":streamGenerateContent")
+            || req_path.ends_with(":countTokens")
+            || req_path.ends_with("%3AgenerateContent")
+            || req_path.ends_with("%3agenerateContent")
+            || req_path.ends_with("%3AstreamGenerateContent")
+            || req_path.ends_with("%3astreamGenerateContent")
+            || req_path.ends_with("%3AcountTokens")
+            || req_path.ends_with("%3acountTokens"));
+    let class = if is_gemini_request {
+        Class::Request
+    } else {
+        match req_path {
+            "/v1/chat/completions" | "/v1/responses" | "/v1/messages" => Class::Request,
+            // count_tokens 与工具端点同样把请求体整包读进内存：一样占并发票、记内存
+            // 预算，否则它们绕过全部容量治理（路径与 `gateway_router` 的登记对应）。
+            // `/mcp/vision` 不在此列：它内部用 HTTP 回调本机的 `/v1/chat/completions`
+            // 做视觉分析，那一跳已经过这里的准入；外层再占一张，一次视觉分析就要两张
+            // 并发票（`对话并发` 设为 1 时会等到排队超时）。外层只挂请求体上限。
+            "/v1/messages/count_tokens"
+            | "/skill/web-search/search"
+            | "/skill/web-search/fetch"
+            | "/api/web-search/search"
+            | "/api/web-search/fetch"
+            | "/mcp/web-search" => Class::Request,
+            "/v1/images/generations" | "/v1/images/edits" => Class::ImageRequest,
+            _ => return next.run(request).await,
+        }
     };
     let caller = request.extensions().get::<crate::server::request_stats::ApiKeyIdentity>()
         .map(|identity| identity.filter_value()).unwrap_or_else(|| "unknown".into());
@@ -131,7 +147,12 @@ pub async fn admit(mut request: Request, next: Next) -> Response {
     let ticket = match capacity::acquire_detailed(class, "", &caller, bytes, deadline, &cancel).await {
         Ok(ticket) => ticket,
         Err(AcquireError::Cancelled) => {
-            return GatewayError::with_status(499, "容量等待已取消").payload_response();
+            let error = GatewayError::with_status(499, "容量等待已取消");
+            return if path.starts_with("/v1beta/") {
+                super::gemini::gemini_error_response(&error)
+            } else {
+                error.payload_response()
+            };
         }
         Err(AcquireError::Rejected(rejection)) => {
             logging::log_with_level(
@@ -142,11 +163,15 @@ pub async fn admit(mut request: Request, next: Next) -> Response {
                 ),
                 "warn",
             );
-            return GatewayError::with_status(503, rejection.message())
+            let error = GatewayError::with_status(503, rejection.message())
                 .with_code("gateway_busy")
                 .with_reason(rejection.reason.code())
-                .with_retry_after_seconds(rejection.retry_after_seconds())
-                .payload_response();
+                .with_retry_after_seconds(rejection.retry_after_seconds());
+            return if path.starts_with("/v1beta/") {
+                super::gemini::gemini_error_response(&error)
+            } else {
+                error.payload_response()
+            };
         }
     };
     let memory = MemoryBudget::new();

@@ -19,7 +19,7 @@ export function ConnectionBanner() {
     <div className='fc-conn-banner-wrap' role='status' aria-live='polite'>
       <div className='fc-conn-banner' title={conn.reason || undefined}>
         <span className='fc-conn-spinner' aria-hidden='true' />
-        <span className='fc-conn-text'>{t('未连上后端，正在等待连接…')}</span>
+        <span className='fc-conn-text'>{t('未连接上服务器，正在等待连接…')}</span>
         <div className='fc-conn-actions'>
           <button
             type='button'

@@ -8,6 +8,7 @@ import { toast } from './assistant-state'
 import { WebSearchConfig, VisionConfigPanel } from './tools-config'
 import { ImageGenerationConfigPanel } from './tools-image-config'
 import { openExternal } from './update-shared'
+import { CustomToolDetail } from './tools-custom-detail'
 import {
   PROTOCOL_DESC, PROTOCOL_LABELS, SERVICE_DESC, SERVICE_NAME, fetchInstallInfo, patchServer,
   type InstallInfo, type ToolProtocol, type ToolService,
@@ -149,7 +150,24 @@ function McpConnectCard({ info, protocol }: { info: InstallInfo; protocol: ToolP
   </Card>
 }
 
-export function ToolDetail({ service, onBack, onChanged }: { service: ToolService; onBack: () => void; onChanged: () => void }) {
+export function ToolDetail({
+  service,
+  installedCount = 0,
+  onBack,
+  onChanged,
+}: {
+  service: ToolService
+  installedCount?: number
+  onBack: () => void
+  onChanged: () => void
+}) {
+  if (service.custom) {
+    return <CustomToolDetail service={service} installedCount={installedCount} onBack={onBack} onChanged={onChanged} onDeleted={onBack} />
+  }
+  return <BuiltinToolDetail service={service} onBack={onBack} onChanged={onChanged} />
+}
+
+function BuiltinToolDetail({ service, onBack, onChanged }: { service: ToolService; onBack: () => void; onChanged: () => void }) {
   const [info, setInfo] = React.useState<InstallInfo | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState('')

@@ -206,6 +206,7 @@ fn isolated_state() -> (tempfile::TempDir, ServerState) {
         billing,
         request_stats: Arc::new(RequestStats::with_db(Some(db.clone()), Retention::default)),
         advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(db.clone())),
+        docs: crate::server::core::docs::DocsCache::new(Some(db.clone())),
         panel_events_stop: tokio_util::sync::CancellationToken::new(),
         db: Some(db),
         upgrade_pending: Arc::new(AtomicBool::new(false)),

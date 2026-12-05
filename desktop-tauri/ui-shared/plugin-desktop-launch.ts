@@ -1,4 +1,5 @@
 export type LaunchClient = { id: string; label: string; platform: 'windows' }
+export type LaunchMode = 'switch_and_restart' | 'switch_only' | 'restart_only'
 export type LaunchSelection = { provider: string; account: string; client: string }
 export type LaunchPhase = 'awaiting_confirmation' | 'preparing' | 'closing' | 'writing' | 'reloading' | 'starting' | 'started' | 'switched' | 'committed' | 'failed' | 'canceled' | 'restored' | 'recovery_required'
 export type LaunchProxy = {
@@ -15,6 +16,7 @@ export type LaunchResult = {
   provider: string
   account: string
   client: { id: string; label: string }
+  mode: LaunchMode
   phase: LaunchPhase
   message: string
   error: boolean
@@ -42,6 +44,7 @@ export type LaunchTranslate = (key: string, vars?: Record<string, string | numbe
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const string = (value: unknown, maximum = 4096): value is string => typeof value === 'string' && value.length <= maximum && !/[\u0000-\u001f\u007f]/.test(value)
 const phases: readonly string[] = ['awaiting_confirmation', 'preparing', 'closing', 'writing', 'reloading', 'starting', 'started', 'switched', 'committed', 'failed', 'canceled', 'restored', 'recovery_required']
+const modes: readonly LaunchMode[] = ['switch_and_restart', 'switch_only', 'restart_only']
 
 export function launchClients(raw: unknown, provider: string): LaunchClient[] {
   if (!object(raw) || !object(raw[provider])) return []
@@ -65,7 +68,10 @@ export function readLaunchResult(raw: unknown): LaunchResult {
     || ['supported', 'configured', 'enabled', 'available'].some(key => typeof proxy[key] !== 'boolean')
     || !string(proxy.label, 256) || !string(proxy.address, 512)
     || proxy.error !== null && !string(proxy.error)) throw new Error('本机启动状态返回格式无效')
-  return raw as unknown as LaunchResult
+  const mode: LaunchMode = raw.mode === undefined
+    ? 'switch_and_restart'
+    : (modes.includes(raw.mode as LaunchMode) ? raw.mode as LaunchMode : (() => { throw new Error('本机启动状态返回格式无效') })())
+  return { ...(raw as unknown as LaunchResult), mode }
 }
 
 export function readLaunchSettings(raw: unknown, selection: LaunchSelection): LaunchSettings {

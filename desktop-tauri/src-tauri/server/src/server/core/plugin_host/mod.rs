@@ -69,6 +69,10 @@ pub(crate) mod usage_policy;
 pub(crate) mod wasm;
 pub use registry::dynamic_login;
 pub use wasm::owns as is_wasm_provider;
+pub use wasm::antigravity_acp::{
+    run_mcp_stdio_bridge as run_antigravity_mcp_bridge,
+    INTERNAL_BRIDGE_ARG as ANTIGRAVITY_MCP_BRIDGE_ARG,
+};
 
 #[cfg(test)]
 mod tests;

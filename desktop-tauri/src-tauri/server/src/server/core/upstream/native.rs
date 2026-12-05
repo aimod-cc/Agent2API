@@ -440,9 +440,19 @@ impl Observer {
                 .pointer("/response/usage")
                 .or_else(|| event.get("usage")),
             WireProtocol::Chat => event.get("usage"),
+            WireProtocol::Gemini => event
+                .get("usageMetadata")
+                .or_else(|| event.get("usage_metadata"))
+                .or_else(|| event.pointer("/response/usageMetadata"))
+                .or_else(|| event.pointer("/response/usage_metadata")),
         };
         if let Some(usage) = usage {
-            if let Some(mut next) = TokenUsage::from_chat(usage) {
+            let parsed = if protocol == WireProtocol::Gemini {
+                TokenUsage::from_gemini(usage)
+            } else {
+                TokenUsage::from_chat(usage)
+            };
+            if let Some(mut next) = parsed {
                 if protocol == WireProtocol::Anthropic {
                     next.prompt = token_count(usage.get("input_tokens"));
                     next.total = None;
@@ -531,7 +541,10 @@ impl NativeStream {
         let mut event = match event_json(&bytes) {
             Ok(Some(event)) => event,
             Ok(None) => {
-                self.pending.push_back(Bytes::from(bytes));
+                // Gemini SSE 严格客户端不支持保活注释行（如 `: keepalive`），直接丢弃无 data 帧。
+                if self.protocol != WireProtocol::Gemini {
+                    self.pending.push_back(Bytes::from(bytes));
+                }
                 return;
             }
             Err(error) => {
@@ -547,12 +560,19 @@ impl NativeStream {
             .and_then(Value::as_str)
             .unwrap_or(event_name)
             .to_string();
+        let has_gemini_error = self.protocol == WireProtocol::Gemini
+            && event.get("error").is_some_and(|value| !value.is_null());
         self.saw_message |= match self.protocol {
             WireProtocol::Anthropic => {
                 kind == "message_start" && event.get("message").is_some_and(Value::is_object)
             }
             WireProtocol::Responses => event.get("response").is_some_and(Value::is_object),
             WireProtocol::Chat => event.get("choices").is_some_and(Value::is_array),
+            WireProtocol::Gemini => {
+                event.get("candidates").is_some_and(Value::is_array)
+                    || event.get("usageMetadata").is_some_and(Value::is_object)
+                    || event.get("usage_metadata").is_some_and(Value::is_object)
+            }
         };
         let terminal = match self.protocol {
             WireProtocol::Anthropic => matches!(kind.as_str(), "message_stop" | "error"),
@@ -561,19 +581,38 @@ impl NativeStream {
                 "response.completed" | "response.failed" | "response.incomplete" | "error"
             ),
             WireProtocol::Chat => kind == "error",
+            WireProtocol::Gemini => {
+                has_gemini_error
+                    || event
+                        .pointer("/candidates/0/finishReason")
+                        .or_else(|| event.pointer("/candidates/0/finish_reason"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|reason| !reason.trim().is_empty())
+            }
         };
-        if terminal && kind != "error" && !self.saw_message {
+        let is_error_event = kind == "error" || has_gemini_error;
+        if terminal && !is_error_event && !self.saw_message {
             self.fail(io::Error::other(
                 "上游原生响应没有有效消息，不能仅凭结束标记判定成功",
             ));
             return;
         }
         self.terminal |= terminal;
-        self.ended |= terminal && (self.protocol != WireProtocol::Responses || kind != "error");
+        // Gemini 的 usageMetadata 可能在带 finishReason 的帧之后的尾帧到达：
+        // 不在 finishReason 处提前 ended，继续读至 EOF 以保留完整用量。
+        self.ended |= match self.protocol {
+            WireProtocol::Gemini => has_gemini_error,
+            WireProtocol::Responses => terminal && kind != "error",
+            WireProtocol::Anthropic | WireProtocol::Chat => terminal,
+        };
         self.observer
             .observe(self.protocol, &event, &self.telemetry);
+        let prepend_event = terminal
+            && event_name.is_empty()
+            && !kind.is_empty()
+            && self.protocol != WireProtocol::Gemini;
         if !rewrite_response_model(self.protocol, &mut event, &self.requested) {
-            if terminal && event_name.is_empty() {
+            if prepend_event {
                 let mut framed = format!("event: {kind}\n").into_bytes();
                 framed.extend_from_slice(&bytes);
                 self.pending.push_back(Bytes::from(framed));
@@ -587,7 +626,7 @@ impl NativeStream {
             return;
         };
         let mut out = Vec::with_capacity(bytes.len());
-        if terminal && event_name.is_empty() {
+        if prepend_event {
             out.extend_from_slice(format!("event: {kind}\n").as_bytes());
         }
         let mut written = false;
@@ -672,10 +711,14 @@ impl Stream for NativeStream {
                 Poll::Ready(Some(Err(error))) => self.fail(error),
                 Poll::Ready(None) => {
                     self.ended = true;
-                    if !self.buffer.is_empty() {
+                    let had_trailing = !self.buffer.is_empty();
+                    if had_trailing {
                         self.buffer.clear();
                         self.telemetry
                             .note_error("上游原生响应在事件完整到达前断开");
+                    }
+                    if self.protocol == WireProtocol::Gemini && !had_trailing && self.saw_message {
+                        self.terminal = true;
                     }
                     if !self.terminal {
                         self.fail(io::Error::other("上游原生响应在结束事件到达前断开"));

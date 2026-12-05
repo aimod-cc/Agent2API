@@ -96,9 +96,9 @@ pub const CLIENTS: &[ClientDef] = &[
     ClientDef {
         id: "gemini-cli", name: "Gemini CLI", vendor: "Google", hue: 220, letter: "GM",
         icon: "gemini-cli.svg", icon_full: true, format: ConfigFormat::JsonEnv, binaries: &["gemini"],
-        behavior: "single", protocols: &["gemini"], writable: true, gateway: false,
+        behavior: "single", protocols: &["gemini"], writable: true, gateway: true,
         models: false, effort: false, default_model: true, toggle: false, env_key: false,
-        needs_restart: true, note: "可管理 Gemini API 直连配置；本网关尚无 Gemini 原生入口，不能接入本网关。",
+        needs_restart: true, note: "支持接入本网关或管理 Gemini API 直连配置。",
         docs: "https://geminicli.com/docs/reference/configuration/",
     },
     ClientDef {

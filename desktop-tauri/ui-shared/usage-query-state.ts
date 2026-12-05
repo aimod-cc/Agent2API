@@ -16,13 +16,18 @@ export function usageQueryNoticeOf(code: unknown, t: Translate): string | null {
   if (code === USAGE_NOT_CONFIGURED_CODE) return t('未配置查询')
   if (code === USAGE_UNAVAILABLE_CODE) return t('暂无可查额度')
   if (isUsageVerificationRequiredCode(code)) return t('待验证')
+  if (code === 'antigravity_eligibility') return t('资格受限')
+  if (code === 'antigravity_scope_relogin') return t('需重登')
   if (code === 'account_origin_authorization_required') return t('待授权')
   if (code === 'account_origin_proxy_unsupported') return t('需直连')
   return null
 }
 
 export function usageQueryNoticeToneOf(code: unknown): 'warn' | 'muted' {
-  return isUsageVerificationRequiredCode(code) ? 'warn' : 'muted'
+  return isUsageVerificationRequiredCode(code)
+    || code === 'antigravity_eligibility'
+    || code === 'antigravity_scope_relogin'
+    ? 'warn' : 'muted'
 }
 
 export type UsageQueryDiagnostics = {

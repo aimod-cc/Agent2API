@@ -131,7 +131,7 @@
   transition: border-color 150ms ease, background-color 150ms ease, box-shadow 220ms ease;
 }
 
-.uq-pill-shell:not(.is-readonly):not(.is-running):not(.is-queued):not(.is-failed):hover {
+.uq-pill-shell:not(.is-readonly):not(.is-running):not(.is-queued):not(.is-failed):not(.is-warn-pill):hover {
   border-color: var(--control-border-hover);
   background: var(--control-bg);
 }
@@ -164,6 +164,18 @@
   height: 28px;
   border-radius: var(--r-pill);
   background: var(--warn-soft);
+}
+
+.uq-pill-shell.is-empty.is-warn-pill.is-clickable:hover,
+.uq-pill-shell.is-empty.is-warn-pill:has(button.uq-empty-btn[aria-expanded='true']) {
+  border-color: var(--warn-bd);
+  background: color-mix(in srgb, var(--warn-soft) 88%, var(--warn) 12%);
+}
+
+.uq-pill-shell.is-empty.is-clickable:not(.is-warn-pill):hover,
+.uq-pill-shell.is-empty.is-clickable:not(.is-warn-pill):has(button.uq-empty-btn[aria-expanded='true']) {
+  border-color: var(--control-border-hover);
+  background: var(--control-bg);
 }
 
 .uq-pill-shell.is-empty.is-bad-pill {
@@ -471,6 +483,15 @@ button.uq-pill-main[aria-expanded='true'] .uq-pill-caret {
   font-weight: 600;
 }
 
+button.uq-empty-btn {
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  line-height: inherit;
+  height: 100%;
+  cursor: pointer;
+}
+
 /* 主额度桶（pool 形态，如 ZCode / Trae 桶）的同高融合包裹 */
 .uq-pool-shell {
   position: relative;
@@ -653,6 +674,14 @@ button.uq-pool-main[aria-expanded='true'] {
   color: var(--danger);
 }
 
+.uq-diag-title.is-warn {
+  color: var(--warn);
+}
+
+.uq-diag-title.is-muted {
+  color: var(--text-2);
+}
+
 .uq-diag-summary {
   padding: 7px 9px;
   border-radius: var(--r-sm);
@@ -663,6 +692,16 @@ button.uq-pool-main[aria-expanded='true'] {
   line-height: 1.55;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.uq-diag-summary.is-warn {
+  border-color: var(--warn-bd);
+  background: var(--warn-soft);
+}
+
+.uq-diag-summary.is-muted {
+  border-color: var(--border);
+  background: var(--surface-2);
 }
 
 .uq-diag-kv {

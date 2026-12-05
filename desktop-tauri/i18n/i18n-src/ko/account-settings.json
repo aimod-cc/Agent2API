@@ -1,4 +1,5 @@
 {
+  "OpenAI 兼容填到 /v1；Anthropic / Gemini 填根地址": "OpenAI 호환은 /v1까지, Anthropic / Gemini는 루트 주소를 입력하세요",
   "{count} 个分区有未保存的更改": "{count}개 섹션에 저장하지 않은 변경 사항이 있습니다",
   "{count} 个账号共用": "계정 {count}개에서 공유",
   "{count} 个账号共用提供商的连接配置。": "계정 {count}개가 이 제공업체의 연결 설정을 공유합니다.",

@@ -182,7 +182,7 @@ export function markNetworkSuccess(identity = serverIdentity()): void {
   if (wasWaiting) {
     onReconnectHandler?.()
     if (wasShown) {
-      onToastHandler?.(wasEverConnected ? t('连接已恢复') : t('已连接后端'))
+      onToastHandler?.(wasEverConnected ? t('连接已恢复') : t('已连接上服务器'))
     }
   }
 }

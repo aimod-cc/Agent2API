@@ -356,5 +356,19 @@
   "需要恢复原凭证": "Original credentials need to be restored",
   "非直连链式代理不支持带入客户端启动，请关闭代理开关或改用普通 HTTP 代理": "Chained non-direct proxies cannot be used to start the client. Turn off the proxy switch or use a direct HTTP proxy",
   "；备份状态保存失败：{error}": "; backup status could not be saved: {error}",
-  "；恢复原凭证失败：{error}": "; original credential recovery failed: {error}"
+  "；恢复原凭证失败：{error}": "; original credential recovery failed: {error}",
+  "操作方式": "Action",
+  "更换凭证并重启": "Switch credentials and restart",
+  "仅更换凭证": "Switch credentials only",
+  "仅重启": "Restart only",
+  "仅替换本机客户端的登录凭证，不关闭也不重启客户端": "Only replace the local client's sign-in credentials without closing or restarting it",
+  "仅重启本机客户端，不修改登录凭证": "Only restart the local client without modifying sign-in credentials",
+  "确认后仅备份并替换上述登录凭证，不会关闭或重启客户端；不会改变反代优先级": "After confirmation, only backs up and replaces the sign-in credentials above without closing or restarting the client. Proxy priority will not change",
+  "确认后将直接重启客户端（未运行时直接启动），不会修改任何登录凭证": "After confirmation, restarts the client directly (or starts it if not running) without modifying any sign-in credentials",
+  "重启客户端": "Restart client",
+  "已更换凭证，未重启客户端": "Credentials replaced without restarting the client",
+  "客户端已重启": "Client restarted",
+  "已使用账号代理重启客户端": "Client restarted with the account proxy",
+  "当前客户端不支持重启，仅支持更换凭证": "This client does not support restarting; only credential switching is supported",
+  "客户端尚未完全关闭，未重启客户端": "The client has not fully closed. Restart did not proceed"
 }

@@ -175,6 +175,8 @@ export type AccountRecord = {
   /** 桌面端实时登录态（凭证每次从客户端登录态文件读取） */
   desktop?: boolean
   desktopLaunchAvailable?: boolean
+  /** 本机官方客户端当前正在登录的客户端名称列表（目前仅 Antigravity 注入） */
+  localActiveClients?: string[]
   /**
    * 后端注入的**跨家事实**：这条账号有没有可用凭证（`has_token || desktop ||
    * apiKey || jwt || noAuth`，见后端 `state::has_credentials`）。

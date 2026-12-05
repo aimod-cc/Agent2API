@@ -27,7 +27,7 @@ export function blankProfile(client: AgentClient, gateway: string): AgentProfile
   const protocol = client.protocols[0] || ''
   return {
     id: `p-${newId()}`, name: '', kind: client.supportsGateway ? 'gateway' : 'relay', protocol,
-    baseUrl: client.supportsGateway ? protocol === 'anthropic' ? gateway : `${gateway}/v1` : '',
+    baseUrl: client.supportsGateway ? (protocol === 'anthropic' || protocol === 'gemini') ? gateway : `${gateway}/v1` : '',
     model: '', provider: '', effort: '', enabled: true, default: false, note: '',
     models: [],
     claudeModels: { opus: '', sonnet: '', haiku: '', subagent: '' },

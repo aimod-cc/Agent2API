@@ -75,8 +75,8 @@ export function ThirdPartyPermissionsBody({
           <span className='text-[14px] font-semibold text-foreground'>{pack.name}</span>
           <Badge variant='secondary' shape='tag'>{kindLabel}</Badge>
           <Badge variant='outline' shape='tag'>{preview.sourceLabel}</Badge>
-          <Badge variant={pack.signed ? 'success' : 'warning'} shape='tag'>
-            {pack.signed ? t('官方签名') : t('第三方未签名')}
+          <Badge variant={pack.signed ? 'success' : 'secondary'} shape='tag'>
+            {pack.signed ? t('官方签名') : t('非官方出品')}
           </Badge>
         </div>
         <div className='flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground'>

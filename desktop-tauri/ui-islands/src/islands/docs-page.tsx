@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { Button, Card, CardHeader, CardFooter } from '@ui'
 import { apiEndpoints } from '../../../ui-shared/docs-api-endpoints'
 import { DocumentationBrowser } from '../../../ui-shared/docs-api-browser'
+import { useDocsBundle } from './docs-bundle-data'
 import { useProviderDocumentation } from './docs-provider-data'
 import { useGatewayBase } from './port-panel'
 import { t } from '../i18n'
@@ -56,20 +57,48 @@ function ApiAddresses({ origin }: { origin: string }) {
     </div>
     <CardFooter className='panel-foot flex-col items-start gap-1.5'>
       <span>{t('生成、编辑与对话接口共用网关 Key；鉴权规则、模型能力和请求示例可从文档目录查阅。')}</span>
-      <span>{t('Anthropic 官方 SDK / Claude Code 使用的根地址：')}<code>{origin}</code></span>
+      <span>{t('Anthropic / Gemini 官方 SDK、Claude Code 与 Gemini CLI 使用的根地址：')}<code>{origin}</code></span>
     </CardFooter>
   </Card>
 }
 
 function DocsPage() {
   const origin = useGatewayBase()
-  const { packs, error, loading, load } = useProviderDocumentation()
+  const docs = useDocsBundle()
+  const providers = useProviderDocumentation()
 
-  return <DocumentationBrowser origin={origin} packs={packs} addresses={<ApiAddresses origin={origin} />}
-    onCopy={copyExample} notice={error ? <div role='status' className='mb-3 flex flex-wrap items-center gap-2 text-[12px] text-subtle'>
-      <span>{t('读取提供商能力表失败：{error}', { error })}</span>
-      <Button variant='outline' size='xs' disabled={loading} onClick={() => void load()}>{t('重试')}</Button>
-    </div> : null} />
+  const notice = (docs.error || providers.error) ? (
+    <div role='status' className='mb-3 flex flex-wrap items-center gap-2 text-[12px] text-subtle'>
+      {docs.error ? <span>{t('加载文档失败：{error}', { error: docs.error })}</span> : null}
+      {providers.error ? <span>{t('读取提供商能力表失败：{error}', { error: providers.error })}</span> : null}
+      <Button
+        variant='outline'
+        size='xs'
+        disabled={docs.loading || providers.loading}
+        onClick={() => {
+          if (docs.error) void docs.load()
+          if (providers.error) void providers.load()
+        }}
+      >
+        {t('重试')}
+      </Button>
+    </div>
+  ) : null
+
+  return (
+    <DocumentationBrowser
+      origin={origin}
+      bundle={docs.bundle}
+      meta={docs.meta}
+      loading={docs.loading}
+      refreshing={docs.refreshing}
+      packs={providers.packs}
+      addresses={<ApiAddresses origin={origin} />}
+      onCopy={copyExample}
+      onRefresh={docs.refresh}
+      notice={notice}
+    />
+  )
 }
 
 const PAGE_SELECTOR = '.page[data-page="docs"]'

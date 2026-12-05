@@ -422,6 +422,12 @@ fn install_desktop_runtime() {
 }
 
 pub fn run() {
+    if std::env::args_os().nth(1).is_some_and(|arg| {
+        arg == server::core::plugin_host::ANTIGRAVITY_MCP_BRIDGE_ARG
+    }) {
+        let code = server::core::plugin_host::run_antigravity_mcp_bridge();
+        std::process::exit(if code == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+    }
     // 必须早于任何窗口、托盘、迁移或原生错误提示；之后只由 set_ui_locale 覆盖。
     native_ui::initialize_from_system();
     if let Some(code) = server::core::providers::subscriptions::dispatch_helper() {

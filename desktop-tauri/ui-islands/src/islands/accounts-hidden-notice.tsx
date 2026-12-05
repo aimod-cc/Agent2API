@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Badge, Button, SegmentedControl, Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle, StatusDot, confirmDialog } from '@ui'
+import { Badge, Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, SegmentedControl, StatusDot, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import { errorMessage, shared, toast, type HiddenAccountsSummary } from './accounts-shared'
 import type { HiddenAccountProvider } from '../../../ui-shared/plugins'
@@ -91,10 +91,10 @@ export const HiddenAccountsDrawer = React.forwardRef<HiddenAccountsDrawerHandle,
       setRemovingId('')
     }
   }
-  return <Sheet open={open} onOpenChange={next => { if (!next) setOpen(false) }}>
-    <SheetContent side='right' showHandle={false} className='w-[min(480px,94vw)]'>
-      <SheetHeader><SheetTitle>{t('未显示的账号')}</SheetTitle></SheetHeader>
-      <SheetBody className='acct-hidden-body'>
+  return <Dialog open={open} onOpenChange={next => { if (!next) setOpen(false) }}>
+    <DialogContent className='h-[min(520px,calc(100dvh-48px))] w-[min(560px,calc(100vw-32px))] text-foreground'>
+      <DialogHeader className='shrink-0'><DialogTitle>{t('未显示的账号')}</DialogTitle></DialogHeader>
+      <DialogBody className='acct-hidden-body min-h-0 flex-1 [scrollbar-gutter:stable]'>
         <p className='acct-hidden-lead'>{hiddenLeadText(hidden.providers, hidden.total, t)}</p>
         {loading ? <p className='m-0 text-xs text-muted-foreground' role='status'>
           {t('正在加载 · {n} 家提供商的账号暂未显示，就绪后自动恢复。', { n: loading })}
@@ -124,11 +124,11 @@ export const HiddenAccountsDrawer = React.forwardRef<HiddenAccountsDrawerHandle,
           </div> : <Button variant='outline' size='sm' onClick={() => goPlugins(item)}>{hiddenAction(item, t)}</Button>}
         </div>)}{!shown.length ? <p className='acct-hidden-none'>{t('这一类现在没有账号')}</p> : null}</div>
         <p className='acct-hidden-foot'>{hiddenFootText(hidden.providers, t)}</p>
-      </SheetBody>
-      <SheetFooter><Button variant='outline' onClick={() => setOpen(false)}>{t('知道了')}</Button>
-        {!onlyRetired ? <Button onClick={() => goPlugins()}>{t('去「插件」页')}</Button> : null}</SheetFooter>
-    </SheetContent>
-  </Sheet>
+      </DialogBody>
+      <DialogFooter className='shrink-0'><Button variant='outline' onClick={() => setOpen(false)}>{t('知道了')}</Button>
+        {!onlyRetired ? <Button onClick={() => goPlugins()}>{t('去「插件」页')}</Button> : null}</DialogFooter>
+    </DialogContent>
+  </Dialog>
 })
 
 export function HiddenAccountsEmptyNote({ hidden: summary, onOpen }: { hidden: HiddenAccountsSummary; onOpen(): void }): React.ReactElement {

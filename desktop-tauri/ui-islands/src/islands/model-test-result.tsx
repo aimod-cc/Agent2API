@@ -51,7 +51,7 @@ function formatMs(value: unknown): string {
 }
 
 const PROTOCOL_SHORT: Record<string, string> = {
-  chat_completions: 'Chat Completions', responses: 'Responses', anthropic: 'Anthropic Messages', embeddings: 'Embeddings', rerank: 'Rerank',
+  chat_completions: 'Chat Completions', responses: 'Responses', anthropic: 'Anthropic Messages', gemini: 'Gemini', embeddings: 'Embeddings', rerank: 'Rerank',
 }
 
 const STATUS_HINT: Array<{ test: (status: number) => boolean; hint: string }> = [

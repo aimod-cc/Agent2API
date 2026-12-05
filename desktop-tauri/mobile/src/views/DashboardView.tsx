@@ -237,7 +237,7 @@ export function DashboardView() {
         >
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ fontSize: 11, color: 'var(--fc-text-tertiary)', fontWeight: 600 }}>
-              OpenAI / Anthropic 兼容接入点
+              OpenAI / Anthropic / Gemini 兼容接入点
             </div>
             <div
               className='fc-mono'

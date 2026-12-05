@@ -8,6 +8,7 @@ import {
 } from '@ui'
 import { t } from '../i18n'
 import { shared } from './accounts-shared'
+import { previewCustomEndpointUrl } from './models-custom-source'
 
 export type ProviderSettings = {
   id: string
@@ -151,25 +152,28 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
     { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
     { value: 'responses', label: 'OpenAI - Responses' },
     { value: 'anthropic', label: 'Anthropic - Messages' },
+    { value: 'gemini', label: 'Google - Gemini' },
     { value: 'embeddings', label: 'OpenAI - Embeddings' },
     { value: 'rerank', label: 'Rerank (/rerank)' },
   ]
   const current = protocols.find(option => option.value === protocol)?.label || protocol
   const suffix = protocol === 'anthropic'
     ? '/v1/messages'
-    : protocol === 'responses'
-      ? '/responses'
-      : protocol === 'embeddings'
-        ? '/embeddings'
-        : protocol === 'rerank'
-          ? '/rerank'
-          : '/chat/completions'
+    : protocol === 'gemini'
+      ? '/v1beta/models'
+      : protocol === 'responses'
+        ? '/responses'
+        : protocol === 'embeddings'
+          ? '/embeddings'
+          : protocol === 'rerank'
+            ? '/rerank'
+            : '/chat/completions'
   // 请求端点按**这个账号实际会用的地址**算：账号上的覆盖项优先于提供商的 Base URL。
   // 早先版本新建提供商时会把地址抄进首个账号，改提供商地址不生效就是它挡的
   // （issue #455）—— 预览必须如实反映这一点，否则界面显示的和实际发出的又是两个值。
   const override = accountBaseUrl.trim()
   const effectiveBase = override || baseUrl.trim()
-  const endpoint = effectiveBase ? `${effectiveBase.replace(/\/+$/, '')}${suffix}` : ''
+  const endpoint = previewCustomEndpointUrl(effectiveBase, protocol)
   return <>
     <Alert variant='warning' className='acct-dlg-scope-notice' role='note'>
       <AccountSettingsIcon name='accounts' />
@@ -198,7 +202,13 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
               className='acct-dlg-clear' onClick={onClearAccountBaseUrl}>{t('改回跟随提供商')}</Button> : null}
           </div>
           <Input id='account-provider-baseurl' className='mono' disabled={disabled} spellCheck={false}
-            placeholder={t('OpenAI 兼容填到 /v1；Anthropic 填根地址')}
+            placeholder={
+              protocol === 'gemini'
+                ? 'https://generativelanguage.googleapis.com'
+                : protocol === 'anthropic'
+                  ? 'https://api.anthropic.com'
+                  : t('OpenAI 兼容填到 /v1；Anthropic / Gemini 填根地址')
+            }
             value={baseUrl} onChange={event => onBaseUrl(event.currentTarget.value)} />
           <FieldDescription>{t('填写接口基址，无需追加 {path}。', { path: suffix })}</FieldDescription>
           {override ? <div className='acct-dlg-inline-note warning'>

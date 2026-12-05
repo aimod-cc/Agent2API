@@ -362,6 +362,7 @@
   "按倍率排序": "Sort by multiplier",
   "按可见性筛选": "Filter by visibility",
   "按客户端发送的模型 ID 匹配，支持模型别名和对话路由组；每次只映射一次。": "Match the model ID sent by the client. Model aliases and chat routing groups are supported; each request is mapped once.",
+  "按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。": "Build the request and verify response translation using the selected gateway protocol (Chat Completions / Responses / Anthropic Messages / Gemini).",
   "按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages）。": "Build the request and verify response translation using the selected gateway protocol (Chat Completions / Responses / Anthropic Messages).",
   "按提供商分组排序，已启用模型优先；未知倍率排在末尾": "Sort within provider groups, with enabled models first; unknown multipliers stay last",
   "按提供商选择": "Select by provider",

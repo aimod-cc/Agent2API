@@ -190,7 +190,7 @@ function markConnected(): void {
     void host().wbPortPanel?.sync?.()
     void host().wbApp?.refresh?.({ force: false })
     if (wasShown) {
-      recoveredHandler?.(wasEverConnected ? t('连接已恢复') : t('已连接后端'))
+      recoveredHandler?.(wasEverConnected ? t('连接已恢复') : t('已连接上服务器'))
     }
   }
 }

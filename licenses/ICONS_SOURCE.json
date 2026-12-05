@@ -621,6 +621,30 @@
       ],
       "presentation": "original paths; fixed white foreground on black background",
       "fallback": null
+    },
+    {
+      "brand": "Google AI Studio",
+      "presetKeys": [
+        "google-ai-studio"
+      ],
+      "desktopFile": "desktop-tauri/ui/assets/providers/gemini-color.svg",
+      "source": "Acankao/magpie/internal/gui/assets/icons/gemini-color.svg",
+      "sourceRevision": "9b57f0abc0e13ccfb15f2a9259941918cade1a6a",
+      "licenseNotices": [
+        "magpie",
+        "lobeIcons"
+      ],
+      "sourceSha256": "8ab0a9bafec11f7e69bcb9fc4ffd8f1bc927d1ddcbbb6ff36dee5ae8b5a9d602",
+      "outputSha256": "985a3e4cf0ea7162f4f64ceedbca8d6605e7f07db714a04f000df0e0e9ef3eb5",
+      "unchangedPathSha256": "46e4b560d21b31d5231d36c9f6524ff5a9a1befafb97f1733696ecd2e6c05eff",
+      "originalViewBox": "0 0 24 24",
+      "viewBox": "0 0 24 24",
+      "intrinsicSize": [
+        256,
+        256
+      ],
+      "presentation": "original paths and palette",
+      "fallback": null
     }
   ],
   "reusedExistingAssets": [

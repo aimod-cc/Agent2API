@@ -1326,5 +1326,12 @@
   "默认仅开启最快到期优先；可用余额和账号添加时间默认关闭。": "Only earliest expiry first is enabled by default. Available balance and account creation time sorting are off.",
   "默认保持手动顺序，可按需开启支持的自动排序规则。": "Manual order is the default. Enable supported automatic sorting rules as needed.",
   "默认展开 / 收起": "Default expanded / collapsed",
-  "默认隐藏，基于余额快照分段统计": "Hidden by default; summed from balance snapshots"
+  "默认隐藏，基于余额快照分段统计": "Hidden by default; summed from balance snapshots",
+  "完成官方验证后可重试": "Retry after completing official verification",
+  "调整账号地区或代理后可重试": "Retry after adjusting account region or proxy",
+  "重新登录账号后可重试": "Retry after signing in to the account again",
+  "处理完成后可重试": "Retry after resolving the issue",
+  "点击查看说明：{message}": "Click to view details: {message}",
+  "当前账号": "Current account",
+  "本机当前登录账号：{clients}": "Currently signed in locally: {clients}"
 }

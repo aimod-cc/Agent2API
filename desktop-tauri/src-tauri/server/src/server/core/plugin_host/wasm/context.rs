@@ -18,6 +18,7 @@ pub struct Shared {
     pub verification_slots: Arc<Semaphore>,
     pub(super) managed_tasks: super::managed_task::ExecutorSlot,
     pub(super) catpaw_turns: Arc<super::catpaw_turn::Registry>,
+    pub(super) antigravity_acp: Arc<super::antigravity_acp::AgyPool>,
     pub locks: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     pub sessions: Mutex<HashMap<String, (i64, Value)>>,
     pub session_memory: Mutex<HashMap<String, crate::server::core::runtime_capacity::Allocation>>,
@@ -31,7 +32,7 @@ impl Shared {
         Arc::new(Self {
             execution_slots: options.manifest.concurrency_hard_limit.map(|limit| Arc::new(Semaphore::new(limit))),
             verification_slots: Arc::new(Semaphore::new(4)), options,
-            managed_tasks: Default::default(), catpaw_turns: Default::default(), callbacks,
+            managed_tasks: Default::default(), catpaw_turns: Default::default(), antigravity_acp: Default::default(), callbacks,
             system_proxy_when_unset: AtomicBool::new(false),
             cancel: CancellationToken::new(), locks: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()), session_memory: Mutex::new(HashMap::new()), login_state: Mutex::new(Default::default()),

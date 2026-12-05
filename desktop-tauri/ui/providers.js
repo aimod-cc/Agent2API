@@ -191,6 +191,7 @@
     { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
     { value: 'responses', label: 'OpenAI - Responses' },
     { value: 'anthropic', label: 'Anthropic - Messages' },
+    { value: 'gemini', label: 'Google - Gemini' },
     { value: 'embeddings', label: 'OpenAI - Embeddings' },
     { value: 'rerank', label: 'Rerank (/rerank)' },
   ];

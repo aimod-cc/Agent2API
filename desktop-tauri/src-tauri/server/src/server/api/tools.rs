@@ -103,7 +103,10 @@ pub async fn patch_server(Path(id): Path<String>, body: Bytes) -> Response {
         return errors::management_error(400, "需要 enabled 或 timeout_seconds");
     }
     if let Some(seconds) = timeout {
-        if !(tool_services::TIMEOUT_MIN_SECONDS..=tool_services::TIMEOUT_MAX_SECONDS).contains(&seconds) {
+        let allow_zero = tool_services::is_custom_mcp(&id);
+        let valid = (allow_zero && seconds == 0)
+            || (tool_services::TIMEOUT_MIN_SECONDS..=tool_services::TIMEOUT_MAX_SECONDS).contains(&seconds);
+        if !valid {
             return errors::management_error(
                 400,
                 format!(
@@ -385,6 +388,55 @@ pub async fn install_info(State(state): State<ServerState>, headers: HeaderMap, 
         return errors::management_error(400, "未知的工具服务");
     }
     let base = base_url(&headers, &state);
+    if let Some(custom) = tool_services::custom_mcp::find(service) {
+        return ok_json(json!({
+            "base_url": base,
+            "service": service,
+            "name": custom.server_name,
+            "version": "",
+            "timeout_seconds": custom.timeout_seconds,
+            "custom": true,
+            "custom_mcp": tool_services::custom_mcp::detail_info(&custom),
+            "mcp": {
+                "server_name": custom.server_name,
+                "url": custom.url,
+                "tools": Vec::<String>::new(),
+                "bridge_url": "",
+            },
+        }));
+    }
+    if let Some(skill) = tool_services::custom_skill::find(service) {
+        let missing = !tool_services::custom_skill::package_exists(&skill.slug);
+        let skill_md = tool_services::custom_skill::read_skill_markdown(&skill.slug).unwrap_or_default();
+        return ok_json(json!({
+            "base_url": base,
+            "service": service,
+            "name": skill.slug,
+            "version": skill.version,
+            "timeout_seconds": 0,
+            "custom": true,
+            "mcp": {
+                "server_name": skill.slug,
+                "url": "",
+                "tools": Vec::<String>::new(),
+                "bridge_url": "",
+            },
+            "skill": {
+                "name": skill.slug,
+                "slug": skill.slug,
+                "display_name": skill.name,
+                "description": skill.description,
+                "version": skill.version,
+                "standalone": true,
+                "requires_api_key": false,
+                "files": skill.files,
+                "total_bytes": skill.total_bytes,
+                "source_kind": skill.source_kind,
+                "package_missing": missing,
+                "skill_md": skill_md,
+            },
+        }));
+    }
     let tools: Vec<&str> = match service {
         tool_services::WEB_SEARCH_SERVICE_ID => vec!["web_search", "web_fetch"],
         tool_services::IMAGE_GENERATION_SERVICE_ID => {
@@ -475,7 +527,15 @@ pub async fn install_skill(State(state): State<ServerState>, headers: HeaderMap,
         return errors::management_error(400, "请至少选择一个客户端");
     }
     if tool_services::is_standalone_skill(service) {
-        let outcomes = tool_services::install_skill(service, "", "", "", &clients);
+        let service = service.to_string();
+        let outcomes = match crate::server::core::blocking::run(move || {
+            tool_services::install_skill(&service, "", "", "", &clients)
+        })
+        .await
+        {
+            Ok(outcomes) => outcomes,
+            Err(error) => return errors::management_error(500, error.message),
+        };
         return ok_json(outcomes_json(outcomes));
     }
     let variant = text_field(object, "variant");
@@ -506,8 +566,24 @@ pub async fn install_mcp(State(state): State<ServerState>, headers: HeaderMap, b
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
     let service = text_field(object, "service_id");
-    if !tool_services::is_service(service) {
-        return errors::management_error(400, "未知的工具服务");
+    if !tool_services::is_service(service) || !tool_services::service_protocols(service).contains(&"mcp") {
+        return errors::management_error(400, "未知的 MCP 工具服务");
+    }
+    let clients = client_ids(object);
+    if clients.is_empty() {
+        return errors::management_error(400, "请至少选择一个客户端");
+    }
+    if tool_services::is_custom_mcp(service) {
+        let service = service.to_string();
+        let outcomes = match crate::server::core::blocking::run(move || {
+            tool_services::install_mcp(&service, "", "", "", &clients, None)
+        })
+        .await
+        {
+            Ok(outcomes) => outcomes,
+            Err(error) => return errors::management_error(500, error.message),
+        };
+        return ok_json(outcomes_json(outcomes));
     }
     let mode = text_field(object, "mode");
     let mode = if mode.is_empty() { "http" } else { mode };
@@ -521,10 +597,6 @@ pub async fn install_mcp(State(state): State<ServerState>, headers: HeaderMap, b
         Ok(key) => key,
         Err(response) => return response,
     };
-    let clients = client_ids(object);
-    if clients.is_empty() {
-        return errors::management_error(400, "请至少选择一个客户端");
-    }
     let image_options = if service == tool_services::IMAGE_GENERATION_SERVICE_ID && mode == "bridge" {
         let reference_directories = match object.get("reference_directories") {
             None => Vec::new(),

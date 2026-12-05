@@ -33,6 +33,8 @@ impl Host {
         for shared in loading.into_iter().chain(current) {
             shared.managed_tasks.close_for_shutdown(reason, deadline);
             shared.catpaw_turns.close_for_host(self);
+            shared.antigravity_acp.shutdown();
+            super::super::antigravity_acp::close_logins_for_shared(&shared);
             shared.cancel.cancel();
             shared.verification_slots.close();
         }

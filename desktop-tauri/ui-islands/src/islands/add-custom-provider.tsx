@@ -62,17 +62,20 @@ const MAX_NAME_CHARS = 64
 /** 账号备注名长度上限（与 add-provider-forms 的 MAX_NAME_LENGTH 同一口径） */
 const MAX_ACCOUNT_NAME_CHARS = 100
 
-/** Base URL 的两种填法：Anthropic 走根地址，OpenAI 兼容要带 /v1（后端按协议拼路径） */
+/** Base URL 的填法：Anthropic / Gemini 走根地址，OpenAI 兼容要带 /v1（后端按协议拼路径） */
 const BASE_HINT_OPENAI = t('OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings 或 /rerank')
 const BASE_HINT_ANTHROPIC = t('Anthropic 协议填根地址（无需追加 /v1/messages）')
+const BASE_HINT_GEMINI = t('Gemini 协议填根地址（无需追加 /v1beta/models）')
 const BASE_PLACEHOLDER_OPENAI = 'https://open.bigmodel.cn/api/paas/v4'
 const BASE_PLACEHOLDER_ANTHROPIC = 'https://api.anthropic.com'
+const BASE_PLACEHOLDER_GEMINI = 'https://generativelanguage.googleapis.com'
 
 /** 协议下拉的兜底选项：值必须与后端 PROTOCOLS 逐字一致（选项定义收在 providers.js） */
 const FALLBACK_PROTOCOLS = [
   { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
   { value: 'responses', label: 'OpenAI - Responses' },
   { value: 'anthropic', label: 'Anthropic - Messages' },
+  { value: 'gemini', label: 'Google - Gemini' },
   { value: 'embeddings', label: 'OpenAI - Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)' },
 ]
@@ -112,6 +115,16 @@ function detectTrailingEndpoint(baseUrl: string, protocol: string): string | nul
   if (protocol === 'anthropic') {
     if (/\/v1\/messages$/i.test(trimmed)) return trimmed.replace(/\/v1\/messages$/i, '')
     if (/\/messages$/i.test(trimmed)) return trimmed.replace(/\/messages$/i, '')
+    return null
+  }
+  if (protocol === 'gemini') {
+    const versionedModels = /\/(?:v1beta|v1alpha|v1)\/models(?:[/:].*)?(?:\?.*)?$/i
+    if (versionedModels.test(trimmed)) return trimmed.replace(versionedModels, '')
+    const bareModels = /\/models(?:[/:].*)?(?:\?.*)?$/i
+    if (bareModels.test(trimmed)) return trimmed.replace(bareModels, '')
+    if (/:(?:stream)?generateContent(?:\?.*)?$/i.test(trimmed)) {
+      return trimmed.replace(/\/[^/]*:(?:stream)?generateContent(?:\?.*)?$/i, '')
+    }
     return null
   }
   if (/\/(?:chat\/completions|responses|messages|embeddings|rerank)$/i.test(trimmed)) {
@@ -312,9 +325,20 @@ export function CustomProviderBlock({
     writeNoAuthDraft(EXISTING_NOAUTH_ID, presetNoAuth)
   }, [mode, providerHint, existingPresetKey, showToken])
 
-  const anthropic = protocol === 'anthropic'
-  const baseHint = baseHintOverride || (anthropic ? BASE_HINT_ANTHROPIC : BASE_HINT_OPENAI)
-  const basePlaceholder = basePlaceholderOverride || (anthropic ? BASE_PLACEHOLDER_ANTHROPIC : BASE_PLACEHOLDER_OPENAI)
+  const baseHint = baseHintOverride || (
+    protocol === 'anthropic'
+      ? BASE_HINT_ANTHROPIC
+      : protocol === 'gemini'
+        ? BASE_HINT_GEMINI
+        : BASE_HINT_OPENAI
+  )
+  const basePlaceholder = basePlaceholderOverride || (
+    protocol === 'anthropic'
+      ? BASE_PLACEHOLDER_ANTHROPIC
+      : protocol === 'gemini'
+        ? BASE_PLACEHOLDER_GEMINI
+        : BASE_PLACEHOLDER_OPENAI
+  )
   const createPreview = previewCustomEndpointUrl(baseUrlDraft, protocol, createPreset?.quirks?.urlSuffix)
   const strippedBase = detectTrailingEndpoint(baseUrlDraft, protocol)
   const existingPreview = previewCustomEndpointUrl(

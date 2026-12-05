@@ -30,12 +30,13 @@ import {
 import { GlyphIcon, ProviderAvatar } from '../ui/icons'
 import { PickerSheet, type PickerOption } from '../ui/pickers'
 
-type ProtocolType = 'chat_completions' | 'responses' | 'anthropic' | 'embeddings' | 'rerank'
+type ProtocolType = 'chat_completions' | 'responses' | 'anthropic' | 'gemini' | 'embeddings' | 'rerank'
 
 const PROTOCOL_OPTIONS: ReadonlyArray<{ id: ProtocolType; label: string }> = [
   { id: 'chat_completions', label: 'OpenAI Chat' },
   { id: 'responses', label: 'Responses' },
   { id: 'anthropic', label: 'Anthropic' },
+  { id: 'gemini', label: 'Gemini' },
 ]
 
 const EMBEDDING_PROTOCOL_OPTIONS: ReadonlyArray<{ id: ProtocolType; label: string }> = [

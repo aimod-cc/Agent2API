@@ -3,7 +3,7 @@ import { Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogFoo
 import { t } from '../i18n'
 import {
   formatLogDuration, formatLogTime, groupTime, logAdvice, logCategory, logContext, logDetailText, logLevel, logNumber,
-  logPlugins, logRawText, logSource, logSteps, logSummary, logText, shared, toast, type LogEntry, type LogGroup,
+  logPlugins, logRawText, logSource, logSteps, logSummary, logText, logWasmAction, logWasmPhase, shared, toast, type LogEntry, type LogGroup,
 } from './logs-model'
 import { DIALOG_SEG_CLASS } from './dialog-segmented'
 import { Empty } from '@ui'
@@ -64,6 +64,8 @@ function fields(entry: LogEntry): [string, string][] {
     [t('来源'), logSource(entry, t)], [t('提供商'), logText(entry, 'provider')],
     [t('插件名称'), logText(entry, 'pluginName')], [t('插件编号'), logText(entry, 'pluginId')],
     [t('账号'), logText(entry, 'accountName') || logText(entry, 'account')],
+    [t('操作'), logWasmAction(entry, t)],
+    [t('执行阶段'), logWasmPhase(entry, t)],
     [t('模型'), logText(entry, 'model')],
     [t('状态码'), logText(entry, 'status')],
     [t('耗时'), formatLogDuration(logNumber(entry, 'durationMs'), t)],

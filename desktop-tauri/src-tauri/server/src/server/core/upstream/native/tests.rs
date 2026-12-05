@@ -717,3 +717,34 @@ async fn non_sse_html_and_empty_200_return_502_with_content_type_and_keep_captur
     assert!(error.message.contains("上游原生响应为空"), "{}", error.message);
     assert!(error.message.contains("(未返回)"), "{}", error.message);
 }
+
+#[tokio::test]
+async fn gemini_native_stream_preserves_trailing_usage_and_emits_no_event_line() {
+    let text = concat!(
+        ": keepalive\n\n",
+        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hi\"}]},\"index\":0}],\"modelVersion\":\"gemini-2.5-pro-001\"}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"modelVersion\":\"gemini-2.5-pro-001\"}\n\n",
+        "data: {\"usageMetadata\":{\"promptTokenCount\":25,\"candidatesTokenCount\":10,\"thoughtsTokenCount\":5,\"totalTokenCount\":40,\"cachedContentTokenCount\":8}}\n\n"
+    );
+    let telemetry = Arc::new(RequestTelemetry::new());
+    let output = String::from_utf8(
+        drain(stream_with(
+            source(chunks(text, 17)),
+            WireProtocol::Gemini,
+            "my-gemini-alias",
+            telemetry.clone(),
+        ))
+        .await,
+    )
+    .unwrap();
+    assert!(!output.contains("event:"), "Gemini 原生 SSE 不得补写 event: 行");
+    assert!(!output.contains(": keepalive"), "Gemini 原生 SSE 不得透传保活注释行");
+    assert!(output.contains("\"modelVersion\":\"my-gemini-alias\""));
+    assert!(output.contains("\"totalTokenCount\":40"), "不得在 finishReason 后截断尾随 usageMetadata");
+    let snap = telemetry.snapshot();
+    assert_eq!(snap.prompt_tokens, 25);
+    assert_eq!(snap.completion_tokens, 15);
+    assert_eq!(snap.total_tokens, 40);
+    assert_eq!(snap.cache_read_tokens, 8);
+    assert!(snap.error.is_none(), "{:?}", snap.error);
+}

@@ -94,6 +94,19 @@ impl GatewayCallbacks for StoreCallbacks {
         self.store.account_provider_of(account)
     }
 
+    fn account_name(&self, account: &str) -> Option<String> {
+        if account.is_empty() || self.check_account(account, None).is_err() {
+            return None;
+        }
+        self.store
+            .route_account(account)?
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+    }
+
     fn provider_allowed(&self, provider: &str) -> bool {
         self.allowed_providers.read().is_ok_and(|providers| providers.contains(provider))
     }

@@ -80,7 +80,7 @@ type TestModelRequest = {
   /** 本次指定的思考等级；空 = 不写进请求体（映射上绑的等级因此照常生效） */
   reasoning?: string
   stream?: boolean
-  /** 本次测试使用的网关协议（chat_completions / responses / anthropic / embeddings / rerank） */
+  /** 本次测试使用的网关协议（chat_completions / responses / anthropic / gemini / embeddings / rerank） */
   protocol?: string
   /** 本次测试临时指定的出网节点（空 = 跟随账号配置，direct = 直连，pool:<id> = 代理池节点） */
   proxy?: string
@@ -134,6 +134,7 @@ const FALLBACK_PROTOCOLS: Array<{ value: string; label: string }> = [
   { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
   { value: 'responses', label: 'OpenAI - Responses' },
   { value: 'anthropic', label: 'Anthropic - Messages' },
+  { value: 'gemini', label: 'Google - Gemini' },
   { value: 'embeddings', label: 'OpenAI - Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)' },
 ]
@@ -612,7 +613,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                       ? t('使用 POST /v1/embeddings 接口测试嵌入模型的向量生成与连通性。')
                       : isRerank
                         ? t('使用 POST /v1/rerank 接口测试重排模型的相关度排序与连通性。')
-                        : t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages）。')}
+                        : t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。')}
                   </TooltipContent>
                 </Tooltip>
               </div>

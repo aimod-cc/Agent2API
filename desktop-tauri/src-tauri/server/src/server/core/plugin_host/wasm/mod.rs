@@ -1,6 +1,7 @@
 //! 无 WASI 的嵌入式插件；每次调用独立实例，账号、网络与临时资源由主程序持有。
 
 pub(crate) mod account_origin;
+pub mod antigravity_acp;
 pub(crate) mod aws_oidc;
 pub(crate) mod catalog;
 pub(super) mod catpaw_account;
@@ -123,6 +124,7 @@ pub(crate) fn contract() -> serde_json::Value {
             "categoryValues": ["checkin", "growth", "rewards", "maintenance", "other"],
             "categoryGrantsPermissions": false, "accountScope": "current_provider_current_account" },
         "desktopLaunch": desktop_launch::contract(),
+        "antigravityAcp": antigravity_acp::contract(),
         "nativeHelpers": "explicit_grant_pinned_package", "network": "https_exact_origins_no_redirects",
         "accountOrigin": { "capability": account_origin::CAPABILITY, "method": "http.open_account",
             "authorization": "current_installed_runtime_current_account_routes", "source": "current_account_secret",
