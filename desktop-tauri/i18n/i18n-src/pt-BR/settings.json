@@ -1114,6 +1114,8 @@
   "注意：这一家的「网关自带」开关现在是关的，改过的正文要等开关打开才生效。": "Atenção: o switch “Interno do gateway” deste provedor está desativado; o texto alterado só passa a valer quando o switch for ativado.",
   "流式响应相邻数据之间允许的最大空闲时间（秒），收到新数据后重新计时，默认 300 秒，范围 1~3600。": "Tempo máximo de inatividade permitido entre dados adjacentes de uma resposta em streaming (segundos), com a contagem reiniciada a cada novo dado recebido; padrão 300 segundos, faixa 1~3600.",
   "流式响应空闲超时": "Timeout de inatividade do streaming",
+  "首包超时": "Timeout do primeiro pacote",
+  "流式请求从收到上游响应头到第一块正文的最大等待时间（秒）。超时会在下发 200 之前换号重试；填 0 关闭（默认）。": "Tempo máximo de espera (em segundos) desde o recebimento dos cabeçalhos de resposta do upstream até o primeiro bloco de conteúdo real em requisições de streaming. Em caso de timeout, o gateway troca de conta e tenta novamente antes de enviar o 200; defina 0 para desativar (padrão).",
   "测试发送": "Enviar teste",
   "测试连接": "Testar conexão",
   "测试通知已发送": "Notificação de teste enviada",

@@ -414,6 +414,13 @@ pub(super) fn timeouts_from(map: &Map<String, Value>) -> TimeoutSettings {
             TIMEOUT_MIN_SECONDS,
             TIMEOUT_MAX_SECONDS,
         ),
+        first_frame_seconds: bounded_int_field(
+            map,
+            KEY_TIMEOUT_FIRST_FRAME_SECONDS,
+            defaults.first_frame_seconds,
+            FIRST_FRAME_TIMEOUT_MIN_SECONDS,
+            FIRST_FRAME_TIMEOUT_MAX_SECONDS,
+        ),
     }
 }
 

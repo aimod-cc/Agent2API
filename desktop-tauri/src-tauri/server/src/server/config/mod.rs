@@ -1785,6 +1785,9 @@ pub fn set_timeouts(patch: TimeoutPatch) -> bool {
         if let Some(seconds) = patch.body_seconds {
             write(KEY_TIMEOUT_BODY_SECONDS, seconds, &mut next.body_seconds);
         }
+        if let Some(seconds) = patch.first_frame_seconds {
+            write(KEY_TIMEOUT_FIRST_FRAME_SECONDS, seconds, &mut next.first_frame_seconds);
+        }
         config.timeouts = next;
     })
 }

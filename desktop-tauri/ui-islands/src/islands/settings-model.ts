@@ -704,6 +704,18 @@ export const TIMEOUT_FIELDS: NumberField[] = [
     max: 3600,
     hint: t('读取完整非流式响应体允许的最大时间（秒），默认 300 秒，范围 1~3600。'),
   },
+  {
+    // 新增能力：默认 0 = 关闭，与旧版本行为逐字节一致。
+    // 非 0 时网关会在把 200 发给客户端**之前**等到第一块正文；
+    // 等不到就当一次账号级失败换号重发（解决「响应头已到、正文不来」）。
+    key: 'firstFrameTimeoutSeconds',
+    id: 'settings-timeout-first-frame',
+    label: t('首包超时'),
+    unit: t('秒'),
+    min: 0,
+    max: 3600,
+    hint: t('流式请求从收到上游响应头到第一块正文的最大等待时间（秒）。超时会在下发 200 之前换号重试；填 0 关闭（默认）。'),
+  },
 ]
 
 /** 排队等待字段：键名与 config.rs 的 KEY_QUEUE_* 指向的 JSON 键逐字一致 */
