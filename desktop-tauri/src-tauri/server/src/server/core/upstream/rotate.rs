@@ -388,7 +388,7 @@ fn select_target_account_sync(
         ).with_route_snapshot(decision.clone()));
     }
 
-    if super::account_admission::all_busy(&candidates, &counts, &excluded, keys, now) {
+    if super::account_admission::all_busy(&candidates, &counts, &excluded, keys, now, &snap.open) {
         return Err(GatewayError::with_status(503, "当前路由内的账号均已达到并发上限")
             .with_code("account_busy").with_route_snapshot(decision.clone()));
     }
@@ -432,12 +432,17 @@ fn select_target_account_sync(
         }
     }
     // 冷却兜底仍需有账号并发余量；所有账号满额时交由准入队列等待。
+    // 这里遍历的是「限制器放行后的候选」而不是全部 enabled：限制器/熔断中的
+    // 账号即使并发槽位空着，选路也不会用它，兜底不能绕过这两道门。
     let mut best_effort: Option<Value> = None;
     let mut best_reset = f64::INFINITY;
-    for account in &enabled {
+    for account in &candidates {
         let Some(id) = routing::account_id(account) else {
             continue;
         };
+        if snap.open.contains(id) {
+            continue;
+        }
         if tried_ids.iter().any(|tried| tried == &crate::server::core::routing_groups::attempt_key(account)) {
             continue;
         }
@@ -490,7 +495,7 @@ fn select_target_account_sync(
     // 都只是被并发上限挤掉」时它会返回 false，请求一路掉到下面的收尾分支，
     // 报出「没有可用凭证」这种与事实相反的话。这里按**不看 tried** 的口径再判
     // 一次：还有凭证的账号全在并发上限上就返回排队超时，让准入循环继续等。
-    if super::account_admission::all_busy(&enabled, &counts, &[], keys, now) {
+    if super::account_admission::all_busy(&candidates, &counts, &[], keys, now, &snap.open) {
         return Err(GatewayError::with_status(503, "当前路由内的账号均达到并发上限，正在排队等待槽位")
             .with_code("account_busy").with_reason("account_busy").with_retry_after_seconds(1)
             .with_route_snapshot(decision.clone()));
