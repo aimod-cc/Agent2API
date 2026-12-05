@@ -254,6 +254,10 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
     const isImage = row.kind === 'image'
     const isEmbedding = row.kind === 'embedding' || row.supports_embeddings === true || row.effectiveProtocol === 'embeddings'
     const isRerank = row.kind === 'rerank' || row.supports_rerank === true || row.effectiveProtocol === 'rerank'
+    const isDecision = row.kind === 'decision'
+      || row.supports_decisions === true
+      || row.effectiveProtocol === 'decisions'
+      || row.effectiveProtocol === 'systemone'
     const imageTags: Array<{ key: string; label: string; title: string }> = []
     if (isImage) {
       if (row.supports_image_generation) imageTags.push({ key: 'generate', label: t('图片生成'), title: 'POST /v1/images/generations' })
@@ -288,6 +292,10 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
         ) : isRerank ? (
           <span className='mm-spec-img-tags'>
             <span className='binding-default' title='POST /v1/rerank'>{t('文档重排')}</span>
+          </span>
+        ) : isDecision ? (
+          <span className='mm-spec-img-tags'>
+            <span className='binding-default' title='POST /v1/decisions · /v1/systemone'>{t('决策评估')}</span>
           </span>
         ) : (
           <span className='mm-spec-dots'>

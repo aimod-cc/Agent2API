@@ -74,6 +74,7 @@ pub mod content_block;
 /// 网关对它的转发是通用 OpenAI 兼容路径 —— 这条路**不针对任何特定上游**，
 /// 用户填什么就打什么，没有内置的伪装知识。
 pub mod custom;
+pub mod decisions;
 pub mod embeddings;
 pub mod images;
 pub mod loomy;

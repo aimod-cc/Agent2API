@@ -97,6 +97,7 @@
   "OpenAI 不支持当前请求来源的国家或地区，请核对软件的出网设置；浏览器授权与软件请求可能使用不同线路": "OpenAI에서 현재 요청 출처의 국가 또는 지역을 지원하지 않습니다. 앱의 외부 네트워크 설정을 확인하세요. 브라우저 승인과 앱 요청은 서로 다른 경로를 사용할 수 있습니다",
   "OpenAI 兼容填到 /v1；无需追加 /chat/completions 或 /responses": "OpenAI 호환은 /v1까지 입력하세요 (/chat/completions 또는 /responses 추가 불필요)",
   "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings 或 /rerank": "",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions 或 /systemone": "OpenAI 호환은 /v1까지만 입력하세요 (/chat/completions, /responses, /embeddings, /rerank, /decisions, /systemone 불필요)",
   "OpenAI 未接受本应用的套餐授权，请核对账号或工作区的使用权限": "OpenAI에서 이 앱의 플랜 사용 권한을 승인하지 않았습니다. 계정 또는 워크스페이스 권한을 확인하세요",
   "OpenAI 未接受本应用的注册信息，请重新发起登录": "OpenAI에서 이 앱의 등록 정보를 승인하지 않았습니다. 로그인을 다시 시작하세요",
   "OpenAI 未接受本次请求，请查看原始响应确认原因": "OpenAI에서 이번 요청을 거부했습니다. 원본 응답에서 이유를 확인하세요",

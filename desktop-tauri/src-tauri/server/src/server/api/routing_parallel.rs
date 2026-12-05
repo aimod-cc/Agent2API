@@ -114,6 +114,7 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
                 !providers::images::provider_model_is_image(provider, &model)
                     && !providers::embeddings::provider_model_is_embedding(provider, &model)
                     && !providers::rerank::provider_model_is_rerank(provider, &model)
+                    && !providers::decisions::provider_model_is_decision(provider, &model)
             })
             .collect();
         if eligible.is_empty() && profiles.model_profile(&model).is_none() {

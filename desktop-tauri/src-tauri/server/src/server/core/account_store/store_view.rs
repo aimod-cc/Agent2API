@@ -808,7 +808,10 @@ impl AccountStore {
         // **绝不透出**，只给 `has*` 标记（输入框的占位文案与「清除」按钮要用）；
         // 两个非密字段（`userId` / `username`）原样回显 —— 与 apiKey 的
         // 「值与尾号两条管道分开」同一条纪律（见 `custom_credential_by_id`）。
-        if let Some(scheme) = custom_providers::balance_scheme_of(&record.provider()) {
+        let account_base_url = fields.get("baseUrl").and_then(Value::as_str);
+        if let Some(scheme) =
+            custom_providers::balance_scheme_for_account(&record.provider(), account_base_url)
+        {
             public.insert(
                 "balanceQuery".to_string(),
                 balance_query_public(fields, &scheme),

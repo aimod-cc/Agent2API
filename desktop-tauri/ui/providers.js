@@ -194,6 +194,8 @@
     { value: 'gemini', label: 'Google - Gemini' },
     { value: 'embeddings', label: 'OpenAI - Embeddings' },
     { value: 'rerank', label: 'Rerank (/rerank)' },
+    { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
+    { value: 'systemone', label: 'System One (/systemone)' },
   ];
 
   /** 按 id 取展示名：空值给空串、查不到就原样回显 id（调用方自行决定占位符） */

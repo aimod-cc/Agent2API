@@ -405,35 +405,52 @@ impl UpstreamService {
     ///     一个卡住的前序请求被无限期挂住。
     ///   - **槽位一直占到大半个响应结束**（流式请求也一样，见 InFlightGuard）。
     pub async fn forward(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, false, None).await
+        self.forward_request(request, None, false, false, None, false, None).await
     }
 
     pub async fn forward_native(&self, request: ForwardRequest, native: crate::server::core::protocol::native::NativeRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, false, Some(native)).await
+        self.forward_request(request, None, false, false, None, false, Some(native)).await
     }
 
     pub async fn forward_assistant(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, true, None).await
+        self.forward_request(request, None, false, false, None, true, None).await
     }
 
     pub async fn generate_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, false, false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, false, None, false, None).await
     }
 
     pub async fn edit_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, false, false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, false, None, false, None).await
     }
 
     pub async fn create_embeddings(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, true, false, false, None).await
+        self.forward_request(request, None, true, false, None, false, None).await
     }
 
     pub async fn create_rerank(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, true, false, None).await
+        self.forward_request(request, None, false, true, None, false, None).await
     }
 
-    async fn forward_request(&self, mut request: ForwardRequest, images: Option<crate::server::core::providers::images::ImageOperation>, embeddings: bool, rerank: bool, preserve_system_prompt: bool,
-        native: Option<crate::server::core::protocol::native::NativeRequest>) -> Result<ForwardOutcome, GatewayError> {
+    pub async fn create_decisions(
+        &self,
+        request: ForwardRequest,
+        protocol: crate::server::core::protocol::decisions::DecisionProtocol,
+    ) -> Result<ForwardOutcome, GatewayError> {
+        self.forward_request(request, None, false, false, Some(protocol), false, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn forward_request(
+        &self,
+        mut request: ForwardRequest,
+        images: Option<crate::server::core::providers::images::ImageOperation>,
+        embeddings: bool,
+        rerank: bool,
+        decision: Option<crate::server::core::protocol::decisions::DecisionProtocol>,
+        preserve_system_prompt: bool,
+        native: Option<crate::server::core::protocol::native::NativeRequest>,
+    ) -> Result<ForwardOutcome, GatewayError> {
         if let Some(rule) = super::update::required_update() {
             return Err(GatewayError::with_status(426, rule["message"].as_str().unwrap_or("当前版本需要强制更新")).with_code("update_required"));
         }
@@ -458,7 +475,7 @@ impl UpstreamService {
         if cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
             return Err(cancellation::cancelled_error());
         }
-        let non_chat = images.is_some() || embeddings || rerank;
+        let non_chat = images.is_some() || embeddings || rerank || decision.is_some();
         let resumed_vision = if !non_chat { vision_compat::resume(&mut request)? } else { None };
         let route_model = request.body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
         let route_store = self.store.clone();
@@ -547,6 +564,12 @@ impl UpstreamService {
             )
             .with_code("privacy_unsupported_endpoint"));
         }
+        if decision.is_some() && privacy.settings.enabled {
+            return Err(GatewayError::bad_request(
+                "隐私脱敏已开启，决策评估（Decisions / System One）接口不支持本地脱敏，未转发",
+            )
+            .with_code("privacy_unsupported_endpoint"));
+        }
         if privacy.settings.enabled
             && privacy.settings.ephemeral_placeholders
             && native.as_ref().is_some_and(|n| {
@@ -615,6 +638,7 @@ impl UpstreamService {
             images,
             embeddings,
             rerank,
+            decision,
             client_headers: &request.client_headers,
             telemetry: &request.telemetry,
             sanitize,

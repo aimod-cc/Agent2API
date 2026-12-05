@@ -51,7 +51,14 @@ function formatMs(value: unknown): string {
 }
 
 const PROTOCOL_SHORT: Record<string, string> = {
-  chat_completions: 'Chat Completions', responses: 'Responses', anthropic: 'Anthropic Messages', gemini: 'Gemini', embeddings: 'Embeddings', rerank: 'Rerank',
+  chat_completions: 'Chat Completions',
+  responses: 'Responses',
+  anthropic: 'Anthropic Messages',
+  gemini: 'Gemini',
+  embeddings: 'Embeddings',
+  rerank: 'Rerank',
+  decisions: 'Decisions',
+  systemone: 'System One',
 }
 
 const STATUS_HINT: Array<{ test: (status: number) => boolean; hint: string }> = [
@@ -111,7 +118,8 @@ export function ModelTestResult({ slot, model, now, expanded, onToggle }: {
   ].filter(Boolean).join(' · ')
   const isEmbedding = result?.protocol === 'embeddings'
   const isRerank = result?.protocol === 'rerank'
-  const isNonChat = isEmbedding || isRerank
+  const isDecision = result?.protocol === 'decisions' || result?.protocol === 'systemone'
+  const isNonChat = isEmbedding || isRerank || isDecision
   return (
     <div className='rounded-md border border-border bg-surface-2'>
       {head(<Badge shape='tag' variant='success' className='flex-none'>{Number(result?.status) || 200}</Badge>,
@@ -120,7 +128,7 @@ export function ModelTestResult({ slot, model, now, expanded, onToggle }: {
           : t('用时 {time} · 首字 {ttfb}', { time: formatMs(result?.duration_ms), ttfb: formatMs(result?.ttfb_ms) }))}
       <div className='flex flex-col gap-2 px-3 py-2.5'>
         <div className='flex items-center gap-2 text-[11.5px] text-subtle'>
-          <span className='flex-none'>{isEmbedding ? t('嵌入结果') : isRerank ? t('重排结果') : t('回复')}</span>
+          <span className='flex-none'>{isEmbedding ? t('嵌入结果') : isRerank ? t('重排结果') : isDecision ? t('决策结果') : t('回复')}</span>
           {meta ? <span className='min-w-0 truncate' title={meta}>{meta}</span> : null}
           <Button variant='ghost' size='2xs' className='ml-auto flex-none' data-copy={reply}>{t('复制')}</Button>
         </div>

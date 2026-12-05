@@ -140,19 +140,19 @@
       protocol: P.anthropic, baseUrl: 'https://api.z.ai/api/anthropic',
       hint: wbI18n.t('国际版 z.ai 的 Coding 套餐；OpenAI 兼容地址为 https://api.z.ai/api/coding/paas/v4'),
       quirks: { urlSuffix: '?beta=true', headers: { ...ANTHROPIC_BETA_HEADERS } },
-      // 智谱国际站余额查询（后端 BALANCE_SCHEME_ZHIPU_ZAI）：用该账号的 API Key
-      // 现场铸 SIGN 签名打 api.z.ai 的账户报告接口（美元），**不需要额外配置**
-      //（国内站 glm-cn 走的是另一条控制台令牌链路，两个方案不是一回事）
-      balance: { scheme: 'zhipu_zai' },
+      // 智谱国际站 Coding 套餐余量查询（后端 BALANCE_SCHEME_ZHIPU_ZAI_CODING）：
+      // 直接用该账号的 API Key 查 api.z.ai/api/monitor/usage/quota/limit，不需要额外配置；
+      // 若改成按量付费端点（/api/paas/...），后端会自动切回美元账户钱包查询（zhipu_zai）
+      balance: { scheme: 'zhipu_zai_coding' },
     },
     {
       key: 'glm-cn', name: 'GLM 中国', icon: 'glm-cn.png',
       protocol: P.openai, baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4',
       hint: wbI18n.t('智谱 bigmodel.cn 的 Coding 套餐，Key 在 open.bigmodel.cn/usercenter/apikeys'),
-      // 智谱余额查询（后端 BALANCE_SCHEME_ZHIPU）：打 bigmodel.cn **控制台**
-      // 账户余额（人民币元），用的是控制台令牌而不是这里的 API Key ——
-      // 表单里会出现一个「访问令牌」输入框（见 balance-query 的方案说明）
-      balance: { scheme: 'zhipu' },
+      // 智谱国内站 Coding 套餐余量查询（后端 BALANCE_SCHEME_ZHIPU_CODING）：
+      // 直接用该账号的 API Key 查 open.bigmodel.cn/api/monitor/usage/quota/limit，无需浏览器令牌；
+      // 若改成标准按量端点（/api/paas/...），后端会自动切回人民币控制台余额查询（zhipu）
+      balance: { scheme: 'zhipu_coding' },
     },
     {
       key: 'minimax', name: 'Minimax Coding', icon: 'minimax.png',

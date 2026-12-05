@@ -39,7 +39,8 @@ export function usageEmptyStateOf(value: unknown, t: Translate): { text: string;
   const usage = object(value)
   if (usage?.empty !== true || usage.error) return null
   const reason = usage.emptyText === '暂无可用积分信息' ? t('暂无可用积分信息')
-    : typeof usage.emptyText === 'string' ? t(usage.emptyText.trim()) : ''
+    : usage.emptyText === '当前账号未查到 Coding 套餐余量' ? t('当前账号未查到 Coding 套餐余量')
+      : typeof usage.emptyText === 'string' ? t(usage.emptyText.trim()) : ''
   return {
     text: t('暂无额度信息'),
     detail: [reason, t('查询已成功，但上游未提供额度数据，不代表余额为零。')].filter(Boolean).join(' · '),
@@ -147,6 +148,13 @@ export function usageWindowLabel(value: unknown, t: Translate): string {
     case 'Premium requests': return t('高级请求')
     case 'Chat requests': return t('对话请求')
     case 'Completions': return t('补全请求')
+    case '5 小时 Token': return t('5 小时 Token')
+    case '每周 Token': return t('每周 Token')
+    case '每月 Token': return t('每月 Token')
+    case '每日 Token': return t('每日 Token')
+    case '每月 MCP 工具': return t('每月 MCP 工具')
+    case '每周 MCP 工具': return t('每周 MCP 工具')
+    case '每日 MCP 工具': return t('每日 MCP 工具')
     default: return typeof value === 'string' ? t(value) : ''
   }
 }

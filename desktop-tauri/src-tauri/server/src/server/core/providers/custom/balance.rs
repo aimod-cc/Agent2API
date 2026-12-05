@@ -57,7 +57,7 @@ use crate::server::core::auth_http::{looks_like_html, send_raw, ApiResponse};
 use crate::server::core::custom_providers::{
     self, BALANCE_SCHEME_DEEPSEEK, BALANCE_SCHEME_NEW_API, BALANCE_SCHEME_OPENCODE,
     BALANCE_SCHEME_SENSENOVA, BALANCE_SCHEME_SUB2API, BALANCE_SCHEME_ZHIPU,
-    BALANCE_SCHEME_ZHIPU_ZAI,
+    BALANCE_SCHEME_ZHIPU_CODING, BALANCE_SCHEME_ZHIPU_ZAI, BALANCE_SCHEME_ZHIPU_ZAI_CODING,
 };
 use crate::server::core::egress;
 use crate::server::core::proxies::ResolvedProxy;
@@ -67,6 +67,7 @@ use crate::server::logging;
 
 use super::balance_new_api as new_api;
 use super::balance_parse as parse;
+use super::balance_zhipu_coding as zhipu_coding;
 use super::sensenova_auth;
 
 /// 余额请求超时（与内置家的余额实现同一量级：15~20 秒）
@@ -75,11 +76,17 @@ const REQUEST_TIMEOUT_MS: u64 = 20_000;
 /// 智谱控制台域（余额记在控制台账户上，与推理端点无关）
 const ZHIPU_CONSOLE_BASE: &str = "https://bigmodel.cn";
 
+/// 智谱国内站 Coding 套餐余量接口（直接用账号自己的 API Key 鉴权）
+const ZHIPU_CODING_QUOTA_URL: &str = "https://open.bigmodel.cn/api/monitor/usage/quota/limit";
+
 /// 智谱国际站（z.ai）的账户报告接口。`/api` 这一段是**服务路径**的一部分
 /// （biz 网关挂在 `api.z.ai/api` 下），不是推理前缀；地址同样固定，与
 /// 提供商 base 无关（余额记在控制台账户上）。
 const ZHIPU_ZAI_BALANCE_URL: &str =
     "https://api.z.ai/api/biz/account/query-customer-account-report";
+
+/// 智谱国际站（z.ai）Coding 套餐余量接口（直接用账号自己的 API Key 鉴权）
+const ZHIPU_ZAI_CODING_QUOTA_URL: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
 
 /// 余额查询方案（与提供商记录的 `balanceScheme` 一一对应）
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,7 +97,9 @@ pub enum Scheme {
     Opencode,
     Sensenova,
     Zhipu,
+    ZhipuCoding,
     ZhipuZai,
+    ZhipuZaiCoding,
 }
 
 impl Scheme {
@@ -103,7 +112,9 @@ impl Scheme {
             BALANCE_SCHEME_OPENCODE => Some(Scheme::Opencode),
             BALANCE_SCHEME_SENSENOVA => Some(Scheme::Sensenova),
             BALANCE_SCHEME_ZHIPU => Some(Scheme::Zhipu),
+            BALANCE_SCHEME_ZHIPU_CODING => Some(Scheme::ZhipuCoding),
             BALANCE_SCHEME_ZHIPU_ZAI => Some(Scheme::ZhipuZai),
+            BALANCE_SCHEME_ZHIPU_ZAI_CODING => Some(Scheme::ZhipuZaiCoding),
             _ => None,
         }
     }
@@ -117,16 +128,21 @@ impl Scheme {
             Scheme::Opencode => "OpenCode Go",
             Scheme::Sensenova => "商汤日日新",
             Scheme::Zhipu => "智谱",
+            Scheme::ZhipuCoding => "智谱 Coding",
             Scheme::ZhipuZai => "智谱（z.ai 国际）",
+            Scheme::ZhipuZaiCoding => "智谱 Coding（z.ai 国际）",
         }
     }
 
     /// 缺凭证时告诉用户「去哪儿补、补什么」（拼进 `usage_not_configured`）
     fn credential_hint(self) -> &'static str {
         match self {
-            Scheme::Sub2api | Scheme::DeepSeek | Scheme::Opencode | Scheme::ZhipuZai => {
-                "账号自己的 API Key"
-            }
+            Scheme::Sub2api
+            | Scheme::DeepSeek
+            | Scheme::Opencode
+            | Scheme::ZhipuCoding
+            | Scheme::ZhipuZai
+            | Scheme::ZhipuZaiCoding => "账号自己的 API Key",
             Scheme::NewApi => "查询设置里的访问令牌（Access Token）",
             Scheme::Sensenova => "查询设置里的账号与密码",
             Scheme::Zhipu => "查询设置里的控制台令牌",
@@ -161,7 +177,11 @@ pub async fn query_usage(store: &AccountStore, account_id: &str) -> Result<Value
             "该账号不是自定义提供商的账号，无法用余额方案查询",
         ));
     };
-    let scheme_id = custom_providers::balance_scheme_of(&provider_id).ok_or_else(|| {
+    let scheme_id = custom_providers::balance_scheme_for_account(
+        &provider_id,
+        credential.base_url_override.as_deref(),
+    )
+    .ok_or_else(|| {
         GatewayError::with_status(
             501,
             format!(
@@ -225,7 +245,14 @@ pub async fn query_usage(store: &AccountStore, account_id: &str) -> Result<Value
             }
             Scheme::NewApi => query_new_api(&base_url, &query, proxy, label).await,
             Scheme::Zhipu => query_zhipu(&query, proxy, label).await,
+            Scheme::ZhipuCoding => {
+                query_zhipu_coding(&credential, scheme, ZHIPU_CODING_QUOTA_URL, proxy, label).await
+            }
             Scheme::ZhipuZai => query_zhipu_zai(&credential, proxy, label).await,
+            Scheme::ZhipuZaiCoding => {
+                query_zhipu_coding(&credential, scheme, ZHIPU_ZAI_CODING_QUOTA_URL, proxy, label)
+                    .await
+            }
             Scheme::Sensenova => query_sensenova(store, &credential, &query, proxy, label).await,
         }?;
         report["quotaSources"] = Value::Array(super::quota::sources(&provider_id, scheme, &report));
@@ -305,6 +332,26 @@ async fn query_zhipu(
     let headers = vec![("Authorization".to_string(), token.to_string())];
     let payload = get_json(&url, &headers, proxy, &format!("{label} 账户余额")).await?;
     parse::parse_zhipu(&payload, "CNY", "智谱控制台令牌无效或已过期")
+        .map_err(|message| GatewayError::with_status(502, message))
+}
+
+/// 智谱 / z.ai Coding 套餐余量（`/api/monitor/usage/quota/limit`）：
+/// 直接用账号自己的 API Key 裸值鉴权（不带 `Bearer`），无需控制台 Cookie 令牌。
+async fn query_zhipu_coding(
+    credential: &CustomCredential,
+    scheme: Scheme,
+    url: &str,
+    proxy: Option<&ResolvedProxy>,
+    label: &str,
+) -> Result<Value, GatewayError> {
+    let key = require_api_key(credential, scheme, label)?;
+    let headers = vec![
+        ("Authorization".to_string(), key),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        ("Accept".to_string(), "application/json".to_string()),
+    ];
+    let payload = get_json(url, &headers, proxy, &format!("{label} 套餐余量")).await?;
+    zhipu_coding::parse_zhipu_coding(&payload, "智谱 API Key 无效或无 Coding 套餐查询权限")
         .map_err(|message| GatewayError::with_status(502, message))
 }
 

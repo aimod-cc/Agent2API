@@ -546,6 +546,7 @@ export type ManageModel = {
   supports_image_editing?: boolean
   supports_embeddings?: boolean
   supports_rerank?: boolean
+  supports_decisions?: boolean
   toolCallingMode?: string | null
   reasoningLevels?: string[] | null
   pricing?: import('./pricing').ModelPricingInfo | null
@@ -624,7 +625,7 @@ export function testModelOnline(
     model: string
     account_id?: string
     prompt?: string
-    protocol?: 'chat_completions' | 'responses' | 'anthropic' | 'gemini' | 'embeddings' | 'rerank'
+    protocol?: 'chat_completions' | 'responses' | 'anthropic' | 'gemini' | 'embeddings' | 'rerank' | 'decisions' | 'systemone'
   },
   signal?: AbortSignal,
 ): Promise<ModelTestResponse> {

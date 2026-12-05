@@ -47,6 +47,7 @@ export type ManageModel = {
   supports_image_editing?: boolean
   supports_embeddings?: boolean
   supports_rerank?: boolean
+  supports_decisions?: boolean
   output_modalities?: string[]
   enabled: boolean
   aliases: string[]
@@ -174,6 +175,8 @@ export const CUSTOM_PROTOCOL_OPTIONS = [
   { value: 'gemini', label: 'Google - Gemini', shortLabel: 'Gemini' },
   { value: 'embeddings', label: 'OpenAI - Embeddings', shortLabel: 'Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)', shortLabel: 'Rerank' },
+  { value: 'decisions', label: 'OpenAI - Decisions (/decisions)', shortLabel: 'Decisions' },
+  { value: 'systemone', label: 'System One (/systemone)', shortLabel: 'System One' },
 ] as const
 
 export type CustomProtocolValue = (typeof CUSTOM_PROTOCOL_OPTIONS)[number]['value']
@@ -218,7 +221,49 @@ export function previewCustomEndpointUrl(baseUrl: unknown, protocol: unknown, ur
   if (proto === 'rerank') {
     return `${base}/rerank${suffix}`
   }
+  if (proto === 'decisions') {
+    return base.toLowerCase().endsWith('/decisions') ? `${base}${suffix}` : `${base}/decisions${suffix}`
+  }
+  if (proto === 'systemone') {
+    const lower = base.toLowerCase()
+    if (lower.endsWith('/systemone')) return `${base}${suffix}`
+    if (/^https?:\/\/(?:[^/]+\.)?opencode\.ai\/(?:inference\/v1|zen\/go\/v1)$/i.test(base)) {
+      const origin = base.replace(/\/(?:inference\/v1|zen\/go\/v1)$/i, '')
+      return `${origin}/inference/systemone/v1/systemone${suffix}`
+    }
+    if (/^https?:\/\/(?:[^/]+\.)?volces\.com\/api\/(?:coding\/)?v3$/i.test(base)) {
+      return `${base.replace(/\/api\/(?:coding\/)?v3$/i, '/api/v1/systemone')}${suffix}`
+    }
+    return `${base}/systemone${suffix}`
+  }
   return `${base}/chat/completions${suffix}`
+}
+
+export function looksLikeDecisionModel(modelId: unknown): boolean {
+  const trimmed = String(modelId ?? '').trim()
+  if (!trimmed) return false
+  const bare = (trimmed.split('/').pop() || trimmed).toLowerCase()
+  if (!bare) return false
+  if (bare === 'jev' || bare.startsWith('jev-') || bare.startsWith('jev_') || bare.startsWith('jev.')) {
+    return true
+  }
+  return bare.split(/[-_.:]/).some(part => part === 'decision' || part === 'decisions' || part === 'systemone')
+}
+
+export function inferDecisionProtocol(
+  provider: CustomProviderRecord | null | undefined,
+  modelId: unknown,
+): CustomProtocolValue | undefined {
+  if (!looksLikeDecisionModel(modelId)) return undefined
+  const trimmed = String(modelId ?? '').trim()
+  const bare = (trimmed.split('/').pop() || trimmed).toLowerCase()
+  const preset = String(provider?.presetKey ?? '').trim().toLowerCase()
+  const base = String(provider?.baseUrl ?? '').trim().toLowerCase()
+  const isOpenAi = preset === 'openai' || base.includes('://api.openai.com')
+  if (isOpenAi || bare.split(/[-_.:]/).some(part => part === 'decisions')) {
+    return 'decisions'
+  }
+  return 'systemone'
 }
 
 export function looksLikeRerankModel(modelId: unknown): boolean {
@@ -263,15 +308,19 @@ export function inferOpencodeGoProtocol(
   return undefined
 }
 
-/** 针对 OpenCode Go 等多协议混合模板与嵌入模型命名，按模型 ID 推导默认协议 */
+/** 针对 OpenCode Go 等多协议混合模板与非对话专用模型命名，按模型 ID 推导默认协议 */
 export function inferPresetModelProtocol(
   provider: CustomProviderRecord | null | undefined,
   modelId: unknown,
 ): CustomProtocolValue | undefined {
   if (!provider) return undefined
+  const defaultProtocol = normalizeCustomProtocol(provider.protocol) || 'chat_completions'
+  if (defaultProtocol !== 'anthropic' && defaultProtocol !== 'gemini') {
+    const decision = inferDecisionProtocol(provider, modelId)
+    if (decision) return decision
+  }
   const opencode = inferOpencodeGoProtocol(provider, modelId)
   if (opencode) return opencode
-  const defaultProtocol = normalizeCustomProtocol(provider.protocol) || 'chat_completions'
   if (defaultProtocol !== 'anthropic' && defaultProtocol !== 'gemini') {
     if (looksLikeRerankModel(modelId)) return 'rerank'
     if (looksLikeEmbeddingModel(modelId)) return 'embeddings'
@@ -462,9 +511,12 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
         ? 'embedding'
         : effectiveProtocol === 'rerank'
           ? 'rerank'
-          : (typeof raw?.kind === 'string' ? raw.kind : undefined),
+          : (effectiveProtocol === 'decisions' || effectiveProtocol === 'systemone')
+            ? 'decision'
+            : (typeof raw?.kind === 'string' ? raw.kind : undefined),
       supports_embeddings: effectiveProtocol === 'embeddings',
       supports_rerank: effectiveProtocol === 'rerank',
+      supports_decisions: effectiveProtocol === 'decisions' || effectiveProtocol === 'systemone',
       enabled: model.enabled,
       aliases: [],
       protocol: model.protocol || '',

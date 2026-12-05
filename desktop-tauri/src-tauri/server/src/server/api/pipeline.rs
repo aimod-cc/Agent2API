@@ -180,6 +180,7 @@ enum ResolveKind {
     Image,
     Embedding,
     Rerank,
+    Decision,
 }
 
 pub fn resolve_model(
@@ -214,6 +215,14 @@ pub fn resolve_rerank_model(
     resolve_model_for(state, payload, scope, ResolveKind::Rerank)
 }
 
+pub fn resolve_decision_model(
+    state: &ServerState,
+    payload: &mut Value,
+    scope: Option<&KeyScope>,
+) -> Result<String, GatewayError> {
+    resolve_model_for(state, payload, scope, ResolveKind::Decision)
+}
+
 fn resolve_model_for(
     state: &ServerState,
     payload: &mut Value,
@@ -240,6 +249,9 @@ fn resolve_model_for(
         }
         if kind == ResolveKind::Rerank {
             return Err(GatewayError::bad_request("重排请求必须指定 model"));
+        }
+        if kind == ResolveKind::Decision {
+            return Err(GatewayError::bad_request("决策请求必须指定 model"));
         }
         // 客户端没点名 → 网关默认。三级回落链的候选集合走
         // `default_model_catalog()`（按「认不认默认模型概念」收窄后的聚合清单）：
@@ -301,6 +313,7 @@ fn resolve_model_for(
         if kind == ResolveKind::Image { return Err(GatewayError::bad_request("对话路由组不能用于图片生成")); }
         if kind == ResolveKind::Embedding { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
         if kind == ResolveKind::Rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
+        if kind == ResolveKind::Decision { return Err(GatewayError::bad_request("对话路由组不能用于决策评估请求")); }
         if let Some(object) = payload.as_object_mut() {
             object.insert("model".into(), group.model.clone().into());
             object.insert("_wb_route_group_id".into(), group.id.clone().into());
@@ -392,6 +405,17 @@ fn resolve_model_for(
             ))
             .with_code("rerank_endpoint_required"));
         }
+        if kind == ResolveKind::Chat
+            && !providers.is_empty()
+            && providers.iter().all(|provider| {
+                crate::server::core::providers::decisions::provider_model_is_decision(provider, &requested_model)
+            })
+        {
+            return Err(GatewayError::bad_request(format!(
+                "模型 '{requested_model}' 是决策模型，请使用 POST /v1/decisions 或 POST /v1/systemone"
+            ))
+            .with_code("decision_endpoint_required"));
+        }
         if kind == ResolveKind::Embedding
             && !providers.is_empty()
             && !providers.iter().any(|provider| {
@@ -402,6 +426,10 @@ fn resolve_model_for(
                 crate::server::core::providers::rerank::provider_model_is_rerank(provider, &requested_model)
             }) {
                 format!("模型 '{requested_model}' 是重排模型，请使用 POST /v1/rerank")
+            } else if providers.iter().all(|provider| {
+                crate::server::core::providers::decisions::provider_model_is_decision(provider, &requested_model)
+            }) {
+                format!("模型 '{requested_model}' 是决策模型，请使用 POST /v1/decisions 或 POST /v1/systemone")
             } else {
                 format!("模型 '{requested_model}' 不是嵌入模型，请使用对话接口或选择嵌入模型")
             };
@@ -417,6 +445,17 @@ fn resolve_model_for(
                 "模型 '{requested_model}' 不是重排模型，请使用对应协议接口或在模型管理中调整请求协议"
             ))
             .with_code("rerank_not_supported"));
+        }
+        if kind == ResolveKind::Decision
+            && !providers.is_empty()
+            && !providers.iter().any(|provider| {
+                crate::server::core::providers::decisions::provider_model_is_decision(provider, &requested_model)
+            })
+        {
+            return Err(GatewayError::bad_request(format!(
+                "模型 '{requested_model}' 不是决策模型，请使用对应协议接口或在模型管理中将其协议调整为 Decisions 或 System One"
+            ))
+            .with_code("decision_not_supported"));
         }
     }
     // 记录本次实际用的模型（默认值已填充完毕），供账号页筛选默认选中

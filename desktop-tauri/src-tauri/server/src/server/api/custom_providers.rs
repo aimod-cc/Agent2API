@@ -82,6 +82,10 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
             object.insert("kind".to_string(), json!("embedding"));
         } else if effective_protocol == custom_providers::PROTOCOL_RERANK {
             object.insert("kind".to_string(), json!("rerank"));
+        } else if effective_protocol == custom_providers::PROTOCOL_DECISIONS
+            || effective_protocol == custom_providers::PROTOCOL_SYSTEMONE
+        {
+            object.insert("kind".to_string(), json!("decision"));
         } else {
             object.remove("kind");
         }

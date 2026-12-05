@@ -1343,5 +1343,21 @@
   "处理完成后可重试": "Tente novamente após resolver",
   "点击查看说明：{message}": "Clique para ver detalhes: {message}",
   "当前账号": "Conta atual",
-  "本机当前登录账号：{clients}": "Conectado atualmente neste dispositivo: {clients}"
+  "本机当前登录账号：{clients}": "Conectado atualmente neste dispositivo: {clients}",
+  "5 小时 Token": "Tokens (5 horas)",
+  "每周 Token": "Tokens semanais",
+  "每月 Token": "Tokens mensais",
+  "每日 Token": "Tokens diários",
+  "每月 MCP 工具": "Ferramentas MCP mensais",
+  "每周 MCP 工具": "Ferramentas MCP semanais",
+  "每日 MCP 工具": "Ferramentas MCP diárias",
+  "MCP 每月": "MCP mensal",
+  "MCP 每周": "MCP semanal",
+  "MCP 每日": "MCP diário",
+  "MCP 工具": "Ferramentas MCP",
+  "当前账号未查到 Coding 套餐余量": "Nenhuma cota do plano Coding encontrada para esta conta",
+  "智谱 Coding": "Zhipu Coding",
+  "智谱 Coding（z.ai 国际）": "Zhipu Coding (z.ai Global)",
+  "用这条账号的 API Key 查询 Coding 套餐余量，不需要额外配置；读数展开成套餐 Token 与 MCP 工具窗口，并接入限制器。": "Consulta a cota do plano Coding com a API Key desta conta, sem configuração extra. As leituras são exibidas em janelas de tokens e ferramentas MCP e alimentam o limitador.",
+  "用这条账号的 API Key 查询 z.ai Coding 套餐余量，不需要额外配置；读数展开成套餐 Token 与 MCP 工具窗口，并接入限制器。": "Consulta a cota do plano z.ai Coding com a API Key desta conta, sem configuração extra. As leituras são exibidas em janelas de tokens e ferramentas MCP e alimentam o limitador."
 }

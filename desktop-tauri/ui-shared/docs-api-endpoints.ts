@@ -14,6 +14,8 @@ export const API_ENDPOINTS = [
   { id: 'api-image-files', method: 'GET', path: '/v1/images/files/{id}' },
   { id: 'api-embeddings', method: 'POST', path: '/v1/embeddings' },
   { id: 'api-rerank', method: 'POST', path: '/v1/rerank' },
+  { id: 'api-decisions', method: 'POST', path: '/v1/decisions' },
+  { id: 'api-systemone', method: 'POST', path: '/v1/systemone' },
   { id: 'api-models', method: 'GET', path: '/v1/models' },
   { id: 'api-gemini-models', method: 'GET', path: '/v1beta/models' },
   { id: 'api-health', method: 'GET', path: '/health' },
@@ -22,7 +24,7 @@ export const API_ENDPOINTS = [
 export function apiEndpoints() {
   const chat = t('对话协议与上下文预算')
   const images = t('图片生成与编辑')
-  const embeddings = t('向量嵌入与重排')
+  const embeddings = t('向量嵌入、重排与决策')
   const probes = t('模型清单与健康检查')
   const labels: Record<typeof API_ENDPOINTS[number]['id'], { name: string; note: string; group: string }> = {
     'api-base': {
@@ -76,6 +78,14 @@ export function apiEndpoints() {
     'api-rerank': {
       name: t('文档重排（Rerank）'), group: embeddings,
       note: t('对候选文本或图文文档按相关性重新打分排序；兼容硅基流动 / Cohere / Jina 重排结构。'),
+    },
+    'api-decisions': {
+      name: 'OpenAI Decisions', group: embeddings,
+      note: t('结构化决策评估接口（是非 / 分类 / 打分）；上游为 System One 时自动完成双向协议互转。'),
+    },
+    'api-systemone': {
+      name: 'System One', group: embeddings,
+      note: t('TypeSafe System One 决策评估接口（noul / choice / score）；上游为 OpenAI Decisions 时自动互转。'),
     },
     'api-models': {
       name: t('模型列表'), group: probes,

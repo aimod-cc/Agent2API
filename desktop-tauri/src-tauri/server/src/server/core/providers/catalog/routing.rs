@@ -179,6 +179,7 @@ pub fn default_model_catalog() -> Vec<Value> {
                 && !super::super::images::model_is_image(&entry)
                 && !super::super::embeddings::model_is_embedding(&entry)
                 && !super::super::rerank::model_is_rerank(&entry)
+                && !super::super::decisions::model_is_decision(&entry)
                 && rules.default_enabled(&provider, &id)
                 && !result.iter().any(|item| model_id(item).eq_ignore_ascii_case(&id))
             {

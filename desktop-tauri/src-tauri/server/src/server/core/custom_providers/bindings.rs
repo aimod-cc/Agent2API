@@ -290,6 +290,10 @@ pub fn public_models(provider: &Value) -> Vec<Value> {
                 object.insert("kind".to_string(), Value::String("embedding".to_string()));
             } else if effective_protocol == super::PROTOCOL_RERANK {
                 object.insert("kind".to_string(), Value::String("rerank".to_string()));
+            } else if effective_protocol == super::PROTOCOL_DECISIONS
+                || effective_protocol == super::PROTOCOL_SYSTEMONE
+            {
+                object.insert("kind".to_string(), Value::String("decision".to_string()));
             }
         }
         result.push(item);

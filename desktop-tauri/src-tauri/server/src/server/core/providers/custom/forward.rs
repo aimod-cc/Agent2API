@@ -7,11 +7,13 @@ use std::sync::Arc;
 use axum::http::HeaderMap;
 use crate::server::core::protocol::native::WireProtocol;
 
+mod decisions;
 mod embeddings;
 mod native;
 mod errors;
 mod rerank;
 mod translate;
+pub(crate) use decisions::forward as forward_decisions;
 pub(crate) use embeddings::forward as forward_embeddings;
 pub(crate) use rerank::forward as forward_rerank;
 use translate::ProtocolTranslateStream;
@@ -87,6 +89,12 @@ pub(crate) async fn forward(
                 "该模型使用重排协议，请通过 POST /v1/rerank 调用",
             )
             .with_code("rerank_endpoint_required"));
+        }
+        custom_providers::PROTOCOL_DECISIONS | custom_providers::PROTOCOL_SYSTEMONE => {
+            return Err(GatewayError::bad_request(
+                "该模型使用决策协议，请通过 POST /v1/decisions 或 POST /v1/systemone 调用",
+            )
+            .with_code("decision_endpoint_required"));
         }
         other => {
             return Err(GatewayError::with_status(

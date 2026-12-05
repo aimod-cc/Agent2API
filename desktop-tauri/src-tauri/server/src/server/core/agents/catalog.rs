@@ -72,7 +72,7 @@ fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogM
     for item in public.get("data").and_then(Value::as_array).into_iter().flatten() {
         let id = model_id(item);
         let kind = item.get("kind").and_then(Value::as_str);
-        if id.is_empty() || matches!(kind, Some("image") | Some("embedding") | Some("rerank")) {
+        if id.is_empty() || matches!(kind, Some("image") | Some("embedding") | Some("rerank") | Some("decision")) {
             continue;
         }
         let provider = item.get("owned_by").and_then(Value::as_str).unwrap_or("");
@@ -143,7 +143,7 @@ pub fn validate_profile(store: &AccountStore, profile: &Profile) -> Result<(), S
     let (_, scope) = validate::gateway_credential(&profile.gateway_key_id)?;
     let available = providers::catalog::models_response(store, scope.as_ref());
     let ids = available.get("data").and_then(Value::as_array).into_iter().flatten()
-        .filter(|item| !matches!(item.get("kind").and_then(Value::as_str), Some("image") | Some("embedding") | Some("rerank")))
+        .filter(|item| !matches!(item.get("kind").and_then(Value::as_str), Some("image") | Some("embedding") | Some("rerank") | Some("decision")))
         .map(|item| model_id(item).to_lowercase()).collect::<HashSet<_>>();
     let wanted = profile.models.iter().map(|model| model.id.as_str()).chain([
         profile.model.as_str(), profile.claude_models.opus.as_str(), profile.claude_models.sonnet.as_str(),

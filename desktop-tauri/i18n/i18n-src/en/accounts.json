@@ -1336,5 +1336,21 @@
   "处理完成后可重试": "Retry after resolving the issue",
   "点击查看说明：{message}": "Click to view details: {message}",
   "当前账号": "Current account",
-  "本机当前登录账号：{clients}": "Currently signed in locally: {clients}"
+  "本机当前登录账号：{clients}": "Currently signed in locally: {clients}",
+  "5 小时 Token": "5-hour Token",
+  "每周 Token": "Weekly Token",
+  "每月 Token": "Monthly Token",
+  "每日 Token": "Daily Token",
+  "每月 MCP 工具": "Monthly MCP Tools",
+  "每周 MCP 工具": "Weekly MCP Tools",
+  "每日 MCP 工具": "Daily MCP Tools",
+  "MCP 每月": "MCP Monthly",
+  "MCP 每周": "MCP Weekly",
+  "MCP 每日": "MCP Daily",
+  "MCP 工具": "MCP Tools",
+  "当前账号未查到 Coding 套餐余量": "No Coding plan quota found for this account",
+  "智谱 Coding": "Zhipu Coding",
+  "智谱 Coding（z.ai 国际）": "Zhipu Coding (z.ai Global)",
+  "用这条账号的 API Key 查询 Coding 套餐余量，不需要额外配置；读数展开成套餐 Token 与 MCP 工具窗口，并接入限制器。": "Queries Coding plan quota with this account's API key; no extra setup. Readings expand into Token and MCP tool windows and feed into the limiter.",
+  "用这条账号的 API Key 查询 z.ai Coding 套餐余量，不需要额外配置；读数展开成套餐 Token 与 MCP 工具窗口，并接入限制器。": "Queries z.ai Coding plan quota with this account's API key; no extra setup. Readings expand into Token and MCP tool windows and feed into the limiter."
 }

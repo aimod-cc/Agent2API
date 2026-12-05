@@ -408,6 +408,12 @@ pub fn normalize_protocol(raw: &str) -> String {
         "rerank" | "reranks" | "cohere_rerank" | "/rerank" | "/v1/rerank" | "/v2/rerank" => {
             "rerank".to_string()
         }
+        "decisions" | "decision" | "openai_decisions" | "/decisions" | "/v1/decisions" => {
+            "decisions".to_string()
+        }
+        "systemone" | "system_one" | "system-one" | "typesafe_systemone" | "/systemone" | "/v1/systemone" => {
+            "systemone".to_string()
+        }
         "claude_cli" => "claude_cli".to_string(),
         "ai_sdk_ndjson" => "ai_sdk_ndjson".to_string(),
         "chatglm_snapshot" => "chatglm_snapshot".to_string(),

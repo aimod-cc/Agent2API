@@ -267,12 +267,14 @@ fn push_managed_model(
         "kind": if super::super::images::model_is_image(&item) { json!("image") }
             else if super::super::embeddings::model_is_embedding(&item) { json!("embedding") }
             else if super::super::rerank::model_is_rerank(&item) { json!("rerank") }
+            else if super::super::decisions::model_is_decision(&item) { json!("decision") }
             else { item.get("kind").cloned().unwrap_or(json!("chat")) },
         "output_modalities": item.get("output_modalities"),
         "supports_image_generation": super::super::images::provider_model_supports_generation(provider, &item),
         "supports_image_editing": super::super::images::provider_model_supports_editing(provider, &item),
         "supports_embeddings": super::super::embeddings::model_is_embedding(&item),
         "supports_rerank": super::super::rerank::model_is_rerank(&item),
+        "supports_decisions": super::super::decisions::model_is_decision(&item),
         "capOverrides": cap_overrides,
         // 每个能力键的**来源**（`upstream` / `modelsdev` / `user`，见
         // `core::model_meta` 的模块头）。管理页据它把「上游实测」「社区

@@ -30,8 +30,8 @@ pub(super) fn key_of_record(object: &Map<String, Value>) -> String {
             "opencode-go"
         }
         Some("sensenova") => "sensenova",
-        Some("zhipu") => "glm-cn",
-        Some("zhipu_zai") => "glm",
+        Some("zhipu" | "zhipu_coding") => "glm-cn",
+        Some("zhipu_zai" | "zhipu_zai_coding") => "glm",
         _ if object.get("clientEmulation").and_then(Value::as_str) == Some("opencode") => {
             "opencode-zen"
         }

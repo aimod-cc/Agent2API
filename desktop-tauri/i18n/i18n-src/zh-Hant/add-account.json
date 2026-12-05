@@ -97,6 +97,7 @@
   "OpenAI 不支持当前请求来源的国家或地区，请核对软件的出网设置；浏览器授权与软件请求可能使用不同线路": "OpenAI 不支援目前請求來源的國家或地區，請核對軟體的出網設定；瀏覽器授權與軟體請求可能使用不同線路",
   "OpenAI 兼容填到 /v1；无需追加 /chat/completions 或 /responses": "",
   "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings 或 /rerank": "",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions 或 /systemone": "OpenAI 相容填到 /v1；無需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions 或 /systemone",
   "OpenAI 未接受本应用的套餐授权，请核对账号或工作区的使用权限": "OpenAI 未接受本應用程式的方案授權，請核對帳號或工作區的使用權限",
   "OpenAI 未接受本应用的注册信息，请重新发起登录": "OpenAI 未接受本應用程式的註冊資訊，請重新發起登入",
   "OpenAI 未接受本次请求，请查看原始响应确认原因": "OpenAI 未接受本次請求，請查看原始回應確認原因",

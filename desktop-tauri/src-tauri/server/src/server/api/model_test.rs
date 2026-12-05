@@ -112,7 +112,7 @@ const MAX_PROMPT_CHARS: usize = 4000;
 /// 「测试超时」，而不是一个误导性的传输层错误。
 const TEST_TIMEOUT: Duration = Duration::from_secs(50);
 
-/// 模型测试协议（对话四选一 + 嵌入协议 Embeddings + 重排协议 Rerank）。
+/// 模型测试协议（对话四选一 + 嵌入 Embeddings + 重排 Rerank + 决策 Decisions / System One）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TestProtocol {
     ChatCompletions,
@@ -121,6 +121,8 @@ enum TestProtocol {
     Gemini,
     Embeddings,
     Rerank,
+    Decisions,
+    SystemOne,
 }
 
 impl TestProtocol {
@@ -132,8 +134,10 @@ impl TestProtocol {
             "gemini" | "google" | "google_gemini" => Ok(Self::Gemini),
             "embeddings" | "embedding" | "openai_embeddings" => Ok(Self::Embeddings),
             "rerank" | "reranks" | "cohere_rerank" => Ok(Self::Rerank),
+            "decisions" | "decision" | "openai_decisions" => Ok(Self::Decisions),
+            "systemone" | "system_one" | "system-one" => Ok(Self::SystemOne),
             other => Err(format!(
-                "不支持的测试协议 {other}（可选 chat_completions / responses / anthropic / gemini / embeddings / rerank）"
+                "不支持的测试协议 {other}（可选 chat_completions / responses / anthropic / gemini / embeddings / rerank / decisions / systemone）"
             )),
         }
     }
@@ -146,6 +150,8 @@ impl TestProtocol {
             Self::Gemini => "gemini",
             Self::Embeddings => "embeddings",
             Self::Rerank => "rerank",
+            Self::Decisions => "decisions",
+            Self::SystemOne => "systemone",
         }
     }
 }
@@ -344,6 +350,131 @@ fn build_protocol_request(
                 "return_documents": false,
             });
             Ok((req.clone(), req))
+        }
+        TestProtocol::Decisions => {
+            let req = json!({
+                "model": model,
+                "input": prompt,
+                "questions": [
+                    {
+                        "type": "predicate",
+                        "name": "is_urgent",
+                        "instructions": "这段内容是否表达紧急或需要优先处理？"
+                    },
+                    {
+                        "type": "choice",
+                        "name": "category",
+                        "instructions": "这段内容更接近哪类主题？",
+                        "choices": [
+                            { "value": "technical", "description": "技术、故障或研发相关" },
+                            { "value": "general", "description": "日常沟通、问候或普通咨询" }
+                        ]
+                    }
+                ]
+            });
+            Ok((req.clone(), req))
+        }
+        TestProtocol::SystemOne => {
+            let req = json!({
+                "model": model,
+                "state": prompt,
+                "questions": {
+                    "is_urgent": {
+                        "type": "noul",
+                        "instructions": "这段内容是否表达紧急或需要优先处理？"
+                    },
+                    "category": {
+                        "type": "choice",
+                        "instructions": "这段内容更接近哪类主题？",
+                        "criteria": {
+                            "technical": "技术、故障或研发相关",
+                            "general": "日常沟通、问候或普通咨询"
+                        }
+                    }
+                }
+            });
+            Ok((req.clone(), req))
+        }
+    }
+}
+
+fn summarize_decision_completion(protocol: TestProtocol, response: &Value) -> String {
+    let mut parts = Vec::new();
+    match protocol {
+        TestProtocol::Decisions => {
+            let Some(answers) = response.get("answers").and_then(Value::as_array) else {
+                return "决策评估完成，但响应缺少 answers 数组".to_string();
+            };
+            for item in answers.iter().take(4) {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("question");
+                match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "predicate" | "noul" => {
+                        if let Some(prob) = item
+                            .get("probability")
+                            .or_else(|| item.get("noul"))
+                            .and_then(Value::as_f64)
+                        {
+                            parts.push(format!("{name}={:.1}%", prob * 100.0));
+                        }
+                    }
+                    "choice" => {
+                        let choice = item.get("choice").and_then(Value::as_str).unwrap_or("-");
+                        if let Some(conf) = item.get("confidence").and_then(Value::as_f64) {
+                            parts.push(format!("{name}={choice} ({:.1}%)", conf * 100.0));
+                        } else {
+                            parts.push(format!("{name}={choice}"));
+                        }
+                    }
+                    "score" => {
+                        if let Some(score) = item.get("score").and_then(Value::as_f64) {
+                            parts.push(format!("{name}={score:.2}"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if parts.is_empty() {
+                format!("决策评估完成（Decisions），共返回 {} 项结果", answers.len())
+            } else {
+                format!("决策评估完成（Decisions）：{}", parts.join("；"))
+            }
+        }
+        _ => {
+            let Some(answers) = response.get("answers").and_then(Value::as_object) else {
+                return "决策评估完成，但响应缺少 answers 对象".to_string();
+            };
+            for (name, item) in answers.iter().take(4) {
+                match item.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "noul" | "predicate" => {
+                        if let Some(prob) = item
+                            .get("noul")
+                            .or_else(|| item.get("probability"))
+                            .and_then(Value::as_f64)
+                        {
+                            parts.push(format!("{name}={:.1}%", prob * 100.0));
+                        }
+                    }
+                    "choice" => {
+                        let choice = item.get("choice").and_then(Value::as_str).unwrap_or("-");
+                        if let Some(conf) = item.get("confidence").and_then(Value::as_f64) {
+                            parts.push(format!("{name}={choice} ({:.1}%)", conf * 100.0));
+                        } else {
+                            parts.push(format!("{name}={choice}"));
+                        }
+                    }
+                    "score" => {
+                        if let Some(score) = item.get("score").and_then(Value::as_f64) {
+                            parts.push(format!("{name}={score:.2}"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if parts.is_empty() {
+                format!("决策评估完成（System One），共返回 {} 项结果", answers.len())
+            } else {
+                format!("决策评估完成（System One）：{}", parts.join("；"))
+            }
         }
     }
 }
@@ -600,6 +731,13 @@ fn translate_completion(
             reasoning_text: String::new(),
             raw_response: pipeline::capture_raw_json(&chat_completion),
         },
+        TestProtocol::Decisions | TestProtocol::SystemOne => TestOutcome {
+            status,
+            error: None,
+            reply: summarize_decision_completion(protocol, &chat_completion),
+            reasoning_text: String::new(),
+            raw_response: pipeline::capture_raw_json(&chat_completion),
+        },
     }
 }
 
@@ -666,11 +804,31 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         crate::server::core::providers::embeddings::provider_model_is_embedding(&provider, &model);
     let is_rerank =
         crate::server::core::providers::rerank::provider_model_is_rerank(&provider, &model);
+    let is_decision =
+        crate::server::core::providers::decisions::provider_model_is_decision(&provider, &model);
+    let default_decision_protocol = if is_decision {
+        crate::server::core::custom_providers::effective_protocol_for(&provider, Some(&model))
+            .as_deref()
+            .and_then(|proto| {
+                if proto.eq_ignore_ascii_case(crate::server::core::custom_providers::PROTOCOL_SYSTEMONE) {
+                    Some(TestProtocol::SystemOne)
+                } else if proto.eq_ignore_ascii_case(crate::server::core::custom_providers::PROTOCOL_DECISIONS) {
+                    Some(TestProtocol::Decisions)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(TestProtocol::Decisions)
+    } else {
+        TestProtocol::Decisions
+    };
     let protocol_raw = text_field(&payload, "protocol", 32);
     let early_protocol = if protocol_raw.is_empty() && is_embedding {
         "embeddings"
     } else if protocol_raw.is_empty() && is_rerank {
         "rerank"
+    } else if protocol_raw.is_empty() && is_decision {
+        default_decision_protocol.as_str()
     } else {
         TestProtocol::parse(&protocol_raw)
             .map(TestProtocol::as_str)
@@ -707,6 +865,8 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         TestProtocol::Embeddings
     } else if protocol_raw.is_empty() && is_rerank {
         TestProtocol::Rerank
+    } else if protocol_raw.is_empty() && is_decision {
+        default_decision_protocol
     } else {
         match TestProtocol::parse(&protocol_raw) {
             Ok(protocol) => protocol,
@@ -725,6 +885,12 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
             "重排模型请使用 Rerank（/v1/rerank）协议测试",
         );
     }
+    if is_decision && !matches!(protocol, TestProtocol::Decisions | TestProtocol::SystemOne) {
+        return errors::management_error(
+            400,
+            "决策模型请使用 Decisions（/v1/decisions）或 System One（/v1/systemone）协议测试",
+        );
+    }
     if !is_embedding && protocol == TestProtocol::Embeddings {
         return errors::management_error(
             400,
@@ -735,6 +901,12 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         return errors::management_error(
             400,
             "当前模型未配置为重排协议，请切换为对应协议测试，或在模型管理中调整请求协议",
+        );
+    }
+    if !is_decision && matches!(protocol, TestProtocol::Decisions | TestProtocol::SystemOne) {
+        return errors::management_error(
+            400,
+            "当前模型未配置为决策协议，请切换为对应协议测试，或在模型管理中调整请求协议",
         );
     }
     let account_id = text_field(&payload, "account_id", 128);
@@ -778,8 +950,14 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
     let system_prompt = text_field(&payload, "system_prompt", MAX_PROMPT_CHARS);
     let reasoning = text_field(&payload, "reasoning", 32);
     // 缺省按流式（与前端默认一致）：流式才看得到首字延迟，而那是这个测试
-    // 最有价值的一个读数；嵌入与重排请求固定非流式
-    let stream = if matches!(protocol, TestProtocol::Embeddings | TestProtocol::Rerank) {
+    // 最有价值的一个读数；嵌入、重排与决策请求固定非流式
+    let stream = if matches!(
+        protocol,
+        TestProtocol::Embeddings
+            | TestProtocol::Rerank
+            | TestProtocol::Decisions
+            | TestProtocol::SystemOne
+    ) {
         false
     } else {
         payload.get("stream").and_then(Value::as_bool).unwrap_or(true)
@@ -974,6 +1152,24 @@ async fn run_forward(
         match protocol {
             TestProtocol::Embeddings => state.upstream().create_embeddings(request).await,
             TestProtocol::Rerank => state.upstream().create_rerank(request).await,
+            TestProtocol::Decisions => {
+                state
+                    .upstream()
+                    .create_decisions(
+                        request,
+                        crate::server::core::protocol::decisions::DecisionProtocol::Decisions,
+                    )
+                    .await
+            }
+            TestProtocol::SystemOne => {
+                state
+                    .upstream()
+                    .create_decisions(
+                        request,
+                        crate::server::core::protocol::decisions::DecisionProtocol::SystemOne,
+                    )
+                    .await
+            }
             _ => state.upstream().forward(request).await,
         }
     };

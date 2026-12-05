@@ -32,6 +32,7 @@ impl Profile {
         if crate::server::core::providers::images::model_is_image(model)
             || crate::server::core::providers::embeddings::model_is_embedding(model)
             || crate::server::core::providers::rerank::model_is_rerank(model)
+            || crate::server::core::providers::decisions::model_is_decision(model)
         {
             return None;
         }

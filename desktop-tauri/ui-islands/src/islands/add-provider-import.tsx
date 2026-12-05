@@ -123,6 +123,8 @@ function protocolLabel(protocol?: string): string {
   if (protocol === 'responses') return 'Responses'
   if (protocol === 'embeddings') return 'Embeddings'
   if (protocol === 'rerank') return 'Rerank'
+  if (protocol === 'decisions') return 'Decisions'
+  if (protocol === 'systemone') return 'System One'
   return String(protocol || '')
 }
 

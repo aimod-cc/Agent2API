@@ -68,6 +68,12 @@ fn manifest(provider: &str) -> Vec<Value> {
                     if let Some(map) = enriched.as_object_mut() {
                         map.insert("kind".into(), Value::String("rerank".into()));
                     }
+                } else if effective == custom_providers::PROTOCOL_DECISIONS
+                    || effective == custom_providers::PROTOCOL_SYSTEMONE
+                {
+                    if let Some(map) = enriched.as_object_mut() {
+                        map.insert("kind".into(), Value::String("decision".into()));
+                    }
                 }
                 enriched
             })
@@ -96,6 +102,7 @@ pub fn choices(store: &AccountStore) -> Vec<Value> {
             if providers::images::model_is_image(&item)
                 || providers::embeddings::model_is_embedding(&item)
                 || providers::rerank::model_is_rerank(&item)
+                || providers::decisions::model_is_decision(&item)
             {
                 continue;
             }
@@ -206,6 +213,9 @@ fn member_block_reason(
     if providers::rerank::model_is_rerank(item) {
         return Some("重排模型不能用于对话路由".to_string());
     }
+    if providers::decisions::model_is_decision(item) {
+        return Some("决策模型不能用于对话路由".to_string());
+    }
     if !model_is_enabled {
         // 模型管理里的「启用 / 映射」开关与自定义模型启停开关控制全局可见性；
         // 关掉后路由组也不应继续转发，同时保留成员配置便于随时重新打开。
@@ -274,6 +284,7 @@ pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accoun
             Some(item) if providers::images::model_is_image(&item) => return Err("对话路由组不能加入生图模型".into()),
             Some(item) if providers::embeddings::model_is_embedding(&item) => return Err("对话路由组不能加入嵌入模型".into()),
             Some(item) if providers::rerank::model_is_rerank(&item) => return Err("对话路由组不能加入重排模型".into()),
+            Some(item) if providers::decisions::model_is_decision(&item) => return Err("对话路由组不能加入决策模型".into()),
             None if previous.is_none() => return Err(format!("提供商中找不到模型 {}，请刷新后重试", member.model)),
             _ => {},
         }
@@ -301,6 +312,7 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
                 !providers::images::model_is_image(item)
                     && !providers::embeddings::model_is_embedding(item)
                     && !providers::rerank::model_is_rerank(item)
+                    && !providers::decisions::model_is_decision(item)
             })
             .collect();
         if members.is_empty() { continue; }

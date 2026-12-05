@@ -137,6 +137,8 @@ const FALLBACK_PROTOCOLS: Array<{ value: string; label: string }> = [
   { value: 'gemini', label: 'Google - Gemini' },
   { value: 'embeddings', label: 'OpenAI - Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)' },
+  { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
+  { value: 'systemone', label: 'System One (/systemone)' },
 ]
 
 /** 临时直连在节点下拉里的取值（与后端 parse_proxy_override 的 direct 分支对齐） */
@@ -252,8 +254,20 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     || model.supports_rerank === true
     || model.effectiveProtocol === 'rerank'
   ))
-  const isNonChat = isEmbedding || isRerank
-  const defaultProtocol = isEmbedding ? 'embeddings' : isRerank ? 'rerank' : 'chat_completions'
+  const isDecision = Boolean(model && (
+    model.kind === 'decision'
+    || model.supports_decisions === true
+    || model.effectiveProtocol === 'decisions'
+    || model.effectiveProtocol === 'systemone'
+  ))
+  const isNonChat = isEmbedding || isRerank || isDecision
+  const defaultProtocol = isEmbedding
+    ? 'embeddings'
+    : isRerank
+      ? 'rerank'
+      : isDecision
+        ? (model?.effectiveProtocol === 'systemone' ? 'systemone' : 'decisions')
+        : 'chat_completions'
 
   const usable = usableAccounts(provider)
   const positions = positionMap(allAccounts())
@@ -347,7 +361,13 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       system_prompt: isNonChat ? '' : systemPrompt.trim(),
       reasoning: isNonChat ? '' : reasoning,
       stream: isNonChat ? false : stream,
-      protocol: isEmbedding ? 'embeddings' : isRerank ? 'rerank' : protocol,
+      protocol: isEmbedding
+        ? 'embeddings'
+        : isRerank
+          ? 'rerank'
+          : isDecision
+            ? (protocol === 'systemone' ? 'systemone' : 'decisions')
+            : protocol,
       ...(proxy ? { proxy } : {}),
       test_id: slot.testId,
     }
@@ -467,7 +487,17 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     ? [{ value: 'embeddings', label: 'OpenAI - Embeddings' }]
     : isRerank
       ? [{ value: 'rerank', label: 'Rerank (/rerank)' }]
-      : baseProtocols.filter(item => item.value !== 'embeddings' && item.value !== 'rerank')
+      : isDecision
+        ? [
+          { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
+          { value: 'systemone', label: 'System One (/systemone)' },
+        ]
+        : baseProtocols.filter(item =>
+          item.value !== 'embeddings'
+          && item.value !== 'rerank'
+          && item.value !== 'decisions'
+          && item.value !== 'systemone',
+        )
   const protocolLabel = protocols.find(item => item.value === protocol)?.label || protocol
   const proxyItems: Array<{ value: string; label: string; disabled?: boolean }> = [
     { value: '', label: t('跟随账号配置') },
@@ -588,7 +618,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
 
           <div className='flex flex-col gap-1.5'>
             <Label htmlFor='model-test-prompt'>
-              {isEmbedding ? t('测试文本') : isRerank ? t('测试查询') : t('用户提示词')}
+              {isEmbedding ? t('测试文本') : isRerank ? t('测试查询') : isDecision ? t('测试材料') : t('用户提示词')}
             </Label>
             <Textarea id='model-test-prompt' rows={2} maxLength={MAX_PROMPT_CHARS}
               placeholder={
@@ -596,7 +626,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                   ? t('留空用默认文本「你好」')
                   : isRerank
                     ? t('留空用默认查询，系统会自动附带两条对比文档测试重排打分')
-                    : t('留空用默认问候「你好」')
+                    : isDecision
+                      ? t('留空用默认文本，系统会自动附带是非题与分类选择题测试决策评估与协议互转')
+                      : t('留空用默认问候「你好」')
               }
               value={prompt}
               onChange={event => setPrompt(event.currentTarget.value)} />
@@ -613,11 +645,13 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                       ? t('使用 POST /v1/embeddings 接口测试嵌入模型的向量生成与连通性。')
                       : isRerank
                         ? t('使用 POST /v1/rerank 接口测试重排模型的相关度排序与连通性。')
-                        : t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。')}
+                        : isDecision
+                          ? t('可任选 OpenAI Decisions（/v1/decisions）或 System One（/v1/systemone）测试决策评估；与上游协议不同时将自动执行双向协议互转。')
+                          : t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。')}
                   </TooltipContent>
                 </Tooltip>
               </div>
-              <Select value={protocol} disabled={isNonChat} onValueChange={next => setProtocol(String(next))}>
+              <Select value={protocol} disabled={isEmbedding || isRerank} onValueChange={next => setProtocol(String(next))}>
                 <SelectTrigger id='model-test-protocol' className='w-full'>
                   <SelectValue className='min-w-0 truncate'>{protocolLabel}</SelectValue>
                 </SelectTrigger>

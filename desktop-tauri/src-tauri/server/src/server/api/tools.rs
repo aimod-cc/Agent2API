@@ -327,7 +327,7 @@ pub async fn put_vision_config(State(state): State<ServerState>, body: Bytes) ->
                 item.get("provider").and_then(Value::as_str) == Some(provider.as_str())
                     && item.get("id").and_then(Value::as_str) == Some(upstream_model.as_str())
                     && item.get("enabled").and_then(Value::as_bool) == Some(true)
-                    && !matches!(item.get("kind").and_then(Value::as_str), Some("image") | Some("embedding") | Some("rerank"))
+                    && !matches!(item.get("kind").and_then(Value::as_str), Some("image") | Some("embedding") | Some("rerank") | Some("decision"))
             })
         })
         .and_then(|item| item.get("id"))
