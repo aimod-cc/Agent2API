@@ -32,7 +32,7 @@ impl RequestRouting {
                 profile.includes_provider(routing::provider_of(account)) && !routing::account_id(account).is_some_and(|id| profile.excluded_accounts.iter().any(|excluded| excluded == id))))
                 .collect()
         };
-        Self { settings: profiles.settings_for(model, base), profile: profiles.effective(model).cloned(),
+        Self { settings: profiles.settings_without_group(model, base), profile: profiles.effective(model).cloned(),
             scope: profiles.scope(model).to_string(), captured_at: crate::server::logging::now_ms(), group: None,
             account_id: None, require_account: false, strict_vision: false, vision_model: None,
             group_projection: Default::default(), positions: ordered.iter().enumerate().filter_map(|(index, account)|

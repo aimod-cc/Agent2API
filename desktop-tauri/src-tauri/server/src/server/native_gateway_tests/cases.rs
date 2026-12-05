@@ -49,6 +49,114 @@ fn chat_stream(model: &str) -> String {
     )
 }
 
+#[test]
+fn routing_aliases_preserve_specialized_endpoints_and_key_scopes() {
+    crate::test_support::isolated(
+        concat!(module_path!(), "::routing_aliases_preserve_specialized_endpoints_and_key_scopes"),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let h = Harness::new();
+                let chat = Mock::new().await;
+                let specialized = Mock::new().await;
+                let provider = "custom-alias-chat";
+                let account = h.provider(
+                    provider, "chat_completions", &chat,
+                    json!([{"id":"suite-chat"}]), json!([]),
+                );
+                h.state.store().plugin_upsert_account_with_source(
+                    "alias-image-fixture", "codex-subscription", "Image fixture",
+                    &json!({"accessToken":"fixture-token","accountId":"alias-image-fixture"}),
+                    &json!({}), false, "builtin",
+                ).unwrap();
+                h.provider("custom-alias-embed", "embeddings", &specialized, json!([{"id":"suite-embed"}]), json!([]));
+                h.provider("custom-alias-rank", "rerank", &specialized, json!([{"id":"suite-rank"}]), json!([]));
+                assert!(config::update_raw_field("routingProfiles", json!({
+                    "models": { "suite-chat": {"strategy":"order"} },
+                    "groups": { "pool": {
+                        "id":"pool", "name":"Pool", "model":"chat-pool", "strategy":"rotate", "sticky":"off",
+                        "matchers":[{"mode":"prefix","pattern":"suite-"}, {"mode":"prefix","pattern":"gpt-image"}, {"mode":"exact","pattern":"chat-alias"}],
+                        "members":[{"id":"chat","provider":provider,"model":"suite-chat","included":true,"accounts":[account]}]
+                    }}
+                })));
+
+                let admin = "alias-regression-admin";
+                let scoped = "alias-regression-scoped";
+                h.key(admin, &[], &[]);
+                h.key(scoped, &[provider], &["chat-alias", "chat-pool"]);
+                h.key("alias-only", &[provider], &["chat-alias"]);
+                h.key("group-only", &[provider], &["chat-pool"]);
+                h.key("wrong-provider", &["custom-alias-embed"], &["chat-alias", "chat-pool"]);
+                h.key("image-no-provider", &[provider], &["gpt-image-2"]);
+
+                let management = http::router(h.state.clone());
+                let (status, keys) = request_json(&management, "GET", "/api/keys", admin, None).await;
+                assert_eq!(status, StatusCode::OK, "{keys}");
+                let choices = keys["data"]["modelsByProvider"][provider].as_array().unwrap();
+                assert!(choices.contains(&json!("chat-alias")));
+                assert!(choices.contains(&json!("chat-pool")));
+                assert!(!choices.contains(&json!("suite-")));
+
+                let (status, parallel) = request_json(&management, "GET", "/api/routing/parallel", admin, None).await;
+                assert_eq!(status, StatusCode::OK, "{parallel}");
+                let targets = parallel["data"]["targets"].as_array().unwrap();
+                assert!(targets.iter().any(|target| target["id"] == "group:pool"));
+                assert!(!targets.iter().any(|target| target["id"] == "model:suite-chat"));
+
+                let (status, models) = request_json(&h.router, "GET", "/v1/models", admin, None).await;
+                assert_eq!(status, StatusCode::OK, "{models}");
+                let models = models["data"].as_array().unwrap();
+                for (id, kind) in [("gpt-image-2", "image"), ("suite-embed", "embedding"), ("suite-rank", "rerank")] {
+                    assert!(models.iter().any(|model| model["id"] == id && model["kind"] == kind), "{id}: {models:?}");
+                }
+                let (status, models) = request_json(&h.router, "GET", "/v1/models", "alias-only", None).await;
+                assert_eq!(status, StatusCode::OK, "{models}");
+                assert!(models["data"].as_array().unwrap().is_empty());
+
+                let chat_request = json!({"model":"chat-alias","messages":[{"role":"user","content":"hello"}]});
+                for key in ["alias-only", "group-only", "wrong-provider"] {
+                    let (status, _, body) = h.call("/v1/chat/completions", key, chat_request.clone()).await;
+                    assert!(status.is_client_error(), "{key}: {status}, {}", String::from_utf8_lossy(&body));
+                }
+                assert_eq!(chat.count(), 0, "denied requests must not reach the upstream");
+                chat.push(Reply::sse(chat_stream("suite-chat")));
+                let (status, _, body) = h.call("/v1/chat/completions", scoped, chat_request).await;
+                assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+                assert_eq!(chat.last().body["model"], "suite-chat");
+
+                for model in ["chat-pool", "chat-alias"] {
+                    let (status, body) = request_json(&h.router, "POST", "/v1/images/generations", admin,
+                        Some(json!({"model":model,"prompt":"fixture"}))).await;
+                    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+                    assert!(body["error"]["message"].as_str().unwrap().contains("对话路由组不能用于图片生成"), "{body}");
+                }
+                // Key 明确没有生图提供商权限，验证请求走到生图能力筛选且不会访问外部服务。
+                let (status, body) = request_json(&h.router, "POST", "/v1/images/generations", "image-no-provider",
+                    Some(json!({"model":"gpt-image-2","prompt":"fixture"}))).await;
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+                assert_eq!(body["error"]["code"], "image_generation_not_supported", "{body}");
+
+                specialized.push(Reply::json(json!({
+                    "object":"list","model":"suite-embed",
+                    "data":[{"object":"embedding","index":0,"embedding":[0.1]}],
+                    "usage":{"prompt_tokens":1,"total_tokens":1}
+                })));
+                let (status, body) = request_json(&h.router, "POST", "/v1/embeddings", admin,
+                    Some(json!({"model":"suite-embed","input":"hello"}))).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(specialized.last().path, "/v1/embeddings");
+                assert_eq!(specialized.last().body["model"], "suite-embed");
+
+                specialized.push(Reply::json(json!({"results":[{"index":0,"relevance_score":0.9}]})));
+                let (status, body) = request_json(&h.router, "POST", "/v1/rerank", admin,
+                    Some(json!({"model":"suite-rank","query":"hello","documents":["hello"]}))).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                assert_eq!(specialized.last().path, "/v1/rerank");
+                assert_eq!(specialized.last().body["model"], "suite-rank");
+            });
+        },
+    );
+}
+
 pub(super) async fn run(h: &Harness) {
     config::set_retry(config::RetryPatch {
         count: Some(0),

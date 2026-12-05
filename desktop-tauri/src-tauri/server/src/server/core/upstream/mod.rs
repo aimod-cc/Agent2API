@@ -454,7 +454,7 @@ impl UpstreamService {
         let route_store = self.store.clone();
         let route_body = request.body.clone();
         let route_scope = request.allowed_providers.clone();
-        let ignore_route = request.ignore_model_gate;
+        let ignore_route = request.ignore_model_gate || non_chat;
         let vision = if resumed_vision.is_none() && !non_chat && !request.ignore_model_gate {
             vision_compat::RequestVision::capture(&request.body)?
         } else { None };

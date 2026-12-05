@@ -1,13 +1,20 @@
 import * as React from 'react'
-import { Field, FieldLabel, Input } from '@ui'
+import { Button, Field, FieldLabel, Input } from '@ui'
 import { t } from '../i18n'
 import { providerOf } from './accounts-domain'
 import type { AccountRecord } from './accounts-shared'
-import type { RouteGroup, RouteMember, RouteModelChoice } from './routing-types'
+import type { RouteGroup, RouteMember, RouteModelChoice, RouteModelMatcher } from './routing-types'
+import { RoutingSelect } from './routing-select'
 
-export type RoutingGroupFields = Pick<RouteGroup, 'name' | 'model' | 'description'>
+export type RoutingGroupFields = Pick<RouteGroup, 'name' | 'model' | 'description' | 'matchers'>
+export const normalizeRouteModel = (text: string) => text.trim().replace(/[A-Z]/g, letter => letter.toLowerCase())
+export const limitCodePoints = (text: string, max: number) => Array.from(text).slice(0, max).join('')
+export const normalizedMatchers = (fields: RoutingGroupFields) => (fields.matchers || []).map(matcher => ({ ...matcher, pattern: normalizeRouteModel(matcher.pattern) }))
+export const matcherLabel = (mode: RouteModelMatcher['mode']) => ({ exact: t('精确匹配'), prefix: t('前缀匹配'), suffix: t('后缀匹配'), contains: t('包含匹配') })[mode]
 export const ROUTING_MEMBER_LIMIT = 256
 export const routeModelKey = (choice: RouteModelChoice) => `${choice.provider}\0${choice.model.toLowerCase()}`
+const routeModelControlCharacters = /[\u0000-\u001f\u007f-\u009f]/
+const matcherFormatError = () => t('匹配文本不能为空或包含控制字符，最长 256 个字符，最多添加 64 条规则')
 
 export function newRouteId() {
   if (typeof globalThis.crypto?.randomUUID === 'function') return crypto.randomUUID()
@@ -17,11 +24,23 @@ export function newRouteId() {
 }
 
 export function routeGroupFieldsError(fields: RoutingGroupFields, reserved: string[], originalModel = '') {
-  const alias = fields.model.trim().toLowerCase()
+  if (routeModelControlCharacters.test(fields.model)) return t('对外模型 ID 格式不正确')
+  const alias = normalizeRouteModel(fields.model)
   if (!fields.name.trim() || !alias) return t('请填写组名和对外模型 ID')
-  if (alias.length > 256 || /[\u0000-\u001f\u007f]/.test(alias)) return t('对外模型 ID 格式不正确')
-  if (reserved.some(value => value.toLowerCase() === alias && value.toLowerCase() !== originalModel.toLowerCase())) {
+  if (Array.from(alias).length > 256) return t('对外模型 ID 格式不正确')
+  if (reserved.some(value => normalizeRouteModel(value) === alias && normalizeRouteModel(value) !== normalizeRouteModel(originalModel))) {
     return t('对外模型 ID 已被占用，请换一个名称')
+  }
+  const matchers = fields.matchers || []
+  if (matchers.length > 64 || matchers.some(({ pattern }) => {
+    if (routeModelControlCharacters.test(pattern)) return true
+    const length = Array.from(pattern.trim()).length
+    return length === 0 || length > 256
+  })) {
+    return matcherFormatError()
+  }
+  if (new Set(normalizedMatchers(fields).map(matcher => `${matcher.mode}\0${matcher.pattern}`)).size !== matchers.length) {
+    return t('模型匹配规则重复，请删除重复项')
   }
   return ''
 }
@@ -36,10 +55,40 @@ export function RoutingGroupForm({ value, onChange, disabled = false }: {
   value: RoutingGroupFields; onChange(value: RoutingGroupFields): void; disabled?: boolean
 }) {
   const id = React.useId()
-  return <div className='routing-group-form'>
+  const [pasteError, setPasteError] = React.useState('')
+  const matchers = value.matchers || []
+  const updateFields = (fields: RoutingGroupFields) => {
+    setPasteError('')
+    onChange(fields)
+  }
+  const checkPaste = (event: React.ClipboardEvent<HTMLInputElement>, errorMessage: () => string) => {
+    // Single-line inputs remove line breaks before onChange.
+    if (routeModelControlCharacters.test(event.clipboardData.getData('text/plain'))) {
+      event.preventDefault()
+      setPasteError(errorMessage())
+    }
+  }
+  return <><div className='routing-group-form'>
     <Field><FieldLabel htmlFor={`${id}-name`}>{t('组名')}</FieldLabel><Input id={`${id}-name`} maxLength={64} disabled={disabled}
       value={value.name} placeholder={t('例如：日常省钱')} onChange={event => onChange({ ...value, name: event.currentTarget.value })} /></Field>
-    <Field><FieldLabel htmlFor={`${id}-model`}>{t('对外模型 ID')}</FieldLabel><Input id={`${id}-model`} maxLength={256} disabled={disabled}
-      className='font-mono' value={value.model} placeholder='budget-chat' onChange={event => onChange({ ...value, model: event.currentTarget.value })} /></Field>
-  </div>
+    <Field><FieldLabel htmlFor={`${id}-model`}>{t('对外模型 ID')}</FieldLabel><Input id={`${id}-model`} disabled={disabled}
+      className='font-mono' value={value.model} placeholder='budget-chat'
+      onPaste={event => checkPaste(event, () => t('对外模型 ID 格式不正确'))}
+      onChange={event => updateFields({ ...value, model: limitCodePoints(event.currentTarget.value, 256) })} /></Field>
+  </div><fieldset className='mt-4 min-w-0 space-y-2'>
+    <legend className='text-[11.5px] text-muted-foreground'>{t('模型别名与重定向')}</legend>
+    <p className='routing-config-note'>{t('匹配到的请求使用本组的参与模型。可用精确别名，也可按前缀、后缀或包含文本匹配。')}</p>
+    {matchers.map((matcher, index) => <div className='flex items-center gap-2' key={index}>
+      <RoutingSelect label={t('匹配方式')} value={matcher.mode} disabled={disabled}
+        options={[[ 'exact', t('精确匹配') ], ['prefix', t('前缀匹配')], ['suffix', t('后缀匹配')], ['contains', t('包含匹配')]]}
+        onChange={mode => onChange({ ...value, matchers: matchers.map((item, position) => position === index ? { ...item, mode: mode as typeof matcher.mode } : item) })} />
+      <Input className='min-w-0 flex-1 font-mono' aria-label={t('匹配文本')} disabled={disabled} value={matcher.pattern}
+        placeholder='deepseek-v4.1-flash' onPaste={event => checkPaste(event, matcherFormatError)}
+        onChange={event => updateFields({ ...value, matchers: matchers.map((item, position) => position === index ? { ...item, pattern: limitCodePoints(event.currentTarget.value, 256) } : item) })} />
+      <Button variant='ghost' size='sm' disabled={disabled} onClick={() => updateFields({ ...value, matchers: matchers.filter((_, position) => position !== index) })}>{t('删除')}</Button>
+    </div>)}
+    <Button variant='outline' size='sm' disabled={disabled || matchers.length >= 64}
+      onClick={() => onChange({ ...value, matchers: [...matchers, { mode: 'exact', pattern: '' }] })}>{t('添加匹配规则')}</Button>
+    {matchers.length ? <p className='routing-config-note'>{t('对外模型 ID 优先于精确别名；其他规则优先匹配文本更长的规则，同长度依次为前缀、后缀、包含。')}</p> : null}
+  </fieldset>{pasteError ? <p className='routing-config-error' role='alert'>{pasteError}</p> : null}</>
 }

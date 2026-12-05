@@ -188,11 +188,20 @@ pub fn models_by_provider(store: &AccountStore) -> Value {
         names.sort_by_key(|name| name.to_lowercase());
         map.insert(provider, json!(names));
     }
-    for group in crate::server::config::routing_profiles().groups.values() {
+    let profiles = crate::server::config::routing_profiles();
+    for group in profiles.groups.values() {
+        let names_for_group = std::iter::once(group.model.as_str()).chain(
+            group.exact_aliases().filter(|alias| {
+                profiles.group_for_exact_model(alias).is_some_and(|selected| selected.id == group.id)
+            }),
+        );
+        let names_for_group: Vec<_> = names_for_group.collect();
         for member in group.members.iter().filter(|member| member.included) {
             if let Some(names) = map.get_mut(&member.provider).and_then(Value::as_array_mut) {
-                if !names.iter().any(|name| name.as_str().is_some_and(|name| name.eq_ignore_ascii_case(&group.model))) {
-                    names.push(group.model.clone().into());
+                for &alias in &names_for_group {
+                    if !names.iter().any(|name| name.as_str().is_some_and(|name| name.eq_ignore_ascii_case(alias))) {
+                        names.push(alias.into());
+                    }
                 }
             }
         }

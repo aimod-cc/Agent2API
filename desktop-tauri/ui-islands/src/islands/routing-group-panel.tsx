@@ -6,6 +6,7 @@ import { displayNameOf } from './accounts-domain'
 import { RoutingDragOverlay, reorderRoute, useRoutingDrag, type RoutingDrop } from './routing-drag'
 import { RoutingGroupDialog, RoutingMemberAccounts, RoutingMemberDialog } from './routing-group-dialogs'
 import { groupDirty, type RouteGroupEditor } from './routing-group-state'
+import { matcherLabel } from './routing-group-form'
 import { RoutingSelect } from './routing-select'
 import { RoutingActions } from './routing-canvas-controls'
 import { RoutingCanvasLayout, RoutingDraftFooter, RoutingRefreshError } from './routing-canvas-layout'
@@ -155,6 +156,12 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
           {group.description ? <p className='routing-config-note'>{group.description}</p> : null}
           <div className='routing-config-alias'><span>{t('对外模型 ID')}</span><code title={group.model}>{group.model}</code>
             <IconButton name='copy' title={t('复制')} onClick={() => void copy(group.model)} /></div>
+          {group.matchers?.length ? <div className='space-y-1 text-sm'>
+            <span className='text-muted-foreground'>{t('模型别名与重定向')}</span>
+            {group.matchers.map((matcher, index) => <div className='flex gap-2' key={index}>
+              <span>{matcherLabel(matcher.mode)}</span><code className='break-all'>{matcher.pattern}</code>
+            </div>)}
+          </div> : null}
           <div className='routing-config-rules'>
             <div className='routing-rule-field'><Label>{t('路由策略')}</Label><RoutingSelect label={t('路由策略')} value={group.strategy} disabled={locked}
               options={[[ 'order', t('顺序优先') ], ['rotate', t('负载均衡')], ['provider', t('成员内轮询')]]} onChange={value => update(next => { next.strategy = value })} /></div>
