@@ -121,7 +121,7 @@ my-provider-plugin/
 | `images.v1` / `resources.fetch-public.v1` | 图片输入处理、生图以及公开图片资源读取 | `resources.fetch-public.v1` 依赖 `resources.v1` |
 | `errors.v1` / `protocol.convert.v1` | 结构化错误分类与协议转换辅助 | — |
 
-> 部分专属能力（如固定本机凭据读取、特定厂商人机验证等）受宿主白名单保护，仅对对应官方提供商开放，第三方插件请只使用上述通用能力。
+> 部分专属能力（如固定本机凭据读取、特定厂商人机验证、官方 `antigravity.acp.v1` 受控 CLI 桥接等）受宿主白名单保护，仅对对应官方提供商开放，第三方插件请只使用上述通用能力。
 
 ---
 
@@ -301,6 +301,17 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ## 六、协议变更记录
 
 每次调整插件协议、宿主能力或体积 / 资源上限，都在这里记录「变了什么、从哪个版本起生效、旧插件怎么办」。
+
+### 2026-12（3.6.2-beta.2 之后）：新增官方 Antigravity 受控 ACP 宿主能力（`antigravity.acp.v1`）
+
+- **变更内容**
+  - 新增受提供商白名单保护的宿主能力 `antigravity.acp.v1`（仅限官方 `antigravity` 提供商，前置依赖 `accounts.cas.v1`、`chat.stream.v1`、`catalog.v1`、`login.forms.v1`），并在 `agent2api-wasm-sdk` 中同步新增 `antigravity_acp` 辅助模块。
+  - 官方 Antigravity WASM 插件由直连 CloudCode 反代切换为经受控宿主调用未修改的官方 `agy` CLI（ACP 对话流式转发、内置零依赖本地 MCP 工具桥、`agy models`、`agy usage --json`、官方续期与 `agy acp --login` 登录，按账号目录隔离 `--gemini_dir`）；`origins` 清空为空数组，移除直连生图与改图，保留存量账号凭据无缝复用（老 6-scope 令牌如遇上游强制 `aicode` 权限则返回 `antigravity_scope_relogin` 提示重登）。
+  - 未调整：`pack.json` / `wasm.json` 格式、`protocol: 1`、`abi: 1`、包体与单条消息上限以及所有通用宿主能力。
+- **生效版本**：主程序 `3.6.2-beta.2` 之后的发布版本，以及基于新版 `agent2api-wasm-sdk` 构建的 Antigravity WASM 插件（正式发版时补上确切版本号）。
+- **兼容性与迁移**
+  - **既有第三方插件与其他官方插件 100% 向后兼容**，无需任何改动；第三方插件声明 `antigravity.acp.v1` 会被宿主按白名单拒绝。
+  - **新版 Antigravity 插件 + 旧版主程序**：旧主程序不识别 `antigravity.acp.v1`，安装/加载时会被拦下，需先升级主程序再更新插件。存量 Antigravity 账号无需删除重建。
 
 ### 2026-12（3.6.2-beta.2 之后）：社区目录与自定义插件源全面支持三类插件
 

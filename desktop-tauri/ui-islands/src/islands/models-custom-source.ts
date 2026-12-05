@@ -96,7 +96,7 @@ export type ManageModel = {
   upstreamStatus?: 'undeployed' | null
   /** 自定义提供商模型显式指定的协议（空串 / undefined = 跟随提供商默认或模板推导） */
   protocol?: string
-  /** 自定义提供商模型实际生效的协议（chat_completions / responses / anthropic / embeddings / rerank） */
+  /** 自定义提供商模型实际生效的协议（chat_completions / responses / anthropic / gemini / embeddings / rerank） */
   effectiveProtocol?: string
   /** 所属自定义提供商的默认协议 */
   providerProtocol?: string
@@ -171,6 +171,7 @@ export const CUSTOM_PROTOCOL_OPTIONS = [
   { value: 'chat_completions', label: 'OpenAI - Chat Completions', shortLabel: 'Chat Completions' },
   { value: 'responses', label: 'OpenAI - Responses', shortLabel: 'Responses' },
   { value: 'anthropic', label: 'Anthropic - Messages', shortLabel: 'Anthropic Messages' },
+  { value: 'gemini', label: 'Google - Gemini', shortLabel: 'Gemini' },
   { value: 'embeddings', label: 'OpenAI - Embeddings', shortLabel: 'Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)', shortLabel: 'Rerank' },
 ] as const
@@ -188,6 +189,12 @@ export function customProtocolLabel(value: unknown, short = false): string {
   return short ? hit.shortLabel : hit.label
 }
 
+export function geminiVersionedBase(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, '').replace(/\/models$/i, '')
+  if (!trimmed) return ''
+  return /\/(?:v1beta|v1alpha|v1)$/i.test(trimmed) ? trimmed : `${trimmed}/v1beta`
+}
+
 /** 根据 Base URL 与协议拼接实际转发时的完整请求地址预览 */
 export function previewCustomEndpointUrl(baseUrl: unknown, protocol: unknown, urlSuffix: unknown = ''): string {
   const base = String(baseUrl ?? '').trim().replace(/\/+$/, '')
@@ -197,6 +204,10 @@ export function previewCustomEndpointUrl(baseUrl: unknown, protocol: unknown, ur
   if (proto === 'anthropic') {
     const path = base.toLowerCase().endsWith('/v1') ? '/messages' : '/v1/messages'
     return `${base}${path}${suffix}`
+  }
+  if (proto === 'gemini') {
+    const versioned = geminiVersionedBase(base)
+    return versioned ? `${versioned}/models/{model}:generateContent${suffix}` : ''
   }
   if (proto === 'responses') {
     return `${base}/responses${suffix}`
@@ -261,7 +272,7 @@ export function inferPresetModelProtocol(
   const opencode = inferOpencodeGoProtocol(provider, modelId)
   if (opencode) return opencode
   const defaultProtocol = normalizeCustomProtocol(provider.protocol) || 'chat_completions'
-  if (defaultProtocol !== 'anthropic') {
+  if (defaultProtocol !== 'anthropic' && defaultProtocol !== 'gemini') {
     if (looksLikeRerankModel(modelId)) return 'rerank'
     if (looksLikeEmbeddingModel(modelId)) return 'embeddings'
   }

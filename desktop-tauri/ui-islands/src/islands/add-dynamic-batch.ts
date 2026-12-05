@@ -6,7 +6,7 @@ import {
 } from './add-account-bridge'
 import { accountImportNotice } from '../../../ui-shared/account-import-result'
 import {
-  credentialFilePayloadForItem, inspectSoftwareExport,
+  credentialFilePayloadForItem, effectiveCredentialFile, inspectSoftwareExport,
   type CredentialUploadItem,
 } from '../../../ui-shared/plugin-credential-file'
 
@@ -68,7 +68,7 @@ export function buildCredentialAccountPayload({
   exportProxyFields: { proxy?: ProxyPayload }
   remark?: string
 }): Record<string, unknown> {
-  const fileField = method.file?.field
+  const fileField = effectiveCredentialFile(method)?.field
   const fields: Record<string, string> = { ...otherFields }
   if (fileField && item.text !== undefined) {
     fields[fileField] = item.text
@@ -224,10 +224,11 @@ export function resolveBatchImportItems(
   uploads: CredentialUploadItem[],
   fields: Record<string, string>,
 ): { items: CredentialUploadItem[]; pastedExport?: ReturnType<typeof inspectSoftwareExport> } {
-  const fileField = method.file?.field
+  const effective = effectiveCredentialFile(method)
+  const fileField = effective?.field
   const pastedText = !uploads.length && fileField ? (fields[fileField] || '') : ''
   const pastedExport = pastedText ? inspectSoftwareExport(pastedText) : undefined
-  if (method.type !== 'api' || !method.file) return { items: [], pastedExport }
+  if (method.type !== 'api' || !effective) return { items: [], pastedExport }
   if (uploads.length) return { items: uploads, pastedExport }
   if (pastedExport?.kind === 'multi') {
     return {

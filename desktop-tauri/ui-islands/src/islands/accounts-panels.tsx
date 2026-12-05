@@ -1178,13 +1178,26 @@ function UsageReadingCell({ account, entry, feedback }: {
       feedback,
     }
     : null
+  const localActiveClients = Array.isArray(account.localActiveClients)
+    ? account.localActiveClients.map(item => String(item || '').trim()).filter(Boolean)
+    : []
+  const localActiveBadge = localActiveClients.length ? (
+    <Badge
+      variant='success'
+      shape='tag'
+      className='usage-window-current'
+      title={t('本机当前登录账号：{clients}', { clients: localActiveClients.join(' / ') })}
+    >
+      {t('当前账号')}
+    </Badge>
+  ) : null
   const windows = hasReading ? usageWindows(entry, now) : []
   if (windows.length) {
     const detail = creditDetail ? (
       <CreditDetailButton variant='sum' {...creditDetail} feedback={undefined}>{t('积分明细')}</CreditDetailButton>
     ) : null
     return (
-      <UsageWindowsCell entry={entry} rows={windows} updatedAt={usageUpdatedAtOf(account)} now={now} creditDetail={detail} feedback={feedback}>
+      <UsageWindowsCell entry={entry} rows={windows} updatedAt={usageUpdatedAtOf(account)} now={now} creditDetail={detail} topBadge={localActiveBadge} feedback={feedback}>
         {blockedBadge}
         {pendingBadge}
         {tokenSub}
@@ -1204,8 +1217,10 @@ function UsageReadingCell({ account, entry, feedback }: {
           title={summary.title}
           empty={!hasReading}
           noQuota={Boolean(summary.noQuota)}
+          notice={Boolean(entryFailure?.notice)}
           feedback={feedback}
         />
+        {localActiveBadge}
         {blockedBadge}
         {pendingBadge}
         {tokenSub}
@@ -1225,9 +1240,11 @@ function UsageReadingCell({ account, entry, feedback }: {
             title={summary.title}
             empty={!hasReading}
             noQuota={Boolean(summary.noQuota)}
+            notice={Boolean(entryFailure?.notice)}
             feedback={feedback}
           />
         )}
+        {localActiveBadge}
         {blockedBadge}
         {pendingBadge}
         {tokenSub}

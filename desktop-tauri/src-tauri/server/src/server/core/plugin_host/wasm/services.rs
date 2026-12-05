@@ -134,6 +134,12 @@ impl Context {
             "managed_task.create" | "managed_task.observe" | "managed_task.read" | "managed_task.status" | "managed_task.close" => {
                 self.managed_task_service(method, &params).await
             }
+            "agy.acp.status" | "agy.acp.install" | "agy.acp.models" | "agy.acp.usage"
+                | "agy.acp.refresh" | "agy.acp.verify_import"
+                | "agy.acp.login.start" | "agy.acp.login.callback" | "agy.acp.login.cancel"
+                | "agy.acp.chat" => {
+                super::antigravity_acp::invoke(self, method, &params).await
+            }
             "login.desktop.credentials.take" => {
                 self.permission("login.desktop.chatglm.v1")?;
                 self.desktop_import.as_ref().ok_or_else(||
@@ -210,9 +216,13 @@ impl Context {
                 ).to_string());
                 if !self.proxy_selected {
                     self.proxy = match record["proxy"]["state"].as_str() {
-                        Some("failed") => return Err(super::error("账号代理不可用")),
+                        Some("failed") => {
+                            let raw = record["proxy"]["message"].as_str().unwrap_or("");
+                            return Err(account_proxy_unavailable(raw));
+                        }
                         Some("resolved") => record["proxy"]["proxy"].clone(),
-                        Some("static") => script::resolve_proxy(&json!({ "config": record["proxy"]["config"] }))?,
+                        Some("static") => script::resolve_proxy(&json!({ "config": record["proxy"]["config"] }))
+                            .map_err(|error| account_proxy_unavailable(&error.message))?,
                         _ => Value::Null,
                     };
                     if record["proxy"]["state"] == "static" && record["proxy"]["config"]["source"] == "direct" {
@@ -533,6 +543,19 @@ impl Context {
             _ => Err(proto::WireError::with_code("插件请求了未支持的主程序能力", proto::WireError::NO_METHOD)),
         }
     }
+}
+
+fn account_proxy_unavailable(raw: &str) -> proto::WireError {
+    let redacted = super::super::redact_diagnostic(raw.trim());
+    let detail = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    let message = if detail.is_empty() {
+        "账号代理不可用".to_string()
+    } else if detail.starts_with("账号代理不可用") {
+        detail.chars().take(300).collect()
+    } else {
+        format!("账号代理不可用（{}）", detail.chars().take(300).collect::<String>())
+    };
+    proto::WireError::with_code(message, "account_proxy_unavailable")
 }
 
 fn infer_upstream_protocol_from_url(raw: &str) -> Option<&'static str> {

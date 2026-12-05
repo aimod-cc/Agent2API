@@ -253,6 +253,13 @@ export type DynamicLoginMethod = {
   prompts?: DynamicLoginField[]
   fields?: DynamicLoginField[]
   inputs?: DynamicLoginField[]
+  dynamicPrompts?: boolean
+  file?: {
+    field: string
+    accept: string
+    maxBytes: number
+    binary: boolean
+  }
   sms?: SmsConfig
 }
 
@@ -395,7 +402,18 @@ export function createAccountDirect(input: {
   methodIndex: number
   name?: string
   inputs: Record<string, string>
-}): Promise<{ account?: { id?: string; provider?: string }; warning?: string }> {
+  authFileContent?: string
+  authFileB64?: string
+  authFileName?: string
+}): Promise<{
+  account?: { id?: string; provider?: string }
+  warning?: string
+  batch?: boolean
+  added?: number
+  updated?: number
+  skipped?: number
+  failed?: number
+}> {
   return apiCall('/api/accounts', { method: 'POST', body: input })
 }
 
@@ -604,7 +622,7 @@ export function testModelOnline(
     model: string
     account_id?: string
     prompt?: string
-    protocol?: 'chat_completions' | 'responses' | 'anthropic' | 'embeddings' | 'rerank'
+    protocol?: 'chat_completions' | 'responses' | 'anthropic' | 'gemini' | 'embeddings' | 'rerank'
   },
   signal?: AbortSignal,
 ): Promise<ModelTestResponse> {

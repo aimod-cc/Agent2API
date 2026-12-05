@@ -28,10 +28,7 @@ pub(super) fn summary<'a>(members: impl Iterator<Item = &'a Value>, records: &Ha
         let Some(record) = records.get(routing::account_id(account).unwrap_or("")) else { pending += 1; continue; };
         if record.error.is_some() {
             if crate::server::core::usage_query::is_verification_required(record.code.as_deref()) { verification_required += 1; }
-            else if matches!(
-                record.code.as_deref(),
-                Some("usage_not_configured" | "usage_unavailable" | "account_origin_authorization_required" | "account_origin_proxy_unsupported")
-            ) { uncountable += 1; }
+            else if crate::server::core::usage_query::is_usage_notice_code(record.code.as_deref()) { uncountable += 1; }
             else { failed += 1; }
             continue;
         }
@@ -319,12 +316,14 @@ mod tests {
             json!({ "id": "a1", "provider": "antigravity" }),
             json!({ "id": "a2", "provider": "antigravity" }),
             json!({ "id": "a3", "provider": "antigravity" }),
+            json!({ "id": "a4", "provider": "antigravity" }),
         ];
         let mut records = std::collections::HashMap::new();
         for (id, code) in [
             ("a1", "usage_verification_required"),
             ("a2", "antigravity_account_action"),
             ("a3", "antigravity_service_restricted"),
+            ("a4", "antigravity_eligibility"),
         ] {
             records.insert(id.to_string(), crate::server::core::usage_records::UsageRecord {
                 usage: None,
@@ -341,6 +340,7 @@ mod tests {
         }
         let result = super::summary(accounts.iter(), &records, false, 1000, 0);
         assert_eq!(result["verificationRequired"].as_u64(), Some(2));
+        assert_eq!(result["uncountable"].as_u64(), Some(1));
         assert_eq!(result["failed"].as_u64(), Some(1));
     }
 }

@@ -621,6 +621,226 @@
   background: var(--fc-block);
 }
 
+/* ─── 统一凭据粘贴与文件上传控件 ──────────────────────────── */
+
+.fc-sr-only {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fc-cred-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fc-cred-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fc-cred-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fc-text-secondary);
+}
+
+.fc-cred-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fc-cred-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  color: var(--fc-text-secondary);
+  cursor: pointer;
+}
+
+.fc-cred-box {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid var(--fc-inset);
+  background: var(--fc-block);
+  overflow: hidden;
+}
+
+.fc-cred-box:focus-within {
+  border-color: var(--fc-primary);
+}
+
+.fc-cred-box.is-invalid {
+  border-color: var(--fc-warning);
+}
+
+.fc-cred-textarea {
+  width: 100%;
+  min-height: 98px;
+  padding: 10px 12px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--fc-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.fc-cred-textarea.is-concealed {
+  -webkit-text-security: disc;
+}
+
+.fc-cred-textarea.is-concealed::placeholder {
+  -webkit-text-security: none;
+}
+
+.fc-cred-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.fc-cred-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--fc-card);
+}
+
+.fc-cred-file-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fc-cred-file-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fc-cred-file-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-cred-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: var(--fc-success-soft);
+  color: var(--fc-success);
+}
+
+.fc-cred-file-meta {
+  font-size: 11px;
+  color: var(--fc-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-cred-remove {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fc-text-secondary);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fc-cred-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--fc-inset);
+  background: var(--fc-card);
+  flex-wrap: wrap;
+}
+
+.fc-cred-status {
+  flex: 1;
+  min-width: 120px;
+  font-size: 11.5px;
+  color: var(--fc-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-cred-status.is-ok {
+  color: var(--fc-success);
+}
+
+.fc-cred-status.is-warn {
+  color: var(--fc-warning);
+}
+
+.fc-cred-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.fc-cred-bar-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--fc-inset);
+  background: var(--fc-block);
+  color: var(--fc-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fc-cred-bar-btn.is-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--fc-text-secondary);
+}
+
+.fc-cred-error {
+  font-size: 12px;
+  color: var(--fc-danger);
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+
 @keyframes fcSpin {
   to {
     transform: rotate(360deg);

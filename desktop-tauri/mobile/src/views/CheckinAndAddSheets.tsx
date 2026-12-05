@@ -17,6 +17,16 @@ import { formatRelativeTime, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
 import { openExternalUrl } from '../core/servers'
 import { useLoginNoAutoOpen } from '../../../ui-shared/login-browser-prefs'
+import {
+  DEFAULT_CREDENTIAL_ACCEPT,
+  inspectSoftwareExport,
+  isKeyPairPemPrompt,
+  multilineLoginPrompt,
+  NATIVE_TEXT_LIMIT,
+  totalAccountCount,
+  type CredentialUploadItem,
+} from '../../../ui-shared/plugin-credential-analysis'
+import { MobileCredentialField, type MobileCredentialSpec } from './MobileCredentialField'
 import { MobileInteractionPanel } from './MobileInteractionPanel'
 import { MobileSmsLogin } from './MobileSmsLogin'
 import { store, useStore } from '../core/store'
@@ -229,6 +239,7 @@ export function AddAccountSheet({
   const [methodIdx, setMethodIdx] = useState(0)
   const [loadingMethods, setLoadingMethods] = useState(false)
   const [inputs, setInputs] = useState<Record<string, string>>({})
+  const [uploads, setUploads] = useState<CredentialUploadItem[]>([])
   const [accountName, setAccountName] = useState('')
   const [loginFlow, setLoginFlow] = useState<DynamicLoginStart | null>(null)
   const [smsFlow, setSmsFlow] = useState('')
@@ -272,6 +283,7 @@ export function AddAccountSheet({
         setMethods(list)
         setMethodIdx(0)
         setInputs({})
+        setUploads([])
       })
       .catch(() => {
         setMethods([])
@@ -323,6 +335,34 @@ export function AddAccountSheet({
   const methodUnavailableReason = currentMethod?.unavailableReason
     || (isDesktopMethod ? t('此登录方式需在电脑桌面端本机读取，手机端暂不支持') : '')
 
+  const primaryCredential: MobileCredentialSpec | undefined = (() => {
+    if (currentMethod?.file) {
+      return { ...currentMethod.file, declared: true }
+    }
+    if (methodKind !== 'api' || currentMethod?.dynamicPrompts) return undefined
+    const candidate = rawPrompts.find(field => {
+      if (field.when) return false
+      const key = field.key || field.name || ''
+      if (!key) return false
+      const promptType = field.type === 'select' ? 'select' : 'text'
+      const probe = { key, type: promptType as 'text' | 'select', label: field.label || key, placeholder: field.placeholder }
+      return multilineLoginPrompt(probe) && !isKeyPairPemPrompt(probe)
+    })
+    if (!candidate) return undefined
+    const key = candidate.key || candidate.name || ''
+    return {
+      field: key,
+      accept: DEFAULT_CREDENTIAL_ACCEPT,
+      maxBytes: NATIVE_TEXT_LIMIT,
+      binary: false,
+      declared: false,
+    }
+  })()
+  const primaryText = primaryCredential ? (inputs[primaryCredential.field] || '') : ''
+  const pastedExport = !uploads.length && primaryCredential ? inspectSoftwareExport(primaryText) : undefined
+  const isMultiImport = uploads.length > 1 || uploads.some(item => item.exportKind === 'multi') || pastedExport?.kind === 'multi'
+  const plannedAccountCount = primaryCredential ? totalAccountCount(uploads, primaryText) : 0
+
   const handleStartOAuth = async () => {
     if (busy || methodUnavailableReason) return
     setBusy(true)
@@ -363,11 +403,99 @@ export function AddAccountSheet({
         if (inputs[key] !== undefined) payloadInputs[key] = inputs[key]
         else if (field.defaultValue !== undefined) payloadInputs[key] = field.defaultValue
       }
+
+      const buildFileFields = (
+        item: CredentialUploadItem | undefined,
+        fieldsMap: Record<string, string>,
+      ): { authFileContent?: string; authFileB64?: string; authFileName?: string } => {
+        if (!primaryCredential) return {}
+        if (item?.base64 && primaryCredential.binary) {
+          return { authFileB64: item.base64, authFileName: item.name }
+        }
+        if (item?.exportKind && item.text !== undefined) {
+          return item.name ? { authFileContent: item.text, authFileName: item.name } : { authFileContent: item.text }
+        }
+        const hasExtra = Object.entries(fieldsMap).some(
+          ([k, v]) => k !== primaryCredential.field && k !== 'name' && v.trim(),
+        )
+        if (hasExtra) return {}
+        if (item?.text !== undefined) {
+          if (!primaryCredential.declared) return {}
+          return item.name ? { authFileContent: item.text, authFileName: item.name } : { authFileContent: item.text }
+        }
+        const pasted = fieldsMap[primaryCredential.field]
+        if (pasted && inspectSoftwareExport(pasted)) {
+          return { authFileContent: pasted }
+        }
+        return {}
+      }
+
+      const batchItems: CredentialUploadItem[] = uploads.length > 0
+        ? uploads
+        : (pastedExport?.kind === 'multi' && primaryCredential
+            ? [{ id: 'paste', name: '', size: primaryText.length, text: primaryText, exportKind: 'multi', accountCount: pastedExport.accountCount }]
+            : [])
+
+      if (batchItems.length > 1 || batchItems.some(item => item.exportKind === 'multi')) {
+        let okCount = 0
+        let failCount = 0
+        const failedIds = new Set<string>()
+        let firstError = ''
+        for (const item of batchItems) {
+          const itemInputs: Record<string, string> = { ...payloadInputs }
+          if (primaryCredential && item.text !== undefined) {
+            itemInputs[primaryCredential.field] = item.text
+          }
+          try {
+            const res = await createAccountDirect({
+              provider: selectedProvider,
+              methodIndex,
+              inputs: itemInputs,
+              ...buildFileFields(item, itemInputs),
+            })
+            if (res?.batch) {
+              const imported = (res.added ?? 0) + (res.updated ?? 0)
+              okCount += imported
+              failCount += res.failed ?? 0
+              if (imported === 0 && (res.failed ?? 0) > 0) failedIds.add(item.id)
+            } else {
+              okCount += 1
+            }
+          } catch (err) {
+            failCount += 1
+            failedIds.add(item.id)
+            if (!firstError) firstError = err instanceof Error ? err.message : t('添加账号失败')
+          }
+        }
+        void store.refresh(true)
+        if (okCount > 0 && failCount === 0) {
+          store.toast(t('账号添加成功'), 'success')
+          onClose()
+          return
+        }
+        if (okCount > 0) {
+          const remaining = uploads.filter(item => failedIds.has(item.id))
+          setUploads(remaining)
+          store.toast(
+            t('已导入 {ok} 个账号，{fail} 项失败', { ok: okCount, fail: failCount }),
+            'danger',
+          )
+          return
+        }
+        store.toast(firstError || t('添加账号失败'), 'danger')
+        return
+      }
+
+      const singleItem = uploads[0]
+      if (singleItem && primaryCredential && singleItem.text !== undefined) {
+        payloadInputs[primaryCredential.field] = singleItem.text
+      }
       await createAccountDirect({
         provider: selectedProvider,
         methodIndex,
         name: accountName.trim() || undefined,
         inputs: payloadInputs,
+        ...buildFileFields(singleItem, payloadInputs),
       })
       store.toast(t('账号添加成功'), 'success')
       void store.refresh(true)
@@ -443,6 +571,7 @@ export function AddAccountSheet({
                   if (idx === methodIdx) return
                   cancelActiveFlow()
                   setMethodIdx(idx)
+                  setUploads([])
                   setStatusMsg('')
                 }}
               >
@@ -472,13 +601,15 @@ export function AddAccountSheet({
               </div>
             ) : null}
 
-            <input
-              type='text'
-              className='fc-input'
-              value={accountName}
-              onChange={e => setAccountName(e.target.value)}
-              placeholder={t('备注名称（选填）')}
-            />
+            {!isMultiImport ? (
+              <input
+                type='text'
+                className='fc-input'
+                value={accountName}
+                onChange={e => setAccountName(e.target.value)}
+                placeholder={t('备注名称（选填）')}
+              />
+            ) : null}
 
             {isSmsMethod && currentMethod?.sms ? (
               <MobileSmsLogin
@@ -525,6 +656,53 @@ export function AddAccountSheet({
                           onClose={() => setSelectFieldOpen('')}
                         />
                       </div>
+                    )
+                  }
+                  const promptType = field.type === 'select' ? 'select' : 'text'
+                  const probe = {
+                    key,
+                    type: promptType as 'text' | 'select',
+                    label: field.label || key,
+                    placeholder: field.placeholder,
+                  }
+                  if (primaryCredential && primaryCredential.field === key) {
+                    return (
+                      <MobileCredentialField
+                        key={`${selectedProvider}:${methodIdx}:${key}`}
+                        label={field.label || key}
+                        placeholder={field.placeholder}
+                        spec={primaryCredential}
+                        secret={field.secret !== false}
+                        multiple
+                        resetKey={`${selectedProvider}:${methodIdx}`}
+                        value={val}
+                        uploads={uploads}
+                        disabled={busy || Boolean(methodUnavailableReason)}
+                        onChange={next => setInputs(prev => ({ ...prev, [key]: next }))}
+                        onUploads={setUploads}
+                      />
+                    )
+                  }
+                  if (multilineLoginPrompt(probe)) {
+                    return (
+                      <MobileCredentialField
+                        key={`${selectedProvider}:${methodIdx}:${key}`}
+                        label={field.label || key}
+                        placeholder={field.placeholder}
+                        spec={{
+                          field: key,
+                          accept: isKeyPairPemPrompt(probe) ? '.pem,.key,.pub,.txt' : '.json,.info,.txt',
+                          maxBytes: NATIVE_TEXT_LIMIT,
+                          binary: false,
+                          declared: false,
+                        }}
+                        secret={field.secret !== false}
+                        multiple={false}
+                        resetKey={`${selectedProvider}:${methodIdx}`}
+                        value={val}
+                        disabled={busy || Boolean(methodUnavailableReason)}
+                        onChange={next => setInputs(prev => ({ ...prev, [key]: next }))}
+                      />
                     )
                   }
                   return (
@@ -591,7 +769,13 @@ export function AddAccountSheet({
                     onClick={handleDirectSubmit}
                   >
                     <GlyphIcon name='check' size={16} />
-                    <span>{busy ? t('提交中…') : t('保存并添加账号')}</span>
+                    <span>
+                      {busy
+                        ? t('提交中…')
+                        : plannedAccountCount > 1
+                          ? t('批量导入 {count} 个账号', { count: plannedAccountCount })
+                          : t('保存并添加账号')}
+                    </span>
                   </button>
                 )}
               </>

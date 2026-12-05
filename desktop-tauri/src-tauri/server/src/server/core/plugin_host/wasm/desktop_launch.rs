@@ -7,7 +7,7 @@ pub(crate) mod proxy;
 pub(crate) mod recovery;
 mod secret;
 mod storage;
-mod windows;
+pub(super) mod windows;
 pub(crate) use secret::Secret;
 
 pub(crate) use operations::{cancel, confirm, prepare, retry_start, status, restore, settings, configure};

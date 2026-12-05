@@ -29,8 +29,8 @@ export function ConnectionBanner() {
   const starting = banner.kind === 'starting'
   const reason = banner.kind === 'failed' ? banner.reason.trim() : ''
   const message = reason
-    ? t('未连上后端（{reason}），正在等待连接…', { reason })
-    : t('未连上后端，正在等待连接…')
+    ? t('未连接上服务器（{reason}），正在等待连接…', { reason })
+    : t('未连接上服务器，正在等待连接…')
 
   return (
     <div

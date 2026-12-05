@@ -34,6 +34,7 @@ pub mod antigravity_stream;
 pub mod chatglm_stream;
 pub mod ai_sdk_ndjson;
 pub mod freeform;
+pub mod gemini;
 pub mod history;
 pub mod native;
 pub mod native_tool;

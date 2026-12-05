@@ -115,6 +115,54 @@ fn read(caller: &mut Caller<'_, State>, pointer: i32, length: i32) -> wasmtime::
     Ok(data.to_vec())
 }
 
+/// 仅由原真实对话的下游鉴权头派生按提供商域隔离的调用方摘要；
+/// 清除 JSON 自报值，且只写入十六进制摘要，不暴露原始凭据或授予许可。
+fn caller_digest_spec(provider: &str) -> Option<(&'static str, &'static [u8])> {
+    match provider {
+        "raccoon" => Some(("raccoonCaller", b"agent2api:raccoon-caller:v1")),
+        "workbuddy" => Some(("workbuddyCaller", b"agent2api:workbuddy-caller:v1")),
+        "workbuddy-intl" => Some(("workbuddyIntlCaller", b"agent2api:workbuddy-intl-caller:v1")),
+        "antigravity" => Some(("antigravityCaller", b"agent2api:antigravity-caller:v1")),
+        "trae" => Some(("traeCaller", b"agent2api:trae-caller:v1")),
+        _ => None,
+    }
+}
+
+fn sanitize_params(provider: &str, method: &str, trusted_conversation: bool, params: &mut Value) {
+    let Some(map) = params.as_object_mut() else { return };
+    for key in ["proxy", "proxy_override", "plugin_trace", "client_stream"] { map.remove(key); }
+    if let Some((field, salt)) = caller_digest_spec(provider) {
+        map.remove(field);
+        if method == proto::methods::gateway::CONVERSATION && trusted_conversation {
+            use sha2::{Digest, Sha256};
+            let mut caller = Sha256::new();
+            caller.update(salt);
+            let mut present = false;
+            if let Some(headers) = map.get("headers").and_then(Value::as_object) {
+                for name in ["authorization", "x-api-key", "api-key"] {
+                    if let Some(value) = headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
+                        .and_then(|(_, value)| value.as_str()).filter(|value| !value.is_empty()) {
+                        caller.update((name.len() as u64).to_be_bytes());
+                        caller.update(name.as_bytes());
+                        caller.update((value.len() as u64).to_be_bytes());
+                        caller.update(value.as_bytes());
+                        present = true;
+                    }
+                }
+            }
+            if present { map.insert(field.into(), json!(format!("{:x}", caller.finalize()))); }
+        }
+    }
+    if let Some(payload) = map.get_mut("payload").and_then(Value::as_object_mut) { payload.remove("proxy"); }
+    if let Some(payload) = map.get_mut("source").and_then(|source| source.get_mut("payload")).and_then(Value::as_object_mut) {
+        payload.remove("proxy");
+    }
+    if let Some(headers) = map.get_mut("headers").and_then(Value::as_object_mut) {
+        headers.retain(|name, _| !matches!(name.to_ascii_lowercase().as_str(),
+            "authorization" | "x-api-key" | "api-key" | "cookie" | "proxy-authorization"));
+    }
+}
+
 impl Runtime {
     pub async fn load(path: std::path::PathBuf, shared: Arc<Shared>) -> Result<Arc<Self>, String> {
         let (module, module_digest) = super::compilation::load(path, &shared.cancel).await?;
@@ -289,7 +337,10 @@ impl Runtime {
         let call_deadline = crate::server::core::usage_query::account_query_deadline(&self.shared.options.provider, &account)
             .map_or(tokio::time::Instant::now() + timeout, |deadline| deadline.min(tokio::time::Instant::now() + timeout));
         let query_reserved = !interactive && super::query_queue::reserved(&self.shared, &account, method)?;
-        let diagnostics = super::diagnostics::Invocation::new(&self.shared.options.provider, method, &self.module_digest, usage_query);
+        let account_name = if account.is_empty() { None } else { self.shared.callbacks.account_name(&account) };
+        let diagnostics = super::diagnostics::Invocation::new(
+            &self.shared.options.provider, method, &self.module_digest, usage_query, &account, account_name,
+        );
         // 面包屑：wasm 调用是栈溢出高危区（debug 构建下加载/执行插件曾把默认
         // 2 MiB 栈打穿，见 `server::lib::worker_stack_bytes`）。万一崩在这里，
         // 控制台最后一行就是「哪个 provider 的哪个方法」。
@@ -397,6 +448,9 @@ impl Runtime {
                     (context, params)
                 }
             };
+            if !context.account.is_empty() {
+                diagnostics.set_account(&context.account, self.shared.callbacks.account_name(&context.account));
+            }
             if method != proto::methods::gateway::INIT && params["provider"].as_str() != Some(self.shared.options.provider.as_str()) {
                 return Err(proto::WireError::with_code("调用不属于当前插件提供商", "forbidden"));
             }
@@ -434,109 +488,7 @@ impl Runtime {
             if let Some(call) = &context.checkin_call { call.observe_context(&context)?; }
             let mut params = params;
             if context.supplied_cookie_file.is_some() { params["source"]["content"] = Value::Null; }
-            if let Some(map) = params.as_object_mut() {
-                for key in ["proxy", "proxy_override", "plugin_trace", "client_stream"] { map.remove(key); }
-                if self.shared.options.provider == "raccoon" {
-                    // 只由原真实对话的下游鉴权头派生关联摘要；不接受JSON自报，不导出Key或授予权限。
-                    map.remove("raccoonCaller");
-                    if method == proto::methods::gateway::CONVERSATION && context.conversation.is_some() {
-                        use sha2::{Digest, Sha256};
-                        let mut caller = Sha256::new();
-                        caller.update(b"agent2api:raccoon-caller:v1");
-                        let mut present = false;
-                        if let Some(headers) = map.get("headers").and_then(Value::as_object) {
-                            for name in ["authorization", "x-api-key", "api-key"] {
-                                if let Some(value) = headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
-                                    .and_then(|(_, value)| value.as_str()).filter(|value| !value.is_empty()) {
-                                    caller.update((name.len() as u64).to_be_bytes());
-                                    caller.update(name.as_bytes());
-                                    caller.update((value.len() as u64).to_be_bytes());
-                                    caller.update(value.as_bytes());
-                                    present = true;
-                                }
-                            }
-                        }
-                        if present { map.insert("raccoonCaller".into(), json!(format!("{:x}", caller.finalize()))); }
-                    }
-                }
-                if self.shared.options.provider == "workbuddy-intl" {
-                    // 只给原真实对话提供调用方关联摘要；清除自报值，不输出鉴权头或授予新许可。
-                    map.remove("workbuddyIntlCaller");
-                    if method == proto::methods::gateway::CONVERSATION && context.conversation.is_some() {
-                        use sha2::{Digest, Sha256};
-                        let mut caller = Sha256::new();
-                        caller.update(b"agent2api:workbuddy-intl-caller:v1");
-                        let mut present = false;
-                        if let Some(headers) = map.get("headers").and_then(Value::as_object) {
-                            for name in ["authorization", "x-api-key", "api-key"] {
-                                if let Some(value) = headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
-                                    .and_then(|(_, value)| value.as_str()).filter(|value| !value.is_empty()) {
-                                    caller.update((name.len() as u64).to_be_bytes());
-                                    caller.update(name.as_bytes());
-                                    caller.update((value.len() as u64).to_be_bytes());
-                                    caller.update(value.as_bytes());
-                                    present = true;
-                                }
-                            }
-                        }
-                        if present { map.insert("workbuddyIntlCaller".into(), json!(format!("{:x}", caller.finalize()))); }
-                    }
-                }
-                if self.shared.options.provider == "antigravity" {
-                    // 仅原真实对话的鉴权头派生缓存隔离摘要；清除自报值，不输出凭据或授予许可。
-                    map.remove("antigravityCaller");
-                    if method == proto::methods::gateway::CONVERSATION && context.conversation.is_some() {
-                        use sha2::{Digest, Sha256};
-                        let mut caller = Sha256::new();
-                        caller.update(b"agent2api:antigravity-caller:v1");
-                        let mut present = false;
-                        if let Some(headers) = map.get("headers").and_then(Value::as_object) {
-                            for name in ["authorization", "x-api-key", "api-key"] {
-                                if let Some(value) = headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
-                                    .and_then(|(_, value)| value.as_str()).filter(|value| !value.is_empty()) {
-                                    caller.update((name.len() as u64).to_be_bytes());
-                                    caller.update(name.as_bytes());
-                                    caller.update((value.len() as u64).to_be_bytes());
-                                    caller.update(value.as_bytes());
-                                    present = true;
-                                }
-                            }
-                        }
-                        if present { map.insert("antigravityCaller".into(), json!(format!("{:x}", caller.finalize()))); }
-                    }
-                }
-                if self.shared.options.provider == "trae" {
-                    // 只在原真实对话中派生调用者关联摘要；不输出鉴权头或把输入当作许可。
-                    map.remove("traeCaller");
-                    if method == proto::methods::gateway::CONVERSATION && context.conversation.is_some() {
-                        use sha2::{Digest, Sha256};
-                        let mut caller = Sha256::new();
-                        caller.update(b"agent2api:trae-caller:v1");
-                        let mut present = false;
-                        if let Some(headers) = map.get("headers").and_then(Value::as_object) {
-                            for name in ["authorization", "x-api-key", "api-key"] {
-                                if let Some(value) = headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
-                                    .and_then(|(_, value)| value.as_str()).filter(|value| !value.is_empty()) {
-                                    caller.update((name.len() as u64).to_be_bytes());
-                                    caller.update(name.as_bytes());
-                                    caller.update((value.len() as u64).to_be_bytes());
-                                    caller.update(value.as_bytes());
-                                    present = true;
-                                }
-                            }
-                        }
-                        if present { map.insert("traeCaller".into(), json!(format!("{:x}", caller.finalize()))); }
-                    }
-                }
-                if let Some(payload) = map.get_mut("payload").and_then(Value::as_object_mut) { payload.remove("proxy"); }
-                if let Some(payload) = map.get_mut("source").and_then(|source| source.get_mut("payload")).and_then(Value::as_object_mut) {
-                    payload.remove("proxy");
-                }
-                if let Some(headers) = map.get_mut("headers").and_then(Value::as_object_mut) {
-                    headers.retain(|name, _| !matches!(name.to_ascii_lowercase().as_str(),
-                        "authorization" | "x-api-key" | "api-key" | "cookie" | "proxy-authorization"));
-                }
-            }
+            sanitize_params(&self.shared.options.provider, method, context.conversation.is_some(), &mut params);
             // 先序列化入站消息：实例内存上限、计算额度与超限判断都以真实字节数为准。
             let bytes = serde_json::to_vec(&Envelope { method, params: &params })
                 .map_err(|_| super::error("Wasm 输入消息序列化失败"))?;
@@ -672,5 +624,97 @@ impl Runtime {
         let data = memory.data(&*store).get(pointer..pointer.checked_add(length).ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?)
             .ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?;
         serde_json::from_slice(data).map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_params;
+    use agent2api_provider_protocol as proto;
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+
+    fn expected_digest(salt: &[u8], pairs: &[(&str, &str)]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(salt);
+        for (name, value) in pairs {
+            hasher.update((name.len() as u64).to_be_bytes());
+            hasher.update(name.as_bytes());
+            hasher.update((value.len() as u64).to_be_bytes());
+            hasher.update(value.as_bytes());
+        }
+        format!("{:x}", hasher.finalize())
+    }
+
+    #[test]
+    fn workbuddy_conversation_injects_caller_digest_and_strips_auth_headers() {
+        let base = json!({
+            "provider": "workbuddy",
+            "workbuddyCaller": "spoofed-value",
+            "headers": {
+                "Authorization": "Bearer sk-caller-a",
+                "X-API-Key": "key-123",
+                "Cookie": "sid=secret",
+                "X-Custom": "keep-me"
+            }
+        });
+        let mut cn = base.clone();
+        sanitize_params("workbuddy", proto::methods::gateway::CONVERSATION, true, &mut cn);
+
+        let expected = expected_digest(
+            b"agent2api:workbuddy-caller:v1",
+            &[("authorization", "Bearer sk-caller-a"), ("x-api-key", "key-123")],
+        );
+        let digest = cn["workbuddyCaller"].as_str().expect("workbuddyCaller should be injected");
+        assert_eq!(digest, expected);
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+
+        let headers = cn["headers"].as_object().expect("headers object");
+        assert!(!headers.contains_key("Authorization"));
+        assert!(!headers.contains_key("X-API-Key"));
+        assert!(!headers.contains_key("Cookie"));
+        assert_eq!(headers.get("X-Custom").and_then(|v| v.as_str()), Some("keep-me"));
+
+        // 同鉴权头在 CN 与 Intl 下必须域隔离，不可碰撞。
+        let mut intl = base;
+        intl["provider"] = json!("workbuddy-intl");
+        sanitize_params("workbuddy-intl", proto::methods::gateway::CONVERSATION, true, &mut intl);
+        let intl_digest = intl["workbuddyIntlCaller"].as_str().expect("workbuddyIntlCaller should be injected");
+        assert_eq!(
+            intl_digest,
+            expected_digest(
+                b"agent2api:workbuddy-intl-caller:v1",
+                &[("authorization", "Bearer sk-caller-a"), ("x-api-key", "key-123")],
+            ),
+        );
+        assert_ne!(digest, intl_digest);
+    }
+
+    #[test]
+    fn workbuddy_rejects_spoofed_caller_without_trusted_conversation_or_auth() {
+        let mut non_conv = json!({
+            "workbuddyCaller": "spoofed",
+            "headers": { "authorization": "Bearer sk-caller-a" }
+        });
+        sanitize_params("workbuddy", proto::methods::gateway::USAGE_QUERY, true, &mut non_conv);
+        assert!(non_conv.get("workbuddyCaller").is_none());
+        assert!(non_conv["headers"].as_object().unwrap().is_empty());
+
+        let mut untrusted = json!({
+            "workbuddyCaller": "spoofed",
+            "headers": { "authorization": "Bearer sk-caller-a" }
+        });
+        sanitize_params("workbuddy", proto::methods::gateway::CONVERSATION, false, &mut untrusted);
+        assert!(untrusted.get("workbuddyCaller").is_none());
+        assert!(untrusted["headers"].as_object().unwrap().is_empty());
+
+        let mut empty_auth = json!({
+            "workbuddyCaller": "spoofed",
+            "headers": { "authorization": "", "x-custom": "ok" }
+        });
+        sanitize_params("workbuddy", proto::methods::gateway::CONVERSATION, true, &mut empty_auth);
+        assert!(empty_auth.get("workbuddyCaller").is_none());
+        assert_eq!(empty_auth["headers"].as_object().unwrap().len(), 1);
     }
 }

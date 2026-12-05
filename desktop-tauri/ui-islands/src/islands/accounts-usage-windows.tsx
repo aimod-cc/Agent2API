@@ -318,12 +318,13 @@ function groupTitleFor(groupName: string, models: ModelQuotaReading[]): string |
   return `${t('{group}（{count} 个模型）', { group: groupName, count: matched.length })}\n${list}`
 }
 
-export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditDetail, feedback, children }: {
+export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditDetail, topBadge, feedback, children }: {
   entry: UsageEntry
   rows: UsageWindowReading[]
   updatedAt: number
   now?: number
   creditDetail?: React.ReactNode
+  topBadge?: React.ReactNode
   feedback?: UsageFeedbackState
   children?: React.ReactNode
 }) {
@@ -478,6 +479,7 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
           <span className='usage-window-top'>
             {planName ? <Badge variant={isFreePlan(planName) ? 'secondary' : 'brand'} shape='tag'
               className='usage-window-plan' title={planName}>{planBadgeLabel(planName)}</Badge> : null}
+            {topBadge}
             {topStatusNode}
           </span>
           <div className={cn(

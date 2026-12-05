@@ -164,11 +164,12 @@ pub fn looks_like_task_plugin_zip(bytes: &[u8]) -> bool {
             if script_count > 1 {
                 return false;
             }
-            let mut text = String::new();
-            if file.take(16 * 1024).read_to_string(&mut text).is_err() {
+            // 仅截取前 16 KB 嗅探头部标记；按字节读取并宽松转码，避免截断点落在多字节 UTF-8 字符中间误判。
+            let mut head = Vec::new();
+            if file.take(16 * 1024).read_to_end(&mut head).is_err() {
                 return false;
             }
-            script_preview = Some(text);
+            script_preview = Some(String::from_utf8_lossy(&head).into_owned());
         }
     }
     if let Some(raw) = pack_json_raw {
@@ -747,6 +748,37 @@ export async function onSchedule() { return { level: "success", message: "ok" };
         assert_eq!(preview["sha256"].as_str().map(str::len), Some(64));
 
         let script_only = make_zip(&[("script.js", SAMPLE_SCRIPT)]);
+        assert!(looks_like_task_plugin_zip(&script_only));
+        assert!(prepare_zip_bytes(&script_only, None, None).is_ok());
+    }
+
+    #[test]
+    fn recognizes_task_plugin_zip_when_utf8_char_crosses_16k_boundary() {
+        let mut padded = SAMPLE_SCRIPT.to_string();
+        let target_before_cjk = 16 * 1024 - 1;
+        let filler = "// padding line for 16k utf8 boundary test\n";
+        while padded.len() + filler.len() + 2 <= target_before_cjk {
+            padded.push_str(filler);
+        }
+        padded.push_str("//");
+        while padded.len() < target_before_cjk {
+            padded.push('a');
+        }
+        assert_eq!(padded.len(), 16 * 1024 - 1);
+        padded.push_str("中文跨边界注释\n");
+        assert!(std::str::from_utf8(&padded.as_bytes()[..16 * 1024]).is_err());
+
+        let with_manifest = make_zip(&[
+            (
+                "pack.json",
+                r#"{"id":"demo-task-plugin","name":"示例定时插件","version":"1.2.3","category":"scheduled_task","target":"task-script","entry":"script.js"}"#,
+            ),
+            ("script.js", &padded),
+        ]);
+        assert!(looks_like_task_plugin_zip(&with_manifest));
+        assert!(prepare_zip_bytes(&with_manifest, Some("demo-task-plugin"), Some("1.2.3")).is_ok());
+
+        let script_only = make_zip(&[("script.js", &padded)]);
         assert!(looks_like_task_plugin_zip(&script_only));
         assert!(prepare_zip_bytes(&script_only, None, None).is_ok());
     }

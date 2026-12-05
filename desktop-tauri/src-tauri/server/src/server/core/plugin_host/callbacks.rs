@@ -14,6 +14,11 @@ pub trait GatewayCallbacks: Send + Sync + 'static {
         None
     }
 
+    /// 只返回账号的公开展示名，供诊断日志标注；不读取凭证。
+    fn account_name(&self, _account: &str) -> Option<String> {
+        None
+    }
+
     /// 网关安装清单授予的包范围；默认不授予任何 provider。
     /// 清单范围不能由回调 params 中的 provider/owner 扩大。
     fn provider_allowed(&self, _provider: &str) -> bool {

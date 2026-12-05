@@ -49,6 +49,14 @@ fn has_output(frame: &Value) -> bool {
     if frame.get("content").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
         || frame.get("output").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
     { return true; }
+    if frame.get("candidates").and_then(Value::as_array).into_iter().flatten().any(|candidate| {
+        candidate.pointer("/content/parts").and_then(Value::as_array).is_some_and(|parts| !parts.is_empty())
+            || candidate
+                .get("finishReason")
+                .or_else(|| candidate.get("finish_reason"))
+                .and_then(Value::as_str)
+                .is_some_and(|reason| !reason.trim().is_empty())
+    }) { return true; }
     frame.get("choices").and_then(Value::as_array).into_iter().flatten().any(|choice| {
         let delta = choice.get("delta").or_else(|| choice.get("message")).unwrap_or(choice);
         ["content", "reasoning_content", "reasoning", "tool_calls", "function_call", "text"].iter().any(|key|

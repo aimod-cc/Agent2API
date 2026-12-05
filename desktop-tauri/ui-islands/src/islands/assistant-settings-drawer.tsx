@@ -18,12 +18,6 @@ import {
   DialogHeader,
   DialogTitle,
   Label,
-  Sheet,
-  SheetBody,
-  SheetContent,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
   Switch,
   Textarea,
   cn,
@@ -127,15 +121,15 @@ export const AssistantSettingsDrawer = React.memo(function AssistantSettingsDraw
 
   return (
     <>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side='right' className='asst-drawer w-[min(396px,94vw)] max-w-none'>
-          <SheetHeader className='asst-drawer-head'>
-            <SheetTitle>{t('助手设置')}</SheetTitle>
-          </SheetHeader>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className='asst-drawer h-[min(520px,calc(100dvh-48px))] w-[min(560px,calc(100vw-32px))] max-w-none text-foreground'>
+          <DialogHeader className='asst-drawer-head shrink-0'>
+            <DialogTitle>{t('助手设置')}</DialogTitle>
+          </DialogHeader>
 
           {open ? (
             <>
-              <SheetBody className='asst-drawer-body'>
+              <DialogBody className='asst-drawer-body min-h-0 flex-1 [scrollbar-gutter:stable]'>
                 <Section title={t('默认行为')} sub={t('新建对话时使用')}>
                   {apiKeyField}
                   <div className='asst-field'>
@@ -295,22 +289,22 @@ export const AssistantSettingsDrawer = React.memo(function AssistantSettingsDraw
                     </div>
                   ))}
                 </Section>
-              </SheetBody>
+              </DialogBody>
 
-              <SheetFooter className='asst-drawer-foot'>
+              <DialogFooter className='asst-drawer-foot shrink-0'>
                 <span className={cn('asst-hint', failed && 'bad')}>
                   {failed && status ? status : t('会话里的选择优先于这里的默认值')}
                 </span>
                 <span className='spacer' />
                 <Button size='sm' onClick={() => onOpenChange(false)}>{t('完成')}</Button>
-              </SheetFooter>
+              </DialogFooter>
             </>
           ) : null}
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-        <DialogContent className='w-[min(680px,calc(100vw-48px))]'>
+        <DialogContent overlayForceRender className='w-[min(680px,calc(100vw-48px))]'>
           <DialogHeader><DialogTitle>{t('编辑系统提示词')}</DialogTitle></DialogHeader>
           <DialogBody>
             <p className='hint'>

@@ -41,6 +41,66 @@ pub fn authenticate(headers: &HeaderMap, client: &str) -> Result<ModelAccess, Ga
             .and_then(|value| value.to_str().ok())
             .map(crate::server::http::strip_bearer_prefix)
     };
+    verify_presented_key(presented, client)
+}
+
+/// `/v1beta/*` 专用只读鉴权：按 `x-goog-api-key` → `x-api-key` → `Bearer` → `?key=` 顺序提取，
+/// 严格 fail-closed，绝不回落面板会话；且 `?key=` 仅限 `/v1beta/*`。
+pub fn authenticate_gemini(
+    headers: &HeaderMap,
+    query: Option<&str>,
+    client: &str,
+) -> Result<ModelAccess, GatewayError> {
+    let owned = extract_gemini_key(headers, query);
+    verify_presented_key(owned.as_deref(), client)
+}
+
+/// `/v1beta/*` 真实生成调用鉴权：校验 Key 有效并预占该 Key 的用量限额。
+pub fn authenticate_gemini_call(
+    headers: &HeaderMap,
+    query: Option<&str>,
+    client: &str,
+) -> Result<ModelAccess, GatewayError> {
+    let mut access = authenticate_gemini(headers, query, client)?;
+    access.usage_lease = check_usage_limit(access.scope.as_ref())?;
+    Ok(access)
+}
+
+/// 判断 `/v1beta/models` 探测请求是否显式携带了任意 Gemini 认证凭证。
+pub fn has_gemini_credential(headers: &HeaderMap, query: Option<&str>) -> bool {
+    headers.contains_key("x-goog-api-key")
+        || headers.contains_key("x-api-key")
+        || headers.contains_key(axum::http::header::AUTHORIZATION)
+        || query_key_param(query).is_some()
+}
+
+fn extract_gemini_key(headers: &HeaderMap, query: Option<&str>) -> Option<String> {
+    if let Some(value) = headers.get("x-goog-api-key") {
+        return value.to_str().ok().map(|text| text.trim().to_string());
+    }
+    if let Some(value) = headers.get("x-api-key") {
+        return value.to_str().ok().map(|text| text.trim().to_string());
+    }
+    if let Some(value) = headers.get(axum::http::header::AUTHORIZATION) {
+        return value
+            .to_str()
+            .ok()
+            .map(|text| crate::server::http::strip_bearer_prefix(text).trim().to_string());
+    }
+    query_key_param(query)
+}
+
+fn query_key_param(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        if k == "key" {
+            return Some(v.trim().to_string());
+        }
+    }
+    None
+}
+
+fn verify_presented_key(presented: Option<&str>, client: &str) -> Result<ModelAccess, GatewayError> {
     let key = presented.filter(|key| !key.is_empty()).ok_or_else(|| {
         GatewayError::with_status(401, "模型调用必须选择并携带 API Key，请先在「网关 Key」页创建并启用一把 Key")
             .with_code("model_api_key_required")

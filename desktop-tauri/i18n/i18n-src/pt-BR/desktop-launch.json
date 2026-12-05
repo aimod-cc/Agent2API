@@ -356,5 +356,19 @@
   "需要恢复原凭证": "É necessário restaurar as credenciais originais",
   "非直连链式代理不支持带入客户端启动，请关闭代理开关或改用普通 HTTP 代理": "Proxies em cadeia não diretos não são compatíveis para iniciar o cliente. Desative o proxy ou use um proxy HTTP comum",
   "；备份状态保存失败：{error}": "; falha ao salvar o estado do backup: {error}",
-  "；恢复原凭证失败：{error}": "; falha ao restaurar as credenciais originais: {error}"
+  "；恢复原凭证失败：{error}": "; falha ao restaurar as credenciais originais: {error}",
+  "操作方式": "Modo de ação",
+  "更换凭证并重启": "Trocar credenciais e reiniciar",
+  "仅更换凭证": "Apenas trocar credenciais",
+  "仅重启": "Apenas reiniciar",
+  "仅替换本机客户端的登录凭证，不关闭也不重启客户端": "Substitui apenas as credenciais de login do cliente local, sem fechar nem reiniciar",
+  "仅重启本机客户端，不修改登录凭证": "Reinicia apenas o cliente local sem alterar nenhuma credencial de login",
+  "确认后仅备份并替换上述登录凭证，不会关闭或重启客户端；不会改变反代优先级": "Após confirmar, apenas faz backup e substitui as credenciais acima sem fechar ou reiniciar o cliente. A prioridade do proxy não será alterada",
+  "确认后将直接重启客户端（未运行时直接启动），不会修改任何登录凭证": "Após confirmar, reinicia o cliente diretamente (ou inicia se não estiver em execução) sem modificar nenhuma credencial",
+  "重启客户端": "Reiniciar cliente",
+  "已更换凭证，未重启客户端": "Credenciais substituídas sem reiniciar o cliente",
+  "客户端已重启": "Cliente reiniciado",
+  "已使用账号代理重启客户端": "Cliente reiniciado com o proxy da conta",
+  "当前客户端不支持重启，仅支持更换凭证": "Este cliente não suporta reinicialização; apenas troca de credenciais é suportada",
+  "客户端尚未完全关闭，未重启客户端": "O cliente não foi encerrado completamente. A reinicialização não prosseguiu"
 }

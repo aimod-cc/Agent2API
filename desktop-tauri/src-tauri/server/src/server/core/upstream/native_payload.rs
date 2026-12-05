@@ -204,6 +204,21 @@ pub(super) fn prepare(
                     body[key] = limit.into();
                 }
             }
+            if native.protocol == WireProtocol::Gemini {
+                for cfg_key in ["generationConfig", "generation_config"] {
+                    if let Some(cfg) = body.get_mut(cfg_key).and_then(Value::as_object_mut) {
+                        for max_key in ["maxOutputTokens", "max_output_tokens"] {
+                            if cfg
+                                .get(max_key)
+                                .and_then(Value::as_u64)
+                                .is_some_and(|value| value > limit)
+                            {
+                                cfg.insert(max_key.to_string(), limit.into());
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(super::payload::SendBody {
@@ -224,10 +239,45 @@ fn apply_prompt(
         return;
     }
     let append = mode == PromptMode::Append && !degraded;
+    if protocol == WireProtocol::Gemini {
+        let Some(object) = body.as_object_mut() else {
+            return;
+        };
+        let key = if object.contains_key("system_instruction")
+            && !object.contains_key("systemInstruction")
+        {
+            "system_instruction"
+        } else {
+            "systemInstruction"
+        };
+        if append {
+            match object.get_mut(key) {
+                Some(Value::Object(sys)) => {
+                    if let Some(parts) = sys.get_mut("parts").and_then(Value::as_array_mut) {
+                        parts.push(serde_json::json!({ "text": text }));
+                    } else {
+                        sys.insert("parts".to_string(), serde_json::json!([{ "text": text }]));
+                    }
+                }
+                _ => {
+                    object.insert(
+                        key.to_string(),
+                        serde_json::json!({ "parts": [{ "text": text }] }),
+                    );
+                }
+            }
+        } else {
+            object.insert(
+                key.to_string(),
+                serde_json::json!({ "parts": [{ "text": text }] }),
+            );
+        }
+        return;
+    }
     let key = match protocol {
         WireProtocol::Anthropic => "system",
         WireProtocol::Responses => "instructions",
-        WireProtocol::Chat => return,
+        WireProtocol::Chat | WireProtocol::Gemini => return,
     };
     let Some(object) = body.as_object_mut() else {
         return;

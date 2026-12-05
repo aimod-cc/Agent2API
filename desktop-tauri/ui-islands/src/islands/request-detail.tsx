@@ -2,7 +2,7 @@ import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Button, SegmentedControl, TooltipProvider,
-  Sheet, SheetBody, SheetContent, SheetFooter, SheetHeader, SheetTitle,
+  Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
   type SegmentedControlOption,
 } from '@ui'
 import { t } from '../i18n'
@@ -403,17 +403,13 @@ function RequestDetail({
 
   return (
     <TooltipProvider delay={160}>
-      <Sheet open onOpenChange={next => { if (!next) onClose() }}>
-        <SheetContent
-          side='right'
-          showHandle={false}
-          className='w-[min(620px,92vw)]'
-        >
-          <SheetHeader className='gap-2'>
+      <Dialog open onOpenChange={next => { if (!next) onClose() }}>
+        <DialogContent className='h-[min(620px,calc(100dvh-48px))] w-[min(780px,calc(100vw-32px))] text-foreground'>
+          <DialogHeader className='shrink-0 gap-2'>
             <div className='flex min-w-0 flex-1 items-center gap-2.5'>
-              <SheetTitle className='truncate text-[15px] font-semibold text-foreground'>
+              <DialogTitle className='truncate text-[15px] font-semibold text-foreground'>
                 {t('请求详情')}
-              </SheetTitle>
+              </DialogTitle>
               {detailRow ? <StatusSummary row={detailRow} /> : null}
             </div>
             {canNav ? (
@@ -445,7 +441,7 @@ function RequestDetail({
                 </Button>
               </div>
             ) : null}
-          </SheetHeader>
+          </DialogHeader>
 
           <div className='flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline px-5 py-2.5'>
             <SegmentedControl options={tabOptions} value={active} onValueChange={switchTab}
@@ -453,7 +449,7 @@ function RequestDetail({
             {detailRow?.origin !== 'local_direct' ? <RequestDebugSwitch /> : null}
           </div>
 
-          <SheetBody ref={bodyRef} className='gap-3.5 [scrollbar-gutter:stable]'>
+          <DialogBody ref={bodyRef} className='min-h-0 flex-1 gap-3.5 [scrollbar-gutter:stable]'>
             {visitedTabs.has('detail') ? (
               <section hidden={active !== 'detail'} className='min-w-0 shrink-0'>
                 <DetailErrorBoundary key={`detail:${requestKey}`} scope='pane' getCopyText={getFallbackCopyText}>
@@ -489,9 +485,9 @@ function RequestDetail({
                 </DetailErrorBoundary>
               </section>
             ) : null}
-          </SheetBody>
+          </DialogBody>
 
-          <SheetFooter>
+          <DialogFooter className='shrink-0'>
             {footerHint ? (
               <span className='min-w-0 text-[11.5px] leading-snug text-muted-foreground'>{footerHint}</span>
             ) : null}
@@ -503,9 +499,9 @@ function RequestDetail({
               </Button>
             ) : null}
             <Button variant='outline' onClick={onClose}>{t('关闭')}</Button>
-          </SheetFooter>
-        </SheetContent>
-      </Sheet>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </TooltipProvider>
   )
 }

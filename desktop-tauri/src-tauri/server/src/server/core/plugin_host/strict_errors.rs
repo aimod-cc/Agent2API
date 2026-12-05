@@ -131,6 +131,7 @@ fn message(provider: &str, status: u16, code: &str, class: &UpstreamErrorClass) 
         UpstreamErrorClass::TokenExpired { .. } => "提供商凭证不可用，请重新登录或在原客户端续期",
         UpstreamErrorClass::ContentBlocked { .. } => "上游内容策略拒绝了本次请求",
         UpstreamErrorClass::Fatal { .. } => match code {
+            "account_proxy_unavailable" => "账号代理不可用，请检查此账号的代理设置",
             "unsupported_external_web_access" => "此提供商不支持禁止外部联网搜索，请移除搜索工具或选择支持此限制的提供商",
             "subscription_sharing_route_not_supported" | "route_not_supported" => "此订阅路线不支持所请求的接口",
             "subscription_sharing_user_not_eligible" => "所选用户、工作区或策略不允许使用此订阅路线",

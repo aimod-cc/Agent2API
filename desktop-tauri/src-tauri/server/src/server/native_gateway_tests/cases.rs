@@ -472,3 +472,159 @@ async fn failover(h: &Harness) {
     );
     assert_eq!(second.count(), 2);
 }
+
+pub(super) async fn run_gemini(h: &Harness) {
+    config::set_retry(config::RetryPatch {
+        count: Some(0),
+        account_switch_count: Some(0),
+        ..Default::default()
+    });
+    let gemini_mock = Mock::new().await;
+    let chat_mock = Mock::new().await;
+    h.provider(
+        "custom-native-gemini",
+        "gemini",
+        &gemini_mock,
+        json!([{"id": "gemini-2.5-pro", "enabled": true}]),
+        json!([]),
+    );
+    h.provider(
+        "custom-chat-bridge",
+        "chat_completions",
+        &chat_mock,
+        json!([{"id": "gpt-chat", "enabled": true}]),
+        json!([]),
+    );
+    let key = "key-gemini-e2e";
+    h.key(key, &["custom-native-gemini", "custom-chat-bridge"], &[]);
+
+    // 1. GET /v1beta/models & GET /v1beta/models/{*spec}（含 models/ 前缀剥离）
+    let (status, _, bytes) = h.call_raw("GET", "/v1beta/models", None, &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Value = serde_json::from_slice(&bytes).unwrap();
+    let models = list["models"].as_array().unwrap();
+    assert!(models.iter().any(|m| m["name"] == "models/gemini-2.5-pro" && m["baseModelId"] == "gemini-2.5-pro"));
+
+    for path in ["/v1beta/models/gemini-2.5-pro", "/v1beta/models/models/gemini-2.5-pro"] {
+        let (status, _, bytes) = h.call_raw("GET", path, None, &[("x-goog-api-key", key)]).await;
+        assert_eq!(status, StatusCode::OK, "path={path}");
+        let item: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(item["name"], "models/gemini-2.5-pro");
+        assert_eq!(item["baseModelId"], "gemini-2.5-pro");
+    }
+
+    // 2. 原生非流式 :generateContent（校验无顶层 model、x-goog-api-key 头、无出站 ?key=、签名保留）
+    gemini_mock.push(Reply::json(json!({
+        "candidates": [{
+            "content": {
+                "role": "model",
+                "parts": [
+                    { "text": "thinking", "thought": true },
+                    { "functionCall": { "name": "ping", "args": { "x": 1 } }, "thoughtSignature": "sig_resp_1" }
+                ]
+            },
+            "finishReason": "STOP",
+            "index": 0
+        }],
+        "usageMetadata": { "promptTokenCount": 11, "candidatesTokenCount": 7, "thoughtsTokenCount": 3, "totalTokenCount": 21 },
+        "modelVersion": "gemini-2.5-pro-001"
+    })));
+    let req_body = json!({
+        "systemInstruction": { "parts": [{ "text": "Be helpful" }] },
+        "contents": [{ "role": "user", "parts": [{ "text": "call ping" }] }]
+    });
+    let (status, _, bytes) = h
+        .call_raw(
+            "POST",
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+            Some(req_body.clone()),
+            &[("x-goog-api-key", key)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    let resp: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(resp["candidates"][0]["content"]["parts"][1]["thoughtSignature"], "sig_resp_1");
+    assert_eq!(resp["modelVersion"], "gemini-2.5-pro");
+    let captured = gemini_mock.last();
+    assert_eq!(captured.path, "/v1beta/models/gemini-2.5-pro:generateContent");
+    assert!(!captured.query.contains("key="), "出站 URL 严禁携带 ?key=");
+    assert_eq!(captured.headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()), Some("upstream-custom-native-gemini"));
+    assert!(captured.body.get("model").is_none(), "出站 Gemini 请求体不得包含顶层 model");
+
+    // 3. 原生 SSE 流 :streamGenerateContent?alt=sse（通过 ?key= 鉴权；丢弃保活注释；保留尾随 usageMetadata；无 event: 行）
+    let sse_reply = concat!(
+        ": keepalive\n\n",
+        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello\"}]},\"index\":0}],\"modelVersion\":\"gemini-2.5-pro-001\"}\n\n",
+        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" world\"}]},\"finishReason\":\"STOP\",\"index\":0}]}\n\n",
+        "data: {\"usageMetadata\":{\"promptTokenCount\":20,\"candidatesTokenCount\":8,\"totalTokenCount\":28}}\n\n"
+    ).to_string();
+    gemini_mock.push(Reply::sse(sse_reply.clone()));
+    let (status, headers, bytes) = h
+        .call_raw(
+            "POST",
+            &format!("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key={key}"),
+            Some(req_body.clone()),
+            &[],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").contains("text/event-stream"));
+    let sse_text = String::from_utf8(bytes).unwrap();
+    assert!(!sse_text.contains("event:"), "Gemini SSE 不得含 event: 行");
+    assert!(!sse_text.contains(": keepalive"), "Gemini SSE 不得含保活注释行");
+    assert!(sse_text.contains("\"totalTokenCount\":28"), "不得截断尾随 usageMetadata");
+    let captured = gemini_mock.last();
+    assert_eq!(captured.path, "/v1beta/models/gemini-2.5-pro:streamGenerateContent");
+    assert_eq!(captured.query, "alt=sse");
+    assert!(captured.body.get("model").is_none());
+
+    // 4. 原生非 SSE 流式 JSON 数组 :streamGenerateContent（无 alt=sse）
+    gemini_mock.push(Reply::sse(sse_reply.clone()));
+    let (status, headers, bytes) = h
+        .call_raw(
+            "POST",
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+            Some(req_body.clone()),
+            &[("x-goog-api-key", key)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").contains("application/json"));
+    let arr: Value = serde_json::from_slice(&bytes).expect("valid JSON array stream");
+    assert_eq!(arr.as_array().map(Vec::len), Some(3));
+    assert_eq!(arr[2]["usageMetadata"]["totalTokenCount"], 28);
+
+    // 5. 跨协议：Chat 入站 -> Gemini 出站
+    gemini_mock.push(Reply::sse(sse_reply));
+    let (status, _, bytes) = h
+        .call(
+            "/v1/chat/completions",
+            key,
+            json!({
+                "model": "gemini-2.5-pro",
+                "stream": false,
+                "messages": [{ "role": "user", "content": "hi" }]
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    let chat_resp: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(chat_resp["choices"][0]["message"]["content"], "Hello world");
+    assert!(gemini_mock.last().body.get("model").is_none(), "跨协议出站 Gemini 体也不得含顶层 model");
+
+    // 6. 跨协议：Gemini 入站 -> Chat 上游
+    chat_mock.push(Reply::sse(chat_stream("gpt-chat")));
+    let (status, _, bytes) = h
+        .call_raw(
+            "POST",
+            "/v1beta/models/gpt-chat:generateContent",
+            Some(req_body),
+            &[("x-goog-api-key", key)],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    let bridged: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(bridged["candidates"][0]["content"]["parts"][0]["text"], "ok");
+    assert_eq!(bridged["candidates"][0]["finishReason"], "STOP");
+    assert_eq!(bridged["usageMetadata"]["totalTokenCount"], 4);
+}

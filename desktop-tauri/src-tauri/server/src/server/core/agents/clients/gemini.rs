@@ -43,9 +43,6 @@ pub fn write(
     profile: &Profile,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<Change>, String> {
-    if profile.kind == "gateway" {
-        return Err("本网关尚无 Gemini 原生入口，不能接入本网关".into());
-    }
     let mut change = Change::load(path.with_file_name(".env"))?;
     let original = files::text(change.before.as_deref())?;
     let mut updates = vec![
@@ -192,6 +189,86 @@ mod tests {
         assert_eq!(
             env_value("GEMINI_API_KEY=''\n", "GEMINI_API_KEY").as_deref(),
             Some("")
+        );
+    }
+
+    /// 回归：Gemini CLI 开放本网关接入后，能够通过校验、应用（写入 settings.json 与 .env）、
+    /// 读取实时配置，并可通过备份机制完整还原。
+    #[test]
+    fn gemini_cli_gateway_profile_apply_read_and_restore() {
+        use super::super::super::{apply, preview, registry, validate, Profile};
+        use crate::test_support;
+
+        test_support::isolated(
+            concat!(module_path!(), "::gemini_cli_gateway_profile_apply_read_and_restore"),
+            || {
+                let def = registry::find("gemini-cli").expect("gemini-cli def");
+                assert!(def.gateway, "gemini-cli 应支持接入本网关");
+                assert_eq!(def.note, "支持接入本网关或管理 Gemini API 直连配置。");
+
+                let home = crate::paths::config_dir();
+                let settings_path = home.join("settings.json");
+                let env_path = home.join(".env");
+                let original_settings = b"{\n  \"theme\": \"dark\"\n}\n";
+                std::fs::write(&settings_path, original_settings).unwrap();
+
+                let mut profile = Profile::new(
+                    "gemini-gateway",
+                    "Agent2API",
+                    "gemini",
+                    "http://127.0.0.1:3065",
+                );
+                profile.kind = "gateway".into();
+                profile.auth_mode = "key".into();
+                profile.api_key = "a2a-test-key".into();
+                profile.model = "gemini-2.5-pro".into();
+
+                assert!(validate::profile(def, &profile).is_ok());
+
+                // /v1beta 尾缀应被校验拒绝（Gemini CLI 需填裸根地址）
+                let mut bad_profile = profile.clone();
+                bad_profile.base_url = "http://127.0.0.1:3065/v1beta".into();
+                assert!(validate::profile(def, &bad_profile).is_err());
+
+                let mut value = serde_json::from_slice::<serde_json::Value>(original_settings).unwrap();
+                let mut warnings = Vec::new();
+                let extra = super::write(&settings_path, &mut value, &profile, &mut warnings)
+                    .expect("gemini gateway write should succeed");
+                assert_eq!(value["security"]["auth"]["selectedType"], "gemini-api-key");
+                assert_eq!(value["model"]["name"], "gemini-2.5-pro");
+                assert_eq!(value["theme"], "dark");
+
+                let mut main_change = super::files::Change::load(settings_path.clone()).unwrap();
+                main_change.after = Some(serde_json::to_vec_pretty(&value).unwrap());
+                let mut changes = vec![main_change];
+                changes.extend(extra);
+                let plan = super::super::Plan {
+                    changes,
+                    warnings,
+                    profile: profile.clone(),
+                    operation: "apply".into(),
+                };
+                let token = preview::create_restore(def.id, &plan).unwrap()["token"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                apply::apply_plan(def, &settings_path, &plan, &token).unwrap();
+
+                assert!(env_path.is_file());
+                let live_value: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+                let live_profiles = super::read(&settings_path, &live_value).unwrap();
+                assert_eq!(live_profiles.len(), 1);
+                assert_eq!(live_profiles[0].base_url, "http://127.0.0.1:3065");
+                assert_eq!(live_profiles[0].api_key, "a2a-test-key");
+                assert_eq!(live_profiles[0].model, "gemini-2.5-pro");
+
+                // 还原后恢复原 settings.json 且移除新建的 .env
+                let view = apply::restore_preview(def, &settings_path, false).unwrap();
+                apply::restore(def, &settings_path, false, view["token"].as_str().unwrap()).unwrap();
+                assert_eq!(std::fs::read(&settings_path).unwrap(), original_settings);
+                assert!(!env_path.exists());
+            },
         );
     }
 }

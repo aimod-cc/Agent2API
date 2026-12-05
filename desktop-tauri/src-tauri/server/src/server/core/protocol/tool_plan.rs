@@ -261,7 +261,22 @@ pub fn tool_kind_label(tool: &Value) -> String {
         }
     };
     if name.is_empty() {
-        if kind.is_empty() { "未命名工具".to_string() } else { kind }
+        if !kind.is_empty() {
+            kind
+        } else if let Some(object) = tool.as_object() {
+            let keys: Vec<&str> = object
+                .keys()
+                .filter(|key| !key.starts_with("_wb_"))
+                .map(String::as_str)
+                .collect();
+            if keys.is_empty() {
+                "未命名工具".to_string()
+            } else {
+                keys.join("+")
+            }
+        } else {
+            "未命名工具".to_string()
+        }
     } else if kind.is_empty() || kind.eq_ignore_ascii_case("function") {
         name
     } else {

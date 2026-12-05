@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::custom_providers;
 use crate::server::core::model_rules;
-use crate::server::core::protocol::{anthropic_outbound, responses_outbound};
+use crate::server::core::protocol::{anthropic_outbound, gemini, responses_outbound};
 use crate::server::core::proxies::ResolvedProxy;
 use crate::server::core::providers::custom::emulation;
 use crate::server::core::upstream::connections::ConnectionGuard;
@@ -75,6 +75,7 @@ pub(crate) async fn forward(
         custom_providers::PROTOCOL_CHAT_COMPLETIONS => None,
         custom_providers::PROTOCOL_RESPONSES => Some(OutboundKind::Responses),
         custom_providers::PROTOCOL_ANTHROPIC => Some(OutboundKind::Anthropic),
+        custom_providers::PROTOCOL_GEMINI => Some(OutboundKind::Gemini),
         custom_providers::PROTOCOL_EMBEDDINGS => {
             return Err(GatewayError::bad_request(
                 "该模型使用嵌入协议，请通过 POST /v1/embeddings 调用",
@@ -145,13 +146,14 @@ pub(crate) async fn forward(
         if WireProtocol::from_provider(protocol) != Some(native_protocol) {
             return Err(GatewayError::with_status(409, "提供商协议在转发前发生变化，请重试；未发送错误协议的请求"));
         }
-        return native::forward(
+        return Box::pin(native::forward(
             native_protocol, provider_id, account_id, &credential.api_key, user_agent,
             &base_url, &quirks, body, route_model, client_headers, proxy, stream, telemetry, slot, connections,
-        ).await;
+        ))
+        .await;
     }
     if let Some(kind) = kind {
-        return forward_translated(
+        return Box::pin(forward_translated(
             kind,
             provider_id,
             account_id,
@@ -166,7 +168,7 @@ pub(crate) async fn forward(
             telemetry,
             slot,
             connections,
-        )
+        ))
         .await;
     }
     // chat 透传出口：入口翻译（Anthropic / Responses）暂存的内部字段（`_wb_*`，
@@ -300,13 +302,15 @@ pub(crate) async fn forward(
     }
 }
 
-/// 出站翻译协议（[`forward_translated`] 两个分支的差异点收敛在这个枚举上）
+/// 出站翻译协议（[`forward_translated`] 各分支的差异点收敛在这个枚举上）
 #[derive(Clone, Copy)]
 enum OutboundKind {
     /// OpenAI Responses（`POST {base}/responses`）
     Responses,
     /// Anthropic Messages（`POST {base}/v1/messages`）
     Anthropic,
+    /// Google Gemini（`POST {versioned_base}/models/{model}:streamGenerateContent?alt=sse`）
+    Gemini,
 }
 
 impl OutboundKind {
@@ -315,6 +319,7 @@ impl OutboundKind {
         match self {
             Self::Responses => "responses",
             Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
         }
     }
 }
@@ -492,6 +497,12 @@ async fn forward_translated(
     let api_key = api_key.trim();
     let has_key = !api_key.is_empty();
 
+    let session_key = if matches!(kind, OutboundKind::Gemini) {
+        gemini::session_key_from_chat(&outbound_chat)
+    } else {
+        String::new()
+    };
+
     let (url, headers, payload) = match kind {
         OutboundKind::Responses => {
             let url = format!(
@@ -570,10 +581,29 @@ async fn forward_translated(
                 crate::server::core::user_agent::override_value(provider_id, user_agent));
             (url, headers, payload)
         }
+        OutboundKind::Gemini => {
+            let url = gemini::endpoint_url(base_url, &wire_model, true, &quirks.url_suffix);
+            let payload = gemini::gemini_request_from_chat(
+                &outbound_chat,
+                &wire_model,
+                &session_key,
+            )
+            .map_err(|message| GatewayError::with_status(400, message))?;
+            let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+            if has_key {
+                headers.push(("x-goog-api-key".to_string(), api_key.to_string()));
+            }
+            quirks.apply_emulation_headers(&mut headers, api_key, &outbound_chat, base_url);
+            quirks.apply_to(&mut headers);
+            apply_user_agent_override(&mut headers,
+                crate::server::core::user_agent::override_value(provider_id, user_agent));
+            (url, headers, payload)
+        }
     };
     let level = match kind {
         OutboundKind::Anthropic => crate::server::core::protocol::anthropic_thinking::effort(&payload),
         OutboundKind::Responses => payload.pointer("/reasoning/effort").and_then(Value::as_str).map(str::to_string),
+        OutboundKind::Gemini => gemini::read_thinking_effort(&payload),
     };
     telemetry.note_upstream_reasoning(level);
     if let Some(capture) = telemetry.capture() {
@@ -617,8 +647,13 @@ async fn forward_translated(
     // 上游字节流先过协议翻译（→ 标准 chat SSE），再交给既有消费层：
     // 流式进 ForwardStream（reasoning 合并 / usage 提取 / model 回写），
     // 非流式进聚合器 —— 槽位与连接计数的移交时序与 chat 分支逐字同构
-    let translated =
-        Box::pin(ProtocolTranslateStream::new(kind, &wire_model, response, telemetry));
+    let translated = Box::pin(ProtocolTranslateStream::new(
+        kind,
+        &wire_model,
+        &session_key,
+        response,
+        telemetry,
+    ));
     if stream {
         Ok(ForwardOutcome::Stream {
             status,

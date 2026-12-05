@@ -34,7 +34,7 @@ export function resolveInstalledSourceMeta(
     return { bucket: 'custom', label, variant: 'info' }
   }
   if (source?.kind === 'github_repo') {
-    return { bucket: 'custom', label: t('GitHub 仓库'), variant: 'warning' }
+    return { bucket: 'custom', label: t('GitHub 仓库'), variant: 'outline' }
   }
   if (source?.kind === 'local') {
     return { bucket: 'local', label: options?.localLabel ?? t('本地导入'), variant: 'outline' }
@@ -45,7 +45,7 @@ export function resolveInstalledSourceMeta(
   if (options?.forceLocalBucket) {
     return { bucket: 'local', label: options.localLabel ?? t('本地自建'), variant: 'outline' }
   }
-  return { bucket: 'local', label: options?.unsignedThirdPartyLabel ?? t('第三方未签名'), variant: 'warning' }
+  return { bucket: 'local', label: options?.unsignedThirdPartyLabel ?? t('第三方'), variant: 'outline' }
 }
 
 export function resolveStoreSourceMeta(

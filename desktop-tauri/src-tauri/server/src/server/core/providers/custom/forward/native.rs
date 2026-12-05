@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::server::core::custom_providers;
 use crate::server::core::model_rules;
-use crate::server::core::protocol::{anthropic_thinking, native::WireProtocol};
+use crate::server::core::protocol::{anthropic_thinking, gemini, native::WireProtocol};
 use crate::server::core::proxies::ResolvedProxy;
 use crate::server::core::upstream::connections::ConnectionGuard;
 use crate::server::core::upstream::request::{
@@ -65,6 +65,9 @@ pub(super) async fn forward(
             WireProtocol::Chat => {
                 outbound["reasoning_effort"] = level.into();
             }
+            WireProtocol::Gemini => {
+                gemini::set_thinking_effort(&mut outbound, &wire_model, level);
+            }
         }
     }
     if protocol == WireProtocol::Anthropic {
@@ -91,14 +94,19 @@ pub(super) async fn forward(
             }
         }
     }
-    let base = base_url.trim_end_matches('/');
-    let path = match protocol {
-        WireProtocol::Anthropic if !base.ends_with("/v1") => "/v1/messages",
-        WireProtocol::Anthropic => "/messages",
-        WireProtocol::Responses => "/responses",
-        WireProtocol::Chat => "/chat/completions",
+    let url = match protocol {
+        WireProtocol::Gemini => gemini::endpoint_url(base_url, &wire_model, stream, &quirks.url_suffix),
+        _ => {
+            let base = base_url.trim_end_matches('/');
+            let path = match protocol {
+                WireProtocol::Anthropic if !base.ends_with("/v1") => "/v1/messages",
+                WireProtocol::Anthropic => "/messages",
+                WireProtocol::Responses => "/responses",
+                WireProtocol::Chat | WireProtocol::Gemini => "/chat/completions",
+            };
+            format!("{base}{path}{}", quirks.url_suffix)
+        }
     };
-    let url = format!("{base}{path}{}", quirks.url_suffix);
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
     if protocol == WireProtocol::Anthropic {
         headers.push(("anthropic-version".into(), "2023-06-01".into()));
@@ -107,7 +115,7 @@ pub(super) async fn forward(
     let allowed: &[&str] = match protocol {
         WireProtocol::Anthropic => &["anthropic-version", "anthropic-beta"],
         WireProtocol::Responses => &["openai-beta"],
-        WireProtocol::Chat => &[],
+        WireProtocol::Chat | WireProtocol::Gemini => &[],
     };
     for name in allowed {
         let values: Vec<_> = client_headers
@@ -122,10 +130,12 @@ pub(super) async fn forward(
     }
     let api_key = api_key.trim();
     if !api_key.is_empty() {
-        headers.push(if protocol == WireProtocol::Anthropic {
-            ("x-api-key".into(), api_key.to_string())
-        } else {
-            ("Authorization".into(), format!("Bearer {api_key}"))
+        headers.push(match protocol {
+            WireProtocol::Anthropic => ("x-api-key".into(), api_key.to_string()),
+            WireProtocol::Gemini => ("x-goog-api-key".into(), api_key.to_string()),
+            WireProtocol::Chat | WireProtocol::Responses => {
+                ("Authorization".into(), format!("Bearer {api_key}"))
+            }
         });
     }
     quirks.apply_emulation_headers(&mut headers, api_key, &outbound, base_url);
@@ -139,7 +149,14 @@ pub(super) async fn forward(
             .and_then(Value::as_str)
             .map(str::to_string),
         WireProtocol::Chat => model_rules::read_client_level(&outbound),
+        WireProtocol::Gemini => gemini::read_thinking_effort(&outbound),
     };
+    // Google Gemini 严格 proto JSON 解析器会拒绝未知顶层字段 "model"（模型只放在 URL 路径中）
+    if protocol == WireProtocol::Gemini {
+        if let Some(object) = outbound.as_object_mut() {
+            object.remove("model");
+        }
+    }
     telemetry.note_upstream_model(&wire_model);
     telemetry.note_upstream_reasoning(level);
     let payload = serde_json::to_string(&outbound)
@@ -160,7 +177,7 @@ pub(super) async fn forward(
         proxy,
         system_proxy_when_unset: false,
     };
-    let send = send_chat_request(&transport);
+    let send = Box::pin(send_chat_request(&transport));
     let response = if let Some(cancel) = telemetry.cancel_token() {
         tokio::select! {
             biased;
@@ -194,7 +211,7 @@ pub(super) async fn forward(
         }
         return Err(error);
     }
-    native::receive(
+    Box::pin(native::receive(
         response,
         protocol,
         route_model.unwrap_or(requested),
@@ -203,7 +220,7 @@ pub(super) async fn forward(
         telemetry.clone(),
         slot,
         connections,
-    )
+    ))
     .await
     .map(ForwardOutcome::Native)
 }

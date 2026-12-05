@@ -18,10 +18,22 @@ export function packSourceLabel(source: PackInstallSource | undefined, signed: b
   return signed ? t('官方') : t('第三方')
 }
 
+export function packSourceVariant(source: PackInstallSource | undefined, signed: boolean): 'brand' | 'info' | 'outline' {
+  if (source?.kind === 'custom_source') return 'info'
+  if (source?.kind === 'official' || (!source && signed)) return 'brand'
+  return 'outline'
+}
+
 export function storeSourceLabel(item: StorePlugin): string {
   if (item.sourceKind === 'community_wasm') return t('社区')
   if (item.sourceKind === 'custom_source') return item.sourceName || t('自定义源')
   return t('官方')
+}
+
+export function storeSourceVariant(item: StorePlugin): 'brand' | 'info' | 'outline' {
+  if (item.sourceKind === 'custom_source') return 'info'
+  if (!item.sourceKind || item.sourceKind === 'official') return 'brand'
+  return 'outline'
 }
 
 export function OperationProgress({ operation }: { operation: PluginOperation }) {
@@ -136,7 +148,7 @@ export const StorePluginCard = React.memo(function StorePluginCard({
   const handleDetails = React.useCallback(() => onDetails(item), [onDetails, item])
   return <PluginStoreItem viewMode={viewMode} t={t} name={pluginName(item.id, item.name)} description={pluginDescription(item.id, item.description)}
     version={item.version} icon={item.icon} artwork={item.id === 'agent2api-web-providers' ? 'web' : 'providers'}
-    sourceLabel={storeSourceLabel(item)} highlightedSource={isOfficial}
+    sourceLabel={storeSourceLabel(item)} sourceVariant={storeSourceVariant(item)} highlightedSource={isOfficial}
     downloads={item.downloads}
     status='missing' selection={resolvedSelection} onDetails={handleDetails}
     badges={<>{item.prerelease ? <BetaBadge /> : null}
@@ -196,6 +208,7 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
   return <PluginStoreItem viewMode={viewMode} t={t} name={name} description={pluginDescription(pack.id, store?.description || pack.description)}
     version={pack.version} icon={pack.icon || store?.icon} artwork={pack.id === 'agent2api-web-providers' ? 'web' : 'providers'}
     sourceLabel={packSourceLabel(pack.source, pack.signed)}
+    sourceVariant={packSourceVariant(pack.source, pack.signed)}
     highlightedSource={pack.source?.kind === 'official' || (!pack.source && pack.signed)}
     downloads={store?.downloads}
     status={!pack.enabled ? 'disabled' : running ? 'running' : 'unavailable'} startup={startup} selection={resolvedSelection}
@@ -207,7 +220,6 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
     badges={<>
       {pack.updateRequired ? <Badge variant='destructive' shape='tag'>{t('接口不兼容')}</Badge>
         : update?.available ? <Badge variant='brand' shape='tag'>{t('有更新')}{update.latest ? ` v${update.latest}` : ''}</Badge> : null}
-      {!pack.signed ? <Badge variant='warning' shape='tag' className='font-normal'>{t('未签名')}</Badge> : null}
       {pack.version.includes('-') ? <BetaBadge /> : null}
       {pack.unavailableReason ? <Badge variant='secondary' shape='tag'>{legacy ? t('旧插件已停止支持') : t('暂未开放')}</Badge> : null}
       {!pack.unavailableReason && singleOverridden ? <Badge variant='secondary' shape='tag'>{t('由其他插件接管')}</Badge> : null}

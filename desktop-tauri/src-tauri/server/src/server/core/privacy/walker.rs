@@ -46,6 +46,11 @@ pub fn request_expects_json_output(body: &Value, protocol: WireProtocol) -> bool
             .pointer("/output_config/format/type")
             .and_then(Value::as_str)
             .is_some_and(|kind| kind == "json_schema"),
+        WireProtocol::Gemini => body
+            .pointer("/generationConfig/responseMimeType")
+            .or_else(|| body.pointer("/generation_config/response_mime_type"))
+            .and_then(Value::as_str)
+            .is_some_and(|mime| mime.eq_ignore_ascii_case("application/json")),
     }
 }
 
@@ -585,6 +590,42 @@ pub fn mask_native_body(
                 }
             }
         }
+        WireProtocol::Gemini => {
+            for sys_key in ["systemInstruction", "system_instruction"] {
+                if let Some(parts) = next
+                    .get_mut(sys_key)
+                    .and_then(|s| s.get_mut("parts"))
+                    .and_then(Value::as_array_mut)
+                {
+                    if process_gemini_parts(parts, compiled, vault, &mut acc) {
+                        return finalize_outcome(next, acc);
+                    }
+                }
+            }
+            if let Some(contents) = next.get_mut("contents").and_then(Value::as_array_mut) {
+                for content in contents {
+                    if let Some(parts) = content.get_mut("parts").and_then(Value::as_array_mut) {
+                        if process_gemini_parts(parts, compiled, vault, &mut acc) {
+                            return finalize_outcome(next, acc);
+                        }
+                    }
+                }
+            }
+            if let Some(tools) = next.get_mut("tools").and_then(Value::as_array_mut) {
+                for tool in tools {
+                    for decls_key in ["functionDeclarations", "function_declarations"] {
+                        if let Some(decls) = tool.get_mut(decls_key).and_then(Value::as_array_mut) {
+                            for decl in decls {
+                                if process_gemini_tool_decl(decl, compiled, vault, &mut acc) {
+                                    return finalize_outcome(next, acc);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return finalize_outcome(next, acc);
+        }
         WireProtocol::Chat => {}
     }
     if let Some(tools) = next.get_mut("tools").and_then(Value::as_array_mut) {
@@ -640,7 +681,7 @@ fn restore_string_slot(
 }
 
 /// 递归还原已解析 JSON 树中的字符串值与对象键名；若发生还原后键名碰撞返回 `Err(())`。
-fn restore_json_tree(
+pub(super) fn restore_json_tree(
     value: &mut Value,
     vault: &PrivacyVault,
     counts: &mut HashMap<String, usize>,
@@ -773,8 +814,106 @@ pub fn unmask_json_response_with_mode(
                 }
             }
         }
+        WireProtocol::Gemini => {
+            if let Some(candidates) = body.get_mut("candidates").and_then(Value::as_array_mut) {
+                for candidate in candidates {
+                    if let Some(parts) = candidate
+                        .pointer_mut("/content/parts")
+                        .and_then(Value::as_array_mut)
+                    {
+                        unmask_gemini_parts(parts, vault, json_output, &mut counts, &mut budget);
+                    }
+                }
+            }
+        }
     }
     sorted_counts(counts)
+}
+
+fn process_gemini_parts(
+    parts: &mut [Value],
+    compiled: &CompiledPrivacySettings,
+    vault: &PrivacyVault,
+    acc: &mut HitAccumulator,
+) -> bool {
+    for part in parts {
+        if crate::server::core::protocol::gemini::part_is_thought_or_signed(part) {
+            continue;
+        }
+        let Some(obj) = part.as_object_mut() else {
+            continue;
+        };
+        if let Some(Value::String(text)) = obj.get_mut("text") {
+            if process_string(text, compiled, vault, acc) {
+                return true;
+            }
+        }
+        for fc_key in ["functionCall", "function_call"] {
+            if let Some(args) = obj.get_mut(fc_key).and_then(|fc| fc.get_mut("args")) {
+                if process_arguments_or_json_string(args, compiled, vault, acc) {
+                    return true;
+                }
+            }
+        }
+        for fr_key in ["functionResponse", "function_response"] {
+            if let Some(fr) = obj.get_mut(fr_key).and_then(Value::as_object_mut) {
+                if let Some(resp) = fr.get_mut("response") {
+                    if process_arguments_or_json_string(resp, compiled, vault, acc) {
+                        return true;
+                    }
+                }
+                if let Some(subparts) = fr.get_mut("parts").and_then(Value::as_array_mut) {
+                    if process_gemini_parts(subparts, compiled, vault, acc) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn process_gemini_tool_decl(
+    decl: &mut Value,
+    compiled: &CompiledPrivacySettings,
+    vault: &PrivacyVault,
+    acc: &mut HitAccumulator,
+) -> bool {
+    if let Some(Value::String(desc)) = decl.get_mut("description") {
+        if process_string(desc, compiled, vault, acc) {
+            return true;
+        }
+    }
+    for key in ["parameters", "parametersJsonSchema", "parameters_json_schema"] {
+        if let Some(schema) = decl.get_mut(key) {
+            if process_schema(schema, compiled, vault, acc) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn unmask_gemini_parts(
+    parts: &mut [Value],
+    vault: &PrivacyVault,
+    json_output: bool,
+    counts: &mut HashMap<String, usize>,
+    budget: &mut usize,
+) {
+    for part in parts {
+        if crate::server::core::protocol::gemini::part_is_thought_or_signed(part) {
+            continue;
+        }
+        if let Some(Value::String(text)) = part.get_mut("text") {
+            restore_output_text(text, vault, json_output, counts, budget);
+        }
+        for fc_key in ["functionCall", "function_call"] {
+            if let Some(args) = part.get_mut(fc_key).and_then(|fc| fc.get_mut("args")) {
+                let _ = restore_json_tree(args, vault, counts, budget);
+            }
+        }
+    }
 }
 
 fn unmask_anthropic_blocks(
