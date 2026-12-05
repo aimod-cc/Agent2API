@@ -836,26 +836,62 @@ impl ForwardStream {
         telemetry: Arc<usage::RequestTelemetry>,
         policy: FramePolicy,
     ) -> Self {
+        // 同步构造入口：只装空闲守卫，**不装首包门**（门需要 `await`，见
+        // `new_with_first_frame`）。内置 provider 的转发走这条路径，保持既有
+        // 行为不变。
+        let guarded = Self::guarded_response_stream(response);
+        let capture = telemetry.capture();
+        let mut stream = Self::from_translated(guarded, slot, connection, telemetry, policy);
+        stream.capture = capture;
+        stream
+    }
+
+    /// 带首包门的构造入口（自定义家的 chat 透传与翻译协议两条流式路径用）。
+    ///
+    /// 首包门必须在这里 `await`：此时 `ForwardOutcome` 还没返回，200 还没
+    /// 发给客户端，超时才能安全换号（见 `stall` 模块头）。
+    pub(super) async fn new_with_first_frame(
+        response: reqwest::Response,
+        slot: Option<InFlightGuard>,
+        connection: ConnectionGuard,
+        telemetry: Arc<usage::RequestTelemetry>,
+        policy: FramePolicy,
+    ) -> Result<Self, GatewayError> {
+        let guarded = Self::guarded_response_stream(response);
+        let capture = telemetry.capture();
+        let gated = stall::gate_first_frame(
+            guarded,
+            crate::server::config::timeout_settings()
+                .first_frame_ms()
+                .map(std::time::Duration::from_millis),
+        )
+        .await
+        .map_err(|reason| GatewayError::with_status(502, reason))?;
+        let mut stream = Self::from_translated(gated, slot, connection, telemetry, policy);
+        stream.capture = capture;
+        Ok(stream)
+    }
+
+    /// 响应字节流 → 空闲守卫（两个构造入口共用；首包门由调用方按需叠加）。
+    ///
+    /// 取 `response` 所有权：`bytes_stream()` 本身是 `self` 消费式方法。
+    fn guarded_response_stream(
+        response: reqwest::Response,
+    ) -> futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>> {
         use futures::StreamExt;
-        // reqwest 错误在这里就地描述成文案（`describe_error_detail` 认的是
-        // reqwest::Error；折进 io::Error 之后 poll_next 只能拿到文本）
+        // 注意：这里无法 `await`，所以不装首包门 —— 只保留空闲守卫。
+        // 需要首包门的调用方必须用 `new_with_first_frame`。
         let inner = response.bytes_stream().map(|item| {
             item.map_err(|error| {
                 std::io::Error::other(crate::server::core::egress::describe_error_detail(&error))
             })
         });
-        // 流式响应空闲超时（设置页「请求超时」第三项）：逐分片计时，
-        // 收到新数据即重置；计时器在流启动时就武装（见 stall 的模块头）
-        let guarded = stall::idle_guard(
+        stall::idle_guard(
             Box::pin(inner),
             std::time::Duration::from_millis(
                 crate::server::config::timeout_settings().stream_idle_ms(),
             ),
-        );
-        let capture = telemetry.capture();
-        let mut stream = Self::from_translated(guarded, slot, connection, telemetry, policy);
-        stream.capture = capture;
-        stream
+        )
     }
 
     /// 翻译协议的构造入口：`inner` 已经是**标准 chat SSE** 帧流。

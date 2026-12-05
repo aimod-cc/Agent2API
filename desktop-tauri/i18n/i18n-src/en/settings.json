@@ -1114,6 +1114,8 @@
   "注意：这一家的「网关自带」开关现在是关的，改过的正文要等开关打开才生效。": "Note: this provider's \"Gateway-Provided Prompt\" switch is currently off; edited text takes effect only after the switch is turned on.",
   "流式响应相邻数据之间允许的最大空闲时间（秒），收到新数据后重新计时，默认 300 秒，范围 1~3600。": "Maximum idle time allowed between adjacent chunks of a streaming response (seconds); the timer restarts on each new chunk. Default 300 seconds, range 1–3600.",
   "流式响应空闲超时": "Stream Idle Timeout",
+  "首包超时": "First-Byte Timeout",
+  "流式请求从收到上游响应头到第一块正文的最大等待时间（秒）。超时会在下发 200 之前换号重试；填 0 关闭（默认）。": "Maximum wait (in seconds) from receiving the upstream response headers to the first chunk of real content for streaming requests. On timeout the gateway switches to another account and retries before sending 200; set 0 to disable (default).",
   "测试发送": "Send test",
   "测试连接": "Test connection",
   "测试通知已发送": "Test notification sent",

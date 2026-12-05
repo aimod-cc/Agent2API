@@ -284,16 +284,24 @@ pub(crate) async fn forward(
     }
 
     if stream {
-        // 槽位与连接计数移交给流（与无状态路径同一时序，见模块头）
+        // ── 首包门（见 `upstream::stall` 模块头）──────────────────────
+        // 号池走的就是这条 chat 透传分支：必须在 `ForwardOutcome` 返回
+        // **之前**等到第一块真实正文，此后 `chat.rs` 会立刻把 200 发给
+        // 客户端，那时再超时只能补错误帧、无法换号。超时在这里返回 `Err`，
+        // 由调用方（`attempt_custom` → `provider_loop`）走既有的换号顺延。
+        //
+        // 关闭时（`first_frame_ms()` 返回 None）整道门不装，字节逐字不变。
+        let stream = ForwardStream::new_with_first_frame(
+            response,
+            slot.take(),
+            connections.handoff(),
+            telemetry.clone(),
+            FramePolicy::with_rewrite(rewrite),
+        )
+        .await?;
         Ok(ForwardOutcome::Stream {
             status,
-            stream: Box::new(ForwardStream::new(
-                response,
-                slot.take(),
-                connections.handoff(),
-                telemetry.clone(),
-                FramePolicy::with_rewrite(rewrite),
-            )),
+            stream: Box::new(stream),
         })
     } else {
         // 非流式：聚合内部同样按 `rewrite` 回写 body 的 model 字段；
@@ -663,6 +671,17 @@ async fn forward_translated(
         telemetry,
     ));
     if stream {
+        // 首包门（与 chat 分支同一道，见 `upstream::stall` 模块头）：
+        // 翻译后的流同样是「上游 200 头已到、正文可能迟迟不来」，超时必须
+        // 在 `ForwardOutcome` 返回前判定，否则 200 已下发、只能补错误帧。
+        let translated = crate::server::core::upstream::stall::gate_first_frame(
+            translated,
+            crate::server::config::timeout_settings()
+                .first_frame_ms()
+                .map(std::time::Duration::from_millis),
+        )
+        .await
+        .map_err(|reason| GatewayError::with_status(502, reason))?;
         Ok(ForwardOutcome::Stream {
             status,
             stream: Box::new(ForwardStream::from_translated(

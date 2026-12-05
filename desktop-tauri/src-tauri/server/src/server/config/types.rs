@@ -765,6 +765,9 @@ pub const KEY_TIMEOUT_HEADERS_SECONDS: &str = "headersTimeoutSeconds";
 pub const KEY_TIMEOUT_STREAM_IDLE_SECONDS: &str = "streamIdleTimeoutSeconds";
 /// 非流式响应超时：读取完整非流式响应体允许的最大时间（秒）
 pub const KEY_TIMEOUT_BODY_SECONDS: &str = "bodyTimeoutSeconds";
+/// **首包超时**：流式请求从「上游响应头到达」到「第一块正文数据」之间的最大等待
+/// （秒）。0 = 关闭（默认）。
+pub const KEY_TIMEOUT_FIRST_FRAME_SECONDS: &str = "firstFrameTimeoutSeconds";
 
 /// 连接超时默认值：30 秒（与 egress 里原先的硬编码值一致）
 pub const DEFAULT_TIMEOUT_CONNECT_SECONDS: i64 = 30;
@@ -774,6 +777,11 @@ pub const DEFAULT_TIMEOUT_HEADERS_SECONDS: i64 = 300;
 pub const DEFAULT_TIMEOUT_STREAM_IDLE_SECONDS: i64 = 300;
 /// 非流式响应超时默认值：300 秒（与 OmniProxy 的 body_timeout 一致）
 pub const DEFAULT_TIMEOUT_BODY_SECONDS: i64 = 300;
+/// 首包超时默认值：**0 = 关闭**。
+///
+/// 这是一项新增能力，默认必须逐字节保持旧行为（旧版本没有这道门）。
+/// 关闭时转发层一次 poll 都不多做，与改造前完全一致。
+pub const DEFAULT_TIMEOUT_FIRST_FRAME_SECONDS: i64 = 0;
 
 /// 四项超时的合法范围（秒）：与 OmniProxy 的 1~3600 逐字一致。
 ///
@@ -781,6 +789,12 @@ pub const DEFAULT_TIMEOUT_BODY_SECONDS: i64 = 300;
 /// 想禁用某一阶段保护的人其实要的是把它调大到上限）。
 pub const TIMEOUT_MIN_SECONDS: i64 = 1;
 pub const TIMEOUT_MAX_SECONDS: i64 = 3600;
+/// 首包超时的合法范围（秒）：**0~3600**，0 是合法的「关闭」。
+///
+/// 与上面四项不同：那四项的 0 没有意义（关掉等于放弃保护），而首包门
+/// 是可选增强，0 表达「不启用」——这是本项默认值的形状。
+pub const FIRST_FRAME_TIMEOUT_MIN_SECONDS: i64 = 0;
+pub const FIRST_FRAME_TIMEOUT_MAX_SECONDS: i64 = 3600;
 
 /// 上游请求超时（设置页「通用 → 请求超时」区域）。
 ///
@@ -796,6 +810,8 @@ pub struct TimeoutSettings {
     pub stream_idle_seconds: i64,
     /// 非流式响应体读完的总预算
     pub body_seconds: i64,
+    /// 流式：响应头到达 → 第一块正文数据的最大等待。0 = 关闭。
+    pub first_frame_seconds: i64,
 }
 
 impl TimeoutSettings {
@@ -821,6 +837,14 @@ impl TimeoutSettings {
         Self::ms(self.body_seconds)
     }
 
+    /// 首包超时（毫秒）。0 = 关闭（返回 `None`）。
+    ///
+    /// 与另外四项不同，这里 **0 是合法值**：它表达「不启用首包门」，
+    /// 而不是「立即超时」。转发层据此跳过整道门，一次 poll 都不多做。
+    pub fn first_frame_ms(&self) -> Option<u64> {
+        (self.first_frame_seconds > 0).then(|| self.first_frame_seconds as u64 * 1000)
+    }
+
     /// 传输层 read_timeout 的后备上限：取「等响应头」与「流空闲」两者的大者。
     ///
     /// reqwest 的 `read_timeout` 作用于每一次读（既覆盖首包前、也覆盖数据块
@@ -839,6 +863,7 @@ impl Default for TimeoutSettings {
             headers_seconds: DEFAULT_TIMEOUT_HEADERS_SECONDS,
             stream_idle_seconds: DEFAULT_TIMEOUT_STREAM_IDLE_SECONDS,
             body_seconds: DEFAULT_TIMEOUT_BODY_SECONDS,
+            first_frame_seconds: DEFAULT_TIMEOUT_FIRST_FRAME_SECONDS,
         }
     }
 }
@@ -850,6 +875,7 @@ pub struct TimeoutPatch {
     pub headers_seconds: Option<i64>,
     pub stream_idle_seconds: Option<i64>,
     pub body_seconds: Option<i64>,
+    pub first_frame_seconds: Option<i64>,
 }
 
 // ─── 排队等待（走排队制的上游：目前只有 Qoder 的免费模型）─────────────

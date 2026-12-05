@@ -22,8 +22,9 @@ use serde_json::{json, Value};
 
 use crate::server::config::{
     self, TimeoutPatch, TimeoutSettings, KEY_TIMEOUT_BODY_SECONDS, KEY_TIMEOUT_CONNECT_SECONDS,
-    KEY_TIMEOUT_HEADERS_SECONDS, KEY_TIMEOUT_STREAM_IDLE_SECONDS, TIMEOUT_MAX_SECONDS,
-    TIMEOUT_MIN_SECONDS,
+    KEY_TIMEOUT_FIRST_FRAME_SECONDS, KEY_TIMEOUT_HEADERS_SECONDS,
+    KEY_TIMEOUT_STREAM_IDLE_SECONDS, FIRST_FRAME_TIMEOUT_MAX_SECONDS,
+    FIRST_FRAME_TIMEOUT_MIN_SECONDS, TIMEOUT_MAX_SECONDS, TIMEOUT_MIN_SECONDS,
 };
 use crate::server::errors;
 use crate::server::http::{ok_json, parse_body};
@@ -73,6 +74,11 @@ pub async fn put_timeouts(State(_state): State<ServerState>, body: Bytes) -> Res
             object.get(KEY_TIMEOUT_BODY_SECONDS),
             &mut patch.body_seconds,
         ),
+        (
+            KEY_TIMEOUT_FIRST_FRAME_SECONDS,
+            object.get(KEY_TIMEOUT_FIRST_FRAME_SECONDS),
+            &mut patch.first_frame_seconds,
+        ),
     ];
     let mut updated = false;
     for (key, value, slot) in targets.iter_mut() {
@@ -83,7 +89,14 @@ pub async fn put_timeouts(State(_state): State<ServerState>, body: Bytes) -> Res
         if value.is_null() {
             continue;
         }
-        match parse_seconds(key, value) {
+        // 首包超时的下限是 0（0 = 关闭这道门），与另外四项的 1 不同。
+        // 用同一函数校验会把「关闭」误判成 400，所以按 key 选范围。
+        let (min, max) = if *key == KEY_TIMEOUT_FIRST_FRAME_SECONDS {
+            (FIRST_FRAME_TIMEOUT_MIN_SECONDS, FIRST_FRAME_TIMEOUT_MAX_SECONDS)
+        } else {
+            (TIMEOUT_MIN_SECONDS, TIMEOUT_MAX_SECONDS)
+        };
+        match parse_seconds(key, value, min, max) {
             Ok(number) => {
                 **slot = Some(number);
                 updated = true;
@@ -123,13 +136,14 @@ fn timeouts_json(settings: TimeoutSettings) -> Value {
         KEY_TIMEOUT_HEADERS_SECONDS: settings.headers_seconds,
         KEY_TIMEOUT_STREAM_IDLE_SECONDS: settings.stream_idle_seconds,
         KEY_TIMEOUT_BODY_SECONDS: settings.body_seconds,
+        KEY_TIMEOUT_FIRST_FRAME_SECONDS: settings.first_frame_seconds,
     })
 }
 
 /// 单个秒数的校验：必须是 1–3600 的整数，否则给出可读的 400 文案。
 /// 与 `retry_api::parse_bounded_int` 同一口径（只认 JSON 数字，
 /// 容忍 `30.0` 这种整值浮点；字符串 `"30"` 视为非法）。
-fn parse_seconds(key: &str, value: &Value) -> Result<i64, String> {
+fn parse_seconds(key: &str, value: &Value, min: i64, max: i64) -> Result<i64, String> {
     let number = match value {
         Value::Number(number) => number.as_i64().or_else(|| {
             number
@@ -140,9 +154,9 @@ fn parse_seconds(key: &str, value: &Value) -> Result<i64, String> {
         _ => None,
     };
     match number {
-        Some(number) if (TIMEOUT_MIN_SECONDS..=TIMEOUT_MAX_SECONDS).contains(&number) => Ok(number),
+        Some(number) if (min..=max).contains(&number) => Ok(number),
         _ => Err(format!(
-            "{key} 必须是 {TIMEOUT_MIN_SECONDS}-{TIMEOUT_MAX_SECONDS} 的整数（收到: {value}）"
+            "{key} 必须是 {min}-{max} 的整数（收到: {value}）"
         )),
     }
 }
