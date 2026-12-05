@@ -45,8 +45,7 @@ use crate::server::ServerState;
 
 /// 管理面请求体上限：32MB（对应 Node 版 MAX_BODY_SIZE）。
 /// 只约束面板路由（/api/* 管理接口）与手动 `to_bytes` 的读取；
-/// 网关面 /v1/* 不设上限 —— 长上下文 + base64 图片的大请求体不能被
-/// 网关先拒（上游会自己表达能收多大），见 `gateway_router` 里的 disable。
+/// 网关面使用独立的可选上限。
 pub const MAX_BODY_SIZE: usize = 32 * 1024 * 1024;
 
 /// 原生手机端与网关跨源，账号、Key、插件设置和定时任务会发 PATCH。
@@ -1055,6 +1054,38 @@ pub fn panel_router(state: ServerState) -> Router {
         .with_state(state)
 }
 
+fn parse_inference_limit(value: &std::ffi::OsStr) -> Result<usize, &'static str> {
+    value.to_str()
+        .and_then(|s| s.parse::<std::num::NonZeroUsize>().ok())
+        .map(std::num::NonZeroUsize::get)
+        .ok_or("AGENT2API_GATEWAY_MAX_BODY_BYTES must be a positive byte count; using unlimited")
+}
+
+fn inference_body_limit<S: Clone + Send + Sync + 'static>(
+    routes: Router<S>,
+    limit: Option<usize>,
+) -> Router<S> {
+    let Some(limit) = limit else {
+        return routes.layer(axum::extract::DefaultBodyLimit::disable());
+    };
+    routes
+        // 流已由外层包装，提取器无需再次包装。
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .layer(middleware::from_fn(move |request: Request, next: Next| async move {
+            use axum::RequestExt;
+            if request.headers().get(header::CONTENT_LENGTH)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+                .is_some_and(|length| length > limit as u64)
+            {
+                return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+            }
+            // 同时约束直接读取 Request 的图片编辑入口。
+            next.run(request.with_limited_body()).await
+        }))
+        .layer(axum::extract::DefaultBodyLimit::max(limit))
+}
+
 /// 网关面路由：`/v1/*`（模型探针 + 三条协议入口 + token 计数）与 `/health`。
 ///
 /// 分端口形态下它单独监听主端口（`AGENT2API_PROXY_PORT`）—— 对外的
@@ -1097,13 +1128,19 @@ pub fn gateway_router(state: ServerState) -> Router {
     // count_tokens：Claude Code 在网关模式下会探它做上下文预算，上游没有
     // 对应能力，这里给带 `estimated: true` 的估算（见该函数说明）—— 给 404
     // 会让客户端按「网关不支持」处理，比一个粗略数字更糟。
-    let guarded = Router::new()
+    let inference = Router::new()
         .route("/v1/chat/completions", post(api::chat::chat_completions))
         .route("/v1/responses", post(api::protocol::responses_endpoint))
         .route("/v1/messages", post(api::protocol::messages_endpoint))
         .route("/v1/messages/count_tokens", post(api::chat::count_tokens))
         .route("/v1/images/generations", post(api::images::generations))
-        .route("/v1/images/edits", post(api::images::edits))
+        .route("/v1/images/edits", post(api::images::edits));
+    let limit = std::env::var_os("AGENT2API_GATEWAY_MAX_BODY_BYTES").and_then(|value| {
+        parse_inference_limit(&value)
+            .inspect_err(|message| logging::log("[HTTP]", message))
+            .ok()
+    });
+    let guarded = inference_body_limit(inference, limit)
         // 工具服务的既有协议入口：/skill 与 /mcp 不在 /v1 也不在 /api 下，
         // `require_api_key` 对它们不做任何判定（见该中间件的分支），所以鉴权
         // 必须由 handler 自己做 —— 这正是 `api::tool_runtime` 的做法。
@@ -1132,7 +1169,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         // 2MB（axum-core Request::with_limited_body），长上下文 + base64 图片
         // 的大请求体会被先拒成 413，客户端重试原样请求体只会白打转。这里的
         // disable 在合并形态下也压得过面板路由外层的 max —— 扩展是逐层 insert，
-        // 内层后写覆盖外层先写。上限交给上游自己表达。
+        // 内层后写覆盖外层先写。推理入口可单独设置上限。
         .layer(axum::extract::DefaultBodyLimit::disable())
 }
 
@@ -1550,6 +1587,30 @@ mod cors_tests {
     use axum::body::Body;
     use axum::routing::post;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn inference_limit_checks_streamed_bytes() {
+        use axum::body::Bytes;
+        for invalid in ["0", "bad", "18446744073709551616"] {
+            assert!(parse_inference_limit(invalid.as_ref()).is_err());
+        }
+        let routes = Router::new().route("/", post(|_: Bytes| async { StatusCode::OK }));
+        let router = inference_body_limit(routes.clone(), Some(3));
+        for (tail, expected) in [("c", StatusCode::OK), ("cd", StatusCode::PAYLOAD_TOO_LARGE)] {
+            let chunks = futures::stream::iter(["ab", tail].map(Ok::<_, std::io::Error>));
+            let request = Request::post("/").body(Body::from_stream(chunks)).unwrap();
+            assert_eq!(router.clone().oneshot(request).await.unwrap().status(), expected);
+        }
+        let declared = Request::post("/")
+            .header(header::CONTENT_LENGTH, "4")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(router.oneshot(declared).await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let large = Request::post("/").body(Body::from(vec![0; 2 * 1024 * 1024 + 1])).unwrap();
+        let unlimited = inference_body_limit(routes, None);
+        assert_eq!(unlimited.oneshot(large).await.unwrap().status(), StatusCode::OK);
+    }
 
     /// 与 `gateway_router` 网关面同构的最小路由：业务处理恒返回 200，
     /// 只用来观察 `cors_gateway` 在预检与普通请求上的行为。
