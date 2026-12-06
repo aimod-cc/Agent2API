@@ -775,6 +775,8 @@ pub(super) fn list_entry_json(
     object.insert("providerLabel".into(), Value::String(provider_label(&row.provider)));
     object.insert("clientModel".into(), json!(row.client_model));
     object.insert("upstreamModel".into(), json!(row.upstream_model));
+    object.insert("downstreamRequestId".into(), json!(row.downstream_request_id));
+    object.insert("upstreamRequestId".into(), json!(row.upstream_request_id));
     object.insert("clientReasoning".into(), json!(row.client_reasoning));
     object.insert("upstreamReasoning".into(), json!(row.upstream_reasoning));
     object.insert("phase".into(), json!(row.phase));

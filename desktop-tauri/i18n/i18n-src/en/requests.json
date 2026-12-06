@@ -403,5 +403,10 @@
   "（请求仍在转发中）": "(request is still being forwarded)",
   "（账号：{account}）": "(Account: {account})",
   "，{n}毫秒后重试": ", retry in {n}ms",
-  "，{n}秒后重试": ", retry in {n}s"
+  "，{n}秒后重试": ", retry in {n}s",
+  "请求 ID": "Request ID",
+  "上游 Request ID": "Upstream Request ID",
+  "下游 Request ID": "Downstream Request ID",
+  "上游": "Upstream",
+  "上下游 Request ID，上游优先": "Upstream/downstream request IDs; upstream first"
 }

@@ -11,7 +11,7 @@
 .req-head {
   display: grid;
   grid-template-columns: var(--req-cols,
-    68px 118px minmax(92px, 0.78fr) minmax(110px, 0.94fr) minmax(132px, 1.2fr) minmax(138px, 1.32fr) 84px 86px 122px 62px);
+    68px 118px minmax(92px, 0.78fr) minmax(110px, 0.94fr) minmax(132px, 1.2fr) 120px minmax(138px, 1.32fr) 84px 86px 122px 62px);
   gap: 8px;
   align-items: center;
   padding: 9px 14px;

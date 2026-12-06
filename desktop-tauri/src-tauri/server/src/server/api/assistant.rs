@@ -305,6 +305,7 @@ pub async fn chat(State(state): State<ServerState>, headers: HeaderMap, body: By
         }
     }
     let telemetry = Arc::new(RequestTelemetry::with_model_key(access.key_source));
+    telemetry.note_downstream_request_id(&headers);
     let telemetry_id = telemetry.snapshot().id;
     // 进行中行：与真实请求同一时点。`is_test = true` —— 报表排除、请求日志标记
     // （与模型测试同一口径，见模块头）；下游模型名记用户点名的那个对外名
