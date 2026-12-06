@@ -94,9 +94,16 @@ pub(crate) async fn responses_ws(
                 .payload_response();
         }
     };
+    let ws_headers = headers.clone();
     upgrade
         .max_message_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| serve(socket, state, headers, conn_ticket))
+        .on_upgrade(move |socket| async move {
+            crate::server::core::upstream::usage::scope_downstream_request_id_from_headers(
+                &ws_headers,
+                serve(socket, state, headers, conn_ticket),
+            )
+            .await
+        })
 }
 
 /// 连接主循环：收业务消息（兼顾心跳与空闲超时）→ 执行回合 → 直到关闭、超时或写失败。

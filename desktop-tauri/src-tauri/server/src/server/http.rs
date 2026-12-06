@@ -1106,6 +1106,7 @@ pub fn panel_router(state: ServerState) -> Router {
         // CORS 与 body 限制必须在最外层：404 与错误响应也要带 CORS 头
         .layer(middleware::from_fn(cors))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_SIZE))
+        .layer(middleware::from_fn(capture_inbound_request_id))
         .with_state(state)
 }
 
