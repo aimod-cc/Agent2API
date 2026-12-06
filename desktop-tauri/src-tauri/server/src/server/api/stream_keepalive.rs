@@ -18,7 +18,7 @@ use crate::server::logging;
 use crate::server::ServerState;
 
 pub async fn get_stream_keepalive(State(_state): State<ServerState>) -> Response {
-    ok_json(state_json())
+    ok_json(state_json(true))
 }
 
 pub async fn put_stream_keepalive(State(_state): State<ServerState>, body: Bytes) -> Response {
@@ -53,25 +53,29 @@ pub async fn put_stream_keepalive(State(_state): State<ServerState>, body: Bytes
     if enabled.is_none() && seconds.is_none() {
         return errors::management_error(400, "缺少 enabled 或 seconds");
     }
+    let mut saved = true;
     if let Some(enabled) = enabled {
         if !config::set_stream_keepalive_enabled(enabled) {
+            saved = false;
             logging::log("[Config]", "⚠️  心跳保活开关写入失败，本次运行内仍生效");
         }
         logging::log("[Config]", &format!("下游心跳保活{}", if enabled { "已开启" } else { "已关闭" }));
     }
     if let Some(seconds) = seconds {
         if !config::set_stream_keepalive_seconds(seconds) {
+            saved = false;
             logging::log("[Config]", "⚠️  心跳间隔写入失败，本次运行内仍生效");
         }
         logging::log("[Config]", &format!("下游心跳间隔设为 {seconds} 秒"));
     }
-    ok_json(state_json())
+    ok_json(state_json(saved))
 }
 
-fn state_json() -> Value {
+fn state_json(saved: bool) -> Value {
     json!({
         "enabled": config::stream_keepalive_enabled(),
         "seconds": config::stream_keepalive_seconds(),
+        "saved": saved,
         "defaultSeconds": DEFAULT_STREAM_KEEPALIVE_SECONDS,
         "minSeconds": MIN_STREAM_KEEPALIVE_SECONDS,
         "maxSeconds": MAX_STREAM_KEEPALIVE_SECONDS,

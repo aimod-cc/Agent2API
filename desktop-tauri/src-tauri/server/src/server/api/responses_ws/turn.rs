@@ -1,7 +1,6 @@
 //! WebSocket 单轮 `response.create` 处理：实时鉴权/额度/并发准入、断线中止、事件下发与错误包装。
 
 use std::collections::VecDeque;
-use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::ws::Message;
@@ -294,6 +293,7 @@ pub(super) async fn handle_message(
     let mut commit = false;
     let mut disconnected = false;
     let keepalive = crate::server::config::stream_keepalive_interval();
+    let mut keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
 
     capacity::caller_scope(caller, async {
         loop {
@@ -321,12 +321,13 @@ pub(super) async fn handle_message(
                     Some(Ok(chunk)) => chunk,
                     Some(Err(_)) | None => break,
                 },
-                _ = tokio::time::sleep(keepalive.unwrap_or(Duration::from_secs(3600))), if keepalive.is_some() => {
+                _ = tokio::time::sleep_until(keepalive_at.unwrap_or_else(|| tokio::time::Instant::now())), if keepalive_at.is_some() => {
                     if sink.send(Message::Ping(Bytes::new())).await.is_err() {
                         cancel_handle.cancel();
                         disconnected = true;
                         break;
                     }
+                    keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
                     continue;
                 }
             };
@@ -342,6 +343,7 @@ pub(super) async fn handle_message(
                     disconnected = true;
                     break;
                 }
+                keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
             }
             if disconnected {
                 break;
@@ -360,6 +362,7 @@ pub(super) async fn handle_message(
                     disconnected = true;
                     break;
                 }
+                keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
             }
         }
     })

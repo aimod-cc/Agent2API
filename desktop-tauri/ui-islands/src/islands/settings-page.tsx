@@ -816,12 +816,30 @@ function StreamKeepalivePanel() {
     void getStreamKeepalive().then(data => { if (alive) apply(data) }).catch(() => { if (alive) setState(prev => ({ ...prev, status: 'unavailable' })) })
     return () => { alive = false }
   }, [])
+  const reload = async () => {
+    setBusy(true)
+    try {
+      apply(await getStreamKeepalive())
+    } catch {
+      setState(prev => ({ ...prev, status: 'unavailable' }))
+    } finally {
+      setBusy(false)
+    }
+  }
   const save = async (patch: { enabled?: boolean; seconds?: number }) => {
     setBusy(true)
     try {
-      apply(await saveStreamKeepalive(patch))
+      const data = await saveStreamKeepalive(patch)
+      apply(data)
+      if ((data as { saved?: unknown } | null)?.saved === false) {
+        toast(t('设置已生效，但写入磁盘失败，重启后会恢复原值'), 'warn')
+      }
     } catch {
-      setState(prev => ({ ...prev, status: 'unavailable' }))
+      try {
+        apply(await getStreamKeepalive())
+      } catch {
+        setState(prev => ({ ...prev, status: 'unavailable' }))
+      }
     } finally {
       setBusy(false)
     }
@@ -835,7 +853,10 @@ function StreamKeepalivePanel() {
         tip={TIPS.streamKeepalive}
         badge={state.status === 'ready'
           ? <StatusBadge tone={state.enabled ? 'ok' : 'idle'}>{state.enabled ? t('已开启') : t('已关闭')}</StatusBadge>
-          : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
+          : state.status === 'unavailable'
+            ? <StatusBadge tone='bad'>{t('读取失败')}</StatusBadge>
+            : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
+        actions={<Button id='btn-stream-keepalive-reload' variant='outline' disabled={busy} onClick={() => void reload()}>{t('重新读取')}</Button>}
       />
       <CardContent className='panel-body'>
         <div className='retention-list'>
@@ -845,7 +866,7 @@ function StreamKeepalivePanel() {
             tip={TIPS.streamKeepalive}
             checked={state.enabled}
             disabled={busy || state.status !== 'ready'}
-            onCheckedChange={next => void save({ enabled: next, seconds: state.seconds })}
+            onCheckedChange={next => void save({ enabled: next })}
           />
           <div className='flex flex-wrap items-center gap-2'>
             <Input
@@ -854,6 +875,7 @@ function StreamKeepalivePanel() {
               type='number'
               min={state.min}
               max={state.max}
+              aria-label={t('心跳间隔')}
               value={draft}
               disabled={busy || state.status !== 'ready'}
               onChange={event => setDraft(event.target.value)}
