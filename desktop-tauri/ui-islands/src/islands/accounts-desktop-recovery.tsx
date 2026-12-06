@@ -13,7 +13,7 @@ export function DesktopLaunchRecovery() {
   const [error, setError] = React.useState('')
   const alive = React.useRef(false)
   const native = window as unknown as NativeWindow
-  const enabled = !window.wbServerConnection && native.workbuddyDesktop?.platform === 'windows' && !!native.__TAURI_INTERNALS__?.invoke
+  const enabled = native.workbuddyDesktop?.platform === 'windows' && !!native.__TAURI_INTERNALS__?.invoke
   const load = React.useCallback(async () => {
     if (!enabled) return
     try {

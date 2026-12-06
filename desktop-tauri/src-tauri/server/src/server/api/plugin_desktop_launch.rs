@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
 use axum::{body::Bytes, extract::{ConnectInfo, Query, State}, http::HeaderMap, response::Response};
@@ -30,6 +31,45 @@ struct Configure {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recovery { backup: String }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoteSpec {
+    provider: String,
+    client: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemotePrepare {
+    provider: String,
+    account: String,
+    client: String,
+    #[serde(default)]
+    existing: BTreeMap<String, Value>,
+}
+
+fn require_remote_desktop(headers: &HeaderMap) -> Result<(), String> {
+    if headers.contains_key("origin") {
+        return Err("远端本机切号接口仅允许桌面客户端调用，浏览器不可访问".into());
+    }
+    let client = headers
+        .get("x-agent2api-desktop-client")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    if client != "windows" {
+        return Err("远端本机切号仅允许 Windows 桌面客户端调用".into());
+    }
+    Ok(())
+}
+
+fn parse_limited<T: for<'de> Deserialize<'de>>(body: &Bytes, max_bytes: usize) -> Result<T, String> {
+    if body.is_empty() || body.len() > max_bytes {
+        return Err("本机启动请求过大或为空".into());
+    }
+    crate::server::core::plugin_host::wasm::managed_task::declaration::parse_object(body, max_bytes)
+        .map_err(|_| "本机启动请求字段无效或存在重复字段".into())
+}
 
 fn source(peer: SocketAddr, headers: &HeaderMap) -> Result<Source, String> {
     if !peer.ip().is_loopback() || !crate::server::core::update::desktop_shell() { return Err("本机启动仅允许当前桌面应用操作，网页和手机不可用".into()); }
@@ -110,4 +150,46 @@ pub async fn configure(State(state): State<ServerState>, ConnectInfo(peer): Conn
     let input: Configure = match parse(&body) { Ok(input) => input, Err(error) => return response(Err(error)) };
     let Some(db) = state.db().cloned() else { return response(Err("本机设置数据库不可用".into())); };
     response(desktop_launch::configure(source, state.store().clone(), db, input.selection, input.path, input.args, &input.revision).await)
+}
+
+pub async fn remote_spec(headers: HeaderMap, body: Bytes) -> Response {
+    if let Err(message) = require_remote_desktop(&headers) {
+        return management_error(403, message);
+    }
+    let input: RemoteSpec = match parse(&body) {
+        Ok(input) => input,
+        Err(error) => return response(Err(error)),
+    };
+    response(desktop_launch::remote::spec(&input.provider, &input.client).await)
+}
+
+pub async fn remote_check(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Err(message) = require_remote_desktop(&headers) {
+        return management_error(403, message);
+    }
+    let input: Selection = match parse(&body) {
+        Ok(input) => input,
+        Err(error) => return response(Err(error)),
+    };
+    response(desktop_launch::remote::check(state.store().clone(), &input.provider, &input.account, &input.client).await)
+}
+
+pub async fn remote_prepare(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Err(message) = require_remote_desktop(&headers) {
+        return management_error(403, message);
+    }
+    let input: RemotePrepare = match parse_limited(&body, 1024 * 1024) {
+        Ok(input) => input,
+        Err(error) => return response(Err(error)),
+    };
+    response(
+        desktop_launch::remote::prepare(
+            state.store().clone(),
+            &input.provider,
+            &input.account,
+            &input.client,
+            input.existing,
+        )
+        .await,
+    )
 }

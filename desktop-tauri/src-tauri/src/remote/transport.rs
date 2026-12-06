@@ -15,6 +15,7 @@ pub(super) fn client() -> Result<&'static Client, String> {
         .get_or_init(|| {
             Client::builder()
                 .no_proxy()
+                .gzip(true)
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(5))
                 .build()
@@ -318,6 +319,66 @@ pub async fn direct(conn: &str, base: &str, force: bool) -> Result<Value, String
             .collect(),
     ))
 }
+pub(super) async fn desktop_launch_call(
+    conn: &str,
+    path: &str,
+    body: &Value,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    if !matches!(
+        path,
+        "/api/plugins/desktop-launch/remote-spec"
+            | "/api/plugins/desktop-launch/remote-check"
+            | "/api/plugins/desktop-launch/remote-prepare"
+    ) {
+        return Err("不支持的远端本机切号请求路径".into());
+    }
+    let (p, _, _) = store::current(Some(conn))?;
+    let url = url::Url::parse(&format!("{}{path}", p.base)).map_err(|e| e.to_string())?;
+    let mut c = credential(conn, None, false).await?;
+    for attempt in 0..2 {
+        store::check(Some(conn))?;
+        let mut h = headers(&c)?;
+        h.insert(
+            "x-agent2api-desktop-client",
+            HeaderValue::from_static("windows"),
+        );
+        let res = client()?
+            .request(Method::POST, url.clone())
+            .headers(h)
+            .header("accept", "application/json")
+            .json(body)
+            .timeout(Duration::from_secs(timeout_secs))
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    format!("等待服务器 {} 响应超时", p.base)
+                } else {
+                    format!("无法连接服务器 {}，请检查网络、端口或 HTTPS 证书。", p.base)
+                }
+            })?;
+        let status = res.status().as_u16();
+        let raw = res.text().await.map_err(|_| "读取服务器响应失败")?;
+        store::check(Some(conn))?;
+        if (status == 401 || status == 403) && attempt == 0 && c.key.is_empty() {
+            let data: Value = serde_json::from_str(&raw).unwrap_or_default();
+            let rejected = ["/error/type", "/error/code"].iter().any(|ptr| {
+                matches!(
+                    data.pointer(ptr).and_then(Value::as_str),
+                    Some("panel_login_required" | "invalid_api_key" | "management_access_denied")
+                )
+            });
+            if rejected {
+                c = credential(conn, Some(&c.access), true).await?;
+                continue;
+            }
+        }
+        return crate::gateway::unwrap_envelope(&raw, status);
+    }
+    Err("远端登录已过期，请重新登录".into())
+}
+
 pub async fn request(
     conn: &str,
     method: &str,

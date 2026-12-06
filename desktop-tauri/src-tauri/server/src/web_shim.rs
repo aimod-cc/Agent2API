@@ -1802,7 +1802,15 @@ pub fn shim_js() -> &'static str {
     platform: 'web',
 
     // ── 会话 ──
-    getState: function () { return call('GET', '/api/session?accounts=index'); },
+    getState: function (query) {
+      var params = { accounts: 'index' };
+      if (query && typeof query === 'object') {
+        for (var key in query) {
+          if (Object.prototype.hasOwnProperty.call(query, key)) params[key] = query[key];
+        }
+      }
+      return call('GET', '/api/session' + toQuery(params));
+    },
     startLogin: function (edition, mode, provider, socialRestore, options) {
       var target = String(provider || '').trim();
       if (!target || !hasMethodIndex(options)) {
@@ -2191,7 +2199,15 @@ pub fn shim_js() -> &'static str {
     },
     startBalanceQuery: function (target, replace) { return Array.isArray(target) ? call('POST', '/api/accounts/usage/start', { ids: target, replace: replace === true }) : call('POST', '/api/accounts/usage/start', { id: target || null, replace: replace === true }); },
     cancelBalanceQuery: function (id, requestId) { return call('POST', '/api/accounts/usage/cancel', { id: id, requestId: requestId }); },
-    getBalancesSnapshot: function (ids) { return Array.isArray(ids) ? call('POST', '/api/accounts/usage/snapshot', { ids: ids }) : call('GET', '/api/accounts/usage/snapshot'); },
+    getBalancesSnapshot: function (ids, options) {
+      var resultsRev = options && typeof options.resultsRev === 'string' && options.resultsRev ? options.resultsRev : '';
+      if (Array.isArray(ids)) {
+        var payload = { ids: ids };
+        if (resultsRev) payload.resultsRev = resultsRev;
+        return call('POST', '/api/accounts/usage/snapshot', payload);
+      }
+      return call('GET', '/api/accounts/usage/snapshot' + (resultsRev ? '?resultsRev=' + encodeURIComponent(resultsRev) : ''));
+    },
     getAccountConnections: function () { return call('GET', '/api/accounts/connections'); },
     checkinAllAccounts: function (id) { return call('POST', '/api/accounts/checkin', id ? { id: id } : {}); },
     getCampaignRewards: function (id) {

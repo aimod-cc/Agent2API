@@ -69,6 +69,7 @@ pub(crate) mod usage_policy;
 pub(crate) mod wasm;
 pub use registry::dynamic_login;
 pub use wasm::owns as is_wasm_provider;
+pub use wasm::desktop_launch::local as desktop_launch_local;
 pub use wasm::antigravity_acp::{
     run_mcp_stdio_bridge as run_antigravity_mcp_bridge,
     INTERNAL_BRIDGE_ARG as ANTIGRAVITY_MCP_BRIDGE_ARG,
@@ -87,7 +88,7 @@ pub use install::{
     install_zip, list_packs, resolve_ui_file, set_pack_enabled, set_provider_enabled, uninstall,
     InstalledPack, PackInstallSource, PackProviderSummary, PackRegistry, PackSummary, PackUiSummary,
 };
-pub use pack_view::provider_icons;
+pub use pack_view::{provider_icons, provider_icons_with_rev};
 pub use registry::{install as install_provider, installed_ids, lookup, lookup_ready, remove, clear};
 pub use registry::{serves as serves_provider};
 pub use rpc::{HostOptions, RpcAdapter};

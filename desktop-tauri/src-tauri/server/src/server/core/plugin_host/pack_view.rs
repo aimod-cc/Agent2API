@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 use agent2api_provider_protocol as proto;
 use base64::Engine;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::install::{plugins_dir, PackRegistry};
 
@@ -259,6 +260,40 @@ pub struct PackProviderSummary {
 /// 到几 MB，所以宁可不显示图标（回落字母），也不把列表拖慢。
 const ICON_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
+/// 栅格图标超过此阈值且尺寸大于 [`ICON_MAX_EDGE`] 时在内存中缩放，避免把
+/// 几百 KB 的 512px 原图反复内联进 JSON。
+const ICON_SHRINK_THRESHOLD_BYTES: usize = 8 * 1024;
+/// 面板图标最大渲染尺寸为 44px（2x 屏 88px），96px 兼顾清晰度与体积。
+const ICON_MAX_EDGE: u32 = 96;
+
+/// 将过大的栅格图标在内存中按比例缩放到不超过 [`ICON_MAX_EDGE`]，仅在体积变小时采用。
+fn shrink_raster_icon(mime: &'static str, bytes: Vec<u8>) -> (&'static str, Vec<u8>) {
+    if mime == "image/svg+xml" || bytes.len() <= ICON_SHRINK_THRESHOLD_BYTES {
+        return (mime, bytes);
+    }
+    let Ok(image) = image::load_from_memory(&bytes) else {
+        return (mime, bytes);
+    };
+    if image.width() <= ICON_MAX_EDGE && image.height() <= ICON_MAX_EDGE {
+        return (mime, bytes);
+    }
+    let resized = image.resize(
+        ICON_MAX_EDGE,
+        ICON_MAX_EDGE,
+        image::imageops::FilterType::Lanczos3,
+    );
+    let mut out = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut out);
+    if resized.write_to(&mut cursor, image::ImageFormat::Png).is_ok()
+        && !out.is_empty()
+        && out.len() < bytes.len()
+    {
+        ("image/png", out)
+    } else {
+        (mime, bytes)
+    }
+}
+
 /// 从版本目录里读出包图标，转成 data URI。
 ///
 /// ── 找哪个文件 ──────────────────────────────────────────────
@@ -332,6 +367,7 @@ fn pack_icon_with_path(
         "svg" => "image/svg+xml",
         _ => return (Some(path), stamp, None),
     };
+    let (mime, bytes) = shrink_raster_icon(mime, bytes);
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     (Some(path), stamp, Some(format!("data:{mime};base64,{encoded}")))
 }
@@ -494,6 +530,32 @@ pub fn provider_icons() -> serde_json::Value {
         }
     }
     serde_json::Value::Object(icons)
+}
+
+/// 当前归属包的提供商图标及内容版本哈希；供 `/api/session` 与 `/api/accounts?view=index`
+/// 做条件跳过，避免客户端每次刷新都重下全部插件图标。
+pub fn provider_icons_with_rev() -> (serde_json::Value, String) {
+    let icons = provider_icons();
+    let mut hasher = Sha256::new();
+    if let Some(map) = icons.as_object() {
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        for key in keys {
+            hasher.update(key.as_bytes());
+            hasher.update([0u8]);
+            if let Some(value) = map.get(key).and_then(serde_json::Value::as_str) {
+                hasher.update(value.as_bytes());
+            }
+            hasher.update([0xffu8]);
+        }
+    }
+    let digest = hasher.finalize();
+    let mut rev = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut rev, "{byte:02x}");
+    }
+    (icons, rev)
 }
 
 // ─── UI 资源托管 ─────────────────────────────────────────────

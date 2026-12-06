@@ -67,7 +67,16 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         .get("configured")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    ok_json(json!({
+    let expected_icons_rev = query
+        .get("iconsRev")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let (provider_icons, provider_icons_rev) = crate::server::core::blocking::in_place(
+        crate::server::core::plugin_host::provider_icons_with_rev,
+    );
+    let icons_unchanged = expected_icons_rev.as_deref() == Some(provider_icons_rev.as_str());
+    let mut payload = json!({
         "health": {
             "upstreamConfigured": configured,
             "upstreamBaseUrl": summary.get("baseUrl").cloned().unwrap_or(Value::Null),
@@ -116,9 +125,15 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         // 没申报的家不在表里 —— 界面走自己的兜底表，旧插件照常工作。
         "accountFeatures": account_features(),
         "desktopLaunch": crate::server::core::plugin_host::wasm::desktop_launch::summaries(),
-        "providerIcons": crate::server::core::blocking::in_place(crate::server::core::plugin_host::provider_icons),
+        "providerIconsRev": provider_icons_rev,
         "pluginStartup": plugin_startup,
-    }))
+    });
+    if icons_unchanged {
+        payload["providerIconsUnchanged"] = Value::Bool(true);
+    } else {
+        payload["providerIcons"] = provider_icons;
+    }
+    ok_json(payload)
 }
 
 /// 插件与内置订阅共用的公开账号能力表。

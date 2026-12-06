@@ -193,6 +193,7 @@ pub(crate) fn local_client() -> Result<&'static reqwest::Client, String> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .no_proxy()
+                .no_gzip()
                 .build()
                 .map_err(|error| format!("创建 HTTP 客户端失败: {error}"))
         })

@@ -10,19 +10,21 @@ import { packSourceLabel, PluginUpdateDetails } from './plugins-cards'
 import { PluginPackExtras } from './plugins-pack-extras'
 import { t } from '../i18n'
 
-export function PluginPackSettingsDialog({ pack, store, update, operation, disabled, initialPane, onClose, onEnabled, onProvider,
-  onRemove, onUpdate, onNotes, onReload }: {
+export function PluginPackSettingsDialog({ pack, store, update, operation, disabled, checking = false, initialPane, onClose, onEnabled, onProvider,
+  onRemove, onUpdate, onCheck, onNotes, onReload }: {
   pack: PackSummary
   store?: StorePlugin
   update?: PluginUpdate
   operation?: PluginOperation
   disabled: boolean
+  checking?: boolean
   initialPane?: PluginDetailsPane
   onClose: () => void
   onEnabled: (enabled: boolean) => void
   onProvider: (provider: PackProvider, enabled: boolean) => void
   onRemove: () => void
   onUpdate: () => void
+  onCheck?: () => void
   onNotes: () => void
   onReload: () => Promise<unknown>
 }) {
@@ -92,7 +94,7 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
         </div>
         <div className='flex flex-col gap-2 px-3.5 py-3'>
           <h3 className='m-0 text-[13px] font-semibold text-foreground'>{t('版本')}</h3>
-          <PluginUpdateDetails pack={pack} update={update} operation={operation} disabled={locked} onUpdate={onUpdate} onNotes={onNotes} />
+          <PluginUpdateDetails pack={pack} update={update} operation={operation} disabled={locked} checking={checking} onUpdate={onUpdate} onCheck={onCheck} onNotes={onNotes} />
         </div>
       </div>
 

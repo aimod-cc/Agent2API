@@ -32,7 +32,7 @@ pub(super) fn validate(dir: &Path, manifest: &proto::PackManifest) -> Result<(),
     }
     for capability in requirements.requires {
         if !CAPABILITIES.contains(&capability.as_str()) {
-            return Err(format!("当前网关缺少插件所需公共能力：{capability}"));
+            return Err(format!("插件与当前软件版本不兼容（缺少公共能力 {capability}），请先更新插件或升级软件"));
         }
     }
     Ok(())

@@ -550,6 +550,18 @@ function PluginsPage(): React.ReactElement {
     onTaskPluginInstalled,
     onCollectorInstalled,
   })
+  const handleUpdatePack = React.useCallback((id: string) => {
+    const update = updatesById.get(id)
+    if (update?.sourceKind === 'community_wasm') {
+      if (settingsPackId === id) setSettingsPackId(null)
+      thirdParty.prepare({ sourceKind: 'community_wasm', id })
+    } else if (update?.sourceKind === 'custom_source' && update.sourceId) {
+      if (settingsPackId === id) setSettingsPackId(null)
+      thirdParty.prepare({ sourceKind: 'custom_source', id, sourceId: update.sourceId })
+    } else {
+      void start(id, true)
+    }
+  }, [updatesById, settingsPackId, thirdParty.prepare, start])
 
   const handleInstallStore = React.useCallback((item: StorePlugin) => {
     if (!thirdParty.installStoreItem(item)) void start(item.id, false)
@@ -751,6 +763,7 @@ function PluginsPage(): React.ReactElement {
         onOpenSettings={handleOpenSettings}
         onOpenDiagnostics={handleOpenDiagnostics}
         onEnablePack={handleEnablePack}
+        onUpdatePack={handleUpdatePack}
         onPackSettings={handlePackSettings}
         onPackAbout={handlePackAbout}
         onInstallStore={handleInstallStore}
@@ -770,6 +783,7 @@ function PluginsPage(): React.ReactElement {
       updatesById={updatesById}
       storeById={storeById}
       locked={locked}
+      checking={busy === 'check' || catalog?.checking === true}
       maxPackBytes={maxPackBytes}
       fileInstall={fileInstall}
       installTab={installTab}
@@ -799,8 +813,7 @@ function PluginsPage(): React.ReactElement {
       detailsPane={detailsPane}
       onClosePackSettings={() => setSettingsPackId(null)}
       onMutation={mutation}
-      onStartPack={start}
-      onPrepareThirdParty={thirdParty.prepare}
+      onUpdatePack={handleUpdatePack}
       notes={notes}
       onSetNotes={setNotes}
       confirmRemove={confirmRemove}

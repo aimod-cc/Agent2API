@@ -178,6 +178,39 @@ pub(crate) fn cached_snapshot() -> Arc<HashMap<String, UsageRecord>> {
     cache::snapshot()
 }
 
+/// 余额记录表的单调修订号（库写入或切库/恢复时都会变化），供余额快照做条件跳过。
+pub(crate) fn revision() -> u64 {
+    let usage_rev = database().map(|db| db.usage_revision()).unwrap_or(0);
+    let db_gen = crate::server::db::query_cache_generation();
+    usage_rev ^ db_gen.rotate_left(32)
+}
+
+/// 投影给前端快照展示的精简余额对象：保留全部界面消费字段，剔除仅作调试留档的
+/// 巨型上游原始报文（`raw`、`subscriptionRaw` 以及非原始标量的 `status` 对象），
+/// 不修改数据库中的原始记录。
+pub(crate) fn compact_for_snapshot(usage: &Value) -> Value {
+    let Some(map) = usage.as_object() else {
+        return usage.clone();
+    };
+    let needs_strip = map.contains_key("raw")
+        || map.contains_key("subscriptionRaw")
+        || map.get("status").is_some_and(|v| v.is_object() || v.is_array());
+    if !needs_strip {
+        return usage.clone();
+    }
+    let mut out = serde_json::Map::with_capacity(map.len());
+    for (k, v) in map {
+        if k == "raw" || k == "subscriptionRaw" {
+            continue;
+        }
+        if k == "status" && (v.is_object() || v.is_array()) {
+            continue;
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Value::Object(out)
+}
+
 /// 选路用的余额事实快照（内存查表，调用方克隆一份小 Map）。
 pub fn balance_facts() -> HashMap<String, BalanceFact> {
     facts_slot()

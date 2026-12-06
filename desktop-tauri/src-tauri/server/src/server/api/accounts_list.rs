@@ -37,10 +37,17 @@ fn decorate_breakers(state: &ServerState, value: &mut Value) {
 
 pub fn list(state: &ServerState, query: &str) -> Response {
     if query_param(query, "view").as_deref() == Some("index") {
+        let expected_icons_rev = query_param(query, "iconsRev").filter(|value| !value.is_empty());
         return crate::server::core::blocking::in_place(|| {
             let mut snapshot = accounts_list::summary(state.store());
             snapshot["accountFeatures"] = super::session::account_features();
-            snapshot["providerIcons"] = crate::server::core::plugin_host::provider_icons();
+            let (icons, icons_rev) = crate::server::core::plugin_host::provider_icons_with_rev();
+            snapshot["providerIconsRev"] = json!(icons_rev);
+            if expected_icons_rev.as_deref() == Some(icons_rev.as_str()) {
+                snapshot["providerIconsUnchanged"] = Value::Bool(true);
+            } else {
+                snapshot["providerIcons"] = icons;
+            }
             snapshot["desktopLaunch"] = crate::server::core::plugin_host::wasm::desktop_launch::summaries();
             decorate_breakers(state, &mut snapshot);
             ok_json(snapshot)

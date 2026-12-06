@@ -26,6 +26,18 @@ pub(super) fn custom_source_key(id: &str) -> String {
     format!("pluginCustomSource:{id}")
 }
 
+pub(crate) fn schedule_now_for_source(source: &PackInstallSource) {
+    match source {
+        PackInstallSource::CommunityWasm { .. } => {
+            let _ = task_state::schedule_now(COMMUNITY_KEY);
+        }
+        PackInstallSource::CustomSource { source_id, .. } => {
+            let _ = task_state::schedule_now(&custom_source_key(source_id));
+        }
+        _ => {}
+    }
+}
+
 fn parse_catalog_document(
     doc: &Value,
     source_kind: &str,

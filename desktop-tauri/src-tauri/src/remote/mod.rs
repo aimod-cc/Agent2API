@@ -1,4 +1,5 @@
 pub(crate) mod backup;
+pub(crate) mod desktop_launch;
 mod store;
 pub(crate) mod stream;
 mod transport;
@@ -43,6 +44,7 @@ where
                     | "get_graphics_settings"
                     | "take_update_check_request"
                     | "open_release_page"
+                    | "pick_desktop_client"
                     | "sync_branding_title"
             )
         {

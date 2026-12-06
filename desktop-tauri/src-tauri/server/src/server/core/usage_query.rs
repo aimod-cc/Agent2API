@@ -561,9 +561,17 @@ async fn sweep_due(store: &AccountStore) {
 ///
 /// 访客没有积分体系（见 `supports_usage` 的说明），其历史失败记录也不返回。
 pub fn snapshot(store: &AccountStore) -> Value {
+    snapshot_with_rev(store, None)
+}
+
+pub fn snapshot_with_rev(store: &AccountStore, expected_results_rev: Option<&str>) -> Value {
     let queries = jobs::states(store);
     let records = usage_records::cached_snapshot();
     let cached = store.routing_snapshot();
+    let mut sorted_accounts: Vec<Value> = cached.public_accounts.iter().map(|a| a.as_ref().clone()).collect();
+    sorted_accounts.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+    let results_rev = crate::server::api::accounts_usage_snapshot::results_revision(&sorted_accounts, &records);
+    let results_unchanged = expected_results_rev == Some(results_rev.as_str());
     let mut rows = Vec::new();
     let mut at = 0i64;
     for (id, record) in records.iter() {
@@ -572,8 +580,12 @@ pub fn snapshot(store: &AccountStore) -> Value {
             continue;
         }
         at = at.max(record.last_attempt_at);
+        if results_unchanged {
+            continue;
+        }
         let name = account.get("name").cloned().unwrap_or(Value::Null);
         if let Some(error) = record.error.as_deref() {
+            let last_usage = record.usage.as_ref().map(usage_records::compact_for_snapshot);
             rows.push(json!({
                 "id": id,
                 "name": name,
@@ -582,7 +594,7 @@ pub fn snapshot(store: &AccountStore) -> Value {
                 "code": record.code,
                 "diagnostics": record.diagnostics,
                 "at": record.last_attempt_at,
-                "lastUsage": record.usage,
+                "lastUsage": last_usage,
                 "lastSuccessAt": record.last_success_at,
                 "requestId": record.query_request_id,
                 "stale": !record.query_config.is_empty() && account.get("usageConfigKey").and_then(Value::as_str) != Some(record.query_config.as_str()),
@@ -591,7 +603,7 @@ pub fn snapshot(store: &AccountStore) -> Value {
             rows.push(json!({
                 "id": id,
                 "name": name,
-                "usage": usage,
+                "usage": usage_records::compact_for_snapshot(usage),
                 "error": Value::Null,
                 "at": record.last_attempt_at,
                 "lastSuccessAt": record.last_success_at,
@@ -632,10 +644,9 @@ pub fn snapshot(store: &AccountStore) -> Value {
         ))
         .map(|account| account.as_ref().clone())
         .collect();
-    json!({
+    let mut payload = json!({
         "at": at,
         "queries": queries,
-        "results": rows,
         "skipped": 0,
         "tokenAt": now,
         "tokenUsage": token_usage,
@@ -647,6 +658,13 @@ pub fn snapshot(store: &AccountStore) -> Value {
         "sorting": crate::server::core::account_order::sorting(
             &visible_accounts, now,
         ),
-    })
+        "resultsRev": results_rev,
+    });
+    if results_unchanged {
+        payload["resultsUnchanged"] = Value::Bool(true);
+    } else {
+        payload["results"] = Value::Array(rows);
+    }
+    payload
 }
 

@@ -54,7 +54,7 @@ function schedule(): void {
     timer = undefined
     pollBusy = true
     try {
-      if (!document.hidden && !accountEventsConnected()) await usageQueryDeadline(sync!(), 5000)
+      if (!document.hidden && !accountEventsConnected()) await usageQueryDeadline(sync!(), 20_000)
     } catch { /* 保留已知查询状态。 */ }
     const tasks = new Map(getStore().usageTasks)
     let changed = false

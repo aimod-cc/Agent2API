@@ -1170,25 +1170,68 @@ function releaseBusy() {
   busy = false;
 }
 
+function stripAccountSidecars(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+  const {
+    accountFeatures: _af,
+    providerIcons: _pi,
+    providerIconsRev: _pir,
+    providerIconsUnchanged: _piu,
+    desktopLaunch: _dl,
+    ...rest
+  } = snapshot;
+  return rest;
+}
+
 function applyAccounts(next, redraw = true) {
   if (!next || !Array.isArray(next.accounts)) return false;
   const previous = state?.accounts;
+  const cleanNext = stripAccountSidecars(next);
+  let sidecarChanged = false;
+  let iconsChanged = false;
+  const nextSidecars = {};
+  for (const key of ['accountFeatures', 'desktopLaunch']) {
+    if (Object.prototype.hasOwnProperty.call(next, key)) {
+      nextSidecars[key] = next[key];
+      if (state?.[key] !== next[key] && JSON.stringify(state?.[key]) !== JSON.stringify(next[key])) {
+        sidecarChanged = true;
+      }
+    }
+  }
+  if (typeof next.providerIconsRev === 'string' && next.providerIconsRev) {
+    nextSidecars.providerIconsRev = next.providerIconsRev;
+    if (state?.providerIconsRev !== next.providerIconsRev) sidecarChanged = true;
+  }
+  if (next.providerIconsUnchanged !== true && Object.prototype.hasOwnProperty.call(next, 'providerIcons')) {
+    nextSidecars.providerIcons = next.providerIcons;
+    if (state?.providerIcons !== next.providerIcons
+      && JSON.stringify(state?.providerIcons) !== JSON.stringify(next.providerIcons)) {
+      sidecarChanged = true;
+      iconsChanged = true;
+    }
+  }
   const compare = snapshot => {
     if (!snapshot) return '';
-    const { sorting, ...fields } = snapshot;
+    const { sorting, ...fields } = stripAccountSidecars(snapshot);
     const { updatedAt: _updatedAt, ...order } = sorting || {};
     return JSON.stringify({ ...fields, sorting: order });
   };
-  if (compare(previous) === compare(next)) return false;
+  const accountsUnchanged = compare(previous) === compare(cleanNext);
+  if (accountsUnchanged && !sidecarChanged) return false;
+  if (accountsUnchanged) {
+    state = { ...state, ...nextSidecars };
+    if (iconsChanged) {
+      window.wbCheckin?.invalidate?.();
+      publishRefreshStatus({});
+    }
+    return true;
+  }
   const saved = new Map((previous?.accounts || []).map(account => [account.id, account]));
-  const accounts = next.accounts.map(account => {
+  const accounts = cleanNext.accounts.map(account => {
     const old = saved.get(account.id);
     return old && JSON.stringify(old) === JSON.stringify(account) ? old : account;
   });
-  state = { ...state, accounts: { ...next, accounts } };
-  for (const key of ['accountFeatures', 'providerIcons', 'desktopLaunch']) {
-    if (Object.prototype.hasOwnProperty.call(next, key)) state[key] = next[key];
-  }
+  state = { ...state, ...nextSidecars, accounts: { ...cleanNext, accounts } };
   window.wbAccountsView?.refreshCaches(new Set(accounts.map(account => account.id)));
   window.wbCheckin?.invalidate?.();
   if (redraw) {
@@ -1211,19 +1254,26 @@ function refresh({ force = true } = {}) {
     do {
       completed = refreshRequested;
       try {
-        const next = await api.getState();
-        if (!next || typeof next !== 'object' || !Array.isArray(next.accounts?.accounts)) {
+        const cachedIconsRev = state?.providerIcons && typeof state?.providerIconsRev === 'string' && state.providerIconsRev
+          ? state.providerIconsRev
+          : '';
+        const rawNext = await api.getState(cachedIconsRev ? { iconsRev: cachedIconsRev } : undefined);
+        if (!rawNext || typeof rawNext !== 'object' || !Array.isArray(rawNext.accounts?.accounts)) {
           throw new Error(wbI18n.t('账号列表响应异常'));
         }
         if (completed !== refreshRequested) continue;
         const previousState = state;
+        const next = rawNext.providerIconsUnchanged === true && previousState?.providerIcons
+          ? { ...rawNext, providerIcons: previousState.providerIcons }
+          : rawNext;
         const previousAccounts = state?.accounts;
         applyAccounts(next.accounts, false);
         const accounts = state.accounts;
         state = { ...next, accounts };
         if (previousState && (previousState.pluginStartup !== next.pluginStartup
           && JSON.stringify(previousState.pluginStartup) !== JSON.stringify(next.pluginStartup)
-          || JSON.stringify(previousState.providerIcons) !== JSON.stringify(next.providerIcons))) {
+          || previousState.providerIcons !== next.providerIcons
+          && JSON.stringify(previousState.providerIcons) !== JSON.stringify(next.providerIcons))) {
           window.wbCheckin?.invalidate?.();
         }
         stateError = '';

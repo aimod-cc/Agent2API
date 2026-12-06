@@ -117,6 +117,7 @@ export function PluginsGalleryPane({
   onOpenSettings,
   onOpenDiagnostics,
   onEnablePack,
+  onUpdatePack,
   onPackSettings,
   onPackAbout,
   onInstallStore,
@@ -205,6 +206,7 @@ export function PluginsGalleryPane({
   onOpenSettings: () => void
   onOpenDiagnostics: () => void
   onEnablePack: (id: string, enabled: boolean) => void
+  onUpdatePack: (id: string) => void
   onPackSettings: (id: string) => void
   onPackAbout: (id: string) => void
   onInstallStore: (item: StorePlugin) => void
@@ -259,9 +261,9 @@ export function PluginsGalleryPane({
       const operation = operationById.get(pack.id)
       return <InstalledPluginCard key={row.key} viewMode={viewMode} pack={pack} store={row.store}
         host={host || null} update={updatesById.get(pack.id)} operation={operation} disabled={locked || operation?.active === true}
-        selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
+        checking={checking} selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
         selectionKey={row.selectionKey} onToggleSelect={onToggleSelect}
-        onEnabled={onEnablePack} onSettings={onPackSettings} onDetails={onPackAbout} />
+        onEnabled={onEnablePack} onUpdate={onUpdatePack} onCheck={onCheck} onSettings={onPackSettings} onDetails={onPackAbout} />
     }
     if (row.kind === 'native-store') {
       const item = row.item

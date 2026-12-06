@@ -35,6 +35,7 @@ export function PluginsPageDialogs({
   updatesById,
   storeById,
   locked,
+  checking,
   maxPackBytes,
   fileInstall,
   installTab,
@@ -64,8 +65,7 @@ export function PluginsPageDialogs({
   detailsPane,
   onClosePackSettings,
   onMutation,
-  onStartPack,
-  onPrepareThirdParty,
+  onUpdatePack,
   notes,
   onSetNotes,
   confirmRemove,
@@ -83,6 +83,7 @@ export function PluginsPageDialogs({
   updatesById: Map<string, PluginUpdate>
   storeById: Map<string, StorePlugin>
   locked: boolean
+  checking: boolean
   maxPackBytes: number
   fileInstall: PluginFileInstallModel
   installTab: UnifiedInstallTab
@@ -112,8 +113,7 @@ export function PluginsPageDialogs({
   detailsPane: PluginDetailsPane
   onClosePackSettings: () => void
   onMutation: (key: string, path: string, body: unknown) => Promise<void>
-  onStartPack: (id: string, update: boolean) => Promise<void>
-  onPrepareThirdParty: (input: { sourceKind: 'community_wasm'; id: string } | { sourceKind: 'custom_source'; id: string; sourceId: string }) => void
+  onUpdatePack: (id: string) => void
   notes: PluginNotes | null
   onSetNotes: (next: PluginNotes | null) => void
   confirmRemove: PackSummary | null
@@ -288,23 +288,14 @@ export function PluginsPageDialogs({
         update={updatesById.get(settingsPack.id)}
         operation={settingsOperation}
         disabled={locked || settingsOperation?.active === true}
+        checking={checking}
         onClose={onClosePackSettings}
         onEnabled={enabled => void onMutation(`enable:${settingsPack.id}`, '/api/plugins/enable', { id: settingsPack.id, enabled })}
         onProvider={(provider, enabled) => void onMutation(`provider:${provider.id}`, '/api/plugins/provider', {
           id: settingsPack.id, provider: provider.id, enabled,
         })}
-        onUpdate={() => {
-          const update = updatesById.get(settingsPack.id)
-          if (update?.sourceKind === 'community_wasm') {
-            onClosePackSettings()
-            onPrepareThirdParty({ sourceKind: 'community_wasm', id: settingsPack.id })
-          } else if (update?.sourceKind === 'custom_source' && update.sourceId) {
-            onClosePackSettings()
-            onPrepareThirdParty({ sourceKind: 'custom_source', id: settingsPack.id, sourceId: update.sourceId })
-          } else {
-            void onStartPack(settingsPack.id, true)
-          }
-        }}
+        onUpdate={() => onUpdatePack(settingsPack.id)}
+        onCheck={() => { void onCheck() }}
         onReload={async () => { await api('POST', '/api/plugins/reload', { id: settingsPack.id }); await onForceLoad() }}
         onNotes={() => {
           const update = updatesById.get(settingsPack.id)

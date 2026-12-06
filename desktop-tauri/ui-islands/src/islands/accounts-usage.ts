@@ -25,14 +25,23 @@ export {
 
 const tokenUsageMap = new Map<string, TokenReading[]>()
 let lastTokenAt = 0
+let lastResultsRev = ''
+let lastResultsScopeKey = ''
 let shapeRepairStarted = false
 let listRevision = 0
 let balanceRevision = 0
+const BALANCE_SNAPSHOT_TIMEOUT_MS = 20_000
 export function accountUsageRevision(): number { return listRevision }
 export function accountBalanceRevision(): number { return balanceRevision }
 let snapshotPending: Promise<boolean> | undefined
 let snapshotRequested = 0
 installUsageTaskSync(syncBalancesSnapshot)
+if (typeof window !== 'undefined') {
+  window.addEventListener('wb:management-session-changed', () => {
+    lastResultsRev = ''
+    lastResultsScopeKey = ''
+  })
+}
 
 export function tokenUsageOf(account: AccountRecord | null | undefined): TokenReading[] {
   return account ? tokenUsageMap.get(account.id) || [] : []
@@ -145,7 +154,12 @@ async function readBalancesSnapshot(): Promise<boolean> {
       ? [...new Set([...store.visibleUsageIds, ...store.usageInflight, ...batchIds,
         ...(dialog?.kind === 'settings' ? [dialog.id] : [])])]
       : undefined
-    const data = await usageQueryDeadline(Promise.resolve(shared().workbuddyDesktop?.getBalancesSnapshot?.(scope)), 5000)
+    const scopeKey = Array.isArray(scope) ? [...scope].sort().join('|') : '*'
+    const resultsRev = lastResultsRev && lastResultsScopeKey === scopeKey ? lastResultsRev : undefined
+    const data = await usageQueryDeadline(
+      Promise.resolve(shared().workbuddyDesktop?.getBalancesSnapshot?.(scope, resultsRev ? { resultsRev } : undefined)),
+      BALANCE_SNAPSHOT_TIMEOUT_MS,
+    )
     if (revision !== usageTaskRevision()) return false
     // Token 消耗独立于余额查询变化，不能被余额的时间戳早退挡住。
     const limiterApplied = adoptLimiterSnapshot(data)
@@ -159,7 +173,11 @@ async function readBalancesSnapshot(): Promise<boolean> {
       bump()
       shared().wbApp?.renderTopbarStatus?.()
     }
-    const applied = applyBalances(data)
+    const applied = data?.resultsUnchanged === true ? 0 : applyBalances(data)
+    if (typeof data?.resultsRev === 'string' && data.resultsRev) {
+      lastResultsRev = data.resultsRev
+      lastResultsScopeKey = scopeKey
+    }
     applyUsageTasks(data?.queries)
     if (!applied) return tokenApplied
     void repairStaleDetail()

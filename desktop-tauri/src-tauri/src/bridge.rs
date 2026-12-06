@@ -218,7 +218,10 @@ const BRIDGE_JS: &str = r#"
     saveToolImage: id => invoke('save_tool_image', { id: String(id || '') }),
 
     // ── 会话 ──
-    getState: () => call('GET', '/api/session?accounts=index'),
+    getState: query => call('GET', '/api/session' + toQuery({
+      accounts: 'index',
+      ...(query && typeof query === 'object' ? query : {}),
+    })),
     openManagedLogin: (flow, interaction) => invoke('open_managed_login', { flow, interaction }),
     startLogin: (edition, mode, provider, socialRestore, options) =>
       invoke('start_login', {
@@ -565,7 +568,13 @@ const BRIDGE_JS: &str = r#"
       ? call('POST', '/api/accounts/usage/start', { ids: target, replace: replace === true })
       : call('POST', '/api/accounts/usage/start', { id: target || null, replace: replace === true }),
     cancelBalanceQuery: (id, requestId) => call('POST', '/api/accounts/usage/cancel', { id, requestId }),
-    getBalancesSnapshot: ids => Array.isArray(ids) ? call('POST', '/api/accounts/usage/snapshot', { ids }) : call('GET', '/api/accounts/usage/snapshot'),
+    getBalancesSnapshot: (ids, options) => {
+      const resultsRev = options && typeof options.resultsRev === 'string' && options.resultsRev ? options.resultsRev : '';
+      if (Array.isArray(ids)) {
+        return call('POST', '/api/accounts/usage/snapshot', resultsRev ? { ids, resultsRev } : { ids });
+      }
+      return call('GET', '/api/accounts/usage/snapshot' + (resultsRev ? '?resultsRev=' + encodeURIComponent(resultsRev) : ''));
+    },
     // 逐账号活跃连接数 `{counts: {id: n}}`（只含非零项，缺失即 0）。
     // 账号页「连接数」列 2 秒轮询它 —— 后端是进程内计数，这条请求很轻。
     getAccountConnections: () => call('GET', '/api/accounts/connections'),
@@ -1194,7 +1203,7 @@ const BRIDGE_JS: &str = r#"
     /*__REMOTE_STREAM__*/
     // 这些操作依赖同机路径；渲染层按能力决定是否展示，底层还有独立的命令白名单。
     for (const name of ['changePort', 'checkPort', 'localIp', 'changeLanAccess', 'panelAdminStatus', 'panelRegister',
-      'pickDesktopClient', 'pickAgentConfigFile', 'pickFolder', 'openManagedLogin', 'saveAssistantImage', 'saveToolImage']) delete api[name];
+      'pickAgentConfigFile', 'pickFolder', 'openManagedLogin', 'saveAssistantImage', 'saveToolImage']) delete api[name];
     api.panelSessionStatus = () => api.getBackendStatus().then(s => ({ authenticated: s.ready, registered: s.probe?.panel?.registered }));
     api.panelLogout = api.panelSessionClear = () => api.serverAction('logout');
     // 多个页面同时读状态时共用一次探测，不放大对慢速远端的请求。

@@ -41,6 +41,15 @@ pub enum ApiRetry {
 #[tauri::command]
 pub async fn api_request(request: ApiRequest, connection: Option<String>) -> Result<Value, String> {
     if crate::remote::remote() {
+        if request.path.starts_with("/api/plugins/desktop-launch/") {
+            return crate::remote::desktop_launch::handle(
+                connection.as_deref(),
+                &request.method,
+                &request.path,
+                request.body.as_ref(),
+            )
+            .await;
+        }
         return crate::remote::request(
             connection.as_deref(), &request.method, &request.path,
             request.body.as_ref(), request.api_key.as_deref(), false,

@@ -5,10 +5,31 @@ pub(crate) mod operations;
 mod paths;
 pub(crate) mod proxy;
 pub(crate) mod recovery;
+pub(crate) mod remote;
 mod secret;
 mod storage;
 pub(super) mod windows;
 pub(crate) use secret::Secret;
+
+/// 暴露给桌面壳（`desktop-tauri/src-tauri`）在远端连接模式下复用的纯本机执行原语。
+/// 不含任何账号数据库或 WASM 宿主调用，确保远端模式与本机网关共用同一套安全校验、加密备份与回滚引擎。
+pub mod local {
+    pub use super::declaration::{identifier, text, Client, CredentialPlan, Declaration};
+    pub use super::lock::client_lock;
+    pub use super::operations::{
+        settings::{parse_args, revision, Setting},
+        LaunchMode, PrepareSelection, Selection,
+    };
+    pub use super::paths::{detect, identity, same};
+    pub use super::proxy::LaunchProxyState;
+    pub use super::secret::Secret;
+    pub use super::storage::{edits, pending_list, rollback, targets, Edit, Journal, Target};
+    pub use super::windows::{
+        close, hot_switch_targets, running, running_has_args, start, stop_hot_services,
+        wait_hot_services_respawn, HotSwitchRespawn,
+    };
+    pub use tokio_util::sync::CancellationToken;
+}
 
 pub(crate) use operations::{cancel, confirm, prepare, retry_start, status, restore, settings, configure};
 

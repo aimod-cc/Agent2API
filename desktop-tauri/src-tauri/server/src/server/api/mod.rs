@@ -49,7 +49,7 @@ mod accounts_sort;
 // `/api/accounts/usage` 的查询与结果组装（从 accounts.rs 拆出：余额能力从
 // 「只服务 workbuddy」扩到四家混查时新增，见该文件模块头）
 pub mod accounts_usage;
-mod accounts_usage_snapshot;
+pub(crate) mod accounts_usage_snapshot;
 // AI 助手（GET/PUT /api/assistant/config + POST /api/assistant/chat）：
 // 设置读写与流式对话转发。工具定义与执行都在前端，后端不认识任何工具，
 // 见该文件模块头

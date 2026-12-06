@@ -287,6 +287,8 @@ export type AccountsSnapshot = {
   summary?: AccountListSummary
   accountFeatures?: Record<string, unknown>
   providerIcons?: Record<string, string>
+  providerIconsRev?: string
+  providerIconsUnchanged?: boolean
   desktopLaunch?: unknown
   providers?: Array<{ id?: string; label?: string; count?: number }>
   sorting?: AccountSorting
@@ -355,9 +357,12 @@ export type AccountsBridge = {
    * 同一模式）；`getRoutingQueue` 的 model 缺省 = 不限模型的全局队列。
    */
   /** 全量会话态（/api/session，app.js 的首屏数据源）；路由面板读 models / lastRequestModel */
-  getState?(): Promise<{
+  getState?(query?: { iconsRev?: string }): Promise<{
     models?: Array<{ id?: string; providerLabel?: string }>
     lastRequestModel?: string | null
+    providerIcons?: Record<string, string>
+    providerIconsRev?: string
+    providerIconsUnchanged?: boolean
   } | null | undefined>
   getRoutingConfig(): Promise<Record<string, unknown> | null | undefined>
   setRoutingConfig(patch: Record<string, unknown>): Promise<Record<string, unknown> | null | undefined>
@@ -377,11 +382,13 @@ export type AccountsBridge = {
    * 按它判断要不要应用），`tokenUsage` 按账号给启用中的每个 Token 周期一条
    * `{period, windowStart, used}`（没配规则的账号不出现）。
    */
-  getBalancesSnapshot(ids?: string[]): Promise<LimiterSnapshot & {
+  getBalancesSnapshot(ids?: string[], options?: { resultsRev?: string }): Promise<LimiterSnapshot & {
     partial?: boolean
     at?: number
     queries?: UsageQueryTask[]
     results?: Array<Record<string, unknown>>
+    resultsRev?: string
+    resultsUnchanged?: boolean
     tokenAt?: number
     tokenUsage?: Record<string, unknown>
     dailyBurn?: Record<string, unknown>

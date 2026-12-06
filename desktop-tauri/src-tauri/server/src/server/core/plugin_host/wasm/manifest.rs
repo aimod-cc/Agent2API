@@ -23,6 +23,11 @@ pub const CAPABILITIES: &[&str] = &[
     "crypto.deepseek-pow.v1", "crypto.monkeycode-cap.v1", "desktop.launch.v1", "resources.cookie-file.v1", "credential.kiro-external-refresh.v1",
     "antigravity.acp.v1",
 ];
+/// 已从主程序下线的旧能力名：旧版插件若仍声明这些能力，可明确引导用户更新插件。
+const RETIRED_CAPABILITIES: &[&str] = &[
+    "credentials.legacy-import.v1",
+    "credential.codearts-refresh.v1",
+];
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,7 +109,10 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
     if spec.requires.len() > CAPABILITIES.len() { return Err("Wasm 能力声明过多".into()); }
     for capability in &spec.requires {
         if !CAPABILITIES.contains(&capability.as_str()) {
-            return Err(format!("当前网关不支持插件所需能力：{capability}"));
+            if RETIRED_CAPABILITIES.contains(&capability.as_str()) {
+                return Err(format!("当前插件版本过旧，所依赖的旧能力（{capability}）已下线，请更新插件到最新版本"));
+            }
+            return Err(format!("插件与当前软件版本不兼容（不支持能力 {capability}），请先更新插件或升级软件"));
         }
     }
     let requires = |name: &str| spec.requires.iter().any(|item| item == name);
