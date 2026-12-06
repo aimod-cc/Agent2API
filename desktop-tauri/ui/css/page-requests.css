@@ -232,6 +232,14 @@
   min-width: 0;
   white-space: nowrap;
 }
+.req-id { min-width: 0; }
+.req-id > span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .req-status-ok {
   display: inline-flex;
   align-items: center;

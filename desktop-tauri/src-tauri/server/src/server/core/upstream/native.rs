@@ -137,6 +137,7 @@ pub(crate) async fn receive(
     slot: &mut Option<InFlightGuard>,
     connections: &mut ConnectionGuard,
 ) -> Result<NativeResponse, GatewayError> {
+    telemetry.note_upstream_request_id(response.headers());
     let status = response.status().as_u16();
     let headers = response_headers(response.headers());
     let header_event_stream = header_is_event_stream(response.headers());

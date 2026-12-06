@@ -40,7 +40,11 @@ pub(super) async fn send_with_retry(
             }
         }
         let response = match send_or_cancel(&mut network, telemetry).await {
-            Ok(response) => { telemetry.note_attempt_response(); response }
+            Ok(response) => {
+                telemetry.note_attempt_response();
+                telemetry.note_upstream_request_id(response.headers());
+                response
+            }
             Err(error) => {
                 let mut gateway = error.to_gateway_error();
                 if telemetry.replay_guard().blocked() || telemetry.is_cancelled() {
