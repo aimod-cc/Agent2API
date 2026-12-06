@@ -1857,7 +1857,7 @@ export async function saveUserAgent(userAgent: string, passthrough: boolean): Pr
     renderUserAgent(saved)
     const record = saved && typeof saved === 'object' ? saved as { saved?: unknown } : null
     if (record?.saved === false) {
-      toast(t('设置已生效，但写入磁盘失败，重启后会恢复原值'), 'warn')
+      toast(t('设置已生效，但部分设置可能未保存，重启后请核对'), 'warn')
     } else {
       toast(t('✅ 出站 User-Agent 设置已保存'))
     }

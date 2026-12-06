@@ -87,10 +87,10 @@ pub async fn put_user_agent(State(_state): State<ServerState>, body: Bytes) -> R
 
     let mut saved = true;
     if let Some(value) = &next_user_agent {
-        if !config::set_egress_user_agent(value) {
+        saved = config::set_egress_user_agent(value);
+        if !saved {
             // 与超时设置同一处理：内存里的 raw 已更新（本次运行生效），但要如实告知
             // 「重启后会回去」，否则会被当成玄学
-            saved = false;
             logging::log("[Config]", "⚠️  出站 User-Agent 写入失败，本次运行内仍生效");
         }
         logging::log(
@@ -106,8 +106,8 @@ pub async fn put_user_agent(State(_state): State<ServerState>, body: Bytes) -> R
         );
     }
     if let Some(enabled) = next_passthrough {
-        if !config::set_egress_user_agent_passthrough(enabled) {
-            saved = false;
+        saved = config::set_egress_user_agent_passthrough(enabled);
+        if !saved {
             logging::log("[Config]", "⚠️  UA 透传开关写入失败，本次运行内仍生效");
         }
         logging::log(
