@@ -138,6 +138,9 @@ impl AccountStore {
             if value.get("timeoutSeconds").is_none() {
                 if let Some(fields) = next.as_object_mut() { fields.remove("timeoutSeconds"); }
             }
+            if value.get("scheduleMode").is_none() {
+                if let Some(fields) = next.as_object_mut() { fields.remove("scheduleMode"); }
+            }
             allowed.insert("usageQuery".to_string(), next);
         }
         let limiter_mode = patch_object

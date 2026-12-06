@@ -387,6 +387,8 @@ export type AccountsBridge = {
   getAllBalances(id?: string): Promise<{ results?: Array<Record<string, unknown>> } | null | undefined>
   startBalanceQuery(target?: string | string[], replace?: boolean): Promise<UsageQueryStart>
   cancelBalanceQuery(id: string, requestId: string): Promise<{ cancelled: boolean }>
+  getUsageSchedule?(): Promise<unknown>
+  saveUsageSchedule?(patch: Record<string, unknown>): Promise<unknown>
   /**
    * 用量快照（后端 `usage_query::snapshot`）：余额结论之外还带 Token 限制器的
    * 周期读数 —— `tokenAt` 是这批读数的计算时刻（与余额的 `at` 各走各的，前端

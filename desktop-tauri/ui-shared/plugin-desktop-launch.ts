@@ -13,6 +13,20 @@ export type LaunchProxy = {
   label: string
   address: string
   error: string | null
+  proxyId?: string
+}
+export type LaunchLocalProxyOption = {
+  id: string
+  name: string
+  enabled: boolean
+  protocol: string
+  host: string
+  port: number | null
+  username: string
+  password: string
+  nonDirect?: boolean
+  resolved: { protocol?: string; host?: string; port?: number | null; label?: string } | null
+  resolveError: string | null
 }
 export type LaunchResult = {
   intent: string
@@ -85,7 +99,8 @@ export function readLaunchResult(raw: unknown): LaunchResult {
   if (!object(proxy)
     || ['supported', 'configured', 'enabled', 'available'].some(key => typeof proxy[key] !== 'boolean')
     || !string(proxy.label, 256) || !string(proxy.address, 512)
-    || proxy.error !== null && !string(proxy.error)) throw new Error('本机启动状态返回格式无效')
+    || proxy.error !== null && !string(proxy.error)
+    || proxy.proxyId !== undefined && proxy.proxyId !== null && !string(proxy.proxyId, 128)) throw new Error('本机启动状态返回格式无效')
   const mode: LaunchMode = raw.mode === undefined
     ? 'switch_and_restart'
     : (modes.includes(raw.mode as LaunchMode) ? raw.mode as LaunchMode : (() => { throw new Error('本机启动状态返回格式无效') })())
@@ -121,6 +136,14 @@ export function launchMessage(message: string, t: LaunchTranslate): string {
     if (segment.startsWith('备份状态保存失败：')) return t('备份状态保存失败：{error}', { error: launchMessage(segment.slice('备份状态保存失败：'.length), t) })
     if (segment.startsWith('本机切换记录保存失败：')) return t('本机切换记录保存失败：{error}', { error: launchMessage(segment.slice('本机切换记录保存失败：'.length), t) })
     if (segment.startsWith('Windows 凭据库 · ')) return t('Windows 凭据库 · {target}', { target: segment.slice('Windows 凭据库 · '.length) })
+    const deletedLocalProxy = /^本机代理「(.+)」不存在或已被删除$/.exec(segment)
+    if (deletedLocalProxy) return t('本机代理「{name}」不存在或已被删除', { name: deletedLocalProxy[1] })
+    const disabledLocalProxy = /^本机代理「(.+)」已禁用（请在「网络代理 → 本机」中启用）$/.exec(segment)
+    if (disabledLocalProxy) return t('本机代理「{name}」已禁用（请在「网络代理 → 本机」中启用）', { name: disabledLocalProxy[1] })
+    const unavailableLocalProxy = /^本机代理「(.+)」不可用: (.+)$/.exec(segment)
+    if (unavailableLocalProxy) return t('本机代理「{name}」不可用：{reason}', { name: unavailableLocalProxy[1], reason: launchMessage(unavailableLocalProxy[2], t) })
+    const incompleteLocalProxy = /^本机代理「(.+)」配置不完整$/.exec(segment)
+    if (incompleteLocalProxy) return t('本机代理「{name}」配置不完整', { name: incompleteLocalProxy[1] })
     return t(segment)
   }).join('；')
 }

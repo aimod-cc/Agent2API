@@ -331,6 +331,13 @@ export function SettingsView() {
           onClick={() => store.openSheet({ kind: 'forwarding-config' })}
         />
         <ListItem
+          icon='clock'
+          title={t('余额查询调度')}
+          subtitle={t('调用后快速补查、空闲账号自动降频、禁用账号策略与同出口错峰')}
+          chevron
+          onClick={() => store.openSheet({ kind: 'usage-schedule' })}
+        />
+        <ListItem
           icon='bell'
           title='系统通知'
           subtitle='登录成功/失败提醒、自动签到失败通知（Webhook / Telegram / Bark）'

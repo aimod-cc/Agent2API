@@ -273,6 +273,15 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     heading: t('客户端识别'),
   },
   {
+    id: 'gateway-usage-schedule',
+    category: 'gateway',
+    title: t('余额自动查询调度'),
+    summary: t('配置调用后快速补查、空闲账号自动降频、已禁用账号策略与同出口防风控错峰'),
+    keywords: '余额 额度 查询 调度 降频 错峰 补查 空闲 禁用 风控 usage query schedule throttle stagger',
+    selector: '#settings-usage-schedule',
+    heading: t('余额自动查询调度'),
+  },
+  {
     id: 'gateway-queue',
     category: 'gateway',
     title: t('排队等待'),

@@ -2696,6 +2696,9 @@ pub fn shim_js() -> &'static str {
     // 与桌面桥（src/bridge.rs 的 getImageCompress / saveImageCompress）逐字同形。
     getImageCompress: function () { return call('GET', '/api/image-compress'); },
     saveImageCompress: function (patch) { return call('PUT', '/api/image-compress', patch); },
+    // ── 余额自动查询调度策略 ──
+    getUsageSchedule: function () { return call('GET', '/api/usage-schedule'); },
+    saveUsageSchedule: function (patch) { return call('PUT', '/api/usage-schedule', patch); },
     // ── 验证码令牌池（ZCode 活动套餐通道的补货节奏）──
     getCaptchaPool: function () { return call('GET', '/api/zcode/captcha-pool'); },
     saveCaptchaPool: function (patch) { return call('PUT', '/api/zcode/captcha-pool', patch); },

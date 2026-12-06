@@ -78,6 +78,9 @@ fn try_update_raw_fields_inner<T, E>(
     if next.raw.get(super::vision_compat::KEY_VISION_COMPAT) != previous.raw.get(super::vision_compat::KEY_VISION_COMPAT) {
         next.vision_compat = super::vision_compat::from_raw(&next.raw);
     }
+    if next.raw.get(super::usage_schedule::KEY_USAGE_SCHEDULE) != previous.raw.get(super::usage_schedule::KEY_USAGE_SCHEDULE) {
+        next.usage_schedule = super::usage_schedule::from_raw(&next.raw);
+    }
     if next.raw.get(super::KEY_PRIVACY_REDACTION) != previous.raw.get(super::KEY_PRIVACY_REDACTION) {
         next.privacy = super::privacy_config::from_raw(&next.raw);
     }

@@ -219,6 +219,8 @@ pub mod storage_api;
 pub mod timeouts_api;
 pub mod update;
 pub mod upgrade_api;
+// 余额自动查询全局调度策略（GET/PUT /api/usage-schedule）
+pub mod usage_schedule;
 // 活动套餐通道的人机验证令牌池（界面铸造 → 网关消费），见该文件模块头
 pub mod zcode_captcha;
 // 令牌池的**补货节奏**设置（目标 / 轮询间隔 / 单轮上限），见该文件模块头

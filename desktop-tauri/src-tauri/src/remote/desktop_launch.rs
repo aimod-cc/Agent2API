@@ -22,7 +22,7 @@ use tokio::time::Instant;
 use agent2api_server::server::core::agents::files::write_atomic;
 use agent2api_server::server::core::plugin_host::desktop_launch_local as local;
 
-use super::{store, transport};
+use super::{client_proxies, store, transport};
 
 type LocalSettingsMap = BTreeMap<String, BTreeMap<String, local::Setting>>;
 
@@ -61,6 +61,22 @@ struct ConfigureInput {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RemotePrepareSelection {
+    provider: String,
+    account: String,
+    client: String,
+    #[serde(default)]
+    use_proxy: Option<bool>,
+    #[serde(default)]
+    local_proxy_id: Option<String>,
+    #[serde(default)]
+    account_name: Option<String>,
+    #[serde(default)]
+    mode: local::LaunchMode,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecoveryInput {
     backup: String,
@@ -82,8 +98,11 @@ pub(super) struct OpState {
 pub(super) struct RemoteOperation {
     pub id: String,
     pub connection: String,
+    pub server_id: String,
+    pub server_name: String,
     pub provider: String,
     pub account: String,
+    pub account_name: String,
     pub client: local::Client,
     pub package: Value,
     pub executable: PathBuf,
@@ -94,6 +113,7 @@ pub(super) struct RemoteOperation {
     pub restart: bool,
     pub hot_switch: bool,
     pub initial_running: bool,
+    pub proxy_id: Option<String>,
     pub proxy: local::LaunchProxyState,
     pub pending_backup: Option<String>,
     pub cancel: local::CancellationToken,
@@ -118,6 +138,25 @@ impl RemoteOperation {
         local::identity(&self.client, &self.executable)
     }
 
+    pub(super) fn check_proxy(&self) -> Result<(), String> {
+        if self.proxy.enabled && !self.proxy.available {
+            return Err(self
+                .proxy
+                .error
+                .clone()
+                .unwrap_or_else(|| "当前本机代理不可用，无法带代理启动".into()));
+        }
+        if let Some(expected) = &self.proxy.resolved {
+            let proxy_id = self
+                .proxy_id
+                .as_deref()
+                .ok_or_else(|| "本机代理配置已变化，请重新确认".to_string())?;
+            let resolution = client_proxies::resolve_launch_proxy(proxy_id, true);
+            local::reverify_resolution(Some(resolution), expected)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn public(&self) -> Value {
         let state = self
             .state
@@ -138,6 +177,13 @@ impl RemoteOperation {
                 })
                 .collect::<Vec<_>>()
         };
+        let mut proxy_json = self.proxy.to_json();
+        if let Some(object) = proxy_json.as_object_mut() {
+            object.insert(
+                "proxyId".to_string(),
+                json!(self.proxy_id.as_deref().unwrap_or("")),
+            );
+        }
         json!({
             "intent": self.id,
             "provider": self.provider,
@@ -154,7 +200,7 @@ impl RemoteOperation {
             "requiresRestart": self.restart,
             "hotSwitch": self.hot_switch,
             "switchOnly": self.client.switch_only,
-            "proxy": self.proxy.to_json(),
+            "proxy": proxy_json,
             "executable": self.executable.display().to_string(),
             "package": self.package,
             "resources": resources,
@@ -388,7 +434,7 @@ pub async fn handle(
             configure(conn, input.selection, input.path, input.args, &input.revision).await
         }
         ("POST", "/api/plugins/desktop-launch/prepare") => {
-            let selection: local::PrepareSelection = parse_body(body)?;
+            let selection: RemotePrepareSelection = parse_body(body)?;
             prepare(conn, selection).await
         }
         ("POST", "/api/plugins/desktop-launch/confirm") => {
@@ -518,8 +564,24 @@ async fn configure(
     settings(conn, selection).await
 }
 
-async fn prepare(conn: &str, selection: local::PrepareSelection) -> Result<Value, String> {
+async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value, String> {
     valid_parts(&selection.provider, &selection.client, &selection.account)?;
+    let (profile, _, _) = store::current(Some(conn))?;
+    let server_id = profile.id;
+    let server_name = if profile.name.trim().is_empty() {
+        profile.base
+    } else {
+        profile.name
+    };
+    let account_name: String = selection
+        .account_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&selection.account)
+        .chars()
+        .take(128)
+        .collect();
     let (client_decl, package) = if selection.mode == local::LaunchMode::RestartOnly {
         fetch_remote_spec(conn, &selection.provider, &selection.client).await?
     } else {
@@ -559,6 +621,41 @@ async fn prepare(conn: &str, selection: local::PrepareSelection) -> Result<Value
     } else {
         selection.mode
     };
+    let proxy_supported = mode != local::LaunchMode::SwitchOnly && client_decl.proxy_launch.is_some();
+    let explicit_proxy_id = selection.local_proxy_id.as_deref().map(str::trim);
+    if !proxy_supported
+        && mode != local::LaunchMode::SwitchOnly
+        && (selection.use_proxy == Some(true)
+            || explicit_proxy_id.is_some_and(|id| !id.is_empty()))
+    {
+        return Err("当前客户端不支持使用代理启动".into());
+    }
+    let selected_proxy_id = if mode == local::LaunchMode::SwitchOnly || !proxy_supported {
+        None
+    } else {
+        match explicit_proxy_id {
+            Some("") => None,
+            Some(id) => {
+                if id.len() > 128 || id.chars().any(char::is_control) {
+                    return Err("本机代理标识无效".into());
+                }
+                Some(id.to_string())
+            }
+            None => client_proxies::get_launch_binding(
+                &server_id,
+                &selection.provider,
+                &selection.account,
+                &client_decl.id,
+            ),
+        }
+    };
+    let requested_use_proxy = if mode == local::LaunchMode::SwitchOnly {
+        None
+    } else if selected_proxy_id.is_some() {
+        Some(selection.use_proxy.unwrap_or(true))
+    } else {
+        Some(false)
+    };
     let setting = read_local_setting(&selection.provider, &client_decl.id)?;
     let launch_args = if client_decl.switch_only || mode == local::LaunchMode::SwitchOnly {
         Vec::new()
@@ -568,9 +665,18 @@ async fn prepare(conn: &str, selection: local::PrepareSelection) -> Result<Value
     let launch_args_for_probe = launch_args.clone();
     let client_for_probe = client_decl.clone();
     let override_path = setting.path.clone();
+    let selected_proxy_id_for_probe = selected_proxy_id.clone();
 
-    let (executable, targets, running, hot_switch, pending) =
+    let (executable, targets, running, hot_switch, proxy_state, pending) =
         tokio::task::spawn_blocking(move || {
+            let proxy_state = if mode == local::LaunchMode::SwitchOnly || !proxy_supported {
+                local::LaunchProxyState::disabled()
+            } else if let Some(ref proxy_id) = selected_proxy_id_for_probe {
+                let resolution = client_proxies::resolve_launch_proxy(proxy_id, true);
+                local::prepare_state_from_resolution(true, Some(resolution), requested_use_proxy)?
+            } else {
+                local::prepare_state_from_resolution(true, None, requested_use_proxy)?
+            };
             let executable = local::detect(&client_for_probe, &override_path)?
                 .ok_or("没有找到本机客户端，请先选择程序位置")?;
             let targets = if mode == local::LaunchMode::RestartOnly {
@@ -586,6 +692,7 @@ async fn prepare(conn: &str, selection: local::PrepareSelection) -> Result<Value
             let hot_switch = if mode == local::LaunchMode::SwitchAndRestart
                 && running
                 && !client_for_probe.switch_only
+                && proxy_state.resolved.is_none()
             {
                 local::hot_switch_targets(&executable, client_for_probe.hot_switch.as_ref())?
                     .is_some()
@@ -598,7 +705,7 @@ async fn prepare(conn: &str, selection: local::PrepareSelection) -> Result<Value
             } else {
                 local::Journal::pending(&executable, &targets)?
             };
-            Ok::<_, String>((executable, targets, running, hot_switch, pending))
+            Ok::<_, String>((executable, targets, running, hot_switch, proxy_state, pending))
         })
         .await
         .map_err(|_| "本机客户端检查中断")??;
@@ -613,8 +720,11 @@ async fn prepare(conn: &str, selection: local::PrepareSelection) -> Result<Value
     let op = Arc::new(RemoteOperation {
         id,
         connection: conn.to_string(),
+        server_id,
+        server_name,
         provider: selection.provider,
         account: selection.account,
+        account_name,
         client: client_decl,
         package,
         executable,
@@ -625,7 +735,8 @@ async fn prepare(conn: &str, selection: local::PrepareSelection) -> Result<Value
         restart,
         hot_switch,
         initial_running: running,
-        proxy: local::LaunchProxyState::disabled(),
+        proxy_id: selected_proxy_id,
+        proxy: proxy_state,
         pending_backup: pending,
         cancel: local::CancellationToken::new(),
         deadline: Instant::now() + Duration::from_secs(180),
@@ -663,6 +774,7 @@ fn confirm(conn: &str, intent: &str, restart_confirmed: bool) -> Result<Value, S
     let client = op.client.clone();
     let executable = op.executable.clone();
     let targets = op.targets.clone();
+    let use_proxy = op.proxy.resolved.is_some();
     let launch_args = op.launch_args.clone();
     let mode = op.mode;
     let keep_client_untouched = !client.switch_only && mode == local::LaunchMode::SwitchOnly;
@@ -670,13 +782,16 @@ fn confirm(conn: &str, intent: &str, restart_confirmed: bool) -> Result<Value, S
     let (running, hot_switch, pending) = {
         local::identity(&client, &executable)?;
         let running = local::running(&executable, client.switch_only)?;
-        let hot_switch =
-            if mode == local::LaunchMode::SwitchAndRestart && running && !client.switch_only {
-                local::hot_switch_targets(&executable, client.hot_switch.as_ref())?.is_some()
-                    && local::running_has_args(&executable, &launch_args)?
-            } else {
-                false
-            };
+        let hot_switch = if mode == local::LaunchMode::SwitchAndRestart
+            && running
+            && !client.switch_only
+            && !use_proxy
+        {
+            local::hot_switch_targets(&executable, client.hot_switch.as_ref())?.is_some()
+                && local::running_has_args(&executable, &launch_args)?
+        } else {
+            false
+        };
         let pending = if mode == local::LaunchMode::RestartOnly {
             None
         } else {
@@ -685,6 +800,9 @@ fn confirm(conn: &str, intent: &str, restart_confirmed: bool) -> Result<Value, S
         (running, hot_switch, pending)
     };
     op.check()?;
+    if mode != local::LaunchMode::SwitchOnly {
+        op.check_proxy()?;
+    }
     if mode != local::LaunchMode::RestartOnly && (op.pending_backup.is_some() || pending.is_some()) {
         return Err("上次本机切换未完整结束，请先恢复原凭证".into());
     }
@@ -715,6 +833,18 @@ fn confirm(conn: &str, intent: &str, restart_confirmed: bool) -> Result<Value, S
         } else {
             "preparing"
         };
+    }
+    if op.proxy.supported && mode != local::LaunchMode::SwitchOnly {
+        let _ = client_proxies::save_launch_binding(
+            &op.server_id,
+            &op.server_name,
+            &op.provider,
+            &op.account,
+            &op.account_name,
+            &op.client.id,
+            &op.client.label,
+            op.proxy.enabled.then_some(op.proxy_id.as_deref()).flatten(),
+        );
     }
     let runner = op.clone();
     agent2api_server::spawn_task(async move {
@@ -814,8 +944,11 @@ async fn recovery_prepare(conn: &str, backup_id: String) -> Result<Value, String
     let op = Arc::new(RemoteOperation {
         id: random_id()?,
         connection: conn.to_string(),
+        server_id: String::new(),
+        server_name: String::new(),
         provider: journal.provider.clone(),
         account: journal.account.clone(),
+        account_name: journal.account.clone(),
         client: client_decl,
         package,
         executable,
@@ -826,6 +959,7 @@ async fn recovery_prepare(conn: &str, backup_id: String) -> Result<Value, String
         restart: running,
         hot_switch: false,
         initial_running: running,
+        proxy_id: None,
         proxy: local::LaunchProxyState::disabled(),
         pending_backup: Some(id),
         cancel: local::CancellationToken::new(),

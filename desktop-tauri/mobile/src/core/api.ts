@@ -1,6 +1,7 @@
 ﻿import { apiCall } from './client'
 import { locale } from './i18n'
 import type { UsageQueryRow } from '../../../ui-shared/usage-query-state'
+import type { UsageQuerySettings } from '../../../ui-shared/usage-query-settings'
 
 /* ─── 会话与账号 ─────────────────────────────────────────── */
 
@@ -63,6 +64,7 @@ export type Account = {
     host?: string
     port?: number | null
   } | null
+  usageQuery?: Partial<UsageQuerySettings>
   [key: string]: unknown
 }
 
@@ -123,7 +125,13 @@ export function setAccountEnabled(id: string, enabled: boolean): Promise<unknown
 
 export function updateAccountPatch(
   id: string,
-  patch: { name?: string; enabled?: boolean; priority?: number; proxy?: unknown },
+  patch: {
+    name?: string
+    enabled?: boolean
+    priority?: number
+    proxy?: unknown
+    usageQuery?: UsageQuerySettings
+  },
 ): Promise<unknown> {
   return apiCall(`/api/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 }

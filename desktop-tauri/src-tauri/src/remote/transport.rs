@@ -33,6 +33,7 @@ pub(super) fn endpoint(base: &str, path: &str) -> Result<url::Url, String> {
         return Err("不支持的服务器请求路径".into());
     }
     if url.path().starts_with("/api/plugins/desktop-")
+        || url.path().starts_with("/api/client-proxies")
         || url.path().contains("/import-desktop")
         || matches!(url.path(), "/api/backup/export" | "/api/backup/import")
     {

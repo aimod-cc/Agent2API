@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { Button } from '@ui'
-import { launchClients, readLaunchHostStatus, type LaunchRequest } from '../../../ui-shared/plugin-desktop-launch'
+import { launchClients, readLaunchHostStatus, type LaunchLocalProxyOption, type LaunchRequest } from '../../../ui-shared/plugin-desktop-launch'
 import { PluginDesktopLaunchDialog } from '../../../ui-shared/plugin-desktop-launch-dialog'
 import { t } from '../i18n'
 import { shared, type AccountRecord } from './accounts-shared'
@@ -9,6 +9,8 @@ import { api } from './plugins-shared'
 
 type NativeWindow = {
   wbServerConnection?: string
+  wbApp?: { showPage?: (name: string) => void }
+  wbProxiesPanel?: { selectScope?: (scope: 'server' | 'client') => void }
   __TAURI_INTERNALS__?: { invoke?: (command: string, args?: unknown) => Promise<unknown> }
   workbuddyDesktop?: { platform?: string; pickDesktopClient?: (path?: string) => Promise<{ canceled: boolean; path?: string }> }
 }
@@ -141,6 +143,15 @@ export function DesktopLaunchButton({ account }: { account: AccountRecord }) {
       remoteClients={remoteClients}
       remoteHost={remoteHost}
       request={request}
+      loadLocalProxies={remoteMode ? async () => {
+        const data = await api<{ items?: LaunchLocalProxyOption[] }>('GET', '/api/client-proxies/pool', undefined, { retry: 'never' })
+        return Array.isArray(data?.items) ? data.items : []
+      } : undefined}
+      openLocalProxies={remoteMode ? () => {
+        activeLaunch = null; publish(); setOpen(false)
+        native.wbProxiesPanel?.selectScope?.('client')
+        native.wbApp?.showPage?.('proxies')
+      } : undefined}
       pickProgram={path => {
         const pick = native.workbuddyDesktop?.pickDesktopClient
         if (!pick) return Promise.reject(new Error(t('本机程序选择不可用，请更新桌面端')))

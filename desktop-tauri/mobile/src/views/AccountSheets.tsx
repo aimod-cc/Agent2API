@@ -18,10 +18,32 @@ import { formatDateTime, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
 import { usageDisplayOf } from '../core/usage'
 import { store } from '../core/store'
-import { BottomSheet, CommonCard, CommonSwitch, ListGroup, ListItem } from '../ui/components'
+import { BottomSheet, CommonCard, CommonSwitch, ListGroup, ListItem, SegmentedControl } from '../ui/components'
 import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
 import { GlyphIcon, ProviderAvatar } from '../ui/icons'
 import { accountTitle, isAccountBalancePaused, isAccountRateLimited } from './AccountsView'
+import {
+  normalizeUsageScheduleMode,
+  usageQueryOf,
+  USAGE_QUERY_MAX_SECONDS,
+  USAGE_QUERY_MIN_SECONDS,
+  type UsageScheduleMode,
+} from '../../../ui-shared/usage-query-settings'
+
+type UsageIntervalUnit = 'seconds' | 'minutes' | 'hours'
+
+const USAGE_UNIT_SECONDS: Record<UsageIntervalUnit, number> = {
+  seconds: 1,
+  minutes: 60,
+  hours: 3600,
+}
+
+function splitUsageInterval(seconds: number): { value: string; unit: UsageIntervalUnit } {
+  if (seconds > 0 && seconds % 3600 === 0) return { value: String(seconds / 3600), unit: 'hours' }
+  if (seconds > 0 && seconds % 60 === 0) return { value: String(seconds / 60), unit: 'minutes' }
+  if (seconds > 0) return { value: String(seconds), unit: 'seconds' }
+  return { value: '10', unit: 'minutes' }
+}
 
 export function AccountDetailSheet({
   account: initialAccount,
@@ -32,6 +54,14 @@ export function AccountDetailSheet({
 }) {
   const [account, setAccount] = useState<Account>(initialAccount)
   const [nameInput, setNameInput] = useState(() => accountTitle(initialAccount))
+  const initialUsageQuery = usageQueryOf(initialAccount)
+  const initialInterval = splitUsageInterval(initialUsageQuery.enabled ? initialUsageQuery.interval : 0)
+  const [usageAutoEnabled, setUsageAutoEnabled] = useState(() => initialUsageQuery.enabled)
+  const [usageIntervalInput, setUsageIntervalInput] = useState(() => initialInterval.value)
+  const [usageIntervalUnit, setUsageIntervalUnit] = useState<UsageIntervalUnit>(() => initialInterval.unit)
+  const [usageScheduleMode, setUsageScheduleMode] = useState<UsageScheduleMode>(
+    () => normalizeUsageScheduleMode(initialUsageQuery.scheduleMode),
+  )
   const [usage, setUsage] = useState<UsageRow | null>(null)
   const [usageBusy, setUsageBusy] = useState(false)
   const [proxies, setProxies] = useState<ProxyPoolItem[]>([])
@@ -60,6 +90,12 @@ export function AccountDetailSheet({
       .then(fresh => {
         setAccount(fresh)
         setNameInput(accountTitle(fresh))
+        const uq = usageQueryOf(fresh)
+        const sp = splitUsageInterval(uq.enabled ? uq.interval : 0)
+        setUsageAutoEnabled(uq.enabled)
+        setUsageIntervalInput(sp.value)
+        setUsageIntervalUnit(sp.unit)
+        setUsageScheduleMode(normalizeUsageScheduleMode(uq.scheduleMode))
       })
       .catch(() => {})
     fetchProxyPool(controller.signal)
@@ -107,7 +143,15 @@ export function AccountDetailSheet({
     try {
       await fn()
       const fresh = await fetchAccount(account.id).catch(() => null)
-      if (fresh) setAccount(fresh)
+      if (fresh) {
+        setAccount(fresh)
+        const uq = usageQueryOf(fresh)
+        const sp = splitUsageInterval(uq.enabled ? uq.interval : 0)
+        setUsageAutoEnabled(uq.enabled)
+        setUsageIntervalInput(sp.value)
+        setUsageIntervalUnit(sp.unit)
+        setUsageScheduleMode(normalizeUsageScheduleMode(uq.scheduleMode))
+      }
       void store.refresh(true)
     } catch (err) {
       store.toast(err instanceof Error ? err.message : '操作失败', 'danger')
@@ -370,6 +414,114 @@ export function AccountDetailSheet({
             onClose={() => setProxyPickerOpen(false)}
           />
         </div>
+      </CommonCard>
+
+      <CommonCard>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <div>
+            <div style={{ fontSize: 13.5, fontWeight: 700 }}>{t('自动余额查询')}</div>
+            <div style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', marginTop: 2 }}>
+              {t('配置该账号的自动查询间隔与调度覆盖模式')}
+            </div>
+          </div>
+          <CommonSwitch
+            checked={usageAutoEnabled}
+            disabled={Boolean(busyAction)}
+            onChange={setUsageAutoEnabled}
+          />
+        </div>
+
+        {usageAutoEnabled ? (
+          <>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)', fontWeight: 600 }}>
+                {t('查询间隔')}
+              </span>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  type='number'
+                  min={1}
+                  step={1}
+                  className='fc-input'
+                  style={{ width: 100, flex: 'none' }}
+                  value={usageIntervalInput}
+                  onChange={e => setUsageIntervalInput(e.target.value)}
+                />
+                <div style={{ flex: 1 }}>
+                  <SegmentedControl
+                    inCard
+                    options={[
+                      { id: 'seconds' as UsageIntervalUnit, label: t('秒') },
+                      { id: 'minutes' as UsageIntervalUnit, label: t('分钟') },
+                      { id: 'hours' as UsageIntervalUnit, label: t('小时') },
+                    ]}
+                    value={usageIntervalUnit}
+                    onChange={setUsageIntervalUnit}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)', fontWeight: 600 }}>
+                {t('调度模式')}
+              </span>
+              <SegmentedControl
+                inCard
+                options={[
+                  { id: 'global' as UsageScheduleMode, label: t('遵循全局策略') },
+                  { id: 'fixed' as UsageScheduleMode, label: t('严格固定间隔') },
+                ]}
+                value={usageScheduleMode}
+                onChange={setUsageScheduleMode}
+              />
+              <div style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)', lineHeight: 1.45 }}>
+                {usageScheduleMode === 'fixed'
+                  ? t('跳过全局调用补查、空闲/禁用降频与同出口错峰，严格按上方间隔刷新。')
+                  : t('跟随全局余额查询调度策略（调用后补查、空闲/禁用降频、同出口错峰）。')}
+              </div>
+            </div>
+          </>
+        ) : null}
+
+        <button
+          type='button'
+          className='fc-btn is-primary'
+          disabled={Boolean(busyAction)}
+          onClick={() => {
+            const current = usageQueryOf(account)
+            const rawNum = Number(usageIntervalInput)
+            const seconds = usageAutoEnabled
+              ? Math.round(rawNum * USAGE_UNIT_SECONDS[usageIntervalUnit])
+              : current.interval
+            if (usageAutoEnabled) {
+              if (!Number.isFinite(rawNum) || rawNum <= 0) {
+                store.toast(t('请填写查询间隔'), 'danger')
+                return
+              }
+              if (seconds < USAGE_QUERY_MIN_SECONDS || seconds > USAGE_QUERY_MAX_SECONDS) {
+                store.toast(t('查询间隔必须是 {min} 秒 ~ 24 小时', { min: USAGE_QUERY_MIN_SECONDS }), 'danger')
+                return
+              }
+            }
+            void runAction('usageQuery', async () => {
+              await updateAccountPatch(account.id, {
+                usageQuery: {
+                  enabled: usageAutoEnabled,
+                  interval: seconds,
+                  retries: current.retries,
+                  timeoutSeconds: current.timeoutSeconds,
+                  scheduleMode: usageAutoEnabled
+                    ? usageScheduleMode
+                    : normalizeUsageScheduleMode(current.scheduleMode),
+                },
+              })
+              store.toast(t('已更新自动查询设置'), 'success')
+            })
+          }}
+        >
+          {busyAction === 'usageQuery' ? t('保存中…') : t('保存查询设置')}
+        </button>
       </CommonCard>
 
       <ListGroup>

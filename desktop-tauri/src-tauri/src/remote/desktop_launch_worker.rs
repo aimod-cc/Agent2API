@@ -70,6 +70,12 @@ async fn execute(op: Arc<RemoteOperation>) -> Result<(), String> {
             .map_err(|_| "客户端启动结果未确认")?;
     }
     op.check()?;
+    if op.mode != local::LaunchMode::SwitchOnly {
+        let proxy_check = op.clone();
+        tokio::task::spawn_blocking(move || proxy_check.check_proxy())
+            .await
+            .map_err(|_| "本机代理检查中断")??;
+    }
 
     // 1. 先在本机采集各声明资源的原始快照与暴露给插件的既有字段视图
     let targets = op.targets.clone();
@@ -129,6 +135,7 @@ async fn execute(op: Arc<RemoteOperation>) -> Result<(), String> {
 fn restart_only(op: Arc<RemoteOperation>) -> Result<(), String> {
     let _lock = local::client_lock(&op.executable, &op.targets)?;
     op.check()?;
+    op.check_proxy()?;
     let running = local::running(&op.executable, false)?;
     if running && !op.initial_running {
         return Err("客户端在准备后已启动，请重新确认".into());
@@ -153,18 +160,21 @@ fn restart_only(op: Arc<RemoteOperation>) -> Result<(), String> {
         }
     }
     op.check()?;
+    op.check_proxy()?;
     op.state.lock().map_err(|_| "本机启动状态不可用")?.phase = "starting";
-    local::start(&op.executable, None, &op.launch_args)?;
+    local::start(&op.executable, op.proxy.resolved.as_ref(), &op.launch_args)?;
     {
         let mut state = op.state.lock().map_err(|_| "本机启动状态不可用")?;
         state.started = true;
         state.client_running = true;
     }
-    op.finish(
-        "started",
-        if running { "客户端已重启" } else { "客户端已启动" },
-        false,
-    );
+    let message = match (running, op.proxy.resolved.is_some()) {
+        (true, true) => "已使用本机代理重启客户端",
+        (true, false) => "客户端已重启",
+        (false, true) => "客户端已使用本机代理启动",
+        (false, false) => "客户端已启动",
+    };
+    op.finish("started", message, false);
     Ok(())
 }
 
@@ -245,6 +255,9 @@ fn commit(
 ) -> Result<(), String> {
     let _lock = local::client_lock(&op.executable, &op.targets)?;
     op.check()?;
+    if op.mode != local::LaunchMode::SwitchOnly {
+        op.check_proxy()?;
+    }
     if local::Journal::pending(&op.executable, &op.targets)?.is_some() {
         return Err("上次本机切换未完整结束，请先恢复原凭证".into());
     }
@@ -374,7 +387,9 @@ fn commit(
         op.finish("committed", format!("凭证已切换；{error}"), false);
         return Ok(());
     }
-    match local::start(&op.executable, None, &op.launch_args) {
+    match op.check_proxy().and_then(|_| {
+        local::start(&op.executable, op.proxy.resolved.as_ref(), &op.launch_args)
+    }) {
         Ok(()) => {
             {
                 let mut state = op.state.lock().map_err(|_| "本机启动状态不可用")?;
@@ -382,8 +397,13 @@ fn commit(
                 state.client_running = true;
             }
             journal.phase = "started".into();
+            let message = if op.proxy.resolved.is_some() {
+                "已切换凭证并使用本机代理启动客户端"
+            } else {
+                "已切换凭证并启动客户端"
+            };
             match journal.save() {
-                Ok(()) => op.finish("started", "已切换凭证并启动客户端", false),
+                Ok(()) => op.finish("started", message, false),
                 Err(_) => op.finish("started", "客户端已启动，但备份状态保存失败，备份已保留", true),
             }
         }
@@ -521,6 +541,7 @@ pub(super) async fn retry_start(
                 return Err("本次启动已取消".into());
             }
             local::identity(&runner.client, &runner.executable)?;
+            runner.check_proxy()?;
             let id = runner
                 .state
                 .lock()
@@ -555,8 +576,9 @@ pub(super) async fn retry_start(
                 }
             }
             store::check(Some(&runner.connection))?;
+            runner.check_proxy()?;
             runner.state.lock().map_err(|_| "本机启动状态不可用")?.phase = "starting";
-            local::start(&runner.executable, None, &runner.launch_args)?;
+            local::start(&runner.executable, runner.proxy.resolved.as_ref(), &runner.launch_args)?;
             {
                 let mut state = runner.state.lock().map_err(|_| "本机启动状态不可用")?;
                 state.started = true;
@@ -568,7 +590,14 @@ pub(super) async fn retry_start(
         })
         .await;
         match result {
-            Ok(Ok(())) => op.finish("started", "客户端已启动", false),
+            Ok(Ok(())) => {
+                let message = if op.proxy.resolved.is_some() {
+                    "客户端已使用本机代理启动"
+                } else {
+                    "客户端已启动"
+                };
+                op.finish("started", message, false);
+            }
             Ok(Err(error)) => {
                 if let Ok(running) = local::running(&op.executable, false) {
                     if let Ok(mut state) = op.state.lock() {

@@ -91,6 +91,7 @@ mod sanitize_config;
 pub(crate) mod sql;
 mod types;
 mod update_policy;
+pub(crate) mod usage_schedule;
 
 pub use account_sort::{
     account_sort_settings, save_account_sort, validate_account_sort, AccountSortRule, AccountSortSettings,
@@ -113,6 +114,10 @@ pub use types::*;
 pub use update_policy::{
     set_update_channels, update_beta, update_channels, UpdateChannels, UpdateChannelsPatch,
     KEY_UPDATE_STABLE,
+};
+pub use usage_schedule::{
+    set_usage_schedule, usage_schedule_settings, DisabledAccountScheduleMode, UsageSchedulePatch,
+    UsageScheduleSettings, KEY_USAGE_SCHEDULE,
 };
 pub(crate) use update_policy::{sync_installed_update_channel, KEY_INSTALLED_UPDATE_VERSION};
 
@@ -171,6 +176,8 @@ pub struct RuntimeConfig {
     /// 请求就生效，不重启进程），解析一次存下来最省事。默认开，见
     /// `KEY_IMAGE_COMPRESS_ENABLED` 的取舍说明。
     image_compress: ImageCompressSettings,
+    /// 余额自动查询全局调度策略（设置页「网关 → 余额自动查询调度」与账号页快捷入口）。
+    usage_schedule: UsageScheduleSettings,
     /// 账号路由的策略 / 粘性 / 退避 / 垫底 / 熔断（账号页「路由」区域）。
     ///
     /// 与 timeouts 同一理由：转发层**每次选路**都要取它（改完设置下一个
@@ -593,6 +600,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
     let queue = queue_from(&raw);
     let captcha_pool = captcha_pool_from(&raw);
     let image_compress = image_compress_from(&raw);
+    let usage_schedule = usage_schedule::from_raw(&raw);
     let routing = routing_from(&raw);
     RuntimeConfig {
         // 文件里有就用文件的，否则环境变量兜底（对应 `if (config.apiKey && !opts.apiKey)`）。
@@ -614,6 +622,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
         queue,
         captcha_pool,
         image_compress,
+        usage_schedule,
         routing,
         routing_profiles: routing_profiles::from_raw(&raw),
         compact_routes: compact_routes::from_raw(&raw),
@@ -1611,6 +1620,9 @@ pub(crate) fn update_raw_field_with(key: &str, mutate: impl FnOnce(&mut Value)) 
         }
         if key == account_sort::KEY_ACCOUNT_SORT {
             config.account_sort = account_sort::from_raw(&config.raw);
+        }
+        if key == usage_schedule::KEY_USAGE_SCHEDULE {
+            config.usage_schedule = usage_schedule::from_raw(&config.raw);
         }
     })
 }

@@ -149,6 +149,7 @@ import { DatabaseBackupDialogs, DatabaseBackupPanel } from './settings-database-
 import { PrivacyPanel } from './settings-privacy'
 import { SanitizePanel } from './settings-sanitize'
 import { WebToolsPanel } from './settings-web-tools'
+import { UsageSchedulePanel } from './settings-usage-schedule'
 import { ClientIdentificationPanel } from '../../../ui-shared/client-identification-panel'
 import { openPluginDetailsForProvider } from './plugins-navigation'
 import { api as pluginsApi } from './plugins-shared'
@@ -1709,6 +1710,7 @@ function SettingsPage() {
           {/* 图片兼容已搬到「路由 → 特殊请求路由 → 图片兼容」：它与账号路由是同一层
               （都在模型解析时改写请求），留在设置页会让「改哪只模型」散落在两处。 */}
           <ClientIdentificationPanel api={clientIdentificationApi} t={t} active={snap.category === 'gateway'} />
+          <UsageSchedulePanel active={snap.category === 'gateway'} />
           <GatewayPane snap={snap} />
         </div>
         <div className={paneClass('security')} data-cat='security'>

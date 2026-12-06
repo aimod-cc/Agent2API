@@ -64,6 +64,7 @@ export type SheetState =
   | { kind: 'requests' }
   | { kind: 'logs' }
   | { kind: 'forwarding-config' }
+  | { kind: 'usage-schedule' }
   | { kind: 'nav-customizer' }
   | { kind: 'password' }
   | { kind: 'notifications' }

@@ -19,8 +19,8 @@ import {
   Switch,
 } from '@ui'
 import {
-  durationText, errorMessage, itemName, loadSettings, saveItem, saveSettings, toast, wb,
-  type ProxyPoolItem,
+  durationText, errorMessage, itemName, loadSettings, saveItem, saveSettings, testDraftProxy, toast,
+  type ProxyPoolItem, type ProxyScope,
 } from './proxies-state'
 import { t } from '../i18n'
 import { openExternal } from './update-shared'
@@ -33,11 +33,14 @@ import { proxyServiceLabels } from '../../../ui-shared/proxy-usage'
 
 export function ProxyModal({
   item,
+  scope = 'server',
   onClose,
 }: {
   item: ProxyPoolItem | null
+  scope?: ProxyScope
   onClose: () => void
 }) {
+  const isClient = scope === 'client'
   const editing = item !== null
   const [name, setName] = React.useState(item?.name || '')
   const [protocol, setProtocol] = React.useState<'http' | 'socks5'>(item?.protocol === 'socks5' ? 'socks5' : 'http')
@@ -62,13 +65,13 @@ export function ProxyModal({
   React.useEffect(() => { if (body.current) body.current.scrollTop = 0 }, [mode])
 
   async function saveBatch(items: ProxyImportDraft[]): Promise<ProxyImportReport> {
-    const data = await saveItem(null, { items })
+    const data = await saveItem(null, { items }, scope)
     if (!data?.imported) throw new Error(t('批量添加响应异常，请刷新代理列表确认后再试'))
     return data.imported
   }
 
   async function testBatch(draft: ProxyImportDraft) {
-    const data = await wb().workbuddyDesktop?.testProxy?.({ proxy: { ...draft, source: 'custom' } })
+    const data = await testDraftProxy({ ...draft, source: 'custom' }, scope)
     if (!data) throw new Error(t('当前环境不支持代理测试（桥接方法缺失）'))
     return data
   }
@@ -126,7 +129,7 @@ export function ProxyModal({
     setTesting(true)
     setStatus(t('正在连接上游…'))
     try {
-      const data = await wb().workbuddyDesktop?.testProxy?.({ proxy })
+      const data = await testDraftProxy(proxy, scope)
       if (data?.success) {
         const suffix = durationText(data.durationMs)
         setStatus(
@@ -156,7 +159,7 @@ export function ProxyModal({
     setSaving(true)
     setStatus(null)
     try {
-      await saveItem(item, draft.payload)
+      await saveItem(item, draft.payload, scope)
       toast(editing ? t('已保存「{name}」', { name: name.trim() }) : t('已新增「{name}」', { name: name.trim() }))
       if (editing || !batch.current?.hasDraft()) onClose()
       else { setName(''); setHost(''); setPort(''); setUsername(''); setPassword(''); setStatus(null) }
@@ -213,7 +216,9 @@ export function ProxyModal({
                 placeholder='7890' value={port} onChange={event => setPort(event.currentTarget.value)} />
             </div>
           </div>
-          <p className='text-xs leading-[1.8] text-subtle'>{t('地址由网关所在设备访问；本机代理需运行在该设备上。')}</p>
+          <p className='text-xs leading-[1.8] text-subtle'>{isClient
+            ? t('地址由当前桌面设备访问，可用于连接远程服务器时本机切号；客户端带代理启动仅支持无认证的普通 HTTP 代理。')
+            : t('地址由网关所在设备访问；本机代理需运行在该设备上。')}</p>
           <Label className='flex cursor-pointer items-center gap-2 text-xs font-normal'>
             <Checkbox checked={useAuth} onCheckedChange={value => setUseAuth(value === true)} />
             {t('需要用户名和密码（可选）')}
@@ -234,12 +239,16 @@ export function ProxyModal({
           <Label className='flex cursor-pointer items-center gap-2 text-xs font-normal'>
             <Checkbox checked={nonDirect} onCheckedChange={setNonDirect} />{t('非直连代理')}
           </Label>
-          <p className='text-xs leading-relaxed text-subtle'>{t('非直连会先经过网关所在设备的系统代理，再连接到此代理；系统代理不可用时不会改走直连。')}</p>
+          <p className='text-xs leading-relaxed text-subtle'>{isClient
+            ? t('非直连会先经过当前设备的系统代理，再连接到此代理；系统代理不可用时不会改走直连。')
+            : t('非直连会先经过网关所在设备的系统代理，再连接到此代理；系统代理不可用时不会改走直连。')}</p>
 
           <div className='flex flex-row items-center gap-2.5'>
             <Switch checked={enabled} onCheckedChange={setEnabled} aria-label={t('启用这条代理')} />
             <span className='text-[12.5px]'>
-              {t('启用（禁用后，使用此代理的账号请求将失败；仍可测试）')}
+              {isClient
+                ? t('启用（禁用后，本机切号将无法使用此代理；仍可测试）')
+                : t('启用（禁用后，使用此代理的账号请求将失败；仍可测试）')}
             </span>
           </div>
 
@@ -271,7 +280,14 @@ export function ProxyModal({
 
 /* ─── 连通性测试设置 ───────────────────────── */
 
-export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
+export function ProxySettingsModal({
+  scope = 'server',
+  onClose,
+}: {
+  scope?: ProxyScope
+  onClose: () => void
+}) {
+  const isClient = scope === 'client'
   const [loading, setLoading] = React.useState(true)
   const [saving, setSaving] = React.useState(false)
   const [testUrl, setTestUrl] = React.useState('')
@@ -280,7 +296,7 @@ export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
 
   React.useEffect(() => {
     let alive = true
-    void loadSettings().then(data => {
+    void loadSettings(scope).then(data => {
       if (!alive) return
       if (!data) throw new Error(t('代理设置响应异常'))
       setTestUrl(data.testUrl || '')
@@ -288,7 +304,7 @@ export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
     }).catch(cause => { if (alive) setError(errorMessage(cause)) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [])
+  }, [scope])
 
   async function save(): Promise<void> {
     if (saving || loading) return
@@ -300,7 +316,7 @@ export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
     setSaving(true)
     setError('')
     try {
-      await saveSettings({ testUrl: url })
+      await saveSettings({ testUrl: url }, scope)
       toast(t('✅ 连通性测试设置已保存'))
       onClose()
     } catch (cause) {
@@ -319,7 +335,9 @@ export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
             onChange={event => setTestUrl(event.currentTarget.value)} />
         </div>
         <p className='text-xs leading-[1.8] text-subtle'>
-          {t('通过代理访问该网址，检查是否能收到 HTTP 响应。留空沿用网关默认值。')}
+          {isClient
+            ? t('通过本机代理访问该网址，检查是否能收到 HTTP 响应。留空沿用默认值。')
+            : t('通过代理访问该网址，检查是否能收到 HTTP 响应。留空沿用网关默认值。')}
         </p>
         {loading ? <p className='text-xs text-subtle'>{t('加载中…')}</p> : null}
         {error ? <p className='text-xs text-destructive'>❌ {error}</p> : null}
@@ -343,13 +361,16 @@ export type ProxyDeleteTarget = {
 
 export function ProxyDeleteDialog({
   target,
+  scope = 'server',
   onClose,
   onConfirm,
 }: {
   target: ProxyDeleteTarget
+  scope?: ProxyScope
   onClose: () => void
   onConfirm: (options: { resetUpdateProxy: boolean }) => Promise<void>
 }) {
+  const isClient = scope === 'client'
   const [resetUpdateProxy, setResetUpdateProxy] = React.useState(false)
   const [deleting, setDeleting] = React.useState(false)
   const isSingle = target.mode === 'single' && target.items.length === 1
@@ -395,15 +416,22 @@ export function ProxyDeleteDialog({
           )}
           {single && usedAccounts.length > 0 ? (
             <p className='text-xs text-subtle'>
-              {t('有 {n} 个账号正在使用它（{names}）—— 删除后需重新设置这些账号的代理，不会自动直连。', {
-                n: usedAccounts.length,
-                names: usedAccounts.map(entry => String(entry.name || entry.id || '')).join(t('、')),
-              })}
+              {isClient
+                ? t('有 {n} 个本机切号配置正在使用它（{names}）—— 删除后这些账号在本机切号时需重新选择代理，不会自动直连。', {
+                  n: usedAccounts.length,
+                  names: usedAccounts.map(entry => String(entry.name || entry.id || '')).join(t('、')),
+                })
+                : t('有 {n} 个账号正在使用它（{names}）—— 删除后需重新设置这些账号的代理，不会自动直连。', {
+                  n: usedAccounts.length,
+                  names: usedAccounts.map(entry => String(entry.name || entry.id || '')).join(t('、')),
+                })}
             </p>
           ) : null}
           {!single && usedProxyCount > 0 ? (
             <p className='text-xs text-subtle'>
-              {t('其中 {n} 条正被账号使用 —— 删除后需重新设置相关账号的代理，不会自动直连。', { n: usedProxyCount })}
+              {isClient
+                ? t('其中 {n} 条正被本机切号配置使用 —— 删除后需重新选择相关账号的本机代理，不会自动直连。', { n: usedProxyCount })
+                : t('其中 {n} 条正被账号使用 —— 删除后需重新设置相关账号的代理，不会自动直连。', { n: usedProxyCount })}
             </p>
           ) : null}
           {services.length > 0 ? (

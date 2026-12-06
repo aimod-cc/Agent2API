@@ -68,7 +68,7 @@ fn valid_port(value: Option<&Value>) -> Option<u16> {
     Some(number as u16)
 }
 
-pub(crate) fn normalize_non_direct(value: Option<&Value>) -> Result<bool, String> {
+pub fn normalize_non_direct(value: Option<&Value>) -> Result<bool, String> {
     match value {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(value)) => Ok(*value),
@@ -76,7 +76,7 @@ pub(crate) fn normalize_non_direct(value: Option<&Value>) -> Result<bool, String
     }
 }
 
-pub(crate) fn normalize_credential(value: Option<&Value>) -> Result<String, String> {
+pub fn normalize_credential(value: Option<&Value>) -> Result<String, String> {
     match value {
         None | Some(Value::Null) => Ok(String::new()),
         Some(Value::String(text)) if text.chars().count() <= MAX_USER_LENGTH => Ok(text.clone()),
@@ -85,7 +85,7 @@ pub(crate) fn normalize_credential(value: Option<&Value>) -> Result<String, Stri
     }
 }
 
-pub(crate) fn normalize_host(host: &str) -> Result<String, String> {
+pub fn normalize_host(host: &str) -> Result<String, String> {
     let host = host.trim();
     if host.is_empty() { return Err("缺少代理主机地址".to_string()); }
     let bare = host.strip_prefix('[').and_then(|value| value.strip_suffix(']')).unwrap_or(host);

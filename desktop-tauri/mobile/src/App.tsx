@@ -25,6 +25,7 @@ import {
 import { NotificationSheet } from './views/NotificationSheet'
 import { OauthSheet } from './views/OauthSheet'
 import { PricingSheet } from './views/PricingSheet'
+import { UsageScheduleSheet } from './views/UsageScheduleSheet'
 import { SettingsView } from './views/SettingsView'
 
 function ActiveSheetHost() {
@@ -53,6 +54,8 @@ function ActiveSheetHost() {
       return <LogsSheet onClose={close} />
     case 'forwarding-config':
       return <ForwardingConfigSheet onClose={close} />
+    case 'usage-schedule':
+      return <UsageScheduleSheet onClose={close} />
     case 'password':
       return <PasswordSheet onClose={close} />
     case 'notifications':

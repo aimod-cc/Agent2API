@@ -32,8 +32,9 @@ import {
 import { t } from '../i18n'
 import { type AccountRecord } from './accounts-shared'
 import {
-  usageQueryOf, USAGE_QUERY_MAX_SECONDS, USAGE_QUERY_MIN_SECONDS, USAGE_QUERY_MAX_RETRIES, USAGE_QUERY_MAX_TIMEOUT, USAGE_QUERY_DEFAULT_TIMEOUT,
-  type UsageQuerySettings,
+  usageQueryOf, normalizeUsageScheduleMode, USAGE_QUERY_MAX_SECONDS, USAGE_QUERY_MIN_SECONDS,
+  USAGE_QUERY_MAX_RETRIES, USAGE_QUERY_MAX_TIMEOUT, USAGE_QUERY_DEFAULT_TIMEOUT,
+  type UsageQuerySettings, type UsageScheduleMode,
 } from '../../../ui-shared/usage-query-settings'
 
 /** 间隔输入的单位（界面辅助；落库统一换算成秒） */
@@ -48,6 +49,7 @@ export type UsageDraft = {
   unit: IntervalUnit
   retriesInput: string
   timeoutInput?: string
+  scheduleMode?: UsageScheduleMode
 }
 
 /** 把秒数拆成「数字 + 最大可整除的单位」（900 秒 → 15 分钟）；0 → 10 分钟缺省 */
@@ -60,7 +62,7 @@ function splitInterval(seconds: number): { value: string; unit: IntervalUnit } {
 
 /** 账号现有配置 → 草稿（读侧缺省：开启、10 分钟 —— 见 accounts-domain） */
 export function usageDraftOf(account: AccountRecord | null | undefined): UsageDraft {
-  const { enabled, interval, retries, timeoutSeconds } = usageQueryOf(account)
+  const { enabled, interval, retries, timeoutSeconds, scheduleMode } = usageQueryOf(account)
   // 关着的时候间隔输入给个 10 分钟的落点值：重新拨开时不用面对空输入框
   const intervalDraft = splitInterval(enabled ? interval : 0)
   return {
@@ -69,6 +71,7 @@ export function usageDraftOf(account: AccountRecord | null | undefined): UsageDr
     unit: intervalDraft.unit,
     retriesInput: String(retries),
     timeoutInput: String(timeoutSeconds || USAGE_QUERY_DEFAULT_TIMEOUT),
+    scheduleMode: normalizeUsageScheduleMode(scheduleMode),
   }
 }
 
@@ -88,24 +91,42 @@ export function readUsageDraft(draft: UsageDraft):
   if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 15 || timeoutSeconds > USAGE_QUERY_MAX_TIMEOUT) {
     return { error: t('整轮查询时限必须是 15~180 秒的整数') }
   }
-  if (!draft.enabled) return { value: { enabled: false, interval: 0, retries, timeoutSeconds } }
+  const scheduleMode = normalizeUsageScheduleMode(draft.scheduleMode)
+  if (!draft.enabled) return { value: { enabled: false, interval: 0, retries, timeoutSeconds, scheduleMode } }
   const input = Number(draft.intervalInput)
   const seconds = Math.round(input * UNIT_MS[draft.unit])
   if (!Number.isFinite(input) || input <= 0) return { error: t('请填写查询间隔') }
   if (seconds < USAGE_QUERY_MIN_SECONDS || seconds > USAGE_QUERY_MAX_SECONDS) {
     return { error: t('查询间隔必须是 {min} 秒 ~ 24 小时', { min: USAGE_QUERY_MIN_SECONDS }) }
   }
-  return { value: { enabled: true, interval: seconds, retries, timeoutSeconds } }
+  return { value: { enabled: true, interval: seconds, retries, timeoutSeconds, scheduleMode } }
 }
 
 /** 相同配置不提交，非法间隔先于保存返回错误。 */
 export function readUsageChanges(account: AccountRecord, draft: UsageDraft): UsageChanges | null {
   const result = readUsageDraft(draft)
   if ('error' in result) return result
-  const { enabled, interval, retries, timeoutSeconds } = result.value
+  const { enabled, interval, retries, timeoutSeconds, scheduleMode } = result.value
   const current = usageQueryOf(account)
-  if (enabled === current.enabled && (!enabled || interval === current.interval) && retries === current.retries && timeoutSeconds === current.timeoutSeconds) return null
-  return { patch: { usageQuery: { enabled, interval: enabled ? interval : current.interval, retries, timeoutSeconds } } }
+  const nextMode = normalizeUsageScheduleMode(scheduleMode)
+  const currentMode = normalizeUsageScheduleMode(current.scheduleMode)
+  if (
+    enabled === current.enabled
+    && (!enabled || (interval === current.interval && nextMode === currentMode))
+    && retries === current.retries
+    && timeoutSeconds === current.timeoutSeconds
+  ) return null
+  return {
+    patch: {
+      usageQuery: {
+        enabled,
+        interval: enabled ? interval : current.interval,
+        retries,
+        timeoutSeconds,
+        scheduleMode: enabled ? nextMode : currentMode,
+      },
+    },
+  }
 }
 
 /** 「查询设置」段（受控组件：草稿在弹窗手里，保存时由 readUsageChanges 汇总） */
@@ -127,25 +148,51 @@ export function UsageSettingsSection({
         </FieldLabel>
       </Field>
       {draft.enabled ? (
-        <FieldGroup orientation='horizontal' className='field-row mt-2.5 acct-usage-interval'>
-          <Field className='contents'>
-            <FieldLabel htmlFor={`${idPrefix}-interval`}>{t('查询间隔')}</FieldLabel>
-            <Input id={`${idPrefix}-interval`} type='number' min={1} step={1}
-              className='max-w-[110px]' value={draft.intervalInput}
-              onChange={event => patch({ intervalInput: event.currentTarget.value })} />
+        <>
+          <FieldGroup orientation='horizontal' className='field-row mt-2.5 acct-usage-interval'>
+            <Field className='contents'>
+              <FieldLabel htmlFor={`${idPrefix}-interval`}>{t('查询间隔')}</FieldLabel>
+              <Input id={`${idPrefix}-interval`} type='number' min={1} step={1}
+                className='max-w-[110px]' value={draft.intervalInput}
+                onChange={event => patch({ intervalInput: event.currentTarget.value })} />
+            </Field>
+            <Select value={draft.unit} onValueChange={value => patch({ unit: value as IntervalUnit })}>
+              <SelectTrigger className='w-[92px]' aria-label={t('间隔单位')}>
+                <SelectValue>{draft.unit === 'hours' ? t('小时') : draft.unit === 'minutes' ? t('分钟') : t('秒')}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='seconds'>{t('秒')}</SelectItem>
+                <SelectItem value='minutes'>{t('分钟')}</SelectItem>
+                <SelectItem value='hours'>{t('小时')}</SelectItem>
+              </SelectContent>
+            </Select>
+            <span className='detail'>{t('30 秒 ~ 24 小时（默认 10 分钟）')}</span>
+          </FieldGroup>
+          <Field orientation='horizontal' className='field-row mt-2.5 acct-usage-interval'>
+            <FieldLabel htmlFor={`${idPrefix}-schedule-mode`}>{t('调度模式')}</FieldLabel>
+            <Select
+              value={normalizeUsageScheduleMode(draft.scheduleMode)}
+              onValueChange={value => patch({ scheduleMode: normalizeUsageScheduleMode(value) })}
+            >
+              <SelectTrigger id={`${idPrefix}-schedule-mode`} className='w-[196px]' aria-label={t('调度模式')}>
+                <SelectValue>
+                  {normalizeUsageScheduleMode(draft.scheduleMode) === 'fixed'
+                    ? t('严格按固定间隔')
+                    : t('遵循全局调度策略（默认）')}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='global'>{t('遵循全局调度策略（默认）')}</SelectItem>
+                <SelectItem value='fixed'>{t('严格按固定间隔')}</SelectItem>
+              </SelectContent>
+            </Select>
+            <span className='detail'>
+              {normalizeUsageScheduleMode(draft.scheduleMode) === 'fixed'
+                ? t('跳过全局调用补查、空闲/禁用降频与同出口错峰，严格按上方间隔定时刷新。')
+                : t('遵循「设置 → 网关 → 余额自动查询调度」中的活跃补查、空闲降频、禁用账号与同出口错峰策略。')}
+            </span>
           </Field>
-          <Select value={draft.unit} onValueChange={value => patch({ unit: value as IntervalUnit })}>
-            <SelectTrigger className='w-[92px]' aria-label={t('间隔单位')}>
-              <SelectValue>{draft.unit === 'hours' ? t('小时') : draft.unit === 'minutes' ? t('分钟') : t('秒')}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='seconds'>{t('秒')}</SelectItem>
-              <SelectItem value='minutes'>{t('分钟')}</SelectItem>
-              <SelectItem value='hours'>{t('小时')}</SelectItem>
-            </SelectContent>
-          </Select>
-          <span className='detail'>{t('30 秒 ~ 24 小时（默认 10 分钟）；空闲自动降频、同出口自动错峰')}</span>
-        </FieldGroup>
+        </>
       ) : null}
       <Field orientation='horizontal' className='field-row mt-2.5 acct-usage-interval'>
         <FieldLabel htmlFor={`${idPrefix}-timeout`}>{t('整轮查询时限')}</FieldLabel>

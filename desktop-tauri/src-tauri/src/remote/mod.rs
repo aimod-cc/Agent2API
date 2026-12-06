@@ -1,6 +1,7 @@
 pub(crate) mod backup;
 pub(crate) mod client_collectors;
 pub(crate) mod client_collectors_sync;
+pub(crate) mod client_proxies;
 pub(crate) mod desktop_launch;
 mod store;
 pub(crate) mod stream;

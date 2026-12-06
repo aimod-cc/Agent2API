@@ -976,6 +976,9 @@ impl AccountStore {
             if value.is_object() && value.get("timeoutSeconds").is_none() {
                 next["timeoutSeconds"] = current["timeoutSeconds"].clone();
             }
+            if value.is_object() && value.get("scheduleMode").is_none() {
+                next["scheduleMode"] = current["scheduleMode"].clone();
+            }
             if next != current {
                 record.set("usageQuery", next.clone());
                 changes.push(Self::describe_usage_query(&next));

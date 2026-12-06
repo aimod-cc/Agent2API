@@ -893,6 +893,11 @@ pub fn panel_router(state: ServerState) -> Router {
                 .put(api::image_compress::put_image_compress),
         )
         .route(
+            "/api/usage-schedule",
+            get(api::usage_schedule::get_usage_schedule)
+                .put(api::usage_schedule::put_usage_schedule),
+        )
+        .route(
             "/api/branding",
             get(api::branding::get).put(api::branding::put)
                 .layer(axum::extract::DefaultBodyLimit::max(3 * 1024 * 1024)),

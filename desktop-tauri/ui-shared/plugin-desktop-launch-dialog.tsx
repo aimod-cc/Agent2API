@@ -1,12 +1,40 @@
 import * as React from 'react'
 import { Alert, Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Spinner, Switch } from '@ui'
-import { launchMessage, launchPending, launchPhaseText, readLaunchResult, readLaunchSettings, type LaunchClient, type LaunchHostStatus, type LaunchMode, type LaunchRequest, type LaunchResult, type LaunchSelection, type LaunchSettings, type LaunchTarget, type LaunchTranslate } from './plugin-desktop-launch'
+import { launchMessage, launchPending, launchPhaseText, readLaunchResult, readLaunchSettings, type LaunchClient, type LaunchHostStatus, type LaunchLocalProxyOption, type LaunchMode, type LaunchRequest, type LaunchResult, type LaunchSelection, type LaunchSettings, type LaunchTarget, type LaunchTranslate } from './plugin-desktop-launch'
 
 const LOCAL_BASE = '/api/plugins/desktop-launch'
 const REMOTE_BASE = '/api/plugins/remote-desktop-launch'
 const TARGET_STORAGE_KEY = 'agent2api.desktopLaunchTarget'
+const NO_LOCAL_PROXY = '__none__'
 let managementGeneration = 0
 if (typeof window !== 'undefined') window.addEventListener('wb:management-session-changed', () => { managementGeneration++ })
+
+function localProxyAddress(item: LaunchLocalProxyOption): string {
+  const host = item.resolved?.host || item.host || ''
+  const port = item.resolved?.port ?? item.port
+  if (!host || !port) return ''
+  return host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
+}
+
+function localProxyHint(item: LaunchLocalProxyOption, t: LaunchTranslate): string {
+  if (item.enabled === false) return t('已禁用')
+  if (item.resolveError) return t('不可用')
+  const proto = (item.resolved?.protocol || item.protocol || '').toLowerCase()
+  if (item.nonDirect) return t('非直连')
+  if (item.username || item.password) return t('需认证')
+  if (proto && proto !== 'http') return proto.toUpperCase()
+  return ''
+}
+
+function localProxyOptionLabel(item: LaunchLocalProxyOption, t: LaunchTranslate): string {
+  const base = item.name || item.id
+  const addr = localProxyAddress(item)
+  const hint = localProxyHint(item, t)
+  const parts = [base]
+  if (addr && !base.includes(addr)) parts.push(`(${addr})`)
+  if (hint) parts.push(`· ${hint}`)
+  return parts.join(' ')
+}
 
 function baseFor(target: LaunchTarget): string {
   return target === 'remote' ? REMOTE_BASE : LOCAL_BASE
@@ -50,6 +78,7 @@ function launchModeLabel(mode: LaunchMode, t: LaunchTranslate): string {
 export function PluginDesktopLaunchDialog({
   provider, account, name, clients, request, pickProgram, onClose, onChanged, recoveryBackup, t,
   remoteMode = false, target: initialTargetProp, localClients: localClientsProp, remoteClients: remoteClientsProp, remoteHost = null,
+  loadLocalProxies, openLocalProxies,
 }: {
   provider: string
   account: string
@@ -66,6 +95,8 @@ export function PluginDesktopLaunchDialog({
   localClients?: LaunchClient[]
   remoteClients?: LaunchClient[]
   remoteHost?: LaunchHostStatus | null
+  loadLocalProxies?: () => Promise<LaunchLocalProxyOption[]>
+  openLocalProxies?: () => void
 }) {
   const localList = localClientsProp ?? (initialTargetProp === 'remote' ? [] : clients)
   const remoteList = remoteClientsProp ?? (initialTargetProp === 'remote' ? clients : [])
@@ -82,6 +113,7 @@ export function PluginDesktopLaunchDialog({
   const activeClients = remoteMode ? (target === 'remote' ? remoteList : localList) : clients
   const basePath = remoteMode ? baseFor(target) : LOCAL_BASE
   const isRemoteTarget = remoteMode && target === 'remote'
+  const isRemoteLocalTarget = remoteMode && !isRemoteTarget && !recoveryBackup
   const [client, setClient] = React.useState(() => activeClients[0]?.id || '')
   const [settings, setSettings] = React.useState<LaunchSettings | null>(null)
   const [path, setPath] = React.useState('')
@@ -91,6 +123,9 @@ export function PluginDesktopLaunchDialog({
   const [notice, setNotice] = React.useState('')
   const [unknown, setUnknown] = React.useState(false)
   const [showPath, setShowPath] = React.useState(false)
+  const [localProxies, setLocalProxies] = React.useState<LaunchLocalProxyOption[]>([])
+  const [localProxiesLoading, setLocalProxiesLoading] = React.useState(false)
+  const [localProxiesError, setLocalProxiesError] = React.useState('')
   const alive = React.useRef(true)
   const sent = React.useRef(new Set<string>())
   const generation = React.useRef(0)
@@ -98,6 +133,7 @@ export function PluginDesktopLaunchDialog({
   const resultRef = React.useRef<LaunchResult | null>(null)
   const resultBaseRef = React.useRef<string>(basePath)
   const useProxyRef = React.useRef<boolean | undefined>(undefined)
+  const localProxyIdRef = React.useRef<string | undefined>(undefined)
   const [mode, setMode] = React.useState<LaunchMode>('switch_and_restart')
   const modeRef = React.useRef<LaunchMode>('switch_and_restart')
   const pending = React.useRef(false)
@@ -115,6 +151,19 @@ export function PluginDesktopLaunchDialog({
   const isRestartOnlyMode = !switchOnly && effectiveMode === 'restart_only'
   const canChangeTarget = remoteMode && !recoveryBackup && !locked && !result?.committed && !result?.started && !result?.restored
   const canChangeMode = !recoveryBackup && !!settings && !settings.switchOnly && !locked && !result?.committed && !result?.started && !result?.restored
+  const canChangeLocalProxy = isRemoteLocalTarget && !locked && result?.phase === 'awaiting_confirmation' && !result.committed && !result.started && !result.restored
+  const selectedLocalProxyId = isRemoteLocalTarget ? (result?.proxy.proxyId ?? localProxyIdRef.current ?? '') : ''
+  const enabledLocalProxies = React.useMemo(() => localProxies.filter(item => item.enabled !== false), [localProxies])
+  const selectedLocalProxyItem = selectedLocalProxyId
+    ? localProxies.find(item => item.id === selectedLocalProxyId) || null
+    : null
+  const currentLocalProxyLabel = !selectedLocalProxyId
+    ? t('不使用代理')
+    : selectedLocalProxyItem
+      ? localProxyOptionLabel(selectedLocalProxyItem, t)
+      : result?.proxy.label && result.proxy.label !== '解析失败'
+        ? `${launchMessage(result.proxy.label, t)}${result.proxy.address && !result.proxy.label.includes(result.proxy.address) ? ` (${result.proxy.address})` : ''}`
+        : `${selectedLocalProxyId} · ${t('已删除')}`
   const activeClient = result?.client.label || selected?.label
   const argsDirty = !!settings && !settings.switchOnly && !isSwitchOnlyMode && args.trim() !== settings.args
   const pathInput = React.useId()
@@ -149,6 +198,26 @@ export function PluginDesktopLaunchDialog({
     }
   }, [])
 
+  React.useEffect(() => {
+    if (!isRemoteLocalTarget || !loadLocalProxies) return
+    let cancelled = false
+    setLocalProxiesLoading(true)
+    setLocalProxiesError('')
+    void loadLocalProxies()
+      .then(items => {
+        if (cancelled) return
+        setLocalProxies(Array.isArray(items) ? items : [])
+      })
+      .catch(error => {
+        if (cancelled) return
+        setLocalProxiesError(launchMessage(error instanceof Error ? error.message : String(error), t))
+      })
+      .finally(() => {
+        if (!cancelled) setLocalProxiesLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [isRemoteLocalTarget])
+
   async function action(work: () => Promise<void>) {
     if (pending.current || session.current !== managementGeneration) return
     pending.current = true
@@ -173,6 +242,10 @@ export function PluginDesktopLaunchDialog({
     const changed = !previous || previous.phase !== value.phase || previous.message !== value.message
     resultRef.current = value
     resultBaseRef.current = requestBase
+    if (isRemoteLocalTarget && value.mode !== 'switch_only' && value.proxy.supported && typeof value.proxy.proxyId === 'string') {
+      localProxyIdRef.current = value.proxy.proxyId
+      useProxyRef.current = value.proxy.enabled
+    }
     setResult(value)
     setUnknown(false)
     if (changed) {
@@ -194,11 +267,22 @@ export function PluginDesktopLaunchDialog({
     setRestartConfirm(false)
   }
 
-  async function prepareLaunch(nextUseProxy = useProxyRef.current, nextMode = modeRef.current, clientSwitchOnly = !!settings?.switchOnly): Promise<LaunchResult> {
+  async function prepareLaunch(
+    nextUseProxy = useProxyRef.current,
+    nextMode = modeRef.current,
+    clientSwitchOnly = !!settings?.switchOnly,
+    nextLocalProxyId = localProxyIdRef.current,
+  ): Promise<LaunchResult> {
     const resolvedMode: LaunchMode = clientSwitchOnly ? 'switch_only' : nextMode
     const payload = {
       ...selection,
       ...(resolvedMode !== 'switch_only' && nextUseProxy !== undefined ? { useProxy: nextUseProxy } : {}),
+      ...(isRemoteLocalTarget && resolvedMode !== 'switch_only'
+        ? {
+            ...(nextLocalProxyId !== undefined ? { localProxyId: nextLocalProxyId } : {}),
+            accountName: name,
+          }
+        : {}),
       mode: resolvedMode,
     }
     const value = readLaunchResult(await request('POST', `${basePath}/prepare`, payload, { retry: 'never' }))
@@ -208,6 +292,7 @@ export function PluginDesktopLaunchDialog({
 
   async function load(resetMode = false): Promise<LaunchSettings | null> {
     useProxyRef.current = undefined
+    localProxyIdRef.current = undefined
     if (resetMode) {
       modeRef.current = 'switch_and_restart'
       setMode('switch_and_restart')
@@ -226,7 +311,7 @@ export function PluginDesktopLaunchDialog({
     setArgs(value.args || '')
     setShowPath(!value.detected || !!value.error)
     if (!value.detected || value.error) return value
-    await prepareLaunch(undefined, value.switchOnly ? 'switch_only' : modeRef.current, value.switchOnly)
+    await prepareLaunch(undefined, value.switchOnly ? 'switch_only' : modeRef.current, value.switchOnly, undefined)
     return value
   }
 
@@ -237,6 +322,24 @@ export function PluginDesktopLaunchDialog({
       try {
         await cancelPending(false)
         await prepareLaunch(nextEnabled, modeRef.current)
+      } catch (error) {
+        if (alive.current) setResult(null)
+        throw error
+      }
+    })
+  }
+
+  async function selectLocalProxy(nextValue: string) {
+    if (!result || result.phase !== 'awaiting_confirmation' || locked) return
+    const normalized = nextValue === NO_LOCAL_PROXY ? '' : nextValue
+    const current = result.proxy.proxyId || ''
+    if (normalized === current) return
+    localProxyIdRef.current = normalized
+    useProxyRef.current = normalized !== ''
+    await action(async () => {
+      try {
+        await cancelPending(false)
+        await prepareLaunch(normalized !== '', modeRef.current, false, normalized)
       } catch (error) {
         if (alive.current) setResult(null)
         throw error
@@ -464,7 +567,7 @@ export function PluginDesktopLaunchDialog({
               </Select> : launchModeLabel(effectiveMode, t)}
             </dd>
           </> : null}
-          {result?.proxy.supported && result.proxy.configured && !recoveryBackup && !isSwitchOnlyMode ? <>
+          {!isRemoteLocalTarget && result?.proxy.supported && result.proxy.configured && !recoveryBackup && !isSwitchOnlyMode ? <>
             <dt className='self-center text-muted-foreground'>{t('账号代理')}</dt>
             <dd className='flex min-w-0 items-center justify-between gap-3'>
               <span className='flex min-w-0 items-center gap-1.5'>
@@ -474,6 +577,38 @@ export function PluginDesktopLaunchDialog({
               </span>
               <Switch checked={result.proxy.enabled} disabled={locked || result.phase !== 'awaiting_confirmation'}
                 aria-label={t('使用账号代理启动')} onCheckedChange={checked => void toggleProxy(checked === true)} />
+            </dd>
+          </> : null}
+          {isRemoteLocalTarget && result?.proxy.supported && !isSwitchOnlyMode ? <>
+            <dt className='self-center text-muted-foreground'>{t('本机代理')}</dt>
+            <dd className='flex min-w-0 flex-col gap-1'>
+              {canChangeLocalProxy ? <Select value={selectedLocalProxyId || NO_LOCAL_PROXY} onValueChange={value => {
+                if (value) void selectLocalProxy(value)
+              }}>
+                <SelectTrigger className='w-full' aria-label={t('选择本机代理')}>
+                  <SelectValue>{currentLocalProxyLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_LOCAL_PROXY}>{t('不使用代理')}</SelectItem>
+                  {enabledLocalProxies.map(item => (
+                    <SelectItem key={item.id} value={item.id}>{localProxyOptionLabel(item, t)}</SelectItem>
+                  ))}
+                  {selectedLocalProxyId && !enabledLocalProxies.some(item => item.id === selectedLocalProxyId) ? (
+                    <SelectItem value={selectedLocalProxyId}>{currentLocalProxyLabel}</SelectItem>
+                  ) : null}
+                </SelectContent>
+              </Select> : <span className='truncate' title={currentLocalProxyLabel}>{currentLocalProxyLabel}</span>}
+              {!localProxiesLoading && ((enabledLocalProxies.length === 0 && !selectedLocalProxyId) || (Boolean(openLocalProxies) && (enabledLocalProxies.length === 0 || (result.proxy.enabled && !result.proxy.available)))) ? (
+                <span className='flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground'>
+                  {enabledLocalProxies.length === 0 && !selectedLocalProxyId ? <span>{t('尚未配置本机代理')}</span> : null}
+                  {openLocalProxies ? (
+                    <Button type='button' size='xs' variant='ghost' className='h-auto px-1 py-0 text-xs text-primary' onClick={openLocalProxies}>
+                      {t('前往配置')}
+                    </Button>
+                  ) : null}
+                </span>
+              ) : null}
+              {localProxiesError ? <span className='text-xs text-warning'>{localProxiesError}</span> : null}
             </dd>
           </> : null}
           {!recoveryBackup && settings && !settings.switchOnly && !isSwitchOnlyMode ? <>

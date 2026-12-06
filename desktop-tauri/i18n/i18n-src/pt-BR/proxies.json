@@ -394,5 +394,15 @@
   "首次购买使用优惠码 AGENT2API25 享 75 折。": "Use o código AGENT2API25 para 25% de desconto na primeira compra.",
   "＋ 新增代理": "+ Adicionar proxy",
   "＋ 新增订阅": "+ Nova assinatura",
-  "，": "; "
+  "，": "; ",
+  "代理范围": "Escopo do proxy",
+  "{n} 个本机切号在用": "{n} trocas locais usando",
+  "还没有保存的本机代理": "Nenhum proxy local salvo ainda",
+  "添加当前设备的 HTTP / SOCKS5 地址，或同步本机 EasyClash 端口，供连接远程服务器时本机切号使用。": "Adicione endereços HTTP / SOCKS5 deste dispositivo ou sincronize portas locais do EasyClash para usar na troca local ao conectar-se a um servidor remoto.",
+  "地址由当前桌面设备访问，可用于连接远程服务器时本机切号；客户端带代理启动仅支持无认证的普通 HTTP 代理。": "Acessado a partir deste computador para troca local ao conectar-se a um servidor remoto. Iniciar o cliente com proxy suporta apenas proxies HTTP comuns sem autenticação.",
+  "非直连会先经过当前设备的系统代理，再连接到此代理；系统代理不可用时不会改走直连。": "Proxies não diretos passam primeiro pelo proxy do sistema deste dispositivo e depois por este proxy. Se o proxy do sistema estiver indisponível, não haverá fallback para conexão direta.",
+  "启用（禁用后，本机切号将无法使用此代理；仍可测试）": "Ativado (quando desativado, a troca local não poderá usar este proxy; o teste continua disponível)",
+  "通过本机代理访问该网址，检查是否能收到 HTTP 响应。留空沿用默认值。": "Acesse esta URL pelo proxy local para verificar se há resposta HTTP. Deixe em branco para usar o padrão.",
+  "有 {n} 个本机切号配置正在使用它（{names}）—— 删除后这些账号在本机切号时需重新选择代理，不会自动直连。": "{n} configurações de troca local estão usando este proxy ({names}) — após excluir, selecione outro proxy local ao trocar essas contas (não haverá fallback direto).",
+  "其中 {n} 条正被本机切号配置使用 —— 删除后需重新选择相关账号的本机代理，不会自动直连。": "{n} itens estão em uso por configurações de troca local — após excluir, selecione novos proxies locais para essas contas (não haverá fallback direto)."
 }

@@ -1,4 +1,12 @@
-export type UsageQuerySettings = { enabled: boolean; interval: number; retries: number; timeoutSeconds?: number }
+export type UsageScheduleMode = 'global' | 'fixed'
+
+export type UsageQuerySettings = {
+  enabled: boolean
+  interval: number
+  retries: number
+  timeoutSeconds?: number
+  scheduleMode?: UsageScheduleMode
+}
 
 export const USAGE_QUERY_MIN_SECONDS = 30
 export const USAGE_QUERY_MAX_SECONDS = 86_400
@@ -7,6 +15,11 @@ export const DEFAULT_USAGE_RETRIES = 3
 export const USAGE_QUERY_MAX_RETRIES = 10
 export const USAGE_QUERY_DEFAULT_TIMEOUT = 60
 export const USAGE_QUERY_MAX_TIMEOUT = 180
+export const DEFAULT_USAGE_SCHEDULE_MODE: UsageScheduleMode = 'global'
+
+export function normalizeUsageScheduleMode(value: unknown): UsageScheduleMode {
+  return value === 'fixed' ? 'fixed' : 'global'
+}
 
 export function usageQueryOf(account: { usageQuery?: Partial<UsageQuerySettings> } | null | undefined): UsageQuerySettings {
   const config = account?.usageQuery
@@ -21,5 +34,149 @@ export function usageQueryOf(account: { usageQuery?: Partial<UsageQuerySettings>
       ? retries : DEFAULT_USAGE_RETRIES,
     timeoutSeconds: typeof config?.timeoutSeconds === 'number' && Number.isInteger(config.timeoutSeconds)
       && config.timeoutSeconds >= 15 && config.timeoutSeconds <= USAGE_QUERY_MAX_TIMEOUT ? config.timeoutSeconds : USAGE_QUERY_DEFAULT_TIMEOUT,
+    scheduleMode: normalizeUsageScheduleMode(config?.scheduleMode),
   }
+}
+
+export type DisabledAccountScheduleMode = 'throttle' | 'followAccount' | 'skip'
+
+export type UsageScheduleSettings = {
+  activeRecheckEnabled: boolean
+  activeWindowMinutes: number
+  activeRecheckSeconds: number
+  activeSettleSeconds: number
+  idleThrottleEnabled: boolean
+  idleMinIntervalMinutes: number
+  sharedEgressIdleMinMinutes: number
+  disabledMode: DisabledAccountScheduleMode
+  disabledMinIntervalMinutes: number
+  sharedEgressStaggerEnabled: boolean
+  sharedEgressStaggerSeconds: number
+}
+
+export const USAGE_SCHEDULE_LIMITS = {
+  activeWindowMinutes: { min: 1, max: 1440 },
+  activeRecheckSeconds: { min: 30, max: 3600 },
+  activeSettleSeconds: { min: 0, max: 300 },
+  idleMinIntervalMinutes: { min: 1, max: 1440 },
+  sharedEgressIdleMinMinutes: { min: 1, max: 1440 },
+  disabledMinIntervalMinutes: { min: 1, max: 1440 },
+  sharedEgressStaggerSeconds: { min: 5, max: 600 },
+} as const
+
+export const DEFAULT_USAGE_SCHEDULE: UsageScheduleSettings = {
+  activeRecheckEnabled: true,
+  activeWindowMinutes: 30,
+  activeRecheckSeconds: 60,
+  activeSettleSeconds: 10,
+  idleThrottleEnabled: true,
+  idleMinIntervalMinutes: 30,
+  sharedEgressIdleMinMinutes: 60,
+  disabledMode: 'throttle',
+  disabledMinIntervalMinutes: 60,
+  sharedEgressStaggerEnabled: true,
+  sharedEgressStaggerSeconds: 20,
+}
+
+function intOr(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+    ? value
+    : fallback
+}
+
+export function normalizeUsageSchedule(raw: unknown): UsageScheduleSettings {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const modeRaw = obj.disabledMode
+  const disabledMode: DisabledAccountScheduleMode =
+    modeRaw === 'followAccount' || modeRaw === 'skip' || modeRaw === 'throttle'
+      ? modeRaw
+      : DEFAULT_USAGE_SCHEDULE.disabledMode
+  return {
+    activeRecheckEnabled: typeof obj.activeRecheckEnabled === 'boolean'
+      ? obj.activeRecheckEnabled : DEFAULT_USAGE_SCHEDULE.activeRecheckEnabled,
+    activeWindowMinutes: intOr(
+      obj.activeWindowMinutes,
+      USAGE_SCHEDULE_LIMITS.activeWindowMinutes.min,
+      USAGE_SCHEDULE_LIMITS.activeWindowMinutes.max,
+      DEFAULT_USAGE_SCHEDULE.activeWindowMinutes,
+    ),
+    activeRecheckSeconds: intOr(
+      obj.activeRecheckSeconds,
+      USAGE_SCHEDULE_LIMITS.activeRecheckSeconds.min,
+      USAGE_SCHEDULE_LIMITS.activeRecheckSeconds.max,
+      DEFAULT_USAGE_SCHEDULE.activeRecheckSeconds,
+    ),
+    activeSettleSeconds: intOr(
+      obj.activeSettleSeconds,
+      USAGE_SCHEDULE_LIMITS.activeSettleSeconds.min,
+      USAGE_SCHEDULE_LIMITS.activeSettleSeconds.max,
+      DEFAULT_USAGE_SCHEDULE.activeSettleSeconds,
+    ),
+    idleThrottleEnabled: typeof obj.idleThrottleEnabled === 'boolean'
+      ? obj.idleThrottleEnabled : DEFAULT_USAGE_SCHEDULE.idleThrottleEnabled,
+    idleMinIntervalMinutes: intOr(
+      obj.idleMinIntervalMinutes,
+      USAGE_SCHEDULE_LIMITS.idleMinIntervalMinutes.min,
+      USAGE_SCHEDULE_LIMITS.idleMinIntervalMinutes.max,
+      DEFAULT_USAGE_SCHEDULE.idleMinIntervalMinutes,
+    ),
+    sharedEgressIdleMinMinutes: intOr(
+      obj.sharedEgressIdleMinMinutes,
+      USAGE_SCHEDULE_LIMITS.sharedEgressIdleMinMinutes.min,
+      USAGE_SCHEDULE_LIMITS.sharedEgressIdleMinMinutes.max,
+      DEFAULT_USAGE_SCHEDULE.sharedEgressIdleMinMinutes,
+    ),
+    disabledMode,
+    disabledMinIntervalMinutes: intOr(
+      obj.disabledMinIntervalMinutes,
+      USAGE_SCHEDULE_LIMITS.disabledMinIntervalMinutes.min,
+      USAGE_SCHEDULE_LIMITS.disabledMinIntervalMinutes.max,
+      DEFAULT_USAGE_SCHEDULE.disabledMinIntervalMinutes,
+    ),
+    sharedEgressStaggerEnabled: typeof obj.sharedEgressStaggerEnabled === 'boolean'
+      ? obj.sharedEgressStaggerEnabled : DEFAULT_USAGE_SCHEDULE.sharedEgressStaggerEnabled,
+    sharedEgressStaggerSeconds: intOr(
+      obj.sharedEgressStaggerSeconds,
+      USAGE_SCHEDULE_LIMITS.sharedEgressStaggerSeconds.min,
+      USAGE_SCHEDULE_LIMITS.sharedEgressStaggerSeconds.max,
+      DEFAULT_USAGE_SCHEDULE.sharedEgressStaggerSeconds,
+    ),
+  }
+}
+
+export function usageScheduleEquals(a: UsageScheduleSettings, b: UsageScheduleSettings): boolean {
+  return a.activeRecheckEnabled === b.activeRecheckEnabled
+    && a.activeWindowMinutes === b.activeWindowMinutes
+    && a.activeRecheckSeconds === b.activeRecheckSeconds
+    && a.activeSettleSeconds === b.activeSettleSeconds
+    && a.idleThrottleEnabled === b.idleThrottleEnabled
+    && a.idleMinIntervalMinutes === b.idleMinIntervalMinutes
+    && a.sharedEgressIdleMinMinutes === b.sharedEgressIdleMinMinutes
+    && a.disabledMode === b.disabledMode
+    && a.disabledMinIntervalMinutes === b.disabledMinIntervalMinutes
+    && a.sharedEgressStaggerEnabled === b.sharedEgressStaggerEnabled
+    && a.sharedEgressStaggerSeconds === b.sharedEgressStaggerSeconds
+}
+
+type Translate = (key: string, params?: Record<string, string | number>) => string
+
+export function validateUsageSchedule(
+  draft: UsageScheduleSettings,
+  t: Translate,
+): string | null {
+  const check = (value: number, min: number, max: number, label: string, unit: string): string | null => {
+    if (!Number.isInteger(value) || value < min || value > max) {
+      return t('{label}必须是 {min}~{max} {unit}的整数', { label, min, max, unit })
+    }
+    return null
+  }
+  return (
+    check(draft.activeWindowMinutes, USAGE_SCHEDULE_LIMITS.activeWindowMinutes.min, USAGE_SCHEDULE_LIMITS.activeWindowMinutes.max, t('活跃时间窗口'), t('分钟'))
+    || check(draft.activeRecheckSeconds, USAGE_SCHEDULE_LIMITS.activeRecheckSeconds.min, USAGE_SCHEDULE_LIMITS.activeRecheckSeconds.max, t('调用后补查间隔'), t('秒'))
+    || check(draft.activeSettleSeconds, USAGE_SCHEDULE_LIMITS.activeSettleSeconds.min, USAGE_SCHEDULE_LIMITS.activeSettleSeconds.max, t('调用落账缓冲'), t('秒'))
+    || check(draft.idleMinIntervalMinutes, USAGE_SCHEDULE_LIMITS.idleMinIntervalMinutes.min, USAGE_SCHEDULE_LIMITS.idleMinIntervalMinutes.max, t('空闲最短间隔'), t('分钟'))
+    || check(draft.sharedEgressIdleMinMinutes, USAGE_SCHEDULE_LIMITS.sharedEgressIdleMinMinutes.min, USAGE_SCHEDULE_LIMITS.sharedEgressIdleMinMinutes.max, t('同出口空闲最短间隔'), t('分钟'))
+    || check(draft.disabledMinIntervalMinutes, USAGE_SCHEDULE_LIMITS.disabledMinIntervalMinutes.min, USAGE_SCHEDULE_LIMITS.disabledMinIntervalMinutes.max, t('已禁用账号最短间隔'), t('分钟'))
+    || check(draft.sharedEgressStaggerSeconds, USAGE_SCHEDULE_LIMITS.sharedEgressStaggerSeconds.min, USAGE_SCHEDULE_LIMITS.sharedEgressStaggerSeconds.max, t('同出口错峰间隔'), t('秒'))
+  )
 }

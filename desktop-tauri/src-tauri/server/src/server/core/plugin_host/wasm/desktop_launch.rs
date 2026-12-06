@@ -22,7 +22,9 @@ pub mod local {
         LaunchMode, PrepareSelection, Selection,
     };
     pub use super::paths::{detect, identity, resolve_override, same};
-    pub use super::proxy::LaunchProxyState;
+    pub use super::proxy::{
+        prepare_state_from_resolution, reverify_resolution, LaunchProxy, LaunchProxyState,
+    };
     pub use super::secret::Secret;
     pub use super::storage::{edits, pending_list, rollback, targets, Edit, Journal, Target};
     pub use super::windows::{

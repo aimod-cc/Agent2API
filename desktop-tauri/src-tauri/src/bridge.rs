@@ -560,6 +560,23 @@ const BRIDGE_JS: &str = r#"
     // POST 是整份表单、非法形状 400 + 一句可读的中文。
     getProxySettings: () => call('GET', '/api/proxies/settings'),
     saveProxySettings: payload => call('POST', '/api/proxies/settings', payload || {}),
+    // ── 本机代理池（连接远程服务器时管理当前桌面设备的代理，供本机切号使用）──
+    getClientProxyPool: () => call('GET', '/api/client-proxies/pool'),
+    createClientProxyPoolItem: payload => call('POST', '/api/client-proxies/pool', payload || {}),
+    updateClientProxyPoolItem: payload => call('POST', '/api/client-proxies/pool/update', payload || {}),
+    setClientProxyPoolItemEnabled: payload => call('POST', '/api/client-proxies/pool/enable', payload || {}),
+    removeClientProxyPoolItem: id => call('POST', '/api/client-proxies/pool/remove', { id: String(id || '') }),
+    testClientProxyPoolItem: id => call('POST', '/api/client-proxies/pool/test', { id: String(id || '') }),
+    syncClashToClientProxyPool: () => call('POST', '/api/client-proxies/pool/sync-clash', {}),
+    testClientProxy: payload => {
+      const body = {};
+      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+        if (Object.prototype.hasOwnProperty.call(payload, 'proxy')) body.proxy = payload.proxy;
+      }
+      return call('POST', '/api/client-proxies/test', body);
+    },
+    getClientProxySettings: () => call('GET', '/api/client-proxies/settings'),
+    saveClientProxySettings: payload => call('POST', '/api/client-proxies/settings', payload || {}),
 
     // 桌面壳的文件夹选择框：参数名与命令签名一致（camelCase ← Rust 的 snake_case）
     pickFolder: defaultDir => invoke('pick_folder', { defaultDir: defaultDir == null ? null : String(defaultDir) }),
@@ -1062,6 +1079,10 @@ const BRIDGE_JS: &str = r#"
     // 逐字同形（漏一侧 = 设置页那一格读不到值）。
     getImageCompress: () => call('GET', '/api/image-compress'),
     saveImageCompress: patch => call('PUT', '/api/image-compress', patch),
+
+    // ── 余额自动查询调度策略（设置页「网关 → 余额自动查询调度」与账号页快捷弹窗）──
+    getUsageSchedule: () => call('GET', '/api/usage-schedule'),
+    saveUsageSchedule: patch => call('PUT', '/api/usage-schedule', patch),
 
     // ── 验证码令牌池（设置页「网关 → 验证码令牌池」）──
     // ZCode 活动套餐通道令牌池的补货节奏（目标 / 轮询间隔 / 单轮上限），

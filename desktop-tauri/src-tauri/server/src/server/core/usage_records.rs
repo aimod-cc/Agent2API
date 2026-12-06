@@ -548,6 +548,44 @@ pub const DEFAULT_QUERY_RETRIES: u64 = 3;
 pub const MAX_QUERY_RETRIES: u64 = 10;
 pub const DEFAULT_QUERY_TIMEOUT_SECONDS: u64 = 60;
 pub const MAX_QUERY_TIMEOUT_SECONDS: u64 = 180;
+pub const SCHEDULE_MODE_GLOBAL: &str = "global";
+pub const SCHEDULE_MODE_FIXED: &str = "fixed";
+
+/// 单账号的余额自动查询调度模式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UsageScheduleMode {
+    /// 遵循全局智能调度策略（默认：活跃补查、空闲/禁用降频、同出口错峰）。
+    #[default]
+    Global,
+    /// 严格按账号设定的固定间隔执行，跳过全局补查、降频与同出口错峰。
+    Fixed,
+}
+
+impl UsageScheduleMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => SCHEDULE_MODE_GLOBAL,
+            Self::Fixed => SCHEDULE_MODE_FIXED,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            SCHEDULE_MODE_GLOBAL => Some(Self::Global),
+            SCHEDULE_MODE_FIXED => Some(Self::Fixed),
+            _ => None,
+        }
+    }
+}
+
+pub fn query_schedule_mode_of(account: &Value) -> UsageScheduleMode {
+    account
+        .get("usageQuery")
+        .and_then(|config| config.get("scheduleMode"))
+        .and_then(Value::as_str)
+        .and_then(UsageScheduleMode::parse)
+        .unwrap_or(UsageScheduleMode::Global)
+}
 
 pub fn query_timeout_of(config: Option<&Value>) -> u64 {
     config.and_then(|value| value.get("timeoutSeconds")).and_then(Value::as_u64)
@@ -612,7 +650,7 @@ pub fn default_low_balance(provider: &str) -> Value {
 
 /// 账号配置的自动查询间隔（秒）。
 ///
-/// 未配置 → 缺省开启（1 分钟）；显式 `{enabled:false}` → `None`（用户关的
+/// 未配置 → 缺省开启（10 分钟）；显式 `{enabled:false}` → `None`（用户关的
 /// 必须尊重）；开着但间隔缺失 / 越界（DB 里的手工脏值）→ 按缺省间隔跑，
 /// 不因为一个坏数字把整个账号的自动查询停掉。
 pub fn query_interval_of(account: &Value) -> Option<i64> {

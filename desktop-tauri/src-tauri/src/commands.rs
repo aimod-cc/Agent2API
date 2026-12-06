@@ -59,6 +59,15 @@ pub async fn api_request(request: ApiRequest, connection: Option<String>) -> Res
             )
             .await;
         }
+        if request.path.starts_with("/api/client-proxies") {
+            return crate::remote::client_proxies::handle(
+                connection.as_deref(),
+                &request.method,
+                &request.path,
+                request.body.as_ref(),
+            )
+            .await;
+        }
         if request.path.starts_with("/api/client-collectors")
             || request.path.starts_with("/api/agents/client-local-direct")
         {

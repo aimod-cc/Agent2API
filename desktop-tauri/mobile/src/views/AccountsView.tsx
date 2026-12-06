@@ -359,6 +359,11 @@ export function AccountsView() {
       actions={
         <>
           <TonalIconButton
+            icon='clock'
+            onClick={() => store.openSheet({ kind: 'usage-schedule' })}
+            title={t('余额查询调度')}
+          />
+          <TonalIconButton
             icon='calendar'
             onClick={() => store.setTab('checkin')}
             title={t('签到中心')}

@@ -152,7 +152,7 @@ export function accountReadTools(api: AssistantReadApi, t: Translate): Assistant
             currentAccount: snapshot.currentAccountId === id,
             connections: number(counts[id]) ?? 0,
             proxy: proxySummary(account.proxy, t),
-            usageQuery: fields(account.usageQuery, ['enabled', 'interval', 'retries']),
+            usageQuery: fields(account.usageQuery, ['enabled', 'interval', 'retries', 'timeoutSeconds', 'scheduleMode']),
             lowBalance: fields(account.lowBalance, ['mode', 'threshold']),
           }
           payload.balance = usageRow ? {
