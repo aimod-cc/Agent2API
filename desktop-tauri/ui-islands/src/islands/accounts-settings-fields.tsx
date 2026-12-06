@@ -165,6 +165,10 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
     { value: 'systemone', label: 'System One (/systemone)' },
   ]
   const current = protocols.find(option => option.value === protocol)?.label || protocol
+  const advancedSummary = [
+    emulation === 'opencode' ? t('已开启') : '',
+    userAgent.trim() ? t('已设置 UA') : '',
+  ].filter(Boolean).join(' · ') || t('默认关闭')
   const suffix = protocol === 'anthropic'
     ? '/v1/messages'
     : protocol === 'gemini'
@@ -240,7 +244,7 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
     <Collapsible open={advanced} onOpenChange={setAdvanced} className='acct-dlg-advanced'>
       <CollapsibleTrigger disabled={disabled} className='acct-dlg-advanced-trigger'>
         <AccountSettingsIcon name='sliders' /><span>{t('高级兼容')}</span>
-        <small>{emulation === 'opencode' ? t('已开启') : t('默认关闭')}</small>
+        <small>{advancedSummary}</small>
         <AccountSettingsIcon name='caretRight' size={13} />
       </CollapsibleTrigger>
       <CollapsibleContent className='acct-dlg-advanced-content'>

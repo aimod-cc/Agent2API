@@ -1682,5 +1682,9 @@
   "透传客户端 User-Agent": "Pass through client User-Agent",
   "开启后，出站请求会优先带上客户端发来的 User-Agent；账号级 / 提供商级 / 请求级显式 UA 仍然优先，只有它们都没设置时才透传。关闭时使用上面的全局默认 UA。": "When enabled, outbound requests prefer the User-Agent sent by the client. Account-level, provider-level, and request-level explicit UAs still take precedence; passthrough only fills in when none of them is set. When disabled, the global default UA above is used.",
   "✅ 出站 User-Agent 设置已保存": "Outbound User-Agent settings saved",
-  "保存后下一次请求即生效，不用重启。空值 = 出厂值；含换行等控制字符的值会被拒绝。": "Takes effect on the next request without a restart. Empty = the factory value; values containing control characters such as newlines are rejected."
+  "保存后下一次请求即生效，不用重启。空值 = 出厂值；含换行等控制字符的值会被拒绝。": "Takes effect on the next request without a restart. Empty = the factory value; values containing control characters such as newlines are rejected.",
+  "设置已生效，但写入磁盘失败，重启后会恢复原值": "Settings applied, but writing to disk failed; the previous value will be restored after a restart",
+  "User-Agent 最多 {max} 个字符": "User-Agent must not exceed {max} characters",
+  "User-Agent 不能包含换行或其他控制字符": "User-Agent cannot contain newlines or other control characters",
+  "已设置 UA": "UA set"
 }

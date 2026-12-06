@@ -37,6 +37,8 @@ import {
 type AccountLike = AccountRecord
 type PaneId = 'basic' | 'credential' | 'query' | 'limiter' | 'network' | 'provider'
 
+const MAX_PROVIDER_USER_AGENT_CHARS = 512
+
 function peersOf(account: AccountLike, all: AccountLike[]): AccountLike[] {
   const provider = providerOf(account)
   return all.filter(item => item.id !== account.id && providerOf(item) === provider)
@@ -379,15 +381,22 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
     }
     const beforeEmulation = typeof provider.clientEmulation === 'string' ? provider.clientEmulation : ''
     const beforeUserAgent = typeof provider.userAgent === 'string' ? provider.userAgent : ''
+    const nextUserAgent = providerUserAgent.trim()
+    if ([...nextUserAgent].length > MAX_PROVIDER_USER_AGENT_CHARS) {
+      return { error: t('User-Agent 最多 {max} 个字符', { max: MAX_PROVIDER_USER_AGENT_CHARS }) }
+    }
+    if (/\p{Cc}/u.test(nextUserAgent)) {
+      return { error: t('User-Agent 不能包含换行或其他控制字符') }
+    }
     if (
       provider.name === nextName && provider.protocol === providerProtocol
       && provider.baseUrl === nextBase && beforeEmulation === providerEmulation
-      && beforeUserAgent === providerUserAgent.trim()
+      && beforeUserAgent === nextUserAgent
     ) return null
     return {
       id: provider.id, name: nextName, protocol: providerProtocol,
       baseUrl: nextBase, clientEmulation: providerEmulation,
-      userAgent: providerUserAgent.trim(),
+      userAgent: nextUserAgent,
     }
   }
 

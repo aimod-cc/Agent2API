@@ -36,7 +36,7 @@ use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt, StreamExt};
@@ -94,9 +94,20 @@ pub(crate) async fn responses_ws(
                 .payload_response();
         }
     };
+    let inbound = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
     upgrade
         .max_message_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| serve(socket, state, headers, conn_ticket))
+        .on_upgrade(move |socket| async move {
+            crate::server::core::user_agent::scope_inbound(
+                &inbound,
+                serve(socket, state, headers, conn_ticket),
+            )
+            .await
+        })
 }
 
 /// 连接主循环：收业务消息（兼顾心跳与空闲超时）→ 执行回合 → 直到关闭、超时或写失败。

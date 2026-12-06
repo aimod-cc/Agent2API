@@ -113,7 +113,7 @@ const DIRECT_KEY: &str = "__direct__";
 /// 固定的（reqwest 没有逐请求改它们的入口），配置一改必须建新 Client ——
 /// 把值放进键里，「改设置 → 下一次取用自动命中新键 → 新客户端」就是自然结果，
 /// 旧值对应的条目由 LRU 淘汰（在途请求仍持着旧 Client 的 Arc 跑完）。
-fn cache_key(proxy: Option<&ResolvedProxy>, timeouts: &TimeoutSettings) -> String {
+fn cache_key(proxy: Option<&ResolvedProxy>, timeouts: &TimeoutSettings, user_agent: &str) -> String {
     let egress = match proxy {
         None => DIRECT_KEY.to_string(),
         Some(proxy) => {
@@ -132,7 +132,7 @@ fn cache_key(proxy: Option<&ResolvedProxy>, timeouts: &TimeoutSettings) -> Strin
         "{egress}|c{}|r{}|ua{}",
         timeouts.connect_ms(),
         timeouts.read_timeout_backstop_ms(),
-        config::egress_user_agent()
+        user_agent
     )
 }
 
@@ -199,7 +199,7 @@ fn describe_proxy(proxy: &ResolvedProxy) -> &str {
 /// 出厂泛用 UA 的常量入口（供只需要默认值的调用点复用）。
 pub const DEFAULT_USER_AGENT: &str = crate::server::config::DEFAULT_EGRESS_USER_AGENT;
 
-fn base_builder(timeouts: &TimeoutSettings) -> reqwest::ClientBuilder {
+fn base_builder(timeouts: &TimeoutSettings, user_agent: &str) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_millis(timeouts.connect_ms()))
         // 单次读取超时（等响应头 + 数据块间隔的传输层后备，取两项设置的大者）；
@@ -207,8 +207,7 @@ fn base_builder(timeouts: &TimeoutSettings) -> reqwest::ClientBuilder {
         // 判定在转发层自己的计时器上（见 egress 头部的旋钮映射与模块头）
         .read_timeout(Duration::from_millis(timeouts.read_timeout_backstop_ms()))
         // 默认 UA（理由见模块头）：不设会被计费接口判为「请求不合法」。
-        // 取值逐次读配置 —— 只有一个读者，省掉一份快照与同步维护点。
-        .user_agent(config::egress_user_agent())
+        .user_agent(user_agent)
         .pool_idle_timeout(Some(Duration::from_secs(90)))
         .pool_max_idle_per_host(8)
 }
@@ -222,8 +221,8 @@ fn base_builder(timeouts: &TimeoutSettings) -> reqwest::ClientBuilder {
 /// 反过来，构造**直连** Client 时必须显式 `.no_proxy()`：reqwest 默认会去读
 /// 环境变量里的代理设置，不关掉的话用户机器上设了 `HTTPS_PROXY` 就会
 /// 「配置为直连却走了代理」。
-fn build_client(proxy: Option<&ResolvedProxy>, timeouts: &TimeoutSettings) -> Result<reqwest::Client, String> {
-    build_client_with(proxy, timeouts, false)
+fn build_client(proxy: Option<&ResolvedProxy>, timeouts: &TimeoutSettings, user_agent: &str) -> Result<reqwest::Client, String> {
+    build_client_with(proxy, timeouts, user_agent, false)
 }
 
 /// [`build_client`] 的本体：`no_redirect` 为真时**不自动跟随 3xx**。
@@ -236,9 +235,10 @@ fn build_client(proxy: Option<&ResolvedProxy>, timeouts: &TimeoutSettings) -> Re
 fn build_client_with(
     proxy: Option<&ResolvedProxy>,
     timeouts: &TimeoutSettings,
+    user_agent: &str,
     no_redirect: bool,
 ) -> Result<reqwest::Client, String> {
-    let mut builder = base_builder(timeouts);
+    let mut builder = base_builder(timeouts, user_agent);
     if no_redirect {
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
@@ -280,10 +280,10 @@ fn transport_proxy(proxy: &ResolvedProxy) -> Result<reqwest::Proxy, String> {
 ///     访问 Google 的那个代理」就写在系统设置里（浏览器能打开授权页正是靠它）。
 /// 因此这条出口的语义是「与浏览器同口径」：系统配了代理就跟随它，没配就是
 /// 直连 —— 不是「一定走代理」。显式配了代理的账号仍走 `client_for(Some(..))`。
-fn build_system_proxy_client(timeouts: &TimeoutSettings) -> Result<reqwest::Client, String> {
+fn build_system_proxy_client(timeouts: &TimeoutSettings, user_agent: &str) -> Result<reqwest::Client, String> {
     // 既不调 `.no_proxy()` 也不调 `.proxy()`：reqwest 的 `auto_sys_proxy`
     // 因此保持默认开启（`system-proxy` feature，见 server/Cargo.toml 的说明）
-    base_builder(timeouts)
+    base_builder(timeouts, user_agent)
         .build()
         .map_err(|error| format!("创建 HTTP 客户端失败: {error}"))
 }
@@ -301,7 +301,8 @@ fn build_system_proxy_client(timeouts: &TimeoutSettings) -> Result<reqwest::Clie
 /// 但错误会如实回到用户面前 —— 硬约束是绝不 panic（release 是 panic=abort）。
 pub fn client_without_redirects(proxy: Option<&ResolvedProxy>) -> Arc<reqwest::Client> {
     let timeouts = crate::server::config::timeout_settings();
-    match build_client_with(proxy, &timeouts, true) {
+    let user_agent = config::egress_user_agent();
+    match build_client_with(proxy, &timeouts, &user_agent, true) {
         Ok(client) => Arc::new(client),
         Err(error) => {
             logging::log(
@@ -340,9 +341,10 @@ fn resolved_builder(
     system_proxy_when_unset: bool,
     host: &str,
     addresses: &[std::net::SocketAddr],
+    user_agent: &str,
 ) -> Result<reqwest::ClientBuilder, String> {
     let timeouts = crate::server::config::timeout_settings();
-    let mut builder = base_builder(&timeouts)
+    let mut builder = base_builder(&timeouts, user_agent)
         .redirect(reqwest::redirect::Policy::none());
     if !addresses.is_empty() {
         builder = builder.resolve_to_addrs(host, addresses);
@@ -376,7 +378,7 @@ pub fn client_for_system_proxy() -> Arc<reqwest::Client> {
         }
     }
     let timeouts = crate::server::config::timeout_settings();
-    let client = Arc::new(build_system_proxy_client(&timeouts).unwrap_or_else(|error| {
+    let client = Arc::new(build_system_proxy_client(&timeouts, &user_agent).unwrap_or_else(|error| {
         // 这条与 client_for 的兜底同一取舍：构造失败只可能发生在
         // TLS 后端初始化（几乎不可能），记一次日志即可。这里的兜底
         // **保持「跟随系统代理」语义**（Client::new() 的 auto_sys_proxy
@@ -414,7 +416,8 @@ pub fn client_for(proxy: Option<&ResolvedProxy>) -> Arc<reqwest::Client> {
     let proxy = transport.as_ref();
     // 超时与默认 UA 逐次取用（配置一改，下一次就命中新键并建新 Client，见 cache_key）
     let timeouts = crate::server::config::timeout_settings();
-    let key = cache_key(proxy, &timeouts);
+    let user_agent = config::egress_user_agent();
+    let key = cache_key(proxy, &timeouts, &user_agent);
     // ① 先查缓存（快速路径）
     {
         let mut guard = lock_clients();
@@ -427,7 +430,7 @@ pub fn client_for(proxy: Option<&ResolvedProxy>) -> Arc<reqwest::Client> {
         }
     }
     // ② 未命中才构造（锁外，可能阻塞）
-    let client = Arc::new(build_client(proxy, &timeouts).unwrap_or_else(|_error| {
+    let client = Arc::new(build_client(proxy, &timeouts, &user_agent).unwrap_or_else(|_error| {
         // 这条**保留在运行日志**（不像同类的「账号代理不可用」那样进请求日志）：
         // 它每个出口缓存条目最多触发一次 —— 构造失败的兜底 Client 也会被缓存
         // （见下面 ③），后续请求直接命中缓存、不再走到这里，所以条数**不随

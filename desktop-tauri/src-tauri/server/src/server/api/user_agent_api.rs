@@ -36,7 +36,7 @@ use crate::server::ServerState;
 ///
 /// `custom` 让界面不必自己比较字符串（出厂值将来换字面量时前端不会跟着错）。
 pub async fn get_user_agent(State(_state): State<ServerState>) -> Response {
-    ok_json(user_agent_json())
+    ok_json(user_agent_json(true))
 }
 
 /// PUT /api/user-agent —— body `{"userAgent": "...", "passthrough": true}`。
@@ -85,10 +85,12 @@ pub async fn put_user_agent(State(_state): State<ServerState>, body: Bytes) -> R
         None
     };
 
+    let mut saved = true;
     if let Some(value) = &next_user_agent {
         if !config::set_egress_user_agent(value) {
             // 与超时设置同一处理：内存里的 raw 已更新（本次运行生效），但要如实告知
             // 「重启后会回去」，否则会被当成玄学
+            saved = false;
             logging::log("[Config]", "⚠️  出站 User-Agent 写入失败，本次运行内仍生效");
         }
         logging::log(
@@ -105,6 +107,7 @@ pub async fn put_user_agent(State(_state): State<ServerState>, body: Bytes) -> R
     }
     if let Some(enabled) = next_passthrough {
         if !config::set_egress_user_agent_passthrough(enabled) {
+            saved = false;
             logging::log("[Config]", "⚠️  UA 透传开关写入失败，本次运行内仍生效");
         }
         logging::log(
@@ -112,7 +115,7 @@ pub async fn put_user_agent(State(_state): State<ServerState>, body: Bytes) -> R
             &format!("客户端 UA 透传{}", if enabled { "已开启" } else { "已关闭" }),
         );
     }
-    ok_json(user_agent_json())
+    ok_json(user_agent_json(saved))
 }
 
 /// 同时接受界面契约键（`userAgent` / `passthrough`）与配置键
@@ -126,13 +129,14 @@ fn aliased<'a>(
     object.get(ui_key).or_else(|| object.get(config_key))
 }
 
-fn user_agent_json() -> Value {
+fn user_agent_json(saved: bool) -> Value {
     let user_agent = config::egress_user_agent();
     json!({
         "userAgent": user_agent,
         "defaultUserAgent": DEFAULT_EGRESS_USER_AGENT,
         "custom": user_agent != DEFAULT_EGRESS_USER_AGENT,
         "passthrough": config::egress_user_agent_passthrough(),
+        "saved": saved,
     })
 }
 

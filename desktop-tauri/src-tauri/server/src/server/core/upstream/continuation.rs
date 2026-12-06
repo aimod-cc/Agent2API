@@ -848,156 +848,159 @@ impl Continuation {
         let max_rounds = self.max_rounds;
         let mut working = self.base_body.clone();
         let (sender, receiver) = mpsc::channel::<Result<Bytes, io::Error>>(64);
+        let inbound = crate::server::core::user_agent::inbound_value();
         crate::spawn_task(async move {
-            let mut current = first;
-            let mut texts: Vec<String> = Vec::new();
-            let mut tokens: Vec<usage::UsageTokens> = Vec::new();
-            // 客户端已经看到的整体（判据读它，理由见 [`verdict_of`]）
-            let mut joined = String::new();
-            let mut thinking = String::new();
-            let mut any_tool_calls = false;
-            let mut rounds = 1usize;
-            loop {
-                let mut accumulator = TurnAccumulator::default();
-                let mut held: Vec<Bytes> = Vec::new();
-                let mut held_bytes = 0usize;
-                let mut held_full = false;
-                let mut client_gone = false;
-                while let Some(item) = current.next().await {
-                    match item {
-                        Ok(frame) => {
-                            // 一旦压住过终止帧，**后面所有帧都一并压住**：有些上游在
-                            // `finish_reason` 之后还补一帧 usage，若只按「终止帧才压」
-                            // 处理，客户端会先收到 usage 再收到 finish —— 那是本模块
-                            // 自己造出来的顺序变化，比少续一轮坏得多。
-                            if accumulator.push_frame(&frame) || !held.is_empty() {
-                                // 压住的东西**必须有上限**：上游在终止帧之后一直补帧
-                                // （坏掉的或恶意的上游）会让这个 Vec 无界增长 —— 转发层
-                                // 不该给上游一个把网关内存吃干的入口。超限后不再收，
-                                // 但**不改**「已压住就全压住」的形态（多出来的帧丢掉，
-                                // 与续写路径丢掉整段 held 是同一种损失），也不影响
-                                // 「要不要续写」的判定（判据读的是累积器，不是 held）。
-                                if held_bytes + frame.len() > MAX_HELD_BYTES {
-                                    if !held_full {
-                                        held_full = true;
-                                        logging::verbose(
-                                            "Continuation",
-                                            "终止帧之后的补帧超过上限，后续帧丢弃（本轮不再累积）",
-                                        );
+            crate::server::core::user_agent::scope_inbound(&inbound, async move {
+                let mut current = first;
+                let mut texts: Vec<String> = Vec::new();
+                let mut tokens: Vec<usage::UsageTokens> = Vec::new();
+                // 客户端已经看到的整体（判据读它，理由见 [`verdict_of`]）
+                let mut joined = String::new();
+                let mut thinking = String::new();
+                let mut any_tool_calls = false;
+                let mut rounds = 1usize;
+                loop {
+                    let mut accumulator = TurnAccumulator::default();
+                    let mut held: Vec<Bytes> = Vec::new();
+                    let mut held_bytes = 0usize;
+                    let mut held_full = false;
+                    let mut client_gone = false;
+                    while let Some(item) = current.next().await {
+                        match item {
+                            Ok(frame) => {
+                                // 一旦压住过终止帧，**后面所有帧都一并压住**：有些上游在
+                                // `finish_reason` 之后还补一帧 usage，若只按「终止帧才压」
+                                // 处理，客户端会先收到 usage 再收到 finish —— 那是本模块
+                                // 自己造出来的顺序变化，比少续一轮坏得多。
+                                if accumulator.push_frame(&frame) || !held.is_empty() {
+                                    // 压住的东西**必须有上限**：上游在终止帧之后一直补帧
+                                    // （坏掉的或恶意的上游）会让这个 Vec 无界增长 —— 转发层
+                                    // 不该给上游一个把网关内存吃干的入口。超限后不再收，
+                                    // 但**不改**「已压住就全压住」的形态（多出来的帧丢掉，
+                                    // 与续写路径丢掉整段 held 是同一种损失），也不影响
+                                    // 「要不要续写」的判定（判据读的是累积器，不是 held）。
+                                    if held_bytes + frame.len() > MAX_HELD_BYTES {
+                                        if !held_full {
+                                            held_full = true;
+                                            logging::verbose(
+                                                "Continuation",
+                                                "终止帧之后的补帧超过上限，后续帧丢弃（本轮不再累积）",
+                                            );
+                                        }
+                                    } else {
+                                        held_bytes += frame.len();
+                                        held.push(frame);
                                     }
-                                } else {
-                                    held_bytes += frame.len();
-                                    held.push(frame);
+                                } else if sender.send(Ok(frame)).await.is_err() {
+                                    client_gone = true;
+                                    break;
                                 }
-                            } else if sender.send(Ok(frame)).await.is_err() {
-                                client_gone = true;
-                                break;
+                            }
+                            Err(error) => {
+                                // `ForwardStream` 不会给出 Err（它在 poll_next 里就把错误折成
+                                // 错误帧 + [DONE]）；真拿到 Err 说明来源不是它 —— 原样透传后收尾，
+                                // 在这里伪造终止帧比少发一帧更坏
+                                let _ = sender.send(Err(error)).await;
+                                return;
                             }
                         }
-                        Err(error) => {
-                            // `ForwardStream` 不会给出 Err（它在 poll_next 里就把错误折成
-                            // 错误帧 + [DONE]）；真拿到 Err 说明来源不是它 —— 原样透传后收尾，
-                            // 在这里伪造终止帧比少发一帧更坏
-                            let _ = sender.send(Err(error)).await;
-                            return;
-                        }
                     }
-                }
-                if client_gone {
-                    // 客户端断开：一条没人看的流不值得再多打一轮上游配额
-                    return;
-                }
-                let parts = accumulator.parts().clone();
-                tokens.push(accumulator.tokens());
-                let repeat = texts
-                    .last()
-                    .is_some_and(|previous| is_repeat(previous, &parts.text));
-                // 判据在**并入本轮之前**算：verdict 里是「前面各轮 + 本轮」的整体，
-                // 也就是客户端此刻会看到的整段答案。
-                // ⚠️ 必须带上 `parts.text` 自己：只传「已拼好的那些」在第一轮就是空串，
-                // 于是第一轮永远判不出截断、一次都不会续（2026-10-14 假上游实测到这条）
-                let verdict = verdict_of(
-                    &(joined.clone() + &parts.text),
-                    &(thinking.clone() + &parts.reasoning),
-                    any_tool_calls,
-                    &parts,
-                );
-                joined.push_str(&parts.text);
-                thinking.push_str(&parts.reasoning);
-                any_tool_calls |= parts.has_tool_calls;
-                texts.push(parts.text.clone());
-                let want_more = rounds < max_rounds
-                    && !accumulator.saw_error()
-                    && !repeat
-                    && looks_truncated(&verdict)
-                    && !telemetry.is_cancelled()
-                    && !telemetry.replay_guard().blocked()
-                    // 客户端在这一轮 EOF 到「决定续写」之间断开了。上面那处
-                    // `sender.send` 失败是唯一**已经发生**的探测点，而这个窗口里
-                    // 原本没有任何探测 —— 断线之后照样会白打一轮上游（带全量历史，
-                    // 真金白银）。`is_closed` 是同步方法，单独一行挡掉。
-                    && !sender.is_closed()
-                    // 本轮**一个字节都没产出**（正文与思考都空）：没有可续的东西。
-                    // 判据读的是**累积**文本，所以上一轮的半截答案还在、判据仍说截断，
-                    // 相似度闸对空串也不设防（similarity("", x) 恒 0）—— 不拦就会
-                    // 一路问到 `max_rounds`，每轮都白花一次往返。
-                    // 注意只判「两者都空」：正文空但有思考是判据第 3 条要续的正例。
-                    && !(parts.text.trim().is_empty() && parts.reasoning.trim().is_empty());
-                if want_more
-                    && append_continuation(&mut working, &parts.text, looks_reasoning_only(&verdict))
-                {
-                    rounds += 1;
-                    match forward_round_with(
-                        &service,
-                        mode,
-                        &client_headers,
-                        &telemetry,
-                        allowed_providers.clone(),
-                        working.clone(),
-                    )
-                    .await
+                    if client_gone {
+                        // 客户端断开：一条没人看的流不值得再多打一轮上游配额
+                        return;
+                    }
+                    let parts = accumulator.parts().clone();
+                    tokens.push(accumulator.tokens());
+                    let repeat = texts
+                        .last()
+                        .is_some_and(|previous| is_repeat(previous, &parts.text));
+                    // 判据在**并入本轮之前**算：verdict 里是「前面各轮 + 本轮」的整体，
+                    // 也就是客户端此刻会看到的整段答案。
+                    // ⚠️ 必须带上 `parts.text` 自己：只传「已拼好的那些」在第一轮就是空串，
+                    // 于是第一轮永远判不出截断、一次都不会续（2026-10-14 假上游实测到这条）
+                    let verdict = verdict_of(
+                        &(joined.clone() + &parts.text),
+                        &(thinking.clone() + &parts.reasoning),
+                        any_tool_calls,
+                        &parts,
+                    );
+                    joined.push_str(&parts.text);
+                    thinking.push_str(&parts.reasoning);
+                    any_tool_calls |= parts.has_tool_calls;
+                    texts.push(parts.text.clone());
+                    let want_more = rounds < max_rounds
+                        && !accumulator.saw_error()
+                        && !repeat
+                        && looks_truncated(&verdict)
+                        && !telemetry.is_cancelled()
+                        && !telemetry.replay_guard().blocked()
+                        // 客户端在这一轮 EOF 到「决定续写」之间断开了。上面那处
+                        // `sender.send` 失败是唯一**已经发生**的探测点，而这个窗口里
+                        // 原本没有任何探测 —— 断线之后照样会白打一轮上游（带全量历史，
+                        // 真金白银）。`is_closed` 是同步方法，单独一行挡掉。
+                        && !sender.is_closed()
+                        // 本轮**一个字节都没产出**（正文与思考都空）：没有可续的东西。
+                        // 判据读的是**累积**文本，所以上一轮的半截答案还在、判据仍说截断，
+                        // 相似度闸对空串也不设防（similarity("", x) 恒 0）—— 不拦就会
+                        // 一路问到 `max_rounds`，每轮都白花一次往返。
+                        // 注意只判「两者都空」：正文空但有思考是判据第 3 条要续的正例。
+                        && !(parts.text.trim().is_empty() && parts.reasoning.trim().is_empty());
+                    if want_more
+                        && append_continuation(&mut working, &parts.text, looks_reasoning_only(&verdict))
                     {
-                        Ok(ForwardOutcome::Stream { stream: next, .. }) => {
-                            // 轮次边界打在**这一轮**的明细上（此刻它已经是最后一条；
-                            // 若这一轮内部又换了几个账号，标记落在最后那条 ——
-                            // 不做逐条标注是刻意的：明细的形状归转发层管，本模块只加一句）
-                            //
-                            // ⚠️ 这一句**可能静默不写**：`note_attempt_notice` 是
-                            // 「首次为准」，那一轮如果已经记了「账号代理不可用、本次回退
-                            // 直连」，续写标记就让位给它。看不到标记不等于没续写 ——
-                            // 判据是 `attempts` 与明细条数（报表口径见 `TelemetrySnapshot::attempts`）。
-                            telemetry.note_attempt_notice("自动续写轮（上一轮疑似被截断）");
-                            // 确定要续了才丢终止帧：上面任何回退路径都得把它们交回去
-                            drop(held);
-                            current = next;
-                            continue;
-                        }
-                        Ok(ForwardOutcome::Native(_)) => {
-                            logging::verbose("Continuation", "续写轮协议与 Chat 链路不一致，停止续写");
-                        }
-                        Ok(ForwardOutcome::Completion { .. }) => {
-                            logging::verbose("Continuation", "续写轮回的是非流式体，停止续写");
-                        }
-                        Err(error) => {
-                            // 不 note_error：客户端仍会拿到上一轮的终止帧，这条请求
-                            // 在日志里的形状与开关打开前一样（续写失败不该把成功记成失败）
-                            logging::verbose(
-                                "Continuation",
-                                &format!("续写轮转发失败，按本轮结束收尾: {error}"),
-                            );
+                        rounds += 1;
+                        match forward_round_with(
+                            &service,
+                            mode,
+                            &client_headers,
+                            &telemetry,
+                            allowed_providers.clone(),
+                            working.clone(),
+                        )
+                        .await
+                        {
+                            Ok(ForwardOutcome::Stream { stream: next, .. }) => {
+                                // 轮次边界打在**这一轮**的明细上（此刻它已经是最后一条；
+                                // 若这一轮内部又换了几个账号，标记落在最后那条 ——
+                                // 不做逐条标注是刻意的：明细的形状归转发层管，本模块只加一句）
+                                //
+                                // ⚠️ 这一句**可能静默不写**：`note_attempt_notice` 是
+                                // 「首次为准」，那一轮如果已经记了「账号代理不可用、本次回退
+                                // 直连」，续写标记就让位给它。看不到标记不等于没续写 ——
+                                // 判据是 `attempts` 与明细条数（报表口径见 `TelemetrySnapshot::attempts`）。
+                                telemetry.note_attempt_notice("自动续写轮（上一轮疑似被截断）");
+                                // 确定要续了才丢终止帧：上面任何回退路径都得把它们交回去
+                                drop(held);
+                                current = next;
+                                continue;
+                            }
+                            Ok(ForwardOutcome::Native(_)) => {
+                                logging::verbose("Continuation", "续写轮协议与 Chat 链路不一致，停止续写");
+                            }
+                            Ok(ForwardOutcome::Completion { .. }) => {
+                                logging::verbose("Continuation", "续写轮回的是非流式体，停止续写");
+                            }
+                            Err(error) => {
+                                // 不 note_error：客户端仍会拿到上一轮的终止帧，这条请求
+                                // 在日志里的形状与开关打开前一样（续写失败不该把成功记成失败）
+                                logging::verbose(
+                                    "Continuation",
+                                    &format!("续写轮转发失败，按本轮结束收尾: {error}"),
+                                );
+                            }
                         }
                     }
-                }
-                for frame in held {
-                    if sender.send(Ok(frame)).await.is_err() {
-                        break;
+                    for frame in held {
+                        if sender.send(Ok(frame)).await.is_err() {
+                            break;
+                        }
                     }
+                    break;
                 }
-                break;
-            }
-            if texts.len() > 1 {
-                telemetry.report_usage(&usage_json(&sum_tokens(&tokens)));
-            }
+                if texts.len() > 1 {
+                    telemetry.report_usage(&usage_json(&sum_tokens(&tokens)));
+                }
+            }).await
         });
         Box::new(ReceiverStream::new(receiver))
     }

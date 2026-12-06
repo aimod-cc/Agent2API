@@ -77,6 +77,10 @@ pub(crate) async fn scope_inbound<F: Future>(value: &str, work: F) -> F::Output 
     INBOUND.scope(value.trim().to_string(), work).await
 }
 
+pub(crate) fn inbound_value() -> String {
+    INBOUND.try_with(Clone::clone).unwrap_or_default()
+}
+
 /// 需要透传给上游的客户端 UA：开关关闭或没有入站 UA 时返回空串。
 ///
 /// 只作为「出站请求没有显式 UA」时的兜底，调用方必须先确认头里没有

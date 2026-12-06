@@ -1814,9 +1814,8 @@ pub fn set_timeouts(patch: TimeoutPatch) -> bool {
 
 /// 当前生效的出站 UA：配置值（去空白后合法）优先，否则出厂值。
 ///
-/// 不存进 `RuntimeConfig` 快照：它只有一个读者（构造 `reqwest::Client` 时），
-/// 每次建客户端读一次 `raw` 就够，省掉一个字段与一处同步维护点。
-/// 读完即用，字符串本来就要分配一份交给 reqwest。
+/// 不存进 `RuntimeConfig` 快照：每次建客户端读一次 `raw` 就够，
+/// 省掉一个字段与一处同步维护点。读完即用，字符串本来就要分配一份交给 reqwest。
 pub fn egress_user_agent() -> String {
     with_raw(|raw| egress_user_agent_from(raw))
         .unwrap_or_else(|| DEFAULT_EGRESS_USER_AGENT.to_string())

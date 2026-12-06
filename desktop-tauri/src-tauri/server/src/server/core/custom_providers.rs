@@ -944,8 +944,8 @@ pub fn create(payload: &Value) -> Result<Value, String> {
         "headers": validate_headers(object.get("headers"))?,
         "anthropicToolType": validate_tool_type(object.get("anthropicToolType"))?,
         "clientEmulation": validate_client_emulation(object.get("clientEmulation"))?,
-        // 这一家专用的默认出站 UA（空 = 用全局设置）
-        "userAgent": validate_user_agent(object.get("userAgent"))?,
+        // 这一家专用的默认出站 UA（空 = 用全局设置）；首个账号的 UA 只写账号
+        "userAgent": "",
         "stripAssistantReasoning": validate_strip_assistant_reasoning(object.get("stripAssistantReasoning"))?,
         // 余额查询方案（预置卡片提交，见 BALANCE_SCHEMES 的说明）
         "balanceScheme": balance_scheme,
@@ -1830,7 +1830,10 @@ fn validate_client_emulation(value: Option<&Value>) -> Result<String, String> {
 /// 只拒绝换行 / 制表符这类会拆坏头的东西。
 fn validate_user_agent(value: Option<&Value>) -> Result<String, String> {
     let Some(value) = value else { return Ok(String::new()) };
-    let text = value.as_str().unwrap_or("").trim();
+    let Some(raw) = value.as_str() else {
+        return Err("userAgent 必须是字符串".to_string());
+    };
+    let text = raw.trim();
     if text.is_empty() {
         return Ok(String::new());
     }
@@ -1865,6 +1868,24 @@ fn validate_balance_scheme(value: Option<&Value>) -> Result<String, String> {
         "balanceScheme 只支持 {}（留空表示不查询余额）",
         BALANCE_SCHEMES.join(" / ")
     ))
+}
+
+#[cfg(test)]
+mod user_agent_tests {
+    use super::*;
+
+    #[test]
+    fn provider_user_agent_requires_a_string_and_trims() {
+        assert_eq!(validate_user_agent(None).unwrap(), "");
+        assert_eq!(
+            validate_user_agent(Some(&json!("  Mozilla/5.0  "))).unwrap(),
+            "Mozilla/5.0"
+        );
+        assert_eq!(validate_user_agent(Some(&json!("   "))).unwrap(), "");
+        for value in [json!(42), Value::Null, json!({}), json!(["x"])] {
+            assert!(validate_user_agent(Some(&value)).is_err());
+        }
+    }
 }
 
 #[cfg(test)]

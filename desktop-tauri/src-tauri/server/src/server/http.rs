@@ -1326,8 +1326,8 @@ async fn cors(request: Request, next: Next) -> Response {
 /// 网关面中间件：记录入站 `User-Agent`，供出站透传读取。
 ///
 /// 只写 task-local，不做任何判断；开关与优先级都在转发层
-/// （`core::user_agent::passthrough_value`）。WebSocket 入口同样经过
-/// 这一层，握手头里的 UA 对同一连接内的后续转发可见。
+/// （`core::user_agent::passthrough_value`）。WebSocket 入口的升级回调在
+/// 新任务里自行重建作用域（见 `api::responses_ws`）。
 async fn capture_inbound_user_agent(request: Request, next: Next) -> Response {
     let value = request
         .headers()

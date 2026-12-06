@@ -1684,5 +1684,9 @@
   "透传客户端 User-Agent": "Repassar o User-Agent do cliente",
   "开启后，出站请求会优先带上客户端发来的 User-Agent；账号级 / 提供商级 / 请求级显式 UA 仍然优先，只有它们都没设置时才透传。关闭时使用上面的全局默认 UA。": "Quando ativado, as requisições de saída preferem o User-Agent enviado pelo cliente. UAs explícitos no nível da conta, do provedor e da requisição continuam tendo precedência; o repasse só preenche quando nenhum deles está definido. Quando desativado, o UA padrão global acima é usado.",
   "✅ 出站 User-Agent 设置已保存": "Configurações de User-Agent de saída salvas",
-  "保存后下一次请求即生效，不用重启。空值 = 出厂值；含换行等控制字符的值会被拒绝。": "Passa a valer na próxima requisição sem reiniciar. Vazio = valor de fábrica; valores com caracteres de controle, como quebras de linha, são rejeitados."
+  "保存后下一次请求即生效，不用重启。空值 = 出厂值；含换行等控制字符的值会被拒绝。": "Passa a valer na próxima requisição sem reiniciar. Vazio = valor de fábrica; valores com caracteres de controle, como quebras de linha, são rejeitados.",
+  "设置已生效，但写入磁盘失败，重启后会恢复原值": "Configuração aplicada, mas não foi possível gravar no disco; o valor anterior será restaurado após reiniciar",
+  "User-Agent 最多 {max} 个字符": "O User-Agent deve ter no máximo {max} caracteres",
+  "User-Agent 不能包含换行或其他控制字符": "O User-Agent não pode conter quebras de linha ou outros caracteres de controle",
+  "已设置 UA": "UA definido"
 }

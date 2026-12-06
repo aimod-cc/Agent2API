@@ -1825,18 +1825,25 @@ export function renderUserAgent(data?: unknown): void {
   })
 }
 
-async function loadUserAgent(): Promise<void> {
+let userAgentRequestSeq = 0
+
+async function loadUserAgent(): Promise<boolean> {
+  const seq = ++userAgentRequestSeq
   try {
-    renderUserAgent(await shared().workbuddyDesktop?.getUserAgent())
+    const data = await shared().workbuddyDesktop?.getUserAgent()
+    if (seq !== userAgentRequestSeq) return false
+    renderUserAgent(data)
+    return true
   } catch (error) {
+    if (seq !== userAgentRequestSeq) return false
     console.warn('读取出站 User-Agent 失败:', errorMessage(error))
     renderUserAgent(null)
+    return false
   }
 }
 
 export async function refreshUserAgent(): Promise<void> {
-  await loadUserAgent()
-  toast(t('出站 User-Agent 已刷新'))
+  if (await loadUserAgent()) toast(t('出站 User-Agent 已刷新'))
 }
 
 /** 保存出站 UA 与透传开关（空串 = 清空覆盖、回落出厂值）。 */
@@ -1844,9 +1851,16 @@ export async function saveUserAgent(userAgent: string, passthrough: boolean): Pr
   if (busyScope) { repaint(); return }
   beginBusy('userAgent')
   try {
-    const saved = await shared().workbuddyDesktop?.saveUserAgent(userAgent, passthrough)
+    const submitted = userAgent === snapshot.userAgent.defaultUserAgent ? '' : userAgent
+    const saved = await shared().workbuddyDesktop?.saveUserAgent(submitted, passthrough)
+    userAgentRequestSeq++
     renderUserAgent(saved)
-    toast(t('✅ 出站 User-Agent 设置已保存'))
+    const record = saved && typeof saved === 'object' ? saved as { saved?: unknown } : null
+    if (record?.saved === false) {
+      toast(t('设置已生效，但写入磁盘失败，重启后会恢复原值'), 'warn')
+    } else {
+      toast(t('✅ 出站 User-Agent 设置已保存'))
+    }
   } catch (error) {
     toast(t('保存失败：{message}', { message: errorMessage(error) }), 'err')
     await loadUserAgent() // 回滚到后端的真实值

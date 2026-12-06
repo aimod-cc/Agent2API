@@ -11,9 +11,10 @@ pub(super) fn client(proxy: Option<&ResolvedProxy>, system_proxy: bool, host: &s
     websocket: bool) -> Result<reqwest::Client, String> {
     static CACHE: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
     let timeouts = crate::server::config::timeout_settings();
+    let user_agent = crate::server::config::egress_user_agent();
     let transport = proxy.map(crate::server::core::proxies::chain::endpoint).transpose()?;
     let proxy = transport.as_ref();
-    let key = format!("{}|system={system_proxy}|ws={websocket}|dns={host}:{addresses:?}", cache_key(proxy, &timeouts));
+    let key = format!("{}|system={system_proxy}|ws={websocket}|dns={host}:{addresses:?}", cache_key(proxy, &timeouts, &user_agent));
     let cache = CACHE.get_or_init(Mutex::default);
     {
         let mut entries = cache.lock().unwrap_or_else(|error| error.into_inner());
@@ -22,7 +23,7 @@ pub(super) fn client(proxy: Option<&ResolvedProxy>, system_proxy: bool, host: &s
             return Ok(entry.client.clone());
         }
     }
-    let builder = resolved_builder(proxy, system_proxy, host, addresses)?;
+    let builder = resolved_builder(proxy, system_proxy, host, addresses, &user_agent)?;
     let client = if websocket { builder.http1_only() } else { builder }.build()
         .map_err(|_| "无法创建出站连接".to_string())?;
     let max = (crate::server::core::runtime_capacity::limits().memory_bytes / (256 * 1024)).clamp(32, 4096);

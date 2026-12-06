@@ -50,7 +50,8 @@ impl FrozenHttpClient {
         let endpoint = chain::freeze_path(path).await?;
         endpoint.check()?;
         let timeouts = crate::server::config::timeout_settings();
-        let mut builder = super::base_builder(&timeouts)
+        let user_agent = crate::server::config::egress_user_agent();
+        let mut builder = super::base_builder(&timeouts, &user_agent)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
