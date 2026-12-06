@@ -242,12 +242,11 @@ impl ChatFromAntigravityStream {
             .get("response")
             .filter(|value| value.is_object())
             .unwrap_or(event);
-        if let Some(model) = inner
-            .get("modelVersion")
-            .or_else(|| inner.get("model"))
-            .and_then(Value::as_str)
+        if let Some(model) = ["modelVersion", "model"]
+            .into_iter()
+            .filter_map(|key| inner.get(key).and_then(Value::as_str))
             .map(str::trim)
-            .filter(|model| !model.is_empty())
+            .find(|model| !model.is_empty())
         {
             self.model = model.to_string();
         }

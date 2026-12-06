@@ -108,12 +108,11 @@ pub fn response_model_of(protocol: WireProtocol, body: &Value) -> Option<String>
         WireProtocol::Anthropic => body.get("message").unwrap_or(body),
         WireProtocol::Responses => body.get("response").unwrap_or(body),
         WireProtocol::Chat => body,
-        WireProtocol::Gemini => return body
-            .get("modelVersion")
-            .or_else(|| body.get("model"))
-            .and_then(Value::as_str)
+        WireProtocol::Gemini => return ["modelVersion", "model"]
+            .into_iter()
+            .filter_map(|key| body.get(key).and_then(Value::as_str))
             .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .find(|value| !value.is_empty())
             .map(str::to_string),
     };
     target

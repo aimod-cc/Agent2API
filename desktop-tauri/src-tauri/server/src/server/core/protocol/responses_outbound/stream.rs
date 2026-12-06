@@ -143,10 +143,16 @@ impl ChatFromResponsesStream {
         }
         if let Some(model) = event
             .pointer("/response/model")
-            .or_else(|| event.get("model"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|model| !model.is_empty())
+            .or_else(|| {
+                event
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+            })
         {
             self.model = model.to_string();
         }
