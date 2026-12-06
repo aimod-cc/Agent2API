@@ -766,6 +766,32 @@ pub struct RetryPatch {
     pub no_retry_codes: Option<Vec<u16>>,
 }
 
+// ─── 全局默认出站 User-Agent ──────────────────────────────────────
+
+/// 全局默认出站 UA 的键（config.json 键，设置页「网关 → 出站 User-Agent」）。
+///
+/// 出网客户端（`core::egress`）在构造 `reqwest::Client` 时统一带上它；
+/// 请求级显式设置的 `User-Agent` 仍然优先（reqwest 只在 HeaderMap 空缺时插入）。
+/// 空串 / 缺失 = 出厂值 [`DEFAULT_EGRESS_USER_AGENT`]。
+pub const KEY_EGRESS_USER_AGENT: &str = "egressUserAgent";
+
+/// 是否把客户端请求里的 `User-Agent` 透传给上游（布尔，默认 false）。
+///
+/// 只填补「出站请求没有自己声明 UA」的位置：账号级 / 提供商级 / 请求级
+/// 显式 UA 仍然优先，本开关不会覆盖它们。
+pub const KEY_EGRESS_USER_AGENT_PASSTHROUGH: &str = "egressUserAgentPassthrough";
+
+/// 出厂 UA：通用浏览器标识。
+///
+/// 这个默认值不是随便挑的：部分上游的计费 / 配置接口按 UA 判「请求是否合法」，
+/// 不带或换了名字会得到 403；同时避免暴露脚本 HTTP 客户端标识。用户要伪造
+/// 别的客户端形态时才需要改它。
+pub const DEFAULT_EGRESS_USER_AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
+
+/// 自定义 UA 的长度上限（字符）：常见浏览器 UA 约 120，512 足够容纳长串。
+pub const MAX_EGRESS_USER_AGENT_CHARS: usize = 512;
+
 // ─── 上游请求超时（四个阶段，对应 OmniProxy 的同名设置）──────────────
 
 /// 连接超时：建立上游 TCP/TLS 连接或代理隧道的最大等待时间（秒）

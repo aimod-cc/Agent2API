@@ -43,30 +43,30 @@
 //! 是否还有在途请求持有该 Client 的 Arc 克隆（在途请求会正常跑完）。
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::server::config::TimeoutSettings;
+use crate::server::config::{self, TimeoutSettings};
 use crate::server::core::proxies::ResolvedProxy;
 use crate::server::logging;
 
 pub(crate) mod managed;
 mod resolved_cache;
 
-/// 默认 User-Agent，**必须设置**。
+/// 默认 User-Agent，**必须设置**；取值与用户覆盖见
+/// `config::DEFAULT_EGRESS_USER_AGENT` / `config::egress_user_agent()`。
 ///
 /// reqwest 默认**不发** User-Agent 头。实测（2026-09）计费接口在缺失 User-Agent 时直接返回
 /// `HTTP 403 {"code":10085,"msg":"请求不合法，如有疑问请联系客服"}`，
 /// 带上任意非空 UA 就正常返回 `code:0`。
 ///
 /// 客户端级默认头**不会覆盖**请求级头（reqwest 只在 HeaderMap 空缺时插入），
-/// 显式声明了专属客户端 UA 的提供商或账号自定义 UA 不受影响；未显式声明时回退通用浏览器 UA，
-/// 避免暴露脚本 HTTP 客户端标识（`undici`）。
-pub(crate) const DEFAULT_USER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
+/// 显式声明了专属客户端 UA 的提供商或账号自定义 UA 不受影响；未显式声明时
+/// 回退通用浏览器 UA，避免暴露脚本 HTTP 客户端标识（`undici`）。出厂值见
+/// `config::DEFAULT_EGRESS_USER_AGENT`，设置页可改。
 
 /// Client 缓存上限（对照 Node 版 MAX_DISPATCHERS）
 const MAX_CLIENTS: usize = 24;
@@ -126,11 +126,13 @@ fn cache_key(proxy: Option<&ResolvedProxy>, timeouts: &TimeoutSettings) -> Strin
                 proxy.port.map(|port| port.to_string()).unwrap_or_else(|| "?".to_string()), proxy.non_direct)
         }
     };
-    // 两项传输层超时进键：见上面的说明
+    // 两项传输层超时进键：见上面的说明；默认 UA 也进键（设置页一改，
+    // 下一次取用就命中新键并建新 Client，不必重启）
     format!(
-        "{egress}|c{}|r{}",
+        "{egress}|c{}|r{}|ua{}",
         timeouts.connect_ms(),
-        timeouts.read_timeout_backstop_ms()
+        timeouts.read_timeout_backstop_ms(),
+        config::egress_user_agent()
     )
 }
 
@@ -194,6 +196,9 @@ fn describe_proxy(proxy: &ResolvedProxy) -> &str {
 ///
 /// 抽出来是因为 `build_client`（显式出口）与 `build_system_proxy_client`
 /// （跟随系统代理）只差「代理怎么装」一段，超时 / UA / 连接池必须逐字一致。
+/// 出厂泛用 UA 的常量入口（供只需要默认值的调用点复用）。
+pub const DEFAULT_USER_AGENT: &str = crate::server::config::DEFAULT_EGRESS_USER_AGENT;
+
 fn base_builder(timeouts: &TimeoutSettings) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_millis(timeouts.connect_ms()))
@@ -201,8 +206,9 @@ fn base_builder(timeouts: &TimeoutSettings) -> reqwest::ClientBuilder {
         // **没有**设总超时（.timeout()）—— 那会掐断 SSE 长连接。各阶段真正的
         // 判定在转发层自己的计时器上（见 egress 头部的旋钮映射与模块头）
         .read_timeout(Duration::from_millis(timeouts.read_timeout_backstop_ms()))
-        // 默认 UA（理由见 DEFAULT_USER_AGENT）：不设会被计费接口判为「请求不合法」
-        .user_agent(DEFAULT_USER_AGENT)
+        // 默认 UA（理由见模块头）：不设会被计费接口判为「请求不合法」。
+        // 取值逐次读配置 —— 只有一个读者，省掉一份快照与同步维护点。
+        .user_agent(config::egress_user_agent())
         .pool_idle_timeout(Some(Duration::from_secs(90)))
         .pool_max_idle_per_host(8)
 }
@@ -349,26 +355,41 @@ fn resolved_builder(
     Ok(builder)
 }
 
-/// 跟随系统代理的 Client（进程级缓存一份）。
+/// 跟随系统代理的 Client（进程级缓存一份，UA 改了换一份）。
 ///
 /// 与 `client_for` 不同**不进 LRU**：它没有「出口参数」这一维，进程内一份
 /// 即可。系统代理改了要重启网关才生效（reqwest 在 build 时探测一次）——
 /// 登录与 Antigravity 的请求都是低频操作，这个取舍不影响正确性。
+/// 默认 UA 是设置页可改的，所以缓存要带上建它时用的 UA：值变了就重建一份。
 pub fn client_for_system_proxy() -> Arc<reqwest::Client> {
-    static CLIENT: OnceLock<Arc<reqwest::Client>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            let timeouts = crate::server::config::timeout_settings();
-            Arc::new(build_system_proxy_client(&timeouts).unwrap_or_else(|error| {
-                // 这条与 client_for 的兜底同一取舍：构造失败只可能发生在
-                // TLS 后端初始化（几乎不可能），记一次日志即可。这里的兜底
-                // **保持「跟随系统代理」语义**（Client::new() 的 auto_sys_proxy
-                // 同样默认开启），只是少了自定义超时。
-                logging::log("[Upstream]", &format!("⚠️ {error}，系统代理出口回退默认客户端"));
-                reqwest::Client::new()
-            }))
-        })
-        .clone()
+    static CLIENT: Mutex<Option<(String, Arc<reqwest::Client>)>> = Mutex::new(None);
+    let user_agent = config::egress_user_agent();
+    {
+        let guard = match CLIENT.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((cached, client)) = guard.as_ref() {
+            if *cached == user_agent {
+                return client.clone();
+            }
+        }
+    }
+    let timeouts = crate::server::config::timeout_settings();
+    let client = Arc::new(build_system_proxy_client(&timeouts).unwrap_or_else(|error| {
+        // 这条与 client_for 的兜底同一取舍：构造失败只可能发生在
+        // TLS 后端初始化（几乎不可能），记一次日志即可。这里的兜底
+        // **保持「跟随系统代理」语义**（Client::new() 的 auto_sys_proxy
+        // 同样默认开启），只是少了自定义超时。
+        logging::log("[Upstream]", &format!("⚠️ {error}，系统代理出口回退默认客户端"));
+        reqwest::Client::new()
+    }));
+    let mut guard = match CLIENT.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = Some((user_agent, client.clone()));
+    client
 }
 
 /// 取（或创建）某个出口对应的 Client；`proxy` 为 None 时是直连客户端。
@@ -391,7 +412,7 @@ pub fn client_for(proxy: Option<&ResolvedProxy>) -> Arc<reqwest::Client> {
         }
     };
     let proxy = transport.as_ref();
-    // 超时设置逐次取用（配置一改，下一次就命中新键并建新 Client，见 cache_key）
+    // 超时与默认 UA 逐次取用（配置一改，下一次就命中新键并建新 Client，见 cache_key）
     let timeouts = crate::server::config::timeout_settings();
     let key = cache_key(proxy, &timeouts);
     // ① 先查缓存（快速路径）
