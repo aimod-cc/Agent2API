@@ -324,6 +324,11 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/timeouts",
             get(api::timeouts_api::get_timeouts).put(api::timeouts_api::put_timeouts),
         )
+        .route(
+            "/api/stream-keepalive",
+            get(api::stream_keepalive::get_stream_keepalive)
+                .put(api::stream_keepalive::put_stream_keepalive),
+        )
         // 排队等待（次数 / 单次秒数）：走排队制的上游（目前是 Qoder 免费模型）
         // 在模型繁忙时回报「建议 N 秒后再来」，转发层据此退避重发几次。
         // 与 /api/timeouts 同一模式：保存后对下一个请求立即生效。

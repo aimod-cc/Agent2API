@@ -2689,6 +2689,8 @@ pub fn shim_js() -> &'static str {
     // ── 上游请求超时（四项）──
     getTimeouts: function () { return call('GET', '/api/timeouts'); },
     saveTimeouts: function (patch) { return call('PUT', '/api/timeouts', patch); },
+    getStreamKeepalive: function () { return call('GET', '/api/stream-keepalive'); },
+    saveStreamKeepalive: function (patch) { return call('PUT', '/api/stream-keepalive', patch); },
     // ── 排队等待（次数 / 单次秒数）──
     getQueue: function () { return call('GET', '/api/queue'); },
     saveQueue: function (patch) { return call('PUT', '/api/queue', patch); },

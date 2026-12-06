@@ -1785,6 +1785,14 @@ export async function saveTimeoutField(field: NumberField, raw: string): Promise
   await saveNumericField(timeoutsPanel, field, raw)
 }
 
+export async function getStreamKeepalive(): Promise<unknown> {
+  return shared().workbuddyDesktop?.getStreamKeepalive()
+}
+
+export async function saveStreamKeepalive(patch: { enabled?: boolean; seconds?: number }): Promise<unknown> {
+  return shared().workbuddyDesktop?.saveStreamKeepalive(patch)
+}
+
 /* ─── 调试模式 / 指纹脱敏 ── */
 
 let debugRevision = 0
