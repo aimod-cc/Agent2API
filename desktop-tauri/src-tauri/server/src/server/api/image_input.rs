@@ -38,9 +38,12 @@ pub(super) async fn parse(request: Request, state: &ServerState) -> Result<Value
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let bytes = to_bytes(body, MAX_REQUEST_BYTES)
-        .await
-        .map_err(|_| GatewayError::with_status(413, "图片编辑请求体超过大小上限"))?;
+    let bytes = to_bytes(body, MAX_REQUEST_BYTES).await.map_err(|_| {
+        GatewayError::with_status(
+            413,
+            "图片编辑请求体超过大小上限：图片编辑固定上限为 16 MiB，网关配置的上限可能更低",
+        )
+    })?;
     if content_type.starts_with("application/json") {
         return serde_json::from_slice(&bytes).map_err(|_| invalid("图片编辑请求必须是有效 JSON"));
     }
