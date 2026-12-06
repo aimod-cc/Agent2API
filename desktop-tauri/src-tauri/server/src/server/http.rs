@@ -1061,6 +1061,12 @@ fn parse_inference_limit(value: &std::ffi::OsStr) -> Result<usize, &'static str>
         .ok_or("AGENT2API_GATEWAY_MAX_BODY_BYTES must be a positive byte count; using unlimited")
 }
 
+/// 网关推理入口配置的上限；无效值按不限处理（启动时已记录日志）。
+pub(crate) fn configured_inference_limit() -> Option<usize> {
+    std::env::var_os("AGENT2API_GATEWAY_MAX_BODY_BYTES")
+        .and_then(|value| parse_inference_limit(&value).ok())
+}
+
 fn inference_body_limit<S: Clone + Send + Sync + 'static>(
     routes: Router<S>,
     limit: Option<usize>,

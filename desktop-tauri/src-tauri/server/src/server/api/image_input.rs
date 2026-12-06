@@ -20,6 +20,21 @@ fn invalid(message: impl Into<String>) -> GatewayError {
     GatewayError::bad_request(message).with_code("invalid_image_input")
 }
 
+/// 实际生效的上限：图片编辑固定上限与网关配置上限中较小者。
+fn effective_request_limit() -> usize {
+    crate::server::http::configured_inference_limit()
+        .map_or(MAX_REQUEST_BYTES, |limit| limit.min(MAX_REQUEST_BYTES))
+}
+
+fn format_limit(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes % MIB == 0 {
+        format!("{} MiB", bytes / MIB)
+    } else {
+        format!("{bytes} 字节")
+    }
+}
+
 fn image_field(name: &str) -> bool {
     matches!(name, "image" | "image[]" | "images" | "images[]")
         || name
@@ -41,7 +56,10 @@ pub(super) async fn parse(request: Request, state: &ServerState) -> Result<Value
     let bytes = to_bytes(body, MAX_REQUEST_BYTES).await.map_err(|_| {
         GatewayError::with_status(
             413,
-            "图片编辑请求体超过大小上限：图片编辑固定上限为 16 MiB，网关配置的上限可能更低",
+            format!(
+                "图片编辑请求总大小不得超过 {}",
+                format_limit(effective_request_limit())
+            ),
         )
     })?;
     if content_type.starts_with("application/json") {
