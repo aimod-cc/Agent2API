@@ -763,8 +763,18 @@ mod tests {
 
     #[test]
     fn maker_list_price_skips_zero_cost_snapshot_entries() {
-        assert!(maker_list_price("kimi-k2.8-preview", None).is_none());
-        assert!(maker_list_price("glm-5.4", None).is_none());
+        let mut checked = 0usize;
+        for record in snapshot::snapshot().all_records() {
+            if record.cost.as_ref().is_none_or(|price| price.is_zero()) {
+                assert!(
+                    maker_list_price(&record.canonical, None).is_none(),
+                    "snapshot model {} without positive cost must not return maker list price",
+                    record.canonical
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "snapshot should contain at least one unpriced model");
     }
 }
 
