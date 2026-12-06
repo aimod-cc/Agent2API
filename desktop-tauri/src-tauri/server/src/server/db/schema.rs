@@ -400,7 +400,11 @@ pub fn is_reserved(key: &str) -> bool {
 /// 为 `local_direct_refs` 增加 `device_id` 与 `device_name` 列（空串表示服务端
 /// 本机采集，非空表示某台桌面客户端电脑上报），用于多台电脑接入同一远端服务器
 /// 时的去重隔离、按设备统计与原电脑按需预览对话原文。
-pub const SCHEMA_VERSION: i64 = 45;
+///
+/// ── 版本 46：请求日志新增 `returned_model` 列 ─────────────────
+/// 记录上游响应体里实际声明的模型名（诊断字段，与「我们发出去的上游模型」
+/// 分开）；空串 = 未采到 / 旧行。
+pub const SCHEMA_VERSION: i64 = 46;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1156,6 +1160,7 @@ fn apply_version(
         43 => v43_upgrade_logs_and_indexes(conn),
         44 => v44_upgrade_request_speed_status(conn),
         45 => v45_upgrade_local_direct_device_cols(conn),
+        46 => v46_upgrade_returned_model(conn),
         _ => Ok(()),
     }
 }
@@ -1186,6 +1191,22 @@ fn v45_upgrade_local_direct_device_cols(conn: &Connection) -> rusqlite::Result<(
         "CREATE INDEX IF NOT EXISTS idx_local_direct_refs_device_agent \
          ON local_direct_refs(device_id, agent_id, ts DESC);",
     )?;
+    Ok(())
+}
+
+/// 版本 46：为 `requests` 补齐 `returned_model` 列，记录上游响应体里实际声明的
+/// 模型名（与「我们发出去的上游模型」分开的诊断字段）。
+///
+/// 幂等：列已存在（例如从含后续迁移的库升级回来）时不重复 ALTER。
+fn v46_upgrade_returned_model(conn: &Connection) -> rusqlite::Result<()> {
+    let has_col: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'returned_model'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_col == 0 {
+        conn.execute_batch(include_str!("schema_returned_model.sql"))?;
+    }
     Ok(())
 }
 

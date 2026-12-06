@@ -168,6 +168,12 @@ pub const KEY_CORS_ENABLED: &str = "corsEnabled";
 /// —— Docker 部署想从第一次启动就打开的，不必先进面板点一次。
 pub const KEY_STRIP_NEWLINE_KEEPALIVE: &str = "stripNewlineKeepalive";
 
+/// 是否把响应里的 `model` 改回客户端请求名（布尔，默认 true = 保持既有行为）。
+///
+/// 关闭后响应保留上游实际返回的模型名；该实际值始终记录进请求日志的
+/// `returnedModel`，与开关无关。
+pub const KEY_RESPONSE_MODEL_ORIGINAL: &str = "responseModelOriginalEnabled";
+
 /// 机器人校验开关的键（config.json 键，ALTCHA proof-of-work，见 `server::altcha`）。
 ///
 /// **默认开启**：登录 / 注册是公开的认证边界，脚本可以无限打（暴破密码、

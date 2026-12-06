@@ -67,6 +67,7 @@ export type RequestRow = {
   model?: unknown
   clientModel?: unknown
   upstreamModel?: unknown
+  returnedModel?: unknown
   clientReasoning?: unknown
   upstreamReasoning?: unknown
   clientProtocol?: unknown
@@ -423,6 +424,7 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
 
   const clientModel = String(row.clientModel ?? '').trim()
   const upstreamModel = String(row.upstreamModel ?? '').trim()
+  const returnedModel = String(row.returnedModel ?? '').trim()
   const shownModel = String(row.model ?? '').trim()
   const clientLevel = String(row.clientReasoning ?? '').trim()
   const upstreamLevel = String(row.upstreamReasoning ?? '').trim()
@@ -534,6 +536,14 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
             {requestedModelText ? (
               <div className='mt-0.5 font-mono text-[11px] text-muted-foreground'>
                 {t('原请求 {model} → 实际转发', { model: requestedModelText })}
+              </div>
+            ) : null}
+            {returnedModel ? (
+              <div
+                className='mt-0.5 font-mono text-[11px] text-muted-foreground'
+                title={t('上游响应体实际声明的模型：{model}', { model: returnedModel })}
+              >
+                {t('响应 {model}', { model: returnedModel })}
               </div>
             ) : null}
           </div>

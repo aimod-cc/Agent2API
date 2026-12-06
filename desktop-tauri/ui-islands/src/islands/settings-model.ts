@@ -327,6 +327,8 @@ export type SettingsBridge = {
   platform?: string
   getAppSettings(): Promise<AppSettings | null | undefined>
   saveAppSettings(patch: AppSettings): Promise<AppSettings | null | undefined>
+  getConfig(): Promise<unknown>
+  saveConfig(payload: Record<string, unknown>): Promise<unknown>
   getGraphicsSettings?(): Promise<GraphicsSettings>
   saveGraphicsSettings?(enabled: boolean): Promise<void>
   exportAccounts(): Promise<ExportResult | null | undefined>
@@ -902,6 +904,7 @@ export const TIPS = {
   retention: t('日志与请求日志同时受保留天数和数量上限限制。日志默认 30 天、10000 条，各级别按比例保留；调试详情最多保留 3 天。请求日志默认 99999 天、1000000 条（100 万），超出后从最旧的记录开始清理，并同步删除对应原始正文。若处于老旧 NAS、小容量硬盘或极高并发场景，可关闭「记录请求日志明细」停止写入逐条请求和正文，按天聚合报表、限流与 Key 用量仍保留，已有历史记录不会被删除。按天聚合默认 99999 天，只按天数保留，不受请求日志数量清理影响。天数可填 1–99999，数量可填 1–100000000。调小任一设置并确认后立即清理，且不可恢复。'),
   storage: t('全部数据（账号、事件日志、请求记录、调试报文、设置）统一保存在配置目录下的 agent2api.db 中，加密密钥单独保存在库外。跨机器备份请使用「整库备份 / 恢复」，不要只复制数据库。更换保存位置请设置环境变量 AGENT2API_PROXY_HOME 后重启程序。'),
   modelsDev: t('models.dev 是一个开源的模型资料库（社区维护），这里用它补齐「上游没告诉我们」的模型能力：上下文窗口、最大输出、工具调用、图片、视频、是否支持思考，以及这个模型认识哪些思考档位。优先级是：你在「模型能力」里手工改的值 > 上游清单自己声明的值 > models.dev 的值 —— 它只填上游没声明的空位，从不推翻上游已声明的。网关随包内嵌了一份快照，所以离线、首次启动、访问不通时也有数据；开启时会按「模型目录刷新」任务的间隔联网更新（同一轮里一并刷新，也可在这里立即刷新）。关闭只停联网刷新，已经拿到的数据继续用。'),
+  responseModelOriginal: t('开启后，响应体（含流式每一帧）里的 model 字段统一改写为客户端的请求名；关闭后保留上游实际返回的模型名。无论开关如何，上游实际返回值都会记录在请求日志的「响应模型」里，供排查模型映射与降级。默认开启，与既有行为一致。'),
 } as const
 
 /** 面板底注（`.hint.retention-note`）与各面板内的说明行 */

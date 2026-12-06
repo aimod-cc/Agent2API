@@ -29,7 +29,7 @@ export type RequestEntry = {
   rowId?: number
   id?: string; ts?: number; status?: number; error?: string | null
   provider?: string; providerLabel?: string; accountId?: string; accountName?: string
-  model?: string; clientModel?: string; upstreamModel?: string
+  model?: string; clientModel?: string; upstreamModel?: string; returnedModel?: string
   clientReasoning?: string; upstreamReasoning?: string
   clientProtocol?: string; upstreamProtocol?: string
   durationMs?: number; firstResponseMs?: number | null
@@ -537,15 +537,18 @@ export function RequestCell({
       const client = String(entry.clientModel ?? '').trim()
       const upstream = String(entry.upstreamModel ?? '').trim()
       const shown = String(entry.model ?? '').trim()
+      const returned = String(entry.returnedModel ?? '').trim()
       const clientLevel = String(entry.clientReasoning ?? '').trim()
       const upstreamLevel = String(entry.upstreamReasoning ?? '').trim()
       const tag = (name: string, level: string) => formatModelWithReasoning(name, level, entry.origin)
       const isMapped = Boolean(client && upstream && upstream.toLowerCase() !== client.toLowerCase())
       const mainText = isMapped ? tag(upstream, upstreamLevel) : tag(shown, upstreamLevel || clientLevel)
       const subText = isMapped ? tag(client, clientLevel) : ''
+      const returnedText = returned ? t('响应 {model}', { model: returned }) : ''
       const tipLines = [
         isMapped ? t('转发到上游的模型：{model}', { model: mainText }) : mainText,
         subText ? t('下游请求的模型：{model}', { model: subText }) : '',
+        returnedText ? t('上游响应体实际声明的模型：{model}', { model: returned }) : '',
       ].filter(Boolean)
       return (
         <span key={key} className={`${className} req-model-stack`} title={tipLines.join('\n')}>
@@ -554,6 +557,11 @@ export function RequestCell({
             <span className='req-model-sub req-map-sub'>
               <UpwardMapArrowIcon />
               <span className='req-map-sub-text'>{subText}</span>
+            </span>
+          ) : null}
+          {returnedText ? (
+            <span className='req-model-sub' title={t('上游响应体实际声明的模型：{model}', { model: returned })}>
+              ↳ {returnedText}
             </span>
           ) : null}
         </span>

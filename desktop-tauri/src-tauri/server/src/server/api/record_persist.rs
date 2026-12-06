@@ -125,6 +125,7 @@ fn persist(context: &RecordContext, fallback_error: Option<String>) {
     entry.provider = snapshot.provider;
     entry.client_model = context.client_model.clone();
     entry.upstream_model = snapshot.upstream_model;
+    entry.returned_model = snapshot.returned_model;
     entry.client_reasoning = context.client_reasoning.clone();
     entry.upstream_reasoning = snapshot.upstream_reasoning;
     entry.client_protocol = context.client_protocol.clone();

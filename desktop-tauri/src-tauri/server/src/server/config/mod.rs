@@ -2156,6 +2156,23 @@ pub fn set_strip_newline_keepalive(enabled: bool) -> bool {
     })
 }
 
+// ─── 响应 model 回写（responseModelOriginalEnabled）──────────────
+
+/// 响应 model 是否回写为客户端请求名（默认开，保持既有行为）。
+pub fn response_model_original_enabled() -> bool {
+    with_raw(|raw| {
+        raw.get(KEY_RESPONSE_MODEL_ORIGINAL)
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    })
+    .unwrap_or(true)
+}
+
+/// 写入响应 model 回写开关。返回是否写盘成功（内存值已更新）。
+pub fn set_response_model_original_enabled(enabled: bool) -> bool {
+    update_raw_field(KEY_RESPONSE_MODEL_ORIGINAL, Value::Bool(enabled))
+}
+
 // ─── 长度截断的自动续写（autoContinue / autoContinueMaxRounds）────
 
 /// 自动续写两项的**唯一**落盘路径：`None` = 该项不动。

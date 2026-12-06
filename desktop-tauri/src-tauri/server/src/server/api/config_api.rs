@@ -52,6 +52,7 @@ pub async fn get_config(State(_state): State<ServerState>) -> Response {
         "defaultModel": snapshot.default_model(),
         // 指纹脱敏开关（与 GET /api/sanitize 同一个键、同一个值）
         config::KEY_SANITIZE_FINGERPRINTS: snapshot.sanitize_fingerprints(),
+        config::KEY_RESPONSE_MODEL_ORIGINAL: config::response_model_original_enabled(),
     }))
 }
 
@@ -108,11 +109,33 @@ pub async fn post_config(State(_state): State<ServerState>, body: Bytes) -> Resp
         }
     }
 
+    // ── 响应 model 回写 ──────────────────────────────────────
+    if let Some(value) = object.get(config::KEY_RESPONSE_MODEL_ORIGINAL) {
+        let Some(enabled) = value.as_bool() else {
+            return errors::management_error(
+                400,
+                format!("{} 必须是 true 或 false", config::KEY_RESPONSE_MODEL_ORIGINAL),
+            );
+        };
+        if !config::set_response_model_original_enabled(enabled) {
+            logging::log("[Config]", "⚠️  响应 model 回写开关写入配置失败，本次运行内仍生效");
+        }
+        logging::log(
+            "[Config]",
+            if enabled {
+                "响应 model 回写已开启：下发响应里的 model 统一改写为客户端请求名"
+            } else {
+                "响应 model 回写已关闭：下发响应保留上游实际返回的模型名（请求日志仍记录）"
+            },
+        );
+    }
+
     let snapshot = config::current();
     ok_json(json!({
         "apiKeySet": snapshot.api_key_set(),
         "locale": snapshot.locale(),
         "defaultModel": snapshot.default_model(),
+        config::KEY_RESPONSE_MODEL_ORIGINAL: config::response_model_original_enabled(),
     }))
 }
 

@@ -100,6 +100,7 @@ export type BusyScope =
   | 'privacy'
   | 'developerRoleCompat'
   | 'reasoningCollapse'
+  | 'responseModel'
   | 'clineHeaders'
   | 'cors'
   | 'prompt'
@@ -173,6 +174,8 @@ export type DeveloperRoleCompatState = { status: LoadStatus; on: boolean }
 
 /** 第三方模型回答完自动折叠过程开关 */
 export type ReasoningCollapseState = { status: LoadStatus; on: boolean }
+/** 响应 model 回写：开启 = 下发响应里的 model 用客户端请求名（默认开） */
+export type ResponseModelState = { status: LoadStatus; on: boolean }
 
 /**
  * 会话图片压缩：一个开关 + 三项参数。`values` 为 null（loading / unavailable）
@@ -307,6 +310,7 @@ export type SettingsSnapshot = {
   privacy: PrivacyState
   developerRoleCompat: DeveloperRoleCompatState
   reasoningCollapse: ReasoningCollapseState
+  responseModel: ResponseModelState
   clineHeaders: ClineHeadersState
   cors: CorsState
   prompt: PromptState
@@ -439,6 +443,7 @@ const INITIAL: SettingsSnapshot = {
   privacy: INITIAL_PRIVACY,
   developerRoleCompat: { status: 'loading', on: false },
   reasoningCollapse: { status: 'loading', on: false },
+  responseModel: { status: 'loading', on: true },
   clineHeaders: { status: 'loading', defaults: {}, overrides: {}, effective: {} },
   cors: { status: 'loading', on: false },
   prompt: {
@@ -2036,6 +2041,43 @@ export async function saveReasoningCollapse(next: boolean): Promise<void> {
   }
 }
 
+/* ─── 响应 model 回写（responseModelOriginalEnabled）── */
+
+export function renderResponseModel(data?: unknown): void {
+  if (data === undefined) return
+  if (!data || typeof data !== 'object') {
+    publish({ responseModel: { status: 'unavailable', on: true } })
+    return
+  }
+  const record = data as Record<string, unknown>
+  publish({ responseModel: { status: 'ready', on: record.responseModelOriginalEnabled !== false } })
+}
+
+async function loadResponseModel(): Promise<void> {
+  try {
+    renderResponseModel(await shared().workbuddyDesktop?.getConfig())
+  } catch (error) {
+    console.warn('读取响应模型设置失败:', errorMessage(error))
+    renderResponseModel(null)
+  }
+}
+
+export async function saveResponseModel(next: boolean): Promise<void> {
+  if (busyScope) { repaint(); return }
+  beginBusy('responseModel')
+  publish({ responseModel: { status: 'ready', on: next } })
+  try {
+    const saved = await shared().workbuddyDesktop?.saveConfig({ responseModelOriginalEnabled: next })
+    renderResponseModel(saved)
+    toast(next ? t('✅ 响应 model 回写已开启') : t('已关闭响应 model 回写'))
+  } catch (error) {
+    toast(t('保存失败：{message}', { message: errorMessage(error) }), 'err')
+    await loadResponseModel() // 回滚到后端的真实值
+  } finally {
+    endBusy()
+  }
+}
+
 /* ─── Cline 伪装头（转发头的逐键覆盖）── */
 
 /** 非字符串值一律丢弃（后端只会给字符串，这里是给「形状不对的响应」兜底） */
@@ -2792,6 +2834,7 @@ export async function load({ checkUpdate = false }: { checkUpdate?: boolean } = 
     loadPrivacy(),
     loadDeveloperRoleCompat(),
     loadReasoningCollapse(),
+    loadResponseModel(),
     loadClineHeaders(),
     loadCors(),
     loadStorage(),

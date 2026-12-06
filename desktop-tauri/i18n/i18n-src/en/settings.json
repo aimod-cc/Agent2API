@@ -1672,5 +1672,12 @@
   "，替换前的数据已备份为 {name}": ", the pre-replace data was backed up as {name}",
   "，自定义提供商新增 {added} 个、更新 {updated} 个": ", custom providers: {added} added, {updated} updated",
   "；开关关闭时词表不执行": "; rules do not run while masking is disabled",
-  "；网页管理面板已一并开放（浏览器打开同一地址）": "; the web admin panel is also open (open the same address in a browser)"
+  "；网页管理面板已一并开放（浏览器打开同一地址）": "; the web admin panel is also open (open the same address in a browser)",
+  "响应模型": "Response model",
+  "使用请求名": "Use requested name",
+  "保留上游名": "Keep upstream name",
+  "响应 model 使用请求名": "Use the requested name as the response model",
+  "开启后，响应体（含流式每一帧）里的 model 字段统一改写为客户端的请求名；关闭后保留上游实际返回的模型名。无论开关如何，上游实际返回值都会记录在请求日志的「响应模型」里，供排查模型映射与降级。默认开启，与既有行为一致。": "When enabled, the model field in responses (including every streaming frame) is rewritten to the name requested by the client. When disabled, the model name actually returned by the upstream is kept. Regardless of the switch, the actual upstream value is recorded as \"returned model\" in the request log for diagnosing model mapping and fallbacks. Enabled by default, matching existing behavior.",
+  "响应 {model}": "Returned {model}",
+  "上游响应体实际声明的模型：{model}": "Model actually declared by the upstream response: {model}"
 }
