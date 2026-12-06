@@ -806,7 +806,9 @@ function ResponseModelPanel({ snap }: { snap: SettingsSnapshot }) {
           ? <StatusBadge tone={state.on ? 'ok' : 'idle'}>
             {state.on ? t('使用请求名') : t('保留上游名')}
           </StatusBadge>
-          : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
+          : state.status === 'unavailable'
+            ? <StatusBadge tone='bad'>{t('不可用')}</StatusBadge>
+            : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
       />
       <CardContent className='panel-body'>
         <div className='retention-list'>

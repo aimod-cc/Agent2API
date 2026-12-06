@@ -2168,7 +2168,7 @@ pub fn response_model_original_enabled() -> bool {
     .unwrap_or(true)
 }
 
-/// 写入响应 model 回写开关。返回是否写盘成功（内存值已更新）。
+/// 写入响应 model 回写开关。返回是否写盘成功（false 时内存未更新）。
 pub fn set_response_model_original_enabled(enabled: bool) -> bool {
     update_raw_field(KEY_RESPONSE_MODEL_ORIGINAL, Value::Bool(enabled))
 }

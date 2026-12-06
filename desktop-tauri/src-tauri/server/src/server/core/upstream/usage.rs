@@ -661,6 +661,7 @@ impl RequestTelemetry {
             guard.account_id = snap.account_id;
             guard.account_name = snap.account_name;
             guard.upstream_model = snap.upstream_model;
+            guard.returned_model = snap.returned_model;
             guard.upstream_reasoning = snap.upstream_reasoning;
             guard.upstream_protocol = snap.upstream_protocol;
             guard.quota_channel = snap.quota_channel;
@@ -927,6 +928,7 @@ impl RequestTelemetry {
         guard.account_id = account_id.unwrap_or("").to_string();
         guard.account_name = account_name.to_string();
         guard.upstream_protocol.clear();
+        guard.returned_model.clear();
         if !provider.is_empty() {
             guard.provider = Some(provider.to_string());
         }
@@ -966,6 +968,7 @@ impl RequestTelemetry {
             return;
         }
         let mut guard = self.lock();
+        guard.returned_model.clear();
         let Some(last) = guard.current_attempt_mut() else {
             return;
         };
@@ -1118,6 +1121,10 @@ impl RequestTelemetry {
         }
         let mut guard = self.lock();
         guard.returned_model = model.to_string();
+        drop(guard);
+        if let Some(parent) = self.mirror_target() {
+            parent.note_returned_model(model);
+        }
     }
 
     /// 记录「这一次尝试实际随请求发给上游的思考等级」（覆盖式，最后一次为准）。

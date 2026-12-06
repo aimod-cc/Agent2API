@@ -605,6 +605,14 @@ impl ChatFromAnthropicStream {
         if self.finished {
             return Vec::new();
         }
+        if let Some(model) = event
+            .pointer("/message/model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            self.model = model.to_string();
+        }
         let kind = string_field(event, "type").to_lowercase();
         match kind.as_str() {
             "ping" => Vec::new(),

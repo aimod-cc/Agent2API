@@ -70,6 +70,15 @@ pub async fn post_config(State(_state): State<ServerState>, body: Bytes) -> Resp
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
 
+    if let Some(value) = object.get(config::KEY_RESPONSE_MODEL_ORIGINAL) {
+        if !value.is_boolean() {
+            return errors::management_error(
+                400,
+                format!("{} 必须是 true 或 false", config::KEY_RESPONSE_MODEL_ORIGINAL),
+            );
+        }
+    }
+
     // ── apiKey ──────────────────────────────────────────────
     if let Some(value) = object.get("apiKey") {
         match value {
@@ -110,14 +119,14 @@ pub async fn post_config(State(_state): State<ServerState>, body: Bytes) -> Resp
     }
 
     // ── 响应 model 回写 ──────────────────────────────────────
-    if let Some(value) = object.get(config::KEY_RESPONSE_MODEL_ORIGINAL) {
-        let Some(enabled) = value.as_bool() else {
-            return errors::management_error(
-                400,
-                format!("{} 必须是 true 或 false", config::KEY_RESPONSE_MODEL_ORIGINAL),
-            );
-        };
+    if let Some(enabled) = object
+        .get(config::KEY_RESPONSE_MODEL_ORIGINAL)
+        .and_then(Value::as_bool)
+    {
         if !config::set_response_model_original_enabled(enabled) {
+            if config::response_model_original_enabled() != enabled {
+                return errors::management_error(500, "写入配置失败，请重试");
+            }
             logging::log("[Config]", "⚠️  响应 model 回写开关写入配置失败，本次运行内仍生效");
         }
         logging::log(

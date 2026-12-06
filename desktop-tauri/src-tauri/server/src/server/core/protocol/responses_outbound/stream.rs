@@ -141,6 +141,15 @@ impl ChatFromResponsesStream {
         if self.finished {
             return Vec::new();
         }
+        if let Some(model) = event
+            .pointer("/response/model")
+            .or_else(|| event.get("model"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+        {
+            self.model = model.to_string();
+        }
         if let Some(usage) = event
             .get("usage")
             .filter(|usage| usage.is_object())

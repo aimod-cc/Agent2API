@@ -349,6 +349,9 @@ async fn collect_native(
             let frame: Vec<_> = buffer.drain(..end).collect();
             if let Some(event) = event_json(&frame)? {
                 observer.observe(protocol, &event, telemetry);
+                if let Some(model) = response_model_of(protocol, &event) {
+                    telemetry.note_returned_model(&model);
+                }
                 collector.push(&event, frame.len())?;
                 if collector.is_done() {
                     telemetry.commit_stream_timing(timing.finish());

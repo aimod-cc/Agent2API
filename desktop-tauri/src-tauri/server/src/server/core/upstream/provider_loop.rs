@@ -2770,11 +2770,11 @@ pub(super) fn limit_model_label(requested: &str, wire: &str) -> String {
     format!("{requested} → {wire}")
 }
 
-/// 下发帧的改写策略：能力位由适配器回答，全局开关由配置回答，通用层不出现
-/// provider 分支。
+/// 下发帧的改写策略：model 回写由全局开关回答，保活换行丢弃由适配器能力位
+/// 与全局开关共同回答，通用层不出现 provider 分支。
 ///
-///   - model 名回写：小浣熊 / AutoClaw / Cline 的上游会回自己的内部名，
-///     见插件的 `raccoon` 实现与 `sse.rs` 的模块头；
+///   - model 名回写：由 `responseModelOriginalEnabled` 决定（默认开）；关闭时
+///     适配器的 `sse_model_rewrite()` 也一并覆盖，下发帧保留上游声明的 model；
 ///   - 丢弃保活换行分片：WorkBuddy / AutoClaw 上游会在正文分片之间
 ///     插一帧只含换行的 content（实测口径见 `sse::is_newline_keepalive`），
 ///     **且**要把 `stripNewlineKeepalive` 开关打开（默认关，见
@@ -2784,11 +2784,8 @@ pub(super) fn limit_model_label(requested: &str, wire: &str) -> String {
 /// 其余 provider（以及没开开关的本两家）得到全关的 `FramePolicy`，下发帧
 /// 逐字节不变（workbuddy 那条「透传逐字节不变」的硬要求只在开关打开时让路一次）。
 pub(super) fn frame_policy_of(adapter: &dyn ProviderAdapter, model: &str) -> super::sse::FramePolicy {
-    // 适配器能力位或全局「响应 model 用请求名」开关任一成立就回写：
-    // 前者是历史兼容（上游会回自己的内部名），后者是用户显式要求。
-    let rewrite = (adapter.sse_model_rewrite()
-        || crate::server::config::response_model_original_enabled())
-    .then(|| super::sse::ModelRewrite { requested: model.to_string() });
+    let rewrite = crate::server::config::response_model_original_enabled()
+        .then(|| super::sse::ModelRewrite { requested: model.to_string() });
     super::sse::FramePolicy::assembled(
         rewrite,
         adapter.sse_strip_newline_chunks(),

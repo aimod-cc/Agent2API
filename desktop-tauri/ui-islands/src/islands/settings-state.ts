@@ -2053,17 +2053,22 @@ export function renderResponseModel(data?: unknown): void {
   publish({ responseModel: { status: 'ready', on: record.responseModelOriginalEnabled !== false } })
 }
 
+let responseModelLoad = 0
+
 async function loadResponseModel(): Promise<void> {
+  const load = ++responseModelLoad
   try {
-    renderResponseModel(await shared().workbuddyDesktop?.getConfig())
+    const data = await shared().workbuddyDesktop?.getConfig()
+    if (load === responseModelLoad) renderResponseModel(data)
   } catch (error) {
     console.warn('读取响应模型设置失败:', errorMessage(error))
-    renderResponseModel(null)
+    if (load === responseModelLoad) renderResponseModel(null)
   }
 }
 
 export async function saveResponseModel(next: boolean): Promise<void> {
   if (busyScope) { repaint(); return }
+  responseModelLoad += 1
   beginBusy('responseModel')
   publish({ responseModel: { status: 'ready', on: next } })
   try {
