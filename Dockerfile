@@ -80,6 +80,8 @@ RUN /build/cargo-build.sh
 
 COPY desktop-tauri/src-tauri/server/src src-tauri/server/src
 COPY desktop-tauri/src-tauri/server/build.rs src-tauri/server/
+# 内置离线使用文档（manifest.json / zh-CN.json / en.json）由 server/core/docs 编译期编进二进制
+COPY desktop-tauri/src-tauri/server/assets src-tauri/server/assets
 # ── 为什么构建阶段也要 ui/ ──────────────────────────────────
 # `server/src/server/api/plugin_theme.rs` 用 `include_str!` /
 # `include_bytes!` 把几份静态资源编进二进制（宿主设计令牌、组件库产物、
