@@ -292,6 +292,8 @@ fn push_managed_model(
         "reasoningFixedLevel": item.get("reasoningFixedLevel"),
         "reasoningBindingSupported": item.get("reasoningBindingSupported"),
         "reasoningSource": item.get("reasoningSource"),
+        "modelsDevCanonical": item.get("modelsDevCanonical"),
+        "modelsDevLevelsProvider": item.get("modelsDevLevelsProvider"),
         // 这一家的清单是什么时候拉到的（毫秒；0 = 从未成功拉过）。
         // 缓存恢复的清单与刚拉的清单**都是 `remote`**，时效只能靠这个
         // 时间戳说明（见 `providers::catalog_cache` 的模块头）。

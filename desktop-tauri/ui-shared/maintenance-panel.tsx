@@ -2,6 +2,7 @@ import * as React from 'react'
 import { Alert, Button, Empty, Spinner } from '@ui'
 import { t } from '../ui-kit/src/i18n'
 import { MaintenanceSettings } from './maintenance-settings'
+import { MaintenanceWarmupDialog } from './maintenance-warmup-dialog'
 import { MaintenanceRecords } from './maintenance-records'
 import { MaintenanceSummary } from './maintenance-summary'
 import { hasFailures, maintenanceMessage } from './maintenance-format'
@@ -40,6 +41,7 @@ export function MaintenancePanel({ api, active = true, revision = 0, onAccount, 
   const [compact, setCompact] = React.useState(() => window.matchMedia('(max-width: 700px)').matches)
   const [busy, setBusy] = React.useState<MaintenanceTaskId | ''>('')
   const [settingsOpen, setSettingsOpen] = React.useState(false)
+  const [warmupConfigOpen, setWarmupConfigOpen] = React.useState(false)
   const [expanded, setExpanded] = React.useState('')
   const [details, setDetails] = React.useState<Record<string, MaintenanceDetail>>({})
   const [detailLoading, setDetailLoading] = React.useState('')
@@ -129,6 +131,21 @@ export function MaintenancePanel({ api, active = true, revision = 0, onAccount, 
     const run = overview?.records.items.find(item => item.id === expanded)
     if (details[expanded]?.status === 'running' && run && run.status !== 'running') void fetchDetail(expanded)
   }, [overview, expanded, active, details, fetchDetail])
+  React.useEffect(() => {
+    const onFocusTask = (event: Event) => {
+      const detail = (event as CustomEvent<{ taskId?: MaintenanceTaskId; runId?: string }>).detail
+      if (detail?.taskId) {
+        setQuery(previous => ({ ...previous, taskId: detail.taskId!, offset: 0 }))
+      }
+      if (detail?.runId) {
+        setExpanded(detail.runId)
+        void fetchDetail(detail.runId)
+      }
+      void load(true)
+    }
+    window.addEventListener('wb:maintenance-focus', onFocusTask)
+    return () => window.removeEventListener('wb:maintenance-focus', onFocusTask)
+  }, [fetchDetail, load])
   // 明细弹窗的关闭与打开共用这一个入口：同一条再点一次就是收起
   const toggleDetail = (id: string) => {
     if (id === expanded) { setExpanded(''); return }
@@ -187,7 +204,7 @@ export function MaintenancePanel({ api, active = true, revision = 0, onAccount, 
     <div className='maintenance-heading'>
       <div>
         <h2>{t('自动维护')}</h2>
-        <p>{t('查看凭证、模型目录、软件与插件更新的每次维护结果，失败和跳过都有原因')}</p>
+        <p>{t('查看凭证、账号预热、模型目录、软件与插件更新的每次维护结果，失败和跳过都有原因')}</p>
       </div>
       <div className='maintenance-heading-actions'>
         <Button variant='outline' size='sm' disabled={loading} onClick={() => void load()}>{loading ? <Spinner /> : null}{loading ? t('加载中…') : t('刷新记录')}</Button>
@@ -213,6 +230,7 @@ export function MaintenancePanel({ api, active = true, revision = 0, onAccount, 
         onSelectTask={taskId => changeQuery({ taskId })}
         onRun={id => void execute(id)}
         onShowLatest={showLatest}
+        onOpenWarmupConfig={api.getWarmupConfig ? () => setWarmupConfigOpen(true) : undefined}
       />
       <MaintenanceRecords
         compact={compact}
@@ -240,6 +258,24 @@ export function MaintenancePanel({ api, active = true, revision = 0, onAccount, 
       />
     </div> : null}
 
-    {settingsOpen && overview ? <MaintenanceSettings tasks={overview.tasks} api={api} onClose={() => setSettingsOpen(false)} onSaved={() => void load(true)} /> : null}
+    {settingsOpen && overview ? (
+      <MaintenanceSettings
+        tasks={overview.tasks}
+        api={api}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={() => void load(true)}
+        onOpenWarmupConfig={api.getWarmupConfig ? () => setWarmupConfigOpen(true) : undefined}
+      />
+    ) : null}
+    {warmupConfigOpen ? (
+      <MaintenanceWarmupDialog
+        api={api}
+        onClose={() => setWarmupConfigOpen(false)}
+        onSaved={() => {
+          latestNotify.current?.(t('账号预热配置已保存'), 'ok')
+          void load(true)
+        }}
+      />
+    ) : null}
   </div>
 }

@@ -407,6 +407,7 @@ export function createAccountDirect(input: {
   authFileContent?: string
   authFileB64?: string
   authFileName?: string
+  bundlePassword?: string
 }): Promise<{
   account?: { id?: string; provider?: string }
   warning?: string

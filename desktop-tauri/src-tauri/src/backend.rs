@@ -68,11 +68,12 @@ use crate::state::AppState;
 
 /// 启动等待上限。
 ///
-/// 旧实现给 node 冷启动留了 12 秒；进程内服务器没有进程启动与模块加载开销，
-/// bind + 首次响应是毫秒级的，5 秒足够覆盖「系统繁忙/杀软扫描」这类抖动。
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
-const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
-const HEALTH_INTERVAL: Duration = Duration::from_millis(100);
+/// 进程内服务器正常 bind + 首次 /health 只需毫秒级，但冷启动并发拉起插件宿主、
+/// SQLite 维护或遇到杀软扫描时可能短暂拥塞；放宽到 15 秒（单次探活 3 秒），
+/// 避免系统繁忙时误判为「网关启动失败」。
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+const HEALTH_TIMEOUT: Duration = Duration::from_millis(3000);
+const HEALTH_INTERVAL: Duration = Duration::from_millis(120);
 
 /// 探测本机网关是否已就绪（只看能否拿到 /health 响应）。
 ///
@@ -759,6 +760,26 @@ pub fn shutdown(state: &AppState) {
 pub async fn shutdown_and_wait(state: &AppState) -> Result<(), String> {
     if crate::remote::remote() { return Ok(()); }
     lifecycle::shutdown_and_wait(&state.backend).await
+}
+
+pub fn is_closing(state: &AppState) -> bool {
+    if crate::remote::remote() { return false; }
+    lifecycle::is_closing(&state.backend)
+}
+
+pub fn is_draining_cutoff(state: &AppState) -> bool {
+    if crate::remote::remote() { return false; }
+    lifecycle::is_draining_cutoff(&state.backend)
+}
+
+pub fn pending_blockers(state: &AppState) -> Vec<&'static str> {
+    if crate::remote::remote() { return Vec::new(); }
+    lifecycle::pending_blockers(&state.backend)
+}
+
+pub fn trigger_force_cleanup(state: &AppState) {
+    if crate::remote::remote() { return; }
+    lifecycle::trigger_force_cleanup(&state.backend);
 }
 
 /// 只有本轮启动成功且未进入关闭时才返回端口；不以空句柄或旧健康检查推断状态。

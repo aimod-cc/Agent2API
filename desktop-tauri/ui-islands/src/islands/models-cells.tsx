@@ -9,7 +9,8 @@ import { bindingReasoningLevel, modelReasoning } from './models-reasoning'
 import { testBlockReason, type ModelTestTarget } from './model-test-dialog'
 import {
   BOOLEAN_KEYS, CAPABILITY_LABELS, capabilitiesOf, capabilityState, capabilityTip, capSourceOf,
-  exactTokens, formatTokens, normalizeOverrides, type CapabilityKey,
+  exactTokens, formatTokens, hasReasoningLevelsOverride, normalizeOverrides, reasoningLevelsMetaOf,
+  type CapabilityKey,
 } from './model-capability'
 import {
   formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, usePricingDisplay,
@@ -252,6 +253,9 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
     }) + tokenOriginSuffix(row)
 
     const isImage = row.kind === 'image'
+      || row.supports_image_generation === true
+      || row.supports_image_editing === true
+      || row.effectiveProtocol === 'images'
     const isEmbedding = row.kind === 'embedding' || row.supports_embeddings === true || row.effectiveProtocol === 'embeddings'
     const isRerank = row.kind === 'rerank' || row.supports_rerank === true || row.effectiveProtocol === 'rerank'
     const isDecision = row.kind === 'decision'
@@ -302,11 +306,21 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
             {BOOLEAN_KEYS.map(key => {
               const value = caps[key] ?? null
               const capState = capabilityState(value)
-              const overridden = overrides.includes(key)
+              const levelsOverridden = key === 'supportsReasoning' && hasReasoningLevelsOverride(row.capOverrides)
+              const overridden = overrides.includes(key) || levelsOverridden
               const source = capSourceOf(row, key)
+              let tip = capabilityTip(key, value, overrides.includes(key), source, row.toolCallingMode)
+              if (key === 'supportsReasoning') {
+                const meta = reasoningLevelsMetaOf(row)
+                if (meta.levels.length) {
+                  tip += t(' · 档位：{levels}', { levels: meta.levels.join(' / ') })
+                } else if (levelsOverridden) {
+                  tip += t(' · 已手动清空档位')
+                }
+              }
               return (
                 <span key={key} className={cn('cap-dot', capState, source === 'modelsdev' && 'filled', overridden && 'marked')}
-                  title={capabilityTip(key, value, overridden, source, row.toolCallingMode)}>
+                  title={tip}>
                   {CAP_ICON[key]}
                   {overridden ? <i className='cap-mark' /> : null}
                 </span>

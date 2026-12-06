@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 
 use super::context::{Context, Shared};
 pub(crate) use local_active::detect_active_accounts as detect_local_active_accounts;
+pub use local_active::detect_active_emails as detect_local_active_emails;
 pub use mcp::{run_mcp_stdio_bridge, INTERNAL_BRIDGE_ARG};
 pub(crate) use turn::AgyPool;
 

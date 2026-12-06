@@ -164,6 +164,8 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
         ("reasoningFixedLevel", "reasoning_fixed_effort"),
         ("reasoningBindingSupported", "reasoning_binding_supported"),
         ("reasoningSource", "reasoning_source"),
+        ("modelsDevCanonical", "models_dev_canonical"),
+        ("modelsDevLevelsProvider", "reasoning_levels_provider"),
     ] {
         if let Some(value) = model.get(source).filter(|value| !value.is_null()) {
             item.insert(target.to_string(), value.clone());

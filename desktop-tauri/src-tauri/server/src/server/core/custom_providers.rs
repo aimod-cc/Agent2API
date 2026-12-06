@@ -76,7 +76,7 @@ mod presets;
 /// 前置步骤（先有提供商，账号的外键才不悬空）。除此之外它不该被任何人触碰：
 /// 定义的手工增删改走 `create` / `update` / `remove`，不走导入。
 pub(crate) mod transfer;
-pub use bindings::{enrich_model, public_models};
+pub use bindings::{enrich_model, public_models, resolve as resolve_binding};
 
 use std::time::Duration;
 
@@ -113,6 +113,8 @@ pub const PROTOCOL_RESPONSES: &str = "responses";
 pub const PROTOCOL_ANTHROPIC: &str = "anthropic";
 /// 协议枚举：Google Gemini (`v1beta`)
 pub const PROTOCOL_GEMINI: &str = "gemini";
+/// 协议枚举：OpenAI Images（/v1/images/generations 与 /v1/images/edits）
+pub const PROTOCOL_IMAGES: &str = "images";
 /// 协议枚举：OpenAI Embeddings
 pub const PROTOCOL_EMBEDDINGS: &str = "embeddings";
 /// 协议枚举：Rerank（Cohere / Jina / SiliconFlow /v1/rerank）
@@ -128,6 +130,7 @@ pub const PROTOCOLS: &[&str] = &[
     PROTOCOL_RESPONSES,
     PROTOCOL_ANTHROPIC,
     PROTOCOL_GEMINI,
+    PROTOCOL_IMAGES,
     PROTOCOL_EMBEDDINGS,
     PROTOCOL_RERANK,
     PROTOCOL_DECISIONS,
@@ -234,16 +237,12 @@ const FETCH_MODELS_TIMEOUT_MS: u64 = 15_000;
 /// 丢弃的判据只有一条：**不是带非空 id 的对象**。其余字段（name / protocol /
 /// baseUrl / enabled）缺失时按各自默认值补齐（见 `item_of`），不在这里丢弃 ——
 /// 「能列出来但编辑时才报缺字段」比「静默消失」好定位。
-fn read_items() -> Vec<Value> {
-    let raw = config::current();
-    let items = raw
-        .raw()
-        .get(KEY_CUSTOM_PROVIDERS)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+pub(crate) fn parse_items_from_raw(raw: &Map<String, Value>) -> Vec<Value> {
+    let Some(items) = raw.get(KEY_CUSTOM_PROVIDERS).and_then(Value::as_array) else {
+        return Vec::new();
+    };
     let mut items: Vec<Value> = items
-        .into_iter()
+        .iter()
         .filter_map(|item| {
             let object = item.as_object()?;
             let id = object.get("id").and_then(Value::as_str)?.trim();
@@ -260,6 +259,14 @@ fn read_items() -> Vec<Value> {
         item.get("createdAt").and_then(Value::as_i64).unwrap_or(0)
     });
     items
+}
+
+pub(crate) fn shared_list() -> std::sync::Arc<Vec<Value>> {
+    config::custom_providers_snapshot()
+}
+
+fn read_items() -> Vec<Value> {
+    (*shared_list()).clone()
 }
 
 /// 一条存储条目 → 对外形态：补齐缺失的默认字段，**只有契约里的八个键**。
@@ -712,8 +719,8 @@ pub fn summary_json<F>(count: F) -> Vec<Value>
 where
     F: Fn(&str) -> usize,
 {
-    list()
-        .into_iter()
+    shared_list()
+        .iter()
         .filter_map(|item| {
             let id = item.get("id").and_then(Value::as_str)?;
             let label = item.get("name").and_then(Value::as_str).unwrap_or(id);
@@ -728,9 +735,10 @@ pub fn get(id: &str) -> Option<Value> {
     if id.is_empty() {
         return None;
     }
-    read_items()
-        .into_iter()
+    shared_list()
+        .iter()
         .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+        .cloned()
 }
 
 /// 这个 id 是不是**已注册的自定义提供商**。
@@ -744,27 +752,36 @@ pub fn get(id: &str) -> Option<Value> {
 /// 再决定走不走自定义通道）。
 pub fn is_custom_provider_id(id: &str) -> bool {
     let id = id.trim();
-    id.starts_with(ID_PREFIX) && get(id).is_some()
+    id.starts_with(ID_PREFIX)
+        && shared_list()
+            .iter()
+            .any(|item| item.get("id").and_then(Value::as_str) == Some(id))
 }
 
 /// 自定义提供商的展示名；不存在返回 None（调用方决定回退到什么）。
 pub fn label_of(id: &str) -> Option<String> {
-    get(id).and_then(|item| {
-        item.get("name")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    })
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    shared_list()
+        .iter()
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(|item| item.get("name").and_then(Value::as_str).map(str::to_string))
 }
 
 /// 自定义提供商的协议；不存在返回 None。
 ///
 /// 下一阶段转发的分派依据（三选一的协议翻译）；本阶段供管理 API 与排查使用。
 pub fn protocol_of(id: &str) -> Option<String> {
-    get(id).and_then(|item| {
-        item.get("protocol")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    })
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    shared_list()
+        .iter()
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(|item| item.get("protocol").and_then(Value::as_str).map(str::to_string))
 }
 
 /// 针对已知多协议混合提供商（如 OpenCode Go）及非对话专用模型命名，按模型 ID 推导默认推荐协议。
@@ -774,7 +791,10 @@ pub fn infer_preset_model_protocol(provider: &Value, model_id: &str) -> Option<&
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or(PROTOCOL_CHAT_COMPLETIONS);
-    if default_protocol != PROTOCOL_ANTHROPIC && default_protocol != PROTOCOL_GEMINI {
+    if default_protocol != PROTOCOL_ANTHROPIC
+        && default_protocol != PROTOCOL_GEMINI
+        && default_protocol != PROTOCOL_IMAGES
+    {
         if let Some(decision_proto) =
             crate::server::core::providers::decisions::inferred_decision_protocol(provider, model_id)
         {
@@ -803,7 +823,10 @@ pub fn infer_preset_model_protocol(provider: &Value, model_id: &str) -> Option<&
             return Some(PROTOCOL_RESPONSES);
         }
     }
-    if default_protocol != PROTOCOL_ANTHROPIC && default_protocol != PROTOCOL_GEMINI {
+    if default_protocol != PROTOCOL_ANTHROPIC
+        && default_protocol != PROTOCOL_GEMINI
+        && default_protocol != PROTOCOL_IMAGES
+    {
         if crate::server::core::providers::rerank::looks_like_rerank_model(model_id) {
             return Some(PROTOCOL_RERANK);
         }
@@ -851,7 +874,14 @@ pub fn effective_protocol_of_provider(provider: &Value, requested_model: Option<
 
 /// 按提供商 ID 与请求模型解析实际生效协议；提供商不存在返回 None。
 pub fn effective_protocol_for(id: &str, requested_model: Option<&str>) -> Option<String> {
-    get(id).map(|provider| effective_protocol_of_provider(&provider, requested_model))
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    shared_list()
+        .iter()
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+        .map(|provider| effective_protocol_of_provider(provider, requested_model))
 }
 
 /// 新建一个自定义提供商：`{name, protocol, baseUrl}` → 落盘后的完整条目。
@@ -1133,7 +1163,8 @@ pub fn set_models(id: &str, models: Value, mappings: Value) -> Result<Value, Gat
 pub fn carriers_of_model(name: &str) -> Vec<String> {
     let name = name.trim();
     if name.is_empty() { return Vec::new(); }
-    read_items().into_iter()
+    shared_list()
+        .iter()
         .filter(|provider| bindings::resolve(provider, name).is_some())
         .filter_map(|provider| provider.get("id").and_then(Value::as_str).map(str::to_string))
         .collect()
@@ -1466,12 +1497,12 @@ fn validate_capabilities(value: Option<&Value>, position: usize) -> Result<Optio
         return Err(format!("models 第 {position} 项的 capabilities 必须是对象"));
     };
     for (key, item) in object {
-        if !capability::KEYS.contains(&key.as_str()) {
+        if !capability::is_override_key(key) {
             return Err(format!("models 第 {position} 项的能力字段不存在: {key}"));
         }
         if capability::normalize_value(key, item).is_none() {
             return Err(format!(
-                "models 第 {position} 项的能力字段 {key} 取值非法（token 键要 1~1 亿的正整数，能力开关要布尔）"
+                "models 第 {position} 项的能力字段 {key} 取值非法（token 键要 1~1 亿的正整数，能力开关要布尔，reasoningLevels 要合法档位字符串数组）"
             ));
         }
     }

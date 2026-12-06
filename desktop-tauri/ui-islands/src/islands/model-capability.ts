@@ -19,14 +19,16 @@
 
 import { t } from '../i18n'
 import {
-  CAPABILITY_KEYS, isTokenKey, normalizeCapabilities, normalizeCapability,
+  CAPABILITY_KEYS, hasReasoningLevelsOverride, isTokenKey, normalizeCapabilities, normalizeCapability,
   type Capabilities, type CapabilityKey, type CapabilitySource,
 } from '../../../ui-shared/model-capability'
 
 export {
-  BOOLEAN_KEYS, CAPABILITY_KEYS, MAX_TOKEN_VALUE, TOKEN_KEYS, capSourceOf,
-  isTokenKey, normalizeCapabilities, normalizeCapability, normalizeOverrides,
-  type Capabilities, type CapabilityKey, type CapabilitySource,
+  BOOLEAN_KEYS, CAPABILITY_KEYS, MAX_REASONING_LEVELS, MAX_REASONING_LEVEL_CHARS, MAX_TOKEN_VALUE,
+  REASONING_LEVELS_KEY, STANDARD_REASONING_LEVELS, TOKEN_KEYS, capSourceOf, hasReasoningLevelsOverride,
+  isTokenKey, normalizeCapabilities, normalizeCapability, normalizeOverrides, normalizeReasoningLevel,
+  normalizeReasoningLevels, type Capabilities, type CapabilityKey, type CapabilityOverrideKey,
+  type CapabilityPatchValue, type CapabilitySource,
 } from '../../../ui-shared/model-capability'
 
 /** 弹窗字段与表格 tooltip 用的完整文案 */
@@ -101,33 +103,79 @@ export function capabilityState(value: unknown): CapabilityState {
  * 缺失（没有这个键）时返回 `null`：调用方据此**不显示**这一行，而不是显示一个
  * 空的档位表 —— 「上游没声明」与「一档都没有」对用户是两件事。
  */
-export function reasoningLevelsOf(
+export type ReasoningLevelsMeta = {
+  levels: string[]
+  declared: boolean
+  defaultLevel: string
+  fixedLevel: string
+  source: string
+  canonical: string
+  levelsProvider: string
+  overridden: boolean
+}
+
+export function reasoningLevelsMetaOf(
   model: {
     reasoningLevels?: unknown; reasoningDefaultLevel?: unknown
     reasoningFixedLevel?: unknown; reasoningSource?: unknown
+    modelsDevCanonical?: unknown; modelsDevLevelsProvider?: unknown
+    capOverrides?: unknown
     supportsReasoning?: unknown; capabilities?: unknown
   } | null | undefined,
-): { levels: string[]; defaultLevel: string; fixedLevel: string; source: string } | null {
+): ReasoningLevelsMeta {
   const raw = model?.reasoningLevels
-  if (!Array.isArray(raw)) return null
-  const levels = raw.filter(
-    (level): level is string => typeof level === 'string' && level.trim() !== '',
-  )
-  if (!levels.length) return null
-  const source = typeof model?.reasoningSource === 'string' ? model.reasoningSource : ''
+  const levels = Array.isArray(raw)
+    ? raw.filter((level): level is string => typeof level === 'string' && level.trim() !== '')
+      .map(level => level.trim())
+    : []
+  const source = typeof model?.reasoningSource === 'string' ? model.reasoningSource.trim() : ''
+  const canonical = typeof model?.modelsDevCanonical === 'string' ? model.modelsDevCanonical.trim() : ''
+  const levelsProvider = typeof model?.modelsDevLevelsProvider === 'string' ? model.modelsDevLevelsProvider.trim() : ''
+  const overridden = hasReasoningLevelsOverride(model?.capOverrides)
   const caps = model?.capabilities && typeof model.capabilities === 'object'
     ? model.capabilities as { supportsReasoning?: unknown } : null
   const supports = typeof caps?.supportsReasoning === 'boolean'
     ? caps.supportsReasoning
     : typeof model?.supportsReasoning === 'boolean' ? model.supportsReasoning : null
-  if (supports === false && source !== 'upstream') return null
+  const effectiveLevels = supports === false && source !== 'upstream' ? [] : levels
   const preset = model?.reasoningDefaultLevel
   const fixed = model?.reasoningFixedLevel
   return {
-    levels, defaultLevel: typeof preset === 'string' ? preset.trim() : '',
+    levels: effectiveLevels,
+    declared: Array.isArray(raw) || Boolean(typeof fixed === 'string' && fixed.trim()),
+    defaultLevel: typeof preset === 'string' ? preset.trim() : '',
     fixedLevel: typeof fixed === 'string' ? fixed.trim() : '',
     source,
+    canonical,
+    levelsProvider,
+    overridden,
   }
+}
+
+export function reasoningLevelsOf(
+  model: {
+    reasoningLevels?: unknown; reasoningDefaultLevel?: unknown
+    reasoningFixedLevel?: unknown; reasoningSource?: unknown
+    modelsDevCanonical?: unknown; modelsDevLevelsProvider?: unknown
+    capOverrides?: unknown
+    supportsReasoning?: unknown; capabilities?: unknown
+  } | null | undefined,
+): { levels: string[]; defaultLevel: string; fixedLevel: string; source: string; canonical: string; levelsProvider: string } | null {
+  const meta = reasoningLevelsMetaOf(model)
+  if (!meta.levels.length) return null
+  return {
+    levels: meta.levels,
+    defaultLevel: meta.defaultLevel,
+    fixedLevel: meta.fixedLevel,
+    source: meta.source,
+    canonical: meta.canonical,
+    levelsProvider: meta.levelsProvider,
+  }
+}
+
+export function modelsDevOriginLabel(canonical: string, levelsProvider: string): string {
+  if (canonical && levelsProvider) return `${canonical} · ${levelsProvider}`
+  return canonical || levelsProvider
 }
 
 /** 单键的 tooltip 文案（表格里四枚徽章与数值列共用） */

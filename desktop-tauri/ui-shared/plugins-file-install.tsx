@@ -393,7 +393,7 @@ export function usePluginFileInstall({
             if (operation.error) throw new Error(pluginInstallFailure(operation, t))
             if (!operation.done && !operation.hostError) throw new Error(t('插件安装未完成'))
             let state: PluginsPayload
-            try { state = await request('GET', '/api/plugins') }
+            try { state = await request('GET', '/api/plugins?scope=installed&icons=url') }
             catch { throw new PluginOperationUnconfirmed(t('插件已安装，但读取状态失败，请刷新后查看结果')) }
             result = { ...state, pack: operation.result?.pack, hostError: operation.hostError, installNotice: operation.result?.installNotice }
           } else {

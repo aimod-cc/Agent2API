@@ -30,13 +30,30 @@ fn number(value: &Value) -> Option<f64> {
 fn credit_expiry_facts(usage: &Value) -> (Vec<i64>, bool) {
     let mut expiries = Vec::new();
     let mut declared = false;
-    for pack in usage.get("credits").and_then(Value::as_array).into_iter().flatten() {
+    let packs = usage
+        .get("credits")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty())
+        .or_else(|| usage.get("packages").and_then(Value::as_array));
+    for pack in packs.into_iter().flatten() {
         if ["snapshot", "record", "daily", "unlimited"].iter().any(|key| pack.get(key).and_then(Value::as_bool) == Some(true)) {
             continue;
         }
-        let Some(expiry) = pack.get("expireAt").and_then(number).filter(|value| *value > 0.0) else { continue; };
+        let Some(expiry) = pack
+            .get("expireAt")
+            .or_else(|| pack.get("expiresAt"))
+            .and_then(number)
+            .filter(|value| *value > 0.0)
+        else { continue; };
         declared = true;
-        if pack.get("remain").and_then(number).is_some_and(|remain| remain <= 0.0) { continue; }
+        if pack
+            .get("remain")
+            .or_else(|| pack.get("remaining"))
+            .and_then(number)
+            .is_some_and(|remain| remain <= 0.0)
+        {
+            continue;
+        }
         expiries.push(expiry as i64);
     }
     for source in usage.get("quotaSources").and_then(Value::as_array).into_iter().flatten() {

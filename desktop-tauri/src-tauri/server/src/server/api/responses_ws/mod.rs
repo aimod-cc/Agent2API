@@ -81,6 +81,11 @@ pub(crate) async fn responses_ws(
             return (StatusCode::UPGRADE_REQUIRED, "需要 WebSocket 升级请求").into_response();
         }
     };
+    if state.panel_events_stop.is_cancelled() {
+        return GatewayError::with_status(503, "网关正在关闭，请稍后重试")
+            .with_code("gateway_shutting_down")
+            .payload_response();
+    }
     let conn_ticket = match capacity::try_acquire(Class::Network, "responses-ws") {
         Ok(ticket) => ticket,
         Err(error) => {
@@ -107,9 +112,20 @@ async fn serve(socket: WebSocket, state: ServerState, headers: HeaderMap, _conn_
 
     loop {
         let text = if let Some(queued) = pending.pop_front() {
+            if state.panel_events_stop.is_cancelled() {
+                break;
+            }
             queued
         } else {
-            match next_idle_message(&mut sink, &mut rx, &mut ping_interval, idle_deadline).await {
+            match next_idle_message(
+                &mut sink,
+                &mut rx,
+                &mut ping_interval,
+                idle_deadline,
+                &state.panel_events_stop,
+            )
+            .await
+            {
                 Some(text) => text,
                 None => break,
             }
@@ -136,15 +152,24 @@ async fn serve(socket: WebSocket, state: ServerState, headers: HeaderMap, _conn_
     let _ = sink.close().await;
 }
 
-/// 空闲等待下一条客户端业务文本消息；期间处理心跳 Ping 与空闲超时。
+/// 空闲等待下一条客户端业务文本消息；期间处理心跳 Ping、停机通知与空闲超时。
 async fn next_idle_message(
     sink: &mut WsSink,
     rx: &mut WsRx,
     ping_interval: &mut tokio::time::Interval,
     idle_deadline: tokio::time::Instant,
+    stopping: &tokio_util::sync::CancellationToken,
 ) -> Option<String> {
     loop {
+        if stopping.is_cancelled() {
+            return None;
+        }
         tokio::select! {
+            biased;
+            _ = stopping.cancelled() => {
+                logging::verbose("[ResponsesWS]", "收到停机信号，主动关闭空闲连接");
+                return None;
+            }
             _ = tokio::time::sleep_until(idle_deadline) => {
                 logging::verbose("[ResponsesWS]", "连接空闲超时，主动关闭");
                 return None;

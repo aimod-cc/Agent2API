@@ -111,6 +111,9 @@ fn snapshot_from_state(channels: crate::server::config::UpdateChannels, state: &
                 if let Some(Value::String(name)) = object.get_mut("name") {
                     *name = super::pack_view::display_name(name).to_string();
                 }
+                if let Some(Value::String(icon)) = object.get_mut("icon") {
+                    *icon = super::icon_store::shrink_data_uri(icon);
+                }
             }
         }
         items.sort_by(|left, right| left["order"].as_u64().unwrap_or(100).cmp(&right["order"].as_u64().unwrap_or(100))
@@ -300,6 +303,10 @@ async fn fetch_catalog(channels: crate::server::config::UpdateChannels) -> Resul
             .cloned()
             .unwrap_or_else(|| Value::Null);
         let icon = icons.remove(id).unwrap_or(icon);
+        let icon = match icon {
+            Value::String(raw) => Value::String(super::icon_store::shrink_data_uri(&raw)),
+            other => other,
+        };
         let downloads = entry["downloads"].as_u64().unwrap_or(0);
         let mut value = json!({
             "id": id, "name": super::pack_view::display_name(text("name")), "description": text("description"),

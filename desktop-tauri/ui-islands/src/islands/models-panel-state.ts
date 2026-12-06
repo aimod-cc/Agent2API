@@ -86,7 +86,7 @@ export type SharedWindow = {
     removeCustomModel(provider: string, id: string): Promise<ManageView | null | undefined>
     /** 能力位覆盖（只服务内置家；自定义家走 wbModelsCustom.setCapabilities） */
     setModelCapabilities(
-      provider: string, id: string, patch: Record<string, number | boolean | null>,
+      provider: string, id: string, patch: Record<string, import('./model-capability').CapabilityPatchValue>,
     ): Promise<ManageView | null | undefined>
   }
   wbApp?: {
@@ -827,7 +827,7 @@ export async function writeRemoveModel(provider: string, id: string): Promise<un
 export async function writeCapabilities(
   provider: string,
   id: string,
-  capabilities: Record<string, number | boolean | null>,
+  capabilities: Record<string, import('./model-capability').CapabilityPatchValue>,
 ): Promise<unknown> {
   if (customSource.isCustom(provider)) return customSource.setCapabilities(provider, id, capabilities)
   const api = shared().workbuddyDesktop

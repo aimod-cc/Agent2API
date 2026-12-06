@@ -76,6 +76,7 @@ const FALLBACK_PROTOCOLS = [
   { value: 'responses', label: 'OpenAI - Responses' },
   { value: 'anthropic', label: 'Anthropic - Messages' },
   { value: 'gemini', label: 'Google - Gemini' },
+  { value: 'images', label: 'OpenAI - Images (/images/generations)' },
   { value: 'embeddings', label: 'OpenAI - Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)' },
   { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
@@ -129,8 +130,8 @@ function detectTrailingEndpoint(baseUrl: string, protocol: string): string | nul
     }
     return null
   }
-  if (/\/(?:chat\/completions|responses|messages|embeddings|rerank|decisions|systemone)$/i.test(trimmed)) {
-    return trimmed.replace(/\/(?:chat\/completions|responses|messages|embeddings|rerank|decisions|systemone)$/i, '')
+  if (/\/(?:chat\/completions|responses|messages|images\/generations|images\/edits|embeddings|rerank|decisions|systemone)$/i.test(trimmed)) {
+    return trimmed.replace(/\/(?:chat\/completions|responses|messages|images\/generations|images\/edits|embeddings|rerank|decisions|systemone)$/i, '')
   }
   return null
 }

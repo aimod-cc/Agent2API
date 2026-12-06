@@ -219,6 +219,94 @@ pub fn store_snapshot_with_catalog_and_states(
     (store_items, updates)
 }
 
+/// 基于外部传入的商店条目（如远端服务器已拉取的 `store` 列表）与本机已装采集插件列表，
+/// 重新计算每个商店项的本机安装/更新标记，以及本机待更新清单。
+pub fn compute_collector_updates(
+    installed: &[InstalledCollectorPack],
+    remote_store_items: &[Value],
+) -> (Vec<Value>, Vec<Value>) {
+    let mut store_items = Vec::with_capacity(remote_store_items.len());
+    for raw in remote_store_items {
+        let Some(obj) = raw.as_object() else { continue };
+        let id = obj.get("id").and_then(Value::as_str).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let source_kind = obj
+            .get("sourceKind")
+            .and_then(Value::as_str)
+            .unwrap_or("official");
+        let source_id = obj.get("sourceId").and_then(Value::as_str);
+        let remote_ver = obj.get("version").and_then(Value::as_str).unwrap_or("");
+        let has_asset = obj.get("asset").is_some_and(|v| !v.is_null());
+        let installed_pack = installed.iter().find(|p| p.id == id);
+        let same_source =
+            installed_pack.is_some_and(|pack| match (pack.effective_source(), source_kind) {
+                (PackInstallSource::Official, "official") => true,
+                (PackInstallSource::CommunityWasm { repository }, "community_wasm") => obj
+                    .get("repository")
+                    .and_then(Value::as_str)
+                    .is_some_and(|repo| repo.eq_ignore_ascii_case(&repository)),
+                (PackInstallSource::CustomSource { source_id: sid, .. }, "custom_source") => {
+                    source_id == Some(sid.as_str())
+                }
+                _ => false,
+            });
+        let updatable = same_source
+            && !remote_ver.is_empty()
+            && has_asset
+            && installed_pack
+                .is_some_and(|pack| compare_versions(remote_ver, &pack.version) == Some(1));
+        let mut item = obj.clone();
+        item.insert("installed".to_string(), Value::Bool(installed_pack.is_some()));
+        item.insert("updatable".to_string(), Value::Bool(updatable));
+        store_items.push(Value::Object(item));
+    }
+
+    let mut updates = Vec::new();
+    for pack in installed {
+        let matched = match pack.effective_source() {
+            PackInstallSource::Official => store_items
+                .iter()
+                .find(|entry| entry["id"] == pack.id && entry["sourceKind"] == "official"),
+            PackInstallSource::CommunityWasm { repository } => store_items.iter().find(|entry| {
+                entry["id"] == pack.id
+                    && entry["sourceKind"] == "community_wasm"
+                    && entry["repository"]
+                        .as_str()
+                        .is_some_and(|repo| repo.eq_ignore_ascii_case(&repository))
+            }),
+            PackInstallSource::CustomSource { source_id, .. } => store_items.iter().find(|entry| {
+                entry["id"] == pack.id
+                    && entry["sourceKind"] == "custom_source"
+                    && entry["sourceId"].as_str() == Some(source_id.as_str())
+            }),
+            PackInstallSource::GithubRepo { .. } | PackInstallSource::Local => None,
+        };
+        let Some(item) = matched else { continue };
+        let Some(remote_ver) = item["version"].as_str() else { continue };
+        if item["asset"].is_null() || compare_versions(remote_ver, &pack.version) != Some(1) {
+            continue;
+        }
+        updates.push(json!({
+            "id": pack.id,
+            "current": pack.version,
+            "latest": remote_ver,
+            "notes": item["notes"],
+            "page": item["page"],
+            "publishedAt": item["publishedAt"],
+            "prerelease": item["prerelease"],
+            "asset": item["asset"],
+            "sourceKind": item["sourceKind"],
+            "sourceId": item["sourceId"],
+            "sourceName": item["sourceName"],
+            "repository": item["repository"],
+        }));
+    }
+
+    (store_items, updates)
+}
+
 pub fn updatable_count_with_catalog(snap: &Value) -> usize {
     let states = task_state::read_all().unwrap_or_default();
     updatable_count_with_catalog_and_states(snap, &states)
@@ -274,6 +362,48 @@ pub async fn install_from_store(pack_id: &str) -> Result<InstalledCollectorPack,
             true,
         )?;
         prepared.with_source_info(PackInstallSource::Official).install()
+    })
+    .await
+    .map_err(|err| format!("安装本机采集插件中断：{err}"))?
+}
+
+/// 根据商店条目（如远端服务器提供的官方条目）直接下载、验签并安装到本机目录（可选是否同步本机 DB 设置）。
+pub async fn install_official_from_store_item(
+    entry: &Value,
+    sync_db: bool,
+) -> Result<InstalledCollectorPack, String> {
+    let pack_id = entry["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "缺少插件标识 id".to_string())?;
+    let source_kind = entry["sourceKind"].as_str().unwrap_or("official");
+    if source_kind != "official" {
+        return Err("仅支持通过此入口安装官方签名采集插件".to_string());
+    }
+    let asset = entry.get("asset").filter(|v| v.is_object()).ok_or_else(|| {
+        "该本机采集插件暂无可下载的发布包".to_string()
+    })?;
+    let url = asset["url"]
+        .as_str()
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| "插件下载地址缺失".to_string())?;
+    let expected_size = asset["size"].as_u64().unwrap_or(0);
+    let expected_sha256 = asset["sha256"].as_str().map(str::to_string);
+    let expected_ver = entry["version"].as_str().map(str::to_string);
+
+    let bytes = download_zip_bytes(url, expected_size, expected_sha256.as_deref()).await?;
+    let pack_id_owned = pack_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        let prepared = manifest::prepare_zip_bytes(
+            &bytes,
+            Some(&pack_id_owned),
+            expected_ver.as_deref(),
+            true,
+        )?;
+        prepared
+            .with_source_info(PackInstallSource::Official)
+            .install_with_db_sync(sync_db)
     })
     .await
     .map_err(|err| format!("安装本机采集插件中断：{err}"))?

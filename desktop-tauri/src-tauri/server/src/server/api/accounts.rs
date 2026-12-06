@@ -672,6 +672,9 @@ pub async fn add_account(state: &ServerState, body: &Bytes) -> Response {
     if crate::server::core::providers::availability::is_suspended(provider) {
         return management_error(503, "该提供商已暂停接入，暂不支持添加账号；已有数据保留");
     }
+    if let Some(response) = super::zcode_switch_import::maybe_handle_zcode_post(state, provider, &payload, import_name).await {
+        return response;
+    }
     // ── 「文件导入」三字段（均为可选；文件导入契约）─────────────
     // 用户在界面上**手选**桌面客户端的凭证文件时，前端把文件内容放进这些字段：
     //   - `authFileContent`：文件文本内容（JSON 类文件，前端已读过整个文件）；

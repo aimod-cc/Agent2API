@@ -8,6 +8,7 @@ import { PluginSettingsDialog, type PluginSettingsPaneId } from './plugins-setti
 import { PluginInstallHistory, storeSourceLabel } from './plugins-cards'
 import { api, bridge, errorMessage, pluginDescription, pluginName } from './plugins-shared'
 import { UnifiedPluginInstallDialog, type PluginFileInstallModel, type UnifiedInstallTab } from './plugins-file-install'
+import type { UnifiedInstallTarget } from '../../../ui-shared/plugins-unified-install'
 import { PluginDetailsDialog, PluginOriginsList, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
 import { PluginInstallButton } from '../../../ui-shared/plugins-store'
 import { PluginBatchDialog } from '../../../ui-shared/plugins-batch-view'
@@ -20,6 +21,7 @@ import type { HiddenAccountProvider, ScriptOperation } from '../../../ui-shared/
 import type { PackSummary, PluginMutation, PluginOperation, PluginUpdate, PluginsPayload, StorePlugin } from './plugins-types'
 import { PluginDiagnostics } from './plugins-page-tools'
 import { openExternal } from './update-shared'
+import { resolvePluginIconSrc } from '../../../ui-shared/provider-icons'
 import { t } from '../i18n'
 
 type MissingPluginsState = {
@@ -40,6 +42,10 @@ export function PluginsPageDialogs({
   fileInstall,
   installTab,
   installTabRequest,
+  installTarget,
+  onInstallTargetChange,
+  remoteServerName,
+  installRequest,
   onStartedThirdParty,
   onTaskPluginInstalled,
   onCollectorInstalled,
@@ -72,6 +78,7 @@ export function PluginsPageDialogs({
   onSetConfirmRemove,
   scriptDialogs,
   thirdPartyDialogs,
+  resolveIcon,
   onForceLoad,
   onSynchronize,
   onSetPayload,
@@ -88,6 +95,10 @@ export function PluginsPageDialogs({
   fileInstall: PluginFileInstallModel
   installTab: UnifiedInstallTab
   installTabRequest: number
+  installTarget?: UnifiedInstallTarget
+  onInstallTargetChange?: (next: UnifiedInstallTarget) => void
+  remoteServerName?: string
+  installRequest?: PluginRequest
   onStartedThirdParty: (operation: PluginOperation) => void
   onTaskPluginInstalled: () => Promise<void> | void
   onCollectorInstalled: () => Promise<void> | void
@@ -120,6 +131,7 @@ export function PluginsPageDialogs({
   onSetConfirmRemove: (next: PackSummary | null) => void
   scriptDialogs: React.ReactNode
   thirdPartyDialogs: React.ReactNode
+  resolveIcon: (path: string) => string
   onForceLoad: () => Promise<void>
   onSynchronize: (result: PluginMutation) => Promise<void>
   onSetPayload: React.Dispatch<React.SetStateAction<PluginsPayload | null>>
@@ -131,9 +143,12 @@ export function PluginsPageDialogs({
       fileModel={fileInstall}
       initialTab={installTab}
       tabRequest={installTabRequest}
+      installTarget={installTarget}
+      onInstallTargetChange={onInstallTargetChange}
+      remoteServerName={remoteServerName}
       maxPackBytes={maxPackBytes}
-      request={api}
-      scripts={payload?.scripts}
+      request={installRequest || api}
+      scripts={installTarget === 'client' ? null : payload?.scripts}
       disabled={locked}
       onStartedThirdParty={onStartedThirdParty}
       onTaskPluginInstalled={onTaskPluginInstalled}
@@ -144,7 +159,7 @@ export function PluginsPageDialogs({
       onOpenLocalDirect={() => {
         fileInstall.close()
         bridge().wbApp?.showPage?.('agent')
-        window.wbAgentPanel?.openLocalDirect?.()
+        window.wbAgentPanel?.openLocalDirect?.(installTarget === 'client' ? 'client' : 'server')
       }}
       onOpenExternal={openExternal}
       t={t}
@@ -168,7 +183,7 @@ export function PluginsPageDialogs({
             if (finalOp.error || finalOp.stage === 'failed') throw new Error(finalOp.error || t('插件操作失败'))
           }
           refreshPluginStartup()
-          const next = await api<PluginsPayload>('GET', '/api/plugins')
+          const next = await api<PluginsPayload>('GET', '/api/plugins?scope=installed&icons=url')
           onUpdateRevision(typeof next.revision === 'string' ? next.revision : '')
           onSetPayload(next)
           await onSynchronize(next)
@@ -208,7 +223,7 @@ export function PluginsPageDialogs({
         version={detailsItem.version}
         sourceLabel={storeSourceLabel(detailsItem)}
         downloads={detailsItem.downloads}
-        icon={detailsItem.icon}
+        icon={resolvePluginIconSrc(detailsItem.icon, resolveIcon)}
         artwork={detailsItem.id === 'agent2api-web-providers' ? 'web' : 'providers'}
         t={t}
         onClose={onCloseDetails}
@@ -239,7 +254,7 @@ export function PluginsPageDialogs({
           const showHistory = Boolean(historyOp && !historyOp.active && (historyOp.done || historyOp.stage === 'failed' || historyOp.error || historyOp.hostError))
           if (!notePreview && !showHistory) return undefined
           return (
-            <div className='divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
+            <div className='shrink-0 divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
               {notePreview ? (
                 <div className='flex flex-col gap-1.5 px-3.5 py-3'>
                   <div className='text-[13px] font-semibold text-foreground'>
@@ -289,6 +304,7 @@ export function PluginsPageDialogs({
         operation={settingsOperation}
         disabled={locked || settingsOperation?.active === true}
         checking={checking}
+        resolveIcon={resolveIcon}
         onClose={onClosePackSettings}
         onEnabled={enabled => void onMutation(`enable:${settingsPack.id}`, '/api/plugins/enable', { id: settingsPack.id, enabled })}
         onProvider={(provider, enabled) => void onMutation(`provider:${provider.id}`, '/api/plugins/provider', {

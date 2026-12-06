@@ -121,6 +121,7 @@ function protocolLabel(protocol?: string): string {
   if (protocol === 'anthropic') return 'Anthropic'
   if (protocol === 'gemini') return 'Gemini'
   if (protocol === 'responses') return 'Responses'
+  if (protocol === 'images') return 'Images'
   if (protocol === 'embeddings') return 'Embeddings'
   if (protocol === 'rerank') return 'Rerank'
   if (protocol === 'decisions') return 'Decisions'

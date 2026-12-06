@@ -111,6 +111,7 @@ import {
   saveImageCompressField,
   saveModelsDev,
   saveQueueField,
+  saveRequestLogEnabled,
   saveRetentionField,
   saveDeveloperRoleCompat,
   saveReasoningCollapse,
@@ -155,6 +156,7 @@ import { clientIdentificationApi } from './settings-client-identification'
 // 侧边栏菜单面板（设置 → 显示）：显隐 / 顺序 / 分组。布局模型在
 // ui/sidebar-layout.js（经典脚本，主侧边栏渲染与这里共用同一份），见该文件的模块头
 import { SidebarPane } from './sidebar-pane'
+import { setAboutTab } from './about-tab-state'
 import { searchSettings, type SettingsSearchEntry } from './settings-search-index'
 import { SettingsSearchInput, SettingsSearchResults, scrollAndHighlightSetting } from './settings-search'
 import { t } from '../i18n'
@@ -1263,6 +1265,15 @@ function DataPane({ snap }: { snap: SettingsSnapshot }) {
           actions={<RefreshButton id='btn-retention-refresh' onClick={() => void refreshRetention()} />}
         />
         <CardContent className='panel-body'>
+          <div className='settings-switches'>
+            <SwitchRow
+              id='settings-retention-request-log-enabled'
+              label={t('记录请求日志明细（关闭后不写入逐条请求与正文，显著减少磁盘写入；按天报表、限流和 Key 用量仍正常统计）')}
+              checked={snap.retention.requestLogEnabled}
+              disabled={snap.retention.status !== 'ready' || snap.busy === 'retention'}
+              onCheckedChange={next => void saveRequestLogEnabled(next)}
+            />
+          </div>
           <div className='retention-list'>
             {RETENTION_FIELDS.map(field => (
               <NumberRow
@@ -1491,14 +1502,41 @@ function PasswordDialog({ password }: { password: { busy: boolean; error: string
  * 依赖 `category`：切到「网关」分类时重拉一次，用户刚装完插件切回来
  * 就能看到新面板。
  */
+let cachedAdminPanels: Set<string> | null = null
+let cachedAdminPanelsRev = ''
+let cachedAdminPanelsAt = 0
+
 function useAdminPanels(category: string): Set<string> {
-  const [panels, setPanels] = React.useState<Set<string>>(() => new Set())
+  const [panels, setPanels] = React.useState<Set<string>>(() => cachedAdminPanels ?? new Set())
   React.useEffect(() => {
+    const needRefresh = cachedAdminPanels === null
+      || category === 'gateway'
+      || Date.now() - cachedAdminPanelsAt >= 60_000
+    if (!needRefresh) return
     let cancelled = false
     void (async () => {
       try {
-        const data = await pluginsApi<{ adminPanels?: string[] }>('GET', '/api/plugins')
-        if (!cancelled && Array.isArray(data?.adminPanels)) setPanels(new Set(data.adminPanels))
+        const path = cachedAdminPanelsRev
+          ? `/api/plugins?scope=admin&rev=${encodeURIComponent(cachedAdminPanelsRev)}`
+          : '/api/plugins?scope=admin'
+        const data = await pluginsApi<{
+          unchanged?: boolean
+          revision?: string
+          adminPanels?: string[]
+        }>('GET', path)
+        if (typeof data?.revision === 'string' && data.revision) {
+          cachedAdminPanelsRev = data.revision
+        }
+        cachedAdminPanelsAt = Date.now()
+        if (data?.unchanged && cachedAdminPanels) {
+          if (!cancelled) setPanels(cachedAdminPanels)
+          return
+        }
+        if (Array.isArray(data?.adminPanels)) {
+          const next = new Set(data.adminPanels)
+          cachedAdminPanels = next
+          if (!cancelled) setPanels(next)
+        }
       } catch {
         // 读不到按「没有面板」处理：隐藏比画一个空面板好
       }
@@ -1587,6 +1625,7 @@ function SettingsPage() {
       openPluginDetailsForProvider(entry.pluginProvider)
       return
     }
+    if (entry.aboutTab) setAboutTab(entry.aboutTab)
     setPendingTarget(prev => ({ entry, seq: (prev?.seq ?? 0) + 1 }))
     selectCategory(entry.category)
     setMobileDetail(true)

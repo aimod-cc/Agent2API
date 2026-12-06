@@ -46,7 +46,7 @@ export function ScriptPluginSettings({ pack, recommended, disabled, error, initi
     settingsActions={<Button variant='destructive' size='sm' disabled={disabled} onClick={onRemove}>{t('卸载插件')}</Button>}
     settings={<>
       {/* 合并运行状态与版本信息为统一的平面分组 */}
-      <div className='divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
+      <div className='shrink-0 divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
         <div className='flex flex-col gap-2 px-3.5 py-3'>
           <Label htmlFor={`${prefix}-enabled`} className='justify-between text-[13px] font-semibold text-foreground'>
             {t('启用')}<Switch id={`${prefix}-enabled`} checked={pack.enabled} disabled={disabled} onCheckedChange={onEnabled} />

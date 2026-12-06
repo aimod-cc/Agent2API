@@ -36,6 +36,7 @@ mod compatibility;
 pub(crate) mod error_rules;
 mod errors;
 mod gemini_signatures;
+pub(crate) mod icon_store;
 mod install;
 pub(crate) use install::OFFICIAL_PUBKEYS;
 mod leased_stream;
@@ -93,7 +94,11 @@ pub use registry::{install as install_provider, installed_ids, lookup, lookup_re
 pub use registry::{serves as serves_provider};
 pub use rpc::{HostOptions, RpcAdapter};
 pub(crate) use rpc_cache::meta as model_catalog_meta;
-pub use management::{snapshot as management_snapshot, snapshot_with_packs as management_snapshot_with_packs};
+pub use management::{
+    provider_docs_snapshot,
+    snapshot as management_snapshot,
+    snapshot_with_packs as management_snapshot_with_packs,
+};
 pub(crate) use packages::prepare as prepare_pack;
 pub(crate) use compatibility::provider_error as provider_compatibility_error;
 pub(crate) use process::redact as redact_diagnostic;

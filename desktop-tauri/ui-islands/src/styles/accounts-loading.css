@@ -1,0 +1,351 @@
+/* 账号页加载骨架与顶缘进度条（方案 A：形态对齐骨架，零行高跳动） */
+
+:root {
+  --acct-skel-bg: oklch(0.935 0.004 264);
+  --acct-skel-bg-soft: oklch(0.955 0.003 264);
+  --acct-skel-shine: oklch(0.988 0.002 264);
+}
+
+:root[data-theme='dark'] {
+  --acct-skel-bg: oklch(0.285 0.006 286);
+  --acct-skel-bg-soft: oklch(0.25 0.005 286);
+  --acct-skel-shine: oklch(0.375 0.008 286);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] {
+    --acct-skel-bg: oklch(0.285 0.006 286);
+    --acct-skel-bg-soft: oklch(0.25 0.005 286);
+    --acct-skel-shine: oklch(0.375 0.008 286);
+  }
+}
+
+/* ─── 列表外层定位壳 + 紧贴粘性表头下缘的 2px 极细扫光进度条（零布局占用） ─── */
+.acct-loading-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.acct-loading-rail {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--acct-head-h, 31px);
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 6;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  opacity: 0;
+  transition: opacity 220ms ease;
+}
+
+.acct-loading-rail.is-active {
+  opacity: 1;
+}
+
+.acct-loading-rail.is-slow {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+}
+
+.acct-loading-beam {
+  position: absolute;
+  inset-block: 0;
+  width: 36%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--primary) 28%,
+    var(--primary) 72%,
+    transparent 100%
+  );
+  animation: acct-beam-slide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.acct-loading-rail.is-slow .acct-loading-beam {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--warn) 40%,
+    var(--warn) 65%,
+    transparent 100%
+  );
+  animation-duration: 2.1s;
+}
+
+/* ─── 批量栏内的轻柔同步态胶囊（替代逐行左列转圈） ─── */
+.acct-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--primary-bd);
+  background: var(--primary-soft);
+  color: var(--primary-fg);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: acct-fade-in 180ms ease-out;
+}
+
+.acct-sync-pill.is-slow {
+  border-color: var(--warn-bd);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.acct-sync-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: currentColor;
+  animation: acct-dot-breathe 1.3s ease-in-out infinite;
+}
+
+/* ─── 分组带中的极轻同步态（无转圈） ─── */
+.acct-grp-sync-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-3) 75%, transparent);
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ─── 行级骨架与落地淡入 ─── */
+.acct-row-loading td {
+  min-height: 47px;
+}
+
+.acct-row-loading .acct-name .name {
+  color: var(--text-2);
+  transition: color 200ms ease;
+}
+
+.acct-row-settled > td > * {
+  animation: acct-settle-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.acct-known-dim {
+  opacity: 0.48;
+  pointer-events: none;
+}
+
+/* ─── 形态对齐微光骨架基础单元 ─── */
+.acct-skel {
+  position: relative;
+  display: inline-block;
+  vertical-align: middle;
+  overflow: hidden;
+  border-radius: var(--r-xs);
+  background: var(--acct-skel-bg);
+}
+
+.acct-skel.is-soft {
+  background: var(--acct-skel-bg-soft);
+}
+
+.acct-skel.is-pill {
+  border-radius: 999px;
+}
+
+.acct-skel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--acct-skel-shine) 48%,
+    transparent 100%
+  );
+  animation: acct-shimmer 1.65s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation-delay: var(--acct-wave-delay, 0ms);
+}
+
+/* 逐列按真实控件几何形态对齐（max-width: 100% 适配列宽拖拽） */
+.acct-skel-check {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--acct-skel-bg-soft);
+}
+
+.acct-skel-line {
+  max-width: 100%;
+  height: 12px;
+  border-radius: 999px;
+}
+
+.acct-skel-line.is-tall {
+  height: 14px;
+}
+
+.acct-skel-proxy {
+  max-width: 100%;
+  height: 30px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.acct-skel-switch {
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+.acct-skel-limit {
+  width: 48px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+.acct-skel-expiry {
+  width: 44px;
+  max-width: 100%;
+  height: 12px;
+  border-radius: 999px;
+}
+
+.acct-skel-burn {
+  width: 56px;
+  max-width: 100%;
+  height: 14px;
+  border-radius: 999px;
+}
+
+.acct-skel-usage-shell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--surface-inset) 52%, transparent);
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+
+.acct-skel-usage-main {
+  min-width: 48px;
+  max-width: 100%;
+  height: 12px;
+  border-radius: 999px;
+}
+
+.acct-skel-usage-sub {
+  width: 34px;
+  flex: none;
+  height: 10px;
+  border-radius: 999px;
+}
+
+.acct-skel-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 100%;
+  width: 100%;
+}
+
+.acct-skel-btn {
+  height: 25px;
+  border-radius: var(--r-sm);
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+/* 局部拉取超时/失败的温和就地提示 */
+.acct-detail-err-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--warn-bd);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acct-detail-err-inline {
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ─── 移动端卡片化布局兼容：隐藏表头时进度条贴顶，骨架放开对齐 ─── */
+@media (max-width: 767px) {
+  .acct-loading-rail {
+    top: 0;
+  }
+
+  .acct-skel-actions {
+    justify-content: flex-start;
+  }
+
+  .acct-skel-proxy {
+    width: 100% !important;
+  }
+}
+
+@keyframes acct-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(120%); }
+}
+
+@keyframes acct-beam-slide {
+  0% { left: -36%; }
+  100% { left: 100%; }
+}
+
+@keyframes acct-settle-in {
+  0% { opacity: 0.25; }
+  100% { opacity: 1; }
+}
+
+@keyframes acct-fade-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+@keyframes acct-dot-breathe {
+  0%, 100% { opacity: 0.35; transform: scale(0.86); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .acct-skel::after,
+  .acct-loading-beam,
+  .acct-sync-dot,
+  .acct-row-settled > td > * {
+    animation: none !important;
+  }
+  .acct-loading-beam {
+    left: 0;
+    width: 100%;
+    opacity: 0.35;
+  }
+}

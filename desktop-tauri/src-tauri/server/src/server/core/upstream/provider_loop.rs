@@ -2145,7 +2145,7 @@ pub(super) async fn attempt_custom(
     // **即将发送**。`send_body` 对自定义 id 是零改写（它的模型名改写只认
     // modelRules），处理结果就是「提示词/脱敏后的客户端请求体」—— 自定义
     // 语义的改写（映射 alias → 真名、思考等级）在 forward 里做。
-    let native = if !ctx.embeddings && !ctx.rerank && ctx.decision.is_none() && super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
+    let native = if ctx.images.is_none() && !ctx.embeddings && !ctx.rerank && ctx.decision.is_none() && super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
     let send = match match native {
         Some(native) => super::native_payload::prepare(ctx, native, &provider_id, target.account.as_ref(), degraded),
         None => send_body(ctx, &provider_id, target.account.as_ref(), degraded).await,
@@ -2200,7 +2200,19 @@ pub(super) async fn attempt_custom(
         let direct_model = ctx.direct_model.as_ref().map(|_| model_of(ctx.body));
         let route_model = direct_model.as_deref()
             .or_else(|| ctx.routing.group.as_ref().map(|group| group.model.as_str()));
-        let attempt = if ctx.embeddings {
+        let attempt = if let Some(operation) = ctx.images {
+            custom_forward::forward_images(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                operation,
+                route_model,
+                proxy.clone(),
+                ctx.telemetry,
+            )
+            .await
+        } else if ctx.embeddings {
             custom_forward::forward_embeddings(
                 &service.store,
                 &provider_id,

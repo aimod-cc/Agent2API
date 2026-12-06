@@ -260,38 +260,8 @@ pub struct PackProviderSummary {
 /// 到几 MB，所以宁可不显示图标（回落字母），也不把列表拖慢。
 const ICON_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-/// 栅格图标超过此阈值且尺寸大于 [`ICON_MAX_EDGE`] 时在内存中缩放，避免把
-/// 几百 KB 的 512px 原图反复内联进 JSON。
-const ICON_SHRINK_THRESHOLD_BYTES: usize = 8 * 1024;
-/// 面板图标最大渲染尺寸为 44px（2x 屏 88px），96px 兼顾清晰度与体积。
-const ICON_MAX_EDGE: u32 = 96;
-
-/// 将过大的栅格图标在内存中按比例缩放到不超过 [`ICON_MAX_EDGE`]，仅在体积变小时采用。
 fn shrink_raster_icon(mime: &'static str, bytes: Vec<u8>) -> (&'static str, Vec<u8>) {
-    if mime == "image/svg+xml" || bytes.len() <= ICON_SHRINK_THRESHOLD_BYTES {
-        return (mime, bytes);
-    }
-    let Ok(image) = image::load_from_memory(&bytes) else {
-        return (mime, bytes);
-    };
-    if image.width() <= ICON_MAX_EDGE && image.height() <= ICON_MAX_EDGE {
-        return (mime, bytes);
-    }
-    let resized = image.resize(
-        ICON_MAX_EDGE,
-        ICON_MAX_EDGE,
-        image::imageops::FilterType::Lanczos3,
-    );
-    let mut out = Vec::new();
-    let mut cursor = std::io::Cursor::new(&mut out);
-    if resized.write_to(&mut cursor, image::ImageFormat::Png).is_ok()
-        && !out.is_empty()
-        && out.len() < bytes.len()
-    {
-        ("image/png", out)
-    } else {
-        (mime, bytes)
-    }
+    super::icon_store::shrink_raster_icon(mime, bytes)
 }
 
 /// 从版本目录里读出包图标，转成 data URI。

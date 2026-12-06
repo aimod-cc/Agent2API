@@ -798,9 +798,11 @@ impl RecordingStream {
     ) -> Self {
         context.is_stream = true;
         let terminal = if frames.is_empty() { None } else { Some(TerminalScan::new(frames)) };
-        // 响应侧采集与请求侧同一道闸：调试模式关着就不攒缓冲（零开销）——
+        // 响应侧采集与请求侧同一道闸：调试模式或请求明细记录关着就不攒缓冲（零开销）——
         // 这里定格一次，本请求的响应侧行为此后不再看开关（见 `RawCapture` 的说明）
-        let raw = RawCapture::new(crate::server::core::debug_traffic::enabled());
+        let raw = RawCapture::new(
+            crate::server::core::debug_traffic::enabled() && context.stats.request_log_enabled(),
+        );
         Self {
             inner: Some(inner),
             context: Some(context),

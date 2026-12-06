@@ -44,8 +44,10 @@ export type DocsSyncMeta = {
 }
 
 export type DocsApiResponse = {
-  bundle: DocsBundle
-  meta: DocsSyncMeta
+  unchanged?: boolean
+  revision?: string
+  bundle?: DocsBundle
+  meta?: DocsSyncMeta
   updated?: boolean
   message?: string
   error?: string

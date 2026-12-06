@@ -208,6 +208,10 @@ pub(super) fn retention_from(map: &Map<String, Value>) -> RetentionSettings {
             RETENTION_MAX_COUNT,
         ),
         daily_days: days_field(map, KEY_DAILY_RETENTION_DAYS, defaults.daily_days),
+        request_log_enabled: map
+            .get(KEY_REQUEST_LOG_ENABLED)
+            .and_then(Value::as_bool)
+            .unwrap_or(defaults.request_log_enabled),
     }
 }
 

@@ -460,6 +460,9 @@ export function CreditDetailButton({
     const isQueued = feedback.phase === 'queued'
     const hasDelta = feedback.flashOk && feedback.settlement?.outcome === 'updated'
       && feedback.settlement.delta !== null && feedback.settlement.delta !== 0
+    const fullTitle = feedback.lastSuccessAt
+      ? [title, t('上次成功查询：{time}', { time: formatTime(feedback.lastSuccessAt) })].filter(Boolean).join('\n')
+      : title
     return (
       <div
         className={cn(
@@ -478,17 +481,21 @@ export function CreditDetailButton({
               <button
                 type='button'
                 className='uq-pill-main'
-                title={title}
+                title={fullTitle}
                 aria-label={detailLabel}
               />
             }
           >
-            <span className={cn('uq-pill-val', kind)}>{children}</span>
-            <UsageDeltaChip feedback={feedback} />
-            {hasSumSoon && !hasDelta ? (
-              <span className={cn('uq-pill-soon', soonToday && 'is-today')}>{expiryText.badge}</span>
-            ) : null}
-            <UsageInlineRightStatus feedback={feedback} showCaret separator />
+            <span className='uq-pill-left'>
+              <span className={cn('uq-pill-val', kind)}>{children}</span>
+              <UsageDeltaChip feedback={feedback} />
+            </span>
+            <span className='uq-pill-right'>
+              {hasSumSoon && !hasDelta ? (
+                <span className={cn('uq-pill-soon', soonToday && 'is-today')}>{expiryText.badge}</span>
+              ) : null}
+              <UsageInlineRightStatus feedback={feedback} showCaret separator={false} />
+            </span>
             {hasSumSoon && visualSoonPercent !== null ? (
               <span className='uq-pill-soon-bar' aria-hidden='true'>
                 {safePercent !== null && safePercent > 0 ? (

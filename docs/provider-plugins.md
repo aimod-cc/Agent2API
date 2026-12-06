@@ -302,6 +302,17 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 
 每次调整插件协议、宿主能力或体积 / 资源上限，都在这里记录「变了什么、从哪个版本起生效、旧插件怎么办」。
 
+### 2026-12（3.6.2-beta.3 之后）：`desktop.launch.v1` 新增 Linux 仅切凭证支持与远程服务器切号
+
+- **变更内容**
+  - `wasm.json` 的 `desktop_launch.clients[]` 扩展支持 `"platform": "linux"`：要求 `"switch_only": true`，允许 `"identity": { "kind": "elf_executable" }`（校验可执行权限与 ELF 头）或 `"json_product"`，位置基准限 `home`（资源位置允许 `home` / `installation`），存储支持 `json_file` / `sqlite`（不支持 Windows 专属 `keyring`）。
+  - `desktop.launch.check` 与 `desktop.launch.prepare` 的上下文 `platform` 字段由固定 `"windows"` 改为动态传入当前客户端声明的平台（`"windows"` 或 `"linux"`）。
+  - 桌面端连接远程服务器时，支持直接选择切「本机」或切「远程服务器」（远端 Linux 非容器与 Windows 交互式桌面/前台形态均适用），并自动避开反代隔离进程（`--gemini_dir`）。
+- **生效版本**：主程序 `3.6.2-beta.3` 之后的发布版本，以及新增 Linux 客户端声明的插件包（如 `agent2api-wasm-antigravity` 的 `cli-linux`）。
+- **兼容性与迁移**
+  - **既有仅声明 Windows 客户端或未声明 `desktop.launch.v1` 的插件 100% 向后兼容**，无需任何改动。
+  - **新增 `"platform": "linux"` 的新版插件 + 旧版主程序**：旧版主程序的清单校验只允许 `"platform": "windows"`，安装或加载时会被拦截；请先升级主程序再更新插件。
+
 ### 2026-12（3.6.2-beta.2 之后）：新增官方 Antigravity 受控 ACP 宿主能力（`antigravity.acp.v1`）
 
 - **变更内容**

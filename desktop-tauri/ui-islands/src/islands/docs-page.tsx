@@ -76,8 +76,8 @@ function DocsPage() {
         size='xs'
         disabled={docs.loading || providers.loading}
         onClick={() => {
-          if (docs.error) void docs.load()
-          if (providers.error) void providers.load()
+          if (docs.error) void docs.load({ force: true })
+          if (providers.error) void providers.load({ force: true })
         }}
       >
         {t('重试')}

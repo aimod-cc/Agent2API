@@ -177,12 +177,19 @@ function costOf(entry, idOrCanonical) {
   }
 }
 
+const FRESH = process.argv.includes('--fresh')
+
 async function tryFetchOfficialMetadata() {
+  if (FRESH) return null
   for (const url of [CDN_METADATA_URL, API_METADATA_URL]) {
     try {
       const payload = await getJson(url)
       const list = payload?.models && typeof payload.models === 'object' ? Object.values(payload.models) : []
-      if (list.length > 0 && list.some((item) => item && typeof item === 'object' && item.cost)) {
+      if (
+        list.length > 0
+        && list.some((item) => item && typeof item === 'object' && item.cost)
+        && list.some((item) => item && typeof item === 'object' && typeof item.levelsProvider === 'string' && item.levelsProvider)
+      ) {
         return { url, payload }
       }
     } catch {
@@ -288,8 +295,57 @@ async function main() {
     }
     return 0
   }
+  const labLevelPriority = (canonical, pid) => {
+    if (isCodingPlanProvider(pid)) return 0
+    const lab = labOf(canonical)
+    if (!lab) return 0
+    const intlMatch =
+      (lab === 'zhipuai' && pid === 'zai')
+      || (lab === 'bytedance-seed' && pid === 'volcengine')
+      || (lab === 'huawei' && pid === 'huawei-maas')
+      || (lab === 'tencent' && pid === 'tencent-tokenhub')
+    if (intlMatch || (lab === pid && !isCnCatalogVariant(pid))) {
+      return 2
+    }
+    if (lab === pid || pid.startsWith(`${lab}-`)) {
+      return 1
+    }
+    return 0
+  }
+  const pickBestLevels = (candidates) => {
+    const maxPriority = Math.max(...candidates.map((item) => item.priority))
+    const pool = candidates.filter((item) => item.priority === maxPriority)
+    const groups = new Map()
+    for (const candidate of pool) {
+      const sig = candidate.levels.map((level) => level.toLowerCase()).join('|')
+      let group = groups.get(sig)
+      if (!group) {
+        group = { levels: candidate.levels, providers: new Set(), firstProvider: candidate.providerId }
+        groups.set(sig, group)
+      }
+      group.providers.add(candidate.providerId)
+      if (candidate.providerId < group.firstProvider) {
+        group.firstProvider = candidate.providerId
+      }
+    }
+    const ranked = [...groups.values()].sort((left, right) => {
+      if (right.providers.size !== left.providers.size) {
+        return right.providers.size - left.providers.size
+      }
+      if (right.levels.length !== left.levels.length) {
+        return right.levels.length - left.levels.length
+      }
+      return left.firstProvider < right.firstProvider ? -1 : left.firstProvider > right.firstProvider ? 1 : 0
+    })
+    return {
+      levels: ranked[0].levels,
+      providerId: ranked[0].firstProvider,
+      hadConflict: groups.size > 1,
+      fromLab: maxPriority > 0,
+    }
+  }
   const providers = Object.entries(api ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  const picked = new Map()
+  const levelCandidates = new Map()
   const pickedCosts = new Map()
   for (const [providerId, provider] of providers) {
     const skipCostProvider = isCodingPlanProvider(providerId)
@@ -299,17 +355,18 @@ async function main() {
         : entry?.id
       const key = keyOf(canonical)
       if (!key) continue
-      const isLab = labOf(canonical) === providerId
       const levels = levelsOf(entry)
       if (levels) {
-        const previous = picked.get(key)
-        // 优先实验室自述的那条；两条都不是 lab 时按 provider 名序取第一条（稳定）。
-        // lab 只声明 toggle、别的家声明了 effort 时**取那家的** —— 我们转发的是这些
-        // 中转通道，它们能收命名档位时就有档位可绑（网关侧还会按家归一/回退）。
-        if (!previous?.isLab && (!previous || isLab)) {
-          if (previous && isLab && !previous.isLab) collisions.push(key)
-          picked.set(key, { ...levels, isLab, providerId })
+        let list = levelCandidates.get(key)
+        if (!list) {
+          list = []
+          levelCandidates.set(key, list)
         }
+        list.push({
+          levels: levels.levels,
+          priority: labLevelPriority(canonical || '', providerId),
+          providerId,
+        })
       }
       if (!skipCostProvider) {
         const cost = costOf(entry, canonical || key)
@@ -323,10 +380,13 @@ async function main() {
       }
     }
   }
-  for (const [key, value] of picked) {
+  for (const [key, candidates] of levelCandidates) {
     const record = index.get(key)
     if (!record) continue // 档位有、canonical 条目没有（生图/下架等）：不收录
-    record.levels = value.levels
+    const chosen = pickBestLevels(candidates)
+    if (chosen.hadConflict) collisions.push(key)
+    record.levels = chosen.levels
+    record.levelsProvider = chosen.providerId
   }
   for (const [key, value] of pickedCosts) {
     const record = index.get(key)
@@ -351,7 +411,7 @@ async function main() {
   console.log(`写出 ${OUT}`)
   console.log(`  条目 ${index.size}（canonical 收录 ${canonicalCount}）`)
   console.log(`  带命名档位 ${withLevels}`)
-  console.log(`  lab 覆盖 provider 条目 ${collisions.length} 次（同一模型多家给档位）`)
+  console.log(`  多家档位分歧通过优先级/共识消解 ${collisions.length} 次`)
   console.log(`  体积 ${(bytes / 1024).toFixed(1)} KB`)
 }
 

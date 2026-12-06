@@ -36,12 +36,13 @@ fn target_platform() -> &'static str {
 /// 为什么用占位替换而不是 `format!`：脚本里有大量 `{}`（对象字面量、模板串），
 /// 走 `format!` 得把它们全转义成 `{{}}`，改一次脚本就要小心翼翼地对一遍括号。
 /// 一个不会被误伤的长占位名更稳。
-pub fn bridge_js() -> String {
+pub fn bridge_js(client_version: &str) -> String {
     let mut script = BRIDGE_JS
         .replace("/*__REMOTE_STREAM__*/", include_str!("remote/stream.js"))
         .replace("/*__DESKTOP_CONNECTION__*/", include_str!("remote/context.js"))
         .replace("__AGENT2API_REMOTE__", if crate::remote::remote() { "true" } else { "false" })
         .replace("__AGENT2API_PLATFORM__", target_platform())
+        .replace("__AGENT2API_VERSION__", client_version)
         .replace("__AGENT2API_TITLE__", crate::app_title());
     if crate::remote::remote() { script.push_str(agent2api_server::web_shim::shim_js()); }
     script
@@ -94,7 +95,6 @@ const BRIDGE_JS: &str = r#"
     if (command !== 'api_request' && command !== 'api_request_text') return false;
     return (
       message.startsWith('无法连接本地代理') ||
-      message.startsWith('本地网关仍在启动') ||
       message.startsWith('本地网关启动失败') ||
       message.startsWith('本地网关正在退出') ||
       message.startsWith('本地网关启动状态不可用') ||
@@ -103,10 +103,7 @@ const BRIDGE_JS: &str = r#"
       message.startsWith('读取服务器响应失败') ||
       message.startsWith('服务器未返回 Agent2API 数据（HTTP 502') ||
       message.startsWith('服务器未返回 Agent2API 数据（HTTP 503') ||
-      message.startsWith('服务器未返回 Agent2API 数据（HTTP 504') ||
-      message.startsWith('本地代理返回 HTTP 502') ||
-      message.startsWith('本地代理返回 HTTP 503') ||
-      message.startsWith('本地代理返回 HTTP 504')
+      message.startsWith('服务器未返回 Agent2API 数据（HTTP 504')
     );
   };
   const emitNetworkStatus = (ok, reason = '') => {
@@ -203,6 +200,8 @@ const BRIDGE_JS: &str = r#"
     // 壳的编译目标平台（'macos' / 'windows' / 'linux'）。界面用它裁剪
     // 各平台不可用的功能（见文件头「平台标识」一节）。
     platform: '__AGENT2API_PLATFORM__',
+    // 运行时桌面安装包版本号（远端模式下用于展示和版本兼容性对比）。
+    clientVersion: '__AGENT2API_VERSION__',
 
     // ── 标题 ──
     // 应用标题（窗口标题、托盘提示同一份文案，见壳的 app_title）。开发版
@@ -525,6 +524,9 @@ const BRIDGE_JS: &str = r#"
     getLocalDirectStatus: () => call('GET', '/api/agents/local-direct'),
     saveLocalDirectSettings: payload => call('PUT', '/api/agents/local-direct', payload || {}),
     syncLocalDirect: payload => call('POST', '/api/agents/local-direct/sync', payload || {}),
+    getClientLocalDirectStatus: () => call('GET', '/api/agents/client-local-direct'),
+    saveClientLocalDirectSettings: payload => call('PUT', '/api/agents/client-local-direct', payload || {}),
+    syncClientLocalDirect: payload => call('POST', '/api/agents/client-local-direct/sync', payload || {}),
 
     // ── 代理池（「网络代理」页）──
     // 与 `server/src/web_shim.rs` 的同名方法成对存在（那个文件是 headless
@@ -763,6 +765,9 @@ const BRIDGE_JS: &str = r#"
     getMaintenanceRecord: id => call('GET', '/api/maintenance/records/' + encodeURIComponent(id)),
     runMaintenance: id => call('POST', '/api/maintenance/run/' + encodeURIComponent(id), {}),
     retryMaintenance: (id, itemId) => call('POST', '/api/maintenance/records/' + encodeURIComponent(id) + '/retry', itemId == null ? {} : { itemId }),
+    getWarmupConfig: () => call('GET', '/api/maintenance/warmup/config'),
+    saveWarmupConfig: config => call('POST', '/api/maintenance/warmup/config', { config }),
+    runManualWarmup: payload => call('POST', '/api/maintenance/warmup/manual', payload || {}),
     getScheduledTasks: () => call('GET', '/api/scheduled-tasks'),
     saveScheduledTask: (id, patch) =>
       call('PATCH', '/api/scheduled-tasks/' + encodeURIComponent(String(id || '')), patch),
@@ -801,8 +806,32 @@ const BRIDGE_JS: &str = r#"
     }),
     updateProgress: () => invoke('update_progress'),
     cancelUpdate: () => invoke('cancel_update'),
-    runInstaller: (path, restart) =>
-      invoke('run_installer', { path: String(path || ''), restart: restart !== false }),
+    runInstaller: (path, restart, force) =>
+      invoke('run_installer', { path: String(path || ''), restart: restart !== false, force: force === true }),
+    getInstallPreflight: () => invoke('update_install_preflight'),
+    openUpdateDownloadDir: path =>
+      invoke('open_update_download_dir', { path: path ? String(path) : null }),
+    onInstallProgress: callback =>
+      on('exit:install-progress', callback, {
+        kind: 'WebviewWindow',
+        label: window.__TAURI_INTERNALS__.metadata.currentWebview.label,
+      }),
+    // ── 桌面客户端独立更新（远端模式下不依赖本机网关，直接由桌面壳检查/下载/安装）──
+    getClientUpdateStatus: () => invoke('client_update_status'),
+    checkClientUpdate: () => invoke('client_update_check'),
+    getClientUpdateChannels: () => invoke('client_update_get_channels'),
+    setClientUpdateChannels: payload => invoke('client_update_set_channels', {
+      stable: typeof payload?.stable === 'boolean' ? payload.stable : null,
+      beta: typeof payload?.beta === 'boolean' ? payload.beta : null,
+    }),
+    downloadClientUpdate: payload => invoke('client_update_download', {
+      url: String((payload && payload.url) || ''),
+      name: (payload && payload.name) ? String(payload.name) : null,
+    }),
+    clientUpdateProgress: () => invoke('client_update_progress'),
+    cancelClientUpdate: () => invoke('client_update_cancel'),
+    runClientInstaller: (path, restart, force) =>
+      invoke('client_run_installer', { path: String(path || ''), restart: restart !== false, force: force === true }),
     openReleasePage: url => invoke('open_release_page', { url: String(url || '') }),
 
     // ── 关键词替换（原指纹脱敏）──
@@ -918,7 +947,7 @@ const BRIDGE_JS: &str = r#"
     // 只读、只要 `packs[].ui[]` 与 `enabled` 两个字段，但仍然走完整端点：
     // 另开一条「只给页面清单」的端点会让「菜单」与「插件状态」两个事实分开取，
     // 装 / 卸之后两边可能对不上。
-    getPlugins: rev => call('GET', rev ? '/api/plugins' + toQuery({ rev }) : '/api/plugins'),
+    getPlugins: rev => call('GET', '/api/plugins' + toQuery(rev ? { scope: 'badge', rev } : { scope: 'badge' })),
     // ── 侧边栏布局（分组 / 顺序 / 显隐）──
     // 布局的权威副本在库里（`kv` 的 `sidebarLayout` 键），页面侧的
     // localStorage 只是首帧缓存 —— 桌面壳与网页端是两个 origin，localStorage

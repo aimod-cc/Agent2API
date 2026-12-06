@@ -9,7 +9,7 @@ use super::skill_package::SkillFile;
 
 pub const PLUGIN_BUILDER_SERVICE_ID: &str = "plugin-builder";
 pub const PLUGIN_BUILDER_SKILL_NAME: &str = "agent2api-plugin-builder";
-pub const PLUGIN_BUILDER_SKILL_VERSION: &str = "1.0.4";
+pub const PLUGIN_BUILDER_SKILL_VERSION: &str = "1.0.5";
 pub const PLUGIN_BUILDER_DOCS_URL: &str = "https://agent2api.dev/plugin-docs";
 
 const SKILL_MD: &str = include_str!("plugin_builder_assets/SKILL.md");

@@ -25,6 +25,12 @@ pub struct LocalDirectRef {
     pub response_id: String,
     pub ts: i64,
     pub created_at: i64,
+    /// 来源设备唯一标识：空串代表服务器本机采集，非空代表远程桌面客户端上报。
+    #[serde(default)]
+    pub device_id: String,
+    /// 来源设备可读名称（如电脑主机名），仅用于展示与跨机预览提示。
+    #[serde(default)]
+    pub device_name: String,
 }
 
 /// 单个本地数据源文件的增量扫描水位。
@@ -47,7 +53,7 @@ pub struct LocalDirectIngestItem {
 }
 
 /// 批量导入统计。
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalDirectIngestReport {
     pub inserted: usize,
@@ -56,7 +62,7 @@ pub struct LocalDirectIngestReport {
 }
 
 /// 每个本机直连 Agent 在库中的已导入统计摘要。
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalDirectAgentStats {
     pub requests: i64,
@@ -106,7 +112,7 @@ pub(super) fn select_ref_by_request_id(
     let mut stmt = conn.prepare(
         "SELECT request_id, agent_id, root_kind, source_key, conversation_id, \
          conversation_title, workspace_uri, db_path, transcript_path, step_index, \
-         response_id, ts, created_at \
+         response_id, ts, created_at, device_id, device_name \
          FROM local_direct_refs WHERE request_id = ?1 LIMIT 1",
     )?;
     let mut rows = stmt.query(params![id])?;
@@ -131,6 +137,8 @@ fn decode_ref(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalDirectRef> {
         response_id: row.get(10)?,
         ts: row.get(11)?,
         created_at: row.get(12)?,
+        device_id: row.get(13)?,
+        device_name: row.get(14)?,
     })
 }
 
@@ -312,17 +320,27 @@ impl RequestStats {
         });
     }
 
-    /// 汇总每个已启用/已采集本机 Agent 的已入库条数与最近活动时间。
+    /// 汇总本机服务端每个采集 Agent 的已入库条数与最近活动时间。
     pub fn local_direct_agent_stats(&self) -> HashMap<String, LocalDirectAgentStats> {
+        self.local_direct_agent_stats_for_device("")
+    }
+
+    /// 按来源设备标识汇总各采集 Agent 的已入库条数与最近活动时间（空串为服务端本机）。
+    pub fn local_direct_agent_stats_for_device(
+        &self,
+        device_id: &str,
+    ) -> HashMap<String, LocalDirectAgentStats> {
         let guard = self.guard();
+        let target_device = device_id.trim().to_string();
         self.with_conn(&guard, |conn| {
             let mut stmt = conn.prepare(
                 "SELECT l.agent_id, COUNT(*), COALESCE(SUM(r.total_tokens), 0), MAX(r.ts) \
                  FROM local_direct_refs l \
                  JOIN requests r ON r.id = l.request_id \
+                 WHERE l.device_id = ?1 \
                  GROUP BY l.agent_id",
             )?;
-            let mut rows = stmt.query([])?;
+            let mut rows = stmt.query(params![target_device])?;
             let mut out = HashMap::new();
             while let Some(row) = rows.next()? {
                 let agent_id: String = row.get(0)?;
@@ -373,6 +391,7 @@ impl RequestStats {
                  FROM local_direct_refs l \
                  JOIN requests r ON r.id = l.request_id \
                  WHERE l.agent_id = ?1 \
+                   AND l.device_id = '' \
                    AND r.origin = ?2 \
                    AND r.client_reasoning = '' \
                    AND r.upstream_reasoning = '' \
@@ -527,8 +546,8 @@ impl RequestStats {
                             "INSERT INTO local_direct_refs \
                              (request_id, agent_id, root_kind, source_key, conversation_id, \
                               conversation_title, workspace_uri, db_path, transcript_path, \
-                              step_index, response_id, ts, created_at) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                              step_index, response_id, ts, created_at, device_id, device_name) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                             params![
                                 reference.request_id,
                                 reference.agent_id,
@@ -543,6 +562,8 @@ impl RequestStats {
                                 reference.response_id,
                                 reference.ts,
                                 reference.created_at,
+                                reference.device_id,
+                                reference.device_name,
                             ],
                         )?;
 

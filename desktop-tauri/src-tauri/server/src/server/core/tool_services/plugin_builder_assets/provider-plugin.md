@@ -165,6 +165,17 @@ Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.
 
 ## 7. Protocol Change Log
 
+### After `3.6.2-beta.3` — `desktop.launch.v1` Linux `switch_only` Client & Remote Server Switching
+
+- **What changed**:
+  - Extended `wasm.json` `desktop_launch.clients[]` validation to accept `"platform": "linux"` (currently restricted to `"switch_only": true`, `"root": "home"` / `"installation"` locations, `json_file` / `sqlite` credential resources, and `"identity": { "kind": "elf_executable" }` or `"json_product"`).
+  - Updated `desktop.launch.check` / `desktop.launch.prepare` host context `platform` field to reflect the selected client's declared platform (`"windows"` or `"linux"`) instead of always `"windows"`.
+  - Desktop clients connected to a remote server can now choose whether to switch accounts on the local machine or on the remote server itself (Linux systemd/foreground or Windows interactive desktop/foreground).
+- **Effective from**: First Agent2API host release after `3.6.2-beta.3` (paired with updated `agent2api-wasm-antigravity` declaring `cli-linux`).
+- **Compatibility & migration**:
+  - **Existing plugins declaring only Windows clients (or no `desktop_launch`)**: 100% backward-compatible; no manifest or code changes required.
+  - **Plugins declaring `"platform": "linux"` on an older host**: Rejected by `desktop_launch` manifest validation at load time — upgrade the Agent2API host before installing a plugin that adds Linux `desktop_launch` clients.
+
 ### After `3.6.2-beta.2` — Official Antigravity ACP Host Capability (`antigravity.acp.v1`)
 
 - **What changed**:

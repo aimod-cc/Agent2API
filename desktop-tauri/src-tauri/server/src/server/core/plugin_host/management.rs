@@ -6,6 +6,10 @@ pub fn snapshot() -> Value {
     snapshot_with_packs(&super::list_packs())
 }
 
+pub fn provider_docs_snapshot() -> Value {
+    json!(provider_docs::snapshot(&super::list_packs()))
+}
+
 pub fn snapshot_with_packs(packs: &[super::PackSummary]) -> Value {
     let host = super::runtime::status().map(|status| {
         json!({
@@ -18,6 +22,7 @@ pub fn snapshot_with_packs(packs: &[super::PackSummary]) -> Value {
         "packs": packs, "host": host, "wasm": super::wasm::contract(),
         "adminPanels": super::admin_panels(), "accountFeatures": super::account_features(),
         "desktopLaunch": super::wasm::desktop_launch::summaries(),
+        "desktopLaunchHost": super::wasm::desktop_launch::host_status(),
         "providerDocs": provider_docs,
     })
 }

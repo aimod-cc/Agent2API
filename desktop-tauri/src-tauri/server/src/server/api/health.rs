@@ -70,6 +70,10 @@ pub async fn handle(State(state): State<ServerState>) -> Response {
         "transport": "upstream-api",
         "product": "WorkBuddy",
         "version": env!("CARGO_PKG_VERSION"),
+        "minDesktopClientVersion": ({
+            let min = crate::server::core::update::min_desktop_client_version();
+            if min.is_empty() { Value::Null } else { Value::String(min) }
+        }),
         "upstreamConfigured": healthy,
         "upstreamBaseUrl": summary.get("baseUrl").cloned().unwrap_or(Value::Null),
         "authSource": summary.get("authSource").cloned().unwrap_or(Value::Null),

@@ -148,6 +148,16 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 
 ## 五、协议与分发变更记录
 
+### 2026-12（3.6.2-beta.3 之后）：`desktop.launch.v1` 扩展支持 Linux 命令行切号与远程服务器切号
+
+- **变更内容**：
+  - `wasm.json` 的 `desktop_launch.clients[]` 校验新增支持 `"platform": "linux"`（仅限 `"switch_only": true`、主目录/安装目录基准、`json_file` / `sqlite` 存储以及 `"identity": { "kind": "elf_executable" }` 或 `"json_product"`），并把 `desktop.launch.check` / `prepare` 上下文中的 `platform` 改为按所选客户端真实平台传值。
+  - 桌面端连接远程服务器时，支持按目标选择切换「本机」或「远程服务器」上的客户端（覆盖 Linux 非容器与 Windows 非后台服务环境）。
+- **生效版本**：主程序 `3.6.2-beta.3` 之后的发布版本及新增 Linux 切号声明的提供商插件（如 `agent2api-wasm-antigravity`）。
+- **兼容性与迁移**：
+  - 仅声明 Windows 客户端或未使用 `desktop.launch.v1` 的既有插件 **100% 向后兼容**，无需修改；
+  - 声明了 `"platform": "linux"` 的新版插件在旧版主程序上会被清单校验拦截，需先升级主程序再升级插件。
+
 ### 2026-12（3.6.2-beta.2 之后）：新增官方 Antigravity 受控 ACP 宿主能力（`antigravity.acp.v1`）
 
 - **变更内容**：

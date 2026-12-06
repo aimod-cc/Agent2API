@@ -19,6 +19,7 @@ export type RequestQueryResult = {
   currency?: 'usd' | 'cny'
   exchangeRate?: number
   summary?: RequestSummary | null
+  requestLogEnabled?: boolean
 }
 
 export type FilterOptionsResult = {
@@ -59,6 +60,7 @@ export type RequestsSharedWindow = {
     getStatsRequestFilters(): Promise<FilterOptionsResult | null | undefined>
   }
   wbApp?: { readonly currentPage?: string; showPage?: (page: string) => void }
+  wbSettingsPanel?: { showCategory?: (category: string) => void }
   wbProviders?: { labelOf?: (id: string) => string }
   wbFilterMemory?: {
     load<T extends Record<string, string>>(key: string, defaults: T): T

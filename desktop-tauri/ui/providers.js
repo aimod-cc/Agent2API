@@ -192,6 +192,7 @@
     { value: 'responses', label: 'OpenAI - Responses' },
     { value: 'anthropic', label: 'Anthropic - Messages' },
     { value: 'gemini', label: 'Google - Gemini' },
+    { value: 'images', label: 'OpenAI - Images (/images/generations)' },
     { value: 'embeddings', label: 'OpenAI - Embeddings' },
     { value: 'rerank', label: 'Rerank (/rerank)' },
     { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },

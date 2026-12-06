@@ -4,7 +4,13 @@ mod platform;
 #[cfg(windows)]
 pub use platform::*;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod platform;
+#[cfg(target_os = "linux")]
+pub use platform::*;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod platform {
     use std::path::{Path, PathBuf};
     use tokio_util::sync::CancellationToken;
@@ -34,5 +40,5 @@ mod platform {
         fn drop(&mut self) { use zeroize::Zeroize; self.bytes.zeroize(); }
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use platform::*;

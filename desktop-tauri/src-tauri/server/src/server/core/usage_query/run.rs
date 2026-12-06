@@ -8,9 +8,9 @@ use crate::server::core::account_store::{sql, AccountStore};
 use crate::server::core::{limiter, usage_records};
 use crate::server::logging;
 
-pub(super) fn start(store: &AccountStore, account: &Value, replace: bool) -> Option<Arc<jobs::Job>> {
+pub(super) fn start(store: &AccountStore, account: &Value, replace: bool, manual: bool) -> Option<Arc<jobs::Job>> {
     let id = account.get("id")?.as_str()?;
-    let (job, created) = jobs::begin(store, id, replace)?;
+    let (job, created) = jobs::begin(store, id, replace, manual)?;
     if !created { return Some(job); }
     super::queue::submit(store.clone(), job.clone());
     Some(job)

@@ -50,10 +50,12 @@ type BridgeWithFolder = {
 
 export function LocalDirectPathDialog({
   agent,
+  allowFolderPicker,
   onSave,
   onClose,
 }: {
   agent: LocalDirectAgentStatus
+  allowFolderPicker?: boolean
   onSave: (agentId: string, customPaths: string[]) => Promise<void>
   onClose: () => void
 }) {
@@ -62,7 +64,7 @@ export function LocalDirectPathDialog({
   const [picking, setPicking] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState('')
-  const desktop = isDesktopEnvironment()
+  const desktop = allowFolderPicker ?? isDesktopEnvironment()
   const detectedRoots = (agent.detectedRoots || []).filter(r => !r.custom)
 
   function addCandidate(raw: string) {

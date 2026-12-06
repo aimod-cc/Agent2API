@@ -369,13 +369,13 @@ pub async fn set_capabilities(State(state): State<ServerState>, body: Bytes) -> 
     // 值校验在这里就拦掉（与 add_mapping 的 reasoning 同一取向：不留一条
     // 读回来会被归一丢弃的脏数据）；`null` 是合法的「清除」信号，不算非法值。
     for (key, value) in &patch {
-        if !capability::KEYS.contains(&key.as_str()) {
+        if !capability::is_override_key(key) {
             return errors::management_error(400, format!("未知的能力字段: {key}"));
         }
         if !value.is_null() && capability::normalize_value(key, value).is_none() {
             return errors::management_error(
                 400,
-                format!("能力字段 {key} 取值非法（token 键要 1~1 亿的正整数，能力开关要布尔）"),
+                format!("能力字段 {key} 取值非法（token 键要 1~1 亿的正整数，能力开关要布尔，reasoningLevels 要合法档位字符串数组）"),
             );
         }
     }
@@ -384,7 +384,7 @@ pub async fn set_capabilities(State(state): State<ServerState>, body: Bytes) -> 
     }
     // 日志把每一项写成「键=值 / 键=恢复」，否则排查时只看得到「保存了能力」
     // 这一句，分不清清除了哪一项、改成了什么
-    let summary = capability::KEYS
+    let summary = capability::OVERRIDE_KEYS
         .iter()
         .filter_map(|key| patch.get(*key).map(|value| (key, value)))
         .map(|(key, value)| match value {

@@ -61,8 +61,8 @@ pub(crate) enum TextKey {
     ExitActionFailed,
     ExitInterrupted,
     ExitConflict,
+    ExitForceQuit,
     Ok,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Cancel,
     ExportLogs,
     SelectFolder,
@@ -84,7 +84,7 @@ pub(crate) enum TextKey {
 
 impl TextKey {
     #[cfg(test)]
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 34] = [
         Self::TrayShowMain,
         Self::TrayCheckUpdate,
         Self::TrayQuit,
@@ -100,6 +100,7 @@ impl TextKey {
         Self::ExitActionFailed,
         Self::ExitInterrupted,
         Self::ExitConflict,
+        Self::ExitForceQuit,
         Self::Ok,
         Self::Cancel,
         Self::ExportLogs,
@@ -278,6 +279,14 @@ pub(crate) fn text_for(locale: Locale, key: TextKey) -> &'static str {
             "別の終了、再起動、またはインストール要求がすでに進行中です。元の要求は置き換えられず、新しい操作も実行されませんでした。",
             "다른 종료, 다시 시작 또는 설치 요청이 이미 진행 중입니다. 기존 요청을 대체하지 않았으며 새 작업도 실행하지 않았습니다.",
             "Já há outra solicitação de saída, reinicialização ou instalação em andamento. A solicitação original não foi substituída e nenhuma nova ação foi executada.",
+        ],
+        TextKey::ExitForceQuit => [
+            "强制退出",
+            "強制結束",
+            "Force Quit",
+            "強制終了",
+            "강제 종료",
+            "Forçar saída",
         ],
         TextKey::Ok => ["确定", "確定", "OK", "OK", "확인", "OK"],
         TextKey::Cancel => ["取消", "取消", "Cancel", "キャンセル", "취소", "Cancelar"],

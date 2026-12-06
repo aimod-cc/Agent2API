@@ -49,6 +49,7 @@ pub fn list(state: &ServerState, query: &str) -> Response {
                 snapshot["providerIcons"] = icons;
             }
             snapshot["desktopLaunch"] = crate::server::core::plugin_host::wasm::desktop_launch::summaries();
+            snapshot["desktopLaunchHost"] = crate::server::core::plugin_host::wasm::desktop_launch::host_status();
             decorate_breakers(state, &mut snapshot);
             ok_json(snapshot)
         });

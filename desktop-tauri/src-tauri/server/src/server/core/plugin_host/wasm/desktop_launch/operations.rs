@@ -14,8 +14,8 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{binding::{Binding, Call}, declaration, paths, proxy, storage, windows};
-use crate::server::{access::local_session::Source, core::account_store::AccountStore, db::Db};
+use super::{binding::{Binding, Call, Caller}, declaration, paths, proxy, storage, windows};
+use crate::server::{core::account_store::AccountStore, db::Db};
 use crate::server::core::plugin_host::Host;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -62,7 +62,7 @@ pub(super) struct State {
 
 pub(super) struct Operation {
     pub id: String,
-    pub manager: Source,
+    pub manager: Caller,
     pub binding: Binding,
     pub db: Db,
     pub executable: PathBuf,
@@ -146,7 +146,7 @@ fn table() -> &'static Mutex<HashMap<String, Arc<Operation>>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) fn find(manager: &Source, intent: &str) -> Result<Arc<Operation>, String> {
+pub(super) fn find(manager: &Caller, intent: &str) -> Result<Arc<Operation>, String> {
     let operation = table().lock().map_err(|_| "本机启动状态不可用")?.get(intent).cloned().ok_or("本次启动状态不存在或已过期")?;
     if !manager.same(&operation.manager) || !manager.is_current() { return Err("本机启动只能由原桌面管理会话继续".into()); }
     Ok(operation)
@@ -162,7 +162,7 @@ fn valid(selection: &Selection) -> Result<(), String> {
     valid_parts(&selection.provider, &selection.client, &selection.account)
 }
 
-pub async fn prepare(manager: Source, store: AccountStore, db: Db, selection: PrepareSelection) -> Result<Value, String> {
+pub async fn prepare(manager: Caller, store: AccountStore, db: Db, selection: PrepareSelection) -> Result<Value, String> {
     valid_parts(&selection.provider, &selection.client, &selection.account)?;
     let binding = Binding::capture(&store, &selection.provider, &selection.account, &selection.client)?;
     let mode = if binding.client.switch_only {
@@ -259,9 +259,9 @@ pub(super) fn backup_running(id: &str) -> bool {
     })).unwrap_or(true)
 }
 
-pub fn status(manager: Source, intent: &str) -> Result<Value, String> { Ok(find(&manager, intent)?.public()) }
+pub fn status(manager: Caller, intent: &str) -> Result<Value, String> { Ok(find(&manager, intent)?.public()) }
 
-pub fn cancel(manager: Source, intent: &str) -> Result<Value, String> {
+pub fn cancel(manager: Caller, intent: &str) -> Result<Value, String> {
     let operation = find(&manager, intent)?;
     operation.cancel.cancel();
     let mut state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
@@ -277,7 +277,7 @@ pub fn cancel(manager: Source, intent: &str) -> Result<Value, String> {
     Ok(operation.public())
 }
 
-pub fn confirm(manager: Source, intent: &str, restart_confirmed: bool) -> Result<Value, String> {
+pub fn confirm(manager: Caller, intent: &str, restart_confirmed: bool) -> Result<Value, String> {
     let operation = find(&manager, intent)?;
     {
         let state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
@@ -355,7 +355,7 @@ pub fn confirm(manager: Source, intent: &str, restart_confirmed: bool) -> Result
     Ok(operation.public())
 }
 
-pub async fn settings(manager: Source, store: AccountStore, db: Db, selection: Selection) -> Result<Value, String> {
+pub async fn settings(manager: Caller, store: AccountStore, db: Db, selection: Selection) -> Result<Value, String> {
     valid(&selection)?;
     if !manager.is_current() { return Err("本机管理会话不可用".into()); }
     let binding = Binding::capture(&store, &selection.provider, &selection.account, &selection.client)?;
@@ -373,13 +373,13 @@ pub async fn settings(manager: Source, store: AccountStore, db: Db, selection: S
         "permission": "per_operation_confirmation" }))
 }
 
-pub async fn configure(manager: Source, store: AccountStore, db: Db, selection: Selection, path: Option<String>, args: Option<String>, revision: &str) -> Result<Value, String> {
+pub async fn configure(manager: Caller, store: AccountStore, db: Db, selection: Selection, path: Option<String>, args: Option<String>, revision: &str) -> Result<Value, String> {
     valid(&selection)?;
     let binding = Binding::capture(&store, &selection.provider, &selection.account, &selection.client)?;
     let previous = settings::read(&db, &selection.provider, &selection.client)?;
     if settings::revision(&binding.package, &previous) != revision { return Err("插件或客户端设置已变化，请重新读取".into()); }
     let path_supplied = path.is_some();
-    let next_path = path.unwrap_or_else(|| previous.path.clone());
+    let mut next_path = path.unwrap_or_else(|| previous.path.clone());
     let next_args = if binding.client.switch_only {
         if args.as_deref().is_some_and(|value| !value.trim().is_empty()) {
             return Err("当前客户端不支持配置启动参数".into());
@@ -392,7 +392,8 @@ pub async fn configure(manager: Source, store: AccountStore, db: Db, selection: 
     settings::parse_args(&next_args)?;
     if !next_path.is_empty() && (path_supplied || next_path != previous.path) {
         let client = binding.client.clone(); let candidate = next_path.clone();
-        crate::server::core::blocking::run(move || paths::identity(&client, &PathBuf::from(candidate))).await.map_err(|_| "程序路径检查中断")??;
+        let resolved = crate::server::core::blocking::run(move || paths::resolve_override(&client, &candidate)).await.map_err(|_| "程序路径检查中断")??;
+        next_path = resolved.display().to_string();
     }
     if !manager.is_current() { return Err("本机管理会话已变化，未保存程序路径".into()); }
     binding.current()?;

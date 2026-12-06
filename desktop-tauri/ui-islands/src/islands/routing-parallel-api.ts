@@ -14,7 +14,16 @@ function bridge(): Bridge {
   return api
 }
 
+let inflightLoad: Promise<ParallelPolicyView> | null = null
+
 export const routingParallelApi: ParallelPolicyApi = {
-  load: () => bridge().getRoutingParallel(),
+  load: () => {
+    if (!inflightLoad) {
+      inflightLoad = bridge().getRoutingParallel().finally(() => {
+        inflightLoad = null
+      })
+    }
+    return inflightLoad
+  },
   save: payload => bridge().saveRoutingParallel(payload),
 }

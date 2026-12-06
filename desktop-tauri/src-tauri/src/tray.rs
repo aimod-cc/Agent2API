@@ -39,7 +39,7 @@ fn build_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>
         app,
         MENU_CHECK_UPDATE,
         native_ui::text_for(locale, TextKey::TrayCheckUpdate),
-        !crate::remote::remote(),
+        true,
         None::<&str>,
     )?;
     let separator = PredefinedMenuItem::separator(app)?;

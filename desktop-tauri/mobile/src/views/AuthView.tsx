@@ -179,19 +179,6 @@ export function ServerSetupView() {
               placeholder='例如 192.168.1.10:3065 或 https://gw.example.com'
             />
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              <button
-                type='button'
-                className='fc-btn is-sm is-pill'
-                onClick={() => {
-                  setName('本地调试网关')
-                  setAddress('http://127.0.0.1:3065')
-                }}
-              >
-                填入 127.0.0.1:3065
-              </button>
-            </div>
-
             <button
               type='button'
               className='fc-btn is-primary'

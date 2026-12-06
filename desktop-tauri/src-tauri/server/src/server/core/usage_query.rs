@@ -18,6 +18,9 @@ mod query;
 mod recovery;
 mod queue;
 mod run;
+pub(crate) mod schedule;
+
+pub(crate) use schedule::note_account_activity;
 
 use query::UsageFailure;
 
@@ -345,7 +348,7 @@ pub(crate) fn refresh_after_balance_error(store: &AccountStore, account_id: &str
     }
     let store = store.clone();
     crate::spawn_task(async move {
-        let _ = run::start(&store, &account, false);
+        let _ = run::start(&store, &account, false, false);
     });
 }
 
@@ -353,7 +356,7 @@ pub fn start_queries(store: &AccountStore, id: Option<&str>, replace: bool) -> R
     let single = id.filter(|value| !value.is_empty());
     let (targets, skipped) = resolve_batch_targets(store, None, single)?;
     let targets: Vec<_> = targets.iter().filter(|account| single.is_some() || supports_usage(account)).collect();
-    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace).map(|job| job.state())).collect();
+    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace, true).map(|job| job.state())).collect();
     if queries.len() != targets.len() {
         return Err(TargetError { message: "部分余额查询未能启动，请检查账号与数据库状态".to_string(), status_code: 503 });
     }
@@ -390,7 +393,7 @@ pub fn start_queries_for_ids(store: &AccountStore, ids: &[String], replace: bool
             skipped += 1;
         }
     }
-    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace).map(|job| job.state())).collect();
+    let queries: Vec<Value> = targets.iter().filter_map(|account| run::start(store, account, replace, true).map(|job| job.state())).collect();
     if queries.len() != targets.len() {
         return Err(TargetError { message: "部分余额查询未能启动，请检查账号与数据库状态".to_string(), status_code: 503 });
     }
@@ -401,7 +404,7 @@ pub async fn query_all(store: &AccountStore, id: Option<&str>) -> Result<Value, 
     let single = id.filter(|value| !value.is_empty());
     let (targets, skipped) = resolve_batch_targets(store, None, single)?;
     let queries: Vec<_> = targets.iter().filter(|account| single.is_some() || supports_usage(account))
-        .filter_map(|account| run::start(store, account, false)).map(jobs::wait).collect();
+        .filter_map(|account| run::start(store, account, false, true)).map(jobs::wait).collect();
     let results = futures::future::join_all(queries).await;
     Ok(json!({ "results": results, "skipped": skipped }))
 }
@@ -512,7 +515,7 @@ async fn sweep_due(store: &AccountStore) {
         enforce_token_disable(store, &all_accounts, now);
     }
     let records = usage_records::cached_snapshot();
-    let due: Vec<(Value, i64)> = match resolve_batch_targets(store, None, None) {
+    let candidates: Vec<(Value, i64, i64)> = match resolve_batch_targets(store, None, None) {
         Ok((targets, _skipped)) => targets,
         Err(_) => return, // 目标集合解析失败（库不可用等）：这一轮什么都不做
     }
@@ -526,15 +529,15 @@ async fn sweep_due(store: &AccountStore) {
         let id = account.get("id").and_then(Value::as_str)?;
         if recovery::waiting_for_change(store, id) { return None; }
         let last_attempt_at = records.get(id).map(|record| record.last_attempt_at).unwrap_or(0);
-        let due_at = last_attempt_at + interval * 1000;
-        (due_at <= now).then_some((account, interval))
+        Some((account, interval, last_attempt_at))
     })
     .collect();
+    let due = schedule::select_due(candidates, now);
     if due.is_empty() {
         return;
     }
-    for (account, _) in &due {
-        run::start(store, account, false);
+    for account in &due {
+        run::start(store, account, false, false);
     }
 }
 

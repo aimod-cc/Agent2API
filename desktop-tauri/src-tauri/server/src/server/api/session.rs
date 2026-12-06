@@ -125,6 +125,7 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         // 没申报的家不在表里 —— 界面走自己的兜底表，旧插件照常工作。
         "accountFeatures": account_features(),
         "desktopLaunch": crate::server::core::plugin_host::wasm::desktop_launch::summaries(),
+        "desktopLaunchHost": crate::server::core::plugin_host::wasm::desktop_launch::host_status(),
         "providerIconsRev": provider_icons_rev,
         "pluginStartup": plugin_startup,
     });

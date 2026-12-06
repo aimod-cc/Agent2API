@@ -184,7 +184,7 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
         display.into_iter().skip(offset).take(size).collect()
     };
     let antigravity_local_active = if !query.mobile
-        && crate::server::core::update::desktop_shell()
+        && plugin_host::wasm::desktop_launch::host_supported().is_ok()
         && page_accounts
             .iter()
             .any(|account| routing::provider_of(account) == "antigravity")

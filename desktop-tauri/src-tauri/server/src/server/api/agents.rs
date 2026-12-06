@@ -403,3 +403,155 @@ pub async fn sync_local_direct(
         Err(error) => management_error(500, error),
     }
 }
+
+fn valid_device_id(raw: &str) -> bool {
+    let len = raw.len();
+    (1..=64).contains(&len)
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientStatsQuery {
+    device_id: Option<String>,
+}
+
+/// GET /api/agents/local-direct/client-stats?deviceId=... —— 查询指定远程客户端电脑已上报到本服务器的采集统计。
+pub async fn client_local_direct_stats(
+    State(state): State<ServerState>,
+    Query(query): Query<ClientStatsQuery>,
+) -> Response {
+    let device_id = query
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    if !valid_device_id(&device_id) {
+        return management_error(400, "缺少有效的 deviceId");
+    }
+    let stats = state.request_stats();
+    match crate::server::core::blocking::run(move || {
+        let map = stats.local_direct_agent_stats_for_device(&device_id);
+        Ok::<Value, String>(json!({
+            "deviceId": device_id,
+            "stats": map,
+        }))
+    })
+    .await
+    {
+        Ok(Ok(value)) => ok_json(value),
+        Ok(Err(error)) => management_error(400, error),
+        Err(error) => management_error(500, error.to_string()),
+    }
+}
+
+/// POST /api/agents/local-direct/ingest —— 接收远程桌面客户端在本机扫描到的直连用量统计并汇总入库（不含对话原文）。
+pub async fn ingest_client_local_direct(
+    State(state): State<ServerState>,
+    body: Bytes,
+) -> Response {
+    const MAX_RECORDS_PER_BATCH: usize = 500;
+    let parsed = match payload(&body) {
+        Ok(value) => value,
+        Err(error) => return management_error(400, error),
+    };
+    let device_id = text(&parsed, "deviceId").to_string();
+    if !valid_device_id(&device_id) {
+        return management_error(400, "缺少有效的 deviceId");
+    }
+    let device_name: String = text(&parsed, "deviceName").chars().take(64).collect();
+    let collector_id = text(&parsed, "collectorId").to_ascii_lowercase();
+    if !crate::server::core::local_direct::manifest::is_valid_slug(&collector_id) {
+        return management_error(400, "缺少有效的 collectorId");
+    }
+    let collector_name = {
+        let raw = text(&parsed, "collectorName");
+        if raw.is_empty() {
+            collector_id.clone()
+        } else {
+            raw.chars().take(64).collect()
+        }
+    };
+    let Some(raw_records) = parsed.get("records").and_then(Value::as_array) else {
+        return management_error(400, "records 必须是数组");
+    };
+    if raw_records.len() > MAX_RECORDS_PER_BATCH {
+        return management_error(
+            400,
+            format!("单批最多上报 {MAX_RECORDS_PER_BATCH} 条采集记录"),
+        );
+    }
+    let mut records = Vec::with_capacity(raw_records.len());
+    for item in raw_records {
+        match serde_json::from_value::<crate::server::core::local_direct::protocol::CollectorScanRecord>(
+            item.clone(),
+        ) {
+            Ok(rec) => records.push(rec),
+            Err(err) => return management_error(400, format!("采集记录格式无效：{err}")),
+        }
+    }
+
+    let stats = state.request_stats();
+    let store = state.store().clone();
+    match crate::server::core::blocking::run(move || {
+        let now_ms = crate::server::logging::now_ms();
+        let account_names = store.antigravity_email_names();
+        let items: Vec<_> = records
+            .into_iter()
+            .filter_map(|rec| {
+                crate::server::core::local_direct::protocol::record_to_ingest_item_for_device(
+                    &collector_id,
+                    &collector_name,
+                    &account_names,
+                    rec,
+                    now_ms,
+                    &device_id,
+                    &device_name,
+                )
+            })
+            .collect();
+        let report = stats
+            .ingest_local_direct(items, &[])
+            .ok_or_else(|| "数据库不可用，无法写入本机直连采集记录".to_string())?;
+        if report.inserted > 0 {
+            let host_label = if device_name.is_empty() {
+                device_id.as_str()
+            } else {
+                device_name.as_str()
+            };
+            let msg = format!(
+                "已接收客户端「{host_label}」上报的 {} 条本机直连请求（去重网关同源 {} 条）",
+                report.inserted, report.deduped_gateway
+            );
+            crate::server::logging::log_event(
+                "info",
+                "server",
+                &format!("[LocalDirect] {msg}"),
+                Some(json!({
+                    "routine": true,
+                    "component": "LocalDirect",
+                    "deviceId": device_id,
+                    "deviceName": device_name,
+                    "collector": collector_id,
+                    "inserted": report.inserted,
+                    "dedupedGateway": report.deduped_gateway,
+                })),
+            );
+        }
+        let device_stats = stats.local_direct_agent_stats_for_device(&device_id);
+        Ok::<Value, String>(json!({
+            "success": true,
+            "report": report,
+            "stats": device_stats,
+        }))
+    })
+    .await
+    {
+        Ok(Ok(value)) => ok_json(value),
+        Ok(Err(error)) => management_error(400, error),
+        Err(error) => management_error(500, error.to_string()),
+    }
+}

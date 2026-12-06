@@ -32,6 +32,54 @@ pub(super) fn recommendations() -> Value {
     Value::Array(cache::entries().iter().map(types::Entry::public).collect())
 }
 
+pub(super) fn recommendation_count() -> usize {
+    cache::entries().len()
+}
+
+/// 计算脚本生态总条数（与前端 `plugins-rows.ts` 去重口径一致）：
+/// 返回 `(magpie_total, magpie_official, magpie_recommended, magpie_community)`。
+pub(super) fn ecosystem_counts(installed: &[Package]) -> (usize, usize, usize, usize) {
+    let entries = cache::entries();
+    let mut official = 0usize;
+    let mut recommended = 0usize;
+    let mut community = 0usize;
+    for package in installed {
+        let pub_kind = types::installed_entry(package, &entries)
+            .map(|e| e.publisher.as_str())
+            .unwrap_or("third-party");
+        match pub_kind {
+            "official" => official += 1,
+            "recommended" => recommended += 1,
+            _ => community += 1,
+        }
+    }
+    for entry in entries.iter() {
+        let already_installed = installed.iter().any(|pack| {
+            if pack.name != entry.name {
+                return false;
+            }
+            match &pack.source {
+                Some(PackageSource::Local { .. }) => false,
+                Some(PackageSource::Github { repository, .. }) => entry
+                    .repository
+                    .as_ref()
+                    .is_some_and(|known| known.eq_ignore_ascii_case(repository)),
+                Some(PackageSource::Magpie { .. }) => entry.publisher != "third-party",
+                None => !entry.source.starts_with("github:"),
+            }
+        });
+        if already_installed {
+            continue;
+        }
+        match entry.publisher.as_str() {
+            "official" => official += 1,
+            "recommended" => recommended += 1,
+            _ => community += 1,
+        }
+    }
+    (official + recommended + community, official, recommended, community)
+}
+
 pub(super) fn icon_sources(item: &Value) -> Vec<String> {
     cache::entries().iter().find(|entry| item["name"].as_str() == Some(entry.name.as_str())
         && item["source"].as_str() == Some(entry.source.as_str()))

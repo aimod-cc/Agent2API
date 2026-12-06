@@ -1,13 +1,21 @@
 import * as React from 'react'
-import { Alert, Badge, Button, Empty, EmptyDescription, EmptyTitle, NavItem, Spinner, StatusDot, Switch, cn } from '@ui'
+import { Alert, Badge, Button, Empty, EmptyDescription, EmptyTitle, NavItem, SegmentedControl, Spinner, StatusDot, Switch, cn } from '@ui'
 import { t } from '../i18n'
 import { AgentIcon } from './agent-actions'
-import { errorMessage, toast } from './agent-state'
+import { errorMessage, isDesktopEnvironment, toast } from './agent-state'
+import { displayName as remoteDisplayName, target as desktopRemoteTarget } from './desktop-connection'
 import { useGatewayBase } from './port-panel'
 import { LocalDirectPathDialog, type LocalDirectAgentStatus } from './agent-local-direct-dialog'
 import { resolveInstalledSourceMeta } from '../../../ui-shared/plugins-store'
 
+export type LocalDirectScope = 'client' | 'server'
+
 export type LocalDirectStatusPayload = {
+  scope?: LocalDirectScope
+  deviceId?: string
+  deviceName?: string
+  serverName?: string
+  serverSupported?: boolean
   enabled: boolean
   pollIntervalSecs: number
   syncing: boolean
@@ -20,9 +28,14 @@ export type LocalDirectStatusPayload = {
 }
 
 export type LocalDirectController = {
+  remoteMode: boolean
+  remoteServerName: string
+  scope: LocalDirectScope
+  setScope: (next: LocalDirectScope) => void
   status: LocalDirectStatusPayload | null
+  dockStatus: LocalDirectStatusPayload | null
   busy: boolean
-  refresh: () => Promise<void>
+  refresh: (targetScope?: LocalDirectScope) => Promise<void>
   saveGlobalEnabled: (enabled: boolean) => Promise<void>
   toggleAgentEnabled: (agent: LocalDirectAgentStatus, enabled: boolean) => Promise<void>
   saveCustomPaths: (agentId: string, customPaths: string[]) => Promise<void>
@@ -38,13 +51,20 @@ type LocalDirectBridge = {
       report?: { inserted?: number; dedupedGateway?: number }
       status?: LocalDirectStatusPayload
     }>
+    getClientLocalDirectStatus?: () => Promise<LocalDirectStatusPayload>
+    saveClientLocalDirectSettings?: (payload: Record<string, unknown>) => Promise<LocalDirectStatusPayload>
+    syncClientLocalDirect?: (payload?: Record<string, unknown>) => Promise<{
+      success?: boolean
+      report?: { inserted?: number; dedupedGateway?: number }
+      status?: LocalDirectStatusPayload
+    }>
   }
   wbApp?: {
     showPage?: (page: string) => void
   }
   wbPluginsPage?: {
     load?: () => Promise<void>
-    openRail?: (rail: 'local-collectors') => void
+    openRail?: (rail: 'local-collectors' | 'client-collectors') => void
   }
 }
 
@@ -113,19 +133,52 @@ function DirectAgentAvatar({ agent, gatewayBase }: { agent: LocalDirectAgentStat
 }
 
 export function useLocalDirect(): LocalDirectController {
-  const [status, setStatus] = React.useState<LocalDirectStatusPayload | null>(null)
+  const remoteTarget = desktopRemoteTarget()
+  const remoteMode = Boolean(remoteTarget)
+  const remoteServerName = remoteTarget ? remoteDisplayName(remoteTarget) : ''
+  const [scope, setScopeState] = React.useState<LocalDirectScope>(remoteMode ? 'client' : 'server')
+  const [clientStatus, setClientStatus] = React.useState<LocalDirectStatusPayload | null>(null)
+  const [serverStatus, setServerStatus] = React.useState<LocalDirectStatusPayload | null>(null)
   const [busy, setBusy] = React.useState(false)
 
-  const refresh = React.useCallback(async () => {
-    const get = bridge().workbuddyDesktop?.getLocalDirectStatus
+  const activeScope: LocalDirectScope = remoteMode ? scope : 'server'
+  const status = activeScope === 'client' ? clientStatus : serverStatus
+  const dockStatus = remoteMode ? (clientStatus ?? serverStatus) : serverStatus
+
+  const refreshScope = React.useCallback(async (targetScope: LocalDirectScope) => {
+    const desk = bridge().workbuddyDesktop
+    const get = targetScope === 'client'
+      ? desk?.getClientLocalDirectStatus
+      : desk?.getLocalDirectStatus
     if (!get) return
     try {
       const next = await get()
-      if (next && typeof next === 'object') setStatus(next)
+      if (next && typeof next === 'object') {
+        if (targetScope === 'client') setClientStatus(next)
+        else setServerStatus(next)
+      }
     } catch {
       // 不阻塞主客户端配置页面
     }
   }, [])
+
+  const refresh = React.useCallback(async (targetScope?: LocalDirectScope) => {
+    if (targetScope) {
+      await refreshScope(remoteMode ? targetScope : 'server')
+      return
+    }
+    if (remoteMode) {
+      await Promise.all([refreshScope('client'), refreshScope('server')])
+    } else {
+      await refreshScope('server')
+    }
+  }, [remoteMode, refreshScope])
+
+  const setScope = React.useCallback((next: LocalDirectScope) => {
+    const resolved: LocalDirectScope = remoteMode ? next : 'server'
+    setScopeState(resolved)
+    void refreshScope(resolved)
+  }, [remoteMode, refreshScope])
 
   React.useEffect(() => {
     void refresh()
@@ -135,18 +188,30 @@ export function useLocalDirect(): LocalDirectController {
   React.useEffect(() => {
     if (!status?.syncing || busy) return
     const timer = window.setInterval(() => {
-      void refresh()
+      void refreshScope(activeScope)
     }, 1500)
     return () => window.clearInterval(timer)
-  }, [status?.syncing, busy, refresh])
+  }, [status?.syncing, busy, activeScope, refreshScope])
+
+  function getSaver() {
+    const desk = bridge().workbuddyDesktop
+    return activeScope === 'client'
+      ? desk?.saveClientLocalDirectSettings
+      : desk?.saveLocalDirectSettings
+  }
+
+  function applyNextStatus(next: LocalDirectStatusPayload) {
+    if (activeScope === 'client') setClientStatus(next)
+    else setServerStatus(next)
+  }
 
   async function saveGlobalEnabled(enabled: boolean) {
-    const save = bridge().workbuddyDesktop?.saveLocalDirectSettings
+    const save = getSaver()
     if (!save || busy) return
     setBusy(true)
     try {
       const next = await save({ enabled })
-      setStatus(next)
+      applyNextStatus(next)
     } catch (err) {
       toast(errorMessage(err), 'err')
     } finally {
@@ -155,12 +220,12 @@ export function useLocalDirect(): LocalDirectController {
   }
 
   async function toggleAgentEnabled(agent: LocalDirectAgentStatus, enabled: boolean) {
-    const save = bridge().workbuddyDesktop?.saveLocalDirectSettings
+    const save = getSaver()
     if (!save || busy) return
     setBusy(true)
     try {
       const next = await save({ agents: { [agent.id]: { enabled } } })
-      setStatus(next)
+      applyNextStatus(next)
     } catch (err) {
       toast(errorMessage(err), 'err')
     } finally {
@@ -169,21 +234,24 @@ export function useLocalDirect(): LocalDirectController {
   }
 
   async function saveCustomPaths(agentId: string, customPaths: string[]) {
-    const save = bridge().workbuddyDesktop?.saveLocalDirectSettings
+    const save = getSaver()
     if (!save) throw new Error(t('后端桥不可用'))
     const next = await save({ agents: { [agentId]: { customPaths } } })
-    setStatus(next)
+    applyNextStatus(next)
     toast(t('目录已保存，正在扫描历史记录'))
   }
 
   async function runSync(forceRescan: boolean) {
-    const sync = bridge().workbuddyDesktop?.syncLocalDirect
+    const desk = bridge().workbuddyDesktop
+    const sync = activeScope === 'client'
+      ? desk?.syncClientLocalDirect
+      : desk?.syncLocalDirect
     if (!sync || busy) return
     setBusy(true)
     try {
       const result = await sync({ forceRescan })
-      if (result?.status) setStatus(result.status)
-      else await refresh()
+      if (result?.status) applyNextStatus(result.status)
+      else await refreshScope(activeScope)
       const inserted = Number(result?.report?.inserted) || 0
       const deduped = Number(result?.report?.dedupedGateway) || 0
       if (inserted > 0) {
@@ -200,13 +268,26 @@ export function useLocalDirect(): LocalDirectController {
     }
   }
 
-  return { status, busy, refresh, saveGlobalEnabled, toggleAgentEnabled, saveCustomPaths, runSync }
+  return {
+    remoteMode,
+    remoteServerName,
+    scope: activeScope,
+    setScope,
+    status,
+    dockStatus,
+    busy,
+    refresh,
+    saveGlobalEnabled,
+    toggleAgentEnabled,
+    saveCustomPaths,
+    runSync,
+  }
 }
 
-function openCollectorPluginsPage() {
+function openCollectorPluginsPage(scope: LocalDirectScope = 'server') {
   bridge().wbApp?.showPage?.('plugins')
   window.setTimeout(() => {
-    bridge().wbPluginsPage?.openRail?.('local-collectors')
+    bridge().wbPluginsPage?.openRail?.(scope === 'client' ? 'client-collectors' : 'local-collectors')
   }, 40)
 }
 
@@ -249,7 +330,7 @@ export function LocalDirectDockItem({
 }
 
 export function LocalDirectPanel({ controller }: { controller: LocalDirectController }) {
-  const { status, busy, saveGlobalEnabled, toggleAgentEnabled, saveCustomPaths, runSync } = controller
+  const { remoteMode, remoteServerName, scope, setScope, status, busy, saveGlobalEnabled, toggleAgentEnabled, saveCustomPaths, runSync } = controller
   const [editingAgent, setEditingAgent] = React.useState<LocalDirectAgentStatus | null>(null)
   const gatewayBase = useGatewayBase()
 
@@ -260,6 +341,8 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
   const lastSync = formatSyncTime(status.lastSyncAt)
   const enabledCount = agents.filter(a => a.enabled).length
   const totalRequests = agents.reduce((sum, a) => sum + (Number(a.requests) || 0), 0)
+  const isClientScope = remoteMode && scope === 'client'
+  const remoteLabel = remoteServerName ? t('远程 · {name}', { name: remoteServerName }) : t('远程服务器')
 
   return (
     <div className='agent-direct-view'>
@@ -269,17 +352,25 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
         </span>
         <div className='agent-dtitle'>
           <h3>
-            {t('本机直连采集')}
+            {isClientScope ? t('本机直连采集') : remoteMode ? t('服务器直连采集') : t('本机直连采集')}
             <Badge variant={status.enabled ? 'success' : 'secondary'} shape='tag'>
               {status.enabled ? t('已开启 · {c} 个插件', { c: enabledCount }) : t('已关闭')}
             </Badge>
           </h3>
           <div className='agent-meta'>
-            <span>{t('通过离线只读插件读取未走本网关的客户端本地记录，自动汇总到「报表」与「请求日志」')}</span>
+            <span>
+              {isClientScope
+                ? t('在当前电脑离线只读扫描未走网关的客户端记录，自动同步到「{server}」的报表与请求日志', {
+                  server: remoteServerName || t('远程服务器'),
+                })
+                : remoteMode
+                  ? t('扫描远程服务器本机的客户端记录，汇总到服务器报表与请求日志')
+                  : t('通过离线只读插件读取未走本网关的客户端本地记录，自动汇总到「报表」与「请求日志」')}
+            </span>
           </div>
         </div>
         <div className='agent-dhead-actions'>
-          <Button type='button' variant='outline' size='sm' onClick={openCollectorPluginsPage}>
+          <Button type='button' variant='outline' size='sm' onClick={() => openCollectorPluginsPage(scope)}>
             {t('管理采集插件')}
           </Button>
           <Switch
@@ -290,6 +381,31 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
           />
         </div>
       </div>
+
+      {remoteMode ? (
+        <div className='mt-3 flex flex-wrap items-center justify-between gap-2'>
+          <SegmentedControl<LocalDirectScope>
+            aria-label={t('选择采集位置')}
+            value={scope}
+            onValueChange={next => {
+              if (!isWorking) setScope(next)
+            }}
+            options={[
+              { value: 'client', label: t('当前电脑') },
+              { value: 'server', label: remoteLabel },
+            ]}
+          />
+          {isClientScope && status.deviceName ? (
+            <span className='text-xs text-muted-foreground'>{t('设备：{name}', { name: status.deviceName })}</span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {isClientScope && status.serverSupported === false ? (
+        <Alert variant='warning' className='mt-3'>
+          {t('当前远程服务器版本过低，请将服务端升级后再上报本机采集用量。')}
+        </Alert>
+      ) : null}
 
       <div className='agent-direct-syncbar'>
         <div className='flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-subtle'>
@@ -341,9 +457,11 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
           <Empty className='rounded-lg border border-dashed border-border py-10'>
             <EmptyTitle>{t('尚未安装本机采集插件')}</EmptyTitle>
             <EmptyDescription>
-              {t('前往「插件 → 本机采集」安装 Antigravity、Claude Code、Codex 等采集插件后，即可自动统计本机直连用量。')}
+              {isClientScope
+                ? t('前往「插件 → 当前电脑 · 本机采集」安装采集插件后，即可自动统计当前电脑的直连用量并同步到远程服务器。')
+                : t('前往「插件 → 本机采集」安装 Antigravity、Claude Code、Codex 等采集插件后，即可自动统计本机直连用量。')}
             </EmptyDescription>
-            <Button type='button' size='sm' className='mt-2' onClick={openCollectorPluginsPage}>
+            <Button type='button' size='sm' className='mt-2' onClick={() => openCollectorPluginsPage(scope)}>
               {t('前往安装采集插件')}
             </Button>
           </Empty>
@@ -426,6 +544,7 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
       {editingAgent ? (
         <LocalDirectPathDialog
           agent={editingAgent}
+          allowFolderPicker={isClientScope || isDesktopEnvironment()}
           onSave={saveCustomPaths}
           onClose={() => setEditingAgent(null)}
         />

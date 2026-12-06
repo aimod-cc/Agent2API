@@ -6,6 +6,7 @@ import type { MaintenanceItem, MaintenanceRun, MaintenanceRunStatus, Maintenance
 export function maintenanceLabel(id: MaintenanceTaskId): string {
   switch (id) {
     case 'credentialMaintenance': return t('凭证维护')
+    case 'accountWarmup': return t('账号预热')
     case 'modelRefresh': return t('模型目录更新')
     case 'updateCheck': return t('软件检查更新')
     case 'pluginCatalogCheck': return t('社区插件检查')
@@ -16,6 +17,7 @@ export function maintenanceLabel(id: MaintenanceTaskId): string {
 export function maintenanceDescription(id: MaintenanceTaskId): string {
   switch (id) {
     case 'credentialMaintenance': return t('仅维护过期或即将过期的凭证')
+    case 'accountWarmup': return t('按周期或满额状态发送极简对话，提前启动每周或 5 小时重置倒计时')
     case 'modelRefresh': return t('逐个提供商更新模型目录，模型基础信息单独列出结果')
     case 'updateCheck': return t('定期向官网检查软件新版本；与「更新设置」同步')
     case 'pluginCatalogCheck': return t('刷新社区插件目录并检查更新，支持自动升级已签名插件')
@@ -24,6 +26,7 @@ export function maintenanceDescription(id: MaintenanceTaskId): string {
 }
 
 export function maintenanceActionLabel(id: MaintenanceTaskId): string {
+  if (id === 'accountWarmup') return t('立即预热')
   return id === 'modelRefresh' ? t('立即更新') : t('立即检查')
 }
 
@@ -120,6 +123,10 @@ export function itemChange(item: MaintenanceItem, taskId: MaintenanceTaskId): st
   const label = item.changeLabel
   if (!label) return item.status === 'refreshed' ? t('已完成') : t('未变更')
   switch (label) {
+    case '已启动倒计时': return t('已启动倒计时')
+    case '已跳过': return t('已跳过')
+    case '冷却中': return t('冷却中')
+    case '预热失败': return t('预热失败')
     case '已是最新': return t('已是最新')
     case '检查失败': return t('检查失败')
     case '拉取失败': return t('拉取失败')

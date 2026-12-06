@@ -5,8 +5,23 @@ use axum::{body::Bytes, extract::{ConnectInfo, Query, State}, http::HeaderMap, r
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::server::{access::local_session::{self, Source}, core::plugin_host::wasm::desktop_launch::{self, operations::{PrepareSelection, Selection}},
-    errors::management_error, http::ok_json, ServerState};
+use sha2::{Digest, Sha256};
+
+use crate::server::{
+    access::{self, local_session},
+    api::model_access,
+    core::{
+        key_scope::KeyScope,
+        plugin_host::wasm::desktop_launch::{
+            self,
+            operations::{PrepareSelection, Selection},
+            Caller, RemoteCaller,
+        },
+    },
+    errors::management_error,
+    http::ok_json,
+    ServerState,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,18 +64,20 @@ struct RemotePrepare {
     existing: BTreeMap<String, Value>,
 }
 
-fn require_remote_desktop(headers: &HeaderMap) -> Result<(), String> {
-    if headers.contains_key("origin") {
-        return Err("远端本机切号接口仅允许桌面客户端调用，浏览器不可访问".into());
+fn require_remote_desktop(headers: &HeaderMap) -> Result<&'static str, String> {
+    if headers.contains_key("origin") || headers.contains_key("sec-fetch-mode") {
+        return Err("远端切号接口仅允许桌面客户端调用，浏览器不可访问".into());
     }
     let client = headers
         .get("x-agent2api-desktop-client")
         .and_then(|value| value.to_str().ok())
         .unwrap_or("");
-    if client != "windows" {
-        return Err("远端本机切号仅允许 Windows 桌面客户端调用".into());
+    match client {
+        "windows" => Ok("windows"),
+        "macos" => Ok("macos"),
+        "linux" => Ok("linux"),
+        _ => Err("远端切号仅允许桌面客户端调用".into()),
     }
-    Ok(())
 }
 
 fn parse_limited<T: for<'de> Deserialize<'de>>(body: &Bytes, max_bytes: usize) -> Result<T, String> {
@@ -71,12 +88,54 @@ fn parse_limited<T: for<'de> Deserialize<'de>>(body: &Bytes, max_bytes: usize) -
         .map_err(|_| "本机启动请求字段无效或存在重复字段".into())
 }
 
-fn source(peer: SocketAddr, headers: &HeaderMap) -> Result<Source, String> {
-    if !peer.ip().is_loopback() || !crate::server::core::update::desktop_shell() { return Err("本机启动仅允许当前桌面应用操作，网页和手机不可用".into()); }
-    let mut values = headers.get_all("x-panel-token").iter();
-    let token = values.next().and_then(|value| value.to_str().ok()).ok_or("本机启动需要桌面管理会话")?;
-    if values.next().is_some() || token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) { return Err("本机启动管理会话无效".into()); }
-    local_session::capture(token).ok_or_else(|| "本机启动需要原桌面管理会话".into())
+fn source(peer: SocketAddr, headers: &HeaderMap) -> Result<Caller, String> {
+    if peer.ip().is_loopback() && crate::server::core::update::desktop_shell() {
+        let mut values = headers.get_all("x-panel-token").iter();
+        if let Some(token) = values.next().and_then(|value| value.to_str().ok()) {
+            if values.next().is_none()
+                && token.len() == 64
+                && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                if let Some(local) = local_session::capture(token) {
+                    return Ok(Caller::Local(local));
+                }
+            }
+        }
+    }
+    if require_remote_desktop(headers).is_ok() {
+        desktop_launch::host_supported()?;
+        if access::session_valid(headers) {
+            return Ok(Caller::Remote(RemoteCaller::PanelAdmin));
+        }
+        if let Ok(model_access) = model_access::authenticate(headers, "") {
+            if model_access
+                .scope
+                .as_ref()
+                .is_some_and(KeyScope::is_restricted)
+            {
+                return Err("受限 API Key 不能执行远程服务器切号，请使用管理员登录".into());
+            }
+            let key_tag = format!(
+                "{}:{}:{}",
+                model_access.source.api_key.source,
+                model_access.source.api_key.id,
+                model_access.source.api_key.name
+            );
+            let digest = format!("{:x}", Sha256::digest(key_tag.as_bytes()));
+            return Ok(Caller::Remote(RemoteCaller::ApiKey(digest)));
+        }
+        if !access::panel_auth_enabled()
+            && !access::panel_gate()
+            && crate::server::config::current().active_api_keys().is_empty()
+        {
+            return Ok(Caller::Remote(RemoteCaller::PanelAdmin));
+        }
+        return Err("远程服务器切号需要管理员登录会话或不受限 API Key".into());
+    }
+    if !peer.ip().is_loopback() || !crate::server::core::update::desktop_shell() {
+        return Err("本机启动仅允许当前桌面应用操作，网页和手机不可用".into());
+    }
+    Err("本机启动需要原桌面管理会话".into())
 }
 
 fn response(result: Result<Value, String>) -> Response {

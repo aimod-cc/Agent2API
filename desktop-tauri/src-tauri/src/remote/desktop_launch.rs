@@ -338,20 +338,40 @@ fn valid_parts(provider: &str, client: &str, account: &str) -> Result<(), String
     Ok(())
 }
 
+fn local_platform() -> Option<&'static str> {
+    if cfg!(windows) {
+        Some("windows")
+    } else if cfg!(target_os = "linux") {
+        Some("linux")
+    } else {
+        None
+    }
+}
+
 pub async fn handle(
     connection: Option<&str>,
     method: &str,
     path: &str,
     body: Option<&Value>,
 ) -> Result<Value, String> {
-    if !cfg!(windows) {
-        return Err("本机启动仅在当前 Windows 桌面端可用".into());
-    }
     let conn = connection.ok_or("缺少服务器标识，请重新打开页面")?;
     store::check(Some(conn))?;
     let (route, query) = match path.split_once('?') {
         Some((route, query)) => (route, Some(query)),
         None => (path, None),
+    };
+    if method == "GET" && route == "/api/plugins/desktop-launch/active" {
+        let active = tokio::task::spawn_blocking(local::detect_local_active_emails)
+            .await
+            .map_err(|_| "本机登录状态读取中断")?;
+        let items: Vec<Value> = active
+            .into_iter()
+            .map(|(client, email)| json!({ "client": client, "email": email }))
+            .collect();
+        return Ok(json!({ "active": items }));
+    }
+    let Some(_) = local_platform() else {
+        return Err("本机切号仅在 Windows 或 Linux 桌面端可用".into());
     };
     match (method, route) {
         ("GET", "/api/plugins/desktop-launch/pending") => pending(conn).await,
@@ -420,6 +440,9 @@ async fn fetch_remote_spec(
     if client_decl.id != client {
         return Err("远端返回的客户端声明与选择不符".into());
     }
+    if local_platform().is_none_or(|platform| client_decl.platform != platform) {
+        return Err("当前本机操作系统不支持该客户端".into());
+    }
     Ok((client_decl, data["package"].clone()))
 }
 
@@ -460,7 +483,7 @@ async fn configure(
         return Err("插件或客户端设置已变化，请重新读取".into());
     }
     let path_supplied = path.is_some();
-    let next_path = path.unwrap_or_else(|| previous.path.clone());
+    let mut next_path = path.unwrap_or_else(|| previous.path.clone());
     let next_args = if client_decl.switch_only {
         if args.as_deref().is_some_and(|value| !value.trim().is_empty()) {
             return Err("当前客户端不支持配置启动参数".into());
@@ -477,9 +500,10 @@ async fn configure(
     if !next_path.is_empty() && (path_supplied || next_path != previous.path) {
         let client_for_check = client_decl.clone();
         let candidate = next_path.clone();
-        tokio::task::spawn_blocking(move || local::identity(&client_for_check, &PathBuf::from(candidate)))
+        let resolved = tokio::task::spawn_blocking(move || local::resolve_override(&client_for_check, &candidate))
             .await
             .map_err(|_| "程序路径检查中断")??;
+        next_path = resolved.display().to_string();
     }
     store::check(Some(conn))?;
     save_local_setting(
@@ -513,6 +537,9 @@ async fn prepare(conn: &str, selection: local::PrepareSelection) -> Result<Value
         let client_decl = validate_client_decl(&checked["client"])?;
         if client_decl.id != selection.client {
             return Err("远端返回的客户端声明与选择不符".into());
+        }
+        if local_platform().is_none_or(|platform| client_decl.platform != platform) {
+            return Err("当前本机操作系统不支持该客户端".into());
         }
         if checked["available"] != true {
             let reason = checked["reason"]

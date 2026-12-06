@@ -218,6 +218,7 @@ pub fn panel_router(state: ServerState) -> Router {
         .route("/plugins/runtime/{*rest}", get(api::plugin_theme::serve))
         // 仅按内容摘要提供已缓存图片；公开读取不触发下载，也不接受磁盘路径。
         .route("/plugins/script-icons/{file}", get(api::plugin_icons::serve))
+        .route("/plugins/pack-icons/{file}", get(api::plugin_icons::serve_pack_icon))
         .route("/plugins/collector-icons/{pack_id}", get(api::local_collectors::serve_icon));
 
     // 需鉴权：Node 版对这些路径都调用了 checkApiKey
@@ -453,6 +454,14 @@ pub fn panel_router(state: ServerState) -> Router {
             get(api::agents::get_local_direct).put(api::agents::update_local_direct),
         )
         .route("/api/agents/local-direct/sync", post(api::agents::sync_local_direct))
+        .route(
+            "/api/agents/local-direct/ingest",
+            post(api::agents::ingest_client_local_direct),
+        )
+        .route(
+            "/api/agents/local-direct/client-stats",
+            get(api::agents::client_local_direct_stats),
+        )
         .route("/api/agents/{id}/resources", get(api::agent_resources::get))
         .route("/api/agents/{id}/resources/preview", post(api::agent_resources::preview))
         .route("/api/agents/{id}/resources/apply", post(api::agent_resources::apply))
@@ -676,6 +685,11 @@ pub fn panel_router(state: ServerState) -> Router {
         .route(
             "/api/import/cc-switch",
             get(api::import_sources::scan_cc_switch),
+        )
+        .route(
+            "/api/import/zcode-switch",
+            get(api::zcode_switch_import::scan_zcode_switch)
+                .post(api::zcode_switch_import::import_zcode_switch),
         )
         // 模型清单的两条（第二阶段）：整表保存 / 服务端代理拉取上游清单。
         // 挂 protected 的理由与上面的管理四条相同；fetch-models 还会真打上游
@@ -1087,6 +1101,7 @@ pub fn panel_router(state: ServerState) -> Router {
         // 不压会让远程打开面板等上几十秒（见 compression 模块头）。只挂管理面 ——
         // 网关面的 /v1/* 是 SSE 流，不能在这里压。
         .layer(middleware::from_fn(super::compression::gzip))
+        .layer(middleware::from_fn_with_state(state.clone(), panel_drain_guard))
         // CORS 与 body 限制必须在最外层：404 与错误响应也要带 CORS 头
         .layer(middleware::from_fn(cors))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_SIZE))
@@ -1134,7 +1149,7 @@ pub fn gateway_router(state: ServerState) -> Router {
             Router::new()
                 .route("/api/web-search/search", post(api::tool_runtime::api_search))
                 .route("/api/web-search/fetch", post(api::tool_runtime::api_fetch))
-                .route_layer(middleware::from_fn(api::capacity_admission::admit))
+                .route_layer(middleware::from_fn_with_state(state.clone(), api::capacity_admission::admit))
                 .route_layer(middleware::from_fn(api::tool_runtime::require_tool_key))
                 .route_layer(axum::extract::DefaultBodyLimit::max(
                     api::tool_runtime::MAX_SEARCH_REQUEST_BYTES,
@@ -1214,7 +1229,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         .route("/mcp/image-generation", post(api::tool_runtime::mcp_image_generation)
             .get(api::tool_runtime::mcp_unsupported).delete(api::tool_runtime::mcp_unsupported))
         .route("/mcp/image-generation/files/{id}", get(api::tool_images::download))
-        .layer(middleware::from_fn(api::capacity_admission::admit))
+        .layer(middleware::from_fn_with_state(state.clone(), api::capacity_admission::admit))
         .layer(middleware::from_fn(require_api_key))
         .with_state(state);
     health.merge(open.merge(guarded))
@@ -1251,6 +1266,23 @@ async fn not_found(request: Request) -> Response {
 /// Node 版会走 404 分支，这里保持同样文案。
 async fn method_not_allowed(request: Request) -> Response {
     not_found(request).await
+}
+
+async fn panel_drain_guard(
+    axum::extract::State(state): axum::extract::State<ServerState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if state.panel_events_stop.is_cancelled() {
+        return errors::management_error(503, "网关正在关闭，请稍后重试");
+    }
+    tokio::select! {
+        biased;
+        _ = state.drain_cutoff.cancelled() => {
+            errors::management_error(503, "网关正在关闭，已中断未完成操作")
+        }
+        response = next.run(request) => response,
+    }
 }
 
 /// CORS 中间件。
@@ -1872,6 +1904,7 @@ mod body_limit_tests {
             advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(db.clone())),
             docs: crate::server::core::docs::DocsCache::new(Some(db.clone())),
             panel_events_stop: tokio_util::sync::CancellationToken::new(),
+            drain_cutoff: tokio_util::sync::CancellationToken::new(),
             db: Some(db),
             upgrade_pending: Arc::new(AtomicBool::new(false)),
             startup_maintenance: Arc::new(AtomicBool::new(false)),

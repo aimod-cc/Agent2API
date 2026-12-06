@@ -9,7 +9,6 @@ use axum::http::{header, HeaderMap};
 use axum::response::Response;
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use tokio_util::sync::CancellationToken;
 
 use crate::server::api::capacity_admission::admit_request_turn;
 use crate::server::api::model_access;
@@ -200,8 +199,11 @@ pub(super) async fn handle_message(
     let identity = Some(Extension(access.source.api_key));
     let key_source = access.key_source.map(Extension);
 
-    // 与 HTTP `/v1/responses` 等价的并发排队与内存预算准入；排队期间若客户端断开立即退出队列。
-    let queue_cancel = CancellationToken::new();
+    // 与 HTTP `/v1/responses` 等价的并发排队与内存预算准入；排队期间若客户端断开或网关关闭立即退出队列。
+    if state.panel_events_stop.is_cancelled() || state.drain_cutoff.is_cancelled() {
+        return TurnControl::Close;
+    }
+    let queue_cancel = state.panel_events_stop.child_token();
     let admission = {
         let admit_fut = admit_request_turn(
             "/v1/responses",
@@ -219,6 +221,11 @@ pub(super) async fn handle_message(
                     return error_control(keep);
                 }
             },
+            _ = state.panel_events_stop.cancelled() => {
+                queue_cancel.cancel();
+                logging::verbose("[ResponsesWS]", &format!("stream={stream_id} 网关正在关闭，取消排队回合"));
+                return TurnControl::Close;
+            }
             _ = wait_for_disconnect(rx, pending) => {
                 queue_cancel.cancel();
                 logging::verbose("[ResponsesWS]", &format!("stream={stream_id} 客户端在排队期间断开"));
@@ -246,6 +253,7 @@ pub(super) async fn handle_message(
         tokio::pin!(endpoint_fut);
         let outcome = tokio::select! {
             response = &mut endpoint_fut => Some(response),
+            _ = state.drain_cutoff.cancelled() => None,
             _ = wait_for_disconnect(rx, pending) => None,
         };
         match outcome {
@@ -288,6 +296,16 @@ pub(super) async fn handle_message(
     capacity::caller_scope(caller, async {
         loop {
             let chunk = tokio::select! {
+                biased;
+                _ = state.drain_cutoff.cancelled() => {
+                    cancel_handle.cancel();
+                    disconnected = true;
+                    logging::verbose(
+                        "[ResponsesWS]",
+                        &format!("stream={stream_id} 收到停机收口信号，已主动取消上游流"),
+                    );
+                    break;
+                }
                 _ = wait_for_disconnect(rx, pending) => {
                     cancel_handle.cancel();
                     disconnected = true;

@@ -639,10 +639,21 @@ function renderTopbarStatus() {
       : [];
   };
   const remotePhase = window.wbPortPanel?.phase?.();
-  const gateway = optional => api?.target ? chip(ready ? wbI18n.t('远端已连接') : remotePhase === 'login' ? wbI18n.t('远端需登录') : remotePhase ? wbI18n.t('远端连接断开') : wbI18n.t('检测中…'), ready ? 'ok' : remotePhase === 'login' ? 'warn' : 'bad', optional) : chip(ready ? wbI18n.t("网关运行中") : wbI18n.t("未就绪"), ready ? "ok" : "bad", optional);
+  const localStarting = !api?.target && !ready && (!remotePhase || remotePhase === 'starting');
+  const gateway = optional => api?.target
+    ? chip(
+        ready ? wbI18n.t('远端已连接') : remotePhase === 'login' ? wbI18n.t('远端需登录') : remotePhase ? wbI18n.t('远端连接断开') : wbI18n.t('检测中…'),
+        ready ? 'ok' : remotePhase === 'login' ? 'warn' : remotePhase ? 'bad' : '',
+        optional,
+      )
+    : chip(
+        ready ? wbI18n.t("网关运行中") : localStarting ? wbI18n.t("网关启动中…") : wbI18n.t("未就绪"),
+        ready ? "ok" : localStarting ? "" : "bad",
+        optional,
+      );
   const views = {
     accounts: () => [chip(wbI18n.t("{n} 个启用", { n: enabled }), enabled ? "ok" : ""), ...(limited ? [chip(wbI18n.t("{n} 个已限流", { n: limited }), "warn")] : [])],
-    gateway: () => api?.target ? [gateway(), chip(port, "", true)] : [chip(ready ? isWebPanel() ? wbI18n.t("网关运行中") : wbI18n.t("监听 127.0.0.1") : wbI18n.t("未就绪"), ready ? "ok" : "bad"), chip(port, "", true)],
+    gateway: () => api?.target ? [gateway(), chip(port, "", true)] : [chip(ready ? isWebPanel() ? wbI18n.t("网关运行中") : wbI18n.t("监听 127.0.0.1") : localStarting ? wbI18n.t("网关启动中…") : wbI18n.t("未就绪"), ready ? "ok" : localStarting ? "" : "bad"), chip(port, "", true)],
     keys: () => mirror("keys-status"),
     docs: () => [gateway(), chip(port, "", true)],
     logs: () => mirror("logs-badge"),
@@ -952,12 +963,14 @@ setInterval(() => {
 
 /** 最近一次检查结果。存下来是为了换页时能重画提示（检查本身只在启动与手动触发时跑） */
 let lastUpdateInfo = null;
+let lastClientUpdateInfo = null;
 /**
  * 已经看过提示的版本号。看过一次就没必要每次换页再闪一遍 ——
  * 与日志未读徽标的处理同一个取向（不打扰）。存版本号而不是布尔值：
  * 之后又发了更新的版本，提示该重新出现。
  */
 let seenUpdateVersion = '';
+let seenClientUpdateVersion = '';
 
 /** 当前可更新插件总数（社区 WASM + Magpie 脚本 + 定时任务三类汇总；0 = 无可用更新） */
 let pluginUpdateCount = 0;
@@ -1032,7 +1045,9 @@ function applyPluginsSnapshot(data) {
     if (typeof data?.revision === 'string' && data.revision) lastPluginsRev = data.revision;
     return;
   }
-  if (typeof data.revision === 'string' && data.revision) lastPluginsRev = data.revision;
+  if ((!data.scope || data.scope === 'badge') && typeof data.revision === 'string' && data.revision) {
+    lastPluginsRev = data.revision;
+  }
   if (typeof data.catalog?.checked === 'boolean') pluginsChecked = data.catalog.checked;
   const count = countPluginUpdates(data);
   if (count !== null) updatePluginsBadge(count);
@@ -1065,20 +1080,42 @@ function syncUpdateBadge() {
   if (!badge) return;
   const info = lastUpdateInfo;
   const latest = String(info?.latestVersion || '').trim();
+  const clientInfo = lastClientUpdateInfo;
+  const clientLatest = String(clientInfo?.latestVersion || '').trim();
   // 进设置页即视为「已看到」：结果与更新日志就在那个面板里
-  if (currentPage === 'settings') seenUpdateVersion = latest;
-  if (info?.hasUpdate !== true || !latest || latest === seenUpdateVersion) {
+  if (currentPage === 'settings') {
+    seenUpdateVersion = latest;
+    seenClientUpdateVersion = clientLatest;
+  }
+  const serverHas = info?.hasUpdate === true && !!latest && latest !== seenUpdateVersion;
+  const clientHas = clientInfo?.hasUpdate === true && !!clientLatest && clientLatest !== seenClientUpdateVersion;
+  if (!serverHas && !clientHas) {
     badge.style.display = 'none';
     return;
   }
   // 只放一个「新」字而不是数字：这里没有「未读条数」的含义，
   // 写成数字容易被误会成还有多少个版本可以更新
   badge.textContent = wbI18n.t('新');
-  badge.title = wbI18n.t('发现新版本 {latest}（当前 {current}），点开「设置 - 软件更新」可查看更新日志并下载', {
-    latest,
-    current: info.currentVersion || wbI18n.t('未知'),
-  });
+  if (clientHas && serverHas) {
+    badge.title = wbI18n.t('桌面客户端与远端服务端均有新版本，点开「设置 - 关于与更新」可查看并更新');
+  } else if (clientHas) {
+    badge.title = wbI18n.t('桌面客户端发现新版本 {latest}（当前 {current}），点开「设置 - 关于与更新」可下载更新', {
+      latest: clientLatest,
+      current: clientInfo.currentVersion || wbI18n.t('未知'),
+    });
+  } else {
+    badge.title = wbI18n.t('发现新版本 {latest}（当前 {current}），点开「设置 - 软件更新」可查看更新日志并下载', {
+      latest,
+      current: info.currentVersion || wbI18n.t('未知'),
+    });
+  }
   badge.style.display = '';
+}
+
+/** 远端模式下桌面客户端独立检查更新的徽标同步入口 */
+function updateClientUpdateBadge(info) {
+  lastClientUpdateInfo = info || null;
+  syncUpdateBadge();
 }
 
 /** 检查更新结束后由软件更新面板调用（result 为 null 表示检查失败） */
@@ -1178,6 +1215,7 @@ function stripAccountSidecars(snapshot) {
     providerIconsRev: _pir,
     providerIconsUnchanged: _piu,
     desktopLaunch: _dl,
+    desktopLaunchHost: _dlh,
     ...rest
   } = snapshot;
   return rest;
@@ -1190,7 +1228,7 @@ function applyAccounts(next, redraw = true) {
   let sidecarChanged = false;
   let iconsChanged = false;
   const nextSidecars = {};
-  for (const key of ['accountFeatures', 'desktopLaunch']) {
+  for (const key of ['accountFeatures', 'desktopLaunch', 'desktopLaunchHost']) {
     if (Object.prototype.hasOwnProperty.call(next, key)) {
       nextSidecars[key] = next[key];
       if (state?.[key] !== next[key] && JSON.stringify(state?.[key]) !== JSON.stringify(next[key])) {
@@ -1434,6 +1472,7 @@ window.wbApp = {
   syncLogsBadge,
   // 软件更新面板在每次检查结束后回调它，把「有新版本」翻译成导航上的提示
   updateUpdateBadge,
+  updateClientUpdateBadge,
   // 显示偏好（设置页「显示」分类的两个入口）：主题与缩放都只有这一处实现，
   // 设置页改完调这里，再靠 'wb:theme' / 'wb:zoom' 事件跟随变化
   applyTheme,
@@ -1558,7 +1597,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // 以下三项都不影响当前页首帧：更新徽标读的是后端缓存，插件页菜单晚半秒出现
   // 也不会挡住操作，侧边栏布局是跨设备同步。统一等首屏画完再做。
   afterFirstPaint(() => {
-    if (!api.target) void window.wbUpdatePanel?.syncFromCache?.();
+    void window.wbUpdatePanel?.syncFromCache?.();
+    if (api.target) void window.wbClientUpdatePanel?.syncOnStartup?.();
     // 插件申报的页面 → 侧边栏动态菜单。首帧侧边栏先按内置页画出来（不闪空白），
     // 拿到清单后再补上插件页（多一次重画）。
     void refreshPluginPages();

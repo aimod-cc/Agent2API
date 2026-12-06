@@ -23,6 +23,7 @@ export {
   inspectSoftwareExport,
   isKeyPairPemPrompt,
   multilineLoginPrompt,
+  needsBundlePassword,
   summarizeUploadedTextDetail,
   totalAccountCount,
   type CredentialTextAnalysis,
@@ -69,7 +70,13 @@ async function readCredentialFile(file: File, spec: CredentialFile, id: string):
     size: file.size,
     text,
     detail: summarizeUploadedTextDetail(text),
-    ...(exportInfo ? { exportKind: exportInfo.kind, accountCount: exportInfo.accountCount } : {}),
+    ...(exportInfo
+      ? {
+          exportKind: exportInfo.kind,
+          accountCount: exportInfo.accountCount,
+          ...(exportInfo.sealedKind ? { sealedKind: exportInfo.sealedKind } : {}),
+        }
+      : {}),
   }
 }
 
@@ -269,6 +276,7 @@ export function PluginCredentialFile({
   const pastedExport = React.useMemo(() => !hasFiles && value ? inspectSoftwareExport(value) : undefined, [hasFiles, value])
   const textLimit = pastedExport ? SOFTWARE_EXPORT_LIMIT : Math.min(spec.maxBytes, NATIVE_TEXT_LIMIT)
   const overLimit = !hasFiles && textBytes > textLimit
+  const hasSealed = activeUploads.some(item => item.sealedKind === 'zcode-switch')
   const totalAccounts = activeUploads.reduce((sum, item) => sum + Math.max(1, item.accountCount ?? 1), 0)
   const isDragOver = dragDepth > 0 && !disabled && !reading
   const isInvalid = !hasFiles && (overLimit || analysis.state === 'warn')
@@ -354,6 +362,7 @@ export function PluginCredentialFile({
           <div className='cred-files'>
             {activeUploads.map(item => {
               const isMulti = item.exportKind === 'multi'
+              const isSealed = item.sealedKind === 'zcode-switch'
               const itemDetail = item.detail || (item.base64 ? t('SQLite 登录库') : undefined)
               return (
                 <div key={item.id} className='cred-file-row'>
@@ -363,7 +372,11 @@ export function PluginCredentialFile({
                   <div className='cred-file-info'>
                     <div className='cred-file-title-row'>
                       <span className='cred-file-name' title={item.name}>{item.name}</span>
-                      {isMulti ? (
+                      {isSealed ? (
+                        <Badge variant='secondary' shape='tag'>
+                          {t('加密导出包')}
+                        </Badge>
+                      ) : isMulti ? (
                         <Badge variant='success' shape='tag'>
                           {t('含 {count} 个账号', { count: item.accountCount ?? 0 })}
                         </Badge>
@@ -420,7 +433,7 @@ export function PluginCredentialFile({
             <div className='cred-bar-status is-ok'>
               <span className='cred-status-dot' />
               <span>
-                {totalAccounts > 1
+                {!hasSealed && totalAccounts > 1
                   ? t('已选 {count} 个文件 · 共 {accounts} 个账号', { count: activeUploads.length, accounts: totalAccounts })
                   : t('已选 {count} 个文件', { count: activeUploads.length })}
               </span>

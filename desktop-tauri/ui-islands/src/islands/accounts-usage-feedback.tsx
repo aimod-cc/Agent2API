@@ -23,6 +23,9 @@ import '../styles/accounts-usage-feedback.css'
 /** 落地确认态保持时长（ms）：足够看清结果，随后自然回归安静状态 */
 export const USAGE_SETTLED_FLASH_MS = 4500
 
+/** 按钮内完成绿勾/短提示保持时长（ms）：确认即可，随后回归原按钮文案 */
+export const USAGE_BUTTON_FLASH_MS = 1800
+
 /* ─── 共享轻量级快速时钟（仅在有查询进行中或 4.5s 落地提示期内启动 250ms 节拍，静止时零定时器） ─── */
 
 let fastNow = Date.now()
@@ -63,6 +66,15 @@ export function useUsageLiveClock(fast: boolean): number {
 }
 
 /* ─── 图标（极简内联描边 SVG，跟随 currentColor） ─── */
+
+export function CheckMarkSmallIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='2.1'
+      strokeLinecap='round' strokeLinejoin='round' aria-hidden='true' className='shrink-0'>
+      <path d='m3.4 8.3 3 3 6.2-6.6' />
+    </svg>
+  )
+}
 
 export function CheckCircleSmallIcon({ size = 11 }: { size?: number }) {
   return (
@@ -160,13 +172,18 @@ export function useUsageFeedbackState(account: AccountRecord, onRetry: () => voi
   const failure = usageFailureOf(entry)
   const settlement = usageSettlementOf(account.id)
 
+  const hasStoredReading = Boolean(entry && typeof entry === 'object' && (!failure || entry.lastUsage))
+  const silentAuto = !starting && Boolean(task && task.manual === false) && hasStoredReading
+
   const phase: UsageFeedbackPhase = starting
     ? 'starting'
-    : task?.status === 'running'
-      ? 'running'
-      : task?.status === 'queued'
-        ? 'queued'
-        : 'idle'
+    : silentAuto
+      ? 'idle'
+      : task?.status === 'running'
+        ? 'running'
+        : task?.status === 'queued'
+          ? 'queued'
+          : 'idle'
 
   const needsFastClock = phase === 'running' || phase === 'starting'
     || Boolean(settlement && Date.now() - settlement.settledAt < USAGE_SETTLED_FLASH_MS + 350)
@@ -551,18 +568,8 @@ export function UsageInlineRightStatus({
       </>
     )
   }
-  const age = feedback.lastSuccessAt ? usageCompactAgeText(feedback.lastSuccessAt, t, feedback.now) : ''
-  if (!age && !showCaret) return null
-  if (!age) return showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null
-  return (
-    <>
-      {sep}
-      <span className='uq-pill-status'>
-        <span>{age}</span>
-        {showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null}
-      </span>
-    </>
-  )
+  // 静息态不在列表主界面常驻显示「xx 秒前」以免持续跳动；精确核对时间保留在悬停提示与明细弹层底部。
+  return showCaret ? <span className='uq-pill-caret' aria-hidden='true'>▾</span> : null
 }
 
 /** 余额变化差额徽标（仅在刚更新且拿到有效差额时短暂亮出） */
@@ -665,8 +672,11 @@ export function UsagePlainInlinePill({
     )
   }
 
+  const fullTitle = feedback.lastSuccessAt
+    ? [title, t('上次成功查询：{time}', { time: formatTime(feedback.lastSuccessAt) })].filter(Boolean).join('\n')
+    : title
+
   if (noQuota) {
-    const age = feedback.lastSuccessAt ? usageCompactAgeText(feedback.lastSuccessAt, t, feedback.now) : ''
     const statusLabel = isRunning
       ? (feedback.phase === 'starting' ? t('启动中…') : t('查询中 {sec}s', { sec: feedback.elapsedSeconds.toFixed(1) }))
       : isQueued
@@ -681,7 +691,7 @@ export function UsagePlainInlinePill({
                 ? t('刚刚更新')
                 : feedback.flashOk && feedback.settlement?.outcome === 'unchanged'
                   ? t('已核对 · 未变')
-                  : age
+                  : ''
     const statusToneClass = isRunning
       ? 'is-running'
       : isQueued
@@ -702,7 +712,7 @@ export function UsagePlainInlinePill({
           feedback.flashOk && 'is-flash-ok',
           feedback.flashErr && 'is-flash-err',
         )}
-        title={title}
+        title={fullTitle}
       >
         <div className='uq-pill-main is-no-quota'>
           {isRunning ? <Spinner className='size-3 text-primary' /> : isQueued ? <ClockSmallIcon size={11} /> : <EmptyCircleSmallIcon size={11.5} />}
@@ -738,7 +748,7 @@ export function UsagePlainInlinePill({
         feedback.flashOk && 'is-flash-ok',
         feedback.flashErr && 'is-flash-err',
       )}
-      title={title}
+      title={fullTitle}
     >
       <div className='uq-pill-main'>
         <span className={cn('uq-pill-val', kind)}>{text}</span>

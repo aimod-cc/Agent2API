@@ -17,7 +17,7 @@ pub(super) fn client() -> Result<&'static Client, String> {
                 .no_proxy()
                 .gzip(true)
                 .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(5))
+                .connect_timeout(Duration::from_secs(8))
                 .build()
                 .map_err(|e| e.to_string())
         })
@@ -115,28 +115,98 @@ pub async fn challenge(connection: Option<&str>) -> Result<Value, String> {
     store::check(connection)?;
     Ok(value)
 }
+/// 计算桌面客户端与远端服务端的版本兼容状态（由探活返回给界面做分级提示或拦截）。
+pub(crate) fn evaluate_compatibility(
+    client_version: &str,
+    server_version: Option<&str>,
+    min_client_version: Option<&str>,
+) -> Value {
+    use agent2api_server::server::core::update::{compare_versions, parse_version};
+
+    let client = client_version.trim();
+    let server = server_version.map(str::trim).filter(|v| !v.is_empty());
+    let min_client = min_client_version.map(str::trim).filter(|v| !v.is_empty());
+
+    let (status, severity) = if let Some(min) = min_client {
+        if compare_versions(client, min) == Some(-1) {
+            ("client_outdated_blocking", "block")
+        } else {
+            compare_pair(client, server, compare_versions, parse_version)
+        }
+    } else {
+        compare_pair(client, server, compare_versions, parse_version)
+    };
+
+    json!({
+        "clientVersion": client,
+        "serverVersion": server,
+        "minClientVersion": min_client,
+        "status": status,
+        "severity": severity,
+    })
+}
+
+fn compare_pair(
+    client: &str,
+    server: Option<&str>,
+    compare: fn(&str, &str) -> Option<i32>,
+    parse: fn(&str) -> Option<[u64; 3]>,
+) -> (&'static str, &'static str) {
+    let Some(server) = server else {
+        return ("unknown", "none");
+    };
+    let (Some(order), Some(c_core), Some(s_core)) =
+        (compare(client, server), parse(client), parse(server))
+    else {
+        return ("unknown", "none");
+    };
+    if order == 0 {
+        return ("compatible", "none");
+    }
+    let cross_minor = c_core[0] != s_core[0] || c_core[1] != s_core[1];
+    if order < 0 {
+        ("client_outdated", if cross_minor { "warn" } else { "info" })
+    } else {
+        ("server_outdated", if cross_minor { "warn" } else { "info" })
+    }
+}
+
 pub async fn probe(raw: &str) -> Result<Value, String> {
     let base = store::normalize(raw)?;
     let started = Instant::now();
-    let health =
-        json_body(send(&base, "/health", Method::GET, HeaderMap::new(), None, 5).await?).await?;
+    // 健康检查与面板状态并行发送并放宽到 12 秒，避免窄带宽或瞬时拥堵把正常远端误判为掉线。
+    let (health_res, panel_res) = tokio::join!(
+        send(&base, "/health", Method::GET, HeaderMap::new(), None, 12),
+        send(&base, "/api/panel/status", Method::GET, HeaderMap::new(), None, 12),
+    );
+    let health = json_body(health_res?).await?;
     let latency = started.elapsed().as_millis().max(1) as u64;
-    let panel = json_body(
-        send(
-            &base,
-            "/api/panel/status",
-            Method::GET,
-            HeaderMap::new(),
-            None,
-            5,
-        )
-        .await?,
-    )
-    .await?;
+    let panel = json_body(panel_res?).await?;
     if !health["status"].is_string() || !panel["registered"].is_boolean() {
         return Err("该地址不是兼容的 Agent2API 服务器".into());
     }
-    Ok(json!({"latencyMs":latency,"version":health.get("version"),"panel":panel,"base":base}))
+    let server_version = health
+        .get("version")
+        .or_else(|| panel.get("version"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let min_client_version = panel
+        .get("minDesktopClientVersion")
+        .or_else(|| health.get("minDesktopClientVersion"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let compatibility =
+        evaluate_compatibility(store::client_version(), server_version, min_client_version);
+    Ok(json!({
+        "latencyMs": latency,
+        "version": server_version,
+        "minClientVersion": min_client_version,
+        "compatibility": compatibility,
+        "panel": panel,
+        "base": base,
+    }))
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -319,6 +389,16 @@ pub async fn direct(conn: &str, base: &str, force: bool) -> Result<Value, String
             .collect(),
     ))
 }
+fn desktop_client_platform() -> &'static str {
+    if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
 pub(super) async fn desktop_launch_call(
     conn: &str,
     path: &str,
@@ -341,7 +421,7 @@ pub(super) async fn desktop_launch_call(
         let mut h = headers(&c)?;
         h.insert(
             "x-agent2api-desktop-client",
-            HeaderValue::from_static("windows"),
+            HeaderValue::from_static(desktop_client_platform()),
         );
         let res = client()?
             .request(Method::POST, url.clone())
@@ -379,6 +459,87 @@ pub(super) async fn desktop_launch_call(
     Err("远端登录已过期，请重新登录".into())
 }
 
+pub(super) async fn desktop_launch_server_call(
+    conn: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let suffix = path
+        .strip_prefix("/api/plugins/remote-desktop-launch/")
+        .ok_or("不支持的远程服务器切号路径")?;
+    let mapped_path = format!("/api/plugins/desktop-launch/{suffix}");
+    let (route, _) = match mapped_path.split_once('?') {
+        Some((route, query)) => (route, Some(query)),
+        None => (mapped_path.as_str(), None),
+    };
+    let timeout_secs = match (method, route) {
+        ("GET", "/api/plugins/desktop-launch/pending")
+        | ("GET", "/api/plugins/desktop-launch/status")
+        | ("POST", "/api/plugins/desktop-launch/cancel") => 20,
+        ("POST", "/api/plugins/desktop-launch/settings")
+        | ("PATCH", "/api/plugins/desktop-launch/settings")
+        | ("POST", "/api/plugins/desktop-launch/recovery-prepare") => 30,
+        ("POST", "/api/plugins/desktop-launch/prepare")
+        | ("POST", "/api/plugins/desktop-launch/confirm")
+        | ("POST", "/api/plugins/desktop-launch/retry-start")
+        | ("POST", "/api/plugins/desktop-launch/restore") => 120,
+        _ => return Err("不支持的远程服务器切号请求".into()),
+    };
+    let (p, _, _) = store::current(Some(conn))?;
+    let url = url::Url::parse(&format!("{}{mapped_path}", p.base)).map_err(|e| e.to_string())?;
+    if url.path() != route {
+        return Err("不支持的远程服务器切号路径".into());
+    }
+    let http_method = Method::from_bytes(method.as_bytes()).map_err(|_| "无效的请求方式")?;
+    let mut c = credential(conn, None, false).await?;
+    for attempt in 0..2 {
+        store::check(Some(conn))?;
+        let mut h = headers(&c)?;
+        h.insert(
+            "x-agent2api-desktop-client",
+            HeaderValue::from_static(desktop_client_platform()),
+        );
+        let empty = json!({});
+        let data = body.or_else(|| {
+            matches!(http_method, Method::POST | Method::PUT | Method::PATCH).then_some(&empty)
+        });
+        let mut req = client()?
+            .request(http_method.clone(), url.clone())
+            .headers(h)
+            .header("accept", "application/json")
+            .timeout(Duration::from_secs(timeout_secs));
+        if let Some(payload) = data {
+            req = req.json(payload);
+        }
+        let res = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                format!("等待服务器 {} 响应超时", p.base)
+            } else {
+                format!("无法连接服务器 {}，请检查网络、端口或 HTTPS 证书。", p.base)
+            }
+        })?;
+        let status = res.status().as_u16();
+        let raw = res.text().await.map_err(|_| "读取服务器响应失败")?;
+        store::check(Some(conn))?;
+        if (status == 401 || status == 403) && attempt == 0 && c.key.is_empty() {
+            let data: Value = serde_json::from_str(&raw).unwrap_or_default();
+            let rejected = ["/error/type", "/error/code"].iter().any(|ptr| {
+                matches!(
+                    data.pointer(ptr).and_then(Value::as_str),
+                    Some("panel_login_required" | "invalid_api_key" | "management_access_denied")
+                )
+            });
+            if rejected {
+                c = credential(conn, Some(&c.access), true).await?;
+                continue;
+            }
+        }
+        return crate::gateway::unwrap_envelope(&raw, status);
+    }
+    Err("远端登录已过期，请重新登录".into())
+}
+
 pub async fn request(
     conn: &str,
     method: &str,
@@ -387,10 +548,33 @@ pub async fn request(
     model_key: Option<&str>,
     text: bool,
 ) -> Result<Value, String> {
+    request_with_timeout(conn, method, path, body, model_key, text, None).await
+}
+
+pub(super) async fn check_auth(conn: &str) -> Result<Value, String> {
+    request_with_timeout(conn, "GET", "/api/cors", None, None, false, Some(12)).await
+}
+
+async fn request_with_timeout(
+    conn: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    model_key: Option<&str>,
+    text: bool,
+    timeout_override: Option<u64>,
+) -> Result<Value, String> {
     let (p, _, _) = store::current(Some(conn))?;
     let url = endpoint(&p.base, path)?;
     let method = Method::from_bytes(method.as_bytes()).map_err(|_| "无效的请求方式")?;
     let mut c = credential(conn, None, false).await?;
+    let timeout_secs = timeout_override.unwrap_or_else(|| {
+        if url.path() == "/api/accounts/usage" {
+            195
+        } else {
+            60
+        }
+    });
     for attempt in 0..2 {
         store::check(Some(conn))?;
         let mut h = headers(&c)?;
@@ -413,11 +597,7 @@ pub async fn request(
             method.clone(),
             h,
             data,
-            if url.path() == "/api/accounts/usage" {
-                195
-            } else {
-                60
-            },
+            timeout_secs,
         )
         .await?;
         let status = res.status().as_u16();
@@ -454,4 +634,36 @@ pub async fn request(
         return crate::gateway::unwrap_envelope(&raw, status);
     }
     Err("远端登录已过期，请重新登录".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compatibility_classifies_blocking_minor_patch_and_equal_versions() {
+        let block = evaluate_compatibility("3.5.9", Some("3.6.2"), Some("3.6.0"));
+        assert_eq!(block["status"], "client_outdated_blocking");
+        assert_eq!(block["severity"], "block");
+
+        let minor_behind = evaluate_compatibility("3.6.2", Some("3.7.0"), Some("3.6.0"));
+        assert_eq!(minor_behind["status"], "client_outdated");
+        assert_eq!(minor_behind["severity"], "warn");
+
+        let patch_behind = evaluate_compatibility("3.6.2-beta.2", Some("3.6.2-beta.3"), Some("3.6.0"));
+        assert_eq!(patch_behind["status"], "client_outdated");
+        assert_eq!(patch_behind["severity"], "info");
+
+        let server_old = evaluate_compatibility("3.7.0", Some("3.6.2"), Some("3.6.0"));
+        assert_eq!(server_old["status"], "server_outdated");
+        assert_eq!(server_old["severity"], "warn");
+
+        let equal = evaluate_compatibility("3.6.2", Some("3.6.2"), Some("3.6.0"));
+        assert_eq!(equal["status"], "compatible");
+        assert_eq!(equal["severity"], "none");
+
+        let unknown = evaluate_compatibility("3.6.2", None, None);
+        assert_eq!(unknown["status"], "unknown");
+        assert_eq!(unknown["severity"], "none");
+    }
 }

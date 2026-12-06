@@ -122,7 +122,7 @@ export function PluginDetailsDialog({
         </DialogHeader>
         <DialogDescription className='sr-only'>{t('插件详情')}</DialogDescription>
 
-        <DialogBody className='min-h-0 flex-1 overflow-y-auto gap-3.5 [scrollbar-gutter:stable]'>
+        <DialogBody className='min-h-0 flex-1 overflow-y-auto gap-3.5 [scrollbar-gutter:stable] [&>*]:shrink-0'>
           <div className='flex flex-col gap-2'>
             <p className='m-0 whitespace-pre-wrap break-words text-[13px] leading-6 text-subtle'>
               {description || t('作者尚未提供插件介绍。')}

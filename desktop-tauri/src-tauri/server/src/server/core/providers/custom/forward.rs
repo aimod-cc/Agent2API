@@ -9,12 +9,14 @@ use crate::server::core::protocol::native::WireProtocol;
 
 mod decisions;
 mod embeddings;
+mod images;
 mod native;
 mod errors;
 mod rerank;
 mod translate;
 pub(crate) use decisions::forward as forward_decisions;
 pub(crate) use embeddings::forward as forward_embeddings;
+pub(crate) use images::forward as forward_images;
 pub(crate) use rerank::forward as forward_rerank;
 use translate::ProtocolTranslateStream;
 
@@ -78,6 +80,12 @@ pub(crate) async fn forward(
         custom_providers::PROTOCOL_RESPONSES => Some(OutboundKind::Responses),
         custom_providers::PROTOCOL_ANTHROPIC => Some(OutboundKind::Anthropic),
         custom_providers::PROTOCOL_GEMINI => Some(OutboundKind::Gemini),
+        custom_providers::PROTOCOL_IMAGES => {
+            return Err(GatewayError::bad_request(
+                "该模型使用图片生成协议，请通过 POST /v1/images/generations 或 POST /v1/images/edits 调用",
+            )
+            .with_code("image_generation_required"));
+        }
         custom_providers::PROTOCOL_EMBEDDINGS => {
             return Err(GatewayError::bad_request(
                 "该模型使用嵌入协议，请通过 POST /v1/embeddings 调用",

@@ -154,6 +154,7 @@ mod record_persist;
 // 提供商插件包的管理面（列表 / 安装 / 卸载 / 启停）：插件是用户安装的，
 // 这一组端点就是「装插件」的唯一入口，见该文件模块头
 pub mod plugins;
+mod plugins_list;
 pub mod plugin_tasks;
 pub mod plugin_login;
 pub mod plugin_helpers;
@@ -224,6 +225,7 @@ pub mod zcode_captcha;
 pub mod zcode_captcha_pool;
 pub mod zcode_claim;
 pub mod zcode_claim_verification;
+pub mod zcode_switch_import;
 // 旧版客户端的设置地址兼容入口。
 pub mod zcode_version;
 // 设置页「版本信息」：环境 / 版本 / 路径 / 开关状态的一次性读数

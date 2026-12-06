@@ -485,14 +485,16 @@ impl Runtime {
             // 先序列化入站消息：实例内存上限、计算额度与超限判断都以真实字节数为准。
             let bytes = serde_json::to_vec(&Envelope { method, params: &params })
                 .map_err(|_| super::error("Wasm 输入消息序列化失败"))?;
-            let memory_limit_mib = self.shared.options.effective_memory_mib(method == proto::methods::gateway::CONVERSATION, bytes.len());
+            let large_payload_call = method == proto::methods::gateway::CONVERSATION || class == Class::Image;
+            let memory_limit_mib = self.shared.options.effective_memory_mib(large_payload_call, bytes.len());
             let limits = StoreLimitsBuilder::new().memory_size(memory_limit_mib * 1024 * 1024)
                 .instances(1).memories(1).tables(2).table_elements(100_000).trap_on_grow_failure(true).build();
             let memory = capacity::MemoryBudget::new();
             memory.resize(2 * capacity::MIB)?;
             let limits = super::limits::Limits { store: limits, exhausted: false, reason: None, memory, baseline: 2 * capacity::MIB,
                 linear_bytes: 0, table_bytes: 0 };
-            let adaptive = class == Class::Conversation && context.conversation.is_some();
+            let adaptive = (class == Class::Conversation && context.conversation.is_some())
+                || class == Class::Image;
             let budget = super::fuel::Budget::new(adaptive, interactive);
             let mut store = InvocationStore(Store::new(self.module.engine(), State { context, limits, budget, diagnostics: diagnostics.clone(),
                 input_bytes: bytes.len(), input_oversize: None, reply: Vec::new(), reply_memory: capacity::MemoryBudget::new() }));

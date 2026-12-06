@@ -1,6 +1,6 @@
 //! 路由并发请求配置管理端点（GET / PUT `/api/routing/parallel`）。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -8,7 +8,7 @@ use axum::response::Response;
 use serde_json::{json, Value};
 
 use crate::server::config::parallel_policy::{self, ParallelPolicySnapshot, ParallelSettings};
-use crate::server::core::{providers, routing, routing_groups, routing_scope};
+use crate::server::core::{account_order, providers, routing, routing_groups, routing_scope};
 use crate::server::errors::{management_error, GatewayError};
 use crate::server::http::{ok_json, parse_body};
 use crate::server::ServerState;
@@ -60,6 +60,22 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
     drop(guard);
 
     let accounts = routing::accounts_of(&account_snapshot);
+    let now = crate::server::logging::now_ms();
+    let sorting = account_order::sorting(&accounts, now);
+    let baseline = account_order::ordered_accounts(&accounts, &sorting);
+    // 绝大多数模型不设独立路由配置，直接复用全局过滤和排好序的就绪账号快照。
+    let global_profile = routing_scope::materialize_profile_with_sorting(
+        &sorting,
+        &sorting.provider_order,
+        "",
+        &profiles,
+    );
+    let global_ready: Vec<&Value> = routing_scope::project_accounts_with_baseline(&baseline, &sorting, &global_profile)
+        .into_iter()
+        .filter(|acc| acc["enabled"] != false && acc["hasCredentials"] != false)
+        .collect();
+    let chat_index = providers::catalog::ChatRoutingIndex::build();
+    let mut label_cache: HashMap<String, String> = HashMap::new();
     let mut targets: Vec<Value> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
 
@@ -80,7 +96,7 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
         let candidates: Vec<Value> = ready
             .iter()
             .take(8)
-            .map(|acc| candidate_preview(acc, routing_groups::candidate_model(acc)))
+            .map(|acc| candidate_preview(acc, routing_groups::candidate_model(acc), &mut label_cache))
             .collect();
         let id = format!("group:{}", group.id);
         seen_ids.insert(parallel_policy::target_lookup_key(&id));
@@ -108,33 +124,34 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
     models.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
 
     for model in models {
-        let eligible: Vec<String> = providers::catalog::forwarding_providers(&model)
-            .into_iter()
-            .filter(|provider| {
-                !providers::images::provider_model_is_image(provider, &model)
-                    && !providers::embeddings::provider_model_is_embedding(provider, &model)
-                    && !providers::rerank::provider_model_is_rerank(provider, &model)
-                    && !providers::decisions::provider_model_is_decision(provider, &model)
-            })
-            .collect();
-        if eligible.is_empty() && profiles.model_profile(&model).is_none() {
+        let eligible = chat_index.eligible_providers(&model);
+        let has_model_profile = profiles.model_profile(&model).is_some();
+        if eligible.is_empty() && !has_model_profile {
             continue;
         }
-        let profile = routing_scope::materialize_profile_with(&accounts, &eligible, &model, &profiles);
-        let ordered = routing_scope::project_accounts(&accounts, &profile);
-        let ready: Vec<&Value> = ordered
-            .iter()
-            .filter(|acc| {
-                acc["enabled"] != false
-                    && acc["hasCredentials"] != false
-                    && eligible.iter().any(|id| id == routing::provider_of(acc))
-            })
-            .collect();
+        let eligible_set: HashSet<&str> = eligible.iter().map(String::as_str).collect();
+        let ready: Vec<&Value> = if has_model_profile {
+            let profile = routing_scope::materialize_profile_with_sorting(&sorting, eligible, &model, &profiles);
+            routing_scope::project_accounts_with_baseline(&baseline, &sorting, &profile)
+                .into_iter()
+                .filter(|acc| {
+                    acc["enabled"] != false
+                        && acc["hasCredentials"] != false
+                        && eligible_set.contains(routing::provider_of(acc))
+                })
+                .collect()
+        } else {
+            global_ready
+                .iter()
+                .copied()
+                .filter(|acc| eligible_set.contains(routing::provider_of(acc)))
+                .collect()
+        };
         let providers_set: HashSet<&str> = ready.iter().map(|acc| routing::provider_of(acc)).collect();
         let candidates: Vec<Value> = ready
             .iter()
             .take(8)
-            .map(|acc| candidate_preview(acc, None))
+            .map(|acc| candidate_preview(acc, None, &mut label_cache))
             .collect();
         let id = format!("model:{model}");
         seen_ids.insert(parallel_policy::target_lookup_key(&id));
@@ -180,9 +197,16 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
     })
 }
 
-fn candidate_preview(account: &Value, member_model: Option<&str>) -> Value {
+fn candidate_preview(
+    account: &Value,
+    member_model: Option<&str>,
+    label_cache: &mut HashMap<String, String>,
+) -> Value {
     let provider_id = routing::provider_of(account);
-    let provider_label = providers::label_of(provider_id);
+    let provider_label = label_cache
+        .entry(provider_id.to_string())
+        .or_insert_with(|| providers::label_of(provider_id))
+        .clone();
     let id = routing::account_id(account).unwrap_or("");
     let raw_name = account
         .get("name")

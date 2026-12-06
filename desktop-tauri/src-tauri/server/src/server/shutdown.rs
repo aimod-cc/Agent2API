@@ -37,6 +37,15 @@ impl Role {
         }
     }
 
+    pub(super) fn code(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Panel => "panel",
+            Self::Plugins => "plugins",
+            Self::Stats => "stats",
+        }
+    }
+
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Main => "主监听",
@@ -66,6 +75,7 @@ impl Outcome {
 
 struct State {
     deadline: Option<Instant>,
+    cutoff_at: Option<Instant>,
     outcomes: [Option<Outcome>; TASKS],
     listener_errors: [Option<String>; 2],
     plugins_claimed: bool,
@@ -75,6 +85,7 @@ struct State {
     startup_failed: bool,
     jobs_retained: bool,
     stats: Option<Arc<RequestStats>>,
+    stats_ref: Option<Arc<RequestStats>>,
     // 数量固定：最多双监听、一个插件关闭、一个统计收尾、一个协调任务及一个兼容转接。
     jobs: [Option<JoinHandle<()>>; TASKS],
     // 统计阻塞工作句柄也保留，超时不能仅保留包装任务却丢掉实际检查点工作。
@@ -87,6 +98,7 @@ pub(super) struct Shared {
     state: Mutex<State>,
     changed: Notify,
     panel_events_stop: tokio_util::sync::CancellationToken,
+    drain_cutoff: tokio_util::sync::CancellationToken,
 }
 
 /// Clone只共享本轮句柄；Drop不取消后台关闭。最后一个公开句柄丢弃会请求停止。
@@ -114,6 +126,36 @@ impl ServerHandle {
     /// 首次停止可继承外层启动/退出期限；已开始的关闭不重新计时。
     pub fn request_shutdown_until(&self, deadline: Instant) {
         self.owner.shared.request_shutdown_until(deadline);
+    }
+
+    /// 桌面端两阶段停机：先给 `grace` 宽限让请求自然收尾，随后触发 `drain_cutoff`
+    /// 主动收口残留流式连接与耗时操作，总预算不超过 `total`。
+    pub fn request_desktop_shutdown(&self, grace: Duration, total: Duration) {
+        self.owner.shared.request_desktop_shutdown(grace, total);
+    }
+
+    /// 立即触发主动收口截断信号（供用户明确选择「强制退出并安装」前调用）。
+    pub fn trigger_drain_cutoff(&self) {
+        self.owner.shared.panel_events_stop.cancel();
+        self.owner.shared.drain_cutoff.cancel();
+    }
+
+    /// 是否已进入第二阶段主动收口。
+    pub fn is_draining_cutoff(&self) -> bool {
+        self.owner.shared.drain_cutoff.is_cancelled()
+    }
+
+    /// 返回当前尚未确认完成的停机子项编码（`main` / `panel` / `plugins` / `stats`）。
+    pub fn pending_blockers(&self) -> Vec<&'static str> {
+        self.owner.shared.pending_blockers()
+    }
+
+    /// 同步执行一次保底数据库 WAL 落盘（用于强退前或超时保底）。
+    pub fn flush_database_now(&self) {
+        let stats = self.owner.shared.lock().stats_ref.clone();
+        if let Some(stats) = stats {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stats.flush()));
+        }
     }
 
     /// 仅观察首个关闭通知，供服务控制器在清理期间报告正在停止。
@@ -156,9 +198,11 @@ pub(super) fn start(state: &ServerState) -> Result<ServerHandle, PortConflict> {
     let panel = listeners
         .iter()
         .any(|bound| matches!(bound.role, Role::Panel));
+    let stats = state.request_stats();
     let shared = Arc::new(Shared {
         state: Mutex::new(State {
             deadline: None,
+            cutoff_at: None,
             outcomes: [None, (!panel).then(Outcome::complete), None, None],
             listener_errors: [None, None],
             plugins_claimed: false,
@@ -167,7 +211,8 @@ pub(super) fn start(state: &ServerState) -> Result<ServerHandle, PortConflict> {
             coordinator_lost: false,
             startup_failed: false,
             jobs_retained: false,
-            stats: Some(state.request_stats()),
+            stats: Some(stats.clone()),
+            stats_ref: Some(stats),
             jobs: std::array::from_fn(|_| None),
             blocking_stats: None,
             coordinator: None,
@@ -175,6 +220,7 @@ pub(super) fn start(state: &ServerState) -> Result<ServerHandle, PortConflict> {
         }),
         changed: Notify::new(),
         panel_events_stop: state.panel_events_stop.clone(),
+        drain_cutoff: state.drain_cutoff.clone(),
     });
     let handle = ServerHandle {
         owner: Arc::new(Owner {
@@ -239,6 +285,80 @@ impl Shared {
         self.panel_events_stop.cancel();
         // 先使两监听的停止信号就绪，再由同一协调任务启动插件排空。
         self.changed.notify_waiters();
+    }
+
+    fn request_desktop_shutdown(&self, grace: Duration, total: Duration) {
+        let now = Instant::now();
+        let total = total.min(SHUTDOWN_TIMEOUT);
+        let grace = grace.min(total);
+        let target_deadline = now + total;
+        let target_cutoff = now + grace;
+        let mut state = self.lock();
+        match state.deadline {
+            Some(existing) if existing > target_deadline => state.deadline = Some(target_deadline),
+            None => state.deadline = Some(target_deadline),
+            _ => {}
+        }
+        match state.cutoff_at {
+            Some(existing) if existing > target_cutoff => state.cutoff_at = Some(target_cutoff),
+            None => state.cutoff_at = Some(target_cutoff),
+            _ => {}
+        }
+        drop(state);
+        self.panel_events_stop.cancel();
+        self.changed.notify_waiters();
+    }
+
+    fn pending_blockers(&self) -> Vec<&'static str> {
+        let state = self.lock();
+        [Role::Main, Role::Panel, Role::Plugins, Role::Stats]
+            .into_iter()
+            .filter(|role| {
+                !matches!(
+                    &state.outcomes[role.index()],
+                    Some(Outcome {
+                        result: Ok(()),
+                        local_confirmed: true,
+                        ..
+                    })
+                )
+            })
+            .map(Role::code)
+            .collect()
+    }
+
+    async fn flush_best_effort(&self) {
+        let stats = {
+            let state = self.lock();
+            if state.stats_claimed {
+                return;
+            }
+            state.stats_ref.clone()
+        };
+        let Some(stats) = stats else {
+            return;
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stats.flush()));
+            }),
+        )
+        .await;
+    }
+
+    async fn flush_final(&self) {
+        let stats = self.lock().stats_ref.clone();
+        let Some(stats) = stats else {
+            return;
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::task::spawn_blocking(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stats.flush()));
+            }),
+        )
+        .await;
     }
 
     pub(super) async fn requested(&self) -> Instant {
@@ -458,18 +578,27 @@ async fn coordinate(shared: Arc<Shared>, mut guard: CoordinatorGuard) {
     core::auto_checkin::stop_global();
     shared.maybe_flush();
     let mut listener_joins_checked = false;
+    let mut cutoff_fired = false;
+    let mut best_effort_flushed = false;
     loop {
         let changed = shared.changed.notified();
         tokio::pin!(changed);
         changed.as_mut().enable();
-        let (plugins_done, all_done, retained) = {
+        let (plugins_done, all_done, retained, current_deadline, cutoff_at) = {
             let state = shared.lock();
             (
                 state.outcomes[Role::Plugins.index()].is_some(),
                 state.outcomes.iter().all(Option::is_some) && state.blocking_stats.is_some(),
                 state.jobs_retained,
+                state.deadline.unwrap_or(deadline),
+                state.cutoff_at,
             )
         };
+        if !cutoff_fired && cutoff_at.is_some_and(|at| Instant::now() >= at) {
+            cutoff_fired = true;
+            shared.drain_cutoff.cancel();
+            logging::log("[Server]", "桌面端宽限时间已到，主动收尾残留连接与耗时请求");
+        }
         if !listener_joins_checked {
             if let Some(jobs) = shared.retained_listeners() {
                 listener_joins_checked = true;
@@ -478,7 +607,7 @@ async fn coordinate(shared: Arc<Shared>, mut guard: CoordinatorGuard) {
                     let Some(job) = waiting.job.as_mut() else {
                         continue;
                     };
-                    match tokio::time::timeout_at(deadline, job).await {
+                    match tokio::time::timeout_at(current_deadline, job).await {
                         Ok(Ok(())) => {
                             waiting.job.take();
                         }
@@ -505,25 +634,39 @@ async fn coordinate(shared: Arc<Shared>, mut guard: CoordinatorGuard) {
                 continue;
             }
         }
-        let expired = Instant::now() >= deadline;
+        let expired = Instant::now() >= current_deadline;
+        if expired && !best_effort_flushed {
+            best_effort_flushed = true;
+            // 即使有连接未退出，也先完成一次保底数据库 WAL 落盘，保护用户数据完整。
+            shared.flush_best_effort().await;
+        }
         // 插件自身必须await到真实Result；HTTP/flush不能让等待无限增加，也不能挤掉插件清理。
         if plugins_done && (retained && all_done || expired) {
             let result = shared.result(expired);
-            shared.publish(result.clone());
-            guard.complete();
             if let Err(error) = &result {
                 logging::log("[Server]", error);
             } else {
                 logging::log("[Server]", "本轮HTTP监听、插件排空与统计收尾已完成");
             }
+            // 插件关闭与最终退出日志都可能写入数据库；正常退出时补做一次轻量截断，
+            // 确保退出后 `-wal` 归零不留残留，且不拖慢超时强制路径。
+            if !expired {
+                shared.flush_final().await;
+            }
+            shared.publish(result);
+            guard.complete();
             return;
         }
         if expired {
             changed.await;
         } else {
+            let next_wake = match (cutoff_fired, cutoff_at) {
+                (false, Some(at)) if at < current_deadline => at,
+                _ => current_deadline,
+            };
             tokio::select! {
                 _ = &mut changed => {},
-                _ = sleep_until(deadline) => {},
+                _ = sleep_until(next_wake) => {},
             }
         }
     }
@@ -637,6 +780,7 @@ impl Shared {
         Arc::new(Self {
             state: Mutex::new(State {
                 deadline: None,
+                cutoff_at: None,
                 outcomes: [None, Some(Outcome::complete()), None, None],
                 listener_errors: [None, None],
                 plugins_claimed: false,
@@ -646,6 +790,7 @@ impl Shared {
                 startup_failed: false,
                 jobs_retained: false,
                 stats: None,
+                stats_ref: None,
                 jobs: std::array::from_fn(|_| None),
                 blocking_stats: None,
                 coordinator: None,
@@ -653,6 +798,7 @@ impl Shared {
             }),
             changed: Notify::new(),
             panel_events_stop: tokio_util::sync::CancellationToken::new(),
+            drain_cutoff: tokio_util::sync::CancellationToken::new(),
         })
     }
 }
@@ -732,5 +878,20 @@ mod tests {
         assert_eq!(numeric_setting("TimeoutStopSec=1min", "TimeoutStopSec"), None);
         assert_eq!(numeric_setting("TimeoutStopSec=65", "TimeoutStopSec"), Some(65));
         assert_eq!(numeric_setting("stop_grace_period: 65s", "stop_grace_period"), Some(65));
+    }
+
+    #[test]
+    fn desktop_shutdown_cancels_stop_immediately_and_records_cutoff_and_blockers() {
+        let shared = Shared::isolated();
+        assert!(!shared.panel_events_stop.is_cancelled());
+        assert!(!shared.drain_cutoff.is_cancelled());
+        shared.request_desktop_shutdown(Duration::from_millis(50), Duration::from_millis(500));
+        assert!(shared.panel_events_stop.is_cancelled());
+        assert!(!shared.drain_cutoff.is_cancelled());
+        let blockers = shared.pending_blockers();
+        assert!(blockers.contains(&"main"));
+        assert!(!blockers.contains(&"panel"));
+        assert!(blockers.contains(&"plugins"));
+        assert!(blockers.contains(&"stats"));
     }
 }

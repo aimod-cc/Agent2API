@@ -27,9 +27,10 @@ import { PluginLoginBrowser, PluginLoginFields, PluginLoginMethodPicker, PluginL
 import { PluginLoginExternalLink } from '../../../ui-shared/plugin-login-external-link'
 import { useLoginNoAutoOpen } from '../../../ui-shared/login-browser-prefs'
 import {
-  credentialFilePayloadForItem, credentialInputMethod, effectiveCredentialFile, inspectSoftwareExport, totalAccountCount,
+  credentialFilePayloadForItem, credentialInputMethod, effectiveCredentialFile, inspectSoftwareExport, needsBundlePassword, totalAccountCount,
   type CredentialUploadItem,
 } from '../../../ui-shared/plugin-credential-file'
+import { ZcodeSwitchImportPanel } from './add-zcode-switch-import'
 import {
   buildCredentialAccountPayload, finalizeBatchImport, isProviderFirstAccount,
   resolveBatchImportItems, runCredentialBatchImport,
@@ -77,6 +78,7 @@ export function DynamicProviderBlock({
   const [selected, setSelected] = React.useState('')
   const [values, setValues] = React.useState<Record<string, Record<string, string>>>({})
   const [uploads, setUploads] = React.useState<CredentialUploadItem[]>([])
+  const [bundlePassword, setBundlePassword] = React.useState('')
   const [importProgress, setImportProgress] = React.useState<BatchImportProgress | null>(null)
   const [batchFailures, setBatchFailures] = React.useState<BatchImportFailure[]>([])
   const [name, setName] = React.useState('')
@@ -125,8 +127,11 @@ export function DynamicProviderBlock({
   const localActionsAvailable = !window.wbServerConnection && shared().workbuddyDesktop?.platform === 'windows'
     && Boolean(shared().__TAURI_INTERNALS__?.invoke) && accountProviderAvailable(provider)
   const localAction = localActionsAvailable && methodsState.phase === 'ready' && provider === 'chatglm' ? 'local:chatglm-import' : ''
+  const zcodeSwitchAction = methodsState.phase === 'ready' && (provider === 'zcode' || provider === 'zcode-intl')
+    ? 'local:zcode-switch-import' : ''
   const localActionSelected = Boolean(localAction && selected === localAction)
-  const declaredMethod = localActionSelected ? undefined
+  const zcodeSwitchSelected = Boolean(zcodeSwitchAction && selected === zcodeSwitchAction)
+  const declaredMethod = (localActionSelected || zcodeSwitchSelected) ? undefined
     : methodsState.methods.find(item => item.id === selected) || methodsState.methods.find(item => !item.reason) || methodsState.methods[0]
   const inputs = (declaredMethod && values[declaredMethod.id]) || {}
   const resolvedPrompts = usePluginPrompts(provider, declaredMethod, inputs, active && !loginView.waiting,
@@ -228,6 +233,7 @@ export function DynamicProviderBlock({
       setValues({})
       setName('')
       setUploads([])
+      setBundlePassword('')
       setImportProgress(null)
       setBatchFailures([])
       setProxyDraft({ ...snapshot.current.proxyDraft, password: '' })
@@ -249,6 +255,7 @@ export function DynamicProviderBlock({
         .map(prompt => [prompt.key, previousInputs[prompt.key]])) : {}
       setValues(retained ? { [retained.id]: nonSecret } : {})
       setUploads([])
+      setBundlePassword('')
       setImportProgress(null)
       setBatchFailures([])
       setSelected(retained?.id || (previousSelection?.startsWith('local:') ? previousSelection : ''))
@@ -503,6 +510,7 @@ export function DynamicProviderBlock({
     setValues({})
     setName('')
     setUploads([])
+    setBundlePassword('')
     setImportProgress(null)
     setBatchFailures([])
     settings.resetAll()
@@ -537,6 +545,12 @@ export function DynamicProviderBlock({
         throw new Error(settingsResult.error)
       }
       const fileField = effectiveCredentialFile(method)?.field
+      const currentFileText = fileField ? (fields[fileField] || '') : ''
+      const needPassword = Boolean(fileField && needsBundlePassword(uploads, currentFileText))
+      const trimmedPassword = bundlePassword.trim()
+      if (needPassword && !trimmedPassword) {
+        throw new Error(t('请输入 zcode-switch 导出包口令'))
+      }
       const { items: batchItems, pastedExport } = resolveBatchImportItems(method, uploads, fields)
       const isBatch = batchItems.length > 1 || batchItems.some(item => item.exportKind === 'multi')
       if (isBatch) {
@@ -552,6 +566,7 @@ export function DynamicProviderBlock({
           provider, method, items: batchItems, otherFields,
           baseSettingsPayload: settingsResult.payload, proxyPayload,
           exportProxyFields: proxy.importFields(),
+          bundlePassword: trimmedPassword || undefined,
           isCancelled: () => !alive.current,
           onProgress: next => { if (alive.current) setImportProgress(next) },
         })
@@ -562,7 +577,7 @@ export function DynamicProviderBlock({
         await finalizeBatchImport({
           provider, label, wasFirstAccount, itemsCount: batchItems.length, uploads, outcome,
           onClearAll: () => {
-            setValues({}); setUploads([]); setName(''); setBatchFailures([]); setImportProgress(null)
+            setValues({}); setUploads([]); setBundlePassword(''); setName(''); setBatchFailures([]); setImportProgress(null)
             settings.resetAll(); setError('')
           },
           onPartialFailure: (remaining, failures) => {
@@ -598,12 +613,14 @@ export function DynamicProviderBlock({
             proxyPayload,
             exportProxyFields: proxy.importFields(),
             remark: remark || undefined,
+            bundlePassword: trimmedPassword || undefined,
           })
         } else {
           payload = {
             provider,
             ...(isSingleExport ? proxy.importFields() : { proxy: proxyPayload }),
             ...(remark ? { name: remark } : {}),
+            ...(trimmedPassword ? { bundlePassword: trimmedPassword } : {}),
             ...settingsResult.payload,
             methodIndex: method.methodIndex,
             inputs: fields,
@@ -648,6 +665,7 @@ export function DynamicProviderBlock({
     progressRef.current = {}
     setValues({})
     setUploads([])
+    setBundlePassword('')
     setImportProgress(null)
     setBatchFailures([])
     setSelected(value)
@@ -724,6 +742,7 @@ export function DynamicProviderBlock({
     clearCallback()
     setValues({})
     setUploads([])
+    setBundlePassword('')
     setImportProgress(null)
     setBatchFailures([])
     setProxyDraft({ ...snapshot.current.proxyDraft, password: '' })
@@ -788,15 +807,18 @@ export function DynamicProviderBlock({
   const primaryCredential = effectiveCredentialFile(method)
   const primaryText = primaryCredential ? (inputs[primaryCredential.field] || '') : ''
   const pastedExport = !uploads.length && primaryCredential ? inspectSoftwareExport(primaryText) : undefined
+  const requiresBundlePassword = Boolean(primaryCredential && needsBundlePassword(uploads, primaryText))
   const isMultiImport = uploads.length > 1 || uploads.some(item => item.exportKind === 'multi') || pastedExport?.kind === 'multi'
   const plannedAccountCount = primaryCredential ? totalAccountCount(uploads, primaryText) : 0
   const submitLabel = saving
     ? (importProgress && importProgress.total > 1
       ? t('导入中 ({current}/{total})…', { current: importProgress.current, total: importProgress.total })
       : t('添加中…'))
-    : plannedAccountCount > 1
-      ? t('批量导入 {count} 个账号', { count: plannedAccountCount })
-      : t('添加账号')
+    : requiresBundlePassword
+      ? t('解密并导入')
+      : plannedAccountCount > 1
+        ? t('批量导入 {count} 个账号', { count: plannedAccountCount })
+        : t('添加账号')
   const instructions = mergeLoginInstructions(methodsState.instructions, progress.managedLogin ? '' : method?.instructions,
     method?.browserMode === 'plugin' && !method.embeddedOnly ? pluginBrowserInstructions(provider) : '',
     loginText(progress.instructions), loginText(progress.hint), loginText(loginView.hint))
@@ -814,10 +836,27 @@ export function DynamicProviderBlock({
       <AlertTitle>{methodsState.phase === 'error' ? t('无法读取登录方式') : t('登录方式说明')}</AlertTitle>
       <AlertDescription className='whitespace-pre-wrap break-words'>{methodsState.reason}</AlertDescription>
     </Alert> : null}
-    {methodsState.phase !== 'loading' && (method || localAction) ? <PluginLoginMethodPicker
+    {methodsState.phase !== 'loading' && (method || localAction || zcodeSwitchAction) ? <PluginLoginMethodPicker
       label={t('{label} 账号的添加方式', { label })} disabled={locked || loginView.waiting}
-      value={localActionSelected ? localAction : method?.id || ''} methods={methodsState.methods} onChange={selectMethod}
-      extra={localAction ? [{ value: localAction, label: t('本机导入') }] : []}
+      value={localActionSelected ? localAction : zcodeSwitchSelected ? zcodeSwitchAction : method?.id || ''}
+      methods={methodsState.methods} onChange={selectMethod}
+      extra={[
+        ...(localAction ? [{ value: localAction, label: t('本机导入') }] : []),
+        ...(zcodeSwitchAction ? [{ value: zcodeSwitchAction, label: t('从 zcode-switch 导入') }] : []),
+      ]}
+    /> : null}
+
+    {zcodeSwitchAction ? <ZcodeSwitchImportPanel
+      provider={provider}
+      label={label}
+      active={active && zcodeSwitchSelected}
+      disabled={locked || loginView.waiting}
+      footerHost={footerHost}
+      proxyDraft={proxyDraft}
+      readSettingsPayload={() => settings.readSettingsPayload({ supportsUsage, uaEditable })}
+      onSelectPane={settings.setPane}
+      onBusyChange={proxy.setBusy}
+      onResetSettings={settings.resetAll}
     /> : null}
 
     {localActionsAvailable && provider === 'chatglm' ? <PluginDesktopImport
@@ -891,6 +930,21 @@ export function DynamicProviderBlock({
           setBatchFailures([])
           setValues(previous => ({ ...previous, [method.id]: { ...previous[method.id], [key]: value } }))
         }} />
+      {requiresBundlePassword ? (
+        <div className='plugin-login-field'>
+          <Label htmlFor={`${prefix}-bundle-password`}>{t('导出包口令')}</Label>
+          <Input
+            id={`${prefix}-bundle-password`}
+            type='password'
+            value={bundlePassword}
+            disabled={locked}
+            autoComplete='new-password'
+            spellCheck={false}
+            placeholder={t('请输入 zcode-switch 导出 .zsb 时设置的口令')}
+            onChange={event => { setBundlePassword(event.currentTarget.value); setError('') }}
+          />
+        </div>
+      ) : null}
       {method.type === 'oauth' || method.type === 'sms' ? <AddFoot host={footerHost} active={active}>
         <Button id={`${prefix}-start`} disabled={submitLocked || Boolean(method.reason)} onClick={startFlow}
           hidden={method.type === 'sms'}>

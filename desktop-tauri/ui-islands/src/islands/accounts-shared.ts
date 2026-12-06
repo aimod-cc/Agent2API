@@ -290,6 +290,7 @@ export type AccountsSnapshot = {
   providerIconsRev?: string
   providerIconsUnchanged?: boolean
   desktopLaunch?: unknown
+  desktopLaunchHost?: unknown
   providers?: Array<{ id?: string; label?: string; count?: number }>
   sorting?: AccountSorting
   /** 插件未就绪而隐藏的账号，只含数量与提供商元数据，不含账号记录。 */
@@ -373,6 +374,16 @@ export type AccountsBridge = {
    * `skipped` 是能力不适用的账号，与真正保存失败的 `failed` 分开。
    */
   batchAccounts(payload: BatchAccountsPayload): Promise<BatchAccountsResult | null | undefined>
+  getWarmupConfig?(): Promise<import('../../../ui-shared/maintenance-types').WarmupConfigPayload>
+  runManualWarmup?(payload: {
+    accountIds: string[]
+    targets?: Record<string, Record<string, string>>
+    groupIds?: string[]
+    onlyFullWindow: boolean
+    windowTarget: import('../../../ui-shared/maintenance-types').WarmupWindowTarget
+    prompt: string
+  }): Promise<import('../../../ui-shared/maintenance-types').MaintenanceDetail>
+  getMaintenanceRecord?(id: string): Promise<import('../../../ui-shared/maintenance-types').MaintenanceDetail>
   getAllBalances(id?: string): Promise<{ results?: Array<Record<string, unknown>> } | null | undefined>
   startBalanceQuery(target?: string | string[], replace?: boolean): Promise<UsageQueryStart>
   cancelBalanceQuery(id: string, requestId: string): Promise<{ cancelled: boolean }>
@@ -486,6 +497,7 @@ export type SharedWindow = {
       /** 插件申报的账号行渲染参数（`/api/session` 的 `accountFeatures`，键为 provider id） */
       accountFeatures?: Record<string, unknown>
       desktopLaunch?: unknown
+  desktopLaunchHost?: unknown
     } | null | undefined
     /** 顶栏状态区重画：余额结论会翻转「已限流」计数，应用完读数后调它跟上 */
     renderTopbarStatus?: () => void

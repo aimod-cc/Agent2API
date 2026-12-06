@@ -4,7 +4,18 @@
   --titlebar-h: 32px;
   --pad: 20px;
   --content-max: 80vw;
-  --sb-w: 11px;
+  --sb-w: 10px;
+  --sb-rgb: 15 23 42;
+}
+
+[data-theme='dark'] {
+  --sb-rgb: 226 232 240;
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-theme='system'] {
+    --sb-rgb: 226 232 240;
+  }
 }
 
 /* ─── 基础重置 ─── */
@@ -56,18 +67,63 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
 
 ::selection { background: var(--primary-soft); color: var(--text); }
 
-/* ─── 滚动条 ─── */
-* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+/* ─── 滚动条（静止自动隐藏，滚动或靠近边缘时平滑浮现） ─── */
+@property --sb-thumb-alpha {
+  syntax: '<number>';
+  initial-value: 0;
+  inherits: false;
+}
+
+@keyframes wb-sb-in {
+  from { --sb-thumb-alpha: 0; }
+  to { --sb-thumb-alpha: 1; }
+}
+
+@keyframes wb-sb-out {
+  from { --sb-thumb-alpha: 1; }
+  to { --sb-thumb-alpha: 0; }
+}
+
+[data-sb-state='visible'] {
+  --sb-thumb-alpha: 1;
+  animation: wb-sb-in 120ms ease-out both;
+}
+
+[data-sb-state='fading'] {
+  --sb-thumb-alpha: 0;
+  animation: wb-sb-out 360ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-sb-state='visible'] { animation: none; }
+  [data-sb-state='fading'] { animation: none; --sb-thumb-alpha: 0; }
+}
+
+/* 仅在不支持 ::-webkit-scrollbar 的浏览器（如 Firefox）使用标准滚动条属性，
+   避免 Chromium 121+ / WebView2 因 scrollbar-color 屏蔽自定义圆角淡入淡出滚动条。 */
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+  [data-sb-state='visible'] { scrollbar-color: var(--border-strong) transparent; }
+}
 
 ::-webkit-scrollbar { width: var(--sb-w); height: var(--sb-w); }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: var(--border-strong);
+  background-color: rgb(var(--sb-rgb) / calc(var(--sb-thumb-alpha) * 0.28));
   border: 3px solid transparent;
   background-clip: content-box;
   border-radius: var(--r-pill);
 }
-::-webkit-scrollbar-thumb:hover { background: var(--text-3); background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover {
+  background-color: rgb(var(--sb-rgb) / 0.44);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:active {
+  background-color: rgb(var(--sb-rgb) / 0.58);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
 ::-webkit-scrollbar-corner { background: transparent; }
 
 /* ─── 工具类 ─── */

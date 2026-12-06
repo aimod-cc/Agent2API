@@ -98,6 +98,10 @@ fn error(message: impl Into<String>) -> proto::WireError {
 
 pub(crate) fn allocation() -> &'static str { compilation::allocation() }
 
+pub(crate) fn configure_compatible_target(config: &mut wasmtime::Config) -> Result<bool, String> {
+    compilation::configure_compatible_target(config)
+}
+
 pub(crate) fn contract() -> serde_json::Value {
     serde_json::json!({ "abi": manifest::ABI, "capabilities": manifest::CAPABILITIES,
         "limits": { "messageBytes": MAX_MESSAGE, "legacyMessageBytes": LEGACY_MAX_MESSAGE,

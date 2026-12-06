@@ -60,7 +60,11 @@ fn manifest(provider: &str) -> Vec<Value> {
                 let mut enriched = custom_providers::enrich_model(&item).0;
                 let id = model_id(&enriched);
                 let effective = custom_providers::effective_protocol_of_provider(&owner, Some(&id));
-                if effective == custom_providers::PROTOCOL_EMBEDDINGS {
+                if effective == custom_providers::PROTOCOL_IMAGES {
+                    if let Some(map) = enriched.as_object_mut() {
+                        map.insert("kind".into(), Value::String("image".into()));
+                    }
+                } else if effective == custom_providers::PROTOCOL_EMBEDDINGS {
                     if let Some(map) = enriched.as_object_mut() {
                         map.insert("kind".into(), Value::String("embedding".into()));
                     }

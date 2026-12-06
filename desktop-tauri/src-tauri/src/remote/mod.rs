@@ -1,11 +1,16 @@
 pub(crate) mod backup;
+pub(crate) mod client_collectors;
+pub(crate) mod client_collectors_sync;
 pub(crate) mod desktop_launch;
 mod store;
 pub(crate) mod stream;
 mod transport;
 
 use serde_json::{json, Value};
-pub use store::{initialize, page, remote};
+pub use store::{
+    client_update_channels, initialize, page, remote, set_client_update_channels,
+    set_client_version,
+};
 use tauri::{AppHandle, Emitter, Manager};
 
 // 远端窗口只运行安装包自带的页面，不把文件、安装器或本机免密管理能力授予远端模式。
@@ -44,7 +49,18 @@ where
                     | "get_graphics_settings"
                     | "take_update_check_request"
                     | "open_release_page"
+                    | "client_update_status"
+                    | "client_update_check"
+                    | "client_update_get_channels"
+                    | "client_update_set_channels"
+                    | "client_update_download"
+                    | "client_update_progress"
+                    | "client_update_cancel"
+                    | "client_run_installer"
+                    | "update_install_preflight"
+                    | "open_update_download_dir"
                     | "pick_desktop_client"
+                    | "pick_folder"
                     | "sync_branding_title"
             )
         {
@@ -53,6 +69,21 @@ where
         }
         handler(invoke)
     }
+}
+
+pub async fn desktop_launch_remote(
+    connection: Option<&str>,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    transport::desktop_launch_server_call(
+        connection.ok_or("缺少服务器标识，请重新打开页面")?,
+        method,
+        path,
+        body,
+    )
+    .await
 }
 
 pub async fn request(
@@ -91,18 +122,27 @@ pub fn ready_target(connection: Option<&str>) -> Result<Value, String> {
 
 pub async fn status(connection: Option<&str>) -> Result<Value, String> {
     let (p, conn, c) = store::current(connection)?;
-    let probe = transport::probe(&p.base).await;
-    store::check(Some(&conn))?;
-    let (phase, detail, metrics) = match probe {
-        Err(e) => ("offline", Some(e), Value::Null),
-        Ok(probe) if c.is_none() => ("login", None, probe),
-        Ok(probe) => match transport::request(&conn, "GET", "/api/cors", None, None, false).await {
-            Ok(_) => ("ready", None, probe),
-            Err(e) => {
-                let (_, _, c) = store::current(Some(&conn))?;
-                (if c.is_none() { "login" } else { "error" }, Some(e), probe)
-            }
-        },
+    let (phase, detail, metrics) = if c.is_none() {
+        let probe = transport::probe(&p.base).await;
+        store::check(Some(&conn))?;
+        match probe {
+            Err(e) => ("offline", Some(e), Value::Null),
+            Ok(probe) => ("login", None, probe),
+        }
+    } else {
+        // 已持有凭据时将健康探活与鉴权确认并行发送，减少远端往返耗时。
+        let (probe, auth) = tokio::join!(transport::probe(&p.base), transport::check_auth(&conn));
+        store::check(Some(&conn))?;
+        match probe {
+            Err(e) => ("offline", Some(e), Value::Null),
+            Ok(probe) => match auth {
+                Ok(_) => ("ready", None, probe),
+                Err(e) => {
+                    let (_, _, c) = store::current(Some(&conn))?;
+                    (if c.is_none() { "login" } else { "error" }, Some(e), probe)
+                }
+            },
+        }
     };
     Ok(json!({"base":p.base,"phase":phase,"ready":phase=="ready","detail":detail,"probe":metrics}))
 }
@@ -201,18 +241,23 @@ pub async fn server_action(
                 transport::logout(conn).await?;
             } else {
                 transport::login(conn, &action, &input).await?;
+                client_collectors_sync::wake();
             }
             stream::clear();
             let _ = app.emit("management-session-changed", ());
             store::snapshot()
         }
         "oauthStart" | "oauthPoll" => {
-            transport::oauth(
+            let res = transport::oauth(
                 conn.ok_or("仅适用于远端服务器")?,
                 &input,
                 action == "oauthPoll",
             )
-            .await
+            .await?;
+            if action == "oauthPoll" {
+                client_collectors_sync::wake();
+            }
+            Ok(res)
         }
         _ => Err("未知的服务器操作".into()),
     }

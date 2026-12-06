@@ -169,6 +169,7 @@ export type GraphicsSettings = {
 export type SystemInfo = {
   app?: {
     version?: string | null
+    minDesktopClientVersion?: string | null
     license?: string | null
     sourceUrl?: string | null
     licenseUrl?: string | null
@@ -331,7 +332,7 @@ export type SettingsBridge = {
   exportAccounts(): Promise<ExportResult | null | undefined>
   importAccounts(): Promise<ImportResult | null | undefined>
   getRetention(): Promise<unknown>
-  saveRetention(patch: Record<string, number>): Promise<unknown>
+  saveRetention(patch: Record<string, number | boolean>): Promise<unknown>
   getRetry(): Promise<unknown>
   saveRetry(patch: Record<string, unknown>): Promise<unknown>
   getTimeouts(): Promise<unknown>
@@ -450,6 +451,8 @@ export type SharedWindow = {
   wbUnits?: { isChinese?: () => boolean; setChinese?: (on: boolean) => void }
   /** 软件更新面板的岛（update-panel.tsx）：切到设置页时让它自己刷新一次 */
   wbUpdatePanel?: { load?: () => Promise<void> | void; check?: () => Promise<unknown> }
+  /** 远端模式下桌面客户端独立更新面板 */
+  wbClientUpdatePanel?: { load?: () => Promise<void> | void; check?: () => Promise<unknown>; syncOnStartup?: () => Promise<void>; focusAndDownload?: () => Promise<void> }
   /** 版本信息面板的岛（system-info-pane.tsx）：同上 */
   wbSystemInfoPane?: { load?: () => Promise<void> | void }
   /** 内联图标集（icons.js）：左栏分类图标由它渲染（返回 SVG 串，注入用） */
@@ -526,7 +529,7 @@ export const CATEGORIES = [
   // 「版本信息」：软件版本 / 运行环境 / 路径 / 开关状态 / 关键计数，可一键
   // 复制成纯文本（面板在 system-info-pane.tsx）。
   { id: 'system', label: t('版本信息'), icon: 'info' },
-  ...(!window.wbServerConnection ? [{ id: 'about', label: t('关于与更新'), icon: 'download' }] : []),
+  { id: 'about', label: t('关于与更新'), icon: 'download' },
 ] as const
 
 /**
@@ -629,7 +632,7 @@ export type NumberField = {
   hint: string
 }
 
-export { RETENTION_FIELDS, RETENTION_MIN, RETENTION_MAX } from './settings-retention-model'
+export { REQUEST_LOG_ENABLED_KEY, RETENTION_FIELDS, RETENTION_MIN, RETENTION_MAX } from './settings-retention-model'
 
 /**
  * 三项重试字段。第二项的键名 `retryCrossProviderCount` 是**旧措辞**（配置兼容，
@@ -896,7 +899,7 @@ export const TIPS = {
   debug: t('开启后，网关会把每次转发**发给上游的请求**（请求头 + 请求体）与**上游返回的响应**（状态码 + 响应头 + 响应体）完整保存到本地，供请求日志页的「详情」查看。请求头里的 Authorization、Cookie、API Key 等凭据字段一律替换成 [redacted]，不会明文落盘；请求体与响应体按原样保存（可能包含你的对话内容）。报文只保留最近 500 条，超出后丢弃最旧的。这是排障用的临时开关，不需要时建议关闭。'),
   io: t('导出会把全部账号与自定义提供商定义写入一个 JSON 文件，可以拷到另一台机器上导入后继续使用。导入采用合并策略：同提供商下按业务身份（UID / userId / apiKey 等）去重 —— 已存在的账号只更新凭证，保留本机原有的优先级顺序；新账号追加到转发顺序末尾，不会抢占当前正在使用的账号；自定义提供商定义按 id 合并，本机缺失时自动补建。'),
   backup: t('将数据库和恢复凭证所需的密钥一起保存为密码加密的 .a2ab 备份，可在 Windows、macOS 或 Linux 上恢复，无需手工复制密钥。恢复时整体替换账号、配置、日志与桌面设置，并使用目标机器的密钥重新加密凭证，不覆盖本机已有钥匙。可取消包含日志以减小文件；旧 .sql 备份仍可导入。恢复前自动保留安全备份，完成后需要重新登录管理面板。'),
-  retention: t('日志与请求日志同时受保留天数和数量上限限制。日志默认 30 天、10000 条，各级别按比例保留；调试详情最多保留 3 天。请求日志默认 99999 天、1000000 条（100 万），超出后从最旧的记录开始清理，并同步删除对应原始正文。按天聚合默认 99999 天，只按天数保留，不受请求日志数量清理影响。天数可填 1–99999，数量可填 1–100000000。调小任一设置并确认后立即清理，且不可恢复。'),
+  retention: t('日志与请求日志同时受保留天数和数量上限限制。日志默认 30 天、10000 条，各级别按比例保留；调试详情最多保留 3 天。请求日志默认 99999 天、1000000 条（100 万），超出后从最旧的记录开始清理，并同步删除对应原始正文。若处于老旧 NAS、小容量硬盘或极高并发场景，可关闭「记录请求日志明细」停止写入逐条请求和正文，按天聚合报表、限流与 Key 用量仍保留，已有历史记录不会被删除。按天聚合默认 99999 天，只按天数保留，不受请求日志数量清理影响。天数可填 1–99999，数量可填 1–100000000。调小任一设置并确认后立即清理，且不可恢复。'),
   storage: t('全部数据（账号、事件日志、请求记录、调试报文、设置）统一保存在配置目录下的 agent2api.db 中，加密密钥单独保存在库外。跨机器备份请使用「整库备份 / 恢复」，不要只复制数据库。更换保存位置请设置环境变量 AGENT2API_PROXY_HOME 后重启程序。'),
   modelsDev: t('models.dev 是一个开源的模型资料库（社区维护），这里用它补齐「上游没告诉我们」的模型能力：上下文窗口、最大输出、工具调用、图片、视频、是否支持思考，以及这个模型认识哪些思考档位。优先级是：你在「模型能力」里手工改的值 > 上游清单自己声明的值 > models.dev 的值 —— 它只填上游没声明的空位，从不推翻上游已声明的。网关随包内嵌了一份快照，所以离线、首次启动、访问不通时也有数据；开启时会按「模型目录刷新」任务的间隔联网更新（同一轮里一并刷新，也可在这里立即刷新）。关闭只停联网刷新，已经拿到的数据继续用。'),
 } as const

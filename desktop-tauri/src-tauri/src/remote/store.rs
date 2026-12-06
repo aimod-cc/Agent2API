@@ -33,6 +33,13 @@ pub struct Credential {
     pub expires_at: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientChannels {
+    pub stable: bool,
+    pub beta: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Profiles {
@@ -41,6 +48,8 @@ struct Profiles {
     next: Option<String>,
     auto_connect_last: bool,
     remember_remote_session: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_update_channels: Option<ClientChannels>,
 }
 impl Default for Profiles {
     fn default() -> Self {
@@ -50,6 +59,7 @@ impl Default for Profiles {
             next: None,
             auto_connect_last: true,
             remember_remote_session: true,
+            client_update_channels: None,
         }
     }
 }
@@ -64,6 +74,36 @@ pub struct Runtime {
 }
 
 static STATE: OnceLock<Mutex<Runtime>> = OnceLock::new();
+static CLIENT_VERSION: OnceLock<String> = OnceLock::new();
+
+pub fn set_client_version(version: String) {
+    let trimmed = version.trim();
+    if !trimmed.is_empty() {
+        let _ = CLIENT_VERSION.set(trimmed.to_string());
+    }
+}
+
+pub fn client_version() -> &'static str {
+    CLIENT_VERSION
+        .get()
+        .map(String::as_str)
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+pub fn client_update_channels() -> Option<ClientChannels> {
+    lock().ok().and_then(|s| s.profiles.client_update_channels)
+}
+
+pub fn set_client_update_channels(stable: bool, beta: bool) -> Result<ClientChannels, String> {
+    let normalized = ClientChannels {
+        stable: stable || !beta,
+        beta,
+    };
+    change(|s| {
+        s.profiles.client_update_channels = Some(normalized);
+        Ok(normalized)
+    })
+}
 fn file() -> std::path::PathBuf {
     crate::gateway::config_dir().join("desktop-connections.json")
 }
@@ -172,6 +212,16 @@ pub fn current(expected: Option<&str>) -> Result<(Profile, String, Option<Creden
 pub fn check(expected: Option<&str>) -> Result<(), String> {
     lock()?.check(expected)
 }
+/// 返回当前已登录远端服务器的档案与连接标识（未登录、正在切换或本机模式返回 None）。
+pub fn active_authenticated() -> Option<(Profile, String)> {
+    let state = lock().ok()?;
+    if state.switching || state.active == LOCAL {
+        return None;
+    }
+    let profile = state.profile(&state.active).ok()?.clone();
+    state.credentials.get(&profile.id)?;
+    Some((profile, state.identity()))
+}
 
 pub fn normalize(raw: &str) -> Result<String, String> {
     let error = "请输入有效的 HTTP(S) 服务器地址，例如 192.168.1.10:3065";
@@ -252,7 +302,7 @@ impl Runtime {
             })
             .collect();
         json!({"activeServerId":self.active,"connection":self.identity(),"servers":servers,"autoConnectLast":self.profiles.auto_connect_last,
-            "rememberRemoteSession":self.profiles.remember_remote_session,"localPort":crate::gateway::proxy_port(),"localVersion":env!("CARGO_PKG_VERSION")})
+            "rememberRemoteSession":self.profiles.remember_remote_session,"localPort":crate::gateway::proxy_port(),"localVersion":client_version()})
     }
     pub fn page(&self) -> String {
         let Ok(p) = self.profile(&self.active) else {

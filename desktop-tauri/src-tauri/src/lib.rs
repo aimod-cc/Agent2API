@@ -25,6 +25,7 @@ mod account_export;
 mod assistant_image;
 mod backend;
 mod bridge;
+mod client_update;
 mod commands;
 mod desktop_client;
 mod deepseek_login;
@@ -358,7 +359,7 @@ fn create_main_window(app: &AppHandle, show_on_ready: bool) -> tauri::Result<tau
         .center()
         .maximized(true)
         .visible(false)
-        .initialization_script(bridge::bridge_js());
+        .initialization_script(bridge::bridge_js(&app.package_info().version.to_string()));
     if let Some(theme) = preferred_theme {
         builder = builder
             .theme(Some(theme))
@@ -526,6 +527,16 @@ pub fn run() {
             commands::update_progress,
             commands::cancel_update,
             commands::run_installer,
+            commands::update_install_preflight,
+            commands::open_update_download_dir,
+            client_update::client_update_status,
+            client_update::client_update_check,
+            client_update::client_update_get_channels,
+            client_update::client_update_set_channels,
+            client_update::client_update_download,
+            client_update::client_update_progress,
+            client_update::client_update_cancel,
+            client_update::client_run_installer,
             commands::set_window_theme,
             commands::set_zoom,
             native_ui::set_ui_locale,
@@ -540,6 +551,8 @@ pub fn run() {
         ]))
         .setup(|app| {
             let handle = app.handle().clone();
+            server::core::update::set_desktop_shell(true);
+            remote::set_client_version(handle.package_info().version.to_string());
             panel_session::initialize(&handle);
 
             // ── 第一步：一次性配置目录迁移（`~/.workbuddy-proxy` → `~/.agent2api`）──
@@ -686,6 +699,7 @@ pub fn run() {
 
             if remote::remote() {
                 startup::stop(); // 纯客户端不初始化本机数据库、插件、定时任务或监听端口。
+                remote::client_collectors_sync::spawn_background_loop();
                 return Ok(());
             }
 

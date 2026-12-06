@@ -7,6 +7,7 @@ import { t } from '../i18n'
 import { PluginInstallButton, PluginSettingsButton, PluginStoreItem, type PluginCardSelection, type PluginViewMode } from '../../../ui-shared/plugins-store'
 import { requestPluginDiagnostics, usePluginLoadStatus } from '../../../ui-shared/plugin-startup-view'
 import { pluginInstallFailure } from '../../../ui-shared/plugins'
+import { resolvePluginIconSrc } from '../../../ui-shared/provider-icons'
 
 export function packSourceLabel(source: PackInstallSource | undefined, signed: boolean): string {
   if (source?.kind === 'community_wasm') return t('社区')
@@ -119,7 +120,7 @@ function BetaBadge() {
 
 export const StorePluginCard = React.memo(function StorePluginCard({
   item, target: _target, operation, disabled, selection, selecting, selected, selectionDisabled, selectionKey,
-  onToggleSelect, viewMode = 'cards', onInstall, onNotes, onDetails,
+  onToggleSelect, viewMode = 'cards', resolveIcon, onInstall, onNotes, onDetails,
 }: {
   item: StorePlugin
   target: string
@@ -132,6 +133,7 @@ export const StorePluginCard = React.memo(function StorePluginCard({
   selectionKey?: string
   onToggleSelect?: (key: string, checked: boolean) => void
   viewMode?: PluginViewMode
+  resolveIcon: (path: string) => string
   onInstall: (item: StorePlugin) => void
   onNotes: (item: StorePlugin) => void
   onDetails: (item: StorePlugin) => void
@@ -152,7 +154,7 @@ export const StorePluginCard = React.memo(function StorePluginCard({
   const handleNotes = React.useCallback(() => onNotes(item), [onNotes, item])
   const handleDetails = React.useCallback(() => onDetails(item), [onDetails, item])
   return <PluginStoreItem viewMode={viewMode} t={t} name={pluginName(item.id, item.name)} description={pluginDescription(item.id, item.description)}
-    version={item.version} icon={item.icon} artwork={item.id === 'agent2api-web-providers' ? 'web' : 'providers'}
+    version={item.version} icon={resolvePluginIconSrc(item.icon, resolveIcon)} artwork={item.id === 'agent2api-web-providers' ? 'web' : 'providers'}
     sourceLabel={storeSourceLabel(item)} sourceVariant={storeSourceVariant(item)} highlightedSource={isOfficial}
     downloads={item.downloads}
     status='missing' selection={resolvedSelection} onDetails={handleDetails}
@@ -170,7 +172,7 @@ export const StorePluginCard = React.memo(function StorePluginCard({
 
 export const InstalledPluginCard = React.memo(function InstalledPluginCard({
   pack, store, host, update, operation, disabled, checking = false, selection, selecting, selected, selectionDisabled, selectionKey,
-  onToggleSelect, viewMode = 'cards', onEnabled, onUpdate, onCheck, onSettings, onDetails,
+  onToggleSelect, viewMode = 'cards', resolveIcon, onEnabled, onUpdate, onCheck, onSettings, onDetails,
 }: {
   pack: PackSummary
   store?: StorePlugin
@@ -186,6 +188,7 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
   selectionKey?: string
   onToggleSelect?: (key: string, checked: boolean) => void
   viewMode?: PluginViewMode
+  resolveIcon: (path: string) => string
   onEnabled: (id: string, enabled: boolean) => void
   onUpdate?: (id: string) => void
   onCheck?: () => void
@@ -222,7 +225,7 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
   const handleSettings = React.useCallback(() => onSettings(pack.id), [onSettings, pack.id])
   const handleDetails = React.useCallback(() => onDetails(pack.id), [onDetails, pack.id])
   return <PluginStoreItem viewMode={viewMode} t={t} name={name} description={pluginDescription(pack.id, store?.description || pack.description)}
-    version={pack.version} icon={pack.icon || store?.icon} artwork={pack.id === 'agent2api-web-providers' ? 'web' : 'providers'}
+    version={pack.version} icon={resolvePluginIconSrc(pack.icon || store?.icon, resolveIcon)} artwork={pack.id === 'agent2api-web-providers' ? 'web' : 'providers'}
     sourceLabel={packSourceLabel(pack.source, pack.signed)}
     sourceVariant={packSourceVariant(pack.source, pack.signed)}
     highlightedSource={pack.source?.kind === 'official' || (!pack.source && pack.signed)}

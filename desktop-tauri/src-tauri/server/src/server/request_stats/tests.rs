@@ -401,7 +401,8 @@ fn missing_database_returns_the_same_empty_query_shape() {
             "matched": 0,
             "running": 0,
             "currency": "usd",
-            "exchangeRate": 7.2
+            "exchangeRate": 7.2,
+            "requestLogEnabled": true
         })
     );
 }
@@ -831,4 +832,111 @@ fn facets_and_none_summary_modes_and_model_union_page_match_full() {
         .filter_map(|row| row["id"].as_str())
         .collect();
     assert_eq!(ids, ["m-3", "m-2", "m-1"]);
+}
+
+#[test]
+fn request_log_disabled_skips_detail_rows_but_keeps_daily_limiter_and_key_usage() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use super::{LimiterEvent, RunningProgress};
+
+    crate::server::logging::process_started_at();
+    let dir = tempfile::tempdir().expect("应当能创建临时目录");
+    let db = Db::open(&dir.path().join("agent2api.db")).expect("应当能创建临时数据库");
+    let enabled = Arc::new(AtomicBool::new(true));
+    let flag = enabled.clone();
+    let stats = RequestStats::with_db(Some(db.clone()), move || Retention {
+        request_log_enabled: flag.load(Ordering::Relaxed),
+        ..Retention::default()
+    });
+    let now = crate::server::logging::now_ms();
+
+    // 1. 开启期间开始的在途请求，切关后收尾仍应正常转终态，不留僵尸在途行。
+    stats.record_started(
+        "inflight",
+        now,
+        "public-model",
+        "public-model",
+        "",
+        "chat_completions",
+        &source("zcode", "key:a"),
+        false,
+    );
+    enabled.store(false, Ordering::Relaxed);
+    stats.record(entry("inflight", now));
+
+    // 2. 关闭后新请求不再写入 requests / request_raw，但按天报表、限流和 Key 用量仍保留。
+    stats.record_started(
+        "off-run",
+        now + 1,
+        "public-model",
+        "public-model",
+        "",
+        "chat_completions",
+        &source("zcode", "key:a"),
+        false,
+    );
+    let progress = RunningProgress {
+        provider: "test-provider".into(),
+        account_id: "acc-1".into(),
+        account_name: "acc-1".into(),
+        upstream_model: "wire-model".into(),
+        upstream_reasoning: String::new(),
+        upstream_protocol: "chat_completions".into(),
+        attempts: 1,
+        first_response_ms: Some(12),
+        phase: "streaming".into(),
+        phase_started_at: Some(now + 1),
+        attempt_details: Vec::new(),
+        route: None,
+        sensitive_hits: Vec::new(),
+        privacy_hits: Vec::new(),
+    };
+    assert!(stats.update_running("off-run", &progress));
+    stats.finalize_interrupted("off-run", "客户端断开", &progress, now + 2);
+
+    let done = entry("off-done", now + 3);
+    stats.record_with_limiter(
+        done,
+        Some(LimiterEvent {
+            account: "acc-1",
+            request: "off-done",
+            model: "wire-model",
+            channel: "default",
+            tokens: 10,
+            started_at: now + 3,
+            finished_at: now + 4,
+        }),
+    );
+    stats.store_raw("off-done", now + 3, Some("req-body"), Some("resp-body"));
+
+    let page = stats.query_requests(&RequestQuery::default());
+    assert_eq!(page["requestLogEnabled"], false);
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["running"], 0);
+    assert_eq!(ids(&stats, RequestQuery::default()), ["inflight"]);
+    assert!(stats.raw_body("off-done").is_none());
+
+    let summary = stats.usage_summary("today", None, None, None, None);
+    assert_eq!(summary["overview"]["requests"], 2);
+    assert_eq!(summary["overview"]["tokens"], 20);
+
+    let (limiter_count, key_usage_count): (i64, i64) = db
+        .with(|conn| {
+            let limiter: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM account_limiter_events WHERE id = 'off-done'",
+                [],
+                |row| row.get(0),
+            )?;
+            let key_usage: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM api_key_usage_events WHERE id = 'off-done'",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok::<_, rusqlite::Error>((limiter, key_usage))
+        })
+        .expect("数据库可用")
+        .expect("应当能查询限流与 Key 用量事件");
+    assert_eq!(limiter_count, 1);
+    assert_eq!(key_usage_count, 1);
 }

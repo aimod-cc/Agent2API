@@ -499,5 +499,5 @@ export function changePanelPassword(
   oldPassword: string,
   newPassword: string,
 ): Promise<{ changed?: boolean }> {
-  return apiCall('/api/panel/password', { method: 'POST', body: { oldPassword, newPassword } })
+  return apiCall('/api/panel/change-password', { method: 'POST', body: { oldPassword, newPassword } })
 }

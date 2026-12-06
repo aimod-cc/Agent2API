@@ -1,4 +1,7 @@
-export type LaunchClient = { id: string; label: string; platform: 'windows' }
+export type LaunchPlatform = 'windows' | 'linux'
+export type LaunchClient = { id: string; label: string; platform: LaunchPlatform }
+export type LaunchTarget = 'local' | 'remote'
+export type LaunchHostStatus = { supported: boolean; platform: string; deployment: string; reason: string }
 export type LaunchMode = 'switch_and_restart' | 'switch_only' | 'restart_only'
 export type LaunchSelection = { provider: string; account: string; client: string }
 export type LaunchPhase = 'awaiting_confirmation' | 'preparing' | 'closing' | 'writing' | 'reloading' | 'starting' | 'started' | 'switched' | 'committed' | 'failed' | 'canceled' | 'restored' | 'recovery_required'
@@ -46,12 +49,27 @@ const string = (value: unknown, maximum = 4096): value is string => typeof value
 const phases: readonly string[] = ['awaiting_confirmation', 'preparing', 'closing', 'writing', 'reloading', 'starting', 'started', 'switched', 'committed', 'failed', 'canceled', 'restored', 'recovery_required']
 const modes: readonly LaunchMode[] = ['switch_and_restart', 'switch_only', 'restart_only']
 
-export function launchClients(raw: unknown, provider: string): LaunchClient[] {
+export function launchClients(raw: unknown, provider: string, platform?: string): LaunchClient[] {
   if (!object(raw) || !object(raw[provider])) return []
   const value = raw[provider]
   if (value.version !== 1 || !Array.isArray(value.clients) || value.clients.length > 8) return []
-  return value.clients.flatMap(client => object(client) && string(client.id, 128) && string(client.label, 128) && client.platform === 'windows'
-    ? [{ id: client.id, label: client.label, platform: 'windows' as const }] : [])
+  return value.clients.flatMap(client => {
+    if (!object(client) || !string(client.id, 128) || !string(client.label, 128)) return []
+    if (client.platform !== 'windows' && client.platform !== 'linux') return []
+    if (platform && client.platform !== platform) return []
+    return [{ id: client.id, label: client.label, platform: client.platform }]
+  })
+}
+
+export function readLaunchHostStatus(raw: unknown): LaunchHostStatus | null {
+  if (!object(raw) || typeof raw.supported !== 'boolean' || !string(raw.platform, 64)
+    || !string(raw.deployment, 64) || !string(raw.reason, 512)) return null
+  return {
+    supported: raw.supported,
+    platform: raw.platform,
+    deployment: raw.deployment,
+    reason: raw.reason,
+  }
 }
 
 export function readLaunchResult(raw: unknown): LaunchResult {

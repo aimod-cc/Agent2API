@@ -65,7 +65,7 @@ export function usageSummary(value: unknown, t: Translate) {
     wallets: page(rows(usage.wallets).map(wallet => fields(wallet, [
       'type', 'displayName', 'balance', 'balanceView', 'unit', 'total', 'used', 'remaining',
     ])), 0, 10, rows(usage.wallets).length, 2000),
-    windows: page(rows(usage.windows).map(window => fields(window, ['key', 'label', 'remainingPercent', 'resetsAt'])), 0, 10, rows(usage.windows).length, 2000),
+    windows: page(rows(usage.windows).map(window => fields(window, ['key', 'label', 'remaining', 'unit', 'remainingPercent', 'resetsAt'])), 0, 10, rows(usage.windows).length, 2000),
   }
 }
 

@@ -232,16 +232,21 @@ function RequestDetail({
         setRaw({ error: t('预览响应格式异常，请重试'), retryable: true })
         return
       }
+      if (response.remoteLocalOnly === true) {
+        const msg = String(response.message ?? '').trim()
+        setRaw({ error: msg || t('对话原文仅保存在采集端电脑本地，请在原电脑客户端中查看'), retryable: false })
+        return
+      }
       const hasText = String(response.requestBody ?? '').trim() !== ''
         || String(response.responseBody ?? '').trim() !== ''
       setRaw(hasText ? { body: response, truncated: !!response.truncated } : 'gone')
     } catch (error) {
       if (isStale()) return
-      if (isNotFoundError(error)) {
-        setRaw('gone')
-      } else if (row?.origin === 'local_direct') {
+      if (row?.origin === 'local_direct') {
         const msg = errorMessage(error).trim()
         setRaw({ error: msg || t('未找到本机对话原文文件'), retryable: true })
+      } else if (isNotFoundError(error)) {
+        setRaw('gone')
       } else {
         setRaw({ error: t('预览读取失败：{error}', { error: errorMessage(error) }), retryable: true })
       }

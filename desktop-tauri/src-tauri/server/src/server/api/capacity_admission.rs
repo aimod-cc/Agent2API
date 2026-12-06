@@ -1,22 +1,25 @@
+use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::{Body, HttpBody};
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use futures::{Stream, StreamExt};
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 use std::sync::Arc;
 use crate::server::core::key_usage::KeyUsageLease;
 use crate::server::core::runtime_capacity::{self as capacity, AcquireError, Class, MemoryBudget, Ticket};
 use crate::server::errors::GatewayError;
 use crate::server::logging;
+use crate::server::ServerState;
 
 struct Admitted<S> {
     inner: S,
+    cutoff: Pin<Box<WaitForCancellationFutureOwned>>,
     _ticket: Ticket,
     _memory: MemoryBudget,
     // 排在 inner 之后：确保流式收尾（RecordingStream::Drop）先落账，再释放并发占额。
@@ -94,11 +97,14 @@ pub async fn admit_request_turn(
 impl<S: Stream + Unpin> Stream for Admitted<S> {
     type Item = S::Item;
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.cutoff.as_mut().poll(context).is_ready() {
+            return Poll::Ready(None);
+        }
         Pin::new(&mut self.inner).poll_next(context)
     }
 }
 
-pub async fn admit(mut request: Request, next: Next) -> Response {
+pub async fn admit(State(state): State<ServerState>, mut request: Request, next: Next) -> Response {
     // `GET /v1/responses` 是 WebSocket 握手（101 Switching Protocols）或 426 探针：
     // 一方面不能用 `Body::from_stream` 改写 101 升级响应体，另一方面握手本身不代表
     // 单次对话推理 —— 真正的连接数占位与逐轮并发/内存准入由 `responses_ws` 执行。
@@ -139,11 +145,20 @@ pub async fn admit(mut request: Request, next: Next) -> Response {
     };
     let caller = request.extensions().get::<crate::server::request_stats::ApiKeyIdentity>()
         .map(|identity| identity.filter_value()).unwrap_or_else(|| "unknown".into());
+    let path = request.uri().path().to_string();
+    if state.panel_events_stop.is_cancelled() {
+        let error = GatewayError::with_status(503, "网关正在关闭，请稍后重试")
+            .with_code("gateway_shutting_down");
+        return if path.starts_with("/v1beta/") {
+            super::gemini::gemini_error_response(&error)
+        } else {
+            error.payload_response()
+        };
+    }
     let limits = capacity::limits();
-    let cancel = CancellationToken::new();
+    let cancel = state.panel_events_stop.child_token();
     let bytes = request.body().size_hint().upper().and_then(|bytes| usize::try_from(bytes).ok()).unwrap_or(64 * 1024);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(limits.queue_wait_seconds);
-    let path = request.uri().path().to_string();
     let ticket = match capacity::acquire_detailed(class, "", &caller, bytes, deadline, &cancel).await {
         Ok(ticket) => ticket,
         Err(AcquireError::Cancelled) => {
@@ -185,12 +200,25 @@ pub async fn admit(mut request: Request, next: Next) -> Response {
     });
     *request.body_mut() = Body::from_stream(body);
     let usage_lease = request.extensions_mut().remove::<Arc<KeyUsageLease>>();
-    let response = capacity::caller_scope(caller, next.run(request)).await;
+    let response = tokio::select! {
+        biased;
+        _ = state.drain_cutoff.cancelled() => {
+            let error = GatewayError::with_status(503, "网关正在关闭，已中断未完成请求")
+                .with_code("gateway_shutting_down");
+            return if path.starts_with("/v1beta/") {
+                super::gemini::gemini_error_response(&error)
+            } else {
+                error.payload_response()
+            };
+        }
+        response = capacity::caller_scope(caller, next.run(request)) => response,
+    };
     let (parts, body) = response.into_parts();
     Response::from_parts(
         parts,
         Body::from_stream(Admitted {
             inner: body.into_data_stream(),
+            cutoff: Box::pin(state.drain_cutoff.clone().cancelled_owned()),
             _ticket: ticket,
             _memory: memory,
             _usage_lease: usage_lease,

@@ -332,6 +332,8 @@ pub struct RequestStats {
     counts: counts::CountsCache,
     filters_cache: filters_cache::FilterOptionsCache,
     origin_daily_cache: origin_daily_cache::OriginDailyCache,
+    /// 本进程内已写入 `requests` 表的在途请求 ID（仅用于在关闭明细记录的瞬间，让已开始的在途行仍能正常收尾）。
+    logged_running: Mutex<std::collections::HashSet<String>>,
 }
 
 impl RequestStats {
@@ -375,6 +377,7 @@ impl RequestStats {
             counts: counts::CountsCache::default(),
             filters_cache: filters_cache::FilterOptionsCache::new(),
             origin_daily_cache: origin_daily_cache::OriginDailyCache::default(),
+            logged_running: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -481,9 +484,65 @@ impl RequestStats {
         RetentionBounds::of(self.retention())
     }
 
-    /// 仅调试模式开启时保存完整下游正文，读写与明细查询分离。
+    pub fn request_log_enabled(&self) -> bool {
+        self.retention().request_log_enabled
+    }
+
+    pub(crate) fn should_update_running(&self, id: &str) -> bool {
+        self.retention().request_log_enabled || self.has_logged_running(id)
+    }
+
+    pub(super) fn note_logged_running(&self, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        self.logged_running
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(id.to_string());
+    }
+
+    pub(super) fn has_logged_running(&self, id: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        self.logged_running
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains(id)
+    }
+
+    pub(super) fn take_logged_running(&self, id: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        self.logged_running
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(id)
+    }
+
+    pub(super) fn clear_logged_running(&self, entries: &[RequestEntry]) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut set = self
+            .logged_running
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for entry in entries {
+            if !entry.id.is_empty() {
+                set.remove(&entry.id);
+            }
+        }
+    }
+
+    /// 仅调试模式且请求明细记录开启时保存完整下游正文，读写与明细查询分离。
     /// 按留存条数淘汰旧正文，保存失败不影响请求记账。
     pub fn store_raw(&self, id: &str, ts: i64, request_body: Option<&str>, response_body: Option<&str>) {
+        if !self.retention().request_log_enabled {
+            return;
+        }
         let id = id.trim();
         if id.is_empty() {
             return;
@@ -801,6 +860,7 @@ impl RequestStats {
             "running": running,
             "currency": pricing.currency,
             "exchangeRate": fx_snap.rate,
+            "requestLogEnabled": self.retention().request_log_enabled,
         });
         if let Some(summary) = summary {
             response["summary"] = json!({

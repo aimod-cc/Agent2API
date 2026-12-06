@@ -6,7 +6,7 @@ import { t } from '../i18n'
 import { clearFilters, counts, getAgentStore, isDesktopEnvironment, loadPanel, selectClient, selectedClient, setFilter, setQuery, subscribeAgentStore, visibleClients, type LoadOptions } from './agent-state'
 import { blankProfile, detectionLabel } from './agent-model'
 import { ProfileEditor } from './agent-editor'
-import { LocalDirectDockItem, LocalDirectPanel, useLocalDirect } from './agent-local-direct-card'
+import { LocalDirectDockItem, LocalDirectPanel, useLocalDirect, type LocalDirectScope } from './agent-local-direct-card'
 import { PathDialog } from './agent-path-dialog'
 import { ApplyDialog } from './agent-preview'
 import { ProfileDialog } from './agent-profile-dialog'
@@ -41,16 +41,22 @@ export function AgentPage() {
   const [directSelected, setDirectSelected] = React.useState(false)
   const localDirect = useLocalDirect()
   React.useEffect(() => {
-    currentOpenLocalDirect = () => {
+    currentOpenLocalDirect = (scope?: LocalDirectScope) => {
+      if (scope) localDirect.setScope(scope)
       setDirectSelected(true)
-      void localDirect.refresh()
+      void localDirect.refresh(scope)
     }
     currentRefreshLocalDirect = localDirect.refresh
+    if (pendingOpenLocalDirect) {
+      const pending = pendingOpenLocalDirect
+      pendingOpenLocalDirect = null
+      currentOpenLocalDirect(pending === 'default' ? undefined : pending)
+    }
     return () => {
       currentOpenLocalDirect = null
       currentRefreshLocalDirect = null
     }
-  }, [localDirect.refresh])
+  }, [localDirect.refresh, localDirect.setScope])
   const client = selectedClient()
   const list = visibleClients(store)
   const stats = counts(store)
@@ -113,7 +119,7 @@ export function AgentPage() {
           </Empty>}
         </>}
       </NavList>
-      {localDirect.status ? <LocalDirectDockItem status={localDirect.status} active={showDirectPanel} onSelect={() => setDirectSelected(true)} /> : null}
+      {localDirect.dockStatus ? <LocalDirectDockItem status={localDirect.dockStatus} active={showDirectPanel} onSelect={() => setDirectSelected(true)} /> : null}
       </Sidebar>
       <div className='agent-detail'>
         {showDirectPanel ? <LocalDirectPanel controller={localDirect} />
@@ -221,7 +227,8 @@ export default AgentPage
 
 const PAGE_SELECTOR = '.page[data-page="agent"]'
 let mounted = false
-let currentOpenLocalDirect: (() => void) | null = null
+let currentOpenLocalDirect: ((scope?: LocalDirectScope) => void) | null = null
+let pendingOpenLocalDirect: LocalDirectScope | 'default' | null = null
 let currentRefreshLocalDirect: (() => Promise<void>) | null = null
 function mount(): void {
   if (mounted) return
@@ -235,13 +242,16 @@ declare global {
   interface Window {
     wbAgentPanel?: {
       load: (optionsOrSilent?: boolean | LoadOptions) => Promise<void>
-      openLocalDirect?: () => void
+      openLocalDirect?: (scope?: LocalDirectScope) => void
       refreshLocalDirect?: () => Promise<void>
     }
   }
 }
 window.wbAgentPanel = {
   load: loadPanel,
-  openLocalDirect: () => { currentOpenLocalDirect?.() },
+  openLocalDirect: (scope?: LocalDirectScope) => {
+    if (currentOpenLocalDirect) currentOpenLocalDirect(scope)
+    else pendingOpenLocalDirect = scope ?? 'default'
+  },
   refreshLocalDirect: async () => { await currentRefreshLocalDirect?.() },
 }

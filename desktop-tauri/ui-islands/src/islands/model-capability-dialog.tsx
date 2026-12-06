@@ -34,10 +34,15 @@ import {
 } from '@ui'
 
 import {
-  BOOLEAN_KEYS, CAPABILITY_KEYS, CAPABILITY_LABELS, TOKEN_KEYS,
+  BOOLEAN_KEYS, CAPABILITY_KEYS, CAPABILITY_LABELS, REASONING_LEVELS_KEY, TOKEN_KEYS,
   capabilitiesOf, capabilityState, capSourceOf, exactTokens, normalizeCapability, normalizeOverrides,
-  patchFromDraft, reasoningLevelsOf, type CapabilityDraft, type CapabilityKey, type CapabilitySource,
+  patchFromDraft, reasoningLevelsMetaOf, type CapabilityDraft, type CapabilityKey,
+  type CapabilityPatchValue, type CapabilitySource,
 } from './model-capability'
+import {
+  ModelReasoningLevelsField, buildReasoningLevelsDraft, reasoningLevelsPatchValue,
+  type ReasoningLevelsDraft,
+} from './model-reasoning-levels-field'
 import * as customSource from './models-custom-source'
 import {
   accept, errorMessage, modelRowOf, providerLabelOf, toast, writeCapabilities,
@@ -124,11 +129,11 @@ function draftFrom(capabilities: ReturnType<typeof capabilitiesOf>, setKeys: Cap
 export function CapabilityDialog({ context, onClose }: { context: CapabilityContext; onClose: () => void }) {
   const custom = customSource.isCustom(context.provider)
   const row = modelRowOf(context.provider, context.id)
-  // 模型自己能配的思考档位（`null` = 上游没声明 → 那一块整个不显示）
-  const levelsInfo = reasoningLevelsOf(row)
+  const levelsMeta = reasoningLevelsMetaOf(row)
   const capabilities = capabilitiesOf(row)
   const setKeys = setKeysOf(normalizeOverrides(row?.capOverrides))
   const [draft, setDraft] = React.useState<CapabilityDraft>(() => draftFrom(capabilities, setKeys))
+  const [levelsDraft, setLevelsDraft] = React.useState<ReasoningLevelsDraft>(() => buildReasoningLevelsDraft(levelsMeta))
   const [status, setStatus] = React.useState('')
   const [saving, setSaving] = React.useState(false)
 
@@ -197,7 +202,11 @@ export function CapabilityDialog({ context, onClose }: { context: CapabilityCont
     setSaving(true)
     setStatus(t('保存中…'))
     try {
-      accept(await writeCapabilities(context.provider, context.id, patchFromDraft(draft)))
+      const patch: Record<string, CapabilityPatchValue> = {
+        ...patchFromDraft(draft),
+        [REASONING_LEVELS_KEY]: draft.supportsReasoning === 'off' ? null : reasoningLevelsPatchValue(levelsDraft),
+      }
+      accept(await writeCapabilities(context.provider, context.id, patch))
       onClose()
       toast(t('✅ 已保存 {id} 的能力位（{provider}）', { id: rowId, provider: providerLabel }))
     } catch (error) {
@@ -263,31 +272,19 @@ export function CapabilityDialog({ context, onClose }: { context: CapabilityCont
             </p>
           ) : null}
 
-          {levelsInfo ? (
-            <div className='rounded-md border border-border bg-surface-inset px-3 py-2.5 text-xs leading-[1.7] text-subtle'>
-              <div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
-                <span>{levelsInfo.fixedLevel ? t('固定思考档位') : t('可配思考档位')}</span>
-                <span className='font-mono text-[12px] text-primary-fg'>
-                  {levelsInfo.levels.join(' / ')}
-                </span>
-                {levelsInfo.defaultLevel ? (
-                  <span>{t('（默认 ')}<span className='font-mono text-[12px] text-primary-fg'>{levelsInfo.defaultLevel}</span>{t('）')}</span>
-                ) : null}
-              </div>
-              <div className='mt-1'>
-                {levelsInfo.fixedLevel
-                  ? t('上游固定为 {level}，绑定其他等级也无法调高。', { level: levelsInfo.fixedLevel })
-                  : levelsInfo.source === 'modelsdev'
-                    ? t('社区参考档位，不代表当前上游通道支持；实际以该通道目录为准。')
-                    : t('这是模型自己能配的档位（来自上游目录），只读；要改某一档请到映射弹窗里选。')}
-              </div>
-            </div>
-          ) : null}
+          <ModelReasoningLevelsField
+            meta={levelsMeta}
+            draft={levelsDraft}
+            custom={custom}
+            disabled={saving}
+            reasoningDisabled={draft.supportsReasoning === 'off'}
+            onChange={setLevelsDraft}
+          />
 
           <p className='text-xs leading-[1.65] text-subtle'>
             {t('这几项是给')}<b>{t('下游客户端')}</b>{t('看的能力声明（')}
-            <code>/v1/models</code>{t(' 里的 ')}<code>max_input_tokens</code> / <code>supports_*</code>{t(' 与 ')}<code>input_modalities</code>
-            {t('），下游按它们决定发不发图片、按多大的窗口堆历史。')}
+            <code>/v1/models</code>{t(' 里的 ')}<code>max_input_tokens</code> / <code>supports_*</code> / <code>reasoning_efforts</code>
+            {t('），下游按它们决定发不发图片、提供哪些思考档位与上下文上限。')}
             <b>{t('不影响网关的转发与路由')}</b>{t('。上游清单给的值不准时，在这里改；')}
             {custom ? t('未手动填写的项会自动复用 models.dev 识别结果，未收录的按未声明处理。') : t('「恢复继承」会把这一项交还给上游清单的值。')}
           </p>

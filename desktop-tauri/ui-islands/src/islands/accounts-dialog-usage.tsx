@@ -50,18 +50,18 @@ export type UsageDraft = {
   timeoutInput?: string
 }
 
-/** 把秒数拆成「数字 + 最大可整除的单位」（900 秒 → 15 分钟）；0 → 5 分钟缺省 */
+/** 把秒数拆成「数字 + 最大可整除的单位」（900 秒 → 15 分钟）；0 → 10 分钟缺省 */
 function splitInterval(seconds: number): { value: string; unit: IntervalUnit } {
   if (seconds > 0 && seconds % 3600 === 0) return { value: String(seconds / 3600), unit: 'hours' }
   if (seconds > 0 && seconds % 60 === 0) return { value: String(seconds / 60), unit: 'minutes' }
   if (seconds > 0) return { value: String(seconds), unit: 'seconds' }
-  return { value: '5', unit: 'minutes' }
+  return { value: '10', unit: 'minutes' }
 }
 
-/** 账号现有配置 → 草稿（读侧缺省：开启、1 分钟 —— 见 accounts-domain） */
+/** 账号现有配置 → 草稿（读侧缺省：开启、10 分钟 —— 见 accounts-domain） */
 export function usageDraftOf(account: AccountRecord | null | undefined): UsageDraft {
   const { enabled, interval, retries, timeoutSeconds } = usageQueryOf(account)
-  // 关着的时候间隔输入给个 5 分钟的落点值：重新拨开时不用面对空输入框
+  // 关着的时候间隔输入给个 10 分钟的落点值：重新拨开时不用面对空输入框
   const intervalDraft = splitInterval(enabled ? interval : 0)
   return {
     enabled,
@@ -144,7 +144,7 @@ export function UsageSettingsSection({
               <SelectItem value='hours'>{t('小时')}</SelectItem>
             </SelectContent>
           </Select>
-          <span className='detail'>{t('30 秒 ~ 24 小时；手动查询会顺延下一轮')}</span>
+          <span className='detail'>{t('30 秒 ~ 24 小时（默认 10 分钟）；空闲自动降频、同出口自动错峰')}</span>
         </FieldGroup>
       ) : null}
       <Field orientation='horizontal' className='field-row mt-2.5 acct-usage-interval'>

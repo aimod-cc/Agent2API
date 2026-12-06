@@ -30,7 +30,7 @@ const FEEDBACK_LINKS = [
 
 export function FeedbackCard() {
   return (
-    <Card render={<section />} className='panel'>
+    <Card render={<section />} id='settings-feedback-card' className='panel'>
       <CardHeader className='panel-head'>
         <h2>{t('反馈与需求')}</h2>
       </CardHeader>

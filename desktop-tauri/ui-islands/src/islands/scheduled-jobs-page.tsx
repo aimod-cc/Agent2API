@@ -196,10 +196,19 @@ function ScheduledJobsPage(): React.ReactElement {
     remember: () => { /* background progress handled by plugins page */ },
   })
 
+  const pluginsMetaRev = React.useRef('')
+
   const openUnifiedInstall = React.useCallback(() => {
     fileInstall.show()
-    void api<PluginsPayload & { maxPackBytes?: unknown }>('GET', '/api/plugins')
-      .then(res => { if (mounted.current) setPluginsMeta(res) })
+    const path = pluginsMetaRev.current
+      ? `/api/plugins?scope=meta&rev=${encodeURIComponent(pluginsMetaRev.current)}`
+      : '/api/plugins?scope=meta'
+    void api<PluginsPayload & { unchanged?: boolean; revision?: string; maxPackBytes?: unknown }>('GET', path)
+      .then(res => {
+        if (typeof res?.revision === 'string' && res.revision) pluginsMetaRev.current = res.revision
+        if (!mounted.current || res?.unchanged) return
+        setPluginsMeta(res)
+      })
       .catch(() => undefined)
   }, [fileInstall.show])
 

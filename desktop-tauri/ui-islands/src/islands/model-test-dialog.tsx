@@ -200,7 +200,11 @@ function newTestId(): string {
  * 直发、映射上的思考等级不注入 —— 测的就是这个模型在这家上游的**真实形态**。
  */
 export function testBlockReason(provider: string, model: ManageModel): string {
-  if (model.kind === 'image') {
+  if (
+    model.kind === 'image'
+    || model.supports_image_generation === true
+    || model.effectiveProtocol === 'images'
+  ) {
     return t('图片生成模型请通过 /v1/images/generations 调用，暂不支持对话测试')
   }
   if (!usableAccounts(provider).length) {
@@ -493,7 +497,8 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
           { value: 'systemone', label: 'System One (/systemone)' },
         ]
         : baseProtocols.filter(item =>
-          item.value !== 'embeddings'
+          item.value !== 'images'
+          && item.value !== 'embeddings'
           && item.value !== 'rerank'
           && item.value !== 'decisions'
           && item.value !== 'systemone',

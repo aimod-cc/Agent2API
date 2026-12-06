@@ -41,12 +41,42 @@ pub enum ApiRetry {
 #[tauri::command]
 pub async fn api_request(request: ApiRequest, connection: Option<String>) -> Result<Value, String> {
     if crate::remote::remote() {
+        if request.path.starts_with("/api/plugins/remote-desktop-launch/") {
+            return crate::remote::desktop_launch_remote(
+                connection.as_deref(),
+                &request.method,
+                &request.path,
+                request.body.as_ref(),
+            )
+            .await;
+        }
         if request.path.starts_with("/api/plugins/desktop-launch/") {
             return crate::remote::desktop_launch::handle(
                 connection.as_deref(),
                 &request.method,
                 &request.path,
                 request.body.as_ref(),
+            )
+            .await;
+        }
+        if request.path.starts_with("/api/client-collectors")
+            || request.path.starts_with("/api/agents/client-local-direct")
+        {
+            return crate::remote::client_collectors::handle(
+                connection.as_deref(),
+                &request.method,
+                &request.path,
+                request.body.as_ref(),
+            )
+            .await;
+        }
+        if request.method.eq_ignore_ascii_case("GET")
+            && (request.path == "/api/stats/requests/raw"
+                || request.path.starts_with("/api/stats/requests/raw?"))
+        {
+            return crate::remote::client_collectors_sync::preview_remote_raw(
+                connection.as_deref(),
+                &request.path,
             )
             .await;
         }
@@ -1180,9 +1210,28 @@ pub async fn cancel_update() -> Result<Value, String> {
 
 /// 只运行受控下载目录内已核验的安装包；等待者取消不重复执行安装动作。
 /// Windows/AppImage先确认后台清理成功；dmg/deb保持仅打开、不停止服务的行为。
+/// `force = true` 仅在用户明确点击「强制退出并安装」后调用：先保底落盘数据库再拉起安装程序。
 #[tauri::command]
-pub async fn run_installer(app: AppHandle, path: String, restart: Option<bool>) -> Result<Value, String> {
-    crate::exit::run_installer(app, path, restart).await
+pub async fn run_installer(
+    app: AppHandle,
+    path: String,
+    restart: Option<bool>,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    crate::exit::run_installer_with_options(app, path, restart, force.unwrap_or(false)).await
+}
+
+/// 更新安装前轻量预检：返回当前活跃请求、长连接与插件任务数，供前端决定是否提醒用户。
+#[tauri::command]
+pub fn update_install_preflight(app: AppHandle) -> Value {
+    crate::exit::install_preflight(&app)
+}
+
+/// 在系统文件管理器中打开受控的更新下载目录（若传入已核验的安装包路径则直接高亮定位）。
+#[tauri::command]
+pub fn open_update_download_dir(path: Option<String>) -> Result<Value, String> {
+    let target = crate::update::open_download_dir(path.as_deref())?;
+    Ok(json!({ "opened": true, "path": target.to_string_lossy() }))
 }
 
 /// 用系统默认浏览器打开 Release 页面。

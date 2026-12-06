@@ -1,18 +1,28 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
-import { Badge, Button, Progress , Card, CardHeader, CardContent } from '@ui'
+import { Badge, Button, Progress, Card, CardHeader, CardContent, SegmentedControl, type SegmentedControlOption } from '@ui'
 import {
   downloadAsset, errorMessage, handleExternalClick, isSelfUpdate, isServiceUpdate, isManualUpdate, manualUpdateReason, markdownHtml,
   missingAssetReasonFor, shared, toast, openExternal, serviceUpdateTask,
   type DownloadTask, type UpdateInfo,
 } from './update-shared'
 import { showUpdateModal } from './update-modal'
+import {
+  confirmInstallIfActive,
+  formatInstallProgress,
+  openDownloadFolder,
+  readInstallPreflight,
+  subscribeInstallProgress,
+} from './update-install-flow'
 import { startServiceUpdate, watchServiceUpdate, serviceTaskActive, type ServiceProgress } from './update-systemd'
 import { UpdateSettingsDialog } from './update-settings'
 import { QqGroupDialog } from './update-qq-group'
 import { SupportDialog } from './update-support-dialog'
 import { FeedbackCard } from './settings-feedback-card'
+import { DesktopClientUpdateCard, useClientUpdateSnapshot } from './desktop-client-update-card'
+import { resolveAboutTab, setAboutTab, useAboutTab, type AboutTab } from './about-tab-state'
+import { displayName, target } from './desktop-connection'
 import { t } from '../i18n'
 import { updatePageUrl } from '../../../ui-shared/updates'
 import { HtmlContent } from '@ui'
@@ -94,6 +104,8 @@ type Snapshot = {
   actionBusy: boolean
   /** 重启倒计时读数（仅 phase === 'restarting' 时有意义） */
   restartSeconds: number
+  /** 最近一次桌面安装程序启动失败（用于展示「强制退出并安装 / 打开安装包目录」兜底按钮） */
+  installFailed: boolean
 }
 
 const INITIAL_SNAPSHOT: Snapshot = {
@@ -113,6 +125,7 @@ const INITIAL_SNAPSHOT: Snapshot = {
   checking: false,
   actionBusy: false,
   restartSeconds: 0,
+  installFailed: false,
 }
 
 /* ─── 工具 ─────────────────────────────────── */
@@ -537,7 +550,7 @@ function renderTask(task: DownloadTask | null | undefined): boolean {
     const percent = Math.max(0, Math.min(100, Number(task.percent) || 0))
     const mb = (Number(task.received) || 0) / 1024 / 1024
     const totalMb = (Number(task.total) || 0) / 1024 / 1024
-    publish({ phase: 'downloading', percent })
+    publish({ phase: 'downloading', percent, installFailed: false })
     setBadge(t('下载中'), 'warn')
     const text = task.preparing ? t('正在校验更新信息…') : t('正在下载 {name}：{percent}%（{received} / {total} MB）', {
       name: task.filename || t('安装包'),
@@ -570,8 +583,12 @@ function renderTask(task: DownloadTask | null | undefined): boolean {
   if (task.done && task.path) {
     const path = task.path
     const name = task.filename || path
+    if (path === autoInstalledPath && snapshot.installFailed) {
+      publish({ phase: 'ready', readyPath: path })
+      return true
+    }
     setBadge(t('可安装'), 'ok')
-    publish({ phase: 'ready', readyPath: path })
+    publish({ phase: 'ready', readyPath: path, installFailed: false })
     // 容器内更新：**不自动安装**。桌面端下完即装是因为「点下载的意图就是要更新」，
     // 代价是弹一次 UAC；容器这边安装会替换文件并重启服务（面板当场断连、页面要
     // 刷新），得让用户自己按下那一下，也好挑个没人用网关的时机。
@@ -584,17 +601,35 @@ function renderTask(task: DownloadTask | null | undefined): boolean {
     // 安装程序没起来），反复自动触发等于反复弹 UAC。
     if (path !== autoInstalledPath) {
       autoInstalledPath = path
-      // 下载完成后的自动动作按包型给提示（deb 交给系统安装器、dmg 挂载、
-      // AppImage / NSIS 直接启动）
       const kind = installerKindOf(snapshot.info)
-      setState(kind === 'dmg'
-        ? t('安装包已下载完成，正在挂载磁盘映像…')
-        : kind === 'deb'
-          ? t('安装包已下载完成，正在打开系统安装器…')
-          : kind === 'appimage'
-            ? t('安装包已下载完成，正在启动新的 AppImage…')
-            : t('安装包已下载完成，正在启动安装程序（需要管理员权限，会弹出 UAC 确认框）…'))
-      void install(path)
+      const closesBackend = kind === 'nsis' || kind === 'appimage'
+      void (async () => {
+        if (busy) return
+        busy = true
+        publish({ actionBusy: true })
+        try {
+          if (closesBackend) {
+            const preflight = await readInstallPreflight()
+            if (preflight && preflight.totalActive > 0 && !preflight.closing) {
+              setState(t('安装包已就绪，检测到当前有 {count} 个进行中的任务，请等待完成后再点击「安装并重启」。', {
+                count: preflight.totalActive,
+              }))
+              return
+            }
+          }
+          setState(kind === 'dmg'
+            ? t('安装包已下载完成，正在挂载磁盘映像…')
+            : kind === 'deb'
+              ? t('安装包已下载完成，正在打开系统安装器…')
+              : kind === 'appimage'
+                ? t('安装包已下载完成，正在启动新的 AppImage…')
+                : t('安装包已下载完成，正在启动安装程序（需要管理员权限，会弹出 UAC 确认框）…'))
+          await install(path, false, true)
+        } finally {
+          busy = false
+          publish({ actionBusy: false })
+        }
+      })()
     } else {
       setState(readyHint(snapshot.info, name))
     }
@@ -636,13 +671,33 @@ function startPolling(): void {
  * 与 Linux 的 deb 都不需要（也不该）退出 —— 所以这里不假设重启，按壳回传的取值决定
  * 提示语（否则 macOS / Linux 用户会等一个不会发生的退出）。
  */
-async function install(path: string): Promise<void> {
+async function install(path: string, force = false, skipConfirm = false): Promise<void> {
   const api = shared().workbuddyDesktop
   if (!api) return
+  const kind = installerKindOf(snapshot.info)
+  const closesBackend = kind === 'nsis' || kind === 'appimage'
+  if (!force && !skipConfirm && closesBackend) {
+    const preflight = await readInstallPreflight()
+    const ok = await confirmInstallIfActive(preflight, true)
+    if (!ok) return
+  }
+  publish({ installFailed: false })
+  const stopWatch = closesBackend
+    ? subscribeInstallProgress((ev) => {
+      const view = formatInstallProgress(ev)
+      setBadge(view.badge, view.isError ? 'bad' : 'warn')
+      setState(view.text, view.isError)
+    })
+    : () => {}
   try {
-    const result = await api.runInstaller(path, true)
+    if (closesBackend) {
+      setBadge(force ? t('保存中') : t('停止中'), 'warn')
+      setState(force
+        ? t('正在保存数据库并准备退出旧程序…')
+        : t('正在安全停止本地网关与插件…'))
+    }
+    const result = await api.runInstaller(path, true, force)
     const willRestart = result?.restart !== false
-    // 不重启时的说法按包型分：dmg 是拖进「应用程序」，deb 是系统安装器里装完即可
     const noRestartHint = installerKindOf(snapshot.info) === 'deb'
       ? t('已打开系统安装器，请在它弹出的窗口里完成安装。安装完成后重新打开本程序即可。')
       : t('安装包已挂载，请在弹出的窗口里把应用拖进「应用程序」完成安装。安装完成后重新打开本程序即可。')
@@ -650,10 +705,25 @@ async function install(path: string): Promise<void> {
       ? t('安装程序已启动，本程序将退出以便完成覆盖安装。安装程序需要管理员权限，会弹出 UAC 确认框，请选择「是」。')
       : noRestartHint)
   } catch (error) {
+    publish({ installFailed: true })
     setBadge(t('启动失败'), 'bad')
-    // UAC 被拒时壳侧返回的提示已经说明「可重新点击安装并重启」，这里原样透出，不额外
-    // 包装 —— 用户照着做就能重试成功（按钮仍在，见 phase === 'ready'）
     setState(t('启动安装程序失败：{error}', { error: errorMessage(error) }), true)
+  } finally {
+    stopWatch()
+  }
+}
+
+async function forceInstallReady(): Promise<void> {
+  if (busy) return
+  const path = getSnapshot().readyPath
+  if (!path) return
+  busy = true
+  publish({ actionBusy: true })
+  try {
+    await install(path, true, true)
+  } finally {
+    busy = false
+    publish({ actionBusy: false })
   }
 }
 
@@ -982,6 +1052,7 @@ async function load(): Promise<void> {
  * 把正在下的任务顶掉。
  */
 async function openAndDownload(checkedInfo?: UpdateInfo | null): Promise<void> {
+  setAboutTab('server')
   // 已应用、只差重启：没有可下的东西了 —— 交给面板那条「立即重启」分支，
   // 而不是再下一次包（后端会以 400 拒绝第二次安装）
   if (checkedInfo?.pendingRestart === true) {
@@ -1104,10 +1175,20 @@ function changelogCard(snap: Snapshot): React.ReactNode {
   )
 }
 
+function AboutTabLabel({ text, dot }: { text: string; dot?: boolean }) {
+  return (
+    <span className='inline-flex items-center gap-1.5'>
+      <span>{text}</span>
+      {dot ? <span className='size-1.5 shrink-0 rounded-full bg-[var(--warn)]' aria-hidden='true' /> : null}
+    </span>
+  )
+}
+
 /** 面板本体。root 建在 `.settings-pane[data-cat="about"]` 上，渲染出来的根元素就是原来
  *  那个 `.panel` —— 类名与骨架一一对应，只是控件换成了组件库 */
 function UpdatePanel() {
   const snap = React.useSyncExternalStore(subscribe, getSnapshot)
+  const clientSnap = useClientUpdateSnapshot()
   const button = downloadButton(snap)
   // 「更新设置」弹窗的开关：弹窗是本组件条件渲染的（Dialog 自带 Portal 挂 body），
   // 读数在弹窗自己那里现拉（见 update-settings.tsx 的说明），不进模块快照
@@ -1136,11 +1217,45 @@ function UpdatePanel() {
     ? `${tag}${snap.checkedAt ? t(' · 检查于 {time}', { time: formatClock(snap.checkedAt) }) : ''}`
     : ''
 
+  const remote = target()
+  const remoteName = remote ? displayName(remote) : ''
+  const activeTab = resolveAboutTab(useAboutTab(), Boolean(remote))
+  const clientHasUpdate = Boolean(
+    remote && (clientSnap.info?.hasUpdate === true || clientSnap.phase === 'downloading' || clientSnap.phase === 'ready'),
+  )
+  const serverHasUpdate = snap.info?.hasUpdate === true
+    || snap.info?.pendingRestart === true
+    || snap.phase === 'downloading'
+    || snap.phase === 'ready'
+    || serviceTaskActive(serviceUpdateTask(snap.info))
+
+  const tabOptions: readonly SegmentedControlOption<AboutTab>[] = remote
+    ? [
+        { value: 'client', label: <AboutTabLabel text={t('桌面客户端')} dot={clientHasUpdate} /> },
+        { value: 'server', label: <AboutTabLabel text={t('远端服务器')} dot={serverHasUpdate} /> },
+        { value: 'feedback', label: t('反馈与需求') },
+      ]
+    : [
+        { value: 'server', label: <AboutTabLabel text={t('软件更新')} dot={serverHasUpdate} /> },
+        { value: 'feedback', label: t('反馈与需求') },
+      ]
+
   return (
     <>
-    <Card render={<section />} className='panel' onClick={handleExternalClick}>
+    <div className='mb-3 flex flex-wrap items-center gap-2'>
+      <SegmentedControl<AboutTab>
+        aria-label={t('关于与更新')}
+        value={activeTab}
+        onValueChange={setAboutTab}
+        options={tabOptions}
+      />
+    </div>
+    {activeTab === 'client' && remote ? <DesktopClientUpdateCard /> : null}
+    {activeTab === 'server' ? (
+    <Card render={<section />} id='update-panel-card' className='panel' onClick={handleExternalClick}>
       <CardHeader className='panel-head'>
-        <h2>{t('软件更新')}</h2>
+        <h2>{remote ? t('远端服务器更新') : t('软件更新')}</h2>
+        {remoteName ? <Badge variant='outline' shape='tag'>{remoteName}</Badge> : null}
         <span
           className='tip-q'
           data-tip={snap.info?.updateCapability?.deployment === 'windows-service'
@@ -1200,6 +1315,29 @@ function UpdatePanel() {
         <div className='detail' id='update-state' style={snap.stateError ? { color: 'var(--danger)' } : undefined}>
           {snap.stateText}
         </div>
+
+        {snap.installFailed && snap.readyPath && !selfUpdate && !remote ? (
+          <div className='mt-2 flex flex-wrap items-center gap-2'>
+            <Button
+              type='button'
+              size='sm'
+              variant='destructive'
+              disabled={snap.actionBusy}
+              onClick={() => void forceInstallReady()}
+            >
+              {t('强制退出并安装')}
+            </Button>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={snap.actionBusy}
+              onClick={() => void openDownloadFolder(snap.readyPath)}
+            >
+              {t('打开安装包目录')}
+            </Button>
+          </div>
+        ) : null}
 
         {/* 进度条：旧实现只在 0 < percent < 100 时露出，这里同样条件渲染 */}
         {(snap.phase === 'downloading' || serviceUpdateTask(snap.info)?.phase === 'downloading') && snap.percent > 0 && snap.percent < 100
@@ -1270,13 +1408,13 @@ function UpdatePanel() {
           </div>
         </div>
       </CardContent>
-
-      {settingsOpen ? <UpdateSettingsDialog open onClose={() => setSettingsOpen(false)} /> : null}
-      {/* 「加入交流群」：QQ 群号（可复制）+ Telegram 外链 */}
-      {qqGroupOpen ? <QqGroupDialog open onClose={() => setQqGroupOpen(false)} /> : null}
-      {supportOpen ? <SupportDialog open onClose={() => setSupportOpen(false)} /> : null}
     </Card>
-    <FeedbackCard />
+    ) : null}
+    {activeTab === 'feedback' ? <FeedbackCard /> : null}
+    {settingsOpen ? <UpdateSettingsDialog open onClose={() => setSettingsOpen(false)} /> : null}
+    {/* 「加入交流群」：QQ 群号（可复制）+ Telegram 外链 */}
+    {qqGroupOpen ? <QqGroupDialog open onClose={() => setQqGroupOpen(false)} /> : null}
+    {supportOpen ? <SupportDialog open onClose={() => setSupportOpen(false)} /> : null}
     </>
   )
 }
@@ -1332,6 +1470,8 @@ declare global {
        *  若仍走 wbApp.updateUpdateBadge，需要在那边改成转发到这里，否则「取消后再弹
        *  一轮」会失效 */
       showUpdateModal(info?: UpdateInfo | null): void
+      /** 切换「关于与更新」内部分段视图 */
+      selectTab(tab: AboutTab): void
     }
   }
 }
@@ -1339,4 +1479,5 @@ declare global {
 window.wbUpdatePanel = {
   load, check, syncFromCache, openAndDownload, applyStatus,
   showUpdateModal: (info) => showUpdateModal(info, openAndDownload),
+  selectTab: setAboutTab,
 }

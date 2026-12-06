@@ -10,6 +10,7 @@ import {
   usageAggregateOf,
   usageAvailableViewOf,
   usageEmptyStateOf,
+  usageHeadlineAmountOf,
   usageNumberOrNull,
   usageUnitLabel,
   usageWarningsOf,
@@ -53,7 +54,7 @@ function stringOf(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-/** 主单位：usage.unit > account 额度来源单位 > totalLeft 默认积分。 */
+/** 主单位：usage.unit > account 额度来源单位 > 兜底主余额单位 > totalLeft 默认积分。 */
 function unitOf(data: UsageObject): string {
   const direct = stringOf(data.unit)
   if (direct) return direct
@@ -61,6 +62,8 @@ function unitOf(data: UsageObject): string {
   const account = sources.map(objectOf).find(source => source?.id === 'account')
   const fromSource = stringOf(account?.unit)
   if (fromSource) return fromSource
+  const fromHeadline = stringOf(usageHeadlineAmountOf(data)?.unit)
+  if (fromHeadline) return fromHeadline
   return Object.prototype.hasOwnProperty.call(data, 'totalLeft') ? '积分' : ''
 }
 

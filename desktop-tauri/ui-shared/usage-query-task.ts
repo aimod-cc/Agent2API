@@ -6,6 +6,7 @@ export type UsageQueryTask = {
   id: string
   requestId: string
   status: UsageQueryStatus
+  manual?: boolean
   error?: string | null
   code?: string | number | null
   diagnostics?: UsageQueryDiagnostics | null

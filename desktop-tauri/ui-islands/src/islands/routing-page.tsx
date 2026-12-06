@@ -108,7 +108,14 @@ export function RoutingPage() {
   React.useEffect(() => { void editor.load('') }, [editor.load])
   React.useEffect(() => { void refreshParallelSummary() }, [refreshParallelSummary])
   React.useEffect(() => {
-    const sync = () => { void refreshParallelSummary() }
+    const sync = (event: Event) => {
+      const detail = (event as CustomEvent<ParallelPolicyView | undefined>).detail
+      if (detail && typeof detail === 'object' && 'settings' in detail && Array.isArray(detail.targets)) {
+        setParallelView(detail)
+        return
+      }
+      void refreshParallelSummary()
+    }
     window.addEventListener(PARALLEL_POLICY_CHANGED, sync)
     return () => window.removeEventListener(PARALLEL_POLICY_CHANGED, sync)
   }, [refreshParallelSummary])
@@ -250,14 +257,13 @@ export function RoutingPage() {
     return () => window.removeEventListener('wb:routing-parallel-open', open)
   }, [openParallel])
   const onErrorsSaved = React.useCallback(() => { refreshRouting() }, [refreshRouting])
-  const onParallelSaved = React.useCallback(() => { void refreshParallelSummary(); refreshRouting() }, [refreshParallelSummary, refreshRouting])
+  const onParallelSaved = React.useCallback((saved: ParallelPolicyView) => { setParallelView(saved); refreshRouting() }, [refreshRouting])
   const saveQuickParallel = React.useCallback(async (targetId: string, enabled: boolean, override: ParallelOverride | null) => {
     const latest = await routingParallelApi.load()
     const nextSettings = withTargetOverride(latest.settings, targetId, enabled, override)
     const saved = await routingParallelApi.save({ settings: nextSettings, revision: latest.revision })
     setParallelView(saved)
-    setParallelReload(value => value + 1)
-    window.dispatchEvent(new CustomEvent(PARALLEL_POLICY_CHANGED))
+    window.dispatchEvent(new CustomEvent<ParallelPolicyView>(PARALLEL_POLICY_CHANGED, { detail: saved }))
     refreshRouting()
   }, [refreshRouting])
   const rail = <RoutingRail editor={pageEditor} groups={groups} workspace={workspace} onModel={openScope} onGroup={openGroup}
@@ -314,7 +320,7 @@ export function RoutingPage() {
           <RoutingErrorsPanel api={routingErrorsApi} t={t} active={errorsOpen && mode === 'config'} reloadToken={errorsReload} initialTab={errorsTab} onDirty={setErrorsDirty} onSaved={onErrorsSaved} />
         </div> : null}
         {parallelMounted ? <div className='routing-parallel-host' hidden={!parallelOpen}>
-          <RoutingParallelPanel api={routingParallelApi} t={t} active={parallelOpen && mode === 'config'} reloadToken={parallelReload} onDirty={setParallelDirty} onSaved={onParallelSaved} />
+          <RoutingParallelPanel api={routingParallelApi} t={t} active={parallelOpen && mode === 'config'} reloadToken={parallelReload} initialView={parallelView} onDirty={setParallelDirty} onSaved={onParallelSaved} />
         </div> : null}
         {errorsOpen || parallelOpen ? null : specialKey === 'compact' ? <CompactSpecialPanel editor={compactEditor} /> :
           specialKey === 'vision' ? <VisionSpecialPanel editor={visionEditor} /> :

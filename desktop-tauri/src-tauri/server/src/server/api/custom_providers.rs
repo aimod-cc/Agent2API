@@ -78,16 +78,33 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
         let Some(object) = model.as_object_mut() else {
             continue;
         };
-        if effective_protocol == custom_providers::PROTOCOL_EMBEDDINGS {
+        if effective_protocol == custom_providers::PROTOCOL_IMAGES {
+            object.insert("kind".to_string(), json!("image"));
+            object.insert("output_modalities".to_string(), json!(["image"]));
+            object.insert("supports_image_generation".to_string(), json!(true));
+            object.insert("supports_image_editing".to_string(), json!(true));
+        } else if effective_protocol == custom_providers::PROTOCOL_EMBEDDINGS {
             object.insert("kind".to_string(), json!("embedding"));
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
         } else if effective_protocol == custom_providers::PROTOCOL_RERANK {
             object.insert("kind".to_string(), json!("rerank"));
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
         } else if effective_protocol == custom_providers::PROTOCOL_DECISIONS
             || effective_protocol == custom_providers::PROTOCOL_SYSTEMONE
         {
             object.insert("kind".to_string(), json!("decision"));
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
         } else {
             object.remove("kind");
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
         }
         object.insert("effectiveCapabilities".to_string(), effective_caps);
         object.insert("capOverrides".to_string(), json!(cap_overrides));
@@ -98,6 +115,8 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
             "reasoningFixedLevel",
             "reasoningBindingSupported",
             "reasoningSource",
+            "modelsDevCanonical",
+            "modelsDevLevelsProvider",
         ] {
             if let Some(value) = enriched.get(key) {
                 if !value.is_null() {
@@ -575,6 +594,7 @@ mod tests {
         assert_eq!(ds["capOverrides"], json!([]));
         assert_eq!(ds["capSources"]["maxInputTokens"], json!("modelsdev"));
         assert_eq!(ds["reasoningLevels"], json!(["low", "high", "max"]));
+        assert!(ds["modelsDevCanonical"].is_string());
         assert_eq!(ds["pricing"]["priced"], json!(true));
         assert_eq!(ds["pricing"]["source"], json!("official"));
         assert_eq!(ds["pricing"]["priceRate"], json!(0.5));

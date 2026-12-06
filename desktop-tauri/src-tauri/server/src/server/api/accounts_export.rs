@@ -78,6 +78,12 @@ fn is_software_account_record(value: &Value) -> bool {
 
 fn extract_export_document(doc: &Value) -> Option<ExportDocument> {
     if let Some(map) = doc.as_object() {
+        if matches!(
+            map.get("format").and_then(Value::as_str),
+            Some("zcode-accounts-bundle" | "zsw-accounts-bundle")
+        ) {
+            return None;
+        }
         if map.get("format").and_then(Value::as_str) == Some(ACCOUNT_FILE_FORMAT) {
             return Some(ExportDocument::Single(map.clone()));
         }

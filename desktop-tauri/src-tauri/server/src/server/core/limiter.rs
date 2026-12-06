@@ -27,6 +27,7 @@ pub fn install(db: Option<Db>) {
 
 pub fn note_request_tokens(account_id: &str, tokens: i64, now_ms: i64) {
     legacy::note_request_tokens(account_id, tokens, now_ms);
+    crate::server::core::usage_query::note_account_activity(account_id, now_ms);
 }
 
 pub fn refresh(accounts: &[Value]) { counter::refresh(accounts); }

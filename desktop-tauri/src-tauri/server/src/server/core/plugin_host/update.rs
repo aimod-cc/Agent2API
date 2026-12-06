@@ -202,6 +202,7 @@ pub async fn read_store_icon(path: &str) -> Option<String> {
     if bytes.len() > 2 * 1024 * 1024 {
         return None;
     }
+    let (mime, bytes) = super::icon_store::shrink_raster_icon(mime, bytes);
     use base64::Engine;
     Some(format!(
         "data:{mime};base64,{}",

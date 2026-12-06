@@ -230,17 +230,6 @@ pub fn enrich_model(model_entry: &Value) -> (Value, Vec<String>) {
         capability::apply_overrides(&mut item, &user_overrides);
         model_meta::mark_user(&mut item, &overridden);
     }
-    if user_overrides
-        .get("supportsReasoning")
-        .and_then(Value::as_bool)
-        == Some(false)
-    {
-        if let Some(object) = item.as_object_mut() {
-            object.insert("reasoningLevels".to_string(), json!([]));
-            object.remove("reasoningDefaultLevel");
-            object.remove("reasoningFixedLevel");
-        }
-    }
     (item, overridden)
 }
 
@@ -286,7 +275,12 @@ pub fn public_models(provider: &Value) -> Vec<Value> {
         let effective_protocol = super::effective_protocol_of_provider(provider, Some(&target));
         if let Some(object) = item.as_object_mut() {
             object.insert("id".to_string(), Value::String(name));
-            if effective_protocol == super::PROTOCOL_EMBEDDINGS {
+            if effective_protocol == super::PROTOCOL_IMAGES {
+                object.insert("kind".to_string(), Value::String("image".to_string()));
+                object.insert("output_modalities".to_string(), json!(["image"]));
+                object.insert("supports_image_generation".to_string(), Value::Bool(true));
+                object.insert("supports_image_editing".to_string(), Value::Bool(true));
+            } else if effective_protocol == super::PROTOCOL_EMBEDDINGS {
                 object.insert("kind".to_string(), Value::String("embedding".to_string()));
             } else if effective_protocol == super::PROTOCOL_RERANK {
                 object.insert("kind".to_string(), Value::String("rerank".to_string()));
@@ -376,5 +370,99 @@ mod tests {
         assert_eq!(alias_item["capSources"]["maxInputTokens"], json!("modelsdev"));
         assert_eq!(alias_item["capSources"]["maxOutputTokens"], json!("user"));
         assert_eq!(alias_item["reasoningLevels"], json!(["low", "high", "max"]));
+    }
+
+    #[test]
+    fn reasoning_levels_override_beats_modelsdev_and_propagates_to_aliases() {
+        let provider = json!({
+            "id": "custom-qwenlevels",
+            "enabled": true,
+            "models": [
+                {
+                    "id": "qwen3.8-flash-next",
+                    "enabled": true,
+                    "reasoning": "",
+                    "capabilities": {
+                        "reasoningLevels": ["low", "medium", "xhigh"]
+                    }
+                },
+                {
+                    "id": "deepseek-v4.1-flash",
+                    "enabled": true,
+                    "reasoning": "",
+                    "capabilities": {
+                        "reasoningLevels": []
+                    }
+                }
+            ],
+            "mappings": [
+                {
+                    "alias": "qwen-next-fast",
+                    "target": "qwen3.8-flash-next",
+                    "enabled": true,
+                    "reasoning": ""
+                }
+            ]
+        });
+        let items = public_models(&provider);
+        let alias = items
+            .iter()
+            .find(|item| model_id(item) == "qwen-next-fast")
+            .expect("alias item");
+        assert_eq!(alias["reasoningLevels"], json!(["low", "medium", "xhigh"]));
+        assert_eq!(alias["reasoningSource"], json!("user"));
+        assert!(alias.get("modelsDevLevelsProvider").is_none());
+        assert!(alias["modelsDevCanonical"].is_string());
+
+        let cleared = items
+            .iter()
+            .find(|item| model_id(item) == "deepseek-v4.1-flash")
+            .expect("cleared item");
+        assert_eq!(cleared["reasoningLevels"], json!([]));
+        assert_eq!(cleared["reasoningSource"], json!("user"));
+    }
+
+    #[test]
+    fn public_models_marks_images_protocol_with_image_capabilities() {
+        let provider = json!({
+            "id": "custom-imgtest001",
+            "enabled": true,
+            "protocol": "chat_completions",
+            "models": [
+                {
+                    "id": "gpt-image-1",
+                    "enabled": true,
+                    "protocol": "images"
+                },
+                {
+                    "id": "gpt-4o",
+                    "enabled": true
+                }
+            ],
+            "mappings": [
+                {
+                    "alias": "draw-hd",
+                    "target": "gpt-image-1",
+                    "enabled": true
+                }
+            ]
+        });
+        let items = public_models(&provider);
+        for name in ["gpt-image-1", "draw-hd"] {
+            let item = items
+                .iter()
+                .find(|entry| model_id(entry) == name)
+                .expect("image model item");
+            assert_eq!(item["kind"], json!("image"));
+            assert_eq!(item["output_modalities"], json!(["image"]));
+            assert_eq!(item["supports_image_generation"], json!(true));
+            assert_eq!(item["supports_image_editing"], json!(true));
+        }
+        let chat = items
+            .iter()
+            .find(|entry| model_id(entry) == "gpt-4o")
+            .expect("chat model item");
+        assert!(chat.get("kind").is_none());
+        assert!(chat.get("supports_image_generation").is_none());
     }
 }

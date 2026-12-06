@@ -359,7 +359,33 @@ export type ScriptPluginsState = {
   updates?: ScriptUpdatesState
 }
 
+export type ProviderStoreCounts = {
+  total: number
+  agent2apiTotal: number
+  agent2apiOfficial: number
+  agent2apiCommunity: number
+  magpieTotal: number
+  magpieOfficial: number
+  magpieRecommended: number
+  magpieCommunity: number
+  customTotal: number
+}
+
+export type PluginsStorePayload = {
+  scope?: 'store'
+  revision?: string
+  catalog?: ReleaseState
+  communityWasmCatalog?: CommunityWasmCatalogState
+  customSources?: CustomPluginSourceState[]
+  scripts?: {
+    recommended?: ScriptRecommendation | null
+    recommendations?: ScriptRecommendation[]
+    catalog?: ScriptPluginsState['catalog']
+  }
+}
+
 export type PluginsPayload = {
+  scope?: 'installed' | 'store' | 'badge'
   revision?: string
   capacity?: import('./runtime-capacity').CapacitySnapshot
   supportsPackPreview?: boolean
@@ -378,6 +404,8 @@ export type PluginsPayload = {
   catalog: ReleaseState
   communityWasmCatalog?: CommunityWasmCatalogState
   customSources?: CustomPluginSourceState[]
+  providerStoreCounts?: ProviderStoreCounts
+  unpublishedStoreCount?: number
   updates: PluginUpdate[]
   taskUpdateCount?: number
   collectorUpdateCount?: number

@@ -6,17 +6,19 @@ import {
   usageQueryNoticeOf, usageQueryNoticeToneOf, USAGE_NOT_CONFIGURED_CODE,
   type UsageQueryDiagnostics, type UsageQueryRow,
 } from '../../../ui-shared/usage-query-state'
+import { usageHeadlineAmountOf } from '../../../ui-shared/usage-readings'
 
 export const NOT_CONFIGURED_CODE = USAGE_NOT_CONFIGURED_CODE
 
 export type UsageSettlementOutcome = 'updated' | 'unchanged' | 'failed' | 'timeout' | 'cancelled'
 
-/** 本次查询刚落地的瞬时反馈（用于 4.5s 内显示绿闪 / 差额 / 「已核对 · 未变」 / 新失败高亮） */
+/** 本次查询刚落地的瞬时反馈（用于 4.5s 内显示绿闪 / 差额 / 手动核对结果 / 新失败高亮） */
 export type UsageSettlement = {
   requestId?: string
   outcome: UsageSettlementOutcome
   delta: number | null
   settledAt: number
+  manual?: boolean
 }
 
 const usageMap = new Map<string, UsageEntry>()
@@ -63,12 +65,9 @@ function object(value: unknown): Record<string, unknown> | null {
 }
 
 function extractNumericAmount(usage: Record<string, unknown> | null | undefined): { value: number; unit: string } | null {
-  if (!usage || usage.unlimited === true) return null
-  const raw = Object.prototype.hasOwnProperty.call(usage, 'totalLeft') ? usage.totalLeft : usage.available
-  if (raw === null || raw === undefined || raw === '') return null
-  const num = Number(raw)
-  if (!Number.isFinite(num)) return null
-  return { value: num, unit: String(usage.unit || '') }
+  const headline = usageHeadlineAmountOf(usage)
+  if (!headline || headline.unlimited || headline.value === null) return null
+  return { value: headline.value, unit: headline.unit }
 }
 
 function usageContentEqual(
@@ -132,6 +131,7 @@ export function putUsageRow(value: Record<string, unknown>, at: number): boolean
     || (previous && Number(row.at) > Number(previous.at || 0) && now - Number(row.at) < 12_000),
   )
   if (isFreshAttempt) {
+    const isManual = Boolean(task && row.requestId && task.requestId === row.requestId && task.manual === true)
     const isTimeout = row.code === 'usage_timeout' || row.code === 'usage_queue_timeout'
     if (row.error) {
       settlements.set(id, {
@@ -139,25 +139,32 @@ export function putUsageRow(value: Record<string, unknown>, at: number): boolean
         outcome: isTimeout ? 'timeout' : 'failed',
         delta: null,
         settledAt: now,
+        manual: isManual,
       })
     } else if (row.usage) {
       const prevWasOk = Boolean(previous && !previous.error && previous.usage)
       const unchanged = prevWasOk && usageContentEqual(previous?.usage, row.usage)
-      let delta: number | null = null
-      if (prevWasOk && !unchanged) {
-        const beforeNum = extractNumericAmount(previous?.usage)
-        const afterNum = extractNumericAmount(row.usage)
-        if (beforeNum && afterNum && beforeNum.unit === afterNum.unit) {
-          const diff = Number((afterNum.value - beforeNum.value).toFixed(2))
-          if (diff !== 0) delta = diff
+      if (unchanged && !isManual) {
+        // 后台自动巡检且余额无变化：完全静默，不触发视觉闪烁。
+        settlements.delete(id)
+      } else {
+        let delta: number | null = null
+        if (prevWasOk && !unchanged) {
+          const beforeNum = extractNumericAmount(previous?.usage)
+          const afterNum = extractNumericAmount(row.usage)
+          if (beforeNum && afterNum && beforeNum.unit === afterNum.unit) {
+            const diff = Number((afterNum.value - beforeNum.value).toFixed(2))
+            if (diff !== 0) delta = diff
+          }
         }
+        settlements.set(id, {
+          requestId: row.requestId,
+          outcome: unchanged ? 'unchanged' : 'updated',
+          delta,
+          settledAt: now,
+          manual: isManual,
+        })
       }
-      settlements.set(id, {
-        requestId: row.requestId,
-        outcome: unchanged ? 'unchanged' : 'updated',
-        delta,
-        settledAt: now,
-      })
     }
   }
 

@@ -46,6 +46,12 @@ fn try_update_raw_fields_inner<T, E>(
         != previous.raw.get(crate::server::core::model_rules::KEY_MODEL_RULES) {
         next.model_rules = std::sync::Arc::new(crate::server::core::model_rules::ModelRules::from_raw(&next.raw));
     }
+    if next.raw.get(crate::server::core::custom_providers::KEY_CUSTOM_PROVIDERS)
+        != previous.raw.get(crate::server::core::custom_providers::KEY_CUSTOM_PROVIDERS) {
+        next.custom_providers = std::sync::Arc::new(
+            crate::server::core::custom_providers::parse_items_from_raw(&next.raw),
+        );
+    }
     if next.raw.get(super::error_policy::KEY_ERROR_POLICY) != previous.raw.get(super::error_policy::KEY_ERROR_POLICY) {
         next.error_policy = super::error_policy::from_raw(&next.raw);
         next.retry = super::parse::retry_from(&next.raw);

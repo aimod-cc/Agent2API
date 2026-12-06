@@ -99,8 +99,8 @@ pub(super) fn sink(stats: Arc<RequestStats>, id: String) -> impl Fn(RunningProgr
             let update = worker.lock().unwrap_or_else(|error| error.into_inner()).take();
             if let Some(PendingUpdate { progress, route_revision }) = update {
                 let key = ProgressKey::of(&progress, route_revision);
-                // 没有实质变化时不写库，也不推进 last_write 节流窗口。
-                if last_key.as_ref() == Some(&key) {
+                // 没有实质变化，或已关闭明细记录且该请求无在途行时不写库，也不切换阻塞线程。
+                if last_key.as_ref() == Some(&key) || !stats.should_update_running(&id) {
                     continue;
                 }
                 let stats = stats.clone();

@@ -78,6 +78,7 @@ pub enum Identity {
     JsonProduct { path: String, field: String, values: Vec<String> },
     PeProduct { values: Vec<String>, minimum_version: [u16; 3], absent: Vec<String> },
     Authenticode { signers: Vec<String> },
+    ElfExecutable,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -180,21 +181,31 @@ fn resource_location(location: &Location) -> bool {
         && location.path.split('/').count() >= 2
 }
 
+fn linux_root_allowed(root: Root, allow_installation: bool) -> bool {
+    matches!(root, Root::Home) || (allow_installation && matches!(root, Root::Installation))
+}
+
 impl Declaration {
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 || self.clients.is_empty() || self.clients.len() > 8 { return Err("本机客户端声明的版本或数量无效".into()); }
         let mut clients = HashSet::new();
         for client in &self.clients {
+            let is_windows = client.platform == "windows";
+            let is_linux = client.platform == "linux";
             if !identifier(&client.id) || !clients.insert(&client.id) || !text(&client.label, 128)
-                || client.platform != "windows" || !names(&client.executables, 8)
-                || client.executables.iter().any(|name| !relative(name) || name.contains('/') || !name.to_ascii_lowercase().ends_with(".exe"))
+                || (!is_windows && !is_linux) || !names(&client.executables, 8)
+                || client.executables.iter().any(|name| !relative(name) || name.contains('/') || (is_windows && !name.to_ascii_lowercase().ends_with(".exe")))
                 || client.locations.is_empty() || client.locations.len() > 16
-                || client.locations.iter().any(|location| !relative(&location.path) || matches!(location.root, Root::Installation))
+                || client.locations.iter().any(|location| !relative(&location.path) || matches!(location.root, Root::Installation) || (is_linux && !linux_root_allowed(location.root, false)))
             { return Err("本机客户端名称、平台或程序范围无效".into()); }
+            if is_linux && !client.switch_only {
+                return Err("Linux 客户端目前仅支持仅切换凭证模式".into());
+            }
             match &client.identity {
                 Identity::JsonProduct { path, field, values } if relative(path) && identifier(field) && names(values, 8) => {},
-                Identity::PeProduct { values, absent, .. } if names(values, 8) && !absent.is_empty() && absent.len() <= 8 && absent.iter().all(|path| relative(path)) => {},
-                Identity::Authenticode { signers } if names(signers, 8) => {},
+                Identity::PeProduct { values, absent, .. } if is_windows && names(values, 8) && !absent.is_empty() && absent.len() <= 8 && absent.iter().all(|path| relative(path)) => {},
+                Identity::Authenticode { signers } if is_windows && names(signers, 8) => {},
+                Identity::ElfExecutable if is_linux => {},
                 _ => return Err("本机客户端身份校验声明无效".into()),
             }
             if client.switch_only && (client.hot_switch.is_some() || client.proxy_launch.is_some()) {
@@ -216,7 +227,8 @@ impl Declaration {
                 match &resource.storage {
                     Storage::JsonFile { location, base_from, fields, prefixes, .. }
                         if resource_location(location)
-                            && base_from.as_ref().is_none_or(|base| resource_location(&base.location) && identifier(&base.field))
+                            && (!is_linux || linux_root_allowed(location.root, true))
+                            && base_from.as_ref().is_none_or(|base| resource_location(&base.location) && (!is_linux || linux_root_allowed(base.location.root, true)) && identifier(&base.field))
                             && names(fields, 32)
                             && fields.iter().all(|field| json_field(field))
                             && prefixes.len() <= 16
@@ -224,9 +236,10 @@ impl Declaration {
                             && prefixes.iter().collect::<HashSet<_>>().len() == prefixes.len()
                             && fields.iter().all(|field| !prefixes.iter().any(|prefix| field.starts_with(prefix))) => {},
                     Storage::Sqlite { location, variants, table, key_column, value_column, keys } if resource_location(location)
-                        && variants.len() <= 8 && variants.iter().all(resource_location)
+                        && (!is_linux || linux_root_allowed(location.root, true))
+                        && variants.len() <= 8 && variants.iter().all(|loc| resource_location(loc) && (!is_linux || linux_root_allowed(loc.root, true)))
                         && [table, key_column, value_column].iter().all(|value| identifier(value)) && names(keys, 32) => {},
-                    Storage::Keyring { target, username } if text(target, 256) && target.contains(':') && text(username, 128) => {},
+                    Storage::Keyring { target, username } if is_windows && text(target, 256) && target.contains(':') && text(username, 128) => {},
                     _ => return Err("本机凭证写入范围无效".into()),
                 }
             }
@@ -297,5 +310,78 @@ mod tests {
             }]
         })).expect("conflict cli declaration");
         assert!(conflict.validate().unwrap_err().contains("仅切换凭证"));
+    }
+
+    #[test]
+    fn validates_linux_switch_only_cli_and_rejects_invalid_linux_declarations() {
+        let valid: Declaration = serde_json::from_value(json!({
+            "version": 1,
+            "clients": [{
+                "id": "cli-linux",
+                "label": "Antigravity CLI (agy)",
+                "platform": "linux",
+                "switch_only": true,
+                "executables": ["agy"],
+                "locations": [{"root": "home", "path": ".local/bin/agy"}],
+                "identity": {"kind": "elf_executable"},
+                "resources": [{
+                    "id": "oauth",
+                    "label": "Antigravity CLI 登录凭证",
+                    "storage": {
+                        "kind": "json_file",
+                        "location": {"root": "home", "path": ".gemini/antigravity-cli/antigravity-oauth-token"},
+                        "create": true,
+                        "fields": ["token", "auth_method", "id_token", "id_token_email"]
+                    }
+                }]
+            }]
+        })).expect("valid linux cli declaration");
+        valid.validate().expect("linux cli declaration should validate");
+        assert_eq!(valid.summary(), json!({
+            "version": 1,
+            "clients": [{"id": "cli-linux", "label": "Antigravity CLI (agy)", "platform": "linux"}]
+        }));
+
+        let not_switch_only: Declaration = serde_json::from_value(json!({
+            "version": 1,
+            "clients": [{
+                "id": "cli-linux",
+                "label": "Antigravity CLI (agy)",
+                "platform": "linux",
+                "executables": ["agy"],
+                "locations": [{"root": "home", "path": ".local/bin/agy"}],
+                "identity": {"kind": "elf_executable"},
+                "resources": [{
+                    "id": "oauth",
+                    "label": "Antigravity CLI 登录凭证",
+                    "storage": {
+                        "kind": "json_file",
+                        "location": {"root": "home", "path": ".gemini/antigravity-cli/antigravity-oauth-token"},
+                        "create": true,
+                        "fields": ["token", "auth_method"]
+                    }
+                }]
+            }]
+        })).expect("non-switch-only linux");
+        assert!(not_switch_only.validate().unwrap_err().contains("仅切换凭证"));
+
+        let keyring_linux: Declaration = serde_json::from_value(json!({
+            "version": 1,
+            "clients": [{
+                "id": "cli-linux",
+                "label": "Antigravity CLI (agy)",
+                "platform": "linux",
+                "switch_only": true,
+                "executables": ["agy"],
+                "locations": [{"root": "home", "path": ".local/bin/agy"}],
+                "identity": {"kind": "elf_executable"},
+                "resources": [{
+                    "id": "oauth",
+                    "label": "Antigravity CLI 登录凭证",
+                    "storage": {"kind": "keyring", "target": "gemini:antigravity", "username": "antigravity"}
+                }]
+            }]
+        })).expect("keyring on linux");
+        assert!(keyring_linux.validate().is_err());
     }
 }

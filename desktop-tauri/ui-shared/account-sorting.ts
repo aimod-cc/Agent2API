@@ -1,3 +1,5 @@
+import { creditPacksOf, usageHeadlineAmountOf } from './usage-readings'
+
 export type AccountSortRule =
   | { key: 'credit'; on: boolean; dir: 'soon' | 'late' }
   | { key: 'balance'; on: boolean; dir: 'high' | 'low' }
@@ -59,10 +61,9 @@ function creditExpiryFactsOf(value: unknown, now = Date.now()): { earliest: numb
     if (best === null || expiry < best) best = expiry
   }
 
-  const packs = Array.isArray(data.credits) ? data.credits : []
-  for (const item of packs) {
-    const pack = object(item)
-    if (!pack || pack.snapshot === true || pack.record === true || pack.daily === true || pack.unlimited === true) continue
+  const packs = creditPacksOf(data)
+  for (const pack of packs) {
+    if (pack.snapshot === true || pack.record === true || pack.daily === true || pack.unlimited === true) continue
     const remain = numberOrNull(pack.remain)
     consider(numberOrNull(pack.expireAt), remain !== null && remain <= 0)
   }
@@ -113,14 +114,13 @@ export function accountSortBalanceOf(value: unknown): AccountSortBalance {
   const entry = object(value)
   if (entry?.stale) return { remaining: null, unit: '', unlimited: false }
   const usage = entry?.error ? object(entry.lastUsage) : entry
-  const hasTotalLeft = Boolean(usage && Object.prototype.hasOwnProperty.call(usage, 'totalLeft'))
-  const sources = Array.isArray(usage?.quotaSources) ? usage.quotaSources : []
-  const account = sources.map(object).find(source => source?.id === 'account')
-  const rawUnit = text(usage?.unit) || text(account?.unit) || (hasTotalLeft ? '积分' : '')
+  const headline = usageHeadlineAmountOf(usage)
+  const rawUnit = text(headline?.unit) || text(usage?.unit)
   const unit = /^(credits?|积分)$/i.test(rawUnit) ? '积分' : rawUnit
-  const valueLeft = hasTotalLeft ? usage?.totalLeft : usage?.available
-  const unlimited = Boolean(usage?.unlimited)
-  const remaining = !unlimited && typeof valueLeft === 'number' && Number.isFinite(valueLeft) ? valueLeft : null
+  const unlimited = Boolean(headline?.unlimited || usage?.unlimited)
+  const remaining = !unlimited && headline && typeof headline.value === 'number' && Number.isFinite(headline.value)
+    ? headline.value
+    : null
   return { remaining, unit, unlimited }
 }
 
