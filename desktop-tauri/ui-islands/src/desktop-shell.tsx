@@ -9,6 +9,9 @@ import { CheckinVerificationNotice } from './islands/checkin-verification-notice
 import { ConnectionBanner } from './connection-banner'
 import { setConnectionRecoveredHandler } from './connection-status'
 import { RemoteCompatBanner, RemoteCompatBlockDialog } from './remote-compat-notice'
+import { OnboardingWizard } from './onboarding/onboarding-wizard'
+import { OnboardingTour } from './onboarding/onboarding-tour'
+import { useOnboarding } from './onboarding/onboarding-state'
 
 type Menu = { key: string; label: string; icon: string }
 type Group = { label: string; items: Menu[] }
@@ -81,6 +84,8 @@ function TopbarStatus() {
 function Frame() {
   React.useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener) }, () => revision)
   const branding = useDesktopBranding()
+  const onboarding = useOnboarding()
+  const wizardOpen = onboarding.stage === 'wizard'
   const [open, setOpen] = React.useState(false)
   const narrow = useMediaQuery('(max-width: 767px)')
   React.useEffect(() => {
@@ -107,33 +112,37 @@ function Frame() {
       <div id='theme-switch'><ThemeControl /></div>
     </SidebarFooter>
   </Sidebar>
-  return <AppFrame className='shell' data-navigation-open={open ? 'true' : undefined}>
-    {narrow ? <Sheet open={open} onOpenChange={setOpen}>
-      <SheetContent side='left' keepMounted showHandle={false} showCloseButton={false}
-        aria-label={t('主导航')} className='w-[min(280px,86vw)] rounded-none border-0 p-0'>
-        <SheetClose render={<Button variant='ghost' size='icon' className='absolute right-2 top-2 z-10' />} aria-label={t('关闭菜单')}>✕</SheetClose>
-        {sidebar}
-      </SheetContent>
-    </Sheet> : sidebar}
-    <main className='main'>
-      <PageHeader className='topbar'>
-        <Button variant='ghost' size='icon' className='mobile-menu-btn' aria-label={t('切换菜单')} onClick={() => setOpen(!open)}>☰</Button>
-        <div className='crumb min-w-0'><span className='max-w-[200px] truncate' title={branding.displayName}>{branding.displayName}</span><span className='sep'>/</span><span className='cur' id='crumb-page'>{label}</span></div>
-        <div className='spacer' />
-        <div className='topbar-actions' id='topbar-status' title={title}><TopbarStatus /></div>
-        <div id='page-refresh-actions' />
-      </PageHeader>
-      <RemoteCompatBanner />
-      <div className='content'><div className='content-inner'>
-        {['assistant', 'overview', 'accounts', 'checkin', 'routing', 'gateway', 'agent', 'tools', 'proxies', 'keys', 'docs', 'logs', 'scheduled', 'tasks', 'requests', 'plugins', 'settings'].map(key =>
-          <section key={key} className={`page${page === key ? ' active' : ''}`} data-page={key} />)}
-        <section className={`page${page.startsWith('plugin:') ? ' active' : ''}`} data-page='__plugin__' id='plugin-page-host' />
-      </div></div>
-    </main>
-    <ConnectionBanner />
-    <RemoteCompatBlockDialog />
-    <CheckinVerificationNotice />
-  </AppFrame>
+  return <>
+    <AppFrame className='shell' data-navigation-open={open ? 'true' : undefined} aria-hidden={wizardOpen || undefined}>
+      {narrow ? <Sheet open={open} onOpenChange={setOpen}>
+        <SheetContent side='left' keepMounted showHandle={false} showCloseButton={false}
+          aria-label={t('主导航')} className='w-[min(280px,86vw)] rounded-none border-0 p-0'>
+          <SheetClose render={<Button variant='ghost' size='icon' className='absolute right-2 top-2 z-10' />} aria-label={t('关闭菜单')}>✕</SheetClose>
+          {sidebar}
+        </SheetContent>
+      </Sheet> : sidebar}
+      <main className='main'>
+        <PageHeader className='topbar'>
+          <Button variant='ghost' size='icon' className='mobile-menu-btn' aria-label={t('切换菜单')} onClick={() => setOpen(!open)}>☰</Button>
+          <div className='crumb min-w-0'><span className='max-w-[200px] truncate' title={branding.displayName}>{branding.displayName}</span><span className='sep'>/</span><span className='cur' id='crumb-page'>{label}</span></div>
+          <div className='spacer' />
+          <div className='topbar-actions' id='topbar-status' title={title}><TopbarStatus /></div>
+          <div id='page-refresh-actions' />
+        </PageHeader>
+        <RemoteCompatBanner />
+        <div className='content'><div className='content-inner'>
+          {['assistant', 'overview', 'accounts', 'checkin', 'routing', 'gateway', 'agent', 'tools', 'proxies', 'keys', 'docs', 'logs', 'scheduled', 'tasks', 'requests', 'plugins', 'settings'].map(key =>
+            <section key={key} className={`page${page === key ? ' active' : ''}`} data-page={key} />)}
+          <section className={`page${page.startsWith('plugin:') ? ' active' : ''}`} data-page='__plugin__' id='plugin-page-host' />
+        </div></div>
+      </main>
+      <ConnectionBanner />
+      <RemoteCompatBlockDialog />
+      <CheckinVerificationNotice />
+    </AppFrame>
+    <OnboardingWizard />
+    <OnboardingTour />
+  </>
 }
 
 function install() {

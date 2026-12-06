@@ -267,6 +267,48 @@ The desktop app listens only on `127.0.0.1` by default. Under "Settings → Gate
 
 Desktop packages include the web panel's `ui/` resources. Enabling "Also expose the web management panel" lets devices that can reach the gateway open the panel in a browser and sign in. Its access scope is the same as the gateway's. Disabling it only stops serving the web UI; API forwarding and local desktop management remain available. **The desktop window uses its own local session and does not require a separate web sign-in**; browser access requires an administrator account.
 
+### Reverse proxy (Nginx)
+
+When exposing the panel or gateway behind Nginx, increasing `proxy_read_timeout` alone is not enough:
+
+- **Disable buffering and gzip for `/api/panel/events`**: the server sends a heartbeat every 15 seconds and sets `X-Accel-Buffering: no` plus `Cache-Control: no-cache, no-store, no-transform`, but if Nginx has `gzip on` (or an upstream CDN/proxy buffers or compresses responses), small SSE chunks can still be held in the buffer until the frontend times out and reconnects.
+- **Forward `/health` as-is**: the web panel periodically checks `/health` for its JSON status payload. If a proxy blocks, rewrites, or omits `/health`, the top banner will repeatedly report that the server is disconnected.
+
+Reference configuration:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+# Panel SSE stream: disable buffering and gzip so heartbeats flush immediately
+location = /api/panel/events {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+> If another CDN, WAF, or reverse proxy sits in front of Nginx, disable response buffering and compression for `/api/panel/events` (and `/v1/` streaming endpoints) there as well.
+
 ## Mobile
 
 There are three forms — pick what you need:

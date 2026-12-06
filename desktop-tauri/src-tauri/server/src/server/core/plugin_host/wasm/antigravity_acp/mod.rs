@@ -24,6 +24,16 @@ pub(crate) use turn::AgyPool;
 
 pub const CAPABILITY: &str = "antigravity.acp.v1";
 
+pub(crate) fn managed_binary_path() -> std::path::PathBuf {
+    binary::managed_path()
+}
+
+pub(crate) fn auto_discovered_path() -> Option<String> {
+    binary::discover(None)
+        .ok()
+        .map(|found| found.path.display().to_string())
+}
+
 pub(crate) fn close_logins_for_shared(shared: &Arc<Shared>) {
     login::close_for_shared(shared);
 }

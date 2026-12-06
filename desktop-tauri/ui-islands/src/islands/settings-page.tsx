@@ -159,6 +159,7 @@ import { SidebarPane } from './sidebar-pane'
 import { setAboutTab } from './about-tab-state'
 import { searchSettings, type SettingsSearchEntry } from './settings-search-index'
 import { SettingsSearchInput, SettingsSearchResults, scrollAndHighlightSetting } from './settings-search'
+import { OnboardingSettingsCard } from '../onboarding/onboarding-wizard'
 import { t } from '../i18n'
 import { Alert } from '@ui'
 
@@ -428,6 +429,8 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
           </div>
         </CardContent>
       </Card>
+
+      <OnboardingSettingsCard />
     </>
   )
 }

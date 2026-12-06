@@ -89,6 +89,9 @@ pub fn status() -> Option<ServiceUpdateTask> {
             task.set_phase("failed", Some("更新任务中断，请检查服务日志后重新更新".to_string()));
         }
     }
+    if task.obsolete_failure(super::CURRENT_VERSION) {
+        return None;
+    }
     Some(task)
 }
 

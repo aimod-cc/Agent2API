@@ -1506,7 +1506,6 @@ window.wbApp = {
 // 第一个可见页。一个菜单都不剩时保持原值（那种情况下用户会看到侧边栏的提示语，
 // 页面本身仍是可用的，没必要再猜一个）。
 function restoredPage() {
-  if (api?.target) return 'settings';
   const saved = localStorage.getItem(PAGE_KEY) || 'overview';
   const sidebar = sidebarApi();
   const layout = sidebar?.readLayout?.();
@@ -1537,7 +1536,6 @@ async function restoreInitialPage() {
     catch (error) { console.warn('读取托盘更新请求失败:', error); }
   }
   showPage(checkUpdate ? 'settings' : initialPage, { persist: false, checkUpdate });
-  if (api.target && !checkUpdate) window.wbSettingsPanel?.showCategory?.('server');
   restorePortPanel();
   window.dispatchEvent(new Event('wb:app-ready'));
   notifyWindowReady();

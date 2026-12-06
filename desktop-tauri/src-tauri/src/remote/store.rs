@@ -314,7 +314,12 @@ impl Runtime {
             .append_pair("base", &p.base)
             .append_pair("name", &p.name)
             .finish();
-        format!("index.html?{query}")
+        let entry = if self.credentials.contains_key(&p.id) {
+            "index.html"
+        } else {
+            "login.html"
+        };
+        format!("{entry}?{query}")
     }
     pub fn save(&mut self, id: Option<&str>, name: &str, raw: &str) -> Result<String, String> {
         let base = normalize(raw)?;
@@ -478,5 +483,21 @@ mod tests {
         assert!(state.check(Some(&old_page)).is_err());
         assert!(!state.credentials.contains_key(&id));
         assert!(state.profiles.servers[0].sealed.is_empty());
+        assert!(state.page().starts_with("login.html?"));
+    }
+
+    #[test]
+    fn startup_page_routes_unauthenticated_remote_to_login_and_local_to_index() {
+        let mut state = Runtime::default();
+        state.active = LOCAL.into();
+        assert_eq!(state.page(), "index.html");
+
+        let id = state.save(None, "Cloud", "https://gw.example.com").unwrap();
+        state.active = id.clone();
+        state.generation = 1;
+        assert!(state.page().starts_with("login.html?"));
+
+        state.credentials.insert(id, Credential::default());
+        assert!(state.page().starts_with("index.html?"));
     }
 }

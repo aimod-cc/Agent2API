@@ -376,7 +376,6 @@
   "远程服务器": "Remote server",
   "远程服务器版本较旧，请升级服务端后即可支持切远程服务器": "The remote server is running an older version. Upgrade the server to support remote switching",
   "远程服务器当前环境不支持切号": "Remote switching is not supported in the remote server environment",
-  "该提供商暂不支持当前远程服务器系统": "This provider does not support the remote server OS yet",
   "关闭远程服务器客户端并恢复上次切换前的登录凭证": "Close the client on the remote server and restore credentials from before the last switch",
   "仅重启远程服务器客户端，不修改登录凭证": "Restart the client on the remote server only without modifying sign-in credentials",
   "仅替换远程服务器客户端的登录凭证，不关闭也不重启客户端": "Only replace sign-in credentials on the remote server without closing or restarting the client",
@@ -395,5 +394,7 @@
   "当前服务器的操作系统不支持该客户端": "This client is not supported on the current server OS",
   "当前本机操作系统不支持该客户端": "This client is not supported on this device OS",
   "本机切号仅在 Windows 或 Linux 桌面端可用": "Local client switching is only available on Windows or Linux desktop",
-  "Antigravity CLI 登录凭证": "Antigravity CLI sign-in credentials"
+  "Antigravity CLI 登录凭证": "Antigravity CLI sign-in credentials",
+  "远程服务器暂不可选：插件需更新或暂未适配 {platform}": "Remote unavailable: update the plugin, or {platform} is not supported yet",
+  "远程服务器暂不可选：插件需更新或暂未适配该系统": "Remote unavailable: update the plugin, or this OS is not supported yet"
 }

@@ -281,6 +281,48 @@ print(resp.choices[0].message.content)
 
 桌面安装包带有网页面板资源 `ui/`。开启「同时开放网页管理面板」后，能连接到网关的设备可用浏览器登录管理，访问范围与网关相同；关闭此项只停止提供网页界面，不影响 API 转发与本机桌面管理。**桌面窗口使用独立的本机会话，不需要额外网页登录**；浏览器访问面板时需要管理员账号登录。
 
+### 反向代理（Nginx）
+
+若通过 Nginx 暴露面板或网关，除调大 `proxy_read_timeout` 外，还需注意：
+
+- **面板实时推送（`/api/panel/events`）必须关闭缓冲与 gzip 压缩**：服务端每 15 秒发送一次心跳并已下发 `X-Accel-Buffering: no` 与 `Cache-Control: no-cache, no-store, no-transform`，但若 Nginx 启用了 `gzip on`（或前置 CDN/反代启用了响应缓冲与压缩），小块事件流仍会被攒在缓冲区里，导致前端超时反复重连。
+- **保持 `/health` 原样转发**：面板会定期探测 `/health` 返回的 JSON 状态；若反代拦截、改写或未转发 `/health`，顶部会反复提示「未连接上服务器」。
+
+参考配置：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+# 面板 SSE 实时推送：关闭缓冲与 gzip，避免心跳被攒住
+location = /api/panel/events {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+> 若 Nginx 前面还有 CDN、WAF 或多层反代，同样需要为 `/api/panel/events`（以及 `/v1/` 流式接口）关闭缓冲和压缩。
+
 ## 手机端
 
 手机端有三种形态，按需要选：

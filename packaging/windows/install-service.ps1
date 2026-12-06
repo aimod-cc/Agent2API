@@ -266,7 +266,7 @@ try {
     }
     $startAttempted = $true
     Start-Service -Name $ServiceName
-    Wait-ServiceState 'Running' 90
+    Wait-ServiceState 'Running' 180
 } catch {
     # 新版已启动后可能完成数据库迁移，不自动还原数据库或盲目降级程序。
     $failure = $_
@@ -292,7 +292,7 @@ try {
                 }
                 if ($wasRunning) {
                     Start-Service -Name $ServiceName
-                    Wait-ServiceState 'Running' 90
+                    Wait-ServiceState 'Running' 180
                 }
             }
         }

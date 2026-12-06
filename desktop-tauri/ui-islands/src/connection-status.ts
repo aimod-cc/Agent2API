@@ -374,7 +374,15 @@ function applyBackendStatus(status: BackendStatusPayload | null | undefined): vo
       handleOfflineSignal(status.detail || '', 'probe')
       return
     }
-    if (status.phase === 'ready' || status.phase === 'login' || status.phase === 'error') {
+    if (status.phase === 'login') {
+      if (typeof window !== 'undefined' && !window.location.pathname.endsWith('/login.html')) {
+        window.location.replace(`login.html${window.location.search}`)
+        return
+      }
+      markConnected()
+      return
+    }
+    if (status.phase === 'ready' || status.phase === 'error') {
       markConnected()
       return
     }

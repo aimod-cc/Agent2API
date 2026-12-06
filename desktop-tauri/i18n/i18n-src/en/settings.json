@@ -1575,6 +1575,7 @@
   "重命名客户端分类": "Rename client category",
   "重复清理": "Repeat cleanup",
   "重复清理直到不再变化（仅正则删除）": "Repeat until unchanged (regular-expression deletion only)",
+  "重新播放界面功能悬浮导览，或重新打开首次启动设置向导": "Replay the interactive feature tour or reopen the initial setup wizard",
   "重新读取会替换当前未保存的草稿。": "Reloading replaces the current unsaved draft.",
   "重新读取设置": "Reload settings",
   "重编码质量": "Re-encode quality",

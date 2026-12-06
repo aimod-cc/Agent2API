@@ -171,6 +171,14 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     selector: '#settings-login-no-auto-open',
     heading: t('AI 账号授权方式'),
   },
+  {
+    id: 'general-onboarding',
+    category: 'general',
+    title: t('新手引导'),
+    summary: t('重新播放界面功能悬浮导览，或重新打开首次启动设置向导'),
+    keywords: '新手引导 新手教程 导览 向导 首次启动 onboarding tutorial tour wizard guide',
+    heading: t('新手引导'),
+  },
 
   // ── 显示 ──
   {

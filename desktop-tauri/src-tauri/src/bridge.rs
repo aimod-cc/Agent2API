@@ -112,6 +112,16 @@ const BRIDGE_JS: &str = r#"
     } catch { /* 忽略 */ }
   };
 
+  let redirectingRemoteLogin = false;
+  const redirectRemoteLogin = (command, message) => {
+    if (!target || redirectingRemoteLogin) return;
+    if (command !== 'api_request' && command !== 'api_request_text' && command !== 'direct_credentials' && command !== 'remote_stream_open') return;
+    if (message !== '需要登录远端服务器' && message !== '远端登录已过期，请重新登录') return;
+    if (typeof window === 'undefined' || window.location.pathname.endsWith('/login.html')) return;
+    redirectingRemoteLogin = true;
+    window.location.replace(`login.html${window.location.search}`);
+  };
+
   /**
    * 调用命令并把失败值归一成 Error —— **所有命令都走这里**（定义成 invoke
    * 而不是让各调用点自己包，避免将来新增方法时漏掉）。
@@ -129,6 +139,7 @@ const BRIDGE_JS: &str = r#"
         if (isConnectionFailure(command, error.message)) {
           emitNetworkStatus(false, error.message);
         }
+        redirectRemoteLogin(command, error.message);
         throw error;
       },
     );

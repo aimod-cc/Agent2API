@@ -29,6 +29,16 @@ function launchTargetLabel(target: LaunchTarget, t: LaunchTranslate): string {
   return target === 'remote' ? t('远程服务器') : t('本机')
 }
 
+function launchPlatformLabel(platform: string): string {
+  switch (platform.trim().toLowerCase()) {
+    case 'windows': return 'Windows'
+    case 'linux': return 'Linux'
+    case 'macos':
+    case 'darwin': return 'macOS'
+    default: return platform.trim()
+  }
+}
+
 function launchModeLabel(mode: LaunchMode, t: LaunchTranslate): string {
   switch (mode) {
     case 'switch_only': return t('仅更换凭证')
@@ -109,13 +119,16 @@ export function PluginDesktopLaunchDialog({
   const argsDirty = !!settings && !settings.switchOnly && !isSwitchOnlyMode && args.trim() !== settings.args
   const pathInput = React.useId()
   const argsInput = React.useId()
+  const remotePlatform = remoteHost ? launchPlatformLabel(remoteHost.platform) : ''
   const remoteUnavailableReason = !remoteMode || hasRemote
     ? ''
     : !remoteHost
       ? t('远程服务器版本较旧，请升级服务端后即可支持切远程服务器')
       : !remoteHost.supported
         ? launchMessage(remoteHost.reason || t('远程服务器当前环境不支持切号'), t)
-        : t('该提供商暂不支持当前远程服务器系统')
+        : remotePlatform
+          ? t('远程服务器暂不可选：插件需更新或暂未适配 {platform}', { platform: remotePlatform })
+          : t('远程服务器暂不可选：插件需更新或暂未适配该系统')
 
   React.useEffect(() => {
     alive.current = true
@@ -193,7 +206,7 @@ export function PluginDesktopLaunchDialog({
     return value
   }
 
-  async function load(resetMode = false) {
+  async function load(resetMode = false): Promise<LaunchSettings | null> {
     useProxyRef.current = undefined
     if (resetMode) {
       modeRef.current = 'switch_and_restart'
@@ -204,16 +217,17 @@ export function PluginDesktopLaunchDialog({
     setShowPath(false)
     if (recoveryBackup) {
       accept(await request('POST', `${basePath}/recovery-prepare`, { backup: recoveryBackup }, { retry: 'never' }), basePath)
-      return
+      return null
     }
     const value = readLaunchSettings(await request('POST', `${basePath}/settings`, selection, { retry: 'never' }), selection)
-    if (!alive.current || session.current !== managementGeneration) return
+    if (!alive.current || session.current !== managementGeneration) return null
     setSettings(value)
     setPath(value.path || value.detected || '')
     setArgs(value.args || '')
     setShowPath(!value.detected || !!value.error)
-    if (!value.detected || value.error) return
+    if (!value.detected || value.error) return value
     await prepareLaunch(undefined, value.switchOnly ? 'switch_only' : modeRef.current, value.switchOnly)
+    return value
   }
 
   async function toggleProxy(nextEnabled: boolean) {
@@ -254,7 +268,7 @@ export function PluginDesktopLaunchDialog({
     setClient(nextList[0]?.id || '')
   }
 
-  React.useEffect(() => { if (client) void action(() => load(true)) }, [target, client])
+  React.useEffect(() => { if (client) void action(async () => { await load(true) }) }, [target, client])
   React.useEffect(() => {
     if (queuedTarget && !pending.current && !busy && !processing) {
       applyTarget(queuedTarget)
@@ -493,10 +507,22 @@ export function PluginDesktopLaunchDialog({
               const payload = settings.switchOnly
                 ? { selection, path: '', revision: settings.revision }
                 : { selection, path: '', args: args.trim(), revision: settings.revision }
-              await request('PATCH', `${basePath}/settings`, payload, { retry: 'never' }); await load()
+              await request('PATCH', `${basePath}/settings`, payload, { retry: 'never' })
+              const loaded = await load()
+              if (alive.current && loaded && !loaded.detected && !loaded.error) {
+                setNotice(isRemoteTarget
+                  ? t('未在远程服务器上自动探测到客户端程序，请手动输入路径')
+                  : t('未在本机自动探测到客户端程序，请手动选择或输入路径'))
+              }
             }) }}>{t('自动探测')}</Button>
           </div>
-          {settings.error ? <p className='text-xs text-warning'>{launchMessage(settings.error, t)}</p> : null}
+          {settings.error
+            ? <p className='text-xs text-warning'>{launchMessage(settings.error, t)}</p>
+            : !settings.detected && !notice
+              ? <p className='text-xs text-muted-foreground'>{isRemoteTarget
+                ? t('未在远程服务器上自动探测到该客户端，请手动输入程序路径')
+                : t('未在本机自动探测到该客户端，请手动选择或输入程序路径')}</p>
+              : null}
         </div> : null}
         {result ? <>
           {!showPath ? <div className='flex min-w-0 items-start justify-between gap-2 text-xs text-muted-foreground'>

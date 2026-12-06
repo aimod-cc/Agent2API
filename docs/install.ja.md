@@ -267,6 +267,48 @@ print(resp.choices[0].message.content)
 
 デスクトップのインストールパッケージには Web パネルの `ui/` が含まれています。「Web 管理パネルも公開する」を有効にすると、ゲートウェイに接続できる端末のブラウザーからログインして管理できます。アクセス範囲はゲートウェイと同じです。無効にすると Web 画面の配信だけを停止し、API 転送と本機での管理には影響しません。**デスクトップウィンドウは独立したローカルセッションを使い、追加の Web ログインは不要です**。ブラウザーからのアクセスには管理者ログインが必要です。
 
+### リバースプロキシ（Nginx）
+
+Nginx 経由でパネルやゲートウェイを公開する場合は、`proxy_read_timeout` を延ばすだけでなく以下にも注意してください:
+
+- **パネルのリアルタイム通知（`/api/panel/events`）ではバッファリングと gzip 圧縮を無効化**: サーバーは 15 秒ごとにハートビートを送信し、`X-Accel-Buffering: no` と `Cache-Control: no-cache, no-store, no-transform` を返していますが、Nginx で `gzip on` が有効（または前段の CDN / プロキシが応答をバッファリング・圧縮している）と小さな SSE チャンクが溜まり、フロントエンド側がタイムアウトして再接続を繰り返します。
+- **`/health` をそのまま転送する**: パネルは定期的に `/health` の JSON 応答を確認します。リバースプロキシが `/health` を遮断・書き換え・未転送にしていると、上部に接続エラーのバナーが繰り返し表示されます。
+
+設定例:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+# パネル SSE ストリーム: ハートビート滞留を防ぐためバッファリングと gzip を無効化
+location = /api/panel/events {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+> Nginx の前段に CDN・WAF・別のリバースプロキシがある場合も、`/api/panel/events`（および `/v1/` のストリーミングエンドポイント）でバッファリングと圧縮を無効化してください。
+
 ## モバイル
 
 モバイルには 3 つの形態があります。用途で選んでください:

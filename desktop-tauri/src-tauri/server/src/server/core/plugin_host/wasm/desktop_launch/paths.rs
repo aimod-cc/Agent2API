@@ -167,6 +167,26 @@ pub fn resolve_override(client: &Client, override_path: &str) -> Result<PathBuf,
     checked(&path, false)
 }
 
+fn is_agy_cli_client(client: &Client) -> bool {
+    matches!(client.id.as_str(), "cli" | "cli-linux")
+        && client
+            .executables
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("agy") || name.eq_ignore_ascii_case("agy.exe"))
+}
+
+fn try_detected_candidate(client: &Client, candidate: &Path, canonicalize_non_windows: bool) -> Option<PathBuf> {
+    let resolved = if !cfg!(windows) && canonicalize_non_windows {
+        std::fs::canonicalize(candidate).ok()?
+    } else {
+        resolve_candidate(candidate).ok()?
+    };
+    if resolved.is_file() && identity(client, &resolved).is_ok() {
+        return checked(&resolved, false).ok();
+    }
+    None
+}
+
 pub fn detect(client: &Client, override_path: &str) -> Result<Option<PathBuf>, String> {
     if !override_path.is_empty() {
         return resolve_override(client, override_path).map(Some);
@@ -222,5 +242,49 @@ pub fn detect(client: &Client, override_path: &str) -> Result<Option<PathBuf>, S
             }
         }
     }
+    if is_agy_cli_client(client) {
+        if let Some(env_path) = std::env::var("AGY_PATH")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+        {
+            if let Some(found) = try_detected_candidate(client, Path::new(&env_path), true) {
+                return Ok(Some(found));
+            }
+        }
+        let managed = super::super::antigravity_acp::managed_binary_path();
+        if let Some(found) = try_detected_candidate(client, &managed, true) {
+            return Ok(Some(found));
+        }
+    }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stub_client(id: &str, executables: &[&str]) -> Client {
+        Client {
+            id: id.into(),
+            label: id.into(),
+            platform: "linux".into(),
+            executables: executables.iter().map(|s| (*s).into()).collect(),
+            locations: Vec::new(),
+            identity: Identity::ElfExecutable,
+            switch_only: true,
+            hot_switch: None,
+            proxy_launch: None,
+            resources: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn is_agy_cli_client_matches_only_cli_variants() {
+        assert!(is_agy_cli_client(&stub_client("cli-linux", &["agy"])));
+        assert!(is_agy_cli_client(&stub_client("cli", &["agy.exe"])));
+        assert!(!is_agy_cli_client(&stub_client("classic", &["Antigravity.exe"])));
+        assert!(!is_agy_cli_client(&stub_client("ide", &["Antigravity IDE.exe"])));
+        assert!(!is_agy_cli_client(&stub_client("cli", &["codex.exe"])));
+    }
 }

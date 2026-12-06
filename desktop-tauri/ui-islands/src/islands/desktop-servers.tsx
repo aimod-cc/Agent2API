@@ -39,7 +39,7 @@ import {
   type Probe,
 } from './desktop-connection'
 import { publishRemoteCompatibility } from '../remote-compat-notice'
-import { RemoteLogin, ServerForm } from './desktop-server-dialogs'
+import { ServerForm } from './desktop-server-dialogs'
 
 type Status = {
   ready: boolean
@@ -158,8 +158,7 @@ export function DesktopServers() {
   const [results, setResults] = React.useState<Record<string, Outcome>>({}),
     [busy, setBusy] = React.useState(''),
     [error, setError] = React.useState('')
-  const [form, setForm] = React.useState<ServerEntry | null | undefined>(),
-    [login, setLogin] = React.useState(false)
+  const [form, setForm] = React.useState<ServerEntry | null | undefined>()
   const busyRef = React.useRef(false),
     alive = React.useRef(true)
   const current = state?.servers.find((p) => p.id === state.activeServerId),
@@ -347,7 +346,7 @@ export function DesktopServers() {
                   onClick={() =>
                     void run('logout', async () => {
                       await action('logout')
-                      location.reload()
+                      window.location.replace(`login.html${window.location.search}`)
                     })
                   }
                 >
@@ -407,7 +406,7 @@ export function DesktopServers() {
                     </Button>
                   </>
                 ) : (
-                  <Button size='sm' onClick={() => setLogin(true)}>
+                  <Button size='sm' onClick={() => window.location.replace(`login.html${window.location.search}`)}>
                     {t('立即登录')}
                   </Button>
                 )}
@@ -643,9 +642,6 @@ export function DesktopServers() {
             else toast(t('已保存'))
           }}
         />
-      )}
-      {login && current && status?.probe && (
-        <RemoteLogin entry={current} panel={status.probe.panel} close={() => setLogin(false)} done={() => location.reload()} />
       )}
     </div>
   )

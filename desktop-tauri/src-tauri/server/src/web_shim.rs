@@ -1348,7 +1348,7 @@ pub fn shim_js() -> &'static str {
     cancel_update: function () { return call('POST', '/api/update/cancel', {}); },
     backend_status: async function () {
       var controller = typeof AbortController === 'function' ? new AbortController() : null;
-      var timer = controller ? setTimeout(function () { controller.abort(); }, 4000) : null;
+      var timer = controller ? setTimeout(function () { controller.abort(); }, 10000) : null;
       try {
         var resp = await fetch('/health', {
           cache: 'no-store',

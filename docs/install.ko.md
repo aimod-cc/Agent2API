@@ -267,6 +267,48 @@ print(resp.choices[0].message.content)
 
 데스크톱 설치 패키지에는 웹 패널의 `ui/` 리소스가 포함되어 있습니다. "웹 관리 패널도 공개"를 켜면 게이트웨이에 연결할 수 있는 기기의 브라우저에서 로그인하여 관리할 수 있습니다. 접근 범위는 게이트웨이와 같습니다. 끄면 웹 화면 제공만 중단되며 API 전달과 로컬 데스크톱 관리에는 영향이 없습니다. **데스크톱 창은 독립된 로컬 세션을 사용하므로 별도의 웹 로그인이 필요 없습니다**. 브라우저에서 패널에 접근할 때는 관리자 로그인이 필요합니다.
 
+### 리버스 프록시(Nginx)
+
+Nginx 뒤에서 패널이나 게이트웨이를 공개할 때는 `proxy_read_timeout`을 늘리는 것 외에 아래 사항도 함께 확인하세요:
+
+- **패널 실시간 푸시(`/api/panel/events`)에서 버퍼링과 gzip 압축 끄기**: 서버는 15초마다 하트비트를 보내고 `X-Accel-Buffering: no` 및 `Cache-Control: no-cache, no-store, no-transform` 헤더를 반환하지만, Nginx에 `gzip on`이 켜져 있거나 앞단 CDN/프록시가 응답을 버퍼링·압축하면 작은 SSE 청크가 버퍼에 쌓여 프런트엔드가 타임아웃으로 재연결을 반복할 수 있습니다.
+- **`/health`를 그대로 전달하기**: 웹 패널은 `/health`의 JSON 상태를 주기적으로 확인합니다. 프록시가 `/health`를 차단·변조하거나 전달하지 않으면 상단에 서버 연결 끊김 배너가 반복해서 표시됩니다.
+
+참고 설정:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+# 패널 SSE 실시간 스트림: 하트비트 지연을 막기 위해 버퍼링과 gzip 비활성화
+location = /api/panel/events {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+> Nginx 앞단에 CDN, WAF 또는 다른 리버스 프록시가 있다면 그 계층에서도 `/api/panel/events`(및 `/v1/` 스트리밍 경로)의 버퍼링과 압축을 꺼야 합니다.
+
 ## 모바일
 
 모바일은 세 가지 형태가 있습니다. 필요에 따라 고르세요:

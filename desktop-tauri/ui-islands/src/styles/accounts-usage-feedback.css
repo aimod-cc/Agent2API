@@ -274,7 +274,7 @@
   font-weight: 500;
 }
 
-/* 主余额区（等宽横条内：可点开明细左主值右箭头；只读纯读数/无额度居中对齐） */
+/* 主余额区（等宽横条内：有快到期/状态/差额时左主值右信息；纯主值+箭头与只读读数统一居中对齐） */
 .uq-pill-main {
   position: relative;
   flex: 1 1 auto;
@@ -297,6 +297,25 @@ button.uq-pill-main {
   justify-content: space-between;
   text-align: left;
   cursor: pointer;
+}
+
+/* 仅含主余额与展开箭头（无快到期标签、同行状态、差额徽标及失败分栏）时主值居中，箭头贴右不占居中空间 */
+.uq-pill-shell:not(.is-failed) button.uq-pill-main:not(:has(.uq-pill-soon, .uq-pill-status, .uq-delta-pill)) {
+  justify-content: center;
+  text-align: center;
+  padding: 0 24px;
+}
+
+.uq-pill-shell:not(.is-failed) button.uq-pill-main:not(:has(.uq-pill-soon, .uq-pill-status, .uq-delta-pill)) .uq-pill-left {
+  justify-content: center;
+}
+
+.uq-pill-shell:not(.is-failed) button.uq-pill-main:not(:has(.uq-pill-soon, .uq-pill-status, .uq-delta-pill)) .uq-pill-right {
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
 }
 
 .uq-pill-left {

@@ -376,7 +376,6 @@
   "远程服务器": "Servidor remoto",
   "远程服务器版本较旧，请升级服务端后即可支持切远程服务器": "O servidor remoto está em uma versão antiga. Atualize o servidor para habilitar a troca remota",
   "远程服务器当前环境不支持切号": "A troca de conta não é suportada no ambiente atual do servidor remoto",
-  "该提供商暂不支持当前远程服务器系统": "Este provedor ainda não oferece suporte ao sistema operacional do servidor remoto",
   "关闭远程服务器客户端并恢复上次切换前的登录凭证": "Fecha o cliente no servidor remoto e restaura as credenciais de antes da última troca",
   "仅重启远程服务器客户端，不修改登录凭证": "Reinicia apenas o cliente no servidor remoto sem alterar as credenciais de login",
   "仅替换远程服务器客户端的登录凭证，不关闭也不重启客户端": "Substitui apenas as credenciais no servidor remoto sem fechar nem reiniciar o cliente",
@@ -395,5 +394,7 @@
   "当前服务器的操作系统不支持该客户端": "Este cliente não é suportado no sistema operacional atual do servidor",
   "当前本机操作系统不支持该客户端": "Este cliente não é suportado no sistema operacional deste dispositivo",
   "本机切号仅在 Windows 或 Linux 桌面端可用": "A troca local está disponível apenas no aplicativo desktop Windows ou Linux",
-  "Antigravity CLI 登录凭证": "Credenciais de login do Antigravity CLI"
+  "Antigravity CLI 登录凭证": "Credenciais de login do Antigravity CLI",
+  "远程服务器暂不可选：插件需更新或暂未适配 {platform}": "Remoto indisponível: atualize o plugin ou {platform} não suportado",
+  "远程服务器暂不可选：插件需更新或暂未适配该系统": "Remoto indisponível: atualize o plugin ou sistema não suportado"
 }

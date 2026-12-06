@@ -15,7 +15,7 @@ import {
   readInstallPreflight,
   subscribeInstallProgress,
 } from './update-install-flow'
-import { startServiceUpdate, watchServiceUpdate, serviceTaskActive, type ServiceProgress } from './update-systemd'
+import { startServiceUpdate, watchServiceUpdate, serviceTaskActive, isObsoleteFailedServiceTask, type ServiceProgress } from './update-systemd'
 import { UpdateSettingsDialog } from './update-settings'
 import { QqGroupDialog } from './update-qq-group'
 import { SupportDialog } from './update-support-dialog'
@@ -345,6 +345,7 @@ function renderCheckResult(): void {
   }
   const serviceTask = serviceUpdateTask(info)
   if (serviceTask
+    && !isObsoleteFailedServiceTask(info, serviceTask)
     && (serviceTaskActive(serviceTask)
       || (serviceTask.phase === 'failed' && (!info.hasUpdate || serviceTask.version === info.latestVersion))
       || (!info.hasUpdate && serviceTask.version === info.currentVersion))) {

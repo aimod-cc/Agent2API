@@ -25,8 +25,19 @@ impl Drop for Descriptor {
     fn drop(&mut self) { unsafe { let _ = LocalFree(Some(HLOCAL(self.0.0))); } }
 }
 
+const ERROR_PREFIX: &str = "Windows 服务更新失败：";
+
 pub(super) fn error(value: impl std::fmt::Display) -> UpdateError {
-    UpdateError::new(format!("Windows 服务更新失败：{value}"))
+    let text = value.to_string();
+    if text.starts_with(ERROR_PREFIX) {
+        UpdateError::new(text)
+    } else {
+        UpdateError::new(format!("{ERROR_PREFIX}{text}"))
+    }
+}
+
+pub(super) fn detail(error: &UpdateError) -> &str {
+    error.message.strip_prefix(ERROR_PREFIX).unwrap_or(&error.message)
 }
 
 pub(super) fn wide(value: &std::ffi::OsStr) -> Vec<u16> {
