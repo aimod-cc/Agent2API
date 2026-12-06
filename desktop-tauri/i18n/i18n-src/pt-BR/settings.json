@@ -285,6 +285,7 @@
   "保存后立即生效：改小保留天数会立刻删除超出的历史数据，且不可恢复。": "Passa a valer imediatamente após salvar: reduzir os dias de retenção exclui na hora os dados históricos excedentes, sem possibilidade de recuperação.",
   "保存在当前网关，登录页也会公开显示。不会更改安装包、快捷方式、系统托盘图标或软件版本信息。": "Salvo no gateway atual e exibido publicamente na página de login. Não altera o instalador, os atalhos, o ícone da bandeja do sistema nem as informações de versão.",
   "保存失败，正文仍保留在这里。": "Falha ao salvar. Seu texto continua aqui.",
+  "保存失败，请重试": "Falha ao salvar. Tente novamente.",
   "保存并启用": "Salvar e ativar",
   "保存并连接": "Salvar e conectar",
   "保存并重启": "Salvar e reiniciar",

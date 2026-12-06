@@ -798,6 +798,8 @@ function StreamKeepalivePanel() {
   const [state, setState] = React.useState<State>({ status: 'loading', enabled: true, seconds: 15, min: 1, max: 300 })
   const [draft, setDraft] = React.useState('15')
   const [busy, setBusy] = React.useState(false)
+  const [saveError, setSaveError] = React.useState('')
+  const requestSeq = React.useRef(0)
   const apply = (data: unknown) => {
     if (!data || typeof data !== 'object') { setState(prev => ({ ...prev, status: 'unavailable' })); return }
     const source = data as { enabled?: unknown; seconds?: unknown; minSeconds?: unknown; maxSeconds?: unknown }
@@ -813,35 +815,48 @@ function StreamKeepalivePanel() {
   }
   React.useEffect(() => {
     let alive = true
-    void getStreamKeepalive().then(data => { if (alive) apply(data) }).catch(() => { if (alive) setState(prev => ({ ...prev, status: 'unavailable' })) })
+    const seq = ++requestSeq.current
+    void getStreamKeepalive().then(data => {
+      if (alive && seq === requestSeq.current) apply(data)
+    }).catch(() => {
+      if (alive && seq === requestSeq.current) setState(prev => ({ ...prev, status: 'unavailable' }))
+    })
     return () => { alive = false }
   }, [])
   const reload = async () => {
+    const seq = ++requestSeq.current
     setBusy(true)
     try {
-      apply(await getStreamKeepalive())
+      const data = await getStreamKeepalive()
+      if (seq === requestSeq.current) apply(data)
     } catch {
-      setState(prev => ({ ...prev, status: 'unavailable' }))
+      if (seq === requestSeq.current) setState(prev => ({ ...prev, status: 'unavailable' }))
     } finally {
-      setBusy(false)
+      if (seq === requestSeq.current) setBusy(false)
     }
   }
   const save = async (patch: { enabled?: boolean; seconds?: number }) => {
+    const seq = ++requestSeq.current
     setBusy(true)
+    setSaveError('')
     try {
       const data = await saveStreamKeepalive(patch)
+      if (seq !== requestSeq.current) return
       apply(data)
       if ((data as { saved?: unknown } | null)?.saved === false) {
         toast(t('设置已生效，但写入磁盘失败，重启后会恢复原值'), 'warn')
       }
     } catch {
+      if (seq !== requestSeq.current) return
+      setSaveError(t('保存失败，请重试'))
       try {
-        apply(await getStreamKeepalive())
+        const data = await getStreamKeepalive()
+        if (seq === requestSeq.current) apply(data)
       } catch {
-        setState(prev => ({ ...prev, status: 'unavailable' }))
+        if (seq === requestSeq.current) setState(prev => ({ ...prev, status: 'unavailable' }))
       }
     } finally {
-      setBusy(false)
+      if (seq === requestSeq.current) setBusy(false)
     }
   }
   const seconds = Number(draft)
@@ -856,7 +871,7 @@ function StreamKeepalivePanel() {
           : state.status === 'unavailable'
             ? <StatusBadge tone='bad'>{t('读取失败')}</StatusBadge>
             : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
-        actions={<Button id='btn-stream-keepalive-reload' variant='outline' disabled={busy} onClick={() => void reload()}>{t('重新读取')}</Button>}
+        actions={<Button id='btn-stream-keepalive-reload' variant='outline' disabled={busy || state.status === 'loading'} onClick={() => void reload()}>{t('重新读取')}</Button>}
       />
       <CardContent className='panel-body'>
         <div className='retention-list'>
@@ -866,7 +881,7 @@ function StreamKeepalivePanel() {
             tip={TIPS.streamKeepalive}
             checked={state.enabled}
             disabled={busy || state.status !== 'ready'}
-            onCheckedChange={next => void save({ enabled: next })}
+            onCheckedChange={next => { setSaveError(''); void save({ enabled: next }) }}
           />
           <div className='flex flex-wrap items-center gap-2'>
             <Input
@@ -878,13 +893,14 @@ function StreamKeepalivePanel() {
               aria-label={t('心跳间隔')}
               value={draft}
               disabled={busy || state.status !== 'ready'}
-              onChange={event => setDraft(event.target.value)}
+              onChange={event => { setSaveError(''); setDraft(event.target.value) }}
             />
             <span className='text-muted-foreground'>{t('秒')}</span>
             <Button disabled={busy || state.status !== 'ready' || !valid || seconds === state.seconds}
               onClick={() => void save({ seconds })}>{t('保存')}</Button>
           </div>
         </div>
+        {saveError ? <div className='hint text-destructive' role='alert'>{saveError}</div> : null}
         <div className='hint retention-note'>
           {t('静默超过该时长时：SSE 发送 `: keepalive` 注释行，WebSocket 发送 Ping 帧，不进入业务事件。范围 {min}~{max} 秒。', { min: state.min, max: state.max })}
         </div>

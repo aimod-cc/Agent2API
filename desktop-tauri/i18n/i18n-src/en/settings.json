@@ -285,6 +285,7 @@
   "保存后立即生效：改小保留天数会立刻删除超出的历史数据，且不可恢复。": "Takes effect immediately after saving: lowering the retention days deletes the excess historical data at once, and this cannot be undone.",
   "保存在当前网关，登录页也会公开显示。不会更改安装包、快捷方式、系统托盘图标或软件版本信息。": "Saved on the current gateway and displayed publicly on the sign-in page. Does not change the installer, shortcuts, system tray icon or software version information.",
   "保存失败，正文仍保留在这里。": "Save failed. Your text is still here.",
+  "保存失败，请重试": "Save failed. Please try again.",
   "保存并启用": "Save & enable",
   "保存并连接": "Save and connect",
   "保存并重启": "Save & Restart",
