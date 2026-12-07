@@ -6,6 +6,9 @@ pub fn read(def: &ClientDef, value: &Value) -> Result<Vec<Profile>, String> {
     if !value.is_object() {
         return Err("客户端配置根必须是对象".into());
     }
+    if def.id == "antigravity" {
+        return Ok(Vec::new());
+    }
     if def.id == "cursor-cli" {
         let id = value
             .pointer("/model/modelId")
@@ -45,4 +48,18 @@ pub fn read(def: &ClientDef, value: &Value) -> Result<Vec<Profile>, String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::agents::registry;
+
+    #[test]
+    fn antigravity_reads_config_json_without_error() {
+        let def = registry::find("antigravity").expect("antigravity");
+        let parsed = read(def, &json!({ "plugins": {}, "userSettings": {} })).expect("ok");
+        assert!(parsed.is_empty());
+        assert!(read(def, &json!([])).is_err());
+    }
 }

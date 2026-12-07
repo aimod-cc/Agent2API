@@ -783,9 +783,21 @@ fn pick_and_bind_candidate(
             .as_ref()
             .map(crate::server::core::routing::max_concurrent_of)
             .unwrap_or(0);
+        let rpm_limit = target
+            .account
+            .as_ref()
+            .map(crate::server::core::routing::max_rpm_of)
+            .unwrap_or(0);
         let mut conn = ConnectionGuard::new(service.connections());
         if conn.try_rebind(target.account_id.clone(), limit) {
-            return Some((target, conn));
+            let rpm_ok = match target.account_id.as_deref() {
+                Some(id) if rpm_limit > 0 => service.rate_limiter().try_acquire(id, rpm_limit).is_ok(),
+                _ => true,
+            };
+            if rpm_ok {
+                return Some((target, conn));
+            }
+            conn.rebind(None);
         }
     }
     None

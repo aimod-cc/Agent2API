@@ -18,7 +18,12 @@ import { useAddAccountProxy, useAddAccountProxyDraft } from './add-account-proxy
 import { UserAgentInput, useUserAgentPresets, userAgentEditable } from './add-account-user-agent'
 import { BalanceQuerySection, balanceSpecOf, type BalanceFieldKey } from './balance-query'
 import { accountRequest } from './add-account-bridge'
-import { ACCOUNT_CONCURRENCY_MAX as CONC_MAX } from './accounts-shared'
+import {
+  ACCOUNT_CONCURRENCY_MAX as CONC_MAX,
+  ACCOUNT_RPM_MAX as RPM_MAX,
+  ACCOUNT_RPM_WAIT_DEFAULT as RPM_WAIT_DEFAULT,
+  ACCOUNT_RPM_WAIT_MAX as RPM_WAIT_MAX,
+} from './accounts-shared'
 
 export type AddPaneId = 'basic' | 'forwarding' | 'query' | 'limiter' | 'network'
 
@@ -41,6 +46,10 @@ type AddAccountSettingsValue = {
   setAllowRouteSkip: (next: boolean) => void
   concDraft: string
   setConcDraft: (next: string) => void
+  rpmDraft: string
+  setRpmDraft: (next: string) => void
+  rpmWaitDraft: string
+  setRpmWaitDraft: (next: string) => void
   userAgent: string
   setUserAgent: (next: string) => void
   usageDraft: UsageDraft
@@ -87,6 +96,8 @@ export function AddAccountSettingsProvider({
   const [enabled, setEnabled] = React.useState(true)
   const [allowRouteSkip, setAllowRouteSkip] = React.useState(true)
   const [concDraft, setConcDraft] = React.useState('0')
+  const [rpmDraft, setRpmDraft] = React.useState('0')
+  const [rpmWaitDraft, setRpmWaitDraft] = React.useState(String(RPM_WAIT_DEFAULT))
   const [userAgent, setUserAgent] = React.useState('')
   const [usageDraft, setUsageDraft] = React.useState<UsageDraft>(() => usageDraftOf(null))
   const [balanceValues, setBalanceValues] = React.useState<Record<string, string>>({})
@@ -101,6 +112,8 @@ export function AddAccountSettingsProvider({
     setEnabled(true)
     setAllowRouteSkip(true)
     setConcDraft('0')
+    setRpmDraft('0')
+    setRpmWaitDraft(String(RPM_WAIT_DEFAULT))
     setUserAgent('')
     const freshUsage = usageDraftOf(null)
     initialUsageRef.current = freshUsage
@@ -131,6 +144,8 @@ export function AddAccountSettingsProvider({
     enabled,
     allowRouteSkip,
     concDraft,
+    rpmDraft,
+    rpmWaitDraft,
     userAgent,
     usageDraft,
     balanceValues,
@@ -141,6 +156,8 @@ export function AddAccountSettingsProvider({
     enabled,
     allowRouteSkip,
     concDraft,
+    rpmDraft,
+    rpmWaitDraft,
     userAgent,
     usageDraft,
     balanceValues,
@@ -155,11 +172,23 @@ export function AddAccountSettingsProvider({
     if (!concText || !Number.isFinite(concNum) || !Number.isInteger(concNum) || concNum < 0 || concNum > CONC_MAX) {
       return { error: t('并发上限必须是 0~{max} 的整数', { max: CONC_MAX }), pane: 'forwarding' }
     }
+    const rpmText = state.rpmDraft.trim() || '0'
+    const rpmNum = Number(rpmText)
+    if (!Number.isFinite(rpmNum) || !Number.isInteger(rpmNum) || rpmNum < 0 || rpmNum > RPM_MAX) {
+      return { error: t('请求速率上限必须是 0~{max} 的整数', { max: RPM_MAX }), pane: 'forwarding' }
+    }
+    const rpmWaitText = state.rpmWaitDraft.trim() || '0'
+    const rpmWaitNum = Number(rpmWaitText)
+    if (!Number.isFinite(rpmWaitNum) || !Number.isInteger(rpmWaitNum) || rpmWaitNum < 0 || rpmWaitNum > RPM_WAIT_MAX) {
+      return { error: t('超速最长等待必须是 0~{max} 的整数秒', { max: RPM_WAIT_MAX }), pane: 'forwarding' }
+    }
 
     const payload: Record<string, unknown> = {}
     if (!state.enabled) payload.enabled = false
     if (!state.allowRouteSkip) payload.allowRouteSkip = false
     if (concNum > 0) payload.maxConcurrent = concNum
+    if (rpmNum > 0) payload.maxRpm = rpmNum
+    if (rpmWaitNum !== RPM_WAIT_DEFAULT) payload.rpmWaitSeconds = rpmWaitNum
     if (options.uaEditable && state.userAgent.trim()) {
       payload.userAgent = state.userAgent.trim()
     }
@@ -210,12 +239,14 @@ export function AddAccountSettingsProvider({
 
   const dirtyPanes: Record<AddPaneId, boolean> = React.useMemo(() => ({
     basic: false,
-    forwarding: !enabled || !allowRouteSkip || concDraft.trim() !== '0' || Boolean(userAgent.trim()),
+    forwarding: !enabled || !allowRouteSkip || concDraft.trim() !== '0'
+      || rpmDraft.trim() !== '0' || rpmWaitDraft.trim() !== String(RPM_WAIT_DEFAULT)
+      || Boolean(userAgent.trim()),
     query: JSON.stringify(usageDraft) !== JSON.stringify(initialUsageRef.current)
       || Object.values(balanceValues).some(value => Boolean(value.trim())),
     limiter: limiterDirty || limiterDraft.length > 0,
     network: proxy.dirty,
-  }), [enabled, allowRouteSkip, concDraft, userAgent, usageDraft, balanceValues, limiterDirty, limiterDraft.length, proxy.dirty])
+  }), [enabled, allowRouteSkip, concDraft, rpmDraft, rpmWaitDraft, userAgent, usageDraft, balanceValues, limiterDirty, limiterDraft.length, proxy.dirty])
 
   const value = React.useMemo<AddAccountSettingsValue>(() => ({
     pane,
@@ -226,6 +257,10 @@ export function AddAccountSettingsProvider({
     setAllowRouteSkip,
     concDraft,
     setConcDraft,
+    rpmDraft,
+    setRpmDraft,
+    rpmWaitDraft,
+    setRpmWaitDraft,
     userAgent,
     setUserAgent,
     usageDraft,
@@ -243,6 +278,8 @@ export function AddAccountSettingsProvider({
     enabled,
     allowRouteSkip,
     concDraft,
+    rpmDraft,
+    rpmWaitDraft,
     userAgent,
     usageDraft,
     balanceValues,
@@ -307,9 +344,41 @@ export function AddAccountForwardingPane({
             onChange={event => settings.setConcDraft(event.currentTarget.value)}
           />
         </Field>
+        <Field className='acct-dlg-concurrency'>
+          <div>
+            <FieldLabel htmlFor='add-account-rpm-input'>{t('请求速率上限（RPM）')}</FieldLabel>
+            <FieldDescription>{t('每分钟最多发出的请求数（60 秒滑动窗口）；超速时优先切换其他账号，全满后排队等待。')}</FieldDescription>
+          </div>
+          <Input
+            id='add-account-rpm-input'
+            type='number'
+            min={0}
+            max={RPM_MAX}
+            step={1}
+            value={settings.rpmDraft}
+            onChange={event => settings.setRpmDraft(event.currentTarget.value)}
+          />
+        </Field>
+        {Number(settings.rpmDraft) > 0 ? (
+          <Field className='acct-dlg-concurrency'>
+            <div>
+              <FieldLabel htmlFor='add-account-rpm-wait-input'>{t('超速最长等待（秒）')}</FieldLabel>
+              <FieldDescription>{t('可用账号均达速率上限时的最长排队时长；填 0 表示不等待，直接返回 429。')}</FieldDescription>
+            </div>
+            <Input
+              id='add-account-rpm-wait-input'
+              type='number'
+              min={0}
+              max={RPM_WAIT_MAX}
+              step={1}
+              value={settings.rpmWaitDraft}
+              onChange={event => settings.setRpmWaitDraft(event.currentTarget.value)}
+            />
+          </Field>
+        ) : null}
       </SettingGroup>
       <p className='detail acct-dlg-hint'>
-        {concDefault > 0 ? t('0 = 按本家默认 {default}', { default: concDefault }) : t('0 = 不限')}
+        {concDefault > 0 ? t('并发 0 = 按本家默认 {default}；速率 0 = 不限', { default: concDefault }) : t('0 = 不限')}
       </p>
       {uaEditable ? (
         <SettingGroup title={t('请求标识')}>

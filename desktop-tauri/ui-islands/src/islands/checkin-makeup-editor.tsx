@@ -8,7 +8,7 @@ import { saveScheduleEntry, store } from './checkin-store'
 import type { ScheduleEntry } from './checkin-types'
 import {
   activityRetryEnabled, checkinRangeText, groupScheduleRows, previewMakeupTime, scheduleName, schedulePayload,
-  scheduleRows, validScheduleTime, type ScheduleOption,
+  scheduleRows, scheduleTargetLabel, validScheduleTime, type ScheduleOption,
 } from './checkin-schedule-model'
 
 export type MakeupEditorKind = 'makeup' | 'retry'
@@ -76,7 +76,7 @@ export function CheckinMakeupEditor({ entry, kind, options, defaultRetryTime, on
           <Table className='ck-makeup-preview-table'>
             <TableHeader><TableRow><TableHead>{t('平台批次')}</TableHead><TableHead>{t('签到区间')}</TableHead><TableHead>{t('实际补签')}</TableHead></TableRow></TableHeader>
             <TableBody>{groups.map(group => <TableRow key={group.time}>
-              <TableCell>{group.rows.map(row => t(row.label)).join('、')}</TableCell>
+              <TableCell>{group.rows.map(row => scheduleTargetLabel(row)).join('、')}</TableCell>
               <TableCell className='font-mono tabular-nums'>{checkinRangeText(group.time, group.timeEnd)}</TableCell>
               <TableCell className='font-mono tabular-nums'>{enabled && gapValid
                 ? previewMakeupTime(group.timeEnd || group.time, time, gapValue) || '—' : t('已关闭')}</TableCell>

@@ -66,7 +66,7 @@ pub fn skill(def: &ClientDef, id: &str) -> Result<Value, String> {
     Ok(json!({ "id": id, "path": path, "content": files::text(bytes.as_deref())?, "revision": revision(bytes.as_deref()) }))
 }
 
-fn plan(def: &ClientDef, payload: &Value) -> Result<Plan, String> {
+fn plan(def: &ClientDef, payload: &Value, client_local: bool) -> Result<Plan, String> {
     if def.id == "dsh" && payload.get("kind").and_then(Value::as_str) == Some("mcp") { return dsh::plan(def, payload); }
     let paths = paths::for_client(def);
     let field = |key| payload.get(key).and_then(Value::as_str).unwrap_or("");
@@ -87,17 +87,30 @@ fn plan(def: &ClientDef, payload: &Value) -> Result<Plan, String> {
         _ => return Err("客户端资源类型无效".into()),
     };
     if field("revision") != revision(change.before.as_deref()) { return Err("客户端资源已被其他程序修改，请重新读取后再编辑".into()); }
-    Ok(Plan { changes: vec![change], warnings: vec![paths.note.into(), "此操作作用在网关所在机器，不会执行 Skill 脚本或启动 MCP 服务。".into()],
+    let machine_warning = if client_local {
+        "此操作作用在当前电脑，不会执行 Skill 脚本或启动 MCP 服务。"
+    } else {
+        "此操作作用在网关所在机器，不会执行 Skill 脚本或启动 MCP 服务。"
+    };
+    Ok(Plan { changes: vec![change], warnings: vec![paths.note.into(), machine_warning.into()],
         profile: Profile { id: format!("{kind}:{}{}", field("id"), field("name")), kind: "resource".into(), ..Default::default() }, operation: "resource".into() })
 }
 
 pub fn create_preview(def: &ClientDef, payload: &Value) -> Result<Value, String> {
-    let plan = plan(def, payload)?;
+    create_preview_for(def, payload, false)
+}
+
+pub fn create_preview_for(def: &ClientDef, payload: &Value, client_local: bool) -> Result<Value, String> {
+    let plan = plan(def, payload, client_local)?;
     preview::create_restore(def.id, &plan)
 }
 
 pub fn apply(def: &ClientDef, payload: &Value) -> Result<Value, String> {
-    let plan = plan(def, payload)?;
+    apply_for(def, payload, false)
+}
+
+pub fn apply_for(def: &ClientDef, payload: &Value, client_local: bool) -> Result<Value, String> {
+    let plan = plan(def, payload, client_local)?;
     let token = payload.get("token").and_then(Value::as_str).unwrap_or("");
     preview::verify(&plan, def.id, token)?;
     let path = plan.changes[0].path.clone();

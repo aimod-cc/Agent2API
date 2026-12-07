@@ -272,6 +272,99 @@
   text-underline-offset: 2px;
 }
 
+.docs-md-figure {
+  margin: 4px 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.docs-md-figure-trigger {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: calc(var(--ui-radius) * 0.85);
+  overflow: hidden;
+  background: var(--ui-surface-inset);
+  cursor: zoom-in;
+  text-align: left;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.docs-md-figure-trigger:hover {
+  border-color: var(--ui-primary);
+  box-shadow: 0 10px 26px -12px oklch(0 0 0 / 35%);
+}
+.docs-md-figure-trigger:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 2px;
+}
+.docs-md-figure-trigger img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.docs-md-figure-zoom {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: oklch(0.14 0.01 260 / 80%);
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  backdrop-filter: blur(6px);
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 150ms ease, transform 150ms ease;
+  pointer-events: none;
+}
+.docs-md-figure-trigger:hover .docs-md-figure-zoom,
+.docs-md-figure-trigger:focus-visible .docs-md-figure-zoom {
+  opacity: 1;
+  transform: translateY(0);
+}
+.docs-md-figcaption {
+  margin: 0;
+  color: var(--ui-muted-foreground);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+.docs-lightbox-dialog {
+  width: min(1420px, calc(100vw - 36px)) !important;
+  max-width: none !important;
+  max-height: calc(100dvh - 36px) !important;
+}
+.docs-lightbox-header {
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 16px 52px 14px 20px;
+}
+.docs-lightbox-body {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  min-height: 0;
+  padding: 14px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--ui-background);
+}
+.docs-lightbox-body img {
+  display: block;
+  width: auto;
+  max-width: min(100%, 1360px);
+  max-height: calc(100dvh - 148px);
+  height: auto;
+  border-radius: calc(var(--ui-radius) * 0.65);
+}
+
 .docs-article {
   min-width: 0;
   min-height: 0;

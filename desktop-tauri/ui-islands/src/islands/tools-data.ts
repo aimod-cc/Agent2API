@@ -11,6 +11,7 @@ import { t } from '../i18n'
 import type { ProviderKeyUpdate, SearchProviderRow } from '../../../ui-shared/tools-provider-keys'
 
 export type ToolProtocol = 'skill' | 'mcp' | 'api'
+export type ToolInstallScope = 'client' | 'server'
 export type BuiltinToolServiceId = 'web-search' | 'vision' | 'image-generation' | 'plugin-builder'
 export type ToolServiceId = string
 export type CustomMcpTransport = 'stdio' | 'http' | 'sse'
@@ -284,10 +285,25 @@ export const PROVIDER_KEY_PAGES: Record<string, string> = {
   ollama: 'https://ollama.com/settings/keys',
 }
 
-/** 是否运行在桌面壳里（浏览器 / 网关托管的网页端不显示「本机接入」） */
+/** 是否运行在桌面壳里（包含本机模式与连接远程服务器模式；纯浏览器网页端不显示客户端接入列） */
 export function isDesktopShell(): boolean {
   const bridge = (window as unknown as { workbuddyDesktop?: { platform?: string } }).workbuddyDesktop
-  return bridge ? !target() && bridge.platform !== 'web' : false
+  return Boolean(bridge && bridge.platform && bridge.platform !== 'web')
+}
+
+/** 是否为桌面端连接远程服务器模式 */
+export function isRemoteDesktopShell(): boolean {
+  return Boolean(isDesktopShell() && target())
+}
+
+/** 当前安装视角是否指向本机（本机网关模式，或远端模式下的「当前电脑」视角） */
+export function isLocalInstallScope(scope: ToolInstallScope = 'server'): boolean {
+  if (!isDesktopShell()) return false
+  return !target() || scope === 'client'
+}
+
+function useClientToolApi(scope?: ToolInstallScope): boolean {
+  return Boolean(isRemoteDesktopShell() && scope === 'client')
 }
 
 export function formatTime(value: number | null): string {
@@ -343,22 +359,56 @@ export const testVision = (): Promise<{ success: boolean; duration_ms?: number; 
 export const fetchInstallInfo = (service: ToolServiceId): Promise<InstallInfo> =>
   callJson('GET', `/api/tools/install-info?service=${encodeURIComponent(service)}`)
 
-export const fetchInstallTargets = (service: ToolServiceId, protocol: 'skill' | 'mcp'): Promise<{ targets: InstallTarget[] }> =>
-  callJson('GET', `/api/tools/install-targets?service=${encodeURIComponent(service)}&protocol=${protocol}`)
+export const fetchInstallTargets = (
+  service: ToolServiceId,
+  protocol: 'skill' | 'mcp',
+  options?: { scope?: ToolInstallScope; packageName?: string; transport?: string },
+): Promise<{ targets: InstallTarget[] }> => {
+  const useClient = useClientToolApi(options?.scope)
+  const params = new URLSearchParams({ service, protocol })
+  if (useClient && options?.packageName) params.set('package_name', options.packageName)
+  if (useClient && options?.transport) params.set('transport', options.transport)
+  const prefix = useClient ? '/api/client-tools' : '/api/tools'
+  return callJson('GET', `${prefix}/install-targets?${params.toString()}`)
+}
 
 export const fetchApiKeys = (): Promise<{ keys: ApiKeyOption[] }> => callJson('GET', '/api/tools/api-keys')
 
-export const installSkill = (body: { service_id?: ToolServiceId; variant?: string; api_key_id?: string; clients: string[] }) =>
-  callJson<{ results: InstallOutcome[] }>('POST', '/api/tools/install-skill', body)
+export const installSkill = (
+  body: { service_id?: ToolServiceId; variant?: string; api_key_id?: string; clients: string[] },
+  scope?: ToolInstallScope,
+) => callJson<{ results: InstallOutcome[] }>(
+  'POST',
+  useClientToolApi(scope) ? '/api/client-tools/install-skill' : '/api/tools/install-skill',
+  body,
+)
 
-export const installMcp = (body: { service_id: string; mode?: string; api_key_id?: string; clients: string[]; output_directory?: string; reference_directories?: string[] }) =>
-  callJson<{ results: InstallOutcome[] }>('POST', '/api/tools/install-mcp', body)
+export const installMcp = (
+  body: { service_id: string; mode?: string; api_key_id?: string; clients: string[]; output_directory?: string; reference_directories?: string[] },
+  scope?: ToolInstallScope,
+) => callJson<{ results: InstallOutcome[] }>(
+  'POST',
+  useClientToolApi(scope) ? '/api/client-tools/install-mcp' : '/api/tools/install-mcp',
+  body,
+)
 
-export const uninstallSkill = (body: { service_id: string; clients: string[] }) =>
-  callJson<{ results: InstallOutcome[] }>('POST', '/api/tools/uninstall-skill', body)
+export const uninstallSkill = (
+  body: { service_id: string; package_name?: string; clients: string[] },
+  scope?: ToolInstallScope,
+) => callJson<{ results: InstallOutcome[] }>(
+  'POST',
+  useClientToolApi(scope) ? '/api/client-tools/uninstall-skill' : '/api/tools/uninstall-skill',
+  body,
+)
 
-export const uninstallMcp = (body: { service_id: string; clients: string[] }) =>
-  callJson<{ results: InstallOutcome[] }>('POST', '/api/tools/uninstall-mcp', body)
+export const uninstallMcp = (
+  body: { service_id: string; package_name?: string; clients: string[] },
+  scope?: ToolInstallScope,
+) => callJson<{ results: InstallOutcome[] }>(
+  'POST',
+  useClientToolApi(scope) ? '/api/client-tools/uninstall-mcp' : '/api/tools/uninstall-mcp',
+  body,
+)
 
 export const createCustomMcp = (body: CustomMcpSavePayload) =>
   callJson<{ service: ToolService; mcp: CustomMcpDetail }>('POST', '/api/tools/custom-mcps', body)

@@ -45,6 +45,11 @@ function splitUsageInterval(seconds: number): { value: string; unit: UsageInterv
   return { value: '10', unit: 'minutes' }
 }
 
+const ACCOUNT_CONCURRENCY_MAX = 999
+const ACCOUNT_RPM_MAX = 100_000
+const ACCOUNT_RPM_WAIT_DEFAULT = 60
+const ACCOUNT_RPM_WAIT_MAX = 300
+
 export function AccountDetailSheet({
   account: initialAccount,
   onClose,
@@ -54,6 +59,11 @@ export function AccountDetailSheet({
 }) {
   const [account, setAccount] = useState<Account>(initialAccount)
   const [nameInput, setNameInput] = useState(() => accountTitle(initialAccount))
+  const [concInput, setConcInput] = useState(() => String(Number(initialAccount.maxConcurrent) || 0))
+  const [rpmInput, setRpmInput] = useState(() => String(Number(initialAccount.maxRpm) || 0))
+  const [rpmWaitInput, setRpmWaitInput] = useState(() =>
+    String(typeof initialAccount.rpmWaitSeconds === 'number' ? initialAccount.rpmWaitSeconds : ACCOUNT_RPM_WAIT_DEFAULT),
+  )
   const initialUsageQuery = usageQueryOf(initialAccount)
   const initialInterval = splitUsageInterval(initialUsageQuery.enabled ? initialUsageQuery.interval : 0)
   const [usageAutoEnabled, setUsageAutoEnabled] = useState(() => initialUsageQuery.enabled)
@@ -90,6 +100,11 @@ export function AccountDetailSheet({
       .then(fresh => {
         setAccount(fresh)
         setNameInput(accountTitle(fresh))
+        setConcInput(String(Number(fresh.maxConcurrent) || 0))
+        setRpmInput(String(Number(fresh.maxRpm) || 0))
+        setRpmWaitInput(
+          String(typeof fresh.rpmWaitSeconds === 'number' ? fresh.rpmWaitSeconds : ACCOUNT_RPM_WAIT_DEFAULT),
+        )
         const uq = usageQueryOf(fresh)
         const sp = splitUsageInterval(uq.enabled ? uq.interval : 0)
         setUsageAutoEnabled(uq.enabled)
@@ -145,6 +160,11 @@ export function AccountDetailSheet({
       const fresh = await fetchAccount(account.id).catch(() => null)
       if (fresh) {
         setAccount(fresh)
+        setConcInput(String(Number(fresh.maxConcurrent) || 0))
+        setRpmInput(String(Number(fresh.maxRpm) || 0))
+        setRpmWaitInput(
+          String(typeof fresh.rpmWaitSeconds === 'number' ? fresh.rpmWaitSeconds : ACCOUNT_RPM_WAIT_DEFAULT),
+        )
         const uq = usageQueryOf(fresh)
         const sp = splitUsageInterval(uq.enabled ? uq.interval : 0)
         setUsageAutoEnabled(uq.enabled)
@@ -414,6 +434,103 @@ export function AccountDetailSheet({
             onClose={() => setProxyPickerOpen(false)}
           />
         </div>
+      </CommonCard>
+
+      <CommonCard>
+        <div>
+          <div style={{ fontSize: 13.5, fontWeight: 700 }}>{t('并发与请求速率')}</div>
+          <div style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', marginTop: 2 }}>
+            {t('按 60 秒滑动窗口控制单账号请求速率；超速时优先切换其他账号，全满后排队等待')}
+          </div>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)', fontWeight: 600 }}>
+              {t('并发上限')}
+            </span>
+            <input
+              type='number'
+              min={0}
+              max={ACCOUNT_CONCURRENCY_MAX}
+              step={1}
+              className='fc-input'
+              value={concInput}
+              onChange={e => setConcInput(e.target.value)}
+              placeholder='0'
+            />
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)', fontWeight: 600 }}>
+              {t('请求速率上限（RPM）')}
+            </span>
+            <input
+              type='number'
+              min={0}
+              max={ACCOUNT_RPM_MAX}
+              step={1}
+              className='fc-input'
+              value={rpmInput}
+              onChange={e => setRpmInput(e.target.value)}
+              placeholder='0'
+            />
+          </div>
+        </div>
+        {Number(rpmInput) > 0 ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)', fontWeight: 600 }}>
+              {t('超速最长等待（秒）')}
+            </span>
+            <input
+              type='number'
+              min={0}
+              max={ACCOUNT_RPM_WAIT_MAX}
+              step={1}
+              className='fc-input'
+              value={rpmWaitInput}
+              onChange={e => setRpmWaitInput(e.target.value)}
+              placeholder={String(ACCOUNT_RPM_WAIT_DEFAULT)}
+            />
+            <div style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)', lineHeight: 1.45 }}>
+              {t('可用账号均达速率上限时的最长排队时长；填 0 表示不等待，直接返回 429。')}
+            </div>
+          </div>
+        ) : (
+          <div style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)' }}>
+            {t('填 0 表示不限制')}
+          </div>
+        )}
+        <button
+          type='button'
+          className='fc-btn is-primary'
+          disabled={Boolean(busyAction)}
+          onClick={() => {
+            const conc = Number(concInput.trim() || '0')
+            if (!Number.isInteger(conc) || conc < 0 || conc > ACCOUNT_CONCURRENCY_MAX) {
+              store.toast(t('并发上限必须是 0~{max} 的整数', { max: ACCOUNT_CONCURRENCY_MAX }), 'danger')
+              return
+            }
+            const rpm = Number(rpmInput.trim() || '0')
+            if (!Number.isInteger(rpm) || rpm < 0 || rpm > ACCOUNT_RPM_MAX) {
+              store.toast(t('请求速率上限必须是 0~{max} 的整数', { max: ACCOUNT_RPM_MAX }), 'danger')
+              return
+            }
+            const rpmWait = Number(rpmWaitInput.trim() || '0')
+            if (!Number.isInteger(rpmWait) || rpmWait < 0 || rpmWait > ACCOUNT_RPM_WAIT_MAX) {
+              store.toast(t('超速最长等待必须是 0~{max} 的整数秒', { max: ACCOUNT_RPM_WAIT_MAX }), 'danger')
+              return
+            }
+            void runAction('limits', async () => {
+              await updateAccountPatch(account.id, {
+                maxConcurrent: conc,
+                maxRpm: rpm,
+                rpmWaitSeconds: rpmWait,
+              })
+              store.toast(t('已更新并发与速率限制'), 'success')
+            })
+          }}
+        >
+          {busyAction === 'limits' ? t('保存中…') : t('保存速率设置')}
+        </button>
       </CommonCard>
 
       <CommonCard>

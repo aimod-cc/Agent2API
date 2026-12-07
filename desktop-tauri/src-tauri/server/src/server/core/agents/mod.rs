@@ -29,29 +29,73 @@ mod yaml_editing;
 
 pub use registry::{find, ClientDef, ConfigFormat, CLIENTS};
 pub use types::{active_profile, Model, Profile};
+pub use validate::{GatewayContext, GatewayKeyRecord};
 
 use serde_json::{json, Value};
+
+pub fn local_gateway_context(port: u16) -> GatewayContext {
+    let current = crate::server::config::current();
+    let default_model = current.default_model();
+    let mut keys: Vec<GatewayKeyRecord> = crate::server::core::api_keys::entries_from(&current.raw())
+        .into_iter()
+        .filter(crate::server::core::api_keys::ApiKeyEntry::is_usable)
+        .map(|key| GatewayKeyRecord {
+            id: key.id,
+            name: key.name,
+            key: key.key,
+            allowed_models: key.allowed_models,
+            allowed_providers: key.allowed_providers,
+        })
+        .collect();
+    if let Some(env_key) = crate::server::config::parse::env_api_key_value() {
+        keys.push(GatewayKeyRecord {
+            id: "env".into(),
+            name: "环境变量 Key".into(),
+            key: env_key,
+            allowed_models: Vec::new(),
+            allowed_providers: Vec::new(),
+        });
+    }
+    GatewayContext {
+        base_url: format!("http://127.0.0.1:{port}"),
+        default_model: default_model.to_string(),
+        keys,
+        allow_remote_host: false,
+    }
+}
 
 pub fn snapshot(port: u16) -> Value {
     snapshot_with_options(port, false)
 }
 
 pub fn snapshot_with_options(port: u16, force_refresh: bool) -> Value {
+    let ctx = local_gateway_context(port);
+    snapshot_with_context(&ctx, store::Backend::Db(None), force_refresh)
+}
+
+pub fn snapshot_with_context(
+    ctx: &GatewayContext,
+    backend: store::Backend<'_>,
+    force_refresh: bool,
+) -> Value {
     if force_refresh {
         paths::invalidate_caches();
         dsh_installation::invalidate_cache();
     }
-    let gateway = format!("http://127.0.0.1:{port}");
-    let current = crate::server::config::current();
-    let default_model = current.default_model();
-    let mut keys = crate::server::core::api_keys::entries_from(&current.raw())
-        .into_iter().filter(crate::server::core::api_keys::ApiKeyEntry::is_usable)
-        .map(|key| json!({ "id": key.id, "name": key.name, "allowedModels": key.allowed_models, "allowedProviders": key.allowed_providers }))
+    let gateway = ctx.base_url.trim_end_matches('/');
+    let keys = ctx
+        .keys
+        .iter()
+        .map(|key| {
+            json!({
+                "id": key.id,
+                "name": key.name,
+                "allowedModels": key.allowed_models,
+                "allowedProviders": key.allowed_providers,
+            })
+        })
         .collect::<Vec<_>>();
-    if crate::server::config::parse::env_api_key_value().is_some() {
-        keys.push(json!({ "id": "env", "name": "环境变量 Key", "allowedModels": [], "allowedProviders": [] }));
-    }
-    let saved = store::load_snapshot();
+    let saved = store::load_snapshot_with(backend);
     let preferences = paths::load_preferences();
     let binaries = paths::binary_index(!force_refresh);
     let backup_ids = backups::scan_directory().ok();
@@ -59,21 +103,22 @@ pub fn snapshot_with_options(port: u16, force_refresh: bool) -> Value {
         let handles = CLIENTS
             .iter()
             .map(|def| {
-                let gateway = gateway.as_str();
                 let saved = &saved;
                 let preferences = &preferences;
                 let binaries = &binaries;
                 let backup_ids = backup_ids.as_deref();
                 scope.spawn(move || {
-                    client_view_with(
-                        def,
-                        gateway,
-                        saved,
-                        preferences,
-                        binaries,
-                        backup_ids,
-                        force_refresh,
-                    )
+                    validate::with_gateway_context(ctx, || {
+                        client_view_with(
+                            def,
+                            gateway,
+                            saved,
+                            preferences,
+                            binaries,
+                            backup_ids,
+                            force_refresh,
+                        )
+                    })
                 })
             })
             .collect::<Vec<_>>();
@@ -91,7 +136,7 @@ pub fn snapshot_with_options(port: u16, force_refresh: bool) -> Value {
         "clients": clients,
         "gateway": {
             "baseUrl": gateway,
-            "defaultModel": default_model,
+            "defaultModel": ctx.default_model,
             "requiresKey": true,
             "keys": keys,
         },

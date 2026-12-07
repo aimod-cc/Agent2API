@@ -10,7 +10,7 @@ import type { ScheduleProviderRow } from '../../../ui-shared/checkin'
 import { ProviderLogo } from './checkin-row'
 import {
   checkinEnd, checkinRangeText, effectiveScheduleTime, groupScheduleRows, providerCheckinEnd,
-  schedulePayload, validScheduleTime, type ScheduleOption,
+  schedulePayload, scheduleTargetLabel, validScheduleTime, type ScheduleOption,
 } from './checkin-schedule-model'
 import { defaultCheckinEnd, validCheckinRange } from '../../../ui-shared/checkin-window'
 
@@ -27,14 +27,59 @@ function ScheduleEditorForm({ entry, options, defaultRetryTime, onClose }: {
   const [providerTimes, setProviderTimes] = React.useState<Record<string, string>>({ ...entry?.providerTimes })
   const [search, setSearch] = React.useState('')
   const rows: ScheduleProviderRow[] = options.filter(option => providers.includes(option.id)).map(option => ({
-    id: option.id, label: option.label, time: effectiveScheduleTime(time, providerTimes, option),
+    id: option.id, provider: option.provider, kind: option.kind, label: option.label,
+    time: effectiveScheduleTime(time, providerTimes, option),
     timeEnd: providerCheckinEnd(effectiveScheduleTime(time, providerTimes, option), time, timeEnd),
     builtin: option.builtinTime ?? null, firedToday: false,
   }))
   const groups = groupScheduleRows(rows)
   const canSave = !store.saving && validCheckinRange(time, timeEnd) && providers.length > 0
     && Object.values(providerTimes).every(value => !value || validScheduleTime(value))
-  const visible = options.filter(option => t(option.label).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()))
+  const keyword = search.trim().toLocaleLowerCase()
+  const visible = options.filter(option => (
+    !keyword
+    || scheduleTargetLabel(option).toLocaleLowerCase().includes(keyword)
+    || t(option.label).toLocaleLowerCase().includes(keyword)
+  ))
+  const dailyVisible = visible.filter(option => option.kind === 'daily')
+  const campaignVisible = visible.filter(option => option.kind === 'campaign')
+  const hasCampaignOptions = options.some(option => option.kind === 'campaign')
+  const renderOptionRow = (option: ScheduleOption) => {
+    const checked = providers.includes(option.id)
+    const override = providerTimes[option.id] ?? ''
+    const displayLabel = scheduleTargetLabel(option)
+    return <div className={`ck-schedule-picker-row${checked ? ' selected' : ''}`} key={option.id}>
+      <Label className='ck-schedule-picker-label'>
+        <Checkbox checked={checked} disabled={store.saving}
+          aria-label={t('选择 {name}', { name: displayLabel })}
+          onCheckedChange={next => toggle(option.id, next === true)} />
+        <ProviderLogo id={option.provider} label={t(option.label)} />
+        <span className='ck-schedule-picker-name'>
+          <span className='ck-schedule-picker-name-row'>
+            <span>{t(option.label)}</span>
+            {option.kind === 'campaign' ? <Badge variant='outline' shape='tag'>{t('限时活动')}</Badge> : null}
+          </span>
+          {!option.available ? <small>{t('插件未就绪，范围仍保留')}</small> : null}
+        </span>
+      </Label>
+      <div className='ck-schedule-picker-time'>
+        <Input type='time' value={override || effectiveScheduleTime(time, providerTimes, option)}
+          disabled={!checked || store.saving} className='w-[108px] font-mono tabular-nums'
+          aria-label={t('{name}签到时间', { name: displayLabel })}
+          onChange={event => {
+            const value = event.currentTarget.value
+            setProviderTimes(previous => ({ ...previous, [option.id]: value }))
+          }} />
+        <small className='font-mono tabular-nums'>{checkinRangeText(
+          effectiveScheduleTime(time, providerTimes, option),
+          providerCheckinEnd(effectiveScheduleTime(time, providerTimes, option), time, timeEnd),
+        )}</small>
+        {override ? <Button size='xs' variant='link' disabled={store.saving} onClick={() => resetTime(option.id)}>
+          {t('恢复默认')}
+        </Button> : <span>{option.builtinTime ? t('平台专属') : t('跟随默认')}</span>}
+      </div>
+    </div>
+  }
   const toggle = (id: string, checked: boolean) => setProviders(previous => checked
     ? [...new Set([...previous, id])] : previous.filter(item => item !== id))
   const resetTime = (id: string) => setProviderTimes(previous => {
@@ -85,14 +130,14 @@ function ScheduleEditorForm({ entry, options, defaultRetryTime, onClose }: {
         </section>
         <section className='ck-schedule-form-section'>
           <div className='ck-schedule-form-title'><h3>{t('平台与随机签到区间')}</h3>
-            <span>{t('已选 {n} / {total} 个平台', { n: providers.length, total: options.length })}</span>
+            <span>{t('已选 {n} / {total} 项', { n: providers.length, total: options.length })}</span>
           </div>
           <div className='ck-schedule-picker-tools'>
             <SearchInput
               className='min-w-0 flex-1'
               value={search}
               disabled={store.saving}
-              placeholder={t('搜索平台')}
+              placeholder={t('搜索平台或限时活动')}
               aria-label={t('搜索签到平台')}
               onValueChange={setSearch}
             />
@@ -102,40 +147,25 @@ function ScheduleEditorForm({ entry, options, defaultRetryTime, onClose }: {
               onClick={() => setProviders([])}>{t('清空')}</Button>
           </div>
           <div className='ck-schedule-picker'>
-            {visible.map(option => {
-              const checked = providers.includes(option.id)
-              const override = providerTimes[option.id] ?? ''
-              return <div className={`ck-schedule-picker-row${checked ? ' selected' : ''}`} key={option.id}>
-                <Label className='ck-schedule-picker-label'>
-                  <Checkbox checked={checked} disabled={store.saving}
-                    aria-label={t('选择 {name}', { name: t(option.label) })}
-                    onCheckedChange={next => toggle(option.id, next === true)} />
-                  <ProviderLogo id={option.id} label={t(option.label)} />
-                  <span className='ck-schedule-picker-name'>{t(option.label)}
-                    {!option.available ? <small>{t('插件未就绪，范围仍保留')}</small> : null}
-                  </span>
-                </Label>
-                <div className='ck-schedule-picker-time'>
-                  <Input type='time' value={override || effectiveScheduleTime(time, providerTimes, option)}
-                    disabled={!checked || store.saving} className='w-[108px] font-mono tabular-nums'
-                    aria-label={t('{name}签到时间', { name: t(option.label) })}
-                    onChange={event => {
-                      const value = event.currentTarget.value
-                      setProviderTimes(previous => ({ ...previous, [option.id]: value }))
-                    }} />
-                  <small className='font-mono tabular-nums'>{checkinRangeText(
-                    effectiveScheduleTime(time, providerTimes, option),
-                    providerCheckinEnd(effectiveScheduleTime(time, providerTimes, option), time, timeEnd),
-                  )}</small>
-                  {override ? <Button size='xs' variant='link' disabled={store.saving} onClick={() => resetTime(option.id)}>
-                    {t('恢复默认')}
-                  </Button> : <span>{option.builtinTime ? t('平台专属') : t('跟随默认')}</span>}
+            {hasCampaignOptions ? <>
+              {dailyVisible.length > 0 ? <>
+                <div className='ck-schedule-picker-group-head'>
+                  <span>{t('每日签到')}</span>
+                  <small>{t('{n} 个平台', { n: dailyVisible.length })}</small>
                 </div>
-              </div>
-            })}
+                {dailyVisible.map(renderOptionRow)}
+              </> : null}
+              {campaignVisible.length > 0 ? <>
+                <div className='ck-schedule-picker-group-head'>
+                  <span>{t('福利与任务 · 限时活动')}</span>
+                  <small>{t('自动查询并领取可领活动，不含一次性福利与兑换码')}</small>
+                </div>
+                {campaignVisible.map(renderOptionRow)}
+              </> : null}
+            </> : visible.map(renderOptionRow)}
             {!visible.length ? <p className='ck-schedule-hint'>{t('没有匹配的平台')}</p> : null}
           </div>
-          {!providers.length ? <p className='ck-schedule-error'>{t('请至少选择一个签到平台')}</p> : null}
+          {!providers.length ? <p className='ck-schedule-error'>{t('请至少选择一个签到或活动平台')}</p> : null}
         </section>
         <div className='ck-schedule-editor-note'>{entry
           ? t('这里只修改定时签到；补签和活动重试配置保持原样，在「定时补签」页单独设置。')
@@ -146,8 +176,8 @@ function ScheduleEditorForm({ entry, options, defaultRetryTime, onClose }: {
         <div className='ck-schedule-preview-groups'>
           {groups.map(group => <div className='ck-schedule-preview-group' key={group.time}>
             <strong className='font-mono tabular-nums'>{checkinRangeText(group.time, group.timeEnd) || '—'}</strong>
-            <Badge variant='outline' shape='tag'>{t('{n} 个平台', { n: group.rows.length })}</Badge>
-            <div>{group.rows.map(row => t(row.label)).join('、')}</div>
+            <Badge variant='outline' shape='tag'>{t('{n} 项', { n: group.rows.length })}</Badge>
+            <div>{group.rows.map(row => scheduleTargetLabel(row)).join('、')}</div>
           </div>)}
           {!groups.length ? <p>{t('选择平台后显示实际签到时间')}</p> : null}
         </div>
@@ -155,7 +185,7 @@ function ScheduleEditorForm({ entry, options, defaultRetryTime, onClose }: {
       </aside>
     </DialogBody>
     <DialogFooter>
-      <span className='ck-schedule-footer-note'>{t('{n} 个平台 · {groups} 组签到时间', { n: providers.length, groups: groups.length })}</span>
+      <span className='ck-schedule-footer-note'>{t('{n} 项 · {groups} 组签到时间', { n: providers.length, groups: groups.length })}</span>
       <Button variant='outline' size='sm' disabled={store.saving} onClick={onClose}>{t('取消')}</Button>
       <Button size='sm' disabled={!canSave} onClick={submit}>{store.saving ? t('保存中…') : t('保存计划')}</Button>
     </DialogFooter>

@@ -3,6 +3,8 @@ import { t } from '../i18n'
 import type { AgentClient, AgentGatewayKey, AgentOperation, AgentPayload, AgentPreview, AgentProfile } from './agent-types'
 export type { AgentClient, AgentOperation, AgentPayload, AgentPreview, AgentProfile } from './agent-types'
 
+export type AgentScope = 'client' | 'server'
+
 type Bridge = {
   platform?: string
   getAgents?: (options?: { refresh?: boolean }) => Promise<AgentPayload>
@@ -11,11 +13,19 @@ type Bridge = {
   previewAgentProfile?: (payload: Record<string, unknown>) => Promise<AgentPreview>
   restoreAgentClient?: (payload: Record<string, unknown>) => Promise<AgentPayload>
   importAgentClient?: (payload: Record<string, unknown>) => Promise<AgentPayload>
+  getClientAgents?: (options?: { refresh?: boolean }) => Promise<AgentPayload>
+  saveClientAgentProfiles?: (payload: Record<string, unknown>) => Promise<AgentPayload>
+  applyClientAgentProfile?: (payload: Record<string, unknown>) => Promise<AgentPayload>
+  previewClientAgentProfile?: (payload: Record<string, unknown>) => Promise<AgentPreview>
+  restoreClientAgentClient?: (payload: Record<string, unknown>) => Promise<AgentPayload>
+  importClientAgentClient?: (payload: Record<string, unknown>) => Promise<AgentPayload>
   pickAgentConfigFile?: (defaultPath?: string) => Promise<{ canceled?: boolean; unsupported?: boolean; path?: string }>
 }
 
-const SNAPSHOT_CACHE_KEY = 'wb-agent-panel-snapshot-v1'
-const SELECTED_CACHE_KEY = 'wb-agent-selected-v1'
+const SNAPSHOT_CACHE_KEY_SERVER = 'wb-agent-panel-snapshot-v1'
+const SNAPSHOT_CACHE_KEY_CLIENT = 'wb-agent-panel-client-snapshot-v1'
+const SELECTED_CACHE_KEY_SERVER = 'wb-agent-selected-v1'
+const SELECTED_CACHE_KEY_CLIENT = 'wb-agent-client-selected-v1'
 const AUTO_REFRESH_COOLDOWN_MS = 15_000
 
 type AgentWindow = {
@@ -24,9 +34,18 @@ type AgentWindow = {
   wbConfirm?: { ask?: (options: { title?: string; text?: string; okText?: string; okClass?: string }) => Promise<boolean> }
 }
 const host = () => window as unknown as AgentWindow
+export const isRemoteDesktop = () => {
+  const platform = host().workbuddyDesktop?.platform
+  return Boolean(target() && platform && platform !== 'web')
+}
 export const isDesktopEnvironment = () => {
   const platform = host().workbuddyDesktop?.platform
   return Boolean(!target() && platform && platform !== 'web')
+}
+export const isLocalTarget = (scope: AgentScope = state.scope) => {
+  const platform = host().workbuddyDesktop?.platform
+  if (!platform || platform === 'web') return false
+  return !target() || scope === 'client'
 }
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error)
 export const toast = (message: string, kind?: 'err' | 'ok') => host().wbApp?.toast?.(message, kind)
@@ -35,6 +54,7 @@ export async function confirm(title: string, text: string, okText = t('确定'))
 }
 
 export type AgentStore = {
+  scope: AgentScope
   clients: AgentClient[]
   gateway: string
   defaultModel: string
@@ -51,15 +71,21 @@ export type AgentStore = {
   busy: string
 }
 
+function snapshotCacheKey(scope: AgentScope): string {
+  return scope === 'client' ? SNAPSHOT_CACHE_KEY_CLIENT : SNAPSHOT_CACHE_KEY_SERVER
+}
+function selectedCacheKey(scope: AgentScope): string {
+  return scope === 'client' ? SELECTED_CACHE_KEY_CLIENT : SELECTED_CACHE_KEY_SERVER
+}
 function readStoredString(key: string): string {
   try { return window.localStorage.getItem(key) || '' } catch { return '' }
 }
 function writeStoredString(key: string, value: string): void {
   try { window.localStorage.setItem(key, value) } catch { /* ignore storage errors */ }
 }
-function readCachedPayload(): AgentPayload | null {
+function readCachedPayload(scope: AgentScope): AgentPayload | null {
   try {
-    const raw = window.localStorage.getItem(SNAPSHOT_CACHE_KEY)
+    const raw = window.localStorage.getItem(snapshotCacheKey(scope))
     if (!raw) return null
     const parsed = JSON.parse(raw) as AgentPayload
     if (!parsed || !Array.isArray(parsed.clients) || !parsed.clients.length) return null
@@ -70,19 +96,21 @@ function readCachedPayload(): AgentPayload | null {
     return null
   }
 }
-function saveCachedPayload(payload: AgentPayload): void {
-  try { window.localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify(payload)) } catch { /* ignore storage quota */ }
+function saveCachedPayload(scope: AgentScope, payload: AgentPayload): void {
+  try { window.localStorage.setItem(snapshotCacheKey(scope), JSON.stringify(payload)) } catch { /* ignore storage quota */ }
 }
 function defaultSelected(clients: AgentClient[], preferred: string): string {
   if (preferred && clients.some(client => client.id === preferred)) return preferred
   return clients.find(client => client.detected)?.id || clients[0]?.id || ''
 }
 
-const cachedPayload = readCachedPayload()
-const cachedSelected = cachedPayload ? defaultSelected(cachedPayload.clients, readStoredString(SELECTED_CACHE_KEY)) : ''
-let lastLiveLoadedAt = 0
+const initialScope: AgentScope = isRemoteDesktop() ? 'client' : 'server'
+const cachedPayload = readCachedPayload(initialScope)
+const cachedSelected = cachedPayload ? defaultSelected(cachedPayload.clients, readStoredString(selectedCacheKey(initialScope))) : ''
+let lastLiveLoadedAt: Record<AgentScope, number> = { client: 0, server: 0 }
 
 let state: AgentStore = cachedPayload ? {
+  scope: initialScope,
   clients: cachedPayload.clients,
   gateway: cachedPayload.gateway.baseUrl,
   defaultModel: cachedPayload.gateway.defaultModel || '',
@@ -98,7 +126,7 @@ let state: AgentStore = cachedPayload ? {
   query: '',
   busy: '',
 } : {
-  clients: [], gateway: '', defaultModel: '', requiresKey: false, gatewayKeys: [], detectedAt: 0, hostName: '', loading: false, refreshing: false, error: '', selected: '', filter: 'all', query: '', busy: '',
+  scope: initialScope, clients: [], gateway: '', defaultModel: '', requiresKey: false, gatewayKeys: [], detectedAt: 0, hostName: '', loading: false, refreshing: false, error: '', selected: '', filter: 'all', query: '', busy: '',
 }
 const listeners = new Set<() => void>()
 export const getAgentStore = () => state
@@ -110,26 +138,78 @@ function syncVisibleSelection(next: AgentStore): string {
   return list.some(client => client.id === next.selected) ? next.selected : list[0].id
 }
 export function selectedClient(): AgentClient | undefined { return state.clients.find(client => client.id === state.selected) }
-export function selectClient(id: string): void { writeStoredString(SELECTED_CACHE_KEY, id); patch({ selected: id }) }
+export function selectClient(id: string): void { writeStoredString(selectedCacheKey(state.scope), id); patch({ selected: id }) }
 export function setFilter(filter: string): void {
   const selected = syncVisibleSelection({ ...state, filter })
-  if (selected) writeStoredString(SELECTED_CACHE_KEY, selected)
+  if (selected) writeStoredString(selectedCacheKey(state.scope), selected)
   patch({ filter, selected })
 }
 export function setQuery(query: string): void {
   const selected = syncVisibleSelection({ ...state, query })
-  if (selected) writeStoredString(SELECTED_CACHE_KEY, selected)
+  if (selected) writeStoredString(selectedCacheKey(state.scope), selected)
   patch({ query, selected })
 }
 export function clearFilters(): void {
   const selected = syncVisibleSelection({ ...state, filter: 'all', query: '' })
-  if (selected) writeStoredString(SELECTED_CACHE_KEY, selected)
+  if (selected) writeStoredString(selectedCacheKey(state.scope), selected)
   patch({ filter: 'all', query: '', selected })
 }
 
-function accept(payload: AgentPayload): void {
+export function setAgentScope(next: AgentScope): void {
+  const resolved: AgentScope = isRemoteDesktop() ? next : 'server'
+  if (resolved === state.scope || state.busy) return
+  loadingRequest += 1
+  const cached = readCachedPayload(resolved)
+  const selected = cached ? defaultSelected(cached.clients, readStoredString(selectedCacheKey(resolved))) : ''
+  patch(cached ? {
+    scope: resolved,
+    clients: cached.clients,
+    gateway: cached.gateway.baseUrl,
+    defaultModel: cached.gateway.defaultModel || '',
+    requiresKey: cached.gateway.requiresKey,
+    gatewayKeys: cached.gateway.keys || [],
+    detectedAt: cached.detectedAt || 0,
+    hostName: cached.host?.name || '',
+    selected,
+    loading: false,
+    refreshing: false,
+    error: '',
+  } : {
+    scope: resolved,
+    clients: [],
+    gateway: '',
+    defaultModel: '',
+    requiresKey: false,
+    gatewayKeys: [],
+    detectedAt: 0,
+    hostName: '',
+    selected: '',
+    loading: true,
+    refreshing: false,
+    error: '',
+  })
+  void loadPanel({ force: false })
+}
+
+function activeBridge(scope: AgentScope = state.scope) {
+  const bridge = host().workbuddyDesktop
+  const useClient = isRemoteDesktop() && scope === 'client'
+  return {
+    getAgents: useClient ? bridge?.getClientAgents : bridge?.getAgents,
+    saveAgentProfiles: useClient ? bridge?.saveClientAgentProfiles : bridge?.saveAgentProfiles,
+    applyAgentProfile: useClient ? bridge?.applyClientAgentProfile : bridge?.applyAgentProfile,
+    previewAgentProfile: useClient ? bridge?.previewClientAgentProfile : bridge?.previewAgentProfile,
+    restoreAgentClient: useClient ? bridge?.restoreClientAgentClient : bridge?.restoreAgentClient,
+    importAgentClient: useClient ? bridge?.importClientAgentClient : bridge?.importAgentClient,
+  }
+}
+
+function accept(scope: AgentScope, payload: AgentPayload): void {
   if (!payload || !Array.isArray(payload.clients)) throw new Error(t('客户端列表响应无效'))
   if (payload.clients.some(client => !Array.isArray(client.configurations))) throw new Error(t('配置列表格式不匹配，请重启网关后刷新页面'))
+  saveCachedPayload(scope, payload)
+  lastLiveLoadedAt[scope] = Date.now()
+  if (state.scope !== scope) return
   const next: AgentStore = {
     ...state,
     clients: payload.clients,
@@ -140,12 +220,10 @@ function accept(payload: AgentPayload): void {
     detectedAt: payload.detectedAt,
     hostName: payload.host?.name || '',
     error: '',
-    selected: defaultSelected(payload.clients, state.selected || readStoredString(SELECTED_CACHE_KEY)),
+    selected: defaultSelected(payload.clients, state.selected || readStoredString(selectedCacheKey(scope))),
   }
   next.selected = syncVisibleSelection(next)
-  if (next.selected) writeStoredString(SELECTED_CACHE_KEY, next.selected)
-  saveCachedPayload(payload)
-  lastLiveLoadedAt = Date.now()
+  if (next.selected) writeStoredString(selectedCacheKey(scope), next.selected)
   patch(next)
 }
 
@@ -170,18 +248,19 @@ export async function loadPanel(optionsOrSilent: boolean | LoadOptions = false):
   const options = typeof optionsOrSilent === 'boolean' ? { silent: optionsOrSilent, force: false } : optionsOrSilent
   const silent = Boolean(options.silent)
   const force = Boolean(options.force)
+  const scope = state.scope
   if (state.refreshing || state.busy) return
-  if (!force && lastLiveLoadedAt > 0 && Date.now() - lastLiveLoadedAt < AUTO_REFRESH_COOLDOWN_MS) return
-  const call = host().workbuddyDesktop?.getAgents
+  if (!force && lastLiveLoadedAt[scope] > 0 && Date.now() - lastLiveLoadedAt[scope] < AUTO_REFRESH_COOLDOWN_MS) return
+  const call = activeBridge(scope).getAgents
   if (!call) { patch({ error: t('当前环境不支持客户端配置'), loading: false, refreshing: false }); return }
   const request = ++loadingRequest
   patch({ loading: state.clients.length === 0, refreshing: true })
   try {
     const payload = await call(force ? { refresh: true } : undefined)
-    if (request === loadingRequest) accept(payload)
+    if (request === loadingRequest && state.scope === scope) accept(scope, payload)
   }
-  catch (error) { if (request === loadingRequest) { patch({ error: errorMessage(error) }); if (!silent) toast(errorMessage(error), 'err') } }
-  finally { if (request === loadingRequest) patch({ loading: false, refreshing: false }) }
+  catch (error) { if (request === loadingRequest && state.scope === scope) { patch({ error: errorMessage(error) }); if (!silent) toast(errorMessage(error), 'err') } }
+  finally { if (request === loadingRequest && state.scope === scope) patch({ loading: false, refreshing: false }) }
 }
 
 export async function pickConfigFile(defaultPath?: string) {
@@ -190,42 +269,43 @@ export async function pickConfigFile(defaultPath?: string) {
   return await picker(defaultPath)
 }
 
-async function mutation(clientId: string, call: () => Promise<AgentPayload>): Promise<AgentPayload> {
+async function mutation(clientId: string, call: (scope: AgentScope) => Promise<AgentPayload>): Promise<AgentPayload> {
   if (state.busy) throw new Error(t('另一项配置操作尚未完成'))
+  const scope = state.scope
   loadingRequest += 1
   patch({ busy: clientId, loading: false, refreshing: false })
-  try { const payload = await call(); accept(payload); return payload }
+  try { const payload = await call(scope); accept(scope, payload); return payload }
   finally { patch({ busy: '' }) }
 }
 
 export async function saveProfiles(client: AgentClient, profiles: AgentProfile[]): Promise<void> {
-  const call = host().workbuddyDesktop?.saveAgentProfiles
+  const call = activeBridge().saveAgentProfiles
   if (!call) throw new Error(t('当前环境不支持保存'))
   await mutation(client.id, () => call({ clientId: client.id, profiles, revision: client.revision }))
 }
 
 export async function saveConfiguration(client: AgentClient, profile: AgentProfile, creating: boolean): Promise<void> {
-  const call = host().workbuddyDesktop?.saveAgentProfiles
+  const call = activeBridge().saveAgentProfiles
   if (!call) throw new Error(t('当前环境不支持保存'))
   await mutation(client.id, () => call({ clientId: client.id, action: 'config-save', profile,
     profileId: creating ? '' : profile.id, liveId: profile.liveId || '', revision: client.revision, nativeRevision: client.nativeRevision, configPath: client.configPath }))
 }
 
 export async function removeConfiguration(client: AgentClient, profile: AgentProfile): Promise<void> {
-  const call = host().workbuddyDesktop?.saveAgentProfiles
+  const call = activeBridge().saveAgentProfiles
   if (!call) throw new Error(t('当前环境不支持保存'))
   await mutation(client.id, () => call({ clientId: client.id, action: 'config-remove', profileId: profile.id,
     liveId: profile.liveId || '', revision: client.revision, nativeRevision: client.nativeRevision, configPath: client.configPath }))
 }
 
 export async function savePath(client: AgentClient, configPath: string): Promise<void> {
-  const call = host().workbuddyDesktop?.saveAgentProfiles
+  const call = activeBridge().saveAgentProfiles
   if (!call) throw new Error(t('当前环境不支持保存'))
   await mutation(client.id, () => call({ clientId: client.id, action: 'path', configPath }))
 }
 
 export async function importFromClient(client: AgentClient): Promise<void> {
-  const call = host().workbuddyDesktop?.importAgentClient
+  const call = activeBridge().importAgentClient
   if (!call) throw new Error(t('当前环境不支持导入'))
   try {
     const payload = await mutation(client.id, () => call({ clientId: client.id, adopt: true, revision: client.revision }))
@@ -234,7 +314,7 @@ export async function importFromClient(client: AgentClient): Promise<void> {
 }
 
 export async function requestPreview(client: AgentClient, profile: AgentProfile | undefined, operation: AgentOperation, creating = false): Promise<AgentPreview> {
-  const call = host().workbuddyDesktop?.previewAgentProfile
+  const call = activeBridge().previewAgentProfile
   if (!call) throw new Error(t('当前环境不支持预览'))
   return call({ clientId: client.id, profileId: creating ? '' : (profile?.id || ''), ...(profile ? { profile } : {}), operation,
     ...(operation.startsWith('native-') || operation.startsWith('config-') ? { nativeRevision: client.nativeRevision } : {}),
@@ -242,7 +322,7 @@ export async function requestPreview(client: AgentClient, profile: AgentProfile 
 }
 
 export async function applyProfile(client: AgentClient, profile: AgentProfile, operation: AgentOperation, preview: AgentPreview, creating = false): Promise<void> {
-  const call = host().workbuddyDesktop?.applyAgentProfile
+  const call = activeBridge().applyAgentProfile
   if (!call) throw new Error(t('当前环境不支持应用'))
   const direct = operation.startsWith('native-') || operation.startsWith('config-')
   const result = await mutation(client.id, () => call({ clientId: client.id, profileId: creating ? '' : profile.id, operation, token: preview.token,
@@ -256,7 +336,7 @@ export async function applyProfile(client: AgentClient, profile: AgentProfile, o
 }
 
 export async function restoreClient(client: AgentClient, operation: AgentOperation, preview: AgentPreview): Promise<void> {
-  const call = host().workbuddyDesktop?.restoreAgentClient
+  const call = activeBridge().restoreAgentClient
   if (!call) throw new Error(t('当前环境不支持恢复'))
   await mutation(client.id, () => call({ clientId: client.id, operation, token: preview.token }))
   toast(t('配置已恢复并校验'))

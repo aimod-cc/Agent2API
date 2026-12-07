@@ -31,10 +31,13 @@ import {
   TonalChip,
   TonalIconButton,
 } from '../ui/components'
-import { PickerSheet, PickerTrigger } from '../ui/pickers'
+import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
 import { ScheduledTaskForm } from './ScheduledTaskForm'
 import {
   defaultValuesForPlugin,
+  formatTaskProxyAddress,
+  formatTaskProxyLabel,
+  isTaskProxySelectable,
   TASK_CRON_PRESETS,
   TASK_TIMEZONES,
   type SandboxOutcome,
@@ -342,12 +345,35 @@ export function ScheduledView() {
 
   const isSubPage = !navTabs.includes('scheduled')
   const draftPlugin = draft ? pluginMap.get(draft.pluginId) : undefined
-  const selectedProxyLabel = draft?.proxyId
-    ? (() => {
-        const found = proxies.find(item => item.id === draft.proxyId)
-        return found ? `${found.name} (${found.protocol})` : draft.proxyId
-      })()
-    : t('直连（不使用代理）')
+  const selectedProxyLabel = formatTaskProxyLabel(draft?.proxyId || '', proxies, t)
+  const proxyPickerOptions = useMemo(() => {
+    const items: PickerOption[] = [
+      { value: '__direct__', label: t('直连（不使用代理）') },
+      ...proxies.map(p => {
+        const address = formatTaskProxyAddress(p)
+        const subtitle = [
+          p.source === 'clash' ? 'EasyClash' : '',
+          p.resolveError ? t('解析失败') : address,
+        ].filter(Boolean).join(' · ') || undefined
+        const badge = p.enabled === false ? t('已禁用') : p.resolveError ? t('解析失败') : undefined
+        return {
+          value: p.id,
+          label: p.name || address || p.id,
+          subtitle,
+          badge,
+          disabled: !isTaskProxySelectable(p),
+        }
+      }),
+    ]
+    if (draft?.proxyId && !proxies.some(p => p.id === draft.proxyId)) {
+      items.push({
+        value: draft.proxyId,
+        label: `${draft.proxyId}${t('（不可用）')}`,
+        disabled: true,
+      })
+    }
+    return items
+  }, [proxies, draft?.proxyId])
 
   return (
     <CommonScaffold
@@ -823,10 +849,7 @@ export function ScheduledView() {
         open={pickerKind === 'proxy'}
         title={t('选择网络代理')}
         value={draft?.proxyId || '__direct__'}
-        options={[
-          { value: '__direct__', label: t('直连（不使用代理）') },
-          ...proxies.map(p => ({ value: p.id, label: p.name, subtitle: `${p.protocol} · ${p.host}:${p.port}` })),
-        ]}
+        options={proxyPickerOptions}
         onSelect={next => {
           setDraft(prev => prev ? { ...prev, proxyId: next === '__direct__' ? '' : next } : prev)
           setPickerKind(null)

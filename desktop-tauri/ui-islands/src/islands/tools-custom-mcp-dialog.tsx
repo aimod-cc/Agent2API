@@ -8,8 +8,8 @@ import { t } from '../i18n'
 import { toast } from './assistant-state'
 import { parseMcpJsonSnippet, type ParsedMcpCandidate } from './tools-mcp-json-parse'
 import {
-  createCustomMcp, customMcpTransportLabel, fetchCustomMcp, isDesktopShell, updateCustomMcp,
-  type CustomMcpSavePayload, type CustomMcpTransport, type KeyValueInput, type ToolService,
+  createCustomMcp, customMcpTransportLabel, fetchCustomMcp, isLocalInstallScope, updateCustomMcp,
+  type CustomMcpSavePayload, type CustomMcpTransport, type KeyValueInput, type ToolInstallScope, type ToolService,
 } from './tools-data'
 
 type KvRow = { id: number; key: string; value: string; maskedValue?: string }
@@ -86,15 +86,17 @@ const JSON_PLACEHOLDER = `{
 
 export function CustomMcpDialog({
   editingId,
+  scope = 'server',
   onClose,
   onSaved,
 }: {
   editingId?: string | null
+  scope?: ToolInstallScope
   onClose: () => void
   onSaved: (service?: ToolService) => void
 }) {
   const editing = Boolean(editingId)
-  const desktop = isDesktopShell()
+  const desktop = isLocalInstallScope(scope)
   const [mode, setMode] = React.useState<TabMode>('form')
   const [loading, setLoading] = React.useState(editing)
   const [busy, setBusy] = React.useState(false)

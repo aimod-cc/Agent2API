@@ -41,8 +41,11 @@ use crate::server::core::billing::BillingService;
 use crate::server::core::billing::WorkbuddyActivity;
 use crate::server::logging;
 
+mod campaign;
 mod summary;
 mod workbuddy;
+pub use campaign::resolve_schedule_targets;
+pub(crate) use campaign::run_schedule_targets;
 pub(crate) use summary::failure_of;
 
 /// 签到路径上的错误。对应 Node 版抛出的 AccountStoreError：

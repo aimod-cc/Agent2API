@@ -33,6 +33,8 @@ import {
   Switch,
 } from '@ui'
 import {
+  describeTaskProxySelection,
+  formatTaskProxyLabel,
   TASK_CRON_PRESETS,
   TASK_TIMEZONES,
   type SandboxOutcome,
@@ -44,6 +46,8 @@ import {
   type TaskTranslate,
 } from './task-plugins-types'
 import { TaskDynamicForm } from './task-dynamic-form'
+
+export { formatTaskProxyLabel }
 
 export type TaskJobDraft = {
   id: string | null
@@ -80,17 +84,13 @@ export function formatTaskDuration(ms: number | null | undefined): string {
   return `${(ms / 1000).toFixed(1)}s`
 }
 
-export function formatTaskProxyLabel(proxyId: string, proxies: TaskProxyOption[], t: TaskTranslate): string {
-  if (!proxyId) return t('直连（不使用代理）')
-  const found = proxies.find(item => item.id === proxyId)
-  return found ? `${found.name} (${found.protocol})` : proxyId
-}
-
 export function TaskJobConfigDialog({
   draft,
   draftPlugin,
   enabledPlugins,
   proxies,
+  proxyPoolReady = true,
+  proxyPoolError = null,
   cronPreview,
   saving,
   actionBusyId,
@@ -108,6 +108,8 @@ export function TaskJobConfigDialog({
   draftPlugin?: TaskPlugin
   enabledPlugins: TaskPlugin[]
   proxies: TaskProxyOption[]
+  proxyPoolReady?: boolean
+  proxyPoolError?: string | null
   cronPreview: { ok: boolean; text: string }
   saving: boolean
   actionBusyId: string
@@ -121,6 +123,14 @@ export function TaskJobConfigDialog({
   onSave: () => void
   onClose: () => void
 }) {
+  const proxySelection = React.useMemo(
+    () => describeTaskProxySelection(draft?.proxyId || '', proxies, t, {
+      directLabel: t('直连（不使用代理）'),
+      poolReady: proxyPoolReady,
+      poolError: proxyPoolError,
+    }),
+    [draft?.proxyId, proxies, proxyPoolReady, proxyPoolError, t],
+  )
   return (
     <Dialog open={draft !== null} onOpenChange={open => { if (!open && !saving && !actionBusyId) onClose() }}>
       <DialogContent className='w-[min(980px,calc(100vw-48px))] max-h-[min(86vh,780px)] text-foreground'>
@@ -237,17 +247,22 @@ export function TaskJobConfigDialog({
                   <div className='flex flex-col gap-1.5'>
                     <Label>{t('网络代理')}</Label>
                     <Select
-                      value={draft.proxyId || '__direct__'}
-                      onValueChange={val => onChangeDraft(prev => ({ ...prev, proxyId: !val || val === '__direct__' ? '' : val }))}
+                      value={proxySelection.value}
+                      onValueChange={val => {
+                        if (val === '__hint_pool__') return
+                        onChangeDraft(prev => ({ ...prev, proxyId: !val || val === '__direct__' ? '' : val }))
+                      }}
                     >
-                      <SelectTrigger>
-                        <SelectValue>{formatTaskProxyLabel(draft.proxyId, proxies, t)}</SelectValue>
+                      <SelectTrigger
+                        className={proxySelection.broken ? 'w-full border-destructive-bd' : 'w-full'}
+                        title={proxySelection.title}
+                      >
+                        <SelectValue>{proxySelection.label}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value='__direct__'>{t('直连（不使用代理）')}</SelectItem>
-                        {proxies.map(item => (
-                          <SelectItem key={item.id} value={item.id}>
-                            {item.name} ({item.protocol})
+                        {proxySelection.items.map(item => (
+                          <SelectItem key={item.value} value={item.value} disabled={item.disabled}>
+                            {item.label}
                           </SelectItem>
                         ))}
                       </SelectContent>

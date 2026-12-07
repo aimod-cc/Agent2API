@@ -39,6 +39,8 @@ pub struct ActiveLogin {
     /// workbuddy 没有回调 —— 它的凭证由后端轮询上游拿）。把 provider 记在
     /// 活动登录上，拦截逻辑就不必猜、也不必让前端多传一个参数。
     pub provider: String,
+    /// 远端模式下绑定发起登录时的服务器连接标识；本机模式为 None。
+    pub connection: Option<String>,
 }
 
 #[derive(Default)]

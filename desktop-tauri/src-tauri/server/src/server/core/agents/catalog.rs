@@ -136,6 +136,30 @@ fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogM
     result
 }
 
+pub fn validate_profile_against_ids(profile: &Profile, ids: &HashSet<String>) -> Result<(), String> {
+    if profile.kind != "gateway" || profile.auth_mode != "gateway" {
+        return Ok(());
+    }
+    let _ = validate::gateway_credential(&profile.gateway_key_id)?;
+    let wanted = profile.models.iter().map(|model| model.id.as_str()).chain([
+        profile.model.as_str(),
+        profile.claude_models.opus.as_str(),
+        profile.claude_models.sonnet.as_str(),
+        profile.claude_models.haiku.as_str(),
+        profile.claude_models.subagent.as_str(),
+    ]);
+    let unavailable = wanted
+        .filter(|id| !id.is_empty() && !ids.contains(&id.to_lowercase()))
+        .collect::<Vec<_>>();
+    if !unavailable.is_empty() {
+        return Err(format!(
+            "以下模型已不可用或所选网关 Key 无权使用，请重新选择：{}",
+            unavailable.join("、")
+        ));
+    }
+    Ok(())
+}
+
 pub fn validate_profile(store: &AccountStore, profile: &Profile) -> Result<(), String> {
     if profile.kind != "gateway" || profile.auth_mode != "gateway" {
         return Ok(());
@@ -145,13 +169,5 @@ pub fn validate_profile(store: &AccountStore, profile: &Profile) -> Result<(), S
     let ids = available.get("data").and_then(Value::as_array).into_iter().flatten()
         .filter(|item| !matches!(item.get("kind").and_then(Value::as_str), Some("image") | Some("embedding") | Some("rerank") | Some("decision")))
         .map(|item| model_id(item).to_lowercase()).collect::<HashSet<_>>();
-    let wanted = profile.models.iter().map(|model| model.id.as_str()).chain([
-        profile.model.as_str(), profile.claude_models.opus.as_str(), profile.claude_models.sonnet.as_str(),
-        profile.claude_models.haiku.as_str(), profile.claude_models.subagent.as_str(),
-    ]);
-    let unavailable = wanted.filter(|id| !id.is_empty() && !ids.contains(&id.to_lowercase())).collect::<Vec<_>>();
-    if !unavailable.is_empty() {
-        return Err(format!("以下模型已不可用或所选网关 Key 无权使用，请重新选择：{}", unavailable.join("、")));
-    }
-    Ok(())
+    validate_profile_against_ids(profile, &ids)
 }

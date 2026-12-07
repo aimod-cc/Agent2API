@@ -22,7 +22,10 @@ use serde_json::{json, Map, Value};
 
 use crate::server::core::account_store::state::{AccountState, StoredAccount};
 use crate::server::core::account_store::store::{forwards_requests, AccountStore};
-use crate::server::core::account_store::store_util::{js_truthy, max_concurrent_public_for, value_or, value_or_nullish};
+use crate::server::core::account_store::store_util::{
+    js_truthy, max_concurrent_public_for, max_rpm_public, rpm_wait_seconds_public, value_or,
+    value_or_nullish,
+};
 use crate::server::core::custom_providers;
 use crate::server::core::endpoints::{resolve_edition, EditionInfo};
 use crate::server::core::proxies::describe_account_proxy;
@@ -612,6 +615,14 @@ impl AccountStore {
                         &record.provider(),
                         record.get("maxConcurrent"),
                     )),
+                );
+                fields.insert(
+                    "maxRpm".to_string(),
+                    Value::from(max_rpm_public(record.get("maxRpm"))),
+                );
+                fields.insert(
+                    "rpmWaitSeconds".to_string(),
+                    Value::from(rpm_wait_seconds_public(record.get("rpmWaitSeconds"))),
                 );
                 fields.insert(
                     "allowRouteSkip".to_string(),

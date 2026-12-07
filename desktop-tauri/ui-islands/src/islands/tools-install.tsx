@@ -6,10 +6,11 @@ import {
 } from '@ui'
 import { t } from '../i18n'
 import { toast } from './assistant-state'
+import { displayName as remoteDisplayName, target as desktopRemoteTarget } from './desktop-connection'
 import {
   customMcpTransportLabel, fetchApiKeys, fetchInstallTargets, installMcp, installSkill,
-  serviceDisplayName, uninstallMcp, uninstallSkill,
-  type ApiKeyOption, type InstallOutcome, type InstallTarget, type ToolService,
+  isLocalInstallScope, isRemoteDesktopShell, serviceDisplayName, uninstallMcp, uninstallSkill,
+  type ApiKeyOption, type InstallOutcome, type InstallTarget, type ToolInstallScope, type ToolService,
 } from './tools-data'
 
 type Mode = 'skill' | 'mcp'
@@ -51,9 +52,13 @@ function outcomesMessage(results: InstallOutcome[]): { ok: number; failed: Insta
   return { ok: results.filter(item => item.ok).length, failed: results.filter(item => !item.ok) }
 }
 
-export function ToolInstallDialog({ service, mode, onClose, onDone }: {
-  service: ToolService; mode: Mode; onClose: () => void; onDone: () => void
+export function ToolInstallDialog({ service, mode, scope = 'server', onClose, onDone }: {
+  service: ToolService; mode: Mode; scope?: ToolInstallScope; onClose: () => void; onDone: () => void
 }) {
+  const remoteMode = isRemoteDesktopShell()
+  const remoteTarget = desktopRemoteTarget()
+  const remoteServerName = remoteTarget ? remoteDisplayName(remoteTarget) : ''
+  const isLocalTarget = isLocalInstallScope(scope)
   const [targets, setTargets] = React.useState<InstallTarget[]>([])
   const [keys, setKeys] = React.useState<ApiKeyOption[]>([])
   const [selected, setSelected] = React.useState<string[]>([])
@@ -75,7 +80,10 @@ export function ToolInstallDialog({ service, mode, onClose, onDone }: {
   React.useEffect(() => {
     let alive = true
     setLoading(true); setError('')
-    Promise.all([fetchInstallTargets(service.id, mode), noApiKeyNeeded ? Promise.resolve({ keys: [] as ApiKeyOption[] }) : fetchApiKeys()])
+    Promise.all([
+      fetchInstallTargets(service.id, mode, { scope, packageName: service.package_name, transport: service.transport }),
+      noApiKeyNeeded ? Promise.resolve({ keys: [] as ApiKeyOption[] }) : fetchApiKeys(),
+    ])
       .then(([targetsResult, keysResult]) => {
         if (!alive) return
         setTargets(targetsResult.targets || [])
@@ -86,7 +94,7 @@ export function ToolInstallDialog({ service, mode, onClose, onDone }: {
       .catch(failure => { if (alive) setError(failure instanceof Error ? failure.message : String(failure)) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [service.id, mode, noApiKeyNeeded])
+  }, [service.id, service.package_name, service.transport, mode, scope, noApiKeyNeeded])
 
   const toggle = (key: string) => setSelected(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key])
   const availableTargets = targets.filter(target => target.supported !== false)
@@ -102,13 +110,13 @@ export function ToolInstallDialog({ service, mode, onClose, onDone }: {
     try {
       const response = mode === 'skill'
         ? (standaloneSkill
-          ? await installSkill({ service_id: service.id, clients: selected })
-          : await installSkill({ service_id: service.id, variant, api_key_id: keyId, clients: selected }))
+          ? await installSkill({ service_id: service.id, clients: selected }, scope)
+          : await installSkill({ service_id: service.id, variant, api_key_id: keyId, clients: selected }, scope))
         : (customMcp
-          ? await installMcp({ service_id: service.id, clients: selected })
+          ? await installMcp({ service_id: service.id, clients: selected }, scope)
           : await installMcp({ service_id: service.id, mode: mcpMode, api_key_id: keyId, clients: selected,
             ...(imageService && mcpMode === 'bridge' ? { output_directory: outputDirectory.trim(),
-              reference_directories: referenceDirectories.split('\n').map(value => value.trim()).filter(Boolean) } : {}) }))
+              reference_directories: referenceDirectories.split('\n').map(value => value.trim()).filter(Boolean) } : {}) }, scope))
       const { ok, failed } = outcomesMessage(response.results || [])
       setResults(response.results || [])
       if (ok > 0) {
@@ -133,6 +141,9 @@ export function ToolInstallDialog({ service, mode, onClose, onDone }: {
     <DialogContent className='max-w-2xl'>
       <DialogHeader><DialogTitle>{title}</DialogTitle></DialogHeader>
       <DialogBody className='flex flex-col gap-3'>
+        {remoteMode ? <Alert>{scope === 'client'
+          ? t('操作目标：当前电脑（服务地址将指向远程服务器「{name}」）', { name: remoteServerName || t('远程服务器') })
+          : t('操作目标：远程服务器「{name}」本机', { name: remoteServerName || t('远程服务器') })}</Alert> : null}
         <p className='text-xs text-subtle'>{customSkill
           ? t('选择要安装此自定义 Skill 的本机 AI 客户端，文件将写入各客户端的 skills 目录。')
           : standaloneSkill
@@ -179,11 +190,11 @@ export function ToolInstallDialog({ service, mode, onClose, onDone }: {
             <Field>
               <FieldLabel>{t('图片输出目录')}</FieldLabel>
               <div className='flex gap-2'><Input value={outputDirectory} onChange={event => setOutputDirectory(event.currentTarget.value)} placeholder={t('选择已有目录，图片只会写入此目录及其子目录')} />
-                <Button variant='outline' onClick={() => {
+                {isLocalTarget && <Button variant='outline' onClick={() => {
                   const bridge = (window as unknown as { workbuddyDesktop?: { pickFolder?: (initial?: string) => Promise<{ path?: string }> } }).workbuddyDesktop
                   void bridge?.pickFolder?.(outputDirectory).then(result => { if (result.path) setOutputDirectory(result.path) })
                     .catch(failure => setError(failure instanceof Error ? failure.message : String(failure)))
-                }}>{t('选择目录')}</Button></div>
+                }}>{t('选择目录')}</Button>}</div>
             </Field>
             <Field>
               <FieldLabel>{t('参考图允许读取的目录')}</FieldLabel>
@@ -210,9 +221,12 @@ export function ToolInstallDialog({ service, mode, onClose, onDone }: {
   </Dialog>
 }
 
-export function ToolUninstallDialog({ service, mode, onClose, onDone }: {
-  service: ToolService; mode: Mode; onClose: () => void; onDone: () => void
+export function ToolUninstallDialog({ service, mode, scope = 'server', onClose, onDone }: {
+  service: ToolService; mode: Mode; scope?: ToolInstallScope; onClose: () => void; onDone: () => void
 }) {
+  const remoteMode = isRemoteDesktopShell()
+  const remoteTarget = desktopRemoteTarget()
+  const remoteServerName = remoteTarget ? remoteDisplayName(remoteTarget) : ''
   const [targets, setTargets] = React.useState<InstallTarget[]>([])
   const [selected, setSelected] = React.useState<string[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -221,7 +235,7 @@ export function ToolUninstallDialog({ service, mode, onClose, onDone }: {
 
   React.useEffect(() => {
     let alive = true
-    fetchInstallTargets(service.id, mode)
+    fetchInstallTargets(service.id, mode, { scope, packageName: service.package_name, transport: service.transport })
       .then(result => {
         if (!alive) return
         const installed = (result.targets || []).filter(target => target.installed)
@@ -231,7 +245,7 @@ export function ToolUninstallDialog({ service, mode, onClose, onDone }: {
       .catch(failure => { if (alive) setError(failure instanceof Error ? failure.message : String(failure)) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [service.id, mode])
+  }, [service.id, service.package_name, service.transport, mode, scope])
 
   const toggle = (key: string) => setSelected(current => current.includes(key) ? current.filter(item => item !== key) : [...current, key])
 
@@ -240,8 +254,8 @@ export function ToolUninstallDialog({ service, mode, onClose, onDone }: {
     setBusy(true); setError('')
     try {
       const response = mode === 'skill'
-        ? await uninstallSkill({ service_id: service.id, clients: selected })
-        : await uninstallMcp({ service_id: service.id, clients: selected })
+        ? await uninstallSkill({ service_id: service.id, package_name: service.package_name, clients: selected }, scope)
+        : await uninstallMcp({ service_id: service.id, package_name: service.package_name, clients: selected }, scope)
       const { ok, failed } = outcomesMessage(response.results || [])
       if (ok > 0) {
         toast(t('已处理 {count} 个目标', { count: ok }), 'ok')
@@ -260,6 +274,9 @@ export function ToolUninstallDialog({ service, mode, onClose, onDone }: {
     <DialogContent className='max-w-xl'>
       <DialogHeader><DialogTitle>{t('移除 {name} 配置', { name: serviceDisplayName(service) })}</DialogTitle></DialogHeader>
       <DialogBody className='flex flex-col gap-3'>
+        {remoteMode ? <Alert>{scope === 'client'
+          ? t('操作目标：当前电脑')
+          : t('操作目标：远程服务器「{name}」本机', { name: remoteServerName || t('远程服务器') })}</Alert> : null}
         <p className='text-xs text-subtle'>{t('选择要从中移除的客户端，未勾选的客户端保持不变。')}</p>
         {loading ? <div className='flex items-center gap-2 py-6 text-sm text-subtle'><Spinner />{t('正在加载安装目标…')}</div>
           : targets.length ? <TargetList targets={targets} selected={selected} onToggle={toggle} /> : <Empty>{t('当前没有已安装/已配置的目标')}</Empty>}

@@ -390,6 +390,8 @@
   "恢复远程 {client}": "Restaurar {client} remoto",
   "远程服务器以 Windows 后台服务模式运行，无法访问桌面用户的客户端与系统凭据库": "O servidor remoto está rodando como serviço do Windows e não pode acessar o cliente ou o Gerenciador de Credenciais do usuário",
   "远程服务器运行在 Docker 容器中，暂不支持直接切换宿主机客户端": "O servidor remoto está em um contêiner Docker e não pode trocar diretamente clientes do host",
+  "远程服务器以隔离的 Linux 系统服务模式运行，无法访问登录用户的客户端目录": "O servidor remoto está rodando como um serviço de sistema Linux isolado e não pode acessar os diretórios de cliente do usuário",
+  "远程服务器当前运行环境无法访问或写入登录用户的客户端目录，暂不支持切换客户端": "O ambiente atual do servidor remoto não pode acessar ou gravar no diretório de cliente do usuário e não suporta troca de cliente",
   "当前服务器操作系统暂不支持客户端切号": "A troca de cliente ainda não é suportada no sistema operacional atual do servidor",
   "当前服务器的操作系统不支持该客户端": "Este cliente não é suportado no sistema operacional atual do servidor",
   "当前本机操作系统不支持该客户端": "Este cliente não é suportado no sistema operacional deste dispositivo",

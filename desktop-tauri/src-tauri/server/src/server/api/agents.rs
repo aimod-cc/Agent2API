@@ -83,6 +83,31 @@ pub async fn list_models(State(state): State<ServerState>, Query(query): Query<M
     .await
 }
 
+/// GET /api/agents/gateway-context —— 供桌面远端模式读取默认模型与可用网关 Key（不触发服务端本机客户端扫描）。
+pub async fn gateway_context(State(state): State<ServerState>) -> Response {
+    run_json(move || {
+        let ctx = agents::local_gateway_context(state.port);
+        let keys: Vec<Value> = ctx
+            .keys
+            .into_iter()
+            .map(|key| {
+                json!({
+                    "id": key.id,
+                    "name": key.name,
+                    "key": key.key,
+                    "allowedModels": key.allowed_models,
+                    "allowedProviders": key.allowed_providers,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "defaultModel": ctx.default_model,
+            "keys": keys,
+        }))
+    })
+    .await
+}
+
 pub async fn save_profiles(State(state): State<ServerState>, body: Bytes) -> Response {
     run_json(move || {
         let payload = payload(&body)?;

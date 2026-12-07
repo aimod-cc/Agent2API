@@ -1771,6 +1771,7 @@ export function MoreMenu({ account, atFront }: { account: AccountRecord; atFront
   const enabled = isEnabled(account)
   const sortActive = activeGroupSortRules(providerOf(account), groupSortRules(providerOf(account))).length > 0
   const maxConcurrent = Number(account.maxConcurrent) || 0
+  const maxRpm = Number(account.maxRpm) || 0
   const itemClass = 'w-full justify-start px-2 font-normal'
   const dangerClass = `${itemClass} text-destructive hover:text-destructive`
 
@@ -1801,6 +1802,11 @@ export function MoreMenu({ account, atFront }: { account: AccountRecord; atFront
             title={t('在账号设置的「基本」分组里设置该账号同时最多处理的请求数')}
             onClick={() => { setOpen(false); openSettingsDialog(account.id) }}>
             {t('并发上限：{value}', { value: maxConcurrent > 0 ? maxConcurrent : t('不限') })}
+          </Button>
+          <Button variant='ghost' size='sm' className={itemClass}
+            title={t('在账号设置的「基本」分组里设置该账号每分钟最大请求数（RPM）与排队等待时长')}
+            onClick={() => { setOpen(false); openSettingsDialog(account.id) }}>
+            {t('请求速率：{value}', { value: maxRpm > 0 ? t('{n} 次/分', { n: maxRpm }) : t('不限') })}
           </Button>
           <Button variant='ghost' size='sm' className={itemClass} disabled={!enabled}
             title={enabled ? t('发送一次极简对话以启动该账号的重置倒计时') : t('已禁用的账号无法预热')}

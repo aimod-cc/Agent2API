@@ -12,7 +12,7 @@
 [![stars](https://img.shields.io/github/stars/aimod-cc/Agent2API?style=flat&color=yellow)](https://github.com/aimod-cc/Agent2API/stargazers)
 [![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-blue)](https://github.com/aimod-cc/Agent2API/releases/latest)
 
-[✨ 核心特性](#-核心特性) • [💬 社群與支援](#-社群與支援) • [🚀 快速開始](#-快速開始) • [📦 安裝與部署](./install.zh-Hant.md) • [📸 介面預覽](#-介面預覽) • [🔧 開發與建置](#-開發與建置) • [📜 使用聲明](#-使用聲明)
+[✨ 核心特性](#-核心特性) • [💬 社群與支援](#-社群與支援) • [🚀 快速開始](#-快速開始) • [📦 安裝與部署](./install.zh-Hant.md) • [📸 介面預覽與操作手冊](#-介面預覽與操作手冊) • [🔧 開發與建置](#-開發與建置) • [📜 使用聲明](#-使用聲明)
 
 </div>
 
@@ -97,19 +97,75 @@ docker run -d --name agent2api --restart unless-stopped -p 3065:3065 -v ./data:/
 
 **手機端**：瀏覽器開啟 `http://<閘道IP>:3065/m` 即可（可「加入主畫面」變成全螢幕 PWA）；想要獨立圖示就裝 Release 裡的 `Agent2API-<版本>.apk`（Android）或 `Agent2API-<版本>.ipa`（iOS，未簽名，需自行重簽）。細節見[安裝與部署 → 手機端](install.zh-Hant.md#手機端)。
 
-## 📸 介面預覽
+## 📸 介面預覽與操作手冊
 
-### 帳號
+> 依照下方 6 步驟帶標註的操作圖解即可完成從安裝外掛到接入 AI 用戶端的完整流程。截圖會自動適配 GitHub 深淺色主題；完整圖文手冊也內建於軟體 **「文件」** 頁與官網 [agent2api.dev/docs](https://agent2api.dev/docs)。
 
-![帳號管理頁：全域佇列、依模型限額冷卻、有效期與餘額](../assets/screenshots/accounts.png)
+### 1. 安裝外掛
 
-新增帳號：
+開啟左側 **「外掛」**，依分類瀏覽或搜尋目標服務，點擊 **「安裝」** 即可下載並啟用：
 
-![新增帳號：選擇供應商與版本，然後走網頁登入](../assets/screenshots/add-account.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/zh-CN/plugins-catalog-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/zh-CN/plugins-catalog-light.webp" alt="外掛目錄：依分類瀏覽、搜尋服務並一鍵安裝啟用" />
+</picture>
 
-### 模型管理
+### 2. 新增與管理帳號
 
-![模型管理頁：依供應商檢視模型清單、倍率、上下文與模型對應](../assets/screenshots/models.png)
+點擊 **「新增帳號」**，選擇已安裝的外掛供應商完成登入，或選用內建 API 範本 / 自訂填寫 Base URL 與 Key：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/zh-CN/accounts-add-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/zh-CN/accounts-add-light.webp" alt="新增帳號：切換外掛供應商、預置 API 範本與自訂介面" />
+</picture>
+
+在帳號列表中統一管理多帳號池、綁定獨立出網代理、隨時啟停並檢視餘額與冷卻恢復時間：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/zh-CN/accounts-list-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/zh-CN/accounts-list-light.webp" alt="帳號管理頁：多帳號池、獨立代理、限流冷卻、有效期與餘額" />
+</picture>
+
+### 3. 取得與設定模型
+
+依供應商篩選清單、一鍵重新整理上游模型、控制對外啟停，並設定別名對應與協定參數：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/zh-CN/models-list-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/zh-CN/models-list-light.webp" alt="模型管理頁：依供應商篩選、重新整理模型、啟停控制與對外別名對應" />
+</picture>
+
+### 4. 路由與分組設定
+
+建立虛擬模型分組、拖曳編排供應商優先順序、管理會話黏滯，並在 **「請求回放」** 中核對 429 自動切換軌跡：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/zh-CN/routing-config-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/zh-CN/routing-config-light.webp" alt="路由設定：建立虛擬模型分組、拖曳調整供應商優先順序與會話黏滯" />
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/zh-CN/routing-replay-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/zh-CN/routing-replay-light.webp" alt="請求回放：檢視命中的路由規則、429 切換過程與最終承載帳號" />
+</picture>
+
+### 5. 建立閘道 API Key
+
+依用戶端或成員分配獨立閘道金鑰，精細控制允許存取的供應商與模型範圍、最大併發以及 Token / 次數上限：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/zh-CN/keys-create-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/zh-CN/keys-create-light.webp" alt="閘道 API Key 設定：設定允許存取的供應商與模型範圍、併發與用量上限" />
+</picture>
+
+### 6. 一鍵接入本機 Agent 用戶端
+
+在 **「Agent 設定」** 選擇自動偵測到的用戶端（Claude Code、Codex、OpenCode、VS Code Copilot 等），綁定閘道 Key、勾選模型並預覽差異後一鍵套用：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/zh-CN/clients-agent-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/zh-CN/clients-agent-light.webp" alt="Agent 設定頁：自動偵測本機用戶端、綁定閘道 Key、預覽套用並支援一鍵還原" />
+</picture>
 
 ### 報表
 

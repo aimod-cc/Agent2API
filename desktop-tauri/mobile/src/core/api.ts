@@ -64,6 +64,9 @@ export type Account = {
     host?: string
     port?: number | null
   } | null
+  maxConcurrent?: number
+  maxRpm?: number
+  rpmWaitSeconds?: number
   usageQuery?: Partial<UsageQuerySettings>
   [key: string]: unknown
 }
@@ -130,6 +133,9 @@ export function updateAccountPatch(
     enabled?: boolean
     priority?: number
     proxy?: unknown
+    maxConcurrent?: number
+    maxRpm?: number
+    rpmWaitSeconds?: number
     usageQuery?: UsageQuerySettings
   },
 ): Promise<unknown> {

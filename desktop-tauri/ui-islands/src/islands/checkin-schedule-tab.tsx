@@ -12,7 +12,8 @@ import { CheckinScheduleExtras } from './checkin-schedule-extras'
 import { CheckinScheduleHeading, CheckinScheduleMaster, CheckinScheduleRules } from './checkin-schedule-common'
 import {
   beijingScheduleTime, checkinEnd, checkinRangeText, goCheckinTab, groupScheduleRows, scheduleGroupLabel,
-  scheduleName, scheduleOptions, schedulePayload, scheduleRows, type ScheduleOption, type ScheduleTimeGroup,
+  scheduleName, scheduleOptions, schedulePayload, scheduleRows, scheduleTargetLabel, scheduleTargetProvider,
+  type ScheduleOption, type ScheduleTimeGroup,
 } from './checkin-schedule-model'
 
 function ScheduleGroup({ group, entry, masterOn, options }: {
@@ -33,31 +34,34 @@ function ScheduleGroup({ group, entry, masterOn, options }: {
     .filter(at => Number.isFinite(at) && at > 0).sort((a, b) => a - b)[0]
   const status = accounts === 0 ? t('没有可执行账号') : completed ? t('主签到已执行') : paused ? t('已暂停')
     : partial ? t('区间内陆续签到') : overdue ? t('到点待执行') : t('等待签到区间')
+  const logoRows = [...new Map(group.rows.map(row => [scheduleTargetProvider(row), row])).values()]
   return <Collapsible open={open} onOpenChange={setOpen} className='ck-schedule-group'>
     <div className='ck-schedule-group-head'>
       <strong className='font-mono tabular-nums'>{checkinRangeText(group.time, group.timeEnd)}</strong>
       <Badge variant={completed && accounts > 0 ? 'success' : overdue && !paused ? 'brand' : 'outline'} shape='tag'>{status}</Badge>
     </div>
     <div className='ck-schedule-group-meta'><span>{scheduleGroupLabel(group, entry)}</span>
-      <span>{t('{n} 个平台', { n: group.rows.length })}</span>
+      <span>{t('{n} 项', { n: group.rows.length })}</span>
     </div>
     <div className='ck-schedule-group-logos'>
-      {group.rows.slice(0, 6).map(row => <ProviderLogo key={row.id} id={row.id} label={t(row.label)} />)}
-      {group.rows.length > 6 ? <span>+{group.rows.length - 6}</span> : null}
+      {logoRows.slice(0, 6).map(row => (
+        <ProviderLogo key={scheduleTargetProvider(row)} id={scheduleTargetProvider(row)} label={scheduleTargetLabel(row)} />
+      ))}
+      {logoRows.length > 6 ? <span>+{logoRows.length - 6}</span> : null}
     </div>
     {nextAccountAt && !paused ? <p className='ck-schedule-hint'>{t('下一账号：{time}', { time: beijingScheduleTime(nextAccountAt) })}</p> : null}
     <div className='ck-schedule-group-foot'>
       <span>{accounts > 0 ? t('已执行 {n} / {total} 个账号', { n: attempted, total: accounts })
-        : t('已执行 {n} / {total} 个平台', { n: fired, total: group.rows.length })}</span>
+        : t('已执行 {n} / {total} 项', { n: fired, total: group.rows.length })}</span>
       <CollapsibleTrigger render={<Button variant='link' size='xs' />}>
-        {open ? t('收起平台') : t('查看平台')}
+        {open ? t('收起项目') : t('查看项目')}
       </CollapsibleTrigger>
     </div>
     <CollapsibleContent className='ck-schedule-group-details'>
       {group.rows.map(row => {
         const available = options.find(option => option.id === row.id)?.available
         return <div className='ck-schedule-group-detail' key={row.id}>
-          <span>{t(row.label)}</span><small>{!available ? t('插件未就绪，范围仍保留') : row.accountCount === 0
+          <span>{scheduleTargetLabel(row)}</span><small>{!available ? t('插件未就绪，范围仍保留') : row.accountCount === 0
             ? t('没有可执行账号') : row.firedToday ? t('今日已执行') : paused ? t('已暂停') : row.overdue ? t('待执行') : t('等待签到区间')}
             {Number(row.accountCount) > 0 ? <span className='ck-schedule-detail-progress'>
               {t('已执行 {n} / {total} 个账号', { n: row.attemptedCount || 0, total: row.accountCount || 0 })}
@@ -94,7 +98,7 @@ function SchedulePlan({ entry, masterOn, options }: {
     <CardHeader className='ck-schedule-plan-head'>
       <div className='ck-schedule-plan-name'><h3>{name}</h3>
         <Badge variant={entry.enabled ? 'brand' : 'outline'} shape='tag'>{entry.enabled ? t('每天执行') : t('已停用')}</Badge>
-        <p>{t('默认 {time} · {n} 个平台 · {groups} 组签到时间', { time: checkinRangeText(entry.time, checkinEnd(entry.time, entry.timeEnd)), n: rows.length, groups: groups.length })}</p>
+        <p>{t('默认 {time} · {n} 项 · {groups} 组签到时间', { time: checkinRangeText(entry.time, checkinEnd(entry.time, entry.timeEnd)), n: rows.length, groups: groups.length })}</p>
       </div>
       <div className='ck-schedule-plan-actions'>
         <Switch checked={entry.enabled} disabled={store.saving} aria-label={t('启用签到计划 {name}', { name })}
@@ -109,7 +113,7 @@ function SchedulePlan({ entry, masterOn, options }: {
     <CardContent className='ck-schedule-plan-content grid gap-3'>
       <div className='ck-schedule-today'><strong>{t('今日主签到')}</strong>
         <span>{accounts > 0 ? t('已执行 {n} / {total} 个账号', { n: attempted, total: accounts })
-          : t('已执行 {n} / {total} 个平台', { n: fired, total: rows.length })}</span>
+          : t('已执行 {n} / {total} 项', { n: fired, total: rows.length })}</span>
         {rows.some(row => !row.firedToday && row.overdue) && masterOn && entry.enabled
           ? <Badge variant='warning' shape='tag'>{t('有平台到点待执行')}</Badge> : null}
       </div>

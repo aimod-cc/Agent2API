@@ -9,7 +9,11 @@ import {
 } from '@ui'
 import { t } from '../i18n'
 import {
-  ACCOUNT_CONCURRENCY_MAX as CONC_MAX, errorMessage, esc, shared, toast,
+  ACCOUNT_CONCURRENCY_MAX as CONC_MAX,
+  ACCOUNT_RPM_MAX as RPM_MAX,
+  ACCOUNT_RPM_WAIT_DEFAULT as RPM_WAIT_DEFAULT,
+  ACCOUNT_RPM_WAIT_MAX as RPM_WAIT_MAX,
+  errorMessage, esc, shared, toast,
   type AccountRecord, type BatchAccountsPayload, type BatchAccountsResult, type BatchLimiterMode, type LimiterGroup,
 } from './accounts-shared'
 import {
@@ -32,6 +36,7 @@ const BATCH_ACTIONS = [
   { value: 'warmup', label: () => t('预热') },
   { value: 'proxy', label: () => t('修改代理') },
   { value: 'concurrency', label: () => t('设置并发上限') },
+  { value: 'rateLimit', label: () => t('设置请求速率') },
   { value: 'usageQuery', label: () => t('查询设置') },
   { value: 'limiters', label: () => t('限制器') },
   { value: 'remove', label: () => t('删除') },
@@ -53,6 +58,8 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
   const [current, setCurrent] = React.useState(BATCH_ACTIONS.some(item => item.value === action) ? action : 'enable')
   const [proxyDraft, setProxyDraft] = React.useState<ProxyDraft>(() => draftOfProxy(null))
   const [concDraft, setConcDraft] = React.useState('')
+  const [rpmDraft, setRpmDraft] = React.useState('')
+  const [rpmWaitDraft, setRpmWaitDraft] = React.useState(String(RPM_WAIT_DEFAULT))
   // 混选时没有共同的间隔；不预填，避免直接执行就覆盖整组配置。
   const [usageDraft, setUsageDraft] = React.useState<UsageDraft>(() => ({ ...usageDraftOf(null), intervalInput: '' }))
   const [limiterMode, setLimiterMode] = React.useState<BatchLimiterMode>('append')
@@ -170,6 +177,20 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
           throw new Error(t('并发上限必须是 0~{max} 的整数', { max: CONC_MAX }))
         }
         payload.maxConcurrent = Math.min(CONC_MAX, Math.round(raw))
+      }
+      if (current === 'rateLimit') {
+        const raw = Number(rpmDraft.trim())
+        if (!rpmDraft.trim() || !Number.isFinite(raw) || !Number.isInteger(raw) || raw < 0 || raw > RPM_MAX) {
+          throw new Error(t('请求速率上限必须是 0~{max} 的整数', { max: RPM_MAX }))
+        }
+        payload.maxRpm = raw
+        if (raw > 0) {
+          const waitRaw = Number(rpmWaitDraft.trim() || '0')
+          if (!Number.isFinite(waitRaw) || !Number.isInteger(waitRaw) || waitRaw < 0 || waitRaw > RPM_WAIT_MAX) {
+            throw new Error(t('超速最长等待必须是 0~{max} 的整数秒', { max: RPM_WAIT_MAX }))
+          }
+          payload.rpmWaitSeconds = waitRaw
+        }
       }
       if (current === 'usageQuery') {
         const changes = readUsageDraft(usageDraft)
@@ -304,6 +325,23 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
                 <p className='detail mt-2.5'>{concHardCap > 0
                   ? t('并发上限 0~{max}；CodeArts 等有默认值的家填 0 即按本家默认；达到上限的账号会被跳过、请求转给其他账号', { max: CONC_MAX })
                   : t('并发上限 0~{max}；达到上限的账号会被跳过、请求转给其他账号', { max: CONC_MAX })}</p>
+              </div> : null}
+              {current === 'rateLimit' ? <div className='mt-2.5 space-y-2.5'>
+                <Field orientation='horizontal' className='field-row'>
+                  <FieldLabel htmlFor='batch-rpm-input'>{t('请求速率上限（RPM）')}</FieldLabel>
+                  <Input id='batch-rpm-input' type='number' min={0} max={RPM_MAX} step={1}
+                    className='max-w-[130px]' placeholder={t('每分钟次数')} value={rpmDraft}
+                    onChange={event => setRpmDraft(event.currentTarget.value)} />
+                  <span className='detail'>{t('0 = 不限')}</span>
+                </Field>
+                {Number(rpmDraft) > 0 ? <Field orientation='horizontal' className='field-row'>
+                  <FieldLabel htmlFor='batch-rpm-wait-input'>{t('超速最长等待（秒）')}</FieldLabel>
+                  <Input id='batch-rpm-wait-input' type='number' min={0} max={RPM_WAIT_MAX} step={1}
+                    className='max-w-[130px]' placeholder={String(RPM_WAIT_DEFAULT)} value={rpmWaitDraft}
+                    onChange={event => setRpmWaitDraft(event.currentTarget.value)} />
+                  <span className='detail'>{t('0 = 不等待')}</span>
+                </Field> : null}
+                <p className='detail'>{t('按 60 秒滑动窗口限制每个账号的每分钟请求数；达到上限时优先切换其他账号，可用账号全满时排队等待。')}</p>
               </div> : null}
               {current === 'limiters' ? <div className='mt-2.5'>
                 <Field orientation='horizontal' className='field-row'>

@@ -570,6 +570,8 @@ pub struct RequestTelemetry {
     cancel: Mutex<Option<Arc<super::cancellation::CancelToken>>>,
     /// 并发请求胜出分支的回传镜像：分支胜出后把后续流式用量/首字/错误同步回主请求遥测。
     mirror: Mutex<Option<Arc<RequestTelemetry>>>,
+    /// 选路准入阶段发生的本地排队等待提示（下一次 `note_attempt_started` 时自动写入该次尝试的 notice）。
+    pending_queue_notice: Mutex<Option<String>>,
 }
 
 impl Default for RequestTelemetry {
@@ -597,6 +599,7 @@ impl RequestTelemetry {
             live: Mutex::new(LiveWrite::default()),
             cancel: Mutex::new(None),
             mirror: Mutex::new(None),
+            pending_queue_notice: Mutex::new(None),
         }
     }
 
@@ -1015,6 +1018,27 @@ impl RequestTelemetry {
         });
         self.enter_phase(&mut guard, LogPhase::Queued);
         self.flush_live(&guard);
+    }
+
+    /// 记录本次转发在选路准入阶段经历的本地排队等待，待该轮尝试启动时写入尝试明细。
+    pub fn note_local_queue_wait(&self, reason: &str, waited_ms: u64) {
+        let reason = reason.trim();
+        if reason.is_empty() || waited_ms == 0 {
+            return;
+        }
+        let secs = waited_ms as f64 / 1000.0;
+        let text = if secs >= 10.0 {
+            format!("{reason}（等待 {:.1} 秒）", secs)
+        } else {
+            format!("{reason}（等待 {:.2} 秒）", secs)
+        };
+        if let Ok(mut slot) = self.pending_queue_notice.lock() {
+            *slot = Some(text);
+        }
+    }
+
+    pub(super) fn take_pending_queue_notice(&self) -> Option<String> {
+        self.pending_queue_notice.lock().ok().and_then(|mut slot| slot.take())
     }
 
     /// 给**最后一条**尝试明细记一条提示（目前只有代理回退直连）。

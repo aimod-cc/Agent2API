@@ -113,7 +113,7 @@ fn account_index(account: &Value) -> Value {
         "hasCredentials", "desktop", "hasRefreshToken", "canRefresh", "canSyncCredentials", "needsRelogin", "isGuest", "canClaim",
         "chatSupported", "edition", "editionLabel", "zcodePlan", "rateLimits", "routingCooldowns", "upstreamCooldownUntil", "upstreamBlockedReason",
         "claimPlans", "claimAt", "claimPlanId",
-        "expiresAt", "tokenExpiresAt", "tokenExpireAt", "accessTokenExpiresAt", "hasAccessToken", "maxConcurrent",
+        "expiresAt", "tokenExpiresAt", "tokenExpireAt", "accessTokenExpiresAt", "hasAccessToken", "maxConcurrent", "maxRpm", "rpmWaitSeconds",
     ] {
         if let Some(value) = account.get(key) { fields.insert(key.to_string(), value.clone()); }
     }

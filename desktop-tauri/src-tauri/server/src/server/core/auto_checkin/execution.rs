@@ -100,10 +100,11 @@ impl AutoCheckin {
             return None;
         }
         let (mut selected, round) = if retry_round.is_some() {
-            (
-                Some(retry::unsigned_accounts(&self.store)),
-                retry::Round::Other,
-            )
+            let keys = match schedule.as_ref() {
+                Some(current) => retry::unsigned_entry_keys(&self.store, current, &providers, &today),
+                None => retry::unsigned_accounts(&self.store),
+            };
+            (Some(keys), retry::Round::Other)
         } else if window_retry {
             (
                 retry::due_accounts_scoped(
@@ -121,9 +122,16 @@ impl AutoCheckin {
         };
         if window_retry {
             let selected = selected.as_mut()?;
-            selected.retain(|id| {
-                self.store.account_provider_of(id).is_some_and(|provider| {
-                    providers.contains(&provider)
+            selected.retain(|entry_key| {
+                let (kind, account_id) = checkin_schedules::target::parse_plan_entry_key(entry_key);
+                self.store.account_provider_of(account_id).is_some_and(|provider| {
+                    let target_key = match kind {
+                        checkin_schedules::target::TargetKind::Daily => provider.clone(),
+                        checkin_schedules::target::TargetKind::Campaign => {
+                            checkin_schedules::target::campaign_key(&provider)
+                        }
+                    };
+                    providers.contains(&target_key)
                         && crate::server::core::plugin_host::serves_provider(&provider)
                 })
             });
@@ -147,21 +155,19 @@ impl AutoCheckin {
             return None;
         }
         if let Some(id) = schedule_id {
-            let selected_targets = checkin::resolve_checkin_targets(&self.store, &providers, None)
-                .ok()
-                .map(|(targets, _)| {
-                    targets
-                        .into_iter()
-                        .filter_map(|account| {
-                            let account_id = account.get("id").and_then(Value::as_str)?;
-                            selected
-                                .as_ref()
-                                .map_or(true, |selected| selected.iter().any(|id| id == account_id))
-                                .then(|| account_id.to_string())
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
+            let selected_targets: Vec<String> =
+                checkin::resolve_schedule_targets(&self.store, &providers)
+                    .into_iter()
+                    .filter_map(|(target_key, account)| {
+                        let account_id = account.get("id").and_then(Value::as_str)?;
+                        let entry_key =
+                            checkin_schedules::target::plan_entry_key(&target_key, account_id);
+                        selected
+                            .as_ref()
+                            .map_or(true, |selected| selected.iter().any(|item| item == &entry_key))
+                            .then_some(entry_key)
+                    })
+                    .collect();
             checkin_schedules::account_plan::mark_attempted(id, &selected_targets, &today);
         }
         // 先落日期再执行：即便签到中途进程被杀，也不会在重启后反复补签
@@ -171,11 +177,10 @@ impl AutoCheckin {
         }
         logging::log("[Checkin]", &format!("⏰ 定时签到开始（{reason}）"));
 
-        let outcome = match checkin::run_checkin_selected(
+        let outcome = match checkin::run_schedule_targets(
             &self.store,
             &self.billing,
             providers.as_slice(),
-            None,
             reason,
             source,
             selected.as_deref(),

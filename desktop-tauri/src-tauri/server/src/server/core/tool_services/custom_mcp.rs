@@ -614,17 +614,51 @@ pub fn detail_info(server: &CustomMcpServer) -> Value {
     })
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomMcpInstallSpec {
+    pub id: String,
+    pub server_name: String,
+    pub name: String,
+    pub transport: CustomMcpTransport,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub timeout_seconds: u64,
+}
+
 /// 针对单个本机客户端，检查此自定义 MCP 是否受支持及原因说明。
-pub fn client_support_note(server: &CustomMcpServer, def: &agents::ClientDef) -> Option<String> {
+pub fn client_support_note_for(
+    server_name: &str,
+    transport: CustomMcpTransport,
+    def: &agents::ClientDef,
+) -> Option<String> {
     if def.id == "dsh" {
-        if server.server_name.len() > 32 {
+        if server_name.len() > 32 {
             return Some("DSH 要求 MCP 标识不超过 32 个字符".into());
         }
-        if server.transport == CustomMcpTransport::Sse {
+        if transport == CustomMcpTransport::Sse {
             return Some("DSH 仅支持本地命令与远程 HTTP，不支持 SSE".into());
         }
     }
+    if def.id == "antigravity" && transport == CustomMcpTransport::Sse {
+        return Some("Antigravity 仅支持本地命令与远程 Streamable HTTP，不支持旧版 SSE".into());
+    }
     None
+}
+
+pub fn client_support_note(server: &CustomMcpServer, def: &agents::ClientDef) -> Option<String> {
+    client_support_note_for(&server.server_name, server.transport, def)
 }
 
 fn decrypt_map(entries: &[CustomMcpSecretEntry]) -> Result<BTreeMap<String, String>, String> {
@@ -635,80 +669,121 @@ fn decrypt_map(entries: &[CustomMcpSecretEntry]) -> Result<BTreeMap<String, Stri
     Ok(map)
 }
 
+pub fn install_spec(server: &CustomMcpServer) -> Result<CustomMcpInstallSpec, String> {
+    let headers = match server.transport {
+        CustomMcpTransport::Http | CustomMcpTransport::Sse => decrypt_map(&server.headers)?,
+        CustomMcpTransport::Stdio => BTreeMap::new(),
+    };
+    let env = match server.transport {
+        CustomMcpTransport::Stdio => decrypt_map(&server.env)?,
+        CustomMcpTransport::Http | CustomMcpTransport::Sse => BTreeMap::new(),
+    };
+    Ok(CustomMcpInstallSpec {
+        id: server.id.clone(),
+        server_name: server.server_name.clone(),
+        name: server.name.clone(),
+        transport: server.transport,
+        url: server.url.clone(),
+        headers,
+        command: server.command.clone(),
+        args: server.args.clone(),
+        env,
+        cwd: server.cwd.clone(),
+        timeout_seconds: server.timeout_seconds,
+    })
+}
+
 /// 生成写入目标客户端 MCP 配置文件的原生结构（各客户端字段差异集中在此处理）。
 pub fn build_client_entry(server: &CustomMcpServer, def: &agents::ClientDef) -> Result<Value, String> {
     if let Some(note) = client_support_note(server, def) {
         return Err(note);
     }
+    let spec = install_spec(server)?;
+    build_client_entry_from_spec(&spec, def)
+}
+
+pub fn build_client_entry_from_spec(
+    spec: &CustomMcpInstallSpec,
+    def: &agents::ClientDef,
+) -> Result<Value, String> {
+    if let Some(note) = client_support_note_for(&spec.server_name, spec.transport, def) {
+        return Err(note);
+    }
     let mut obj = Map::new();
-    match server.transport {
+    match spec.transport {
         CustomMcpTransport::Stdio => {
-            let env = decrypt_map(&server.env)?;
+            let env = &spec.env;
             if def.id == "opencode" {
-                let mut cmd = Vec::with_capacity(1 + server.args.len());
-                cmd.push(server.command.clone());
-                cmd.extend(server.args.iter().cloned());
+                let mut cmd = Vec::with_capacity(1 + spec.args.len());
+                cmd.push(spec.command.clone());
+                cmd.extend(spec.args.iter().cloned());
                 obj.insert("type".into(), json!("local"));
                 obj.insert("command".into(), json!(cmd));
                 if !env.is_empty() {
                     obj.insert("environment".into(), json!(env));
                 }
             } else {
-                obj.insert("command".into(), json!(server.command));
-                if !server.args.is_empty() {
-                    obj.insert("args".into(), json!(server.args));
+                obj.insert("command".into(), json!(spec.command));
+                if !spec.args.is_empty() {
+                    obj.insert("args".into(), json!(spec.args));
                 }
                 if !env.is_empty() {
                     obj.insert("env".into(), json!(env));
                 }
-                if !server.cwd.is_empty() {
-                    obj.insert("cwd".into(), json!(server.cwd));
+                if !spec.cwd.is_empty() {
+                    obj.insert("cwd".into(), json!(spec.cwd));
                 }
                 if def.id == "dsh" {
-                    obj.insert("serverName".into(), json!(server.server_name));
+                    obj.insert("serverName".into(), json!(spec.server_name));
                     obj.insert("transport".into(), json!("stdio"));
                     obj.insert("failOnStartupError".into(), json!(false));
                 }
             }
         }
         CustomMcpTransport::Http | CustomMcpTransport::Sse => {
-            let headers = decrypt_map(&server.headers)?;
+            let headers = &spec.headers;
             match def.id {
                 "opencode" => {
                     obj.insert("type".into(), json!("remote"));
-                    obj.insert("url".into(), json!(server.url));
+                    obj.insert("url".into(), json!(spec.url));
                     if !headers.is_empty() {
                         obj.insert("headers".into(), json!(headers));
                     }
                 }
                 "gemini-cli" => {
-                    if server.transport == CustomMcpTransport::Http {
-                        obj.insert("httpUrl".into(), json!(server.url));
+                    if spec.transport == CustomMcpTransport::Http {
+                        obj.insert("httpUrl".into(), json!(spec.url));
                     } else {
-                        obj.insert("url".into(), json!(server.url));
+                        obj.insert("url".into(), json!(spec.url));
                     }
                     if !headers.is_empty() {
                         obj.insert("headers".into(), json!(headers));
                     }
                 }
+                "antigravity" => {
+                    obj.insert("serverUrl".into(), json!(spec.url));
+                    if !headers.is_empty() {
+                        obj.insert("headers".into(), json!(headers));
+                    }
+                }
                 "codex" => {
-                    obj.insert("url".into(), json!(server.url));
+                    obj.insert("url".into(), json!(spec.url));
                     if !headers.is_empty() {
                         obj.insert("http_headers".into(), json!(headers));
                     }
                 }
                 "dsh" => {
-                    obj.insert("serverName".into(), json!(server.server_name));
+                    obj.insert("serverName".into(), json!(spec.server_name));
                     obj.insert("transport".into(), json!("streamable-http"));
-                    obj.insert("url".into(), json!(server.url));
+                    obj.insert("url".into(), json!(spec.url));
                     if !headers.is_empty() {
                         obj.insert("headers".into(), json!(headers));
                     }
                     obj.insert("failOnStartupError".into(), json!(false));
                 }
                 _ => {
-                    obj.insert("type".into(), json!(server.transport.as_str()));
-                    obj.insert("url".into(), json!(server.url));
+                    obj.insert("type".into(), json!(spec.transport.as_str()));
+                    obj.insert("url".into(), json!(spec.url));
                     if !headers.is_empty() {
                         obj.insert("headers".into(), json!(headers));
                     }
@@ -717,8 +792,8 @@ pub fn build_client_entry(server: &CustomMcpServer, def: &agents::ClientDef) -> 
         }
     }
 
-    if server.timeout_seconds > 0 {
-        let millis = server.timeout_seconds.saturating_mul(1000);
+    if spec.timeout_seconds > 0 {
+        let millis = spec.timeout_seconds.saturating_mul(1000);
         match def.id {
             "zcode" => {
                 obj.insert("timeoutMs".into(), json!(millis));
@@ -727,7 +802,7 @@ pub fn build_client_entry(server: &CustomMcpServer, def: &agents::ClientDef) -> 
                 obj.insert("timeout".into(), json!(millis));
             }
             "codex" => {
-                obj.insert("tool_timeout_sec".into(), json!(server.timeout_seconds));
+                obj.insert("tool_timeout_sec".into(), json!(spec.timeout_seconds));
             }
             "dsh" => {
                 obj.insert("toolCallTimeoutMs".into(), json!(millis));
@@ -818,6 +893,13 @@ mod tests {
         assert_eq!(dsh_entry["transport"], "streamable-http");
         assert_eq!(dsh_entry["serverName"], "docs");
         assert_eq!(dsh_entry["toolCallTimeoutMs"], 30_000);
+
+        let agy = agents::find("antigravity").expect("antigravity");
+        let agy_entry = build_client_entry(&http, agy).expect("antigravity http entry");
+        assert_eq!(agy_entry["serverUrl"], "https://mcp.example.com/mcp");
+        assert_eq!(agy_entry["headers"]["Authorization"], "Bearer tok-999999999");
+        assert!(agy_entry.get("type").is_none());
+        assert!(client_support_note_for("docs", CustomMcpTransport::Sse, agy).is_some());
     }
 
     #[test]

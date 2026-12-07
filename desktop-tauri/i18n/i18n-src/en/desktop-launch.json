@@ -390,6 +390,8 @@
   "恢复远程 {client}": "Restore remote {client}",
   "远程服务器以 Windows 后台服务模式运行，无法访问桌面用户的客户端与系统凭据库": "The remote server is running as a Windows service and cannot access the desktop user client or Windows Credential Manager",
   "远程服务器运行在 Docker 容器中，暂不支持直接切换宿主机客户端": "The remote server is running in Docker and cannot directly switch clients on the host",
+  "远程服务器以隔离的 Linux 系统服务模式运行，无法访问登录用户的客户端目录": "The remote server is running as an isolated Linux system service and cannot access login user client directories",
+  "远程服务器当前运行环境无法访问或写入登录用户的客户端目录，暂不支持切换客户端": "The remote server runtime cannot access or write to a login user client directory and does not support switching clients",
   "当前服务器操作系统暂不支持客户端切号": "Client switching is not supported on the current server OS yet",
   "当前服务器的操作系统不支持该客户端": "This client is not supported on the current server OS",
   "当前本机操作系统不支持该客户端": "This client is not supported on this device OS",

@@ -3,10 +3,10 @@ import { Alert, Badge, Button, Card, Dialog, DialogBody, DialogContent, DialogFo
 import type { Translate } from './assistant-read-types'
 import { resourceBase, type ResourceCapabilities, type ResourceKind, type ResourceRequest, type ResourcePreview, type PromptResource, type SkillsResource, type McpResource } from './agent-resources'
 
-type Props = { clientId: string; kind: ResourceKind; capabilities?: ResourceCapabilities; request: ResourceRequest; t: Translate; notify: (text: string, bad?: boolean) => void }
+type Props = { clientId: string; kind: ResourceKind; capabilities?: ResourceCapabilities; request: ResourceRequest; t: Translate; notify: (text: string, bad?: boolean) => void; clientLocal?: boolean }
 type PendingChange = { payload: Record<string, unknown>; preview: ResourcePreview; name: string; deleting: boolean }
 
-export function AgentResourcesPanel({ clientId, kind, capabilities, request, t, notify }: Props) {
+export function AgentResourcesPanel({ clientId, kind, capabilities, request, t, notify, clientLocal = false }: Props) {
   const [data, setData] = useState<PromptResource | SkillsResource | McpResource | null>(null)
   const [error, setError] = useState('')
   const [dialogError, setDialogError] = useState('')
@@ -18,7 +18,7 @@ export function AgentResourcesPanel({ clientId, kind, capabilities, request, t, 
   const [revision, setRevision] = useState('absent')
   const [editorOpen, setEditorOpen] = useState(false)
   const [pending, setPending] = useState<PendingChange | null>(null)
-  const base = resourceBase(clientId)
+  const base = resourceBase(clientId, clientLocal)
   const supported = capabilities?.[kind] === true
   const load = useCallback(async () => {
     if (!supported) return
@@ -76,7 +76,7 @@ export function AgentResourcesPanel({ clientId, kind, capabilities, request, t, 
       if (!preview.hasChanges) { notify(t('内容已经一致，无需写入')); return }
       if (kind !== 'prompt') { setPending({ payload, preview, name: resourceName, deleting }); return }
       const confirmed = await confirmDialog(<div className='flex flex-col gap-3'>
-        <p>{t('所有操作作用在网关所在机器。')}</p>
+        <p>{clientLocal ? t('所有操作作用在当前电脑。') : t('所有操作作用在网关所在机器。')}</p>
         {preview.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
         {preview.files.map(file => <div key={file.path}><code className='break-all'>{file.path}</code><pre className='max-h-72 overflow-auto whitespace-pre-wrap text-xs'>{file.diff.filter(line => line.kind !== 'same').map(line => `${line.kind === 'added' ? '+' : '−'} ${line.text}`).join('\n')}</pre></div>)}
       </div>, { title: t('确认写入客户端资源'), confirmText: t('确认'), destructive: false })
@@ -164,7 +164,7 @@ export function AgentResourcesPanel({ clientId, kind, capabilities, request, t, 
         <DialogBody>
           {pending ? <>
             <p className='break-all font-medium'>{pending.name}</p>
-            <p className='text-xs text-muted-foreground'>{t('所有操作作用在网关所在机器。')}</p>
+            <p className='text-xs text-muted-foreground'>{clientLocal ? t('所有操作作用在当前电脑。') : t('所有操作作用在网关所在机器。')}</p>
             {pending.deleting && kind === 'skills' ? <p className='text-xs text-muted-foreground'>{t('删除只移除 SKILL.md，辅助文件保留在原目录；不会执行其中的脚本。')}</p> : null}
             {pending.preview.warnings.map((warning, index) => <Alert key={index} variant='warning'>{warning}</Alert>)}
             {pending.preview.files.map(file => <div key={file.path}><code className='break-all text-xs'>{file.path}</code><pre className='max-h-72 overflow-auto whitespace-pre-wrap text-xs'>{file.diff.filter(line => line.kind !== 'same').map(line => `${line.kind === 'added' ? '+' : '−'} ${line.text}`).join('\n')}</pre></div>)}

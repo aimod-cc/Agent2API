@@ -164,6 +164,22 @@ pub(crate) fn max_concurrent_public(value: Option<&Value>) -> u64 {
     value.and_then(Value::as_u64).unwrap_or(0)
 }
 
+/// 公开形态的 `maxRpm`（每分钟最大请求数）：缺键或 0 均表示不限。
+pub(crate) fn max_rpm_public(value: Option<&Value>) -> u64 {
+    value
+        .and_then(Value::as_u64)
+        .map(|n| n.min(super::store_crud::MAX_RPM_LIMIT))
+        .unwrap_or(0)
+}
+
+/// 公开形态的 `rpmWaitSeconds`（超出 RPM 后的最长排队等待秒数）：缺键按默认 60 秒。
+pub(crate) fn rpm_wait_seconds_public(value: Option<&Value>) -> u64 {
+    value
+        .and_then(Value::as_u64)
+        .map(|n| n.min(super::store_crud::MAX_RPM_WAIT_SECONDS))
+        .unwrap_or(super::store_crud::DEFAULT_RPM_WAIT_SECONDS)
+}
+
 /// 公开形态出口的 `maxConcurrent`：在 [`max_concurrent_public`] 之上套上
 /// 「本家默认并发」的口径。
 ///

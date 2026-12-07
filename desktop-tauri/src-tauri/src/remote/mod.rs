@@ -1,7 +1,9 @@
 pub(crate) mod backup;
+pub(crate) mod client_agents;
 pub(crate) mod client_collectors;
 pub(crate) mod client_collectors_sync;
 pub(crate) mod client_proxies;
+pub(crate) mod client_tools;
 pub(crate) mod desktop_launch;
 mod store;
 pub(crate) mod stream;
@@ -9,7 +11,7 @@ mod transport;
 
 use serde_json::{json, Value};
 pub use store::{
-    client_update_channels, initialize, page, remote, set_client_update_channels,
+    client_update_channels, initialize, page, remote, session_revision, set_client_update_channels,
     set_client_version,
 };
 use tauri::{AppHandle, Emitter, Manager};
@@ -61,8 +63,14 @@ where
                     | "update_install_preflight"
                     | "open_update_download_dir"
                     | "pick_desktop_client"
+                    | "pick_agent_config_file"
                     | "pick_folder"
                     | "sync_branding_title"
+                    | "start_login"
+                    | "open_managed_login"
+                    | "start_autoclaw_oauth_login"
+                    | "login_state"
+                    | "cancel_login"
             )
         {
             invoke.resolver.reject("此操作仅适用于本机网关");
@@ -104,6 +112,36 @@ pub async fn request(
         text,
     )
     .await
+}
+
+pub async fn request_without_auth_replay(
+    connection: Option<&str>,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    transport::request_with_timeout(
+        connection.ok_or("缺少服务器标识，请重新打开页面")?,
+        method,
+        path,
+        body,
+        timeout_secs,
+        false,
+    )
+    .await
+}
+
+pub async fn ensure_session(connection: Option<&str>) -> Result<(), String> {
+    transport::ensure_session(connection.ok_or("缺少服务器标识，请重新打开页面")?).await
+}
+
+pub fn check_connection(connection: Option<&str>) -> Result<(), String> {
+    store::check(connection)
+}
+
+pub fn base_url(connection: Option<&str>) -> Result<String, String> {
+    store::base_for_connection(connection)
 }
 pub async fn direct(
     connection: Option<&str>,
@@ -221,6 +259,7 @@ pub async fn server_action(
                 Ok((restart, s.page(), before))
             })?;
             stream::clear();
+            crate::login::abort_active_for_session_change(&app);
             if restart {
                 let result = match crate::commands::schedule_app_restart(&app) {
                     Ok(ticket) => ticket.wait().await.map(|_| ()),
@@ -245,6 +284,7 @@ pub async fn server_action(
                 client_collectors_sync::wake();
             }
             stream::clear();
+            crate::login::abort_active_for_session_change(&app);
             let _ = app.emit("management-session-changed", ());
             store::snapshot()
         }

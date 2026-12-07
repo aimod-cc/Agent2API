@@ -11,10 +11,12 @@ import { ToolInstallDialog, ToolUninstallDialog } from './tools-install'
 import { CustomMcpDialog } from './tools-custom-mcp-dialog'
 import { CustomSkillUploadDialog } from './tools-custom-skill-dialog'
 import { ToolDeleteDialog } from './tools-delete-dialog'
+import { setAgentScope } from './agent-state'
+import { displayName as remoteDisplayName, target as desktopRemoteTarget } from './desktop-connection'
 import {
   PROTOCOL_DESC, PROTOCOL_LABELS, customMcpTransportLabel, fetchInstallTargets, fetchServices,
-  isDesktopShell, patchServer, serviceDisplayDesc, serviceDisplayName,
-  type InstallTarget, type ToolProtocol, type ToolService,
+  isDesktopShell, isRemoteDesktopShell, patchServer, serviceDisplayDesc, serviceDisplayName,
+  type InstallTarget, type ToolInstallScope, type ToolProtocol, type ToolService,
 } from './tools-data'
 
 type Tab = 'all' | 'skill' | 'mcp'
@@ -26,6 +28,10 @@ function protocolBadge(protocol: ToolProtocol) {
 
 export function ToolsPage() {
   const desktop = isDesktopShell()
+  const remoteTarget = desktopRemoteTarget()
+  const remoteMode = isRemoteDesktopShell()
+  const remoteServerName = remoteTarget ? remoteDisplayName(remoteTarget) : ''
+  const [scope, setScope] = React.useState<ToolInstallScope>(remoteMode ? 'client' : 'server')
   const [services, setServices] = React.useState<ToolService[]>([])
   const [targets, setTargets] = React.useState<Record<string, InstallTarget[]>>({})
   const [tab, setTab] = React.useState<Tab>('all')
@@ -38,8 +44,27 @@ export function ToolsPage() {
   const [addingMcp, setAddingMcp] = React.useState(false)
   const [uploadingSkill, setUploadingSkill] = React.useState(false)
   const [deleting, setDeleting] = React.useState<ToolService | null>(null)
+  const targetsRequest = React.useRef(0)
 
-  const load = React.useCallback(async () => {
+  const loadTargets = React.useCallback(async (rows: ToolService[], targetScope: ToolInstallScope) => {
+    const requestId = ++targetsRequest.current
+    const entries = await Promise.all(rows.filter(row => row.protocol !== 'api').map(async row => {
+      try {
+        const result = await fetchInstallTargets(row.id, row.protocol === 'skill' ? 'skill' : 'mcp', {
+          scope: targetScope,
+          packageName: row.package_name,
+          transport: row.transport,
+        })
+        return [row.key, result.targets || []] as const
+      } catch {
+        return [row.key, []] as const
+      }
+    }))
+    if (requestId !== targetsRequest.current) return
+    setTargets(Object.fromEntries(entries))
+  }, [])
+
+  const load = React.useCallback(async (targetScope: ToolInstallScope = scope) => {
     setLoading(true); setError('')
     try {
       const rows = await fetchServices()
@@ -48,27 +73,22 @@ export function ToolsPage() {
       const visibleRows = rows.filter(row => row.protocol !== 'api')
       setServices(visibleRows)
       setDetail(current => current ? visibleRows.find(row => row.key === current.key) || null : null)
-      if (desktop) void loadTargets(visibleRows)
+      if (desktop) void loadTargets(visibleRows, targetScope)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
     } finally {
       setLoading(false)
     }
-  }, [desktop])
+  }, [desktop, loadTargets, scope])
 
-  const loadTargets = async (rows: ToolService[]) => {
-    const entries = await Promise.all(rows.filter(row => row.protocol !== 'api').map(async row => {
-      try {
-        const result = await fetchInstallTargets(row.id, row.protocol === 'skill' ? 'skill' : 'mcp')
-        return [row.key, result.targets || []] as const
-      } catch {
-        return [row.key, []] as const
-      }
-    }))
-    setTargets(Object.fromEntries(entries))
+  React.useEffect(() => { void load(scope) }, [load, scope])
+
+  const handleScopeChange = (next: ToolInstallScope) => {
+    const resolved: ToolInstallScope = remoteMode ? next : 'server'
+    if (resolved === scope) return
+    setTargets({})
+    setScope(resolved)
   }
-
-  React.useEffect(() => { void load() }, [load])
 
   const toggle = async (service: ToolService, enabled: boolean) => {
     setToggling(service.key); setError('')
@@ -87,21 +107,45 @@ export function ToolsPage() {
   const visible = tab === 'all' ? services : services.filter(service => service.protocol === tab)
 
   if (detail) {
-    const detailInstalled = (targets[detail.key] || []).filter(target => target.installed).length
+    const detailTargets = targets[detail.key] || []
+    const detailInstalled = detailTargets.filter(target => target.installed)
     return <ToolDetail
       service={detail}
-      installedCount={detailInstalled}
-      onBack={() => { setDetail(null); void load() }}
-      onChanged={() => { void load() }}
+      scope={scope}
+      installedCount={detailInstalled.length}
+      installedClients={detailInstalled.map(target => target.key)}
+      onBack={() => { setDetail(null); void load(scope) }}
+      onChanged={() => { void load(scope) }}
     />
   }
 
+  const remoteScopeLabel = remoteServerName ? t('远程 · {name}', { name: remoteServerName }) : t('远程服务器')
+
   return <div className='flex flex-col gap-3'>
+    {remoteMode ? <div className='flex flex-wrap items-center gap-3'>
+      <SegmentedControl<ToolInstallScope>
+        aria-label={t('客户端接入位置')}
+        value={scope}
+        onValueChange={handleScopeChange}
+        options={[
+          { value: 'client', label: t('当前电脑') },
+          { value: 'server', label: remoteScopeLabel },
+        ]}
+      />
+      <span className='text-xs text-subtle'>
+        {scope === 'client'
+          ? t('检测并安装到当前电脑上的客户端，调用地址指向远程服务器「{name}」', { name: remoteServerName || t('远程服务器') })
+          : t('检测并安装到远程服务器「{name}」本机上的客户端', { name: remoteServerName || t('远程服务器') })}
+      </span>
+    </div> : null}
     <Card>
       <CardHeader>
         <CardTitle>{t('MCP & Skills')}</CardTitle>
         <p className='ml-3 text-xs text-subtle'>{t('将搜索、视觉等能力通过 MCP 或 Skills 接入客户端。')}</p>
-        {desktop ? <Button size='sm' variant='outline' className='ml-auto' onClick={() => (window as unknown as { wbApp?: { showPage?: (page: string) => void } }).wbApp?.showPage?.('agent')}>{t('客户端环境')}</Button> : null}
+        {desktop ? <Button size='sm' variant='outline' className='ml-auto' onClick={() => {
+          if (remoteMode) setAgentScope(scope)
+          ;(window as unknown as { wbApp?: { showPage?: (page: string) => void } }).wbApp?.showPage?.('agent')
+        }}>{t('客户端环境')}</Button> : null}
       </CardHeader>
       <CardContent className='flex flex-col gap-3'>
         <div className='flex flex-wrap items-center gap-2'>
@@ -113,7 +157,7 @@ export function ToolsPage() {
           <div className='ml-auto flex flex-wrap items-center gap-2'>
             <Button size='sm' variant='outline' onClick={() => setUploadingSkill(true)}>{t('上传 Skill')}</Button>
             <Button size='sm' onClick={() => setAddingMcp(true)}>{t('添加自定义 MCP')}</Button>
-            <Button size='sm' variant='ghost' disabled={loading} onClick={() => void load()}>{loading ? <Spinner /> : null}{t('刷新')}</Button>
+            <Button size='sm' variant='ghost' disabled={loading} onClick={() => void load(scope)}>{loading ? <Spinner /> : null}{t('刷新')}</Button>
           </div>
         </div>
         {error && <Alert variant='destructive' className='whitespace-pre-wrap'>{error}</Alert>}
@@ -128,7 +172,7 @@ export function ToolsPage() {
                 <TableHead>{t('版本')}</TableHead>
                 <TableHead>{t('服务入口')}</TableHead>
                 <TableHead>{t('操作')}</TableHead>
-                {desktop ? <TableHead>{t('本机接入')}</TableHead> : null}
+                {desktop ? <TableHead>{remoteMode ? (scope === 'client' ? t('当前电脑接入') : t('服务器接入')) : t('本机接入')}</TableHead> : null}
               </TableRow></TableHeader>
               <TableBody>
                 {visible.map(service => {
@@ -198,25 +242,28 @@ export function ToolsPage() {
     </Card>
 
     {addingMcp && <CustomMcpDialog
+      scope={scope}
       onClose={() => setAddingMcp(false)}
-      onSaved={() => { void load() }}
+      onSaved={() => { void load(scope) }}
     />}
     {uploadingSkill && <CustomSkillUploadDialog
       onClose={() => setUploadingSkill(false)}
-      onUploaded={() => { void load() }}
+      onUploaded={() => { void load(scope) }}
     />}
     {deleting && <ToolDeleteDialog
       service={deleting}
+      scope={scope}
       installedCount={(targets[deleting.key] || []).filter(target => target.installed).length}
+      installedClients={(targets[deleting.key] || []).filter(target => target.installed).map(target => target.key)}
       onClose={() => setDeleting(null)}
-      onDeleted={() => { void load() }}
+      onDeleted={() => { void load(scope) }}
     />}
-    {install && <ToolInstallDialog service={install.service} mode={install.mode}
+    {install && <ToolInstallDialog service={install.service} mode={install.mode} scope={scope}
       onClose={() => setInstall(null)}
-      onDone={() => { void load(); setInstall(current => current ? { ...current } : null) }} />}
-    {uninstall && <ToolUninstallDialog service={uninstall.service} mode={uninstall.mode}
+      onDone={() => { void load(scope); setInstall(current => current ? { ...current } : null) }} />}
+    {uninstall && <ToolUninstallDialog service={uninstall.service} mode={uninstall.mode} scope={scope}
       onClose={() => setUninstall(null)}
-      onDone={() => { void load(); setUninstall(current => current ? { ...current } : null) }} />}
+      onDone={() => { void load(scope); setUninstall(current => current ? { ...current } : null) }} />}
   </div>
 }
 

@@ -40,6 +40,7 @@ import { useThirdPartyWasmController } from './plugins-third-party-controller'
 import { TaskPluginsSection } from '../../../ui-shared/task-plugins-section'
 import type { PluginStatusFilter } from '../../../ui-shared/plugins-filters'
 import {
+  describeTaskProxySelection,
   defaultValuesForPlugin,
   templateLoginCheckin,
   type SandboxOutcome,
@@ -55,12 +56,18 @@ import { TaskPluginEditorDialog } from '../../../ui-shared/task-plugin-editor'
 import {
   formatTaskDateTime,
   formatTaskDuration,
-  formatTaskProxyLabel,
   TaskJobConfigDialog,
   TaskJobDeleteDialog,
   TaskJobHistorySheet,
   type TaskJobDraft,
 } from '../../../ui-shared/task-job-dialogs'
+import {
+  ensureProxyPoolOptions,
+  poolError,
+  proxyPoolSnapshot,
+  refreshProxyPool,
+  subscribeProxyPool,
+} from './proxy-pool-cache'
 
 function createDraftFromPlugin(plugin: TaskPlugin): TaskJobDraft {
   return {
@@ -130,7 +137,18 @@ function ScheduledJobsPage(): React.ReactElement {
   const mounted = React.useRef(true)
   const pendingPluginOpen = React.useRef<string | null>(null)
 
+  React.useSyncExternalStore(
+    subscribeProxyPool,
+    () => JSON.stringify([proxyPoolSnapshot(), poolError()]),
+  )
+  const sharedPool = proxyPoolSnapshot()
+  const sharedPoolError = poolError()
+  const effectiveProxies: TaskProxyOption[] = sharedPool !== null ? sharedPool : proxies
+  const proxyPoolReady = sharedPool !== null || loaded
+  const proxyPoolErr = sharedPool === null ? sharedPoolError : null
+
   const load = React.useCallback(async () => {
+    void refreshProxyPool()
     try {
       const [pluginsRes, jobsRes] = await Promise.all([
         api<TaskPluginsPayload>('GET', '/api/task-plugins'),
@@ -214,6 +232,7 @@ function ScheduledJobsPage(): React.ReactElement {
 
   React.useEffect(() => {
     mounted.current = true
+    ensureProxyPoolOptions()
     void load()
     return () => { mounted.current = false }
   }, [load])
@@ -539,6 +558,11 @@ function ScheduledJobsPage(): React.ReactElement {
                   const running = job.lastStatus === 'running'
                   const busy = busyJobId === job.id
                   const summaryEntries = Object.entries(job.statusSummary || {})
+                  const proxySelection = describeTaskProxySelection(job.proxyId, effectiveProxies, t, {
+                    directLabel: t('直连'),
+                    poolReady: proxyPoolReady,
+                    poolError: proxyPoolErr,
+                  })
                   return (
                     <TableRow key={job.id}>
                       <TableCell className='max-w-[280px]'>
@@ -565,16 +589,28 @@ function ScheduledJobsPage(): React.ReactElement {
                           </span>
                         </div>
                       </TableCell>
-                      <TableCell className='w-44'>
-                        <Select value={job.proxyId || '__direct__'} disabled={busy}
-                          onValueChange={val => void runJobMutation(job.id, async () => {
-                            await api('PATCH', `/api/task-jobs/${encodeURIComponent(job.id)}`, { proxyId: !val || val === '__direct__' ? '' : val })
-                            await load()
-                          })}>
-                          <SelectTrigger className='h-8 text-xs'><SelectValue>{formatTaskProxyLabel(job.proxyId, proxies, t)}</SelectValue></SelectTrigger>
+                      <TableCell className='w-48'>
+                        <Select value={proxySelection.value} disabled={busy}
+                          onValueChange={val => {
+                            if (val === '__hint_pool__') return
+                            const nextProxyId = !val || val === '__direct__' ? '' : val
+                            if (nextProxyId === (job.proxyId || '')) return
+                            void runJobMutation(job.id, async () => {
+                              await api('PATCH', `/api/task-jobs/${encodeURIComponent(job.id)}`, { proxyId: nextProxyId })
+                              await load()
+                            })
+                          }}>
+                          <SelectTrigger
+                            className={proxySelection.broken ? 'h-8 w-full border-destructive-bd text-xs' : 'h-8 w-full text-xs'}
+                            title={proxySelection.title}
+                            aria-label={t('网络代理')}
+                          >
+                            <SelectValue>{proxySelection.label}</SelectValue>
+                          </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value='__direct__'>{t('直连（不使用代理）')}</SelectItem>
-                            {proxies.map(item => <SelectItem key={item.id} value={item.id}>{item.name} ({item.protocol})</SelectItem>)}
+                            {proxySelection.items.map(item => (
+                              <SelectItem key={item.value} value={item.value} disabled={item.disabled}>{item.label}</SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
                       </TableCell>
@@ -639,7 +675,9 @@ function ScheduledJobsPage(): React.ReactElement {
         draft={draft}
         draftPlugin={draftPlugin}
         enabledPlugins={enabledPlugins}
-        proxies={proxies}
+        proxies={effectiveProxies}
+        proxyPoolReady={proxyPoolReady}
+        proxyPoolError={proxyPoolErr}
         cronPreview={cronPreview}
         saving={saving}
         actionBusyId={actionBusyId}

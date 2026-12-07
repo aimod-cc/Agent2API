@@ -58,6 +58,17 @@ pub async fn batch_accounts(state: &ServerState, body: &Bytes) -> Response {
                 .store()
                 .batch_update(&ids, &json!({ "maxConcurrent": target }))
         }
+        "rateLimit" => {
+            let Some(target) = payload.get("maxRpm") else {
+                return management_error(400, "批量设置请求速率时缺少 maxRpm 字段");
+            };
+            let mut patch = Map::new();
+            patch.insert("maxRpm".to_string(), target.clone());
+            if let Some(wait) = payload.get("rpmWaitSeconds") {
+                patch.insert("rpmWaitSeconds".to_string(), wait.clone());
+            }
+            state.store().batch_update(&ids, &Value::Object(patch))
+        }
         "usageQuery" => {
             let Some(target) = payload.get("usageQuery") else {
                 return management_error(400, "批量查询设置缺少 usageQuery 字段");

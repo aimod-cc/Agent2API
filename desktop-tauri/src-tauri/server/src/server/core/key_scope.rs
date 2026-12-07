@@ -72,6 +72,15 @@ impl KeyScope {
         }
     }
 
+    /// 由远端返回的白名单直接构造（空集合 = 该维度不限制）
+    pub fn from_allowlists(allowed_providers: &[String], allowed_models: &[String]) -> Self {
+        Self {
+            allowed_providers: normalize(allowed_providers),
+            allowed_models: normalize(allowed_models),
+            ..Self::default()
+        }
+    }
+
     /// **只有这一家**（模型测试专用：测试要打在**这一行所属的家**上，
     /// 而不是「别名碰巧命中的第一家」—— 同一对外名允许在多家各挂一条映射，
     /// 不定家的话「测这一行」测出来的是别人，结论无法归因）。

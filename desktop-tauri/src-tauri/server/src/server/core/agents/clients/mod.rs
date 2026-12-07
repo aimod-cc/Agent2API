@@ -48,7 +48,7 @@ pub fn read(def: &ClientDef, path: &Path, value: &Value) -> Result<Vec<Profile>,
         "crush" => crush::read_effective(path, value),
         "dsh" => dsh::read(path, value),
         "vscode-copilot" => vscode::read(value),
-        "qoder" | "cursor-cli" => readonly::read(def, value),
+        "qoder" | "cursor-cli" | "antigravity" => readonly::read(def, value),
         _ => Err("没有经过验证的客户端适配器".into()),
     }
 }

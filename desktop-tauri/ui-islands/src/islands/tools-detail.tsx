@@ -11,7 +11,7 @@ import { openExternal } from './update-shared'
 import { CustomToolDetail } from './tools-custom-detail'
 import {
   PROTOCOL_DESC, PROTOCOL_LABELS, SERVICE_DESC, SERVICE_NAME, fetchInstallInfo, patchServer,
-  type InstallInfo, type ToolProtocol, type ToolService,
+  type InstallInfo, type ToolInstallScope, type ToolProtocol, type ToolService,
 } from './tools-data'
 
 const CAPABILITY_DESCRIPTIONS: Record<string, { title: string; desc: string; params: Array<{ name: string; type: string; desc: string; required: boolean }> }[]> = {
@@ -152,17 +152,29 @@ function McpConnectCard({ info, protocol }: { info: InstallInfo; protocol: ToolP
 
 export function ToolDetail({
   service,
+  scope = 'server',
   installedCount = 0,
+  installedClients = [],
   onBack,
   onChanged,
 }: {
   service: ToolService
+  scope?: ToolInstallScope
   installedCount?: number
+  installedClients?: string[]
   onBack: () => void
   onChanged: () => void
 }) {
   if (service.custom) {
-    return <CustomToolDetail service={service} installedCount={installedCount} onBack={onBack} onChanged={onChanged} onDeleted={onBack} />
+    return <CustomToolDetail
+      service={service}
+      scope={scope}
+      installedCount={installedCount}
+      installedClients={installedClients}
+      onBack={onBack}
+      onChanged={onChanged}
+      onDeleted={onBack}
+    />
   }
   return <BuiltinToolDetail service={service} onBack={onBack} onChanged={onChanged} />
 }

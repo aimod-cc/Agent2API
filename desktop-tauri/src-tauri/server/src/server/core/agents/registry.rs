@@ -150,6 +150,14 @@ pub const CLIENTS: &[ClientDef] = &[
         docs: "https://cursor.com/docs/cli/reference/configuration",
     },
     ClientDef {
+        id: "antigravity", name: "Antigravity", vendor: "Google", hue: 220, letter: "AG",
+        icon: "antigravity.png", icon_full: false, format: ConfigFormat::Json, binaries: &["agy", "antigravity"],
+        behavior: "readonly", protocols: &[], writable: false, gateway: false,
+        models: false, effort: false, default_model: false, toggle: false, env_key: false,
+        needs_restart: true, note: "使用 Google 官方账号与内置模型，不提供自定义网关地址；当前支持检测桌面端与 CLI 安装状态，并管理用户级提示词、Skill 与 MCP。",
+        docs: "https://antigravity.google/docs/getting-started",
+    },
+    ClientDef {
         id: "vscode-copilot", name: "VS Code Copilot", vendor: "GitHub", hue: 205, letter: "VC",
         icon: "vscode-copilot.svg", icon_full: true, format: ConfigFormat::Jsonc, binaries: &["code", "code-insiders"],
         behavior: "providers", protocols: &["openai_chat", "responses", "anthropic"], writable: true, gateway: true,

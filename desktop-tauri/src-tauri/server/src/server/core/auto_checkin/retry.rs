@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::server::core::checkin_schedules::Schedule;
+use crate::server::core::checkin_schedules::{account_plan, target, Schedule};
 use crate::server::core::{account_store::AccountStore, beijing, billing::checkin};
 
 /// 缺省重试间隔（条目没配时用它）
@@ -155,6 +155,13 @@ pub(super) fn limit_of(schedule: Option<&Schedule>) -> i64 {
     schedule.map(|schedule| schedule.retry_limit).unwrap_or(3)
 }
 
+fn row_entry_key(row: &Value) -> Option<&str> {
+    row.get("entryKey")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .or_else(|| row.get("id").and_then(Value::as_str))
+}
+
 fn retry_at(store: &AccountStore, row: &Value, now: i64, gap_ms: i64) -> Option<i64> {
     if row
         .get("error")
@@ -173,6 +180,13 @@ fn retry_at(store: &AccountStore, row: &Value, now: i64, gap_ms: i64) -> Option<
             .as_i64()
             .filter(|at| *at > 0)
             .map(|at| at.max(now + 30_000));
+    }
+    if row
+        .get("target")
+        .and_then(Value::as_str)
+        .is_some_and(target::is_campaign)
+    {
+        return None;
     }
     let id = row.get("id").and_then(Value::as_str)?;
     let provider = store.account_provider_of(id)?;
@@ -270,7 +284,7 @@ pub(super) fn merge(
     }
     if let Some(rows) = result.get("results").and_then(Value::as_array) {
         for row in rows {
-            let Some(id) = row.get("id").and_then(Value::as_str) else {
+            let Some(id) = row_entry_key(row) else {
                 continue;
             };
             // 本轮真跑过的账号一律先从旧表摘掉，再由 `retry_at` 决定要不要放回 ——
@@ -361,4 +375,33 @@ pub(super) fn unsigned_accounts(store: &AccountStore) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// 补签轮待补的目标 entry key 集合：
+/// - 每日签到目标沿用账号的 `checked_in_today` 判据；
+/// - 限时活动目标看当天 `accountPlan` 中是否已标记 `completed_at`（未完成/失败/未开窗的会再查一次）。
+pub(super) fn unsigned_entry_keys(
+    store: &AccountStore,
+    schedule: &Schedule,
+    targets: &[String],
+    today: &str,
+) -> Vec<String> {
+    let completed = account_plan::completed_entry_keys(schedule, today);
+    let mut keys = Vec::new();
+    for (target_key, account) in checkin::resolve_schedule_targets(store, targets) {
+        let Some(account_id) = account.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let entry_key = target::plan_entry_key(&target_key, account_id);
+        let done = match target::kind_of(&target_key) {
+            target::TargetKind::Daily => {
+                crate::server::core::account_store::checkin_state::checked_in_today(&account)
+            }
+            target::TargetKind::Campaign => completed.contains(&entry_key),
+        };
+        if !done && !keys.iter().any(|existing| existing == &entry_key) {
+            keys.push(entry_key);
+        }
+    }
+    keys
 }

@@ -115,7 +115,15 @@ const BRIDGE_JS: &str = r#"
   let redirectingRemoteLogin = false;
   const redirectRemoteLogin = (command, message) => {
     if (!target || redirectingRemoteLogin) return;
-    if (command !== 'api_request' && command !== 'api_request_text' && command !== 'direct_credentials' && command !== 'remote_stream_open') return;
+    if (
+      command !== 'api_request' &&
+      command !== 'api_request_text' &&
+      command !== 'direct_credentials' &&
+      command !== 'remote_stream_open' &&
+      command !== 'start_login' &&
+      command !== 'open_managed_login' &&
+      command !== 'start_autoclaw_oauth_login'
+    ) return;
     if (message !== '需要登录远端服务器' && message !== '远端登录已过期，请重新登录') return;
     if (typeof window === 'undefined' || window.location.pathname.endsWith('/login.html')) return;
     redirectingRemoteLogin = true;
@@ -489,6 +497,12 @@ const BRIDGE_JS: &str = r#"
         ...(payload && Object.prototype.hasOwnProperty.call(payload, 'maxConcurrent')
           ? { maxConcurrent: payload.maxConcurrent }
           : {}),
+        ...(payload && Object.prototype.hasOwnProperty.call(payload, 'maxRpm')
+          ? { maxRpm: payload.maxRpm }
+          : {}),
+        ...(payload && Object.prototype.hasOwnProperty.call(payload, 'rpmWaitSeconds')
+          ? { rpmWaitSeconds: payload.rpmWaitSeconds }
+          : {}),
         ...(payload && Object.prototype.hasOwnProperty.call(payload, 'usageQuery')
           ? { usageQuery: payload.usageQuery }
           : {}),
@@ -532,6 +546,13 @@ const BRIDGE_JS: &str = r#"
     previewAgentProfile: payload => call('POST', '/api/agents/preview', payload || {}),
     restoreAgentClient: payload => call('POST', '/api/agents/restore', payload || {}),
     importAgentClient: payload => call('POST', '/api/agents/import', payload || {}),
+    // ── 本机 Agent 配置（连接远程服务器时操作当前电脑的客户端文件与资源）──
+    getClientAgents: options => call('GET', '/api/client-agents' + (options && options.refresh ? '?refresh=1' : '')),
+    saveClientAgentProfiles: payload => call('POST', '/api/client-agents/profiles', payload || {}),
+    applyClientAgentProfile: payload => call('POST', '/api/client-agents/apply', payload || {}),
+    previewClientAgentProfile: payload => call('POST', '/api/client-agents/preview', payload || {}),
+    restoreClientAgentClient: payload => call('POST', '/api/client-agents/restore', payload || {}),
+    importClientAgentClient: payload => call('POST', '/api/client-agents/import', payload || {}),
     getLocalDirectStatus: () => call('GET', '/api/agents/local-direct'),
     saveLocalDirectSettings: payload => call('PUT', '/api/agents/local-direct', payload || {}),
     syncLocalDirect: payload => call('POST', '/api/agents/local-direct/sync', payload || {}),
@@ -1262,9 +1283,9 @@ const BRIDGE_JS: &str = r#"
   if (target) {
     const api = window.workbuddyDesktop;
     /*__REMOTE_STREAM__*/
-    // 这些操作依赖同机路径；渲染层按能力决定是否展示，底层还有独立的命令白名单。
+    // 这些操作依赖同机网关；pickAgentConfigFile 与 pickFolder 在远端模式下仍服务于「当前电脑」视角，由渲染层按当前视角决定是否展示。
     for (const name of ['changePort', 'checkPort', 'localIp', 'changeLanAccess', 'panelAdminStatus', 'panelRegister',
-      'pickAgentConfigFile', 'pickFolder', 'openManagedLogin', 'saveAssistantImage', 'saveToolImage']) delete api[name];
+      'openManagedLogin', 'saveAssistantImage', 'saveToolImage']) delete api[name];
     api.panelSessionStatus = () => api.getBackendStatus().then(s => ({ authenticated: s.ready, registered: s.probe?.panel?.registered }));
     api.panelLogout = api.panelSessionClear = () => api.serverAction('logout');
     // 多个页面同时读状态时共用一次探测，不放大对慢速远端的请求。

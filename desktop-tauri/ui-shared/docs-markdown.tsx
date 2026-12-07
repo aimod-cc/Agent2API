@@ -1,5 +1,21 @@
 import * as React from 'react'
-import { Alert, Button, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ui'
+import {
+  Alert,
+  Button,
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@ui'
 import { t } from '../ui-kit/src/i18n'
 import type { DocsPageItem } from './docs-bundle'
 import {
@@ -11,6 +27,7 @@ import {
 } from './provider-docs'
 
 const DEFAULT_ORIGIN = 'http://127.0.0.1:3065'
+const PUBLIC_DOCS_SITE_ORIGIN = 'https://agent2api.dev'
 
 export function resolveGatewayOrigin(text: string, origin: string): string {
   const clean = (origin || DEFAULT_ORIGIN).replace(/\/+$/, '')
@@ -79,7 +96,10 @@ export function buildArticleMarkdown(
   const parts: string[] = [`# ${page.title}`]
   if (page.description) parts.push('', `> ${page.description}`)
   if (page.path) parts.push('', `\`${page.path}\``)
-  const resolved = resolveGatewayOrigin(page.markdown, origin)
+  const resolved = resolveGatewayOrigin(page.markdown, origin).replace(
+    /(!\[[^\]]*\]\()(\/docs-images\/[^)\s]+)/g,
+    `$1${PUBLIC_DOCS_SITE_ORIGIN}$2`,
+  )
   if (resolved.trim()) parts.push('', resolved.trim())
   if (page.slot === 'providers' && packs.length) {
     const tableMd = buildProviderPacksMarkdown(packs, locale)
@@ -91,11 +111,14 @@ export function buildArticleMarkdown(
 type Block =
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'paragraph'; text: string }
+  | { kind: 'image'; alt: string; src: string; title?: string }
   | { kind: 'code'; lang: string; code: string }
   | { kind: 'quote'; lines: string[] }
   | { kind: 'list'; ordered: boolean; items: string[] }
   | { kind: 'table'; headers: string[]; rows: string[][] }
   | { kind: 'hr' }
+
+const IMAGE_LINE_RE = /^\s*!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)\s*$/
 
 function isTableDivider(line: string): boolean {
   return /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(line)
@@ -208,11 +231,19 @@ function parseBlocks(markdown: string): Block[] {
       continue
     }
 
+    const imageLine = IMAGE_LINE_RE.exec(line)
+    if (imageLine) {
+      blocks.push({ kind: 'image', alt: imageLine[1].trim(), src: imageLine[2].trim(), title: imageLine[3]?.trim() || undefined })
+      i += 1
+      continue
+    }
+
     const paraLines: string[] = [line.trim()]
     i += 1
     while (
       i < lines.length
       && lines[i].trim()
+      && !IMAGE_LINE_RE.test(lines[i])
       && !/^\s*(?:`{3,}|~{3,}|#{1,6}\s|>\s?|[-*+]\s|\d+[.)]\s)/.test(lines[i])
       && !(lines[i].includes('|') && i + 1 < lines.length && isTableDivider(lines[i + 1]))
     ) {
@@ -273,6 +304,115 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
   return nodes
 }
 
+function readEffectiveTheme(): 'light' | 'dark' {
+  if (typeof document === 'undefined') return 'light'
+  const mode = document.documentElement.dataset.theme || 'system'
+  if (mode === 'dark') return 'dark'
+  if (mode === 'light') return 'light'
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+}
+
+function useEffectiveTheme(): 'light' | 'dark' {
+  const [theme, setTheme] = React.useState<'light' | 'dark'>(readEffectiveTheme)
+
+  React.useEffect(() => {
+    const sync = () => setTheme(readEffectiveTheme())
+    sync()
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] })
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    mq?.addEventListener?.('change', sync)
+    window.addEventListener('wb:theme', sync)
+    return () => {
+      observer.disconnect()
+      mq?.removeEventListener?.('change', sync)
+      window.removeEventListener('wb:theme', sync)
+    }
+  }, [])
+
+  return theme
+}
+
+function applyThemeVariant(src: string, theme: 'light' | 'dark'): string {
+  return src.replace(/-(light|dark)(\.(?:webp|png|jpe?g))(\?.*)?$/i, `-${theme}$2$3`)
+}
+
+function resolveDocImageUrls(raw: string, theme: 'light' | 'dark'): { primary: string; fallback?: string } | null {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('/docs-images/')) {
+    const themed = applyThemeVariant(trimmed, theme)
+    const rest = themed.slice('/docs-images/'.length)
+    return {
+      primary: `assets/docs/${rest}`,
+      fallback: `${PUBLIC_DOCS_SITE_ORIGIN}${themed}`,
+    }
+  }
+  if (trimmed.startsWith('assets/docs/')) {
+    return { primary: applyThemeVariant(trimmed, theme) }
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return { primary: applyThemeVariant(trimmed, theme) }
+  }
+  return null
+}
+
+function DocsFigure({
+  alt,
+  src,
+  title,
+  theme,
+}: {
+  alt: string
+  src: string
+  title?: string
+  theme: 'light' | 'dark'
+}) {
+  const urls = resolveDocImageUrls(src, theme)
+  const [useFallback, setUseFallback] = React.useState(false)
+
+  React.useEffect(() => {
+    setUseFallback(false)
+  }, [urls?.primary])
+
+  if (!urls) return null
+  const activeSrc = useFallback && urls.fallback ? urls.fallback : urls.primary
+  const caption = title || alt
+  const zoomHint = t('点击放大查看')
+
+  const handleError = () => {
+    if (!useFallback && urls.fallback) setUseFallback(true)
+  }
+
+  return (
+    <figure className='docs-md-figure'>
+      <Dialog>
+        <DialogTrigger
+          render={
+            <button
+              type='button'
+              className='docs-md-figure-trigger'
+              aria-label={caption ? `${caption} · ${zoomHint}` : zoomHint}
+            />
+          }
+        >
+          <img src={activeSrc} alt={alt} loading='lazy' decoding='async' onError={handleError} />
+          <span className='docs-md-figure-zoom' aria-hidden='true'>{zoomHint}</span>
+        </DialogTrigger>
+        <DialogContent className='docs-lightbox-dialog'>
+          <DialogHeader className='docs-lightbox-header'>
+            <DialogTitle>{caption || zoomHint}</DialogTitle>
+            <DialogDescription>{t('点击空白处或按 Esc 关闭大图预览')}</DialogDescription>
+          </DialogHeader>
+          <DialogBody className='docs-lightbox-body'>
+            <img src={activeSrc} alt={alt} decoding='async' onError={handleError} />
+          </DialogBody>
+        </DialogContent>
+      </Dialog>
+      {caption ? <figcaption className='docs-md-figcaption'>{caption}</figcaption> : null}
+    </figure>
+  )
+}
+
 export function DocsMarkdown({
   markdown,
   origin,
@@ -282,6 +422,7 @@ export function DocsMarkdown({
   origin: string
   onCopy: (text: string, label: string) => void | Promise<void>
 }) {
+  const theme = useEffectiveTheme()
   const resolved = React.useMemo(() => resolveGatewayOrigin(markdown, origin), [markdown, origin])
   const blocks = React.useMemo(() => parseBlocks(resolved), [resolved])
 
@@ -297,6 +438,16 @@ export function DocsMarkdown({
           }
           case 'paragraph':
             return <p key={key} className='docs-md-p'>{renderInline(block.text, key)}</p>
+          case 'image':
+            return (
+              <DocsFigure
+                key={key}
+                alt={block.alt}
+                src={block.src}
+                title={block.title}
+                theme={theme}
+              />
+            )
           case 'hr':
             return <hr key={key} className='docs-md-hr' />
           case 'quote':

@@ -443,6 +443,7 @@ pub fn panel_router(state: ServerState) -> Router {
         // api::proxies 的模块头 —— 通配段会与 404 兜底互相干扰）。
         // 方法与形状见 api::agents 的模块头。
         .route("/api/agents", get(api::agents::list_agents))
+        .route("/api/agents/gateway-context", get(api::agents::gateway_context))
         .route("/api/agents/models", get(api::agents::list_models))
         .route("/api/agents/profiles", post(api::agents::save_profiles))
         .route("/api/agents/apply", post(api::agents::apply_profile))
@@ -478,12 +479,20 @@ pub fn panel_router(state: ServerState) -> Router {
                 .put(api::tools_custom::update_mcp)
                 .delete(api::tools_custom::delete_mcp),
         )
+        .route(
+            "/api/tools/custom-mcps/{id}/install-spec",
+            get(api::tools_custom::get_mcp_install_spec),
+        )
         .route("/api/tools/custom-skills/inspect", post(api::tools_custom::inspect_skill))
         .route("/api/tools/custom-skills", post(api::tools_custom::create_skill))
         .route(
             "/api/tools/custom-skills/{id}",
             axum::routing::put(api::tools_custom::update_skill)
                 .delete(api::tools_custom::delete_skill),
+        )
+        .route(
+            "/api/tools/custom-skills/{id}/package",
+            get(api::tools_custom::get_skill_package),
         )
         .route("/api/tools/providers", get(api::tools::get_providers))
         .route("/api/tools/api-keys", get(api::tools::list_api_keys))

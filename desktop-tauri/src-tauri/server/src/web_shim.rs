@@ -45,7 +45,7 @@
 pub fn shim_js() -> &'static str {
     r#"(function () {
   'use strict';
-  // 桌面远端模式只借用浏览器端登录和文件流程；传输与凭证仍由绑定目标的桌面壳管理。
+  // 桌面远端模式使用原生桌面壳的登录窗口与传输能力，只借用网页端文件导出与服务端更新接口。
   var desktop = window.workbuddyDesktop && window.workbuddyDesktop.target ? window.workbuddyDesktop : null;
   var gatewayLocation = desktop ? new URL(desktop.target.base) : window.location;
 
@@ -2115,6 +2115,12 @@ pub fn shim_js() -> &'static str {
       if (Object.prototype.hasOwnProperty.call(payload, 'maxConcurrent')) {
         body.maxConcurrent = payload.maxConcurrent;
       }
+      if (Object.prototype.hasOwnProperty.call(payload, 'maxRpm')) {
+        body.maxRpm = payload.maxRpm;
+      }
+      if (Object.prototype.hasOwnProperty.call(payload, 'rpmWaitSeconds')) {
+        body.rpmWaitSeconds = payload.rpmWaitSeconds;
+      }
       if (Object.prototype.hasOwnProperty.call(payload, 'usageQuery')) body.usageQuery = payload.usageQuery;
       if (Object.prototype.hasOwnProperty.call(payload, 'limiterGroups')) body.limiterGroups = payload.limiterGroups;
       if (Object.prototype.hasOwnProperty.call(payload, 'limiters')) body.limiters = payload.limiters;
@@ -2798,8 +2804,7 @@ pub fn shim_js() -> &'static str {
   };
 
   if (desktop) {
-    ['startLogin', 'startAutoclawOauthLogin', 'cancelLogin', 'getLoginState', 'onLoginState', 'onLoginProgress',
-      'exportLogs', 'exportAccounts', 'exportAccountFiles', 'importAccounts',
+    ['exportLogs', 'exportAccounts', 'exportAccountFiles', 'importAccounts',
       'getSystemInfo', 'cloudSyncUpload', 'cloudSyncDownload', 'importCloudSyncKey',
       'checkUpdate', 'downloadUpdate', 'updateProgress', 'cancelUpdate', 'runInstaller',
       'installUpdate', 'startSystemdUpdate', 'startWindowsServiceUpdate', 'restartService'].forEach(function (name) { desktop[name] = webApi[name]; });

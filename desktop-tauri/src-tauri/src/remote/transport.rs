@@ -33,6 +33,8 @@ pub(super) fn endpoint(base: &str, path: &str) -> Result<url::Url, String> {
         return Err("不支持的服务器请求路径".into());
     }
     if url.path().starts_with("/api/plugins/desktop-")
+        || url.path().starts_with("/api/client-agents")
+        || url.path().starts_with("/api/client-tools")
         || url.path().starts_with("/api/client-proxies")
         || url.path().contains("/import-desktop")
         || matches!(url.path(), "/api/backup/export" | "/api/backup/import")
@@ -541,6 +543,10 @@ pub(super) async fn desktop_launch_server_call(
     Err("远端登录已过期，请重新登录".into())
 }
 
+pub async fn ensure_session(conn: &str) -> Result<(), String> {
+    credential(conn, None, false).await.map(|_| ())
+}
+
 pub async fn request(
     conn: &str,
     method: &str,
@@ -549,14 +555,35 @@ pub async fn request(
     model_key: Option<&str>,
     text: bool,
 ) -> Result<Value, String> {
-    request_with_timeout(conn, method, path, body, model_key, text, None).await
+    request_inner(conn, method, path, body, model_key, text, None, true).await
+}
+
+pub async fn request_with_timeout(
+    conn: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    timeout_secs: u64,
+    allow_auth_replay: bool,
+) -> Result<Value, String> {
+    request_inner(
+        conn,
+        method,
+        path,
+        body,
+        None,
+        false,
+        Some(timeout_secs),
+        allow_auth_replay,
+    )
+    .await
 }
 
 pub(super) async fn check_auth(conn: &str) -> Result<Value, String> {
-    request_with_timeout(conn, "GET", "/api/cors", None, None, false, Some(12)).await
+    request_inner(conn, "GET", "/api/cors", None, None, false, Some(12), true).await
 }
 
-async fn request_with_timeout(
+async fn request_inner(
     conn: &str,
     method: &str,
     path: &str,
@@ -564,11 +591,16 @@ async fn request_with_timeout(
     model_key: Option<&str>,
     text: bool,
     timeout_override: Option<u64>,
+    allow_auth_replay: bool,
 ) -> Result<Value, String> {
-    let (p, _, _) = store::current(Some(conn))?;
+    let (p, _, stored) = store::current(Some(conn))?;
     let url = endpoint(&p.base, path)?;
     let method = Method::from_bytes(method.as_bytes()).map_err(|_| "无效的请求方式")?;
-    let mut c = credential(conn, None, false).await?;
+    let mut c = if allow_auth_replay {
+        credential(conn, None, false).await?
+    } else {
+        stored.ok_or("需要登录远端服务器")?
+    };
     let timeout_secs = timeout_override.unwrap_or_else(|| {
         if url.path() == "/api/accounts/usage" {
             195
@@ -576,7 +608,8 @@ async fn request_with_timeout(
             60
         }
     });
-    for attempt in 0..2 {
+    let max_attempts = if allow_auth_replay { 2 } else { 1 };
+    for attempt in 0..max_attempts {
         store::check(Some(conn))?;
         let mut h = headers(&c)?;
         if let Some(key) = model_key {
@@ -604,7 +637,7 @@ async fn request_with_timeout(
         let status = res.status().as_u16();
         let raw = res.text().await.map_err(|_| "读取服务器响应失败")?;
         store::check(Some(conn))?;
-        if status == 401 || status == 403 {
+        if allow_auth_replay && (status == 401 || status == 403) {
             let data: Value = serde_json::from_str(&raw).unwrap_or_default();
             let rejected = ["/error/type", "/error/code"].iter().any(|p| {
                 matches!(

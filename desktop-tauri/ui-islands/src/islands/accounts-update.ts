@@ -68,6 +68,12 @@ export function accountPatchConfirmed(account: AccountRecord, patch: Record<stri
       const expected = account.provider === 'codearts' ? (configured === 0 ? 3 : Math.min(configured, 64)) : configured
       return account.maxConcurrent === expected
     }
+    if (key === 'maxRpm') {
+      return Number(account.maxRpm || 0) === Number(value)
+    }
+    if (key === 'rpmWaitSeconds') {
+      return Number(account.rpmWaitSeconds ?? 60) === Number(value)
+    }
     if (key === 'limiterGroups') {
       return Array.isArray(value) && Array.isArray(account.limiterGroups)
         && sameValue(normalizedGroups(account.limiterGroups), normalizedGroups(value as LimiterGroup[]))
@@ -122,6 +128,10 @@ function batchPatch(payload: BatchAccountsPayload): Record<string, unknown> {
     case 'disable': return { enabled: false }
     case 'proxy': return { proxy: payload.proxy }
     case 'concurrency': return { maxConcurrent: payload.maxConcurrent }
+    case 'rateLimit': return {
+      maxRpm: payload.maxRpm,
+      ...(payload.rpmWaitSeconds !== undefined ? { rpmWaitSeconds: payload.rpmWaitSeconds } : {}),
+    }
     case 'usageQuery': return { usageQuery: payload.usageQuery }
     default: return {}
   }

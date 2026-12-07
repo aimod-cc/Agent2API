@@ -9,7 +9,9 @@ import {
 import '../styles/accounts-settings-dialog.css'
 import { t } from '../i18n'
 import {
-  ACCOUNT_CONCURRENCY_MAX as CONC_MAX, errorMessage, esc, shared, toast,
+  ACCOUNT_CONCURRENCY_MAX as CONC_MAX, ACCOUNT_RPM_MAX as RPM_MAX,
+  ACCOUNT_RPM_WAIT_DEFAULT as RPM_WAIT_DEFAULT, ACCOUNT_RPM_WAIT_MAX as RPM_WAIT_MAX,
+  errorMessage, esc, shared, toast,
   type AccountRecord, type LimiterGroup,
 } from './accounts-shared'
 import {
@@ -88,13 +90,18 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   const [pane, setPane] = React.useState<PaneId>('basic')
   // 并发上限草稿（原列表 ⋯ 菜单的 conc-dialog 迁入「基本」分组）：0~999，0 = 不限
   const [concDraft, setConcDraft] = React.useState(() => String(Number(account?.maxConcurrent) || 0))
+  // 请求速率上限（RPM，0 = 不限）与超速最长等待时间（秒，默认 60，0 = 不等待）
+  const [rpmDraft, setRpmDraft] = React.useState(() => String(Number(account?.maxRpm) || 0))
+  const [rpmWaitDraft, setRpmWaitDraft] = React.useState(() =>
+    String(typeof account?.rpmWaitSeconds === 'number' ? account.rpmWaitSeconds : RPM_WAIT_DEFAULT),
+  )
   const [confirming, setConfirming] = React.useState(false)
   const actionLock = React.useRef(false)
   const paneScroll = React.useRef<HTMLDivElement | null>(null)
   const panePositions = React.useRef<Partial<Record<PaneId, number>>>({})
   const initial = React.useRef({
     enabled, allowRouteSkip, name, userAgent, proxyDraft, planChannel, usageDraft,
-    balanceQueryDraft, limiterDraft, concDraft, noAuthDraft,
+    balanceQueryDraft, limiterDraft, concDraft, rpmDraft, rpmWaitDraft, noAuthDraft,
   })
   const credentialLabel = providerOf(account).startsWith('custom-') ? t('凭证设置') : t('凭证与套餐')
   const paneInfo: Record<PaneId, { title: string; description: string; icon: string }> = {
@@ -180,7 +187,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   const dirtyPanes: Record<PaneId, boolean> = {
     basic: enabled !== before.enabled || allowRouteSkip !== before.allowRouteSkip
       || (name.trim() || before.name) !== before.name || userAgent.trim() !== before.userAgent
-      || concDraft !== before.concDraft,
+      || concDraft !== before.concDraft || rpmDraft !== before.rpmDraft || rpmWaitDraft !== before.rpmWaitDraft,
     credential: Boolean(balanceToken.trim() || apiKeyDraft.trim())
       || noAuthDraft !== before.noAuthDraft || planChannel !== before.planChannel,
     query: !same(usageDraft, before.usageDraft) || !same(balanceQueryDraft, before.balanceQueryDraft),
@@ -432,6 +439,26 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
     const concNext = Math.min(CONC_MAX, Math.round(concRaw))
     const concCurrent = Number(target.maxConcurrent) || 0
     const concPatch: Record<string, unknown> = concNext !== concCurrent ? { maxConcurrent: concNext } : {}
+    const rpmRaw = Number(rpmDraft.trim() || '0')
+    if (!Number.isFinite(rpmRaw) || !Number.isInteger(rpmRaw) || rpmRaw < 0 || rpmRaw > RPM_MAX) {
+      selectPane('basic')
+      setStatus(<span className='text-destructive'>{t('请求速率上限必须是 0~{max} 的整数', { max: RPM_MAX })}</span>)
+      toast(t('请求速率上限必须是 0~{max} 的整数', { max: RPM_MAX }), 'err')
+      return
+    }
+    const rpmWaitRaw = Number(rpmWaitDraft.trim() || '0')
+    if (!Number.isFinite(rpmWaitRaw) || !Number.isInteger(rpmWaitRaw) || rpmWaitRaw < 0 || rpmWaitRaw > RPM_WAIT_MAX) {
+      selectPane('basic')
+      setStatus(<span className='text-destructive'>{t('超速最长等待必须是 0~{max} 的整数秒', { max: RPM_WAIT_MAX })}</span>)
+      toast(t('超速最长等待必须是 0~{max} 的整数秒', { max: RPM_WAIT_MAX }), 'err')
+      return
+    }
+    const rpmCurrent = Number(target.maxRpm) || 0
+    const rpmWaitCurrent = typeof target.rpmWaitSeconds === 'number' ? target.rpmWaitSeconds : RPM_WAIT_DEFAULT
+    const rpmPatch: Record<string, unknown> = {
+      ...(rpmRaw !== rpmCurrent ? { maxRpm: rpmRaw } : {}),
+      ...(rpmWaitRaw !== rpmWaitCurrent ? { rpmWaitSeconds: rpmWaitRaw } : {}),
+    }
     if (providerPatch && !await askConfirmation(t('保存提供商共用配置？'),
       t('「{name}」名下 {count} 个账号共用这些连接设置。修改协议或 Base URL 可能中断正在进行的请求。',
         { name: provider?.name || provider?.id || '', count: providerCount }), t('确认保存'))) return
@@ -467,6 +494,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
         ...planPatch,
         ...credentialPatch,
         ...concPatch,
+        ...rpmPatch,
         ...(balanceQueryPatch ? { balanceQuery: balanceQueryPatch } : {}),
         ...(usageChanges && 'patch' in usageChanges ? usageChanges.patch : {}),
         ...(limiterChanges && 'patch' in limiterChanges ? limiterChanges.patch : {}),
@@ -629,9 +657,23 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
                           <Input id='account-conc-input' type='number' min={0} max={CONC_MAX} step={1}
                             value={concDraft} onChange={event => setConcDraft(event.currentTarget.value)} />
                         </Field>
+                        <Field className='acct-dlg-concurrency'>
+                          <div><FieldLabel htmlFor='account-rpm-input'>{t('请求速率上限（RPM）')}</FieldLabel>
+                            <FieldDescription>{t('每分钟最多发出的请求数（60 秒滑动窗口）；超速时优先切换其他账号，全满后排队等待。')}</FieldDescription>
+                          </div>
+                          <Input id='account-rpm-input' type='number' min={0} max={RPM_MAX} step={1}
+                            value={rpmDraft} onChange={event => setRpmDraft(event.currentTarget.value)} />
+                        </Field>
+                        {Number(rpmDraft) > 0 ? <Field className='acct-dlg-concurrency'>
+                          <div><FieldLabel htmlFor='account-rpm-wait-input'>{t('超速最长等待（秒）')}</FieldLabel>
+                            <FieldDescription>{t('可用账号均达速率上限时的最长排队时长；填 0 表示不等待，直接返回 429。')}</FieldDescription>
+                          </div>
+                          <Input id='account-rpm-wait-input' type='number' min={0} max={RPM_WAIT_MAX} step={1}
+                            value={rpmWaitDraft} onChange={event => setRpmWaitDraft(event.currentTarget.value)} />
+                        </Field> : null}
                       </SettingGroup>
                       <p className='detail acct-dlg-hint'>{concDefault > 0
-                        ? t('0 = 按本家默认 {default}', { default: concDefault }) : t('0 = 不限')}</p>
+                        ? t('并发 0 = 按本家默认 {default}；速率 0 = 不限', { default: concDefault }) : t('0 = 不限')}</p>
                       {uaEditable ? <SettingGroup title={t('请求标识')}>
                         <Field className='acct-dlg-field'>
                           <FieldLabel htmlFor='account-user-agent'>User-Agent</FieldLabel>

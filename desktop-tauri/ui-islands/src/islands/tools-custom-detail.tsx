@@ -10,7 +10,7 @@ import { CustomSkillUploadDialog } from './tools-custom-skill-dialog'
 import { ToolDeleteDialog } from './tools-delete-dialog'
 import {
   customMcpTransportLabel, fetchInstallInfo, formatBytes, patchServer, serviceDisplayDesc,
-  serviceDisplayName, updateCustomSkill, type InstallInfo, type ToolService,
+  serviceDisplayName, updateCustomSkill, type InstallInfo, type ToolInstallScope, type ToolService,
 } from './tools-data'
 
 function copyText(text: string) {
@@ -22,13 +22,17 @@ function copyText(text: string) {
 
 export function CustomToolDetail({
   service,
+  scope = 'server',
   installedCount,
+  installedClients = [],
   onBack,
   onChanged,
   onDeleted,
 }: {
   service: ToolService
+  scope?: ToolInstallScope
   installedCount: number
+  installedClients?: string[]
   onBack: () => void
   onChanged: () => void
   onDeleted: () => void
@@ -261,6 +265,7 @@ export function CustomToolDetail({
 
     {editingMcp && <CustomMcpDialog
       editingId={service.id}
+      scope={scope}
       onClose={() => setEditingMcp(false)}
       onSaved={() => { setReloadTick(n => n + 1); onChanged() }}
     />}
@@ -279,7 +284,9 @@ export function CustomToolDetail({
 
     {deleting && <ToolDeleteDialog
       service={service}
+      scope={scope}
       installedCount={installedCount}
+      installedClients={installedClients}
       onClose={() => setDeleting(false)}
       onDeleted={onDeleted}
     />}

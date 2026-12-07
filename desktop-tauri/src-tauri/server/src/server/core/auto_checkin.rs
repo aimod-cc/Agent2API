@@ -241,6 +241,66 @@ pub fn available_checkin_providers(_store: &AccountStore) -> Vec<String> {
         })
         .collect()
 }
+
+/// 当前实际可用的限时活动提供商（插件已加载且申报了 `has_campaign_rewards`）。
+pub fn available_campaign_providers() -> Vec<String> {
+    crate::server::core::plugin_host::installed_ids()
+        .into_iter()
+        .filter(|id| {
+            crate::server::core::plugin_host::serves_provider(id)
+                && crate::server::core::plugin_host::has_campaign_rewards(id)
+        })
+        .collect()
+}
+
+/// 定时签到计划界面上可选的全部目标：先每日签到，再限时活动（`campaign:<id>`）。
+pub fn available_schedule_targets(store: &AccountStore) -> Vec<String> {
+    let mut list = available_checkin_providers(store);
+    for id in available_campaign_providers() {
+        list.push(checkin_schedules::target::campaign_key(&id));
+    }
+    list
+}
+
+/// 定时签到计划的配置校验白名单：每日签到已知清单 + 限时活动（含已保存但插件暂未加载的项）。
+pub fn known_schedule_targets() -> Vec<String> {
+    let mut list = checkin_providers();
+    for id in available_campaign_providers() {
+        let key = checkin_schedules::target::campaign_key(&id);
+        if !list.iter().any(|known| known == &key) {
+            list.push(key);
+        }
+    }
+    let seen = config::with_raw(|raw| {
+        raw.get(CONFIG_KEY)
+            .and_then(|value| value.get("campaignTargetsSeen"))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    })
+    .unwrap_or_default();
+    for id in seen {
+        let provider = checkin_schedules::target::provider_id(&id);
+        if provider.is_empty() {
+            continue;
+        }
+        if crate::server::core::plugin_host::serves_provider(provider)
+            && !crate::server::core::plugin_host::has_campaign_rewards(provider)
+        {
+            continue;
+        }
+        let key = checkin_schedules::target::campaign_key(provider);
+        if !list.iter().any(|known| known == &key) {
+            list.push(key);
+        }
+    }
+    list
+}
 /// ── 为什么需要一个版本号（而不是读的时候无条件补齐）───────────
 /// 「签到范围」是**每条定时条目自己勾的清单**（`checkin_schedules`）。新加进来的
 /// 家不可能出现在存量条目的清单里，而用户的期望是**默认就在范围内** ——
@@ -315,6 +375,46 @@ pub(crate) fn normalize_providers_with(value: Option<&Value>, known: &[String]) 
         .unwrap_or_default();
     if picked.is_empty() {
         picked = known.to_vec();
+    }
+    if let Some(pos) = picked.iter().position(|id| id == "qoder") {
+        if !picked.contains(&"qoder-intl".to_string()) {
+            picked.insert(pos + 1, "qoder-intl".to_string());
+        }
+    }
+    picked
+}
+
+pub(crate) fn normalize_schedule_targets_with(
+    value: Option<&Value>,
+    known: &[String],
+    default_daily: &[String],
+) -> Vec<String> {
+    let mut picked = value
+        .and_then(Value::as_array)
+        .map(|list| {
+            let mut result: Vec<String> = known
+                .iter()
+                .filter(|id| list.iter().any(|item| item.as_str() == Some(id.as_str())))
+                .cloned()
+                .collect();
+            for item in list.iter().filter_map(Value::as_str) {
+                if !checkin_schedules::target::is_campaign(item)
+                    || result.iter().any(|existing| existing == item)
+                {
+                    continue;
+                }
+                let provider = checkin_schedules::target::provider_id(item);
+                if !provider.is_empty()
+                    && !crate::server::core::plugin_host::serves_provider(provider)
+                {
+                    result.push(item.to_string());
+                }
+            }
+            result
+        })
+        .unwrap_or_default();
+    if picked.is_empty() {
+        picked = default_daily.to_vec();
     }
     if let Some(pos) = picked.iter().position(|id| id == "qoder") {
         if !picked.contains(&"qoder-intl".to_string()) {
@@ -626,7 +726,7 @@ impl AutoCheckin {
                 let Some(list) = value.as_array() else {
                     return Err(AutoCheckinConfigError::new("providers 必须是字符串数组"));
                 };
-                let known = checkin_providers();
+                let known = known_schedule_targets();
                 let picked: Vec<Value> = known
                     .iter()
                     .filter(|id| list.iter().any(|item| item.as_str() == Some(id.as_str())))
@@ -635,11 +735,21 @@ impl AutoCheckin {
                 if picked.is_empty() {
                     let names = known
                         .iter()
-                        .map(|id| provider_label(id))
+                        .map(|id| {
+                            let (kind, provider) = checkin_schedules::target::parse(id);
+                            match kind {
+                                checkin_schedules::target::TargetKind::Daily => {
+                                    provider_label(provider)
+                                }
+                                checkin_schedules::target::TargetKind::Campaign => {
+                                    format!("{}（限时活动）", provider_label(provider))
+                                }
+                            }
+                        })
                         .collect::<Vec<_>>()
                         .join("、");
                     return Err(AutoCheckinConfigError::new(format!(
-                        "至少勾选一家签到提供商（{names}）"
+                        "至少勾选一个签到或活动平台（{names}）"
                     )));
                 }
                 entry.insert("providers".to_string(), Value::Array(picked));

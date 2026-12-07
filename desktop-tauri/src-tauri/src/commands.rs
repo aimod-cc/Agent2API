@@ -68,6 +68,24 @@ pub async fn api_request(request: ApiRequest, connection: Option<String>) -> Res
             )
             .await;
         }
+        if request.path.starts_with("/api/client-agents") {
+            return crate::remote::client_agents::handle(
+                connection.as_deref(),
+                &request.method,
+                &request.path,
+                request.body.as_ref(),
+            )
+            .await;
+        }
+        if request.path.starts_with("/api/client-tools") {
+            return crate::remote::client_tools::handle(
+                connection.as_deref(),
+                &request.method,
+                &request.path,
+                request.body.as_ref(),
+            )
+            .await;
+        }
         if request.path.starts_with("/api/client-collectors")
             || request.path.starts_with("/api/agents/client-local-direct")
         {
@@ -486,6 +504,7 @@ pub async fn start_login(
     provider: Option<String>,
     social_restore: Option<bool>,
     options: Option<Value>,
+    connection: Option<String>,
 ) -> Result<Value, String> {
     login::start_with_options(
         &app,
@@ -494,6 +513,7 @@ pub async fn start_login(
         provider.unwrap_or_default(),
         social_restore.unwrap_or(false),
         options,
+        connection,
     )
     .await
 }
@@ -514,12 +534,14 @@ pub async fn start_autoclaw_oauth_login(
     state: String,
     auth_url: String,
     mode: Option<String>,
+    connection: Option<String>,
 ) -> Result<Value, String> {
     login::start_autoclaw_oauth(
         &app,
         state,
         auth_url,
         &mode.unwrap_or_else(|| "embedded".to_string()),
+        connection,
     )
     .await
 }
@@ -554,8 +576,15 @@ pub async fn login_kuku_sms_verify(
 }
 
 #[tauri::command]
-pub fn login_state(app: AppHandle) -> LoginState {
-    match login::current_login(&app) {
+pub fn login_state(app: AppHandle, connection: Option<String>) -> LoginState {
+    let matches_connection = |active: &crate::state::ActiveLogin| {
+        if crate::remote::remote() {
+            connection.as_deref().is_some_and(|conn| active.connection.as_deref() == Some(conn))
+        } else {
+            active.connection.is_none()
+        }
+    };
+    match login::current_login(&app).filter(matches_connection) {
         Some(active) => LoginState {
             active: true,
             mode: Some(active.mode),
@@ -567,8 +596,12 @@ pub fn login_state(app: AppHandle) -> LoginState {
 }
 
 #[tauri::command]
-pub async fn cancel_login(app: AppHandle, state: Option<String>) -> Result<Value, String> {
-    let canceled = login::cancel(&app, state.as_deref()).await?;
+pub async fn cancel_login(
+    app: AppHandle,
+    state: Option<String>,
+    connection: Option<String>,
+) -> Result<Value, String> {
+    let canceled = login::cancel(&app, state.as_deref(), connection.as_deref()).await?;
     Ok(json!({ "canceled": canceled }))
 }
 
