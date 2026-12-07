@@ -431,6 +431,11 @@ const BRIDGE_JS: &str = r#"
       method: 'POST', path: '/api/models/test', body: payload || {}, apiKey: String(apiKey || ''),
     } }),
     getModelApiKeys: () => call('GET', '/api/model-access/keys'),
+    // 模型行为指纹检测：参考库状态 / 拉取更新 / 生成探针 / 本地比对评分
+    getFingerprintStatus: () => call('GET', '/api/models/fingerprint/status'),
+    refreshFingerprintBank: () => call('POST', '/api/models/fingerprint/refresh', {}),
+    generateFingerprintChallenges: payload => call('POST', '/api/models/fingerprint/challenges', payload || {}),
+    analyzeFingerprint: payload => call('POST', '/api/models/fingerprint/analyze', payload || {}),
 
     // ── 网关 API Key（多把）──
     getKeys: () => call('GET', '/api/keys'),

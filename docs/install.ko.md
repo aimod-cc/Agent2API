@@ -272,7 +272,7 @@ print(resp.choices[0].message.content)
 Nginx 뒤에서 패널이나 게이트웨이를 공개할 때는 `proxy_read_timeout`을 늘리는 것 외에 아래 사항도 함께 확인하세요:
 
 - **패널 실시간 푸시(`/api/panel/events`)에서 버퍼링과 gzip 압축 끄기**: 서버는 15초마다 하트비트를 보내고 `X-Accel-Buffering: no` 및 `Cache-Control: no-cache, no-store, no-transform` 헤더를 반환하지만, Nginx에 `gzip on`이 켜져 있거나 앞단 CDN/프록시가 응답을 버퍼링·압축하면 작은 SSE 청크가 버퍼에 쌓여 프런트엔드가 타임아웃으로 재연결을 반복할 수 있습니다.
-- **`/health`를 그대로 전달하기**: 웹 패널은 `/health`의 JSON 상태를 주기적으로 확인합니다. 프록시가 `/health`를 차단·변조하거나 전달하지 않으면 상단에 서버 연결 끊김 배너가 반복해서 표시됩니다.
+- **`/health`를 그대로 전달하기**: 웹 패널은 `/health`의 JSON 상태를 주기적으로 확인합니다. 프록시가 `/health`를 차단·변조하거나 전달하지 않으면 상단에 서버 연결 끊김 배너가 반복해서 표시됩니다. 포트 분리 배포(`AGENT2API_PANEL_PORT` 설정)에서도 패널 포트가 `/health`를 제공합니다(`3.6.3` 이하 버전은 패널 포트에 `/health`가 마운트되지 않았으므로 구버전에서는 패널 리버스 프록시에서 `location = /health`만 게이트웨이 포트로 전달해야 합니다).
 
 참고 설정:
 

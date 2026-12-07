@@ -139,6 +139,7 @@ pub mod model_meta;
 pub mod model_pricing;
 // 模型测试（模型管理页操作列的「测试」）：挂管理面、走真实转发链路，
 // 只把候选收窄到「这一家 × 这一个账号」并把流量标成测试，见该文件模块头
+pub mod model_fingerprint;
 pub mod model_test;
 pub mod models;
 pub mod notifications;

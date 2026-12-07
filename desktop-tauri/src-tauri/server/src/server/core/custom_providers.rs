@@ -741,6 +741,32 @@ pub fn get(id: &str) -> Option<Value> {
         .cloned()
 }
 
+/// 仅读取计价目录匹配所需的 `(presetKey, baseUrl)`（均已小写去空白），
+/// 避免逐模型计价时克隆整条自定义提供商 JSON（含全部 models / mappings）。
+pub fn pricing_meta(id: &str) -> Option<(String, String)> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let list = shared_list();
+    let item = list
+        .iter()
+        .find(|item| item.get("id").and_then(Value::as_str) == Some(id))?;
+    let preset = item
+        .get("presetKey")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let base_url = item
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    Some((preset, base_url))
+}
+
 /// 这个 id 是不是**已注册的自定义提供商**。
 ///
 /// 判据两条都要满足：以 [`ID_PREFIX`] 开头、且能在存储里找到。只看前缀会让

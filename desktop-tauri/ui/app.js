@@ -43,6 +43,63 @@ function afterFirstPaint(task) {
   }
 }
 
+let initialLoadSettled = false;
+const initialLoadWaiters = new Set();
+
+function markInitialLoadSettled() {
+  if (initialLoadSettled) return;
+  initialLoadSettled = true;
+  for (const fn of [...initialLoadWaiters]) fn();
+  initialLoadWaiters.clear();
+}
+
+/**
+ * 等首屏绘制完成且首轮核心会话（/api/session）落定（或最多等待 maxDelayMs）后再执行。
+ * 本地网关下几乎无额外延迟；远端高延迟链路下避免低优先级请求在启动瞬间与核心数据抢带宽。
+ */
+function afterInitialLoad(task, maxDelayMs = 1200) {
+  afterFirstPaint(() => {
+    if (initialLoadSettled) {
+      window.setTimeout(task, 0);
+      return;
+    }
+    let ran = false;
+    const run = () => {
+      if (ran) return;
+      ran = true;
+      window.clearTimeout(timer);
+      initialLoadWaiters.delete(run);
+      window.setTimeout(task, 0);
+    };
+    const timer = window.setTimeout(run, maxDelayMs);
+    initialLoadWaiters.add(run);
+  });
+}
+
+const PROVIDER_ICONS_CACHE_KEY = 'workbuddy-provider-icons-v1';
+
+function readCachedProviderIcons() {
+  try {
+    const raw = localStorage.getItem(PROVIDER_ICONS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.rev === 'string' && parsed.rev
+      && parsed.icons && typeof parsed.icons === 'object' && !Array.isArray(parsed.icons)) {
+      return { rev: parsed.rev, icons: parsed.icons };
+    }
+  } catch { /* 缓存损坏或存储受限时忽略 */ }
+  return null;
+}
+
+function writeCachedProviderIcons(rev, icons) {
+  if (typeof rev !== 'string' || !rev || !icons || typeof icons !== 'object' || Array.isArray(icons)) return;
+  try {
+    localStorage.setItem(PROVIDER_ICONS_CACHE_KEY, JSON.stringify({ rev, icons }));
+  } catch { /* 存储配额不足时静默降级为仅内存缓存 */ }
+}
+
+let persistedProviderIcons = readCachedProviderIcons();
+
 function formatTime(value) {
   if (!value) return '';
   const date = new Date(value);
@@ -1242,6 +1299,11 @@ function applyAccounts(next, redraw = true) {
   }
   if (next.providerIconsUnchanged !== true && Object.prototype.hasOwnProperty.call(next, 'providerIcons')) {
     nextSidecars.providerIcons = next.providerIcons;
+    if (typeof nextSidecars.providerIconsRev === 'string' && nextSidecars.providerIconsRev
+      && next.providerIcons && typeof next.providerIcons === 'object' && !Array.isArray(next.providerIcons)) {
+      persistedProviderIcons = { rev: nextSidecars.providerIconsRev, icons: next.providerIcons };
+      writeCachedProviderIcons(nextSidecars.providerIconsRev, next.providerIcons);
+    }
     if (state?.providerIcons !== next.providerIcons
       && JSON.stringify(state?.providerIcons) !== JSON.stringify(next.providerIcons)) {
       sidecarChanged = true;
@@ -1292,8 +1354,11 @@ function refresh({ force = true } = {}) {
     do {
       completed = refreshRequested;
       try {
-        const cachedIconsRev = state?.providerIcons && typeof state?.providerIconsRev === 'string' && state.providerIconsRev
-          ? state.providerIconsRev
+        const iconSource = state?.providerIcons && typeof state?.providerIconsRev === 'string' && state.providerIconsRev
+          ? { rev: state.providerIconsRev, icons: state.providerIcons }
+          : persistedProviderIcons;
+        const cachedIconsRev = iconSource?.icons && typeof iconSource.rev === 'string' && iconSource.rev
+          ? iconSource.rev
           : '';
         const rawNext = await api.getState(cachedIconsRev ? { iconsRev: cachedIconsRev } : undefined);
         if (!rawNext || typeof rawNext !== 'object' || !Array.isArray(rawNext.accounts?.accounts)) {
@@ -1301,9 +1366,14 @@ function refresh({ force = true } = {}) {
         }
         if (completed !== refreshRequested) continue;
         const previousState = state;
-        const next = rawNext.providerIconsUnchanged === true && previousState?.providerIcons
-          ? { ...rawNext, providerIcons: previousState.providerIcons }
+        const next = rawNext.providerIconsUnchanged === true && iconSource?.icons
+          ? { ...rawNext, providerIcons: iconSource.icons }
           : rawNext;
+        if (next.providerIconsUnchanged !== true && typeof next.providerIconsRev === 'string' && next.providerIconsRev
+          && next.providerIcons && typeof next.providerIcons === 'object' && !Array.isArray(next.providerIcons)) {
+          persistedProviderIcons = { rev: next.providerIconsRev, icons: next.providerIcons };
+          writeCachedProviderIcons(next.providerIconsRev, next.providerIcons);
+        }
         const previousAccounts = state?.accounts;
         applyAccounts(next.accounts, false);
         const accounts = state.accounts;
@@ -1324,6 +1394,7 @@ function refresh({ force = true } = {}) {
         if (accounts !== previousAccounts) renderAccountsView();
         publishRefreshStatus({ error: '' });
         applied = true;
+        markInitialLoadSettled();
       } catch (error) {
         if (completed !== refreshRequested) continue;
         applied = false;
@@ -1331,11 +1402,13 @@ function refresh({ force = true } = {}) {
         publishRefreshStatus({ error: stateError });
         renderTopbarStatus();
         console.warn('加载状态失败:', stateError);
+        markInitialLoadSettled();
       }
     } while (completed !== refreshRequested);
     return applied;
   }).finally(() => {
     refreshTask = null;
+    markInitialLoadSettled();
     publishRefreshStatus({ pending: false });
   });
   return refreshTask;
@@ -1457,6 +1530,8 @@ window.wbApp = {
   showPage,
   get currentPage() { return currentPage; },
   getState: () => state,
+  getCachedProviderIcons: () => state?.providerIcons || persistedProviderIcons?.icons || null,
+  afterInitialLoad,
   runAccountAction,
   refresh,
   applyAccounts,
@@ -1561,7 +1636,7 @@ refresh();
  * 首次落库（库里还是空的）也在这条路径里完成 —— `syncFromServer` 会把
  * 本机缓存上行，老用户调好的布局无感迁移进库。
  */
-afterFirstPaint(() => { void window.wbSidebarLayout?.syncFromServer?.(); });
+afterInitialLoad(() => { void window.wbSidebarLayout?.syncFromServer?.(); });
 
 /** 首屏问一次后端状态：此时 state 还没回来，侧栏两条状态各自显示
  * 「正在检查…」，拿到结果后立刻变成真值（端口冲突会直接给出失败原因）。
@@ -1593,8 +1668,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // 选项也不能取消，弹窗只是多余的一道坎）。它关系到账号是否为空，保持尽早跑。
   if (!api.target) void window.wbUpgradePanel?.check?.();
   // 以下三项都不影响当前页首帧：更新徽标读的是后端缓存，插件页菜单晚半秒出现
-  // 也不会挡住操作，侧边栏布局是跨设备同步。统一等首屏画完再做。
-  afterFirstPaint(() => {
+  // 也不会挡住操作，侧边栏布局是跨设备同步。统一等首屏核心会话落定后再做。
+  afterInitialLoad(() => {
     void window.wbUpdatePanel?.syncFromCache?.();
     if (api.target) void window.wbClientUpdatePanel?.syncOnStartup?.();
     // 插件申报的页面 → 侧边栏动态菜单。首帧侧边栏先按内置页画出来（不闪空白），

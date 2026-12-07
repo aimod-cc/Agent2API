@@ -32,7 +32,7 @@ import { openPluginDetailsForProvider } from './plugins-navigation'
 import {
   GROUP_LIMIT, MODEL_STATE_OPTIONS, builtinRailCounts,
   closeCapability, closeCustomModel, closeMapping, collapseGroup, customRailItems, directoryReady,
-  expandGroup, getSnapshot, isAllCustomView, openAddCustomProvider, openCustomModel, providerLabelOf,
+  expandGroup, getSnapshot, isAllCustomView, isManageLoadActiveOrDone, openAddCustomProvider, openCustomModel, providerLabelOf,
   refreshAll, refreshModels, registerColumnSettings, removeCustomProvider, render, resolveProvider,
   restoreSavedFilters, pruneForeignTableNodes, rowEnabled, rowKeyOf, selectProvider, setSearch, setSort,
   setSourceFilter, setStateFilter, setVisibilityFilter, setTableEl, visibilityOf, shared, subscribe,
@@ -176,10 +176,10 @@ function ModelsPage() {
     registerColumnSettings()
     syncHead()
     restoreSavedFilters()
-    if (shared().wbApp?.currentPage === 'gateway') {
+    // showPage('gateway') 在首屏恢复和切页时已统一发起 refreshAll()；
+    // 仅在独立挂载/热重载尚未触发加载时补拉，避免首屏重复并发拉取。
+    if (shared().wbApp?.currentPage === 'gateway' && !isManageLoadActiveOrDone()) {
       void refreshAll()
-        .then(() => shared().wbProviders?.refreshCustom?.())
-        .then(() => { render() })
     }
   }, [])
 
@@ -196,10 +196,11 @@ function ModelsPage() {
         exchangeRate: fromView.fx?.rate,
         fx: fromView.fx,
       })
-    } else if (!pricingSettings) {
+    } else if (state.manageSettled && !pricingSettings) {
+      // /api/models/manage 已携带 pricingSettings；仅在旧版远端未返回该字段或加载失败时再兜底拉取。
       void loadPricingSettings().then(res => { if (res) setPricingSettings(res) }).catch(() => {})
     }
-  }, [state.data?.pricingSettings])
+  }, [state.data?.pricingSettings, state.manageSettled])
 
   async function reloadPricingAndManage(): Promise<void> {
     const modelsPanel = (window as unknown as {

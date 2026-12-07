@@ -83,14 +83,21 @@ async fn retired_provider_login() -> Response {
 }
 
 pub fn router(state: ServerState) -> Router {
-    panel_router(state.clone()).merge(gateway_router(state))
+    // 单端口形态下 /health 由 `gateway_router` 统一登记，避免与 `panel_router`
+    // 合并时触发 axum 重复路径 panic；分端口形态下两者各挂一个监听，
+    // `panel_router` 自己带上 /health 供网页面板、远端桌面与手机端探活。
+    panel_router_inner(state.clone(), false).merge(gateway_router(state))
 }
 
-/// 管理面路由：管理界面（静态文件 fallback）+ `/api/*`。
+/// 管理面路由：管理界面（静态文件 fallback）+ `/api/*` + `/health`。
 ///
 /// 分端口形态下它单独监听 `AGENT2API_PANEL_PORT` —— 面板端口可以不暴露
 /// 公网（防火墙 / compose 不映射），管理面就整体留在内网。
 pub fn panel_router(state: ServerState) -> Router {
+    panel_router_inner(state, true)
+}
+
+fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
     // GET /api/session 原本在免鉴权组（「前端首屏在配置 Key 之前也要能读」，
     // 见 session.rs），后来挪进 protected：桌面壳的管理请求由壳自动带第一把
     // Key，不受影响；而 headless/公网形态下它暴露账号昵称、各家健康状态等
@@ -98,7 +105,7 @@ pub fn panel_router(state: ServerState) -> Router {
     //
     // `/api/endpoints`（逆向出的接口清单）随实现搬到提供商插件后已删除：
     // 网关手里不再有那张表，也就没有可展示的东西。
-    let public = Router::new()
+    let mut public = Router::new()
         // 面板登录：调用方此时没有任何凭证，必须挂 public —— 安全由
         // 失败锁定（同 IP 连续 5 次锁 5 分钟）与 bcrypt 校验成本承担
         // （见 api::panel 与 access 的模块头）。未配置管理员的部署
@@ -639,6 +646,11 @@ pub fn panel_router(state: ServerState) -> Router {
         // 结论失败也返回 2xx（上游的错误放在响应体的 status / error 里，
         // 理由见 api::model_test 模块头）
         .route("/api/models/test", post(api::model_test::run_model_test))
+        // 模型行为指纹检测（模型测试弹窗「指纹检测」模式）：参考库状态/更新、探针生成与本地评分
+        .route("/api/models/fingerprint/status", get(api::model_fingerprint::get_status))
+        .route("/api/models/fingerprint/refresh", post(api::model_fingerprint::refresh_bank))
+        .route("/api/models/fingerprint/challenges", post(api::model_fingerprint::generate_challenges))
+        .route("/api/models/fingerprint/analyze", post(api::model_fingerprint::analyze))
         // ── AI 助手（侧边栏「AI 助手」页：对话 + 会话 + 页面内设置抽屉）──
         // 对话那条会**真打上游、消耗额度**（与 /v1/chat/completions、
         // /api/models/test 同一量级），设置那条写配置，三条一起挂 protected。
@@ -1078,6 +1090,10 @@ pub fn panel_router(state: ServerState) -> Router {
         //   ③ 版本号与 `.zcode/release-notes` 更新（安装包名与 asset 命名约定
         //      要与 update 的 pickInstaller 规则相符：带 setup 的 .exe 优先）。
         .layer(middleware::from_fn(require_api_key));
+
+    if include_health {
+        public = public.route("/health", get(api::health::handle));
+    }
 
     // 静态托管：headless 走磁盘 `ui_dir`，桌面形态发布版走随壳内嵌的 `ui_assets`
     // （避免安装包里额外带第二份 `ui/`）。两者都未设置时网关未知路径保持纯 404。
@@ -1879,9 +1895,7 @@ mod body_limit_tests {
 
     const KEY: &str = "sk-body-limit-test";
 
-    /// 一份最小的 `ServerState` 与网关路由（照 `keys_api` / `native_gateway_tests`
-    /// 的写法搭），并注册一把不受限的网关 Key。
-    fn gateway() -> (Router, tempfile::TempDir) {
+    fn test_state() -> (ServerState, tempfile::TempDir) {
         let directory = tempfile::tempdir().expect("创建临时目录失败");
         let db = Db::open(&directory.path().join("agent2api.db")).expect("打开库失败");
         config::init(Some(db.clone()));
@@ -1923,6 +1937,13 @@ mod body_limit_tests {
             upgrade_pending: Arc::new(AtomicBool::new(false)),
             startup_maintenance: Arc::new(AtomicBool::new(false)),
         };
+        (state, directory)
+    }
+
+    /// 一份最小的 `ServerState` 与网关路由（照 `keys_api` / `native_gateway_tests`
+    /// 的写法搭），并注册一把不受限的网关 Key。
+    fn gateway() -> (Router, tempfile::TempDir) {
+        let (state, directory) = test_state();
         (gateway_router(state), directory)
     }
 
@@ -2304,6 +2325,97 @@ mod body_limit_tests {
                     let body = json_body(resp).await;
                     assert_eq!(body["error"]["code"], 404);
                     assert_eq!(body["error"]["status"], "NOT_FOUND");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn split_port_panel_and_combined_routers_serve_health() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::split_port_panel_and_combined_routers_serve_health"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (mut state, directory) = test_state();
+                    // 模拟 headless 分端口托管静态 UI 目录，确保 /health 命中路由而非静态兜底 404。
+                    state.set_ui_dir(directory.path().to_path_buf());
+
+                    let panel = panel_router(state.clone());
+                    let gateway = gateway_router(state.clone());
+                    let combined = router(state);
+
+                    for (label, target) in [("panel", &panel), ("gateway", &gateway), ("combined", &combined)] {
+                        let resp = target
+                            .clone()
+                            .oneshot(
+                                Request::builder()
+                                    .method(Method::GET)
+                                    .uri("/health")
+                                    .body(Body::empty())
+                                    .unwrap(),
+                            )
+                            .await
+                            .unwrap();
+                        assert_eq!(resp.status(), StatusCode::OK, "{label} router GET /health 应返回 200");
+                        assert_eq!(
+                            resp.headers()
+                                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                                .and_then(|value| value.to_str().ok()),
+                            Some("*"),
+                            "{label} router /health 应带无条件 CORS 头"
+                        );
+                        let body = json_body(resp).await;
+                        assert!(
+                            body["status"].is_string(),
+                            "{label} router /health 应返回带字符串 status 的 JSON: {body}"
+                        );
+                    }
+
+                    // 面板端口 OPTIONS /health 应正常走 CORS 预检，POST /health 仍按 404 处理，且不暴露 /v1/models。
+                    let preflight = panel
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::OPTIONS)
+                                .uri("/health")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+                    assert_eq!(
+                        preflight
+                            .headers()
+                            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                            .and_then(|value| value.to_str().ok()),
+                        Some("*")
+                    );
+
+                    let bad_method = panel
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::POST)
+                                .uri("/health")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(bad_method.status(), StatusCode::NOT_FOUND);
+
+                    let gateway_only = panel
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/v1/models")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(gateway_only.status(), StatusCode::NOT_FOUND);
                 });
             },
         );

@@ -286,7 +286,7 @@ print(resp.choices[0].message.content)
 若通过 Nginx 暴露面板或网关，除调大 `proxy_read_timeout` 外，还需注意：
 
 - **面板实时推送（`/api/panel/events`）必须关闭缓冲与 gzip 压缩**：服务端每 15 秒发送一次心跳并已下发 `X-Accel-Buffering: no` 与 `Cache-Control: no-cache, no-store, no-transform`，但若 Nginx 启用了 `gzip on`（或前置 CDN/反代启用了响应缓冲与压缩），小块事件流仍会被攒在缓冲区里，导致前端超时反复重连。
-- **保持 `/health` 原样转发**：面板会定期探测 `/health` 返回的 JSON 状态；若反代拦截、改写或未转发 `/health`，顶部会反复提示「未连接上服务器」。
+- **保持 `/health` 原样转发**：面板会定期探测 `/health` 返回的 JSON 状态；若反代拦截、改写或未转发 `/health`，顶部会反复提示「未连接上服务器」。拆端口部署（设置 `AGENT2API_PANEL_PORT`）时，面板端口同样提供 `/health`（`3.6.3` 及更早版本未在面板端口挂载该路径，需在面板反代中将 `location = /health` 单独转发至网关端口）。
 
 参考配置：
 

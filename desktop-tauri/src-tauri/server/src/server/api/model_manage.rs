@@ -55,7 +55,9 @@ fn text_field(object: &serde_json::Map<String, Value>, key: &str) -> String {
 /// 上游模型 id 是否存在于当前清单（忽略大小写）
 /// GET /api/models/manage
 pub async fn get_manage(State(state): State<ServerState>) -> Response {
-    ok_json(catalog::manage_view(state.store()))
+    ok_json(crate::server::core::blocking::in_place(|| {
+        catalog::manage_view(state.store())
+    }))
 }
 
 /// POST /api/models/state

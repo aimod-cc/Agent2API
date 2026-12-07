@@ -1355,6 +1355,26 @@ pub fn shim_js() -> &'static str {
           headers: { 'Accept': 'application/json' },
           signal: controller ? controller.signal : undefined,
         });
+        if (resp.status === 404) {
+          // 兼容拆端口部署的旧版服务端或未转发 /health 的反代：回退探同源免鉴权面板状态端点
+          var fallback = await fetch('/api/panel/status', {
+            cache: 'no-store',
+            headers: { 'Accept': 'application/json' },
+            signal: controller ? controller.signal : undefined,
+          });
+          if (!fallback.ok) {
+            emitNetworkStatus(false, 'HTTP ' + fallback.status);
+            return { ready: false, phase: 'offline', port: null, portFromEnv: false, failure: null };
+          }
+          var fallbackPayload = await fallback.json().catch(function () { return null; });
+          var panelData = fallbackPayload && fallbackPayload.success === true ? fallbackPayload.data : null;
+          if (!panelData || typeof panelData.registered !== 'boolean') {
+            emitNetworkStatus(false, '健康检查响应异常');
+            return { ready: false, phase: 'offline', port: null, portFromEnv: false, failure: null };
+          }
+          emitNetworkStatus(true);
+          return { ready: true, phase: 'ready', port: null, portFromEnv: false, failure: null };
+        }
         if (!resp.ok) {
           emitNetworkStatus(false, 'HTTP ' + resp.status);
           return { ready: false, phase: 'offline', port: null, portFromEnv: false, failure: null };
@@ -2065,6 +2085,11 @@ pub fn shim_js() -> &'static str {
     // 结论失败也返回 2xx —— 上游的错误在返回值的 status / error 里
     testModel: function (payload, selectedKey) { return httpCall('POST', '/api/models/test', payload || {}, false, String(selectedKey || '')); },
     getModelApiKeys: function () { return call('GET', '/api/model-access/keys'); },
+    // 模型行为指纹检测：参考库状态 / 拉取更新 / 生成探针 / 本地比对评分
+    getFingerprintStatus: function () { return call('GET', '/api/models/fingerprint/status'); },
+    refreshFingerprintBank: function () { return call('POST', '/api/models/fingerprint/refresh', {}); },
+    generateFingerprintChallenges: function (payload) { return call('POST', '/api/models/fingerprint/challenges', payload || {}); },
+    analyzeFingerprint: function (payload) { return call('POST', '/api/models/fingerprint/analyze', payload || {}); },
 
     // ── 网关 API Key（多把）──
     getKeys: function () { return call('GET', '/api/keys'); },

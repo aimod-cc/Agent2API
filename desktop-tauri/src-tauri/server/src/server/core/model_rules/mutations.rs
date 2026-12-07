@@ -147,7 +147,9 @@ pub fn add_mapping(
             ));
         }
         for owner in &owners {
-            if (creating || enabled == Some(true))
+            if (creating
+                || enabled == Some(true)
+                || (existing.is_none() && alias.eq_ignore_ascii_case(target)))
                 && catalog.target(rules, owner, target).is_none()
                 && (creating
                     || crate::server::core::providers::catalog::entry_id_in_manifest(
@@ -351,4 +353,97 @@ pub fn set_capabilities(
         }
         Ok(rules.clone())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::db::Db;
+
+    fn init_isolated_db() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let db = Db::open(&dir.path().join("agent2api.db")).expect("打开库失败");
+        config::init(Some(db));
+        dir
+    }
+
+    #[test]
+    fn toggle_default_and_custom_mappings_with_create_false() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::toggle_default_and_custom_mappings_with_create_false"
+            ),
+            || {
+                let _dir = init_isolated_db();
+                let provider = "workbuddy";
+                let model = "claude-sonnet-4.5";
+                let prefixed = "wb/claude-sonnet-4.5";
+
+                add_custom(provider, model).expect("登记测试模型失败");
+                add_mapping(prefixed, model, Some(provider), Some(Some("high")), None, None)
+                    .expect("新增带前缀映射失败");
+
+                // 禁用默认无前缀映射（alias == target）：默认绑定关闭，前缀映射保持启用
+                let rules =
+                    add_mapping(model, model, Some(provider), None, Some(false), Some(false))
+                        .expect("禁用默认映射失败");
+                assert!(!rules.default_enabled(provider, model));
+                assert!(rules
+                    .binding(provider, prefixed, model)
+                    .is_some_and(|m| m.enabled));
+
+                // 禁用再启用自定义映射：保持已绑定的思考等级不变
+                let rules =
+                    add_mapping(prefixed, model, Some(provider), None, Some(false), Some(false))
+                        .expect("禁用自定义映射失败");
+                let disabled_alias = rules
+                    .binding(provider, prefixed, model)
+                    .expect("前缀映射应存在");
+                assert!(!disabled_alias.enabled);
+                assert_eq!(disabled_alias.reasoning.as_deref(), Some("high"));
+
+                let rules =
+                    add_mapping(prefixed, model, Some(provider), None, Some(true), Some(false))
+                        .expect("重新启用自定义映射失败");
+                let enabled_alias = rules
+                    .binding(provider, prefixed, model)
+                    .expect("前缀映射应存在");
+                assert!(enabled_alias.enabled);
+                assert_eq!(enabled_alias.reasoning.as_deref(), Some("high"));
+
+                // 重新启用默认无前缀映射
+                let rules =
+                    add_mapping(model, model, Some(provider), None, Some(true), Some(false))
+                        .expect("重新启用默认映射失败");
+                assert!(rules.default_enabled(provider, model));
+
+                // create=false 切换不存在的自定义映射或不存在的模型默认映射都应返回 404
+                let missing_alias = add_mapping(
+                    "wb/missing",
+                    model,
+                    Some(provider),
+                    None,
+                    Some(false),
+                    Some(false),
+                )
+                .expect_err("不存在的映射应报错");
+                assert_eq!(missing_alias.status_code, 404);
+
+                let missing_default = add_mapping(
+                    "no-such-model",
+                    "no-such-model",
+                    Some(provider),
+                    None,
+                    Some(false),
+                    Some(false),
+                )
+                .expect_err("不存在的模型默认映射应报错");
+                assert_eq!(missing_default.status_code, 404);
+                assert!(super::super::current()
+                    .binding(provider, "no-such-model", "no-such-model")
+                    .is_none());
+            },
+        );
+    }
 }

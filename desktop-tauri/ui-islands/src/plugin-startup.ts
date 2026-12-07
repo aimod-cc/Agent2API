@@ -11,7 +11,7 @@ function start() {
   if (stop || !app()) return
   stop = startPluginStartupPolling({
     read: signal => callJson('GET', '/api/plugins/startup', undefined, signal),
-    refresh: () => app()?.refresh() ?? Promise.resolve(),
+    refresh: options => app()?.refresh(options) ?? Promise.resolve(),
     session: () => app()?.getState()?.pluginStartup,
   })
 }

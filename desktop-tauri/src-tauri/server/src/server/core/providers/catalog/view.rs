@@ -1,6 +1,6 @@
 //! 模型的管理视图和对外视图。所有对外出口使用相同的开启绑定集合。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
@@ -11,8 +11,8 @@ use crate::server::core::model_meta;
 use crate::server::core::model_rules;
 use crate::server::core::models::{list_item, list_response_from, model_id, suggest_from};
 
-use super::routing::{builtin_target, entry_id_in_manifest};
-use super::{active_manifests, aggregate_source, managed_manifests, manifest_for_provider, refresh_meta_for_provider};
+use super::routing::{builtin_target, entry_id_in_manifest, providers_for_model_with};
+use super::{active_manifests, aggregate_source, all_provider_ids, managed_manifests, manifest_for_provider, refresh_meta_for_provider};
 
 /// 一家会对外广告哪些名字：清单里原生的上游 id + **已启用**的映射别名。
 ///
@@ -204,6 +204,7 @@ pub fn models_by_provider(store: &AccountStore) -> Value {
 #[allow(clippy::too_many_arguments)]
 fn push_managed_model(
     rules: &model_rules::ModelRules,
+    mappings_by_target: &HashMap<String, Vec<usize>>,
     pricing: &crate::server::core::model_pricing::ModelPricingSettings,
     now_ms: i64,
     models: &mut Vec<Value>,
@@ -231,21 +232,24 @@ fn push_managed_model(
         "isDefault": true, "dangling": false, "carried": true,
     }));
     let mut aliases = Vec::new();
-    for (index, mapping) in rules.mappings.iter().enumerate() {
-        if !mapping.target.eq_ignore_ascii_case(&id)
-            || !mapping.provider.as_deref().map_or(true, |owner| owner.eq_ignore_ascii_case(provider))
-        { continue; }
-        attached.insert(index);
-        if mapping.alias.eq_ignore_ascii_case(&id)
-            || aliases.iter().any(|alias: &String| alias.eq_ignore_ascii_case(&mapping.alias))
-        { continue; }
-        let Some(effective) = rules.binding(provider, &mapping.alias, &id) else { continue };
-        aliases.push(mapping.alias.clone());
-        mappings.push(json!({
-            "alias": effective.alias, "target": id, "provider": provider,
-            "enabled": rules.binding_enabled(provider, &effective.alias, &id, manifest), "reasoning": effective.reasoning,
-            "isDefault": false, "dangling": false, "carried": true,
-        }));
+    if let Some(indices) = mappings_by_target.get(&id.to_ascii_lowercase()) {
+        for &index in indices {
+            let mapping = &rules.mappings[index];
+            if !mapping.provider.as_deref().map_or(true, |owner| owner.eq_ignore_ascii_case(provider)) {
+                continue;
+            }
+            attached.insert(index);
+            if mapping.alias.eq_ignore_ascii_case(&id)
+                || aliases.iter().any(|alias: &String| alias.eq_ignore_ascii_case(&mapping.alias))
+            { continue; }
+            let Some(effective) = rules.binding(provider, &mapping.alias, &id) else { continue };
+            aliases.push(mapping.alias.clone());
+            mappings.push(json!({
+                "alias": effective.alias, "target": id, "provider": provider,
+                "enabled": rules.binding_enabled(provider, &effective.alias, &id, manifest), "reasoning": effective.reasoning,
+                "isDefault": false, "dangling": false, "carried": true,
+            }));
+        }
     }
     let source = if item.get("_manualModel").and_then(Value::as_bool) == Some(true) {
         "manual"
@@ -360,14 +364,21 @@ pub fn manage_view(store: &AccountStore) -> Value {
     // 是「清单的可视检查」，同 id 画出两行会连带下面那条默认映射也重复一条。
     // 这一层独立于源头：不管哪家目录出了脏数据，这里只认第一次出现的那条。
     let mut claimed: HashSet<(String, String)> = HashSet::new();
-    // 本视图里**真正出现了的家**（= 有可用账号的家）。悬空映射的归属家不在这份名单里
-    // 时就不列它 —— 页面上根本没有这一家（左栏也不会有它），把它名下的映射列出来
-    // 只会多出一批用户在这儿无从下手的条目（要管那家得先去账号页把它加回来）。
-    let mut managed_providers = HashSet::new();
+    // 按 target 小写预建映射索引，避免每个模型都线性扫描整份 mappings 表。
+    let mut mappings_by_target: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, mapping) in rules.mappings.iter().enumerate() {
+        mappings_by_target
+            .entry(mapping.target.to_ascii_lowercase())
+            .or_default()
+            .push(index);
+    }
+    // 本视图里**真正出现了的家**（= 有可用账号的家）及其已构建的清单。悬空映射复用这份清单，
+    // 不再在循环里反复调用 `manifest_for_provider`。
+    let mut managed_manifests_map: HashMap<String, Vec<Value>> = HashMap::new();
     let pricing = crate::server::core::model_pricing::settings();
     let now_ms = crate::server::logging::now_ms();
     for (provider, mut manifest) in managed_manifests(store) {
-        managed_providers.insert(provider.to_lowercase());
+        let provider_lower = provider.to_lowercase();
         manifest.sort_by_key(|item| !rules.default_enabled(&provider, &model_id(item)));
         let (remote, refreshed_at) = refresh_meta_for_provider(&provider);
         let source = if remote { "remote" } else { "builtin" };
@@ -383,28 +394,53 @@ pub fn manage_view(store: &AccountStore) -> Value {
         }));
         for item in manifest.iter().cloned() {
             push_managed_model(
-                &rules, &pricing, now_ms, &mut models, &mut mappings, &mut attached, &mut claimed,
+                &rules, &mappings_by_target, &pricing, now_ms, &mut models, &mut mappings, &mut attached, &mut claimed,
                 &provider, source, refreshed_at, &manifest, item,
             );
         }
+        managed_manifests_map.insert(provider_lower, manifest);
     }
+    // 仅在真的存在「无归属家的旧版全局悬空映射」时懒构建一次全量提供商清单，并复用到所有全局悬空映射。
+    let mut all_provider_manifests: Option<Vec<(String, Vec<Value>)>> = None;
+    let mut custom_providers_cache: Option<std::sync::Arc<Vec<Value>>> = None;
     for (index, mapping) in rules.mappings.iter().enumerate() {
         if attached.contains(&index) { continue; }
-        // 归属的家不在本视图里就跳过（见 `managed_providers` 的说明）。旧版全局
+        // 归属的家不在本视图里就跳过（见 `managed_manifests_map` 的说明）。旧版全局
         // 条目（provider 缺失）不属于任何一家，不受这条约束 —— 它是「对所有家生效」
         // 的遗留形态，没有「哪一家没出现」这回事。
-        if let Some(provider) = mapping.provider.as_deref() {
-            if !managed_providers.contains(&provider.to_lowercase()) {
-                continue;
-            }
-        }
-        let carried = match mapping.provider.as_deref() {
-            Some(provider) => entry_id_in_manifest(&manifest_for_provider(provider), &mapping.target).is_some(),
-            None => !super::providers_for_model(&mapping.target).is_empty(),
+        let owner_manifest = match mapping.provider.as_deref() {
+            Some(provider) => match managed_manifests_map.get(&provider.to_lowercase()) {
+                Some(manifest) => Some((provider, manifest.as_slice())),
+                None => continue,
+            },
+            None => None,
         };
-        let enabled = mapping.provider.as_deref().map_or(mapping.enabled, |provider| {
-            rules.binding_enabled(provider, &mapping.alias, &mapping.target, &manifest_for_provider(provider))
-        });
+        let carried = match owner_manifest {
+            Some((_, manifest)) => entry_id_in_manifest(manifest, &mapping.target).is_some(),
+            None => {
+                let manifests = all_provider_manifests.get_or_insert_with(|| {
+                    all_provider_ids()
+                        .into_iter()
+                        .map(|provider| {
+                            let manifest = managed_manifests_map
+                                .get(&provider.to_lowercase())
+                                .cloned()
+                                .unwrap_or_else(|| manifest_for_provider(&provider));
+                            (provider, manifest)
+                        })
+                        .collect()
+                });
+                let custom_list = custom_providers_cache
+                    .get_or_insert_with(crate::server::core::custom_providers::shared_list);
+                !providers_for_model_with(&rules, manifests, custom_list, &mapping.target).is_empty()
+            }
+        };
+        let enabled = match owner_manifest {
+            Some((provider, manifest)) => {
+                rules.binding_enabled(provider, &mapping.alias, &mapping.target, manifest)
+            }
+            None => mapping.enabled,
+        };
         mappings.push(json!({
             "alias": mapping.alias, "target": mapping.target, "provider": mapping.provider,
             "enabled": enabled, "reasoning": mapping.reasoning,

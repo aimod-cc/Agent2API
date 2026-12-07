@@ -16,6 +16,8 @@ pub(super) fn client() -> Result<&'static Client, String> {
             Client::builder()
                 .no_proxy()
                 .gzip(true)
+                .http2_adaptive_window(true)
+                .tcp_keepalive(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
                 .connect_timeout(Duration::from_secs(8))
                 .build()

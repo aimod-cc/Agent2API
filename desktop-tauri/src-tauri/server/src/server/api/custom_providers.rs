@@ -151,12 +151,15 @@ fn body_object(body: &Bytes) -> Result<serde_json::Map<String, Value>, Response>
 
 /// 列出全部自定义提供商（按 createdAt 升序，排序在存储层保证）。
 pub async fn get_custom_providers(State(_state): State<ServerState>) -> Response {
-    let pricing = model_pricing::settings();
-    let now_ms = logging::now_ms();
-    let mut providers = custom_providers::list();
-    for provider in &mut providers {
-        enrich_provider_with(provider, &pricing, now_ms);
-    }
+    let providers = crate::server::core::blocking::in_place(|| {
+        let pricing = model_pricing::settings();
+        let now_ms = logging::now_ms();
+        let mut providers = custom_providers::list();
+        for provider in &mut providers {
+            enrich_provider_with(provider, &pricing, now_ms);
+        }
+        providers
+    });
     ok_json(json!({ "providers": providers }))
 }
 

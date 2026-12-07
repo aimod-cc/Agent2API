@@ -103,6 +103,7 @@ pub mod debug_traffic;
 pub mod degrade;
 pub mod egress;
 pub mod endpoints;
+pub mod fingerprint;
 pub mod growth_scheduler;
 pub mod import_ccswitch;
 pub mod import_zcode_switch;

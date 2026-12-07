@@ -22,9 +22,19 @@ function RequiredUpdate() {
   useEffect(() => {
     let disposed = false
     const load = () => { void callJson<PolicyResult>('GET', '/api/update/policy').then(result => { if (!disposed) setPolicy(result) }).catch(() => {}) }
-    load()
+    const wbApp = (window as unknown as { wbApp?: { afterInitialLoad?: (task: () => void, maxDelayMs?: number) => void } }).wbApp
+    let initialTimer: ReturnType<typeof setTimeout> | undefined
+    if (wbApp?.afterInitialLoad) {
+      wbApp.afterInitialLoad(() => { if (!disposed) load() }, 1000)
+    } else {
+      initialTimer = setTimeout(() => { if (!disposed) load() }, 800)
+    }
     const timer = setInterval(load, 60_000)
-    return () => { disposed = true; clearInterval(timer) }
+    return () => {
+      disposed = true
+      if (initialTimer) clearTimeout(initialTimer)
+      clearInterval(timer)
+    }
   }, [])
   const required = policy?.forceUpdate
   const active = required?.required === true

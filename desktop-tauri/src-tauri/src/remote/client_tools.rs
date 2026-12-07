@@ -65,10 +65,6 @@ fn outcomes_json(outcomes: Vec<InstallOutcome>) -> Value {
     })
 }
 
-fn looks_like_not_found(error: &str) -> bool {
-    error.contains("HTTP 404") || error.contains("404") || error.contains("接口不存在")
-}
-
 fn encode_segment(raw: &str) -> String {
     url::form_urlencoded::byte_serialize(raw.as_bytes()).collect()
 }
@@ -154,7 +150,7 @@ async fn fetch_remote_custom_mcp_spec(
             serde_json::from_value::<CustomMcpInstallSpec>(spec_val)
                 .map_err(|error| format!("解析远程自定义 MCP 配置失败：{error}"))
         }
-        Err(error) if looks_like_not_found(&error) => {
+        Err(error) if client_agents::looks_like_not_found(&error) => {
             // 兼容旧版远端服务器：无加密头/环境变量时可直接从详情回退构建。
             let detail_path = format!("/api/tools/custom-mcps/{}", encode_segment(service));
             let data = transport::request(conn, "GET", &detail_path, None, None, false).await?;
@@ -245,7 +241,7 @@ async fn fetch_remote_custom_skill_package(
             }
             Ok((slug, version, out))
         }
-        Err(error) if looks_like_not_found(&error) => {
+        Err(error) if client_agents::looks_like_not_found(&error) => {
             // 兼容旧版远端服务器：单文件 Markdown Skill 可从 install-info 回退获取。
             let info_path = format!("/api/tools/install-info?service={}", encode_segment(service));
             let info = transport::request(conn, "GET", &info_path, None, None, false).await?;

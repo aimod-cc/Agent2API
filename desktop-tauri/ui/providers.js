@@ -89,6 +89,8 @@
 
   /** 进行中的列表请求：并发调用合并成一次（与上面 fetchProviders 同一口径） */
   let customInflight = null;
+  /** 是否已成功拉回过至少一次自定义提供商目录（供模型管理页区分「尚未拉完」与「确实已删」） */
+  let customLoaded = false;
   /** 最近一次 GET /api/custom-providers 的列表（后端按 createdAt 升序） */
   let customItems = [];
   let customRevisions = new Map();
@@ -154,6 +156,7 @@
           const incoming = (Array.isArray(data?.providers) ? data.providers : []).filter(item => !changedIds.has(item?.id));
           const before = [...customNames.entries()];
           absorbCustomProviders([...incoming, ...updated].sort((left, right) => Number(left.createdAt || 0) - Number(right.createdAt || 0)));
+          customLoaded = true;
           const changed = before.length !== customNames.size
             || before.some(([id, name]) => customNames.get(id) !== name);
           // 账号数据还没就绪（首次 refresh 未返回）时不补重绘：那会把列表容器里
@@ -242,11 +245,16 @@
     }
   }
 
-  // 自定义提供商目录只用于把 custom id 换成展示名，不影响首屏骨架。等首屏
-  // 画完再拉（与 app.js 的 afterFirstPaint 同一取向）：启动时少一发请求，
+  // 自定义提供商目录只用于把 custom id 换成展示名，不影响首屏骨架。等首屏核心数据
+  // 落定后再拉（模型管理页自己会立即调 refreshCustom，若已拉过或在途这里直接跳过），
   // 失败静默（console.warn），下一次 refreshCustom（添加 / 删除后）或重启会再试。
-  const startCustomCatalog = () => { void fetchCustomProviders(); };
-  if (typeof requestAnimationFrame === 'function') {
+  const startCustomCatalog = () => {
+    if (customLoaded || customInflight) return;
+    void fetchCustomProviders();
+  };
+  if (window.wbApp?.afterInitialLoad) {
+    window.wbApp.afterInitialLoad(startCustomCatalog);
+  } else if (typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(startCustomCatalog, 0)));
   } else {
     setTimeout(startCustomCatalog, 120);
@@ -259,6 +267,7 @@
     // 自定义提供商目录（custom- 前缀）：列表缓存、刷新与通用管理 API 调用。
     // 添加 / 编辑表单与账号页的管理弹窗都从这里取数，保证同一份目录只有一处实现
     customList,
+    isCustomLoaded: () => customLoaded,
     absorbCustom,
     refreshCustom,
     customRequest,

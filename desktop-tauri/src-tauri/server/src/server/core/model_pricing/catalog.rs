@@ -454,21 +454,9 @@ fn custom_provider_catalog_aliases(provider_id: &str) -> Vec<&'static str> {
     if !trimmed.starts_with(crate::server::core::custom_providers::ID_PREFIX) {
         return vec![];
     }
-    let Some(custom) = crate::server::core::custom_providers::get(trimmed) else {
+    let Some((preset, base_url)) = crate::server::core::custom_providers::pricing_meta(trimmed) else {
         return vec![];
     };
-    let preset = custom
-        .get("presetKey")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    let base_url = custom
-        .get("baseUrl")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
     match preset.as_str() {
         "openai" => return vec!["openai"],
         "anthropic" => return vec!["anthropic"],
@@ -778,14 +766,31 @@ mod tests {
     }
 }
 
-/// 列出可作为「参考模型」的已定价模型清单，供前端选择器联想。
-pub fn reference_model_suggestions() -> Vec<String> {
-    let mut set = std::collections::BTreeSet::new();
+/// 列出可作为「参考模型」的已定价模型清单，供前端选择器联想（按快照版本号缓存，避免每次请求全量重扫）。
+pub fn reference_model_suggestions() -> Arc<Vec<String>> {
+    static CACHE: OnceLock<std::sync::Mutex<(u64, Arc<Vec<String>>)>> = OnceLock::new();
     let snap = snapshot::snapshot();
+    let rev = snap.revision();
+    let lock = CACHE.get_or_init(|| std::sync::Mutex::new((0, Arc::new(Vec::new()))));
+    if let Ok(guard) = lock.lock() {
+        if guard.0 == rev {
+            return Arc::clone(&guard.1);
+        }
+    }
+    let mut set = std::collections::BTreeSet::new();
     for record in snap.all_records() {
         if record.cost.as_ref().is_some_and(|p| !p.is_zero()) {
             set.insert(bare_id(&record.canonical));
         }
     }
-    set.into_iter().collect()
+    let built = Arc::new(set.into_iter().collect::<Vec<_>>());
+    let mut guard = match lock.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard.0 == rev {
+        return Arc::clone(&guard.1);
+    }
+    *guard = (rev, Arc::clone(&built));
+    built
 }

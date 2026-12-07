@@ -78,10 +78,25 @@ pub fn providers_for_model(model: &str) -> Vec<String> {
             (provider, manifest)
         })
         .collect();
+    let custom_list = custom_providers::shared_list();
+    providers_for_model_with(&rules, &manifests, &custom_list, model)
+}
+
+/// 复用已构建好的内置清单与自定义提供商快照执行同口径查询，避免在批量循环中重复构建所有提供商清单。
+pub(super) fn providers_for_model_with(
+    rules: &model_rules::ModelRules,
+    manifests: &[(String, Vec<Value>)],
+    custom_list: &[Value],
+    model: &str,
+) -> Vec<String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Vec::new();
+    }
     let exact = manifests.iter().any(|(_, items)| {
         items.iter().any(|item| model_id(item).eq_ignore_ascii_case(model))
     });
-    let mut result: Vec<_> = manifests.into_iter().filter(|(provider, items)| {
+    let mut result: Vec<_> = manifests.iter().filter(|(provider, items)| {
         let declared = if exact {
             items.iter().any(|item| model_id(item).eq_ignore_ascii_case(model))
         } else {
@@ -93,8 +108,8 @@ pub fn providers_for_model(model: &str) -> Vec<String> {
                 && entry_id_in_manifest(items, &mapping.target).is_some()
         });
         declared || mapped
-    }).map(|(provider, _)| provider).collect();
-    result.extend(custom_providers::list().into_iter().filter_map(|provider| {
+    }).map(|(provider, _)| provider.clone()).collect();
+    result.extend(custom_list.iter().filter_map(|provider| {
         let models = provider.get("models")?.as_array()?;
         let declared = models.iter().any(|entry| model_id(entry).eq_ignore_ascii_case(model));
         let mapped = provider

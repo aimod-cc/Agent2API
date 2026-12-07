@@ -83,7 +83,14 @@ type Bridge = {
   getModelManage?: () => Promise<unknown>
   getState?: () => Promise<unknown>
   setModelState?: (payload: Record<string, unknown>) => Promise<unknown>
-  addModelMapping?: (alias: string, target: string, provider: string, reasoning?: string, enabled?: boolean) => Promise<unknown>
+  addModelMapping?: (
+    alias: string,
+    target: string,
+    provider: string,
+    reasoning?: string,
+    enabled?: boolean,
+    create?: boolean,
+  ) => Promise<unknown>
   removeModelMapping?: (alias: string, target: string, provider: string) => Promise<unknown>
   setModelCapabilities?: (provider: string, id: string, capabilities: Record<string, unknown>) => Promise<unknown>
   testModel?: (payload: Record<string, unknown>, apiKey: string) => Promise<unknown>
@@ -159,7 +166,7 @@ type CustomSourceModule = {
     id: string,
     alias: string,
     target: string,
-    patch?: { enabled?: boolean; reasoning?: string },
+    patch?: { enabled?: boolean; reasoning?: string; create?: boolean },
   ) => Promise<void>
   /** 删除一条映射（默认绑定不可删 —— 与内置家同口径） */
   removeMapping: (id: string, alias: string, target: string) => Promise<void>
@@ -193,7 +200,7 @@ async function customBinding(
   provider: string,
   alias: string,
   target: string,
-  patch: { enabled?: boolean; reasoning?: string },
+  patch: { enabled?: boolean; reasoning?: string; create?: boolean },
 ): Promise<void> {
   await customWriter().setBinding(provider, alias, target, patch)
 }
@@ -367,12 +374,14 @@ const setModelEnabled: AssistantTool = {
 
 /** 4 · 设置模型映射 ID（改动）—— 两类用法的公共入口：
  *   「同名合并」（多家各挂同一个新名字）与「前缀区分」（各家挂各自前缀的名字），
- *   都只是同一批 alias 的两组参数。 */
+ *   并支持启停已有映射及默认无前缀绑定（alias == id）。 */
+const MAPPING_ACTIONS = ['add', 'remove', 'enable', 'disable'] as const
+
 const setModelMapping: AssistantTool = {
   id: 'set_model_mapping',
   label: t('设置模型映射 ID'),
   kind: 'write',
-  desc: '给模型新增或删除映射名（对外名）。同一对外名可以在多个提供商各挂一条：下游用同一个名字请求，网关按账号优先级主备切换；也可以给不同家的同名模型各加前缀（如 ca/claude-sonnet-4.5）来精确指定某一家。一次可以改多条。删掉的映射名只是不再对外可用，不删任何模型。内置家与自定义提供商（custom- 前缀）都支持。',
+  desc: '给模型新增、删除、启用或禁用映射名（对外名）。同一对外名可以在多个提供商各挂一条：下游用同一个名字请求，网关按账号优先级主备切换；也可以给不同家的同名模型各加前缀（如 ca/claude-sonnet-4.5）来精确指定某一家。原始 ID 的默认映射（alias 与 id 相同，list_models 中 isDefault=true）不可删除，需要关闭时请用 action="disable"，重新打开时用 action="enable"；其它已有映射也可用 enable / disable 切换开关。一次可以改多条（可同批新增前缀映射并禁用默认映射）。内置家与自定义提供商（custom- 前缀）都支持。',
   params: {
     type: 'object',
     properties: {
@@ -384,8 +393,12 @@ const setModelMapping: AssistantTool = {
           properties: {
             provider: { type: 'string', description: '提供商 id' },
             id: { type: 'string', description: '上游模型 ID' },
-            alias: { type: 'string', description: '要新增 / 删除的映射名（对外名）' },
-            action: { type: 'string', enum: ['add', 'remove'], description: 'add = 新增映射，remove = 删除映射' },
+            alias: { type: 'string', description: '要新增 / 删除 / 启用 / 禁用的映射名（对外名）；开关默认无前缀映射时填与 id 相同的值' },
+            action: {
+              type: 'string',
+              enum: [...MAPPING_ACTIONS],
+              description: 'add = 新增映射，remove = 删除映射（默认映射不可删），enable = 启用已有映射或默认映射，disable = 禁用已有映射或默认映射',
+            },
           },
           required: ['provider', 'id', 'alias', 'action'],
         },
@@ -395,23 +408,41 @@ const setModelMapping: AssistantTool = {
   },
   plan: args => {
     const items = list(args.items)
-    const adds = items.filter(item => str(item.action) !== 'remove').length
-    const removes = items.length - adds
+    let adds = 0
+    let removes = 0
+    let enables = 0
+    let disables = 0
+    for (const item of items) {
+      const action = str(item.action)
+      if (action === 'add') adds += 1
+      else if (action === 'remove') removes += 1
+      else if (action === 'enable') enables += 1
+      else if (action === 'disable') disables += 1
+    }
     const parts: string[] = []
     if (adds) parts.push(t('新增 {n} 条', { n: adds }))
     if (removes) parts.push(t('删除 {n} 条', { n: removes }))
+    if (enables) parts.push(t('启用 {n} 条', { n: enables }))
+    if (disables) parts.push(t('禁用 {n} 条', { n: disables }))
+    const actionLabel = (action: string) => {
+      if (action === 'add') return t('新增')
+      if (action === 'remove') return t('删除')
+      if (action === 'enable') return t('启用')
+      if (action === 'disable') return t('禁用')
+      return action || '—'
+    }
     return {
-      lead: t('将改动 {n} 条映射（{parts}）：', { n: items.length, parts: parts.join('、') }),
+      lead: t('将改动 {n} 条映射（{parts}）：', { n: items.length, parts: parts.join('、') || '—' }),
       table: {
         head: [t('提供商'), t('上游模型'), t('操作'), t('映射名')],
         rows: items.map(item => [
           str(item.provider),
           str(item.id),
-          str(item.action) === 'remove' ? t('删除') : t('新增'),
+          actionLabel(str(item.action)),
           str(item.alias),
         ]),
       },
-      note: t('只改映射名，不动上游模型 ID；映射立即生效（新对话即可用）。'),
+      note: t('只改映射配置与启停状态，不动上游模型 ID；映射立即生效（新对话即可用）。'),
     }
   },
   run: async (args, context) => {
@@ -421,7 +452,19 @@ const setModelMapping: AssistantTool = {
       const id = str(item.id)
       const alias = str(item.alias, 128)
       const action = str(item.action)
-      if (!provider || !id || !alias || !['add', 'remove'].includes(action)) throw new Error(t('参数不完整（需要 provider / id / alias / action）'))
+      if (!provider || !id || !alias || !(MAPPING_ACTIONS as readonly string[]).includes(action)) {
+        throw new Error(t('参数不完整（需要 provider / id / alias / action）'))
+      }
+      if (action === 'enable' || action === 'disable') {
+        const enabled = action === 'enable'
+        if (isCustomProvider(provider)) {
+          await customBinding(provider, alias, id, { enabled, create: false })
+        } else {
+          if (!api.addModelMapping) throw new Error(t('当前客户端缺少读取接口：{name}', { name: 'addModelMapping' }))
+          await api.addModelMapping(alias, id, provider, undefined, enabled, false)
+        }
+        return `${enabled ? '启用' : '禁用'} ${alias} → ${provider}/${id}`
+      }
       if (isCustomProvider(provider)) {
         if (action === 'remove') await customWriter().removeMapping(provider, alias, id)
         else await customBinding(provider, alias, id, { enabled: true })
@@ -631,7 +674,7 @@ export const TOOL_META: Array<{ id: string; label: string; desc: string; tag?: '
   { id: 'list_models', label: t('获取模型列表'), desc: t('按提供商名称查询模型、能力、来源与映射，支持自定义提供商。') },
   { id: 'list_account_balance', label: t('查询账号余额'), desc: t('读各账号的额度 / 剩余用量。') },
   { id: 'set_model_enabled', label: t('启用 / 禁用模型'), desc: t('开关模型的对外可用性，不改其它属性。') },
-  { id: 'set_model_mapping', label: t('设置模型映射 ID'), desc: t('新增 / 删除映射名，支持批量加前缀与同名合并到多家。') },
+  { id: 'set_model_mapping', label: t('设置模型映射 ID'), desc: t('新增 / 删除 / 启停映射名，支持批量加前缀、关闭默认映射与同名合并到多家。') },
   { id: 'set_model_capability', label: t('修改模型能力'), desc: t('改上下文窗口 / 最大输出 Token / 工具调用等能力位。') },
   { id: 'test_model', label: t('发起模型测试'), desc: t('对指定模型发一次真实请求，回报连通性与耗时。'), tag: 'cost' },
   { id: 'set_provider_order', label: t('调整提供商顺位'), desc: t('改某一家的整组顺位（先试哪一家）。') },

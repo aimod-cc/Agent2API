@@ -114,6 +114,7 @@ export type SharedWindow = {
     all?: () => Array<{ id?: string; label?: string }>
     labelOf?: (id: string) => string
     refreshCustom?: () => Promise<unknown>
+    isCustomLoaded?: () => boolean
   }
   /** 预置提供商目录（preset-providers.js）：自定义家记录不带图标，按名字回match预置图标用 */
   wbPresetProviders?: {
@@ -287,6 +288,8 @@ export type PanelState = {
   sort: string
   /** 内置家的 manage 视图（null = 还没拉到） */
   data: ManageView | null
+  /** 首次 /api/models/manage 是否已落定（成功或失败；供定价设置按需兜底） */
+  manageSettled: boolean
   /** 已展开全部行的提供商集合 */
   expanded: ReadonlySet<string>
   /** 行内操作在途标记（防同一行连点） */
@@ -327,6 +330,7 @@ let snapshot: PanelState = {
   search: initialFilters.search,
   sort: initialFilters.sort,
   data: null,
+  manageSettled: false,
   expanded: new Set<string>(),
   pending: new Set<string>(),
   mapping: null,
@@ -418,7 +422,9 @@ export function currentProvider(): string {
  * 那时候不能把「查不到这家」当成「这家已被删除」。
  */
 export function directoryReady(): boolean {
-  return Boolean(shared().wbProviders)
+  const providers = shared().wbProviders
+  if (!providers || customRefreshCount > 0) return false
+  return typeof providers.isCustomLoaded === 'function' ? providers.isCustomLoaded() : true
 }
 
 /** 当前选中项是不是「自定义 · 全部」聚合视图 */
@@ -663,6 +669,14 @@ export function registerColumnSettings(): void {
 /** 在途加载的序号：force 重入时用它作废更早那次的响应 */
 let loadSeq = 0
 let loading = false
+let lastLoadedAt = 0
+let customRefreshCount = 0
+let refreshingAll: Promise<void> | null = null
+
+/** 供页面岛首挂载判重：切页已经触发过加载或数据已落定时，不再重复拉一遍 */
+export function isManageLoadActiveOrDone(): boolean {
+  return loading || Boolean(refreshingAll) || snapshot.manageSettled
+}
 
 /**
  * 拉内置家的 manage 清单并重绘。
@@ -675,7 +689,7 @@ let loading = false
  * （内置家的那份保持上一份成功结果）。
  */
 export async function load({ force = false }: { force?: boolean } = {}): Promise<void> {
-  if (loading && !force) return
+  if (!force && (loading || (snapshot.data && Date.now() - lastLoadedAt < 2500))) return
   const seq = ++loadSeq
   loading = true
   // 补读一次筛选记忆（挂载那一刻 filter-memory.js 可能还没执行，见 restoreSavedFilters）
@@ -684,10 +698,11 @@ export async function load({ force = false }: { force?: boolean } = {}): Promise
     const next = await shared().workbuddyDesktop?.getModelManage()
     // 期间若有更新的一次加载发起，本次结果作废
     if (seq !== loadSeq) return
-    patch({ data: next && Array.isArray(next.models) ? next : null })
+    lastLoadedAt = Date.now()
+    patch({ data: next && Array.isArray(next.models) ? next : null, manageSettled: true })
   } catch (error) {
     if (seq !== loadSeq) return
-    render()
+    patch({ manageSettled: true })
     toast(t('读取模型清单失败：{message}', { message: errorMessage(error) }), 'err')
   } finally {
     if (seq === loadSeq) loading = false
@@ -695,19 +710,30 @@ export async function load({ force = false }: { force?: boolean } = {}): Promise
 }
 
 /**
- * 切到本页时的整页刷新（app.js 的 showPage 转发进来），两件事：
+ * 切到本页时的整页刷新（app.js 的 showPage 转发进来），两件事并行发出：
  *   1. **自定义提供商目录**（providers.js 的缓存）：左栏那组条目、每个家的模型清单与
- *      「这家还在不在」全读它。提供商是运行期数据，可能在账号页被添加 / 改名 / 删除，而这一页
- *      自持数据、不随主状态轮询更新；
+ *      「这家还在不在」全读它；
  *   2. **内置家的 manage 清单**：上游目录可能被别处的「获取模型」刷新过。
- * 顺序不能颠倒：目录缓存是自定义家的数据源，先刷它再重绘，左栏与表格才是同一份数据画出来的。
- * 目录刷新失败不阻断 —— 按现有缓存重绘，总比整页停更好。
+ * 两者独立并行可避免远端链路下的串行两轮 RTT；在自定义目录返回前 `directoryReady()`
+ * 返回 false，保证内置清单先到达时不会误把用户上次选中的自定义提供商重置回「全部」，
+ * 自定义目录落定后立即补一次 render() 同步左栏与选中校验。
  */
-export async function refreshAll(): Promise<void> {
-  try {
-    await shared().wbProviders?.refreshCustom?.()
-  } catch { /* 目录偶发打不通：用现有缓存重绘，别把整页刷新拖没 */ }
-  await load({ force: true })
+export function refreshAll(): Promise<void> {
+  customRefreshCount += 1
+  const customTask = Promise.resolve()
+    .then(() => shared().wbProviders?.refreshCustom?.())
+    .catch(() => { /* 目录偶发打不通：用现有缓存重绘，别把整页刷新拖没 */ })
+    .finally(() => {
+      customRefreshCount = Math.max(0, customRefreshCount - 1)
+      render()
+    })
+  const manageTask = load({ force: true })
+  const task = Promise.all([customTask, manageTask]).then(() => undefined)
+  refreshingAll = task
+  void task.finally(() => {
+    if (refreshingAll === task) refreshingAll = null
+  })
+  return task
 }
 
 /** 重绘（app.js 的轮询提醒 / 列设置变更 / 目录可能变了时调用） */
@@ -727,7 +753,8 @@ export function accept(next: unknown): void {
   if (view && Array.isArray(view.models)) {
     loadSeq++
     loading = false
-    patch({ data: view })
+    lastLoadedAt = Date.now()
+    patch({ data: view, manageSettled: true })
     return
   }
   render()

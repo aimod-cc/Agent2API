@@ -7,6 +7,7 @@ import * as customSource from './models-custom-source'
 import type { ManageModel } from './models-custom-source'
 import { bindingReasoningLevel, modelReasoning } from './models-reasoning'
 import { testBlockReason, type ModelTestTarget } from './model-test-dialog'
+import { fingerprintVerdictMeta, useLastFingerprint } from './model-fingerprint-store'
 import {
   BOOLEAN_KEYS, CAPABILITY_LABELS, capabilitiesOf, capabilityState, capabilityTip, capSourceOf,
   exactTokens, formatTokens, hasReasoningLevelsOverride, normalizeOverrides, reasoningLevelsMetaOf,
@@ -85,6 +86,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
 }) {
   const pricingDisplay = usePricingDisplay()
   const state = React.useSyncExternalStore(subscribe, getSnapshot)
+  const lastFingerprint = useLastFingerprint(model.provider || '', model.id)
   const busyRow = state.pending.has(rowKeyOf(model))
   const showRateCol = columns.some(col => col.key === 'rate')
   const showVisibilityCol = columns.some(col => col.key === 'visibility')
@@ -380,6 +382,29 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
                   {t('内置')}
                 </Badge>
               ) : null}
+              {lastFingerprint ? (() => {
+                const fpMeta = fingerprintVerdictMeta(lastFingerprint.verdict)
+                const label = lastFingerprint.verdict === 'mismatch' && lastFingerprint.topModel
+                  ? `${fpMeta.label} → ${lastFingerprint.topModel}`
+                  : lastFingerprint.verdict === 'blind' && lastFingerprint.topModel
+                    ? `${t('指纹')} ${lastFingerprint.topModel}`
+                    : fpMeta.label
+                return (
+                  <button
+                    type='button'
+                    className='inline-flex cursor-pointer border-0 bg-transparent p-0'
+                    title={t('上次指纹检测（{at}）：{summary}', { at: lastFingerprint.at, summary: lastFingerprint.summary })}
+                    onClick={e => {
+                      e.stopPropagation()
+                      setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'fingerprint' })
+                    }}
+                  >
+                    <Badge variant={fpMeta.variant} shape='tag' className='mm-inline-badge'>
+                      {label}
+                    </Badge>
+                  </button>
+                )
+              })() : null}
             </div>
             {(row.name && row.name !== row.id) || isCustomModel ? (
               <div className='mm-model-subrow'>

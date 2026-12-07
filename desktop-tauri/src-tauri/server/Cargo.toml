@@ -78,6 +78,9 @@ sysinfo = { version = "=0.37.2", default-features = false, features = ["system"]
 # npm 包是 .tgz（gzip + tar），解出内嵌的 runtime-info 二进制。flate2 已在
 # 依赖树里（image 拉的），声明出来直接复用；tar 解析手写（几十行，见 risk.rs）
 flate2 = "1"
+# 模型指纹检测参考库（core/fingerprint/store.rs）：解压 lmfpd-data 的 .zst 分片。
+# zstd 0.13 已在 Cargo.lock 里（wasmtime 依赖链），此处直接复用不引入新传递依赖。
+zstd = { version = "0.13", default-features = false }
 # npm 插件包使用 tar.gz；不执行安装脚本。
 tar = "0.4"
 url = "2"

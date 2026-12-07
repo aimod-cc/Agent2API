@@ -91,8 +91,16 @@ fn parse_gateway_keys(value: &Value) -> Vec<GatewayKeyRecord> {
         .unwrap_or_default()
 }
 
-fn looks_like_not_found(error: &str) -> bool {
-    error.contains("HTTP 404") || error.contains("404") || error.contains("接口不存在")
+/// 判断远端接口报错是否属于「目标路由不存在」（兼容旧版远端服务器回退）：
+/// 服务端 404 JSON 拆包后的文案形如 `Not found: GET /api/...`（不含 `404`），
+/// 非 JSON / 代理 404 则可能带 `HTTP 404`、`404` 或 `Not Found`。
+pub(super) fn looks_like_not_found(error: &str) -> bool {
+    let trimmed = error.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.contains("404")
+        || trimmed.contains("接口不存在")
+        || lower == "not found"
+        || lower.contains("not found:")
 }
 
 /// 从当前所连远端服务器拉取网关上下文（基址、默认模型与可用网关 Key）。
@@ -628,6 +636,22 @@ mod tests {
             Some(("workbuddy".into(), "resources/apply"))
         );
         assert_eq!(parse_resource_route("/api/client-agents/profiles"), None);
+    }
+
+    #[test]
+    fn looks_like_not_found_matches_server_envelope_and_http_404() {
+        assert!(looks_like_not_found("Not found: GET /api/agents/gateway-context"));
+        assert!(looks_like_not_found("Not found: GET /api/tools/custom-mcps/foo/install-spec"));
+        assert!(looks_like_not_found("not found: GET /api/tools/custom-skills/bar/package"));
+        assert!(looks_like_not_found("HTTP 404"));
+        assert!(looks_like_not_found("服务器未返回 Agent2API 数据（HTTP 404 Not Found）"));
+        assert!(looks_like_not_found("Not Found"));
+        assert!(looks_like_not_found("接口不存在"));
+
+        assert!(!looks_like_not_found("需要登录远端服务器"));
+        assert!(!looks_like_not_found("HTTP 401"));
+        assert!(!looks_like_not_found("未找到该自定义 MCP"));
+        assert!(!looks_like_not_found("等待服务器 https://example.com 响应超时"));
     }
 
     #[test]
