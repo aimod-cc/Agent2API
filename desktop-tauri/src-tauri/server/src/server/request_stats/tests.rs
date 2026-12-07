@@ -883,6 +883,8 @@ fn request_log_disabled_skips_detail_rows_but_keeps_daily_limiter_and_key_usage(
         upstream_model: "wire-model".into(),
         upstream_reasoning: String::new(),
         upstream_protocol: "chat_completions".into(),
+        downstream_request_id: String::new(),
+        upstream_request_id: String::new(),
         attempts: 1,
         first_response_ms: Some(12),
         phase: "streaming".into(),
@@ -939,4 +941,53 @@ fn request_log_disabled_skips_detail_rows_but_keeps_daily_limiter_and_key_usage(
         .expect("应当能查询限流与 Key 用量事件");
     assert_eq!(limiter_count, 1);
     assert_eq!(key_usage_count, 1);
+}
+
+#[test]
+fn interrupted_running_request_preserves_and_clamps_request_ids() {
+    use super::RunningProgress;
+
+    let (_dir, stats) = temp_stats();
+    let now = super::now_ms();
+    stats.record_started(
+        "req-408",
+        now,
+        "gpt-5",
+        "gpt-5",
+        "",
+        "chat_completions",
+        &source("cursor", "key:a"),
+        false,
+    );
+    let oversized_down = format!("x-request-id: {}", "d".repeat(400));
+    let progress = RunningProgress {
+        provider: "workbuddy".into(),
+        account_id: "acc-1".into(),
+        account_name: "acc-1".into(),
+        upstream_model: "gpt-5".into(),
+        upstream_reasoning: String::new(),
+        upstream_protocol: "chat_completions".into(),
+        downstream_request_id: oversized_down,
+        upstream_request_id: "x-request-id: up-408\r\n".into(),
+        attempts: 1,
+        first_response_ms: None,
+        phase: "waiting".into(),
+        phase_started_at: Some(now),
+        attempt_details: Vec::new(),
+        route: None,
+        sensitive_hits: Vec::new(),
+        privacy_hits: Vec::new(),
+    };
+    stats.finalize_interrupted("req-408", "客户端断开", &progress, now + 50);
+
+    let page = stats.query_requests(&RequestQuery::default());
+    let row = &page["entries"][0];
+    assert_eq!(row["status"], 408);
+    assert_eq!(row["upstreamRequestId"], "x-request-id: up-408");
+    let stored_down = row["downstreamRequestId"].as_str().unwrap_or("");
+    assert_eq!(
+        stored_down.chars().count(),
+        crate::server::core::upstream::usage::MAX_REQUEST_ID_CHARS
+    );
+    assert!(stored_down.starts_with("x-request-id: "));
 }

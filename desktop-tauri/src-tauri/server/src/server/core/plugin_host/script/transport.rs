@@ -203,6 +203,9 @@ async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<re
             if sensitive { error("受控账号服务器连接失败") } else { error(egress::describe_error_detail(&failure)) }
         })?;
     if let Some(trace) = &download.usage_trace { trace.response(response.status().as_u16()); }
+    if let Some(trace_id) = params["trace"].as_str() {
+        super::trace::note_upstream_request_id(trace_id, response.headers());
+    }
     if let Some(capture) = &capture {
         capture.attach_response(response.status().as_u16(), response.headers());
     }

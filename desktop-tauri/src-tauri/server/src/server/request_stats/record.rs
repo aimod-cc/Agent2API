@@ -732,9 +732,9 @@ impl NewRequestEntry {
             // 两个等级列同一口径：trim 后透传，空串 = 没有等级
             client_reasoning: self.client_reasoning.trim().to_string(),
             upstream_reasoning: self.upstream_reasoning.trim().to_string(),
-            // 请求 id 同一口径：trim 后透传，空串 = 旧行或没采到
-            downstream_request_id: self.downstream_request_id.trim().to_string(),
-            upstream_request_id: self.upstream_request_id.trim().to_string(),
+            // 请求 id 同一口径：规整控制字符并限长，空串 = 旧行或没采到
+            downstream_request_id: crate::server::core::upstream::usage::clamp_request_id(&self.downstream_request_id),
+            upstream_request_id: crate::server::core::upstream::usage::clamp_request_id(&self.upstream_request_id),
             // 决策快照：非 2xx 保留全量，2xx 落精简摘要（保留全部会话、并发、改写与路由组摘要字段）
             route: stored_route(self.route, route_failed),
             // ── 两个明细字段的归一（本次改造）───────────────────────
@@ -972,6 +972,10 @@ pub struct RunningProgress {
     pub upstream_reasoning: String,
     /// 实际发给上游的协议（空串 = 尚未确定）
     pub upstream_protocol: String,
+    /// 下游请求头采集到的 Request ID（空串 = 没采到）
+    pub downstream_request_id: String,
+    /// 上游响应头采集到的 Request ID（覆盖式，空串 = 还没拿到或本次响应无追踪头）
+    pub upstream_request_id: String,
     /// 到此刻为止**已经发出去**的账号数（口径同 `TelemetrySnapshot::attempts`，
     /// 恒 ≥1；前端「重试」列的标签与悬停面板的「共 N 次尝试」读它）
     pub attempts: i64,

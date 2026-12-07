@@ -203,6 +203,9 @@ pub(super) async fn handle_message(
     if state.panel_events_stop.is_cancelled() || state.drain_cutoff.is_cancelled() {
         return TurnControl::Close;
     }
+    let keepalive = crate::server::config::stream_keepalive_interval();
+    let mut keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
+
     let queue_cancel = state.panel_events_stop.child_token();
     let admission = {
         let admit_fut = admit_request_turn(
@@ -213,28 +216,39 @@ pub(super) async fn handle_message(
             access.usage_lease,
         );
         tokio::pin!(admit_fut);
-        tokio::select! {
-            result = &mut admit_fut => match result {
-                Ok(admission) => admission,
-                Err(error) => {
-                    let keep = send_gateway_error(sink, &stream_id, &error).await;
-                    return error_control(keep);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut admit_fut => match result {
+                    Ok(admission) => break admission,
+                    Err(error) => {
+                        let keep = send_gateway_error(sink, &stream_id, &error).await;
+                        return error_control(keep);
+                    }
+                },
+                _ = state.panel_events_stop.cancelled() => {
+                    queue_cancel.cancel();
+                    logging::verbose("[ResponsesWS]", &format!("stream={stream_id} 网关正在关闭，取消排队回合"));
+                    return TurnControl::Close;
                 }
-            },
-            _ = state.panel_events_stop.cancelled() => {
-                queue_cancel.cancel();
-                logging::verbose("[ResponsesWS]", &format!("stream={stream_id} 网关正在关闭，取消排队回合"));
-                return TurnControl::Close;
-            }
-            _ = wait_for_disconnect(rx, pending) => {
-                queue_cancel.cancel();
-                logging::verbose("[ResponsesWS]", &format!("stream={stream_id} 客户端在排队期间断开"));
-                return TurnControl::Close;
+                _ = wait_for_disconnect(rx, pending) => {
+                    queue_cancel.cancel();
+                    logging::verbose("[ResponsesWS]", &format!("stream={stream_id} 客户端在排队期间断开"));
+                    return TurnControl::Close;
+                }
+                _ = tokio::time::sleep_until(keepalive_at.unwrap_or_else(tokio::time::Instant::now)), if keepalive_at.is_some() => {
+                    if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                        queue_cancel.cancel();
+                        logging::verbose("[ResponsesWS]", &format!("stream={stream_id} 排队期间心跳发送失败，取消排队回合"));
+                        return TurnControl::Close;
+                    }
+                    keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
+                }
             }
         }
     };
 
-    // 阶段 A：等待上游建连与首包；期间持续监听 WS 接收端，断线时先丢弃 handler future
+    // 阶段 A：等待上游建连与首包；期间持续监听 WS 接收端并按间隔发送 Ping，断线时先丢弃 handler future
     // （由 `DisconnectGuard` 按「客户端断开连接」记账），再触发取消句柄叫停后台任务。
     let cancel_handle = TurnCancelHandle::new();
     let response = {
@@ -251,10 +265,23 @@ pub(super) async fn handle_message(
             ),
         );
         tokio::pin!(endpoint_fut);
-        let outcome = tokio::select! {
-            response = &mut endpoint_fut => Some(response),
-            _ = state.drain_cutoff.cancelled() => None,
-            _ = wait_for_disconnect(rx, pending) => None,
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                response = &mut endpoint_fut => break Some(response),
+                _ = state.drain_cutoff.cancelled() => break None,
+                _ = wait_for_disconnect(rx, pending) => break None,
+                _ = tokio::time::sleep_until(keepalive_at.unwrap_or_else(tokio::time::Instant::now)), if keepalive_at.is_some() => {
+                    if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                        logging::verbose(
+                            "[ResponsesWS]",
+                            &format!("stream={stream_id} 等待首包期间心跳发送失败，已中止上游请求"),
+                        );
+                        break None;
+                    }
+                    keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
+                }
+            }
         };
         match outcome {
             Some(response) => response,
@@ -292,8 +319,6 @@ pub(super) async fn handle_message(
     // 都不该留下「有输入没输出」的续写起点。
     let mut commit = false;
     let mut disconnected = false;
-    let keepalive = crate::server::config::stream_keepalive_interval();
-    let mut keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
 
     capacity::caller_scope(caller, async {
         loop {

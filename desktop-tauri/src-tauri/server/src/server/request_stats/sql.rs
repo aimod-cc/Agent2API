@@ -901,6 +901,9 @@ pub(super) fn insert_started_request(
         return Ok(false);
     }
     let client_protocol = crate::server::core::upstream::usage::normalize_protocol(client_protocol);
+    let downstream_request_id = crate::server::core::upstream::usage::clamp_request_id(
+        &crate::server::core::upstream::usage::current_downstream_request_id(),
+    );
     // client_reasoning 随首发写入：下游等级在请求开始时就定稿了（与 client_model
     // 同一时刻、同一来源），进行中行就能显示「请求的什么(等级)」
     // is_test 同样随首发写入：来源是入口就知道的事实，等收尾再补会让「进行中」
@@ -910,11 +913,11 @@ pub(super) fn insert_started_request(
     conn.execute(
         "INSERT INTO requests (id, ts, model, client_model, client_reasoning, status, \
          phase, phase_started_at, is_test, client, api_key_id, api_key_name, api_key_source, \
-         client_evidence, client_protocol) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'connecting', ?2, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         client_evidence, client_protocol, downstream_request_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'connecting', ?2, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![id, ts, model, client_model, client_reasoning, is_test as i64,
             source.client, source.api_key.id, source.api_key.name, source.api_key.source,
-            source.evidence_json(), client_protocol],
+            source.evidence_json(), client_protocol, downstream_request_id],
     )?;
     Ok(true)
 }
@@ -995,11 +998,17 @@ pub(super) fn update_running_progress(
     id: &str,
     progress: &RunningProgress,
 ) -> rusqlite::Result<usize> {
+    let downstream_request_id =
+        crate::server::core::upstream::usage::clamp_request_id(&progress.downstream_request_id);
+    let upstream_request_id =
+        crate::server::core::upstream::usage::clamp_request_id(&progress.upstream_request_id);
     conn.execute(
         "UPDATE requests SET provider = ?2, account_id = ?3, account_name = ?4, \
          upstream_model = ?5, upstream_reasoning = ?6, attempts = ?7, first_response_ms = ?8, \
          attempt_details = ?9, sensitive_hits = ?10, phase = ?11, phase_started_at = ?12, \
-         route = COALESCE(?13, route), privacy_hits = ?14, upstream_protocol = ?15 \
+         route = COALESCE(?13, route), privacy_hits = ?14, upstream_protocol = ?15, \
+         downstream_request_id = CASE WHEN ?16 <> '' THEN ?16 ELSE downstream_request_id END, \
+         upstream_request_id = ?17 \
          WHERE id = ?1 AND status = 0",
         params![
             id,
@@ -1017,6 +1026,8 @@ pub(super) fn update_running_progress(
             progress.route.as_ref().map(Value::to_string),
             encode_json_list(&progress.privacy_hits),
             crate::server::core::upstream::usage::normalize_protocol(&progress.upstream_protocol),
+            downstream_request_id,
+            upstream_request_id,
         ],
     )
 }

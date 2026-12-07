@@ -91,6 +91,7 @@ export type BusyScope =
   | 'retry'
   | 'codes'
   | 'timeouts'
+  | 'streamKeepalive'
   | 'queue'
   | 'imageCompress'
   | 'captchaPool'
@@ -173,6 +174,16 @@ export type DeveloperRoleCompatState = { status: LoadStatus; on: boolean }
 
 /** 第三方模型回答完自动折叠过程开关 */
 export type ReasoningCollapseState = { status: LoadStatus; on: boolean }
+
+/** 下游流式心跳保活（SSE 注释帧 / WebSocket Ping） */
+export type StreamKeepaliveState = {
+  status: LoadStatus
+  enabled: boolean
+  seconds: number
+  min: number
+  max: number
+  saveError: string
+}
 
 /**
  * 会话图片压缩：一个开关 + 三项参数。`values` 为 null（loading / unavailable）
@@ -296,6 +307,7 @@ export type SettingsSnapshot = {
   /** 「指定错误码直接换号」名单；retry.status 为 unavailable 时是 null */
   retryCodes: number[] | null
   timeouts: NumericState
+  streamKeepalive: StreamKeepaliveState
   queue: NumericState
   /** 会话图片压缩：开关 + 三项参数（长边 / 质量 / 阈值） */
   imageCompress: ImageCompressState
@@ -430,6 +442,7 @@ const INITIAL: SettingsSnapshot = {
   retry: { status: 'loading', values: null },
   retryCodes: null,
   timeouts: { status: 'loading', values: null },
+  streamKeepalive: { status: 'loading', enabled: true, seconds: 15, min: 1, max: 300, saveError: '' },
   queue: { status: 'loading', values: null },
   imageCompress: { status: 'loading', enabled: true, values: null },
   captchaPool: { status: 'loading', values: null },
@@ -1785,12 +1798,95 @@ export async function saveTimeoutField(field: NumberField, raw: string): Promise
   await saveNumericField(timeoutsPanel, field, raw)
 }
 
-export async function getStreamKeepalive(): Promise<unknown> {
-  return shared().workbuddyDesktop?.getStreamKeepalive()
+/* ─── 下游流式心跳保活（/api/stream-keepalive）── */
+
+let streamKeepaliveSeq = 0
+
+function applyStreamKeepalive(data: unknown, keepSaveError = false): boolean {
+  const saveError = keepSaveError ? snapshot.streamKeepalive.saveError : ''
+  if (!data || typeof data !== 'object') {
+    publish({ streamKeepalive: { ...snapshot.streamKeepalive, status: 'unavailable', saveError } })
+    return false
+  }
+  const source = data as { enabled?: unknown; seconds?: unknown; minSeconds?: unknown; maxSeconds?: unknown }
+  const seconds = Number(source.seconds) || 15
+  publish({
+    streamKeepalive: {
+      status: 'ready',
+      enabled: source.enabled !== false,
+      seconds,
+      min: Number(source.minSeconds) || 1,
+      max: Number(source.maxSeconds) || 300,
+      saveError,
+    },
+  })
+  return true
 }
 
-export async function saveStreamKeepalive(patch: { enabled?: boolean; seconds?: number }): Promise<unknown> {
-  return shared().workbuddyDesktop?.saveStreamKeepalive(patch)
+export function clearStreamKeepaliveError(): void {
+  if (!snapshot.streamKeepalive.saveError) return
+  publish({ streamKeepalive: { ...snapshot.streamKeepalive, saveError: '' } })
+}
+
+export async function loadStreamKeepalive(): Promise<void> {
+  const seq = ++streamKeepaliveSeq
+  try {
+    const data = await shared().workbuddyDesktop?.getStreamKeepalive()
+    if (seq === streamKeepaliveSeq) applyStreamKeepalive(data, true)
+  } catch (error) {
+    console.warn('读取流式心跳保活设置失败:', errorMessage(error))
+    if (seq === streamKeepaliveSeq) {
+      publish({ streamKeepalive: { ...snapshot.streamKeepalive, status: 'unavailable' } })
+    }
+  }
+}
+
+export async function reloadStreamKeepalive(): Promise<void> {
+  if (busyScope) { repaint(); return }
+  const seq = ++streamKeepaliveSeq
+  beginBusy('streamKeepalive')
+  try {
+    const data = await shared().workbuddyDesktop?.getStreamKeepalive()
+    if (seq === streamKeepaliveSeq) applyStreamKeepalive(data, false)
+  } catch (error) {
+    console.warn('重新读取流式心跳保活设置失败:', errorMessage(error))
+    if (seq === streamKeepaliveSeq) {
+      publish({ streamKeepalive: { ...snapshot.streamKeepalive, status: 'unavailable', saveError: '' } })
+    }
+  } finally {
+    endBusy()
+  }
+}
+
+export async function saveStreamKeepalive(patch: { enabled?: boolean; seconds?: number }): Promise<void> {
+  if (busyScope || snapshot.streamKeepalive.status !== 'ready') { repaint(); return }
+  const seq = ++streamKeepaliveSeq
+  beginBusy('streamKeepalive')
+  publish({ streamKeepalive: { ...snapshot.streamKeepalive, saveError: '' } })
+  try {
+    const data = await shared().workbuddyDesktop?.saveStreamKeepalive(patch)
+    if (seq !== streamKeepaliveSeq) return
+    if (!applyStreamKeepalive(data, false)) {
+      throw new Error(t('保存失败，请重试'))
+    }
+    if ((data as { saved?: unknown } | null)?.saved === false) {
+      toast(t('设置已生效，但写入磁盘失败，重启后会恢复原值'), 'warn')
+    }
+  } catch {
+    if (seq !== streamKeepaliveSeq) return
+    const msg = t('保存失败，请重试')
+    publish({ streamKeepalive: { ...snapshot.streamKeepalive, saveError: msg } })
+    try {
+      const data = await shared().workbuddyDesktop?.getStreamKeepalive()
+      if (seq === streamKeepaliveSeq) applyStreamKeepalive(data, true)
+    } catch {
+      if (seq === streamKeepaliveSeq) {
+        publish({ streamKeepalive: { ...snapshot.streamKeepalive, status: 'unavailable', saveError: msg } })
+      }
+    }
+  } finally {
+    endBusy()
+  }
 }
 
 /* ─── 调试模式 / 指纹脱敏 ── */
@@ -2792,6 +2888,7 @@ export async function load({ checkUpdate = false }: { checkUpdate?: boolean } = 
     loadLanExtras(),
     loadRetention(),
     loadTimeouts(),
+    loadStreamKeepalive(),
     loadQueue(),
     loadImageCompress(),
     loadCaptchaPool(),

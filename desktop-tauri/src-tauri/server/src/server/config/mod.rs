@@ -1849,13 +1849,25 @@ pub fn stream_keepalive_interval() -> Option<std::time::Duration> {
         .then(|| std::time::Duration::from_secs(stream_keepalive_seconds() as u64))
 }
 
+/// 一次原子写入心跳保活的开关与/或间隔；`None` 表示该项不动。返回是否写盘成功。
+pub fn set_stream_keepalive(enabled: Option<bool>, seconds: Option<i64>) -> bool {
+    let clamped = seconds.map(|value| value.clamp(MIN_STREAM_KEEPALIVE_SECONDS, MAX_STREAM_KEEPALIVE_SECONDS));
+    update_raw_fields(move |raw| {
+        if let Some(enabled) = enabled {
+            raw.insert(KEY_STREAM_KEEPALIVE_ENABLED.to_string(), Value::Bool(enabled));
+        }
+        if let Some(seconds) = clamped {
+            raw.insert(KEY_STREAM_KEEPALIVE_SECONDS.to_string(), Value::from(seconds));
+        }
+    })
+}
+
 pub fn set_stream_keepalive_enabled(enabled: bool) -> bool {
-    update_raw_field(KEY_STREAM_KEEPALIVE_ENABLED, Value::Bool(enabled))
+    set_stream_keepalive(Some(enabled), None)
 }
 
 pub fn set_stream_keepalive_seconds(seconds: i64) -> bool {
-    let seconds = seconds.clamp(MIN_STREAM_KEEPALIVE_SECONDS, MAX_STREAM_KEEPALIVE_SECONDS);
-    update_raw_field(KEY_STREAM_KEEPALIVE_SECONDS, Value::from(seconds))
+    set_stream_keepalive(None, Some(seconds))
 }
 
 // ─── 排队等待（queueMaxWaits / queueWaitSeconds）──────────────

@@ -53,19 +53,14 @@ pub async fn put_stream_keepalive(State(_state): State<ServerState>, body: Bytes
     if enabled.is_none() && seconds.is_none() {
         return errors::management_error(400, "缺少 enabled 或 seconds");
     }
-    let mut saved = true;
+    let saved = config::set_stream_keepalive(enabled, seconds);
+    if !saved {
+        logging::log("[Config]", "⚠️  心跳保活设置写入失败，本次运行内仍生效");
+    }
     if let Some(enabled) = enabled {
-        if !config::set_stream_keepalive_enabled(enabled) {
-            saved = false;
-            logging::log("[Config]", "⚠️  心跳保活开关写入失败，本次运行内仍生效");
-        }
         logging::log("[Config]", &format!("下游心跳保活{}", if enabled { "已开启" } else { "已关闭" }));
     }
     if let Some(seconds) = seconds {
-        if !config::set_stream_keepalive_seconds(seconds) {
-            saved = false;
-            logging::log("[Config]", "⚠️  心跳间隔写入失败，本次运行内仍生效");
-        }
         logging::log("[Config]", &format!("下游心跳间隔设为 {seconds} 秒"));
     }
     ok_json(state_json(saved))

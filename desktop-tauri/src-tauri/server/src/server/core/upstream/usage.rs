@@ -222,6 +222,20 @@ impl LogPhase {
     }
 }
 
+/// 单条上下游 Request ID 存入库与遥测的字符上限（防恶意超长头撑爆 `requests` 表）。
+pub(crate) const MAX_REQUEST_ID_CHARS: usize = 256;
+
+/// 规整上下游 Request ID：去首尾空白、剔除控制字符并按上限截断。
+pub(crate) fn clamp_request_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_REQUEST_ID_CHARS)
+        .collect();
+    cleaned.trim().to_string()
+}
+
 /// 常见上游/下游请求追踪头，按优先级取第一个非空值，并保留头名。
 pub(crate) fn request_id_from(headers: &axum::http::HeaderMap) -> String {
     const NAMES: [&str; 6] = [
@@ -234,9 +248,9 @@ pub(crate) fn request_id_from(headers: &axum::http::HeaderMap) -> String {
     ];
     for name in NAMES {
         if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
-            let value = value.trim();
+            let value = clamp_request_id(value);
             if !value.is_empty() {
-                return format!("{name}: {value}");
+                return clamp_request_id(&format!("{name}: {value}"));
             }
         }
     }
@@ -254,7 +268,7 @@ pub(crate) async fn scope_downstream_request_id_from_headers<F: Future>(
     DOWNSTREAM_REQUEST_ID.scope(request_id_from(headers), work).await
 }
 
-fn current_downstream_request_id() -> String {
+pub(crate) fn current_downstream_request_id() -> String {
     DOWNSTREAM_REQUEST_ID
         .try_with(|value| value.clone())
         .unwrap_or_default()
@@ -706,6 +720,7 @@ impl RequestTelemetry {
             guard.upstream_model = snap.upstream_model;
             guard.upstream_reasoning = snap.upstream_reasoning;
             guard.upstream_protocol = snap.upstream_protocol;
+            guard.upstream_request_id = snap.upstream_request_id;
             guard.quota_channel = snap.quota_channel;
             if snap.prompt_tokens > 0 || snap.completion_tokens > 0 || snap.total_tokens > 0 || snap.credit.is_some() {
                 guard.prompt_tokens = snap.prompt_tokens;
@@ -1171,7 +1186,21 @@ impl RequestTelemetry {
 
     /// 从上游响应头记录 x-request-id / cf-ray（覆盖式，最后一次为准）。
     pub fn note_upstream_request_id(&self, headers: &axum::http::HeaderMap) {
-        self.lock().upstream_request_id = request_id_from(headers);
+        let value = request_id_from(headers);
+        {
+            let mut guard = self.lock();
+            if guard.upstream_request_id != value {
+                guard.upstream_request_id = value.clone();
+                self.flush_live(&guard);
+            }
+        }
+        if let Some(parent) = self.mirror_target() {
+            let mut guard = parent.lock();
+            if guard.upstream_request_id != value {
+                guard.upstream_request_id = value;
+                parent.flush_live(&guard);
+            }
+        }
     }
 
     /// 记录「这一次尝试实际发给上游的模型名」（覆盖式，最后一次为准）。
@@ -1670,5 +1699,32 @@ mod request_ids {
         assert_eq!("cf-ray: ray-1", telemetry.snapshot().upstream_request_id);
         telemetry.note_upstream_request_id(&axum::http::HeaderMap::new());
         assert_eq!("", telemetry.snapshot().upstream_request_id);
+    }
+
+    #[test]
+    fn request_id_clamps_length_and_strips_control_chars() {
+        let long = "a".repeat(MAX_REQUEST_ID_CHARS + 50);
+        let parsed = request_id_from(&headers(&[("x-request-id", &long)]));
+        assert_eq!(parsed.chars().count(), MAX_REQUEST_ID_CHARS);
+        assert!(parsed.starts_with("x-request-id: "));
+        assert_eq!(clamp_request_id("  abc\tdef\r\nghi  "), "abcdefghi");
+    }
+
+    #[tokio::test]
+    async fn adopt_parallel_winner_copies_upstream_id_and_preserves_downstream_id() {
+        let inbound = headers(&[("x-request-id", "down-1")]);
+        let main = scope_downstream_request_id_from_headers(&inbound, async {
+            Arc::new(RequestTelemetry::new())
+        })
+        .await;
+        let branch = main.for_parallel_branch(Arc::new(super::super::cancellation::CancelToken::new()));
+        branch.note_upstream_request_id(&headers(&[("x-request-id", "up-win")]));
+        main.adopt_parallel_winner(&branch, Vec::new(), serde_json::json!({}));
+        let snap = main.snapshot();
+        assert_eq!(snap.downstream_request_id, "x-request-id: down-1");
+        assert_eq!(snap.upstream_request_id, "x-request-id: up-win");
+        // 胜出分支后续更新也会镜像回主遥测
+        branch.note_upstream_request_id(&headers(&[("cf-ray", "ray-2")]));
+        assert_eq!(main.snapshot().upstream_request_id, "cf-ray: ray-2");
     }
 }

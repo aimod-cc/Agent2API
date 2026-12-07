@@ -581,20 +581,24 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
           <div className='req-detail-group-head'>
             <span className='req-detail-group-title'>{t('请求 ID')}</span>
           </div>
-          <div className='req-detail-id-card'>
-            <div className='req-detail-id-body'>
-              <div className='req-detail-id-kv'>
-                <span className='req-detail-id-k'>{t('请求 ID')}</span>
-                <span className='req-detail-id-v select-all break-all'>{requestId || '—'}</span>
-              </div>
-              <div className='req-detail-id-kv'>
-                <span className='req-detail-id-k'>{t('上游 Request ID')}</span>
-                <span className='req-detail-id-v select-all break-all'>{upstreamRequestId || '—'}</span>
-              </div>
-              <div className='req-detail-id-kv'>
-                <span className='req-detail-id-k'>{t('下游 Request ID')}</span>
-                <span className='req-detail-id-v select-all break-all'>{downstreamRequestId || '—'}</span>
-              </div>
+          <div className='req-detail-dl'>
+            <div className='req-detail-row'>
+              <span className='req-detail-k'>{t('请求 ID')}</span>
+              <span className={cn('req-detail-v is-mono select-all', !requestId && 'is-muted')}>
+                {requestId || '—'}
+              </span>
+            </div>
+            <div className='req-detail-row'>
+              <span className='req-detail-k'>{t('上游 Request ID')}</span>
+              <span className={cn('req-detail-v is-mono select-all', !upstreamRequestId && 'is-muted')}>
+                {upstreamRequestId || '—'}
+              </span>
+            </div>
+            <div className='req-detail-row'>
+              <span className='req-detail-k'>{t('下游 Request ID')}</span>
+              <span className={cn('req-detail-v is-mono select-all', !downstreamRequestId && 'is-muted')}>
+                {downstreamRequestId || '—'}
+              </span>
             </div>
           </div>
         </div>

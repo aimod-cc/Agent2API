@@ -661,6 +661,8 @@ pub(super) fn running_progress(
         upstream_model: snapshot.upstream_model.clone(),
         upstream_reasoning: snapshot.upstream_reasoning.clone(),
         upstream_protocol: snapshot.upstream_protocol.clone(),
+        downstream_request_id: snapshot.downstream_request_id.clone(),
+        upstream_request_id: snapshot.upstream_request_id.clone(),
         attempts: snapshot.attempts.max(1),
         first_response_ms: snapshot
             .first_content_at
@@ -982,6 +984,11 @@ pub fn sse_response(
     sse_response_with_keepalive(status, stream, true)
 }
 
+/// 流式响应：`Content-Type: text/event-stream; charset=utf-8` +
+/// `Cache-Control: no-cache` + `Connection: keep-alive`，状态码透传。
+///
+/// 约束：`keepalive = true` 时，内层 `stream` 每次产出必须是完整 SSE 帧（行/事件边界对齐），
+/// 否则静默补发的 `: keepalive\n\n` 会插入半行中间破坏下游解析。
 pub fn sse_response_with_keepalive(
     status: StatusCode,
     stream: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,

@@ -161,6 +161,7 @@ async fn next_idle_message(
     idle_deadline: tokio::time::Instant,
     stopping: &tokio_util::sync::CancellationToken,
 ) -> Option<String> {
+    let mut keepalive_at = heartbeat.map(|interval| tokio::time::Instant::now() + interval);
     loop {
         if stopping.is_cancelled() {
             return None;
@@ -175,11 +176,12 @@ async fn next_idle_message(
                 logging::verbose("[ResponsesWS]", "连接空闲超时，主动关闭");
                 return None;
             }
-            _ = tokio::time::sleep(heartbeat.unwrap_or(Duration::from_secs(3600))), if heartbeat.is_some() => {
+            _ = tokio::time::sleep_until(keepalive_at.unwrap_or_else(tokio::time::Instant::now)), if keepalive_at.is_some() => {
                 if sink.send(Message::Ping(Bytes::new())).await.is_err() {
                     logging::verbose("[ResponsesWS]", "心跳发送失败，关闭失效连接");
                     return None;
                 }
+                keepalive_at = heartbeat.map(|interval| tokio::time::Instant::now() + interval);
             }
             incoming = rx.next() => {
                 match incoming {

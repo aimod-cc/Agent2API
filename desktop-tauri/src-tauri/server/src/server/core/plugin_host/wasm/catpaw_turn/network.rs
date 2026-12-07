@@ -174,6 +174,7 @@ pub(super) async fn short(
 pub(super) async fn open_turn(
     client: &FrozenHttpClient,
     prepared: PreparedRequest,
+    trace: Option<&str>,
     capture: Option<&Arc<crate::server::core::debug_traffic::TrafficCapture>>,
 ) -> Result<reqwest::Response, proto::WireError> {
     if prepared.route != Route::Turn {
@@ -197,6 +198,9 @@ pub(super) async fn open_turn(
     .await
     .map_err(|_| error::unknown())?
     .map_err(|_| error::unknown())?;
+    if let Some(trace_id) = trace {
+        crate::server::core::plugin_host::script::note_upstream_request_id_for_trace(trace_id, response.headers());
+    }
     if let Some(capture) = capture { capture.attach_response(response.status().as_u16(), response.headers()); }
     check_response(&response, Route::Turn)?;
     Ok(response)

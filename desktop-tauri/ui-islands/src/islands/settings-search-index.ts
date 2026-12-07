@@ -300,6 +300,15 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     heading: t('请求超时'),
   },
   {
+    id: 'gateway-stream-keepalive',
+    category: 'gateway',
+    title: t('心跳保活'),
+    summary: t('配置下游 SSE 注释心跳与 WebSocket Ping 间隔，避免长连接被代理空闲断开'),
+    keywords: '心跳 保活 断连 空闲超时 sse websocket ping keepalive heartbeat cloudflare nginx',
+    selector: '#settings-stream-keepalive',
+    heading: t('心跳保活'),
+  },
+  {
     id: 'gateway-image-compress',
     category: 'gateway',
     title: t('图片压缩'),

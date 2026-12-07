@@ -16,7 +16,10 @@ use futures::Stream;
 
 const SSE_KEEPALIVE: &[u8] = b": keepalive\n\n";
 
-/// 给任意字节流套一层「静默超时补心跳」。
+/// 给**帧边界对齐**的 SSE 字节流套一层「静默超时补心跳」。
+///
+/// 调用方必须保证 `inner` 每次 `poll_next` 产出完整 SSE 帧（以 `\n\n` 结束）；
+/// 不要直接包裹未按行切分的原始 TCP 字节块，以免 `: keepalive\n\n` 插进半截 `data:` 行里。
 pub struct KeepaliveStream<S> {
     inner: S,
     interval: Option<Duration>,

@@ -1673,6 +1673,7 @@
   "配置 Cloudflare Turnstile": "Configurar Cloudflare Turnstile",
   "配置 GitHub 登录": "Configurar login GitHub",
   "配置 Google 登录": "Configurar login Google",
+  "配置下游 SSE 注释心跳与 WebSocket Ping 间隔，避免长连接被代理空闲断开": "Configure o keepalive por comentário SSE e o intervalo de Ping WebSocket para evitar desconexões por inatividade em proxies",
   "配置密钥与域名": "Configurar chaves e domínios",
   "配置目录下的 agent2api.db（账号、日志、请求记录、调试报文与设置都在里面）。": "O agent2api.db no diretório de configuração (contas, logs, registros de requisições, payloads de debug e configurações ficam todos nele).",
   "配置调用后快速补查、空闲账号自动降频、已禁用账号策略与同出口防风控错峰": "Configure reverificação rápida pós-chamada, redução ociosa, política de contas desativadas e escalonamento",

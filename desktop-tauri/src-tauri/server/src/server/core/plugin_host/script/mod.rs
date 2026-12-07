@@ -45,7 +45,10 @@ pub fn refresh_catalog() -> serde_json::Value {
     catalog::wake(true);
     catalog::status()
 }
-pub(super) use trace::{find as capture_for_trace, register as register_trace};
+pub(super) use trace::{
+    find as capture_for_trace, note_upstream_request_id as note_upstream_request_id_for_trace,
+    register as register_trace,
+};
 pub(super) use transport::{
     clear as clear_transport, close as close_http, convert as convert_request, open, open_body_with_policy, open_frozen_once, open_pinned, open_pinned_body, RequestBody,
     read as read_http, resolve_proxy, HttpDeadline, HttpHandle,

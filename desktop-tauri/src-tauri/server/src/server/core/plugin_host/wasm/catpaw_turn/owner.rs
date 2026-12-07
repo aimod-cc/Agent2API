@@ -107,7 +107,7 @@ impl Owner {
             source::subsequent(&self.source, self.cleanup.account(), || record.mark_turn_submission()).await?;
             self.cleanup.mark_turn();
             let capture = self.source.capture();
-            let response = network::open_turn(self.cleanup.client().ok_or_else(error::unknown)?, request, capture.as_ref()).await?;
+            let response = network::open_turn(self.cleanup.client().ok_or_else(error::unknown)?, request, self.source.trace(), capture.as_ref()).await?;
             self.reader = Some(Reader::new(response, &record.ids.conversation, capture));
             return Ok(());
         }
@@ -173,7 +173,7 @@ impl Owner {
         self.cleanup.mark_turn();
         // 已投递的future不受等待端取消影响；成功后同一worker持有唯一Response。
         let capture = self.source.capture();
-        let response = network::open_turn(self.cleanup.client().ok_or_else(error::unknown)?, request, capture.as_ref()).await?;
+        let response = network::open_turn(self.cleanup.client().ok_or_else(error::unknown)?, request, self.source.trace(), capture.as_ref()).await?;
         self.reader = Some(Reader::new(response, &record.ids.conversation, capture));
         Ok(())
     }
