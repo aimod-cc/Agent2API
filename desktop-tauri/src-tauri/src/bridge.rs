@@ -1093,6 +1093,8 @@ const BRIDGE_JS: &str = r#"
     // 契约同 saveRetry：PUT 允许部分字段，返回生效后的全量值。
     getTimeouts: () => call('GET', '/api/timeouts'),
     saveTimeouts: patch => call('PUT', '/api/timeouts', patch),
+    getStreamKeepalive: () => call('GET', '/api/stream-keepalive'),
+    saveStreamKeepalive: patch => call('PUT', '/api/stream-keepalive', patch),
     // ── 排队等待（设置页「通用 → 排队等待」）──
     // 次数 / 单次秒数，存配置（/api/queue）。契约同 saveTimeouts。
     getQueue: () => call('GET', '/api/queue'),

@@ -28,7 +28,11 @@ pub(in crate::server::api) fn respond(
             };
             let stream = RecordingStream::with_terminals(source, context, terminals);
             guard.handoff();
-            pipeline::sse_response(status, Box::new(stream))
+            pipeline::sse_response_with_keepalive(
+                status,
+                Box::new(stream),
+                response.protocol != WireProtocol::Gemini,
+            )
         }
         NativeBody::Json(body) => {
             if context.is_stream
@@ -72,7 +76,7 @@ pub(in crate::server::api) fn respond(
                     _ => vec![Ok::<_, std::io::Error>(crate::server::core::protocol::chat_frame(&body))],
                 };
                 let stream = futures::stream::iter(frames);
-                let mut result = pipeline::sse_response(status, Box::new(stream));
+                let mut result = pipeline::sse_response_with_keepalive(status, Box::new(stream), false);
                 for (name, value) in response.headers {
                     if let Some(name) = name {
                         if name == axum::http::header::CONTENT_TYPE

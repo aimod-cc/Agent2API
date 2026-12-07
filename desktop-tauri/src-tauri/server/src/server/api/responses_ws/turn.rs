@@ -292,6 +292,8 @@ pub(super) async fn handle_message(
     // 都不该留下「有输入没输出」的续写起点。
     let mut commit = false;
     let mut disconnected = false;
+    let keepalive = crate::server::config::stream_keepalive_interval();
+    let mut keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
 
     capacity::caller_scope(caller, async {
         loop {
@@ -318,6 +320,15 @@ pub(super) async fn handle_message(
                 next = stream.next() => match next {
                     Some(Ok(chunk)) => chunk,
                     Some(Err(_)) | None => break,
+                },
+                _ = tokio::time::sleep_until(keepalive_at.unwrap_or_else(|| tokio::time::Instant::now())), if keepalive_at.is_some() => {
+                    if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                        cancel_handle.cancel();
+                        disconnected = true;
+                        break;
+                    }
+                    keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
+                    continue;
                 }
             };
             for frame in buffer.push(&chunk) {
@@ -332,6 +343,7 @@ pub(super) async fn handle_message(
                     disconnected = true;
                     break;
                 }
+                keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
             }
             if disconnected {
                 break;
@@ -350,6 +362,7 @@ pub(super) async fn handle_message(
                     disconnected = true;
                     break;
                 }
+                keepalive_at = keepalive.map(|interval| tokio::time::Instant::now() + interval);
             }
         }
     })
