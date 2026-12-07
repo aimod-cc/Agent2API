@@ -2,8 +2,16 @@
  * 余额自动查询全局调度策略面板与快捷弹窗。
  *
  * 与「设置 → 网关」卡片（`UsageSchedulePanel`）及「账号」页顶栏快捷弹窗
- * （`UsageScheduleDialog`）共用同一份模块级状态与表单体，任意一处保存后
+ * （`UsageScheduleDialog`）共用同一份模块级状态与精简表单体，任意一处变更后
  * 两边立即同步。
+ *
+ * ── 两层精简交互 + 远端旧版优雅降级 ──────────────────────────
+ * 1. 主界面仅保留「调度模式（三选一预设卡）」与「已禁用账号（三选一分段控件）」，
+ *    点击即保存生效；详细参数收进默认折叠的「高级参数微调」，并在折叠条右侧展示
+ *    当前生效数值摘要。
+ * 2. 连接的远端服务端尚未更新（`GET /api/usage-schedule` 返回 404 / `Not found`）
+ *    时，归类为 `unsupported`（中性徽章「需更新服务端」+ 紧凑提示条 + 重新检测 /
+ *    前往更新），不再展示红色原始报错或大片置灰表单。
  */
 
 import * as React from 'react'
@@ -15,6 +23,9 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   Dialog,
   DialogBody,
   DialogContent,
@@ -23,36 +34,54 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
   Label,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
+  SegmentedControl,
   Switch,
+  cn,
 } from '@ui'
+import { displayName, openAboutSettings, target } from './desktop-connection'
+import { ChevronDownIcon } from './settings-account-ui'
 import { errorMessage, shared, toast } from './settings-model'
 import { t } from '../i18n'
 import {
   DEFAULT_USAGE_SCHEDULE,
   USAGE_SCHEDULE_LIMITS,
+  applyUsageSchedulePreset,
+  deriveSharedEgressIdleMinutes,
+  detectUsageSchedulePreset,
+  looksLikeUsageScheduleUnsupported,
   normalizeUsageSchedule,
   usageScheduleEquals,
   validateUsageSchedule,
+  type DetectedUsageSchedulePreset,
   type DisabledAccountScheduleMode,
+  type UsageSchedulePresetId,
   type UsageScheduleSettings,
 } from '../../../ui-shared/usage-query-settings'
 
-type LoadStatus = 'idle' | 'loading' | 'ready' | 'unavailable'
+type LoadStatus = 'idle' | 'loading' | 'ready' | 'unsupported' | 'error'
 
 type StoreSnapshot = {
+  targetKey: string
   status: LoadStatus
   saved: UsageScheduleSettings | null
   saving: boolean
   error: string
 }
 
+function currentTargetKey(): string {
+  const remote = target()
+  return remote ? `${remote.id || remote.base}` : 'local'
+}
+
 let store: StoreSnapshot = {
+  targetKey: currentTargetKey(),
   status: 'idle',
   saved: null,
   saving: false,
@@ -61,10 +90,28 @@ let store: StoreSnapshot = {
 
 const listeners = new Set<() => void>()
 let inflightLoad: Promise<UsageScheduleSettings | null> | null = null
+let loadEpoch = 0
 
 function publish(next: Partial<StoreSnapshot>): void {
   store = { ...store, ...next }
   listeners.forEach(listener => listener())
+}
+
+function syncTargetIfChanged(): string {
+  const key = currentTargetKey()
+  if (store.targetKey !== key) {
+    loadEpoch += 1
+    inflightLoad = null
+    store = {
+      targetKey: key,
+      status: 'idle',
+      saved: null,
+      saving: false,
+      error: '',
+    }
+    listeners.forEach(listener => listener())
+  }
+  return key
 }
 
 function subscribe(listener: () => void): () => void {
@@ -81,46 +128,63 @@ function useUsageScheduleStore(): StoreSnapshot {
 }
 
 export async function loadUsageSchedule(force = false): Promise<UsageScheduleSettings | null> {
+  const key = syncTargetIfChanged()
   if (!force && store.status === 'ready' && store.saved) return store.saved
   if (inflightLoad) return inflightLoad
   const getter = shared().workbuddyDesktop?.getUsageSchedule
   if (!getter) {
-    publish({ status: 'unavailable', error: t('当前网关不支持余额调度策略接口，请更新网关') })
+    publish({ targetKey: key, status: 'unsupported', saved: null, error: '' })
     return null
   }
-  publish({ status: store.saved ? 'ready' : 'loading', error: '' })
+  const epoch = ++loadEpoch
+  publish({ targetKey: key, status: store.saved ? 'ready' : 'loading', error: '' })
   inflightLoad = Promise.resolve(getter())
     .then(raw => {
+      if (epoch !== loadEpoch) return null
       const normalized = normalizeUsageSchedule(raw)
-      publish({ status: 'ready', saved: normalized, error: '' })
+      publish({ targetKey: key, status: 'ready', saved: normalized, error: '' })
       return normalized
     })
     .catch(failure => {
+      if (epoch !== loadEpoch) return null
+      if (looksLikeUsageScheduleUnsupported(failure)) {
+        publish({ targetKey: key, status: 'unsupported', saved: null, error: '' })
+        return null
+      }
       publish({
-        status: store.saved ? 'ready' : 'unavailable',
+        targetKey: key,
+        status: store.saved ? 'ready' : 'error',
         error: errorMessage(failure),
       })
       return null
     })
-    .finally(() => { inflightLoad = null })
+    .finally(() => {
+      if (epoch === loadEpoch) inflightLoad = null
+    })
   return inflightLoad
 }
 
-async function persistUsageSchedule(next: UsageScheduleSettings): Promise<UsageScheduleSettings | null> {
+async function persistUsageSchedule(
+  next: UsageScheduleSettings,
+  successToast?: string,
+): Promise<UsageScheduleSettings | null> {
+  const key = syncTargetIfChanged()
   const saver = shared().workbuddyDesktop?.saveUsageSchedule
   if (!saver) {
-    const message = t('当前网关不支持保存余额调度策略，请更新网关')
-    publish({ error: message })
-    toast(message, 'err')
+    publish({ targetKey: key, status: 'unsupported', saved: null, saving: false, error: '' })
     return null
   }
   publish({ saving: true, error: '' })
   try {
     const saved = normalizeUsageSchedule(await saver(next))
-    publish({ status: 'ready', saved, saving: false, error: '' })
-    toast(t('余额自动查询调度策略已保存'))
+    publish({ targetKey: key, status: 'ready', saved, saving: false, error: '' })
+    toast(successToast || t('余额自动查询调度策略已保存'))
     return saved
   } catch (failure) {
+    if (looksLikeUsageScheduleUnsupported(failure)) {
+      publish({ targetKey: key, status: 'unsupported', saved: null, saving: false, error: '' })
+      return null
+    }
     const message = errorMessage(failure)
     publish({ saving: false, error: message })
     toast(message, 'err')
@@ -128,44 +192,32 @@ async function persistUsageSchedule(next: UsageScheduleSettings): Promise<UsageS
   }
 }
 
-type NumericFieldKey =
+type AdvancedNumericKey =
   | 'activeWindowMinutes'
   | 'activeRecheckSeconds'
-  | 'activeSettleSeconds'
   | 'idleMinIntervalMinutes'
-  | 'sharedEgressIdleMinMinutes'
-  | 'disabledMinIntervalMinutes'
   | 'sharedEgressStaggerSeconds'
+  | 'disabledMinIntervalMinutes'
 
-type ScheduleDraft = {
-  activeRecheckEnabled: boolean
-  idleThrottleEnabled: boolean
-  disabledMode: DisabledAccountScheduleMode
-  sharedEgressStaggerEnabled: boolean
-  numbers: Record<NumericFieldKey, string>
-}
+type AdvancedNumericDraft = Record<AdvancedNumericKey, string>
 
-function draftFrom(settings: UsageScheduleSettings): ScheduleDraft {
+function numericDraftFrom(settings: UsageScheduleSettings): AdvancedNumericDraft {
   return {
-    activeRecheckEnabled: settings.activeRecheckEnabled,
-    idleThrottleEnabled: settings.idleThrottleEnabled,
-    disabledMode: settings.disabledMode,
-    sharedEgressStaggerEnabled: settings.sharedEgressStaggerEnabled,
-    numbers: {
-      activeWindowMinutes: String(settings.activeWindowMinutes),
-      activeRecheckSeconds: String(settings.activeRecheckSeconds),
-      activeSettleSeconds: String(settings.activeSettleSeconds),
-      idleMinIntervalMinutes: String(settings.idleMinIntervalMinutes),
-      sharedEgressIdleMinMinutes: String(settings.sharedEgressIdleMinMinutes),
-      disabledMinIntervalMinutes: String(settings.disabledMinIntervalMinutes),
-      sharedEgressStaggerSeconds: String(settings.sharedEgressStaggerSeconds),
-    },
+    activeWindowMinutes: String(settings.activeWindowMinutes),
+    activeRecheckSeconds: String(settings.activeRecheckSeconds),
+    idleMinIntervalMinutes: String(settings.idleMinIntervalMinutes),
+    sharedEgressStaggerSeconds: String(settings.sharedEgressStaggerSeconds),
+    disabledMinIntervalMinutes: String(settings.disabledMinIntervalMinutes),
   }
 }
 
-function parseDraft(draft: ScheduleDraft): { value: UsageScheduleSettings } | { error: string } {
-  const parseField = (key: NumericFieldKey, label: string, unit: string): number | string => {
-    const text = draft.numbers[key].trim()
+function parseAdvancedDraft(
+  toggles: Pick<UsageScheduleSettings, 'activeRecheckEnabled' | 'idleThrottleEnabled' | 'sharedEgressStaggerEnabled'>,
+  numbers: AdvancedNumericDraft,
+  base: UsageScheduleSettings,
+): { value: UsageScheduleSettings } | { error: string } {
+  const parseField = (key: AdvancedNumericKey, label: string, unit: string): number | string => {
+    const text = numbers[key].trim()
     const num = Number(text)
     const { min, max } = USAGE_SCHEDULE_LIMITS[key]
     if (!text || !Number.isInteger(num) || num < min || num > max) {
@@ -174,32 +226,28 @@ function parseDraft(draft: ScheduleDraft): { value: UsageScheduleSettings } | { 
     return num
   }
 
-  const activeWindowMinutes = parseField('activeWindowMinutes', t('活跃时间窗口'), t('分钟'))
+  const activeWindowMinutes = parseField('activeWindowMinutes', t('活跃窗口'), t('分钟'))
   if (typeof activeWindowMinutes === 'string') return { error: activeWindowMinutes }
-  const activeRecheckSeconds = parseField('activeRecheckSeconds', t('调用后补查间隔'), t('秒'))
+  const activeRecheckSeconds = parseField('activeRecheckSeconds', t('补查间隔'), t('秒'))
   if (typeof activeRecheckSeconds === 'string') return { error: activeRecheckSeconds }
-  const activeSettleSeconds = parseField('activeSettleSeconds', t('调用落账缓冲'), t('秒'))
-  if (typeof activeSettleSeconds === 'string') return { error: activeSettleSeconds }
   const idleMinIntervalMinutes = parseField('idleMinIntervalMinutes', t('空闲最短间隔'), t('分钟'))
   if (typeof idleMinIntervalMinutes === 'string') return { error: idleMinIntervalMinutes }
-  const sharedEgressIdleMinMinutes = parseField('sharedEgressIdleMinMinutes', t('同出口空闲最短间隔'), t('分钟'))
-  if (typeof sharedEgressIdleMinMinutes === 'string') return { error: sharedEgressIdleMinMinutes }
-  const disabledMinIntervalMinutes = parseField('disabledMinIntervalMinutes', t('已禁用账号最短间隔'), t('分钟'))
-  if (typeof disabledMinIntervalMinutes === 'string') return { error: disabledMinIntervalMinutes }
   const sharedEgressStaggerSeconds = parseField('sharedEgressStaggerSeconds', t('同出口错峰间隔'), t('秒'))
   if (typeof sharedEgressStaggerSeconds === 'string') return { error: sharedEgressStaggerSeconds }
+  const disabledMinIntervalMinutes = parseField('disabledMinIntervalMinutes', t('已禁用账号最短间隔'), t('分钟'))
+  if (typeof disabledMinIntervalMinutes === 'string') return { error: disabledMinIntervalMinutes }
 
   const value: UsageScheduleSettings = {
-    activeRecheckEnabled: draft.activeRecheckEnabled,
+    activeRecheckEnabled: toggles.activeRecheckEnabled,
     activeWindowMinutes,
     activeRecheckSeconds,
-    activeSettleSeconds,
-    idleThrottleEnabled: draft.idleThrottleEnabled,
+    activeSettleSeconds: base.activeSettleSeconds,
+    idleThrottleEnabled: toggles.idleThrottleEnabled,
     idleMinIntervalMinutes,
-    sharedEgressIdleMinMinutes,
-    disabledMode: draft.disabledMode,
+    sharedEgressIdleMinMinutes: deriveSharedEgressIdleMinutes(idleMinIntervalMinutes),
+    disabledMode: base.disabledMode,
     disabledMinIntervalMinutes,
-    sharedEgressStaggerEnabled: draft.sharedEgressStaggerEnabled,
+    sharedEgressStaggerEnabled: toggles.sharedEgressStaggerEnabled,
     sharedEgressStaggerSeconds,
   }
   const error = validateUsageSchedule(value, t)
@@ -207,416 +255,614 @@ function parseDraft(draft: ScheduleDraft): { value: UsageScheduleSettings } | { 
   return { value }
 }
 
-function disabledModeLabel(mode: DisabledAccountScheduleMode): string {
-  if (mode === 'followAccount') return t('按账号自身间隔')
-  if (mode === 'skip') return t('跳过自动查询')
-  return t('按最低间隔降频（默认）')
-}
-
-function ScheduleBlock({
-  title,
-  description,
-  headerAction,
-  children,
-}: {
-  title: string
-  description: string
-  headerAction?: React.ReactNode
-  children?: React.ReactNode
-}) {
-  return (
-    <div className='rounded-sm border border-border bg-surface-inset/50 p-3 flex flex-col gap-2.5'>
-      <div className='flex items-start justify-between gap-3'>
-        <div className='min-w-0 flex-1'>
-          <div className='text-[12.5px] font-semibold leading-snug'>{title}</div>
-          <p className='m-0 mt-0.5 text-[11px] leading-relaxed text-subtle'>{description}</p>
-        </div>
-        {headerAction ? <div className='shrink-0 pt-0.5'>{headerAction}</div> : null}
-      </div>
-      {children}
-    </div>
-  )
-}
-
-function NumberInputRow({
-  id,
-  label,
-  value,
-  unit,
-  hint,
-  min,
-  max,
-  disabled,
-  onChange,
-}: {
-  id: string
+function presetBadgeMeta(preset: DetectedUsageSchedulePreset): {
   label: string
-  value: string
-  unit: string
-  hint: string
-  min: number
-  max: number
-  disabled?: boolean
-  onChange: (next: string) => void
-}) {
+  variant: 'success' | 'brand' | 'outline'
+} {
+  if (preset === 'balanced') return { label: t('智能调度'), variant: 'success' }
+  if (preset === 'conservative') return { label: t('防风控优先'), variant: 'brand' }
+  if (preset === 'fixed') return { label: t('固定间隔'), variant: 'outline' }
+  return { label: t('已自定义'), variant: 'brand' }
+}
+
+function formatAdvancedSummary(settings: UsageScheduleSettings): string {
+  const parts: string[] = []
+  if (settings.activeRecheckEnabled) {
+    parts.push(t('补查 {sec} 秒', { sec: settings.activeRecheckSeconds }))
+    parts.push(t('活跃 {min} 分钟', { min: settings.activeWindowMinutes }))
+  }
+  if (settings.idleThrottleEnabled) {
+    parts.push(t('空闲 {solo}/{shared} 分钟', {
+      solo: settings.idleMinIntervalMinutes,
+      shared: settings.sharedEgressIdleMinMinutes,
+    }))
+  }
+  if (settings.sharedEgressStaggerEnabled) {
+    parts.push(t('错峰 {sec} 秒', { sec: settings.sharedEgressStaggerSeconds }))
+  }
+  if (!parts.length) return t('全局动态调节已关闭')
+  return parts.join(' · ')
+}
+
+function InfoCircleIcon({ size = 16 }: { size?: number }) {
   return (
-    <div className='flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-border/60 first:border-t-0 first:pt-0'>
-      <div className='min-w-[160px] flex-1'>
-        <Label htmlFor={id} className='text-xs font-medium'>{label}</Label>
-        <div className='text-[11px] text-subtle'>{hint}</div>
-      </div>
-      <div className='flex items-center gap-1.5 shrink-0'>
-        <Input
-          id={id}
-          type='number'
-          min={min}
-          max={max}
-          step={1}
-          disabled={disabled}
-          value={value}
-          onChange={event => onChange(event.currentTarget.value)}
-          className='w-[92px] h-7 text-right tabular-nums'
-        />
-        <span className='w-7 text-xs text-subtle'>{unit}</span>
-      </div>
-    </div>
+    <svg width={size} height={size} viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' aria-hidden='true' className='block'>
+      <circle cx='12' cy='12' r='8.4' />
+      <path d='M12 11v5.2M12 7.8v.2' />
+    </svg>
   )
 }
 
-function UsageScheduleEditor({
-  draft,
-  disabled,
-  idPrefix,
-  onChange,
+function UnsupportedServerNotice({
+  checking,
+  onRecheck,
+  onOpenUpdate,
 }: {
-  draft: ScheduleDraft
-  disabled: boolean
-  idPrefix: string
-  onChange: (next: ScheduleDraft) => void
+  checking: boolean
+  onRecheck: () => void
+  onOpenUpdate: () => void
 }) {
-  const patchBool = <K extends 'activeRecheckEnabled' | 'idleThrottleEnabled' | 'sharedEgressStaggerEnabled'>(
-    key: K,
-    value: boolean,
-  ) => onChange({ ...draft, [key]: value })
+  const remote = target()
+  const serverLabel = remote ? displayName(remote) : ''
+  return (
+    <Item variant='outline' size='sm' className='flex-wrap bg-surface-inset/60 px-3.5 py-2.5 sm:flex-nowrap'>
+      <ItemMedia>
+        <div className='flex size-8 items-center justify-center rounded-md border border-border bg-surface-2 text-subtle'>
+          <InfoCircleIcon size={16} />
+        </div>
+      </ItemMedia>
+      <ItemContent>
+        <ItemTitle className='text-[13px] font-medium'>
+          {remote
+            ? t('远端服务端版本较旧，暂不支持全局调度配置')
+            : t('当前服务端版本较旧，暂不支持全局调度配置')}
+        </ItemTitle>
+        <ItemDescription className='text-[11.5px] leading-relaxed'>
+          {remote
+            ? t('当前连接的「{name}」尚未包含此接口，余额自动查询仍按各账号自身设定的间隔运行；升级远端服务端后即可生效。', { name: serverLabel })
+            : t('当前网关尚未包含此接口，余额自动查询仍按各账号自身设定的间隔运行；升级服务端后即可生效。')}
+        </ItemDescription>
+      </ItemContent>
+      <ItemActions className='flex shrink-0 items-center gap-1.5'>
+        <Button variant='ghost' size='sm' disabled={checking} onClick={onRecheck}>
+          {checking ? t('检测中…') : t('重新检测')}
+        </Button>
+        <Button variant='outline' size='sm' onClick={onOpenUpdate}>
+          {t('前往更新')}
+        </Button>
+      </ItemActions>
+    </Item>
+  )
+}
 
-  const patchNum = (key: NumericFieldKey, value: string) =>
-    onChange({ ...draft, numbers: { ...draft.numbers, [key]: value } })
+function LoadErrorNotice({
+  error,
+  checking,
+  onRetry,
+}: {
+  error: string
+  checking: boolean
+  onRetry: () => void
+}) {
+  return (
+    <Alert variant='destructive' className='flex flex-wrap items-center justify-between gap-3'>
+      <div className='min-w-0 flex-1 text-[12px]'>
+        {error || t('无法读取余额调度策略，请检查网络或服务状态。')}
+      </div>
+      <Button variant='outline' size='sm' disabled={checking} onClick={onRetry}>
+        {checking ? t('重试中…') : t('重试')}
+      </Button>
+    </Alert>
+  )
+}
+
+function UsageScheduleSimplifiedEditor({
+  saved,
+  saving,
+  error,
+  idPrefix,
+  compact = false,
+  onDirtyChange,
+}: {
+  saved: UsageScheduleSettings
+  saving: boolean
+  error: string
+  idPrefix: string
+  compact?: boolean
+  onDirtyChange?: (dirty: boolean) => void
+}) {
+  const [advancedOpen, setAdvancedOpen] = React.useState(false)
+  const [toggles, setToggles] = React.useState(() => ({
+    activeRecheckEnabled: saved.activeRecheckEnabled,
+    idleThrottleEnabled: saved.idleThrottleEnabled,
+    sharedEgressStaggerEnabled: saved.sharedEgressStaggerEnabled,
+  }))
+  const [numbers, setNumbers] = React.useState<AdvancedNumericDraft>(() => numericDraftFrom(saved))
+  const [validationError, setValidationError] = React.useState('')
+
+  React.useEffect(() => {
+    setToggles({
+      activeRecheckEnabled: saved.activeRecheckEnabled,
+      idleThrottleEnabled: saved.idleThrottleEnabled,
+      sharedEgressStaggerEnabled: saved.sharedEgressStaggerEnabled,
+    })
+    setNumbers(numericDraftFrom(saved))
+    setValidationError('')
+  }, [saved])
+
+  const activePreset = detectUsageSchedulePreset(saved)
+  const parsed = React.useMemo(() => parseAdvancedDraft(toggles, numbers, saved), [toggles, numbers, saved])
+  const advDirty = React.useMemo(() => {
+    if ('error' in parsed) return true
+    return !usageScheduleEquals(parsed.value, saved)
+  }, [parsed, saved])
+
+  React.useEffect(() => {
+    onDirtyChange?.(advDirty)
+  }, [advDirty, onDirtyChange])
+
+  const isDefault = usageScheduleEquals(saved, DEFAULT_USAGE_SCHEDULE)
+
+  const presets = React.useMemo(
+    () => [
+      {
+        id: 'balanced' as UsageSchedulePresetId,
+        title: t('智能调度'),
+        recommended: true,
+        description: t('活跃调用后快速补查，空闲适度降频，同 IP 自动错峰'),
+        summary: t('补查 60 秒 · 空闲 10 分钟 · 错峰 10 秒'),
+      },
+      {
+        id: 'conservative' as UsageSchedulePresetId,
+        title: t('防风控优先'),
+        recommended: false,
+        description: t('放慢轮询节奏并拉大错峰，适合多号共用代理'),
+        summary: t('补查 2 分钟 · 空闲 20 分钟 · 错峰 20 秒'),
+      },
+      {
+        id: 'fixed' as UsageSchedulePresetId,
+        title: t('严格按账号间隔'),
+        recommended: false,
+        description: t('关闭全局动态补查、降频与错峰，完全按各账号间隔轮询'),
+        summary: t('不补查 · 不降频 · 不错峰'),
+      },
+    ],
+    [],
+  )
+
+  const disabledOptions = React.useMemo(
+    () => [
+      {
+        value: 'skip' as DisabledAccountScheduleMode,
+        label: t('跳过不查'),
+        title: t('已禁用账号不进行后台自动查询（手动查询不受影响）'),
+      },
+      {
+        value: 'throttle' as DisabledAccountScheduleMode,
+        label: t('低频（{min} 分）', { min: saved.disabledMinIntervalMinutes }),
+        title: t('已禁用账号按至少 {min} 分钟降频刷新', { min: saved.disabledMinIntervalMinutes }),
+      },
+      {
+        value: 'followAccount' as DisabledAccountScheduleMode,
+        label: t('按账号间隔'),
+        title: t('不降频，直接按账号自身设定的间隔查询'),
+      },
+    ],
+    [saved.disabledMinIntervalMinutes],
+  )
+
+  const previewSharedIdle = React.useMemo(() => {
+    const parsedIdle = Number(numbers.idleMinIntervalMinutes)
+    return Number.isInteger(parsedIdle) && parsedIdle >= 1
+      ? deriveSharedEgressIdleMinutes(parsedIdle)
+      : saved.sharedEgressIdleMinMinutes
+  }, [numbers.idleMinIntervalMinutes, saved.sharedEgressIdleMinMinutes])
+
+  function handleSelectPreset(presetId: UsageSchedulePresetId, title: string): void {
+    if (saving) return
+    const next = applyUsageSchedulePreset(saved, presetId)
+    if (usageScheduleEquals(next, saved)) return
+    setValidationError('')
+    void persistUsageSchedule(next, t('已切换为「{mode}」', { mode: title }))
+  }
+
+  function handleDisabledModeChange(mode: DisabledAccountScheduleMode): void {
+    if (saving || mode === saved.disabledMode) return
+    const next: UsageScheduleSettings = { ...saved, disabledMode: mode }
+    const label = mode === 'skip'
+      ? t('跳过不查')
+      : mode === 'followAccount'
+        ? t('按账号间隔')
+        : t('低频降频')
+    setValidationError('')
+    void persistUsageSchedule(next, t('已禁用账号策略已设为「{mode}」', { mode: label }))
+  }
+
+  function handleSaveAdvanced(): void {
+    if (saving) return
+    if ('error' in parsed) {
+      setValidationError(parsed.error)
+      toast(parsed.error, 'err')
+      return
+    }
+    setValidationError('')
+    void persistUsageSchedule(parsed.value, t('高级调度参数已保存'))
+  }
+
+  function handleResetDefault(): void {
+    if (saving) return
+    setValidationError('')
+    void persistUsageSchedule(DEFAULT_USAGE_SCHEDULE, t('已恢复默认调度策略'))
+  }
+
+  const shownError = validationError || error
 
   return (
-    <div className='flex flex-col gap-2.5'>
-      <ScheduleBlock
-        title={t('调用后快速补查')}
-        description={t('账号产生真实模型调用后缩短冷却补查一次，让余额限制器及时获知新消耗；核对完毕后恢复按账号设定间隔巡检。')}
-        headerAction={
-          <Switch
-            id={`${idPrefix}-active-recheck`}
-            checked={draft.activeRecheckEnabled}
-            disabled={disabled}
-            aria-label={t('开启调用后快速补查')}
-            onCheckedChange={checked => patchBool('activeRecheckEnabled', checked === true)}
-          />
-        }
-      >
-        <div className='flex flex-col gap-2'>
-          <NumberInputRow
-            id={`${idPrefix}-active-window`}
-            label={t('活跃判定窗口')}
-            hint={t('最近这么长时间内有过调用则视为活跃账号（默认 30 分钟）')}
-            unit={t('分钟')}
-            min={USAGE_SCHEDULE_LIMITS.activeWindowMinutes.min}
-            max={USAGE_SCHEDULE_LIMITS.activeWindowMinutes.max}
-            disabled={disabled || (!draft.activeRecheckEnabled && !draft.idleThrottleEnabled)}
-            value={draft.numbers.activeWindowMinutes}
-            onChange={value => patchNum('activeWindowMinutes', value)}
-          />
-          <NumberInputRow
-            id={`${idPrefix}-active-recheck-sec`}
-            label={t('调用后补查最小间隔')}
-            hint={t('实际取账号间隔与此值的较小者，最低 30 秒（默认 60 秒）')}
-            unit={t('秒')}
-            min={USAGE_SCHEDULE_LIMITS.activeRecheckSeconds.min}
-            max={USAGE_SCHEDULE_LIMITS.activeRecheckSeconds.max}
-            disabled={disabled || !draft.activeRecheckEnabled}
-            value={draft.numbers.activeRecheckSeconds}
-            onChange={value => patchNum('activeRecheckSeconds', value)}
-          />
-          <NumberInputRow
-            id={`${idPrefix}-active-settle-sec`}
-            label={t('上游落账缓冲')}
-            hint={t('调用结束后至少等待该时长再补查，避免查到未扣费的旧值（默认 10 秒）')}
-            unit={t('秒')}
-            min={USAGE_SCHEDULE_LIMITS.activeSettleSeconds.min}
-            max={USAGE_SCHEDULE_LIMITS.activeSettleSeconds.max}
-            disabled={disabled || !draft.activeRecheckEnabled}
-            value={draft.numbers.activeSettleSeconds}
-            onChange={value => patchNum('activeSettleSeconds', value)}
-          />
+    <div className='flex flex-col gap-3'>
+      <div className='flex flex-col gap-2'>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <span className='text-[12.5px] font-medium text-foreground'>{t('调度模式')}</span>
+          <span className={cn('text-[11.5px]', activePreset === 'custom' ? 'text-primary-fg' : 'text-subtle')}>
+            {activePreset === 'custom'
+              ? t('当前使用自定义高级参数（点击下方卡片可切换回预设）')
+              : t('点击即可切换，10 秒内全局生效')}
+          </span>
         </div>
-      </ScheduleBlock>
-
-      <ScheduleBlock
-        title={t('空闲账号自动降频')}
-        description={t('超过活跃判定窗口无新调用的启用账号自动进入长间隔队列，减少对上游的无意义轮询。')}
-        headerAction={
-          <Switch
-            id={`${idPrefix}-idle-throttle`}
-            checked={draft.idleThrottleEnabled}
-            disabled={disabled}
-            aria-label={t('开启空闲账号自动降频')}
-            onCheckedChange={checked => patchBool('idleThrottleEnabled', checked === true)}
-          />
-        }
-      >
-        <div className='flex flex-col gap-2'>
-          <NumberInputRow
-            id={`${idPrefix}-idle-min`}
-            label={t('独享出口空闲最短间隔')}
-            hint={t('空闲账号实际间隔不低于此值（默认 30 分钟）')}
-            unit={t('分钟')}
-            min={USAGE_SCHEDULE_LIMITS.idleMinIntervalMinutes.min}
-            max={USAGE_SCHEDULE_LIMITS.idleMinIntervalMinutes.max}
-            disabled={disabled || !draft.idleThrottleEnabled}
-            value={draft.numbers.idleMinIntervalMinutes}
-            onChange={value => patchNum('idleMinIntervalMinutes', value)}
-          />
-          <NumberInputRow
-            id={`${idPrefix}-shared-idle-min`}
-            label={t('同出口多账号空闲最短间隔')}
-            hint={t('同提供商多个账号共用直连或同一代理时生效（默认 60 分钟）')}
-            unit={t('分钟')}
-            min={USAGE_SCHEDULE_LIMITS.sharedEgressIdleMinMinutes.min}
-            max={USAGE_SCHEDULE_LIMITS.sharedEgressIdleMinMinutes.max}
-            disabled={disabled || !draft.idleThrottleEnabled}
-            value={draft.numbers.sharedEgressIdleMinMinutes}
-            onChange={value => patchNum('sharedEgressIdleMinMinutes', value)}
-          />
+        <div
+          className={cn('us-preset-grid', compact && 'us-preset-grid-compact')}
+          role='radiogroup'
+          aria-label={t('余额查询调度模式')}
+        >
+          {presets.map(preset => {
+            const active = activePreset === preset.id
+            return (
+              <button
+                key={preset.id}
+                type='button'
+                role='radio'
+                aria-checked={active}
+                data-active={active ? 'true' : 'false'}
+                disabled={saving}
+                className='us-preset-card'
+                onClick={() => handleSelectPreset(preset.id, preset.title)}
+              >
+                <div className='flex items-center gap-2'>
+                  <span className='us-preset-radio' aria-hidden='true'>
+                    <span className='us-preset-radio-dot' />
+                  </span>
+                  <span className='text-[13px] font-semibold text-foreground'>{preset.title}</span>
+                  {preset.recommended ? (
+                    <Badge variant='brand' shape='tag' className='ml-auto px-1.5 py-0 text-[10px]'>
+                      {t('推荐')}
+                    </Badge>
+                  ) : null}
+                </div>
+                <p className='m-0 text-[11.5px] leading-relaxed text-subtle'>{preset.description}</p>
+                <div className='mt-auto pt-1 font-mono text-[10.5px] text-muted-foreground tabular-nums'>
+                  {preset.summary}
+                </div>
+              </button>
+            )
+          })}
         </div>
-      </ScheduleBlock>
+      </div>
 
-      <ScheduleBlock
-        title={t('已禁用账号策略')}
-        description={t('控制已禁用账号在后台自动查询余额时的处理方式（手动点击查询余额不受影响）。')}
-        headerAction={
-          <Select
-            value={draft.disabledMode}
-            disabled={disabled}
-            onValueChange={value => onChange({ ...draft, disabledMode: value as DisabledAccountScheduleMode })}
-          >
-            <SelectTrigger className='w-[172px] h-7 text-xs' aria-label={t('已禁用账号策略')}>
-              <SelectValue>{disabledModeLabel(draft.disabledMode)}</SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='throttle'>{t('按最低间隔降频（默认）')}</SelectItem>
-              <SelectItem value='followAccount'>{t('按账号自身间隔')}</SelectItem>
-              <SelectItem value='skip'>{t('跳过自动查询')}</SelectItem>
-            </SelectContent>
-          </Select>
-        }
-      >
-        {draft.disabledMode === 'throttle' ? (
-          <NumberInputRow
-            id={`${idPrefix}-disabled-min`}
-            label={t('已禁用账号最短刷新间隔')}
-            hint={t('禁用账号实际自动刷新间隔不低于此值（默认 60 分钟）')}
-            unit={t('分钟')}
-            min={USAGE_SCHEDULE_LIMITS.disabledMinIntervalMinutes.min}
-            max={USAGE_SCHEDULE_LIMITS.disabledMinIntervalMinutes.max}
-            disabled={disabled}
-            value={draft.numbers.disabledMinIntervalMinutes}
-            onChange={value => patchNum('disabledMinIntervalMinutes', value)}
-          />
-        ) : null}
-      </ScheduleBlock>
-
-      <ScheduleBlock
-        title={t('同出口防风控错峰')}
-        description={t('同一提供商下多个账号共用直连或同一代理出口时，后台自动查询按出口串行错峰派发，降低风控风险。')}
-        headerAction={
-          <Switch
-            id={`${idPrefix}-stagger`}
-            checked={draft.sharedEgressStaggerEnabled}
-            disabled={disabled}
-            aria-label={t('开启同出口防风控错峰')}
-            onCheckedChange={checked => patchBool('sharedEgressStaggerEnabled', checked === true)}
-          />
-        }
-      >
-        <NumberInputRow
-          id={`${idPrefix}-stagger-sec`}
-          label={t('同出口最小错峰间隔')}
-          hint={t('同一出口两次后台自动探测之间至少间隔该时长（默认 20 秒）')}
-          unit={t('秒')}
-          min={USAGE_SCHEDULE_LIMITS.sharedEgressStaggerSeconds.min}
-          max={USAGE_SCHEDULE_LIMITS.sharedEgressStaggerSeconds.max}
-          disabled={disabled || !draft.sharedEgressStaggerEnabled}
-          value={draft.numbers.sharedEgressStaggerSeconds}
-          onChange={value => patchNum('sharedEgressStaggerSeconds', value)}
+      <div className='flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-surface-inset px-3.5 py-2.5'>
+        <div className='min-w-[180px] flex-1'>
+          <div className='text-[12.5px] font-medium text-foreground'>{t('已禁用账号')}</div>
+          <div className='mt-0.5 text-[11.5px] text-subtle'>
+            {t('控制停用账号在后台自动查询时的处理方式，手动点击查询不受影响')}
+          </div>
+        </div>
+        <SegmentedControl<DisabledAccountScheduleMode>
+          aria-label={t('已禁用账号策略')}
+          value={saved.disabledMode}
+          disabled={saving}
+          options={disabledOptions}
+          onValueChange={handleDisabledModeChange}
         />
-      </ScheduleBlock>
+      </div>
 
-      <p className='m-0 text-[11px] leading-relaxed text-subtle'>
-        {t('提示：如需让某个账号不受上述全局规则影响，可在「账号设置 → 查询设置」中将其调度模式切换为「严格按固定间隔」。')}
-      </p>
+      <Collapsible
+        open={advancedOpen}
+        onOpenChange={setAdvancedOpen}
+        className='rounded-md border border-hairline bg-surface-2/40'
+      >
+        <CollapsibleTrigger
+          render={<button type='button' />}
+          className='flex w-full cursor-pointer items-center justify-between gap-3 rounded-md border-0 bg-transparent px-3.5 py-2 text-left transition-colors hover:bg-surface-2 focus-visible:shadow-focus focus-visible:outline-none'
+        >
+          <span className='flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-subtle'>
+            <ChevronDownIcon
+              size={14}
+              className={cn('shrink-0 transition-transform duration-150', !advancedOpen && '-rotate-90')}
+            />
+            {t('高级参数微调')}
+          </span>
+          <span className='truncate text-right font-mono text-[11px] text-muted-foreground tabular-nums'>
+            {formatAdvancedSummary(saved)}
+          </span>
+        </CollapsibleTrigger>
+
+        <CollapsibleContent className='border-t border-hairline px-3.5 py-3'>
+          <div className='flex flex-col gap-3'>
+            <div className='flex flex-col gap-2'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <Label htmlFor={`${idPrefix}-adv-recheck`} className='flex cursor-pointer items-center gap-2.5 text-[12.5px] font-medium'>
+                  <Switch
+                    id={`${idPrefix}-adv-recheck`}
+                    checked={toggles.activeRecheckEnabled}
+                    disabled={saving}
+                    onCheckedChange={checked => {
+                      setToggles(prev => ({ ...prev, activeRecheckEnabled: checked === true }))
+                      setValidationError('')
+                    }}
+                  />
+                  <span>{t('调用后快速补查')}</span>
+                </Label>
+                {toggles.activeRecheckEnabled ? (
+                  <div className='flex flex-wrap items-center gap-3'>
+                    <div className='flex items-center gap-1.5'>
+                      <Label htmlFor={`${idPrefix}-adv-recheck-sec`} className='text-[11.5px] text-subtle'>
+                        {t('补查间隔')}
+                      </Label>
+                      <Input
+                        id={`${idPrefix}-adv-recheck-sec`}
+                        type='number'
+                        min={USAGE_SCHEDULE_LIMITS.activeRecheckSeconds.min}
+                        max={USAGE_SCHEDULE_LIMITS.activeRecheckSeconds.max}
+                        step={1}
+                        disabled={saving}
+                        value={numbers.activeRecheckSeconds}
+                        onChange={event => {
+                          setNumbers(prev => ({ ...prev, activeRecheckSeconds: event.currentTarget.value }))
+                          setValidationError('')
+                        }}
+                        className='h-7 w-[74px] text-center tabular-nums'
+                      />
+                      <span className='text-[11.5px] text-subtle'>{t('秒')}</span>
+                    </div>
+                    <div className='flex items-center gap-1.5'>
+                      <Label htmlFor={`${idPrefix}-adv-active-win`} className='text-[11.5px] text-subtle'>
+                        {t('活跃窗口')}
+                      </Label>
+                      <Input
+                        id={`${idPrefix}-adv-active-win`}
+                        type='number'
+                        min={USAGE_SCHEDULE_LIMITS.activeWindowMinutes.min}
+                        max={USAGE_SCHEDULE_LIMITS.activeWindowMinutes.max}
+                        step={1}
+                        disabled={saving}
+                        value={numbers.activeWindowMinutes}
+                        onChange={event => {
+                          setNumbers(prev => ({ ...prev, activeWindowMinutes: event.currentTarget.value }))
+                          setValidationError('')
+                        }}
+                        className='h-7 w-[74px] text-center tabular-nums'
+                      />
+                      <span className='text-[11.5px] text-subtle'>{t('分钟')}</span>
+                    </div>
+                  </div>
+                ) : (
+                  <span className='text-[11.5px] text-muted-foreground'>{t('已关闭')}</span>
+                )}
+              </div>
+              <p className='m-0 pl-10 text-[11px] text-subtle'>
+                {t('模型调用后缩短冷却补查一次（自动预留 10 秒上游落账缓冲），便于限额器及时感知消耗。')}
+              </p>
+            </div>
+
+            <div className='flex flex-col gap-2 border-t border-hairline pt-2.5'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <Label htmlFor={`${idPrefix}-adv-idle`} className='flex cursor-pointer items-center gap-2.5 text-[12.5px] font-medium'>
+                  <Switch
+                    id={`${idPrefix}-adv-idle`}
+                    checked={toggles.idleThrottleEnabled}
+                    disabled={saving}
+                    onCheckedChange={checked => {
+                      setToggles(prev => ({ ...prev, idleThrottleEnabled: checked === true }))
+                      setValidationError('')
+                    }}
+                  />
+                  <span>{t('空闲账号自动降频')}</span>
+                </Label>
+                {toggles.idleThrottleEnabled ? (
+                  <div className='flex items-center gap-1.5'>
+                    <Label htmlFor={`${idPrefix}-adv-idle-min`} className='text-[11.5px] text-subtle'>
+                      {t('最短间隔')}
+                    </Label>
+                    <Input
+                      id={`${idPrefix}-adv-idle-min`}
+                      type='number'
+                      min={USAGE_SCHEDULE_LIMITS.idleMinIntervalMinutes.min}
+                      max={USAGE_SCHEDULE_LIMITS.idleMinIntervalMinutes.max}
+                      step={1}
+                      disabled={saving}
+                      value={numbers.idleMinIntervalMinutes}
+                      onChange={event => {
+                        setNumbers(prev => ({ ...prev, idleMinIntervalMinutes: event.currentTarget.value }))
+                        setValidationError('')
+                      }}
+                      className='h-7 w-[74px] text-center tabular-nums'
+                    />
+                    <span className='text-[11.5px] text-subtle'>{t('分钟')}</span>
+                  </div>
+                ) : (
+                  <span className='text-[11.5px] text-muted-foreground'>{t('已关闭')}</span>
+                )}
+              </div>
+              <p className='m-0 pl-10 text-[11px] text-subtle'>
+                {t('超过活跃窗口无调用则适当放慢轮询；同提供商多账号共用直连或同一代理时自动放宽 1.5 倍（当前 {min} 分钟）。', { min: previewSharedIdle })}
+              </p>
+            </div>
+
+            <div className='flex flex-col gap-2 border-t border-hairline pt-2.5'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <Label htmlFor={`${idPrefix}-adv-stagger`} className='flex cursor-pointer items-center gap-2.5 text-[12.5px] font-medium'>
+                  <Switch
+                    id={`${idPrefix}-adv-stagger`}
+                    checked={toggles.sharedEgressStaggerEnabled}
+                    disabled={saving}
+                    onCheckedChange={checked => {
+                      setToggles(prev => ({ ...prev, sharedEgressStaggerEnabled: checked === true }))
+                      setValidationError('')
+                    }}
+                  />
+                  <span>{t('同出口防风控错峰')}</span>
+                </Label>
+                {toggles.sharedEgressStaggerEnabled ? (
+                  <div className='flex items-center gap-1.5'>
+                    <Label htmlFor={`${idPrefix}-adv-stagger-sec`} className='text-[11.5px] text-subtle'>
+                      {t('错峰间隔')}
+                    </Label>
+                    <Input
+                      id={`${idPrefix}-adv-stagger-sec`}
+                      type='number'
+                      min={USAGE_SCHEDULE_LIMITS.sharedEgressStaggerSeconds.min}
+                      max={USAGE_SCHEDULE_LIMITS.sharedEgressStaggerSeconds.max}
+                      step={1}
+                      disabled={saving}
+                      value={numbers.sharedEgressStaggerSeconds}
+                      onChange={event => {
+                        setNumbers(prev => ({ ...prev, sharedEgressStaggerSeconds: event.currentTarget.value }))
+                        setValidationError('')
+                      }}
+                      className='h-7 w-[74px] text-center tabular-nums'
+                    />
+                    <span className='text-[11.5px] text-subtle'>{t('秒')}</span>
+                  </div>
+                ) : (
+                  <span className='text-[11.5px] text-muted-foreground'>{t('已关闭')}</span>
+                )}
+              </div>
+              <p className='m-0 pl-10 text-[11px] text-subtle'>
+                {t('同一提供商下多个账号共用同一出口 IP 时，后台查询按出口串行错峰派发。')}
+              </p>
+            </div>
+
+            {saved.disabledMode === 'throttle' ? (
+              <div className='flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2.5'>
+                <div className='pl-10'>
+                  <Label htmlFor={`${idPrefix}-adv-disabled-min`} className='text-[12.5px] font-medium'>
+                    {t('已禁用账号低频间隔')}
+                  </Label>
+                  <div className='text-[11px] text-subtle'>{t('禁用账号自动刷新间隔不低于此值')}</div>
+                </div>
+                <div className='flex items-center gap-1.5'>
+                  <Input
+                    id={`${idPrefix}-adv-disabled-min`}
+                    type='number'
+                    min={USAGE_SCHEDULE_LIMITS.disabledMinIntervalMinutes.min}
+                    max={USAGE_SCHEDULE_LIMITS.disabledMinIntervalMinutes.max}
+                    step={1}
+                    disabled={saving}
+                    value={numbers.disabledMinIntervalMinutes}
+                    onChange={event => {
+                      setNumbers(prev => ({ ...prev, disabledMinIntervalMinutes: event.currentTarget.value }))
+                      setValidationError('')
+                    }}
+                    className='h-7 w-[74px] text-center tabular-nums'
+                  />
+                  <span className='text-[11.5px] text-subtle'>{t('分钟')}</span>
+                </div>
+              </div>
+            ) : null}
+
+            {shownError ? <Alert variant='destructive'>{shownError}</Alert> : null}
+
+            <div className='flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2.5'>
+              <span className='text-[11px] text-subtle'>
+                {t('单账号可在「账号设置 → 查询设置」单独设为「严格按固定间隔」。')}
+              </span>
+              <div className='flex items-center gap-1.5'>
+                <Button
+                  variant='ghost'
+                  size='sm'
+                  disabled={saving || (isDefault && !advDirty)}
+                  onClick={handleResetDefault}
+                >
+                  {t('恢复默认')}
+                </Button>
+                <Button
+                  variant='default'
+                  size='sm'
+                  disabled={saving || !advDirty}
+                  onClick={handleSaveAdvanced}
+                >
+                  {saving ? t('保存中…') : t('保存微调')}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+
+      {!advancedOpen && shownError ? <Alert variant='destructive'>{shownError}</Alert> : null}
     </div>
   )
 }
 
-function useUsageScheduleEditorState(active: boolean) {
+/** 设置页「网关 → 余额自动查询调度」卡片 */
+export function UsageSchedulePanel({ active }: { active: boolean }) {
   const snap = useUsageScheduleStore()
-  const [draft, setDraft] = React.useState<ScheduleDraft>(() => draftFrom(snap.saved ?? DEFAULT_USAGE_SCHEDULE))
-  const [localError, setLocalError] = React.useState('')
-  const dirtyRef = React.useRef(false)
-  const lastSavedRef = React.useRef<UsageScheduleSettings | null>(snap.saved)
+  const [advDirty, setAdvDirty] = React.useState(false)
 
   React.useEffect(() => {
     if (!active) return
     void loadUsageSchedule(true)
   }, [active])
 
-  React.useEffect(() => {
-    if (!snap.saved) return
-    if (lastSavedRef.current !== snap.saved) {
-      lastSavedRef.current = snap.saved
-      if (!dirtyRef.current) {
-        setDraft(draftFrom(snap.saved))
-        setLocalError('')
-      }
-    }
-  }, [snap.saved])
-
-  const updateDraft = React.useCallback((next: ScheduleDraft) => {
-    dirtyRef.current = true
-    setDraft(next)
-    setLocalError('')
-  }, [])
-
-  const parsed = React.useMemo(() => parseDraft(draft), [draft])
-  const isDirty = React.useMemo(() => {
-    if (!snap.saved) return false
-    if ('error' in parsed) return true
-    return !usageScheduleEquals(parsed.value, snap.saved)
-  }, [parsed, snap.saved])
-
-  const isDefault = React.useMemo(() => {
-    if ('error' in parsed) return false
-    return usageScheduleEquals(parsed.value, DEFAULT_USAGE_SCHEDULE)
-  }, [parsed])
-
-  const resetToDefault = React.useCallback(() => {
-    dirtyRef.current = true
-    setDraft(draftFrom(DEFAULT_USAGE_SCHEDULE))
-    setLocalError('')
-  }, [])
-
-  const discardChanges = React.useCallback(() => {
-    dirtyRef.current = false
-    if (snap.saved) setDraft(draftFrom(snap.saved))
-    setLocalError('')
-  }, [snap.saved])
-
-  const save = React.useCallback(async (): Promise<boolean> => {
-    const check = parseDraft(draft)
-    if ('error' in check) {
-      setLocalError(check.error)
-      toast(check.error, 'err')
-      return false
-    }
-    setLocalError('')
-    const saved = await persistUsageSchedule(check.value)
-    if (saved) {
-      dirtyRef.current = false
-      lastSavedRef.current = saved
-      setDraft(draftFrom(saved))
-      return true
-    }
-    return false
-  }, [draft])
-
-  const refresh = React.useCallback(async () => {
-    dirtyRef.current = false
-    const fresh = await loadUsageSchedule(true)
-    if (fresh) {
-      lastSavedRef.current = fresh
-      setDraft(draftFrom(fresh))
-      setLocalError('')
-    }
-  }, [])
-
-  return {
-    snap,
-    draft,
-    error: localError || snap.error,
-    isDirty,
-    isDefault,
-    updateDraft,
-    resetToDefault,
-    discardChanges,
-    save,
-    refresh,
-  }
-}
-
-/** 设置页「网关 → 余额自动查询调度」卡片 */
-export function UsageSchedulePanel({ active }: { active: boolean }) {
-  const editor = useUsageScheduleEditorState(active)
-  const ready = editor.snap.status === 'ready' && editor.snap.saved !== null
-  const disabled = !ready || editor.snap.saving
-  const customized = Boolean(editor.snap.saved && !usageScheduleEquals(editor.snap.saved, DEFAULT_USAGE_SCHEDULE))
+  const ready = snap.status === 'ready' && snap.saved !== null
+  const badge = ready && snap.saved ? presetBadgeMeta(detectUsageSchedulePreset(snap.saved)) : null
+  const checking = snap.status === 'loading' || snap.saving
 
   return (
     <Card render={<section />} className='panel' id='settings-usage-schedule'>
       <CardHeader className='flex-row items-center justify-between gap-3'>
-        <div className='flex items-center gap-2 min-w-0'>
+        <div className='flex min-w-0 items-center gap-2'>
           <CardTitle>{t('余额自动查询调度')}</CardTitle>
-          {editor.snap.status === 'loading' || editor.snap.status === 'idle' ? (
+          {snap.status === 'loading' || snap.status === 'idle' ? (
             <Badge variant='outline'>{t('检测中…')}</Badge>
-          ) : editor.snap.status === 'unavailable' ? (
-            <Badge variant='destructive'>{t('不可用')}</Badge>
-          ) : editor.isDirty ? (
+          ) : snap.status === 'unsupported' ? (
+            <Badge variant='outline'>{t('需更新服务端')}</Badge>
+          ) : snap.status === 'error' ? (
+            <Badge variant='destructive'>{t('读取失败')}</Badge>
+          ) : snap.saving ? (
+            <Badge variant='outline'>{t('保存中…')}</Badge>
+          ) : advDirty ? (
             <Badge variant='warning'>{t('未保存')}</Badge>
-          ) : customized ? (
-            <Badge variant='brand'>{t('已自定义')}</Badge>
-          ) : (
-            <Badge variant='success'>{t('默认策略')}</Badge>
-          )}
+          ) : badge ? (
+            <Badge variant={badge.variant}>{badge.label}</Badge>
+          ) : null}
         </div>
-        <Button variant='ghost' size='sm' disabled={editor.snap.saving} onClick={() => void editor.refresh()}>
+        <Button variant='ghost' size='sm' disabled={checking} onClick={() => void loadUsageSchedule(true)}>
           {t('刷新')}
         </Button>
       </CardHeader>
-      <CardContent className='panel-body flex flex-col gap-3'>
-        <UsageScheduleEditor
-          draft={editor.draft}
-          disabled={disabled}
-          idPrefix='settings-usage-schedule'
-          onChange={editor.updateDraft}
-        />
-        {editor.error ? <Alert variant='destructive'>{editor.error}</Alert> : null}
-        <div className='flex flex-wrap items-center justify-between gap-2 pt-1'>
-          <div className='flex items-center gap-2'>
-            <Button
-              variant='ghost'
-              size='sm'
-              disabled={disabled || editor.isDefault}
-              onClick={editor.resetToDefault}
-            >
-              {t('恢复默认')}
-            </Button>
-            {editor.isDirty ? (
-              <Button variant='ghost' size='sm' disabled={disabled} onClick={editor.discardChanges}>
-                {t('撤销改动')}
-              </Button>
-            ) : null}
-          </div>
-          <Button
-            variant='default'
-            size='sm'
-            disabled={disabled || !editor.isDirty}
-            onClick={() => void editor.save()}
-          >
-            {editor.snap.saving ? t('保存中…') : t('保存策略')}
-          </Button>
-        </div>
+      <CardContent className='panel-body'>
+        {snap.status === 'loading' || snap.status === 'idle' ? (
+          <p className='m-0 py-3 text-xs text-subtle'>{t('正在读取调度策略…')}</p>
+        ) : snap.status === 'unsupported' ? (
+          <UnsupportedServerNotice
+            checking={checking}
+            onRecheck={() => void loadUsageSchedule(true)}
+            onOpenUpdate={() => openAboutSettings({ tab: 'server' })}
+          />
+        ) : snap.status === 'error' || !snap.saved ? (
+          <LoadErrorNotice
+            error={snap.error}
+            checking={checking}
+            onRetry={() => void loadUsageSchedule(true)}
+          />
+        ) : (
+          <UsageScheduleSimplifiedEditor
+            saved={snap.saved}
+            saving={snap.saving}
+            error={snap.error}
+            idPrefix='settings-usage-schedule'
+            onDirtyChange={setAdvDirty}
+          />
+        )}
       </CardContent>
     </Card>
   )
@@ -630,54 +876,55 @@ export function UsageScheduleDialog({
   open: boolean
   onOpenChange: (next: boolean) => void
 }) {
-  const editor = useUsageScheduleEditorState(open)
-  const ready = editor.snap.status === 'ready' && editor.snap.saved !== null
-  const disabled = !ready || editor.snap.saving
+  const snap = useUsageScheduleStore()
+
+  React.useEffect(() => {
+    if (!open) return
+    void loadUsageSchedule(true)
+  }, [open])
+
+  const checking = snap.status === 'loading' || snap.saving
 
   return (
-    <Dialog open={open} onOpenChange={next => { if (!editor.snap.saving) onOpenChange(next) }}>
-      <DialogContent className='max-w-[580px]'>
+    <Dialog open={open} onOpenChange={next => { if (!snap.saving) onOpenChange(next) }}>
+      <DialogContent className='max-w-[600px]'>
         <DialogHeader>
-          <DialogTitle>{t('余额自动查询调度策略')}</DialogTitle>
+          <DialogTitle>{t('余额自动查询调度')}</DialogTitle>
           <DialogDescription>
-            {t('全局生效，与「设置 → 网关 → 余额自动查询调度」同步；保存后下一轮心跳（10 秒内）立即生效。')}
+            {t('与「设置 → 网关 → 余额自动查询调度」实时同步，切换模式或禁用策略后立即生效。')}
           </DialogDescription>
         </DialogHeader>
-        <DialogBody className='flex flex-col gap-3'>
-          {editor.snap.status === 'loading' && !editor.snap.saved ? (
+        <DialogBody>
+          {snap.status === 'loading' || snap.status === 'idle' ? (
             <p className='m-0 py-6 text-center text-xs text-subtle'>{t('正在读取调度策略…')}</p>
+          ) : snap.status === 'unsupported' ? (
+            <UnsupportedServerNotice
+              checking={checking}
+              onRecheck={() => void loadUsageSchedule(true)}
+              onOpenUpdate={() => {
+                onOpenChange(false)
+                openAboutSettings({ tab: 'server' })
+              }}
+            />
+          ) : snap.status === 'error' || !snap.saved ? (
+            <LoadErrorNotice
+              error={snap.error}
+              checking={checking}
+              onRetry={() => void loadUsageSchedule(true)}
+            />
           ) : (
-            <UsageScheduleEditor
-              draft={editor.draft}
-              disabled={disabled}
+            <UsageScheduleSimplifiedEditor
+              saved={snap.saved}
+              saving={snap.saving}
+              error={snap.error}
               idPrefix='dialog-usage-schedule'
-              onChange={editor.updateDraft}
+              compact
             />
           )}
-          {editor.error ? <Alert variant='destructive'>{editor.error}</Alert> : null}
         </DialogBody>
         <DialogFooter>
-          <Button
-            variant='ghost'
-            size='sm'
-            disabled={disabled || editor.isDefault}
-            onClick={editor.resetToDefault}
-          >
-            {t('恢复默认')}
-          </Button>
-          <span className='mr-auto text-[11px] text-subtle'>
-            {editor.snap.saving ? t('保存中…') : editor.isDirty ? t('有未保存修改') : t('已同步')}
-          </span>
-          <Button variant='outline' size='sm' disabled={editor.snap.saving} onClick={() => onOpenChange(false)}>
+          <Button variant='outline' size='sm' disabled={snap.saving} onClick={() => onOpenChange(false)}>
             {t('关闭')}
-          </Button>
-          <Button
-            variant='default'
-            size='sm'
-            disabled={disabled || !editor.isDirty}
-            onClick={() => void editor.save().then(ok => { if (ok) onOpenChange(false) })}
-          >
-            {editor.snap.saving ? t('保存中…') : t('保存')}
           </Button>
         </DialogFooter>
       </DialogContent>

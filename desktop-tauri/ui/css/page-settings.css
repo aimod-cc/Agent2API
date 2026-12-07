@@ -661,3 +661,92 @@
   line-height: 1.7;
 }
 .db-restore-result p { margin: 0; }
+
+/* ─── 余额自动查询调度（三选一预设卡）─── */
+.us-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.us-preset-grid-compact {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 780px) {
+  .us-preset-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 600px) {
+  .us-preset-grid-compact {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.us-preset-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 13px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.us-preset-card:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.us-preset-card:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-focus);
+}
+
+.us-preset-card[data-active="true"] {
+  border-color: var(--primary-bd);
+  background: var(--primary-soft);
+}
+
+.us-preset-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.us-preset-radio {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.us-preset-card[data-active="true"] .us-preset-radio {
+  border-color: var(--primary);
+  background: var(--primary);
+}
+
+.us-preset-radio-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #fff;
+  opacity: 0;
+  transform: scale(0.5);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.us-preset-card[data-active="true"] .us-preset-radio-dot {
+  opacity: 1;
+  transform: scale(1);
+}

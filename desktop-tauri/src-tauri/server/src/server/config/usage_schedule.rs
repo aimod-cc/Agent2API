@@ -14,18 +14,18 @@ use serde_json::{Map, Value};
 pub const KEY_USAGE_SCHEDULE: &str = "usageQuerySchedule";
 
 pub const DEFAULT_ACTIVE_RECHECK_ENABLED: bool = true;
-pub const DEFAULT_ACTIVE_WINDOW_MINUTES: i64 = 30;
+pub const DEFAULT_ACTIVE_WINDOW_MINUTES: i64 = 10;
 pub const DEFAULT_ACTIVE_RECHECK_SECONDS: i64 = 60;
 pub const DEFAULT_ACTIVE_SETTLE_SECONDS: i64 = 10;
 
 pub const DEFAULT_IDLE_THROTTLE_ENABLED: bool = true;
-pub const DEFAULT_IDLE_MIN_INTERVAL_MINUTES: i64 = 30;
-pub const DEFAULT_SHARED_EGRESS_IDLE_MIN_MINUTES: i64 = 60;
+pub const DEFAULT_IDLE_MIN_INTERVAL_MINUTES: i64 = 10;
+pub const DEFAULT_SHARED_EGRESS_IDLE_MIN_MINUTES: i64 = 15;
 
-pub const DEFAULT_DISABLED_MIN_INTERVAL_MINUTES: i64 = 60;
+pub const DEFAULT_DISABLED_MIN_INTERVAL_MINUTES: i64 = 20;
 
 pub const DEFAULT_SHARED_EGRESS_STAGGER_ENABLED: bool = true;
-pub const DEFAULT_SHARED_EGRESS_STAGGER_SECONDS: i64 = 20;
+pub const DEFAULT_SHARED_EGRESS_STAGGER_SECONDS: i64 = 10;
 
 pub const MIN_ACTIVE_WINDOW_MINUTES: i64 = 1;
 pub const MAX_ACTIVE_WINDOW_MINUTES: i64 = 1440;
@@ -44,7 +44,7 @@ pub const MAX_SHARED_EGRESS_STAGGER_SECONDS: i64 = 600;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DisabledAccountScheduleMode {
-    /// 按最低间隔降频轮询（默认 60 分钟）。
+    /// 按最低间隔降频轮询（默认 20 分钟）。
     #[default]
     Throttle,
     /// 不施加禁用降频，跟随账号自身配置的查询间隔。

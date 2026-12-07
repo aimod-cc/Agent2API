@@ -66,16 +66,122 @@ export const USAGE_SCHEDULE_LIMITS = {
 
 export const DEFAULT_USAGE_SCHEDULE: UsageScheduleSettings = {
   activeRecheckEnabled: true,
-  activeWindowMinutes: 30,
+  activeWindowMinutes: 10,
   activeRecheckSeconds: 60,
   activeSettleSeconds: 10,
   idleThrottleEnabled: true,
-  idleMinIntervalMinutes: 30,
-  sharedEgressIdleMinMinutes: 60,
+  idleMinIntervalMinutes: 10,
+  sharedEgressIdleMinMinutes: 15,
   disabledMode: 'throttle',
-  disabledMinIntervalMinutes: 60,
+  disabledMinIntervalMinutes: 20,
   sharedEgressStaggerEnabled: true,
-  sharedEgressStaggerSeconds: 20,
+  sharedEgressStaggerSeconds: 10,
+}
+
+export type UsageSchedulePresetId = 'balanced' | 'conservative' | 'fixed'
+export type DetectedUsageSchedulePreset = UsageSchedulePresetId | 'custom'
+
+/** 同出口多账号空闲最短间隔：按独享空闲间隔放宽 1.5 倍（上限 1440 分钟）。 */
+export function deriveSharedEgressIdleMinutes(idleMinIntervalMinutes: number): number {
+  return Math.min(
+    USAGE_SCHEDULE_LIMITS.sharedEgressIdleMinMinutes.max,
+    Math.max(idleMinIntervalMinutes, Math.ceil(idleMinIntervalMinutes * 1.5)),
+  )
+}
+
+/** 切换调度预设时保留用户的「已禁用账号」策略与降频间隔。 */
+export function applyUsageSchedulePreset(
+  current: UsageScheduleSettings,
+  preset: UsageSchedulePresetId,
+): UsageScheduleSettings {
+  if (preset === 'balanced') {
+    return {
+      ...current,
+      activeRecheckEnabled: true,
+      activeWindowMinutes: 10,
+      activeRecheckSeconds: 60,
+      activeSettleSeconds: 10,
+      idleThrottleEnabled: true,
+      idleMinIntervalMinutes: 10,
+      sharedEgressIdleMinMinutes: 15,
+      sharedEgressStaggerEnabled: true,
+      sharedEgressStaggerSeconds: 10,
+    }
+  }
+  if (preset === 'conservative') {
+    return {
+      ...current,
+      activeRecheckEnabled: true,
+      activeWindowMinutes: 10,
+      activeRecheckSeconds: 120,
+      activeSettleSeconds: 10,
+      idleThrottleEnabled: true,
+      idleMinIntervalMinutes: 20,
+      sharedEgressIdleMinMinutes: 30,
+      sharedEgressStaggerEnabled: true,
+      sharedEgressStaggerSeconds: 20,
+    }
+  }
+  return {
+    ...current,
+    activeRecheckEnabled: false,
+    idleThrottleEnabled: false,
+    sharedEgressStaggerEnabled: false,
+  }
+}
+
+export function detectUsageSchedulePreset(settings: UsageScheduleSettings): DetectedUsageSchedulePreset {
+  if (
+    !settings.activeRecheckEnabled
+    && !settings.idleThrottleEnabled
+    && !settings.sharedEgressStaggerEnabled
+  ) {
+    return 'fixed'
+  }
+  if (
+    settings.activeRecheckEnabled
+    && settings.activeWindowMinutes === 10
+    && settings.activeRecheckSeconds === 60
+    && settings.idleThrottleEnabled
+    && settings.idleMinIntervalMinutes === 10
+    && settings.sharedEgressIdleMinMinutes === 15
+    && settings.sharedEgressStaggerEnabled
+    && settings.sharedEgressStaggerSeconds === 10
+  ) {
+    return 'balanced'
+  }
+  if (
+    settings.activeRecheckEnabled
+    && settings.activeWindowMinutes === 10
+    && settings.activeRecheckSeconds === 120
+    && settings.idleThrottleEnabled
+    && settings.idleMinIntervalMinutes === 20
+    && settings.sharedEgressIdleMinMinutes === 30
+    && settings.sharedEgressStaggerEnabled
+    && settings.sharedEgressStaggerSeconds === 20
+  ) {
+    return 'conservative'
+  }
+  return 'custom'
+}
+
+/**
+ * 判断失败是否来自「旧版远端服务端未实现 /api/usage-schedule（HTTP 404）」。
+ * 服务端 404 JSON 拆包后的文案形如 `Not found: GET /api/usage-schedule`（不含 404），
+ * 与 Rust 侧 `remote::client_agents::looks_like_not_found` 口径保持一致。
+ */
+export function looksLikeUsageScheduleUnsupported(error: unknown): boolean {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  const trimmed = raw.trim()
+  if (!trimmed) return false
+  const lower = trimmed.toLowerCase()
+  return (
+    trimmed.includes('404')
+    || trimmed.includes('接口不存在')
+    || trimmed.includes('不支持余额调度')
+    || lower === 'not found'
+    || lower.includes('not found:')
+  )
 }
 
 function intOr(value: unknown, min: number, max: number, fallback: number): number {

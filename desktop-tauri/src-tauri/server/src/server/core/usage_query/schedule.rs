@@ -4,10 +4,10 @@
 //! 将四组策略参数全部开放为可配置项：
 //! 1. 刚发生模型调用的账号存在未核对的新消耗，开启「调用后快速补查」时会按较短冷却
 //!    （默认 60 秒 + 10 秒落账缓冲）定向补查一次；
-//! 2. 长期无新调用的空闲账号开启「空闲自动降频」后进入长间隔队列（默认 30 分钟，
-//!    同出口多账号默认 60 分钟）；已禁用账号支持按最低间隔降频 / 跟随账号间隔 / 跳过自动查询；
+//! 2. 长期无新调用的空闲账号开启「空闲自动降频」后进入长间隔队列（默认 10 分钟，
+//!    同出口多账号默认 15 分钟）；已禁用账号支持按最低间隔降频（默认 20 分钟）/ 跟随账号间隔 / 跳过自动查询；
 //! 3. 同一提供商下多个账号共用直连或同一代理节点时，开启「同出口错峰」后按出口串行错峰
-//!    （默认间隔 ≥ 20 秒）；
+//!    （默认间隔 ≥ 10 秒）；
 //! 4. 单账号将 `usageQuery.scheduleMode` 设为 `"fixed"` 时，跳过全部全局补查、降频与错峰规则，
 //!    严格按账号自身配置的间隔定时查询。
 
@@ -282,12 +282,12 @@ mod tests {
     fn idle_and_disabled_accounts_enter_long_interval_queue_under_defaults() {
         let settings = UsageScheduleSettings::default();
         let now = 10_000_000i64;
-        let last_attempt = now - 600_000; // 10 分钟前
+        let last_attempt = now - 300_000; // 5 分钟前
 
-        // 活跃且已核对过：按 10 分钟默认配置到期
+        // 活跃且已核对过：按 5 分钟账号配置到期
         let (due_active, prio_active) = effective_due_at(
             true,
-            600,
+            300,
             last_attempt,
             Some(last_attempt - 5_000),
             1,
@@ -299,10 +299,10 @@ mod tests {
         assert!(due_active <= now);
         assert_eq!(prio_active, 2);
 
-        // 长期未调用（空闲，独享出口）：至少等 30 分钟
+        // 长期未调用（空闲，独享出口）：至少等 10 分钟
         let (due_idle, _) = effective_due_at(
             true,
-            600,
+            300,
             last_attempt,
             None,
             1,
@@ -311,13 +311,13 @@ mod tests {
             settings,
         )
         .unwrap();
-        assert_eq!(due_idle, last_attempt + 30 * 60 * 1000);
+        assert_eq!(due_idle, last_attempt + 10 * 60 * 1000);
         assert!(due_idle > now);
 
-        // 长期未调用且多账号共用同一代理/直连：至少等 60 分钟
+        // 长期未调用且多账号共用同一代理/直连：至少等 15 分钟
         let (due_shared_idle, _) = effective_due_at(
             true,
-            600,
+            300,
             last_attempt,
             None,
             3,
@@ -326,12 +326,12 @@ mod tests {
             settings,
         )
         .unwrap();
-        assert_eq!(due_shared_idle, last_attempt + 60 * 60 * 1000);
+        assert_eq!(due_shared_idle, last_attempt + 15 * 60 * 1000);
 
-        // 已禁用账号：默认至少等 60 分钟
+        // 已禁用账号：默认至少等 20 分钟
         let (due_disabled, _) = effective_due_at(
             false,
-            600,
+            300,
             last_attempt,
             Some(now - 20_000),
             1,
@@ -340,7 +340,7 @@ mod tests {
             settings,
         )
         .unwrap();
-        assert_eq!(due_disabled, last_attempt + 60 * 60 * 1000);
+        assert_eq!(due_disabled, last_attempt + 20 * 60 * 1000);
     }
 
     #[test]
@@ -526,31 +526,31 @@ mod tests {
         assert!(first_ids.contains(&"glm-stagger-3"));
         assert!(first_ids.contains(&"glm-stagger-1") ^ first_ids.contains(&"glm-stagger-2"));
 
-        // 10 秒后仍在 20 秒错峰期内，第二个直连账号暂不派发
+        // 5 秒后仍在 10 秒错峰期内，第二个直连账号暂不派发
         let too_soon = select_due_with_settings(
             vec![(a1.clone(), 600, now), (a2.clone(), 600, old)],
-            now + 10_000,
+            now + 5_000,
             settings,
         );
         assert!(too_soon.is_empty());
 
-        // 关闭同出口错峰后，即使仍在 10 秒内也立刻派发
+        // 关闭同出口错峰后，即使仍在 5 秒内也立刻派发
         let no_stagger = UsageScheduleSettings {
             shared_egress_stagger_enabled: false,
             ..settings
         };
         let immediate = select_due_with_settings(
             vec![(a1.clone(), 600, now), (a2.clone(), 600, old)],
-            now + 10_000,
+            now + 5_000,
             no_stagger,
         );
         assert_eq!(immediate.len(), 1);
         assert_eq!(immediate[0]["id"], "glm-stagger-2");
 
-        // 25 秒后超过错峰窗口，开启错峰时第二个直连账号也顺利派发
+        // 12 秒后超过 10 秒错峰窗口，开启错峰时第二个直连账号也顺利派发
         let second = select_due_with_settings(
             vec![(a1, 600, now), (a2, 600, old)],
-            now + 25_000,
+            now + 12_000,
             settings,
         );
         assert_eq!(second.len(), 1);
