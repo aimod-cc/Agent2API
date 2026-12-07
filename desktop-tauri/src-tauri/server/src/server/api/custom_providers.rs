@@ -51,6 +51,11 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let provider_meta = json!({
+        "protocol": provider.get("protocol").cloned().unwrap_or(Value::Null),
+        "baseUrl": provider.get("baseUrl").cloned().unwrap_or(Value::Null),
+        "presetKey": provider.get("presetKey").cloned().unwrap_or(Value::Null),
+    });
     let Some(models) = provider.get_mut("models").and_then(Value::as_array_mut) else {
         return;
     };
@@ -59,12 +64,48 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
         if mid.is_empty() {
             continue;
         }
+        let explicit_protocol = model
+            .get("protocol")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let effective_protocol = explicit_protocol
+            .map(str::to_string)
+            .unwrap_or_else(|| custom_providers::effective_protocol_of_provider(&provider_meta, Some(&mid)));
         let (enriched, cap_overrides) = custom_providers::enrich_model(model);
         let effective_caps = capability::effective(&enriched);
         let pricing_json = model_pricing::model_manage_pricing_json(pricing, &provider_id, &mid, now_ms);
         let Some(object) = model.as_object_mut() else {
             continue;
         };
+        if effective_protocol == custom_providers::PROTOCOL_IMAGES {
+            object.insert("kind".to_string(), json!("image"));
+            object.insert("output_modalities".to_string(), json!(["image"]));
+            object.insert("supports_image_generation".to_string(), json!(true));
+            object.insert("supports_image_editing".to_string(), json!(true));
+        } else if effective_protocol == custom_providers::PROTOCOL_EMBEDDINGS {
+            object.insert("kind".to_string(), json!("embedding"));
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
+        } else if effective_protocol == custom_providers::PROTOCOL_RERANK {
+            object.insert("kind".to_string(), json!("rerank"));
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
+        } else if effective_protocol == custom_providers::PROTOCOL_DECISIONS
+            || effective_protocol == custom_providers::PROTOCOL_SYSTEMONE
+        {
+            object.insert("kind".to_string(), json!("decision"));
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
+        } else {
+            object.remove("kind");
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
+        }
         object.insert("effectiveCapabilities".to_string(), effective_caps);
         object.insert("capOverrides".to_string(), json!(cap_overrides));
         for key in [
@@ -74,6 +115,8 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
             "reasoningFixedLevel",
             "reasoningBindingSupported",
             "reasoningSource",
+            "modelsDevCanonical",
+            "modelsDevLevelsProvider",
         ] {
             if let Some(value) = enriched.get(key) {
                 if !value.is_null() {
@@ -315,7 +358,7 @@ pub async fn update_custom_provider(State(state): State<ServerState>, body: Byte
 /// 两次快照之间**值确实变了**的字段名（只给日志用，不含值 —— apiKey 不在这里，
 /// 这些字段名都可展示）
 fn describe_changes(before: Option<&Value>, after: &Value) -> String {
-    const FIELDS: &[&str] = &["name", "protocol", "baseUrl", "enabled", "balanceScheme"];
+    const FIELDS: &[&str] = &["name", "protocol", "baseUrl", "enabled", "balanceScheme", "stripAssistantReasoning"];
     let mut changed: Vec<&str> = Vec::new();
     for field in FIELDS {
         let old = before.and_then(|item| item.get(*field));
@@ -551,6 +594,7 @@ mod tests {
         assert_eq!(ds["capOverrides"], json!([]));
         assert_eq!(ds["capSources"]["maxInputTokens"], json!("modelsdev"));
         assert_eq!(ds["reasoningLevels"], json!(["low", "high", "max"]));
+        assert!(ds["modelsDevCanonical"].is_string());
         assert_eq!(ds["pricing"]["priced"], json!(true));
         assert_eq!(ds["pricing"]["source"], json!("official"));
         assert_eq!(ds["pricing"]["priceRate"], json!(0.5));

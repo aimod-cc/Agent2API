@@ -122,7 +122,8 @@ fn maybe_spawn_cleanup(backend: &Backend, deadline: Instant) {
     let runner = backend.clone();
     // 先同步通知已存在的监听，再调度等待；后续等待者不拥有此任务的取消句柄。
     if let Some(server) = &target {
-        server.request_shutdown_until(deadline);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        server.request_desktop_shutdown(super::DESKTOP_GRACE.min(remaining), remaining.max(std::time::Duration::from_secs(1)));
     }
     spawn_async(backend, Role::Cleanup, async move {
         let work = async {

@@ -56,8 +56,12 @@ impl RpcAdapter {
             Err(error) => {
                 let mut failure = rpc_error(self.id, error, operation.method());
                 if failure.status_code >= 500 {
-                    failure.code = Some("image_output_uncertain".into());
-                    telemetry.note_attempt_notice("生图结果尚未确认，未自动重发，以免重复消耗额度");
+                    if failure.code.as_deref() == Some("image_download_failed") {
+                        telemetry.note_attempt_notice("上游已返回生图结果，但下载图片失败，未自动重发以免重复扣费");
+                    } else {
+                        failure.code = Some("image_output_uncertain".into());
+                        telemetry.note_attempt_notice("生图结果尚未确认，未自动重发，以免重复消耗额度");
+                    }
                 }
                 return Err(failure);
             }

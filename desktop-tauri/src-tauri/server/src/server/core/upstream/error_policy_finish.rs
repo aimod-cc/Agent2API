@@ -134,3 +134,153 @@ pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_
         decision.rule.name, error.status_code, super::account_display(&next), switch_total - *switches_left, switch_total));
     true
 }
+
+/// 并发请求单路真实失败后的策略处置结果（被主动取消的分支不会调用此函数）。
+#[derive(Clone, Debug)]
+pub(super) struct ParallelFailureDisposition {
+    /// 是否触发全局硬停（例如请求参数错误、内容策略拒绝等不应继续补位的情况）。
+    pub hard_stop: bool,
+    /// 本路对应的账号/提供商是否允许继续补位其他候选。
+    pub can_refill: bool,
+    /// 需要额外排除的 attempt_key 列表（账号级冷却或提供商跳过）。
+    pub exclude_keys: Vec<String>,
+    /// 若需整家跳过，返回该提供商 ID。
+    pub exclude_provider: Option<String>,
+}
+
+/// 并发模式记录真实失败（与串行 `finish_failure` 同源执行冷却/垫底/退避/熔断/解除粘滞，
+/// 但不扣串行换号预算，也不由这里挑下一个账号）。
+pub(super) fn record_parallel_failure(
+    service: &UpstreamService,
+    ctx: &ProviderContext<'_>,
+    providers: &[&str],
+    keys: &rotate::CooldownKeys<'_>,
+    target: &RouteTarget,
+    error: &mut GatewayError,
+    branch_telemetry: &std::sync::Arc<super::usage::RequestTelemetry>,
+    sticky: StickyContext<'_>,
+) -> ParallelFailureDisposition {
+    forget_sticky(service, ctx, sticky, target.attempt_key().as_deref());
+    let model = error
+        .routing_error
+        .as_ref()
+        .map(|decision| decision.model.clone())
+        .unwrap_or_else(|| {
+            target
+                .account
+                .as_ref()
+                .map(|account| keys.for_account(account))
+                .unwrap_or_else(|| keys.for_provider(&target.provider))
+        });
+    let settings = &ctx.error_policy.settings;
+    let decision = error
+        .routing_error
+        .clone()
+        .unwrap_or_else(|| error_policy::for_error_with(&ctx.error_policy, &target.provider, &model, error, false));
+    error_policy::attach(error, &decision);
+    error_policy::note(branch_telemetry, &decision, None);
+
+    if let Some(account) = target.account_id.as_deref() {
+        if decision.deprioritizes() {
+            let until = service.route.deprioritize_mark_scoped(
+                account,
+                &target.provider,
+                &model,
+                decision.scope,
+                &decision.rule,
+                logging::now_ms(),
+            );
+            if until > logging::now_ms() {
+                error
+                    .retry_after_secs
+                    .get_or_insert(until.saturating_sub(logging::now_ms()).max(0) as u64 / 1000 + 1);
+            }
+            branch_telemetry.note_error_policy(json!({ "resetAt": until, "timeSource": "sink" }));
+        } else if let Some(entry) =
+            error_policy::remember_cooldown(service, settings, account, &model, error, &decision)
+        {
+            let reset = entry["resetAt"].as_i64().unwrap_or(0);
+            if reset > logging::now_ms() {
+                error.retry_after_secs =
+                    Some(reset.saturating_sub(logging::now_ms()).max(0) as u64 / 1000 + 1);
+            }
+            branch_telemetry
+                .note_error_policy(json!({ "resetAt": entry["resetAt"], "timeSource": entry["timeSource"] }));
+        }
+        if !decision.deprioritizes()
+            && matches!(decision.kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Balance)
+            && settings.sink
+            && ctx.pinned_account.is_none()
+        {
+            service.route.sink_mark_for(account, logging::now_ms(), settings.sink_seconds);
+        }
+        if decision.kind == ErrorKind::Balance {
+            crate::server::core::usage_query::refresh_after_balance_error(&service.store, account);
+        }
+        if decision.kind == ErrorKind::Transient
+            && decision.rule.cooldown == crate::server::config::error_policy::CooldownMode::Protection
+        {
+            if settings.backoff {
+                service.route.backoff_mark_for(
+                    account,
+                    logging::now_ms(),
+                    settings.backoff_seconds,
+                    settings.backoff_cap_seconds,
+                );
+            }
+            if settings.breaker {
+                service.route.breaker_failure(
+                    account,
+                    settings.breaker_failures as i64,
+                    settings.breaker_seconds as i64,
+                    logging::now_ms(),
+                );
+            }
+        }
+    }
+
+    let mut exclude_keys = Vec::new();
+    if let Some(key) = target.attempt_key() {
+        exclude_keys.push(key);
+    }
+    if decision.scope == crate::server::config::error_policy::CooldownScope::Account {
+        if let Some(id) = target.account_id.as_deref() {
+            for candidate in
+                rotate::scoped_accounts(service, providers, keys.request_model(), ctx.pinned_account, Some(&ctx.routing))
+            {
+                if crate::server::core::routing::account_id(&candidate) == Some(id) {
+                    let key = crate::server::core::routing_groups::attempt_key(&candidate);
+                    if !exclude_keys.contains(&key) {
+                        exclude_keys.push(key);
+                    }
+                }
+            }
+        }
+    }
+    let exclude_provider = if decision.skips_provider() {
+        error_policy::exclude_provider(
+            service,
+            providers,
+            keys.request_model(),
+            &target.provider,
+            &mut exclude_keys,
+            ctx.pinned_account,
+            &ctx.routing,
+        );
+        Some(target.provider.clone())
+    } else {
+        None
+    };
+
+    let allows_skip = target
+        .account_id
+        .as_deref()
+        .is_none_or(|account| rotate::allows_route_skip(service, account));
+    let can_refill = !decision.hard_stop && decision.switches() && allows_skip;
+    ParallelFailureDisposition {
+        hard_stop: decision.hard_stop,
+        can_refill,
+        exclude_keys,
+        exclude_provider,
+    }
+}

@@ -33,6 +33,12 @@ pub struct Item {
     pub latest_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -78,31 +84,43 @@ pub struct AccountSnapshot {
     pub expires_at: Option<i64>,
 }
 
+fn account_snapshot(account: &Value) -> Option<(String, AccountSnapshot)> {
+    let id = account.get("id")?.as_str()?;
+    let name = if account.get("nameCustom").and_then(Value::as_bool) == Some(true) {
+        text(account, "name")
+    } else {
+        ["nickname", "name", "email"]
+            .into_iter()
+            .find_map(|key| text(account, key))
+    }
+    .unwrap_or_else(|| id.to_string());
+    let expires_at = [
+        "accessTokenExpiresAt",
+        "tokenExpiresAt",
+        "expiresAt",
+        "tokenExpireAt",
+    ]
+    .into_iter()
+    .find_map(|key| millis(account.get(key)));
+    Some((id.to_string(), AccountSnapshot { name, expires_at }))
+}
+
 pub fn accounts(store: &AccountStore) -> HashMap<String, AccountSnapshot> {
     store.list_accounts()["accounts"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|account| {
-            let id = account.get("id")?.as_str()?;
-            let name = if account.get("nameCustom").and_then(Value::as_bool) == Some(true) {
-                text(account, "name")
-            } else {
-                ["nickname", "name", "email"]
-                    .into_iter()
-                    .find_map(|key| text(account, key))
-            }
-            .unwrap_or_else(|| id.to_string());
-            let expires_at = [
-                "accessTokenExpiresAt",
-                "tokenExpiresAt",
-                "expiresAt",
-                "tokenExpireAt",
-            ]
-            .into_iter()
-            .find_map(|key| millis(account.get(key)));
-            Some((id.to_string(), AccountSnapshot { name, expires_at }))
-        })
+        .filter_map(account_snapshot)
+        .collect()
+}
+
+/// 仅读取并投影目标账号快照，避免单账号刷新时扫描全部账号。
+pub fn account(store: &AccountStore, id: &str) -> HashMap<String, AccountSnapshot> {
+    store
+        .public_account_snapshot(id)
+        .as_ref()
+        .and_then(account_snapshot)
+        .into_iter()
         .collect()
 }
 
@@ -143,6 +161,9 @@ pub fn item(raw: &Value, index: usize, snapshots: &HashMap<String, AccountSnapsh
         current_version: text(raw, "currentVersion"),
         latest_version: text(raw, "latestVersion"),
         change_label: text(raw, "changeLabel"),
+        warmup_group: text(raw, "warmupGroup"),
+        warmup_model: text(raw, "warmupModel"),
+        warmup_prompt: text(raw, "warmupPrompt"),
     }
 }
 
@@ -233,4 +254,45 @@ pub fn safe_message(message: &str) -> String {
         safe = pattern.replace_all(&safe, "[已隐藏凭证]").into_owned();
     }
     safe
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_account_snapshot_matches_full_list_projection() {
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("maintenance-single-account");
+        let store = AccountStore::with_db(Some(db));
+        let first = store
+            .add_account(
+                &json!({
+                    "auth": { "accessToken": "at-1", "expiresAt": 1_800_000_000_000_i64 },
+                    "account": { "uid": "u-1", "nickname": "一号" }
+                }),
+                None,
+                None,
+            )
+            .expect("应当能建第一个临时账号");
+        let second = store
+            .add_account(
+                &json!({
+                    "auth": { "accessToken": "at-2", "expiresAt": 1_900_000_000_000_i64 },
+                    "account": { "uid": "u-2", "nickname": "二号" }
+                }),
+                Some("自定义二号"),
+                None,
+            )
+            .expect("应当能建第二个临时账号");
+        let first_id = first["id"].as_str().unwrap();
+        let second_id = second["id"].as_str().unwrap();
+
+        let all = accounts(&store);
+        let single = account(&store, second_id);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[second_id].name, all[second_id].name);
+        assert_eq!(single[second_id].expires_at, all[second_id].expires_at);
+        assert!(!single.contains_key(first_id));
+        assert!(account(&store, "nonexistent-id").is_empty());
+    }
 }

@@ -93,14 +93,16 @@ impl LaunchOrigin {
         self.check(&expected)
     }
 
-    pub(crate) fn update(&self, manager: &crate::server::access::local_session::Source,
+    pub(crate) fn update(&self, manager: Option<&crate::server::access::local_session::Source>,
         expect: &Value, secret: &Value, public: &Value) -> Result<Value, String> {
         let mut accepted = self.accepted.lock().map_err(|_| "账号启动凭证来源不可用")?;
         if &accepted["secret"] != expect { return Err("账号写回不是本次启动读取的凭证".into()); }
         let _guard = self.store.guard();
         let updated = self.db.commit_credential_source(&self.source, |conn| {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| "账号凭证写回不可用")?;
-            if !manager.is_current() { return Err("本机管理会话已变化，未写回账号凭证".into()); }
+            if let Some(manager) = manager {
+                if !manager.is_current() { return Err("本机管理会话已变化，未写回账号凭证".into()); }
+            }
             let (row, added, current, _) = read(&tx, &self.id, &self.provider)?;
             let current = Secret(current);
             if row != self.row || added != self.added || current.0 != *accepted {

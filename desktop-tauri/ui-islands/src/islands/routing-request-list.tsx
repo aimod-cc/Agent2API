@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button, Empty, InputGroup, InputGroupAddon, InputGroupInput, Spinner, Switch, cn } from '@ui'
+import { Button, Empty, SearchInput, Spinner, Switch, cn } from '@ui'
 import { t } from '../i18n'
 import { bridge, errorMessage, host, type ReplayRow } from './routing-types'
 import type { FlowDetails, FlowModels, FlowQuery } from './routing-flow-types'
@@ -111,8 +111,12 @@ export function RoutingRequestList({ active, query, selectedKey, refreshToken, o
   return <>
     <div className='routing-request-head'><b>{t('最近请求')}</b><span>{matched}</span>{loading ? <Spinner /> : null}</div>
     <div className='routing-request-tools'>
-      <InputGroup><InputGroupInput placeholder={t('搜索请求、模型或账号')} aria-label={t('搜索请求、模型或账号')}
-        value={query.search || ''} onChange={event => onSearch(event.currentTarget.value)} /><InputGroupAddon><RouteIcon name='search' size={14} /></InputGroupAddon></InputGroup>
+      <SearchInput
+        placeholder={t('搜索请求、模型或账号')}
+        aria-label={t('搜索请求、模型或账号')}
+        value={query.search || ''}
+        onValueChange={onSearch}
+      />
       <div className='routing-request-filters'>
         <RoutingSelect label={t('请求模型')} value={query.model || '__all'} searchPlaceholder={t('搜索模型')}
           options={[['__all', models.length ? t('全部模型') : t('全部模型（窗口内没有请求）')],

@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
@@ -11,6 +13,69 @@ const KV_KEY: &str = "backgroundTaskState";
 const RECOVERY_KEY: &str = "backgroundTaskStateRecovery";
 
 type States = HashMap<String, TaskState>;
+
+struct CachedStates {
+    file: PathBuf,
+    data_version: i64,
+    states: Arc<States>,
+}
+
+fn cache() -> &'static Mutex<Option<CachedStates>> {
+    static CACHE: OnceLock<Mutex<Option<CachedStates>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn query_data_version(conn: &Connection) -> i64 {
+    conn.query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+        .unwrap_or(0)
+}
+
+fn update_cache(file: PathBuf, data_version: i64, states: Arc<States>) {
+    if file.as_os_str().is_empty() || data_version <= 0 {
+        return;
+    }
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(CachedStates {
+        file,
+        data_version,
+        states,
+    });
+}
+
+fn lookup_cache(file: &std::path::Path, data_version: i64) -> Option<Arc<States>> {
+    if file.as_os_str().is_empty() || data_version <= 0 {
+        return None;
+    }
+    let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .as_ref()
+        .filter(|entry| entry.file == file && entry.data_version == data_version)
+        .map(|entry| Arc::clone(&entry.states))
+}
+
+/// 清理历史 `pluginOperation:*` 记录中残留的内联 `pack.icon` 与大字段，
+/// 避免单条 `backgroundTaskState` 因几十条已完成安装记录里的重复图标持续膨胀。
+fn compact_operation_entry(key: &str, state: &mut TaskState) -> bool {
+    if !key.starts_with("pluginOperation:") {
+        return false;
+    }
+    let Some(pack) = state
+        .value
+        .as_mut()
+        .and_then(|v| v.get_mut("result"))
+        .and_then(|v| v.get_mut("pack"))
+        .and_then(Value::as_object_mut)
+    else {
+        return false;
+    };
+    let mut changed = false;
+    for heavy in ["icon", "wasmOrigins", "wasmRequires", "description", "startup", "host", "ui"] {
+        if pack.remove(heavy).is_some() {
+            changed = true;
+        }
+    }
+    changed
+}
 
 #[derive(Default)]
 struct StoredStates {
@@ -49,6 +114,7 @@ fn read_states(conn: &Connection) -> Result<StoredStates, String> {
         if source_managed(key) {
             stored.migrated |= state.use_source_backoff();
         }
+        stored.migrated |= compact_operation_entry(key, state);
     }
     Ok(stored)
 }
@@ -97,15 +163,34 @@ fn log_recovery(message: Option<String>) {
     }
 }
 
-pub(super) fn read_all() -> Result<States, String> {
+pub(super) fn read_all_shared() -> Result<Arc<States>, String> {
     let db = database()?;
-    let stored = db
-        .with(read_states)
-        .ok_or_else(|| "任务状态数据库不可用".to_string())??;
-    if stored.damaged.is_none() && !stored.migrated {
-        return Ok(stored.states);
+    let file = db.file().to_path_buf();
+    enum ReadOutcome {
+        Hit(Arc<States>),
+        Clean(Arc<States>),
+        NeedsWrite,
     }
-    let (states, recovered) = db
+    let outcome = db
+        .with(|conn| {
+            let version = query_data_version(conn);
+            if let Some(hit) = lookup_cache(&file, version) {
+                return Ok::<_, String>(ReadOutcome::Hit(hit));
+            }
+            let stored = read_states(conn)?;
+            if stored.damaged.is_none() && !stored.migrated {
+                let shared = Arc::new(stored.states);
+                update_cache(file.clone(), version, Arc::clone(&shared));
+                return Ok(ReadOutcome::Clean(shared));
+            }
+            Ok(ReadOutcome::NeedsWrite)
+        })
+        .ok_or_else(|| "任务状态数据库不可用".to_string())??;
+    match outcome {
+        ReadOutcome::Hit(shared) | ReadOutcome::Clean(shared) => return Ok(shared),
+        ReadOutcome::NeedsWrite => {}
+    }
+    let (shared, recovered) = db
         .with_mut(|conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -117,18 +202,23 @@ pub(super) fn read_all() -> Result<States, String> {
                 write_states(&tx, &stored.states)?;
             }
             tx.commit().map_err(|error| format!("提交任务状态失败: {error}"))?;
-            Ok::<_, String>((stored.states, recovered))
+            let version = query_data_version(conn);
+            let shared = Arc::new(stored.states);
+            update_cache(file.clone(), version, Arc::clone(&shared));
+            Ok::<_, String>((shared, recovered))
         })
         .ok_or_else(|| "任务状态数据库不可用".to_string())??;
     log_recovery(recovered);
-    Ok(states)
+    Ok(shared)
 }
 
 pub(super) fn change(
     key: &str,
     mutate: impl FnOnce(&mut TaskState),
 ) -> Result<TaskState, String> {
-    let (result, recovered) = database()?
+    let db = database()?;
+    let file = db.file().to_path_buf();
+    let (result, recovered) = db
         .with_mut(|conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -140,9 +230,12 @@ pub(super) fn change(
                 state.use_source_backoff();
             }
             mutate(state);
+            compact_operation_entry(key, state);
             let result = state.clone();
             write_states(&tx, &stored.states)?;
             tx.commit().map_err(|error| format!("提交任务状态失败: {error}"))?;
+            let version = query_data_version(conn);
+            update_cache(file.clone(), version, Arc::new(stored.states));
             Ok::<_, String>((result, recovered))
         })
         .ok_or_else(|| "任务状态数据库不可用".to_string())??;

@@ -7,6 +7,8 @@ import { t } from '../i18n'
 import { toast } from './assistant-state'
 import { WebSearchConfig, VisionConfigPanel } from './tools-config'
 import { ImageGenerationConfigPanel } from './tools-image-config'
+import { openExternal } from './update-shared'
+import { CustomToolDetail } from './tools-custom-detail'
 import {
   PROTOCOL_DESC, PROTOCOL_LABELS, SERVICE_DESC, SERVICE_NAME, fetchInstallInfo, patchServer,
   type InstallInfo, type ToolProtocol, type ToolService,
@@ -50,6 +52,57 @@ const CAPABILITY_DESCRIPTIONS: Record<string, { title: string; desc: string; par
       ],
     },
   ],
+  'plugin-builder': [
+    {
+      title: t('提供商插件开发'),
+      desc: t('编写 Agent 与网页端独立 WASM 提供商插件，包含清单规范、主机能力白名单、SDK 骨架与社区发布流程。'),
+      params: [
+        { name: 'provider_category', type: 'agent | web', desc: t('选择 Agent 客户端或网页反代分类，严格按声明的精确 HTTPS 域名运行'), required: true },
+      ],
+    },
+    {
+      title: t('定时任务插件开发'),
+      desc: t('编写内置 QuickJS-NG 沙箱单文件脚本插件，包含头部表单声明、加密密钥字段、执行上下文与打包说明。'),
+      params: [
+        { name: 'entry', type: 'script.js | .zip', desc: t('单文件脚本 ≤ 256 KB，三端自动渲染表单与操作按钮'), required: true },
+      ],
+    },
+    {
+      title: t('用量采集插件开发'),
+      desc: t('编写离线只读 WASM 采集插件，包含零网络约束、四项只读能力、目录白名单与增量扫描契约。'),
+      params: [
+        { name: 'allowed_roots', type: 'AllowedRoot[]', desc: t('仅允许读取白名单目录与用户自定义目录，彻底断网'), required: true },
+      ],
+    },
+  ],
+}
+
+function PluginBuilderDetailCard({ info }: { info: InstallInfo | null }) {
+  const skill = info?.skill
+  const files = skill?.files || []
+  const docsUrl = skill?.docs_url || 'https://agent2api.dev/plugin-docs'
+  const skillMd = skill?.skill_md || ''
+
+  return <Card>
+    <CardHeader>
+      <CardTitle>{t('Skill 包内容')}</CardTitle>
+      <div className='ml-auto flex items-center gap-2'>
+        <a className='text-xs text-primary underline-offset-4 hover:underline' href={docsUrl} target='_blank' rel='noreferrer'
+          onClick={event => { event.preventDefault(); void openExternal(docsUrl) }}>{t('在线开发文档')}</a>
+        {skillMd ? <Button size='sm' variant='outline' onClick={() => void copyText(skillMd).then(ok => toast(ok ? t('已复制') : t('复制失败，请手动选择后复制'), ok ? 'ok' : 'err'))}>{t('复制 SKILL.md')}</Button> : null}
+      </div>
+    </CardHeader>
+    <CardContent className='flex flex-col gap-3'>
+      <p className='text-xs text-subtle'>{t('安装到客户端后，直接向你的 AI 编程工具描述要适配的提供商、定时任务或本地客户端即可按规范生成插件。')}</p>
+      {files.length ? <div>
+        <div className='text-sm font-medium'>{t('包含文件')}</div>
+        <div className='mt-1.5 flex flex-wrap gap-1.5'>
+          {files.map(file => <code key={file} className='rounded-sm bg-surface-2 px-2 py-0.5 text-xs'>{file}</code>)}
+        </div>
+      </div> : null}
+      {skillMd ? <pre className='max-h-96 overflow-auto rounded-md bg-surface-2 p-3 text-[11.5px] leading-relaxed'>{skillMd}</pre> : null}
+    </CardContent>
+  </Card>
 }
 
 function copyText(text: string) {
@@ -97,7 +150,24 @@ function McpConnectCard({ info, protocol }: { info: InstallInfo; protocol: ToolP
   </Card>
 }
 
-export function ToolDetail({ service, onBack, onChanged }: { service: ToolService; onBack: () => void; onChanged: () => void }) {
+export function ToolDetail({
+  service,
+  installedCount = 0,
+  onBack,
+  onChanged,
+}: {
+  service: ToolService
+  installedCount?: number
+  onBack: () => void
+  onChanged: () => void
+}) {
+  if (service.custom) {
+    return <CustomToolDetail service={service} installedCount={installedCount} onBack={onBack} onChanged={onChanged} onDeleted={onBack} />
+  }
+  return <BuiltinToolDetail service={service} onBack={onBack} onChanged={onChanged} />
+}
+
+function BuiltinToolDetail({ service, onBack, onChanged }: { service: ToolService; onBack: () => void; onChanged: () => void }) {
   const [info, setInfo] = React.useState<InstallInfo | null>(null)
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState('')
@@ -150,6 +220,7 @@ export function ToolDetail({ service, onBack, onChanged }: { service: ToolServic
     }
   }
 
+  const standaloneSkill = service.standalone === true || service.id === 'plugin-builder'
   const capabilities = (CAPABILITY_DESCRIPTIONS[service.id] || [])
     .filter(capability => service.id !== 'image-generation' || capability.title !== t('编辑图片') || info?.mcp.tools.includes('edit_images'))
 
@@ -173,19 +244,21 @@ export function ToolDetail({ service, onBack, onChanged }: { service: ToolServic
       <CardContent className='flex flex-col gap-3'>
         <p className='text-xs text-subtle'>{SERVICE_DESC[service.id] || ''}</p>
         <p className='text-xs text-subtle'>{PROTOCOL_DESC[service.protocol]}</p>
-        <div className='flex flex-wrap items-end gap-2'>
-          <Field className='w-[180px]'>
-            <FieldLabel>{t('工具执行超时')}</FieldLabel>
-            <Input type='number' min={5} max={600} value={String(timeoutDraft)} onChange={event => setTimeoutDraft(Number(event.currentTarget.value) || 0)} />
-          </Field>
-          <span className='pb-2 text-xs text-subtle'>{t('秒')}</span>
-          <Button size='sm' variant='outline' disabled={loading || savingTimeout || !timeoutDraft || timeoutDraft === savedTimeout} onClick={() => void saveTimeout()}>
-            {savingTimeout ? <Spinner /> : null}{t('保存')}
-          </Button>
-        </div>
-        <p className='text-[11.5px] text-subtle'>{service.id === 'image-generation'
-          ? t('这是后台生成任务的时间上限。单次 MCP 调用最多等待 20 秒，未完成时返回任务编号；查询不会重新生图。')
-          : t('服务端强制单次工具执行的超时上限（同一服务的 Skill / MCP 共用）。安装 MCP 时会按此值写入客户端配置；修改后需在客户端重新「更新」配置并重进会话才会生效。')}</p>
+        {!standaloneSkill ? <>
+          <div className='flex flex-wrap items-end gap-2'>
+            <Field className='w-[180px]'>
+              <FieldLabel>{t('工具执行超时')}</FieldLabel>
+              <Input type='number' min={5} max={600} value={String(timeoutDraft)} onChange={event => setTimeoutDraft(Number(event.currentTarget.value) || 0)} />
+            </Field>
+            <span className='pb-2 text-xs text-subtle'>{t('秒')}</span>
+            <Button size='sm' variant='outline' disabled={loading || savingTimeout || !timeoutDraft || timeoutDraft === savedTimeout} onClick={() => void saveTimeout()}>
+              {savingTimeout ? <Spinner /> : null}{t('保存')}
+            </Button>
+          </div>
+          <p className='text-[11.5px] text-subtle'>{service.id === 'image-generation'
+            ? t('这是后台生成任务的时间上限。单次 MCP 调用最多等待 20 秒，未完成时返回任务编号；查询不会重新生图。')
+            : t('服务端强制单次工具执行的超时上限（同一服务的 Skill / MCP 共用）。安装 MCP 时会按此值写入客户端配置；修改后需在客户端重新「更新」配置并重进会话才会生效。')}</p>
+        </> : null}
         {!enabled && <Alert variant='warning'>{t('该协议已停用，已接入的客户端会收到服务停用错误。')}</Alert>}
         {error && <Alert variant='destructive' className='whitespace-pre-wrap'>{error}</Alert>}
       </CardContent>
@@ -193,16 +266,17 @@ export function ToolDetail({ service, onBack, onChanged }: { service: ToolServic
 
     {loading ? <div className='flex items-center gap-2 text-sm text-subtle'><Spinner />{t('正在加载工具服务配置…')}</div>
       : service.protocol === 'mcp' && info ? <McpConnectCard info={info} protocol={service.protocol} />
-        : service.protocol === 'skill' ? <Alert>{t('该协议通过 Agent2API 面板安装到本机客户端目录。')}</Alert> : null}
+        : service.protocol === 'skill' && !standaloneSkill ? <Alert>{t('该协议通过 Agent2API 面板安装到本机客户端目录。')}</Alert> : null}
 
     <div className='flex items-center gap-2'>
       <SegmentedControl value={tab} onValueChange={value => { if (value === 'config' || value === 'capabilities') setTab(value) }} options={[
-        { value: 'config', label: t('服务配置') }, { value: 'capabilities', label: t('服务能力') },
-      ]} aria-label={t('服务配置')} />
+        { value: 'config', label: standaloneSkill ? t('Skill 说明') : t('服务配置') }, { value: 'capabilities', label: t('服务能力') },
+      ]} aria-label={standaloneSkill ? t('Skill 说明') : t('服务配置')} />
     </div>
 
     {tab === 'config'
-      ? (service.id === 'image-generation' ? <ImageGenerationConfigPanel onChanged={onChanged} />
+      ? (standaloneSkill ? <PluginBuilderDetailCard info={info} />
+        : service.id === 'image-generation' ? <ImageGenerationConfigPanel onChanged={onChanged} />
         : service.id === 'vision' ? <VisionConfigPanel /> : <WebSearchConfig />)
       : <Card>
         <CardHeader><CardTitle>{t('服务能力')}</CardTitle><span className='ml-auto text-xs text-subtle'>{t('共 {count} 项能力', { count: service.capability_count })}</span></CardHeader>

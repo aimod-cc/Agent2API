@@ -22,7 +22,7 @@ pub(crate) mod client;
 // 一律返回「不支持」）。
 pub mod selfupdate;
 mod version;
-pub(crate) mod website;
+pub mod website;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -34,10 +34,29 @@ use crate::server::{config, logging};
 pub use version::{
     api_base, asset_suffixes, assert_downloadable, compare_versions, desktop_shell,
     installer_kind, installer_suffixes, is_prerelease_version, parse_version, pick_android_apk,
-    pick_asset_by_name, pick_installer, pick_ios_ipa, safe_file_name, server_bundle_name,
-    set_desktop_shell, UpdateError, DEFAULT_REPO, MAX_INSTALLER_BYTES, SOURCE_REPO,
+    pick_asset_by_name, pick_installer, pick_ios_ipa, pick_listed_release, safe_file_name,
+    server_bundle_name, set_desktop_shell, UpdateError, DEFAULT_REPO, MAX_INSTALLER_BYTES,
+    SOURCE_REPO,
 };
-pub use integrity::download_plan;
+pub use integrity::{download_plan, parse_digest};
+
+/// 桌面端连接本服务端时要求的最低客户端版本；留空表示仅做版本差异提示不强制拦截。
+/// 出现不兼容的管理协议或接口变更时提高该常量，旧桌面端连接时会被引导先更新或改用浏览器。
+pub const MIN_DESKTOP_CLIENT_VERSION: &str = "3.6.0";
+
+/// 返回服务端声明的最低兼容桌面端版本（允许通过环境变量覆写以便部署运维或验证）。
+pub fn min_desktop_client_version() -> String {
+    if let Ok(raw) = std::env::var("AGENT2API_MIN_DESKTOP_CLIENT_VERSION") {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if parse_version(trimmed).is_some() {
+            return trimmed.trim_start_matches(['v', 'V']).to_string();
+        }
+    }
+    MIN_DESKTOP_CLIENT_VERSION.to_string()
+}
 
 /// 请求 GitHub 的 UA（Node 版字面量，随项目改名同步）
 const USER_AGENT: &str = "agent2api-local-proxy";

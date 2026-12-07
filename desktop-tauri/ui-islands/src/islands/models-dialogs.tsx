@@ -6,6 +6,7 @@ import {
 } from '@ui'
 import * as customSource from './models-custom-source'
 import type { ManageView } from './models-custom-source'
+import { modelsDevOriginLabel } from './model-capability'
 import { CUSTOM_LEVEL, bindingReasoningLevel, modelReasoning, levels as reasoningLevels } from './models-reasoning'
 import {
   accept, addMappingError, addModelError, customProviderOptions, errorMessage, getSnapshot,
@@ -100,17 +101,25 @@ export function MappingDialog({ context, onClose }: { context: MappingContext; o
   const showCustomLevel = active.select === CUSTOM_LEVEL
   const effectiveLevel = reasoningInfo.bindingSupported === true
     ? bindingReasoningLevel(level, targetModel) : ''
+  const modelsDevOrigin = modelsDevOriginLabel(
+    typeof targetModel?.modelsDevCanonical === 'string' ? targetModel.modelsDevCanonical.trim() : '',
+    typeof targetModel?.modelsDevLevelsProvider === 'string' ? targetModel.modelsDevLevelsProvider.trim() : '',
+  )
   const reasoningNotice = reasoningInfo.bindingSupported === false
     ? t('当前通道未声明可用档位，映射等级不会注入；请先获取模型目录。')
     : reasoningInfo.fixedLevel
       ? t('上游固定为 {level}，绑定其他等级也无法调高。', { level: reasoningInfo.fixedLevel })
       : effectiveLevel && effectiveLevel.toLowerCase() !== level.toLowerCase()
         ? t('绑定 {requested}，按当前通道将发送 {effective}。', { requested: level, effective: effectiveLevel })
-        : reasoningInfo.source === 'modelsdev'
-          ? t('社区参考档位，不代表当前上游通道支持；实际以该通道目录为准。')
-          : reasoningInfo.declared && reasoningInfo.levels.length
-            ? t('上游可用档位：{levels}', { levels: reasoningInfo.levels.join(' / ') })
-            : ''
+        : reasoningInfo.source === 'user' && reasoningInfo.levels.length
+          ? t('已采用手动声明的可用档位：{levels}', { levels: reasoningInfo.levels.join(' / ') })
+          : reasoningInfo.source === 'modelsdev'
+            ? (modelsDevOrigin
+              ? t('来自 models.dev（{origin}），不代表当前上游通道必然支持；如需调整可在模型能力中覆盖。', { origin: modelsDevOrigin })
+              : t('社区参考档位，不代表当前上游通道支持；实际以该通道目录为准。'))
+            : reasoningInfo.declared && reasoningInfo.levels.length
+              ? t('上游可用档位：{levels}', { levels: reasoningInfo.levels.join(' / ') })
+              : ''
 
   /** 换了一家，上游候选整体换掉（保留同名项，切回来时不用重选） */
   function changeProvider(next: string): void {

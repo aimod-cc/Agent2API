@@ -9,10 +9,11 @@ import { bindingReasoningLevel, modelReasoning } from './models-reasoning'
 import { testBlockReason, type ModelTestTarget } from './model-test-dialog'
 import {
   BOOLEAN_KEYS, CAPABILITY_LABELS, capabilitiesOf, capabilityState, capabilityTip, capSourceOf,
-  exactTokens, formatTokens, normalizeOverrides, type CapabilityKey,
+  exactTokens, formatTokens, hasReasoningLevelsOverride, normalizeOverrides, reasoningLevelsMetaOf,
+  type CapabilityKey,
 } from './model-capability'
 import {
-  formatUnitPrice, pricingSourceLabel, usePricingDisplay,
+  formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, usePricingDisplay,
 } from './model-pricing'
 import {
   bindingKeyOf, bindingsOf, enabledBindingConflicts, esc, formatTime, getSnapshot, levelOf, models,
@@ -142,8 +143,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
       const conflicts = on ? [] : enabledBindingConflicts(providerId, alias, row.id)
       const busy = state.pending.has(bindingKeyOf(alias, row.id, providerId))
       return (
-        <span className={cn('alias', !on && 'map-off')} key={`${alias}\u0001${binding.isDefault ? 'd' : 'm'}`}
-          onClick={event => event.stopPropagation()}>
+        <span className={cn('alias', !on && 'map-off')} key={`${alias}\u0001${binding.isDefault ? 'd' : 'm'}`}>
           <Switch size='sm' checked={on} disabled={busy}
             title={on ? t('映射已启用，点击关闭') : conflicts.length
               ? t('启用后将自动关闭该提供商的其他同名绑定：{bindings}', { bindings: conflicts.map(b => `${b.alias} → ${b.target}`).join('、') })
@@ -253,6 +253,15 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
     }) + tokenOriginSuffix(row)
 
     const isImage = row.kind === 'image'
+      || row.supports_image_generation === true
+      || row.supports_image_editing === true
+      || row.effectiveProtocol === 'images'
+    const isEmbedding = row.kind === 'embedding' || row.supports_embeddings === true || row.effectiveProtocol === 'embeddings'
+    const isRerank = row.kind === 'rerank' || row.supports_rerank === true || row.effectiveProtocol === 'rerank'
+    const isDecision = row.kind === 'decision'
+      || row.supports_decisions === true
+      || row.effectiveProtocol === 'decisions'
+      || row.effectiveProtocol === 'systemone'
     const imageTags: Array<{ key: string; label: string; title: string }> = []
     if (isImage) {
       if (row.supports_image_generation) imageTags.push({ key: 'generate', label: t('图片生成'), title: 'POST /v1/images/generations' })
@@ -280,16 +289,38 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
               <span key={tag.key} className='binding-default' title={tag.title}>{tag.label}</span>
             ))}
           </span>
+        ) : isEmbedding ? (
+          <span className='mm-spec-img-tags'>
+            <span className='binding-default' title='POST /v1/embeddings'>{t('向量嵌入')}</span>
+          </span>
+        ) : isRerank ? (
+          <span className='mm-spec-img-tags'>
+            <span className='binding-default' title='POST /v1/rerank'>{t('文档重排')}</span>
+          </span>
+        ) : isDecision ? (
+          <span className='mm-spec-img-tags'>
+            <span className='binding-default' title='POST /v1/decisions · /v1/systemone'>{t('决策评估')}</span>
+          </span>
         ) : (
           <span className='mm-spec-dots'>
             {BOOLEAN_KEYS.map(key => {
               const value = caps[key] ?? null
               const capState = capabilityState(value)
-              const overridden = overrides.includes(key)
+              const levelsOverridden = key === 'supportsReasoning' && hasReasoningLevelsOverride(row.capOverrides)
+              const overridden = overrides.includes(key) || levelsOverridden
               const source = capSourceOf(row, key)
+              let tip = capabilityTip(key, value, overrides.includes(key), source, row.toolCallingMode)
+              if (key === 'supportsReasoning') {
+                const meta = reasoningLevelsMetaOf(row)
+                if (meta.levels.length) {
+                  tip += t(' · 档位：{levels}', { levels: meta.levels.join(' / ') })
+                } else if (levelsOverridden) {
+                  tip += t(' · 已手动清空档位')
+                }
+              }
               return (
                 <span key={key} className={cn('cap-dot', capState, source === 'modelsdev' && 'filled', overridden && 'marked')}
-                  title={capabilityTip(key, value, overridden, source, row.toolCallingMode)}>
+                  title={tip}>
                   {CAP_ICON[key]}
                   {overridden ? <i className='cap-mark' /> : null}
                 </span>
@@ -324,8 +355,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
         return (
           <TableCell className={cellClass('cell-model', column.align)}>
             <div className='mid'>
-              <span className='t' data-copy={row.id} title={t('点击复制：{name}', { name: row.id })}
-                onClick={e => e.stopPropagation()}>{row.id}</span>
+              <span className='t' data-copy={row.id} title={t('点击复制：{name}', { name: row.id })}>{row.id}</span>
               {row.upstreamStatus === 'undeployed' ? (
                 <Badge variant='warning' shape='tag' className='mm-inline-badge'
                   title={t('上游目录列出了这个模型，但推理端尚未识别；保留在清单中，后续探测成功后自动清除标记')}>
@@ -407,7 +437,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
               <span className='mm-cost-top'>
                 {priced && eff ? (
                   <span className='max-w-full truncate font-mono text-[11.5px] font-medium'>
-                    {eff.input === 0 && eff.output === 0
+                    {isExplicitFreePrice(info)
                       ? t('免费')
                       : `${formatUnitPrice(eff.input, pricingDisplay.currency, pricingDisplay.exchangeRate, srcCurrency)} / ${formatUnitPrice(eff.output, pricingDisplay.currency, pricingDisplay.exchangeRate, srcCurrency)}`}
                   </span>

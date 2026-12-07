@@ -1,18 +1,20 @@
 import * as React from 'react'
 import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
-import { Spinner, TableBody, TableCell, TableRow } from '@ui'
-import { t } from '../i18n'
+import { TableBody, TableCell, TableRow } from '@ui'
 import { providerOf, type AccountGroup } from './accounts-domain'
 import { GroupBandRow } from './accounts-panels'
 import type { AccountRecord } from './accounts-shared'
 import { getStore, patch } from './accounts-store'
 import { syncBalancesSnapshot } from './accounts-usage'
+import { AccountsLoadMoreSkeleton, type SkeletonColumn } from './accounts-loading-skeleton'
 
 export type AccountsBodyProps = {
   groups: AccountGroup[]
   accounts: AccountRecord[]
   collapsed: ReadonlySet<string>
   columns: number
+  columnDefs: readonly SkeletonColumn[]
+  detailErrorIds?: ReadonlySet<string>
   continuous: boolean
   loading?: boolean
   total: number
@@ -21,23 +23,28 @@ export type AccountsBodyProps = {
   renderRow: (account: AccountRecord, rank: number, index?: number, measure?: (element: HTMLTableRowElement | null) => void) => React.ReactNode
   groupLocked?: boolean
   groupLockTitle?: string
+  showDailyBurn?: boolean
 }
 
 type Item = { key: string; group: AccountGroup; account?: AccountRecord; rank?: number }
 type VisibleItem = { key: string | number | bigint; index: number; start: number; end: number; size: number }
 
 export function AccountsListBody(props: AccountsBodyProps) {
-  const { groups, accounts, collapsed, columns, continuous, loading = false, total, scrollRef, loadMore, renderRow, groupLocked, groupLockTitle } = props
-  const byProvider = React.useMemo(() => {
+  const { groups, accounts, collapsed, columns, columnDefs, detailErrorIds, continuous, loading = false, total, scrollRef, loadMore, renderRow, groupLocked, groupLockTitle, showDailyBurn } = props
+  const { byProvider, loadingByProvider } = React.useMemo(() => {
     const map = new Map<string, AccountRecord[]>()
+    const pending = new Map<string, number>()
     for (const account of accounts) {
       const provider = providerOf(account)
       const members = map.get(provider) || []
       members.push(account)
       map.set(provider, members)
+      if (account.detailsLoaded === false && !detailErrorIds?.has(account.id)) {
+        pending.set(provider, (pending.get(provider) || 0) + 1)
+      }
     }
-    return map
-  }, [accounts])
+    return { byProvider: map, loadingByProvider: pending }
+  }, [accounts, detailErrorIds])
   const ranks = React.useMemo(() => new Map(groups.flatMap(group => group.members.map((account, index) => [account.id, index + 1] as const))), [groups])
   const items = React.useMemo(() => groups.flatMap(group => {
     const rows = byProvider.get(group.provider) || []
@@ -161,7 +168,7 @@ export function AccountsListBody(props: AccountsBodyProps) {
     {sections.map(({ group, rows, gap }) => <React.Fragment key={group.provider}>
       {gap > 0 ? <Spacer height={gap} columns={columns} /> : null}
       <TableBody className='acct-group' data-provider={group.provider}>
-      {!items[rows[0].index]?.account ? null : <GroupBandRow group={group} collapsed={false} colSpan={columns} stickyTop={headerHeight} groupLocked={groupLocked} groupLockTitle={groupLockTitle} />}
+      {!items[rows[0].index]?.account ? null : <GroupBandRow group={group} collapsed={false} colSpan={columns} loadingCount={loadingByProvider.get(group.provider) || 0} stickyTop={headerHeight} groupLocked={groupLocked} groupLockTitle={groupLockTitle} showDailyBurn={showDailyBurn} />}
       {rows.map((row, index) => {
         const item = items[row.index]
         const gap = virtual && index > 0 ? Math.max(0, row.start - rows[index - 1].end) : 0
@@ -171,16 +178,15 @@ export function AccountsListBody(props: AccountsBodyProps) {
             ? renderRow(item.account, item.rank || 1, virtual ? row.index : undefined, virtual ? virtualizer.measureElement : undefined)
             : <GroupBandRow group={group} collapsed={collapsed.has(group.provider)} colSpan={columns}
               pageCount={continuous ? undefined : byProvider.get(group.provider)?.length || 0}
+              loadingCount={collapsed.has(group.provider) ? 0 : (loadingByProvider.get(group.provider) || 0)}
               stickyTop={virtual && headings.get(group.provider) === row.index ? headerHeight : undefined}
               virtualIndex={virtual ? row.index : undefined} measure={virtual ? virtualizer.measureElement : undefined}
-              groupLocked={groupLocked} groupLockTitle={groupLockTitle} />}
+              groupLocked={groupLocked} groupLockTitle={groupLockTitle} showDailyBurn={showDailyBurn} />}
         </React.Fragment>
       })}
     </TableBody></React.Fragment>)}
     {bottom > 0 ? <Spacer height={bottom} columns={columns} /> : null}
-    {continuous && accounts.length < total ? <TableBody><TableRow><TableCell colSpan={columns} className='text-center text-subtle'>
-      <Spinner /> {t('滚动时继续加载账号…')}
-    </TableCell></TableRow></TableBody> : null}
+    {continuous && accounts.length < total ? <AccountsLoadMoreSkeleton columns={columnDefs} /> : null}
   </>
 }
 

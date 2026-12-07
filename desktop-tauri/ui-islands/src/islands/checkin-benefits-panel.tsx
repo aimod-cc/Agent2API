@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Badge, Button, Empty, ItemGroup, cn } from '@ui'
 import { CheckinRow } from './checkin-row'
 import { OfficeaceSubscriptionRow } from './checkin-officeace-row'
-import { PlansSection, type PlansCounts } from './checkin-plans-section'
+import { PlansSection, type ListSlice, type PlansCounts } from './checkin-plans-section'
 import { CheckinPluginTasks } from './checkin-plugin-tasks'
 import { DetailLine, TaskTick, type StatusFilter } from './checkin-shared'
 import {
@@ -242,6 +242,13 @@ function GrowthRow({ row }: { row: GrowthEntry }): React.ReactElement {
 
 /* ─── 福利与任务主体 ─────────────────────────── */
 
+export type BenefitsSlices = {
+  onboarding: ListSlice
+  campaigns: ListSlice
+  plans: ListSlice
+  growth: ListSlice
+}
+
 export function BenefitsPanel({
   center,
   providerId,
@@ -254,6 +261,7 @@ export function BenefitsPanel({
   growthBusy,
   plansCounts,
   onPlansCountsChange,
+  slices,
 }: {
   center: CheckinCenter
   providerId: string
@@ -266,6 +274,7 @@ export function BenefitsPanel({
   growthBusy: boolean
   plansCounts: PlansCounts
   onPlansCountsChange: (counts: PlansCounts) => void
+  slices?: BenefitsSlices
 }): React.ReactElement {
   const showOnboarding = benefitKind === 'all' || benefitKind === 'onboarding'
   const showActivity = benefitKind === 'all' || benefitKind === 'activity'
@@ -275,10 +284,19 @@ export function BenefitsPanel({
   const plans = center.extras.plans
   const scopedActivityCount = campaigns.filter(row => !providerId || row.provider === providerId).length
     + plans.filter(row => !providerId || row.provider === providerId).length
+  const pagedOnboarding = slices ? onboardingRows.slice(slices.onboarding.start, slices.onboarding.end) : onboardingRows
+  const pagedGrowth = slices ? growthRows.slice(slices.growth.start, slices.growth.end) : growthRows
   const hasOnboardingVisible = showOnboarding && onboardingRows.length > 0
+  const hasOnboardingOnPage = showOnboarding && pagedOnboarding.length > 0
   const hasActivityMount = campaigns.length > 0 || plans.length > 0
   const hasActivityVisible = showActivity && (filter === 'all' ? scopedActivityCount > 0 : plansCounts.visible > 0)
+  const hasActivityOnPage = showActivity && (
+    !slices
+      ? hasActivityVisible
+      : (slices.campaigns.end > slices.campaigns.start || slices.plans.end > slices.plans.start)
+  )
   const hasGrowthVisible = showGrowth && growthRows.length > 0
+  const hasGrowthOnPage = showGrowth && pagedGrowth.length > 0
 
   const taskCategories = benefitKind === 'activity'
     ? ['rewards']
@@ -301,10 +319,10 @@ export function BenefitsPanel({
 
   return (
     <div className='flex flex-col'>
-      {hasOnboardingVisible ? (
+      {hasOnboardingOnPage ? (
         <div className='pb-1'>
           <BenefitGroupHeader
-            title={t('新手福利')}
+            title={`${t('新手福利')}${slices && slices.onboarding.start > 0 ? t('（续）') : ''}`}
             count={onboardingRows.length}
             actions={<>
               <Button
@@ -326,13 +344,13 @@ export function BenefitsPanel({
             </>}
           />
           <ItemGroup>
-            {onboardingRows.map(row => <OnboardingRow key={row.id} row={row} />)}
+            {pagedOnboarding.map(row => <OnboardingRow key={row.id} row={row} />)}
           </ItemGroup>
         </div>
       ) : null}
 
       {hasActivityMount ? (
-        <div hidden={!showActivity}>
+        <div hidden={!showActivity || !hasActivityOnPage}>
           <PlansSection
             campaigns={campaigns}
             plans={plans}
@@ -340,17 +358,19 @@ export function BenefitsPanel({
             filter={filter}
             onFilterChange={onFilterChange}
             onCountsChange={onPlansCountsChange}
-            topDivider={hasOnboardingVisible}
+            topDivider={hasOnboardingOnPage}
+            campaignSlice={showActivity ? slices?.campaigns : { start: 0, end: 0 }}
+            planSlice={showActivity ? slices?.plans : { start: 0, end: 0 }}
             embedded
             hideEmpty
           />
         </div>
       ) : null}
 
-      {hasGrowthVisible ? (
-        <div className={cn('pb-1', (hasOnboardingVisible || hasActivityVisible) && 'border-t border-hairline')}>
+      {hasGrowthOnPage ? (
+        <div className={cn('pb-1', (hasOnboardingOnPage || hasActivityOnPage) && 'border-t border-hairline')}>
           <BenefitGroupHeader
-            title={t('成长任务')}
+            title={`${t('成长任务')}${slices && slices.growth.start > 0 ? t('（续）') : ''}`}
             count={growthRows.length}
             actions={<>
               <Button
@@ -374,13 +394,13 @@ export function BenefitsPanel({
             </>}
           />
           <ItemGroup>
-            {growthRows.map(row => <GrowthRow key={row.id} row={row} />)}
+            {pagedGrowth.map(row => <GrowthRow key={row.id} row={row} />)}
           </ItemGroup>
         </div>
       ) : null}
 
       {visiblePluginTasks.length > 0 ? (
-        <div className={cn('px-4 py-3', (hasOnboardingVisible || hasActivityVisible || hasGrowthVisible) && 'border-t border-hairline')}>
+        <div className={cn('px-4 py-3', (hasOnboardingOnPage || hasActivityOnPage || hasGrowthOnPage) && 'border-t border-hairline')}>
           <CheckinPluginTasks center={center} provider={providerId} categories={taskCategories} />
         </div>
       ) : null}

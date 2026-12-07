@@ -2,7 +2,7 @@ import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
 import {
-  Badge, Button, Checkbox, InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, NavList, NavItem,
+  Badge, Button, Checkbox, NavList, NavItem, SearchInput,
   SegmentedControl, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn, TableCell, TableRow,
   Card, CardHeader, ResponsiveSheet, Table, TableHeader, TableHead, TableBody, Sidebar, Empty,
 } from '@ui'
@@ -28,7 +28,7 @@ import * as customSource from './models-custom-source'
 import { ALL_CUSTOM, type ManageModel } from './models-custom-source'
 import { useProviderIcon } from './provider-icon'
 import { providerPresetIconOf } from './add-provider-metadata'
-import { openProviderSettings } from './settings-providers'
+import { openPluginDetailsForProvider } from './plugins-navigation'
 import {
   GROUP_LIMIT, MODEL_STATE_OPTIONS, builtinRailCounts,
   closeCapability, closeCustomModel, closeMapping, collapseGroup, customRailItems, directoryReady,
@@ -242,6 +242,10 @@ function ModelsPage() {
   const mappedCount = providerModels.filter(model => (model.aliases || []).length > 0).length
   const paging = useClientPaging(shown.length, 'models')
 
+  React.useEffect(() => {
+    paging.goto(1)
+  }, [provider, keyword, state.stateFilter, state.visibilityFilter, state.sourceFilter])
+
   const selectedModels = all.filter(model => selection.has(rowKeyOf(model)))
   const togglePick = (key: string, next: boolean): void => {
     const nextSet = new Set(selection)
@@ -293,34 +297,23 @@ function ModelsPage() {
     return (
       <Sidebar className='prov-rail' id='prov-rail' aria-label={t('按提供商选择')}>
         <div className='models-provider-search'>
-          <InputGroup>
-            <InputGroupInput ref={providerSearchRef} id='models-provider-search' type='search'
-              placeholder={t('搜索提供商…')} aria-label={t('搜索提供商')}
-              autoComplete='off' spellCheck={false} value={providerSearch}
-              onChange={event => setProviderSearch(event.currentTarget.value)}
-              onKeyDown={event => {
-                if (event.key === 'Escape' && !event.nativeEvent.isComposing && providerSearch) {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setProviderSearch('')
-                }
-              }} />
-            <InputGroupAddon aria-hidden='true'>
-              <svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor'
-                strokeWidth='2' strokeLinecap='round' strokeLinejoin='round'>
-                <circle cx='10.5' cy='10.5' r='6.5' /><path d='m16 16 4 4' />
-              </svg>
-            </InputGroupAddon>
-            {providerSearch ? <InputGroupAddon align='inline-end'>
-              <InputGroupButton size='icon-xs' aria-label={t('清空')} title={t('清空')}
-                onClick={() => { setProviderSearch(''); providerSearchRef.current?.focus() }}>
-                <svg width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='currentColor'
-                  strokeWidth='2' strokeLinecap='round' aria-hidden='true'>
-                  <path d='m6 6 12 12M6 18 18 6' />
-                </svg>
-              </InputGroupButton>
-            </InputGroupAddon> : null}
-          </InputGroup>
+          <SearchInput
+            ref={providerSearchRef}
+            id='models-provider-search'
+            placeholder={t('搜索提供商…')}
+            aria-label={t('搜索提供商')}
+            spellCheck={false}
+            value={providerSearch}
+            clearLabel={t('清空')}
+            onValueChange={setProviderSearch}
+            onKeyDown={event => {
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing && providerSearch) {
+                event.preventDefault()
+                event.stopPropagation()
+                setProviderSearch('')
+              }
+            }}
+          />
         </div>
         <NavList className='rail-scroll'>
           {(!providerKeyword || shownBuiltins.length > 0) && <div className='rail-label'>{t('内置提供商')}</div>}
@@ -399,7 +392,13 @@ function ModelsPage() {
       <TableRow
         key={`${model.provider || ''}\u0001${model.id}`}
         className={cn('mm-row-clickable', off && 'off', picked && 'sel', activeDrawer && 'mm-row-active')}
-        onClick={() => openDrawer(model, 'mapping')}
+        onClick={event => {
+          const target = event.target as HTMLElement | null
+          if (target?.closest('[data-copy], [data-copy-from], button, input, a, [role="switch"], [role="checkbox"], .alias')) {
+            return
+          }
+          openDrawer(model, 'mapping')
+        }}
       >
         <ModelCell model={model} selection={selection} togglePick={togglePick}
           setTestTarget={setTestTarget} onOpenDrawer={openDrawer} columns={columns} />
@@ -551,8 +550,8 @@ function ModelsPage() {
                     )
                   })() : null}
                   {view.providers?.some(item => item.provider === provider && item.settingsAvailable) ? (
-                    <Button variant='outline' size='sm' onClick={() => openProviderSettings(provider)}>
-                      {t('提供商设置')}
+                    <Button variant='outline' size='sm' onClick={() => openPluginDetailsForProvider(provider)}>
+                      {t('插件设置')}
                     </Button>
                   ) : null}
                   <Button id='btn-refresh-models'
@@ -626,17 +625,15 @@ function ModelsPage() {
                     </SelectContent>
                   </Select>
                 </div>
-                <InputGroup className='w-full min-[768px]:w-[228px] flex-none' id='models-search'>
-                  <InputGroupInput type='search' placeholder={t('搜索模型 ID / 名称 / 映射名…')}
-                    aria-label={t('搜索模型')} autoComplete='off' value={state.search}
-                    onChange={event => setSearch(event.currentTarget.value)} />
-                  <InputGroupAddon aria-hidden='true'>⌕</InputGroupAddon>
-                  {state.search ? (
-                    <InputGroupAddon align='inline-end'>
-                      <InputGroupButton size='icon-xs' aria-label={t('清空')} onClick={() => setSearch('')}>×</InputGroupButton>
-                    </InputGroupAddon>
-                  ) : null}
-                </InputGroup>
+                <SearchInput
+                  groupId='models-search'
+                  className='w-full min-[768px]:w-[228px] flex-none'
+                  placeholder={t('搜索模型 ID / 名称 / 映射名…')}
+                  aria-label={t('搜索模型')}
+                  value={state.search}
+                  clearLabel={t('清空')}
+                  onValueChange={setSearch}
+                />
                 <ModelsFilterChips
                   custom={custom}
                   visibility={state.visibilityFilter}

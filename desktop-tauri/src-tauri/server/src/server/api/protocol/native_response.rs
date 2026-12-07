@@ -24,12 +24,68 @@ pub(in crate::server::api) fn respond(
                 WireProtocol::Anthropic => pipeline::terminal::ANTHROPIC,
                 WireProtocol::Responses => pipeline::terminal::RESPONSES,
                 WireProtocol::Chat => pipeline::terminal::CHAT,
+                WireProtocol::Gemini => pipeline::terminal::GEMINI,
             };
             let stream = RecordingStream::with_terminals(source, context, terminals);
             guard.handoff();
             pipeline::sse_response(status, Box::new(stream))
         }
         NativeBody::Json(body) => {
+            if context.is_stream
+                && status.is_success()
+                && response.protocol == WireProtocol::Responses
+                && body.is_object()
+            {
+                // 直连原生 Responses 通道若忽略 stream=true 返回聚合 JSON，
+                // 按同一套规则补齐流式事件序列，避免 SSE 与 WS 客户端将其误判为失败。
+                context.raw_response = pipeline::capture_raw_json(&body);
+                pipeline::record_entry(&context, None);
+                guard.complete();
+                let frames = crate::server::core::protocol::responses::completion_events(&body);
+                let stream = futures::stream::iter(frames.into_iter().map(Ok::<_, std::io::Error>));
+                let mut result = pipeline::sse_response(status, Box::new(stream));
+                for (name, value) in response.headers {
+                    if let Some(name) = name {
+                        if name == axum::http::header::CONTENT_TYPE
+                            || name == axum::http::header::CONTENT_LENGTH
+                        {
+                            continue;
+                        }
+                        result.headers_mut().append(name, value);
+                    }
+                }
+                return result;
+            }
+            if context.is_stream
+                && status.is_success()
+                && response.protocol == WireProtocol::Gemini
+                && (body.is_object() || body.is_array())
+            {
+                context.raw_response = pipeline::capture_raw_json(&body);
+                pipeline::record_entry(&context, None);
+                guard.complete();
+                let frames: Vec<_> = match &body {
+                    serde_json::Value::Array(items) => items
+                        .iter()
+                        .map(|item| Ok::<_, std::io::Error>(crate::server::core::protocol::chat_frame(item)))
+                        .collect(),
+                    _ => vec![Ok::<_, std::io::Error>(crate::server::core::protocol::chat_frame(&body))],
+                };
+                let stream = futures::stream::iter(frames);
+                let mut result = pipeline::sse_response(status, Box::new(stream));
+                for (name, value) in response.headers {
+                    if let Some(name) = name {
+                        if name == axum::http::header::CONTENT_TYPE
+                            || name == axum::http::header::CONTENT_LENGTH
+                        {
+                            continue;
+                        }
+                        result.headers_mut().append(name, value);
+                    }
+                }
+                return result;
+            }
+            context.is_stream = false;
             context.raw_response = pipeline::capture_raw_json(&body);
             pipeline::record_entry(&context, None);
             guard.complete();
@@ -42,7 +98,7 @@ pub(in crate::server::api) fn respond(
     result
 }
 
-pub(super) fn error_response(
+pub(in crate::server::api) fn error_response(
     protocol: WireProtocol,
     status: u16,
     error: &GatewayError,

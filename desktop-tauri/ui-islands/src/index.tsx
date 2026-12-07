@@ -8,6 +8,8 @@ import './desktop-tooltip'
 import './desktop-titlebar'
 import './island-registry'
 import './desktop-tray'
+import './window-visibility'
+import './auto-hide-scrollbar'
 import './plugin-startup'
 import './advertisements'
 

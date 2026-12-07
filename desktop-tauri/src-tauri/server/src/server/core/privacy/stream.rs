@@ -230,15 +230,15 @@ pub fn unmask_outcome_with_options(
                         vault,
                         json_output,
                     ))),
-                    WireProtocol::Anthropic | WireProtocol::Responses => NativeBody::Stream(
-                        Box::new(PrivacyNativeSseStream::new(
+                    WireProtocol::Anthropic | WireProtocol::Responses | WireProtocol::Gemini => {
+                        NativeBody::Stream(Box::new(PrivacyNativeSseStream::new(
                             stream,
                             protocol,
                             telemetry,
                             vault,
                             json_output,
-                        )),
-                    ),
+                        )))
+                    }
                 },
             };
             ForwardOutcome::Native(NativeResponse {

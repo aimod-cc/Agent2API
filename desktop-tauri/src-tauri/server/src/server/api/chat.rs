@@ -243,7 +243,7 @@ pub async fn chat_completions(
             let context = RecordContext {
                 stats, telemetry, started_at, model: requested_model.clone(), client_model,
                 client_reasoning, client_protocol: "chat_completions".to_string(), status: i64::from(response.status), raw_request, raw_response: None,
-                is_test: false, source: request_source,
+                is_test: false, is_stream: false, source: request_source,
             };
             super::protocol::native_response::respond(response, context, &mut guard)
         }
@@ -274,6 +274,7 @@ pub async fn chat_completions(
                 raw_response: None,
                 // 转发主链路：不是模型测试（见 `RecordContext::is_test`）
                 is_test: false,
+                is_stream: true,
                 // 来源客户端：入口判好带进来（见 `RecordContext::client`）
                 source: request_source.clone(),
             };
@@ -317,6 +318,7 @@ pub async fn chat_completions(
                     raw_response,
                     // 转发主链路：不是模型测试
                     is_test: false,
+                    is_stream: false,
                     // 来源客户端：入口判好带进来
                     source: request_source.clone(),
                 },
@@ -352,6 +354,7 @@ pub async fn chat_completions(
                     raw_response: None,
                     // 转发主链路：不是模型测试
                     is_test: false,
+                    is_stream: false,
                     // 来源客户端：入口判好带进来
                     source: request_source.clone(),
                 },
@@ -457,6 +460,14 @@ fn anthropic_models_view(body: &Value) -> Value {
         "last_id": last,
     })
 }
+
+/// `count_tokens` 的请求体上限。
+///
+/// 客户端发来的是它准备发给 `/v1/messages` 的同一份请求：整段上下文，长上下文
+/// 加 base64 图片时有好几 MB。上限取太小会把这类客户端打成 413，所以与管理面
+/// 的 [`crate::server::http::MAX_BODY_SIZE`] 同为 32 MiB；但它不转发上游，没有谁
+/// 替它表达上限，这个数只能由网关自己给（挂在路由上，见 `gateway_router`）。
+pub const MAX_COUNT_TOKENS_BYTES: usize = 32 * 1024 * 1024;
 
 /// POST /v1/messages/count_tokens
 ///

@@ -77,6 +77,7 @@ pub(super) struct ProviderContext<'a> {
     pub native: Option<&'a crate::server::core::protocol::native::NativeRequest>,
     pub routing: super::route_context::RequestRouting,
     pub error_policy: Arc<crate::server::config::error_policy::ErrorPolicySnapshot>,
+    pub parallel_policy: Arc<crate::server::config::parallel_policy::ParallelPolicySnapshot>,
     pub vision: Option<Arc<super::vision_compat::RequestVision>>,
     pub direct_provider: Option<String>,
     pub direct_model: Option<String>,
@@ -86,6 +87,9 @@ pub(super) struct ProviderContext<'a> {
     /// 客户端是否要流式（决定成功后的形态：SSE 透传 or 聚合）
     pub stream: bool,
     pub images: Option<crate::server::core::providers::images::ImageOperation>,
+    pub embeddings: bool,
+    pub rerank: bool,
+    pub decision: Option<crate::server::core::protocol::decisions::DecisionProtocol>,
     /// 客户端入站请求头（适配器契约的一部分；本期实现不读）
     pub client_headers: &'a HeaderMap,
     /// usage / 尝试次数旁路槽
@@ -206,7 +210,7 @@ pub(super) async fn send_body<'a>(
     account: Option<&Value>,
     degraded: bool,
 ) -> Result<SendBody<'a>, crate::server::errors::GatewayError> {
-    if ctx.images.is_some() {
+    if ctx.images.is_some() || ctx.embeddings || ctx.rerank || ctx.decision.is_some() {
         let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("");
         let wire = crate::server::core::providers::catalog::wire_target_for_provider(
             requested, provider_id, account,

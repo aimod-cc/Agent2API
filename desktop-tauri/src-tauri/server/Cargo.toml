@@ -1,6 +1,6 @@
 [package]
 name = "agent2api-server"
-version = "3.6.1"
+version = "3.6.3"
 description = "Agent2API 网关本体 — AI 路由网关与 Agent 客户端接管（桌面端与 headless 服务器共用）"
 authors = ["Agent2API"]
 edition = "2021"
@@ -71,7 +71,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 # 不要改这一行 —— 那会让干净 clone 的构建依赖某个人的磁盘布局。
 agent2api-provider-protocol = { git = "https://github.com/ProvidersPlugin/Agent2Providers", tag = "v3.4.0" }
 # LTS 安全补丁；不链接 WASI，不向插件暴露文件、进程或环境变量。
-wasmtime = { version = "36.0.19", default-features = false, features = ["async", "cache", "cranelift", "pooling-allocator", "runtime", "std"] }
+# `pulley` 供 ARM64 Linux 在老内核或受限容器不支持 `membarrier` 时自动回退解释执行（Issue #767）。
+wasmtime = { version = "36.0.19", default-features = false, features = ["async", "cache", "cranelift", "pooling-allocator", "pulley", "runtime", "std"] }
 sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
 # Qoder 国际版签到的 UMID 组件安装（providers/qoder/risk.rs）：官方 qodercli
 # npm 包是 .tgz（gzip + tar），解出内嵌的 runtime-info 二进制。flate2 已在
@@ -80,7 +81,10 @@ flate2 = "1"
 # npm 插件包使用 tar.gz；不执行安装脚本。
 tar = "0.4"
 url = "2"
-axum = { version = "0.8", features = ["multipart"] }
+# `ws`：`/v1/responses` 的 WebSocket 入口（Responses API 的 WS 传输，
+# 见 api::responses_ws）。只是入站 upgrade 需要的 feature，
+# 出站 wss（MonkeyCode）仍走 tokio-tungstenite。
+axum = { version = "0.8", features = ["multipart", "ws"] }
 # 出站请求：rustls（纯 Rust，不依赖系统 openssl）+ socks5 出网代理。
 # `system-proxy` 打开 hyper-util 的系统代理匹配器（Windows / macOS 系统设置 +
 # 环境变量）：只有「跟随系统代理」那条出口（`egress::client_for_system_proxy`，

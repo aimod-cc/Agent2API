@@ -265,10 +265,16 @@ fn push_managed_model(
         "capabilities": capability::effective(&item),
         "toolCallingMode": item.get("toolCallingMode"),
         "kind": if super::super::images::model_is_image(&item) { json!("image") }
+            else if super::super::embeddings::model_is_embedding(&item) { json!("embedding") }
+            else if super::super::rerank::model_is_rerank(&item) { json!("rerank") }
+            else if super::super::decisions::model_is_decision(&item) { json!("decision") }
             else { item.get("kind").cloned().unwrap_or(json!("chat")) },
         "output_modalities": item.get("output_modalities"),
         "supports_image_generation": super::super::images::provider_model_supports_generation(provider, &item),
         "supports_image_editing": super::super::images::provider_model_supports_editing(provider, &item),
+        "supports_embeddings": super::super::embeddings::model_is_embedding(&item),
+        "supports_rerank": super::super::rerank::model_is_rerank(&item),
+        "supports_decisions": super::super::decisions::model_is_decision(&item),
         "capOverrides": cap_overrides,
         // 每个能力键的**来源**（`upstream` / `modelsdev` / `user`，见
         // `core::model_meta` 的模块头）。管理页据它把「上游实测」「社区
@@ -286,6 +292,8 @@ fn push_managed_model(
         "reasoningFixedLevel": item.get("reasoningFixedLevel"),
         "reasoningBindingSupported": item.get("reasoningBindingSupported"),
         "reasoningSource": item.get("reasoningSource"),
+        "modelsDevCanonical": item.get("modelsDevCanonical"),
+        "modelsDevLevelsProvider": item.get("modelsDevLevelsProvider"),
         // 这一家的清单是什么时候拉到的（毫秒；0 = 从未成功拉过）。
         // 缓存恢复的清单与刚拉的清单**都是 `remote`**，时效只能靠这个
         // 时间戳说明（见 `providers::catalog_cache` 的模块头）。

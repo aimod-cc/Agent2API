@@ -79,9 +79,9 @@ fn effective(settings: &CapacitySettings, resources: monitor::Resources) -> Limi
     let auto_memory = (resources.total_bytes / 2) as usize;
     let memory_bytes = if settings.memory_mib == 0 { auto_memory.max(16 * MIB) }
         else { settings.memory_mib.saturating_mul(MIB).min((resources.total_bytes * 3 / 4) as usize).max(16 * MIB) };
-    let process_ceiling = resources.total_bytes.saturating_mul(4) / 5;
+    let process_ceiling = resources.total_bytes.saturating_mul(9) / 10;
     let memory_ceiling = resources.container_bytes.unwrap_or(resources.process_bytes) >= process_ceiling;
-    // 仅在 macOS 内核压力达到 4 级（critical）或本进程/容器占用 ≥ 总内存 4/5 时判为内存紧张；
+    // 仅在 macOS 内核压力达到 4 级（critical）或本进程/容器占用 ≥ 总内存 9/10 时判为内存紧张；
     // 不再看「系统可用内存 < 总内存 10%」，避免其它程序吃内存或文件缓存误伤网关。
     let host_memory_pressure = resources.os_pressure_level.is_some_and(|level| level >= 4);
     let memory_pressure = host_memory_pressure || memory_ceiling;
@@ -103,6 +103,39 @@ fn effective(settings: &CapacitySettings, resources: monitor::Resources) -> Limi
         memory_bytes, queue_requests: settings.queue_requests,
         queue_bytes: settings.queue_memory_mib.saturating_mul(MIB).min(memory_bytes / 4).max(8 * MIB),
         queue_wait_seconds: settings.queue_wait_seconds, cpu_pressure, memory_pressure, memory_ceiling,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActiveWorkCounts {
+    /// 进行中或排队中的 HTTP 模型/生图请求数
+    pub requests: usize,
+    /// 活跃中的 WebSocket 等长连接数
+    pub connections: usize,
+    /// 进行中的插件对话、交互或后台任务数
+    pub plugins: usize,
+}
+
+impl ActiveWorkCounts {
+    pub fn total(self) -> usize {
+        self.requests
+            .saturating_add(self.connections)
+            .saturating_add(self.plugins)
+    }
+}
+
+/// 轻量只读采样：不触碰系统资源探针、不拼装 JSON，供桌面更新预检与停机进度展示使用。
+pub fn active_work_counts() -> ActiveWorkCounts {
+    let state = manager().state.lock().unwrap_or_else(|error| error.into_inner());
+    ActiveWorkCounts {
+        requests: state.active[5]
+            .saturating_add(state.active[6])
+            .saturating_add(state.waiters.len()),
+        connections: state.active[4],
+        plugins: state.active[0]
+            .saturating_add(state.active[1])
+            .saturating_add(state.active[2])
+            .saturating_add(state.active[3]),
     }
 }
 

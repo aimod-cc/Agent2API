@@ -5,6 +5,7 @@ import {
   errorPolicyValidation,
   fetchRoutingErrors,
   kindLabels,
+  matchesPluginRuleOverride,
   mergeProviderRules,
   ruleLabel,
   saveRoutingErrors,
@@ -172,7 +173,7 @@ export function RoutingErrorsPanel({ refreshNonce }: { refreshNonce: number }) {
     if (!editor?.exception) return
     patchDraft({
       overrides: draft.overrides.filter(
-        r => r.id !== editor.rule.id && (!editor.pluginDefault || r.id !== editor.pluginDefault.pluginRuleId),
+        r => (editor.pluginDefault ? !matchesPluginRuleOverride(r, editor.pluginDefault) : r.id !== editor.rule.id),
       ),
     })
   }
@@ -492,7 +493,7 @@ export function RoutingErrorsPanel({ refreshNonce }: { refreshNonce: number }) {
           editor?.exception &&
           !editor?.isNew &&
           (!editor.pluginDefault ||
-            draft.overrides.some(r => r.id === editor.rule.id || r.id === editor.pluginDefault?.pluginRuleId))
+            draft.overrides.some(r => matchesPluginRuleOverride(r, editor.pluginDefault!)))
             ? removeEditedRule
             : undefined
         }

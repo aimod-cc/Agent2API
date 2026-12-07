@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Agent2Providers（普通插件）、Agent2WebProviders（网页插件）与 Agent2TaskPlugins（定时任务插件）单包发版助手。
+ * Agent2Providers（普通插件）、Agent2WebProviders（网页插件）、Agent2TaskPlugins（定时任务插件）与 Agent2LocalCollectors（本机用量采集插件）单包发版助手。
  *
  * 解决发版中的四个核心痛点：
  *   1. 自动扫描各插件仓，识别真正改过源码/共享依赖/跨插件引用的包；
@@ -9,11 +9,11 @@
  *   4. 推送标签时按「每批最多 3 个」自动分批推送（避开 GitHub 超 3 个标签跳过触发 CI 的限制）。
  *
  * 用法：
- *   node scripts/release-plugins.mjs [status] [--all] [--repo=standard|web|task|all]
- *   node scripts/release-plugins.mjs bump antigravity=next-beta newapi-login-checkin=1.0.0-beta.1 [--dry-run] [--skip-check]
- *   node scripts/release-plugins.mjs push-tags [--repo=standard|web|task|all] [--batch-size=3] [--yes]
+ *   node scripts/release-plugins.mjs [status] [--all] [--repo=standard|web|task|collector|all]
+ *   node scripts/release-plugins.mjs bump standard/antigravity=next-beta collector/antigravity=0.1.0-beta.1 [--dry-run] [--skip-check]
+ *   node scripts/release-plugins.mjs push-tags [--repo=standard|web|task|collector|all] [--batch-size=3] [--yes]
  *   node scripts/release-plugins.mjs push-tags wasm-antigravity-v0.1.0-beta.3 --yes
- *   node scripts/release-plugins.mjs verify [agent2api-wasm-antigravity agent2api-task-newapi-login-checkin ...]
+ *   node scripts/release-plugins.mjs verify [agent2api-wasm-antigravity agent2api-collector-antigravity ...]
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -73,6 +73,17 @@ const PLUGIN_REPOS = [
     tagPrefix: 'task',
     idPrefix: 'agent2api-task',
   },
+  {
+    key: 'collector',
+    kind: 'collector',
+    label: '本机用量采集插件仓（Agent2LocalCollectors）',
+    dir: path.join(ROOT, 'plugin', 'Agent2LocalCollectors'),
+    github: 'ProvidersPlugin/Agent2LocalCollectors',
+    pushUser: 'aimodcc',
+    expectedCategory: 'local_collector',
+    tagPrefix: 'collector',
+    idPrefix: 'agent2api-collector',
+  },
 ]
 
 const BUILD_RELEASES_REPO = 'Agent2Builder/agent2api-providers-releases'
@@ -107,7 +118,7 @@ function branchAheadState(repoDir, branch) {
 function repoRepoSelect(repoFlag) {
   if (!repoFlag || repoFlag === 'all') return PLUGIN_REPOS
   const found = PLUGIN_REPOS.filter(r => r.key === repoFlag)
-  if (found.length === 0) throw new Error(`未知插件仓库过滤值：${repoFlag}（可用：standard / web / task / all）`)
+  if (found.length === 0) throw new Error(`未知插件仓库过滤值：${repoFlag}（可用：standard / web / task / collector / all）`)
   return found
 }
 
@@ -196,6 +207,11 @@ function collectSharedPaths(repoDir, pluginDir) {
     if (parts[0] === 'wasm' && parts[1] && parts[1] !== path.basename(pluginDir)) {
       const modPath = `wasm/${parts[1]}`
       refs.set(`local:${modPath}`, { crossRepo: false, path: modPath })
+    } else if (parts[0] === 'sdk') {
+      refs.set('local:sdk', { crossRepo: false, path: 'sdk' })
+    } else if (parts[0] === 'collectors' && parts[1] && parts[1] !== path.basename(pluginDir)) {
+      const modPath = `collectors/${parts[1]}`
+      refs.set(`local:${modPath}`, { crossRepo: false, path: modPath })
     }
   }
 
@@ -241,7 +257,8 @@ function discoverPackages(repo) {
     return list.sort((a, b) => a.id.localeCompare(b.id))
   }
 
-  const wasmDir = path.join(repo.dir, 'wasm')
+  const baseSubdir = repo.kind === 'collector' ? 'collectors' : 'wasm'
+  const wasmDir = path.join(repo.dir, baseSubdir)
   if (!existsSync(wasmDir)) return []
   const list = []
   for (const entry of readdirSync(wasmDir, { withFileTypes: true })) {
@@ -325,6 +342,12 @@ function inspectPackageState(pkg, hostCtx, stdRepoDir, fallbackBatchTag) {
         issues.push(`版本不一致（pack=${pkg.version}, script=${pkg.scriptMeta?.version}）`)
       }
     }
+  } else if (repo.kind === 'collector') {
+    ownRel = `collectors/${id}`
+    if (pkg.pack.version !== pkg.cargoVer) issues.push(`版本不一致（pack=${pkg.pack.version}, Cargo=${pkg.cargoVer}）`)
+    if (pkg.pack.category !== repo.expectedCategory) issues.push(`category=${pkg.pack.category} 与仓库不符`)
+    if (pkg.pack.protocol !== 1) issues.push(`protocol=${pkg.pack.protocol} 应为 1`)
+    if (pkg.pack.collector?.id !== id) issues.push(`collector.id=${pkg.pack.collector?.id} 与目录名不符`)
   } else {
     if (pkg.pack.version !== pkg.cargoVer) issues.push(`版本不一致（pack=${pkg.pack.version}, Cargo=${pkg.cargoVer}）`)
     const cat = pkg.pack.provider_category || 'agent'
@@ -350,7 +373,7 @@ function inspectPackageState(pkg, hostCtx, stdRepoDir, fallbackBatchTag) {
   if (baseline.tag) {
     const rawDiff = gitOut(repo.dir, ['diff', '--name-only', `${baseline.tag}..HEAD`, '--', ownRel])
     ownChanged = rawDiff ? rawDiff.split(/\r?\n/).filter(Boolean) : []
-    if (repo.kind === 'wasm') {
+    if (repo.kind === 'wasm' || repo.kind === 'collector') {
       const tagTime = Number(gitOut(repo.dir, ['log', '-1', '--format=%ct', baseline.tag]) || 0)
       for (const ref of pkg.sharedRefs) {
         if (ref.crossRepo) {
@@ -423,12 +446,14 @@ function runBump(positional, flags) {
   }
   const repos = repoRepoSelect(flags.get('repo'))
   const byId = new Map()
+  const byQualified = new Map()
   for (const repo of repos) {
     for (const pkg of discoverPackages(repo)) {
-      if (byId.has(pkg.id)) {
-        throw new Error(`发现同名插件目录 ${pkg.id}（请通过 --repo=${repo.key} 明确指定仓库）`)
-      }
-      byId.set(pkg.id, pkg)
+      const list = byId.get(pkg.id) || []
+      list.push(pkg)
+      byId.set(pkg.id, list)
+      byQualified.set(`${repo.key}/${pkg.id}`, pkg)
+      if (pkg.pack?.id) byQualified.set(pkg.pack.id, pkg)
     }
   }
 
@@ -437,10 +462,19 @@ function runBump(positional, flags) {
   for (const item of specs) {
     const eq = item.indexOf('=')
     if (eq === -1) throw new Error(`格式应为 <插件名>=<目标版本或 next-beta|patch|minor|graduate>：收到 ${item}`)
-    const id = item.slice(0, eq).trim()
+    const rawKey = item.slice(0, eq).trim()
     const spec = item.slice(eq + 1).trim()
-    const pkg = byId.get(id)
-    if (!pkg) throw new Error(`找不到插件：${id}`)
+    let pkg = byQualified.get(rawKey)
+    if (!pkg) {
+      const matches = byId.get(rawKey) || []
+      if (matches.length > 1) {
+        const choices = matches.map(m => `${m.repo.key}/${m.id}`).join('、')
+        throw new Error(`发现多个同名插件 ${rawKey}（${choices}），请写成 <仓库>/<插件名>=... 或通过 --repo 指定仓库`)
+      }
+      pkg = matches[0]
+    }
+    if (!pkg) throw new Error(`找不到插件：${rawKey}`)
+    const id = pkg.id
     const nextVer = resolveTargetVersion(pkg.version, spec)
     if (dryRun) {
       console.log(`  [预演] ${pkg.repo.key}/${id}：${pkg.version} → ${nextVer}（tag: ${pkg.repo.tagPrefix}-${id}-v${nextVer}）`)
@@ -465,16 +499,22 @@ function runBump(positional, flags) {
       if (checkRes.status !== 0) throw new Error(`${repo.label} pack.mjs 校验失败`)
       continue
     }
-    console.log(`\n→ 在 ${repo.label} 刷新 wasm/Cargo.lock 并校验编译…`)
+    const manifestPath = repo.kind === 'collector' ? 'Cargo.toml' : 'wasm/Cargo.toml'
+    if (repo.kind === 'collector') {
+      console.log(`\n→ 在 ${repo.label} 校验清单与图标…`)
+      const checkRes = runSpawn('node', ['scripts/build.mjs', '--check-only'], { cwd: repo.dir })
+      if (checkRes.status !== 0) throw new Error(`${repo.label} build.mjs --check-only 校验失败`)
+    }
+    console.log(`\n→ 在 ${repo.label} 刷新 ${manifestPath.replace('Cargo.toml', 'Cargo.lock')} 并校验编译…`)
     const refresh = runSpawn(
       'cargo',
-      ['check', '--manifest-path', 'wasm/Cargo.toml', '--workspace', '--target', 'wasm32-unknown-unknown'],
+      ['check', '--manifest-path', manifestPath, '--workspace', '--target', 'wasm32-unknown-unknown'],
       { cwd: repo.dir },
     )
     if (refresh.status !== 0) throw new Error(`${repo.label} 刷新 Cargo.lock 失败`)
     const locked = runSpawn(
       'cargo',
-      ['check', '--manifest-path', 'wasm/Cargo.toml', '--workspace', '--target', 'wasm32-unknown-unknown', '--locked'],
+      ['check', '--manifest-path', manifestPath, '--workspace', '--target', 'wasm32-unknown-unknown', '--locked'],
       { cwd: repo.dir },
     )
     if (locked.status !== 0) throw new Error(`${repo.label} --locked 校验失败`)
@@ -594,9 +634,10 @@ function runVerify(positional) {
 
   const freshById = new Map((freshCat.plugins || []).map(p => [p.id, p]))
   const resolveVerifyId = rawTarget => {
-    if (rawTarget.startsWith('agent2api-wasm-') || rawTarget.startsWith('agent2api-task-')) return rawTarget
+    if (rawTarget.startsWith('agent2api-wasm-') || rawTarget.startsWith('agent2api-task-') || rawTarget.startsWith('agent2api-collector-')) return rawTarget
     if (freshById.has(`agent2api-wasm-${rawTarget}`)) return `agent2api-wasm-${rawTarget}`
     if (freshById.has(`agent2api-task-${rawTarget}`)) return `agent2api-task-${rawTarget}`
+    if (freshById.has(`agent2api-collector-${rawTarget}`)) return `agent2api-collector-${rawTarget}`
     return `agent2api-wasm-${rawTarget}`
   }
 

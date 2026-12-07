@@ -1,14 +1,23 @@
 //! 自定义上游的发送入口。相同协议交给原生分支，其他请求使用 Chat 转换链。
 //! 账号选路、重试与冷却由 provider_loop 持有；发送分支持有流式连接直至结束。
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use crate::server::core::protocol::native::WireProtocol;
 
+mod decisions;
+mod embeddings;
+mod images;
 mod native;
 mod errors;
+mod rerank;
 mod translate;
+pub(crate) use decisions::forward as forward_decisions;
+pub(crate) use embeddings::forward as forward_embeddings;
+pub(crate) use images::forward as forward_images;
+pub(crate) use rerank::forward as forward_rerank;
 use translate::ProtocolTranslateStream;
 
 use serde_json::Value;
@@ -16,7 +25,7 @@ use serde_json::Value;
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::custom_providers;
 use crate::server::core::model_rules;
-use crate::server::core::protocol::{anthropic_outbound, responses_outbound};
+use crate::server::core::protocol::{anthropic_outbound, gemini, responses_outbound};
 use crate::server::core::proxies::ResolvedProxy;
 use crate::server::core::providers::custom::emulation;
 use crate::server::core::upstream::connections::ConnectionGuard;
@@ -70,6 +79,31 @@ pub(crate) async fn forward(
         custom_providers::PROTOCOL_CHAT_COMPLETIONS => None,
         custom_providers::PROTOCOL_RESPONSES => Some(OutboundKind::Responses),
         custom_providers::PROTOCOL_ANTHROPIC => Some(OutboundKind::Anthropic),
+        custom_providers::PROTOCOL_GEMINI => Some(OutboundKind::Gemini),
+        custom_providers::PROTOCOL_IMAGES => {
+            return Err(GatewayError::bad_request(
+                "该模型使用图片生成协议，请通过 POST /v1/images/generations 或 POST /v1/images/edits 调用",
+            )
+            .with_code("image_generation_required"));
+        }
+        custom_providers::PROTOCOL_EMBEDDINGS => {
+            return Err(GatewayError::bad_request(
+                "该模型使用嵌入协议，请通过 POST /v1/embeddings 调用",
+            )
+            .with_code("embedding_endpoint_required"));
+        }
+        custom_providers::PROTOCOL_RERANK => {
+            return Err(GatewayError::bad_request(
+                "该模型使用重排协议，请通过 POST /v1/rerank 调用",
+            )
+            .with_code("rerank_endpoint_required"));
+        }
+        custom_providers::PROTOCOL_DECISIONS | custom_providers::PROTOCOL_SYSTEMONE => {
+            return Err(GatewayError::bad_request(
+                "该模型使用决策协议，请通过 POST /v1/decisions 或 POST /v1/systemone 调用",
+            )
+            .with_code("decision_endpoint_required"));
+        }
         other => {
             return Err(GatewayError::with_status(
                 400,
@@ -121,18 +155,21 @@ pub(crate) async fn forward(
     // 最终地址之后**再过一次读侧迁移（提供商层已在 `custom_providers::item_of`
     // 过了一遍，账号覆盖项只在这里能碰到）。
     let base_url = custom_providers::migrate_base_url(&base_url, quirks.emulate_opencode);
+    let compatible_body = strip_assistant_reasoning(body, &provider, protocol);
+    let body = compatible_body.as_ref();
     let user_agent = crate::server::core::user_agent::override_value(provider_id, &credential.user_agent);
     if let Some(native_protocol) = native_protocol {
         if WireProtocol::from_provider(protocol) != Some(native_protocol) {
             return Err(GatewayError::with_status(409, "提供商协议在转发前发生变化，请重试；未发送错误协议的请求"));
         }
-        return native::forward(
+        return Box::pin(native::forward(
             native_protocol, provider_id, account_id, &credential.api_key, user_agent,
             &base_url, &quirks, body, route_model, client_headers, proxy, stream, telemetry, slot, connections,
-        ).await;
+        ))
+        .await;
     }
     if let Some(kind) = kind {
-        return forward_translated(
+        return Box::pin(forward_translated(
             kind,
             provider_id,
             account_id,
@@ -147,7 +184,7 @@ pub(crate) async fn forward(
             telemetry,
             slot,
             connections,
-        )
+        ))
         .await;
     }
     // chat 透传出口：入口翻译（Anthropic / Responses）暂存的内部字段（`_wb_*`，
@@ -281,13 +318,15 @@ pub(crate) async fn forward(
     }
 }
 
-/// 出站翻译协议（[`forward_translated`] 两个分支的差异点收敛在这个枚举上）
+/// 出站翻译协议（[`forward_translated`] 各分支的差异点收敛在这个枚举上）
 #[derive(Clone, Copy)]
 enum OutboundKind {
     /// OpenAI Responses（`POST {base}/responses`）
     Responses,
     /// Anthropic Messages（`POST {base}/v1/messages`）
     Anthropic,
+    /// Google Gemini（`POST {versioned_base}/models/{model}:streamGenerateContent?alt=sse`）
+    Gemini,
 }
 
 impl OutboundKind {
@@ -296,6 +335,7 @@ impl OutboundKind {
         match self {
             Self::Responses => "responses",
             Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
         }
     }
 }
@@ -307,22 +347,22 @@ impl OutboundKind {
 /// GLM / MiniMax 的 `?beta=true` 与 `Anthropic-Beta`、OpenRouter 的来源头、
 /// MiniMax 的工具 type 补齐），手写的家没有这几个键 —— 提取时缺省即「无特判」，
 /// 旧记录不用迁移。
-struct ProviderQuirks {
+pub(super) struct ProviderQuirks {
     /// 原样追加到出站 URL 末尾的查询串（如 `?beta=true`）
-    url_suffix: String,
+    pub(super) url_suffix: String,
     /// 合并到默认头上的静态额外头（同名覆盖默认头）
-    headers: Vec<(String, String)>,
+    pub(super) headers: Vec<(String, String)>,
     /// 发 anthropic 上游时给每个工具补 `type: "custom"`（MiniMax 拒绝无 type 工具）
-    tool_type_custom: bool,
+    pub(super) tool_type_custom: bool,
     /// 是否按 **OpenCode 官方 CLI 的形状**补齐出站请求（`clientEmulation`，
     /// 见 [`emulation`]）：无 key 用匿名凭证 `public`、补官方会话头、请求体补
     /// 两个桩工具 —— OpenCode Zen 的免费档只有这个形状才放行。**会改写请求体**，
     /// 所以只在记录显式声明时生效。
-    emulate_opencode: bool,
+    pub(super) emulate_opencode: bool,
 }
 
 impl ProviderQuirks {
-    fn from_provider(provider: &Value) -> Self {
+    pub(super) fn from_provider(provider: &Value) -> Self {
         // 盘上数据已经过读侧归一（custom_providers::item_of），这里只做防
         // 御性提取：类型不对的值按缺省跳过，绝不让特判把转发拖成 panic
         let headers = provider
@@ -362,7 +402,7 @@ impl ProviderQuirks {
     /// 把特判头按名合并进默认头：同名（ASCII 不区分大小写）的默认头被覆盖，
     /// 其余追加在后面。覆盖默认凭证头（Authorization / x-api-key）意味着换一种
     /// 鉴权方式 —— 那是记录持有者的选择，这里只负责如实执行。
-    fn apply_to(&self, headers: &mut Vec<(String, String)>) {
+    pub(super) fn apply_to(&self, headers: &mut Vec<(String, String)>) {
         for (key, value) in &self.headers {
             match headers.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(key)) {
                 Some(slot) => slot.1 = value.clone(),
@@ -418,7 +458,7 @@ impl ProviderQuirks {
 
 /// 已经过提供商策略过滤的账号 User-Agent，在配套头拼好后覆盖同名头。
 /// 值在落库时完成校验；空串保留默认身份，不产生重复请求头。
-fn apply_user_agent_override(headers: &mut Vec<(String, String)>, user_agent: &str) {
+pub(super) fn apply_user_agent_override(headers: &mut Vec<(String, String)>, user_agent: &str) {
     crate::server::core::user_agent::apply(headers, user_agent);
 }
 
@@ -472,6 +512,12 @@ async fn forward_translated(
     // 出站头里的凭证（三段拼装的顺序说明见 chat 分支；这里按协议选凭证头的名字）
     let api_key = api_key.trim();
     let has_key = !api_key.is_empty();
+
+    let session_key = if matches!(kind, OutboundKind::Gemini) {
+        gemini::session_key_from_chat(&outbound_chat)
+    } else {
+        String::new()
+    };
 
     let (url, headers, payload) = match kind {
         OutboundKind::Responses => {
@@ -551,10 +597,29 @@ async fn forward_translated(
                 crate::server::core::user_agent::override_value(provider_id, user_agent));
             (url, headers, payload)
         }
+        OutboundKind::Gemini => {
+            let url = gemini::endpoint_url(base_url, &wire_model, true, &quirks.url_suffix);
+            let payload = gemini::gemini_request_from_chat(
+                &outbound_chat,
+                &wire_model,
+                &session_key,
+            )
+            .map_err(|message| GatewayError::with_status(400, message))?;
+            let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
+            if has_key {
+                headers.push(("x-goog-api-key".to_string(), api_key.to_string()));
+            }
+            quirks.apply_emulation_headers(&mut headers, api_key, &outbound_chat, base_url);
+            quirks.apply_to(&mut headers);
+            apply_user_agent_override(&mut headers,
+                crate::server::core::user_agent::override_value(provider_id, user_agent));
+            (url, headers, payload)
+        }
     };
     let level = match kind {
         OutboundKind::Anthropic => crate::server::core::protocol::anthropic_thinking::effort(&payload),
         OutboundKind::Responses => payload.pointer("/reasoning/effort").and_then(Value::as_str).map(str::to_string),
+        OutboundKind::Gemini => gemini::read_thinking_effort(&payload),
     };
     telemetry.note_upstream_reasoning(level);
     if let Some(capture) = telemetry.capture() {
@@ -598,8 +663,13 @@ async fn forward_translated(
     // 上游字节流先过协议翻译（→ 标准 chat SSE），再交给既有消费层：
     // 流式进 ForwardStream（reasoning 合并 / usage 提取 / model 回写），
     // 非流式进聚合器 —— 槽位与连接计数的移交时序与 chat 分支逐字同构
-    let translated =
-        Box::pin(ProtocolTranslateStream::new(kind, &wire_model, response, telemetry));
+    let translated = Box::pin(ProtocolTranslateStream::new(
+        kind,
+        &wire_model,
+        &session_key,
+        response,
+        telemetry,
+    ));
     if stream {
         Ok(ForwardOutcome::Stream {
             status,
@@ -620,6 +690,25 @@ async fn forward_translated(
         .await?;
         Ok(ForwardOutcome::Completion { body: aggregated.body })
     }
+}
+
+fn strip_assistant_reasoning<'a>(body: &'a Value, provider: &Value, protocol: &str) -> Cow<'a, Value> {
+    if protocol != custom_providers::PROTOCOL_CHAT_COMPLETIONS
+        || provider.get("stripAssistantReasoning").and_then(Value::as_bool) != Some(true)
+        || !body.get("messages").and_then(Value::as_array).is_some_and(|messages| messages.iter().any(|message|
+            message["role"] == "assistant" && (message.get("reasoning_content").is_some() || message.get("reasoning").is_some()))) {
+        return Cow::Borrowed(body);
+    }
+    let mut outbound = body.clone();
+    if let Some(messages) = outbound.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages.iter_mut().filter(|message| message["role"] == "assistant") {
+            if let Some(message) = message.as_object_mut() {
+                message.remove("reasoning_content");
+                message.remove("reasoning");
+            }
+        }
+    }
+    Cow::Owned(outbound)
 }
 
 /// 请求体改写：返回（要发出去的体, SSE/聚合回写参数）。
@@ -786,7 +875,7 @@ fn reset_text_at(reset_at: i64) -> String {
 
 /// 出口的可读描述（与 `upstream::describe_proxy` 同口径；那一个是
 /// `pub(super)`，为了一行 verbose 日志不值得放宽 —— 留一份两行实现）。
-fn describe_proxy(proxy: Option<&ResolvedProxy>) -> String {
+pub(super) fn describe_proxy(proxy: Option<&ResolvedProxy>) -> String {
     match proxy {
         Some(proxy) if !proxy.label.is_empty() => proxy.label.clone(),
         Some(proxy) => proxy.host.clone(),
@@ -826,4 +915,41 @@ pub fn cooldown_model(provider_id: &str, requested: &str) -> String {
         return String::new();
     }
     custom_providers::wire_model_for(provider_id, requested).0
+}
+
+#[cfg(test)]
+mod reasoning_compat_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reasoning_compat_strips_only_assistant_history_fields() {
+        let body = json!({"model":"example","reasoning_effort":"high","metadata":{"session":"keep"},"messages":[
+            {"role":"user","content":"question","reasoning":"keep"},
+            {"role":"assistant","content":null,"reasoning_content":"private thought","reasoning":{"content":"thought"},
+                "tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"call-1","content":"result","reasoning":"keep"}
+        ]});
+        let result = strip_assistant_reasoning(&body, &json!({"stripAssistantReasoning":true}), "chat_completions");
+        let mut expected = body.clone();
+        expected["messages"][1].as_object_mut().unwrap().remove("reasoning_content");
+        expected["messages"][1].as_object_mut().unwrap().remove("reasoning");
+        assert_eq!(result.as_ref(), &expected);
+        assert!(body["messages"][1].get("reasoning_content").is_some());
+    }
+
+    #[test]
+    fn reasoning_compat_is_explicit_and_chat_only() {
+        let body = json!({"messages":[{"role":"assistant","reasoning_content":"keep"}]});
+        for provider in [json!({}), json!({"stripAssistantReasoning":false}), json!({"stripAssistantReasoning":"true"})] {
+            assert!(matches!(strip_assistant_reasoning(&body, &provider, "chat_completions"), Cow::Borrowed(_)));
+        }
+        let provider = json!({"stripAssistantReasoning":true});
+        for protocol in ["responses","anthropic"] {
+            assert!(matches!(strip_assistant_reasoning(&body, &provider, protocol), Cow::Borrowed(_)));
+        }
+        for body in [Value::Null, json!({}), json!({"messages":[{"role":"assistant","content":"answer"}]})] {
+            assert!(matches!(strip_assistant_reasoning(&body, &provider, "chat_completions"), Cow::Borrowed(_)));
+        }
+    }
 }

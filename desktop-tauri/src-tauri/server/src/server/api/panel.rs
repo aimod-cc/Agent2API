@@ -262,6 +262,11 @@ pub async fn panel_status(State(state): State<ServerState>) -> Response {
     let mut payload = config::captcha::CaptchaSettings::from_config(&config)
         .public_json(config.captcha_enabled(state.local_panel));
     payload["registered"] = serde_json::json!(access::admin_registered());
+    payload["version"] = serde_json::json!(crate::server::core::update::CURRENT_VERSION);
+    let min_client = crate::server::core::update::min_desktop_client_version();
+    if !min_client.is_empty() {
+        payload["minDesktopClientVersion"] = serde_json::json!(min_client);
+    }
     payload["oauth"] = crate::server::core::panel_oauth::PanelOauthSettings::from_raw(config.raw())
         .public_status_json();
     let mut response = ok_json(payload);

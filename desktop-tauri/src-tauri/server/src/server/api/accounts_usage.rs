@@ -48,13 +48,31 @@ pub fn start_usage(state: &ServerState, body: &Bytes) -> Response {
         Ok(value) => value,
         Err(response) => return response,
     };
+    let ids = match payload.get("ids") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) if items.len() <= 3000 => {
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(id) = item.as_str().filter(|value| !value.is_empty() && value.len() <= 512) else {
+                    return management_error(400, "余额查询参数无效");
+                };
+                list.push(id.to_string());
+            }
+            Some(list)
+        }
+        Some(_) => return management_error(400, "余额查询参数无效"),
+    };
     if !payload.is_object() || payload.get("id").is_some_and(|value| !value.is_null() && !value.is_string())
         || payload.get("replace").is_some_and(|value| !value.is_boolean()) {
         return management_error(400, "余额查询参数无效");
     }
     let id = payload.get("id").and_then(Value::as_str).filter(|value| !value.is_empty());
     let replace = payload.get("replace").and_then(Value::as_bool).unwrap_or(false);
-    match usage_query::start_queries(state.store(), id, replace) {
+    let result = match ids {
+        Some(ids) => usage_query::start_queries_for_ids(state.store(), &ids, replace),
+        None => usage_query::start_queries(state.store(), id, replace),
+    };
+    match result {
         Ok(report) => ok_json(report),
         Err(error) => management_error(error.status_code as i32, error.message),
     }
@@ -73,22 +91,35 @@ pub fn cancel_usage(body: &Bytes) -> Response {
 
 pub fn scoped_usage_snapshot(state: &ServerState, body: &Bytes) -> Response {
     #[derive(serde::Deserialize)]
-    struct Scope { ids: Vec<String> }
+    #[serde(rename_all = "camelCase")]
+    struct Scope {
+        ids: Vec<String>,
+        #[serde(default)]
+        results_rev: Option<String>,
+    }
     let scope = match serde_json::from_slice::<Scope>(body) {
         Ok(scope) if scope.ids.iter().all(|id| !id.is_empty() && id.len() <= 512) => scope,
         _ => return management_error(400, "余额快照账号范围无效"),
     };
-    crate::server::core::blocking::in_place(|| ok_json(super::accounts_usage_snapshot::snapshot(state.store(), &scope.ids)))
+    let expected_rev = scope.results_rev.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    crate::server::core::blocking::in_place(|| {
+        ok_json(super::accounts_usage_snapshot::snapshot(state.store(), &scope.ids, expected_rev))
+    })
 }
 
 /// GET /api/accounts/usage/snapshot：历史读数与当前任务状态分别返回。
 pub async fn accounts_usage_snapshot(state: &ServerState, query: &str) -> Response {
+    let expected_rev = query_param(query, "resultsRev").filter(|value| !value.is_empty());
     if let Some(ids) = query_param(query, "ids") {
         let ids = match serde_json::from_str::<Vec<String>>(&ids) {
             Ok(ids) if ids.len() <= 3000 && ids.iter().all(|id| id.len() <= 512) => ids,
             _ => return management_error(400, "余额快照账号范围无效"),
         };
-        return crate::server::core::blocking::in_place(|| ok_json(super::accounts_usage_snapshot::snapshot(state.store(), &ids)));
+        return crate::server::core::blocking::in_place(|| {
+            ok_json(super::accounts_usage_snapshot::snapshot(state.store(), &ids, expected_rev.as_deref()))
+        });
     }
-    ok_json(usage_query::snapshot(state.store()))
+    crate::server::core::blocking::in_place(|| {
+        ok_json(usage_query::snapshot_with_rev(state.store(), expected_rev.as_deref()))
+    })
 }

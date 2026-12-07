@@ -240,6 +240,7 @@
     const shownText = clipText(parts.text, budget);
     return reasoningsHtml(combinedThinking, budget)
       + richText(shownText)
+      + (parts.images || []).map(url => imgHtml(url, wbI18n.t('图片'))).join('')
       + parts.calls.map(call => callHtml(call, budget)).join('')
       + parts.results.map(result => toolDetailsHtml(
         esc(result.label),
@@ -299,6 +300,25 @@
     return html;
   }
 
+  function geminiPartsToBlocks(parts) {
+    if (!Array.isArray(parts)) return [];
+    const out = [];
+    for (const p of parts) {
+      if (!isPlainObject(p)) continue;
+      if (typeof p.text === 'string' && p.text) out.push(p.thought === true ? { type: 'thinking', thinking: p.text } : { type: 'text', text: p.text });
+      const d = p.inlineData ?? p.inline_data, mime = String(d?.mimeType ?? d?.mime_type ?? '');
+      if (isPlainObject(d) && d.data && /^image\//.test(mime)) out.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${d.data}` } });
+      const fc = p.functionCall ?? p.function_call;
+      if (isPlainObject(fc)) out.push({ type: 'tool_use', name: String(fc.name || 'tool'), input: fc.args ?? {} });
+      const fr = p.functionResponse ?? p.function_response;
+      if (isPlainObject(fr)) {
+        const extra = geminiPartsToBlocks(fr.parts), text = fr.response !== undefined ? safeStringify(fr.response, true) : '';
+        out.push({ type: 'tool_result', tool_use_id: String(fr.id || fr.name || ''), content: text ? [{ type: 'text', text }, ...extra] : extra });
+      }
+    }
+    return out;
+  }
+
   function parseRequestItems(raw) {
     const source = String(raw ?? '');
     if (!source.trim()) return [];
@@ -339,6 +359,19 @@
           }
         }
       }
+      if (items.length > 0) return items;
+    }
+    if (isPlainObject(body) && Array.isArray(body.contents)) {
+      const items = [], sys = body.systemInstruction ?? body.system_instruction;
+      const sysText = typeof sys === 'string' ? sys
+        : (isPlainObject(sys) ? collectContent(geminiPartsToBlocks(sys.parts), newParts(), { full: true, totalChars: 0, truncated: false }).text : '');
+      if (sysText.trim()) items.push({ id: 'req-sys', kind: 'system', text: sysText });
+      body.contents.forEach((entry, i) => {
+        if (!isPlainObject(entry)) return;
+        const blocks = geminiPartsToBlocks(entry.parts);
+        const msg = { role: entry.role === 'model' && !blocks.some(b => b.type === 'tool_result') ? 'assistant' : 'user', content: blocks };
+        if (hasMessageContent(msg)) items.push({ id: `req-msg-${i}`, kind: 'message', message: msg });
+      });
       if (items.length > 0) return items;
     }
     return [{
@@ -382,9 +415,19 @@
     return {
       content: '',
       reasoning: '',
+      images: [],
       calls: new Map(),
       errorText: '',
     };
+  }
+
+  function consumeGeminiResponseObj(acc, obj) {
+    for (const b of geminiPartsToBlocks(obj?.candidates?.[0]?.content?.parts)) {
+      if (b.type === 'thinking') acc.reasoning += b.thinking;
+      else if (b.type === 'text') acc.content += b.text;
+      else if (b.type === 'image_url') acc.images.push(b.image_url.url);
+      else if (b.type === 'tool_use') acc.calls.set(`gem-${acc.calls.size}`, { name: b.name, args: safeStringify(b.input, false) });
+    }
   }
 
   function consumeSseFrame(acc, frame) {
@@ -471,6 +514,9 @@
       acc.calls.set(key, entry);
     }
 
+    // 4. Gemini SSE
+    consumeGeminiResponseObj(acc, parsed);
+
     // 上游错误帧
     if (parsed.error && !acc.errorText) {
       acc.errorText = String(isPlainObject(parsed.error) ? (parsed.error.message || safeStringify(parsed.error, false)) : parsed.error);
@@ -484,8 +530,8 @@
       name: call.name || 'tool',
       args: prettyJson(call.args, false),
     }));
-    if (!acc.content && !acc.reasoning && !finalCalls.length && !acc.errorText) return null;
-    return { text: acc.content, reasoning: acc.reasoning, calls: finalCalls, errorText: acc.errorText };
+    if (!acc.content && !acc.reasoning && !acc.images.length && !finalCalls.length && !acc.errorText) return null;
+    return { text: acc.content, images: acc.images, reasoning: acc.reasoning, calls: finalCalls, errorText: acc.errorText };
   }
 
   /** 游标式同步解析 SSE（不一次性 split 整段大字符串） */
@@ -559,6 +605,14 @@
       body = JSON.parse(raw);
     } catch {
       return null;
+    }
+    if (Array.isArray(body) || (isPlainObject(body) && Array.isArray(body.candidates))) {
+      const acc = createSseAccumulator();
+      for (const chunk of (Array.isArray(body) ? body : [body])) {
+        if (chunk?.error && !acc.errorText) acc.errorText = String(isPlainObject(chunk.error) ? (chunk.error.message || safeStringify(chunk.error, false)) : chunk.error);
+        consumeGeminiResponseObj(acc, chunk);
+      }
+      return finalizeSseAccumulator(acc);
     }
     if (!isPlainObject(body)) return null;
     if (body.error) {

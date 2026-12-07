@@ -23,6 +23,7 @@ pub(super) fn validate_identity(options: &super::manifest::Options, account: &Va
 
 pub(super) fn login_cleanup(shared: &Shared, flow: &str) {
     if flow.is_empty() { return; }
+    super::antigravity_acp::cancel_login_sync(flow);
     shared.interactions.remove(flow);
     shared.login_state.lock().unwrap_or_else(|error| error.into_inner())
         .remove_namespace(&format!("{}:{flow}", shared.options.provider));
@@ -323,7 +324,8 @@ impl Host {
             flow: params["flow"].as_str().unwrap_or("").to_string() });
         let _cleanup = cleanup;
         if method == "login.start" && (runtime.shared.options.allows("login.interaction.v1")
-            || runtime.shared.options.allows("login.callback.v1")) {
+            || runtime.shared.options.allows("login.callback.v1")
+            || runtime.shared.options.allows(super::antigravity_acp::CAPABILITY)) {
             let mut nonce = [0u8; 32];
             getrandom::getrandom(&mut nonce).map_err(|_| super::error("无法生成安全的登录流程标识"))?;
             params["flow"] = json!(format!("login_{}", nonce.iter().map(|byte| format!("{byte:02x}")).collect::<String>()));
@@ -400,7 +402,9 @@ impl Host {
         }
         if let Some(submitted) = submitted { runtime.shared.interactions.accepted(&flow, &submitted); }
         if method == "login.start" {
-            if (runtime.shared.options.allows("login.interaction.v1") || runtime.shared.options.allows("login.callback.v1"))
+            if (runtime.shared.options.allows("login.interaction.v1")
+                || runtime.shared.options.allows("login.callback.v1")
+                || runtime.shared.options.allows(super::antigravity_acp::CAPABILITY))
                 && result["flow"].as_str() != Some(flow.as_str()) {
                 return Err(super::error("交互式登录必须使用主程序分配的流程标识"));
             }
@@ -410,6 +414,7 @@ impl Host {
             let now = crate::server::logging::now_ms();
             let mut proxies = runtime.shared.login_proxies.lock().map_err(|_| super::error("登录会话不可用"))?;
             for expired in proxies.iter().filter(|(_, (until, _, _))| *until <= now).map(|(flow, _)| flow.clone()).collect::<Vec<_>>() {
+                super::antigravity_acp::cancel_login_sync(&expired);
                 runtime.shared.interactions.remove(&expired);
                 if let Ok(mut state) = runtime.shared.login_state.lock() {
                     state.remove_namespace(&format!("{}:{}", runtime.shared.options.provider, expired));

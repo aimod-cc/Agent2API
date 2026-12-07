@@ -1,7 +1,7 @@
 import * as React from 'react'
 import {
   Badge, Button, Checkbox, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader,
-  DialogTitle, Input, Label,
+  DialogTitle, Input, Label, SearchInput,
 } from '@ui'
 import { t } from '../i18n'
 import { patch, saveScheduleEntry, store } from './checkin-store'
@@ -88,8 +88,14 @@ function ScheduleEditorForm({ entry, options, defaultRetryTime, onClose }: {
             <span>{t('已选 {n} / {total} 个平台', { n: providers.length, total: options.length })}</span>
           </div>
           <div className='ck-schedule-picker-tools'>
-            <Input type='search' value={search} disabled={store.saving} placeholder={t('搜索平台')}
-              aria-label={t('搜索签到平台')} onChange={event => setSearch(event.currentTarget.value)} />
+            <SearchInput
+              className='min-w-0 flex-1'
+              value={search}
+              disabled={store.saving}
+              placeholder={t('搜索平台')}
+              aria-label={t('搜索签到平台')}
+              onValueChange={setSearch}
+            />
             <Button variant='link' size='xs' disabled={store.saving}
               onClick={() => setProviders(options.map(item => item.id))}>{t('全选')}</Button>
             <Button variant='ghost' size='xs' disabled={store.saving}

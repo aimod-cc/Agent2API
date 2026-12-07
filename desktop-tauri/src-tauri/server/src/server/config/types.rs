@@ -48,6 +48,12 @@ pub const KEY_REQUEST_RETENTION_DAYS: &str = "requestLogRetentionDays";
 pub const KEY_DAILY_RETENTION_DAYS: &str = "dailyAggregateRetentionDays";
 pub const KEY_LOG_RETENTION_COUNT: &str = "logRetentionCount";
 pub const KEY_REQUEST_RETENTION_COUNT: &str = "requestLogRetentionCount";
+/// 是否记录逐条请求日志明细（`requests` / `request_raw`）。
+///
+/// 默认开启（兼容旧配置）。关闭后不再写入在途行、终态明细和下游正文，
+/// 显著降低老旧 NAS / 小盘 / 极高并发场景的磁盘写入，同时保留按天聚合报表、
+/// 账号限流计数和网关 Key 用量统计。
+pub const KEY_REQUEST_LOG_ENABLED: &str = "requestLogEnabled";
 
 /// 事件日志的保存目录（config.json 键）。
 ///
@@ -316,7 +322,7 @@ pub struct ProviderPromptPatch {
     pub inline: Option<String>,
 }
 
-/// 系统提示词设置（设置页「通用 → 系统提示词」）。
+/// 系统提示词设置（设置页「网关 → 系统提示词」）。
 ///
 /// 与 `RetrySettings` 同一取舍：几个值总是一起用（转发层逐请求取一次、
 /// 接口一起返回），打包成一个值让调用方一次拿到，不必多次读锁。
@@ -411,6 +417,7 @@ pub const DEFAULT_REQUEST_RETENTION_DAYS: i64 = 99999;
 pub const DEFAULT_DAILY_RETENTION_DAYS: i64 = 99999;
 pub const DEFAULT_LOG_RETENTION_COUNT: i64 = 10_000;
 pub const DEFAULT_REQUEST_RETENTION_COUNT: i64 = 1_000_000;
+pub const DEFAULT_REQUEST_LOG_ENABLED: bool = true;
 pub const RETENTION_MIN_COUNT: i64 = 1;
 pub const RETENTION_MAX_COUNT: i64 = 100_000_000;
 
@@ -445,6 +452,8 @@ pub struct RetentionSettings {
     pub request_count: i64,
     /// 按天聚合保留天数
     pub daily_days: i64,
+    /// 是否记录逐条请求日志明细（默认 true）
+    pub request_log_enabled: bool,
 }
 
 impl Default for RetentionSettings {
@@ -455,6 +464,7 @@ impl Default for RetentionSettings {
             request_days: DEFAULT_REQUEST_RETENTION_DAYS,
             request_count: DEFAULT_REQUEST_RETENTION_COUNT,
             daily_days: DEFAULT_DAILY_RETENTION_DAYS,
+            request_log_enabled: DEFAULT_REQUEST_LOG_ENABLED,
         }
     }
 }
@@ -468,6 +478,7 @@ pub struct RetentionPatch {
     pub request_days: Option<i64>,
     pub request_count: Option<i64>,
     pub daily_days: Option<i64>,
+    pub request_log_enabled: Option<bool>,
 }
 
 // ─── 定时任务设置的键名与边界（config.json 里的字段名**就是契约**）─────

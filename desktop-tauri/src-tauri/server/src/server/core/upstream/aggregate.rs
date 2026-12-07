@@ -24,15 +24,12 @@ use std::sync::Arc;
 use futures::StreamExt;
 use serde_json::{json, Map, Value};
 
+use crate::server::core::protocol::{LINE_TOO_LONG_MESSAGE, MAX_LINE_BYTES};
 use crate::server::errors::GatewayError;
 
 use super::cancellation;
 use super::sse::{is_newline_keepalive, FramePolicy, ModelRewrite};
 use super::usage::RequestTelemetry;
-
-/// 流式读取的上限保护：单条 SSE 行长度（解析失败的行会原样丢掉，
-/// 但不能让一条畸形行把内存吃满）
-const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 
 /// 聚合后的完整响应 + 调试用的 chunk 计数
 pub struct AggregatedCompletion {
@@ -141,6 +138,7 @@ async fn aggregate_frame_stream_inner(
     // 「上游开始吐内容」的时刻。非流式请求的用时要等聚合完才有意义，
     // 首响补上了「上游是快是慢」这半边（与流式路径同口径：首次为准）。
     let mut first_chunk_seen = false;
+    let mut timing = super::stream_timing::StreamTimingTracker::new();
     while let Some(item) = stream.next().await {
         let chunk = item.map_err(|error| {
             // 手动终止的旁路流给的就是原文（见上面的说明）：折成 408 的
@@ -158,9 +156,12 @@ async fn aggregate_frame_stream_inner(
             // `aggregate_sse_completion`、翻译流在 `ProtocolTranslateStream`）
             GatewayError::with_status(502, format!("上游流式传输中断: {error}"))
         })?;
-        if !first_chunk_seen {
+        if !first_chunk_seen && !chunk.is_empty() {
             first_chunk_seen = true;
-            telemetry.note_first_frame();
+            telemetry.note_transport_frame();
+        }
+        if let Some(at) = timing.feed(&chunk) {
+            telemetry.note_first_content(at);
         }
         // 原始字节由输入侧（HTTP 字节流或协议翻译流）采集，聚合器只消费 chat 帧。
         buffer.extend_from_slice(&chunk);
@@ -174,7 +175,7 @@ async fn aggregate_frame_stream_inner(
             acc.consume_line(&line, &telemetry)?;
         }
         if buffer.len() > MAX_LINE_BYTES {
-            return Err(GatewayError::with_status(502, "上游返回的单行数据过大，已中断"));
+            return Err(GatewayError::with_status(502, LINE_TOO_LONG_MESSAGE));
         }
     }
     // 尾行（上游没以换行结尾）
@@ -186,6 +187,7 @@ async fn aggregate_frame_stream_inner(
     if let Some(frame) = acc.native_tools.flush(&json!({ "id": acc.id, "model": acc.model, "created": acc.created })) {
         acc.consume_chunk(&frame, &telemetry)?;
     }
+    telemetry.commit_stream_timing(timing.finish());
     Ok(acc.into_completion())
 }
 
@@ -620,5 +622,22 @@ mod tests {
         // 两条路径口径必须一致：同一个请求要不要流式，正文不该长得不一样
         assert_eq!(fold(false), "A\n B", "关掉时照旧逐字拼接");
         assert_eq!(fold(true), "A B", "开启时非流式客户端也拿不到那一记换行");
+    }
+
+    /// 非流式聚合器对「单行超过上限」的结论：502。流式路径的断流收尾（错误帧 +
+    /// `[DONE]`、同一条文案）就是与它对齐的 —— 两条路径对同一条上游流不该有不同结论。
+    #[tokio::test]
+    async fn an_oversized_line_is_rejected_with_502_at_the_line_buffer_limit() {
+        let oversized = bytes::Bytes::from(vec![b'a'; MAX_LINE_BYTES + 1]);
+        let frames = futures::stream::iter(vec![Ok::<_, std::io::Error>(oversized)]);
+        let result =
+            aggregate_frame_stream(Box::pin(frames), Arc::new(RequestTelemetry::new()), FramePolicy::default()).await;
+        match result {
+            Err(error) => {
+                assert_eq!(error.status_code, 502);
+                assert_eq!(error.message, "上游返回的单行数据过大，已中断");
+            }
+            Ok(_) => panic!("单行超过上限的流不能被聚合成成功的补全"),
+        }
     }
 }

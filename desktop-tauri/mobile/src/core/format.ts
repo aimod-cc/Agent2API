@@ -54,7 +54,8 @@ const PROVIDER_LABELS: Record<string, string> = {
   'minimax-code-global': 'MiniMax Code 国际版',
   stepfun: '阶跃星辰',
   baidu: '文心一言',
-  siliconflow: 'SiliconFlow',
+  'siliconflow-cn': '硅基流动 国内版',
+  siliconflow: '硅基流动 国际版',
   astudio: 'AStudio',
   quwork: 'QuWork',
   loomy: 'Loomy',
@@ -131,6 +132,17 @@ export function formatCompact(num?: number | null): string {
 export function formatNumber(num?: number | null): string {
   if (num === undefined || num === null || !Number.isFinite(num)) return '0'
   return Math.round(num).toLocaleString(numberLocaleTag())
+}
+
+/** 余额和额度保留最多两位小数；请求次数等计数继续走 formatNumber。 */
+export function formatUsageNumber(num?: number | null): string {
+  if (num === undefined || num === null || !Number.isFinite(num)) return '0'
+  const rounded = Number(num.toFixed(2))
+  if (rounded === 0 && num !== 0) {
+    const threshold = (0.01).toLocaleString(numberLocaleTag())
+    return num < 0 ? `>-${threshold}` : `<${threshold}`
+  }
+  return (Object.is(rounded, -0) ? 0 : rounded).toLocaleString(numberLocaleTag())
 }
 
 export function formatPercent(ratioOrPercent?: number | null, isRatio = false): string {

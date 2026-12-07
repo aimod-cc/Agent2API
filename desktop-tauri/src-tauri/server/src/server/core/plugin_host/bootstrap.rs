@@ -94,6 +94,19 @@ impl GatewayCallbacks for StoreCallbacks {
         self.store.account_provider_of(account)
     }
 
+    fn account_name(&self, account: &str) -> Option<String> {
+        if account.is_empty() || self.check_account(account, None).is_err() {
+            return None;
+        }
+        self.store
+            .route_account(account)?
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+    }
+
     fn provider_allowed(&self, provider: &str) -> bool {
         self.allowed_providers.read().is_ok_and(|providers| providers.contains(provider))
     }
@@ -392,11 +405,11 @@ pub async fn start(store: AccountStore) -> Option<Arc<Host>> {
     let owners = super::ownership::owners(&registry_file);
     super::startup::configure_packs(&registry_file);
     let packs = async {
-        let mut jobs = Vec::new();
+        let mut jobs: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send + '_>>> = Vec::new();
         for (index, pack) in registry_file.packs.iter().enumerate().filter(|(_, pack)| pack.enabled) {
             let store = store.clone();
             let owners = &owners;
-            jobs.push(async move { (index, start_pack_tracked(store, pack, owners, None).await) });
+            jobs.push(Box::pin(async move { (index, start_pack_tracked(store, pack, owners, None).await) }));
         }
         let mut loading = stream::iter(jobs).buffer_unordered(4);
         let mut first: Option<(usize, Arc<Host>)> = None;
@@ -430,7 +443,7 @@ pub(super) async fn start_pack_with_source(
     source: Option<super::packages::provenance::StartSource>,
 ) -> Option<(Arc<Host>, Option<super::packages::provenance::StartReceipt>)> {
     super::startup::configure_packs(&PackRegistry::load());
-    start_pack_tracked(store, pack, owners, source).await
+    Box::pin(start_pack_tracked(store, pack, owners, source)).await
 }
 
 async fn start_pack_tracked(
@@ -539,7 +552,7 @@ async fn start_pack_inner(
     };
     attempt.attach(&host);
     super::runtime::install_pack(&pack.id, super::ownership::category(&dir), host.clone());
-    match host.ensure().await {
+    match Box::pin(host.ensure()).await {
         Ok(providers) => {
             attempt.phase(super::startup::Phase::Registering);
             let enabled_ids: Vec<String> = providers.iter().map(|info| info.id.0.clone())
@@ -580,7 +593,7 @@ async fn start_pack_inner(
                 }
                 if super::wasm::catalog::enabled(&id) { super::wasm::catalog::rebuild(&id); }
                 let mut adapter = RpcAdapter::new(id.clone(), kind, host.clone(), info);
-                adapter.load_capabilities().await;
+                Box::pin(adapter.load_capabilities()).await;
                 adapters.push((id.clone(), Arc::new(adapter)));
                 loaded.push(id);
             }

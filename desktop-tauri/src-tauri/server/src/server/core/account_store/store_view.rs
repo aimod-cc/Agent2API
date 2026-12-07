@@ -214,6 +214,12 @@ impl AccountStore {
         self.snapshot(&state, Visibility::UserFacing)
     }
 
+    /// 按 id 读取并投影单条账号的公开形态（不做展示过滤，供维护快照复用）。
+    pub(crate) fn public_account_snapshot(&self, id: &str) -> Option<Value> {
+        let record = self.read_record(id)?;
+        Some(self.public_account(&record))
+    }
+
     /// 全部账号 proxy 指向的池条目 id 集合（去重）。
     ///
     /// 判据是 `proxy.source == "pool"`（**落库的原始形态**，`normalize_account_proxy`
@@ -802,7 +808,10 @@ impl AccountStore {
         // **绝不透出**，只给 `has*` 标记（输入框的占位文案与「清除」按钮要用）；
         // 两个非密字段（`userId` / `username`）原样回显 —— 与 apiKey 的
         // 「值与尾号两条管道分开」同一条纪律（见 `custom_credential_by_id`）。
-        if let Some(scheme) = custom_providers::balance_scheme_of(&record.provider()) {
+        let account_base_url = fields.get("baseUrl").and_then(Value::as_str);
+        if let Some(scheme) =
+            custom_providers::balance_scheme_for_account(&record.provider(), account_base_url)
+        {
             public.insert(
                 "balanceQuery".to_string(),
                 balance_query_public(fields, &scheme),

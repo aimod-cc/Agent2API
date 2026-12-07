@@ -1,5 +1,5 @@
 import type { ErrorKind, ErrorRule, ErrorSettings, ErrorTranslate, PluginErrorRule } from './routing-errors-types'
-import { actionLabels, duration, kindLabels, ruleLabel, scopeLabels } from './routing-errors-types'
+import { actionLabels, duration, kindLabels, matchesPluginRuleOverride, ruleLabel, scopeLabels } from './routing-errors-types'
 
 export type ErrorScenario = { id: string; label: string; status: number; kind: ErrorKind; code: string; seconds: number | null; scope: 'model' | 'account' | 'provider'; local?: boolean }
 export function errorScenarios(t: ErrorTranslate): ErrorScenario[] {
@@ -50,10 +50,9 @@ export function simulateError(
   const parsedStatus = Number(input.customStatus?.trim())
   const status = Number.isInteger(parsedStatus) && parsedStatus >= 400 && parsedStatus <= 599 ? parsedStatus : scenario.status
   const code = input.customCode?.trim() || scenario.code
-  const overriddenIds = new Set(settings.overrides.map(item => item.id))
   const tier1 = settings.overrides.find(item => ruleMatches(item, scenario.kind, input.provider, input.model, code, status))
   const tier2 = providerRules
-    .filter(item => !overriddenIds.has(item.id) && !overriddenIds.has(item.pluginRuleId))
+    .filter(item => !settings.overrides.some(over => matchesPluginRuleOverride(over, item)))
     .filter(item => ruleMatches(item, scenario.kind, input.provider, input.model, code, status))
     .sort((a, b) => specificityScore(b) - specificityScore(a))[0]
   const tier3 = settings.rules.find(item => item.enabled && item.kind === scenario.kind) || settings.rules.find(item => item.kind === 'unknown')!

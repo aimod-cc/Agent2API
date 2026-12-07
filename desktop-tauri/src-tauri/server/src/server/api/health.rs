@@ -48,8 +48,18 @@ pub async fn handle(State(state): State<ServerState>) -> Response {
         return raw_json(json!({ "status": "ok" }));
     }
     let snapshot = config::current();
-    let summary = state.auth().get_config_summary();
-    let status = state.auth().get_status();
+    let auth = state.auth().clone();
+    let (summary, status) = match crate::server::core::blocking::run(move || auth.health_snapshot()).await {
+        Ok(pair) => pair,
+        Err(_) => (
+            json!({
+                "configured": false,
+                "baseUrl": Value::Null,
+                "unavailableReason": UNCONFIGURED_REASON,
+            }),
+            state.auth().unconfigured_status(),
+        ),
+    };
     let healthy = summary
         .get("configured")
         .and_then(Value::as_bool)
@@ -59,6 +69,11 @@ pub async fn handle(State(state): State<ServerState>) -> Response {
         "status": if healthy { "ok" } else { "degraded" },
         "transport": "upstream-api",
         "product": "WorkBuddy",
+        "version": env!("CARGO_PKG_VERSION"),
+        "minDesktopClientVersion": ({
+            let min = crate::server::core::update::min_desktop_client_version();
+            if min.is_empty() { Value::Null } else { Value::String(min) }
+        }),
         "upstreamConfigured": healthy,
         "upstreamBaseUrl": summary.get("baseUrl").cloned().unwrap_or(Value::Null),
         "authSource": summary.get("authSource").cloned().unwrap_or(Value::Null),

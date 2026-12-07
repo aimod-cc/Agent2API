@@ -18,6 +18,9 @@ import {
 import { allAccounts, findAccount, syncBalancesSnapshot } from './accounts-data'
 import { confirmBatchResult, refreshSavedAccounts } from './accounts-update'
 import { refreshAccountTokens, type BatchTokenRefreshProgress } from './accounts-batch-refresh'
+import {
+  hasSelectedWarmupTargets, startManualWarmupRun, useWarmupOptionsForAccounts, WarmupConfigPicker,
+} from './accounts-warmup'
 import { limiterDraftOf, LimiterSection } from './accounts-dialog-limiter'
 import { readUsageDraft, UsageSettingsSection, usageDraftOf, type UsageDraft } from './accounts-dialog-usage'
 import { draftOfProxy, ProxyForm, readProxyDraft, type ProxyDraft } from './accounts-proxy-form'
@@ -26,6 +29,7 @@ const BATCH_ACTIONS = [
   { value: 'enable', label: () => t('启用') },
   { value: 'disable', label: () => t('禁用') },
   { value: 'refresh', label: () => t('刷新 Token') },
+  { value: 'warmup', label: () => t('预热') },
   { value: 'proxy', label: () => t('修改代理') },
   { value: 'concurrency', label: () => t('设置并发上限') },
   { value: 'usageQuery', label: () => t('查询设置') },
@@ -59,11 +63,14 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
   const [refreshProgress, setRefreshProgress] = React.useState<BatchTokenRefreshProgress | null>(null)
   const running = React.useRef(false)
   const accounts = ids.map(id => findAccount(id)).filter((account): account is AccountRecord => account !== null)
+  const enabledAccounts = accounts.filter(account => account.enabled !== false)
+  const warmupState = useWarmupOptionsForAccounts(current === 'warmup' ? enabledAccounts.map(a => a.id) : [])
   const usageAccounts = accounts.filter(supportsUsage)
   const editingRules = current === 'limiters' && (limiterMode === 'append' || limiterMode === 'replace')
   const needsBalance = editingRules && limiterDraft.some(group => group.conditions.some(condition => condition.metric !== 'tokens' && condition.metric !== 'requests'))
-  const targets = current === 'usageQuery' || needsBalance ? usageAccounts : accounts
-  const skippedAccounts = accounts.filter(account => !targets.includes(account))
+  const targets = current === 'usageQuery' || needsBalance ? usageAccounts : current === 'warmup' ? enabledAccounts : accounts
+  const targetIds = new Set(targets.map(account => account.id))
+  const skippedAccounts = accounts.filter(account => !targetIds.has(account.id))
   const copyOptions = current === 'usageQuery' ? usageAccounts : accounts
   const source = copyOptions.find(account => account.id === sourceId)
   const concHardCap = accounts.reduce(
@@ -130,6 +137,30 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
     if (running.current) return
     if (!ids.length) { toast(t('没有选中的账号'), 'err'); return }
     if (!targets.length) { toast(t('没有适用于本次操作的账号'), 'err'); return }
+    if (current === 'warmup') {
+      if (warmupState.error) {
+        setResult(<span className='text-destructive'>{warmupState.error}</span>)
+        toast(warmupState.error, 'err')
+        return
+      }
+      if (!hasSelectedWarmupTargets(warmupState.draft)) {
+        const msg = t('请至少勾选一个要预热的配额分组')
+        setResult(<span className='text-destructive'>{msg}</span>)
+        toast(msg, 'err')
+        return
+      }
+      running.current = true
+      setBusy(true)
+      const ok = await startManualWarmupRun(
+        t('批量预热（{count}）', { count: enabledAccounts.length }),
+        enabledAccounts.map(a => a.id),
+        warmupState.draft,
+      )
+      running.current = false
+      setBusy(false)
+      if (ok) onClose()
+      return
+    }
     const payload: BatchAccountsPayload = { action: current, ids }
     try {
       if (current === 'proxy') payload.proxy = readProxyDraft(proxyDraft)
@@ -233,7 +264,9 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
               })}</p> : null}
               {current === 'refresh'
                 ? <p>{t('逐个刷新所选账号的 Token，未到期也会尝试刷新；不改变启用状态、代理或转发顺序。')}</p>
-                : current !== 'remove' ? <p>{t('只修改本次选择的设置，不影响备注、凭证、转发顺序或其他设置。')}</p> : null}
+                : current === 'warmup'
+                  ? <p>{t('向所选启用账号发送极简对话以启动重置倒计时，已禁用账号会自动跳过。')}</p>
+                  : current !== 'remove' ? <p>{t('只修改本次选择的设置，不影响备注、凭证、转发顺序或其他设置。')}</p> : null}
             </DialogSection>
             <DialogSection>
               <h3>{t('操作')}</h3>
@@ -243,6 +276,20 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
                   <RadioGroupItem value={item.value} />{item.label()}
                 </Label>)}
               </RadioGroup>
+              {current === 'warmup' ? <div className='mt-2.5'>
+                {warmupState.loading ? (
+                  <p className='detail'>{t('正在读取可预热的配额分组…')}</p>
+                ) : warmupState.error ? (
+                  <p className='detail text-destructive'>{warmupState.error}</p>
+                ) : (
+                  <WarmupConfigPicker
+                    providers={warmupState.providers}
+                    draft={warmupState.draft}
+                    onChange={warmupState.setDraft}
+                    disabled={busy}
+                  />
+                )}
+              </div> : null}
               {current === 'proxy' ? <div className='mt-2.5'>
                 <ProxyForm draft={proxyDraft} onChange={setProxyDraft} idPrefix='batch-proxy' allowRotate={allowRotate} />
               </div> : null}

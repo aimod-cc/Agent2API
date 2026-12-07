@@ -187,15 +187,16 @@ pub(super) fn balance_message_signal(body: &Value, class: &UpstreamErrorClass) -
     .any(|word| lower.contains(word))
 }
 
+/// 上游正文声称的作用域。`provider` 也只按账号级采纳：一次上游错误不该让同家全部账号下线，
+/// 提供商级冷却只来自管理员规则或插件声明的分类。
 pub(super) fn scope(body: &Value) -> CooldownScope {
     match body.get("credentialScope").or_else(|| body.get("credential_scope")).or_else(|| body.get("scope")).and_then(Value::as_str) {
-        Some("provider") => CooldownScope::Provider,
-        Some("account" | "credential" | "subscription" | "oauth" | "token") => CooldownScope::Account,
+        Some("provider" | "account" | "credential" | "subscription" | "oauth" | "token") => CooldownScope::Account,
         _ => CooldownScope::Model,
     }
 }
 
-pub(super) fn reset(body: &Value, now: i64) -> Option<i64> {
+pub(in crate::server::core::upstream) fn reset(body: &Value, now: i64) -> Option<i64> {
     let mut latest = None;
     for value in [body, &body["error"], &body["detail"]] {
         for key in ["resetAt", "reset_at", "resetsAt", "resets_at"] {
@@ -274,6 +275,10 @@ pub(super) fn hard_stop(status: u16, code: &str, codes: &[String]) -> bool {
                     | "network_cleanup_unconfirmed"
                     | "builtin_runtime_error"
                     | "runtime_sdk_content"
+                    | "image_output_uncertain"
+                    | "image_result_uncertain"
+                    | "image_download_failed"
+                    | "codar_image_uncertain"
             )
     };
     status == 499 || (!code.is_empty() && matches_stop_code(code)) || codes.iter().any(|item| matches_stop_code(item))
@@ -339,5 +344,70 @@ mod tests {
         let rate_body = json!({ "message": "AStudio 当前积分或额度不足，或请求过于频繁" });
         let rate_decision = decide_with_declared(&snapshot, &DeclaredErrorPolicy::default(), "astudio", "m", &rate, 429, &rate_body, false, false);
         assert_eq!(rate_decision.kind, ErrorKind::RateLimit);
+    }
+
+    fn rate_limited() -> UpstreamErrorClass {
+        UpstreamErrorClass::QuotaLimited {
+            status: 429,
+            message: "上游返回 429: too many requests".into(),
+            upstream_code: None,
+            reset_at: None,
+        }
+    }
+
+    #[test]
+    fn cooldown_cap_upstream_scope_provider_stays_within_account() {
+        // 内置家的上游正文裸 scope: provider；默认「请求限流」规则的作用域是 Auto
+        let snapshot = ErrorPolicySnapshot::default();
+        let body = json!({ "code": "rate_limit", "scope": "provider" });
+        let decision = decide_with_declared(&snapshot, &DeclaredErrorPolicy::default(), "loomy", "gpt-5", &rate_limited(), 429, &body, false, false);
+        assert_eq!(decision.scope, CooldownScope::Account);
+    }
+
+    #[test]
+    fn cooldown_cap_custom_credential_scope_provider_stays_within_account() {
+        // 自定义端点把上游正文的 credential_scope 放进插件元数据，经 for_error_with 进入同一条判定
+        let snapshot = ErrorPolicySnapshot::default();
+        let mut error = GatewayError::with_status(429, "上游返回 429: too many requests");
+        error.conversation_class = Some(rate_limited());
+        error.plugin_metadata = Some(crate::server::errors::PluginErrorMetadata {
+            reset_at: None, credential_scope: Some("provider".into()), provider_code: None,
+        });
+        let decision = crate::server::core::upstream::error_policy::for_error_with(&snapshot, "custom-demo", "gpt-4o", &error, false);
+        assert_eq!(decision.scope, CooldownScope::Account);
+    }
+
+    #[test]
+    fn cooldown_cap_upstream_scope_account_is_still_honored() {
+        let snapshot = ErrorPolicySnapshot::default();
+        let body = json!({ "code": "rate_limit", "scope": "account" });
+        let decision = decide_with_declared(&snapshot, &DeclaredErrorPolicy::default(), "loomy", "gpt-5", &rate_limited(), 429, &body, false, false);
+        assert_eq!(decision.scope, CooldownScope::Account);
+    }
+
+    #[test]
+    fn cooldown_cap_rule_provider_scope_is_still_honored() {
+        let mut snapshot = ErrorPolicySnapshot::default();
+        snapshot.settings.rules.iter_mut().find(|rule| rule.kind == ErrorKind::RateLimit).expect("默认规则含请求限流").scope = CooldownScope::Provider;
+        let body = json!({ "code": "rate_limit" });
+        let decision = decide_with_declared(&snapshot, &DeclaredErrorPolicy::default(), "loomy", "gpt-5", &rate_limited(), 429, &body, false, false);
+        assert_eq!(decision.scope, CooldownScope::Provider);
+    }
+
+    #[test]
+    fn image_uncertain_and_download_failed_are_hard_stop_without_cooldown() {
+        let snapshot = ErrorPolicySnapshot::default();
+        for code in ["image_output_uncertain", "image_result_uncertain", "image_download_failed"] {
+            let class = UpstreamErrorClass::Fatal {
+                status: 502,
+                message: "图片下载失败".into(),
+                upstream_code: None,
+            };
+            let body = json!({ "code": code, "message": "图片下载失败" });
+            let decision = decide_with_declared(&snapshot, &DeclaredErrorPolicy::default(), "workbuddy-intl", "hy-image-3.5", &class, 502, &body, false, false);
+            assert!(decision.hard_stop, "{code} must hard_stop");
+            assert!(!decision.switches(), "{code} must not switch accounts");
+            assert!(!decision.cooldown(), "{code} must not trigger cooldown");
+        }
     }
 }

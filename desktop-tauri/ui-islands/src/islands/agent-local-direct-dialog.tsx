@@ -6,6 +6,7 @@ import {
 import { t } from '../i18n'
 import { AgentIcon } from './agent-actions'
 import { errorMessage, isDesktopEnvironment } from './agent-state'
+import type { PackInstallSource } from '../../../ui-shared/plugins'
 
 export type LocalDirectRoot = {
   path: string
@@ -17,8 +18,16 @@ export type LocalDirectRoot = {
 
 export type LocalDirectAgentStatus = {
   id: string
+  packId?: string
   name: string
   description: string
+  version?: string
+  signed?: boolean
+  source?: string
+  sourceInfo?: PackInstallSource | null
+  iconUrl?: string
+  pathHint?: string
+  pathNote?: string
   enabled: boolean
   detected: boolean
   detectedRoots: LocalDirectRoot[]
@@ -26,6 +35,7 @@ export type LocalDirectAgentStatus = {
   requests: number
   totalTokens: number
   lastTs: number | null
+  lastError?: string | null
 }
 
 type BridgeWithFolder = {
@@ -40,10 +50,12 @@ type BridgeWithFolder = {
 
 export function LocalDirectPathDialog({
   agent,
+  allowFolderPicker,
   onSave,
   onClose,
 }: {
   agent: LocalDirectAgentStatus
+  allowFolderPicker?: boolean
   onSave: (agentId: string, customPaths: string[]) => Promise<void>
   onClose: () => void
 }) {
@@ -52,7 +64,7 @@ export function LocalDirectPathDialog({
   const [picking, setPicking] = React.useState(false)
   const [saving, setSaving] = React.useState(false)
   const [error, setError] = React.useState('')
-  const desktop = isDesktopEnvironment()
+  const desktop = allowFolderPicker ?? isDesktopEnvironment()
   const detectedRoots = (agent.detectedRoots || []).filter(r => !r.custom)
 
   function addCandidate(raw: string) {
@@ -140,7 +152,7 @@ export function LocalDirectPathDialog({
               <Input
                 value={draft}
                 disabled={saving || picking}
-                placeholder={t('例如：C:\\Users\\你的名字\\.gemini\\antigravity')}
+                placeholder={agent.pathHint || t('输入 {name} 数据目录路径', { name: agent.name })}
                 onChange={event => setDraft(event.currentTarget.value)}
                 onKeyDown={event => {
                   if (event.key === 'Enter') {
@@ -186,7 +198,7 @@ export function LocalDirectPathDialog({
               </div>
             ) : (
               <p className='text-[11.5px] text-muted-foreground'>
-                {t('支持填 Antigravity 数据根目录或其中的 conversations / brain 子目录')}
+                {agent.pathNote || t('补充本机或 WSL 中额外的数据根目录，仅作只读扫描')}
               </p>
             )}
           </div>

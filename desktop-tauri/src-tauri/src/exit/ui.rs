@@ -29,7 +29,7 @@ fn localized_error(message: &str) -> &str {
     native_ui::text(key)
 }
 
-pub(super) fn error(app: &AppHandle, shared: &Arc<Coordinator>, message: &'static str) {
+pub(super) fn error(app: &AppHandle, shared: &Arc<Coordinator>, message: &str, allow_force_quit: bool) {
     {
         let mut state = shared.lock();
         if state.dialog_pending {
@@ -37,6 +37,7 @@ pub(super) fn error(app: &AppHandle, shared: &Arc<Coordinator>, message: &'stati
         }
         state.dialog_pending = true;
     }
+    let message_owned = localized_error(message).to_string();
     eprintln!("[Exit] {message}");
     let app_dialog = app.clone();
     let owner = shared.clone();
@@ -53,19 +54,37 @@ pub(super) fn error(app: &AppHandle, shared: &Arc<Coordinator>, message: &'stati
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
+                crate::sync_window_visibility(&app_dialog, false);
             }
             // 托盘启动没有窗口时也可直接显示原生提示，不为错误再建一份WebView。
             let done = owner.clone();
-                app_dialog
-                    .dialog()
-                    .message(localized_error(message))
-                    .title(native_ui::text(TextKey::ExitFailureTitle))
-                    .kind(MessageDialogKind::Error)
-                    .buttons(MessageDialogButtons::OkCustom(
-                        native_ui::text(TextKey::Ok).to_string(),
-                    ))
-                    .show(move |_| {
+            let app_force = app_dialog.clone();
+            let buttons = if allow_force_quit {
+                MessageDialogButtons::OkCancelCustom(
+                    native_ui::text(TextKey::ExitForceQuit).to_string(),
+                    native_ui::text(TextKey::Cancel).to_string(),
+                )
+            } else {
+                MessageDialogButtons::OkCustom(
+                    native_ui::text(TextKey::Ok).to_string(),
+                )
+            };
+            app_dialog
+                .dialog()
+                .message(&message_owned)
+                .title(native_ui::text(TextKey::ExitFailureTitle))
+                .kind(MessageDialogKind::Error)
+                .buttons(buttons)
+                .show(move |confirmed| {
                     done.lock().dialog_pending = false;
+                    if allow_force_quit && confirmed {
+                        let app_bg = app_force.clone();
+                        std::thread::spawn(move || {
+                            let st = app_bg.state::<AppState>();
+                            backend::trigger_force_cleanup(&st);
+                            super::force_exit_now(&app_bg, 0);
+                        });
+                    }
                 });
         }));
         if result.is_err() {

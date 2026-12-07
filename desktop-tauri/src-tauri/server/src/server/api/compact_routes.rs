@@ -12,7 +12,7 @@ use crate::server::{logging, ServerState};
 
 fn available_models(state: &ServerState) -> Vec<Value> {
     catalog::session_models(state.store()).into_iter()
-        .filter(|model| model.get("kind").and_then(Value::as_str) != Some("image"))
+        .filter(|model| !matches!(model.get("kind").and_then(Value::as_str), Some("image") | Some("embedding") | Some("rerank") | Some("decision")))
         .collect()
 }
 

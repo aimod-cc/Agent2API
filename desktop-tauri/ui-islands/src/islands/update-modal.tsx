@@ -17,6 +17,7 @@ import {
   openExternal, shared, serviceUpdateTask, type UpdateInfo,
 } from './update-shared'
 import { updatePageUrl } from '../../../ui-shared/updates'
+import { displayName, target } from './desktop-connection'
 import { t } from '../i18n'
 import { serviceTaskActive } from './update-systemd'
 import { HtmlContent } from '@ui'
@@ -149,13 +150,18 @@ function UpdateModal({ info, onGoUpdate, onClose }: UpdateModalProps) {
     void onGoUpdate(info)
   }
 
+  const remote = target()
+  const titleText = remote
+    ? t('远端服务器「{name}」检测到更新', { name: displayName(remote) })
+    : t('检测到更新')
+
   return (
     // 受控 open（恒为 true）：关窗一律由 onClose 收口。Esc / 点遮罩 / 右上角 ✕ 都由
     // Base UI 的 Dialog 内建（旧实现自己听 mask 点击与那个 ✕ 按钮）
     <Dialog open onOpenChange={next => { if (!next) onClose() }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t('检测到更新')}</DialogTitle>
+          <DialogTitle>{titleText}</DialogTitle>
         </DialogHeader>
         <DialogBody>
           <p className='text-[12.5px] leading-[1.6] text-subtle'>

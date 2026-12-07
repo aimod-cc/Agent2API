@@ -113,7 +113,7 @@ fn env_port(name: &str) -> Option<u16> {
 
 /// 管理 API 的响应信封：`{ success, data, error }`。
 /// 解析失败时保留原文，便于把上游的真实报错透给用户。
-fn unwrap_envelope(text: &str, status: u16) -> Result<Value, String> {
+pub(crate) fn unwrap_envelope(text: &str, status: u16) -> Result<Value, String> {
     let payload: Value = match serde_json::from_str(text) {
         Ok(value) => value,
         // 非 JSON：直接把原文当错误说明（例如反向代理返回的 HTML 错误页）
@@ -193,6 +193,7 @@ pub(crate) fn local_client() -> Result<&'static reqwest::Client, String> {
         .get_or_init(|| {
             reqwest::Client::builder()
                 .no_proxy()
+                .no_gzip()
                 .build()
                 .map_err(|error| format!("创建 HTTP 客户端失败: {error}"))
         })

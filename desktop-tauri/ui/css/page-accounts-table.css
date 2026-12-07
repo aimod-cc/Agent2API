@@ -207,6 +207,8 @@
 .cell-expiry { width: 132px; }
 /* 余额列供模型组与三个额度窗口并排，拖窄后纵向显示；主额度桶保持紧凑宽度。 */
 .cell-usage { width: 308px; }
+/* 今日消耗列（默认隐藏，在列设置中开启）：居中对齐等宽数字 + 偏低提示点 */
+.cell-dailyburn { width: 112px; }
 /* 操作列：四颗按钮的最坏情况（签到 / 已签到 / 余额 / 设置 / ⋯ 里同时出现的那四颗），
    本次改造从 250 收到 200 —— 理由见文件头的列宽预算。
    这个值是**量出来的**，不是估的：按 11.5px 字号、每颗按钮左右各 8px 内边距、
@@ -227,6 +229,7 @@
 .acct-row .cell-order,
 .acct-row .cell-proxy,
 .acct-row .cell-usage,
+.acct-row .cell-dailyburn,
 .acct-row .cell-actions { min-width: 0; }
 
 .acct-row:hover { background: var(--row-hover); }
@@ -749,6 +752,8 @@ body.queue-dragging * { cursor: grabbing; }
    交互对齐 ⋯ 菜单：点开、点外关闭、Esc 收起（组件库 Popover 负责）。
    悬停提示仍是 summary.title 那份单行摘要，弹层是「要看构成」时的入口。 */
 .usage-cell { display: block; min-width: 0; font-variant-numeric: tabular-nums; }
+.usage-cell:has(> .uq-pill-shell) { text-align: center; }
+.usage-cell:has(> .uq-pill-shell) > .usage-plan { justify-content: center; }
 
 .usage-plan {
   display: flex;

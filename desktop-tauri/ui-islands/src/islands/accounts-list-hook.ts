@@ -77,16 +77,19 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
   }, [key, revision, balanceRevision])
 
   const staleReads = React.useRef(new Set<string>())
-  React.useEffect(() => {
-    const indexes = new Map((current.current.view.snapshot?.accounts || []).map(account => [account.id, account]))
-    const ids = visible.current?.accounts.filter(account => !accountDetailsCurrent(indexes.get(account.id) || account)).map(account => account.id) || []
-    if (!ids.length || state.loading || shared().wbApp?.currentPage !== 'accounts' || document.hidden) return
+  const [detailErrorIds, setDetailErrorIds] = React.useState<ReadonlySet<string>>(() => new Set())
+  const fetchMissingDetails = React.useCallback((targetIds: string[]) => {
+    const batch = targetIds.slice(0, 200)
+    if (!batch.length) return
     const run = generation.current
-    for (const key of staleReads.current) if (!key.startsWith(`${run}:`)) staleReads.current.delete(key)
-    const requestKey = `${run}:${ids.slice(0, 200).join('|')}`
-    if (staleReads.current.has(requestKey)) return
-    staleReads.current.add(requestKey)
-    void queryAccountPage({ ids: ids.slice(0, 200), pageSize: 200 }).then(page => {
+    setDetailErrorIds(previous => {
+      if (!previous.size) return previous
+      const next = new Set(previous)
+      let changed = false
+      for (const id of batch) if (next.delete(id)) changed = true
+      return changed ? next : previous
+    })
+    void queryAccountPage({ ids: batch, pageSize: 200 }).then(page => {
       if (run !== generation.current) return
       const byId = new Map(page.accounts.map(account => [account.id, account]))
       patch({})
@@ -96,8 +99,36 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
         remember(previous.contentKey, data)
         return { ...previous, data }
       })
-    }).catch(() => {})
-  }, [data?.accounts, state.loading, revision])
+    }).catch(() => {
+      if (run !== generation.current) return
+      setDetailErrorIds(previous => {
+        const next = new Set(previous)
+        for (const id of batch) next.add(id)
+        return next
+      })
+    })
+  }, [remember])
+
+  React.useEffect(() => {
+    const indexes = new Map((current.current.view.snapshot?.accounts || []).map(account => [account.id, account]))
+    const ids = visible.current?.accounts
+      .filter(account => !accountDetailsCurrent(indexes.get(account.id) || account) && !detailErrorIds.has(account.id))
+      .map(account => account.id) || []
+    if (!ids.length || state.loading || shared().wbApp?.currentPage !== 'accounts' || document.hidden) return
+    const run = generation.current
+    for (const staleKey of staleReads.current) if (!staleKey.startsWith(`${run}:`)) staleReads.current.delete(staleKey)
+    const requestKey = `${run}:${ids.slice(0, 200).join('|')}`
+    if (staleReads.current.has(requestKey)) return
+    staleReads.current.add(requestKey)
+    fetchMissingDetails(ids)
+  }, [data?.accounts, state.loading, revision, detailErrorIds, fetchMissingDetails])
+
+  const retryDetails = React.useCallback((ids?: readonly string[]) => {
+    const target = ids?.length ? [...ids] : [...detailErrorIds]
+    if (!target.length) return
+    staleReads.current.clear()
+    fetchMissingDetails(target)
+  }, [detailErrorIds, fetchMissingDetails])
 
   const loadMore = React.useCallback(async () => {
     const { key, contentKey, query, state } = current.current
@@ -119,6 +150,6 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
     } finally { loadingMore.current = false }
   }, [continuous, remember])
 
-  return { ...state, data, loadMore, loading: state.loading || state.key !== key,
+  return { ...state, data, loadMore, detailErrorIds, retryDetails, loading: state.loading || state.key !== key,
     blocking: state.key !== key || !data && state.loading }
 }

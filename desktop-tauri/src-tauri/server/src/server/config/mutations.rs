@@ -46,16 +46,28 @@ fn try_update_raw_fields_inner<T, E>(
         != previous.raw.get(crate::server::core::model_rules::KEY_MODEL_RULES) {
         next.model_rules = std::sync::Arc::new(crate::server::core::model_rules::ModelRules::from_raw(&next.raw));
     }
+    if next.raw.get(crate::server::core::custom_providers::KEY_CUSTOM_PROVIDERS)
+        != previous.raw.get(crate::server::core::custom_providers::KEY_CUSTOM_PROVIDERS) {
+        next.custom_providers = std::sync::Arc::new(
+            crate::server::core::custom_providers::parse_items_from_raw(&next.raw),
+        );
+    }
     if next.raw.get(super::error_policy::KEY_ERROR_POLICY) != previous.raw.get(super::error_policy::KEY_ERROR_POLICY) {
         next.error_policy = super::error_policy::from_raw(&next.raw);
         next.retry = super::parse::retry_from(&next.raw);
         next.routing = super::parse::routing_from(&next.raw);
+    }
+    if next.raw.get(super::parallel_policy::KEY_PARALLEL_POLICY) != previous.raw.get(super::parallel_policy::KEY_PARALLEL_POLICY) {
+        next.parallel_policy = super::parallel_policy::from_raw(&next.raw);
     }
     if next.raw.get(super::KEY_ROUTING_PROFILES) != previous.raw.get(super::KEY_ROUTING_PROFILES) {
         next.routing_profiles = super::routing_profiles::from_raw(&next.raw);
     }
     if next.raw.get(super::compact_routes::KEY_COMPACT_ROUTES) != previous.raw.get(super::compact_routes::KEY_COMPACT_ROUTES) {
         next.compact_routes = super::compact_routes::from_raw(&next.raw);
+    }
+    if next.raw.get(super::title_routes::KEY_TITLE_ROUTES) != previous.raw.get(super::title_routes::KEY_TITLE_ROUTES) {
+        next.title_routes = super::title_routes::from_raw(&next.raw);
     }
     if next.raw.get(super::runtime_capacity::KEY_RUNTIME_CAPACITY) != previous.raw.get(super::runtime_capacity::KEY_RUNTIME_CAPACITY) {
         next.runtime_capacity = super::runtime_capacity::from_raw(&next.raw);

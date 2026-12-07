@@ -341,3 +341,40 @@ fn a_deterministic_404_skips_the_in_place_resend() {
         "404 的豁免不许顺手把 400 也豁免了"
     );
 }
+
+/// 恢复事件要说清解除的是哪一层：共享冷却挡的是这一家的全部账号，只解除它时
+/// 不能报成「这个账号对模型已恢复可用」。
+#[test]
+fn cooldown_cap_recovery_events_name_the_scope_that_was_cleared() {
+    use crate::server::core::providers::{label_of, DEFAULT_PROVIDER_ID};
+
+    let cleared = |account, model, provider| ClearedCooldown { account, model, provider };
+    let events = |cleared, model_limit| {
+        recovered_event_messages(cleared, model_limit, "主号", "m-cap", DEFAULT_PROVIDER_ID)
+    };
+    let provider = label_of(DEFAULT_PROVIDER_ID);
+
+    // 账号自己的冷却、该模型的限额标记：文案与改动前逐字一致
+    let account = ["账号「主号」对模型 m-cap 已恢复可用".to_string()];
+    assert_eq!(events(cleared(true, false, false), false), account);
+    assert_eq!(events(cleared(false, false, false), true), account);
+
+    // 只解除了本家对这个模型的共享冷却
+    let model_shared = format!("提供商「{provider}」对模型 m-cap 的共享冷却已解除（账号「主号」请求成功）");
+    assert_eq!(events(cleared(false, true, false), false), [model_shared.clone()]);
+
+    // 整家的共享条目被解除：说的是「对全部模型的那一条」；不说「全部模型恢复可用」——
+    // 按模型的共享条目或账号级冷却可能还在
+    let whole = format!("提供商「{provider}」对全部模型的共享冷却已解除（账号「主号」请求成功）");
+    assert_eq!(events(cleared(false, false, true), false), [whole.clone()]);
+
+    // 清掉几样就报几条：整家的与本模型的两条共享条目同时在（旧数据 / 导入才有的形状）
+    assert_eq!(events(cleared(false, true, true), false), [whole.clone(), model_shared.clone()]);
+    // 账号级与整家的同时解除
+    assert_eq!(events(cleared(true, false, true), false), [account[0].clone(), whole.clone()]);
+    // 三样同时解除
+    assert_eq!(events(cleared(true, true, true), false), [account[0].clone(), whole, model_shared]);
+
+    // 什么都没解除：不发事件
+    assert!(events(cleared(false, false, false), false).is_empty());
+}

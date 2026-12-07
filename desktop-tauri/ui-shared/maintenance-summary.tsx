@@ -30,6 +30,7 @@ export function MaintenanceSummary({
   onSelectTask,
   onRun,
   onShowLatest,
+  onOpenWarmupConfig,
 }: {
   tasks: MaintenanceTask[]
   latest: Partial<Record<MaintenanceTaskId, MaintenanceRun>>
@@ -38,6 +39,7 @@ export function MaintenanceSummary({
   onSelectTask(id: MaintenanceTaskId | ''): void
   onRun(id: MaintenanceTaskId): void
   onShowLatest(id: MaintenanceTaskId): void
+  onOpenWarmupConfig?(): void
 }) {
   const rows: TaskRow[] = tasks.map(task => {
     const run = latest[task.id]
@@ -49,6 +51,18 @@ export function MaintenanceSummary({
   const failedCount = rows.filter(row => row.failed).length
 
   const schedule = ({ task }: TaskRow) => {
+    if (task.id === 'accountWarmup') {
+      if (!task.enabled) return task.scheduleSummary || t('自动预热已关闭')
+      return <>
+        <span>{task.scheduleSummary || t('自动预热已开启')}</span>
+        {task.nextRunAt ? (
+          <>
+            <span className='maintenance-sep'>·</span>
+            <span title={stamp(task.nextRunAt)}>{t('下次：{time}', { time: shortStamp(task.nextRunAt) })}</span>
+          </>
+        ) : null}
+      </>
+    }
     const follow = task.id === 'pluginCatalogCheck' && task.checkMode === 'follow'
     if (!task.enabled) return follow ? t('跟随软件（已关闭）') : t('自动维护已关闭')
     const cooling = Boolean(task.retryAt && task.retryAt > Date.now())
@@ -141,17 +155,31 @@ export function MaintenanceSummary({
 
               <div className='maintenance-task-foot'>
                 <div className='maintenance-task-schedule'>{schedule(row)}</div>
-                <button
-                  type='button'
-                  className='maintenance-task-link'
-                  disabled={!row.run}
-                  onClick={event => {
-                    event.stopPropagation()
-                    onShowLatest(row.task.id)
-                  }}
-                >
-                  {t('查看结果')}
-                </button>
+                <div className='flex shrink-0 items-center gap-2.5'>
+                  {row.task.id === 'accountWarmup' && onOpenWarmupConfig ? (
+                    <button
+                      type='button'
+                      className='maintenance-task-link'
+                      onClick={event => {
+                        event.stopPropagation()
+                        onOpenWarmupConfig()
+                      }}
+                    >
+                      {t('预热配置')}
+                    </button>
+                  ) : null}
+                  <button
+                    type='button'
+                    className='maintenance-task-link'
+                    disabled={!row.run}
+                    onClick={event => {
+                      event.stopPropagation()
+                      onShowLatest(row.task.id)
+                    }}
+                  >
+                    {t('查看结果')}
+                  </button>
+                </div>
               </div>
             </div>
           )

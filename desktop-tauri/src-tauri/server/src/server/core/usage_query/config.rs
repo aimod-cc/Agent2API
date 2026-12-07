@@ -76,7 +76,11 @@ fn reading(record: &StoredAccount) -> Value {
     }
     if let Some(fields) = provider.as_object() {
         reading["provider"] = select(fields, &["id", "balanceScheme", "protocol", "headers", "urlSuffix"]);
-        if record.get("baseUrl").and_then(Value::as_str).is_none_or(|value| value.trim().is_empty()) {
+        let account_base = record.get("baseUrl").and_then(Value::as_str);
+        if let Some(effective) = custom_providers::balance_scheme_for_account(&provider_id, account_base) {
+            reading["provider"]["balanceScheme"] = Value::String(effective);
+        }
+        if account_base.is_none_or(|value| value.trim().is_empty()) {
             reading["provider"]["baseUrl"] = provider["baseUrl"].clone();
         }
     }

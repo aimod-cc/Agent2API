@@ -61,6 +61,18 @@ export function pickCampaign(data: CampaignPreview | null, now = Date.now()): Ca
   return data.campaigns.find(campaign => currentStatus(campaign, now) === 'claimable') ?? data.campaigns[0]
 }
 
+/** 跨翻页/切标签保留的活动查询缓存（按账号 id 索引） */
+const campaignPreviewCache = new Map<string, CampaignPreview>()
+
+export function getCachedCampaignPreview(accountId: string): CampaignPreview | null {
+  return campaignPreviewCache.get(accountId) ?? null
+}
+
+export function setCachedCampaignPreview(accountId: string, preview: CampaignPreview | null): void {
+  if (preview) campaignPreviewCache.set(accountId, preview)
+  else campaignPreviewCache.delete(accountId)
+}
+
 /**
  * 活动福利的查询与领取状态。
  *
@@ -75,11 +87,19 @@ export function useCampaignRewards({ entry, api, t, onChange }: {
   onChange?: () => void
 }) {
   const now = useDisplayClock()
-  const [data, setData] = useState<CampaignPreview | null>(null)
+  const [data, setDataState] = useState<CampaignPreview | null>(() => getCachedCampaignPreview(entry.id))
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const lock = useRef(false)
+
+  const setData = (next: CampaignPreview | null | ((previous: CampaignPreview | null) => CampaignPreview | null)) => {
+    setDataState(previous => {
+      const value = typeof next === 'function' ? next(previous) : next
+      setCachedCampaignPreview(entry.id, value)
+      return value
+    })
+  }
 
   const query = async () => {
     if (lock.current) return

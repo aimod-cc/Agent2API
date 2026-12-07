@@ -57,7 +57,8 @@ pub fn checked(path: &Path, missing: bool) -> Result<PathBuf, String> {
 
 pub fn root(root: Root, executable: Option<&Path>) -> Result<PathBuf, String> {
     let name = match root {
-        Root::Home => "USERPROFILE", Root::AppData => "APPDATA", Root::LocalAppData => "LOCALAPPDATA",
+        Root::Home => if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+        Root::AppData => "APPDATA", Root::LocalAppData => "LOCALAPPDATA",
         Root::ProgramFiles => "ProgramFiles", Root::ProgramFilesX86 => "ProgramFiles(x86)",
         Root::Installation => return executable.and_then(Path::parent).map(Path::to_path_buf).ok_or_else(|| "客户端安装目录不可用".into()),
     };
@@ -89,6 +90,42 @@ pub fn location_with_base(target: &Location, base_from: Option<&BaseLocation>, e
     location(target, executable)
 }
 
+fn verify_elf_executable(path: &Path) -> Result<(), String> {
+    if !cfg!(target_os = "linux") {
+        return Err("当前平台不支持校验 Linux 客户端程序".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path)
+            .map_err(|_| "无法读取客户端程序权限".to_string())?
+            .permissions()
+            .mode();
+        if mode & 0o111 == 0 {
+            return Err("客户端程序缺少可执行权限".into());
+        }
+    }
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|_| "客户端程序不可读")?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).map_err(|_| "客户端程序不是有效的 Linux 可执行文件")?;
+    if &magic != b"\x7fELF" {
+        return Err("所选程序不是有效的 Linux 可执行文件".into());
+    }
+    Ok(())
+}
+
+fn resolve_candidate(path: &Path) -> Result<PathBuf, String> {
+    if !cfg!(windows) {
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return std::fs::canonicalize(path).map_err(|_| "客户端程序链接无法解析".into());
+            }
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
 pub fn identity(client: &Client, executable: &Path) -> Result<(), String> {
     let checked = checked(executable, false)?;
     if !checked.is_file() || !executable.file_name().and_then(|name| name.to_str()).is_some_and(|name|
@@ -117,15 +154,22 @@ pub fn identity(client: &Client, executable: &Path) -> Result<(), String> {
         Identity::Authenticode { signers } => {
             super::windows::verify_authenticode(&checked, signers)?;
         }
+        Identity::ElfExecutable => {
+            verify_elf_executable(&checked)?;
+        }
     }
     Ok(())
 }
 
+pub fn resolve_override(client: &Client, override_path: &str) -> Result<PathBuf, String> {
+    let path = resolve_candidate(&PathBuf::from(override_path))?;
+    identity(client, &path)?;
+    checked(&path, false)
+}
+
 pub fn detect(client: &Client, override_path: &str) -> Result<Option<PathBuf>, String> {
     if !override_path.is_empty() {
-        let path = PathBuf::from(override_path);
-        identity(client, &path)?;
-        return checked(&path, false).map(Some);
+        return resolve_override(client, override_path).map(Some);
     }
     for path in super::windows::running_executables(&client.executables, client.switch_only)? {
         if identity(client, &path).is_ok() { return checked(&path, false).map(Some); }
@@ -157,6 +201,23 @@ pub fn detect(client: &Client, override_path: &str) -> Result<Option<PathBuf>, S
                     if path.is_file() && identity(client, &path).is_ok() {
                         return checked(&path, false).map(Some);
                     }
+                }
+            }
+        }
+    } else if cfg!(target_os = "linux") {
+        let mut search_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|raw| std::env::split_paths(&raw).filter(|dir| dir.is_absolute()).collect())
+            .unwrap_or_default();
+        let usr_local = PathBuf::from("/usr/local/bin");
+        if !search_dirs.contains(&usr_local) {
+            search_dirs.push(usr_local);
+        }
+        for dir in search_dirs {
+            for name in &client.executables {
+                let candidate = dir.join(name);
+                let Ok(resolved) = resolve_candidate(&candidate) else { continue; };
+                if resolved.is_file() && identity(client, &resolved).is_ok() {
+                    return checked(&resolved, false).map(Some);
                 }
             }
         }

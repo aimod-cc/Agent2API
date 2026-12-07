@@ -76,14 +76,64 @@ function CheckinPage(): React.ReactElement {
     if (!store.loaded) void loadCenter()
   }, [])
 
-  // 自动签到执行中短轮询：那是唯一「后台会自己变」的场景（与旧实现同一取舍）
+  // 有任务执行中保持 3 秒短轮询；空闲停留在「定时签到」页时仅在接近计划到期点
+  // 捕获启动或每 60 秒低频刷新一次，避免无任务执行时持续空转抢库锁。
   React.useEffect(() => {
+    const ACTIVE_POLL_MS = 3_000
+    const IDLE_SCHEDULE_POLL_MS = 60_000
+    let lastIdlePollAt = Date.now()
+    let triggeredDueAt = 0
+
+    const earliestDueAt = (): number => {
+      const center = store.center
+      if (!center) return 0
+      let earliest = 0
+      const consider = (value: unknown) => {
+        const stamp = Number(value)
+        if (!Number.isFinite(stamp) || stamp <= 0) return
+        if (earliest === 0 || stamp < earliest) earliest = stamp
+      }
+      if (center.auto?.enabled) {
+        for (const entry of center.auto.schedules ?? []) {
+          if (entry.enabled) consider(entry.nextRunAt)
+        }
+      }
+      for (const row of center.pluginTasks ?? []) {
+        if (!row.task.enabled) continue
+        for (const run of row.runs ?? []) consider(run.nextRunAt)
+      }
+      return earliest
+    }
+
     const timer = window.setInterval(() => {
       const page = (window as unknown as { wbApp?: { currentPage?: string } }).wbApp?.currentPage
       if (document.hidden || page !== 'checkin' || store.saving) return
-      if (store.center?.auto?.running || store.center?.travel?.running || store.center?.pluginTasks?.some(pluginTaskRunning)
-        || activeTab === 'schedule' && (store.center?.auto?.enabled || store.center?.pluginTasks?.some(row => row.task.enabled))) void loadCenter()
-    }, 3000)
+      const center = store.center
+      const running = Boolean(
+        center?.auto?.running
+        || center?.travel?.running
+        || center?.pluginTasks?.some(pluginTaskRunning),
+      )
+      const now = Date.now()
+      if (running) {
+        lastIdlePollAt = now
+        void loadCenter()
+        return
+      }
+      if (activeTab !== 'schedule') return
+      const hasScheduled = Boolean(
+        center?.auto?.enabled
+        || center?.pluginTasks?.some(row => row.task.enabled),
+      )
+      if (!hasScheduled) return
+      const dueAt = earliestDueAt()
+      const hitDue = dueAt > 0 && now >= dueAt && dueAt !== triggeredDueAt
+      if (hitDue || now - lastIdlePollAt >= IDLE_SCHEDULE_POLL_MS) {
+        lastIdlePollAt = now
+        if (hitDue) triggeredDueAt = dueAt
+        void loadCenter()
+      }
+    }, ACTIVE_POLL_MS)
     return () => window.clearInterval(timer)
   }, [])
 

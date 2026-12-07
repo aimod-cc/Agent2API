@@ -77,11 +77,17 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
             _ => Value::String(String::new()),
         },
     );
-    if let Some(value) = model.get("maxOutputTokens").filter(|value| !value.is_null()) {
-        item.insert("max_output_tokens".to_string(), value.clone());
+    if let Some(value) = model
+        .get("maxOutputTokens")
+        .and_then(|value| crate::server::core::capability::normalize_value("maxOutputTokens", value))
+    {
+        item.insert("max_output_tokens".to_string(), value);
     }
-    if let Some(value) = model.get("maxInputTokens").filter(|value| !value.is_null()) {
-        item.insert("max_input_tokens".to_string(), value.clone());
+    if let Some(value) = model
+        .get("maxInputTokens")
+        .and_then(|value| crate::server::core::capability::normalize_value("maxInputTokens", value))
+    {
+        item.insert("max_input_tokens".to_string(), value);
     }
     // 两个模态位先取成局部量：下面的 `input_modalities` 必须与它们**同源**
     // —— 同一批生效值（含用户覆盖）、同一套真值判定，两处声明才不会漂移
@@ -120,12 +126,18 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
     }
     item.insert("input_modalities".to_string(), Value::Array(modalities));
     let image_generation = crate::server::core::providers::images::model_is_image(model);
+    let embedding = crate::server::core::providers::embeddings::model_is_embedding(model);
+    let rerank = crate::server::core::providers::rerank::model_is_rerank(model);
+    let decision = crate::server::core::providers::decisions::model_is_decision(model);
     item.insert("supports_image_generation".to_string(), Value::Bool(
         crate::server::core::providers::images::provider_model_supports_generation(provider_id, model),
     ));
     item.insert("supports_image_editing".to_string(), Value::Bool(
         crate::server::core::providers::images::provider_model_supports_editing(provider_id, model),
     ));
+    item.insert("supports_embeddings".to_string(), Value::Bool(embedding));
+    item.insert("supports_rerank".to_string(), Value::Bool(rerank));
+    item.insert("supports_decisions".to_string(), Value::Bool(decision));
     if let Some(output) = model.get("output_modalities").filter(|value| value.is_array()) {
         item.insert("output_modalities".to_string(), output.clone());
     } else if image_generation {
@@ -133,12 +145,15 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
     }
     item.insert(
         "is_default".to_string(),
-        Value::Bool(!image_generation && model.get("isDefault").map(js_truthy).unwrap_or(false)),
+        Value::Bool(!image_generation && !embedding && !rerank && !decision && model.get("isDefault").map(js_truthy).unwrap_or(false)),
     );
     item.insert(
         "kind".to_string(),
         match model.get("kind") {
             _ if image_generation => Value::String("image".to_string()),
+            _ if embedding => Value::String("embedding".to_string()),
+            _ if rerank => Value::String("rerank".to_string()),
+            _ if decision => Value::String("decision".to_string()),
             Some(value) if js_truthy(value) => value.clone(),
             _ => Value::String("chat".to_string()),
         },
@@ -149,6 +164,8 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
         ("reasoningFixedLevel", "reasoning_fixed_effort"),
         ("reasoningBindingSupported", "reasoning_binding_supported"),
         ("reasoningSource", "reasoning_source"),
+        ("modelsDevCanonical", "models_dev_canonical"),
+        ("modelsDevLevelsProvider", "reasoning_levels_provider"),
     ] {
         if let Some(value) = model.get(source).filter(|value| !value.is_null()) {
             item.insert(target.to_string(), value.clone());

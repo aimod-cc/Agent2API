@@ -266,20 +266,25 @@ fn write_logs(conn: &Connection, entries: &[LogEntry]) -> rusqlite::Result<(usiz
     let mut skipped = 0usize;
     for entry in entries {
         let id = assign_log_id(entry.id, &mut used, &mut next_free)?;
+        let mut prepared_input = entry.clone();
+        prepared_input.id = id.max(0) as u64;
+        let prepared = logs_store::prepare_entry(prepared_input);
+        let routine = i64::from(prepared.is_routine());
         // `data` 与运行期同一编码（JSON 文本 / NULL）。
         // `OR IGNORE`：id 已存在就跳过（重复点击的常态），不报错、不覆盖
         // —— 覆盖会丢掉库里那条（它可能带着运行期补充的信息），
         // 而两份内容本就同源，忽略是唯一安全的选择。
         let changed = tx.execute(
-            "INSERT OR IGNORE INTO logs (id, ts, level, category, message, data) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR IGNORE INTO logs (id, ts, level, category, message, data, routine) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id,
-                entry.ts,
-                entry.level,
-                entry.category,
-                entry.message,
-                entry.data.as_ref().map(|item| item.to_string()),
+                prepared.ts,
+                prepared.level,
+                prepared.category,
+                prepared.message,
+                prepared.data.as_ref().map(|item| item.to_string()),
+                routine,
             ],
         )?;
         if changed > 0 {

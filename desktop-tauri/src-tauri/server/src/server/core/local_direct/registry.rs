@@ -1,64 +1,78 @@
-use serde::Serialize;
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use crate::server::request_stats::RequestStats;
 
-use super::antigravity;
+use super::manifest;
+use super::roots;
 use super::settings::LocalDirectSettings;
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalDirectAdapterMeta {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub description: &'static str,
-    pub default_enabled: bool,
-}
-
-const ADAPTERS: &[LocalDirectAdapterMeta] = &[LocalDirectAdapterMeta {
-    id: "antigravity",
-    name: "Antigravity",
-    description: "自动读取 Antigravity 桌面版、Insiders、agy CLI、T3 Code 与 WSL 中的历史对话用量，支持按需实时预览对话内容。",
-    default_enabled: true,
-}];
-
-const KNOWN_IDS: &[&str] = &["antigravity"];
-
-pub fn known_agent_ids() -> &'static [&'static str] {
-    KNOWN_IDS
-}
-
-pub fn adapters() -> &'static [LocalDirectAdapterMeta] {
-    ADAPTERS
-}
-
+/// 供「Agent 配置 → 本机直连采集」消费的动态采集插件运行卡片列表。
 pub fn agent_cards_json(
     settings: &LocalDirectSettings,
     stats: &RequestStats,
+    agent_errors: &HashMap<String, String>,
 ) -> Vec<Value> {
     let db_stats = stats.local_direct_agent_stats();
-    ADAPTERS
-        .iter()
-        .map(|meta| {
-            let cfg = settings.agents.get(meta.id).cloned().unwrap_or_default();
-            let roots = match meta.id {
-                "antigravity" => antigravity::discover_roots(&cfg.custom_paths),
-                _ => Vec::new(),
+    let installed = manifest::list_installed();
+    installed
+        .into_iter()
+        .map(|pack| {
+            let cfg = settings
+                .agents
+                .get(&pack.collector_id)
+                .cloned()
+                .unwrap_or_else(|| super::settings::LocalDirectAgentConfig {
+                    enabled: pack.enabled,
+                    custom_paths: Vec::new(),
+                });
+            let resolved = roots::discover_for_manifest(&pack.allowed_roots, &cfg.custom_paths);
+            let detected = resolved.primary.iter().any(|r| !r.custom && r.exists);
+            let row_stats = db_stats.get(&pack.collector_id).cloned().unwrap_or_default();
+            let has_icon = manifest::resolve_icon_file(&pack.id).is_some();
+            let icon_url = if has_icon {
+                format!("/plugins/collector-icons/{}", pack.id)
+            } else {
+                String::new()
             };
-            let detected = roots.iter().any(|r| !r.custom && r.exists);
-            let row_stats = db_stats.get(meta.id).cloned().unwrap_or_default();
+            let last_error = agent_errors.get(&pack.collector_id).cloned();
+            let enabled = pack.enabled && cfg.enabled;
+
             json!({
-                "id": meta.id,
-                "name": meta.name,
-                "description": meta.description,
-                "enabled": cfg.enabled,
+                "id": pack.collector_id,
+                "packId": pack.id,
+                "name": pack.name,
+                "description": pack.description,
+                "version": pack.version,
+                "signed": pack.signed,
+                "verified": pack.verified,
+                "source": pack.source,
+                "sourceInfo": pack.effective_source(),
+                "homepage": pack.homepage,
+                "iconUrl": icon_url,
+                "pathHint": pack.path_hint,
+                "pathNote": pack.path_note,
+                "enabled": enabled,
                 "detected": detected,
-                "detectedRoots": roots,
+                "detectedRoots": resolved.primary,
                 "customPaths": cfg.custom_paths,
+                "allowedRoots": pack.allowed_roots,
+                "requires": pack.requires,
                 "requests": row_stats.requests,
                 "totalTokens": row_stats.total_tokens,
                 "lastTs": row_stats.last_ts,
+                "lastError": last_error,
             })
         })
         .collect()
+}
+
+/// 供「插件 → 本机采集」管理栏消费的已安装采集插件视图。
+pub fn installed_packs_json(
+    settings: &LocalDirectSettings,
+    stats: &RequestStats,
+    agent_errors: &HashMap<String, String>,
+) -> Vec<Value> {
+    agent_cards_json(settings, stats, agent_errors)
 }

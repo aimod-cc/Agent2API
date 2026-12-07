@@ -543,7 +543,7 @@ impl Stream for RpcStream {
                     let _ = this.credit.send(bytes.len() + proto::FRAME_OVERHEAD_BYTES);
                     this.usage.feed(&bytes, &this.telemetry);
                     this.capture_frame_failure();
-                    this.telemetry.note_first_frame();
+                    this.telemetry.note_transport_frame();
                     if this.workbuddy {
                         this.wait_workbuddy_tail();
                         if this.workbuddy_tail.is_some() || this.settling.is_some() {

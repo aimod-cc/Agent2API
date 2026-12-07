@@ -7,15 +7,17 @@ mod worker;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use serde_json::Value;
-use tauri::{AppHandle, Manager};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::{backend, state::AppState};
 
-pub(crate) use installer::run as run_installer;
+pub(crate) use installer::run_with_options as run_installer_with_options;
 pub(crate) use ui::startup_result;
+
+pub(crate) const INSTALL_PROGRESS_EVENT: &str = "exit:install-progress";
 
 const CLEANUP_FAILED: &str = "未能确认本地网关和插件已安全停止，已取消自动退出、重启或安装。程序和托盘将保持打开；请查看运行日志。不会自动重试或强制终止。";
 const ACTION_FAILED: &str = "最终操作未能完成，程序保持打开。后台服务不会自动重新启动；请查看运行日志确认状态。";
@@ -48,7 +50,7 @@ enum Allowed {
 enum Phase {
     Running,
     Done(Value),
-    Failed(&'static str),
+    Failed(String),
 }
 
 struct OperationState {
@@ -84,7 +86,7 @@ impl Operation {
                 let mut state = error.into_inner();
                 if !state.poisoned {
                     state.poisoned = true;
-                    state.phase = Phase::Failed(INTERRUPTED);
+                    state.phase = Phase::Failed(INTERRUPTED.to_string());
                     self.changed.notify_waiters();
                 }
                 state
@@ -92,7 +94,8 @@ impl Operation {
         }
     }
 
-    fn fail(&self, message: &'static str) {
+    fn fail(&self, message: impl Into<String>) {
+        let message = message.into();
         {
             let mut state = self.lock();
             if !matches!(state.phase, Phase::Failed(_)) {
@@ -153,7 +156,7 @@ impl Ticket {
             notified.as_mut().enable();
             match self.operation.lock().phase.clone() {
                 Phase::Done(value) => return Ok(value),
-                Phase::Failed(message) => return Err(message.into()),
+                Phase::Failed(message) => return Err(message),
                 Phase::Running => {}
             }
             notified.await;
@@ -169,6 +172,18 @@ fn request(app: &AppHandle, action: Action) -> Result<Ticket, String> {
     let shared = coordinator(app);
     let selected = {
         let mut state = shared.lock();
+        // 清理已完成且失败的历史安装槽，允许用户重试（例如拒绝 UAC 或停机超时后再次尝试）。
+        if matches!(action, Action::Install(_)) {
+            let can_clear = state.installer.as_ref().is_some_and(|operation| {
+                let current = operation.lock();
+                matches!(current.phase, Phase::Failed(_))
+                    && current.task.as_ref().is_none_or(|task| task.is_finished())
+                    && current.final_task.as_ref().is_none_or(|task| task.is_finished())
+            });
+            if can_clear {
+                state.installer = None;
+            }
+        }
         let duplicate = [&state.installer, &state.terminal].into_iter()
             .flatten().find(|operation| operation.action == action).cloned();
         if state.early_failure || state.poisoned {
@@ -203,14 +218,18 @@ fn request(app: &AppHandle, action: Action) -> Result<Ticket, String> {
     let (operation, guard) = match selected {
         Ok(selected) => selected,
         Err(error) => {
-            ui::error(app, &shared, error);
+            if !matches!(action, Action::Install(_)) {
+                ui::error(app, &shared, error, false);
+            }
             return Err(error.into());
         }
     };
     let phase = operation.lock().phase.clone();
     if let Phase::Failed(message) = phase {
-        ui::error(app, &shared, message);
-        return Err(message.into());
+        if !matches!(action, Action::Install(_)) {
+            ui::error(app, &shared, &message, false);
+        }
+        return Err(message);
     }
     // 申请顺序先在内存中封闭后端，再把异步等待交给唯一任务；重复请求不派第二份动作。
     if guard.is_some() && action.closes_backend() {
@@ -299,7 +318,7 @@ pub(crate) fn show_failure(app: &AppHandle) {
         let state = shared.lock();
         if state.poisoned {
             drop(state);
-            ui::error(app, &shared, INTERRUPTED);
+            ui::error(app, &shared, INTERRUPTED, false);
             return;
         }
         [state.terminal.clone(), state.installer.clone()]
@@ -307,10 +326,71 @@ pub(crate) fn show_failure(app: &AppHandle) {
     for operation in operations.into_iter().flatten() {
         let phase = operation.lock().phase.clone();
         if let Phase::Failed(message) = phase {
-            ui::error(app, &shared, message);
+            let allow_force = message == CLEANUP_FAILED || message.contains("未能确认本地网关和插件已安全停止");
+            ui::error(app, &shared, &message, allow_force);
             break;
         }
     }
+}
+
+pub(crate) fn emit_install_progress(
+    app: &AppHandle,
+    phase: &str,
+    elapsed_sec: u64,
+    blockers: &[&str],
+    detail: Option<&str>,
+) {
+    let counts = if crate::remote::remote() {
+        crate::server::ActiveWorkCounts::default()
+    } else {
+        crate::server::active_work_counts()
+    };
+    let payload = json!({
+        "phase": phase,
+        "elapsedSec": elapsed_sec,
+        "activeRequests": counts.requests,
+        "activeConnections": counts.connections,
+        "activePlugins": counts.plugins,
+        "blockers": blockers,
+        "detail": detail,
+    });
+    if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW_LABEL) {
+        let _ = window.emit(INSTALL_PROGRESS_EVENT, payload);
+    } else {
+        let _ = app.emit(INSTALL_PROGRESS_EVENT, payload);
+    }
+}
+
+pub(crate) fn install_preflight(app: &AppHandle) -> Value {
+    let state = app.state::<AppState>();
+    let counts = if crate::remote::remote() {
+        crate::server::ActiveWorkCounts::default()
+    } else {
+        crate::server::active_work_counts()
+    };
+    json!({
+        "activeRequests": counts.requests,
+        "activeConnections": counts.connections,
+        "activePlugins": counts.plugins,
+        "totalActive": counts.total(),
+        "closing": backend::is_closing(&state) || exit_in_flight(&state),
+        "downloadDir": crate::update::download_dir().to_string_lossy(),
+    })
+}
+
+/// 经用户明确确认「强制退出」或「强制退出并安装」后调用：
+/// 先允许退出门放行并调用 Tauri exit，同时留 2 秒保底线程防止卡死事件循环导致旧进程残留。
+pub(crate) fn force_exit_now(app: &AppHandle, code: i32) {
+    let shared = coordinator(app);
+    {
+        let mut state = shared.lock();
+        state.allowed = Some(Allowed::Quit(code));
+    }
+    app.exit(code);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::process::exit(code);
+    });
 }
 
 pub(crate) fn on_exit(app: &AppHandle) {
@@ -318,6 +398,10 @@ pub(crate) fn on_exit(app: &AppHandle) {
         // Exit已不能阻止进程结束，不在这里派出清理后假装它有时间完成。
         eprintln!("[Exit] 程序在未取得安全退出确认时结束；未确认所有本地任务或远端资源已回收");
     }
+}
+
+pub(crate) fn early_failure(state: &AppState) -> bool {
+    state.exit.lock().early_failure
 }
 
 pub(crate) fn mark_startup_failure(app: &AppHandle) {

@@ -51,8 +51,9 @@ export const PluginArtwork = React.memo(function PluginArtwork({ src, kind = 'sc
   return <Avatar className='plugin-artwork size-12 rounded-md' aria-hidden='true'
     data-native={appearance.native ? '' : undefined} data-tone={appearance.tone}
     style={appearance.hue === undefined ? undefined : { '--plugin-artwork-hue': appearance.hue } as React.CSSProperties}>
-    {source ? <AvatarImage key={sourceKey} src={source} alt='' referrerPolicy='no-referrer' keepMounted
-      loading='lazy' decoding='async'
+    {source ? <AvatarImage key={sourceKey} src={source} alt='' referrerPolicy='no-referrer'
+      crossOrigin={source.startsWith('http://') || source.startsWith('https://') ? 'anonymous' : undefined}
+      keepMounted loading='lazy' decoding='async'
       className={`m-auto object-contain ${appearance.native ? 'size-full' : 'size-9'}`} ref={imageRef}
       onLoad={event => inspect(event.currentTarget)}
       onError={() => {

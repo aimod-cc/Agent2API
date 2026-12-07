@@ -3,8 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { mountOnPage } from '../island-lazy'
 import { t } from '../i18n'
 import { MaintenancePanel } from '../../../ui-shared/maintenance-panel'
-import { api as pluginTaskRequest } from './plugins-shared'
-import type { MaintenanceApi, MaintenanceDetail, MaintenanceOverview, MaintenanceQuery, MaintenanceTask, MaintenanceTaskId, MaintenanceTaskPatch } from '../../../ui-shared/maintenance-types'
+import type { MaintenanceApi, MaintenanceDetail, MaintenanceOverview, MaintenanceQuery, MaintenanceTask, MaintenanceTaskId, MaintenanceTaskPatch, WarmupConfig, WarmupConfigPayload } from '../../../ui-shared/maintenance-types'
 
 type Host = {
   workbuddyDesktop?: {
@@ -13,6 +12,8 @@ type Host = {
     runMaintenance(id: MaintenanceTaskId): Promise<MaintenanceDetail>
     retryMaintenance(id: string, itemId?: string): Promise<MaintenanceDetail>
     saveScheduledTask(id: string, patch: MaintenanceTaskPatch): Promise<MaintenanceTask>
+    getWarmupConfig?(): Promise<WarmupConfigPayload>
+    saveWarmupConfig?(config: WarmupConfig): Promise<{ config: WarmupConfig; task?: MaintenanceTask }>
   }
   wbApp?: {
     readonly currentPage?: string
@@ -34,6 +35,16 @@ const api: MaintenanceApi = {
   run: id => bridge().runMaintenance(id),
   retry: (id, itemId) => bridge().retryMaintenance(id, itemId),
   save: (id, patch) => bridge().saveScheduledTask(id, patch),
+  getWarmupConfig: () => {
+    const b = bridge()
+    if (!b.getWarmupConfig) throw new Error(t('预热配置接口不可用，请更新网关并重新打开页面'))
+    return b.getWarmupConfig()
+  },
+  saveWarmupConfig: config => {
+    const b = bridge()
+    if (!b.saveWarmupConfig) throw new Error(t('预热配置接口不可用，请更新网关并重新打开页面'))
+    return b.saveWarmupConfig(config)
+  },
 }
 
 function AutoMaintenancePage() {
@@ -46,7 +57,7 @@ function AutoMaintenancePage() {
     window.addEventListener('wb:maintenance-refresh', onRefresh)
     return () => { window.removeEventListener('wb:page', onPage); window.removeEventListener('wb:maintenance-refresh', onRefresh) }
   }, [])
-  return <MaintenancePanel api={api} active={active} revision={revision} pluginTaskRequest={pluginTaskRequest}
+  return <MaintenancePanel api={api} active={active} revision={revision}
     notify={(message, kind) => host().wbApp?.toast?.(message, kind)}
     onChanged={() => host().wbApp?.refresh?.()}
     onAccount={id => { host().wbApp?.showPage?.('accounts'); host().wbAccountPanel?.open(id) }} />

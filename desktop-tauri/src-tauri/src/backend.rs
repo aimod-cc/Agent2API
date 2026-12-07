@@ -17,12 +17,14 @@
 //! ── 升级迁移（1.0.x → 1.1.0）───────────────────────────────
 //! 已装旧版的用户覆盖安装后，有两个遗留问题要在**新版首次启动**时自动处理：
 //!   1. 旧版拉起的 node 子进程变孤儿继续监听 3065 → `reclaim_port_from_legacy`
-//!      在确认是「自家旧版网关」后自动结束它（判定链见函数注释）；
+//!      在确认是「自家旧版网关」后自动结束它（判定链见函数注释；只认旧版随包
+//!      分发的 node.exe，本程序自己的任何实例都不在清理之列，见 `instance`）；
 //!   2. 旧版安装目录里残留的 resources\node.exe（88MB）+ server.cjs 及 _up_\ui →
 //!      Windows 安装版由 NSIS 钩子在提权安装/升级阶段清理；`cleanup_legacy_resources`
 //!      仅作为普通可写目录的启动期兜底（无写入权限时静默跳过，不再报错）。
 //! 两个都只在升级后的第一次启动有实际动作，正常启动零开销。
 
+mod instance;
 pub(crate) mod lifecycle;
 
 use std::collections::HashMap;
@@ -66,11 +68,12 @@ use crate::state::AppState;
 
 /// 启动等待上限。
 ///
-/// 旧实现给 node 冷启动留了 12 秒；进程内服务器没有进程启动与模块加载开销，
-/// bind + 首次响应是毫秒级的，5 秒足够覆盖「系统繁忙/杀软扫描」这类抖动。
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
-const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
-const HEALTH_INTERVAL: Duration = Duration::from_millis(100);
+/// 进程内服务器正常 bind + 首次 /health 只需毫秒级，但冷启动并发拉起插件宿主、
+/// SQLite 维护或遇到杀软扫描时可能短暂拥塞；放宽到 15 秒（单次探活 3 秒），
+/// 避免系统繁忙时误判为「网关启动失败」。
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
+const HEALTH_TIMEOUT: Duration = Duration::from_millis(3000);
+const HEALTH_INTERVAL: Duration = Duration::from_millis(120);
 
 /// 探测本机网关是否已就绪（只看能否拿到 /health 响应）。
 ///
@@ -84,6 +87,15 @@ pub async fn is_ready(port: u16) -> bool {
         client.get(format!("http://127.0.0.1:{port}/health")).timeout(HEALTH_TIMEOUT).send().await,
         Ok(response) if response.status().is_success()
     )
+}
+
+/// 网关端口上是否已有本程序的另一份实例在监听，是则返回它的 PID。
+///
+/// 单实例插件只在同一个登录会话内生效，另一个会话里的那一份要靠这里识别
+/// （issue #737，判定见 `instance` 模块）。启动最早期的检查据此决定本次是否
+/// 退出，必须早于任何初始化。
+pub(crate) fn duplicate_instance() -> Option<u32> {
+    instance::own_instance_on_port(proxy_port())
 }
 
 /// 确保后端可用：构造服务状态 → 绑定端口 → 异步 accept 循环 → 本地自检。
@@ -295,7 +307,7 @@ pub fn occupant_of(port: u16) -> Option<Occupant> {
         pid,
         name,
         path: path.clone(),
-        is_self: pid == self_pid,
+        is_self: pid == self_pid || instance::same_executable(&path),
         system: inside_system_dir(&path),
     })
 }
@@ -309,14 +321,13 @@ pub fn occupant_of(port: u16) -> Option<Occupant> {
 /// 返回结束后的端口状态：`Ok(())` 表示端口已可 bind（可以重试启动了）；
 /// Err 是仍然存在的冲突（例如系统保留段 —— 那里根本没有进程可杀）。
 pub fn end_occupant(port: u16, occupant: &Occupant) -> Result<(), PortConflict> {
-    // 本进程自己：结束它等于让界面所在的程序退出，这是用户无法预期的行为，
-    // 一律拒绝（界面在这种情况下也不该给出这个按钮，这里是第二道闸）。
-    if occupant.is_self {
+    // 本进程或本程序的另一份实例（issue #737）：一律拒绝结束（界面也不会给出按钮，这里是第二道闸）。
+    if occupant.is_self || instance::same_executable(&occupant.path) {
         return Err(PortConflict::new(
             ConflictKind::Other,
             port,
             None,
-            "该进程就是本程序自己，不能结束",
+            "该进程是本程序正在运行的实例，不能结束",
         ));
     }
     if occupant.system {
@@ -381,9 +392,10 @@ pub fn wait_port_released(port: u16) -> Result<(), PortConflict> {
 /// （让调用方走端口占用的报错提示）：
 ///   1. 端口上的服务应答 /health 且 `product == "WorkBuddy"` —— 自家网关的
 ///      特征字段；别的程序恰好占了 3065 时绝不乱杀；
-///   2. 监听该端口的进程，其可执行文件位于**本应用安装目录**之内
-///      （即旧版随包分发的 resources\node.exe）。用户自己 `npm start`
-///      起的系统 node 在安装目录之外 —— 只提示、不杀；
+///   2. 监听该端口的进程，其可执行文件是**本应用安装目录里的 node.exe**
+///      （即旧版随包分发的 resources\node.exe）。用户自己 `npm start` 起的
+///      系统 node 在安装目录之外，本程序自己的实例（另一个登录会话里的那一份，
+///      issue #737）则是 agent2api.exe —— 两者都只提示、不杀；
 ///   3. 结束进程树成功，且端口在宽限期内释放（旧服务的 /health 不再应答）。
 async fn reclaim_port_from_legacy(port: u16) -> bool {
     if !health_reports_workbuddy(port).await {
@@ -396,11 +408,21 @@ async fn reclaim_port_from_legacy(port: u16) -> bool {
         );
         return false;
     };
-    if !inside_install_dir(&exe_path) {
+    if instance::same_executable(&exe_path) {
         server::logging::log(
             "[Server]",
             &format!(
-                "端口 {port} 被 WorkBuddy 网关占用，但进程不在本应用安装目录（{exe_path}），\
+                "端口 {port} 已被本程序的另一份实例占用（PID {pid}），不自动结束 —— \
+                 它通常在另一个登录会话里，请先从那一侧的托盘退出"
+            ),
+        );
+        return false;
+    }
+    if !instance::is_legacy_node_runtime(&exe_path) {
+        server::logging::log(
+            "[Server]",
+            &format!(
+                "端口 {port} 被 WorkBuddy 网关占用，但进程不是本应用安装目录里的 node.exe（{exe_path}），\
                  不自动结束 —— 可能是你自己用 npm start 起的服务"
             ),
         );
@@ -646,28 +668,6 @@ async fn health_reports_workbuddy(port: u16) -> bool {
     payload.get("product").and_then(|value| value.as_str()) == Some("WorkBuddy")
 }
 
-/// 进程的可执行文件是否位于本应用安装目录之内。
-///
-/// 两侧都 canonicalize 再比前缀：消除大小写差异、8.3 短路径与
-/// `\\?\` verbatim 前缀的形态差（进程路径返回的是普通盘符路径，
-/// canonicalize 后两侧形态一致，starts_with 才可靠）。
-fn inside_install_dir(candidate: &str) -> bool {
-    let Ok(current) = std::env::current_exe() else {
-        return false;
-    };
-    let Ok(current) = current.canonicalize() else {
-        return false;
-    };
-    let Some(install_dir) = current.parent() else {
-        return false;
-    };
-    let Ok(target) = std::fs::canonicalize(candidate) else {
-        // 进程可能恰好在这两条命令之间退出了 —— 文件没了就当不匹配
-        return false;
-    };
-    target.starts_with(install_dir)
-}
-
 /// 进程的可执行文件是否位于系统目录（`%SystemRoot%`）之内。
 ///
 /// 用来拦下「结束进程」按钮：svchost 这类系统组件既可能承载别的服务，
@@ -753,12 +753,33 @@ fn remove_legacy_target(target: &Path, is_dir: bool, ok_msg: &str, label: &str) 
 /// 兼容同步退出入口：只申请关闭，不代表初始化、HTTP或插件清理已完成。
 /// 真正退出/重启的调用方必须改为等待 shutdown_and_wait；本模块不执行最终退出。
 pub fn shutdown(state: &AppState) {
-    lifecycle::request_shutdown(&state.backend);
+    if !crate::remote::remote() { lifecycle::request_shutdown(&state.backend); }
 }
 
 /// 申请并等待同一次关闭；等待者取消不会取消后台清理，失败仍保留旧句柄。
 pub async fn shutdown_and_wait(state: &AppState) -> Result<(), String> {
+    if crate::remote::remote() { return Ok(()); }
     lifecycle::shutdown_and_wait(&state.backend).await
+}
+
+pub fn is_closing(state: &AppState) -> bool {
+    if crate::remote::remote() { return false; }
+    lifecycle::is_closing(&state.backend)
+}
+
+pub fn is_draining_cutoff(state: &AppState) -> bool {
+    if crate::remote::remote() { return false; }
+    lifecycle::is_draining_cutoff(&state.backend)
+}
+
+pub fn pending_blockers(state: &AppState) -> Vec<&'static str> {
+    if crate::remote::remote() { return Vec::new(); }
+    lifecycle::pending_blockers(&state.backend)
+}
+
+pub fn trigger_force_cleanup(state: &AppState) {
+    if crate::remote::remote() { return; }
+    lifecycle::trigger_force_cleanup(&state.backend);
 }
 
 /// 只有本轮启动成功且未进入关闭时才返回端口；不以空句柄或旧健康检查推断状态。

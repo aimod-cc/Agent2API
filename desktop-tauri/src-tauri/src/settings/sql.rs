@@ -57,8 +57,13 @@ pub(crate) const KEY: &str = "desktopSettings";
 /// 开一个短命连接（用完即关；理由见模块头）。
 fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
-    // 本连接级：主连接正在写时等一会儿而不是立刻 SQLITE_BUSY
+    // 本连接级：主连接正在写时等一会儿而不是立刻 SQLITE_BUSY，并保持与主连接一致的 WAL 体积上限
     conn.busy_timeout(std::time::Duration::from_millis(5_000))?;
+    let _ = conn.pragma_update(
+        None,
+        "journal_size_limit",
+        crate::server::db::WAL_SIZE_LIMIT_BYTES,
+    );
     Ok(conn)
 }
 

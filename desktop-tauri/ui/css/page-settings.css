@@ -27,16 +27,30 @@
   gap: var(--pad);
 }
 
-/* ─── 左栏：分类导航 ───
+/* ─── 左栏：搜索框 + 分类导航 ───
    尺寸、hover 与选中态全部由组件库的 NavList / NavItem 统一提供
    （ui-kit/styles/nav.css 与 theme.css 的 --ui-nav-selected-*）：选中项与主侧栏
    一样是主色实心滑块。这里只保留本页的排版（宽度、纵向排列、滚动），不要再往
    下面抄颜色 / 字号 / 行高，否则会像旧版那样只改一半、与主侧栏对不上。
    不能直接复用 `.nav-item` 类名：app.js 的 showPage 会遍历所有 .nav-item 并按
    data-page 重置 active，设置页的分类项会被顺手清掉选中态。 */
-.settings-nav {
+.settings-rail {
   flex: 0 0 auto;
-  width: 140px;
+  width: 176px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-search-box {
+  flex: 0 0 auto;
+}
+
+.settings-nav {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -44,6 +58,30 @@
   /* 分类多到装不下时自己可滚：此时出现第二条滚动条是正确的，
      但内容装得下时不会有任何滚动条 */
   overflow-y: auto;
+}
+
+.settings-search-mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+@keyframes settings-search-hit-pulse {
+  0% {
+    box-shadow: 0 0 0 2px var(--primary), 0 0 0 5px var(--primary-soft);
+  }
+  70% {
+    box-shadow: 0 0 0 2px var(--primary), 0 0 0 4px var(--primary-soft);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.settings-search-hit {
+  animation: settings-search-hit-pulse 1.8s ease-out;
 }
 
 /* 分类图标槽：尺寸与主侧栏一致，间距由导航项的 gap 给出。 */
@@ -130,6 +168,11 @@
    导航转横排铺满整行；装不下时导航自己横向滚（下面 nav 的 overflow-x）。 */
 @media (max-width: 900px) {
   .settings-layout { flex-direction: column; gap: 12px; }
+
+  .settings-rail {
+    width: auto;
+    flex: 0 0 auto;
+  }
 
   .settings-nav {
     width: auto;

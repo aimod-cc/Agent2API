@@ -1,10 +1,15 @@
 use serde_json::Value;
 use std::collections::HashSet;
+use std::path::Path;
 
 use super::{ClientDef, Profile};
 use crate::server::core::key_scope::KeyScope;
 
 pub fn profile(def: &ClientDef, profile: &Profile) -> Result<(), String> {
+    profile_at(def, None, profile)
+}
+
+pub fn profile_at(def: &ClientDef, path: Option<&Path>, profile: &Profile) -> Result<(), String> {
     if profile.id.is_empty() || profile.id.len() > 200 || profile.id.chars().any(char::is_control) {
         return Err("方案 ID 无效".into());
     }
@@ -92,6 +97,10 @@ pub fn profile(def: &ClientDef, profile: &Profile) -> Result<(), String> {
         if profile.models.is_empty() || profile.models.len() > 200 {
             return Err("请配置至少一个模型，最多 200 个".into());
         }
+        let supports_context =
+            super::model_config::supports_field(def, path, &profile.protocol, "contextWindow");
+        let supports_output =
+            super::model_config::supports_field(def, path, &profile.protocol, "maxOutputTokens");
         let mut ids = HashSet::new();
         for model in &profile.models {
             if model.id.trim().is_empty()
@@ -101,12 +110,14 @@ pub fn profile(def: &ClientDef, profile: &Profile) -> Result<(), String> {
             {
                 return Err("模型 ID 不能为空或重复".into());
             }
-            if model
-                .context_window
-                .is_some_and(|value| value == 0 || value > 100_000_000)
-                || model
-                    .max_output_tokens
-                    .is_some_and(|value| value == 0 || value > 100_000_000)
+            if (supports_context
+                && model
+                    .context_window
+                    .is_some_and(|value| value == 0 || value > 100_000_000))
+                || (supports_output
+                    && model
+                        .max_output_tokens
+                        .is_some_and(|value| value == 0 || value > 100_000_000))
             {
                 return Err("模型 Token 上限必须是 1 到 1 亿之间的整数".into());
             }
@@ -234,4 +245,51 @@ pub fn value_object(value: &mut Value) -> Result<&mut serde_json::Map<String, Va
     value
         .as_object_mut()
         .ok_or_else(|| "配置结构与客户端原生对象不一致，拒绝覆盖".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::agents::{registry, Model};
+    use std::path::Path;
+
+    fn sample_profile(protocol: &str, context_window: Option<u64>, max_output_tokens: Option<u64>) -> Profile {
+        Profile {
+            id: "test-profile".into(),
+            name: "Agent2API".into(),
+            kind: "gateway".into(),
+            protocol: protocol.into(),
+            base_url: "http://127.0.0.1:3065/v1".into(),
+            model: "deepseek-v4.1-flash-1017".into(),
+            auth_mode: "gateway".into(),
+            models: vec![Model {
+                id: "deepseek-v4.1-flash-1017".into(),
+                name: "DeepSeek V4.1 Flash 1017".into(),
+                context_window,
+                max_output_tokens,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ignores_unwritable_output_limit_for_codex_claude_and_kimi() {
+        let codex = registry::find("codex").unwrap();
+        assert!(profile(codex, &sample_profile("responses", Some(1_048_576), Some(0))).is_ok());
+        assert!(profile(codex, &sample_profile("responses", Some(0), None)).is_err());
+
+        let claude = registry::find("claude-code").unwrap();
+        assert!(profile(claude, &sample_profile("anthropic", Some(0), Some(0))).is_ok());
+
+        let kimi = registry::find("kimi-code").unwrap();
+        let modern_kimi = Path::new("/tmp/kimi-modern/config.toml");
+        let legacy_kimi = Path::new("/tmp/.kimi/config.toml");
+        assert!(profile_at(kimi, Some(modern_kimi), &sample_profile("openai_chat", Some(262_144), Some(0))).is_ok());
+        assert!(profile_at(kimi, Some(legacy_kimi), &sample_profile("anthropic", Some(262_144), Some(0))).is_ok());
+        assert!(profile_at(kimi, Some(modern_kimi), &sample_profile("anthropic", Some(262_144), Some(0))).is_err());
+
+        let opencode = registry::find("opencode").unwrap();
+        assert!(profile(opencode, &sample_profile("openai_chat", Some(262_144), Some(0))).is_err());
+    }
 }

@@ -1,4 +1,6 @@
+import { displayName, target } from './islands/desktop-connection'
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { WindowControl, WindowTitleBar } from '@ui'
 import { t } from './i18n'
@@ -37,7 +39,8 @@ function TitleBar({ api }: { api: WindowBridge }) {
     return typeof dispose === 'function' ? dispose as () => void : undefined
   }, [api, sync])
   const isMac = api.platform === 'macos'
-  const title = branding.displayName === 'Agent2API' ? api.title || t('Agent2API · 多提供商本地网关')
+  const selected = target()
+  const title = selected ? `${api.title?.startsWith('[Dev]') ? '[Dev] ' : ''}${branding.displayName} · ${displayName(selected)}` : branding.displayName === 'Agent2API' ? api.title || t('Agent2API · 多提供商本地网关')
     : `${api.title?.startsWith('[Dev]') ? '[Dev] ' : ''}${branding.displayName}`
   return <WindowTitleBar className={isMac ? 'titlebar is-macos pl-[84px] pr-3.5' : 'titlebar'}>
     <div className='titlebar-brand pointer-events-none flex min-w-0 items-center gap-2 text-[12.5px] font-semibold [&_*]:pointer-events-none'>
@@ -58,7 +61,7 @@ function mount() {
   document.body.prepend(container)
   document.body.classList.add('has-titlebar')
   document.title = bridge.title || t('Agent2API · 多提供商本地网关')
-  createRoot(container).render(<TitleBar api={bridge} />)
+  flushSync(() => createRoot(container).render(<TitleBar api={bridge} />))
 }
 
 mount()

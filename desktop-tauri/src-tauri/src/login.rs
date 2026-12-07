@@ -660,6 +660,11 @@ fn allowed_hosts(provider: &str) -> Option<&'static [&'static str]> {
         // 见 `providers::officeace::oauth` 的模块头），所以这里没有 CodeArts 那种
         // loopback 回调要放行；但「不设限」仍是必须显式写出的选择（落进默认分支
         // 会拿到 WorkBuddy 的白名单 → 窗口白屏）。
+        // 插件登录走的是 `run_dynamic_login`，不查这张表而是用插件申报的
+        // `allowed_hosts`，插件那边同样必须申报为空：最后 302 到的云端回调
+        // （`agentarts…myhuaweicloud.com/v1/claw/auth/callback`）就是云端记下授权码的
+        // 地方，只列 `auth.huaweicloud.com` 会把这一跳静默拦下，表现为
+        // 「验证码输完不跳转、轮询一直未就绪」，系统浏览器里却一切正常。
 //
         // OrcaTerm（腾讯云遨驰终端）同样不设限：登录窗口开在官方 OAuth 授权页
         // （`orcaterm.com/oauth/authorize`），它会 302 到 `open.weixin.qq.com`
@@ -1569,6 +1574,9 @@ async fn run_dynamic_login(
             let seen = Arc::new(AtomicBool::new(false));
             let nav_seen = seen.clone();
             let direct_callback = provider == "codearts";
+            // 华为云登录页（auth.huaweicloud.com）把 IAM 用户、华为账号、企业联邦等入口
+            // 用 window.open(…, "_blank") 打开；CodeArts 与 OfficeAce 开的是同一张页面。
+            let huawei_login_page = matches!(provider, "codearts" | "officeace");
             let capture_doubao = provider == "doubaowork";
             let app_for_popup = app.clone();
             let window_label = login_window_label(flow);
@@ -1594,8 +1602,8 @@ async fn run_dynamic_login(
                     // window.open / target="_blank" 打开；仅转发回调 URL 会导致点击这些入口
                     // 静默无响应。这里将策略允许范围内的目标改道在当前窗口打开，既保持单窗与策略
                     // 校验，又不放开未受控的新窗口。
-                    if direct_callback && (policy.is_callback(&url)
-                        || (url.as_str() != "about:blank" && policy.allows(&url)))
+                    if (direct_callback && policy.is_callback(&url))
+                        || (huawei_login_page && url.as_str() != "about:blank" && policy.allows(&url))
                     {
                         let handle = app_for_popup.clone();
                         let label = window_label.clone();
@@ -2748,4 +2756,233 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| format!("打开系统浏览器失败: {error}"))
+}
+
+#[cfg(test)]
+mod trae_repro_tests {
+    use super::*;
+
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) {
+        std::fs::create_dir_all(dst).unwrap();
+        for entry in std::fs::read_dir(src).unwrap() {
+            let entry = entry.unwrap();
+            let ty = entry.file_type().unwrap();
+            let to = dst.join(entry.file_name());
+            if ty.is_dir() {
+                copy_dir_all(&entry.path(), &to);
+            } else {
+                std::fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn trae_managed_login_repro() {
+        let home_dir = std::env::var_os("USERPROFILE")
+            .map(std::path::PathBuf::from)
+            .expect("USERPROFILE missing");
+        let src_plugins = home_dir.join(".agent2api").join("plugins");
+        let src_trae = src_plugins.join("agent2api-wasm-trae").join("0.1.4-beta.1");
+        assert!(src_trae.is_dir(), "missing installed trae plugin at {}", src_trae.display());
+
+        let tmp_home = std::env::temp_dir().join(format!("a2a-trae-repro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_home);
+        let _guard = TempDirGuard(tmp_home.clone());
+
+        copy_dir_all(
+            &src_trae,
+            &tmp_home.join("plugins").join("agent2api-wasm-trae").join("0.1.4-beta.1"),
+        );
+        let raw_plugins: Value = serde_json::from_str(
+            &std::fs::read_to_string(src_plugins.join("plugins.json")).unwrap(),
+        )
+        .unwrap();
+        let packs: Vec<Value> = raw_plugins["packs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|pack| pack["id"].as_str() == Some("agent2api-wasm-trae"))
+            .cloned()
+            .collect();
+        assert_eq!(packs.len(), 1, "expected 1 trae pack in plugins.json");
+        std::fs::write(
+            tmp_home.join("plugins").join("plugins.json"),
+            serde_json::to_string_pretty(&json!({ "packs": packs })).unwrap(),
+        )
+        .unwrap();
+
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        assert_ne!(port, 3065);
+
+        std::env::set_var("AGENT2API_PROXY_HOME", &tmp_home);
+        std::env::set_var("AGENT2API_PROXY_PORT", port.to_string());
+        std::env::set_var("AGENT2API_HOST", "127.0.0.1");
+
+        let mut state = crate::server::ServerState::bootstrap(
+            port,
+            std::net::IpAddr::from([127, 0, 0, 1]),
+        )
+        .expect("bootstrap");
+        crate::server::access::attach_db(state.db().cloned());
+        state.local_panel = true;
+        let server_handle = crate::server::start_managed(&state).expect("start_managed");
+        let session = crate::server::access::local_session::issue().expect("issue local session");
+        let token = session.access_token;
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap();
+        let base = format!("http://127.0.0.1:{port}");
+
+        let mut methods_ready = false;
+        for i in 0..60 {
+            let res = client
+                .get(format!("{base}/api/session/login/methods?provider=trae&locale=zh-CN"))
+                .header("x-panel-token", &token)
+                .send()
+                .await;
+            if let Ok(resp) = res {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                if i == 0 || status.is_success() {
+                    println!("METHODS[{i}] status={status} body={text}");
+                }
+                if status.is_success() {
+                    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                    if v["methods"].as_array().is_some_and(|a| !a.is_empty()) {
+                        methods_ready = true;
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert!(methods_ready, "trae login methods did not become ready in time");
+
+        let start_resp = client
+            .post(format!("{base}/api/session/login/start"))
+            .header("x-panel-token", &token)
+            .json(&json!({
+                "provider": "trae",
+                "methodIndex": 0,
+                "inputs": { "variant": "solo" },
+                "mode": "embedded",
+                "locale": "zh-CN",
+                "proxy": null
+            }))
+            .send()
+            .await
+            .expect("start request");
+        let start_status = start_resp.status();
+        let start_text = start_resp.text().await.unwrap_or_default();
+        println!("START status={start_status} body={start_text}");
+
+        if let Ok(start_json) = serde_json::from_str::<Value>(&start_text) {
+            if let Some(flow) = start_json["state"].as_str().or_else(|| start_json["flow"].as_str()) {
+                let mut auth_url: Option<String> = None;
+                let mut last_inter = String::new();
+                let mut last_wait = String::new();
+                for i in 0..40 {
+                    let ir = client
+                        .get(format!("{base}/api/session/login/interaction?state={flow}"))
+                        .header("x-panel-token", &token)
+                        .send()
+                        .await
+                        .unwrap();
+                    let is = ir.status();
+                    let it = ir.text().await.unwrap_or_default();
+                    if it != last_inter {
+                        println!("INTER[{i}] status={is} body={it}");
+                        last_inter = it.clone();
+                    }
+                    let wr = client
+                        .get(format!("{base}/api/session/login/wait?state={flow}"))
+                        .header("x-panel-token", &token)
+                        .send()
+                        .await
+                        .unwrap();
+                    let ws = wr.status();
+                    let wt = wr.text().await.unwrap_or_default();
+                    if wt != last_wait {
+                        println!("WAIT[{i}] status={ws} body={wt}");
+                        last_wait = wt.clone();
+                    }
+                    if let Ok(iv) = serde_json::from_str::<Value>(&it) {
+                        if let Some(u) = iv["interaction"]["url"].as_str().filter(|s| !s.is_empty()) {
+                            auth_url = Some(u.to_string());
+                            break;
+                        }
+                        if iv["interaction"].is_null() && i > 5 {
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+
+                if let Some(u) = auth_url {
+                    println!("AUTH_URL={u}");
+                    if let Ok(parsed) = url::Url::parse(&u) {
+                        let cb = parsed.query_pairs().find(|(k, _)| k == "auth_callback_url").map(|(_, v)| v.into_owned());
+                        println!("CALLBACK_URL={cb:?}");
+                        if let Some(cb_url) = cb {
+                            let mut cb_parsed = url::Url::parse(&cb_url).unwrap();
+                            cb_parsed.query_pairs_mut().append_pair("authCode", "smoke_test_code_123");
+                            let cb_res = client.get(cb_parsed).send().await;
+                            match cb_res {
+                                Ok(r) => println!("CB_RESP status={} body={}", r.status(), r.text().await.unwrap_or_default()),
+                                Err(e) => println!("CB_RESP err={e}"),
+                            }
+                            for j in 0..20 {
+                                let ir = client
+                                    .get(format!("{base}/api/session/login/interaction?state={flow}"))
+                                    .header("x-panel-token", &token)
+                                    .send()
+                                    .await
+                                    .unwrap();
+                                println!("POST_CB INTER[{j}] status={} body={}", ir.status(), ir.text().await.unwrap_or_default());
+                                let wr = client
+                                    .get(format!("{base}/api/session/login/wait?state={flow}"))
+                                    .header("x-panel-token", &token)
+                                    .send()
+                                    .await
+                                    .unwrap();
+                                let ws = wr.status();
+                                let wt = wr.text().await.unwrap_or_default();
+                                println!("POST_CB WAIT[{j}] status={ws} body={wt}");
+                                let wv: Value = serde_json::from_str(&wt).unwrap_or(Value::Null);
+                                if wv["done"].as_bool() == Some(true) || !ws.is_success() {
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(logs_resp) = client
+            .get(format!("{base}/api/logs?limit=100"))
+            .header("x-panel-token", &token)
+            .send()
+            .await
+        {
+            println!("SERVER_LOGS: {}", logs_resp.text().await.unwrap_or_default());
+        }
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        server_handle.request_shutdown_until(deadline);
+        let _ = server_handle.wait_shutdown().await;
+    }
 }

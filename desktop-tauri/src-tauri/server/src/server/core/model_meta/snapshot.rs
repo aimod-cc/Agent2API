@@ -62,6 +62,8 @@ pub struct Record {
     /// 该模型**认识的命名档位**（由弱到强，models.dev 原始顺序）。
     /// 空 = 这份数据没给出命名档位（只声明了开关 / 没声明）—— 网关侧回落通用表。
     pub levels: Vec<String>,
+    /// `levels` 档位列表的来源提供商（如 `"amd"`、`"openai"`），用于排障与面板展示。
+    pub levels_provider: Option<String>,
     /// 官方基准单价（USD / 百万 Token），来自 models.dev。
     pub cost: Option<crate::server::core::model_pricing::ModelPrice>,
 }
@@ -304,6 +306,9 @@ fn record_value(record: &Record) -> Value {
             Value::Array(record.levels.iter().cloned().map(Value::String).collect()),
         );
     }
+    if let Some(provider) = record.levels_provider.as_deref().filter(|s| !s.is_empty()) {
+        object.insert("levelsProvider".to_string(), Value::String(provider.to_string()));
+    }
     if let Some(cost) = &record.cost {
         if let Ok(encoded) = serde_json::to_value(cost) {
             object.insert("cost".to_string(), encoded);
@@ -342,6 +347,12 @@ fn parse_record(value: &Value) -> Option<Record> {
                     .collect()
             })
             .unwrap_or_default(),
+        levels_provider: object
+            .get("levelsProvider")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
         cost,
     })
 }

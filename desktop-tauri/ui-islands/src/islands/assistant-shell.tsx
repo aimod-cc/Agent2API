@@ -12,14 +12,11 @@ import {
   AlertDialogTitle,
   Button,
   Empty,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
   Popover,
   PopoverContent,
   PopoverTrigger,
   ResponsiveSheet,
+  SearchInput,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -201,23 +198,12 @@ export const AssistantSidebar = React.memo(function AssistantSidebar({
 
         {searchOpen ? (
           <div className='asst-side-search'>
-            <InputGroup className='h-7'>
-              <InputGroupInput
-                autoFocus
-                value={keyword}
-                placeholder={t('筛选历史标题…')}
-                className='text-[12px]'
-                onChange={event => setKeyword(event.currentTarget.value)}
-              />
-              <InputGroupAddon><SearchIcon size={12} /></InputGroupAddon>
-              {keyword ? (
-                <InputGroupAddon align='inline-end'>
-                  <InputGroupButton size='icon-xs' aria-label={t('清空搜索')} onClick={() => setKeyword('')}>
-                    <CloseIcon size={10} />
-                  </InputGroupButton>
-                </InputGroupAddon>
-              ) : null}
-            </InputGroup>
+            <SearchInput
+              autoFocus
+              value={keyword}
+              placeholder={t('筛选历史标题…')}
+              onValueChange={setKeyword}
+            />
           </div>
         ) : null}
 

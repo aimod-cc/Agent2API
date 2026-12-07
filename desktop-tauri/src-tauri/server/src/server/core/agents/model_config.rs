@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::path::Path;
 use super::{ClientDef, Model, Profile};
 
 pub fn levels(client: &str, declared: &[String]) -> Vec<String> {
@@ -20,11 +21,23 @@ pub fn levels(client: &str, declared: &[String]) -> Vec<String> {
 }
 
 pub fn normalize(def: &ClientDef, profile: &mut Profile) {
+    normalize_at(def, None, profile);
+}
+
+pub fn normalize_at(def: &ClientDef, path: Option<&Path>, profile: &mut Profile) {
     if matches!(def.id, "codex" | "claude-code") && profile.models.is_empty() && !profile.model.is_empty()
         && !(def.id == "codex" && profile.base_url.is_empty() && profile.auth_mode == "preserve") {
         profile.models.push(Model { id: profile.model.clone(), name: profile.model.clone(), ..Default::default() });
     }
+    let supports_context = supports_field(def, path, &profile.protocol, "contextWindow");
+    let supports_output = supports_field(def, path, &profile.protocol, "maxOutputTokens");
     for model in &mut profile.models {
+        if !supports_context && model.context_window == Some(0) {
+            model.context_window = None;
+        }
+        if !supports_output && model.max_output_tokens == Some(0) {
+            model.max_output_tokens = None;
+        }
         model.reasoning_levels = levels(def.id, &model.reasoning_levels);
         if def.id == "opencode" && profile.protocol == "anthropic" {
             model.reasoning_levels = model.reasoning_levels.iter().map(|level| {
@@ -37,17 +50,35 @@ pub fn normalize(def: &ClientDef, profile: &mut Profile) {
     }
 }
 
-pub fn declared_fields(def: &ClientDef, path: &std::path::Path) -> Value {
+pub fn declared_field_list(def: &ClientDef, path: Option<&Path>, protocol: Option<&str>) -> Vec<&'static str> {
     let mut fields = vec!["contextWindow", "maxOutputTokens", "supportsImages"];
     match def.id {
         "claude-code" => { fields.clear(); }
         "codex" => { fields.retain(|field| *field != "maxOutputTokens"); fields.push("supportsTools"); }
         "zcode" | "opencode" => { fields.extend(["supportsTools", "supportsVideo"]); if def.id == "opencode" { fields.push("supportsReasoning"); } }
-        "kimi-code" => { fields.extend(["supportsReasoning", "supportsVideo"]); if super::paths::kimi_legacy(path) { fields.retain(|field| *field != "maxOutputTokens"); } else { fields.push("supportsTools"); } }
-        "workbuddy" | "cline" => fields.extend(["supportsTools", "supportsReasoning"]),
+        "kimi-code" => {
+            fields.extend(["supportsReasoning", "supportsVideo"]);
+            if path.is_some_and(super::paths::kimi_legacy) {
+                fields.retain(|field| *field != "maxOutputTokens");
+            } else {
+                fields.push("supportsTools");
+                if protocol.is_some_and(|value| value != "anthropic") {
+                    fields.retain(|field| *field != "maxOutputTokens");
+                }
+            }
+        }
+        "workbuddy" | "cline" | "vscode-copilot" => fields.extend(["supportsTools", "supportsReasoning"]),
         "zed" => fields.push("supportsTools"),
         "crush" | "dsh" => fields.push("supportsReasoning"),
         _ => fields.clear(),
     }
-    serde_json::json!(fields)
+    fields
+}
+
+pub fn supports_field(def: &ClientDef, path: Option<&Path>, protocol: &str, field: &str) -> bool {
+    declared_field_list(def, path, Some(protocol)).contains(&field)
+}
+
+pub fn declared_fields(def: &ClientDef, path: &Path) -> Value {
+    serde_json::json!(declared_field_list(def, Some(path), None))
 }

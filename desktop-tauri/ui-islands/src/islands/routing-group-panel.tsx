@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, Empty, InputGroup, InputGroupAddon, InputGroupInput, Label, confirmDialog } from '@ui'
+import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, Empty, Label, SearchInput, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import type { AccountRecord, AccountSorting } from './accounts-shared'
 import { displayNameOf } from './accounts-domain'
@@ -14,14 +14,26 @@ import { RoutingMemberCard } from './routing-member-card'
 import { RoutingPriorityDialog, RoutingPriorityRow } from './routing-priority-dialog'
 import { routingAccountSections, routingCollapsedSections, useRoutingExpansion } from './routing-account-sections'
 import { IconButton, RouteIcon } from './routing-ui'
-import { notify, type RouteAccountOrderMode, type RouteGroup, type RouteMember, type RoutingWorkspace } from './routing-types'
+import { errorMessage, notify, type RouteAccountOrderMode, type RouteGroup, type RouteMember, type RoutingWorkspace } from './routing-types'
+import { RoutingParallelTargetDialog } from '../../../ui-shared/routing-parallel-dialog'
+import {
+  effectiveParallelFor,
+  groupTargetId,
+  isTargetEnabled,
+  type ParallelOverride,
+  type ParallelSettings,
+} from '../../../ui-shared/routing-parallel-types'
 
-export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUrl, sorting, globalPriority, now, refreshToken, paused, onWorkspace, onAccount, onSort }: {
+export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUrl, sorting, globalPriority, now, refreshToken, paused, onWorkspace, onAccount, onSort, parallelSettings, onOpenParallel, onSaveParallel }: {
   editor: RouteGroupEditor; accounts: AccountRecord[]; lastUsed?: Record<string, number>; reserved: string[]; baseUrl: string; sorting?: AccountSorting | null; globalPriority?: string; now: number
   refreshToken: number; paused: boolean; onWorkspace(workspace: RoutingWorkspace): void
   onAccount(id: string): void; onSort(provider: string): void
+  parallelSettings?: ParallelSettings | null; onOpenParallel?(): void
+  onSaveParallel?(targetId: string, enabled: boolean, override: ParallelOverride | null): Promise<void>
 }) {
-  const [dialog, setDialog] = React.useState<'edit' | 'add' | 'example' | 'priority' | null>(null)
+  const [dialog, setDialog] = React.useState<'edit' | 'add' | 'example' | 'priority' | 'parallel' | null>(null)
+  const [parallelBusy, setParallelBusy] = React.useState(false)
+  const [parallelError, setParallelError] = React.useState('')
   const [accountMember, setAccountMember] = React.useState<string | null>(null)
   const { setOpened, sectionOpen, setSectionOpen, search, setSearch, query, isOpen } = useRoutingExpansion()
   const group = editor.draft?.group
@@ -105,8 +117,13 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
         ]} />
       </div>
     </div>
-    <InputGroup className='routing-config-search'><InputGroupInput value={search} onChange={event => setSearch(event.currentTarget.value)}
-      placeholder={t('搜索提供商或模型')} aria-label={t('搜索提供商或模型')} /><InputGroupAddon><RouteIcon name='search' size={14} /></InputGroupAddon></InputGroup>
+    <SearchInput
+      className='routing-config-search'
+      value={search}
+      placeholder={t('搜索提供商或模型')}
+      aria-label={t('搜索提供商或模型')}
+      onValueChange={setSearch}
+    />
     <p className='routing-groups-hint'>{t('拖动把手或按 Alt + 方向键调整顺序，更多操作在右侧菜单。')}</p>
     <RoutingRefreshError error={live.error} onRetry={live.refresh} />
     <div className='routing-config-listcol' data-route-scroll>
@@ -152,12 +169,57 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
             disabled={locked}
             onOpen={() => setDialog('priority')}
           />
+          {parallelSettings ? (() => {
+            const targetId = groupTargetId(group.id)
+            const eff = effectiveParallelFor(parallelSettings, targetId)
+            const listed = isTargetEnabled(parallelSettings, targetId)
+            const summaryText = eff.enabled
+              ? t('{n} 路并发 · 补位 {m}{mode}', { n: eff.concurrency, m: eff.refillAttempts, mode: eff.isOverride ? t(' · 单独配置') : '' })
+              : listed && !parallelSettings.enabled
+                ? t('已勾选 · 待开启总开关')
+                : t('未开启')
+            return <div className='routing-protection-summary'><RouteIcon name='parallel' size={14} /><span>{t('并发请求')}</span>
+              <Badge variant={eff.enabled ? 'brand' : 'ghost'} shape='tag'>{summaryText}</Badge>
+              <Button variant='link' size='sm' disabled={locked} onClick={() => {
+                if (!onSaveParallel) { onOpenParallel?.(); return }
+                setParallelError(''); setDialog('parallel')
+              }}>{t('配置')}</Button>
+            </div>
+          })() : null}
           <Button variant='link' size='sm' className='routing-group-example' onClick={() => setDialog('example')}>{t('调用示例')}</Button>
         </div>
         <RoutingDraftFooter dirty={dirty} busy={editor.busy} disabled={locked} error={editor.error} onDiscard={editor.discard} onSave={() => void editor.save()} />
       </div>
     </RoutingCanvasLayout>
     <RoutingDragOverlay state={drag.state} />
+    {dialog === 'parallel' && parallelSettings && onSaveParallel ? (() => {
+      const targetId = groupTargetId(group.id)
+      const providerCount = new Set(active.map(member => member.provider)).size
+      const accountCount = active.reduce((sum, member) => {
+        const providerAccounts = accounts.filter(account => account.provider === member.provider && account.enabled !== false)
+        return sum + (member.accounts.length ? providerAccounts.filter(account => member.accounts.includes(account.id)).length : providerAccounts.length)
+      }, 0)
+      return <RoutingParallelTargetDialog
+        target={{ id: targetId, kind: 'group', label: group.name, providerCount, accountCount }}
+        settings={parallelSettings}
+        busy={parallelBusy}
+        error={parallelError}
+        t={t}
+        onOpenOverview={onOpenParallel ? () => { setDialog(null); onOpenParallel() } : undefined}
+        onClose={() => { if (!parallelBusy) setDialog(null) }}
+        onSave={async (enabled, override) => {
+          setParallelBusy(true); setParallelError('')
+          try {
+            await onSaveParallel(targetId, enabled, override)
+            setDialog(null)
+          } catch (err) {
+            setParallelError(errorMessage(err))
+          } finally {
+            setParallelBusy(false)
+          }
+        }}
+      />
+    })() : null}
     {dialog === 'priority' ? <RoutingPriorityDialog
       title={group.name}
       value={group.priority}

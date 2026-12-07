@@ -126,6 +126,7 @@ pub(super) fn header_sensitive(name: &str) -> bool {
                 | "xsignature"
                 | "xauthtoken"
                 | "xapikey"
+                | "xgoogapikey"
                 | "xapisecret"
                 | "xcloudidetoken"
                 | "xdeviceid"
@@ -142,7 +143,7 @@ fn query_sensitive(name: &str) -> bool {
     sensitive(name)
         || matches!(
             normalized(name).as_str(),
-            "code" | "signature" | "sig" | "state"
+            "code" | "key" | "signature" | "sig" | "state"
         )
 }
 
@@ -419,5 +420,19 @@ pub(super) fn entry(entry: &mut TrafficEntry) {
                 .as_ref()
                 .and_then(content_type),
         ) };
+    }
+}
+
+#[cfg(test)]
+mod gemini_redact_tests {
+    use super::*;
+
+    #[test]
+    fn redacts_gemini_api_key_header_and_query_param() {
+        assert!(header_sensitive("x-goog-api-key"));
+        assert!(header_sensitive("X-Goog-Api-Key"));
+        let redacted_url = url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=AIzaSySecretKey123");
+        assert!(!redacted_url.contains("AIzaSySecretKey123"));
+        assert!(redacted_url.contains("alt=sse"));
     }
 }

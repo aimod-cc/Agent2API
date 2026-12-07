@@ -431,10 +431,9 @@ async function pushPanelToken(target) {
   try {
     const headers = await api.directCredentials?.();
     if (!headers) return;
-    // `*` 作为 targetOrigin 是刻意的：iframe 的源是网关地址，而网关地址可能是
-    // 局域网 IP 的任意端口（用户自己配的），壳侧算不出它。消息体里只有凭证，
-    // 接收方是我们自己托管的插件页面 —— 与「把凭证给 iframe」这个前提同级。
-    target.postMessage({ type: 'agent2api:panel-credentials', headers }, '*');
+    const base = api.target?.base || window.wbPortPanel?.gatewayBase?.();
+    if (!base || target !== pluginPageHost()?.querySelector('iframe')?.contentWindow) return;
+    target.postMessage({ type: 'agent2api:panel-credentials', headers }, new URL(base).origin);
   } catch {
     /* 没有凭证就不传 */
   }
@@ -639,10 +638,22 @@ function renderTopbarStatus() {
       ? [{ text: badge.textContent, kind: badge.dataset.tone || "" }]
       : [];
   };
-  const gateway = optional => chip(ready ? wbI18n.t("网关运行中") : wbI18n.t("未就绪"), ready ? "ok" : "bad", optional);
+  const remotePhase = window.wbPortPanel?.phase?.();
+  const localStarting = !api?.target && !ready && (!remotePhase || remotePhase === 'starting');
+  const gateway = optional => api?.target
+    ? chip(
+        ready ? wbI18n.t('远端已连接') : remotePhase === 'login' ? wbI18n.t('远端需登录') : remotePhase ? wbI18n.t('远端连接断开') : wbI18n.t('检测中…'),
+        ready ? 'ok' : remotePhase === 'login' ? 'warn' : remotePhase ? 'bad' : '',
+        optional,
+      )
+    : chip(
+        ready ? wbI18n.t("网关运行中") : localStarting ? wbI18n.t("网关启动中…") : wbI18n.t("未就绪"),
+        ready ? "ok" : localStarting ? "" : "bad",
+        optional,
+      );
   const views = {
     accounts: () => [chip(wbI18n.t("{n} 个启用", { n: enabled }), enabled ? "ok" : ""), ...(limited ? [chip(wbI18n.t("{n} 个已限流", { n: limited }), "warn")] : [])],
-    gateway: () => [chip(ready ? isWebPanel() ? wbI18n.t("网关运行中") : wbI18n.t("监听 127.0.0.1") : wbI18n.t("未就绪"), ready ? "ok" : "bad"), chip(port, "", true)],
+    gateway: () => api?.target ? [gateway(), chip(port, "", true)] : [chip(ready ? isWebPanel() ? wbI18n.t("网关运行中") : wbI18n.t("监听 127.0.0.1") : localStarting ? wbI18n.t("网关启动中…") : wbI18n.t("未就绪"), ready ? "ok" : localStarting ? "" : "bad"), chip(port, "", true)],
     keys: () => mirror("keys-status"),
     docs: () => [gateway(), chip(port, "", true)],
     logs: () => mirror("logs-badge"),
@@ -907,6 +918,7 @@ async function syncRequestsBadge() {
       start: lastSeenReqTs,
       limit: 1,
       view: 'list',
+      summary: '0',
     });
     // 等待期间进了请求日志页：这次结果已过期，别拿旧数把刚清掉的角标又点亮
     if (currentPage === 'requests') return;
@@ -931,7 +943,7 @@ async function syncRunningRequests() {
   if (currentPage === 'requests') return;
   runningQueryBusy = true;
   try {
-    const result = await api.getStatsRequests({ status: 'running', limit: 1, view: 'list' });
+    const result = await api.getStatsRequests({ status: 'running', limit: 1, view: 'list', summary: '0' });
     runningRequests = Number(result?.matched) || 0;
   } catch {
     return; // 保持上一次的显示：查询偶尔失败不该反过来抹掉已有提示
@@ -951,12 +963,14 @@ setInterval(() => {
 
 /** 最近一次检查结果。存下来是为了换页时能重画提示（检查本身只在启动与手动触发时跑） */
 let lastUpdateInfo = null;
+let lastClientUpdateInfo = null;
 /**
  * 已经看过提示的版本号。看过一次就没必要每次换页再闪一遍 ——
  * 与日志未读徽标的处理同一个取向（不打扰）。存版本号而不是布尔值：
  * 之后又发了更新的版本，提示该重新出现。
  */
 let seenUpdateVersion = '';
+let seenClientUpdateVersion = '';
 
 /** 当前可更新插件总数（社区 WASM + Magpie 脚本 + 定时任务三类汇总；0 = 无可用更新） */
 let pluginUpdateCount = 0;
@@ -1031,7 +1045,9 @@ function applyPluginsSnapshot(data) {
     if (typeof data?.revision === 'string' && data.revision) lastPluginsRev = data.revision;
     return;
   }
-  if (typeof data.revision === 'string' && data.revision) lastPluginsRev = data.revision;
+  if ((!data.scope || data.scope === 'badge') && typeof data.revision === 'string' && data.revision) {
+    lastPluginsRev = data.revision;
+  }
   if (typeof data.catalog?.checked === 'boolean') pluginsChecked = data.catalog.checked;
   const count = countPluginUpdates(data);
   if (count !== null) updatePluginsBadge(count);
@@ -1064,20 +1080,42 @@ function syncUpdateBadge() {
   if (!badge) return;
   const info = lastUpdateInfo;
   const latest = String(info?.latestVersion || '').trim();
+  const clientInfo = lastClientUpdateInfo;
+  const clientLatest = String(clientInfo?.latestVersion || '').trim();
   // 进设置页即视为「已看到」：结果与更新日志就在那个面板里
-  if (currentPage === 'settings') seenUpdateVersion = latest;
-  if (info?.hasUpdate !== true || !latest || latest === seenUpdateVersion) {
+  if (currentPage === 'settings') {
+    seenUpdateVersion = latest;
+    seenClientUpdateVersion = clientLatest;
+  }
+  const serverHas = info?.hasUpdate === true && !!latest && latest !== seenUpdateVersion;
+  const clientHas = clientInfo?.hasUpdate === true && !!clientLatest && clientLatest !== seenClientUpdateVersion;
+  if (!serverHas && !clientHas) {
     badge.style.display = 'none';
     return;
   }
   // 只放一个「新」字而不是数字：这里没有「未读条数」的含义，
   // 写成数字容易被误会成还有多少个版本可以更新
   badge.textContent = wbI18n.t('新');
-  badge.title = wbI18n.t('发现新版本 {latest}（当前 {current}），点开「设置 - 软件更新」可查看更新日志并下载', {
-    latest,
-    current: info.currentVersion || wbI18n.t('未知'),
-  });
+  if (clientHas && serverHas) {
+    badge.title = wbI18n.t('桌面客户端与远端服务端均有新版本，点开「设置 - 关于与更新」可查看并更新');
+  } else if (clientHas) {
+    badge.title = wbI18n.t('桌面客户端发现新版本 {latest}（当前 {current}），点开「设置 - 关于与更新」可下载更新', {
+      latest: clientLatest,
+      current: clientInfo.currentVersion || wbI18n.t('未知'),
+    });
+  } else {
+    badge.title = wbI18n.t('发现新版本 {latest}（当前 {current}），点开「设置 - 软件更新」可查看更新日志并下载', {
+      latest,
+      current: info.currentVersion || wbI18n.t('未知'),
+    });
+  }
   badge.style.display = '';
+}
+
+/** 远端模式下桌面客户端独立检查更新的徽标同步入口 */
+function updateClientUpdateBadge(info) {
+  lastClientUpdateInfo = info || null;
+  syncUpdateBadge();
 }
 
 /** 检查更新结束后由软件更新面板调用（result 为 null 表示检查失败） */
@@ -1169,25 +1207,69 @@ function releaseBusy() {
   busy = false;
 }
 
+function stripAccountSidecars(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+  const {
+    accountFeatures: _af,
+    providerIcons: _pi,
+    providerIconsRev: _pir,
+    providerIconsUnchanged: _piu,
+    desktopLaunch: _dl,
+    desktopLaunchHost: _dlh,
+    ...rest
+  } = snapshot;
+  return rest;
+}
+
 function applyAccounts(next, redraw = true) {
   if (!next || !Array.isArray(next.accounts)) return false;
   const previous = state?.accounts;
+  const cleanNext = stripAccountSidecars(next);
+  let sidecarChanged = false;
+  let iconsChanged = false;
+  const nextSidecars = {};
+  for (const key of ['accountFeatures', 'desktopLaunch', 'desktopLaunchHost']) {
+    if (Object.prototype.hasOwnProperty.call(next, key)) {
+      nextSidecars[key] = next[key];
+      if (state?.[key] !== next[key] && JSON.stringify(state?.[key]) !== JSON.stringify(next[key])) {
+        sidecarChanged = true;
+      }
+    }
+  }
+  if (typeof next.providerIconsRev === 'string' && next.providerIconsRev) {
+    nextSidecars.providerIconsRev = next.providerIconsRev;
+    if (state?.providerIconsRev !== next.providerIconsRev) sidecarChanged = true;
+  }
+  if (next.providerIconsUnchanged !== true && Object.prototype.hasOwnProperty.call(next, 'providerIcons')) {
+    nextSidecars.providerIcons = next.providerIcons;
+    if (state?.providerIcons !== next.providerIcons
+      && JSON.stringify(state?.providerIcons) !== JSON.stringify(next.providerIcons)) {
+      sidecarChanged = true;
+      iconsChanged = true;
+    }
+  }
   const compare = snapshot => {
     if (!snapshot) return '';
-    const { sorting, ...fields } = snapshot;
+    const { sorting, ...fields } = stripAccountSidecars(snapshot);
     const { updatedAt: _updatedAt, ...order } = sorting || {};
     return JSON.stringify({ ...fields, sorting: order });
   };
-  if (compare(previous) === compare(next)) return false;
+  const accountsUnchanged = compare(previous) === compare(cleanNext);
+  if (accountsUnchanged && !sidecarChanged) return false;
+  if (accountsUnchanged) {
+    state = { ...state, ...nextSidecars };
+    if (iconsChanged) {
+      window.wbCheckin?.invalidate?.();
+      publishRefreshStatus({});
+    }
+    return true;
+  }
   const saved = new Map((previous?.accounts || []).map(account => [account.id, account]));
-  const accounts = next.accounts.map(account => {
+  const accounts = cleanNext.accounts.map(account => {
     const old = saved.get(account.id);
     return old && JSON.stringify(old) === JSON.stringify(account) ? old : account;
   });
-  state = { ...state, accounts: { ...next, accounts } };
-  for (const key of ['accountFeatures', 'providerIcons', 'desktopLaunch']) {
-    if (Object.prototype.hasOwnProperty.call(next, key)) state[key] = next[key];
-  }
+  state = { ...state, ...nextSidecars, accounts: { ...cleanNext, accounts } };
   window.wbAccountsView?.refreshCaches(new Set(accounts.map(account => account.id)));
   window.wbCheckin?.invalidate?.();
   if (redraw) {
@@ -1210,19 +1292,26 @@ function refresh({ force = true } = {}) {
     do {
       completed = refreshRequested;
       try {
-        const next = await api.getState();
-        if (!next || typeof next !== 'object' || !Array.isArray(next.accounts?.accounts)) {
+        const cachedIconsRev = state?.providerIcons && typeof state?.providerIconsRev === 'string' && state.providerIconsRev
+          ? state.providerIconsRev
+          : '';
+        const rawNext = await api.getState(cachedIconsRev ? { iconsRev: cachedIconsRev } : undefined);
+        if (!rawNext || typeof rawNext !== 'object' || !Array.isArray(rawNext.accounts?.accounts)) {
           throw new Error(wbI18n.t('账号列表响应异常'));
         }
         if (completed !== refreshRequested) continue;
         const previousState = state;
+        const next = rawNext.providerIconsUnchanged === true && previousState?.providerIcons
+          ? { ...rawNext, providerIcons: previousState.providerIcons }
+          : rawNext;
         const previousAccounts = state?.accounts;
         applyAccounts(next.accounts, false);
         const accounts = state.accounts;
         state = { ...next, accounts };
         if (previousState && (previousState.pluginStartup !== next.pluginStartup
           && JSON.stringify(previousState.pluginStartup) !== JSON.stringify(next.pluginStartup)
-          || JSON.stringify(previousState.providerIcons) !== JSON.stringify(next.providerIcons))) {
+          || previousState.providerIcons !== next.providerIcons
+          && JSON.stringify(previousState.providerIcons) !== JSON.stringify(next.providerIcons))) {
           window.wbCheckin?.invalidate?.();
         }
         stateError = '';
@@ -1383,6 +1472,7 @@ window.wbApp = {
   syncLogsBadge,
   // 软件更新面板在每次检查结束后回调它，把「有新版本」翻译成导航上的提示
   updateUpdateBadge,
+  updateClientUpdateBadge,
   // 显示偏好（设置页「显示」分类的两个入口）：主题与缩放都只有这一处实现，
   // 设置页改完调这里，再靠 'wb:theme' / 'wb:zoom' 事件跟随变化
   applyTheme,
@@ -1416,14 +1506,29 @@ window.wbApp = {
 // 第一个可见页。一个菜单都不剩时保持原值（那种情况下用户会看到侧边栏的提示语，
 // 页面本身仍是可用的，没必要再猜一个）。
 function restoredPage() {
+  if (api?.target) return 'settings';
   const saved = localStorage.getItem(PAGE_KEY) || 'overview';
-  const api = sidebarApi();
-  const layout = api?.readLayout?.();
-  if (!layout || !api) return saved;
-  if (api.isVisible(layout, saved)) return saved;
-  return api.firstVisibleKey(layout) || saved;
+  const sidebar = sidebarApi();
+  const layout = sidebar?.readLayout?.();
+  if (!layout || !sidebar) return saved;
+  if (sidebar.isVisible(layout, saved)) return saved;
+  return sidebar.firstVisibleKey(layout) || saved;
 }
 const initialPage = restoredPage();
+function notifyWindowReady() {
+  if (!api?.windowReady) return;
+  let sent = false;
+  const send = () => {
+    if (sent) return;
+    sent = true;
+    void api.windowReady()?.catch?.(() => {});
+  };
+  // 隐藏窗口在部分平台可能暂停 rAF，用 60ms 兜底确保首屏 DOM 与 React 岛提交后立刻显窗。
+  window.setTimeout(send, 60);
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => window.setTimeout(send, 0));
+  }
+}
 async function restoreInitialPage() {
   let checkUpdate = false;
   // 先处理托盘意图，避免轻量模式重建时恢复旧更新页、顺带启动遗留安装包。
@@ -1432,8 +1537,10 @@ async function restoreInitialPage() {
     catch (error) { console.warn('读取托盘更新请求失败:', error); }
   }
   showPage(checkUpdate ? 'settings' : initialPage, { persist: false, checkUpdate });
+  if (api.target && !checkUpdate) window.wbSettingsPanel?.showCategory?.('server');
   restorePortPanel();
   window.dispatchEvent(new Event('wb:app-ready'));
+  notifyWindowReady();
 }
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => { void restoreInitialPage(); }, { once: true });
@@ -1486,11 +1593,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // 数据结构升级：这次更新把数据存储换成了单个 SQLite 库，启动时后端只探测
   // 「还有没有旧文件没搬进库」，有待迁移就直接导入（**不弹窗** —— 升级没有
   // 选项也不能取消，弹窗只是多余的一道坎）。它关系到账号是否为空，保持尽早跑。
-  void window.wbUpgradePanel?.check?.();
+  if (!api.target) void window.wbUpgradePanel?.check?.();
   // 以下三项都不影响当前页首帧：更新徽标读的是后端缓存，插件页菜单晚半秒出现
   // 也不会挡住操作，侧边栏布局是跨设备同步。统一等首屏画完再做。
   afterFirstPaint(() => {
     void window.wbUpdatePanel?.syncFromCache?.();
+    if (api.target) void window.wbClientUpdatePanel?.syncOnStartup?.();
     // 插件申报的页面 → 侧边栏动态菜单。首帧侧边栏先按内置页画出来（不闪空白），
     // 拿到清单后再补上插件页（多一次重画）。
     void refreshPluginPages();

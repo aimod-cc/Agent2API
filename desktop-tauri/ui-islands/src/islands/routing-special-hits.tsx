@@ -44,7 +44,7 @@ export function RoutingSpecialHits({ kind, refreshToken, onOpenReplay }: {
       if (!alive || !visible()) return
       setLoading(true)
       try {
-        const result = await bridge().getRoutingReplays({ offset: 0, limit: WINDOW })
+        const result = await bridge().getRoutingReplays({ offset: 0, limit: WINDOW, includeCount: 0 })
         if (!alive || !isCurrent()) return
         if (result.available === false) throw new Error(t('请求记录数据库不可用'))
         setRows(result.entries.filter((entry): entry is ReplayRow => !('latest' in entry)))

@@ -31,7 +31,12 @@ fn same_target(def: &ClientDef, saved: &Profile, live: &Profile) -> bool {
     if def.id == "zed" && saved.protocol != live.protocol { return false; }
     if saved.native.source_id.is_empty() && (saved.protocol != live.protocol
         || saved.base_url.trim_end_matches('/') != live.base_url.trim_end_matches('/')) { return false; }
-    clients::native_id(saved) == live.native.source_id
+    let target = if def.id == "vscode-copilot" && saved.native.source_id.is_empty() {
+        saved.name.trim().to_string()
+    } else {
+        clients::native_id(saved)
+    };
+    target == live.native.source_id
 }
 
 fn same_content(def: &ClientDef, path: &Path, saved: &Profile, live: &Profile) -> bool {
@@ -55,7 +60,7 @@ pub fn list(def: &ClientDef, path: &Path, saved: &[Profile], live: &[Profile], w
     let mut used = HashSet::new();
     let mut ids = saved.iter().map(|profile| profile.id.clone()).collect::<HashSet<_>>();
     let mut normalized = live.to_vec();
-    for profile in &mut normalized { model_config::normalize(def, profile); }
+    for profile in &mut normalized { model_config::normalize_at(def, Some(path), profile); }
     let mut ordered = normalized.iter().collect::<Vec<_>>();
     ordered.sort_by_key(|profile| !profile.enabled);
     for current in ordered {
@@ -92,11 +97,12 @@ pub fn list(def: &ClientDef, path: &Path, saved: &[Profile], live: &[Profile], w
         let saved_ids = preferred.iter().map(|profile| profile.id.clone()).collect::<Vec<_>>();
         used.extend(saved_ids.iter().cloned());
         let editable = writable && native::editable(def, current);
-        let validation_error = if editable && !current.enabled { validate::profile(def, &profile).err() } else { None };
+        let validation_error = if editable && !current.enabled { validate::profile_at(def, Some(path), &profile).err() } else { None };
         result.push(Configuration {
             editable,
             deletable: writable,
             status: if def.toggle { if current.enabled { "enabled" } else { "disabled" } }
+                else if def.writable && !def.default_model && current.enabled { "enabled" }
                 else if def.default_model && current.enabled && current.default { "active" } else { "available" },
             profile,
             live_id: Some(current.id.clone()),
@@ -106,10 +112,10 @@ pub fn list(def: &ClientDef, path: &Path, saved: &[Profile], live: &[Profile], w
     }
     for saved in saved.iter().filter(|profile| !used.contains(&profile.id)) {
         let mut profile = saved.clone();
-        model_config::normalize(def, &mut profile);
+        model_config::normalize_at(def, Some(path), &mut profile);
         let editable = writable && (profile.native.source_id.is_empty() || native::editable(def, &profile));
         result.push(Configuration {
-            validation_error: validate::profile(def, &profile).err(),
+            validation_error: validate::profile_at(def, Some(path), &profile).err(),
             profile,
             live_id: None,
             saved_ids: vec![saved.id.clone()],

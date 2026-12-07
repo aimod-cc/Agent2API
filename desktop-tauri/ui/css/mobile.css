@@ -147,6 +147,8 @@
   .models-table td.cell-act,
   .models-table td.cell-key,
   .models-table td.cell-name,
+  .models-table td.cell-concurrency,
+  .models-table td.cell-usage,
   .models-table td.cell-time { grid-column: 1 / -1; }
   .acct-table td:has(button),
   .models-table td:has(button) { grid-column: 1 / -1; }
@@ -260,6 +262,7 @@
   .req-row > .req-none,
   .req-row > span:empty { display: none; }
   .req-row > .req-time,
+  .req-row > .req-process,
   .req-row > .req-status,
   .req-row > .req-source,
   .req-row > .req-target,
@@ -276,6 +279,12 @@
     flex-direction: row;
     align-items: center;
     text-align: left;
+  }
+  .req-row > .req-process > .req-proc-cell {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
   }
   .req-row .req-sub-indent { padding-left: 0; }
   .req-row > .req-error-cell { word-break: break-word; white-space: normal; }
@@ -317,6 +326,16 @@
 .settings-back-bar { display: none; }
 @media (max-width: 900px) {
   .settings-layout { flex-direction: column; gap: 0; }
+  .settings-rail {
+    width: auto;
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: 0;
+    overflow: hidden;
+  }
+  .settings-search-box {
+    padding: 10px 12px 8px;
+  }
   .settings-nav {
     width: auto;
     flex-direction: column;
@@ -347,10 +366,19 @@
     transform: rotate(45deg);
     flex: 0 0 auto;
   }
-  .settings-nav-item.active { background: transparent; color: var(--text); }
+  .settings-nav .settings-nav-item.active[data-active] { background: transparent; color: var(--text); }
   .settings-nav-item.active::after { border-color: var(--text-3); }
-  .settings-layout:not(.is-detail) .settings-panes { display: none; }
-  .settings-layout.is-detail .settings-nav { display: none; }
+  .settings-layout:not(.is-detail):not(.is-searching) .settings-panes { display: none; }
+  .settings-layout.is-searching:not(.is-detail) .settings-rail { flex: 0 0 auto; }
+  .settings-layout.is-searching:not(.is-detail) .settings-nav { display: none; }
+  .settings-layout.is-searching:not(.is-detail) .settings-panes {
+    display: block;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 12px 20px;
+  }
+  .settings-layout.is-detail .settings-rail { display: none; }
   .settings-layout.is-detail .settings-back-bar {
     display: flex;
     align-items: center;

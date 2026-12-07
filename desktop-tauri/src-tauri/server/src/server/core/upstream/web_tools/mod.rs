@@ -29,7 +29,11 @@ pub struct Profile {
 
 impl Profile {
     pub fn from_model(model: &Value) -> Option<Self> {
-        if crate::server::core::providers::images::model_is_image(model) {
+        if crate::server::core::providers::images::model_is_image(model)
+            || crate::server::core::providers::embeddings::model_is_embedding(model)
+            || crate::server::core::providers::rerank::model_is_rerank(model)
+            || crate::server::core::providers::decisions::model_is_decision(model)
+        {
             return None;
         }
         let profile: Self = serde_json::from_value(model.get("toolEmulation")?.clone()).ok()?;

@@ -8,14 +8,30 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
+  SearchInput,
   SegmentedControl,
 } from '@ui'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { t } from '../i18n'
+import { ModelsFetchCleanDialog, ModelsFetchCustomPanel, TrashGlyph, type ManagedModelEntry } from './models-fetch-custom'
 import { ModelsFetchError } from './models-fetch-error'
+import {
+  ACCOUNTLESS_REFRESH,
+  accountLabel,
+  errorMessage,
+  formatTime,
+  loadSavedSource,
+  managedModelsOf,
+  norm,
+  pendingProviders,
+  saveSavedSource,
+  shared,
+  sourceAccounts,
+  toast,
+  type Account,
+  type OpenOptions,
+  type Status,
+} from './models-fetch-shared'
 import { ModelsFetchTable, type RefreshItem, type Row } from './models-fetch-table'
 
 /**
@@ -60,214 +76,6 @@ import { ModelsFetchTable, type RefreshItem, type Row } from './models-fetch-tab
  * 3. 「模型来源」的落盘记忆改成直接读同一个 localStorage 键，理由见 loadSavedSource。
  */
 
-/* ─── 类型 ───────────────────────────────────── */
-
-/** 账号公开形态里本弹窗用到的字段（其余不关心） */
-type Account = {
-  id?: unknown; provider?: string; name?: string; nickname?: string; email?: string
-  nameCustom?: boolean
-  available?: boolean; enabled?: boolean; hasCredentials?: boolean
-}
-
-/** 内置家注册表里的一项（`wbProviders.all()`）；自定义家目录里的一项（`customList()`） */
-type ProviderMeta = { id?: string; label?: string }
-type CustomProvider = { id?: string; models?: Array<{ id?: unknown }> }
-
-type RefreshResponse = { results?: RefreshItem[]; refreshed?: unknown }
-
-/** open() 的入参（与旧实现逐字一致） */
-type OpenOptions = {
-  providerId: string
-  /** 由调用方判好：true = 自定义家 */
-  custom?: boolean
-  /** 展示名（标题用）；缺省回落 providerId */
-  name?: string
-  /** 打开弹窗后是否立即自动触发拉取（新建首个账号后自动拉取场景使用） */
-  autoFetch?: boolean
-  /** 自定义家：导入成功后回调；内置家：远程目录真落地后回调（各自重取自己的数） */
-  onDone?: () => void
-  onRefreshed?: () => void
-}
-
-/** 表体的四种屏态：还没拉过 / 拉取中 / 拉取失败 / 有结果 —— 用联合而不是几个布尔，是为了让
- *  「还没拉」与「拉失败」在类型上就分得开（两者界面文案不同）。 */
-type Status = 'idle' | 'loading' | 'error' | 'ready'
-
-/**
- * window 上由其它脚本 / 其它岛挂载的共享桥。刻意用「局部窄类型 + 转型读取」而不是 declare global
- * 往 Window 上加属性：这些桥是多个岛共用的，若每个岛各 declare 一份，接口合并会因同名属性类型
- * 不一致直接报 TS2717 —— 并行迁移时必然互相撞车。本文件只 declare 自己独占的
- * wbModelsFetchModal（见文件末尾）。
- */
-type SharedWindow = {
-  workbuddyDesktop?: {
-    /** POST /api/models/refresh：`{accounts, providers}` → `{results, refreshed, …}` */
-    refreshModels(payload: {
-      accounts: Record<string, string>; providers: string[]
-    }): Promise<RefreshResponse | null | undefined>
-  }
-  wbApp?: {
-    toast?: (message: string, kind?: 'err' | 'ok') => void
-    getState?: () => { accounts?: { accounts?: Account[] } } | null | undefined
-    refresh?: (options?: { force?: boolean }) => Promise<unknown>
-    formatTime?: (value: unknown) => string
-  }
-  /** 裸全局：app.js 的顶层函数声明，旧实现直接写 formatTime(...) */
-  formatTime?: (value: unknown) => string
-  wbProviders?: {
-    all?: () => ProviderMeta[] // 内置家清单（同步读主状态，只有内置家）
-    customList?: () => CustomProvider[] // 自定义家目录缓存（同步读）
-    /** 通用管理 API 调用（自定义家那条 POST /api/custom-providers/fetch-models 走它） */
-    customRequest?: (method: string, path: string, body?: unknown) => Promise<{ models?: unknown[] } | null | undefined>
-  }
-  wbModelsPanel?: {
-    load?: (options?: { force?: boolean }) => Promise<unknown> | unknown
-    /** 模型管理页左栏**实有清单**的家（本弹窗的刷新范围读它） */
-    builtinProviders?: () => string[]
-    /** 模型管理页已取到的内置提供商 `{id, label}`，作为主状态未及时轮询时的补充元数据 */
-    builtinProviderMetas?: () => ProviderMeta[]
-    /** 某家清单当前的拉取时刻（毫秒，0 = 未知 / 从未成功过） */
-    providerRefreshedAt?: (providerId: string) => number
-  }
-  wbModelsCustom?: { addModels?: (id: string, modelIds: string[]) => Promise<unknown> } // 批量登记
-  wbFilterMemory?: { save?: (key: string, patch: Record<string, string>) => void } // 只用它的 save
-  wbAccountsModel?: {
-    /** 家的特性表（emailAsName 的家用邮箱当展示名，见 accountLabel） */
-    providerFeatures?: (provider?: string) => { emailAsName?: boolean } | undefined
-    byPriorityOrder?: (a: Account, b: Account) => number // 账号页同一条优先级排序
-  }
-}
-
-function shared(): SharedWindow {
-  return window as unknown as SharedWindow
-}
-
-/* ─── 常量 ───────────────────────────────────── */
-
-/**
- * 目录刷新**不走账号维度**的家（与后端 `ProviderAdapter::refresh_uses_account` 的 false 集合同
- * 源）：Cline 的清单接口无鉴权、内容是全局的，「用哪个账号去拉」对它没有意义 —— 那一列显示为空
- * 占位，而不是给一个选了也一样的下拉。
- */
-const ACCOUNTLESS_REFRESH = new Set(['cline-free'])
-
-/** 「模型来源」的落盘键：`{providerId: accountId}`（见 loadSavedSource 的说明） */
-const SOURCE_KEY = 'workbuddy-desktop-fetch-model-source'
-
-/* ─── 纯函数工具 ──────────────────────────────── */
-
-/** 判重口径：去空白 + 大小写不敏感（与后端及其它入口一致） */
-function norm(value: unknown): string {
-  return String(value ?? '').trim().toLowerCase()
-}
-
-/** 脚注 / toast 的统一出口：toast 几秒后就没了，脚注留一份 */
-function toast(message: string, kind?: 'err' | 'ok') {
-  shared().wbApp?.toast?.(message, kind)
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
-
-/** 时间戳 → 本地时间串（app.js 的 formatTime：0 与非法值返回空串，调用处换占位符）。裸全局与
- *  wbApp.formatTime 是同源的两份，取得到哪个用哪个 —— 岛的模块体可能先于 app.js 执行，但真正
- *  取数的时刻一定在用户点开弹窗之后，两者都已就绪。 */
-function formatTime(value: number): string {
-  const fn = shared().formatTime ?? shared().wbApp?.formatTime
-  return String(fn?.(value) ?? '')
-}
-
-/** 主状态里的账号清单（与旧实现同一来源，不另拉接口） */
-function accounts(): Account[] {
-  return shared().wbApp?.getState?.()?.accounts?.accounts || []
-}
-
-/** 该家当前清单里的模型 id（读目录缓存；自定义家才有意义） */
-function managedIds(providerId: string): Set<string> {
-  const list = shared().wbProviders?.customList?.() || []
-  const models = list.find(item => item.id === providerId)?.models
-  return new Set((Array.isArray(models) ? models : []).map(model => norm(model?.id)).filter(Boolean))
-}
-
-/** 账号的展示名：与账号页同一分流（displayNameOf）—— 设过备注（nameCustom）
- *  恒用备注名；未打标维持旧口径：以邮箱报名字的家（Qoder / AutoClaw 国际版 /
- *  Accio）直接用邮箱，其余取昵称 / 名称 / 邮箱 / id。 */
-function accountLabel(account: Account): string {
-  if (account?.nameCustom === true && account?.name) return account.name
-  const email = String(account?.email || '').trim()
-  if (shared().wbAccountsModel?.providerFeatures?.(account?.provider)?.emailAsName && email) return email
-  const name = String(account?.nickname || account?.name || email || account?.id || '').trim()
-  return name || t('未命名账号')
-}
-
-/** 仅启用且凭证可用的账号参与目录范围与「模型来源」选择（与模型管理页左栏口径一致）。 */
-function isUsableAccount(account: Account): boolean {
-  return account?.enabled !== false && account?.available !== false && account?.hasCredentials !== false
-}
-
-/** 该家可用于拉取目录的账号（「模型来源」下拉的选项）；顺序沿用账号优先级。 */
-function sourceAccounts(providerId: string): Account[] {
-  if (ACCOUNTLESS_REFRESH.has(providerId)) return []
-  const order = shared().wbAccountsModel?.byPriorityOrder
-  const list = accounts().filter(account => (account?.provider || 'workbuddy') === providerId
-    && isUsableAccount(account))
-  return order ? list.sort(order) : list
-}
-
-/** 刷新范围包含模型页已有提供商和有启用可用账号的提供商。 */
-function scopeProviders(): string[] {
-  const ids = new Set(shared().wbModelsPanel?.builtinProviders?.() || [])
-  for (const account of accounts()) {
-    if (!isUsableAccount(account)) continue
-    ids.add(account?.provider || 'workbuddy')
-  }
-  return [...ids]
-}
-
-/** 待获取那一屏要列的家：优先沿用注册表顺序，并补入模型管理页已加载但主状态尚未同步的家
- *  （例如刚补全或启用插件后立即切到模型管理页）。 */
-function pendingProviders(): ProviderMeta[] {
-  const scoped = new Set(scopeProviders())
-  const known = shared().wbProviders?.all?.() || []
-  const extras = (shared().wbModelsPanel?.builtinProviderMetas?.() || [])
-    .filter(item => item?.id && !known.some(meta => meta?.id === item.id))
-  return [...known, ...extras].filter(item => scoped.has(item?.id ?? ''))
-}
-
-/**
- * 读「模型来源」的落盘记忆：`{providerId: accountId}` 的扁平对象。
- *
- * 为什么走 localStorage 而不是主状态：这是一份纯界面偏好（「用哪个账号去拉这家的目录」），不参与
- * 转发，后端没有它的位置；而「上次选的那条」要跨重启生效，只能落盘。
- *
- * 读法与旧实现有一处**刻意**差别：旧实现写的是 `wbFilterMemory.load(SOURCE_KEY, {})`，而那个
- * load 会把结果**按 defaults 的键收窄**（`for (const name of Object.keys(defaults))`）—— defaults
- * 是空对象时它永远返回 {}，落盘的记忆实际上从来没被读回来过（只有本次会话里改过的值在内存里有
- * 效）。这里直接读同一个键（形状就是 wbFilterMemory.save 写进去的那份），让「上次改的那条还在
- * 列表里就用它」真的成立。若要逐字保留旧行为，把函数体换成
- * `shared().wbFilterMemory?.load?.(SOURCE_KEY, {}) ?? {}`。
- */
-function loadSavedSource(): Record<string, string> {
-  try {
-    const raw: unknown = JSON.parse(localStorage.getItem(SOURCE_KEY) || '{}')
-    if (!raw || typeof raw !== 'object') return {}
-    const out: Record<string, string> = {}
-    // 非字符串 / 空串一律丢掉：存坏的值不该让下拉选中一个不存在的账号
-    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (typeof value === 'string' && value) out[key] = value
-    }
-    return out
-  } catch {
-    return {} // 存坏 / 存储不可用：记忆是锦上添花，不能挡弹窗打开
-  }
-}
-
-/** 落盘（合并写回，patch 覆盖存量 —— 与 wbFilterMemory.save 同一口径） */
-function saveSavedSource(patch: Record<string, string>) {
-  shared().wbFilterMemory?.save?.(SOURCE_KEY, patch)
-}
-
 /* ─── 弹窗本体 ───────────────────────────────── */
 
 /** 弹窗组件：`options` 是 open() 的入参，`onClose` 由命令式外壳提供 */
@@ -281,23 +89,26 @@ function ModelsFetchModal({ options, onClose }: { options: OpenOptions; onClose:
   const [errorText, setErrorText] = React.useState('')
   const [hint, setHint] = React.useState('')
   /**
-   * 在途状态（全刷 / 逐行 / 导入，三者互斥）：置真期间不许关窗，关掉会让「到底成没成」变成未知；
-   * 三种的按钮文案不同（前两种都是「获取中…」，导入是「导入中…」），所以记的是种类而不是一个布尔。
+   * 在途状态（全刷 / 逐行 / 导入 / 清理，四者互斥）：置真期间不许关窗，关掉会让「到底成没成」变成未知。
    */
-  const [busyKind, setBusyKind] = React.useState<'load' | 'import' | 'row' | null>(null)
+  const [busyKind, setBusyKind] = React.useState<'load' | 'import' | 'clean' | 'row' | null>(null)
   /** 逐行取数时**哪一家**在途（`busyKind === 'row'` 时有值）：那一行的按钮转「获取中…」 */
   const [busyRow, setBusyRow] = React.useState('')
   const busy = busyKind !== null
   const failed = status === 'error'
   /**
    * 本次会话是否**已经拉过**一次（打开时是 false）。弹窗打开**不自动拉取**，所以「拉过没有」
-   * 是一份真实状态：按钮文案（获取模型 / 重新获取）与自定义家的汇总行都读它。
+   * 是一份真实状态：按钮文案（获取模型 / 重新获取）与自定义家的状态区都读它。
    */
   const [fetched, setFetched] = React.useState(false)
   /** 自定义家：上游拉回来的模型 id（去重、保序、原样大小写） */
   const [upstream, setUpstream] = React.useState<string[]>([])
-  /** 自定义家：本地清单里已有的 id（小写集合，判「已添加」） */
-  const [managed, setManaged] = React.useState<ReadonlySet<string>>(() => new Set<string>())
+  /** 自定义家：本地清单里已有的模型（保留原始大小写及关联映射，用于判「已添加」与「已失效」） */
+  const [managedModels, setManagedModels] = React.useState<ManagedModelEntry[]>(() => (
+    custom ? managedModelsOf(providerId) : []
+  ))
+  /** 自定义家：待确认清理的失效模型（单条移除与一键清理共用同一确认框） */
+  const [cleanTargets, setCleanTargets] = React.useState<ManagedModelEntry[]>([])
   /** 自定义家：勾选中的 id（原样大小写，导入时按它提交） */
   const [picked, setPicked] = React.useState<ReadonlySet<string>>(() => new Set<string>())
   /** 内置家：逐家刷新结果（status === 'ready' 时的表体） */
@@ -364,17 +175,16 @@ function ModelsFetchModal({ options, onClose }: { options: OpenOptions; onClose:
     return [row.label, t(row.label), row.provider].some(text => String(text || '').toLowerCase().includes(needle))
   })
 
-  /**
-   * 汇总行（表格左端，旧实现 paintSummary 的文案与状态语义）：自定义家是「已选 N / 上游共
-   * M / 清单已有 K」，内置家是「N 家 · 未获取 U · 已获取 F」。
-   */
-  const summary = custom
-    // 还没拉过时三个计数都是 0，列出来只会让人以为「上游没有模型」——那与「还没拉」是两件事
-    ? fetched
-      ? t('已选 {picked} 个 · 上游共 {upstream} 个 · 清单已有 {managed} 个',
-        { picked: picked.size, upstream: upstream.length, managed: managed.size })
-      : t('尚未获取')
-    : intlSummary(rows)
+  const upstreamSet = React.useMemo(() => new Set(upstream.map(norm)), [upstream])
+  /** 仅在上游返回非空清单时判定本地缺失项为「已失效」，避免上游异常返回空列表误标 */
+  const staleModels = React.useMemo(
+    () => (custom && fetched && upstream.length > 0
+      ? managedModels.filter(item => !upstreamSet.has(norm(item.id)))
+      : []),
+    [custom, fetched, upstream.length, managedModels, upstreamSet],
+  )
+
+  const summary = custom ? '' : intlSummary(rows)
 
   /**
    * 内置家的表体行：未获取过模型的提供商自动排在最前面，方便用户一眼看到新加账号尚未获取模型的提供商；
@@ -497,9 +307,10 @@ function ModelsFetchModal({ options, onClose }: { options: OpenOptions; onClose:
             seen.add(key)
             return true
           })
-        const managedNow = managedIds(providerId)
+        const managedList = managedModelsOf(providerId)
+        const managedNow = new Set(managedList.map(item => norm(item.id)))
         setUpstream(ids)
-        setManaged(managedNow)
+        setManagedModels(managedList)
         // 默认勾选「未添加」的那些 —— 与 OmniProxy 同一默认值：用户点进来就是想补新的
         setPicked(new Set(ids.filter(id => !managedNow.has(norm(id)))))
         setFetched(true)
@@ -631,15 +442,56 @@ function ModelsFetchModal({ options, onClose }: { options: OpenOptions; onClose:
     }
   }
 
+  /** 清理失效模型（单条移除与一键清理共用）：提交后刷新本地快照与背景页面，但保留弹窗方便继续导入新模型 */
+  async function cleanStale(targets: ManagedModelEntry[]) {
+    if (!custom || busy || !targets.length) return
+    const ids = targets.map(item => item.id)
+    setBusyKind('clean')
+    setHint('')
+    try {
+      const customApi = shared().wbModelsCustom
+      let removed = 0
+      let removedMappings = 0
+      if (customApi?.removeModels) {
+        const res = await customApi.removeModels(providerId, ids) as { removed?: unknown; removedMappings?: unknown } | undefined
+        removed = Number(res?.removed) || 0
+        removedMappings = Number(res?.removedMappings) || 0
+      } else if (customApi?.removeModel) {
+        for (const id of ids) {
+          const res = await customApi.removeModel(providerId, id) as { removedMappings?: unknown } | undefined
+          removed += 1
+          removedMappings += Number(res?.removedMappings) || 0
+        }
+      } else {
+        throw new Error(t('自定义提供商模块未就绪'))
+      }
+      setManagedModels(managedModelsOf(providerId))
+      setCleanTargets([])
+      onDone?.()
+      toast(removed <= 0
+        ? t('所选失效模型已不在清单中')
+        : removedMappings > 0
+          ? t('✅ 已清理 {count} 个失效模型（同时移除 {mappings} 条关联映射）', { count: removed, mappings: removedMappings })
+          : t('✅ 已清理 {count} 个失效模型', { count: removed }))
+    } catch (error) {
+      const message = errorMessage(error)
+      toast(t('清理失败：{message}', { message }), 'err')
+      setHint(message)
+    } finally {
+      setBusyKind(null)
+    }
+  }
+
   /** 底部那颗（自定义家「取消」/ 内置家「完成」）：与 Esc 同一条收口，在途时不许关 */
   function handleCloseClick() {
-    if (!busy) onClose()
+    if (!busy && !cleanTargets.length) onClose()
   }
 
   /** 全选未添加：把上游里所有「不在本地清单」的 id 勾上（在已选之上追加，不清空） */
   function selectAllUnadded() {
+    const managedSet = new Set(managedModels.map(item => norm(item.id)))
     const next = new Set(picked)
-    for (const id of upstream) if (!managed.has(norm(id))) next.add(id)
+    for (const id of upstream) if (!managedSet.has(norm(id))) next.add(id)
     setPicked(next)
   }
 
@@ -675,35 +527,49 @@ function ModelsFetchModal({ options, onClose }: { options: OpenOptions; onClose:
   /* ─── 结构 ───────────────────────────────── */
 
   return (
-    <Dialog
-      open
-      onOpenChange={(next, eventDetails) => {
-        // 关闭请求（Esc / 点遮罩 / 右上角 ✕）全部汇到这里。在途时拒绝关闭：请求已经发出，关掉会让
-        // 「到底成没成」变成未知状态（旧实现的 close() 同样在 busy 时早退）。必须走
-        // eventDetails.cancel() —— 光「不更新 open prop」拦不住 Base UI 的 store。
-        if (next) return
-        if (busy) {
-          eventDetails.cancel()
-          return
-        }
-        onClose()
-      }}
-    >
-      {/* 宽度：内置家是宽表（旧 .modal-wide ≈ 920px），自定义家只有三列（旧
-          .modal-narrow ≈ 552px，与宽表区分开）；两侧各留 24px 与遮罩内边距对齐。
-          两档都在旧值上加宽 10%（920 → 1012 / 552 → 607）：七列那张表挤在 920px 里时
-          「说明」那格几乎每行都折行，宽一点能少折几行。 */}
-      <DialogContent className={failed ? 'w-[min(640px,calc(100vw-48px))]'
-        : custom ? 'w-[min(607px,calc(100vw-48px))]' : 'w-[min(1012px,calc(100vw-48px))]'}>
-        <DialogHeader>
-          <DialogTitle>{t('获取模型 — {name}', { name })}</DialogTitle>
-        </DialogHeader>
-        <DialogBody>
-          {failed ? <ModelsFetchError message={errorText} /> : (
-            <>
-              <div className='flex flex-wrap items-center gap-2.5'>
-                <span className='text-[11.5px] text-muted-foreground'>{summary}</span>
-                {!custom && (
+    <>
+      <Dialog
+        open
+        onOpenChange={(next, eventDetails) => {
+          if (next) return
+          if (busy || cleanTargets.length > 0) {
+            eventDetails.cancel()
+            return
+          }
+          onClose()
+        }}
+      >
+        <DialogContent className={failed
+          ? 'w-[min(640px,calc(100vw-48px))]'
+          : custom
+            ? 'h-[min(560px,calc(100vh-48px))] w-[min(680px,calc(100vw-48px))]'
+            : 'h-[min(600px,calc(100vh-48px))] w-[min(1012px,calc(100vw-48px))]'}>
+          <DialogHeader className='shrink-0'>
+            <DialogTitle>{t('获取模型 — {name}', { name })}</DialogTitle>
+          </DialogHeader>
+          <DialogBody className={failed ? undefined : 'min-h-0 flex-1 gap-3 overflow-hidden'}>
+            {failed ? <ModelsFetchError message={errorText} /> : custom ? (
+              <ModelsFetchCustomPanel
+                status={status}
+                fetched={fetched}
+                loading={busyKind === 'load'}
+                busy={busy}
+                keyword={keyword}
+                upstream={upstream}
+                managedModels={managedModels}
+                staleModels={staleModels}
+                picked={picked}
+                onKeywordChange={setKeyword}
+                onSelectAllUnadded={selectAllUnadded}
+                onClearPicked={() => setPicked(new Set())}
+                onFetch={() => { void load() }}
+                onPick={togglePicked}
+                onRequestClean={setCleanTargets}
+              />
+            ) : (
+              <>
+                <div className='flex shrink-0 flex-wrap items-center gap-2.5'>
+                  <span className='text-[11.5px] text-muted-foreground'>{summary}</span>
                   <SegmentedControl
                     options={[
                       { value: 'all', label: `${t('全部')} (${rows.length})` },
@@ -716,69 +582,74 @@ function ModelsFetchModal({ options, onClose }: { options: OpenOptions; onClose:
                     aria-label={t('按获取状态筛选')}
                     className='shrink-0'
                   />
-                )}
-                <InputGroup className='w-[200px] flex-none'>
-                  <InputGroupInput
-                    type='search'
-                    placeholder={custom ? t('搜索模型 ID…') : t('搜索提供商…')}
-                    autoComplete='off'
+                  <SearchInput
+                    className='w-[200px] flex-none'
+                    placeholder={t('搜索提供商…')}
                     value={keyword}
-                    onChange={event => setKeyword(event.currentTarget.value)}
+                    onValueChange={setKeyword}
                   />
-                  <InputGroupAddon aria-hidden='true'>⌕</InputGroupAddon>
-                </InputGroup>
-                <div className='mr-auto' />
-                {custom && (
-                  <>
-                    <Button variant='ghost' size='sm' onClick={selectAllUnadded}>{t('全选未添加')}</Button>
-                    <Button variant='ghost' size='sm' onClick={() => setPicked(new Set())}>{t('清空')}</Button>
-                  </>
-                )}
-                {!custom && unfetchedRows.length > 0 && unfetchedRows.length < rows.length && (
-                  <Button
-                    variant='default'
-                    size='sm'
-                    disabled={busy}
-                    title={t('只获取尚未同步过模型目录的提供商')}
-                    onClick={() => { void load(unfetchedRows.map(row => row.provider)) }}
-                  >
-                    {busyKind === 'load' ? t('获取中…') : t('获取未同步 ({n})', { n: unfetchedRows.length })}
+                  <div className='mr-auto' />
+                  {unfetchedRows.length > 0 && unfetchedRows.length < rows.length && (
+                    <Button
+                      variant='default'
+                      size='sm'
+                      disabled={busy}
+                      title={t('只获取尚未同步过模型目录的提供商')}
+                      onClick={() => { void load(unfetchedRows.map(row => row.provider)) }}
+                    >
+                      {busyKind === 'load' ? t('获取中…') : t('获取未同步 ({n})', { n: unfetchedRows.length })}
+                    </Button>
+                  )}
+                  <Button variant={(unfetchedRows.length > 0 && unfetchedRows.length < rows.length) ? 'outline' : 'default'} size='sm'
+                    title={t('刷新全部提供商（逐家请求上游）')}
+                    disabled={busy || !rows.length}
+                    onClick={() => { void load() }}>
+                    {busyKind === 'load' ? t('获取中…') : fetched ? t('重新获取') : (unfetchedRows.length > 0 && unfetchedRows.length < rows.length ? t('全部获取') : t('获取模型'))}
                   </Button>
-                )}
-                <Button variant={(!custom && unfetchedRows.length > 0 && unfetchedRows.length < rows.length) ? 'outline' : 'default'} size='sm'
-                  title={custom ? t('从该提供商上游获取模型清单') : t('刷新全部提供商（逐家请求上游）')}
-                  disabled={busy || (!custom && !rows.length)}
-                  onClick={() => { void load() }}>
-                  {busyKind === 'load' ? t('获取中…') : fetched ? t('重新获取') : (!custom && unfetchedRows.length > 0 && unfetchedRows.length < rows.length ? t('全部获取') : t('获取模型'))}
-                </Button>
-              </div>
-              <ModelsFetchTable custom={custom} status={status} rows={custom ? rows : filteredRows}
-                upstream={upstream} managed={managed} picked={picked} keyword={keyword}
-                busy={busy} busyRow={busyRow} onPick={togglePicked}
-                onFetchRow={row => { void loadRow(row) }} sourceCell={sourceCell} formatTime={formatTime}
-                refreshedAt={refreshedAtOf} />
-            </>
-          )}
-        </DialogBody>
-        <DialogFooter>
-          {!failed && hint && (
-            <span className='min-w-0 text-[11.5px] text-muted-foreground [overflow-wrap:anywhere]'>{hint}</span>
-          )}
-          <div className='mr-auto' />
-          <Button variant='outline' onClick={handleCloseClick} disabled={busy}>
-            {failed ? t('关闭') : custom ? t('取消') : t('完成')}
-          </Button>
-          {failed ? (
-            <Button variant='default' disabled={busy} onClick={() => { void load() }}>{t('重试')}</Button>
-          ) : custom && (
-            <Button variant='default' disabled={!picked.size || busy} onClick={() => { void importPicked() }}>
-              {busyKind === 'import' ? t('导入中…')
-                : picked.size ? t('导入选中的 {n} 个模型', { n: picked.size }) : t('导入')}
+                </div>
+                <ModelsFetchTable status={status} rows={filteredRows}
+                  keyword={keyword} busy={busy} busyRow={busyRow}
+                  onFetchRow={row => { void loadRow(row) }} sourceCell={sourceCell} formatTime={formatTime}
+                  refreshedAt={refreshedAtOf} />
+              </>
+            )}
+          </DialogBody>
+          <DialogFooter className='shrink-0'>
+            {custom && !failed && fetched && staleModels.length > 0 && (
+              <Button variant='destructive' disabled={busy} onClick={() => setCleanTargets(staleModels)}>
+                <TrashGlyph />
+                {t('一键清理失效 ({n})', { n: staleModels.length })}
+              </Button>
+            )}
+            {!failed && hint && (
+              <span className='min-w-0 truncate text-[11.5px] text-muted-foreground' title={hint}>{hint}</span>
+            )}
+            <div className='mr-auto' />
+            <Button variant='outline' onClick={handleCloseClick} disabled={busy}>
+              {failed ? t('关闭') : custom ? t('取消') : t('完成')}
             </Button>
-          )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+            {failed ? (
+              <Button variant='default' disabled={busy} onClick={() => { void load() }}>{t('重试')}</Button>
+            ) : custom && (
+              <Button variant='default' disabled={!picked.size || busy} onClick={() => { void importPicked() }}>
+                {busyKind === 'import' ? t('导入中…')
+                  : picked.size ? t('导入选中的 {n} 个模型', { n: picked.size }) : t('导入')}
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {custom && (
+        <ModelsFetchCleanDialog
+          providerName={name}
+          targets={cleanTargets}
+          busy={busyKind === 'clean'}
+          onCancel={() => setCleanTargets([])}
+          onConfirm={() => { void cleanStale(cleanTargets) }}
+        />
+      )}
+    </>
   )
 }
 

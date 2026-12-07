@@ -1,5 +1,6 @@
 ﻿import { apiCall } from './client'
 import { locale } from './i18n'
+import type { UsageQueryRow } from '../../../ui-shared/usage-query-state'
 
 /* ─── 会话与账号 ─────────────────────────────────────────── */
 
@@ -50,6 +51,8 @@ export type Account = {
   rateLimits?: Record<string, RateLimitInfo>
   routingCooldowns?: Record<string, RateLimitInfo>
   providerCooldown?: RateLimitInfo
+  breakerUntil?: number
+  breakerFailures?: number
   upstreamCooldownUntil?: number | null
   upstreamBlockedReason?: string
   claimPlans?: Record<string, unknown>
@@ -154,12 +157,10 @@ export function clearAccountRateLimits(
 
 /* ─── 账号余额与额度 ─────────────────────────────────────── */
 
-export type UsageRow = {
-  id?: string
+/** 服务端把余额读数放在 `usage` 里；保留少量旧字段兼容老快照。 */
+export type UsageRow = UsageQueryRow & {
   provider?: string
-  name?: string
   ok?: boolean
-  error?: string | null
   summary?: string | null
   balance?: string | number | null
   remaining?: string | number | null
@@ -175,7 +176,6 @@ export type UsageRow = {
     remaining?: string | number | null
     unit?: string | null
   }>
-  [key: string]: unknown
 }
 
 export type UsageSnapshot = {
@@ -255,6 +255,13 @@ export type DynamicLoginMethod = {
   prompts?: DynamicLoginField[]
   fields?: DynamicLoginField[]
   inputs?: DynamicLoginField[]
+  dynamicPrompts?: boolean
+  file?: {
+    field: string
+    accept: string
+    maxBytes: number
+    binary: boolean
+  }
   sms?: SmsConfig
 }
 
@@ -397,7 +404,19 @@ export function createAccountDirect(input: {
   methodIndex: number
   name?: string
   inputs: Record<string, string>
-}): Promise<{ account?: { id?: string; provider?: string }; warning?: string }> {
+  authFileContent?: string
+  authFileB64?: string
+  authFileName?: string
+  bundlePassword?: string
+}): Promise<{
+  account?: { id?: string; provider?: string }
+  warning?: string
+  batch?: boolean
+  added?: number
+  updated?: number
+  skipped?: number
+  failed?: number
+}> {
   return apiCall('/api/accounts', { method: 'POST', body: input })
 }
 
@@ -526,6 +545,9 @@ export type ManageModel = {
   aliases?: string[]
   supports_image_generation?: boolean
   supports_image_editing?: boolean
+  supports_embeddings?: boolean
+  supports_rerank?: boolean
+  supports_decisions?: boolean
   toolCallingMode?: string | null
   reasoningLevels?: string[] | null
   pricing?: import('./pricing').ModelPricingInfo | null
@@ -604,7 +626,7 @@ export function testModelOnline(
     model: string
     account_id?: string
     prompt?: string
-    protocol?: 'chat_completions' | 'responses' | 'anthropic'
+    protocol?: 'chat_completions' | 'responses' | 'anthropic' | 'gemini' | 'embeddings' | 'rerank' | 'decisions' | 'systemone'
   },
   signal?: AbortSignal,
 ): Promise<ModelTestResponse> {
@@ -697,6 +719,8 @@ export type GatewayKey = {
   createdAt?: number
   allowedProviders?: string[]
   allowedModels?: string[]
+  maxConcurrent?: number | null
+  inFlight?: number
   usageLimit?: KeyUsageLimit | null
   usage?: KeyUsageSnapshot | null
 }
@@ -717,6 +741,7 @@ export function createKey(payload: {
   key?: string
   allowedProviders: string[]
   allowedModels: string[]
+  maxConcurrent?: number | null
   usageLimit?: KeyUsageLimit | null
 }): Promise<KeysPayload & { created?: GatewayKey }> {
   return apiCall('/api/keys', { method: 'POST', body: payload })
@@ -729,6 +754,7 @@ export function updateKey(
     enabled?: boolean
     allowedProviders?: string[]
     allowedModels?: string[]
+    maxConcurrent?: number | null
     usageLimit?: KeyUsageLimit | null
   },
 ): Promise<KeysPayload> {
@@ -788,7 +814,7 @@ export function fetchCustomProviders(signal?: AbortSignal): Promise<{ providers?
 
 export type AccountStatusFilter = 'all' | 'enabled' | 'disabled' | 'limited' | 'relogin' | 'expired'
 export type AccountExpiryFilter = 'all' | 'soon' | 'expired' | 'longlived'
-export type AccountUsageFilter = 'all' | 'has' | 'unqueried' | 'failed'
+export type AccountUsageFilter = 'all' | 'has' | 'verification' | 'unqueried' | 'failed'
 
 export type AccountQueryFilters = {
   q?: string
@@ -796,6 +822,8 @@ export type AccountQueryFilters = {
   providers?: string[]
   expiry?: AccountExpiryFilter
   usage?: AccountUsageFilter
+  offset?: number
+  pageSize?: number
 }
 
 export type AccountQueryCounts = {
@@ -821,6 +849,13 @@ export type AccountQueryResponse = {
   counts?: AccountQueryCounts
   groups?: AccountQueryGroup[]
   accounts: Account[]
+  providers?: Array<{ id?: string; label?: string }>
+  currentAccountId?: string | null
+  currentAccountIds?: Record<string, string | null>
+  total?: number
+  displayTotal?: number
+  offset?: number
+  pageSize?: number
   summary?: AccountListSummary
 }
 
@@ -828,9 +863,10 @@ export function queryAccounts(
   filters: AccountQueryFilters,
   signal?: AbortSignal,
 ): Promise<AccountQueryResponse> {
+  const { pageSize = 50, offset = 0, ...rest } = filters
   return apiCall<AccountQueryResponse>('/api/accounts/query', {
     method: 'POST',
-    body: { mobile: true, pageSize: 200, ...filters },
+    body: { mobile: true, pageSize, offset, ...rest },
     signal,
   })
 }

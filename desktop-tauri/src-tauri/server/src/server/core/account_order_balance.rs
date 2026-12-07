@@ -18,14 +18,13 @@ pub struct AccountSortBalance {
 impl AccountSortBalance {
     pub fn from_usage(usage: &Value) -> Self {
         let (remaining, unlimited) = usage_records::extract_remaining(usage);
-        let account_unit = usage.get("quotaSources").and_then(Value::as_array)
-            .into_iter().flatten().find(|source| source.get("id").and_then(Value::as_str) == Some("account"))
-            .and_then(|source| source.get("unit")).and_then(Value::as_str);
-        let unit = usage.get("unit").and_then(Value::as_str).map(str::trim).filter(|unit| !unit.is_empty())
-            .or_else(|| account_unit.map(str::trim).filter(|unit| !unit.is_empty()))
-            .unwrap_or_else(|| if usage.get("totalLeft").is_some() { "积分" } else { "" });
-        let unit = if unit.eq_ignore_ascii_case("credit") || unit.eq_ignore_ascii_case("credits") { "积分" } else { unit };
-        Self { remaining, unlimited, unit: unit.to_string() }
+        let raw_unit = usage_records::extract_unit(usage);
+        let unit = if raw_unit.eq_ignore_ascii_case("credit") || raw_unit.eq_ignore_ascii_case("credits") {
+            "积分".to_string()
+        } else {
+            raw_unit
+        };
+        Self { remaining, unlimited, unit }
     }
 
     pub fn comparable(&self) -> Option<f64> {

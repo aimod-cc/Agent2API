@@ -219,20 +219,30 @@ fn put_profile_blocking(state: ServerState, payload: Value) -> Response {
 
 pub async fn get_sticky(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
     let model = model_of(&params);
-    let now = crate::server::logging::now_ms();
-    let accounts = routing::accounts_of(&state.store().list_accounts());
-    let mut entries = state.upstream().route_sticky_sessions(model.as_deref(), now);
-    for entry in &mut entries {
-        let id = entry.get("accountId").and_then(Value::as_str).unwrap_or("").to_string();
-        let account = accounts.iter().find(|account| routing::account_id(account) == Some(&id));
-        if let Some(object) = entry.as_object_mut() {
-            object.insert("accountName".to_string(), Value::String(account.map(|account| routing::account_name(account, &id)).unwrap_or(id)));
-            let provider = account.map(routing::provider_of).unwrap_or("");
-            object.insert("provider".to_string(), Value::String(provider.to_string()));
-            object.insert("providerLabel".to_string(), Value::String(providers::label_of(provider)));
+    match tokio::task::spawn_blocking(move || {
+        let now = crate::server::logging::now_ms();
+        let snapshot = state.store().routing_snapshot();
+        let accounts_by_id: HashMap<&str, &Value> = snapshot
+            .public_accounts
+            .iter()
+            .filter_map(|account| routing::account_id(account).map(|id| (id, account.as_ref())))
+            .collect();
+        let mut entries = state.upstream().route_sticky_sessions(model.as_deref(), now);
+        for entry in &mut entries {
+            let id = entry.get("accountId").and_then(Value::as_str).unwrap_or("").to_string();
+            let account = accounts_by_id.get(id.as_str()).copied();
+            if let Some(object) = entry.as_object_mut() {
+                object.insert("accountName".to_string(), Value::String(account.map(|account| routing::account_name(account, &id)).unwrap_or(id)));
+                let provider = account.map(routing::provider_of).unwrap_or("");
+                object.insert("provider".to_string(), Value::String(provider.to_string()));
+                object.insert("providerLabel".to_string(), Value::String(providers::label_of(provider)));
+            }
         }
+        json!({ "entries": entries, "now": now, "sticky": config::routing_settings_for_model(model.as_deref().unwrap_or("")).sticky.as_str() })
+    }).await {
+        Ok(value) => ok_json(value),
+        Err(error) => errors::management_error(500, format!("读取会话粘滞失败: {error}")),
     }
-    ok_json(json!({ "entries": entries, "now": now, "sticky": config::routing_settings_for_model(model.as_deref().unwrap_or("")).sticky.as_str() }))
 }
 
 pub async fn clear_sticky(State(state): State<ServerState>, body: Bytes) -> Response {
@@ -262,9 +272,13 @@ pub async fn get_replays(State(state): State<ServerState>, Query(params): Query<
     let model = model_of(&params);
     let offset = params.get("offset").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
     let limit = params.get("limit").and_then(|value| value.parse::<usize>().ok()).unwrap_or(30);
+    let include_count = params
+        .get("includeCount")
+        .map(|value| !matches!(value.trim(), "0" | "false"))
+        .unwrap_or(true);
     let stats = state.request_stats();
     let status = params.get("status").cloned().unwrap_or_default();
-    match tokio::task::spawn_blocking(move || stats.routing_replays(model.as_deref(), offset, limit, &status)).await {
+    match tokio::task::spawn_blocking(move || stats.routing_replays(model.as_deref(), offset, limit, &status, include_count)).await {
         Ok(value) => ok_json(value),
         Err(error) => errors::management_error(500, format!("读取路由回放失败: {error}")),
     }

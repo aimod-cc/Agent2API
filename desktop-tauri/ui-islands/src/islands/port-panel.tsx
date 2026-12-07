@@ -1,3 +1,4 @@
+import { target, hasServerSettings, displayName, openServerSettings } from './desktop-connection'
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -94,7 +95,7 @@ function webOrigin(): string | null {
 
 /** 本次该展示的网关基址：web 模式信地址栏，桌面模式用壳侧上报的真实端口 */
 function gatewayBaseFor(port: number, current: string): string {
-  return webOrigin() ?? (port ? `http://127.0.0.1:${port}` : current)
+  return target()?.base ?? webOrigin() ?? (port ? `http://127.0.0.1:${port}` : current)
 }
 
 /**
@@ -122,6 +123,9 @@ type PortFailure = {
 
 /** `getBackendStatus` 的返回；null = 还没查过（不是「不正常」） */
 type BackendStatus = {
+  phase?: string
+  base?: string
+  detail?: string | null
   ready?: boolean
   port?: number
   portFromEnv?: boolean
@@ -259,15 +263,51 @@ function paintGatewayAddress(base: string): void {
 
 /** 防止并发重复请求（轮询与切页可能同时触发） */
 let syncing = false
+/** 远端模式下最近一次确认在线的时间戳：30 秒内免重复发 3 连探活 */
+const REMOTE_SYNC_FRESH_MS = 30_000
+let lastReadySyncAt = 0
+let connectionEventsBound = false
+
+function bindConnectionEvents(): void {
+  if (connectionEventsBound || typeof window === 'undefined') return
+  connectionEventsBound = true
+  window.addEventListener('wb:network-status', (event) => {
+    const detail = (event as CustomEvent<{ ok?: boolean }>).detail
+    if (detail?.ok === true && target() && snapshot.backend?.ready === true) {
+      lastReadySyncAt = Date.now()
+    }
+  })
+  window.addEventListener('wb:connection-offline-confirmed', (event) => {
+    const detail = (event as CustomEvent<{ reason?: string }>).detail
+    const current = getSnapshot()
+    const nextBackend: BackendStatus = {
+      ...(current.backend ?? {}),
+      ready: false,
+      phase: 'offline',
+      detail: detail?.reason || current.backend?.detail,
+    }
+    publish({ ...current, backend: nextBackend })
+    shared().wbApp?.renderTopbarStatus?.()
+  })
+}
 
 /**
  * 问一次壳侧后端状态并铺开：状态条、顶栏徽标、文档页地址都从这里更新。
  *
- * 端口可能被用户改（「更换端口」会重启应用），所以**不做一次性缓存**：
- * 每次 sync 都重新问一次，改完端口重启回来就能立刻显示新地址。
+ * 端口可能被用户改（「更换端口」会重启应用），所以本机模式不做长缓存；
+ * 远端模式下若 30 秒内已确认在线且未显式强制刷新，则跳过冗余探活以节省带宽。
  */
-async function sync(): Promise<void> {
+async function sync(options?: { force?: boolean }): Promise<void> {
+  bindConnectionEvents()
   if (syncing) return
+  if (
+    target()
+    && !options?.force
+    && snapshot.backend?.ready === true
+    && Date.now() - lastReadySyncAt < REMOTE_SYNC_FRESH_MS
+  ) {
+    return
+  }
   syncing = true
   try {
     const api = shared().workbuddyDesktop
@@ -275,6 +315,27 @@ async function sync(): Promise<void> {
     const status = await api.getBackendStatus()
     const port = Number(status?.port) || 0
     const current = getSnapshot()
+    if (status?.ready === true) {
+      lastReadySyncAt = Date.now()
+    }
+    // 已在线时单次探测返回异常（远端 offline 或本机单次健康检查超时）先交由 connection-status 静默复测确认，
+    // 避免偶发抖动或瞬时卡顿把顶栏和侧栏状态灯误切为红色断连。
+    const transientRemoteOffline =
+      Boolean(target())
+      && !options?.force
+      && current.backend?.ready === true
+      && status?.phase === 'offline'
+    const transientLocalMiss =
+      !target()
+      && !options?.force
+      && current.backend?.ready === true
+      && status?.ready === false
+      && !status?.failure
+      && status?.phase === 'ready'
+    if (transientRemoteOffline || transientLocalMiss) {
+      window.dispatchEvent(new CustomEvent('wb:backend-status', { detail: status }))
+      return
+    }
     const next: PortSnapshot = {
       // 就绪与否、失败原因都可能在这一刻变化；字段缺失按「没查过」处理
       backend: status ?? null,
@@ -284,6 +345,7 @@ async function sync(): Promise<void> {
     }
     if (next.gatewayBase !== current.gatewayBase) paintGatewayAddress(next.gatewayBase)
     publish(next)
+    window.dispatchEvent(new CustomEvent('wb:backend-status', { detail: next.backend }))
     shared().wbApp?.renderTopbarStatus?.()
   } catch (error) {
     // 壳侧命令不可用（浏览器直开调试）或调用失败：保持上一次的结果，不清空
@@ -352,12 +414,20 @@ function SidebarStatus({ container }: { container: HTMLElement }) {
   } else if (failure) {
     dotVariant = 'destructive'
     text = t('{label} · {port}', { label: failure.label || t('网关启动失败'), port })
+  } else if (backend?.phase === 'offline') {
+    dotVariant = 'destructive'
+    text = t('未连接 · {port}', { port })
   } else if (ready === false) {
     text = t('网关启动中… · {port}', { port })
   }
 
   /** 完整说明（可能上百字）只进 title 与弹窗：状态条只有一行 */
-  const title = failure
+  const selected = target()
+  if (selected) {
+    text = t('远端 · {name}', {name: displayName(selected)})
+    dotVariant = ready ? 'success' : backend?.phase === 'login' ? 'warning' : backend ? 'destructive' : 'muted'
+  } else if (hasServerSettings() && ready) { text = t('本机 · {port}', {port}) }
+  const title = selected ? `${text} · ${selected.base}` : failure
     ? failure.message ?? ''
     : ready === true
       ? t('本地网关正在监听 {url}，可直接调用 OpenAI 兼容接口', { url: gatewayBase })
@@ -375,7 +445,10 @@ function SidebarStatus({ container }: { container: HTMLElement }) {
    */
   React.useEffect(() => {
     const api = shared().workbuddyDesktop
-    const subscriptions = [api?.onBackendError?.(() => { void sync() }), api?.onBackendReady?.(() => { void sync() })]
+    const subscriptions = [
+      api?.onBackendError?.(() => { void sync({ force: true }) }),
+      api?.onBackendReady?.(() => { void sync({ force: true }) }),
+    ]
     return () => { for (const unsubscribe of subscriptions) if (typeof unsubscribe === 'function') unsubscribe() }
   }, [])
 
@@ -459,7 +532,7 @@ function SidebarStatus({ container }: { container: HTMLElement }) {
 
   return (
     <>
-      <div className='status-line'>
+      <div className='status-line' role={hasServerSettings() ? 'button' : undefined} tabIndex={hasServerSettings() ? 0 : undefined} onClick={hasServerSettings() ? openServerSettings : undefined} onKeyDown={e => { if(hasServerSettings() && (e.key === 'Enter' || e.key === ' ')) {e.preventDefault();openServerSettings()} }}>
         <StatusDot variant={dotVariant} pulse={ready === true} />
         <span className='txt'>{text}</span>
       </div>
@@ -695,6 +768,7 @@ function unmountPortModal(): void {
  * 重复点击先拆上一份（与 conc-dialog 同一手法）。
  */
 async function openPortModal(): Promise<void> {
+  if (target()) { openServerSettings(); return }
   let status = getSnapshot().backend
   if (!status) {
     status = (await shared().workbuddyDesktop?.getBackendStatus().catch(() => null)) ?? null
@@ -719,7 +793,8 @@ if (document.readyState === 'loading') {
   mountSidebarStatus()
 }
 
-window.wbPortPanel = { render, sync, portLabel, isReady, gatewayBase: () => snapshot.gatewayBase }
+bindConnectionEvents()
+window.wbPortPanel = { render, sync, portLabel, isReady, phase: () => snapshot.backend?.phase, gatewayBase: () => snapshot.gatewayBase }
 
 declare global {
   interface Window {
@@ -728,10 +803,11 @@ declare global {
       /** app.js 的 render() 转发：重画文档页地址与状态条，并异步补真实端口 */
       render(): void
       /** 问一次壳侧后端状态（首屏 / 切页 / 20 秒轮询都调它） */
-      sync(): Promise<void>
+      sync(options?: { force?: boolean }): Promise<void>
       /** 网关地址（不含协议），顶栏徽标用 */
       portLabel(): string
       /** 网关进程是否在监听，顶栏徽标用 */
+      phase(): string | undefined
       isReady(): boolean
       /**
        * 网关基址（含协议）。插件页的 iframe 用它拼绝对地址 —— 桌面端的页面

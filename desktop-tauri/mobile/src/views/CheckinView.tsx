@@ -47,6 +47,7 @@ const MODE_LABELS: Record<string, string> = {
   checkin: '签到',
   keepalive: '保活',
   claim: '领取',
+  full: '保活+领取',
   keepalive_claim: '保活+领取',
 }
 

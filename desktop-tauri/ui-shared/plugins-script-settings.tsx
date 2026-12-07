@@ -45,42 +45,51 @@ export function ScriptPluginSettings({ pack, recommended, disabled, error, initi
     more={<PluginDiagnosticsMenu onDiagnostics={diagnostics} t={t} />}
     settingsActions={<Button variant='destructive' size='sm' disabled={disabled} onClick={onRemove}>{t('卸载插件')}</Button>}
     settings={<>
-      <DialogSection>
-        <Label htmlFor={`${prefix}-enabled`} className='justify-between text-[12.5px] text-foreground'>
-          {t('启用')}<Switch id={`${prefix}-enabled`} checked={pack.enabled} disabled={disabled} onCheckedChange={onEnabled} />
-        </Label>
-        <PluginStartupSummary id={pack.id} status={startup} enabled={pack.enabled} running={pack.running} error={pack.error}
-          disabled={disabled} script onDiagnostics={diagnostics} t={t}
-          retry={async () => { await request('/api/plugins/scripts/change', { id: pack.id, action: 'reload' }); await refresh() }} />
-        <p className='m-0'>{t('更新或启停会等待共享宿主内的请求结束；账号数据始终由网关统一保存。')}</p>
-      </DialogSection>
-      <DialogSection>
-        <h3 className='m-0'>{t('版本')}</h3>
-        <p className='m-0 break-all font-mono'>{pack.name}</p>
-        <div className='flex flex-wrap items-center justify-between gap-3'>
-          <div className='text-[11.5px] text-muted-foreground'>
-            <span className='tabular-nums'>v{pack.version}</span>
-            {pack.installedAt ? <span> · {t('安装于 {time}', { time: new Date(pack.installedAt).toLocaleString() })}</span> : null}
-          </div>
-          <Button variant='outline' size='sm' disabled={disabled} onClick={onReinstall}>{t('更新／重装')}</Button>
+      {/* 合并运行状态与版本信息为统一的平面分组 */}
+      <div className='shrink-0 divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
+        <div className='flex flex-col gap-2 px-3.5 py-3'>
+          <Label htmlFor={`${prefix}-enabled`} className='justify-between text-[13px] font-semibold text-foreground'>
+            {t('启用')}<Switch id={`${prefix}-enabled`} checked={pack.enabled} disabled={disabled} onCheckedChange={onEnabled} />
+          </Label>
+          <PluginStartupSummary id={pack.id} status={startup} enabled={pack.enabled} running={pack.running} error={pack.error}
+            disabled={disabled} script onDiagnostics={diagnostics} t={t}
+            retry={async () => { await request('/api/plugins/scripts/change', { id: pack.id, action: 'reload' }); await refresh() }} />
+          <p className='m-0 text-[11.5px] leading-relaxed text-muted-foreground'>{t('更新或启停会等待共享宿主内的请求结束；账号数据始终由网关统一保存。')}</p>
         </div>
-        {pack.source?.kind === 'github' ? <p className='m-0 break-all'>
-          GitHub · {pack.source.repository} · {pack.source.ref || t('默认分支')} · <span className='font-mono'>{pack.source.commit.slice(0, 12)}</span>
-        </p> : null}
-        {pack.source?.kind === 'magpie' ? <p className='m-0 break-all'>{t('Magpie 社区分发源')} · SHA-512</p> : null}
-      </DialogSection>
+
+        <div className='flex flex-col gap-2 px-3.5 py-3'>
+          <div className='flex flex-wrap items-center justify-between gap-3'>
+            <div className='min-w-0 flex-1'>
+              <div className='flex flex-wrap items-center gap-2'>
+                <h3 className='m-0 text-[13px] font-semibold text-foreground'>{t('版本')}</h3>
+                <span className='text-[12px] text-muted-foreground tabular-nums'>v{pack.version}</span>
+              </div>
+              <div className='mt-0.5 break-all font-mono text-[11.5px] text-muted-foreground'>{pack.name}</div>
+            </div>
+            <Button variant='outline' size='sm' disabled={disabled} onClick={onReinstall}>{t('更新／重装')}</Button>
+          </div>
+          {pack.installedAt ? <div className='text-[11.5px] text-muted-foreground tabular-nums'>
+            {t('安装于 {time}', { time: new Date(pack.installedAt).toLocaleString() })}
+          </div> : null}
+          {pack.source?.kind === 'github' ? <p className='m-0 break-all text-[11.5px] text-muted-foreground'>
+            GitHub · {pack.source.repository} · {pack.source.ref || t('默认分支')} · <span className='font-mono'>{pack.source.commit.slice(0, 12)}</span>
+          </p> : null}
+          {pack.source?.kind === 'magpie' ? <p className='m-0 break-all text-[11.5px] text-muted-foreground'>{t('Magpie 社区分发源')} · SHA-512</p> : null}
+        </div>
+      </div>
+
       {showProviders ? <DialogSection>
         <h3 className='m-0 flex items-baseline justify-between gap-3'>
           <span>{t('提供商启停')}</span>
-          <span className='text-[11.5px] font-normal text-muted-foreground'>
+          <span className='text-[11.5px] font-normal text-muted-foreground tabular-nums'>
             {pack.providers.filter(provider => provider.enabled).length}/{pack.providers.length} {t('已启用')}
           </span>
         </h3>
         <p className='m-0'>{t('这个包提供的提供商（可单独停用某一家）')}</p>
         {pack.providers.length > 6 ? <Input type='search' value={search} placeholder={t('搜索提供商')} aria-label={t('搜索提供商')}
           onChange={event => setSearch(event.currentTarget.value)} /> : null}
-        <div className='max-h-[32vh] overflow-y-auto overscroll-contain'>
-          {providers.map(provider => <div key={provider.id} className='flex items-center justify-between gap-3 border-t border-hairline py-2 first:border-t-0'>
+        <div className='divide-y divide-hairline'>
+          {providers.map(provider => <div key={provider.id} className='flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0'>
             <Label htmlFor={`${prefix}-${provider.id}`} className='min-w-0 flex-1 flex-wrap text-[12.5px] text-foreground'>
               <span className='break-words'>{t(provider.label)}</span>
               {provider.enabled && !provider.loaded ? <Badge variant='secondary' shape='tag'>{pluginPhaseLabel(startup, t)}</Badge> : null}

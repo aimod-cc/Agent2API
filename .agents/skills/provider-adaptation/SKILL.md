@@ -117,9 +117,9 @@ Web 提供商在 `pack.json` 中声明 `provider_category: "web"`，否则默认
 当前宿主检查：
 
 1. `providers` 与 `entry` 都只能有一项，目标固定为 `wasm32-unknown-unknown`，跨平台使用同一包。
-2. `wasm.json` 的 ABI 与宿主一致，所需能力全部存在，依赖声明齐全；`memory_mib` 合法范围以 `manifest.rs` 为准（默认 `128`，宿主运行期会为普通调用保底 128 MiB、为对话调用兜底抬高至 256 MiB，避免大正文在实例内触发内存溢出）。
+2. `wasm.json` 的 ABI 与宿主一致，所需能力全部存在，依赖声明齐全；`memory_mib` 合法范围以 `manifest.rs` 为准（默认 `128`，宿主运行期会为普通调用保底 128 MiB、为对话调用兜底抬高至 256 MiB，并按入站消息体积放大〔每 1 MiB 消息 8 MiB，封顶 1 GiB〕，避免大正文在实例内触发内存溢出）。
 3. `init` 返回**单元素提供商数组**，id 与包清单一致。
-4. 模块只允许导入 `agent2api.call` / `agent2api.read`，导出 `memory`、`a2a_abi_version`、`a2a_alloc`、`a2a_call`。
+4. 模块只允许导入 `agent2api.call` / `agent2api.read`，导出 `memory`、`a2a_abi_version`、`a2a_alloc`、`a2a_call`；新版 SDK 另导出 `a2a_message_limit` 上报单条消息上限（128 MiB），没有该导出的旧插件仍按 16 MiB 运行。插件自有的传输护栏引用 `agent2api_wasm_sdk::MAX_MESSAGE`，不写死数值。
 5. 不能携带可执行网页；`pack.json.ui` 必须为空 / 缺省，**包内连 `ui/` 目录也不允许**。
 
 ABI、资源上限与能力清单以 `manifest.rs`、`runtime.rs`、`resources.rs` 和宿主摘要为准，不把当前数值复制成永久常量。不要使用 WASI、wasm-bindgen 浏览器导入、任意文件 / 进程 / 环境变量接口，也不直接把原生依赖树搬过来。

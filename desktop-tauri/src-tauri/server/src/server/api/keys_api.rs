@@ -47,14 +47,17 @@ fn entry_json(
     entry: &api_keys::ApiKeyEntry,
     bounds: key_usage::PeriodBounds,
     snapshots: &std::collections::HashMap<String, key_usage::KeyUsageSnapshot>,
+    in_flight: &std::collections::HashMap<String, i64>,
 ) -> Value {
     let mut item = entry.public_json();
     let usage = snapshots
         .get(&entry.id)
         .map(|snap| snap.to_json(entry.usage_limit.as_ref()))
         .unwrap_or_else(|| key_usage::KeyUsageSnapshot::empty(bounds).to_json(entry.usage_limit.as_ref()));
+    let active_in_flight = in_flight.get(&entry.id).copied().unwrap_or(0).max(0);
     if let Some(map) = item.as_object_mut() {
         map.insert("usage".to_string(), usage);
+        map.insert("inFlight".to_string(), json!(active_in_flight));
     }
     item
 }
@@ -64,9 +67,10 @@ fn list_json(state: &ServerState) -> Value {
     let usable_key_count = entries.iter().filter(|entry| entry.is_usable()).count()
         + usize::from(crate::server::config::parse::env_api_key_value().is_some());
     let (bounds, snapshots) = key_usage::snapshots_all();
+    let in_flight = key_usage::in_flight_all();
     let keys: Vec<Value> = entries
         .iter()
-        .map(|entry| entry_json(entry, bounds, &snapshots))
+        .map(|entry| entry_json(entry, bounds, &snapshots, &in_flight))
         .collect();
     // 可用提供商多选的候选：**注册表 + 已建的自定义家**（加一家内置 provider 时
     // 这里自动多一项，前端零改动）。带上 count 让界面能显示「这家有几个账号」——
@@ -79,12 +83,11 @@ fn list_json(state: &ServerState) -> Value {
     // 让前端自己并也不行：它得另拉一次 `/api/custom-providers` 再处理两份数据的
     // 时序，而注册表那半它本来就拿不到（见模块头「不必维护第二份事实」）。
     //
-    // 计数取自账号快照（一次读盘，与 `/api/session` 的 providers 摘要同源口径）；
-    // 这里只为展示，不做任何判定，所以直接按 provider 字段数一遍即可。两张表共用
-    // 同一个闭包，所以自定义家与内置家的 count 是同一口径。
-    let accounts = crate::server::core::routing::accounts_of(&state.store().list_accounts());
+    // 计数直接复用账号内存增量快照，避免每次打开「网关 Key」页都重算全量账号公开视图。
+    let snapshot = state.store().routing_snapshot();
     let count_accounts = |id: &str| {
-        accounts
+        snapshot
+            .public_accounts
             .iter()
             .filter(|account| crate::server::core::routing::provider_of(account).eq_ignore_ascii_case(id))
             .count()
@@ -92,7 +95,8 @@ fn list_json(state: &ServerState) -> Value {
     // 库里实际出现过的 provider id（去重）：`summary_json` 用它补插件卸载后
     // 的残留家。漏了这一步，已存 Key 的 `allowedProviders` 里那些 id 会因为
     // 不在候选表里而被 `pickedFromOptions` 静默丢掉（保存一次就丢一项）。
-    let mut account_providers: Vec<String> = accounts
+    let mut account_providers: Vec<String> = snapshot
+        .public_accounts
         .iter()
         .map(|account| crate::server::core::routing::provider_of(account).to_string())
         .collect();
@@ -227,9 +231,37 @@ fn parse_usage_limit(
         .map_err(|message| errors::management_error(400, message))
 }
 
+/// 从请求体里读取 `maxConcurrent`（三态：键缺失 → `Ok(None)` 不动；`null`/0 → `Ok(Some(None))` 清空；
+/// 正整数 → `Ok(Some(Some(n)))`）。
+fn parse_max_concurrent(
+    object: &serde_json::Map<String, Value>,
+) -> Result<Option<Option<u32>>, Response> {
+    let Some(value) = object.get("maxConcurrent") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(Some(None));
+    }
+    match value.as_u64() {
+        Some(0) => Ok(Some(None)),
+        Some(n) if n <= u64::from(api_keys::MAX_KEY_CONCURRENT) => Ok(Some(Some(n as u32))),
+        Some(_) => Err(errors::management_error(
+            400,
+            format!("最大并发不能超过 {}", api_keys::MAX_KEY_CONCURRENT),
+        )),
+        None => Err(errors::management_error(
+            400,
+            "最大并发必须是非负整数（0 或 null 表示不限制）",
+        )),
+    }
+}
+
 /// GET /api/keys
 pub async fn list_keys(State(state): State<ServerState>) -> Response {
-    ok_json(list_json(&state))
+    match crate::server::core::blocking::run(move || list_json(&state)).await {
+        Ok(data) => ok_json(data),
+        Err(error) => errors::management_error(error.status_code, error.message),
+    }
 }
 
 /// POST /api/keys
@@ -254,7 +286,18 @@ pub async fn create_key(State(state): State<ServerState>, body: Bytes) -> Respon
         Ok(value) => value.flatten(),
         Err(response) => return response,
     };
-    match api_keys::add(name, key, allowed_providers, allowed_models, usage_limit) {
+    let max_concurrent = match parse_max_concurrent(&object) {
+        Ok(value) => value.flatten(),
+        Err(response) => return response,
+    };
+    match api_keys::add(
+        name,
+        key,
+        allowed_providers,
+        allowed_models,
+        usage_limit,
+        max_concurrent,
+    ) {
         Ok(entry) => {
             logging::log_with_level("[Config]", &format!("✅ 新增 API Key「{}」，客户端需带 Authorization: Bearer <key>", entry.name), "info");
             let mut payload = list_json(&state);
@@ -295,13 +338,25 @@ pub async fn update_key(State(state): State<ServerState>, Path(id): Path<String>
         Ok(value) => value,
         Err(response) => return response,
     };
+    let max_concurrent = match parse_max_concurrent(&object) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
     if let Some(false) = enabled {
         // 停用受与删除同一道约束：它同样会让「启用的 Key」归零
         if let Err(response) = guard_last_active_key(&api_keys::list(), &id, "停用") {
             return response;
         }
     }
-    match api_keys::update(&id, name, enabled, allowed_providers, allowed_models, usage_limit) {
+    match api_keys::update(
+        &id,
+        name,
+        enabled,
+        allowed_providers,
+        allowed_models,
+        usage_limit,
+        max_concurrent,
+    ) {
         Ok(entry) => {
             logging::log_with_level(
                 "[Config]",
@@ -430,7 +485,9 @@ mod tests {
                         billing,
                         request_stats: stats.clone(),
                         advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(db.clone())),
+                        docs: crate::server::core::docs::DocsCache::new(Some(db.clone())),
                         panel_events_stop: tokio_util::sync::CancellationToken::new(),
+                        drain_cutoff: tokio_util::sync::CancellationToken::new(),
                         db: Some(db.clone()),
                         upgrade_pending: Arc::new(AtomicBool::new(false)),
                         startup_maintenance: Arc::new(AtomicBool::new(false)),
@@ -628,6 +685,199 @@ mod tests {
                     )
                     .await;
                     assert_eq!(st, StatusCode::OK);
+
+                    key_usage::install(None);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn api_key_max_concurrent_end_to_end() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::api_key_max_concurrent_end_to_end"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let dir = tempfile::tempdir().expect("创建临时目录失败");
+                    let db = Db::open(&dir.path().join("agent2api.db")).expect("打开库失败");
+                    config::init(Some(db.clone()));
+                    key_usage::install(Some(db.clone()));
+
+                    let store = AccountStore::with_db(Some(db.clone()));
+                    let auth = AuthService::new(store.clone());
+                    let billing = BillingService::new(auth.clone());
+                    let stats = Arc::new(RequestStats::with_db(Some(db.clone()), Retention::default));
+                    let state = ServerState {
+                        port: 0,
+                        panel_port: None,
+                        host: "127.0.0.1".parse().unwrap(),
+                        local_panel: false,
+                        config_dir: dir.path().to_path_buf(),
+                        ui_dir: None,
+                        ui_assets: None,
+                        login: LoginService::new(store.clone()),
+                        upstream: UpstreamService::new(store.clone(), auth.clone()),
+                        auto_checkin: AutoCheckin::new(store.clone(), billing.clone()),
+                        update: UpdateManager::new(dir.path().join("updates")),
+                        store,
+                        auth,
+                        billing,
+                        request_stats: stats,
+                        advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(db.clone())),
+                        docs: crate::server::core::docs::DocsCache::new(Some(db.clone())),
+                        panel_events_stop: tokio_util::sync::CancellationToken::new(),
+                        drain_cutoff: tokio_util::sync::CancellationToken::new(),
+                        db: Some(db.clone()),
+                        upgrade_pending: Arc::new(AtomicBool::new(false)),
+                        startup_maintenance: Arc::new(AtomicBool::new(false)),
+                    };
+                    let router = http::router(state);
+
+                    let (st, _, res) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/keys",
+                        None,
+                        Some(json!({ "name": "管理 Key" })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let admin_key = res["data"]["created"]["key"].as_str().unwrap().to_string();
+
+                    // 非法 maxConcurrent 均应返回 400
+                    for bad in [json!(-1), json!(1.5), json!("3"), json!(99_999)] {
+                        let (st, _, _) = call_json(
+                            &router,
+                            Method::POST,
+                            "/api/keys",
+                            Some(&admin_key),
+                            Some(json!({ "name": "非法并发", "maxConcurrent": bad })),
+                        )
+                        .await;
+                        assert_eq!(st, StatusCode::BAD_REQUEST);
+                    }
+
+                    // 0 归一为 null（不限制）
+                    let (st, _, res) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/keys",
+                        Some(&admin_key),
+                        Some(json!({ "name": "零并发", "maxConcurrent": 0 })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    assert!(res["data"]["created"]["maxConcurrent"].is_null());
+
+                    // 仅设 maxConcurrent = 2（无 usageLimit）
+                    let (st, _, res) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/keys",
+                        Some(&admin_key),
+                        Some(json!({ "name": "并发限流 Key", "maxConcurrent": 2 })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let created = &res["data"]["created"];
+                    let key_id = created["id"].as_str().unwrap().to_string();
+                    let conc_key = created["key"].as_str().unwrap().to_string();
+                    assert_eq!(created["maxConcurrent"], 2);
+                    assert_eq!(created["inFlight"], 0);
+
+                    // 仅设并发限制也算受限 Key，不可访问管理接口
+                    let (st, _, body) = call_json(
+                        &router,
+                        Method::GET,
+                        "/api/keys",
+                        Some(&conc_key),
+                        None,
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::FORBIDDEN);
+                    assert_eq!(body["error"]["code"], "management_access_denied");
+
+                    // 占满 2 个在飞请求：列表能读到 inFlight == 2，模型调用返回 429 并带具体数字
+                    let lease1 = key_usage::check_and_reserve(&key_id, "并发限流 Key", None, Some(2)).unwrap();
+                    let lease2 = key_usage::check_and_reserve(&key_id, "并发限流 Key", None, Some(2)).unwrap();
+
+                    let (st, _, res) = call_json(
+                        &router,
+                        Method::GET,
+                        "/api/keys",
+                        Some(&admin_key),
+                        None,
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let item = res["data"]["keys"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|item| item["id"] == key_id)
+                        .unwrap();
+                    assert_eq!(item["inFlight"], 2);
+
+                    let (st, headers, body) = call_json(
+                        &router,
+                        Method::POST,
+                        "/v1/chat/completions",
+                        Some(&conc_key),
+                        Some(json!({ "model": "gpt-4o", "messages": [] })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+                    assert_eq!(body["error"]["code"], "key_concurrency_limit_exceeded");
+                    assert!(headers.contains_key("retry-after"));
+                    assert!(body["error"]["message"].as_str().unwrap().contains("2 / 2"));
+
+                    // 释放 1 个名额后，越过并发闸门（落到请求体校验 400）
+                    drop(lease1);
+                    let (st, _, _) = call_json(
+                        &router,
+                        Method::POST,
+                        "/v1/chat/completions",
+                        Some(&conc_key),
+                        Some(json!({ "model": "gpt-4o" })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::BAD_REQUEST);
+                    drop(lease2);
+
+                    // PATCH 不带 maxConcurrent 保留原值；传 0 清为 null
+                    let (st, _, res) = call_json(
+                        &router,
+                        Method::PATCH,
+                        &format!("/api/keys/{key_id}"),
+                        Some(&admin_key),
+                        Some(json!({ "name": "并发限流 Key v2" })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let kept = res["data"]["keys"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|item| item["id"] == key_id)
+                        .unwrap();
+                    assert_eq!(kept["maxConcurrent"], 2);
+
+                    let (st, _, res) = call_json(
+                        &router,
+                        Method::PATCH,
+                        &format!("/api/keys/{key_id}"),
+                        Some(&admin_key),
+                        Some(json!({ "maxConcurrent": 0 })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let cleared = res["data"]["keys"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|item| item["id"] == key_id)
+                        .unwrap();
+                    assert!(cleared["maxConcurrent"].is_null());
 
                     key_usage::install(None);
                 });

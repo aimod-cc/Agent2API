@@ -74,6 +74,8 @@ pub mod content_block;
 /// 网关对它的转发是通用 OpenAI 兼容路径 —— 这条路**不针对任何特定上游**，
 /// 用户填什么就打什么，没有内置的伪装知识。
 pub mod custom;
+pub mod decisions;
+pub mod embeddings;
 pub mod images;
 pub mod loomy;
 /// MonkeyCode 的两个站点：`monkeycode/` 里只剩**地区身份**
@@ -94,6 +96,7 @@ pub mod policy;
 pub mod missing_plugin;
 pub mod qoder;
 pub mod refresh_flight;
+pub mod rerank;
 pub mod router;
 pub mod retry;
 pub mod workbuddy;

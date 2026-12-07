@@ -144,6 +144,11 @@ enum GatewayEvent {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|arg| {
+        arg == agent2api_server::server::core::plugin_host::ANTIGRAVITY_MCP_BRIDGE_ARG
+    }) {
+        return agent2api_server::server::core::plugin_host::run_antigravity_mcp_bridge();
+    }
     if let Some(code) = agent2api_server::server::core::providers::subscriptions::dispatch_helper()
     {
         return ExitCode::from(code);

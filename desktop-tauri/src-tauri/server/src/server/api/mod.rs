@@ -36,6 +36,7 @@
 // 「Agent」页：本机 AI 客户端配置接管（列表 / 保存 / 写入 / 预览 / 还原 / 导入）
 pub mod agents;
 pub mod advertisements;
+pub mod docs;
 pub mod agent_resources;
 pub(crate) mod capacity_admission;
 pub(crate) mod runtime_capacity;
@@ -48,7 +49,7 @@ mod accounts_sort;
 // `/api/accounts/usage` 的查询与结果组装（从 accounts.rs 拆出：余额能力从
 // 「只服务 workbuddy」扩到四家混查时新增，见该文件模块头）
 pub mod accounts_usage;
-mod accounts_usage_snapshot;
+pub(crate) mod accounts_usage_snapshot;
 // AI 助手（GET/PUT /api/assistant/config + POST /api/assistant/chat）：
 // 设置读写与流式对话转发。工具定义与执行都在前端，后端不认识任何工具，
 // 见该文件模块头
@@ -59,6 +60,7 @@ pub mod assistant_images;
 // 本机接入的管理面，以及对外运行时端点（Skill / MCP / REST）。上游配置与
 // 编排在 `core::tool_services`，见那两个文件模块头
 pub mod tools;
+pub mod tools_custom;
 pub mod tool_runtime;
 pub mod tool_image_admin;
 pub mod tool_images;
@@ -109,10 +111,13 @@ pub mod cors;
 // `core::custom_providers` 与 `core::account_store::custom_accounts`）
 pub mod custom_providers;
 pub mod debug_api;
+pub mod decisions;
 mod date_range;
 // 进行中行的断线兜底守卫（从 pipeline.rs 拆出：那边已近 1000 行，而它是
 // 「handler 被 axum 取消时补 408 终态」这一件事的完整封装，见该文件模块头）
 pub mod disconnect_guard;
+pub mod embeddings;
+pub mod gemini;
 pub mod health;
 // 「从其他工具导入」的扫描接口（当前来源：cc-switch；存储读取见
 // `core::import_ccswitch`）
@@ -149,6 +154,7 @@ mod record_persist;
 // 提供商插件包的管理面（列表 / 安装 / 卸载 / 启停）：插件是用户安装的，
 // 这一组端点就是「装插件」的唯一入口，见该文件模块头
 pub mod plugins;
+mod plugins_list;
 pub mod plugin_tasks;
 pub mod plugin_login;
 pub mod plugin_helpers;
@@ -157,6 +163,7 @@ pub mod plugin_desktop_launch;
 pub mod plugin_permissions;
 pub mod plugin_icons;
 pub mod plugin_provider_settings;
+pub mod plugin_third_party;
 // 插件 UI 资源的托管（`/plugins/{pack}/ui/*`）：插件包可以带页面，由网关
 // 出静态资源、客户端 iframe 嵌入。不挂 protected —— 见该文件模块头
 pub mod plugin_ui;
@@ -167,6 +174,9 @@ pub mod prompt;
 pub mod privacy;
 pub mod prompt_rules;
 pub mod protocol;
+// `/v1/responses` 的 WebSocket 入口：复用 POST handler 产出的 SSE 帧，
+// 连接内补齐 `previous_response_id`，见该文件模块头
+pub mod responses_ws;
 pub mod proxies;
 pub mod qoder_umid;
 pub mod queue_api;
@@ -187,7 +197,9 @@ pub mod role_compat;
 // /api/developer-role-compat 同形的单开关端点，实施点在
 // `core::protocol::responses` 的 Responses 事件重建层，见该文件模块头
 pub mod reasoning_collapse;
+pub mod rerank;
 pub mod routing_errors;
+pub mod routing_parallel;
 pub mod routing_api;
 pub mod routing_flow;
 pub mod routing_groups;
@@ -197,6 +209,7 @@ pub mod sanitize;
 pub mod scheduled_tasks;
 pub mod task_jobs;
 pub mod task_plugins;
+pub mod local_collectors;
 pub mod session;
 // 侧边栏布局（GET/PUT /api/sidebar-layout）：桌面壳与网页端两个 origin
 // 共享同一份菜单布局，见该文件模块头
@@ -212,6 +225,7 @@ pub mod zcode_captcha;
 pub mod zcode_captcha_pool;
 pub mod zcode_claim;
 pub mod zcode_claim_verification;
+pub mod zcode_switch_import;
 // 旧版客户端的设置地址兼容入口。
 pub mod zcode_version;
 // 设置页「版本信息」：环境 / 版本 / 路径 / 开关状态的一次性读数

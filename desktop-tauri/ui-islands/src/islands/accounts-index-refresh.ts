@@ -10,7 +10,11 @@ export function refreshAccountIndex(): Promise<void> {
     let completed: number
     do {
       completed = requested
-      const index = await shared().workbuddyDesktop?.getAccounts({ view: 'index' })
+      const state = shared().wbApp?.getState?.() as { providerIcons?: unknown; providerIconsRev?: unknown } | null | undefined
+      const iconsRev = state?.providerIcons && typeof state.providerIconsRev === 'string' && state.providerIconsRev
+        ? state.providerIconsRev
+        : undefined
+      const index = await shared().workbuddyDesktop?.getAccounts(iconsRev ? { view: 'index', iconsRev } : { view: 'index' })
       if (!index || !Array.isArray(index.accounts)) throw new Error('账号摘要响应异常')
       if (completed === requested) {
         shared().wbApp?.applyAccounts?.(index)

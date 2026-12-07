@@ -103,7 +103,10 @@ pub async fn patch_server(Path(id): Path<String>, body: Bytes) -> Response {
         return errors::management_error(400, "需要 enabled 或 timeout_seconds");
     }
     if let Some(seconds) = timeout {
-        if !(tool_services::TIMEOUT_MIN_SECONDS..=tool_services::TIMEOUT_MAX_SECONDS).contains(&seconds) {
+        let allow_zero = tool_services::is_custom_mcp(&id);
+        let valid = (allow_zero && seconds == 0)
+            || (tool_services::TIMEOUT_MIN_SECONDS..=tool_services::TIMEOUT_MAX_SECONDS).contains(&seconds);
+        if !valid {
             return errors::management_error(
                 400,
                 format!(
@@ -324,7 +327,7 @@ pub async fn put_vision_config(State(state): State<ServerState>, body: Bytes) ->
                 item.get("provider").and_then(Value::as_str) == Some(provider.as_str())
                     && item.get("id").and_then(Value::as_str) == Some(upstream_model.as_str())
                     && item.get("enabled").and_then(Value::as_bool) == Some(true)
-                    && item.get("kind").and_then(Value::as_str) != Some("image")
+                    && !matches!(item.get("kind").and_then(Value::as_str), Some("image") | Some("embedding") | Some("rerank") | Some("decision"))
             })
         })
         .and_then(|item| item.get("id"))
@@ -385,6 +388,55 @@ pub async fn install_info(State(state): State<ServerState>, headers: HeaderMap, 
         return errors::management_error(400, "未知的工具服务");
     }
     let base = base_url(&headers, &state);
+    if let Some(custom) = tool_services::custom_mcp::find(service) {
+        return ok_json(json!({
+            "base_url": base,
+            "service": service,
+            "name": custom.server_name,
+            "version": "",
+            "timeout_seconds": custom.timeout_seconds,
+            "custom": true,
+            "custom_mcp": tool_services::custom_mcp::detail_info(&custom),
+            "mcp": {
+                "server_name": custom.server_name,
+                "url": custom.url,
+                "tools": Vec::<String>::new(),
+                "bridge_url": "",
+            },
+        }));
+    }
+    if let Some(skill) = tool_services::custom_skill::find(service) {
+        let missing = !tool_services::custom_skill::package_exists(&skill.slug);
+        let skill_md = tool_services::custom_skill::read_skill_markdown(&skill.slug).unwrap_or_default();
+        return ok_json(json!({
+            "base_url": base,
+            "service": service,
+            "name": skill.slug,
+            "version": skill.version,
+            "timeout_seconds": 0,
+            "custom": true,
+            "mcp": {
+                "server_name": skill.slug,
+                "url": "",
+                "tools": Vec::<String>::new(),
+                "bridge_url": "",
+            },
+            "skill": {
+                "name": skill.slug,
+                "slug": skill.slug,
+                "display_name": skill.name,
+                "description": skill.description,
+                "version": skill.version,
+                "standalone": true,
+                "requires_api_key": false,
+                "files": skill.files,
+                "total_bytes": skill.total_bytes,
+                "source_kind": skill.source_kind,
+                "package_missing": missing,
+                "skill_md": skill_md,
+            },
+        }));
+    }
     let tools: Vec<&str> = match service {
         tool_services::WEB_SEARCH_SERVICE_ID => vec!["web_search", "web_fetch"],
         tool_services::IMAGE_GENERATION_SERVICE_ID => {
@@ -393,6 +445,7 @@ pub async fn install_info(State(state): State<ServerState>, headers: HeaderMap, 
             tools.push("get_image_result");
             tools
         }
+        tool_services::PLUGIN_BUILDER_SERVICE_ID => Vec::new(),
         _ => vec!["image_analyze"],
     };
     let mut value = json!({
@@ -416,8 +469,20 @@ pub async fn install_info(State(state): State<ServerState>, headers: HeaderMap, 
         value["skill"] = json!({
             "name": tool_services::WEB_SEARCH_SKILL_NAME,
             "version": tool_services::WEB_SEARCH_SKILL_VERSION,
+            "standalone": false,
+            "requires_api_key": true,
             "recommended_variant": tool_services::recommended_skill_variant(),
             "variants": tool_services::skill_variants(),
+        });
+    } else if service == tool_services::PLUGIN_BUILDER_SERVICE_ID {
+        value["skill"] = json!({
+            "name": tool_services::PLUGIN_BUILDER_SKILL_NAME,
+            "version": tool_services::PLUGIN_BUILDER_SKILL_VERSION,
+            "standalone": true,
+            "requires_api_key": false,
+            "docs_url": tool_services::PLUGIN_BUILDER_DOCS_URL,
+            "files": tool_services::PLUGIN_BUILDER_SKILL_FILES,
+            "skill_md": tool_services::plugin_builder_skill_markdown(),
         });
     }
     ok_json(value)
@@ -443,7 +508,7 @@ fn outcomes_json(outcomes: Vec<tool_services::InstallOutcome>) -> Value {
     json!({ "results": outcomes.iter().map(tool_services::InstallOutcome::to_json).collect::<Vec<_>>() })
 }
 
-/// POST /api/tools/install-skill `{api_key_id, variant, clients}`
+/// POST /api/tools/install-skill `{service_id?, api_key_id?, variant?, clients}`
 pub async fn install_skill(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
     let payload = match parse_body(&body) {
         Ok(value) => value,
@@ -452,6 +517,27 @@ pub async fn install_skill(State(state): State<ServerState>, headers: HeaderMap,
     let Some(object) = payload.as_object() else {
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
+    let service = text_field(object, "service_id");
+    let service = if service.is_empty() { tool_services::WEB_SEARCH_SERVICE_ID } else { service };
+    if !tool_services::is_service(service) || !tool_services::service_protocols(service).contains(&"skill") {
+        return errors::management_error(400, "该服务不支持 Skill 安装");
+    }
+    let clients = client_ids(object);
+    if clients.is_empty() {
+        return errors::management_error(400, "请至少选择一个客户端");
+    }
+    if tool_services::is_standalone_skill(service) {
+        let service = service.to_string();
+        let outcomes = match crate::server::core::blocking::run(move || {
+            tool_services::install_skill(&service, "", "", "", &clients)
+        })
+        .await
+        {
+            Ok(outcomes) => outcomes,
+            Err(error) => return errors::management_error(500, error.message),
+        };
+        return ok_json(outcomes_json(outcomes));
+    }
     let variant = text_field(object, "variant");
     if !tool_services::is_skill_variant(variant) {
         return errors::management_error(400, "Skill 运行时变体无效");
@@ -460,12 +546,8 @@ pub async fn install_skill(State(state): State<ServerState>, headers: HeaderMap,
         Ok(key) => key,
         Err(response) => return response,
     };
-    let clients = client_ids(object);
-    if clients.is_empty() {
-        return errors::management_error(400, "请至少选择一个客户端");
-    }
     let outcomes = tool_services::install_skill(
-        tool_services::WEB_SEARCH_SERVICE_ID,
+        service,
         variant,
         &base_url(&headers, &state),
         &key,
@@ -484,8 +566,24 @@ pub async fn install_mcp(State(state): State<ServerState>, headers: HeaderMap, b
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
     let service = text_field(object, "service_id");
-    if !tool_services::is_service(service) {
-        return errors::management_error(400, "未知的工具服务");
+    if !tool_services::is_service(service) || !tool_services::service_protocols(service).contains(&"mcp") {
+        return errors::management_error(400, "未知的 MCP 工具服务");
+    }
+    let clients = client_ids(object);
+    if clients.is_empty() {
+        return errors::management_error(400, "请至少选择一个客户端");
+    }
+    if tool_services::is_custom_mcp(service) {
+        let service = service.to_string();
+        let outcomes = match crate::server::core::blocking::run(move || {
+            tool_services::install_mcp(&service, "", "", "", &clients, None)
+        })
+        .await
+        {
+            Ok(outcomes) => outcomes,
+            Err(error) => return errors::management_error(500, error.message),
+        };
+        return ok_json(outcomes_json(outcomes));
     }
     let mode = text_field(object, "mode");
     let mode = if mode.is_empty() { "http" } else { mode };
@@ -499,10 +597,6 @@ pub async fn install_mcp(State(state): State<ServerState>, headers: HeaderMap, b
         Ok(key) => key,
         Err(response) => return response,
     };
-    let clients = client_ids(object);
-    if clients.is_empty() {
-        return errors::management_error(400, "请至少选择一个客户端");
-    }
     let image_options = if service == tool_services::IMAGE_GENERATION_SERVICE_ID && mode == "bridge" {
         let reference_directories = match object.get("reference_directories") {
             None => Vec::new(),
@@ -523,7 +617,7 @@ pub async fn install_mcp(State(state): State<ServerState>, headers: HeaderMap, b
     ok_json(outcomes_json(outcomes))
 }
 
-/// POST /api/tools/uninstall-skill `{service_id, clients}`
+/// POST /api/tools/uninstall-skill `{service_id?, clients}`
 pub async fn uninstall_skill(body: Bytes) -> Response {
     let payload = match parse_body(&body) {
         Ok(value) => value,
@@ -532,11 +626,16 @@ pub async fn uninstall_skill(body: Bytes) -> Response {
     let Some(object) = payload.as_object() else {
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
+    let service = text_field(object, "service_id");
+    let service = if service.is_empty() { tool_services::WEB_SEARCH_SERVICE_ID } else { service };
+    if !tool_services::is_service(service) || !tool_services::service_protocols(service).contains(&"skill") {
+        return errors::management_error(400, "该服务不支持 Skill 卸载");
+    }
     let clients = client_ids(object);
     if clients.is_empty() {
         return errors::management_error(400, "请至少选择一个客户端");
     }
-    ok_json(outcomes_json(tool_services::uninstall_skill(tool_services::WEB_SEARCH_SERVICE_ID, &clients)))
+    ok_json(outcomes_json(tool_services::uninstall_skill(service, &clients)))
 }
 
 /// POST /api/tools/uninstall-mcp `{service_id, clients}`

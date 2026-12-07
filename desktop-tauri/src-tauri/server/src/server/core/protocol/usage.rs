@@ -51,6 +51,9 @@ impl TokenUsage {
             reasoning: preferred_count([
                 token_count(usage.pointer("/completion_tokens_details/reasoning_tokens")),
                 token_count(usage.pointer("/output_tokens_details/reasoning_tokens")),
+                token_count(object.get("reasoning_tokens")),
+                token_count(object.get("reasoningTokens")),
+                token_count(object.get("thoughtsTokenCount")),
             ]),
             deferred_prompt: token_count(usage.pointer("/magpie_deferred/prompt_tokens")),
             deferred_completion: token_count(usage.pointer("/magpie_deferred/completion_tokens")),
@@ -117,6 +120,60 @@ impl TokenUsage {
             "cache_read_input_tokens": cache_read,
             "cache_creation_input_tokens": cache_creation,
         })
+    }
+
+    pub fn from_gemini(usage: &Value) -> Option<Self> {
+        let object = usage.as_object()?;
+        let prompt = first_count(object, &["promptTokenCount", "prompt_token_count"]);
+        let raw_candidates = first_count(object, &["candidatesTokenCount", "candidates_token_count"]);
+        let thoughts = first_count(object, &["thoughtsTokenCount", "thoughts_token_count"]);
+        let total = first_count(object, &["totalTokenCount", "total_token_count"]);
+        let cache_read = first_count(object, &["cachedContentTokenCount", "cached_content_token_count"]);
+        let candidates = match (raw_candidates, total) {
+            (Some(c), _) if c > 0 => Some(c),
+            (c, Some(t)) if t > 0 => {
+                let derived = (t - prompt.unwrap_or(0) - thoughts.unwrap_or(0)).max(0);
+                if derived > 0 { Some(derived) } else { c }
+            }
+            (c, _) => c,
+        };
+        let completion = match (candidates, thoughts) {
+            (Some(c), Some(t)) => Some(c.saturating_add(t)),
+            (Some(c), None) => Some(c),
+            (None, Some(t)) => Some(t),
+            (None, None) => None,
+        };
+        Some(Self {
+            prompt,
+            completion,
+            total,
+            cache_read,
+            reasoning: thoughts,
+            ..Default::default()
+        })
+    }
+
+    pub fn gemini(&self) -> Value {
+        let prompt = self.prompt.unwrap_or(0);
+        let completion = self.completion.unwrap_or(0);
+        let reasoning = self.reasoning.unwrap_or(0);
+        let candidates = if reasoning > 0 && completion >= reasoning {
+            completion.saturating_sub(reasoning)
+        } else {
+            completion
+        };
+        let total = self.total_tokens();
+        let mut map = Map::new();
+        map.insert("promptTokenCount".to_string(), Value::from(prompt));
+        map.insert("candidatesTokenCount".to_string(), Value::from(candidates));
+        map.insert("totalTokenCount".to_string(), Value::from(total));
+        if let Some(cached) = self.cache_read.filter(|value| *value > 0) {
+            map.insert("cachedContentTokenCount".to_string(), Value::from(cached));
+        }
+        if let Some(thoughts) = self.reasoning.filter(|value| *value > 0) {
+            map.insert("thoughtsTokenCount".to_string(), Value::from(thoughts));
+        }
+        Value::Object(map)
     }
 
     pub fn responses(&self) -> Value {

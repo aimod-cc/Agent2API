@@ -25,6 +25,7 @@ mod account_export;
 mod assistant_image;
 mod backend;
 mod bridge;
+mod client_update;
 mod commands;
 mod desktop_client;
 mod deepseek_login;
@@ -39,6 +40,7 @@ mod script_login;
 mod monkeycode_login;
 mod native_ui;
 mod panel_session;
+mod remote;
 mod settings;
 mod startup;
 mod state;
@@ -51,7 +53,7 @@ mod update;
 use agent2api_server::port_conflict;
 use agent2api_server::server;
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -93,6 +95,9 @@ fn launched_by_autostart() -> bool {
     std::env::args().any(|arg| arg == AUTOSTART_FLAG)
 }
 
+/// 启动期提示长时间未确认时强制结束的上限（理由见 `startup_notice`）。
+const FORCE_EXIT_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// 启动期致命错误的用户提示与收尾：显示可读原因 → 结束进程。
 ///
 /// ── 为什么不是 `return Err(...)` ─────────────────────────────
@@ -101,6 +106,51 @@ fn launched_by_autostart() -> bool {
 /// 「旧数据在哪、为什么失败、怎么恢复」这些关键信息。这里改为显式路径：
 /// 错误原样（含路径与系统错误，不含文件内容）走控制台 + 原生错误对话框，
 /// 用户确认后以非零码结束进程，全程不写任何配置文件。
+///
+/// 对话框的显示方式与看门狗见 [`startup_notice`]，本函数与「另一份实例已在
+/// 运行」的提示（`refuse_duplicate_instance`）共用它。
+///
+/// 两条分支都在任何后端启动前登记专用退出状态，不为了退出再初始化库或插件。
+fn report_startup_failure(app: &tauri::AppHandle, error: &str) {
+    // 控制台诊断保持原有语言和内容；只有面向用户的原生对话框参与本地化。
+    let log_message = format!(
+        "Agent2API 启动已中止：{error}\n\n\
+         本次未改动、未删除任何旧数据，也未创建新配置目录。\
+         排除原因（磁盘空间、文件占用、权限）后重新打开本程序即可自动重试迁移。"
+    );
+    eprintln!("[Startup] ❌ {log_message}");
+    startup_notice(
+        app,
+        native_ui::text(native_ui::TextKey::StartupFailureTitle),
+        native_ui::startup_failure_message(error),
+        MessageDialogKind::Error,
+    );
+}
+
+/// 本程序的另一份实例已在别的登录会话里运行：结束本次启动（issue #737）。
+///
+/// 开机自启触发的那一份静默退出 —— 用户没有主动打开，没有可提示的对象，
+/// 退出码取 0，与单实例插件拦下同会话的重复启动时一致。用户手动打开的弹
+/// 一次提示：必须说清「网关已经在跑、只是不在这个会话里」，否则用户看到的
+/// 是「点了图标没反应」。
+///
+/// 调用点只排在配置目录迁移与首次读设置之后（端口取自设置），早于其余
+/// 一切初始化：此时没有窗口、托盘和后端。
+fn refuse_duplicate_instance(app: &tauri::AppHandle, sibling_pid: u32) {
+    if launched_by_autostart() {
+        eprintln!("[Startup] 本程序的另一份实例已在运行（PID {sibling_pid}），本次自启不重复启动");
+        std::process::exit(0);
+    }
+    eprintln!("[Startup] 本程序的另一份实例已在运行（PID {sibling_pid}），本次启动已取消");
+    startup_notice(
+        app,
+        native_ui::text(native_ui::TextKey::DuplicateInstanceTitle),
+        native_ui::text(native_ui::TextKey::DuplicateInstanceMessage).to_string(),
+        MessageDialogKind::Info,
+    );
+}
+
+/// 启动期的「一次提示 → 退出」：只给后端、窗口与托盘都还不存在的分支用。
 ///
 /// ── 对话框为什么用非阻塞 `show` ─────────────────────────────
 /// setup 钩子跑在主线程上，`blocking_show` 的文档明确要求不能在主线程调用
@@ -113,26 +163,13 @@ fn launched_by_autostart() -> bool {
 /// 没有托盘、却仍占着单实例锁」的僵尸：用户再点图标只会把消息发给这个
 /// 隐形进程，永远启动不起来。看门狗保证失败路径一定有终点；超时足够长
 /// （5 分钟），正常用户读提示的时间远小于它。
-///
-/// 迁移失败分支在任何后端启动前登记专用退出状态；不为了退出再初始化库或插件。
-/// 五分钟看门狗仅保留在这个无后端、无窗口和无托盘的启动失败分支。
-fn report_startup_failure(app: &tauri::AppHandle, error: &str) {
-    /// 用户长时间不确认时强制结束的上限
-    const FORCE_EXIT_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
-
-    // 控制台诊断保持原有语言和内容；只有面向用户的原生对话框参与本地化。
-    let log_message = format!(
-        "Agent2API 启动已中止：{error}\n\n\
-         本次未改动、未删除任何旧数据，也未创建新配置目录。\
-         排除原因（磁盘空间、文件占用、权限）后重新打开本程序即可自动重试迁移。"
-    );
+fn startup_notice(app: &tauri::AppHandle, title: &str, message: String, kind: MessageDialogKind) {
     exit::mark_startup_failure(app);
-    eprintln!("[Startup] ❌ {log_message}");
     let handle = app.clone();
     app.dialog()
-        .message(native_ui::startup_failure_message(error))
-        .title(native_ui::text(native_ui::TextKey::StartupFailureTitle))
-        .kind(MessageDialogKind::Error)
+        .message(message)
+        .title(title)
+        .kind(kind)
         .buttons(MessageDialogButtons::OkCustom(
             native_ui::text(native_ui::TextKey::Ok).to_string(),
         ))
@@ -140,9 +177,91 @@ fn report_startup_failure(app: &tauri::AppHandle, error: &str) {
 
     std::thread::spawn(|| {
         std::thread::sleep(FORCE_EXIT_AFTER);
-        eprintln!("[Startup] ⚠️  错误提示长时间未确认，强制结束本次启动");
+        eprintln!("[Startup] ⚠️  提示长时间未确认，强制结束本次启动");
         std::process::exit(1);
     });
+}
+
+/// 启动时等待前端首屏绘制完成再显窗的兜底超时，防止脚本异常导致窗口一直停在隐藏态。
+const REVEAL_FALLBACK_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(3000);
+
+/// 与前端 `ui-kit/styles/theme.css` 的 `--ui-background` 保持一致，避免 WebView 就绪前或缩放重绘露出纯白底色。
+pub(crate) fn background_color_for_theme(theme: tauri::Theme) -> tauri::window::Color {
+    match theme {
+        tauri::Theme::Dark => tauri::window::Color(0, 0, 0, 255),
+        tauri::Theme::Light | _ => tauri::window::Color(247, 247, 249, 255),
+    }
+}
+
+/// 将已存在的主窗口展示并聚焦，同步清理隐身暂停动画标记。
+///
+/// Windows 上从隐藏态首次呼出且带最大化标记时，短暂禁用 DWM 过渡动画，
+/// 避免看到窗口从默认居中尺寸缩放跳变到全屏工作区；显窗后立即排期恢复，
+/// 不影响后续用户手动最小化/还原的原生动效。
+pub(crate) fn show_and_focus_main_window(app: &AppHandle, window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    let suppressed_hwnd = {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        };
+        let was_hidden = !window.is_visible().unwrap_or(true);
+        let hwnd = was_hidden
+            .then(|| window.hwnd().ok().map(|h| h.0 as isize))
+            .flatten();
+        if let Some(raw) = hwnd {
+            let disabled: i32 = 1;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    raw as _,
+                    DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                    (&disabled as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+        }
+        hwnd
+    };
+
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    sync_window_visibility(app, false);
+
+    #[cfg(target_os = "windows")]
+    if let Some(raw) = suppressed_hwnd {
+        use windows_sys::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
+        };
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            let lookup = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                let Some(current) = lookup.get_webview_window(MAIN_WINDOW_LABEL) else {
+                    return;
+                };
+                if current.hwnd().ok().map(|h| h.0 as isize) == Some(raw) {
+                    let enabled: i32 = 0;
+                    unsafe {
+                        let _ = DwmSetWindowAttribute(
+                            raw as _,
+                            DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                            (&enabled as *const i32).cast(),
+                            std::mem::size_of::<i32>() as u32,
+                        );
+                    }
+                }
+            });
+        });
+    }
+}
+
+/// 展示已创建的隐藏主窗口（供前端首屏就绪命令与超时兜底共用）。
+pub(crate) fn reveal_existing_main_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    show_and_focus_main_window(app, &window);
 }
 
 /// 创建主窗口 —— 启动建一次；轻量模式下窗口被销毁后，托盘按需重建也走这里。
@@ -152,9 +271,10 @@ fn report_startup_failure(app: &tauri::AppHandle, error: &str) {
 /// 的界面，任何参数漂移都会表现为「托盘叫回来的窗口和原来长得不一样」，
 /// 所以启动与重建必须共用同一份。
 ///
-/// `visible` 由调用方决定：启动时按「是否开机自启」静默（比先显示再隐藏
-/// 更干净，不会在任务栏闪一下），重建时恒为 true。
-fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::WebviewWindow> {
+/// 为避免先闪出未最大化且未着色的默认尺寸小窗再跳到最大化，建窗一律以
+/// `visible(false)` 起步；`show_on_ready` 为 `true` 时等待前端首屏绘制完成后
+/// 再展示（并带兜底超时），为 `false`（开机自启）则维持后台隐藏。
+fn create_main_window(app: &AppHandle, show_on_ready: bool) -> tauri::Result<tauri::WebviewWindow> {
     // ── 窗口装饰：两个平台各走一条，差别只在这一处 ────────────────
     // 共同点是**都保留 32px 自绘标题条**（titlebar.js 动态创建，与界面同一套
     // 配色），平台差异只在「这三键谁来画、标题栏归谁管」：
@@ -196,7 +316,7 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::We
     // 的那三项（Tauri 在 additional_browser_args 的文档警告里说明了这一点）。
     // 后面三项才是本 PR 新增的保活开关，与前缀互不冲突，可以并在一串里。
     #[cfg(target_os = "windows")]
-    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(false)
         // WebView2 的原生拖拽与网页拖拽互斥，主窗口的文件上传使用网页拖拽。
         .disable_drag_drop_handler()
@@ -213,7 +333,7 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::We
     // `hidden_title` 只隐藏系统画的标题文字（不影响窗口标题本身，它仍供系统
     // 的窗口菜单 / 任务切换使用），不隐藏三键。
     #[cfg(target_os = "macos")]
-    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(true)
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
@@ -228,18 +348,53 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<tauri::We
         .traffic_light_position(tauri::LogicalPosition::new(20.0, 20.0));
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(false);
 
-    builder
+    let preferred_theme = app.state::<state::AppState>().window.preferred_theme();
+    let mut builder = builder
         .title(app_title())
         .inner_size(WIN_WIDTH, WIN_HEIGHT)
         .min_inner_size(WIN_MIN_WIDTH, WIN_MIN_HEIGHT)
         .center()
         .maximized(true)
-        .visible(visible)
-        .initialization_script(bridge::bridge_js())
-        .build()
+        .visible(false)
+        .initialization_script(bridge::bridge_js(&app.package_info().version.to_string()));
+    if let Some(theme) = preferred_theme {
+        builder = builder
+            .theme(Some(theme))
+            .background_color(background_color_for_theme(theme));
+    }
+    let window = builder.build()?;
+    if preferred_theme.is_none() {
+        let resolved = window.theme().unwrap_or(tauri::Theme::Light);
+        let _ = window.set_background_color(Some(background_color_for_theme(resolved)));
+    }
+    let state = app.state::<state::AppState>();
+    state.window.set_hidden(true);
+    let generation = state.window.prepare_reveal(show_on_ready);
+    if show_on_ready {
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(REVEAL_FALLBACK_TIMEOUT).await;
+            if app_handle
+                .state::<state::AppState>()
+                .window
+                .take_reveal_if_generation(generation)
+            {
+                reveal_existing_main_window(&app_handle);
+            }
+        });
+    }
+    Ok(window)
+}
+
+/// 同步并向主窗口去重派发「窗口已最小化或隐藏」状态，供页面暂停耗 GPU 的循环动画。
+pub(crate) fn sync_window_visibility(app: &AppHandle, hidden: bool) {
+    let previous = app.state::<state::AppState>().window.set_hidden(hidden);
+    if previous != hidden {
+        let _ = app.emit_to(MAIN_WINDOW_LABEL, "wb:window-visibility", hidden);
+    }
 }
 
 /// 确保主窗口存在并返回它：没有（轻量模式销毁后 / 尚未创建）就按建窗参数重建。
@@ -254,20 +409,31 @@ pub fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     create_main_window(app, true).ok()
 }
 
-/// 安装桌面端异步运行时（8 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载溢出。
-fn install_desktop_runtime() {
+/// 桌面端共享的 Tokio 运行时（16 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
+static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
+    std::sync::OnceLock::new();
+
+fn desktop_runtime() -> &'static tokio::runtime::Runtime {
     // Tauri 要求传入的异步运行时底层对象在进程存活期间不得被销毁。
-    static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
-        std::sync::OnceLock::new();
     DESKTOP_RUNTIME.get_or_init(|| {
         let runtime =
             agent2api_server::build_runtime().expect("创建桌面端 Tokio 运行时失败");
         tauri::async_runtime::set(runtime.handle().clone());
         runtime
-    });
+    })
+}
+
+fn install_desktop_runtime() {
+    let _ = desktop_runtime();
 }
 
 pub fn run() {
+    if std::env::args_os().nth(1).is_some_and(|arg| {
+        arg == server::core::plugin_host::ANTIGRAVITY_MCP_BRIDGE_ARG
+    }) {
+        let code = server::core::plugin_host::run_antigravity_mcp_bridge();
+        std::process::exit(if code == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+    }
     // 必须早于任何窗口、托盘、迁移或原生错误提示；之后只由 set_ui_locale 覆盖。
     native_ui::initialize_from_system();
     if let Some(code) = server::core::providers::subscriptions::dispatch_helper() {
@@ -282,6 +448,11 @@ pub fn run() {
     #[cfg(desktop)]
     {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // 启动期已被拒绝（目录迁移失败 / 另一登录会话已有实例）：当前进程没有后端
+            // 与托盘，只在等用户确认原生提示后退出，不能再唤出空主窗口。
+            if exit::early_failure(&app.state::<AppState>()) {
+                return;
+            }
             #[cfg(target_os = "linux")]
             if _args.iter().any(|arg| arg == graphics::COMPATIBILITY_FLAG) {
                 graphics::confirm_compatibility_restart(app);
@@ -300,7 +471,11 @@ pub fn run() {
             tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![AUTOSTART_FLAG])),
         )
         .manage(AppState::new())
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(remote::guard(tauri::generate_handler![
+            remote::server_action,
+            remote::stream::remote_stream_open,
+            remote::stream::remote_stream_read,
+            remote::stream::remote_stream_close,
             commands::api_request,
             commands::api_request_text,
             commands::sync_branding_title,
@@ -352,18 +527,32 @@ pub fn run() {
             commands::update_progress,
             commands::cancel_update,
             commands::run_installer,
+            commands::update_install_preflight,
+            commands::open_update_download_dir,
+            client_update::client_update_status,
+            client_update::client_update_check,
+            client_update::client_update_get_channels,
+            client_update::client_update_set_channels,
+            client_update::client_update_download,
+            client_update::client_update_progress,
+            client_update::client_update_cancel,
+            client_update::client_run_installer,
             commands::set_window_theme,
             commands::set_zoom,
             native_ui::set_ui_locale,
             commands::open_release_page,
             // 自定义标题栏的窗口三键（窗口已 decorations(false)，见建窗处）
+            commands::window_ready,
             commands::window_minimize,
             commands::window_toggle_maximize,
             commands::window_close,
             commands::window_is_maximized,
-        ])
+            commands::window_is_hidden,
+        ]))
         .setup(|app| {
             let handle = app.handle().clone();
+            server::core::update::set_desktop_shell(true);
+            remote::set_client_version(handle.package_info().version.to_string());
             panel_session::initialize(&handle);
 
             // ── 第一步：一次性配置目录迁移（`~/.workbuddy-proxy` → `~/.agent2api`）──
@@ -400,11 +589,30 @@ pub fn run() {
             // 轻量模式要等设置页读过/存过一次（get_app_settings / save_app_settings）
             // 才写进缓存，于是「开机自启 → 直接关窗」这条路径上缓存恒为默认 false，
             // 关窗走了隐藏、轻量模式形同没开。
+            let switching_server = match remote::initialize() {
+                Ok(switching) => switching,
+                Err(error) => {
+                    startup_notice(&handle, native_ui::text(native_ui::TextKey::StartupFailureTitle), error, MessageDialogKind::Error);
+                    return Ok(());
+                }
+            };
             let app_settings = settings::load();
             {
                 let state = app.state::<AppState>();
                 state.window.set_close_to_tray(app_settings.close_to_tray);
                 state.window.set_lightweight(app_settings.lightweight_mode);
+            }
+
+            // ── 另一份实例已在别的登录会话里运行（issue #737）──────────
+            // 单实例互斥体属于登录会话内的命名空间：同一用户注销后重新登录
+            // （或被远程桌面工具注销后重连）时，开机自启会在新会话里再拉起一份，
+            // 插件拦不住。必须赶在其余一切初始化之前拦下 —— 两份实例会同时
+            // 打开同一份数据库与插件注册表，而「清理旧版网关」的旧判定认不出
+            // 它是自己人，会把正在服务的那一份强制结束（见 backend::instance）。
+            // 端口取自设置，所以只能排在配置目录迁移与首次读设置之后。
+            if let Some(sibling_pid) = (!remote::remote()).then(backend::duplicate_instance).flatten() {
+                refuse_duplicate_instance(&handle, sibling_pid);
+                return Ok(());
             }
 
             // ── 旧「当前用户」级安装的清理 + 自启登记刷新（1.x → perMachine 迁移）──
@@ -484,13 +692,20 @@ pub fn run() {
             // 建窗参数（无装饰标题栏、WebView2 保活、桥注入等）只在
             // create_main_window 一处声明：轻量模式下托盘重建也走它，
             // 两边必须长得一模一样。
-            let autostarted = launched_by_autostart();
+            let autostarted = launched_by_autostart() && !switching_server;
             if !(autostarted && app_settings.lightweight_mode) {
                 create_main_window(&handle, !autostarted)?;
             }
 
+            if remote::remote() {
+                startup::stop(); // 纯客户端不初始化本机数据库、插件、定时任务或监听端口。
+                remote::client_collectors_sync::spawn_background_loop();
+                return Ok(());
+            }
+
             // 后端负责维护任务的持久化排期，桌面壳不额外触发刷新。
-            tauri::async_runtime::spawn(async move {
+            // 显式投递到配置了大栈的 desktop_runtime，避免极端情况下落到 Tauri 默认小栈上。
+            desktop_runtime().spawn(async move {
                 let started = backend::ensure_ready(&handle).await;
                 exit::startup_result(&handle, started);
             });
@@ -517,6 +732,7 @@ pub fn run() {
                 // 无论隐藏还是真退出都先同步拦截；清理失败时保留现有窗口显示原因。
                 api.prevent_close();
                 if state.window.close_to_tray() && !exit::requested(&state) {
+                    let _ = state.window.take_reveal_pending();
                     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                         if state.window.lightweight() {
                             // 轻量模式：直接销毁窗口 —— WebView2 那 6 个进程
@@ -527,12 +743,27 @@ pub fn run() {
                             let _ = window.destroy();
                         } else {
                             let _ = window.hide();
+                            sync_window_visibility(app, true);
                         }
                     }
                 } else if !exit::exit_in_flight(&state) {
                     let _ = exit::request_quit(app, 0);
                 } else {
                     exit::show_failure(app);
+                }
+            }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true),
+                ..
+            } => {
+                if label != MAIN_WINDOW_LABEL {
+                    return;
+                }
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let hidden = window.is_minimized().unwrap_or(false)
+                        || !window.is_visible().unwrap_or(true);
+                    sync_window_visibility(app, hidden);
                 }
             }
             tauri::RunEvent::ExitRequested { api, code, .. } => {

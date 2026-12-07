@@ -1,20 +1,24 @@
 import * as React from 'react'
 import {
   Badge, BadgeDot, Button, Meter, Popover, PopoverContent, PopoverDescription,
-  PopoverHeader, PopoverTitle, PopoverTrigger, SegmentedControl,
-  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
+  PopoverHeader, PopoverTitle, PopoverTrigger, SegmentedControl, Spinner,
+  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, cn,
 } from '@ui'
 import { t } from '../i18n'
 import { isFreePlan, planBadgeLabel } from './accounts-domain'
 import { formatTime, numberText, type UsageEntry } from './accounts-shared'
-import { usageAgeText } from '../../../ui-shared/usage-query-state'
 import { usageWarningsOf } from '../../../ui-shared/usage-readings'
+import {
+  CheckCircleSmallIcon, ClockSmallIcon, UsageFailurePopover, type UsageFeedbackState,
+} from './accounts-usage-feedback'
 import {
   compactDurationText, exactResetLabel, formatResetCountdown, groupWindows,
   isExhaustedRow, isLongWindowCode, isShortWindowCode, pickTopResetSummary,
   supplementaryReadings, usageModelQuotas,
   type ModelQuotaReading, type UsageWindowReading, type WindowGroup,
 } from './accounts-usage-windows-data'
+import { splitUsageRows } from './accounts-usage-folds-data'
+import { UsageFoldLine, UsageFoldSection, UsageHeroReading, UsageMoreWindows, UsagePopRow } from './accounts-usage-folds'
 import '../styles/accounts-usage-windows.css'
 
 export { usageModelQuotas, usageWindows, type ModelQuotaReading, type UsageWindowReading } from './accounts-usage-windows-data'
@@ -154,6 +158,8 @@ function WindowTooltipBody({
         <div className='usage-window-tip-muted'>{t('到期 {date}', { date: formatTime(row.expiresAt) })}</div>
       ) : isFull ? (
         <div className='usage-window-tip-muted'>{t('当前满额，无需等待恢复')}</div>
+      ) : row.aside ? (
+        <div className='usage-window-tip-muted'>{t('仅供展示，不参与路由')}</div>
       ) : (
         <div className='usage-window-tip-muted'>{t('未返回重置时间')}</div>
       )}
@@ -311,12 +317,14 @@ function groupTitleFor(groupName: string, models: ModelQuotaReading[]): string |
   return `${t('{group}（{count} 个模型）', { group: groupName, count: matched.length })}\n${list}`
 }
 
-export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditDetail, children }: {
+export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditDetail, topBadge, feedback, children }: {
   entry: UsageEntry
   rows: UsageWindowReading[]
   updatedAt: number
   now?: number
   creditDetail?: React.ReactNode
+  topBadge?: React.ReactNode
+  feedback?: UsageFeedbackState
   children?: React.ReactNode
 }) {
   const [detailTab, setDetailTab] = React.useState<'models' | 'windows'>('models')
@@ -326,8 +334,11 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
     ? data.subscription as Record<string, unknown> : {}
   const planName = typeof subscription.planName === 'string' ? subscription.planName.trim() : ''
   const models = React.useMemo(() => usageModelQuotas(entry), [entry])
-  const groups = groupWindows(rows)
-  const grouped = rows.some(row => row.group)
+  // 同名多笔的附加读数折成一行、无分组主读数超过 4 条的收进弹层：主框只画剩下的行，顺序不变
+  const split = splitUsageRows(rows)
+  const visible = rows.filter(row => !split.hiddenIds.has(row.id))
+  const groups = groupWindows(visible)
+  const grouped = visible.some(row => row.group)
   const activeTab = models.length > 0 ? detailTab : 'windows'
   const warnings = usageWarningsOf(data)
   const supplementary = supplementaryReadings(data, rows)
@@ -350,10 +361,18 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
   })()
   const hasAnyReset = rows.some(row => row.resetsAt !== null || row.modelResetsAt !== null)
     || models.some(model => model.percent !== null && model.percent < 20)
-  const age = updatedAt ? usageAgeText(updatedAt, t, now) : ''
   const updateTitle = updatedAt ? t('上次成功查询：{time}', { time: formatTime(updatedAt) }) : ''
   const caption = rows.every(row => row.percentText || row.view === '—') ? t('剩余比例') : t('分窗口额度')
   const maxCols = grouped ? Math.min(2, groups.length) : 1
+  // 弹层新版式（总额块 + 到期时间轴）只给带附加读数的账号 —— Magpie 插件那一类；其它账号维持原样
+  const detailSections = split.supplement.length > 0
+  const detailGroups = groupWindows(split.primary)
+  const detailTitle = models.length > 0 ? t('模型与窗口额度') : detailSections ? t('额度明细') : t('窗口额度与时间')
+  const detailHero = detailSections && split.primary.length === 1 && !split.grouped
+  // 总额块已经把余额写在大字上，补充读数里那句同样的余额不再重复一遍
+  const supplementaryLines = detailHero
+    ? supplementary.filter(line => line !== String(data.balanceView ?? '').trim())
+    : supplementary
 
   const topStatusNode = topReset ? (
     <Tooltip>
@@ -390,6 +409,67 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
     </span>
   )
 
+  const isRunning = feedback?.phase === 'running' || feedback?.phase === 'starting'
+
+  const renderFootLeft = () => {
+    if (feedback) {
+      if (isRunning) {
+        return (
+          <span className='uq-win-foot-status is-running' role='status'>
+            <Spinner className='size-2.5' />
+            <span>
+              {feedback.phase === 'starting'
+                ? t('启动中…')
+                : t('查询中… {sec}s', { sec: feedback.elapsedSeconds.toFixed(1) })}
+            </span>
+          </span>
+        )
+      }
+      if (feedback.phase === 'queued') {
+        return (
+          <span className='uq-win-foot-status is-queued' role='status'>
+            <ClockSmallIcon size={10} />
+            <span>
+              {feedback.queuePosition
+                ? t('排队 · 前{n}', { n: feedback.queuePosition })
+                : t('排队中')}
+            </span>
+          </span>
+        )
+      }
+      if (feedback.hasFailure) {
+        return <UsageFailurePopover feedback={feedback} variant='window-foot' hasReading />
+      }
+      if (feedback.configChanged) {
+        return <span className='uq-win-foot-status is-warn'>{t('配置已变更，请重查')}</span>
+      }
+      if (feedback.cancelled) {
+        return <span className='uq-win-foot-status'>{t('已取消查询')}</span>
+      }
+      if (feedback.flashOk && feedback.settlement?.outcome === 'updated') {
+        return (
+          <span className='uq-win-foot-status is-just-ok' role='status'>
+            <CheckCircleSmallIcon size={10.5} />
+            <span>{t('刚刚更新')}</span>
+          </span>
+        )
+      }
+      if (feedback.flashOk && feedback.settlement?.outcome === 'unchanged') {
+        return (
+          <span className='uq-win-foot-status is-just-ok' role='status'>
+            <CheckCircleSmallIcon size={10.5} />
+            <span>{t('已核对 · 额度未变')}</span>
+          </span>
+        )
+      }
+    }
+    return (
+      <span className='usage-window-updated' title={updateTitle}>
+        <span className='usage-window-caption'>{caption}</span>
+      </span>
+    )
+  }
+
   return (
     <TooltipProvider delay={150}>
       <span className='usage-cell usage-window-cell'>
@@ -397,45 +477,63 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
           <span className='usage-window-top'>
             {planName ? <Badge variant={isFreePlan(planName) ? 'secondary' : 'brand'} shape='tag'
               className='usage-window-plan' title={planName}>{planBadgeLabel(planName)}</Badge> : null}
+            {topBadge}
             {topStatusNode}
           </span>
-          <span
-            className={`usage-window-grid${grouped ? ' grouped' : ' ungrouped'}${grouped && groups.length > 2 ? ' has-overflow-row' : ''}`}
-            style={{ '--quota-columns': maxCols } as React.CSSProperties}
-          >
-            {grouped ? (
-              groups.map((group, idx) => {
-                const title = groupTitleFor(group.name, models)
-                const spanFull = groups.length > 2 && groups.length % 2 === 1 && idx === groups.length - 1
-                return (
-                  <span className={`usage-window-group${spanFull ? ' is-span-full' : ''}`} key={group.id}>
-                    {group.name ? <span className='usage-window-group-name' title={title || group.name}>{group.name}</span> : null}
-                    <span className='usage-window-rows'>
-                      {group.rows.map(row => <WindowReading key={row.id} row={row} models={models} now={now} />)}
+          <div className={cn(
+            'uq-win-grid-wrap',
+            isRunning && 'is-running',
+            feedback?.flashOk && 'is-flash-ok',
+            feedback?.flashErr && 'is-flash-err',
+          )}>
+            <span
+              className={`usage-window-grid${grouped ? ' grouped' : ' ungrouped'}${grouped && groups.length > 2 ? ' has-overflow-row' : ''}`}
+              style={{ '--quota-columns': maxCols } as React.CSSProperties}
+            >
+              {grouped ? (
+                groups.map((group, idx) => {
+                  const title = groupTitleFor(group.name, models)
+                  const spanFull = groups.length > 2 && groups.length % 2 === 1 && idx === groups.length - 1
+                  return (
+                    <span className={`usage-window-group${spanFull ? ' is-span-full' : ''}`} key={group.id}>
+                      {group.name ? <span className='usage-window-group-name' title={title || group.name}>{group.name}</span> : null}
+                      <span className='usage-window-rows'>
+                        {group.rows.map(row => <WindowReading key={row.id} row={row} models={models} now={now} />)}
+                      </span>
                     </span>
+                  )
+                })
+              ) : (
+                <span className='usage-window-group'>
+                  <span className='usage-window-rows'>
+                    {visible.map(row => <WindowReading key={row.id} row={row} models={models} now={now} />)}
+                    {split.hiddenPrimary.length ? <UsageMoreWindows rows={split.hiddenPrimary} now={now} /> : null}
                   </span>
-                )
-              })
-            ) : (
-              <span className='usage-window-group'>
-                <span className='usage-window-rows'>
-                  {rows.map(row => <WindowReading key={row.id} row={row} models={models} now={now} />)}
                 </span>
-              </span>
-            )}
-          </span>
-          <span className='usage-window-foot'>
-            <span className='usage-window-updated' title={updateTitle}>
-              <span className='usage-window-caption'>{caption}{age ? ' · ' : ''}</span>{age}
+              )}
             </span>
+            {isRunning ? (
+              <div className='uq-shimmer-track' aria-hidden='true'>
+                <div className='uq-shimmer-bar' />
+              </div>
+            ) : null}
+          </div>
+          {split.folds.map(fold => <UsageFoldLine key={fold.name} fold={fold} split={split} now={now} />)}
+          <span className='usage-window-foot'>
+            {renderFootLeft()}
             <Popover>
               <PopoverTrigger render={<Button type='button' size='xs' variant='ghost' className='usage-window-detail' />}>
                 {models.length > 0 ? t('模型配额（{count}）', { count: models.length }) : t('额度详情')}
                 <span aria-hidden='true' className='usage-window-caret'>⌄</span>
               </PopoverTrigger>
-              <PopoverContent align='end' sideOffset={6} className={models.length > 0 ? 'usage-window-pop usage-window-pop-wide' : 'usage-window-pop'}>
-                <PopoverHeader>
-                  <PopoverTitle>{models.length > 0 ? t('模型与窗口额度') : t('窗口额度与时间')}</PopoverTitle>
+              <PopoverContent align='end' sideOffset={6}
+                className={cn('usage-window-pop', models.length > 0 && 'usage-window-pop-wide', detailSections && 'usage-window-pop-sections')}>
+                <PopoverHeader className={cn(detailSections && planName && 'usage-pop-head')}>
+                  <PopoverTitle>{detailTitle}</PopoverTitle>
+                  {detailSections && planName ? (
+                    <Badge variant={isFreePlan(planName) ? 'secondary' : 'brand'} shape='tag'
+                      className='usage-window-plan' title={planName}>{planBadgeLabel(planName)}</Badge>
+                  ) : null}
                 </PopoverHeader>
                 <div className='usage-window-pop-body'>
                   {models.length > 0 ? (
@@ -455,6 +553,20 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
                     <div className='usage-window-model-grid'>
                       {models.map(model => <ModelQuotaCard key={model.id} row={model} now={now} />)}
                     </div>
+                  ) : detailSections ? (
+                    <>
+                      {detailHero ? (
+                        <UsageHeroReading row={split.primary[0]} statusLabel={status} statusTone={tone} now={now} />
+                      ) : detailGroups.map(group => (
+                        <React.Fragment key={group.id}>
+                          {group.name ? <div className='usage-pop-group'>{group.name}</div> : null}
+                          {group.rows.map(row => <UsagePopRow key={row.id} row={row} now={now} />)}
+                        </React.Fragment>
+                      ))}
+                      {detailHero && split.inlineSupplement.length ? <div className='usage-pop-divider' /> : null}
+                      {split.inlineSupplement.map(row => <UsagePopRow key={row.id} row={row} now={now} />)}
+                      {split.folds.map(fold => <UsageFoldSection key={fold.name} fold={fold} split={split} now={now} />)}
+                    </>
                   ) : (
                     rows.map(row => {
                       const isFull = row.unlimited || (row.percent !== null && row.percent >= 100)
@@ -509,13 +621,18 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
                       )
                     })
                   )}
-                  {supplementary.length ? <div className='usage-window-supplementary'>
-                    {supplementary.map(line => <p key={line}>{line}</p>)}
+                  {supplementaryLines.length ? <div className='usage-window-supplementary'>
+                    {supplementaryLines.map(line => <p key={line}>{line}</p>)}
                   </div> : null}
                   {warnings.map(line => <p className='usage-window-warning' key={line}>{t(line)}</p>)}
                   <PopoverDescription className='usage-window-explanation'>
                     {t('各窗口独立限制请求，不相加为总余额。')}
                   </PopoverDescription>
+                  {updatedAt ? (
+                    <div className='usage-window-pop-updated'>
+                      {t('上次成功查询：{time}', { time: formatTime(updatedAt) })}
+                    </div>
+                  ) : null}
                 </div>
               </PopoverContent>
             </Popover>

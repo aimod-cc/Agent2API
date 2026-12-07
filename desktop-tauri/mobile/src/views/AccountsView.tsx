@@ -15,6 +15,7 @@ import {
 import { formatRelativeTime, providerDisplayName, syncProviderLabels } from '../core/format'
 import { t } from '../core/i18n'
 import { serverIdentity } from '../core/servers'
+import { usageDisplayOf } from '../core/usage'
 import { store, useStore } from '../core/store'
 import {
   CommonScaffold,
@@ -33,6 +34,8 @@ import {
   DEFAULT_ACCOUNT_FILTERS,
   type AccountFilters,
 } from './AccountsFilterSheet'
+
+const PAGE_SIZE = 50
 
 const QUICK_FILTERS: ReadonlyArray<{ id: AccountStatusFilter; label: string }> = [
   { id: 'all', label: '全部' },
@@ -87,35 +90,52 @@ export function AccountsView() {
   const [filterOpen, setFilterOpen] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [refreshingTokens, setRefreshingTokens] = useState(false)
+  const [matchedTotal, setMatchedTotal] = useState<number | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+
+  const queryPayload = (offset: number) => ({
+    q: keyword.trim() || undefined,
+    status: filters.status,
+    providers: filters.providers.length ? filters.providers : undefined,
+    expiry: filters.expiry,
+    usage: filters.usage,
+    offset,
+    pageSize: PAGE_SIZE,
+  })
 
   const loadAccounts = async (signal?: AbortSignal) => {
     const id = serverIdentity()
     if (!server?.base) return
     try {
-      const [qRes, baseRes, customRes] = await Promise.all([
-        queryAccounts(
-          {
-            q: keyword.trim() || undefined,
-            status: filters.status,
-            providers: filters.providers.length ? filters.providers : undefined,
-            expiry: filters.expiry,
-            usage: filters.usage,
-          },
-          signal,
-        ).catch(() => null),
-        fetchAccounts(signal).catch(() => null),
+      const [qRes, customRes] = await Promise.all([
+        queryAccounts(queryPayload(0), signal).catch(() => null),
         fetchCustomProviders(signal).catch(() => null),
       ])
+      const baseRes = qRes?.accounts ? null : await fetchAccounts(signal).catch(() => null)
       if (serverIdentity() !== id) return
+      if (qRes?.providers) syncProviderLabels(qRes.providers)
       if (baseRes?.providers) syncProviderLabels(baseRes.providers)
       if (session?.accounts?.providers) syncProviderLabels(session.accounts.providers)
       if (customRes?.providers) syncProviderLabels(customRes.providers)
       if (qRes?.accounts) {
         setAccounts(qRes.accounts)
+        setMatchedTotal(
+          typeof qRes.displayTotal === 'number'
+            ? qRes.displayTotal
+            : typeof qRes.total === 'number'
+              ? qRes.total
+              : qRes.accounts.length,
+        )
+        if (qRes.currentAccountId !== undefined) setCurrentId(qRes.currentAccountId)
+        if (qRes.currentAccountIds) setCurrentByProvider(qRes.currentAccountIds)
         if (qRes.counts) {
           const st = { ...qRes.counts.status }
-          if (!st.enabled && typeof qRes.summary?.enabled === 'number') st.enabled = qRes.summary.enabled
-          if (!st.disabled && typeof qRes.summary?.disabled === 'number') st.disabled = qRes.summary.disabled
+          if (!st.enabled && !keyword.trim() && typeof qRes.summary?.enabled === 'number') {
+            st.enabled = qRes.summary.enabled
+          }
+          if (!st.disabled && !keyword.trim() && typeof qRes.summary?.disabled === 'number') {
+            st.disabled = qRes.summary.disabled
+          }
           setCounts({ ...qRes.counts, status: st })
         } else {
           setCounts(null)
@@ -124,7 +144,7 @@ export function AccountsView() {
         for (const p of session?.accounts?.providers || []) {
           if (p.id && p.label) labelById.set(p.id.toLowerCase(), p.label)
         }
-        for (const p of baseRes?.providers || []) {
+        for (const p of qRes.providers || []) {
           if (p.id && p.label) labelById.set(p.id.toLowerCase(), p.label)
         }
         for (const p of customRes?.providers || []) {
@@ -142,6 +162,8 @@ export function AccountsView() {
         )
       } else if (baseRes?.accounts) {
         setAccounts(baseRes.accounts)
+        setCounts(null)
+        setMatchedTotal(null)
       }
       if (baseRes) {
         if (baseRes.currentAccountId !== undefined) setCurrentId(baseRes.currentAccountId)
@@ -149,6 +171,29 @@ export function AccountsView() {
       }
     } catch {
       /* handled by store or fallback to session */
+    }
+  }
+
+  const handleLoadMore = async () => {
+    if (loadingMore || matchedTotal === null || accounts.length >= matchedTotal) return
+    const id = serverIdentity()
+    setLoadingMore(true)
+    try {
+      const nextRes = await queryAccounts(queryPayload(accounts.length))
+      if (serverIdentity() !== id) return
+      if (nextRes?.accounts?.length) {
+        setAccounts(prev => {
+          const seen = new Set(prev.map(item => item.id))
+          const appended = nextRes.accounts.filter(item => !seen.has(item.id))
+          return appended.length ? [...prev, ...appended] : prev
+        })
+      }
+      if (typeof nextRes?.displayTotal === 'number') setMatchedTotal(nextRes.displayTotal)
+      else if (typeof nextRes?.total === 'number') setMatchedTotal(nextRes.total)
+    } catch (err) {
+      store.toast(err instanceof Error ? err.message : t('加载更多失败'), 'danger')
+    } finally {
+      setLoadingMore(false)
     }
   }
 
@@ -173,6 +218,17 @@ export function AccountsView() {
     return () => controller.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revision, server?.base, keyword, filters])
+
+  const [breakerNow, setBreakerNow] = useState(() => Date.now())
+  const hasActiveBreaker = useMemo(
+    () => accounts.some(acc => (Number(acc.breakerUntil) || 0) > breakerNow),
+    [accounts, breakerNow],
+  )
+  useEffect(() => {
+    if (!hasActiveBreaker) return
+    const timer = window.setInterval(() => setBreakerNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveBreaker])
 
   const filtered = useMemo(() => {
     if (counts) return accounts
@@ -245,6 +301,15 @@ export function AccountsView() {
 
   const advCount = activeAdvancedFilterCount(filters)
   const totalCount = counts?.status?.all ?? accounts.length
+  const groupMatchedMap = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const g of groups) {
+      const gid = (g.id || g.provider || '').toLowerCase()
+      if (gid && typeof g.matched === 'number') map.set(gid, g.matched)
+    }
+    return map
+  }, [groups])
+  const hasMore = matchedTotal !== null && accounts.length < matchedTotal
 
   const stickyHeader = (
     <>
@@ -354,7 +419,13 @@ export function AccountsView() {
           >
             <SectionHeader
               title={providerDisplayName(provider)}
-              trailing={<span style={{ fontSize: 12, color: 'var(--fc-text-tertiary)' }}>{list.length} 个</span>}
+              trailing={
+                <span style={{ fontSize: 12, color: 'var(--fc-text-tertiary)' }}>
+                  {hasMore && (groupMatchedMap.get(provider) ?? 0) > list.length
+                    ? t('{shown} / {total} 个', { shown: list.length, total: groupMatchedMap.get(provider) ?? list.length })
+                    : t('{n} 个', { n: list.length })}
+                </span>
+              }
             />
             {list.map(acc => {
               const title = accountTitle(acc)
@@ -364,13 +435,15 @@ export function AccountsView() {
                 currentId === acc.id ||
                 (acc.provider ? currentByProvider[acc.provider] === acc.id : false)
               const usage = usageMap[acc.id]
-              const usageText =
-                usage?.summary ||
-                (usage?.remaining !== undefined && usage?.remaining !== null
-                  ? `余 ${usage.remaining}${usage.unit || ''}`
-                  : usage?.balance !== undefined && usage?.balance !== null
-                    ? `余额 ${usage.balance}${usage.unit || ''}`
-                    : '')
+              const usageDisplay = usage ? usageDisplayOf(usage) : null
+              const usageText = usageDisplay?.summary || ''
+              const usageTone = usageDisplay?.tone === 'danger'
+                ? 'danger'
+                : usageDisplay?.tone === 'warning'
+                  ? 'warning'
+                  : usageDisplay?.tone === 'ok'
+                    ? 'primary'
+                    : 'neutral'
               const expiresAt = acc.accessTokenExpiresAt || acc.tokenExpiresAt || acc.expiresAt
 
               return (
@@ -443,18 +516,21 @@ export function AccountsView() {
                     }}
                   >
                     {isPrimary ? <TonalChip tone='primary'>首选</TonalChip> : null}
-                    {acc.needsRelogin ? (
-                      <TonalChip tone='danger'>需重新登录</TonalChip>
-                    ) : isAccountBalancePaused(acc) ? (
-                      <TonalChip tone='warning'>{t('余额不足暂停')}</TonalChip>
-                    ) : limited ? (
-                      <TonalChip tone='warning'>限流冷却中</TonalChip>
-                    ) : enabled ? (
-                      <TonalChip tone='success'>就绪</TonalChip>
-                    ) : (
-                      <TonalChip>已停用</TonalChip>
-                    )}
-                    {usageText ? <TonalChip tone='primary'>{usageText}</TonalChip> : null}
+                    {(() => {
+                      const breakerUntil = Number(acc.breakerUntil) || 0
+                      const breakerRemaining = breakerUntil > breakerNow
+                        ? Math.max(1, Math.ceil((breakerUntil - breakerNow) / 1000))
+                        : 0
+                      if (acc.needsRelogin) return <TonalChip tone='danger'>需重新登录</TonalChip>
+                      if (breakerRemaining > 0) {
+                        return <TonalChip tone='warning'>{t('熔断中 · 剩余 {seconds} 秒', { seconds: breakerRemaining })}</TonalChip>
+                      }
+                      if (isAccountBalancePaused(acc)) return <TonalChip tone='warning'>{t('余额不足暂停')}</TonalChip>
+                      if (limited) return <TonalChip tone='warning'>限流冷却中</TonalChip>
+                      if (enabled) return <TonalChip tone='success'>就绪</TonalChip>
+                      return <TonalChip>已停用</TonalChip>
+                    })()}
+                    {usageText ? <TonalChip tone={usageTone}>{usageText}</TonalChip> : null}
                     {expiresAt ? (
                       <TonalChip>令牌 {formatRelativeTime(expiresAt)}</TonalChip>
                     ) : null}
@@ -465,6 +541,22 @@ export function AccountsView() {
           </div>
         ))
       )}
+
+      {hasMore ? (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, padding: '4px 0 8px' }}>
+          <button
+            type='button'
+            className='fc-btn is-sm'
+            style={{ width: '100%' }}
+            disabled={loadingMore}
+            onClick={() => void handleLoadMore()}
+          >
+            {loadingMore
+              ? t('正在加载…')
+              : t('加载更多（已显示 {shown} / {total}）', { shown: accounts.length, total: matchedTotal ?? accounts.length })}
+          </button>
+        </div>
+      ) : null}
 
       <AccountsFilterSheet
         open={filterOpen}

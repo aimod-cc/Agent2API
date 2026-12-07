@@ -16,19 +16,127 @@ export type UsageAggregate = {
   unlimited: boolean
 }
 
-/** 汇总由提供商声明；积分包可能互相包含，不能用明细再次求和。 */
-export function usageAggregateOf(value: unknown, t: Translate): UsageAggregate | null {
+export type UsageHeadlineAmount = {
+  value: number | null
+  unit: string
+  unlimited: boolean
+}
+
+function isPercentUnit(unit: string): boolean {
+  const normalized = unit.trim().toLowerCase()
+  return normalized === '%' || normalized === 'percent' || normalized === 'percentage'
+}
+
+function nonLocalQuotaSourcesOf(usage: UsageObject): UsageObject[] {
+  const sources = Array.isArray(usage.quotaSources) ? usage.quotaSources : []
+  return sources
+    .map(object)
+    .filter((source): source is UsageObject => source !== null
+      && source.localOnly !== true && source.localEstimate !== true)
+}
+
+function singleScalarWindowOf(usage: UsageObject, topUnit: string): UsageObject | null {
+  const windows = Array.isArray(usage.windows) ? usage.windows : []
+  const primary = windows
+    .map(object)
+    .filter((row): row is UsageObject => row !== null && row.aside !== true)
+  if (primary.length !== 1) return null
+  const row = primary[0]
+  const unit = String(row.unit || topUnit || '').trim()
+  const grouped = typeof row.group === 'string' && row.group.trim().length > 0
+  const cycle = typeof row.window === 'string' && row.window.trim().length > 0
+  const hasPercent = usageNumberOrNull(row.remainingPercent) !== null
+  const resetsAt = usageNumberOrNull(row.resetsAt)
+  const rolling = resetsAt !== null && resetsAt > 0
+  if (isPercentUnit(unit) || grouped || cycle || hasPercent || rolling) return null
+  return row
+}
+
+/** 提取账号级主余额数字（与后端 `usage_records::extract_remaining` 保持一致）。 */
+export function usageHeadlineAmountOf(value: unknown): UsageHeadlineAmount | null {
   const usage = object(value)
   if (!usage) return null
-  const hasTotalLeft = Object.prototype.hasOwnProperty.call(usage, 'totalLeft')
-  const sources = Array.isArray(usage.quotaSources) ? usage.quotaSources : []
-  const account = sources.map(object).find(source => source?.id === 'account')
-  const unit = String(usage.unit || account?.unit || (hasTotalLeft ? '积分' : '')).trim()
-  const remaining = usageNumberOrNull(hasTotalLeft ? usage.totalLeft : usage.available)
-  const unlimited = usage.unlimited === true
-  if (remaining === null && !unlimited) return null
-  return { label: isCreditUnit(unit) ? t('总积分') : t('可用合计'),
-    unit: usageUnitLabel(unit, t), remaining, unlimited }
+  const topUnit = String(usage.unit || '').trim()
+  if (usage.unlimited === true) {
+    return { value: null, unit: topUnit, unlimited: true }
+  }
+  if (Object.prototype.hasOwnProperty.call(usage, 'totalLeft')) {
+    const num = usageNumberOrNull(usage.totalLeft)
+    return num === null ? null : { value: num, unit: topUnit || '积分', unlimited: false }
+  }
+  if (Object.prototype.hasOwnProperty.call(usage, 'available')) {
+    const num = usageNumberOrNull(usage.available)
+    return num === null ? null : { value: num, unit: topUnit, unlimited: false }
+  }
+  if (isPercentUnit(topUnit)) return null
+  const sources = nonLocalQuotaSourcesOf(usage)
+  const account = sources.find(source => source.id === 'account')
+  if (account) {
+    const unit = String(account.unit || topUnit || '').trim()
+    if (account.unlimited === true) return { value: null, unit, unlimited: true }
+    if (isPercentUnit(unit)) return null
+    const remaining = usageNumberOrNull(account.remaining)
+    return remaining === null ? null : { value: remaining, unit, unlimited: false }
+  }
+  if (sources.length === 1) {
+    const source = sources[0]
+    const unit = String(source.unit || topUnit || '').trim()
+    if (source.unlimited === true) return { value: null, unit, unlimited: true }
+    const resetsAt = usageNumberOrNull(source.resetsAt)
+    const rolling = resetsAt !== null && resetsAt > 0
+    if (!isPercentUnit(unit) && !rolling) {
+      const remaining = usageNumberOrNull(source.remaining)
+      if (remaining !== null) return { value: remaining, unit, unlimited: false }
+    }
+    return null
+  }
+  if (sources.length > 0) return null
+  const window = singleScalarWindowOf(usage, topUnit)
+  if (window) {
+    const unit = String(window.unit || topUnit || '').trim()
+    if (window.unlimited === true) return { value: null, unit, unlimited: true }
+    const remaining = usageNumberOrNull(window.remaining) ?? usageNumberOrNull(window.balance)
+    if (remaining !== null) return { value: remaining, unit, unlimited: false }
+  }
+  return null
+}
+
+/** 单一非分组非周期绝对值窗口（如旧版百度搭子），列表按紧凑主数字呈现而非多窗口卡片。 */
+export function isSingleScalarBalanceWindows(
+  value: unknown,
+  rows: ReadonlyArray<{
+    aside?: boolean
+    group?: string
+    windowCode?: string
+    percent?: number | null
+    resetsAt?: number | null
+    unlimited?: boolean
+    remaining?: number | null
+  }>,
+): boolean {
+  const usage = object(value)
+  if (!usage || rows.length !== 1) return false
+  if (usageModelQuotasOf(usage).length > 0) return false
+  const row = rows[0]
+  if (row.aside || row.group || row.windowCode || row.percent !== null
+    || row.resetsAt !== null || row.unlimited || row.remaining === null) {
+    return false
+  }
+  const headline = usageHeadlineAmountOf(usage)
+  return Boolean(headline && headline.value !== null && !isPercentUnit(headline.unit))
+}
+
+/** 汇总由提供商声明；积分包可能互相包含，不能用明细再次求和。 */
+export function usageAggregateOf(value: unknown, t: Translate): UsageAggregate | null {
+  const headline = usageHeadlineAmountOf(value)
+  if (!headline || (headline.value === null && !headline.unlimited)) return null
+  const unit = headline.unit
+  return {
+    label: isCreditUnit(unit) ? t('总积分') : t('可用合计'),
+    unit: usageUnitLabel(unit, t),
+    remaining: headline.value,
+    unlimited: headline.unlimited,
+  }
 }
 
 function object(value: unknown): UsageObject | null {
@@ -39,7 +147,8 @@ export function usageEmptyStateOf(value: unknown, t: Translate): { text: string;
   const usage = object(value)
   if (usage?.empty !== true || usage.error) return null
   const reason = usage.emptyText === '暂无可用积分信息' ? t('暂无可用积分信息')
-    : typeof usage.emptyText === 'string' ? t(usage.emptyText.trim()) : ''
+    : usage.emptyText === '当前账号未查到 Coding 套餐余量' ? t('当前账号未查到 Coding 套餐余量')
+      : typeof usage.emptyText === 'string' ? t(usage.emptyText.trim()) : ''
   return {
     text: t('暂无额度信息'),
     detail: [reason, t('查询已成功，但上游未提供额度数据，不代表余额为零。')].filter(Boolean).join(' · '),
@@ -54,6 +163,20 @@ export function usageAvailableViewOf(value: unknown, t: Translate): string {
     && Array.isArray(usage?.wallets) && usage.wallets.length === 0
     && usageNumberOrNull(usage?.available) === null && usage?.unlimited !== true
   return noQuota ? t('无额度') : supplied
+}
+
+/** 已查询成功但明确暂无可用额度（区分于「未配置查询」与有数值的可用额度）。 */
+export function isUsageNoQuota(value: unknown): boolean {
+  const usage = object(value)
+  if (!usage || usage.unlimited === true) return false
+  if (usageNumberOrNull(usage.available) !== null) return false
+  if (Object.prototype.hasOwnProperty.call(usage, 'totalLeft')) return false
+  const wallets = Array.isArray(usage.wallets) ? usage.wallets : []
+  if (balanceWalletOf(wallets)) return false
+  const supplied = typeof usage.availableView === 'string' ? usage.availableView.trim() : ''
+  if (!supplied) return false
+  if (Array.isArray(usage.plans) && wallets.length === 0) return true
+  return supplied === '无额度' || supplied === '无额度窗口'
 }
 
 export function usageNumberOrNull(value: unknown): number | null {
@@ -94,6 +217,27 @@ export function creditPacksOf(value: unknown): UsageObject[] {
   const usage = object(value)
   if (!usage) return []
   const packs = Array.isArray(usage.credits) ? usage.credits.filter(item => object(item)) as UsageObject[] : []
+  if (!packs.length && Array.isArray(usage.packages)) {
+    return usage.packages
+      .map(object)
+      .filter((pack): pack is UsageObject => pack !== null)
+      .map(pack => {
+        const label = String(pack.label || pack.name || '').trim() || '积分包'
+        const packageType = String(pack.packageType || '').trim()
+        const source = String(pack.source || '').trim()
+        const name = packageType && packageType.toLowerCase() !== label.toLowerCase()
+          ? `${label} · ${packageType}`
+          : label
+        return {
+          ...pack,
+          name,
+          remain: pack.remain ?? pack.remaining ?? pack.balance,
+          startAt: pack.startAt ?? pack.grantedAt,
+          expireAt: pack.expireAt ?? pack.expiresAt,
+          grantReason: pack.grantReason ?? (source || undefined),
+        }
+      })
+  }
   const legacy = Array.isArray(usage.wallets) && usage.wallets.some(wallet => object(wallet)?.type === 'magicubes')
   if (!legacy) return packs
   return packs.map(pack => {
@@ -133,6 +277,13 @@ export function usageWindowLabel(value: unknown, t: Translate): string {
     case 'Premium requests': return t('高级请求')
     case 'Chat requests': return t('对话请求')
     case 'Completions': return t('补全请求')
+    case '5 小时 Token': return t('5 小时 Token')
+    case '每周 Token': return t('每周 Token')
+    case '每月 Token': return t('每月 Token')
+    case '每日 Token': return t('每日 Token')
+    case '每月 MCP 工具': return t('每月 MCP 工具')
+    case '每周 MCP 工具': return t('每周 MCP 工具')
+    case '每日 MCP 工具': return t('每日 MCP 工具')
     default: return typeof value === 'string' ? t(value) : ''
   }
 }

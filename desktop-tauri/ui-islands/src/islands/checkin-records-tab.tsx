@@ -1,6 +1,6 @@
 import * as React from 'react'
 import {
-  Badge, Button, Card, CardHeader, Empty, Input, SegmentedControl, Select, SelectContent,
+  Badge, Button, Card, CardHeader, Empty, SearchInput, SegmentedControl, Select, SelectContent,
   SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader,
   TableRow, confirmDialog,
 } from '@ui'
@@ -239,12 +239,15 @@ export function RecordsTab(): React.ReactElement {
               {OUTCOME_OPTIONS.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
             </SelectContent>
           </Select>
-          <Input
-            type="search"
-            className="ck-input-search"
+          <SearchInput
+            className='ck-input-search w-auto min-w-[140px] max-w-[260px] flex-1'
             placeholder="搜索账号 / 说明"
             value={keyword}
-            onChange={event => setKeyword(event.currentTarget.value)}
+            onValueChange={setKeyword}
+            onClear={() => {
+              setKeyword('')
+              apply({ keyword: '' })
+            }}
             onKeyDown={event => {
               if (event.key === 'Enter') apply({ keyword: keyword.trim() })
             }}

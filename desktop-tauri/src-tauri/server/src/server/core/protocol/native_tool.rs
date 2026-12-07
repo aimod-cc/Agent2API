@@ -54,6 +54,8 @@ pub const ORIGIN_CHAT: &str = "chat";
 pub const ORIGIN_RESPONSES: &str = "responses";
 /// 来源协议：Anthropic（`web_search_20250305` 等服务端工具）。
 pub const ORIGIN_ANTHROPIC: &str = "anthropic";
+/// 来源协议：Gemini（`googleSearch` / `urlContext` / `codeExecution` 等服务端工具）。
+pub const ORIGIN_GEMINI: &str = "gemini";
 
 /// 一次降级的明细（供调用方留痕，见 [`Downgrade::describe`]）。
 pub struct Downgrade {

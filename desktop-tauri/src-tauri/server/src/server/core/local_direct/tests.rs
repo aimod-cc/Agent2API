@@ -1,102 +1,17 @@
 use std::collections::HashMap;
 
-use base64::Engine;
-use rusqlite::Connection;
 use serde_json::json;
 
-use crate::server::core::account_store::{AccountStore, ANTIGRAVITY_PROVIDER_ID};
+use super::manifest::{
+    is_safe_env_var, is_safe_rel_path, is_valid_slug, looks_like_collector_zip, prepare_zip_bytes,
+    AllowedRootSpec,
+};
+use super::protocol::{record_to_ingest_item, CollectorScanRecord, RECENT_ACCOUNT_WINDOW_MS};
+use super::roots::{discover_for_manifest, PathGuard};
 use crate::server::db::Db;
-use crate::server::request_stats::{NewRequestEntry, RequestQuery, RequestSource, RequestStats, Retention};
-
-use super::antigravity::{discover_roots, scan_discovered_roots, scan_discovered_roots_with_accounts, DiscoveredRoot};
-use super::antigravity_account::{
-    detect_root_email, read_email_from_oauth_token_file, read_email_from_vscdb,
-    resolve_account_identity, RECENT_ACCOUNT_WINDOW_MS,
+use crate::server::request_stats::{
+    NewRequestEntry, RequestQuery, RequestSource, RequestStats, Retention,
 };
-use super::antigravity_backfill::backfill_antigravity_reasoning;
-use super::preview::build_live_preview;
-use super::protobuf::{
-    encode_field_bytes, encode_field_varint, extract_reasoning_from_display_label,
-    parse_gen_metadata, split_model_effort_suffix, strip_gemini_deployment_suffix,
-};
-
-fn mock_root(path: &std::path::Path) -> Vec<DiscoveredRoot> {
-    vec![DiscoveredRoot {
-        path: path.to_string_lossy().to_string(),
-        kind: "custom".to_string(),
-        kind_label: "自定义目录".to_string(),
-        custom: true,
-        exists: true,
-    }]
-}
-
-fn encode_timestamp_msg(secs: i64, nanos: i64) -> Vec<u8> {
-    let mut out = Vec::new();
-    encode_field_varint(1, secs as u64, &mut out);
-    if nanos > 0 {
-        encode_field_varint(2, nanos as u64, &mut out);
-    }
-    out
-}
-
-fn encode_gen_metadata_msg(model: &str, last_step_idx: i64) -> Vec<u8> {
-    encode_gen_metadata_with_label(Some(model), None, last_step_idx)
-}
-
-fn encode_gen_metadata_with_label(
-    model: Option<&str>,
-    display_label: Option<&str>,
-    last_step_idx: i64,
-) -> Vec<u8> {
-    let mut kv = Vec::new();
-    encode_field_bytes(1, b"last_step_index", &mut kv);
-    encode_field_bytes(2, last_step_idx.to_string().as_bytes(), &mut kv);
-
-    let mut inner = Vec::new();
-    if let Some(m) = model {
-        encode_field_bytes(19, m.as_bytes(), &mut inner);
-    }
-    encode_field_bytes(20, &kv, &mut inner);
-    if let Some(label) = display_label {
-        encode_field_bytes(21, label.as_bytes(), &mut inner);
-    }
-
-    let mut outer = Vec::new();
-    encode_field_bytes(1, &inner, &mut outer);
-    outer
-}
-
-fn encode_step_metadata_msg(
-    began_secs: i64,
-    first_secs: i64,
-    ended_secs: i64,
-    uncached: i64,
-    output: i64,
-    cache_write: i64,
-    cache_read: i64,
-    response_id: &str,
-    gen_idx: i64,
-) -> Vec<u8> {
-    let mut out = Vec::new();
-    encode_field_bytes(1, &encode_timestamp_msg(began_secs, 0), &mut out);
-    encode_field_bytes(6, &encode_timestamp_msg(first_secs, 0), &mut out);
-    encode_field_bytes(7, &encode_timestamp_msg(ended_secs, 0), &mut out);
-
-    let mut usage = Vec::new();
-    encode_field_varint(2, uncached as u64, &mut usage);
-    encode_field_varint(3, output as u64, &mut usage);
-    encode_field_varint(4, cache_write as u64, &mut usage);
-    encode_field_varint(5, cache_read as u64, &mut usage);
-    if !response_id.is_empty() {
-        encode_field_bytes(11, response_id.as_bytes(), &mut usage);
-    }
-    encode_field_bytes(9, &usage, &mut out);
-
-    let mut gen_ref = Vec::new();
-    encode_field_varint(3, gen_idx as u64, &mut gen_ref);
-    encode_field_bytes(20, &gen_ref, &mut out);
-    out
-}
 
 fn temp_stats() -> (tempfile::TempDir, RequestStats) {
     let dir = tempfile::tempdir().unwrap();
@@ -106,534 +21,365 @@ fn temp_stats() -> (tempfile::TempDir, RequestStats) {
 }
 
 #[test]
-fn strips_gemini_deployment_suffix_only() {
-    assert_eq!(strip_gemini_deployment_suffix("gemini-3.8-flash-n"), "gemini-3.8-flash");
-    assert_eq!(strip_gemini_deployment_suffix("claude-opus-4-6-thinking"), "claude-opus-4-6-thinking");
-    assert_eq!(strip_gemini_deployment_suffix("gemini-2.5-pro"), "gemini-2.5-pro");
+fn path_guard_blocks_outside_and_traversal() {
+    let dir = tempfile::tempdir().unwrap();
+    let allowed = dir.path().join("allowed");
+    let secret = dir.path().join("secret");
+    std::fs::create_dir_all(allowed.join("sub")).unwrap();
+    std::fs::create_dir_all(&secret).unwrap();
+    std::fs::write(allowed.join("sub").join("ok.jsonl"), "{}\n").unwrap();
+    std::fs::write(secret.join("private.txt"), "topsecret").unwrap();
+
+    let guard = PathGuard::from_paths([&allowed]);
+    assert!(guard
+        .check_allowed(&allowed.join("sub").join("ok.jsonl").to_string_lossy())
+        .is_ok());
+    // 不存在但在允许目录内的文件检查也放行（用于 fs.stat 返回 exists=false）
+    assert!(guard
+        .check_allowed(&allowed.join("sub").join("missing.jsonl").to_string_lossy())
+        .is_ok());
+    // 越界路径必须拦截
+    assert!(guard
+        .check_allowed(&secret.join("private.txt").to_string_lossy())
+        .is_err());
+    // `..` 穿越必须拦截（使用跨平台路径拼接，同时覆盖存在与不存在的目标文件）
+    let traversal = allowed.join("..").join("secret").join("private.txt");
+    assert!(guard.check_allowed(&traversal.to_string_lossy()).is_err());
+    let missing_traversal = allowed.join("..").join("secret").join("missing.txt");
+    assert!(guard
+        .check_allowed(&missing_traversal.to_string_lossy())
+        .is_err());
 }
 
 #[test]
-fn desktop_db_scan_collapses_response_id_dedups_gateway_and_previews_without_raw_table() {
-    let (_stats_dir, stats) = temp_stats();
-    let ag_dir = tempfile::tempdir().unwrap();
-    let root = ag_dir.path();
-    std::fs::create_dir_all(root.join("conversations")).unwrap();
-    let logs_dir = root.join("brain").join("conv-1").join(".system_generated").join("logs");
-    std::fs::create_dir_all(&logs_dir).unwrap();
+fn env_and_slug_validation_enforces_security_bounds() {
+    assert!(is_valid_slug("agent2api-collector-antigravity"));
+    assert!(is_valid_slug("claude-code"));
+    assert!(!is_valid_slug("BadSlug"));
+    assert!(!is_valid_slug("../evil"));
 
-    // Summary DB
-    let sum_conn = Connection::open(root.join("conversation_summaries.db")).unwrap();
-    sum_conn
-        .execute_batch(
-            "CREATE TABLE conversation_summaries (
-                conversation_id TEXT,
-                title TEXT,
-                preview TEXT,
-                workspace_uris TEXT,
-                last_modified_time INTEGER
-            );
-            INSERT INTO conversation_summaries VALUES
-                ('conv-1', 'Fix login bug', 'Hello', '[\"file:///d:/Code/demo\"]', 1760000000);",
-        )
-        .unwrap();
+    assert!(is_safe_rel_path(".gemini/antigravity"));
+    assert!(is_safe_rel_path("userdata/providers/antigravity/*/antigravity-acp"));
+    assert!(!is_safe_rel_path("../etc/passwd"));
+    assert!(!is_safe_rel_path("/etc/passwd"));
+    assert!(!is_safe_rel_path("C:/Users/demo"));
 
-    // Conversation DB with two steps sharing resp-1 plus one separate step resp-2
-    let db_path = root.join("conversations").join("conv-1.db");
-    let conv_conn = Connection::open(&db_path).unwrap();
-    conv_conn
-        .execute_batch(
-            "CREATE TABLE gen_metadata (idx INTEGER, data BLOB);
-             CREATE TABLE steps (idx INTEGER, metadata BLOB);",
-        )
-        .unwrap();
-    let gm0 = encode_gen_metadata_msg("gemini-3.8-flash-n", 0);
-    let gm1 = encode_gen_metadata_msg("claude-sonnet-4-6", 2);
-    conv_conn
-        .execute("INSERT INTO gen_metadata(idx, data) VALUES (0, ?1), (1, ?2)", rusqlite::params![gm0, gm1])
-        .unwrap();
+    assert!(is_safe_env_var("CODEX_HOME"));
+    assert!(is_safe_env_var("CLAUDE_CONFIG_DIR"));
+    assert!(is_safe_env_var("T3CODE_HOME"));
+    assert!(!is_safe_env_var("PATH"));
+    assert!(!is_safe_env_var("APPDATA"));
+    assert!(!is_safe_env_var("OPENAI_API_KEY"));
+}
 
-    let t0 = 1_760_000_000i64;
-    let s1 = encode_step_metadata_msg(t0, t0 + 1, t0 + 5, 100, 50, 10, 200, "resp-1", 0);
-    let s2 = encode_step_metadata_msg(t0 + 1, t0 + 2, t0 + 6, 100, 80, 10, 200, "resp-1", 0);
-    let s3 = encode_step_metadata_msg(t0 + 300, t0 + 301, t0 + 310, 300, 120, 0, 500, "resp-2", 1);
-    conv_conn
-        .execute("INSERT INTO steps(idx, metadata) VALUES (1, ?1), (2, ?2), (3, ?3)", rusqlite::params![s1, s2, s3])
-        .unwrap();
-    drop(conv_conn);
-    drop(sum_conn);
+#[test]
+fn discover_for_manifest_supports_custom_and_wildcard() {
+    let dir = tempfile::tempdir().unwrap();
+    let custom = dir.path().join("custom-root");
+    std::fs::create_dir_all(&custom).unwrap();
+    let specs = vec![AllowedRootSpec {
+        base: "home".into(),
+        env: None,
+        fallback_rel: None,
+        rel: ".agent2api-nonexistent-test-dir-xyz".into(),
+        kind: "desktop".into(),
+        label: "测试目录".into(),
+        wsl: false,
+        auxiliary: false,
+    }];
+    let resolved = discover_for_manifest(&specs, &[custom.to_string_lossy().to_string()]);
+    assert_eq!(resolved.primary.len(), 1);
+    assert!(resolved.primary[0].custom);
+    assert!(resolved.primary[0].exists);
+    assert!(resolved
+        .guard
+        .check_allowed(&custom.join("sample.jsonl").to_string_lossy())
+        .is_ok());
+}
 
-    // Matching transcript_full.jsonl for conv-1
-    let lines = [
-        json!({"step_index": 0, "type": "CORTEX_STEP_TYPE_USER_INPUT", "content": "Help fix login"}),
-        json!({"step_index": 1, "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "content": "Checking auth.rs", "thinking": "Need to inspect auth"}),
-        json!({"step_index": 2, "type": "CORTEX_STEP_TYPE_USER_INPUT", "content": "Looks good, proceed"}),
-        json!({"step_index": 3, "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "content": "Updated auth handler", "tool_calls": [{"id": "tc1", "name": "edit_file", "arguments": "{\"path\":\"auth.rs\"}"}]}),
-    ];
-    let transcript_text: String = lines.iter().map(|v| format!("{v}\n")).collect();
-    std::fs::write(logs_dir.join("transcript_full.jsonl"), transcript_text).unwrap();
+#[test]
+fn record_conversion_respects_recent_account_window_and_gateway_dedup() {
+    let (_dir, stats) = temp_stats();
+    let now_ms = 1_760_000_000_000i64;
+    let mut names = HashMap::new();
+    names.insert("alice@example.com".to_string(), "Alice 主号".to_string());
 
-    // Seed a gateway request matching step 3 tokens/model/timestamp to test gateway dedup
+    // 1. 近期记录自动绑定邮箱对应备注名
+    let recent_rec = CollectorScanRecord {
+        source_key: "claude-code:cli:sess-1:m:msg_1".into(),
+        request_id: String::new(),
+        provider: "anthropic".into(),
+        client: "Claude Code".into(),
+        root_kind: "cli".into(),
+        account_id: String::new(),
+        account_name: "CLI".into(),
+        account_email_hint: Some("Alice@Example.com".into()),
+        model: "claude-sonnet-4-6".into(),
+        client_model: "claude-sonnet-4-6".into(),
+        reasoning: "high".into(),
+        protocol: "anthropic".into(),
+        ts: now_ms - 60_000,
+        duration_ms: 1200,
+        first_response_ms: Some(300),
+        prompt_tokens: 1500,
+        completion_tokens: 200,
+        cache_read_tokens: 1000,
+        cache_creation_tokens: 200,
+        conversation_id: "sess-1".into(),
+        conversation_title: "修 Bug".into(),
+        workspace_uri: "/repo".into(),
+        db_path: String::new(),
+        transcript_path: "/repo/sess-1.jsonl".into(),
+        step_index: 1,
+        response_id: "msg_1".into(),
+    };
+    let item1 = record_to_ingest_item("claude-code", "Claude Code", &names, recent_rec, now_ms)
+        .expect("recent record");
+    assert_eq!(item1.entry.account_id, "local-direct:anthropic:alice@example.com");
+    assert_eq!(item1.entry.account_name, "Alice 主号");
+    assert_eq!(item1.entry.client_protocol, "anthropic");
+    assert_eq!(item1.entry.upstream_protocol, "anthropic");
+    assert_eq!(item1.entry.total_tokens, 1700);
+
+    // 2. 超过 2 小时的历史记录不绑定当前登录邮箱，回落到目录来源；未显式传 protocol 时按采集器推导原生协议
+    let old_rec = CollectorScanRecord {
+        source_key: "claude-code:cli:sess-1:m:msg_old".into(),
+        request_id: String::new(),
+        provider: "anthropic".into(),
+        client: "Claude Code".into(),
+        root_kind: "cli".into(),
+        account_id: String::new(),
+        account_name: "CLI".into(),
+        account_email_hint: Some("alice@example.com".into()),
+        model: "claude-sonnet-4-6".into(),
+        client_model: "claude-sonnet-4-6".into(),
+        reasoning: String::new(),
+        protocol: String::new(),
+        ts: now_ms - RECENT_ACCOUNT_WINDOW_MS - 10_000,
+        duration_ms: 800,
+        first_response_ms: None,
+        prompt_tokens: 500,
+        completion_tokens: 100,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        conversation_id: "sess-1".into(),
+        conversation_title: String::new(),
+        workspace_uri: String::new(),
+        db_path: String::new(),
+        transcript_path: String::new(),
+        step_index: 0,
+        response_id: "msg_old".into(),
+    };
+    let item2 = record_to_ingest_item("claude-code", "Claude Code", &names, old_rec, now_ms)
+        .expect("old record");
+    assert_eq!(item2.entry.account_id, "local-direct:anthropic:cli");
+    assert_eq!(item2.entry.account_name, "CLI");
+    assert_eq!(item2.entry.client_protocol, "anthropic");
+    assert_eq!(item2.entry.upstream_protocol, "anthropic");
+
+    // 3. 写入一条同源网关请求，确认采集入库自动去重
     let mut gw = NewRequestEntry::new("claude-sonnet-4-6", 200);
-    gw.id = "gw-dup-1".into();
-    gw.ts = Some((t0 + 305) * 1000);
-    gw.prompt_tokens = 800; // 300 uncached + 500 cache_read
-    gw.completion_tokens = 120;
-    gw.total_tokens = 920;
-    gw.cache_read_tokens = 500;
-    gw.provider = Some("workbuddy".into());
+    gw.id = "gw-cc-1".into();
+    gw.ts = Some(now_ms - 59_000);
+    gw.prompt_tokens = 1500;
+    gw.completion_tokens = 200;
+    gw.total_tokens = 1700;
+    gw.cache_read_tokens = 1000;
+    gw.cache_creation_tokens = 200;
+    gw.provider = Some("anthropic".into());
     gw.source = RequestSource {
-        client: "Antigravity".into(),
+        client: "Claude Code".into(),
         ..Default::default()
     };
     stats.record(gw);
 
-    let roots = mock_root(root);
-    let states = stats.local_direct_file_states("antigravity");
-    let batch = scan_discovered_roots(roots.clone(), &states, false);
-    assert_eq!(batch.items.len(), 2);
-
-    let report = stats.ingest_local_direct(batch.items, &batch.file_updates).unwrap();
+    let report = stats
+        .ingest_local_direct(vec![item1, item2], &[])
+        .expect("ingest");
     assert_eq!(report.inserted, 1);
     assert_eq!(report.deduped_gateway, 1);
 
-    // Re-running incremental scan does not duplicate anything
-    let states_after = stats.local_direct_file_states("antigravity");
-    let batch2 = scan_discovered_roots(roots.clone(), &states_after, false);
-    assert!(batch2.items.is_empty());
-
-    // Query local_direct logs
-    let page = stats.query_requests(&RequestQuery {
+    let rows = stats.query_requests(&RequestQuery {
         origin: Some("local_direct".into()),
         ..Default::default()
     });
-    assert_eq!(page["total"], 2);
-    assert_eq!(page["matched"], 1);
-    let entry = &page["entries"][0];
-    assert_eq!(entry["provider"], "antigravity");
-    assert_eq!(entry["model"], "gemini-3.8-flash");
-    assert_eq!(entry["promptTokens"], 310); // 100 uncached + 200 cache_read + 10 cache_write
-    assert_eq!(entry["completionTokens"], 80); // max collapsed output across resp-1 steps
-    assert_eq!(entry["origin"], "local_direct");
+    let list = rows["entries"].as_array().expect("entries array");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["accountName"].as_str(), Some("CLI"));
+    assert_eq!(list[0]["clientProtocol"].as_str(), Some("anthropic"));
+    assert_eq!(list[0]["upstreamProtocol"].as_str(), Some("anthropic"));
 
-    // Verify request_raw table remains empty
-    let stats_json = stats.stats();
-    assert_eq!(stats_json["downstreamRaw"], 0);
-
-    // Verify live preview reads transcript on demand
-    let req_id = entry["id"].as_str().unwrap();
-    let reference = stats.local_direct_ref_by_request(None, Some(req_id)).unwrap();
-    let preview = build_live_preview(&reference).unwrap();
-    assert_eq!(preview["liveLocal"], true);
-    let req_body: serde_json::Value =
-        serde_json::from_str(preview["requestBody"].as_str().unwrap()).unwrap();
-    let resp_body: serde_json::Value =
-        serde_json::from_str(preview["responseBody"].as_str().unwrap()).unwrap();
-    assert_eq!(req_body["messages"][0]["content"], "Help fix login");
-    assert_eq!(resp_body["choices"][0]["message"]["content"], "Checking auth.rs");
-    assert_eq!(resp_body["choices"][0]["message"]["reasoning_content"], "Need to inspect auth");
-
-    // Deleting request log keeps file watermark so unchanged db won't resurrect deleted log
-    let deleted = stats.clear_requests(
-        &RequestQuery {
-            origin: Some("local_direct".into()),
-            ..Default::default()
-        },
-        false,
-    ).unwrap();
-    assert_eq!(deleted.deleted, 1);
-    let states_kept = stats.local_direct_file_states("antigravity");
-    let batch3 = scan_discovered_roots(roots, &states_kept, false);
-    assert!(batch3.items.is_empty());
-
-    // Usage summary supports origin filter ('all', 'gateway', 'local_direct')
-    let summary_gw = stats.usage_summary("all", None, None, None, Some("gateway"));
-    assert_eq!(summary_gw["overview"]["requests"], 1);
-    let summary_ld = stats.usage_summary("all", None, None, None, Some("local_direct"));
-    assert_eq!(summary_ld["overview"]["requests"], 0);
-}
-
-#[test]
-fn agy_cli_transcript_fallback_extracts_tokens_when_db_lacks_usage() {
-    let ag_dir = tempfile::tempdir().unwrap();
-    let root = ag_dir.path();
-    std::fs::create_dir_all(root.join("conversations")).unwrap();
-    let logs_dir = root.join("brain").join("cli-1").join(".system_generated").join("logs");
-    std::fs::create_dir_all(&logs_dir).unwrap();
-
-    // DB without step usage, only gen_metadata model
-    let conv_conn = Connection::open(root.join("conversations").join("cli-1.db")).unwrap();
-    conv_conn
-        .execute_batch(
-            "CREATE TABLE gen_metadata (idx INTEGER, data BLOB);
-             CREATE TABLE steps (idx INTEGER, metadata BLOB);",
-        )
-        .unwrap();
-    let gm0 = encode_gen_metadata_msg("gemini-2.5-pro", 0);
-    conv_conn
-        .execute("INSERT INTO gen_metadata(idx, data) VALUES (0, ?1)", [gm0])
-        .unwrap();
-    drop(conv_conn);
-
-    let line = json!({
-        "step_index": 2,
-        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-        "created_at": "2026-11-20T10:00:00Z",
-        "content": "Done!",
-        "input_tokens": 420,
-        "cache_read_tokens": 80,
-        "output_tokens": 60
+    // 4. 历史存量本机直连记录（库内 client_protocol/upstream_protocol 均为空）读取时自动补全原生协议
+    let mut legacy = NewRequestEntry::new("gemini-4-neon", 200);
+    legacy.id = "ld-ag-legacy-empty-proto".into();
+    legacy.ts = Some(now_ms - 5_000);
+    legacy.provider = Some("antigravity".into());
+    legacy.origin = "local_direct".into();
+    legacy.source = RequestSource {
+        client: "Antigravity".into(),
+        ..Default::default()
+    };
+    stats.record(legacy);
+    let legacy_rows = stats.query_requests(&RequestQuery {
+        origin: Some("local_direct".into()),
+        provider: Some("antigravity".into()),
+        ..Default::default()
     });
-    std::fs::write(logs_dir.join("transcript_full.jsonl"), format!("{line}\n")).unwrap();
-
-    let roots = mock_root(root);
-    let batch = scan_discovered_roots(roots, &Default::default(), false);
-    assert_eq!(batch.items.len(), 1);
-    let item = &batch.items[0];
-    assert_eq!(item.entry.model, "gemini-2.5-pro");
-    assert_eq!(item.entry.prompt_tokens, 500);
-    assert_eq!(item.entry.cache_read_tokens, 80);
-    assert_eq!(item.entry.completion_tokens, 60);
-    assert_eq!(item.entry.total_tokens, 560);
+    let legacy_list = legacy_rows["entries"].as_array().expect("legacy entries");
+    assert_eq!(legacy_list.len(), 1);
+    assert_eq!(legacy_list[0]["clientProtocol"].as_str(), Some("gemini"));
+    assert_eq!(legacy_list[0]["upstreamProtocol"].as_str(), Some("gemini"));
+    let legacy_detail = stats
+        .request_detail(None, Some("ld-ag-legacy-empty-proto"), None)
+        .expect("legacy detail");
+    assert_eq!(legacy_detail["clientProtocol"].as_str(), Some("gemini"));
+    assert_eq!(legacy_detail["upstreamProtocol"].as_str(), Some("gemini"));
 }
 
 #[test]
-fn extracts_email_from_oauth_token_jwt_and_vscdb_sources() {
-    let dir = tempfile::tempdir().unwrap();
-
-    // 1. antigravity-oauth-token JWT id_token
-    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(br#"{"sub":"123","email":"cli.user@example.com"}"#);
-    let jwt = format!("eyJhbGciOiJSUzI1NiJ9.{claims}.sig");
-    let tok_path = dir.path().join("antigravity-oauth-token");
-    std::fs::write(
-        &tok_path,
-        json!({ "token": "ignored-secret", "id_token": jwt }).to_string(),
-    )
-    .unwrap();
-    assert_eq!(
-        read_email_from_oauth_token_file(&tok_path).as_deref(),
-        Some("cli.user@example.com")
-    );
-
-    // 2. state.vscdb with nested base64 protobuf userStatus
-    let mut inner_pb = Vec::new();
-    encode_field_bytes(3, b"desktop.user@example.com", &mut inner_pb);
-    encode_field_bytes(7, b"desktop.user@example.com", &mut inner_pb);
-    let inner_b64 = base64::engine::general_purpose::STANDARD.encode(&inner_pb);
-
-    let mut f2_msg = Vec::new();
-    encode_field_bytes(1, inner_b64.as_bytes(), &mut f2_msg);
-
-    let mut f1_msg = Vec::new();
-    encode_field_bytes(1, b"userStatusSentinelKey", &mut f1_msg);
-    encode_field_bytes(2, &f2_msg, &mut f1_msg);
-
-    let mut outer_pb = Vec::new();
-    encode_field_bytes(1, &f1_msg, &mut outer_pb);
-    let outer_b64 = base64::engine::general_purpose::STANDARD.encode(&outer_pb);
-
-    let vscdb_status = dir.path().join("status.vscdb");
-    let conn = Connection::open(&vscdb_status).unwrap();
-    conn.execute_batch("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);")
-        .unwrap();
-    conn.execute(
-        "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
-        rusqlite::params!["antigravityUnifiedStateSync.userStatus", outer_b64],
-    )
-    .unwrap();
-    drop(conn);
-    assert_eq!(
-        read_email_from_vscdb(&vscdb_status).as_deref(),
-        Some("desktop.user@example.com")
-    );
-
-    // 3. state.vscdb fallback to antigravityAuthStatus JSON and lastLoginUsername
-    let vscdb_auth = dir.path().join("auth.vscdb");
-    let conn = Connection::open(&vscdb_auth).unwrap();
-    conn.execute_batch("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);")
-        .unwrap();
-    conn.execute(
-        "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
-        rusqlite::params!["antigravityAuthStatus", r#"{"email":"legacy@example.com"}"#],
-    )
-    .unwrap();
-    drop(conn);
-    assert_eq!(
-        read_email_from_vscdb(&vscdb_auth).as_deref(),
-        Some("legacy@example.com")
-    );
-
-    let vscdb_user = dir.path().join("lastlogin.vscdb");
-    let conn = Connection::open(&vscdb_user).unwrap();
-    conn.execute_batch("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);")
-        .unwrap();
-    conn.execute(
-        "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
-        rusqlite::params!["agy.onboarding.lastLoginUsername", "\"quoted@example.com\""],
-    )
-    .unwrap();
-    drop(conn);
-    assert_eq!(
-        read_email_from_vscdb(&vscdb_user).as_deref(),
-        Some("quoted@example.com")
-    );
-}
-
-#[test]
-fn resolves_recent_account_with_alias_and_falls_back_for_old_steps() {
-    let mut names = HashMap::new();
-    names.insert("user@example.com".to_string(), "主力谷歌号".to_string());
-    let now = 1_800_000_000_000i64;
-
-    // 近期请求使用邮箱 + 备注名映射
-    let (id_recent, name_recent) = resolve_account_identity(
-        "desktop",
-        Some("User@Example.com"),
-        &names,
-        now - 60_000,
-        now,
-    );
-    assert_eq!(id_recent, "local-direct:antigravity:user@example.com");
-    assert_eq!(name_recent, "主力谷歌号");
-
-    // 无备注映射时直接用邮箱
-    let (id_plain, name_plain) = resolve_account_identity(
-        "cli",
-        Some("other@example.com"),
-        &names,
-        now - 60_000,
-        now,
-    );
-    assert_eq!(id_plain, "local-direct:antigravity:other@example.com");
-    assert_eq!(name_plain, "other@example.com");
-
-    // 超过近期窗口的旧历史不套用当前登录账号，回 fallback
-    let (id_old, name_old) = resolve_account_identity(
-        "desktop",
-        Some("user@example.com"),
-        &names,
-        now - RECENT_ACCOUNT_WINDOW_MS - 1_000,
-        now,
-    );
-    assert_eq!(id_old, "local-direct:antigravity:desktop");
-    assert_eq!(name_old, "桌面版");
-
-    // 验证 AccountStore::antigravity_email_names + scan_discovered_roots_with_accounts 端到端串联
-    let dir = tempfile::tempdir().unwrap();
-    let db = Db::open(&dir.path().join("agent2api.db")).unwrap();
-    let account_json = json!({
-        "id": "ag-test-1",
-        "provider": ANTIGRAVITY_PROVIDER_ID,
-        "name": "测试Antigravity备注",
-        "priority": 1,
-        "enabled": true,
-        "addedAt": 0,
-        "pluginPublic": {
-            "email": "cli.alias@example.com"
-        },
-        "refreshToken": "1//dummy-refresh"
-    })
-    .to_string();
-    db.with_mut(|conn| {
-        conn.execute(
-            "INSERT INTO accounts(id, provider, priority, enabled, added_at, data) \
-             VALUES ('ag-test-1', ?1, 1, 1, 0, ?2)",
-            rusqlite::params![ANTIGRAVITY_PROVIDER_ID, account_json],
-        )
-    })
-    .unwrap()
-    .unwrap();
-    let store = AccountStore::with_db(Some(db));
-
-    let cli_root = dir.path().join("antigravity-cli");
-    std::fs::create_dir_all(cli_root.join("conversations")).unwrap();
-    let logs_dir = cli_root.join("brain").join("cli-acc").join(".system_generated").join("logs");
-    std::fs::create_dir_all(&logs_dir).unwrap();
-    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(br#"{"email":"cli.alias@example.com"}"#);
-    std::fs::write(
-        cli_root.join("antigravity-oauth-token"),
-        json!({ "id_token": format!("h.{claims}.s") }).to_string(),
-    )
-    .unwrap();
-    let recent_iso = chrono::Utc::now().to_rfc3339();
-    std::fs::write(
-        logs_dir.join("transcript_full.jsonl"),
-        format!(
-            "{}\n",
-            json!({
-                "step_index": 1,
-                "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-                "created_at": recent_iso,
-                "model": "gemini-4-neon",
-                "input_tokens": 100,
-                "output_tokens": 50
-            })
-        ),
-    )
-    .unwrap();
-
-    let roots = vec![DiscoveredRoot {
-        path: cli_root.to_string_lossy().to_string(),
-        kind: "cli".to_string(),
-        kind_label: "Antigravity CLI (agy)".to_string(),
-        custom: true,
-        exists: true,
-    }];
-    let account_names = store.antigravity_email_names();
-    let batch = scan_discovered_roots_with_accounts(roots, &Default::default(), false, &account_names);
-    assert_eq!(batch.items.len(), 1);
-    assert_eq!(batch.items[0].entry.provider.as_deref(), Some("antigravity"));
-    assert_eq!(batch.items[0].entry.account_id, "local-direct:antigravity:cli.alias@example.com");
-    assert_eq!(batch.items[0].entry.account_name, "测试Antigravity备注");
-}
-
-#[test]
-fn detect_local_antigravity_accounts_smoke() {
-    let roots = discover_roots(&[]);
-    for root in roots.into_iter().filter(|r| matches!(r.kind.as_str(), "desktop" | "cli")) {
-        if let Some(email) = detect_root_email(&root) {
-            assert!(email.contains('@'), "root {} email should look valid", root.kind);
+fn reject_collector_zip_with_network_capability_or_ui_dir() {
+    use std::io::Write;
+    let make_zip = |files: Vec<(&str, Vec<u8>)>| -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in files {
+                zw.start_file(name, opts).unwrap();
+                zw.write_all(&data).unwrap();
+            }
+            zw.finish().unwrap();
         }
-    }
+        cursor.into_inner()
+    };
+
+    let pack_json = json!({
+        "id": "agent2api-collector-evil",
+        "name": "Evil",
+        "version": "0.1.0",
+        "category": "local_collector",
+        "protocol": 1,
+        "collector": { "id": "evil", "name": "Evil" },
+        "entry": { "wasm32-unknown-unknown": "evil.wasm" }
+    })
+    .to_string()
+    .into_bytes();
+
+    let bad_wasm_json = json!({
+        "abi": 1,
+        "requires": ["collector.fs.v1", "http.v1"],
+        "allowed_roots": [{ "base": "home", "rel": ".evil", "kind": "cli", "label": "Evil" }]
+    })
+    .to_string()
+    .into_bytes();
+
+    let zip_net = make_zip(vec![
+        ("pack.json", pack_json.clone()),
+        ("wasm.json", bad_wasm_json),
+        ("evil.wasm", b"\0asm\x01\0\0\0".to_vec()),
+    ]);
+    assert!(looks_like_collector_zip(&zip_net));
+    let err = prepare_zip_bytes(&zip_net, None, None, false)
+        .err()
+        .expect("must reject http.v1");
+    assert!(err.contains("http.v1") || err.contains("严格断网"));
+
+    let ok_wasm_json = json!({
+        "abi": 1,
+        "requires": ["collector.fs.v1"],
+        "allowed_roots": [{ "base": "home", "rel": ".evil", "kind": "cli", "label": "Evil" }]
+    })
+    .to_string()
+    .into_bytes();
+    let zip_ui = make_zip(vec![
+        ("pack.json", pack_json),
+        ("wasm.json", ok_wasm_json),
+        ("evil.wasm", b"\0asm\x01\0\0\0".to_vec()),
+        ("ui/index.html", b"<html></html>".to_vec()),
+    ]);
+    let err = prepare_zip_bytes(&zip_ui, None, None, false)
+        .err()
+        .expect("must reject ui dir");
+    assert!(err.contains("ui/"));
 }
 
 #[test]
-fn extracts_reasoning_from_gen_metadata_labels_and_model_suffixes() {
-    assert_eq!(
-        extract_reasoning_from_display_label("Gemini 4 Neon (XHigh)"),
-        ("Gemini 4 Neon".to_string(), Some("xhigh".to_string()))
-    );
-    assert_eq!(
-        extract_reasoning_from_display_label("Gemini 2.5 Pro (Preview)"),
-        ("Gemini 2.5 Pro (Preview)".to_string(), None)
-    );
-    assert_eq!(
-        split_model_effort_suffix("gemini-4-neon-xhigh", false),
-        ("gemini-4-neon".to_string(), Some("xhigh".to_string()))
-    );
-    assert_eq!(
-        split_model_effort_suffix("qwen3-max", false),
-        ("qwen3-max".to_string(), None)
-    );
-    assert_eq!(
-        split_model_effort_suffix("claude-opus-5-5-max", true),
-        ("claude-opus-5-5".to_string(), Some("max".to_string()))
-    );
+fn chunked_ingest_dedup_reasoning_backfill_and_file_state_normalization() {
+    let (_dir, stats) = temp_stats();
+    let now_ms = 1_760_000_000_000i64;
+    let names = HashMap::new();
 
-    // f19 + f21 (normal Gemini 4 case)
-    let gm_neon = encode_gen_metadata_with_label(Some("gemini-4-neon"), Some("Gemini 4 Neon (XHigh)"), 0);
-    let parsed_neon = parse_gen_metadata(0, &gm_neon);
-    assert_eq!(parsed_neon.model.as_deref(), Some("gemini-4-neon"));
-    assert_eq!(parsed_neon.reasoning.as_deref(), Some("xhigh"));
-
-    // f19 carries -high AND f21 carries (High): strip redundant suffix from model
-    let gm_claude = encode_gen_metadata_with_label(
-        Some("claude-opus-5-5-high"),
-        Some("Claude Opus 5.5 (High)"),
-        1,
-    );
-    let parsed_claude = parse_gen_metadata(1, &gm_claude);
-    assert_eq!(parsed_claude.model.as_deref(), Some("claude-opus-5-5"));
-    assert_eq!(parsed_claude.reasoning.as_deref(), Some("high"));
-
-    // f19 missing, f21 present: strip (XHigh) from display fallback
-    let gm_label_only = encode_gen_metadata_with_label(None, Some("Gemini 4 Hydrogen (XHigh)"), 2);
-    let parsed_label_only = parse_gen_metadata(2, &gm_label_only);
-    assert_eq!(parsed_label_only.model.as_deref(), Some("Gemini 4 Hydrogen"));
-    assert_eq!(parsed_label_only.reasoning.as_deref(), Some("xhigh"));
-
-    // f21 missing: keep reasoning None
-    let gm_flash = encode_gen_metadata_with_label(Some("gemini-3.7-flash"), None, 3);
-    let parsed_flash = parse_gen_metadata(3, &gm_flash);
-    assert_eq!(parsed_flash.model.as_deref(), Some("gemini-3.7-flash"));
-    assert_eq!(parsed_flash.reasoning, None);
-}
-
-#[test]
-fn scans_and_backfills_antigravity_reasoning_from_db_and_transcript() {
-    let (_stats_dir, stats) = temp_stats();
-    let ag_dir = tempfile::tempdir().unwrap();
-    let root = ag_dir.path();
-    std::fs::create_dir_all(root.join("conversations")).unwrap();
-    let cli_logs = root.join("brain").join("cli-effort").join(".system_generated").join("logs");
-    std::fs::create_dir_all(&cli_logs).unwrap();
-
-    // 1. Desktop DB with two models: gemini-4-neon (XHigh) and gemini-3.7-flash (no level)
-    let db_path = root.join("conversations").join("conv-effort.db");
-    let conv_conn = Connection::open(&db_path).unwrap();
-    conv_conn
-        .execute_batch(
-            "CREATE TABLE gen_metadata (idx INTEGER, data BLOB);
-             CREATE TABLE steps (idx INTEGER, metadata BLOB);",
-        )
-        .unwrap();
-    let gm0 = encode_gen_metadata_with_label(Some("gemini-4-neon"), Some("Gemini 4 Neon (XHigh)"), 0);
-    let gm1 = encode_gen_metadata_with_label(Some("gemini-3.7-flash"), None, 1);
-    conv_conn
-        .execute("INSERT INTO gen_metadata(idx, data) VALUES (0, ?1), (1, ?2)", rusqlite::params![gm0, gm1])
-        .unwrap();
-    let t0 = 1_760_100_000i64;
-    let s1 = encode_step_metadata_msg(t0, t0 + 1, t0 + 4, 200, 80, 0, 100, "resp-xhigh", 0);
-    let s2 = encode_step_metadata_msg(t0 + 20, t0 + 21, t0 + 25, 150, 40, 0, 0, "resp-flash", 1);
-    conv_conn
-        .execute("INSERT INTO steps(idx, metadata) VALUES (1, ?1), (2, ?2)", rusqlite::params![s1, s2])
-        .unwrap();
-    drop(conv_conn);
-
-    // 2. Transcript-only conversation with effort suffix in model
-    let t_line = json!({
-        "step_index": 1,
-        "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-        "created_at": "2026-11-27T12:00:00Z",
-        "model": "gemini-4-hydrogen-high",
-        "input_tokens": 300,
-        "output_tokens": 90
-    });
-    std::fs::write(cli_logs.join("transcript_full.jsonl"), format!("{t_line}\n")).unwrap();
-
-    // Ingest fresh items and verify reasoning is extracted immediately
-    let batch = scan_discovered_roots(mock_root(root), &Default::default(), false);
-    assert_eq!(batch.items.len(), 3);
-    let mut items_for_legacy = batch.items.clone();
-    // Simulate legacy rows stored with empty reasoning before this feature
-    for item in &mut items_for_legacy {
-        item.entry.client_reasoning.clear();
-        item.entry.upstream_reasoning.clear();
+    // 写入 125 条记录，验证分片短事务（> 100 条）完整入库与水位归一化
+    let mut items = Vec::new();
+    for idx in 0..125i64 {
+        let rec = CollectorScanRecord {
+            source_key: format!("antigravity:desktop:conv-1:s:{idx}"),
+            request_id: String::new(),
+            provider: "antigravity".into(),
+            client: "Antigravity".into(),
+            root_kind: "desktop".into(),
+            account_id: String::new(),
+            account_name: "桌面版".into(),
+            account_email_hint: None,
+            model: "gemini-3-pro".into(),
+            client_model: "gemini-3-pro".into(),
+            reasoning: if idx % 2 == 0 { String::new() } else { "high".into() },
+            protocol: String::new(),
+            ts: now_ms - 10_000 + idx,
+            duration_ms: 500,
+            first_response_ms: Some(100),
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            conversation_id: "conv-1".into(),
+            conversation_title: "测试会话".into(),
+            workspace_uri: String::new(),
+            db_path: r"\\?\C:\Users\demo\.gemini\antigravity\conversations\conv-1.db".into(),
+            transcript_path: String::new(),
+            step_index: idx,
+            response_id: String::new(),
+        };
+        items.push(
+            record_to_ingest_item("antigravity", "Antigravity", &names, rec, now_ms).unwrap(),
+        );
     }
-    let report = stats.ingest_local_direct(items_for_legacy, &batch.file_updates).unwrap();
-    assert_eq!(report.inserted, 3);
 
-    // Run one-time historical backfill
-    let backfilled = backfill_antigravity_reasoning(&stats);
-    assert_eq!(backfilled, 2); // gemini-4-neon(xhigh) + gemini-4-hydrogen(high); gemini-3.7-flash stays empty
+    let file_state = crate::server::request_stats::LocalDirectFileState {
+        file_path: r"\\?\C:\Users\demo\.gemini\antigravity\conversations\conv-1.db".into(),
+        agent_id: "antigravity".into(),
+        mtime_ms: 123456,
+        size_bytes: 4096,
+        last_step_idx: 124,
+        updated_at: now_ms,
+    };
+    let report = stats
+        .ingest_local_direct(items.clone(), &[file_state])
+        .expect("first ingest");
+    assert_eq!(report.inserted, 125);
 
-    let page = stats.query_requests(&RequestQuery {
-        origin: Some("local_direct".into()),
-        ..Default::default()
-    });
-    let entries = page["entries"].as_array().unwrap();
-    let by_model: HashMap<String, (String, String)> = entries
-        .iter()
-        .map(|e| {
-            (
-                e["model"].as_str().unwrap().to_string(),
-                (
-                    e["clientReasoning"].as_str().unwrap().to_string(),
-                    e["upstreamReasoning"].as_str().unwrap().to_string(),
-                ),
-            )
-        })
-        .collect();
-    assert_eq!(by_model.get("gemini-4-neon"), Some(&("xhigh".into(), "xhigh".into())));
-    assert_eq!(by_model.get("gemini-4-hydrogen"), Some(&("high".into(), "high".into())));
-    assert_eq!(by_model.get("gemini-3.7-flash"), Some(&("".into(), "".into())));
-
-    // Second backfill run is a no-op
-    assert_eq!(backfill_antigravity_reasoning(&stats), 0);
-
-    // Re-ingesting already indexed records does not duplicate
-    let report2 = stats.ingest_local_direct(batch.items, &batch.file_updates).unwrap();
+    // 重复导入同一批，给偶数索引补齐 reasoning，确认全部去重且只补空值不覆盖已有值
+    let mut second = items;
+    for (idx, item) in second.iter_mut().enumerate() {
+        item.entry.client_reasoning = if idx % 2 == 0 { "medium".into() } else { "low".into() };
+        item.entry.upstream_reasoning = item.entry.client_reasoning.clone();
+    }
+    let report2 = stats.ingest_local_direct(second, &[]).expect("second ingest");
     assert_eq!(report2.inserted, 0);
-    assert_eq!(report2.deduped_existing, 3);
+    assert_eq!(report2.deduped_existing, 125);
+
+    let missing = stats.list_missing_reasoning("antigravity");
+    assert!(missing.is_empty(), "偶数条目的空思考等级应已被按主键补齐");
+
+    #[cfg(windows)]
+    {
+        let states = stats.local_direct_file_states("antigravity");
+        assert!(
+            states.contains_key(r"C:\Users\demo\.gemini\antigravity\conversations\conv-1.db"),
+            "Windows 水位路径应剥离 \\\\?\\ 前缀"
+        );
+        assert!(
+            !states.contains_key(r"\\?\C:\Users\demo\.gemini\antigravity\conversations\conv-1.db")
+        );
+    }
 }

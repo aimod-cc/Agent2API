@@ -130,6 +130,7 @@
       return Promise.reject(new Error(wbI18n.t('桌面运行时不可用（Tauri 未初始化）')));
     }
     return internals.invoke('api_request', {
+        connection: window.wbServerConnection,
       request: { method, path, body: body === undefined ? null : body },
     });
   }
@@ -190,6 +191,12 @@
     { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
     { value: 'responses', label: 'OpenAI - Responses' },
     { value: 'anthropic', label: 'Anthropic - Messages' },
+    { value: 'gemini', label: 'Google - Gemini' },
+    { value: 'images', label: 'OpenAI - Images (/images/generations)' },
+    { value: 'embeddings', label: 'OpenAI - Embeddings' },
+    { value: 'rerank', label: 'Rerank (/rerank)' },
+    { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
+    { value: 'systemone', label: 'System One (/systemone)' },
   ];
 
   /** 按 id 取展示名：空值给空串、查不到就原样回显 id（调用方自行决定占位符） */

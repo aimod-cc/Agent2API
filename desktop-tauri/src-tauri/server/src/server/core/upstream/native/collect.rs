@@ -2,12 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
+use crate::server::core::protocol::gemini::GeminiNativeCollector;
 use crate::server::core::protocol::native::WireProtocol;
 use crate::server::errors::GatewayError;
 
 pub(super) struct Collector {
     protocol: WireProtocol,
     response: Option<Value>,
+    gemini: Option<GeminiNativeCollector>,
     blocks: BTreeMap<i64, Value>,
     arguments: BTreeMap<i64, String>,
     open_blocks: BTreeSet<i64>,
@@ -20,6 +22,7 @@ impl Collector {
         Self {
             protocol,
             response: None,
+            gemini: (protocol == WireProtocol::Gemini).then(GeminiNativeCollector::new),
             blocks: BTreeMap::new(),
             arguments: BTreeMap::new(),
             open_blocks: BTreeSet::new(),
@@ -44,7 +47,10 @@ impl Collector {
             ));
         }
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-        if kind == "error" {
+        if kind == "error"
+            || (self.protocol == WireProtocol::Gemini
+                && event.get("error").is_some_and(|v| !v.is_null()))
+        {
             let message = event
                 .pointer("/error/message")
                 .or_else(|| event.get("message"))
@@ -70,6 +76,11 @@ impl Collector {
                 }
             }
             WireProtocol::Anthropic => self.anthropic(event, kind)?,
+            WireProtocol::Gemini => {
+                if let Some(collector) = self.gemini.as_mut() {
+                    collector.push(event);
+                }
+            }
             WireProtocol::Chat => {
                 return Err(GatewayError::with_status(
                     502,
@@ -213,6 +224,13 @@ impl Collector {
     }
 
     pub(super) fn finish(mut self) -> Result<Value, GatewayError> {
+        if self.protocol == WireProtocol::Gemini {
+            return self
+                .gemini
+                .take()
+                .and_then(GeminiNativeCollector::finish)
+                .ok_or_else(|| GatewayError::with_status(502, "上游没有返回原生 Gemini 消息"));
+        }
         if !self.ended || !self.arguments.is_empty() || !self.open_blocks.is_empty() {
             return Err(GatewayError::with_status(
                 502,

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, InputGroup, InputGroupAddon, InputGroupInput, Label, Spinner, confirmDialog } from '@ui'
+import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, Label, SearchInput, Spinner, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import { displayNameOf, providerOf } from './accounts-domain'
 import { RoutingDragOverlay, reorderRoute, useRoutingDrag, type RoutingDrop } from './routing-drag'
@@ -14,19 +14,32 @@ import { routingAccountSections, routingCollapsedSections, useRoutingExpansion }
 import { RouteIcon, stickyLabel, strategyLabel } from './routing-ui'
 import { draftDirty, type RoutingEditorState } from './routing-editor-state'
 import { RoutingLegacyAccountsDialog, type useRoutingAccounts } from './routing-accounts'
-import { host, type RouteAccountOrderMode, type RouteProfile, type RoutingWorkspace } from './routing-types'
+import { errorMessage, host, type RouteAccountOrderMode, type RouteProfile, type RoutingWorkspace } from './routing-types'
+import { RoutingParallelTargetDialog } from '../../../ui-shared/routing-parallel-dialog'
+import {
+  effectiveParallelFor,
+  isTargetEnabled,
+  modelTargetId,
+  type ParallelOverride,
+  type ParallelSettings,
+} from '../../../ui-shared/routing-parallel-types'
 
 export type RoutingConfigProps = {
   editor: RoutingEditorState; scope: string; now: number; accountControl: ReturnType<typeof useRoutingAccounts>
   onAccount(id: string): void; onSort(provider: string): void; onProtection(workspace: RoutingWorkspace): void
+  parallelSettings?: ParallelSettings | null; onOpenParallel?(): void
+  onSaveParallel?(targetId: string, enabled: boolean, override: ParallelOverride | null): Promise<void>
   refreshToken: number; onWorkspace(workspace: RoutingWorkspace): void
 }
 
 /** 账号启停即时保存；独立路由的参与名单、策略与顺序保留草稿。 */
-export function RoutingConfigPanel({ editor, scope, now, accountControl, refreshToken, onWorkspace, onAccount, onSort, onProtection }: RoutingConfigProps) {
+export function RoutingConfigPanel({ editor, scope, now, accountControl, refreshToken, onWorkspace, onAccount, onSort, onProtection, parallelSettings, onOpenParallel, onSaveParallel }: RoutingConfigProps) {
   const { setOpened, sectionOpen, setSectionOpen, search, setSearch, query, isOpen } = useRoutingExpansion()
   const [legacyDialog, setLegacyDialog] = React.useState<RoutingWorkspace['legacyGlobalParticipation']>(null)
   const [priorityOpen, setPriorityOpen] = React.useState(false)
+  const [parallelDialogOpen, setParallelDialogOpen] = React.useState(false)
+  const [parallelBusy, setParallelBusy] = React.useState(false)
+  const [parallelError, setParallelError] = React.useState('')
   const draft = editor.draft
   const globalAccounts = !scope
   const legacy = draft?.workspace.legacyGlobalParticipation
@@ -160,8 +173,13 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
         ] : [{ label: t('全部移出'), disabled: locked || !participating.length, onClick: () => void removeAll() }]} />
       </div>
     </div>
-    <InputGroup className='routing-config-search'><InputGroupInput value={search} placeholder={t('搜索提供商或账号')} aria-label={t('搜索提供商或账号')}
-      onChange={event => setSearch(event.currentTarget.value)} /><InputGroupAddon><RouteIcon name='search' size={14} /></InputGroupAddon></InputGroup>
+    <SearchInput
+      className='routing-config-search'
+      value={search}
+      placeholder={t('搜索提供商或账号')}
+      aria-label={t('搜索提供商或账号')}
+      onValueChange={setSearch}
+    />
     <p className='routing-groups-hint'>{t('拖动把手或按 Alt + 方向键调整顺序，更多操作在右侧菜单。')}</p>
     <RoutingRefreshError error={live.error} onRetry={live.refresh} />
     <div className='routing-config-listcol' data-route-scroll aria-busy={modelFilter.loading}>
@@ -226,12 +244,53 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
             <Badge variant='ghost' shape='tag'>{[workspace.settings.routingFailoverBackoff && t('失败退避'), workspace.settings.routingSink && t('限流垫底'), workspace.settings.routingBreakerEnabled && t('熔断保护')].filter(Boolean).join(' · ') || t('已停用')}</Badge>
             <Button variant='link' size='sm' disabled={editor.busy} onClick={() => onProtection(workspace)}>{t('设置')}</Button>
           </div>
+          {parallelSettings ? (() => {
+            const targetId = scope ? modelTargetId(scope) : ''
+            const eff = targetId ? effectiveParallelFor(parallelSettings, targetId) : null
+            const listed = targetId ? isTargetEnabled(parallelSettings, targetId) : false
+            const summaryText = globalAccounts
+              ? parallelSettings.enabled
+                ? t('已开启 · {n} 个模型启用', { n: parallelSettings.enabledTargets.length })
+                : t('未开启')
+              : eff?.enabled
+                ? t('{n} 路并发 · 补位 {m}{mode}', { n: eff.concurrency, m: eff.refillAttempts, mode: eff.isOverride ? t(' · 单独配置') : '' })
+                : listed && !parallelSettings.enabled
+                  ? t('已勾选 · 待开启总开关')
+                  : t('未开启')
+            return <div className='routing-protection-summary'><RouteIcon name='parallel' size={14} /><span>{t('并发请求')}</span>
+              <Badge variant={eff?.enabled ? 'brand' : 'ghost'} shape='tag'>{summaryText}</Badge>
+              <Button variant='link' size='sm' disabled={editor.busy} onClick={() => {
+                if (globalAccounts || !onSaveParallel) { onOpenParallel?.(); return }
+                setParallelError(''); setParallelDialogOpen(true)
+              }}>{globalAccounts ? t('管理') : t('配置')}</Button>
+            </div>
+          })() : null}
         </div>
         <RoutingDraftFooter dirty={dirty} inherited={inherited} busy={editor.busy} disabled={disabled || globalBlocked}
           error={[editor.error, globalAccounts && accountControl.error].filter(Boolean).join('；')} onDiscard={editor.discard} onSave={() => void save()} />
       </div>
     </RoutingCanvasLayout>
     <RoutingDragOverlay state={drag.state} />
+    {parallelDialogOpen && scope && parallelSettings && onSaveParallel ? <RoutingParallelTargetDialog
+      target={{ id: modelTargetId(scope), kind: 'model', label: scope, providerCount: participating.length, accountCount: participants.length }}
+      settings={parallelSettings}
+      busy={parallelBusy}
+      error={parallelError}
+      t={t}
+      onOpenOverview={onOpenParallel ? () => { setParallelDialogOpen(false); onOpenParallel() } : undefined}
+      onClose={() => { if (!parallelBusy) setParallelDialogOpen(false) }}
+      onSave={async (enabled, override) => {
+        setParallelBusy(true); setParallelError('')
+        try {
+          await onSaveParallel(modelTargetId(scope), enabled, override)
+          setParallelDialogOpen(false)
+        } catch (err) {
+          setParallelError(errorMessage(err))
+        } finally {
+          setParallelBusy(false)
+        }
+      }}
+    /> : null}
     {priorityOpen ? <RoutingPriorityDialog
       title={scope || t('全局默认')}
       value={profile.priority}

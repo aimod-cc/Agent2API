@@ -133,6 +133,7 @@ export type CustomProviderRecord = {
 export type PresetRecord = {
   key: string
   name: string
+  aliases?: string[]
   sponsored?: boolean
   userAgentOverridable?: boolean
   protocol?: string
@@ -358,6 +359,7 @@ export async function accountRequest(method: string, path: string, body?: unknow
     throw new Error(t('桌面运行时不可用（Tauri 未初始化）'))
   }
   const result = await internals.invoke('api_request', {
+      connection: window.wbServerConnection,
     request: { method, path, body: body === undefined ? null : body },
   })
   if (result && typeof result === 'object') {
@@ -378,6 +380,7 @@ export const desktopImportRequest: DesktopImportRequest = async <T,>(method: 'GE
   if (!expected || options.retry !== 'never' || bridge.workbuddyDesktop?.platform !== 'windows'
     || typeof bridge.__TAURI_INTERNALS__?.invoke !== 'function') throw new Error('desktop_import_unavailable')
   const result = await bridge.__TAURI_INTERNALS__.invoke('api_request', {
+      connection: window.wbServerConnection,
     request: { method, path, body: body === undefined ? null : body, retry: 'never' },
   })
   if (result && typeof result === 'object') {
@@ -520,7 +523,7 @@ export async function startLogin(
   try {
     const bridge = shared().workbuddyDesktop
     let result: unknown
-    if (bridge?.platform !== 'web') {
+    if (!window.wbServerConnection && bridge?.platform !== 'web') {
       const internals = shared().__TAURI_INTERNALS__
       if (!internals?.invoke) throw new Error(t('桌面运行时不可用（Tauri 未初始化）'))
       result = await internals.invoke('start_login', {

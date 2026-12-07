@@ -55,6 +55,8 @@ pub struct GatewayError {
     pub(crate) native_response: Option<(crate::server::core::protocol::native::WireProtocol, Value, axum::http::HeaderMap)>,
     /// 只随受保护的登录任务返回，不进入模型 API 的错误响应。
     pub(crate) login_diagnostic: Option<crate::server::core::login::LoginDiagnostic>,
+    /// 选路提前失败时附带的决策快照，供转发层写入请求日志便于排障。
+    pub(crate) route_snapshot: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +82,7 @@ impl GatewayError {
             routing_error: None,
             native_response: None,
             login_diagnostic: None,
+            route_snapshot: None,
         }
     }
 
@@ -97,6 +100,7 @@ impl GatewayError {
             routing_error: None,
             native_response: None,
             login_diagnostic: None,
+            route_snapshot: None,
         }
     }
 
@@ -109,6 +113,16 @@ impl GatewayError {
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
         self
+    }
+
+    /// 挂上选路阶段的决策快照，让未进入发送阶段就收尾的请求也能留下选路现场。
+    pub fn with_route_snapshot(mut self, snapshot: Value) -> Self {
+        self.route_snapshot = Some(snapshot);
+        self
+    }
+
+    pub fn route_snapshot(&self) -> Option<&Value> {
+        self.route_snapshot.as_ref()
     }
 
     /// 挂上可区分的拒绝原因（目前仅容量/并发拒绝等路径使用）

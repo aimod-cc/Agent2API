@@ -603,6 +603,27 @@ impl RouteState {
         }
     }
 
+    /// 面板读取的熔断明细：账号 →（熔断到期时刻，连续失败次数）。
+    /// 只返回当前仍打开的条目；到期后的半开状态不再展示为“熔断中”。
+    pub(super) fn breaker_facts(&self, now: i64) -> std::collections::HashMap<String, (i64, u32)> {
+        let Ok(table) = self.breaker.lock() else {
+            return std::collections::HashMap::new();
+        };
+        table
+            .iter()
+            .filter(|(_, entry)| entry.open_until > now)
+            .map(|(id, entry)| (id.clone(), (entry.open_until, entry.failures)))
+            .collect()
+    }
+
+    /// 手动模型测试成功时直接清除该账号熔断，不等半开期再次累计成功。
+    pub(super) fn breaker_clear(&self, account_id: &str) {
+        let Ok(mut table) = self.breaker.lock() else {
+            return;
+        };
+        table.remove(account_id);
+    }
+
     /// 记一笔失败；返回熔断是否**就此打开**（用于打日志）。
     pub(super) fn breaker_failure(
         &self,
@@ -735,6 +756,17 @@ mod tests {
 
     fn chat_body() -> serde_json::Value {
         json!({ "model": "m", "messages": [{ "role": "user", "content": "hello" }] })
+    }
+
+    #[test]
+    fn breaker_facts_expose_open_entries_and_clear_on_manual_test() {
+        let state = RouteState::new();
+        let now = 1_000;
+        assert!(state.breaker_failure("acct-a", 1, 60, now));
+        assert_eq!(state.breaker_facts(now).get("acct-a"), Some(&(now + 60_000, 1)));
+        assert!(state.breaker_facts(now + 60_001).is_empty());
+        state.breaker_clear("acct-a");
+        assert!(state.breaker_facts(now).is_empty());
     }
 
     /// 显式标识优先于内容哈希：同一个 body，只差一个头，必须落在两个键上。

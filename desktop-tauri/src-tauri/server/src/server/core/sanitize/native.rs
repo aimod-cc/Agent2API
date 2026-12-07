@@ -15,13 +15,41 @@ pub fn sanitize_native_body(
     if protocol == WireProtocol::Chat {
         return super::sanitize_body(body, rules);
     }
+    if protocol == WireProtocol::Gemini {
+        let mut next = body.clone();
+        let mut hits = Hits::default();
+        let mut changed = false;
+        for sys_key in ["systemInstruction", "system_instruction"] {
+            if let Some(parts) = next
+                .get_mut(sys_key)
+                .and_then(|s| s.get_mut("parts"))
+                .and_then(Value::as_array_mut)
+            {
+                changed |= sanitize_gemini_parts(parts, Some(SanitizeRole::System), rules, &mut hits);
+            }
+        }
+        if let Some(contents) = next.get_mut("contents").and_then(Value::as_array_mut) {
+            for item in contents {
+                let role = match item.get("role").and_then(Value::as_str).unwrap_or("") {
+                    "model" | "assistant" => Some(SanitizeRole::Assistant),
+                    "system" => Some(SanitizeRole::System),
+                    "tool" | "function" => Some(SanitizeRole::Tool),
+                    _ => Some(SanitizeRole::User),
+                };
+                if let Some(parts) = item.get_mut("parts").and_then(Value::as_array_mut) {
+                    changed |= sanitize_gemini_parts(parts, role, rules, &mut hits);
+                }
+            }
+        }
+        return changed.then(|| (next, hits.into_sorted()));
+    }
     let mut next = body.clone();
     let mut hits = Hits::default();
     let mut changed = false;
     let (system, messages) = match protocol {
         WireProtocol::Anthropic => ("system", "messages"),
         WireProtocol::Responses => ("instructions", "input"),
-        WireProtocol::Chat => return None,
+        WireProtocol::Chat | WireProtocol::Gemini => return None,
     };
     if let Some(value) = next.get_mut(system) {
         changed |= content(value, Some(SanitizeRole::System), rules, &mut hits);
@@ -140,6 +168,55 @@ fn arguments(value: &mut Value, rules: &RuleSet, hits: &mut Hits) -> bool {
         }),
         Value::Object(object) => object.values_mut().fold(false, |changed, value| {
             arguments(value, rules, hits) || changed
+        }),
+        _ => false,
+    }
+}
+
+fn sanitize_gemini_parts(
+    parts: &mut [Value],
+    role: Option<SanitizeRole>,
+    rules: &RuleSet,
+    hits: &mut Hits,
+) -> bool {
+    let mut changed = false;
+    for part in parts {
+        if crate::server::core::protocol::gemini::part_is_thought_or_signed(part) {
+            continue;
+        }
+        if let Some(Value::String(text)) = part.get_mut("text") {
+            changed |= sanitize_string(text, rules, hits, scope(role, true));
+        }
+        for fc_key in ["functionCall", "function_call"] {
+            if let Some(args) = part.get_mut(fc_key).and_then(|fc| fc.get_mut("args")) {
+                changed |= arguments(args, rules, hits);
+            }
+        }
+        for fr_key in ["functionResponse", "function_response"] {
+            if let Some(fr) = part.get_mut(fr_key).and_then(Value::as_object_mut) {
+                if let Some(resp) = fr.get_mut("response") {
+                    changed |= sanitize_tool_value(resp, rules, hits);
+                }
+                if let Some(subparts) = fr.get_mut("parts").and_then(Value::as_array_mut) {
+                    changed |=
+                        sanitize_gemini_parts(subparts, Some(SanitizeRole::Tool), rules, hits);
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn sanitize_tool_value(value: &mut Value, rules: &RuleSet, hits: &mut Hits) -> bool {
+    match value {
+        Value::String(text) => {
+            sanitize_string(text, rules, hits, scope(Some(SanitizeRole::Tool), true))
+        }
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            sanitize_tool_value(item, rules, hits) || changed
+        }),
+        Value::Object(map) => map.values_mut().fold(false, |changed, item| {
+            sanitize_tool_value(item, rules, hits) || changed
         }),
         _ => false,
     }

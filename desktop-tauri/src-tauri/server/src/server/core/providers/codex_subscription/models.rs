@@ -475,6 +475,24 @@ async fn refresh_one(
 }
 
 #[cfg(test)]
+pub(super) fn seed_for_test(identity: &str, models: Vec<Value>) {
+    let mut state = cache().write().unwrap_or_else(|error| error.into_inner());
+    state.accounts.insert(
+        identity.to_string(),
+        AccountCatalog {
+            models,
+            fetched_at: logging::now_ms(),
+        },
+    );
+}
+
+#[cfg(test)]
+pub(super) fn clear_for_test(identity: &str) {
+    let mut state = cache().write().unwrap_or_else(|error| error.into_inner());
+    state.accounts.remove(identity);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

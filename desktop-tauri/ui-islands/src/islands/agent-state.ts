@@ -1,3 +1,4 @@
+import { target } from './desktop-connection'
 import { t } from '../i18n'
 import type { AgentClient, AgentGatewayKey, AgentOperation, AgentPayload, AgentPreview, AgentProfile } from './agent-types'
 export type { AgentClient, AgentOperation, AgentPayload, AgentPreview, AgentProfile } from './agent-types'
@@ -25,7 +26,7 @@ type AgentWindow = {
 const host = () => window as unknown as AgentWindow
 export const isDesktopEnvironment = () => {
   const platform = host().workbuddyDesktop?.platform
-  return Boolean(platform && platform !== 'web')
+  return Boolean(!target() && platform && platform !== 'web')
 }
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error)
 export const toast = (message: string, kind?: 'err' | 'ok') => host().wbApp?.toast?.(message, kind)

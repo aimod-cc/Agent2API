@@ -1,5 +1,6 @@
 import * as React from 'react'
 import type { PluginMutation, PluginOperation, PluginsPayload, ScriptOperation } from './plugins'
+import { pluginInstallFailure, samePackOperation } from './plugins'
 import { isRecommendationInstalled, reinstallRequest } from './plugins-script-display'
 import { refreshPluginStartup } from './plugin-startup'
 import type { PluginBatchAction, PluginBatchItem } from './plugins-batch-items'
@@ -32,8 +33,7 @@ export async function waitPackOperation(initial: PluginOperation, request: Plugi
     let progress: { operations: PluginOperation[] }
     try { progress = await request('GET', '/api/plugins/progress') }
     catch { throw new PluginOperationUnconfirmed(defaultMessage(t)) }
-    const next = progress.operations?.find(item => item.id === initial.id && (initial.operationId
-      ? item.operationId === initial.operationId : item.updatedAt >= initial.updatedAt))
+    const next = progress.operations?.find(item => samePackOperation(initial, item))
     if (!next) throw new PluginOperationUnconfirmed(defaultMessage(t))
     operation = next
     changed(operation)
@@ -50,7 +50,7 @@ export async function waitScriptOperation(initial: ScriptOperation, request: Plu
     if (performance.now() >= deadline) throw new PluginOperationUnconfirmed(defaultMessage(t))
     await pause()
     let payload: PluginsPayload
-    try { payload = await request('GET', '/api/plugins') }
+    try { payload = await request('GET', '/api/plugins?scope=installed&icons=url') }
     catch { throw new PluginOperationUnconfirmed(defaultMessage(t)) }
     const next = payload.scripts?.operation
     // 旧网关没有任务编号，至少保留开始时刻或来源与动作的一致性。
@@ -192,7 +192,7 @@ export function usePluginBatch({ request, refresh, synchronize, t, disabled, tar
               const operation = await waitPackOperation(response.operation, req, translate, op => {
                 finish(index, { message: packStage(op, translate), percent: op.stage === 'downloading' ? op.percent : null })
               })
-              if (operation.error) throw new Error(operation.error)
+              if (operation.error) throw new Error(pluginInstallFailure(operation, translate))
               if (operation.hostError) notice = operation.hostError
               else if (!operation.done) throw new Error(translate('插件安装未完成'))
               notice ||= operation.result?.installNotice || ''
@@ -237,7 +237,7 @@ export function usePluginBatch({ request, refresh, synchronize, t, disabled, tar
           }
           if (action === 'install' && item.required) {
             let state: PluginsPayload
-            try { state = await req('GET', '/api/plugins') }
+            try { state = await req('GET', '/api/plugins?scope=installed&icons=url') }
             catch { throw new PluginOperationUnconfirmed(defaultMessage(translate)) }
             const installed = item.kind === 'pack'
               ? state.packs.find(pack => pack.id === item.id)

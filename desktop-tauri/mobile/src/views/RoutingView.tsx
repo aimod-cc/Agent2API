@@ -26,9 +26,10 @@ import {
 import { ProviderAvatar } from '../ui/icons'
 import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
 import { RoutingErrorsPanel } from './RoutingErrorsPanel'
+import { RoutingParallelPanel } from './RoutingParallelPanel'
 import { RoutingStickySheet } from './RoutingStickySheet'
 
-type RoutingTab = 'strategy' | 'queue' | 'errors'
+type RoutingTab = 'strategy' | 'queue' | 'parallel' | 'errors'
 
 const STRATEGY_OPTIONS: ReadonlyArray<PickerOption> = [
   { value: 'order', label: '顺序优先（按账号优先级）', subtitle: '优先使用排在前面的健康账号，最稳定' },
@@ -48,17 +49,22 @@ const PRIORITY_OPTIONS: ReadonlyArray<PickerOption> = [
   { value: 'consumption', label: '消耗顺序 > 会话粘滞', subtitle: '队首临期积分或高优账号变化时立即切号' },
 ]
 
+const QUEUE_PAGE_SIZE = 50
+
 export function RoutingView() {
   const { server, revision, navTabs } = useStore()
   const [tab, setTab] = useState<RoutingTab>('strategy')
   const [routing, setRouting] = useState<RouteSettings | null>(null)
   const [queue, setQueue] = useState<RouteQueuePayload | null>(null)
   const [queueModel, setQueueModel] = useState('')
+  const [shownOrdered, setShownOrdered] = useState(QUEUE_PAGE_SIZE)
+  const [shownBlocked, setShownBlocked] = useState(QUEUE_PAGE_SIZE)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [picker, setPicker] = useState<'strategy' | 'sticky' | 'priority' | null>(null)
   const [stickySheetOpen, setStickySheetOpen] = useState(false)
   const [errorsNonce, setErrorsNonce] = useState(0)
+  const [parallelNonce, setParallelNonce] = useState(0)
 
   const [breakerThreshold, setBreakerThreshold] = useState('3')
   const [breakerTimeout, setBreakerTimeout] = useState('60')
@@ -76,6 +82,8 @@ export function RoutingView() {
       if (serverIdentity() !== id) return
       setRouting(cfg)
       setQueue(q)
+      setShownOrdered(QUEUE_PAGE_SIZE)
+      setShownBlocked(QUEUE_PAGE_SIZE)
       if (cfg.routingBreakerThreshold !== undefined) setBreakerThreshold(String(cfg.routingBreakerThreshold))
       if (cfg.routingBreakerTimeoutSeconds !== undefined) setBreakerTimeout(String(cfg.routingBreakerTimeoutSeconds))
       if (cfg.routingBreakerSuccessThreshold !== undefined) setBreakerSuccess(String(cfg.routingBreakerSuccessThreshold))
@@ -139,6 +147,7 @@ export function RoutingView() {
         options={[
           { id: 'strategy', label: t('调度策略') },
           { id: 'queue', label: t('候选队列') },
+          { id: 'parallel', label: t('并发请求') },
           { id: 'errors', label: t('错误处理') },
         ]}
       />
@@ -206,6 +215,7 @@ export function RoutingView() {
             disabled={loading}
             onClick={() => {
               if (tab === 'errors') setErrorsNonce(n => n + 1)
+              else if (tab === 'parallel') setParallelNonce(n => n + 1)
               else void loadRouting()
             }}
             title={t('刷新')}
@@ -374,7 +384,7 @@ export function RoutingView() {
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {(queue?.ordered || []).map((entry, idx) => {
+                {(queue?.ordered || []).slice(0, shownOrdered).map((entry, idx) => {
                   const isPicked = queue?.pickedId === entry.id || idx === 0
                   return (
                     <div
@@ -408,6 +418,19 @@ export function RoutingView() {
                     </div>
                   )
                 })}
+                {(queue?.ordered?.length || 0) > shownOrdered ? (
+                  <button
+                    type='button'
+                    className='fc-btn is-tonal is-sm'
+                    style={{ width: '100%' }}
+                    onClick={() => setShownOrdered(count => count + QUEUE_PAGE_SIZE)}
+                  >
+                    {t('加载更多（已显示 {shown} / {total}）', {
+                      shown: Math.min(shownOrdered, queue?.ordered?.length || 0),
+                      total: queue?.ordered?.length || 0,
+                    })}
+                  </button>
+                ) : null}
               </div>
             )}
           </DashboardCard>
@@ -419,7 +442,7 @@ export function RoutingView() {
               trailing={<TonalChip tone='warning'>{queue?.blocked?.length || 0}</TonalChip>}
             >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {(queue?.blocked || []).map(entry => (
+                {(queue?.blocked || []).slice(0, shownBlocked).map(entry => (
                   <div
                     key={entry.id}
                     className='fc-inner-block'
@@ -443,10 +466,25 @@ export function RoutingView() {
                     </div>
                   </div>
                 ))}
+                {(queue?.blocked?.length || 0) > shownBlocked ? (
+                  <button
+                    type='button'
+                    className='fc-btn is-tonal is-sm'
+                    style={{ width: '100%' }}
+                    onClick={() => setShownBlocked(count => count + QUEUE_PAGE_SIZE)}
+                  >
+                    {t('加载更多（已显示 {shown} / {total}）', {
+                      shown: Math.min(shownBlocked, queue?.blocked?.length || 0),
+                      total: queue?.blocked?.length || 0,
+                    })}
+                  </button>
+                ) : null}
               </div>
             </DashboardCard>
           ) : null}
         </>
+      ) : tab === 'parallel' ? (
+        <RoutingParallelPanel refreshNonce={parallelNonce} />
       ) : (
         <RoutingErrorsPanel refreshNonce={errorsNonce} />
       )}

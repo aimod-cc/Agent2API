@@ -29,6 +29,7 @@
 use serde_json::{json, Map, Value};
 
 use super::snapshot::{self, Record};
+use crate::server::core::capability;
 
 /// 六键与 models.dev 字段的对应关系（顺序与 `capability::KEYS` 一致）。
 ///
@@ -69,6 +70,9 @@ pub fn apply(item: &mut Value) {
     let mut sources: Map<String, Value> = Map::new();
     if let Some(record) = &record {
         if let Some(object) = item.as_object_mut() {
+            if !record.canonical.is_empty() {
+                object.insert("modelsDevCanonical".to_string(), json!(record.canonical));
+            }
             for (key, pick) in BOOL_BRIDGE {
                 match object.get(key) {
                     // 上游声明过：岿然不动，只记来源
@@ -84,12 +88,17 @@ pub fn apply(item: &mut Value) {
                 }
             }
             for (key, pick) in TOKEN_BRIDGE {
-                match object.get(key) {
-                    Some(value) if !value.is_null() => {
+                match object.get(key).and_then(|value| capability::normalize_value(key, value)) {
+                    Some(normalized) => {
+                        object.insert(key.to_string(), normalized);
                         sources.insert(key.to_string(), json!("upstream"));
                     }
-                    _ => {
-                        if let Some(number) = pick(record) {
+                    None => {
+                        // 上游把未知上限写成 0 等无效值时按未声明处理，避免脏值阻断后续补全与下游校验。
+                        if object.get(key).is_some_and(|value| !value.is_null()) {
+                            object.remove(key);
+                        }
+                        if let Some(number) = pick(record).filter(|&n| n >= 1 && (n as f64) <= capability::MAX_TOKEN_VALUE) {
                             object.insert(key.to_string(), Value::from(number));
                             sources.insert(key.to_string(), json!("modelsdev"));
                         }
@@ -97,12 +106,25 @@ pub fn apply(item: &mut Value) {
                 }
             }
         }
-    } else if let Some(object) = item.as_object() {
+    } else if let Some(object) = item.as_object_mut() {
         // 没收录也要把上游声明记下来：管理页据此说明「这个值来自上游」，
-        // 而不是显示成「没数据」。
-        for key in BOOL_BRIDGE.iter().map(|(key, _)| *key).chain(TOKEN_BRIDGE.iter().map(|(key, _)| *key)) {
+        // 而不是显示成「没数据」；同时清掉上游传来的 0 等无效 Token 上限。
+        for (key, _) in BOOL_BRIDGE {
             if object.get(key).is_some_and(|value| !value.is_null()) {
                 sources.insert(key.to_string(), json!("upstream"));
+            }
+        }
+        for (key, _) in TOKEN_BRIDGE {
+            match object.get(key).and_then(|value| capability::normalize_value(key, value)) {
+                Some(normalized) => {
+                    object.insert(key.to_string(), normalized);
+                    sources.insert(key.to_string(), json!("upstream"));
+                }
+                None => {
+                    if object.get(key).is_some_and(|value| !value.is_null()) {
+                        object.remove(key);
+                    }
+                }
             }
         }
     }
@@ -150,7 +172,7 @@ fn normalize_levels(item: &mut Value, record: Option<&Record>) {
         .pointer("/capSources/supportsReasoning")
         .and_then(Value::as_str);
     let source = item.get("reasoningSource").and_then(Value::as_str)
-        .filter(|source| matches!(*source, "upstream" | "modelsdev" | "undeclared"))
+        .filter(|source| matches!(*source, "user" | "upstream" | "modelsdev" | "undeclared"))
         .map(str::to_string)
         .unwrap_or_else(|| {
             if has_declared || fixed.is_some() || binding_supported == Some(false) {
@@ -170,8 +192,14 @@ fn normalize_levels(item: &mut Value, record: Option<&Record>) {
     }
     object.remove("reasoningDefaultLevel");
     object.remove("reasoningFixedLevel");
+    object.remove("modelsDevLevelsProvider");
     if let Some(default) = default { object.insert("reasoningDefaultLevel".into(), json!(default)); }
     if let Some(fixed) = fixed { object.insert("reasoningFixedLevel".into(), json!(fixed)); }
+    if source == "modelsdev" && !levels.is_empty() {
+        if let Some(provider) = record.and_then(|r| r.levels_provider.as_deref()).filter(|s| !s.is_empty()) {
+            object.insert("modelsDevLevelsProvider".into(), json!(provider));
+        }
+    }
     object.insert("reasoningSource".into(), json!(source));
 }
 
@@ -210,10 +238,16 @@ pub fn mark_user(item: &mut Value, keys: &[String]) {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let mut changed = false;
     for key in keys {
-        sources.insert(key.clone(), json!("user"));
+        if capability::KEYS.contains(&key.as_str()) {
+            sources.insert(key.clone(), json!("user"));
+            changed = true;
+        }
     }
-    object.insert("capSources".to_string(), Value::Object(sources));
+    if changed {
+        object.insert("capSources".to_string(), Value::Object(sources));
+    }
 }
 
 #[cfg(test)]
@@ -256,8 +290,49 @@ mod tests {
         assert_eq!(undeclared["supportsReasoning"], json!(true));
         assert_eq!(
             undeclared["reasoningLevels"],
-            json!(["none", "low", "medium", "high", "xhigh"])
+            json!(["none", "low", "medium", "high"])
         );
         assert_eq!(undeclared["reasoningSource"], json!("modelsdev"));
+        assert_eq!(undeclared["modelsDevCanonical"], json!("xiaomi/mimo-v2.6-flash"));
+        assert!(undeclared["modelsDevLevelsProvider"].is_string());
+
+        let mut qwen_next = json!({
+            "id": "qwen3.8-flash-next"
+        });
+        apply(&mut qwen_next);
+        assert_eq!(
+            qwen_next["reasoningLevels"],
+            json!(["low", "medium", "xhigh"])
+        );
+        assert_eq!(qwen_next["reasoningSource"], json!("modelsdev"));
+        assert_eq!(qwen_next["modelsDevCanonical"], json!("alibaba/qwen3.8-flash-next"));
+        assert_eq!(qwen_next["modelsDevLevelsProvider"], json!("amd"));
+    }
+
+    #[test]
+    fn treats_zero_token_limits_as_undeclared() {
+        let mut known = json!({
+            "id": "mimo-v2.6-flash",
+            "maxInputTokens": 1_048_576,
+            "maxOutputTokens": 0
+        });
+        apply(&mut known);
+        assert_eq!(known["maxInputTokens"], json!(1_048_576));
+        assert_eq!(known["capSources"]["maxInputTokens"], json!("upstream"));
+        assert!(
+            known.get("maxOutputTokens").and_then(Value::as_u64).is_none_or(|v| v >= 1),
+            "已知模型的 0 输出上限应被清掉或由 models.dev 补全: {known}"
+        );
+
+        let mut unknown = json!({
+            "id": "unlisted-custom-model-zero-output-test",
+            "maxInputTokens": 1_048_576,
+            "maxOutputTokens": 0
+        });
+        apply(&mut unknown);
+        assert_eq!(unknown["maxInputTokens"], json!(1_048_576));
+        assert!(unknown.get("maxOutputTokens").is_none());
+        assert_eq!(unknown["capSources"]["maxInputTokens"], json!("upstream"));
+        assert!(unknown["capSources"].get("maxOutputTokens").is_none());
     }
 }

@@ -3,6 +3,7 @@ import { Combobox as BaseCombobox } from '@base-ui/react/combobox'
 import { createChangeEventDetails } from '@base-ui/react/internals/createBaseUIEventDetails'
 import { useRender } from '@base-ui/react/use-render'
 import { cn } from './lib/cn'
+import { SearchInputGlyph } from './search-input'
 
 const ComboboxContext = React.createContext<{
   open: boolean
@@ -137,10 +138,9 @@ type ComboboxInputProps = Omit<React.ComponentProps<typeof BaseCombobox.Input>, 
 function ComboboxInput({ className, ...props }: ComboboxInputProps) {
   return (
     <div className='flex flex-none items-center gap-1.5 border-b border-hairline px-2.5 py-1.5'>
-      <svg viewBox='0 0 12 12' className='size-3 flex-none text-muted-foreground' aria-hidden='true'>
-        <circle cx='5' cy='5' r='3.4' stroke='currentColor' strokeWidth='1.3' fill='none' />
-        <path d='M7.6 7.6 10.5 10.5' stroke='currentColor' strokeWidth='1.3' strokeLinecap='round' />
-      </svg>
+      <span className='inline-flex flex-none text-muted-foreground' aria-hidden='true'>
+        <SearchInputGlyph />
+      </span>
       <BaseCombobox.Input
         data-slot='combobox-input'
         className={cn(

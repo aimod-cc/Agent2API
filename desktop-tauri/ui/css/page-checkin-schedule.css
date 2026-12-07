@@ -70,7 +70,8 @@
 .ck-schedule-form-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .ck-schedule-form-title > span { color: var(--text-3); font-size: 11px; }
 .ck-schedule-picker-tools { display: flex; align-items: center; gap: 7px; margin: 13px 0 10px; }
-.ck-schedule-picker-tools > input { flex: 1; }
+.ck-schedule-picker-tools > input,
+.ck-schedule-picker-tools > [data-slot='input-group'] { flex: 1; min-width: 0; }
 .ck-schedule-picker { display: grid; gap: 6px; max-height: 350px; overflow: auto; padding: 1px 4px 1px 1px; }
 .ck-schedule-picker-row { display: flex; align-items: center; gap: 12px; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--r-xs); min-width: 0; }
 .ck-schedule-picker-row.selected { border-color: var(--primary-bd); background: var(--primary-soft); }

@@ -343,7 +343,7 @@ pub(super) fn parse_opencode(payload: &Value) -> Option<Value> {
 
 /// 百分比读数的展示串（1 位小数、去掉多余的 `.0`；与 `zcode::monitor::percent_text`
 /// 同一口径 —— 两个模块各留一份，比为一句话把对方的私有函数升成 crate 可见更省事）
-fn percent_text(value: f64) -> String {
+pub(super) fn percent_text(value: f64) -> String {
     format!("{value:.1}").trim_end_matches(".0").to_string()
 }
 

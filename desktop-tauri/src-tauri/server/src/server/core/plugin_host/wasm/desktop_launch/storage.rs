@@ -1,7 +1,7 @@
 mod target;
 pub(super) mod journal;
 pub use target::Target;
-pub use journal::Journal;
+pub use journal::{pending_list, Journal};
 
 use std::collections::BTreeMap;
 use std::path::Path;

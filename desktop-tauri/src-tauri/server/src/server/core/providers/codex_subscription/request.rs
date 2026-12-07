@@ -15,6 +15,27 @@ use super::{
     http, models,
 };
 
+const DROPPED_FIELDS: &[&str] = &[
+    "max_output_tokens",
+    "max_completion_tokens",
+    "max_tokens",
+    "max_tool_calls",
+    "metadata",
+    "moderation",
+    "temperature",
+    "top_logprobs",
+    "top_p",
+    "truncation",
+    "previous_response_id",
+    "conversation",
+    "prompt",
+    "background",
+    "user",
+    "safety_identifier",
+    "prompt_cache_options",
+    "prompt_cache_retention",
+];
+
 pub(super) fn chat(
     account: &Value,
     body: &Value,
@@ -147,21 +168,8 @@ fn build(
             "Codex 订阅不支持后台生成，请使用普通或流式请求",
         ));
     }
-    for key in [
-        "max_output_tokens",
-        "max_completion_tokens",
-        "max_tokens",
-        "temperature",
-        "top_p",
-        "previous_response_id",
-        "conversation",
-        "prompt",
-        "background",
-        "user",
-        "safety_identifier",
-        "prompt_cache_options",
-    ] {
-        body.remove(key);
+    for key in DROPPED_FIELDS {
+        body.remove(*key);
     }
     body.retain(|key, _| !key.starts_with("_wb_"));
     if !body
@@ -615,5 +623,152 @@ pub(super) fn reasoning_patch(level: &str, model: &str) -> ReasoningPatch {
         ReasoningPatch::Skip {
             reason: "Codex 账号目录尚未声明这个思考等级",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::protocol::anthropic::chat_from_anthropic;
+
+    fn sample_account(account_id: &str) -> Value {
+        json!({
+            "secret": {
+                "authMode": "chatgpt",
+                "accessToken": "eyJhbGciOiJub25lIn0.e30.sig",
+                "accountId": account_id,
+            }
+        })
+    }
+
+    fn seed_test_model(account: &Value, slug: &str) -> String {
+        let identity = authorized_tokens(account)
+            .expect("测试凭据应可解析")
+            .identity();
+        models::seed_for_test(
+            &identity,
+            vec![json!({
+                "slug": slug,
+                "display_name": slug,
+                "visibility": "list",
+                "base_instructions": "base codex instructions",
+                "supported_reasoning_levels": [
+                    { "effort": "low" },
+                    { "effort": "medium" },
+                    { "effort": "high" }
+                ],
+                "default_reasoning_level": "medium",
+                "support_verbosity": true,
+                "default_verbosity": "medium"
+            })],
+        );
+        identity
+    }
+
+    #[test]
+    fn anthropic_to_codex_strips_metadata_and_unsupported_fields() {
+        let account = sample_account("acct_codex_issue_777_anthropic");
+        let identity = seed_test_model(&account, "gpt-5.6-luna");
+
+        let anthropic_body = json!({
+            "model": "gpt-5.6-luna",
+            "max_tokens": 16384,
+            "temperature": 0.3,
+            "top_p": 0.9,
+            "stream": true,
+            "system": [{ "type": "text", "text": "You are Claude Code." }],
+            "metadata": {
+                "user_id": "user_abc_account__session_xyz"
+            },
+            "thinking": {
+                "type": "enabled",
+                "budget_tokens": 10000
+            },
+            "messages": [
+                { "role": "user", "content": [{ "type": "text", "text": "hi" }] }
+            ]
+        });
+
+        let chat_body = chat_from_anthropic(&anthropic_body).expect("Anthropic 转 Chat 应成功");
+        assert!(
+            chat_body.get("metadata").is_some(),
+            "公共 Anthropic 转换层应保留 metadata 供标准上游和粘性选路使用"
+        );
+
+        let plan = chat(&account, &chat_body, &HeaderMap::new())
+            .expect("Codex 订阅跨协议请求计划应构造成功");
+        models::clear_for_test(&identity);
+
+        assert_eq!(plan.url, "https://chatgpt.com/backend-api/codex/responses");
+        assert_eq!(plan.body["model"], json!("gpt-5.6-luna"));
+        assert_eq!(plan.body["store"], json!(false));
+        assert_eq!(plan.body["stream"], json!(true));
+        assert_eq!(plan.body["instructions"], json!("You are Claude Code."));
+        assert_eq!(plan.body["reasoning"]["effort"], json!("high"));
+        for forbidden in [
+            "metadata",
+            "max_output_tokens",
+            "max_tokens",
+            "temperature",
+            "top_p",
+        ] {
+            assert!(
+                plan.body.get(forbidden).is_none(),
+                "Codex 上游请求体不应包含 {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_codex_request_strips_unsupported_fields_and_keeps_codex_fields() {
+        let account = sample_account("acct_codex_issue_777_native");
+        let identity = seed_test_model(&account, "gpt-5.6-luna");
+
+        let native_body = json!({
+            "model": "gpt-5.6-luna",
+            "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hello" }] }],
+            "metadata": { "user_id": "u-1" },
+            "prompt_cache_retention": "24h",
+            "prompt_cache_options": { "mode": "explicit" },
+            "truncation": "auto",
+            "max_tool_calls": 4,
+            "top_logprobs": 2,
+            "moderation": "auto",
+            "user": "client-user",
+            "safety_identifier": "safe-1",
+            "service_tier": "priority",
+            "client_metadata": { "x-codex-turn-metadata": "{\"session_id\":\"s-1\"}" },
+            "stream_options": { "reasoning_summary_delivery": "auto" }
+        });
+
+        let plan = build_native_request(&account, &native_body, &HeaderMap::new())
+            .expect("Codex 订阅原生请求计划应构造成功");
+        models::clear_for_test(&identity);
+
+        for forbidden in [
+            "metadata",
+            "prompt_cache_retention",
+            "prompt_cache_options",
+            "truncation",
+            "max_tool_calls",
+            "top_logprobs",
+            "moderation",
+            "user",
+            "safety_identifier",
+        ] {
+            assert!(
+                plan.body.get(forbidden).is_none(),
+                "Codex 原生请求体不应包含 {forbidden}"
+            );
+        }
+        assert_eq!(plan.body["service_tier"], json!("priority"));
+        assert_eq!(
+            plan.body["client_metadata"]["x-codex-turn-metadata"],
+            json!("{\"session_id\":\"s-1\"}")
+        );
+        assert_eq!(
+            plan.body["stream_options"]["reasoning_summary_delivery"],
+            json!("auto")
+        );
     }
 }

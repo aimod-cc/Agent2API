@@ -143,6 +143,26 @@ fn configure(id: &str, body: &Bytes) -> Response {
 /// `nextRunAt`）：界面点完按钮就能就地重绘状态栏，不必再跑一趟 GET
 /// （与 `/api/models/refresh` 带着清单返回同一个理由）。
 async fn run_now(state: &ServerState, id: &str) -> Response {
+    if id == crate::server::core::account_warmup::TASK_ID {
+        return match crate::server::core::account_warmup::run_full_task(
+            state.store().clone(),
+            state.upstream().clone(),
+            true,
+        ) {
+            Ok(detail) => ok_json(json!({
+                "summary": {
+                    "runId": detail.run.id,
+                    "status": detail.run.status,
+                    "total": detail.run.total,
+                    "refreshed": detail.run.refreshed,
+                    "skipped": detail.run.skipped,
+                    "failed": detail.run.failed,
+                },
+                "task": scheduled_tasks::task_by_id(id),
+            })),
+            Err(message) => bad_request(message),
+        };
+    }
     let store = state.store().clone();
     match scheduled_tasks::run_now(&store, state.update(), id).await {
         Ok(summary) => ok_json(json!({

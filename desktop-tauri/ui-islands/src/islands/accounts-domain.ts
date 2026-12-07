@@ -41,6 +41,7 @@ import { limiterHit, limiterStatesOf } from './accounts-limiter-model'
 import { accountReloginText } from './accounts-authorization'
 import { upstreamCooldownOf, upstreamSuspendedReasonOf } from '../../../ui-shared/account-upstream-state'
 import { accountSortBalanceOf, balanceSortStateOf, comparableBalance, creditExpiryReadingOf, hasCreditExpiryReading } from '../../../ui-shared/account-sorting'
+import { usageHeadlineAmountOf } from '../../../ui-shared/usage-readings'
 export { hasCreditExpiryReading }
 
 // 能力表与插件申报的读取在 accounts-features.ts（那边的模块头说明了查询顺序）。
@@ -410,17 +411,9 @@ export function balanceBlockedOf(
     rule.type === 'balance' && rule.action === 'skip' && rule.enabled !== false && rule.threshold > 0)
   if (!rules.length) return false
   if (!entry || typeof entry !== 'object') return false
-  const data = entry as Record<string, unknown>
-  if (data.unlimited) return false
-  // 数字口径与余额列同源：workbuddy 既有形状 totalLeft，其余 available。
-  // **null/undefined 必须显式拦下**：`Number(null)` 是 0（不是 NaN），照直转会把
-  // 「没有积分类读数」（CodeArts 免费版账号的统计里没有积分类计量表、available
-  // 为 null，额度全在福利 token 池）判成「余额为 0」—— 徽章亮起来、用户去查一个
-  // 不存在的问题，而它恰恰违反了上面「拿不出证据就不亮徽章」的口径。
-  const raw = data.totalLeft ?? data.available
-  if (raw === null || raw === undefined || raw === '') return false
-  const remaining = Number(raw)
-  return Number.isFinite(remaining) && rules.some(rule => remaining < rule.threshold)
+  const headline = usageHeadlineAmountOf(entry)
+  if (!headline || headline.unlimited || headline.value === null) return false
+  return rules.some(rule => headline.value! < rule.threshold)
 }
 
 /**
@@ -1225,7 +1218,7 @@ export function editionSuffix(account: AccountRecord | null | undefined): string
 }
 
 /** 健康标签（结构化；原来由 accountTags 直接拼 HTML，现在交给 React 渲染成 Badge） */
-export type AccountTag = { text: string; kind: 'plain' | 'bad'; title: string }
+export type AccountTag = { text: string; kind: 'plain' | 'bad' | 'warn'; title: string }
 
 /**
  * 状态标签集合：这一区只表达**健康状态**。
@@ -1237,12 +1230,25 @@ export type AccountTag = { text: string; kind: 'plain' | 'bad'; title: string }
  */
 export function accountTags(account: AccountRecord): AccountTag[] {
   const suspendedReason = upstreamSuspendedReasonOf(account)
+  const breakerUntil = Number(account.breakerUntil) || 0
+  const breakerRemaining = breakerUntil > Date.now()
+    ? Math.max(1, Math.ceil((breakerUntil - Date.now()) / 1000))
+    : 0
   return [
     suspendedReason
       ? {
         text: t('上游限制 · 已禁用'),
         kind: 'bad' as const,
         title: suspendedReason,
+      }
+      : null,
+    breakerRemaining > 0
+      ? {
+        text: t('熔断中 · 剩余 {seconds} 秒', { seconds: breakerRemaining }),
+        kind: 'warn' as const,
+        title: Number(account.breakerFailures) > 0
+          ? t('连续失败 {count} 次触发熔断，路由正在跳过该账号。到期后自动试探恢复，模型测试通过也会立即解除。', { count: Number(account.breakerFailures) })
+          : t('连续失败触发熔断，路由正在跳过该账号。到期后自动试探恢复，模型测试通过也会立即解除。'),
       }
       : null,
     account.needsRelogin

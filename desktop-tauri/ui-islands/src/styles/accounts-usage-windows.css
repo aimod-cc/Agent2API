@@ -29,6 +29,12 @@
   text-overflow: ellipsis;
 }
 
+.usage-window-current {
+  flex: none;
+  padding-inline: 6px;
+  font-size: 10px;
+}
+
 .usage-window-status {
   display: inline-flex;
   align-items: center;
@@ -576,6 +582,12 @@
 .usage-window-supplementary p { margin: 3px 0; font-size: 11px; color: var(--text-2); overflow-wrap: anywhere; }
 .usage-window-warning { margin: 8px 0 0; font-size: 11px; color: var(--warn); overflow-wrap: anywhere; }
 .usage-window-explanation { font-size: 10.5px; }
+.usage-window-pop-updated {
+  margin-top: 6px;
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
 
 @container account-quota (max-width: 268px) {
   .usage-window-grid.grouped { grid-template-columns: 1fr; }

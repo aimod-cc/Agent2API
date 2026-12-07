@@ -25,6 +25,12 @@ pub struct LocalDirectRef {
     pub response_id: String,
     pub ts: i64,
     pub created_at: i64,
+    /// 来源设备唯一标识：空串代表服务器本机采集，非空代表远程桌面客户端上报。
+    #[serde(default)]
+    pub device_id: String,
+    /// 来源设备可读名称（如电脑主机名），仅用于展示与跨机预览提示。
+    #[serde(default)]
+    pub device_name: String,
 }
 
 /// 单个本地数据源文件的增量扫描水位。
@@ -47,7 +53,7 @@ pub struct LocalDirectIngestItem {
 }
 
 /// 批量导入统计。
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalDirectIngestReport {
     pub inserted: usize,
@@ -56,7 +62,7 @@ pub struct LocalDirectIngestReport {
 }
 
 /// 每个本机直连 Agent 在库中的已导入统计摘要。
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalDirectAgentStats {
     pub requests: i64,
@@ -89,31 +95,6 @@ struct GatewayCandidate {
     cache_creation_tokens: i64,
 }
 
-pub(super) fn select_reprice_for_origin(
-    conn: &Connection,
-    origin: &str,
-    from_ms: Option<i64>,
-) -> rusqlite::Result<Vec<RequestEntry>> {
-    let mut sql = format!(
-        "SELECT {} FROM requests WHERE origin = ?1 AND is_test = 0 AND status <> 0",
-        sql::REQUEST_REPRICE_COLUMNS
-    );
-    if from_ms.is_some() {
-        sql.push_str(" AND ts >= ?2");
-    }
-    sql.push_str(" ORDER BY ts ASC, row_id ASC");
-    let mut stmt = conn.prepare(&sql)?;
-    let mut rows = match from_ms {
-        Some(ts) => stmt.query(params![origin, ts])?,
-        None => stmt.query(params![origin])?,
-    };
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        out.push(sql::decode_request(row)?);
-    }
-    Ok(out)
-}
-
 pub(super) fn has_local_direct_requests(conn: &Connection) -> bool {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM requests WHERE origin = ?1 AND is_test = 0 LIMIT 1)",
@@ -131,7 +112,7 @@ pub(super) fn select_ref_by_request_id(
     let mut stmt = conn.prepare(
         "SELECT request_id, agent_id, root_kind, source_key, conversation_id, \
          conversation_title, workspace_uri, db_path, transcript_path, step_index, \
-         response_id, ts, created_at \
+         response_id, ts, created_at, device_id, device_name \
          FROM local_direct_refs WHERE request_id = ?1 LIMIT 1",
     )?;
     let mut rows = stmt.query(params![id])?;
@@ -156,6 +137,8 @@ fn decode_ref(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalDirectRef> {
         response_id: row.get(10)?,
         ts: row.get(11)?,
         created_at: row.get(12)?,
+        device_id: row.get(13)?,
+        device_name: row.get(14)?,
     })
 }
 
@@ -200,6 +183,23 @@ fn models_compatible(entry: &RequestEntry, cand: &GatewayCandidate) -> bool {
     local_names.iter().all(String::is_empty) || gw_names.iter().all(String::is_empty)
 }
 
+fn normalize_file_state_path(raw: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+        raw.to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        raw.to_string()
+    }
+}
+
 fn matches_existing_gateway(conn: &Connection, entry: &RequestEntry) -> rusqlite::Result<bool> {
     let window = if entry.prompt_tokens == 0 && entry.completion_tokens == 0 {
         ZERO_TOKEN_DEDUP_WINDOW_MS
@@ -208,7 +208,7 @@ fn matches_existing_gateway(conn: &Connection, entry: &RequestEntry) -> rusqlite
     };
     let from_ts = entry.ts.saturating_sub(window);
     let to_ts = entry.ts.saturating_add(window);
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT ts, model, upstream_model, client_model, prompt_tokens, completion_tokens, \
          cache_read_tokens, cache_creation_tokens \
          FROM requests \
@@ -264,7 +264,7 @@ fn matches_existing_gateway(conn: &Connection, entry: &RequestEntry) -> rusqlite
 }
 
 impl RequestStats {
-    /// 读取指定 Agent 的文件扫描水位表。
+    /// 读取指定 Agent 的文件扫描水位表（Windows 下自动剥离历史 `\\?\` 扩展前缀并合并取最新水位）。
     pub fn local_direct_file_states(&self, agent_id: &str) -> HashMap<String, LocalDirectFileState> {
         let guard = self.guard();
         self.with_conn(&guard, |conn| {
@@ -273,17 +273,35 @@ impl RequestStats {
                  FROM local_direct_files WHERE agent_id = ?1",
             )?;
             let mut rows = stmt.query(params![agent_id])?;
-            let mut out = HashMap::new();
+            let mut out: HashMap<String, LocalDirectFileState> = HashMap::new();
             while let Some(row) = rows.next()? {
+                let raw_path: String = row.get(0)?;
+                let norm_path = normalize_file_state_path(&raw_path);
                 let state = LocalDirectFileState {
-                    file_path: row.get(0)?,
+                    file_path: norm_path.clone(),
                     agent_id: row.get(1)?,
                     mtime_ms: row.get(2)?,
                     size_bytes: row.get(3)?,
                     last_step_idx: row.get(4)?,
                     updated_at: row.get(5)?,
                 };
-                out.insert(state.file_path.clone(), state);
+                match out.get_mut(&norm_path) {
+                    Some(prev) => {
+                        if state.updated_at > prev.updated_at
+                            || (state.updated_at == prev.updated_at
+                                && state.last_step_idx > prev.last_step_idx)
+                        {
+                            let max_step = prev.last_step_idx.max(state.last_step_idx);
+                            *prev = state;
+                            prev.last_step_idx = max_step;
+                        } else {
+                            prev.last_step_idx = prev.last_step_idx.max(state.last_step_idx);
+                        }
+                    }
+                    None => {
+                        out.insert(norm_path, state);
+                    }
+                }
             }
             Ok(out)
         })
@@ -302,17 +320,27 @@ impl RequestStats {
         });
     }
 
-    /// 汇总每个已启用/已采集本机 Agent 的已入库条数与最近活动时间。
+    /// 汇总本机服务端每个采集 Agent 的已入库条数与最近活动时间。
     pub fn local_direct_agent_stats(&self) -> HashMap<String, LocalDirectAgentStats> {
+        self.local_direct_agent_stats_for_device("")
+    }
+
+    /// 按来源设备标识汇总各采集 Agent 的已入库条数与最近活动时间（空串为服务端本机）。
+    pub fn local_direct_agent_stats_for_device(
+        &self,
+        device_id: &str,
+    ) -> HashMap<String, LocalDirectAgentStats> {
         let guard = self.guard();
+        let target_device = device_id.trim().to_string();
         self.with_conn(&guard, |conn| {
             let mut stmt = conn.prepare(
                 "SELECT l.agent_id, COUNT(*), COALESCE(SUM(r.total_tokens), 0), MAX(r.ts) \
                  FROM local_direct_refs l \
                  JOIN requests r ON r.id = l.request_id \
+                 WHERE l.device_id = ?1 \
                  GROUP BY l.agent_id",
             )?;
-            let mut rows = stmt.query([])?;
+            let mut rows = stmt.query(params![target_device])?;
             let mut out = HashMap::new();
             while let Some(row) = rows.next()? {
                 let agent_id: String = row.get(0)?;
@@ -354,21 +382,22 @@ impl RequestStats {
         .flatten()
     }
 
-    /// 查询缺少思考等级的历史 Antigravity 本机直连请求，供后台原地补全使用。
-    pub fn list_antigravity_missing_reasoning(&self) -> Vec<LocalDirectReasoningCandidate> {
+    /// 查询缺少思考等级的指定采集插件历史本机直连请求，供后台原地补全使用。
+    pub fn list_missing_reasoning(&self, agent_id: &str) -> Vec<LocalDirectReasoningCandidate> {
         let guard = self.guard();
         self.with_conn(&guard, |conn| {
             let mut stmt = conn.prepare(
                 "SELECT r.row_id, l.db_path, l.transcript_path, l.step_index, l.response_id, r.model \
                  FROM local_direct_refs l \
                  JOIN requests r ON r.id = l.request_id \
-                 WHERE l.agent_id = 'antigravity' \
-                   AND r.origin = ?1 \
+                 WHERE l.agent_id = ?1 \
+                   AND l.device_id = '' \
+                   AND r.origin = ?2 \
                    AND r.client_reasoning = '' \
                    AND r.upstream_reasoning = '' \
                  ORDER BY r.row_id ASC",
             )?;
-            let mut rows = stmt.query(params![ORIGIN_LOCAL_DIRECT])?;
+            let mut rows = stmt.query(params![agent_id, ORIGIN_LOCAL_DIRECT])?;
             let mut out = Vec::new();
             while let Some(row) = rows.next()? {
                 out.push(LocalDirectReasoningCandidate {
@@ -436,7 +465,7 @@ impl RequestStats {
         total_updated
     }
 
-    /// 单事务批量写入本机直连请求、指针引用、日报聚合与扫描水位，自动双重去重。
+    /// 分批短事务写入本机直连请求、指针引用、日报聚合与扫描水位，自动双重去重并避免长时间占锁阻塞网关。
     pub fn ingest_local_direct(
         &self,
         items: Vec<LocalDirectIngestItem>,
@@ -456,133 +485,244 @@ impl RequestStats {
             })
             .collect();
 
-        let outcome = {
-            let guard = self.guard();
-            self.with_conn_mut(&guard, |conn| {
-                let tx = conn.transaction()?;
-                let mut report = LocalDirectIngestReport::default();
-                let mut updated_existing = 0usize;
-                let mut seen_keys: HashSet<String> = HashSet::with_capacity(normalized.len());
-                let mut dirty_days: BTreeMap<String, DailyEntry> = BTreeMap::new();
+        const INGEST_CHUNK_SIZE: usize = 100;
+        let mut total_report = LocalDirectIngestReport::default();
+        let mut total_updated_existing = 0usize;
+        let mut seen_keys: HashSet<String> = HashSet::with_capacity(normalized.len());
 
-                for (entry, reference) in &normalized {
-                    if reference.source_key.is_empty()
-                        || entry.id.is_empty()
-                        || !seen_keys.insert(reference.source_key.clone())
-                    {
-                        report.deduped_existing += 1;
-                        continue;
-                    }
-                    let existing_request_id: Option<String> = {
-                        let mut stmt = tx.prepare_cached(
-                            "SELECT request_id FROM local_direct_refs WHERE source_key = ?1 OR request_id = ?2 LIMIT 1",
-                        )?;
-                        let mut rows = stmt.query(params![reference.source_key, entry.id])?;
-                        match rows.next()? {
-                            Some(row) => Some(row.get(0)?),
-                            None => None,
-                        }
-                    };
-                    if let Some(existing_id) = existing_request_id {
-                        if !entry.client_reasoning.is_empty() || !entry.upstream_reasoning.is_empty() {
-                            let mut upd = tx.prepare_cached(
-                                "UPDATE requests \
-                                 SET client_reasoning = CASE WHEN client_reasoning = '' THEN ?1 ELSE client_reasoning END, \
-                                     upstream_reasoning = CASE WHEN upstream_reasoning = '' THEN ?2 ELSE upstream_reasoning END \
-                                 WHERE id = ?3 AND origin = ?4 \
-                                   AND (client_reasoning = '' OR upstream_reasoning = '')",
-                            )?;
-                            updated_existing += upd.execute(params![
-                                entry.client_reasoning,
-                                entry.upstream_reasoning,
-                                existing_id,
-                                ORIGIN_LOCAL_DIRECT,
-                            ])?;
-                        }
-                        report.deduped_existing += 1;
-                        continue;
-                    }
-                    if matches_existing_gateway(&tx, entry)? {
-                        report.deduped_gateway += 1;
-                        continue;
-                    }
-
-                    sql::insert_request(&tx, entry)?;
-                    tx.execute(
-                        "INSERT INTO local_direct_refs \
-                         (request_id, agent_id, root_kind, source_key, conversation_id, \
-                          conversation_title, workspace_uri, db_path, transcript_path, \
-                          step_index, response_id, ts, created_at) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                        params![
-                            reference.request_id,
-                            reference.agent_id,
-                            reference.root_kind,
-                            reference.source_key,
-                            reference.conversation_id,
-                            reference.conversation_title,
-                            reference.workspace_uri,
-                            reference.db_path,
-                            reference.transcript_path,
-                            reference.step_index,
-                            reference.response_id,
-                            reference.ts,
-                            reference.created_at,
-                        ],
-                    )?;
-
-                    if !entry.is_test && entry.status != 0 {
-                        let key = date_key(day_of(entry.ts));
-                        let day = match dirty_days.get_mut(&key) {
-                            Some(existing) => existing,
-                            None => {
-                                let loaded = daily::select_daily_row(&tx, &key)?
-                                    .unwrap_or_else(|| DailyEntry::new(key.clone()));
-                                dirty_days.entry(key).or_insert(loaded)
-                            }
-                        };
-                        fold_into_daily(day, entry);
-                    }
-                    report.inserted += 1;
-                }
-
-                for day in dirty_days.values() {
-                    daily::upsert_daily(&tx, day)?;
-                }
-
-                for file in file_updates {
-                    tx.execute(
-                        "INSERT INTO local_direct_files \
-                         (file_path, agent_id, mtime_ms, size_bytes, last_step_idx, updated_at) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-                         ON CONFLICT(file_path) DO UPDATE SET \
-                           agent_id = excluded.agent_id, \
-                           mtime_ms = excluded.mtime_ms, \
-                           size_bytes = excluded.size_bytes, \
-                           last_step_idx = MAX(local_direct_files.last_step_idx, excluded.last_step_idx), \
-                           updated_at = excluded.updated_at",
-                        params![
-                            file.file_path,
-                            file.agent_id,
-                            file.mtime_ms,
-                            file.size_bytes,
-                            file.last_step_idx,
-                            file.updated_at,
-                        ],
-                    )?;
-                }
-
-                tx.commit()?;
-                Ok((report, updated_existing))
-            })
+        let chunks: Vec<&[(RequestEntry, LocalDirectRef)]> = if normalized.is_empty() {
+            vec![&[]]
+        } else {
+            normalized.chunks(INGEST_CHUNK_SIZE).collect()
         };
+        let last_chunk_idx = chunks.len().saturating_sub(1);
 
-        if let Some((ref res, updated_existing)) = outcome {
-            if res.inserted > 0 || updated_existing > 0 {
-                self.filters_cache.invalidate();
-                crate::server::core::panel_events::notify_requests();
+        for (chunk_idx, chunk) in chunks.into_iter().enumerate() {
+            let write_files = chunk_idx == last_chunk_idx && !file_updates.is_empty();
+            let step = {
+                let guard = self.guard();
+                self.with_conn_mut(&guard, |conn| {
+                    let tx = conn.transaction()?;
+                    let mut report = LocalDirectIngestReport::default();
+                    let mut updated_existing = 0usize;
+                    let mut dirty_days: BTreeMap<String, DailyEntry> = BTreeMap::new();
+                    let mut inserted_entries: Vec<RequestEntry> = Vec::new();
+
+                    for (entry, reference) in chunk {
+                        if reference.source_key.is_empty()
+                            || entry.id.is_empty()
+                            || !seen_keys.insert(reference.source_key.clone())
+                        {
+                            report.deduped_existing += 1;
+                            continue;
+                        }
+                        let existing_request_id =
+                            find_existing_local_direct_request_id(&tx, &reference.source_key, &entry.id)?;
+                        if let Some(existing_id) = existing_request_id {
+                            if !entry.client_reasoning.is_empty()
+                                || !entry.upstream_reasoning.is_empty()
+                                || !entry.client_protocol.is_empty()
+                                || !entry.upstream_protocol.is_empty()
+                            {
+                                updated_existing += backfill_existing_fields_by_id(
+                                    &tx,
+                                    &existing_id,
+                                    &entry.client_reasoning,
+                                    &entry.upstream_reasoning,
+                                    &entry.client_protocol,
+                                    &entry.upstream_protocol,
+                                )?;
+                            }
+                            report.deduped_existing += 1;
+                            continue;
+                        }
+                        if matches_existing_gateway(&tx, entry)? {
+                            report.deduped_gateway += 1;
+                            continue;
+                        }
+
+                        sql::insert_request(&tx, entry)?;
+                        tx.execute(
+                            "INSERT INTO local_direct_refs \
+                             (request_id, agent_id, root_kind, source_key, conversation_id, \
+                              conversation_title, workspace_uri, db_path, transcript_path, \
+                              step_index, response_id, ts, created_at, device_id, device_name) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                            params![
+                                reference.request_id,
+                                reference.agent_id,
+                                reference.root_kind,
+                                reference.source_key,
+                                reference.conversation_id,
+                                reference.conversation_title,
+                                reference.workspace_uri,
+                                reference.db_path,
+                                reference.transcript_path,
+                                reference.step_index,
+                                reference.response_id,
+                                reference.ts,
+                                reference.created_at,
+                                reference.device_id,
+                                reference.device_name,
+                            ],
+                        )?;
+
+                        if !entry.is_test && entry.status != 0 {
+                            let key = date_key(day_of(entry.ts));
+                            let day = match dirty_days.get_mut(&key) {
+                                Some(existing) => existing,
+                                None => {
+                                    let loaded = daily::select_daily_row(&tx, &key)?
+                                        .unwrap_or_else(|| DailyEntry::new(key.clone()));
+                                    dirty_days.entry(key).or_insert(loaded)
+                                }
+                            };
+                            fold_into_daily(day, entry);
+                            inserted_entries.push(entry.clone());
+                        }
+                        report.inserted += 1;
+                    }
+
+                    for day in dirty_days.values() {
+                        daily::upsert_daily(&tx, day)?;
+                    }
+
+                    if write_files {
+                        let mut file_stmt = tx.prepare_cached(
+                            "INSERT INTO local_direct_files \
+                             (file_path, agent_id, mtime_ms, size_bytes, last_step_idx, updated_at) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                             ON CONFLICT(file_path) DO UPDATE SET \
+                               agent_id = excluded.agent_id, \
+                               mtime_ms = excluded.mtime_ms, \
+                               size_bytes = excluded.size_bytes, \
+                               last_step_idx = MAX(local_direct_files.last_step_idx, excluded.last_step_idx), \
+                               updated_at = excluded.updated_at",
+                        )?;
+                        for file in file_updates {
+                            let norm_path = normalize_file_state_path(&file.file_path);
+                            file_stmt.execute(params![
+                                norm_path,
+                                file.agent_id,
+                                file.mtime_ms,
+                                file.size_bytes,
+                                file.last_step_idx,
+                                file.updated_at,
+                            ])?;
+                            #[cfg(windows)]
+                            if !norm_path.starts_with(r"\\") {
+                                let verbatim = format!(r"\\?\{norm_path}");
+                                let mut del_stmt = tx.prepare_cached(
+                                    "DELETE FROM local_direct_files WHERE file_path = ?1",
+                                )?;
+                                let _ = del_stmt.execute(params![verbatim]);
+                            }
+                        }
+                    }
+
+                    tx.commit()?;
+                    Ok((report, updated_existing, inserted_entries))
+                })
+            };
+
+            let (rep, upd, inserted_entries) = step?;
+            self.origin_daily_cache.note_recorded_many(&inserted_entries);
+            total_report.inserted += rep.inserted;
+            total_report.deduped_existing += rep.deduped_existing;
+            total_report.deduped_gateway += rep.deduped_gateway;
+            total_updated_existing += upd;
+            if chunk_idx < last_chunk_idx {
+                std::thread::yield_now();
             }
         }
-        outcome.map(|(report, _)| report)
+
+        if total_report.inserted > 0 || total_updated_existing > 0 {
+            self.filters_cache.invalidate();
+            crate::server::core::panel_events::notify_requests();
+        }
+        Some(total_report)
     }
+}
+
+fn find_existing_local_direct_request_id(
+    conn: &Connection,
+    source_key: &str,
+    request_id: &str,
+) -> rusqlite::Result<Option<String>> {
+    {
+        let mut by_key = conn.prepare_cached(
+            "SELECT request_id FROM local_direct_refs WHERE source_key = ?1 LIMIT 1",
+        )?;
+        let mut rows = by_key.query(params![source_key])?;
+        if let Some(row) = rows.next()? {
+            return Ok(Some(row.get(0)?));
+        }
+    }
+    let mut by_id = conn.prepare_cached(
+        "SELECT request_id FROM local_direct_refs WHERE request_id = ?1 LIMIT 1",
+    )?;
+    let mut rows = by_id.query(params![request_id])?;
+    match rows.next()? {
+        Some(row) => Ok(Some(row.get(0)?)),
+        None => Ok(None),
+    }
+}
+
+/// 先按 `idx_requests_id`（仅带 `id = ?1`，绝不把 `origin` 放进 WHERE 以免 SQLite 误选 `idx_requests_origin_ts`
+/// 对两万多条本机直连大记录做全表扫）定位主键 `row_id`，仅在思考等级或协议确实为空时才按主键补齐。
+fn backfill_existing_fields_by_id(
+    conn: &Connection,
+    existing_id: &str,
+    client_reasoning: &str,
+    upstream_reasoning: &str,
+    client_protocol: &str,
+    upstream_protocol: &str,
+) -> rusqlite::Result<usize> {
+    let mut targets: Vec<i64> = Vec::new();
+    {
+        let mut sel = conn.prepare_cached(
+            "SELECT row_id, origin, client_reasoning, upstream_reasoning, \
+                    client_protocol, upstream_protocol \
+             FROM requests WHERE id = ?1",
+        )?;
+        let mut rows = sel.query(params![existing_id])?;
+        while let Some(row) = rows.next()? {
+            let row_id: i64 = row.get(0)?;
+            let origin: String = row.get(1)?;
+            let cur_client_r: String = row.get(2)?;
+            let cur_upstream_r: String = row.get(3)?;
+            let cur_client_p: String = row.get(4)?;
+            let cur_upstream_p: String = row.get(5)?;
+            if origin == ORIGIN_LOCAL_DIRECT
+                && ((cur_client_r.is_empty() && !client_reasoning.is_empty())
+                    || (cur_upstream_r.is_empty() && !upstream_reasoning.is_empty())
+                    || (cur_client_p.is_empty() && !client_protocol.is_empty())
+                    || (cur_upstream_p.is_empty() && !upstream_protocol.is_empty()))
+            {
+                targets.push(row_id);
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let mut upd = conn.prepare_cached(
+        "UPDATE requests \
+         SET client_reasoning = CASE WHEN client_reasoning = '' THEN ?1 ELSE client_reasoning END, \
+             upstream_reasoning = CASE WHEN upstream_reasoning = '' THEN ?2 ELSE upstream_reasoning END, \
+             client_protocol = CASE WHEN client_protocol = '' THEN ?3 ELSE client_protocol END, \
+             upstream_protocol = CASE WHEN upstream_protocol = '' THEN ?4 ELSE upstream_protocol END \
+         WHERE row_id = ?5",
+    )?;
+    let mut changed = 0usize;
+    for row_id in targets {
+        changed += upd.execute(params![
+            client_reasoning,
+            upstream_reasoning,
+            client_protocol,
+            upstream_protocol,
+            row_id
+        ])?;
+    }
+    Ok(changed)
 }

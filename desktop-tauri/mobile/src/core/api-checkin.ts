@@ -286,10 +286,14 @@ export function getOfficeaceSubscription(id: string): Promise<OfficeaceSubscript
   return apiCall<OfficeaceSubscriptionState>(`${accountPath(id)}/officeace-subscription`)
 }
 
-export function activateOfficeaceSubscription(id: string, confirmAgreements: boolean): Promise<OfficeaceSubscriptionResult> {
+export function activateOfficeaceSubscription(
+  id: string,
+  confirmAgreements: boolean,
+  agreements?: Array<{ statement: string; version: string }>,
+): Promise<OfficeaceSubscriptionResult> {
   return apiCall<OfficeaceSubscriptionResult>(`${accountPath(id)}/officeace-subscription/activate`, {
     method: 'POST',
-    body: { confirmAgreements },
+    body: { confirmAgreements, agreements },
   })
 }
 

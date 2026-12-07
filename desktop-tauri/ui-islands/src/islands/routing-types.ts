@@ -53,8 +53,24 @@ export type RouteDecision = {
   configSnapshot?: { groupId?: string; groupName?: string; members?: Array<Omit<RouteMember, 'accounts'> & { accountCount: number }>; capturedAt: number; scope: string; strategy: string; sticky: string; priority?: string; providerScope?: RouteProviderScope; accountCount?: number; providerCount?: number }
   orderedTotal?: number
   blockedTotal?: number
+  queuedTotal?: number
+  blockedByReason?: Record<string, number>
   ordered?: RouteEntry[]
   blocked?: RouteEntry[]
+  parallel?: {
+    enabled?: boolean
+    targetKey?: string
+    concurrency?: number
+    refillAttempts?: number
+    spreadMode?: string
+    triggerMode?: string
+    attemptsStarted?: number
+    failedCount?: number
+    cancelledCount?: number
+    winnerBatch?: string
+    winnerAccount?: string
+    winnerProvider?: string
+  }
 }
 export type RouteSettings = {
   routingStrategy: string
@@ -118,6 +134,8 @@ export type RouteAttempt = {
   error?: string | null
   notice?: string | null
   bodyBytes?: number | null
+  parallelBatch?: string
+  parallelOutcome?: 'winner' | 'cancelled' | 'failed'
   errorPolicy?: import('../../../ui-shared/routing-errors-types').ErrorPolicyRecord
   retries?: Array<{ reason?: string; status?: number | null; delayMs?: number }>
 }
@@ -180,7 +198,7 @@ export type RoutingBridge = {
   saveRoutingProfile(payload: { model: string | null; profile: RouteProfile | null; orderChange?: RouteOrderChange; revision?: string } | { migrateGlobalAccounts: string }): Promise<RoutingWorkspace>
   batchAccounts(payload: BatchAccountsPayload): Promise<BatchAccountsResult | null | undefined>
   setRoutingConfig(patch: Partial<RouteSettings>): Promise<RouteSettings>
-  getRoutingReplays(query: { model?: string; offset: number; limit: number; status?: string }): Promise<{ entries: ReplayRow[]; matched: number; available?: boolean }>
+  getRoutingReplays(query: { model?: string; offset: number; limit: number; status?: string; includeCount?: 0 | 1 | boolean }): Promise<{ entries: ReplayRow[]; matched: number; available?: boolean }>
   getRoutingTrace(query: { model?: string; offset: number; limit: number; status?: string; search?: string; startDate?: string; endDate?: string }): Promise<{ entries: ReplayRow[]; matched: number; available?: boolean }>
   getRoutingTraceRequest(query: { id: string; ts?: number }): Promise<ReplayRow>
   getStatsRequestFilters(): Promise<{ models?: string[] }>

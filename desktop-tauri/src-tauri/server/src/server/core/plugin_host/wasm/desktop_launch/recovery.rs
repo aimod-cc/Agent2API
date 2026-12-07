@@ -3,13 +3,14 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use super::{binding::Binding, operations::{Operation, State}, paths, storage::{self, Journal}, windows};
-use crate::server::{access::local_session::Source, db::Db};
+use super::{binding::{Binding, Caller}, operations::{Operation, State}, paths, storage::{self, Journal}, windows};
+use crate::server::db::Db;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-pub async fn pending(manager: &Source) -> Result<Value, String> {
+pub async fn pending(manager: &Caller) -> Result<Value, String> {
+    super::host_supported()?;
     if !manager.is_current() { return Err("本机管理会话不可用".into()); }
     let rows = crate::server::core::blocking::run(storage::journal::pending_list).await
         .map_err(|_| "本机启动备份读取中断")??;
@@ -25,7 +26,7 @@ pub async fn pending(manager: &Source) -> Result<Value, String> {
     })).collect::<Vec<_>>() }))
 }
 
-pub async fn prepare(manager: Source, db: Db, id: String) -> Result<Value, String> {
+pub async fn prepare(manager: Caller, db: Db, id: String) -> Result<Value, String> {
     let journal = crate::server::core::blocking::run(move || Journal::read(&id)).await
         .map_err(|_| "本机启动备份读取中断")??;
     let id = journal.id.clone();
@@ -56,7 +57,7 @@ pub async fn prepare(manager: Source, db: Db, id: String) -> Result<Value, Strin
         .map_err(|_| "本机恢复进程检查中断")??;
     let operation = Arc::new(Operation {
         id: super::operations::random_id()?, manager, binding, db, executable: PathBuf::from(executable), targets: Arc::new(targets), setting, launch_args: Vec::new(),
-        restart: running, hot_switch: false, initial_running: running, proxy: super::proxy::LaunchProxyState::disabled(), pending_backup: Some(id),
+        mode: super::operations::LaunchMode::SwitchAndRestart, restart: running, hot_switch: false, initial_running: running, proxy: super::proxy::LaunchProxyState::disabled(), pending_backup: Some(id),
         cancel: CancellationToken::new(), deadline: Instant::now() + std::time::Duration::from_secs(180),
         state: std::sync::Mutex::new(State { phase: "awaiting_confirmation", message: String::new(), confirmed: false, worker: false,
             committed: false, started: false, restored: false, client_running: running, backup: None, error: false }), changed: Notify::new(),

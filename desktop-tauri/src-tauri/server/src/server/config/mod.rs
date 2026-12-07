@@ -71,6 +71,7 @@ pub(crate) mod captcha;
 pub(crate) mod compact_routes;
 pub(crate) mod error_policy;
 mod error_policy_types;
+pub(crate) mod parallel_policy;
 pub(crate) mod runtime_capacity;
 pub(crate) mod title_routes;
 pub(crate) mod client_identification;
@@ -148,6 +149,7 @@ pub struct RuntimeConfig {
     /// 失败请求就用新值，不重启进程），解析一次存下来最省事。
     retry: RetrySettings,
     error_policy: std::sync::Arc<error_policy::ErrorPolicySnapshot>,
+    parallel_policy: std::sync::Arc<parallel_policy::ParallelPolicySnapshot>,
     /// 上游请求的四项超时（设置页「通用 → 请求超时」区域）。
     ///
     /// 与 retry 同一理由：转发层**每次发送 / 每次分片**都要取它（改完设置
@@ -182,6 +184,7 @@ pub struct RuntimeConfig {
     vision_compat: std::sync::Arc<vision_compat::VisionSnapshot>,
     account_sort: std::sync::Arc<AccountSortSettings>,
     model_rules: std::sync::Arc<crate::server::core::model_rules::ModelRules>,
+    custom_providers: std::sync::Arc<Vec<Value>>,
     /// 事件日志的保存目录（原始配置值；None = 未设置，用配置目录）。
     /// 低频字段（启动 + 设置页读写），不值得为它发明解析层，存原始值即可。
     log_dir: Option<String>,
@@ -273,7 +276,7 @@ pub struct RuntimeConfig {
     /// （见 `KEY_MODELS_DEV_ENABLED`）。低频读取（只在模型元数据刷新发起时问
     /// 一次），与 `captcha_enabled` 同一模式解析一次存下来。
     models_dev_enabled: bool,
-    /// 系统提示词设置（设置页「通用 → 系统提示词」）。
+    /// 系统提示词设置（设置页「网关 → 系统提示词」）。
     ///
     /// 与 `sanitize_fingerprints` 同一理由（转发层逐请求取一次，改完下一个请求
     /// 生效），另外多一件事：**提示词文件在构造快照时就读完**（见 `prompt_from`），
@@ -295,6 +298,10 @@ pub struct RuntimeConfig {
 impl RuntimeConfig {
     pub(crate) fn error_policy_snapshot(&self) -> std::sync::Arc<error_policy::ErrorPolicySnapshot> {
         self.error_policy.clone()
+    }
+
+    pub(crate) fn parallel_policy_snapshot(&self) -> std::sync::Arc<parallel_policy::ParallelPolicySnapshot> {
+        self.parallel_policy.clone()
     }
 
     /// 当前是否存在启用的 Key 配置（含旧字段和环境变量）；不表示模型可免鉴权。
@@ -602,6 +609,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
         scheduled,
         retry,
         error_policy: error_policy::from_raw(&raw),
+        parallel_policy: parallel_policy::from_raw(&raw),
         timeouts,
         queue,
         captcha_pool,
@@ -615,6 +623,7 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
         vision_compat: vision_compat::from_raw(&raw),
         account_sort: account_sort::from_raw(&raw),
         model_rules: std::sync::Arc::new(crate::server::core::model_rules::ModelRules::from_raw(&raw)),
+        custom_providers: std::sync::Arc::new(crate::server::core::custom_providers::parse_items_from_raw(&raw)),
         log_dir: string_field(&raw, KEY_LOG_DIR),
         request_stats_dir: string_field(&raw, KEY_REQUEST_STATS_DIR),
         debug_dir: string_field(&raw, KEY_DEBUG_DIR),
@@ -1093,6 +1102,13 @@ pub(crate) fn model_rules_snapshot() -> std::sync::Arc<crate::server::core::mode
     std::sync::Arc::new(crate::server::core::model_rules::ModelRules::default())
 }
 
+pub(crate) fn custom_providers_snapshot() -> std::sync::Arc<Vec<Value>> {
+    if let Some(items) = CONFIG.read().ok().and_then(|config| config.as_ref().map(|config| config.custom_providers.clone())) {
+        return items;
+    }
+    std::sync::Arc::new(Vec::new())
+}
+
 /// 在配置读锁内跑一个**只读、短小**的闭包，只借出快照的 `raw` 表（**不克隆**）。
 ///
 /// ── 为什么需要它（与上面各 `*_enabled` 轻量读取同一动机）──────
@@ -1367,6 +1383,12 @@ where
         != next.raw().get(crate::server::core::model_rules::KEY_MODEL_RULES) {
         next.model_rules = std::sync::Arc::new(crate::server::core::model_rules::ModelRules::from_raw(&next.raw));
     }
+    if previous.raw().get(crate::server::core::custom_providers::KEY_CUSTOM_PROVIDERS)
+        != next.raw().get(crate::server::core::custom_providers::KEY_CUSTOM_PROVIDERS) {
+        next.custom_providers = std::sync::Arc::new(
+            crate::server::core::custom_providers::parse_items_from_raw(&next.raw),
+        );
+    }
     let saved = save_raw(&next.raw);
     // 先算改动后的指纹再交出所有权：`next` 要移进内存快照
     let changed = before != synced_fingerprint(&next.raw);
@@ -1624,6 +1646,12 @@ pub fn set_retention(patch: RetentionPatch) -> bool {
             &mut next.request_count,
         );
         apply(KEY_DAILY_RETENTION_DAYS, patch.daily_days, &mut next.daily_days);
+        if let Some(enabled) = patch.request_log_enabled {
+            config
+                .raw
+                .insert(KEY_REQUEST_LOG_ENABLED.to_string(), Value::Bool(enabled));
+            next.request_log_enabled = enabled;
+        }
         config.retention = next;
     })
 }

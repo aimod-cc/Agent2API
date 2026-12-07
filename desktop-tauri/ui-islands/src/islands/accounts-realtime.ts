@@ -16,7 +16,14 @@ let syncing = false
 let generation = 0
 let balanceRevision = 0
 let lastRevisions: PanelRevisions | null = null
+let lastSyncDoneAt = 0
+let throttleTimer: ReturnType<typeof setTimeout> | undefined
 let pending: PanelChanges = { accounts: false, balances: false, usage: false, connections: false, proxies: false }
+
+/** 后台高频转发时给 SSE 驱动的列表同步做合并节流，避免在低带宽远端连接上形成刷新风暴。 */
+const IDLE_SYNC_GAP_MS = 4_000
+/** 正在进行余额查询时缩短节流窗口，保证查询进度反馈及时。 */
+const ACTIVE_USAGE_SYNC_GAP_MS = 1_500
 
 export const accountBalanceEventsRevision = (): number => balanceRevision
 
@@ -39,21 +46,32 @@ async function sync(changes: PanelChanges): Promise<void> {
   if (changes.balances) { balanceRevision++; bump() }
 }
 
-function enqueue(changes: PanelChanges): void {
-  for (const key of Object.keys(pending) as Array<keyof PanelChanges>) pending[key] ||= changes[key]
-  if (syncing) return
+function scheduleDrain(): void {
+  if (syncing || throttleTimer || !visible() || !Object.values(pending).some(Boolean)) return
+  const minGap = getStore().usageInflight.size > 0 ? ACTIVE_USAGE_SYNC_GAP_MS : IDLE_SYNC_GAP_MS
+  const elapsed = lastSyncDoneAt ? Date.now() - lastSyncDoneAt : minGap
+  const wait = Math.max(0, minGap - elapsed)
+  if (wait > 0) {
+    throttleTimer = setTimeout(() => {
+      throttleTimer = undefined
+      scheduleDrain()
+    }, wait)
+    return
+  }
   const run = generation
   syncing = true
-  void (async () => {
-    while (visible() && run === generation && Object.values(pending).some(Boolean)) {
-      const changes = pending
-      pending = { accounts: false, balances: false, usage: false, connections: false, proxies: false }
-      await sync(changes)
-    }
-  })().finally(() => {
+  const changes = pending
+  pending = { accounts: false, balances: false, usage: false, connections: false, proxies: false }
+  void sync(changes).finally(() => {
+    if (run === generation) lastSyncDoneAt = Date.now()
     syncing = false
-    if (visible() && Object.values(pending).some(Boolean)) enqueue(pending)
+    scheduleDrain()
   })
+}
+
+function enqueue(changes: PanelChanges): void {
+  for (const key of Object.keys(pending) as Array<keyof PanelChanges>) pending[key] ||= changes[key]
+  scheduleDrain()
 }
 
 export function startAccountEvents(): void {
@@ -62,6 +80,8 @@ export function startAccountEvents(): void {
   const activate = () => {
     if (!visible()) {
       generation++
+      if (throttleTimer) { clearTimeout(throttleTimer); throttleTimer = undefined }
+      lastSyncDoneAt = 0
       stop?.()
       stop = undefined
       setAccountEventsConnected(false)

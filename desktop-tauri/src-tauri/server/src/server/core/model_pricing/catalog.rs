@@ -246,14 +246,27 @@ fn build_index(cached: &CachedProviderPrices) -> BuiltCatalogIndex {
     let mut lab_makers: HashMap<String, (ModelPrice, u8, String)> = HashMap::new();
     for (pid, models) in &cached.providers {
         let pid_lower = pid.to_ascii_lowercase();
+        // 包月 / Coding Plan / Token Plan 渠道列出的是会员套餐口径（常见全 0），
+        // 不能当作按量付费的模型单价或官方基准价。
+        if is_coding_plan_provider(&pid_lower) {
+            continue;
+        }
         let p_entry = by_provider.entry(pid_lower.clone()).or_default();
         for (mid, entry) in models {
-            let bare_mid = bare_id(mid);
-            p_entry.entry(mid.to_ascii_lowercase()).or_insert_with(|| entry.cost.clone());
-            p_entry.entry(bare_mid.clone()).or_insert_with(|| entry.cost.clone());
-            p_entry.entry(bare_mid.replace('.', "-")).or_insert_with(|| entry.cost.clone());
-            p_entry.entry(same_model_key(mid)).or_insert_with(|| entry.cost.clone());
+            let is_zero = entry.cost.is_zero();
+            if !is_zero || is_explicit_free_catalog_entry(mid) {
+                let bare_mid = bare_id(mid);
+                p_entry.entry(mid.to_ascii_lowercase()).or_insert_with(|| entry.cost.clone());
+                p_entry.entry(bare_mid.clone()).or_insert_with(|| entry.cost.clone());
+                p_entry.entry(bare_mid.replace('.', "-")).or_insert_with(|| entry.cost.clone());
+                p_entry.entry(same_model_key(mid)).or_insert_with(|| entry.cost.clone());
+            }
 
+            // models.dev 中全 0 价格（单家免费档、未公布定价的预览模型、开源权重条目等）
+            // 不可进入跨提供商的官方基准价索引，否则会把「查不到定价」误判成「官方免费」。
+            if is_zero {
+                continue;
+            }
             let canon = if entry.canonical.is_empty() {
                 mid.as_str()
             } else {
@@ -281,8 +294,12 @@ fn build_index(cached: &CachedProviderPrices) -> BuiltCatalogIndex {
 }
 
 fn is_coding_plan_provider(pid: &str) -> bool {
-    let lower = pid.trim().to_ascii_lowercase();
-    lower.ends_with("-coding-plan") || lower.ends_with("-plan")
+    pid.trim().to_ascii_lowercase().contains("-plan")
+}
+
+fn is_explicit_free_catalog_entry(mid: &str) -> bool {
+    let lower = mid.trim().to_ascii_lowercase();
+    lower.ends_with(":free") || lower.ends_with("-free")
 }
 
 fn is_cn_catalog_variant(pid: &str) -> bool {
@@ -294,19 +311,14 @@ fn is_cn_catalog_variant(pid: &str) -> bool {
             | "alibaba-cn"
             | "stepfun-cn"
             | "tencent-tokenhub-cn"
+            | "siliconflow-cn"
     )
 }
 
 fn maker_priority(canon: &str, pid: &str) -> u8 {
     let pid_lower = pid.trim().to_ascii_lowercase();
     let Some((lab, _)) = canon.split_once('/') else {
-        return if is_coding_plan_provider(&pid_lower) {
-            1
-        } else if is_cn_catalog_variant(&pid_lower) {
-            2
-        } else {
-            0
-        };
+        return if is_cn_catalog_variant(&pid_lower) { 2 } else { 0 };
     };
     let lab_lower = lab.trim().to_ascii_lowercase();
     let is_intl_alias = matches!(
@@ -316,20 +328,13 @@ fn maker_priority(canon: &str, pid: &str) -> u8 {
             | ("huawei", "huawei-maas")
             | ("tencent", "tencent-tokenhub")
     );
-    if is_intl_alias
-        || (lab_lower == pid_lower
-            && !is_cn_catalog_variant(&pid_lower)
-            && !is_coding_plan_provider(&pid_lower))
-    {
+    if is_intl_alias || (lab_lower == pid_lower && !is_cn_catalog_variant(&pid_lower)) {
         return 3;
     }
     if is_cn_catalog_variant(&pid_lower)
         && (lab_lower == pid_lower || pid_lower.starts_with(&format!("{lab_lower}-")))
     {
         return 2;
-    }
-    if is_coding_plan_provider(&pid_lower) && pid_lower.starts_with(&format!("{lab_lower}-")) {
-        return 1;
     }
     0
 }
@@ -483,6 +488,7 @@ fn custom_provider_catalog_aliases(provider_id: &str) -> Vec<&'static str> {
         "groq" => return vec!["groq"],
         "nvidia" => return vec!["nvidia"],
         "huggingface" => return vec!["huggingface"],
+        "siliconflow-cn" => return vec!["siliconflow-cn", "siliconflow"],
         "siliconflow" => {
             return if base_url.contains(".siliconflow.cn") {
                 vec!["siliconflow-cn", "siliconflow"]
@@ -634,10 +640,10 @@ pub fn maker_list_price(model_id: &str, peak_provider_hint: Option<&str>) -> Opt
             return Some(resolved);
         }
     }
-    // 回落到随二进制打包的精简快照 `modelsdev.json` / 网络 `modelsDevCatalog`
+    // 回落到随二进制打包的精简快照 `modelsdev.json` / 网络 `modelsDevCatalog`（忽略全 0 占位价）
     for cand in &candidates {
         if let Some(record) = snapshot::lookup(cand) {
-            if let Some(mut price) = record.cost {
+            if let Some(mut price) = record.cost.filter(|p| !p.is_zero()) {
                 price.apply_one_hour_for(model_id);
                 if let Some(pid) = peak_provider_hint {
                     let peak = peak_kind_for(pid);
@@ -700,6 +706,76 @@ mod tests {
         let glm = built.makers.get("glm53").expect("glm");
         assert!((glm.input - 1.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn build_index_ignores_plan_providers_and_unpriced_zero_entries() {
+        let root = json!({
+            "zhipuai-coding-plan": {
+                "models": {
+                    "glm-5.4": {
+                        "canonical_model_id": "zhipuai/glm-5.4",
+                        "cost": { "input": 0.0, "output": 0.0 }
+                    }
+                }
+            },
+            "alibaba-coding-plan-cn": {
+                "models": {
+                    "qwen-future": {
+                        "canonical_model_id": "alibaba/qwen-future",
+                        "cost": { "input": 0.0, "output": 0.0 }
+                    }
+                }
+            },
+            "tencent-token-plan": {
+                "models": {
+                    "glm-5.4": {
+                        "canonical_model_id": "zhipuai/glm-5.4",
+                        "cost": { "input": 1.19, "output": 4.19 }
+                    }
+                }
+            },
+            "google": {
+                "models": {
+                    "lyria-3-pro-preview": {
+                        "canonical_model_id": "google/lyria-3-pro-preview",
+                        "cost": { "input": 0.0, "output": 0.0 }
+                    }
+                }
+            },
+            "openrouter": {
+                "models": {
+                    "deepseek/deepseek-r1:free": {
+                        "canonical_model_id": "deepseek/deepseek-r1",
+                        "cost": { "input": 0.0, "output": 0.0 }
+                    }
+                }
+            }
+        });
+        let cached = extract_compact_catalog(&root).expect("catalog");
+        let built = build_index(&cached);
+        assert!(built.makers.get("glm54").is_none());
+        assert!(built.makers.get("qwenfuture").is_none());
+        assert!(built.makers.get("lyria3propreview").is_none());
+        assert!(built.makers.get("deepseekr1").is_none());
+        assert!(built.by_provider.get("google").and_then(|m| m.get("lyria-3-pro-preview")).is_none());
+        assert!(built.by_provider.get("openrouter").and_then(|m| m.get("deepseek/deepseek-r1:free")).is_some());
+    }
+
+    #[test]
+    fn maker_list_price_skips_zero_cost_snapshot_entries() {
+        let mut checked = 0usize;
+        for record in snapshot::snapshot().all_records() {
+            if record.cost.as_ref().is_none_or(|price| price.is_zero()) {
+                assert!(
+                    maker_list_price(&record.canonical, None).is_none(),
+                    "snapshot model {} without positive cost must not return maker list price",
+                    record.canonical
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "snapshot should contain at least one unpriced model");
+    }
 }
 
 /// 列出可作为「参考模型」的已定价模型清单，供前端选择器联想。
@@ -707,7 +783,7 @@ pub fn reference_model_suggestions() -> Vec<String> {
     let mut set = std::collections::BTreeSet::new();
     let snap = snapshot::snapshot();
     for record in snap.all_records() {
-        if record.cost.is_some() {
+        if record.cost.as_ref().is_some_and(|p| !p.is_zero()) {
             set.insert(bare_id(&record.canonical));
         }
     }

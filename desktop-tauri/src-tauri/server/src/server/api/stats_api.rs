@@ -70,8 +70,9 @@ use serde_json::{json, Value};
 use super::date_range::{date_bounds, parse_day_param};
 use crate::server::config::{
     self, RetentionPatch, RetentionSettings, KEY_DAILY_RETENTION_DAYS, KEY_LOG_RETENTION_COUNT,
-    KEY_LOG_RETENTION_DAYS, KEY_REQUEST_RETENTION_COUNT, KEY_REQUEST_RETENTION_DAYS,
-    RETENTION_MAX_COUNT, RETENTION_MAX_DAYS, RETENTION_MIN_COUNT, RETENTION_MIN_DAYS,
+    KEY_LOG_RETENTION_DAYS, KEY_REQUEST_LOG_ENABLED, KEY_REQUEST_RETENTION_COUNT,
+    KEY_REQUEST_RETENTION_DAYS, RETENTION_MAX_COUNT, RETENTION_MAX_DAYS, RETENTION_MIN_COUNT,
+    RETENTION_MIN_DAYS,
 };
 use crate::server::errors;
 use crate::server::http::{ok_json, parse_body, parse_query_ms};
@@ -228,6 +229,59 @@ pub async fn stats_summary(State(state): State<ServerState>, Query(params): Quer
     }
 }
 
+/// `GET /api/stats/credits` —— 积分报表：按账号、按本地自然日给出**实测**的积分消耗。
+///
+/// 数据来源是余额快照（`core::credit_snapshots`）：每次余额查询成功，把每个积分
+/// 钱包的已用量记一行；某账号某天的消耗 = 当天相邻两条快照的已用量增量之和。
+/// 上游按积分计费（CodeArts / WorkBuddy）而请求响应里没有积分，这是唯一可靠的来源。
+///
+/// 参数与 [`stats_summary`] 同一套：`range`（同一白名单、同一默认值）、`custom`
+/// 时的 `startDate` / `endDate`，校验也在路由层做（理由同上，避免两层容错度不一致）。
+/// 「今天」的切法、区间的夹取与请求报表共用存储层的同一份实现，两张报表对照着看
+/// 不会错位。
+///
+/// 响应形状见 `credit_snapshots::report` 的文档。两点与请求报表不同：
+///   - 不接受 `apiKey` / `client` / `origin` 筛选 —— 积分是按账号扣的，
+///     快照里没有「这条是哪个 Key 发的」；
+///   - 没有数据是正常结果（`accounts` 为空、`firstSnapshotAt` 为 null），
+///     库不可用才是 500。
+pub async fn stats_credits(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
+    let requested = text_of(&params, "range").unwrap_or_else(|| DEFAULT_RANGE.to_string());
+    if !RANGES.contains(&requested.as_str()) {
+        return errors::management_error(
+            400,
+            format!("range 取值非法: {requested}（合法值: {}）", RANGES.join("、")),
+        );
+    }
+    let custom = if requested == "custom" {
+        let start = match parse_day_param(&params, "startDate") {
+            Ok(value) => value,
+            Err(message) => return errors::management_error(400, message),
+        };
+        let end = match parse_day_param(&params, "endDate") {
+            Ok(value) => value,
+            Err(message) => return errors::management_error(400, message),
+        };
+        if start > end {
+            return errors::management_error(
+                400,
+                format!("开始日期不能晚于结束日期（startDate={}, endDate={}）", start, end),
+            );
+        }
+        Some((start, end))
+    } else {
+        None
+    };
+    let stats = state.request_stats();
+    // 同步读库，放进 `spawn_blocking`（理由见 `stats_summary`）
+    let result = tokio::task::spawn_blocking(move || stats.credit_report(&requested, custom)).await;
+    match result {
+        Ok(Some(value)) => ok_json(value),
+        Ok(None) => errors::management_error(500, "积分快照库不可用"),
+        Err(error) => errors::management_error(500, format!("积分报表计算任务失败: {error}")),
+    }
+}
+
 /// GET /api/stats/requests?offset=&limit=&model=&provider=&status=&start=&end=
 ///
 /// 每行含 `provider`（id）与 `providerLabel`（展示名），由存储层的 `entry_json`
@@ -275,7 +329,18 @@ fn filter_from_params(params: &Params) -> RequestQuery {
         start: parse_query_ms(params.get("start")),
         end: parse_query_ms(params.get("end")),
         origin: text_of(params, "origin"),
+        stream: text_of(params, "stream"),
+        event: text_of(params, "event"),
         list_only: params.get("view").is_some_and(|value| value.trim() == "list"),
+        summary_mode: match params
+            .get("summary")
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("0" | "false" | "none") => crate::server::request_stats::SummaryMode::None,
+            Some("facets") => crate::server::request_stats::SummaryMode::Facets,
+            _ => crate::server::request_stats::SummaryMode::Full,
+        },
     }
 }
 
@@ -425,6 +490,32 @@ pub async fn stats_request_raw(
         .get("rowId")
         .and_then(|value| value.trim().parse::<i64>().ok());
     if let Some(reference) = stats.local_direct_ref_by_request(row_id, Some(&id)) {
+        if !reference.device_id.is_empty() {
+            let client_device_id = text_of(&params, "clientDeviceId");
+            if client_device_id.as_deref() == Some(reference.device_id.as_str()) {
+                return ok_json(json!({
+                    "id": reference.request_id,
+                    "remoteClientPreview": true,
+                    "deviceId": reference.device_id,
+                    "deviceName": reference.device_name,
+                    "reference": reference,
+                }));
+            }
+            let host = if reference.device_name.trim().is_empty() {
+                "采集端电脑"
+            } else {
+                reference.device_name.trim()
+            };
+            return ok_json(json!({
+                "id": reference.request_id,
+                "remoteLocalOnly": true,
+                "deviceId": reference.device_id,
+                "deviceName": reference.device_name,
+                "message": format!(
+                    "该记录由「{host}」本机采集，对话原文仅保存在该电脑本地，请在该电脑的桌面客户端中查看"
+                ),
+            }));
+        }
         let preview = tokio::task::spawn_blocking(move || {
             crate::server::core::local_direct::preview::build_live_preview(&reference)
         })
@@ -576,28 +667,47 @@ pub async fn put_retention(State(state): State<ServerState>, body: Bytes) -> Res
         }
     }
 
+    if let Some(value) = object.get(KEY_REQUEST_LOG_ENABLED).filter(|value| !value.is_null()) {
+        match value.as_bool() {
+            Some(enabled) => patch.request_log_enabled = Some(enabled),
+            None => {
+                return errors::management_error(
+                    400,
+                    format!("{KEY_REQUEST_LOG_ENABLED} 必须是布尔值（收到: {value}）"),
+                );
+            }
+        }
+    }
+
     // 空 PUT 只返回当前值，不写盘、不清理、不记录伪更新。
-    let updated = patch.log_days.is_some()
+    let numeric_updated = patch.log_days.is_some()
         || patch.log_count.is_some()
         || patch.request_days.is_some()
         || patch.request_count.is_some()
         || patch.daily_days.is_some();
+    let toggle_updated = patch.request_log_enabled.is_some();
+    let updated = numeric_updated || toggle_updated;
     if updated {
         if !config::set_retention(patch) {
             // 写盘失败：内存快照已更新（本次运行仍生效），但重启后会回到旧值 ——
             // 必须让用户知道，否则「改了设置重启又变回去」会被当成玄学问题
             logging::log("[Config]", "⚠️  数据保留设置写入失败，本次运行内仍生效");
         }
-        // ── 立即清理（两种数据各自的时机不同，这里一次触发）──
-        // 请求统计：prune() 内部**动态取**保留期回调，所以取到的就是刚写入的值
-        state.request_stats().prune();
-        // 事件日志：LogStore 的保留天数同样走回调（见 `LogStore::with_db` 的注释），
-        // prune 返回裁掉的条数，打一行控制台便于确认「改小天数确实删了东西」
-        if let Some(store) = logging::store_ref() {
-            let removed = store.prune();
-            if removed > 0 {
-                logging::console_line("[Logs]", &format!("按保留设置清理了 {removed} 条日志"));
+        // 仅改天数/数量上限时才触发立即裁剪；单切明细记录开关不删历史、不多做磁盘写入。
+        if numeric_updated {
+            // ── 立即清理（两种数据各自的时机不同，这里一次触发）──
+            // 请求统计：prune() 内部**动态取**保留期回调，所以取到的就是刚写入的值
+            state.request_stats().prune();
+            // 事件日志：LogStore 的保留天数同样走回调（见 `LogStore::with_db` 的注释），
+            // prune 返回裁掉的条数，打一行控制台便于确认「改小天数确实删了东西」
+            if let Some(store) = logging::store_ref() {
+                let removed = store.prune();
+                if removed > 0 {
+                    logging::console_line("[Logs]", &format!("按保留设置清理了 {removed} 条日志"));
+                }
             }
+        } else if toggle_updated {
+            crate::server::core::panel_events::notify_requests();
         }
     }
 
@@ -606,9 +716,10 @@ pub async fn put_retention(State(state): State<ServerState>, body: Bytes) -> Res
         logging::log(
             "[Config]",
             &format!(
-                "数据保留设置已更新: 日志 {} 天 / {} 条，请求日志 {} 天 / {} 条，按天聚合 {} 天",
+                "数据保留设置已更新: 日志 {} 天 / {} 条，请求日志明细{}（{} 天 / {} 条），按天聚合 {} 天",
                 settings.log_days,
                 settings.log_count,
+                if settings.request_log_enabled { "开启" } else { "关闭" },
                 settings.request_days,
                 settings.request_count,
                 settings.daily_days
@@ -632,6 +743,7 @@ fn retention_json(settings: RetentionSettings) -> Value {
         KEY_REQUEST_RETENTION_DAYS: settings.request_days,
         KEY_REQUEST_RETENTION_COUNT: settings.request_count,
         KEY_DAILY_RETENTION_DAYS: settings.daily_days,
+        KEY_REQUEST_LOG_ENABLED: settings.request_log_enabled,
     })
 }
 

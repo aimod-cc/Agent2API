@@ -37,15 +37,16 @@ use std::sync::OnceLock;
 
 use tokio::runtime::{Handle, Runtime};
 
-/// 工作线程与阻塞池的栈大小（8 MiB）：
-/// Thin LTO / 调试构建下加载与执行 Wasm 插件会超出默认的 2 MiB 栈空间。
-pub const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
+/// 工作线程与阻塞池的栈大小（16 MiB）：
+/// Thin LTO / 调试构建下加载与执行 Wasm 插件以及长上下文大流式请求都会超出默认的 2 MiB 栈空间，
+/// 提高到 16 MiB 为大型异步状态机保留充裕余量（虚拟地址按需提交物理页）。
+pub const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 /// 惰性全局运行时：只承接「在非 Tokio 上下文里发起的后台任务」，
 /// 正常路径（handler / 既有任务体内）不会碰到它。
 static GLOBAL_RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
-/// 构造网关共享配置的多线程 Tokio 运行时（工作线程与阻塞池均使用 8 MiB 栈）。
+/// 构造网关共享配置的多线程 Tokio 运行时（工作线程与阻塞池均使用 16 MiB 栈）。
 ///
 /// 桌面端、headless 入口与本 crate 的兜底运行时共用同一构造器，
 /// 避免某一宿主形态遗漏栈配置。

@@ -3,11 +3,11 @@ import type { PluginTranslate } from './plugins-store'
 
 import { scriptPublisher, type ScriptPublisherInfo } from './plugins-filters'
 
-export function scriptSourceLabel(item: ScriptPublisherInfo, t: PluginTranslate): string {
+export function scriptSourceLabel(item: ScriptPublisherInfo, t: PluginTranslate, compact = false): string {
   switch (scriptPublisher(item)) {
-    case 'official': return t('Magpie 官方')
-    case 'recommended': return t('Magpie 推荐')
-    default: return t('第三方')
+    case 'official': return compact ? t('官方') : t('Magpie 官方')
+    case 'recommended': return compact ? t('推荐') : t('Magpie 推荐')
+    default: return compact ? t('社区') : t('Magpie 社区')
   }
 }
 

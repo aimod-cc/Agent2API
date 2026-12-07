@@ -40,7 +40,7 @@ import { applyProfile, confirm, errorMessage, getAgentStore, requestPreview, sav
 import type { AgentClient, AgentPreview, AgentProfile } from './agent-types'
 
 function gatewayUrlFor(gateway: string, protocol: string): string {
-  return protocol === 'anthropic' ? gateway : `${gateway}/v1`
+  return (protocol === 'anthropic' || protocol === 'gemini') ? gateway : `${gateway}/v1`
 }
 
 function urlPlaceholder(clientId: string, protocol: string): string {

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::cron_schedule::{validate_cron, validate_timezone, DEFAULT_TIMEZONE};
+use crate::server::core::plugin_host::PackInstallSource;
 
 pub const HEADER_MARKER: &str = "@agent2api-task-plugin";
 pub const TASK_SCRIPT_TARGET: &str = "task-script";
@@ -108,6 +109,8 @@ pub struct TaskPlugin {
     #[serde(default = "default_source")]
     pub source: String,
     #[serde(default)]
+    pub source_info: Option<PackInstallSource>,
+    #[serde(default)]
     pub signed: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -137,6 +140,18 @@ pub struct TaskPlugin {
     pub created_at: i64,
     #[serde(default)]
     pub updated_at: i64,
+}
+
+impl TaskPlugin {
+    pub fn effective_source(&self) -> PackInstallSource {
+        self.source_info.clone().unwrap_or_else(|| {
+            if self.signed || self.source == "official" {
+                PackInstallSource::Official
+            } else {
+                PackInstallSource::Local
+            }
+        })
+    }
 }
 
 fn default_version() -> String {
@@ -480,6 +495,7 @@ pub fn parse_single_file(raw: &str, fallback_source: &str) -> Result<TaskPlugin,
         description: meta["description"].as_str().unwrap_or("").to_string(),
         version: meta["version"].as_str().unwrap_or("0.1.0").to_string(),
         source: fallback_source.to_string(),
+        source_info: None,
         signed: false,
         enabled: true,
         icon: meta["icon"].as_str().unwrap_or("").to_string(),

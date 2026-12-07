@@ -175,6 +175,8 @@ export type AccountRecord = {
   /** 桌面端实时登录态（凭证每次从客户端登录态文件读取） */
   desktop?: boolean
   desktopLaunchAvailable?: boolean
+  /** 本机官方客户端当前正在登录的客户端名称列表（目前仅 Antigravity 注入） */
+  localActiveClients?: string[]
   /**
    * 后端注入的**跨家事实**：这条账号有没有可用凭证（`has_token || desktop ||
    * apiKey || jwt || noAuth`，见后端 `state::has_credentials`）。
@@ -266,6 +268,10 @@ export type AccountRecord = {
   rateLimits?: Record<string, RateLimitInfo>
   routingCooldowns?: Record<string, RateLimitInfo>
   providerCooldown?: RateLimitInfo
+  /** 运行期熔断到期时刻（毫秒，与限流/冷却分开，仅由账号列表和详情接口注入）。 */
+  breakerUntil?: number
+  /** 触发本次熔断时的连续失败次数。 */
+  breakerFailures?: number
   upstreamCooldownUntil?: number | null
   upstreamBlockedReason?: string
   [key: string]: unknown
@@ -281,7 +287,10 @@ export type AccountsSnapshot = {
   summary?: AccountListSummary
   accountFeatures?: Record<string, unknown>
   providerIcons?: Record<string, string>
+  providerIconsRev?: string
+  providerIconsUnchanged?: boolean
   desktopLaunch?: unknown
+  desktopLaunchHost?: unknown
   providers?: Array<{ id?: string; label?: string; count?: number }>
   sorting?: AccountSorting
   /** 插件未就绪而隐藏的账号，只含数量与提供商元数据，不含账号记录。 */
@@ -349,9 +358,12 @@ export type AccountsBridge = {
    * 同一模式）；`getRoutingQueue` 的 model 缺省 = 不限模型的全局队列。
    */
   /** 全量会话态（/api/session，app.js 的首屏数据源）；路由面板读 models / lastRequestModel */
-  getState?(): Promise<{
+  getState?(query?: { iconsRev?: string }): Promise<{
     models?: Array<{ id?: string; providerLabel?: string }>
     lastRequestModel?: string | null
+    providerIcons?: Record<string, string>
+    providerIconsRev?: string
+    providerIconsUnchanged?: boolean
   } | null | undefined>
   getRoutingConfig(): Promise<Record<string, unknown> | null | undefined>
   setRoutingConfig(patch: Record<string, unknown>): Promise<Record<string, unknown> | null | undefined>
@@ -362,8 +374,18 @@ export type AccountsBridge = {
    * `skipped` 是能力不适用的账号，与真正保存失败的 `failed` 分开。
    */
   batchAccounts(payload: BatchAccountsPayload): Promise<BatchAccountsResult | null | undefined>
+  getWarmupConfig?(): Promise<import('../../../ui-shared/maintenance-types').WarmupConfigPayload>
+  runManualWarmup?(payload: {
+    accountIds: string[]
+    targets?: Record<string, Record<string, string>>
+    groupIds?: string[]
+    onlyFullWindow: boolean
+    windowTarget: import('../../../ui-shared/maintenance-types').WarmupWindowTarget
+    prompt: string
+  }): Promise<import('../../../ui-shared/maintenance-types').MaintenanceDetail>
+  getMaintenanceRecord?(id: string): Promise<import('../../../ui-shared/maintenance-types').MaintenanceDetail>
   getAllBalances(id?: string): Promise<{ results?: Array<Record<string, unknown>> } | null | undefined>
-  startBalanceQuery(id?: string, replace?: boolean): Promise<UsageQueryStart>
+  startBalanceQuery(target?: string | string[], replace?: boolean): Promise<UsageQueryStart>
   cancelBalanceQuery(id: string, requestId: string): Promise<{ cancelled: boolean }>
   /**
    * 用量快照（后端 `usage_query::snapshot`）：余额结论之外还带 Token 限制器的
@@ -371,13 +393,17 @@ export type AccountsBridge = {
    * 按它判断要不要应用），`tokenUsage` 按账号给启用中的每个 Token 周期一条
    * `{period, windowStart, used}`（没配规则的账号不出现）。
    */
-  getBalancesSnapshot(ids?: string[]): Promise<LimiterSnapshot & {
+  getBalancesSnapshot(ids?: string[], options?: { resultsRev?: string }): Promise<LimiterSnapshot & {
     partial?: boolean
     at?: number
     queries?: UsageQueryTask[]
     results?: Array<Record<string, unknown>>
+    resultsRev?: string
+    resultsUnchanged?: boolean
     tokenAt?: number
     tokenUsage?: Record<string, unknown>
+    dailyBurn?: Record<string, unknown>
+    dailyBurnRev?: number
     listLimited?: Record<string, boolean>
     sorting?: AccountSorting
   } | null | undefined>
@@ -458,7 +484,7 @@ export type SharedWindow = {
   workbuddyDesktop?: AccountsBridge
   wbApp?: {
     esc?: (value: unknown) => string
-    toast?: (message: string, kind?: 'err' | 'ok') => void
+    toast?: (message: string, kind?: 'err' | 'ok' | 'warn') => void
     formatTime?: (value: unknown) => string
     showPage?: (page: string) => void
     refresh?: () => Promise<boolean>
@@ -471,6 +497,7 @@ export type SharedWindow = {
       /** 插件申报的账号行渲染参数（`/api/session` 的 `accountFeatures`，键为 provider id） */
       accountFeatures?: Record<string, unknown>
       desktopLaunch?: unknown
+  desktopLaunchHost?: unknown
     } | null | undefined
     /** 顶栏状态区重画：余额结论会翻转「已限流」计数，应用完读数后调它跟上 */
     renderTopbarStatus?: () => void
@@ -546,7 +573,7 @@ export type SharedWindow = {
 export type ColSettingsSpec = {
   id: string
   label?: string
-  columns: Array<{ key: string; label: string; align: Align; legacyAlign?: Align }>
+  columns: Array<{ key: string; label: string; desc?: string; visible?: boolean; align: Align; legacyAlign?: Align }>
   mount?: () => Element | null
   onChange?: () => void
 }
@@ -562,7 +589,7 @@ export function shared(): SharedWindow {
 
 /* ─── 小工具（跨文件共用的三件：播报 / 转义 / 时间）───── */
 
-export function toast(message: string, kind?: 'err' | 'ok'): void {
+export function toast(message: string, kind?: 'err' | 'ok' | 'warn'): void {
   shared().wbApp?.toast?.(message, kind)
 }
 

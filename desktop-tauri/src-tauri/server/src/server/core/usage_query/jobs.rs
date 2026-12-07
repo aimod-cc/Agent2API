@@ -19,6 +19,7 @@ pub(super) struct Job {
     pub cancel: CancellationToken,
     pub started_at: i64,
     pub timeout_seconds: u64,
+    pub manual: bool,
     execution: Mutex<Option<i64>>,
     pub result: watch::Sender<Option<Value>>,
     _memory: crate::server::core::runtime_capacity::Allocation,
@@ -50,10 +51,11 @@ impl Job {
             .unwrap_or(if execution.is_some() { "running" } else { "queued" });
         let deadline_at = execution.map(|started| started + self.timeout_seconds as i64 * 1000);
         json!({ "id": self.id, "requestId": self.request_id, "status": status,
+            "manual": self.manual,
             "error": result.as_ref().and_then(|row| row.get("error")),
             "code": result.as_ref().and_then(|row| row.get("code")),
             "diagnostics": result.as_ref().and_then(|row| row.get("diagnostics")),
-            "startedAt": self.started_at, "deadlineAt": deadline_at })
+            "startedAt": self.started_at, "runningAt": *execution, "deadlineAt": deadline_at })
     }
 
     fn stop(&self, status: &str) {
@@ -67,7 +69,7 @@ impl Job {
     }
 }
 
-pub(super) fn begin(store: &AccountStore, id: &str, replace: bool) -> Option<(Arc<Job>, bool)> {
+pub(super) fn begin(store: &AccountStore, id: &str, replace: bool, manual: bool) -> Option<(Arc<Job>, bool)> {
     let guard = store.guard();
     let _config_guard = config::lock();
     let record = store.record_by_id(&guard, id)?;
@@ -78,7 +80,9 @@ pub(super) fn begin(store: &AccountStore, id: &str, replace: bool) -> Option<(Ar
     let now = logging::now_ms();
     registry.jobs.retain(|_, job| job.retained(now));
     if let Some(previous) = registry.jobs.get(id) {
-        if previous.pending() && !replace && previous.config == config { return Some((previous.clone(), false)); }
+        if previous.pending() && !replace && previous.config == config && (!manual || previous.manual) {
+            return Some((previous.clone(), false));
+        }
         previous.stop(if previous.config == config { "superseded" } else { "config_changed" });
     }
     let memory = crate::server::core::runtime_capacity::Allocation::new(
@@ -87,10 +91,12 @@ pub(super) fn begin(store: &AccountStore, id: &str, replace: bool) -> Option<(Ar
     let (result, _) = watch::channel(None);
     let timeout_seconds = crate::server::core::usage_records::query_timeout_of(record.get("usageQuery"));
     let job = Arc::new(Job { id: id.to_string(), request_id: format!("{now}-{}", registry.sequence),
-        account, config, cancel: CancellationToken::new(), started_at: now, timeout_seconds,
+        account, config, cancel: CancellationToken::new(), started_at: now, timeout_seconds, manual,
         execution: Mutex::new(None), result, _memory: memory });
     registry.jobs.insert(id.to_string(), job.clone());
+    drop(registry);
     crate::server::core::usage_records::mark_attempt(id);
+    crate::server::core::panel_events::notify(crate::server::core::panel_events::Change::Usage);
     Some((job, true))
 }
 
@@ -101,6 +107,7 @@ pub(super) fn start_execution(job: &Arc<Job>) -> Option<tokio::time::Instant> {
     *job.execution.lock().unwrap_or_else(|error| error.into_inner()) = Some(logging::now_ms());
     drop(registry);
     crate::server::core::usage_records::mark_attempt(&job.id);
+    crate::server::core::panel_events::notify(crate::server::core::panel_events::Change::Usage);
     Some(deadline)
 }
 

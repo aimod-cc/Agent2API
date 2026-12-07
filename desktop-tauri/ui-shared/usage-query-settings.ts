@@ -2,7 +2,7 @@ export type UsageQuerySettings = { enabled: boolean; interval: number; retries: 
 
 export const USAGE_QUERY_MIN_SECONDS = 30
 export const USAGE_QUERY_MAX_SECONDS = 86_400
-export const DEFAULT_USAGE_INTERVAL_SECONDS = 60
+export const DEFAULT_USAGE_INTERVAL_SECONDS = 600
 export const DEFAULT_USAGE_RETRIES = 3
 export const USAGE_QUERY_MAX_RETRIES = 10
 export const USAGE_QUERY_DEFAULT_TIMEOUT = 60

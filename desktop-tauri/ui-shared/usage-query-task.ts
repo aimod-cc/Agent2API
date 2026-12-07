@@ -6,11 +6,13 @@ export type UsageQueryTask = {
   id: string
   requestId: string
   status: UsageQueryStatus
+  manual?: boolean
   error?: string | null
   code?: string | number | null
   diagnostics?: UsageQueryDiagnostics | null
   startedAt: number
-  deadlineAt: number
+  runningAt?: number | null
+  deadlineAt?: number | null
 }
 
 export type UsageQueryStart = { queries: UsageQueryTask[]; skipped?: number }

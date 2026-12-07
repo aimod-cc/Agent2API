@@ -124,7 +124,7 @@ pub fn plan_view(plan: &Plan) -> Result<Value, String> {
 
 pub(super) fn secret_name(key: &str) -> bool {
     let normalized = key.replace(['_', '-'], "").to_ascii_lowercase();
-    (matches!(normalized.as_str(), "headers" | "customheaders")
+    (matches!(normalized.as_str(), "headers" | "customheaders" | "requestheaders")
         || [
             "apikey",
             "token",

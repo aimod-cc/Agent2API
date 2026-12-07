@@ -4,11 +4,16 @@ import {
   ItemGroup, SegmentedControl, cn,
 } from '@ui'
 import {
-  CampaignRewardDetails, claimableCampaigns, claimableCount, claimedCount, pickCampaign, useCampaignRewards,
+  CampaignRewardDetails, claimableCampaigns, claimableCount, claimedCount,
+  getCachedCampaignPreview, pickCampaign, setCachedCampaignPreview, useCampaignRewards,
 } from '../../../ui-shared/checkin-campaign-rewards'
 import type { CampaignApi, CampaignEntry } from '../../../ui-shared/checkin-campaign-types'
+import type { PreviewResult } from '../../../ui-shared/zcode-plans'
+import { shared } from './accounts-shared'
 import { CheckinRow } from './checkin-row'
-import { PlanRow, claimedPlansToday } from './checkin-plan-row'
+import {
+  PlanRow, claimedPlansToday, getCachedPlanRow, planRowSummary, setCachedPlanPreview,
+} from './checkin-plan-row'
 import { formatShort, type PlanEntry } from './checkin-types'
 import { errorMessage, loadCenter, patch, store, toast } from './checkin-store'
 import { t } from '../i18n'
@@ -180,9 +185,16 @@ export type PlansCounts = {
   claimed: number
   total: number
   visible: number
+  campaignVisible: number
+  planVisible: number
   claimable: number
   busy: boolean
   byProvider: Record<string, { claimed: number; total: number }>
+}
+
+export type ListSlice = {
+  start: number
+  end: number
 }
 
 type PlansRowState = {
@@ -196,7 +208,8 @@ type PlansRowState = {
 export type PlansRowReporter = (key: string, state: PlansRowState | null) => void
 
 export function PlansSection({ campaigns, plans, providerId = '', filter: outerFilter, onFilterChange,
-  queryAllToken: outerToken, claimAllToken = 0, onCountsChange, embedded, hideEmpty = false, topDivider = false }: {
+  queryAllToken: outerToken, claimAllToken = 0, onCountsChange, embedded, hideEmpty = false, topDivider = false,
+  campaignSlice, planSlice }: {
   campaigns: CampaignEntry[]
   plans: PlanEntry[]
   providerId?: string
@@ -214,6 +227,10 @@ export function PlansSection({ campaigns, plans, providerId = '', filter: outerF
   hideEmpty?: boolean
   /** true = 上方已有其他分组时在首组上方画分隔线 */
   topDivider?: boolean
+  /** 分页切片：只渲染落在当前页范围内的限时活动行 */
+  campaignSlice?: ListSlice
+  /** 分页切片：只渲染落在当前页范围内的体验套餐行 */
+  planSlice?: ListSlice
 }): React.ReactElement {
   const [ownFilter, setOwnFilter] = React.useState<Filter>('all')
   const [ownToken, setOwnToken] = React.useState(0)
@@ -237,7 +254,16 @@ export function PlansSection({ campaigns, plans, providerId = '', filter: outerF
   }
 
   const reportRow = React.useCallback<PlansRowReporter>((key, state) => {
-    if (!state) { actions.current.delete(key); return }
+    if (!state) {
+      actions.current.delete(key)
+      // 翻页卸载行时保留已查到的 claimed/claimable 状态，只复位 busy，确保汇总计数与筛选稳定。
+      setRowStates(current => {
+        const before = current[key]
+        if (!before || !before.busy) return current
+        return { ...current, [key]: { ...before, busy: false } }
+      })
+      return
+    }
     actions.current.set(key, state)
     setRowStates(current => {
       const before = current[key]
@@ -246,18 +272,46 @@ export function PlansSection({ campaigns, plans, providerId = '', filter: outerF
     })
   }, [])
 
-  const isCampaignClaimed = (row: CampaignEntry) => rowStates[`campaign:${row.id}`]?.claimed === true
-  const isPlanClaimed = (row: PlanEntry) => rowStates[`plan:${row.id}`]?.claimed ?? claimedPlansToday(row.claimPlans).length > 0
+  const now = Date.now()
+  const campaignSummaryOf = (row: CampaignEntry) => {
+    const reported = rowStates[`campaign:${row.id}`]
+    if (reported) return reported
+    const cached = getCachedCampaignPreview(row.id)
+    if (!cached) return { claimed: false, claimable: 0, busy: false }
+    const claimable = row.available ? claimableCount(cached, now) : 0
+    const claimed = claimedCount(cached, now)
+    return {
+      claimed: claimed > 0 && claimable === 0 && !cached.campaigns.some(item => item.status === 'confirming'),
+      claimable,
+      busy: false,
+    }
+  }
+  const planSummaryOf = (row: PlanEntry) => {
+    const reported = rowStates[`plan:${row.id}`]
+    if (reported) return reported
+    const cached = getCachedPlanRow(row.id)
+    if (cached) {
+      const summary = planRowSummary(row, cached.preview, cached.results, now)
+      return { claimed: summary.claimed, claimable: summary.claimable, busy: false }
+    }
+    return { claimed: claimedPlansToday(row.claimPlans).length > 0, claimable: 0, busy: false }
+  }
+  const isCampaignClaimed = (row: CampaignEntry) => campaignSummaryOf(row).claimed
+  const isPlanClaimed = (row: PlanEntry) => planSummaryOf(row).claimed
   const keep = (claimed: boolean) => filter === 'all' || (filter === 'claimed' ? claimed : !claimed)
   const scopedCampaigns = campaigns.filter(row => !providerId || row.provider === providerId)
   const scopedPlans = plans.filter(row => !providerId || row.provider === providerId)
   const campaignRows = scopedCampaigns.filter(row => keep(isCampaignClaimed(row)))
   const planRows = scopedPlans.filter(row => keep(isPlanClaimed(row)))
+  const pagedCampaignRows = campaignSlice ? campaignRows.slice(campaignSlice.start, campaignSlice.end) : campaignRows
+  const pagedPlanRows = planSlice ? planRows.slice(planSlice.start, planSlice.end) : planRows
+  const campaignContinued = Boolean(campaignSlice && campaignSlice.start > 0)
+  const planContinued = Boolean(planSlice && planSlice.start > 0)
   const campaignKeys = campaignRows.map(row => `campaign:${row.id}`)
   const planKeys = planRows.map(row => `plan:${row.id}`)
   const visibleKeys = [...campaignKeys, ...planKeys]
-  const campaignClaimable = campaignKeys.reduce((sum, key) => sum + (rowStates[key]?.claimable ?? 0), 0)
-  const planClaimable = planKeys.reduce((sum, key) => sum + (rowStates[key]?.claimable ?? 0), 0)
+  const campaignClaimable = campaignRows.reduce((sum, row) => sum + campaignSummaryOf(row).claimable, 0)
+  const planClaimable = planRows.reduce((sum, row) => sum + planSummaryOf(row).claimable, 0)
   const claimableTotal = campaignClaimable + planClaimable
   const campaignBusy = store.plansBatch !== null || campaignKeys.some(key => rowStates[key]?.busy)
   const planBusy = store.plansBatch !== null || planKeys.some(key => rowStates[key]?.busy)
@@ -276,9 +330,56 @@ export function PlansSection({ campaigns, plans, providerId = '', filter: outerF
     }
     for (const row of campaigns) add(row.provider, isCampaignClaimed(row))
     for (const row of plans) add(row.provider, isPlanClaimed(row))
-    onCountsChange?.({ claimed: campaigns.filter(isCampaignClaimed).length + plans.filter(isPlanClaimed).length,
-      total: campaigns.length + plans.length, visible: visibleCount, claimable: claimableTotal, busy, byProvider })
-  }, [campaigns, plans, rowStates, visibleCount, claimableTotal, busy, onCountsChange])
+    onCountsChange?.({
+      claimed: campaigns.filter(isCampaignClaimed).length + plans.filter(isPlanClaimed).length,
+      total: campaigns.length + plans.length,
+      visible: visibleCount,
+      campaignVisible: campaignRows.length,
+      planVisible: planRows.length,
+      claimable: claimableTotal,
+      busy,
+      byProvider,
+    })
+  }, [campaigns, plans, rowStates, visibleCount, campaignRows.length, planRows.length, claimableTotal, busy, onCountsChange])
+
+  const campaignByKey = new Map(campaignRows.map(row => [`campaign:${row.id}`, row]))
+  const planByKey = new Map(planRows.map(row => [`plan:${row.id}`, row]))
+
+  const queryOffpage = async (key: string): Promise<void> => {
+    const campaignRow = campaignByKey.get(key)
+    if (campaignRow) {
+      if (!campaignRow.available) return
+      const result = await api.query(campaignRow.id)
+      if (!alive.current || !Array.isArray(result?.campaigns)) return
+      setCachedCampaignPreview(campaignRow.id, result)
+      const nowStamp = Date.now()
+      const claimable = claimableCount(result, nowStamp)
+      const claimed = claimedCount(result, nowStamp)
+      setRowStates(current => ({
+        ...current,
+        [key]: {
+          claimed: claimed > 0 && claimable === 0 && !result.campaigns.some(item => item.status === 'confirming'),
+          claimable,
+          busy: false,
+        },
+      }))
+      return
+    }
+    const planRow = planByKey.get(key)
+    if (planRow) {
+      const bridge = shared().wbZcodeClaim
+      if (!bridge?.preview) return
+      const result = await bridge.preview(planRow.id) as PreviewResult
+      if (!alive.current || !Array.isArray(result?.plans)) return
+      setCachedPlanPreview(planRow.id, result)
+      const cached = getCachedPlanRow(planRow.id)
+      const summary = planRowSummary(planRow, result, cached?.results ?? {}, Date.now())
+      setRowStates(current => ({
+        ...current,
+        [key]: { claimed: summary.claimed, claimable: summary.claimable, busy: false },
+      }))
+    }
+  }
 
   const runBatch = async (mode: 'query' | 'claim', scope: 'campaigns' | 'plans' | 'all' = 'all') => {
     if (store.plansBatch) return
@@ -289,9 +390,52 @@ export function PlansSection({ campaigns, plans, providerId = '', filter: outerF
       for (const key of keys) {
         if (!alive.current) break
         const row = actions.current.get(key)
-        if (!row || row.busy) continue
-        if (mode === 'query') await row.query()
-        else if (row.claimable > 0 && !await row.claimAll()) break
+        if (row) {
+          if (row.busy) continue
+          if (mode === 'query') await row.query()
+          else if (row.claimable > 0 && !await row.claimAll()) break
+          continue
+        }
+        if (mode === 'query') {
+          await queryOffpage(key)
+          continue
+        }
+        const campaignRow = campaignByKey.get(key)
+        if (campaignRow && campaignRow.available) {
+          const cached = getCachedCampaignPreview(campaignRow.id)
+          const targets = [...new Map(claimableCampaigns(cached).map(item => [item.campaignId, item])).values()]
+          let nextPreview = cached
+          for (const target of targets) {
+            if (!alive.current) break
+            const res = await api.claim(campaignRow.id, target.campaignId)
+            if (nextPreview && res?.outcome) {
+              const status = res.outcome === 'claimed' || res.outcome === 'already_claimed' ? 'claimed'
+                : res.outcome === 'confirming' || res.outcome === 'failed' ? 'confirming'
+                  : res.outcome === 'ineligible' ? 'ineligible' : 'inactive'
+              nextPreview = {
+                ...nextPreview,
+                campaigns: nextPreview.campaigns.map(item => (
+                  item.campaignId === target.campaignId ? (res.campaign || { ...item, status }) : item
+                )),
+              }
+            }
+          }
+          if (nextPreview) {
+            setCachedCampaignPreview(campaignRow.id, nextPreview)
+            const nowStamp = Date.now()
+            const claimable = claimableCount(nextPreview, nowStamp)
+            const claimed = claimedCount(nextPreview, nowStamp)
+            setRowStates(current => ({
+              ...current,
+              [key]: {
+                claimed: claimed > 0 && claimable === 0 && !nextPreview.campaigns.some(item => item.status === 'confirming'),
+                claimable,
+                busy: false,
+              },
+            }))
+            void loadCenter(true)
+          }
+        }
       }
     } catch (cause) {
       toast(t('领取失败：{error}', { error: errorMessage(cause) }), 'err')
@@ -320,10 +464,10 @@ export function PlansSection({ campaigns, plans, providerId = '', filter: outerF
   }))
 
   const body = <>
-    {campaigns.length > 0 ? (
-      <div className={cn('pb-1', topDivider && 'border-t border-hairline')} hidden={campaignRows.length === 0}>
+    {pagedCampaignRows.length > 0 ? (
+      <div className={cn('pb-1', topDivider && 'border-t border-hairline')}>
         <GroupLabel
-          title={t('限时活动')}
+          title={`${t('限时活动')}${campaignContinued ? t('（续）') : ''}`}
           count={campaignRows.length}
           actions={embedded ? <>
             <Button size='xs' variant='outline' disabled={campaignBusy || campaignRows.length === 0}
@@ -337,8 +481,8 @@ export function PlansSection({ campaigns, plans, providerId = '', filter: outerF
           </> : undefined}
         />
         <ItemGroup>
-          {campaigns.map(row => (
-            <div key={row.id} hidden={!campaignRows.some(item => item.id === row.id)}>
+          {pagedCampaignRows.map(row => (
+            <div key={row.id}>
               <CampaignRow row={row} disabled={store.plansBatch !== null} onReport={reportRow} />
             </div>
           ))}
@@ -346,10 +490,10 @@ export function PlansSection({ campaigns, plans, providerId = '', filter: outerF
       </div>
     ) : null}
 
-    {plans.length > 0 ? (
-      <div className={cn('pt-1 pb-1', (campaignRows.length > 0 || topDivider) && 'border-t border-hairline')} hidden={planRows.length === 0}>
+    {pagedPlanRows.length > 0 ? (
+      <div className={cn('pt-1 pb-1', (pagedCampaignRows.length > 0 || topDivider) && 'border-t border-hairline')}>
         <GroupLabel
-          title={t('体验套餐')}
+          title={`${t('体验套餐')}${planContinued ? t('（续）') : ''}`}
           count={planRows.length}
           hint={t('活动期内每天可再领一份 · 领取需完成滑块验证')}
           actions={embedded ? <>
@@ -364,8 +508,8 @@ export function PlansSection({ campaigns, plans, providerId = '', filter: outerF
           </> : undefined}
         />
         <ItemGroup>
-          {plans.map(row => (
-            <div key={row.id} hidden={!planRows.some(item => item.id === row.id)}>
+          {pagedPlanRows.map(row => (
+            <div key={row.id}>
               <PlanRow row={row} disabled={store.plansBatch !== null} onReport={reportRow} />
             </div>
           ))}

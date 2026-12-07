@@ -134,6 +134,15 @@ export function formatUnitPrice(
   return `${sign}${Number(converted.toFixed(4))}`
 }
 
+export function isExplicitFreePrice(pricing: ModelPricingInfo | null | undefined): boolean {
+  const eff = pricing?.effective || pricing?.base
+  if (!pricing?.priced || !eff) return false
+  const isCustom = pricing.source === 'custom'
+    || pricing.source === 'provider_wildcard'
+    || pricing.source === 'model_wildcard'
+  return isCustom && eff.input === 0 && eff.output === 0
+}
+
 export function pricingSourceLabel(source: ModelPricingInfo['source'] | undefined): string {
   switch (source) {
     case 'custom': return '自定义'

@@ -179,19 +179,6 @@ export function ServerSetupView() {
               placeholder='例如 192.168.1.10:3065 或 https://gw.example.com'
             />
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              <button
-                type='button'
-                className='fc-btn is-sm is-pill'
-                onClick={() => {
-                  setName('本地调试网关')
-                  setAddress('http://127.0.0.1:3065')
-                }}
-              >
-                填入 127.0.0.1:3065
-              </button>
-            </div>
-
             <button
               type='button'
               className='fc-btn is-primary'
@@ -228,23 +215,31 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
   const [oauthBusy, setOauthBusy] = useState<'google' | 'github' | null>(null)
   const [error, setError] = useState('')
   const genRef = useRef(0)
+  const statusKnownRef = useRef(false)
+  const expiryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  const prepareCaptcha = async () => {
+  const prepareCaptcha = async (options?: { preserveError?: boolean }) => {
     const mine = ++genRef.current
     const id = serverIdentity()
+    clearTimeout(expiryRef.current)
     setCaptchaState('solving')
     setCaptcha(null)
     setProgress(0)
-    setError('')
+    if (!options?.preserveError) setError('')
     try {
       const status = await fetchPanelStatus()
       if (genRef.current !== mine || serverIdentity() !== id) return
-      if (typeof status.registered === 'boolean') {
-        setSetup(!status.registered)
-        setStatusKnown(true)
+      if (typeof status.registered !== 'boolean') {
+        throw new Error('无法读取登录验证设置，请刷新重试')
       }
+      setSetup(!status.registered)
+      statusKnownRef.current = true
+      setStatusKnown(true)
       setOauthGoogle(status.oauth?.google === true)
       setOauthGithub(status.oauth?.github === true)
+      if (status.captchaError) {
+        throw new Error(status.captchaError)
+      }
       if (status.captchaEnabled === false) {
         setCaptchaState('off')
         return
@@ -254,6 +249,9 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
         setTurnstileReset(v => v + 1)
         return
       }
+      if (status.captchaProvider && status.captchaProvider !== 'altcha') {
+        throw new Error('无法读取登录验证设置，请刷新重试')
+      }
       setProvider('altcha')
       const token = await solveCaptcha(r => {
         if (genRef.current === mine) setProgress(r)
@@ -261,6 +259,11 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
       if (genRef.current !== mine || serverIdentity() !== id) return
       setCaptcha(token)
       setCaptchaState(token ? 'ready' : 'off')
+      if (token) {
+        expiryRef.current = setTimeout(() => {
+          void prepareCaptcha({ preserveError: true })
+        }, 9.5 * 60 * 1000)
+      }
     } catch (err) {
       if (genRef.current !== mine || serverIdentity() !== id) return
       setCaptchaState('failed')
@@ -269,10 +272,22 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
   }
 
   useEffect(() => {
-    if (mode === 'key') return
+    setBusy(false)
+    statusKnownRef.current = false
+    setStatusKnown(false)
+    if (mode === 'key') {
+      setError('')
+      return
+    }
     void prepareCaptcha()
+    const onReconnected = () => {
+      if (!statusKnownRef.current) void prepareCaptcha()
+    }
+    window.addEventListener('wb:mobile-reconnected', onReconnected)
     return () => {
       genRef.current += 1
+      clearTimeout(expiryRef.current)
+      window.removeEventListener('wb:mobile-reconnected', onReconnected)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, server?.base])
@@ -286,6 +301,7 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
       return
     }
     if (!username.trim() || !password || busy) return
+    const id = serverIdentity()
     setBusy(true)
     setError('')
     const res = await authenticate({
@@ -294,12 +310,14 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
       password,
       captcha,
     })
+    if (serverIdentity() !== id) return
     setBusy(false)
     if ('error' in res) {
       setError(res.error)
-      void prepareCaptcha()
+      void prepareCaptcha({ preserveError: true })
       return
     }
+    clearTimeout(expiryRef.current)
     store.setAuthLost(null)
     store.toast('登录成功', 'success')
     await store.refresh(true)

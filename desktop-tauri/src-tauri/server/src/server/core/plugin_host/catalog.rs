@@ -13,6 +13,8 @@ use crate::server::core::task_state::{self, Claim, ManualBackoff};
 use crate::server::core::update::UpdateError;
 use crate::server::logging;
 
+const GATEWAY_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub fn key() -> String {
     key_for(settings::current().channels())
 }
@@ -97,6 +99,9 @@ fn snapshot_from_state(channels: crate::server::config::UpdateChannels, state: &
     if invalidated {
         result["plugins"] = json!([]);
     }
+    if let Some(object) = result.as_object_mut() {
+        object.remove("gatewayVersion");
+    }
     result["channels"] = json!(channels);
     if let Some(items) = result["plugins"].as_array_mut() {
         for item in items.iter_mut() {
@@ -105,6 +110,9 @@ fn snapshot_from_state(channels: crate::server::config::UpdateChannels, state: &
                 object.remove("official");
                 if let Some(Value::String(name)) = object.get_mut("name") {
                     *name = super::pack_view::display_name(name).to_string();
+                }
+                if let Some(Value::String(icon)) = object.get_mut("icon") {
+                    *icon = super::icon_store::shrink_data_uri(icon);
                 }
             }
         }
@@ -184,6 +192,7 @@ pub(crate) async fn run_claimed_refresh(
     match outcome {
         Ok(mut value) => {
             value["channels"] = json!(channels);
+            value["gatewayVersion"] = json!(GATEWAY_VERSION);
             let _ = task_state::store_value(&channel_key, value.clone());
             let upgrades = if !manual && current_settings.auto_check && current_settings.auto_update {
                 apply_automatic_tracked(&value, channels).await
@@ -294,6 +303,10 @@ async fn fetch_catalog(channels: crate::server::config::UpdateChannels) -> Resul
             .cloned()
             .unwrap_or_else(|| Value::Null);
         let icon = icons.remove(id).unwrap_or(icon);
+        let icon = match icon {
+            Value::String(raw) => Value::String(super::icon_store::shrink_data_uri(&raw)),
+            other => other,
+        };
         let downloads = entry["downloads"].as_u64().unwrap_or(0);
         let mut value = json!({
             "id": id, "name": super::pack_view::display_name(text("name")), "description": text("description"),
@@ -583,6 +596,7 @@ async fn apply_automatic_tracked(
                 .is_some_and(|pack| {
                     pack.enabled
                         && pack.signed
+                        && matches!(pack.effective_source(), super::install::PackInstallSource::Official)
                         && entry["version"].as_str().is_some_and(|version| {
                             crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
                         })
@@ -608,6 +622,7 @@ async fn apply_automatic_tracked(
             pack.support_state == super::PackSupportState::Supported
                 && pack.enabled
                 && pack.signed
+                && matches!(pack.source, super::install::PackInstallSource::Official)
                 && entry["version"].as_str().is_some_and(|version| {
                     crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
                 })
@@ -644,9 +659,49 @@ async fn apply_automatic_tracked(
     outcomes
 }
 
+/// 主程序升级后首次启动时，若存在因接口不兼容而无法加载的已启用插件，
+/// 立即排期检查插件目录（开启自动更新时会直接升级到兼容版本），避免等到下一轮周期。
+fn schedule_for_incompatible_packs() {
+    if !settings::current().auto_check {
+        return;
+    }
+    let incompatible: Vec<_> = super::list_packs()
+        .into_iter()
+        .filter(|pack| {
+            pack.enabled
+                && pack.support_state == super::PackSupportState::Supported
+                && pack.update_required
+        })
+        .collect();
+    if incompatible.is_empty() {
+        return;
+    }
+    let state = task_state::read(&key()).unwrap_or_default();
+    let checked_on_current_gateway = state
+        .value
+        .as_ref()
+        .and_then(|value| value["gatewayVersion"].as_str())
+        == Some(GATEWAY_VERSION);
+    if checked_on_current_gateway {
+        return;
+    }
+    logging::log(
+        "[Plugin]",
+        &format!(
+            "检测到 {} 个已启用插件与当前软件版本不兼容，立即检查插件更新",
+            incompatible.len()
+        ),
+    );
+    schedule_now();
+    for pack in &incompatible {
+        super::third_party::catalog::schedule_now_for_source(&pack.source);
+    }
+}
+
 pub fn spawn() {
     crate::spawn_task(async move {
         reschedule(settings::current().interval * 60_000);
+        schedule_for_incompatible_packs();
         loop {
             let settings = settings::current();
             let state = task_state::read(&key()).unwrap_or_default();
@@ -655,6 +710,7 @@ pub fn spawn() {
                 if let Err(error) = refresh(false).await {
                     logging::verbose("[Plugin]", &format!("插件自动检查：{error}"));
                 }
+                super::third_party::catalog::refresh_all(false).await;
             }
             tokio::select! {
                 _ = signal().notified() => {},

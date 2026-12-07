@@ -8,9 +8,13 @@ import { t } from '../i18n'
 import { toast } from './assistant-state'
 import { ToolDetail } from './tools-detail'
 import { ToolInstallDialog, ToolUninstallDialog } from './tools-install'
+import { CustomMcpDialog } from './tools-custom-mcp-dialog'
+import { CustomSkillUploadDialog } from './tools-custom-skill-dialog'
+import { ToolDeleteDialog } from './tools-delete-dialog'
 import {
-  PROTOCOL_DESC, PROTOCOL_LABELS, SERVICE_DESC, SERVICE_NAME, fetchInstallTargets, fetchServices,
-  isDesktopShell, patchServer, type InstallTarget, type ToolProtocol, type ToolService,
+  PROTOCOL_DESC, PROTOCOL_LABELS, customMcpTransportLabel, fetchInstallTargets, fetchServices,
+  isDesktopShell, patchServer, serviceDisplayDesc, serviceDisplayName,
+  type InstallTarget, type ToolProtocol, type ToolService,
 } from './tools-data'
 
 type Tab = 'all' | 'skill' | 'mcp'
@@ -31,6 +35,9 @@ export function ToolsPage() {
   const [detail, setDetail] = React.useState<ToolService | null>(null)
   const [install, setInstall] = React.useState<{ service: ToolService; mode: 'skill' | 'mcp' } | null>(null)
   const [uninstall, setUninstall] = React.useState<{ service: ToolService; mode: 'skill' | 'mcp' } | null>(null)
+  const [addingMcp, setAddingMcp] = React.useState(false)
+  const [uploadingSkill, setUploadingSkill] = React.useState(false)
+  const [deleting, setDeleting] = React.useState<ToolService | null>(null)
 
   const load = React.useCallback(async () => {
     setLoading(true); setError('')
@@ -40,7 +47,7 @@ export function ToolsPage() {
       // 说明在「文档」页，运行时路由不受影响。
       const visibleRows = rows.filter(row => row.protocol !== 'api')
       setServices(visibleRows)
-      setDetail(current => current ? visibleRows.find(row => row.key === current.key) || current : null)
+      setDetail(current => current ? visibleRows.find(row => row.key === current.key) || null : null)
       if (desktop) void loadTargets(visibleRows)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure))
@@ -79,7 +86,15 @@ export function ToolsPage() {
 
   const visible = tab === 'all' ? services : services.filter(service => service.protocol === tab)
 
-  if (detail) return <ToolDetail service={detail} onBack={() => { setDetail(null); void load() }} onChanged={() => { void load(); setDetail(current => current ? { ...current } : null) }} />
+  if (detail) {
+    const detailInstalled = (targets[detail.key] || []).filter(target => target.installed).length
+    return <ToolDetail
+      service={detail}
+      installedCount={detailInstalled}
+      onBack={() => { setDetail(null); void load() }}
+      onChanged={() => { void load() }}
+    />
+  }
 
   return <div className='flex flex-col gap-3'>
     <Card>
@@ -95,7 +110,11 @@ export function ToolsPage() {
             { value: 'skill', label: 'Skill' },
             { value: 'mcp', label: 'MCP' },
           ]} aria-label={t('接入协议')} />
-          <Button size='sm' variant='ghost' className='ml-auto' disabled={loading} onClick={() => void load()}>{loading ? <Spinner /> : null}{t('刷新')}</Button>
+          <div className='ml-auto flex flex-wrap items-center gap-2'>
+            <Button size='sm' variant='outline' onClick={() => setUploadingSkill(true)}>{t('上传 Skill')}</Button>
+            <Button size='sm' onClick={() => setAddingMcp(true)}>{t('添加自定义 MCP')}</Button>
+            <Button size='sm' variant='ghost' disabled={loading} onClick={() => void load()}>{loading ? <Spinner /> : null}{t('刷新')}</Button>
+          </div>
         </div>
         {error && <Alert variant='destructive' className='whitespace-pre-wrap'>{error}</Alert>}
         {loading && !services.length ? <div className='flex items-center gap-2 py-8 text-sm text-subtle'><Spinner />{t('正在加载工具服务…')}</div>
@@ -115,14 +134,32 @@ export function ToolsPage() {
                 {visible.map(service => {
                   const serviceTargets = targets[service.key] || []
                   const installed = serviceTargets.filter(target => target.installed).length
+                  const entryText = service.endpoint || service.package_name
+                  const displayName = serviceDisplayName(service)
+                  const displayDesc = serviceDisplayDesc(service)
                   return <TableRow key={service.key}>
                     <TableCell>
-                      <div className='font-semibold'>{SERVICE_NAME[service.id] || service.id}</div>
-                      <div className='max-w-[420px] text-[11.5px] text-subtle'>{SERVICE_DESC[service.id] || ''}</div>
+                      <div className='flex flex-wrap items-center gap-1.5 font-semibold'>
+                        <span>{displayName}</span>
+                        {service.custom ? <Badge variant='outline'>{t('自定义')}</Badge> : null}
+                      </div>
+                      {displayDesc ? <div className='max-w-[420px] text-[11.5px] text-subtle'>{displayDesc}</div> : null}
                     </TableCell>
                     <TableCell>
-                      <div className='flex flex-col gap-1'>{protocolBadge(service.protocol)}
-                        <span className='max-w-[220px] text-[11px] text-subtle'>{PROTOCOL_DESC[service.protocol]}</span>
+                      <div className='flex flex-col gap-1'>
+                        <div className='flex flex-wrap items-center gap-1'>
+                          {protocolBadge(service.protocol)}
+                          {service.custom && service.protocol === 'mcp' && service.transport
+                            ? <Badge variant='outline'>{customMcpTransportLabel(service.transport)}</Badge>
+                            : null}
+                        </div>
+                        {service.custom
+                          ? (service.protocol === 'skill'
+                            ? (service.package_missing
+                              ? <span className='text-[11px] text-destructive'>{t('本地包文件缺失，请重新上传')}</span>
+                              : <span className='text-[11px] text-subtle'>{t('共 {count} 个文件', { count: service.file_count ?? service.files?.length ?? 1 })}</span>)
+                            : null)
+                          : <span className='max-w-[220px] text-[11px] text-subtle'>{PROTOCOL_DESC[service.protocol]}</span>}
                       </div>
                     </TableCell>
                     <TableCell>
@@ -131,13 +168,20 @@ export function ToolsPage() {
                         <Switch checked={service.enabled} disabled={toggling === service.key} onCheckedChange={checked => void toggle(service, checked === true)} aria-label={t('启用 / 停用此服务')} />
                       </div>
                     </TableCell>
-                    <TableCell>{service.capability_count}</TableCell>
-                    <TableCell><Badge variant='outline'>v{service.version}</Badge></TableCell>
-                    <TableCell><code className='whitespace-nowrap text-[11.5px]'>{service.endpoint}</code></TableCell>
-                    <TableCell><Button size='sm' variant='ghost' onClick={() => setDetail(service)}>{t('详情')}</Button></TableCell>
+                    <TableCell>{service.custom ? '—' : service.capability_count}</TableCell>
+                    <TableCell>{service.version ? <Badge variant='outline'>v{service.version}</Badge> : '—'}</TableCell>
+                    <TableCell>
+                      <code className='inline-block max-w-[260px] truncate whitespace-nowrap align-bottom text-[11.5px]' title={entryText}>{entryText}</code>
+                    </TableCell>
+                    <TableCell>
+                      <div className='flex items-center gap-1'>
+                        <Button size='sm' variant='ghost' onClick={() => setDetail(service)}>{t('详情')}</Button>
+                        {service.custom ? <Button size='sm' variant='ghost' className='text-destructive hover:text-destructive' onClick={() => setDeleting(service)}>{t('删除')}</Button> : null}
+                      </div>
+                    </TableCell>
                     {desktop ? <TableCell>
                       <div className='flex flex-wrap gap-1.5'>
-                        <Button size='sm' variant='outline' disabled={!service.enabled || toggling === service.key}
+                        <Button size='sm' variant='outline' disabled={!service.enabled || Boolean(service.package_missing) || toggling === service.key}
                           onClick={() => setInstall({ service, mode: service.protocol === 'mcp' ? 'mcp' : 'skill' })}>
                           {installed > 0 ? t('更新') : t('安装')}
                         </Button>
@@ -153,6 +197,20 @@ export function ToolsPage() {
       </CardContent>
     </Card>
 
+    {addingMcp && <CustomMcpDialog
+      onClose={() => setAddingMcp(false)}
+      onSaved={() => { void load() }}
+    />}
+    {uploadingSkill && <CustomSkillUploadDialog
+      onClose={() => setUploadingSkill(false)}
+      onUploaded={() => { void load() }}
+    />}
+    {deleting && <ToolDeleteDialog
+      service={deleting}
+      installedCount={(targets[deleting.key] || []).filter(target => target.installed).length}
+      onClose={() => setDeleting(null)}
+      onDeleted={() => { void load() }}
+    />}
     {install && <ToolInstallDialog service={install.service} mode={install.mode}
       onClose={() => setInstall(null)}
       onDone={() => { void load(); setInstall(current => current ? { ...current } : null) }} />}

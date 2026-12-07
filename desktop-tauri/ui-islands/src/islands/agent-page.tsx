@@ -1,12 +1,12 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import '../styles/agent-redesign.css'
-import { Alert, Button, Card, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, EmptyDescription, EmptyTitle, InputGroup, InputGroupAddon, InputGroupInput, NavItem, NavList, SegmentedControl, Sidebar, Skeleton, Spinner, StatusDot, cn } from '@ui'
+import { Alert, Button, Card, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, EmptyDescription, EmptyTitle, NavItem, NavList, SearchInput, SegmentedControl, Sidebar, Skeleton, Spinner, StatusDot, cn } from '@ui'
 import { t } from '../i18n'
 import { clearFilters, counts, getAgentStore, isDesktopEnvironment, loadPanel, selectClient, selectedClient, setFilter, setQuery, subscribeAgentStore, visibleClients, type LoadOptions } from './agent-state'
 import { blankProfile, detectionLabel } from './agent-model'
 import { ProfileEditor } from './agent-editor'
-import { LocalDirectDockItem, LocalDirectPanel, useLocalDirect } from './agent-local-direct-card'
+import { LocalDirectDockItem, LocalDirectPanel, useLocalDirect, type LocalDirectScope } from './agent-local-direct-card'
 import { PathDialog } from './agent-path-dialog'
 import { ApplyDialog } from './agent-preview'
 import { ProfileDialog } from './agent-profile-dialog'
@@ -40,6 +40,23 @@ export function AgentPage() {
   const [tab, setTab] = React.useState<string>('config')
   const [directSelected, setDirectSelected] = React.useState(false)
   const localDirect = useLocalDirect()
+  React.useEffect(() => {
+    currentOpenLocalDirect = (scope?: LocalDirectScope) => {
+      if (scope) localDirect.setScope(scope)
+      setDirectSelected(true)
+      void localDirect.refresh(scope)
+    }
+    currentRefreshLocalDirect = localDirect.refresh
+    if (pendingOpenLocalDirect) {
+      const pending = pendingOpenLocalDirect
+      pendingOpenLocalDirect = null
+      currentOpenLocalDirect(pending === 'default' ? undefined : pending)
+    }
+    return () => {
+      currentOpenLocalDirect = null
+      currentRefreshLocalDirect = null
+    }
+  }, [localDirect.refresh, localDirect.setScope])
   const client = selectedClient()
   const list = visibleClients(store)
   const stats = counts(store)
@@ -57,7 +74,13 @@ export function AgentPage() {
 
   return <Card render={<section/>} className='panel agent-panel'>
     <div className='toolbar agent-toolbar'>
-      <InputGroup className='agent-search'><InputGroupInput type='search' placeholder={t('搜索客户端 / 配置文件…')} aria-label={t('搜索客户端')} value={store.query} autoComplete='off' onChange={event=>setQuery(event.currentTarget.value)}/><InputGroupAddon aria-hidden='true'><AgentIcon name='search' /></InputGroupAddon></InputGroup>
+      <SearchInput
+        className='agent-search'
+        placeholder={t('搜索客户端 / 配置文件…')}
+        aria-label={t('搜索客户端')}
+        value={store.query}
+        onValueChange={setQuery}
+      />
       <SegmentedControl value={store.filter} onValueChange={setFilter} aria-label={t('按状态筛选')} options={[
         {value:'all',label:t('全部'),count:initialLoading?undefined:stats.all},
         {value:'via',label:t('接入本网关'),count:initialLoading?undefined:stats.via},
@@ -96,7 +119,7 @@ export function AgentPage() {
           </Empty>}
         </>}
       </NavList>
-      {localDirect.status ? <LocalDirectDockItem status={localDirect.status} active={showDirectPanel} onSelect={() => setDirectSelected(true)} /> : null}
+      {localDirect.dockStatus ? <LocalDirectDockItem status={localDirect.dockStatus} active={showDirectPanel} onSelect={() => setDirectSelected(true)} /> : null}
       </Sidebar>
       <div className='agent-detail'>
         {showDirectPanel ? <LocalDirectPanel controller={localDirect} />
@@ -204,6 +227,9 @@ export default AgentPage
 
 const PAGE_SELECTOR = '.page[data-page="agent"]'
 let mounted = false
+let currentOpenLocalDirect: ((scope?: LocalDirectScope) => void) | null = null
+let pendingOpenLocalDirect: LocalDirectScope | 'default' | null = null
+let currentRefreshLocalDirect: (() => Promise<void>) | null = null
 function mount(): void {
   if (mounted) return
   const section = document.querySelector<HTMLElement>(PAGE_SELECTOR)
@@ -212,5 +238,20 @@ function mount(): void {
   void import('react-dom/client').then(({createRoot})=>createRoot(section).render(<AgentPage/>))
 }
 mountOnPage('agent', PAGE_SELECTOR, mount)
-declare global { interface Window { wbAgentPanel?:{load:(optionsOrSilent?: boolean | LoadOptions)=>Promise<void>} } }
-window.wbAgentPanel = {load:loadPanel}
+declare global {
+  interface Window {
+    wbAgentPanel?: {
+      load: (optionsOrSilent?: boolean | LoadOptions) => Promise<void>
+      openLocalDirect?: (scope?: LocalDirectScope) => void
+      refreshLocalDirect?: () => Promise<void>
+    }
+  }
+}
+window.wbAgentPanel = {
+  load: loadPanel,
+  openLocalDirect: (scope?: LocalDirectScope) => {
+    if (currentOpenLocalDirect) currentOpenLocalDirect(scope)
+    else pendingOpenLocalDirect = scope ?? 'default'
+  },
+  refreshLocalDirect: async () => { await currentRefreshLocalDirect?.() },
+}

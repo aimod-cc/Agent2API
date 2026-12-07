@@ -19,7 +19,7 @@ import { installListRefresh, refreshList } from './accounts-refresh'
 import { syncAccountSorting } from './accounts-sort'
 import { confirmBatchResult, refreshSavedAccounts, updateAccountConfirmed } from './accounts-update'
 import {
-  applyBalances, pruneUsageCache, queryAllUsage, queryUsageFor, refreshUsageAfterCheckin,
+  applyBalances, pruneDailyBurn, pruneUsageCache, queryAllUsage, queryUsageFor, refreshUsageAfterCheckin,
   syncBalancesSnapshot, tokenUsageOf, usageEntryOf,
 } from './accounts-usage'
 
@@ -86,7 +86,7 @@ export function openGroupDialog(provider: string): void {
 /** 清掉已删除账号的本地缓存（app.js 每次 refresh 后调用） */
 export function refreshCaches(validIds: Set<string>): void {
   pruneAccountDetails(validIds)
-  let touched = pruneUsageCache(validIds)
+  let touched = pruneUsageCache(validIds) || pruneDailyBurn(validIds)
   const connections = new Map(getStore().connections)
   for (const id of [...connections.keys()]) if (!validIds.has(id)) { connections.delete(id); touched = true }
   const inflight = new Set(getStore().usageInflight)

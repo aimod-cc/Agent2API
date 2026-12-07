@@ -1,0 +1,180 @@
+# Agent2API 插件开发总览
+
+Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与主程序解耦，支持本地导入测试、自定义源分发，或按规范发布到 GitHub 参与社区收录。
+
+---
+
+## 一、三类插件对比与选型
+
+| 插件类型 | 适用场景 | 技术栈与沙箱 | 网络权限 | 安装包形态 | 专项开发指南 |
+| --- | --- | --- | --- | --- | --- |
+| **提供商插件**<br>（Provider Plugin） | 接入新的 AI 服务、网页客户端或 Agent 账号体系（对话、模型目录、续期、余额、签到等） | Rust 编译为 `wasm32-unknown-unknown`（无 WASI 沙箱） | 仅允许访问 `wasm.json` 中声明的 HTTPS `origins` 白名单 | `{id}-{version}-wasm32-unknown-unknown.zip`（≤ 24 MiB） | [提供商插件开发指南](./provider-plugins.md) |
+| **定时任务插件**<br>（Scheduled Task Plugin） | 定时签到、账号保活、网页监控、自定义表单交互与消息通知 | 单文件 JavaScript（QuickJS-NG 隔离沙箱） | 仅允许访问声明的公网 `domains` 白名单，禁止内网地址 | 单文件 `.js`（≤ 256 KB）或 `{id}-{version}-task-script.zip`（≤ 2 MB） | [定时任务类插件制作指南](./task-plugins.md) |
+| **用量采集插件**<br>（Local Usage Collector） | 离线只读采集本机 AI 客户端（桌面端 / CLI / WSL）的本地对话与 Token 用量 | Rust 编译为 `wasm32-unknown-unknown`（无 WASI 沙箱） | **彻底断网**（禁止申请任何联网能力） | `{id}-{version}-wasm32-unknown-unknown.zip`（≤ 16 MiB） | [用量采集插件开发指南](./collector-plugins.md) |
+
+---
+
+## 二、统一安全原则
+
+无论开发哪一类插件，Agent2API 宿主均会在加载与运行期强制执行以下安全边界：
+
+1. **最小权限声明**：插件必须以声明式清单明确列出所需的宿主能力与访问范围（联网域名白名单或本地只读目录白名单），未声明的能力在运行期会被直接拒绝。
+2. **禁止可执行网页**：所有 WASM 插件均不得携带 `ui/` 目录或自定义可执行网页，登录表单、设置项和状态视图统一通过声明式结构交由主程序在桌面端、网页端和手机端原生渲染。
+3. **三态签名校验**：
+   - 官方构建包带有内置 Ed25519 签名；
+   - 第三方未签名包**允许安装**，界面会按实际来源标注（如社区、自定义源、GitHub 仓库或本地导入），并在安装/升级前弹窗展示全部权限声明，由用户确认后才落盘启用；
+   - 伪造签名或内容被篡改的包会被一律拒绝。
+4. **防串源劫持**：主程序会记录每个已安装插件的来源，禁止任何非官方源覆盖升级已安装的官方插件，也不允许不同第三方源互相顶替同一个包标识；静默自动更新仅对官方签名包生效。
+5. **运行期体积与内存上限**：提供商插件与主程序之间的单条消息上限为 **128 MiB**（用旧版 SDK 构建、未上报上限的插件仍按 16 MiB 运行），单次调用的资源池为 128 MiB；实例内存由主程序兜底（普通调用保底 128 MiB、对话调用保底 256 MiB）并按入站体积放大，封顶 1 GiB。完整数值、生效版本与旧插件兼容说明见[提供商插件开发指南 · 协议变更记录](./provider-plugins.md#六协议变更记录)。
+
+---
+
+## 三、第三方插件发布与分发方式
+
+### 方式 1：GitHub 打标签自动收录（推荐，三类插件通用）
+
+外部开发者无需向官方提交合并申请，只需完成三步即可被官网后台定时扫描并收录进客户端的 **「Agent2API 社区」** 发现区（支持 **提供商 WASM**、**定时任务脚本**、**本机直连采集** 全部三类插件）：
+
+1. **按类型在发布 tag 对应 GitHub 公开（非归档）仓库根目录放置清单**：
+   - **提供商（`agent` / `web`）**：仓库根目录包含 `pack.json`（`protocol: 1`）与 `wasm.json`（`abi: 1`，声明精确 `origins` 与 `requires`）。
+   - **本机直连采集（`local_collector`）**：仓库根目录包含 `pack.json`（`protocol: 1`、`"category": "local_collector"`）与 `wasm.json`（`abi: 1`、零 `origins`、仅允许 4 项离线只读能力、`allowed_roots` 非空）。
+   - **定时任务（`scheduled_task`）**：仓库根目录包含 `pack.json`（`"category": "scheduled_task"`、`"target": "task-script"`）以及 `script.js`（或 `plugin.js`，含 `@agent2api-task-plugin` 头部且 `id` / `version` 与 `pack.json` 一致）。**注意：仅含零散 `.js` 单文件的仓库不会进入社区自动收录，仅支持本地导入。**
+2. **发布正式 GitHub Release**：版本号需与清单一致（不能是 Draft / Prerelease），上传对应命名资产（建议附带同名 `.sha256`）：
+   - 提供商 / 采集器：`{id}-{version}-wasm32-unknown-unknown.zip`（提供商 ≤ 24 MiB，采集器 ≤ 16 MiB、≤ 128 个文件）。
+   - 定时任务：`{id}-{version}-task-script.zip`（≤ 2 MiB、≤ 128 个文件）。
+3. **给仓库打上标签**：在 GitHub 仓库主页的 Topics 中添加 **`agent2api-plugin`**。
+
+后续发新版本时，只需在自己的仓库发布新的 Release，后台定时扫描会自动同步最新版本、星标数与下载统计。
+
+### 方式 2：自建自定义插件源（`schemaVersion: 2`，向下兼容 `1`）
+
+你可以在任意支持 **HTTPS 公网访问** 的静态站点托管一份 `schemaVersion: 2`（向下兼容 `schemaVersion: 1`）格式的 JSON 目录，在同一个目录内混合分发 `agent` / `web` / `scheduled_task` / `local_collector` 插件；用户在客户端 **「插件 → 插件设置 → 插件源」** 中填入该网址即可订阅：
+
+```json
+{
+  "schemaVersion": 2,
+  "updatedAt": "2026-12-03T00:00:00Z",
+  "enabled": true,
+  "plugins": [
+    {
+      "id": "my-awesome-provider",
+      "name": "My Awesome Provider",
+      "description": "一句话说明插件支持的能力与账号方式",
+      "category": "agent",
+      "protocol": 1,
+      "abi": 1,
+      "providers": [{ "id": "my-awesome", "label": "My Awesome" }],
+      "origins": ["https://api.example.com"],
+      "requires": ["http.v1", "chat.stream.v1", "accounts.cas.v1"],
+      "repository": "owner/my-awesome-provider",
+      "homepage": "https://github.com/owner/my-awesome-provider",
+      "icon": "https://example.com/icons/my-awesome.png",
+      "version": "0.1.0",
+      "tag": "v0.1.0",
+      "prerelease": false,
+      "publishedAt": "2026-12-03T00:00:00Z",
+      "notes": "首次发布",
+      "page": "https://github.com/owner/my-awesome-provider/releases/tag/v0.1.0",
+      "asset": {
+        "name": "my-awesome-provider-0.1.0-wasm32-unknown-unknown.zip",
+        "target": "wasm32-unknown-unknown",
+        "url": "https://github.com/owner/my-awesome-provider/releases/download/v0.1.0/my-awesome-provider-0.1.0-wasm32-unknown-unknown.zip",
+        "size": 123456,
+        "sha256": "64位小写十六进制SHA256"
+      }
+    },
+    {
+      "id": "my-checkin-task",
+      "name": "My Check-In Task",
+      "description": "每日自动保活与签到",
+      "category": "scheduled_task",
+      "domains": ["example.com"],
+      "notify": true,
+      "fieldsCount": 2,
+      "actionsCount": 1,
+      "statusFieldsCount": 1,
+      "version": "1.0.0",
+      "asset": {
+        "name": "my-checkin-task-1.0.0-task-script.zip",
+        "target": "task-script",
+        "url": "https://github.com/owner/my-checkin-task/releases/download/v1.0.0/my-checkin-task-1.0.0-task-script.zip",
+        "size": 18432,
+        "sha256": "64位小写十六进制SHA256"
+      }
+    },
+    {
+      "id": "agent2api-collector-mytool",
+      "name": "MyTool",
+      "description": "离线只读采集 MyTool 本机用量",
+      "category": "local_collector",
+      "protocol": 1,
+      "abi": 1,
+      "requires": ["collector.fs.v1", "clock.v1", "runtime.platform.v1"],
+      "allowedRoots": [{ "base": "home", "rel": ".mytool", "kind": "dir", "label": "MyTool data directory" }],
+      "version": "0.1.0",
+      "asset": {
+        "name": "agent2api-collector-mytool-0.1.0-wasm32-unknown-unknown.zip",
+        "target": "wasm32-unknown-unknown",
+        "url": "https://github.com/owner/agent2api-collector-mytool/releases/download/v0.1.0/agent2api-collector-mytool-0.1.0-wasm32-unknown-unknown.zip",
+        "size": 65536,
+        "sha256": "64位小写十六进制SHA256"
+      }
+    }
+  ]
+}
+```
+
+> **安全限制**：自定义源地址与包下载地址均强制要求 `https://` 公网地址，网关会自动拒绝本机及内网 IP，并对每次重定向重新校验。
+
+### 方式 3：GitHub 仓库直装或本地文件导入
+
+- **GitHub 仓库直装**：在客户端 **「插件 → 更多操作 → 从 GitHub 仓库安装插件…」**（或安装弹窗远程页签）中输入 `owner/repo` 或完整仓库链接，网关会自动读取最新 Release 中的提供商、定时任务或本机采集压缩包，并展示对应类型的权限确认窗口。
+- **本地文件导入**：
+  - 提供商插件 / 用量采集插件 `.zip` / 定时任务插件 `.zip`：在 **「插件 → 更多操作 → 从文件安装…」** 中拖入即可预览安装；
+  - 定时任务单文件 `.js`：在 **「定时任务 → 任务插件 → 导入脚本/包」** 中直接导入，或在内置可视化编辑器中在线制作与试跑。
+
+---
+
+## 四、官方参考仓库
+
+| 仓库 | 内容 |
+| --- | --- |
+| [Agent2Providers](https://github.com/ProvidersPlugin/Agent2Providers) | Agent / 客户端 WASM 提供商插件源码与 `agent2api-wasm-sdk` |
+| [Agent2WebProviders](https://github.com/ProvidersPlugin/Agent2WebProviders) | 网页端 WASM 提供商插件源码（`provider_category: "web"`） |
+| [Agent2TaskPlugins](https://github.com/ProvidersPlugin/Agent2TaskPlugins) | 定时任务类插件源码与打包脚本 |
+| [Agent2LocalCollectors](https://github.com/ProvidersPlugin/Agent2LocalCollectors) | 本机离线用量采集 WASM 插件源码与 `agent2api-collector-sdk` |
+
+---
+
+## 五、协议与分发变更记录
+
+### 2026-12（3.6.2-beta.3 之后）：`desktop.launch.v1` 扩展支持 Linux 命令行切号与远程服务器切号
+
+- **变更内容**：
+  - `wasm.json` 的 `desktop_launch.clients[]` 校验新增支持 `"platform": "linux"`（仅限 `"switch_only": true`、主目录/安装目录基准、`json_file` / `sqlite` 存储以及 `"identity": { "kind": "elf_executable" }` 或 `"json_product"`），并把 `desktop.launch.check` / `prepare` 上下文中的 `platform` 改为按所选客户端真实平台传值。
+  - 桌面端连接远程服务器时，支持按目标选择切换「本机」或「远程服务器」上的客户端（覆盖 Linux 非容器与 Windows 非后台服务环境）。
+- **生效版本**：主程序 `3.6.2-beta.3` 之后的发布版本及新增 Linux 切号声明的提供商插件（如 `agent2api-wasm-antigravity`）。
+- **兼容性与迁移**：
+  - 仅声明 Windows 客户端或未使用 `desktop.launch.v1` 的既有插件 **100% 向后兼容**，无需修改；
+  - 声明了 `"platform": "linux"` 的新版插件在旧版主程序上会被清单校验拦截，需先升级主程序再升级插件。
+
+### 2026-12（3.6.2-beta.2 之后）：新增官方 Antigravity 受控 ACP 宿主能力（`antigravity.acp.v1`）
+
+- **变更内容**：
+  - 为官方 `antigravity` 提供商新增受白名单保护的宿主能力 `antigravity.acp.v1`（及 SDK 对应模块），使 Antigravity 插件改由未修改的官方 `agy` CLI（ACP + 内置本地 MCP 工具桥 + 按账号目录隔离）完成登录、对话、模型列表、额度查询与令牌续期，不再直连 CloudCode 反代（`origins: []`），并无缝复用已有 Antigravity 账号凭据。
+  - `protocol: 1`、`abi: 1` 及通用宿主能力均无破坏性变化。
+- **生效版本**：主程序 `3.6.2-beta.2` 之后的发布版本及配套新版 Antigravity 插件（正式发版时标注确切版本）。
+- **兼容性与迁移**：
+  - 既有第三方插件与其他官方插件 **100% 向后兼容**，无需调整；第三方插件不可声明该专属能力。
+  - 更新至新版 Antigravity 插件前需先升级主程序；存量 Antigravity 账号可直接沿用，如遇旧令牌缺少 `aicode` 权限按提示重登一次即可。
+
+### 2026-12（3.6.2-beta.2 之后）：第三方分发体系全面覆盖三类插件
+
+- **变更内容**：
+  - `#agent2api-plugin` GitHub Topic 自动收录、GitHub `owner/repo` 仓库直装与自定义插件源目录同步扩展支持 **定时任务插件（`scheduled_task`，仅限 `*-task-script.zip`）** 和 **本机采集插件（`local_collector`，强制零联网与 4 项只读能力）**。
+  - 新增统一社区主目录 `community-plugins.json`（`schemaVersion: 2`）；自定义插件源同时兼容 `schemaVersion: 1` 与 `2`。
+  - 原 `community-wasm.json`（`schemaVersion: 1`）继续保留并仅返回提供商插件，确保旧版客户端升级前正常运行。
+- **生效版本**：主程序 `3.6.2-beta.2` 之后的发布版本及同步更新后的官网/管理端巡检服务。
+- **兼容性与迁移**：
+  - 既有提供商插件与 `schemaVersion: 1` 自定义插件源 **100% 向后兼容**，无需调整；
+  - 定时任务或采集器作者如需开启第三方分发，按方式 1~3 在仓库根目录补齐规范清单、发布对应 `.zip` 正式 Release 并加上 `agent2api-plugin` Topic 即可。

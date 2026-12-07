@@ -42,19 +42,40 @@ export function scopeLabels(t: ErrorTranslate): Record<CooldownScope, string> {
 export function ruleLabel(rule: ErrorRule, t: ErrorTranslate): string {
   return rule.id === rule.kind ? kindLabels(t)[rule.kind] : rule.name
 }
+export function toErrorRule(rule: ErrorRule): ErrorRule {
+  return {
+    id: rule.id,
+    name: rule.name,
+    kind: rule.kind,
+    statuses: [...rule.statuses],
+    code: rule.code,
+    provider: rule.provider,
+    model: rule.model,
+    enabled: rule.enabled,
+    action: rule.action,
+    cooldown: rule.cooldown,
+    fallbackSeconds: rule.fallbackSeconds,
+    exponential: rule.exponential,
+    fallbackCapSeconds: rule.fallbackCapSeconds,
+    scope: rule.scope,
+  }
+}
+export function matchesPluginRuleOverride(rule: ErrorRule, pluginRule: PluginErrorRule): boolean {
+  return rule.id === pluginRule.id || (rule.provider === pluginRule.provider && rule.id === pluginRule.pluginRuleId)
+}
 /** 合并用户自定义覆盖规则与插件默认规则，避免同一插件规则在界面上重复计数。 */
 export function mergeProviderRules(settings: ErrorSettings, providerRules: PluginErrorRule[] = []): ProviderRuleEntry[] {
   const consumed = new Set<number>()
   const pluginEntries: ProviderRuleEntry[] = []
   for (const pluginRule of providerRules) {
     const overrideIndex = settings.overrides.findIndex(
-      (item, index) => !consumed.has(index) && (item.id === pluginRule.id || (item.provider === pluginRule.provider && item.id === pluginRule.pluginRuleId)),
+      (item, index) => !consumed.has(index) && matchesPluginRuleOverride(item, pluginRule),
     )
     if (overrideIndex >= 0) consumed.add(overrideIndex)
     const overrideRule = overrideIndex >= 0 ? settings.overrides[overrideIndex] : undefined
     pluginEntries.push({
       id: pluginRule.id,
-      rule: overrideRule ? { ...overrideRule } : { ...pluginRule },
+      rule: toErrorRule(overrideRule ?? pluginRule),
       custom: false,
       pluginDefault: pluginRule,
       overridden: Boolean(overrideRule),
@@ -66,7 +87,7 @@ export function mergeProviderRules(settings: ErrorSettings, providerRules: Plugi
     if (!consumed.has(overrideIndex)) {
       customEntries.push({
         id: overrideRule.id,
-        rule: overrideRule,
+        rule: toErrorRule(overrideRule),
         custom: true,
         overridden: false,
         overrideIndex,

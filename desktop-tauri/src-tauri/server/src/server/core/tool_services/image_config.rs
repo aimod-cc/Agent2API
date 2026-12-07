@@ -1,7 +1,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::server::core::{account_store::AccountStore, key_scope::KeyScope, providers::{catalog, images::ImageOperation}, routing};
+use crate::server::core::{
+    account_store::AccountStore,
+    custom_providers,
+    key_scope::KeyScope,
+    models::model_id,
+    providers::{self, catalog, images::{self, ImageOperation}},
+    routing,
+};
 use crate::server::errors::GatewayError;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -55,21 +62,65 @@ pub fn target(config: &ImageConfig, operation: ImageOperation) -> Result<&ImageT
     }
 }
 
+fn available_image_models(store: &AccountStore) -> Vec<Value> {
+    let view = catalog::manage_view(store);
+    let mut models: Vec<Value> = view
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|model| {
+            model["enabled"].as_bool() == Some(true)
+                && (model["supports_image_generation"].as_bool() == Some(true)
+                    || model["supports_image_editing"].as_bool() == Some(true))
+        })
+        .map(|model| {
+            json!({
+                "id": model["id"],
+                "provider": model["provider"],
+                "provider_label": model["providerLabel"],
+                "generation": model["supports_image_generation"].as_bool() == Some(true),
+                "editing": model["supports_image_editing"].as_bool() == Some(true),
+            })
+        })
+        .collect();
+    for (provider, items) in providers::custom::catalog_providers(store) {
+        let provider_label = custom_providers::label_of(&provider).unwrap_or_else(|| provider.clone());
+        for item in items {
+            let generation = images::provider_model_supports_generation(&provider, &item);
+            let editing = images::provider_model_supports_editing(&provider, &item);
+            if !generation && !editing {
+                continue;
+            }
+            let id = model_id(&item);
+            if id.is_empty() {
+                continue;
+            }
+            models.push(json!({
+                "id": id,
+                "provider": provider,
+                "provider_label": provider_label,
+                "generation": generation,
+                "editing": editing,
+            }));
+        }
+    }
+    models
+}
+
 pub fn validate_target(store: &AccountStore, target: &ImageTarget, operation: ImageOperation) -> Result<(), GatewayError> {
     if target.provider.is_empty() || target.model.is_empty() {
         return Err(unavailable("请选择生图提供商与模型"));
     }
-    let view = catalog::manage_view(store);
     let capability = match operation {
-        ImageOperation::Generate => "supports_image_generation",
-        ImageOperation::Edit => "supports_image_editing",
+        ImageOperation::Generate => "generation",
+        ImageOperation::Edit => "editing",
     };
-    let available = view.get("models").and_then(Value::as_array).is_some_and(|models| models.iter().any(|model| {
+    let available = available_image_models(store).iter().any(|model| {
         model["provider"].as_str() == Some(&target.provider)
             && model["id"].as_str() == Some(&target.model)
-            && model["enabled"].as_bool() == Some(true)
             && model[capability].as_bool() == Some(true)
-    }));
+    });
     if !available {
         return Err(unavailable("所选图片模型已停用或不支持该能力，请检查账号、插件与模型目录"));
     }
@@ -121,12 +172,7 @@ pub fn clear() -> Result<(), GatewayError> {
 
 pub fn management_view(store: &AccountStore) -> Value {
     let config = load();
-    let view = catalog::manage_view(store);
-    let models: Vec<Value> = view.get("models").and_then(Value::as_array).into_iter().flatten()
-        .filter(|model| model["enabled"].as_bool() == Some(true)
-            && (model["supports_image_generation"].as_bool() == Some(true) || model["supports_image_editing"].as_bool() == Some(true)))
-        .map(|model| json!({ "id": model["id"], "provider": model["provider"], "provider_label": model["providerLabel"],
-            "generation": model["supports_image_generation"], "editing": model["supports_image_editing"] })).collect();
+    let models = available_image_models(store);
     let accounts: Vec<Value> = store.routing_snapshot().accounts.iter()
         .filter(|account| models.iter().any(|model| model["provider"].as_str() == Some(routing::provider_of(account))))
         .filter_map(|account| {

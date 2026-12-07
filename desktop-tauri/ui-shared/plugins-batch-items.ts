@@ -1,5 +1,5 @@
 import type { HiddenAccountProvider, PackSummary, PluginsPayload, ScriptIdentityRecord, ScriptPackage, ScriptRecommendation, StorePlugin } from './plugins'
-import { cachedPluginIconPath } from './provider-icons'
+import { cachedPluginIconPath, resolvePluginIconSrc } from './provider-icons'
 import { isRecommendationInstalled, recommendationKey, reinstallRequest, scriptPluginName, scriptRecommendations, scriptSourceLabel, scriptUpdate } from './plugins-script-display'
 import { scriptUnavailableReason } from './plugins-script-catalog'
 import type { PluginTranslate } from './plugins-store'
@@ -71,20 +71,27 @@ export function pluginBatchItems(payload: PluginsPayload | null, t: PluginTransl
     const update = updateById.get(pack.id)
     const providers = pack.providers.map(provider => provider.id)
     const supported = pack.supportState !== 'legacy_unsupported'
+    const officialUpdate = !update?.sourceKind || update.sourceKind === 'official'
+    const packSource = pack.source?.kind === 'community_wasm' ? t('Agent2API 社区')
+      : pack.source?.kind === 'custom_source' ? (pack.source.source_name || t('自定义源'))
+        : pack.source?.kind === 'github_repo' ? t('GitHub 仓库')
+          : pack.source?.kind === 'local' ? t('本地导入') : t('Agent2API 官方')
     rows.push({ key: packSelectionKey(pack.id), kind: 'pack', id: pack.id, name: store?.name || pack.name || pack.id,
-      icon: pack.icon || store?.icon, version: pack.version, latest: update?.latest, sourceLabel: t('Agent2API 社区'),
+      icon: resolvePluginIconSrc(pack.icon || store?.icon, resolveIcon), version: pack.version, latest: update?.latest, sourceLabel: packSource,
       providers, installed: true, enabled: pack.enabled, installable: false, enableable: supported && pack.entryPresent && !pack.unavailableReason && !pack.updateRequired,
-      updatable: update?.available === true && !update.error && !update.repairing && supported,
+      updatable: officialUpdate && update?.available === true && !update.error && !update.repairing && supported,
       active: activeOpIds.has(pack.id), size: update?.asset?.size, accounts: accountCount(providers), pack, store })
   }
   for (const store of payload.catalog?.plugins || []) {
-    if (store.category === 'scheduled_task') continue
+    if (store.category === 'scheduled_task' || store.category === 'local_collector') continue
     if (installedPackIds.has(store.id)) continue
     const asset = store.platforms?.find(platform => platform.target === 'wasm32-unknown-unknown')
     const providers = storeProviderIds(store)
     const installable = Boolean(store.version && asset && !store.error)
-    rows.push({ key: packSelectionKey(store.id), kind: 'pack', id: store.id, name: store.name || store.id, icon: store.icon,
-      version: store.version, sourceLabel: t('Agent2API 社区'), providers, installed: false, enabled: false,
+    const storeSource = store.sourceKind === 'community_wasm' ? t('Agent2API 社区')
+      : store.sourceKind === 'custom_source' ? (store.sourceName || t('自定义源')) : t('Agent2API 官方')
+    rows.push({ key: packSelectionKey(store.id), kind: 'pack', id: store.id, name: store.name || store.id, icon: resolvePluginIconSrc(store.icon, resolveIcon),
+      version: store.version, sourceLabel: storeSource, providers, installed: false, enabled: false,
       installable, enableable: false, updatable: false, active: activeOpIds.has(store.id), size: asset?.size,
       reason: installable ? undefined : store.reason || t('当前通道暂无可安装的版本'), accounts: accountCount(providers), store })
   }

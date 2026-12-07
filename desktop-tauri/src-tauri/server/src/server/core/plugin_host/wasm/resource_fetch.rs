@@ -1,24 +1,40 @@
-//! 公网图片下载只产出本次调用的资源，不借用账号、插件请求头或代理。
-//! DNS 结果逐跳校验并固定到连接；所有下载错误均不回显 URL、响应正文或底层错误。
+//! 公网图片下载只产出本次调用的资源，不借用账号凭据或插件请求头。
+//! 直连出口会逐跳校验并固定 DNS 解析结果；所有下载错误均不回显 URL、响应正文或底层错误。
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use agent2api_provider_protocol as proto;
 use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, LOCATION};
+use serde_json::json;
 use url::Url;
 
 use super::managed_task::OrdinaryPolicy;
+use crate::server::core::proxies::{self, resolve_account_proxy, ResolvedProxy, CLASH_MIXED_UID};
 
 pub(super) const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
 const MAX_URL_BYTES: usize = 8192;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
+const TOTAL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
+const DIRECT_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub(super) struct Image {
     pub bytes: Vec<u8>,
     pub mime: &'static str,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Egress {
+    pub account_proxy: Option<ResolvedProxy>,
+    pub direct_override: bool,
+    pub system_proxy_when_unset: bool,
+}
+
+enum AttemptError {
+    Retryable(proto::WireError),
+    Fatal(proto::WireError),
 }
 
 fn invalid(message: &str) -> proto::WireError {
@@ -60,12 +76,28 @@ fn checked_url(url: &Url) -> Result<(), proto::WireError> {
     if url.port_or_known_default() != Some(443) { return Err(forbidden()); }
     let host = url.host_str().ok_or_else(|| invalid("公共图片地址缺少主机"))?
         .trim_matches(['[', ']']).trim_end_matches('.');
-    if host.is_empty() || host.eq_ignore_ascii_case("localhost")
-        || [".localhost", ".local", ".internal", ".home.arpa"].iter().any(|suffix| host.ends_with(*suffix))
+    let lower = host.to_ascii_lowercase();
+    if lower.is_empty() || lower == "localhost"
+        || [".localhost", ".local", ".internal", ".home.arpa"].iter().any(|suffix| lower.ends_with(*suffix))
         || host.parse::<IpAddr>().is_err() && !host.contains('.') {
         return Err(forbidden());
     }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if !public_ip(ip) {
+            return Err(forbidden());
+        }
+    }
     Ok(())
+}
+
+fn is_fake_ip(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => {
+            let [a, b, _, _] = ip.octets();
+            a == 198 && matches!(b, 18 | 19)
+        }
+        IpAddr::V6(ip) => ip.to_ipv4_mapped().is_some_and(|v4| is_fake_ip(IpAddr::V4(v4))),
+    }
 }
 
 fn public_ip(address: IpAddr) -> bool {
@@ -89,116 +121,353 @@ fn public_ip(address: IpAddr) -> bool {
     }
 }
 
-async fn addresses(url: &Url) -> Result<(String, Vec<SocketAddr>), proto::WireError> {
-    checked_url(url)?;
-    let host = url.host_str().ok_or_else(|| invalid("公共图片地址缺少主机"))?
+async fn addresses(url: &Url, has_proxy_fallback: bool) -> Result<(String, Vec<SocketAddr>), AttemptError> {
+    checked_url(url).map_err(AttemptError::Fatal)?;
+    let host = url.host_str().ok_or_else(|| AttemptError::Fatal(invalid("公共图片地址缺少主机")))?
         .trim_matches(['[', ']']).to_string();
+    let is_literal = host.parse::<IpAddr>().is_ok();
     let mut addresses = if let Ok(ip) = host.parse::<IpAddr>() {
         vec![SocketAddr::new(ip, 443)]
     } else {
         tokio::net::lookup_host((host.as_str(), 443)).await
-            .map_err(|_| super::error("公共图片域名解析失败"))?.collect::<Vec<_>>()
+            .map_err(|_| {
+                let err = super::error("公共图片域名解析失败");
+                if has_proxy_fallback { AttemptError::Retryable(err) } else { AttemptError::Fatal(err) }
+            })?
+            .collect::<Vec<_>>()
     };
+    if addresses.is_empty() {
+        let err = super::error("公共图片域名解析失败");
+        return Err(if has_proxy_fallback { AttemptError::Retryable(err) } else { AttemptError::Fatal(err) });
+    }
     // 不能先过滤或截取 DNS 答案；混入任何非公网地址时整次请求均拒绝。
-    if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
-        return Err(forbidden());
+    if addresses.iter().any(|address| !public_ip(address.ip())) {
+        if !is_literal
+            && has_proxy_fallback
+            && addresses.iter().all(|address| public_ip(address.ip()) || is_fake_ip(address.ip()))
+        {
+            return Err(AttemptError::Retryable(forbidden()));
+        }
+        return Err(AttemptError::Fatal(forbidden()));
     }
     addresses.sort_unstable();
     addresses.dedup();
-    if addresses.len() > 64 { return Err(super::error("公共图片域名返回的地址过多")); }
+    if addresses.len() > 64 {
+        return Err(AttemptError::Fatal(super::error("公共图片域名返回的地址过多")));
+    }
     Ok((host, addresses))
 }
 
-fn mime(headers: &reqwest::header::HeaderMap) -> Result<&'static str, proto::WireError> {
+/// 先在响应头拦截明显的非图片文本/HTML/JSON/SVG，具体图片类型最终以真实字节魔数为准。
+fn validate_header_mime(headers: &reqwest::header::HeaderMap) -> Result<(), proto::WireError> {
     let mut values = headers.get_all(CONTENT_TYPE).iter();
     let value = values.next().and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next()).map(str::trim).unwrap_or("");
-    if values.next().is_some() { return Err(super::error("公共图片响应包含冲突的内容类型")); }
-    if value.eq_ignore_ascii_case("image/png") { Ok("image/png") }
-    else if value.eq_ignore_ascii_case("image/jpeg") { Ok("image/jpeg") }
-    else if value.eq_ignore_ascii_case("image/webp") { Ok("image/webp") }
-    else { Err(super::error("公共下载仅支持 PNG、JPEG 或 WebP 图片")) }
+    if values.next().is_some() {
+        return Err(super::error("公共图片响应包含冲突的内容类型"));
+    }
+    if value.is_empty()
+        || value.eq_ignore_ascii_case("image/png")
+        || value.eq_ignore_ascii_case("image/jpeg")
+        || value.eq_ignore_ascii_case("image/jpg")
+        || value.eq_ignore_ascii_case("image/webp")
+        || value.eq_ignore_ascii_case("application/octet-stream")
+        || value.eq_ignore_ascii_case("binary/octet-stream")
+    {
+        Ok(())
+    } else {
+        Err(super::error("公共下载仅支持 PNG、JPEG 或 WebP 图片"))
+    }
 }
 
-fn check_content(bytes: &[u8], mime: &str) -> Result<(), proto::WireError> {
-    let actual = match image::guess_format(bytes) {
-        Ok(image::ImageFormat::Png) => "image/png",
-        Ok(image::ImageFormat::Jpeg) => "image/jpeg",
-        Ok(image::ImageFormat::WebP) if bytes.get(8..12) == Some(b"WEBP") => "image/webp",
-        _ => return Err(super::error("公共下载内容不是支持的图片编码")),
+fn detect_image_mime(bytes: &[u8]) -> Result<&'static str, proto::WireError> {
+    match image::guess_format(bytes) {
+        Ok(image::ImageFormat::Png) => Ok("image/png"),
+        Ok(image::ImageFormat::Jpeg) => Ok("image/jpeg"),
+        Ok(image::ImageFormat::WebP) if bytes.get(8..12) == Some(b"WEBP".as_slice()) => Ok("image/webp"),
+        _ => Err(super::error("公共下载内容不是支持的图片编码")),
+    }
+}
+
+fn same_proxy(left: &ResolvedProxy, right: &ResolvedProxy) -> bool {
+    left.protocol == right.protocol
+        && left.host == right.host
+        && left.port == right.port
+        && left.username == right.username
+        && left.password == right.password
+        && left.non_direct == right.non_direct
+}
+
+fn push_unique_proxy(list: &mut Vec<Option<ResolvedProxy>>, candidate: Option<ResolvedProxy>) {
+    let duplicate = match &candidate {
+        None => list.iter().any(Option::is_none),
+        Some(proxy) => list.iter().flatten().any(|existing| same_proxy(existing, proxy)),
     };
-    if actual != mime { return Err(super::error("公共图片的实际编码与响应内容类型不一致")); }
-    Ok(())
+    if !duplicate {
+        list.push(candidate);
+    }
 }
 
-pub(super) async fn download(url: &str, remaining: usize, downloaded: &mut usize,
-    ordinary: OrdinaryPolicy) -> Result<Image, proto::WireError> {
+fn egress_candidates(
+    ordinary: OrdinaryPolicy,
+    egress: &Egress,
+    system_proxy: Option<ResolvedProxy>,
+    clash_proxy: Option<ResolvedProxy>,
+) -> Vec<Option<ResolvedProxy>> {
+    if ordinary.applies() || egress.direct_override {
+        return vec![None];
+    }
+    if let Some(proxy) = &egress.account_proxy {
+        return vec![Some(proxy.clone())];
+    }
+    let mut candidates = Vec::new();
+    if egress.system_proxy_when_unset {
+        if let Some(proxy) = system_proxy {
+            push_unique_proxy(&mut candidates, Some(proxy));
+        }
+        if let Some(proxy) = clash_proxy {
+            push_unique_proxy(&mut candidates, Some(proxy));
+        }
+        push_unique_proxy(&mut candidates, None);
+    } else {
+        push_unique_proxy(&mut candidates, None);
+        if let Some(proxy) = system_proxy {
+            push_unique_proxy(&mut candidates, Some(proxy));
+        }
+        if let Some(proxy) = clash_proxy {
+            push_unique_proxy(&mut candidates, Some(proxy));
+        }
+    }
+    candidates
+}
+
+fn resolve_candidates(ordinary: OrdinaryPolicy, egress: &Egress) -> Vec<Option<ResolvedProxy>> {
+    if ordinary.applies() || egress.direct_override || egress.account_proxy.is_some() {
+        return egress_candidates(ordinary, egress, None, None);
+    }
+    let system_proxy = proxies::system::upstream().ok().filter(|proxy| proxy.port.is_some());
+    let clash_proxy = resolve_account_proxy(Some(&json!({
+        "source": "clash",
+        "listenerUid": CLASH_MIXED_UID,
+    })))
+    .and_then(|resolution| resolution.resolved().cloned())
+    .filter(|proxy| proxy.port.is_some());
+    egress_candidates(ordinary, egress, system_proxy, clash_proxy)
+}
+
+pub(super) async fn download(
+    url: &str,
+    remaining: usize,
+    downloaded: &mut usize,
+    ordinary: OrdinaryPolicy,
+    egress: &Egress,
+) -> Result<Image, proto::WireError> {
     if *downloaded >= MAX_TOTAL_BYTES { return Err(limit("单次调用公共图片下载累计超过 64 MiB")); }
-    if remaining == 0 { return Err(limit("单次调用资源总量超过 96 MiB")); }
+    if remaining == 0 { return Err(limit("单次调用资源总量超过 128 MiB")); }
     reference(url)?;
     ordinary.check_public_url(url)?;
-    let url = Url::parse(url).map_err(|_| invalid("公共图片地址格式无效"))?;
+    let parsed = Url::parse(url).map_err(|_| invalid("公共图片地址格式无效"))?;
+    checked_url(&parsed)?;
+
+    let candidates = resolve_candidates(ordinary, egress);
+    let total_budget = if candidates.len() > 1 { TOTAL_DOWNLOAD_TIMEOUT } else { DOWNLOAD_TIMEOUT };
     // 不 spawn：宿主取消/关闭实例会直接 drop 此 future 和响应体；预算按已读取字节立即记账。
-    tokio::time::timeout(DOWNLOAD_TIMEOUT, request(url, remaining, downloaded, ordinary)).await
-        .map_err(|_| proto::WireError::with_code("公共图片下载超时", "timeout"))?
+    tokio::time::timeout(total_budget, async {
+        let mut last_error = None;
+        for (index, proxy) in candidates.iter().enumerate() {
+            let has_more = index + 1 < candidates.len();
+            let has_proxy_fallback = candidates[index + 1..].iter().any(Option::is_some);
+            match request_via_candidate(
+                parsed.clone(),
+                proxy.as_ref(),
+                has_more,
+                has_proxy_fallback,
+                remaining,
+                downloaded,
+                ordinary,
+            ).await {
+                Ok(image) => return Ok(image),
+                Err(AttemptError::Fatal(err)) => return Err(err),
+                Err(AttemptError::Retryable(err)) => {
+                    last_error = Some(err);
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| super::error("公共图片下载连接失败")))
+    })
+    .await
+    .map_err(|_| proto::WireError::with_code("公共图片下载超时", "timeout"))?
 }
 
-async fn request(mut url: Url, remaining: usize, downloaded: &mut usize,
-    ordinary: OrdinaryPolicy) -> Result<Image, proto::WireError> {
+async fn request_via_candidate(
+    mut url: Url,
+    proxy: Option<&ResolvedProxy>,
+    has_more: bool,
+    has_proxy_fallback: bool,
+    remaining: usize,
+    downloaded: &mut usize,
+    ordinary: OrdinaryPolicy,
+) -> Result<Image, AttemptError> {
     let _network = crate::server::core::runtime_capacity::try_acquire(
-        crate::server::core::runtime_capacity::Class::Network, "public-images")?;
+        crate::server::core::runtime_capacity::Class::Network,
+        "public-images",
+    ).map_err(AttemptError::Fatal)?;
     for redirects in 0..=MAX_REDIRECTS {
-        ordinary.check_public_url(url.as_str())?;
-        let (host, addresses) = addresses(&url).await?;
-        // 复用宿主现有 no_proxy + no_redirect + resolve_to_addrs 客户端；
-        // TLS 仍验证 URL 的原始域名，不使用插件/账号/系统代理及任何凭据头。
-        let client = crate::server::core::egress::image_download_client(None, false, &host, &addresses)
-            .map_err(|_| super::error("无法创建公共图片下载连接"))?;
-        let mut response = client.get(url.clone()).timeout(DOWNLOAD_TIMEOUT)
+        ordinary.check_public_url(url.as_str()).map_err(AttemptError::Fatal)?;
+        checked_url(&url).map_err(AttemptError::Fatal)?;
+        let client = if let Some(proxy) = proxy {
+            crate::server::core::egress::image_download_client(Some(proxy), false, "", &[])
+                .map_err(|_| AttemptError::Retryable(super::error("无法创建公共图片下载连接")))?
+        } else {
+            let (host, addresses) = addresses(&url, has_proxy_fallback).await?;
+            // 复用宿主现有 no_proxy + no_redirect + resolve_to_addrs 客户端；
+            // TLS 仍验证 URL 的原始域名，不使用插件请求头或任何凭据头。
+            crate::server::core::egress::image_download_client(None, false, &host, &addresses)
+                .map_err(|_| AttemptError::Retryable(super::error("无法创建公共图片下载连接")))?
+        };
+        let send = client.get(url.clone())
+            .timeout(DOWNLOAD_TIMEOUT)
             .header("user-agent", "Agent2API-PublicImages/1.0")
             .header("accept", "image/png, image/jpeg, image/webp")
             .header("accept-encoding", "identity")
-            .send().await.map_err(|_| super::error("公共图片下载连接失败"))?;
+            .send();
+        let mut response = if proxy.is_none() && has_more {
+            tokio::time::timeout(DIRECT_PROBE_TIMEOUT, send)
+                .await
+                .map_err(|_| AttemptError::Retryable(proto::WireError::with_code("公共图片下载超时", "timeout")))?
+                .map_err(|_| AttemptError::Retryable(super::error("公共图片下载连接失败")))?
+        } else {
+            send.await
+                .map_err(|err| {
+                    if err.is_timeout() {
+                        AttemptError::Retryable(proto::WireError::with_code("公共图片下载超时", "timeout"))
+                    } else {
+                        AttemptError::Retryable(super::error("公共图片下载连接失败"))
+                    }
+                })?
+        };
         if response.status().is_redirection() {
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-                return Err(super::error("公共图片返回了不支持的跳转状态"));
+                return Err(AttemptError::Fatal(super::error("公共图片返回了不支持的跳转状态")));
             }
-            if redirects == MAX_REDIRECTS { return Err(super::error("公共图片跳转超过 3 次限制")); }
+            if redirects == MAX_REDIRECTS {
+                return Err(AttemptError::Fatal(super::error("公共图片跳转超过 3 次限制")));
+            }
             let mut locations = response.headers().get_all(LOCATION).iter();
             let location = locations.next().and_then(|value| value.to_str().ok())
-                .ok_or_else(|| super::error("公共图片跳转缺少有效的目标地址"))?;
-            if locations.next().is_some() { return Err(super::error("公共图片跳转目标不明确")); }
-            reference(location)?;
-            url = ordinary.redirect(&url, location)?;
+                .ok_or_else(|| AttemptError::Fatal(super::error("公共图片跳转缺少有效的目标地址")))?;
+            if locations.next().is_some() {
+                return Err(AttemptError::Fatal(super::error("公共图片跳转目标不明确")));
+            }
+            reference(location).map_err(AttemptError::Fatal)?;
+            url = ordinary.redirect(&url, location).map_err(AttemptError::Fatal)?;
             continue;
         }
         // 无 Range 请求只接受完整 200 响应，不把 206 或空响应当成完整图片。
         if response.status() != reqwest::StatusCode::OK {
-            return Err(super::error(format!("公共图片下载返回 HTTP {}", response.status().as_u16())));
+            return Err(AttemptError::Fatal(super::error(format!(
+                "公共图片下载返回 HTTP {}",
+                response.status().as_u16()
+            ))));
         }
-        let mime = mime(response.headers())?;
+        validate_header_mime(response.headers()).map_err(AttemptError::Fatal)?;
         if response.headers().get_all(CONTENT_ENCODING).iter().any(|value|
             value.to_str().map_or(true, |value| !value.trim().eq_ignore_ascii_case("identity"))) {
-            return Err(super::error("公共图片响应使用了不支持的内容压缩"));
+            return Err(AttemptError::Fatal(super::error("公共图片响应使用了不支持的内容压缩")));
         }
         let budget = MAX_IMAGE_BYTES.min(remaining).min(MAX_TOTAL_BYTES.saturating_sub(*downloaded));
         if response.content_length().is_some_and(|length| length > budget as u64) {
-            return Err(limit("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 96 MiB 限制"));
+            return Err(AttemptError::Fatal(limit("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 128 MiB 限制")));
         }
         let memory = crate::server::core::runtime_capacity::MemoryBudget::new();
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| super::error("公共图片下载中断"))? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| AttemptError::Fatal(super::error("公共图片下载中断")))? {
             // 即使这片越界、之后图片无效或下载失败，也不返还已经读取的累计预算。
             *downloaded = (*downloaded).saturating_add(chunk.len());
             if *downloaded > MAX_TOTAL_BYTES || bytes.len().saturating_add(chunk.len()) > budget {
-                return Err(limit("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 96 MiB 限制"));
+                return Err(AttemptError::Fatal(limit("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 128 MiB 限制")));
             }
-            memory.grow(chunk.len())?;
+            memory.grow(chunk.len()).map_err(AttemptError::Fatal)?;
             bytes.extend_from_slice(&chunk);
         }
-        if bytes.is_empty() { return Err(super::error("公共图片内容为空")); }
-        check_content(&bytes, mime)?;
+        if bytes.is_empty() {
+            return Err(AttemptError::Fatal(super::error("公共图片内容为空")));
+        }
+        let mime = detect_image_mime(&bytes).map_err(AttemptError::Fatal)?;
         return Ok(Image { bytes, mime });
     }
-    Err(super::error("公共图片跳转超过 3 次限制"))
+    Err(AttemptError::Fatal(super::error("公共图片跳转超过 3 次限制")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::header::{HeaderMap, HeaderValue};
+
+    fn test_proxy(port: u16) -> ResolvedProxy {
+        ResolvedProxy {
+            source: "custom".into(),
+            protocol: "http".into(),
+            host: "127.0.0.1".into(),
+            port: Some(port),
+            username: String::new(),
+            password: String::new(),
+            label: "test".into(),
+            non_direct: false,
+        }
+    }
+
+    #[test]
+    fn checked_url_blocks_literal_private_and_local_hosts() {
+        for bad in [
+            "http://example.com/a.png",
+            "https://localhost/a.png",
+            "https://foo.LOCAL/a.png",
+            "https://127.0.0.1/a.png",
+            "https://192.168.1.10/a.png",
+            "https://198.18.0.5/a.png",
+            "https://[::1]/a.png",
+            "https://example.com:8443/a.png",
+        ] {
+            let parsed = Url::parse(bad).unwrap();
+            assert!(checked_url(&parsed).is_err(), "should reject {bad}");
+        }
+        let ok = Url::parse("https://aigc-output-image-hk-1326893053.cos.ap-hongkong.myqcloud.com/a.png?q-ak=1").unwrap();
+        assert!(checked_url(&ok).is_ok());
+    }
+
+    #[test]
+    fn header_and_magic_detection_accept_cos_octet_stream_and_mismatched_extension() {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+        assert!(validate_header_mime(&headers).is_ok());
+
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+        assert!(validate_header_mime(&headers).is_err());
+
+        // JPEG magic bytes even if URL ended in .png
+        assert_eq!(detect_image_mime(&[0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).unwrap(), "image/jpeg");
+        assert_eq!(detect_image_mime(b"\x89PNG\r\n\x1a\n\x00").unwrap(), "image/png");
+        assert!(detect_image_mime(b"<html>error</html>").is_err());
+    }
+
+    #[test]
+    fn egress_candidates_respect_account_override_and_fallback_order() {
+        let ordinary = OrdinaryPolicy::unguarded();
+        let explicit = Egress { account_proxy: Some(test_proxy(7890)), direct_override: false, system_proxy_when_unset: false };
+        let list = egress_candidates(ordinary, &explicit, Some(test_proxy(7891)), Some(test_proxy(7892)));
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].as_ref().unwrap().port, Some(7890));
+
+        let direct = Egress { account_proxy: None, direct_override: true, system_proxy_when_unset: true };
+        let list = egress_candidates(ordinary, &direct, Some(test_proxy(7891)), Some(test_proxy(7892)));
+        assert_eq!(list.len(), 1);
+        assert!(list[0].is_none());
+
+        let unset = Egress { account_proxy: None, direct_override: false, system_proxy_when_unset: false };
+        let list = egress_candidates(ordinary, &unset, Some(test_proxy(7891)), Some(test_proxy(7891)));
+        assert_eq!(list.len(), 2);
+        assert!(list[0].is_none());
+        assert_eq!(list[1].as_ref().unwrap().port, Some(7891));
+    }
 }

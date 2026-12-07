@@ -20,6 +20,8 @@ export type UsageWindowReading = {
   unlimited: boolean
   resetsAt: number | null
   expiresAt: number | null
+  /** 到失效时刻会消失的额度（脚本插件宿主已从 Magpie 的 runsOut 透传；缺省为 null） */
+  expiresAmount: number | null
   aside: boolean
   constrainedByModel: boolean
   modelResetsAt: number | null
@@ -58,7 +60,11 @@ function windowOrderRank(code: string): number {
     case 'daily': return 1
     case 'weekly': return 2
     case 'monthly': return 3
-    default: return 4
+    case 'mcp_daily': return 4
+    case 'mcp_weekly': return 5
+    case 'mcp_monthly': return 6
+    case 'mcp': return 7
+    default: return 8
   }
 }
 
@@ -68,6 +74,10 @@ function windowLabel(code: string): string {
     case 'weekly': return t('每周')
     case 'monthly': return t('每月')
     case 'daily': return t('每日')
+    case 'mcp_monthly': return t('MCP 每月')
+    case 'mcp_weekly': return t('MCP 每周')
+    case 'mcp_daily': return t('MCP 每日')
+    case 'mcp': return t('MCP 工具')
     default: return code.trim()
   }
 }
@@ -315,6 +325,7 @@ export function usageWindows(entry: UsageEntry, now = Date.now()): UsageWindowRe
       unlimited,
       resetsAt: validTimestamp(row.resetsAt),
       expiresAt: validTimestamp(row.expiresAt),
+      expiresAmount: usageNumberOrNull(row.expiresAmount),
       aside: row.aside === true,
       constrainedByModel,
       modelResetsAt: validTimestamp(row.modelResetsAt),
