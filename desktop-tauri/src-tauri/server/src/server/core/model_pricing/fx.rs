@@ -11,6 +11,8 @@ use crate::server::db::Db;
 use crate::server::logging;
 
 const FX_URL: &str = "https://open.er-api.com/v6/latest/USD";
+/// 主接口失败时的备用源（响应格式相同）。
+const FX_FALLBACK_URL: &str = "https://allratestoday.com/api/open/latest/USD";
 pub const FX_CACHE_KV_KEY: &str = "fxRateCache";
 pub const FX_TTL_MS: i64 = 12 * 3600 * 1000;
 const RETRY_AFTER_MS: i64 = 10 * 60 * 1000;
@@ -148,9 +150,18 @@ pub async fn refresh_live() -> Result<FxRateSnapshot, String> {
 }
 
 async fn fetch_from_network() -> Result<f64, String> {
+    match fetch_from(FX_URL).await {
+        Ok(rate) => Ok(rate),
+        Err(primary) => fetch_from(FX_FALLBACK_URL)
+            .await
+            .map_err(|fallback| format!("{primary}；备用源: {fallback}")),
+    }
+}
+
+async fn fetch_from(url: &str) -> Result<f64, String> {
     let client = egress::client_for_system_proxy();
     let response = client
-        .get(FX_URL)
+        .get(url)
         .header("Accept", "application/json")
         .header("User-Agent", "Agent2API")
         .timeout(std::time::Duration::from_secs(12))
