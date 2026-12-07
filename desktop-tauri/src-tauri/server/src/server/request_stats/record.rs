@@ -300,6 +300,12 @@ pub struct RequestEntry {
     /// `upstream_burst` / `hidden_reasoning` / `no_data`，空串 = v44 前历史记录）。
     #[serde(rename = "decodeStatus", default)]
     pub decode_status: String,
+    /// 下游请求头里的 x-request-id / cf-ray（含来源头名）。
+    #[serde(rename = "downstreamRequestId", default)]
+    pub downstream_request_id: String,
+    /// 上游响应头里的 x-request-id / cf-ray；展示时优先于下游。
+    #[serde(rename = "upstreamRequestId", default)]
+    pub upstream_request_id: String,
 }
 
 pub(crate) const ORIGIN_GATEWAY: &str = "gateway";
@@ -561,6 +567,10 @@ pub struct NewRequestEntry {
     pub decode_ms: Option<i64>,
     /// 测速判定状态或不可测原因。
     pub decode_status: String,
+    /// 下游请求头里的 x-request-id / cf-ray（含来源头名）。
+    pub downstream_request_id: String,
+    /// 上游响应头里的 x-request-id / cf-ray（含来源头名）。
+    pub upstream_request_id: String,
 }
 
 /// 把模型名截到 `MAX_MODEL_CHARS` 个字符以内（没超限零拷贝借用）。
@@ -628,6 +638,8 @@ impl NewRequestEntry {
             decode_tokens: None,
             decode_ms: None,
             decode_status: String::new(),
+            downstream_request_id: String::new(),
+            upstream_request_id: String::new(),
         }
     }
 
@@ -720,6 +732,9 @@ impl NewRequestEntry {
             // 两个等级列同一口径：trim 后透传，空串 = 没有等级
             client_reasoning: self.client_reasoning.trim().to_string(),
             upstream_reasoning: self.upstream_reasoning.trim().to_string(),
+            // 请求 id 同一口径：trim 后透传，空串 = 旧行或没采到
+            downstream_request_id: self.downstream_request_id.trim().to_string(),
+            upstream_request_id: self.upstream_request_id.trim().to_string(),
             // 决策快照：非 2xx 保留全量，2xx 落精简摘要（保留全部会话、并发、改写与路由组摘要字段）
             route: stored_route(self.route, route_failed),
             // ── 两个明细字段的归一（本次改造）───────────────────────
@@ -1352,6 +1367,8 @@ pub(super) struct RequestListRow {
     pub decode_tokens: Option<i64>,
     pub decode_ms: Option<i64>,
     pub decode_status: String,
+    pub downstream_request_id: String,
+    pub upstream_request_id: String,
 }
 
 #[cfg(test)]

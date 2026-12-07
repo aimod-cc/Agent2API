@@ -30,6 +30,7 @@ export type RequestEntry = {
   id?: string; ts?: number; status?: number; error?: string | null
   provider?: string; providerLabel?: string; accountId?: string; accountName?: string
   model?: string; clientModel?: string; upstreamModel?: string
+  downstreamRequestId?: string; upstreamRequestId?: string
   clientReasoning?: string; upstreamReasoning?: string
   clientProtocol?: string; upstreamProtocol?: string
   durationMs?: number; firstResponseMs?: number | null
@@ -529,6 +530,21 @@ export function RequestCell({
             <span className='req-acct req-sub-indent is-empty'
               title={t('请求在任何账号接手之前就失败了')}>—</span>
           )}
+        </span>
+      )
+    }
+
+    case 'id': {
+      const upstream = String(entry.upstreamRequestId ?? '').trim()
+      const downstream = String(entry.downstreamRequestId ?? '').trim()
+      const shorten = (value: string) => value.length > 22 ? `${value.slice(0, 22)}…` : value
+      if (!upstream && !downstream) {
+        return <span key={key} className={`${className} font-mono text-[11px]`}>—</span>
+      }
+      return (
+        <span key={key} className={`${className} flex flex-col gap-0.5 font-mono text-[10.5px]`}>
+          {upstream ? <span title={`${t('上游 Request ID')} ${upstream}`}>⬆ {shorten(upstream)}</span> : null}
+          {downstream ? <span className='text-muted-foreground' title={`${t('下游 Request ID')} ${downstream}`}>⬇ {shorten(downstream)}</span> : null}
         </span>
       )
     }

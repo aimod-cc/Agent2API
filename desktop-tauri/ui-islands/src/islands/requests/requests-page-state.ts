@@ -95,6 +95,7 @@ export const COLUMNS: Column[] = [
   { key: 'source', label: t('来源'), desc: t('客户端软件、API Key 或本机直连'), sel: '.req-source', track: 'minmax(92px, 0.78fr)', align: 'left' },
   { key: 'target', label: t('提供商 / 账号'), desc: t('命中提供商与账号'), sel: '.req-target', track: 'minmax(110px, 0.94fr)', align: 'left' },
   { key: 'model', label: t('模型'), desc: t('实际转发模型与原请求映射'), sel: '.req-model', track: 'minmax(132px, 1.2fr)', align: 'left' },
+  { key: 'id', label: t('请求 ID'), desc: t('上下游 Request ID，上游优先'), sel: '.req-id', track: '120px', align: 'left' },
   { key: 'protocol', label: t('协议'), desc: t('请求协议与协议转换'), sel: '.req-protocol', track: 'minmax(138px, 1.32fr)', align: 'left' },
   { key: 'dur', label: t('耗时'), desc: t('总耗时与首字响应'), sel: '.req-dur', track: '84px', align: 'right', legacyAlign: 'center' },
   { key: 'speed', label: t('速度 / 方式'), desc: t('流式 / 非流式方式与吐字速度'), sel: '.req-speed', track: '86px', align: 'right', legacyAlign: 'center' },

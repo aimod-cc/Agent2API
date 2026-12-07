@@ -148,6 +148,7 @@
         { key: 'source', sel: '.req-source', track: 'minmax(92px, 0.78fr)' },
         { key: 'target', sel: '.req-target', track: 'minmax(110px, 0.94fr)' },
         { key: 'model', sel: '.req-model', track: 'minmax(132px, 1.2fr)' },
+        { key: 'id', sel: '.req-id', track: '120px' },
         { key: 'protocol', sel: '.req-protocol', track: 'minmax(138px, 1.32fr)' },
         { key: 'dur', sel: '.req-dur', track: '84px' },
         { key: 'speed', sel: '.req-speed', track: '86px' },

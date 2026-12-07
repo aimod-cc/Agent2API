@@ -39,6 +39,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use crate::server::api;
+use crate::server::core::upstream::usage::scope_downstream_request_id_from_headers;
 use crate::server::errors;
 use crate::server::logging;
 use crate::server::ServerState;
@@ -1140,6 +1141,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // CORS 与 body 限制必须在最外层：404 与错误响应也要带 CORS 头
         .layer(middleware::from_fn(cors))
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_SIZE))
+        .layer(middleware::from_fn(capture_inbound_request_id))
         .with_state(state)
 }
 
@@ -1280,6 +1282,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         // （count_tokens、工具端点）在各自的路由上挂了明确上限，同一条规则让
         // 它们压得过这里的 disable。
         .layer(axum::extract::DefaultBodyLimit::disable())
+        .layer(middleware::from_fn(capture_inbound_request_id))
 }
 
 /// 未匹配路由：文案照抄 Node 版 `Not found: <METHOD> <path>`。
@@ -1368,6 +1371,11 @@ async fn cors_gateway(request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     cors(request, next).await
+}
+
+async fn capture_inbound_request_id(request: Request, next: Next) -> Response {
+    let headers = request.headers().clone();
+    scope_downstream_request_id_from_headers(&headers, next.run(request)).await
 }
 
 /// 未登录打开面板首页时，先送去登录页（`None` = 照常出静态文件）。

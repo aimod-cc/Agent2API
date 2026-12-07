@@ -40,6 +40,7 @@
 //! 所以所有方法都吞掉异常、不 panic —— 统计少记一条是可接受的，把用户请求
 //! 搞坏不可接受（release 是 panic=abort，一次 panic 会带走整个桌面应用）。
 
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Map, Value};
@@ -221,6 +222,44 @@ impl LogPhase {
     }
 }
 
+/// 常见上游/下游请求追踪头，按优先级取第一个非空值，并保留头名。
+pub(crate) fn request_id_from(headers: &axum::http::HeaderMap) -> String {
+    const NAMES: [&str; 6] = [
+        "x-request-id",
+        "request-id",
+        "x-amzn-requestid",
+        "x-correlation-id",
+        "cf-ray",
+        "x-trace-id",
+    ];
+    for name in NAMES {
+        if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return format!("{name}: {value}");
+            }
+        }
+    }
+    String::new()
+}
+
+tokio::task_local! {
+    static DOWNSTREAM_REQUEST_ID: String;
+}
+
+pub(crate) async fn scope_downstream_request_id_from_headers<F: Future>(
+    headers: &axum::http::HeaderMap,
+    work: F,
+) -> F::Output {
+    DOWNSTREAM_REQUEST_ID.scope(request_id_from(headers), work).await
+}
+
+fn current_downstream_request_id() -> String {
+    DOWNSTREAM_REQUEST_ID
+        .try_with(|value| value.clone())
+        .unwrap_or_default()
+}
+
 /// 记账点要的最终快照（一次性读走，避免读字段时逐次加锁）
 #[derive(Clone, Debug, Default)]
 pub struct TelemetrySnapshot {
@@ -271,6 +310,10 @@ pub struct TelemetrySnapshot {
     pub upstream_reasoning: String,
     /// 实际发给上游的协议（空串 = 尚未选定上游或转发前已失败）。
     pub upstream_protocol: String,
+    /// 下游（客户端 → 网关）带来的 x-request-id / cf-ray（含来源头名）。
+    pub downstream_request_id: String,
+    /// 上游响应头里的 x-request-id / cf-ray（含来源头名；有值时优先于下游）。
+    pub upstream_request_id: String,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
     pub total_tokens: i64,
@@ -586,8 +629,10 @@ impl RequestTelemetry {
     }
 
     fn with_replay_guard(replay_guard: Arc<super::replay_guard::ReplayGuard>) -> Self {
+        let mut snapshot = TelemetrySnapshot::default();
+        snapshot.downstream_request_id = current_downstream_request_id();
         Self {
-            inner: Mutex::new(TelemetrySnapshot::default()),
+            inner: Mutex::new(snapshot),
             replay_guard,
             model_key: None,
             prompt_request: Mutex::new(None),
@@ -1112,6 +1157,23 @@ impl RequestTelemetry {
         self.flush_live(&guard);
     }
 
+    /// 从入站请求头记录 x-request-id / cf-ray（首次为准）。
+    pub fn note_downstream_request_id(&self, headers: &axum::http::HeaderMap) {
+        let value = request_id_from(headers);
+        if value.is_empty() {
+            return;
+        }
+        let mut guard = self.lock();
+        if guard.downstream_request_id.is_empty() {
+            guard.downstream_request_id = value;
+        }
+    }
+
+    /// 从上游响应头记录 x-request-id / cf-ray（覆盖式，最后一次为准）。
+    pub fn note_upstream_request_id(&self, headers: &axum::http::HeaderMap) {
+        self.lock().upstream_request_id = request_id_from(headers);
+    }
+
     /// 记录「这一次尝试实际发给上游的模型名」（覆盖式，最后一次为准）。
     ///
     /// 与 `note_attempt` 的 provider 同一口径：429 换家后，最终值是最后一次
@@ -1572,5 +1634,41 @@ mod body_bytes_observation {
         // 负数只可能来自手改的库：夹成 0，展示层不为一位数写分支
         telemetry.note_attempt_body_bytes(-5);
         assert_eq!(Some(0), telemetry.snapshot().attempts_detail[1].body_bytes);
+    }
+}
+
+#[cfg(test)]
+mod request_ids {
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &str)]) -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                axum::http::HeaderName::from_static(name),
+                axum::http::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[tokio::test]
+    async fn downstream_request_id_reaches_early_failure_telemetry() {
+        let inbound = headers(&[("x-request-id", "req-down")]);
+        let scoped = scope_downstream_request_id_from_headers(&inbound, async {
+            RequestTelemetry::new().snapshot().downstream_request_id
+        })
+        .await;
+        assert_eq!("x-request-id: req-down", scoped);
+        assert_eq!("", RequestTelemetry::new().snapshot().downstream_request_id);
+    }
+
+    #[tokio::test]
+    async fn upstream_request_id_is_replaced_including_empty() {
+        let telemetry = RequestTelemetry::new();
+        telemetry.note_upstream_request_id(&headers(&[("cf-ray", "ray-1")]));
+        assert_eq!("cf-ray: ray-1", telemetry.snapshot().upstream_request_id);
+        telemetry.note_upstream_request_id(&axum::http::HeaderMap::new());
+        assert_eq!("", telemetry.snapshot().upstream_request_id);
     }
 }
