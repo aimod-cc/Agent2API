@@ -18,6 +18,7 @@
 
 import * as React from 'react'
 import {
+  Button,
   Input,
   Select,
   SelectContent,
@@ -31,6 +32,7 @@ import {
 } from '@ui'
 import { t } from '../i18n'
 import { type AccountRecord } from './accounts-shared'
+import { UsageScheduleDialog } from './settings-usage-schedule'
 import {
   usageQueryOf, normalizeUsageScheduleMode, USAGE_QUERY_MAX_SECONDS, USAGE_QUERY_MIN_SECONDS,
   USAGE_QUERY_MAX_RETRIES, USAGE_QUERY_MAX_TIMEOUT, USAGE_QUERY_DEFAULT_TIMEOUT,
@@ -137,7 +139,9 @@ export function UsageSettingsSection({
   onChange: (next: UsageDraft) => void
   idPrefix?: string
 }) {
+  const [globalScheduleOpen, setGlobalScheduleOpen] = React.useState(false)
   const patch = (next: Partial<UsageDraft>): void => onChange({ ...draft, ...next })
+  const scheduleMode = normalizeUsageScheduleMode(draft.scheduleMode)
   return (
     <>
       <Field orientation='horizontal' className='field-row mt-2.5 acct-usage-toggle'>
@@ -171,12 +175,12 @@ export function UsageSettingsSection({
           <Field orientation='horizontal' className='field-row mt-2.5 acct-usage-interval'>
             <FieldLabel htmlFor={`${idPrefix}-schedule-mode`}>{t('调度模式')}</FieldLabel>
             <Select
-              value={normalizeUsageScheduleMode(draft.scheduleMode)}
+              value={scheduleMode}
               onValueChange={value => patch({ scheduleMode: normalizeUsageScheduleMode(value) })}
             >
               <SelectTrigger id={`${idPrefix}-schedule-mode`} className='w-[196px]' aria-label={t('调度模式')}>
                 <SelectValue>
-                  {normalizeUsageScheduleMode(draft.scheduleMode) === 'fixed'
+                  {scheduleMode === 'fixed'
                     ? t('严格按固定间隔')
                     : t('遵循全局调度策略（默认）')}
                 </SelectValue>
@@ -186,8 +190,19 @@ export function UsageSettingsSection({
                 <SelectItem value='fixed'>{t('严格按固定间隔')}</SelectItem>
               </SelectContent>
             </Select>
+            {scheduleMode === 'global' ? (
+              <Button
+                type='button'
+                variant='link'
+                size='xs'
+                className='px-1'
+                onClick={() => setGlobalScheduleOpen(true)}
+              >
+                {t('调整全局策略')}
+              </Button>
+            ) : null}
             <span className='detail'>
-              {normalizeUsageScheduleMode(draft.scheduleMode) === 'fixed'
+              {scheduleMode === 'fixed'
                 ? t('跳过全局调用补查、空闲/禁用降频与同出口错峰，严格按上方间隔定时刷新。')
                 : t('遵循「设置 → 网关 → 余额自动查询调度」中的活跃补查、空闲降频、禁用账号与同出口错峰策略。')}
             </span>
@@ -210,6 +225,7 @@ export function UsageSettingsSection({
           {t('只重试临时故障；次数与整轮时间上限任一用尽即停止，凭证错误不重试。')}
         </span>
       </Field>
+      <UsageScheduleDialog open={globalScheduleOpen} onOpenChange={setGlobalScheduleOpen} nested />
     </>
   )
 }

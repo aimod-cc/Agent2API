@@ -1185,6 +1185,7 @@
   "读数里没有套餐清单（免费账号、或套餐的上游状态还没刷新；可点右上角「查询余额」重读）": "A leitura não contém a lista de planos (conta gratuita, ou o estado do plano no upstream ainda não foi atualizado; clique em \"Consultar saldo\" no canto superior direito para reler)",
   "读数里没有额度桶，这里按套餐权益里的已用 / 总量显示（上游给的数）": "A leitura não tem balde de cota; isto mostra o usado / total da concessão do plano (os números do upstream)",
   "调度模式": "Modo de agendamento",
+  "调整全局策略": "Configurar política global",
   "调整到全局队列第一位": "Mover para o início da fila global",
   "调整提供商顺序": "Reordenar provedores",
   "调整账号地区或代理后可重试": "Tente novamente após ajustar a região da conta ou o proxy",

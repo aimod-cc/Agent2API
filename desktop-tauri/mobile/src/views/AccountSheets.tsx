@@ -580,9 +580,28 @@ export function AccountDetailSheet({
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)', fontWeight: 600 }}>
-                {t('调度模式')}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)', fontWeight: 600 }}>
+                  {t('调度模式')}
+                </span>
+                {usageScheduleMode === 'global' ? (
+                  <button
+                    type='button'
+                    onClick={() => store.openSheet({ kind: 'usage-schedule' })}
+                    style={{
+                      border: 0,
+                      background: 'transparent',
+                      padding: 0,
+                      fontSize: 12,
+                      fontWeight: 500,
+                      color: 'var(--fc-primary)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {t('调整全局策略')}
+                  </button>
+                ) : null}
+              </div>
               <SegmentedControl
                 inCard
                 options={[

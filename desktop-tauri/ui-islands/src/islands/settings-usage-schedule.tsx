@@ -868,13 +868,15 @@ export function UsageSchedulePanel({ active }: { active: boolean }) {
   )
 }
 
-/** 账号页顶栏「查询调度」快捷弹窗 */
+/** 余额自动查询调度快捷弹窗（供账号查询设置内快捷打开） */
 export function UsageScheduleDialog({
   open,
   onOpenChange,
+  nested = false,
 }: {
   open: boolean
   onOpenChange: (next: boolean) => void
+  nested?: boolean
 }) {
   const snap = useUsageScheduleStore()
 
@@ -887,12 +889,14 @@ export function UsageScheduleDialog({
 
   return (
     <Dialog open={open} onOpenChange={next => { if (!snap.saving) onOpenChange(next) }}>
-      <DialogContent className='max-w-[600px]'>
+      <DialogContent className='max-w-[600px]' overlayForceRender={nested}>
         <DialogHeader>
-          <DialogTitle>{t('余额自动查询调度')}</DialogTitle>
-          <DialogDescription>
-            {t('与「设置 → 网关 → 余额自动查询调度」实时同步，切换模式或禁用策略后立即生效。')}
-          </DialogDescription>
+          <div className='min-w-0 flex-1'>
+            <DialogTitle>{t('余额自动查询调度')}</DialogTitle>
+            <DialogDescription className='mt-0.5 text-[12px] leading-relaxed text-subtle'>
+              {t('与「设置 → 网关 → 余额自动查询调度」实时同步，切换模式或禁用策略后立即生效。')}
+            </DialogDescription>
+          </div>
         </DialogHeader>
         <DialogBody>
           {snap.status === 'loading' || snap.status === 'idle' ? (
