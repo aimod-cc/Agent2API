@@ -1,11 +1,16 @@
 //! 社区发现（#agent2api-plugin）与用户自定义源目录拉取、缓存、GitHub 单仓库探测和更新检查。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use base64::Engine;
+use futures::{stream, StreamExt};
 use serde_json::{json, Value};
 
 use crate::server::core::{
-    plugin_host::{install::PackInstallSource, packages::MAX_PACK_BYTES, settings, wasm, PackSupportState, PackSummary},
+    plugin_host::{
+        icon_store, install::PackInstallSource, packages::MAX_PACK_BYTES, settings, wasm,
+        PackSupportState, PackSummary,
+    },
     task_plugins::types as task_types,
     task_state::{self, Claim, ManualBackoff},
     update::{compare_versions, website},
@@ -21,6 +26,9 @@ const CATALOG_INTERVAL_MS: i64 = 30 * 60_000;
 const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CATALOG_PLUGINS: usize = 200;
 const MAX_TASK_ZIP_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ICON_BYTES: usize = 1024 * 1024;
+const ICON_TIMEOUT_MS: u64 = 15_000;
+const ICON_FETCH_CONCURRENCY: usize = 6;
 
 pub(super) fn custom_source_key(id: &str) -> String {
     format!("pluginCustomSource:{id}")
@@ -63,6 +71,142 @@ fn parse_catalog_document(
         .filter_map(|item| normalize_plugin_item(item, source_kind, source_id, source_name, channels))
         .collect();
     Ok((enabled, plugins))
+}
+
+fn detect_icon_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("image/png");
+    }
+    if bytes.starts_with(b"\xff\xd8\xff") {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        return Some("image/webp");
+    }
+    let mut text = std::str::from_utf8(bytes)
+        .ok()?
+        .trim_start_matches('\u{feff}')
+        .trim_start();
+    if text.contains('\0') {
+        return None;
+    }
+    if text.starts_with("<?xml") {
+        text = text.split_once("?>")?.1.trim_start();
+    }
+    while text.starts_with("<!--") {
+        text = text.split_once("-->")?.1.trim_start();
+    }
+    let is_svg = text
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("<svg"))
+        && text
+            .as_bytes()
+            .get(4)
+            .is_some_and(|byte| byte.is_ascii_whitespace() || matches!(byte, b'>' | b'/'));
+    is_svg.then_some("image/svg+xml")
+}
+
+fn encode_icon_data_uri(bytes: Vec<u8>) -> Option<String> {
+    let mime = detect_icon_mime(&bytes)?;
+    let (mime, bytes) = icon_store::shrink_raster_icon(mime, bytes);
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
+fn collect_icon_fetch_urls(plugins: &mut [Value], previous: Option<&Value>) -> Vec<String> {
+    let prev_by_id: HashMap<&str, (&str, &str)> = previous
+        .and_then(|value| value.get("plugins"))
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(Value::as_str)?;
+                    let source = item.get("iconSource").and_then(Value::as_str)?;
+                    let icon = item
+                        .get("icon")
+                        .and_then(Value::as_str)
+                        .filter(|raw| raw.starts_with("data:image/"))?;
+                    Some((id, (source, icon)))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut seen = HashSet::new();
+    let mut to_fetch = Vec::new();
+    for plugin in plugins.iter_mut() {
+        let Some(source) = plugin
+            .get("iconSource")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            plugin["icon"] = Value::Null;
+            continue;
+        };
+        let reused = plugin
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| prev_by_id.get(id))
+            .filter(|(prev_source, _)| *prev_source == source.as_str())
+            .map(|(_, prev_icon)| icon_store::shrink_data_uri(prev_icon));
+        if let Some(cached_icon) = reused {
+            plugin["icon"] = Value::String(cached_icon);
+        } else {
+            plugin["icon"] = Value::Null;
+            if seen.insert(source.clone()) {
+                to_fetch.push(source);
+            }
+        }
+    }
+    to_fetch
+}
+
+async fn fetch_third_party_icon(url: &str, is_community: bool) -> Option<String> {
+    let bytes = if is_community {
+        website::fetch_bytes(url, MAX_ICON_BYTES).await.ok()?
+    } else {
+        net::fetch_public_bytes(url, "image/*", MAX_ICON_BYTES, ICON_TIMEOUT_MS)
+            .await
+            .ok()?
+            .0
+    };
+    encode_icon_data_uri(bytes)
+}
+
+async fn hydrate_plugin_icons(plugins: &mut [Value], previous: Option<&Value>, is_community: bool) {
+    let urls = collect_icon_fetch_urls(plugins, previous);
+    if urls.is_empty() {
+        return;
+    }
+    let mut fetched = stream::iter(urls.into_iter().map(|url| async move {
+        let icon = fetch_third_party_icon(&url, is_community).await;
+        (url, icon)
+    }))
+    .buffer_unordered(ICON_FETCH_CONCURRENCY);
+
+    let mut icons_by_url = HashMap::new();
+    while let Some((url, icon)) = fetched.next().await {
+        if let Some(data_uri) = icon {
+            icons_by_url.insert(url, data_uri);
+        }
+    }
+
+    for plugin in plugins.iter_mut() {
+        if plugin.get("icon").and_then(Value::as_str).is_some() {
+            continue;
+        }
+        if let Some(source) = plugin.get("iconSource").and_then(Value::as_str) {
+            if let Some(data_uri) = icons_by_url.get(source) {
+                plugin["icon"] = Value::String(data_uri.clone());
+            }
+        }
+    }
 }
 
 pub fn community_snapshot_with_states(states: &HashMap<String, task_state::TaskState>) -> Value {
@@ -170,7 +314,9 @@ pub async fn refresh_community_wasm(manual: bool) -> Result<Value, String> {
     match fetched {
         Ok(resp) if resp.status.is_success() => {
             match parse_catalog_document(&resp.value, "community_wasm", None, Some("Agent2API 社区")) {
-                Ok((enabled, plugins)) => {
+                Ok((enabled, mut plugins)) => {
+                    let prev = task_state::read(COMMUNITY_KEY).ok().and_then(|item| item.value);
+                    hydrate_plugin_icons(&mut plugins, prev.as_ref(), true).await;
                     let stored = json!({ "enabled": enabled, "plugins": plugins, "updatedAt": logging::now_ms() });
                     let _ = guard.finish(true, "社区插件目录已刷新".to_string(), Some(stored), 0, CATALOG_INTERVAL_MS);
                     Ok(community_snapshot())
@@ -213,7 +359,9 @@ pub async fn refresh_custom_source(source: &CustomPluginSource, manual: bool) ->
     };
     match net::fetch_public_json(&source.url, MAX_CATALOG_BYTES, 25_000).await {
         Ok(doc) => match parse_catalog_document(&doc, "custom_source", Some(&source.id), Some(&source.name)) {
-            Ok((_enabled, plugins)) => {
+            Ok((_enabled, mut plugins)) => {
+                let prev = task_state::read(&key).ok().and_then(|item| item.value);
+                hydrate_plugin_icons(&mut plugins, prev.as_ref(), false).await;
                 let stored = json!({ "plugins": plugins, "updatedAt": logging::now_ms() });
                 let _ = guard.finish(true, "自定义插件源已刷新".to_string(), Some(stored), 0, CATALOG_INTERVAL_MS);
                 Ok(custom_source_snapshot(&source.id).unwrap_or(Value::Null))
@@ -492,4 +640,142 @@ fn build_update_entry(
         "sourceId": source_id,
         "repository": repository,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_icon_mime_validates_supported_image_formats() {
+        assert_eq!(
+            detect_icon_mime(b"\x89PNG\r\n\x1a\nrest"),
+            Some("image/png")
+        );
+        assert_eq!(detect_icon_mime(b"\xff\xd8\xff\xe0rest"), Some("image/jpeg"));
+        assert_eq!(
+            detect_icon_mime(b"RIFF\x12\x00\x00\x00WEBPVP8 "),
+            Some("image/webp")
+        );
+        assert_eq!(
+            detect_icon_mime(b"\xef\xbb\xbf<?xml version=\"1.0\"?><!-- note --><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"),
+            Some("image/svg+xml")
+        );
+        assert_eq!(detect_icon_mime(b"<SVG viewBox=\"0 0 16 16\"/>"), Some("image/svg+xml"));
+        assert_eq!(detect_icon_mime(b"<html>not an icon</html>"), None);
+        assert_eq!(detect_icon_mime(b"<svg>\0</svg>"), None);
+        assert_eq!(detect_icon_mime(b""), None);
+    }
+
+    #[test]
+    fn encode_icon_data_uri_registers_into_pack_icon_store() {
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"></svg>".to_vec();
+        let data_uri = encode_icon_data_uri(svg).expect("svg should encode");
+        assert!(data_uri.starts_with("data:image/svg+xml;base64,"));
+        let cached_url = icon_store::url_from_data_uri(&data_uri).expect("icon_store should accept encoded svg");
+        assert!(cached_url.starts_with("/plugins/pack-icons/"));
+        assert!(cached_url.ends_with(".svg"));
+    }
+
+    #[test]
+    fn collect_icon_fetch_urls_reuses_cached_data_uri_and_refetches_stale_or_legacy() {
+        let cached_svg = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=";
+        let prev = json!({
+            "plugins": [
+                {
+                    "id": "cached-ok",
+                    "iconSource": "https://cdn.agent2api.dev/agent2api/community-icons/aaa.svg",
+                    "icon": cached_svg,
+                },
+                {
+                    "id": "changed-source",
+                    "iconSource": "https://cdn.agent2api.dev/agent2api/community-icons/old.svg",
+                    "icon": cached_svg,
+                },
+                {
+                    "id": "legacy-raw-url",
+                    "iconSource": "https://cdn.agent2api.dev/agent2api/community-icons/legacy.svg",
+                    "icon": "https://cdn.agent2api.dev/agent2api/community-icons/legacy.svg",
+                }
+            ]
+        });
+        let mut plugins = vec![
+            json!({
+                "id": "cached-ok",
+                "icon": Value::Null,
+                "iconSource": "https://cdn.agent2api.dev/agent2api/community-icons/aaa.svg",
+            }),
+            json!({
+                "id": "changed-source",
+                "icon": Value::Null,
+                "iconSource": "https://cdn.agent2api.dev/agent2api/community-icons/new.svg",
+            }),
+            json!({
+                "id": "legacy-raw-url",
+                "icon": Value::Null,
+                "iconSource": "https://cdn.agent2api.dev/agent2api/community-icons/legacy.svg",
+            }),
+            json!({
+                "id": "duplicate-url",
+                "icon": Value::Null,
+                "iconSource": "https://cdn.agent2api.dev/agent2api/community-icons/new.svg",
+            }),
+            json!({
+                "id": "no-icon",
+                "icon": Value::Null,
+                "iconSource": Value::Null,
+            }),
+        ];
+
+        let urls = collect_icon_fetch_urls(&mut plugins, Some(&prev));
+        assert_eq!(plugins[0]["icon"].as_str(), Some(cached_svg));
+        assert!(plugins[1]["icon"].is_null());
+        assert!(plugins[2]["icon"].is_null());
+        assert!(plugins[3]["icon"].is_null());
+        assert!(plugins[4]["icon"].is_null());
+        assert_eq!(
+            urls,
+            vec![
+                "https://cdn.agent2api.dev/agent2api/community-icons/new.svg".to_string(),
+                "https://cdn.agent2api.dev/agent2api/community-icons/legacy.svg".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn normalize_stores_icon_url_in_icon_source_only() {
+        let item = json!({
+            "id": "scnet-agent2api",
+            "name": "SCNet",
+            "description": "demo",
+            "category": "agent",
+            "protocol": 1,
+            "abi": 1,
+            "providers": [{ "id": "scnet", "label": "SCNet" }],
+            "origins": ["https://www.scnet.cn"],
+            "requires": ["http.v1"],
+            "icon": "https://cdn.agent2api.dev/agent2api/community-icons/scnet.svg",
+            "version": "0.1.0",
+            "tag": "v0.1.0",
+            "asset": {
+                "name": "scnet-agent2api-0.1.0-wasm32-unknown-unknown.zip",
+                "target": "wasm32-unknown-unknown",
+                "url": "https://agent2api.dev/api/plugins/community-plugins/download?repo=u%2Fscnet&tag=v0.1.0&asset=scnet-agent2api-0.1.0-wasm32-unknown-unknown.zip",
+                "size": 1024
+            }
+        });
+        let normalized = normalize_plugin_item(
+            &item,
+            "community_wasm",
+            None,
+            Some("Agent2API 社区"),
+            crate::server::config::UpdateChannels { stable: true, beta: false },
+        )
+        .expect("should normalize");
+        assert!(normalized["icon"].is_null());
+        assert_eq!(
+            normalized["iconSource"].as_str(),
+            Some("https://cdn.agent2api.dev/agent2api/community-icons/scnet.svg")
+        );
+    }
 }
