@@ -1,7 +1,19 @@
 import * as React from 'react'
-import { Button, Card, CardContent, CardHeader } from '@ui'
+import {
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemTitle,
+} from '@ui'
 import { t } from '../i18n'
 import { openExternal } from './settings-model'
+import { ExternalLinkIcon } from './update-card-view'
 
 /**
  * 三个反馈入口，指向仓库里预设好模板的 GitHub issue 表单。
@@ -30,28 +42,33 @@ const FEEDBACK_LINKS = [
 
 export function FeedbackCard() {
   return (
-    <Card render={<section />} id='settings-feedback-card' className='panel'>
-      <CardHeader className='panel-head'>
-        <h2>{t('反馈与需求')}</h2>
+    <Card render={<section />} id='settings-feedback-card'>
+      <CardHeader>
+        <CardTitle>{t('反馈与需求')}</CardTitle>
       </CardHeader>
-      <CardContent className='panel-body'>
-        <div className='hint'>
+      <CardContent className='flex flex-col gap-3'>
+        <p className='m-0 text-[12px] leading-relaxed text-muted-foreground'>
           {t('点下面的入口会用系统默认浏览器打开 GitHub 的对应表单（需要 GitHub 账号，模板已预设好，填完直接提交即可）。')}
-        </div>
-        <div className='mt-3 flex flex-col gap-2'>
+        </p>
+        <div className='flex flex-col gap-2'>
           {FEEDBACK_LINKS.map(item => (
-            <div
+            <Item
               key={item.url}
-              className='flex items-center justify-between gap-3 rounded-md border border-hairline bg-surface-2 px-3 py-2.5'
+              variant='outline'
+              size='sm'
+              className='bg-surface-inset/60 px-3.5 py-2.5'
             >
-              <div className='min-w-0'>
-                <div className='text-[12.5px] text-foreground'>{item.title}</div>
-                <div className='mt-0.5 text-[12px] text-subtle'>{item.desc}</div>
-              </div>
-              <Button variant='outline' size='sm' onClick={() => void openExternal(item.url)}>
-                {item.cta}
-              </Button>
-            </div>
+              <ItemContent>
+                <ItemTitle className='text-[13px] font-medium'>{item.title}</ItemTitle>
+                <ItemDescription>{item.desc}</ItemDescription>
+              </ItemContent>
+              <ItemActions>
+                <Button variant='outline' size='sm' onClick={() => void openExternal(item.url)}>
+                  {item.cta}
+                  <ExternalLinkIcon />
+                </Button>
+              </ItemActions>
+            </Item>
           ))}
         </div>
       </CardContent>

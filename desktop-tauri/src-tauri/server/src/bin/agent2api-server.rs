@@ -149,6 +149,11 @@ fn main() -> ExitCode {
     }) {
         return agent2api_server::server::core::plugin_host::run_antigravity_mcp_bridge();
     }
+    if std::env::args_os().nth(1).is_some_and(|arg| {
+        arg == agent2api_server::server::core::plugin_host::ANTIGRAVITY_TOOL_GATE_ARG
+    }) {
+        return agent2api_server::server::core::plugin_host::run_antigravity_tool_gate();
+    }
     if let Some(code) = agent2api_server::server::core::providers::subscriptions::dispatch_helper()
     {
         return ExitCode::from(code);

@@ -604,7 +604,7 @@ async fn request_inner(
         stored.ok_or("需要登录远端服务器")?
     };
     let timeout_secs = timeout_override.unwrap_or_else(|| {
-        if url.path() == "/api/accounts/usage" {
+        if matches!(url.path(), "/api/accounts/usage" | "/api/models/test") {
             195
         } else {
             60

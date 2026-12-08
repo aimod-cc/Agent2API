@@ -142,7 +142,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
     const chip = (binding: Binding) => {
       const alias = binding.alias
       const on = binding.enabled !== false
-      const conflicts = on ? [] : enabledBindingConflicts(providerId, alias, row.id)
+      const conflicts = on ? [] : enabledBindingConflicts(providerId, alias, row.id, true)
       const busy = state.pending.has(bindingKeyOf(alias, row.id, providerId))
       return (
         <span className={cn('alias', !on && 'map-off')} key={`${alias}\u0001${binding.isDefault ? 'd' : 'm'}`}>

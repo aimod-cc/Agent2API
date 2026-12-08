@@ -434,6 +434,12 @@ pub fn run() {
         let code = server::core::plugin_host::run_antigravity_mcp_bridge();
         std::process::exit(if code == std::process::ExitCode::SUCCESS { 0 } else { 1 });
     }
+    if std::env::args_os().nth(1).is_some_and(|arg| {
+        arg == server::core::plugin_host::ANTIGRAVITY_TOOL_GATE_ARG
+    }) {
+        let code = server::core::plugin_host::run_antigravity_tool_gate();
+        std::process::exit(if code == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+    }
     // 必须早于任何窗口、托盘、迁移或原生错误提示；之后只由 set_ui_locale 覆盖。
     native_ui::initialize_from_system();
     if let Some(code) = server::core::providers::subscriptions::dispatch_helper() {
@@ -514,6 +520,7 @@ pub fn run() {
             account_export::export_account_files,
             assistant_image::save_assistant_image,
             assistant_image::save_tool_image,
+            assistant_image::save_model_test_image,
             commands::import_accounts,
             commands::export_database,
             commands::import_database,

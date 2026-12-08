@@ -101,13 +101,15 @@ cd agent2api-server-linux-amd64      # 압축을 푼 디렉터리 이름에 맞�
 sudo bash install.sh
 ```
 
-스크립트는 `agent2api` 시스템 계정(로그인 불가)을 만들고, 프로그램을 `/opt/agent2api` 에, 데이터를 `/var/lib/agent2api` 에, 설정을 `/etc/agent2api/agent2api.env` 에 두고 systemd 유닛을 `enable + start` 합니다.
+스크립트는 기본적으로 **현재 로그인 계정**으로 서비스를 실행합니다(별도 로그인 불가 시스템 계정을 만들지 않으며 `sudo` 실행 시 호출 사용자, `root` 직접 실행 시 `root`를 사용합니다. 다른 기존 로그인 계정을 지정하려면 `sudo bash install.sh --user <사용자명>`을 사용하세요). 프로그램을 `/opt/agent2api` 에, 데이터를 `/var/lib/agent2api` 에, 설정을 `/etc/agent2api/agent2api.env` 에 두고 systemd 유닛을 `enable + start` 합니다.
+
+쓰기 권한은 데이터 디렉터리와 해당 사용자 홈 디렉터리로만 제한되며(프로그램 디렉터리·시스템 경로·다른 사용자 홈은 읽기 전용으로 보호), 설치 직후부터 **원격 클라이언트 계정 전환, 서버 클라이언트 설정, MCP/Skill 설치, 직접 사용량 수집**이 모두 동작합니다. 완전한 격리가 필요하면 Docker 배포를 권장합니다.
 
 ```bash
-# 업그레이드(데이터와 설정은 유지, 이전 바이너리는 .bak 으로 백업)
+# 업그레이드(데이터·설정 유지, 이전 바이너리는 .bak 백업. 이전 격리 모드 설치는 현재 로그인 계정으로 자동 전환)
 sudo bash install.sh --upgrade
 
-# 제거(데이터 유지). --purge 를 붙이면 데이터와 설정을 함께 삭제
+# 제거(데이터 유지). --purge 를 붙이면 데이터와 설정도 삭제(개인 로그인 계정은 삭제하지 않음)
 sudo bash install.sh --uninstall
 
 # 일상 관리
@@ -118,9 +120,9 @@ journalctl -u agent2api -f
 
 부팅 시 자동 시작, 크래시 후 자동 재시작(`Restart=always`), SIGTERM 우아한 종료(처리 중인 요청을 기다린 뒤 끝나므로 SSE 장기 연결이 끊기지 않습니다)가 모두 설정되어 있습니다. `/etc/agent2api/agent2api.env` 를 수정했다면 `systemctl restart agent2api` 로 반영합니다.
 
-> **systemd 원클릭 업데이트**: 표준 설치에는 제한된 업데이트 프로그램이 포함됩니다. 패널에서 업데이트를 확인하면 다운로드, 공식 체크섬 독립 검증, 백업 및 교체, 재시작과 새 서비스 확인까지 수행합니다. 계정과 설정은 유지되며 게이트웨이는 일반 계정으로 실행되고 프로그램 파일은 root 소유로 보호됩니다.
+> **systemd 원클릭 업데이트**: 표준 설치에는 제한된 업데이트 프로그램이 포함됩니다. 패널에서 업데이트를 확인하면 다운로드, 공식 체크섬 독립 검증, 백업 및 교체, 재시작과 새 서비스 확인까지 수행합니다. 서비스 실행 계정, 계정 데이터 및 설정은 모두 유지되며 프로그램 파일은 항상 root 소유로 보호됩니다.
 >
-> 이전 설치는 이 기능을 포함한 새 서버 패키지를 받아 해당 폴더에서 `sudo bash install.sh --upgrade`를 한 번 실행해 구성 요소를 설치하세요. 사용자 지정 서비스 계정이나 경로는 덮어쓰지 않으므로 기존 배포 절차를 사용하세요. `AGENT2API_SYSTEMD_UPDATE=0`으로 패널 기능을 끄거나 `agent2api-updater.socket`을 비활성화해 업데이트 구성 요소를 끌 수 있습니다. `AGENT2API_SELF_UPDATE`는 여전히 Docker 전용입니다.
+> 이전 격리 계정 `agent2api`로 설치된 환경에서도 패널 원클릭 업데이트는 정상 동작합니다. 원격 클라이언트 기능을 쓰기 위해 현재 로그인 계정으로 자동 전환하려면 새 서버 패키지를 받아 `sudo bash install.sh --upgrade`를 한 번 실행하세요(모든 계정과 설정이 유지됩니다). 공식 관리 대상이 아닌 사용자 지정 서비스 계정이나 경로는 덮어쓰지 않으므로 기존 배포 절차를 사용하세요. `AGENT2API_SYSTEMD_UPDATE=0`으로 패널 기능을 끄거나 `agent2api-updater.socket`을 비활성화해 업데이트 구성 요소를 끌 수 있습니다. `AGENT2API_SELF_UPDATE`는 여전히 Docker 전용입니다.
 >
 > 업데이트 프로그램은 로컬 socket을 사용하며 네트워크 포트를 열지 않습니다. 출시 정책과 검증 정보는 공식 웹사이트에서만 가져옵니다. 독립 검증에 프록시가 필요하면 `/etc/agent2api/updater.env`에 `HTTPS_PROXY`를 설정할 수 있습니다. 교체 실패 시 이전 파일을 복구합니다. 새 서비스 시작을 확인하지 못하면 `/opt/agent2api/.before-update-*`에 복구 파일을 남기고 실패를 알리며 데이터베이스를 자동으로 되돌리지 않습니다.
 

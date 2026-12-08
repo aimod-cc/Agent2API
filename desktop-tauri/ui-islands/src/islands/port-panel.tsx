@@ -533,7 +533,7 @@ function SidebarStatus({ container }: { container: HTMLElement }) {
   return (
     <>
       <div className='status-line' role={hasServerSettings() ? 'button' : undefined} tabIndex={hasServerSettings() ? 0 : undefined} onClick={hasServerSettings() ? openServerSettings : undefined} onKeyDown={e => { if(hasServerSettings() && (e.key === 'Enter' || e.key === ' ')) {e.preventDefault();openServerSettings()} }}>
-        <StatusDot variant={dotVariant} pulse={ready === true} />
+        <StatusDot variant={dotVariant} />
         <span className='txt'>{text}</span>
       </div>
 

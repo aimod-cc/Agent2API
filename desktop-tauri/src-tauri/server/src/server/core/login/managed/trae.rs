@@ -433,16 +433,7 @@ pub(super) fn manual_callback(task: &super::LoginTaskHandle, interaction: &str, 
         let context = state.trae.context.as_ref().ok_or_else(unavailable)?;
         (context.receiver.clone(), context.protocol.callback.clone())
     };
-    if raw.is_empty()
-        || raw.len() > 32 * 1024
-        || raw.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-    {
-        return Err(invalid());
-    }
-    let url = url::Url::parse(raw).map_err(|_| invalid())?;
-    if url.fragment().is_some() || !url.username().is_empty() || url.password().is_some()
-        || raw.split_once('?').map(|(base, _)| base) != Some(callback.as_str()) { return Err(invalid()); }
-    let input = callback::parse(url.query().ok_or_else(invalid)?)?;
+    let input = callback::parse_manual_url(raw, &callback)?;
     queue_from(&session, &receiver, input, CallbackSource::Authenticated)
 }
 
@@ -660,10 +651,26 @@ pub(super) fn stopped_error() -> GatewayError {
     .with_code("trae_oauth_code_exchange_stopped")
 }
 
+pub(super) fn stopped_error_with_detail(detail: &str) -> GatewayError {
+    GatewayError::with_status(
+        502,
+        format!("Trae 本轮授权码兑换失败（{detail}），已停止；未保存账号，也不会重兑或改道"),
+    )
+    .with_code("trae_oauth_code_exchange_stopped")
+}
+
 pub(super) fn identity_error() -> GatewayError {
     GatewayError::with_status(
         502,
         "Trae 本轮真实账号身份缺失、冲突或来源已变化，未保存账号；不补回调身份或unknown",
+    )
+    .with_code("trae_oauth_identity_unconfirmed")
+}
+
+pub(super) fn identity_error_with_detail(detail: &str) -> GatewayError {
+    GatewayError::with_status(
+        502,
+        format!("Trae 本轮真实账号身份校验失败（{detail}），未保存账号；不补回调身份或unknown"),
     )
     .with_code("trae_oauth_identity_unconfirmed")
 }

@@ -97,6 +97,8 @@ pub async fn gateway_context(State(state): State<ServerState>) -> Response {
                     "key": key.key,
                     "allowedModels": key.allowed_models,
                     "allowedProviders": key.allowed_providers,
+                    "allowedAccounts": key.allowed_accounts,
+                    "allowedRoutingGroups": key.allowed_routing_groups,
                 })
             })
             .collect();

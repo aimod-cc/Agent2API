@@ -29,11 +29,22 @@ pub(super) fn campaign_id(group: &str, item: &str, task: &str) -> String {
 }
 
 pub(super) fn launch(value: &Value, credentials: &Credentials) -> Result<Option<String>, proto::WireError> {
+    launch_with(value, |text| credentials.protected(text))
+}
+
+fn launch_with(value: &Value, protected: impl Fn(&str) -> bool) -> Result<Option<String>, proto::WireError> {
     success(value, false)?;
     let data = value.get("data").filter(|value| value.is_object()).ok_or_else(unavailable)?;
     let info = data.get("ug_campaign_info").ok_or_else(unavailable)?;
     if info.is_null() { return Ok(None); }
-    Ok(Some(identifier(&info["campaign_group_code"], credentials)?))
+    let info = info.as_object().ok_or_else(unavailable)?;
+    let Some(group) = info
+        .get("campaign_group_code")
+        .filter(|value| !value.is_null() && value.as_str().is_none_or(|text| !text.trim().is_empty()))
+    else {
+        return Ok(None);
+    };
+    Ok(Some(identifier_with(group, &protected)?))
 }
 
 pub(super) fn tasks(value: &Value, root: &str, credentials: &Credentials) -> Result<Vec<Task>, proto::WireError> {
@@ -119,8 +130,80 @@ fn unsigned(value: &Value) -> Result<u64, proto::WireError> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok()).ok_or_else(unavailable)
 }
 fn identifier(value: &Value, credentials: &Credentials) -> Result<String, proto::WireError> {
+    identifier_with(value, |text| credentials.protected(text))
+}
+fn identifier_with(value: &Value, protected: impl Fn(&str) -> bool) -> Result<String, proto::WireError> {
     value.as_str().map(str::to_string).or_else(|| value.as_u64().map(|value| value.to_string()))
         .filter(|text| !text.is_empty() && text.len() <= 256 && text.trim() == text
-            && !text.chars().any(|ch| ch.is_control() || ch.is_whitespace()) && !text.contains("://") && !credentials.protected(text))
+            && !text.chars().any(|ch| ch.is_control() || ch.is_whitespace()) && !text.contains("://") && !protected(text))
         .ok_or_else(unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn none_protected(_: &str) -> bool { false }
+
+    #[test]
+    fn launch_treats_null_missing_and_blank_campaign_group_as_inactive() {
+        for info in [
+            Value::Null,
+            json!({}),
+            json!({ "campaign_group_code": null }),
+            json!({
+                "fission_campaign_code": "",
+                "campaign_group_code": "",
+                "material_map": {},
+                "school_season_campaign_code": ""
+            }),
+            json!({ "campaign_group_code": "  \t\n " }),
+        ] {
+            let body = json!({ "code": 0, "data": { "ug_campaign_info": info } });
+            assert_eq!(launch_with(&body, none_protected).expect("empty activity should be Ok(None)"), None);
+        }
+    }
+
+    #[test]
+    fn launch_accepts_valid_group_and_rejects_malformed_or_protected_values() {
+        let valid = json!({
+            "code": 0,
+            "data": { "ug_campaign_info": { "campaign_group_code": V3_GROUP } }
+        });
+        assert_eq!(
+            launch_with(&valid, none_protected).expect("valid group should parse"),
+            Some(V3_GROUP.to_string())
+        );
+
+        let numeric = json!({
+            "code": 0,
+            "data": { "ug_campaign_info": { "campaign_group_code": 10086 } }
+        });
+        assert_eq!(
+            launch_with(&numeric, none_protected).expect("numeric group should parse"),
+            Some("10086".to_string())
+        );
+
+        for bad in [
+            json!({ "code": 0, "data": { "ug_campaign_info": "not-an-object" } }),
+            json!({ "code": 0, "data": { "ug_campaign_info": [] } }),
+            json!({ "code": 0, "data": { "ug_campaign_info": 123 } }),
+            json!({ "code": 0, "data": { "ug_campaign_info": { "campaign_group_code": true } } }),
+            json!({ "code": 0, "data": { "ug_campaign_info": { "campaign_group_code": {} } } }),
+            json!({ "code": 0, "data": { "ug_campaign_info": { "campaign_group_code": " pc_incentive_task_mvp_v3 " } } }),
+            json!({ "code": 0, "data": {} }),
+            json!({ "code": 710010702, "data": { "ug_campaign_info": { "campaign_group_code": V3_GROUP } } }),
+        ] {
+            let err = launch_with(&bad, none_protected).expect_err("malformed launch must fail");
+            assert_eq!(err.code.as_deref(), Some("doubao_tasks_unconfirmed"));
+        }
+
+        let leaked = json!({
+            "code": 0,
+            "data": { "ug_campaign_info": { "campaign_group_code": "secret_session_val" } }
+        });
+        let err = launch_with(&leaked, |text| text.contains("secret_session_val"))
+            .expect_err("protected value must be rejected");
+        assert_eq!(err.code.as_deref(), Some("doubao_tasks_unconfirmed"));
+    }
 }

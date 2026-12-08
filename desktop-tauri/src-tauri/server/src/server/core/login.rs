@@ -770,7 +770,7 @@ impl LoginService {
             ));
         };
         if handle.snapshot().managed {
-            return Err(GatewayError::bad_request("托管登录请在当前步骤提交完整回调，不接受旧回调入口"));
+            return Err(GatewayError::bad_request("托管登录请在当前步骤提交完整回调（接口调用请使用 POST /api/session/login/interaction），不接受旧回调入口"));
         }
         if handle.snapshot().sms {
             return Err(GatewayError::bad_request("短信登录请在当前步骤提交验证码，不接受网页回调"));

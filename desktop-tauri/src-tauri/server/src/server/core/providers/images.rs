@@ -154,6 +154,24 @@ pub fn provider_model_supports_editing(provider: &str, model: &Value) -> bool {
         .is_some_and(|adapter| adapter.supports_image_editing())
 }
 
+pub fn provider_model_supports_operation(
+    provider: &str,
+    requested: &str,
+    operation: ImageOperation,
+) -> bool {
+    if crate::server::core::custom_providers::is_custom_provider_id(provider) {
+        return provider_model_is_image(provider, requested);
+    }
+    let wire = super::catalog::wire_target_for_provider(requested, provider, None);
+    super::catalog::manifest_for_provider(provider)
+        .iter()
+        .find(|item| super::super::models::model_id(item).eq_ignore_ascii_case(&wire.model))
+        .is_some_and(|item| match operation {
+            ImageOperation::Generate => provider_model_supports_generation(provider, item),
+            ImageOperation::Edit => provider_model_supports_editing(provider, item),
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

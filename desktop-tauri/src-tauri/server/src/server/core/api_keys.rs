@@ -100,6 +100,10 @@ pub struct ApiKeyEntry {
     pub created_at: i64,
     /// 可用提供商白名单（provider id 字符串）；**空 = 不限制**（见模块头）
     pub allowed_providers: Vec<String>,
+    /// 可用账号白名单（账号 id 字符串，精确匹配）；**空 = 不限制**
+    pub allowed_accounts: Vec<String>,
+    /// 直接绑定的对话路由组白名单（路由组 id 字符串，精确匹配）；**空 = 不限制**
+    pub allowed_routing_groups: Vec<String>,
     /// 可用模型白名单（**对外模型名**，含映射 alias）；**空 = 不限制**
     pub allowed_models: Vec<String>,
     /// 用量限制（Token 用量或请求次数二选一，支持日/周/月/累计上限）；`None` = 不限制
@@ -141,6 +145,23 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
             continue;
         }
         if out.iter().any(|known| known.eq_ignore_ascii_case(text)) {
+            continue;
+        }
+        out.push(text.to_string());
+    }
+    out
+}
+
+/// 与 `string_list` 相同的读侧容错逻辑，但按**精确字符串**去重（供账号 ID、路由组 ID 使用）。
+fn exact_string_list(value: Option<&Value>) -> Vec<String> {
+    let Some(Value::Array(items)) = value else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let Some(text) = item.as_str() else { continue };
+        let text = text.trim();
+        if text.is_empty() || out.iter().any(|known| known == text) {
             continue;
         }
         out.push(text.to_string());
@@ -263,6 +284,8 @@ impl ApiKeyEntry {
             enabled: !matches!(value.get("enabled"), Some(Value::Bool(false))),
             created_at: value.get("createdAt").and_then(Value::as_i64).unwrap_or(0),
             allowed_providers: string_list(value.get("allowedProviders")),
+            allowed_accounts: exact_string_list(value.get("allowedAccounts")),
+            allowed_routing_groups: exact_string_list(value.get("allowedRoutingGroups")),
             allowed_models: string_list(value.get("allowedModels")),
             usage_limit: KeyUsageLimit::from_value(value.get("usageLimit")),
             max_concurrent: parse_max_concurrent_tolerant(value.get("maxConcurrent")),
@@ -297,6 +320,8 @@ impl ApiKeyEntry {
             "enabled": self.enabled,
             "createdAt": self.created_at,
             "allowedProviders": list_value(&self.allowed_providers),
+            "allowedAccounts": list_value(&self.allowed_accounts),
+            "allowedRoutingGroups": list_value(&self.allowed_routing_groups),
             "allowedModels": list_value(&self.allowed_models),
             "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
             "maxConcurrent": self.max_concurrent,
@@ -317,6 +342,8 @@ impl ApiKeyEntry {
             "enabled": self.enabled,
             "createdAt": self.created_at,
             "allowedProviders": list_value(&self.allowed_providers),
+            "allowedAccounts": list_value(&self.allowed_accounts),
+            "allowedRoutingGroups": list_value(&self.allowed_routing_groups),
             "allowedModels": list_value(&self.allowed_models),
             "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
             "maxConcurrent": self.max_concurrent,
@@ -424,6 +451,8 @@ fn legacy_entry_from_str(stored: &str) -> Option<ApiKeyEntry> {
         // 旧字段形态的 Key 从来没有白名单概念 —— 空 = 不限制，
         // 与它升级前的行为（放行一切）逐字一致
         allowed_providers: Vec::new(),
+        allowed_accounts: Vec::new(),
+        allowed_routing_groups: Vec::new(),
         allowed_models: Vec::new(),
         usage_limit: None,
         max_concurrent: None,
@@ -671,6 +700,8 @@ pub fn add(
     name: &str,
     key: Option<&str>,
     allowed_providers: Vec<String>,
+    allowed_accounts: Vec<String>,
+    allowed_routing_groups: Vec<String>,
     allowed_models: Vec<String>,
     usage_limit: Option<KeyUsageLimit>,
     max_concurrent: Option<u32>,
@@ -696,6 +727,8 @@ pub fn add(
         enabled: true,
         created_at,
         allowed_providers,
+        allowed_accounts,
+        allowed_routing_groups,
         allowed_models,
         usage_limit: usage_limit.filter(KeyUsageLimit::is_active),
         max_concurrent: max_concurrent.filter(|v| *v > 0 && *v <= MAX_KEY_CONCURRENT),
@@ -721,6 +754,8 @@ pub fn update(
     name: Option<&str>,
     enabled: Option<bool>,
     allowed_providers: Option<Vec<String>>,
+    allowed_accounts: Option<Vec<String>>,
+    allowed_routing_groups: Option<Vec<String>>,
     allowed_models: Option<Vec<String>>,
     usage_limit: Option<Option<KeyUsageLimit>>,
     max_concurrent: Option<Option<u32>>,
@@ -737,6 +772,12 @@ pub fn update(
     }
     if let Some(list) = allowed_providers {
         entry.allowed_providers = list;
+    }
+    if let Some(list) = allowed_accounts {
+        entry.allowed_accounts = list;
+    }
+    if let Some(list) = allowed_routing_groups {
+        entry.allowed_routing_groups = list;
     }
     if let Some(list) = allowed_models {
         entry.allowed_models = list;

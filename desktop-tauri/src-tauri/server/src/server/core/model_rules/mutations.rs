@@ -83,9 +83,21 @@ pub fn add_mapping(
             return Err(conflict("该对外模型 ID 已被自定义路由组占用"));
         }
         let target = provider
-            .map(|owner| catalog.stored_target(rules, owner, alias, target))
+            .map(|owner| {
+                if create == Some(true) {
+                    catalog
+                        .target(rules, owner, target)
+                        .unwrap_or_else(|| catalog.stored_target(rules, owner, alias, target))
+                } else {
+                    catalog.stored_target(rules, owner, alias, target)
+                }
+            })
             .unwrap_or_else(|| target.to_string());
         let target = target.as_str();
+        let canonical_target = provider
+            .and_then(|owner| catalog.target(rules, owner, target))
+            .unwrap_or_else(|| target.to_string());
+        let is_default_binding = alias == canonical_target;
         let owners = provider
             .map(|provider| vec![provider.to_string()])
             .unwrap_or_else(|| catalog.owners(rules, target));
@@ -98,17 +110,17 @@ pub fn add_mapping(
                     .find(|mapping| {
                         provider.is_none()
                             && mapping.provider.is_none()
-                            && mapping.alias.eq_ignore_ascii_case(alias)
+                            && mapping.alias == alias
                             && mapping.target.eq_ignore_ascii_case(target)
                     })
                     .cloned()
             });
-        if create == Some(true) && (alias.eq_ignore_ascii_case(target) || existing.is_some()) {
+        if create == Some(true) && (is_default_binding || existing.is_some()) {
             return Err(conflict(format!(
                 "模型 ID「{alias}」已绑定到此上游模型，请直接使用已有绑定"
             )));
         }
-        if create == Some(false) && existing.is_none() && !alias.eq_ignore_ascii_case(target) {
+        if create == Some(false) && existing.is_none() && !is_default_binding {
             return Err(GatewayError::with_status(
                 404,
                 format!("映射不存在: {alias} → {target}"),
@@ -117,7 +129,7 @@ pub fn add_mapping(
         if create != Some(true)
             && existing.is_none()
             && enabled == Some(false)
-            && !alias.eq_ignore_ascii_case(target)
+            && !is_default_binding
         {
             return Err(GatewayError::with_status(
                 404,
@@ -130,7 +142,7 @@ pub fn add_mapping(
             .unwrap_or(target);
         let effective =
             enabled.unwrap_or_else(|| existing.as_ref().map_or(true, |mapping| mapping.enabled));
-        let creating = !alias.eq_ignore_ascii_case(target) && existing.is_none();
+        let creating = !is_default_binding && existing.is_none();
         // 对外别名的名字只在**这一条别名是新建的**时候检查（`creating`）。
         //
         // 两个要点，缺一个都会踩坑：
@@ -149,7 +161,7 @@ pub fn add_mapping(
         for owner in &owners {
             if (creating
                 || enabled == Some(true)
-                || (existing.is_none() && alias.eq_ignore_ascii_case(target)))
+                || (existing.is_none() && is_default_binding))
                 && catalog.target(rules, owner, target).is_none()
                 && (creating
                     || crate::server::core::providers::catalog::entry_id_in_manifest(
@@ -186,8 +198,8 @@ pub fn add_mapping(
                 if effective {
                     enable_exclusive(rules, &catalog, &owner, alias, target);
                 }
-            } else if enabled == Some(false) && alias.eq_ignore_ascii_case(target) {
-                set_default(rules, &catalog, &owner, target, false);
+            } else if enabled == Some(false) && is_default_binding {
+                set_default(rules, &catalog, &owner, &canonical_target, false);
             }
             normalize_name(rules, &catalog, &owner, alias);
         }
@@ -264,19 +276,8 @@ pub fn remove_mapping(
             .map(|owner| catalog.stored_target(rules, owner, alias, target))
             .unwrap_or_else(|| target.to_string());
         let target = target.as_str();
-        let globals = rules
-            .mappings
-            .iter()
-            .filter(|mapping| {
-                mapping.provider.is_none()
-                    && mapping.alias.eq_ignore_ascii_case(alias)
-                    && mapping.target.eq_ignore_ascii_case(target)
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let owners = catalog.owners(rules, target);
-        let removed = rules.mappings.iter().any(|mapping| {
-            mapping.alias.eq_ignore_ascii_case(alias)
+        let exact_match = |mapping: &super::Mapping| {
+            mapping.alias == alias
                 && mapping.target.eq_ignore_ascii_case(target)
                 && provider.map_or(true, |provider| {
                     mapping
@@ -284,23 +285,39 @@ pub fn remove_mapping(
                         .as_deref()
                         .map_or(true, |owner| owner.eq_ignore_ascii_case(provider))
                 })
-        });
+        };
+        let has_exact = rules.mappings.iter().any(exact_match);
+        let matches_target_mapping = |mapping: &super::Mapping| {
+            if has_exact || alias.eq_ignore_ascii_case(target) {
+                exact_match(mapping)
+            } else {
+                mapping.alias.eq_ignore_ascii_case(alias)
+                    && mapping.target.eq_ignore_ascii_case(target)
+                    && provider.map_or(true, |provider| {
+                        mapping
+                            .provider
+                            .as_deref()
+                            .map_or(true, |owner| owner.eq_ignore_ascii_case(provider))
+                    })
+            }
+        };
+        let globals = rules
+            .mappings
+            .iter()
+            .filter(|mapping| mapping.provider.is_none() && matches_target_mapping(mapping))
+            .cloned()
+            .collect::<Vec<_>>();
+        let owners = catalog.owners(rules, target);
+        let removed = rules.mappings.iter().any(matches_target_mapping);
         let normalizing = provider
             .map(|provider| vec![provider.to_string()])
             .unwrap_or_else(|| owners.clone());
         for owner in &normalizing {
             normalize_name(rules, &catalog, owner, alias);
         }
-        rules.mappings.retain(|mapping| {
-            !(mapping.alias.eq_ignore_ascii_case(alias)
-                && mapping.target.eq_ignore_ascii_case(target)
-                && provider.map_or(true, |provider| {
-                    mapping
-                        .provider
-                        .as_deref()
-                        .map_or(true, |owner| owner.eq_ignore_ascii_case(provider))
-                }))
-        });
+        rules
+            .mappings
+            .retain(|mapping| !matches_target_mapping(mapping));
         if let (Some(provider), Some(global)) = (provider, globals.first()) {
             for owner in owners
                 .iter()
@@ -443,6 +460,113 @@ mod tests {
                 assert!(super::super::current()
                     .binding(provider, "no-such-model", "no-such-model")
                     .is_none());
+            },
+        );
+    }
+
+    #[test]
+    fn case_only_alias_auto_disables_default_and_stays_independent() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::case_only_alias_auto_disables_default_and_stays_independent"
+            ),
+            || {
+                let _dir = init_isolated_db();
+                let provider = "workbuddy";
+                let native = "Kimi-K3";
+                let lower = "kimi-k3";
+                let other = "Other-Model";
+
+                add_custom(provider, native).expect("登记 Kimi-K3 失败");
+                add_custom(provider, other).expect("登记 Other-Model 失败");
+
+                // 精确同大小写的默认绑定不能重复新建
+                let exact_dup =
+                    add_mapping(native, native, Some(provider), None, None, Some(true))
+                        .expect_err("精确同大小写默认绑定应拒绝新建");
+                assert_eq!(exact_dup.status_code, 409);
+
+                // 仅大小写不同的别名允许直接新建，并自动关闭默认绑定
+                let rules = add_mapping(
+                    lower,
+                    native,
+                    Some(provider),
+                    Some(Some("high")),
+                    None,
+                    Some(true),
+                )
+                .expect("新建仅大小写不同的别名应成功");
+                assert!(!rules.default_enabled(provider, native));
+                let alias_binding = rules
+                    .binding(provider, lower, native)
+                    .expect("小写别名应存在");
+                assert!(alias_binding.enabled);
+                assert_eq!(alias_binding.reasoning.as_deref(), Some("high"));
+
+                // 同拼写重复新建仍被拦截
+                let second_lower =
+                    add_mapping(lower, native, Some(provider), None, None, Some(true))
+                        .expect_err("完全相同的别名应拒绝重复新建");
+                assert_eq!(second_lower.status_code, 409);
+
+                // 跨目标冲突仍被拦截（kimi-k3 已启用指向 Kimi-K3，不能再新建 KIMI-K3 → Other-Model）
+                let cross_conflict =
+                    add_mapping("KIMI-K3", other, Some(provider), None, None, Some(true))
+                        .expect_err("跨目标同名绑定应冲突");
+                assert_eq!(cross_conflict.status_code, 409);
+
+                // 两条绑定的思考等级各自独立
+                let rules = add_mapping(
+                    native,
+                    native,
+                    Some(provider),
+                    Some(Some("low")),
+                    None,
+                    Some(false),
+                )
+                .expect("更新默认绑定思考等级失败");
+                assert_eq!(
+                    rules
+                        .binding(provider, native, native)
+                        .and_then(|m| m.reasoning.as_deref()),
+                    Some("low")
+                );
+                assert_eq!(
+                    rules
+                        .binding(provider, lower, native)
+                        .and_then(|m| m.reasoning.as_deref()),
+                    Some("high")
+                );
+
+                // 切回默认绑定时自动关闭大小写别名，反之亦然
+                let rules =
+                    add_mapping(native, native, Some(provider), None, Some(true), Some(false))
+                        .expect("重新启用默认绑定失败");
+                assert!(rules.default_enabled(provider, native));
+                assert!(rules
+                    .binding(provider, lower, native)
+                    .is_some_and(|m| !m.enabled));
+
+                let rules =
+                    add_mapping(lower, native, Some(provider), None, Some(true), Some(false))
+                        .expect("重新启用大小写别名失败");
+                assert!(!rules.default_enabled(provider, native));
+                assert!(rules
+                    .binding(provider, lower, native)
+                    .is_some_and(|m| m.enabled));
+
+                // 删除大小写别名不影响默认绑定
+                let (rules, removed) =
+                    remove_mapping(lower, native, Some(provider)).expect("删除大小写别名失败");
+                assert!(removed);
+                assert!(rules.binding(provider, lower, native).is_none());
+                assert_eq!(
+                    rules
+                        .binding(provider, native, native)
+                        .and_then(|m| m.reasoning.as_deref()),
+                    Some("low")
+                );
             },
         );
     }

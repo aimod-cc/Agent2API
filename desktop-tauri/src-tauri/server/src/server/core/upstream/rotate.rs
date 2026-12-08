@@ -205,6 +205,13 @@ fn select_target_account_sync(
             "指定账号不存在或不属于当前提供商；未回退到队首或默认登录态")
             .with_code("account_scope_mismatch"));
     }
+    if accounts.is_empty() && pinned.is_none() && request_routing.restricts_accounts() {
+        return Err(GatewayError::with_status(
+            403,
+            "当前提供商下没有在这把网关 Key 指定账号范围内的可用账号；未回退其他账号或默认登录态",
+        )
+        .with_code("account_scope_mismatch"));
+    }
     if accounts.is_empty() && pinned.is_none()
         && request_routing.profile.is_some()
     {

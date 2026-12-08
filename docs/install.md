@@ -106,15 +106,15 @@ cd agent2api-server-linux-amd64      # 或解包后的目录名
 sudo bash install.sh
 ```
 
-脚本会：建 `agent2api` 系统账号（不允许登录）、装程序到 `/opt/agent2api`、数据落
-`/var/lib/agent2api`、配置写到 `/etc/agent2api/agent2api.env`、装 systemd 单元并
-`enable + start`。
+脚本会：默认以**当前登录账号**运行（不新建无登录系统账号；通过 `sudo` 运行自动取当前登录用户，直接 `root` 登录则取 `root`；也可用 `sudo bash install.sh --user <用户名>` 指定其他已有登录账号），装程序到 `/opt/agent2api`、数据落 `/var/lib/agent2api`、配置写到 `/etc/agent2api/agent2api.env`、装 systemd 单元并 `enable + start`。
+
+服务仅放行数据目录与该用户主目录的读写权限（程序目录、系统目录与其他用户主目录仍保持只读保护），装完即支持**远程切换客户端账号、远程配置服务器客户端、安装 MCP/Skill 与服务器直连用量采集**。如需完全隔离部署，建议使用 Docker。
 
 ```bash
-# 升级（保留数据与配置，旧二进制备份为 .bak）
+# 升级（保留数据与配置，旧二进制备份为 .bak；旧版隔离模式安装会自动无损迁移至当前登录账号）
 sudo bash install.sh --upgrade
 
-# 卸载（保留数据）；加 --purge 连数据与配置一起删
+# 卸载（保留数据）；加 --purge 连数据与配置一起删（绝不删除个人登录账号）
 sudo bash install.sh --uninstall
 
 # 日常管理
@@ -127,9 +127,9 @@ journalctl -u agent2api -f
 再退出，SSE 长连接不会被打断）都已配好。配置改 `/etc/agent2api/agent2api.env`
 后 `systemctl restart agent2api` 生效。
 
-> **systemd 一键更新**：标准安装已包含受限升级程序，面板点击「一键更新」并确认后，会下载、独立核验官方校验值、备份替换、重启并确认新版服务。账号与配置保留，网关继续以普通账号运行，程序目录仍由 root 保护。
+> **systemd 一键更新**：标准安装均包含受限升级程序，面板点击「一键更新」并确认后，会下载、独立核验官方校验值、备份替换、重启并确认新版服务。服务运行账号、账号数据与配置均保持不变，程序目录始终由 root 保护。
 >
-> 旧安装先下载包含本功能的新版服务端包，在新包目录执行一次 `sudo bash install.sh --upgrade`，补装升级组件后即可使用。自定义服务账号或安装路径不会被脚本强行改写，继续使用原部署方式升级。`AGENT2API_SYSTEMD_UPDATE=0` 可关闭面板入口；停用 `agent2api-updater.socket` 可停用升级组件。`AGENT2API_SELF_UPDATE` 仍为 Docker 专用，不要在裸机开启。
+> 早期以隔离账号 `agent2api` 安装的机器，面板仍可正常一键更新；若需自动迁移到当前登录账号以解锁远程客户端功能，下载新版服务端包后在解压目录执行一次 `sudo bash install.sh --upgrade` 即可（保留全部账号与配置）。非官方受管的自定义服务账号或安装路径不会被脚本强行改写，继续使用原部署方式升级。`AGENT2API_SYSTEMD_UPDATE=0` 可关闭面板入口；停用 `agent2api-updater.socket` 可停用升级组件。`AGENT2API_SELF_UPDATE` 仍为 Docker 专用，不要在裸机开启。
 >
 > 更新组件通过本机 socket 工作，不开放网络端口。发布策略与校验信息只从官网取得；独立校验需要代理时，可在 `/etc/agent2api/updater.env` 设置 `HTTPS_PROXY`。替换失败会还原；新版启动未确认成功时保留 `/opt/agent2api/.before-update-*` 恢复文件并报告失败，不自动回退数据库。
 

@@ -652,6 +652,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 结论失败也返回 2xx（上游的错误放在响应体的 status / error 里，
         // 理由见 api::model_test 模块头）
         .route("/api/models/test", post(api::model_test::run_model_test))
+        .route("/api/models/test/images/{id}", get(api::images::download))
         // 模型行为指纹检测（模型测试弹窗「指纹检测」模式）：参考库状态/更新、探针生成与本地评分
         .route("/api/models/fingerprint/status", get(api::model_fingerprint::get_status))
         .route("/api/models/fingerprint/refresh", post(api::model_fingerprint::refresh_bank))

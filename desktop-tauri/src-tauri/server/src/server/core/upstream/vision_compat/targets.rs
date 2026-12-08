@@ -48,9 +48,13 @@ fn resolve_in_route(service: &UpstreamService, ctx: &ProviderContext<'_>, mut ta
     if !key_scope::allows_provider(ctx.key_scope, &target.provider) {
         return Err(GatewayError::with_status(403, "当前网关 Key 不允许所选视觉提供商").with_code("vision_target_forbidden"));
     }
-    let permission_model = routing.group.as_ref().map(|group| group.model.as_str()).unwrap_or(request_model);
-    if !key_scope::allows_model(ctx.key_scope, permission_model)
-        || !key_scope::allows_model(ctx.key_scope, &target.model) {
+    let model_allowed = if let Some(group) = &routing.group {
+        key_scope::allows_routing_group(ctx.key_scope, &group.id, &group.model)
+    } else {
+        key_scope::allows_model(ctx.key_scope, request_model)
+            && key_scope::allows_model(ctx.key_scope, &target.model)
+    };
+    if !model_allowed {
         return Err(GatewayError::with_status(403, "当前网关 Key 不允许所选视觉模型").with_code("vision_target_forbidden"));
     }
     let Some(canonical_model) = compatible(&target, needs) else {

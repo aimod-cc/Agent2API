@@ -47,6 +47,11 @@ import { useRememberedModelApiKey } from '../../../ui-shared/model-api-key-memor
 import { gatewayBase } from './assistant-state'
 import { ModelTestResult, modelTestOk as isOk, type ModelTestSlot as Slot, type TestModelResponse } from './model-test-result'
 import {
+  DEFAULT_IMAGE_EDIT_PROMPT,
+  DEFAULT_IMAGE_GENERATE_PROMPT,
+  ModelTestImageControls,
+} from './model-test-image-controls'
+import {
   ModelFingerprintResult,
   type FingerprintRoundRecord,
   type ModelFingerprintSlot,
@@ -82,6 +87,8 @@ type TestModelRequest = {
   stream?: boolean
   protocol?: string
   proxy?: string
+  size?: string
+  images?: string[]
   test_id?: string
 }
 
@@ -179,13 +186,27 @@ function pickSummaryForTable(slots: ModelFingerprintSlot[]): FingerprintAnalysis
     || analyses[0]
 }
 
-export function testBlockReason(provider: string, model: ManageModel): string {
-  if (
-    model.kind === 'image'
+function imageCapabilitiesOf(model?: ManageModel | null): {
+  isImage: boolean
+  supportsGen: boolean
+  supportsEdit: boolean
+} {
+  if (!model) return { isImage: false, supportsGen: false, supportsEdit: false }
+  const isImage = model.kind === 'image'
     || model.supports_image_generation === true
+    || model.supports_image_editing === true
     || model.effectiveProtocol === 'images'
-  ) {
-    return t('图片生成模型请通过 /v1/images/generations 调用，暂不支持对话测试')
+  if (!isImage) return { isImage: false, supportsGen: false, supportsEdit: false }
+  const supportsGen = model.supports_image_generation === true
+    || (model.supports_image_generation !== false && model.supports_image_editing !== true)
+  const supportsEdit = model.supports_image_editing === true
+  return { isImage, supportsGen, supportsEdit }
+}
+
+export function testBlockReason(provider: string, model: ManageModel): string {
+  const imageCaps = imageCapabilitiesOf(model)
+  if (imageCaps.isImage && !imageCaps.supportsGen && !imageCaps.supportsEdit) {
+    return t('该提供商当前未启用图片生成或图片编辑通道，请检查并更新提供商插件')
   }
   if (!usableAccounts(provider).length) {
     return t('该提供商没有可用账号（要在账号页启用一个、且凭证完整），一行都发不出去')
@@ -225,6 +246,8 @@ function useClock(active: boolean): number {
 export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; onClose: () => void }) {
   const provider = target.provider
   const model = modelRowOf(provider, target.id)
+  const imageCaps = imageCapabilitiesOf(model)
+  const isImage = imageCaps.isImage
   const isEmbedding = Boolean(model && (
     model.kind === 'embedding'
     || model.supports_embeddings === true
@@ -241,14 +264,23 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     || model.effectiveProtocol === 'decisions'
     || model.effectiveProtocol === 'systemone'
   ))
-  const isNonChat = isEmbedding || isRerank || isDecision
-  const defaultProtocol = isEmbedding
-    ? 'embeddings'
-    : isRerank
-      ? 'rerank'
-      : isDecision
-        ? (model?.effectiveProtocol === 'systemone' ? 'systemone' : 'decisions')
-        : 'chat_completions'
+  const isNonChat = isImage || isEmbedding || isRerank || isDecision
+  const defaultProtocol = isImage
+    ? (imageCaps.supportsGen ? 'images_generations' : 'images_edits')
+    : isEmbedding
+      ? 'embeddings'
+      : isRerank
+        ? 'rerank'
+        : isDecision
+          ? (model?.effectiveProtocol === 'systemone' ? 'systemone' : 'decisions')
+          : 'chat_completions'
+  const defaultPromptFor = (proto: string): string => (
+    proto === 'images_generations'
+      ? DEFAULT_IMAGE_GENERATE_PROMPT
+      : proto === 'images_edits'
+        ? DEFAULT_IMAGE_EDIT_PROMPT
+        : DEFAULT_PROMPT
+  )
 
   const usable = usableAccounts(provider)
   const positions = positionMap(allAccounts())
@@ -257,8 +289,11 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     !isNonChat && target.initialMode === 'fingerprint' ? 'fingerprint' : 'connectivity',
   )
   const [systemPrompt, setSystemPrompt] = React.useState('')
-  const [prompt, setPrompt] = React.useState(DEFAULT_PROMPT)
+  const [prompt, setPrompt] = React.useState(() => defaultPromptFor(defaultProtocol))
   const [protocol, setProtocol] = React.useState(() => defaultProtocol)
+  const [imageSize, setImageSize] = React.useState('')
+  const [refImages, setRefImages] = React.useState<string[]>([])
+  const isImageEdit = isImage && protocol === 'images_edits'
 
   // 指纹检测参数（对照模型默认不指定）
   const [refModel, setRefModel] = React.useState<string>(REF_UNSET)
@@ -271,8 +306,19 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
 
   React.useEffect(() => {
     setProtocol(defaultProtocol)
+    setPrompt(defaultPromptFor(defaultProtocol))
+    setImageSize('')
+    setRefImages([])
     if (isNonChat) setMode('connectivity')
   }, [target.provider, target.id, defaultProtocol, isNonChat])
+
+  function handleProtocolChange(next: string): void {
+    const prevDefault = defaultPromptFor(protocol)
+    setProtocol(next)
+    if (!prompt.trim() || prompt.trim() === prevDefault) {
+      setPrompt(defaultPromptFor(next))
+    }
+  }
 
   const [proxy, setProxy] = React.useState('')
   const [pool, setPool] = React.useState<PoolItem[] | null>(null)
@@ -408,6 +454,15 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
 
   /** 连通性测试：单账号发送 */
   async function sendConnectivity(slot: Slot, runId: number): Promise<void> {
+    const effectiveProtocol = isImage
+      ? (protocol === 'images_edits' && imageCaps.supportsEdit ? 'images_edits' : (imageCaps.supportsGen ? 'images_generations' : 'images_edits'))
+      : isEmbedding
+        ? 'embeddings'
+        : isRerank
+          ? 'rerank'
+          : isDecision
+            ? (protocol === 'systemone' ? 'systemone' : 'decisions')
+            : protocol
     const body: TestModelRequest = {
       provider,
       model: target.id,
@@ -416,13 +471,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       system_prompt: isNonChat ? '' : systemPrompt.trim(),
       reasoning: isNonChat ? '' : reasoning,
       stream: isNonChat ? false : stream,
-      protocol: isEmbedding
-        ? 'embeddings'
-        : isRerank
-          ? 'rerank'
-          : isDecision
-            ? (protocol === 'systemone' ? 'systemone' : 'decisions')
-            : protocol,
+      protocol: effectiveProtocol,
+      ...(isImage && imageSize ? { size: imageSize } : {}),
+      ...(effectiveProtocol === 'images_edits' ? { images: refImages } : {}),
       ...(proxy ? { proxy } : {}),
       test_id: slot.testId,
     }
@@ -719,6 +770,10 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       toast(t('所选 API Key 无权调用此模型或提供商'), 'err')
       return
     }
+    if (isImageEdit && !refImages.length) {
+      toast(t('图片编辑测试需要至少选择 1 张参考图'), 'err')
+      return
+    }
     const chosen = usable.filter(account => picked.includes(account.id))
     if (!chosen.length) {
       toast(t('至少选一个测试账号'), 'err')
@@ -821,22 +876,27 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     ].filter(Boolean).join(t('；')) + t('。')
 
   const baseProtocols = bridge().wbProviders?.PROTOCOL_OPTIONS || FALLBACK_PROTOCOLS
-  const protocols = isEmbedding
-    ? [{ value: 'embeddings', label: 'OpenAI - Embeddings' }]
-    : isRerank
-      ? [{ value: 'rerank', label: 'Rerank (/rerank)' }]
-      : isDecision
-        ? [
-          { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
-          { value: 'systemone', label: 'System One (/systemone)' },
-        ]
-        : baseProtocols.filter(item =>
-          item.value !== 'images'
-          && item.value !== 'embeddings'
-          && item.value !== 'rerank'
-          && item.value !== 'decisions'
-          && item.value !== 'systemone',
-        )
+  const protocols = isImage
+    ? [
+      ...(imageCaps.supportsGen ? [{ value: 'images_generations', label: t('图片生成 (/images/generations)') }] : []),
+      ...(imageCaps.supportsEdit ? [{ value: 'images_edits', label: t('图片编辑 (/images/edits)') }] : []),
+    ]
+    : isEmbedding
+      ? [{ value: 'embeddings', label: 'OpenAI - Embeddings' }]
+      : isRerank
+        ? [{ value: 'rerank', label: 'Rerank (/rerank)' }]
+        : isDecision
+          ? [
+            { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
+            { value: 'systemone', label: 'System One (/systemone)' },
+          ]
+          : baseProtocols.filter(item =>
+            item.value !== 'images'
+            && item.value !== 'embeddings'
+            && item.value !== 'rerank'
+            && item.value !== 'decisions'
+            && item.value !== 'systemone',
+          )
   const protocolLabel = protocols.find(item => item.value === protocol)?.label || protocol
   const proxyItems: Array<{ value: string; label: string; disabled?: boolean }> = [
     { value: '', label: t('跟随账号配置') },
@@ -878,7 +938,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
 
   function slotBlock(slot: Slot): React.ReactNode {
     const foldKey = `think-${slot.testId}`
-    return <ModelTestResult key={slot.testId} slot={slot} model={target.id} now={now} expanded={folds.has(foldKey)}
+    return <ModelTestResult key={slot.testId} slot={slot} model={target.id} now={now} expanded={folds.has(foldKey)} isImage={isImage}
       onToggle={() => setFolds(previous => {
         const next = new Set(previous)
         if (next.has(foldKey)) next.delete(foldKey)
@@ -1143,21 +1203,37 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
 
               <div className='flex flex-col gap-1.5'>
                 <Label htmlFor='model-test-prompt'>
-                  {isEmbedding ? t('测试文本') : isRerank ? t('测试查询') : isDecision ? t('测试材料') : t('用户提示词')}
+                  {isImage
+                    ? (isImageEdit ? t('编辑指令') : t('生图提示词'))
+                    : isEmbedding ? t('测试文本') : isRerank ? t('测试查询') : isDecision ? t('测试材料') : t('用户提示词')}
                 </Label>
                 <Textarea id='model-test-prompt' rows={2} maxLength={MAX_PROMPT_CHARS}
                   placeholder={
-                    isEmbedding
-                      ? t('留空用默认文本「你好」')
-                      : isRerank
-                        ? t('留空用默认查询，系统会自动附带两条对比文档测试重排打分')
-                        : isDecision
-                          ? t('留空用默认文本，系统会自动附带是非题与分类选择题测试决策评估与协议互转')
-                          : t('留空用默认问候「你好」')
+                    isImage
+                      ? (isImageEdit
+                        ? t('留空用默认指令「把画面改成温暖的日落色调」')
+                        : t('留空用默认提示词「一只坐在窗台晒太阳的橘猫」'))
+                      : isEmbedding
+                        ? t('留空用默认文本「你好」')
+                        : isRerank
+                          ? t('留空用默认查询，系统会自动附带两条对比文档测试重排打分')
+                          : isDecision
+                            ? t('留空用默认文本，系统会自动附带是非题与分类选择题测试决策评估与协议互转')
+                            : t('留空用默认问候「你好」')
                   }
                   value={prompt}
                   onChange={event => setPrompt(event.currentTarget.value)} />
               </div>
+
+              {isImage ? (
+                <ModelTestImageControls
+                  editing={isImageEdit}
+                  size={imageSize}
+                  onSizeChange={setImageSize}
+                  images={refImages}
+                  onImagesChange={setRefImages}
+                />
+              ) : null}
             </>
           )}
 
@@ -1168,17 +1244,19 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                 <Tooltip>
                   <TooltipTrigger render={<span className='tip-q' tabIndex={0} aria-label={t('测试协议的说明')} />}>?</TooltipTrigger>
                   <TooltipContent>
-                    {isEmbedding
-                      ? t('使用 POST /v1/embeddings 接口测试嵌入模型的向量生成与连通性。')
-                      : isRerank
-                        ? t('使用 POST /v1/rerank 接口测试重排模型的相关度排序与连通性。')
-                        : isDecision
-                          ? t('可任选 OpenAI Decisions（/v1/decisions）或 System One（/v1/systemone）测试决策评估；与上游协议不同时将自动执行双向协议互转。')
-                          : t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。')}
+                    {isImage
+                      ? t('走标准图片接口（/v1/images/generations 或 /v1/images/edits）真实发起生图请求，并预览生成结果。')
+                      : isEmbedding
+                        ? t('使用 POST /v1/embeddings 接口测试嵌入模型的向量生成与连通性。')
+                        : isRerank
+                          ? t('使用 POST /v1/rerank 接口测试重排模型的相关度排序与连通性。')
+                          : isDecision
+                            ? t('可任选 OpenAI Decisions（/v1/decisions）或 System One（/v1/systemone）测试决策评估；与上游协议不同时将自动执行双向协议互转。')
+                            : t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。')}
                   </TooltipContent>
                 </Tooltip>
               </div>
-              <Select value={protocol} disabled={isEmbedding || isRerank} onValueChange={next => setProtocol(String(next))}>
+              <Select value={protocol} disabled={protocols.length <= 1} onValueChange={next => handleProtocolChange(String(next))}>
                 <SelectTrigger id='model-test-protocol' className='w-full'>
                   <SelectValue className='min-w-0 truncate'>{protocolLabel}</SelectValue>
                 </SelectTrigger>
@@ -1264,12 +1342,14 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
           <NoteBlock plain>
             {mode === 'fingerprint' && !isNonChat
               ? t('真实链路 · 每账号发 {n} 轮独立探针，本地算分不外传 · 日志带「测试」标记，不计报表', { n: probeRoundsKey })
-              : t('真实链路 · 消耗少量额度 · 日志带「测试」标记，不计报表')}
+              : isImage
+                ? t('真实链路 · 生图通常耗时 10～90 秒，消耗该账号额度 · 日志带「测试」标记，不计报表')
+                : t('真实链路 · 消耗少量额度 · 日志带「测试」标记，不计报表')}
           </NoteBlock>
         </DialogBody>
         <DialogFooter className='justify-end'>
           <Button variant='outline' onClick={onClose}>{t('关闭')}</Button>
-          <Button variant='default' disabled={!picked.length || !usable.length || !keySelectionReady || !keyState.ready || !keyAllowed} onClick={run}>
+          <Button variant='default' disabled={!picked.length || !usable.length || !keySelectionReady || !keyState.ready || !keyAllowed || (isImageEdit && !refImages.length)} onClick={run}>
             {mode === 'fingerprint' && !isNonChat ? t('开始指纹检测') : t('开始测试')}
           </Button>
         </DialogFooter>

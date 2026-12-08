@@ -105,11 +105,71 @@ fn list_json(state: &ServerState) -> Value {
     let mut providers =
         crate::server::core::providers::summary_json(&count_accounts, &account_providers);
     providers.extend(crate::server::core::custom_providers::summary_json(&count_accounts));
+    let mut accounts: Vec<Value> = snapshot
+        .public_accounts
+        .iter()
+        .filter_map(|account| {
+            let id = crate::server::core::routing::account_id(account)?.trim();
+            if id.is_empty() {
+                return None;
+            }
+            let provider = crate::server::core::routing::provider_of(account).to_string();
+            let name = crate::server::core::routing::account_name(account, id);
+            let enabled = account.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let provider_label = crate::server::core::providers::label_of(&provider);
+            Some(json!({
+                "id": id,
+                "name": name,
+                "provider": provider,
+                "providerLabel": provider_label,
+                "enabled": enabled,
+            }))
+        })
+        .collect();
+    accounts.sort_by(|a, b| {
+        let ak = (
+            a.get("provider").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+            a.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+            a.get("id").and_then(Value::as_str).unwrap_or(""),
+        );
+        let bk = (
+            b.get("provider").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+            b.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+            b.get("id").and_then(Value::as_str).unwrap_or(""),
+        );
+        ak.cmp(&bk)
+    });
+    let mut routing_groups: Vec<Value> = crate::server::config::routing_profiles()
+        .groups
+        .values()
+        .map(|group| {
+            let member_count = group.members.iter().filter(|member| member.included).count();
+            json!({
+                "id": group.id,
+                "name": group.name,
+                "model": group.model,
+                "memberCount": member_count,
+            })
+        })
+        .collect();
+    routing_groups.sort_by(|a, b| {
+        let ak = (
+            a.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+            a.get("model").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+        );
+        let bk = (
+            b.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+            b.get("model").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase(),
+        );
+        ak.cmp(&bk)
+    });
     json!({
         "keys": keys,
         "authRequired": true,
         "usableKeyCount": usable_key_count,
         "providers": providers,
+        "accounts": accounts,
+        "routingGroups": routing_groups,
         // 「可用模型」多选的候选：**每家 → 对外名清单**，界面按当前勾了哪几家
         // 取并集（见模块头那一节与 catalog::models_by_provider 的说明）。
         // 一次给全表而不是「按勾选返回并集」：勾选要即时联动，本地取并集零往返，
@@ -178,6 +238,66 @@ fn parse_allowlist(
         out.push(text.to_string());
     }
     Ok(Some(out))
+}
+
+fn parse_exact_allowlist<F>(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    validate: F,
+    unknown_label: &str,
+) -> Result<Option<Vec<String>>, Response>
+where
+    F: Fn(&str) -> bool,
+{
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    let items = match value {
+        Value::Null => return Ok(Some(Vec::new())),
+        Value::Array(items) => items,
+        _ => return Err(errors::management_error(400, format!("{key} 必须是字符串数组"))),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(errors::management_error(400, format!("{key} 的元素必须是字符串")));
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if !validate(text) {
+            return Err(errors::management_error(400, format!("未知的{unknown_label}: {text}")));
+        }
+        if out.iter().any(|known| known == text) {
+            continue;
+        }
+        out.push(text.to_string());
+    }
+    Ok(Some(out))
+}
+
+fn known_account_ids(state: &ServerState) -> std::collections::HashSet<String> {
+    state
+        .store()
+        .routing_snapshot()
+        .public_accounts
+        .iter()
+        .filter_map(|account| {
+            crate::server::core::routing::account_id(account)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+fn known_routing_group_ids() -> std::collections::HashSet<String> {
+    crate::server::config::routing_profiles()
+        .groups
+        .keys()
+        .cloned()
+        .collect()
 }
 
 fn body_object(body: &Bytes) -> Result<serde_json::Map<String, Value>, Response> {
@@ -278,6 +398,26 @@ pub async fn create_key(State(state): State<ServerState>, body: Bytes) -> Respon
         Ok(value) => value.unwrap_or_default(),
         Err(response) => return response,
     };
+    let live_accounts = known_account_ids(&state);
+    let allowed_accounts = match parse_exact_allowlist(
+        &object,
+        "allowedAccounts",
+        |id| live_accounts.contains(id),
+        "账号",
+    ) {
+        Ok(value) => value.unwrap_or_default(),
+        Err(response) => return response,
+    };
+    let live_groups = known_routing_group_ids();
+    let allowed_routing_groups = match parse_exact_allowlist(
+        &object,
+        "allowedRoutingGroups",
+        |id| live_groups.contains(id),
+        "路由组",
+    ) {
+        Ok(value) => value.unwrap_or_default(),
+        Err(response) => return response,
+    };
     let allowed_models = match parse_allowlist(&object, "allowedModels", false) {
         Ok(value) => value.unwrap_or_default(),
         Err(response) => return response,
@@ -294,6 +434,8 @@ pub async fn create_key(State(state): State<ServerState>, body: Bytes) -> Respon
         name,
         key,
         allowed_providers,
+        allowed_accounts,
+        allowed_routing_groups,
         allowed_models,
         usage_limit,
         max_concurrent,
@@ -330,6 +472,37 @@ pub async fn update_key(State(state): State<ServerState>, Path(id): Path<String>
         Ok(value) => value,
         Err(response) => return response,
     };
+    let existing_entry = api_keys::list().into_iter().find(|entry| entry.id == id);
+    let live_accounts = known_account_ids(&state);
+    let allowed_accounts = match parse_exact_allowlist(
+        &object,
+        "allowedAccounts",
+        |candidate| {
+            live_accounts.contains(candidate)
+                || existing_entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.allowed_accounts.iter().any(|saved| saved == candidate))
+        },
+        "账号",
+    ) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let live_groups = known_routing_group_ids();
+    let allowed_routing_groups = match parse_exact_allowlist(
+        &object,
+        "allowedRoutingGroups",
+        |candidate| {
+            live_groups.contains(candidate)
+                || existing_entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.allowed_routing_groups.iter().any(|saved| saved == candidate))
+        },
+        "路由组",
+    ) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
     let allowed_models = match parse_allowlist(&object, "allowedModels", false) {
         Ok(value) => value,
         Err(response) => return response,
@@ -353,6 +526,8 @@ pub async fn update_key(State(state): State<ServerState>, Path(id): Path<String>
         name,
         enabled,
         allowed_providers,
+        allowed_accounts,
+        allowed_routing_groups,
         allowed_models,
         usage_limit,
         max_concurrent,
@@ -878,6 +1053,300 @@ mod tests {
                         .find(|item| item["id"] == key_id)
                         .unwrap();
                     assert!(cleared["maxConcurrent"].is_null());
+
+                    key_usage::install(None);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn api_key_account_and_routing_group_scope_end_to_end() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::api_key_account_and_routing_group_scope_end_to_end"
+            ),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let dir = tempfile::tempdir().expect("创建临时目录失败");
+                    let db = Db::open(&dir.path().join("agent2api.db")).expect("打开库失败");
+                    config::init(Some(db.clone()));
+                    key_usage::install(Some(db.clone()));
+
+                    let store = AccountStore::with_db(Some(db.clone()));
+                    let auth = AuthService::new(store.clone());
+                    let billing = BillingService::new(auth.clone());
+                    let stats = Arc::new(RequestStats::with_db(Some(db.clone()), Retention::default));
+                    let state = ServerState {
+                        port: 0,
+                        panel_port: None,
+                        host: "127.0.0.1".parse().unwrap(),
+                        local_panel: false,
+                        config_dir: dir.path().to_path_buf(),
+                        ui_dir: None,
+                        ui_assets: None,
+                        login: LoginService::new(store.clone()),
+                        upstream: UpstreamService::new(store.clone(), auth.clone()),
+                        auto_checkin: AutoCheckin::new(store.clone(), billing.clone()),
+                        update: UpdateManager::new(dir.path().join("updates")),
+                        store,
+                        auth,
+                        billing,
+                        request_stats: stats,
+                        advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(db.clone())),
+                        docs: crate::server::core::docs::DocsCache::new(Some(db.clone())),
+                        panel_events_stop: tokio_util::sync::CancellationToken::new(),
+                        drain_cutoff: tokio_util::sync::CancellationToken::new(),
+                        db: Some(db.clone()),
+                        upgrade_pending: Arc::new(AtomicBool::new(false)),
+                        startup_maintenance: Arc::new(AtomicBool::new(false)),
+                    };
+                    let router = http::router(state);
+
+                    let (st, _, res) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/keys",
+                        None,
+                        Some(json!({ "name": "管理员" })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let admin_key = res["data"]["created"]["key"].as_str().unwrap().to_string();
+
+                    // 1. 创建两家自定义提供商及其各自账号与模型
+                    let (st, _, res1) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/custom-providers",
+                        Some(&admin_key),
+                        Some(json!({
+                            "name": "ProviderA",
+                            "protocol": "chat_completions",
+                            "baseUrl": "https://a.example.invalid/v1",
+                            "apiKey": "sk-provider-a"
+                        })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let prov_a = res1["data"]["provider"]["id"].as_str().unwrap().to_string();
+                    let acct_a = res1["data"]["account"]["id"].as_str().unwrap().to_string();
+
+                    let (st, _, _) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/custom-providers/models",
+                        Some(&admin_key),
+                        Some(json!({
+                            "providerId": prov_a,
+                            "models": [{ "id": "model-a", "enabled": true, "reasoning": "" }],
+                            "mappings": []
+                        })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+
+                    let (st, _, res2) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/custom-providers",
+                        Some(&admin_key),
+                        Some(json!({
+                            "name": "ProviderB",
+                            "protocol": "chat_completions",
+                            "baseUrl": "https://b.example.invalid/v1",
+                            "apiKey": "sk-provider-b"
+                        })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let prov_b = res2["data"]["provider"]["id"].as_str().unwrap().to_string();
+                    let acct_b = res2["data"]["account"]["id"].as_str().unwrap().to_string();
+
+                    let (st, _, _) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/custom-providers/models",
+                        Some(&admin_key),
+                        Some(json!({
+                            "providerId": prov_b,
+                            "models": [{ "id": "model-b", "enabled": true, "reasoning": "" }],
+                            "mappings": []
+                        })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+
+                    // 2. 创建两个对话路由组
+                    let grp_a = config::RoutingGroup {
+                        id: "grp-alpha".into(),
+                        name: "Alpha 池".into(),
+                        model: "pool-alpha".into(),
+                        description: String::new(),
+                        strategy: "order".into(),
+                        sticky: "off".into(),
+                        priority: None,
+                        members: vec![config::RoutingMember {
+                            id: "mem-a".into(),
+                            provider: prov_a.clone(),
+                            model: "model-a".into(),
+                            included: true,
+                            accounts: vec![acct_a.clone()],
+                            account_order_mode: None,
+                        }],
+                    };
+                    let grp_b = config::RoutingGroup {
+                        id: "grp-beta".into(),
+                        name: "Beta 池".into(),
+                        model: "pool-beta".into(),
+                        description: String::new(),
+                        strategy: "order".into(),
+                        sticky: "off".into(),
+                        priority: None,
+                        members: vec![config::RoutingMember {
+                            id: "mem-b".into(),
+                            provider: prov_b.clone(),
+                            model: "model-b".into(),
+                            included: true,
+                            accounts: vec![acct_b.clone()],
+                            account_order_mode: None,
+                        }],
+                    };
+                    let empty_rev = config::routing_groups::revision(None);
+                    config::routing_groups::save(&grp_a.id, Some(grp_a.clone()), &empty_rev)
+                        .expect("保存路由组 A 失败");
+                    config::routing_groups::save(&grp_b.id, Some(grp_b.clone()), &empty_rev)
+                        .expect("保存路由组 B 失败");
+
+                    // 3. GET /api/keys 应包含 accounts 与 routingGroups 候选列表
+                    let (st, _, list_res) = call_json(
+                        &router,
+                        Method::GET,
+                        "/api/keys",
+                        Some(&admin_key),
+                        None,
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    assert!(list_res["data"]["accounts"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|a| a["id"] == acct_a));
+                    assert!(list_res["data"]["routingGroups"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|g| g["id"] == "grp-alpha"));
+
+                    // 4. 非法账号或路由组 ID 应被 400 拦截
+                    let (st, _, _) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/keys",
+                        Some(&admin_key),
+                        Some(json!({ "name": "坏账号", "allowedAccounts": ["missing-acct"] })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::BAD_REQUEST);
+                    let (st, _, _) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/keys",
+                        Some(&admin_key),
+                        Some(json!({ "name": "坏路由组", "allowedRoutingGroups": ["missing-grp"] })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+                    // 5. 仅绑定路由组 grp-alpha 的 Key：/v1/models 仅可见 pool-alpha，不可见普通模型与 pool-beta
+                    let grp_key = "sk-scope-group-only-01";
+                    let (st, _, created_grp) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/keys",
+                        Some(&admin_key),
+                        Some(json!({
+                            "name": "路由组专用",
+                            "key": grp_key,
+                            "allowedRoutingGroups": ["grp-alpha"]
+                        })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let grp_key_id = created_grp["data"]["created"]["id"].as_str().unwrap().to_string();
+
+                    let (st, _, v1_grp) = call_json(
+                        &router,
+                        Method::GET,
+                        "/v1/models",
+                        Some(grp_key),
+                        None,
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let ids: Vec<String> = v1_grp["data"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|m| m["id"].as_str().map(str::to_string))
+                        .collect();
+                    assert_eq!(ids, vec!["pool-alpha".to_string()]);
+
+                    // 6. 仅绑定指定账号 acct_a 的 Key：/v1/models 仅可见 ProviderA 下的 model-a 与 pool-alpha，不可见 ProviderB
+                    let acct_key = "sk-scope-acct-only-01";
+                    let (st, _, _) = call_json(
+                        &router,
+                        Method::POST,
+                        "/api/keys",
+                        Some(&admin_key),
+                        Some(json!({
+                            "name": "单账号专用",
+                            "key": acct_key,
+                            "allowedAccounts": [acct_a]
+                        })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+
+                    let (st, _, v1_acct) = call_json(
+                        &router,
+                        Method::GET,
+                        "/v1/models",
+                        Some(acct_key),
+                        None,
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let acct_ids: Vec<String> = v1_acct["data"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|m| m["id"].as_str().map(str::to_string))
+                        .collect();
+                    assert!(acct_ids.contains(&"model-a".to_string()));
+                    assert!(acct_ids.contains(&"pool-alpha".to_string()));
+                    assert!(!acct_ids.contains(&"model-b".to_string()));
+                    assert!(!acct_ids.contains(&"pool-beta".to_string()));
+
+                    // 7. PATCH 省略新字段时，既有绑定应完整保留（三态协议）
+                    let (st, _, patched) = call_json(
+                        &router,
+                        Method::PATCH,
+                        &format!("/api/keys/{grp_key_id}"),
+                        Some(&admin_key),
+                        Some(json!({ "name": "路由组专用 v2" })),
+                    )
+                    .await;
+                    assert_eq!(st, StatusCode::OK);
+                    let kept = patched["data"]["keys"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|item| item["id"] == grp_key_id)
+                        .unwrap();
+                    assert_eq!(kept["allowedRoutingGroups"], json!(["grp-alpha"]));
 
                     key_usage::install(None);
                 });

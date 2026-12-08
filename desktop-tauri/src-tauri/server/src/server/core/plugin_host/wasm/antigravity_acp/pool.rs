@@ -1,0 +1,687 @@
+//! `agy acp` 进程池管理、默认角色启动握手、CLI 能力探测与会话配置同步。
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use agent2api_provider_protocol as proto;
+use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
+use tokio_util::sync::CancellationToken;
+
+use super::super::super::process_guard::ProcessGuard;
+use super::acp_proto::{self, AcpConn, AcpEvent, AcpRpcError};
+use super::binary;
+use super::history_gc;
+use super::mcp::{McpHub, SessionMcpState, ToolCallRequest, ToolCallResponse, ENV_MCP_PORT, ENV_MCP_TOKEN};
+use super::output_guard;
+use super::profile::{self, ProxyEnv};
+use super::prompt::PreparedRequest;
+use super::step_usage::UsageCursor;
+use super::tool_gate;
+
+const MAX_POOLED_PROCS: usize = 16;
+const IDLE_TTL: Duration = Duration::from_secs(10 * 60);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL_LIST_TIMEOUT: Duration = Duration::from_secs(8);
+const SEED_MIN_AGY_VERSION: (u32, u32, u32) = (1, 5, 17);
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AcpCliFlags {
+    pub include_default_customizations: bool,
+    pub disable_telemetry: bool,
+}
+
+fn flag_cache() -> &'static Mutex<HashMap<String, AcpCliFlags>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, AcpCliFlags>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn probe_acp_flags(agy_path: &Path) -> AcpCliFlags {
+    let key = match std::fs::metadata(agy_path) {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            format!("{}\0{}\0{}", agy_path.display(), mtime, meta.len())
+        }
+        Err(_) => agy_path.display().to_string(),
+    };
+    if let Ok(cache) = flag_cache().lock() {
+        if let Some(&flags) = cache.get(&key) {
+            return flags;
+        }
+    }
+    let mut cmd = tokio::process::Command::new(agy_path);
+    cmd.arg("acp")
+        .arg("--help")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let flags = match tokio::time::timeout(Duration::from_secs(8), cmd.output()).await {
+        Ok(Ok(out)) => {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let parsed = AcpCliFlags {
+                include_default_customizations: text.contains("--include-default-customizations"),
+                disable_telemetry: text.contains("--disable-telemetry")
+                    || text.contains("--disable_telemetry"),
+            };
+            if let Ok(mut cache) = flag_cache().lock() {
+                if cache.len() > 16 {
+                    cache.clear();
+                }
+                cache.insert(key, parsed);
+            }
+            parsed
+        }
+        _ => AcpCliFlags::default(),
+    };
+    flags
+}
+
+pub(super) struct LiveTurnHandles {
+    pub event_rx: mpsc::UnboundedReceiver<AcpEvent>,
+    pub mcp_call_rx: mpsc::UnboundedReceiver<(ToolCallRequest, oneshot::Sender<ToolCallResponse>)>,
+    pub prompt_rx: oneshot::Receiver<Result<Value, AcpRpcError>>,
+    pub pending_tools: HashMap<String, oneshot::Sender<ToolCallResponse>>,
+    pub usage_cursor: UsageCursor,
+}
+
+pub(super) struct PooledProc {
+    pub account_id: String,
+    pub proxy: ProxyEnv,
+    pub instructions_hash: String,
+    pub supports_images: bool,
+    pub supports_seed_replay: bool,
+    pub session_id: String,
+    pub current_model: String,
+    pub current_effort: String,
+    pub config_options: Vec<Value>,
+    pub slash_commands: Vec<String>,
+    pub history_hashes: Vec<String>,
+    pub last_used: Instant,
+    pub mcp_token: String,
+    pub mcp_state: Arc<SessionMcpState>,
+    pub conn: Arc<AcpConn>,
+    pub workspace: PathBuf,
+    _guard: ProcessGuard,
+    child: tokio::process::Child,
+    pub stderr_tail: Arc<Mutex<String>>,
+    pub live_turn: Option<LiveTurnHandles>,
+}
+
+impl PooledProc {
+    pub(super) fn is_alive(&self) -> bool {
+        !self.conn.is_closed()
+    }
+
+    fn matches_pending_tools(
+        &self,
+        account_id: &str,
+        proxy: &ProxyEnv,
+        prep: &PreparedRequest,
+    ) -> bool {
+        if self.account_id != account_id || self.proxy != *proxy || !self.is_alive() {
+            return false;
+        }
+        let Some(live) = &self.live_turn else {
+            return false;
+        };
+        if live.pending_tools.is_empty() || prep.trailing_tool_results.is_empty() {
+            return false;
+        }
+        prep.trailing_tool_results
+            .iter()
+            .any(|(id, _)| live.pending_tools.contains_key(id))
+    }
+
+    fn matches_idle_continuation(
+        &self,
+        account_id: &str,
+        proxy: &ProxyEnv,
+        prep: &PreparedRequest,
+    ) -> bool {
+        if self.account_id != account_id
+            || self.proxy != *proxy
+            || self.instructions_hash != prep.instructions_hash
+            || self.live_turn.is_some()
+            || !self.is_alive()
+            || self.history_hashes.is_empty()
+        {
+            return false;
+        }
+        if prep.messages.len() != self.history_hashes.len() + 1 {
+            return false;
+        }
+        if prep.messages.last().and_then(|m| m["role"].as_str()) != Some("user") {
+            return false;
+        }
+        prep.message_hashes[..self.history_hashes.len()] == self.history_hashes[..]
+    }
+
+    pub(super) fn shutdown(mut self, hub: &McpHub) {
+        hub.unregister(&self.mcp_token);
+        self.mcp_state.bind_call_channel(None);
+        self.conn.set_event_sink(None);
+        self._guard.kill();
+        let _ = self.child.start_kill();
+        let ws = self.workspace.clone();
+        crate::spawn_task(async move {
+            let _ = tokio::fs::remove_dir_all(&ws).await;
+        });
+    }
+}
+
+pub(crate) struct AgyPool {
+    hub: AsyncMutex<Option<Arc<McpHub>>>,
+    procs: Mutex<Vec<PooledProc>>,
+    cancel: CancellationToken,
+}
+
+impl Default for AgyPool {
+    fn default() -> Self {
+        Self {
+            hub: AsyncMutex::new(None),
+            procs: Mutex::new(Vec::new()),
+            cancel: CancellationToken::new(),
+        }
+    }
+}
+
+impl AgyPool {
+    pub(super) async fn ensure_hub(&self) -> Result<Arc<McpHub>, proto::WireError> {
+        let mut guard = self.hub.lock().await;
+        if let Some(hub) = guard.as_ref() {
+            return Ok(hub.clone());
+        }
+        let hub = McpHub::start(self.cancel.clone()).await?;
+        *guard = Some(hub.clone());
+        Ok(hub)
+    }
+
+    pub(super) fn held_session_ids(&self) -> HashSet<String> {
+        self.procs
+            .lock()
+            .map(|list| list.iter().map(|p| p.session_id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn reap_expired(&self, hub: &McpHub) {
+        let mut removed = Vec::new();
+        if let Ok(mut list) = self.procs.lock() {
+            let mut i = 0;
+            while i < list.len() {
+                let expired = list[i].last_used.elapsed() > IDLE_TTL || !list[i].is_alive();
+                if expired {
+                    removed.push(list.remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        for proc in removed {
+            proc.shutdown(hub);
+        }
+    }
+
+    pub(super) fn take_matching_pending(
+        &self,
+        account_id: &str,
+        proxy: &ProxyEnv,
+        prep: &PreparedRequest,
+    ) -> Option<PooledProc> {
+        let mut list = self.procs.lock().ok()?;
+        let idx = list
+            .iter()
+            .position(|p| p.matches_pending_tools(account_id, proxy, prep))?;
+        Some(list.remove(idx))
+    }
+
+    pub(super) fn take_matching_idle(
+        &self,
+        account_id: &str,
+        proxy: &ProxyEnv,
+        prep: &PreparedRequest,
+    ) -> Option<PooledProc> {
+        let mut list = self.procs.lock().ok()?;
+        let idx = list
+            .iter()
+            .position(|p| p.matches_idle_continuation(account_id, proxy, prep))?;
+        Some(list.remove(idx))
+    }
+
+    pub(super) fn put_back(&self, mut proc: PooledProc, hub: &McpHub) {
+        if self.cancel.is_cancelled() || !proc.is_alive() {
+            proc.shutdown(hub);
+            return;
+        }
+        proc.last_used = Instant::now();
+        let mut evicted = Vec::new();
+        if let Ok(mut list) = self.procs.lock() {
+            while list.len() >= MAX_POOLED_PROCS {
+                let victim = list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.live_turn.is_none())
+                    .min_by_key(|(_, p)| p.last_used)
+                    .map(|(idx, _)| idx)
+                    .or_else(|| {
+                        list.iter()
+                            .enumerate()
+                            .min_by_key(|(_, p)| p.last_used)
+                            .map(|(idx, _)| idx)
+                    });
+                match victim {
+                    Some(idx) => evicted.push(list.remove(idx)),
+                    None => break,
+                }
+            }
+            list.push(proc);
+        } else {
+            proc.shutdown(hub);
+        }
+        for old in evicted {
+            old.shutdown(hub);
+        }
+    }
+
+    pub(crate) fn evict_account(&self, account_id: &str) {
+        let mut removed = Vec::new();
+        if let Ok(mut list) = self.procs.lock() {
+            let mut i = 0;
+            while i < list.len() {
+                if list[i].account_id == account_id {
+                    removed.push(list.remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        if let Ok(guard) = self.hub.try_lock() {
+            if let Some(hub) = guard.as_ref() {
+                for proc in removed {
+                    proc.shutdown(hub);
+                }
+                return;
+            }
+        }
+        for mut proc in removed {
+            proc._guard.kill();
+            let _ = proc.child.start_kill();
+            let _ = std::fs::remove_dir_all(&proc.workspace);
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        self.cancel.cancel();
+        let drained: Vec<PooledProc> = self
+            .procs
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default();
+        if let Ok(mut guard) = self.hub.try_lock() {
+            if let Some(hub) = guard.take() {
+                for proc in drained {
+                    proc.shutdown(&hub);
+                }
+                hub.shutdown();
+                return;
+            }
+        }
+        for mut proc in drained {
+            proc._guard.kill();
+            let _ = proc.child.start_kill();
+            let _ = std::fs::remove_dir_all(&proc.workspace);
+        }
+    }
+}
+
+pub(super) async fn spawn_acp_proc(
+    agy_path: &Path,
+    account_id: &str,
+    gemini_dir: &Path,
+    proxy: &ProxyEnv,
+    prep: &PreparedRequest,
+    mcp_tools: Vec<Value>,
+    hub: &Arc<McpHub>,
+    pool: &AgyPool,
+    cancel: &CancellationToken,
+) -> Result<PooledProc, proto::WireError> {
+    let ws_root = profile::runtime_root().join("workspaces");
+    profile::ensure_private_dir(&ws_root)?;
+    let workspace = ws_root.join(format!("ws-{}", binary::random_hex(12)));
+    // 统一采用官方默认角色 + 技能排除 + 纯 Rust PreToolUse 钩子，避免自定义 `--agent` 触发 4 倍扣费。
+    let hook_env = tool_gate::write_default_agent_workspace(
+        &workspace,
+        gemini_dir,
+        &["mcp_ide-tools_*"],
+    )?;
+
+    let cli_flags = probe_acp_flags(agy_path).await;
+    let mcp_token = binary::random_hex(24);
+    let mcp_state = SessionMcpState::new(mcp_tools);
+    hub.register(mcp_token.clone(), mcp_state.clone());
+
+    let log_file = output_guard::log_file_path(&workspace);
+    let mut cmd = tokio::process::Command::new(agy_path);
+    cmd.current_dir(&workspace)
+        .arg("acp")
+        .arg("--log-file")
+        .arg(&log_file)
+        .arg("--ide-mcp-port")
+        .arg(hub.port().to_string())
+        .arg(format!("--gemini_dir={}", gemini_dir.display()));
+    if cli_flags.include_default_customizations {
+        cmd.arg("--include-default-customizations=false");
+    }
+    if cli_flags.disable_telemetry {
+        cmd.arg("--disable-telemetry");
+    }
+    cmd.kill_on_drop(true)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    profile::apply_child_env(&mut cmd, proxy);
+    let path_sep = if cfg!(windows) { ";" } else { ":" };
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    cmd.env("PATH", format!("{}{path_sep}{old_path}", hub.shim_dir().display()))
+        .env(ENV_MCP_PORT, hub.port().to_string())
+        .env(ENV_MCP_TOKEN, &mcp_token);
+    for (k, v) in hook_env {
+        cmd.env(k, v);
+    }
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        if !pathext.split(';').any(|ext| ext.eq_ignore_ascii_case(".CMD")) {
+            cmd.env("PATHEXT", format!("{pathext};.CMD"));
+        }
+    }
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            hub.unregister(&mcp_token);
+            let _ = std::fs::remove_dir_all(&workspace);
+            return Err(proto::WireError::with_code(
+                "启动官方 Antigravity CLI (agy acp) 失败",
+                "antigravity_cli_missing",
+            ));
+        }
+    };
+    let guard = match ProcessGuard::new(&child) {
+        Ok(g) => g,
+        Err(reason) => {
+            let _ = child.start_kill();
+            hub.unregister(&mcp_token);
+            let _ = std::fs::remove_dir_all(&workspace);
+            return Err(proto::WireError::with_code(reason, "internal"));
+        }
+    };
+    let stdin = child.stdin.take().ok_or_else(|| {
+        guard.kill();
+        hub.unregister(&mcp_token);
+        proto::WireError::with_code("无法打开 agy 标准输入管道", "internal")
+    })?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        guard.kill();
+        hub.unregister(&mcp_token);
+        proto::WireError::with_code("无法打开 agy 标准输出管道", "internal")
+    })?;
+    let stderr_tail = Arc::new(Mutex::new(String::new()));
+    if let Some(mut stderr) = child.stderr.take() {
+        let tail = stderr_tail.clone();
+        crate::spawn_task(async move {
+            let mut buf = [0u8; 4096];
+            loop {
+                match stderr.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let text = String::from_utf8_lossy(&buf[..n]);
+                        if let Ok(mut g) = tail.lock() {
+                            g.push_str(&text);
+                            if g.len() > 16 * 1024 {
+                                let keep = g.len() - 16 * 1024;
+                                g.drain(..keep);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    let conn = AcpConn::spawn(stdin, stdout, mcp_state.clone());
+
+    let handshake = async {
+        let init = conn
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    "clientInfo": { "name": "agent2api", "version": env!("CARGO_PKG_VERSION") },
+                    "clientCapabilities": {
+                        "fs": { "readTextFile": false, "writeTextFile": false },
+                        "terminal": false
+                    }
+                }),
+                Some(STARTUP_TIMEOUT),
+            )
+            .await
+            .map_err(|e| acp_proto::classify_agy_error(&e.message))?;
+
+        let caps = &init["agentCapabilities"];
+        let supports_images = caps
+            .pointer("/promptCapabilities/image")
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                caps.pointer("/prompt_capabilities/image")
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false);
+        let agent_ver = init
+            .pointer("/agentInfo/version")
+            .and_then(Value::as_str)
+            .and_then(binary::parse_version);
+        let supports_seed_replay = agent_ver.is_some_and(|v| v >= SEED_MIN_AGY_VERSION);
+
+        // 不再使用 `_meta.antigravity.systemPrompt.append` 附加客户端系统提示词：
+        // 上游对附在系统指令中的第三方 Agent 提示词会直接返回假 429，改由首轮 `<external_system_instructions>` 携带。
+        let session = conn
+            .request(
+                "session/new",
+                json!({
+                    "cwd": workspace.to_string_lossy(),
+                    "mcpServers": [],
+                }),
+                Some(STARTUP_TIMEOUT),
+            )
+            .await
+            .map_err(|e| acp_proto::classify_agy_error(&e.message))?;
+        let session_id = session["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                proto::WireError::with_code("agy session/new 未返回会话编号", "antigravity_upstream")
+            })?
+            .to_string();
+        let current_model = session
+            .pointer("/models/currentModelId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let config_options = session["configOptions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        Ok::<_, proto::WireError>((
+            session_id,
+            current_model,
+            config_options,
+            supports_images,
+            supports_seed_replay,
+        ))
+    };
+
+    let (session_id, current_model, config_options, supports_images, supports_seed_replay) =
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                guard.kill();
+                let _ = child.start_kill();
+                hub.unregister(&mcp_token);
+                let _ = std::fs::remove_dir_all(&workspace);
+                return Err(proto::WireError::with_code("Antigravity 会话初始化已取消", "aborted"));
+            }
+            res = handshake => match res {
+                Ok(v) => v,
+                Err(err) => {
+                    guard.kill();
+                    let _ = child.start_kill();
+                    hub.unregister(&mcp_token);
+                    let _ = std::fs::remove_dir_all(&workspace);
+                    return Err(err);
+                }
+            }
+        };
+
+    // 登记网关自建会话并触发后台过期历史清理（48 小时 TTL），防止磁盘无限增长。
+    history_gc::record_session(gemini_dir, &session_id);
+    let mut held = pool.held_session_ids();
+    held.insert(session_id.clone());
+    history_gc::maybe_prune_in_background(held);
+
+    Ok(PooledProc {
+        account_id: account_id.to_string(),
+        proxy: proxy.clone(),
+        instructions_hash: prep.instructions_hash.clone(),
+        supports_images,
+        supports_seed_replay,
+        session_id,
+        current_model,
+        current_effort: String::new(),
+        config_options,
+        slash_commands: Vec::new(),
+        history_hashes: Vec::new(),
+        last_used: Instant::now(),
+        mcp_token,
+        mcp_state,
+        conn,
+        workspace,
+        _guard: guard,
+        child,
+        stderr_tail,
+        live_turn: None,
+    })
+}
+
+pub(super) async fn configure_proc_for_turn(
+    proc: &mut PooledProc,
+    requested_model: &str,
+    requested_effort: Option<&str>,
+    mcp_tools: Vec<Value>,
+) -> Result<(), proto::WireError> {
+    let (model_pick, thought_pick) = acp_proto::resolve_config_selection(
+        &proc.config_options,
+        requested_model,
+        requested_effort,
+    );
+    let mut model_applied = false;
+    if let Some((config_id, value)) = model_pick {
+        let already = proc.config_options.iter().any(|opt| {
+            opt["id"].as_str() == Some(config_id.as_str())
+                && opt["currentValue"].as_str() == Some(value.as_str())
+        });
+        if !already {
+            let reply = proc
+                .conn
+                .request(
+                    "session/set_config_option",
+                    json!({ "sessionId": proc.session_id, "configId": config_id, "value": value }),
+                    Some(CONFIG_TIMEOUT),
+                )
+                .await;
+            match reply {
+                Ok(res) => {
+                    if let Some(opts) = res["configOptions"].as_array() {
+                        proc.config_options = opts.clone();
+                    }
+                    proc.current_model = value;
+                    model_applied = true;
+                }
+                Err(err) if err.code == -32601 => {}
+                Err(err) => return Err(acp_proto::classify_agy_error(&err.message)),
+            }
+        } else {
+            proc.current_model = value;
+            model_applied = true;
+        }
+    }
+
+    let (_, refreshed_thought) = acp_proto::resolve_config_selection(
+        &proc.config_options,
+        requested_model,
+        requested_effort,
+    );
+    if let Some((config_id, value)) = refreshed_thought.or(thought_pick) {
+        let already = proc.config_options.iter().any(|opt| {
+            opt["id"].as_str() == Some(config_id.as_str())
+                && opt["currentValue"].as_str() == Some(value.as_str())
+        });
+        if !already {
+            if let Ok(res) = proc
+                .conn
+                .request(
+                    "session/set_config_option",
+                    json!({ "sessionId": proc.session_id, "configId": config_id, "value": value }),
+                    Some(CONFIG_TIMEOUT),
+                )
+                .await
+            {
+                if let Some(opts) = res["configOptions"].as_array() {
+                    proc.config_options = opts.clone();
+                }
+                proc.current_effort = value;
+            }
+        } else {
+            proc.current_effort = value;
+        }
+    }
+
+    if !model_applied && !proc.current_model.eq_ignore_ascii_case(requested_model) {
+        proc.conn
+            .request(
+                "session/set_model",
+                json!({ "sessionId": proc.session_id, "modelId": requested_model }),
+                Some(CONFIG_TIMEOUT),
+            )
+            .await
+            .map_err(|err| acp_proto::classify_agy_error(&err.message))?;
+        proc.current_model = requested_model.to_string();
+    }
+
+    let has_tools = !mcp_tools.is_empty();
+    let (target_ver, needs_wait) = proc.mcp_state.set_tools(mcp_tools);
+    if has_tools && needs_wait {
+        proc.mcp_state.wait_listed(target_ver, TOOL_LIST_TIMEOUT).await?;
+    }
+    Ok(())
+}

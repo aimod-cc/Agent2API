@@ -259,7 +259,7 @@ fn resolve_model_for(
         let snapshot = config::current();
         let default_model = snapshot.default_model();
         // 白名单收窄：不限制时 `allowed` 恒真，等价于原逻辑（零行为差异）
-        let allowed = |name: &str| key_scope::allows_model(scope, name);
+        let allowed = |name: &str| key_scope::allows_model_or_group(scope, name);
         let models = default_model_catalog();
         let fallback = if (config::routing_profiles().group_for_model(default_model).is_some() || default_model_usable(default_model)) && allowed(default_model) {
             Some(default_model.to_string())
@@ -289,17 +289,24 @@ fn resolve_model_for(
                     Value::String(text) => text.clone(),
                     other => other.to_string(),
                 })
+                .or_else(|| {
+                    config::routing_profiles()
+                        .groups
+                        .values()
+                        .find(|group| key_scope::allows_routing_group(scope, &group.id, &group.model))
+                        .map(|group| group.model.clone())
+                })
         };
         if let Some(fallback) = fallback {
             if let Some(object) = payload.as_object_mut() {
                 object.insert("model".to_string(), Value::String(fallback));
             }
-        } else if scope.is_some_and(KeyScope::restricts_models) {
-            // 这条 Key 限制了模型、而目录里**没有一个是它被授权的**：
+        } else if scope.is_some_and(KeyScope::restricts_model_entries) {
+            // 这条 Key 限制了模型或绑定了路由组、而目录里**没有一个是它被授权的**：
             // 继续往下走只会让上游拿它自己的默认模型去回答（白名单形同虚设），
             // 所以在这里就明确拒绝。文案指向该去改什么（管理页那两处）。
             return Err(GatewayError::bad_request(
-                "这把网关 Key 的可用模型列表里没有任何当前可用的模型：请到「网关 Key」页为它勾选可用模型",
+                "这把网关 Key 的绑定路由组或可用模型列表里没有任何当前可用的模型：请到「网关 Key」页检查它的访问范围",
             )
             .with_code("model_not_found"));
         }
@@ -307,8 +314,8 @@ fn resolve_model_for(
     let mut requested_model = model_field_text(payload);
     // 空路由也是已登记入口；权限照常检查，具体不可用原因交给组内选路报告。
     if let Some(group) = config::routing_profiles().group_for_model(&requested_model) {
-        if !key_scope::allows_model(scope, &requested_model) {
-            return Err(GatewayError::with_status(404, "此路由组不在网关 Key 的可用模型列表里").with_code("model_not_found"));
+        if !key_scope::allows_routing_group(scope, &group.id, &group.model) {
+            return Err(GatewayError::with_status(404, "此路由组不在网关 Key 的绑定路由组或可用模型列表里").with_code("model_not_found"));
         }
         if kind == ResolveKind::Image { return Err(GatewayError::bad_request("对话路由组不能用于图片生成")); }
         if kind == ResolveKind::Embedding { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
@@ -366,9 +373,12 @@ fn resolve_model_for(
         }
     }
     if !requested_model.is_empty() && !key_scope::allows_model(scope, &requested_model) {
-        return Err(GatewayError::with_status(404, format!(
-            "模型 '{requested_model}' 不可用：不在这把网关 Key 的可用模型列表里"
-        )).with_code("model_not_found"));
+        let message = if scope.is_some_and(KeyScope::restricts_routing_groups) {
+            format!("模型 '{requested_model}' 不可用：不在这把网关 Key 的绑定路由组或可用模型列表里")
+        } else {
+            format!("模型 '{requested_model}' 不可用：不在这把网关 Key 的可用模型列表里")
+        };
+        return Err(GatewayError::with_status(404, message).with_code("model_not_found"));
     }
     if !requested_model.is_empty() {
         let providers = crate::server::core::providers::catalog::forwarding_providers(&requested_model);

@@ -35,10 +35,32 @@ pub(crate) fn catalog_providers(store: &AccountStore) -> Vec<(String, Vec<Value>
 }
 
 pub fn append_models_response(store: &AccountStore, scope: Option<&KeyScope>, data: &mut Vec<Value>) {
+    let allowed_account_providers: Option<std::collections::HashSet<String>> =
+        scope.filter(|scope| scope.restricts_accounts()).map(|scope| {
+            store
+                .routing_snapshot()
+                .accounts
+                .iter()
+                .filter(|account| account.get("enabled") != Some(&Value::Bool(false)))
+                .filter(|account| {
+                    crate::server::core::routing::account_id(account)
+                        .is_some_and(|id| scope.allows_account(id))
+                })
+                .map(|account| {
+                    crate::server::core::routing::provider_of(account).to_ascii_lowercase()
+                })
+                .collect()
+        });
     let mut claimed: std::collections::HashSet<_> = data.iter()
         .map(|item| model_id(item).to_lowercase()).collect();
     for (provider, models) in catalog_providers(store) {
         if !key_scope::allows_provider(scope, &provider) { continue; }
+        if allowed_account_providers
+            .as_ref()
+            .is_some_and(|allowed| !allowed.contains(&provider.to_ascii_lowercase()))
+        {
+            continue;
+        }
         for model in models {
             let id = model_id(&model);
             if key_scope::allows_model(scope, &id) && claimed.insert(id.to_lowercase()) {

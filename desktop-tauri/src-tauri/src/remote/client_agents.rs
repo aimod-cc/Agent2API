@@ -84,6 +84,8 @@ fn parse_gateway_keys(value: &Value) -> Vec<GatewayKeyRecord> {
                         key: key.to_string(),
                         allowed_models: string_array(item.get("allowedModels")),
                         allowed_providers: string_array(item.get("allowedProviders")),
+                        allowed_accounts: string_array(item.get("allowedAccounts")),
+                        allowed_routing_groups: string_array(item.get("allowedRoutingGroups")),
                     })
                 })
                 .collect()
@@ -682,6 +684,8 @@ mod tests {
                 key: "sk-remote-abcdef".into(),
                 allowed_models: vec!["m1".into()],
                 allowed_providers: Vec::new(),
+                allowed_accounts: Vec::new(),
+                allowed_routing_groups: Vec::new(),
             }],
             allow_remote_host: true,
         };

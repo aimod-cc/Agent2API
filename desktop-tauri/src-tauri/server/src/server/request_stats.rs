@@ -678,6 +678,57 @@ impl RequestStats {
         }
         let start = summary["startDate"].as_str().unwrap_or("");
         let end = summary["endDate"].as_str().unwrap_or("");
+        let overview_requests = summary["overview"]["requests"].as_i64().unwrap_or(0);
+        let is_all_range = summary["range"].as_str() == Some("all");
+        let heatmap_range = (!is_all_range)
+            .then(|| {
+                NaiveDate::parse_from_str(start, "%Y-%m-%d")
+                    .ok()
+                    .zip(NaiveDate::parse_from_str(end, "%Y-%m-%d").ok())
+            })
+            .flatten()
+            .and_then(|(start_day, end_day)| {
+                let span_days = (end_day - start_day).num_days() + 1;
+                if !(1..report::HEATMAP_DAYS).contains(&span_days) {
+                    return None;
+                }
+                let start_ms = clock::local_midnight_ms(start_day);
+                let end_ms = clock::local_midnight_ms(end_day.succ_opt()?);
+                if end_ms <= start_ms {
+                    return None;
+                }
+                let slots = 371i64;
+                let guard = self.guard();
+                let raw = self.with_conn(&guard, |conn| {
+                    sql::select_heatmap_buckets(conn, start_ms, end_ms, slots, origin_filter)
+                })?;
+                let mut merged: std::collections::BTreeMap<i64, (i64, i64, f64)> =
+                    std::collections::BTreeMap::new();
+                let mut total_reqs = 0i64;
+                for (idx, reqs, tokens, cost) in raw {
+                    total_reqs += reqs;
+                    let slot = merged.entry(idx).or_insert((0, 0, 0.0));
+                    slot.0 += reqs;
+                    slot.1 += tokens;
+                    slot.2 += cost;
+                }
+                // 若明细已被清理或关闭请求日志导致分桶全空而概览非空，省略 heatmapRange 以便前端平滑回落到按天聚合
+                if total_reqs == 0 && overview_requests > 0 {
+                    return None;
+                }
+                let buckets: Vec<Value> = merged
+                    .into_iter()
+                    .map(|(i, (requests, tokens, cost_usd))| {
+                        json!({ "i": i, "requests": requests, "tokens": tokens, "costUsd": cost_usd })
+                    })
+                    .collect();
+                Some(json!({
+                    "startMs": start_ms,
+                    "endMs": end_ms,
+                    "slots": slots,
+                    "buckets": buckets,
+                }))
+            });
         let client_models = client.and_then(|client_id| {
             let start_day = NaiveDate::parse_from_str(start, "%Y-%m-%d").ok()?;
             let end_day = NaiveDate::parse_from_str(end, "%Y-%m-%d").ok()?;
@@ -713,6 +764,9 @@ impl RequestStats {
         let pricing = crate::server::core::model_pricing::settings();
         let fx_snap = crate::server::core::model_pricing::fx::current_rate_soon();
         if let Some(target) = summary.as_object_mut() {
+            if let Some(range_hm) = heatmap_range {
+                target.insert("heatmapRange".to_string(), range_hm);
+            }
             target.insert("currency".to_string(), json!(pricing.currency));
             target.insert("exchangeRate".to_string(), json!(fx_snap.rate));
             target.insert("fx".to_string(), fx_snap.to_json(now));

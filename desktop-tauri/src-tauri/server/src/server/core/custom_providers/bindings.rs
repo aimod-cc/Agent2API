@@ -14,8 +14,7 @@ pub(super) fn normalize(models: &mut [Value], mappings: &mut Vec<Value>) {
     for model in models.iter_mut() {
         let id = model_id(model);
         if let Some(legacy) = mappings.iter().find(|mapping| {
-            text(mapping, "alias").eq_ignore_ascii_case(&id)
-                && text(mapping, "target").eq_ignore_ascii_case(&id)
+            text(mapping, "alias") == id && text(mapping, "target").eq_ignore_ascii_case(&id)
         }) {
             model["enabled"] = Value::Bool(enabled(model) && enabled(legacy));
             if !text(legacy, "reasoning").is_empty() {
@@ -24,10 +23,10 @@ pub(super) fn normalize(models: &mut [Value], mappings: &mut Vec<Value>) {
         }
     }
     mappings.retain(|mapping| {
-        !(text(mapping, "alias").eq_ignore_ascii_case(text(mapping, "target"))
-            && models
-                .iter()
-                .any(|model| model_id(model).eq_ignore_ascii_case(text(mapping, "target"))))
+        !(models.iter().any(|model| {
+            let id = model_id(model);
+            text(mapping, "alias") == id && text(mapping, "target").eq_ignore_ascii_case(&id)
+        }))
     });
     let mut claimed = models
         .iter()
@@ -59,20 +58,20 @@ fn enabled(value: &Value) -> bool {
         .unwrap_or(true)
 }
 
-fn bindings(models: &[Value], mappings: &[Value]) -> Vec<(String, String, bool)> {
+fn bindings(models: &[Value], mappings: &[Value]) -> Vec<(String, String, String, bool)> {
     models
         .iter()
         .map(|model| {
             let id = model_id(model);
-            (
-                id.to_ascii_lowercase(),
-                id.to_ascii_lowercase(),
-                enabled(model),
-            )
+            let lower = id.to_ascii_lowercase();
+            (id, lower.clone(), lower, enabled(model))
         })
         .chain(mappings.iter().map(|mapping| {
+            let alias = text(mapping, "alias").to_string();
+            let lower_alias = alias.to_ascii_lowercase();
             (
-                text(mapping, "alias").to_ascii_lowercase(),
+                alias,
+                lower_alias,
                 text(mapping, "target").to_ascii_lowercase(),
                 enabled(mapping),
             )
@@ -97,23 +96,21 @@ pub(super) fn validate_change(
         .unwrap_or(&[]);
     let previous = bindings(old_models, old_mappings);
     let mut active = HashMap::new();
-    for (alias, target, enabled) in bindings(models, mappings) {
-        if !previous
-            .iter()
-            .any(|(old_alias, old_target, _)| old_alias == &alias && old_target == &target)
-            && previous
-                .iter()
-                .any(|(old_alias, _, enabled)| old_alias == &alias && *enabled)
-        {
+    for (raw_alias, alias, target, enabled) in bindings(models, mappings) {
+        if !previous.iter().any(|(old_raw, _, old_target, _)| {
+            old_raw == &raw_alias && old_target == &target
+        }) && previous.iter().any(|(_, old_alias, old_target, enabled)| {
+            old_alias == &alias && old_target != &target && *enabled
+        }) {
             return Err(GatewayError::with_status(
                 409,
-                format!("模型 ID「{alias}」在该提供商已有启用绑定，请先关闭它再添加"),
+                format!("模型 ID「{raw_alias}」在该提供商已有启用绑定，请先关闭它再添加"),
             ));
         }
         if enabled && active.insert(alias.clone(), target).is_some() {
             return Err(GatewayError::with_status(
                 409,
-                format!("模型 ID「{alias}」不能同时启用多个绑定"),
+                format!("模型 ID「{raw_alias}」不能同时启用多个绑定"),
             ));
         }
     }
@@ -123,7 +120,7 @@ pub(super) fn validate_change(
             .any(|model| model_id(model).eq_ignore_ascii_case(text(mapping, "target")))
         {
             let previous = old_mappings.iter().find(|old| {
-                text(old, "alias").eq_ignore_ascii_case(text(mapping, "alias"))
+                text(old, "alias") == text(mapping, "alias")
                     && text(old, "target").eq_ignore_ascii_case(text(mapping, "target"))
             });
             if previous.is_none()
@@ -165,15 +162,16 @@ pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<Stri
         .iter()
         .find(|model| model_id(model).eq_ignore_ascii_case(requested))
     {
+        let native_id = model_id(model);
         let default = mappings.iter().find(|mapping| {
             mapping
                 .get("alias")
                 .and_then(Value::as_str)
-                .is_some_and(|alias| alias.eq_ignore_ascii_case(requested))
+                .is_some_and(|alias| alias == native_id)
                 && mapping
                     .get("target")
                     .and_then(Value::as_str)
-                    .is_some_and(|target| target.eq_ignore_ascii_case(requested))
+                    .is_some_and(|target| target.eq_ignore_ascii_case(&native_id))
         });
         if model
             .get("enabled")
@@ -187,7 +185,7 @@ pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<Stri
             })
         {
             return Some((
-                model_id(model),
+                native_id,
                 default.and_then(level).or_else(|| level(model)),
             ));
         }
@@ -196,7 +194,6 @@ pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<Stri
         let alias = mapping.get("alias")?.as_str()?;
         let target = mapping.get("target")?.as_str()?;
         if !alias.eq_ignore_ascii_case(requested)
-            || alias.eq_ignore_ascii_case(target)
             || !mapping
                 .get("enabled")
                 .and_then(Value::as_bool)
@@ -204,11 +201,15 @@ pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<Stri
         {
             return None;
         }
-        // target 的 enabled 只控制原始 ID，不能阻止别名调用它。
+        // target 的 enabled 只控制原始 ID，不能阻止别名（含仅大小写不同的别名）调用它。
         let model = models
             .iter()
             .find(|model| model_id(model).eq_ignore_ascii_case(target))?;
-        Some((model_id(model), level(mapping)))
+        let native_id = model_id(model);
+        if alias == native_id {
+            return None;
+        }
+        Some((native_id, level(mapping)))
     })
 }
 
@@ -245,14 +246,24 @@ pub fn public_models(provider: &Value) -> Vec<Value> {
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let mut names = Vec::new();
-    names.extend(models.iter().map(model_id));
+    names.extend(
+        models
+            .iter()
+            .filter(|model| enabled(model))
+            .map(model_id),
+    );
     if let Some(mappings) = provider.get("mappings").and_then(Value::as_array) {
-        names.extend(mappings.iter().filter_map(|mapping| {
-            mapping
-                .get("alias")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        }));
+        names.extend(
+            mappings
+                .iter()
+                .filter(|mapping| enabled(mapping))
+                .filter_map(|mapping| {
+                    mapping
+                        .get("alias")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                }),
+        );
     }
     let mut result = Vec::new();
     for name in names {
@@ -464,5 +475,73 @@ mod tests {
             .expect("chat model item");
         assert!(chat.get("kind").is_none());
         assert!(chat.get("supports_image_generation").is_none());
+    }
+
+    #[test]
+    fn case_only_alias_supported_in_normalize_validate_public_and_resolve() {
+        let mut models = vec![
+            json!({ "id": "Kimi-K3", "enabled": false, "reasoning": "" }),
+            json!({ "id": "Other-Model", "enabled": true, "reasoning": "" }),
+        ];
+        let mut mappings = vec![
+            json!({ "alias": "Kimi-K3", "target": "Kimi-K3", "enabled": false, "reasoning": "low" }),
+            json!({ "alias": "kimi-k3", "target": "Kimi-K3", "enabled": true, "reasoning": "high" }),
+        ];
+        normalize(&mut models, &mut mappings);
+        // 精确同大小写的旧版自映射被合并并移除，仅大小写不同的别名被保留
+        assert_eq!(models[0]["reasoning"], json!("low"));
+        assert_eq!(mappings.len(), 1);
+        assert_eq!(mappings[0]["alias"], json!("kimi-k3"));
+        assert_eq!(mappings[0]["enabled"], json!(true));
+
+        // 默认开启时直接新增仅大小写不同的别名并同时关闭默认绑定应放行
+        let previous = json!({
+            "id": "custom-case001",
+            "enabled": true,
+            "models": [
+                { "id": "Kimi-K3", "enabled": true, "reasoning": "" },
+                { "id": "Other-Model", "enabled": true, "reasoning": "" }
+            ],
+            "mappings": []
+        });
+        assert!(validate_change(&previous, &models, &mappings).is_ok());
+
+        // 若同时启用默认与大小写别名仍应拦截
+        let both_enabled_models = vec![
+            json!({ "id": "Kimi-K3", "enabled": true, "reasoning": "" }),
+            json!({ "id": "Other-Model", "enabled": true, "reasoning": "" }),
+        ];
+        let err = validate_change(&previous, &both_enabled_models, &mappings)
+            .expect_err("不能同时启用同名的默认绑定与大小写别名");
+        assert_eq!(err.status_code, 409);
+
+        // 跨目标同名绑定仍应冲突
+        let previous_with_alias = json!({
+            "id": "custom-case001",
+            "enabled": true,
+            "models": models,
+            "mappings": mappings
+        });
+        let cross_mappings = vec![
+            json!({ "alias": "kimi-k3", "target": "Kimi-K3", "enabled": true, "reasoning": "high" }),
+            json!({ "alias": "KIMI-K3", "target": "Other-Model", "enabled": false, "reasoning": "" }),
+        ];
+        let err = validate_change(&previous_with_alias, &models, &cross_mappings)
+            .expect_err("跨目标同名绑定应冲突");
+        assert_eq!(err.status_code, 409);
+
+        // /v1/models 输出激活的别名大小写，路由保持大小写不敏感兼容
+        let public = public_models(&previous_with_alias);
+        let ids: Vec<String> = public.iter().map(model_id).collect();
+        assert!(ids.contains(&"kimi-k3".to_string()));
+        assert!(!ids.contains(&"Kimi-K3".to_string()));
+        assert_eq!(
+            resolve(&previous_with_alias, "kimi-k3"),
+            Some(("Kimi-K3".to_string(), Some("high".to_string())))
+        );
+        assert_eq!(
+            resolve(&previous_with_alias, "Kimi-K3"),
+            Some(("Kimi-K3".to_string(), Some("high".to_string())))
+        );
     }
 }

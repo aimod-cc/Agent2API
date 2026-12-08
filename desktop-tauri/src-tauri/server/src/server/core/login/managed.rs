@@ -14,7 +14,7 @@ pub(crate) use kiro::{KiroExchangeInput, KiroExchangePermit};
 pub(crate) use trae::{close_trae_for_host, trae_release_ready, wait_trae_for_host};
 pub(crate) use step::Step;
 
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -53,13 +53,17 @@ pub(crate) struct Session {
     local_source: Option<crate::server::access::login_source::Source>,
     state: Mutex<State>,
     kiro_completed: Mutex<Option<kiro::Completion>>,
+    submit_in_flight: AtomicBool,
     _reservation: OwnedSemaphorePermit,
 }
 
 impl Session {
+    fn is_expired(&self) -> bool {
+        tokio::time::Instant::now() >= self.deadline || logging::now_ms() >= self.expires_at
+    }
+
     fn valid(&self) -> bool {
-        !self.cancel.is_cancelled() && tokio::time::Instant::now() < self.deadline
-            && logging::now_ms() < self.expires_at
+        !self.cancel.is_cancelled() && !self.is_expired()
             && self.local_source.as_ref().is_none_or(|source| !source.revocation().is_cancelled())
     }
 
@@ -113,6 +117,10 @@ impl WeakTask {
 
 pub(super) fn unavailable() -> GatewayError {
     GatewayError::with_status(409, "托管登录已结束、过期或执行体已变化，请重新发起")
+}
+
+fn expired_error() -> GatewayError {
+    GatewayError::with_status(409, "托管登录已过期，请重新发起")
 }
 
 fn nonce() -> Result<String, GatewayError> {
@@ -199,7 +207,7 @@ pub(crate) fn start(state: &ServerState, adapter: Arc<dyn ProviderAdapter>, meth
         cancel: CancellationToken::new(), local_source, state: Mutex::new(State { step: Some(Step::preparing(nonce()?)),
             active: None, callback_step: None, runtime: None, leases: Default::default(),
             catpaw: Default::default(), kiro: Default::default(), trae: Default::default() }),
-            kiro_completed: Mutex::new(None), _reservation: reservation });
+            kiro_completed: Mutex::new(None), submit_in_flight: AtomicBool::new(false), _reservation: reservation });
     *task.context.as_ref().ok_or_else(unavailable)?.managed.lock().map_err(|_| unavailable())? = Some(session.clone());
     task.update(|snapshot| {
         snapshot.state = Some(flow.clone());
@@ -275,15 +283,45 @@ impl Drop for InvocationGuard {
 
 async fn invoke(task: &LoginTaskHandle, call: &Call) -> Result<Value, GatewayError> {
     let mut guard = InvocationGuard { task: task.clone(), completed: false };
+    let outcome = invoke_inner(task, call).await;
+    let outcome = match outcome {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            // 超时失效与后台 poll 竞态时统一归为「托管登录已过期」；
+            // 真实的换码/身份校验错误先写入任务失败再关会话，绝不被 InvocationGuard 覆盖。
+            let resolved = if call.session.is_expired()
+                && !matches!(
+                    error.code.as_deref(),
+                    Some("trae_oauth_code_exchange_stopped" | "trae_oauth_identity_unconfirmed")
+                )
+            {
+                expired_error()
+            } else {
+                error
+            };
+            fail(task, &resolved.message);
+            Err(resolved)
+        }
+    };
+    call.finish();
+    guard.completed = true;
+    outcome
+}
+
+async fn invoke_inner(task: &LoginTaskHandle, call: &Call) -> Result<Value, GatewayError> {
     let adapter = task.adapter().ok_or_else(unavailable)?;
     call.validate_adapter(adapter.as_ref())?;
     catpaw::prepare_input(call).await?;
     let result = adapter.managed_login_action(call).await;
-    call.validate(adapter.provider_id())?;
+    // 先消费插件/宿主返回的真实错误，再校验会话；防止失败收尾关闭会话后被 call.validate 吞错。
     let result = match result {
         Ok(value) => value,
-        Err(error) => { fail(task, &error.message); guard.completed = true; return Err(error); }
+        Err(error) => return Err(error),
     };
+    if call.session.is_expired() {
+        return Err(expired_error());
+    }
+    call.validate(adapter.provider_id())?;
     if !call.consumed_input() {
         return Err(GatewayError::with_status(502, "插件未消费当前可信登录材料，不能确认接受"));
     }
@@ -307,8 +345,6 @@ async fn invoke(task: &LoginTaskHandle, call: &Call) -> Result<Value, GatewayErr
                 interrupt(task);
             }
             agent2api_provider_protocol::LoginPoll::Failed { message } => {
-                fail(task, &message);
-                guard.completed = true;
                 return Err(GatewayError::with_status(400, message));
             }
             agent2api_provider_protocol::LoginPoll::Pending { hint } => {
@@ -328,8 +364,6 @@ async fn invoke(task: &LoginTaskHandle, call: &Call) -> Result<Value, GatewayErr
             }
         }
     }
-    call.finish();
-    guard.completed = true;
     Ok(result)
 }
 
@@ -346,7 +380,14 @@ async fn poll(task: LoginTaskHandle) {
             },
             _ = tokio::time::sleep(Duration::from_millis(interval)) => {}
         }
+        // 用户正在提交当前步骤时跳过本拍轮询，避免与用户提交争抢 operation 锁。
+        if session.submit_in_flight.load(Ordering::Acquire) {
+            continue;
+        }
         let _operation = task.operation.lock().await;
+        if session.submit_in_flight.load(Ordering::Acquire) {
+            continue;
+        }
         if task.snapshot().done || task.snapshot().canceled { return; }
         let result = if catpaw::applies(&session.provider, session.method_index) {
             poll_catpaw(&task).await
@@ -356,7 +397,10 @@ async fn poll(task: LoginTaskHandle) {
                 Err(error) => Err(error),
             }
         };
-        if let Err(error) = result { fail(&task, &error.message); }
+        if let Err(error) = result {
+            let message = if session.is_expired() { "托管登录已过期，请重新发起" } else { &error.message };
+            fail(&task, message);
+        }
         if task.snapshot().done || task.snapshot().canceled {
             task.cancel_provider_flow_locked(&session.flow).await;
             return;
@@ -366,8 +410,8 @@ async fn poll(task: LoginTaskHandle) {
 
 /// 仅原poll持有operation时进入；拿到token就在同一个Call中晋升，不递归取得操作锁。
 async fn poll_catpaw(task: &LoginTaskHandle) -> Result<(), GatewayError> {
-    let mut guard = InvocationGuard { task: task.clone(), completed: false };
     let mut call = Call::poll(task)?;
+    let mut guard = InvocationGuard { task: task.clone(), completed: false };
     let result = match catpaw::poll(&mut call).await {
         Ok(true) => invoke(task, &call).await.map(|_| ()),
         Ok(false) => { call.finish(); Ok(()) }
@@ -375,6 +419,39 @@ async fn poll_catpaw(task: &LoginTaskHandle) -> Result<(), GatewayError> {
     };
     guard.completed = true;
     result
+}
+
+struct SubmitGuard(Arc<Session>);
+impl Drop for SubmitGuard {
+    fn drop(&mut self) {
+        self.0.submit_in_flight.store(false, Ordering::Release);
+    }
+}
+
+/// 用户交互提交入口：用独立原子门拒绝并发重复提交，同时等待后台短时 poll 释放 operation 锁，
+/// 避免每 1.5s 一次的周期轮询导致真实提交误报 409。
+pub(crate) async fn submit_with_lock(task: &LoginTaskHandle, value: Value) -> Result<Value, GatewayError> {
+    let current = session(task)?;
+    current
+        .submit_in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| GatewayError::with_status(409, "当前登录步骤正在处理，请等待完成，不要重复提交"))?;
+    let _submit_guard = SubmitGuard(current.clone());
+    {
+        let state = current.state.lock().map_err(|_| unavailable())?;
+        if state.step.as_ref().is_none_or(|step| step.status != "ready") {
+            return Err(GatewayError::with_status(409, "当前登录步骤正在处理，请等待完成，不要重复提交"));
+        }
+    }
+    let _operation = tokio::select! {
+        biased;
+        _ = current.cancel.cancelled() => {
+            return Err(if current.is_expired() { expired_error() } else { unavailable() });
+        }
+        _ = tokio::time::sleep_until(current.deadline) => return Err(expired_error()),
+        operation = task.operation.lock() => operation,
+    };
+    submit(task, value).await
 }
 
 #[derive(serde::Deserialize)]
@@ -399,7 +476,13 @@ pub(crate) async fn submit(task: &LoginTaskHandle, value: Value) -> Result<Value
         let raw = input.inputs["callbackUrl"].as_str().ok_or_else(unavailable)?;
         let queued = match trae::manual_callback(task, &input.interaction, raw) {
             Ok(queued) => queued,
-            Err(error) if error.status_code == 400 => return Ok(json!({"accepted":false,"retryable":true})),
+            Err(error) if error.status_code == 400 => {
+                return Ok(json!({
+                    "accepted": false,
+                    "retryable": true,
+                    "hint": super::login_text(&error.message),
+                }));
+            }
             Err(error) => return Err(error),
         };
         match Call::trae_callback(task, queued) {
@@ -441,4 +524,183 @@ async fn receive_callback(task: LoginTaskHandle, lease: &str, raw: &str) -> Resu
         task.cancel_provider_flow_locked(call.flow()).await;
     }
     result.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::account_store::AccountStore;
+    use crate::server::core::login::LoginService;
+    use crate::server::core::providers::adapter::{ChatRequestPlan, ModelRefreshOutcome, UpstreamErrorClass};
+    use crate::server::core::providers::ProviderKind;
+
+    struct FakeManagedAdapter {
+        close_before_err: bool,
+        err: Option<GatewayError>,
+    }
+
+    impl ProviderAdapter for FakeManagedAdapter {
+        fn kind(&self) -> ProviderKind { ProviderKind::WorkBuddy }
+        fn provider_id(&self) -> &'static str { "trae" }
+        fn list_models(&self) -> Vec<Value> { Vec::new() }
+        fn build_chat_request(&self, _: &Value, _: &Value, _: &axum::http::HeaderMap)
+            -> Result<ChatRequestPlan, GatewayError> { Err(GatewayError::new("unused")) }
+        fn ensure_access_token<'a>(&'a self, _: &'a AccountStore, _: &'a str)
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, GatewayError>> + Send + 'a>> {
+            Box::pin(async { Err(GatewayError::new("unused")) })
+        }
+        fn refresh_models<'a>(&'a self, _: &'a AccountStore, _: &'a str, _: bool)
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = ModelRefreshOutcome> + Send + 'a>> {
+            Box::pin(async { ModelRefreshOutcome::unchanged() })
+        }
+        fn classify_error(&self, status: u16, _: &Value) -> UpstreamErrorClass {
+            UpstreamErrorClass::Fatal { status, message: "err".into(), upstream_code: None }
+        }
+        fn managed_login_action<'a>(&'a self, call: &'a Call)
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+            let close = self.close_before_err;
+            let err = self.err.clone();
+            Box::pin(async move {
+                if close { call.session.close(); }
+                match err {
+                    Some(error) => Err(error),
+                    None => Ok(json!({ "state": "pending" })),
+                }
+            })
+        }
+    }
+
+    fn setup_managed_task(
+        adapter: Arc<dyn ProviderAdapter>,
+        ttl_ms: i64,
+        ready: bool,
+    ) -> (LoginService, LoginTaskHandle, Arc<Session>, String, String) {
+        let login = LoginService::new(AccountStore::with_db(None));
+        let task = login.new_handle_for_adapter("", adapter, None);
+        let flow = format!("managed_{}", nonce().unwrap());
+        let step_id = nonce().unwrap();
+        let now = logging::now_ms();
+        let deadline = if ttl_ms >= 0 {
+            tokio::time::Instant::now() + Duration::from_millis(ttl_ms as u64)
+        } else {
+            tokio::time::Instant::now() - Duration::from_millis((-ttl_ms) as u64)
+        };
+        let mut step = Step::preparing(step_id.clone());
+        if ready { step.status = "ready"; }
+        let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+        let session = Arc::new(Session {
+            flow: flow.clone(),
+            provider: "trae".into(),
+            method_index: 0,
+            browser_mode: "external",
+            expires_at: now + ttl_ms,
+            deadline,
+            cancel: CancellationToken::new(),
+            local_source: None,
+            state: Mutex::new(State {
+                step: Some(step),
+                active: None,
+                callback_step: None,
+                runtime: Some(Arc::new(RuntimeBinding {
+                    identity: 1,
+                    generation: 1,
+                    stopped: CancellationToken::new(),
+                    alive: Arc::new(|| true),
+                    cleanup: Arc::new(|| {}),
+                })),
+                leases: Default::default(),
+                catpaw: Default::default(),
+                kiro: Default::default(),
+                trae: Default::default(),
+            }),
+            kiro_completed: Mutex::new(None),
+            submit_in_flight: AtomicBool::new(false),
+            _reservation: permit,
+        });
+        *task.context.as_ref().unwrap().managed.lock().unwrap() = Some(session.clone());
+        task.update(|snapshot| {
+            snapshot.state = Some(flow.clone());
+            snapshot.method_index = Some(0);
+            snapshot.managed = true;
+        });
+        login.tasks().register(&flow, task.clone());
+        (login, task, session, flow, step_id)
+    }
+
+    #[tokio::test]
+    async fn invoke_preserves_trae_exchange_error_even_after_session_close() {
+        let adapter: Arc<dyn ProviderAdapter> = Arc::new(FakeManagedAdapter {
+            close_before_err: true,
+            err: Some(trae::stopped_error_with_detail("HTTP 403，业务码 1001")),
+        });
+        let (_login, task, _session, _flow, _step_id) = setup_managed_task(adapter, 60_000, true);
+        let call = Call::poll(&task).unwrap();
+        let err = invoke(&task, &call).await.err().expect("invoke should return exchange error");
+        assert_eq!(err.code.as_deref(), Some("trae_oauth_code_exchange_stopped"));
+        let recorded = task.snapshot().error.unwrap_or_default();
+        assert!(recorded.contains("HTTP 403，业务码 1001"), "unexpected error: {recorded}");
+        assert!(!recorded.contains("登录步骤被中断"), "InvocationGuard must not overwrite real error: {recorded}");
+    }
+
+    #[tokio::test]
+    async fn invoke_maps_expired_poll_race_to_expired_message() {
+        let adapter: Arc<dyn ProviderAdapter> = Arc::new(FakeManagedAdapter {
+            close_before_err: false,
+            err: Some(unavailable()),
+        });
+        let (_login, task, session, _flow, _step_id) = setup_managed_task(adapter, 50, true);
+        let call = Call::poll(&task).unwrap();
+        tokio::time::sleep(Duration::from_millis(70)).await;
+        assert!(session.is_expired());
+        let err = invoke(&task, &call).await.err().expect("expired invoke should fail");
+        assert_eq!(err.message, "托管登录已过期，请重新发起");
+        assert_eq!(task.snapshot().error.as_deref(), Some("托管登录已过期，请重新发起"));
+    }
+
+    #[tokio::test]
+    async fn submit_with_lock_waits_for_poll_and_rejects_concurrent_duplicate_submit() {
+        let adapter: Arc<dyn ProviderAdapter> = Arc::new(FakeManagedAdapter {
+            close_before_err: false,
+            err: None,
+        });
+        let (login, task, session, flow, step_id) = setup_managed_task(adapter, 60_000, true);
+
+        // 模拟后台 1.5s poll 短暂持有 operation 锁
+        let poll_guard = task.operation.clone().lock_owned().await;
+        let payload = json!({
+            "state": flow,
+            "interaction": step_id,
+            "inputs": { "callbackUrl": "http://127.0.0.1:45803/authorize?code=test" },
+            "captcha": null,
+        });
+        let first_task = task.clone();
+        let first_payload = payload.clone();
+        let first = tokio::spawn(async move { submit_with_lock(&first_task, first_payload).await });
+        // 等待第一个 submit 进入 submit_in_flight 门并在等待 operation 锁
+        for _ in 0..50 {
+            if session.submit_in_flight.load(Ordering::Acquire) { break; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(session.submit_in_flight.load(Ordering::Acquire));
+
+        // 第二个并发用户提交必须立即返回 409 防重入
+        let second = submit_with_lock(&task, payload).await.err().expect("duplicate submit must 409");
+        assert_eq!(second.status_code, 409);
+        assert!(second.message.contains("不要重复提交"));
+
+        // 释放后台 poll 锁后，第一个提交不会误报 409（而是进入步骤校验返回 400）
+        drop(poll_guard);
+        let first_err = first.await.unwrap().err().expect("no browser on mock step returns 400");
+        assert_eq!(first_err.status_code, 400);
+        assert!(!session.submit_in_flight.load(Ordering::Acquire));
+
+        // 同时验证旧回调入口的指引文案已包含新入口路径
+        let legacy = login
+            .submit_login_callback(&flow, "http://127.0.0.1:45803/authorize?code=test")
+            .await
+            .err()
+            .expect("legacy callback must reject managed task");
+        assert_eq!(legacy.status_code, 400);
+        assert!(legacy.message.contains("POST /api/session/login/interaction"));
+    }
 }

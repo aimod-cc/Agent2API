@@ -252,9 +252,11 @@ pub async fn call_with_api_key(method: &str, path: &str, body: Option<&Value>, a
     if path != "/api/models/test" {
         return Err("显式 API Key 仅用于模型测试".to_string());
     }
+    // 后端自行按模型类型卡超时（对话等 50 秒、生图/编辑 180 秒），壳层放宽至 195 秒避免生图被提前截断。
+    const MODEL_TEST_TIMEOUT_MS: u64 = 195_000;
     crate::startup::wait().await?;
     let send = || async {
-        let mut request = request_builder_with_timeout(method, path, body, REQUEST_TIMEOUT_MS)?.build()
+        let mut request = request_builder_with_timeout(method, path, body, MODEL_TEST_TIMEOUT_MS)?.build()
             .map_err(|error| format!("构造模型测试请求失败: {error}"))?;
         let key = reqwest::header::HeaderValue::from_str(api_key)
             .map_err(|_| "API Key 包含无效的请求头字符".to_string())?;

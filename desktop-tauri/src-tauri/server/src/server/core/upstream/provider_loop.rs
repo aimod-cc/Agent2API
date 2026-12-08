@@ -559,7 +559,13 @@ pub(super) async fn forward_with_providers(
     // 能提供这个模型」（能力事实），白名单只把其中不被允许的那几家剔除。
     // 过滤与「全被排除时的错误」都在 `filter_by_key_scope` 里（它要能提前返回
     // 错误，所以返回 Result）。
-    let candidates = filter_by_key_scope(candidates, ctx.key_scope, &model)?;
+    let candidates = filter_by_key_scope(
+        candidates,
+        ctx.key_scope,
+        &model,
+        &service.store,
+        ctx.routing.group.is_some(),
+    )?;
     let candidates = super::native_payload::filter_candidates(&ctx, candidates)?;
     // 候选链已是 id 空间（`route_for_forward` 的返回值，见 router 的模块头）：
     // 内置家与自定义家的 id 同列，自定义 id 直接透传给选路与分派。
@@ -634,37 +640,67 @@ fn filter_by_key_scope(
     candidates: Vec<String>,
     scope: Option<&crate::server::core::key_scope::KeyScope>,
     model: &str,
+    store: &crate::server::core::account_store::AccountStore,
+    is_routing_group: bool,
 ) -> Result<Vec<String>, GatewayError> {
-    let Some(scope) = scope.filter(|scope| scope.restricts_providers()) else {
-        // 没有 scope / 这个维度不限制 —— 原样放行（绝大多数请求走这条）
+    let Some(scope) = scope.filter(|scope| scope.restricts_providers() || scope.restricts_accounts()) else {
+        // 没有 scope / 提供商与账号维度均不限制 —— 原样放行
         return Ok(candidates);
     };
-    let kept: Vec<String> = candidates
-        .iter()
-        .filter(|id| scope.allows_provider(id))
-        .cloned()
-        .collect();
-    if !kept.is_empty() {
-        return Ok(kept);
+    let mut kept = candidates;
+    if scope.restricts_providers() {
+        kept.retain(|id| scope.allows_provider(id));
+        if kept.is_empty() {
+            logging::console_line(
+                "[Security]",
+                &format!(
+                    "🚫 请求被网关 Key 的可用提供商拒绝: 模型 {model}（{}）",
+                    scope.describe()
+                ),
+            );
+            return Err(GatewayError::with_status(
+                404,
+                format!(
+                    "模型 '{model}' 不可用：提供它的提供商都不在这把网关 Key 的可用提供商列表里（{}）",
+                    scope.describe()
+                ),
+            )
+            .with_code("model_not_found"));
+        }
     }
-    // 只在**终端**留痕：这条拒绝会作为 GatewayError 一路抛回入口，
-    // 由 `api::chat` / `api::protocol` 记进请求日志的「错误」列（同一个原因、
-    // 更完整的措辞），运行日志页因此不再为每一次被拒的请求写一行。
-    logging::console_line(
-        "[Security]",
-        &format!(
-            "🚫 请求被网关 Key 的可用提供商拒绝: 模型 {model}（{}）",
-            scope.describe()
-        ),
-    );
-    Err(GatewayError::with_status(
-        404,
-        format!(
-            "模型 '{model}' 不可用：提供它的提供商都不在这把网关 Key 的可用提供商列表里（{}）",
-            scope.describe()
-        ),
-    )
-    .with_code("model_not_found"))
+    if !is_routing_group && scope.restricts_accounts() {
+        let allowed_providers: std::collections::HashSet<String> = store
+            .routing_snapshot()
+            .accounts
+            .iter()
+            .filter(|account| {
+                crate::server::core::routing::account_id(account)
+                    .is_some_and(|id| scope.allows_account(id))
+            })
+            .map(|account| {
+                crate::server::core::routing::provider_of(account).to_ascii_lowercase()
+            })
+            .collect();
+        kept.retain(|id| allowed_providers.contains(&id.to_ascii_lowercase()));
+        if kept.is_empty() {
+            logging::console_line(
+                "[Security]",
+                &format!(
+                    "🚫 请求被网关 Key 的指定账号拒绝: 模型 {model}（{}）",
+                    scope.describe()
+                ),
+            );
+            return Err(GatewayError::with_status(
+                404,
+                format!(
+                    "模型 '{model}' 不可用：提供它的账号都不在这把网关 Key 的指定账号列表里（{}）",
+                    scope.describe()
+                ),
+            )
+            .with_code("model_not_found"));
+        }
+    }
+    Ok(kept)
 }
 
 /// 账号循环：每一轮从候选池里按全局优先级选一个账号，用它所属家的适配器发一次。

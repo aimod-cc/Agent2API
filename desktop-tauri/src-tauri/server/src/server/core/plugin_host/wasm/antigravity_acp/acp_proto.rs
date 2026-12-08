@@ -22,6 +22,8 @@ pub(super) enum AcpEvent {
     Text(String),
     Thought(String),
     ConfigOptions(Vec<Value>),
+    AvailableCommands(Vec<String>),
+    DeniedBuiltinTool(String),
     UsageUpdate { used: i64, size: i64 },
     Closed(String),
 }
@@ -246,7 +248,14 @@ fn handle_acp_frame(
     if has_method && has_id {
         let id = msg["id"].clone();
         if method == "session/request_permission" {
-            let outcome = decide_permission(&params, mcp_state);
+            let (outcome, denied_tool) = decide_permission(&params, mcp_state);
+            if let Some(tool_name) = denied_tool {
+                if let Ok(guard) = event_tx.lock() {
+                    if let Some(tx) = guard.as_ref() {
+                        let _ = tx.send(AcpEvent::DeniedBuiltinTool(tool_name));
+                    }
+                }
+            }
             let _ = writer_tx.send(
                 json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } }).to_string(),
             );
@@ -277,6 +286,18 @@ fn handle_acp_frame(
             "config_option_update" => update["configOptions"]
                 .as_array()
                 .map(|arr| AcpEvent::ConfigOptions(arr.clone())),
+            "available_commands_update" => update["availableCommands"]
+                .as_array()
+                .map(|arr| {
+                    let names: Vec<String> = arr
+                        .iter()
+                        .filter_map(|item| item["name"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    AcpEvent::AvailableCommands(names)
+                }),
             "usage_update" => match (update["used"].as_i64(), update["size"].as_i64()) {
                 (Some(used), Some(size)) if used >= 0 && size > 0 => {
                     Some(AcpEvent::UsageUpdate { used, size })
@@ -296,7 +317,8 @@ fn handle_acp_frame(
 }
 
 /// 严格最小权限：只对当前已声明的客户端 MCP 工具单次放行，其余所有 agy 内置工具全部拒绝。
-fn decide_permission(params: &Value, mcp_state: &SessionMcpState) -> Value {
+/// 返回 `(权限决策 JSON, 若为被拒的内置工具则返回其名称)`。
+fn decide_permission(params: &Value, mcp_state: &SessionMcpState) -> (Value, Option<String>) {
     let tool_name = extract_ide_tool_name(&params["toolCall"]);
     let is_declared_client_tool = tool_name
         .as_deref()
@@ -308,10 +330,18 @@ fn decide_permission(params: &Value, mcp_state: &SessionMcpState) -> Value {
                 .find(|item| item["kind"].as_str() == Some("allow_once"))
                 .and_then(|item| item["optionId"].as_str())
         }) {
-            return json!({ "outcome": "selected", "optionId": opt_id });
+            return (json!({ "outcome": "selected", "optionId": opt_id }), None);
         }
     }
-    if let Some(opt_id) = options.and_then(|list| {
+    let denied_name = params["toolCall"]
+        .get("name")
+        .or_else(|| params["toolCall"].get("toolName"))
+        .or_else(|| params["toolCall"].get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let decision = if let Some(opt_id) = options.and_then(|list| {
         list.iter()
             .find(|item| matches!(item["kind"].as_str(), Some("reject_once" | "reject_always")))
             .and_then(|item| item["optionId"].as_str())
@@ -319,7 +349,8 @@ fn decide_permission(params: &Value, mcp_state: &SessionMcpState) -> Value {
         json!({ "outcome": "selected", "optionId": opt_id })
     } else {
         json!({ "outcome": "cancelled" })
-    }
+    };
+    (decision, denied_name)
 }
 
 pub(super) fn extract_ide_tool_name(call: &Value) -> Option<String> {
@@ -536,11 +567,15 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
             "antigravity_verification_required",
             "Antigravity 要求完成官方账号验证，请在官方页面处理后重试",
         )
-    } else if lower.contains("tos_violation") || lower.contains("account has been suspended") {
+    } else if lower.contains("tos_violation")
+        || lower.contains("account has been suspended")
+        || lower.contains("disabled in this account")
+        || lower.contains("do not have a valid license")
+    {
         (
             403,
             "antigravity_service_restricted",
-            "Antigravity 已限制该账号服务，请在官方页面处理",
+            "Antigravity 已限制或停用该账号服务，请在官方页面处理或切换账号",
         )
     } else if lower.contains("not eligible")
         || lower.contains("eligibility check failed")
@@ -553,8 +588,19 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
             "antigravity_eligibility",
             "该账号或当前地区不符合 Antigravity 官方资格要求，请检查账号地区或代理节点",
         )
+    } else if lower.contains("no capacity available")
+        || lower.contains("experiencing high traffic")
+        || lower.contains("code 503")
+        || lower.contains("overloaded")
+    {
+        (
+            503,
+            "antigravity_overloaded",
+            "Antigravity 当前模型高负载暂无余量，请稍后重试或切换账号",
+        )
     } else if lower.contains("resource_exhausted")
         || lower.contains("quota")
+        || lower.contains("ai credits balance is too low")
         || lower.contains("rate limit")
         || lower.contains("too many requests")
         || lower.contains("429")
@@ -568,6 +614,7 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
         || lower.contains("content_policy")
         || lower.contains("content_filter")
         || lower.contains("prohibited_content")
+        || lower.contains("blocked by content safety filters")
         || lower.contains("refusal")
     {
         (

@@ -138,3 +138,37 @@ pub(super) fn sum_cache_windows(
         (0..windows_ms.len()).map(|index| Ok((row.get(index * 2)?, row.get(index * 2 + 1)?))).collect()
     })
 }
+
+/// 按所选时间窗口在 SQL 侧直接切分热力图细粒度时段桶（稀疏返回，最多 `slots` 行）。
+pub(super) fn select_heatmap_buckets(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    slots: i64,
+    origin_filter: Option<&str>,
+) -> rusqlite::Result<Vec<(i64, i64, i64, f64)>> {
+    let span_ms = (end_ms - start_ms).max(1);
+    let slots = slots.max(1);
+    let origin_clause = if origin_filter.is_some() { " AND origin = ?5" } else { "" };
+    let sql = format!(
+        "SELECT CAST(((ts - ?1) * ?4) / ?2 AS INTEGER) AS bucket, \
+         COUNT(*) AS requests, \
+         COALESCE(SUM(total_tokens), 0) AS tokens, \
+         COALESCE(SUM(CASE WHEN cost_usd > 0 THEN cost_usd ELSE 0.0 END), 0.0) AS cost_usd \
+         FROM requests \
+         WHERE ts >= ?1 AND ts < ?3 AND is_test = 0 AND status <> 0{origin_clause} \
+         GROUP BY bucket \
+         ORDER BY bucket ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let map_row = |row: &rusqlite::Row<'_>| {
+        let raw_idx: i64 = row.get(0)?;
+        let idx = raw_idx.clamp(0, slots - 1);
+        Ok((idx, row.get(1)?, row.get(2)?, row.get(3)?))
+    };
+    let rows = match origin_filter {
+        Some(origin) => stmt.query_map(params![start_ms, span_ms, end_ms, slots, origin], map_row)?,
+        None => stmt.query_map(params![start_ms, span_ms, end_ms, slots], map_row)?,
+    };
+    rows.collect()
+}

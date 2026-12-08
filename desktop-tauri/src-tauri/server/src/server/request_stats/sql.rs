@@ -60,7 +60,7 @@ use serde_json::Value;
 
 use super::record::{AttemptDetail, RequestEntry, RequestListRow, RequestQuery, RunningProgress, SensitiveHit};
 use super::report::normalize_status_filter;
-pub(super) use super::cache_report::{select_summary_rows, sum_cache_windows};
+pub(super) use super::cache_report::{select_heatmap_buckets, select_summary_rows, sum_cache_windows};
 
 mod query_fast;
 mod raw;

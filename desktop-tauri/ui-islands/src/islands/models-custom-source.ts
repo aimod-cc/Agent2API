@@ -386,6 +386,8 @@ function shared(): SharedWindow {
 /** 归一化判重口径：去空白 + 大小写不敏感（与后端一致） */
 const norm = (value: unknown): string => String(value ?? '').trim().toLowerCase()
 const same = (left: unknown, right: unknown): boolean => norm(left) === norm(right)
+/** 精确比对口径：去空白 + 区分大小写（区分默认绑定与仅大小写不同的别名） */
+const exact = (left: unknown, right: unknown): boolean => String(left ?? '').trim() === String(right ?? '').trim()
 
 export const ALL_CUSTOM = 'custom-all'
 
@@ -478,13 +480,13 @@ function draftOf(provider: CustomProviderRecord | null): { models: DraftModel[];
     .filter(mapping => mapping.alias && mapping.target)
 
   for (const model of models) {
-    const legacy = mappings.find(mapping => same(mapping.alias, model.id) && same(mapping.target, model.id))
+    const legacy = mappings.find(mapping => exact(mapping.alias, model.id) && same(mapping.target, model.id))
     if (!legacy) continue
     model.enabled = model.enabled && legacy.enabled
     model.reasoning = legacy.reasoning || model.reasoning
   }
   const cleaned = mappings.filter(mapping =>
-    !(same(mapping.alias, mapping.target) && models.some(model => same(model.id, mapping.target))))
+    !models.some(model => exact(mapping.alias, model.id) && same(mapping.target, model.id)))
   normalizeModelBindingStates(models, cleaned)
   return { models, mappings: cleaned }
 }
@@ -634,35 +636,38 @@ async function submitNow<T>(id: string, mutate: (draft: ReturnType<typeof draftO
 export async function setBinding(id: string, alias: string, target: string, patch: BindingPatch = {}): Promise<void> {
   const { enabled, reasoning, create } = patch
   await submit(id, draft => {
-    const existing = draft.mappings.find(item => same(item.alias, alias) && same(item.target, target))
-    if (create && (same(alias, target) || existing)) {
+    const targetModel = draft.models.find(item => same(item.id, target))
+    const canonicalTarget = targetModel ? targetModel.id : target
+    const isDefault = exact(alias, canonicalTarget)
+    const existing = draft.mappings.find(item => exact(item.alias, alias) && same(item.target, canonicalTarget))
+    if (create && (isDefault || existing)) {
       throw new Error(t('模型 ID「{id}」已绑定到此上游模型，请直接使用已有绑定', { id: alias }))
     }
-    if (!existing && create === false && !same(alias, target)) {
+    if (!existing && create === false && !isDefault) {
       throw new Error(t('映射「{alias} → {target}」不存在', { alias, target }))
     }
-    if (same(alias, target)) {
-      const model = draft.models.find(item => same(item.id, target))
-      if (!model) throw new Error(t('该提供商的清单里没有模型「{name}」', { name: target }))
-      if (enabled === true) disableOtherModelBindings(draft.models, draft.mappings, alias, target)
-      if (enabled !== undefined) model.enabled = enabled
-      if (reasoning !== undefined) model.reasoning = String(reasoning ?? '')
+    if (isDefault) {
+      if (!targetModel) throw new Error(t('该提供商的清单里没有模型「{name}」', { name: target }))
+      if (enabled === true) disableOtherModelBindings(draft.models, draft.mappings, alias, canonicalTarget)
+      if (enabled !== undefined) targetModel.enabled = enabled
+      if (reasoning !== undefined) targetModel.reasoning = String(reasoning ?? '')
       return null
     }
     if (existing) {
-      if (enabled === true) disableOtherModelBindings(draft.models, draft.mappings, alias, target)
+      if (enabled === true) disableOtherModelBindings(draft.models, draft.mappings, alias, canonicalTarget)
       if (enabled !== undefined) existing.enabled = enabled
       if (reasoning !== undefined) existing.reasoning = String(reasoning ?? '')
       return null
     }
     if (enabled === false) throw new Error(t('映射「{alias} → {target}」不存在', { alias, target }))
-    if (!draft.models.some(model => same(model.id, target))) {
+    if (!targetModel) {
       throw new Error(t('该提供商的清单里没有模型「{name}」', { name: target }))
     }
-    if (activeModelBindings(draft.models, draft.mappings, alias, target).length) {
+    if (activeModelBindings(draft.models, draft.mappings, alias, canonicalTarget).length) {
       throw new Error(t('模型 ID「{id}」在该提供商已有启用绑定，请先关闭它再添加', { id: alias }))
     }
-    draft.mappings.push({ alias, target, enabled: enabled ?? true, reasoning: String(reasoning ?? '') })
+    disableOtherModelBindings(draft.models, draft.mappings, alias, canonicalTarget)
+    draft.mappings.push({ alias, target: canonicalTarget, enabled: enabled ?? true, reasoning: String(reasoning ?? '') })
     return null
   })
 }
@@ -670,14 +675,15 @@ export async function setBinding(id: string, alias: string, target: string, patc
 /** 删除一条映射（默认绑定不可删 —— 界面上它没有删除按钮） */
 export async function removeMapping(id: string, alias: string, target: string): Promise<void> {
   await submit(id, draft => {
-    // 默认绑定（alias == target）跟着模型行存在：模型还在，只能关不能删。
-    // 模型已经不在了（手改过数据、或模型被移除后残留）时它没有开关可点 —— 与内置家
-    // 同一口径（后端 model_manage::remove_mapping 也用「还有没有模型行」判定），放行删除。
-    if (same(alias, target) && draft.models.some(model => same(model.id, target))) {
+    // 默认绑定（alias 与模型原始 ID 大小写完全一致）跟着模型行存在：模型还在，只能关不能删；
+    // 仅大小写不同的别名（如 `kimi-k3 → Kimi-K3`）是独立映射，可以删除。
+    // 模型已经不在了时它没有开关可点 —— 与内置家同一口径，放行删除。
+    const targetModel = draft.models.find(model => same(model.id, target))
+    if (targetModel && exact(alias, targetModel.id)) {
       throw new Error(t('原始 ID 的默认绑定不能删除，请关闭它的开关'))
     }
     const before = draft.mappings.length
-    draft.mappings = draft.mappings.filter(item => !(same(item.alias, alias) && same(item.target, target)))
+    draft.mappings = draft.mappings.filter(item => !(exact(item.alias, alias) && same(item.target, target)))
     if (draft.mappings.length === before) throw new Error(t('映射「{alias} → {target}」不存在', { alias, target }))
     return null
   })

@@ -495,10 +495,23 @@ pub async fn download(
     let verify = buffer.clone();
     let version = asset.version.clone();
     tokio::task::spawn_blocking(move || {
-        super::packages::prepare(&verify, pack_id.as_deref(), Some(&version), true)
-    }).await.map_err(|error| error.to_string())?
-        .map_err(|error| format!("官网下载的插件未通过可信签名校验：{error}"))?;
+        super::packages::prepare_detailed(&verify, pack_id.as_deref(), Some(&version), true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(format_download_prepare_error)?;
     Ok(buffer)
+}
+
+fn format_download_prepare_error(error: super::packages::PrepareFailure) -> String {
+    match error {
+        super::packages::PrepareFailure::Signature(detail) => {
+            format!("官网下载的插件未通过可信签名校验：{detail}")
+        }
+        super::packages::PrepareFailure::Validation(detail) => {
+            format!("官网下载的插件未通过安全或兼容性校验：{detail}")
+        }
+    }
 }
 
 async fn read_download(
@@ -627,5 +640,149 @@ mod tests {
         let asset = pick_asset(&release, "agent2api-providers", crate::server::core::plugin_host::wasm::manifest::TARGET)
             .expect("应当挑到 Wasm 包");
         assert_eq!(asset.version, "1.2.3");
+    }
+
+    fn build_wasm_zip(pack_json: &Value, wasm_json: &Value) -> Vec<u8> {
+        use std::io::Write;
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("pack.json", options).expect("pack.json");
+        writer
+            .write_all(pack_json.to_string().as_bytes())
+            .expect("write pack.json");
+        writer.start_file("wasm.json", options).expect("wasm.json");
+        writer
+            .write_all(wasm_json.to_string().as_bytes())
+            .expect("write wasm.json");
+        writer.start_file("plugin.wasm", options).expect("plugin.wasm");
+        writer
+            .write_all(b"\0asm\x01\0\0\0")
+            .expect("write plugin.wasm");
+        writer.finish().expect("finish zip");
+        cursor.into_inner()
+    }
+
+    fn demo_pack_json(provider: &str, signature: Option<Value>) -> Value {
+        let mut pack = json!({
+            "id": format!("agent2api-wasm-{provider}"),
+            "name": provider,
+            "version": "0.1.0",
+            "protocol": 1,
+            "providers": [{ "id": provider, "label": provider, "order": 1, "default_enabled": true }],
+            "entry": { "wasm32-unknown-unknown": "plugin.wasm" }
+        });
+        if let Some(sig) = signature {
+            pack["signature"] = sig;
+        }
+        pack
+    }
+
+    #[test]
+    fn download_prepare_error_keeps_signature_prefix_for_unsigned_and_invalid_sig() {
+        let wasm = json!({ "abi": 1, "requires": ["http.v1"], "origins": ["https://example.com"] });
+
+        let unsigned_zip = build_wasm_zip(&demo_pack_json("demo", None), &wasm);
+        let unsigned_err = super::super::packages::prepare_detailed(
+            &unsigned_zip,
+            Some("agent2api-wasm-demo"),
+            Some("0.1.0"),
+            true,
+        )
+        .err()
+        .map(format_download_prepare_error)
+        .expect("未签名官方包应拒绝");
+        assert!(
+            unsigned_err.starts_with("官网下载的插件未通过可信签名校验："),
+            "unexpected error: {unsigned_err}"
+        );
+
+        let invalid_sig = json!({
+            "algorithm": "ed25519",
+            "keyId": "official-2026",
+            "target": "wasm32-unknown-unknown",
+            "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+        });
+        let tampered_zip = build_wasm_zip(&demo_pack_json("demo", Some(invalid_sig)), &wasm);
+        let tampered_err = super::super::packages::prepare_detailed(
+            &tampered_zip,
+            Some("agent2api-wasm-demo"),
+            Some("0.1.0"),
+            true,
+        )
+        .err()
+        .map(format_download_prepare_error)
+        .expect("验签失败包应拒绝");
+        assert!(
+            tampered_err.starts_with("官网下载的插件未通过可信签名校验："),
+            "unexpected error: {tampered_err}"
+        );
+    }
+
+    #[test]
+    fn download_prepare_error_uses_validation_prefix_for_non_signature_checks() {
+        // Issue #51 场景：托管授权页来源与主程序不匹配，不应误报为签名校验失败
+        let old_trae_wasm = json!({
+            "abi": 1,
+            "requires": [
+                "http.v1", "accounts.cas.v1", "accounts.identity.v1", "clock.v1", "random.v1",
+                "locks.v1", "state.v1", "login.forms.v1", "login.interaction.v1",
+                "login.managed.v1", "login.loopback.v1"
+            ],
+            "managed_login": {
+                "methods": [0],
+                "loopback_profiles": ["trae.pkce.v1"],
+                "authorization_origins": ["https://api.trae.cn"]
+            },
+            "origins": ["https://www.trae.cn"]
+        });
+        let trae_zip = build_wasm_zip(&demo_pack_json("trae", None), &old_trae_wasm);
+        let trae_err = super::super::packages::prepare_detailed(
+            &trae_zip,
+            Some("agent2api-wasm-trae"),
+            Some("0.1.0"),
+            true,
+        )
+        .err()
+        .map(format_download_prepare_error)
+        .expect("旧托管授权来源应拒绝");
+        assert!(
+            trae_err.starts_with("官网下载的插件未通过安全或兼容性校验："),
+            "unexpected error: {trae_err}"
+        );
+        assert!(
+            trae_err.contains("托管授权页必须使用主程序批准的精确 HTTPS 来源"),
+            "unexpected error: {trae_err}"
+        );
+        assert!(
+            !trae_err.contains("未通过可信签名校验"),
+            "非签名校验失败不应误报签名错误: {trae_err}"
+        );
+
+        // 下线能力不兼容同样走非签名校验前缀
+        let retired_wasm = json!({
+            "abi": 1,
+            "requires": ["http.v1", "credential.codearts-refresh.v1"],
+            "origins": ["https://example.com"]
+        });
+        let retired_zip = build_wasm_zip(&demo_pack_json("codearts", None), &retired_wasm);
+        let retired_err = super::super::packages::prepare_detailed(
+            &retired_zip,
+            Some("agent2api-wasm-codearts"),
+            Some("0.1.0"),
+            true,
+        )
+        .err()
+        .map(format_download_prepare_error)
+        .expect("下线能力包应拒绝");
+        assert!(
+            retired_err.starts_with("官网下载的插件未通过安全或兼容性校验："),
+            "unexpected error: {retired_err}"
+        );
+        assert!(
+            !retired_err.contains("未通过可信签名校验"),
+            "下线能力不兼容不应误报签名错误: {retired_err}"
+        );
     }
 }

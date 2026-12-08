@@ -13,6 +13,8 @@ pub struct GatewayKeyRecord {
     pub key: String,
     pub allowed_models: Vec<String>,
     pub allowed_providers: Vec<String>,
+    pub allowed_accounts: Vec<String>,
+    pub allowed_routing_groups: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -282,8 +284,10 @@ pub fn gateway_credential(id: &str) -> Result<(String, Option<KeyScope>), String
             let scope = if entry.id == "env" {
                 None
             } else {
-                Some(KeyScope::from_allowlists(
+                Some(KeyScope::from_allowlists_full(
                     &entry.allowed_providers,
+                    &entry.allowed_accounts,
+                    &entry.allowed_routing_groups,
                     &entry.allowed_models,
                 ))
             };
@@ -389,6 +393,8 @@ mod tests {
                 key: "sk-remote-secret-123456".into(),
                 allowed_models: vec!["deepseek-v4.1-flash-1017".into()],
                 allowed_providers: Vec::new(),
+                allowed_accounts: Vec::new(),
+                allowed_routing_groups: Vec::new(),
             }],
             allow_remote_host: true,
         };

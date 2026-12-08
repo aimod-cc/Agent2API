@@ -63,6 +63,10 @@
     var(--primary) 72%,
     transparent 100%
   );
+  animation: none;
+}
+
+.acct-loading-rail.is-active .acct-loading-beam {
   animation: acct-beam-slide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 

@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 use super::{UpdateError, UpdateManager};
 
+#[cfg(any(target_os = "linux", test))]
+mod identity;
 #[cfg(target_os = "linux")]
 mod transport;
 #[cfg(target_os = "linux")]

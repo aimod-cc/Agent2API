@@ -234,6 +234,7 @@ const BRIDGE_JS: &str = r#"
     directCredentials: refresh => invoke('direct_credentials', { base: target?.base, refresh: refresh === true }),
     saveAssistantImage: id => invoke('save_assistant_image', { id: String(id || '') }),
     saveToolImage: id => invoke('save_tool_image', { id: String(id || '') }),
+    saveModelTestImage: id => invoke('save_model_test_image', { id: String(id || '') }),
 
     // ── 会话 ──
     getState: query => call('GET', '/api/session' + toQuery({
@@ -1292,7 +1293,7 @@ const BRIDGE_JS: &str = r#"
     /*__REMOTE_STREAM__*/
     // 这些操作依赖同机网关；pickAgentConfigFile 与 pickFolder 在远端模式下仍服务于「当前电脑」视角，由渲染层按当前视角决定是否展示。
     for (const name of ['changePort', 'checkPort', 'localIp', 'changeLanAccess', 'panelAdminStatus', 'panelRegister',
-      'openManagedLogin', 'saveAssistantImage', 'saveToolImage']) delete api[name];
+      'openManagedLogin', 'saveAssistantImage', 'saveToolImage', 'saveModelTestImage']) delete api[name];
     api.panelSessionStatus = () => api.getBackendStatus().then(s => ({ authenticated: s.ready, registered: s.probe?.panel?.registered }));
     api.panelLogout = api.panelSessionClear = () => api.serverAction('logout');
     // 多个页面同时读状态时共用一次探测，不放大对慢速远端的请求。

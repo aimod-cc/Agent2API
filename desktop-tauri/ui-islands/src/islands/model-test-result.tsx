@@ -1,6 +1,9 @@
 import * as React from 'react'
 import { Badge, Button, Spinner } from '@ui'
 import { t } from '../i18n'
+import { ModelTestImageResult, type TestModelImage } from './model-test-image-result'
+
+export type { TestModelImage }
 
 export type TestModelResponse = {
   success?: boolean
@@ -8,6 +11,7 @@ export type TestModelResponse = {
   error?: string | null
   reply?: string
   reasoning?: string
+  images?: TestModelImage[]
   provider?: string
   model?: string
   protocol?: string
@@ -55,6 +59,8 @@ const PROTOCOL_SHORT: Record<string, string> = {
   responses: 'Responses',
   anthropic: 'Anthropic Messages',
   gemini: 'Gemini',
+  images_generations: 'Images (/images/generations)',
+  images_edits: 'Images Edit (/images/edits)',
   embeddings: 'Embeddings',
   rerank: 'Rerank',
   decisions: 'Decisions',
@@ -69,8 +75,8 @@ const STATUS_HINT: Array<{ test: (status: number) => boolean; hint: string }> = 
   { test: status => status >= 500, hint: t('多半是上游自己的问题，过一会儿再试。同一个错误出现在所有账号上时，先查模型目录与映射。') },
 ]
 
-export function ModelTestResult({ slot, model, now, expanded, onToggle }: {
-  slot: ModelTestSlot; model: string; now: number; expanded: boolean; onToggle: () => void
+export function ModelTestResult({ slot, model, now, expanded, onToggle, isImage = false }: {
+  slot: ModelTestSlot; model: string; now: number; expanded: boolean; onToggle: () => void; isImage?: boolean
 }) {
   const head = (badge: React.ReactNode, metrics: string) => (
     <div className='flex items-center gap-2.5 border-b border-hairline px-3 py-2'>
@@ -83,7 +89,10 @@ export function ModelTestResult({ slot, model, now, expanded, onToggle }: {
   if (slot.state === 'running') return (
     <div className='flex items-center gap-2.5 rounded-md border border-border bg-surface-2 px-3 py-2.5 text-xs text-subtle'>
       <Spinner className='flex-none' />
-      <span className='min-w-0 truncate'>{t('账号 ')}<b className='text-foreground'>{slot.label}</b>{t(' 已发出，等待上游首帧…')}</span>
+      <span className='min-w-0 truncate'>
+        {t('账号 ')}<b className='text-foreground'>{slot.label}</b>
+        {isImage ? t(' 已发出，等待上游出图…') : t(' 已发出，等待上游首帧…')}
+      </span>
       <span className='ml-auto flex-none font-mono tabular-nums'>{t('已等待 {seconds}s', { seconds: ((now - slot.startedAt) / 1000).toFixed(1) })}</span>
     </div>
   )
@@ -116,10 +125,13 @@ export function ModelTestResult({ slot, model, now, expanded, onToggle }: {
     result?.apiKeyName ? `API Key: ${result.apiKeyName}` : '',
     Number(result?.attempts) > 1 ? t('尝试 {n} 次', { n: Number(result?.attempts) }) : '',
   ].filter(Boolean).join(' · ')
+  const images = Array.isArray(result?.images) ? result.images : []
+  const isImageResult = result?.protocol === 'images_generations' || result?.protocol === 'images_edits' || images.length > 0
+  const isImageEdit = result?.protocol === 'images_edits'
   const isEmbedding = result?.protocol === 'embeddings'
   const isRerank = result?.protocol === 'rerank'
   const isDecision = result?.protocol === 'decisions' || result?.protocol === 'systemone'
-  const isNonChat = isEmbedding || isRerank || isDecision
+  const isNonChat = isImageResult || isEmbedding || isRerank || isDecision
   return (
     <div className='rounded-md border border-border bg-surface-2'>
       {head(<Badge shape='tag' variant='success' className='flex-none'>{Number(result?.status) || 200}</Badge>,
@@ -128,13 +140,23 @@ export function ModelTestResult({ slot, model, now, expanded, onToggle }: {
           : t('用时 {time} · 首字 {ttfb}', { time: formatMs(result?.duration_ms), ttfb: formatMs(result?.ttfb_ms) }))}
       <div className='flex flex-col gap-2 px-3 py-2.5'>
         <div className='flex items-center gap-2 text-[11.5px] text-subtle'>
-          <span className='flex-none'>{isEmbedding ? t('嵌入结果') : isRerank ? t('重排结果') : isDecision ? t('决策结果') : t('回复')}</span>
+          <span className='flex-none'>
+            {isImageResult
+              ? (isImageEdit ? t('编辑结果') : t('生成结果'))
+              : isEmbedding ? t('嵌入结果') : isRerank ? t('重排结果') : isDecision ? t('决策结果') : t('回复')}
+          </span>
           {meta ? <span className='min-w-0 truncate' title={meta}>{meta}</span> : null}
-          <Button variant='ghost' size='2xs' className='ml-auto flex-none' data-copy={reply}>{t('复制')}</Button>
+          {!images.length ? (
+            <Button variant='ghost' size='2xs' className='ml-auto flex-none' data-copy={reply}>{t('复制')}</Button>
+          ) : null}
         </div>
-        <div className='max-h-[220px] overflow-y-auto whitespace-pre-wrap rounded-sm border border-border bg-surface px-3 py-2 text-[12.5px] leading-[1.7]'>
-          {reply || <span className='text-subtle'>{t('（上游这一次返回了空正文）')}</span>}
-        </div>
+        {images.length > 0 ? (
+          <ModelTestImageResult images={images} />
+        ) : (
+          <div className='max-h-[220px] overflow-y-auto whitespace-pre-wrap rounded-sm border border-border bg-surface px-3 py-2 text-[12.5px] leading-[1.7]'>
+            {reply || <span className='text-subtle'>{t('（上游这一次返回了空正文）')}</span>}
+          </div>
+        )}
         {reasoning ? <div className='overflow-hidden rounded-sm border border-border'>
           <Button variant='ghost' size='xs' className='w-full' aria-expanded={expanded} onClick={onToggle}>
             <span className='truncate'>{t('思考过程（{n} 字）', { n: reasoning.length })}</span>

@@ -36,9 +36,11 @@ import {
   shared,
   stringList,
   toast,
+  type AccountOption,
   type KeyEntry,
   type KeysPayload,
   type ProviderOption,
+  type RoutingGroupOption,
 } from './keys-types'
 import { CheckIcon, CopyIcon, EyeIcon, EyeOffIcon, SparkleIcon } from './keys-icons'
 import { UsageLimitEditor } from './keys-usage-limit'
@@ -75,16 +77,81 @@ function pickedFromOptions(values: readonly string[], options: readonly MultiSel
   return options.filter(option => chosen.has(option.value)).map(option => option.value)
 }
 
+function pickedExactFromOptions(values: readonly string[], options: readonly MultiSelectOption[]): string[] {
+  const chosen = new Set(values.map(value => String(value).trim()).filter(Boolean))
+  return options.filter(option => chosen.has(option.value)).map(option => option.value)
+}
+
+function accountOptions(
+  accounts: readonly AccountOption[],
+  selectedProviders: readonly string[],
+  selectedAccounts: readonly string[],
+): MultiSelectOption[] {
+  const providerSet = new Set(selectedProviders.map(id => id.toLowerCase()))
+  const pickedSet = new Set(selectedAccounts)
+  const seen = new Set<string>()
+  const out: MultiSelectOption[] = []
+  for (const item of accounts) {
+    const id = String(item.id ?? '').trim()
+    if (!id || seen.has(id)) continue
+    const provKey = String(item.provider ?? '').toLowerCase()
+    if (providerSet.size > 0 && !providerSet.has(provKey) && !pickedSet.has(id)) continue
+    seen.add(id)
+    const provLabel = t(String(item.providerLabel ?? item.provider ?? ''))
+    const acctName = String(item.name ?? '').trim() || id
+    const disabledSuffix = item.enabled === false ? t('（已停用）') : ''
+    out.push({ value: id, label: `${provLabel} · ${acctName}${disabledSuffix}` })
+  }
+  for (const id of selectedAccounts) {
+    const trimmed = String(id).trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push({ value: trimmed, label: `${trimmed}${t('（已移除）')}` })
+  }
+  return out
+}
+
+function routingGroupOptions(
+  groups: readonly RoutingGroupOption[],
+  selectedGroups: readonly string[],
+): MultiSelectOption[] {
+  const seen = new Set<string>()
+  const out: MultiSelectOption[] = []
+  for (const group of groups) {
+    const id = String(group.id ?? '').trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push({ value: id, label: `${group.name} (${group.model})` })
+  }
+  for (const id of selectedGroups) {
+    const trimmed = String(id).trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push({ value: trimmed, label: `${trimmed}${t('（已移除）')}` })
+  }
+  return out
+}
+
 export type KeyModalProps = {
   /** 编辑形态的 Key；null = 新建 */
   target: KeyEntry | null
   providers: ProviderOption[]
+  accounts: AccountOption[]
+  routingGroups: RoutingGroupOption[]
   modelsByProvider: Record<string, string[]>
   onClose: () => void
   onSaved: (next: KeysPayload | null | undefined, revealId?: string) => void
 }
 
-export function KeyModal({ target, providers, modelsByProvider, onClose, onSaved }: KeyModalProps) {
+export function KeyModal({
+  target,
+  providers,
+  accounts,
+  routingGroups,
+  modelsByProvider,
+  onClose,
+  onSaved,
+}: KeyModalProps) {
   const editingId = target?.id ?? null
   const editing = Boolean(editingId)
 
@@ -103,6 +170,12 @@ export function KeyModal({ target, providers, modelsByProvider, onClose, onSaved
   const [pickedProviders, setPickedProviders] = React.useState<string[]>(
     () => stringList(target?.allowedProviders),
   )
+  const [pickedAccounts, setPickedAccounts] = React.useState<string[]>(
+    () => stringList(target?.allowedAccounts),
+  )
+  const [pickedRoutingGroups, setPickedRoutingGroups] = React.useState<string[]>(
+    () => stringList(target?.allowedRoutingGroups),
+  )
   const [pickedModels, setPickedModels] = React.useState<string[]>(
     () => stringList(target?.allowedModels),
   )
@@ -119,6 +192,26 @@ export function KeyModal({ target, providers, modelsByProvider, onClose, onSaved
   const allowedProviders = React.useMemo(
     () => pickedFromOptions(pickedProviders, providerOptions),
     [pickedProviders, providerOptions],
+  )
+
+  const accountCandidates = React.useMemo(
+    () => accountOptions(accounts, allowedProviders, pickedAccounts),
+    [accounts, allowedProviders, pickedAccounts],
+  )
+
+  const allowedAccounts = React.useMemo(
+    () => pickedExactFromOptions(pickedAccounts, accountCandidates),
+    [pickedAccounts, accountCandidates],
+  )
+
+  const groupCandidates = React.useMemo(
+    () => routingGroupOptions(routingGroups, pickedRoutingGroups),
+    [routingGroups, pickedRoutingGroups],
+  )
+
+  const allowedRoutingGroups = React.useMemo(
+    () => pickedExactFromOptions(pickedRoutingGroups, groupCandidates),
+    [pickedRoutingGroups, groupCandidates],
   )
 
   const modelCandidates = React.useMemo(
@@ -143,13 +236,17 @@ export function KeyModal({ target, providers, modelsByProvider, onClose, onSaved
 
   const scopeBadge = React.useMemo(() => {
     const pCount = allowedProviders.length
+    const aCount = allowedAccounts.length
+    const gCount = allowedRoutingGroups.length
     const mCount = allowedModels.length
-    if (!pCount && !mCount) return { restricted: false, text: t('不限制') }
+    if (!pCount && !aCount && !gCount && !mCount) return { restricted: false, text: t('不限制') }
     const parts: string[] = []
+    if (gCount) parts.push(t('{n} 个路由组', { n: gCount }))
     if (pCount) parts.push(t('{n} 家提供商', { n: pCount }))
+    if (aCount) parts.push(t('{n} 个账号', { n: aCount }))
     if (mCount) parts.push(t('{n} 个模型', { n: mCount }))
     return { restricted: true, text: parts.join(' · ') }
-  }, [allowedProviders.length, allowedModels.length])
+  }, [allowedProviders.length, allowedAccounts.length, allowedRoutingGroups.length, allowedModels.length])
 
   const limitsBadge = React.useMemo(() => {
     const parts: string[] = []
@@ -245,6 +342,8 @@ export function KeyModal({ target, providers, modelsByProvider, onClose, onSaved
         const next = await api.updateKey(editingId, {
           name: name.trim(),
           allowedProviders,
+          allowedAccounts,
+          allowedRoutingGroups,
           allowedModels,
           maxConcurrent: parsedConc.value,
           usageLimit: parsedUsage.value,
@@ -260,6 +359,8 @@ export function KeyModal({ target, providers, modelsByProvider, onClose, onSaved
         name: name.trim(),
         key: trimmedKey || undefined,
         allowedProviders,
+        allowedAccounts,
+        allowedRoutingGroups,
         allowedModels,
         maxConcurrent: parsedConc.value,
         usageLimit: parsedUsage.value,
@@ -435,6 +536,8 @@ export function KeyModal({ target, providers, modelsByProvider, onClose, onSaved
                     className='text-muted-foreground hover:text-foreground'
                     onClick={() => {
                       setPickedProviders([])
+                      setPickedAccounts([])
+                      setPickedRoutingGroups([])
                       setPickedModels([])
                     }}
                   >
@@ -463,6 +566,36 @@ export function KeyModal({ target, providers, modelsByProvider, onClose, onSaved
               </div>
 
               <div className='keys-field'>
+                <Label className='keys-field-label'>{t('指定账号')}</Label>
+                <MultiSelect
+                  value={allowedAccounts}
+                  onValueChange={setPickedAccounts}
+                  options={accountCandidates}
+                  placeholder={t('全部账号（不限）')}
+                  emptyHint={accountCandidates.length ? t('没有匹配的选项') : t('暂无可选账号')}
+                  searchPlaceholder={t('搜索账号或提供商…')}
+                  aria-label={t('指定账号')}
+                  disabled={saving}
+                  className='w-full'
+                />
+              </div>
+
+              <div className='keys-field'>
+                <Label className='keys-field-label'>{t('绑定路由组')}</Label>
+                <MultiSelect
+                  value={allowedRoutingGroups}
+                  onValueChange={setPickedRoutingGroups}
+                  options={groupCandidates}
+                  placeholder={t('全部路由组（不限）')}
+                  emptyHint={groupCandidates.length ? t('没有匹配的选项') : t('暂无自定义路由组')}
+                  searchPlaceholder={t('搜索路由组…')}
+                  aria-label={t('绑定路由组')}
+                  disabled={saving}
+                  className='w-full'
+                />
+              </div>
+
+              <div className='keys-field'>
                 <Label className='keys-field-label'>{t('可用模型')}</Label>
                 <MultiSelect
                   value={allowedModels}
@@ -479,7 +612,7 @@ export function KeyModal({ target, providers, modelsByProvider, onClose, onSaved
             </div>
 
             <p className='keys-hint-line'>
-              {t('留空表示不限制；同时设置时，请求需同时命中允许的提供商与模型。')}
+              {t('留空表示不限制；绑定路由组后，组内新增提供商或账号会自动生效。')}
             </p>
           </DialogSection>
 

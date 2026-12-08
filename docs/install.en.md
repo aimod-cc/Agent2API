@@ -101,13 +101,15 @@ cd agent2api-server-linux-amd64      # or whatever the unpacked directory is cal
 sudo bash install.sh
 ```
 
-The script creates an `agent2api` system account (login disabled), installs the program to `/opt/agent2api`, puts data in `/var/lib/agent2api`, writes config to `/etc/agent2api/agent2api.env`, and installs the systemd unit with `enable + start`.
+The script runs the service under your **current login account** by default (no dedicated non-login account is created; it picks the invoking `sudo` user, or `root` when run directly as root, and you can pass `sudo bash install.sh --user <username>` to target another existing login account). It installs the program to `/opt/agent2api`, puts data in `/var/lib/agent2api`, writes config to `/etc/agent2api/agent2api.env`, and installs the systemd unit with `enable + start`.
+
+Write access is restricted to the data directory and that user's home directory (the program directory, system paths, and other users' homes remain read-only). This enables **remote client account switching, remote client configuration, MCP/Skill installation, and direct usage collection** out of the box. For fully isolated deployments, use Docker instead.
 
 ```bash
-# Upgrade (keeps data and config; the old binary is backed up as .bak)
+# Upgrade (keeps data and config; old binary is backed up as .bak; legacy isolated installs auto-migrate to your login account)
 sudo bash install.sh --upgrade
 
-# Uninstall (keeps data); add --purge to delete data and config together
+# Uninstall (keeps data); add --purge to delete data and config (never deletes personal login users)
 sudo bash install.sh --uninstall
 
 # Day-to-day management
@@ -118,9 +120,9 @@ journalctl -u agent2api -f
 
 Launch at boot, automatic restart after a crash (`Restart=always`) and graceful shutdown on SIGTERM (it waits for in-flight requests, so long-lived SSE connections are not cut off) are all preconfigured. After editing `/etc/agent2api/agent2api.env`, run `systemctl restart agent2api` to apply it.
 
-> **systemd one-click updates**: standard installations include a restricted update helper. Click “One-click update” and confirm to download, independently verify official checksums, back up and replace files, restart and confirm the new service. Accounts and settings are preserved; the gateway remains unprivileged and program files stay root-owned.
+> **systemd one-click updates**: standard installations include a restricted update helper. Click “One-click update” and confirm to download, independently verify official checksums, back up and replace files, restart and confirm the new service. The service account, accounts, and settings are preserved, and program files stay root-owned.
 >
-> For an older installation, download a new server package containing this feature and run `sudo bash install.sh --upgrade` from that package once. This installs the update helper. Custom service accounts or paths are not overwritten; keep using your existing deployment procedure. Set `AGENT2API_SYSTEMD_UPDATE=0` to hide the panel entry, or disable `agent2api-updater.socket` to disable the helper. `AGENT2API_SELF_UPDATE` remains Docker-only; do not enable it on bare metal.
+> Legacy installations using the isolated `agent2api` account can still use one-click updates; to migrate automatically to your current login account and unlock remote client features, download a new server package and run `sudo bash install.sh --upgrade` once from the extracted directory (all accounts and settings are preserved). Unmanaged custom service accounts or paths are not overwritten; keep using your existing deployment procedure. Set `AGENT2API_SYSTEMD_UPDATE=0` to hide the panel entry, or disable `agent2api-updater.socket` to disable the helper. `AGENT2API_SELF_UPDATE` remains Docker-only; do not enable it on bare metal.
 >
 > The helper uses a local socket, not a network port. Release policies and checksums come only from the official website. Set `HTTPS_PROXY` in `/etc/agent2api/updater.env` if independent verification needs a proxy. Replacement failures restore the old files. If the new service cannot be confirmed ready, recovery files remain in `/opt/agent2api/.before-update-*` and failure is reported; the database is never rolled back automatically.
 

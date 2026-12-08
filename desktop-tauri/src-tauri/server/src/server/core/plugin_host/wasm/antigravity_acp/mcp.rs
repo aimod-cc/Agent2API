@@ -569,7 +569,7 @@ pub(super) fn convert_openai_tools(raw_tools: Option<&Value>) -> Vec<Value> {
             "_meta": { "antigravity/alwaysLoad": true }
         }));
     }
-    out
+    super::cloak::fit_mcp_tools(out)
 }
 
 fn sanitize_schema(value: &Value, depth: usize) -> Value {

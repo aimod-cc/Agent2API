@@ -143,7 +143,7 @@ fn linux_host_supported_from(
     }
     if non_login_shell || !home_accessible_writable {
         if deployment == "systemd" {
-            return Err("远程服务器以隔离的 Linux 系统服务模式运行，无法访问登录用户的客户端目录".into());
+            return Err("远程服务器以隔离的 Linux 系统服务模式运行，无法访问登录用户的客户端目录；请在服务器运行 sudo bash install.sh --upgrade 迁移至当前登录账号".into());
         }
         return Err("远程服务器当前运行环境无法访问或写入登录用户的客户端目录，暂不支持切换客户端".into());
     }
@@ -248,19 +248,20 @@ codex:x:1003:1003::/home/codex:/bin/zsh
             Err("远程服务器运行在 Docker 容器中，暂不支持直接切换宿主机客户端".into())
         );
         // Official install.sh systemd unit: User=agent2api + ProtectHome=true
+        let isolated_reason = "远程服务器以隔离的 Linux 系统服务模式运行，无法访问登录用户的客户端目录；请在服务器运行 sudo bash install.sh --upgrade 迁移至当前登录账号";
         assert_eq!(
             linux_host_supported_from("systemd", false, true),
-            Err("远程服务器以隔离的 Linux 系统服务模式运行，无法访问登录用户的客户端目录".into())
+            Err(isolated_reason.into())
         );
         // systemd with nologin user even if HOME points to a writable data dir
         assert_eq!(
             linux_host_supported_from("systemd", true, true),
-            Err("远程服务器以隔离的 Linux 系统服务模式运行，无法访问登录用户的客户端目录".into())
+            Err(isolated_reason.into())
         );
         // systemd with login user but ProtectHome=true or ProtectSystem=strict on HOME
         assert_eq!(
             linux_host_supported_from("systemd", false, false),
-            Err("远程服务器以隔离的 Linux 系统服务模式运行，无法访问登录用户的客户端目录".into())
+            Err(isolated_reason.into())
         );
         // User-level systemd (--user) or interactive foreground session with writable HOME
         assert_eq!(linux_host_supported_from("systemd", true, false), Ok("linux"));

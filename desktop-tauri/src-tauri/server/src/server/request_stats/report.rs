@@ -905,21 +905,80 @@ pub(super) fn daily_trend(daily: &BTreeMap<String, DailyEntry>, start: &str, end
 }
 
 /// 热力图：**固定 365 天**（含今天），与 range 解耦，无数据的日期补零。
-/// 升序返回，前端按「一年 = 若干列周」排布。
+/// 升序返回，前端按「一年 = 若干列周」排布；含 `costUsd` 以支持多指标切换。
 pub(super) fn heatmap(daily: &BTreeMap<String, DailyEntry>, today: NaiveDate) -> Vec<Value> {
     let start = today - ChronoDuration::days(HEATMAP_DAYS - 1);
     let mut out = Vec::with_capacity(HEATMAP_DAYS as usize);
     let mut cursor = start;
     while cursor <= today {
         let key = date_key(cursor);
-        let (requests, tokens) = daily
+        let (requests, tokens, cost_usd) = daily
             .get(&key)
-            .map(|day| (day.requests, day.tokens))
-            .unwrap_or((0, 0));
-        out.push(json!({ "date": key, "requests": requests, "tokens": tokens }));
+            .map(|day| (day.requests, day.tokens, day.cost_usd))
+            .unwrap_or((0, 0, 0.0));
+        out.push(json!({ "date": key, "requests": requests, "tokens": tokens, "costUsd": cost_usd }));
         cursor += ChronoDuration::days(1);
     }
     out
+}
+
+/// 跨年按周热力图聚合（每年固定 52 周，周号 1..=52，基于 `request_daily` 全量历史，突破 365 天限制）。
+pub(super) fn heatmap_weeks(daily: &BTreeMap<String, DailyEntry>) -> Vec<Value> {
+    let mut by_week: BTreeMap<(i32, u32), (i64, i64, f64)> = BTreeMap::new();
+    for (key, day) in daily {
+        if day.requests <= 0 && day.tokens <= 0 && day.cost_usd <= 0.0 {
+            continue;
+        }
+        let Ok(date) = NaiveDate::parse_from_str(key, "%Y-%m-%d") else {
+            continue;
+        };
+        let week = ((date.ordinal0() / 7) + 1).min(52);
+        let entry = by_week.entry((date.year(), week)).or_insert((0, 0, 0.0));
+        entry.0 += day.requests;
+        entry.1 += day.tokens;
+        entry.2 += day.cost_usd;
+    }
+    by_week
+        .into_iter()
+        .map(|((year, week), (requests, tokens, cost_usd))| {
+            json!({
+                "year": year,
+                "week": week,
+                "requests": requests,
+                "tokens": tokens,
+                "costUsd": cost_usd,
+            })
+        })
+        .collect()
+}
+
+/// 跨年按月热力图聚合（每年 1..=12 月，基于 `request_daily` 全量历史）。
+pub(super) fn heatmap_months(daily: &BTreeMap<String, DailyEntry>) -> Vec<Value> {
+    let mut by_month: BTreeMap<(i32, u32), (i64, i64, f64)> = BTreeMap::new();
+    for (key, day) in daily {
+        if day.requests <= 0 && day.tokens <= 0 && day.cost_usd <= 0.0 {
+            continue;
+        }
+        let Ok(date) = NaiveDate::parse_from_str(key, "%Y-%m-%d") else {
+            continue;
+        };
+        let entry = by_month.entry((date.year(), date.month())).or_insert((0, 0, 0.0));
+        entry.0 += day.requests;
+        entry.1 += day.tokens;
+        entry.2 += day.cost_usd;
+    }
+    by_month
+        .into_iter()
+        .map(|((year, month), (requests, tokens, cost_usd))| {
+            json!({
+                "year": year,
+                "month": month,
+                "requests": requests,
+                "tokens": tokens,
+                "costUsd": cost_usd,
+            })
+        })
+        .collect()
 }
 
 /// 连续有请求的天数：从**本地今天**往前数。

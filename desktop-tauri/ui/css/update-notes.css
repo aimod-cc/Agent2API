@@ -211,6 +211,17 @@
   overscroll-behavior: contain;
 }
 
+/* 新版单层通透更新日志滚动框（update-card-view.tsx 共用） */
+.update-notes-scroll {
+  max-height: 46vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.update-notes-scroll .md-body > :first-child {
+  margin-top: 0;
+}
+
 /* 卡头里的「在 GitHub 查看完整说明」。
    放在卡头而不是正文末尾：正文是限高滚动的（.rel-note-body 46vh），日志一长，
    页脚那个入口就得滚到底才看得见。卡头不参与滚动，永远在第一屏。

@@ -44,6 +44,10 @@ use crate::server::core::key_usage::KeyUsageLimit;
 pub struct KeyScope {
     /// 允许的 provider id（小写），空集合 = 不限制
     allowed_providers: HashSet<String>,
+    /// 允许的账号 id（精确匹配），空集合 = 不限制
+    allowed_accounts: HashSet<String>,
+    /// 直接绑定的对话路由组 id（精确匹配），空集合 = 不限制
+    allowed_routing_groups: HashSet<String>,
     /// 允许的对外模型名（小写），空集合 = 不限制
     allowed_models: HashSet<String>,
     /// 命中的 Key id / 名称（仅用于用量限额核对与提示）
@@ -62,6 +66,8 @@ impl KeyScope {
     pub fn from_entry(entry: &ApiKeyEntry) -> Self {
         Self {
             allowed_providers: normalize(&entry.allowed_providers),
+            allowed_accounts: normalize_exact(&entry.allowed_accounts),
+            allowed_routing_groups: normalize_exact(&entry.allowed_routing_groups),
             allowed_models: normalize(&entry.allowed_models),
             key_id: (!entry.id.is_empty()).then(|| entry.id.clone()),
             key_name: (!entry.name.is_empty()).then(|| entry.name.clone()),
@@ -81,6 +87,22 @@ impl KeyScope {
         }
     }
 
+    /// 由完整四维白名单直接构造（空集合 = 该维度不限制）
+    pub fn from_allowlists_full(
+        allowed_providers: &[String],
+        allowed_accounts: &[String],
+        allowed_routing_groups: &[String],
+        allowed_models: &[String],
+    ) -> Self {
+        Self {
+            allowed_providers: normalize(allowed_providers),
+            allowed_accounts: normalize_exact(allowed_accounts),
+            allowed_routing_groups: normalize_exact(allowed_routing_groups),
+            allowed_models: normalize(allowed_models),
+            ..Self::default()
+        }
+    }
+
     /// **只有这一家**（模型测试专用：测试要打在**这一行所属的家**上，
     /// 而不是「别名碰巧命中的第一家」—— 同一对外名允许在多家各挂一条映射，
     /// 不定家的话「测这一行」测出来的是别人，结论无法归因）。
@@ -95,6 +117,8 @@ impl KeyScope {
         }
         Self {
             allowed_providers,
+            allowed_accounts: HashSet::new(),
+            allowed_routing_groups: HashSet::new(),
             allowed_models: HashSet::new(),
             key_id: None,
             key_name: None,
@@ -110,6 +134,8 @@ impl KeyScope {
             return None;
         }
         let mut scope = Self::provider_only(provider);
+        scope.allowed_accounts = self.allowed_accounts.clone();
+        scope.allowed_routing_groups = self.allowed_routing_groups.clone();
         scope.allowed_models = self.allowed_models.clone();
         scope.key_id = self.key_id.clone();
         scope.key_name = self.key_name.clone();
@@ -120,6 +146,9 @@ impl KeyScope {
 
     pub fn restrict_image_target(&self, provider: &str, account: &str) -> Option<Self> {
         if provider.trim().is_empty() || !self.allows_provider(provider) {
+            return None;
+        }
+        if !account.is_empty() && !self.allows_account(account) {
             return None;
         }
         let mut scope = self.clone();
@@ -147,9 +176,24 @@ impl KeyScope {
         !self.allowed_providers.is_empty()
     }
 
+    /// 是否限制指定账号
+    pub fn restricts_accounts(&self) -> bool {
+        !self.allowed_accounts.is_empty() || self.account_id.is_some()
+    }
+
+    /// 是否直接绑定了路由组
+    pub fn restricts_routing_groups(&self) -> bool {
+        !self.allowed_routing_groups.is_empty()
+    }
+
     /// 是否限制模型
     pub fn restricts_models(&self) -> bool {
         !self.allowed_models.is_empty()
+    }
+
+    /// 是否限制模型入口（模型白名单或绑定路由组任一非空）
+    pub fn restricts_model_entries(&self) -> bool {
+        self.restricts_models() || self.restricts_routing_groups()
     }
 
     /// 是否设置了用量限制
@@ -165,6 +209,8 @@ impl KeyScope {
     /// 是否为受限 Key（任一维度受限，均不允许用于无管理员会话的管理面访问）
     pub fn is_restricted(&self) -> bool {
         self.restricts_providers()
+            || self.restricts_accounts()
+            || self.restricts_routing_groups()
             || self.restricts_models()
             || self.restricts_usage()
             || self.restricts_concurrency()
@@ -186,17 +232,49 @@ impl KeyScope {
         self.max_concurrent.filter(|v| *v > 0)
     }
 
-    /// 允许请求 `model`（**对外模型名**，含映射 alias）？
+    /// 允许请求普通模型 `model`（**对外模型名**，含映射 alias）？
     ///
-    /// 比对忽略大小写与首尾空白：模型名会从 HTTP 请求体里原样取出来，
-    /// 客户端多一个空格不该被当成「不在白名单里」。
+    /// 若这把 Key 仅绑定了路由组且未配置普通模型白名单，则普通模型不放行（路由组入口由
+    /// [`Self::allows_routing_group`] 放行）；若同时配置了路由组和模型，则二者取并集。
     pub fn allows_model(&self, model: &str) -> bool {
-        self.allowed_models.is_empty() || self.allowed_models.contains(&normalize_one(model))
+        if self.allowed_models.is_empty() {
+            return self.allowed_routing_groups.is_empty();
+        }
+        self.allowed_models.contains(&normalize_one(model))
+    }
+
+    /// 允许通过路由组入口调用？
+    ///
+    /// 路由组白名单与普通模型白名单均为空时放行全部；否则按路由组 ID 精确命中或按其对外模型名命中。
+    pub fn allows_routing_group(&self, group_id: &str, group_model: &str) -> bool {
+        if self.allowed_models.is_empty() && self.allowed_routing_groups.is_empty() {
+            return true;
+        }
+        let gid = group_id.trim();
+        (!gid.is_empty() && self.allowed_routing_groups.contains(gid))
+            || (!group_model.trim().is_empty() && self.allowed_models.contains(&normalize_one(group_model)))
     }
 
     /// 允许路由到 `provider`（provider id）？
     pub fn allows_provider(&self, provider: &str) -> bool {
         self.allowed_providers.is_empty() || self.allowed_providers.contains(&normalize_one(provider))
+    }
+
+    /// 允许使用指定账号？
+    pub fn allows_account(&self, account_id: &str) -> bool {
+        let id = account_id.trim();
+        if id.is_empty() {
+            return !self.restricts_accounts();
+        }
+        if self.account_id.as_deref().is_some_and(|pinned| pinned != id) {
+            return false;
+        }
+        self.allowed_accounts.is_empty() || self.allowed_accounts.contains(id)
+    }
+
+    /// 允许的指定账号 ID 集合（排序副本；空 = 不限制）
+    pub fn allowed_account_ids(&self) -> Vec<String> {
+        sorted(&self.allowed_accounts)
     }
 
     /// 白名单里的 provider id（小写、排序；未限制 = 空表）。
@@ -210,23 +288,37 @@ impl KeyScope {
     }
 
     pub(crate) fn cache_identity(&self) -> String {
-        serde_json::json!({ "providers": sorted(&self.allowed_providers), "models": sorted(&self.allowed_models),
-            "account": self.account_id, "requireAccount": self.require_account }).to_string()
+        serde_json::json!({
+            "providers": sorted(&self.allowed_providers),
+            "accounts": sorted(&self.allowed_accounts),
+            "routingGroups": sorted(&self.allowed_routing_groups),
+            "models": sorted(&self.allowed_models),
+            "account": self.account_id,
+            "requireAccount": self.require_account,
+        })
+        .to_string()
     }
 
     /// 白名单的可读摘要（日志与错误文案用；空 = `不限制`）
     pub fn describe(&self) -> String {
-        let providers = if self.restricts_providers() {
-            sorted(&self.allowed_providers).join("、")
+        let mut parts = Vec::new();
+        if self.restricts_providers() {
+            parts.push(format!("提供商 {}", sorted(&self.allowed_providers).join("、")));
+        }
+        if !self.allowed_accounts.is_empty() {
+            parts.push(format!("指定账号 {} 个", self.allowed_accounts.len()));
+        }
+        if self.restricts_routing_groups() {
+            parts.push(format!("路由组 {} 个", self.allowed_routing_groups.len()));
+        }
+        if self.restricts_models() {
+            parts.push(format!("模型 {} 个", self.allowed_models.len()));
+        }
+        if parts.is_empty() {
+            "提供商 不限制；模型 不限制".to_string()
         } else {
-            "不限制".to_string()
-        };
-        let models = if self.restricts_models() {
-            format!("{} 个模型", self.allowed_models.len())
-        } else {
-            "不限制".to_string()
-        };
-        format!("提供商 {providers}；模型 {models}")
+            parts.join("；")
+        }
     }
 }
 
@@ -234,6 +326,14 @@ impl KeyScope {
 fn normalize(list: &[String]) -> HashSet<String> {
     list.iter()
         .map(|item| normalize_one(item))
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// 一组精确 ID 白名单归一（去首尾空白、去空项，保留大小写）
+fn normalize_exact(list: &[String]) -> HashSet<String> {
+    list.iter()
+        .map(|item| item.trim().to_string())
         .filter(|item| !item.is_empty())
         .collect()
 }
@@ -268,4 +368,26 @@ pub fn allows_model(scope: Option<&KeyScope>, model: &str) -> bool {
 /// 同上，提供商维度
 pub fn allows_provider(scope: Option<&KeyScope>, provider: &str) -> bool {
     scope.map_or(true, |scope| scope.allows_provider(provider))
+}
+
+/// 同上，指定账号维度
+pub fn allows_account(scope: Option<&KeyScope>, account_id: &str) -> bool {
+    scope.map_or(true, |scope| scope.allows_account(account_id))
+}
+
+/// 同上，路由组维度（支持按组 ID 直接绑定，或按其对外模型名兼容命中）
+pub fn allows_routing_group(scope: Option<&KeyScope>, group_id: &str, group_model: &str) -> bool {
+    scope.map_or(true, |scope| scope.allows_routing_group(group_id, group_model))
+}
+
+/// 按请求名判定入口权限：若名字命中对话路由组则走路由组权限，否则走普通模型权限。
+pub fn allows_model_or_group(scope: Option<&KeyScope>, model: &str) -> bool {
+    let Some(scope) = scope else {
+        return true;
+    };
+    if let Some(group) = crate::server::config::routing_profiles().group_for_model(model) {
+        scope.allows_routing_group(&group.id, &group.model)
+    } else {
+        scope.allows_model(model)
+    }
 }

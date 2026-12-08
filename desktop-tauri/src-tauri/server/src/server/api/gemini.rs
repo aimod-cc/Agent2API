@@ -195,10 +195,10 @@ fn handle_count_tokens(
     body: Bytes,
 ) -> Response {
     let scope = key_scope.map(|Extension(s)| s);
-    if !raw_model.is_empty() && !key_scope::allows_model(scope.as_ref(), &raw_model) {
+    if !raw_model.is_empty() && !key_scope::allows_model_or_group(scope.as_ref(), &raw_model) {
         return gemini_error_response(&GatewayError::with_status(
             404,
-            format!("模型 '{raw_model}' 不在这把网关 Key 的可用模型列表里"),
+            format!("模型 '{raw_model}' 不在这把网关 Key 的绑定路由组或可用模型列表里"),
         ));
     }
     let parsed = serde_json::from_slice::<Value>(&body).ok();

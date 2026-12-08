@@ -950,7 +950,7 @@ pub async fn login_callback(State(state): State<ServerState>, body: Bytes) -> Re
         return management_error(400, "缺少 callbackUrl（登录回调地址）");
     }
     if state.login().tasks().get(&task_state).is_some_and(|task| task.snapshot().managed) {
-        return management_error(400, "托管登录请在当前步骤提交完整回调，不接受旧回调入口");
+        return management_error(400, "托管登录请在当前步骤提交完整回调（接口调用请使用 POST /api/session/login/interaction），不接受旧回调入口");
     }
     if state.login().tasks().get(&task_state).is_some_and(|task| task.snapshot().sms) {
         return management_error(400, "短信登录请在当前步骤提交验证码，不接受网页回调");

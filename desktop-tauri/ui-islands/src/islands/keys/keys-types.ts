@@ -41,6 +41,8 @@ export type KeyEntry = {
   enabled?: boolean
   createdAt?: number
   allowedProviders?: string[]
+  allowedAccounts?: string[]
+  allowedRoutingGroups?: string[]
   allowedModels?: string[]
   /** 同一时刻最多并发请求数；null 或 0 = 不限制 */
   maxConcurrent?: number | null
@@ -52,11 +54,28 @@ export type KeyEntry = {
 
 export type ProviderOption = { id: string; label?: string }
 
+export type AccountOption = {
+  id: string
+  name?: string
+  provider: string
+  providerLabel?: string
+  enabled?: boolean
+}
+
+export type RoutingGroupOption = {
+  id: string
+  name: string
+  model: string
+  memberCount?: number
+}
+
 export type KeysPayload = {
   keys?: KeyEntry[]
   authRequired?: boolean
   usableKeyCount?: number
   providers?: ProviderOption[]
+  accounts?: AccountOption[]
+  routingGroups?: RoutingGroupOption[]
   modelsByProvider?: Record<string, string[]>
   created?: KeyEntry
 }
@@ -67,6 +86,8 @@ export type KeysBridge = {
     name: string
     key?: string
     allowedProviders: string[]
+    allowedAccounts: string[]
+    allowedRoutingGroups: string[]
     allowedModels: string[]
     maxConcurrent?: number | null
     usageLimit?: KeyUsageLimit | null
@@ -77,6 +98,8 @@ export type KeysBridge = {
       name?: string
       enabled?: boolean
       allowedProviders?: string[]
+      allowedAccounts?: string[]
+      allowedRoutingGroups?: string[]
       allowedModels?: string[]
       maxConcurrent?: number | null
       usageLimit?: KeyUsageLimit | null
@@ -154,12 +177,14 @@ export function stringList(value: unknown): string[] {
 
 export function isKeyRestricted(k: KeyEntry): boolean {
   const hasProviders = Array.isArray(k.allowedProviders) && k.allowedProviders.length > 0
+  const hasAccounts = Array.isArray(k.allowedAccounts) && k.allowedAccounts.length > 0
+  const hasGroups = Array.isArray(k.allowedRoutingGroups) && k.allowedRoutingGroups.length > 0
   const hasModels = Array.isArray(k.allowedModels) && k.allowedModels.length > 0
   const hasConcurrency = Boolean(k.maxConcurrent && k.maxConcurrent > 0)
   const hasUsage = Boolean(
     k.usageLimit && (k.usageLimit.daily || k.usageLimit.weekly || k.usageLimit.monthly || k.usageLimit.total),
   )
-  return hasProviders || hasModels || hasConcurrency || hasUsage
+  return hasProviders || hasAccounts || hasGroups || hasModels || hasConcurrency || hasUsage
 }
 
 export function generatePreviewKey(): string {

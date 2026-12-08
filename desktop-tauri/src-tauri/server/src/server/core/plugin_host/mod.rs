@@ -73,7 +73,9 @@ pub use wasm::owns as is_wasm_provider;
 pub use wasm::desktop_launch::local as desktop_launch_local;
 pub use wasm::antigravity_acp::{
     run_mcp_stdio_bridge as run_antigravity_mcp_bridge,
+    run_tool_gate as run_antigravity_tool_gate,
     INTERNAL_BRIDGE_ARG as ANTIGRAVITY_MCP_BRIDGE_ARG,
+    INTERNAL_TOOL_GATE_ARG as ANTIGRAVITY_TOOL_GATE_ARG,
 };
 
 #[cfg(test)]

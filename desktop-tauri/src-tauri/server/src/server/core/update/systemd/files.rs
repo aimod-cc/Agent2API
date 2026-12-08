@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::{UpdateTask, READY_PATH, STATUS_PATH};
+use super::{identity, UpdateTask, READY_PATH, STATUS_PATH};
 use crate::server::core::update::{selfupdate, UpdateError};
 
 pub(super) const STATE_DIR: &str = "/var/lib/agent2api-updater";
@@ -69,12 +69,12 @@ pub(super) fn prepare(archive: &Path) -> Result<Prepared, UpdateError> {
 }
 
 /// 只操作固定安装位置。先停服务再替换，文件阶段失败完整还原；成功后保留恢复副本。
-pub(super) fn apply(prepared: Prepared, task: &mut UpdateTask) -> Result<(), UpdateError> {
+pub(super) fn apply(prepared: Prepared, task: &mut UpdateTask, expected_user: &str) -> Result<(), UpdateError> {
     check_installation()?;
     let user = systemctl(&["show", SERVICE, "--property=User", "--value"], Duration::from_secs(5))?;
     let working = systemctl(&["show", SERVICE, "--property=WorkingDirectory", "--value"], Duration::from_secs(5))?;
     let command = systemctl(&["show", SERVICE, "--property=ExecStart", "--value"], Duration::from_secs(5))?;
-    if user.trim() != "agent2api" || working.trim() != INSTALL_DIR
+    if !identity::systemd_user_matches(&user, expected_user) || working.trim() != INSTALL_DIR
         || !command.contains("path=/opt/agent2api/agent2api-server ;")
     {
         return Err(UpdateError::new("主服务已自定义，一键更新不会修改其程序，请按原部署方式升级"));

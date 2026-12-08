@@ -81,9 +81,9 @@ export function commonLevels(
   return first.filter(candidate => rest.every(list => list.some(level => level.toLowerCase() === candidate.toLowerCase())))
 }
 
-/** 三元组 → 索引键（小写；用不可能出现在任何名字里的 \u0001 作分隔符） */
+/** 三元组 → 索引键（alias 区分大小写，确保默认绑定与仅大小写不同的别名各自独立记录思考等级；用 \u0001 作分隔符） */
 function keyOf(alias: unknown, target: unknown, provider: unknown): string {
-  return `${String(alias ?? '').trim().toLowerCase()}\u0001${String(target ?? '').trim().toLowerCase()}`
+  return `${String(alias ?? '').trim()}\u0001${String(target ?? '').trim().toLowerCase()}`
     + `\u0001${String(provider ?? '').trim().toLowerCase()}`
 }
 

@@ -11,6 +11,19 @@ pub async fn save_assistant_image(app: AppHandle, id: String) -> Result<Value, S
 
 #[tauri::command]
 pub async fn save_tool_image(app: AppHandle, id: String) -> Result<Value, String> {
+    save_local_api_image(app, id, "/api/tools/image-generation/files").await
+}
+
+#[tauri::command]
+pub async fn save_model_test_image(app: AppHandle, id: String) -> Result<Value, String> {
+    save_local_api_image(app, id, "/api/models/test/images").await
+}
+
+async fn save_local_api_image(
+    app: AppHandle,
+    id: String,
+    prefix: &str,
+) -> Result<Value, String> {
     if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("图片编号无效".into());
     }
@@ -22,7 +35,7 @@ pub async fn save_tool_image(app: AppHandle, id: String) -> Result<Value, String
         .build()
         .map_err(|error| error.to_string())?;
     let request = client.get(format!(
-        "http://127.0.0.1:{}/api/tools/image-generation/files/{id}",
+        "http://127.0.0.1:{}{prefix}/{id}",
         crate::gateway::proxy_port()
     ));
     let mut response = crate::panel_session::attach(request)?

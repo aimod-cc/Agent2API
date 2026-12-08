@@ -991,3 +991,81 @@ fn interrupted_running_request_preserves_and_clamps_request_ids() {
     );
     assert!(stored_down.starts_with("x-request-id: "));
 }
+
+#[test]
+fn usage_summary_populates_heatmap_cost_range_buckets_and_multiyear_aggregates() {
+    let (_dir, db, stats) = temp_stats_with_db();
+    let now = crate::server::logging::now_ms();
+    let today_date = super::clock::day_of(now);
+    let today_key = super::clock::date_key(today_date);
+
+    let mut r1 = entry("hm-1", now);
+    r1.total_tokens = 1200;
+    stats.record(r1);
+
+    let mut r2 = entry("hm-2", now + 100);
+    r2.total_tokens = 800;
+    stats.record(r2);
+
+    // 写入费用与一条跨年的历史日报行（验证按周/按月可突破近 1 年限制）
+    db.with_mut(|conn| {
+        conn.execute("UPDATE requests SET cost_usd = 0.25 WHERE id = 'hm-1'", [])?;
+        conn.execute("UPDATE requests SET cost_usd = 0.15 WHERE id = 'hm-2'", [])?;
+        conn.execute(
+            "UPDATE request_daily SET cost_usd = 0.40 WHERE date = ?1",
+            rusqlite::params![today_key],
+        )?;
+        conn.execute(
+            "INSERT INTO request_daily (date, requests, successful, tokens, cost_usd)
+             VALUES ('2024-03-15', 5, 5, 5000, 1.25)",
+            [],
+        )
+    })
+    .expect("数据库可用")
+    .expect("应能写入测试费用与历史日报");
+
+    // today 档：返回 371 槽精细分桶 heatmapRange，且 heatmap 当日项含 costUsd
+    let today_summary = stats.usage_summary("today", None, None, None, None);
+    let hm_range = &today_summary["heatmapRange"];
+    assert_eq!(hm_range["slots"], 371);
+    let buckets = hm_range["buckets"].as_array().expect("应返回稀疏分桶列表");
+    assert!(!buckets.is_empty());
+    let bucket_reqs: i64 = buckets.iter().map(|b| b["requests"].as_i64().unwrap_or(0)).sum();
+    let bucket_tokens: i64 = buckets.iter().map(|b| b["tokens"].as_i64().unwrap_or(0)).sum();
+    let bucket_cost: f64 = buckets.iter().map(|b| b["costUsd"].as_f64().unwrap_or(0.0)).sum();
+    assert_eq!(bucket_reqs, 2);
+    assert_eq!(bucket_tokens, 2000);
+    assert!((bucket_cost - 0.40).abs() < 1e-6);
+
+    let today_hm_day = today_summary["heatmap"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["date"] == today_key)
+        .expect("近一年按天热力图应包含今天");
+    assert!((today_hm_day["costUsd"].as_f64().unwrap_or(0.0) - 0.40).abs() < 1e-6);
+
+    // 跨年周/月聚合包含 2024 年历史行与当年行
+    let weeks = today_summary["heatmapWeeks"].as_array().expect("应返回 heatmapWeeks");
+    let months = today_summary["heatmapMonths"].as_array().expect("应返回 heatmapMonths");
+    let past_week = weeks
+        .iter()
+        .find(|w| w["year"] == 2024)
+        .expect("heatmapWeeks 应包含 2024 历史行");
+    assert_eq!(past_week["requests"], 5);
+    assert_eq!(past_week["tokens"], 5000);
+    assert!((past_week["costUsd"].as_f64().unwrap_or(0.0) - 1.25).abs() < 1e-6);
+
+    let past_month = months
+        .iter()
+        .find(|m| m["year"] == 2024 && m["month"] == 3)
+        .expect("heatmapMonths 应包含 2024 年 3 月");
+    assert_eq!(past_month["requests"], 5);
+    assert_eq!(past_month["tokens"], 5000);
+    assert!((past_month["costUsd"].as_f64().unwrap_or(0.0) - 1.25).abs() < 1e-6);
+
+    // all 档（跨度 >= 365 天）不再查明细分桶，但保留跨年周/月聚合
+    let all_summary = stats.usage_summary("all", None, None, None, None);
+    assert!(all_summary.get("heatmapRange").is_none());
+    assert!(all_summary["heatmapMonths"].as_array().unwrap().len() >= 2);
+}

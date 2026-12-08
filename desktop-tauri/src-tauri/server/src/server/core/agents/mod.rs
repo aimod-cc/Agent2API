@@ -45,6 +45,8 @@ pub fn local_gateway_context(port: u16) -> GatewayContext {
             key: key.key,
             allowed_models: key.allowed_models,
             allowed_providers: key.allowed_providers,
+            allowed_accounts: key.allowed_accounts,
+            allowed_routing_groups: key.allowed_routing_groups,
         })
         .collect();
     if let Some(env_key) = crate::server::config::parse::env_api_key_value() {
@@ -54,6 +56,8 @@ pub fn local_gateway_context(port: u16) -> GatewayContext {
             key: env_key,
             allowed_models: Vec::new(),
             allowed_providers: Vec::new(),
+            allowed_accounts: Vec::new(),
+            allowed_routing_groups: Vec::new(),
         });
     }
     GatewayContext {
@@ -92,6 +96,8 @@ pub fn snapshot_with_context(
                 "name": key.name,
                 "allowedModels": key.allowed_models,
                 "allowedProviders": key.allowed_providers,
+                "allowedAccounts": key.allowed_accounts,
+                "allowedRoutingGroups": key.allowed_routing_groups,
             })
         })
         .collect::<Vec<_>>();

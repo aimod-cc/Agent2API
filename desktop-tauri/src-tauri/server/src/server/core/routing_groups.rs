@@ -265,6 +265,15 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
         }
         let ordered_ids = order_member_accounts(member, &sorting);
         for id in &ordered_ids {
+            if !key_scope::allows_account(scope, id) {
+                let name = by_id
+                    .get(id.as_str())
+                    .map(|account| routing::account_name(account, id))
+                    .unwrap_or_else(|| id.clone());
+                result.blocked.push(json!({ "id": id, "memberId": member.id, "provider": member.provider, "model": actual,
+                    "name": name, "state": "unavailable", "reason": "网关 Key 不允许此账号" }));
+                continue;
+            }
             let Some(account) = by_id.get(id.as_str()).filter(|account| routing::provider_of(account) == member.provider) else {
                 result.blocked.push(json!({ "id": id, "memberId": member.id, "provider": member.provider, "model": actual,
                     "name": id, "state": "unavailable", "reason": "参与账号已移除或不属于此提供商" }));
@@ -305,12 +314,13 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
     let accounts = store.routing_snapshot();
     let rules = model_rules::shared();
     for group in config::routing_profiles().groups.values() {
-        if !key_scope::allows_model(scope, &group.model) || data.iter().any(|item| model_id(item).eq_ignore_ascii_case(&group.model)) { continue; }
+        if !key_scope::allows_routing_group(scope, &group.id, &group.model) || data.iter().any(|item| model_id(item).eq_ignore_ascii_case(&group.model)) { continue; }
         let members: Vec<_> = group.members.iter().filter(|member| member.included && key_scope::allows_provider(scope, &member.provider)
             && provider_active(&member.provider)
             && model_enabled_with(&rules, custom_providers::get(&member.provider).as_ref(), &member.provider, &member.model)
             && accounts.available_providers.contains(&member.provider) && member.accounts.iter().any(|id|
-                accounts.accounts.iter().any(|account| routing::account_id(account) == Some(id) && routing::provider_of(account) == member.provider && account.get("enabled") != Some(&Value::Bool(false)))))
+                key_scope::allows_account(scope, id)
+                    && accounts.accounts.iter().any(|account| routing::account_id(account) == Some(id) && routing::provider_of(account) == member.provider && account.get("enabled") != Some(&Value::Bool(false)))))
             .filter_map(|member| catalog_model(&member.provider, &member.model))
             .filter(|item| {
                 !providers::images::model_is_image(item)
@@ -418,5 +428,31 @@ mod tests {
             member_block_reason(&member, None, true, false, &RequestNeeds::default(), None, None).as_deref(),
             Some("模型已不在提供商目录中，配置保留但不参与转发")
         );
+    }
+
+    #[test]
+    fn key_scope_account_filter_and_routing_group_binding_work_independently() {
+        let scope_group_only = KeyScope::from_allowlists_full(
+            &[],
+            &[],
+            &["grp-1".into()],
+            &[],
+        );
+        assert!(scope_group_only.is_restricted());
+        assert!(scope_group_only.allows_routing_group("grp-1", "any-renamed-model"));
+        assert!(!scope_group_only.allows_routing_group("grp-2", "other-model"));
+        assert!(!scope_group_only.allows_model("gpt-4o"));
+
+        let scope_acct = KeyScope::from_allowlists_full(
+            &[],
+            &["acct-1".into()],
+            &[],
+            &[],
+        );
+        assert!(scope_acct.is_restricted());
+        assert!(scope_acct.allows_account("acct-1"));
+        assert!(!scope_acct.allows_account("acct-2"));
+        assert!(!scope_acct.allows_account(""));
+        assert!(scope_acct.allows_model("gpt-4o"));
     }
 }

@@ -519,13 +519,38 @@ impl ModelRules {
     }
 
     /// 精确提供商规则覆盖旧版全局规则，包括显式关闭的条目。
+    ///
+    /// 对外名按精确大小写匹配，使仅大小写不同的别名（如 `kimi-k3 -> Kimi-K3`）
+    /// 与原始 ID 默认绑定（`Kimi-K3 -> Kimi-K3`）各自独立存放启停与思考等级；
+    /// 仅在查询默认绑定（`alias == target`）且未命中精确条目时，兼容旧版纯小写自映射。
     pub fn binding(&self, provider: &str, alias: &str, target: &str) -> Option<&Mapping> {
-        let matches = |m: &&Mapping| {
-            m.alias.eq_ignore_ascii_case(alias) && m.target.eq_ignore_ascii_case(target)
+        let find = |matches: &dyn Fn(&&Mapping) -> bool| {
+            self.mappings
+                .iter()
+                .filter(matches)
+                .find(|m| {
+                    m.provider
+                        .as_deref()
+                        .is_some_and(|owner| owner.eq_ignore_ascii_case(provider))
+                })
+                .or_else(|| {
+                    self.mappings
+                        .iter()
+                        .filter(matches)
+                        .find(|m| m.provider.is_none())
+                })
         };
-        self.mappings.iter().filter(matches)
-            .find(|m| m.provider.as_deref().is_some_and(|owner| owner.eq_ignore_ascii_case(provider)))
-            .or_else(|| self.mappings.iter().filter(matches).find(|m| m.provider.is_none()))
+        find(&|m| m.alias == alias && m.target.eq_ignore_ascii_case(target)).or_else(|| {
+            if alias == target {
+                find(&|m| {
+                    m.alias == m.target
+                        && m.alias.eq_ignore_ascii_case(alias)
+                        && m.target.eq_ignore_ascii_case(target)
+                })
+            } else {
+                None
+            }
+        })
     }
 
     /// disabled 只控制原始 ID 的默认绑定，不能连带关闭其他别名。

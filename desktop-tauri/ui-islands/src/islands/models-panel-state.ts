@@ -163,9 +163,11 @@ export function formatTime(value: unknown): string {
   return String(fn?.(value) ?? '')
 }
 
-/** 归一化判重口径：去空白 + 大小写不敏感（与后端一致） */
+/** 归一化判重口径：去空白 + 大小写不敏感（路由与目标定位用） */
 const norm = (value: unknown): string => String(value ?? '').trim().toLowerCase()
 export const same = (left: unknown, right: unknown): boolean => norm(left) === norm(right)
+/** 精确比对口径：去空白 + 区分大小写（区分默认绑定与仅大小写不同的别名） */
+export const exact = (left: unknown, right: unknown): boolean => String(left ?? '').trim() === String(right ?? '').trim()
 
 /* ─── 常量 ───────────────────────────────────── */
 
@@ -772,12 +774,14 @@ function providerView(provider: string): ManageView {
   return customSource.isCustom(provider) ? customViewOf(provider) : (snapshot.data || EMPTY_VIEW)
 }
 
-export function enabledBindingConflicts(provider: string, alias: string, target: string): Array<{ alias: string; target: string }> {
+export function enabledBindingConflicts(
+  provider: string, alias: string, target: string, includeSameTarget = false,
+): Array<{ alias: string; target: string }> {
   const view = providerView(provider)
   return activeModelBindings(
     (view.models || []).filter(model => same(model.provider, provider)),
     (view.mappings || []).filter(mapping => !mapping.provider || same(mapping.provider, provider)),
-    alias, target,
+    alias, target, includeSameTarget,
   )
 }
 
@@ -792,11 +796,12 @@ export function addModelError(provider: string, id: string): string {
 
 export function addMappingError(provider: string, alias: string, target: string): string {
   const view = providerView(provider)
-  if (same(alias, target) || (view.mappings || []).some(mapping => same(mapping.alias, alias)
-    && same(mapping.target, target) && (!mapping.provider || same(mapping.provider, provider)))) {
+  const canonicalTarget = (view.models || []).find(model => same(model.provider, provider) && same(model.id, target))?.id || target
+  if (exact(alias, canonicalTarget) || (view.mappings || []).some(mapping => exact(mapping.alias, alias)
+    && same(mapping.target, canonicalTarget) && (!mapping.provider || same(mapping.provider, provider)))) {
     return t('模型 ID「{id}」已绑定到此上游模型，请直接使用已有绑定', { id: alias })
   }
-  return enabledBindingConflicts(provider, alias, target).length
+  return enabledBindingConflicts(provider, alias, canonicalTarget).length
     ? t('模型 ID「{id}」在该提供商已有启用绑定，请先关闭它再添加', { id: alias }) : ''
 }
 
@@ -902,10 +907,10 @@ export function bindingsOf(model: ManageModel): Binding[] {
     && (!mapping.provider || same(mapping.provider, provider)))
   const unique = new Map<string, ManageMapping>()
   for (const binding of matched) {
-    const key = String(binding.alias).toLowerCase()
+    const key = String(binding.alias).trim()
     if (!unique.has(key) || binding.provider) unique.set(key, binding)
   }
-  const idKey = String(model.id).toLowerCase()
+  const idKey = String(model.id).trim()
   const defaults = unique.get(idKey)
   unique.delete(idKey)
   const rows: Binding[] = [{
