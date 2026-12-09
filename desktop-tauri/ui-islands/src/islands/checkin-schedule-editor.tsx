@@ -167,9 +167,22 @@ function ScheduleEditorForm({ entry, options, defaultRetryTime, onClose }: {
           </div>
           {!providers.length ? <p className='ck-schedule-error'>{t('请至少选择一个签到或活动平台')}</p> : null}
         </section>
-        <div className='ck-schedule-editor-note'>{entry
-          ? t('这里只修改定时签到；补签和活动重试配置保持原样，在「定时补签」页单独设置。')
-          : t('新计划默认开启补签和活动窗口重试；保存后可到「定时补签」页单独调整。')}</div>
+        <div className='ck-schedule-editor-note flex flex-wrap items-center justify-between gap-2'>
+          <span>{entry
+            ? t('计划按平台生效，自动同步该平台下全部已启用账号；补签与活动重试在「定时补签」页单独设置。')
+            : t('计划按平台生效，自动同步该平台下全部已启用账号；新计划默认开启补签，保存后可在「定时补签」页调整。')}</span>
+          <Button
+            size='xs'
+            variant='link'
+            className='h-auto p-0 text-[11px]'
+            onClick={() => {
+              onClose()
+              window.wbApp?.showPage?.('accounts')
+            }}
+          >
+            {t('前往账号页')}
+          </Button>
+        </div>
       </div>
       <aside className='ck-schedule-preview'>
         <h3>{t('实际签到安排')}</h3><p>{t('北京时间 · 每天重复 · 随设置更新')}</p>
