@@ -530,23 +530,177 @@ fn closest_effort(target: &str, available: &[String]) -> Option<String> {
         .map(|(_, _, cand)| cand)
 }
 
+fn wire_error(status: u16, code: &str, message: &str) -> proto::WireError {
+    let wire_code = format!(
+        "provider_http:{}",
+        json!({ "status": status, "code": code })
+    );
+    proto::WireError::with_code(message, wire_code)
+}
+
+fn is_oauth_scope_error(lower: &str) -> bool {
+    lower.contains("insufficient authentication scopes")
+        || lower.contains("access_token_scope_insufficient")
+        || (lower.contains("permissiondenied") && lower.contains("aicode"))
+}
+
+fn is_oauth_revocation(lower: &str) -> bool {
+    lower.contains("invalid_grant")
+        || lower.contains("token has been expired or revoked")
+        || lower.contains("token has been revoked")
+        || lower.contains("unauthorized_client")
+        || lower.contains("invalid_client")
+        || lower.contains("cannot fetch token: 400")
+        || lower.contains("cannot fetch token: 401")
+        || lower.contains("refresh token is not set")
+        || lower.contains("missing refresh token")
+}
+
+fn is_oauth_transport_error(lower: &str) -> bool {
+    lower.contains("token refresh failed due to network error")
+        || lower.contains("token validation failed due to network error")
+        || lower.contains("post \"https://oauth2.googleapis.com/token\":")
+        || lower.contains("proxyconnect")
+        || lower.contains("socks connect")
+        || lower.contains("bad gateway")
+        || lower.contains("service unavailable")
+        || lower.contains("gateway timeout")
+        || lower.contains("proxy authentication required")
+        || lower.contains("cannot fetch token: 500")
+        || lower.contains("cannot fetch token: 502")
+        || lower.contains("cannot fetch token: 503")
+        || lower.contains("cannot fetch token: 504")
+        || lower.contains("cannot fetch token: 429")
+        || lower.contains("dial tcp")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("i/o timeout")
+        || lower.contains("context deadline exceeded")
+        || lower.contains("client.timeout exceeded")
+        || lower.contains("tls handshake timeout")
+        || lower.contains("remote error: tls:")
+        || lower.contains("x509:")
+        || lower.contains("no such host")
+        || lower.contains("network is unreachable")
+        || lower.contains("host is unreachable")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("wsarecv")
+        || lower.contains("wsasend")
+        || lower.contains("wsaconnect")
+}
+
+/// 仅从官方 `agy --log-file` 的 OAuth 续期/校验日志行提取真实病因。
+///
+/// `agy` 1.5+ 在代理不可达、代理返回 502 Bad Gateway 或 10 秒超时时，会吞掉底层错误、
+/// 在 stderr 仅打印通用的 `Error: Please sign in to view available models / account usage`。
+/// 如果不读 `--log-file`，这类瞬态代理/网络故障会被误判成 `antigravity_credentials` 并触发重登标记。
+/// 同时刻意跳过启动早期 `cache.go` / `telemetry` 的噪音行，只看 `browser.go` / `keyring.go` / `oauth2` 诊断行。
+fn classify_agy_log_auth_diagnostics(log_text: &str) -> Option<proto::WireError> {
+    let diag: String = log_text
+        .lines()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("browser.go")
+                || lower.contains("keyring.go")
+                || lower.contains("token refresh failed")
+                || lower.contains("token validation failed")
+                || lower.contains("saved token invalid")
+                || lower.contains("oauth2.googleapis.com/token")
+                || lower.contains("oauth2:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if diag.is_empty() {
+        return None;
+    }
+    let lower = diag.to_ascii_lowercase();
+    if is_oauth_scope_error(&lower) {
+        return Some(wire_error(
+            401,
+            "antigravity_scope_relogin",
+            "该旧账号凭证缺少官方新版 Antigravity CLI 所需权限，请在账号列表中重新登录一次以补齐权限",
+        ));
+    }
+    if is_oauth_revocation(&lower) {
+        return Some(wire_error(
+            401,
+            "antigravity_credentials",
+            "Antigravity 登录凭证已失效或过期，请重新登录授权",
+        ));
+    }
+    if is_oauth_transport_error(&lower) {
+        return Some(wire_error(
+            502,
+            "antigravity_transient",
+            "官方 Antigravity CLI 刷新凭证时连接代理或网络失败，请检查网络或账号代理节点",
+        ));
+    }
+    None
+}
+
+/// 读取 `agy --log-file` 末尾有限字节供错误归类使用，绝不放大内存也不影响主流程。
+pub(super) fn read_log_tail(path: &Path, max_bytes: usize) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len() as usize;
+    if len == 0 {
+        return None;
+    }
+    if len > max_bytes {
+        let _ = file.seek(SeekFrom::End(-(max_bytes as i64)));
+    }
+    let mut buf = Vec::with_capacity(len.min(max_bytes));
+    file.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    if buf.is_empty() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 结合 `agy --log-file` 诊断日志归类上游报错，避免代理/网络故障被 `Please sign in` 误归为凭证失效。
+pub(super) fn classify_agy_error_with_log(raw: &str, log_text: Option<&str>) -> proto::WireError {
+    let primary = classify_agy_error(raw);
+    let raw_lower = raw.to_ascii_lowercase();
+    if is_oauth_revocation(&raw_lower) {
+        return primary;
+    }
+    let code_str = primary.code.as_deref().unwrap_or("");
+    let may_be_masked_network =
+        code_str.contains("antigravity_credentials") || code_str.contains("antigravity_upstream");
+    if may_be_masked_network {
+        if let Some(refined) = log_text.and_then(classify_agy_log_auth_diagnostics) {
+            return refined;
+        }
+    }
+    primary
+}
+
 /// 统一归类来自官方 `agy` CLI / ACP 的上游报错，供网关自动换号、提示重登或限流退避。
 pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
     let lower = raw.to_ascii_lowercase();
-    let (status, code, message) = if lower.contains("insufficient authentication scopes")
-        || lower.contains("access_token_scope_insufficient")
-        || (lower.contains("permissiondenied") && lower.contains("aicode"))
-    {
+    let (status, code, message) = if is_oauth_scope_error(&lower) {
         (
             401,
             "antigravity_scope_relogin",
             "该旧账号凭证缺少官方新版 Antigravity CLI 所需权限，请在账号列表中重新登录一次以补齐权限",
         )
+    } else if is_oauth_revocation(&lower) {
+        (
+            401,
+            "antigravity_credentials",
+            "Antigravity 登录凭证已失效或过期，请重新登录授权",
+        )
+    } else if is_oauth_transport_error(&lower) {
+        (
+            502,
+            "antigravity_transient",
+            "官方 Antigravity CLI 刷新凭证时连接代理或网络失败，请检查网络或账号代理节点",
+        )
     } else if lower.contains("authentication required")
         || lower.contains("not logged in")
         || lower.contains("not signed in")
         || lower.contains("unauthenticated")
-        || lower.contains("invalid_grant")
         || lower.contains("please sign in")
         || lower.contains("please log in")
         || lower.contains("login required")
@@ -626,9 +780,6 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
         || lower.contains("timed out")
         || lower.contains("deadline exceeded")
         || lower.contains("unavailable")
-        || lower.contains("connection refused")
-        || lower.contains("connection reset")
-        || lower.contains("no such host")
         || lower.contains("eof")
     {
         (
@@ -643,11 +794,7 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
             "官方 Antigravity CLI 返回异常，请稍后重试",
         )
     };
-    let wire_code = format!(
-        "provider_http:{}",
-        json!({ "status": status, "code": code })
-    );
-    proto::WireError::with_code(message, wire_code)
+    wire_error(status, code, message)
 }
 
 #[cfg(test)]
@@ -674,5 +821,38 @@ mod tests {
     fn classifies_missing_aicode_scope_distinctly() {
         let err = classify_agy_error("rpc error: code = PermissionDenied desc = Request had insufficient authentication scopes");
         assert!(err.code.as_deref().unwrap_or("").contains("antigravity_scope_relogin"));
+    }
+
+    #[test]
+    fn classifies_masked_proxy_network_errors_as_transient_using_agy_log() {
+        let stderr = "Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.";
+        let refused_log = r#"
+W1209 22:53:17.616648 10 cache.go:272] Cache(userInfo): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.
+I1209 22:53:17.735338 221 keyring.go:60] keyringAuth: loaded token, expiry=1970-01-01 00:00:00 +0000 UTC expired=true
+W1209 22:53:17.738332 221 browser.go:403] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused
+W1209 22:53:17.738395 221 keyring.go:71] keyringAuth: token validation failed due to network error (token may still be valid): Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused
+"#;
+        let err = classify_agy_error_with_log(stderr, Some(refused_log));
+        assert!(err.code.as_deref().unwrap_or("").contains("antigravity_transient"));
+
+        let bad_gateway_log = r#"
+I1209 22:53:47.756385 296 keyring.go:60] keyringAuth: loaded token, expiry=1970-01-01 00:00:00 +0000 UTC expired=true
+W1209 22:53:47.757942 296 browser.go:405] token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway
+I1209 22:53:47.757986 296 keyring.go:73] keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway
+"#;
+        let err_502 = classify_agy_error_with_log(stderr, Some(bad_gateway_log));
+        assert!(err_502.code.as_deref().unwrap_or("").contains("antigravity_transient"));
+
+        let revoked_log = r#"
+I1209 22:53:47.756385 296 keyring.go:60] keyringAuth: loaded token, expiry=1970-01-01 00:00:00 +0000 UTC expired=true
+W1209 22:53:47.757942 296 browser.go:405] token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."
+I1209 22:53:47.757986 296 keyring.go:73] keyringAuth: saved token invalid: oauth2: "invalid_grant" "Token has been expired or revoked."
+"#;
+        let err_revoked = classify_agy_error_with_log(stderr, Some(revoked_log));
+        assert!(err_revoked.code.as_deref().unwrap_or("").contains("antigravity_credentials"));
+
+        // 非登录错误（如 403 待验证）绝不被日志中的网络或启动噪音覆盖
+        let err_verify = classify_agy_error_with_log("VALIDATION_REQUIRED: verify your account", Some(refused_log));
+        assert!(err_verify.code.as_deref().unwrap_or("").contains("antigravity_verification_required"));
     }
 }

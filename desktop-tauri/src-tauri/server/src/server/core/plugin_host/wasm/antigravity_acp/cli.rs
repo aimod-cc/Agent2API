@@ -19,10 +19,13 @@ const USAGE_TIMEOUT: Duration = Duration::from_secs(25);
 const TIER_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 const CREDITS_TIMEOUT: Duration = Duration::from_secs(15);
 
+const ONESHOT_LOG_TAIL_BYTES: usize = 64 * 1024;
+
 pub(super) struct CliOutput {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
+    pub log_tail: Option<String>,
 }
 
 pub(super) fn create_browser_blocker_dir(parent: &Path) -> Result<PathBuf, proto::WireError> {
@@ -50,7 +53,7 @@ pub(super) fn create_browser_blocker_dir(parent: &Path) -> Result<PathBuf, proto
     Ok(dir)
 }
 
-pub(super) async fn run_agy_oneshot(
+async fn run_agy_oneshot_raw(
     agy_path: &Path,
     args: &[String],
     cwd: &Path,
@@ -58,7 +61,7 @@ pub(super) async fn run_agy_oneshot(
     blocker_dir: &Path,
     timeout: Duration,
     cancel: &CancellationToken,
-) -> Result<CliOutput, proto::WireError> {
+) -> Result<(i32, String, String), proto::WireError> {
     let mut cmd = tokio::process::Command::new(agy_path);
     cmd.current_dir(cwd)
         .args(args)
@@ -117,10 +120,43 @@ pub(super) async fn run_agy_oneshot(
     } else {
         String::from_utf8_lossy(&output.stderr).into_owned()
     };
+    Ok((output.status.code().unwrap_or(-1), stdout, stderr))
+}
+
+pub(super) async fn run_agy_oneshot(
+    agy_path: &Path,
+    args: &[String],
+    cwd: &Path,
+    proxy: &profile::ProxyEnv,
+    blocker_dir: &Path,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<CliOutput, proto::WireError> {
+    let log_file = cwd.join(format!("agy-oneshot-{}.log", binary::random_hex(6)));
+    let mut with_log = Vec::with_capacity(args.len() + 2);
+    with_log.push("--log-file".to_string());
+    with_log.push(log_file.to_string_lossy().into_owned());
+    with_log.extend(args.iter().cloned());
+
+    let (mut code, mut stdout, mut stderr) =
+        run_agy_oneshot_raw(agy_path, &with_log, cwd, proxy, blocker_dir, timeout, cancel).await?;
+    let log_flag_rejected = code != 0 && {
+        let lower = stderr.to_ascii_lowercase();
+        lower.contains("log-file")
+            && (lower.contains("not defined") || lower.contains("unknown flag") || lower.contains("unrecognized"))
+    };
+    let log_tail = if log_flag_rejected {
+        (code, stdout, stderr) =
+            run_agy_oneshot_raw(agy_path, args, cwd, proxy, blocker_dir, timeout, cancel).await?;
+        None
+    } else {
+        acp_proto::read_log_tail(&log_file, ONESHOT_LOG_TAIL_BYTES)
+    };
     Ok(CliOutput {
-        code: output.status.code().unwrap_or(-1),
+        code,
         stdout,
         stderr,
+        log_tail,
     })
 }
 
@@ -195,7 +231,10 @@ pub(super) async fn list_models(
 
     if out.code != 0 {
         let combined = format!("{}\n{}", out.stderr, out.stdout);
-        return Err(acp_proto::classify_agy_error(&combined));
+        return Err(acp_proto::classify_agy_error_with_log(
+            &combined,
+            out.log_tail.as_deref(),
+        ));
     }
     let models = parse_models_stdout(&out.stdout);
     let refreshed_patch = profile::read_token_file(&gemini_dir)
@@ -284,11 +323,17 @@ pub(super) async fn query_usage(
                 .or_else(|| val["response"].as_str())
                 .unwrap_or("");
             if !err_msg.is_empty() {
-                return Err(acp_proto::classify_agy_error(err_msg));
+                return Err(acp_proto::classify_agy_error_with_log(
+                    err_msg,
+                    out.log_tail.as_deref(),
+                ));
             }
         }
         let combined = format!("{}\n{}", out.stderr, out.stdout);
-        return Err(acp_proto::classify_agy_error(&combined));
+        return Err(acp_proto::classify_agy_error_with_log(
+            &combined,
+            out.log_tail.as_deref(),
+        ));
     }
     let parsed = report.ok_or_else(|| {
         proto::WireError::with_code("官方 Antigravity CLI 返回的额度格式无法解析", "antigravity_upstream")
@@ -298,7 +343,7 @@ pub(super) async fn query_usage(
             .as_str()
             .or_else(|| parsed["response"].as_str())
             .unwrap_or("agy usage returned no quota groups");
-        acp_proto::classify_agy_error(err_msg)
+        acp_proto::classify_agy_error_with_log(err_msg, out.log_tail.as_deref())
     })?;
     let normalized_groups = normalize_usage_groups(&groups);
 
@@ -677,7 +722,6 @@ pub(super) async fn refresh_token(
         .store_get("antigravity".into(), account_id.clone())
         .await?;
     let gemini_dir = profile::account_dir(&account_id)?;
-    let before = profile::seed_token_file(&gemini_dir, &record["secret"], force)?;
     let proxy = profile::resolve_proxy_env(context)?;
 
     let work = tempfile::Builder::new()
@@ -685,7 +729,18 @@ pub(super) async fn refresh_token(
         .tempdir()
         .map_err(|_| proto::WireError::with_code("无法创建临时工作目录", "internal"))?;
     let blockers = create_browser_blocker_dir(work.path())?;
-    let args = vec![format!("--gemini_dir={}", gemini_dir.display()), "models".into()];
+
+    // 强制续期在临时隔离目录执行：避免续期途中遭遇代理/网络失败时，把账号主目录里仍然有效的
+    // 磁盘令牌覆写成空 access_token，进而干扰同账号常驻的 `agy acp` 会话或并发查余额。
+    let run_dir = if force {
+        let dir = work.path().join("refresh-profile");
+        profile::ensure_private_dir(&dir)?;
+        dir
+    } else {
+        gemini_dir.clone()
+    };
+    let before = profile::seed_token_file(&run_dir, &record["secret"], force)?;
+    let args = vec![format!("--gemini_dir={}", run_dir.display()), "models".into()];
     let out = run_agy_oneshot(
         &agy.path,
         &args,
@@ -699,9 +754,12 @@ pub(super) async fn refresh_token(
 
     if out.code != 0 {
         let combined = format!("{}\n{}", out.stderr, out.stdout);
-        return Err(acp_proto::classify_agy_error(&combined));
+        return Err(acp_proto::classify_agy_error_with_log(
+            &combined,
+            out.log_tail.as_deref(),
+        ));
     }
-    let after = profile::read_token_file(&gemini_dir)?
+    let after = profile::read_token_file(&run_dir)?
         .ok_or_else(|| proto::WireError::with_code("官方 agy 续期后未读取到凭据文件", "antigravity_credentials"))?;
     if after.access_token.is_empty() {
         return Err(proto::WireError::with_code(
@@ -710,6 +768,7 @@ pub(super) async fn refresh_token(
         ));
     }
     if force {
+        profile::write_token_snapshot(&gemini_dir, &after, false)?;
         context.shared.antigravity_acp.evict_account(&account_id);
     }
     Ok(json!({
@@ -770,7 +829,10 @@ pub(super) async fn verify_import(
 
     if out.code != 0 {
         let combined = format!("{}\n{}", out.stderr, out.stdout);
-        return Err(acp_proto::classify_agy_error(&combined));
+        return Err(acp_proto::classify_agy_error_with_log(
+            &combined,
+            out.log_tail.as_deref(),
+        ));
     }
     let verified = profile::read_token_file(&prof_dir)?.ok_or_else(|| {
         proto::WireError::with_code("官方 agy 校验通过但未写入有效凭据", "antigravity_credentials")

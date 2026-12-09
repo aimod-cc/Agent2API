@@ -157,7 +157,9 @@ pub(super) fn extract_secret_snapshot(secret: &Value) -> Result<TokenSnapshot, p
 }
 
 /// 将账号库中的旧/新凭证安全投影到该账号私有 `--gemini_dir/antigravity-cli/antigravity-oauth-token`。
-/// 若磁盘中已有同 refresh_token 且有效期更新的令牌（由 agy 刚刷新），保留更新值；`force_expired` 时强制过期让 agy 主动续期。
+/// 若磁盘中已有同 refresh_token 且有效期更新的令牌（由 agy 刚刷新），保留磁盘上的更新文件，
+/// 但返回值仍保持账号库里的原始快照，确保调用方用 `token_advanced(&before, &after)` 对比时能把更新值回写进库；
+/// `force_expired` 时强制过期让 agy 主动续期。
 pub(super) fn seed_token_file(
     gemini_dir: &Path,
     secret: &Value,
@@ -172,11 +174,20 @@ pub(super) fn seed_token_file(
                 .expires_at_ms
                 .is_some_and(|disk| disk > snap.expires_at_ms.unwrap_or(0));
             if same_refresh && newer_on_disk && !existing.access_token.is_empty() {
-                return Ok(existing);
+                return Ok(snap);
             }
         }
     }
 
+    write_token_snapshot(gemini_dir, &snap, force_expired)?;
+    Ok(snap)
+}
+
+pub(super) fn write_token_snapshot(
+    gemini_dir: &Path,
+    snap: &TokenSnapshot,
+    force_expired: bool,
+) -> Result<(), proto::WireError> {
     let expiry_rfc3339 = if force_expired || snap.access_token.is_empty() {
         "1970-01-01T00:00:00Z".to_string()
     } else if let Some(ms) = snap.expires_at_ms {
@@ -203,8 +214,7 @@ pub(super) fn seed_token_file(
         payload["id_token_email"] = json!(snap.email);
     }
 
-    write_token_json(gemini_dir, &payload)?;
-    Ok(snap)
+    write_token_json(gemini_dir, &payload)
 }
 
 pub(super) fn write_token_json(gemini_dir: &Path, payload: &Value) -> Result<(), proto::WireError> {
@@ -547,5 +557,32 @@ mod tests {
         assert_eq!(unset.url, None);
         assert!(!unset.direct);
         assert!(unset.inherit_system);
+    }
+
+    #[test]
+    fn seed_token_file_preserves_newer_disk_token_but_returns_db_baseline() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let newer = TokenSnapshot {
+            access_token: "ya29.newer-on-disk".into(),
+            refresh_token: "1//same-refresh".into(),
+            expires_at_ms: Some(1_796_900_000_000),
+            id_token: String::new(),
+            email: "user@gmail.com".into(),
+        };
+        write_token_snapshot(dir.path(), &newer, false).expect("seed disk");
+
+        let older_db = json!({
+            "accessToken": "ya29.older-in-db",
+            "refreshToken": "1//same-refresh",
+            "expiresAt": 1_796_800_000_000_i64,
+            "email": "user@gmail.com"
+        });
+        let before = seed_token_file(dir.path(), &older_db, false).expect("seed");
+        assert_eq!(before.access_token, "ya29.older-in-db");
+        assert_eq!(before.expires_at_ms, Some(1_796_800_000_000));
+
+        let on_disk = read_token_file(dir.path()).expect("read").expect("token");
+        assert_eq!(on_disk.access_token, "ya29.newer-on-disk");
+        assert!(token_advanced(&before, &on_disk));
     }
 }
