@@ -154,7 +154,7 @@ function AccountsPage() {
     pageSize: paging.paged ? Number(paging.size) : 50,
   }
   const listView = { snapshot: snapshotData, groups: allGroups, counts: localCounts, sorting: store.sorting }
-  const accountList = useAccountsList(listQuery, !paging.paged, listRevision, listView, balanceRevision)
+  const accountList = useAccountsList(listQuery, !paging.paged, listRevision, listView, balanceRevision, store.detailRecoveryRevision)
   const rawPageRows = React.useMemo(() => (accountList.data?.accounts || (snapshotData?.indexOnly ? [] : paging.slice(shown)))
     .filter(account => !store.collapsed.has(providerOf(account))), [accountList.data?.accounts, snapshotData, paging.slice, shown, store.collapsed])
   const isAccountUsageFailed = React.useCallback((account: AccountRecord) => {

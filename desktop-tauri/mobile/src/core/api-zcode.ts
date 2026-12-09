@@ -202,7 +202,10 @@ export async function verifyPlanChannel(
     if (!config.enabled) throw new Error('captcha_config_unavailable')
     const captcha = await loadCaptcha()
     requireCurrent()
-    const token = await captcha.requestToken(config, signal, { onPhase: reportPhase })
+    const token = await captcha.requestToken(config, signal, {
+      protocol: config.protocol === 'v2' ? 'v2' : 'v3',
+      onPhase: reportPhase,
+    })
     requireCurrent()
     if (typeof token?.param !== 'string' || !token.param.trim()) throw new Error('invalid_captcha_token')
     reportPhase('submitting')

@@ -272,6 +272,7 @@ export function PluginDesktopLaunchDialog({
     nextMode = modeRef.current,
     clientSwitchOnly = !!settings?.switchOnly,
     nextLocalProxyId = localProxyIdRef.current,
+    saveLocalProxy = false,
   ): Promise<LaunchResult> {
     const resolvedMode: LaunchMode = clientSwitchOnly ? 'switch_only' : nextMode
     const payload = {
@@ -280,6 +281,7 @@ export function PluginDesktopLaunchDialog({
       ...(isRemoteLocalTarget && resolvedMode !== 'switch_only'
         ? {
             ...(nextLocalProxyId !== undefined ? { localProxyId: nextLocalProxyId } : {}),
+            ...(saveLocalProxy ? { saveLocalProxy: true } : {}),
             accountName: name,
           }
         : {}),
@@ -339,7 +341,7 @@ export function PluginDesktopLaunchDialog({
     await action(async () => {
       try {
         await cancelPending(false)
-        await prepareLaunch(normalized !== '', modeRef.current, false, normalized)
+        await prepareLaunch(normalized !== '', modeRef.current, false, normalized, true)
       } catch (error) {
         if (alive.current) setResult(null)
         throw error

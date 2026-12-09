@@ -129,6 +129,10 @@ pub struct TaskPlugin {
     #[serde(default = "default_true")]
     pub notify_allowed: bool,
     #[serde(default)]
+    pub declares_captcha: bool,
+    #[serde(default = "default_true")]
+    pub captcha_allowed: bool,
+    #[serde(default)]
     pub fields: Vec<TaskFieldDef>,
     #[serde(default)]
     pub actions: Vec<TaskActionDef>,
@@ -427,6 +431,7 @@ pub fn serialize_single_file(plugin: &TaskPlugin) -> String {
         "permissions": {
             "domains": plugin.domains,
             "notify": plugin.declares_notify,
+            "captcha": plugin.declares_captcha,
         },
         "fields": plugin.fields,
         "actions": plugin.actions,
@@ -488,6 +493,11 @@ pub fn parse_single_file(raw: &str, fallback_source: &str) -> Result<TaskPlugin,
         .or_else(|| meta.get("declaresNotify"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let declares_captcha = meta
+        .pointer("/permissions/captcha")
+        .or_else(|| meta.get("declaresCaptcha"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let plugin = TaskPlugin {
         id: meta["id"].as_str().unwrap_or("").to_string(),
@@ -508,6 +518,8 @@ pub fn parse_single_file(raw: &str, fallback_source: &str) -> Result<TaskPlugin,
         domains,
         declares_notify,
         notify_allowed: true,
+        declares_captcha,
+        captcha_allowed: true,
         fields,
         actions,
         status_fields,

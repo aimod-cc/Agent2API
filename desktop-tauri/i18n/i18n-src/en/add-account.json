@@ -1108,5 +1108,9 @@
   "（有效期 {window}）": "(valid {window})",
   "（订阅池，模型名带 cline-pass/ 前缀，需要账号有对应订阅）。": " (subscription pool; model names carry the cline-pass/ prefix and the account needs the matching subscription).",
   "，下一次最快 {minutes} 分钟后": ", earliest next attempt in {minutes} min",
-  "，并从 {n} 把 Key 的可用提供商里移除": ", and removed it from the allowed providers of {n} keys"
+  "，并从 {n} 把 Key 的可用提供商里移除": ", and removed it from the allowed providers of {n} keys",
+  "人机验证未完成，请重试": "Human verification was not completed. Please try again.",
+  "打开授权页面": "Open Authorization Page",
+  "授权完成后如未自动返回，请粘贴本次完整回调地址。": "If it does not return automatically after authorization, paste the full callback URL below.",
+  "粘贴完整回调地址（http://127.0.0.1:... 或 http://localhost:...）": "Paste full callback URL (http://127.0.0.1:... or http://localhost:...)"
 }

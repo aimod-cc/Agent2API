@@ -9,7 +9,10 @@ mod challenge;
 mod context;
 
 pub use context::Call;
-pub(crate) use challenge::{check_alicom4_response, Challenge, ALICOM4_CODAR_CAPTCHA_ID};
+pub(crate) use challenge::{
+    check_alicom4_response, check_aliyun_response, valid_alicom4_captcha_id, valid_aliyun_config,
+    Challenge,
+};
 pub(crate) use context::device;
 
 pub(crate) struct Session {
@@ -90,8 +93,22 @@ pub(crate) async fn start(
     let provider = adapter.provider_id().to_string();
     let label = adapter.label();
     let challenge = config.challenge.clone();
-    if challenge.is_some() && provider != "codar" {
-        return Err(GatewayError::with_status(502, "当前提供商不支持短信初始人机验证"));
+    if let Some(ch) = &challenge {
+        if crate::server::core::plugin_host::wasm::owns(&provider) {
+            let allowed = match ch {
+                Challenge::Alicom4 { .. } => {
+                    crate::server::core::plugin_host::wasm::has_capability(&provider, "login.sms.alicom4.v1")
+                        || crate::server::core::plugin_host::wasm::has_capability(&provider, "login.captcha.alicom4.v1")
+                }
+                Challenge::Aliyun { .. } => {
+                    crate::server::core::plugin_host::wasm::has_capability(&provider, "login.captcha.aliyun.v1")
+                }
+                _ => false,
+            };
+            if !allowed {
+                return Err(GatewayError::with_status(502, "当前提供商未声明所需的短信初始人机验证能力"));
+            }
+        }
     }
     let task = state.login().new_handle_for_adapter("", adapter, proxy);
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -424,16 +441,29 @@ mod tests {
     }
 
     #[test]
-    fn sms_config_accepts_codar_alicom4_initial_challenge() {
+    fn sms_config_accepts_alicom4_and_aliyun_initial_challenges() {
         let cfg = base_config(Some(Challenge::Alicom4 {
-            captcha_id: ALICOM4_CODAR_CAPTCHA_ID.into(),
+            captcha_id: challenge::ALICOM4_CODAR_CAPTCHA_ID.into(),
         }));
         assert!(cfg.validate().is_ok());
 
-        let wrong_id = base_config(Some(Challenge::Alicom4 {
-            captcha_id: "invalid".into(),
+        let custom_id = base_config(Some(Challenge::Alicom4 {
+            captcha_id: "custom_captcha_id-01".into(),
         }));
-        assert!(wrong_id.validate().is_err());
+        assert!(custom_id.validate().is_ok());
+
+        let bad_id = base_config(Some(Challenge::Alicom4 {
+            captcha_id: "invalid id!".into(),
+        }));
+        assert!(bad_id.validate().is_err());
+
+        let aliyun = base_config(Some(Challenge::Aliyun {
+            protocol: Some("v3".into()),
+            prefix: "abc123".into(),
+            scene_id: "scene_01".into(),
+            region: "cn".into(),
+        }));
+        assert!(aliyun.validate().is_ok());
 
         let external = base_config(Some(Challenge::External {
             url: "https://example.com".into(),
@@ -444,7 +474,7 @@ mod tests {
     #[test]
     fn alicom4_challenge_checks_exact_fields() {
         let ch = Challenge::Alicom4 {
-            captcha_id: ALICOM4_CODAR_CAPTCHA_ID.into(),
+            captcha_id: challenge::ALICOM4_CODAR_CAPTCHA_ID.into(),
         };
         assert!(ch
             .check(&json!({

@@ -178,8 +178,8 @@ pub(super) async fn prepare(
     if profile.callback != managed_policy::CallbackKind::TraeCode
         || profile.host != "127.0.0.1"
         || profile.path != "/authorize"
-        || profile.ports != &[0u16][..]
-        || profile.origins != &[managed_policy::TRAE_AUTHORIZATION_ORIGIN][..]
+        || profile.ports.as_slice() != [0u16]
+        || profile.origins.as_slice() != [managed_policy::TRAE_AUTHORIZATION_ORIGIN]
     {
         return Err(invalid());
     }
@@ -276,7 +276,7 @@ pub(super) async fn prepare(
         state.leases.insert(
             id,
             Lease {
-                profile: managed_policy::TRAE_PROFILE,
+                profile: managed_policy::TRAE_PROFILE.to_string(),
                 expected: call.expected().to_string(),
                 uri,
                 step: None,

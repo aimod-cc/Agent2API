@@ -25,6 +25,7 @@ import { BottomSheet, CommonCard, CommonSwitch, ListGroup, ListItem, SegmentedCo
 import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
 import { GlyphIcon, ProviderAvatar } from '../ui/icons'
 import { accountTitle, isAccountBalancePaused, isAccountRateLimited } from './AccountsView'
+import { MobileAccountCaptchaCard } from './MobileAccountCaptchaCard'
 import {
   normalizeUsageScheduleMode,
   usageQueryOf,
@@ -475,6 +476,10 @@ export function AccountDetailSheet({
           />
         </div>
       </CommonCard>
+
+      {(store.getState().session?.accountVerificationProviders ?? []).includes(account.provider || '') ? (
+        <MobileAccountCaptchaCard accountId={account.id} />
+      ) : null}
 
       <CommonCard>
         <div>

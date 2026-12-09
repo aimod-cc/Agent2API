@@ -71,20 +71,28 @@
 }
 ```
 
-- `origins`: exact `https://host[:port]` origins only (no `*`, no path, no query, no credentials, no localhost/private hosts).
+- `origins`: exact `https://host[:port]` origins or constrained single-label subdomain wildcards (`https://*.<registrable-domain>`, default port 443 only; no multi-level wildcards, no paths/queries/credentials, no reserved/local/public-suffix/shared multi-tenant hosting domains; direct connections block private/loopback IPs and redirects remain disabled).
 - Keep `"verified": false` until live-account verification passes.
 
 ## 3. Common Host Capabilities (`requires`)
 
 | Capability | Purpose |
 | --- | --- |
-| `http.v1` / `http.timeout.v1` | Perform HTTP requests to allowlisted `origins` with timeout control |
+| `http.v1` / `http.timeout.v1` / `http.account-origin.v1` | Perform HTTP requests to allowlisted `origins` (or per-account `account_origin` declared in `wasm.json`) with timeout control |
+| `websocket.v1` | Open allowlisted WebSocket connections |
 | `accounts.cas.v1` / `accounts.identity.v1` | Atomic compare-and-swap (CAS) credential updates and account identity |
 | `chat.stream.v1` | Stream text, reasoning, tool calls, images, and usage to the gateway |
 | `catalog.v1` / `catalog.accounts.v1` | Static/online model catalogs and per-account model buckets |
-| `login.forms.v1` / `login.interaction.v1` | Cross-platform login forms, OAuth callbacks, QR/CAPTCHA interactions |
-| `resources.v1` / `resources.inbound-images.v1` / `resources.fetch-public.v1` | Handle large payloads & images outside WASM linear memory (single message ≤ 128 MiB, per-call resource pool ≤ 128 MiB); fetch public image URLs without leaking account cookies or hitting private IPs |
-| `locks.v1` / `state.v1` / `clock.v1` / `random.v1` / `errors.v1` | Per-account locks, lightweight persisted state, clock, RNG, structured errors |
+| `login.forms.v1` / `login.interaction.v1` / `login.callback.v1` / `login.device.v1` / `login.sms.v1` | Cross-platform login forms, interactive steps (including universal QR via `text` / `imageDataUrl` / allowlisted `url`), gateway callbacks, device code, and SMS login |
+| `login.captcha.aliyun.v1` / `login.captcha.geetest.v1` / `login.captcha.alicom4.v1` / `login.sms.alicom4.v1` | Cross-platform interactive CAPTCHA during login & SMS flows (Aliyun V2/V3, Geetest, Alicom4 with custom `captchaId`) |
+| `login.managed.v1` / `login.loopback.v1` | Sandboxed OAuth loopback callbacks via `wasm.json` `managed_login.custom_loopback_profiles` (`127.0.0.1`/`localhost`, ports `0` or `1024–65535`, public HTTPS `authorization_origins`, standard OAuth2 `code`+`state`) |
+| `verification.claim.v1` / `verification.account.v1` | Interactive Aliyun V2/V3 CAPTCHA for check-in/claim flows (`claim.status`/`claim`/`checkin.claim`) and per-account/model-request CAPTCHA token pool (auto-wired into desktop, web, and mobile UIs) |
+| `resources.v1` / `resources.inbound-images.v1` / `resources.fetch-public.v1` | Handle large payloads & inbound chat images outside WASM linear memory (single message ≤ 128 MiB, per-call resource pool ≤ 128 MiB; open to all providers); fetch public image URLs without leaking account cookies or hitting private IPs |
+| `tasks.v1` / `desktop.launch.v1` | Register plugin-scoped scheduled background tasks; switch or launch local desktop/CLI credentials (`desktop_launch`) |
+| `runtime.platform.v1` / `runtime.install_root.v1` / `runtime.version.v1` / `request.context.v1` / `client_headers.v1` | Query host runtime metadata, per-request context, and safe client header metadata |
+| `locks.v1` / `state.v1` / `sessions.v1` / `settings.v1` / `settings.schema.v1` / `clock.v1` / `random.v1` / `errors.v1` | Per-account locks, persisted state/sessions, plugin settings UI, clock, RNG, structured errors |
+
+> **Security redline (official-only)**: Capabilities such as `desktop.credentials.v1`, `resources.cookie-file.v1`, `antigravity.acp.v1`, vendor-private protocols, and hardware device IDs remain restricted to official providers and are rejected for third-party plugins.
 
 ## 4. Web Provider Specific Rules (`provider_category: "web"`)
 
@@ -164,6 +172,31 @@ cargo build --release --target wasm32-unknown-unknown
 Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.entry["wasm32-unknown-unknown"]`, zip it together with `pack.json`, `wasm.json`, and `assets/` at ZIP root as `{id}-{version}-wasm32-unknown-unknown.zip`, and test via Agent2API **Plugins → More actions → Install from file**.
 
 ## 7. Protocol Change Log
+
+### After `3.6.6` — Broad Third-Party Capability Opening (CAPTCHA, Universal QR, Inbound Images, Verification Pool & Custom Loopback OAuth)
+
+- **What changed**:
+  - **Inbound chat image resources (`resources.inbound-images.v1`)**: Removed the `deepseek-web`-only restriction; any Agent or Web provider declaring `resources.v1` + `resources.inbound-images.v1` can receive inbound chat images as host resource handles outside WASM linear memory.
+  - **Universal QR code login (`login.interaction.v1`)**: Removed the `codar`-only and fixed-domain restriction on `qr` steps. Plugins can pass offline-rendered `text` (≤ 450 bytes), validated `imageDataUrl` (PNG/JPEG/WebP ≤ 128 KiB), or an HTTPS `url` matching `wasm.json` `origins` (retaining `mp.weixin.qq.com` compatibility).
+  - **Login & SMS CAPTCHA (`login.captcha.aliyun.v1`, `login.captcha.alicom4.v1`, `login.sms.alicom4.v1`)**: Decoupled `login.captcha.aliyun.v1` from `login.managed.v1` so any plugin with `login.managed.v1`, `login.interaction.v1`, or `login.sms.v1` can trigger Aliyun V2/V3 CAPTCHA across desktop, web, and mobile; removed `codar`-only and hardcoded `captchaId` checks on Alicom4. Updated `agent2api-wasm-sdk` `login` helpers (`AliyunCaptcha`, `Alicom4`, `Captcha`, `Qr`, `sms::Challenge::Aliyun`).
+  - **Account/model-request CAPTCHA token pool (`verification.account.v1`)**: Removed the `zcode`-only restriction. Any provider declaring `verification.account.v1` is automatically surfaced in `/api/session` (`accountVerificationProviders`), universal endpoints (`/api/verification/captcha`, `/api/accounts/{id}/verification/captcha-config`, keeping `/api/zcode/captcha` compatible), and desktop/web/mobile pool & account settings UIs (supporting V2/V3).
+  - **Sandboxed custom loopback OAuth (`login.managed.v1` + `login.loopback.v1`)**: Added `wasm.json` `managed_login.custom_loopback_profiles` (up to 4 profiles; `127.0.0.1`/`localhost`; ports `0` or `1024–65535`; public HTTPS `authorization_origins`; standard OAuth2 `code`+`state` validation) plus mobile UI support for managed login steps.
+  - **Formally documented already-open capabilities**: `verification.claim.v1` (check-in/claim Aliyun V2/V3 CAPTCHA), `login.sms.v1`, `login.device.v1`, `login.captcha.geetest.v1`, `login.callback.v1`, `tasks.v1`, `http.account-origin.v1`, `desktop.launch.v1`, `runtime.*`, and `request.context.v1`.
+- **Effective from**: First Agent2API host release after `3.6.6` (paired with updated `agent2api-wasm-sdk`).
+- **Compatibility & migration**:
+  - **Existing plugins**: 100% backward-compatible; no manifest or code changes required (`pack.json` `protocol: 1`, `wasm.json` `abi: 1` unchanged; legacy `codar` QR and `zcode` CAPTCHA routes remain supported).
+  - **Plugins using newly opened capabilities on an older host (`<= 3.6.6`)**: Older hosts reject newly relaxed capabilities (e.g. `resources.inbound-images.v1`, `login.captcha.alicom4.v1`, `verification.account.v1` on third-party IDs, `login.captcha.aliyun.v1` without `login.managed.v1`, or `managed_login.custom_loopback_profiles`) at manifest load time — upgrade the Agent2API host before installing such plugins.
+
+### After `3.6.6` — Constrained Single-Label Subdomain Wildcards in `wasm.json` `origins`
+
+- **What changed**:
+  - `wasm.json` `origins` now accepts constrained single-label subdomain wildcards of the form `https://*.<registrable-domain>` alongside exact `https://host[:port]` origins, unblocking providers whose primary gateway dynamically mints short-lived session endpoints on sibling subdomains (e.g. `https://*.qwenwork.ai` for `api1.qwenwork.ai`).
+  - Strict security guardrails enforced at manifest load time and runtime: default port 443 only; matches only a single DNS label (`api1.example.com`, never bare `example.com` or multi-level `a.b.example.com`); rejects reserved/local TLDs, common 2-level public suffixes (`com.cn`, `co.uk`, etc.), and shared multi-tenant hosting/cloud domains (`github.io`, `workers.dev`, `amazonaws.com`, `aliyuncs.com`, etc.); forbids overlap with `account_origin`; keeps HTTP redirects disabled; blocks loopback/private/link-local/reserved IPs on direct connections (while preserving explicit/system proxy remote DNS resolution and TUN FakeIP compatibility).
+  - Third-party catalog normalization and `#agent2api-plugin` community inspection now recognize the same constrained single-label subdomain syntax.
+- **Effective from**: First Agent2API host release after `3.6.6` (paired with updated `agent2api-wasm-qwenwork-intl` adding `chat-modes` catalog + MaaS session routing).
+- **Compatibility & migration**:
+  - **Existing plugins using exact `origins`**: 100% backward-compatible; no manifest or code changes required.
+  - **Plugins declaring `https://*.<domain>` on an older host (`<= 3.6.6`)**: Rejected by `wasm.json` manifest validation at load time — upgrade the Agent2API host before installing a plugin that declares single-label subdomain wildcards.
 
 ### After `3.6.2-beta.3` — `desktop.launch.v1` Linux `switch_only` Client & Remote Server Switching
 

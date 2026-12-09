@@ -465,7 +465,10 @@ pub async fn dispatch(
         // 两个后缀互不包含（`/zcode-claim/preview` 不以 `/zcode-claim` 结尾），
         // 因此这里的先后不影响命中 —— 但读的时候按「先探测后领取」排列，
         // 与界面上用户的操作顺序一致。
-        if let Some(id) = rest.strip_suffix("/zcode-claim/captcha-config") {
+        if let Some(id) = rest
+            .strip_suffix("/zcode-claim/captcha-config")
+            .or_else(|| rest.strip_suffix("/verification/captcha-config"))
+        {
             let id = decode_segment(id);
             if !id.is_empty() {
                 return super::zcode_claim::captcha_config(&state, &id).await;

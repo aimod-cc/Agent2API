@@ -750,6 +750,8 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/task-plugins/install-store", post(api::task_plugins::install_store))
         .route("/api/task-plugins/parse", post(api::task_plugins::parse_script))
         .route("/api/task-plugins/preview", post(api::task_plugins::preview))
+        .route("/api/task-plugins/captcha/poll", post(api::task_plugins::captcha_poll))
+        .route("/api/task-plugins/captcha/complete", post(api::task_plugins::captcha_complete))
         .route(
             "/api/task-plugins/{id}",
             axum::routing::put(api::task_plugins::update)
@@ -968,6 +970,10 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 挂 protected：它是网关内部的运转状态，且写入会立即影响转发行为。
         .route(
             "/api/zcode/captcha",
+            get(api::zcode_captcha::get_captcha).post(api::zcode_captcha::push_captcha),
+        )
+        .route(
+            "/api/verification/captcha",
             get(api::zcode_captcha::get_captcha).post(api::zcode_captcha::push_captcha),
         )
         // 领取专用验证任务：不入模型令牌池，面板独占处理并回传当次结果。
@@ -1324,6 +1330,15 @@ async fn panel_drain_guard(
     }
 }
 
+/// 日志观测与探活路径：调试模式下仅写控制台，不写入 `logs` 表，
+/// 防止查看日志页自身不断产生 debug 记录、打废日志缓存并触发实时推送自激循环。
+fn is_self_observability_path(path: &str) -> bool {
+    path == "/health"
+        || path == "/api/logs"
+        || path.starts_with("/api/logs/")
+        || path == "/api/panel/events"
+}
+
 /// CORS 中间件。
 ///
 /// 直接操作响应头而不是用 tower-http 的 CorsLayer：Node 版是在**每个**响应上
@@ -1340,11 +1355,14 @@ async fn cors(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     let method = request.method().as_str().to_string();
     // 详细模式下记录每个入站请求（对应 Node 版 `if (opts.verbose && !path.startsWith('/v1/'))`）
-    // ——只有开了 AGENT2API_VERBOSE=1（旧名 WORKBUDDY_VERBOSE 仍可读）才入库，
-    // 普通启动只是控制台多一行
     if logging::is_verbose() && !path.starts_with("/v1/") && !path.starts_with("/v1beta/") {
         let query = request.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
-        logging::verbose("[HTTP]", &format!("← {method} {path}{query}"));
+        let line = format!("← {method} {path}{query}");
+        if is_self_observability_path(&path) {
+            logging::console_line("[HTTP]", &line);
+        } else {
+            logging::verbose("[HTTP]", &line);
+        }
     }
 
     let mut response = next.run(request).await;

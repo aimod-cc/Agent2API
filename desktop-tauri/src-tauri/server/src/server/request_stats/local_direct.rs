@@ -477,7 +477,6 @@ impl RequestStats {
         }
 
         if total_updated > 0 {
-            self.filters_cache.invalidate();
             crate::server::core::panel_events::notify_requests();
         }
         total_updated
@@ -525,6 +524,7 @@ impl RequestStats {
                     let mut updated_existing = 0usize;
                     let mut dirty_days: BTreeMap<String, DailyEntry> = BTreeMap::new();
                     let mut inserted_entries: Vec<RequestEntry> = Vec::new();
+                    let mut inserted_filters: Vec<(String, String, String, String, String)> = Vec::new();
 
                     for (entry, reference) in chunk {
                         if reference.source_key.is_empty()
@@ -598,6 +598,13 @@ impl RequestStats {
                             fold_into_daily(day, entry);
                             inserted_entries.push(entry.clone());
                         }
+                        inserted_filters.push((
+                            entry.model.clone(),
+                            entry.upstream_model.clone(),
+                            entry.provider.clone(),
+                            entry.source.client.clone(),
+                            entry.source.api_key.filter_value(),
+                        ));
                         report.inserted += 1;
                     }
 
@@ -639,12 +646,16 @@ impl RequestStats {
                     }
 
                     tx.commit()?;
-                    Ok((report, updated_existing, inserted_entries))
+                    Ok((report, updated_existing, inserted_entries, inserted_filters))
                 })
             };
 
-            let (rep, upd, inserted_entries) = step?;
+            let (rep, upd, inserted_entries, inserted_filters) = step?;
             self.origin_daily_cache.note_recorded_many(&inserted_entries);
+            for (model, upstream_model, provider, client, api_key) in &inserted_filters {
+                self.filters_cache
+                    .note_written(model, upstream_model, provider, client, api_key);
+            }
             total_report.inserted += rep.inserted;
             total_report.deduped_existing += rep.deduped_existing;
             total_report.deduped_gateway += rep.deduped_gateway;
@@ -655,7 +666,6 @@ impl RequestStats {
         }
 
         if total_report.inserted > 0 || total_updated_existing > 0 {
-            self.filters_cache.invalidate();
             crate::server::core::panel_events::notify_requests();
         }
         Some(total_report)

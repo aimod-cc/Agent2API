@@ -452,5 +452,18 @@
   "高级选项（{n} 项）": "Advanced options ({n})",
   "默认定时计划": "Default schedule",
   "默认时区": "Default timezone",
-  "默认超时（秒）": "Default timeout (s)"
+  "默认超时（秒）": "Default timeout (s)",
+  "已开启人机验证权限": "Human verification permission enabled",
+  "已关闭人机验证权限": "Human verification permission disabled",
+  "允许弹出人机验证": "Allow Human Verification Prompts",
+  "运行时可请求当前界面弹出阿里云、极验或极验 4 代人机验证": "Allows the plugin to prompt Aliyun, Geetest, or Geetest v4 verification on the active UI during execution.",
+  "声明人机验证权限": "Declare Human Verification Permission",
+  "声明后可在脚本中调用阿里云、极验或极验 4 代人机验证弹窗；用户可随时关闭。": "Allows the script to request Aliyun, Geetest, or Geetest v4 verification prompts; users can disable it anytime.",
+  "人机验证（开启）": "Verification (On)",
+  "人机验证（已关）": "Verification (Off)",
+  "该插件声明了人机验证权限，默认开启；关闭后不会弹出任何验证窗口。": "This plugin declares human verification permission (enabled by default). When turned off, no verification prompt will appear.",
+  "定时任务人机验证": "Scheduled Task Verification",
+  "正在加载人机验证…": "Loading verification…",
+  "验证凭据正在提交，请稍候…": "Submitting verification result, please wait…",
+  "正在等待完成人机验证；若出现滑块，请手动完成": "Waiting for verification to complete; if a slider appears, please complete it manually."
 }

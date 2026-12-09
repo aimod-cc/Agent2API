@@ -28,6 +28,7 @@ import { PricingSheet } from './views/PricingSheet'
 import { UsageScheduleSheet } from './views/UsageScheduleSheet'
 import { SettingsView } from './views/SettingsView'
 import { MobileClaimVerificationNotice } from './views/MobileClaimVerificationNotice'
+import { MobileTaskCaptchaNotice } from './views/MobileTaskCaptchaNotice'
 
 function ActiveSheetHost() {
   const { sheet } = useStore()
@@ -154,6 +155,7 @@ export function App() {
       {tab === 'settings' ? <SettingsView /> : null}
       <ConnectionBanner />
       <MobileClaimVerificationNotice />
+      <MobileTaskCaptchaNotice />
       <NavigationDock />
       <ActiveSheetHost />
       <ToastHost />

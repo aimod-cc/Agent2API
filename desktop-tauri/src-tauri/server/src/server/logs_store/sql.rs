@@ -369,6 +369,11 @@ pub(super) fn insert(conn: &Connection, entry: &LogEntry) -> rusqlite::Result<()
 }
 
 pub(super) fn allocate_next_id(conn: &Connection) -> rusqlite::Result<u64> {
+    allocate_id_range(conn, 1)
+}
+
+pub(super) fn allocate_id_range(conn: &Connection, count: usize) -> rusqlite::Result<u64> {
+    let span = (count.max(1)) as u64;
     let stored: Option<String> = conn
         .query_row(
             "SELECT value FROM kv WHERE key = ?1",
@@ -380,9 +385,9 @@ pub(super) fn allocate_next_id(conn: &Connection) -> rusqlite::Result<u64> {
         .as_deref()
         .map(str::trim)
         .and_then(|text| text.parse::<u64>().ok());
-    let next = stored.unwrap_or(1).max(max_id(conn)? + 1).max(1);
-    set_next_id(conn, next + 1)?;
-    Ok(next)
+    let first = stored.unwrap_or(1).max(max_id(conn)? + 1).max(1);
+    set_next_id(conn, first.saturating_add(span))?;
+    Ok(first)
 }
 
 fn set_next_id(conn: &Connection, value: u64) -> rusqlite::Result<()> {

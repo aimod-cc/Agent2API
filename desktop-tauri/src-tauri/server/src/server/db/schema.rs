@@ -404,7 +404,7 @@ pub fn is_reserved(key: &str) -> bool {
 /// `requests` 增加 `downstream_request_id` 与 `upstream_request_id` 两列：前者来自
 /// 客户端请求头（x-request-id / cf-ray），后者来自上游响应头；都保留来源头名，
 /// 空串表示旧行或没采到。请求日志的「请求 ID」列与详情用它们对账上游。
-pub const SCHEMA_VERSION: i64 = 46;
+pub const SCHEMA_VERSION: i64 = 47;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1161,6 +1161,7 @@ fn apply_version(
         44 => v44_upgrade_request_speed_status(conn),
         45 => v45_upgrade_local_direct_device_cols(conn),
         46 => v46_upgrade_request_ids(conn),
+        47 => v47_upgrade_task_plugins_captcha(conn),
         _ => Ok(()),
     }
 }
@@ -1191,6 +1192,31 @@ fn v46_upgrade_request_ids(conn: &Connection) -> rusqlite::Result<()> {
     if has_upstream == 0 {
         conn.execute_batch(
             "ALTER TABLE requests ADD COLUMN upstream_request_id TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
+}
+
+/// 版本 47：为 `task_plugins` 补充人机验证权限声明与用户开关列。
+fn v47_upgrade_task_plugins_captcha(conn: &Connection) -> rusqlite::Result<()> {
+    let has_declares: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('task_plugins') WHERE name = 'declares_captcha'",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_allowed: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('task_plugins') WHERE name = 'captcha_allowed'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_declares == 0 {
+        conn.execute_batch(
+            "ALTER TABLE task_plugins ADD COLUMN declares_captcha INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if has_allowed == 0 {
+        conn.execute_batch(
+            "ALTER TABLE task_plugins ADD COLUMN captcha_allowed INTEGER NOT NULL DEFAULT 1;",
         )?;
     }
     Ok(())

@@ -16,14 +16,57 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{TimeZone, Utc};
 use serde_json::Value;
 
 use crate::server::db::Db;
-use crate::server::logs_store::{category_for_tag, LogEntry, LogStore, NewEntry};
+use crate::server::logs_store::{category_for_tag, LogEntry, LogStore, NewEntry, OwnedNewEntry};
+
+const DEBUG_QUEUE_CAPACITY: usize = 1024;
+const DEBUG_BATCH_MAX: usize = 64;
+
+/// 调试日志的后台有界写入通道：调用线程仅做非阻塞入队，绝不因写 debug 日志去抢数据库锁。
+static DEBUG_QUEUE: OnceLock<mpsc::SyncSender<OwnedNewEntry>> = OnceLock::new();
+
+fn debug_queue() -> &'static mpsc::SyncSender<OwnedNewEntry> {
+    DEBUG_QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<OwnedNewEntry>(DEBUG_QUEUE_CAPACITY);
+        let _ = std::thread::Builder::new()
+            .name("log-debug-writer".to_string())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut batch = Vec::with_capacity(DEBUG_BATCH_MAX);
+                    batch.push(first);
+                    while batch.len() < DEBUG_BATCH_MAX {
+                        match rx.try_recv() {
+                            Ok(next) => batch.push(next),
+                            Err(_) => break,
+                        }
+                    }
+                    if let Some(store) = store() {
+                        store.append_batch(batch);
+                    }
+                }
+            });
+        tx
+    })
+}
+
+fn enqueue_debug(level: &str, category: &str, message: String, data: Option<Value>) {
+    if store().is_none() {
+        return;
+    }
+    let _ = debug_queue().try_send(OwnedNewEntry {
+        level: level.to_string(),
+        category: category.to_string(),
+        message,
+        data,
+        ts: Some(now_ms()),
+    });
+}
 
 /// 进程内唯一的日志库实例。启动时由 `init_store` 装入。
 static STORE: OnceLock<LogStore> = OnceLock::new();
@@ -254,17 +297,22 @@ pub fn log(tag: &str, text: &str) {
 /// 调用方手里就有失败数，按它选 `"info"` / `"error"` 即可。
 pub fn log_with_level(tag: &str, text: &str, level: &str) {
     console_line(tag, text);
-    if matches!(level, "debug" | "verbose" | "trace") && !is_verbose() {
+    let is_debug = matches!(level, "debug" | "verbose" | "trace");
+    if is_debug && !is_verbose() {
         return;
     }
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return;
     }
+    let message = format!("{tag} {trimmed}");
+    if is_debug {
+        enqueue_debug(level, category_of(tag), message, None);
+        return;
+    }
     let Some(store) = store() else {
         return;
     };
-    let message = format!("{tag} {trimmed}");
     crate::server::core::blocking::in_place(|| store.append(NewEntry {
         level,
         category: category_of(tag),
@@ -275,7 +323,8 @@ pub fn log_with_level(tag: &str, text: &str, level: &str) {
 }
 
 /// 调试日志：只有开关打开时才入库（对应 Node 版 verbose()）。
-/// 控制台始终输出，方便排障时用普通启动也能看到细节。
+/// 控制台始终输出，方便排障时用普通启动也能看到细节；入库走后台有界队列合批写入，
+/// 避免在 HTTP 请求入口或高频路径上同步抢占全局数据库锁。
 pub fn verbose(tag: &str, text: &str) {
     console_line(tag, text);
     if !is_verbose() {
@@ -285,17 +334,7 @@ pub fn verbose(tag: &str, text: &str) {
     if trimmed.is_empty() {
         return;
     }
-    let Some(store) = store() else {
-        return;
-    };
-    let message = format!("{tag} {trimmed}");
-    crate::server::core::blocking::in_place(|| store.append(NewEntry {
-        level: "debug",
-        category: category_of(tag),
-        message: &message,
-        data: None,
-        ts: None,
-    }));
+    enqueue_debug("debug", category_of(tag), format!("{tag} {trimmed}"), None);
 }
 
 /// 结构化事件上报（对应 Node 版 logEvent）。
@@ -311,7 +350,14 @@ pub fn log_event(
     message: &str,
     data: Option<Value>,
 ) -> Option<LogEntry> {
-    if matches!(level, "debug" | "verbose" | "trace") && !is_verbose() {
+    let is_debug = matches!(level, "debug" | "verbose" | "trace");
+    if is_debug && !is_verbose() {
+        return None;
+    }
+    if is_debug {
+        if !message.trim().is_empty() {
+            enqueue_debug(level, category, message.to_string(), data);
+        }
         return None;
     }
     let store = store()?;

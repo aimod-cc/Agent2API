@@ -387,7 +387,11 @@ export function PluginPackExtras({
 
   if (!active) return null
 
+  const verificationProviders = ((window as unknown as {
+    wbApp?: { getState?: () => { accountVerificationProviders?: string[] } }
+  }).wbApp?.getState?.()?.accountVerificationProviders) ?? []
   const showZCodePool = providerSet.has('zcode') || providerSet.has('zcode-intl')
+    || verificationProviders.some(id => providerSet.has(id))
   const showClineHeaders = providerSet.has('cline-free') || providerSet.has('cline')
 
   if (!settingsRows.length && !taskRows.length && !showZCodePool && !showClineHeaders) {

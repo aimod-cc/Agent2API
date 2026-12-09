@@ -134,5 +134,6 @@
   "鉴权方式": "Authentication method",
   "隐藏新输入的密钥": "Hide the newly entered key",
   "高级兼容": "Advanced compatibility",
-  "默认关闭": "Off by default"
+  "默认关闭": "Off by default",
+  "人机验证令牌池": "Verification Token Pool"
 }

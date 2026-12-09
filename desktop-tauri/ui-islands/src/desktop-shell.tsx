@@ -6,6 +6,7 @@ import { t } from './i18n'
 import { useDesktopBranding } from './branding'
 import { BrandLogo } from '../../ui-shared/brand-logo'
 import { CheckinVerificationNotice } from './islands/checkin-verification-notice'
+import { TaskCaptchaNotice } from './islands/task-captcha-notice'
 import { ConnectionBanner } from './connection-banner'
 import { setConnectionRecoveredHandler } from './connection-status'
 import { RemoteCompatBanner, RemoteCompatBlockDialog } from './remote-compat-notice'
@@ -139,6 +140,7 @@ function Frame() {
       <ConnectionBanner />
       <RemoteCompatBlockDialog />
       <CheckinVerificationNotice />
+      <TaskCaptchaNotice />
     </AppFrame>
     <OnboardingWizard />
     <OnboardingTour />

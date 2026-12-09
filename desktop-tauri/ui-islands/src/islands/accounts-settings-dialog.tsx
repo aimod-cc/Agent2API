@@ -18,7 +18,7 @@ import {
   displayNameOf, providerFeatures, providerOf, supportsPlanChannel, supportsUsage,
   isOpencodeZenProvider, zcodePlanOf,
 } from './accounts-domain'
-import { PlanChannelField } from './accounts-zcode-plan'
+import { PlanChannelField, ZcodeCaptchaStatus } from './accounts-zcode-plan'
 import {
   readUsageChanges, UsageSettingsSection, usageDraftOf, type UsageDraft,
 } from './accounts-dialog-usage'
@@ -578,8 +578,12 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   }
 
   // 内置账号仅在有余额凭证或套餐通道时显示凭证分区。
+  const verificationProviders = ((window as unknown as {
+    wbApp?: { getState?: () => { accountVerificationProviders?: string[] } }
+  }).wbApp?.getState?.()?.accountVerificationProviders) ?? []
+  const supportsAccountVerification = verificationProviders.includes(providerOf(target))
   const concDefault = Number(providerFeatures(providerOf(target)).concurrencyDefault) || 0
-  const hasCredentialPane = isCatpaw || isCustomAccount || supportsPlanChannel(target)
+  const hasCredentialPane = isCatpaw || isCustomAccount || supportsPlanChannel(target) || supportsAccountVerification
   const accountPanes: PaneId[] = ['basic', ...(hasCredentialPane ? ['credential' as const] : []),
     ...(supportsUsage(target) ? ['query' as const] : []), 'limiter', 'network']
   const providerLabel = provider?.name || shared().wbProviders?.labelOf?.(providerOf(target)) || providerOf(target)
@@ -733,6 +737,9 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
                       onToggleNoAuth={next => { setNoAuthDraft(next); if (next) setApiKeyDraft('') }} /> : null}
                     {supportsPlanChannel(target) ? <SettingGroup title={t('使用套餐')}>
                       <PlanChannelField plan={planChannel} hasJwt={account.canClaim === true} onChange={setPlanChannel} />
+                    </SettingGroup> : null}
+                    {supportsAccountVerification ? <SettingGroup title={t('人机验证令牌池')}>
+                      <ZcodeCaptchaStatus accountId={target.id} disabled={interactionBusy} />
                     </SettingGroup> : null}
                     {provider ? <div className='acct-dlg-related'>
                       <AccountSettingsIcon name='agent' size={18} />

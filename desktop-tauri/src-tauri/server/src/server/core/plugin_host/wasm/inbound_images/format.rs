@@ -22,7 +22,7 @@ impl Format {
             "image/webp" => Ok(Self::Webp),
             "image/gif" => Ok(Self::Gif),
             _ => Err(invalid(
-                "DeepSeek 内联图片仅接入 PNG、JPEG、WebP 或 GIF，未猜测其他格式",
+                "内联图片仅接入 PNG、JPEG、WebP 或 GIF，未猜测其他格式",
             )),
         }
     }
@@ -47,12 +47,12 @@ impl Format {
             Self::Gif
         } else {
             return Err(invalid(
-                "DeepSeek 内联图片没有已支持格式的真实签名，未登记资源",
+                "内联图片没有已支持格式的真实签名，未登记资源",
             ));
         };
         if self != actual {
             return Err(invalid(
-                "DeepSeek 内联图片声明类型与实际编码不一致，未登记资源",
+                "内联图片声明类型与实际编码不一致，未登记资源",
             ));
         }
         Ok(())
@@ -63,7 +63,7 @@ impl Format {
 /// 此计算先于大内存分配，真实解码后仍逐片复核字节总数。
 pub(super) fn encoded_size(encoded: &str) -> Result<usize, proto::WireError> {
     if encoded.is_empty() || encoded.len() % 4 != 0 {
-        return Err(invalid("DeepSeek 内联图片 base64 为空或长度不完整"));
+        return Err(invalid("内联图片 base64 为空或长度不完整"));
     }
     let bytes = encoded.as_bytes();
     let padding = if bytes[bytes.len() - 1] != b'=' {
@@ -77,7 +77,7 @@ pub(super) fn encoded_size(encoded: &str) -> Result<usize, proto::WireError> {
         .checked_mul(3)
         .and_then(|size| size.checked_sub(padding))
         .filter(|size| *size > 0 && *size <= MAX_IMAGE_BYTES)
-        .ok_or_else(|| limit("DeepSeek 内联图片超过单图 32 MiB 资源上限或内容为空"))?;
+        .ok_or_else(|| limit("内联图片超过单图 32 MiB 资源上限或内容为空"))?;
     Ok(size)
 }
 
@@ -88,7 +88,7 @@ pub(super) fn preflight(mime: &str, encoded: &str) -> Result<(Format, usize), pr
     let sample_size = encoded.len().min(32);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&encoded.as_bytes()[..sample_size])
-        .map_err(|_| invalid("DeepSeek 内联图片 base64 头部无效"))?;
+        .map_err(|_| invalid("内联图片 base64 头部无效"))?;
     format.check_magic(&bytes)?;
     Ok((format, size))
 }

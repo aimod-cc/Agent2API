@@ -11,6 +11,7 @@ import {
   stopTaskJob,
   triggerTaskJobAction,
   updateTaskJob,
+  updateTaskPluginCaptchaPermission,
   updateTaskPluginNotifyPermission,
 } from '../core/api-task-plugins'
 import { locale, t } from '../core/i18n'
@@ -338,6 +339,16 @@ export function ScheduledView() {
       await updateTaskPluginNotifyPermission(plugin.id, allowed)
       await loadData()
       store.toast(allowed ? t('已允许该插件发送系统通知') : t('已禁止该插件发送系统通知'), 'success')
+    } catch (err) {
+      store.toast(err instanceof Error ? err.message : t('更新权限失败'), 'danger')
+    }
+  }
+
+  const handleToggleCaptcha = async (plugin: TaskPlugin, allowed: boolean) => {
+    try {
+      await updateTaskPluginCaptchaPermission(plugin.id, allowed)
+      await loadData()
+      store.toast(allowed ? t('已开启人机验证权限') : t('已关闭人机验证权限'), 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('更新权限失败'), 'danger')
     }
@@ -686,6 +697,19 @@ export function ScheduledView() {
                     <CommonSwitch
                       checked={draftPlugin.notifyAllowed}
                       onChange={next => void handleToggleNotify(draftPlugin, next)}
+                    />
+                  }
+                />
+              ) : null}
+              {draftPlugin?.declaresCaptcha ? (
+                <ListItem
+                  icon='shield'
+                  title={t('允许弹出人机验证')}
+                  subtitle={t('运行时可请求当前界面弹出阿里云、极验或极验 4 代人机验证')}
+                  trailing={
+                    <CommonSwitch
+                      checked={draftPlugin.captchaAllowed !== false}
+                      onChange={next => void handleToggleCaptcha(draftPlugin, next)}
                     />
                   }
                 />

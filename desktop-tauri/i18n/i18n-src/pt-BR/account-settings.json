@@ -134,5 +134,6 @@
   "鉴权方式": "Método de autenticação",
   "隐藏新输入的密钥": "Ocultar a chave recém-inserida",
   "高级兼容": "Compatibilidade avançada",
-  "默认关闭": "Desativado por padrão"
+  "默认关闭": "Desativado por padrão",
+  "人机验证令牌池": "Pool de Tokens de Verificação"
 }

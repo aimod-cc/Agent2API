@@ -127,6 +127,7 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         // 没申报的家不在表里 —— 界面走自己的兜底表，旧插件照常工作。
         "accountFeatures": account_features(),
         "claimVerificationProviders": crate::server::core::plugin_host::wasm::claim_verification_providers(),
+        "accountVerificationProviders": crate::server::core::plugin_host::wasm::account_verification_providers(),
         "desktopLaunch": crate::server::core::plugin_host::wasm::desktop_launch::summaries(),
         "desktopLaunchHost": crate::server::core::plugin_host::wasm::desktop_launch::host_status(),
         "providerIconsRev": provider_icons_rev,
@@ -351,12 +352,22 @@ async fn read_login_methods(
                 return Err(GatewayError::with_status(502, "WASM 插件未声明短信登录能力"));
             }
             sms.validate()?;
-            if sms.challenge.is_some()
-                && (adapter.provider_id() != "codar"
-                    || (crate::server::core::plugin_host::wasm::owns(adapter.provider_id())
-                        && !crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), "login.sms.alicom4.v1")))
-            {
-                return Err(GatewayError::with_status(502, "插件未声明短信人机验证能力"));
+            if let Some(challenge) = &sms.challenge {
+                if crate::server::core::plugin_host::wasm::owns(adapter.provider_id()) {
+                    let allowed = match challenge {
+                        crate::server::core::login::sms::Challenge::Alicom4 { .. } => {
+                            crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), "login.sms.alicom4.v1")
+                                || crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), "login.captcha.alicom4.v1")
+                        }
+                        crate::server::core::login::sms::Challenge::Aliyun { .. } => {
+                            crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), "login.captcha.aliyun.v1")
+                        }
+                        _ => false,
+                    };
+                    if !allowed {
+                        return Err(GatewayError::with_status(502, "插件未声明短信人机验证能力"));
+                    }
+                }
             }
             sms.phone_label = login_text(&sms.phone_label);
             sms.phone_placeholder = login_text(&sms.phone_placeholder);

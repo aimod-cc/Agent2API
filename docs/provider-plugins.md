@@ -100,7 +100,7 @@ my-provider-plugin/
 
 关键约束：
 - `abi`：当前固定为 `1`。
-- `origins`：**只能填写精确的 `https://` 源地址**（如 `https://api.example.com`），禁止包含路径、通配符 `*`、账号密码、查询参数或 `#` 片段。普通 HTTP 请求发生重定向时不允许跳出白名单。
+- `origins`：支持**精确的 `https://` 源地址**（如 `https://api.example.com`）以及**受控单级子域通配来源**（如 `https://*.example.com`，仅限默认 443 端口、仅匹配单级子域如 `api1.example.com`，不匹配裸域或多级子域；严禁保留/内网后缀、公共二级后缀及公共多租户托管/云服务共享域），均禁止包含路径、账号密码、查询参数或 `#` 片段。普通 HTTP 请求发生重定向时不允许跳出白名单；纯直连命中通配子域时额外拦截本机/私网/保留 IP。
 - `memory_mib`：合法范围 `8`–`256`，推荐统一填写 `128`。主程序运行期会兜底抬高（普通调用保底 `128` MiB、对话调用保底 `256` MiB），并按入站消息体积放大（每 1 MiB 消息按 8 MiB 计，封顶 1 GiB）；上限只是封顶，实例仍按实际需要增长，包自身声明得更高时以声明为准。
 - **单条消息上限**：主程序与插件之间一次调用的单条消息（入站请求、插件输出、插件发起的宿主调用、宿主回应）最大 **128 MiB**。SDK 通过 `a2a_message_limit` 导出向主程序上报该上限（由 `sdk::export_provider!` 自动生成）；用旧版 SDK 构建、没有这个导出的插件仍按 **16 MiB** 运行。详见[第六节](#六协议变更记录)。
 - **单次调用资源池**：经 `resources.v1` 分片写入、由主程序持有原字节的大正文，每次调用合计最大 **128 MiB**；SDK 在正文超过 1 MiB 时自动切换到该通道。
@@ -109,19 +109,23 @@ my-provider-plugin/
 
 | 能力名 | 用途 | 常见前置依赖 |
 | --- | --- | --- |
-| `http.v1` / `http.timeout.v1` | 经宿主向 `origins` 白名单发起 HTTP 请求与超时控制 | `http.timeout.v1` 依赖 `http.v1` |
+| `http.v1` / `http.timeout.v1` / `http.account-origin.v1` | 经宿主向 `origins` 白名单（或按账号动态声明的 `account_origin`）发起 HTTP 请求与超时控制 | `http.timeout.v1`、`http.account-origin.v1` 依赖 `http.v1` |
 | `websocket.v1` | 建立白名单内的 WebSocket 长连接 | — |
 | `chat.stream.v1` | 向网关回传 SSE 流式响应头与内容块 | — |
-| `resources.v1` | 大正文分片资源通道（避免长上下文触发内存拷贝瓶颈） | — |
+| `resources.v1` / `resources.inbound-images.v1` / `resources.fetch-public.v1` | 大正文分片资源通道、入站对话图片资源化读取（全提供商开放）及安全拉取公网图片（不带账号 Cookie、拦截内网 IP） | 后两项依赖 `resources.v1` |
 | `accounts.cas.v1` / `accounts.identity.v1` | 安全读写本插件账号凭据（带原值比较写回）与账号身份 | `accounts.identity.v1` 依赖 `accounts.cas.v1` |
 | `catalog.v1` / `catalog.accounts.v1` | 写入全局或按账号隔离的模型目录 | `catalog.accounts.v1` 依赖 `catalog.v1`、`accounts.cas.v1` |
-| `login.forms.v1` / `login.interaction.v1` / `login.device.v1` | 声明式登录表单、交互步骤或设备码登录 | `login.interaction.v1` 依赖 `login.forms.v1`、`state.v1` |
+| `login.forms.v1` / `login.interaction.v1` / `login.callback.v1` / `login.device.v1` / `login.sms.v1` | 声明式登录表单、交互式登录（支持离线文本 / 内联图片 / 白名单 URL 通用二维码）、网关回调、设备码与短信登录 | `login.interaction.v1`、`login.sms.v1` 依赖 `login.forms.v1`、`state.v1` |
+| `login.captcha.aliyun.v1` / `login.captcha.geetest.v1` / `login.captcha.alicom4.v1` / `login.sms.alicom4.v1` | 登录与短信流程中的跨端人机验证（阿里云 V2/V3、极验、Alicom4 自定义 `captchaId`） | `login.captcha.aliyun.v1` 依赖 `login.managed.v1` / `login.interaction.v1` / `login.sms.v1` 任一；`login.sms.alicom4.v1` 依赖 `login.sms.v1` |
+| `login.managed.v1` / `login.loopback.v1` | 受控自定义本机 OAuth 回调端口（在 `wasm.json` 声明 `managed_login.custom_loopback_profiles`，仅 `127.0.0.1`/`localhost`、端口 `0` 或 `1024–65535`、公网 HTTPS 授权源、标准 OAuth2 `code`+`state` 校验） | `login.managed.v1` 依赖 `login.forms.v1`、`state.v1` |
+| `verification.claim.v1` / `verification.account.v1` | 签到/领取流程交互式阿里云人机验证（V2/V3）；账号/模型请求人机验证令牌池（自动接入三端插件设置与账号设置） | `verification.account.v1` 建议配合 `accounts.cas.v1` |
+| `tasks.v1` / `desktop.launch.v1` | 注册插件私有周期后台任务；本地桌面/CLI 客户端凭据切换与启动（`desktop_launch`） | `desktop.launch.v1` 依赖 `accounts.cas.v1` |
 | `settings.v1` / `settings.schema.v1` | 插件设置读写与可视化设置表单 | `settings.schema.v1` 依赖 `settings.v1` |
 | `clock.v1` / `random.v1` / `locks.v1` / `state.v1` / `sessions.v1` | 时钟、安全随机数、互斥锁、插件持久化状态与短期会话 | — |
-| `images.v1` / `resources.fetch-public.v1` | 图片输入处理、生图以及公开图片资源读取 | `resources.fetch-public.v1` 依赖 `resources.v1` |
-| `errors.v1` / `protocol.convert.v1` | 结构化错误分类与协议转换辅助 | — |
+| `runtime.platform.v1` / `runtime.install_root.v1` / `runtime.version.v1` / `request.context.v1` / `client_headers.v1` | 获取宿主运行平台/版本、单次请求上下文与受控客户端请求头信息 | — |
+| `images.v1` / `errors.v1` / `protocol.convert.v1` | 图片生成/编辑、结构化错误分类与协议转换辅助 | — |
 
-> 部分专属能力（如固定本机凭据读取、特定厂商人机验证、官方 `antigravity.acp.v1` 受控 CLI 桥接等）受宿主白名单保护，仅对对应官方提供商开放，第三方插件请只使用上述通用能力。
+> **安全红线（仅官方保留）**：涉及读取本机既有凭据或 Cookie 文件（`desktop.credentials.v1`、`resources.cookie-file.v1`）、受控官方 CLI 桥接（`antigravity.acp.v1`）、特定厂商私有协议及硬件设备指纹的专属能力仍受宿主白名单保护，仅对对应官方提供商开放，第三方插件声明会被拒绝。
 
 ---
 
@@ -301,6 +305,31 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ## 六、协议变更记录
 
 每次调整插件协议、宿主能力或体积 / 资源上限，都在这里记录「变了什么、从哪个版本起生效、旧插件怎么办」。
+
+### 2026-12（3.6.6 之后）：向第三方插件全面开放多组宿主能力（人机验证、通用二维码、入站图片、验证令牌池与受控本机 OAuth 回调）
+
+- **变更内容**
+  - **入站对话图片资源通道（`resources.inbound-images.v1`）**：解除仅限 `deepseek-web` 的限制，所有声明 `resources.v1` + `resources.inbound-images.v1` 的 Agent 与网页提供商均可经宿主资源句柄接收客户端上传的图片（免进 WASM 线性内存）。
+  - **通用二维码登录（`login.interaction.v1` `qr` 步骤）**：解除仅限 `codar` 与固定三域名的限制；支持离线本地渲染的纯文本 `text`（≤ 450 字节）、经格式与魔数校验的内联 `imageDataUrl`（PNG/JPEG/WebP，≤ 128 KiB）以及位于插件 `origins` 白名单内的 HTTPS `url`（兼容原有 `mp.weixin.qq.com`）。
+  - **登录与短信人机验证（`login.captcha.aliyun.v1`、`login.captcha.alicom4.v1`、`login.sms.alicom4.v1`）**：解除 `login.captcha.aliyun.v1` 对 `login.managed.v1` 的强绑定，声明 `login.managed.v1`、`login.interaction.v1` 或 `login.sms.v1` 任一即可在桌面端、网页端、手机端唤起阿里云人机验证（支持 V2/V3）；解除 Alicom4 仅限 `codar` 与固定 `captchaId` 的限制，支持任意第三方插件自定义 `captchaId`。`agent2api-wasm-sdk` 同步补齐 `login::AliyunCaptcha`、`login::Alicom4`、`login::Captcha`、`login::Qr` 与 `login::sms::Challenge::Aliyun` 辅助类型。
+  - **账号 / 模型请求人机验证令牌池（`verification.account.v1`）**：解除仅限 ZCode 的限制，所有声明该能力的插件自动接入 `/api/session`（`accountVerificationProviders`）、通用接口 `/api/verification/captcha` 与 `/api/accounts/{id}/verification/captcha-config`（保留旧 `/api/zcode/captcha` 兼容）以及三端插件设置和账号验证管理界面（支持 V2/V3）。
+  - **受控自定义本机 OAuth 回调端口（`login.managed.v1` + `login.loopback.v1`）**：`wasm.json` 新增 `managed_login.custom_loopback_profiles`（最多 4 组，仅允许 `127.0.0.1`/`localhost`、端口 `0` 或 `1024–65535`、公网 HTTPS `authorization_origins`，走标准 OAuth2 `code`+`state` 校验），手机端同步补齐托管登录交互界面。
+  - **补全已有通用能力文档**：将已对第三方开放的 `verification.claim.v1`（签到/领取阿里云 V2/V3 验证）、`login.sms.v1`、`login.device.v1`、`login.captcha.geetest.v1`、`login.callback.v1`、`tasks.v1`、`http.account-origin.v1`、`desktop.launch.v1`、`runtime.*` 与 `request.context.v1` 正式纳入开放能力清单。
+- **生效版本**：主程序 `3.6.6` 之后的发布版本及同步更新后的 `agent2api-wasm-sdk`。
+- **兼容性与迁移**
+  - **既有插件 100% 向后兼容**：`pack.json`（`protocol: 1`）与 `wasm.json`（`abi: 1`）无破坏性变更，存量插件与旧接口路由无需修改。
+  - **使用新开放能力的插件 + 旧版主程序（`<= 3.6.6`）**：旧版主程序在加载清单时会拦截原先限定官方的能力（如第三方声明 `resources.inbound-images.v1`、`login.captcha.alicom4.v1`、`verification.account.v1`、单独声明 `login.captcha.aliyun.v1` 或 `managed_login.custom_loopback_profiles`），请先升级主程序再安装此类插件。
+
+### 2026-12（3.6.6 之后）：`wasm.json` `origins` 新增受控单级子域通配白名单
+
+- **变更内容**
+  - `wasm.json` 的 `origins` 除精确 `https://host[:port]` 来源外，支持声明受控单级子域通配来源 `https://*.<注册域名>`（例如 `https://*.qwenwork.ai`），以支持由主网关动态分配同域会话节点的上游平台。
+  - 加载期与运行期强制安全约束：仅匹配默认 443 端口的单级子域（不匹配裸域、多级子域或非标准端口）；拒绝本机/内网/保留顶级域、常见公共二级后缀（如 `com.cn`、`co.uk`）及常见公共多租户托管/云平台后缀（如 `github.io`、`workers.dev`、`vercel.app`、`amazonaws.com`、`aliyuncs.com` 等）；禁止与 `account_origin` 范围重叠；禁止自动重定向；纯直连请求命中通配子域时先解析并阻断本机、私网和保留段 IP（显式/系统代理走远端解析，兼容 TUN FakeIP）。
+  - 第三方目录归整与 `#agent2api-plugin` 社区巡检同步支持该语法。
+- **生效版本**：主程序 `3.6.6` 之后的发布版本及声明单级子域白名单的插件包（如 `agent2api-wasm-qwenwork-intl`）。
+- **兼容性与迁移**
+  - **既有仅声明精确 `origins` 的插件 100% 向后兼容**，无需任何改动。
+  - **声明了 `https://*.<域名>` 的新版插件 + 旧版主程序（`<= 3.6.6`）**：旧版主程序加载时会因禁止通配符而拒绝该清单；请先升级主程序再安装或更新插件。
 
 ### 2026-12（3.6.2-beta.3 之后）：`desktop.launch.v1` 新增 Linux 仅切凭证支持与远程服务器切号
 

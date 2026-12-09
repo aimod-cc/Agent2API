@@ -70,6 +70,16 @@ pub struct LaunchProxyBinding {
     pub updated_at: i64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchProxyDefault {
+    pub provider: String,
+    pub client: String,
+    #[serde(default)]
+    pub proxy_id: String,
+    pub updated_at: i64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct ClientProxiesStore {
@@ -77,6 +87,8 @@ struct ClientProxiesStore {
     settings: ClientProxySettings,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     launch_bindings: BTreeMap<String, LaunchProxyBinding>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    launch_defaults: BTreeMap<String, LaunchProxyDefault>,
 }
 
 fn read_store_at(path: &Path) -> Result<ClientProxiesStore, String> {
@@ -101,6 +113,16 @@ fn write_store_at(path: &Path, data: &ClientProxiesStore) -> Result<(), String> 
 
 fn binding_key(server_id: &str, provider: &str, account: &str, client: &str) -> String {
     json!([server_id, provider, account, client]).to_string()
+}
+
+fn default_key(provider: &str, client: &str) -> String {
+    json!([provider, client]).to_string()
+}
+
+fn has_supported_item(items: &[Value], proxy_id: &str) -> bool {
+    items.iter().any(|item| {
+        is_supported(item) && item.get("id").and_then(Value::as_str) == Some(proxy_id)
+    })
 }
 
 fn is_manual(item: &Value) -> bool {
@@ -711,10 +733,31 @@ fn get_launch_binding_at(
     let _guard = mutation_lock();
     let data = read_store_at(path).ok()?;
     let key = binding_key(server_id, provider, account, client);
+    // 1. 单账号优先：该账号已有显式记录时直接沿用（包含显式选过「不使用代理」的空串）
+    if let Some(binding) = data.launch_bindings.get(&key) {
+        let id = binding.proxy_id.trim();
+        return (!id.is_empty()).then(|| id.to_string());
+    }
+    // 2. 未单独设过的账号：沿用该客户端最近一次选择的默认本机代理
+    let def_key = default_key(provider, client);
+    if let Some(default) = data.launch_defaults.get(&def_key) {
+        let id = default.proxy_id.trim();
+        if id.is_empty() {
+            return None;
+        }
+        return has_supported_item(&data.items, id).then(|| id.to_string());
+    }
+    // 3. 兼容升级前的既有数据：若尚无客户端默认记录，则回退取同客户端最近一次有效账号记录
     data.launch_bindings
-        .get(&key)
+        .values()
+        .filter(|binding| {
+            binding.provider == provider
+                && binding.client == client
+                && !binding.proxy_id.trim().is_empty()
+                && has_supported_item(&data.items, binding.proxy_id.trim())
+        })
+        .max_by_key(|binding| (binding.server_id == server_id, binding.updated_at))
         .map(|binding| binding.proxy_id.trim().to_string())
-        .filter(|id| !id.is_empty())
 }
 
 pub fn get_launch_binding(
@@ -740,30 +783,33 @@ fn save_launch_binding_at(
 ) -> Result<(), String> {
     let _guard = mutation_lock();
     let mut data = read_store_at(path)?;
+    let now = logging::now_ms();
     let key = binding_key(server_id, provider, account, client);
-    match proxy_id.map(str::trim).filter(|id| !id.is_empty()) {
-        Some(id) => {
-            data.launch_bindings.insert(
-                key,
-                LaunchProxyBinding {
-                    server_id: server_id.to_string(),
-                    server_name: server_name.trim().chars().take(100).collect(),
-                    provider: provider.to_string(),
-                    account: account.to_string(),
-                    account_name: account_name.trim().chars().take(128).collect(),
-                    client: client.to_string(),
-                    client_label: client_label.trim().chars().take(128).collect(),
-                    proxy_id: id.to_string(),
-                    updated_at: logging::now_ms(),
-                },
-            );
-        }
-        None => {
-            if data.launch_bindings.remove(&key).is_none() {
-                return Ok(());
-            }
-        }
-    }
+    let def_key = default_key(provider, client);
+    let normalized = proxy_id.map(str::trim).unwrap_or("");
+    data.launch_bindings.insert(
+        key,
+        LaunchProxyBinding {
+            server_id: server_id.to_string(),
+            server_name: server_name.trim().chars().take(100).collect(),
+            provider: provider.to_string(),
+            account: account.to_string(),
+            account_name: account_name.trim().chars().take(128).collect(),
+            client: client.to_string(),
+            client_label: client_label.trim().chars().take(128).collect(),
+            proxy_id: normalized.to_string(),
+            updated_at: now,
+        },
+    );
+    data.launch_defaults.insert(
+        def_key,
+        LaunchProxyDefault {
+            provider: provider.to_string(),
+            client: client.to_string(),
+            proxy_id: normalized.to_string(),
+            updated_at: now,
+        },
+    );
     write_store_at(path, &data)
 }
 
@@ -1136,6 +1182,201 @@ mod tests {
         assert!(resolve_launch_proxy_at(&path, &http_id, false)
             .error()
             .is_some_and(|msg| msg.contains("不存在或已被删除")));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn launch_binding_prefers_account_and_falls_back_to_client_default() {
+        let path = temp_store_path("fallback");
+        let _ = fs::remove_file(&path);
+
+        create_at(
+            &path,
+            &json!({
+                "name": "Proxy A",
+                "protocol": "http",
+                "host": "127.0.0.1",
+                "port": 7890,
+                "enabled": true,
+            }),
+        )
+        .expect("create proxy A");
+        create_at(
+            &path,
+            &json!({
+                "name": "Proxy B",
+                "protocol": "http",
+                "host": "127.0.0.1",
+                "port": 7891,
+                "enabled": true,
+            }),
+        )
+        .expect("create proxy B");
+
+        let store = read_store_at(&path).expect("read store");
+        let proxy_a = store
+            .items
+            .iter()
+            .find(|item| item["name"] == "Proxy A")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let proxy_b = store
+            .items
+            .iter()
+            .find(|item| item["name"] == "Proxy B")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Account 1 selects Proxy A -> unbound Account 2 inherits Proxy A
+        save_launch_binding_at(
+            &path,
+            "srv-1",
+            "Cloud",
+            "antigravity",
+            "acc-1",
+            "a@example.com",
+            "classic",
+            "Antigravity",
+            Some(&proxy_a),
+        )
+        .expect("save acc-1");
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-2", "classic"),
+            Some(proxy_a.clone())
+        );
+
+        // Account 2 selects Proxy B -> Account 1 keeps Proxy A, unbound Account 3 inherits Proxy B
+        save_launch_binding_at(
+            &path,
+            "srv-1",
+            "Cloud",
+            "antigravity",
+            "acc-2",
+            "b@example.com",
+            "classic",
+            "Antigravity",
+            Some(&proxy_b),
+        )
+        .expect("save acc-2");
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-1", "classic"),
+            Some(proxy_a.clone())
+        );
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-2", "classic"),
+            Some(proxy_b.clone())
+        );
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-3", "classic"),
+            Some(proxy_b.clone())
+        );
+
+        // Account 2 explicitly chooses no proxy -> Account 2 & unbound Account 3 see None, Account 1 keeps Proxy A
+        save_launch_binding_at(
+            &path,
+            "srv-1",
+            "Cloud",
+            "antigravity",
+            "acc-2",
+            "b@example.com",
+            "classic",
+            "Antigravity",
+            None,
+        )
+        .expect("clear acc-2");
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-2", "classic"),
+            None
+        );
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-3", "classic"),
+            None
+        );
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-1", "classic"),
+            Some(proxy_a.clone())
+        );
+        // Empty per-account override is NOT listed in proxy usage references
+        let refs = binding_references(&read_store_at(&path).unwrap().launch_bindings, Some("srv-1"));
+        assert!(!refs.contains_key(&proxy_b));
+
+        // Account 3 picks Proxy A -> Account 2 STILL remembers explicit no-proxy, Account 4 inherits Proxy A
+        save_launch_binding_at(
+            &path,
+            "srv-1",
+            "Cloud",
+            "antigravity",
+            "acc-3",
+            "c@example.com",
+            "classic",
+            "Antigravity",
+            Some(&proxy_a),
+        )
+        .expect("save acc-3");
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-2", "classic"),
+            None
+        );
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-4", "classic"),
+            Some(proxy_a.clone())
+        );
+
+        // Disabled default proxy is still inherited (blocks accidental direct launch)
+        set_enabled_at(&path, &proxy_a, false).expect("disable proxy A");
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-4", "classic"),
+            Some(proxy_a.clone())
+        );
+
+        // Deleted default proxy returns None for unbound Account 4, while bound Account 1 keeps its ID for warning
+        let snapshot = ClashSnapshot {
+            available: false,
+            dir: None,
+            mixed_port: None,
+            socks_port: None,
+            http_port: None,
+            listeners: Vec::new(),
+            current_profile_uid: None,
+            error: Some(CLASH_UNAVAILABLE.to_string()),
+        };
+        remove_at(&path, &proxy_a, &snapshot).expect("remove proxy A");
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-4", "classic"),
+            None
+        );
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-1", "classic"),
+            Some(proxy_a)
+        );
+
+        // Legacy store without launch_defaults falls back to most recent valid account binding
+        let mut legacy = read_store_at(&path).expect("read store");
+        legacy.launch_defaults.clear();
+        legacy.launch_bindings.insert(
+            binding_key("srv-1", "antigravity", "acc-9", "classic"),
+            LaunchProxyBinding {
+                server_id: "srv-1".into(),
+                server_name: "Cloud".into(),
+                provider: "antigravity".into(),
+                account: "acc-9".into(),
+                account_name: "legacy@example.com".into(),
+                client: "classic".into(),
+                client_label: "Antigravity".into(),
+                proxy_id: proxy_b.clone(),
+                updated_at: 999_999,
+            },
+        );
+        write_store_at(&path, &legacy).expect("write legacy");
+        assert_eq!(
+            get_launch_binding_at(&path, "srv-1", "antigravity", "acc-10", "classic"),
+            Some(proxy_b)
+        );
 
         let _ = fs::remove_file(&path);
     }

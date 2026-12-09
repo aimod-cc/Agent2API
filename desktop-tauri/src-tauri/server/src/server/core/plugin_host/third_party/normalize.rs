@@ -160,7 +160,7 @@ pub(super) fn normalize_plugin_item(
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
-                .filter(|value| net::validate_public_https_url(value).is_ok())
+                .filter(|value| wasm::origin_policy::is_valid_public_origin_entry(value))
                 .map(str::to_string)
                 .take(64)
                 .collect()

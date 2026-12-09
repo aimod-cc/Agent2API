@@ -143,17 +143,21 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
         ("verification.claim.v1", &["verification.account.v1"][..]),
         ("login.interaction.v1", &["login.forms.v1", "state.v1"][..]),
         ("login.sms.v1", &["login.forms.v1", "http.v1"][..]),
-        ("login.sms.alicom4.v1", &["login.sms.v1", "login.captcha.alicom4.v1"][..]),
+        ("login.sms.alicom4.v1", &["login.sms.v1"][..]),
         ("login.device.v1", &["login.sms.v1"][..]),
         ("login.captcha.geetest.v1", &["login.interaction.v1"][..]),
         ("login.captcha.alicom4.v1", &["login.interaction.v1"][..]),
         ("login.managed.v1", &["login.forms.v1", "state.v1"][..]),
         ("login.loopback.v1", &["login.managed.v1"][..]),
-        ("login.captcha.aliyun.v1", &["login.managed.v1"][..]),
     ] {
         if requires(capability) && dependencies.iter().any(|dependency| !requires(dependency)) {
             return Err(format!("Wasm 能力 {capability} 缺少依赖声明"));
         }
+    }
+    if requires("login.captcha.aliyun.v1")
+        && !(requires("login.managed.v1") || requires("login.interaction.v1") || requires("login.sms.v1"))
+    {
+        return Err("Wasm 能力 login.captcha.aliyun.v1 需要搭配托管登录、交互式登录或短信登录能力声明".into());
     }
     if (requires("http.codearts-session.v1") || requires("login.codearts.v1")) && manifest.providers[0].id.as_str() != "codearts" {
         return Err("CodeArts 会话和登录能力不能跨提供商使用".into());
@@ -163,9 +167,6 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
     }
     if requires("crypto.monkeycode-cap.v1") && !matches!(manifest.providers[0].id.as_str(), "monkeycode" | "monkeycode-intl") {
         return Err("MonkeyCode 官方计算验证不能跨提供商使用".into());
-    }
-    if requires("login.sms.alicom4.v1") && manifest.providers[0].id.as_str() != "codar" {
-        return Err("短信 Alicom4 人机验证能力不能跨提供商使用".into());
     }
     if requires("desktop.credentials.v1") && super::desktop_credentials::helper(manifest.providers[0].id.as_str())
         .is_none_or(|id| !spec.helpers.iter().any(|helper| helper == id)) {
@@ -204,9 +205,6 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
     if requires("resources.cookie-file.v1") && manifest.providers[0].id.as_str() != "kuku" {
         return Err("Cookie数据库文件解析只能由库库插件使用".into());
     }
-    if requires("resources.inbound-images.v1") && manifest.providers[0].id.as_str() != "deepseek-web" {
-        return Err("入站图片资源能力仅适用于已接通的 DeepSeek 网页提供商".into());
-    }
     if requires("login.desktop.chatglm.v1") && manifest.providers[0].id.as_str() != "chatglm" {
         return Err("本机 ChatGLM 凭据导入能力不能跨提供商使用".into());
     }
@@ -235,7 +233,9 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
     }
     if let Some(declaration) = &spec.managed_login {
         declaration.validate(manifest.providers[0].id.as_str())?;
-        if !declaration.loopback_profiles.is_empty() && !requires("login.loopback.v1") {
+        if (!declaration.loopback_profiles.is_empty() || !declaration.custom_loopback_profiles.is_empty())
+            && !requires("login.loopback.v1")
+        {
             return Err("托管回调配置缺少 loopback 能力".into());
         }
     }
@@ -261,14 +261,8 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
     let origin_limit = if manifest.providers[0].id.as_str() == "kiro" { super::aws_oidc::ORIGINS.len() + 8 } else { 32 };
     if spec.origins.len() > origin_limit { return Err("Wasm 网络地址声明过多".into()); }
     for origin in &spec.origins {
-        let url = url::Url::parse(origin).map_err(|_| "Wasm 网络地址格式无效")?;
-        if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty()
-            || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
-            || url.path() != "/" || url.origin().ascii_serialization() != *origin
-        {
-            return Err("Wasm 网络权限必须是明确的 HTTPS 来源，不允许通配符或路径".into());
-        }
-        if spec.account_origin.as_ref().is_some_and(|declaration| url.host_str().is_some_and(|host| declaration.contains_host(host))) {
+        super::origin_policy::validate_origin_entry(origin)?;
+        if spec.account_origin.as_ref().is_some_and(|declaration| super::origin_policy::overlaps_account_origin(origin, declaration)) {
             return Err("账号委托域名不能同时声明为静态网络来源，请使用受控账号来源入口".into());
         }
     }
@@ -303,15 +297,10 @@ impl Options {
     }
 
     pub fn check_url(&self, value: &str, websocket: bool) -> Result<(), proto::WireError> {
-        let mut url = url::Url::parse(value).map_err(|_| super::error("插件请求地址无效"))?;
-        if websocket && url.scheme() == "wss" {
-            url.set_scheme("https").map_err(|_| super::error("插件长连接地址无效"))?;
-        }
-        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
-            || url.fragment().is_some() || !self.manifest.origins.contains(&url.origin().ascii_serialization())
-        {
-            return Err(proto::WireError::with_code("插件请求地址未获网络授权", "forbidden"));
-        }
-        Ok(())
+        self.check_url_match(value, websocket).map(|_| ())
+    }
+
+    pub fn check_url_match(&self, value: &str, websocket: bool) -> Result<super::origin_policy::OriginMatch, proto::WireError> {
+        super::origin_policy::check_url(&self.manifest.origins, value, websocket)
     }
 }

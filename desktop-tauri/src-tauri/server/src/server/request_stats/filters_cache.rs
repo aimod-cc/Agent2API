@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,7 @@ struct CachedFilters {
 #[derive(Default)]
 pub(super) struct FilterOptionsCache {
     dirty: AtomicBool,
+    dirty_gen: AtomicU64,
     cached: Mutex<Option<CachedFilters>>,
 }
 
@@ -38,11 +39,13 @@ impl FilterOptionsCache {
     pub fn new() -> Self {
         Self {
             dirty: AtomicBool::new(true),
+            dirty_gen: AtomicU64::new(0),
             cached: Mutex::new(None),
         }
     }
 
     pub fn invalidate(&self) {
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
         self.dirty.store(true, Ordering::Release);
     }
 
@@ -62,6 +65,7 @@ impl FilterOptionsCache {
             return;
         };
         let Some(cached) = guard.as_ref() else {
+            self.dirty_gen.fetch_add(1, Ordering::AcqRel);
             self.dirty.store(true, Ordering::Release);
             return;
         };
@@ -75,6 +79,7 @@ impl FilterOptionsCache {
             || (!client.is_empty() && !cached.clients.contains(client))
             || (!api_key_filter.is_empty() && !cached.api_keys.contains(api_key_filter));
         if unseen {
+            self.dirty_gen.fetch_add(1, Ordering::AcqRel);
             self.dirty.store(true, Ordering::Release);
         }
     }
@@ -98,16 +103,16 @@ impl FilterOptionsCache {
         None
     }
 
-    /// 持库锁后按外部版本号与脏标记核对是否复用缓存；未命中才执行给定查询闭包。
-    pub fn read_or_compute(
+    /// 持库锁后按外部版本号与脏标记检查是否可直接复用缓存；
+    /// 未命中时返回 `(external, dirty_gen)` 供调用方在释放库锁后回填展示名并写回缓存。
+    pub fn check_or_ticket(
         &self,
         conn: &Connection,
         current_database: u64,
         current_requests: u64,
-        max_options: usize,
-        compute: impl FnOnce(&Connection) -> rusqlite::Result<Value>,
-    ) -> rusqlite::Result<Value> {
+    ) -> rusqlite::Result<Result<Value, (i64, u64)>> {
         let external: i64 = conn.pragma_query_value(None, "data_version", |row| row.get(0))?;
+        let dirty_gen = self.dirty_gen.load(Ordering::Acquire);
         let dirty = self.dirty.load(Ordering::Acquire);
         if !dirty {
             let guard = self.cached.lock().unwrap_or_else(|error| error.into_inner());
@@ -116,18 +121,29 @@ impl FilterOptionsCache {
                 let fresh_enough = cached.requests == current_requests
                     || cached.computed_at.elapsed() < ACTIVE_REFRESH_INTERVAL;
                 if version_ok && fresh_enough {
-                    return Ok(cached.value.clone());
+                    return Ok(Ok(cached.value.clone()));
                 }
             }
         }
-        let value = compute(conn)?;
-        let snapshot = build_cached(external, current_database, current_requests, max_options, value.clone());
-        {
-            let mut guard = self.cached.lock().unwrap_or_else(|error| error.into_inner());
-            *guard = Some(snapshot);
+        Ok(Err((external, dirty_gen)))
+    }
+
+    /// 释放数据库锁并完成展示名解析后写回快照；若计算期间有新的标脏事件则保留脏标记供下次刷新。
+    pub fn store(
+        &self,
+        dirty_gen: u64,
+        external: i64,
+        current_database: u64,
+        current_requests: u64,
+        max_options: usize,
+        value: Value,
+    ) {
+        let snapshot = build_cached(external, current_database, current_requests, max_options, value);
+        let mut guard = self.cached.lock().unwrap_or_else(|error| error.into_inner());
+        *guard = Some(snapshot);
+        if self.dirty_gen.load(Ordering::Acquire) == dirty_gen {
             self.dirty.store(false, Ordering::Release);
         }
-        Ok(value)
     }
 }
 

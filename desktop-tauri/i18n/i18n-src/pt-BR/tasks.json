@@ -453,5 +453,18 @@
   "高级选项（{n} 项）": "Opções avançadas ({n})",
   "默认定时计划": "Agendamento padrão",
   "默认时区": "Fuso horário padrão",
-  "默认超时（秒）": "Tempo limite padrão (s)"
+  "默认超时（秒）": "Tempo limite padrão (s)",
+  "已开启人机验证权限": "Permissão de verificação humana ativada",
+  "已关闭人机验证权限": "Permissão de verificação humana desativada",
+  "允许弹出人机验证": "Permitir prompts de verificação humana",
+  "运行时可请求当前界面弹出阿里云、极验或极验 4 代人机验证": "Permite solicitar verificação Aliyun, Geetest ou Geetest v4 na interface ativa durante a execução.",
+  "声明人机验证权限": "Declarar permissão de verificação humana",
+  "声明后可在脚本中调用阿里云、极验或极验 4 代人机验证弹窗；用户可随时关闭。": "Permite que o script abra prompts Aliyun, Geetest ou Geetest v4; o usuário pode desativar a qualquer momento.",
+  "人机验证（开启）": "Verificação (Ativa)",
+  "人机验证（已关）": "Verificação (Desativada)",
+  "该插件声明了人机验证权限，默认开启；关闭后不会弹出任何验证窗口。": "Este plugin declara permissão de verificação humana (ativa por padrão). Ao desativar, nenhuma janela será exibida.",
+  "定时任务人机验证": "Verificação de Tarefa Agendada",
+  "正在加载人机验证…": "Carregando verificação…",
+  "验证凭据正在提交，请稍候…": "Enviando verificação, aguarde…",
+  "正在等待完成人机验证；若出现滑块，请手动完成": "Aguardando conclusão da verificação; se aparecer um controle deslizante, conclua manualmente."
 }

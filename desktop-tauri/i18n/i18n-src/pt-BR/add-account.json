@@ -1108,5 +1108,9 @@
   "（有效期 {window}）": "(validade {window})",
   "（订阅池，模型名带 cline-pass/ 前缀，需要账号有对应订阅）。": " (pool de assinatura; nomes de modelo com o prefixo cline-pass/, e a conta precisa da assinatura correspondente).",
   "，下一次最快 {minutes} 分钟后": ", próxima tentativa em pelo menos {minutes} min",
-  "，并从 {n} 把 Key 的可用提供商里移除": ", e removido dos provedores permitidos de {n} keys"
+  "，并从 {n} 把 Key 的可用提供商里移除": ", e removido dos provedores permitidos de {n} keys",
+  "人机验证未完成，请重试": "A verificação humana não foi concluída. Tente novamente.",
+  "打开授权页面": "Abrir página de autorização",
+  "授权完成后如未自动返回，请粘贴本次完整回调地址。": "Se não retornar automaticamente após a autorização, cole a URL completa de retorno abaixo.",
+  "粘贴完整回调地址（http://127.0.0.1:... 或 http://localhost:...）": "Cole a URL completa de retorno (http://127.0.0.1:... ou http://localhost:...)"
 }

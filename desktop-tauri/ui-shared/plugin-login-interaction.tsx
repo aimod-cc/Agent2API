@@ -3,7 +3,8 @@ import { Alert, Button, Input, Label, Spinner } from '@ui'
 import { SearchableSelect } from './searchable-select'
 import { Captcha } from './plugin-login-captcha'
 import { Alicom4Captcha, type Alicom4Config } from './plugin-login-alicom4'
-import { isAlicom4Config, safeLoginQrUrl } from './plugin-captcha-frames'
+import { AliyunCaptcha, type AliyunLoginConfig } from './plugin-login-aliyun'
+import { isAlicom4Config, isAliyunConfig, resolveLoginQrSrc, type LoginQr } from './plugin-captcha-frames'
 import { SmsLoginInteraction, type SmsInteraction } from './plugin-login-sms'
 import { ManagedLoginInteraction, managedStepKey, readManagedInteraction, type ManagedInteraction, type ManagedLoginScope } from './plugin-login-managed'
 import type { SmsConfig } from '../ui-islands/src/islands/add-account-dynamic-fields'
@@ -15,8 +16,8 @@ type Interaction = {
   type?: 'form'
   id: string; title: string; message: string
   fields: Array<{ key: string; label: string; type: 'text' | 'select'; secret: boolean; optional: boolean; options: Array<{ value: string; label: string }> }>
-  captcha?: { gt: string; challenge: string; success: boolean; new_captcha: boolean } | Alicom4Config | null
-  qr?: { url: string; expiresAt: number } | null
+  captcha?: { gt: string; challenge: string; success: boolean; new_captcha: boolean } | Alicom4Config | AliyunLoginConfig | null
+  qr?: LoginQr | null
 }
 
 export function PluginLoginInteraction({ flow, request, t, openExternal, openEmbedded, managed, smsConfig, onStartSms, startingSms, smsStartDisabled, remark, onRemarkChange }: {
@@ -230,10 +231,12 @@ export function PluginLoginInteraction({ flow, request, t, openExternal, openEmb
         if (value) { read.current?.abort(); read.current = null }
       }} openExternal={openExternal} openEmbedded={openEmbedded} t={t} />
   }
+  const qrSrc = interaction.qr ? resolveLoginQrSrc(interaction.qr) : ''
+  const needsSubmit = !interaction.qr || interaction.fields.length > 0 || Boolean(interaction.captcha)
   return <section className='flex flex-col gap-3 rounded-lg border border-hairline p-3' aria-label={interaction.title}>
     <h3 className='text-sm font-semibold'>{interaction.title}</h3>
     {interaction.message ? <p className='whitespace-pre-wrap text-xs text-muted-foreground'>{interaction.message}</p> : null}
-    {interaction.qr ? <img className='mx-auto h-56 w-56 rounded-lg bg-white object-contain' src={safeLoginQrUrl(interaction.qr.url)}
+    {qrSrc ? <img className='mx-auto h-56 w-56 rounded-lg bg-white object-contain p-1.5' src={qrSrc}
       alt={interaction.title} referrerPolicy='no-referrer' /> : null}
     {interaction.fields.map(field => <Label key={field.key} className='flex flex-col items-start gap-2'>
       {field.label}
@@ -247,10 +250,14 @@ export function PluginLoginInteraction({ flow, request, t, openExternal, openEmb
           setValues(previous => ({ ...previous, [field.key]: value }))
         }} />}
     </Label>)}
-    {interaction.captcha ? isAlicom4Config(interaction.captcha)
-      ? <Alicom4Captcha key={`${interaction.id}:${captchaGeneration}`} config={interaction.captcha} disabled={busy} onChange={setCaptcha} t={t} />
-      : <Captcha key={`${interaction.id}:${interaction.captcha.challenge}:${captchaGeneration}`} config={interaction.captcha} disabled={busy} onChange={setCaptcha} t={t} /> : null}
+    {interaction.captcha ? (
+      isAliyunConfig(interaction.captcha)
+        ? <AliyunCaptcha key={`${interaction.id}:${captchaGeneration}`} config={interaction.captcha} disabled={busy} onChange={setCaptcha} t={t} />
+        : isAlicom4Config(interaction.captcha)
+          ? <Alicom4Captcha key={`${interaction.id}:${captchaGeneration}`} config={interaction.captcha} disabled={busy} onChange={setCaptcha} t={t} />
+          : <Captcha key={`${interaction.id}:${interaction.captcha.challenge}:${captchaGeneration}`} config={interaction.captcha} disabled={busy} onChange={setCaptcha} t={t} />
+    ) : null}
     {error ? <Alert variant='destructive'>{error}</Alert> : null}
-    {!interaction.qr ? <Button type='button' disabled={busy || Boolean(interaction.captcha && !captcha)} onClick={() => void submit()}>{t('继续')}</Button> : null}
+    {needsSubmit ? <Button type='button' disabled={busy || Boolean(interaction.captcha && !captcha)} onClick={() => void submit()}>{t('继续')}</Button> : null}
   </section>
 }

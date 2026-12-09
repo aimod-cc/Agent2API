@@ -141,7 +141,8 @@ export async function onSchedule(ctx) {
 ```json
 "permissions": {
   "domains": ["api.example.com", "*.example.org"],
-  "notify": true
+  "notify": true,
+  "captcha": false
 }
 ```
 
@@ -151,6 +152,8 @@ export async function onSchedule(ctx) {
   - 即使声明了域名或 `"*"`，沙箱也**始终禁止**访问内网/环回/链路本地 IP（`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`::1` 等），且遇到 HTTP 3xx 重定向时每一跳都会重新校验白名单与公网地址。
 - `notify`（布尔值，默认 `false`）：声明插件是否需要调用系统通知渠道（用户在「设置 → 通知」中配置的 Webhook / Telegram / Bark）。
   - 插件声明 `"notify": true` 后，安装时系统会为该插件创建一个**显式的通知权限开关（默认开启）**；用户可随时在插件设置或任务配置中关闭，关闭后 `ctx.notify.send()` 会被静默拦截。
+- `captcha`（布尔值，默认 `false`）：声明插件是否允许在运行时请求桌面端 / 网页端 / 移动端弹出人机验证（支持阿里云 V2/V3、极验与极验 4 代）。
+  - 声明 `"captcha": true` 后，同样提供独立的插件级开关（默认开启），用户可随时关闭。
 
 ### 2.3 表单输入项 (`fields`)
 
@@ -251,6 +254,7 @@ return {
 | `ctx.http` | 沙箱 HTTP 客户端（自动走该任务配置的代理，并受域名白名单约束）：<br>• `await ctx.http.request(url, { method, headers, body })`<br>• `await ctx.http.get(url, init)` / `post(url, body, init)` / `put` / `patch` / `delete`<br>• `await ctx.http.getText(url, init)`<br>• `await ctx.http.getJson(url, init)`<br>• `await ctx.http.postJson(url, body, init)`<br>响应对象包含 `{ ok, status, statusText, url, headers, setCookies, body, text(), json() }`（其中 `setCookies` 为逐条原始 `Set-Cookie` 响应头数组，方便在多条 Cookie 响应中准确提取会话 Cookie），单次响应体上限 2 MB |
 | `ctx.storage` | **按任务隔离的加密持久化键值存储**（适合保存 Cookie、Token、上次检查的哈希等）：<br>• `await ctx.storage.get(key)` → 返回字符串或 `null`<br>• `await ctx.storage.set(key, value)`（对象会自动序列化为 JSON）<br>• `await ctx.storage.delete(key)`<br>• `await ctx.storage.keys()` → 返回所有键名数组<br>注：单任务最多 256 个键、总容量上限 256 KB，落盘前自动 AES-256-GCM 加密 |
 | `ctx.notify.send(title, body, data?)` | 调用系统已启用的通知渠道发送通知。仅当插件声明了 `permissions.notify: true` 且用户未关闭该插件的通知权限时实际发送；在编辑器试跑模式下不会真实外发 |
+| `await ctx.captcha.solve(options)` | 请求当前在线的桌面端、网页端或移动端弹出人机验证并等待结果（需声明 `permissions.captcha: true` 且用户未关闭）。支持三种引擎：<br>• 阿里云：`{ engine: 'aliyun', protocol: 'v2' \| 'v3', prefix, sceneId, region, title?, timeoutMs? }` → `{ ok: true, engine: 'aliyun', param }`<br>• 极验：`{ engine: 'geetest', gt, challenge, success, new_captcha, title?, timeoutMs? }` → `{ ok: true, engine: 'geetest', geetest_challenge, geetest_validate, geetest_seccode }`<br>• 极验 4 代 / 阿里号码认证：`{ engine: 'alicom4', captchaId, title?, timeoutMs? }` → `{ ok: true, engine: 'alicom4', lot_number, captcha_output, pass_token, gen_time }` |
 | `ctx.crypto` | 常用摘要与编解码工具：<br>• `ctx.crypto.md5(str)` / `sha1(str)` / `sha256(str)`<br>• `ctx.crypto.hmacSha256(key, msg)`<br>• `ctx.crypto.base64Encode(str)` / `base64Decode(str)`<br>• `ctx.crypto.randomHex(bytes)` |
 | `await ctx.sleep(ms)` | 可中断延时等待（单次不超过任务剩余超时时间，用户点「停止」会立刻唤醒终止） |
 | `ctx.log(...args)` / `console.log(...)` | 写入本次执行日志，可在任务的「运行记录」中查看（单次日志上限 64 KB） |
@@ -451,10 +455,10 @@ export async function onAction(action, ctx) {
 ```text
 请帮我编写一个 Agent2API 定时任务类插件单文件脚本（.js）。
 要求严格遵守以下格式：
-1. 文件顶部必须是 /* @agent2api-task-plugin { ...合法 JSON... } */ 声明块，包含 id、name、version、description、defaultCron、defaultTimezone、defaultTimeout、permissions（domains 白名单与 notify 布尔值）、fields、actions、statusFields。
+1. 文件顶部必须是 /* @agent2api-task-plugin { ...合法 JSON... } */ 声明块，包含 id、name、version、description、defaultCron、defaultTimezone、defaultTimeout、permissions（domains 白名单、notify 与可选 captcha 布尔值）、fields、actions、statusFields。
 2. fields 的 type 只能从 text / password / textarea / number / switch / select / segmented / multiselect 中选择；密码/Token 字段必须设置 "secret": true；需要联动的字段用 when: { key, equals }。
 3. 脚本中导出 async function onAction(action, ctx) 处理按钮点击，导出 async function onSchedule(ctx) 处理定时执行。
-4. 只使用沙箱内置 API：ctx.form、ctx.http（get/post/getJson/postJson/request）、ctx.storage（get/set/delete/keys）、ctx.notify.send(title, body)、ctx.crypto、ctx.sleep(ms)、ctx.log(...)，不得引入 Node.js 模块或浏览器 DOM API。
+4. 只使用沙箱内置 API：ctx.form、ctx.http（get/post/getJson/postJson/request）、ctx.storage（get/set/delete/keys）、ctx.notify.send(title, body)、ctx.captcha.solve(options)、ctx.crypto、ctx.sleep(ms)、ctx.log(...)，不得引入 Node.js 模块或浏览器 DOM API。
 5. 返回对象支持 { message, level, status, qrText, imageDataUrl, patchForm }。
 
 我的具体需求是：
@@ -464,6 +468,12 @@ export async function onAction(action, ctx) {
 ---
 
 ## 8. 协议与分发变更记录
+
+### 2026-12（3.6.6 之后）：定时任务插件开放受控人机验证通道（`permissions.captcha` 与 `ctx.captcha.solve`）
+
+- **变更内容**：`@agent2api-task-plugin` 元数据的 `permissions` 新增可选布尔字段 `captcha`（默认 `false`，带插件级开关 `captchaAllowed`），沙箱新增异步接口 `await ctx.captcha.solve(options)`，支持阿里云 V2/V3、极验与极验 4 代（Alicom4）三种人机验证；服务端经短期一次性租约接口（`/api/task-plugins/captcha/poll` 与 `/complete`）与桌面端、网页端、移动端联动弹出隔离验证组件并回传结果。
+- **生效版本**：主程序 `3.6.6` 之后的发布版本（数据库自动迁移至 v47）。
+- **兼容性与迁移**：既有定时任务插件 100% 向后兼容（`captcha` 默认关闭，无需改动）；使用了 `ctx.captcha.solve(...)` 的新版定时任务脚本需在升级主程序后运行。
 
 ### 2026-12（3.6.2-beta.2 之后）：定时任务插件支持 `#agent2api-plugin` 自动收录、直装与自定义源
 

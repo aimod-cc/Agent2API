@@ -1,7 +1,7 @@
 import type { PanelChanges, PanelRevisions } from '../../../ui-shared/panel-events'
 import { PANEL_EVENTS_PATH, subscribePanelEvents } from '../../../ui-shared/panel-events'
 import { requestDirect } from './assistant-api'
-import { bump, getStore } from './accounts-store'
+import { bump, getStore, requestDetailRecovery } from './accounts-store'
 import { refreshAccountIndex } from './accounts-index-refresh'
 import { setAccountEventsConnected } from './accounts-live-state'
 import { invalidateAccountDetails } from './accounts-list-api'
@@ -17,6 +17,7 @@ let generation = 0
 let balanceRevision = 0
 let lastRevisions: PanelRevisions | null = null
 let lastSyncDoneAt = 0
+let needsDetailRecovery = false
 let throttleTimer: ReturnType<typeof setTimeout> | undefined
 let pending: PanelChanges = { accounts: false, balances: false, usage: false, connections: false, proxies: false }
 
@@ -91,8 +92,22 @@ export function startAccountEvents(): void {
     stop = subscribePanelEvents({
       open: signal => requestDirect(PANEL_EVENTS_PATH, { method: 'GET', signal }),
       changed: enqueue,
-      fallback: () => sync({ accounts: true, balances: true, usage: true, connections: true, proxies: true }),
-      connection: status => { setAccountEventsConnected(status === 'connected') },
+      fallback: async () => {
+        await sync({ accounts: true, balances: true, usage: true, connections: true, proxies: true })
+        if (needsDetailRecovery && !getStore().listError) {
+          needsDetailRecovery = false
+          requestDetailRecovery()
+        }
+      },
+      connection: status => {
+        setAccountEventsConnected(status === 'connected')
+        if (status === 'disconnected') {
+          needsDetailRecovery = true
+        } else if (status === 'connected' && needsDetailRecovery) {
+          needsDetailRecovery = false
+          requestDetailRecovery()
+        }
+      },
       baseline: lastRevisions,
       onRevisions: next => { lastRevisions = next },
       onInitialReady: next => {

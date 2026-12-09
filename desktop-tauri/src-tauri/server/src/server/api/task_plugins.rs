@@ -8,7 +8,7 @@ use axum::response::Response;
 use base64::Engine;
 use serde_json::{json, Value};
 
-use crate::server::core::task_plugins::{scheduler, store, store_remote, types};
+use crate::server::core::task_plugins::{captcha, scheduler, store, store_remote, types};
 use crate::server::errors::management_error;
 use crate::server::http::{ok_json, parse_body};
 
@@ -76,10 +76,11 @@ pub async fn patch(Path(id): Path<String>, body: Bytes) -> Response {
     };
     let enabled = payload.get("enabled").and_then(Value::as_bool);
     let notify_allowed = payload.get("notifyAllowed").and_then(Value::as_bool);
-    if enabled.is_none() && notify_allowed.is_none() {
+    let captcha_allowed = payload.get("captchaAllowed").and_then(Value::as_bool);
+    if enabled.is_none() && notify_allowed.is_none() && captcha_allowed.is_none() {
         return management_error(400, "没有需要更新的字段");
     }
-    match store::patch_plugin(&id, enabled, notify_allowed) {
+    match store::patch_plugin(&id, enabled, notify_allowed, captcha_allowed) {
         Ok(saved) => ok_json(json!({ "plugin": saved })),
         Err(error) => management_error(400, error),
     }
@@ -189,6 +190,34 @@ pub async fn preview(body: Bytes) -> Response {
             "outcome": outcome,
             "storage": outcome.new_storage,
         })),
+        Err(error) => management_error(400, error),
+    }
+}
+
+pub async fn captcha_poll(body: Bytes) -> Response {
+    let payload = match parse_body(&body) {
+        Ok(v) => v,
+        Err(error) => return management_error(400, error.message),
+    };
+    let client_id = payload["clientId"].as_str().unwrap_or("");
+    let ready = payload["ready"].as_bool().unwrap_or(false);
+    match captcha::poll(client_id, ready) {
+        Ok(value) => ok_json(value),
+        Err(error) => management_error(400, error),
+    }
+}
+
+pub async fn captcha_complete(body: Bytes) -> Response {
+    let payload = match parse_body(&body) {
+        Ok(v) => v,
+        Err(error) => return management_error(400, error.message),
+    };
+    let client_id = payload["clientId"].as_str().unwrap_or("");
+    let request_id = payload["requestId"].as_str().unwrap_or("");
+    let status = payload["status"].as_str().unwrap_or("");
+    let result = payload.get("result").cloned().unwrap_or(Value::Null);
+    match captcha::complete(client_id, request_id, status, &result) {
+        Ok(value) => ok_json(value),
         Err(error) => management_error(400, error),
     }
 }

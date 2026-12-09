@@ -400,7 +400,7 @@ impl Context {
                 let ordinary = super::managed_task::OrdinaryPolicy::from_options(&self.shared.options)?;
                 super::http::guard_ordinary(ordinary, &params)?;
                 super::http::guard_token_exchange(self, &params)?;
-                self.shared.options.check_url(text(&params, "url"), websocket)?;
+                let origin_match = self.shared.options.check_url_match(text(&params, "url"), websocket)?;
                 if self.user_agent.is_none() && !self.account.is_empty() {
                     let account = self.account()?.to_string();
                     let record = self.shared.callbacks.store_get(provider.clone(), account).await?;
@@ -440,6 +440,14 @@ impl Context {
                 params["max_chunk"] = json!(64 * 1024);
                 super::http::guard_ordinary(ordinary, &params)?;
                 if websocket {
+                    if origin_match == super::origin_policy::OriginMatch::WildcardSubdomain
+                        && !self.system_proxy_when_unset
+                        && crate::server::core::proxies::ResolvedProxy::from_json(&self.proxy)
+                            .map_err(|reason| super::error(format!("账号代理配置不可用：{reason}")))?
+                            .is_none()
+                    {
+                        super::origin_policy::resolve_direct_wildcard(text(&params, "url")).await?;
+                    }
                     self.resources.insert(id.clone(), "ws");
                     let result = script::open_ws_with_policy(&params, self.system_proxy_when_unset).await;
                     if result.is_err() { self.resources.remove(&id); }
@@ -467,8 +475,28 @@ impl Context {
                     }
                     let body = super::http::body(self, &params, deadline)?;
                     deadline.check()?;
+                    let direct_pinned = if origin_match == super::origin_policy::OriginMatch::WildcardSubdomain
+                        && !self.system_proxy_when_unset
+                        && crate::server::core::proxies::ResolvedProxy::from_json(&self.proxy)
+                            .map_err(|reason| super::error(format!("账号代理配置不可用：{reason}")))?
+                            .is_none()
+                    {
+                        match deadline.run(super::origin_policy::resolve_direct_wildcard(text(&params, "url"))).await? {
+                            super::origin_policy::DirectResolution::PinnedPublic { host, addresses } => {
+                                Some(crate::server::core::egress::resolved_client(None, false, &host, &addresses)
+                                    .map_err(|_| super::error("无法创建受控网络出口连接"))?)
+                            }
+                            super::origin_policy::DirectResolution::TunFakeIp => None,
+                        }
+                    } else {
+                        None
+                    };
+                    deadline.check()?;
                     self.guard_http_submission(&params)?;
-                    let opened = script::open_body_with_policy(&params, body, self.system_proxy_when_unset, deadline).await;
+                    let opened = match direct_pinned {
+                        Some(client) => script::open_pinned_body(&params, body, client, deadline).await,
+                        None => script::open_body_with_policy(&params, body, self.system_proxy_when_unset, deadline).await,
+                    };
                     self.finish_http_submission(&opened);
                     let (result, handle) = opened?;
                     self.keep_http(result, handle, deadline)

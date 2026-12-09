@@ -1,6 +1,7 @@
 import { t } from '../i18n'
 import { errorMessage, shared, toast } from './accounts-shared'
-import { getStore, patch } from './accounts-store'
+import { getStore, patch, requestDetailRecovery } from './accounts-store'
+import { invalidateAccountDetails } from './accounts-list-api'
 import { refreshProxyPool } from './proxy-pool-cache'
 import { syncBalancesSnapshot } from './accounts-usage'
 
@@ -30,7 +31,11 @@ export async function refreshList(options: { feedback?: boolean } = {}): Promise
     if (!refresh) throw new Error(t('账号列表刷新不可用，请重新打开页面'))
     const applied = await refresh()
     if (options.feedback) await Promise.allSettled([refreshProxyPool(), syncBalancesSnapshot()])
-    if (applied) void shared().wbProviders?.refreshCustom?.()
+    if (applied) {
+      void shared().wbProviders?.refreshCustom?.()
+      if (options.feedback) invalidateAccountDetails(getStore().visibleUsageIds)
+      requestDetailRecovery()
+    }
     if (options.feedback) {
       if (applied) toast(t('账号列表已刷新'))
       else toast(t('刷新账号列表失败：{message}', { message: getStore().listError || t('请求失败') }), 'err')

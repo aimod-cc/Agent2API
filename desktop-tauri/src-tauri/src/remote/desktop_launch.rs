@@ -71,6 +71,8 @@ struct RemotePrepareSelection {
     #[serde(default)]
     local_proxy_id: Option<String>,
     #[serde(default)]
+    save_local_proxy: bool,
+    #[serde(default)]
     account_name: Option<String>,
     #[serde(default)]
     mode: local::LaunchMode,
@@ -114,6 +116,7 @@ pub(super) struct RemoteOperation {
     pub hot_switch: bool,
     pub initial_running: bool,
     pub proxy_id: Option<String>,
+    pub proxy_explicit: bool,
     pub proxy: local::LaunchProxyState,
     pub pending_backup: Option<String>,
     pub cancel: local::CancellationToken,
@@ -711,6 +714,25 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
         .map_err(|_| "本机客户端检查中断")??;
 
     store::check(Some(conn))?;
+    if selection.save_local_proxy
+        && proxy_supported
+        && mode != local::LaunchMode::SwitchOnly
+        && (selected_proxy_id.is_none() || (proxy_state.enabled && proxy_state.available))
+    {
+        let _ = client_proxies::save_launch_binding(
+            &server_id,
+            &server_name,
+            &selection.provider,
+            &selection.account,
+            &account_name,
+            &client_decl.id,
+            &client_decl.label,
+            proxy_state
+                .enabled
+                .then_some(selected_proxy_id.as_deref())
+                .flatten(),
+        );
+    }
     let restart = match mode {
         local::LaunchMode::SwitchAndRestart => running && !hot_switch,
         local::LaunchMode::SwitchOnly => client_decl.switch_only && running,
@@ -736,6 +758,7 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
         hot_switch,
         initial_running: running,
         proxy_id: selected_proxy_id,
+        proxy_explicit: selection.save_local_proxy,
         proxy: proxy_state,
         pending_backup: pending,
         cancel: local::CancellationToken::new(),
@@ -835,16 +858,19 @@ fn confirm(conn: &str, intent: &str, restart_confirmed: bool) -> Result<Value, S
         };
     }
     if op.proxy.supported && mode != local::LaunchMode::SwitchOnly {
-        let _ = client_proxies::save_launch_binding(
-            &op.server_id,
-            &op.server_name,
-            &op.provider,
-            &op.account,
-            &op.account_name,
-            &op.client.id,
-            &op.client.label,
-            op.proxy.enabled.then_some(op.proxy_id.as_deref()).flatten(),
-        );
+        let proxy_to_save = op.proxy.enabled.then_some(op.proxy_id.as_deref()).flatten();
+        if proxy_to_save.is_some() || op.proxy_explicit {
+            let _ = client_proxies::save_launch_binding(
+                &op.server_id,
+                &op.server_name,
+                &op.provider,
+                &op.account,
+                &op.account_name,
+                &op.client.id,
+                &op.client.label,
+                proxy_to_save,
+            );
+        }
     }
     let runner = op.clone();
     agent2api_server::spawn_task(async move {
@@ -960,6 +986,7 @@ async fn recovery_prepare(conn: &str, backup_id: String) -> Result<Value, String
         hot_switch: false,
         initial_running: running,
         proxy_id: None,
+        proxy_explicit: false,
         proxy: local::LaunchProxyState::disabled(),
         pending_backup: Some(id),
         cancel: local::CancellationToken::new(),

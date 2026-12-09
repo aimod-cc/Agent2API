@@ -225,13 +225,16 @@ export function TaskPluginsSection({
   const stream = usePluginStream(totalCount, JSON.stringify([effectiveStatus, activeSourceFilter, q]))
   const visibleRows = stream.slice(taskRows)
 
-  const patchPlugin = async (id: string, patch: { enabled?: boolean; notifyAllowed?: boolean }) => {
+  const patchPlugin = async (id: string, patch: { enabled?: boolean; notifyAllowed?: boolean; captchaAllowed?: boolean }) => {
     setBusyId(id)
     try {
       await request('PATCH', `/api/task-plugins/${encodeURIComponent(id)}`, patch)
       await refresh()
       if (patch.notifyAllowed !== undefined) {
         notify?.(patch.notifyAllowed ? t('已开启系统通知权限') : t('已关闭系统通知权限'), 'ok')
+      }
+      if (patch.captchaAllowed !== undefined) {
+        notify?.(patch.captchaAllowed ? t('已开启人机验证权限') : t('已关闭人机验证权限'), 'ok')
       }
     } catch (cause) {
       notify?.(cause instanceof Error ? cause.message : String(cause), 'err')
@@ -462,6 +465,11 @@ export function TaskPluginsSection({
                             {plugin.notifyAllowed ? t('系统通知（开启）') : t('系统通知（已关）')}
                           </Badge>
                         ) : null}
+                        {plugin.declaresCaptcha ? (
+                          <Badge variant={plugin.captchaAllowed !== false ? 'success' : 'warning'} shape='tag'>
+                            {plugin.captchaAllowed !== false ? t('人机验证（开启）') : t('人机验证（已关）')}
+                          </Badge>
+                        ) : null}
                       </div>
                     </CardContent>
                     <CardFooter className='justify-between bg-surface-2/60'>
@@ -630,6 +638,21 @@ export function TaskPluginsSection({
                     checked={inspecting.notifyAllowed}
                     disabled={busyId === inspecting.id}
                     onCheckedChange={allowed => void patchPlugin(inspecting.id, { notifyAllowed: allowed })}
+                  />
+                </div>
+              ) : null}
+              {inspecting.declaresCaptcha ? (
+                <div className='flex items-center justify-between gap-3 rounded-md border border-hairline bg-surface-2 p-3.5'>
+                  <div className='min-w-0'>
+                    <Label className='text-[13px] font-medium'>{t('允许弹出人机验证')}</Label>
+                    <p className='m-0 mt-0.5 text-[11.5px] text-muted-foreground'>
+                      {t('该插件声明了人机验证权限，默认开启；关闭后不会弹出任何验证窗口。')}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={inspecting.captchaAllowed !== false}
+                    disabled={busyId === inspecting.id}
+                    onCheckedChange={allowed => void patchPlugin(inspecting.id, { captchaAllowed: allowed })}
                   />
                 </div>
               ) : null}

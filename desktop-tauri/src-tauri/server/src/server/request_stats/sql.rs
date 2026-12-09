@@ -641,20 +641,15 @@ pub(super) fn select_filter_options(
 
 /// 模型筛选候选：`model` 与 `upstream_model` 两列非空值的并集。
 ///
-/// 与 [`FilterPlan`] 的模型条件同一口径（两个名字都该能筛到，理由见那边的
-/// 注释）：候选清单若只取 `model` 列，报表按上游真名聚合后，用户拿着真名
-/// 来明细里筛时下拉里没有那个选项 —— 正是「列表里有这一行、下拉里却没有
-/// 这个选项」的不一致（见 `stats_request_filters` 的说明）。非映射请求两个
-/// 名字相同，在并集里自然合成一项，计数按两列出现次数合计。
-///
-/// 不复用 [`select_distinct_ordered`]：那个函数按单列分组，这里是两列
-/// `UNION ALL` 后再分组，硬套会让列名参数变成两段 SQL 拼接，可读性反而差。
+/// 先各自沿 `idx_requests_model_ts` / `idx_requests_upstream_model_ts` 覆盖索引
+/// 流式分组计数，再合并少量去重后的模型名求总频次，避免在几十万行 `UNION ALL`
+/// 明细上建立大体积临时 B-tree。
 fn select_model_options(conn: &Connection, max: usize) -> rusqlite::Result<Vec<String>> {
     let sql = "SELECT name FROM (
-         SELECT model AS name FROM requests WHERE model <> ''
+         SELECT model AS name, COUNT(*) AS n FROM requests WHERE model <> '' GROUP BY model
          UNION ALL
-         SELECT upstream_model AS name FROM requests WHERE upstream_model <> ''
-       ) GROUP BY name ORDER BY COUNT(*) DESC, name ASC LIMIT ?1";
+         SELECT upstream_model AS name, COUNT(*) AS n FROM requests WHERE upstream_model <> '' GROUP BY upstream_model
+       ) GROUP BY name ORDER BY SUM(n) DESC, name ASC LIMIT ?1";
     let mut stmt = conn.prepare(sql)?;
     let mut rows = stmt.query(params![max as i64])?;
     let mut out = Vec::new();
@@ -690,7 +685,15 @@ fn select_distinct_ordered(
     Ok(out)
 }
 
-pub(super) fn source_filter_options(conn: &Connection, max: usize) -> rusqlite::Result<Value> {
+pub(super) struct RawSourceFilterOptions {
+    pub clients: Vec<(String, String)>,
+    pub keys: Vec<super::ApiKeyIdentity>,
+}
+
+pub(super) fn source_filter_options(
+    conn: &Connection,
+    max: usize,
+) -> rusqlite::Result<RawSourceFilterOptions> {
     let mut client_stmt = conn.prepare(
         "SELECT grouped.client, CASE WHEN json_valid(r.client_evidence) \
          THEN COALESCE(json_extract(r.client_evidence, '$.clientName'), '') ELSE '' END \
@@ -701,24 +704,28 @@ pub(super) fn source_filter_options(conn: &Connection, max: usize) -> rusqlite::
     let clients = client_stmt.query_map(params![max as i64], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    // 只有 `api_key_source = 'key'` 才会展示 api_key_name；其余来源（空值 / local_direct / env / none）
+    // 固定按来源映射中文标签，直接跳过子查询。并且子查询按 (api_key_source, api_key_id, ts DESC, row_id DESC)
+    // 只取最新 1 条，避免带 `api_key_name <> ''` 在无名称分组上把几十万行全量回表扫穿。
     let mut stmt = conn.prepare(
         "SELECT api_key_id, api_key_source, \
-         (SELECT r.api_key_name FROM requests r WHERE r.api_key_id = requests.api_key_id \
-          AND r.api_key_source = requests.api_key_source AND r.api_key_name <> '' ORDER BY r.ts DESC, r.row_id DESC LIMIT 1) \
+         CASE WHEN api_key_source = 'key' AND api_key_id <> '' THEN \
+           (SELECT r.api_key_name FROM requests r \
+            WHERE r.api_key_source = requests.api_key_source \
+              AND r.api_key_id = requests.api_key_id \
+            ORDER BY r.ts DESC, r.row_id DESC LIMIT 1) \
+         ELSE '' END \
          FROM requests GROUP BY api_key_source, api_key_id \
          ORDER BY COUNT(*) DESC, api_key_source, api_key_id LIMIT ?1",
     )?;
     let keys = stmt.query_map(params![max as i64], |row| {
-        let identity = super::ApiKeyIdentity {
-            id: row.get(0)?, source: row.get(1)?, name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-        };
-        Ok(serde_json::json!({ "value": identity.filter_value(), "label": super::source_report::key_label(&identity) }))
+        Ok(super::ApiKeyIdentity {
+            id: row.get(0)?,
+            source: row.get(1)?,
+            name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        })
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut clients: Vec<Value> = clients.into_iter().filter(|(client, _)| !client.is_empty()).map(|(client, label)| serde_json::json!({
-        "value": client, "label": if label.is_empty() { super::source_report::client_label(&client).to_string() } else { label },
-    })).collect();
-    clients.push(serde_json::json!({ "value": "", "label": "未记录客户端" }));
-    Ok(serde_json::json!({ "clients": clients, "apiKeys": keys }))
+    Ok(RawSourceFilterOptions { clients, keys })
 }
 
 /// 最早 / 最晚的明细时间戳（空表为 `None`）—— `stats()` 的 `firstTs` / `lastTs`。

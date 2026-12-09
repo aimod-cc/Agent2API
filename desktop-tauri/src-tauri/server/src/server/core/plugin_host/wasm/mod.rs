@@ -43,6 +43,7 @@ pub(crate) mod managed_policy;
 pub(crate) mod managed_task;
 pub(crate) mod manifest;
 pub(crate) mod native;
+pub(crate) mod origin_policy;
 mod progress;
 mod protocol;
 mod qoder_umid;
@@ -129,7 +130,10 @@ pub(crate) fn contract() -> serde_json::Value {
             "categoryGrantsPermissions": false, "accountScope": "current_provider_current_account" },
         "desktopLaunch": desktop_launch::contract(),
         "antigravityAcp": antigravity_acp::contract(),
-        "nativeHelpers": "explicit_grant_pinned_package", "network": "https_exact_origins_no_redirects",
+        "nativeHelpers": "explicit_grant_pinned_package",
+        "network": "https_origins_and_single_label_subdomains_no_redirects",
+        "networkOriginRules": { "exact": "https://host[:port]", "wildcardSubdomain": "https://*.<registrable-domain>",
+            "singleLabelOnly": true, "defaultPortOnly": true, "redirects": false, "directPrivateIpBlocked": true },
         "accountOrigin": { "capability": account_origin::CAPABILITY, "method": "http.open_account",
             "authorization": "current_installed_runtime_current_account_routes", "source": "current_account_secret",
             "proxySupported": true },
@@ -167,6 +171,17 @@ pub(crate) fn claim_verification_providers() -> Vec<String> {
         .into_iter()
         .map(|info| info.id.as_str().to_string())
         .filter(|id| has_capability(id, verification::CLAIM_CAPABILITY))
+        .collect();
+    providers.sort();
+    providers.dedup();
+    providers
+}
+
+pub(crate) fn account_verification_providers() -> Vec<String> {
+    let mut providers: Vec<String> = super::runtime::provider_infos()
+        .into_iter()
+        .map(|info| info.id.as_str().to_string())
+        .filter(|id| has_capability(id, verification::CAPABILITY))
         .collect();
     providers.sort();
     providers.dedup();
