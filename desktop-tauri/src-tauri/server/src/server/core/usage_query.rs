@@ -248,23 +248,33 @@ async fn query_usage_inner(
             if !diagnostics::retry_fits(std::time::Duration::ZERO) {
                 return Err(UsageFailure::Request(error.message, error.code, error.status_code));
             }
-            if let Err(refresh_error) = adapter.refresh_access_token(store, id).await {
-                // 刷新失败时**原始错误不能丢**：401 的两种含义（token 临期 /
-                // 登录态已被上游作废）在界面上是两件不同的事，只留刷新接口那句
-                // 上游术语（小浣熊是 `authorization_verify_error`）用户既看不懂、
-                // 也不知道该做什么。两句都给出，并明确「重新登录」这条出路
-                // ——这里能走到刷新，说明这家有续期能力，凭证失效的解法就是换一份。
-                if recovery::requires_action(refresh_error.code.as_deref()) {
-                    return Err(UsageFailure::Request(refresh_error.message, refresh_error.code, refresh_error.status_code));
+            let refresh_before = store.credential_stamp(id);
+            match adapter.refresh_access_token(store, id).await {
+                Ok(_) => crate::server::core::credential_maintenance::note_refresh_success(store, id),
+                Err(refresh_error) => {
+                    crate::server::core::credential_maintenance::note_refresh_failure(
+                        store,
+                        id,
+                        refresh_before,
+                        &refresh_error,
+                    );
+                    // 刷新失败时**原始错误不能丢**：401 的两种含义（token 临期 /
+                    // 登录态已被上游作废）在界面上是两件不同的事，只留刷新接口那句
+                    // 上游术语（小浣熊是 `authorization_verify_error`）用户既看不懂、
+                    // 也不知道该做什么。两句都给出，并明确「重新登录」这条出路
+                    // ——这里能走到刷新，说明这家有续期能力，凭证失效的解法就是换一份。
+                    if recovery::requires_action(refresh_error.code.as_deref()) {
+                        return Err(UsageFailure::Request(refresh_error.message, refresh_error.code, refresh_error.status_code));
+                    }
+                    return Err(UsageFailure::Request(
+                        format!(
+                            "{}；自动续期也失败：{}（登录态可能已被上游作废，请重新登录或重新导入该账号的凭证）",
+                            error.message, refresh_error.message
+                        ),
+                        refresh_error.code.or(error.code),
+                        refresh_error.status_code,
+                    ));
                 }
-                return Err(UsageFailure::Request(
-                    format!(
-                        "{}；自动续期也失败：{}（登录态可能已被上游作废，请重新登录或重新导入该账号的凭证）",
-                        error.message, refresh_error.message
-                    ),
-                    refresh_error.code.or(error.code),
-                    refresh_error.status_code,
-                ));
             }
             adapter
                 .query_usage(store, id)

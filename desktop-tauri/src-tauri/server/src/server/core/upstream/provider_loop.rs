@@ -1655,6 +1655,9 @@ async fn attempt_queue(
                                 "token 被上游拒绝（401），尝试刷新后重试一次（账号 {account_id}）"
                             ),
                         );
+                        let refresh_before = crate::server::core::blocking::in_place(|| {
+                            service.store.credential_stamp(&account_id)
+                        });
                         let refresh = adapter.refresh_access_token(&service.store, &account_id);
                         let refresh_result = if let Some(cancel) = ctx.telemetry.cancel_token() {
                             tokio::select! {
@@ -1665,6 +1668,12 @@ async fn attempt_queue(
                         } else { refresh.await };
                         if refresh_result.is_ok()
                         {
+                            crate::server::core::blocking::in_place(|| {
+                                crate::server::core::credential_maintenance::note_refresh_success(
+                                    &service.store,
+                                    &account_id,
+                                );
+                            });
                             if ctx.telemetry.replay_guard().blocked() {
                                 ctx.telemetry.finish_last_attempt(Some(i64::from(failure.error.status_code)), Some(&failure.error.message));
                                 return Err(failure.error);
@@ -1684,7 +1693,15 @@ async fn attempt_queue(
                                 last_error = Some(failure.error);
                                 continue;
                             }
-                        } else {
+                        } else if let Err(refresh_error) = &refresh_result {
+                            let marked = crate::server::core::blocking::in_place(|| {
+                                crate::server::core::credential_maintenance::note_refresh_failure(
+                                    &service.store,
+                                    &account_id,
+                                    refresh_before,
+                                    refresh_error,
+                                )
+                            });
                             // 刷新**失败**：这是「401 了、也试过续期、但没救回来」的
                             // 唯一解释点。以前这里什么都不写，用户只看到一条 401，
                             // 无从判断到底是「没续期」还是「续期也失败」——
@@ -1693,10 +1710,16 @@ async fn attempt_queue(
                             // 频率低、信息价值高，不会像每请求路径那样刷屏。
                             logging::log(
                                 "[Upstream]",
-                                &format!(
-                                    "账号 {account_id} 的凭证续期失败，本次 401 无法通过重试恢复\
-                                     （请检查该账号的 refreshToken 是否仍有效）"
-                                ),
+                                &if marked {
+                                    format!(
+                                        "账号 {account_id} 的凭证续期失败（已标记为需要重新登录），本次 401 无法通过重试恢复"
+                                    )
+                                } else {
+                                    format!(
+                                        "账号 {account_id} 的凭证续期失败，本次 401 无法通过重试恢复\
+                                         （请检查该账号的 refreshToken 是否仍有效）"
+                                    )
+                                },
                             );
                         }
                     }

@@ -103,13 +103,81 @@ pub fn maintenance_lead_ms() -> i64 {
 /// `expiresAt` 或 `updatedAt` **任一**推进都算成功：有些家刷新后只换 token
 /// 不延长有效期（反过来也有），单看一个字段会误判。账号读不到时放行 ——
 /// 那是「记录不存在」的问题，由刷新本身报错，不该在这里编一个。
+/// 判断一次凭证刷新失败是否明确代表「登录授权 / 刷新令牌已失效，必须重新登录」。
+///
+/// 只认明确归类的凭证失效业务码，不把网络超时、代理不可达、上游 5xx / 429、
+/// 官方账号待验证（403）或偶发抖动（如 WorkBuddy 12153）误判成永久失效。
+pub(crate) fn is_relogin_refresh_error(error: &GatewayError) -> bool {
+    matches!(
+        error.code.as_deref(),
+        Some(
+            "refresh_token_expired"
+                | "antigravity_credentials"
+                | "antigravity_scope_relogin"
+                | "codex_relogin_required"
+                | "raccoon_relogin"
+                | "qoder_auth_expired"
+                | "qwenwork_auth_expired"
+                | "atomcode_refresh_expired"
+                | "trae_session_expired"
+                | "trae_device_rejected"
+                | "cline_desktop_relogin_required"
+                | "codearts_refresh_token_missing"
+                | "quwork_model_expired"
+                | "kiro_auth"
+        )
+    )
+}
+
+/// 续期明确因登录凭证失效失败时，若期间凭证未被重新登录覆盖，则自动打上
+/// 「需要重新登录」标记，让界面同步展示失效态并停止后台每轮重复报错。
+/// 返回本次是否新打上了标记。
+pub(crate) fn note_refresh_failure(
+    store: &AccountStore,
+    id: &str,
+    before: Option<(f64, f64)>,
+    error: &GatewayError,
+) -> bool {
+    if id.is_empty() || !is_relogin_refresh_error(error) || store.needs_relogin(id) {
+        return false;
+    }
+    // 刷新耗时期间若用户已重新登录写入新凭证，绝不把旧请求的失败写回新凭证。
+    if before.is_some() && store.credential_stamp(id) != before {
+        return false;
+    }
+    let reason = crate::server::core::maintenance::types::safe_message(&error.message);
+    let reason = if reason.trim().is_empty() {
+        "登录凭证已失效或过期，请重新登录"
+    } else {
+        reason.as_str()
+    };
+    store.set_needs_relogin(id, Some(reason))
+}
+
+/// 续期成功后清理残留的失效计数与「需要重新登录」标记。
+pub(crate) fn note_refresh_success(store: &AccountStore, id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    store.clear_refresh_token_invalid(id);
+    if store.needs_relogin(id) {
+        store.set_needs_relogin(id, None);
+    }
+}
+
 pub async fn refresh_checked(
     store: &AccountStore,
     adapter: &dyn ProviderAdapter,
     id: &str,
 ) -> Result<String, GatewayError> {
     let before = store.credential_stamp(id);
-    let token = adapter.refresh_access_token(store, id).await?;
+    let token = match adapter.refresh_access_token(store, id).await {
+        Ok(token) => token,
+        Err(error) => {
+            note_refresh_failure(store, id, before, &error);
+            return Err(error);
+        }
+    };
     let after = store.credential_stamp(id);
     if let (Some((expires_before, updated_before)), Some((expires_after, updated_after))) =
         (before, after)
@@ -123,6 +191,7 @@ pub async fn refresh_checked(
             ));
         }
     }
+    note_refresh_success(store, id);
     Ok(token)
 }
 
@@ -197,6 +266,7 @@ pub async fn refresh_accounts(store: &AccountStore, selected: Option<&[String]>,
             continue;
         }
         if !forced.iter().any(|account_id| account_id == &id) {
+            let check_before = store.credential_stamp(&id);
             match adapter
                 .check_credentials_expiring_within(store, &id, min_lead_ms)
                 .await
@@ -207,13 +277,18 @@ pub async fn refresh_accounts(store: &AccountStore, selected: Option<&[String]>,
                     continue;
                 }
                 Err(error) => {
-                    slots[index] = Some(json!({
+                    let marked_relogin = note_refresh_failure(store, &id, check_before, &error);
+                    let mut row = json!({
                         "id": id,
                         "provider": provider,
                         "status": STATUS_FAILED,
                         "message": crate::server::core::maintenance::types::safe_message(&error.message),
                         "code": error.code,
-                    }));
+                    });
+                    if marked_relogin {
+                        row["needsRelogin"] = json!(true);
+                    }
+                    slots[index] = Some(row);
                     continue;
                 }
             }
@@ -246,7 +321,9 @@ pub async fn refresh_accounts(store: &AccountStore, selected: Option<&[String]>,
         // 不会中断循环（见模块头的失败隔离）。
         let started = std::time::Instant::now();
         let credential_stamp = store.credential_stamp(&id);
+        let was_relogin = store.needs_relogin(&id);
         let result = refresh_checked(store, adapter.as_ref(), &id).await.map(|_| ());
+        let marked_relogin = result.is_err() && !was_relogin && store.needs_relogin(&id);
         let mut row = match &result {
             Ok(_) => json!({
                 "id": id,
@@ -260,9 +337,17 @@ pub async fn refresh_accounts(store: &AccountStore, selected: Option<&[String]>,
                 "message": crate::server::core::maintenance::types::safe_message(&error.message),
             }),
         };
+        if marked_relogin {
+            row["needsRelogin"] = json!(true);
+        }
         row["durationMs"] = json!(started.elapsed().as_millis().min(i64::MAX as u128) as i64);
         let message = if result.is_ok() {
             format!("✅ 已自动刷新账号 {id} 的凭证")
+        } else if marked_relogin {
+            format!(
+                "❌ 账号 {id} 凭证自动刷新失败: {}（已标记为需要重新登录）",
+                row["message"].as_str().unwrap_or_default()
+            )
         } else {
             format!("❌ 账号 {id} 凭证自动刷新失败: {}", row["message"].as_str().unwrap_or_default())
         };
@@ -280,6 +365,7 @@ pub async fn refresh_accounts(store: &AccountStore, selected: Option<&[String]>,
                 "providerLabel": crate::server::core::providers::label_of(&provider),
                 "outcome": row["status"],
                 "code": result.as_ref().err().and_then(|error| error.code.as_deref()),
+                "needsRelogin": marked_relogin,
                 "credentialStamp": credential_stamp,
                 "durationMs": row["durationMs"],
             })),
@@ -358,5 +444,95 @@ pub fn note_manual_run() {
         interval,
     ) {
         logging::verbose("[Accounts]", &format!("凭证维护排期顺延失败：{error}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::db::Db;
+    use tempfile::TempDir;
+
+    fn seed_antigravity_account(db: &Db, id: &str, updated_at: i64) {
+        let data = json!({
+            "id": id,
+            "provider": "antigravity",
+            "name": "test@gmail.com",
+            "email": "test@gmail.com",
+            "userId": "test@gmail.com",
+            "refreshToken": "1//old-refresh",
+            "expiresAt": 1_700_000_000_000_i64,
+            "updatedAt": updated_at,
+            "enabled": true,
+            "priority": 1
+        });
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO accounts(id, provider, priority, enabled, added_at, data)
+                 VALUES(?1, 'antigravity', 1, 1, 1, ?2)",
+                rusqlite::params![id, data.to_string()],
+            )
+        })
+        .expect("db open")
+        .expect("insert account");
+    }
+
+    #[test]
+    fn marks_relogin_only_for_definite_credential_failures_and_guards_concurrent_relogin() {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Db::open(&dir.path().join("agent2api.db")).expect("temp db");
+        let id = "antigravity-test-1";
+        seed_antigravity_account(&db, id, 1_700_000_001_000);
+        let store = AccountStore::with_db(Some(db));
+
+        let before = store.credential_stamp(id);
+        let transient = GatewayError::with_status(504, "官方 Antigravity CLI 超时")
+            .with_code("antigravity_transient");
+        assert!(!note_refresh_failure(&store, id, before, &transient));
+        assert!(!store.needs_relogin(id));
+
+        let verification = GatewayError::with_status(403, "Antigravity 要求完成官方账号验证")
+            .with_code("antigravity_verification_required");
+        assert!(!note_refresh_failure(&store, id, before, &verification));
+        assert!(!store.needs_relogin(id));
+
+        let stale_before = Some((1_700_000_000_000.0, 1_699_999_999_000.0));
+        let revoked = GatewayError::with_status(401, "Antigravity 登录凭证已失效或过期，请重新登录授权")
+            .with_code("antigravity_credentials");
+        assert!(!note_refresh_failure(&store, id, stale_before, &revoked));
+        assert!(!store.needs_relogin(id));
+
+        assert!(note_refresh_failure(&store, id, before, &revoked));
+        assert!(store.needs_relogin(id));
+        let public = store
+            .routing_snapshot()
+            .public_by_id
+            .get(id)
+            .cloned()
+            .expect("public account in routing snapshot");
+        assert_eq!(public["needsRelogin"], json!(true));
+        assert_eq!(
+            public["needsReloginReason"],
+            json!("Antigravity 登录凭证已失效或过期，请重新登录授权")
+        );
+
+        let long_lived_feature = json!({ "long_lived": true, "expiry": [""] });
+        let (_, soon_relogin, long_lived_relogin) =
+            crate::server::core::accounts_list::expiry_flags(&public, &long_lived_feature, 1_700_000_000_000);
+        assert!(!soon_relogin);
+        assert!(!long_lived_relogin);
+
+        note_refresh_success(&store, id);
+        assert!(!store.needs_relogin(id));
+        let recovered_public = store
+            .routing_snapshot()
+            .public_by_id
+            .get(id)
+            .cloned()
+            .expect("recovered public account");
+        assert_eq!(recovered_public["needsRelogin"], json!(false));
+        let (_, _, long_lived_recovered) =
+            crate::server::core::accounts_list::expiry_flags(&recovered_public, &long_lived_feature, 1_700_000_000_000);
+        assert!(long_lived_recovered);
     }
 }

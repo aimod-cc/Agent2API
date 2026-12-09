@@ -174,6 +174,11 @@ export function AccountDetailSheet({
       }
       void store.refresh(true)
     } catch (err) {
+      if (key === 'refresh') {
+        const fresh = await fetchAccount(account.id).catch(() => null)
+        if (fresh) setAccount(fresh)
+        void store.refresh(true)
+      }
       store.toast(err instanceof Error ? err.message : '操作失败', 'danger')
     } finally {
       setBusyAction('')
@@ -676,10 +681,15 @@ export function AccountDetailSheet({
           icon='history'
           title='刷新令牌到期'
           trailing={
-            <span className='fc-mono' style={{ fontSize: 12 }}>
-              {account.refreshTokenLongLived
-                ? '长期有效'
-                : formatDateTime(account.refreshTokenExpiresAt || account.refreshExpiresAt)}
+            <span
+              className='fc-mono'
+              style={{ fontSize: 12, color: account.needsRelogin ? 'var(--fc-danger)' : undefined }}
+            >
+              {account.needsRelogin
+                ? t('已失效')
+                : account.refreshTokenLongLived
+                  ? t('长期有效')
+                  : formatDateTime(account.refreshTokenExpiresAt || account.refreshExpiresAt)}
             </span>
           }
         />

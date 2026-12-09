@@ -96,6 +96,7 @@ impl AccountStore {
             None => {
                 record.remove("needsRelogin");
                 record.remove("needsReloginReason");
+                record.remove("refreshTokenInvalidStreak");
             }
         }
         record.set_updated_at(logging::now_ms());

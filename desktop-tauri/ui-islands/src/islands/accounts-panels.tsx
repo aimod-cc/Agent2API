@@ -499,6 +499,13 @@ export function LimitsCell({ account, onClear }: {
  * 时刻，但上游随时可能作废）。判据是能力表的 `longLived` 位，不是「字段为空」。
  */
 export function ExpiryCell({ account }: { account: AccountRecord }) {
+  if (account.needsRelogin) {
+    return (
+      <Badge variant='destructive' shape='tag' title={accountReloginText(account)}>
+        {t('已失效')}
+      </Badge>
+    )
+  }
   const features = providerFeatures(providerOf(account))
   const expiresAt = features.edition ? expiryMillis(account.expiresAt) : tokenExpiryOf(account)
   const rows = credentialExpiryRowsOf(account, expiresAt)

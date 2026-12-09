@@ -1454,6 +1454,9 @@ async function runAccountAction(action, id) {
       toast(wbI18n.t('账号已删除'));
     }
   } catch (error) {
+    if (action === 'refresh') {
+      await refresh().catch(() => {});
+    }
     const message = typeof window.wbAccountsView?.refreshFailureMessage === 'function'
       ? window.wbAccountsView.refreshFailureMessage(error.message) : wbI18n.t(error.message);
     toast(wbI18n.t('操作失败：{message}', { message }), 'err');
