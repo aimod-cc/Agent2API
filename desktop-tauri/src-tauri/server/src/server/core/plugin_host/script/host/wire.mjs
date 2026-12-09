@@ -70,15 +70,19 @@ export function cancel(id) {
 export function cancelAll() { for (const id of calls.keys()) cancel(id) }
 
 export async function listen(handler) {
-  let remainder = Buffer.alloc(0)
+  let parts = []
+  let length = 0
   for await (const bytes of process.stdin) {
-    remainder = Buffer.concat([remainder, bytes])
+    let start = 0
     for (;;) {
-      const end = remainder.indexOf(10)
+      const end = bytes.indexOf(10, start)
       if (end < 0) break
-      if (end + 1 > MAX_LINE) throw new Error("Plugin input exceeded its limit")
-      const line = remainder.subarray(0, end)
-      remainder = remainder.subarray(end + 1)
+      if (length + end - start + 1 > MAX_LINE) throw new Error("Plugin input exceeded its limit")
+      const tail = bytes.subarray(start, end)
+      const line = parts.length ? Buffer.concat([...parts, tail], length + tail.length) : tail
+      parts = []
+      length = 0
+      start = end + 1
       if (!line.length) continue
       const frame = JSON.parse(line.toString("utf8"))
       if (!frame.method) {
@@ -104,7 +108,12 @@ export async function listen(handler) {
       }
       void handler(frame).catch(() => {})
     }
-    if (remainder.byteLength >= MAX_LINE) throw new Error("Plugin input exceeded its limit")
+    if (start < bytes.length) {
+      const tail = bytes.subarray(start)
+      parts.push(tail)
+      length += tail.length
+    }
+    if (length >= MAX_LINE) throw new Error("Plugin input exceeded its limit")
   }
   cancelAll()
   for (const item of pending.values()) { clearTimeout(item.timer); item.reject(new Error("Host disconnected")) }
