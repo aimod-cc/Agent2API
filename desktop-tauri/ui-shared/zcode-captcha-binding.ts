@@ -3,6 +3,7 @@ export type ZcodeCaptchaBinding = { provider: ZcodeCaptchaProvider; accountId: s
 export type ZcodeCaptchaConfig = {
   enabled?: boolean
   engine?: string
+  protocol?: 'v2' | 'v3'
   provider?: string
   accountId?: string
   configId?: string

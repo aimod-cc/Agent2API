@@ -775,10 +775,17 @@ export function DynamicProviderBlock({
       // URL / 裸 code 只在输入框与这次受保护 POST 中存在，不 trim、解析或伪造 URL。
       const reply = objectOf(await bridge.submitLoginCallback(flow.state, raw))
       if (!isCurrent()) return
-      if (reply?.success === false || reply?.ok === false || reply?.error) throw new Error()
+      if (reply?.success === false || reply?.ok === false || reply?.error) {
+        const message = typeof reply?.error === 'string'
+          ? reply.error
+          : textOf(objectOf(reply?.error)?.message)
+        throw new Error(message || '')
+      }
       if (reply?.retryable === true) {
         clearCallback()
-        setCallbackError(loginText(reply.hint) || t('回调未被接受，请重新复制本次登录的完整回调地址'))
+        setCallbackError(loginText(reply.hint) || (callbackType === 'code'
+          ? t('授权码未被接受，请重新复制页面显示的授权码')
+          : t('回调未被接受，请重新复制本次登录的完整回调地址')))
         return
       }
       const nextUrl = textOf(reply?.nextUrl)
@@ -791,10 +798,17 @@ export function DynamicProviderBlock({
         return
       }
       clearCallback()
-      setCallbackNotice(t('回调已提交，仍需等待网关确认账号登录完成。'))
+      setCallbackNotice(callbackType === 'code'
+        ? t('授权码已提交，仍需等待网关确认账号登录完成。')
+        : t('回调已提交，仍需等待网关确认账号登录完成。'))
       // accepted / Pending / accountId 都不触发 finish；终态只由现有 start/wait 链收尾。
-    } catch {
-      if (isCurrent()) setCallbackError(t('授权回调提交失败；请检查输入并重试，登录仍在等待。'))
+    } catch (failure) {
+      if (isCurrent()) {
+        const detail = loginText(describeError(failure))
+        setCallbackError(detail || (callbackType === 'code'
+          ? t('授权码提交失败；请检查输入并重试，登录仍在等待。')
+          : t('授权回调提交失败；请检查输入并重试，登录仍在等待。')))
+      }
     } finally {
       if (isCurrent()) {
         callbackRequest.current = false
@@ -976,7 +990,8 @@ export function DynamicProviderBlock({
             setCallbackNotice('')
           }} />
         <Button variant='outline' className='self-start' disabled={!hasCallback || callbackBusy}
-          onClick={() => void sendCallback()}>{callbackBusy ? <Spinner /> : null}{t('提交授权回调')}</Button>
+          onClick={() => void sendCallback()}>{callbackBusy ? <Spinner /> : null}{callbackType === 'code'
+            ? t('提交授权码') : t('提交授权回调')}</Button>
         {callbackNotice ? <p role='status'>{callbackNotice}</p> : null}
       </div> : null}
       {callbackError ? <Alert variant='destructive'><AlertDescription>{callbackError}</AlertDescription></Alert> : null}

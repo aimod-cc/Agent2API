@@ -61,7 +61,16 @@ impl LoginProfile {
         {
             builder.incognito(true)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        {
+            let builder = builder.data_directory(self.path.clone());
+            if !crate::graphics::hardware_acceleration_active() {
+                builder.additional_browser_args(&crate::graphics::windows_browser_args(false))
+            } else {
+                builder
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
             builder.data_directory(self.path.clone())
         }

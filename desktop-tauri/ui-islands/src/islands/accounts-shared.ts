@@ -545,9 +545,15 @@ export type SharedWindow = {
       id: string; name?: string; protocol?: string; baseUrl?: string
       /** 客户端形态伪装（'' / 'opencode'）：账号设置弹窗的「提供商」段读它做初值 */
       clientEmulation?: string
+      headers?: Record<string, string>
+      extraBody?: Record<string, unknown>
+      extraBodyMode?: 'default' | 'override' | string
     } | null | undefined>
     update?: (patch: {
       id: string; name: string; protocol: string; baseUrl: string; clientEmulation?: string
+      headers?: Record<string, string>
+      extraBody?: Record<string, unknown>
+      extraBodyMode?: 'default' | 'override'
     }) => Promise<unknown>
     remove?: (id: string) => Promise<boolean>
   }

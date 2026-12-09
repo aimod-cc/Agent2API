@@ -9,6 +9,8 @@ import {
 import { t } from '../i18n'
 import { shared } from './accounts-shared'
 import { previewCustomEndpointUrl } from './models-custom-source'
+import { CustomProviderPayloadFields } from './custom-provider-advanced-fields'
+import type { CustomHeaderRow, ExtraBodyMode } from '../../../ui-shared/custom-provider-payload'
 
 export type ProviderSettings = {
   id: string
@@ -16,6 +18,9 @@ export type ProviderSettings = {
   protocol?: string
   baseUrl?: string
   clientEmulation?: string
+  headers?: Record<string, string>
+  extraBody?: Record<string, unknown>
+  extraBodyMode?: ExtraBodyMode | string
 }
 
 export function AccountSettingsIcon({ name, size = 16 }: { name: string; size?: number }) {
@@ -129,7 +134,9 @@ export function CustomCredentialFields({ hasApiKey, noAuth, value, onValue, onTo
 const MAX_PROVIDER_NAME_CHARS = 64
 
 export function ProviderSection({ provider, name, protocol, baseUrl, accountBaseUrl, count, emulation,
-  onName, onProtocol, onBaseUrl, onEmulation, onRemove, onModels, onClearAccountBaseUrl, disabled }: {
+  headers, extraBodyText, extraBodyMode,
+  onName, onProtocol, onBaseUrl, onEmulation, onHeaders, onExtraBodyText, onExtraBodyMode,
+  onRemove, onModels, onClearAccountBaseUrl, disabled }: {
   provider: ProviderSettings
   name: string
   protocol: string
@@ -138,16 +145,25 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
   accountBaseUrl: string
   count: number
   emulation: string
+  headers: CustomHeaderRow[]
+  extraBodyText: string
+  extraBodyMode: ExtraBodyMode
   onName: (next: string) => void
   onProtocol: (next: string) => void
   onBaseUrl: (next: string) => void
   onEmulation: (next: string) => void
+  onHeaders: (next: CustomHeaderRow[]) => void
+  onExtraBodyText: (next: string) => void
+  onExtraBodyMode: (next: ExtraBodyMode) => void
   onRemove: () => void
   onModels: () => void
   onClearAccountBaseUrl: () => void
   disabled: boolean
 }) {
-  const [advanced, setAdvanced] = React.useState(emulation === 'opencode')
+  const hasAdvancedConfig = emulation === 'opencode'
+    || headers.some(row => row.key.trim() || row.value.trim())
+    || Boolean(extraBodyText.trim())
+  const [advanced, setAdvanced] = React.useState(hasAdvancedConfig)
   const protocols = shared().wbProviders?.PROTOCOL_OPTIONS || [
     { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
     { value: 'responses', label: 'OpenAI - Responses' },
@@ -235,10 +251,21 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
     <Collapsible open={advanced} onOpenChange={setAdvanced} className='acct-dlg-advanced'>
       <CollapsibleTrigger disabled={disabled} className='acct-dlg-advanced-trigger'>
         <AccountSettingsIcon name='sliders' /><span>{t('高级兼容')}</span>
-        <small>{emulation === 'opencode' ? t('已开启') : t('默认关闭')}</small>
+        <small>{hasAdvancedConfig ? t('已配置') : t('默认关闭')}</small>
         <AccountSettingsIcon name='caretRight' size={13} />
       </CollapsibleTrigger>
       <CollapsibleContent className='acct-dlg-advanced-content'>
+        <CustomProviderPayloadFields
+          idPrefix='account-provider'
+          headers={headers}
+          onHeadersChange={onHeaders}
+          extraBodyText={extraBodyText}
+          onExtraBodyTextChange={onExtraBodyText}
+          extraBodyMode={extraBodyMode}
+          onExtraBodyModeChange={onExtraBodyMode}
+          disabled={disabled}
+        />
+        <div className='acct-dlg-advanced-divider' />
         <Field className='acct-dlg-toggle-field'>
           <div><FieldLabel htmlFor='account-provider-emulation'>{t('模拟 OpenCode 官方客户端')}</FieldLabel>
             <FieldDescription>{t('仅用于 OpenCode Zen 这类上游，普通提供商请保持关闭。')}</FieldDescription>

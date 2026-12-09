@@ -80,9 +80,9 @@ pub const CLIENTS: &[ClientDef] = &[
     ClientDef {
         id: "zcode", name: "ZCode", vendor: "Z.ai", hue: 265, letter: "ZC",
         icon: "zcode.png", icon_full: true, format: ConfigFormat::Json, binaries: &["zcode"],
-        behavior: "providers", protocols: &["openai_chat", "responses", "anthropic"], writable: true, gateway: true,
+        behavior: "providers", protocols: &["openai_chat", "responses", "anthropic", "gemini"], writable: true, gateway: true,
         models: true, effort: false, default_model: false, toggle: true, env_key: false,
-        needs_restart: true, note: "提供商及模型可并存；本页不把提供商排序当作会话默认模型。",
+        needs_restart: true, note: "提供商及模型可并存；Gemini 协议需要 ZCode 4.2.0+，本页不把提供商排序当作会话默认模型。",
         docs: "https://zcode.ai/",
     },
     ClientDef {

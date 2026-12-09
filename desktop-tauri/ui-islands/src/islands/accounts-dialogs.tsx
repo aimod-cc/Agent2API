@@ -33,7 +33,7 @@ export function AccountsDialogs() {
             </DialogContent>
           </Dialog>
         ) : store.dialog.kind === 'group' ? (
-          <GroupSettingsDialog key={store.dialog.provider} provider={store.dialog.provider} onClose={closeDialog} />
+          <GroupSettingsDialog key={store.dialog.provider} provider={store.dialog.provider} allowBatch onClose={closeDialog} />
         ) : (
           <BatchDialog key={store.dialog.ids.join(',')} ids={store.dialog.ids} action={store.dialog.action}
             onClose={closeDialog} />

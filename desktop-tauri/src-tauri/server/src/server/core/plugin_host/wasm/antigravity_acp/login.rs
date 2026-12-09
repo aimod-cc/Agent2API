@@ -191,7 +191,10 @@ pub(super) async fn start(
                         if let Ok(mut g) = tail.lock() {
                             g.push_str(&chunk);
                             if g.len() > 8192 {
-                                let drop_n = g.len() - 8192;
+                                let mut drop_n = g.len() - 8192;
+                                while drop_n < g.len() && !g.is_char_boundary(drop_n) {
+                                    drop_n += 1;
+                                }
                                 g.drain(..drop_n);
                             }
                         }
@@ -343,39 +346,57 @@ pub(super) async fn callback(
     }
 
     let outcome = async {
-        let mut live = session.child.lock().await.take().ok_or_else(|| {
+        let LiveLoginChild {
+            mut child,
+            mut stdin,
+            guard,
+            output_tail,
+        } = session.child.lock().await.take().ok_or_else(|| {
             proto::WireError::with_code("该次 Antigravity 登录已提交或已结束，请重新发起", "antigravity_oauth_failed")
         })?;
         let line = format!("{code}\n");
-        live.stdin.write_all(line.as_bytes()).await.map_err(|_| {
+        stdin.write_all(line.as_bytes()).await.map_err(|_| {
             proto::WireError::with_code("官方 agy 登录进程已退出，请重新发起登录", "antigravity_oauth_failed")
         })?;
-        let _ = live.stdin.shutdown().await;
+        let _ = stdin.flush().await;
+        // Tokio 的 ChildStdin::shutdown 是空操作，必须显式 drop 关闭管道以向 agy 发送 EOF。
+        drop(stdin);
 
         let status = tokio::select! {
             biased;
             _ = context.shared.cancel.cancelled() => {
-                if let Some(g) = &live.guard { g.kill(); }
+                if let Some(g) = &guard { g.kill(); }
                 return Err(proto::WireError::with_code("Antigravity 登录已取消", "aborted"));
             }
-            res = tokio::time::timeout(EXCHANGE_TIMEOUT, live.child.wait()) => match res {
+            res = tokio::time::timeout(EXCHANGE_TIMEOUT, child.wait()) => match res {
                 Ok(Ok(s)) => s,
                 Ok(Err(_)) => return Err(proto::WireError::with_code("官方 agy 换取凭据异常中断", "antigravity_oauth_failed")),
                 Err(_) => {
-                    if let Some(g) = &live.guard { g.kill(); }
+                    if let Some(g) = &guard { g.kill(); }
                     return Err(proto::WireError::with_code("官方 agy 换取凭据超时，请检查代理或网络后重试", "timeout"));
                 }
             }
         };
-        if let Some(g) = &live.guard {
+        if let Some(g) = &guard {
             g.kill();
         }
         if !status.success() {
-            let tail = live.output_tail.lock().map(|s| s.clone()).unwrap_or_default();
-            return Err(if tail.to_ascii_lowercase().contains("invalid_grant") {
+            let tail = output_tail.lock().map(|s| s.clone()).unwrap_or_default();
+            let lower = tail.to_ascii_lowercase();
+            return Err(if lower.contains("invalid_grant") {
                 proto::WireError::with_code("Google 授权码已失效或已使用，请重新发起登录", "antigravity_oauth_failed")
+            } else if lower.contains("proxy")
+                || lower.contains("connection refused")
+                || lower.contains("timed out")
+                || lower.contains("timeout")
+                || lower.contains("no such host")
+                || lower.contains("network is unreachable")
+                || lower.contains("dial tcp")
+                || lower.contains("eof")
+            {
+                proto::WireError::with_code("官方 agy 换取凭据时无法连接 Google，请检查「网络」代理设置后重试", "antigravity_oauth_failed")
             } else {
-                proto::WireError::with_code("官方 agy 未能完成 Google 登录，请重新发起并使用新的回调地址", "antigravity_oauth_failed")
+                proto::WireError::with_code("官方 agy 未能完成 Google 登录，请重新发起并使用新的授权码", "antigravity_oauth_failed")
             });
         }
 
@@ -505,7 +526,7 @@ fn validate_auth_url(raw: &str) -> Result<String, String> {
 fn extract_auth_code(raw: &str, expected_state: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 16 * 1024 || trimmed.chars().any(char::is_control) {
-        return Err("请粘贴 Google 登录完成后的完整回调地址，或页面显示的授权码".into());
+        return Err("请粘贴 Google 登录完成后页面显示的授权码，或完整回调地址".into());
     }
     if !trimmed.contains("://") {
         let valid = trimmed

@@ -41,7 +41,10 @@ export type SettingsSearchGroup = {
   items: SettingsSearchMatch[]
 }
 
-const isLinuxDesktop = (): boolean => shared().workbuddyDesktop?.platform === 'linux' && !target()
+const supportsGraphicsDesktop = (): boolean => {
+  const platform = shared().workbuddyDesktop?.platform
+  return (platform === 'linux' || platform === 'windows') && !target()
+}
 
 /**
  * 设置页内建搜索索引。
@@ -203,11 +206,11 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     id: 'display-graphics',
     category: 'display',
     title: t('界面渲染'),
-    summary: t('开启或关闭 Linux 桌面端硬件加速（遇到白屏或卡顿时切换兼容模式）'),
-    keywords: '硬件加速 gpu 渲染 白屏 兼容模式 卡顿 linux hardware acceleration webkit',
+    summary: t('开启或关闭桌面端硬件加速（遇到黑屏、白屏或卡顿时切换兼容模式）'),
+    keywords: '硬件加速 gpu 渲染 黑屏 白屏 兼容模式 卡顿 rdp windows webview2 linux hardware acceleration webkit',
     selector: '#settings-hardware-acceleration',
     heading: t('界面渲染'),
-    visible: isLinuxDesktop,
+    visible: supportsGraphicsDesktop,
   },
   {
     id: 'display-language',
@@ -501,7 +504,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     aboutTab: 'server',
     title: target() ? t('远端服务器') : t('软件更新'),
     summary: t('检查新版本、更新桌面客户端或远端服务端、配置更新通道与代理或加入交流群'),
-    keywords: '关于 更新 升级 检查更新 自动更新 beta 预发布 代理 下载 客户端 服务端 远端版本 远端服务器更新 交流群 qq群 telegram star update upgrade about client server',
+    keywords: '关于 更新 升级 检查更新 自动更新 beta 预发布 代理 下载 客户端 服务端 远端版本 远端服务器更新 交流群 qq群 telegram 开源仓库 github 手机端 移动端 官网 官方网站 二维码 扫码 android ios app star update upgrade about client server website mobile',
     selector: '#update-panel-card',
     heading: target() ? t('远端服务器') : t('软件更新'),
   },

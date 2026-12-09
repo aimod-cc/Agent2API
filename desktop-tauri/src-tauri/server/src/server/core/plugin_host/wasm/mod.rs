@@ -161,3 +161,14 @@ pub(crate) fn has_capability(provider: &str, capability: &str) -> bool {
     super::host_for_provider(provider).and_then(|host| host.options.wasm.clone())
         .is_some_and(|options| options.allows(capability))
 }
+
+pub(crate) fn claim_verification_providers() -> Vec<String> {
+    let mut providers: Vec<String> = super::runtime::provider_infos()
+        .into_iter()
+        .map(|info| info.id.as_str().to_string())
+        .filter(|id| has_capability(id, verification::CLAIM_CAPABILITY))
+        .collect();
+    providers.sort();
+    providers.dedup();
+    providers
+}

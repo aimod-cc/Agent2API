@@ -405,6 +405,7 @@ function localRootKindLabel(kind?: string): string {
     case 'insiders': return t('Insiders 版')
     case 'cli': return 'CLI (agy)'
     case 't3_acp': return 'T3 Code ACP'
+    case 'orca_acp': return 'Orca Antigravity'
     case 'wsl': return 'WSL'
     case 'custom': return t('自定义目录')
     default: return kind || '—'

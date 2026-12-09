@@ -29,10 +29,15 @@ export function promptView(provider, method, prompt) {
 }
 
 export function keyPrompt(method) {
-  return method.type === "api" && method.keyless !== true && typeof method.ask !== "function"
-    && (!(method.prompts ?? []).length || typeof method.authorize !== "function")
-    && !(method.prompts ?? []).some(prompt => prompt.key === "key")
-    ? { key: "key", type: "text", label: "API Key", placeholder: method.placeholder || "", optional: false, secret: true, options: [] } : null
+  if (method.type !== "api" || method.keyless === true || method.file) return null
+  const prompts = method.prompts ?? []
+  if (prompts.some(prompt => prompt.key === "key")) return null
+  const hasPlaceholder = typeof method.placeholder === "string" && method.placeholder.trim().length > 0
+  const needsKey = typeof method.authorize !== "function"
+    || hasPlaceholder
+    || (typeof method.ask !== "function" && (!prompts.length || prompts.every(prompt => prompt?.type === "select")))
+  if (!needsKey) return null
+  return { key: "key", type: "text", label: "API Key", placeholder: method.placeholder || "", optional: false, secret: true, options: [] }
 }
 
 export async function resolvePrompts(provider, params) {
@@ -55,7 +60,8 @@ export async function resolvePrompts(provider, params) {
     prompts.push({ ...promptView(provider, method, prompt), when: undefined })
   }
   if (typeof method.ask === "function") {
-    const next = await bounded(() => method.ask(inputs), 10_000, "Provider login fields")
+    const askInputs = key ? Object.fromEntries(Object.entries(inputs).filter(([name]) => name !== "key")) : inputs
+    const next = await bounded(() => method.ask(askInputs), 10_000, "Provider login fields")
     if (next && !prompts.some(prompt => prompt.key === next.key)) prompts.push(promptView(provider, method, next))
   }
   return { prompts }

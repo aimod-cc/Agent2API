@@ -4,6 +4,8 @@ import { t } from '../i18n'
 
 type Verification = {
   requestId: string
+  provider?: string
+  providerLabel?: string
   accountId: string
   accountName: string
   planName: string
@@ -26,9 +28,13 @@ export function CheckinVerificationNotice() {
   }, [])
   if (!state) return null
   const submitting = state.phase === 'submitting'
+  const isZcode = !state.provider || state.provider === 'zcode' || state.provider === 'zcode-intl'
+  const heading = isZcode
+    ? t('ZCode 自动领取验证')
+    : t('{provider} 领取人机验证', { provider: state.providerLabel || state.provider || '' })
   return <Card className='fixed bottom-5 right-5 z-[2147482900] w-[min(380px,calc(100vw-40px))] space-y-2 p-4 shadow-lg' role='status' aria-live='polite'>
     <div className='flex items-center gap-2 text-sm font-semibold'>
-      <Spinner className='size-4 shrink-0' />{t('ZCode 自动领取验证')}
+      <Spinner className='size-4 shrink-0' />{heading}
     </div>
     <p className='break-words text-xs text-muted-foreground'>{state.accountName} · {state.planName}</p>
     <p className='text-xs text-muted-foreground'>{submitting

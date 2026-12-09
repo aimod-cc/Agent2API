@@ -46,6 +46,7 @@ mod startup;
 mod state;
 mod tray;
 mod update;
+mod webview_recovery;
 
 // 网关本体与端口冲突分类已拆到独立 crate（`server/`，桌面与 headless 二进制
 // 共用）。在这里以原名引入：crate 内所有 `crate::server::…` /
@@ -316,16 +317,13 @@ fn create_main_window(app: &AppHandle, show_on_ready: bool) -> tauri::Result<tau
     // 的那三项（Tauri 在 additional_browser_args 的文档警告里说明了这一点）。
     // 后面三项才是本 PR 新增的保活开关，与前缀互不冲突，可以并在一串里。
     #[cfg(target_os = "windows")]
+    let browser_args = graphics::windows_browser_args(true);
+    #[cfg(target_os = "windows")]
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(false)
         // WebView2 的原生拖拽与网页拖拽互斥，主窗口的文件上传使用网页拖拽。
         .disable_drag_drop_handler()
-        .additional_browser_args(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-             --disable-background-timer-throttling \
-             --disable-backgrounding-occluded-windows \
-             --disable-renderer-backgrounding",
-        );
+        .additional_browser_args(&browser_args);
 
     // macOS：`decorations(true)` 不能省 —— tao 建窗时若 decorations 为 false
     // 会直接走 Borderless 分支并**忽略** title_bar_style（见 tao 的
@@ -371,6 +369,10 @@ fn create_main_window(app: &AppHandle, show_on_ready: bool) -> tauri::Result<tau
         let _ = window.set_background_color(Some(background_color_for_theme(resolved)));
     }
     let state = app.state::<state::AppState>();
+    let window_generation = state.window.next_window_generation();
+    state.window.clear_webview_update_pending();
+    state.window.set_webview_browser_pid(0);
+    webview_recovery::attach(app, &window, window_generation);
     state.window.set_hidden(true);
     let generation = state.window.prepare_reveal(show_on_ready);
     if show_on_ready {
@@ -400,20 +402,188 @@ pub(crate) fn sync_window_visibility(app: &AppHandle, hidden: bool) {
 /// 确保主窗口存在并返回它：没有（轻量模式销毁后 / 尚未创建）就按建窗参数重建。
 ///
 /// 托盘唤起与单实例激活共用这条路径 —— 两者都只负责「把界面叫回来」，
-/// 都不该假定窗口一定还在。重建失败（WebView 起不来等）返回 None，
-/// 调用方按「窗口不可用」安静处理，绝不 panic。
+/// 都不该假定窗口一定还在。若首次即时重建因旧 WebView2 进程尚未释放目录锁而失败，
+/// 则记录日志并交由带等待与退避重试的 `rebuild_main_window` 兜底，绝不 panic。
 pub fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         return Some(window);
     }
-    create_main_window(app, true).ok()
+    match create_main_window(app, true) {
+        Ok(window) => Some(window),
+        Err(error) => {
+            server::logging::log(
+                "[WebView]",
+                &format!("⚠️ 重建主窗口首次尝试失败（{error}），将在等待旧渲染进程退出后重试"),
+            );
+            rebuild_main_window(app, true, "主窗口创建失败后重试", true, true);
+            None
+        }
+    }
+}
+
+/// 托盘手动触发「重置界面」：在不中断本地网关的前提下销毁并重建主窗口。
+pub fn reset_main_window(app: &AppHandle) {
+    rebuild_main_window(app, true, "用户从托盘触发重置界面", true, true);
+}
+
+/// 在不停止进程内网关的前提下安全销毁并重建主窗口。
+///
+/// 关键约束：
+///   1. 串行化：通过 `WindowState::begin_rebuild` 防并发重入；重建期间若用户点击托盘，
+///      会升级 `rebuild_show_on_ready`，完成后自动展示窗口；
+///   2. 防误退出：重建全程保持 `is_rebuilding() == true`，即使关闭了「关闭到托盘」，
+///      销毁唯一窗口触发的 `ExitRequested` 也会被 `exit::on_exit_requested` 拦住；
+///   3. 等待旧 WebView2 进程退出：Windows 下 `controller.Close()` 后 `msedgewebview2.exe`
+///      异步退出，重建前等待旧 Browser PID 退出并对 `create_main_window` 做退避重试，
+///      避免 Evergreen 更新或快速重置时撞上 `EBWebView` 目录锁。
+pub(crate) fn rebuild_main_window(
+    app: &AppHandle,
+    show_on_ready: bool,
+    reason: &str,
+    wait_browser_exit: bool,
+    notify_on_failure: bool,
+) {
+    let state = app.state::<AppState>();
+    if exit::requested(&state) {
+        return;
+    }
+    if !state.window.begin_rebuild(show_on_ready) {
+        return;
+    }
+
+    let app_handle = app.clone();
+    let reason = reason.to_string();
+    desktop_runtime().spawn(async move {
+        struct RebuildGuard {
+            app: AppHandle,
+        }
+        impl Drop for RebuildGuard {
+            fn drop(&mut self) {
+                self.app.state::<AppState>().window.finish_rebuild();
+            }
+        }
+        let _guard = RebuildGuard {
+            app: app_handle.clone(),
+        };
+
+        server::logging::log("[WebView]", &format!("正在重建主窗口（{reason}）"));
+        let old_pid = app_handle.state::<AppState>().window.webview_browser_pid();
+
+        if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
+            let state = app_handle.state::<AppState>();
+            let destroyed_notify = state.window.main_destroyed_notifier();
+            let _ = state.window.take_reveal_pending();
+
+            if let Err(error) = window.destroy() {
+                server::logging::log(
+                    "[WebView]",
+                    &format!("⚠️ 销毁旧主窗口返回错误（仍继续等待回收）: {error}"),
+                );
+            }
+
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+            while app_handle.get_webview_window(MAIN_WINDOW_LABEL).is_some()
+                && tokio::time::Instant::now() < deadline
+            {
+                let notified = destroyed_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if app_handle.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
+                    break;
+                }
+                tokio::select! {
+                    _ = &mut notified => {}
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+                }
+            }
+        }
+
+        if wait_browser_exit && old_pid != 0 {
+            webview_recovery::wait_browser_process_exit(
+                &app_handle,
+                old_pid,
+                std::time::Duration::from_millis(2500),
+            )
+            .await;
+        }
+
+        if exit::requested(&app_handle.state::<AppState>()) {
+            return;
+        }
+
+        const RETRY_DELAYS_MS: [u64; 3] = [0, 300, 700];
+        let mut last_error: Option<String> = None;
+        for (attempt, delay_ms) in RETRY_DELAYS_MS.iter().enumerate() {
+            if *delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(*delay_ms)).await;
+            }
+            if exit::requested(&app_handle.state::<AppState>()) {
+                return;
+            }
+            if let Some(existing) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                if app_handle.state::<AppState>().window.rebuild_show_on_ready() {
+                    show_and_focus_main_window(&app_handle, &existing);
+                }
+                return;
+            }
+
+            let should_show = app_handle.state::<AppState>().window.rebuild_show_on_ready();
+            let app_create = app_handle.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                create_main_window(&app_create, should_show)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+
+            match result {
+                Ok(Ok(())) => {
+                    server::logging::log("[WebView]", "主窗口已重建完成");
+                    return;
+                }
+                Ok(Err(error)) => {
+                    server::logging::log(
+                        "[WebView]",
+                        &format!(
+                            "⚠️ 第 {} 次重建主窗口失败: {error}",
+                            attempt + 1
+                        ),
+                    );
+                    last_error = Some(error);
+                }
+                Err(error) => {
+                    let message = format!("建窗任务异常中断: {error}");
+                    server::logging::log("[WebView]", &format!("❌ {message}"));
+                    last_error = Some(message);
+                }
+            }
+        }
+
+        let detail = last_error.unwrap_or_else(|| "未知错误".to_string());
+        server::logging::log("[WebView]", &format!("❌ 重建主窗口失败: {detail}"));
+        if notify_on_failure && !exit::requested(&app_handle.state::<AppState>()) {
+            let app_dialog = app_handle.clone();
+            let message = native_ui::window_rebuild_failed_message(&detail);
+            let _ = app_handle.run_on_main_thread(move || {
+                app_dialog
+                    .dialog()
+                    .message(message)
+                    .title(native_ui::text(native_ui::TextKey::WindowRebuildFailedTitle))
+                    .kind(MessageDialogKind::Error)
+                    .buttons(MessageDialogButtons::OkCustom(
+                        native_ui::text(native_ui::TextKey::Ok).to_string(),
+                    ))
+                    .show(|_| {});
+            });
+        }
+    });
 }
 
 /// 桌面端共享的 Tokio 运行时（16 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
 static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
     std::sync::OnceLock::new();
 
-fn desktop_runtime() -> &'static tokio::runtime::Runtime {
+pub(crate) fn desktop_runtime() -> &'static tokio::runtime::Runtime {
     // Tauri 要求传入的异步运行时底层对象在进程存活期间不得被销毁。
     DESKTOP_RUNTIME.get_or_init(|| {
         let runtime =
@@ -459,7 +629,7 @@ pub fn run() {
             if exit::early_failure(&app.state::<AppState>()) {
                 return;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             if _args.iter().any(|arg| arg == graphics::COMPATIBILITY_FLAG) {
                 graphics::confirm_compatibility_restart(app);
                 return;
@@ -748,6 +918,18 @@ pub fn run() {
                             // （close_to_tray 开着 → prevent_exit，进程留在托盘），
                             // 托盘点击时由 `ensure_main_window` 按同一份参数重建。
                             let _ = window.destroy();
+                        } else if state.window.webview_update_pending() {
+                            // WebView2 Evergreen 已在后台更新：趁用户收起窗口到托盘时
+                            // 先隐藏再在后台静默重建，无感切换到新版运行时且不打断网关。
+                            let _ = window.hide();
+                            sync_window_visibility(app, true);
+                            rebuild_main_window(
+                                app,
+                                false,
+                                "WebView2 Evergreen 运行时已更新（收起到托盘后后台切换）",
+                                true,
+                                false,
+                            );
                         } else {
                             let _ = window.hide();
                             sync_window_visibility(app, true);
@@ -772,6 +954,18 @@ pub fn run() {
                         || !window.is_visible().unwrap_or(true);
                     sync_window_visibility(app, hidden);
                 }
+            }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } => {
+                if label != MAIN_WINDOW_LABEL {
+                    return;
+                }
+                let state = app.state::<AppState>();
+                state.window.set_hidden(true);
+                state.window.notify_main_destroyed();
             }
             tauri::RunEvent::ExitRequested { api, code, .. } => {
                 exit::on_exit_requested(app, &api, code);

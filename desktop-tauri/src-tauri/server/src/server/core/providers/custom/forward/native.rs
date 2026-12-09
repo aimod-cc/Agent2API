@@ -94,6 +94,7 @@ pub(super) async fn forward(
             }
         }
     }
+    quirks.apply_extra_body(&mut outbound);
     let url = match protocol {
         WireProtocol::Gemini => gemini::endpoint_url(base_url, &wire_model, stream, &quirks.url_suffix),
         _ => {

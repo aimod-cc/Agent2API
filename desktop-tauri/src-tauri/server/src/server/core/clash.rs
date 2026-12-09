@@ -238,13 +238,14 @@ pub fn read_easyclash_config() -> ClashSnapshot {
             if !seen_uids.insert(uid.clone()) {
                 continue;
             }
+            let enabled = !matches!(mapping.get("enabled"), Some(Value::Bool(false)));
             listeners.push(ClashListener {
                 uid,
                 name: node_name.clone(),
                 proxy: node_name,
                 port,
                 profile_uid: None,
-                enabled: true,
+                enabled,
             });
         }
     }

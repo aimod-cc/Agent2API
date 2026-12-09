@@ -17,6 +17,7 @@ import {
 } from '@ui'
 import { t } from '../i18n'
 import { connectionBridge } from './desktop-connection'
+import { GitHubMark } from './settings-account-ui'
 
 export type UpdateBadgeTone = '' | 'ok' | 'warn' | 'bad'
 
@@ -85,14 +86,6 @@ export function HeartIcon({ size = 13 }: { size?: number }) {
   )
 }
 
-export function StarIcon({ size = 13 }: { size?: number }) {
-  return (
-    <svg viewBox='0 0 24 24' width={size} height={size} fill='none' stroke='currentColor' strokeWidth='1.85' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
-      <path d='m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3 6.2 20.4l1.1-6.5-4.7-4.6 6.5-.9L12 2.5Z' />
-    </svg>
-  )
-}
-
 export function UsersIcon({ size = 13 }: { size?: number }) {
   return (
     <svg viewBox='0 0 24 24' width={size} height={size} fill='none' stroke='currentColor' strokeWidth='1.85' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
@@ -100,6 +93,25 @@ export function UsersIcon({ size = 13 }: { size?: number }) {
       <circle cx='9' cy='7' r='4' />
       <path d='M22 21v-2a4 4 0 0 0-3-3.87' />
       <path d='M16 3.13a4 4 0 0 1 0 7.75' />
+    </svg>
+  )
+}
+
+export function SmartphoneIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg viewBox='0 0 24 24' width={size} height={size} fill='none' stroke='currentColor' strokeWidth='1.85' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+      <rect x='5' y='2' width='14' height='20' rx='2.4' />
+      <path d='M12 18h.01' />
+    </svg>
+  )
+}
+
+export function GlobeIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg viewBox='0 0 24 24' width={size} height={size} fill='none' stroke='currentColor' strokeWidth='1.85' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+      <circle cx='12' cy='12' r='9' />
+      <path d='M3 12h18' />
+      <ellipse cx='12' cy='12' rx='4.2' ry='9' />
     </svg>
   )
 }
@@ -490,8 +502,8 @@ export function AboutAuthorCard({
               data-external={repo}
               title={t('在浏览器中打开项目仓库，点 Star 支持作者')}
             >
-              <StarIcon />
-              {t('收藏项目')}
+              <GitHubMark size={13} />
+              {t('开源仓库')}
             </Button>
           ) : null}
           <Button

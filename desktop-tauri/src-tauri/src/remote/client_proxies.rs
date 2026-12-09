@@ -5,7 +5,7 @@
 //! - 同时维护「远端账号在本机切号时选择的本机代理」绑定，供 `remote::desktop_launch` 读取与核验，
 //!   并在「网络代理 → 本机」的使用情况与删除确认中展示引用关系。
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -14,9 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use agent2api_server::server::core::agents::files::write_atomic;
-use agent2api_server::server::core::clash::{
-    self, ClashSnapshot, CLASH_MIXED_NAME, CLASH_MIXED_UID, CLASH_UNAVAILABLE,
-};
+use agent2api_server::server::core::clash::{self, ClashSnapshot, CLASH_UNAVAILABLE};
 use agent2api_server::server::core::egress;
 use agent2api_server::server::core::proxies::{
     self, normalize_account_proxy, normalize_credential, normalize_host, normalize_non_direct,
@@ -437,67 +435,13 @@ fn sync_clash_at(path: &Path, force: bool) -> (usize, Option<String>) {
             ),
         );
     }
-    let mut targets = Vec::new();
-    if snapshot.mixed_port.is_some() {
-        targets.push((
-            CLASH_MIXED_UID.to_string(),
-            CLASH_MIXED_NAME.to_string(),
-            true,
-        ));
-    }
-    for listener in snapshot.listeners {
-        targets.push((listener.uid, listener.name, listener.enabled));
-    }
     let _guard = mutation_lock();
     let mut data = match read_store_at(path) {
         Ok(data) => data,
         Err(error) => return (0, Some(error)),
     };
-    let mut changes = 0;
     let now = logging::now_ms();
-    for (uid, name, enabled) in &targets {
-        if let Some(index) = data.items.iter().position(|item| {
-            is_clash(item) && item.get("listenerUid").and_then(Value::as_str) == Some(uid.as_str())
-        }) {
-            let current_enabled =
-                !matches!(data.items[index].get("enabled"), Some(Value::Bool(false)));
-            if text_of(&data.items[index], "name") != *name || current_enabled != *enabled {
-                if let Some(object) = data.items[index].as_object_mut() {
-                    object.insert("name".to_string(), json!(name));
-                    object.insert("enabled".to_string(), json!(enabled));
-                    object.insert("updatedAt".to_string(), json!(now));
-                }
-                changes += 1;
-            }
-        } else {
-            data.items.insert(
-                0,
-                json!({
-                    "id": new_id(),
-                    "name": name,
-                    "source": "clash",
-                    "listenerUid": uid,
-                    "enabled": enabled,
-                    "createdAt": now,
-                    "updatedAt": now,
-                    "lastTest": Value::Null,
-                }),
-            );
-            changes += 1;
-        }
-    }
-    let before = data.items.len();
-    let mut seen = HashSet::new();
-    data.items.retain(|item| {
-        if !is_clash(item) {
-            return true;
-        }
-        let Some(uid) = item.get("listenerUid").and_then(Value::as_str) else {
-            return false;
-        };
-        targets.iter().any(|(target, _, _)| target == uid) && seen.insert(uid.to_string())
-    });
-    changes += before - data.items.len();
+    let changes = proxy_pool::reconcile_clash_items(&mut data.items, &snapshot, now, new_id);
     if changes > 0 {
         if let Err(error) = write_store_at(path, &data) {
             return (0, Some(error));
@@ -674,7 +618,7 @@ fn effective_test_url_at(path: &Path) -> String {
 }
 
 fn resolve_for_test_at(path: &Path, id: &str) -> Result<ResolvedProxy, String> {
-    let _ = clash::clash_snapshot_with(true);
+    let _ = sync_clash_at(path, true);
     let _guard = mutation_lock();
     let data = read_store_at(path)?;
     let item = data
@@ -691,7 +635,42 @@ fn resolve_launch_proxy_at(
     refresh_clash: bool,
 ) -> ProxyResolution {
     if refresh_clash {
-        let _ = clash::clash_snapshot_with(true);
+        let _ = sync_clash_at(path, true);
+    }
+    let retry_sync = {
+        let _guard = mutation_lock();
+        let data = match read_store_at(path) {
+            Ok(data) => data,
+            Err(error) => return ProxyResolution::Failed(error),
+        };
+        let Some(item) = data
+            .items
+            .iter()
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(proxy_id))
+        else {
+            return ProxyResolution::Failed(format!("本机代理「{proxy_id}」不存在或已被删除"));
+        };
+        if !is_supported(item) {
+            return ProxyResolution::Failed(proxy_pool::RETIRED_HINT.to_string());
+        }
+        if !is_enabled(item) {
+            return ProxyResolution::Failed(format!(
+                "本机代理「{}」已禁用（请在「网络代理 → 本机」中启用）",
+                display_name(item, proxy_id)
+            ));
+        }
+        match resolve_entry(item, proxy_id) {
+            Ok(proxy) => return ProxyResolution::Resolved(proxy),
+            Err(reason) if !refresh_clash && is_clash(item) => Some(reason),
+            Err(reason) => return ProxyResolution::Failed(reason),
+        }
+    };
+    let Some(first_reason) = retry_sync else {
+        unreachable!();
+    };
+    let (changes, _) = sync_clash_at(path, false);
+    if changes == 0 {
+        return ProxyResolution::Failed(first_reason);
     }
     let _guard = mutation_lock();
     let data = match read_store_at(path) {
@@ -703,11 +682,8 @@ fn resolve_launch_proxy_at(
         .iter()
         .find(|item| item.get("id").and_then(Value::as_str) == Some(proxy_id))
     else {
-        return ProxyResolution::Failed(format!("本机代理「{proxy_id}」不存在或已被删除"));
+        return ProxyResolution::Failed(first_reason);
     };
-    if !is_supported(item) {
-        return ProxyResolution::Failed(proxy_pool::RETIRED_HINT.to_string());
-    }
     if !is_enabled(item) {
         return ProxyResolution::Failed(format!(
             "本机代理「{}」已禁用（请在「网络代理 → 本机」中启用）",

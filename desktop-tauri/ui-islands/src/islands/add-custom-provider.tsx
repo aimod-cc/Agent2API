@@ -17,6 +17,9 @@
 import * as React from 'react'
 import {
   Button,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   Field,
   FieldDescription,
   FieldLabel,
@@ -47,6 +50,14 @@ import {
   type CustomProviderRecord,
 } from './add-account-bridge'
 import { AccountSettingsIcon, SettingGroup } from './accounts-settings-fields'
+import { CustomProviderPayloadFields } from './custom-provider-advanced-fields'
+import {
+  headersRecordToRows,
+  parseExtraBodyDraft,
+  parseHeaderRows,
+  type CustomHeaderRow,
+  type ExtraBodyMode,
+} from '../../../ui-shared/custom-provider-payload'
 import { customProtocolLabel, previewCustomEndpointUrl } from './models-custom-source'
 import { DuplicateProviderDialog } from './add-provider-duplicate-dialog'
 import { presetOfProvider, sameProviderEndpoint } from './add-provider-metadata'
@@ -98,6 +109,25 @@ export const REMOVE_BUTTON_ID = 'custom-existing-remove'
 
 /** 提交互斥锁：弹窗内的提交不占用账号列表的 busy 锁（与内置家的 addBusy 同一取向） */
 let submitBusy = false
+
+/** 新建自定义提供商的请求头/请求体草稿（供 CustomProviderBlock 与底部 CustomFootActions 同步读取） */
+let createPayloadDraft: {
+  headers: CustomHeaderRow[]
+  extraBodyText: string
+  extraBodyMode: ExtraBodyMode
+} = {
+  headers: [],
+  extraBodyText: '',
+  extraBodyMode: 'default',
+}
+
+function resetCreatePayloadDraft(headers: CustomHeaderRow[] = []): void {
+  createPayloadDraft = {
+    headers,
+    extraBodyText: '',
+    extraBodyMode: 'default',
+  }
+}
 
 const protocolOptions = (): Array<{ value: string; label: string }> =>
   shared().wbProviders?.PROTOCOL_OPTIONS || FALLBACK_PROTOCOLS
@@ -288,6 +318,10 @@ export function CustomProviderBlock({
   const [basePlaceholderOverride, setBasePlaceholderOverride] = React.useState('')
   const [noAuth, setNoAuth] = React.useState(() => readNoAuthDraft(NOAUTH_ID))
   const [existingNoAuth, setExistingNoAuth] = React.useState(() => readNoAuthDraft(EXISTING_NOAUTH_ID))
+  const [createHeaders, setCreateHeaders] = React.useState<CustomHeaderRow[]>(() => createPayloadDraft.headers)
+  const [createExtraBodyText, setCreateExtraBodyText] = React.useState(() => createPayloadDraft.extraBodyText)
+  const [createExtraBodyMode, setCreateExtraBodyMode] = React.useState<ExtraBodyMode>(() => createPayloadDraft.extraBodyMode)
+  const [advancedOpen, setAdvancedOpen] = React.useState(false)
 
   const list = React.useMemo(() => customList(), [version])
   const pickedProvider = list.find(item => item.id === providerHint)
@@ -300,13 +334,21 @@ export function CustomProviderBlock({
     setBaseUrlDraft(readField(BASEURL_ID))
     setCreateApiKey(readField(APIKEY_ID))
     setExistingApiKey(readField(EXISTING_APIKEY_ID))
-  }, [showToken])
+    if (mode === 'create' && !presetKey) {
+      resetCreatePayloadDraft()
+      setCreateHeaders([])
+      setCreateExtraBodyText('')
+      setCreateExtraBodyMode('default')
+      setAdvancedOpen(false)
+    }
+  }, [mode, presetKey, showToken])
 
   React.useEffect(() => {
     if (mode !== 'create' || !presetKey) return
     const preset = shared().wbPresetProviders?.presetOf?.(presetKey)
     if (!preset) return
     const presetNoAuth = preset.account?.noAuth === true
+    const presetHeaders = headersRecordToRows(preset.quirks?.headers)
     setDraftValue(NAME_ID, preset.baseUrl ? preset.name : '')
     setDraftValue(BASEURL_ID, preset.baseUrl || '')
     setBaseUrlDraft(preset.baseUrl || '')
@@ -318,6 +360,11 @@ export function CustomProviderBlock({
     writeNoAuthDraft(NOAUTH_ID, presetNoAuth)
     setBaseHintOverride(preset.hint || '')
     setBasePlaceholderOverride(preset.placeholder || '')
+    resetCreatePayloadDraft(presetHeaders)
+    setCreateHeaders(presetHeaders)
+    setCreateExtraBodyText('')
+    setCreateExtraBodyMode('default')
+    setAdvancedOpen(false)
   }, [mode, presetKey, providerHint, showToken])
 
   const existingPresetKey = pickedProvider?.presetKey || ''
@@ -469,6 +516,40 @@ export function CustomProviderBlock({
             ? t('已声明无需鉴权：账号会被正常选路，出网时不带任何鉴权头。')
             : t('本地 Ollama、OpenCode Zen 免费档等无需密钥的上游可选择「无需鉴权」。')}
         />
+
+        <div className='acct-dlg-group-label'>{t('高级请求配置')}</div>
+        <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen} className='acct-dlg-advanced'>
+          <CollapsibleTrigger className='acct-dlg-advanced-trigger'>
+            <AccountSettingsIcon name='sliders' />
+            <span>{t('自定义请求头与请求体')}</span>
+            <small>
+              {createHeaders.some(row => row.key.trim() || row.value.trim()) || createExtraBodyText.trim()
+                ? t('已配置')
+                : t('可选')}
+            </small>
+            <AccountSettingsIcon name='caretRight' size={13} />
+          </CollapsibleTrigger>
+          <CollapsibleContent className='acct-dlg-advanced-content'>
+            <CustomProviderPayloadFields
+              idPrefix='custom-create'
+              headers={createHeaders}
+              onHeadersChange={rows => {
+                setCreateHeaders(rows)
+                createPayloadDraft = { ...createPayloadDraft, headers: rows }
+              }}
+              extraBodyText={createExtraBodyText}
+              onExtraBodyTextChange={next => {
+                setCreateExtraBodyText(next)
+                createPayloadDraft = { ...createPayloadDraft, extraBodyText: next }
+              }}
+              extraBodyMode={createExtraBodyMode}
+              onExtraBodyModeChange={next => {
+                setCreateExtraBodyMode(next)
+                createPayloadDraft = { ...createPayloadDraft, extraBodyMode: next }
+              }}
+            />
+          </CollapsibleContent>
+        </Collapsible>
       </div>
 
       <div hidden={mode !== 'existing'}>
@@ -603,6 +684,27 @@ async function submitCreate(context: FootContext, allowDuplicate = false, target
   const proxyPayload = resolveProxyPayload(context)
   if (proxyPayload === 'error') return
 
+  let validatedHeaders: Record<string, string> = {}
+  let validatedExtraBody: Record<string, unknown> = {}
+  if (!target) {
+    const headersResult = parseHeaderRows(createPayloadDraft.headers, t)
+    if ('error' in headersResult) {
+      context.setPane('basic')
+      toast(headersResult.error, 'err')
+      context.setHint(headersResult.error)
+      return
+    }
+    const extraBodyResult = parseExtraBodyDraft(createPayloadDraft.extraBodyText, t)
+    if ('error' in extraBodyResult) {
+      context.setPane('basic')
+      toast(extraBodyResult.error, 'err')
+      context.setHint(extraBodyResult.error)
+      return
+    }
+    validatedHeaders = headersResult.headers
+    validatedExtraBody = extraBodyResult.extraBody
+  }
+
   await runSubmit(context.setBusy, async () => {
     if (!allowDuplicate) {
       await shared().wbProviders?.refreshCustom?.()
@@ -626,7 +728,11 @@ async function submitCreate(context: FootContext, allowDuplicate = false, target
       if (preset) payload.presetKey = preset.key
       const quirks = preset?.quirks || {}
       if (quirks.urlSuffix) payload.urlSuffix = quirks.urlSuffix
-      if (quirks.headers && Object.keys(quirks.headers).length) payload.headers = { ...quirks.headers }
+      if (Object.keys(validatedHeaders).length) payload.headers = validatedHeaders
+      if (Object.keys(validatedExtraBody).length) {
+        payload.extraBody = validatedExtraBody
+        payload.extraBodyMode = createPayloadDraft.extraBodyMode
+      }
       if (quirks.anthropicToolType) payload.anthropicToolType = quirks.anthropicToolType
       if (preset?.clientEmulation) payload.clientEmulation = preset.clientEmulation
       if (createScheme) payload.balanceScheme = createScheme
@@ -647,6 +753,7 @@ async function submitCreate(context: FootContext, allowDuplicate = false, target
       )) as { provider?: { id?: string; name?: string }; account?: { name?: string }; created?: boolean } | null
       clearFields([NAME_ID, BASEURL_ID, APIKEY_ID])
       writeNoAuthDraft(NOAUTH_ID, false)
+      resetCreatePayloadDraft()
       context.resetSettings()
       const message = target
         ? addedMessage(data?.account?.name || target.name || '', data?.created)

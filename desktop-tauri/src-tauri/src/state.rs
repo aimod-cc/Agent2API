@@ -5,8 +5,9 @@
 //! 窗口句柄不在这里 —— 由 Tauri 的 `AppHandle::get_webview_window` 按标签查找，
 //! 避免自己维护一份可能失同步的副本。
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Notify;
 
 use crate::port_conflict::StartupFailure;
 
@@ -64,6 +65,20 @@ pub struct WindowState {
     reveal: Mutex<RevealState>,
     /// 缓存最近一次界面指定的窗口主题（0=跟随系统，1=浅色，2=深色），供轻量模式重建窗口复用底色。
     preferred_theme: AtomicU8,
+    /// 主窗口创建代际（每次创建递增），用于在异步回调中丢弃已失效窗口的迟到事件。
+    window_generation: AtomicU64,
+    /// 是否正处于「销毁并重建主窗口」流程中（用于串行化重建与抑制无托盘模式下的误退出）。
+    rebuilding: AtomicBool,
+    /// 重建完成后是否需要展示并聚焦主窗口；重建期间收到托盘唤起请求会将其升级为 true。
+    rebuild_show_on_ready: AtomicBool,
+    /// 主窗口销毁完成通知（由 `WindowEvent::Destroyed` 唤醒等待重建的任务）。
+    main_destroyed: Arc<Notify>,
+    /// Windows 下当前主窗口绑定的 WebView2 浏览器进程 PID（0 = 未知或非 Windows）。
+    webview_browser_pid: AtomicU32,
+    /// Windows WebView2 浏览器进程退出通知（由 `BrowserProcessExited` 唤醒）。
+    browser_exited: Arc<Notify>,
+    /// 是否已收到 WebView2 Evergreen 运行时热更新通知（`NewBrowserVersionAvailable`）。
+    webview_update_pending: AtomicBool,
 }
 
 impl WindowState {
@@ -85,6 +100,11 @@ impl WindowState {
 
     pub fn set_hidden(&self, value: bool) -> bool {
         self.hidden.swap(value, Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn is_hidden(&self) -> bool {
+        self.hidden.load(Ordering::SeqCst)
     }
 
     pub fn request_update_check(&self) {
@@ -132,6 +152,99 @@ impl WindowState {
             2 => Some(tauri::Theme::Dark),
             _ => None,
         }
+    }
+
+    pub fn next_window_generation(&self) -> u64 {
+        self.window_generation
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_add(1)
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn window_generation(&self) -> u64 {
+        self.window_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn is_rebuilding(&self) -> bool {
+        self.rebuilding.load(Ordering::SeqCst)
+    }
+
+    /// 尝试进入主窗口重建状态；若已有重建在途，仅在需要时升级为「完成后显示窗口」。
+    pub fn begin_rebuild(&self, show_on_ready: bool) -> bool {
+        if self.rebuilding.swap(true, Ordering::SeqCst) {
+            if show_on_ready {
+                self.rebuild_show_on_ready.store(true, Ordering::SeqCst);
+            }
+            return false;
+        }
+        self.rebuild_show_on_ready
+            .store(show_on_ready, Ordering::SeqCst);
+        true
+    }
+
+    pub fn request_rebuild_show(&self) {
+        self.rebuild_show_on_ready.store(true, Ordering::SeqCst);
+    }
+
+    pub fn rebuild_show_on_ready(&self) -> bool {
+        self.rebuild_show_on_ready.load(Ordering::SeqCst)
+    }
+
+    pub fn finish_rebuild(&self) {
+        self.rebuilding.store(false, Ordering::SeqCst);
+    }
+
+    pub fn main_destroyed_notifier(&self) -> Arc<Notify> {
+        self.main_destroyed.clone()
+    }
+
+    pub fn notify_main_destroyed(&self) {
+        self.main_destroyed.notify_waiters();
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn set_webview_browser_pid(&self, pid: u32) {
+        self.webview_browser_pid.store(pid, Ordering::SeqCst);
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn webview_browser_pid(&self) -> u32 {
+        self.webview_browser_pid.load(Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn clear_webview_browser_pid_if(&self, pid: u32) {
+        let _ = self.webview_browser_pid.compare_exchange(
+            pid,
+            0,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn browser_exited_notifier(&self) -> Arc<Notify> {
+        self.browser_exited.clone()
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn notify_browser_exited(&self) {
+        self.browser_exited.notify_waiters();
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn mark_webview_update_pending(&self) -> bool {
+        !self.webview_update_pending.swap(true, Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn webview_update_pending(&self) -> bool {
+        self.webview_update_pending.load(Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn clear_webview_update_pending(&self) {
+        self.webview_update_pending.store(false, Ordering::SeqCst);
     }
 }
 
@@ -183,5 +296,53 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WindowState;
+
+    #[test]
+    fn rebuild_flag_serializes_and_coalesces_show_requests() {
+        let state = WindowState::default();
+        assert!(!state.is_rebuilding());
+
+        // 首次后台重建成功进入，不展示窗口
+        assert!(state.begin_rebuild(false));
+        assert!(state.is_rebuilding());
+        assert!(!state.rebuild_show_on_ready());
+
+        // 重建期间并发触发要求展示的重建会被合并，同时把完成后展示标志升级为 true
+        assert!(!state.begin_rebuild(true));
+        assert!(state.is_rebuilding());
+        assert!(state.rebuild_show_on_ready());
+
+        // 结束后重新允许下一次重建
+        state.finish_rebuild();
+        assert!(!state.is_rebuilding());
+        assert!(state.begin_rebuild(false));
+        assert!(!state.rebuild_show_on_ready());
+        state.finish_rebuild();
+    }
+
+    #[test]
+    fn browser_pid_and_update_pending_transitions_are_atomic() {
+        let state = WindowState::default();
+        state.set_webview_browser_pid(12345);
+        assert_eq!(state.webview_browser_pid(), 12345);
+
+        // PID 不匹配时不误清
+        state.clear_webview_browser_pid_if(99999);
+        assert_eq!(state.webview_browser_pid(), 12345);
+        state.clear_webview_browser_pid_if(12345);
+        assert_eq!(state.webview_browser_pid(), 0);
+
+        // 首次标记返回 true，重复标记返回 false
+        assert!(state.mark_webview_update_pending());
+        assert!(!state.mark_webview_update_pending());
+        assert!(state.webview_update_pending());
+        state.clear_webview_update_pending();
+        assert!(!state.webview_update_pending());
     }
 }

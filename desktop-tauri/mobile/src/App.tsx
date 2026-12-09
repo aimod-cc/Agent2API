@@ -27,6 +27,7 @@ import { OauthSheet } from './views/OauthSheet'
 import { PricingSheet } from './views/PricingSheet'
 import { UsageScheduleSheet } from './views/UsageScheduleSheet'
 import { SettingsView } from './views/SettingsView'
+import { MobileClaimVerificationNotice } from './views/MobileClaimVerificationNotice'
 
 function ActiveSheetHost() {
   const { sheet } = useStore()
@@ -152,6 +153,7 @@ export function App() {
       {tab === 'chat' ? <ChatView /> : null}
       {tab === 'settings' ? <SettingsView /> : null}
       <ConnectionBanner />
+      <MobileClaimVerificationNotice />
       <NavigationDock />
       <ActiveSheetHost />
       <ToastHost />

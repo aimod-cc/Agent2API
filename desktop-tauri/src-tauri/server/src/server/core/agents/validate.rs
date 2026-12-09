@@ -113,11 +113,24 @@ pub fn profile_at(def: &ClientDef, path: Option<&Path>, profile: &Profile) -> Re
                 return Err("本网关方案必须指向网关所在机器的回环地址".into());
             }
         }
-        if profile.protocol == "gemini"
-            && (url.path().trim_end_matches('/').ends_with("/v1beta")
-                || url.path().contains(":generateContent"))
-        {
-            return Err("Gemini 请填写服务根地址，客户端会自行追加 API 版本和请求路径".into());
+        let trimmed_path = url.path().trim_end_matches('/');
+        if profile.protocol == "gemini" {
+            if def.id == "zcode" {
+                if trimmed_path.ends_with("/models")
+                    || trimmed_path.contains(":generateContent")
+                    || trimmed_path.contains(":streamGenerateContent")
+                {
+                    return Err("请填写 Gemini 接口基址（通常以 /v1beta 结尾），不要附加 /models 或 generateContent 路径".into());
+                }
+                if profile.kind == "gateway" && !trimmed_path.ends_with("/v1beta") {
+                    return Err("ZCode 的 Gemini 协议接入本网关时，接口地址需以 /v1beta 结尾".into());
+                }
+            } else if trimmed_path.ends_with("/v1beta")
+                || trimmed_path.contains(":generateContent")
+                || trimmed_path.contains(":streamGenerateContent")
+            {
+                return Err("Gemini 请填写服务根地址，客户端会自行追加 API 版本和请求路径".into());
+            }
         }
         if profile.protocol != "gemini"
             && def.id != "workbuddy"
@@ -426,5 +439,43 @@ mod tests {
             disallowed.models[0].id = "claude-opus-4-6".into();
             assert!(credential(&disallowed).is_err());
         });
+    }
+
+    #[test]
+    fn zcode_and_gemini_cli_enforce_distinct_gemini_base_url_rules() {
+        let zcode = registry::find("zcode").unwrap();
+        let mut p = sample_profile("gemini", Some(1_048_576), Some(65_536));
+        p.auth_mode = "key".into();
+        p.api_key = "sk-test".into();
+
+        // ZCode 网关模式必须带 /v1beta
+        p.base_url = "http://127.0.0.1:3065/v1beta".into();
+        assert!(profile(zcode, &p).is_ok());
+        p.base_url = "http://127.0.0.1:3065".into();
+        assert!(profile(zcode, &p).is_err());
+        p.base_url = "http://127.0.0.1:3065/v1".into();
+        assert!(profile(zcode, &p).is_err());
+
+        // ZCode 自定义服务允许 /v1beta 及兼容代理基址，但拒绝 /models 与动作路径
+        p.kind = "official".into();
+        p.base_url = "https://generativelanguage.googleapis.com/v1beta".into();
+        assert!(profile(zcode, &p).is_ok());
+        p.base_url = "https://opencode.ai/inference/go/google/v1beta".into();
+        assert!(profile(zcode, &p).is_ok());
+        p.base_url = "https://generativelanguage.googleapis.com/v1beta/models".into();
+        assert!(profile(zcode, &p).is_err());
+        p.base_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:streamGenerateContent".into();
+        assert!(profile(zcode, &p).is_err());
+
+        // Gemini CLI 保持原规则：拒绝 /v1beta，接受根地址
+        let gemini_cli = registry::find("gemini-cli").unwrap();
+        let mut g = Profile::new("g-1", "Agent2API", "gemini", "http://127.0.0.1:3065");
+        g.kind = "gateway".into();
+        g.auth_mode = "key".into();
+        g.api_key = "sk-test".into();
+        g.model = "gemini-4-neon".into();
+        assert!(profile(gemini_cli, &g).is_ok());
+        g.base_url = "http://127.0.0.1:3065/v1beta".into();
+        assert!(profile(gemini_cli, &g).is_err());
     }
 }

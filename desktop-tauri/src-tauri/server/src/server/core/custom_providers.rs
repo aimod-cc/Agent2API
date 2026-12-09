@@ -31,6 +31,8 @@
 //!   // per-provider 特判（可选，缺省即「无特判」；预置卡创建时写入）：
 //!   "urlSuffix": "?beta=true",      // 追加到出站 URL 的查询串
 //!   "headers": { "Anthropic-Beta": "…" },  // 合并到默认头上的静态额外头
+//!   "extraBody": { "safety_identifier": "usr_…" }, // 合并到出站请求体顶层的自定义字段
+//!   "extraBodyMode": "default",     // default（缺省补充） / override（强制覆盖）
 //!   "anthropicToolType": "custom",  // 发 anthropic 上游时给工具补 type
 //!   "clientEmulation": "opencode"   // 按 OpenCode 官方 CLI 的形状补齐请求
 //! }
@@ -161,6 +163,49 @@ const MAX_HEADER_ENTRIES: usize = 16;
 /// beta 清单）可能上百字符，512 不拦正常值、只拦把文档粘进来的手改数据
 const MAX_HEADER_NAME_CHARS: usize = 64;
 const MAX_HEADER_VALUE_CHARS: usize = 512;
+/// 禁止用户通过自定义请求头覆写的传输层/逐跳头（避免伪造目标主机或破坏 HTTP 帧边界）
+const FORBIDDEN_HEADER_NAMES: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+];
+/// 自定义请求体注入模式：缺省补充（仅客户端未传或为 null 时注入）
+pub const EXTRA_BODY_MODE_DEFAULT: &str = "default";
+/// 自定义请求体注入模式：强制覆盖（始终覆盖请求体顶层同名字段）
+pub const EXTRA_BODY_MODE_OVERRIDE: &str = "override";
+/// 自定义请求体顶层字段条数 / 键长 / 序列化体量 / 嵌套深度上限
+const MAX_EXTRA_BODY_ENTRIES: usize = 32;
+const MAX_EXTRA_BODY_KEY_CHARS: usize = 64;
+const MAX_EXTRA_BODY_JSON_BYTES: usize = 16 * 1024;
+const MAX_EXTRA_BODY_DEPTH: usize = 8;
+
+/// 是否为禁止在 `extraBody` 中改写的网关核心/内部字段。
+///
+/// `model` 归路由与模型映射管理，`stream` 归网关流式/聚合引擎管理（翻译协议恒以
+/// `stream: true` 发上游），`_wb_*` 为跨协议内部元数据。
+pub fn is_protected_extra_body_key(key: &str) -> bool {
+    matches!(key, "model" | "stream") || key.starts_with("_wb_")
+}
+
+fn is_forbidden_header_name(name: &str) -> bool {
+    FORBIDDEN_HEADER_NAMES
+        .iter()
+        .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
+}
+
+fn has_header_control_chars(text: &str) -> bool {
+    text.chars()
+        .any(|ch| ch == '\r' || ch == '\n' || ch == '\0' || (ch.is_control() && ch != '\t'))
+}
+
+fn json_depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(json_depth).max().unwrap_or(0),
+        Value::Object(map) => 1 + map.values().map(json_depth).max().unwrap_or(0),
+        _ => 1,
+    }
+}
 /// 工具 type 补齐的唯一合法值：MiniMax 的 Claude 兼容端点拒绝无 type 的工具
 /// （`requireClaudeToolType`，参考实现 translator/concerns/toolCall.js），
 /// 对应给每个工具补 `type: "custom"`。空串 = 按默认（无 type）。
@@ -324,6 +369,8 @@ fn item_of(object: &Map<String, Value>) -> Value {
         // 缺省即「无特判」—— 老记录没有这几个键，转发侧按缺省走。
         "urlSuffix": url_suffix_of(object.get("urlSuffix")),
         "headers": headers_of(object.get("headers")),
+        "extraBody": extra_body_of(object.get("extraBody")),
+        "extraBodyMode": extra_body_mode_of(object.get("extraBodyMode")),
         "anthropicToolType": tool_type_of(object.get("anthropicToolType")),
         "clientEmulation": client_emulation,
         "stripAssistantReasoning": object.get("stripAssistantReasoning").and_then(Value::as_bool).unwrap_or(false),
@@ -522,46 +569,105 @@ fn url_suffix_of(value: Option<&Value>) -> String {
     if usable { text.to_string() } else { String::new() }
 }
 
-/// 读侧归一：静态额外头。只收「键值都是非空字符串」的条目（上限
-/// [`MAX_HEADER_ENTRIES`] 条，键 / 值超长截断 —— 与 model_entries_of 的
-/// 「超长截断不丢弃」同一取向）；同名的最后一条赢，落盘前排序使形态稳定。
+/// 读侧归一：静态额外头。支持对象形态 `{"Name": "value"}`（标准落盘与 API 形态）与
+/// 数组形态 `[{name, value}]`；只收合法的非空字符串键值对（上限 [`MAX_HEADER_ENTRIES`]
+/// 条，键/值超长截断，剔除含控制字符或禁止覆写的传输头）；同名头（不区分大小写）后到的赢。
 fn headers_of(value: Option<&Value>) -> Map<String, Value> {
     let mut out = Map::new();
-    let Some(entries) = value.and_then(Value::as_array) else {
+    let Some(raw) = value else {
         return out;
     };
-    for entry in entries.iter().take(MAX_HEADER_ENTRIES * 2) {
-        let Some(object) = entry.as_object() else { continue };
-        // 数组形态 [{name, value}] 与对象形态 {"Name": "value"} 都收：
-        // 对象形态是创建/编辑的入参形态，数组形态留给将来的编辑器
-        let pairs: Vec<(String, String)> = if let Some(name) =
-            object.get("name").and_then(Value::as_str)
+    let mut push_pair = |raw_key: &str, raw_value: &str| {
+        let key = truncate_chars(raw_key.trim(), MAX_HEADER_NAME_CHARS);
+        let val = truncate_chars(raw_value.trim(), MAX_HEADER_VALUE_CHARS);
+        if key.is_empty()
+            || val.is_empty()
+            || key.contains(':')
+            || key.chars().any(char::is_whitespace)
+            || has_header_control_chars(&key)
+            || has_header_control_chars(&val)
+            || is_forbidden_header_name(&key)
         {
-            match object.get("value").and_then(Value::as_str) {
-                Some(value) => vec![(name.to_string(), value.to_string())],
-                None => vec![],
+            return;
+        }
+        if let Some(existing) = out
+            .keys()
+            .find(|existing| existing.eq_ignore_ascii_case(&key))
+            .cloned()
+        {
+            out.remove(&existing);
+        } else if out.len() >= MAX_HEADER_ENTRIES {
+            return;
+        }
+        out.insert(key, Value::String(val));
+    };
+    if let Some(object) = raw.as_object() {
+        for (key, value) in object {
+            if let Some(text) = value.as_str() {
+                push_pair(key, text);
             }
-        } else {
-            object
-                .iter()
-                .filter_map(|(key, value)| {
-                    value.as_str().map(|text| (key.clone(), text.to_string()))
-                })
-                .collect()
-        };
-        for (key, value) in pairs {
-            let key = truncate_chars(key.trim(), MAX_HEADER_NAME_CHARS);
-            let value = truncate_chars(value.trim(), MAX_HEADER_VALUE_CHARS);
-            if key.is_empty() || value.is_empty() || key.contains(':') {
-                continue;
-            }
-            out.insert(key, Value::String(value));
-            if out.len() >= MAX_HEADER_ENTRIES {
-                return out;
+        }
+        return out;
+    }
+    if let Some(entries) = raw.as_array() {
+        for entry in entries.iter().take(MAX_HEADER_ENTRIES * 2) {
+            let Some(object) = entry.as_object() else { continue };
+            if let Some(name) = object.get("name").and_then(Value::as_str) {
+                if let Some(text) = object.get("value").and_then(Value::as_str) {
+                    push_pair(name, text);
+                }
+            } else {
+                for (key, value) in object {
+                    if let Some(text) = value.as_str() {
+                        push_pair(key, text);
+                    }
+                }
             }
         }
     }
     out
+}
+
+/// 读侧归一：自定义请求体字段（JSON 对象）。坏条目、受保护字段、超深或超体量项按缺省跳过，
+/// 避免手改或导入的脏配置阻断整条提供商读取。
+fn extra_body_of(value: Option<&Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(object) = value.and_then(Value::as_object) else {
+        return out;
+    };
+    for (raw_key, val) in object {
+        if out.len() >= MAX_EXTRA_BODY_ENTRIES {
+            break;
+        }
+        let key = raw_key.trim();
+        if key.is_empty()
+            || key.chars().count() > MAX_EXTRA_BODY_KEY_CHARS
+            || key.chars().any(char::is_control)
+            || is_protected_extra_body_key(key)
+            || json_depth(val) > MAX_EXTRA_BODY_DEPTH
+        {
+            continue;
+        }
+        out.insert(key.to_string(), val.clone());
+        if serde_json::to_string(&Value::Object(out.clone()))
+            .map(|text| text.len() > MAX_EXTRA_BODY_JSON_BYTES)
+            .unwrap_or(true)
+        {
+            out.remove(key);
+            break;
+        }
+    }
+    out
+}
+
+/// 读侧归一：自定义请求体注入模式（`default` = 缺省补充；`override` = 强制覆盖）。
+fn extra_body_mode_of(value: Option<&Value>) -> String {
+    let text = value.and_then(Value::as_str).map(str::trim).unwrap_or("");
+    if text.eq_ignore_ascii_case(EXTRA_BODY_MODE_OVERRIDE) {
+        EXTRA_BODY_MODE_OVERRIDE.to_string()
+    } else {
+        EXTRA_BODY_MODE_DEFAULT.to_string()
+    }
 }
 
 /// 读侧归一：工具 type 补齐。目前只有 `custom` 一个合法值（空 = 默认）。
@@ -949,6 +1055,8 @@ pub fn create(payload: &Value) -> Result<Value, String> {
         // per-provider 特判字段（预置目录带来的上游修正），见 validate_* 的说明
         "urlSuffix": validate_url_suffix(object.get("urlSuffix"))?,
         "headers": validate_headers(object.get("headers"))?,
+        "extraBody": validate_extra_body(object.get("extraBody"))?,
+        "extraBodyMode": validate_extra_body_mode(object.get("extraBodyMode"))?,
         "anthropicToolType": validate_tool_type(object.get("anthropicToolType"))?,
         "clientEmulation": validate_client_emulation(object.get("clientEmulation"))?,
         "stripAssistantReasoning": validate_strip_assistant_reasoning(object.get("stripAssistantReasoning"))?,
@@ -1017,6 +1125,18 @@ pub fn update(id: &str, payload: &Value) -> Result<Value, String> {
         merged.insert(
             "headers".to_string(),
             Value::Object(validate_headers(Some(value))?),
+        );
+    }
+    if let Some(value) = object.get("extraBody") {
+        merged.insert(
+            "extraBody".to_string(),
+            Value::Object(validate_extra_body(Some(value))?),
+        );
+    }
+    if let Some(value) = object.get("extraBodyMode") {
+        merged.insert(
+            "extraBodyMode".to_string(),
+            Value::String(validate_extra_body_mode(Some(value))?),
         );
     }
     if let Some(value) = object.get("anthropicToolType") {
@@ -1293,22 +1413,40 @@ pub async fn fetch_upstream_models(
         .get(&url)
         .timeout(Duration::from_millis(FETCH_MODELS_TIMEOUT_MS));
     // 凭证为空（无需鉴权的账号）时**一个鉴权头都不发**：空 Bearer 对严格的上游
-    // 等同凭证错误，与「这家不要凭证」的语义正好相反（见函数头的说明）
+    // 等同凭证错误，与「这家不要凭证」的语义正好相反（见函数头的说明）。
+    // 顺序与转发路径保持一致：默认鉴权头 → 提供商静态自定义头（同名覆盖）→ 账号 UA 覆盖。
     let api_key = credential.api_key.trim();
+    let mut headers: Vec<(String, String)> = Vec::new();
     if !api_key.is_empty() {
-        builder = if protocol == PROTOCOL_GEMINI {
-            builder.header("x-goog-api-key", api_key)
+        if protocol == PROTOCOL_GEMINI {
+            headers.push(("x-goog-api-key".to_string(), api_key.to_string()));
         } else if protocol == PROTOCOL_ANTHROPIC {
-            builder
-                .header("x-api-key", api_key)
-                .header("anthropic-version", "2023-06-01")
+            headers.push(("x-api-key".to_string(), api_key.to_string()));
+            headers.push(("anthropic-version".to_string(), "2023-06-01".to_string()));
         } else {
-            builder.header("Authorization", format!("Bearer {api_key}"))
-        };
+            headers.push(("Authorization".to_string(), format!("Bearer {api_key}")));
+        }
     }
-    let response = crate::server::core::user_agent::AccountRequest::with_user_agent(
-        builder, crate::server::core::user_agent::override_value(provider_id, &credential.user_agent),
-    ).send().await.map_err(|error| {
+    if let Some(extra_headers) = provider.get("headers").and_then(Value::as_object) {
+        for (key, value) in extra_headers {
+            let Some(text) = value.as_str() else { continue };
+            match headers
+                .iter_mut()
+                .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            {
+                Some(slot) => slot.1 = text.to_string(),
+                None => headers.push((key.clone(), text.to_string())),
+            }
+        }
+    }
+    crate::server::core::user_agent::apply(
+        &mut headers,
+        crate::server::core::user_agent::override_value(provider_id, &credential.user_agent),
+    );
+    for (key, value) in headers {
+        builder = builder.header(key, value);
+    }
+    let response = builder.send().await.map_err(|error| {
         format!(
             "上游请求失败（请求地址：{url}）: {}",
             egress::describe_error_detail(&error)
@@ -1752,6 +1890,9 @@ fn validate_url_suffix(value: Option<&Value>) -> Result<String, String> {
 /// 「换一种鉴权方式」的高级用法，覆盖后默认凭证头不再发出，由使用者负责）。
 fn validate_headers(value: Option<&Value>) -> Result<Map<String, Value>, String> {
     let Some(value) = value else { return Ok(Map::new()) };
+    if value.is_null() {
+        return Ok(Map::new());
+    }
     let object = value
         .as_object()
         .ok_or_else(|| "headers 必须是 JSON 对象（{\"头名\": \"值\"}）".to_string())?;
@@ -1761,12 +1902,21 @@ fn validate_headers(value: Option<&Value>) -> Result<Map<String, Value>, String>
     let mut out = Map::new();
     for (key, value) in object {
         let key = key.trim();
-        let value_text = value.as_str().unwrap_or("").trim();
+        let value_text = value
+            .as_str()
+            .ok_or_else(|| format!("headers 的头「{key}」的值必须是字符串"))?
+            .trim();
         if key.is_empty() || value_text.is_empty() {
             return Err("headers 的头名与值都必须是非空字符串".to_string());
         }
-        if key.contains(':') || key.chars().any(char::is_whitespace) {
-            return Err(format!("headers 的头名「{key}」不是合法的头名（不能含空白或冒号）"));
+        if key.contains(':') || key.chars().any(char::is_whitespace) || has_header_control_chars(key) {
+            return Err(format!("headers 的头名「{key}」不是合法的头名（不能含空白、冒号或控制字符）"));
+        }
+        if has_header_control_chars(value_text) {
+            return Err(format!("headers 的头「{key}」的值不能包含换行或控制字符"));
+        }
+        if is_forbidden_header_name(key) {
+            return Err(format!("headers 不允许覆盖传输头「{key}」"));
         }
         if key.chars().count() > MAX_HEADER_NAME_CHARS {
             return Err(format!("headers 的头名最长 {MAX_HEADER_NAME_CHARS} 个字符"));
@@ -1774,9 +1924,87 @@ fn validate_headers(value: Option<&Value>) -> Result<Map<String, Value>, String>
         if value_text.chars().count() > MAX_HEADER_VALUE_CHARS {
             return Err(format!("headers 的值最长 {MAX_HEADER_VALUE_CHARS} 个字符"));
         }
+        if out.keys().any(|existing| existing.eq_ignore_ascii_case(key)) {
+            return Err(format!("headers 包含重复的头名「{key}」（请求头名不区分大小写）"));
+        }
         out.insert(key.to_string(), Value::String(value_text.to_string()));
     }
     Ok(out)
+}
+
+/// 自定义请求体字段：JSON 对象 `{"字段名": 值}`，转发时合并到出站请求体顶层。
+///
+/// 允许任意合法 JSON 值（字符串、数字、布尔、数组、嵌套对象、null），但禁止改写
+/// `model`、`stream` 与 `_wb_*` 网关内部字段，并限制字段数、嵌套深度与总字节数。
+fn validate_extra_body(value: Option<&Value>) -> Result<Map<String, Value>, String> {
+    let Some(value) = value else { return Ok(Map::new()) };
+    if value.is_null() {
+        return Ok(Map::new());
+    }
+    let object = value
+        .as_object()
+        .ok_or_else(|| "extraBody 必须是 JSON 对象（{\"字段名\": 值}）".to_string())?;
+    if object.len() > MAX_EXTRA_BODY_ENTRIES {
+        return Err(format!("extraBody 最多包含 {MAX_EXTRA_BODY_ENTRIES} 个顶层字段"));
+    }
+    let mut out = Map::new();
+    for (raw_key, val) in object {
+        let key = raw_key.trim();
+        if key.is_empty() {
+            return Err("extraBody 的字段名不能为空".to_string());
+        }
+        if key.chars().any(char::is_control) {
+            return Err(format!("extraBody 的字段名「{key}」不能包含控制字符"));
+        }
+        if key.chars().count() > MAX_EXTRA_BODY_KEY_CHARS {
+            return Err(format!("extraBody 的字段名最长 {MAX_EXTRA_BODY_KEY_CHARS} 个字符"));
+        }
+        if is_protected_extra_body_key(key) {
+            return Err(format!(
+                "extraBody 不允许修改受保护字段「{key}」（model、stream 与 _wb_* 由网关统一管理）"
+            ));
+        }
+        if out.contains_key(key) {
+            return Err(format!("extraBody 包含重复字段名「{key}」"));
+        }
+        if json_depth(val) > MAX_EXTRA_BODY_DEPTH {
+            return Err(format!(
+                "extraBody 字段「{key}」嵌套层级超过上限（最多 {MAX_EXTRA_BODY_DEPTH} 层）"
+            ));
+        }
+        out.insert(key.to_string(), val.clone());
+    }
+    let serialized_len = serde_json::to_string(&Value::Object(out.clone()))
+        .map(|text| text.len())
+        .unwrap_or(usize::MAX);
+    if serialized_len > MAX_EXTRA_BODY_JSON_BYTES {
+        return Err(format!(
+            "extraBody 序列化后不能超过 {} KB",
+            MAX_EXTRA_BODY_JSON_BYTES / 1024
+        ));
+    }
+    Ok(out)
+}
+
+/// 自定义请求体注入模式：缺省或空串为 `default`（缺省补充）；`override` 为强制覆盖。
+fn validate_extra_body_mode(value: Option<&Value>) -> Result<String, String> {
+    let Some(value) = value else {
+        return Ok(EXTRA_BODY_MODE_DEFAULT.to_string());
+    };
+    if value.is_null() {
+        return Ok(EXTRA_BODY_MODE_DEFAULT.to_string());
+    }
+    let text = value
+        .as_str()
+        .ok_or_else(|| "extraBodyMode 必须是字符串（\"default\" 或 \"override\"）".to_string())?
+        .trim();
+    if text.is_empty() || text.eq_ignore_ascii_case(EXTRA_BODY_MODE_DEFAULT) {
+        return Ok(EXTRA_BODY_MODE_DEFAULT.to_string());
+    }
+    if text.eq_ignore_ascii_case(EXTRA_BODY_MODE_OVERRIDE) {
+        return Ok(EXTRA_BODY_MODE_OVERRIDE.to_string());
+    }
+    Err("extraBodyMode 只支持 \"default\"（缺省补充）或 \"override\"（强制覆盖）".to_string())
 }
 
 /// 工具 type 补齐：空 = 默认（无 type）；`custom` = 发 anthropic 上游时给每个
@@ -1920,5 +2148,78 @@ mod reasoning_compat_tests {
             item_of(pre_scheme_record.as_object().unwrap())["balanceScheme"],
             json!("zhipu_coding")
         );
+    }
+
+    #[test]
+    fn headers_round_trip_supports_object_and_array_and_rejects_invalid() {
+        let record = json!({
+            "id": "custom-abcdef012345",
+            "headers": {
+                "Anthropic-Beta": "prompt-caching-2024-07-31",
+                "X-Custom-Tenant": "team-a"
+            }
+        });
+        let normalized = item_of(record.as_object().unwrap());
+        assert_eq!(
+            normalized["headers"],
+            json!({
+                "Anthropic-Beta": "prompt-caching-2024-07-31",
+                "X-Custom-Tenant": "team-a"
+            })
+        );
+
+        let legacy_array = json!([
+            {"name": "X-Foo", "value": "1"},
+            {"name": "x-foo", "value": "2"},
+            {"name": "Host", "value": "evil.example"}
+        ]);
+        assert_eq!(headers_of(Some(&legacy_array)), serde_json::from_value::<Map<String, Value>>(json!({"x-foo": "2"})).unwrap());
+
+        assert!(validate_headers(Some(&json!({"Host": "evil.example"}))).is_err());
+        assert!(validate_headers(Some(&json!({"Content-Length": "12"}))).is_err());
+        assert!(validate_headers(Some(&json!({"X-Bad": "a\r\nb"}))).is_err());
+        assert!(validate_headers(Some(&json!({"X-Dup": "1", "x-dup": "2"}))).is_err());
+        assert_eq!(
+            validate_headers(Some(&json!({"X-Title": "Agent2API"}))).unwrap(),
+            serde_json::from_value::<Map<String, Value>>(json!({"X-Title": "Agent2API"})).unwrap()
+        );
+    }
+
+    #[test]
+    fn extra_body_and_mode_validation_and_normalization() {
+        let valid = json!({
+            "safety_identifier": "usr_9f81c2a0",
+            "service_tier": "priority",
+            "provider": { "order": ["Together"], "allow_fallbacks": false }
+        });
+        assert_eq!(
+            validate_extra_body(Some(&valid)).unwrap(),
+            valid.as_object().unwrap().clone()
+        );
+        assert_eq!(validate_extra_body(None).unwrap(), Map::new());
+        assert_eq!(validate_extra_body(Some(&Value::Null)).unwrap(), Map::new());
+        assert!(validate_extra_body(Some(&json!(["not-object"]))).is_err());
+        assert!(validate_extra_body(Some(&json!({"model": "gpt-4"}))).is_err());
+        assert!(validate_extra_body(Some(&json!({"stream": false}))).is_err());
+        assert!(validate_extra_body(Some(&json!({"_wb_internal": true}))).is_err());
+
+        assert_eq!(validate_extra_body_mode(None).unwrap(), EXTRA_BODY_MODE_DEFAULT);
+        assert_eq!(validate_extra_body_mode(Some(&json!("default"))).unwrap(), EXTRA_BODY_MODE_DEFAULT);
+        assert_eq!(validate_extra_body_mode(Some(&json!("override"))).unwrap(), EXTRA_BODY_MODE_OVERRIDE);
+        assert!(validate_extra_body_mode(Some(&json!("merge"))).is_err());
+
+        let record = json!({
+            "id": "custom-1234567890ab",
+            "extraBody": {
+                "safety_identifier": "usr_9f81c2a0",
+                "model": "should-be-dropped",
+                "stream": false,
+                "_wb_flag": 1
+            },
+            "extraBodyMode": "override"
+        });
+        let normalized = item_of(record.as_object().unwrap());
+        assert_eq!(normalized["extraBody"], json!({"safety_identifier": "usr_9f81c2a0"}));
+        assert_eq!(normalized["extraBodyMode"], json!("override"));
     }
 }

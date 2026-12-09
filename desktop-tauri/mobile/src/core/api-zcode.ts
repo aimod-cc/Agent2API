@@ -18,10 +18,16 @@ export type CaptchaPoolStats = ZcodeCaptchaPoolStats
 
 type CaptchaConfig = ZcodeCaptchaConfig
 type CaptchaApi = {
+  solve?(
+    config: CaptchaConfig,
+    request: (param: string) => Promise<{ captchaResult: boolean; bizResult: boolean; continueVerification?: boolean }>,
+    signal?: AbortSignal,
+    options?: { protocol?: 'v2' | 'v3'; onPhase?: (phase: CaptchaPhase) => void },
+  ): Promise<unknown>
   requestToken(
     config: CaptchaConfig,
     signal?: AbortSignal,
-    options?: { onPhase?: (phase: CaptchaPhase) => void },
+    options?: { protocol?: 'v2' | 'v3'; onPhase?: (phase: CaptchaPhase) => void },
   ): Promise<{ param: string }>
   cancel(): boolean
   isBusy(): boolean
@@ -30,7 +36,7 @@ type CaptchaApi = {
 const captchaApi = () => (window as Window & { wbAliyunCaptcha?: CaptchaApi }).wbAliyunCaptcha
 let captchaLoading: Promise<CaptchaApi> | null = null
 
-function loadCaptcha(): Promise<CaptchaApi> {
+export function loadCaptcha(): Promise<CaptchaApi> {
   const api = captchaApi()
   if (api) return Promise.resolve(api)
   if (captchaLoading) return captchaLoading

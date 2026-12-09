@@ -200,9 +200,10 @@ pub(crate) async fn forward(
         custom_providers::wire_model_for(provider_id, &requested).0
     };
 
-    let (outbound, translation_ctx) =
+    let (mut outbound, translation_ctx) =
         decision_proto::translate_request(body, client_protocol, upstream_protocol, &wire_model)
             .map_err(GatewayError::bad_request)?;
+    quirks.apply_extra_body(&mut outbound);
 
     let api_key = credential.api_key.trim();
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];

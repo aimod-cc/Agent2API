@@ -44,14 +44,17 @@ impl Locale {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TextKey {
     TrayShowMain,
+    TrayResetUi,
     TrayCheckUpdate,
     TrayQuit,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
     CompatibilityRestart,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
     CompatibilityRestartMessage,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
     CompatibilityRestartFailed,
+    WindowRebuildFailedTitle,
+    WindowRebuildFailedMessage,
     StartupFailureTitle,
     StartupFailureMessage,
     DuplicateInstanceTitle,
@@ -84,13 +87,16 @@ pub(crate) enum TextKey {
 
 impl TextKey {
     #[cfg(test)]
-    const ALL: [Self; 34] = [
+    const ALL: [Self; 37] = [
         Self::TrayShowMain,
+        Self::TrayResetUi,
         Self::TrayCheckUpdate,
         Self::TrayQuit,
         Self::CompatibilityRestart,
         Self::CompatibilityRestartMessage,
         Self::CompatibilityRestartFailed,
+        Self::WindowRebuildFailedTitle,
+        Self::WindowRebuildFailedMessage,
         Self::StartupFailureTitle,
         Self::StartupFailureMessage,
         Self::DuplicateInstanceTitle,
@@ -175,6 +181,14 @@ pub(crate) fn text_for(locale: Locale, key: TextKey) -> &'static str {
             "메인 창 표시",
             "Mostrar janela principal",
         ],
+        TextKey::TrayResetUi => [
+            "重置界面",
+            "重設介面",
+            "Reset Interface",
+            "画面をリセット",
+            "화면 재설정",
+            "Redefinir interface",
+        ],
         TextKey::TrayCheckUpdate => [
             "检查更新",
             "檢查更新",
@@ -193,12 +207,12 @@ pub(crate) fn text_for(locale: Locale, key: TextKey) -> &'static str {
             "Reiniciar em modo de compatibilidade",
         ],
         TextKey::CompatibilityRestartMessage => [
-            "关闭 Agent2API 的硬件加速并重启，可能解决白屏、画面不更新或点击无响应。此选择会保存到本机，下次启动继续使用兼容模式；可在设置中重新开启。重启期间网关会短暂中断。",
-            "關閉 Agent2API 的硬體加速並重新啟動，可能解決白屏、畫面不更新或點擊無回應。此選擇會儲存到本機，下次啟動繼續使用相容模式；可在設定中重新開啟。重新啟動期間閘道會短暫中斷。",
-            "Disable hardware acceleration for Agent2API and restart. This may resolve a blank screen, stale rendering, or unresponsive clicks. This choice is saved on this device and compatibility mode will remain enabled on the next launch; you can re-enable hardware acceleration in Settings. The gateway will be briefly interrupted during the restart.",
-            "Agent2API のハードウェア アクセラレーションを無効にして再起動します。画面が真っ白になる、表示が更新されない、クリックに反応しないなどの問題が解決する場合があります。この選択はこのデバイスに保存され、次回起動時も互換モードが維持されます。設定でハードウェア アクセラレーションを再度有効にできます。再起動中はゲートウェイが一時的に中断します。",
-            "Agent2API의 하드웨어 가속을 끄고 다시 시작합니다. 흰 화면, 화면이 갱신되지 않거나 클릭에 응답하지 않는 문제를 해결할 수 있습니다. 이 선택은 이 기기에 저장되어 다음 시작에도 호환 모드가 유지되며, 설정에서 하드웨어 가속을 다시 켤 수 있습니다. 다시 시작하는 동안 게이트웨이가 잠시 중단됩니다.",
-            "Desative a aceleração de hardware do Agent2API e reinicie. Isso pode resolver tela em branco, imagem sem atualização ou cliques sem resposta. A escolha será salva neste dispositivo e o modo de compatibilidade continuará ativo na próxima inicialização; você pode reativar a aceleração em Configurações. O gateway será interrompido brevemente durante a reinicialização.",
+            "关闭 Agent2API 的硬件加速并重启，可能解决黑屏、白屏、画面不更新或点击无响应。此选择会保存到本机，下次启动继续使用兼容模式；可在设置中重新开启。重启期间网关会短暂中断。",
+            "關閉 Agent2API 的硬體加速並重新啟動，可能解決黑屏、白屏、畫面不更新或點擊無回應。此選擇會儲存到本機，下次啟動繼續使用相容模式；可在設定中重新開啟。重新啟動期間閘道會短暫中斷。",
+            "Disable hardware acceleration for Agent2API and restart. This may resolve a black or blank screen, stale rendering, or unresponsive clicks. This choice is saved on this device and compatibility mode will remain enabled on the next launch; you can re-enable hardware acceleration in Settings. The gateway will be briefly interrupted during the restart.",
+            "Agent2API のハードウェア アクセラレーションを無効にして再起動します。画面が真っ黒・真っ白になる、表示が更新されない、クリックに反応しないなどの問題が解決する場合があります。この選択はこのデバイスに保存され、次回起動時も互換モードが維持されます。設定でハードウェア アクセラレーションを再度有効にできます。再起動中はゲートウェイが一時的に中断します。",
+            "Agent2API의 하드웨어 가속을 끄고 다시 시작합니다. 검은 화면이나 흰 화면, 화면이 갱신되지 않거나 클릭에 응답하지 않는 문제를 해결할 수 있습니다. 이 선택은 이 기기에 저장되어 다음 시작에도 호환 모드가 유지되며, 설정에서 하드웨어 가속을 다시 켤 수 있습니다. 다시 시작하는 동안 게이트웨이가 잠시 중단됩니다.",
+            "Desative a aceleração de hardware do Agent2API e reinicie. Isso pode resolver tela preta ou em branco, imagem sem atualização ou cliques sem resposta. A escolha será salva neste dispositivo e o modo de compatibilidade continuará ativo na próxima inicialização; você pode reativar a aceleração em Configurações. O gateway será interrompido brevemente durante a reinicialização.",
         ],
         TextKey::CompatibilityRestartFailed => [
             "无法以兼容模式重启",
@@ -207,6 +221,22 @@ pub(crate) fn text_for(locale: Locale, key: TextKey) -> &'static str {
             "互換モードで再起動できません",
             "호환 모드로 다시 시작할 수 없음",
             "Não foi possível reiniciar em modo de compatibilidade",
+        ],
+        TextKey::WindowRebuildFailedTitle => [
+            "无法重建界面窗口",
+            "無法重建介面視窗",
+            "Unable to Rebuild Interface Window",
+            "画面ウィンドウを再構築できません",
+            "화면 창을 다시 만들 수 없음",
+            "Não foi possível recriar a janela da interface",
+        ],
+        TextKey::WindowRebuildFailedMessage => [
+            "重置界面失败：{error}\n\n后台网关仍在正常运行。你可以稍后再次从托盘点击「重置界面」，或选择「以兼容模式重启」；若持续失败，请检查系统 WebView2 运行时是否完整。",
+            "重設介面失敗：{error}\n\n背景閘道仍在正常執行。你可以稍後再次從系統匣點擊「重設介面」，或選擇「以相容模式重新啟動」；若持續失敗，請檢查系統 WebView2 執行階段是否完整。",
+            "Failed to reset the interface: {error}\n\nThe background gateway is still running normally. Try \"Reset Interface\" from the system tray again later, or choose \"Restart in Compatibility Mode\". If this keeps failing, verify or repair the Microsoft Edge WebView2 Runtime on your system.",
+            "画面のリセットに失敗しました：{error}\n\nバックグラウンドのゲートウェイは正常に動作しています。しばらくしてからトレイの「画面をリセット」を再度試すか、「互換モードで再起動」を選択してください。問題が続く場合は、システムの WebView2 ランタイムを確認または修復してください。",
+            "화면 재설정에 실패했습니다: {error}\n\n백그라운드 게이트웨이는 계속 정상 작동 중입니다. 잠시 후 트레이에서 「화면 재설정」을 다시 시도하거나 「호환 모드로 다시 시작」을 선택해 주세요. 계속 실패하면 시스템의 WebView2 런타임을 확인하거나 복구하세요.",
+            "Falha ao redefinir a interface: {error}\n\nO gateway em segundo plano continua funcionando normalmente. Tente clicar em \"Redefinir interface\" na bandeja novamente mais tarde ou escolha \"Reiniciar em modo de compatibilidade\". Se o erro persistir, verifique ou repare o WebView2 Runtime do sistema.",
         ],
         TextKey::StartupFailureTitle => [
             "Agent2API 无法启动",
@@ -423,6 +453,14 @@ fn startup_failure_message_for(locale: Locale, error: &str) -> String {
     text_for(locale, TextKey::StartupFailureMessage).replace("{error}", error)
 }
 
+pub(crate) fn window_rebuild_failed_message(error: &str) -> String {
+    window_rebuild_failed_message_for(current(), error)
+}
+
+fn window_rebuild_failed_message_for(locale: Locale, error: &str) -> String {
+    text_for(locale, TextKey::WindowRebuildFailedMessage).replace("{error}", error)
+}
+
 /// 前端在词典初始化后以及每次切换语言时调用，立即刷新已经创建的托盘菜单。
 /// 未创建托盘时仅更新进程状态；轻量模式重建窗口不会重置此状态。
 #[tauri::command]
@@ -522,6 +560,7 @@ mod tests {
                 );
             }
             assert!(text_for(locale, TextKey::StartupFailureMessage).contains("{error}"));
+            assert!(text_for(locale, TextKey::WindowRebuildFailedMessage).contains("{error}"));
         }
     }
 

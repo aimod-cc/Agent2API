@@ -17,6 +17,7 @@
   "https://api.anthropic.com（不要附加 /v1/messages）": "https://api.anthropic.com（/v1/messages は付けないでください）",
   "https://api.example.com/v1（保存时自动补全完整路径）": "https://api.example.com/v1（保存時に完全なパスを自動補完）",
   "https://api.example.com/v1（通常以 /v1 结尾）": "https://api.example.com/v1（通常は /v1 で終わります）",
+  "https://generativelanguage.googleapis.com/v1beta（通常以 /v1beta 结尾）": "https://generativelanguage.googleapis.com/v1beta（通常は /v1beta で終わります）",
   "https://generativelanguage.googleapis.com（不要附加 /v1beta）": "https://generativelanguage.googleapis.com（/v1beta は付けないでください）",
   "{c} 个客户端 · {n} 条": "{c} クライアント · {n} 件",
   "{c} 个插件 · {n} 条": "{c} プラグイン · {n} 件",

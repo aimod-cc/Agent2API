@@ -1,0 +1,181 @@
+/* 分组设置与批量操作弹窗（左导右内容 + 极简紧凑排版）。
+ *
+ * 侧栏与主内容骨架直接复用 accounts-settings-dialog.css 的 `.acct-settings-dialog` /
+ * `.acct-dlg-*`；本文件只放分组设置和批量操作特有的规则列表、单行作用域条与紧凑动作胶囊。 */
+
+.grp-settings-dialog {
+  width: min(840px, calc(100vw - 40px));
+  height: min(580px, calc(100dvh - 48px));
+  min-height: 0;
+}
+
+.grp-settings-dialog-compact {
+  width: min(500px, calc(100vw - 48px));
+  max-height: min(640px, calc(100dvh - 48px));
+}
+
+.grp-settings-dialog .acct-dlg-footer {
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+/* ── 消耗顺序：细描边规则列表 ───────────────────────────────── */
+
+.grp-rule-list {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.grp-rule-row {
+  display: grid;
+  align-items: center;
+  gap: 10px;
+  grid-template-columns: 16px 15px minmax(0, 1fr) 136px 20px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--hairline);
+  transition: background-color 120ms ease;
+}
+
+.grp-rule-row:first-child { border-top: 0; }
+.grp-rule-row:hover { background: var(--nav-hover); }
+.grp-rule-row.is-off { opacity: 0.56; }
+
+.grp-rule-row.is-fallback {
+  grid-template-columns: 16px 15px minmax(0, 1fr) auto;
+  background: var(--surface-inset);
+}
+
+.grp-rule-row.is-fallback:hover { background: var(--surface-inset); }
+
+.grp-summary-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+/* ── 批量操作：单行作用域条 + 紧凑胶囊动作 + 参数盒 ────────── */
+
+.grp-target-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface-inset);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.grp-target-names {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+}
+
+.grp-target-list {
+  max-height: 84px;
+  overflow-y: auto;
+  padding: 6px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+
+.grp-action-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.grp-action-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.grp-action-chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--nav-hover);
+  color: var(--text);
+}
+
+.grp-action-chip:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.grp-action-chip[data-active='true'] {
+  border-color: var(--primary-bd);
+  background: var(--primary-soft);
+  color: var(--primary-fg);
+  font-weight: 500;
+}
+
+.grp-action-chip[data-danger='true'][data-active='true'] {
+  border-color: var(--danger-bd);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.grp-action-chip:disabled {
+  opacity: 0.44;
+  cursor: not-allowed;
+}
+
+.grp-param-box {
+  padding: 12px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset);
+}
+
+.grp-param-box .acct-proxy-form {
+  padding: 0;
+}
+
+.grp-batch-dialog {
+  width: min(740px, calc(100vw - 48px));
+  max-height: min(680px, calc(100dvh - 48px));
+}
+
+@media (max-width: 767px) {
+  .grp-settings-dialog {
+    width: calc(100vw - 24px);
+    height: min(620px, calc(100dvh - 48px));
+  }
+
+  .grp-rule-row {
+    grid-template-columns: 16px 15px minmax(0, 1fr) 118px 20px;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+}
+
+@media (max-height: 620px) and (min-width: 768px) {
+  .grp-settings-dialog {
+    height: calc(100dvh - 48px);
+  }
+}

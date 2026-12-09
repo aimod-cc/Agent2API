@@ -1,5 +1,5 @@
 import { getAuth, normalized, publicAccount, refresh, refreshLead, noteSignIn } from "./accounts.mjs"
-import { resolvePrompts } from "./login-prompts.mjs"
+import { keyPrompt, resolvePrompts } from "./login-prompts.mjs"
 import { scope, untilCancelled } from "./fetch.mjs"
 import { methods, start, poll, callback, cancel } from "./login.mjs"
 import { metadata, listModels, refreshModels, protocolOf, providerInfo, restoreModels, modelForRequest, warmCatalogs, authOptions } from "./models.mjs"
@@ -214,20 +214,30 @@ async function normalize(provider, params) {
   context.inputSecrets = Object.values(inputs).filter(value => typeof value === "string" && value)
   if (typeof inputs.key === "string") context.loginAuth = { key: inputs.key }
   await validateInputs(method, inputs)
+  const synthesizedKey = Boolean(keyPrompt(method))
   const rawKey = typeof inputs.key === "string" ? inputs.key.trim() : ""
+  if (synthesizedKey && !rawKey) throw new Error("请填写 API Key")
   const isJsonKey = rawKey.startsWith("{") || rawKey.startsWith("[")
-  const result = typeof method.authorize === "function"
-    ? await method.authorize(inputs, { signal: context.signal })
-    : (isJsonKey || (provider.originalID || provider.id) === "commandcode-plan")
-      ? await importCredential(provider, inputs.key, { signal: context.signal, inputs })
-      : { type: "success", key: inputs.key, metadata: inputs }
-  if (result?.type !== "success") throw new Error(result?.error || "Plugin rejected the credentials")
-  context.signal.throwIfAborted()
   const cleanInputs = { ...inputs }
   if (method.file?.field) delete cleanInputs[method.file.field]
-  if (isJsonKey) delete cleanInputs.key
-  if (!("refresh" in result)) result.metadata = { ...cleanInputs, ...result.metadata }
-  if (!("refresh" in result) && !("key" in result) && typeof inputs.key === "string" && !isJsonKey) result.key = inputs.key
+  if (isJsonKey || synthesizedKey) delete cleanInputs.key
+  const authorizeInputs = synthesizedKey && (method.prompts?.length || typeof method.ask === "function")
+    ? Object.fromEntries(Object.entries(inputs).filter(([name]) => name !== "key"))
+    : inputs
+  const result = typeof method.authorize === "function"
+    ? await method.authorize(authorizeInputs, { signal: context.signal })
+    : (isJsonKey || (provider.originalID || provider.id) === "commandcode-plan")
+      ? await importCredential(provider, inputs.key, { signal: context.signal, inputs })
+      : { type: "success", key: rawKey, metadata: cleanInputs }
+  if (result?.type !== "success") throw new Error(result?.error || "Plugin rejected the credentials")
+  context.signal.throwIfAborted()
+  if (!("refresh" in result)) {
+    result.metadata = { ...cleanInputs, ...result.metadata }
+    if (!("key" in result)) {
+      if (rawKey && !isJsonKey) result.key = rawKey
+      else throw new Error("Plugin returned no API key")
+    }
+  }
   return normalized(provider.id, result, params.name, provider.hooks.auth?.single === true)
 }
 

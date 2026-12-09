@@ -233,6 +233,7 @@ pub(crate) async fn forward(
     // 与最终发出去的字节同源（模型名换了不影响 messages，两种取法等价，
     // 但同源更不容易在将来改坏）
     quirks.apply_emulation_to_body(&mut outbound, &base_url);
+    quirks.apply_extra_body(&mut outbound);
     telemetry.note_upstream_reasoning(
         model_rules::read_client_level(&outbound).filter(|level| !model_rules::reasoning_is_off(level)),
     );
@@ -353,6 +354,10 @@ pub(super) struct ProviderQuirks {
     pub(super) url_suffix: String,
     /// 合并到默认头上的静态额外头（同名覆盖默认头）
     pub(super) headers: Vec<(String, String)>,
+    /// 合并到出站 JSON 请求体顶层的自定义字段（见 `custom_providers::validate_extra_body`）
+    pub(super) extra_body: serde_json::Map<String, Value>,
+    /// `true` = 强制覆盖同名字段（`override`）；`false` = 仅在缺失或为 null 时补充（`default`）
+    pub(super) extra_body_override: bool,
     /// 发 anthropic 上游时给每个工具补 `type: "custom"`（MiniMax 拒绝无 type 工具）
     pub(super) tool_type_custom: bool,
     /// 是否按 **OpenCode 官方 CLI 的形状**补齐出站请求（`clientEmulation`，
@@ -378,6 +383,27 @@ impl ProviderQuirks {
                     .collect()
             })
             .unwrap_or_default();
+        let extra_body = provider
+            .get("extraBody")
+            .and_then(Value::as_object)
+            .map(|object| {
+                object
+                    .iter()
+                    .filter(|(key, _)| {
+                        let key = key.trim();
+                        !key.is_empty() && !custom_providers::is_protected_extra_body_key(key)
+                    })
+                    .map(|(key, value)| (key.trim().to_string(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let extra_body_override = provider
+            .get("extraBodyMode")
+            .and_then(Value::as_str)
+            .is_some_and(|text| {
+                text.trim()
+                    .eq_ignore_ascii_case(custom_providers::EXTRA_BODY_MODE_OVERRIDE)
+            });
         Self {
             url_suffix: provider
                 .get("urlSuffix")
@@ -385,6 +411,8 @@ impl ProviderQuirks {
                 .unwrap_or("")
                 .to_string(),
             headers,
+            extra_body,
+            extra_body_override,
             tool_type_custom: provider
                 .get("anthropicToolType")
                 .and_then(Value::as_str)
@@ -397,6 +425,58 @@ impl ProviderQuirks {
                 .is_some_and(|text| {
                     text.eq_ignore_ascii_case(custom_providers::CLIENT_EMULATION_OPENCODE)
                 }),
+        }
+    }
+
+    /// 把自定义请求体顶层字段注入出站 JSON 对象。
+    ///
+    /// - `default` 模式：仅当请求体不存在该键或对应值为 `null` 时写入（保留客户端显式传入值）；
+    /// - `override` 模式：强制覆写同名顶层键；
+    /// - 受保护字段（`model`、`stream`、`_wb_*`）纵深防御跳过，不破坏路由与流式引擎。
+    pub(super) fn apply_extra_body(&self, body: &mut Value) {
+        if self.extra_body.is_empty() {
+            return;
+        }
+        let Some(object) = body.as_object_mut() else {
+            return;
+        };
+        for (key, value) in &self.extra_body {
+            if custom_providers::is_protected_extra_body_key(key) {
+                continue;
+            }
+            if self.extra_body_override
+                || !object.contains_key(key)
+                || object.get(key).is_some_and(Value::is_null)
+            {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+    }
+
+    /// 将标量型 `extraBody` 字段注入 multipart/form-data 表单字段表（用于 `/images/edits`）。
+    /// 跳过文件字段 `images`、`image`、`image[]`、受保护字段以及非标量值。
+    pub(super) fn apply_extra_body_to_multipart_fields(
+        &self,
+        fields: &mut serde_json::Map<String, Value>,
+    ) {
+        if self.extra_body.is_empty() {
+            return;
+        }
+        for (key, value) in &self.extra_body {
+            if custom_providers::is_protected_extra_body_key(key)
+                || matches!(key.as_str(), "images" | "image" | "image[]")
+            {
+                continue;
+            }
+            if !(value.is_string() || value.is_number() || value.is_boolean()) {
+                continue;
+            }
+            if self.extra_body_override
+                || !fields.contains_key(key)
+                || fields.get(key).is_some_and(Value::is_null)
+            {
+                fields.insert(key.clone(), value.clone());
+            }
         }
     }
 
@@ -520,7 +600,7 @@ async fn forward_translated(
         String::new()
     };
 
-    let (url, headers, payload) = match kind {
+    let (url, headers, mut payload) = match kind {
         OutboundKind::Responses => {
             let url = format!(
                 "{}/responses{}",
@@ -617,6 +697,7 @@ async fn forward_translated(
             (url, headers, payload)
         }
     };
+    quirks.apply_extra_body(&mut payload);
     let level = match kind {
         OutboundKind::Anthropic => crate::server::core::protocol::anthropic_thinking::effort(&payload),
         OutboundKind::Responses => payload.pointer("/reasoning/effort").and_then(Value::as_str).map(str::to_string),
@@ -953,5 +1034,81 @@ mod reasoning_compat_tests {
         for body in [Value::Null, json!({}), json!({"messages":[{"role":"assistant","content":"answer"}]})] {
             assert!(matches!(strip_assistant_reasoning(&body, &provider, "chat_completions"), Cow::Borrowed(_)));
         }
+    }
+
+    #[test]
+    fn extra_body_default_mode_fills_missing_or_null_and_preserves_client_values() {
+        let quirks = ProviderQuirks::from_provider(&json!({
+            "extraBody": {
+                "safety_identifier": "usr_9f81c2a0",
+                "service_tier": "priority",
+                "provider": { "order": ["Together"] },
+                "model": "blocked-model",
+                "stream": false
+            },
+            "extraBodyMode": "default"
+        }));
+        let mut outbound = json!({
+            "model": "kado",
+            "stream": true,
+            "service_tier": "auto",
+            "safety_identifier": null,
+            "messages": [{"role": "user", "content": "hi"}]
+        });
+        quirks.apply_extra_body(&mut outbound);
+        assert_eq!(outbound["model"], json!("kado"));
+        assert_eq!(outbound["stream"], json!(true));
+        assert_eq!(outbound["safety_identifier"], json!("usr_9f81c2a0"));
+        assert_eq!(outbound["service_tier"], json!("auto"));
+        assert_eq!(outbound["provider"], json!({ "order": ["Together"] }));
+    }
+
+    #[test]
+    fn extra_body_override_mode_overwrites_client_values_but_protects_core_keys() {
+        let quirks = ProviderQuirks::from_provider(&json!({
+            "extraBody": {
+                "safety_identifier": "usr_forced",
+                "service_tier": "priority",
+                "model": "blocked-model",
+                "stream": false,
+                "_wb_secret": "nope"
+            },
+            "extraBodyMode": "override"
+        }));
+        let mut outbound = json!({
+            "model": "kado",
+            "stream": true,
+            "safety_identifier": "usr_client",
+            "service_tier": "auto"
+        });
+        quirks.apply_extra_body(&mut outbound);
+        assert_eq!(outbound["model"], json!("kado"));
+        assert_eq!(outbound["stream"], json!(true));
+        assert_eq!(outbound["safety_identifier"], json!("usr_forced"));
+        assert_eq!(outbound["service_tier"], json!("priority"));
+        assert!(outbound.get("_wb_secret").is_none());
+    }
+
+    #[test]
+    fn extra_body_multipart_injects_only_scalars_and_protects_image_fields() {
+        let quirks = ProviderQuirks::from_provider(&json!({
+            "extraBody": {
+                "safety_identifier": "usr_img",
+                "seed": 42,
+                "nested": { "skip": true },
+                "image": "bad",
+                "model": "bad"
+            },
+            "extraBodyMode": "default"
+        }));
+        let mut fields = serde_json::Map::new();
+        fields.insert("model".to_string(), json!("gpt-image-1"));
+        fields.insert("prompt".to_string(), json!("cat"));
+        quirks.apply_extra_body_to_multipart_fields(&mut fields);
+        assert_eq!(fields.get("model"), Some(&json!("gpt-image-1")));
+        assert_eq!(fields.get("safety_identifier"), Some(&json!("usr_img")));
+        assert_eq!(fields.get("seed"), Some(&json!(42)));
+        assert!(!fields.contains_key("nested"));
+        assert!(!fields.contains_key("image"));
     }
 }

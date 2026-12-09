@@ -162,7 +162,6 @@ export function usePluginFileInstall({
       rows.current = []
       setResults([])
       setPhaseState('ready')
-      setOpen(false)
     }
   }, [scope])
 

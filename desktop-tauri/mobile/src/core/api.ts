@@ -1,4 +1,5 @@
 ﻿import { apiCall } from './client'
+import { watchClaimVerification } from './claim-verification'
 import { locale } from './i18n'
 import type { UsageQueryRow } from '../../../ui-shared/usage-query-state'
 import type { UsageQuerySettings } from '../../../ui-shared/usage-query-settings'
@@ -98,6 +99,7 @@ export type SessionPayload = {
     providers?: ProviderSummary[]
   }
   providerIcons?: Record<string, string>
+  claimVerificationProviders?: string[]
   lastRequestModel?: string | null
   routedAccountId?: string | null
   defaultModel?: string | null
@@ -493,8 +495,13 @@ export function fetchCheckinCenter(signal?: AbortSignal): Promise<CheckinCenterP
   return apiCall('/api/checkin-center', { signal })
 }
 
-export function runCheckin(id?: string): Promise<CheckinRunResult> {
-  return apiCall('/api/accounts/checkin', { method: 'POST', body: id ? { id } : {} })
+export async function runCheckin(id?: string): Promise<CheckinRunResult> {
+  const stop = watchClaimVerification(id)
+  try {
+    return await apiCall('/api/accounts/checkin', { method: 'POST', body: id ? { id } : {} })
+  } finally {
+    stop()
+  }
 }
 
 export function setAutoCheckin(enabled: boolean): Promise<unknown> {
@@ -870,10 +877,27 @@ export type CustomProviderSummary = {
   id?: string
   name?: string
   label?: string
+  protocol?: string
+  baseUrl?: string
+  headers?: Record<string, string>
+  extraBody?: Record<string, unknown>
+  extraBodyMode?: 'default' | 'override' | string
 }
 
 export function fetchCustomProviders(signal?: AbortSignal): Promise<{ providers?: CustomProviderSummary[] }> {
   return apiCall<{ providers?: CustomProviderSummary[] }>('/api/custom-providers', { signal })
+}
+
+export function updateCustomProvider(patch: {
+  id: string
+  headers?: Record<string, string>
+  extraBody?: Record<string, unknown>
+  extraBodyMode?: 'default' | 'override'
+}): Promise<{ provider?: CustomProviderSummary }> {
+  return apiCall<{ provider?: CustomProviderSummary }>('/api/custom-providers/update', {
+    method: 'POST',
+    body: patch,
+  })
 }
 
 export type AccountStatusFilter = 'all' | 'enabled' | 'disabled' | 'limited' | 'relogin' | 'expired'

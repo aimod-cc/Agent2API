@@ -68,7 +68,7 @@ import { LimiterStatus } from './accounts-limiter-status'
 import { limiterHit } from './accounts-limiter-model'
 import {
   PROXY_CUSTOM_CURRENT, PROXY_CUSTOM_EDIT, applyProxyPick,
-  connectionsOf, getStore, subscribe, subscribeProxyPool, groupSortRules, maskName, openBatchDialog, openGroupDialog, openSettingsDialog,
+  connectionsOf, getStore, subscribe, subscribeProxyPool, groupSortRules, maskName, openGroupDialog, openSettingsDialog,
   poolError, proxyPoolSnapshot, queryGroupUsage, queryUsageOnce, setAccountEnabled, setGroupEnabled,
   tokenUsageOf, toggleGroupCollapsed, toggleNamesHidden, usageEntryOf, usageFailureOf, usageFailureStatusOf, usageUpdatedAtOf,
 } from './accounts-data'
@@ -137,17 +137,11 @@ export function OrderCell({ account, rank, sortActive }: {
 /* ─── 分组带 ────────────────────────────────── */
 
 /**
- * 分组带的 ⋯ 菜单：整组启用 / 禁用、批量操作本组、折叠本组。
+ * 分组带的 ⋯ 菜单：整组启用 / 禁用、预热本组、导出本组账号、折叠本组。
  *
- * 「整组启用 / 禁用」直接落批量端点（一次改一组，与单行开关同一口径）；
- * 「批量操作本组」打开既有那一个批量弹窗（改代理、设置并发上限这类要挑参数的
- * 动作用它）—— 挑参数的动作个个都要在弹窗里给一档，但**入口只留这一个**，
- * 不为每件参数化动作在菜单里再各开一项；折叠那一项与整条组头共用同一个状态 ——
- * **它是个开关**，所以文案必须跟着当前状态变：已经收起的那一组，这一项写
- * 「展开这一组」才是它真做的事。
- *
- * 这一项**不带省略号**（别照「开弹窗就加 …」的惯例补回来）：同菜单其余项都不带，
- * 而它后面还空着半截宽度，尾巴上那一个 … 只会被读成「文字被截断了」。
+ * 参数化的本组批量操作（修改代理、并发上限、速率、查询设置、限制器、刷新 Token、删除）
+ * 已合并入左侧齿轮按钮的「分组设置」弹窗，此处仅保留一键/单一动作。
+ * 折叠那一项与整条组头共用同一个状态 —— 已经收起的那一组显示「展开这一组」。
  */
 function GroupMenu({ group, ids, collapsed }: { group: AccountGroup; ids: string[]; collapsed: boolean }) {
   const [open, setOpen] = React.useState(false)
@@ -175,11 +169,6 @@ function GroupMenu({ group, ids, collapsed }: { group: AccountGroup; ids: string
               openManualWarmupDialog(t('预热 {name} 本组', { name: t(group.label) }), enabledIds)
             }}>
             {t('预热本组')}
-          </Button>
-          <Button variant='ghost' size='sm' className={itemClass}
-            title={t('打开批量操作弹窗，并预选这一组的账号（改代理等动作在弹窗里挑参数）')}
-            onClick={() => { setOpen(false); openBatchDialog(ids, 'proxy') }}>
-            {t('批量操作本组')}
           </Button>
           <Button variant='ghost' size='sm' className={itemClass}
             title={t('导出本组全部账号，每个账号一个 JSON 文件（含被筛选隐藏的）')}
@@ -353,7 +342,7 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCoun
               <path d='M12 5v14M5 12h14' />
             </svg>
           </Button>
-          <Button size='default' variant='ghost' type='button' className='grp-iconbtn' title={t('分组设置')}
+          <Button size='default' variant='ghost' type='button' className='grp-iconbtn' title={t('分组设置（消耗顺序与批量操作）')}
             aria-label={t('分组设置')}
             onClick={() => openGroupDialog(group.provider)}
             dangerouslySetInnerHTML={{ __html: iconHtml('settings', 14) }} />

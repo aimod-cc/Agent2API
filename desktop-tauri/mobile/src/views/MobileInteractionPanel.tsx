@@ -140,6 +140,7 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
 
   const authLink = flow.authUrl || flow.url || ''
   const showManualCallback = Boolean(authLink || flow.manualCallback)
+  const codeInput = flow.callbackInput === 'code'
   const qrSrc = interaction?.qr ? safeLoginQrUrl(interaction.qr.url) : ''
 
   return (
@@ -292,11 +293,13 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
           {showManualCallback ? (
             <>
               <input
-                type='text'
+                type={codeInput ? 'password' : 'text'}
                 className='fc-input'
                 value={callbackText}
                 onChange={e => setCallbackText(e.currentTarget.value)}
-                placeholder={t('粘贴授权完成后的回调链接或验证码…')}
+                placeholder={codeInput
+                  ? t('粘贴页面显示的授权码或令牌…')
+                  : t('粘贴授权完成后的回调链接或验证码…')}
               />
               <button
                 type='button'
@@ -305,7 +308,7 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
                 disabled={!callbackText.trim() || busy}
                 onClick={() => void handleSubmitCallback()}
               >
-                {t('提交回调完成登录')}
+                {codeInput ? t('提交授权码完成登录') : t('提交回调完成登录')}
               </button>
             </>
           ) : (

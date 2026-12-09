@@ -4,13 +4,16 @@ import {
   deleteAccount,
   fetchAccount,
   fetchAccountUsage,
+  fetchCustomProviders,
   fetchUsageSnapshot,
   fetchProxyPool,
   promoteAccount,
   refreshAccount,
   setAccountEnabled,
   updateAccountPatch,
+  updateCustomProvider,
   type Account,
+  type CustomProviderSummary,
   type ProxyPoolItem,
   type UsageRow,
 } from '../core/api'
@@ -29,6 +32,18 @@ import {
   USAGE_QUERY_MIN_SECONDS,
   type UsageScheduleMode,
 } from '../../../ui-shared/usage-query-settings'
+import {
+  formatExtraBodyDraft,
+  headersRecordToRows,
+  MAX_CUSTOM_HEADERS,
+  MAX_HEADER_NAME_CHARS,
+  MAX_HEADER_VALUE_CHARS,
+  normalizeExtraBodyMode,
+  parseExtraBodyDraft,
+  parseHeaderRows,
+  type CustomHeaderRow,
+  type ExtraBodyMode,
+} from '../../../ui-shared/custom-provider-payload'
 
 type UsageIntervalUnit = 'seconds' | 'minutes' | 'hours'
 
@@ -78,6 +93,11 @@ export function AccountDetailSheet({
   const [busyAction, setBusyAction] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [proxyPickerOpen, setProxyPickerOpen] = useState(false)
+  const [customProvider, setCustomProvider] = useState<CustomProviderSummary | null>(null)
+  const [providerHeaders, setProviderHeaders] = useState<CustomHeaderRow[]>([])
+  const [providerExtraBodyText, setProviderExtraBodyText] = useState('')
+  const [providerExtraBodyMode, setProviderExtraBodyMode] = useState<ExtraBodyMode>('default')
+  const [providerPayloadOpen, setProviderPayloadOpen] = useState(false)
   const [breakerNow, setBreakerNow] = useState(() => Date.now())
   const breakerUntil = Number(account.breakerUntil) || 0
   const breakerRemaining = breakerUntil > breakerNow
@@ -122,8 +142,23 @@ export function AccountDetailSheet({
         setUsage(current => current ?? row)
       })
       .catch(() => {})
+    if (String(initialAccount.provider || '').startsWith('custom-')) {
+      fetchCustomProviders(controller.signal)
+        .then(res => {
+          const hit = (res.providers || []).find(item => item.id === initialAccount.provider) || null
+          if (!hit) return
+          const rows = headersRecordToRows(hit.headers)
+          const bodyText = formatExtraBodyDraft(hit.extraBody)
+          setCustomProvider(hit)
+          setProviderHeaders(rows)
+          setProviderExtraBodyText(bodyText)
+          setProviderExtraBodyMode(normalizeExtraBodyMode(hit.extraBodyMode))
+          if (rows.length > 0 || bodyText.trim()) setProviderPayloadOpen(true)
+        })
+        .catch(() => {})
+    }
     return () => controller.abort()
-  }, [initialAccount.id])
+  }, [initialAccount.id, initialAccount.provider])
 
   const handleQueryUsage = async () => {
     if (usageBusy) return
@@ -664,6 +699,157 @@ export function AccountDetailSheet({
           {busyAction === 'usageQuery' ? t('保存中…') : t('保存查询设置')}
         </button>
       </CommonCard>
+
+      {customProvider?.id ? (
+        <CommonCard>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <div>
+              <div style={{ fontSize: 13.5, fontWeight: 700 }}>{t('自定义请求头与请求体')}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', marginTop: 2 }}>
+                {t('作用于「{name}」名下全部账号', { name: customProvider.name || customProvider.id })}
+              </div>
+            </div>
+            <button
+              type='button'
+              className='fc-btn is-sm is-tonal'
+              onClick={() => setProviderPayloadOpen(open => !open)}
+            >
+              {providerPayloadOpen ? t('收起') : t('展开')}
+            </button>
+          </div>
+
+          {providerPayloadOpen ? (
+            <>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)', fontWeight: 600 }}>
+                    {t('自定义请求头')}
+                  </span>
+                  <button
+                    type='button'
+                    className='fc-btn is-sm'
+                    disabled={Boolean(busyAction) || providerHeaders.length >= MAX_CUSTOM_HEADERS}
+                    onClick={() => setProviderHeaders(rows => [...rows, { key: '', value: '' }])}
+                  >
+                    {t('+ 添加请求头')}
+                  </button>
+                </div>
+                {providerHeaders.length === 0 ? (
+                  <div className='fc-inner-block' style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)' }}>
+                    {t('未配置；需要时可添加静态 HTTP 请求头，最多 {max} 条。', { max: MAX_CUSTOM_HEADERS })}
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {providerHeaders.map((row, idx) => (
+                      <div key={idx} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                        <input
+                          type='text'
+                          className='fc-input fc-mono'
+                          style={{ flex: 1, minWidth: 0 }}
+                          maxLength={MAX_HEADER_NAME_CHARS}
+                          placeholder={t('Header 名称，如 X-Tenant-Id')}
+                          value={row.key}
+                          onChange={e =>
+                            setProviderHeaders(list =>
+                              list.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)),
+                            )
+                          }
+                        />
+                        <input
+                          type='text'
+                          className='fc-input fc-mono'
+                          style={{ flex: 1.2, minWidth: 0 }}
+                          maxLength={MAX_HEADER_VALUE_CHARS}
+                          placeholder={t('Header 值')}
+                          value={row.value}
+                          onChange={e =>
+                            setProviderHeaders(list =>
+                              list.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
+                            )
+                          }
+                        />
+                        <button
+                          type='button'
+                          className='fc-btn is-sm'
+                          aria-label={t('移除请求头')}
+                          onClick={() => setProviderHeaders(list => list.filter((_, i) => i !== idx))}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)', fontWeight: 600 }}>
+                  {t('自定义请求体（JSON）')}
+                </span>
+                <SegmentedControl
+                  inCard
+                  options={[
+                    { id: 'default' as ExtraBodyMode, label: t('缺省补充') },
+                    { id: 'override' as ExtraBodyMode, label: t('强制覆盖') },
+                  ]}
+                  value={providerExtraBodyMode}
+                  onChange={setProviderExtraBodyMode}
+                />
+                <textarea
+                  className='fc-input fc-mono'
+                  rows={4}
+                  spellCheck={false}
+                  style={{ height: 'auto', minHeight: 84, padding: '8px 10px', lineHeight: 1.45, resize: 'vertical' }}
+                  placeholder={'{\n  "safety_identifier": "usr_9f81c2a0"\n}'}
+                  value={providerExtraBodyText}
+                  onChange={e => setProviderExtraBodyText(e.target.value)}
+                />
+                <div style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)', lineHeight: 1.45 }}>
+                  {providerExtraBodyMode === 'override'
+                    ? t('合并到发往上游的请求体顶层并强制覆盖同名字段；不支持修改 model、stream 或内部字段。')
+                    : t('仅在客户端未传入对应顶层字段（或为 null）时注入，保留客户端显式参数；不支持修改 model、stream 或内部字段。')}
+                </div>
+              </div>
+
+              <button
+                type='button'
+                className='fc-btn is-primary'
+                disabled={Boolean(busyAction)}
+                onClick={() => {
+                  const headersResult = parseHeaderRows(providerHeaders, t)
+                  if ('error' in headersResult) {
+                    store.toast(headersResult.error, 'danger')
+                    return
+                  }
+                  const bodyResult = parseExtraBodyDraft(providerExtraBodyText, t)
+                  if ('error' in bodyResult) {
+                    store.toast(bodyResult.error, 'danger')
+                    return
+                  }
+                  const providerId = customProvider.id || ''
+                  void runAction('providerPayload', async () => {
+                    const saved = await updateCustomProvider({
+                      id: providerId,
+                      headers: headersResult.headers,
+                      extraBody: bodyResult.extraBody,
+                      extraBodyMode: providerExtraBodyMode,
+                    })
+                    if (saved.provider) {
+                      setCustomProvider(saved.provider)
+                      setProviderHeaders(headersRecordToRows(saved.provider.headers))
+                      setProviderExtraBodyText(formatExtraBodyDraft(saved.provider.extraBody))
+                      setProviderExtraBodyMode(normalizeExtraBodyMode(saved.provider.extraBodyMode))
+                    }
+                    store.toast(t('已保存自定义请求配置'), 'success')
+                  })
+                }}
+              >
+                {busyAction === 'providerPayload' ? t('保存中…') : t('保存请求配置')}
+              </button>
+            </>
+          ) : null}
+        </CommonCard>
+      ) : null}
 
       <ListGroup>
         <ListItem

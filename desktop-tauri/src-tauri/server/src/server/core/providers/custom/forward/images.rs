@@ -128,6 +128,7 @@ fn parse_data_image_url(link: &str) -> Result<(&str, &'static str, &str), Gatewa
 fn build_edit_multipart_payload(
     body: &Value,
     wire_model: &str,
+    quirks: &ProviderQuirks,
 ) -> Result<(Value, Value), GatewayError> {
     let images = body
         .get("images")
@@ -155,6 +156,7 @@ fn build_edit_multipart_payload(
     if !wire_model.is_empty() {
         fields.insert("model".to_string(), Value::String(wire_model.to_string()));
     }
+    quirks.apply_extra_body_to_multipart_fields(&mut fields);
 
     let field_name = if images.len() > 1 { "image[]" } else { "image" };
     let mut files = Vec::with_capacity(images.len());
@@ -274,12 +276,13 @@ pub(crate) async fn forward(
 
     let (content_type, outbound, capture_body) = match operation {
         ImageOperation::Generate => {
-            let outbound = build_generate_payload(body, &wire_model);
+            let mut outbound = build_generate_payload(body, &wire_model);
+            quirks.apply_extra_body(&mut outbound);
             let capture_body = outbound.clone();
             ("application/json", outbound, capture_body)
         }
         ImageOperation::Edit => {
-            let (envelope, summary) = build_edit_multipart_payload(body, &wire_model)?;
+            let (envelope, summary) = build_edit_multipart_payload(body, &wire_model, &quirks)?;
             ("multipart/form-data", envelope, summary)
         }
     };
@@ -510,9 +513,14 @@ mod tests {
                 { "image_url": "data:image/png;base64,AAAA" }
             ]
         });
-        let (envelope, summary) = build_edit_multipart_payload(&one, "dall-e-2").unwrap();
+        let quirks = ProviderQuirks::from_provider(&json!({
+            "extraBody": { "safety_identifier": "usr_edit" },
+            "extraBodyMode": "default"
+        }));
+        let (envelope, summary) = build_edit_multipart_payload(&one, "dall-e-2", &quirks).unwrap();
         assert_eq!(envelope["multipart"]["fields"]["model"], json!("dall-e-2"));
         assert_eq!(envelope["multipart"]["fields"]["prompt"], json!("make it sunny"));
+        assert_eq!(envelope["multipart"]["fields"]["safety_identifier"], json!("usr_edit"));
         assert_eq!(envelope["multipart"]["files"][0]["field"], json!("image"));
         assert_eq!(envelope["multipart"]["files"][0]["filename"], json!("image-1.png"));
         assert_eq!(envelope["multipart"]["files"][0]["content_type"], json!("image/png"));
@@ -527,7 +535,8 @@ mod tests {
                 { "image_url": "data:image/webp;base64,CCCC" }
             ]
         });
-        let (envelope, _) = build_edit_multipart_payload(&two, "gpt-image-1").unwrap();
+        let empty_quirks = ProviderQuirks::from_provider(&json!({}));
+        let (envelope, _) = build_edit_multipart_payload(&two, "gpt-image-1", &empty_quirks).unwrap();
         assert!(envelope["multipart"]["fields"].get("response_format").is_none());
         assert_eq!(envelope["multipart"]["files"][0]["field"], json!("image[]"));
         assert_eq!(envelope["multipart"]["files"][0]["filename"], json!("image-1.jpg"));

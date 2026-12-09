@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { Button, SegmentedControl, type SegmentedControlOption } from '@ui'
 import {
   downloadAsset, errorMessage, handleExternalClick, isSelfUpdate, isServiceUpdate, isManualUpdate, manualUpdateReason, markdownHtml,
-  missingAssetReasonFor, shared, toast, openExternal, serviceUpdateTask,
+  missingAssetReasonFor, OFFICIAL_WEBSITE_URL, shared, toast, openExternal, serviceUpdateTask,
   type DownloadTask, type UpdateInfo,
 } from './update-shared'
 import { showUpdateModal } from './update-modal'
@@ -19,6 +19,7 @@ import { startServiceUpdate, watchServiceUpdate, serviceTaskActive, isObsoleteFa
 import { UpdateSettingsDialog } from './update-settings'
 import { QqGroupDialog } from './update-qq-group'
 import { SupportDialog } from './update-support-dialog'
+import { MobileDownloadDialog } from './update-mobile-download'
 import { FeedbackCard } from './settings-feedback-card'
 import { DesktopClientUpdateCard, useClientUpdateSnapshot } from './desktop-client-update-card'
 import { resolveAboutTab, setAboutTab, useAboutTab, type AboutTab } from './about-tab-state'
@@ -27,7 +28,9 @@ import { t } from '../i18n'
 import { updatePageUrl } from '../../../ui-shared/updates'
 import {
   AboutAuthorCard,
+  GlobeIcon,
   SlidersIcon,
+  SmartphoneIcon,
   UpdateCardView,
   localPlatformTag,
   type UpdateBadgeTone,
@@ -1159,6 +1162,7 @@ function UpdatePanel() {
   // （弹窗经 Portal 挂 body，与面板同一棵 React 树即可）
   const [qqGroupOpen, setQqGroupOpen] = React.useState(false)
   const [supportOpen, setSupportOpen] = React.useState(false)
+  const [mobileDownloadOpen, setMobileDownloadOpen] = React.useState(false)
 
   // 面板常驻（root 随应用生命周期），正常不会卸载；万一将来被卸载（骨架变化 / 页面
   // 重载），把进度轮询收掉 —— 悬挂的定时器会一直按 1 秒打后端
@@ -1282,13 +1286,37 @@ function UpdatePanel() {
 
   return (
     <div className='flex flex-col gap-3.5'>
-      <div className='flex flex-wrap items-center gap-2'>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
         <SegmentedControl<AboutTab>
           aria-label={t('关于与更新')}
           value={activeTab}
           onValueChange={setAboutTab}
           options={tabOptions}
         />
+        <div className='flex flex-wrap items-center gap-2'>
+          <Button
+            id='btn-update-mobile-download'
+            type='button'
+            size='sm'
+            variant='outline'
+            title={t('下载 Android / iOS 手机端或扫码直达下载页')}
+            onClick={() => setMobileDownloadOpen(true)}
+          >
+            <SmartphoneIcon />
+            {t('手机端下载')}
+          </Button>
+          <Button
+            id='btn-update-website'
+            type='button'
+            size='sm'
+            variant='outline'
+            title={t('在浏览器中打开 Agent2API 官方网站')}
+            onClick={() => void openExternal(OFFICIAL_WEBSITE_URL)}
+          >
+            <GlobeIcon />
+            {t('访问官网')}
+          </Button>
+        </div>
       </div>
 
       {activeTab === 'client' && remote ? <DesktopClientUpdateCard /> : null}
@@ -1356,6 +1384,7 @@ function UpdatePanel() {
       {/* 「加入交流群」：QQ 群号（可复制）+ Telegram 外链 */}
       {qqGroupOpen ? <QqGroupDialog open onClose={() => setQqGroupOpen(false)} /> : null}
       {supportOpen ? <SupportDialog open onClose={() => setSupportOpen(false)} /> : null}
+      {mobileDownloadOpen ? <MobileDownloadDialog open onClose={() => setMobileDownloadOpen(false)} /> : null}
     </div>
   )
 }

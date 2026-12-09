@@ -161,7 +161,7 @@ export function UsageSettingsSection({
                 onChange={event => patch({ intervalInput: event.currentTarget.value })} />
             </Field>
             <Select value={draft.unit} onValueChange={value => patch({ unit: value as IntervalUnit })}>
-              <SelectTrigger className='w-[92px]' aria-label={t('间隔单位')}>
+              <SelectTrigger className='acct-usage-unit w-[92px]' aria-label={t('间隔单位')}>
                 <SelectValue>{draft.unit === 'hours' ? t('小时') : draft.unit === 'minutes' ? t('分钟') : t('秒')}</SelectValue>
               </SelectTrigger>
               <SelectContent>
@@ -178,7 +178,11 @@ export function UsageSettingsSection({
               value={scheduleMode}
               onValueChange={value => patch({ scheduleMode: normalizeUsageScheduleMode(value) })}
             >
-              <SelectTrigger id={`${idPrefix}-schedule-mode`} className='w-[196px]' aria-label={t('调度模式')}>
+              <SelectTrigger
+                id={`${idPrefix}-schedule-mode`}
+                className='acct-usage-schedule-mode w-auto min-w-[min(220px,100%)] max-w-full'
+                aria-label={t('调度模式')}
+              >
                 <SelectValue>
                   {scheduleMode === 'fixed'
                     ? t('严格按固定间隔')

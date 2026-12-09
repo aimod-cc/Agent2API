@@ -17,6 +17,7 @@
   "https://api.anthropic.com（不要附加 /v1/messages）": "https://api.anthropic.com (/v1/messages를 붙이지 마세요)",
   "https://api.example.com/v1（保存时自动补全完整路径）": "https://api.example.com/v1 (저장 시 전체 경로 자동 완성)",
   "https://api.example.com/v1（通常以 /v1 结尾）": "https://api.example.com/v1 (보통 /v1로 끝납니다)",
+  "https://generativelanguage.googleapis.com/v1beta（通常以 /v1beta 结尾）": "https://generativelanguage.googleapis.com/v1beta (보통 /v1beta로 끝납니다)",
   "https://generativelanguage.googleapis.com（不要附加 /v1beta）": "https://generativelanguage.googleapis.com (/v1beta를 붙이지 마세요)",
   "{c} 个客户端 · {n} 条": "클라이언트 {c}개 · {n}건",
   "{c} 个插件 · {n} 条": "플러그인 {c}개 · {n}건",

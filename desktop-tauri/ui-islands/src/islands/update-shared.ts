@@ -365,6 +365,14 @@ export const COMMUNITY_LINKS = [
   { id: 'telegram', url: 'https://t.me/+9gM8YPvgRL02NGRl' },
 ] as const
 
+/** Agent2API 官方网站与手机端各平台下载页（与官网 /downloads 路由参数一致） */
+export const OFFICIAL_WEBSITE_URL = 'https://agent2api.dev'
+
+export const MOBILE_DOWNLOAD_URLS = {
+  android: `${OFFICIAL_WEBSITE_URL}/downloads?platform=android`,
+  ios: `${OFFICIAL_WEBSITE_URL}/downloads?platform=ios`,
+} as const
+
 /** 更新日志正文：渲染交给 wbMarkdown（不重写它），只做缺失兜底 */
 export function markdownHtml(notes: string): string {
   return shared().wbMarkdown?.render?.(notes) || ''

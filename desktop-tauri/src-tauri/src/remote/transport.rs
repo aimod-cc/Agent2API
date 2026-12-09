@@ -606,6 +606,8 @@ async fn request_inner(
     let timeout_secs = timeout_override.unwrap_or_else(|| {
         if matches!(url.path(), "/api/accounts/usage" | "/api/models/test") {
             195
+        } else if url.path() == "/api/session/login/callback" {
+            130
         } else {
             60
         }

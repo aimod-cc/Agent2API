@@ -82,6 +82,11 @@
     if (!current(flow) || flow.signal?.aborted) throw new CaptchaCancelledError();
   }
 
+  function cleanupDom() {
+    document.getElementById('aliyunCaptcha-mask')?.remove();
+    document.getElementById('aliyunCaptcha-window-popup')?.remove();
+  }
+
   function settle(flow, value, error) {
     if (!current(flow)) return false;
     flow.settled = true;
@@ -91,6 +96,7 @@
     flow.cancelInit?.();
     flow.cancelInit = null;
     destroy(flow.instance);
+    cleanupDom();
     document.getElementById(flow.elementId)?.remove();
     document.getElementById(flow.buttonId)?.remove();
     if (error) flow.reject(error);
@@ -113,6 +119,7 @@
     if (sdkKey && sdkKey !== key) {
       document.getElementById(SCRIPT_ID)?.remove();
       window.initAliyunCaptcha = undefined;
+      window.AliyunCaptcha = undefined;
       scriptPromise = null;
     }
     sdkKey = key;
@@ -142,6 +149,7 @@
   }
 
   function elements(flow) {
+    cleanupDom();
     const element = document.createElement('div');
     element.id = flow.elementId;
     element.style.position = 'relative';
@@ -151,7 +159,7 @@
     button.type = 'button';
     button.tabIndex = -1;
     button.setAttribute('aria-hidden', 'true');
-    Object.assign(button.style, { position: 'fixed', width: '1px', height: '1px', opacity: '0', pointerEvents: 'none' });
+    button.hidden = true;
     document.body.append(element, button);
   }
 
@@ -167,6 +175,15 @@
     try {
       const result = await flow.request(param);
       if (current(flow)) {
+        // V2 无痕首次校验若被业务退回要求二次滑块/拼图，保持当前 SDK 实例存活，
+        // 把 captchaResult: false 交回 SDK 让其自动弹出二次图形验证。
+        if (flow.protocol === 'v2' && result?.continueVerification === true && !result?.captchaResult) {
+          flow.submitting = false;
+          flow.reinitializing = true;
+          onPhase(flow, 'verifying');
+          armTimeout(flow, VERIFY_TIMEOUT_MS, t('验证码校验超时，请重试'));
+          return result;
+        }
         // V2 SDK 必须先拿到业务回执，再销毁实例。
         if (flow.protocol === 'v2') window.setTimeout(() => settle(flow, result), 0);
         else settle(flow, result);
@@ -209,24 +226,36 @@
         showErrorTip: true,
         zIndex: 2147483000,
         getInstance: instance => {
-          if (!current(flow) || done) { destroy(instance); finish(new CaptchaCancelledError()); return; }
+          if (!current(flow)) { destroy(instance); finish(new CaptchaCancelledError()); return; }
+          if (done) {
+            // V2 无痕校验退回二次滑块/拼图时，SDK 会通过 reInitCaptcha 再次回调 getInstance；
+            // 必须保留并接管新实例，不能误毁二次验证弹窗。
+            flow.instance = instance;
+            flow.reinitializing = false;
+            return;
+          }
           flow.instance = instance;
           flow.initializedAt = Date.now();
           finish();
         },
-        fail,
         onError: fail,
         onClose: reason => {
-          if (reason === 'userDismiss' && !flow.submitting) settle(flow, null, new CaptchaCancelledError());
+          if (flow.submitting) return;
+          if (reason === 'userDismiss' || (!reason && !flow.reinitializing)) {
+            settle(flow, null, new CaptchaCancelledError());
+          }
         },
       };
       if (flow.protocol === 'v2') {
+        options.slideStyle = { width: 320, height: 40 };
+        options.rem = Math.min(1, Math.max(0.5, ((window.innerWidth || 352) - 32) / 320));
         options.captchaVerifyCallback = async param => {
           const result = await submit(flow, param);
           return { captchaResult: Boolean(result?.captchaResult), bizResult: Boolean(result?.bizResult) };
         };
         options.onBizResultCallback = () => {};
       } else {
+        options.fail = fail;
         options.success = value => {
           const param = typeof value === 'string' ? value : value?.captchaVerifyParam || value?.verifyParam;
           void submit(flow, param);
@@ -241,9 +270,20 @@
     onPhase(flow, 'verifying');
     armTimeout(flow, VERIFY_TIMEOUT_MS, t('验证码校验超时，请重试'));
     // 手动操作或已启用的定时领取可请求当次验证；模型令牌池不在后台主动验证。
-    if (flow.protocol === 'v3' && typeof flow.instance?.startTracelessVerification === 'function') flow.instance.startTracelessVerification();
-    else if (typeof flow.instance?.show === 'function') flow.instance.show();
-    else throw new CaptchaError(t('验证码组件不可用，请重试'));
+    // V2 弹出/无痕场景首次验证不支持直接 instance.show()，需点击绑定的 button 元素触发。
+    if (flow.protocol === 'v2') {
+      const trigger = document.getElementById(flow.buttonId);
+      if (typeof trigger?.click === 'function') trigger.click();
+      else if (typeof flow.instance?.startTracelessVerification === 'function') flow.instance.startTracelessVerification();
+      else if (typeof flow.instance?.show === 'function') flow.instance.show();
+      else throw new CaptchaError(t('验证码组件不可用，请重试'));
+    } else if (typeof flow.instance?.startTracelessVerification === 'function') {
+      flow.instance.startTracelessVerification();
+    } else if (typeof flow.instance?.show === 'function') {
+      flow.instance.show();
+    } else {
+      throw new CaptchaError(t('验证码组件不可用，请重试'));
+    }
   }
 
   function solve(config, request, signal, options = {}) {
@@ -260,7 +300,7 @@
         elementId: `aliyun-captcha-element-${id}`,
         buttonId: `aliyun-captcha-trigger-${id}`,
         request, signal, resolve, reject, timer: 0, instance: null,
-        initializedAt: 0, settled: false, submitting: false, onPhase: options.onPhase,
+        initializedAt: 0, settled: false, submitting: false, reinitializing: false, onPhase: options.onPhase,
         onAbort: null,
       };
       flow.onAbort = () => { if (!flow.submitting) settle(flow, null, new CaptchaCancelledError()); };
@@ -278,7 +318,13 @@
     return active && !active.submitting ? settle(active, null, new CaptchaCancelledError()) : false;
   }
 
-  const requestToken = (config, signal, options = {}) => solve(config, async param => ({ param }), signal, { ...options, protocol: 'v3' });
+  const requestToken = (config, signal, options = {}) => {
+    const protocol = (options.protocol || config?.protocol) === 'v2' ? 'v2' : 'v3';
+    const request = protocol === 'v2'
+      ? async param => ({ captchaResult: true, bizResult: true, param })
+      : async param => ({ param });
+    return solve(config, request, signal, { ...options, protocol });
+  };
 
   window.addEventListener('pagehide', () => {
     if (active) settle(active, null, new CaptchaCancelledError());

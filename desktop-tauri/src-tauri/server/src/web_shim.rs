@@ -613,8 +613,11 @@ pub fn shim_js() -> &'static str {
       } catch (error) {
         callbackUrl = '';
         if (error && error.canceled) throw error;
-        var failureMessage = codeInput ? '授权令牌或 code 未被接受；请检查此方式的要求。'
-          : error && error.message ? error.message : error;
+        var failureMessage = error && error.message
+          ? error.message
+          : codeInput
+            ? '授权令牌或 code 未被接受；请检查此方式的要求。'
+            : String(error || '回调提交失败');
         var retry = await ensureOverlay(
           '回调提交失败',
           '<div style="margin-bottom:4px;">' + escapeHtml(failureMessage)

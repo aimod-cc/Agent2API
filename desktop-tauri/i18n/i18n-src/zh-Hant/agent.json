@@ -17,6 +17,7 @@
   "https://api.anthropic.com（不要附加 /v1/messages）": "",
   "https://api.example.com/v1（保存时自动补全完整路径）": "",
   "https://api.example.com/v1（通常以 /v1 结尾）": "",
+  "https://generativelanguage.googleapis.com/v1beta（通常以 /v1beta 结尾）": "",
   "https://generativelanguage.googleapis.com（不要附加 /v1beta）": "",
   "{c} 个客户端 · {n} 条": "",
   "{c} 个插件 · {n} 条": "",

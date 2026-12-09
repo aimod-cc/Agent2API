@@ -21,9 +21,10 @@ use crate::state::AppState;
 
 pub const TRAY_ID: &str = "main-tray";
 const MENU_SHOW: &str = "tray-show";
+const MENU_RESET_UI: &str = "tray-reset-ui";
 const MENU_CHECK_UPDATE: &str = "tray-check-update";
 const MENU_QUIT: &str = "tray-quit";
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 const MENU_COMPATIBILITY: &str = "tray-compatibility";
 
 /// 同一份结构用于首次创建和语言切换；locale 快照保证一次重建内文案一致。
@@ -32,6 +33,13 @@ fn build_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>
         app,
         MENU_SHOW,
         native_ui::text_for(locale, TextKey::TrayShowMain),
+        true,
+        None::<&str>,
+    )?;
+    let reset_ui_item = MenuItem::with_id(
+        app,
+        MENU_RESET_UI,
+        native_ui::text_for(locale, TextKey::TrayResetUi),
         true,
         None::<&str>,
     )?;
@@ -50,7 +58,7 @@ fn build_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>
         true,
         None::<&str>,
     )?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     let compatibility_item = MenuItem::with_id(
         app,
         MENU_COMPATIBILITY,
@@ -58,21 +66,22 @@ fn build_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>
         true,
         None::<&str>,
     )?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     return Menu::with_items(
         app,
         &[
             &show_item,
+            &reset_ui_item,
             &check_update_item,
             &compatibility_item,
             &separator,
             &quit_item,
         ],
     );
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     Menu::with_items(
         app,
-        &[&show_item, &check_update_item, &separator, &quit_item],
+        &[&show_item, &reset_ui_item, &check_update_item, &separator, &quit_item],
     )
 }
 
@@ -96,8 +105,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_SHOW => show_main_window(app),
+            MENU_RESET_UI => crate::reset_main_window(app),
             MENU_CHECK_UPDATE => request_update_check(app),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             MENU_COMPATIBILITY => crate::graphics::confirm_compatibility_restart(app),
             MENU_QUIT => request_exit(app),
             _ => {}
@@ -129,8 +139,13 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 /// 前两种按 unminimize → show → set_focus 走一遍；
 /// 销毁的由 `ensure_main_window` 按建窗参数重建后再展示。
 pub fn show_main_window(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.window.is_rebuilding() {
+        state.window.request_rebuild_show();
+        return;
+    }
     if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW_LABEL) {
-        let _ = app.state::<AppState>().window.take_reveal_pending();
+        let _ = state.window.take_reveal_pending();
         crate::show_and_focus_main_window(app, &window);
         return;
     }

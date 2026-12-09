@@ -208,6 +208,11 @@ windows-sys = { version = "0.59", features = [
 # 版本锁 0.61：tauri 2.11 已经在用 windows 0.61.3（见 Cargo.lock），
 # 这里只是**给同一个 crate 追加特性**（特性合并），不再引入第二个 windows。
 windows = { version = "0.61", features = ["Win32_Security_Cryptography"] }
+# Windows WebView2 原生事件监听（ProcessFailed / NewBrowserVersionAvailable /
+# BrowserProcessExited）：两者已由 tauri 2.12 / wry 0.57 引入 Cargo.lock，
+# 这里仅提升为直接依赖以便通过 `window.with_webview` 挂载故障检测与自动恢复。
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [features]
 default = ["custom-protocol"]

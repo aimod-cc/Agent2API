@@ -111,6 +111,7 @@ pub(crate) async fn forward(
             object.insert("model".to_string(), Value::String(wire_model.clone()));
         }
     }
+    quirks.apply_extra_body(&mut outbound);
 
     let api_key = credential.api_key.trim();
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];

@@ -202,10 +202,13 @@ pub(crate) fn local_client() -> Result<&'static reqwest::Client, String> {
 }
 
 fn management_timeout(path: &str, timeout_ms: u64) -> Duration {
-    if path.split('?').next() != Some("/api/accounts/usage") {
-        return Duration::from_millis(timeout_ms);
+    match path.split('?').next() {
+        Some("/api/accounts/usage") => Duration::from_secs(195),
+        Some("/api/session/login/callback") => {
+            Duration::from_secs(130).max(Duration::from_millis(timeout_ms))
+        }
+        _ => Duration::from_millis(timeout_ms),
     }
-    Duration::from_secs(195)
 }
 
 fn request_builder_with_timeout(

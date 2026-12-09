@@ -141,7 +141,7 @@ impl Context {
             client_stream: sink.as_ref().and_then(|_| params["client_stream"].as_bool()),
             proxy: params.get("proxy").cloned().unwrap_or(Value::Null),
             proxy_selected: params.get("proxy").is_some(),
-            proxy_direct_override: params["proxy_override"] == true,
+            proxy_direct_override: params["proxy_override"] == true && params["proxy"].is_null(),
             system_proxy_when_unset, user_agent: None,
             trace: params.get("plugin_trace").cloned().unwrap_or(Value::Null),
             sink, head_sent: false, upstream_protocol_explicit: false, upstream_protocol_noted: false,

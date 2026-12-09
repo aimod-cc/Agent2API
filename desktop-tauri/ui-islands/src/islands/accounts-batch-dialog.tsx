@@ -1,12 +1,14 @@
-/** 分组与勾选账号共用的批量操作弹窗。 */
+/** 分组设置与顶栏勾选账号共用的批量操作面板与弹窗。 */
 
 import * as React from 'react'
 import {
-  Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogSection,
-  DialogTitle, Input, Label, RadioGroup, RadioGroupItem, Select, SelectContent,
-  SelectItem, SelectTrigger, SelectValue,
+  Badge, Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader,
+  DialogTitle, Input, Progress, ProgressIndicator, ProgressTrack,
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
   Field, FieldLabel, FieldSet,
 } from '@ui'
+import '../styles/accounts-group-settings.css'
 import { t } from '../i18n'
 import {
   ACCOUNT_CONCURRENCY_MAX as CONC_MAX,
@@ -29,17 +31,24 @@ import { limiterDraftOf, LimiterSection } from './accounts-dialog-limiter'
 import { readUsageDraft, UsageSettingsSection, usageDraftOf, type UsageDraft } from './accounts-dialog-usage'
 import { draftOfProxy, ProxyForm, readProxyDraft, type ProxyDraft } from './accounts-proxy-form'
 
+export type BatchPanelFooterState = {
+  busy: boolean
+  canExecute: boolean
+  destructive: boolean
+  verb: string
+}
+
 const BATCH_ACTIONS = [
-  { value: 'enable', label: () => t('启用') },
-  { value: 'disable', label: () => t('禁用') },
-  { value: 'refresh', label: () => t('刷新 Token') },
-  { value: 'warmup', label: () => t('预热') },
   { value: 'proxy', label: () => t('修改代理') },
-  { value: 'concurrency', label: () => t('设置并发上限') },
-  { value: 'rateLimit', label: () => t('设置请求速率') },
+  { value: 'concurrency', label: () => t('并发上限') },
+  { value: 'rateLimit', label: () => t('请求速率') },
   { value: 'usageQuery', label: () => t('查询设置') },
   { value: 'limiters', label: () => t('限制器') },
-  { value: 'remove', label: () => t('删除') },
+  { value: 'refresh', label: () => t('刷新 Token') },
+  { value: 'enable', label: () => t('启用') },
+  { value: 'disable', label: () => t('禁用') },
+  { value: 'warmup', label: () => t('预热') },
+  { value: 'remove', label: () => t('删除'), danger: true },
 ] as const
 
 const LIMITER_MODES: Array<{ value: BatchLimiterMode; label: () => string }> = [
@@ -54,8 +63,40 @@ function labelOf(account: AccountRecord | null | undefined): string {
   return displayNameOf(account) || account?.id || ''
 }
 
-export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: string; onClose: () => void }) {
-  const [current, setCurrent] = React.useState(BATCH_ACTIONS.some(item => item.value === action) ? action : 'enable')
+function BatchInfoIcon() {
+  return (
+    <span
+      className='inline-flex shrink-0'
+      aria-hidden='true'
+      dangerouslySetInnerHTML={{
+        __html: shared().wbIcons?.icon?.('info', 12)
+          || '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><path d="M12 11v5.2M12 7.8v.2"/></svg>',
+      }}
+    />
+  )
+}
+
+export function BatchOperationsPanel({
+  ids,
+  action,
+  provider,
+  closeOnSuccess = false,
+  runRef,
+  onDone,
+  onAllRemoved,
+  onStateChange,
+}: {
+  ids: string[]
+  action: string
+  provider?: string
+  closeOnSuccess?: boolean
+  runRef: React.MutableRefObject<(() => void) | null>
+  onDone?: () => void
+  onAllRemoved?: () => void
+  onStateChange?: (state: BatchPanelFooterState) => void
+}) {
+  const [current, setCurrent] = React.useState(BATCH_ACTIONS.some(item => item.value === action) ? action : 'proxy')
+  const [showTargets, setShowTargets] = React.useState(false)
   const [proxyDraft, setProxyDraft] = React.useState<ProxyDraft>(() => draftOfProxy(null))
   const [concDraft, setConcDraft] = React.useState('')
   const [rpmDraft, setRpmDraft] = React.useState('')
@@ -69,10 +110,12 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
   const [result, setResult] = React.useState<React.ReactNode>('')
   const [refreshProgress, setRefreshProgress] = React.useState<BatchTokenRefreshProgress | null>(null)
   const running = React.useRef(false)
+
   const accounts = ids.map(id => findAccount(id)).filter((account): account is AccountRecord => account !== null)
   const enabledAccounts = accounts.filter(account => account.enabled !== false)
   const warmupState = useWarmupOptionsForAccounts(current === 'warmup' ? enabledAccounts.map(a => a.id) : [])
   const usageAccounts = accounts.filter(supportsUsage)
+  const providerUsageUnsupported = Boolean(provider) && accounts.length > 0 && usageAccounts.length === 0
   const editingRules = current === 'limiters' && (limiterMode === 'append' || limiterMode === 'replace')
   const needsBalance = editingRules && limiterDraft.some(group => group.conditions.some(condition => condition.metric !== 'tokens' && condition.metric !== 'requests'))
   const targets = current === 'usageQuery' || needsBalance ? usageAccounts : current === 'warmup' ? enabledAccounts : accounts
@@ -88,6 +131,10 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
   const verb = current === 'limiters'
     ? (limiterMode === 'append' ? t('追加限制规则') : LIMITER_MODES.find(item => item.value === limiterMode)!.label())
     : BATCH_ACTIONS.find(item => item.value === current)!.label()
+
+  React.useEffect(() => {
+    if (providerUsageUnsupported && current === 'usageQuery') setCurrent('proxy')
+  }, [providerUsageUnsupported, current])
 
   function copySettings(): void {
     if (!source) return
@@ -165,7 +212,7 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
       )
       running.current = false
       setBusy(false)
-      if (ok) onClose()
+      if (ok) onDone?.()
       return
     }
     const payload: BatchAccountsPayload = { action: current, ids }
@@ -243,17 +290,23 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
         })
       toast(summary, failed.length ? 'err' : 'ok')
       if (failed.length || skipped.length) {
-        setResult(<div role='status' className='space-y-2'>
-          <p>{summary}</p>
-          {skipped.length ? <p>{t('跳过 {count} 个：', { count: skipped.length })}
+        setResult(<div role='status' className='space-y-1.5 rounded-sm border border-hairline bg-surface-inset px-3 py-2'>
+          <p className='m-0 font-medium text-foreground'>{summary}</p>
+          {skipped.length ? <p className='m-0'>{t('跳过 {count} 个：', { count: skipped.length })}
             {skipped.map(item => `${labelOf(findAccount(String(item.id))) || item.name || item.id}（${item.reason}）`).join(t('；'))}
           </p> : null}
-          {failed.length ? <p className='text-destructive'>{t('失败 {count} 个：', { count: failed.length })}
+          {failed.length ? <p className='m-0 text-destructive'>{t('失败 {count} 个：', { count: failed.length })}
             {failed.map(item => `${labelOf(findAccount(String(item.id))) || item.id}（${item.error}）`).join(t('；'))}
           </p> : null}
         </div>)
+      } else if (current === 'remove' && changed >= ids.length) {
+        ;(onAllRemoved || onDone)?.()
+      } else if (closeOnSuccess) {
+        onDone?.()
       } else {
-        onClose()
+        setResult(<div role='status' className='rounded-sm border border-hairline bg-surface-inset px-3 py-2 text-foreground'>
+          {summary}
+        </div>)
       }
       try {
         await refreshSavedAccounts()
@@ -271,130 +324,265 @@ export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: s
     }
   }
 
+  runRef.current = () => { void run() }
+
+  const canExecute = !busy && targets.length > 0 && !(providerUsageUnsupported && current === 'usageQuery')
+  React.useEffect(() => {
+    onStateChange?.({ busy, canExecute, destructive, verb })
+  }, [busy, canExecute, destructive, verb, onStateChange])
+
+  const progressPct = refreshProgress && refreshProgress.total > 0
+    ? Math.round((refreshProgress.completed / refreshProgress.total) * 100)
+    : 0
+
   return (
-    <Dialog open onOpenChange={next => { if (next || busy) return; onClose() }}>
-      <DialogContent className='w-[min(900px,calc(100vw-48px))]' showCloseButton={!busy}>
-        <DialogHeader><DialogTitle>{t('批量操作 · 已选 {count} 个账号', { count: ids.length })}</DialogTitle></DialogHeader>
-        <DialogBody>
-          <FieldSet disabled={busy} className='m-0 flex min-w-0 flex-col gap-4 border-0 p-0'>
-            <DialogSection>
-              <h3>{t('将作用于以下账号')}</h3>
-              <p className='max-h-[84px] overflow-y-auto'>{targets.map(labelOf).join(t('、')) || t('没有适用于本次操作的账号')}</p>
-              {skippedAccounts.length ? <p className='max-h-[84px] overflow-y-auto'>{t('以下 {count} 个账号不支持余额查询，本次会跳过：{names}', {
-                count: skippedAccounts.length, names: skippedAccounts.map(labelOf).join(t('、')),
-              })}</p> : null}
-              {current === 'refresh'
-                ? <p>{t('逐个刷新所选账号的 Token，未到期也会尝试刷新；不改变启用状态、代理或转发顺序。')}</p>
-                : current === 'warmup'
-                  ? <p>{t('向所选启用账号发送极简对话以启动重置倒计时，已禁用账号会自动跳过。')}</p>
-                  : current !== 'remove' ? <p>{t('只修改本次选择的设置，不影响备注、凭证、转发顺序或其他设置。')}</p> : null}
-            </DialogSection>
-            <DialogSection>
-              <h3>{t('操作')}</h3>
-              <RadioGroup value={current} onValueChange={value => { setCurrent(value); setResult('') }}
-                disabled={busy} className='flex-row flex-wrap items-center gap-5' aria-label={t('批量动作')}>
-                {BATCH_ACTIONS.map(item => <Label key={item.value} className='inline-flex cursor-pointer items-center gap-2 font-normal'>
-                  <RadioGroupItem value={item.value} />{item.label()}
-                </Label>)}
-              </RadioGroup>
-              {current === 'warmup' ? <div className='mt-2.5'>
-                {warmupState.loading ? (
-                  <p className='detail'>{t('正在读取可预热的配额分组…')}</p>
-                ) : warmupState.error ? (
-                  <p className='detail text-destructive'>{warmupState.error}</p>
-                ) : (
-                  <WarmupConfigPicker
-                    providers={warmupState.providers}
-                    draft={warmupState.draft}
-                    onChange={warmupState.setDraft}
-                    disabled={busy}
-                  />
-                )}
-              </div> : null}
-              {current === 'proxy' ? <div className='mt-2.5'>
-                <ProxyForm draft={proxyDraft} onChange={setProxyDraft} idPrefix='batch-proxy' allowRotate={allowRotate} />
-              </div> : null}
-              {current === 'concurrency' ? <div className='mt-2.5'>
+    <TooltipProvider delay={160}>
+      <FieldSet disabled={busy} className='m-0 flex min-w-0 flex-col gap-3 border-0 p-0'>
+        {/* 紧凑单行作用对象条：默认截断展示，按需展开名单 */}
+        <div className='space-y-1.5'>
+          <div className='grp-target-strip'>
+            <span className='flex-none font-medium text-foreground'>
+              {t('作用 {count} 个账号', { count: targets.length })}
+            </span>
+            <span className='grp-target-names' title={targets.map(labelOf).join(t('、'))}>
+              {targets.map(labelOf).join(t('、')) || t('没有适用于本次操作的账号')}
+            </span>
+            {skippedAccounts.length ? (
+              <Badge variant='warning' shape='tag' className='flex-none text-[10px]'
+                title={skippedAccounts.map(labelOf).join(t('、'))}>
+                {t('跳过 {count}', { count: skippedAccounts.length })}
+              </Badge>
+            ) : null}
+            {accounts.length > 0 ? (
+              <Button variant='ghost' size='xs' type='button'
+                className='h-6 flex-none px-1.5 text-[11px] font-normal text-primary-fg'
+                onClick={() => setShowTargets(v => !v)}>
+                {showTargets ? t('收起') : t('名单')}
+              </Button>
+            ) : null}
+            {provider ? (
+              <Tooltip>
+                <TooltipTrigger render={
+                  <Button variant='ghost' size='xs' type='button'
+                    className='h-6 flex-none gap-1 px-1.5 text-[11px] font-normal text-subtle hover:text-foreground'
+                    aria-label={t('作用范围说明')} />
+                }>
+                  <BatchInfoIcon />
+                  <span>{t('范围')}</span>
+                </TooltipTrigger>
+                <TooltipContent className='max-w-[300px] leading-relaxed'>
+                  {t('仅一次性作用于本组当前已有的账号（含被筛选隐藏的），不会作为后续新增账号的默认配置。')}
+                </TooltipContent>
+              </Tooltip>
+            ) : null}
+          </div>
+          {showTargets ? (
+            <div className='grp-target-list'>
+              <div>{t('生效：{names}', { names: targets.map(labelOf).join(t('、')) || t('无') })}</div>
+              {skippedAccounts.length ? (
+                <div className='mt-0.5 text-warning'>
+                  {current === 'warmup'
+                    ? t('已禁用跳过：{names}', { names: skippedAccounts.map(labelOf).join(t('、')) })
+                    : t('不支持余额查询跳过：{names}', { names: skippedAccounts.map(labelOf).join(t('、')) })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
+        {/* 10 项批量动作：紧凑胶囊单选 */}
+        <div className='grp-action-chips' role='radiogroup' aria-label={t('批量动作')}>
+          {BATCH_ACTIONS.map(item => {
+            const disabledReason = providerUsageUnsupported && item.value === 'usageQuery'
+              ? t('该提供商不支持余额查询') : undefined
+            const active = current === item.value
+            return (
+              <button
+                key={item.value}
+                type='button'
+                role='radio'
+                aria-checked={active}
+                disabled={busy || Boolean(disabledReason)}
+                title={disabledReason}
+                data-active={active ? 'true' : undefined}
+                data-danger={'danger' in item && item.danger ? 'true' : undefined}
+                className='grp-action-chip'
+                onClick={() => { setCurrent(item.value); setResult('') }}
+              >
+                {item.label()}
+              </button>
+            )
+          })}
+        </div>
+
+        {/* 参数表单区 */}
+        <div className='grp-param-box'>
+          {current === 'proxy' ? (
+            <ProxyForm draft={proxyDraft} onChange={setProxyDraft} idPrefix='batch-proxy' allowRotate={allowRotate} />
+          ) : null}
+
+          {current === 'concurrency' ? (
+            <div className='space-y-1.5'>
+              <Field orientation='horizontal' className='field-row'>
+                <FieldLabel htmlFor='batch-conc-input'>{t('并发上限')}</FieldLabel>
+                <Input id='batch-conc-input' type='number' min={0} max={CONC_MAX} step={1}
+                  className='max-w-[110px]' placeholder={t('并发上限')} value={concDraft}
+                  onChange={event => setConcDraft(event.currentTarget.value)} />
+                <span className='detail'>
+                  {concHardCap > 0 ? t('0 = 按本家默认 {default}', { default: concHardCap }) : t('0 = 不限')}
+                </span>
+              </Field>
+            </div>
+          ) : null}
+
+          {current === 'rateLimit' ? (
+            <div className='space-y-2.5'>
+              <Field orientation='horizontal' className='field-row'>
+                <FieldLabel htmlFor='batch-rpm-input'>{t('请求速率上限（RPM）')}</FieldLabel>
+                <Input id='batch-rpm-input' type='number' min={0} max={RPM_MAX} step={1}
+                  className='max-w-[130px]' placeholder={t('每分钟次数')} value={rpmDraft}
+                  onChange={event => setRpmDraft(event.currentTarget.value)} />
+                <span className='detail'>{t('0 = 不限')}</span>
+              </Field>
+              {Number(rpmDraft) > 0 ? (
                 <Field orientation='horizontal' className='field-row'>
-                  <FieldLabel htmlFor='batch-conc-input'>{t('并发上限')}</FieldLabel>
-                  <Input id='batch-conc-input' type='number' min={0} max={CONC_MAX} step={1}
-                    className='max-w-[110px]' placeholder={t('并发上限')} value={concDraft}
-                    onChange={event => setConcDraft(event.currentTarget.value)} />
-                  <span className='detail'>{t('0 = 不限')}</span>
-                </Field>
-                <p className='detail mt-2.5'>{concHardCap > 0
-                  ? t('并发上限 0~{max}；CodeArts 等有默认值的家填 0 即按本家默认；达到上限的账号会被跳过、请求转给其他账号', { max: CONC_MAX })
-                  : t('并发上限 0~{max}；达到上限的账号会被跳过、请求转给其他账号', { max: CONC_MAX })}</p>
-              </div> : null}
-              {current === 'rateLimit' ? <div className='mt-2.5 space-y-2.5'>
-                <Field orientation='horizontal' className='field-row'>
-                  <FieldLabel htmlFor='batch-rpm-input'>{t('请求速率上限（RPM）')}</FieldLabel>
-                  <Input id='batch-rpm-input' type='number' min={0} max={RPM_MAX} step={1}
-                    className='max-w-[130px]' placeholder={t('每分钟次数')} value={rpmDraft}
-                    onChange={event => setRpmDraft(event.currentTarget.value)} />
-                  <span className='detail'>{t('0 = 不限')}</span>
-                </Field>
-                {Number(rpmDraft) > 0 ? <Field orientation='horizontal' className='field-row'>
                   <FieldLabel htmlFor='batch-rpm-wait-input'>{t('超速最长等待（秒）')}</FieldLabel>
                   <Input id='batch-rpm-wait-input' type='number' min={0} max={RPM_WAIT_MAX} step={1}
                     className='max-w-[130px]' placeholder={String(RPM_WAIT_DEFAULT)} value={rpmWaitDraft}
                     onChange={event => setRpmWaitDraft(event.currentTarget.value)} />
                   <span className='detail'>{t('0 = 不等待')}</span>
-                </Field> : null}
-                <p className='detail'>{t('按 60 秒滑动窗口限制每个账号的每分钟请求数；达到上限时优先切换其他账号，可用账号全满时排队等待。')}</p>
-              </div> : null}
-              {current === 'limiters' ? <div className='mt-2.5'>
-                <Field orientation='horizontal' className='field-row'>
-                  <FieldLabel htmlFor='batch-limiter-mode'>{t('规则操作')}</FieldLabel>
-                  <Select value={limiterMode} onValueChange={value => { setLimiterMode(value as BatchLimiterMode); setResult('') }}>
-                    <SelectTrigger id='batch-limiter-mode' className='min-w-[220px]'>
-                      <SelectValue>{LIMITER_MODES.find(item => item.value === limiterMode)!.label()}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>{LIMITER_MODES.map(item => <SelectItem key={item.value} value={item.value}>{item.label()}</SelectItem>)}</SelectContent>
-                  </Select>
                 </Field>
-                <p className='detail mt-2.5'>{limiterMode === 'append'
-                  ? t('保留各账号原有规则，只追加下面的规则；完全相同的规则不会重复添加。')
-                  : limiterMode === 'replace'
-                    ? t('用下面的规则统一替换各账号的全部规则，执行前会再次确认。')
-                    : limiterMode === 'clear'
-                      ? t('删除各账号的全部限制规则，执行前会再次确认。')
-                      : t('仅统一修改现有规则的开关，保留阈值、动作和重置方式；不改变账号的启用状态。')}</p>
-              </div> : null}
-              {current === 'usageQuery' || editingRules ? <div className='mt-2.5'>
-                <Field orientation='horizontal' className='field-row'>
-                  <FieldLabel htmlFor='batch-settings-source'>{t('复制自账号')}</FieldLabel>
-                  <Select value={source?.id || ''} disabled={!copyOptions.length} onValueChange={value => setSourceId(String(value))}>
-                    <SelectTrigger id='batch-settings-source' className='min-w-0 flex-1'>
-                      <SelectValue>{source ? labelOf(source) : t('选择所选账号作为模板（可选）')}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>{copyOptions.map(account => <SelectItem key={account.id} value={account.id}>{labelOf(account)}</SelectItem>)}</SelectContent>
-                  </Select>
-                  <Button variant='outline' size='sm' disabled={!source} onClick={copySettings}>{t('复制当前设置')}</Button>
-                </Field>
-                {current === 'usageQuery' ? <>
+              ) : null}
+            </div>
+          ) : null}
+
+          {current === 'warmup' ? (
+            <div>
+              {warmupState.loading ? (
+                <p className='detail m-0'>{t('正在读取可预热的配额分组…')}</p>
+              ) : warmupState.error ? (
+                <p className='detail m-0 text-destructive'>{warmupState.error}</p>
+              ) : (
+                <WarmupConfigPicker
+                  providers={warmupState.providers}
+                  draft={warmupState.draft}
+                  onChange={warmupState.setDraft}
+                  disabled={busy}
+                />
+              )}
+            </div>
+          ) : null}
+
+          {current === 'limiters' ? (
+            <div className='space-y-2.5'>
+              <Field orientation='horizontal' className='field-row'>
+                <FieldLabel htmlFor='batch-limiter-mode'>{t('规则操作')}</FieldLabel>
+                <Select value={limiterMode} onValueChange={value => { setLimiterMode(value as BatchLimiterMode); setResult('') }}>
+                  <SelectTrigger id='batch-limiter-mode' className='min-w-[210px]'>
+                    <SelectValue>{LIMITER_MODES.find(item => item.value === limiterMode)!.label()}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>{LIMITER_MODES.map(item => <SelectItem key={item.value} value={item.value}>{item.label()}</SelectItem>)}</SelectContent>
+                </Select>
+              </Field>
+              {!editingRules ? (
+                <p className='detail m-0'>
+                  {limiterMode === 'clear'
+                    ? t('删除各账号的全部限制规则，执行前会再次确认。')
+                    : t('仅统一修改现有规则开关，不改变账号启用状态。')}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          {current === 'usageQuery' || editingRules ? (
+            <div className={current === 'limiters' ? 'mt-3 space-y-2.5' : 'space-y-2.5'}>
+              <Field orientation='horizontal' className='field-row'>
+                <FieldLabel htmlFor='batch-settings-source'>{t('复制自账号')}</FieldLabel>
+                <Select value={source?.id || ''} disabled={!copyOptions.length} onValueChange={value => setSourceId(String(value))}>
+                  <SelectTrigger id='batch-settings-source' className='min-w-0 flex-1'>
+                    <SelectValue>{source ? labelOf(source) : t('选择所选账号作为模板（可选）')}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>{copyOptions.map(account => <SelectItem key={account.id} value={account.id}>{labelOf(account)}</SelectItem>)}</SelectContent>
+                </Select>
+                <Button variant='outline' size='sm' disabled={!source} onClick={copySettings}>{t('填充')}</Button>
+              </Field>
+              {current === 'usageQuery' ? (
+                <>
                   <UsageSettingsSection draft={usageDraft} onChange={setUsageDraft} idPrefix='batch-usage' />
-                  <p className='detail mt-2.5'>{t('统一设置自动查询的开关、间隔和失败重试次数；不会复制或覆盖余额查询凭证。')}</p>
-                </> : <LimiterSection draft={limiterDraft} onChange={setLimiterDraft} allowBalance={usageAccounts.length > 0} />}
-              </div> : null}
-              {current === 'usageQuery' && !usageDraft.enabled ? <p className='detail mt-2.5'>
-                {t('关闭自动查询后，余额限制器只能使用上次读数；手动查询仍可用。')}
-              </p> : null}
-              {current === 'limiters' ? <p className='detail mt-2.5'>
-                {t('Token 规则按每个账号已有的窗口消耗判定，保存不会清零；停用或清空规则不会自动启用账号。')}
-              </p> : null}
-            </DialogSection>
-          </FieldSet>
-          {refreshProgress ? <p role='status' className='detail'>
-            {t('刷新 Token：已处理 {completed}/{total} 个，当前账号：{name}', refreshProgress)}
-          </p> : null}
-          <div className='detail min-h-[18px]'>{result}</div>
+                  {!usageDraft.enabled ? (
+                    <p className='detail m-0'>{t('关闭自动查询后，余额限制器只能使用上次读数；手动查询仍可用。')}</p>
+                  ) : null}
+                </>
+              ) : (
+                <LimiterSection provider={provider} draft={limiterDraft} onChange={setLimiterDraft} allowBalance={usageAccounts.length > 0} />
+              )}
+            </div>
+          ) : null}
+
+          {current === 'refresh' ? (
+            <p className='detail m-0'>{t('逐个刷新 {count} 个账号的 Token（未到期也会尝试），不改其他配置。', { count: targets.length })}</p>
+          ) : null}
+
+          {current === 'enable' ? (
+            <p className='detail m-0'>{t('启用全部 {count} 个账号并恢复参与转发。', { count: targets.length })}</p>
+          ) : null}
+
+          {current === 'disable' ? (
+            <p className='detail m-0'>{t('禁用全部 {count} 个账号，保留凭证与配置。', { count: targets.length })}</p>
+          ) : null}
+
+          {current === 'remove' ? (
+            <p className='detail m-0 text-destructive'>{t('永久删除 {count} 个账号及登录态，执行前会再次确认。', { count: targets.length })}</p>
+          ) : null}
+        </div>
+      </FieldSet>
+
+      {refreshProgress ? (
+        <div role='status' className='mt-2.5 space-y-1'>
+          <div className='flex items-center justify-between text-[11px] text-subtle'>
+            <span>{t('刷新 Token：已处理 {completed}/{total} 个，当前账号：{name}', refreshProgress)}</span>
+            <span className='tabular-nums'>{progressPct}%</span>
+          </div>
+          <Progress value={progressPct}>
+            <ProgressTrack><ProgressIndicator /></ProgressTrack>
+          </Progress>
+        </div>
+      ) : null}
+
+      {result ? <div className='detail mt-2.5'>{result}</div> : null}
+    </TooltipProvider>
+  )
+}
+
+export function BatchDialog({ ids, action, onClose }: { ids: string[]; action: string; onClose: () => void }) {
+  const runRef = React.useRef<(() => void) | null>(null)
+  const [footer, setFooter] = React.useState<BatchPanelFooterState>({
+    busy: false,
+    canExecute: ids.length > 0,
+    destructive: action === 'remove',
+    verb: BATCH_ACTIONS.find(item => item.value === action)?.label() || t('启用'),
+  })
+
+  return (
+    <Dialog open onOpenChange={next => { if (next || footer.busy) return; onClose() }}>
+      <DialogContent className='grp-batch-dialog' showCloseButton={!footer.busy}>
+        <DialogHeader><DialogTitle>{t('批量操作 · 已选 {count} 个账号', { count: ids.length })}</DialogTitle></DialogHeader>
+        <DialogBody className='overflow-y-auto'>
+          <BatchOperationsPanel
+            ids={ids}
+            action={action}
+            closeOnSuccess
+            runRef={runRef}
+            onDone={onClose}
+            onStateChange={setFooter}
+          />
         </DialogBody>
         <DialogFooter>
           <div className='mr-auto' />
-          <Button variant='outline' disabled={busy} onClick={onClose}>{t('取消')}</Button>
-          <Button variant={destructive ? 'destructive' : 'default'} disabled={busy || !targets.length} onClick={() => void run()}>
-            {busy ? t('执行中…') : t('执行（{action}）', { action: verb })}
+          <Button variant='outline' disabled={footer.busy} onClick={onClose}>{t('取消')}</Button>
+          <Button variant={footer.destructive ? 'destructive' : 'default'} disabled={!footer.canExecute}
+            onClick={() => runRef.current?.()}>
+            {footer.busy ? t('执行中…') : t('执行（{action}）', { action: footer.verb })}
           </Button>
         </DialogFooter>
       </DialogContent>
