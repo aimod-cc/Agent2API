@@ -181,7 +181,7 @@ async fn refresh_locked(
         "refresh_token": account.tokens.refresh,
         "refresh_reason": if force { "unauthorized_recovery" } else { "proactive_expiry" } });
     let request = http::with_headers(
-        http::client(account.proxy.as_ref())?
+        http::client(account.proxy.as_ref(), account.system_proxy)?
             .post(http::TOKEN_URL)
             .json(&body),
         &http::client_headers(),

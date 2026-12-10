@@ -224,10 +224,15 @@ export function AccountDetailSheet({
   const limited = isAccountRateLimited(account)
   const balancePaused = isAccountBalancePaused(account)
   const enabled = account.enabled !== false
+  const proxySource = account.proxy?.config?.source || account.proxy?.source
   const currentProxyId =
-    account.proxy && typeof account.proxy === 'object' && account.proxy.source !== 'direct'
-      ? account.proxy.id || 'custom'
-      : 'direct'
+    !account.proxy || proxySource === 'system'
+      ? 'system'
+      : proxySource === 'direct'
+        ? 'direct'
+        : proxySource === 'pool'
+          ? (account.proxy.config?.proxyId || account.proxy.id || 'custom')
+          : 'custom'
   const usageDisplay = usage ? usageDisplayOf(usage) : null
   const usageColor = usageDisplay?.tone === 'danger'
     ? 'var(--fc-danger)'
@@ -441,13 +446,16 @@ export function AccountDetailSheet({
           </span>
           <PickerTrigger
             valueLabel={
-              currentProxyId === 'direct'
-                ? '直连（不使用代理）'
-                : proxies.find(p => p.id === currentProxyId)?.name
-                  || (() => {
-                    const hit = proxies.find(p => p.id === currentProxyId)
-                    return hit ? `${hit.protocol}://${hit.host}:${hit.port}` : currentProxyId
-                  })()
+              currentProxyId === 'system'
+                ? '系统代理'
+                : currentProxyId === 'direct'
+                  ? '直连'
+                  : proxies.find(p => p.id === currentProxyId)?.name
+                    || account.proxy?.label
+                    || (() => {
+                      const hit = proxies.find(p => p.id === currentProxyId)
+                      return hit ? `${hit.protocol}://${hit.host}:${hit.port}` : currentProxyId
+                    })()
             }
             disabled={busyAction === 'proxy'}
             onClick={() => setProxyPickerOpen(true)}
@@ -458,7 +466,8 @@ export function AccountDetailSheet({
             title='出站网络代理'
             value={currentProxyId}
             options={[
-              { value: 'direct', label: '直连（不使用代理）', subtitle: '直接连接上游节点' },
+              { value: 'system', label: '系统代理' },
+              { value: 'direct', label: '直连' },
               ...proxies.map<PickerOption>(p => ({
                 value: p.id,
                 label: p.name || `${p.protocol}://${p.host}:${p.port}`,
@@ -466,7 +475,12 @@ export function AccountDetailSheet({
               })),
             ]}
             onSelect={val => {
-              const proxyPayload = val === 'direct' ? { source: 'direct' } : { source: 'pool', id: val }
+              const proxyPayload =
+                val === 'system'
+                  ? null
+                  : val === 'direct'
+                    ? { source: 'direct' }
+                    : { source: 'pool', proxyId: val }
               void runAction('proxy', async () => {
                 await updateAccountPatch(account.id, { proxy: proxyPayload })
                 store.toast('已更新账号出站代理', 'success')

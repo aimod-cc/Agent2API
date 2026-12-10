@@ -164,8 +164,8 @@ async fn refresh_once(
     {
         return Ok(credentials);
     }
-    let proxy = account::proxy(store, id)?;
-    let client = http::client(proxy.as_ref())?;
+    let (proxy, system_proxy) = account::proxy(store, id)?;
+    let client = http::client(proxy.as_ref(), system_proxy)?;
     if credentials.identity_pending {
         return verify_pending(store, id, &expected, credentials, &client).await;
     }
@@ -297,6 +297,7 @@ fn read_newer(store: &AccountStore, id: &str) -> Result<Credentials, GatewayErro
 pub(super) async fn validate_import(
     secret: Value,
     proxy: Option<&crate::server::core::proxies::ResolvedProxy>,
+    system_proxy: bool,
 ) -> Result<Credentials, GatewayError> {
     let mut credentials = Credentials::parse(&secret)?;
     if credentials.id_token.is_empty() {
@@ -304,7 +305,7 @@ pub(super) async fn validate_import(
             "ChatGPT 导入需要完整的已签名身份凭证，请改用授权登录",
         ));
     }
-    let client = http::client(proxy)?;
+    let client = http::client(proxy, system_proxy)?;
     let claims = oidc::verify(
         &client,
         &credentials.id_token,

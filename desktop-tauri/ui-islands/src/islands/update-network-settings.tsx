@@ -47,7 +47,7 @@ export function UpdateNetworkSettings({ plugin = false }: { plugin?: boolean }) 
       <Select value={pick.current} disabled={busy} onValueChange={value => void handlePick(String(value))}>
         <SelectTrigger className={cn('w-full', pick.broken && 'border-destructive-bd')}
           title={pick.title} aria-label={t('更新出网代理')}>
-          <SelectValue className='min-w-0 truncate'>{pick.selected?.label || t('直连')}</SelectValue>
+          <SelectValue className='min-w-0 truncate'>{pick.selected?.label || t('系统代理')}</SelectValue>
         </SelectTrigger>
         <SelectContent>
           {pick.items.map(item => <SelectItem key={item.value} value={item.value} disabled={item.disabled}>

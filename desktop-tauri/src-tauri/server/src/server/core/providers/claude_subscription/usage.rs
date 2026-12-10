@@ -63,11 +63,11 @@ pub(super) fn note(store: &AccountStore, account: &str, info: &Value) {
 
 pub(super) async fn query(store: &AccountStore, account: &str) -> Result<Value, GatewayError> {
     let link = accounts::load(store, account)?;
-    let proxy = accounts::account_proxy(store, account)?;
-    accounts::verify(&link, proxy.as_ref()).await?;
+    let (proxy, system_proxy) = accounts::account_proxy(store, account)?;
+    accounts::verify(&link, proxy.as_ref(), system_proxy).await?;
     let mut args = vec!["-p".into(), "/usage".into(), "--output-format".into(), "json".into()];
     args.extend(process::safe_args(None, false));
-    let output = process::capture(&link, &args, proxy.as_ref()).await?;
+    let output = process::capture(&link, &args, proxy.as_ref(), system_proxy).await?;
     link.check_profile()?;
     let value: Value =
         serde_json::from_slice(&output).map_err(|_| errors::protocol("Claude /usage 没有返回 JSON 结果"))?;

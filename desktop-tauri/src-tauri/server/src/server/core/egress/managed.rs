@@ -51,7 +51,6 @@ impl FrozenHttpClient {
         endpoint.check()?;
         let timeouts = crate::server::config::timeout_settings();
         let mut builder = super::base_builder(&timeouts)
-            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .http1_only()
@@ -63,7 +62,9 @@ impl FrozenHttpClient {
             }
             let proxy = reqwest::Proxy::all(super::build_proxy_url(proxy))
                 .map_err(|_| "无法配置冻结代理，未回退直连".to_string())?;
-            builder = builder.proxy(proxy);
+            builder = builder.no_proxy().proxy(proxy);
+        } else if !endpoint.uses_system_proxy() {
+            builder = builder.no_proxy();
         }
         if !addresses.is_empty() {
             builder = builder.resolve_to_addrs(host, addresses);

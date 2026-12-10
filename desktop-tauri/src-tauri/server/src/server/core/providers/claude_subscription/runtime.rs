@@ -47,9 +47,10 @@ pub(super) fn launch(
     account: String,
     link: Link,
     proxy: Option<ResolvedProxy>,
+    system_proxy: bool,
 ) {
     crate::spawn_task(async move {
-        actor(handle.clone(), commands, store, account, link, proxy).await;
+        actor(handle.clone(), commands, store, account, link, proxy, system_proxy).await;
         sessions::remove(&handle.id);
     });
 }
@@ -61,6 +62,7 @@ async fn actor(
     account: String,
     link: Link,
     proxy: Option<ResolvedProxy>,
+    system_proxy: bool,
 ) {
     let first =
         tokio::select! { biased; _ = handle.cancel.cancelled() => return, command = commands.recv() => command };
@@ -68,7 +70,7 @@ async fn actor(
         return;
     };
     let first_output = first.output.clone();
-    let startup = start(&handle, &link, proxy.as_ref(), &first);
+    let startup = start(&handle, &link, proxy.as_ref(), system_proxy, &first);
     let prepared = tokio::select! { biased;
         _ = handle.cancel.cancelled() => return,
         _ = wait_cancel(&first.telemetry) => { let _ = first_output.send(Output::Failed(cancellation::cancelled_error())).await; return; },
@@ -358,12 +360,13 @@ async fn start(
     handle: &Handle,
     link: &Link,
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
     first: &Command,
 ) -> Result<
     (process::Running, CallbackServer, tempfile::TempDir, tempfile::NamedTempFile, tempfile::NamedTempFile),
     GatewayError,
 > {
-    accounts::verify(link, proxy).await?;
+    accounts::verify(link, proxy, system_proxy).await?;
     let temp = process::private_dir()?;
     let callback = CallbackServer::start(temp.path()).await?;
     let tools_json =
@@ -400,7 +403,7 @@ async fn start(
     if first.request.thinking_off {
         args.extend(["--thinking".into(), "disabled".into()]);
     }
-    let mut run = process::spawn(link, &args, temp.path(), proxy)?;
+    let mut run = process::spawn(link, &args, temp.path(), proxy, system_proxy)?;
     let request = process::token()?;
     run.send(&json!({"type":"control_request","request_id":request,"request":{"subtype":"initialize"}})).await?;
     loop {

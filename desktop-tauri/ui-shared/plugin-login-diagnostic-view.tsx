@@ -24,7 +24,7 @@ export function PluginLoginDiagnostic({ diagnostic }: { diagnostic?: LoginDiagno
     ...(diagnostic.status ? [{ label: t('状态码'), value: `HTTP ${diagnostic.status}` }] : []),
     ...(diagnostic.code ? [{ label: t('错误码'), value: diagnostic.code }] : []),
     ...(diagnostic.requestId ? [{ label: t('请求编号'), value: diagnostic.requestId }] : []),
-    ...(diagnostic.route ? [{ label: t('出网方式'), value: diagnostic.route === 'direct' ? t('无代理（直连）') : t('所选代理') }] : []),
+    ...(diagnostic.route ? [{ label: t('出网方式'), value: diagnostic.route === 'system' ? t('系统代理') : diagnostic.route === 'direct' ? t('直连') : t('所选代理') }] : []),
   ]
   const notes = [
     ...(diagnostic.redacted ? [t('敏感内容已隐藏；网页响应仅显示可读文字。')] : []),

@@ -493,6 +493,27 @@ pub(super) fn apply_child_env(cmd: &mut tokio::process::Command, proxy: &ProxyEn
         ] {
             cmd.env_remove(key);
         }
+    } else {
+        // 跟随系统代理：环境变量未显式配置时，同步当前操作系统的系统代理（如 Windows Clash）
+        let has_env_proxy = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+            .iter()
+            .any(|key| std::env::var(key).is_ok_and(|value| !value.trim().is_empty()));
+        if !has_env_proxy {
+            if let Ok(system_proxy) = crate::server::core::proxies::system::upstream() {
+                if let Ok(url) = proxy_url_string(&system_proxy) {
+                    for key in [
+                        "HTTP_PROXY",
+                        "HTTPS_PROXY",
+                        "ALL_PROXY",
+                        "http_proxy",
+                        "https_proxy",
+                        "all_proxy",
+                    ] {
+                        cmd.env(key, &url);
+                    }
+                }
+            }
+        }
     }
     // 无论何种代理策略，始终放行本机回环地址，防止 MCP 控制通道被代理拦截。
     cmd.env("NO_PROXY", NO_PROXY_LOOPBACK)

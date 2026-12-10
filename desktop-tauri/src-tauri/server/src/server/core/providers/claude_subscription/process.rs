@@ -180,7 +180,39 @@ fn managed_guard() -> Result<(), GatewayError> {
     Ok(())
 }
 
-fn clean_env(command: &mut Command, link: &Link, proxy: Option<&ResolvedProxy>) -> Result<(), GatewayError> {
+fn apply_proxy_env(command: &mut Command, proxy: &ResolvedProxy) -> Result<(), GatewayError> {
+    if !matches!(proxy.protocol.as_str(), "http" | "https") {
+        return Err(errors::local(
+            "claude_proxy_unsupported",
+            "Claude 原生 CLI 只接受 HTTP/HTTPS 代理；请为此账号选择 HTTP 出口，未回退直连",
+        ));
+    }
+    let mut url = url::Url::parse("http://localhost").map_err(|_| errors::protocol("无法建立 Claude 代理地址"))?;
+    let port = proxy
+        .port
+        .filter(|p| *p > 0)
+        .ok_or_else(|| errors::local("claude_proxy_invalid", "Claude 代理缺少有效端口"))?;
+    url.set_scheme(&proxy.protocol).map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理协议无效"))?;
+    url.set_host(Some(proxy.host.trim_matches(['[', ']'])))
+        .map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理主机无效"))?;
+    url.set_port(Some(port)).map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理端口无效"))?;
+    url.set_username(&proxy.username).map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理认证无效"))?;
+    if !proxy.password.is_empty() {
+        url.set_password(Some(&proxy.password))
+            .map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理认证无效"))?;
+    }
+    for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+        command.env(name, url.as_str());
+    }
+    Ok(())
+}
+
+fn clean_env(
+    command: &mut Command,
+    link: &Link,
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<(), GatewayError> {
     // OS 与证书相关白名单；不继承用户程序注入和 Claude/Bun/Node 特殊环境变量。
     let names = [
         "PATH",
@@ -227,28 +259,12 @@ fn clean_env(command: &mut Command, link: &Link, proxy: Option<&ResolvedProxy>) 
     if let Some(proxy) = proxy {
         let proxy = proxies::chain::endpoint(proxy)
             .map_err(|_| errors::local("claude_proxy_invalid", "无法解析所选 Claude 代理，未回退直连"))?;
-        if !matches!(proxy.protocol.as_str(), "http" | "https") {
-            return Err(errors::local(
-                "claude_proxy_unsupported",
-                "Claude 原生 CLI 只接受 HTTP/HTTPS 代理；请为此账号选择 HTTP 出口，未回退直连",
-            ));
-        }
-        let mut url = url::Url::parse("http://localhost").map_err(|_| errors::protocol("无法建立 Claude 代理地址"))?;
-        let port = proxy
-            .port
-            .filter(|p| *p > 0)
-            .ok_or_else(|| errors::local("claude_proxy_invalid", "Claude 代理缺少有效端口"))?;
-        url.set_scheme(&proxy.protocol).map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理协议无效"))?;
-        url.set_host(Some(proxy.host.trim_matches(['[', ']'])))
-            .map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理主机无效"))?;
-        url.set_port(Some(port)).map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理端口无效"))?;
-        url.set_username(&proxy.username).map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理认证无效"))?;
-        if !proxy.password.is_empty() {
-            url.set_password(Some(&proxy.password))
-                .map_err(|_| errors::local("claude_proxy_invalid", "Claude 代理认证无效"))?;
-        }
-        for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
-            command.env(name, url.as_str());
+        apply_proxy_env(command, &proxy)?;
+    } else if system_proxy {
+        if let Ok(upstream) = proxies::system::upstream() {
+            if matches!(upstream.protocol.as_str(), "http" | "https") {
+                let _ = apply_proxy_env(command, &upstream);
+            }
         }
     }
     Ok(())
@@ -308,6 +324,7 @@ pub(super) fn spawn(
     args: &[String],
     work: &Path,
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
 ) -> Result<Running, GatewayError> {
     managed_guard()?;
     let executable = executable(
@@ -321,7 +338,7 @@ pub(super) fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    clean_env(&mut command, link, proxy)?;
+    clean_env(&mut command, link, proxy, system_proxy)?;
     #[cfg(unix)]
     command.process_group(0);
     #[cfg(windows)]
@@ -389,8 +406,12 @@ impl LineReader {
     }
 }
 
-pub(super) async fn verify_version(link: &Link, proxy: Option<&ResolvedProxy>) -> Result<String, GatewayError> {
-    let output = capture(link, &["--version".into()], proxy).await?;
+pub(super) async fn verify_version(
+    link: &Link,
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<String, GatewayError> {
+    let output = capture(link, &["--version".into()], proxy, system_proxy).await?;
     let text =
         std::str::from_utf8(&output).map_err(|_| errors::local("claude_cli_version", "无法识别 Claude Code 版本"))?;
     let version = text.split_whitespace().next().unwrap_or("");
@@ -410,9 +431,10 @@ pub(super) async fn capture(
     link: &Link,
     args: &[String],
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
 ) -> Result<Vec<u8>, GatewayError> {
     let work = private_dir()?;
-    let mut run = spawn(link, args, work.path(), proxy)?;
+    let mut run = spawn(link, args, work.path(), proxy, system_proxy)?;
     run.input.shutdown().await.map_err(|_| errors::protocol("Claude 输入管道关闭失败"))?;
     let collect = async {
         let mut bytes = Vec::new();

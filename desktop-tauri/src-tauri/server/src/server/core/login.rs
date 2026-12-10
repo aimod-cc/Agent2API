@@ -113,11 +113,12 @@ impl LoginTaskState {
 }
 
 /// 登录代理选择只保存在私有上下文，不进入任务快照、响应或诊断输出。
-/// Some + source:direct 表示显式直连；None 表示旧入口没有提交代理选择。
+/// `direct == true` 表示显式直连；`config: Null, direct: false` 表示系统代理；None 表示旧入口没有提交代理选择。
 pub(crate) struct LoginProxySelection {
     pub(crate) config: Value,
     pub(crate) resolved: Value,
     pub(crate) selected: crate::server::core::proxies::chain::SelectedPath,
+    pub(crate) direct: bool,
 }
 
 struct LoginTaskContext {

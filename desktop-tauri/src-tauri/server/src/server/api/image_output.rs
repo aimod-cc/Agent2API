@@ -247,7 +247,7 @@ pub(super) async fn normalize_with_proxy(
     response: Value,
     headers: &HeaderMap,
     telemetry: &Arc<RequestTelemetry>,
-    proxy_override: Option<Option<&crate::server::core::proxies::ResolvedProxy>>,
+    proxy_override: Option<&crate::server::core::upstream::ProxyOverride>,
 ) -> Result<Value, GatewayError> {
     let budget = Duration::from_millis(crate::server::config::timeout_settings().body_ms());
     let normalize = normalize_inner(state, payload, response, headers, telemetry, proxy_override);
@@ -271,7 +271,7 @@ async fn normalize_inner(
     response: Value,
     headers: &HeaderMap,
     telemetry: &Arc<RequestTelemetry>,
-    proxy_override: Option<Option<&crate::server::core::proxies::ResolvedProxy>>,
+    proxy_override: Option<&crate::server::core::upstream::ProxyOverride>,
 ) -> Result<Value, GatewayError> {
     let data = response
         .get("data")
@@ -287,7 +287,11 @@ async fn normalize_inner(
     }
     let snapshot = telemetry.snapshot();
     let (proxy, system_proxy) = match proxy_override {
-        Some(override_proxy) => (override_proxy.cloned(), false),
+        Some(crate::server::core::upstream::ProxyOverride::SystemProxy) => (None, true),
+        Some(crate::server::core::upstream::ProxyOverride::Direct) => (None, false),
+        Some(crate::server::core::upstream::ProxyOverride::Proxy(override_proxy)) => {
+            (Some(override_proxy.clone()), false)
+        }
         None => {
             let session = state.store().get_session_by_id(&snapshot.account_id);
             let proxy = session.as_ref().and_then(|session| {
@@ -295,12 +299,13 @@ async fn normalize_inner(
                     .ok()
                     .flatten()
             });
-            let system_proxy = snapshot
+            let proxy_direct = session.as_ref().is_some_and(|session| session.proxy_direct);
+            let allow_system_proxy = snapshot
                 .provider
                 .as_deref()
                 .and_then(adapter_by_id)
-                .is_some_and(|adapter| adapter.system_proxy_when_unset())
-                && proxy.is_none();
+                .map_or(true, |adapter| adapter.system_proxy_when_unset());
+            let system_proxy = proxy.is_none() && !proxy_direct && allow_system_proxy;
             (proxy, system_proxy)
         }
     };

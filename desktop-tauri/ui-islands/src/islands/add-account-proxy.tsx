@@ -36,7 +36,7 @@ export function AddAccountProxyProvider({ children }: { children: React.ReactNod
   const read = React.useCallback(() => readProxyDraft(current.current), [])
   // 导入文件自带代理时，未改动选择器不覆盖文件中的配置。
   const importFields = React.useCallback(() => changed.current ? { proxy: read() } : {}, [read])
-  const dirty = draft.mode !== 'none'
+  const dirty = draft.mode !== 'system'
   const value = React.useMemo(
     () => ({ read, importFields, busy, setBusy, resetProxy, dirty }),
     [read, importFields, busy, resetProxy, dirty],
@@ -65,7 +65,8 @@ export function useAccountAddBusy(): [boolean, (busy: boolean) => void] {
 }
 
 export function accountProxySummary(draft: ProxyDraft): string {
-  if (draft.mode === 'none') return t('无代理（直连）')
+  if (draft.mode === 'system') return t('系统代理')
+  if (draft.mode === 'direct') return t('直连')
   if (draft.mode === 'pool') return t('已保存的代理')
   if (draft.mode === 'custom') return draft.host && draft.port ? `${draft.host}:${draft.port}` : t('自定义代理')
   if (draft.mode === 'clash') return 'EasyClash'

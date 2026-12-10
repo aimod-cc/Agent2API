@@ -249,10 +249,13 @@ pub async fn preview_plugin(
 ) -> Result<SandboxOutcome, String> {
     let plugin = super::types::validate_and_normalize_plugin(plugin)?;
     let timeout = plugin.default_timeout.clamp(1, 60);
-    let proxy_id = if proxy_id.trim() == "direct" {
+    let trimmed_proxy = proxy_id.trim();
+    let proxy_id = if trimmed_proxy.is_empty() || trimmed_proxy.eq_ignore_ascii_case("system") {
         String::new()
+    } else if trimmed_proxy.eq_ignore_ascii_case("direct") {
+        "direct".to_string()
     } else {
-        proxy_id.trim().to_string()
+        trimmed_proxy.to_string()
     };
     let outcome = sandbox::execute(SandboxInput {
         plugin,

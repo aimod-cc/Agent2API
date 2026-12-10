@@ -171,9 +171,11 @@ export function formatTaskProxyLabel(
   proxyId: string,
   proxies: TaskProxyOption[],
   t: TaskTranslate,
-  directLabel = t('直连（不使用代理）'),
+  systemLabel = t('系统代理'),
+  directLabel = t('直连'),
 ): string {
-  if (!proxyId) return directLabel
+  if (!proxyId || proxyId === 'system') return systemLabel
+  if (proxyId === 'direct') return directLabel
   const found = proxies.find(item => item.id === proxyId)
   return found ? formatTaskProxyOptionLabel(found, t) : `${proxyId}${t('（不可用）')}`
 }
@@ -182,7 +184,7 @@ export function describeTaskProxySelection(
   proxyId: string,
   proxies: TaskProxyOption[],
   t: TaskTranslate,
-  options: { directLabel?: string; poolReady?: boolean; poolError?: string | null } = {},
+  options: { systemLabel?: string; directLabel?: string; poolReady?: boolean; poolError?: string | null } = {},
 ): {
   value: string
   label: string
@@ -190,14 +192,20 @@ export function describeTaskProxySelection(
   broken: boolean
   items: TaskProxySelectItem[]
 } {
-  const directLabel = options.directLabel ?? t('直连（不使用代理）')
-  const value = proxyId || '__direct__'
-  const found = proxyId ? proxies.find(item => item.id === proxyId) : undefined
-  const label = formatTaskProxyLabel(proxyId, proxies, t, directLabel)
-  const missing = Boolean(proxyId && options.poolReady !== false && !found)
+  const systemLabel = options.systemLabel ?? t('系统代理')
+  const directLabel = options.directLabel ?? t('直连')
+  const isSystem = !proxyId || proxyId === 'system'
+  const isDirect = proxyId === 'direct'
+  const value = isSystem ? '__system__' : proxyId
+  const found = !isSystem && !isDirect ? proxies.find(item => item.id === proxyId) : undefined
+  const label = formatTaskProxyLabel(proxyId, proxies, t, systemLabel, directLabel)
+  const missing = Boolean(!isSystem && !isDirect && options.poolReady !== false && !found)
   const broken = Boolean(found && !isTaskProxySelectable(found)) || missing
 
-  const items: TaskProxySelectItem[] = [{ value: '__direct__', label: directLabel }]
+  const items: TaskProxySelectItem[] = [
+    { value: '__system__', label: systemLabel },
+    { value: 'direct', label: directLabel },
+  ]
   for (const item of proxies) {
     items.push({
       value: item.id,
@@ -214,7 +222,7 @@ export function describeTaskProxySelection(
       disabled: true,
     })
   }
-  if (proxyId && !found) {
+  if (!isSystem && !isDirect && !found) {
     items.push({ value: proxyId, label })
   }
 

@@ -95,13 +95,13 @@ async fn add_plugin_account(
     account_source: &str,
 ) -> Response {
     use crate::server::core::proxies::{normalize_account_proxy, resolve_account_proxy, ResolvedProxy};
-    // 缺省不覆盖存量出口；显式 null/direct 是需要落库的直连选择。
+    // 缺省不覆盖存量出口；显式 null/system 保存为系统代理（Value::Null），显式 direct 保存为直连。
     let proxy_config = match payload.get("proxy") {
         Some(value) if !value.is_null() && !value.is_object() => {
             return management_error(400, "账号代理配置必须是对象或 null，未回退直连");
         }
         Some(value) => match normalize_account_proxy(value) {
-            Ok(config) => Some(config.unwrap_or_else(|| json!({ "source": "direct" }))),
+            Ok(config) => Some(config.unwrap_or(Value::Null)),
             Err(error) => return proxy_error(error),
         },
         None => None,
@@ -109,10 +109,16 @@ async fn add_plugin_account(
     // normalize 与落账号共用同一归一配置；pool/Clash 解析失败不能静默直连。
     let selected_proxy = match proxy_config.as_ref() {
         None => None,
-        Some(config) if config.get("source").and_then(Value::as_str) == Some("direct") => None,
+        Some(config)
+            if config.is_null()
+                || crate::server::core::proxies::is_direct_config(Some(config))
+                || crate::server::core::proxies::is_system_proxy_config(Some(config)) =>
+        {
+            None
+        }
         Some(config) => {
             if crate::server::core::proxies::is_rotate_config(config) {
-                return management_error(400, "添加标准账号不支持轮询代理，请选择直连或一条代理");
+                return management_error(400, "添加标准账号不支持轮询代理，请选择系统代理、直连或一条代理");
             }
             let Some(resolution) = resolve_account_proxy(Some(config)) else {
                 return management_error(400, "账号代理未能解析，未回退直连");

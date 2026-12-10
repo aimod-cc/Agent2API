@@ -99,6 +99,10 @@ pub(crate) async fn scope_selection<F: Future>(provider: &str, account: &str,
     }, work).await
 }
 
+pub(crate) fn is_direct(provider: &str, account: &str) -> Option<bool> {
+    current(provider, account).ok().map(|(_, selected)| selected.direct)
+}
+
 pub(crate) fn select(provider: &str, account: &str, proxy: Option<&ResolvedProxy>, direct: bool) {
     let _ = CURRENT.try_with(|scope| {
         if scope.failed.get() { return; }
@@ -106,7 +110,7 @@ pub(crate) fn select(provider: &str, account: &str, proxy: Option<&ResolvedProxy
         let choice = if scope.request.is_none() {
             Choice::Legacy(proxy.cloned())
         } else if proxy.is_none() && !direct {
-            Choice::Unspecified
+            Choice::Path(Ok(chain::capture_system_proxy()))
         } else {
             Choice::Path(chain::capture_selected(proxy.cloned()))
         };

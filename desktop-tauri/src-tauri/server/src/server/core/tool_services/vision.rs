@@ -153,7 +153,7 @@ pub fn parse_vision_args(args: &Value) -> Result<(Vec<String>, String), String> 
 /* ─── 运行 ─────────────────────────────────────────────────── */
 
 async fn fetch_image_as_data_uri(url: &str) -> Result<String, String> {
-    let client = crate::server::core::egress::client_for(None);
+    let client = crate::server::core::egress::client_for_system_proxy();
     let response = client
         .get(url)
         .timeout(Duration::from_millis(VISION_IMAGE_FETCH_TIMEOUT_MS))

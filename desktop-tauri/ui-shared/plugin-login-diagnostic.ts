@@ -5,7 +5,7 @@ export type LoginDiagnostic = {
   status?: number
   code?: string
   requestId?: string
-  route?: 'direct' | 'proxy'
+  route?: 'direct' | 'proxy' | 'system'
   headers: Record<string, string>
   body: string
   truncated: boolean
@@ -38,7 +38,7 @@ export function readLoginDiagnostic(value: unknown): LoginDiagnostic | undefined
     status: typeof record.status === 'number' && Number.isInteger(record.status) && record.status >= 100 && record.status < 600
       ? record.status : undefined,
     code: text('code', 128), requestId: text('requestId'),
-    route: record.route === 'direct' || record.route === 'proxy' ? record.route : undefined,
+    route: record.route === 'direct' || record.route === 'proxy' || record.route === 'system' ? record.route : undefined,
     headers: Object.fromEntries(Object.entries(headers)) as Record<string, string>, body: record.body,
     truncated: record.truncated, redacted: record.redacted, bodyNote: text('bodyNote', 64),
   }

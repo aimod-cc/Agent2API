@@ -372,11 +372,15 @@ pub fn save_job(input: JobUpsertInput) -> Result<TaskJobView, String> {
     if !(1..=300).contains(&input.timeout_seconds) {
         return Err("超时时间必须在 1–300 秒之间".to_string());
     }
-    let proxy_id = input.proxy_id.trim().to_string();
-    if !proxy_id.is_empty() && proxy_id != "direct" {
-        crate::server::core::proxy_pool::resolve_reference(&proxy_id)?;
-    }
-    let proxy_id = if proxy_id == "direct" { String::new() } else { proxy_id };
+    let raw_proxy = input.proxy_id.trim();
+    let proxy_id = if raw_proxy.is_empty() || raw_proxy.eq_ignore_ascii_case("system") {
+        String::new()
+    } else if raw_proxy.eq_ignore_ascii_case("direct") {
+        "direct".to_string()
+    } else {
+        crate::server::core::proxy_pool::resolve_reference(raw_proxy)?;
+        raw_proxy.to_string()
+    };
 
     let now = logging::now_ms();
     let existing = match input.id.as_deref() {
@@ -486,8 +490,10 @@ pub fn patch_job_inline(
     let next_proxy = match proxy_id {
         Some(raw) => {
             let trimmed = raw.trim();
-            if trimmed.is_empty() || trimmed == "direct" {
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("system") {
                 String::new()
+            } else if trimmed.eq_ignore_ascii_case("direct") {
+                "direct".to_string()
             } else {
                 crate::server::core::proxy_pool::resolve_reference(trimmed)?;
                 trimmed.to_string()

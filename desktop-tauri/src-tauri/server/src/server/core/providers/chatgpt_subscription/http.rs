@@ -14,7 +14,10 @@ use super::{diagnostic, TOKEN_URL, USER_AGENT};
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_AUTH_BYTES: usize = 1024 * 1024;
 
-pub(super) fn client(proxy: Option<&ResolvedProxy>) -> Result<reqwest::Client, GatewayError> {
+pub(super) fn client(
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<reqwest::Client, GatewayError> {
     if proxy.is_some_and(|proxy| {
         proxy.host.trim().is_empty()
             || proxy.port.is_none_or(|port| port == 0)
@@ -29,19 +32,25 @@ pub(super) fn client(proxy: Option<&ResolvedProxy>) -> Result<reqwest::Client, G
         .map(proxies::chain::endpoint)
         .transpose()
         .map_err(|_| GatewayError::bad_request("ChatGPT 账号代理无法连接，未回退直连"))?;
-    egress::resolved_client(endpoint.as_ref(), false, "", &[])
+    egress::resolved_client(endpoint.as_ref(), endpoint.is_none() && system_proxy, "", &[])
         .map_err(|_| GatewayError::with_status(503, "无法创建 ChatGPT 出站连接"))
 }
 
 pub(super) fn proxy_from_options(
     value: Option<&Value>,
-) -> Result<Option<ResolvedProxy>, GatewayError> {
+    direct_override: bool,
+) -> Result<(Option<ResolvedProxy>, bool), GatewayError> {
     let value = value.unwrap_or(&Value::Null);
-    if value.is_null() || value.get("source").and_then(Value::as_str) == Some("direct") {
-        return Ok(None);
+    if proxies::is_direct_config(Some(value)) || (value.is_null() && direct_override) {
+        return Ok((None, false));
     }
-    ResolvedProxy::from_json(value)
-        .map_err(|_| GatewayError::bad_request("ChatGPT 登录代理无效，未回退直连"))
+    if proxies::is_system_proxy_config(Some(value)) {
+        return Ok((None, true));
+    }
+    let resolved = ResolvedProxy::from_json(value)
+        .map_err(|_| GatewayError::bad_request("ChatGPT 登录代理无效，未回退直连"))?;
+    let system_proxy = resolved.is_none() && !direct_override;
+    Ok((resolved, system_proxy))
 }
 
 pub(super) async fn send(

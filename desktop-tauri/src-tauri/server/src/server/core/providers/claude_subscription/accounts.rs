@@ -222,14 +222,22 @@ fn options_link(options: &Value) -> Result<Link, GatewayError> {
     })
 }
 
-pub(super) async fn verify(link: &Link, proxy: Option<&ResolvedProxy>) -> Result<String, GatewayError> {
+pub(super) async fn verify(
+    link: &Link,
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<String, GatewayError> {
     link.check_profile()?;
-    process::verify_version(link, proxy).await?;
-    verify_status(link, proxy).await
+    process::verify_version(link, proxy, system_proxy).await?;
+    verify_status(link, proxy, system_proxy).await
 }
 
-async fn verify_status(link: &Link, proxy: Option<&ResolvedProxy>) -> Result<String, GatewayError> {
-    let output = process::capture(link, &["auth".into(), "status".into(), "--json".into()], proxy).await?;
+async fn verify_status(
+    link: &Link,
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<String, GatewayError> {
+    let output = process::capture(link, &["auth".into(), "status".into(), "--json".into()], proxy, system_proxy).await?;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Status {
@@ -265,6 +273,16 @@ async fn verify_status(link: &Link, proxy: Option<&ResolvedProxy>) -> Result<Str
 }
 
 pub(super) async fn normalize(input: NormalizeInput) -> Result<NormalizedAccount, GatewayError> {
+    let direct_override = crate::server::core::plugin_host::account_egress::is_direct(ID, "")
+        .unwrap_or(false);
+    let system_proxy = input.proxy.is_none() && !direct_override;
+    normalize_with_policy(input, system_proxy).await
+}
+
+async fn normalize_with_policy(
+    input: NormalizeInput,
+    system_proxy: bool,
+) -> Result<NormalizedAccount, GatewayError> {
     if input.provider != ID {
         return Err(GatewayError::bad_request("Claude 账号提供商不匹配"));
     }
@@ -286,9 +304,10 @@ pub(super) async fn normalize(input: NormalizeInput) -> Result<NormalizedAccount
         label: String::new(),
         non_direct: false,
     });
+    let system_proxy = proxy.is_none() && system_proxy;
     let mut link = options_link(&options)?;
-    let version = process::verify_version(&link, proxy.as_ref()).await?;
-    link.plan = verify_status(&link, proxy.as_ref()).await?;
+    let version = process::verify_version(&link, proxy.as_ref(), system_proxy).await?;
+    link.plan = verify_status(&link, proxy.as_ref(), system_proxy).await?;
     link.cli_version = version;
     let mut public = link.public();
     if let Some(name) = input.name.filter(|name| !name.trim().is_empty()) {
@@ -312,18 +331,32 @@ fn flows() -> &'static Mutex<HashMap<String, Pending>> {
 }
 
 pub(super) async fn start(options: Value) -> Result<LoginStart, GatewayError> {
-    let wire = options
-        .get("proxy")
-        .filter(|v| !v.is_null())
-        .map(|value| serde_json::from_value(value.clone()))
-        .transpose()
-        .map_err(|_| GatewayError::bad_request("Claude 登录代理形态无效，未回退直连"))?;
-    let account = normalize(NormalizeInput {
-        provider: ID.into(),
-        source: NormalizeSource::Manual { payload: options },
-        name: None,
-        proxy: wire,
-    })
+    let proxy_value = options.get("proxy").unwrap_or(&Value::Null);
+    let direct_override = options
+        .get("proxy_override")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let is_direct = crate::server::core::proxies::is_direct_config(Some(proxy_value))
+        || (proxy_value.is_null() && direct_override);
+    let is_system = crate::server::core::proxies::is_system_proxy_config(Some(proxy_value));
+    let wire = if is_direct || is_system {
+        None
+    } else {
+        Some(
+            serde_json::from_value(proxy_value.clone())
+                .map_err(|_| GatewayError::bad_request("Claude 登录代理形态无效，未回退直连"))?,
+        )
+    };
+    let system_proxy = wire.is_none() && !is_direct;
+    let account = normalize_with_policy(
+        NormalizeInput {
+            provider: ID.into(),
+            source: NormalizeSource::Manual { payload: options },
+            name: None,
+            proxy: wire,
+        },
+        system_proxy,
+    )
     .await?;
     let flow = process::token()?;
     let mut slots = flows().lock().map_err(|_| errors::local("claude_login_unavailable", "Claude 登录流程暂不可用"))?;
@@ -404,22 +437,38 @@ pub(super) fn public_from_secret(secret: &Value) -> Result<Value, GatewayError> 
     Ok(Link::from_secret(secret)?.public())
 }
 
-pub(super) fn account_proxy(store: &AccountStore, account: &str) -> Result<Option<ResolvedProxy>, GatewayError> {
+pub(super) fn account_proxy(
+    store: &AccountStore,
+    account: &str,
+) -> Result<(Option<ResolvedProxy>, bool), GatewayError> {
     let row = store
         .plugin_account(account)
         .ok_or_else(|| errors::local("claude_account_missing", "所选 Claude 账号不存在"))?;
     let proxy = row.get("proxy").unwrap_or(&Value::Null);
     match proxy.get("state").and_then(Value::as_str).unwrap_or("unset") {
         "resolved" => ResolvedProxy::from_json(proxy.get("proxy").unwrap_or(&Value::Null))
+            .map(|resolved| {
+                let system_proxy = resolved.is_none();
+                (resolved, system_proxy)
+            })
             .map_err(|_| errors::local("claude_proxy_invalid", "Claude 账号代理出口无效，未回退直连")),
-        "unset" => Ok(None),
-        "static" => match crate::server::core::proxies::resolve_account_proxy(proxy.get("config")) {
-            Some(ProxyResolution::Resolved(proxy)) => Ok(Some(proxy)),
-            Some(ProxyResolution::Failed(_)) => {
-                Err(errors::local("claude_proxy_invalid", "Claude 账号代理不可用，未回退直连"))
+        "unset" => Ok((None, true)),
+        "static" => {
+            let config = proxy.get("config");
+            if crate::server::core::proxies::is_direct_config(config) {
+                return Ok((None, false));
             }
-            None => Ok(None),
-        },
+            if crate::server::core::proxies::is_system_proxy_config(config) {
+                return Ok((None, true));
+            }
+            match crate::server::core::proxies::resolve_account_proxy(config) {
+                Some(ProxyResolution::Resolved(proxy)) => Ok((Some(proxy), false)),
+                Some(ProxyResolution::Failed(_)) => {
+                    Err(errors::local("claude_proxy_invalid", "Claude 账号代理不可用，未回退直连"))
+                }
+                None => Ok((None, true)),
+            }
+        }
         _ => Err(errors::local("claude_proxy_invalid", "Claude 账号代理不可用，未回退直连")),
     }
 }

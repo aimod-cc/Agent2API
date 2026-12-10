@@ -757,6 +757,7 @@ pub struct CredentialsById {
     pub enabled: bool,
     pub proxy: Value,
     pub proxy_error: Option<String>,
+    pub proxy_direct: bool,
 }
 
 /// `getSessionById` 的返回形态（会话 + 该账号解析出的出口）
@@ -768,6 +769,7 @@ pub struct SessionById {
     pub session: Value,
     pub proxy: Value,
     pub proxy_error: Option<String>,
+    pub proxy_direct: bool,
 }
 
 #[cfg(test)]

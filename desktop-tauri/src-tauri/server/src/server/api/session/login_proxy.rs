@@ -13,6 +13,7 @@ pub(super) fn action_payload(
             payload = serde_json::json!({});
         }
         payload["proxy"] = proxy.resolved.clone();
+        payload["proxy_override"] = serde_json::json!(proxy.direct || !proxy.resolved.is_null());
     }
     Ok((payload, selection))
 }

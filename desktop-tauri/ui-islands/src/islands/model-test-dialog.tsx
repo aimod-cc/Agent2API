@@ -132,6 +132,7 @@ const FALLBACK_PROTOCOLS: Array<{ value: string; label: string }> = [
   { value: 'systemone', label: 'System One (/systemone)' },
 ]
 
+const PROXY_SYSTEM = 'system'
 const PROXY_DIRECT = 'direct'
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -900,7 +901,8 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   const protocolLabel = protocols.find(item => item.value === protocol)?.label || protocol
   const proxyItems: Array<{ value: string; label: string; disabled?: boolean }> = [
     { value: '', label: t('跟随账号配置') },
-    { value: PROXY_DIRECT, label: t('直连（不使用代理）') },
+    { value: PROXY_SYSTEM, label: t('系统代理') },
+    { value: PROXY_DIRECT, label: t('直连') },
     ...(pool ?? []).map(item => ({
       value: `${POOL_VALUE_PREFIX}${item.id}`,
       label: poolItemLabel(item),
@@ -1272,7 +1274,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                 <Label htmlFor='model-test-proxy'>{t('测试节点')}</Label>
                 <Tooltip>
                   <TooltipTrigger render={<span className='tip-q' tabIndex={0} aria-label={t('测试节点的说明')} />}>?</TooltipTrigger>
-                  <TooltipContent>{t('仅本次测试临时生效，不修改账号保存的代理配置。可选「网络代理」页里的节点或强制直连。')}</TooltipContent>
+                  <TooltipContent>{t('仅本次测试临时生效，不修改账号保存的代理配置。可选系统代理、直连或「网络代理」页里的节点。')}</TooltipContent>
                 </Tooltip>
               </div>
               <Select value={proxy} onValueChange={next => setProxy(String(next))}>

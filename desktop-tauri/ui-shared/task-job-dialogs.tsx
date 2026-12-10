@@ -125,7 +125,8 @@ export function TaskJobConfigDialog({
 }) {
   const proxySelection = React.useMemo(
     () => describeTaskProxySelection(draft?.proxyId || '', proxies, t, {
-      directLabel: t('直连（不使用代理）'),
+      systemLabel: t('系统代理'),
+      directLabel: t('直连'),
       poolReady: proxyPoolReady,
       poolError: proxyPoolError,
     }),
@@ -250,7 +251,7 @@ export function TaskJobConfigDialog({
                       value={proxySelection.value}
                       onValueChange={val => {
                         if (val === '__hint_pool__') return
-                        onChangeDraft(prev => ({ ...prev, proxyId: !val || val === '__direct__' ? '' : val }))
+                        onChangeDraft(prev => ({ ...prev, proxyId: !val || val === '__system__' ? '' : val }))
                       }}
                     >
                       <SelectTrigger

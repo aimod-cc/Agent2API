@@ -60,6 +60,7 @@ pub(crate) async fn forward(
     client_headers: &HeaderMap,
     route_model: Option<&str>,
     proxy: Option<ResolvedProxy>,
+    system_proxy_when_unset: bool,
     stream: bool,
     telemetry: &Arc<RequestTelemetry>,
     slot: &mut Option<InFlightGuard>,
@@ -164,7 +165,7 @@ pub(crate) async fn forward(
         }
         return Box::pin(native::forward(
             native_protocol, provider_id, account_id, &credential.api_key, user_agent,
-            &base_url, &quirks, body, route_model, client_headers, proxy, stream, telemetry, slot, connections,
+            &base_url, &quirks, body, route_model, client_headers, proxy, system_proxy_when_unset, stream, telemetry, slot, connections,
         ))
         .await;
     }
@@ -180,6 +181,7 @@ pub(crate) async fn forward(
             body,
             route_model,
             proxy,
+            system_proxy_when_unset,
             stream,
             telemetry,
             slot,
@@ -268,17 +270,17 @@ pub(crate) async fn forward(
         &format!(
             "POST {url} model={} stream={stream} account={account_id} 出口={}{}",
             if outbound_model.is_empty() { "(默认)" } else { outbound_model },
-            describe_proxy(proxy.as_ref()),
+            describe_proxy(proxy.as_ref(), system_proxy_when_unset),
             if quirks.emulate_opencode { " 伪装=opencode" } else { "" },
         ),
     );
+    let system_proxy = proxy.is_none() && system_proxy_when_unset;
     let transport = TransportRequest {
         url,
         headers,
         payload,
         proxy,
-        // 自定义家没有能力位（用户自己配的出口就是唯一口径：配了就代理，没配就直连）
-        system_proxy_when_unset: false,
+        system_proxy_when_unset: system_proxy,
     };
     let response = send_chat_request(&transport)
         .await
@@ -561,6 +563,7 @@ async fn forward_translated(
     body: &Value,
     route_model: Option<&str>,
     proxy: Option<ResolvedProxy>,
+    system_proxy_when_unset: bool,
     stream: bool,
     telemetry: &Arc<RequestTelemetry>,
     slot: &mut Option<InFlightGuard>,
@@ -716,16 +719,16 @@ async fn forward_translated(
             "POST {url} protocol={} model={} stream={stream} account={account_id} 出口={}",
             kind.label(),
             if wire_model.is_empty() { "(默认)" } else { &wire_model },
-            describe_proxy(proxy.as_ref()),
+            describe_proxy(proxy.as_ref(), system_proxy_when_unset),
         ),
     );
+    let system_proxy = proxy.is_none() && system_proxy_when_unset;
     let transport = TransportRequest {
         url,
         headers,
         payload,
         proxy,
-        // 自定义家没有能力位（用户自己配的出口就是唯一口径：配了就代理，没配就直连）
-        system_proxy_when_unset: false,
+        system_proxy_when_unset: system_proxy,
     };
     let response = send_chat_request(&transport)
         .await
@@ -958,10 +961,11 @@ fn reset_text_at(reset_at: i64) -> String {
 
 /// 出口的可读描述（与 `upstream::describe_proxy` 同口径；那一个是
 /// `pub(super)`，为了一行 verbose 日志不值得放宽 —— 留一份两行实现）。
-pub(super) fn describe_proxy(proxy: Option<&ResolvedProxy>) -> String {
+pub(super) fn describe_proxy(proxy: Option<&ResolvedProxy>, system_proxy: bool) -> String {
     match proxy {
         Some(proxy) if !proxy.label.is_empty() => proxy.label.clone(),
         Some(proxy) => proxy.host.clone(),
+        None if system_proxy => "系统代理".to_string(),
         None => "直连".to_string(),
     }
 }

@@ -210,6 +210,34 @@ pub struct UpstreamService {
     route: std::sync::Arc<route_state::RouteState>,
 }
 
+/// 单次请求的出网代理临时覆盖（目前仅模型测试 `api::model_test` 使用）。
+#[derive(Clone, Debug)]
+pub enum ProxyOverride {
+    /// 强制走当前操作系统系统代理（忽略账号自身绑定）。
+    SystemProxy,
+    /// 强制直连（绕过系统代理，忽略账号自身绑定）。
+    Direct,
+    /// 强制走指定代理节点。
+    Proxy(ResolvedProxy),
+}
+
+impl ProxyOverride {
+    pub fn resolved(&self) -> Option<&ResolvedProxy> {
+        match self {
+            Self::Proxy(proxy) => Some(proxy),
+            Self::SystemProxy | Self::Direct => None,
+        }
+    }
+
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
+
+    pub fn is_system_proxy(&self) -> bool {
+        matches!(self, Self::SystemProxy)
+    }
+}
+
 /// 一次转发的入参
 pub struct ForwardRequest {
     /// 客户端请求体（是否补默认 system 消息在内部判断）
@@ -275,9 +303,10 @@ pub struct ForwardRequest {
     /// 单次请求的出网代理临时覆盖（目前仅模型测试 `api::model_test` 使用）。
     ///
     /// - `None`（生产链路恒为此值）：跟随选中账号自身绑定的代理配置；
-    /// - `Some(None)`：本次强制直连（忽略账号绑定的代理，且不回退系统代理）；
-    /// - `Some(Some(proxy))`：本次强制走指定代理节点。
-    pub proxy_override: Option<Option<ResolvedProxy>>,
+    /// - `Some(ProxyOverride::SystemProxy)`：本次强制走系统代理；
+    /// - `Some(ProxyOverride::Direct)`：本次强制直连（绕过系统代理）；
+    /// - `Some(ProxyOverride::Proxy(proxy))`：本次强制走指定代理节点。
+    pub proxy_override: Option<ProxyOverride>,
 }
 
 pub(crate) fn plugin_session_id(headers: &HeaderMap, body: &Value) -> String {

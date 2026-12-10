@@ -272,7 +272,10 @@ pub(super) fn load(store: &AccountStore, id: &str) -> Result<(Value, Credentials
     Ok((secret, credentials))
 }
 
-pub(super) fn proxy(store: &AccountStore, id: &str) -> Result<Option<ResolvedProxy>, GatewayError> {
+pub(super) fn proxy(
+    store: &AccountStore,
+    id: &str,
+) -> Result<(Option<ResolvedProxy>, bool), GatewayError> {
     if store.account_provider_of(id).as_deref() != Some(ID) {
         return Err(GatewayError::with_status(404, "指定的 ChatGPT 账号不存在"));
     }
@@ -281,19 +284,28 @@ pub(super) fn proxy(store: &AccountStore, id: &str) -> Result<Option<ResolvedPro
         .ok_or_else(|| GatewayError::with_status(404, "ChatGPT 账号不存在"))?;
     let proxy = record.get("proxy").unwrap_or(&Value::Null);
     match proxy.get("state").and_then(Value::as_str) {
-        Some("unset") => Ok(None),
-        Some("resolved") => http::proxy_from_options(proxy.get("proxy")),
-        Some("static") => match resolve_account_proxy(proxy.get("config")) {
-            None => Ok(None),
-            Some(ProxyResolution::Resolved(proxy))
-                if !proxy.host.is_empty() && proxy.port.is_some() =>
-            {
-                Ok(Some(proxy))
+        Some("unset") => Ok((None, true)),
+        Some("resolved") => http::proxy_from_options(proxy.get("proxy"), false),
+        Some("static") => {
+            let config = proxy.get("config");
+            if crate::server::core::proxies::is_direct_config(config) {
+                return Ok((None, false));
             }
-            Some(_) => Err(GatewayError::bad_request(
-                "ChatGPT 账号代理不可用，未回退直连",
-            )),
-        },
+            if crate::server::core::proxies::is_system_proxy_config(config) {
+                return Ok((None, true));
+            }
+            match resolve_account_proxy(config) {
+                None => Ok((None, true)),
+                Some(ProxyResolution::Resolved(proxy))
+                    if !proxy.host.is_empty() && proxy.port.is_some() =>
+                {
+                    Ok((Some(proxy), false))
+                }
+                Some(_) => Err(GatewayError::bad_request(
+                    "ChatGPT 账号代理不可用，未回退直连",
+                )),
+            }
+        }
         _ => Err(GatewayError::bad_request(
             "ChatGPT 账号代理不可用，未回退直连",
         )),

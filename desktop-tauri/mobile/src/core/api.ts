@@ -61,9 +61,14 @@ export type Account = {
   proxy?: {
     source?: string
     id?: string
+    label?: string
     protocol?: string
     host?: string
     port?: number | null
+    config?: {
+      source?: string
+      proxyId?: string
+    } | null
   } | null
   maxConcurrent?: number
   maxRpm?: number
@@ -440,7 +445,7 @@ export function submitLoginInteraction(
 export function submitDynamicCallback(
   state: string,
   callbackUrl: string,
-): Promise<{ accountId?: string; accepted?: boolean; hint?: string }> {
+): Promise<{ accountId?: string; accepted?: boolean; retryable?: boolean; nextUrl?: string; hint?: string }> {
   return apiCall('/api/session/login/callback', {
     method: 'POST',
     body: { state, callbackUrl },

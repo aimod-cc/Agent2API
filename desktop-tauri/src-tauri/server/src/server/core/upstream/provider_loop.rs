@@ -828,7 +828,7 @@ async fn attempt_queue(
             }
         };
         if let Some(override_proxy) = ctx.proxy_override {
-            target.proxy = override_proxy.clone();
+            target.proxy = override_proxy.resolved().cloned();
             target.proxy_notice = None;
         } else if target.proxy_notice.is_some()
         {
@@ -837,7 +837,7 @@ async fn attempt_queue(
                 .with_code("account_proxy_unavailable"));
         }
         let direct = match ctx.proxy_override {
-            Some(proxy) => proxy.is_none(),
+            Some(override_proxy) => override_proxy.is_direct(),
             None => target.account.as_ref().and_then(|account| account.pointer("/proxy/source"))
                 .and_then(Value::as_str) == Some("direct"),
         };
@@ -950,11 +950,6 @@ async fn attempt_queue(
         }
         let adapter = adapter_handle.as_ref();
         let provider_id = adapter.provider_id();
-        if target.proxy.is_none() && !direct && !adapter.system_proxy_when_unset() {
-            crate::server::core::plugin_host::account_egress::select(
-                provider_id, target.account_id.as_deref().unwrap_or(""), None, true,
-            );
-        }
         let subscription_native = ctx.native.filter(|native| ctx.images.is_none()
             && crate::server::core::providers::subscriptions::native_protocol(provider_id) == Some(native.protocol));
         // 没有「按家重置预算」这一步了：两份预算都在循环外开好、整份请求共用
@@ -1279,10 +1274,14 @@ async fn attempt_queue(
             // 见 `ProviderAdapter::build_chat_request_async` 的说明。
             if ctx.images.is_none() {
                 if let Some(override_proxy) = ctx.proxy_override {
-                    session["proxy"] = override_proxy.as_ref().map(|proxy| json!({
-                        "protocol": proxy.protocol, "host": proxy.host, "port": proxy.port,
-                        "username": proxy.username, "password": proxy.password, "nonDirect": proxy.non_direct,
-                    })).unwrap_or_else(|| json!({ "source": "direct" }));
+                    session["proxy"] = match override_proxy {
+                        super::ProxyOverride::Proxy(proxy) => json!({
+                            "protocol": proxy.protocol, "host": proxy.host, "port": proxy.port,
+                            "username": proxy.username, "password": proxy.password, "nonDirect": proxy.non_direct,
+                        }),
+                        super::ProxyOverride::Direct => json!({ "source": "direct" }),
+                        super::ProxyOverride::SystemProxy => Value::Null,
+                    };
                     session["proxyError"] = Value::Null;
                 }
             }
@@ -1468,8 +1467,9 @@ async fn attempt_queue(
                 headers: plan.headers,
                 payload,
                 proxy: target.proxy.clone(),
-                // 能力位由适配器给；账号已配代理或本次显式指定了直连/节点时它不参与
-                system_proxy_when_unset: ctx.proxy_override.is_none()
+                // 显式指定直连或指定代理时不跟随系统代理；默认（系统代理模式）跟随系统代理
+                system_proxy_when_unset: target.proxy.is_none()
+                    && !direct
                     && adapter.system_proxy_when_unset(),
             };
             // ── 调试模式：抓一份即将发出去的原始报文 ──────────────────
@@ -2245,6 +2245,15 @@ pub(super) async fn attempt_custom(
     // 只对 429（`is_quota_limit`）动手：连接错误 / 5xx / 4xx 与出口无关，
     // 换出口只是白花一次往返（那类失败由调用方顺延下一个账号兜底）。
     let mut proxy = target.proxy.clone();
+    let system_proxy_when_unset = match ctx.proxy_override {
+        Some(override_proxy) => override_proxy.is_system_proxy(),
+        None => {
+            proxy.is_none()
+                && !crate::server::core::proxies::is_direct_config(
+                    target.account.as_ref().and_then(|account| account.get("proxy")),
+                )
+        }
+    };
     let mut rotate_left = if custom_forward::is_rotate_account(target.account.as_ref()) {
         MAX_ROTATE_EXIT_RETRIES
     } else {
@@ -2261,7 +2270,7 @@ pub(super) async fn attempt_custom(
         let route_model = direct_model.as_deref()
             .or_else(|| ctx.routing.group.as_ref().map(|group| group.model.as_str()));
         let attempt = if let Some(operation) = ctx.images {
-            custom_forward::forward_images(
+            Box::pin(custom_forward::forward_images(
                 &service.store,
                 &provider_id,
                 target.account_id.as_deref().unwrap_or(""),
@@ -2269,33 +2278,36 @@ pub(super) async fn attempt_custom(
                 operation,
                 route_model,
                 proxy.clone(),
+                system_proxy_when_unset,
                 ctx.telemetry,
-            )
+            ))
             .await
         } else if ctx.embeddings {
-            custom_forward::forward_embeddings(
+            Box::pin(custom_forward::forward_embeddings(
                 &service.store,
                 &provider_id,
                 target.account_id.as_deref().unwrap_or(""),
                 &send.body,
                 route_model,
                 proxy.clone(),
+                system_proxy_when_unset,
                 ctx.telemetry,
-            )
+            ))
             .await
         } else if ctx.rerank {
-            custom_forward::forward_rerank(
+            Box::pin(custom_forward::forward_rerank(
                 &service.store,
                 &provider_id,
                 target.account_id.as_deref().unwrap_or(""),
                 &send.body,
                 route_model,
                 proxy.clone(),
+                system_proxy_when_unset,
                 ctx.telemetry,
-            )
+            ))
             .await
         } else if let Some(decision_protocol) = ctx.decision {
-            custom_forward::forward_decisions(
+            Box::pin(custom_forward::forward_decisions(
                 &service.store,
                 &provider_id,
                 target.account_id.as_deref().unwrap_or(""),
@@ -2303,11 +2315,12 @@ pub(super) async fn attempt_custom(
                 decision_protocol,
                 route_model,
                 proxy.clone(),
+                system_proxy_when_unset,
                 ctx.telemetry,
-            )
+            ))
             .await
         } else {
-            custom_forward::forward(
+            Box::pin(custom_forward::forward(
                 &service.store,
                 &provider_id,
                 target.account_id.as_deref().unwrap_or(""),
@@ -2316,11 +2329,12 @@ pub(super) async fn attempt_custom(
                 ctx.client_headers,
                 route_model,
                 proxy.clone(),
+                system_proxy_when_unset,
                 ctx.stream,
                 ctx.telemetry,
                 slot,
                 connections,
-            )
+            ))
             .await
         };
         match attempt

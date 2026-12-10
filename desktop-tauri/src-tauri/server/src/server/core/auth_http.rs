@@ -137,8 +137,22 @@ pub async fn send_raw(
     proxy: Option<&ResolvedProxy>,
     timeout_ms: Option<u64>,
 ) -> Result<ApiResponse, reqwest::Error> {
-    let client = egress::client_for(proxy);
-    let trace = diagnostics::current().and_then(|trace| trace.request(method, url, proxy, false));
+    send_raw_with_policy(method, url, body, headers, proxy, false, timeout_ms).await
+}
+
+pub async fn send_raw_with_policy(
+    method: &str,
+    url: &str,
+    body: Option<&Value>,
+    headers: &[(String, String)],
+    proxy: Option<&ResolvedProxy>,
+    system_proxy_when_unset: bool,
+    timeout_ms: Option<u64>,
+) -> Result<ApiResponse, reqwest::Error> {
+    let client = egress::client_for_policy(proxy, system_proxy_when_unset);
+    let trace = diagnostics::current().and_then(|trace| {
+        trace.request(method, url, proxy, proxy.is_none() && system_proxy_when_unset)
+    });
     let timeout_ms = diagnostics::request_timeout(timeout_ms);
     let mut builder = match method {
         "POST" => client.post(url),

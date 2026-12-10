@@ -661,8 +661,10 @@ impl AccountStore {
         let edition = resolve_edition(record.edition().as_deref());
         // 轮询档取**下一个**出口（游标属于「这条账号的出网进度」）：凭证读数是
         // 一次真实的出网准备，与展示口径分开，见 `resolve_account_proxy_rotating`。
-        let resolution = resolve_account_proxy_rotating(Some(&record.proxy()), record.id());
+        let raw_proxy = record.proxy();
+        let resolution = resolve_account_proxy_rotating(Some(&raw_proxy), record.id());
         let (proxy, proxy_error) = split_resolution(resolution);
+        let proxy_direct = crate::server::core::proxies::is_direct_config(Some(&raw_proxy));
         Some(CredentialsById {
             id: record.id().to_string(),
             name: record.name(),
@@ -678,6 +680,7 @@ impl AccountStore {
             enabled: record.enabled(),
             proxy,
             proxy_error,
+            proxy_direct,
         })
     }
 
@@ -690,13 +693,16 @@ impl AccountStore {
         if !record.has_credentials() {
             return None;
         }
-        let resolution = resolve_account_proxy_rotating(Some(&record.proxy()), record.id());
+        let raw_proxy = record.proxy();
+        let resolution = resolve_account_proxy_rotating(Some(&raw_proxy), record.id());
         let (proxy, proxy_error) = split_resolution(resolution);
+        let proxy_direct = crate::server::core::proxies::is_direct_config(Some(&raw_proxy));
         Some(SessionById {
             id: record.id().to_string(),
             session: self.session_from_record(&record),
             proxy,
             proxy_error,
+            proxy_direct,
         })
     }
 

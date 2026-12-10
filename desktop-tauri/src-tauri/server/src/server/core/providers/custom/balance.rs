@@ -53,7 +53,7 @@ use url::Url;
 
 use crate::server::core::account_store::custom_accounts::{CustomBalanceQuery, CustomCredential};
 use crate::server::core::account_store::AccountStore;
-use crate::server::core::auth_http::{looks_like_html, send_raw, ApiResponse};
+use crate::server::core::auth_http::{looks_like_html, send_raw_with_policy, ApiResponse};
 use crate::server::core::custom_providers::{
     self, BALANCE_SCHEME_DEEPSEEK, BALANCE_SCHEME_NEW_API, BALANCE_SCHEME_OPENCODE,
     BALANCE_SCHEME_SENSENOVA, BALANCE_SCHEME_SUB2API, BALANCE_SCHEME_ZHIPU,
@@ -219,6 +219,7 @@ pub async fn query_usage(store: &AccountStore, account_id: &str) -> Result<Value
         .custom_balance_query_by_id(account_id)
         .unwrap_or_else(empty_query);
     let proxy = credential.proxy.as_ref();
+    let system_proxy = proxy.is_none() && !credential.proxy_direct;
     let user_agent = crate::server::core::user_agent::override_value(&provider_id, &credential.user_agent);
     crate::server::core::user_agent::scope(user_agent, async {
         let label = label.as_str();
@@ -228,32 +229,32 @@ pub async fn query_usage(store: &AccountStore, account_id: &str) -> Result<Value
             Scheme::Sub2api => {
                 let key = require_api_key(&credential, scheme, label)?;
                 let url = build_url(&base_url, Api::Usage)?;
-                let payload = get_json(&url, &bearer(&key), proxy, &what("余额")).await?;
+                let payload = get_json(&url, &bearer(&key), proxy, system_proxy, &what("余额")).await?;
                 parse::parse_sub2api(&payload).ok_or_else(|| invalid_response(label))
             }
             Scheme::DeepSeek => {
                 let key = require_api_key(&credential, scheme, label)?;
                 let url = build_url(&base_url, Api::DeepSeekBalance)?;
-                let payload = get_json(&url, &bearer(&key), proxy, &what("余额")).await?;
+                let payload = get_json(&url, &bearer(&key), proxy, system_proxy, &what("余额")).await?;
                 parse::parse_deepseek(&payload).ok_or_else(|| invalid_response(label))
             }
             Scheme::Opencode => {
                 let key = require_api_key(&credential, scheme, label)?;
                 let url = build_url(&base_url, Api::Usage)?;
-                let payload = get_json(&url, &bearer(&key), proxy, &what("用量")).await?;
+                let payload = get_json(&url, &bearer(&key), proxy, system_proxy, &what("用量")).await?;
                 parse::parse_opencode(&payload).ok_or_else(|| invalid_response(label))
             }
-            Scheme::NewApi => query_new_api(&base_url, &query, proxy, label).await,
-            Scheme::Zhipu => query_zhipu(&query, proxy, label).await,
+            Scheme::NewApi => query_new_api_with_policy(&base_url, &query, proxy, system_proxy, label).await,
+            Scheme::Zhipu => query_zhipu(&query, proxy, system_proxy, label).await,
             Scheme::ZhipuCoding => {
-                query_zhipu_coding(&credential, scheme, ZHIPU_CODING_QUOTA_URL, proxy, label).await
+                query_zhipu_coding(&credential, scheme, ZHIPU_CODING_QUOTA_URL, proxy, system_proxy, label).await
             }
-            Scheme::ZhipuZai => query_zhipu_zai(&credential, proxy, label).await,
+            Scheme::ZhipuZai => query_zhipu_zai(&credential, proxy, system_proxy, label).await,
             Scheme::ZhipuZaiCoding => {
-                query_zhipu_coding(&credential, scheme, ZHIPU_ZAI_CODING_QUOTA_URL, proxy, label)
+                query_zhipu_coding(&credential, scheme, ZHIPU_ZAI_CODING_QUOTA_URL, proxy, system_proxy, label)
                     .await
             }
-            Scheme::Sensenova => query_sensenova(store, &credential, &query, proxy, label).await,
+            Scheme::Sensenova => query_sensenova(store, &credential, &query, proxy, system_proxy, label).await,
         }?;
         report["quotaSources"] = Value::Array(super::quota::sources(&provider_id, scheme, &report));
         Ok(report)
@@ -265,10 +266,21 @@ pub async fn query_usage(store: &AccountStore, account_id: &str) -> Result<Value
 ///
 /// 状态接口是公开的、订阅接口在旧版 OneAPI/NewAPI 站点可能不存在（404），
 /// 两者都按可选读取处理，拿不到时不阻断主查询 —— 读不到订阅时回退到钱包 `data.quota`。
+#[cfg(test)]
 pub(super) async fn query_new_api(
     base_url: &str,
     query: &CustomBalanceQuery,
     proxy: Option<&ResolvedProxy>,
+    label: &str,
+) -> Result<Value, GatewayError> {
+    query_new_api_with_policy(base_url, query, proxy, false, label).await
+}
+
+pub(super) async fn query_new_api_with_policy(
+    base_url: &str,
+    query: &CustomBalanceQuery,
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
     label: &str,
 ) -> Result<Value, GatewayError> {
     let scheme = Scheme::NewApi;
@@ -284,15 +296,15 @@ pub(super) async fn query_new_api(
     if !user_id.is_empty() {
         headers.push(("new-api-user".to_string(), user_id.to_string()));
     }
-    let account = get_json(&self_url, &headers, proxy, &format!("{label} 账户余额")).await?;
+    let account = get_json(&self_url, &headers, proxy, system_proxy, &format!("{label} 账户余额")).await?;
     let Some((remaining, used)) = new_api::parse_new_api_account(&account) else {
         return Err(invalid_response(label));
     };
     let status_what = format!("{label} 站点状态");
     let sub_what = format!("{label} 订阅额度");
     let (status_res, sub_res) = tokio::join!(
-        get_json(&status_url, &[], proxy, &status_what),
-        get_json(&subscription_url, &headers, proxy, &sub_what),
+        get_json(&status_url, &[], proxy, system_proxy, &status_what),
+        get_json(&subscription_url, &headers, proxy, system_proxy, &sub_what),
     );
     let status = status_res.ok();
     let subscription_payload = sub_res.ok();
@@ -320,6 +332,7 @@ pub(super) async fn query_new_api(
 async fn query_zhipu(
     query: &CustomBalanceQuery,
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
     label: &str,
 ) -> Result<Value, GatewayError> {
     let scheme = Scheme::Zhipu;
@@ -330,7 +343,7 @@ async fn query_zhipu(
     let url = format!("{ZHIPU_CONSOLE_BASE}/api/biz/account/query-customer-account-report");
     // 这个接口认的是**裸令牌**头（不是 Bearer），照源实现原样发
     let headers = vec![("Authorization".to_string(), token.to_string())];
-    let payload = get_json(&url, &headers, proxy, &format!("{label} 账户余额")).await?;
+    let payload = get_json(&url, &headers, proxy, system_proxy, &format!("{label} 账户余额")).await?;
     parse::parse_zhipu(&payload, "CNY", "智谱控制台令牌无效或已过期")
         .map_err(|message| GatewayError::with_status(502, message))
 }
@@ -342,6 +355,7 @@ async fn query_zhipu_coding(
     scheme: Scheme,
     url: &str,
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
     label: &str,
 ) -> Result<Value, GatewayError> {
     let key = require_api_key(credential, scheme, label)?;
@@ -350,7 +364,7 @@ async fn query_zhipu_coding(
         ("Content-Type".to_string(), "application/json".to_string()),
         ("Accept".to_string(), "application/json".to_string()),
     ];
-    let payload = get_json(url, &headers, proxy, &format!("{label} 套餐余量")).await?;
+    let payload = get_json(url, &headers, proxy, system_proxy, &format!("{label} 套餐余量")).await?;
     zhipu_coding::parse_zhipu_coding(&payload, "智谱 API Key 无效或无 Coding 套餐查询权限")
         .map_err(|message| GatewayError::with_status(502, message))
 }
@@ -366,6 +380,7 @@ async fn query_zhipu_coding(
 async fn query_zhipu_zai(
     credential: &CustomCredential,
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
     label: &str,
 ) -> Result<Value, GatewayError> {
     let scheme = Scheme::ZhipuZai;
@@ -385,6 +400,7 @@ async fn query_zhipu_zai(
         ZHIPU_ZAI_BALANCE_URL,
         &headers,
         proxy,
+        system_proxy,
         &format!("{label} 账户余额"),
     )
     .await?;
@@ -438,6 +454,7 @@ async fn query_sensenova(
     credential: &CustomCredential,
     query: &CustomBalanceQuery,
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
     label: &str,
 ) -> Result<Value, GatewayError> {
     let scheme = Scheme::Sensenova;
@@ -447,7 +464,7 @@ async fn query_sensenova(
         if username.is_empty() || query.password.is_empty() {
             return Err(usage_not_configured(label, scheme.credential_hint()));
         }
-        let result = sensenova_auth::login(username, &query.password, proxy)
+        let result = sensenova_auth::login(username, &query.password, proxy, system_proxy)
             .await
             .map_err(|message| GatewayError::with_status(502, message))?;
         // 回写缓存：写失败只影响下一次查询（那次会再登一次），不能让它把
@@ -483,7 +500,7 @@ async fn query_sensenova(
             format!("{}/console", sensenova_auth::PLATFORM_BASE),
         ),
     ];
-    let payload = get_json(&url, &headers, proxy, &format!("{label} 用量")).await?;
+    let payload = get_json(&url, &headers, proxy, system_proxy, &format!("{label} 用量")).await?;
     parse::parse_sensenova(&payload).ok_or_else(|| invalid_response(label))
 }
 
@@ -627,10 +644,11 @@ async fn get_json(
     url: &str,
     headers: &[(String, String)],
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
     what: &str,
 ) -> Result<Value, GatewayError> {
     let safe_url = display_url(url);
-    let response = send_raw("GET", url, None, headers, proxy, Some(REQUEST_TIMEOUT_MS))
+    let response = send_raw_with_policy("GET", url, None, headers, proxy, system_proxy, Some(REQUEST_TIMEOUT_MS))
         .await
         .map_err(|error| {
             GatewayError::with_status(

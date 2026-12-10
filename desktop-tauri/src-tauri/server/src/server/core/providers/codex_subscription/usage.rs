@@ -15,7 +15,7 @@ pub(super) async fn query(store: &AccountStore, account_id: &str) -> Result<Valu
     let snapshot = account::snapshot(store, &initial.id)?;
     let headers = http::account_headers(&snapshot.tokens.access, &snapshot.tokens.account_id);
     let request = http::with_headers(
-        http::client(snapshot.proxy.as_ref())?.get(http::USAGE_URL),
+        http::client(snapshot.proxy.as_ref(), snapshot.system_proxy)?.get(http::USAGE_URL),
         &headers,
     );
     let reply = http::request(request, 4 * 1024 * 1024, "读取额度").await?;

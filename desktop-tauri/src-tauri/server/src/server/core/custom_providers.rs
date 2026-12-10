@@ -1408,7 +1408,7 @@ pub async fn fetch_upstream_models(
     if let Some(message) = &credential.proxy_error {
         return Err(message.clone());
     }
-    let client = egress::client_for(credential.proxy.as_ref());
+    let client = egress::client_for_policy(credential.proxy.as_ref(), !credential.proxy_direct);
     let mut builder = client
         .get(&url)
         .timeout(Duration::from_millis(FETCH_MODELS_TIMEOUT_MS));

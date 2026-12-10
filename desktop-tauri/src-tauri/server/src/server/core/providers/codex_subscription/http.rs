@@ -26,10 +26,13 @@ pub(super) struct Reply {
     pub body: Value,
 }
 
-pub(super) fn client(proxy: Option<&ResolvedProxy>) -> Result<reqwest::Client, GatewayError> {
+pub(super) fn client(
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<reqwest::Client, GatewayError> {
     // 公共 resolved_client 不跟跳转、失败返回错误，不使用会静默回退的 client_for。
     // 空解析表只是普通 DNS，不覆盖任何上游地址。
-    egress::resolved_client(proxy, false, "", &[]).map_err(|_| {
+    egress::resolved_client(proxy, proxy.is_none() && system_proxy, "", &[]).map_err(|_| {
         GatewayError::with_status(502, "Codex 账号出口无法建立，未回退直连")
             .with_code("account_proxy_unavailable")
     })

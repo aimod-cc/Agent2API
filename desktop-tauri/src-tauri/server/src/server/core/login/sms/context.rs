@@ -97,7 +97,7 @@ impl Call {
 
     pub(crate) fn proxy_overridden(&self) -> bool {
         self.task.context.as_ref().is_some_and(|context| {
-            context.proxy.as_ref().is_some_and(|proxy| proxy.resolved.is_null())
+            context.proxy.as_ref().is_some_and(|proxy| proxy.direct)
         })
     }
 

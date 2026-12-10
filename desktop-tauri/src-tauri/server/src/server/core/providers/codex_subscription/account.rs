@@ -37,6 +37,7 @@ pub(super) struct Snapshot {
     pub secret: Value,
     pub tokens: Tokens,
     pub proxy: Option<ResolvedProxy>,
+    pub system_proxy: bool,
 }
 
 pub(super) fn text<'a>(value: &'a Value, keys: &[&str]) -> &'a str {
@@ -379,39 +380,55 @@ pub(super) fn snapshot(store: &AccountStore, account_id: &str) -> Result<Snapsho
         .ok_or_else(|| GatewayError::with_status(401, "Codex 账号没有凭据"))?;
     let tokens = Tokens::read(&secret)
         .map_err(|_| GatewayError::with_status(401, "Codex 登录凭据不完整，请重新授权或导入"))?;
-    let proxy = account_proxy(account.get("proxy").unwrap_or(&Value::Null))?;
+    let (proxy, system_proxy) = account_proxy(account.get("proxy").unwrap_or(&Value::Null))?;
     Ok(Snapshot {
         id,
         secret,
         tokens,
         proxy,
+        system_proxy,
     })
 }
 
-fn account_proxy(value: &Value) -> Result<Option<ResolvedProxy>, GatewayError> {
+fn account_proxy(value: &Value) -> Result<(Option<ResolvedProxy>, bool), GatewayError> {
     let failed = || {
         GatewayError::with_status(502, "Codex 账号代理不可用，未回退直连")
             .with_code("account_proxy_unavailable")
     };
     match value.get("state").and_then(Value::as_str) {
         Some("failed") => Err(failed()),
-        Some("unset") => Ok(None),
+        Some("unset") => Ok((None, true)),
         Some("resolved") => ResolvedProxy::from_json(value.get("proxy").unwrap_or(&Value::Null))
             .map_err(|_| failed())?
-            .map(Some)
+            .map(|proxy| (Some(proxy), false))
             .ok_or_else(failed),
         Some("static") => {
             let config = value.get("config").ok_or_else(failed)?;
-            if config.get("source").and_then(Value::as_str) == Some("direct") {
-                return Ok(None);
+            if crate::server::core::proxies::is_direct_config(Some(config)) {
+                return Ok((None, false));
+            }
+            if crate::server::core::proxies::is_system_proxy_config(Some(config)) {
+                return Ok((None, true));
             }
             let resolved = resolve_account_proxy(Some(config)).ok_or_else(failed)?;
             if resolved.error().is_some() {
                 return Err(failed());
             }
-            ResolvedProxy::from_json(&resolved.to_json()).map_err(|_| failed())
+            let proxy = ResolvedProxy::from_json(&resolved.to_json()).map_err(|_| failed())?;
+            let system_proxy = proxy.is_none();
+            Ok((proxy, system_proxy))
         }
-        _ if value.is_null() => Ok(None),
-        _ => ResolvedProxy::from_json(value).map_err(|_| failed()),
+        _ if value.is_null() => Ok((None, true)),
+        _ => {
+            if crate::server::core::proxies::is_direct_config(Some(value)) {
+                return Ok((None, false));
+            }
+            if crate::server::core::proxies::is_system_proxy_config(Some(value)) {
+                return Ok((None, true));
+            }
+            let proxy = ResolvedProxy::from_json(value).map_err(|_| failed())?;
+            let system_proxy = proxy.is_none();
+            Ok((proxy, system_proxy))
+        }
     }
 }

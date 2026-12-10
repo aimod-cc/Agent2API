@@ -11,7 +11,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::server::core::providers::images::ImageOperation;
-use crate::server::core::proxies::ResolvedProxy;
+use crate::server::core::upstream::ProxyOverride;
 use crate::server::core::upstream::usage::RequestTelemetry;
 use crate::server::errors::GatewayError;
 use crate::server::ServerState;
@@ -125,7 +125,7 @@ pub(super) async fn finalize(
     request_body: &Value,
     raw_body: Value,
     telemetry: &Arc<RequestTelemetry>,
-    proxy_override: Option<Option<&ResolvedProxy>>,
+    proxy_override: Option<&ProxyOverride>,
 ) -> Result<FinalizedImages, GatewayError> {
     let normalized = image_output::normalize_with_proxy(
         state,

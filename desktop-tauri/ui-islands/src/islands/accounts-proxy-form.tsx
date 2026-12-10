@@ -32,13 +32,14 @@ function testFailure(result?: { error?: string; status?: unknown } | null): stri
 
 export type ProxyPayload =
   | null
+  | { source: 'direct' }
   | { source: 'pool'; proxyId: string }
   | { source: 'rotate'; all: boolean; proxyIds?: string[] }
   | { source: 'clash'; listenerUid: string }
   | { source: 'custom'; protocol: 'http' | 'socks5'; host: string; port: number; username: string; password: string; nonDirect?: boolean }
 
 export type ProxyDraft = {
-  mode: 'none' | 'pool' | 'rotate' | 'clash' | 'custom' | 'retired'
+  mode: 'system' | 'direct' | 'pool' | 'rotate' | 'clash' | 'custom' | 'retired'
   listenerUid: string
   /** 池条目 id（mode === 'pool'） */
   proxyId: string
@@ -60,9 +61,13 @@ export function draftOfProxy(proxy: AccountRecord['proxy']): ProxyDraft {
   const config = proxy?.config || null
   const rotate = source === 'rotate'
   return {
-    mode: source === 'pool' ? 'pool'
-      : rotate ? 'rotate'
-        : source === 'clash' ? 'clash' : source === 'custom' ? 'custom' : source === 'subscription' ? 'retired' : 'none',
+    mode: source === 'direct' ? 'direct'
+      : source === 'pool' ? 'pool'
+        : rotate ? 'rotate'
+          : source === 'clash' ? 'clash'
+            : source === 'custom' ? 'custom'
+              : source === 'subscription' ? 'retired'
+                : 'system',
     listenerUid: source === 'clash' ? String(config?.listenerUid || '') : '',
     proxyId: source === 'pool' ? String(config?.proxyId || '') : '',
     // `all` 缺键按「全部」读（后端同一个口径：那是这一档的默认语义）
@@ -79,8 +84,9 @@ export function draftOfProxy(proxy: AccountRecord['proxy']): ProxyDraft {
 
 /** 草稿 → 接口 payload；非法输入抛出「面向用户」的错误（消息直接进 toast / 弹窗状态行） */
 export function readProxyDraft(draft: ProxyDraft): ProxyPayload {
-  if (draft.mode === 'none') return null
-  if (draft.mode === 'retired') throw new Error(t('原代理来源已下线，请选择已保存的代理、自定义地址或直连'))
+  if (draft.mode === 'system') return null
+  if (draft.mode === 'direct') return { source: 'direct' }
+  if (draft.mode === 'retired') throw new Error(t('原代理来源已下线，请选择系统代理、直连、已保存的代理或自定义地址'))
   if (draft.mode === 'clash') {
     if (!draft.listenerUid) throw new Error(t('请先选择 EasyClash 出口'))
     return { source: 'clash', listenerUid: draft.listenerUid }
@@ -320,7 +326,7 @@ export function ProxyForm({
 
   return (
     <div className='acct-proxy-form flex flex-col'>
-      {draft.mode === 'retired' ? <p className='mb-3 text-xs text-destructive'>{t('原代理来源已下线，请选择已保存的代理、自定义地址或直连')}</p> : null}
+      {draft.mode === 'retired' ? <p className='mb-3 text-xs text-destructive'>{t('原代理来源已下线，请选择系统代理、直连、已保存的代理或自定义地址')}</p> : null}
       {/* 出网方式：档位一行。走组件库的分段控件（与添加账号弹窗同一档尺寸）——
           这里原先拿 RadioGroup 拼了一套自己的观感，跟别处的分段对不上。 */}
       <SegmentedControl<ProxyDraft['mode']>
@@ -329,7 +335,8 @@ export function ProxyForm({
         value={draft.mode}
         onValueChange={value => set({ mode: value })}
         options={[
-          { value: 'none', label: t('无代理（直连）') },
+          { value: 'system', label: t('系统代理') },
+          { value: 'direct', label: t('直连') },
           { value: 'pool', label: t('已保存的代理') },
           // 轮询档只对 OpenCode Zen 出现（见 allowRotate 的说明）
           ...(allowRotate ? [{
@@ -344,7 +351,7 @@ export function ProxyForm({
         ]}
       />
 
-      {allowSystemImport ? <div className='mt-3 flex flex-col items-start gap-1.5'>
+      {allowSystemImport && draft.mode === 'custom' ? <div className='mt-3 flex flex-col items-start gap-1.5'>
         <Button variant='outline' size='sm' disabled={readingSystem} onClick={() => void importSystemProxy()}>
           {readingSystem ? t('正在读取…') : t('填入系统代理')}
         </Button>

@@ -42,7 +42,7 @@ impl<'a> ProviderRequest<'a> {
     pub async fn post_json(&self, url: &str, payload: Value) -> Result<Value, SearchError> {
         let mut attempted = BTreeSet::new();
         let mut last_error = None;
-        let client = crate::server::core::egress::client_for(None);
+        let client = crate::server::core::egress::client_for_system_proxy();
         while attempted.len() < MAX_PROVIDER_KEYS {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {

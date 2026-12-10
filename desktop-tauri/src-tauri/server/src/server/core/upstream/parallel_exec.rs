@@ -84,7 +84,7 @@ pub(super) async fn execute_single_target_for_parallel(
     }
 
     let direct = match ctx.proxy_override {
-        Some(proxy) => proxy.is_none(),
+        Some(override_proxy) => override_proxy.is_direct(),
         None => {
             target
                 .account
@@ -149,14 +149,6 @@ pub(super) async fn execute_single_target_for_parallel(
     })?;
     let adapter = adapter_handle.as_ref();
     let provider_id = adapter.provider_id();
-    if target.proxy.is_none() && !direct && !adapter.system_proxy_when_unset() {
-        crate::server::core::plugin_host::account_egress::select(
-            provider_id,
-            target.account_id.as_deref().unwrap_or(""),
-            None,
-            true,
-        );
-    }
 
     // 3. 有状态（会话式）提供商路径
     if adapter.forwards_response() {
@@ -425,7 +417,8 @@ pub(super) async fn execute_single_target_for_parallel(
             headers: plan.headers,
             payload,
             proxy: target.proxy.clone(),
-            system_proxy_when_unset: ctx.proxy_override.is_none()
+            system_proxy_when_unset: target.proxy.is_none()
+                && !direct
                 && adapter.system_proxy_when_unset(),
         };
         budget.model = wire_model.clone();

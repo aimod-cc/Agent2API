@@ -21,6 +21,38 @@ pub fn is_rotate_config(config: &Value) -> bool {
     config.get("source").and_then(Value::as_str) == Some(ROTATE_SOURCE)
 }
 
+/// 解包公开描述（`describe_account_proxy` 产出的 `{ config: { ... } }`）或原样返回配置对象。
+fn unwrap_config(config: &Value) -> &Value {
+    config
+        .get("config")
+        .filter(|value| value.is_object())
+        .unwrap_or(config)
+}
+
+/// 这条 proxy 配置是否显式声明为「直连」（绕过系统代理）。
+pub fn is_direct_config(config: Option<&Value>) -> bool {
+    config.is_some_and(|value| {
+        unwrap_config(value)
+            .get("source")
+            .and_then(Value::as_str)
+            .is_some_and(|source| source.trim().eq_ignore_ascii_case("direct"))
+    })
+}
+
+/// 这条 proxy 配置是否表示「系统代理」（默认缺省 `null` 或显式 `{ source: "system" }`）。
+pub fn is_system_proxy_config(config: Option<&Value>) -> bool {
+    let Some(value) = config else {
+        return true;
+    };
+    if value.is_null() {
+        return true;
+    }
+    unwrap_config(value)
+        .get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|source| source.trim().eq_ignore_ascii_case("system"))
+}
+
 /// 代理配置错误（对应 Node 版 ProxyConfigError，状态码固定 400）。
 ///
 /// 单独一个类型而不是塞进 GatewayError：账号路由要按它给出 400，
@@ -111,6 +143,9 @@ pub fn normalize_account_proxy(input: &Value) -> Result<Option<Value>, ProxyConf
     };
 
     let explicit_source = clean_string(object.get("source"), 20).to_lowercase();
+    if explicit_source == "system" {
+        return Ok(None);
+    }
     if explicit_source == "direct" {
         return Ok(Some(json!({ "source": "direct" })));
     }
@@ -441,7 +476,7 @@ pub fn resolve_account_proxy(config: Option<&Value>) -> Option<ProxyResolution> 
         .map(|value| js_interpolation(Some(value)))
         .unwrap_or_else(|| "undefined".to_string());
 
-    if source == "direct" {
+    if source == "direct" || source == "system" {
         return None;
     }
 
@@ -601,6 +636,9 @@ pub fn describe_account_proxy(config: Option<&Value>) -> Value {
     let Some(config) = config.filter(|value| !value.is_null()) else {
         return Value::Null;
     };
+    if config.get("source").and_then(Value::as_str) == Some("system") {
+        return Value::Null;
+    }
     if config.get("source").and_then(Value::as_str) == Some("direct") {
         return json!({
             "source": "direct",

@@ -136,9 +136,9 @@ pub(super) async fn refresh(store: &AccountStore, selected: &str, force: bool) -
         {
             return Ok(ModelRefreshOutcome::unchanged());
         }
-        let proxy = accounts::account_proxy(store, &account)?;
-        accounts::verify(&link, proxy.as_ref()).await?;
-        let raw = read_cli_catalog(&link, proxy.as_ref()).await?;
+        let (proxy, system_proxy) = accounts::account_proxy(store, &account)?;
+        accounts::verify(&link, proxy.as_ref(), system_proxy).await?;
+        let raw = read_cli_catalog(&link, proxy.as_ref(), system_proxy).await?;
         link.check_profile()?;
         let has_snapshot = raw.iter().any(|row| row.get("value").and_then(Value::as_str).is_some_and(valid_id));
         if !has_snapshot {
@@ -175,7 +175,11 @@ pub(super) async fn refresh(store: &AccountStore, selected: &str, force: bool) -
     result.unwrap_or_else(|error: GatewayError| ModelRefreshOutcome::failed(error.message))
 }
 
-async fn read_cli_catalog(link: &Link, proxy: Option<&ResolvedProxy>) -> Result<Vec<Value>, GatewayError> {
+async fn read_cli_catalog(
+    link: &Link,
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<Vec<Value>, GatewayError> {
     let temp = process::private_dir()?;
     let mut args = vec![
         "-p".into(),
@@ -186,7 +190,7 @@ async fn read_cli_catalog(link: &Link, proxy: Option<&ResolvedProxy>) -> Result<
         "--verbose".into(),
     ];
     args.extend(process::safe_args(None, true));
-    let mut run = process::spawn(link, &args, temp.path(), proxy)?;
+    let mut run = process::spawn(link, &args, temp.path(), proxy, system_proxy)?;
     let request = process::token()?;
     let reading = async {
         run.send(&json!({"type":"control_request", "request_id": request, "request":{"subtype":"initialize"}})).await?;

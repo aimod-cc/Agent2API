@@ -1,10 +1,7 @@
 use std::time::Duration;
 
-use hyper_util::client::proxy::matcher::Matcher;
-
 use crate::server::{
-    config,
-    core::{egress, proxies::ResolvedProxy, update},
+    core::{egress, update},
     logging,
 };
 
@@ -21,34 +18,11 @@ pub fn docs_base_url() -> String {
     DEFAULT_DOCS_BASE_URL.to_string()
 }
 
-fn has_system_proxy(url: &str) -> bool {
-    url.parse::<axum::http::Uri>()
-        .ok()
-        .is_some_and(|uri| Matcher::from_system().intercept(&uri).is_some())
-}
-
-fn egress_attempts(url: &str) -> Result<Vec<(&'static str, Option<ResolvedProxy>, bool)>, String> {
+fn egress_attempts(url: &str) -> Result<Vec<(String, update::client::UpdateEgress)>, String> {
     if url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") {
-        return Ok(vec![("直连", None, false)]);
+        return Ok(vec![("直连".to_string(), update::client::UpdateEgress::Direct)]);
     }
-    let candidates = update::client::resolve_egress_candidates()?;
-    if config::update_proxy().is_some() {
-        return Ok(candidates
-            .into_iter()
-            .map(|(_, proxy)| ("指定的更新出口", proxy, false))
-            .collect());
-    }
-    let mut attempts = Vec::new();
-    if has_system_proxy(url) {
-        attempts.push(("系统代理", None, true));
-    }
-    attempts.push(("直连", None, false));
-    for (_, proxy) in candidates {
-        if proxy.is_some() {
-            attempts.push(("EasyClash 混合端口", proxy, false));
-        }
-    }
-    Ok(attempts)
+    update::client::resolve_egress_candidates()
 }
 
 pub enum FetchResult {
@@ -58,8 +32,8 @@ pub enum FetchResult {
 
 pub async fn fetch_json(url: &str, if_none_match: Option<&str>) -> Result<FetchResult, String> {
     let mut last_error = "官网文档服务不可用".to_string();
-    for (label, proxy, system_proxy) in egress_attempts(url)? {
-        let client = egress::resolved_client(proxy.as_ref(), system_proxy, "", &[])?;
+    for (label, target) in egress_attempts(url)? {
+        let client = egress::resolved_client(target.proxy(), target.system_proxy(), "", &[])?;
         let mut req = client
             .get(url)
             .timeout(Duration::from_secs(10))

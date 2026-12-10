@@ -28,6 +28,7 @@ impl Drop for Hold {
 #[derive(Clone)]
 pub(crate) struct FrozenEndpoint {
     endpoint: Option<ResolvedProxy>,
+    system_proxy: bool,
     hold: Option<Arc<Hold>>,
 }
 
@@ -35,6 +36,11 @@ impl FrozenEndpoint {
     /// 已冻结的真实端点；调用方不得再把它送进 chain::endpoint 重新解析。
     pub(crate) fn proxy(&self) -> Option<&ResolvedProxy> {
         self.endpoint.as_ref()
+    }
+
+    /// 本次冻结出口是否跟随系统代理（此时冻结客户端保留 reqwest 的系统代理探测快照）。
+    pub(crate) fn uses_system_proxy(&self) -> bool {
+        self.system_proxy
     }
 
     /// 检查本机桥仍在；不探测远端，不复活已停止的桥，不重新选择系统上游。
@@ -86,8 +92,15 @@ pub(crate) async fn freeze_selected(
 /// 等待仅为本机监听初始化；完整租约仍由FrozenEndpoint持有，不定义业务准备期限。
 pub(crate) async fn freeze_path(path: SelectedPath) -> Result<FrozenEndpoint, String> {
     let (proxy, upstream) = match path.choice {
-        PathChoice::Direct => return Ok(FrozenEndpoint { endpoint: None, hold: None }),
-        PathChoice::Single(proxy) => return Ok(FrozenEndpoint { endpoint: Some(proxy), hold: None }),
+        PathChoice::Direct => {
+            return Ok(FrozenEndpoint { endpoint: None, system_proxy: false, hold: None });
+        }
+        PathChoice::SystemProxy => {
+            return Ok(FrozenEndpoint { endpoint: None, system_proxy: true, hold: None });
+        }
+        PathChoice::Single(proxy) => {
+            return Ok(FrozenEndpoint { endpoint: Some(proxy), system_proxy: false, hold: None });
+        }
         PathChoice::Chain { target, upstream } => (target, upstream),
     };
     // 新入口不在无 Tokio 上下文时隐式新建运行时；旧 endpoint 的行为不变。
@@ -109,6 +122,7 @@ pub(crate) async fn freeze_path(path: SelectedPath) -> Result<FrozenEndpoint, St
         let hold = Arc::new(Hold { bridge });
         FrozenEndpoint {
             endpoint: Some(endpoint_for(&proxy, &hold.bridge)),
+            system_proxy: false,
             hold: Some(hold),
         }
     };

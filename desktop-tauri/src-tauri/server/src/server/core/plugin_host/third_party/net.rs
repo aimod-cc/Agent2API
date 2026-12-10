@@ -114,7 +114,7 @@ pub async fn fetch_public_bytes(
     let candidates = update_client::resolve_egress_candidates()?;
     let mut last_error = "无法连接第三方地址".to_string();
 
-    for (_, proxy) in candidates {
+    for (_, egress_target) in candidates {
         let mut target = initial.clone();
         let attempt = async {
             for _ in 0..=MAX_REDIRECTS {
@@ -123,11 +123,20 @@ pub async fn fetch_public_bytes(
                     .ok_or_else(|| "地址缺少主机名".to_string())?
                     .to_string();
                 let port = target.port_or_known_default().unwrap_or(443);
-                let client = if proxy.is_none() {
-                    let addrs = resolve_public_addrs(&host, port).await?;
-                    egress::resolved_client(None, false, &host, &addrs)?
-                } else {
-                    egress::resolved_client(proxy.as_ref(), false, "", &[])?
+                let client = match &egress_target {
+                    update_client::UpdateEgress::Proxy(proxy) => {
+                        egress::resolved_client(Some(proxy), false, "", &[])?
+                    }
+                    update_client::UpdateEgress::SystemProxy
+                        if crate::server::core::proxies::system::intercepts(target.as_str()) =>
+                    {
+                        egress::resolved_client(None, true, "", &[])?
+                    }
+                    update_client::UpdateEgress::SystemProxy
+                    | update_client::UpdateEgress::Direct => {
+                        let addrs = resolve_public_addrs(&host, port).await?;
+                        egress::resolved_client(None, false, &host, &addrs)?
+                    }
                 };
                 let response = tokio::time::timeout(
                     Duration::from_millis(timeout_ms.min(25_000)),

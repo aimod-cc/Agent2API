@@ -24,7 +24,11 @@ fn invalid(message: &str) -> GatewayError {
     GatewayError::bad_request(message).with_code("claude_image_invalid")
 }
 
-pub(super) async fn read(part: &Value, proxy: Option<&ResolvedProxy>) -> Result<Image, GatewayError> {
+pub(super) async fn read(
+    part: &Value,
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<Image, GatewayError> {
     if let Some(source) = part.get("source").filter(|s| s.get("type").and_then(Value::as_str) == Some("base64")) {
         return inline(
             source.get("media_type").and_then(Value::as_str).unwrap_or(""),
@@ -49,7 +53,7 @@ pub(super) async fn read(part: &Value, proxy: Option<&ResolvedProxy>) -> Result<
     if proxy.is_some() {
         return Err(invalid("当前代理不支持固定图片目标地址；请由客户端把图片转为 base64，未回退直连下载"));
     }
-    tokio::time::timeout(Duration::from_secs(35), download(reference))
+    tokio::time::timeout(Duration::from_secs(35), download(reference, system_proxy))
         .await
         .map_err(|_| invalid("图片下载超时，未发送不完整的消息"))?
 }
@@ -102,7 +106,7 @@ fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-async fn download(reference: &str) -> Result<Image, GatewayError> {
+async fn download(reference: &str, system_proxy: bool) -> Result<Image, GatewayError> {
     let mut url = url::Url::parse(reference).map_err(|_| invalid("图片地址无效"))?;
     for _ in 0..=3 {
         if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
@@ -117,7 +121,7 @@ async fn download(reference: &str) -> Result<Image, GatewayError> {
         }
         // 与 vision_compat 一致：只允许检查过的固定公开 IP，禁止自动跟转。
         // 代理账号须由客户端提供内联图片，不能绕过账号代理悄悄直连。
-        let client = egress::image_download_client(None, false, &host, &addresses)
+        let client = egress::image_download_client(None, system_proxy, &host, &addresses)
             .map_err(|_| invalid("无法创建图片读取连接"))?;
         let mut response = client
             .get(url.clone())

@@ -213,8 +213,8 @@ pub(super) async fn refresh(
 
 async fn fetch(store: &AccountStore, id: &str) -> Result<Vec<Value>, GatewayError> {
     let mut credentials = credentials::fresh(store, id, false).await?;
-    let proxy = account::proxy(store, id)?;
-    let client = http::client(proxy.as_ref())?;
+    let (proxy, system_proxy) = account::proxy(store, id)?;
+    let client = http::client(proxy.as_ref(), system_proxy)?;
     for attempt in 0..2 {
         let response = http::send(
             client

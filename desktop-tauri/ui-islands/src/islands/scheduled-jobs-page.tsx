@@ -559,6 +559,7 @@ function ScheduledJobsPage(): React.ReactElement {
                   const busy = busyJobId === job.id
                   const summaryEntries = Object.entries(job.statusSummary || {})
                   const proxySelection = describeTaskProxySelection(job.proxyId, effectiveProxies, t, {
+                    systemLabel: t('系统代理'),
                     directLabel: t('直连'),
                     poolReady: proxyPoolReady,
                     poolError: proxyPoolErr,
@@ -593,7 +594,7 @@ function ScheduledJobsPage(): React.ReactElement {
                         <Select value={proxySelection.value} disabled={busy}
                           onValueChange={val => {
                             if (val === '__hint_pool__') return
-                            const nextProxyId = !val || val === '__direct__' ? '' : val
+                            const nextProxyId = !val || val === '__system__' ? '' : val
                             if (nextProxyId === (job.proxyId || '')) return
                             void runJobMutation(job.id, async () => {
                               await api('PATCH', `/api/task-jobs/${encodeURIComponent(job.id)}`, { proxyId: nextProxyId })

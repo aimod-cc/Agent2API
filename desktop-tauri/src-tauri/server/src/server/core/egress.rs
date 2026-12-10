@@ -43,7 +43,7 @@
 //! 是否还有在途请求持有该 Client 的 Arc 克隆（在途请求会正常跑完）。
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -294,7 +294,29 @@ fn build_system_proxy_client(timeouts: &TimeoutSettings) -> Result<reqwest::Clie
 /// 构造失败退回 `client_for(proxy)`（自动跟转的那条出口）：那条链路会失败，
 /// 但错误会如实回到用户面前 —— 硬约束是绝不 panic（release 是 panic=abort）。
 pub fn client_without_redirects(proxy: Option<&ResolvedProxy>) -> Arc<reqwest::Client> {
+    client_without_redirects_with_policy(proxy, false)
+}
+
+pub fn client_without_redirects_with_policy(
+    proxy: Option<&ResolvedProxy>,
+    system_proxy_when_unset: bool,
+) -> Arc<reqwest::Client> {
     let timeouts = crate::server::config::timeout_settings();
+    if proxy.is_none() && system_proxy_when_unset {
+        return match base_builder(&timeouts)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
+            Ok(client) => Arc::new(client),
+            Err(error) => {
+                logging::log(
+                    "[Upstream]",
+                    &format!("⚠️ 创建 HTTP 客户端失败: {error}（不跟跳转的系统代理出口回退自动跟转）"),
+                );
+                client_for_system_proxy()
+            }
+        };
+    }
     match build_client_with(proxy, &timeouts, true) {
         Ok(client) => Arc::new(client),
         Err(error) => {
@@ -349,26 +371,58 @@ fn resolved_builder(
     Ok(builder)
 }
 
-/// 跟随系统代理的 Client（进程级缓存一份）。
+/// 跟随系统代理的 Client（按「当前系统代理指纹 + 超时」缓存）。
 ///
-/// 与 `client_for` 不同**不进 LRU**：它没有「出口参数」这一维，进程内一份
-/// 即可。系统代理改了要重启网关才生效（reqwest 在 build 时探测一次）——
-/// 登录与 Antigravity 的请求都是低频操作，这个取舍不影响正确性。
+/// 用户开关 Clash 等系统代理软件或调整端口后，最多 2 秒内指纹就会变化，下一次取用
+/// 自动建立新连接池并生效，无需重启软件，也不会复用切换前残留在池里的旧隧道。
 pub fn client_for_system_proxy() -> Arc<reqwest::Client> {
-    static CLIENT: OnceLock<Arc<reqwest::Client>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            let timeouts = crate::server::config::timeout_settings();
-            Arc::new(build_system_proxy_client(&timeouts).unwrap_or_else(|error| {
-                // 这条与 client_for 的兜底同一取舍：构造失败只可能发生在
-                // TLS 后端初始化（几乎不可能），记一次日志即可。这里的兜底
-                // **保持「跟随系统代理」语义**（Client::new() 的 auto_sys_proxy
-                // 同样默认开启），只是少了自定义超时。
-                logging::log("[Upstream]", &format!("⚠️ {error}，系统代理出口回退默认客户端"));
-                reqwest::Client::new()
-            }))
-        })
-        .clone()
+    static SYSTEM_CLIENT: Mutex<Option<(String, Arc<reqwest::Client>)>> = Mutex::new(None);
+    let timeouts = crate::server::config::timeout_settings();
+    let fingerprint = crate::server::core::proxies::system::fingerprint();
+    let key = format!(
+        "__system__|{fingerprint}|c{}|r{}",
+        timeouts.connect_ms(),
+        timeouts.read_timeout_backstop_ms()
+    );
+    {
+        let guard = SYSTEM_CLIENT
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_key, client)) = guard.as_ref() {
+            if cached_key == &key {
+                return client.clone();
+            }
+        }
+    }
+    let client = Arc::new(build_system_proxy_client(&timeouts).unwrap_or_else(|error| {
+        logging::log(
+            "[Upstream]",
+            &format!("⚠️ {error}，系统代理出口回退默认客户端"),
+        );
+        reqwest::Client::new()
+    }));
+    let mut guard = SYSTEM_CLIENT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_key, existing)) = guard.as_ref() {
+        if cached_key == &key {
+            return existing.clone();
+        }
+    }
+    *guard = Some((key, client.clone()));
+    client
+}
+
+/// 按统一出口策略取用客户端：显式代理 → 跟随系统代理 → 显式直连。
+pub fn client_for_policy(
+    proxy: Option<&ResolvedProxy>,
+    system_proxy_when_unset: bool,
+) -> Arc<reqwest::Client> {
+    match proxy {
+        Some(proxy) => client_for(Some(proxy)),
+        None if system_proxy_when_unset => client_for_system_proxy(),
+        None => client_for(None),
+    }
 }
 
 /// 取（或创建）某个出口对应的 Client；`proxy` 为 None 时是直连客户端。
@@ -529,6 +583,15 @@ pub async fn test_connectivity(
     timeout_ms: u64,
     target_url: Option<&str>,
 ) -> ConnectivityResult {
+    test_connectivity_with_policy(proxy, false, timeout_ms, target_url).await
+}
+
+pub async fn test_connectivity_with_policy(
+    proxy: Option<&ResolvedProxy>,
+    system_proxy_when_unset: bool,
+    timeout_ms: u64,
+    target_url: Option<&str>,
+) -> ConnectivityResult {
     let started = logging::now_ms();
     let url = target_url.unwrap_or(DEFAULT_TEST_URL);
     let transport = match proxy.map(crate::server::core::proxies::chain::endpoint).transpose() {
@@ -538,7 +601,7 @@ pub async fn test_connectivity(
             duration_ms: logging::now_ms() - started, error: Some(reason),
         },
     };
-    let client = client_for(transport.as_ref());
+    let client = client_for_policy(transport.as_ref(), system_proxy_when_unset);
     let request = client
         .get(url)
         .header("Accept", "application/json")
@@ -585,9 +648,17 @@ pub async fn test_connectivity(
 /// 未配置回落 `DEFAULT_TEST_URL` —— 「网络代理」页设置弹窗的写入方，
 /// 语义见 `core::proxy_settings` 的模块头。
 pub async fn test_proxy(proxy: Option<&ResolvedProxy>) -> ConnectivityResult {
+    test_proxy_with_policy(proxy, false).await
+}
+
+pub async fn test_proxy_with_policy(
+    proxy: Option<&ResolvedProxy>,
+    system_proxy_when_unset: bool,
+) -> ConnectivityResult {
     let url = crate::server::core::proxy_settings::test_url();
-    test_connectivity(
+    test_connectivity_with_policy(
         proxy,
+        system_proxy_when_unset,
         DEFAULT_TEST_TIMEOUT_MS,
         url.as_deref().or(Some(DEFAULT_TEST_URL)),
     )

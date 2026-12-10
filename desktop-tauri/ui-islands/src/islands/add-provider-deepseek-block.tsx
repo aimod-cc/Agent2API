@@ -42,7 +42,8 @@ function CredentialInput({ id, label, optional, placeholder, value, onChange, di
 }
 
 function proxyLabel(draft: ProxyDraft): string {
-  if (draft.mode === 'none') return t('直连')
+  if (draft.mode === 'system') return t('系统代理')
+  if (draft.mode === 'direct') return t('直连')
   if (draft.mode === 'pool') return t('已保存的代理')
   if (draft.mode === 'custom') return draft.host ? `${draft.host}:${draft.port}` : t('手动代理')
   return t('请选择代理')

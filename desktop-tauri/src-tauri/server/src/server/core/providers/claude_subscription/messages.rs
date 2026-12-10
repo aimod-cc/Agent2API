@@ -153,7 +153,12 @@ impl Request {
         Ok(Self { model, messages, tools, effort, thinking_off, system, identity, prefix_hashes, latest_results })
     }
 
-    pub async fn prompt(&self, start: usize, proxy: Option<&ResolvedProxy>) -> Result<Vec<Value>, GatewayError> {
+    pub async fn prompt(
+        &self,
+        start: usize,
+        proxy: Option<&ResolvedProxy>,
+        system_proxy: bool,
+    ) -> Result<Vec<Value>, GatewayError> {
         let mut text = String::new();
         let mut blocks = Vec::new();
         if start == 0 {
@@ -189,8 +194,15 @@ impl Request {
             } else {
                 text.push_str(if role == "assistant" { "Assistant: " } else { "Human: " });
             }
-            append_parts(message.get("content").unwrap_or(&Value::Null), &mut text, &mut blocks, &mut images, proxy)
-                .await?;
+            append_parts(
+                message.get("content").unwrap_or(&Value::Null),
+                &mut text,
+                &mut blocks,
+                &mut images,
+                proxy,
+                system_proxy,
+            )
+            .await?;
             if role == "tool" {
                 text.push_str("\n[end of tool result]\n");
             }
@@ -218,7 +230,11 @@ impl Request {
         Ok(blocks)
     }
 
-    pub async fn results(&self, proxy: Option<&ResolvedProxy>) -> Result<Vec<(String, ToolResult)>, GatewayError> {
+    pub async fn results(
+        &self,
+        proxy: Option<&ResolvedProxy>,
+        system_proxy: bool,
+    ) -> Result<Vec<(String, ToolResult)>, GatewayError> {
         let mut result_images = Vec::new();
         let last = self
             .messages
@@ -250,9 +266,9 @@ impl Request {
         for (position, (id, content, is_error)) in self.latest_results.iter().enumerate() {
             let mut blocks = Vec::new();
             let mut text = String::new();
-            append_parts(content, &mut text, &mut blocks, &mut images, proxy).await?;
+            append_parts(content, &mut text, &mut blocks, &mut images, proxy, system_proxy).await?;
             if position + 1 == self.latest_results.len() && !result_images.is_empty() {
-                append_parts(&json!(result_images), &mut text, &mut blocks, &mut images, proxy).await?;
+                append_parts(&json!(result_images), &mut text, &mut blocks, &mut images, proxy, system_proxy).await?;
             }
             flush(&mut text, &mut blocks);
             let blocks: Vec<_> = blocks.into_iter().map(|block| {
@@ -277,7 +293,11 @@ impl Request {
     }
 
     /// 用户在工具执行期间追加的话仍为用户消息，不混进工具输出。
-    pub async fn alongside_results(&self, proxy: Option<&ResolvedProxy>) -> Result<Vec<Value>, GatewayError> {
+    pub async fn alongside_results(
+        &self,
+        proxy: Option<&ResolvedProxy>,
+        system_proxy: bool,
+    ) -> Result<Vec<Value>, GatewayError> {
         let last = self
             .messages
             .iter()
@@ -308,7 +328,7 @@ impl Request {
             } else {
                 content.clone()
             };
-            append_parts(&content, &mut text, &mut blocks, &mut images, proxy).await?;
+            append_parts(&content, &mut text, &mut blocks, &mut images, proxy, system_proxy).await?;
         }
         flush(&mut text, &mut blocks);
         Ok(blocks)
@@ -321,6 +341,7 @@ async fn append_parts(
     blocks: &mut Vec<Value>,
     images: &mut usize,
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
 ) -> Result<(), GatewayError> {
     if let Some(value) = content.as_str() {
         text.push_str(value);
@@ -346,7 +367,7 @@ async fn append_parts(
                     return Err(GatewayError::bad_request("Claude 单次最多处理 20 张图片"));
                 }
                 flush(text, blocks);
-                blocks.push(media::read(part, proxy).await?.anthropic());
+                blocks.push(media::read(part, proxy, system_proxy).await?.anthropic());
             }
             "tool_use" => text.push_str(&format!(
                 "[tool call {} id={} args={}]",
@@ -373,7 +394,7 @@ async fn append_parts(
                                     return Err(GatewayError::bad_request("Claude 图片数量超过限制"));
                                 }
                                 flush(text, blocks);
-                                blocks.push(media::read(piece, proxy).await?.anthropic());
+                                blocks.push(media::read(piece, proxy, system_proxy).await?.anthropic());
                             }
                             _ => return Err(GatewayError::bad_request("Claude 工具结果包含未支持的内容，未丢弃")),
                         }

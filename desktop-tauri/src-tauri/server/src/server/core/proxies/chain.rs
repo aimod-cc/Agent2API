@@ -28,8 +28,14 @@ pub(crate) struct SelectedPath {
 #[derive(Clone)]
 enum PathChoice {
     Direct,
+    SystemProxy,
     Single(ResolvedProxy),
     Chain { target: ResolvedProxy, upstream: ResolvedProxy },
+}
+
+/// 捕获「跟随系统代理」出口（具体是否走代理由冻结时刻的系统代理规则决定）。
+pub(crate) fn capture_system_proxy() -> SelectedPath {
+    SelectedPath { choice: PathChoice::SystemProxy }
 }
 
 /// None只能由调用方确认是明确直连后传入；不在这里把缺失选路解释为直连。
@@ -58,7 +64,7 @@ impl SelectedPath {
     /// 兼容参数只从完整快照投影；链仍可初始化本机桥，但不重选系统上游或探测远端。
     pub(crate) fn wire_json(&self) -> Result<Value, String> {
         let proxy = match &self.choice {
-            PathChoice::Direct => return Ok(Value::Null),
+            PathChoice::Direct | PathChoice::SystemProxy => return Ok(Value::Null),
             PathChoice::Single(proxy) => proxy.clone(),
             PathChoice::Chain { target, upstream } => {
                 let mut entries = bridges().lock().map_err(|_| "非直连代理转发不可用")?;

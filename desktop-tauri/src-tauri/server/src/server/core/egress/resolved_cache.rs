@@ -13,7 +13,15 @@ pub(super) fn client(proxy: Option<&ResolvedProxy>, system_proxy: bool, host: &s
     let timeouts = crate::server::config::timeout_settings();
     let transport = proxy.map(crate::server::core::proxies::chain::endpoint).transpose()?;
     let proxy = transport.as_ref();
-    let key = format!("{}|system={system_proxy}|ws={websocket}|dns={host}:{addresses:?}", cache_key(proxy, &timeouts));
+    let system_fp = if proxy.is_none() && system_proxy {
+        crate::server::core::proxies::system::fingerprint()
+    } else {
+        String::new()
+    };
+    let key = format!(
+        "{}|system={system_proxy}:{system_fp}|ws={websocket}|dns={host}:{addresses:?}",
+        cache_key(proxy, &timeouts)
+    );
     let cache = CACHE.get_or_init(Mutex::default);
     {
         let mut entries = cache.lock().unwrap_or_else(|error| error.into_inner());

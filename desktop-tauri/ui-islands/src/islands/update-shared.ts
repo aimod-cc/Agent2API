@@ -418,6 +418,7 @@ export async function forwardUpdateResult(): Promise<void> {
 
 /* ─── 出网代理（「更新设置」弹窗里的那一节）────── */
 
+export const PROXY_DIRECT_VALUE = '__proxy_direct__'
 export const PROXY_OTHER_CURRENT = '__proxy_other__'
 
 /** 出网代理一节的全部读数（弹窗的本地状态就是它） */
@@ -470,16 +471,21 @@ export async function saveProxy(value: string): Promise<{ choice: UpdateProxyCho
   if (!api?.setUpdateProxy) return null
   const proxy = value === ''
     ? null
-    : { source: 'pool', proxyId: value.slice(POOL_VALUE_PREFIX.length) }
+    : value === PROXY_DIRECT_VALUE
+      ? { source: 'direct' }
+      : { source: 'pool', proxyId: value.slice(POOL_VALUE_PREFIX.length) }
   try {
     const result = await api.setUpdateProxy({ proxy })
     // 以后端回报的描述形态为准（含解析失败时的 error），不从本地猜
     const choice = result?.proxy ?? null
     const saved = result?.saved !== false
     if (!saved) toast(t('出网线路已切换，但写入磁盘失败（重启后会恢复原线路）'), 'err')
-    else toast(choice
-      ? t('✅ 更新出网已切换为 {label}', { label: choice.label || t('指定代理') })
-      : t('✅ 更新出网已切换为直连'))
+    else {
+      const choiceSource = choice?.config?.source || choice?.source
+      if (!choice || choiceSource === 'system') toast(t('✅ 更新出网已切换为系统代理'))
+      else if (choiceSource === 'direct') toast(t('✅ 更新出网已切换为直连'))
+      else toast(t('✅ 更新出网已切换为 {label}', { label: choice.label || t('指定代理') }))
+    }
     return { choice, saved }
   } catch (error) {
     toast(t('保存失败：{error}', { error: errorMessage(error) }), 'err')
@@ -499,12 +505,16 @@ export function buildProxyPick(selection: ProxySelection): {
   const label = proxy?.label || (source === 'custom' ? t('自定义代理') : t('已设置'))
   const poolItems = Array.isArray(selection.pool) ? selection.pool : []
   const broken = Boolean(proxy?.error)
-  // 坏形状）落到占位项 —— 绝不能回落成「直连」
+  // 坏形状落到占位项 —— 绝不能回落成默认项
   let current = ''
-  if (source === 'pool' && proxy?.config?.proxyId) current = `${POOL_VALUE_PREFIX}${proxy.config.proxyId}`
-  else if (proxy) current = PROXY_OTHER_CURRENT
+  if (source === 'direct') current = PROXY_DIRECT_VALUE
+  else if (source === 'pool' && proxy?.config?.proxyId) current = `${POOL_VALUE_PREFIX}${proxy.config.proxyId}`
+  else if (proxy && source !== 'system') current = PROXY_OTHER_CURRENT
 
-  const items: Array<{ value: string; label: string; disabled?: boolean }> = [{ value: '', label: t('直连') }]
+  const items: Array<{ value: string; label: string; disabled?: boolean }> = [
+    { value: '', label: t('系统代理') },
+    { value: PROXY_DIRECT_VALUE, label: t('直连') },
+  ]
   for (const item of poolItems) {
     // 「名字（协议 主机:端口）」—— 与账号页代理列、账号弹窗的代理表单同一格式。
     // 禁用项置灰：指定的更新出口解析失败时不会回退直连
@@ -540,7 +550,7 @@ export function buildProxyPick(selection: ProxySelection): {
     selected: items.find(item => item.value === current),
     broken,
     title: broken
-      ? t('当前线路不可用：{error}；请重新选择代理或切回直连', { error: String(proxy?.error || '') })
-      : t('检查更新与下载安装包使用所选线路；未选择代理时先直连，失败后尝试 EasyClash 混合端口；指定代理不可用时不会自动改走直连。'),
+      ? t('当前线路不可用：{error}；请重新选择代理或切回系统代理', { error: String(proxy?.error || '') })
+      : t('软件更新与插件获取下载共用所选线路；默认跟随系统代理，也可切换为直连或指定代理节点。'),
   }
 }

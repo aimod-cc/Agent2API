@@ -72,8 +72,23 @@ pub(super) async fn start(options: Value) -> Result<LoginStart, GatewayError> {
             "Codex 设备授权不接收额外凭据输入",
         ));
     }
-    let proxy = ResolvedProxy::from_json(options.get("proxy").unwrap_or(&Value::Null))
-        .map_err(|_| GatewayError::bad_request("Codex 登录代理不可用，未回退直连"))?;
+    let proxy_value = options.get("proxy").unwrap_or(&Value::Null);
+    let direct_override = options
+        .get("proxy_override")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let (proxy, system_proxy) = if crate::server::core::proxies::is_direct_config(Some(proxy_value))
+        || (proxy_value.is_null() && direct_override)
+    {
+        (None, false)
+    } else if crate::server::core::proxies::is_system_proxy_config(Some(proxy_value)) {
+        (None, true)
+    } else {
+        let resolved = ResolvedProxy::from_json(proxy_value)
+            .map_err(|_| GatewayError::bad_request("Codex 登录代理不可用，未回退直连"))?;
+        let system_proxy = resolved.is_none() && !direct_override;
+        (resolved, system_proxy)
+    };
     let flow_id = random_flow()?;
     {
         let mut table = flows().lock().unwrap_or_else(|error| error.into_inner());
@@ -92,7 +107,7 @@ pub(super) async fn start(options: Value) -> Result<LoginStart, GatewayError> {
         }
     }
     let request = http::with_headers(
-        http::client(proxy.as_ref())?
+        http::client(proxy.as_ref(), system_proxy)?
             .post(format!("{}/api/accounts/deviceauth/usercode", http::ISSUER))
             .json(&json!({ "client_id": http::CLIENT_ID })),
         &http::client_headers(),
@@ -156,7 +171,7 @@ pub(super) async fn start(options: Value) -> Result<LoginStart, GatewayError> {
             biased;
             _ = poll_flow.cancel.cancelled() => return,
             _ = tokio::time::sleep_until(deadline) => Err(GatewayError::bad_request("Codex 设备验证码已过期，请重新发起授权")),
-            result = complete(&poll_flow, &device_id, &poll_code, interval, proxy.as_ref()) => result,
+            result = complete(&poll_flow, &device_id, &poll_code, interval, proxy.as_ref(), system_proxy) => result,
         };
         if poll_flow.cancel.is_cancelled() {
             return;
@@ -200,6 +215,7 @@ async fn complete(
     code: &str,
     interval: Duration,
     proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
 ) -> Result<NormalizedAccount, GatewayError> {
     let mut misses = 0;
     loop {
@@ -209,7 +225,7 @@ async fn complete(
             _ = tokio::time::sleep(interval) => {},
         }
         let request = http::with_headers(
-            http::client(proxy)?
+            http::client(proxy, system_proxy)?
                 .post(format!("{}/api/accounts/deviceauth/token", http::ISSUER))
                 .json(&json!({ "device_auth_id": device_id, "user_code": code })),
             &http::client_headers(),
@@ -246,7 +262,7 @@ async fn complete(
             .append_pair("redirect_uri", &redirect)
             .finish();
         let request = http::with_headers(
-            http::client(proxy)?
+            http::client(proxy, system_proxy)?
                 .post(http::TOKEN_URL)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .body(form),

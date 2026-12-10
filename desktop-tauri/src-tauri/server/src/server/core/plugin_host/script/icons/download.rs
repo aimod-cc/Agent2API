@@ -22,13 +22,18 @@ fn public_ip(address: IpAddr) -> bool {
 async fn request(value: &str, limit: usize) -> Result<Vec<u8>, String> {
     let mut url = url::Url::parse(value).map_err(|_| "图标地址无效")?;
     let configured = crate::server::config::update_proxy();
-    let proxy = match configured.as_ref() {
-        None => None,
-        Some(config) if config.is_null() || config["source"] == "direct" => None,
+    let (proxy, system_proxy) = match configured.as_ref() {
+        None => (None, true),
+        Some(config) if crate::server::core::proxies::is_system_proxy_config(Some(config)) => {
+            (None, true)
+        }
+        Some(config) if crate::server::core::proxies::is_direct_config(Some(config)) => {
+            (None, false)
+        }
         Some(config) => {
             use crate::server::core::proxies::{resolve_account_proxy, ProxyResolution};
             match resolve_account_proxy(Some(config)) {
-                Some(ProxyResolution::Resolved(proxy)) => Some(proxy),
+                Some(ProxyResolution::Resolved(proxy)) => (Some(proxy), false),
                 _ => return Err("图标下载出口不可用".into()),
             }
         }
@@ -42,12 +47,19 @@ async fn request(value: &str, limit: usize) -> Result<Vec<u8>, String> {
             return Err("图标地址不能指向本机或内网".into());
         }
         let port = url.port_or_known_default().ok_or("图标地址端口无效")?;
-        let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await
-            .map_err(|_| "图标域名解析失败")?.collect();
-        if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
-            return Err("图标地址不能指向本机、内网或保留地址".into());
-        }
-        let client = crate::server::core::egress::image_download_client(proxy.as_ref(), false, host, &addresses)?;
+        let via_system = proxy.is_none()
+            && system_proxy
+            && crate::server::core::proxies::system::intercepts(url.as_str());
+        let client = if proxy.is_some() || via_system {
+            crate::server::core::egress::image_download_client(proxy.as_ref(), via_system, "", &[])?
+        } else {
+            let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await
+                .map_err(|_| "图标域名解析失败")?.collect();
+            if addresses.is_empty() || addresses.iter().any(|address| !public_ip(address.ip())) {
+                return Err("图标地址不能指向本机、内网或保留地址".into());
+            }
+            crate::server::core::egress::image_download_client(None, false, host, &addresses)?
+        };
         let mut response = client.get(url.clone()).timeout(Duration::from_secs(15))
             .header("user-agent", "Agent2API-PluginIcons/1.0").header("accept", "image/*, application/json;q=0.9, */*;q=0.5")
             .send().await.map_err(|_| "图标下载失败")?;

@@ -129,8 +129,7 @@ pub struct Context {
 
 impl Context {
     pub fn new(shared: Arc<Shared>, params: &Value, sink: Option<Sink>, call_deadline: tokio::time::Instant) -> Self {
-        let system_proxy_when_unset = shared.system_proxy_when_unset.load(Ordering::Acquire)
-            && params["proxy_override"] != true && params["proxy"].is_null();
+        let system_proxy_when_unset = params["proxy_override"] != true && params["proxy"].is_null();
         Self {
             shared, call_deadline, account: params["account"].as_str().unwrap_or("").to_string(),
             identity: String::new(), origin_binding: None, usage_query: false, account_maintenance: false, verification: None, claim_owner: None, checkin_call: None, managed: None, kiro_execution: None,

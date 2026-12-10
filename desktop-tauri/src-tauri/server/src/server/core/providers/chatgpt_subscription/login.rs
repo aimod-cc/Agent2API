@@ -34,6 +34,7 @@ pub(super) struct Flow {
     pub stop: CancellationToken,
     client: reqwest::Client,
     direct: bool,
+    system_proxy: bool,
     pub deadline: i64,
     state: tokio::sync::Mutex<Progress>,
 }
@@ -105,14 +106,18 @@ pub(super) async fn start(options: Value) -> Result<LoginStart, GatewayError> {
     } else {
         Some(account::load(&store, requested)?.1)
     };
-    let proxy = if options.get("proxy").is_some() {
-        http::proxy_from_options(options.get("proxy"))?
+    let direct_override = options
+        .get("proxy_override")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let (proxy, system_proxy) = if options.get("proxy").is_some() || direct_override {
+        http::proxy_from_options(options.get("proxy"), direct_override)?
     } else if registration.is_some() {
         account::proxy(&store, requested)?
     } else {
-        None
+        (None, true)
     };
-    let client = http::client(proxy.as_ref())?;
+    let client = http::client(proxy.as_ref(), system_proxy)?;
     let host_id = host::get()?;
     let state = host::random_token(24)?;
     let verifier = host::random_token(48)?;
@@ -160,7 +165,8 @@ pub(super) async fn start(options: Value) -> Result<LoginStart, GatewayError> {
         host_id,
         registration,
         client,
-        direct: proxy.is_none(),
+        direct: proxy.is_none() && !system_proxy,
+        system_proxy: proxy.is_none() && system_proxy,
         deadline: logging::now_ms() + LOGIN_TTL_MS,
         stop: CancellationToken::new(),
         state: tokio::sync::Mutex::new(Progress::Waiting),
@@ -378,9 +384,18 @@ async fn exchange(
 
 fn login_error(flow: &Flow, mut error: GatewayError) -> GatewayError {
     if let Some(diagnostic) = &mut error.login_diagnostic {
-        diagnostic.route = Some(if flow.direct { "direct" } else { "proxy" }.to_string());
+        diagnostic.route = Some(
+            if flow.direct {
+                "direct"
+            } else if flow.system_proxy {
+                "system"
+            } else {
+                "proxy"
+            }
+            .to_string(),
+        );
         if flow.direct && error.status_code == 403 {
-            error.message.push_str("\n当前软件使用直连，不会跟随系统浏览器的代理；如需使用系统代理，可在“备注与代理”中点击“填入系统代理”。");
+            error.message.push_str("\n当前选择了直连，不会跟随系统代理；如需走系统代理，可在“备注与代理”中改回“系统代理”或指定代理节点。");
         }
     }
     logging::log_event("error", "auth", &error.message, Some(json!({

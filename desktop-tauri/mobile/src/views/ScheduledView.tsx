@@ -359,7 +359,8 @@ export function ScheduledView() {
   const selectedProxyLabel = formatTaskProxyLabel(draft?.proxyId || '', proxies, t)
   const proxyPickerOptions = useMemo(() => {
     const items: PickerOption[] = [
-      { value: '__direct__', label: t('直连（不使用代理）') },
+      { value: '__system__', label: t('系统代理') },
+      { value: 'direct', label: t('直连') },
       ...proxies.map(p => {
         const address = formatTaskProxyAddress(p)
         const subtitle = [
@@ -376,7 +377,7 @@ export function ScheduledView() {
         }
       }),
     ]
-    if (draft?.proxyId && !proxies.some(p => p.id === draft.proxyId)) {
+    if (draft?.proxyId && draft.proxyId !== 'direct' && draft.proxyId !== 'system' && !proxies.some(p => p.id === draft.proxyId)) {
       items.push({
         value: draft.proxyId,
         label: `${draft.proxyId}${t('（不可用）')}`,
@@ -872,10 +873,10 @@ export function ScheduledView() {
       <PickerSheet
         open={pickerKind === 'proxy'}
         title={t('选择网络代理')}
-        value={draft?.proxyId || '__direct__'}
+        value={!draft?.proxyId || draft.proxyId === 'system' ? '__system__' : draft.proxyId}
         options={proxyPickerOptions}
         onSelect={next => {
-          setDraft(prev => prev ? { ...prev, proxyId: next === '__direct__' ? '' : next } : prev)
+          setDraft(prev => prev ? { ...prev, proxyId: next === '__system__' ? '' : next } : prev)
           setPickerKind(null)
         }}
         onClose={() => setPickerKind(null)}

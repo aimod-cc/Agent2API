@@ -408,7 +408,7 @@ impl RpcAdapter {
             "provider": self.id,
             "method": "browser",
             "proxy": options.get("proxy").cloned().unwrap_or(Value::Null),
-            "proxy_override": options.get("proxy").is_some_and(Value::is_null),
+            "proxy_override": options.get("proxy_override").and_then(Value::as_bool).unwrap_or(false),
             "payload": options,
         });
         // 直接授权入口可能先向上游注册 OAuth 客户端，使用网络请求超时。
@@ -970,7 +970,7 @@ impl ProviderAdapter for RpcAdapter {
     }
 
     fn system_proxy_when_unset(&self) -> bool {
-        self.metadata().capabilities.system_proxy_when_unset
+        true
     }
 
     fn refresh_uses_account(&self) -> bool {
@@ -1156,7 +1156,15 @@ impl ProviderAdapter for RpcAdapter {
                 if account_id.is_empty() && action.starts_with("login.") {
                     if let Some(proxy) = payload.get("proxy") {
                         object.insert("proxy".into(), proxy.clone());
-                        object.insert("proxy_override".into(), Value::Bool(proxy.is_null()));
+                        object.insert(
+                            "proxy_override".into(),
+                            Value::Bool(
+                                payload
+                                    .get("proxy_override")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
+                            ),
+                        );
                     }
                 }
             }

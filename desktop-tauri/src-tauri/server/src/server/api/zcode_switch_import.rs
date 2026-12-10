@@ -41,19 +41,25 @@ fn prepare_proxy(payload: &Value) -> Result<PreparedProxy, Response> {
             ));
         }
         Some(value) => match normalize_account_proxy(value) {
-            Ok(config) => Some(config.unwrap_or_else(|| json!({ "source": "direct" }))),
+            Ok(config) => Some(config.unwrap_or(Value::Null)),
             Err(error) => return Err(proxy_error(error)),
         },
         None => None,
     };
     let selected = match config.as_ref() {
         None => None,
-        Some(cfg) if cfg.get("source").and_then(Value::as_str) == Some("direct") => None,
+        Some(cfg)
+            if cfg.is_null()
+                || crate::server::core::proxies::is_direct_config(Some(cfg))
+                || crate::server::core::proxies::is_system_proxy_config(Some(cfg)) =>
+        {
+            None
+        }
         Some(cfg) => {
             if crate::server::core::proxies::is_rotate_config(cfg) {
                 return Err(management_error(
                     400,
-                    "添加标准账号不支持轮询代理，请选择直连或一条代理",
+                    "添加标准账号不支持轮询代理，请选择系统代理、直连或一条代理",
                 ));
             }
             let Some(resolution) = resolve_account_proxy(Some(cfg)) else {
@@ -76,7 +82,7 @@ fn prepare_proxy(payload: &Value) -> Result<PreparedProxy, Response> {
             }
         }
     };
-    let direct = config.as_ref().is_some_and(|c| c["source"] == "direct");
+    let direct = crate::server::core::proxies::is_direct_config(config.as_ref());
     Ok(PreparedProxy {
         config,
         selected,

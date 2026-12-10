@@ -330,9 +330,8 @@ impl AccountStore {
             ));
         }
         if let Some(proxy) = allowed.get("proxy") {
-            // 无代理时说「无代理（直连）」，否则用 describe 出来的 label
             let label = if proxy.is_null() {
-                "无代理（直连）".to_string()
+                "系统代理".to_string()
             } else {
                 describe_account_proxy(Some(proxy))
                     .get("label")

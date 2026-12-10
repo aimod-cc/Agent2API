@@ -67,7 +67,10 @@ pub(super) async fn normalize(input: NormalizeInput) -> Result<NormalizedAccount
         label: String::new(),
         non_direct: false,
     });
-    let credentials = credentials::validate_import(secret, proxy.as_ref()).await?;
+    let direct_override = crate::server::core::plugin_host::account_egress::is_direct(ID, "")
+        .unwrap_or(false);
+    let system_proxy = proxy.is_none() && !direct_override;
+    let credentials = credentials::validate_import(secret, proxy.as_ref(), system_proxy).await?;
     let mut normalized = credentials.normalized()?;
     if let Some(name) = input.name.filter(|name| !name.trim().is_empty()) {
         normalized.public["name"] = Value::String(account::safe_text(&name));

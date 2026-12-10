@@ -73,7 +73,7 @@ use serde_json::{json, Value};
 
 use crate::server::core::key_scope::KeyScope;
 use crate::server::core::protocol::{anthropic, gemini, responses};
-use crate::server::core::proxies::ResolvedProxy;
+use crate::server::core::upstream::ProxyOverride;
 use crate::server::core::providers::{catalog, images as image_models};
 use crate::server::core::upstream::aggregate::aggregate_frame_stream;
 use crate::server::core::upstream::cancellation;
@@ -784,17 +784,21 @@ fn translate_completion(
 
 /// 解析本次测试的临时节点覆盖（`proxy` 字段）：
 ///   - `""` / `"follow"`：跟随账号自身配置（`None`）
-///   - `"direct"` / `"none"`：本次强制直连（`Some(None)`）
-///   - `"pool:<id>"` 或 `"<id>"`：解析代理池条目（`Some(Some(proxy))`）
+///   - `"system"`：本次强制走系统代理（`Some(ProxyOverride::SystemProxy)`）
+///   - `"direct"` / `"none"`：本次强制直连（`Some(ProxyOverride::Direct)`）
+///   - `"pool:<id>"` 或 `"<id>"`：解析代理池条目（`Some(ProxyOverride::Proxy(proxy))`）
 fn parse_proxy_override(
     raw: &str,
-) -> Result<(Option<Option<ResolvedProxy>>, Option<String>), String> {
+) -> Result<(Option<ProxyOverride>, Option<String>), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("follow") {
         return Ok((None, None));
     }
+    if trimmed.eq_ignore_ascii_case("system") {
+        return Ok((Some(ProxyOverride::SystemProxy), Some("系统代理".to_string())));
+    }
     if trimmed.eq_ignore_ascii_case("direct") || trimmed.eq_ignore_ascii_case("none") {
-        return Ok((Some(None), Some("直连".to_string())));
+        return Ok((Some(ProxyOverride::Direct), Some("直连".to_string())));
     }
     let proxy_id = trimmed.strip_prefix("pool:").unwrap_or(trimmed).trim();
     if proxy_id.is_empty() {
@@ -811,7 +815,7 @@ fn parse_proxy_override(
     } else {
         resolved.label.clone()
     };
-    Ok((Some(Some(resolved)), Some(label)))
+    Ok((Some(ProxyOverride::Proxy(resolved)), Some(label)))
 }
 
 /// 这一次测试跑出来的结论（三路结果收敛成同一个形态）。
@@ -1259,7 +1263,7 @@ async fn run_forward(
     protocol_request: &Value,
     request_body: Value,
     stream: bool,
-    proxy_override: Option<Option<ResolvedProxy>>,
+    proxy_override: Option<ProxyOverride>,
     test_scope: KeyScope,
 ) -> TestOutcome {
     let timeout = if protocol.is_image() {
@@ -1374,7 +1378,7 @@ async fn run_forward(
                         images: Vec::new(),
                     };
                 };
-                let proxy_ref = finalize_proxy.as_ref().map(|inner| inner.as_ref());
+                let proxy_ref = finalize_proxy.as_ref();
                 match tokio::time::timeout_at(
                     deadline,
                     model_test_images::finalize(

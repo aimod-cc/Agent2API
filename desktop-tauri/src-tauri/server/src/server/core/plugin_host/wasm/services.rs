@@ -225,10 +225,10 @@ impl Context {
                             .map_err(|error| account_proxy_unavailable(&error.message))?,
                         _ => Value::Null,
                     };
-                    if record["proxy"]["state"] == "static" && record["proxy"]["config"]["source"] == "direct" {
-                        self.proxy_direct_override = true;
-                    }
-                    self.system_proxy_when_unset &= record["proxy"]["state"] == "unset";
+                    let is_direct = record["proxy"]["state"] == "static"
+                        && record["proxy"]["config"]["source"] == "direct";
+                    self.proxy_direct_override = is_direct;
+                    self.system_proxy_when_unset = record["proxy"]["state"] == "unset";
                     self.proxy_selected = true;
                 }
                 let mut record = record;
@@ -440,8 +440,10 @@ impl Context {
                 params["max_chunk"] = json!(64 * 1024);
                 super::http::guard_ordinary(ordinary, &params)?;
                 if websocket {
+                    let via_system_proxy = self.system_proxy_when_unset
+                        && crate::server::core::proxies::system::intercepts(text(&params, "url"));
                     if origin_match == super::origin_policy::OriginMatch::WildcardSubdomain
-                        && !self.system_proxy_when_unset
+                        && !via_system_proxy
                         && crate::server::core::proxies::ResolvedProxy::from_json(&self.proxy)
                             .map_err(|reason| super::error(format!("账号代理配置不可用：{reason}")))?
                             .is_none()
@@ -475,8 +477,10 @@ impl Context {
                     }
                     let body = super::http::body(self, &params, deadline)?;
                     deadline.check()?;
+                    let via_system_proxy = self.system_proxy_when_unset
+                        && crate::server::core::proxies::system::intercepts(text(&params, "url"));
                     let direct_pinned = if origin_match == super::origin_policy::OriginMatch::WildcardSubdomain
-                        && !self.system_proxy_when_unset
+                        && !via_system_proxy
                         && crate::server::core::proxies::ResolvedProxy::from_json(&self.proxy)
                             .map_err(|reason| super::error(format!("账号代理配置不可用：{reason}")))?
                             .is_none()

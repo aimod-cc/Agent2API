@@ -409,7 +409,7 @@ async fn refresh_one(
         let snapshot = account::snapshot(store, &snapshot.id)?;
         let headers = http::account_headers(&snapshot.tokens.access, &snapshot.tokens.account_id);
         let request = http::with_headers(
-            http::client(snapshot.proxy.as_ref())?
+            http::client(snapshot.proxy.as_ref(), snapshot.system_proxy)?
                 .get(format!("{}/models", http::BASE))
                 .query(&[("client_version", http::version())]),
             &headers,

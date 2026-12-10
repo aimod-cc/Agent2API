@@ -960,7 +960,7 @@ impl AccountStore {
                 }
                 record.set_proxy(next.clone());
                 let label = if next.is_null() {
-                    "代理 → 无代理（直连）".to_string()
+                    "代理 → 系统代理".to_string()
                 } else {
                     let described = describe_account_proxy(Some(&next));
                     let label = described

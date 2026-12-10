@@ -62,12 +62,18 @@ impl CheckinCallRef {
             let config = account.account().original_doubao_proxy().map_err(|_| unavailable())?;
             // 原账号与Db锁已经退出，才读取一次选定代理/上游；不反向持库锁进入配置。
             let config = config.get("config").filter(|value| value.is_object()).unwrap_or(&config);
-            let selected = match proxies::resolve_account_proxy_rotating(Some(config), account.account().account()) {
-                None if config.is_null() || config["source"] == "direct" => None,
-                Some(ProxyResolution::Resolved(proxy)) => Some(proxy),
-                _ => return Err(unavailable()),
+            let path = if proxies::is_system_proxy_config(Some(config)) {
+                chain::capture_system_proxy()
+            } else if proxies::is_direct_config(Some(config)) {
+                chain::capture_selected(None).map_err(|_| unavailable())?
+            } else {
+                match proxies::resolve_account_proxy_rotating(Some(config), account.account().account()) {
+                    Some(ProxyResolution::Resolved(proxy)) => {
+                        chain::capture_selected(Some(proxy)).map_err(|_| unavailable())?
+                    }
+                    _ => return Err(unavailable()),
+                }
             };
-            let path = chain::capture_selected(selected).map_err(|_| unavailable())?;
             call.check_daily_current()?;
             if Instant::now() >= prepared_deadline { return Err(unavailable()); }
             Ok::<_, proto::WireError>((account, path))

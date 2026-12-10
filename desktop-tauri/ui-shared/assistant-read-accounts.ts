@@ -44,7 +44,7 @@ function limiterGroup(value: Record<string, unknown>, state: Record<string, unkn
 }
 
 function proxySummary(value: unknown, t: Translate) {
-  if (!value) return { source: 'direct' }
+  if (!value) return { source: 'system', label: t('系统代理') }
   const proxy = object(value)
   const config = object(proxy.config)
   return {

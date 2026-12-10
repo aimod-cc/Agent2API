@@ -30,6 +30,7 @@ pub(super) async fn forward(
     route_model: Option<&str>,
     client_headers: &HeaderMap,
     proxy: Option<ResolvedProxy>,
+    system_proxy_when_unset: bool,
     stream: bool,
     telemetry: &Arc<RequestTelemetry>,
     slot: &mut Option<InFlightGuard>,
@@ -169,14 +170,15 @@ pub(super) async fn forward(
     }
     logging::verbose("[CustomProvider]", &format!(
         "POST {url} protocol={} 原生转发 model={wire_model} stream={stream} account={account_id} 出口={}",
-        protocol.as_str(), describe_proxy(proxy.as_ref()),
+        protocol.as_str(), describe_proxy(proxy.as_ref(), system_proxy_when_unset),
     ));
+    let system_proxy = proxy.is_none() && system_proxy_when_unset;
     let transport = TransportRequest {
         url,
         headers,
         payload,
         proxy,
-        system_proxy_when_unset: false,
+        system_proxy_when_unset: system_proxy,
     };
     let send = Box::pin(send_chat_request(&transport));
     let response = if let Some(cancel) = telemetry.cancel_token() {

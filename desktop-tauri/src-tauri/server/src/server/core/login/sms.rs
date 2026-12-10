@@ -205,7 +205,10 @@ pub(crate) async fn submit(_state: &ServerState, task: &LoginTaskHandle, value: 
     let adapter = task.adapter().ok_or_else(unavailable)?;
     let context = task.context.as_ref().ok_or_else(unavailable)?;
     let mut params = json!({ "methodIndex": task.snapshot().method_index });
-    if let Some(proxy) = &context.proxy { params["proxy"] = proxy.resolved.clone(); }
+    if let Some(proxy) = &context.proxy {
+        params["proxy"] = proxy.resolved.clone();
+        params["proxy_override"] = json!(proxy.direct || !proxy.resolved.is_null());
+    }
     match input.action.as_str() {
         "change_phone" => {
             if !input.inputs.phone.is_empty() || !input.inputs.country_code.is_empty() || !input.inputs.code.is_empty()

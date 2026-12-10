@@ -388,7 +388,7 @@ impl Call {
         let proxy = task.context.as_ref().and_then(|context| context.proxy.as_ref());
         Ok(json!({ "provider": self.provider(), "flow": self.flow(), "account": "", "method": "browser",
             "payload": self.options, "interaction": self.expected, "proxy": proxy.map(|proxy| &proxy.resolved),
-            "proxy_override": proxy.is_some() }))
+            "proxy_override": proxy.is_some_and(|proxy| proxy.direct || !proxy.resolved.is_null()) }))
     }
 
     pub(crate) fn context(&self) -> Result<Value, GatewayError> {
