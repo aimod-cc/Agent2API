@@ -809,6 +809,11 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/plugins/scripts/install", post(api::plugins::install_script))
         .route("/api/plugins/scripts/change", post(api::plugins::change_script))
         .route("/api/plugins/scripts/settings", post(api::plugins::script_settings))
+        .route(
+            "/api/plugins/scripts/runtime",
+            get(api::plugins::script_runtime).post(api::plugins::save_script_runtime),
+        )
+        .route("/api/plugins/scripts/runtime/test", post(api::plugins::test_script_runtime))
         .route("/api/plugins/scripts/prompts", post(api::plugins::script_prompts))
         .route("/api/plugins/scripts/check", get(api::plugins::check_script_updates))
         .route("/api/plugins/scripts/catalog/refresh", post(api::plugins::refresh_script_catalog))

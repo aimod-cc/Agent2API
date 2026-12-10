@@ -334,8 +334,32 @@ export type ScriptUpdatesState = {
   updates: ScriptUpdate[]
 }
 
+export type ScriptBunMode = 'managed' | 'system' | 'custom'
+export type ScriptBunEffectiveSource = 'env' | ScriptBunMode
+
+export type ScriptRuntimeState = {
+  version: string
+  detectedVersion?: string
+  minVersion?: string
+  managedVersion?: string
+  mode?: ScriptBunMode
+  customPath?: string
+  effectiveSource?: ScriptBunEffectiveSource
+  envVar?: string
+  envPath?: string
+  detectedSystemPath?: string
+  installed: boolean
+  managedInstalled?: boolean
+  managedPath?: string
+  path?: string
+  downloaded?: boolean
+  activePath?: string
+  activeRunning?: boolean
+  error?: string | null
+}
+
 export type ScriptPluginsState = {
-  runtime: { version: string; installed: boolean; path?: string; error?: string | null }
+  runtime: ScriptRuntimeState
   packages: ScriptPackage[]
   operation: ScriptOperation
   identities?: Record<string, ScriptIdentityRecord>
@@ -462,6 +486,24 @@ export function pluginInstallFailure(operation: PluginOperation, t: PluginTransl
 }
 
 type PluginTranslate = (key: string, params?: Record<string, string | number>) => string
+
+/** 格式化脚本插件 Bun 运行时徽标：区分托管下载、环境变量、系统本机与自定义路径。 */
+export function formatBunRuntimeBadge(runtime: ScriptRuntimeState, t: PluginTranslate): string {
+  const source = runtime.effectiveSource || 'managed'
+  const detected = runtime.detectedVersion?.trim()
+  if (source === 'env') {
+    return detected ? `Bun ${detected} · ${t('环境变量')}` : `Bun · ${t('环境变量')}`
+  }
+  if (source === 'system') {
+    if (!runtime.installed) return `Bun · ${t('系统未检测到')}`
+    return detected ? `Bun ${detected} · ${t('系统已安装')}` : `Bun · ${t('系统已安装')}`
+  }
+  if (source === 'custom') {
+    if (!runtime.installed) return `Bun · ${t('路径无效')}`
+    return detected ? `Bun ${detected} · ${t('自定义路径')}` : `Bun · ${t('自定义路径')}`
+  }
+  return `Bun ${runtime.version} · ${runtime.installed ? t('已下载') : t('按需下载')}`
+}
 
 /** 解析插件包的界面展示名（优先用本地化译文，无名时回落包 id）。 */
 export function pluginPackName(id: string, name: string | null | undefined, t: PluginTranslate): string {

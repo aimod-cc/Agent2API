@@ -5,7 +5,7 @@ import { rpc } from "./wire.mjs"
 import { scope, cleanup, untilCancelled } from "./fetch.mjs"
 import { safeMessage } from "./diagnostics.mjs"
 import { loginNetwork } from "./login-network.mjs"
-import { loginMethods, methodFile, validateInputs, authorizationPolicy, checkedCallback } from "./login-policy.mjs"
+import { loginMethods, methodFile, validateInputs, authorizationPolicy, checkedCallback, loopbackPorts } from "./login-policy.mjs"
 import { promptView, keyPrompt } from "./login-prompts.mjs"
 
 const flows = new Map()
@@ -140,21 +140,69 @@ export async function callback(provider, params) {
   if (flow.result) return flow.result
   if (flow.authorization.method === "code") {
     const code = flow.policy.ui.cookieCapture ? params.url : params.code
-    if (typeof code !== "string" || !code.trim()) throw new Error("请提交完整登录回调")
+    if (typeof code !== "string" || !code.trim()) {
+      return { state: "pending", retryable: true, hint: "请提交本次登录要求的完整回调或授权码" }
+    }
     flow.context.inputSecrets.push(code)
     run(flow, code)
-  } else if (flow.policy.targets.length && !flow.relaying) {
-    const url = checkedCallback(flow.policy.targets, params.url)
-    flow.context.inputSecrets.push(params.url, params.code)
-    flow.relaying = true
-    const relay = { ...flow.context, resources: new Set(), sockets: new Set(), closed: false }
+    return poll(provider, params.flow)
+  }
+  if (!flow.policy.ports?.length) {
+    return { state: "pending", retryable: true, hint: "当前登录方式不支持手动粘贴回调地址" }
+  }
+  if (flow.relaying) {
+    return { state: "pending", hint: "正在向插件提交回调地址，请稍候…" }
+  }
+  let target
+  try {
+    target = checkedCallback(flow.policy, params.url)
+  } catch (error) {
+    return { state: "pending", retryable: true, hint: safeMessage(error, flow.context) }
+  }
+  flow.context.inputSecrets.push(params.url, params.code)
+  flow.relaying = true
+  // 本机回环回调绝不经账号代理转发；与宿主 transport 策略双保险。
+  const relay = { ...flow.context, proxy: null, resources: new Set(), sockets: new Set(), closed: false }
+  try {
+    let response
     try {
-      await scope.run(relay, async () => {
-        const response = await fetch(url, { signal: flow.controller.signal })
-        await response.body?.cancel()
-        if (!response.ok) throw new Error("插件的本机登录回调未接受提交")
-      })
-    } finally { flow.relaying = false; await cleanup(relay) }
+      response = await scope.run(relay, () => fetch(target.primary, { signal: flow.controller.signal }))
+    } catch (primaryError) {
+      if (flow.controller.signal.aborted || flow.result) throw primaryError
+      response = await scope.run(relay, () => fetch(target.fallback, { signal: flow.controller.signal }))
+    }
+    const status = response.status
+    const location = response.headers.get("location") || ""
+    await response.body?.cancel().catch(() => {})
+    if (flow.result) return flow.result
+    if (status >= 300 && status < 400 && location.startsWith("https://")) {
+      const nextPorts = loopbackPorts(location)
+      if (nextPorts.some(port => flow.policy.ports.includes(port))) {
+        return {
+          state: "pending",
+          nextUrl: location,
+          hint: "还需继续授权，请打开下一步授权页，完成后回填新的完整回调地址。",
+        }
+      }
+    }
+    if (status === 404 || status >= 400) {
+      return {
+        state: "pending",
+        retryable: true,
+        hint: "回调地址未被当前登录接受，请确认复制的是本次授权跳转后的完整地址",
+      }
+    }
+  } catch (error) {
+    if (flow.result) return flow.result
+    if (flow.controller.signal.aborted) throw error
+    return {
+      state: "pending",
+      retryable: true,
+      hint: "本机回调接收端无响应；请确认粘贴的是本次登录的完整回调地址，如已超时请取消后重新发起。",
+    }
+  } finally {
+    flow.relaying = false
+    await cleanup(relay)
   }
   return poll(provider, params.flow)
 }

@@ -96,12 +96,13 @@ export type PluginsCollectorData = {
   countMatching: (keyword: string, status?: PluginStatusFilter, onlyErrored?: boolean) => number
 }
 
+type UnitsBridge = { formatTokens?: (value: unknown) => string }
+
 function formatTokens(tokens: number): string {
   if (!tokens || tokens <= 0) return ''
-  if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(2)}B Tokens`
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M Tokens`
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K Tokens`
-  return `${tokens} Tokens`
+  const api = (window as unknown as { wbUnits?: UnitsBridge }).wbUnits
+  const text = api?.formatTokens ? api.formatTokens(Math.round(tokens)) : Math.round(tokens).toLocaleString()
+  return `${text} Tokens`
 }
 
 export function usePluginsCollectorData(
@@ -251,6 +252,12 @@ export function LocalCollectorsSection({
   const [busyId, setBusyId] = React.useState('')
   const [removing, setRemoving] = React.useState<InstalledCollectorCard | null>(null)
   const [sourceFilter, setSourceFilter] = React.useState<PluginSourceBucket>('all')
+  const [, setUnitsTick] = React.useState(0)
+  React.useEffect(() => {
+    const onChange = () => setUnitsTick(tick => tick + 1)
+    window.addEventListener('wb-units-changed', onChange)
+    return () => window.removeEventListener('wb-units-changed', onChange)
+  }, [])
   const keyword = query.trim().toLowerCase()
   const match = (name: string, desc: string, id: string) =>
     !keyword || `${name} ${desc} ${id}`.toLowerCase().includes(keyword)

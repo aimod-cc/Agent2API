@@ -58,6 +58,7 @@ export function PluginsPageDialogs({
   onCloseSettings,
   onCheck,
   onOpenRemoteInstall,
+  onOpenBunSettings,
   diagnosticsOpen,
   onCloseDiagnostics,
   startupId,
@@ -111,6 +112,7 @@ export function PluginsPageDialogs({
   onCloseSettings: () => void
   onCheck: () => Promise<void>
   onOpenRemoteInstall: () => void
+  onOpenBunSettings?: () => void
   diagnosticsOpen: boolean
   onCloseDiagnostics: () => void
   startupId: string | null
@@ -196,10 +198,16 @@ export function PluginsPageDialogs({
       initialPane={settingsInitialPane}
       onClose={onCloseSettings}
       onChanged={onCheck}
+      onRuntimeChanged={onForceLoad}
       onInstallGithub={onOpenRemoteInstall}
     />
     {thirdPartyDialogs}
-    <PluginDiagnostics open={diagnosticsOpen} payload={payload} onClose={onCloseDiagnostics} />
+    <PluginDiagnostics
+      open={diagnosticsOpen}
+      payload={payload}
+      onClose={onCloseDiagnostics}
+      onConfigureBun={onOpenBunSettings}
+    />
     {startupId ? (
       <PluginStartupDialog
         id={startupId}

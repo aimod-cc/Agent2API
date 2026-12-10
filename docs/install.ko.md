@@ -154,6 +154,7 @@ http://<서버IP>:3065/
 | `AGENT2API_ALLOW_NO_KEY` | `1`이면 fail-closed 해제(순수 내부망 한정) |
 | `AGENT2API_LOG_FILE` | 로그 파일 경로, 기본 `{데이터 디렉터리}/logs/server.log` |
 | `AGENT2API_VERBOSE` | `1`이면 debug 로그 활성화 |
+| `AGENT2API_BUN_PATH` | 서드파티 호환 스크립트 플러그인용 로컬 Bun 실행 파일 절대 경로(1.2.0 이상). UI 설정보다 우선 |
 
 Linux 에서는 `/etc/agent2api/agent2api.env` 에, Windows 에서는 서비스 레지스트리 키 `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment` 에 적습니다(`install-service.ps1` 이 기본 항목을 기록하며, 다시 실행할 때는 기존 설정을 유지하고 매개변수로 명시한 항목만 변경합니다).
 

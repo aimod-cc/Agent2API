@@ -305,62 +305,122 @@ export async function validateInputs(method, inputs) {
 }
 
 const loopback = host => ["127.0.0.1", "localhost", "[::1]"].includes(host)
+// 浏览器脚本后台直接 POST 本机端口的插件不会产出可粘贴的浏览器回调地址（与 Magpie 保持一致）。
+const LOOPBACK_POST_ONLY_PROVIDERS = new Set(["commandcode-plan"])
+
+function isValidPort(value) {
+  if (typeof value !== "string" || !/^\d{1,5}$/.test(value)) return false
+  const port = Number(value)
+  return Number.isSafeInteger(port) && port >= 1 && port <= 65535
+}
+
+function readLoopbackQuery(params, depth, add) {
+  for (const [key, value] of params.entries()) {
+    if (!value) continue
+    let nested = null
+    try { nested = new URL(value) } catch {}
+    if (nested && nested.protocol === "http:" && loopback(nested.hostname) && !nested.username && !nested.password) {
+      const port = nested.port || "80"
+      if (isValidPort(port)) {
+        add({ port, url: nested, anyPath: false })
+        continue
+      }
+    }
+    if (key.toLowerCase().includes("port") && isValidPort(value)) {
+      const port = String(Number(value))
+      add({ port, url: new URL(`http://127.0.0.1:${port}/`), anyPath: true })
+      continue
+    }
+    if (nested && depth > 1 && (nested.protocol === "https:" || nested.protocol === "http:") && nested.host) {
+      readLoopbackTargets(value, depth - 1, add)
+    }
+  }
+}
+
+function readLoopbackTargets(rawUrl, depth, add) {
+  let parsed
+  try { parsed = new URL(rawUrl) } catch { return }
+  readLoopbackQuery(parsed.searchParams, depth, add)
+  const hash = parsed.hash ? parsed.hash.slice(1) : ""
+  const queryStart = hash.indexOf("?")
+  if (queryStart >= 0) {
+    readLoopbackQuery(new URLSearchParams(hash.slice(queryStart + 1)), depth, add)
+  }
+}
+
+export function loopbackPorts(rawUrl) {
+  const ports = []
+  readLoopbackTargets(rawUrl, 2, entry => {
+    if (!ports.includes(entry.port) && ports.length < 8) ports.push(entry.port)
+  })
+  return ports
+}
 
 export function authorizationPolicy(provider, method, authorization) {
   const url = authorization.url ? new URL(authorization.url) : null
+  const id = provider.originalID || provider.id
   const targets = []
+  const ports = []
+  const loopbackTargets = []
   const localPage = url && url.protocol === "http:" && loopback(url.hostname) && url.port
     && !url.username && !url.password ? `${url.hostname}:${url.port}` : null
-  if (url && authorization.method === "auto") {
-    for (const key of ["redirect_uri", "redirect_url", "callback_url", "auth_callback_url", "return_url"]) {
-      try {
-        const target = new URL(url.searchParams.get(key))
-        if (target.protocol === "http:" && loopback(target.hostname) && target.port && !target.username && !target.password) targets.push(target)
-      } catch {}
+  const addTarget = entry => {
+    if (!ports.includes(entry.port) && ports.length < 8) ports.push(entry.port)
+    const key = `${entry.port}:${entry.anyPath ? "*" : entry.url.pathname}`
+    if (!targets.some(item => `${item.port}:${item.anyPath ? "*" : item.url.pathname}` === key)) {
+      targets.push(entry)
     }
-    if (provider.id === "deepaicode" && url.pathname === "/deepai_code/desktop_auth/") {
-      const port = url.searchParams.get("port")
-      if (/^\d+$/.test(port) && +port > 0 && +port < 65536) {
-        const target = new URL(`http://127.0.0.1:${port}/auth-callback`)
-        target.searchParams.set("state", url.searchParams.get("state") || "")
-        targets.push(target)
+    // 宿主 login_ui 要求显式端口且最多 8 项；端口级回调统一归一化为 http://127.0.0.1:<port>/
+    if (entry.url.port && loopbackTargets.length < 8) {
+      const normalizedUrl = new URL(entry.url.href)
+      normalizedUrl.search = ""
+      normalizedUrl.hash = ""
+      if (entry.anyPath) {
+        normalizedUrl.hostname = "127.0.0.1"
+        normalizedUrl.pathname = "/"
       }
+      if (!loopbackTargets.includes(normalizedUrl.href)) loopbackTargets.push(normalizedUrl.href)
     }
-    if (provider.id === "joycode" && url.hostname === "joycode.jd.com") {
-      const port = url.searchParams.get("authPort")
-      if (/^\d+$/.test(port) && +port > 0 && +port < 65536) {
-        const target = new URL(`http://127.0.0.1:${port}/`)
-        for (const key of ["authKey", "authPort"]) target.searchParams.set(key, url.searchParams.get(key) || "")
-        targets.push(target)
-      }
-    }
+  }
+  if (url && authorization.method === "auto" && !LOOPBACK_POST_ONLY_PROVIDERS.has(id)) {
+    readLoopbackTargets(url.href, 2, addTarget)
   }
   const hosts = provider.id === "wps-lingxi" ? ["wps.cn", "kdocs.cn"]
     : provider.id === "joycode" ? ["jd.com", "jd.com.cn"] : []
-  const allowedHosts = targets.length ? [] : hosts
+  const allowedHosts = ports.length ? [] : hosts
   if (localPage) allowedHosts.push(localPage)
   return {
+    ports,
     targets,
     ui: {
       browserMode: authorization.opened === true ? "plugin" : method.browserMode || "choice",
-      manualCallback: !method.cookieCapture && (authorization.method === "code" || targets.length > 0),
+      manualCallback: !method.cookieCapture && (authorization.method === "code" || ports.length > 0),
       callbackInput: authorization.method === "code" && !method.cookieCapture ? "code" : "url",
       cookieCapture: method.cookieCapture || null,
-      loopbackTargets: targets.map(target => target.href),
+      loopbackTargets,
     },
     allowedHosts,
   }
 }
 
-export function checkedCallback(targets, raw) {
-  const url = new URL(raw)
-  const target = targets.find(target => url.protocol === "http:" && loopback(url.hostname)
-    && url.port === target.port && url.pathname === target.pathname && !url.username && !url.password)
-  if (!target) throw new Error("回调地址不属于本次登录的本机接收端")
-  for (const [key, value] of target.searchParams) {
-    if (key === "state" && !url.searchParams.has(key)) continue
-    if (url.searchParams.get(key) !== value) throw new Error("回调地址与当前登录任务不匹配")
+export function checkedCallback(policy, raw) {
+  const text = typeof raw === "string" ? raw.trim() : ""
+  let url
+  try { url = new URL(text) } catch {
+    throw new Error("请粘贴浏览器最终停留的完整回调地址（以 http:// 开头）")
   }
-  url.hostname = target.hostname
-  return url.href
+  if (url.protocol !== "http:" || !url.hostname || url.username || url.password) {
+    throw new Error("请粘贴浏览器最终停留的完整回调地址（以 http:// 开头）")
+  }
+  const port = url.port || "80"
+  const ports = Array.isArray(policy?.ports) ? policy.ports : []
+  if (!loopback(url.hostname) || !ports.includes(port)) {
+    throw new Error("回调地址不属于本次登录的本机接收端，请确认复制的是本次授权跳转后的完整地址")
+  }
+  // 统一打到 127.0.0.1（规避容器/系统内 localhost 解析偏差），保留原始路径与查询串；并准备 IPv6 回退。
+  const primary = new URL(url.href)
+  primary.hostname = "127.0.0.1"
+  const fallback = new URL(url.href)
+  fallback.hostname = "[::1]"
+  return { primary: primary.href, fallback: fallback.href, port }
 }

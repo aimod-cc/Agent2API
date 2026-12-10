@@ -32,6 +32,7 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
   const [captcha, setCaptcha] = useState<unknown>(null)
   const [captchaGeneration, setCaptchaGeneration] = useState(0)
   const [callbackText, setCallbackText] = useState('')
+  const [nextAuthUrl, setNextAuthUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -80,6 +81,7 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
     setCaptcha(null)
     setError('')
     setCallbackText('')
+    setNextAuthUrl('')
     if (!stateToken) return () => { alive.current = false }
     void refresh()
     const timer = window.setInterval(() => void refresh(), 1500)
@@ -128,7 +130,14 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
     onBusyChange(true)
     try {
       const res = await submitDynamicCallback(stateToken, callbackText.trim())
-      if (res.accountId || res.accepted) {
+      if (res.retryable === true) {
+        store.toast(res.hint ? t(res.hint) : t('回调未被接受，请重新复制本次登录的完整回调地址'), 'danger')
+        setCallbackText('')
+      } else if (typeof res.nextUrl === 'string' && res.nextUrl.startsWith('https://')) {
+        setNextAuthUrl(res.nextUrl)
+        setCallbackText('')
+        store.toast(t('还需继续授权，请打开下一步授权页，完成后回填新的完整回调地址。'), 'info')
+      } else if (res.accountId || res.accepted) {
         store.toast(t('回调已提交，正在完成验证…'), 'success')
         setCallbackText('')
       }
@@ -142,7 +151,7 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
 
   const isManaged = interaction?.type === 'managed'
   const genericInteraction = interaction && interaction.type !== 'managed' ? interaction : null
-  const authLink = flow.authUrl || flow.url || ''
+  const authLink = nextAuthUrl || flow.authUrl || flow.url || ''
   const showManualCallback = Boolean(!isManaged && (authLink || flow.manualCallback))
   const codeInput = flow.callbackInput === 'code'
   const qrSrc = genericInteraction?.qr ? resolveLoginQrSrc(genericInteraction.qr) : ''

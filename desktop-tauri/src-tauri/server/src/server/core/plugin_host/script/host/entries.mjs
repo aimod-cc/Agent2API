@@ -1,8 +1,12 @@
 import { readFile, realpath, stat } from "node:fs/promises"
 import { resolve, relative, isAbsolute } from "node:path"
 import { pathToFileURL } from "node:url"
+import { extractV2Definitions } from "./opencode-v2.mjs"
 
-const indexes = ["index.ts", "index.tsx", "index.js", "index.mjs", "index.cjs"]
+const indexes = [
+  "server.ts", "server.tsx", "server.js", "server.mjs", "server.cjs",
+  "index.ts", "index.tsx", "index.js", "index.mjs", "index.cjs",
+]
 const pick = value => typeof value === "string" ? value : value && typeof value === "object"
   ? pick(value.import) || pick(value.default) || pick(value.node) || pick(value.require) || pick(value.bun) : undefined
 
@@ -31,15 +35,23 @@ export function servers(module) {
     .filter(value => typeof value === "function"))]
 }
 
-export async function importProvider(root, manifest) {
+export async function importOpenCode(root, manifest) {
   let failure
   for (const entry of await manifestEntries(root, manifest)) {
     try {
-      const candidates = servers(await import(pathToFileURL(entry).href))
-      if (candidates.length) return candidates
+      const module = await import(pathToFileURL(entry).href)
+      const v2 = extractV2Definitions(module)
+      const v1 = servers(module)
+      if (v1.length || v2.length) return { v1, v2 }
     } catch (error) { failure = error }
   }
-  throw failure || new Error("Package exports no OpenCode v1 provider")
+  throw failure || new Error("Package exports no OpenCode (v1/v2) provider")
+}
+
+export async function importProvider(root, manifest) {
+  const { v1 } = await importOpenCode(root, manifest)
+  if (!v1.length) throw new Error("Package exports no OpenCode v1 provider")
+  return v1
 }
 
 export async function bounded(work, milliseconds, description) {

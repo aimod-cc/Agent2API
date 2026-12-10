@@ -1,6 +1,7 @@
-//! 可独立安装的 OpenCode v1 / Magpie 提供商脚本，共用按需下载的 Bun 宿主。
+//! 可独立安装的 OpenCode（v1 / v2）/ Pi / Magpie 提供商脚本，共用按需下载的 Bun 宿主。
 
 mod bun;
+mod bun_config;
 mod catalog;
 mod distribution;
 mod dependencies;
@@ -18,6 +19,7 @@ mod protocol;
 pub(super) mod runtime;
 mod source;
 mod settings;
+pub use bun::{configure_runtime, snapshot as runtime_snapshot, test_candidate as test_runtime};
 pub use settings::configure;
 pub(super) mod storage;
 mod trace;
@@ -81,6 +83,9 @@ fn script_files() -> &'static [(&'static str, &'static str)] {
         ("loader.mjs", include_str!("host/loader.mjs")),
         ("environment.mjs", include_str!("host/environment.mjs")),
         ("entries.mjs", include_str!("host/entries.mjs")),
+        ("opencode-v2.mjs", include_str!("host/opencode-v2.mjs")),
+        ("pi-protocol.mjs", include_str!("host/pi-protocol.mjs")),
+        ("pi-adapter.mjs", include_str!("host/pi-adapter.mjs")),
         ("identity.mjs", include_str!("host/identity.mjs")),
         ("catalog.mjs", include_str!("host/catalog.mjs")),
         ("model-records.mjs", include_str!("host/model-records.mjs")),

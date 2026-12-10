@@ -1508,7 +1508,11 @@ impl DynamicNavigation {
                         || (url.scheme() == "http" && target.port().is_some()
                             && is_loopback_host(host) && is_loopback_host(target_host))
                 })
-                && url.port_or_known_default() == target.port_or_known_default() && url.path() == target.path()
+                && url.port_or_known_default() == target.port_or_known_default()
+                && (url.path() == target.path()
+                    || (url.scheme() == "http" && target.port().is_some()
+                        && target.host_str().is_some_and(is_loopback_host)
+                        && target.path() == "/"))
                 && url.fragment().is_none()
         })
     }

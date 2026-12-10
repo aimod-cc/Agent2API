@@ -515,6 +515,10 @@ function PluginsPage(): React.ReactElement {
     onBusyChange: setScriptBusy,
     resolveIcon,
     onOpenExternal: openExternal,
+    onConfigureBun: () => {
+      setSettingsInitialPane('bun')
+      setSettingsOpen(true)
+    },
   })
 
   React.useEffect(() => {
@@ -766,6 +770,10 @@ function PluginsPage(): React.ReactElement {
     setSettingsInitialPane('sources')
     setSettingsOpen(true)
   }, [])
+  const handleOpenBunSettings = React.useCallback(() => {
+    setSettingsInitialPane('bun')
+    setSettingsOpen(true)
+  }, [])
   const handleOpenDiagnostics = React.useCallback(() => setDiagnosticsOpen(true), [])
   const handleExitBatch = React.useCallback(() => { setSelecting(false); setSelected(new Set()) }, [])
   const handleTaskCreate = React.useCallback(() => setTaskCreateRequest(value => value + 1), [])
@@ -989,6 +997,7 @@ function PluginsPage(): React.ReactElement {
       onCloseSettings={() => setSettingsOpen(false)}
       onCheck={check}
       onOpenRemoteInstall={handleOpenRemoteInstall}
+      onOpenBunSettings={handleOpenBunSettings}
       diagnosticsOpen={diagnosticsOpen}
       onCloseDiagnostics={() => setDiagnosticsOpen(false)}
       startupId={startupId}

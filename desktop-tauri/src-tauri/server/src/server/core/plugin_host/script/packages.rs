@@ -255,14 +255,8 @@ fn validate_manifest(
     if expected.is_some_and(|(wanted_name, wanted_version)| name != wanted_name || version != wanted_version) {
         return Err("脚本插件清单与请求的版本信息不一致".into());
     }
-    let valid_entry = super::dependencies::entries(&package).into_iter().any(|entry| {
-        let entry = entry.strip_prefix("./").unwrap_or(&entry);
-        !entry.contains([':', '\\'])
-            && Path::new(entry).components().all(|part| matches!(part, Component::Normal(_)))
-            && directory.join(entry).is_file()
-    });
-    if !valid_entry {
-        return Err("脚本插件缺少有效的 OpenCode v1 入口".into());
+    if !super::dependencies::has_valid_entry(directory, &package) {
+        return Err("脚本插件缺少有效的 OpenCode（v1 / v2）或 Pi 扩展入口".into());
     }
     Ok((name.to_string(), version.to_string()))
 }

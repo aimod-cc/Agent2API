@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -7,15 +8,44 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+use super::bun_config::{
+    self, BunMode, BunSettings, EffectiveSource, ENV_VAR, MIN_EXTERNAL_VERSION_TEXT,
+};
 use super::super::process::{self, ExitReport};
 
 pub const VERSION: &str = "1.4.2";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const OUTPUT_BYTES: usize = 8192;
+const EXTERNAL_PROBE_PREFIX: &str = "agent2api-bun:";
+const EXTERNAL_PROBE_SCRIPT: &str = "console.log('agent2api-bun:' + Bun.version)";
 
 fn last_error() -> &'static Mutex<Option<String>> {
     static ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     ERROR.get_or_init(|| Mutex::new(None))
+}
+
+fn detected_versions() -> &'static Mutex<HashMap<PathBuf, String>> {
+    static VERSIONS: OnceLock<Mutex<HashMap<PathBuf, String>>> = OnceLock::new();
+    VERSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn remember_version(path: &Path, version: &str) {
+    if let Ok(mut cache) = detected_versions().lock() {
+        cache.insert(path.to_path_buf(), version.to_string());
+    }
+}
+
+fn cached_version(path: &Path) -> Option<String> {
+    detected_versions()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(path).cloned())
+}
+
+fn clear_last_error() {
+    if let Ok(mut saved) = last_error().lock() {
+        *saved = None;
+    }
 }
 
 fn asset() -> Result<(&'static str, &'static str), String> {
@@ -64,29 +94,94 @@ fn asset() -> Result<(&'static str, &'static str), String> {
 }
 
 fn executable() -> &'static str {
-    if cfg!(windows) {
-        "bun.exe"
-    } else {
-        "bun"
-    }
+    bun_config::executable_name()
 }
-fn installed() -> Result<PathBuf, String> {
-    Ok(crate::server::config::config_dir()
+
+fn managed_root() -> PathBuf {
+    crate::server::config::config_dir()
         .join("runtimes")
         .join("bun")
+}
+
+fn installed() -> Result<PathBuf, String> {
+    Ok(managed_root()
         .join(VERSION)
         .join(asset()?.0)
         .join(executable()))
 }
 
-pub fn snapshot() -> Value {
-    match installed() {
-        Ok(path) => {
-            let error = last_error().lock().ok().and_then(|saved| saved.clone());
-            json!({ "version": VERSION, "installed": path.is_file(), "path": path, "downloaded": true, "error": error })
-        }
-        Err(error) => json!({ "version": VERSION, "installed": false, "error": error }),
+fn same_executable(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => left == right,
     }
+}
+
+fn resolve_effective(
+    settings: &BunSettings,
+    env_path: Option<PathBuf>,
+    system_path: Option<PathBuf>,
+) -> (EffectiveSource, Option<PathBuf>) {
+    if let Some(path) = env_path {
+        return (EffectiveSource::Env, Some(path));
+    }
+    match settings.mode {
+        BunMode::Managed => (EffectiveSource::Managed, installed().ok()),
+        BunMode::System => (EffectiveSource::System, system_path),
+        BunMode::Custom => {
+            let path = (!settings.custom_path.is_empty()).then(|| PathBuf::from(&settings.custom_path));
+            (EffectiveSource::Custom, path)
+        }
+    }
+}
+
+pub fn snapshot() -> Value {
+    let settings = bun_config::load_settings();
+    let env_path = bun_config::env_override_path();
+    let managed_dir = managed_root();
+    let system_path = bun_config::detect_system_bun(&managed_dir);
+    let managed_path_res = installed();
+    let managed_installed = managed_path_res.as_ref().is_ok_and(|path| path.is_file());
+    let (source, effective_path) = resolve_effective(&settings, env_path.clone(), system_path.clone());
+    let effective_exists = effective_path.as_ref().is_some_and(|path| path.is_file());
+    let version = match source {
+        EffectiveSource::Managed => VERSION.to_string(),
+        _ => effective_path
+            .as_deref()
+            .and_then(cached_version)
+            .unwrap_or_default(),
+    };
+    let active_host = super::runtime::host();
+    let active_path = active_host
+        .as_ref()
+        .map(|host| host.options.exe.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let active_running = active_host.as_ref().is_some_and(|host| host.ready());
+    let error = match (&source, &managed_path_res) {
+        (EffectiveSource::Managed, Err(err)) => Some(err.clone()),
+        _ => last_error().lock().ok().and_then(|saved| saved.clone()),
+    };
+
+    json!({
+        "version": if version.is_empty() { VERSION } else { version.as_str() },
+        "detectedVersion": version,
+        "minVersion": MIN_EXTERNAL_VERSION_TEXT,
+        "managedVersion": VERSION,
+        "mode": settings.mode.as_str(),
+        "customPath": settings.custom_path,
+        "effectiveSource": source.as_str(),
+        "envVar": ENV_VAR,
+        "envPath": env_path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+        "detectedSystemPath": system_path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+        "installed": effective_exists,
+        "managedInstalled": managed_installed,
+        "managedPath": managed_path_res.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+        "path": effective_path.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+        "downloaded": matches!(source, EffectiveSource::Managed),
+        "activePath": active_path,
+        "activeRunning": active_running,
+        "error": error,
+    })
 }
 
 pub async fn ensure() -> Result<PathBuf, String> {
@@ -95,9 +190,37 @@ pub async fn ensure() -> Result<PathBuf, String> {
         .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await;
+    let settings = bun_config::load_settings();
+    if let Some(env_path) = bun_config::env_override_path() {
+        let verified = bun_config::validate_custom_path_syntax(
+            &env_path.to_string_lossy(),
+            &format!("环境变量 {ENV_VAR} 指定的 Bun"),
+        )?;
+        validate_external(&verified, EffectiveSource::Env).await?;
+        return Ok(verified);
+    }
+    match settings.mode {
+        BunMode::Custom => {
+            let verified = bun_config::validate_custom_path_syntax(&settings.custom_path, "自定义 Bun")?;
+            validate_external(&verified, EffectiveSource::Custom).await?;
+            return Ok(verified);
+        }
+        BunMode::System => {
+            let Some(system_path) = bun_config::detect_system_bun(&managed_root()) else {
+                let message = "未在系统 PATH 或常见安装目录中找到本机 Bun；请先安装 Bun、改用手动指定路径，或切回软件托管版。".to_string();
+                if let Ok(mut saved) = last_error().lock() {
+                    *saved = Some(message.clone());
+                }
+                return Err(message);
+            };
+            validate_external(&system_path, EffectiveSource::System).await?;
+            return Ok(system_path);
+        }
+        BunMode::Managed => {}
+    }
     let path = installed()?;
     if path.is_file() {
-        validate(&path).await?;
+        validate_managed(&path).await?;
         return Ok(path);
     }
     let (target, checksum) = asset()?;
@@ -109,33 +232,169 @@ pub async fn ensure() -> Result<PathBuf, String> {
     tokio::task::spawn_blocking(move || extract(&bytes, target, &destination))
         .await
         .map_err(|error| format!("安装 Bun 任务中断：{error}"))??;
-    validate(&path).await?;
+    validate_managed(&path).await?;
     Ok(path)
 }
 
-async fn validate(path: &Path) -> Result<(), String> {
-    let result = probe(path).await;
+pub async fn test_candidate(payload: Value) -> Result<Value, String> {
+    let settings = bun_config::parse_settings_input(&payload)?;
+    match settings.mode {
+        BunMode::Custom => {
+            let path = bun_config::validate_custom_path_syntax(&settings.custom_path, "自定义 Bun")?;
+            let version = probe_external(&path, EffectiveSource::Custom).await?;
+            remember_version(&path, &version);
+            Ok(json!({
+                "ok": true,
+                "mode": "custom",
+                "installed": true,
+                "path": path.to_string_lossy(),
+                "version": version,
+            }))
+        }
+        BunMode::System => {
+            let Some(path) = bun_config::detect_system_bun(&managed_root()) else {
+                return Err("未在系统 PATH 或常见安装目录中找到本机 Bun，请确认已安装或改用手动指定路径。".into());
+            };
+            let version = probe_external(&path, EffectiveSource::System).await?;
+            remember_version(&path, &version);
+            Ok(json!({
+                "ok": true,
+                "mode": "system",
+                "installed": true,
+                "path": path.to_string_lossy(),
+                "version": version,
+            }))
+        }
+        BunMode::Managed => {
+            let path = installed()?;
+            if path.is_file() {
+                let version = probe_managed(&path).await?;
+                Ok(json!({
+                    "ok": true,
+                    "mode": "managed",
+                    "installed": true,
+                    "path": path.to_string_lossy(),
+                    "version": version,
+                }))
+            } else {
+                Ok(json!({
+                    "ok": true,
+                    "mode": "managed",
+                    "installed": false,
+                    "path": path.to_string_lossy(),
+                    "version": VERSION,
+                    "message": format!("托管版 Bun {VERSION} 尚未下载，将在安装或启用脚本插件时按需自动下载并校验。"),
+                }))
+            }
+        }
+    }
+}
+
+pub async fn configure_runtime(payload: Value) -> Result<Value, String> {
+    let next = bun_config::parse_settings_input(&payload)?;
+    if super::operations::operation()["active"] == true {
+        return Err("已有脚本插件任务正在执行，请等待完成后再修改 Bun 运行环境".into());
+    }
+    let resolved_path: Option<PathBuf> = match next.mode {
+        BunMode::Custom => {
+            let path = bun_config::validate_custom_path_syntax(&next.custom_path, "自定义 Bun")?;
+            let version = probe_external(&path, EffectiveSource::Custom).await?;
+            remember_version(&path, &version);
+            Some(path)
+        }
+        BunMode::System => {
+            let Some(path) = bun_config::detect_system_bun(&managed_root()) else {
+                return Err("未在系统 PATH 或常见安装目录中找到本机 Bun，无法切换为系统已安装模式。".into());
+            };
+            let version = probe_external(&path, EffectiveSource::System).await?;
+            remember_version(&path, &version);
+            Some(path)
+        }
+        BunMode::Managed => {
+            let path = installed()?;
+            if path.is_file() {
+                probe_managed(&path).await?;
+            }
+            Some(path)
+        }
+    };
+
+    let saved = bun_config::save_settings(&next)?;
+    clear_last_error();
+
+    let overridden_by_env = bun_config::env_override_path().is_some();
+    let registry = super::storage::read().unwrap_or_default();
+    let has_enabled = registry.packages.iter().any(|package| package.enabled);
+    let needs_reload = if overridden_by_env || !has_enabled {
+        false
+    } else {
+        match (super::runtime::host(), resolved_path.as_deref()) {
+            (Some(host), Some(target)) => !same_executable(&host.options.exe, target) || !host.ready(),
+            (None, _) => true,
+            _ => false,
+        }
+    };
+
+    if needs_reload {
+        let operation = super::operations::reload_runtime()?;
+        return Ok(json!({
+            "saved": saved,
+            "reloaded": true,
+            "overriddenByEnv": false,
+            "operation": operation,
+            "runtime": snapshot(),
+        }));
+    }
+
+    Ok(json!({
+        "saved": saved,
+        "reloaded": false,
+        "overriddenByEnv": overridden_by_env,
+        "runtime": snapshot(),
+    }))
+}
+
+async fn validate_managed(path: &Path) -> Result<String, String> {
+    let result = probe_managed(path).await;
+    record_validation_result(EffectiveSource::Managed, &result);
+    result
+}
+
+async fn validate_external(path: &Path, source: EffectiveSource) -> Result<String, String> {
+    let result = probe_external(path, source).await;
+    if let Ok(version) = &result {
+        remember_version(path, version);
+    }
+    record_validation_result(source, &result);
+    result
+}
+
+fn record_validation_result(source: EffectiveSource, result: &Result<String, String>) {
     if let Ok(mut saved) = last_error().lock() {
         *saved = result.as_ref().err().cloned();
     }
-    if let Err(error) = &result {
+    if let Err(error) = result {
         process::event(
             "error",
             error,
             json!({
                 "source": "plugin", "component": "bun", "action": "runtime_check",
+                "runtimeSource": source.as_str(),
                 "version": VERSION, "platform": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
                 "detail": error,
             }),
         );
     }
-    result
 }
 
-async fn probe(path: &Path) -> Result<(), String> {
+async fn run_probe_command(
+    path: &Path,
+    args: &[&str],
+    source: EffectiveSource,
+) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), String> {
     let mut command = tokio::process::Command::new(path);
     command
-        .arg("--version")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -145,10 +404,13 @@ async fn probe(path: &Path) -> Result<(), String> {
         .env("DO_NOT_TRACK", "1");
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
+    let check_cmd = args.join(" ");
     let mut child = command.spawn().map_err(|error| {
         diagnostic(
             "Bun 运行时未能启动",
             path,
+            &check_cmd,
+            source,
             &format!("系统错误：{error}"),
             spawn_hint(&error, path),
             &[],
@@ -173,6 +435,8 @@ async fn probe(path: &Path) -> Result<(), String> {
             Err(diagnostic(
                 "Bun 启动检查超时（15 秒）",
                 path,
+                &check_cmd,
+                source,
                 &report.description(),
                 "检查未按时完成；请结合下面的输出排查运行环境，不能据此判断为下载失败。",
                 &stdout,
@@ -184,40 +448,104 @@ async fn probe(path: &Path) -> Result<(), String> {
             Err(diagnostic(
                 "Bun 启动检查未完成",
                 path,
+                &check_cmd,
+                source,
                 &format!("{error}；{}", report.description()),
                 "读取运行时输出或等待进程退出时发生错误。",
                 &stdout,
                 &stderr,
             ))
         }
-        Ok(Ok((status, (), ()))) => {
-            let report = ExitReport {
-                status: Some(status),
-                ..ExitReport::default()
-            };
-            if !status.success() {
-                return Err(diagnostic(
-                    "Bun 运行时启动后异常退出",
-                    path,
-                    &report.description(),
-                    exit_hint(status, &stderr),
-                    &stdout,
-                    &stderr,
-                ));
-            }
-            if stdout.len() > OUTPUT_BYTES || String::from_utf8_lossy(&stdout).trim() != VERSION {
-                return Err(diagnostic(
-                    "Bun 版本检查未通过",
-                    path,
-                    &report.description(),
-                    "进程正常退出，但版本输出与预期不一致；请检查运行时文件是否被替换。",
-                    &stdout,
-                    &stderr,
-                ));
-            }
-            Ok(())
-        }
+        Ok(Ok((status, (), ()))) => Ok((stdout, stderr, status)),
     }
+}
+
+async fn probe_managed(path: &Path) -> Result<String, String> {
+    let args = ["--version"];
+    let (stdout, stderr, status) = run_probe_command(path, &args, EffectiveSource::Managed).await?;
+    let report = ExitReport {
+        status: Some(status),
+        ..ExitReport::default()
+    };
+    if !status.success() {
+        return Err(diagnostic(
+            "Bun 运行时启动后异常退出",
+            path,
+            "--version",
+            EffectiveSource::Managed,
+            &report.description(),
+            exit_hint(status, &stderr),
+            &stdout,
+            &stderr,
+        ));
+    }
+    if stdout.len() > OUTPUT_BYTES || String::from_utf8_lossy(&stdout).trim() != VERSION {
+        return Err(diagnostic(
+            "Bun 版本检查未通过",
+            path,
+            "--version",
+            EffectiveSource::Managed,
+            &report.description(),
+            "进程正常退出，但版本输出与预期不一致；请检查运行时文件是否被替换。",
+            &stdout,
+            &stderr,
+        ));
+    }
+    Ok(VERSION.to_string())
+}
+
+async fn probe_external(path: &Path, source: EffectiveSource) -> Result<String, String> {
+    let args = ["--no-env-file", "-e", EXTERNAL_PROBE_SCRIPT];
+    let (stdout, stderr, status) = run_probe_command(path, &args, source).await?;
+    let report = ExitReport {
+        status: Some(status),
+        ..ExitReport::default()
+    };
+    if !status.success() {
+        return Err(diagnostic(
+            "本机 Bun 运行时启动失败",
+            path,
+            "--no-env-file -e <version-check>",
+            source,
+            &report.description(),
+            exit_hint(status, &stderr),
+            &stdout,
+            &stderr,
+        ));
+    }
+    let text = String::from_utf8_lossy(&stdout);
+    let found = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(EXTERNAL_PROBE_PREFIX))
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let Some(version) = found else {
+        return Err(diagnostic(
+            "所选程序不是有效的 Bun 运行时",
+            path,
+            "--no-env-file -e <version-check>",
+            source,
+            &report.description(),
+            "进程已退出，但未输出有效的 Bun 版本标识；请确认路径指向真实的 bun 可执行文件而非 Node、脚本或其他程序。",
+            &stdout,
+            &stderr,
+        ));
+    };
+    if !bun_config::meets_min_external_version(version) {
+        return Err(diagnostic(
+            &format!("本机 Bun 版本过低（当前 {version}）"),
+            path,
+            "--no-env-file -e <version-check>",
+            source,
+            &report.description(),
+            &format!(
+                "需要 Bun {MIN_EXTERNAL_VERSION_TEXT} 及以上版本；请升级本机 Bun，或改回「软件托管」由程序自动下载。"
+            ),
+            &stdout,
+            &stderr,
+        ));
+    }
+    Ok(version.to_string())
 }
 
 async fn capture<R: AsyncRead + Unpin>(pipe: Option<R>, output: &mut Vec<u8>) -> io::Result<()> {
@@ -237,21 +565,29 @@ async fn capture<R: AsyncRead + Unpin>(pipe: Option<R>, output: &mut Vec<u8>) ->
 fn diagnostic(
     title: &str,
     path: &Path,
+    check_args: &str,
+    source: EffectiveSource,
     status: &str,
     hint: &str,
     stdout: &[u8],
     stderr: &[u8],
 ) -> String {
     let target = asset().map(|(target, _)| target).unwrap_or("未知");
+    let source_desc = match source {
+        EffectiveSource::Managed => format!("软件托管（预期 Bun {VERSION}，目标包：{target}）"),
+        EffectiveSource::Env => format!("环境变量 {ENV_VAR}（要求 ≥ {MIN_EXTERNAL_VERSION_TEXT}）"),
+        EffectiveSource::System => format!("系统已安装 Bun（要求 ≥ {MIN_EXTERNAL_VERSION_TEXT}）"),
+        EffectiveSource::Custom => format!("手动指定路径（要求 ≥ {MIN_EXTERNAL_VERSION_TEXT}）"),
+    };
     let mut lines = vec![
         title.to_string(),
         format!(
-            "运行环境：{} / {}；预期 Bun {VERSION}；下载版本：{target}",
+            "运行环境：{} / {}；来源：{source_desc}",
             std::env::consts::OS,
             std::env::consts::ARCH
         ),
         format!(
-            "检查命令：{} --version",
+            "检查命令：{} {check_args}",
             process::redact(&path.to_string_lossy())
         ),
         format!("退出详情：{}", process::redact(status)),

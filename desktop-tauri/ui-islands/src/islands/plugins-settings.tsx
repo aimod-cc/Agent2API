@@ -6,18 +6,20 @@ import {
 } from '@ui'
 import { UpdateNetworkSettings } from './update-network-settings'
 import { PluginSourcesPane } from './plugins-sources-pane'
+import { PluginBunRuntimePane } from './plugins-bun-runtime-pane'
 import { api, toast } from './plugins-shared'
 import type { PluginSettings } from './plugins-types'
 import { RuntimeCapacityPanel } from '../../../ui-shared/runtime-capacity-panel'
 import { t } from '../i18n'
 
-export type PluginSettingsPaneId = 'capacity' | 'check' | 'channel' | 'automatic' | 'sources' | 'network'
+export type PluginSettingsPaneId = 'capacity' | 'bun' | 'check' | 'channel' | 'automatic' | 'sources' | 'network'
 
-export function PluginSettingsDialog({ open, initialPane = 'check', onClose, onChanged, onInstallGithub }: {
+export function PluginSettingsDialog({ open, initialPane = 'check', onClose, onChanged, onRuntimeChanged, onInstallGithub }: {
   open: boolean
   initialPane?: PluginSettingsPaneId
   onClose: () => void
   onChanged: () => Promise<void>
+  onRuntimeChanged?: () => Promise<void>
   onInstallGithub?: () => void
 }) {
   const [settings, setSettings] = React.useState<PluginSettings | null>(null)
@@ -26,8 +28,8 @@ export function PluginSettingsDialog({ open, initialPane = 'check', onClose, onC
   const [pane, setPane] = React.useState<PluginSettingsPaneId>(initialPane)
   const contentRef = React.useRef<HTMLDivElement>(null)
   const panes: Array<[PluginSettingsPaneId, string]> = [
-    ['capacity', t('运行容量')], ['check', t('检查计划')], ['channel', t('更新通道')], ['automatic', t('自动更新插件')],
-    ['sources', t('插件源')], ['network', t('出网代理')],
+    ['capacity', t('运行容量')], ['bun', t('Bun 运行环境')], ['check', t('检查计划')], ['channel', t('更新通道')],
+    ['automatic', t('自动更新插件')], ['sources', t('插件源')], ['network', t('出网代理')],
   ]
   const modes = [
     { value: 'follow', label: t('跟随软件') },
@@ -98,6 +100,7 @@ export function PluginSettingsDialog({ open, initialPane = 'check', onClose, onC
               <div className='settings-dlg-pane-head'><h3>{t('运行容量')}</h3></div>
               <RuntimeCapacityPanel api={api} t={t} />
             </div> : null}
+            {open && pane === 'bun' ? <PluginBunRuntimePane onChanged={onRuntimeChanged || onChanged} /> : null}
             {pane === 'check' ? <div>
               <div className='settings-dlg-pane-head'>
                 <h3>{t('检查计划')}</h3>

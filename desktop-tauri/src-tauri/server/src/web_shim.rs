@@ -1270,7 +1270,13 @@ pub fn shim_js() -> &'static str {
             }
           } catch (e) { /* 显示安全链接兜底 */ }
           flow.browserOpened = opened;
-          if (!opened) showLinkFallback(authUrl);
+          if (!opened) {
+            if (dynamic) {
+              flow.hint = managedLoginText('浏览器拦截了新标签页，请复制上方链接手动打开');
+            } else {
+              showLinkFallback(authUrl);
+            }
+          }
         }
       } else if (popup && !popup.closed) {
         popup.close();
@@ -1278,7 +1284,9 @@ pub fn shim_js() -> &'static str {
       }
       emitLogin();
       var waiting = pollWait(flow);
-      if (!flow.manualCallback) return await waiting;
+      // 动态登录表单在网页端与桌面端统一展示页面内嵌的回调输入区，
+      // 不再在 10 秒后弹出独立的旧版黑色遮罩层；仅保留给未走动态表单的旧入口。
+      if (flow.dynamic || !flow.manualCallback) return await waiting;
       // 一个 /wait Promise 与安全粘贴 dialog 竞速，accepted 后仍等待同一个终态。
       var outcome = await Promise.race([
         waiting.then(function (session) { return { session: session }; },

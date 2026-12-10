@@ -3,7 +3,7 @@ import {
   Badge, Button, Card, Dialog, DialogBody, DialogContent, DialogDescription,
   DialogFooter, DialogHeader, DialogTitle, Empty, EmptyDescription, EmptyTitle, Input, Label, SegmentedControl, Switch,
 } from '@ui'
-import type { ScriptOperation, ScriptPackage, ScriptPluginsState, ScriptRecommendation } from './plugins'
+import { formatBunRuntimeBadge, type ScriptOperation, type ScriptPackage, type ScriptPluginsState, type ScriptRecommendation } from './plugins'
 import { matchesPluginStatus, matchesScriptPublisher, scriptPublisher, type PluginStatusFilter, type ScriptPublisherFilter } from './plugins-filters'
 import { ScriptOperationCard, ScriptOperationProgress, scriptOperationMatches } from './plugins-script-progress'
 import { PLUGIN_GRID_CLASS, PluginInstallButton, PluginSectionHeading, PluginSettingsButton, PluginStoreCard, type PluginTranslate } from './plugins-store'
@@ -314,9 +314,9 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
           <p className='m-0 text-xs leading-relaxed text-muted-foreground'>{t('也可输入 file: 加网关电脑上的插件目录或 tgz 文件绝对路径；本地插件会复制安装，不修改源目录。')}</p>
           <p className='m-0 text-xs leading-relaxed text-muted-foreground'>{t('npm 未发布的包会尝试 Magpie 社区分发源；不会绕过完整性校验或执行安装脚本。')}</p>
           <div className='space-y-2 text-xs leading-relaxed text-muted-foreground'>
-            <Badge variant='outline'>Bun {state.runtime.version} · {state.runtime.installed ? t('已下载') : t('按需下载')}</Badge>
-            <p className='m-0'>{t('运行时不内置于安装包，首次安装脚本插件时自动下载并校验。')}</p>
-            <p className='m-0'>{t('兼容 OpenCode v1 / Magpie 提供商插件及其运行依赖；不加载界面、独立工具或 Pi 扩展。')}</p>
+            <Badge variant='outline'>{formatBunRuntimeBadge(state.runtime, t)}</Badge>
+            <p className='m-0'>{t('默认由软件按需下载并校验 Bun 运行时，也可在「插件设置 → Bun 运行环境」中改用本机已安装的 Bun。')}</p>
+            <p className='m-0'>{t('兼容 OpenCode（v1 / v2）、Pi 扩展包与 Magpie 提供商插件及其运行依赖；不加载插件界面或独立工具。')}</p>
             <p className='m-0'>{t('支持自动授权、设备码、手动授权码和插件声明的凭据表单；本机读取作用于网关电脑。')}</p>
           </div>
           {error ? <p role='alert' className='m-0 text-xs text-destructive'>{error}</p> : null}

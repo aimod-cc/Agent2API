@@ -154,6 +154,7 @@ Both the administrator and the gateway key can be preset with environment variab
 | `AGENT2API_ALLOW_NO_KEY` | Set to `1` to turn fail-closed off (private networks only) |
 | `AGENT2API_LOG_FILE` | Log file path, default `{data directory}/logs/server.log` |
 | `AGENT2API_VERBOSE` | Set to `1` for debug logging |
+| `AGENT2API_BUN_PATH` | Absolute path to a local Bun executable (1.2.0+) for third-party script plugins; takes precedence over UI settings |
 
 On Linux put them in `/etc/agent2api/agent2api.env`; on Windows edit the service registry key `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment` (`install-service.ps1` writes the basic settings and preserves existing configuration on reruns, changing only settings explicitly supplied as parameters).
 

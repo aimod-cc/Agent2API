@@ -162,6 +162,7 @@ http://<服务器IP>:3065/
 | `AGENT2API_ALLOW_NO_KEY` | 置 `1` 关闭 fail-closed（仅纯内网） |
 | `AGENT2API_LOG_FILE` | 日志文件路径，默认 `{数据目录}/logs/server.log` |
 | `AGENT2API_VERBOSE` | 置 `1` 打开 debug 日志 |
+| `AGENT2API_BUN_PATH` | 指定本机 Bun 可执行文件绝对路径（需 1.2.0+），用于运行第三方兼容脚本插件，优先级高于界面配置 |
 
 Linux 写在 `/etc/agent2api/agent2api.env`；Windows 改服务注册表的
 `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment`（`install-service.ps1`

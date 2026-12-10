@@ -682,6 +682,7 @@ pub fn run() {
             commands::pick_folder,
             commands::pick_agent_config_file,
             desktop_client::pick_desktop_client,
+            desktop_client::pick_bun_executable,
             commands::get_app_settings,
             graphics::get_graphics_settings,
             graphics::save_graphics_settings,

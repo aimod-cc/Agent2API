@@ -81,6 +81,32 @@ pub async fn script_settings(body: Bytes) -> Response {
     }
 }
 
+pub async fn script_runtime() -> Response {
+    ok_json(plugin_host::script::runtime_snapshot())
+}
+
+pub async fn test_script_runtime(body: Bytes) -> Response {
+    let payload = match parse_body(&body) {
+        Ok(payload) => payload,
+        Err(error) => return management_error(400, error.message),
+    };
+    match plugin_host::script::test_runtime(payload).await {
+        Ok(value) => ok_json(value),
+        Err(error) => management_error(400, error),
+    }
+}
+
+pub async fn save_script_runtime(body: Bytes) -> Response {
+    let payload = match parse_body(&body) {
+        Ok(payload) => payload,
+        Err(error) => return management_error(400, error.message),
+    };
+    match plugin_host::script::configure_runtime(payload).await {
+        Ok(value) => ok_json(value),
+        Err(error) => management_error(400, error),
+    }
+}
+
 pub async fn change_script(body: Bytes) -> Response {
     let payload = match parse_body(&body) {
         Ok(payload) => payload,

@@ -6,7 +6,9 @@ import { modelRecords, normalizeModels } from "./model-records.mjs"
 import { send } from "./wire.mjs"
 import { executionMetadata } from "./local-provider.mjs"
 import { pluginEnvironment, packageSettings } from "./environment.mjs"
-import { readManifest, importProvider, bounded } from "./entries.mjs"
+import { readManifest, importOpenCode, bounded } from "./entries.mjs"
+import { ensureOpenCodeV2Resolver, loadOpenCodeV2 } from "./opencode-v2.mjs"
+import { isPiPackage, loadPiPackage } from "./pi-adapter.mjs"
 import { allocateProvider } from "./identity.mjs"
 import { catalogProvider, loadCatalog, sdkDefault } from "./catalog.mjs"
 import { scope, cleanup } from "./fetch.mjs"
@@ -50,13 +52,36 @@ export async function load(entries, options = {}) {
           project: { id: "agent2api", worktree: directory, vcs: undefined, time: { created: Date.now() } },
           experimental_workspace: { register() {} }, serverUrl: new URL(options.serverURL || "http://127.0.0.1:4096"),
           $: Bun.$, magpie: record.environment }
-        for (const candidate of await importProvider(root, manifest)) {
-          const hooks = await candidate(input, entry.options ?? {})
+        if (isPiPackage(root, manifest)) {
+          const piHooks = await loadPiPackage({
+            root, manifest, dataDir: options.dataDir, piRuntimeDir: options.piRuntimeDir,
+            configuration, packageId: entry.id,
+          })
           controller.signal.throwIfAborted()
-          if (!hooks || typeof hooks !== "object") continue
-          if (typeof hooks.config === "function") await hooks.config(configuration)
-          if (typeof hooks["chat.headers"] === "function") headerHooks.push(hooks)
-          if (typeof hooks.auth?.provider === "string") loaded.push(hooks)
+          for (const hooks of piHooks) {
+            if (typeof hooks.auth?.provider === "string") loaded.push(hooks)
+          }
+        } else {
+          ensureOpenCodeV2Resolver()
+          const { v1, v2 } = await importOpenCode(root, manifest)
+          for (const candidate of v1) {
+            const hooks = await candidate(input, entry.options ?? {})
+            controller.signal.throwIfAborted()
+            if (!hooks || typeof hooks !== "object") continue
+            if (typeof hooks.config === "function") await hooks.config(configuration)
+            if (typeof hooks["chat.headers"] === "function") headerHooks.push(hooks)
+            if (typeof hooks.auth?.provider === "string") loaded.push(hooks)
+          }
+          if (!loaded.length && v2.length) {
+            const v2Hooks = await loadOpenCodeV2(v2, {
+              entry, directory, client: input.client, configuration, controller,
+            })
+            controller.signal.throwIfAborted()
+            for (const hooks of v2Hooks) {
+              if (typeof hooks["chat.headers"] === "function") headerHooks.push(hooks)
+              if (typeof hooks.auth?.provider === "string") loaded.push(hooks)
+            }
+          }
         }
         return { manifest, configuration, loaded, headerHooks }
       }), 20_000, "Provider plugin initialization")
@@ -96,7 +121,11 @@ export async function load(entries, options = {}) {
           models: {}, remote: false, refreshedAt: 0, catalogs: new Map(),
           configuredModels: configuration.provider[originalID]?.models,
           catalogRevision: JSON.stringify(record.providerOptions?.[id] ?? record.providerOptions?.[originalID] ?? {}) }
-        if (id !== originalID) provider.name += " · Magpie"
+        if (id !== originalID) {
+          const suffix = hooks.__agent2apiFormat === "pi" ? " · Pi"
+            : hooks.__agent2apiFormat === "opencode-v2" ? " · OpenCode" : " · Magpie"
+          provider.name += suffix
+        }
         provider.models = normalizeModels(provider, config.models)
         provider.seedModels = provider.models
         provider.records = modelRecords(provider.models)
@@ -105,7 +134,7 @@ export async function load(entries, options = {}) {
         const artwork = icon(hooks.auth.icon)
         if (artwork) record.providerIcons[id] = artwork
       }
-      if (!record.providers.length) throw new Error("No compatible OpenCode v1 auth provider was exported")
+      if (!record.providers.length) throw new Error("No compatible OpenCode (v1/v2) or Pi provider was exported")
     } catch (error) {
       for (const id of record.providers) { providers.delete(id); occupied.delete(id) }
       record.providers = []; record.items = []; record.aliases = {}; record.controller.abort()

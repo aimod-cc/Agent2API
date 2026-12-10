@@ -300,6 +300,25 @@ pub fn bind_alias(id: String, original: String, alias: String) -> Result<Value, 
     Ok(operation())
 }
 
+/// 切换 Bun 运行环境后，平滑重启已启用的脚本插件宿主以立即生效。
+pub(super) fn reload_runtime() -> Result<Value, String> {
+    let before = super::storage::read()?;
+    if !before.packages.iter().any(|package| package.enabled) {
+        return Ok(operation());
+    }
+    let after = before.clone();
+    begin("runtime", json!({}))?;
+    crate::spawn_task(async move {
+        let result = async {
+            let executable = super::bun::ensure().await?;
+            switch(before, after, executable, None).await
+        }
+        .await;
+        finished(result);
+    });
+    Ok(operation())
+}
+
 /// 云同步下载或整库恢复后对齐脚本插件身份映射；若已安装插件需要切换提供商标识，则平滑重载脚本宿主。
 pub async fn reconcile_after_restore(db: &crate::server::db::Db) -> Result<bool, String> {
     let _mutation = plugin_host::operations::mutation_guard().await;

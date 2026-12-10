@@ -4,7 +4,7 @@ import {
   Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Spinner, cn,
 } from '@ui'
-import type { PluginOperation, ScriptPluginsState, ThirdPartyConfirmResult, ThirdPartyPrepareResult } from './plugins'
+import { formatBunRuntimeBadge, type PluginOperation, type ScriptPluginsState, type ThirdPartyConfirmResult, type ThirdPartyPrepareResult } from './plugins'
 import type { PluginRequest } from './plugins-batch-runner'
 import { refreshPluginStartup } from './plugin-startup'
 import { ThirdPartyPermissionsBody } from './plugins-third-party-dialog'
@@ -66,7 +66,7 @@ export function detectRemoteHint(raw: string, t: PluginTranslate): { badge: stri
   if (isGithubInput(trimmed)) {
     return { badge: t('GitHub 仓库'), detail: t('自动优先检查 Release 沙箱包，未找到时可按兼容脚本安装') }
   }
-  return { badge: t('npm 包'), detail: t('将按 OpenCode / Magpie 兼容脚本插件拉取') }
+  return { badge: t('npm 包'), detail: t('将按 OpenCode / Pi / Magpie 兼容脚本插件拉取') }
 }
 
 export function usePluginRemoteInstall({
@@ -401,7 +401,7 @@ export function PluginRemoteInstallPanel({
           {scripts ? (
             <div className='pt-1'>
               <Badge variant='outline' shape='tag' className='font-normal'>
-                Bun {scripts.runtime.version} · {scripts.runtime.installed ? t('已下载') : t('首次按需下载')}
+                {formatBunRuntimeBadge(scripts.runtime, t)}
               </Badge>
             </div>
           ) : null}
@@ -412,7 +412,7 @@ export function PluginRemoteInstallPanel({
         </Alert>
 
         <div className='space-y-1.5 rounded-md border border-hairline bg-surface-2 px-3.5 py-2.5 leading-relaxed text-subtle'>
-          <p className='m-0 font-medium text-foreground'>{t('OpenCode / Magpie 脚本插件以兼容方式接入，不保证 100% 可用。')}</p>
+          <p className='m-0 font-medium text-foreground'>{t('OpenCode / Pi / Magpie 脚本插件以兼容方式接入，不保证 100% 可用。')}</p>
           <p className='m-0'>
             {scriptPreview.isGithub
               ? t('从 GitHub 下载固定提交，安装运行依赖，但不执行第三方构建与安装钩子脚本。')

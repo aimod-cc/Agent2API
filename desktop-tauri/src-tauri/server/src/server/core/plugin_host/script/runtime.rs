@@ -351,6 +351,7 @@ async fn prepare_inner(
     if enabled.is_empty() {
         return Ok((None, None, Vec::new(), HashMap::new(), HashMap::new()));
     }
+    super::dependencies::ensure_pi_for_enabled(&enabled, &executable).await?;
     let mut entries = Vec::new();
     let names = super::icons::names();
     for package in &enabled {
@@ -410,7 +411,13 @@ async fn prepare_inner(
         startup: Some(attempt.clone()),
         loopback_port: plugin_host::bootstrap::loopback_port(),
         script: true,
-        init_payload: json!({ "packages": entries, "reserved": reserved, "claimed": claimed, "catalogPath": catalog_path }),
+        init_payload: json!({
+            "packages": entries,
+            "reserved": reserved,
+            "claimed": claimed,
+            "catalogPath": catalog_path,
+            "piRuntimeDir": super::dependencies::pi_runtime_dir(),
+        }),
         ..HostOptions::new(executable)
     };
     let callbacks = Arc::new(StoreCallbacks::new(store.clone()));
