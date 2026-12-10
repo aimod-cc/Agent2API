@@ -404,7 +404,11 @@ pub fn is_reserved(key: &str) -> bool {
 /// `requests` 增加 `downstream_request_id` 与 `upstream_request_id` 两列：前者来自
 /// 客户端请求头（x-request-id / cf-ray），后者来自上游响应头；都保留来源头名，
 /// 空串表示旧行或没采到。请求日志的「请求 ID」列与详情用它们对账上游。
-pub const SCHEMA_VERSION: i64 = 47;
+/// ── 版本 48：报表 24 小时趋势覆盖索引补齐测速列 ──────────────
+/// 近 24 小时趋势新增「输出速度（tok/s）」折线，重建 `idx_requests_summary` 覆盖
+/// `is_stream` / `decode_tokens` / `decode_ms` / `decode_status` / `duration_ms` /
+/// `first_response_ms`，保持纯索引扫描、避免在共享连接锁内逐行回表。
+pub const SCHEMA_VERSION: i64 = 48;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1162,6 +1166,7 @@ fn apply_version(
         45 => v45_upgrade_local_direct_device_cols(conn),
         46 => v46_upgrade_request_ids(conn),
         47 => v47_upgrade_task_plugins_captcha(conn),
+        48 => conn.execute_batch(include_str!("schema_summary_speed_index.sql")),
         _ => Ok(()),
     }
 }

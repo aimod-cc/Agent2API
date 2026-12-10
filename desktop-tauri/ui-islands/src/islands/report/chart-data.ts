@@ -14,6 +14,8 @@ export type DailyTrendRow = {
 }
 export type CacheTrendRow = {
   hour: string; rate: number | null; totalTokens: number | null; hitTokens: number; inputTokens: number
+  tokensPerSec: number | null; speedDecodeTokens: number; speedDecodeMs: number; speedSamples: number
+  hasSpeedField: boolean
   used: boolean; models: ModelSlice[]; usage: StatsUsage
 }
 export type ModelLegendRow = { name: string; fill: string }
@@ -74,9 +76,20 @@ export function cacheTrendData(series: StatsHour[], colors: Map<string, string>)
     const hitTokens = amount(hour.hitTokens)
     const inputTokens = amount(hour.inputTokens)
     const used = inputTokens > 0
+    const rawSpeed = measured(hour.tokensPerSec)
+    const speedDecodeTokens = amount(hour.speedDecodeTokens)
+    const speedDecodeMs = amount(hour.speedDecodeMs)
+    const speedSamples = amount(hour.speedSamples)
+    const tokensPerSec = rawSpeed !== null && rawSpeed > 0
+      ? rawSpeed
+      : speedDecodeTokens > 0 && speedDecodeMs > 0
+        ? Math.round((speedDecodeTokens * 1000 / speedDecodeMs) * 10) / 10
+        : null
+    const hasSpeedField = hour.tokensPerSec !== undefined || hour.speedSamples !== undefined
     return {
       hour: String(hour.hour || ''), rate: used ? amount(hour.rate) : null,
-      totalTokens: used ? amount(hour.totalTokens) : null, hitTokens, inputTokens, used,
+      totalTokens: used ? amount(hour.totalTokens) : null, hitTokens, inputTokens,
+      tokensPerSec, speedDecodeTokens, speedDecodeMs, speedSamples, hasSpeedField, used,
       models: modelSlices(hour.models, colors),
       usage: {
         ...hour, promptTokens: inputTokens, cacheReadTokens: hitTokens,

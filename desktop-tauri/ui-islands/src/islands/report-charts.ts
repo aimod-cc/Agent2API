@@ -19,6 +19,7 @@ export type StatsDay = StatsUsage & {
 }
 export type StatsHour = StatsUsage & {
   hour?: string; rate?: number; hitTokens?: number; inputTokens?: number
+  tokensPerSec?: number | null; speedDecodeTokens?: number; speedDecodeMs?: number; speedSamples?: number
   models?: StatsSlice[]
 }
 /** 排行 / 环形图共用的一条：模型维度用 model 当身份，提供商与账号维度用 id */
@@ -155,6 +156,14 @@ export function axisText(value: number, max: number): string {
 /** 后端 rate 是比值而非百分数，且合法地可能超过 1。 */
 export function formatPercent(rate: unknown): string {
   return `${((Number(rate) || 0) * 100).toFixed(1)}%`
+}
+
+/** 流式输出速度（口径与请求日志 `request-speed.ts` 一致：≥ 100 取整，其余保留 1 位小数）。 */
+export function formatSpeedRate(rate: unknown): string {
+  const numeric = Number(rate)
+  if (!Number.isFinite(numeric) || numeric <= 0) return '—'
+  const text = numeric >= 100 ? String(Math.round(numeric)) : numeric.toFixed(1)
+  return `${text} tok/s`
 }
 
 export function round1(value: number): number {

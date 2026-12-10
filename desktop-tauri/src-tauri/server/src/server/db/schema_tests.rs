@@ -150,7 +150,15 @@ fn v39_summary_index_upgrade_covers_report_queries_and_preserves_results() {
             .query_row(&cache_sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
             .unwrap();
         assert_eq!(cache, expected_cache);
-        for query in [&sql, &cache_sql] {
+        let speed_summary_sql = format!(
+            "SELECT ts, model, upstream_model, total_tokens, cache_read_tokens, \
+             prompt_tokens, completion_tokens, \
+             (status >= 200 AND status < 300 AND error IS NULL), \
+             origin, is_stream, decode_tokens, decode_ms, decode_status, duration_ms, first_response_ms \
+             FROM requests WHERE ts >= 100 AND ts <= 900 \
+             AND is_test = 0 AND status <> 0{origin_clause}"
+        );
+        for query in [&sql, &speed_summary_sql, &cache_sql] {
             let plan: Vec<String> = conn
                 .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
                 .unwrap()

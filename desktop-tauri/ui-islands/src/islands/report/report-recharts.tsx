@@ -4,7 +4,7 @@ import {
   Bar, CartesianGrid, Cell, ComposedChart, LabelList, Line, LineChart, Pie, PieChart,
   ReferenceLine, ResponsiveContainer, Tooltip as RechartsTooltip, XAxis, YAxis,
 } from 'recharts'
-import { axisText, formatInt, formatPercent, formatTokens, formatUsagePercent, hourText, type DonutDatum, type DonutView, type StatsDay, type StatsHour } from '../report-charts'
+import { axisText, formatInt, formatPercent, formatSpeedRate, formatTokens, formatUsagePercent, hourText, type DonutDatum, type DonutView, type StatsDay, type StatsHour } from '../report-charts'
 import { t } from '../../i18n'
 import { cacheTrendData, chartAxis, dailyModelLegend, dailyTrendData, dateTick } from './chart-data'
 import { LINE_LABEL_GAP, renderDonutLabel, renderPointLabel } from './chart-labels'
@@ -15,7 +15,17 @@ import { CompactValue } from './compact-value'
 const tickStyle = { fill: 'var(--text-3)', fontSize: 11, fontFamily: 'var(--font-sans)' }
 const rateColor = 'var(--chart-cache-trend)'
 const tokenColor = 'var(--chart-tokens)'
+const speedColor = 'var(--chart-speed)'
 const gridColor = 'var(--hairline)'
+
+export type CacheTrendVisibility = { rate: boolean; tokens: boolean; speed: boolean }
+const DEFAULT_CACHE_VISIBILITY: CacheTrendVisibility = { rate: true, tokens: true, speed: true }
+
+function formatSpeedTick(value: number, max: number): string {
+  if (value === 0) return '0'
+  const numberText = max < 4 ? String(Number(value.toFixed(1))) : String(Math.round(value))
+  return `${numberText} tok/s`
+}
 
 export function UsageDonut({ view, ariaLabel, itemLabel }: { view: DonutView; ariaLabel: string; itemLabel?: string }) {
   const container = React.useRef<HTMLDivElement>(null)
@@ -65,51 +75,102 @@ export function UsageDonut({ view, ariaLabel, itemLabel }: { view: DonutView; ar
   </div>
 }
 
-export function CacheTrendChart({ series, colors }: { series: StatsHour[]; colors: Map<string, string> }) {
+export function CacheTrendChart({ series, colors, visible = DEFAULT_CACHE_VISIBILITY }: {
+  series: StatsHour[]; colors: Map<string, string>; visible?: CacheTrendVisibility
+}) {
   const { ref: container, width } = useWidth()
   const rows = React.useMemo(() => cacheTrendData(series, colors), [series, colors])
   const rateAxis = chartAxis(rows.reduce((peak, row) => Math.max(peak, row.rate ?? 0), 0), 1)
   const tokenAxis = chartAxis(rows.reduce((peak, row) => Math.max(peak, row.totalTokens ?? 0), 0))
-  // 两条折线共用抽稀步长：绘图区宽度扣掉左右纵轴的刻度带，再按每 46px 一个标签定步长。
-  // 停用的小时（used=false）不画点，但它们占着横轴的时间格，所以按整段小时数算间距。
-  const labels = React.useMemo(() => {
+  const speedPeak = rows.reduce((peak, row) => Math.max(peak, row.tokensPerSec ?? 0), 0)
+  const hasSpeedData = speedPeak > 0
+  const speedAxis = chartAxis(speedPeak)
+
+  const showRate = visible.rate
+  const showTokens = visible.tokens
+  const showSpeedLine = visible.speed && hasSpeedData
+  const showSpeedAxis = visible.speed && (hasSpeedData || (!showRate && !showTokens))
+  const axisWidth = (showRate ? 52 : 0) + (showTokens ? 68 : 0) + (showSpeedAxis ? 72 : 0) + 12
+
+  // 三条折线共用抽稀步长：绘图区宽度扣掉当前显示的纵轴刻度带，再按每 46px 一个标签定步长。
+  // 当速度线与命中率 / Token 同屏显示时，速度标签按半步长错峰摆放，减少同列数字重叠。
+  const { labels, speedLabels } = React.useMemo(() => {
     const used = rows.flatMap((row, index) => (row.used ? [index] : []))
-    const plot = Math.max(width - 130, 120)
+    const speedUsed = rows.flatMap((row, index) => (row.tokensPerSec !== null ? [index] : []))
+    const plot = Math.max(width - axisWidth, 120)
+    const stride = Math.max(1, Math.ceil(((rows.length - 1) * LINE_LABEL_GAP) / plot))
+    const speedStride = Math.max(stride, Math.ceil(((rows.length - 1) * (LINE_LABEL_GAP + 14)) / plot))
+    const stagger = (showRate || showTokens) && speedStride >= 2 ? Math.floor(speedStride / 2) : 0
     return {
-      first: used[0] ?? -1,
-      last: used[used.length - 1] ?? -1,
-      stride: Math.max(1, Math.ceil(((rows.length - 1) * LINE_LABEL_GAP) / plot)),
+      labels: {
+        first: used[0] ?? -1,
+        last: used[used.length - 1] ?? -1,
+        stride,
+      },
+      speedLabels: {
+        first: speedUsed[0] ?? -1,
+        last: speedUsed[speedUsed.length - 1] ?? -1,
+        stride: speedStride,
+        offset: stagger,
+      },
     }
-  }, [rows, width])
-  if (!rows.some(row => row.used)) return <div className='report-chart-empty'><Empty>{t('暂无缓存趋势数据')}</Empty></div>
+  }, [rows, width, axisWidth, showRate, showTokens])
+
+  if (!rows.some(row => row.used || row.tokensPerSec !== null)) {
+    return <div className='report-chart-empty'><Empty>{t('暂无缓存趋势数据')}</Empty></div>
+  }
   return <div className='report-chart-area' ref={container}>
     <ResponsiveContainer width='100%' height='100%' minWidth={0}>
-      <LineChart data={rows} margin={{ top: 28, right: 0, left: 0, bottom: 0 }} aria-label={t('近 24 小时缓存命中率与总 Token 趋势')}>
+      <LineChart data={rows} margin={{ top: 28, right: 0, left: 0, bottom: 0 }} aria-label={t('近 24 小时缓存命中率、总 Token 与输出速度趋势')}>
         <CartesianGrid stroke={gridColor} vertical={false} />
         <XAxis dataKey='hour' tickFormatter={hourText} tick={tickStyle} tickLine={false} axisLine={false}
           minTickGap={32} interval='preserveStartEnd' height={32} tickMargin={12} />
-        <YAxis domain={[0, rateAxis.max]} ticks={rateAxis.ticks} allowDataOverflow
-          tickFormatter={value => `${Math.round(value * 100)}%`} tick={{ ...tickStyle, fill: rateColor }} tickLine={false}
-          axisLine={false} width={52} tickMargin={8} />
-        <YAxis yAxisId='tokens' orientation='right' domain={[0, tokenAxis.max]} ticks={tokenAxis.ticks}
-          allowDataOverflow tickFormatter={value => axisText(value, tokenAxis.max)} tick={tickStyle}
-          tickLine={false} axisLine={false} width={68} tickMargin={8} />
+        {showRate ? (
+          <YAxis yAxisId='rate' domain={[0, rateAxis.max]} ticks={rateAxis.ticks} allowDataOverflow
+            tickFormatter={value => `${Math.round(value * 100)}%`} tick={{ ...tickStyle, fill: rateColor }} tickLine={false}
+            axisLine={false} width={52} tickMargin={8} />
+        ) : null}
+        {showTokens ? (
+          <YAxis yAxisId='tokens' orientation='right' domain={[0, tokenAxis.max]} ticks={tokenAxis.ticks}
+            allowDataOverflow tickFormatter={value => axisText(value, tokenAxis.max)}
+            tick={showSpeedAxis ? { ...tickStyle, fill: tokenColor } : tickStyle}
+            tickLine={false} axisLine={false} width={68} tickMargin={8} />
+        ) : null}
+        {showSpeedAxis ? (
+          <YAxis yAxisId='speed' orientation='right' domain={[0, speedAxis.max]} ticks={speedAxis.ticks}
+            allowDataOverflow tickFormatter={value => formatSpeedTick(value, speedAxis.max)}
+            tick={{ ...tickStyle, fill: speedColor }} tickLine={false}
+            axisLine={false} width={72} tickMargin={8} />
+        ) : null}
         <RechartsTooltip cursor={{ stroke: 'var(--ui-border-strong)' }} isAnimationActive={false} filterNull={false}
           wrapperStyle={{ pointerEvents: 'none' }} content={props => <CacheTooltip {...props} container={container} />} />
-        <Line type='monotone' dataKey='rate' name={t('缓存命中率')} stroke={rateColor} strokeWidth={2}
-          connectNulls={false} dot={{ r: 2, fill: rateColor, strokeWidth: 0 }}
-          activeDot={{ r: 4, strokeWidth: 3, stroke: 'var(--ui-card)' }} isAnimationActive={false}>
-          <LabelList dataKey='rate' content={props => renderPointLabel(props, {
-            ...labels, fill: rateColor, place: 'below', flipUnder: rateAxis.max / 12, format: formatPercent,
-          })} />
-        </Line>
-        <Line yAxisId='tokens' type='monotone' dataKey='totalTokens' name={t('总 Token')} stroke={tokenColor} strokeWidth={2}
-          connectNulls={false} dot={{ r: 2, fill: tokenColor, strokeWidth: 0 }}
-          activeDot={{ r: 4, strokeWidth: 3, stroke: 'var(--ui-card)' }} isAnimationActive={false}>
-          <LabelList dataKey='totalTokens' content={props => renderPointLabel(props, {
-            ...labels, fill: tokenColor, place: 'above', format: formatTokens,
-          })} />
-        </Line>
+        {showRate ? (
+          <Line yAxisId='rate' type='monotone' dataKey='rate' name={t('缓存命中率')} stroke={rateColor} strokeWidth={2}
+            connectNulls={false} dot={{ r: 2, fill: rateColor, strokeWidth: 0 }}
+            activeDot={{ r: 4, strokeWidth: 3, stroke: 'var(--ui-card)' }} isAnimationActive={false}>
+            <LabelList dataKey='rate' content={props => renderPointLabel(props, {
+              ...labels, fill: rateColor, place: 'below', flipUnder: rateAxis.max / 12, format: formatPercent,
+            })} />
+          </Line>
+        ) : null}
+        {showTokens ? (
+          <Line yAxisId='tokens' type='monotone' dataKey='totalTokens' name={t('总 Token')} stroke={tokenColor} strokeWidth={2}
+            connectNulls={false} dot={{ r: 2, fill: tokenColor, strokeWidth: 0 }}
+            activeDot={{ r: 4, strokeWidth: 3, stroke: 'var(--ui-card)' }} isAnimationActive={false}>
+            <LabelList dataKey='totalTokens' content={props => renderPointLabel(props, {
+              ...labels, fill: tokenColor, place: 'above', format: formatTokens,
+            })} />
+          </Line>
+        ) : null}
+        {showSpeedLine ? (
+          <Line yAxisId='speed' type='monotone' dataKey='tokensPerSec' name={t('输出速度')} stroke={speedColor} strokeWidth={2}
+            connectNulls={false} dot={{ r: 2, fill: speedColor, strokeWidth: 0 }}
+            activeDot={{ r: 4, strokeWidth: 3, stroke: 'var(--ui-card)' }} isAnimationActive={false}>
+            <LabelList dataKey='tokensPerSec' content={props => renderPointLabel(props, {
+              ...speedLabels, fill: speedColor, place: 'above', format: formatSpeedRate,
+            })} />
+          </Line>
+        ) : null}
       </LineChart>
     </ResponsiveContainer>
   </div>

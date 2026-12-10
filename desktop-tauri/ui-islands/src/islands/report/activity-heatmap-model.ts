@@ -3,6 +3,7 @@ import { formatCost } from '../model-pricing'
 import {
   RANGE_LABEL,
   dayLabel,
+  formatTokens,
   type HeatmapMonth,
   type HeatmapRangeData,
   type HeatmapWeek,
@@ -351,13 +352,5 @@ export function formatMonthCellText(
   const value = metricOf(metric, cell)
   if (!(value > 0)) return '—'
   if (metric === 'cost') return formatCost(cell.costUsd, currency, exchangeRate)
-  if (metric === 'requests') {
-    if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
-    if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
-    return String(Math.round(value))
-  }
-  if (value >= 1e9) return `${(value / 1e9).toFixed(1)}B`
-  if (value >= 1e6) return `${(value / 1e6).toFixed(1)}M`
-  if (value >= 1e3) return `${(value / 1e3).toFixed(0)}K`
-  return String(Math.round(value))
+  return formatTokens(Math.round(value))
 }

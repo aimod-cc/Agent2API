@@ -30,7 +30,9 @@ export function renderDonutLabel({ cx, cy, midAngle, innerRadius, outerRadius, p
 export function renderPointLabel(props: PointLabelProps, options: PointLabelOptions) {
   const index = props.index ?? 0
   const value = props.value
-  if (value == null || !(index === options.first || index === options.last || index % options.stride === 0)) return null
+  const offset = options.offset ?? 0
+  const matchesStride = ((index - offset) % options.stride + options.stride) % options.stride === 0
+  if (value == null || !(index === options.first || index === options.last || matchesStride)) return null
   const box = (props.viewBox ?? {}) as { x?: unknown; y?: unknown }
   const x = Number(box.x ?? props.x)
   const y = Number(box.y ?? props.y)
@@ -52,6 +54,7 @@ type PointLabelOptions = {
   first: number
   last: number
   stride: number
+  offset?: number
   fill: string
   place: 'above' | 'below'
   flipUnder?: number

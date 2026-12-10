@@ -81,12 +81,13 @@ function formatSyncTime(ts: number | null): string {
   }
 }
 
+type UnitsBridge = { formatTokens?: (value: unknown) => string }
+
 function formatTokens(tokens: number): string {
   if (!tokens || tokens <= 0) return ''
-  if (tokens >= 1_000_000_000) return `${(tokens / 1_000_000_000).toFixed(2)}B Tokens`
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M Tokens`
-  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}K Tokens`
-  return `${tokens} Tokens`
+  const api = (window as unknown as { wbUnits?: UnitsBridge }).wbUnits
+  const text = api?.formatTokens ? api.formatTokens(Math.round(tokens)) : Math.round(tokens).toLocaleString()
+  return `${text} Tokens`
 }
 
 function fallbackAgentIcon(id: string): { src: string; full: boolean } {
@@ -332,7 +333,13 @@ export function LocalDirectDockItem({
 export function LocalDirectPanel({ controller }: { controller: LocalDirectController }) {
   const { remoteMode, remoteServerName, scope, setScope, status, busy, saveGlobalEnabled, toggleAgentEnabled, saveCustomPaths, runSync } = controller
   const [editingAgent, setEditingAgent] = React.useState<LocalDirectAgentStatus | null>(null)
+  const [, setUnitsTick] = React.useState(0)
   const gatewayBase = useGatewayBase()
+  React.useEffect(() => {
+    const onChange = () => setUnitsTick(tick => tick + 1)
+    window.addEventListener('wb-units-changed', onChange)
+    return () => window.removeEventListener('wb-units-changed', onChange)
+  }, [])
 
   if (!status) return null
 

@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { Tooltip, TooltipContent, TooltipProvider } from '@ui'
 import type { TooltipContentProps } from 'recharts'
-import { dayLabel, formatInt, formatPercent, formatTokens, formatUsagePercent, hourText, type DonutDatum, type StatsUsage } from '../report-charts'
+import { dayLabel, formatInt, formatPercent, formatSpeedRate, formatTokens, formatUsagePercent, hourText, type DonutDatum, type StatsUsage } from '../report-charts'
 import { t } from '../../i18n'
 import type { CacheTrendRow, DailyTrendRow, ModelSlice } from './chart-data'
 import { measured } from './usage-data'
@@ -121,11 +121,18 @@ export function CacheTooltip(props: ChartTooltipProps) {
   const row = props.payload?.find(item => item.payload)?.payload as CacheTrendRow | undefined
   if (!props.active || !row) return null
   const end = `${String(Number(row.hour.slice(11, 13)) + 1).padStart(2, '0')}:00`
+  const hasAny = row.used || row.tokensPerSec !== null
   return <ChartTooltip {...props}>
     <div className='report-tooltip-title'>{hourText(row.hour)} — {end}<span>{dayLabel(row.hour.slice(0, 10))}</span></div>
-    {row.used ? <>
-      <div className='report-tooltip-cache-rate'><span>{t('命中率')} <strong>{formatPercent(row.rate)}</strong></span>
-        <span>{t('读取 {hit} ÷ 输入 {input}', { hit: formatInt(row.hitTokens), input: formatInt(row.inputTokens) })}</span></div>
+    {hasAny ? <>
+      <div className='report-tooltip-cache-rate'><span>{t('命中率')} <strong>{row.used ? formatPercent(row.rate) : '—'}</strong></span>
+        <span>{row.used ? t('读取 {hit} ÷ 输入 {input}', { hit: formatInt(row.hitTokens), input: formatInt(row.inputTokens) }) : t('无输入')}</span></div>
+      {row.hasSpeedField || row.tokensPerSec !== null ? (
+        <div className='report-tooltip-cache-rate report-tooltip-speed-rate'>
+          <span>{t('输出速度')} <strong>{formatSpeedRate(row.tokensPerSec)}</strong></span>
+          <span>{row.speedSamples > 0 ? t('{n} 条流式请求', { n: formatInt(row.speedSamples) }) : t('无有效流式测速')}</span>
+        </div>
+      ) : null}
       <TokenSummary row={row.usage} cache={false} />
       <Breakdown rows={row.models} total={row.totalTokens ?? 0} label={t('模型分布')} />
     </> : <p className='report-tooltip-note'>{t('无数据')}</p>}
