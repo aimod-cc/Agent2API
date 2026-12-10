@@ -51,6 +51,7 @@ use sha2::{Digest, Sha256};
 
 use crate::server::config::TimeoutSettings;
 use crate::server::core::proxies::ResolvedProxy;
+use crate::server::core::proxy_settings::DEFAULT_TEST_URL;
 use crate::server::logging;
 
 pub(crate) mod managed;
@@ -73,9 +74,6 @@ const MAX_CLIENTS: usize = 24;
 
 /// 出口 IP 查询服务：拿不到只当作附加信息缺失，不影响连通性结论
 const IP_ECHO_URL: &str = "https://api.ipify.org?format=json";
-/// 未配置（空）时回落到这里 —— 字面量与 `core::proxy_settings::DEFAULT_TEST_URL`
-/// 保持一致，改一处要同步另一处。
-const DEFAULT_TEST_URL: &str = "https://www.google.com/";
 /// 连通性测试默认超时
 const DEFAULT_TEST_TIMEOUT_MS: u64 = 15_000;
 /// 出口 IP 查询的超时上限（即便测试超时给得更大，也不要在这里耗太久）
