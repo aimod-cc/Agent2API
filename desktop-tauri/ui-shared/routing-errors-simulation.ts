@@ -1,5 +1,5 @@
 import type { ErrorKind, ErrorRule, ErrorSettings, ErrorTranslate, PluginErrorRule } from './routing-errors-types'
-import { actionLabels, duration, kindLabels, matchesPluginRuleOverride, ruleLabel, scopeLabels } from './routing-errors-types'
+import { actionLabels, duration, kindLabels, matchesPluginRuleOverride, ruleLabel, ruleMatchesKind, scopeLabels } from './routing-errors-types'
 
 export type ErrorScenario = { id: string; label: string; status: number; kind: ErrorKind; code: string; seconds: number | null; scope: 'model' | 'account' | 'provider'; local?: boolean }
 export function errorScenarios(t: ErrorTranslate): ErrorScenario[] {
@@ -24,12 +24,12 @@ export type ErrorPreviewInput = {
   switchesUsed: number; resendsUsed: number; strikes: number; customStatus?: string; customCode?: string
 }
 export type ErrorPreview = {
-  title: string; stopped: boolean; cooldown: number; deprioritize: number; source: string; rule: ErrorRule
+  title: string; stopped: boolean; cooldown: number; deprioritize: number; noCooldown: boolean; source: string; rule: ErrorRule
   steps: { title: string; detail: string }[]; resendsLeft: number; switchesLeft: number
 }
 
 function ruleMatches(item: ErrorRule, kind: ErrorKind, provider: string, model: string, code: string, status: number): boolean {
-  return item.enabled && item.kind === kind
+  return item.enabled && ruleMatchesKind(item, kind)
     && (item.provider === '*' || item.provider === provider)
     && (!item.model || item.model === model)
     && (!item.code || item.code === code)
@@ -58,9 +58,17 @@ export function simulateError(
   const tier3 = settings.rules.find(item => item.enabled && item.kind === scenario.kind) || settings.rules.find(item => item.kind === 'unknown')!
   const rule = tier1 || tier2 || tier3
 
+  const effectiveResends = rule.resends ?? settings.resends
+  const effectiveInterval = rule.intervalSeconds ?? settings.intervalSeconds
+  const hasRetryOverride = rule.resends != null || rule.intervalSeconds != null
+  const effectiveWaitBudget = hasRetryOverride
+    ? Math.max(settings.waitBudgetSeconds, Math.min(300, effectiveResends * effectiveInterval))
+    : settings.waitBudgetSeconds
+
   const result: ErrorPreview = {
-    title: actionLabels(t)[rule.action], stopped: false, cooldown: 0, deprioritize: 0, source: t('不冷却'), rule, steps: [],
-    resendsLeft: Math.max(0, settings.resends - input.resendsUsed), switchesLeft: Math.max(0, settings.switches - input.switchesUsed),
+    title: actionLabels(t)[rule.action], stopped: false, cooldown: 0, deprioritize: 0, noCooldown: rule.cooldown === 'none',
+    source: t('不冷却'), rule, steps: [],
+    resendsLeft: Math.max(0, effectiveResends - input.resendsUsed), switchesLeft: Math.max(0, settings.switches - input.switchesUsed),
   }
   const stop = (message: string) => { result.title = t('结束本次请求'); result.stopped = true; result.steps.push({ title: result.title, detail: message }); return result }
   if (input.started) return stop(t('回答已经交付给客户端，不从头重发或换号拼接另一份回答。'))
@@ -72,13 +80,16 @@ export function simulateError(
 
   const scopeOrder = { auto: 0, model: 0, account: 1, provider: 2 }
   const scope = rule.scope === 'auto' || scopeOrder[rule.scope] < scopeOrder[scenario.scope] ? scenario.scope : rule.scope
-  if (rule.cooldown === 'deprioritize') {
+  if (rule.cooldown === 'none') {
+    result.noCooldown = true
+    result.source = t('不冻结账号也不降权，后续请求随时继续可用')
+  } else if (rule.cooldown === 'deprioritize') {
     let deprioritizeSecs = rule.fallbackSeconds
     if (rule.exponential) deprioritizeSecs = Math.min(deprioritizeSecs * 2 ** Math.max(0, input.strikes - 1), rule.fallbackCapSeconds)
     result.deprioritize = deprioritizeSecs
     result.source = t('优先级调到最低（成功一次提前恢复）')
   } else {
-    let cooling = rule.cooldown === 'protection' ? (settings.backoff ? settings.backoffSeconds : 0) : rule.cooldown === 'none' ? 0 : rule.fallbackSeconds
+    let cooling = rule.cooldown === 'protection' ? (settings.backoff ? settings.backoffSeconds : 0) : rule.fallbackSeconds
     if (cooling && (rule.exponential || rule.cooldown === 'protection')) cooling = Math.min(cooling * 2 ** Math.max(0, input.strikes - 1), rule.cooldown === 'protection' ? settings.backoffCapSeconds : rule.fallbackCapSeconds)
     const floor = scenario.kind === 'rate_limit' || scenario.kind === 'quota' ? settings.cooldownFloorSeconds : 0
     result.cooldown = cooling ? Math.max(floor, scenario.seconds || 0, rule.cooldown === 'upstream' && scenario.seconds !== null ? 0 : cooling) : 0
@@ -86,7 +97,9 @@ export function simulateError(
   }
 
   const next = () => {
-    if (result.deprioritize) {
+    if (result.noCooldown) {
+      result.steps.push({ title: t('不冷却账号'), detail: result.source })
+    } else if (result.deprioritize) {
       result.steps.push({ title: t('优先级调到最低（{time} 后恢复）', { time: duration(result.deprioritize, t) }), detail: `${scopeLabels(t)[scope]} · ${result.source}` })
     } else if (result.cooldown) {
       result.steps.push({ title: t('记录 {time}冷却', { time: duration(result.cooldown, t) }), detail: `${scopeLabels(t)[scope]} · ${result.source}` })
@@ -94,17 +107,29 @@ export function simulateError(
     if (rule.action === 'return_error') return stop(t('当前规则直接返回错误；必要的状态记录保留，不再发送。'))
     if (input.pinned) return stop(t('这份请求已明确指定账号，不擅自更换指定对象；状态记录仍保留。'))
     if (!result.switchesLeft) return stop(t('换号上限已经用完，429 同样受此上限约束。'))
-    result.title = scope === 'provider' || rule.action === 'switch_provider' ? t('跳过提供商，继续选路') : t('换账号，继续请求')
-    result.steps.push({ title: result.title, detail: t('选择当前路由中可用且不共享本次限制的对象，消耗 1 次换号次数，剩余 {n} 次。', { n: result.switchesLeft - 1 }) })
+    result.title = scope === 'provider' || rule.action === 'switch_provider'
+      ? t('跳过提供商，继续选路')
+      : rule.action === 'retry_then_switch' && result.noCooldown && result.resendsLeft > 0
+        ? t('原账号持续重试，失败再换号')
+        : t('换账号，继续请求')
+    result.steps.push({ title: scope === 'provider' || rule.action === 'switch_provider' ? t('跳过提供商，继续选路') : t('换账号，继续请求'), detail: t('选择当前路由中可用且不共享本次限制的对象，消耗 1 次换号次数，剩余 {n} 次。', { n: result.switchesLeft - 1 }) })
     return result
   }
   if (rule.action === 'retry_then_switch') {
-    const delay = Math.max(settings.intervalSeconds, scenario.seconds || 0)
-    const count = Math.min(result.resendsLeft, delay ? Math.floor(settings.waitBudgetSeconds / delay) : result.resendsLeft)
-    if (count) result.steps.push({ title: t('原账号最多再发 {n} 次', { n: count }), detail: t('重发间隔 {time}，累计等待不超过 {n} 秒；所有账号共用重发次数。', { time: duration(delay, t), n: settings.waitBudgetSeconds }) })
-    else result.steps.push({ title: t('跳过原账号重发'), detail: t('重发次数已用完或等待超限，不缩短上游时间提前发送。') })
+    const delay = rule.cooldown === 'none' ? effectiveInterval : Math.max(effectiveInterval, scenario.seconds || 0)
+    const count = Math.min(result.resendsLeft, delay ? Math.floor(effectiveWaitBudget / delay) : result.resendsLeft)
+    if (count) {
+      result.steps.push({
+        title: t('原账号最多再发 {n} 次', { n: count }),
+        detail: delay === 0
+          ? t('立即重试，不额外等待。')
+          : t('重发间隔 {time}，累计等待不超过 {n} 秒；所有账号共用重发次数。', { time: duration(delay, t), n: effectiveWaitBudget }),
+      })
+    } else {
+      result.steps.push({ title: t('跳过原账号重发'), detail: t('重发次数已用完或等待超限，不缩短上游时间提前发送。') })
+    }
   }
-  if (rule.action === 'refresh_then_switch' && result.resendsLeft && settings.intervalSeconds <= settings.waitBudgetSeconds) {
+  if (rule.action === 'refresh_then_switch' && result.resendsLeft && effectiveInterval <= effectiveWaitBudget) {
     result.steps.push({ title: t('先续期一次'), detail: t('仅使用已授权的有效续期材料；续期后的再发送扣 1 次原账号重发次数。') })
   }
   return next()

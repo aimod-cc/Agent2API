@@ -15,7 +15,15 @@ import {
   readInstallPreflight,
   subscribeInstallProgress,
 } from './update-install-flow'
-import { startServiceUpdate, watchServiceUpdate, serviceTaskActive, isObsoleteFailedServiceTask, type ServiceProgress } from './update-systemd'
+import {
+  startServiceUpdate,
+  watchServiceUpdate,
+  serviceTaskActive,
+  isObsoleteFailedServiceTask,
+  isMatchedCompletedServiceTask,
+  isRecentCompletedServiceTask,
+  type ServiceProgress,
+} from './update-systemd'
 import { UpdateSettingsDialog } from './update-settings'
 import { QqGroupDialog } from './update-qq-group'
 import { SupportDialog } from './update-support-dialog'
@@ -315,6 +323,8 @@ function stopPolling(): void {
  * 时间（网页端连远程面板时两边的钟可能差几分钟）。
  */
 let failedOnCheckedAt = -1
+/** 用户手动点击「检查更新」后，不再重复展示该次已完成升级的残留提示。 */
+let dismissedCompletedTaskId = ''
 
 function setBadge(text: string, tone: BadgeTone = ''): void {
   publish({ badgeText: text, badgeTone: tone })
@@ -353,11 +363,18 @@ function renderCheckResult(): void {
     return
   }
   const serviceTask = serviceUpdateTask(info)
+  const completedVersionMismatch = Boolean(
+    serviceTask
+    && serviceTask.phase === 'completed'
+    && !isMatchedCompletedServiceTask(info, serviceTask)
+    && info.hasUpdate === true
+    && normalizeVersionTag(serviceTask.version) === normalizeVersionTag(info.latestVersion),
+  )
   if (serviceTask
     && !isObsoleteFailedServiceTask(info, serviceTask)
     && (serviceTaskActive(serviceTask)
       || (serviceTask.phase === 'failed' && (!info.hasUpdate || serviceTask.version === info.latestVersion))
-      || (!info.hasUpdate && serviceTask.version === info.currentVersion))) {
+      || completedVersionMismatch)) {
     watchServiceUpdate(info, acceptServiceProgress)
     return
   }
@@ -419,7 +436,11 @@ function renderCheckResult(): void {
     setState('')
   } else if (info.hasUpdate === false) {
     setBadge(t('已是最新'), 'ok')
-    setState('')
+    setState(
+      serviceTask && isRecentCompletedServiceTask(info, serviceTask, dismissedCompletedTaskId)
+        ? t('已更新至 {version}，服务已恢复。', { version: serviceTask.version })
+        : '',
+    )
   } else {
     // hasUpdate 为 null：版本号无法比较（本地是开发版或 tag 非语义化）
     setBadge(t('无法比较'), 'warn')
@@ -843,6 +864,10 @@ async function check(): Promise<UpdateInfo | null> {
     if (!api) throw new Error(t('后端桥不可用'))
     const info = await api.checkUpdate()
     result = info ?? null
+    const completedTask = serviceUpdateTask(result)
+    if (completedTask && isMatchedCompletedServiceTask(result, completedTask)) {
+      dismissedCompletedTaskId = completedTask.id
+    }
     // 时刻以后端返回的为准：这一下可能落在定时任务刚查完的缓存上，用本地时钟会把
     // 几分钟前的结果标成「刚刚查的」
     publish({ info: result, checkedAt: Number(result?.checkedAt) || Date.now(), checkError: '' })

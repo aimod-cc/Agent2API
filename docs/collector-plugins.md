@@ -62,7 +62,7 @@ my-collector/
 字段约束：
 - `category`：必须固定为 `"local_collector"`。
 - `protocol`：必须为 `1`。
-- `id`：推荐使用 `agent2api-collector-<collector.id>`（小写字母、数字和连字符）。
+- `id`：官方仓库内推荐使用 `agent2api-collector-<collector.id>`；第三方独立发布请使用自有小写字母、数字和连字符组合（如 `mytool-collector`），不要冒用官方包 ID。
 - `collector.id`：采集器唯一标识（小写字母开头，由 `a-z`、`0-9`、`-` 组成）。
 - `entry`：仅包含 `"wasm32-unknown-unknown"` 一项。
 
@@ -310,7 +310,7 @@ node scripts/build.mjs --check-only
 
 ### 4.3 第三方发布与社区收录（`#agent2api-plugin` / 仓库直装 / 自定义源）
 
-1. **GitHub Topic 自动收录（推荐）**：将 `pack.json`（`protocol: 1`、`"category": "local_collector"`）与 `wasm.json`（`abi: 1`、不得声明 `origins`、仅允许 4 项只读能力且 `allowed_roots` 非空）放在公开仓库根目录，发布正式 GitHub Release 并上传 `*-wasm32-unknown-unknown.zip`（≤ 16 MiB、≤ 128 个文件），为仓库添加 Topic：**`agent2api-plugin`**。
+1. **GitHub Topic 自动收录（推荐）**：将 `pack.json`（`protocol: 1`、`"category": "local_collector"`、必填 `"collector": { "id", "name" }`）与 `wasm.json`（`abi: 1`、不得声明 `origins`、仅允许 4 项只读能力且 `allowed_roots` 非空）放在公开仓库根目录，发布正式 GitHub Release 并上传 `*-wasm32-unknown-unknown.zip`（≤ 16 MiB、≤ 128 个文件），为仓库添加 Topic：**`agent2api-plugin`**。
 2. **GitHub 仓库直装**：用户可直接粘贴 `owner/repo` 或仓库链接，在权限预览确认后安装与同源升级。
 3. **自建自定义插件源（`schemaVersion: 2`）**：可在公网 HTTPS JSON 清单中发布 `"category": "local_collector"` 条目，格式详见 [插件开发总览](./plugin-development.md)。
 

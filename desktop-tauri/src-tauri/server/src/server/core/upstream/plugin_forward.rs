@@ -62,7 +62,7 @@ pub(super) async fn forward(
         }
         if !adapter.forwards_response() { return Err(error); }
         if decision.refreshes() {
-            if refreshed || !adapter.supports_refresh() || account.is_empty() || !budget.can_wait(decision.retry_delay(0)) { return Err(error); }
+            if refreshed || !adapter.supports_refresh() || account.is_empty() || !budget.can_wait_for(&decision, decision.retry_delay(0)) { return Err(error); }
             let refresh_before = crate::server::core::blocking::in_place(|| store.credential_stamp(account));
             let refresh = adapter.refresh_access_token(store, account);
             let refreshed_result = if let Some(cancel) = telemetry.cancel_token() {
@@ -89,18 +89,18 @@ pub(super) async fn forward(
             }
             if telemetry.replay_guard().blocked() || telemetry.response_started() { return Err(error); }
             let delay = decision.retry_delay(0);
-            if refreshed_result.is_err() || !budget.take_retry(delay) { return Err(error); }
+            if refreshed_result.is_err() || !budget.take_retry_for(&decision, delay) { return Err(error); }
             telemetry.note_attempt_retry("登录凭证已刷新，在原账号重试一次", Some(401), delay);
             super::error_policy_send::sleep_or_cancel(telemetry, delay).await;
             refreshed = true; last_error = Some(error); continue;
         }
-        if !decision.retries() || budget.remaining == 0 { return Err(error); }
-        let suggested = adapter.retry_decision_async(status, &detail, budget.used(), budget.total).await;
+        if !decision.retries() || budget.remaining_for(&decision) == 0 { return Err(error); }
+        let suggested = adapter.retry_decision_async(status, &detail, budget.used(), budget.limit_for(&decision)).await;
         let (delay, reason) = match suggested {
             RetryDecision::Retry { delay_ms, reason } => (decision.retry_delay(delay_ms), reason),
             RetryDecision::Default | RetryDecision::Stop { .. } => (decision.retry_delay(0), "按统一错误规则在原账号重发".to_string()),
         };
-        if !budget.take_retry(delay) {
+        if !budget.take_retry_for(&decision, delay) {
             error_policy::note(telemetry, &decision, Some("重发次数或累计等待已用尽，不缩短上游恢复时间"));
             return Err(error);
         }

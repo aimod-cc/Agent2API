@@ -211,6 +211,45 @@ export function usePluginBatch({ request, refresh, synchronize, t, disabled, tar
               }
               notice = result.hostError || result.installNotice || ''
             }
+          } else if (item.kind === 'task') {
+            if (!item.id) throw new Error(translate('插件操作失败'))
+            try {
+              if (action === 'install' || action === 'update') {
+                await req('POST', '/api/task-plugins/install-store', { id: item.id }, { retry: 'never' })
+              } else if (action === 'uninstall') {
+                await req('DELETE', `/api/task-plugins/${encodeURIComponent(item.id)}`, undefined, { retry: 'never' })
+              } else {
+                await req(
+                  'PATCH',
+                  `/api/task-plugins/${encodeURIComponent(item.id)}`,
+                  { enabled: action === 'enable' },
+                  { retry: 'never' },
+                )
+              }
+            } catch (cause) {
+              if (uncertain(cause)) throw new PluginOperationUnconfirmed(defaultMessage(translate))
+              throw cause
+            }
+          } else if (item.kind === 'collector') {
+            if (!item.id) throw new Error(translate('插件操作失败'))
+            const base = item.collectorApiBase || '/api/local-collectors'
+            try {
+              if (action === 'install' || action === 'update') {
+                await req('POST', `${base}/install-store`, { id: item.id }, { retry: 'never' })
+              } else if (action === 'uninstall') {
+                await req('POST', `${base}/uninstall`, { id: item.id }, { retry: 'never' })
+              } else {
+                await req(
+                  'POST',
+                  `${base}/enable`,
+                  { id: item.id, enabled: action === 'enable' },
+                  { retry: 'never' },
+                )
+              }
+            } catch (cause) {
+              if (uncertain(cause)) throw new PluginOperationUnconfirmed(defaultMessage(translate))
+              throw cause
+            }
           } else {
             const body = action === 'install'
               ? { name: item.source, source: item.source, version: item.selector, trusted: true }

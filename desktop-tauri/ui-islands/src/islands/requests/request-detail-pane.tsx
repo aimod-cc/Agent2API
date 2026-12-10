@@ -19,6 +19,7 @@ import type { ReplayRow, RouteDecision } from '../routing-types'
 import { numberText } from '../accounts-shared'
 import { ClientIcon, ProviderIcon } from './request-brand'
 import { formatModelWithReasoning } from './request-cells'
+import { describeLocalDirectSource, useClientDeviceIdentity } from './local-direct-device'
 import { measureRequestSpeed, resolveStreamState, speedDetailHint } from './request-speed'
 import { RequestTimingWaterfall } from './request-timing-waterfall'
 import { privacyActionLabel, privacyKindLabel } from '../settings-privacy-model'
@@ -87,6 +88,8 @@ export type RequestRow = {
   apiKeyName?: string
   apiKeySource?: string
   origin?: string
+  deviceId?: string
+  deviceName?: string
   localDirect?: {
     agentId?: string
     rootKind?: string
@@ -97,6 +100,8 @@ export type RequestRow = {
     responseId?: string
     transcriptPath?: string
     dbPath?: string
+    deviceId?: string
+    deviceName?: string
   }
 } & ProviderFields
 
@@ -487,6 +492,17 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
       ].filter(Boolean).join(' · ')
 
   const details = Array.isArray(row.attemptDetails) ? row.attemptDetails : []
+  const currentDevice = useClientDeviceIdentity()
+  const localDirectInfo = row.origin === 'local_direct'
+    ? describeLocalDirectSource(
+      {
+        deviceId: row.localDirect?.deviceId ?? row.deviceId,
+        deviceName: row.localDirect?.deviceName ?? row.deviceName,
+      },
+      currentDevice,
+      t,
+    )
+    : null
   const hits = Array.isArray(row.sensitiveHits) ? row.sensitiveHits : []
   const privacyHits = Array.isArray(row.privacyHits) ? row.privacyHits : []
   const hasVision = Boolean(visionDetail(row.route))
@@ -527,8 +543,10 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
                   {streamState === 'stream' ? t('流式') : t('非流式')}
                 </Badge>
               ) : null}
-              {row.origin === 'local_direct' ? (
-                <Badge variant='info' shape='tag'>{t('本机直连')}</Badge>
+              {localDirectInfo ? (
+                <Badge variant='info' shape='tag' title={localDirectInfo.tooltip}>
+                  {localDirectInfo.shortLabel}
+                </Badge>
               ) : null}
               {row.isTest ? (
                 <Badge variant='brand' shape='tag'
@@ -779,6 +797,19 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
             </div>
             <div className='req-detail-id-card'>
               <div className='req-detail-id-body'>
+                {localDirectInfo ? (
+                  <div className='req-detail-id-kv'>
+                    <span className='req-detail-id-k'>{t('来源设备')}</span>
+                    <span className='inline-flex flex-wrap items-center gap-1.5 font-sans text-[12px] text-foreground'>
+                      <span>{localDirectInfo.deviceLabel}</span>
+                      {localDirectInfo.isCurrentDevice && Boolean(row.localDirect.deviceId || row.deviceId) ? (
+                        <Badge variant='outline' shape='tag'>{t('当前电脑')}</Badge>
+                      ) : localDirectInfo.isRemoteServer ? (
+                        <Badge variant='outline' shape='tag'>{t('远程服务器')}</Badge>
+                      ) : null}
+                    </span>
+                  </div>
+                ) : null}
                 {row.localDirect.conversationTitle ? (
                   <div className='req-detail-id-kv'>
                     <span className='req-detail-id-k'>{t('对话标题')}</span>

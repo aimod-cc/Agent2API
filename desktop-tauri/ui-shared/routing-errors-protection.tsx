@@ -12,7 +12,7 @@ export function ErrorProtection({ settings, t, onChange }: { settings: ErrorSett
         <ErrorNumber label={t('连续失败最长休息')} unit={t('秒')} value={settings.backoffCapSeconds} min={settings.backoffSeconds} max={3600} disabled={!settings.backoff} onChange={backoffCapSeconds => patch({ backoffCapSeconds })} /></div>
     </CardContent><CardFooter>{t('连续失败逐次延长；成功后清零。')}</CardFooter></Card>
     <Card><CardHeader><CardTitle>{t('限流后降低优先级')}</CardTitle></CardHeader><CardContent className='re-protection'>
-      <ErrorToggle label={t('限流后暂时排到后面')} description={t('只影响选路顺序，不延长上游明确的冷却时间。')} checked={settings.sink} onChange={sink => patch({ sink })} />
+      <ErrorToggle label={t('限流后暂时排到后面')} description={t('仅对开启了冷却的规则生效，选了「不冷却」的规则不受影响；只影响选路顺序，不延长上游明确的冷却时间。')} checked={settings.sink} onChange={sink => patch({ sink })} />
       <ErrorNumber label={t('最长保留时间')} unit={t('秒')} value={settings.sinkSeconds} min={30} max={3600} disabled={!settings.sink} onChange={sinkSeconds => patch({ sinkSeconds })} />
     </CardContent><CardFooter>{t('到点自动恢复原顺序，成功一次可提前恢复。')}</CardFooter></Card>
     <Card><CardHeader><CardTitle>{t('连续失败保护')}</CardTitle></CardHeader><CardContent className='re-protection'>

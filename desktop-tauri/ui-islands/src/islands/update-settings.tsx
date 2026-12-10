@@ -3,7 +3,10 @@ import {
   Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
   Input, NavItem, NavList, Sidebar, Switch,
 } from '@ui'
-import { errorMessage, forwardUpdateResult, shared, toast, type UpdateChannels } from './update-shared'
+import {
+  errorMessage, forwardUpdateResult, shared, toast,
+  type UpdateChannels, type UpdateSettingsTarget,
+} from './update-shared'
 import { UpdateNetworkSettings } from './update-network-settings'
 import { t } from '../i18n'
 
@@ -17,11 +20,16 @@ export function UpdateSettingsDialog({
   open,
   onClose,
   title,
+  target = 'server',
+  onChannelsSaved,
 }: {
   open: boolean
   onClose: () => void
   title?: string
+  target?: UpdateSettingsTarget
+  onChannelsSaved?: () => Promise<void> | void
 }) {
+  const isClient = target === 'client'
   const [checkTask, setCheckTask] = React.useState<{ enabled: boolean; interval: number } | null>(null)
   const [intervalDraft, setIntervalDraft] = React.useState('')
   const [checkBusy, setCheckBusy] = React.useState(false)
@@ -40,24 +48,39 @@ export function UpdateSettingsDialog({
     setPane('check')
     setCheckTask(null)
     setChannels(null)
-    void shared().workbuddyDesktop?.getUpdateChannels().then(result => {
+    const api = shared().workbuddyDesktop
+    const loadChannels = isClient ? api?.getClientUpdateChannels?.() : api?.getUpdateChannels?.()
+    void loadChannels?.then(result => {
       if (alive && result) setChannels(result)
     }).catch(error => toast(t('读取设置失败：{error}', { error: errorMessage(error) }), 'err'))
-    void shared().workbuddyDesktop?.getScheduledTasks?.().then(result => {
-      const task = result?.tasks?.find(task => task.id === TASK_ID)
-      if (!alive || !task) return
-      const interval = Math.max(MIN_INTERVAL, Math.round(Number(task.interval) || 0))
-      setCheckTask({ enabled: task.enabled === true, interval })
-      setIntervalDraft(String(interval))
-    }).catch(error => toast(t('读取设置失败：{error}', { error: errorMessage(error) }), 'err'))
+
+    if (isClient) {
+      void api?.getClientUpdateSchedule?.().then(task => {
+        if (!alive || !task) return
+        const interval = Math.max(MIN_INTERVAL, Math.round(Number(task.interval) || 0))
+        setCheckTask({ enabled: task.enabled === true, interval })
+        setIntervalDraft(String(interval))
+      }).catch(error => toast(t('读取设置失败：{error}', { error: errorMessage(error) }), 'err'))
+    } else {
+      void api?.getScheduledTasks?.().then(result => {
+        const task = result?.tasks?.find(task => task.id === TASK_ID)
+        if (!alive || !task) return
+        const interval = Math.max(MIN_INTERVAL, Math.round(Number(task.interval) || 0))
+        setCheckTask({ enabled: task.enabled === true, interval })
+        setIntervalDraft(String(interval))
+      }).catch(error => toast(t('读取设置失败：{error}', { error: errorMessage(error) }), 'err'))
+    }
     return () => { alive = false }
-  }, [open])
+  }, [open, isClient])
 
   async function saveCheck(patch: { enabled?: boolean; interval?: number }): Promise<void> {
     if (checkBusy) return
     setCheckBusy(true)
     try {
-      const result = await shared().workbuddyDesktop?.saveScheduledTask?.(TASK_ID, patch)
+      const api = shared().workbuddyDesktop
+      const result = isClient
+        ? await api?.setClientUpdateSchedule?.(patch)
+        : await api?.saveScheduledTask?.(TASK_ID, patch)
       if (!result) throw new Error(t('请求失败'))
       const interval = Math.max(MIN_INTERVAL, Math.round(Number(result.interval) || 0))
       setCheckTask({ enabled: result.enabled === true, interval })
@@ -88,15 +111,22 @@ export function UpdateSettingsDialog({
     }
     setChannelBusy(true)
     try {
-      const result = await shared().workbuddyDesktop?.setUpdateChannels(patch)
+      const api = shared().workbuddyDesktop
+      const result = isClient
+        ? await api?.setClientUpdateChannels?.(patch)
+        : await api?.setUpdateChannels?.(patch)
       if (!result) throw new Error(t('请求失败'))
       setChannels(result)
       toast(result.saved === false
         ? t('通道已切换，但写入磁盘失败（重启后会回到原设置）') : t('更新通道已保存'),
       result.saved === false ? 'err' : 'ok')
-      await forwardUpdateResult()
-      try { await shared().workbuddyDesktop?.checkUpdate() } catch { /* 检查仍遵守请求间隔和冷却 */ }
-      await forwardUpdateResult()
+      if (isClient) {
+        await onChannelsSaved?.()
+      } else {
+        await forwardUpdateResult()
+        try { await api?.checkUpdate() } catch { /* 检查仍遵守请求间隔和冷却 */ }
+        await forwardUpdateResult()
+      }
     } catch (error) {
       toast(t('保存失败：{error}', { error: errorMessage(error) }), 'err')
     } finally { setChannelBusy(false) }
@@ -122,7 +152,11 @@ export function UpdateSettingsDialog({
             {pane === 'check' ? <div>
               <div className='settings-dlg-pane-head'>
                 <h3>{t('检查计划')}</h3>
-                <p>{t('插件默认跟随这里的更新通道、自动检查和间隔；可在插件设置中单独设置。')}</p>
+                <p>
+                  {isClient
+                    ? t('仅作用于当前桌面客户端，不影响远端服务器与服务端插件。')
+                    : t('插件默认跟随这里的更新通道、自动检查和间隔；可在插件设置中单独设置。')}
+                </p>
               </div>
               <div className='settings-dlg-fields'>
                 <div className='flex items-center justify-between gap-2'>
@@ -144,14 +178,20 @@ export function UpdateSettingsDialog({
                     || Number(intervalDraft) === checkTask.interval} onClick={() => void saveInterval()}>{t('保存')}</Button>
                 </div>
                 <p className='text-[12px] text-subtle'>
-                  {t('到点自动查询新版本，查到就走「检测到更新」弹窗；关闭后「检查更新」按钮仍可手动触发')}
+                  {isClient
+                    ? t('到点自动查询桌面客户端新版本；关闭后「检查更新」按钮仍可手动触发。')
+                    : t('到点自动查询新版本，查到就走「检测到更新」弹窗；关闭后「检查更新」按钮仍可手动触发')}
                 </p>
               </div>
             </div> : null}
             {pane === 'channel' ? <div>
               <div className='settings-dlg-pane-head'>
                 <h3>{t('更新通道')}</h3>
-                <p>{t('插件默认跟随这里的更新通道、自动检查和间隔；可在插件设置中单独设置。')}</p>
+                <p>
+                  {isClient
+                    ? t('仅作用于当前桌面客户端，不影响远端服务器与服务端插件。')
+                    : t('插件默认跟随这里的更新通道、自动检查和间隔；可在插件设置中单独设置。')}
+                </p>
               </div>
               <div className='settings-dlg-fields'>
                 <div>
@@ -173,7 +213,7 @@ export function UpdateSettingsDialog({
                 </div>
               </div>
             </div> : null}
-            {open && pane === 'network' ? <UpdateNetworkSettings /> : null}
+            {open && pane === 'network' ? <UpdateNetworkSettings target={target} /> : null}
           </div>
         </DialogBody>
         <DialogFooter className='settings-dlg-footer'>

@@ -21,6 +21,8 @@ function normalizeVersion(value: unknown): string {
   return String(value || '').trim().replace(/^v/i, '')
 }
 
+const COMPLETED_NOTICE_TTL_MS = 5 * 60_000
+
 export function serviceTaskActive(task?: ServiceUpdateTask | null): boolean {
   return !!task && ['downloading', 'verifying', 'installing', 'restarting'].includes(task.phase)
 }
@@ -36,6 +38,36 @@ export function isObsoleteFailedServiceTask(
   return Boolean(current && target && current === target)
 }
 
+/** 刚完成的一键升级任务是否与当前运行版本一致（用于决定是否展示一次性完成提示）。 */
+export function isMatchedCompletedServiceTask(
+  info: UpdateInfo | null | undefined,
+  task: ServiceUpdateTask | null | undefined = serviceUpdateTask(info),
+): boolean {
+  if (!task || task.phase !== 'completed') return false
+  const current = normalizeVersion(info?.currentVersion)
+  const target = normalizeVersion(task.version)
+  return Boolean(current && target && current === target)
+}
+
+/** 已完成的升级任务是否已超过短时提示窗口，或在本次会话中被手动检查确认过。 */
+export function isRecentCompletedServiceTask(
+  info: UpdateInfo | null | undefined,
+  task: ServiceUpdateTask | null | undefined = serviceUpdateTask(info),
+  dismissedTaskId = '',
+): boolean {
+  if (!task || !isMatchedCompletedServiceTask(info, task)) return false
+  if (dismissedTaskId && task.id === dismissedTaskId) return false
+  const updatedAt = Number(task.updatedAt) || 0
+  if (updatedAt <= 0) return false
+  const checkedAt = Number(info?.checkedAt) || 0
+  // 优先用服务端自身时钟比对（checkedAt 与 updatedAt 同源），避免跨机时钟偏差；
+  // 若尚未产生更新后的检查时刻，再回落本机时钟。
+  if (checkedAt >= updatedAt) {
+    return checkedAt - updatedAt <= COMPLETED_NOTICE_TTL_MS
+  }
+  return Math.max(0, Date.now() - updatedAt) <= COMPLETED_NOTICE_TTL_MS
+}
+
 export function serviceProgress(info: UpdateInfo): ServiceProgress | null {
   const task = serviceUpdateTask(info)
   if (!task || isObsoleteFailedServiceTask(info, task)) return null
@@ -49,14 +81,14 @@ export function serviceProgress(info: UpdateInfo): ServiceProgress | null {
     case 'verifying': text = t('正在独立核验官方更新包，校验通过前不会修改现有程序…'); break
     case 'installing': text = t('正在备份并替换服务端程序与界面，请勿关闭服务器…'); break
     case 'restarting': text = t('正在重启服务并确认新版本，页面恢复后会自动刷新…'); break
-    case 'completed': text = info.currentVersion === task.version
+    case 'completed': text = normalizeVersion(info.currentVersion) === normalizeVersion(task.version)
       ? t('已更新至 {version}，服务已恢复。', { version: task.version })
       : t('更新任务已结束，但当前运行版本与目标不一致，请检查服务日志。'); break
     case 'failed': text = t('更新失败：{error}', { error: errorMessage(task.error || t('请检查服务日志')) }); break
   }
   return {
     info, text, badge: names[task.phase], active: serviceTaskActive(task),
-    failed: task.phase === 'failed' || (task.phase === 'completed' && info.currentVersion !== task.version),
+    failed: task.phase === 'failed' || (task.phase === 'completed' && normalizeVersion(info.currentVersion) !== normalizeVersion(task.version)),
     percent: 0,
   }
 }
@@ -109,8 +141,8 @@ async function poll(): Promise<void> {
       listener?.(progress)
       disconnectedAt = 0
       if (!progress.active) {
-        if (task.phase === 'completed' && info.currentVersion === task.version
-          && loadedVersion !== info.currentVersion) window.location.reload()
+        if (task.phase === 'completed' && normalizeVersion(info.currentVersion) === normalizeVersion(task.version)
+          && normalizeVersion(loadedVersion) !== normalizeVersion(info.currentVersion)) window.location.reload()
         return
       }
     } catch {

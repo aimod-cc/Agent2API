@@ -55,7 +55,7 @@ Provider, Scheduled Task, and Usage Collector plugins all share the three third-
 1. Host a **Public**, non-archived GitHub repository tagged with topic **`agent2api-plugin`**.
 2. Put required manifests at the **repository root**:
    - **Provider (`agent` / `web`)**: `pack.json` (`protocol: 1`) + `wasm.json` (`abi: 1`), release asset `*-wasm32-unknown-unknown.zip` (≤ 24 MiB).
-   - **Local Collector (`local_collector`)**: `pack.json` (`protocol: 1`, `"category": "local_collector"`) + `wasm.json` (`abi: 1`, zero `origins`, only the 4 read-only caps, non-empty `allowed_roots`), release asset `*-wasm32-unknown-unknown.zip` (≤ 16 MiB, ≤ 128 entries).
+   - **Local Collector (`local_collector`)**: `pack.json` (`protocol: 1`, `"category": "local_collector"`, required `"collector": { "id", "name" }`) + `wasm.json` (`abi: 1`, zero `origins`, only the 4 read-only caps, non-empty `allowed_roots`), release asset `*-wasm32-unknown-unknown.zip` (≤ 16 MiB, ≤ 128 entries).
    - **Scheduled Task (`scheduled_task`)**: `pack.json` (`"category": "scheduled_task"`, `"target": "task-script"`) + `script.js` (or `plugin.js`) with `@agent2api-task-plugin` header whose `id` and `version` match `pack.json`, release asset **`*-task-script.zip`** (≤ 2 MiB, ≤ 128 entries; standalone `.js` repos without a release `.zip` are not auto-indexed).
 3. Publish a formal GitHub Release (not Draft / not Prerelease) attaching the matching ZIP asset (and optional `.sha256`).
 4. Do not reuse official plugin ID prefixes or collide with already indexed IDs.
@@ -103,7 +103,7 @@ Serve a static JSON file over public HTTPS (no localhost/private IPs) supporting
 ```
 
 - For `"scheduled_task"`, use `"target": "task-script"` in `asset` (or `platforms`) pointing to `*-task-script.zip`, plus `"domains"`, `"notify"`, `"fieldsCount"`, `"actionsCount"`, `"statusFieldsCount"`.
-- For `"local_collector"`, use `"category": "local_collector"`, `"target": "wasm32-unknown-unknown"`, zero `"origins"`, valid read-only `"requires"`, and `"allowedRoots"`.
+- For `"local_collector"`, use `"category": "local_collector"`, `"collector": { "id", "name" }`, `"target": "wasm32-unknown-unknown"`, zero `"origins"`, valid read-only `"requires"`, and `"allowedRoots"`.
 
 **Compatibility & Migration (effective after `3.6.2-beta.2`)**: Existing `schemaVersion: 1` custom sources and existing third-party provider plugins continue working with no changes; legacy clients stay on provider-only `community-wasm.json` (`schemaVersion: 1`), while newer clients read `community-plugins.json` (`schemaVersion: 2`). Scheduled task and collector repositories only need root `pack.json` (plus `wasm.json` for collectors) and a formal release ZIP + topic `agent2api-plugin` to join community discovery.
 

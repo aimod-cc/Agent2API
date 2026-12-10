@@ -58,12 +58,12 @@ pub(super) async fn send_with_retry(
                     return Err(failure(error_policy::gateway_class(&gateway), gateway, true, ErrorPolicy::default()));
                 }
                 let delay = decision.retry_delay(0);
-                if decision.retries() && budget.can_wait(delay) {
+                if decision.retries() && budget.can_wait_for(&decision, delay) {
                     let fallback = network.after_transport(&error).await;
                     if telemetry.replay_guard().blocked() || telemetry.response_started() { return Err(stopped(gateway)); }
-                    if budget.take_retry(delay) {
+                    if budget.take_retry_for(&decision, delay) {
                         let reason = fallback.unwrap_or(error.reason);
-                        note_retry(telemetry, budget, &reason, None, delay);
+                        note_retry(telemetry, budget.used(), budget.limit_for(&decision), &reason, None, delay);
                         sleep_or_cancel(telemetry, delay).await;
                         last_error = Some(gateway);
                         continue;
@@ -125,18 +125,18 @@ pub(super) async fn send_with_retry(
         error_policy::note(telemetry, &decision, None);
         if telemetry.replay_guard().blocked() || telemetry.response_started() { return Err(failure(class, error, true, policy)); }
         if uncertain { telemetry.note_attempt_notice("图片请求结果不确定，未自动重发，以免重复消耗额度"); }
-        if decision.retries() && !policy.suspend_account && budget.remaining > 0 {
-            let advice = adapter.retry_decision_async(status, &body, budget.used(), budget.total).await;
+        if decision.retries() && !policy.suspend_account && budget.remaining_for(&decision) > 0 {
+            let advice = adapter.retry_decision_async(status, &body, budget.used(), budget.limit_for(&decision)).await;
             let retry = match advice {
                 RetryDecision::Retry { delay_ms, reason } => Some((decision.retry_delay(delay_ms), reason)),
                 RetryDecision::Default | RetryDecision::Stop { .. } => Some((decision.retry_delay(0), "按统一错误规则在原账号重发".into())),
             };
             if let Some((delay, reason)) = retry {
-                if budget.can_wait(delay) {
+                if budget.can_wait_for(&decision, delay) {
                     let fallback = network.after_status(status, &body, matches!(class, UpstreamErrorClass::Fatal { .. })).await;
                     if telemetry.replay_guard().blocked() || telemetry.response_started() { return Err(failure(class, error, true, policy)); }
-                    if budget.take_retry(delay) {
-                        note_retry(telemetry, budget, fallback.as_deref().unwrap_or(&reason), Some(i64::from(status)), delay);
+                    if budget.take_retry_for(&decision, delay) {
+                        note_retry(telemetry, budget.used(), budget.limit_for(&decision), fallback.as_deref().unwrap_or(&reason), Some(i64::from(status)), delay);
                         sleep_or_cancel(telemetry, delay).await;
                         last_error = Some(error);
                         continue;
@@ -159,9 +159,9 @@ fn stopped(error: GatewayError) -> OutboundFailure {
         error, true, ErrorPolicy::default())
 }
 
-fn note_retry(telemetry: &RequestTelemetry, budget: &RetryBudget, reason: &str, status: Option<i64>, delay: u64) {
+fn note_retry(telemetry: &RequestTelemetry, used: usize, total: usize, reason: &str, status: Option<i64>, delay: u64) {
     telemetry.note_attempt_retry(reason, status, delay);
-    logging::console_line("[Upstream]", &format!("{reason}，等待 {} 秒（重发 {}/{}）", delay as f64 / 1000.0, budget.used(), budget.total));
+    logging::console_line("[Upstream]", &format!("{reason}，等待 {} 秒（重发 {used}/{total}）", delay as f64 / 1000.0));
 }
 
 async fn send_or_cancel(network: &mut super::network_fallback::Fallback, telemetry: &RequestTelemetry)

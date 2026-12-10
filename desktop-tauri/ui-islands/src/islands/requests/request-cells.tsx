@@ -24,6 +24,7 @@ import {
   phaseTitleOf,
 } from './request-phase'
 import { ProcessSignalIcon, UpwardMapArrowIcon, type SignalIconKind } from './request-signal-icons'
+import { describeLocalDirectSource, useClientDeviceIdentity } from './local-direct-device'
 
 export type RequestEntry = {
   rowId?: number
@@ -61,6 +62,7 @@ export type RequestEntry = {
   clientEvidence?: import('../../../../ui-shared/client-identification').ClientEvidence
   apiKeyId?: string; apiKeyName?: string; apiKeySource?: string
   origin?: string
+  deviceId?: string; deviceName?: string
 }
 
 export type VisibleColumn = {
@@ -432,6 +434,7 @@ export function RequestCell({
   onOpenDetail: (entry: RequestEntry) => void
 }): React.ReactNode {
   const pricing = usePricingDisplay()
+  const currentDevice = useClientDeviceIdentity()
   const { align, key } = column
   const base = column.sel.slice(1) + (key === 'dur' || key === 'speed' || key === 'billing' ? ' req-num' : '')
   const className = `${base} ta-${align}`
@@ -478,15 +481,18 @@ export function RequestCell({
       const clientTitle = entry.clientEvidence?.userAgent || entry.clientUserAgent || t('来源客户端：{client}', { client: clientLabel })
       const testSub = keyLabel && keyLabel !== clientLabel ? keyLabel : t('面板内置')
       const showKeySub = keyLabel && keyLabel !== clientLabel
+      const localDirectInfo = entry.origin === 'local_direct'
+        ? describeLocalDirectSource(entry, currentDevice, t)
+        : null
       return (
         <span key={key} className={className}>
           <ClientBrand entry={entry} label={clientLabel} title={clientTitle} />
-          {entry.origin === 'local_direct' ? (
+          {localDirectInfo ? (
             <span
               className='req-sub-indent'
-              title={t('本机直接发起（未经过本网关），由本地记录采集统计')}
+              title={localDirectInfo.tooltip}
             >
-              {t('本机直连')}
+              {localDirectInfo.shortLabel}
             </span>
           ) : entry.isTest ? (
             <span

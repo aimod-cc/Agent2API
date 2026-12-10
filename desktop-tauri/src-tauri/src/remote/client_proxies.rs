@@ -308,6 +308,7 @@ fn describe_item_with(
     item: &Value,
     snapshot: &ClashSnapshot,
     used_by: Vec<Value>,
+    used_by_services: Vec<&'static str>,
 ) -> Value {
     let (resolved, resolve_error) = match resolve_item(item) {
         Some(ProxyResolution::Resolved(proxy)) => (
@@ -343,7 +344,7 @@ fn describe_item_with(
         "resolved": resolved,
         "resolveError": resolve_error,
         "usedBy": used_by,
-        "usedByServices": [],
+        "usedByServices": used_by_services,
     })
 }
 
@@ -392,12 +393,26 @@ fn binding_references(
     map
 }
 
+fn client_update_proxy_id() -> Option<String> {
+    let proxy = store::client_update_proxy()?;
+    if proxy.get("source").and_then(Value::as_str) != Some("pool") {
+        return None;
+    }
+    proxy
+        .get("proxyId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
 fn pool_payload_with(
     data: &ClientProxiesStore,
     snapshot: &ClashSnapshot,
     current_server_id: Option<&str>,
 ) -> Value {
     let references = binding_references(&data.launch_bindings, current_server_id);
+    let update_proxy_id = client_update_proxy_id();
     let items: Vec<Value> = data
         .items
         .iter()
@@ -405,7 +420,12 @@ fn pool_payload_with(
         .map(|item| {
             let id = text_of(item, "id");
             let used = references.get(&id).cloned().unwrap_or_default();
-            describe_item_with(item, snapshot, used)
+            let used_services = if update_proxy_id.as_deref() == Some(id.as_str()) {
+                vec!["update"]
+            } else {
+                Vec::new()
+            };
+            describe_item_with(item, snapshot, used, used_services)
         })
         .collect();
     json!({
@@ -718,9 +738,71 @@ fn resolve_launch_proxy_at(
     }
 }
 
-/// 供 `remote::desktop_launch` 准备与二次核验本机代理使用。
+/// 供 `remote::desktop_launch` 与 `client_update` 解析本机代理池节点。
 pub fn resolve_launch_proxy(proxy_id: &str, refresh_clash: bool) -> ProxyResolution {
     resolve_launch_proxy_at(&store_path(), proxy_id, refresh_clash)
+}
+
+/// 生成桌面客户端更新出网代理的展示结构（与服务端 `/api/update/proxy` 同构）。
+pub fn describe_client_update_proxy(config: Option<&Value>) -> Value {
+    let Some(config) = config.filter(|value| !value.is_null()) else {
+        return Value::Null;
+    };
+    if proxies::is_system_proxy_config(Some(config)) {
+        return Value::Null;
+    }
+    if proxies::is_direct_config(Some(config)) {
+        return json!({
+            "source": "direct",
+            "config": { "source": "direct" },
+            "label": "直连",
+            "error": Value::Null,
+        });
+    }
+    if config.get("source").and_then(Value::as_str) == Some("pool") {
+        let proxy_id = config
+            .get("proxyId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if proxy_id.is_empty() {
+            return json!({
+                "source": "pool",
+                "label": "解析失败",
+                "error": "代理配置缺少 proxyId",
+                "config": config,
+            });
+        }
+        return match resolve_launch_proxy(proxy_id, false) {
+            ProxyResolution::Resolved(proxy) => json!({
+                "source": "pool",
+                "label": proxy.label,
+                "error": Value::Null,
+                "config": { "source": "pool", "proxyId": proxy_id },
+            }),
+            ProxyResolution::Failed(message) => {
+                let fallback_label = {
+                    let _guard = mutation_lock();
+                    read_store_at(&store_path())
+                        .ok()
+                        .and_then(|data| {
+                            data.items
+                                .iter()
+                                .find(|item| item.get("id").and_then(Value::as_str) == Some(proxy_id))
+                                .map(|item| display_name(item, proxy_id))
+                        })
+                        .unwrap_or_else(|| "已删除代理".to_string())
+                };
+                json!({
+                    "source": "pool",
+                    "label": fallback_label,
+                    "error": message,
+                    "config": { "source": "pool", "proxyId": proxy_id },
+                })
+            }
+        };
+    }
+    proxies::describe_account_proxy(Some(config))
 }
 
 fn get_launch_binding_at(
@@ -913,10 +995,19 @@ pub async fn handle(
                 if id.trim().is_empty() {
                     return Err("缺少代理 id".to_string());
                 }
+                let reset_update_proxy =
+                    payload.get("resetUpdateProxy").and_then(Value::as_bool) == Some(true);
                 let snapshot = clash::clash_snapshot_with(true);
                 let removed = remove_at(&store_path(), id, &snapshot)?;
+                let mut update_proxy_reset = false;
+                if reset_update_proxy && client_update_proxy_id().as_deref() == Some(id) {
+                    if store::set_client_update_proxy(None).is_ok() {
+                        update_proxy_reset = true;
+                    }
+                }
                 let mut out = current_pool_payload(Some(&server_id))?;
                 out["removed"] = json!(removed);
+                out["updateProxyReset"] = json!(update_proxy_reset);
                 Ok(out)
             })
             .await

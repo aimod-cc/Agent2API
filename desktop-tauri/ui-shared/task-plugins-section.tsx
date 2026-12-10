@@ -11,10 +11,6 @@ import {
   Badge,
   Button,
   Card,
-  CardContent,
-  CardFooter,
-  CardHeader,
-  CardTitle,
   Dialog,
   DialogBody,
   DialogContent,
@@ -45,17 +41,21 @@ import {
 import { readFileAsDataUrl } from './file-read'
 import {
   PLUGIN_GRID_CLASS,
-  PluginDownloadCount,
+  PluginInstallButton,
   PluginSectionHeading,
+  PluginSettingsButton,
   PluginSourceFilterSelect,
+  PluginStoreItem,
   resolveInstalledSourceMeta,
   resolveStoreSourceMeta,
   resolveThirdPartyStoreTarget,
   resolveThirdPartyUpdateTarget,
   type PluginSourceBucket,
+  type PluginViewMode,
   type ThirdPartyPrepareInput,
 } from './plugins-store'
 import { PluginStreamFooter, usePluginStream } from './plugins-stream-footer'
+import { taskSelectionKey } from './plugins-batch-items'
 import type { PluginStatusFilter } from './plugins-filters'
 import {
   templateLoginCheckin,
@@ -67,6 +67,16 @@ import {
 } from './task-plugins-types'
 import { TaskPluginEditorDialog } from './task-plugin-editor'
 
+export type TaskPluginSortKey = 'default' | 'installed-first' | 'downloads' | 'stars' | 'name'
+
+export type TaskPluginNotesPayload = {
+  name: string
+  version: string
+  notes?: string | null
+  page?: string | null
+  prerelease?: boolean
+}
+
 function formatImportFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1048576) return `${(bytes / 1024).toFixed(bytes >= 102400 ? 0 : 1)} KiB`
@@ -77,9 +87,14 @@ export function TaskPluginsSection({
   payload,
   status,
   query,
+  sourceFilter: controlledSourceFilter,
+  viewMode = 'cards',
+  sortBy = 'downloads',
   request,
   refresh,
   onOpenScheduledPage,
+  onOpenNotes,
+  onOpenExternal,
   jobCounts,
   embedded = false,
   hideContent = false,
@@ -89,6 +104,10 @@ export function TaskPluginsSection({
   scrollRef,
   importRequest = 0,
   createRequest = 0,
+  selecting = false,
+  selected,
+  selectionDisabled = false,
+  onToggleSelect,
   onInstallPlugin,
   onPrepareThirdParty,
   t,
@@ -97,9 +116,14 @@ export function TaskPluginsSection({
   payload: TaskPluginsPayload | null
   status?: PluginStatusFilter
   query?: string
+  sourceFilter?: PluginSourceBucket
+  viewMode?: PluginViewMode
+  sortBy?: TaskPluginSortKey
   request: TaskApiRequest
   refresh: () => Promise<void>
   onOpenScheduledPage?: (pluginId?: string) => void
+  onOpenNotes?: (payload: TaskPluginNotesPayload) => void
+  onOpenExternal?: (url: string) => void
   jobCounts?: ReadonlyMap<string, number>
   embedded?: boolean
   hideContent?: boolean
@@ -112,6 +136,10 @@ export function TaskPluginsSection({
   scrollRef?: React.RefObject<HTMLElement | null>
   importRequest?: number
   createRequest?: number
+  selecting?: boolean
+  selected?: Set<string>
+  selectionDisabled?: boolean
+  onToggleSelect?: (key: string, checked: boolean) => void
   onInstallPlugin?: () => void
   onPrepareThirdParty?: (input: ThirdPartyPrepareInput) => void
   t: TaskTranslate
@@ -120,12 +148,13 @@ export function TaskPluginsSection({
   const mobile = useMediaQuery('(max-width: 767px)')
   const [localStatus, setLocalStatus] = React.useState<PluginStatusFilter>('all')
   const [localQuery, setLocalQuery] = React.useState('')
-  const [sourceFilter, setSourceFilter] = React.useState<PluginSourceBucket>('all')
+  const [localSourceFilter, setLocalSourceFilter] = React.useState<PluginSourceBucket>('all')
   const effectiveStatus = status ?? localStatus
   const effectiveQuery = query ?? localQuery
 
   const [busyId, setBusyId] = React.useState('')
   const [inspectId, setInspectId] = React.useState<string | null>(null)
+  const [storeInspect, setStoreInspect] = React.useState<TaskPluginStoreItem | null>(null)
   const [removeTarget, setRemoveTarget] = React.useState<TaskPlugin | null>(null)
   const [editor, setEditor] = React.useState<{ plugin: TaskPlugin | null; isNew: boolean } | null>(null)
   const [importOpen, setImportOpen] = React.useState(false)
@@ -174,6 +203,7 @@ export function TaskPluginsSection({
 
   const installed = payload?.plugins ?? []
   const storeItems = payload?.store ?? []
+  const storeById = new Map(storeItems.map(item => [item.id, item]))
   const storeDownloadsById = new Map(storeItems.map(item => [item.id, item.downloads ?? 0]))
   const storeUninstalledCount = storeItems.filter(item => !item.installed).length
   const updates = payload?.updates ?? []
@@ -188,7 +218,7 @@ export function TaskPluginsSection({
   }
 
   const getInstalledSource = (p: TaskPlugin) => resolveInstalledSourceMeta(p.sourceInfo, p.signed, t, {
-    officialLabel: t('官方签名'),
+    officialLabel: t('官方'),
     localLabel: p.source === 'local' && !p.sourceInfo ? t('本地自建') : t('本地导入'),
     forceLocalBucket: p.source === 'local',
   })
@@ -197,7 +227,9 @@ export function TaskPluginsSection({
   const hasCustom = installed.some(p => getInstalledSource(p).bucket === 'custom')
     || storeItems.some(item => !item.installed && item.sourceKind === 'custom_source')
   const hasLocal = installed.some(p => getInstalledSource(p).bucket === 'local')
-  const activeSourceFilter: PluginSourceBucket = hasCommunity || hasCustom ? sourceFilter : 'all'
+  const activeSourceFilter: PluginSourceBucket = controlledSourceFilter !== undefined
+    ? controlledSourceFilter
+    : (hasCommunity || hasCustom ? localSourceFilter : 'all')
 
   const visibleInstalled = installed.filter(p => {
     if (!matchText(p.name, p.description, p.id)) return false
@@ -217,12 +249,38 @@ export function TaskPluginsSection({
   })
 
   const inspecting = inspectId ? installed.find(p => p.id === inspectId) ?? null : null
+  const inspectingUpdate = inspecting ? updates.find(u => u.id === inspecting.id) : undefined
+  const inspectingStore = inspecting ? storeById.get(inspecting.id) : undefined
   const totalCount = visibleInstalled.length + visibleStore.length
   const taskRows = [
-    ...visibleInstalled.map(plugin => ({ kind: 'installed' as const, plugin })),
-    ...visibleStore.map(item => ({ kind: 'store' as const, item })),
-  ]
-  const stream = usePluginStream(totalCount, JSON.stringify([effectiveStatus, activeSourceFilter, q]))
+    ...visibleInstalled.map(plugin => ({
+      kind: 'installed' as const,
+      plugin,
+      downloads: storeDownloadsById.get(plugin.id) ?? 0,
+      stars: storeById.get(plugin.id)?.stars ?? 0,
+      official: getInstalledSource(plugin).bucket === 'official',
+      name: plugin.name,
+    })),
+    ...visibleStore.map(item => ({
+      kind: 'store' as const,
+      item,
+      downloads: item.downloads ?? 0,
+      stars: item.stars ?? 0,
+      official: !item.sourceKind || item.sourceKind === 'official',
+      name: item.name,
+    })),
+  ].sort((a, b) => {
+    if (sortBy === 'downloads') return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    if (sortBy === 'stars') return (b.stars - a.stars) || (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    if (sortBy === 'installed-first') {
+      if (a.kind !== b.kind) return a.kind === 'installed' ? -1 : 1
+      return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    }
+    if (sortBy === 'name') return a.name.localeCompare(b.name)
+    if (a.official !== b.official) return a.official ? -1 : 1
+    return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+  })
+  const stream = usePluginStream(totalCount, JSON.stringify([effectiveStatus, activeSourceFilter, q, sortBy]))
   const visibleRows = stream.slice(taskRows)
 
   const patchPlugin = async (id: string, patch: { enabled?: boolean; notifyAllowed?: boolean; captchaAllowed?: boolean }) => {
@@ -359,11 +417,11 @@ export function TaskPluginsSection({
   const galleryContent = hideEmpty && totalCount === 0 ? null : (
     <section ref={sectionRef} className='@container/plugin-gallery min-w-0 shrink-0' aria-label={t('定时任务插件')}>
       {sectionHeader}
-      {(hasCommunity || hasCustom) ? (
+      {controlledSourceFilter === undefined && (hasCommunity || hasCustom) ? (
         <div className='mb-2 flex items-center justify-end'>
           <PluginSourceFilterSelect
             value={activeSourceFilter}
-            onChange={setSourceFilter}
+            onChange={setLocalSourceFilter}
             hasCommunity={hasCommunity}
             hasCustom={hasCustom}
             hasLocal={hasLocal}
@@ -413,132 +471,134 @@ export function TaskPluginsSection({
         </Card>
       ) : (
         <>
-          <div className={embedded || drawer ? PLUGIN_GRID_CLASS : `${PLUGIN_GRID_CLASS} mt-2`}>
+          <div className={viewMode === 'list' ? 'plugins-list-stack' : (embedded || drawer ? PLUGIN_GRID_CLASS : `${PLUGIN_GRID_CLASS} mt-2`)}>
             {visibleRows.map(row => {
               if (row.kind === 'installed') {
                 const plugin = row.plugin
                 const update = updates.find(u => u.id === plugin.id)
+                const storeInfo = storeById.get(plugin.id)
                 const busy = busyId === plugin.id
                 const usedJobs = jobCounts?.get(plugin.id) ?? 0
                 const sourceMeta = getInstalledSource(plugin)
+                const iconSrc = plugin.icon && plugin.icon.startsWith('data:image/')
+                  ? plugin.icon
+                  : (storeInfo?.icon || null)
+                const sourceVariant = sourceMeta.variant === 'warning' ? 'outline' : sourceMeta.variant
+                const notesSource = update?.notes
+                  ? { name: plugin.name, version: update.latest, notes: update.notes, page: update.page, prerelease: update.prerelease }
+                  : storeInfo?.notes
+                    ? { name: plugin.name, version: storeInfo.version || plugin.version, notes: storeInfo.notes, page: storeInfo.page, prerelease: storeInfo.prerelease }
+                    : null
                 return (
-                  <Card key={plugin.id} className='flex flex-col'>
-                    <CardHeader className='items-start border-b-0 pb-2'>
-                      <div className='flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-xs font-semibold text-primary-fg'>
-                        {plugin.icon && plugin.icon.startsWith('data:image/') ? (
-                          <img src={plugin.icon} alt='' className='size-7 rounded object-contain' />
-                        ) : (
-                          plugin.name.slice(0, 1)
-                        )}
-                      </div>
-                      <div className='min-w-0 flex-1'>
-                        <div className='flex flex-wrap items-center gap-1.5'>
-                          <CardTitle className='truncate'>{plugin.name}</CardTitle>
-                          <span className='text-[11px] text-muted-foreground'>v{plugin.version}</span>
-                          <PluginDownloadCount downloads={storeDownloadsById.get(plugin.id)} t={t} className='text-[11px] text-muted-foreground' />
-                        </div>
-                        <div className='mt-1 flex flex-wrap gap-1'>
-                          <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
-                          {update ? (
-                            <Badge variant='warning' shape='tag'>
-                              {t('可更新 v{v}', { v: update.latest })}
-                            </Badge>
-                          ) : null}
-                          {usedJobs > 0 ? (
-                            <Badge variant='secondary' shape='tag' className='font-normal'>
-                              {t('{count} 个任务', { count: usedJobs })}
-                            </Badge>
-                          ) : null}
-                        </div>
-                      </div>
-                    </CardHeader>
-                    <CardContent className='flex flex-1 flex-col gap-2 pt-0'>
-                      <p className='m-0 line-clamp-2 text-xs leading-relaxed text-subtle'>
-                        {displayDescription(plugin.description)}
-                      </p>
-                      <div className='mt-auto flex flex-wrap gap-1.5'>
-                        <Badge variant='outline' shape='tag'>
-                          {t('{n} 个域名白名单', { n: plugin.domains.length })}
-                        </Badge>
-                        {plugin.declaresNotify ? (
-                          <Badge variant={plugin.notifyAllowed ? 'success' : 'warning'} shape='tag'>
-                            {plugin.notifyAllowed ? t('系统通知（开启）') : t('系统通知（已关）')}
-                          </Badge>
-                        ) : null}
-                        {plugin.declaresCaptcha ? (
-                          <Badge variant={plugin.captchaAllowed !== false ? 'success' : 'warning'} shape='tag'>
-                            {plugin.captchaAllowed !== false ? t('人机验证（开启）') : t('人机验证（已关）')}
-                          </Badge>
-                        ) : null}
-                      </div>
-                    </CardContent>
-                    <CardFooter className='justify-between bg-surface-2/60'>
-                      <div className='flex flex-wrap items-center gap-1.5'>
-                        {update ? (
-                          <Button size='sm' disabled={busy} onClick={() => handleUpdatePlugin(plugin, update)}>
-                            {busy ? <Spinner /> : null}{t('更新')}
-                          </Button>
-                        ) : null}
-                        {plugin.source !== 'official' ? (
-                          <Button size='sm' variant='outline' disabled={busy} onClick={() => openEditor({ plugin, isNew: false })}>
-                            {t('编辑')}
-                          </Button>
-                        ) : null}
-                        <Button size='sm' variant='outline' disabled={busy} onClick={() => setInspectId(plugin.id)}>
-                          {t('权限与设置')}
+                  <PluginStoreItem
+                    key={plugin.id}
+                    viewMode={viewMode}
+                    t={t}
+                    name={plugin.name}
+                    description={displayDescription(plugin.description)}
+                    version={plugin.version}
+                    icon={iconSrc}
+                    artwork='script'
+                    sourceLabel={sourceMeta.label}
+                    sourceVariant={sourceVariant}
+                    highlightedSource={sourceMeta.bucket === 'official'}
+                    status={plugin.enabled ? 'running' : 'disabled'}
+                    footerMeta={usedJobs > 0 ? t('{count} 个任务', { count: usedJobs }) : undefined}
+                    downloads={row.downloads}
+                    badges={update ? (
+                      <Badge variant='warning' shape='tag' className='font-normal'>{t('可更新')}</Badge>
+                    ) : null}
+                    selection={selecting && onToggleSelect ? {
+                      checked: selected?.has(taskSelectionKey(plugin.id)) === true,
+                      disabled: selectionDisabled || busy,
+                      onChange: checked => onToggleSelect(taskSelectionKey(plugin.id), checked),
+                    } : undefined}
+                    actions={
+                      <>
+                        <PluginSettingsButton name={plugin.name} onClick={() => setInspectId(plugin.id)} t={t} />
+                        <Switch
+                          checked={plugin.enabled}
+                          disabled={busy}
+                          aria-label={`${t('启用')} ${plugin.name}`}
+                          onCheckedChange={enabled => void patchPlugin(plugin.id, { enabled })}
+                        />
+                      </>
+                    }
+                    footerAction={
+                      update ? (
+                        <Button variant='link' size='xs' disabled={busy} onClick={() => handleUpdatePlugin(plugin, update)}>
+                          {t('更新 v{version}', { version: update.latest })}
                         </Button>
-                        {plugin.enabled && onOpenScheduledPage ? (
-                          <Button size='sm' variant='ghost' onClick={() => {
-                            drawer?.onOpenChange(false)
-                            onOpenScheduledPage(plugin.id)
-                          }}>
-                            {t('建任务')}
-                          </Button>
-                        ) : null}
-                      </div>
-                      <Switch
-                        checked={plugin.enabled}
-                        disabled={busy}
-                        aria-label={`${t('启用')} ${plugin.name}`}
-                        onCheckedChange={enabled => void patchPlugin(plugin.id, { enabled })}
-                      />
-                    </CardFooter>
-                  </Card>
+                      ) : notesSource && onOpenNotes ? (
+                        <Button variant='link' size='xs' onClick={() => onOpenNotes(notesSource)}>
+                          {t('更新日志')}
+                        </Button>
+                      ) : null
+                    }
+                    onDetails={() => setInspectId(plugin.id)}
+                  />
                 )
               }
               const item = row.item
               const busy = busyId === item.id
               const sourceMeta = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
+              const sourceVariant = sourceMeta.variant === 'warning' ? 'outline' : sourceMeta.variant
               return (
-                <Card key={`store:${item.id}`} className='flex flex-col'>
-                  <CardHeader className='items-start border-b-0 pb-2'>
-                    <div className='flex size-9 shrink-0 items-center justify-center rounded-lg bg-info-soft text-xs font-semibold text-info'>
-                      {item.icon ? <img src={item.icon} alt='' className='size-7 rounded object-contain' /> : item.name.slice(0, 1)}
-                    </div>
-                    <div className='min-w-0 flex-1'>
-                      <div className='flex flex-wrap items-center gap-1.5'>
-                        <CardTitle className='truncate'>{item.name}</CardTitle>
-                        {item.version ? <span className='text-[11px] text-muted-foreground'>v{item.version}</span> : null}
-                        <PluginDownloadCount downloads={item.downloads} t={t} className='text-[11px] text-muted-foreground' />
-                      </div>
-                      <div className='mt-1 flex flex-wrap gap-1'>
-                        <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
-                        {item.stars && item.stars > 0 ? (
-                          <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge>
-                        ) : null}
-                      </div>
-                    </div>
-                  </CardHeader>
-                  <CardContent className='flex-1 pt-0'>
-                    <p className='m-0 line-clamp-2 text-xs leading-relaxed text-subtle'>{displayDescription(item.description)}</p>
-                  </CardContent>
-                  <CardFooter className='justify-end bg-surface-2/60'>
-                    <Button size='sm' disabled={busy || !item.asset} onClick={() => void installFromStore(item)}>
-                      {busy ? <Spinner /> : null}
-                      {item.asset ? t('安装') : t('暂无发布包')}
-                    </Button>
-                  </CardFooter>
-                </Card>
+                <PluginStoreItem
+                  key={`store:${item.id}`}
+                  viewMode={viewMode}
+                  t={t}
+                  name={item.name}
+                  description={displayDescription(item.description)}
+                  version={item.version}
+                  icon={item.icon}
+                  artwork='script'
+                  sourceLabel={sourceMeta.label}
+                  sourceVariant={sourceVariant}
+                  highlightedSource={sourceMeta.bucket === 'official'}
+                  status='missing'
+                  downloads={item.downloads}
+                  badges={
+                    <>
+                      {item.prerelease ? <Badge variant='warning' shape='tag' className='font-normal'>{t('beta 版')}</Badge> : null}
+                      {item.stars && item.stars > 0 ? (
+                        <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge>
+                      ) : null}
+                      {!item.asset ? <Badge variant='outline' shape='tag'>{t('暂未发布')}</Badge> : null}
+                    </>
+                  }
+                  selection={selecting && onToggleSelect ? {
+                    checked: selected?.has(taskSelectionKey(item.id)) === true,
+                    disabled: selectionDisabled || busy,
+                    onChange: checked => onToggleSelect(taskSelectionKey(item.id), checked),
+                  } : undefined}
+                  actions={
+                    <PluginInstallButton
+                      size={viewMode === 'list' ? 'xs' : 'sm'}
+                      t={t}
+                      disabled={busy || !item.asset}
+                      onClick={() => void installFromStore(item)}
+                    />
+                  }
+                  footerAction={
+                    item.version && onOpenNotes ? (
+                      <Button
+                        variant='link'
+                        size='xs'
+                        onClick={() => onOpenNotes({
+                          name: item.name,
+                          version: item.version || '',
+                          notes: item.notes,
+                          page: item.page,
+                          prerelease: item.prerelease,
+                        })}
+                      >
+                        {t('更新日志')}
+                      </Button>
+                    ) : null
+                  }
+                  onDetails={() => setStoreInspect(item)}
+                />
               )
             })}
           </div>
@@ -613,11 +673,45 @@ export function TaskPluginsSection({
       <Dialog open={Boolean(inspecting)} onOpenChange={open => { if (!open) setInspectId(null) }}>
         <DialogContent className='w-[min(560px,calc(100vw-32px))] text-foreground'>
           <DialogHeader>
-            <DialogTitle>{inspecting?.name} · {t('权限与设置')}</DialogTitle>
+            <DialogTitle className='flex flex-wrap items-center gap-2'>
+              <span>{inspecting?.name}</span>
+              {inspecting ? <Badge variant='outline' shape='tag' className='tabular-nums'>v{inspecting.version}</Badge> : null}
+              {inspecting ? (
+                <Badge variant={getInstalledSource(inspecting).variant} shape='tag'>
+                  {getInstalledSource(inspecting).label}
+                </Badge>
+              ) : null}
+            </DialogTitle>
           </DialogHeader>
           {inspecting ? (
             <DialogBody>
               {inspecting.description?.trim() ? <p className='m-0 text-xs leading-relaxed text-subtle'>{displayDescription(inspecting.description)}</p> : null}
+              {onOpenScheduledPage ? (
+                <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-surface-2 px-3.5 py-2.5'>
+                  <div className='text-xs'>
+                    <div className='font-medium text-foreground'>{t('关联定时任务')}</div>
+                    <div className='text-[11.5px] text-muted-foreground'>
+                      {t('当前已创建 {count} 个任务', { count: jobCounts?.get(inspecting.id) ?? 0 })}
+                    </div>
+                  </div>
+                  <div className='flex items-center gap-2'>
+                    {inspecting.source !== 'official' ? (
+                      <Button variant='outline' size='xs' onClick={() => { setInspectId(null); openEditor({ plugin: inspecting, isNew: false }) }}>
+                        {t('编辑脚本')}
+                      </Button>
+                    ) : null}
+                    {inspecting.enabled ? (
+                      <Button size='xs' onClick={() => {
+                        setInspectId(null)
+                        drawer?.onOpenChange(false)
+                        onOpenScheduledPage(inspecting.id)
+                      }}>
+                        {t('建任务')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
               <div className='flex flex-col gap-2 rounded-md border border-hairline bg-surface-2 p-3.5'>
                 <div className='text-xs font-semibold'>{t('允许访问的网址白名单')}</div>
                 <div className='flex flex-wrap gap-1.5'>
@@ -671,7 +765,34 @@ export function TaskPluginsSection({
                 <Button variant='outline' className='mr-auto' onClick={() => void openExport(inspecting)}>
                   {t('导出分享文件')}
                 </Button>
-                {inspecting.source !== 'official' ? (
+                {onOpenNotes && (inspectingUpdate?.notes || inspectingStore?.notes) ? (
+                  <Button variant='ghost' onClick={() => {
+                    const target = inspecting
+                    const upd = inspectingUpdate
+                    const st = inspectingStore
+                    setInspectId(null)
+                    onOpenNotes({
+                      name: target.name,
+                      version: upd?.latest || st?.version || target.version,
+                      notes: upd?.notes || st?.notes,
+                      page: upd?.page || st?.page,
+                      prerelease: upd?.prerelease ?? st?.prerelease,
+                    })
+                  }}>
+                    {t('查看更新日志')}
+                  </Button>
+                ) : null}
+                {inspectingUpdate ? (
+                  <Button disabled={busyId === inspecting.id} onClick={() => {
+                    const target = inspecting
+                    const upd = inspectingUpdate
+                    setInspectId(null)
+                    handleUpdatePlugin(target, upd)
+                  }}>
+                    {t('更新至 v{ver}', { ver: inspectingUpdate.latest })}
+                  </Button>
+                ) : null}
+                {!onOpenScheduledPage && inspecting.source !== 'official' ? (
                   <Button variant='outline' onClick={() => { setInspectId(null); openEditor({ plugin: inspecting, isNew: false }) }}>
                     {t('编辑脚本')}
                   </Button>
@@ -680,6 +801,77 @@ export function TaskPluginsSection({
                   {t('卸载')}
                 </Button>
               </>
+            ) : null}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 未安装任务插件详情预览弹窗 */}
+      <Dialog open={Boolean(storeInspect)} onOpenChange={open => { if (!open) setStoreInspect(null) }}>
+        <DialogContent className='w-[min(520px,calc(100vw-32px))] text-foreground'>
+          <DialogHeader>
+            <DialogTitle className='flex flex-wrap items-center gap-2'>
+              <span>{storeInspect?.name}</span>
+              {storeInspect?.version ? <Badge variant='outline' shape='tag' className='tabular-nums'>v{storeInspect.version}</Badge> : null}
+              {storeInspect ? (
+                <Badge variant={resolveStoreSourceMeta(storeInspect.sourceKind, storeInspect.sourceName, t).variant} shape='tag'>
+                  {resolveStoreSourceMeta(storeInspect.sourceKind, storeInspect.sourceName, t).label}
+                </Badge>
+              ) : null}
+            </DialogTitle>
+          </DialogHeader>
+          {storeInspect ? (
+            <DialogBody>
+              <p className='m-0 text-xs leading-relaxed text-subtle'>{displayDescription(storeInspect.description)}</p>
+              {storeInspect.repository ? (
+                <div className='text-xs text-muted-foreground'>
+                  {t('开源仓库')}：
+                  {storeInspect.homepage && onOpenExternal ? (
+                    <button
+                      type='button'
+                      className='cursor-pointer border-0 bg-transparent p-0 font-mono text-xs text-primary underline-offset-2 hover:underline'
+                      onClick={() => onOpenExternal(storeInspect.homepage!)}
+                    >
+                      {storeInspect.repository}
+                    </button>
+                  ) : <span className='font-mono text-foreground'>{storeInspect.repository}</span>}
+                </div>
+              ) : null}
+              {storeInspect.domains && storeInspect.domains.length > 0 ? (
+                <div className='flex flex-col gap-2 rounded-md border border-hairline bg-surface-2 p-3.5'>
+                  <div className='text-xs font-semibold'>{t('允许访问的网址白名单')}</div>
+                  <div className='flex flex-wrap gap-1.5'>
+                    {storeInspect.domains.map(d => <Badge key={d} variant='outline' shape='tag'>{d}</Badge>)}
+                  </div>
+                </div>
+              ) : null}
+            </DialogBody>
+          ) : null}
+          <DialogFooter>
+            {storeInspect?.version && onOpenNotes ? (
+              <Button variant='ghost' className='mr-auto' onClick={() => {
+                const target = storeInspect
+                setStoreInspect(null)
+                onOpenNotes({
+                  name: target.name,
+                  version: target.version || '',
+                  notes: target.notes,
+                  page: target.page,
+                  prerelease: target.prerelease,
+                })
+              }}>
+                {t('查看更新日志')}
+              </Button>
+            ) : null}
+            <Button variant='outline' onClick={() => setStoreInspect(null)}>{t('关闭')}</Button>
+            {storeInspect ? (
+              <Button disabled={busyId === storeInspect.id || !storeInspect.asset} onClick={() => {
+                const target = storeInspect
+                setStoreInspect(null)
+                void installFromStore(target)
+              }}>
+                {storeInspect.asset ? t('安装') : t('暂无发布包')}
+              </Button>
             ) : null}
           </DialogFooter>
         </DialogContent>

@@ -1,8 +1,14 @@
 import * as React from 'react'
-import { SegmentedControl } from '@ui'
+import { taskSelectionKey } from '../../../ui-shared/plugins-batch-items'
 import type { PluginStatusFilter } from '../../../ui-shared/plugins-filters'
-import type { PluginTranslate } from '../../../ui-shared/plugins-store'
+import {
+  resolveInstalledSourceMeta,
+  resolveStoreSourceMeta,
+  type PluginSourceBucket,
+} from '../../../ui-shared/plugins-store'
 import type { TaskJob, TaskJobsPayload, TaskPluginsPayload } from '../../../ui-shared/task-plugins-types'
+import { t } from '../i18n'
+import type { CategorySourceCounts } from './plugins-filter-bar'
 import { api, errorMessage } from './plugins-shared'
 
 export type PluginsTaskData = {
@@ -14,10 +20,12 @@ export type PluginsTaskData = {
   storeUninstalledCount: number
   updatableCount: number
   totalCount: number
+  sourceCounts: CategorySourceCounts
   load: () => Promise<void>
   refresh: () => Promise<void>
   clearError: () => void
-  countMatching: (status: PluginStatusFilter, keyword: string) => number
+  countMatching: (status: PluginStatusFilter, keyword: string, sourceFilter?: PluginSourceBucket) => number
+  matchingSelectionKeys: (status: PluginStatusFilter, keyword: string, sourceFilter?: PluginSourceBucket) => string[]
 }
 
 export function usePluginsTaskData(): PluginsTaskData {
@@ -92,8 +100,33 @@ export function usePluginsTaskData(): PluginsTaskData {
   const updatableCount = payload?.updates?.length ?? 0
   const totalCount = installedCount + storeUninstalledCount
 
-  const countMatching = React.useCallback((status: PluginStatusFilter, keyword: string): number => {
-    if (!payload) return 0
+  const sourceCounts = React.useMemo<CategorySourceCounts>(() => {
+    const counts: CategorySourceCounts = { total: 0, official: 0, community: 0, custom: 0, local: 0 }
+    if (!payload) return counts
+    for (const p of payload.plugins ?? []) {
+      const bucket = resolveInstalledSourceMeta(p.sourceInfo, p.signed, t, {
+        officialLabel: t('官方'),
+        localLabel: p.source === 'local' && !p.sourceInfo ? t('本地自建') : t('本地导入'),
+        forceLocalBucket: p.source === 'local',
+      }).bucket
+      counts.total += 1
+      counts[bucket] += 1
+    }
+    for (const item of payload.store ?? []) {
+      if (item.installed) continue
+      const bucket = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t).bucket
+      counts.total += 1
+      counts[bucket] += 1
+    }
+    return counts
+  }, [payload])
+
+  const matchingSelectionKeys = React.useCallback((
+    status: PluginStatusFilter,
+    keyword: string,
+    sourceFilter: PluginSourceBucket = 'all',
+  ): string[] => {
+    if (!payload) return []
     const installed = payload.plugins ?? []
     const storeItems = payload.store ?? []
     const updates = payload.updates ?? []
@@ -101,24 +134,41 @@ export function usePluginsTaskData(): PluginsTaskData {
     const matchText = (name: string, desc: string, id: string) =>
       !q || `${name} ${desc} ${id}`.toLowerCase().includes(q)
 
-    const visibleInstalled = installed.filter(p => {
-      if (!matchText(p.name, p.description, p.id)) return false
-      if (status === 'missing') return false
-      if (status === 'updatable') return updates.some(u => u.id === p.id)
-      return true
-    })
-    const visibleStore = storeItems.filter(item => {
-      if (item.installed) return false
-      if (!matchText(item.name, item.description, item.id)) return false
-      if (status === 'installed' || status === 'updatable') return false
-      return true
-    })
-    return visibleInstalled.length + visibleStore.length
+    const keys: string[] = []
+    for (const p of installed) {
+      if (!matchText(p.name, p.description, p.id)) continue
+      if (sourceFilter !== 'all') {
+        const bucket = resolveInstalledSourceMeta(p.sourceInfo, p.signed, t, {
+          officialLabel: t('官方'),
+          localLabel: p.source === 'local' && !p.sourceInfo ? t('本地自建') : t('本地导入'),
+          forceLocalBucket: p.source === 'local',
+        }).bucket
+        if (bucket !== sourceFilter) continue
+      }
+      if (status === 'missing') continue
+      if (status === 'updatable' && !updates.some(u => u.id === p.id)) continue
+      keys.push(taskSelectionKey(p.id))
+    }
+    for (const item of storeItems) {
+      if (item.installed) continue
+      if (!matchText(item.name, item.description, item.id)) continue
+      if (sourceFilter !== 'all') {
+        const bucket = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t).bucket
+        if (bucket !== sourceFilter) continue
+      }
+      if (status === 'installed' || status === 'updatable') continue
+      keys.push(taskSelectionKey(item.id))
+    }
+    return keys
   }, [payload])
 
-  const clearError = React.useCallback(() => {
-    setError('')
-  }, [])
+  const countMatching = React.useCallback((
+    status: PluginStatusFilter,
+    keyword: string,
+    sourceFilter: PluginSourceBucket = 'all',
+  ): number => matchingSelectionKeys(status, keyword, sourceFilter).length, [matchingSelectionKeys])
+
+  const clearError = React.useCallback(() => setError(''), [])
 
   return {
     payload,
@@ -129,44 +179,11 @@ export function usePluginsTaskData(): PluginsTaskData {
     storeUninstalledCount,
     updatableCount,
     totalCount,
+    sourceCounts,
     load,
     refresh,
     clearError,
     countMatching,
+    matchingSelectionKeys,
   }
-}
-
-export function PluginScheduledFilterBar({
-  status,
-  totalCount,
-  installedCount,
-  storeUninstalledCount,
-  updatableCount,
-  onStatusChange,
-  t,
-}: {
-  status: PluginStatusFilter
-  totalCount: number
-  installedCount: number
-  storeUninstalledCount: number
-  updatableCount: number
-  onStatusChange: (next: PluginStatusFilter) => void
-  t: PluginTranslate
-}) {
-  return (
-    <div className='flex flex-wrap items-center gap-2'>
-      <SegmentedControl<PluginStatusFilter>
-        aria-label={t('任务插件筛选')}
-        className='max-w-full flex-wrap'
-        value={status}
-        onValueChange={onStatusChange}
-        options={[
-          { value: 'all', label: t('全部'), count: totalCount },
-          { value: 'installed', label: t('已安装'), count: installedCount },
-          { value: 'missing', label: t('未安装'), count: storeUninstalledCount },
-          { value: 'updatable', label: t('可更新'), count: updatableCount },
-        ]}
-      />
-    </div>
-  )
 }

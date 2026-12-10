@@ -11,8 +11,10 @@ mod transport;
 
 use serde_json::{json, Value};
 pub use store::{
-    client_update_channels, initialize, page, remote, session_revision, set_client_update_channels,
-    set_client_version,
+    client_update_channels, client_update_proxy, client_update_schedule, initialize, page, remote,
+    session_revision, set_client_update_channels, set_client_update_proxy,
+    set_client_update_schedule, set_client_version, CLIENT_UPDATE_MAX_INTERVAL,
+    CLIENT_UPDATE_MIN_INTERVAL,
 };
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -56,6 +58,10 @@ where
                     | "client_update_check"
                     | "client_update_get_channels"
                     | "client_update_set_channels"
+                    | "client_update_get_schedule"
+                    | "client_update_set_schedule"
+                    | "client_update_get_proxy"
+                    | "client_update_set_proxy"
                     | "client_update_download"
                     | "client_update_progress"
                     | "client_update_cancel"

@@ -14,15 +14,21 @@ import type { PluginRequest } from '../../../ui-shared/plugins-batch-runner'
 import type { UnifiedInstallTarget } from '../../../ui-shared/plugins-unified-install'
 import { t } from '../i18n'
 import { useScriptPluginsController } from '../../../ui-shared/plugins-scripts-controller'
-import type { PluginViewMode } from '../../../ui-shared/plugins-store'
+import type { PluginSourceBucket, PluginViewMode } from '../../../ui-shared/plugins-store'
 import type { PluginDetailsPane } from '../../../ui-shared/plugins-details'
 import { useGatewayBase } from './port-panel'
 import { subscribePluginDiagnostics, takePluginDiagnostics } from '../../../ui-shared/plugin-startup-view'
 import { getPluginStartup, subscribePluginStartup } from '../../../ui-shared/plugin-startup'
 import { openExternal } from './update-shared'
 import type { PluginSortKey } from './plugins-toolbar'
-import { normalizePluginRailKey, PluginCategoryRail, type PluginRailKey } from './plugins-rail'
-import { applicablePluginItems, type PluginBatchAction, type PluginBatchItem } from '../../../ui-shared/plugins-batch-items'
+import { normalizePluginRailKey, PluginCategoryRail, type CollectorScope, type PluginRailKey } from './plugins-rail'
+import {
+  applicablePluginItems,
+  collectorBatchItems,
+  taskBatchItems,
+  type PluginBatchAction,
+  type PluginBatchItem,
+} from '../../../ui-shared/plugins-batch-items'
 import { usePluginBatch } from '../../../ui-shared/plugins-batch-runner'
 import { usePluginStream } from '../../../ui-shared/plugins-stream-footer'
 import { scriptOperationMatches } from '../../../ui-shared/plugins-script-progress'
@@ -32,7 +38,7 @@ import type { PluginStatusFilter } from '../../../ui-shared/plugins-filters'
 import { usePluginsTaskData } from './plugins-scheduled-pane'
 import { usePluginsCollectorData } from './plugins-collectors-pane'
 import type { PluginErrorBannerState } from '../../../ui-shared/plugins-error-banner'
-import type { OverviewTypeFilter } from './plugins-filter-bar'
+import type { OverviewDeviceFilter, OverviewTypeFilter } from './plugins-filter-bar'
 import { PluginsPageDialogs } from './plugins-dialogs'
 import { PluginsGalleryPane } from './plugins-gallery-pane'
 import { usePluginsCatalogModel } from './plugins-catalog-model'
@@ -95,10 +101,13 @@ function PluginsPage(): React.ReactElement {
   const [rail, setRail] = React.useState<PluginRailKey>('installed')
   const [railTouched, setRailTouched] = React.useState(false)
   const [overviewType, setOverviewType] = React.useState<OverviewTypeFilter>('all')
+  const [overviewDevice, setOverviewDevice] = React.useState<OverviewDeviceFilter>('all')
+  const [collectorScope, setCollectorScope] = React.useState<CollectorScope>(() => (remoteMode ? 'client' : 'server'))
   const [providerFilters, setProviderFilters] = React.useState<ProviderFilterState>(DEFAULT_PROVIDER_FILTERS)
   const [taskStatus, setTaskStatus] = React.useState<PluginStatusFilter>('all')
+  const [taskSource, setTaskSource] = React.useState<PluginSourceBucket>('all')
   const [collectorStatus, setCollectorStatus] = React.useState<PluginStatusFilter>('all')
-  const [clientCollectorStatus, setClientCollectorStatus] = React.useState<PluginStatusFilter>('all')
+  const [collectorSource, setCollectorSource] = React.useState<PluginSourceBucket>('all')
   const [search, setSearch] = React.useState('')
   const deferredSearch = React.useDeferredValue(search)
   const [sortBy, setSortBy] = React.useState<PluginSortKey>('downloads')
@@ -159,28 +168,32 @@ function PluginsPage(): React.ReactElement {
   }, [])
 
   const selectRail = React.useCallback((rawNext: PluginRailKey | string) => {
-    const next = normalizePluginRailKey(rawNext, remoteMode)
+    const next = normalizePluginRailKey(rawNext)
     setRailTouched(true)
     setRail(next)
     setOverviewType('all')
+    if (rawNext === 'client-collectors' && remoteMode) {
+      setCollectorScope('client')
+    } else if (rawNext === 'local-collectors') {
+      setCollectorScope('server')
+    }
     if (next === 'scheduled') {
       setSelecting(false)
       setSelected(new Set())
       setTaskStatus('all')
+      setTaskSource('all')
       void taskData.load()
-    } else if (next === 'local-collectors') {
+    } else if (next === 'collectors') {
       setSelecting(false)
       setSelected(new Set())
       setCollectorStatus('all')
+      setCollectorSource('all')
       void collectorData.load()
-    } else if (next === 'client-collectors') {
-      setSelecting(false)
-      setSelected(new Set())
-      setClientCollectorStatus('all')
-      void clientCollectorData.load()
+      if (remoteMode) void clientCollectorData.load()
     } else if (next === 'installed' || next === 'updatable' || next === 'error') {
       void taskData.load()
       void collectorData.load()
+      if (remoteMode) void clientCollectorData.load()
     }
   }, [remoteMode, taskData.load, collectorData.load, clientCollectorData.load])
 
@@ -297,11 +310,11 @@ function PluginsPage(): React.ReactElement {
     await Promise.all([
       load({ force: true }),
       storeLoadedRef.current || railRef.current === 'providers' ? loadStore({ force: true }) : Promise.resolve(),
-      taskData.load(),
-      collectorData.load(),
+      taskData.refresh(),
+      collectorData.refresh(),
       remoteMode ? clientCollectorData.refresh() : Promise.resolve(),
     ])
-  }, [load, loadStore, taskData.load, collectorData.load, remoteMode, clientCollectorData.refresh])
+  }, [load, loadStore, taskData.refresh, collectorData.refresh, remoteMode, clientCollectorData.refresh])
 
   const pageLoad = React.useCallback(async () => {
     await Promise.all([
@@ -432,6 +445,9 @@ function PluginsPage(): React.ReactElement {
       items.forEach(item => next.delete(item.key))
       return next
     })
+    if (items.some(item => item.kind === 'collector')) {
+      void window.wbAgentPanel?.refreshLocalDirect?.()
+    }
   }, [])
 
   const batch = usePluginBatch({
@@ -495,7 +511,7 @@ function PluginsPage(): React.ReactElement {
     packs, host, catalog, installedIds, storeById, detailsItem, detailsInstallable,
     unpublishedCount, operations, operationById, active, settingsPack, settingsOperation,
     updatesById, scripts, allRows, providerCounts, showCustomSources,
-    batchItems, batchItemByKey, pendingUpdates, missing, missingAccounts,
+    batchItems: providerBatchItems, batchItemByKey: providerBatchItemByKey, pendingUpdates: providerPendingUpdates, missing, missingAccounts,
   } = usePluginsCatalogModel({
     payload,
     storeLoaded,
@@ -533,22 +549,25 @@ function PluginsPage(): React.ReactElement {
   const taskUpdatable = taskData.loaded ? taskData.updatableCount : (payload?.taskUpdateCount ?? 0)
   const collectorUpdatable = collectorData.loaded ? collectorData.updatableCount : (payload?.collectorUpdateCount ?? 0)
   const clientCollectorUpdatable = remoteMode ? clientCollectorData.updatableCount : 0
+  const clientCollectorInstalled = remoteMode ? clientCollectorData.installedCount : 0
+  const clientCollectorErrors = remoteMode ? clientCollectorData.errorCount : 0
+  const collectorsRailCount = remoteMode
+    ? Math.max(collectorData.totalCount, clientCollectorData.totalCount)
+    : collectorData.totalCount
   const mergedRailCounts = React.useMemo(() => ({
-    installed: providerCounts.installed + taskData.installedCount + collectorData.installedCount,
-    updatable: providerCounts.updatable + taskUpdatable + collectorUpdatable,
-    error: providerCounts.error + collectorData.errorCount,
+    installed: providerCounts.installed + taskData.installedCount + collectorData.installedCount + clientCollectorInstalled,
+    updatable: providerCounts.updatable + taskUpdatable + collectorUpdatable + clientCollectorUpdatable,
+    error: providerCounts.error + collectorData.errorCount + clientCollectorErrors,
     providers: providerCounts.total,
     scheduled: taskData.totalCount,
     scheduledUpdatable: taskUpdatable,
-    localCollectors: collectorData.totalCount,
-    localCollectorsUpdatable: collectorUpdatable,
-    clientCollectors: remoteMode ? clientCollectorData.totalCount : 0,
-    clientCollectorsUpdatable: clientCollectorUpdatable,
+    collectors: collectorsRailCount,
+    collectorsUpdatable: collectorUpdatable + clientCollectorUpdatable,
   }), [
     providerCounts.installed, providerCounts.updatable, providerCounts.error, providerCounts.total,
     taskData.installedCount, taskData.totalCount, taskUpdatable,
-    collectorData.installedCount, collectorData.totalCount, collectorData.errorCount, collectorUpdatable,
-    remoteMode, clientCollectorData.totalCount, clientCollectorUpdatable,
+    collectorData.installedCount, collectorData.errorCount, collectorUpdatable,
+    clientCollectorInstalled, clientCollectorErrors, clientCollectorUpdatable, collectorsRailCount,
   ])
 
   React.useEffect(() => {
@@ -564,8 +583,8 @@ function PluginsPage(): React.ReactElement {
 
   React.useEffect(() => {
     if (!payload) return
-    bridge().wbApp?.updatePluginsBadge?.(mergedRailCounts.updatable + clientCollectorUpdatable)
-  }, [payload, mergedRailCounts.updatable, clientCollectorUpdatable])
+    bridge().wbApp?.updatePluginsBadge?.(mergedRailCounts.updatable)
+  }, [payload, mergedRailCounts.updatable])
 
   const deferredKeyword = deferredSearch.trim().toLocaleLowerCase()
   const filteredRows = React.useMemo(
@@ -608,11 +627,145 @@ function PluginsPage(): React.ReactElement {
     return () => { activeTimer = false; window.clearTimeout(timer) }
   }, [load, loadStore, pollBusy])
 
-  const hasAny = allRows.length > 0
-  const selectableVisibleKeys = React.useMemo(
-    () => filteredRows.map(row => row.selectionKey).filter(key => !batchItemByKey.get(key)?.active),
-    [filteredRows, batchItemByKey],
+  const isOverviewRail = rail === 'installed' || rail === 'updatable'
+  const isErrorRail = rail === 'error'
+  const isScheduledRail = rail === 'scheduled'
+  const isCollectorRail = rail === 'collectors'
+
+  const effectiveTaskStatus: PluginStatusFilter = isScheduledRail
+    ? taskStatus
+    : rail === 'updatable' ? 'updatable' : 'installed'
+  const effectiveCollectorStatus: PluginStatusFilter = isCollectorRail
+    ? collectorStatus
+    : rail === 'updatable' ? 'updatable' : 'installed'
+
+  const includeServerInOverview = !remoteMode || overviewDevice !== 'client'
+  const includeClientInOverview = remoteMode && overviewDevice !== 'server'
+
+  const taskBatchList = React.useMemo(
+    () => taskBatchItems(taskData.payload, t),
+    [taskData.payload],
   )
+  const serverCollectorBatchList = React.useMemo(
+    () => collectorBatchItems(
+      collectorData.payload,
+      'server',
+      '/api/local-collectors',
+      t,
+      resolveIcon,
+      remoteMode ? (remoteServerName || t('远程服务器')) : undefined,
+    ),
+    [collectorData.payload, resolveIcon, remoteMode, remoteServerName],
+  )
+  const clientCollectorBatchList = React.useMemo(
+    () => (remoteMode
+      ? collectorBatchItems(
+        clientCollectorData.payload,
+        'client',
+        '/api/client-collectors',
+        t,
+        resolveIcon,
+        t('当前电脑'),
+      )
+      : []),
+    [remoteMode, clientCollectorData.payload, resolveIcon],
+  )
+  const batchItems = React.useMemo(
+    () => [...providerBatchItems, ...taskBatchList, ...serverCollectorBatchList, ...clientCollectorBatchList],
+    [providerBatchItems, taskBatchList, serverCollectorBatchList, clientCollectorBatchList],
+  )
+  const batchItemByKey = React.useMemo(() => {
+    const map = new Map(providerBatchItemByKey)
+    for (const item of taskBatchList) map.set(item.key, item)
+    for (const item of serverCollectorBatchList) map.set(item.key, item)
+    for (const item of clientCollectorBatchList) map.set(item.key, item)
+    return map
+  }, [providerBatchItemByKey, taskBatchList, serverCollectorBatchList, clientCollectorBatchList])
+  const taskPendingUpdates = React.useMemo(
+    () => applicablePluginItems(taskBatchList, 'update'),
+    [taskBatchList],
+  )
+  const serverCollectorPendingUpdates = React.useMemo(
+    () => applicablePluginItems(serverCollectorBatchList, 'update'),
+    [serverCollectorBatchList],
+  )
+  const clientCollectorPendingUpdates = React.useMemo(
+    () => applicablePluginItems(clientCollectorBatchList, 'update'),
+    [clientCollectorBatchList],
+  )
+  const pendingUpdates = React.useMemo(() => {
+    if (isScheduledRail) return taskPendingUpdates
+    if (isCollectorRail) return remoteMode && collectorScope === 'client' ? clientCollectorPendingUpdates : serverCollectorPendingUpdates
+    if (rail === 'providers') return providerPendingUpdates
+    return [
+      ...(includeServerInOverview ? [...providerPendingUpdates, ...taskPendingUpdates, ...serverCollectorPendingUpdates] : []),
+      ...(includeClientInOverview ? clientCollectorPendingUpdates : []),
+    ]
+  }, [
+    isScheduledRail, isCollectorRail, rail, remoteMode, collectorScope,
+    includeServerInOverview, includeClientInOverview,
+    providerPendingUpdates, taskPendingUpdates, serverCollectorPendingUpdates, clientCollectorPendingUpdates,
+  ])
+
+  const matchingTaskKeys = React.useMemo(
+    () => taskData.matchingSelectionKeys(
+      effectiveTaskStatus,
+      deferredKeyword,
+      isScheduledRail ? taskSource : 'all',
+    ),
+    [taskData.matchingSelectionKeys, effectiveTaskStatus, deferredKeyword, isScheduledRail, taskSource],
+  )
+  const matchingTasksCount = matchingTaskKeys.length
+  const matchingServerCollectorKeys = React.useMemo(
+    () => collectorData.matchingSelectionKeys(
+      'server',
+      deferredKeyword,
+      effectiveCollectorStatus,
+      isErrorRail,
+      isCollectorRail ? collectorSource : 'all',
+    ),
+    [collectorData.matchingSelectionKeys, deferredKeyword, effectiveCollectorStatus, isErrorRail, isCollectorRail, collectorSource],
+  )
+  const matchingClientCollectorKeys = React.useMemo(
+    () => (remoteMode
+      ? clientCollectorData.matchingSelectionKeys(
+        'client',
+        deferredKeyword,
+        effectiveCollectorStatus,
+        isErrorRail,
+        isCollectorRail ? collectorSource : 'all',
+      )
+      : []),
+    [remoteMode, clientCollectorData.matchingSelectionKeys, deferredKeyword, effectiveCollectorStatus, isErrorRail, isCollectorRail, collectorSource],
+  )
+
+  const hasAny = allRows.length > 0
+  const selectableVisibleKeys = React.useMemo(() => {
+    const providerKeys = filteredRows
+      .map(row => row.selectionKey)
+      .filter(key => !batchItemByKey.get(key)?.active)
+    if (isScheduledRail) return matchingTaskKeys
+    if (isCollectorRail) return remoteMode && collectorScope === 'client' ? matchingClientCollectorKeys : matchingServerCollectorKeys
+    if (isErrorRail) return [...providerKeys, ...matchingClientCollectorKeys, ...matchingServerCollectorKeys]
+    if (isOverviewRail) {
+      const collectorKeys = [
+        ...(includeClientInOverview ? matchingClientCollectorKeys : []),
+        ...(includeServerInOverview ? matchingServerCollectorKeys : []),
+      ]
+      if (overviewType === 'providers') return includeServerInOverview ? providerKeys : []
+      if (overviewType === 'scheduled') return includeServerInOverview ? matchingTaskKeys : []
+      if (overviewType === 'collectors') return collectorKeys
+      return [
+        ...(includeServerInOverview ? [...providerKeys, ...matchingTaskKeys] : []),
+        ...collectorKeys,
+      ]
+    }
+    return providerKeys
+  }, [
+    filteredRows, batchItemByKey, isScheduledRail, isCollectorRail, isErrorRail, isOverviewRail,
+    remoteMode, collectorScope, includeServerInOverview, includeClientInOverview, overviewType,
+    matchingTaskKeys, matchingServerCollectorKeys, matchingClientCollectorKeys,
+  ])
 
   const changeSelection = React.useCallback((keys: string[], checked: boolean): void => {
     setSelected(previous => {
@@ -657,7 +810,7 @@ function PluginsPage(): React.ReactElement {
 
   React.useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0
-  }, [rail, overviewType, providerFilters, deferredKeyword, sortBy, taskStatus, collectorStatus, clientCollectorStatus])
+  }, [rail, overviewType, overviewDevice, collectorScope, providerFilters, deferredKeyword, sortBy, taskStatus, taskSource, collectorStatus, collectorSource])
 
   React.useEffect(() => {
     if (settingsPackId && payload && !settingsPack) setSettingsPackId(null)
@@ -724,11 +877,11 @@ function PluginsPage(): React.ReactElement {
     if (!thirdParty.installStoreItem(item)) void start(item.id, false)
   }, [thirdParty.installStoreItem, start])
   const openUnifiedInstall = React.useCallback((tab: UnifiedInstallTab = 'file', targetOverride?: UnifiedInstallTarget) => {
-    setInstallTarget(remoteMode ? (targetOverride ?? (rail === 'client-collectors' ? 'client' : 'server')) : 'server')
+    setInstallTarget(remoteMode ? (targetOverride ?? (rail === 'collectors' && collectorScope === 'client' ? 'client' : 'server')) : 'server')
     setInstallTab(tab)
     setInstallTabRequest(value => value + 1)
     fileInstall.show()
-  }, [fileInstall.show, remoteMode, rail])
+  }, [fileInstall.show, remoteMode, rail, collectorScope])
   React.useEffect(() => {
     currentOpenInstall = openUnifiedInstall
     return () => {
@@ -786,37 +939,40 @@ function PluginsPage(): React.ReactElement {
   }, [])
   const scrollListToTop = React.useCallback(() => { listRef.current?.scrollTo({ top: 0, behavior: 'smooth' }) }, [])
 
-  const isOverviewRail = rail === 'installed' || rail === 'updatable'
-  const isErrorRail = rail === 'error'
-  const isScheduledRail = rail === 'scheduled'
-  const isCollectorRail = rail === 'local-collectors'
-  const isClientCollectorRail = rail === 'client-collectors'
+  const matchingServerCollectors = matchingServerCollectorKeys.length
+  const matchingClientCollectors = matchingClientCollectorKeys.length
+  const matchingCollectorsCount = isCollectorRail
+    ? (remoteMode && collectorScope === 'client' ? matchingClientCollectors : matchingServerCollectors)
+    : isErrorRail
+      ? matchingServerCollectors + matchingClientCollectors
+      : (includeServerInOverview ? matchingServerCollectors : 0) + (includeClientInOverview ? matchingClientCollectors : 0)
 
-  const effectiveTaskStatus: PluginStatusFilter = isScheduledRail
-    ? taskStatus
-    : rail === 'updatable' ? 'updatable' : 'installed'
-  const effectiveCollectorStatus: PluginStatusFilter = isCollectorRail
-    ? collectorStatus
-    : rail === 'updatable' ? 'updatable' : 'installed'
-  const effectiveClientCollectorStatus: PluginStatusFilter = clientCollectorStatus
+  const overviewProviderCount = includeServerInOverview
+    ? (rail === 'updatable' ? providerCounts.updatable : providerCounts.installed)
+    : 0
+  const overviewTaskCount = includeServerInOverview
+    ? (rail === 'updatable' ? taskUpdatable : taskData.installedCount)
+    : 0
+  const overviewCollectorCount = (includeServerInOverview
+    ? (rail === 'updatable' ? collectorUpdatable : collectorData.installedCount)
+    : 0) + (includeClientInOverview
+    ? (rail === 'updatable' ? clientCollectorUpdatable : clientCollectorData.installedCount)
+    : 0)
 
-  const matchingTasksCount = taskData.countMatching(effectiveTaskStatus, deferredKeyword)
-  const matchingCollectorsCount = collectorData.countMatching(deferredKeyword, effectiveCollectorStatus, isErrorRail)
-  const matchingClientCollectorsCount = clientCollectorData.countMatching(deferredKeyword, effectiveClientCollectorStatus, false)
   const toolbarCount = isScheduledRail
     ? matchingTasksCount
     : isCollectorRail
       ? matchingCollectorsCount
-      : isClientCollectorRail
-        ? matchingClientCollectorsCount
-        : isErrorRail
-          ? filteredRows.length + matchingCollectorsCount
-          : isOverviewRail
-            ? (overviewType === 'all' ? filteredRows.length + matchingTasksCount + matchingCollectorsCount
-              : overviewType === 'providers' ? filteredRows.length
-                : overviewType === 'scheduled' ? matchingTasksCount : matchingCollectorsCount)
-            : filteredRows.length
+      : isErrorRail
+        ? filteredRows.length + matchingCollectorsCount
+        : isOverviewRail
+          ? (overviewType === 'all'
+            ? (includeServerInOverview ? filteredRows.length + matchingTasksCount : 0) + matchingCollectorsCount
+            : overviewType === 'providers' ? (includeServerInOverview ? filteredRows.length : 0)
+              : overviewType === 'scheduled' ? (includeServerInOverview ? matchingTasksCount : 0) : matchingCollectorsCount)
+          : filteredRows.length
 
+  const activeCollectorErrorData = remoteMode && collectorScope === 'client' ? clientCollectorData : collectorData
   const topBanner: PluginErrorBannerState | null = isScheduledRail
     ? (taskData.error ? {
       message: taskData.error,
@@ -825,20 +981,13 @@ function PluginsPage(): React.ReactElement {
       onDismiss: taskData.clearError,
     } : null)
     : isCollectorRail
-      ? (collectorData.error ? {
-        message: collectorData.error,
+      ? (activeCollectorErrorData.error ? {
+        message: activeCollectorErrorData.error,
         retryDisabled: locked,
-        onRetry: () => { void collectorData.refresh() },
-        onDismiss: collectorData.clearError,
+        onRetry: () => { void activeCollectorErrorData.refresh() },
+        onDismiss: activeCollectorErrorData.clearError,
       } : null)
-      : isClientCollectorRail
-        ? (clientCollectorData.error ? {
-          message: clientCollectorData.error,
-          retryDisabled: locked,
-          onRetry: () => { void clientCollectorData.refresh() },
-          onDismiss: clientCollectorData.clearError,
-        } : null)
-        : error ? {
+      : error ? {
         message: error,
         retryDisabled: locked,
         onRetry: () => { void forceLoad() },
@@ -859,14 +1008,15 @@ function PluginsPage(): React.ReactElement {
       <PluginCategoryRail
         value={rail}
         counts={mergedRailCounts}
-        remoteMode={remoteMode}
-        remoteServerName={remoteServerName}
         onChange={selectRail}
       />
 
       <PluginsGalleryPane
         rail={rail}
         remoteMode={remoteMode}
+        remoteServerName={remoteServerName}
+        collectorScope={collectorScope}
+        overviewDevice={overviewDevice}
         payload={payload}
         storeLoading={storeLoading}
         host={host}
@@ -888,21 +1038,22 @@ function PluginsPage(): React.ReactElement {
         unpublishedCount={unpublishedCount}
         showCustomSources={showCustomSources}
         overviewType={overviewType}
+        overviewProviderCount={overviewProviderCount}
+        overviewTaskCount={overviewTaskCount}
+        overviewCollectorCount={overviewCollectorCount}
         providerFilters={providerFilters}
         providerCounts={providerCounts}
         taskStatus={taskStatus}
+        taskSource={taskSource}
         collectorStatus={collectorStatus}
-        clientCollectorStatus={clientCollectorStatus}
+        collectorSource={collectorSource}
         taskData={taskData}
         collectorData={collectorData}
         clientCollectorData={clientCollectorData}
-        taskUpdatable={taskUpdatable}
-        collectorUpdatable={collectorUpdatable}
         matchingTasksCount={matchingTasksCount}
         matchingCollectorsCount={matchingCollectorsCount}
         effectiveTaskStatus={effectiveTaskStatus}
         effectiveCollectorStatus={effectiveCollectorStatus}
-        effectiveClientCollectorStatus={effectiveClientCollectorStatus}
         filteredRows={filteredRows}
         visibleRows={visibleRows}
         stream={stream}
@@ -926,17 +1077,25 @@ function PluginsPage(): React.ReactElement {
         onSelectRail={selectRail}
         onOverviewTypeChange={next => {
           setOverviewType(next)
-          if (next !== 'all' && next !== 'providers') {
-            setSelecting(false)
-            setSelected(new Set())
-          }
+          setSelected(new Set())
+        }}
+        onOverviewDeviceChange={next => {
+          setOverviewDevice(next)
+          setSelected(new Set())
+        }}
+        onCollectorScopeChange={next => {
+          setCollectorScope(next)
+          setSelected(new Set())
+          if (next === 'client') void clientCollectorData.load()
+          else void collectorData.load()
         }}
         onProviderFiltersChange={updateProviderFilters}
         onResetProviderFilters={resetProviderFilters}
         onManageCustomSources={handleManageCustomSources}
         onTaskStatusChange={setTaskStatus}
+        onTaskSourceChange={setTaskSource}
         onCollectorStatusChange={setCollectorStatus}
-        onClientCollectorStatusChange={setClientCollectorStatus}
+        onCollectorSourceChange={setCollectorSource}
         onSearch={setSearch}
         onSort={setSortBy}
         onViewMode={setViewMode}
@@ -961,6 +1120,7 @@ function PluginsPage(): React.ReactElement {
         onInstallStore={handleInstallStore}
         onOpenStoreDetails={handleOpenStoreDetails}
         onShowStoreNotes={handleShowStoreNotes}
+        onOpenNotes={setNotes}
         onTaskNotify={handleTaskNotify}
         onPrepareThirdParty={handlePrepareServerThirdParty}
         onPrepareClientThirdParty={handlePrepareClientThirdParty}

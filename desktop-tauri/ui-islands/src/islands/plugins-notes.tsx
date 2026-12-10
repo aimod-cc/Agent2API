@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { Badge, Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@ui'
 import { handleExternalClick, markdownHtml, openExternal } from './update-shared'
-import { updatePageUrl } from '../../../ui-shared/updates'
+import { pluginReleasePageUrl } from '../../../ui-shared/updates'
 import { t } from '../i18n'
 import { HtmlContent } from '@ui'
 
@@ -16,6 +16,7 @@ export type PluginNotes = {
 export function PluginNotesDialog({ value, onClose }: { value: PluginNotes | null; onClose: () => void }) {
   const notes = value?.notes?.trim() || ''
   const html = notes ? markdownHtml(notes) : ''
+  const pageUrl = pluginReleasePageUrl(value?.page)
   return <Dialog open={value !== null} onOpenChange={next => { if (!next) onClose() }}>
     <DialogContent>
       <DialogHeader><DialogTitle>{t('更新日志')}</DialogTitle></DialogHeader>
@@ -30,8 +31,8 @@ export function PluginNotesDialog({ value, onClose }: { value: PluginNotes | nul
               : <p className='text-[12px] text-muted-foreground'>{t('这个版本没有填写发布说明。')}</p>}
         </div>
       </DialogBody>
-      {value?.page ? <DialogFooter>
-        <Button variant='outline' size='sm' onClick={() => void openExternal(updatePageUrl(value.page))}>{t('查看发布页面')}</Button>
+      {pageUrl ? <DialogFooter>
+        <Button variant='outline' size='sm' onClick={() => void openExternal(pageUrl)}>{t('查看发布页面')}</Button>
       </DialogFooter> : null}
     </DialogContent>
   </Dialog>

@@ -230,6 +230,7 @@ export type PluginStoreCardProps = {
   startup?: PluginLoadStatus | null
   providerCount?: number
   enabledCount?: number
+  footerMeta?: React.ReactNode
   downloads?: number | null
   actions: React.ReactNode
   feedback?: React.ReactNode
@@ -254,7 +255,7 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 }
 
 export const PluginStoreCard = React.memo(function PluginStoreCard({ name, description, version, icon, artwork, highlightedSource = false, sourceVariant, sourceLabel, badges, status,
-  providerCount, enabledCount, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
+  providerCount, enabledCount, footerMeta, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
   const { pending, failed, running, statusText } = resolveStatusInfo(status, startup, t)
   const resolvedSourceVariant = sourceVariant ?? (highlightedSource ? 'brand' : 'outline')
   return <Card render={<article />} data-plugin-card='' aria-label={name}
@@ -301,6 +302,10 @@ export const PluginStoreCard = React.memo(function PluginStoreCard({ name, descr
           count: enabledCount === undefined ? providerCount : `${enabledCount}/${providerCount}`,
         })}</span>
       </> : null}
+      {footerMeta ? <>
+        <span className='opacity-40' aria-hidden='true'>·</span>
+        <span className='truncate tabular-nums'>{footerMeta}</span>
+      </> : null}
       {downloads && downloads > 0 ? <>
         <span className='opacity-40' aria-hidden='true'>·</span>
         <PluginDownloadCount downloads={downloads} t={t} />
@@ -313,7 +318,7 @@ export const PluginStoreCard = React.memo(function PluginStoreCard({ name, descr
 })
 
 export const PluginStoreListRow = React.memo(function PluginStoreListRow({ name, description, version, icon, artwork, highlightedSource = false, sourceVariant, sourceLabel, badges, status,
-  providerCount, enabledCount, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
+  providerCount, enabledCount, footerMeta, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
   const { pending, failed, running, statusText } = resolveStatusInfo(status, startup, t)
   const resolvedSourceVariant = sourceVariant ?? (highlightedSource ? 'brand' : 'outline')
   return <article data-plugin-row='' data-selected={selection?.checked ? 'true' : undefined} aria-label={name}
@@ -351,6 +356,9 @@ export const PluginStoreListRow = React.memo(function PluginStoreListRow({ name,
                 count: enabledCount === undefined ? providerCount : `${enabledCount}/${providerCount}`,
               })}
             </span>
+          ) : null}
+          {footerMeta ? (
+            <span className='truncate text-[11px] tabular-nums text-muted-foreground'>· {footerMeta}</span>
           ) : null}
         </div>
         <p className='m-0 mt-0.5 truncate text-[11.5px] leading-4 text-subtle'>{description}</p>

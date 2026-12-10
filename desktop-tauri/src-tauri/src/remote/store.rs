@@ -40,6 +40,36 @@ pub struct ClientChannels {
     pub beta: bool,
 }
 
+pub const CLIENT_UPDATE_MIN_INTERVAL: u64 = 1;
+pub const CLIENT_UPDATE_MAX_INTERVAL: u64 = 1440;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClientUpdateSchedule {
+    pub enabled: bool,
+    pub interval: u64,
+}
+
+impl Default for ClientUpdateSchedule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval: crate::server::config::DEFAULT_UPDATE_CHECK_MINUTES as u64,
+        }
+    }
+}
+
+impl ClientUpdateSchedule {
+    pub fn normalized(self) -> Self {
+        Self {
+            enabled: self.enabled,
+            interval: self
+                .interval
+                .clamp(CLIENT_UPDATE_MIN_INTERVAL, CLIENT_UPDATE_MAX_INTERVAL),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Profiles {
@@ -50,6 +80,10 @@ struct Profiles {
     remember_remote_session: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_update_channels: Option<ClientChannels>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_update_schedule: Option<ClientUpdateSchedule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_update_proxy: Option<Value>,
 }
 impl Default for Profiles {
     fn default() -> Self {
@@ -60,6 +94,8 @@ impl Default for Profiles {
             auto_connect_last: true,
             remember_remote_session: true,
             client_update_channels: None,
+            client_update_schedule: None,
+            client_update_proxy: None,
         }
     }
 }
@@ -103,6 +139,47 @@ pub fn set_client_update_channels(stable: bool, beta: bool) -> Result<ClientChan
     change(|s| {
         s.profiles.client_update_channels = Some(normalized);
         Ok(normalized)
+    })
+}
+
+pub fn client_update_schedule() -> ClientUpdateSchedule {
+    lock()
+        .ok()
+        .and_then(|s| s.profiles.client_update_schedule)
+        .unwrap_or_default()
+        .normalized()
+}
+
+pub fn set_client_update_schedule(
+    enabled: Option<bool>,
+    interval: Option<u64>,
+) -> Result<ClientUpdateSchedule, String> {
+    change(|s| {
+        let prev = s
+            .profiles
+            .client_update_schedule
+            .unwrap_or_default()
+            .normalized();
+        let next = ClientUpdateSchedule {
+            enabled: enabled.unwrap_or(prev.enabled),
+            interval: interval.unwrap_or(prev.interval),
+        }
+        .normalized();
+        s.profiles.client_update_schedule = Some(next);
+        Ok(next)
+    })
+}
+
+pub fn client_update_proxy() -> Option<Value> {
+    lock()
+        .ok()
+        .and_then(|s| s.profiles.client_update_proxy.clone())
+}
+
+pub fn set_client_update_proxy(proxy: Option<Value>) -> Result<Option<Value>, String> {
+    change(|s| {
+        s.profiles.client_update_proxy = proxy.clone();
+        Ok(proxy)
     })
 }
 fn file() -> std::path::PathBuf {
@@ -531,5 +608,21 @@ mod tests {
         state.select(&id2, None).unwrap();
         let r3 = state.session_revision;
         assert!(r3 > r2);
+    }
+
+    #[test]
+    fn client_update_schedule_clamps_bounds_and_defaults_enabled() {
+        let def = ClientUpdateSchedule::default();
+        assert!(def.enabled);
+        assert!(def.interval >= CLIENT_UPDATE_MIN_INTERVAL && def.interval <= CLIENT_UPDATE_MAX_INTERVAL);
+
+        assert_eq!(
+            ClientUpdateSchedule { enabled: false, interval: 0 }.normalized(),
+            ClientUpdateSchedule { enabled: false, interval: CLIENT_UPDATE_MIN_INTERVAL }
+        );
+        assert_eq!(
+            ClientUpdateSchedule { enabled: true, interval: 99_999 }.normalized(),
+            ClientUpdateSchedule { enabled: true, interval: CLIENT_UPDATE_MAX_INTERVAL }
+        );
     }
 }

@@ -1,11 +1,12 @@
 import * as React from 'react'
-import { Alert, Badge, Button, Empty, EmptyDescription, EmptyTitle, NavItem, SegmentedControl, Spinner, StatusDot, Switch, cn } from '@ui'
+import { Alert, Badge, Button, Empty, EmptyDescription, EmptyTitle, Input, NavItem, SegmentedControl, Spinner, StatusDot, Switch, cn } from '@ui'
 import { t } from '../i18n'
 import { AgentIcon } from './agent-actions'
 import { errorMessage, isDesktopEnvironment, toast } from './agent-state'
 import { displayName as remoteDisplayName, target as desktopRemoteTarget } from './desktop-connection'
 import { useGatewayBase } from './port-panel'
 import { LocalDirectPathDialog, type LocalDirectAgentStatus } from './agent-local-direct-dialog'
+import { notifyClientDeviceRenamed } from './requests/local-direct-device'
 import { resolveInstalledSourceMeta } from '../../../ui-shared/plugins-store'
 
 export type LocalDirectScope = 'client' | 'server'
@@ -40,6 +41,7 @@ export type LocalDirectController = {
   toggleAgentEnabled: (agent: LocalDirectAgentStatus, enabled: boolean) => Promise<void>
   saveCustomPaths: (agentId: string, customPaths: string[]) => Promise<void>
   runSync: (forceRescan: boolean) => Promise<void>
+  renameDeviceName: (deviceName: string) => Promise<boolean>
 }
 
 type LocalDirectBridge = {
@@ -56,6 +58,14 @@ type LocalDirectBridge = {
     syncClientLocalDirect?: (payload?: Record<string, unknown>) => Promise<{
       success?: boolean
       report?: { inserted?: number; dedupedGateway?: number }
+      status?: LocalDirectStatusPayload
+    }>
+    renameClientLocalDirectDevice?: (payload: { deviceName: string }) => Promise<{
+      success?: boolean
+      deviceId?: string
+      deviceName?: string
+      remoteSynced?: boolean
+      remoteUpdated?: number
       status?: LocalDirectStatusPayload
     }>
   }
@@ -269,6 +279,38 @@ export function useLocalDirect(): LocalDirectController {
     }
   }
 
+  async function renameDeviceName(deviceName: string): Promise<boolean> {
+    const rename = bridge().workbuddyDesktop?.renameClientLocalDirectDevice
+    if (!rename || busy) return false
+    const trimmed = deviceName.trim()
+    if (!trimmed) {
+      toast(t('设备名称不能为空'), 'err')
+      return false
+    }
+    setBusy(true)
+    try {
+      const result = await rename({ deviceName: trimmed })
+      if (result?.status) setClientStatus(result.status)
+      else await refreshScope('client')
+      const resolvedId = String(result?.deviceId || clientStatus?.deviceId || '').trim()
+      const resolvedName = String(result?.deviceName || trimmed).trim()
+      if (resolvedId) {
+        notifyClientDeviceRenamed({ deviceId: resolvedId, deviceName: resolvedName })
+      }
+      if (result?.remoteSynced === false) {
+        toast(t('本机设备名称已保存（远端服务器暂未同步改名，后续新记录将使用新名称）'))
+      } else {
+        toast(t('设备名称已更新为「{name}」', { name: resolvedName }))
+      }
+      return true
+    } catch (err) {
+      toast(errorMessage(err), 'err')
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return {
     remoteMode,
     remoteServerName,
@@ -282,6 +324,7 @@ export function useLocalDirect(): LocalDirectController {
     toggleAgentEnabled,
     saveCustomPaths,
     runSync,
+    renameDeviceName,
   }
 }
 
@@ -331,8 +374,10 @@ export function LocalDirectDockItem({
 }
 
 export function LocalDirectPanel({ controller }: { controller: LocalDirectController }) {
-  const { remoteMode, remoteServerName, scope, setScope, status, busy, saveGlobalEnabled, toggleAgentEnabled, saveCustomPaths, runSync } = controller
+  const { remoteMode, remoteServerName, scope, setScope, status, busy, saveGlobalEnabled, toggleAgentEnabled, saveCustomPaths, runSync, renameDeviceName } = controller
   const [editingAgent, setEditingAgent] = React.useState<LocalDirectAgentStatus | null>(null)
+  const [editingDevice, setEditingDevice] = React.useState(false)
+  const [deviceDraft, setDeviceDraft] = React.useState('')
   const [, setUnitsTick] = React.useState(0)
   const gatewayBase = useGatewayBase()
   React.useEffect(() => {
@@ -340,6 +385,9 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
     window.addEventListener('wb-units-changed', onChange)
     return () => window.removeEventListener('wb-units-changed', onChange)
   }, [])
+  React.useEffect(() => {
+    if (scope !== 'client') setEditingDevice(false)
+  }, [scope])
 
   if (!status) return null
 
@@ -350,6 +398,20 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
   const totalRequests = agents.reduce((sum, a) => sum + (Number(a.requests) || 0), 0)
   const isClientScope = remoteMode && scope === 'client'
   const remoteLabel = remoteServerName ? t('远程 · {name}', { name: remoteServerName }) : t('远程服务器')
+
+  async function commitDeviceName(): Promise<void> {
+    const trimmed = deviceDraft.trim()
+    if (!trimmed) {
+      toast(t('设备名称不能为空'), 'err')
+      return
+    }
+    if (trimmed === (status?.deviceName || '').trim()) {
+      setEditingDevice(false)
+      return
+    }
+    const ok = await renameDeviceName(trimmed)
+    if (ok) setEditingDevice(false)
+  }
 
   return (
     <div className='agent-direct-view'>
@@ -403,7 +465,65 @@ export function LocalDirectPanel({ controller }: { controller: LocalDirectContro
             ]}
           />
           {isClientScope && status.deviceName ? (
-            <span className='text-xs text-muted-foreground'>{t('设备：{name}', { name: status.deviceName })}</span>
+            editingDevice ? (
+              <div className='flex flex-wrap items-center gap-1.5'>
+                <Input
+                  value={deviceDraft}
+                  maxLength={48}
+                  autoFocus
+                  disabled={busy}
+                  aria-label={t('设备名称')}
+                  placeholder={t('例如：家里电脑 / 公司电脑')}
+                  className='h-7 w-[170px] px-2 text-xs'
+                  onChange={event => setDeviceDraft(event.currentTarget.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      void commitDeviceName()
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      setEditingDevice(false)
+                    }
+                  }}
+                />
+                <Button type='button' size='xs' disabled={busy || !deviceDraft.trim()} onClick={() => void commitDeviceName()}>
+                  {t('保存')}
+                </Button>
+                <Button type='button' variant='ghost' size='xs' disabled={busy} onClick={() => setEditingDevice(false)}>
+                  {t('取消')}
+                </Button>
+              </div>
+            ) : (
+              <div className='inline-flex items-center gap-1 text-xs text-muted-foreground'>
+                <span>{t('设备：{name}', { name: status.deviceName })}</span>
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon-xs'
+                  disabled={busy}
+                  title={t('修改设备别名（用于请求日志区分多台电脑）')}
+                  aria-label={t('修改设备名称')}
+                  onClick={() => {
+                    setDeviceDraft(status.deviceName || '')
+                    setEditingDevice(true)
+                  }}
+                >
+                  <svg
+                    aria-hidden='true'
+                    width='12'
+                    height='12'
+                    viewBox='0 0 24 24'
+                    fill='none'
+                    stroke='currentColor'
+                    strokeWidth='1.9'
+                    strokeLinecap='round'
+                    strokeLinejoin='round'
+                  >
+                    <path d='m15.5 4.5 4 4M4 20l4.7-1 12-12a2.8 2.8 0 0 0-4-4l-12 12z' />
+                  </svg>
+                </Button>
+              </div>
+            )
           ) : null}
         </div>
       ) : null}

@@ -125,6 +125,41 @@ pub(super) fn select_ref_by_request_id(
     Ok(Some(decode_ref(row)?))
 }
 
+/// 批量按 `request_id` 查询本机直连请求的来源设备标识与名称（供请求日志分页渲染使用）。
+pub(super) fn select_devices_by_request_ids(
+    conn: &Connection,
+    request_ids: &[&str],
+) -> rusqlite::Result<HashMap<String, (String, String)>> {
+    let mut unique: Vec<&str> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for id in request_ids {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            unique.push(trimmed);
+        }
+    }
+    let mut out = HashMap::new();
+    if unique.is_empty() {
+        return Ok(out);
+    }
+    for chunk in unique.chunks(400) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT request_id, device_id, device_name \
+             FROM local_direct_refs WHERE request_id IN ({placeholders})"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(chunk.iter().copied()))?;
+        while let Some(row) = rows.next()? {
+            let req_id: String = row.get(0)?;
+            let device_id: String = row.get(1)?;
+            let device_name: String = row.get(2)?;
+            out.insert(req_id, (device_id, device_name));
+        }
+    }
+    Ok(out)
+}
+
 fn decode_ref(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalDirectRef> {
     Ok(LocalDirectRef {
         request_id: row.get(0)?,
@@ -374,6 +409,27 @@ impl RequestStats {
             Ok(out)
         })
         .unwrap_or_default()
+    }
+
+    /// 同步更新指定客户端设备在历史本机直连记录中的展示别名。
+    pub fn rename_local_direct_device(
+        &self,
+        device_id: &str,
+        device_name: &str,
+    ) -> Result<usize, String> {
+        let target_id = device_id.trim().to_string();
+        if target_id.is_empty() {
+            return Err("缺少有效的 deviceId".to_string());
+        }
+        let target_name = device_name.trim().to_string();
+        let guard = self.guard();
+        self.with_conn_mut(&guard, |conn| {
+            conn.execute(
+                "UPDATE local_direct_refs SET device_name = ?1 WHERE device_id = ?2",
+                params![target_name, target_id],
+            )
+        })
+        .ok_or_else(|| "数据库不可用，无法更新设备名称".to_string())
     }
 
     /// 按 request rowId 或请求 id 读取本机直连索引，用于详情页按需读取本地对话文件。

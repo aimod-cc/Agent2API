@@ -103,19 +103,20 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
       }
     },
     {
-      "id": "agent2api-collector-mytool",
+      "id": "mytool-collector",
       "name": "MyTool",
       "description": "离线只读采集 MyTool 本机用量",
       "category": "local_collector",
       "protocol": 1,
       "abi": 1,
+      "collector": { "id": "mytool", "name": "MyTool" },
       "requires": ["collector.fs.v1", "clock.v1", "runtime.platform.v1"],
       "allowedRoots": [{ "base": "home", "rel": ".mytool", "kind": "dir", "label": "MyTool data directory" }],
       "version": "0.1.0",
       "asset": {
-        "name": "agent2api-collector-mytool-0.1.0-wasm32-unknown-unknown.zip",
+        "name": "mytool-collector-0.1.0-wasm32-unknown-unknown.zip",
         "target": "wasm32-unknown-unknown",
-        "url": "https://github.com/owner/agent2api-collector-mytool/releases/download/v0.1.0/agent2api-collector-mytool-0.1.0-wasm32-unknown-unknown.zip",
+        "url": "https://github.com/owner/mytool-collector/releases/download/v0.1.0/mytool-collector-0.1.0-wasm32-unknown-unknown.zip",
         "size": 65536,
         "sha256": "64位小写十六进制SHA256"
       }

@@ -232,6 +232,8 @@ export type UpdateBridge = {
   ) => Promise<{ id?: string; enabled?: boolean; interval?: number; saved?: boolean } | null | undefined>
   /** 「网络代理」页的池条目（出网代理下拉的选项只来自它，与账号页同一条链） */
   getProxyPool(): Promise<{ items?: PoolItem[] } | null | undefined>
+  /** 远端模式下当前电脑的本机代理池（桌面客户端更新出网代理读取它） */
+  getClientProxyPool?(): Promise<{ items?: PoolItem[] } | null | undefined>
   downloadUpdate(payload: { url: string; name?: string }): Promise<DownloadTask | null | undefined>
   updateProgress(): Promise<DownloadTask | null | undefined>
   cancelUpdate(): Promise<{ canceled?: boolean } | null | undefined>
@@ -266,6 +268,11 @@ export type UpdateBridge = {
   checkClientUpdate?(): Promise<UpdateInfo | null | undefined>
   getClientUpdateChannels?(): Promise<UpdateChannels | null | undefined>
   setClientUpdateChannels?(payload: Partial<Pick<UpdateChannels, 'stable' | 'beta'>>): Promise<UpdateChannels | null | undefined>
+  getClientUpdateSchedule?(): Promise<{ enabled?: boolean; interval?: number } | null | undefined>
+  setClientUpdateSchedule?(payload: { enabled?: boolean; interval?: number }): Promise<{ enabled?: boolean; interval?: number; saved?: boolean } | null | undefined>
+  getClientUpdateProxy?(): Promise<{ proxy?: UpdateProxyChoice } | null | undefined>
+  setClientUpdateProxy?(payload: { proxy: unknown }): Promise<{ proxy?: UpdateProxyChoice; saved?: boolean } | null | undefined>
+  onClientUpdateStatus?(callback: (info: UpdateInfo | null | undefined) => void): (() => void) | void
   downloadClientUpdate?(payload: { url: string; name?: string }): Promise<DownloadTask | null | undefined>
   clientUpdateProgress?(): Promise<DownloadTask | null | undefined>
   cancelClientUpdate?(): Promise<{ canceled?: boolean } | null | undefined>
@@ -438,26 +445,31 @@ export const EMPTY_PROXY_SELECTION: ProxySelection = {
   poolError: '',
 }
 
-export async function fetchProxySelection(): Promise<ProxySelection> {
+export type UpdateSettingsTarget = 'server' | 'client'
+
+export async function fetchProxySelection(target: UpdateSettingsTarget = 'server'): Promise<ProxySelection> {
   const api = shared().workbuddyDesktop
   const selection: ProxySelection = { ...EMPTY_PROXY_SELECTION }
-  if (!api?.getUpdateProxy) return selection
+  const isClient = target === 'client'
+  const getProxy = isClient ? api?.getClientUpdateProxy : api?.getUpdateProxy
+  const getPool = isClient ? api?.getClientProxyPool : api?.getProxyPool
+  if (!getProxy) return selection
   try {
-    const data = await api.getUpdateProxy()
+    const data = await getProxy()
     if (!data || !Object.prototype.hasOwnProperty.call(data, 'proxy')) throw new Error('更新线路响应异常')
     selection.proxyChoice = data.proxy ?? null
     selection.proxyLoaded = true
   } catch {
-    /* 设置读不到：按直连显示，保存动作会把真实值带回来 */
+    /* 设置读不到：按默认系统代理显示，保存动作会把真实值带回来 */
   }
   try {
-    if (typeof api.getProxyPool !== 'function') throw new Error('桥未提供代理池方法')
-    const data = await api.getProxyPool()
+    if (typeof getPool !== 'function') throw new Error('桥未提供代理池方法')
+    const data = await getPool()
     const items = data?.items
     // 桥异常时可能 resolve 出 undefined 而不是 reject：不校验会伪装成「池里一条都没有」
     if (!Array.isArray(items)) throw new Error('代理池响应异常')
     selection.pool = items
-    acceptProxyPool(items)
+    if (!isClient) acceptProxyPool(items)
   } catch (error) {
     selection.pool = []
     selection.poolError = errorMessage(error)
@@ -465,17 +477,21 @@ export async function fetchProxySelection(): Promise<ProxySelection> {
   return selection
 }
 
-export async function saveProxy(value: string): Promise<{ choice: UpdateProxyChoice; saved: boolean } | null> {
+export async function saveProxy(
+  value: string,
+  target: UpdateSettingsTarget = 'server',
+): Promise<{ choice: UpdateProxyChoice; saved: boolean } | null> {
   if (value === PROXY_OTHER_CURRENT) return null
   const api = shared().workbuddyDesktop
-  if (!api?.setUpdateProxy) return null
+  const setter = target === 'client' ? api?.setClientUpdateProxy : api?.setUpdateProxy
+  if (!setter) return null
   const proxy = value === ''
     ? null
     : value === PROXY_DIRECT_VALUE
       ? { source: 'direct' }
       : { source: 'pool', proxyId: value.slice(POOL_VALUE_PREFIX.length) }
   try {
-    const result = await api.setUpdateProxy({ proxy })
+    const result = await setter({ proxy })
     // 以后端回报的描述形态为准（含解析失败时的 error），不从本地猜
     const choice = result?.proxy ?? null
     const saved = result?.saved !== false
@@ -493,13 +509,17 @@ export async function saveProxy(value: string): Promise<{ choice: UpdateProxyCho
   }
 }
 
-export function buildProxyPick(selection: ProxySelection): {
+export function buildProxyPick(
+  selection: ProxySelection,
+  target: UpdateSettingsTarget = 'server',
+): {
   current: string
   items: Array<{ value: string; label: string; disabled?: boolean }>
   selected: { value: string; label: string } | undefined
   broken: boolean
   title: string
 } {
+  const isClient = target === 'client'
   const proxy = selection.proxyChoice
   const source = proxy?.config?.source || proxy?.source
   const label = proxy?.label || (source === 'custom' ? t('自定义代理') : t('已设置'))
@@ -531,7 +551,11 @@ export function buildProxyPick(selection: ProxySelection): {
   } else if (!poolItems.length) {
     items.push({
       value: '__hint_pool__',
-      label: selection.poolError ? t('代理列表读取失败') : t('还没有代理（去「网络代理」页添加）'),
+      label: selection.poolError
+        ? t('代理列表读取失败')
+        : isClient
+          ? t('还没有本机代理（去「网络代理 → 本机」添加）')
+          : t('还没有代理（去「网络代理」页添加）'),
       disabled: true,
     })
   }
@@ -551,6 +575,8 @@ export function buildProxyPick(selection: ProxySelection): {
     broken,
     title: broken
       ? t('当前线路不可用：{error}；请重新选择代理或切回系统代理', { error: String(proxy?.error || '') })
-      : t('软件更新与插件获取下载共用所选线路；默认跟随系统代理，也可切换为直连或指定代理节点。'),
+      : isClient
+        ? t('桌面客户端检查与下载安装包所选线路；默认跟随系统代理，也可切换为直连或「网络代理 → 本机」中的代理节点。')
+        : t('软件更新与插件获取下载共用所选线路；默认跟随系统代理，也可切换为直连或指定代理节点。'),
   }
 }

@@ -67,12 +67,15 @@ mod tests {
                 id: "plugin:codearts:balance".into(),
                 name: "余额或积分不足".into(),
                 kind: ErrorKind::Balance,
+                extra_kinds: Vec::new(),
                 statuses: Vec::new(),
                 code: String::new(),
                 provider: "codearts".into(),
                 model: String::new(),
                 enabled: true,
                 action: ErrorAction::RetryThenSwitch,
+                resends: None,
+                interval_seconds: None,
                 cooldown: CooldownMode::Upstream,
                 fallback_seconds: 600,
                 exponential: true,
@@ -113,5 +116,97 @@ mod tests {
         }]);
 
         assert!(parse_settings(settings).is_err());
+    }
+
+    #[test]
+    fn extra_kinds_and_rule_retry_overrides_work_and_validate() {
+        let mut settings = serde_json::to_value(ErrorSettings::default()).unwrap();
+        settings["overrides"] = json!([{
+            "id": "rule-agentrouter-429",
+            "name": "AgentRouter · 429 持续重试",
+            "kind": "rate_limit",
+            "extraKinds": ["quota"],
+            "statuses": [429],
+            "code": "",
+            "provider": "agentrouter",
+            "model": "",
+            "enabled": true,
+            "action": "retry_then_switch",
+            "resends": 10,
+            "intervalSeconds": 1,
+            "cooldown": "none",
+            "fallbackSeconds": 60,
+            "exponential": false,
+            "fallbackCapSeconds": 1800,
+            "scope": "auto"
+        }]);
+
+        let parsed = parse_settings(settings).expect("should parse rule with extraKinds and retry override");
+        assert!(parsed.validate().is_ok());
+
+        // 同一条 429 规则应同时命中 rate_limit 与 quota
+        let (r1, src1) = parsed.resolve_with(&[], ErrorKind::RateLimit, 429, &[], "agentrouter", "claude-sonnet");
+        let (r2, src2) = parsed.resolve_with(&[], ErrorKind::Quota, 429, &[], "agentrouter", "claude-sonnet");
+        assert_eq!(r1.id, "rule-agentrouter-429");
+        assert_eq!(r2.id, "rule-agentrouter-429");
+        assert_eq!(src1, crate::server::config::error_policy::RuleSource::Override);
+        assert_eq!(src2, crate::server::config::error_policy::RuleSource::Override);
+        assert_eq!(r1.resends, Some(10));
+        assert_eq!(r1.interval_seconds, Some(1));
+
+        // 规则设了不冷却（CooldownMode::None）时，原账号重发延迟不应被上游长 reset_at 卡死
+        let snapshot = crate::server::config::error_policy::ErrorPolicySnapshot {
+            settings: parsed,
+            configured: true,
+            legacy: false,
+        };
+        let reset_at = crate::server::logging::now_ms() + 90_000;
+        let class = crate::server::core::providers::adapter::UpstreamErrorClass::QuotaLimited {
+            status: 429,
+            message: "rate limited".into(),
+            upstream_code: None,
+            reset_at: Some(reset_at),
+        };
+        let decision = crate::server::core::upstream::error_policy::decide_with_declared(
+            &snapshot,
+            &crate::server::config::error_policy::DeclaredErrorPolicy::default(),
+            "agentrouter",
+            "claude-sonnet",
+            &class,
+            429,
+            &json!({ "code": "usage_limit_reached", "retryAfterSecs": 90 }),
+            false,
+            false,
+        );
+        assert_eq!(decision.rule.id, "rule-agentrouter-429");
+        assert!(!decision.cooldown());
+        assert_eq!(decision.retry_delay(0), 1000);
+    }
+
+    #[test]
+    fn invalid_rule_retry_override_is_rejected() {
+        let mut settings = serde_json::to_value(ErrorSettings::default()).unwrap();
+        settings["overrides"] = json!([{
+            "id": "rule-bad",
+            "name": "越界测试",
+            "kind": "rate_limit",
+            "extraKinds": ["rate_limit"],
+            "statuses": [429],
+            "code": "",
+            "provider": "agentrouter",
+            "model": "",
+            "enabled": true,
+            "action": "retry_then_switch",
+            "resends": 99,
+            "intervalSeconds": 1,
+            "cooldown": "none",
+            "fallbackSeconds": 60,
+            "exponential": false,
+            "fallbackCapSeconds": 1800,
+            "scope": "auto"
+        }]);
+
+        let parsed = parse_settings(settings).expect("JSON shape valid");
+        assert!(parsed.validate().is_err());
     }
 }

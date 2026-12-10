@@ -5,22 +5,32 @@ import {
 } from '@ui'
 import {
   PLUGIN_GRID_CLASS,
-  PluginDownloadCount,
-  PluginSourceFilterSelect,
+  PluginInstallButton,
+  PluginSettingsButton,
+  PluginStoreItem,
   resolveInstalledSourceMeta,
   resolveStoreSourceMeta,
   resolveThirdPartyStoreTarget,
   resolveThirdPartyUpdateTarget,
   type PluginSourceBucket,
+  type PluginViewMode,
   type ThirdPartyPrepareInput,
 } from '../../../ui-shared/plugins-store'
 import type { PluginStatusFilter } from '../../../ui-shared/plugins-filters'
+import { collectorSelectionKey } from '../../../ui-shared/plugins-batch-items'
 import type { PackInstallSource } from './plugins-types'
+import type { CategorySourceCounts } from './plugins-filter-bar'
+import type { PluginNotes } from './plugins-notes'
+import type { CollectorScope } from './plugins-rail'
+import type { PluginSortKey } from './plugins-toolbar'
 import { api, errorMessage, toast } from './plugins-shared'
+import { openExternal } from './update-shared'
 import { t } from '../i18n'
 
 export type CollectorAllowedRoot = {
   base: string
+  env?: string
+  fallbackRel?: string
   rel?: string
   kind: string
   label: string
@@ -45,6 +55,7 @@ export type InstalledCollectorCard = {
   detectedRoots: Array<{ path: string; kind: string; kindLabel: string; custom: boolean; exists: boolean }>
   customPaths: string[]
   allowedRoots: CollectorAllowedRoot[]
+  requires?: string[]
   requests: number
   totalTokens: number
   lastTs: number | null
@@ -61,11 +72,31 @@ export type StoreCollectorEntry = {
   stars?: number
   repository?: string | null
   homepage?: string | null
+  page?: string | null
+  notes?: string | null
+  publishedAt?: string | null
+  prerelease?: boolean
+  requires?: string[]
+  allowedRoots?: CollectorAllowedRoot[]
   sourceKind?: 'official' | 'community_wasm' | 'custom_source'
   sourceId?: string | null
   sourceName?: string | null
   installed?: boolean
   updatable?: boolean
+  asset?: { size?: number } | null
+}
+
+export type CollectorUpdateEntry = {
+  id: string
+  current: string
+  latest: string
+  notes?: string | null
+  page?: string | null
+  publishedAt?: string | null
+  prerelease?: boolean
+  sourceKind?: string
+  sourceId?: string | null
+  sourceName?: string | null
 }
 
 export type LocalCollectorsPayload = {
@@ -77,7 +108,7 @@ export type LocalCollectorsPayload = {
   enabled: boolean
   packs: InstalledCollectorCard[]
   store: StoreCollectorEntry[]
-  updates: Array<{ id: string; current: string; latest: string; sourceKind?: string; sourceId?: string | null; sourceName?: string | null }>
+  updates: CollectorUpdateEntry[]
   updatableCount: number
 }
 
@@ -90,19 +121,56 @@ export type PluginsCollectorData = {
   updatableCount: number
   errorCount: number
   totalCount: number
+  sourceCounts: CategorySourceCounts
   load: () => Promise<void>
   refresh: () => Promise<void>
   clearError: () => void
-  countMatching: (keyword: string, status?: PluginStatusFilter, onlyErrored?: boolean) => number
+  countMatching: (
+    keyword: string,
+    status?: PluginStatusFilter,
+    onlyErrored?: boolean,
+    sourceFilter?: PluginSourceBucket,
+  ) => number
+  matchingSelectionKeys: (
+    scope: CollectorScope,
+    keyword: string,
+    status?: PluginStatusFilter,
+    onlyErrored?: boolean,
+    sourceFilter?: PluginSourceBucket,
+  ) => string[]
 }
 
 type UnitsBridge = { formatTokens?: (value: unknown) => string }
 
 function formatTokens(tokens: number): string {
   if (!tokens || tokens <= 0) return ''
-  const api = (window as unknown as { wbUnits?: UnitsBridge }).wbUnits
-  const text = api?.formatTokens ? api.formatTokens(Math.round(tokens)) : Math.round(tokens).toLocaleString()
+  const units = (window as unknown as { wbUnits?: UnitsBridge }).wbUnits
+  const text = units?.formatTokens ? units.formatTokens(Math.round(tokens)) : Math.round(tokens).toLocaleString()
   return `${text} Tokens`
+}
+
+function resolveCollectorIcon(iconUrl: string | undefined, resolveIcon: (path: string) => string): string | null {
+  if (!iconUrl) return null
+  if (iconUrl.startsWith('http') || iconUrl.startsWith('data:')) return iconUrl
+  return resolveIcon(iconUrl)
+}
+
+function formatAllowedRootPath(spec: CollectorAllowedRoot): string {
+  const basePrefix = spec.base === 'home' ? '~'
+    : spec.base === 'app_config' ? '{app_config}'
+      : spec.base === 'app_data' ? '{app_data}'
+        : spec.base === 'local_app_data' ? '{local_app_data}'
+          : spec.base === 'env_or_home' ? (spec.env || '~')
+            : spec.base
+  const rel = spec.rel || spec.fallbackRel || ''
+  return rel ? `${basePrefix}/${rel}` : basePrefix
+}
+
+function getInstalledCollectorSource(pack: InstalledCollectorCard) {
+  return resolveInstalledSourceMeta(pack.sourceInfo, pack.signed, t, {
+    officialLabel: t('官方'),
+    localLabel: t('本地导入'),
+  })
 }
 
 export function usePluginsCollectorData(
@@ -158,24 +226,65 @@ export function usePluginsCollectorData(
   )
   const totalCount = installedCount + storeUninstalledCount
 
-  const countMatching = React.useCallback((keyword: string, status: PluginStatusFilter = 'all', onlyErrored = false): number => {
-    if (!payload) return 0
+  const sourceCounts = React.useMemo<CategorySourceCounts>(() => {
+    const counts: CategorySourceCounts = { total: 0, official: 0, community: 0, custom: 0, local: 0 }
+    if (!payload) return counts
+    for (const pack of payload.packs ?? []) {
+      const bucket = getInstalledCollectorSource(pack).bucket
+      counts.total += 1
+      counts[bucket] += 1
+    }
+    for (const item of payload.store ?? []) {
+      if (item.installed) continue
+      const bucket = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t).bucket
+      counts.total += 1
+      counts[bucket] += 1
+    }
+    return counts
+  }, [payload])
+
+  const matchingSelectionKeys = React.useCallback((
+    scope: CollectorScope,
+    keyword: string,
+    status: PluginStatusFilter = 'all',
+    onlyErrored = false,
+    sourceFilter: PluginSourceBucket = 'all',
+  ): string[] => {
+    if (!payload) return []
     const q = keyword.trim().toLowerCase()
     const match = (name: string, desc: string, id: string) =>
       !q || `${name} ${desc} ${id}`.toLowerCase().includes(q)
     const updateIds = new Set((payload.updates ?? []).map(item => item.id))
-    const installed = (payload.packs ?? []).filter(pack => {
-      if (!match(pack.name, pack.description, pack.packId)) return false
-      if (onlyErrored) return pack.enabled && Boolean(pack.lastError)
-      if (status === 'missing') return false
-      if (status === 'updatable') return updateIds.has(pack.packId)
-      return true
-    }).length
-    const store = onlyErrored || status === 'installed' || status === 'updatable'
-      ? 0
-      : (payload.store ?? []).filter(item => !item.installed && match(item.name, item.description || '', item.id)).length
-    return installed + store
+    const keys: string[] = []
+    for (const pack of payload.packs ?? []) {
+      if (!match(pack.name, pack.description, pack.packId)) continue
+      if (sourceFilter !== 'all' && getInstalledCollectorSource(pack).bucket !== sourceFilter) continue
+      if (onlyErrored) {
+        if (!(pack.enabled && Boolean(pack.lastError))) continue
+      } else {
+        if (status === 'missing') continue
+        if (status === 'updatable' && !updateIds.has(pack.packId)) continue
+      }
+      keys.push(collectorSelectionKey(scope, pack.packId))
+    }
+    if (!onlyErrored && status !== 'installed' && status !== 'updatable') {
+      for (const item of payload.store ?? []) {
+        if (item.installed || !match(item.name, item.description || '', item.id)) continue
+        if (sourceFilter !== 'all' && resolveStoreSourceMeta(item.sourceKind, item.sourceName, t).bucket !== sourceFilter) {
+          continue
+        }
+        keys.push(collectorSelectionKey(scope, item.id))
+      }
+    }
+    return keys
   }, [payload])
+
+  const countMatching = React.useCallback((
+    keyword: string,
+    status: PluginStatusFilter = 'all',
+    onlyErrored = false,
+    sourceFilter: PluginSourceBucket = 'all',
+  ): number => matchingSelectionKeys('server', keyword, status, onlyErrored, sourceFilter).length, [matchingSelectionKeys])
 
   const clearError = React.useCallback(() => setError(''), [])
 
@@ -188,173 +297,262 @@ export function usePluginsCollectorData(
     updatableCount,
     errorCount,
     totalCount,
+    sourceCounts,
     load,
     refresh,
     clearError,
     countMatching,
+    matchingSelectionKeys,
   }
 }
 
-function CollectorAvatar({
-  name,
-  iconUrl,
-  resolveIcon,
-}: {
-  name: string
-  iconUrl: string
-  resolveIcon: (path: string) => string
-}) {
-  const [broken, setBroken] = React.useState(false)
-  const src = iconUrl ? (iconUrl.startsWith('http') || iconUrl.startsWith('data:') ? iconUrl : resolveIcon(iconUrl)) : ''
-  const showImg = Boolean(src) && !broken
+export type CollectorSourceSlice = {
+  scope: CollectorScope
+  apiBase: string
+  payload: LocalCollectorsPayload | null
+  onRefresh: () => Promise<void>
+  onPrepareThirdParty?: (input: ThirdPartyPrepareInput) => void
+  onOpenLocalDirect: () => void
+}
+
+type UnifiedCollectorRow =
+  | {
+    kind: 'installed'
+    key: string
+    scope: CollectorScope
+    slice: CollectorSourceSlice
+    pack: InstalledCollectorCard
+    store?: StoreCollectorEntry
+    update?: CollectorUpdateEntry
+    downloads: number
+    stars: number
+    official: boolean
+    name: string
+  }
+  | {
+    kind: 'store'
+    key: string
+    scope: CollectorScope
+    slice: CollectorSourceSlice
+    item: StoreCollectorEntry
+    downloads: number
+    stars: number
+    official: boolean
+    name: string
+  }
+
+function ScopeTag({ scope, serverName }: { scope: CollectorScope; serverName: string }) {
   return (
-    <span className='flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-hairline bg-surface-2 text-xs font-semibold text-foreground'>
-      {showImg ? (
-        <img src={src} alt='' className='size-6 object-contain' onError={() => setBroken(true)} />
+    <Badge variant='outline' shape='tag' className='gap-1 font-normal text-muted-foreground'>
+      {scope === 'client' ? (
+        <svg viewBox='0 0 24 24' className='size-2.5 shrink-0' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+          <rect x='3' y='4' width='18' height='12' rx='2' />
+          <path d='M2 20h20' />
+        </svg>
       ) : (
-        name.slice(0, 2).toUpperCase()
+        <svg viewBox='0 0 24 24' className='size-2.5 shrink-0' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+          <path d='M6.5 19h11a4 4 0 0 0 .9-7.9A5.5 5.5 0 0 0 7.7 9.4 3.5 3.5 0 0 0 6.5 19Z' />
+        </svg>
       )}
-    </span>
+      {scope === 'client' ? t('当前电脑') : (serverName || t('远程服务器'))}
+    </Badge>
   )
 }
 
 export function LocalCollectorsSection({
-  payload,
-  apiBase = '/api/local-collectors',
-  scope = 'server',
+  slices,
   query,
   status = 'all',
+  sourceFilter = 'all',
+  viewMode = 'cards',
+  sortBy = 'downloads',
   onlyErrored = false,
   hideEmpty = false,
+  showScopeTag = false,
+  remoteMode = false,
+  remoteServerName = '',
   sectionHeader,
   locked,
+  selecting = false,
+  selected,
+  selectionDisabled = false,
+  onToggleSelect,
   resolveIcon,
-  onRefresh,
   onFileInstall,
-  onPrepareThirdParty,
-  onOpenLocalDirect,
+  onOpenNotes,
 }: {
-  payload: LocalCollectorsPayload | null
-  apiBase?: string
-  scope?: 'server' | 'client'
+  slices: CollectorSourceSlice[]
   query: string
   status?: PluginStatusFilter
+  sourceFilter?: PluginSourceBucket
+  viewMode?: PluginViewMode
+  sortBy?: PluginSortKey
   onlyErrored?: boolean
   hideEmpty?: boolean
+  showScopeTag?: boolean
+  remoteMode?: boolean
+  remoteServerName?: string
   sectionHeader?: React.ReactNode
   locked: boolean
+  selecting?: boolean
+  selected?: Set<string>
+  selectionDisabled?: boolean
+  onToggleSelect?: (key: string, checked: boolean) => void
   resolveIcon: (path: string) => string
-  onRefresh: () => Promise<void>
   onFileInstall: () => void
-  onPrepareThirdParty?: (input: ThirdPartyPrepareInput) => void
-  onOpenLocalDirect: () => void
+  onOpenNotes?: (notes: PluginNotes) => void
 }) {
-  const [busyId, setBusyId] = React.useState('')
-  const [removing, setRemoving] = React.useState<InstalledCollectorCard | null>(null)
-  const [sourceFilter, setSourceFilter] = React.useState<PluginSourceBucket>('all')
+  const [busyKey, setBusyKey] = React.useState('')
+  const [detailTarget, setDetailTarget] = React.useState<{ kind: 'installed' | 'store'; key: string } | null>(null)
+  const [removing, setRemoving] = React.useState<{ pack: InstalledCollectorCard; slice: CollectorSourceSlice } | null>(null)
   const [, setUnitsTick] = React.useState(0)
+
   React.useEffect(() => {
     const onChange = () => setUnitsTick(tick => tick + 1)
     window.addEventListener('wb-units-changed', onChange)
     return () => window.removeEventListener('wb-units-changed', onChange)
   }, [])
+
   const keyword = query.trim().toLowerCase()
   const match = (name: string, desc: string, id: string) =>
     !keyword || `${name} ${desc} ${id}`.toLowerCase().includes(keyword)
 
-  const getInstalledSource = (pack: InstalledCollectorCard) => resolveInstalledSourceMeta(pack.sourceInfo, pack.signed, t, {
-    officialLabel: t('官方'),
-    localLabel: t('本地导入'),
-  })
-  const allPacks = payload?.packs ?? []
-  const allStore = payload?.store ?? []
-  const hasCommunity = allPacks.some(p => getInstalledSource(p).bucket === 'community')
-    || allStore.some(item => !item.installed && item.sourceKind === 'community_wasm')
-  const hasCustom = allPacks.some(p => getInstalledSource(p).bucket === 'custom')
-    || allStore.some(item => !item.installed && item.sourceKind === 'custom_source')
-  const hasLocal = allPacks.some(p => getInstalledSource(p).bucket === 'local')
-  const activeSourceFilter: PluginSourceBucket = !onlyErrored && (hasCommunity || hasCustom) ? sourceFilter : 'all'
+  const anyLoaded = slices.some(s => s.payload !== null)
+  const showUnsupportedBanner = slices.some(s => s.scope === 'client' && s.payload?.serverSupported === false)
 
-  const updatesById = new Map((payload?.updates ?? []).map(u => [u.id, u]))
-  const storeDownloadsById = new Map(allStore.map(item => [item.id, item.downloads ?? 0]))
-  const installed = allPacks.filter(pack => {
-    if (!match(pack.name, pack.description, pack.packId)) return false
-    if (activeSourceFilter !== 'all' && getInstalledSource(pack).bucket !== activeSourceFilter) return false
-    if (onlyErrored) return pack.enabled && Boolean(pack.lastError)
-    if (status === 'missing') return false
-    if (status === 'updatable') return updatesById.has(pack.packId)
-    return true
-  })
-  const storeAvailable = onlyErrored || status === 'installed' || status === 'updatable'
-    ? []
-    : allStore.filter(item => {
-      if (item.installed || !match(item.name, item.description || '', item.id)) return false
-      const sm = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
-      return activeSourceFilter === 'all' || sm.bucket === activeSourceFilter
-    })
+  const rows: UnifiedCollectorRow[] = []
+  for (const slice of slices) {
+    const payload = slice.payload
+    if (!payload) continue
+    const allPacks = payload.packs ?? []
+    const allStore = payload.store ?? []
+    const storeById = new Map(allStore.map(item => [item.id, item]))
+    const updatesById = new Map((payload.updates ?? []).map(u => [u.id, u]))
 
-  async function toggleEnabled(pack: InstalledCollectorCard, enabled: boolean) {
-    if (busyId || locked) return
-    setBusyId(pack.packId)
-    try {
-      await api('POST', `${apiBase}/enable`, { id: pack.packId, enabled })
-      await onRefresh()
-    } catch (cause) {
-      toast(errorMessage(cause), 'err')
-    } finally {
-      setBusyId('')
+    for (const pack of allPacks) {
+      if (!match(pack.name, pack.description, pack.packId)) continue
+      const sourceMeta = getInstalledCollectorSource(pack)
+      if (sourceFilter !== 'all' && sourceMeta.bucket !== sourceFilter) continue
+      if (onlyErrored && !(pack.enabled && Boolean(pack.lastError))) continue
+      if (!onlyErrored && status === 'missing') continue
+      if (!onlyErrored && status === 'updatable' && !updatesById.has(pack.packId)) continue
+      const storeInfo = storeById.get(pack.packId)
+      rows.push({
+        kind: 'installed',
+        key: `${slice.scope}:installed:${pack.packId}`,
+        scope: slice.scope,
+        slice,
+        pack,
+        store: storeInfo,
+        update: updatesById.get(pack.packId),
+        downloads: storeInfo?.downloads ?? 0,
+        stars: storeInfo?.stars ?? 0,
+        official: sourceMeta.bucket === 'official',
+        name: pack.name,
+      })
+    }
+
+    if (!onlyErrored && status !== 'installed' && status !== 'updatable') {
+      for (const item of allStore) {
+        if (item.installed || !match(item.name, item.description || '', item.id)) continue
+        const sm = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
+        if (sourceFilter !== 'all' && sm.bucket !== sourceFilter) continue
+        rows.push({
+          kind: 'store',
+          key: `${slice.scope}:store:${item.id}`,
+          scope: slice.scope,
+          slice,
+          item,
+          downloads: item.downloads ?? 0,
+          stars: item.stars ?? 0,
+          official: sm.bucket === 'official',
+          name: item.name,
+        })
+      }
     }
   }
 
-  async function installStore(packId: string) {
-    if (busyId || locked) return
-    setBusyId(packId)
+  rows.sort((a, b) => {
+    if (sortBy === 'downloads') return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    if (sortBy === 'stars') return (b.stars - a.stars) || (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    if (sortBy === 'installed-first') {
+      if (a.kind !== b.kind) return a.kind === 'installed' ? -1 : 1
+      return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    }
+    if (sortBy === 'name') return a.name.localeCompare(b.name)
+    if (a.official !== b.official) return a.official ? -1 : 1
+    return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+  })
+
+  async function toggleEnabled(slice: CollectorSourceSlice, pack: InstalledCollectorCard, enabled: boolean) {
+    const k = `${slice.scope}:${pack.packId}`
+    if (busyKey || locked) return
+    setBusyKey(k)
     try {
-      await api('POST', `${apiBase}/install-store`, { id: packId })
+      await api('POST', `${slice.apiBase}/enable`, { id: pack.packId, enabled })
+      await slice.onRefresh()
+    } catch (cause) {
+      toast(errorMessage(cause), 'err')
+    } finally {
+      setBusyKey('')
+    }
+  }
+
+  async function installStore(slice: CollectorSourceSlice, packId: string) {
+    const k = `${slice.scope}:${packId}`
+    if (busyKey || locked) return
+    setBusyKey(k)
+    try {
+      await api('POST', `${slice.apiBase}/install-store`, { id: packId })
       toast(t('本机采集插件安装成功'), 'ok')
-      await onRefresh()
+      await slice.onRefresh()
     } catch (cause) {
       toast(errorMessage(cause), 'err')
     } finally {
-      setBusyId('')
+      setBusyKey('')
     }
   }
 
-  function handleUpdateCollector(pack: InstalledCollectorCard, update: LocalCollectorsPayload['updates'][number]) {
+  function handleUpdateCollector(
+    slice: CollectorSourceSlice,
+    pack: InstalledCollectorCard,
+    update: CollectorUpdateEntry,
+  ) {
     const target = resolveThirdPartyUpdateTarget(pack.packId, 'local_collector', pack.sourceInfo, update)
-    if (target && onPrepareThirdParty) {
-      onPrepareThirdParty(target)
+    if (target && slice.onPrepareThirdParty) {
+      slice.onPrepareThirdParty(target)
       return
     }
-    void installStore(pack.packId)
+    void installStore(slice, pack.packId)
   }
 
-  function handleInstallStoreItem(item: StoreCollectorEntry) {
+  function handleInstallStoreItem(slice: CollectorSourceSlice, item: StoreCollectorEntry) {
     const target = resolveThirdPartyStoreTarget(item, 'local_collector')
-    if (target && onPrepareThirdParty) {
-      onPrepareThirdParty(target)
+    if (target && slice.onPrepareThirdParty) {
+      slice.onPrepareThirdParty(target)
       return
     }
-    void installStore(item.id)
+    void installStore(slice, item.id)
   }
 
   async function confirmUninstall() {
-    if (!removing || busyId) return
-    const target = removing
+    if (!removing || busyKey) return
+    const { pack, slice } = removing
     setRemoving(null)
-    setBusyId(target.packId)
+    setDetailTarget(null)
+    setBusyKey(`${slice.scope}:${pack.packId}`)
     try {
-      await api('POST', `${apiBase}/uninstall`, { id: target.packId })
-      toast(t('已卸载「{name}」', { name: target.name }), 'ok')
-      await onRefresh()
+      await api('POST', `${slice.apiBase}/uninstall`, { id: pack.packId })
+      toast(t('已卸载「{name}」', { name: pack.name }), 'ok')
+      await slice.onRefresh()
     } catch (cause) {
       toast(errorMessage(cause), 'err')
     } finally {
-      setBusyId('')
+      setBusyKey('')
     }
   }
 
-  if (!payload) {
+  if (!anyLoaded) {
     if (hideEmpty) return null
     return (
       <Card className='shrink-0'>
@@ -365,43 +563,38 @@ export function LocalCollectorsSection({
     )
   }
 
-  const sourceFilterBar = !onlyErrored && (hasCommunity || hasCustom) ? (
-    <div className='flex items-center justify-end'>
-      <PluginSourceFilterSelect
-        value={activeSourceFilter}
-        onChange={setSourceFilter}
-        hasCommunity={hasCommunity}
-        hasCustom={hasCustom}
-        hasLocal={hasLocal}
-        t={t}
-      />
-    </div>
-  ) : null
-
-  const unsupportedBanner = scope === 'client' && payload.serverSupported === false ? (
+  const unsupportedBanner = showUnsupportedBanner ? (
     <Alert variant='warning'>
       {t('当前远程服务器版本过低，请将服务端升级后再上报本机采集用量；你仍可先管理当前电脑上的采集插件。')}
     </Alert>
   ) : null
 
-  if (installed.length === 0 && storeAvailable.length === 0) {
+  if (rows.length === 0) {
     if (hideEmpty) return null
-    const hasFilter = Boolean(keyword || status !== 'all' || activeSourceFilter !== 'all')
+    const hasFilter = Boolean(keyword || status !== 'all' || sourceFilter !== 'all')
+    const singleScope = slices.length === 1 ? slices[0].scope : 'server'
     return (
       <>
         {unsupportedBanner}
-        {sourceFilterBar}
         <Card className='shrink-0'>
           <Empty>
-            <EmptyTitle>{hasFilter ? t('没有匹配的本机采集插件') : t('尚未安装本机采集插件')}</EmptyTitle>
+            <EmptyTitle>
+              {sourceFilter === 'community' && !keyword
+                ? t('暂无社区收录的用量采集插件')
+                : hasFilter
+                  ? t('没有匹配的用量采集插件')
+                  : t('尚未安装用量采集插件')}
+            </EmptyTitle>
             <EmptyDescription>
-              {hasFilter
-                ? t('切换筛选条件或调整搜索词后再查看。')
-                : scope === 'client'
-                  ? t('安装到当前电脑后，即可离线只读采集本机客户端用量并同步到远程服务器。')
-                  : t('本机采集插件运行在离线只读沙箱中，不联网、不改写文件。可通过右上角更多操作安装本地采集插件包。')}
+              {sourceFilter === 'community' && !keyword
+                ? t('符合离线只读规范并带有 #agent2api-plugin 标签的 GitHub 采集插件仓库会自动收录到这里，也可通过右上角「更多操作 → 安装插件」直接输入 GitHub 仓库安装。')
+                : hasFilter
+                  ? t('切换筛选条件或调整搜索词后再查看。')
+                  : singleScope === 'client' && remoteMode
+                    ? t('安装到当前电脑后，即可离线只读采集本机客户端用量并同步到远程服务器。')
+                    : t('用量采集插件运行在离线只读沙箱中，不联网、不改写文件。可通过右上角更多操作安装本地或第三方采集插件包。')}
             </EmptyDescription>
-            {!hasFilter ? (
+            {!hasFilter || sourceFilter === 'community' ? (
               <Button variant='outline' size='sm' className='mt-2' onClick={onFileInstall}>
                 {t('安装插件')}
               </Button>
@@ -412,113 +605,367 @@ export function LocalCollectorsSection({
     )
   }
 
+  const activeDetailRow = detailTarget ? rows.find(r => r.key === detailTarget.key) ?? null : null
+  const serverLabel = remoteServerName || t('远程服务器')
+
   return (
     <>
-      <section className='@container/plugin-gallery flex min-w-0 shrink-0 flex-col gap-3' aria-label={t('本机采集插件')}>
+      <section className='@container/plugin-gallery flex min-w-0 shrink-0 flex-col gap-3' aria-label={t('用量采集插件')}>
         {sectionHeader}
         {unsupportedBanner}
-        {sourceFilterBar}
-        {installed.length > 0 ? (
-          <div className={PLUGIN_GRID_CLASS}>
-            {installed.map(pack => {
+
+        <div className={viewMode === 'list' ? 'plugins-list-stack' : PLUGIN_GRID_CLASS}>
+          {rows.map(row => {
+            if (row.kind === 'installed') {
+              const { pack, slice, store, update } = row
               const rootCount = pack.detectedRoots.filter(r => r.exists).length
               const tokenText = formatTokens(pack.totalTokens)
-              const update = updatesById.get(pack.packId)
-              const disabled = locked || busyId === pack.packId
-              const sourceMeta = getInstalledSource(pack)
-              const downloads = storeDownloadsById.get(pack.packId)
+              const disabled = locked || busyKey === `${slice.scope}:${pack.packId}`
+              const sourceMeta = getInstalledCollectorSource(pack)
+              const sourceVariant = sourceMeta.variant === 'warning' ? 'outline' : sourceMeta.variant
+              const footerMetric = rootCount > 0
+                ? (tokenText
+                  ? t('{n} 个目录 · {tokens}', { n: rootCount, tokens: tokenText })
+                  : t('已识别 {n} 个目录', { n: rootCount }))
+                : t('未检测到目录')
+              const notesPayload: PluginNotes | null = update?.notes
+                ? { name: pack.name, version: update.latest, notes: update.notes, page: update.page, prerelease: update.prerelease }
+                : store?.notes
+                  ? { name: pack.name, version: store.version || pack.version, notes: store.notes, page: store.page, prerelease: store.prerelease }
+                  : null
+              const iconSrc = resolveCollectorIcon(pack.iconUrl || store?.icon, resolveIcon)
+
               return (
-                <Card key={pack.packId} className='flex flex-col gap-3 p-4'>
-                  <div className='flex items-start gap-3'>
-                    <CollectorAvatar name={pack.name} iconUrl={pack.iconUrl} resolveIcon={resolveIcon} />
-                    <div className='min-w-0 flex-1'>
-                      <div className='flex flex-wrap items-center gap-1.5'>
-                        <span className='truncate text-sm font-semibold text-foreground'>{pack.name}</span>
-                        <Badge variant='outline' shape='tag' className='tabular-nums'>v{pack.version}</Badge>
-                        <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
-                        <Badge variant='secondary' shape='tag'>{t('离线只读')}</Badge>
-                        {downloads && downloads > 0 ? <PluginDownloadCount downloads={downloads} t={t} className='text-[11px] text-muted-foreground' /> : null}
-                      </div>
-                      {pack.description ? (
-                        <p className='m-0 mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground'>{pack.description}</p>
-                      ) : null}
-                    </div>
-                    <Switch
-                      checked={pack.enabled}
-                      disabled={disabled}
-                      aria-label={t('启用 {name}', { name: pack.name })}
-                      onCheckedChange={checked => void toggleEnabled(pack, Boolean(checked))}
-                    />
-                  </div>
-
-                  <div className='flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-subtle'>
-                    <span>{rootCount > 0 ? t('已识别 {n} 个目录', { n: rootCount }) : t('未检测到默认目录')}</span>
-                    {pack.requests > 0 ? <span className='tabular-nums'>· {t('{n} 条', { n: pack.requests.toLocaleString() })}</span> : null}
-                    {tokenText ? <span className='tabular-nums'>· {tokenText}</span> : null}
-                  </div>
-
-                  {pack.lastError ? (
+                <PluginStoreItem
+                  key={row.key}
+                  viewMode={viewMode}
+                  t={t}
+                  name={pack.name}
+                  description={pack.description}
+                  version={pack.version}
+                  icon={iconSrc}
+                  artwork='providers'
+                  sourceLabel={sourceMeta.label}
+                  sourceVariant={sourceVariant}
+                  highlightedSource={sourceMeta.bucket === 'official'}
+                  status={!pack.enabled ? 'disabled' : pack.lastError ? 'unavailable' : 'running'}
+                  footerMeta={footerMetric}
+                  downloads={row.downloads}
+                  badges={
+                    <>
+                      {showScopeTag && remoteMode ? <ScopeTag scope={row.scope} serverName={serverLabel} /> : null}
+                      {update ? <Badge variant='warning' shape='tag' className='font-normal'>{t('可更新')}</Badge> : null}
+                    </>
+                  }
+                  selection={selecting && onToggleSelect ? {
+                    checked: selected?.has(collectorSelectionKey(row.scope, pack.packId)) === true,
+                    disabled: selectionDisabled || disabled,
+                    onChange: checked => onToggleSelect(collectorSelectionKey(row.scope, pack.packId), checked),
+                  } : undefined}
+                  actions={
+                    <>
+                      <PluginSettingsButton
+                        name={pack.name}
+                        onClick={() => setDetailTarget({ kind: 'installed', key: row.key })}
+                        t={t}
+                      />
+                      <Switch
+                        checked={pack.enabled}
+                        disabled={disabled}
+                        aria-label={t('启用 {name}', { name: pack.name })}
+                        onCheckedChange={checked => void toggleEnabled(slice, pack, Boolean(checked))}
+                      />
+                    </>
+                  }
+                  footerAction={
+                    update ? (
+                      <Button variant='link' size='xs' disabled={disabled} onClick={() => handleUpdateCollector(slice, pack, update)}>
+                        {t('更新 v{version}', { version: update.latest })}
+                      </Button>
+                    ) : notesPayload && onOpenNotes ? (
+                      <Button variant='link' size='xs' onClick={() => onOpenNotes(notesPayload)}>
+                        {t('更新日志')}
+                      </Button>
+                    ) : null
+                  }
+                  feedback={pack.lastError ? (
                     <p className='m-0 text-xs text-destructive'>{pack.lastError}</p>
                   ) : null}
+                  onDetails={() => setDetailTarget({ kind: 'installed', key: row.key })}
+                />
+              )
+            }
 
-                  <div className='mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2.5'>
-                    <Button type='button' variant='outline' size='xs' disabled={disabled} onClick={onOpenLocalDirect}>
-                      {t('目录与同步')}
+            const { item, slice } = row
+            const disabled = locked || busyKey === `${slice.scope}:${item.id}`
+            const sourceMeta = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
+            const sourceVariant = sourceMeta.variant === 'warning' ? 'outline' : sourceMeta.variant
+            const iconSrc = resolveCollectorIcon(item.icon, resolveIcon)
+
+            return (
+              <PluginStoreItem
+                key={row.key}
+                viewMode={viewMode}
+                t={t}
+                name={item.name}
+                description={item.description || ''}
+                version={item.version}
+                icon={iconSrc}
+                artwork='providers'
+                sourceLabel={sourceMeta.label}
+                sourceVariant={sourceVariant}
+                highlightedSource={sourceMeta.bucket === 'official'}
+                status='missing'
+                downloads={item.downloads}
+                badges={
+                  <>
+                    {item.prerelease ? <Badge variant='warning' shape='tag' className='font-normal'>{t('beta 版')}</Badge> : null}
+                    {item.stars && item.stars > 0 ? (
+                      <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge>
+                    ) : null}
+                  </>
+                }
+                selection={selecting && onToggleSelect ? {
+                  checked: selected?.has(collectorSelectionKey(row.scope, item.id)) === true,
+                  disabled: selectionDisabled || disabled,
+                  onChange: checked => onToggleSelect(collectorSelectionKey(row.scope, item.id), checked),
+                } : undefined}
+                actions={
+                  <PluginInstallButton
+                    size={viewMode === 'list' ? 'xs' : 'sm'}
+                    t={t}
+                    disabled={disabled}
+                    onClick={() => handleInstallStoreItem(slice, item)}
+                  />
+                }
+                footerAction={
+                  item.version && onOpenNotes ? (
+                    <Button
+                      variant='link'
+                      size='xs'
+                      onClick={() => onOpenNotes({
+                        name: item.name,
+                        version: item.version || '',
+                        notes: item.notes,
+                        page: item.page,
+                        prerelease: item.prerelease,
+                      })}
+                    >
+                      {t('更新日志')}
                     </Button>
-                    <div className='flex items-center gap-1.5'>
-                      {update ? (
-                        <Button type='button' size='xs' disabled={disabled} onClick={() => handleUpdateCollector(pack, update)}>
-                          {t('更新至 v{ver}', { ver: update.latest })}
-                        </Button>
-                      ) : null}
-                      <Button type='button' variant='ghost' size='xs' disabled={disabled} onClick={() => setRemoving(pack)}>
+                  ) : null
+                }
+                onDetails={() => setDetailTarget({ kind: 'store', key: row.key })}
+              />
+            )
+          })}
+        </div>
+      </section>
+
+      {/* 统一的采集插件详情与设置弹窗 */}
+      <Dialog open={activeDetailRow !== null} onOpenChange={open => { if (!open) setDetailTarget(null) }}>
+        <DialogContent className='w-[min(560px,calc(100vw-32px))] text-foreground'>
+          {activeDetailRow ? (() => {
+            const isInstalled = activeDetailRow.kind === 'installed'
+            const name = activeDetailRow.name
+            const version = isInstalled ? activeDetailRow.pack.version : (activeDetailRow.item.version || '')
+            const description = isInstalled ? activeDetailRow.pack.description : (activeDetailRow.item.description || '')
+            const sourceMeta = isInstalled
+              ? getInstalledCollectorSource(activeDetailRow.pack)
+              : resolveStoreSourceMeta(activeDetailRow.item.sourceKind, activeDetailRow.item.sourceName, t)
+            const allowedRoots = isInstalled
+              ? activeDetailRow.pack.allowedRoots
+              : (activeDetailRow.item.allowedRoots ?? [])
+            const requires = isInstalled
+              ? (activeDetailRow.pack.requires ?? activeDetailRow.store?.requires ?? [])
+              : (activeDetailRow.item.requires ?? [])
+            const repository = isInstalled ? activeDetailRow.store?.repository : activeDetailRow.item.repository
+            const homepage = isInstalled ? (activeDetailRow.pack.homepage || activeDetailRow.store?.homepage) : activeDetailRow.item.homepage
+            const notesPayload: PluginNotes | null = isInstalled
+              ? (activeDetailRow.update?.notes
+                ? { name, version: activeDetailRow.update.latest, notes: activeDetailRow.update.notes, page: activeDetailRow.update.page, prerelease: activeDetailRow.update.prerelease }
+                : activeDetailRow.store?.notes
+                  ? { name, version: activeDetailRow.store.version || version, notes: activeDetailRow.store.notes, page: activeDetailRow.store.page, prerelease: activeDetailRow.store.prerelease }
+                  : null)
+              : (activeDetailRow.item.version
+                ? { name, version: activeDetailRow.item.version, notes: activeDetailRow.item.notes, page: activeDetailRow.item.page, prerelease: activeDetailRow.item.prerelease }
+                : null)
+
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className='flex flex-wrap items-center gap-2 pr-6'>
+                    <span className='truncate'>{name}</span>
+                    {version ? <Badge variant='outline' shape='tag' className='tabular-nums'>v{version}</Badge> : null}
+                    <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
+                    {remoteMode ? <ScopeTag scope={activeDetailRow.scope} serverName={serverLabel} /> : null}
+                  </DialogTitle>
+                </DialogHeader>
+                <DialogBody className='flex flex-col gap-3'>
+                  {description ? (
+                    <p className='m-0 text-xs leading-relaxed text-subtle'>{description}</p>
+                  ) : null}
+
+                  {isInstalled ? (() => {
+                    const { pack, slice } = activeDetailRow
+                    const rootCount = pack.detectedRoots.filter(r => r.exists).length
+                    const tokenText = formatTokens(pack.totalTokens)
+                    const disabled = locked || busyKey === `${slice.scope}:${pack.packId}`
+                    return (
+                      <>
+                        <div className='plugins-stat-grid'>
+                          <div className='plugins-stat-tile'>
+                            <span className='text-[11px] text-muted-foreground'>{t('已识别目录')}</span>
+                            <strong className='text-sm tabular-nums text-foreground'>{t('{n} 个', { n: rootCount })}</strong>
+                          </div>
+                          <div className='plugins-stat-tile'>
+                            <span className='text-[11px] text-muted-foreground'>{t('已采集记录')}</span>
+                            <strong className='text-sm tabular-nums text-foreground'>
+                              {pack.requests > 0 ? t('{n} 条', { n: pack.requests.toLocaleString() }) : '—'}
+                            </strong>
+                          </div>
+                          <div className='plugins-stat-tile'>
+                            <span className='text-[11px] text-muted-foreground'>{t('累计 Token')}</span>
+                            <strong className='text-sm tabular-nums text-foreground'>{tokenText || '—'}</strong>
+                          </div>
+                        </div>
+
+                        <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-surface-2 px-3.5 py-2.5'>
+                          <div className='text-xs'>
+                            <div className='font-medium text-foreground'>{t('扫描目录与同步设置')}</div>
+                            <div className='text-[11.5px] text-muted-foreground'>
+                              {remoteMode && slice.scope === 'client'
+                                ? t('本机采集后自动增量上报至「{name}」', { name: serverLabel })
+                                : t('管理自定义扫描目录或触发重新扫描')}
+                            </div>
+                          </div>
+                          <div className='flex items-center gap-2'>
+                            <Button
+                              type='button'
+                              variant='outline'
+                              size='xs'
+                              disabled={disabled}
+                              onClick={() => {
+                                setDetailTarget(null)
+                                slice.onOpenLocalDirect()
+                              }}
+                            >
+                              {t('目录与同步')}
+                            </Button>
+                            <Switch
+                              checked={pack.enabled}
+                              disabled={disabled}
+                              aria-label={t('启用 {name}', { name: pack.name })}
+                              onCheckedChange={checked => void toggleEnabled(slice, pack, Boolean(checked))}
+                            />
+                          </div>
+                        </div>
+
+                        {pack.lastError ? (
+                          <Alert variant='destructive'>{pack.lastError}</Alert>
+                        ) : null}
+                      </>
+                    )
+                  })() : null}
+
+                  <div className='flex flex-col gap-2 rounded-md border border-hairline bg-surface-2 p-3.5'>
+                    <div className='flex flex-wrap items-center justify-between gap-2'>
+                      <span className='text-xs font-semibold text-foreground'>{t('安全边界 · 离线只读沙箱')}</span>
+                      <Badge variant='secondary' shape='tag'>{t('零网络权限')}</Badge>
+                    </div>
+                    <p className='m-0 text-[11.5px] leading-relaxed text-muted-foreground'>
+                      {t('仅以只读方式解析白名单目录中的本地日志，不联网、不改写磁盘文件。')}
+                    </p>
+                    {allowedRoots.length > 0 ? (
+                      <div className='flex flex-wrap gap-1.5'>
+                        {allowedRoots.map((root, idx) => (
+                          <Badge key={`${root.base}:${root.rel || ''}:${idx}`} variant='outline' shape='tag' className='font-mono text-[11px]'>
+                            {root.label} ({formatAllowedRootPath(root)}{root.wsl ? ` · ${t('含 WSL')}` : ''})
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : null}
+                    {requires.length > 0 ? (
+                      <div className='text-[11.5px] text-muted-foreground'>
+                        {t('宿主能力')}：{requires.join('、')}
+                      </div>
+                    ) : null}
+                    {repository ? (
+                      <div className='text-[11.5px] text-muted-foreground'>
+                        {t('开源仓库')}：
+                        {homepage ? (
+                          <button
+                            type='button'
+                            className='cursor-pointer border-0 bg-transparent p-0 font-mono text-[11.5px] text-primary underline-offset-2 hover:underline'
+                            onClick={() => void openExternal(homepage)}
+                          >
+                            {repository}
+                          </button>
+                        ) : <span className='font-mono text-foreground'>{repository}</span>}
+                      </div>
+                    ) : null}
+                  </div>
+                </DialogBody>
+                <DialogFooter className='flex items-center gap-2'>
+                  {notesPayload && onOpenNotes ? (
+                    <Button
+                      variant='ghost'
+                      size='sm'
+                      onClick={() => {
+                        setDetailTarget(null)
+                        onOpenNotes(notesPayload)
+                      }}
+                    >
+                      {t('查看更新日志')}
+                    </Button>
+                  ) : null}
+                  <span className='flex-1' />
+                  {isInstalled ? (
+                    <>
+                      <Button
+                        variant='destructive'
+                        size='sm'
+                        disabled={locked || busyKey === `${activeDetailRow.slice.scope}:${activeDetailRow.pack.packId}`}
+                        onClick={() => setRemoving({ pack: activeDetailRow.pack, slice: activeDetailRow.slice })}
+                      >
                         {t('卸载')}
                       </Button>
-                    </div>
-                  </div>
-                </Card>
-              )
-            })}
-          </div>
-        ) : null}
-
-        {storeAvailable.length > 0 ? (
-          <div className={PLUGIN_GRID_CLASS}>
-            {storeAvailable.map(item => {
-              const disabled = locked || busyId === item.id
-              const sourceMeta = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
-              return (
-                <Card key={item.id} className='flex flex-col gap-3 p-4'>
-                  <div className='flex items-start gap-3'>
-                    <CollectorAvatar name={item.name} iconUrl={item.icon || ''} resolveIcon={resolveIcon} />
-                    <div className='min-w-0 flex-1'>
-                      <div className='flex flex-wrap items-center gap-1.5'>
-                        <span className='truncate text-sm font-semibold text-foreground'>{item.name}</span>
-                        {item.version ? <Badge variant='outline' shape='tag'>v{item.version}</Badge> : null}
-                        <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
-                        {item.stars && item.stars > 0 ? (
-                          <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge>
-                        ) : null}
-                        {item.downloads && item.downloads > 0 ? (
-                          <PluginDownloadCount downloads={item.downloads} t={t} className='text-[11px] text-muted-foreground' />
-                        ) : null}
-                      </div>
-                      {item.description ? (
-                        <p className='m-0 mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground'>{item.description}</p>
+                      {activeDetailRow.update ? (
+                        <Button
+                          size='sm'
+                          disabled={locked || busyKey === `${activeDetailRow.slice.scope}:${activeDetailRow.pack.packId}`}
+                          onClick={() => {
+                            const { slice, pack, update } = activeDetailRow
+                            setDetailTarget(null)
+                            handleUpdateCollector(slice, pack, update!)
+                          }}
+                        >
+                          {t('更新至 v{ver}', { ver: activeDetailRow.update.latest })}
+                        </Button>
                       ) : null}
-                    </div>
-                  </div>
-                  <div className='mt-auto flex justify-end border-t border-hairline pt-2.5'>
-                    <Button type='button' size='xs' disabled={disabled} onClick={() => handleInstallStoreItem(item)}>
-                      {busyId === item.id ? t('安装中…') : t('安装')}
-                    </Button>
-                  </div>
-                </Card>
-              )
-            })}
-          </div>
-        ) : null}
-      </section>
+                    </>
+                  ) : (
+                    <>
+                      <Button variant='outline' size='sm' onClick={() => setDetailTarget(null)}>{t('关闭')}</Button>
+                      <Button
+                        size='sm'
+                        disabled={locked || busyKey === `${activeDetailRow.slice.scope}:${activeDetailRow.item.id}`}
+                        onClick={() => {
+                          const { slice, item } = activeDetailRow
+                          setDetailTarget(null)
+                          handleInstallStoreItem(slice, item)
+                        }}
+                      >
+                        {t('安装')}
+                      </Button>
+                    </>
+                  )}
+                </DialogFooter>
+              </>
+            )
+          })() : null}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={removing !== null} onOpenChange={open => { if (!open) setRemoving(null) }}>
         <DialogContent className='text-foreground'>
@@ -526,7 +973,7 @@ export function LocalCollectorsSection({
           <DialogBody>
             <p className='m-0 text-[13px] leading-relaxed'>
               {t('确定卸载「{name}」吗？卸载后不会删除已经汇总到报表和请求日志的历史记录，重新安装后可继续增量采集。', {
-                name: removing?.name || '',
+                name: removing?.pack.name || '',
               })}
             </p>
           </DialogBody>

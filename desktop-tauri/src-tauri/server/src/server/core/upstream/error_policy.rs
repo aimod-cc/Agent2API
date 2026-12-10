@@ -43,7 +43,11 @@ impl ErrorDecision {
         Some(rule)
     }
     pub fn retry_delay(&self, suggested: u64) -> u64 {
-        let required = self.reset_at.map(|at| at.saturating_sub(logging::now_ms()).max(0) as u64).unwrap_or(0);
+        let required = if self.rule.cooldown == CooldownMode::None {
+            0
+        } else {
+            self.reset_at.map(|at| at.saturating_sub(logging::now_ms()).max(0) as u64).unwrap_or(0)
+        };
         self.interval_ms.max(suggested).max(required)
     }
 }
@@ -123,8 +127,12 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
         }
     }
     let exception = rule_source != RuleSource::Global;
+    let interval_ms = rule
+        .interval_seconds
+        .unwrap_or(settings.interval_seconds)
+        .saturating_mul(1000);
     ErrorDecision { rule, rule_source, kind, action, scope, reset_at, hard_stop, exception, model: model.to_string(),
-        interval_ms: settings.interval_seconds.saturating_mul(1000), floor_ms: if matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota) {
+        interval_ms, floor_ms: if matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota) {
             settings.cooldown_floor_seconds.saturating_mul(1000)
         } else { 0 } }
 }

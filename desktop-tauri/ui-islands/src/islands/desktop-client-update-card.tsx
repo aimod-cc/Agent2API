@@ -1,17 +1,10 @@
 import * as React from 'react'
-import {
-  Button,
-  Popover,
-  PopoverContent,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverTrigger,
-  Switch,
-} from '@ui'
+import { Button } from '@ui'
 import { t } from '../i18n'
 import { updatePageUrl } from '../../../ui-shared/updates'
 import { setAboutTab } from './about-tab-state'
 import { clientVersion, target } from './desktop-connection'
+import { UpdateSettingsDialog } from './update-settings'
 import {
   errorMessage,
   handleExternalClick,
@@ -93,6 +86,15 @@ let busy = false
 let autoInstalledPath: string | null = null
 let pollTimer: number | null = null
 let startupChecked = false
+let eventSubscribed = false
+
+function ensureStatusSubscription(): void {
+  if (eventSubscribed || !target()) return
+  const unsub = shared().workbuddyDesktop?.onClientUpdateStatus?.((info) => {
+    if (info && typeof info === 'object') applySnapshot(info)
+  })
+  if (typeof unsub === 'function') eventSubscribed = true
+}
 
 function publish(patch: Partial<Snapshot>): void {
   snap = { ...snap, ...patch }
@@ -531,25 +533,23 @@ async function check(): Promise<UpdateInfo | null> {
 async function syncOnStartup(): Promise<void> {
   if (!target() || startupChecked) return
   startupChecked = true
+  ensureStatusSubscription()
   await load()
-  if (!snap.info?.checked) {
+  let autoEnabled = true
+  try {
+    const schedule = await shared().workbuddyDesktop?.getClientUpdateSchedule?.()
+    if (schedule && typeof schedule.enabled === 'boolean') autoEnabled = schedule.enabled
+  } catch {
+    /* 保持默认行为 */
+  }
+  if (autoEnabled && !snap.info?.checked) {
     await check()
   }
 }
 
-async function toggleBeta(enabled: boolean): Promise<void> {
-  const api = shared().workbuddyDesktop
-  if (!api?.setClientUpdateChannels || snap.savingChannel) return
-  publish({ savingChannel: true })
-  try {
-    const next = await api.setClientUpdateChannels({ stable: true, beta: enabled })
-    if (next) publish({ channels: next })
-    publish({ savingChannel: false })
-    await check()
-  } catch (error) {
-    publish({ savingChannel: false })
-    toast(t('切换更新通道失败：{error}', { error: errorMessage(error) }), 'err')
-  }
+async function handleChannelsSaved(): Promise<void> {
+  await load()
+  await check()
 }
 
 async function downloadOrCancel(): Promise<void> {
@@ -660,9 +660,11 @@ export function useClientUpdateSnapshot(): Snapshot {
 export function DesktopClientUpdateCard() {
   const remote = target()
   const state = useClientUpdateSnapshot()
+  const [settingsOpen, setSettingsOpen] = React.useState(false)
 
   React.useEffect(() => {
     if (!remote) return
+    ensureStatusSubscription()
     void load()
   }, [remote])
 
@@ -694,33 +696,16 @@ export function DesktopClientUpdateCard() {
     : null
 
   const settingsControl = (
-    <Popover>
-      <PopoverTrigger render={<Button variant='outline' size='sm' title={t('更新设置')} />}>
-        <SlidersIcon />
-        {t('更新设置')}
-      </PopoverTrigger>
-      <PopoverContent align='end' className='w-[296px]'>
-        <PopoverHeader>
-          <PopoverTitle className='text-[12.5px] font-semibold'>{t('桌面客户端更新设置')}</PopoverTitle>
-        </PopoverHeader>
-        <div className='flex flex-col gap-3 p-3.5'>
-          <div className='flex items-start justify-between gap-3'>
-            <div className='min-w-0'>
-              <div className='text-[12.5px] font-medium text-foreground'>{t('包含 beta 版')}</div>
-              <p className='mt-1 text-[11.5px] leading-relaxed text-muted-foreground'>
-                {t('开启后检测本机客户端预发布版本；仅作用于桌面客户端，不影响远端服务器。')}
-              </p>
-            </div>
-            <Switch
-              checked={state.channels.beta}
-              disabled={state.savingChannel || state.checking}
-              onCheckedChange={(checked) => void toggleBeta(checked)}
-              aria-label={t('包含 beta 版')}
-            />
-          </div>
-        </div>
-      </PopoverContent>
-    </Popover>
+    <Button
+      id='btn-client-update-settings'
+      variant='outline'
+      size='sm'
+      title={t('更新设置')}
+      onClick={() => setSettingsOpen(true)}
+    >
+      <SlidersIcon />
+      {t('更新设置')}
+    </Button>
   )
 
   const fallbackActions = state.installFailed && state.readyPath ? (
@@ -747,39 +732,50 @@ export function DesktopClientUpdateCard() {
   ) : null
 
   return (
-    <UpdateCardView
-      id='desktop-client-update-card'
-      title={t('桌面客户端')}
-      envTag={localPlatformTag()}
-      tip={t('桌面客户端通过官网检查并校验本机安装包，更新客户端不会影响远端服务器运行。')}
-      badgeText={state.badgeText}
-      badgeTone={state.badgeTone}
-      settingsControl={settingsControl}
-      checking={state.checking}
-      checkDisabled={state.checking}
-      onCheck={() => void check()}
-      primaryAction={button ? { ...button, onClick: () => void downloadOrCancel() } : null}
-      currentVersion={state.currentVersion || '—'}
-      latestVersion={latestVersion}
-      hasUpdate={state.info?.hasUpdate === true}
-      prerelease={state.info?.prerelease === true}
-      betaEnabled={state.channels.beta}
-      statusNote={!state.stateError && !isWarning ? state.stateText : ''}
-      checkedAtText={checkedAtText}
-      errorText={state.stateError ? state.stateText : ''}
-      warningText={isWarning ? state.stateText : ''}
-      fallbackActions={fallbackActions}
-      progress={progress}
-      notes={{
-        version: notesVersion,
-        publishedAt: published,
-        pageUrl,
-        html,
-        hasNotes: Boolean(notes),
-        checked: Boolean(state.info?.checked),
-      }}
-      onClick={handleExternalClick}
-    />
+    <>
+      <UpdateCardView
+        id='desktop-client-update-card'
+        title={t('桌面客户端')}
+        envTag={localPlatformTag()}
+        tip={t('桌面客户端通过官网检查并校验本机安装包，更新客户端不会影响远端服务器运行；检查计划、更新通道与出网代理可在「更新设置」中独立配置。')}
+        badgeText={state.badgeText}
+        badgeTone={state.badgeTone}
+        settingsControl={settingsControl}
+        checking={state.checking}
+        checkDisabled={state.checking}
+        onCheck={() => void check()}
+        primaryAction={button ? { ...button, onClick: () => void downloadOrCancel() } : null}
+        currentVersion={state.currentVersion || '—'}
+        latestVersion={latestVersion}
+        hasUpdate={state.info?.hasUpdate === true}
+        prerelease={state.info?.prerelease === true}
+        betaEnabled={state.channels.beta}
+        statusNote={!state.stateError && !isWarning ? state.stateText : ''}
+        checkedAtText={checkedAtText}
+        errorText={state.stateError ? state.stateText : ''}
+        warningText={isWarning ? state.stateText : ''}
+        fallbackActions={fallbackActions}
+        progress={progress}
+        notes={{
+          version: notesVersion,
+          publishedAt: published,
+          pageUrl,
+          html,
+          hasNotes: Boolean(notes),
+          checked: Boolean(state.info?.checked),
+        }}
+        onClick={handleExternalClick}
+      />
+      {settingsOpen ? (
+        <UpdateSettingsDialog
+          open
+          target='client'
+          title={`${t('更新设置')} · ${t('桌面客户端')}`}
+          onChannelsSaved={handleChannelsSaved}
+          onClose={() => setSettingsOpen(false)}
+        />
+      ) : null}
+    </>
   )
 }
 

@@ -476,6 +476,10 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
             "/api/agents/local-direct/client-stats",
             get(api::agents::client_local_direct_stats),
         )
+        .route(
+            "/api/agents/local-direct/device-name",
+            axum::routing::put(api::agents::rename_client_local_direct_device),
+        )
         .route("/api/agents/{id}/resources", get(api::agent_resources::get))
         .route("/api/agents/{id}/resources/preview", post(api::agent_resources::preview))
         .route("/api/agents/{id}/resources/apply", post(api::agent_resources::apply))

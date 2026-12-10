@@ -22,6 +22,22 @@ export function updatePageUrl(value?: string | null): string {
   } catch { return `${UPDATE_WEBSITE}/downloads` }
 }
 
+/**
+ * 插件更新日志的「查看发布页面」链接：
+ * 官方插件指向官网 `/plugins?plugin=<id>`，社区 / 自定义源插件指向各自的 HTTPS 发布页
+ * （如 GitHub Release）。只放行无凭据的 `https:` 链接，无效时返回空串由界面隐藏按钮。
+ */
+export function pluginReleasePageUrl(value?: string | null): string {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  if (!raw) return ''
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : ''
+  } catch {
+    return ''
+  }
+}
+
 export type ForceUpdatePolicy = { required: boolean; minimumVersion: string; targetVersion: string; message: string; source?: string }
 
 export type UpdateCapability = {

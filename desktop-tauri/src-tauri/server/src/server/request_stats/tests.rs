@@ -1069,3 +1069,96 @@ fn usage_summary_populates_heatmap_cost_range_buckets_and_multiyear_aggregates()
     assert!(all_summary.get("heatmapRange").is_none());
     assert!(all_summary["heatmapMonths"].as_array().unwrap().len() >= 2);
 }
+
+#[test]
+fn local_direct_requests_expose_and_rename_device_name() {
+    use super::record::ORIGIN_LOCAL_DIRECT;
+    use super::{LocalDirectIngestItem, LocalDirectRef};
+
+    let (_dir, stats) = temp_stats();
+    let now = chrono::Utc::now().timestamp_millis();
+
+    let make_item = |req_id: &str, source_key: &str, device_id: &str, device_name: &str, offset_ms: i64| {
+        let mut entry = NewRequestEntry::new("claude-sonnet-4", 200);
+        entry.id = req_id.to_string();
+        entry.ts = Some(now + offset_ms);
+        entry.provider = Some("antigravity".to_string());
+        entry.account_id = "local-direct:antigravity:desktop".to_string();
+        entry.account_name = "桌面版".to_string();
+        entry.origin = ORIGIN_LOCAL_DIRECT.to_string();
+        entry.source = source("antigravity", "local_direct");
+        entry.prompt_tokens = 100;
+        entry.completion_tokens = 50;
+        entry.total_tokens = 150;
+        LocalDirectIngestItem {
+            entry,
+            reference: LocalDirectRef {
+                request_id: req_id.to_string(),
+                agent_id: "antigravity".to_string(),
+                root_kind: "desktop".to_string(),
+                source_key: source_key.to_string(),
+                conversation_id: format!("conv-{req_id}"),
+                conversation_title: "测试会话".to_string(),
+                workspace_uri: String::new(),
+                db_path: String::new(),
+                transcript_path: String::new(),
+                step_index: 1,
+                response_id: String::new(),
+                ts: now + offset_ms,
+                created_at: now + offset_ms,
+                device_id: device_id.to_string(),
+                device_name: device_name.to_string(),
+            },
+        }
+    };
+
+    let report = stats
+        .ingest_local_direct(
+            vec![
+                make_item("ld-home-1", "src-home-1", "pc-home-111", "HOMEPC", 10),
+                make_item("ld-work-1", "src-work-1", "pc-work-222", "WORKPC", 20),
+                make_item("ld-srv-1", "src-srv-1", "", "", 30),
+            ],
+            &[],
+        )
+        .expect("应成功写入本机直连测试记录");
+    assert_eq!(report.inserted, 3);
+
+    let list_page = stats.query_requests(&RequestQuery {
+        list_only: true,
+        limit: Some(10),
+        ..Default::default()
+    });
+    let rows = list_page["entries"].as_array().expect("entries 应为数组");
+    let by_id = |id: &str| rows.iter().find(|r| r["id"] == id).expect("应能找到对应行");
+    assert_eq!(by_id("ld-home-1")["deviceId"], "pc-home-111");
+    assert_eq!(by_id("ld-home-1")["deviceName"], "HOMEPC");
+    assert_eq!(by_id("ld-work-1")["deviceId"], "pc-work-222");
+    assert_eq!(by_id("ld-work-1")["deviceName"], "WORKPC");
+    assert!(by_id("ld-srv-1").get("deviceId").is_none());
+    assert!(by_id("ld-srv-1").get("deviceName").is_none());
+
+    let updated = stats
+        .rename_local_direct_device("pc-home-111", "家里电脑")
+        .expect("改名应成功");
+    assert_eq!(updated, 1);
+
+    let after_page = stats.query_requests(&RequestQuery {
+        list_only: true,
+        limit: Some(10),
+        ..Default::default()
+    });
+    let after_rows = after_page["entries"].as_array().expect("entries 应为数组");
+    let home_row = after_rows.iter().find(|r| r["id"] == "ld-home-1").unwrap();
+    let work_row = after_rows.iter().find(|r| r["id"] == "ld-work-1").unwrap();
+    assert_eq!(home_row["deviceName"], "家里电脑");
+    assert_eq!(work_row["deviceName"], "WORKPC");
+
+    let detail = stats
+        .request_detail(None, Some("ld-home-1"), None)
+        .expect("应能查到详情");
+    assert_eq!(detail["deviceId"], "pc-home-111");
+    assert_eq!(detail["deviceName"], "家里电脑");
+    assert_eq!(detail["localDirect"]["deviceId"], "pc-home-111");
+    assert_eq!(detail["localDirect"]["deviceName"], "家里电脑");
+}

@@ -4,11 +4,13 @@ import {
   cooldownSummary,
   errorPolicyValidation,
   fetchRoutingErrors,
-  kindLabels,
   matchesPluginRuleOverride,
   mergeProviderRules,
+  providerRuleSummary,
   ruleLabel,
+  rulePresets,
   saveRoutingErrors,
+  toErrorRule,
   upsertErrorOverride,
   type ErrorPolicyView,
   type ErrorRule,
@@ -154,7 +156,6 @@ export function RoutingErrorsPanel({ refreshNonce }: { refreshNonce: number }) {
   }
 
   const actions = actionLabels(t)
-  const kinds = kindLabels(t)
 
   const applyEditedRule = (nextRule: ErrorRule) => {
     if (!editor) return
@@ -179,19 +180,15 @@ export function RoutingErrorsPanel({ refreshNonce }: { refreshNonce: number }) {
   }
 
   const addNewException = () => {
-    const source = draft.rules.find(r => r.kind === 'unsupported') || draft.rules[0]
-    if (!source) return
     const fallbackProv = effectiveProvFilter !== '__all__' ? effectiveProvFilter : providers[0]?.id || '*'
+    const provLabel = fallbackProv === '*'
+      ? t('全部提供商')
+      : providerDisplayName(fallbackProv, providers.find(p => p.id === fallbackProv)?.label)
+    const preset = rulePresets(t)[0]
     setEditor({
       exception: true,
       isNew: true,
-      rule: {
-        ...structuredClone(source),
-        id: `rule-${Date.now().toString(36)}`,
-        name: t('新提供商规则'),
-        provider: fallbackProv,
-        statuses: [501],
-      },
+      rule: preset.build(fallbackProv, provLabel, `rule-${Date.now().toString(36)}`),
     })
   }
 
@@ -329,16 +326,20 @@ export function RoutingErrorsPanel({ refreshNonce }: { refreshNonce: number }) {
                             ) : (
                               <TonalChip tone='neutral'>{t('插件默认')}</TonalChip>
                             )}
+                            {item.rule.cooldown === 'none' ? <TonalChip tone='neutral'>{t('不冷却')}</TonalChip> : null}
                           </div>
                           <div style={{ fontSize: 12, color: 'var(--fc-text-secondary)', marginTop: 3 }}>
-                            {item.rule.statuses.join(', ') || kinds[item.rule.kind]}
-                            {item.rule.model ? ` · ${item.rule.model}` : ''}
-                            {` · ${actions[item.rule.action]}`}
-                          </div>
-                          <div style={{ fontSize: 12, color: 'var(--fc-text-muted)', marginTop: 2 }}>
-                            {cooldownSummary(item.rule, draft, t)}
+                            {providerRuleSummary(item.rule, draft, t)}
                           </div>
                         </div>
+                        <CommonSwitch
+                          checked={item.rule.enabled}
+                          onChange={enabled =>
+                            patchDraft({
+                              overrides: upsertErrorOverride(draft.overrides, toErrorRule({ ...item.rule, enabled }), item.pluginDefault),
+                            })
+                          }
+                        />
                         <button
                           type='button'
                           className='fc-btn is-sm is-tonal'
@@ -483,6 +484,7 @@ export function RoutingErrorsPanel({ refreshNonce }: { refreshNonce: number }) {
       <RoutingErrorRuleSheet
         open={Boolean(editor)}
         rule={editor?.rule || null}
+        settings={draft}
         exception={Boolean(editor?.exception)}
         pluginDefault={editor?.pluginDefault}
         isNewCustom={editor?.isNew}

@@ -565,6 +565,8 @@ const BRIDGE_JS: &str = r#"
     getClientLocalDirectStatus: () => call('GET', '/api/agents/client-local-direct'),
     saveClientLocalDirectSettings: payload => call('PUT', '/api/agents/client-local-direct', payload || {}),
     syncClientLocalDirect: payload => call('POST', '/api/agents/client-local-direct/sync', payload || {}),
+    renameClientLocalDirectDevice: payload => call('PUT', '/api/agents/client-local-direct/device-name', payload || {}),
+    getClientDeviceIdentity: () => call('GET', '/api/client-collectors/device'),
 
     // ── 代理池（「网络代理」页）──
     // 与 `server/src/web_shim.rs` 的同名方法成对存在（那个文件是 headless
@@ -592,7 +594,10 @@ const BRIDGE_JS: &str = r#"
     createClientProxyPoolItem: payload => call('POST', '/api/client-proxies/pool', payload || {}),
     updateClientProxyPoolItem: payload => call('POST', '/api/client-proxies/pool/update', payload || {}),
     setClientProxyPoolItemEnabled: payload => call('POST', '/api/client-proxies/pool/enable', payload || {}),
-    removeClientProxyPoolItem: id => call('POST', '/api/client-proxies/pool/remove', { id: String(id || '') }),
+    removeClientProxyPoolItem: (id, options) => call('POST', '/api/client-proxies/pool/remove', {
+      id: String(id || ''),
+      ...(options && options.resetUpdateProxy === true ? { resetUpdateProxy: true } : {}),
+    }),
     testClientProxyPoolItem: id => call('POST', '/api/client-proxies/pool/test', { id: String(id || '') }),
     syncClashToClientProxyPool: () => call('POST', '/api/client-proxies/pool/sync-clash', {}),
     testClientProxy: payload => {
@@ -880,6 +885,16 @@ const BRIDGE_JS: &str = r#"
       stable: typeof payload?.stable === 'boolean' ? payload.stable : null,
       beta: typeof payload?.beta === 'boolean' ? payload.beta : null,
     }),
+    getClientUpdateSchedule: () => invoke('client_update_get_schedule'),
+    setClientUpdateSchedule: payload => invoke('client_update_set_schedule', {
+      enabled: typeof payload?.enabled === 'boolean' ? payload.enabled : null,
+      interval: typeof payload?.interval === 'number' ? payload.interval : null,
+    }),
+    getClientUpdateProxy: () => invoke('client_update_get_proxy'),
+    setClientUpdateProxy: payload => invoke('client_update_set_proxy', {
+      proxy: payload && Object.prototype.hasOwnProperty.call(payload, 'proxy') ? payload.proxy : null,
+    }),
+    onClientUpdateStatus: callback => on('client-update-status', callback),
     downloadClientUpdate: payload => invoke('client_update_download', {
       url: String((payload && payload.url) || ''),
       name: (payload && payload.name) ? String(payload.name) : null,

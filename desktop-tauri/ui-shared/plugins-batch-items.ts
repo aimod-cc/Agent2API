@@ -1,8 +1,9 @@
-import type { HiddenAccountProvider, PackSummary, PluginsPayload, ScriptIdentityRecord, ScriptPackage, ScriptRecommendation, StorePlugin } from './plugins'
+import type { HiddenAccountProvider, PackInstallSource, PackSummary, PluginsPayload, ScriptIdentityRecord, ScriptPackage, ScriptRecommendation, StorePlugin } from './plugins'
 import { cachedPluginIconPath, resolvePluginIconSrc } from './provider-icons'
 import { isRecommendationInstalled, recommendationKey, reinstallRequest, scriptPluginName, scriptRecommendations, scriptSourceLabel, scriptUpdate } from './plugins-script-display'
 import { scriptUnavailableReason } from './plugins-script-catalog'
-import type { PluginTranslate } from './plugins-store'
+import { resolveInstalledSourceMeta, resolveStoreSourceMeta, type PluginTranslate } from './plugins-store'
+import type { TaskPluginsPayload } from './task-plugins-types'
 
 export type PluginBatchAction = 'install' | 'update' | 'uninstall' | 'enable' | 'disable'
 export type PluginAliasCandidate = {
@@ -20,8 +21,9 @@ export type PluginAliasBinding = {
 }
 export type PluginBatchItem = {
   key: string
-  kind: 'pack' | 'script'
+  kind: 'pack' | 'script' | 'task' | 'collector'
   id?: string
+  collectorApiBase?: '/api/local-collectors' | '/api/client-collectors'
   name: string
   icon?: string | null
   version?: string | null
@@ -49,6 +51,175 @@ export type PluginBatchItem = {
 export const packSelectionKey = (id: string) => `pack:${id}`
 export const scriptSelectionKey = (item: ScriptPackage | ScriptRecommendation) => 'id' in item
   ? `script:${item.id}` : `recommendation:${recommendationKey(item)}`
+export const taskSelectionKey = (id: string) => `task:${id}`
+export const collectorSelectionKey = (scope: 'server' | 'client', id: string) => `collector:${scope}:${id}`
+
+export type CollectorBatchPayload = {
+  packs?: Array<{
+    packId: string
+    name: string
+    version: string
+    signed: boolean
+    sourceInfo?: PackInstallSource | null
+    iconUrl?: string
+    enabled: boolean
+  }>
+  store?: Array<{
+    id: string
+    name: string
+    version?: string
+    icon?: string
+    sourceKind?: 'official' | 'community_wasm' | 'custom_source'
+    sourceName?: string | null
+    installed?: boolean
+    asset?: { size?: number } | null
+  }>
+  updates?: Array<{
+    id: string
+    latest: string
+    sourceKind?: string
+  }>
+}
+
+export function collectorBatchItems(
+  payload: CollectorBatchPayload | null,
+  scope: 'server' | 'client',
+  apiBase: '/api/local-collectors' | '/api/client-collectors',
+  t: PluginTranslate,
+  resolveIcon: (path: string) => string = path => path,
+  scopeSuffix?: string,
+): PluginBatchItem[] {
+  if (!payload) return []
+  const storeById = new Map((payload.store ?? []).map(item => [item.id, item]))
+  const updateById = new Map((payload.updates ?? []).map(item => [item.id, item]))
+  const installedIds = new Set((payload.packs ?? []).map(pack => pack.packId))
+  const toIcon = (url?: string | null) => {
+    if (!url) return null
+    return url.startsWith('http') || url.startsWith('data:') ? url : resolveIcon(url)
+  }
+  const withScope = (label: string) => (scopeSuffix ? `${label} · ${scopeSuffix}` : label)
+  const rows: PluginBatchItem[] = []
+  for (const pack of payload.packs ?? []) {
+    const store = storeById.get(pack.packId)
+    const update = updateById.get(pack.packId)
+    const officialUpdate = !update?.sourceKind || update.sourceKind === 'official'
+    const sourceMeta = resolveInstalledSourceMeta(pack.sourceInfo, pack.signed, t, {
+      officialLabel: t('官方'),
+      localLabel: t('本地导入'),
+    })
+    rows.push({
+      key: collectorSelectionKey(scope, pack.packId),
+      kind: 'collector',
+      id: pack.packId,
+      collectorApiBase: apiBase,
+      name: pack.name || pack.packId,
+      icon: toIcon(pack.iconUrl || store?.icon),
+      version: pack.version,
+      latest: update?.latest,
+      sourceLabel: withScope(sourceMeta.label),
+      providers: [],
+      installed: true,
+      enabled: pack.enabled,
+      installable: false,
+      enableable: true,
+      updatable: Boolean(update && officialUpdate),
+      active: false,
+      size: store?.asset?.size,
+      accounts: 0,
+    })
+  }
+  for (const item of payload.store ?? []) {
+    if (item.installed || installedIds.has(item.id)) continue
+    const officialStore = !item.sourceKind || item.sourceKind === 'official'
+    const sourceMeta = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
+    const installable = Boolean(officialStore && item.asset !== null)
+    rows.push({
+      key: collectorSelectionKey(scope, item.id),
+      kind: 'collector',
+      id: item.id,
+      collectorApiBase: apiBase,
+      name: item.name || item.id,
+      icon: toIcon(item.icon),
+      version: item.version,
+      sourceLabel: withScope(sourceMeta.label),
+      providers: [],
+      installed: false,
+      enabled: false,
+      installable,
+      enableable: false,
+      updatable: false,
+      active: false,
+      size: item.asset?.size,
+      reason: item.asset === null ? t('暂未发布') : !officialStore ? t('第三方插件需单独确认权限后安装') : undefined,
+      accounts: 0,
+    })
+  }
+  return rows
+}
+
+export function taskBatchItems(payload: TaskPluginsPayload | null, t: PluginTranslate): PluginBatchItem[] {
+  if (!payload) return []
+  const storeById = new Map((payload.store ?? []).map(item => [item.id, item]))
+  const updateById = new Map((payload.updates ?? []).map(item => [item.id, item]))
+  const installedIds = new Set((payload.plugins ?? []).map(plugin => plugin.id))
+  const rows: PluginBatchItem[] = []
+  for (const plugin of payload.plugins ?? []) {
+    const store = storeById.get(plugin.id)
+    const update = updateById.get(plugin.id)
+    const officialUpdate = !update?.sourceKind || update.sourceKind === 'official'
+    const sourceMeta = resolveInstalledSourceMeta(plugin.sourceInfo, plugin.signed, t, {
+      officialLabel: t('官方'),
+      localLabel: plugin.source === 'local' && !plugin.sourceInfo ? t('本地自建') : t('本地导入'),
+      forceLocalBucket: plugin.source === 'local',
+    })
+    const icon = plugin.icon && plugin.icon.startsWith('data:image/') ? plugin.icon : (store?.icon || null)
+    rows.push({
+      key: taskSelectionKey(plugin.id),
+      kind: 'task',
+      id: plugin.id,
+      name: plugin.name || plugin.id,
+      icon,
+      version: plugin.version,
+      latest: update?.latest,
+      sourceLabel: sourceMeta.label,
+      providers: [],
+      installed: true,
+      enabled: plugin.enabled,
+      installable: false,
+      enableable: true,
+      updatable: Boolean(update && officialUpdate),
+      active: false,
+      size: store?.asset?.size,
+      accounts: 0,
+    })
+  }
+  for (const item of payload.store ?? []) {
+    if (item.installed || installedIds.has(item.id)) continue
+    const officialStore = !item.sourceKind || item.sourceKind === 'official'
+    const sourceMeta = resolveStoreSourceMeta(item.sourceKind, item.sourceName, t)
+    const installable = Boolean(officialStore && item.asset)
+    rows.push({
+      key: taskSelectionKey(item.id),
+      kind: 'task',
+      id: item.id,
+      name: item.name || item.id,
+      icon: item.icon,
+      version: item.version,
+      sourceLabel: sourceMeta.label,
+      providers: [],
+      installed: false,
+      enabled: false,
+      installable,
+      enableable: false,
+      updatable: false,
+      active: false,
+      size: item.asset?.size,
+      reason: !item.asset ? t('暂未发布') : !officialStore ? t('第三方插件需单独确认权限后安装') : undefined,
+      accounts: 0,
+    })
+  }
+  return rows
+}
 
 export function storeProviderIds(item: StorePlugin): string[] {
   const declared = item.providers?.map(provider => provider.id).filter(Boolean) || []

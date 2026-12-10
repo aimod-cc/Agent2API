@@ -225,7 +225,11 @@ export function PluginBatchDialog({ model, disabled, t }: {
       top={
         destructive ? (
           <Alert variant='warning' className='shrink-0'>
-            {t('对应提供商将停止转发。账号、凭据和原有设置均保留，重新安装或启用并成功加载后恢复。')}
+            {results.length > 0 && results.every(row => row.item.kind === 'task')
+              ? t('停用或卸载定时任务插件后，相关定时任务将暂停运行，原有任务配置均保留。')
+              : results.length > 0 && results.every(row => row.item.kind === 'collector')
+                ? t('停用或卸载用量采集插件后，将停止扫描对应本机客户端日志，已汇总的用量记录均保留。')
+                : t('对应提供商将停止转发。账号、凭据和原有设置均保留，重新安装或启用并成功加载后恢复。')}
           </Alert>
         ) : null
       }

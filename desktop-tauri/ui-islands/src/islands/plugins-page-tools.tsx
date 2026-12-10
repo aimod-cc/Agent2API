@@ -7,7 +7,7 @@ import { errorMessage } from './plugins-shared'
 import { t } from '../i18n'
 
 export function PluginPageTools({ disabled, installDisabled, checking,
-  onRefresh, onCheck, onSettings, onInstall, onDiagnostics, onMissing }: {
+  onRefresh, onCheck, onSettings, onInstall, onDiagnostics, onMissing, onTaskCreate, onOpenCollectorSync }: {
   disabled: boolean
   installDisabled: boolean
   checking: boolean
@@ -17,9 +17,13 @@ export function PluginPageTools({ disabled, installDisabled, checking,
   onInstall: () => void
   onDiagnostics: () => void
   onMissing?: () => void
+  onTaskCreate?: () => void
+  onOpenCollectorSync?: () => void
 }) {
   const [open, setOpen] = React.useState(false)
   const actions = [
+    ...(onTaskCreate ? [{ label: t('新建定时任务插件'), disabled, action: onTaskCreate }] : []),
+    ...(onOpenCollectorSync ? [{ label: t('目录与同步'), disabled: false, action: onOpenCollectorSync }] : []),
     { label: checking ? t('检查中…') : t('检查更新'), disabled: disabled || checking, action: onCheck },
     { label: t('刷新'), disabled, action: onRefresh },
     { label: t('插件设置'), disabled, action: onSettings },

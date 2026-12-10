@@ -84,7 +84,7 @@ pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_
             if reset > logging::now_ms() { error.retry_after_secs = Some(reset.saturating_sub(logging::now_ms()).max(0) as u64 / 1000 + 1); }
             ctx.telemetry.note_error_policy(json!({ "resetAt": entry["resetAt"], "timeSource": entry["timeSource"] }));
         }
-        if !decision.deprioritizes() && matches!(decision.kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Balance) && settings.sink && ctx.pinned_account.is_none() {
+        if decision.cooldown() && matches!(decision.kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Balance) && settings.sink && ctx.pinned_account.is_none() {
             service.route.sink_mark_for(account, logging::now_ms(), settings.sink_seconds);
         }
         if decision.kind == ErrorKind::Balance {
@@ -207,7 +207,7 @@ pub(super) fn record_parallel_failure(
             branch_telemetry
                 .note_error_policy(json!({ "resetAt": entry["resetAt"], "timeSource": entry["timeSource"] }));
         }
-        if !decision.deprioritizes()
+        if decision.cooldown()
             && matches!(decision.kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Balance)
             && settings.sink
             && ctx.pinned_account.is_none()

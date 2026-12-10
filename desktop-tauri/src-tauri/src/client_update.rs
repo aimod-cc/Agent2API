@@ -13,6 +13,10 @@ use std::sync::{
 use std::time::Duration;
 
 use agent2api_server::server::config::UpdateChannels;
+use agent2api_server::server::core::proxies::{
+    self, is_direct_config, is_rotate_config, is_system_proxy_config, normalize_account_proxy,
+    resolve_account_proxy, ProxyResolution, ResolvedProxy, CLASH_MIXED_UID,
+};
 use agent2api_server::server::core::update::{
     api_base, asset_suffixes, assert_downloadable, compare_versions, installer_kind,
     installer_suffixes, is_prerelease_version, parse_digest, pick_installer, pick_listed_release,
@@ -22,8 +26,9 @@ use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
 
 const USER_AGENT: &str = "agent2api-desktop-client";
 const INDEX_TTL_MS: i64 = 60 * 60 * 1000;
@@ -189,17 +194,109 @@ fn current_channels(current_version: &str) -> UpdateChannels {
     }
 }
 
-fn http_clients() -> Result<Vec<reqwest::Client>, String> {
-    let build = |direct: bool| {
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(8));
-        if direct {
-            builder = builder.no_proxy();
+fn encode_userinfo(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
         }
-        builder.build().map_err(|e| format!("初始化网络客户端失败：{e}"))
+    }
+    out
+}
+
+fn build_proxy_url(proxy: &ResolvedProxy) -> String {
+    let auth = if proxy.username.is_empty() && proxy.password.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{}:{}@",
+            encode_userinfo(&proxy.username),
+            encode_userinfo(&proxy.password)
+        )
     };
-    Ok(vec![build(false)?, build(true)?])
+    let needs_brackets = proxy.host.contains(':') && !proxy.host.starts_with('[');
+    let host = if needs_brackets {
+        format!("[{}]", proxy.host)
+    } else {
+        proxy.host.clone()
+    };
+    let scheme = if proxy.protocol == "socks5" {
+        "socks5h"
+    } else {
+        proxy.protocol.as_str()
+    };
+    format!("{scheme}://{auth}{host}:{}", proxy.port.unwrap_or(0))
+}
+
+fn build_http_client(
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(8));
+    if let Some(resolved) = proxy {
+        let uri = build_proxy_url(resolved);
+        let req_proxy = reqwest::Proxy::all(&uri)
+            .map_err(|e| format!("代理地址无效（{}）：{e}", resolved.label))?;
+        builder = builder.proxy(req_proxy);
+    } else if !system_proxy {
+        builder = builder.no_proxy();
+    }
+    builder
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败：{e}"))
+}
+
+fn http_clients() -> Result<Vec<reqwest::Client>, String> {
+    if let Some(configured) = crate::remote::client_update_proxy() {
+        if !is_system_proxy_config(Some(&configured)) {
+            if is_direct_config(Some(&configured)) {
+                return Ok(vec![build_http_client(None, false)?]);
+            }
+            let resolution = if configured.get("source").and_then(Value::as_str) == Some("pool") {
+                let proxy_id = configured
+                    .get("proxyId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if proxy_id.is_empty() {
+                    return Err("指定的更新出口配置不完整".to_string());
+                }
+                Some(crate::remote::client_proxies::resolve_launch_proxy(
+                    proxy_id, false,
+                ))
+            } else {
+                resolve_account_proxy(Some(&configured))
+            };
+            return match resolution {
+                Some(ProxyResolution::Resolved(proxy)) if proxy.port.is_some() => {
+                    Ok(vec![build_http_client(Some(&proxy), false)?])
+                }
+                Some(ProxyResolution::Failed(reason)) => {
+                    Err(format!("指定的更新出口不可用（{reason}）"))
+                }
+                _ => Err("指定的更新出口没有可用端口".to_string()),
+            };
+        }
+    }
+
+    let mut clients = vec![build_http_client(None, true)?];
+    if !proxies::has_active_https_proxy() {
+        if let Some(ProxyResolution::Resolved(proxy)) = resolve_account_proxy(Some(&json!({
+            "source": "clash",
+            "listenerUid": CLASH_MIXED_UID,
+        }))) {
+            if proxy.port.is_some() {
+                if let Ok(client) = build_http_client(Some(&proxy), false) {
+                    clients.push(client);
+                }
+            }
+        }
+    }
+    Ok(clients)
 }
 
 async fn website_request(
@@ -807,16 +904,18 @@ async fn download_verified(
     Ok(received)
 }
 
-/* ─── Tauri Commands ─────────────────────────── */
+/* ─── 定时自动检查循环（远端模式独立运行，不依赖本地 SQLite）─── */
 
-#[tauri::command]
-pub async fn client_update_status(app: AppHandle) -> Result<Value, String> {
-    let current = app.package_info().version.to_string();
-    Ok(build_snapshot(&current))
+fn schedule_notify() -> &'static Arc<Notify> {
+    static NOTIFY: OnceLock<Arc<Notify>> = OnceLock::new();
+    NOTIFY.get_or_init(|| Arc::new(Notify::new()))
 }
 
-#[tauri::command]
-pub async fn client_update_check(app: AppHandle) -> Result<Value, String> {
+pub fn wake_scheduler() {
+    schedule_notify().notify_one();
+}
+
+async fn run_check_inner(app: &AppHandle) -> Result<Value, String> {
     let current = app.package_info().version.to_string();
     let channels = current_channels(&current);
     {
@@ -846,7 +945,76 @@ pub async fn client_update_check(app: AppHandle) -> Result<Value, String> {
             }
         }
     }
+    let snap = build_snapshot(&current);
+    let _ = app.emit("client-update-status", &snap);
+    Ok(snap)
+}
+
+/// 远端模式下的桌面客户端定时自动检查循环（遵循「更新设置 → 检查计划」配置）。
+pub fn spawn_background_loop(app: AppHandle) {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    let notify = schedule_notify().clone();
+    crate::desktop_runtime().spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        loop {
+            let schedule = crate::remote::client_update_schedule();
+            if !schedule.enabled {
+                notify.notified().await;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+            let interval_ms = (schedule.interval as i64).saturating_mul(60_000);
+            let wait_ms = {
+                let current = app.package_info().version.to_string();
+                let channels = current_channels(&current);
+                let guard = lock();
+                let channel_dirty = guard.latest_channels != Some(channels);
+                let last = guard.last_attempt_at;
+                if last <= 0 || channel_dirty {
+                    0
+                } else {
+                    let elapsed = now_ms().saturating_sub(last);
+                    interval_ms.saturating_sub(elapsed).max(0)
+                }
+            };
+            if wait_ms == 0 {
+                let _ = run_check_inner(&app).await;
+                let sleep_secs = crate::remote::client_update_schedule()
+                    .interval
+                    .saturating_mul(60)
+                    .max(60);
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(sleep_secs)) => {}
+                    _ = notify.notified() => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+            } else {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(wait_ms as u64)) => {}
+                    _ = notify.notified() => {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+            }
+        }
+    });
+}
+
+/* ─── Tauri Commands ─────────────────────────── */
+
+#[tauri::command]
+pub async fn client_update_status(app: AppHandle) -> Result<Value, String> {
+    let current = app.package_info().version.to_string();
     Ok(build_snapshot(&current))
+}
+
+#[tauri::command]
+pub async fn client_update_check(app: AppHandle) -> Result<Value, String> {
+    run_check_inner(&app).await
 }
 
 #[tauri::command]
@@ -871,12 +1039,91 @@ pub async fn client_update_set_channels(
         stable: saved.stable,
         beta: saved.beta,
     };
-    let mut guard = lock();
-    if guard.latest_channels != Some(channels) {
-        guard.latest = None;
-        guard.latest_channels = None;
+    {
+        let mut guard = lock();
+        if guard.latest_channels != Some(channels) {
+            guard.latest = None;
+            guard.latest_channels = None;
+        }
     }
-    Ok(json!(channels))
+    wake_scheduler();
+    Ok(json!({
+        "stable": channels.stable,
+        "beta": channels.beta,
+        "saved": true,
+    }))
+}
+
+#[tauri::command]
+pub async fn client_update_get_schedule() -> Result<Value, String> {
+    let schedule = crate::remote::client_update_schedule();
+    Ok(json!({
+        "enabled": schedule.enabled,
+        "interval": schedule.interval,
+    }))
+}
+
+#[tauri::command]
+pub async fn client_update_set_schedule(
+    enabled: Option<bool>,
+    interval: Option<u64>,
+) -> Result<Value, String> {
+    if let Some(value) = interval {
+        if !(crate::remote::CLIENT_UPDATE_MIN_INTERVAL..=crate::remote::CLIENT_UPDATE_MAX_INTERVAL)
+            .contains(&value)
+        {
+            return Err(format!(
+                "检查间隔必须是 {} ~ {} 分钟",
+                crate::remote::CLIENT_UPDATE_MIN_INTERVAL,
+                crate::remote::CLIENT_UPDATE_MAX_INTERVAL
+            ));
+        }
+    }
+    let saved = crate::remote::set_client_update_schedule(enabled, interval)?;
+    wake_scheduler();
+    Ok(json!({
+        "enabled": saved.enabled,
+        "interval": saved.interval,
+        "saved": true,
+    }))
+}
+
+#[tauri::command]
+pub async fn client_update_get_proxy() -> Result<Value, String> {
+    let current = crate::remote::client_update_proxy();
+    let described = tokio::task::spawn_blocking(move || {
+        crate::remote::client_proxies::describe_client_update_proxy(current.as_ref())
+    })
+    .await
+    .map_err(|e| format!("读取更新代理设置失败：{e}"))?;
+    Ok(json!({ "proxy": described }))
+}
+
+#[tauri::command]
+pub async fn client_update_set_proxy(proxy: Option<Value>) -> Result<Value, String> {
+    let raw = proxy.unwrap_or(Value::Null);
+    let normalized = normalize_account_proxy(&raw).map_err(|error| error.message)?;
+    if let Some(ref value) = normalized {
+        if is_rotate_config(value) {
+            return Err("更新出网线路不支持「轮询」档".to_string());
+        }
+    }
+    let changed = crate::remote::client_update_proxy() != normalized;
+    let saved = crate::remote::set_client_update_proxy(normalized)?;
+    if changed {
+        let mut guard = lock();
+        guard.index_checked_at = 0;
+        guard.last_error = None;
+    }
+    let described = tokio::task::spawn_blocking(move || {
+        crate::remote::client_proxies::describe_client_update_proxy(saved.as_ref())
+    })
+    .await
+    .map_err(|e| format!("读取更新代理设置失败：{e}"))?;
+    Ok(json!({
+        "proxy": described,
+        "saved": true,
+    }))
 }
 
 #[tauri::command]

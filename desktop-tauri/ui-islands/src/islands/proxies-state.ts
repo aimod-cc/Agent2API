@@ -87,7 +87,7 @@ export type ProxyPoolBridge = {
   createClientProxyPoolItem?: (payload: Record<string, unknown>) => Promise<ProxyPoolPayload | null | undefined>
   updateClientProxyPoolItem?: (payload: Record<string, unknown>) => Promise<ProxyPoolPayload | null | undefined>
   setClientProxyPoolItemEnabled?: (payload: { id: string; enabled: boolean }) => Promise<ProxyPoolPayload | null | undefined>
-  removeClientProxyPoolItem?: (id: string) => Promise<ProxyPoolPayload | null | undefined>
+  removeClientProxyPoolItem?: (id: string, options?: { resetUpdateProxy?: boolean }) => Promise<ProxyPoolPayload | null | undefined>
   testClientProxyPoolItem?: (id: string) => Promise<ProxyTestResult | null | undefined>
   syncClashToClientProxyPool?: () => Promise<ProxyPoolPayload | null | undefined>
   testClientProxy?: (payload: { proxy: unknown }) => Promise<ProxyTestResult | null | undefined>
@@ -400,7 +400,7 @@ export async function executeRemoveItem(
   patch({ pending })
   try {
     const data = scope === 'client'
-      ? await bridge!.removeClientProxyPoolItem!(item.id)
+      ? await bridge!.removeClientProxyPoolItem!(item.id, options)
       : await bridge!.removeProxyPoolItem!(item.id, options)
     accept(data, scope)
     if (data?.updateProxyReset && data.updateProxyResetSaved === false) {
@@ -496,7 +496,7 @@ export async function executeBatchRemove(
     patch({ batchProgress: { done: index, total: deletable.length } })
     try {
       const data = scope === 'client'
-        ? await bridge!.removeClientProxyPoolItem!(item.id)
+        ? await bridge!.removeClientProxyPoolItem!(item.id, options)
         : await bridge!.removeProxyPoolItem!(item.id, options)
       accept(data, scope)
       done += 1

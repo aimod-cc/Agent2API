@@ -53,6 +53,11 @@ pub fn is_system_proxy_config(config: Option<&Value>) -> bool {
         .is_some_and(|source| source.trim().eq_ignore_ascii_case("system"))
 }
 
+/// 当前系统是否开启了针对公网 HTTPS 流量的系统代理（供桌面客户端更新出网策略复用）。
+pub fn has_active_https_proxy() -> bool {
+    system::has_active_https_proxy()
+}
+
 /// 代理配置错误（对应 Node 版 ProxyConfigError，状态码固定 400）。
 ///
 /// 单独一个类型而不是塞进 GatewayError：账号路由要按它给出 400，

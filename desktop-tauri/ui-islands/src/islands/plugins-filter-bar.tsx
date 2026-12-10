@@ -3,12 +3,15 @@ import {
   Button, SegmentedControl, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Toggle,
 } from '@ui'
 import type { PluginStatusFilter } from '../../../ui-shared/plugins-filters'
+import type { PluginSourceBucket } from '../../../ui-shared/plugins-store'
 import { t } from '../i18n'
+import type { CollectorScope } from './plugins-rail'
 import type {
   Agent2ApiTierFilter, MagpieTierFilter, ProviderCounts, ProviderEcosystemFilter, ProviderFilterState,
 } from './plugins-rows'
 
-export type OverviewTypeFilter = 'all' | 'providers' | 'scheduled' | 'local-collectors'
+export type OverviewTypeFilter = 'all' | 'providers' | 'scheduled' | 'collectors'
+export type OverviewDeviceFilter = 'all' | 'server' | 'client'
 
 function installStatusLabel(value: PluginStatusFilter): string {
   switch (value) {
@@ -19,20 +22,34 @@ function installStatusLabel(value: PluginStatusFilter): string {
   }
 }
 
+function deviceFilterLabel(value: OverviewDeviceFilter, remoteServerName: string): string {
+  switch (value) {
+    case 'all': return t('全部设备')
+    case 'server': return remoteServerName ? t('远程 · {name}', { name: remoteServerName }) : t('远程服务器')
+    case 'client': return t('当前电脑')
+  }
+}
+
 export const PluginOverviewFilterBar = React.memo(function PluginOverviewFilterBar({
   value,
   providerCount,
   scheduledCount,
   collectorCount,
-  collectorLabel,
+  remoteMode = false,
+  remoteServerName = '',
+  device = 'all',
   onChange,
+  onDeviceChange,
 }: {
   value: OverviewTypeFilter
   providerCount: number
   scheduledCount: number
   collectorCount: number
-  collectorLabel?: string
+  remoteMode?: boolean
+  remoteServerName?: string
+  device?: OverviewDeviceFilter
   onChange: (next: OverviewTypeFilter) => void
+  onDeviceChange?: (next: OverviewDeviceFilter) => void
 }) {
   const total = providerCount + scheduledCount + collectorCount
   return (
@@ -43,12 +60,32 @@ export const PluginOverviewFilterBar = React.memo(function PluginOverviewFilterB
         value={value}
         onValueChange={onChange}
         options={[
-          { value: 'all', label: t('全部类型'), count: total },
+          { value: 'all', label: t('全部'), count: total },
           { value: 'providers', label: t('提供商'), count: providerCount },
           { value: 'scheduled', label: t('定时任务'), count: scheduledCount },
-          { value: 'local-collectors', label: collectorLabel || t('本机采集'), count: collectorCount },
+          { value: 'collectors', label: t('用量采集'), count: collectorCount },
         ]}
       />
+
+      {remoteMode && onDeviceChange ? (
+        <div className='ml-auto flex items-center gap-2'>
+          <Select
+            value={device}
+            onValueChange={next => { if (next) onDeviceChange(next as OverviewDeviceFilter) }}
+          >
+            <SelectTrigger className='h-[28px] w-[132px] px-2 text-xs' aria-label={t('运行设备筛选')}>
+              <SelectValue>{deviceFilterLabel(device, remoteServerName)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='all'>{t('全部设备')}</SelectItem>
+              <SelectItem value='client'>{t('当前电脑')}</SelectItem>
+              <SelectItem value='server'>
+                {remoteServerName ? t('远程 · {name}', { name: remoteServerName }) : t('远程服务器')}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
     </div>
   )
 })
@@ -153,37 +190,118 @@ export const PluginProvidersFilterBar = React.memo(function PluginProvidersFilte
   )
 })
 
-export const PluginStatusFilterBar = React.memo(function PluginStatusFilterBar({
+export type CategorySourceCounts = {
+  total: number
+  official: number
+  community: number
+  custom: number
+  local: number
+}
+
+/**
+ * 定时任务 / 用量采集统一筛选条（与提供商完全同构）：
+ * - 左：来源分段（全部来源 | 官方 | 社区 [+ 自定义源 / 本地]），始终展示社区入口
+ * - 右：可选设备切换（仅远端模式的用量采集显示）+ 安装状态下拉
+ */
+export const PluginCategoryFilterBar = React.memo(function PluginCategoryFilterBar({
   ariaLabel,
+  source,
+  sourceCounts,
+  showCustomSources = false,
   status,
-  totalCount,
-  installedCount,
-  storeUninstalledCount,
-  updatableCount,
+  remoteMode = false,
+  remoteServerName = '',
+  collectorScope,
+  clientInstalledCount = 0,
+  clientTotalCount = 0,
+  serverInstalledCount = 0,
+  serverTotalCount = 0,
+  onSourceChange,
   onStatusChange,
+  onCollectorScopeChange,
+  onManageCustomSources,
 }: {
   ariaLabel: string
+  source: PluginSourceBucket
+  sourceCounts: CategorySourceCounts
+  showCustomSources?: boolean
   status: PluginStatusFilter
-  totalCount: number
-  installedCount: number
-  storeUninstalledCount: number
-  updatableCount: number
+  remoteMode?: boolean
+  remoteServerName?: string
+  collectorScope?: CollectorScope
+  clientInstalledCount?: number
+  clientTotalCount?: number
+  serverInstalledCount?: number
+  serverTotalCount?: number
+  onSourceChange: (next: PluginSourceBucket) => void
   onStatusChange: (next: PluginStatusFilter) => void
+  onCollectorScopeChange?: (next: CollectorScope) => void
+  onManageCustomSources?: () => void
 }) {
+  const sourceOptions: Array<{ value: PluginSourceBucket; label: string; count: number }> = [
+    { value: 'all', label: t('全部来源'), count: sourceCounts.total },
+    { value: 'official', label: t('官方'), count: sourceCounts.official },
+    { value: 'community', label: t('社区'), count: sourceCounts.community },
+    ...(showCustomSources || sourceCounts.custom > 0
+      ? [{ value: 'custom' as const, label: t('自定义源'), count: sourceCounts.custom }]
+      : []),
+    ...(sourceCounts.local > 0
+      ? [{ value: 'local' as const, label: t('本地'), count: sourceCounts.local }]
+      : []),
+  ]
+  const serverLabel = remoteServerName || t('远程服务器')
+
   return (
     <div className='plugins-filter-bar'>
-      <SegmentedControl<PluginStatusFilter>
+      <SegmentedControl<PluginSourceBucket>
         aria-label={ariaLabel}
         className='max-w-full flex-wrap'
-        value={status}
-        onValueChange={onStatusChange}
-        options={[
-          { value: 'all', label: t('全部'), count: totalCount },
-          { value: 'installed', label: t('已安装'), count: installedCount },
-          { value: 'missing', label: t('未安装'), count: storeUninstalledCount },
-          { value: 'updatable', label: t('可更新'), count: updatableCount },
-        ]}
+        value={source}
+        onValueChange={onSourceChange}
+        options={sourceOptions}
       />
+
+      {source === 'custom' && onManageCustomSources ? (
+        <Button variant='outline' size='xs' onClick={onManageCustomSources}>
+          {t('管理自定义源')}
+        </Button>
+      ) : null}
+
+      <div className='ml-auto flex flex-wrap items-center gap-2'>
+        {remoteMode && collectorScope && onCollectorScopeChange ? (
+          <Select
+            value={collectorScope}
+            onValueChange={next => { if (next) onCollectorScopeChange(next as CollectorScope) }}
+          >
+            <SelectTrigger className='h-[28px] w-[132px] px-2 text-xs' aria-label={t('运行设备筛选')}>
+              <SelectValue>{deviceFilterLabel(collectorScope, remoteServerName)}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='client'>
+                {`${t('当前电脑')} (${clientInstalledCount}/${clientTotalCount})`}
+              </SelectItem>
+              <SelectItem value='server'>
+                {`${remoteServerName ? t('远程 · {name}', { name: remoteServerName }) : t('远程服务器')} (${serverInstalledCount}/${serverTotalCount})`}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        ) : null}
+
+        <Select
+          value={status}
+          onValueChange={next => { if (next) onStatusChange(next as PluginStatusFilter) }}
+        >
+          <SelectTrigger className='h-[28px] w-[104px] px-2 text-xs' aria-label={t('安装状态')}>
+            <SelectValue>{installStatusLabel(status)}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='all'>{t('全部状态')}</SelectItem>
+            <SelectItem value='installed'>{t('已安装')}</SelectItem>
+            <SelectItem value='missing'>{t('未安装')}</SelectItem>
+            <SelectItem value='updatable'>{t('可更新')}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
     </div>
   )
 })

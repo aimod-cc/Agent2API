@@ -20,22 +20,28 @@ Local usage collectors read logs and databases belonging to local AI clients, so
 
 ```json
 {
-  "id": "agent2api-collector-mytool",
+  "id": "mytool-collector",
   "name": "MyTool",
   "description": "Offline read-only collector for local MyTool logs and token usage.",
   "version": "0.1.0",
   "protocol": 1,
   "category": "local_collector",
-  "license": "AGPL-3.0-only",
+  "collector": {
+    "id": "mytool",
+    "name": "MyTool",
+    "defaultEnabled": true,
+    "pathHint": "e.g. ~/.mytool",
+    "pathNote": "Supports MyTool root directory or sessions subdirectory"
+  },
   "entry": {
     "wasm32-unknown-unknown": "mytool.wasm"
   },
   "icons": "assets",
-  "homepage": "https://github.com/owner/repo"
+  "homepage": "https://github.com/owner/mytool-collector"
 }
 ```
 
-- `category` **must** be `"local_collector"` and `protocol` **must** be `1`.
+- `category` **must** be `"local_collector"`, `protocol` **must** be `1`, and `collector.id` / `collector.name` are **required** (lowercase slug `a-z`, `0-9`, `-`). Third-party packages should not reuse official `agent2api-collector-*` IDs.
 
 ### `wasm.json`
 
@@ -219,7 +225,7 @@ export_collector!(handle);
 
 Compile with `cargo build --release --target wasm32-unknown-unknown`, place `pack.json`, `wasm.json`, `mytool.wasm`, and `assets/` at ZIP root as `{id}-{version}-wasm32-unknown-unknown.zip`, and test via Agent2API **Plugins → More actions → Install from file** (or `node scripts/build.mjs <slug>` inside `Agent2LocalCollectors`).
 
-For third-party distribution: keep `pack.json` (`"category": "local_collector"`, `protocol: 1`) and `wasm.json` (`abi: 1`, zero `origins`, only read-only caps, non-empty `allowed_roots`) at the repository root, release `{id}-{version}-wasm32-unknown-unknown.zip` (≤ 16 MiB, ≤ 128 entries), and either add GitHub topic **`agent2api-plugin`**, share `owner/repo` for GitHub direct install, or list the entry in a `schemaVersion: 2` custom plugin source catalog.
+For third-party distribution: keep `pack.json` (`"category": "local_collector"`, `protocol: 1`, required `collector: { id, name }`) and `wasm.json` (`abi: 1`, zero `origins`, only read-only caps, non-empty `allowed_roots`) at the repository root, release `{id}-{version}-wasm32-unknown-unknown.zip` (≤ 16 MiB, ≤ 128 entries), and either add GitHub topic **`agent2api-plugin`**, share `owner/repo` for GitHub direct install, or list the entry in a `schemaVersion: 2` custom plugin source catalog.
 
 ## 5. Protocol Changelog
 
