@@ -9,6 +9,7 @@ import {
   mergeProviderRules,
   ruleLabel,
   saveRoutingErrors,
+  upsertErrorOverride,
   type ErrorPolicyView,
   type ErrorRule,
   type ErrorSettings,
@@ -163,9 +164,8 @@ export function RoutingErrorsPanel({ refreshNonce }: { refreshNonce: number }) {
       })
       return
     }
-    const exists = draft.overrides.some(r => r.id === nextRule.id)
     patchDraft({
-      overrides: exists ? draft.overrides.map(r => (r.id === nextRule.id ? nextRule : r)) : [...draft.overrides, nextRule],
+      overrides: upsertErrorOverride(draft.overrides, nextRule, editor.pluginDefault),
     })
   }
 

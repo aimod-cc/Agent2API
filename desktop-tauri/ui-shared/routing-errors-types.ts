@@ -63,24 +63,42 @@ export function toErrorRule(rule: ErrorRule): ErrorRule {
 export function matchesPluginRuleOverride(rule: ErrorRule, pluginRule: PluginErrorRule): boolean {
   return rule.id === pluginRule.id || (rule.provider === pluginRule.provider && rule.id === pluginRule.pluginRuleId)
 }
+/**
+ * 新增或更新提供商/自定义覆盖规则：
+ * - 编辑已有规则：原地更新，保留原有优先级顺序；
+ * - 新增自定义规则：默认插入最前（最高优先级，并在列表中排在最前）；
+ * - 首次修改插件默认规则：追加在自定义规则之后，避免盖过用户自定义规则。
+ */
+export function upsertErrorOverride(
+  overrides: ErrorRule[],
+  rule: ErrorRule,
+  pluginDefault?: PluginErrorRule,
+): ErrorRule[] {
+  const matches = (item: ErrorRule) => (pluginDefault ? matchesPluginRuleOverride(item, pluginDefault) : item.id === rule.id)
+  if (overrides.some(matches)) return overrides.map(item => (matches(item) ? rule : item))
+  return pluginDefault ? [...overrides, rule] : [rule, ...overrides]
+}
 /** 合并用户自定义覆盖规则与插件默认规则，避免同一插件规则在界面上重复计数。 */
 export function mergeProviderRules(settings: ErrorSettings, providerRules: PluginErrorRule[] = []): ProviderRuleEntry[] {
   const consumed = new Set<number>()
-  const pluginEntries: ProviderRuleEntry[] = []
+  const overriddenPluginEntries: ProviderRuleEntry[] = []
+  const defaultPluginEntries: ProviderRuleEntry[] = []
   for (const pluginRule of providerRules) {
     const overrideIndex = settings.overrides.findIndex(
       (item, index) => !consumed.has(index) && matchesPluginRuleOverride(item, pluginRule),
     )
     if (overrideIndex >= 0) consumed.add(overrideIndex)
     const overrideRule = overrideIndex >= 0 ? settings.overrides[overrideIndex] : undefined
-    pluginEntries.push({
+    const entry: ProviderRuleEntry = {
       id: pluginRule.id,
       rule: toErrorRule(overrideRule ?? pluginRule),
       custom: false,
       pluginDefault: pluginRule,
       overridden: Boolean(overrideRule),
       overrideIndex,
-    })
+    }
+    if (overrideRule) overriddenPluginEntries.push(entry)
+    else defaultPluginEntries.push(entry)
   }
   const customEntries: ProviderRuleEntry[] = []
   settings.overrides.forEach((overrideRule, overrideIndex) => {
@@ -94,7 +112,31 @@ export function mergeProviderRules(settings: ErrorSettings, providerRules: Plugi
       })
     }
   })
-  return [...customEntries, ...pluginEntries]
+  return [...customEntries, ...overriddenPluginEntries, ...defaultPluginEntries]
+}
+/** 排列提供商处理规则分组：含自定义规则的分组排最前，其次是已修改过的插件分组，最后是未修改的默认分组。 */
+export function orderProviderGroupIds(
+  providers: readonly { id: string }[],
+  mergedEntries: readonly ProviderRuleEntry[],
+): string[] {
+  const seen = new Set<string>()
+  const ordered: string[] = []
+  const present = new Set(mergedEntries.map(item => item.rule.provider || '*'))
+  const overriddenProviders = new Set(
+    mergedEntries.filter(item => item.overridden).map(item => item.rule.provider || '*'),
+  )
+  const push = (id: string) => {
+    if (id && present.has(id) && !seen.has(id)) {
+      seen.add(id)
+      ordered.push(id)
+    }
+  }
+  for (const item of mergedEntries) if (item.custom) push(item.rule.provider || '*')
+  for (const item of providers) if (overriddenProviders.has(item.id)) push(item.id)
+  for (const id of overriddenProviders) push(id)
+  for (const item of providers) push(item.id)
+  for (const item of mergedEntries) push(item.rule.provider || '*')
+  return ordered
 }
 export function duration(seconds: number, t: ErrorTranslate): string {
   if (!seconds) return t('不冷却')

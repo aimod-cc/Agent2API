@@ -24,6 +24,7 @@ export {
   ruleLabel,
   scopeLabels,
   toErrorRule,
+  upsertErrorOverride,
 } from '../../../ui-shared/routing-errors-types'
 
 export type {

@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Badge, Button, Card, CardAction, CardContent, CardHeader, Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ui'
 import { ErrorIcon } from './routing-errors-controls'
 import { SearchableSelect } from './searchable-select'
-import { actionLabels, cooldownSummary, kindLabels, matchesPluginRuleOverride, mergeProviderRules, type ErrorRule, type ErrorSettings, type ErrorTranslate, type PluginErrorRule, type ProviderRuleEntry } from './routing-errors-types'
+import { actionLabels, cooldownSummary, kindLabels, matchesPluginRuleOverride, mergeProviderRules, orderProviderGroupIds, type ErrorRule, type ErrorSettings, type ErrorTranslate, type PluginErrorRule, type ProviderRuleEntry } from './routing-errors-types'
 
 function ruleSummary(rule: ErrorRule, settings: ErrorSettings, t: ErrorTranslate): string {
   const parts = [rule.statuses.join(', ') || kindLabels(t)[rule.kind]]
@@ -17,6 +17,7 @@ export function ErrorProviderExceptions({
   settings,
   providers,
   providerRules,
+  revealGroup,
   t,
   onChange,
   onAdd,
@@ -25,6 +26,7 @@ export function ErrorProviderExceptions({
   settings: ErrorSettings
   providers: { id: string; label: string }[]
   providerRules: PluginErrorRule[]
+  revealGroup?: { id: string; seq: number } | null
   t: ErrorTranslate
   onChange(settings: ErrorSettings): void
   onAdd(defaultProvider: string): void
@@ -32,6 +34,12 @@ export function ErrorProviderExceptions({
 }) {
   const [filter, setFilter] = React.useState('__all__')
   const [openGroups, setOpenGroups] = React.useState<Record<string, boolean>>({})
+
+  React.useEffect(() => {
+    if (!revealGroup?.id) return
+    setOpenGroups(current => ({ ...current, [revealGroup.id]: true }))
+    setFilter(current => (current !== '__all__' && current !== revealGroup.id ? '__all__' : current))
+  }, [revealGroup])
 
   const providerLabel = React.useCallback((id: string) => {
     if (id === '*') return t('通用规则')
@@ -43,15 +51,10 @@ export function ErrorProviderExceptions({
     [settings, providerRules],
   )
 
-  const groupIds = React.useMemo(() => {
-    const seen = new Set<string>()
-    const ordered: string[] = []
-    const present = new Set(mergedEntries.map(item => item.rule.provider || '*'))
-    const push = (id: string) => { if (id && present.has(id) && !seen.has(id)) { seen.add(id); ordered.push(id) } }
-    for (const item of providers) push(item.id)
-    for (const item of mergedEntries) push(item.rule.provider || '*')
-    return ordered
-  }, [providers, mergedEntries])
+  const groupIds = React.useMemo(
+    () => orderProviderGroupIds(providers, mergedEntries),
+    [providers, mergedEntries],
+  )
 
   const filterOptions = React.useMemo(() => [
     { value: '__all__', label: t('全部提供商') },
@@ -102,6 +105,7 @@ export function ErrorProviderExceptions({
       {groups.length ? <div className='re-exception-groups'>
         {groups.map(group => {
           const open = effectiveFilter !== '__all__' ? true : Boolean(openGroups[group.id])
+          const customEntries = group.entries.filter(item => item.custom)
           return <Collapsible
             key={group.id}
             className='re-exception-group'
@@ -117,7 +121,10 @@ export function ErrorProviderExceptions({
               </span>
             </CollapsibleTrigger>
             <CollapsibleContent className='re-exception-group-list'>
-              {group.entries.map(entry => <div className='re-exception' key={entry.id}>
+              {group.entries.map(entry => {
+                const customPos = entry.custom ? customEntries.findIndex(item => item.id === entry.id) : -1
+                const prevCustom = customPos > 0 ? customEntries[customPos - 1] : undefined
+                return <div className='re-exception' key={entry.id}>
                 <div>
                   <div className='re-exception-title'>
                     <strong>{entry.rule.name}</strong>
@@ -133,12 +140,14 @@ export function ErrorProviderExceptions({
                 {entry.custom ? <Button
                   variant='ghost'
                   size='sm'
-                  disabled={entry.overrideIndex <= 0}
+                  disabled={!prevCustom}
                   aria-label={t('提高规则优先级')}
                   onClick={() => {
+                    if (!prevCustom) return
                     const overrides = [...settings.overrides]
                     const idx = entry.overrideIndex
-                    ;[overrides[idx - 1], overrides[idx]] = [overrides[idx], overrides[idx - 1]]
+                    const prevIdx = prevCustom.overrideIndex
+                    ;[overrides[prevIdx], overrides[idx]] = [overrides[idx], overrides[prevIdx]]
                     onChange({ ...settings, overrides })
                   }}
                 >↑</Button> : null}
@@ -157,7 +166,8 @@ export function ErrorProviderExceptions({
                   aria-label={t('移除规则{name}', { name: entry.rule.name })}
                   onClick={() => onChange({ ...settings, overrides: settings.overrides.filter(item => item.id !== entry.id) })}
                 ><ErrorIcon name='close' size={12} /></Button> : null}
-              </div>)}
+              </div>
+              })}
             </CollapsibleContent>
           </Collapsible>
         })}

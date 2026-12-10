@@ -3,7 +3,7 @@ import { Badge, Button, Card, CardFooter, Dialog, DialogBody, DialogContent, Dia
 import { newId } from './ids'
 import { ErrorChoice, ErrorIcon, ErrorNumber, ErrorText, ErrorToggle } from './routing-errors-controls'
 import { ErrorProviderExceptions } from './routing-errors-exceptions'
-import { actionLabels, cooldownSummary, kindLabels, ruleLabel, scopeLabels, toErrorRule, type CooldownMode, type CooldownScope, type ErrorAction, type ErrorKind, type ErrorRule, type ErrorSettings, type ErrorTranslate, type PluginErrorRule } from './routing-errors-types'
+import { actionLabels, cooldownSummary, kindLabels, ruleLabel, scopeLabels, toErrorRule, upsertErrorOverride, type CooldownMode, type CooldownScope, type ErrorAction, type ErrorKind, type ErrorRule, type ErrorSettings, type ErrorTranslate, type PluginErrorRule } from './routing-errors-types'
 
 export function ErrorRuleEditor({ rule, providers, t, exception, pluginDefault, onClose, onSave }: {
   rule: ErrorRule; providers: { id: string; label: string }[]; t: ErrorTranslate; exception: boolean; pluginDefault?: PluginErrorRule; onClose(): void; onSave(rule: ErrorRule): void
@@ -83,10 +83,18 @@ export function ErrorRules({ settings, providers, providerRules = [], scope = 'g
   settings: ErrorSettings; providers: { id: string; label: string }[]; providerRules?: PluginErrorRule[]; scope?: 'global' | 'provider'; t: ErrorTranslate; onChange(settings: ErrorSettings): void; onPreview(kind: ErrorKind): void
 }) {
   const [editor, setEditor] = React.useState<{ rule: ErrorRule; exception: boolean; pluginDefault?: PluginErrorRule } | null>(null)
-  const apply = (rule: ErrorRule, exception: boolean) => {
-    const key = exception ? 'overrides' : 'rules'
-    const list = settings[key]
-    onChange({ ...settings, [key]: list.some(item => item.id === rule.id) ? list.map(item => item.id === rule.id ? rule : item) : [...list, rule] })
+  const [revealGroup, setRevealGroup] = React.useState<{ id: string; seq: number } | null>(null)
+  const apply = (rule: ErrorRule, exception: boolean, pluginDefault?: PluginErrorRule) => {
+    if (!exception) {
+      const list = settings.rules
+      onChange({ ...settings, rules: list.some(item => item.id === rule.id) ? list.map(item => item.id === rule.id ? rule : item) : [...list, rule] })
+      return
+    }
+    const isNewCustom = !pluginDefault && !settings.overrides.some(item => item.id === rule.id)
+    onChange({ ...settings, overrides: upsertErrorOverride(settings.overrides, rule, pluginDefault) })
+    if (isNewCustom) {
+      setRevealGroup(prev => ({ id: rule.provider || '*', seq: (prev?.seq ?? 0) + 1 }))
+    }
   }
   const add = (defaultProvider: string) => {
     const source = settings.rules.find(rule => rule.kind === 'unsupported') || settings.rules[0]
@@ -104,11 +112,12 @@ export function ErrorRules({ settings, providers, providerRules = [], scope = 'g
       settings={settings}
       providers={providers}
       providerRules={providerRules}
+      revealGroup={revealGroup}
       t={t}
       onChange={onChange}
       onAdd={add}
       onEdit={(rule, pluginDefault) => setEditor({ rule, exception: true, pluginDefault })}
     />}
-    {editor ? <ErrorRuleEditor key={editor.rule.id} rule={editor.rule} providers={providers} t={t} exception={editor.exception} pluginDefault={editor.pluginDefault} onClose={() => setEditor(null)} onSave={rule => apply(rule, editor.exception)} /> : null}
+    {editor ? <ErrorRuleEditor key={editor.rule.id} rule={editor.rule} providers={providers} t={t} exception={editor.exception} pluginDefault={editor.pluginDefault} onClose={() => setEditor(null)} onSave={rule => apply(rule, editor.exception, editor.pluginDefault)} /> : null}
   </>
 }
