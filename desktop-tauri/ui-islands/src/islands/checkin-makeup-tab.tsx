@@ -5,7 +5,7 @@ import { saveScheduleEntry, store } from './checkin-store'
 import type { CheckinCenter, ScheduleEntry } from './checkin-types'
 import {
   activityRetryEnabled, checkinRangeText, goCheckinTab, groupScheduleRows, makeupScheduleRows, scheduleName,
-  scheduleOptions, schedulePayload, scheduleRows, type ScheduleOption, type ScheduleTimeGroup,
+  scheduleOptions, schedulePayload, scheduleRows, scheduleTargetLabel, type ScheduleOption, type ScheduleTimeGroup,
 } from './checkin-schedule-model'
 import { CheckinMakeupEditor, type MakeupEditorKind } from './checkin-makeup-editor'
 import { CheckinScheduleHeading, CheckinScheduleMaster } from './checkin-schedule-common'
@@ -24,18 +24,18 @@ function MakeupGroup({ group, entry, options, paused }: {
     <div className='ck-schedule-group-head'><strong className='font-mono tabular-nums'>{group.time}</strong>
       <Badge variant='outline' shape='tag'>{paused ? t('已暂停') : t('补签检查')}</Badge>
     </div>
-    <div className='ck-schedule-group-meta'><span>{t('{n} 个平台', { n: group.rows.length })}</span>
+    <div className='ck-schedule-group-meta'><span>{t('{n} 项', { n: group.rows.length })}</span>
       <span>{t('每天补查一次')}</span>
     </div>
-    <div className='ck-makeup-group-providers'>{group.rows.slice(0, 3).map(row => t(row.label)).join('、')}
+    <div className='ck-makeup-group-providers'>{group.rows.slice(0, 3).map(row => scheduleTargetLabel(row)).join('、')}
       {group.rows.length > 3 ? ` · +${group.rows.length - 3}` : ''}
     </div>
     <div className='ck-schedule-group-foot'><span>{t('对应主签到：{times}', { times: mainTimes.join(' / ') })}</span>
-      <CollapsibleTrigger render={<Button variant='link' size='xs' />}>{open ? t('收起平台') : t('查看平台')}</CollapsibleTrigger>
+      <CollapsibleTrigger render={<Button variant='link' size='xs' />}>{open ? t('收起项目') : t('查看项目')}</CollapsibleTrigger>
     </div>
     <CollapsibleContent className='ck-schedule-group-details'>
       {group.rows.map(row => <div className='ck-schedule-group-detail' key={row.id}>
-        <span>{t(row.label)}</span><small className='font-mono tabular-nums'>{row.time}</small>
+        <span>{scheduleTargetLabel(row)}</span><small className='font-mono tabular-nums'>{row.time}</small>
       </div>)}
     </CollapsibleContent>
   </Collapsible>

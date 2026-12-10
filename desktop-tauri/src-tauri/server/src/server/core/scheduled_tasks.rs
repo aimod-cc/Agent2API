@@ -252,6 +252,9 @@ pub fn list() -> Value {
 }
 
 pub fn task_by_id(id: &str) -> Value {
+    if id == crate::server::core::account_warmup::TASK_ID {
+        return crate::server::core::account_warmup::task_card();
+    }
     find(id)
         .map(|task| {
             let state = if task.runner == Runner::Backend {
@@ -270,6 +273,9 @@ pub fn tasks_by_ids(ids: &[&str]) -> Vec<Value> {
 }
 
 fn task_from_states(id: &str, states: &Result<HashMap<String, TaskState>, String>) -> Value {
+    if id == crate::server::core::account_warmup::TASK_ID {
+        return crate::server::core::account_warmup::task_card();
+    }
     find(id).map(|task| {
         let state = match states {
             Ok(states) if task.runner == Runner::Backend => {
@@ -292,6 +298,15 @@ pub fn configure_extended(
     check_mode: Option<&str>,
     auto_update: Option<bool>,
 ) -> Result<Value, String> {
+    if id == crate::server::core::account_warmup::TASK_ID {
+        let Some(enabled) = patch.enabled else {
+            return Err("没有需要更新的字段".to_string());
+        };
+        let _ = crate::server::core::account_warmup::set_enabled(enabled)?;
+        let mut result = crate::server::core::account_warmup::task_card();
+        result["saved"] = json!(true);
+        return Ok(result);
+    }
     let task = find(id).ok_or_else(|| format!("未知的定时任务: {id}"))?;
     if id == TASK_PLUGIN_CATALOG {
         if patch.enabled.is_none() && patch.interval.is_none() && check_mode.is_none() && auto_update.is_none() {

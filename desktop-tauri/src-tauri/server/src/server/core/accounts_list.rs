@@ -111,10 +111,7 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
         increment(&mut groups[group_index], if enabled { "enabled" } else { "disabled" });
         if enabled && is_limited { increment(&mut groups[group_index], "limited"); }
         let feature = &features[provider];
-        let expiry = expires_at(account, feature);
-        let expired = expiry > 0 && expiry <= now;
-        let soon = expiry > now && expiry <= now + 7 * 86_400_000;
-        let long_lived = feature["long_lived"] == true;
+        let (expired, soon, long_lived) = expiry_flags(account, feature, now);
         let usage_state = usage_state(account, usage.get(routing::account_id(account).unwrap_or("")));
         let search = matches_query(account, &keyword, feature, query.mobile);
         if query.mobile && search {
@@ -184,7 +181,7 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
         display.into_iter().skip(offset).take(size).collect()
     };
     let antigravity_local_active = if !query.mobile
-        && crate::server::core::update::desktop_shell()
+        && plugin_host::wasm::desktop_launch::host_supported().is_ok()
         && page_accounts
             .iter()
             .any(|account| routing::provider_of(account) == "antigravity")
@@ -256,6 +253,15 @@ pub(crate) fn limited_with_cooldown(
             group.enabled && group.action == limiter::types::Action::Skip
                 && limiter::evaluate::state(account, group, sources, counters, now).hit
         })
+}
+
+pub(crate) fn expiry_flags(account: &Value, feature: &Value, now: i64) -> (bool, bool, bool) {
+    let expiry = expires_at(account, feature);
+    let needs_relogin = account["needsRelogin"] == true;
+    let expired = expiry > 0 && expiry <= now;
+    let soon = !needs_relogin && expiry > now && expiry <= now + 7 * 86_400_000;
+    let long_lived = feature["long_lived"] == true && !needs_relogin;
+    (expired, soon, long_lived)
 }
 
 fn expires_at(account: &Value, feature: &Value) -> i64 {

@@ -3,9 +3,18 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const MAX_ACP_USER_TEXT_BYTES: usize = 180_000;
+const MAX_ACP_USER_TEXT_BYTES: usize = 112 * 1024;
+const MAX_ACP_SEED_CHUNK_BYTES: usize = 108 * 1024;
+const MAX_ACP_TOTAL_REPLAY_BYTES: usize = 512 * 1024;
+const MAX_SEED_CHUNKS: usize = 4;
 const IMAGE_BUDGET_BYTES: usize = 1024;
 const MAX_INLINE_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub(super) struct ReplayPlan {
+    pub seed_chunks: Vec<Vec<Value>>,
+    pub final_prompt: Vec<Value>,
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct PreparedRequest {
@@ -128,51 +137,75 @@ pub(super) fn extract_plain_text(content: &Value) -> String {
     }
 }
 
-/// 将单条最新用户消息转为 ACP `prompt` 内容块（文本 + 内联 base64 图片）。
+/// 将单条最新用户消息转为 ACP `prompt` 计划（支持超 112 KiB 粘贴文本在 agy 1.5.17+ 分段送入）。
 pub(super) fn build_delta_user_prompt(
     msg: &Value,
     supports_images: bool,
-) -> Result<Vec<Value>, String> {
+    allow_seed_chunks: bool,
+    extra_commands: &[String],
+) -> Result<ReplayPlan, String> {
     let mut parts = Vec::new();
     let mut text_bytes = 0usize;
     append_message_parts(msg, supports_images, &mut parts, &mut text_bytes)?;
     if parts.is_empty() {
         parts.push(json!({ "type": "text", "text": "" }));
     }
-    if text_bytes > MAX_ACP_USER_TEXT_BYTES {
-        return Err("单轮输入文本超出官方 Antigravity CLI 上限（约 180 KB），请精简或压缩上下文后重试".into());
+    super::cloak::sanitize_prompt_parts(&mut parts, extra_commands);
+    let actual_bytes = prompt_text_bytes(&parts);
+    if actual_bytes <= MAX_ACP_USER_TEXT_BYTES {
+        return Ok(ReplayPlan {
+            seed_chunks: Vec::new(),
+            final_prompt: parts,
+        });
     }
-    Ok(parts)
+    if allow_seed_chunks && actual_bytes <= MAX_ACP_TOTAL_REPLAY_BYTES {
+        return split_oversized_parts(parts);
+    }
+    Err("单轮输入文本超出官方 Antigravity CLI 单次上限（约 112 KiB），请精简或升级 agy 后重试".into())
 }
 
-/// 将完整历史（含可选 `<external_system_instructions>` 与 `<tool_record>`）格式化为首次/重放 ACP `prompt`。
+/// 将完整历史（含改写后的 `<external_system_instructions>` 与 `<tool_record>`）格式化为 ACP 发送计划。
+/// 当总长度超过单条 112 KiB 安全上限且 `agy >= 1.5.17` 时，自动拆分为多段先导历史 + 最终提示词，避开 128 KiB 截断。
 pub(super) fn build_replay_prompt(
     prep: &PreparedRequest,
     include_instructions_inline: bool,
     supports_images: bool,
-) -> Result<Vec<Value>, String> {
-    let mut parts: Vec<Value> = Vec::new();
+    allow_seed_chunks: bool,
+    extra_commands: &[String],
+) -> Result<ReplayPlan, String> {
     let mut header = String::new();
     if include_instructions_inline && !prep.instructions.trim().is_empty() {
-        header.push_str("<external_system_instructions>\n");
-        header.push_str(prep.instructions.trim());
-        header.push_str("\n</external_system_instructions>\n\n");
+        let safe_sys = super::cloak::outgoing_system(prep.instructions.trim());
+        if !safe_sys.trim().is_empty() {
+            header.push_str("<external_system_instructions>\n");
+            header.push_str(safe_sys.trim());
+            header.push_str("\n</external_system_instructions>\n\n");
+        }
     }
 
     // 单轮纯 user 消息直接走精简形态，不包额外历史壳。
     if prep.messages.len() == 1 && prep.messages[0]["role"].as_str() == Some("user") {
+        let mut parts: Vec<Value> = Vec::new();
         let mut text_bytes = header.len();
         if !header.is_empty() {
             parts.push(json!({ "type": "text", "text": header }));
         }
         append_message_parts(&prep.messages[0], supports_images, &mut parts, &mut text_bytes)?;
-        if text_bytes > MAX_ACP_USER_TEXT_BYTES {
-            return Err("输入文本超出官方 Antigravity CLI 单次上限（约 180 KB），请缩短输入后重试".into());
-        }
         if parts.is_empty() {
             parts.push(json!({ "type": "text", "text": "" }));
         }
-        return Ok(parts);
+        super::cloak::sanitize_prompt_parts(&mut parts, extra_commands);
+        let actual_bytes = prompt_text_bytes(&parts);
+        if actual_bytes <= MAX_ACP_USER_TEXT_BYTES {
+            return Ok(ReplayPlan {
+                seed_chunks: Vec::new(),
+                final_prompt: parts,
+            });
+        }
+        if allow_seed_chunks && actual_bytes <= MAX_ACP_TOTAL_REPLAY_BYTES {
+            return split_oversized_parts(parts);
+        }
+        return Err("输入文本超出官方 Antigravity CLI 单次上限（约 112 KiB），请缩短输入后重试".into());
     }
 
     // 多轮历史重放：渲染前 N-1 条为结构化历史段 + 最后一条为当前输入；超预算时自动从最早历史裁剪。
@@ -184,15 +217,22 @@ pub(super) fn build_replay_prompt(
         append_message_parts(last_msg, supports_images, &mut tail_parts, &mut tail_bytes)?;
     } else {
         let rendered = render_history_item(last_msg, false);
-        tail_bytes += rendered.len();
         tail_parts.push(json!({ "type": "text", "text": rendered }));
     }
+    let _ = tail_bytes;
+    super::cloak::sanitize_prompt_parts(&mut tail_parts, extra_commands);
+    tail_bytes = prompt_text_bytes(&tail_parts);
 
+    let total_budget = if allow_seed_chunks {
+        MAX_ACP_TOTAL_REPLAY_BYTES
+    } else {
+        MAX_ACP_USER_TEXT_BYTES
+    };
     let overhead = header.len() + tail_bytes + 512;
-    if overhead > MAX_ACP_USER_TEXT_BYTES {
-        return Err("当前输入或系统指令超出官方 Antigravity CLI 单次上限（约 180 KB），请精简后重试".into());
+    if overhead > total_budget {
+        return Err("当前输入或系统指令超出官方 Antigravity CLI 上限，请精简后重试".into());
     }
-    let history_budget = MAX_ACP_USER_TEXT_BYTES - overhead;
+    let history_budget = total_budget - overhead;
 
     let mut rendered_history: Vec<String> = prep.messages[..last_idx]
         .iter()
@@ -200,7 +240,6 @@ pub(super) fn build_replay_prompt(
         .collect();
     let total_hist: usize = rendered_history.iter().map(|s| s.len() + 2).sum();
     if total_hist > history_budget {
-        // 先改用紧凑工具记录再尝试
         rendered_history = prep.messages[..last_idx]
             .iter()
             .map(|m| render_history_item(m, true))
@@ -232,14 +271,120 @@ pub(super) fn build_replay_prompt(
         prefix.push_str(&kept_rev.join("\n\n"));
         prefix.push_str("\n</conversation_history>\n\n");
     }
+
+    let mut combined_parts = Vec::new();
     if !prefix.is_empty() {
-        parts.push(json!({ "type": "text", "text": prefix }));
+        combined_parts.push(json!({ "type": "text", "text": prefix }));
     }
-    parts.extend(tail_parts);
-    if parts.is_empty() {
-        parts.push(json!({ "type": "text", "text": "" }));
+    combined_parts.extend(tail_parts);
+    if combined_parts.is_empty() {
+        combined_parts.push(json!({ "type": "text", "text": "" }));
     }
-    Ok(parts)
+    super::cloak::sanitize_prompt_parts(&mut combined_parts, extra_commands);
+
+    if prompt_text_bytes(&combined_parts) <= MAX_ACP_USER_TEXT_BYTES {
+        return Ok(ReplayPlan {
+            seed_chunks: Vec::new(),
+            final_prompt: combined_parts,
+        });
+    }
+    if allow_seed_chunks {
+        return split_oversized_parts(combined_parts);
+    }
+    Err("对话历史超出官方 Antigravity CLI 单次上限（约 112 KiB），请精简上下文后重试".into())
+}
+
+fn prompt_text_bytes(parts: &[Value]) -> usize {
+    parts
+        .iter()
+        .map(|part| {
+            if part["type"].as_str() == Some("text") {
+                part["text"].as_str().map_or(0, str::len)
+            } else {
+                IMAGE_BUDGET_BYTES
+            }
+        })
+        .sum()
+}
+
+fn split_oversized_parts(parts: Vec<Value>) -> Result<ReplayPlan, String> {
+    let mut texts = Vec::new();
+    let mut non_texts = Vec::new();
+    for part in parts {
+        if part["type"].as_str() == Some("text") {
+            if let Some(t) = part["text"].as_str().filter(|s| !s.is_empty()) {
+                texts.push(t.to_string());
+            }
+        } else {
+            non_texts.push(part);
+        }
+    }
+    let full_text = texts.join("\n");
+    let non_text_budget = non_texts.len().saturating_mul(IMAGE_BUDGET_BYTES);
+    let final_text_limit = MAX_ACP_USER_TEXT_BYTES.saturating_sub(non_text_budget + 256);
+    if final_text_limit < 4096 {
+        return Err("单轮携带的非文本附件过多，超出 CLI 限制".into());
+    }
+
+    let mut slices = split_text_chunks(&full_text, MAX_ACP_SEED_CHUNK_BYTES);
+    // 确保最后一段不超过 final_text_limit
+    if let Some(last) = slices.last() {
+        if last.len() > final_text_limit {
+            let last_owned = slices.pop().expect("non-empty");
+            slices.extend(split_text_chunks(&last_owned, final_text_limit));
+        }
+    }
+    if slices.len() > MAX_SEED_CHUNKS + 1 {
+        let drop_count = slices.len() - (MAX_SEED_CHUNKS + 1);
+        slices.drain(..drop_count);
+    }
+    let final_text = slices.pop().unwrap_or_default();
+    let seed_chunks: Vec<Vec<Value>> = slices
+        .into_iter()
+        .map(|chunk| vec![json!({ "type": "text", "text": chunk })])
+        .collect();
+    let mut final_prompt = Vec::new();
+    if !final_text.is_empty() || non_texts.is_empty() {
+        final_prompt.push(json!({ "type": "text", "text": final_text }));
+    }
+    final_prompt.extend(non_texts);
+    Ok(ReplayPlan {
+        seed_chunks,
+        final_prompt,
+    })
+}
+
+fn split_text_chunks(text: &str, max_bytes: usize) -> Vec<String> {
+    if text.len() <= max_bytes {
+        return vec![text.to_string()];
+    }
+    let mut out = Vec::new();
+    let mut rest = text;
+    while rest.len() > max_bytes {
+        let mut cut = 0usize;
+        for (idx, ch) in rest.char_indices() {
+            let next = idx + ch.len_utf8();
+            if next > max_bytes {
+                break;
+            }
+            cut = next;
+        }
+        if cut == 0 {
+            break;
+        }
+        let candidate = &rest[..cut];
+        let split_at = candidate
+            .rfind('\n')
+            .filter(|&nl| nl > cut / 2)
+            .map(|nl| nl + 1)
+            .unwrap_or(cut);
+        out.push(rest[..split_at].to_string());
+        rest = &rest[split_at..];
+    }
+    if !rest.is_empty() {
+        out.push(rest.to_string());
+    }
+    out
 }
 
 fn render_history_item(msg: &Value, compact_tools: bool) -> String {
@@ -403,10 +548,29 @@ mod tests {
         assert_eq!(prep.instructions, "Be concise.");
         assert_eq!(prep.trailing_tool_results.len(), 1);
         assert_eq!(prep.trailing_tool_results[0], ("call_1".into(), "hello".into()));
-        let parts = build_replay_prompt(&prep, true, true).expect("replay");
-        let combined: String = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+        let plan = build_replay_prompt(&prep, true, true, false, &[]).expect("replay");
+        let combined: String = plan.final_prompt.iter().filter_map(|p| p["text"].as_str()).collect();
         assert!(combined.contains("<external_system_instructions>"));
         assert!(combined.contains("<tool_record type=\"call\" id=\"call_1\""));
         assert!(combined.contains("<tool_record type=\"result\" id=\"call_1\">hello</tool_record>"));
+    }
+
+    #[test]
+    fn splits_oversized_replay_into_seed_chunks_when_supported() {
+        let big = "Long conversation line for context.\n".repeat(4500);
+        let body = json!({
+            "messages": [
+                { "role": "user", "content": big },
+                { "role": "assistant", "content": "noted" },
+                { "role": "user", "content": "final question" }
+            ]
+        });
+        let prep = prepare_request(&body).expect("prepare");
+        let plan = build_replay_prompt(&prep, true, true, true, &[]).expect("plan");
+        assert!(!plan.seed_chunks.is_empty());
+        for chunk in &plan.seed_chunks {
+            assert!(prompt_text_bytes(chunk) <= MAX_ACP_USER_TEXT_BYTES);
+        }
+        assert!(prompt_text_bytes(&plan.final_prompt) <= MAX_ACP_USER_TEXT_BYTES);
     }
 }

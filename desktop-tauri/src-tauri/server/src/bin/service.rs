@@ -44,7 +44,7 @@
 
 use std::ffi::OsString;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent2api_server::server::logging;
 use windows_service::service::{
@@ -61,8 +61,15 @@ use super::ShutdownSignal;
 /// （SCM 按名字把进程与注册项对上；不一致时服务会以 1053 启动失败）。
 pub const SERVICE_NAME: &str = "Agent2API";
 
-/// 启动提示与首次状态通知的等待上限；超时只请求停止，不把线程当作已退出。
+/// 单次上报 StartPending 给 SCM 的等待提示，需远大于续报间隔以留足余量。
 const START_HINT: Duration = Duration::from_secs(30);
+
+/// 启动期间向 SCM 定期续报 StartPending（递增 checkpoint）的间隔。
+const START_CHECKPOINT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// 启动总宽限期：大库升级表结构、建索引或安全软件首扫时避免 30 秒即误判自停。
+/// 超时后只请求停止并等待工作线程收尾，不把线程当作已退出。
+const START_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// 仅是SCM状态提示，含少量状态传递余量；不是第二个关闭计时器。
 /// 真正排空期限只继承首次停止请求，系统关机仍可能提前结束进程。
@@ -88,6 +95,7 @@ impl StopSignal {
 struct StatusState {
     handle: Option<ServiceStatusHandle>,
     current: ServiceState,
+    checkpoint: u32,
     stop_reported: bool,
     error: Option<String>,
 }
@@ -110,11 +118,30 @@ impl Progress {
             ServiceState::StartPending
         };
         let hint = if stopping { STOP_HINT } else { START_HINT };
+        state.checkpoint = 1;
         let result = Self::report(&mut state, status(next, 1, hint));
         if stopping && result.is_ok() {
             state.stop_reported = true;
         }
         result
+    }
+
+    /// 仍在启动阶段时向 SCM 续报 StartPending 并递增 checkpoint，避免初始化超过 30 秒被 SCM 误判卡死。
+    /// 返回 `Ok(false)` 表示服务已就绪或已进入停止流程，调用方可直接退出启动等待。
+    fn renew_start_pending(&self) -> Result<bool, String> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if self.stop.current().is_some() || state.current != ServiceState::StartPending {
+            return Ok(false);
+        }
+        state.checkpoint = state.checkpoint.saturating_add(1).max(2);
+        let checkpoint = state.checkpoint;
+        Self::report_with_log(
+            &mut state,
+            status(ServiceState::StartPending, checkpoint, START_HINT),
+            checkpoint % 6 == 0,
+            Some(format!("仍在初始化，已续报 StartPending（checkpoint={checkpoint}）")),
+        )?;
+        Ok(true)
     }
 
     pub(super) fn ready(&self) -> Result<(), String> {
@@ -123,6 +150,7 @@ impl Progress {
             if self.stop.current().is_some() || state.current != ServiceState::StartPending {
                 Err("就绪前已开始停止，不再报告Running".into())
             } else {
+                state.checkpoint = 0;
                 Self::report(&mut state, status(ServiceState::Running, 0, Duration::ZERO))
             }
         };
@@ -144,6 +172,7 @@ impl Progress {
                 state.current = ServiceState::StopPending;
                 Ok(())
             } else {
+                state.checkpoint = 1;
                 let result =
                     Self::report(&mut state, status(ServiceState::StopPending, 1, STOP_HINT));
                 state.stop_reported = result.is_ok();
@@ -183,6 +212,16 @@ impl Progress {
 
     fn report(state: &mut StatusState, status: ServiceStatus) -> Result<(), String> {
         let next = status.current_state;
+        Self::report_with_log(state, status, next != ServiceState::Stopped, None)
+    }
+
+    fn report_with_log(
+        state: &mut StatusState,
+        status: ServiceStatus,
+        log_success: bool,
+        custom_note: Option<String>,
+    ) -> Result<(), String> {
+        let next = status.current_state;
         let result = state
             .handle
             .ok_or_else(|| "服务状态句柄尚未就绪".to_string())
@@ -196,8 +235,9 @@ impl Progress {
         if let Err(error) = &result {
             state.error.get_or_insert_with(|| error.clone());
             logging::console_line("[Service]", error);
-        } else if next != ServiceState::Stopped {
-            logging::console_line("[Service]", &format!("已报告 {next:?}"));
+        } else if log_success {
+            let line = custom_note.unwrap_or_else(|| format!("已报告 {next:?}"));
+            logging::console_line("[Service]", &line);
         }
         result
     }
@@ -273,6 +313,7 @@ fn run_service() -> Result<(), String> {
         state: Arc::new(Mutex::new(StatusState {
             handle: None,
             current: ServiceState::StartPending,
+            checkpoint: 0,
             stop_reported: false,
             error: None,
         })),
@@ -318,20 +359,43 @@ fn run_service() -> Result<(), String> {
             .map_err(|error| format!("创建网关线程失败：{error}"))?;
 
         // 只在SCM入口线程做一次有界启动等待，不占Tokio阻塞池。
+        // 期间定期续报 StartPending + checkpoint，避免大库迁移等较慢初始化被 SCM 30 秒截断；
         // 就绪、开始清理、启动提前失败都解除这个等待，清理中不能被误判为启动超时。
-        let startup = match settled_rx.recv_timeout(START_HINT) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let reason = match error {
-                    mpsc::RecvTimeoutError::Timeout => "网关启动未在宽限期内就绪",
-                    mpsc::RecvTimeoutError::Disconnected => "网关启动通知意外中断",
-                }
-                .to_string();
+        let start_deadline = Instant::now() + START_TIMEOUT;
+        let startup = loop {
+            let remaining = start_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                let reason = format!(
+                    "网关启动未在 {} 秒宽限期内就绪",
+                    START_TIMEOUT.as_secs()
+                );
                 progress
                     .stop
                     .request_with_error("Windows服务启动失败", Some(reason.clone()));
                 let _ = progress.stopping();
-                Err(reason)
+                break Err(reason);
+            }
+            match settled_rx.recv_timeout(remaining.min(START_CHECKPOINT_INTERVAL)) {
+                Ok(()) => break Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => match progress.renew_start_pending() {
+                    Ok(true) => {}
+                    Ok(false) => break Ok(()),
+                    Err(reason) => {
+                        progress
+                            .stop
+                            .request_with_error("Windows服务启动失败", Some(reason.clone()));
+                        let _ = progress.stopping();
+                        break Err(reason);
+                    }
+                },
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let reason = "网关启动通知意外中断".to_string();
+                    progress
+                        .stop
+                        .request_with_error("Windows服务启动失败", Some(reason.clone()));
+                    let _ = progress.stopping();
+                    break Err(reason);
+                }
             }
         };
         // 所有启动/状态上报失败都等同一worker清理结束，绝不丢掉线程就报Stopped。

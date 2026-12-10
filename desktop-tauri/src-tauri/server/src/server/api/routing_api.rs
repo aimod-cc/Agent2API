@@ -251,6 +251,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
     // 任何会话的计时，也不该消耗下一次轮转。家内轮询的各家游标同理，所以
     // 两种轮转策略都传 `None`：面板看到的是「各家都从第 0 位起」的静态序。
     let (sunk, resting, open) = state.upstream().route_queue_facts_for(&scoped, &keys, now);
+    let rpm_used = state.upstream().rate_limiter().used_snapshot();
     let meta = routing::PlanMeta {
         strategy: settings.strategy,
         sunk: &sunk,
@@ -261,6 +262,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
         provider_cursors: None,
         sticky_account: None,
         sticky_beats_order: settings.priority.sticky_beats_order(),
+        rpm_used: Some(&rpm_used),
     };
     let plan = routing::plan_route(&scoped, &keys, &counts, &[], now, &meta);
     let entry_json = |entry: &routing::PlanEntry| {

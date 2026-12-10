@@ -58,6 +58,7 @@ export function buildCredentialAccountPayload({
   proxyPayload,
   exportProxyFields,
   remark,
+  bundlePassword,
 }: {
   provider: string
   method: Method
@@ -67,6 +68,7 @@ export function buildCredentialAccountPayload({
   proxyPayload: ProxyPayload
   exportProxyFields: { proxy?: ProxyPayload }
   remark?: string
+  bundlePassword?: string
 }): Record<string, unknown> {
   const fileField = effectiveCredentialFile(method)?.field
   const fields: Record<string, string> = { ...otherFields }
@@ -78,6 +80,7 @@ export function buildCredentialAccountPayload({
     provider,
     ...(isExport ? exportProxyFields : { proxy: proxyPayload }),
     ...(remark ? { name: remark } : {}),
+    ...(bundlePassword ? { bundlePassword } : {}),
     ...baseSettingsPayload,
     methodIndex: method.methodIndex,
     inputs: fields,
@@ -94,6 +97,7 @@ export async function runCredentialBatchImport({
   baseSettingsPayload,
   proxyPayload,
   exportProxyFields,
+  bundlePassword,
   isCancelled,
   onProgress,
 }: {
@@ -104,6 +108,7 @@ export async function runCredentialBatchImport({
   baseSettingsPayload: Record<string, unknown>
   proxyPayload: ProxyPayload
   exportProxyFields: { proxy?: ProxyPayload }
+  bundlePassword?: string
   isCancelled: () => boolean
   onProgress: (progress: BatchImportProgress) => void
 }): Promise<BatchImportOutcome> {
@@ -133,6 +138,7 @@ export async function runCredentialBatchImport({
       baseSettingsPayload,
       proxyPayload,
       exportProxyFields,
+      bundlePassword,
     })
     try {
       const raw = await postAccount(payload)
@@ -232,7 +238,15 @@ export function resolveBatchImportItems(
   if (uploads.length) return { items: uploads, pastedExport }
   if (pastedExport?.kind === 'multi') {
     return {
-      items: [{ id: 'paste', name: '', size: pastedText.length, text: pastedText, exportKind: 'multi', accountCount: pastedExport.accountCount }],
+      items: [{
+        id: 'paste',
+        name: '',
+        size: pastedText.length,
+        text: pastedText,
+        exportKind: 'multi',
+        accountCount: pastedExport.accountCount,
+        ...(pastedExport.sealedKind ? { sealedKind: pastedExport.sealedKind } : {}),
+      }],
       pastedExport,
     }
   }

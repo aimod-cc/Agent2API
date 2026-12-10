@@ -59,6 +59,15 @@ use crate::server::logging;
 /// （ui-islands 的 `CONC_MAX`）；两处要对得上，否则会「界面让填、接口回 400」。
 pub(crate) const MAX_CONCURRENT_LIMIT: u64 = 999;
 
+/// 单账号每分钟最大请求数（RPM）封顶值（0 = 不限）。
+pub(crate) const MAX_RPM_LIMIT: u64 = 100_000;
+
+/// 触发本地 RPM 限速后的默认最大排队等待秒数（0 = 不等待直接拒绝）。
+pub(crate) const DEFAULT_RPM_WAIT_SECONDS: u64 = 60;
+
+/// 触发本地 RPM 限速后的最大排队等待上限（秒）。
+pub(crate) const MAX_RPM_WAIT_SECONDS: u64 = 300;
+
 /// 归一 `maxConcurrent` 补丁值：必须是**非负整数**（`as_u64` 对浮点 / 负数 /
 /// 字符串一律返回 None）、封顶 [`MAX_CONCURRENT_LIMIT`]。
 ///
@@ -72,6 +81,28 @@ pub(crate) fn normalize_max_concurrent(value: &Value) -> Result<u64, AccountStor
             "并发上限必须是不大于 999 的非负整数",
         )),
         None => Err(AccountStoreError::bad_request("并发上限必须是非负整数")),
+    }
+}
+
+/// 归一 `maxRpm` 补丁值：0 = 不限，上限 [`MAX_RPM_LIMIT`]。
+pub(crate) fn normalize_max_rpm(value: &Value) -> Result<u64, AccountStoreError> {
+    match value.as_u64() {
+        Some(number) if number <= MAX_RPM_LIMIT => Ok(number),
+        Some(_) => Err(AccountStoreError::bad_request(
+            "请求速率上限必须是不大于 100000 的非负整数",
+        )),
+        None => Err(AccountStoreError::bad_request("请求速率上限必须是非负整数")),
+    }
+}
+
+/// 归一 `rpmWaitSeconds` 补丁值：0 = 不等待，上限 [`MAX_RPM_WAIT_SECONDS`] 秒。
+pub(crate) fn normalize_rpm_wait_seconds(value: &Value) -> Result<u64, AccountStoreError> {
+    match value.as_u64() {
+        Some(number) if number <= MAX_RPM_WAIT_SECONDS => Ok(number),
+        Some(_) => Err(AccountStoreError::bad_request(
+            "超速最长等待必须在 0~300 秒之间",
+        )),
+        None => Err(AccountStoreError::bad_request("超速最长等待必须是非负整数")),
     }
 }
 
@@ -706,10 +737,12 @@ impl AccountStore {
     }
 
     /// 新建账号表单可能附带的账号级设置字段（不参与提供商凭证归一化）。
-    pub(crate) const INITIAL_SETTING_KEYS: [&'static str; 6] = [
+    pub(crate) const INITIAL_SETTING_KEYS: [&'static str; 8] = [
         "enabled",
         "allowRouteSkip",
         "maxConcurrent",
+        "maxRpm",
+        "rpmWaitSeconds",
         "userAgent",
         "usageQuery",
         "limiterGroups",
@@ -742,6 +775,12 @@ impl AccountStore {
         }
         if let Some(value) = object.get("maxConcurrent") {
             normalize_max_concurrent(value)?;
+        }
+        if let Some(value) = object.get("maxRpm") {
+            normalize_max_rpm(value)?;
+        }
+        if let Some(value) = object.get("rpmWaitSeconds") {
+            normalize_rpm_wait_seconds(value)?;
         }
         if let Some(value) = object.get("userAgent") {
             crate::server::core::user_agent::normalize_override(provider, value)?;
@@ -951,6 +990,37 @@ impl AccountStore {
             }
         }
 
+        if let Some(value) = patch.get("maxRpm") {
+            // 单账号每分钟最大请求数（RPM）：0 = 不限，封顶 100000。
+            let next = normalize_max_rpm(value)?;
+            let current = record.get("maxRpm").and_then(Value::as_u64).unwrap_or(0);
+            if next != current {
+                record.set("maxRpm", Value::from(next));
+                changes.push(if next == 0 {
+                    "请求速率上限 → 不限".to_string()
+                } else {
+                    format!("请求速率上限 → {next} 次/分")
+                });
+            }
+        }
+
+        if let Some(value) = patch.get("rpmWaitSeconds") {
+            // 超出 RPM 后的最长排队等待时间（秒）：0 = 不等待，默认 60 秒，封顶 300 秒。
+            let next = normalize_rpm_wait_seconds(value)?;
+            let current = record
+                .get("rpmWaitSeconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(DEFAULT_RPM_WAIT_SECONDS);
+            if next != current {
+                record.set("rpmWaitSeconds", Value::from(next));
+                changes.push(if next == 0 {
+                    "超速最长等待 → 不等待".to_string()
+                } else {
+                    format!("超速最长等待 → {next} 秒")
+                });
+            }
+        }
+
         if let Some(value) = patch.get("userAgent") {
             // 空串 / null = 清除；不允许覆盖的提供商忽略旧客户端提交的值。
             let next = crate::server::core::user_agent::normalize_override(&record.provider(), value)?;
@@ -975,6 +1045,9 @@ impl AccountStore {
             }
             if value.is_object() && value.get("timeoutSeconds").is_none() {
                 next["timeoutSeconds"] = current["timeoutSeconds"].clone();
+            }
+            if value.is_object() && value.get("scheduleMode").is_none() {
+                next["scheduleMode"] = current["scheduleMode"].clone();
             }
             if next != current {
                 record.set("usageQuery", next.clone());
@@ -1238,5 +1311,41 @@ mod tests {
         let patch = json!({ "priority": 5 }).as_object().unwrap().clone();
         AccountStore::apply_patch(&mut record, &patch, no_holder).unwrap();
         assert_eq!(record.get("nameCustom"), None);
+    }
+
+    #[test]
+    fn max_rpm_and_wait_seconds_validate_and_persist() {
+        let mut record = StoredAccount::from_map(
+            json!({ "id": "a1", "provider": "workbuddy", "name": "限速号" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let no_holder = |_| Ok(None);
+
+        let patch = json!({ "maxRpm": 40, "rpmWaitSeconds": 30 })
+            .as_object()
+            .unwrap()
+            .clone();
+        let changes = AccountStore::apply_patch(&mut record, &patch, no_holder).unwrap();
+        assert_eq!(changes, vec!["请求速率上限 → 40 次/分", "超速最长等待 → 30 秒"]);
+        assert_eq!(record.get("maxRpm"), Some(&Value::from(40)));
+        assert_eq!(record.get("rpmWaitSeconds"), Some(&Value::from(30)));
+
+        // 设为 0（不限 / 不等待）
+        let patch_zero = json!({ "maxRpm": 0, "rpmWaitSeconds": 0 })
+            .as_object()
+            .unwrap()
+            .clone();
+        let changes_zero = AccountStore::apply_patch(&mut record, &patch_zero, no_holder).unwrap();
+        assert_eq!(changes_zero, vec!["请求速率上限 → 不限", "超速最长等待 → 不等待"]);
+
+        // 越界与非法类型返回 400
+        let too_high_rpm = json!({ "maxRpm": 100_001 }).as_object().unwrap().clone();
+        assert!(AccountStore::apply_patch(&mut record, &too_high_rpm, no_holder).is_err());
+        let too_high_wait = json!({ "rpmWaitSeconds": 301 }).as_object().unwrap().clone();
+        assert!(AccountStore::apply_patch(&mut record, &too_high_wait, no_holder).is_err());
+        let negative_rpm = json!({ "maxRpm": -1 }).as_object().unwrap().clone();
+        assert!(AccountStore::apply_patch(&mut record, &negative_rpm, no_holder).is_err());
     }
 }

@@ -41,8 +41,38 @@ impl Verified {
     }
 }
 
-pub(crate) async fn run(app: AppHandle, path: String, restart: Option<bool>) -> Result<Value, String> {
+pub(crate) async fn run_with_options(
+    app: AppHandle,
+    path: String,
+    restart: Option<bool>,
+    force: bool,
+) -> Result<Value, String> {
     let installer = Verified::new(&path, restart)?;
-    let ticket = request(&app, Action::Install(installer))?;
-    ticket.wait().await
+    if !force {
+        let ticket = request(&app, Action::Install(installer))?;
+        return ticket.wait().await;
+    }
+    // 用户明确选择「强制退出并安装」：先截断在途流并执行保底 SQLite WAL 落盘，再拉起安装包并退出。
+    if installer.closes_backend() {
+        super::emit_install_progress(&app, "flushing", 0, &[], None);
+        let app_flush = app.clone();
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::task::spawn_blocking(move || {
+                use tauri::Manager;
+                let state = app_flush.state::<crate::state::AppState>();
+                crate::backend::trigger_force_cleanup(&state);
+            }),
+        )
+        .await;
+    }
+    super::emit_install_progress(&app, "launching", 0, &[], None);
+    let installer_run = installer.clone();
+    let launched = tokio::task::spawn_blocking(move || installer_run.launch())
+        .await
+        .map_err(|_| "安装器启动过程异常中断".to_string())??;
+    if installer.exit_after() {
+        super::force_exit_now(&app, 0);
+    }
+    Ok(launched)
 }

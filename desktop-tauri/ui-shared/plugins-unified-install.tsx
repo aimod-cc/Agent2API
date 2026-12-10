@@ -12,6 +12,7 @@ import { PluginRemoteInstallPanel, usePluginRemoteInstall } from './plugins-remo
 import type { PluginTranslate } from './plugins-store'
 
 export type UnifiedInstallTab = 'file' | 'remote'
+export type UnifiedInstallTarget = 'server' | 'client'
 
 type PendingLocalAction = 'install' | 'retry'
 
@@ -19,6 +20,9 @@ export function UnifiedPluginInstallDialog({
   fileModel,
   initialTab = 'file',
   tabRequest = 0,
+  installTarget = 'server',
+  onInstallTargetChange,
+  remoteServerName,
   maxPackBytes,
   request,
   scripts,
@@ -36,6 +40,9 @@ export function UnifiedPluginInstallDialog({
   fileModel: PluginFileInstallModel
   initialTab?: UnifiedInstallTab
   tabRequest?: number
+  installTarget?: UnifiedInstallTarget
+  onInstallTargetChange?: (next: UnifiedInstallTarget) => void
+  remoteServerName?: string
   maxPackBytes: number
   request: PluginRequest
   scripts?: ScriptPluginsState | null
@@ -85,6 +92,15 @@ export function UnifiedPluginInstallDialog({
       remoteModel.reset()
     }
   }, [fileModel.open, remoteModel.reset])
+
+  const lastTargetRef = React.useRef(installTarget)
+  React.useEffect(() => {
+    if (lastTargetRef.current !== installTarget) {
+      lastTargetRef.current = installTarget
+      setConfirmAction(null)
+      remoteModel.reset()
+    }
+  }, [installTarget, remoteModel.reset])
 
   const { ready, failed, succeeded, done, total, current, unconfirmed } = summarizeFileInstall(fileModel.results)
   const installedTaskPlugins = fileModel.results.some(item => item.state === 'installed' && item.preview?.kind === 'task_script')
@@ -144,12 +160,14 @@ export function UnifiedPluginInstallDialog({
           <div className='min-w-0'>
             <DialogTitle>{t('安装插件')}</DialogTitle>
             <p className='m-0 mt-1 text-xs text-muted-foreground'>
-              {t('统一支持提供商、定时任务与本机采集插件，自动识别类型并展示权限')}
+              {installTarget === 'client'
+                ? t('安装到当前电脑（仅支持本机采集插件），采集后自动同步到远程服务器')
+                : t('统一支持提供商、定时任务与本机采集插件，自动识别类型并展示权限')}
             </p>
           </div>
         </DialogHeader>
 
-        <div className='shrink-0 border-b border-hairline px-5 py-2.5'>
+        <div className='flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline px-5 py-2.5'>
           <SegmentedControl<UnifiedInstallTab>
             aria-label={t('选择安装方式')}
             value={tab}
@@ -161,6 +179,19 @@ export function UnifiedPluginInstallDialog({
               { value: 'remote', label: t('在线地址') },
             ]}
           />
+          {onInstallTargetChange ? (
+            <SegmentedControl<UnifiedInstallTarget>
+              aria-label={t('选择安装位置')}
+              value={installTarget}
+              onValueChange={next => {
+                if (!tabLocked) onInstallTargetChange(next)
+              }}
+              options={[
+                { value: 'server', label: remoteServerName ? t('远程 · {name}', { name: remoteServerName }) : t('远程服务器') },
+                { value: 'client', label: t('当前电脑') },
+              ]}
+            />
+          ) : null}
         </div>
 
         <DialogBody className='min-h-0 flex-1 gap-3 overflow-y-auto'>

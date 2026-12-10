@@ -12,7 +12,7 @@
 [![stars](https://img.shields.io/github/stars/aimod-cc/Agent2API?style=flat&color=yellow)](https://github.com/aimod-cc/Agent2API/stargazers)
 [![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-blue)](https://github.com/aimod-cc/Agent2API/releases/latest)
 
-[✨ 핵심 기능](#-핵심-기능) • [💬 커뮤니티 및 지원](#-커뮤니티-및-지원) • [🚀 빠른 시작](#-빠른-시작) • [📦 설치와 배포](./install.ko.md) • [📸 화면 미리보기](#-화면-미리보기) • [🔧 개발 및 빌드](#-개발-및-빌드) • [📜 사용 고지](#-사용-고지)
+[✨ 핵심 기능](#-핵심-기능) • [💬 커뮤니티 및 지원](#-커뮤니티-및-지원) • [🚀 빠른 시작](#-빠른-시작) • [📦 설치와 배포](./install.ko.md) • [📸 사용 매뉴얼 & 화면 미리보기](#-사용-매뉴얼--화면-미리보기) • [🔧 개발 및 빌드](#-개발-및-빌드) • [📜 사용 고지](#-사용-고지)
 
 </div>
 
@@ -97,19 +97,75 @@ docker run -d --name agent2api --restart unless-stopped -p 3065:3065 -v ./data:/
 
 **모바일**: 브라우저에서 `http://<게이트웨이 IP>:3065/m`를 열면 됩니다("홈 화면에 추가"로 전체 화면 PWA 가능). 독립 아이콘이 필요하면 Release의 `Agent2API-<버전>.apk`(Android) 또는 `Agent2API-<버전>.ipa`(iOS, 미서명 — 직접 재서명 필요)를 설치하세요. 자세한 내용: [설치 및 배포 → 모바일](install.ko.md#모바일).
 
-## 📸 화면 미리보기
+## 📸 사용 매뉴얼 & 화면 미리보기
 
-### 계정
+> 아래 6단계 주석 가이드를 따라 플러그인 설치부터 로컬 AI 클라이언트 연결까지 빠르게 설정할 수 있습니다. 모든 스크린샷은 GitHub 라이트/다크 테마에 자동 대응하며, 전체 문서는 앱 내 **문서** 페이지와 [agent2api.dev/docs](https://agent2api.dev/docs)에서도 확인할 수 있습니다.
 
-![계정 관리 페이지: 전역 큐, 모델별 한도 쿨다운, 유효기간과 잔액](../assets/screenshots/accounts.png)
+### 1. 플러그인 설치
 
-계정 추가:
+왼쪽 **Plugins** 메뉴에서 유형별로 탐색하거나 검색한 뒤 **Install**을 클릭합니다:
 
-![계정 추가: 프로바이더와 버전을 고른 뒤 웹 로그인](../assets/screenshots/add-account.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/plugins-catalog-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/plugins-catalog-light.webp" alt="플러그인 카탈로그: 유형별 탐색, 검색 및 원클릭 설치" />
+</picture>
 
-### 모델 관리
+### 2. 계정 추가 및 관리
 
-![모델 관리 페이지: 공급자별 모델 목록, 배율, 컨텍스트 및 모델 매핑](../assets/screenshots/models.png)
+**Add account**를 눌러 플러그인 제공자 로그인 또는 내장 API 템플릿 / 커스텀 제공자를 추가합니다:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/accounts-add-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/accounts-add-light.webp" alt="계정 추가: 플러그인 제공자, API 템플릿, 커스텀 엔드포인트 전환" />
+</picture>
+
+다중 계정 풀에서 계정별 프록시 연결, 활성/비활성 전환, 429 쿨다운 및 잔액을 한눈에 관리합니다:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/accounts-list-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/accounts-list-light.webp" alt="계정 관리: 개별 프록시, 쿨다운, 만료일 및 잔액 확인" />
+</picture>
+
+### 3. 모델 가져오기 및 설정
+
+공급자별 필터링, 업스트림 모델 목록 새로고침, 노출 토글 및 별칭 매핑을 구성합니다:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/models-list-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/models-list-light.webp" alt="모델 관리: 공급자별 필터, 모델 새로고침, 활성 전환 및 별칭 매핑" />
+</picture>
+
+### 4. 라우팅 및 가상 모델 그룹
+
+가상 모델 그룹을 만들고 카드를 드래그해 우선순위와 세션 고정을 구성하며, **Request Replay**에서 429 자동 전환 경로를 검증합니다:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/routing-config-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/routing-config-light.webp" alt="라우팅 구성: 가상 모델 그룹, 드래그 우선순위 정렬 및 세션 고정" />
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/routing-replay-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/routing-replay-light.webp" alt="요청 리플레이: 일치 규칙, 429 장애 조치 추적 및 최종 처리 계정 확인" />
+</picture>
+
+### 5. 게이트웨이 API 키 생성
+
+클라이언트나 팀원별로 전용 키를 발급하고 허용 공급자/모델, 동시 요청 수, 토큰/횟수 한도를 설정합니다:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/keys-create-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/keys-create-light.webp" alt="게이트웨이 API 키 구성: 허용 공급자/모델 범위 및 사용량 한도 설정" />
+</picture>
+
+### 6. 원클릭 Agent 클라이언트 연결
+
+자동 감지된 로컬 클라이언트(Claude Code, Codex, OpenCode, VS Code Copilot 등)를 선택해 게이트웨이 키와 모델을 지정하고 변경 사항을 미리 본 뒤 적용합니다:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/clients-agent-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/clients-agent-light.webp" alt="Agent 설정: 감지된 로컬 클라이언트 선택, 키 연결 및 백업 기반 적용" />
+</picture>
 
 ### 리포트
 

@@ -1,12 +1,16 @@
 import { t } from '../i18n'
 import type { AutoState, ScheduleEntry } from './checkin-types'
-import type { ScheduleProviderRow } from '../../../ui-shared/checkin'
+import type { ScheduleProviderRow, ScheduleTargetKind } from '../../../ui-shared/checkin'
 import { checkinEnd, checkinMakeupTime, checkinRangeText, providerCheckinEnd } from '../../../ui-shared/checkin-window'
 
 export { checkinEnd, checkinRangeText, providerCheckinEnd } from '../../../ui-shared/checkin-window'
 
+const CAMPAIGN_PREFIX = 'campaign:'
+
 export type ScheduleOption = {
   id: string
+  provider: string
+  kind: ScheduleTargetKind
   label: string
   builtinTime?: string | null
   available: boolean
@@ -14,15 +18,45 @@ export type ScheduleOption = {
 
 export type ScheduleTimeGroup = { time: string; timeEnd?: string; rows: ScheduleProviderRow[] }
 
+export function scheduleTargetKind(item: { id: string; kind?: ScheduleTargetKind }): ScheduleTargetKind {
+  if (item.kind === 'campaign' || item.kind === 'daily') return item.kind
+  return item.id.startsWith(CAMPAIGN_PREFIX) ? 'campaign' : 'daily'
+}
+
+export function scheduleTargetProvider(item: { id: string; provider?: string }): string {
+  if (item.provider) return item.provider
+  return item.id.startsWith(CAMPAIGN_PREFIX) ? item.id.slice(CAMPAIGN_PREFIX.length) : item.id
+}
+
+export function scheduleTargetLabel(item: { id: string; label: string; kind?: ScheduleTargetKind }): string {
+  const base = t(item.label)
+  return scheduleTargetKind(item) === 'campaign' ? t('{name}（限时活动）', { name: base }) : base
+}
+
 export function scheduleOptions(auto: AutoState): ScheduleOption[] {
   const options = new Map<string, ScheduleOption>(
-    (auto.providerOptions ?? []).map(option => [option.id, { ...option, available: true }]),
+    (auto.providerOptions ?? []).map(option => [option.id, {
+      ...option,
+      provider: scheduleTargetProvider(option),
+      kind: scheduleTargetKind(option),
+      available: true,
+    }]),
   )
   for (const entry of auto.schedules ?? []) {
     for (const id of entry.providers) {
       if (options.has(id)) continue
       const row = entry.providerRows?.find(item => item.id === id)
-      options.set(id, { id, label: row?.label || id, builtinTime: row?.builtin, available: false })
+      const provider = scheduleTargetProvider({ id, provider: row?.provider })
+      const kind = scheduleTargetKind({ id, kind: row?.kind })
+      const fallbackLabel = window.wbProviders?.labelOf?.(provider) || provider
+      options.set(id, {
+        id,
+        provider,
+        kind,
+        label: row?.label || fallbackLabel,
+        builtinTime: row?.builtin,
+        available: false,
+      })
     }
   }
   return [...options.values()]
@@ -37,12 +71,31 @@ export function effectiveScheduleTime(
 export function scheduleRows(entry: ScheduleEntry, options: ScheduleOption[]): ScheduleProviderRow[] {
   return entry.providers.map(id => {
     const row = entry.providerRows?.find(item => item.id === id)
-    if (row) return row
-    const option: ScheduleOption = options.find(item => item.id === id) ?? { id, label: id, available: false }
+    if (row) {
+      return {
+        ...row,
+        provider: scheduleTargetProvider(row),
+        kind: scheduleTargetKind(row),
+      }
+    }
+    const provider = scheduleTargetProvider({ id })
+    const kind = scheduleTargetKind({ id })
+    const option: ScheduleOption = options.find(item => item.id === id) ?? {
+      id,
+      provider,
+      kind,
+      label: window.wbProviders?.labelOf?.(provider) || provider,
+      available: false,
+    }
     return {
-      id, label: option.label, time: effectiveScheduleTime(entry.time, entry.providerTimes ?? {}, option),
+      id,
+      provider: option.provider,
+      kind: option.kind,
+      label: option.label,
+      time: effectiveScheduleTime(entry.time, entry.providerTimes ?? {}, option),
       timeEnd: providerCheckinEnd(effectiveScheduleTime(entry.time, entry.providerTimes ?? {}, option), entry.time, entry.timeEnd),
-      builtin: option.builtinTime ?? null, firedToday: entry.lastFiredToday,
+      builtin: option.builtinTime ?? null,
+      firedToday: entry.lastFiredToday,
     }
   })
 }

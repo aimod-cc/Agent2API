@@ -12,7 +12,7 @@
 [![stars](https://img.shields.io/github/stars/aimod-cc/Agent2API?style=flat&color=yellow)](https://github.com/aimod-cc/Agent2API/stargazers)
 [![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Docker-blue)](https://github.com/aimod-cc/Agent2API/releases/latest)
 
-[✨ 主な機能](#-主な機能) • [💬 コミュニティとサポート](#-コミュニティとサポート) • [🚀 クイックスタート](#-クイックスタート) • [📦 インストールとデプロイ](./install.ja.md) • [📸 画面プレビュー](#-画面プレビュー) • [🔧 開発とビルド](#-開発とビルド) • [📜 使用に関する告知](#-使用に関する告知)
+[✨ 主な機能](#-主な機能) • [💬 コミュニティとサポート](#-コミュニティとサポート) • [🚀 クイックスタート](#-クイックスタート) • [📦 インストールとデプロイ](./install.ja.md) • [📸 操作ガイド＆画面プレビュー](#-操作ガイド画面プレビュー) • [🔧 開発とビルド](#-開発とビルド) • [📜 使用に関する告知](#-使用に関する告知)
 
 </div>
 
@@ -97,19 +97,75 @@ docker run -d --name agent2api --restart unless-stopped -p 3065:3065 -v ./data:/
 
 **モバイル**: ブラウザーで `http://<ゲートウェイIP>:3065/m` を開けば使えます（「ホーム画面に追加」で全画面 PWA に）。独立したアイコンが欲しい場合は、Release の `Agent2API-<バージョン>.apk`（Android）または `Agent2API-<バージョン>.ipa`（iOS、未署名・自己再署名が必要）をインストールしてください。詳細: [インストールとデプロイ → モバイル](install.ja.md#モバイル)。
 
-## 📸 画面プレビュー
+## 📸 操作ガイド＆画面プレビュー
 
-### アカウント
+> 下の 6 ステップの注釈付きガイドに沿って、プラグイン導入からローカル AI クライアント接続まで完了できます。スクリーンショットは GitHub のライト / ダークテーマに自動追従します。完全なガイドはアプリ内「ドキュメント」および [agent2api.dev/docs](https://agent2api.dev/docs) でも閲覧できます。
 
-![アカウント管理ページ: グローバルキュー、モデル別レート制限クールダウン、有効期限と残高](../assets/screenshots/accounts.png)
+### 1. プラグインをインストール
 
-アカウントを追加:
+左メニューの **Plugins** を開き、カテゴリ別に閲覧・検索して **Install** をクリックします：
 
-![アカウント追加: プロバイダーとバージョンを選び、Web ログインへ](../assets/screenshots/add-account.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/plugins-catalog-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/plugins-catalog-light.webp" alt="プラグイン一覧：カテゴリ切替・検索・ワンクリックインストール" />
+</picture>
 
-### モデル管理
+### 2. アカウントを追加・管理
 
-![モデル管理ページ: プロバイダーごとのモデル一覧、倍率、コンテキスト、モデルマッピング](../assets/screenshots/models.png)
+**Add account** からプラグイン提供サービスへログインするか、内蔵 API テンプレート / カスタムプロバイダーを追加します：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/accounts-add-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/accounts-add-light.webp" alt="アカウント追加：プラグイン・API テンプレート・カスタムプロバイダー切替" />
+</picture>
+
+マルチアカウントプールで個別プロキシの紐付け、有効/無効切替、レート制限クールダウンや残高をまとめて管理します：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/accounts-list-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/accounts-list-light.webp" alt="アカウント管理：プロキシ設定・クールダウン・有効期限・残高確認" />
+</picture>
+
+### 3. モデルを取得・設定
+
+プロバイダーごとに絞り込み、最新モデル一覧の同期、公開オン/オフ、エイリアスマッピングを設定します：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/models-list-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/models-list-light.webp" alt="モデル管理：プロバイダー絞り込み・モデル取得・公開切替・エイリアス設定" />
+</picture>
+
+### 4. ルーティングとモデルグループ
+
+仮想モデルグループを作成し、ドラッグでプロバイダー優先順位やスティッキーセッションを設定、**Request Replay** で 429 フェイルオーバー履歴を確認できます：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/routing-config-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/routing-config-light.webp" alt="ルーティング設定：仮想モデルグループ・優先順位ドラッグ・スティッキーセッション" />
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/routing-replay-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/routing-replay-light.webp" alt="リクエストリプレイ：一致ルール・429 切替履歴・最終担当アカウントの確認" />
+</picture>
+
+### 5. ゲートウェイ API キーを作成
+
+クライアントや用途ごとにキーを発行し、許可プロバイダー/モデル・同時実行数・トークン / 回数上限を設定します：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/keys-create-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/keys-create-light.webp" alt="ゲートウェイ API キー設定：利用範囲・同時実行数・使用量上限" />
+</picture>
+
+### 6. Agent クライアントをワンクリック接続
+
+検出されたローカルクライアント（Claude Code、Codex、OpenCode、VS Code Copilot など）を選択し、キーとモデルを選んで差分プレビュー後に適用します：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../desktop-tauri/ui/assets/docs/en/clients-agent-dark.webp" />
+  <img src="../desktop-tauri/ui/assets/docs/en/clients-agent-light.webp" alt="Agent 設定：自動検出されたローカルクライアントへのキー紐付けと差分適用" />
+</picture>
 
 ### レポート
 

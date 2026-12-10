@@ -48,12 +48,12 @@ impl PendingImage {
         match self.entry.source {
             Source::DataUrl => data_url(image_url(&self.block)?)?
                 .map(|(_, encoded)| encoded)
-                .ok_or_else(|| invalid("DeepSeek 内联图片准备内容已改变")),
+                .ok_or_else(|| invalid("内联图片准备内容已改变")),
             Source::Base64 => self
                 .block
                 .pointer("/source/data")
                 .and_then(Value::as_str)
-                .ok_or_else(|| invalid("DeepSeek 内联图片准备内容已改变")),
+                .ok_or_else(|| invalid("内联图片准备内容已改变")),
             Source::SourceUrl => data_url(
                 self.block
                     .pointer("/source/url")
@@ -72,7 +72,7 @@ fn image_url(block: &Value) -> Result<&str, proto::WireError> {
         .as_str()
         .or_else(|| source.get("url").and_then(Value::as_str))
         .filter(|url| !url.is_empty())
-        .ok_or_else(|| invalid("DeepSeek 图片缺少有效 data URL 或公共图片 URL"))
+        .ok_or_else(|| invalid("图片缺少有效 data URL 或公共图片 URL"))
 }
 
 fn data_url(url: &str) -> Result<Option<(&str, &str)>, proto::WireError> {
@@ -81,12 +81,12 @@ fn data_url(url: &str) -> Result<Option<(&str, &str)>, proto::WireError> {
     };
     let (metadata, encoded) = value
         .split_once(',')
-        .ok_or_else(|| invalid("DeepSeek 内联图片 data URL 无效"))?;
+        .ok_or_else(|| invalid("内联图片 data URL 无效"))?;
     let mut fields = metadata.split(';');
     let mime = fields.next().unwrap_or("");
     if fields.next() != Some("base64") || fields.next().is_some() {
         return Err(invalid(
-            "DeepSeek 内联图片必须明确使用 data:image/格式;base64,内容",
+            "内联图片必须明确使用 data:image/格式;base64,内容",
         ));
     }
     Ok(Some((mime, encoded)))
@@ -103,20 +103,20 @@ fn inline(block: &Value) -> Result<Option<(Source, &str, &str)>, proto::WireErro
                 Some("base64") => {
                     let mime = source["media_type"]
                         .as_str()
-                        .ok_or_else(|| invalid("DeepSeek 内联图片缺少明确类型，未默认当作 PNG"))?;
+                        .ok_or_else(|| invalid("内联图片缺少明确类型，未默认当作 PNG"))?;
                     let encoded = source["data"]
                         .as_str()
-                        .ok_or_else(|| invalid("DeepSeek 内联图片缺少有效 base64 内容"))?;
+                        .ok_or_else(|| invalid("内联图片缺少有效 base64 内容"))?;
                     Ok(Some((Source::Base64, mime, encoded)))
                 }
                 Some("url") => {
                     let url = source["url"]
                         .as_str()
                         .filter(|url| !url.is_empty())
-                        .ok_or_else(|| invalid("DeepSeek 图片缺少有效 URL"))?;
+                        .ok_or_else(|| invalid("图片缺少有效 URL"))?;
                     Ok(data_url(url)?.map(|(mime, encoded)| (Source::SourceUrl, mime, encoded)))
                 }
-                _ => Err(invalid("DeepSeek 图片来源类型尚未接入，未降级为文本")),
+                _ => Err(invalid("图片来源类型尚未接入，未降级为文本")),
             }
         }
         _ => Ok(None),
@@ -132,7 +132,7 @@ pub(super) async fn extract(
     let messages = params
         .pointer("/body/messages")
         .and_then(Value::as_array)
-        .ok_or_else(|| invalid("DeepSeek 图片入场只接受规范 Chat messages"))?;
+        .ok_or_else(|| invalid("图片入场只接受规范 Chat messages"))?;
     let mut entries = Vec::new();
     let mut total = 0usize;
     let mut count = 0usize;
@@ -157,21 +157,21 @@ pub(super) async fn extract(
             ) {
                 count += 1;
                 if count > MAX_IMAGES {
-                    return Err(limit("DeepSeek 单次最多接受 50 张图片，未继续准备"));
+                    return Err(limit("单次最多接受 50 张图片，未继续准备"));
                 }
                 if enabled {
                     if message.get("role").and_then(Value::as_str) != Some("user") {
-                        return Err(invalid("DeepSeek 图片只能放在 user 消息中"));
+                        return Err(invalid("内联图片只能放在 user 消息中"));
                     }
                     if let Some((source, mime, encoded)) = inline(block)? {
                         if entries.len() >= MAX_INLINE_IMAGES {
-                            return Err(limit("DeepSeek 本次入场最多 15 张内联图片；原 16 个资源槽保留一个，未提高上限"));
+                            return Err(limit("本次入场最多 15 张内联图片；原 16 个资源槽保留一个，未提高上限"));
                         }
                         let (format, size) = format::preflight(mime, encoded)?;
                         total = total
                             .checked_add(size)
                             .filter(|size| *size <= MAX_TOTAL_BYTES)
-                            .ok_or_else(|| limit("DeepSeek 内联图片累计超过 64 MiB 资源上限"))?;
+                            .ok_or_else(|| limit("内联图片累计超过 64 MiB 资源上限"))?;
                         entries.push(Entry {
                             position: Position {
                                 message: message_index,
@@ -236,7 +236,7 @@ async fn reject_resource_blocks(root: &Value) -> Result<(), proto::WireError> {
             ));
         }
         if stack.len() >= 128 {
-            return Err(limit("DeepSeek 请求嵌套超过图片入场安全上限"));
+            return Err(limit("请求嵌套超过图片入场安全上限"));
         }
         match value {
             Value::Array(values) => stack.push(Cursor::Array(values.iter())),
@@ -245,7 +245,7 @@ async fn reject_resource_blocks(root: &Value) -> Result<(), proto::WireError> {
         }
         visited += 1;
         if visited > 1_000_000 {
-            return Err(limit("DeepSeek 请求条目超过图片入场安全上限"));
+            return Err(limit("请求条目超过图片入场安全上限"));
         }
         if visited % 256 == 0 {
             tokio::task::yield_now().await;
@@ -263,7 +263,7 @@ fn slot(params: &mut Value, position: Position) -> Result<&mut Value, proto::Wir
         .and_then(|message| message.get_mut("content"))
         .and_then(Value::as_array_mut)
         .and_then(|parts| parts.get_mut(position.part))
-        .ok_or_else(|| invalid("DeepSeek 图片准备位置已改变"))
+        .ok_or_else(|| invalid("图片准备位置已改变"))
 }
 
 pub(super) fn replace(

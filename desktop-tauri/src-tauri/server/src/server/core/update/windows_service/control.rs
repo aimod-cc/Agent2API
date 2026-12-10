@@ -8,7 +8,7 @@ use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
-use windows_service::service::{Service, ServiceAccess, ServiceState};
+use windows_service::service::{Service, ServiceAccess, ServiceExitCode, ServiceState};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 use super::security::{self, error, Handle};
@@ -16,6 +16,10 @@ use crate::server::core::update::UpdateError;
 
 pub(super) const NAME: &str = "Agent2API";
 const KEY: &str = "SYSTEM\\CurrentControlSet\\Services\\Agent2API\\Parameters";
+/// 等待新服务进入运行状态的上限（大于服务端 180 秒启动宽限，大库迁移期间不误报超时）。
+const START_WAIT_TIMEOUT: Duration = Duration::from_secs(210);
+/// 检测到服务退回已停止状态后的确认窗口：既允许 SCM 5 秒自动重启生效，又避免空等数分钟。
+pub(super) const STOPPED_CONFIRM_WINDOW: Duration = Duration::from_secs(8);
 
 #[derive(Clone)]
 pub(super) struct Installation {
@@ -147,14 +151,172 @@ pub(super) fn start(service: &Service) -> Result<(), UpdateError> {
     if service.query_status().map_err(error)?.current_state == ServiceState::Stopped {
         service.start::<&str>(&[]).map_err(error)?;
     }
-    wait_state(service, ServiceState::Running, Duration::from_secs(90))
+    wait_running(service, START_WAIT_TIMEOUT)
+}
+
+pub(super) fn state_label(state: ServiceState) -> &'static str {
+    match state {
+        ServiceState::Stopped => "已停止",
+        ServiceState::StartPending => "正在启动",
+        ServiceState::StopPending => "正在停止",
+        ServiceState::Running => "运行中",
+        ServiceState::ContinuePending => "正在继续",
+        ServiceState::PausePending => "正在暂停",
+        ServiceState::Paused => "已暂停",
+    }
+}
+
+pub(super) fn format_stopped_error(exit_code: ServiceExitCode) -> String {
+    match exit_code {
+        ServiceExitCode::NO_ERROR => "新服务启动后已提前退出，请查看服务日志 server.log".to_string(),
+        ServiceExitCode::Win32(code) => {
+            format!("新服务启动后已退出（系统退出码 {code}），请查看服务日志 server.log")
+        }
+        ServiceExitCode::ServiceSpecific(code) => {
+            format!("新服务启动后已退出（服务退出码 {code}），请查看服务日志 server.log")
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WaitRunningStep {
+    Ready,
+    Continue,
+    Failed(String),
+}
+
+fn evaluate_running_wait(
+    state: ServiceState,
+    exit_code: ServiceExitCode,
+    now: Instant,
+    deadline: Instant,
+    stopped_since: &mut Option<Instant>,
+) -> WaitRunningStep {
+    match state {
+        ServiceState::Running => return WaitRunningStep::Ready,
+        ServiceState::Stopped => {
+            let since = *stopped_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= STOPPED_CONFIRM_WINDOW {
+                return WaitRunningStep::Failed(format_stopped_error(exit_code));
+            }
+        }
+        _ => {
+            *stopped_since = None;
+        }
+    }
+    if now >= deadline {
+        return WaitRunningStep::Failed(format!(
+            "等待 Windows 服务进入运行状态超时（当前状态：{}）",
+            state_label(state)
+        ));
+    }
+    WaitRunningStep::Continue
+}
+
+fn wait_running(service: &Service, timeout: Duration) -> Result<(), UpdateError> {
+    let deadline = Instant::now() + timeout;
+    let mut stopped_since = None;
+    loop {
+        let status = service.query_status().map_err(error)?;
+        match evaluate_running_wait(
+            status.current_state,
+            status.exit_code,
+            Instant::now(),
+            deadline,
+            &mut stopped_since,
+        ) {
+            WaitRunningStep::Ready => return Ok(()),
+            WaitRunningStep::Failed(message) => return Err(error(message)),
+            WaitRunningStep::Continue => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
 }
 
 fn wait_state(service: &Service, state: ServiceState, timeout: Duration) -> Result<(), UpdateError> {
     let deadline = Instant::now() + timeout;
     loop {
-        if service.query_status().map_err(error)?.current_state == state { return Ok(()); }
-        if Instant::now() >= deadline { return Err(error("等待 Windows 服务状态切换超时")); }
+        let current = service.query_status().map_err(error)?.current_state;
+        if current == state { return Ok(()); }
+        if Instant::now() >= deadline {
+            return Err(error(format!(
+                "等待 Windows 服务切换为「{}」超时（当前状态：{}）",
+                state_label(state),
+                state_label(current)
+            )));
+        }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_wait_fails_early_when_service_stays_stopped() {
+        let base = Instant::now();
+        let deadline = base + Duration::from_secs(210);
+        let mut stopped_since = None;
+
+        // 初次看到 Stopped 还不直接判死，给 SCM 故障重启留出观察窗口。
+        assert_eq!(
+            evaluate_running_wait(
+                ServiceState::Stopped,
+                ServiceExitCode::ServiceSpecific(1),
+                base,
+                deadline,
+                &mut stopped_since,
+            ),
+            WaitRunningStep::Continue
+        );
+        // 持续超过确认窗口后立刻报出具体退出码，无需等到 210 秒超时。
+        let step = evaluate_running_wait(
+            ServiceState::Stopped,
+            ServiceExitCode::ServiceSpecific(1),
+            base + STOPPED_CONFIRM_WINDOW,
+            deadline,
+            &mut stopped_since,
+        );
+        assert!(matches!(step, WaitRunningStep::Failed(msg) if msg.contains("服务退出码 1")));
+    }
+
+    #[test]
+    fn running_wait_resets_stop_timer_if_service_restarts() {
+        let base = Instant::now();
+        let deadline = base + Duration::from_secs(210);
+        let mut stopped_since = None;
+
+        assert_eq!(
+            evaluate_running_wait(
+                ServiceState::Stopped,
+                ServiceExitCode::NO_ERROR,
+                base,
+                deadline,
+                &mut stopped_since,
+            ),
+            WaitRunningStep::Continue
+        );
+        // 5 秒后 SCM 自动重启进入 StartPending，停止计时被重置。
+        assert_eq!(
+            evaluate_running_wait(
+                ServiceState::StartPending,
+                ServiceExitCode::NO_ERROR,
+                base + Duration::from_secs(5),
+                deadline,
+                &mut stopped_since,
+            ),
+            WaitRunningStep::Continue
+        );
+        assert!(stopped_since.is_none());
+        assert_eq!(
+            evaluate_running_wait(
+                ServiceState::Running,
+                ServiceExitCode::NO_ERROR,
+                base + Duration::from_secs(7),
+                deadline,
+                &mut stopped_since,
+            ),
+            WaitRunningStep::Ready
+        );
     }
 }

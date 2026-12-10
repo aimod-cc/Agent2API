@@ -127,11 +127,9 @@ pub fn provider_icons() -> Value {
     Value::Object(icons)
 }
 
-pub fn snapshot() -> Value {
-    let registry = super::storage::read();
+fn build_installed_items(registry: &Result<Registry, String>) -> Vec<Value> {
     let names = super::icons::names();
-    let current = host().map(|host| host.status());
-    let items: Vec<Value> = registry.as_ref().map(|registry| registry.packages.iter().map(|package| {
+    registry.as_ref().map(|registry| registry.packages.iter().map(|package| {
         let metadata = super::catalog::package_metadata(package);
         json!({
             "id": package.id, "name": package.name, "version": package.version,
@@ -156,7 +154,13 @@ pub fn snapshot() -> Value {
             "running": package.enabled && plugin_host::startup::status(&package.id)
                 .is_some_and(|status| status.phase == plugin_host::startup::Phase::Ready),
         })
-    }).collect()).unwrap_or_default();
+    }).collect()).unwrap_or_default()
+}
+
+pub fn snapshot() -> Value {
+    let registry = super::storage::read();
+    let current = host().map(|host| host.status());
+    let items = build_installed_items(&registry);
     super::catalog::ensure_loaded();
     super::icons::wake_recommendations();
     let mut recommendations = super::catalog::recommendations();
@@ -170,6 +174,61 @@ pub fn snapshot() -> Value {
         "recommended": recommendations[0], "recommendations": recommendations,
         "updates": super::updates::snapshot(), "catalog": super::catalog::status(),
     })
+}
+
+/// 仅返回已安装脚本插件与目录状态摘要，不携带数百条未安装的推荐仓库清单。
+pub fn snapshot_installed() -> Value {
+    let registry = super::storage::read();
+    let current = host().map(|host| host.status());
+    let items = build_installed_items(&registry);
+    super::catalog::ensure_loaded();
+    json!({
+        "runtime": super::bun::snapshot(), "packages": items, "operation": super::operations::operation(),
+        "identities": super::identities::snapshot_json(),
+        "error": registry.err(), "hostError": current.and_then(|state| state.last_error),
+        "recommended": Value::Null, "recommendations": [],
+        "recommendationCount": super::catalog::recommendation_count(),
+        "updates": super::updates::snapshot(), "catalog": super::catalog::status(),
+    })
+}
+
+/// 仅返回脚本插件商店推荐目录（供按需加载 `scope=store` 使用）。
+pub fn snapshot_store() -> Value {
+    super::catalog::ensure_loaded();
+    super::icons::wake_recommendations();
+    let mut recommendations = super::catalog::recommendations();
+    for item in recommendations.as_array_mut().into_iter().flatten() {
+        item["icon"] = json!(super::icons::recommended(item));
+    }
+    json!({
+        "recommended": recommendations[0],
+        "recommendations": recommendations,
+        "catalog": super::catalog::status(),
+    })
+}
+
+/// 轻量角标同步所需的脚本包 id 列表与更新状态（不读图标与推荐目录）。
+pub fn badge_snapshot() -> Value {
+    let packages: Vec<Value> = super::storage::read()
+        .map(|registry| {
+            registry
+                .packages
+                .into_iter()
+                .map(|package| json!({ "id": package.id }))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "packages": packages,
+        "updates": super::updates::snapshot(),
+    })
+}
+
+/// 统计脚本生态总条数（已安装 + 去重后的未安装推荐），供左侧边栏角标精准显示。
+pub fn store_counts() -> (usize, usize, usize, usize) {
+    super::catalog::ensure_loaded();
+    let installed = super::storage::read().ok().map(|reg| reg.packages).unwrap_or_default();
+    super::catalog::ecosystem_counts(&installed)
 }
 
 pub fn provider_label(id: &str) -> String {

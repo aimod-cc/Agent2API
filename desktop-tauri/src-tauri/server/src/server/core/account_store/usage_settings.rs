@@ -3,8 +3,9 @@ use serde_json::{json, Value};
 use super::store_util::js_truthy;
 use super::{AccountStore, AccountStoreError};
 use crate::server::core::usage_records::{
-    query_retries_of, query_timeout_of, DEFAULT_QUERY_INTERVAL_SECONDS, DEFAULT_QUERY_RETRIES, DEFAULT_QUERY_TIMEOUT_SECONDS, MAX_QUERY_TIMEOUT_SECONDS,
-    MAX_QUERY_INTERVAL_SECONDS, MAX_QUERY_RETRIES, MIN_QUERY_INTERVAL_SECONDS,
+    query_retries_of, query_timeout_of, UsageScheduleMode, DEFAULT_QUERY_INTERVAL_SECONDS,
+    DEFAULT_QUERY_RETRIES, DEFAULT_QUERY_TIMEOUT_SECONDS, MAX_QUERY_INTERVAL_SECONDS,
+    MAX_QUERY_RETRIES, MAX_QUERY_TIMEOUT_SECONDS, MIN_QUERY_INTERVAL_SECONDS, SCHEDULE_MODE_GLOBAL,
 };
 
 impl AccountStore {
@@ -41,7 +42,20 @@ impl AccountStore {
             Some(value) => value.as_u64().filter(|value| (15..=MAX_QUERY_TIMEOUT_SECONDS).contains(value))
                 .ok_or_else(|| AccountStoreError::bad_request("整轮查询时限必须是 15~180 秒的整数"))?,
         };
-        Ok(json!({ "enabled": enabled, "interval": interval, "retries": retries, "timeoutSeconds": timeout }))
+        let schedule_mode = match fields.get("scheduleMode") {
+            None | Some(Value::Null) => UsageScheduleMode::Global,
+            Some(raw) => raw
+                .as_str()
+                .and_then(UsageScheduleMode::parse)
+                .ok_or_else(|| AccountStoreError::bad_request("调度模式必须是 global 或 fixed"))?,
+        };
+        Ok(json!({
+            "enabled": enabled,
+            "interval": interval,
+            "retries": retries,
+            "timeoutSeconds": timeout,
+            "scheduleMode": schedule_mode.as_str(),
+        }))
     }
 
     pub(super) fn normalize_usage_query_lenient(value: Option<&Value>) -> Value {
@@ -59,7 +73,12 @@ impl AccountStore {
             } else {
                 format!("{seconds} 秒")
             };
-            format!("自动查询余额 → 开启（每 {span}）")
+            let mode_note = if next.get("scheduleMode").and_then(Value::as_str) == Some(crate::server::core::usage_records::SCHEDULE_MODE_FIXED) {
+                "，严格固定间隔"
+            } else {
+                ""
+            };
+            format!("自动查询余额 → 开启（每 {span}{mode_note}）")
         } else {
             "自动查询余额 → 关闭".to_string()
         };
@@ -77,7 +96,13 @@ pub(super) fn usage_query_public(value: Option<&Value>) -> Value {
     let retries = query_retries_of(value);
     let timeout = query_timeout_of(value);
     let Some(fields) = value.and_then(Value::as_object) else {
-        return json!({ "enabled": true, "interval": DEFAULT_QUERY_INTERVAL_SECONDS, "retries": retries, "timeoutSeconds": timeout });
+        return json!({
+            "enabled": true,
+            "interval": DEFAULT_QUERY_INTERVAL_SECONDS,
+            "retries": retries,
+            "timeoutSeconds": timeout,
+            "scheduleMode": SCHEDULE_MODE_GLOBAL,
+        });
     };
     let enabled = fields.get("enabled").map(js_truthy).unwrap_or(true);
     let interval = fields.get("interval").and_then(Value::as_i64).unwrap_or(0);
@@ -88,5 +113,16 @@ pub(super) fn usage_query_public(value: Option<&Value>) -> Value {
     } else {
         interval
     };
-    json!({ "enabled": enabled, "interval": interval, "retries": retries, "timeoutSeconds": timeout })
+    let schedule_mode = fields
+        .get("scheduleMode")
+        .and_then(Value::as_str)
+        .and_then(UsageScheduleMode::parse)
+        .unwrap_or(UsageScheduleMode::Global);
+    json!({
+        "enabled": enabled,
+        "interval": interval,
+        "retries": retries,
+        "timeoutSeconds": timeout,
+        "scheduleMode": schedule_mode.as_str(),
+    })
 }

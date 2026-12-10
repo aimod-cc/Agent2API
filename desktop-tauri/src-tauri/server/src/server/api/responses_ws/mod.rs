@@ -20,7 +20,7 @@
 //!     预热同样实时重验 Key 有效性。
 //!   - **断线中止**：推理等待与流式下发阶段并行监听 WS 接收端，一旦客户端关闭或断线，
 //!     立即触发取消句柄中止上游请求与流，避免后台空跑消耗账号额度。
-//!   - **连接与内存保护**：空闲期间每 30 秒发 Ping 心跳、连续 15 分钟无业务消息自动关闭；
+//!   - **连接与内存保护**：空闲期间按「下游流式心跳保活」的配置发 Ping、连续 15 分钟无业务消息自动关闭；
 //!     连接内历史按 LRU 与字节上限管控，并纳入全局 `runtime_capacity::MemoryBudget`。
 
 mod history;
@@ -52,9 +52,6 @@ use self::turn::{handle_message, TurnControl};
 /// 单条入站 WS 消息体上限（16 MiB，足以容纳大图与长上下文，同时防止畸形大帧撑爆内存）。
 const MAX_WS_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
-/// 空闲保活 Ping 间隔：防止反代在用户思考/审批期间静默掐断连接，同时尽快发现半开死连接。
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
-
 /// 空闲超时（15 分钟无业务消息主动收尾，释放连接槽位与内存历史）。
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
@@ -81,6 +78,11 @@ pub(crate) async fn responses_ws(
             return (StatusCode::UPGRADE_REQUIRED, "需要 WebSocket 升级请求").into_response();
         }
     };
+    if state.panel_events_stop.is_cancelled() {
+        return GatewayError::with_status(503, "网关正在关闭，请稍后重试")
+            .with_code("gateway_shutting_down")
+            .payload_response();
+    }
     let conn_ticket = match capacity::try_acquire(Class::Network, "responses-ws") {
         Ok(ticket) => ticket,
         Err(error) => {
@@ -89,9 +91,16 @@ pub(crate) async fn responses_ws(
                 .payload_response();
         }
     };
+    let ws_headers = headers.clone();
     upgrade
         .max_message_size(MAX_WS_MESSAGE_BYTES)
-        .on_upgrade(move |socket| serve(socket, state, headers, conn_ticket))
+        .on_upgrade(move |socket| async move {
+            crate::server::core::upstream::usage::scope_downstream_request_id_from_headers(
+                &ws_headers,
+                serve(socket, state, headers, conn_ticket),
+            )
+            .await
+        })
 }
 
 /// 连接主循环：收业务消息（兼顾心跳与空闲超时）→ 执行回合 → 直到关闭、超时或写失败。
@@ -100,16 +109,24 @@ async fn serve(socket: WebSocket, state: ServerState, headers: HeaderMap, _conn_
     let mut history = StreamHistory::new();
     let mut pending: VecDeque<String> = VecDeque::new();
     let mut idle_deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
-    let mut ping_interval = tokio::time::interval(HEARTBEAT_INTERVAL);
-    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // 消耗第 0 拍，避免刚建连就立刻发 Ping。
-    ping_interval.tick().await;
+    let heartbeat = crate::server::config::stream_keepalive_interval();
 
     loop {
         let text = if let Some(queued) = pending.pop_front() {
+            if state.panel_events_stop.is_cancelled() {
+                break;
+            }
             queued
         } else {
-            match next_idle_message(&mut sink, &mut rx, &mut ping_interval, idle_deadline).await {
+            match next_idle_message(
+                &mut sink,
+                &mut rx,
+                heartbeat,
+                idle_deadline,
+                &state.panel_events_stop,
+            )
+            .await
+            {
                 Some(text) => text,
                 None => break,
             }
@@ -136,24 +153,35 @@ async fn serve(socket: WebSocket, state: ServerState, headers: HeaderMap, _conn_
     let _ = sink.close().await;
 }
 
-/// 空闲等待下一条客户端业务文本消息；期间处理心跳 Ping 与空闲超时。
+/// 空闲等待下一条客户端业务文本消息；期间处理心跳 Ping、停机通知与空闲超时。
 async fn next_idle_message(
     sink: &mut WsSink,
     rx: &mut WsRx,
-    ping_interval: &mut tokio::time::Interval,
+    heartbeat: Option<Duration>,
     idle_deadline: tokio::time::Instant,
+    stopping: &tokio_util::sync::CancellationToken,
 ) -> Option<String> {
+    let mut keepalive_at = heartbeat.map(|interval| tokio::time::Instant::now() + interval);
     loop {
+        if stopping.is_cancelled() {
+            return None;
+        }
         tokio::select! {
+            biased;
+            _ = stopping.cancelled() => {
+                logging::verbose("[ResponsesWS]", "收到停机信号，主动关闭空闲连接");
+                return None;
+            }
             _ = tokio::time::sleep_until(idle_deadline) => {
                 logging::verbose("[ResponsesWS]", "连接空闲超时，主动关闭");
                 return None;
             }
-            _ = ping_interval.tick() => {
+            _ = tokio::time::sleep_until(keepalive_at.unwrap_or_else(tokio::time::Instant::now)), if keepalive_at.is_some() => {
                 if sink.send(Message::Ping(Bytes::new())).await.is_err() {
                     logging::verbose("[ResponsesWS]", "心跳发送失败，关闭失效连接");
                     return None;
                 }
+                keepalive_at = heartbeat.map(|interval| tokio::time::Instant::now() + interval);
             }
             incoming = rx.next() => {
                 match incoming {

@@ -3,6 +3,7 @@ import type { NumberField } from './settings-model'
 
 export type RetentionField = NumberField & { kind: 'days' | 'count' }
 
+export const REQUEST_LOG_ENABLED_KEY = 'requestLogEnabled'
 export const RETENTION_MIN = 1
 export const RETENTION_MAX = 99999
 export const RETENTION_MIN_COUNT = 1

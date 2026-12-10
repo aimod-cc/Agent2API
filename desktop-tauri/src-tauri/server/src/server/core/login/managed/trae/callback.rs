@@ -86,10 +86,17 @@ pub(super) fn parse(query: &str) -> Result<Input, GatewayError> {
     if params.0.keys().any(|key| {
         matches!(
             key.as_str(),
-            "refreshToken" | "refresh_token" | "RefreshToken" | "refresh-token" | "state"
+            "refreshToken" | "refresh_token" | "RefreshToken" | "refresh-token"
         )
     }) {
-        return Err(invalid());
+        return Err(GatewayError::bad_request(
+            "Trae 回调返回的是续期令牌而非授权码，请在管理页改用凭据导入方式",
+        ));
+    }
+    if params.0.contains_key("state") {
+        return Err(GatewayError::bad_request(
+            "Trae 官方回调不应包含 state 参数，请原样复制本次授权跳转的完整地址",
+        ));
     }
     // 官方取消/拒绝可能仍回显先前授权字段，原生先认错误并丢弃材料。
     // 此分支只结束原监听器的当轮任务，不验证、接受或兑换任何code/token。
@@ -130,7 +137,9 @@ pub(super) fn parse(query: &str) -> Result<Input, GatewayError> {
         ],
     )?;
     if !host.is_empty() && !valid_trae_host(host) {
-        return Err(invalid());
+        return Err(GatewayError::bad_request(
+            "Trae 回调中的账号域名不在国内官方范围内，未受理",
+        ));
     }
     let code = code
         .filter(|code| {
@@ -139,7 +148,11 @@ pub(super) fn parse(query: &str) -> Result<Input, GatewayError> {
                 && code.trim() == code.as_str()
                 && !code.chars().any(|ch| ch.is_control() || ch.is_whitespace())
         })
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| {
+            GatewayError::bad_request(
+                "Trae 回调缺少唯一有效的授权码参数，请确认已完成授权并原样复制完整地址",
+            )
+        })?;
     Ok(Input::Code(code))
 }
 
@@ -300,4 +313,92 @@ fn parse_json(text: &str) -> Result<Value, GatewayError> {
 
 fn invalid() -> GatewayError {
     GatewayError::bad_request("Trae 官方回调参数无效、冲突或没有唯一授权码，未受理")
+}
+
+/// 供已鉴权的当前托管步骤手动粘贴回调使用：允许去首尾空白，并返回脱敏的 400 失败原因。
+pub(super) fn parse_manual_url(raw: &str, expected_callback: &str) -> Result<Input, GatewayError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(GatewayError::bad_request("请粘贴本次授权完成后的完整回调地址"));
+    }
+    if raw.len() > 32 * 1024 || raw.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err(GatewayError::bad_request(
+            "回调地址格式无效（包含多余空白或非法字符），请原样重新复制",
+        ));
+    }
+    let url = url::Url::parse(raw)
+        .map_err(|_| GatewayError::bad_request("回调地址格式无效，请粘贴完整的 http://127.0.0.1 回调地址"))?;
+    if url.fragment().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return Err(GatewayError::bad_request(
+            "回调地址格式无效，请原样复制官方跳转后的完整回调地址",
+        ));
+    }
+    let Some((base, _)) = raw.split_once('?') else {
+        if raw == expected_callback {
+            return Err(GatewayError::bad_request(
+                "回调地址缺少查询参数，请复制浏览器地址栏中的完整回调地址",
+            ));
+        }
+        return Err(GatewayError::bad_request(
+            "回调地址与当前 Trae 登录端口或路径不匹配，请复制本次最新授权跳转的完整地址",
+        ));
+    };
+    if base != expected_callback {
+        return Err(GatewayError::bad_request(
+            "回调地址与当前 Trae 登录端口或路径不匹配，请复制本次最新授权跳转的完整地址",
+        ));
+    }
+    let query = url
+        .query()
+        .filter(|q| !q.is_empty())
+        .ok_or_else(|| GatewayError::bad_request("回调地址缺少查询参数，请复制浏览器地址栏中的完整回调地址"))?;
+    parse(query)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_callback_trims_outer_whitespace_and_gives_sanitized_reasons() {
+        let expected = "http://127.0.0.1:45803/authorize";
+        let secret_code = "n81QgSecretAuthCodeXYZ";
+        let valid_with_ws = format!(
+            "  \n{expected}?isRedirect=true&scope=solo&authCodeInfo=%7B%22AuthCode%22%3A%22{secret_code}%22%2C%22ExpireAt%22%3A1795529742788%7D&loginTraceID=374bf47f-1111-2222-3333-444455556666&host=https%3A%2F%2Fapi.trae.com.cn&userRegion=cn \r\n"
+        );
+        match parse_manual_url(&valid_with_ws, expected) {
+            Ok(Input::Code(code)) => assert_eq!(code.as_str(), secret_code),
+            _ => panic!("trimmed valid Trae callback URL should be accepted"),
+        }
+
+        let wrong_port = parse_manual_url(
+            &format!("http://127.0.0.1:49999/authorize?authCode={secret_code}"),
+            expected,
+        )
+        .err()
+        .expect("wrong port should fail");
+        assert_eq!(wrong_port.status_code, 400);
+        assert!(wrong_port.message.contains("端口或路径不匹配"));
+        assert!(!wrong_port.message.contains(secret_code));
+        assert!(!wrong_port.message.contains("49999"));
+
+        let missing_query = parse_manual_url(expected, expected)
+            .err()
+            .expect("missing query should fail");
+        assert_eq!(missing_query.status_code, 400);
+        assert!(missing_query.message.contains("缺少查询参数"));
+
+        let missing_code = parse_manual_url(&format!("{expected}?isRedirect=true&scope=solo"), expected)
+            .err()
+            .expect("missing auth code should fail");
+        assert_eq!(missing_code.status_code, 400);
+        assert!(missing_code.message.contains("缺少唯一有效的授权码"));
+
+        let refresh_cb = parse_manual_url(&format!("{expected}?refreshToken=secret_rt_999"), expected)
+            .err()
+            .expect("refreshToken callback should fail");
+        assert_eq!(refresh_cb.status_code, 400);
+        assert!(refresh_cb.message.contains("续期令牌"));
+        assert!(!refresh_cb.message.contains("secret_rt_999"));
+    }
 }

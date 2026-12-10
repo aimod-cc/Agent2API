@@ -17,11 +17,12 @@ use crate::server::logging;
 use types::{Detail, Item};
 
 pub const CREDENTIAL: &str = config::KEY_CREDENTIAL_MAINTENANCE;
+pub const ACCOUNT_WARMUP: &str = crate::server::core::account_warmup::TASK_ID;
 pub const MODEL: &str = config::KEY_MODEL_REFRESH;
 pub const UPDATE_CHECK: &str = config::KEY_UPDATE_CHECK;
 pub const PLUGIN_CATALOG: &str = "pluginCatalogCheck";
 pub const MAGPIE_PLUGIN: &str = config::KEY_MAGPIE_PLUGIN_CHECK;
-pub const ALL_TASKS: [&str; 5] = [CREDENTIAL, MODEL, UPDATE_CHECK, PLUGIN_CATALOG, MAGPIE_PLUGIN];
+pub const ALL_TASKS: [&str; 6] = [CREDENTIAL, ACCOUNT_WARMUP, MODEL, UPDATE_CHECK, PLUGIN_CATALOG, MAGPIE_PLUGIN];
 
 pub struct Request {
     pub task_id: String,
@@ -445,6 +446,17 @@ pub fn retry(
     launch_with_update(store, manager, request)
 }
 
+fn blocks_manual_refresh_when_relogin_flagged(provider: &str, account: &Value) -> bool {
+    if account["needsRelogin"] != true || account["canSyncCredentials"] == true {
+        return false;
+    }
+    // 订阅制账号（一次性轮换 refresh_token）、CodeArts（临时令牌与刷新授权独立）及无刷新能力的账号
+    // 仍拦截手动刷新；其余支持刷新的账号允许用户显式手动刷新实测复核，避免误标后永久死锁。
+    providers::subscriptions::contains(provider)
+        || provider == "codearts"
+        || account["canRefresh"] == false
+}
+
 pub async fn refresh_single(
     store: &AccountStore,
     adapter: &dyn providers::adapter::ProviderAdapter,
@@ -457,7 +469,7 @@ pub async fn refresh_single(
     let started = std::time::Instant::now();
     let result = async {
         if let Some(account) = store.public_account_by_id(id) {
-            if account["needsRelogin"] == true && account["canSyncCredentials"] != true {
+            if blocks_manual_refresh_when_relogin_flagged(adapter.provider_id(), &account) {
                 let reason = account["needsReloginReason"].as_str()
                     .map(str::trim).filter(|reason| !reason.is_empty())
                     .unwrap_or("登录授权已失效，请重新登录；自动续期无法恢复已过期或已撤销的刷新令牌。");
@@ -487,4 +499,26 @@ pub async fn refresh_single(
         return Err(GatewayError::with_status(500, error));
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_refresh_allows_rechecking_relogin_flagged_refreshable_accounts() {
+        let ag = json!({ "needsRelogin": true, "canRefresh": true, "canSyncCredentials": false });
+        assert!(!blocks_manual_refresh_when_relogin_flagged("antigravity", &ag));
+        assert!(!blocks_manual_refresh_when_relogin_flagged("workbuddy", &ag));
+
+        let no_refresh = json!({ "needsRelogin": true, "canRefresh": false, "canSyncCredentials": false });
+        assert!(blocks_manual_refresh_when_relogin_flagged("antigravity", &no_refresh));
+
+        assert!(blocks_manual_refresh_when_relogin_flagged("codearts", &ag));
+        assert!(blocks_manual_refresh_when_relogin_flagged("codex-subscription", &ag));
+        assert!(blocks_manual_refresh_when_relogin_flagged("chatgpt-subscription", &ag));
+
+        let desktop_sync = json!({ "needsRelogin": true, "canRefresh": false, "canSyncCredentials": true });
+        assert!(!blocks_manual_refresh_when_relogin_flagged("codearts", &desktop_sync));
+    }
 }

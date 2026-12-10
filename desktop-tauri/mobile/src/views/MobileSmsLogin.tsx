@@ -11,7 +11,7 @@ import {
 import { t } from '../core/i18n'
 import { openExternalUrl } from '../core/servers'
 import { PickerSheet, PickerTrigger } from '../ui/pickers'
-import { MobileAlicom4Captcha, MobileGeetestCaptcha } from './MobileCaptcha'
+import { MobileAlicom4Captcha, MobileAliyunCaptcha, MobileGeetestCaptcha } from './MobileCaptcha'
 
 type Props = {
   provider: string
@@ -305,7 +305,7 @@ export function MobileSmsLogin({
 
   const phoneLocked = Boolean(sms.phone)
   const external = sms.challenge?.type === 'external' ? safeHttpsUrl(sms.challenge.url) : ''
-  const requiresSolvedCaptcha = sms.challenge?.type === 'geetest' || sms.challenge?.type === 'alicom4'
+  const requiresSolvedCaptcha = sms.challenge?.type === 'geetest' || sms.challenge?.type === 'alicom4' || sms.challenge?.type === 'aliyun'
   const showChallenge = Boolean(sms.challenge && (!sms.sent || countdown <= 0))
   const sendDisabled = Boolean(busy) || Boolean(disabled) || (!flow && starting) || countdown > 0 || !phone || (requiresSolvedCaptcha && !captcha)
   const countryLabel = country
@@ -385,6 +385,13 @@ export function MobileSmsLogin({
       {showChallenge && sms.challenge ? (
         sms.challenge.type === 'alicom4' ? (
           <MobileAlicom4Captcha
+            key={`${active.id}:${captchaGeneration}`}
+            config={sms.challenge}
+            disabled={Boolean(busy) || disabled}
+            onChange={setCaptcha}
+          />
+        ) : sms.challenge.type === 'aliyun' ? (
+          <MobileAliyunCaptcha
             key={`${active.id}:${captchaGeneration}`}
             config={sms.challenge}
             disabled={Boolean(busy) || disabled}

@@ -3,7 +3,7 @@ name: agent2api-plugin-builder
 description: Guide for building, packaging, testing, and publishing Agent2API third-party plugins across all three sandboxed plugin types: Provider Plugins (Agent & Web standalone WASM), Scheduled Task Plugins (QuickJS-NG single-file JS), and Local Usage Collector Plugins (offline read-only WASM). Use whenever the user wants to create, modify, debug, package, or publish an Agent2API plugin, provider adapter, check-in/keep-alive task script, or local client usage collector.
 metadata:
   author: Agent2API
-  version: "1.0.4"
+  version: "1.0.7"
 ---
 
 # Agent2API Plugin Builder
@@ -28,9 +28,9 @@ If the user only wants to connect a standard OpenAI / Anthropic / Gemini API-key
 
 1. **No WASI in WASM plugins**: Provider and Collector WASM binaries must target `wasm32-unknown-unknown` with zero `wasi_snapshot_preview1` / `wasi:*` imports.
 2. **Exact least-privilege permissions**:
-   - Provider plugins: `wasm.json` `origins` accepts **exact** `https://host[:port]` origins only — no wildcards (`*`), no paths, no query strings, no credentials.
+   - Provider plugins: `wasm.json` `origins` accepts **exact** `https://host[:port]` origins and **constrained single-label subdomain wildcards** (`https://*.<registrable-domain>`, default port 443 only; no multi-level subdomains, no bare-domain match, no public suffixes or shared multi-tenant cloud/hosting domains, no paths, query strings, or credentials; direct connections still block private/loopback IPs and never follow redirects).
    - Collector plugins: **strictly offline and read-only** — zero network capabilities, only the 4 permitted capabilities (`collector.fs.v1`, `collector.sqlite.v1`, `clock.v1`, `runtime.platform.v1`), and at least one `allowed_roots` entry.
-   - Task plugins: declare `permissions.domains` and `permissions.notify`; mark every password/cookie/token field with `"secret": true`.
+   - Task plugins: declare `permissions.domains`, `permissions.notify`, and (if using interactive CAPTCHA prompts) `permissions.captcha`; mark every password/cookie/token field with `"secret": true`.
 3. **No custom frontend bundles**: Never ship a `ui/` directory or `pack.json.ui` in provider or collector plugins. Agent2API renders declared login forms and task forms natively on desktop, web, and mobile.
 4. **Honest verification status**: Keep `"verified": false` in `wasm.json` until verified end-to-end against real live accounts. Compiling or packaging alone does not equal live verification.
 5. **Never bypass anti-bot/CAPTCHA or spoof official identity**: Surface upstream restrictions or interactive verification to the user through host login interactions instead of spoofing prompts or bypassing checks.

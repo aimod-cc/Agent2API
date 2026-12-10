@@ -40,7 +40,9 @@ function GroupHeading({ title, count }: { title: string; count: number }) {
 
 export function PluginsGalleryPane({
   rail,
+  remoteMode = false,
   payload,
+  storeLoading = false,
   host,
   scripts,
   catalog,
@@ -64,14 +66,17 @@ export function PluginsGalleryPane({
   providerCounts,
   taskStatus,
   collectorStatus,
+  clientCollectorStatus,
   taskData,
   collectorData,
+  clientCollectorData,
   taskUpdatable,
   collectorUpdatable,
   matchingTasksCount,
   matchingCollectorsCount,
   effectiveTaskStatus,
   effectiveCollectorStatus,
+  effectiveClientCollectorStatus,
   filteredRows,
   visibleRows,
   stream,
@@ -99,6 +104,7 @@ export function PluginsGalleryPane({
   onManageCustomSources,
   onTaskStatusChange,
   onCollectorStatusChange,
+  onClientCollectorStatusChange,
   onSearch,
   onSort,
   onViewMode,
@@ -117,6 +123,7 @@ export function PluginsGalleryPane({
   onOpenSettings,
   onOpenDiagnostics,
   onEnablePack,
+  onUpdatePack,
   onPackSettings,
   onPackAbout,
   onInstallStore,
@@ -124,11 +131,14 @@ export function PluginsGalleryPane({
   onShowStoreNotes,
   onTaskNotify,
   onPrepareThirdParty,
+  onPrepareClientThirdParty,
   onOpenScheduledPage,
   onScrollToTop,
 }: {
   rail: PluginRailKey
+  remoteMode?: boolean
   payload: PluginsPayload | null
+  storeLoading?: boolean
   host: HostState | undefined
   scripts: PluginsPayload['scripts']
   catalog: PluginsPayload['catalog'] | undefined
@@ -152,14 +162,17 @@ export function PluginsGalleryPane({
   providerCounts: ProviderCounts
   taskStatus: PluginStatusFilter
   collectorStatus: PluginStatusFilter
+  clientCollectorStatus: PluginStatusFilter
   taskData: PluginsTaskData
   collectorData: PluginsCollectorData
+  clientCollectorData: PluginsCollectorData
   taskUpdatable: number
   collectorUpdatable: number
   matchingTasksCount: number
   matchingCollectorsCount: number
   effectiveTaskStatus: PluginStatusFilter
   effectiveCollectorStatus: PluginStatusFilter
+  effectiveClientCollectorStatus: PluginStatusFilter
   filteredRows: UnifiedPluginRow[]
   visibleRows: UnifiedPluginRow[]
   stream: PluginStreamState
@@ -187,6 +200,7 @@ export function PluginsGalleryPane({
   onManageCustomSources: () => void
   onTaskStatusChange: (next: PluginStatusFilter) => void
   onCollectorStatusChange: (next: PluginStatusFilter) => void
+  onClientCollectorStatusChange: (next: PluginStatusFilter) => void
   onSearch: (value: string) => void
   onSort: (value: PluginSortKey) => void
   onViewMode: (value: PluginViewMode) => void
@@ -205,6 +219,7 @@ export function PluginsGalleryPane({
   onOpenSettings: () => void
   onOpenDiagnostics: () => void
   onEnablePack: (id: string, enabled: boolean) => void
+  onUpdatePack: (id: string) => void
   onPackSettings: (id: string) => void
   onPackAbout: (id: string) => void
   onInstallStore: (item: StorePlugin) => void
@@ -212,6 +227,7 @@ export function PluginsGalleryPane({
   onShowStoreNotes: (item: StorePlugin) => void
   onTaskNotify: (message: string, kind?: 'ok' | 'err') => void
   onPrepareThirdParty: (input: ThirdPartyPrepareInput) => void
+  onPrepareClientThirdParty: (input: ThirdPartyPrepareInput) => void
   onOpenScheduledPage: (pluginId?: string) => void
   onScrollToTop: () => void
 }) {
@@ -220,6 +236,7 @@ export function PluginsGalleryPane({
   const isProvidersRail = rail === 'providers'
   const isScheduledRail = rail === 'scheduled'
   const isCollectorRail = rail === 'local-collectors'
+  const isClientCollectorRail = rail === 'client-collectors'
   const checking = busy === 'check' || catalog?.checking === true
 
   const showProvidersSection = isProvidersRail || isErrorRail || (isOverviewRail && (overviewType === 'all' || overviewType === 'providers'))
@@ -249,7 +266,7 @@ export function PluginsGalleryPane({
   const showUnifiedOverviewEmpty = isGroupedOverview && payload !== null && groupedTotalCount === 0 && !unmatchedScriptOperation
   const showErrorEmpty = isErrorRail && payload !== null && errorTotalCount === 0 && !unmatchedScriptOperation
   const showStandaloneProviderEmpty = (isProvidersRail || (isOverviewRail && overviewType === 'providers'))
-    && payload !== null && filteredRows.length === 0 && !unmatchedScriptOperation
+    && payload !== null && filteredRows.length === 0 && !unmatchedScriptOperation && !(isProvidersRail && storeLoading)
 
   const renderRow = (row: UnifiedPluginRow) => {
     const selectionDisabled = locked || batchItemByKey.get(row.selectionKey)?.active === true
@@ -259,9 +276,9 @@ export function PluginsGalleryPane({
       const operation = operationById.get(pack.id)
       return <InstalledPluginCard key={row.key} viewMode={viewMode} pack={pack} store={row.store}
         host={host || null} update={updatesById.get(pack.id)} operation={operation} disabled={locked || operation?.active === true}
-        selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
-        selectionKey={row.selectionKey} onToggleSelect={onToggleSelect}
-        onEnabled={onEnablePack} onSettings={onPackSettings} onDetails={onPackAbout} />
+        checking={checking} selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
+        selectionKey={row.selectionKey} onToggleSelect={onToggleSelect} resolveIcon={resolveIcon}
+        onEnabled={onEnablePack} onUpdate={onUpdatePack} onCheck={onCheck} onSettings={onPackSettings} onDetails={onPackAbout} />
     }
     if (row.kind === 'native-store') {
       const item = row.item
@@ -269,7 +286,7 @@ export function PluginsGalleryPane({
       return <StorePluginCard key={row.key} viewMode={viewMode} item={item} target={target}
         operation={operation} disabled={locked}
         selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
-        selectionKey={row.selectionKey} onToggleSelect={onToggleSelect}
+        selectionKey={row.selectionKey} onToggleSelect={onToggleSelect} resolveIcon={resolveIcon}
         onInstall={onInstallStore} onDetails={onOpenStoreDetails} onNotes={onShowStoreNotes} />
     }
     if (row.kind === 'script-installed') {
@@ -298,9 +315,9 @@ export function PluginsGalleryPane({
     <div className='plugins-main-pane'>
       <div className='plugins-fixed-area'>
         <PluginPageToolbar
-          title={pluginRailTitle(rail)}
+          title={pluginRailTitle(rail, remoteMode)}
           count={toolbarCount}
-          subtitle={pluginRailSubtitle(rail)}
+          subtitle={pluginRailSubtitle(rail, remoteMode)}
           search={search}
           sort={sortBy}
           viewMode={viewMode}
@@ -308,7 +325,7 @@ export function PluginsGalleryPane({
           locked={locked}
           checking={checking}
           scheduledMode={isScheduledRail}
-          collectorMode={isCollectorRail}
+          collectorMode={isCollectorRail || isClientCollectorRail}
           showProviderTools={showProvidersSection}
           updateCount={pendingUpdatesCount}
           updateDisabled={locked || active || scripts?.operation.active === true}
@@ -341,6 +358,7 @@ export function PluginsGalleryPane({
             providerCount={rail === 'updatable' ? providerCounts.updatable : providerCounts.installed}
             scheduledCount={rail === 'updatable' ? taskUpdatable : taskData.installedCount}
             collectorCount={rail === 'updatable' ? collectorUpdatable : collectorData.installedCount}
+            collectorLabel={remoteMode ? t('服务器采集') : t('本机采集')}
             onChange={onOverviewTypeChange}
           />
         ) : null}
@@ -370,13 +388,25 @@ export function PluginsGalleryPane({
 
         {isCollectorRail ? (
           <PluginStatusFilterBar
-            ariaLabel={t('本机采集筛选')}
+            ariaLabel={remoteMode ? t('服务器采集筛选') : t('本机采集筛选')}
             status={collectorStatus}
             totalCount={collectorData.totalCount}
             installedCount={collectorData.installedCount}
             storeUninstalledCount={collectorData.storeUninstalledCount}
             updatableCount={collectorData.updatableCount}
             onStatusChange={onCollectorStatusChange}
+          />
+        ) : null}
+
+        {isClientCollectorRail ? (
+          <PluginStatusFilterBar
+            ariaLabel={t('当前电脑采集筛选')}
+            status={clientCollectorStatus}
+            totalCount={clientCollectorData.totalCount}
+            installedCount={clientCollectorData.installedCount}
+            storeUninstalledCount={clientCollectorData.storeUninstalledCount}
+            updatableCount={clientCollectorData.updatableCount}
+            onStatusChange={onClientCollectorStatusChange}
           />
         ) : null}
 
@@ -417,6 +447,12 @@ export function PluginsGalleryPane({
         ) : null}
 
         {!payload && showProvidersSection ? (
+          <Card className='shrink-0'><Empty>
+            <EmptyTitle>{t('正在读取插件列表…')}</EmptyTitle>
+          </Empty></Card>
+        ) : null}
+
+        {isProvidersRail && payload && storeLoading && filteredRows.length === 0 ? (
           <Card className='shrink-0'><Empty>
             <EmptyTitle>{t('正在读取插件列表…')}</EmptyTitle>
           </Empty></Card>
@@ -526,6 +562,9 @@ export function PluginsGalleryPane({
               onScrollTop={onScrollToTop}
               t={t}
             />
+            {isProvidersRail && storeLoading ? (
+              <p className='m-0 mt-3 text-center text-[12px] text-muted-foreground'>{t('正在加载…')}</p>
+            ) : null}
           </section>
         ) : null}
 
@@ -558,12 +597,14 @@ export function PluginsGalleryPane({
         {showCollectorsSection ? (
           <LocalCollectorsSection
             payload={collectorData.payload}
+            apiBase='/api/local-collectors'
+            scope='server'
             query={deferredSearch}
             status={effectiveCollectorStatus}
             onlyErrored={isErrorRail}
             hideEmpty={isGroupedOverview || isErrorRail}
             sectionHeader={isGroupedOverview || (isErrorRail && filteredRows.length > 0)
-              ? <GroupHeading title={t('本机采集')} count={matchingCollectorsCount} />
+              ? <GroupHeading title={remoteMode ? t('服务器采集') : t('本机采集')} count={matchingCollectorsCount} />
               : undefined}
             locked={locked}
             resolveIcon={resolveIcon}
@@ -575,7 +616,29 @@ export function PluginsGalleryPane({
             onPrepareThirdParty={onPrepareThirdParty}
             onOpenLocalDirect={() => {
               bridge().wbApp?.showPage?.('agent')
-              window.wbAgentPanel?.openLocalDirect?.()
+              window.wbAgentPanel?.openLocalDirect?.('server')
+            }}
+          />
+        ) : null}
+
+        {isClientCollectorRail ? (
+          <LocalCollectorsSection
+            payload={clientCollectorData.payload}
+            apiBase='/api/client-collectors'
+            scope='client'
+            query={deferredSearch}
+            status={effectiveClientCollectorStatus}
+            locked={locked}
+            resolveIcon={resolveIcon}
+            onRefresh={async () => {
+              await clientCollectorData.refresh()
+              void window.wbAgentPanel?.refreshLocalDirect?.()
+            }}
+            onFileInstall={onOpenInstall}
+            onPrepareThirdParty={onPrepareClientThirdParty}
+            onOpenLocalDirect={() => {
+              bridge().wbApp?.showPage?.('agent')
+              window.wbAgentPanel?.openLocalDirect?.('client')
             }}
           />
         ) : null}

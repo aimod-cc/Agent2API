@@ -33,6 +33,12 @@ pub struct Item {
     pub latest_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_prompt: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -155,6 +161,9 @@ pub fn item(raw: &Value, index: usize, snapshots: &HashMap<String, AccountSnapsh
         current_version: text(raw, "currentVersion"),
         latest_version: text(raw, "latestVersion"),
         change_label: text(raw, "changeLabel"),
+        warmup_group: text(raw, "warmupGroup"),
+        warmup_model: text(raw, "warmupModel"),
+        warmup_prompt: text(raw, "warmupPrompt"),
     }
 }
 

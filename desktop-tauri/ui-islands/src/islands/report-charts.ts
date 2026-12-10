@@ -38,6 +38,32 @@ export type StatsOverview = StatsUsage & {
   topModel?: { model?: string; tokens?: number; percentage?: number } | null
 }
 export type CacheRateWindow = { inputTokens?: number; hitTokens?: number; rate?: number }
+export type HeatmapRangeBucket = {
+  i: number
+  requests?: number
+  tokens?: number
+  costUsd?: number
+}
+export type HeatmapRangeData = {
+  startMs: number
+  endMs: number
+  slots: number
+  buckets: HeatmapRangeBucket[]
+}
+export type HeatmapWeek = {
+  year: number
+  week: number
+  requests?: number
+  tokens?: number
+  costUsd?: number
+}
+export type HeatmapMonth = {
+  year: number
+  month: number
+  requests?: number
+  tokens?: number
+  costUsd?: number
+}
 export type StatsSummary = {
   range?: string; startDate?: string; endDate?: string
   origin?: string; hasLocalDirect?: boolean
@@ -52,6 +78,9 @@ export type StatsSummary = {
   apiKeyDetail?: { filterValue?: string; label?: string; requests?: number; totalTokens?: number; costUsd?: number; unpricedRequests?: number; detailsComplete?: boolean; clients?: StatsGroup[]; models?: StatsGroup[] } | null
   clientDetail?: { id?: string; label?: string; requests?: number; totalTokens?: number; costUsd?: number; unpricedRequests?: number; apiKeysComplete?: boolean; modelsComplete?: boolean; apiKeys?: StatsGroup[]; models?: StatsGroup[] } | null
   heatmap?: StatsDay[]
+  heatmapRange?: HeatmapRangeData | null
+  heatmapWeeks?: HeatmapWeek[]
+  heatmapMonths?: HeatmapMonth[]
   cacheRates?: Record<string, CacheRateWindow>
   cacheTrend24h?: StatsHour[]
   dailyTrend?: StatsDay[]

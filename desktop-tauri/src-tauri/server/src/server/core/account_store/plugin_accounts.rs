@@ -682,6 +682,7 @@ impl AccountStore {
                 // 重新登录拿到新凭证后，同次清掉旧凭证的重登录标记与已失效的续期预约。
                 record.remove("needsRelogin");
                 record.remove("needsReloginReason");
+                record.remove("refreshTokenInvalidStreak");
                 clear_refresh_reservations(&mut record);
                 record
             } else {

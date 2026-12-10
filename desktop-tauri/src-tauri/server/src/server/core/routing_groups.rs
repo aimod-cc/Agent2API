@@ -60,13 +60,23 @@ fn manifest(provider: &str) -> Vec<Value> {
                 let mut enriched = custom_providers::enrich_model(&item).0;
                 let id = model_id(&enriched);
                 let effective = custom_providers::effective_protocol_of_provider(&owner, Some(&id));
-                if effective == custom_providers::PROTOCOL_EMBEDDINGS {
+                if effective == custom_providers::PROTOCOL_IMAGES {
+                    if let Some(map) = enriched.as_object_mut() {
+                        map.insert("kind".into(), Value::String("image".into()));
+                    }
+                } else if effective == custom_providers::PROTOCOL_EMBEDDINGS {
                     if let Some(map) = enriched.as_object_mut() {
                         map.insert("kind".into(), Value::String("embedding".into()));
                     }
                 } else if effective == custom_providers::PROTOCOL_RERANK {
                     if let Some(map) = enriched.as_object_mut() {
                         map.insert("kind".into(), Value::String("rerank".into()));
+                    }
+                } else if effective == custom_providers::PROTOCOL_DECISIONS
+                    || effective == custom_providers::PROTOCOL_SYSTEMONE
+                {
+                    if let Some(map) = enriched.as_object_mut() {
+                        map.insert("kind".into(), Value::String("decision".into()));
                     }
                 }
                 enriched
@@ -96,6 +106,7 @@ pub fn choices(store: &AccountStore) -> Vec<Value> {
             if providers::images::model_is_image(&item)
                 || providers::embeddings::model_is_embedding(&item)
                 || providers::rerank::model_is_rerank(&item)
+                || providers::decisions::model_is_decision(&item)
             {
                 continue;
             }
@@ -206,6 +217,9 @@ fn member_block_reason(
     if providers::rerank::model_is_rerank(item) {
         return Some("重排模型不能用于对话路由".to_string());
     }
+    if providers::decisions::model_is_decision(item) {
+        return Some("决策模型不能用于对话路由".to_string());
+    }
     if !model_is_enabled {
         // 模型管理里的「启用 / 映射」开关与自定义模型启停开关控制全局可见性；
         // 关掉后路由组也不应继续转发，同时保留成员配置便于随时重新打开。
@@ -251,6 +265,15 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
         }
         let ordered_ids = order_member_accounts(member, &sorting);
         for id in &ordered_ids {
+            if !key_scope::allows_account(scope, id) {
+                let name = by_id
+                    .get(id.as_str())
+                    .map(|account| routing::account_name(account, id))
+                    .unwrap_or_else(|| id.clone());
+                result.blocked.push(json!({ "id": id, "memberId": member.id, "provider": member.provider, "model": actual,
+                    "name": name, "state": "unavailable", "reason": "网关 Key 不允许此账号" }));
+                continue;
+            }
             let Some(account) = by_id.get(id.as_str()).filter(|account| routing::provider_of(account) == member.provider) else {
                 result.blocked.push(json!({ "id": id, "memberId": member.id, "provider": member.provider, "model": actual,
                     "name": id, "state": "unavailable", "reason": "参与账号已移除或不属于此提供商" }));
@@ -274,6 +297,7 @@ pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accoun
             Some(item) if providers::images::model_is_image(&item) => return Err("对话路由组不能加入生图模型".into()),
             Some(item) if providers::embeddings::model_is_embedding(&item) => return Err("对话路由组不能加入嵌入模型".into()),
             Some(item) if providers::rerank::model_is_rerank(&item) => return Err("对话路由组不能加入重排模型".into()),
+            Some(item) if providers::decisions::model_is_decision(&item) => return Err("对话路由组不能加入决策模型".into()),
             None if previous.is_none() => return Err(format!("提供商中找不到模型 {}，请刷新后重试", member.model)),
             _ => {},
         }
@@ -292,12 +316,13 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
     let rules = model_rules::shared();
     let mut entries = HashMap::new();
     for group in profiles.groups.values() {
-        if !key_scope::allows_model(scope, &group.model) { continue; }
+        if !key_scope::allows_routing_group(scope, &group.id, &group.model) { continue; }
         let members: Vec<_> = group.members.iter().filter(|member| member.included && key_scope::allows_provider(scope, &member.provider)
             && provider_active(&member.provider)
             && model_enabled_with(&rules, custom_providers::get(&member.provider).as_ref(), &member.provider, &member.model)
             && accounts.available_providers.contains(&member.provider) && member.accounts.iter().any(|id|
-                accounts.accounts.iter().any(|account| routing::account_id(account) == Some(id) && routing::provider_of(account) == member.provider && account.get("enabled") != Some(&Value::Bool(false)))))
+                key_scope::allows_account(scope, id)
+                    && accounts.accounts.iter().any(|account| routing::account_id(account) == Some(id) && routing::provider_of(account) == member.provider && account.get("enabled") != Some(&Value::Bool(false)))))
             .filter_map(|member| catalog_model(&member.provider, &member.model))
             .filter(is_chat_model)
             .collect();
@@ -338,7 +363,7 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
         };
         let Some(group) = group else { return true; };
         let Some(entry) = entries.get(&group.id) else { return false; };
-        if !key_scope::allows_model(scope, &model) { return false; }
+        if !key_scope::allows_routing_group(scope, &group.id, &model) { return false; }
         *item = entry.clone();
         item["id"] = model.into();
         true
@@ -347,7 +372,7 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
         let Some(entry) = entries.get(&group.id) else { continue; };
         let names = std::iter::once(group.model.as_str()).chain(group.exact_aliases());
         for name in names {
-            if !key_scope::allows_model(scope, name)
+            if !key_scope::allows_routing_group(scope, &group.id, name)
                 || profiles.group_for_exact_model(name).is_none_or(|selected| selected.id != group.id)
                 || data.iter().any(|item| model_id(item).eq_ignore_ascii_case(name)) { continue; }
             let mut item = entry.clone();
@@ -361,6 +386,7 @@ fn is_chat_model(item: &Value) -> bool {
     !providers::images::model_is_image(item)
         && !providers::embeddings::model_is_embedding(item)
         && !providers::rerank::model_is_rerank(item)
+        && !providers::decisions::model_is_decision(item)
 }
 
 #[cfg(test)]
@@ -433,5 +459,31 @@ mod tests {
             member_block_reason(&member, None, true, false, &RequestNeeds::default(), None, None).as_deref(),
             Some("模型已不在提供商目录中，配置保留但不参与转发")
         );
+    }
+
+    #[test]
+    fn key_scope_account_filter_and_routing_group_binding_work_independently() {
+        let scope_group_only = KeyScope::from_allowlists_full(
+            &[],
+            &[],
+            &["grp-1".into()],
+            &[],
+        );
+        assert!(scope_group_only.is_restricted());
+        assert!(scope_group_only.allows_routing_group("grp-1", "any-renamed-model"));
+        assert!(!scope_group_only.allows_routing_group("grp-2", "other-model"));
+        assert!(!scope_group_only.allows_model("gpt-4o"));
+
+        let scope_acct = KeyScope::from_allowlists_full(
+            &[],
+            &["acct-1".into()],
+            &[],
+            &[],
+        );
+        assert!(scope_acct.is_restricted());
+        assert!(scope_acct.allows_account("acct-1"));
+        assert!(!scope_acct.allows_account("acct-2"));
+        assert!(!scope_acct.allows_account(""));
+        assert!(scope_acct.allows_model("gpt-4o"));
     }
 }

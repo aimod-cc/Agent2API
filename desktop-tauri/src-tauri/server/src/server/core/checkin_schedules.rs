@@ -42,6 +42,7 @@ use crate::server::core::auto_checkin;
 use crate::server::core::auto_checkin::times;
 
 pub mod account_plan;
+pub mod target;
 
 /// 条目上限：再多列表难以扫读，定点签到的语义也不需要更多
 pub const MAX_SCHEDULES: usize = 10;
@@ -114,11 +115,16 @@ fn stored_entries() -> Option<Vec<Value>> {
 /// 单条的归一化：id / label / enabled / time / providers 逐个兜底。
 /// time 坏了回落 DEFAULT_TIME（调度起不来比时刻错更糟，与 auto_checkin 同）。
 fn normalize_schedule(raw: &Value) -> Schedule {
-    let known = auto_checkin::checkin_providers();
-    normalize_schedule_with(raw, &known)
+    let known = auto_checkin::known_schedule_targets();
+    let default_daily = auto_checkin::checkin_providers();
+    normalize_schedule_with(raw, &known, &default_daily)
 }
 
-fn normalize_schedule_with(raw: &Value, known: &[String]) -> Schedule {
+fn normalize_schedule_with(
+    raw: &Value,
+    known: &[String],
+    default_daily: &[String],
+) -> Schedule {
     let id = raw
         .get("id")
         .and_then(Value::as_str)
@@ -140,7 +146,14 @@ fn normalize_schedule_with(raw: &Value, known: &[String]) -> Schedule {
         .and_then(|value| auto_checkin::normalize_time(Some(value)).ok())
         .filter(|end| times::valid_range(&time, end))
         .unwrap_or_else(|| times::default_time_end(&time));
-    let providers = auto_checkin::normalize_providers_with(raw.get("providers"), known);
+    let providers =
+        auto_checkin::normalize_schedule_targets_with(raw.get("providers"), known, default_daily);
+    let mut time_whitelist = known.to_vec();
+    for item in &providers {
+        if !time_whitelist.iter().any(|existing| existing == item) {
+            time_whitelist.push(item.clone());
+        }
+    }
     Schedule {
         id,
         label,
@@ -148,7 +161,7 @@ fn normalize_schedule_with(raw: &Value, known: &[String]) -> Schedule {
         time,
         time_end,
         providers,
-        provider_times: times::normalize_overrides_with(raw.get("providerTimes"), known),
+        provider_times: times::normalize_overrides_with(raw.get("providerTimes"), &time_whitelist),
         retry_time: times::normalize_retry_time(raw.get("retryTime")),
         retry_gap_minutes: retry_number(raw, "retryGapMinutes", 10, MAX_RETRY_GAP_MINUTES),
         retry_limit: retry_number(raw, "retryLimit", 3, MAX_RETRY_LIMIT),
@@ -191,11 +204,16 @@ fn legacy_schedule() -> Schedule {
 }
 
 fn legacy_schedule_of(raw: &Map<String, Value>) -> Schedule {
-    let known = auto_checkin::checkin_providers();
-    legacy_schedule_of_with(raw, &known)
+    let known = auto_checkin::known_schedule_targets();
+    let default_daily = auto_checkin::checkin_providers();
+    legacy_schedule_of_with(raw, &known, &default_daily)
 }
 
-fn legacy_schedule_of_with(raw: &Map<String, Value>, known: &[String]) -> Schedule {
+fn legacy_schedule_of_with(
+    raw: &Map<String, Value>,
+    known: &[String],
+    default_daily: &[String],
+) -> Schedule {
     normalize_schedule_with(&json!({
         "id": DEFAULT_SCHEDULE_ID,
         "enabled": raw.get("enabled").cloned().unwrap_or(Value::Null),
@@ -211,13 +229,14 @@ fn legacy_schedule_of_with(raw: &Map<String, Value>, known: &[String]) -> Schedu
         "lastFiredProviders": raw.get("lastFiredProviders").cloned().unwrap_or(Value::Null),
         "lastRetriedProviders": raw.get("lastRetriedProviders").cloned().unwrap_or(Value::Null),
         "lastResult": raw.get("lastResult").cloned().unwrap_or(Value::Null),
-    }), known)
+    }), known, default_daily)
 }
 
 /// 全部条目（调度循环与快照的组装原料）。
 /// `schedules` 键缺失 → 旧字段合成的默认条目；存在（含 `[]`）→ 存储为准。
 pub fn list() -> Vec<Schedule> {
-    let known = auto_checkin::checkin_providers();
+    let known = auto_checkin::known_schedule_targets();
+    let default_daily = auto_checkin::checkin_providers();
     let stored = config::with_raw(|raw| {
         let Some(Value::Object(obj)) = raw.get(auto_checkin::CONFIG_KEY) else {
             return (None, None);
@@ -230,11 +249,11 @@ pub fn list() -> Vec<Schedule> {
     match stored {
         Some((Some(items), _)) if !items.is_empty() => items
             .iter()
-            .map(|raw| normalize_schedule_with(raw, &known))
+            .map(|raw| normalize_schedule_with(raw, &known, &default_daily))
             .collect(),
         Some((Some(_), _)) => Vec::new(),
-        Some((None, Some(obj))) => vec![legacy_schedule_of_with(&obj, &known)],
-        _ => vec![legacy_schedule_of_with(&Map::new(), &known)],
+        Some((None, Some(obj))) => vec![legacy_schedule_of_with(&obj, &known, &default_daily)],
+        _ => vec![legacy_schedule_of_with(&Map::new(), &known, &default_daily)],
     }
 }
 
@@ -282,26 +301,6 @@ pub fn upsert(payload: &Value) -> Result<Schedule, String> {
         .unwrap_or_else(|| format!("schedule-{}", crate::server::logging::now_ms()));
     let time = auto_checkin::normalize_time(payload.get("time"))
         .map_err(|error| error.message)?;
-    // 范围：只认注册过的提供商（去重、按注册顺序）；一条不勾到点也无账号可签
-    let list_value = payload.get("providers");
-    let picked: Vec<String> = auto_checkin::checkin_providers()
-        .into_iter()
-        .filter(|id| {
-            list_value
-                .and_then(Value::as_array)
-                .map(|items| items.iter().any(|item| item.as_str() == Some(id.as_str())))
-                .unwrap_or(false)
-        })
-        .collect();
-    if picked.is_empty() {
-        return Err("至少勾选一家签到提供商".to_string());
-    }
-    let label = payload
-        .get("label")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-
     let entries = stored_entries().unwrap_or_default();
     let existing = entries.iter().position(|raw| {
         raw.get("id").and_then(Value::as_str) == Some(id.as_str())
@@ -311,6 +310,37 @@ pub fn upsert(payload: &Value) -> Result<Schedule, String> {
     }
     let existing_entry = existing.map(|index| normalize_schedule(&entries[index]))
         .or_else(|| (!stored_key_exists() && id == DEFAULT_SCHEDULE_ID).then(legacy_schedule));
+    // 范围：每日签到 + 限时活动（去重、按注册顺序），同时保留旧条目中插件暂未加载的项。
+    let list_value = payload.get("providers");
+    let mut known = auto_checkin::known_schedule_targets();
+    if let Some(old) = &existing_entry {
+        for item in &old.providers {
+            if target::is_campaign(item)
+                && !known.iter().any(|existing_id| existing_id == item)
+                && !crate::server::core::plugin_host::serves_provider(target::provider_id(item))
+            {
+                known.push(item.clone());
+            }
+        }
+    }
+    let picked: Vec<String> = known
+        .iter()
+        .filter(|id| {
+            list_value
+                .and_then(Value::as_array)
+                .map(|items| items.iter().any(|item| item.as_str() == Some(id.as_str())))
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    if picked.is_empty() {
+        return Err("至少勾选一个签到或活动平台".to_string());
+    }
+    let label = payload
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let enabled = match payload.get("enabled").and_then(Value::as_bool) {
         Some(flag) => flag,
         // 缺省：更新保持原开关；新建默认开 —— 但第一次固化**合成条目**时，
@@ -344,7 +374,7 @@ pub fn upsert(payload: &Value) -> Result<Schedule, String> {
     // 三个字段都**只认 payload 里真的给了的键**：老界面（与 `configure` 那条兼容
     // 入口）只传 time/providers，不该把它们顺手重置成缺省值。
     let provider_times = match payload.get("providerTimes") {
-        Some(value) => times::normalize_overrides(Some(value)),
+        Some(value) => times::normalize_overrides_with(Some(value), &known),
         None => existing_entry
             .as_ref()
             .map(|old| old.provider_times.clone())
@@ -417,6 +447,29 @@ pub fn upsert(payload: &Value) -> Result<Schedule, String> {
             schedule.last_retried_providers = current.last_retried_providers;
             schedule.account_plan = current.account_plan;
             schedule.last_result = current.last_result;
+        }
+        let campaign_ids: Vec<String> = schedule
+            .providers
+            .iter()
+            .filter(|item| target::is_campaign(item))
+            .map(|item| target::provider_id(item).to_string())
+            .filter(|provider| !provider.is_empty())
+            .collect();
+        if !campaign_ids.is_empty() {
+            let mut seen: Vec<String> = state
+                .get("campaignTargetsSeen")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            for provider in campaign_ids {
+                if !seen.contains(&provider) {
+                    seen.push(provider);
+                }
+            }
+            state.insert("campaignTargetsSeen".to_string(), json!(seen));
         }
         match index {
             Some(index) => entries[index] = to_value(&schedule),
@@ -536,12 +589,18 @@ fn providers_version() -> i64 {
         .unwrap_or(1)
 }
 
-/// 清单按注册顺序归一（只留认识的家、去重）
+/// 清单按注册顺序归一（只留认识的家、去重，同时保留限时活动项）
 fn ordered_providers(picked: &[String]) -> Vec<String> {
-    auto_checkin::checkin_providers()
+    let mut ordered: Vec<String> = auto_checkin::known_schedule_targets()
         .into_iter()
         .filter(|id| picked.iter().any(|item| item == id))
-        .collect()
+        .collect();
+    for item in picked {
+        if target::is_campaign(item) && !ordered.iter().any(|existing| existing == item) {
+            ordered.push(item.clone());
+        }
+    }
+    ordered
 }
 
 /// 把「加入版本晚于配置里这一版」的家补进每一条条目的范围，然后记下版本。

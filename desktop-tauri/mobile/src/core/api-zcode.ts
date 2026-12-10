@@ -18,10 +18,16 @@ export type CaptchaPoolStats = ZcodeCaptchaPoolStats
 
 type CaptchaConfig = ZcodeCaptchaConfig
 type CaptchaApi = {
+  solve?(
+    config: CaptchaConfig,
+    request: (param: string) => Promise<{ captchaResult: boolean; bizResult: boolean; continueVerification?: boolean }>,
+    signal?: AbortSignal,
+    options?: { protocol?: 'v2' | 'v3'; onPhase?: (phase: CaptchaPhase) => void },
+  ): Promise<unknown>
   requestToken(
     config: CaptchaConfig,
     signal?: AbortSignal,
-    options?: { onPhase?: (phase: CaptchaPhase) => void },
+    options?: { protocol?: 'v2' | 'v3'; onPhase?: (phase: CaptchaPhase) => void },
   ): Promise<{ param: string }>
   cancel(): boolean
   isBusy(): boolean
@@ -30,7 +36,7 @@ type CaptchaApi = {
 const captchaApi = () => (window as Window & { wbAliyunCaptcha?: CaptchaApi }).wbAliyunCaptcha
 let captchaLoading: Promise<CaptchaApi> | null = null
 
-function loadCaptcha(): Promise<CaptchaApi> {
+export function loadCaptcha(): Promise<CaptchaApi> {
   const api = captchaApi()
   if (api) return Promise.resolve(api)
   if (captchaLoading) return captchaLoading
@@ -196,7 +202,10 @@ export async function verifyPlanChannel(
     if (!config.enabled) throw new Error('captcha_config_unavailable')
     const captcha = await loadCaptcha()
     requireCurrent()
-    const token = await captcha.requestToken(config, signal, { onPhase: reportPhase })
+    const token = await captcha.requestToken(config, signal, {
+      protocol: config.protocol === 'v2' ? 'v2' : 'v3',
+      onPhase: reportPhase,
+    })
     requireCurrent()
     if (typeof token?.param !== 'string' || !token.param.trim()) throw new Error('invalid_captcha_token')
     reportPhase('submitting')

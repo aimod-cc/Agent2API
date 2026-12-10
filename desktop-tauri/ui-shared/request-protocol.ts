@@ -88,6 +88,19 @@ export function normalizeRequestProtocol(raw: unknown): string {
     case '/v1/rerank':
     case '/v2/rerank':
       return 'rerank'
+    case 'decisions':
+    case 'decision':
+    case 'openai_decisions':
+    case '/decisions':
+    case '/v1/decisions':
+      return 'decisions'
+    case 'systemone':
+    case 'system_one':
+    case 'system-one':
+    case 'typesafe_systemone':
+    case '/systemone':
+    case '/v1/systemone':
+      return 'systemone'
     case 'claude_cli':
       return 'claude_cli'
     case 'ai_sdk_ndjson':
@@ -128,6 +141,10 @@ export function requestProtocolShortLabel(
       return '/v1/embeddings'
     case 'rerank':
       return '/v1/rerank'
+    case 'decisions':
+      return '/v1/decisions'
+    case 'systemone':
+      return '/v1/systemone'
     case 'claude_cli':
       return 'Claude CLI'
     case 'ai_sdk_ndjson':
@@ -175,6 +192,10 @@ export function requestProtocolFullLabel(
       return '/v1/embeddings (OpenAI Embeddings)'
     case 'rerank':
       return '/v1/rerank (Rerank)'
+    case 'decisions':
+      return '/v1/decisions (OpenAI Decisions)'
+    case 'systemone':
+      return '/v1/systemone (System One)'
     case 'claude_cli':
       return 'Claude Code CLI'
     case 'ai_sdk_ndjson':

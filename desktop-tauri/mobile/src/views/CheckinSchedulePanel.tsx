@@ -35,6 +35,33 @@ import {
 import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
 import { checkinRangeText, defaultCheckinEnd } from '../../../ui-shared/checkin-window'
 
+const CAMPAIGN_PREFIX = 'campaign:'
+
+type ScheduleProviderOption = {
+  id: string
+  provider?: string
+  kind?: 'daily' | 'campaign'
+  label: string
+}
+
+function targetKindOf(item: { id: string; kind?: 'daily' | 'campaign' }): 'daily' | 'campaign' {
+  if (item.kind === 'campaign' || item.kind === 'daily') return item.kind
+  return item.id.startsWith(CAMPAIGN_PREFIX) ? 'campaign' : 'daily'
+}
+
+function targetDisplayName(
+  id: string,
+  options: ReadonlyArray<ScheduleProviderOption>,
+  rows?: ReadonlyArray<{ id: string; provider?: string; kind?: 'daily' | 'campaign'; label: string }>,
+): string {
+  const option = options.find(item => item.id === id)
+  const row = rows?.find(item => item.id === id)
+  const kind = targetKindOf({ id, kind: option?.kind ?? row?.kind })
+  const provider = option?.provider ?? row?.provider ?? (id.startsWith(CAMPAIGN_PREFIX) ? id.slice(CAMPAIGN_PREFIX.length) : id)
+  const base = option?.label ? t(option.label) : row?.label ? t(row.label) : providerDisplayName(provider)
+  return kind === 'campaign' ? t('{name}（限时活动）', { name: base }) : base
+}
+
 export function CheckinSchedulePanel({
   center,
   onReload,
@@ -190,11 +217,11 @@ export function CheckinSchedulePanel({
             {entry.providers?.length ? (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
                 {entry.providers.slice(0, 5).map(p => (
-                  <TonalChip key={p}>{providerDisplayName(p)}</TonalChip>
+                  <TonalChip key={p}>{targetDisplayName(p, center.auto.providerOptions, entry.providerRows)}</TonalChip>
                 ))}
                 {entry.providers.length > 5 ? (
                   <TonalChip tone='primary'>
-                    {t('等 {n} 个提供商', { n: entry.providers.length })}
+                    {t('等 {n} 项', { n: entry.providers.length })}
                   </TonalChip>
                 ) : null}
               </div>
@@ -437,7 +464,7 @@ function ScheduleEditorSheet({
 }: {
   open: boolean
   entry: ScheduleEntry | null
-  providerOptions: ReadonlyArray<{ id: string; label: string }>
+  providerOptions: ReadonlyArray<ScheduleProviderOption>
   defaultRetryTime: string
   onClose: () => void
   onSaved: () => Promise<void>
@@ -450,6 +477,20 @@ function ScheduleEditorSheet({
   const [retryGap, setRetryGap] = useState('30')
   const [retryLimit, setRetryLimit] = useState('2')
   const [saving, setSaving] = useState(false)
+
+  const allOptions: ScheduleProviderOption[] = [
+    ...providerOptions,
+    ...(entry?.providers ?? [])
+      .filter(id => !providerOptions.some(option => option.id === id))
+      .map(id => {
+        const row = entry?.providerRows?.find(item => item.id === id)
+        const kind = targetKindOf({ id, kind: row?.kind })
+        const provider = row?.provider ?? (id.startsWith(CAMPAIGN_PREFIX) ? id.slice(CAMPAIGN_PREFIX.length) : id)
+        return { id, provider, kind, label: row?.label || providerDisplayName(provider) }
+      }),
+  ]
+  const dailyOptions = allOptions.filter(option => targetKindOf(option) === 'daily')
+  const campaignOptions = allOptions.filter(option => targetKindOf(option) === 'campaign')
 
   useEffect(() => {
     if (!open) return
@@ -528,24 +569,50 @@ function ScheduleEditorSheet({
             <input className='fc-input fc-mono' value={timeEnd} onChange={e => setTimeEnd(e.target.value)} placeholder='00:14' />
           </div>
         </div>
-        <div>
-          <div style={{ fontSize: 12.5, color: 'var(--fc-text-muted)', marginBottom: 6 }}>{t('包含的提供商')}</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {providerOptions.map(p => {
-              const active = providers.includes(p.id)
-              return (
-                <button
-                  key={p.id}
-                  type='button'
-                  className={`fc-filter-pill ${active ? 'is-active' : ''}`}
-                  onClick={() => toggleProvider(p.id)}
-                >
-                  {p.label}
-                </button>
-              )
-            })}
+        {dailyOptions.length > 0 ? (
+          <div>
+            <div style={{ fontSize: 12.5, color: 'var(--fc-text-muted)', marginBottom: 6 }}>
+              {campaignOptions.length > 0 ? t('每日签到') : t('包含的提供商')}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {dailyOptions.map(p => {
+                const active = providers.includes(p.id)
+                return (
+                  <button
+                    key={p.id}
+                    type='button'
+                    className={`fc-filter-pill ${active ? 'is-active' : ''}`}
+                    onClick={() => toggleProvider(p.id)}
+                  >
+                    {t(p.label)}
+                  </button>
+                )
+              })}
+            </div>
           </div>
-        </div>
+        ) : null}
+        {campaignOptions.length > 0 ? (
+          <div>
+            <div style={{ fontSize: 12.5, color: 'var(--fc-text-muted)', marginBottom: 6 }}>
+              {t('福利与任务 · 限时活动')}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {campaignOptions.map(p => {
+                const active = providers.includes(p.id)
+                return (
+                  <button
+                    key={p.id}
+                    type='button'
+                    className={`fc-filter-pill ${active ? 'is-active' : ''}`}
+                    onClick={() => toggleProvider(p.id)}
+                  >
+                    {t(p.label)}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
           <div>
             <div style={{ fontSize: 12, color: 'var(--fc-text-muted)', marginBottom: 4 }}>{t('补签时刻')}</div>

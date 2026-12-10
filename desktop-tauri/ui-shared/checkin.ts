@@ -106,9 +106,13 @@ export function growthTaskRunnable(task: GrowthTaskState, mode: 'full' | 'claim'
 }
 
 
+export type ScheduleTargetKind = 'daily' | 'campaign'
+
 /** 条目里的一家：生效时刻 + 今天跑过没有（`builtin` 有值 = 该家自带专属时刻） */
 export type ScheduleProviderRow = {
   id: string
+  provider?: string
+  kind?: ScheduleTargetKind
   label: string
   time: string
   timeEnd?: string
@@ -263,7 +267,13 @@ export type AutoState = {
   enabled: boolean
   lastFiredToday: boolean
   running: boolean
-  providerOptions: { id: string; label: string; builtinTime?: string | null }[]
+  providerOptions: {
+    id: string
+    provider?: string
+    kind?: ScheduleTargetKind
+    label: string
+    builtinTime?: string | null
+  }[]
   /** 缺省补签时刻（「补签时刻」输入框的 placeholder） */
   defaultRetryTime?: string
   schedules: ScheduleEntry[]

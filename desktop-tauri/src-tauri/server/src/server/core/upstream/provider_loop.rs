@@ -450,9 +450,16 @@ pub(super) async fn forward_with_providers(
 ) -> Result<ForwardOutcome, GatewayError> {
     let model = model_of(ctx.body);
     if ctx.routing.group.is_some() {
+        let mut by_reason = serde_json::Map::new();
+        for entry in &ctx.routing.group_projection.blocked {
+            let Some(state) = entry.get("state").and_then(Value::as_str) else { continue; };
+            let count = by_reason.get(state).and_then(Value::as_u64).unwrap_or(0) + 1;
+            by_reason.insert(state.to_string(), Value::from(count));
+        }
         ctx.telemetry.set_route_decision(json!({ "scope": ctx.routing.scope, "configSnapshot": ctx.routing.json(),
             "strategy": ctx.routing.settings.strategy.as_str(), "sticky": ctx.routing.settings.sticky.as_str(),
             "ordered": [], "blocked": ctx.routing.group_projection.blocked.iter().take(12).collect::<Vec<_>>(),
+            "blockedByReason": by_reason,
             "orderedTotal": ctx.routing.group_projection.accounts.len(), "blockedTotal": ctx.routing.group_projection.blocked.len() }));
     }
     // 候选家来自 `route_for_forward`（目录里没有这个模型名时会回落成默认
@@ -470,6 +477,7 @@ pub(super) async fn forward_with_providers(
         if ctx.images.is_some() { return Err(GatewayError::bad_request("对话路由组不能用于图片生成")); }
         if ctx.embeddings { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
         if ctx.rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
+        if ctx.decision.is_some() { return Err(GatewayError::bad_request("对话路由组不能用于决策评估请求")); }
         ctx.routing.providers(Vec::new())
     } else if ctx.ignore_model_gate {
         ctx.key_scope
@@ -481,6 +489,8 @@ pub(super) async fn forward_with_providers(
         ctx.routing.providers(crate::server::core::providers::embeddings::embedding_providers(&model))
     } else if ctx.rerank {
         ctx.routing.providers(crate::server::core::providers::rerank::rerank_providers(&model))
+    } else if ctx.decision.is_some() {
+        ctx.routing.providers(crate::server::core::providers::decisions::decision_providers(&model))
     } else {
         let available = crate::server::core::providers::catalog::forwarding_providers(&model);
         // 压缩目标在入口校验后被删除时应报错，不能落到普通请求的默认提供商兜底。
@@ -489,13 +499,14 @@ pub(super) async fn forward_with_providers(
         } else { available };
         ctx.routing.providers(available)
     };
-    let candidates: Vec<_> = if ctx.images.is_some() || ctx.embeddings || ctx.rerank || ctx.routing.group.is_some() {
+    let candidates: Vec<_> = if ctx.images.is_some() || ctx.embeddings || ctx.rerank || ctx.decision.is_some() || ctx.routing.group.is_some() {
         candidates
     } else {
         candidates.into_iter().filter(|provider| {
             !crate::server::core::providers::images::provider_model_is_image(provider, &model)
                 && !crate::server::core::providers::embeddings::provider_model_is_embedding(provider, &model)
                 && !crate::server::core::providers::rerank::provider_model_is_rerank(provider, &model)
+                && !crate::server::core::providers::decisions::provider_model_is_decision(provider, &model)
         }).collect()
     };
     if !ctx.compact_routed && ctx.routing.group.is_none() && crate::server::core::providers::catalog::providers_for_model(&model).is_empty() {
@@ -548,7 +559,13 @@ pub(super) async fn forward_with_providers(
     // 能提供这个模型」（能力事实），白名单只把其中不被允许的那几家剔除。
     // 过滤与「全被排除时的错误」都在 `filter_by_key_scope` 里（它要能提前返回
     // 错误，所以返回 Result）。
-    let candidates = filter_by_key_scope(candidates, ctx.key_scope, &model)?;
+    let candidates = filter_by_key_scope(
+        candidates,
+        ctx.key_scope,
+        &model,
+        &service.store,
+        ctx.routing.group.is_some(),
+    )?;
     let candidates = super::native_payload::filter_candidates(&ctx, candidates)?;
     // 候选链已是 id 空间（`route_for_forward` 的返回值，见 router 的模块头）：
     // 内置家与自定义家的 id 同列，自定义 id 直接透传给选路与分派。
@@ -569,6 +586,7 @@ pub(super) async fn forward_with_providers(
     if ctx.images.is_none()
         && !ctx.embeddings
         && !ctx.rerank
+        && ctx.decision.is_none()
         && ctx.pinned_account.is_none()
         && !ctx.ignore_model_gate
         && !ctx.compact_routed
@@ -622,37 +640,67 @@ fn filter_by_key_scope(
     candidates: Vec<String>,
     scope: Option<&crate::server::core::key_scope::KeyScope>,
     model: &str,
+    store: &crate::server::core::account_store::AccountStore,
+    is_routing_group: bool,
 ) -> Result<Vec<String>, GatewayError> {
-    let Some(scope) = scope.filter(|scope| scope.restricts_providers()) else {
-        // 没有 scope / 这个维度不限制 —— 原样放行（绝大多数请求走这条）
+    let Some(scope) = scope.filter(|scope| scope.restricts_providers() || scope.restricts_accounts()) else {
+        // 没有 scope / 提供商与账号维度均不限制 —— 原样放行
         return Ok(candidates);
     };
-    let kept: Vec<String> = candidates
-        .iter()
-        .filter(|id| scope.allows_provider(id))
-        .cloned()
-        .collect();
-    if !kept.is_empty() {
-        return Ok(kept);
+    let mut kept = candidates;
+    if scope.restricts_providers() {
+        kept.retain(|id| scope.allows_provider(id));
+        if kept.is_empty() {
+            logging::console_line(
+                "[Security]",
+                &format!(
+                    "🚫 请求被网关 Key 的可用提供商拒绝: 模型 {model}（{}）",
+                    scope.describe()
+                ),
+            );
+            return Err(GatewayError::with_status(
+                404,
+                format!(
+                    "模型 '{model}' 不可用：提供它的提供商都不在这把网关 Key 的可用提供商列表里（{}）",
+                    scope.describe()
+                ),
+            )
+            .with_code("model_not_found"));
+        }
     }
-    // 只在**终端**留痕：这条拒绝会作为 GatewayError 一路抛回入口，
-    // 由 `api::chat` / `api::protocol` 记进请求日志的「错误」列（同一个原因、
-    // 更完整的措辞），运行日志页因此不再为每一次被拒的请求写一行。
-    logging::console_line(
-        "[Security]",
-        &format!(
-            "🚫 请求被网关 Key 的可用提供商拒绝: 模型 {model}（{}）",
-            scope.describe()
-        ),
-    );
-    Err(GatewayError::with_status(
-        404,
-        format!(
-            "模型 '{model}' 不可用：提供它的提供商都不在这把网关 Key 的可用提供商列表里（{}）",
-            scope.describe()
-        ),
-    )
-    .with_code("model_not_found"))
+    if !is_routing_group && scope.restricts_accounts() {
+        let allowed_providers: std::collections::HashSet<String> = store
+            .routing_snapshot()
+            .accounts
+            .iter()
+            .filter(|account| {
+                crate::server::core::routing::account_id(account)
+                    .is_some_and(|id| scope.allows_account(id))
+            })
+            .map(|account| {
+                crate::server::core::routing::provider_of(account).to_ascii_lowercase()
+            })
+            .collect();
+        kept.retain(|id| allowed_providers.contains(&id.to_ascii_lowercase()));
+        if kept.is_empty() {
+            logging::console_line(
+                "[Security]",
+                &format!(
+                    "🚫 请求被网关 Key 的指定账号拒绝: 模型 {model}（{}）",
+                    scope.describe()
+                ),
+            );
+            return Err(GatewayError::with_status(
+                404,
+                format!(
+                    "模型 '{model}' 不可用：提供它的账号都不在这把网关 Key 的指定账号列表里（{}）",
+                    scope.describe()
+                ),
+            )
+            .with_code("model_not_found"));
+        }
+    }
+    Ok(kept)
 }
 
 /// 账号循环：每一轮从候选池里按全局优先级选一个账号，用它所属家的适配器发一次。
@@ -767,10 +815,18 @@ async fn attempt_queue(
         if ctx.telemetry.is_cancelled() {
             return Err(cancellation::cancelled_error());
         }
-        let mut target = super::account_admission::select(
+        let mut target = match super::account_admission::select(
             service, provider_ids, &cooldown_keys, &tried_ids, ctx.pinned_account,
             &conv_key, &ctx.routing, connections, ctx.telemetry,
-        ).await?;
+        ).await {
+            Ok(target) => target,
+            Err(error) => {
+                if let Some(snapshot) = error.route_snapshot() {
+                    ctx.telemetry.set_route_decision(snapshot.clone());
+                }
+                return Err(error);
+            }
+        };
         if let Some(override_proxy) = ctx.proxy_override {
             target.proxy = override_proxy.clone();
             target.proxy_notice = None;
@@ -867,6 +923,13 @@ async fn attempt_queue(
                 target.provider
             ))
             .with_code("rerank_unsupported_provider"));
+        }
+        if ctx.decision.is_some() {
+            return Err(GatewayError::bad_request(format!(
+                "提供商「{}」不支持决策评估（Decisions / System One）接口",
+                target.provider
+            ))
+            .with_code("decision_unsupported_provider"));
         }
         // 查表与租约登记原子完成；切换期间等待新执行体，不消耗上游重试预算。
         let ready = crate::server::core::providers::adapter::adapter_by_id_ready(&target.provider);
@@ -1456,10 +1519,12 @@ async fn attempt_queue(
                     // 时，粘的必须是现在这个能干活的。
                     let route_settings = ctx.routing.settings;
                     if let Some(account_id) = target.account_id.as_deref() {
-                        if route_settings.breaker_enabled {
+                        // 熔断开关与恢复阈值统一以错误策略快照为准，与失败记账侧同源。
+                        let policy = &ctx.error_policy.settings;
+                        if policy.breaker {
                             service
                                 .route
-                                .breaker_success(account_id, route_settings.breaker_success_threshold);
+                                .breaker_success(account_id, policy.breaker_successes as i64);
                         }
                         service.route.backoff_clear(account_id);
                         service.route.sink_clear_scoped(account_id, provider_id, &wire_model);
@@ -1590,6 +1655,9 @@ async fn attempt_queue(
                                 "token 被上游拒绝（401），尝试刷新后重试一次（账号 {account_id}）"
                             ),
                         );
+                        let refresh_before = crate::server::core::blocking::in_place(|| {
+                            service.store.credential_stamp(&account_id)
+                        });
                         let refresh = adapter.refresh_access_token(&service.store, &account_id);
                         let refresh_result = if let Some(cancel) = ctx.telemetry.cancel_token() {
                             tokio::select! {
@@ -1600,6 +1668,12 @@ async fn attempt_queue(
                         } else { refresh.await };
                         if refresh_result.is_ok()
                         {
+                            crate::server::core::blocking::in_place(|| {
+                                crate::server::core::credential_maintenance::note_refresh_success(
+                                    &service.store,
+                                    &account_id,
+                                );
+                            });
                             if ctx.telemetry.replay_guard().blocked() {
                                 ctx.telemetry.finish_last_attempt(Some(i64::from(failure.error.status_code)), Some(&failure.error.message));
                                 return Err(failure.error);
@@ -1619,7 +1693,15 @@ async fn attempt_queue(
                                 last_error = Some(failure.error);
                                 continue;
                             }
-                        } else {
+                        } else if let Err(refresh_error) = &refresh_result {
+                            let marked = crate::server::core::blocking::in_place(|| {
+                                crate::server::core::credential_maintenance::note_refresh_failure(
+                                    &service.store,
+                                    &account_id,
+                                    refresh_before,
+                                    refresh_error,
+                                )
+                            });
                             // 刷新**失败**：这是「401 了、也试过续期、但没救回来」的
                             // 唯一解释点。以前这里什么都不写，用户只看到一条 401，
                             // 无从判断到底是「没续期」还是「续期也失败」——
@@ -1628,10 +1710,16 @@ async fn attempt_queue(
                             // 频率低、信息价值高，不会像每请求路径那样刷屏。
                             logging::log(
                                 "[Upstream]",
-                                &format!(
-                                    "账号 {account_id} 的凭证续期失败，本次 401 无法通过重试恢复\
-                                     （请检查该账号的 refreshToken 是否仍有效）"
-                                ),
+                                &if marked {
+                                    format!(
+                                        "账号 {account_id} 的凭证续期失败（已标记为需要重新登录），本次 401 无法通过重试恢复"
+                                    )
+                                } else {
+                                    format!(
+                                        "账号 {account_id} 的凭证续期失败，本次 401 无法通过重试恢复\
+                                         （请检查该账号的 refreshToken 是否仍有效）"
+                                    )
+                                },
                             );
                         }
                     }
@@ -1724,6 +1812,7 @@ async fn attempt_queue(
         // ── 调试模式：响应头到手（必须在 consume response 之前）──────────
         // 状态码与响应头在这里定稿；响应体由后续的流 / 聚合函数逐段补进同一个
         // 采集器（见 `ForwardStream` / `aggregate_sse_completion`）。
+        ctx.telemetry.note_upstream_request_id(response.headers());
         if let Some(capture) = ctx.telemetry.capture() {
             capture.attach_response(response.status().as_u16(), response.headers());
         }
@@ -2116,7 +2205,7 @@ pub(super) async fn attempt_custom(
     // **即将发送**。`send_body` 对自定义 id 是零改写（它的模型名改写只认
     // modelRules），处理结果就是「提示词/脱敏后的客户端请求体」—— 自定义
     // 语义的改写（映射 alias → 真名、思考等级）在 forward 里做。
-    let native = if !ctx.embeddings && !ctx.rerank && super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
+    let native = if ctx.images.is_none() && !ctx.embeddings && !ctx.rerank && ctx.decision.is_none() && super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
     let send = match match native {
         Some(native) => super::native_payload::prepare(ctx, native, &provider_id, target.account.as_ref(), degraded),
         None => send_body(ctx, &provider_id, target.account.as_ref(), degraded).await,
@@ -2171,7 +2260,19 @@ pub(super) async fn attempt_custom(
         let direct_model = ctx.direct_model.as_ref().map(|_| model_of(ctx.body));
         let route_model = direct_model.as_deref()
             .or_else(|| ctx.routing.group.as_ref().map(|group| group.model.as_str()));
-        let attempt = if ctx.embeddings {
+        let attempt = if let Some(operation) = ctx.images {
+            custom_forward::forward_images(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                operation,
+                route_model,
+                proxy.clone(),
+                ctx.telemetry,
+            )
+            .await
+        } else if ctx.embeddings {
             custom_forward::forward_embeddings(
                 &service.store,
                 &provider_id,
@@ -2188,6 +2289,18 @@ pub(super) async fn attempt_custom(
                 &provider_id,
                 target.account_id.as_deref().unwrap_or(""),
                 &send.body,
+                route_model,
+                proxy.clone(),
+                ctx.telemetry,
+            )
+            .await
+        } else if let Some(decision_protocol) = ctx.decision {
+            custom_forward::forward_decisions(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                decision_protocol,
                 route_model,
                 proxy.clone(),
                 ctx.telemetry,

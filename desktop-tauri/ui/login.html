@@ -5,6 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title data-i18n="Agent2API · 登录">Agent2API · 登录</title>
   <script>
+    // 与主面板一致的防闪烁主题与缩放引导：桌面端默认跟随系统，网页端保持深色默认。
+    (function () {
+      var isDesktop = !!(window.workbuddyDesktop && window.workbuddyDesktop.platform && window.workbuddyDesktop.platform !== 'web');
+      var mode = isDesktop ? 'system' : 'dark';
+      try {
+        var saved = localStorage.getItem('workbuddy-desktop-theme');
+        if (saved === 'light' || saved === 'dark' || saved === 'system') mode = saved;
+      } catch (e) {}
+      document.documentElement.dataset.theme = mode;
+      var dark = mode === 'dark'
+        || (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+      try {
+        var zoom = Number(localStorage.getItem('workbuddy-desktop-zoom'));
+        if (isFinite(zoom) && zoom >= 80 && zoom <= 130 && window.workbuddyDesktop && window.workbuddyDesktop.setZoom) {
+          window.workbuddyDesktop.setZoom(zoom / 100);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script>
     // 语言引导：在 head 解析期定下界面语言，再同步注入词典（与 index.html 同一套，
     // 解析规则与 ui/i18n.js 的 resolveLocale 逐字一致，改一处要一起改）。
     // 登录页的静态文案只有 <title>；卡片内容由 React 岛渲染，本页内联登录脚本里的
@@ -30,12 +51,15 @@
       }
       document.documentElement.lang = locale;
       if (locale === 'zh-Hans') return; // 简体无词典：查不到即显示简体原文
-      // 登录页只用到 login（标题 / 卡片文案 / 验证状态）与 accounts（「账号」）
-      // 两个域。标记告诉 i18n.js「词典已注入」，否则它会按 manifest 把主面板
-      // 二十多份词典（约 700 KB）再拉一遍 —— 登录页的首屏就白等一截。
+      // 桌面壳内（本地资源零网络耗时）直接加载合并词典，覆盖标题栏与远端登录文案；
+      // 网页端仅加载 login 与 accounts 两个分域词典，避免首屏拉取整份主面板词典。
       window.__WB_I18N_INJECTED = true;
-      document.write('<script src="i18n/' + locale + '/login.js"><\/script>');
-      document.write('<script src="i18n/' + locale + '/accounts.js"><\/script>');
+      if (window.workbuddyDesktop && window.workbuddyDesktop.platform && window.workbuddyDesktop.platform !== 'web') {
+        document.write('<script src="i18n/combined/' + locale + '.js"><\/script>');
+      } else {
+        document.write('<script src="i18n/' + locale + '/login.js"><\/script>');
+        document.write('<script src="i18n/' + locale + '/accounts.js"><\/script>');
+      }
     })();
   </script>
   <!-- 组件库产物（ui-kit + Tailwind，由 ui-islands 构建）：与主面板同一份。
@@ -53,9 +77,7 @@
       box-sizing: border-box;
       min-height: 100vh;
       display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
+      flex-direction: column;
       font: 14px/1.6 var(--ui-font-sans, system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif);
       color: var(--ui-foreground);
       /* 顶部主色光晕 + 页面底色：原独立页那层深蓝渐变的等价物，取值改走令牌 */
@@ -63,10 +85,23 @@
         color-mix(in srgb, var(--ui-primary) 26%, var(--ui-background)) 0%,
         var(--ui-background) 55%);
     }
-    /* 挂载点自身不生成盒子：卡片直接作为 body 的 flex 子项参与居中（与主面板的 .island
-       同一手法）—— 中间多一层 div 的话，卡片的 min(400px,100%) 会按那一层的收缩宽度
-       计算，窄窗口下就偏了 */
-    #login-app { display: contents; }
+    body.has-titlebar {
+      height: 100vh;
+      overflow: hidden;
+    }
+    /* 登录内容区占满标题栏下方的剩余高度并水平垂直居中；flex-direction: column 下
+       width: 100% 保证卡片的 min(400px,100%) 始终以视口宽度为基准而不收缩偏移 */
+    #login-app {
+      flex: 1 1 auto;
+      width: 100%;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      box-sizing: border-box;
+      overflow-y: auto;
+    }
     panel-captcha { display: flex; justify-content: center; }
     #submit { margin-top: 20px; }
   </style>
@@ -90,6 +125,8 @@
   <script>
     (function () {
       'use strict';
+      // 桌面远端模式由 React 登录岛（RemoteLoginPage）完整接管，不走下面的本机/网页内联脚本。
+      if (window.workbuddyDesktop && window.workbuddyDesktop.target) return;
       var $ = function (id) { return document.getElementById(id); };
       var tip = $('mode-tip');
       var errorEl = $('error');

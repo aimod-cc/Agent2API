@@ -34,8 +34,8 @@ use crate::server::ServerState;
 
 use super::disconnect_guard::DisconnectGuard;
 use super::pipeline::{
-    self, error_response, json_response, record_early_failure, sse_response, RecordContext,
-    RecordingStream,
+    self, error_response, json_response, record_early_failure, sse_response_with_keepalive,
+    RecordContext, RecordingStream,
 };
 use super::protocol::native_response;
 
@@ -195,10 +195,10 @@ fn handle_count_tokens(
     body: Bytes,
 ) -> Response {
     let scope = key_scope.map(|Extension(s)| s);
-    if !raw_model.is_empty() && !key_scope::allows_model(scope.as_ref(), &raw_model) {
+    if !raw_model.is_empty() && !key_scope::allows_model_or_group(scope.as_ref(), &raw_model) {
         return gemini_error_response(&GatewayError::with_status(
             404,
-            format!("模型 '{raw_model}' 不在这把网关 Key 的可用模型列表里"),
+            format!("模型 '{raw_model}' 不在这把网关 Key 的绑定路由组或可用模型列表里"),
         ));
     }
     let parsed = serde_json::from_slice::<Value>(&body).ok();
@@ -445,7 +445,7 @@ async fn handle_generate(
                 );
                 guard.handoff();
                 return if is_sse {
-                    sse_response(status, Box::new(recorded))
+                    sse_response_with_keepalive(status, Box::new(recorded), false)
                 } else {
                     json_stream_response(status, Box::new(recorded))
                 };
@@ -477,7 +477,7 @@ async fn handle_generate(
                 if is_sse {
                     let frame = crate::server::core::protocol::chat_frame(&response);
                     let body = futures::stream::iter(vec![Ok::<_, io::Error>(frame)]);
-                    return sse_response(StatusCode::OK, Box::new(body));
+                    return sse_response_with_keepalive(StatusCode::OK, Box::new(body), false);
                 }
                 return json_response(json!([response]));
             }

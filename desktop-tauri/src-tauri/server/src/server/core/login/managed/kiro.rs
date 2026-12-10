@@ -173,7 +173,7 @@ fn live(state: &State) -> bool {
 pub(super) async fn open(call: &Call, profile: Profile) -> Result<Value, GatewayError> {
     if !applies(call.provider(), call.method_index())
         || !call.is_start()
-        || profile.ports != policy::KIRO_PORTS
+        || profile.ports.as_slice() != policy::KIRO_PORTS
     {
         return Err(unavailable());
     }
@@ -216,7 +216,7 @@ pub(super) async fn open(call: &Call, profile: Profile) -> Result<Value, Gateway
         state.kiro.opening = Some(reservation.clone());
     }
     // 只有此首次 Start 真正 bind 候选端口；失败不会退回任意端口。
-    let (port, v4, v6) = receiver::bind(profile.ports).await?;
+    let (port, v4, v6) = receiver::bind(&profile.ports).await?;
     call.validate(call.provider())?;
     let id = super::nonce()?;
     let oauth_state = super::nonce()?;
@@ -270,7 +270,7 @@ fn lease(
     oauth_state: String,
 ) -> Lease {
     Lease {
-        profile: phase.profile(),
+        profile: phase.profile().to_string(),
         expected: expected.into(),
         uri: phase.callback(receiver.port),
         step: None,

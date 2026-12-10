@@ -1,6 +1,6 @@
 import * as React from 'react'
 import {
-  Badge, Button, Card, Dialog, DialogBody, DialogContent, DialogFooter,
+  Alert, Badge, Button, Card, Dialog, DialogBody, DialogContent, DialogFooter,
   DialogHeader, DialogTitle, Empty, EmptyDescription, EmptyTitle, Switch,
 } from '@ui'
 import {
@@ -69,6 +69,11 @@ export type StoreCollectorEntry = {
 }
 
 export type LocalCollectorsPayload = {
+  scope?: 'server' | 'client'
+  deviceId?: string
+  deviceName?: string
+  serverName?: string
+  serverSupported?: boolean
   enabled: boolean
   packs: InstalledCollectorCard[]
   store: StoreCollectorEntry[]
@@ -99,7 +104,10 @@ function formatTokens(tokens: number): string {
   return `${tokens} Tokens`
 }
 
-export function usePluginsCollectorData(): PluginsCollectorData {
+export function usePluginsCollectorData(
+  apiBase = '/api/local-collectors',
+  enabled = true,
+): PluginsCollectorData {
   const [payload, setPayload] = React.useState<LocalCollectorsPayload | null>(null)
   const [loaded, setLoaded] = React.useState(false)
   const [error, setError] = React.useState('')
@@ -107,13 +115,14 @@ export function usePluginsCollectorData(): PluginsCollectorData {
   const loadingRef = React.useRef<Promise<void> | null>(null)
 
   const runLoad = React.useCallback(async (force = false): Promise<void> => {
+    if (!enabled) return
     if (loadingRef.current) {
       if (!force) return loadingRef.current
       await loadingRef.current.catch(() => undefined)
     }
     const task = (async () => {
       try {
-        const res = await api<LocalCollectorsPayload>('GET', '/api/local-collectors')
+        const res = await api<LocalCollectorsPayload>('GET', apiBase)
         if (!mountedRef.current) return
         setPayload(res)
         setError('')
@@ -125,16 +134,16 @@ export function usePluginsCollectorData(): PluginsCollectorData {
     })()
     loadingRef.current = task
     try { await task } finally { if (loadingRef.current === task) loadingRef.current = null }
-  }, [])
+  }, [apiBase, enabled])
 
   const load = React.useCallback(() => runLoad(false), [runLoad])
   const refresh = React.useCallback(() => runLoad(true), [runLoad])
 
   React.useEffect(() => {
     mountedRef.current = true
-    void load()
+    if (enabled) void load()
     return () => { mountedRef.current = false }
-  }, [load])
+  }, [load, enabled])
 
   const installedCount = payload?.packs?.length ?? 0
   const storeUninstalledCount = React.useMemo(
@@ -210,6 +219,8 @@ function CollectorAvatar({
 
 export function LocalCollectorsSection({
   payload,
+  apiBase = '/api/local-collectors',
+  scope = 'server',
   query,
   status = 'all',
   onlyErrored = false,
@@ -223,6 +234,8 @@ export function LocalCollectorsSection({
   onOpenLocalDirect,
 }: {
   payload: LocalCollectorsPayload | null
+  apiBase?: string
+  scope?: 'server' | 'client'
   query: string
   status?: PluginStatusFilter
   onlyErrored?: boolean
@@ -277,7 +290,7 @@ export function LocalCollectorsSection({
     if (busyId || locked) return
     setBusyId(pack.packId)
     try {
-      await api('POST', '/api/local-collectors/enable', { id: pack.packId, enabled })
+      await api('POST', `${apiBase}/enable`, { id: pack.packId, enabled })
       await onRefresh()
     } catch (cause) {
       toast(errorMessage(cause), 'err')
@@ -290,7 +303,7 @@ export function LocalCollectorsSection({
     if (busyId || locked) return
     setBusyId(packId)
     try {
-      await api('POST', '/api/local-collectors/install-store', { id: packId })
+      await api('POST', `${apiBase}/install-store`, { id: packId })
       toast(t('本机采集插件安装成功'), 'ok')
       await onRefresh()
     } catch (cause) {
@@ -324,7 +337,7 @@ export function LocalCollectorsSection({
     setRemoving(null)
     setBusyId(target.packId)
     try {
-      await api('POST', '/api/local-collectors/uninstall', { id: target.packId })
+      await api('POST', `${apiBase}/uninstall`, { id: target.packId })
       toast(t('已卸载「{name}」', { name: target.name }), 'ok')
       await onRefresh()
     } catch (cause) {
@@ -358,11 +371,18 @@ export function LocalCollectorsSection({
     </div>
   ) : null
 
+  const unsupportedBanner = scope === 'client' && payload.serverSupported === false ? (
+    <Alert variant='warning'>
+      {t('当前远程服务器版本过低，请将服务端升级后再上报本机采集用量；你仍可先管理当前电脑上的采集插件。')}
+    </Alert>
+  ) : null
+
   if (installed.length === 0 && storeAvailable.length === 0) {
     if (hideEmpty) return null
     const hasFilter = Boolean(keyword || status !== 'all' || activeSourceFilter !== 'all')
     return (
       <>
+        {unsupportedBanner}
         {sourceFilterBar}
         <Card className='shrink-0'>
           <Empty>
@@ -370,7 +390,9 @@ export function LocalCollectorsSection({
             <EmptyDescription>
               {hasFilter
                 ? t('切换筛选条件或调整搜索词后再查看。')
-                : t('本机采集插件运行在离线只读沙箱中，不联网、不改写文件。可通过右上角更多操作安装本地采集插件包。')}
+                : scope === 'client'
+                  ? t('安装到当前电脑后，即可离线只读采集本机客户端用量并同步到远程服务器。')
+                  : t('本机采集插件运行在离线只读沙箱中，不联网、不改写文件。可通过右上角更多操作安装本地采集插件包。')}
             </EmptyDescription>
             {!hasFilter ? (
               <Button variant='outline' size='sm' className='mt-2' onClick={onFileInstall}>
@@ -387,6 +409,7 @@ export function LocalCollectorsSection({
     <>
       <section className='@container/plugin-gallery flex min-w-0 shrink-0 flex-col gap-3' aria-label={t('本机采集插件')}>
         {sectionHeader}
+        {unsupportedBanner}
         {sourceFilterBar}
         {installed.length > 0 ? (
           <div className={PLUGIN_GRID_CLASS}>

@@ -141,12 +141,41 @@ pub fn record_to_ingest_item(
     rec: CollectorScanRecord,
     now_ms: i64,
 ) -> Option<LocalDirectIngestItem> {
-    let source_key = rec.source_key.trim().to_string();
-    if source_key.is_empty() {
+    record_to_ingest_item_for_device(
+        collector_id,
+        default_client_name,
+        account_names,
+        rec,
+        now_ms,
+        "",
+        "",
+    )
+}
+
+/// 将采集记录转换为入库条目与轻量索引；当 `device_id` 非空时自动做设备级去重隔离，
+/// 避免多台桌面电脑连接同一远端服务器时撞键，同时保持同一台电脑重复上报完全幂等。
+pub fn record_to_ingest_item_for_device(
+    collector_id: &str,
+    default_client_name: &str,
+    account_names: &HashMap<String, String>,
+    rec: CollectorScanRecord,
+    now_ms: i64,
+    device_id: &str,
+    device_name: &str,
+) -> Option<LocalDirectIngestItem> {
+    let raw_source_key = rec.source_key.trim();
+    if raw_source_key.is_empty() {
         return None;
     }
+    let clean_device_id = device_id.trim();
+    let clean_device_name = device_name.trim();
+    let source_key = if clean_device_id.is_empty() {
+        raw_source_key.to_string()
+    } else {
+        format!("client:{clean_device_id}:{raw_source_key}")
+    };
 
-    let request_id = if rec.request_id.trim().is_empty() {
+    let request_id = if !clean_device_id.is_empty() || rec.request_id.trim().is_empty() {
         stable_request_id(collector_id, &source_key)
     } else {
         rec.request_id.trim().to_string()
@@ -281,6 +310,8 @@ pub fn record_to_ingest_item(
         response_id: rec.response_id,
         ts,
         created_at: now_ms,
+        device_id: clean_device_id.to_string(),
+        device_name: clean_device_name.to_string(),
     };
 
     Some(LocalDirectIngestItem { entry, reference })

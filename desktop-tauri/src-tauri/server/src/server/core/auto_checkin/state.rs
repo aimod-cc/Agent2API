@@ -1,10 +1,11 @@
 use serde_json::{json, Value};
 
 use super::{
-    available_checkin_providers, beijing, checkin_schedules, date_key, default_providers,
+    available_schedule_targets, beijing, checkin_schedules, date_key, default_providers,
     default_time, master_enabled, provider_label, retry, times, AutoCheckin, Schedule,
     DEFAULT_TIME,
 };
+use crate::server::core::checkin_schedules::target;
 
 impl AutoCheckin {
     // ─── 对外状态 ───────────────────────────────────────────
@@ -24,12 +25,21 @@ impl AutoCheckin {
         let master = master_enabled();
         let now = beijing::now();
         let today = date_key(now);
-        let mut meta_cache: std::collections::HashMap<String, (String, Option<String>)> = std::collections::HashMap::new();
-        let mut provider_meta = |id: &str| -> (String, Option<String>) {
+        let mut meta_cache: std::collections::HashMap<
+            String,
+            (String, target::TargetKind, String, Option<String>),
+        > = std::collections::HashMap::new();
+        let mut provider_meta = |id: &str| -> (String, target::TargetKind, String, Option<String>) {
             if let Some(cached) = meta_cache.get(id) {
                 return cached.clone();
             }
-            let entry = (provider_label(id), times::declared_time(id));
+            let (kind, provider) = target::parse(id);
+            let entry = (
+                provider.to_string(),
+                kind,
+                provider_label(provider),
+                times::declared_time(id),
+            );
             meta_cache.insert(id.to_string(), entry.clone());
             entry
         };
@@ -54,11 +64,13 @@ impl AutoCheckin {
                     .providers
                     .iter()
                     .map(|id| {
-                        let (label, builtin) = provider_meta(id);
+                        let (provider, kind, label, builtin) = provider_meta(id);
                         let mut row = checkin_schedules::account_plan::row_state(schedule, id, now.timestamp_millis());
                         if let Some(fields) = row.as_object_mut() {
                             fields.extend(json!({
                                 "id": id,
+                                "provider": provider,
+                                "kind": kind.as_str(),
                                 "label": label,
                                 "time": times::effective_time(schedule, id),
                                 "timeEnd": times::effective_end(schedule, id),
@@ -159,10 +171,12 @@ impl AutoCheckin {
             // 用**可用**清单而不是 `checkin_providers()`：没装插件时那 17 家
             // 全是点了必然失败的勾选框（2026-10 用户反馈）。条目里已存的
             // 范围不受影响 —— 落盘的是 id 数组，这里只决定「能勾哪些」。
-            "providerOptions": available_checkin_providers(&self.store).iter().map(|id| {
-                let (label, builtin_time) = provider_meta(id);
+            "providerOptions": available_schedule_targets(&self.store).iter().map(|id| {
+                let (provider, kind, label, builtin_time) = provider_meta(id);
                 json!({
                     "id": id,
+                    "provider": provider,
+                    "kind": kind.as_str(),
                     "label": label,
                     // 内置专属时刻（None = 跟随条目时刻），界面在复选框旁标注
                     "builtinTime": builtin_time,

@@ -22,6 +22,8 @@ pub(super) enum AcpEvent {
     Text(String),
     Thought(String),
     ConfigOptions(Vec<Value>),
+    AvailableCommands(Vec<String>),
+    DeniedBuiltinTool(String),
     UsageUpdate { used: i64, size: i64 },
     Closed(String),
 }
@@ -246,7 +248,14 @@ fn handle_acp_frame(
     if has_method && has_id {
         let id = msg["id"].clone();
         if method == "session/request_permission" {
-            let outcome = decide_permission(&params, mcp_state);
+            let (outcome, denied_tool) = decide_permission(&params, mcp_state);
+            if let Some(tool_name) = denied_tool {
+                if let Ok(guard) = event_tx.lock() {
+                    if let Some(tx) = guard.as_ref() {
+                        let _ = tx.send(AcpEvent::DeniedBuiltinTool(tool_name));
+                    }
+                }
+            }
             let _ = writer_tx.send(
                 json!({ "jsonrpc": "2.0", "id": id, "result": { "outcome": outcome } }).to_string(),
             );
@@ -277,6 +286,18 @@ fn handle_acp_frame(
             "config_option_update" => update["configOptions"]
                 .as_array()
                 .map(|arr| AcpEvent::ConfigOptions(arr.clone())),
+            "available_commands_update" => update["availableCommands"]
+                .as_array()
+                .map(|arr| {
+                    let names: Vec<String> = arr
+                        .iter()
+                        .filter_map(|item| item["name"].as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    AcpEvent::AvailableCommands(names)
+                }),
             "usage_update" => match (update["used"].as_i64(), update["size"].as_i64()) {
                 (Some(used), Some(size)) if used >= 0 && size > 0 => {
                     Some(AcpEvent::UsageUpdate { used, size })
@@ -296,7 +317,8 @@ fn handle_acp_frame(
 }
 
 /// 严格最小权限：只对当前已声明的客户端 MCP 工具单次放行，其余所有 agy 内置工具全部拒绝。
-fn decide_permission(params: &Value, mcp_state: &SessionMcpState) -> Value {
+/// 返回 `(权限决策 JSON, 若为被拒的内置工具则返回其名称)`。
+fn decide_permission(params: &Value, mcp_state: &SessionMcpState) -> (Value, Option<String>) {
     let tool_name = extract_ide_tool_name(&params["toolCall"]);
     let is_declared_client_tool = tool_name
         .as_deref()
@@ -308,10 +330,18 @@ fn decide_permission(params: &Value, mcp_state: &SessionMcpState) -> Value {
                 .find(|item| item["kind"].as_str() == Some("allow_once"))
                 .and_then(|item| item["optionId"].as_str())
         }) {
-            return json!({ "outcome": "selected", "optionId": opt_id });
+            return (json!({ "outcome": "selected", "optionId": opt_id }), None);
         }
     }
-    if let Some(opt_id) = options.and_then(|list| {
+    let denied_name = params["toolCall"]
+        .get("name")
+        .or_else(|| params["toolCall"].get("toolName"))
+        .or_else(|| params["toolCall"].get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let decision = if let Some(opt_id) = options.and_then(|list| {
         list.iter()
             .find(|item| matches!(item["kind"].as_str(), Some("reject_once" | "reject_always")))
             .and_then(|item| item["optionId"].as_str())
@@ -319,7 +349,8 @@ fn decide_permission(params: &Value, mcp_state: &SessionMcpState) -> Value {
         json!({ "outcome": "selected", "optionId": opt_id })
     } else {
         json!({ "outcome": "cancelled" })
-    }
+    };
+    (decision, denied_name)
 }
 
 pub(super) fn extract_ide_tool_name(call: &Value) -> Option<String> {
@@ -499,23 +530,177 @@ fn closest_effort(target: &str, available: &[String]) -> Option<String> {
         .map(|(_, _, cand)| cand)
 }
 
+fn wire_error(status: u16, code: &str, message: &str) -> proto::WireError {
+    let wire_code = format!(
+        "provider_http:{}",
+        json!({ "status": status, "code": code })
+    );
+    proto::WireError::with_code(message, wire_code)
+}
+
+fn is_oauth_scope_error(lower: &str) -> bool {
+    lower.contains("insufficient authentication scopes")
+        || lower.contains("access_token_scope_insufficient")
+        || (lower.contains("permissiondenied") && lower.contains("aicode"))
+}
+
+fn is_oauth_revocation(lower: &str) -> bool {
+    lower.contains("invalid_grant")
+        || lower.contains("token has been expired or revoked")
+        || lower.contains("token has been revoked")
+        || lower.contains("unauthorized_client")
+        || lower.contains("invalid_client")
+        || lower.contains("cannot fetch token: 400")
+        || lower.contains("cannot fetch token: 401")
+        || lower.contains("refresh token is not set")
+        || lower.contains("missing refresh token")
+}
+
+fn is_oauth_transport_error(lower: &str) -> bool {
+    lower.contains("token refresh failed due to network error")
+        || lower.contains("token validation failed due to network error")
+        || lower.contains("post \"https://oauth2.googleapis.com/token\":")
+        || lower.contains("proxyconnect")
+        || lower.contains("socks connect")
+        || lower.contains("bad gateway")
+        || lower.contains("service unavailable")
+        || lower.contains("gateway timeout")
+        || lower.contains("proxy authentication required")
+        || lower.contains("cannot fetch token: 500")
+        || lower.contains("cannot fetch token: 502")
+        || lower.contains("cannot fetch token: 503")
+        || lower.contains("cannot fetch token: 504")
+        || lower.contains("cannot fetch token: 429")
+        || lower.contains("dial tcp")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("i/o timeout")
+        || lower.contains("context deadline exceeded")
+        || lower.contains("client.timeout exceeded")
+        || lower.contains("tls handshake timeout")
+        || lower.contains("remote error: tls:")
+        || lower.contains("x509:")
+        || lower.contains("no such host")
+        || lower.contains("network is unreachable")
+        || lower.contains("host is unreachable")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("wsarecv")
+        || lower.contains("wsasend")
+        || lower.contains("wsaconnect")
+}
+
+/// 仅从官方 `agy --log-file` 的 OAuth 续期/校验日志行提取真实病因。
+///
+/// `agy` 1.5+ 在代理不可达、代理返回 502 Bad Gateway 或 10 秒超时时，会吞掉底层错误、
+/// 在 stderr 仅打印通用的 `Error: Please sign in to view available models / account usage`。
+/// 如果不读 `--log-file`，这类瞬态代理/网络故障会被误判成 `antigravity_credentials` 并触发重登标记。
+/// 同时刻意跳过启动早期 `cache.go` / `telemetry` 的噪音行，只看 `browser.go` / `keyring.go` / `oauth2` 诊断行。
+fn classify_agy_log_auth_diagnostics(log_text: &str) -> Option<proto::WireError> {
+    let diag: String = log_text
+        .lines()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("browser.go")
+                || lower.contains("keyring.go")
+                || lower.contains("token refresh failed")
+                || lower.contains("token validation failed")
+                || lower.contains("saved token invalid")
+                || lower.contains("oauth2.googleapis.com/token")
+                || lower.contains("oauth2:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if diag.is_empty() {
+        return None;
+    }
+    let lower = diag.to_ascii_lowercase();
+    if is_oauth_scope_error(&lower) {
+        return Some(wire_error(
+            401,
+            "antigravity_scope_relogin",
+            "该旧账号凭证缺少官方新版 Antigravity CLI 所需权限，请在账号列表中重新登录一次以补齐权限",
+        ));
+    }
+    if is_oauth_revocation(&lower) {
+        return Some(wire_error(
+            401,
+            "antigravity_credentials",
+            "Antigravity 登录凭证已失效或过期，请重新登录授权",
+        ));
+    }
+    if is_oauth_transport_error(&lower) {
+        return Some(wire_error(
+            502,
+            "antigravity_transient",
+            "官方 Antigravity CLI 刷新凭证时连接代理或网络失败，请检查网络或账号代理节点",
+        ));
+    }
+    None
+}
+
+/// 读取 `agy --log-file` 末尾有限字节供错误归类使用，绝不放大内存也不影响主流程。
+pub(super) fn read_log_tail(path: &Path, max_bytes: usize) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len() as usize;
+    if len == 0 {
+        return None;
+    }
+    if len > max_bytes {
+        let _ = file.seek(SeekFrom::End(-(max_bytes as i64)));
+    }
+    let mut buf = Vec::with_capacity(len.min(max_bytes));
+    file.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+    if buf.is_empty() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// 结合 `agy --log-file` 诊断日志归类上游报错，避免代理/网络故障被 `Please sign in` 误归为凭证失效。
+pub(super) fn classify_agy_error_with_log(raw: &str, log_text: Option<&str>) -> proto::WireError {
+    let primary = classify_agy_error(raw);
+    let raw_lower = raw.to_ascii_lowercase();
+    if is_oauth_revocation(&raw_lower) {
+        return primary;
+    }
+    let code_str = primary.code.as_deref().unwrap_or("");
+    let may_be_masked_network =
+        code_str.contains("antigravity_credentials") || code_str.contains("antigravity_upstream");
+    if may_be_masked_network {
+        if let Some(refined) = log_text.and_then(classify_agy_log_auth_diagnostics) {
+            return refined;
+        }
+    }
+    primary
+}
+
 /// 统一归类来自官方 `agy` CLI / ACP 的上游报错，供网关自动换号、提示重登或限流退避。
 pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
     let lower = raw.to_ascii_lowercase();
-    let (status, code, message) = if lower.contains("insufficient authentication scopes")
-        || lower.contains("access_token_scope_insufficient")
-        || (lower.contains("permissiondenied") && lower.contains("aicode"))
-    {
+    let (status, code, message) = if is_oauth_scope_error(&lower) {
         (
             401,
             "antigravity_scope_relogin",
             "该旧账号凭证缺少官方新版 Antigravity CLI 所需权限，请在账号列表中重新登录一次以补齐权限",
         )
+    } else if is_oauth_revocation(&lower) {
+        (
+            401,
+            "antigravity_credentials",
+            "Antigravity 登录凭证已失效或过期，请重新登录授权",
+        )
+    } else if is_oauth_transport_error(&lower) {
+        (
+            502,
+            "antigravity_transient",
+            "官方 Antigravity CLI 刷新凭证时连接代理或网络失败，请检查网络或账号代理节点",
+        )
     } else if lower.contains("authentication required")
         || lower.contains("not logged in")
         || lower.contains("not signed in")
         || lower.contains("unauthenticated")
-        || lower.contains("invalid_grant")
         || lower.contains("please sign in")
         || lower.contains("please log in")
         || lower.contains("login required")
@@ -536,11 +721,15 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
             "antigravity_verification_required",
             "Antigravity 要求完成官方账号验证，请在官方页面处理后重试",
         )
-    } else if lower.contains("tos_violation") || lower.contains("account has been suspended") {
+    } else if lower.contains("tos_violation")
+        || lower.contains("account has been suspended")
+        || lower.contains("disabled in this account")
+        || lower.contains("do not have a valid license")
+    {
         (
             403,
             "antigravity_service_restricted",
-            "Antigravity 已限制该账号服务，请在官方页面处理",
+            "Antigravity 已限制或停用该账号服务，请在官方页面处理或切换账号",
         )
     } else if lower.contains("not eligible")
         || lower.contains("eligibility check failed")
@@ -553,8 +742,19 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
             "antigravity_eligibility",
             "该账号或当前地区不符合 Antigravity 官方资格要求，请检查账号地区或代理节点",
         )
+    } else if lower.contains("no capacity available")
+        || lower.contains("experiencing high traffic")
+        || lower.contains("code 503")
+        || lower.contains("overloaded")
+    {
+        (
+            503,
+            "antigravity_overloaded",
+            "Antigravity 当前模型高负载暂无余量，请稍后重试或切换账号",
+        )
     } else if lower.contains("resource_exhausted")
         || lower.contains("quota")
+        || lower.contains("ai credits balance is too low")
         || lower.contains("rate limit")
         || lower.contains("too many requests")
         || lower.contains("429")
@@ -568,6 +768,7 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
         || lower.contains("content_policy")
         || lower.contains("content_filter")
         || lower.contains("prohibited_content")
+        || lower.contains("blocked by content safety filters")
         || lower.contains("refusal")
     {
         (
@@ -579,9 +780,6 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
         || lower.contains("timed out")
         || lower.contains("deadline exceeded")
         || lower.contains("unavailable")
-        || lower.contains("connection refused")
-        || lower.contains("connection reset")
-        || lower.contains("no such host")
         || lower.contains("eof")
     {
         (
@@ -596,11 +794,7 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
             "官方 Antigravity CLI 返回异常，请稍后重试",
         )
     };
-    let wire_code = format!(
-        "provider_http:{}",
-        json!({ "status": status, "code": code })
-    );
-    proto::WireError::with_code(message, wire_code)
+    wire_error(status, code, message)
 }
 
 #[cfg(test)]
@@ -627,5 +821,38 @@ mod tests {
     fn classifies_missing_aicode_scope_distinctly() {
         let err = classify_agy_error("rpc error: code = PermissionDenied desc = Request had insufficient authentication scopes");
         assert!(err.code.as_deref().unwrap_or("").contains("antigravity_scope_relogin"));
+    }
+
+    #[test]
+    fn classifies_masked_proxy_network_errors_as_transient_using_agy_log() {
+        let stderr = "Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.";
+        let refused_log = r#"
+W1209 22:53:17.616648 10 cache.go:272] Cache(userInfo): Singleflight refresh failed: error getting token source: You are not logged into Antigravity.
+I1209 22:53:17.735338 221 keyring.go:60] keyringAuth: loaded token, expiry=1970-01-01 00:00:00 +0000 UTC expired=true
+W1209 22:53:17.738332 221 browser.go:403] token refresh failed due to network error: Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused
+W1209 22:53:17.738395 221 keyring.go:71] keyringAuth: token validation failed due to network error (token may still be valid): Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:1: connect: connection refused
+"#;
+        let err = classify_agy_error_with_log(stderr, Some(refused_log));
+        assert!(err.code.as_deref().unwrap_or("").contains("antigravity_transient"));
+
+        let bad_gateway_log = r#"
+I1209 22:53:47.756385 296 keyring.go:60] keyringAuth: loaded token, expiry=1970-01-01 00:00:00 +0000 UTC expired=true
+W1209 22:53:47.757942 296 browser.go:405] token refresh failed: Post "https://oauth2.googleapis.com/token": Bad Gateway
+I1209 22:53:47.757986 296 keyring.go:73] keyringAuth: saved token invalid: Post "https://oauth2.googleapis.com/token": Bad Gateway
+"#;
+        let err_502 = classify_agy_error_with_log(stderr, Some(bad_gateway_log));
+        assert!(err_502.code.as_deref().unwrap_or("").contains("antigravity_transient"));
+
+        let revoked_log = r#"
+I1209 22:53:47.756385 296 keyring.go:60] keyringAuth: loaded token, expiry=1970-01-01 00:00:00 +0000 UTC expired=true
+W1209 22:53:47.757942 296 browser.go:405] token refresh failed: oauth2: "invalid_grant" "Token has been expired or revoked."
+I1209 22:53:47.757986 296 keyring.go:73] keyringAuth: saved token invalid: oauth2: "invalid_grant" "Token has been expired or revoked."
+"#;
+        let err_revoked = classify_agy_error_with_log(stderr, Some(revoked_log));
+        assert!(err_revoked.code.as_deref().unwrap_or("").contains("antigravity_credentials"));
+
+        // 非登录错误（如 403 待验证）绝不被日志中的网络或启动噪音覆盖
+        let err_verify = classify_agy_error_with_log("VALIDATION_REQUIRED: verify your account", Some(refused_log));
+        assert!(err_verify.code.as_deref().unwrap_or("").contains("antigravity_verification_required"));
     }
 }

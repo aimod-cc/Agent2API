@@ -51,7 +51,6 @@ import {
 import { ChevronDownIcon, KeyIcon } from './settings-account-ui'
 import {
   CATEGORIES,
-  CAPTCHA_POOL_FIELDS,
   IMAGE_COMPRESS_FIELDS,
   modelsDevStateText,
   NOTES,
@@ -90,9 +89,7 @@ import {
   refreshDeveloperRoleCompat,
   refreshReasoningCollapse,
   refreshImageCompress,
-  refreshClineHeaders,
   refreshCors,
-  refreshCaptchaPool,
   refreshModelsDev,
   refreshQueue,
   refreshRetention,
@@ -108,24 +105,25 @@ import {
   renderStorage,
   resolveRetentionConfirm,
   restoreCategory,
-  saveClineHeaders,
   saveCors,
-  saveCaptchaPoolField,
   saveDebug,
   saveImageCompressEnabled,
   saveImageCompressField,
   saveModelsDev,
   saveQueueField,
+  saveRequestLogEnabled,
   saveRetentionField,
   saveDeveloperRoleCompat,
   saveReasoningCollapse,
   saveTimeoutField,
+  clearStreamKeepaliveError,
+  reloadStreamKeepalive,
+  saveStreamKeepalive,
   saveToggle,
   selectCategory,
   showCategory,
   submitPasswordChange,
   useSettings,
-  type ClineHeadersState,
   type DebugState,
   type LoadStatus,
   type NumericState,
@@ -154,14 +152,18 @@ import { DatabaseBackupDialogs, DatabaseBackupPanel } from './settings-database-
 import { PrivacyPanel } from './settings-privacy'
 import { SanitizePanel } from './settings-sanitize'
 import { WebToolsPanel } from './settings-web-tools'
+import { UsageSchedulePanel } from './settings-usage-schedule'
 import { ClientIdentificationPanel } from '../../../ui-shared/client-identification-panel'
-import { ProviderSettingsPane } from './settings-providers'
+import { openPluginDetailsForProvider } from './plugins-navigation'
+import { api as pluginsApi } from './plugins-shared'
 import { clientIdentificationApi } from './settings-client-identification'
 // 侧边栏菜单面板（设置 → 显示）：显隐 / 顺序 / 分组。布局模型在
 // ui/sidebar-layout.js（经典脚本，主侧边栏渲染与这里共用同一份），见该文件的模块头
 import { SidebarPane } from './sidebar-pane'
+import { setAboutTab } from './about-tab-state'
 import { searchSettings, type SettingsSearchEntry } from './settings-search-index'
 import { SettingsSearchInput, SettingsSearchResults, scrollAndHighlightSetting } from './settings-search'
+import { OnboardingSettingsCard } from '../onboarding/onboarding-wizard'
 import { t } from '../i18n'
 import { Alert } from '@ui'
 
@@ -431,6 +433,8 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
           </div>
         </CardContent>
       </Card>
+
+      <OnboardingSettingsCard />
     </>
   )
 }
@@ -794,30 +798,56 @@ function TimeoutPane({ snap }: { snap: SettingsSnapshot }) {
 
 /* ─── 网关分类 ─────────────────────────────── */
 
-function CaptchaPoolPanel({ snap }: { snap: SettingsSnapshot }) {
+function StreamKeepalivePanel({ snap }: { snap: SettingsSnapshot }) {
+  const state = snap.streamKeepalive
+  const busy = snap.busy === 'streamKeepalive'
+  const [draft, setDraft] = React.useState(String(state.seconds))
+  React.useEffect(() => { setDraft(String(state.seconds)) }, [state.seconds, state.status])
+  const seconds = Number(draft)
+  const valid = Number.isInteger(seconds) && seconds >= state.min && seconds <= state.max
   return (
     <Card render={<section />} className='panel'>
       <PanelHead
-        title={t('验证码令牌池')}
-        tip={TIPS.captchaPool}
-        badge={numericBadge(snap.captchaPool)}
-        actions={
-          <RefreshButton id='btn-captcha-pool-refresh' onClick={() => void refreshCaptchaPool()} />
-        }
+        title={t('心跳保活')}
+        tip={TIPS.streamKeepalive}
+        badge={state.status === 'ready'
+          ? <StatusBadge tone={state.enabled ? 'ok' : 'idle'}>{state.enabled ? t('已开启') : t('已关闭')}</StatusBadge>
+          : state.status === 'unavailable'
+            ? <StatusBadge tone='bad'>{t('读取失败')}</StatusBadge>
+            : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
+        actions={<Button id='btn-stream-keepalive-reload' variant='outline' disabled={busy || state.status === 'loading'} onClick={() => void reloadStreamKeepalive()}>{t('重新读取')}</Button>}
       />
       <CardContent className='panel-body'>
         <div className='retention-list'>
-          {CAPTCHA_POOL_FIELDS.map(field => (
-            <NumberRow
-              key={field.key}
-              field={field}
-              value={snap.captchaPool.values?.[field.key] ?? null}
-              disabled={snap.busy === 'captchaPool'}
-              onCommit={raw => saveCaptchaPoolField(field, raw)}
+          <SwitchRow
+            id='settings-stream-keepalive'
+            label={t('启用流式心跳保活')}
+            tip={TIPS.streamKeepalive}
+            checked={state.enabled}
+            disabled={busy || state.status !== 'ready'}
+            onCheckedChange={next => { clearStreamKeepaliveError(); void saveStreamKeepalive({ enabled: next }) }}
+          />
+          <div className='flex flex-wrap items-center gap-2'>
+            <Input
+              id='settings-stream-keepalive-seconds'
+              className='w-[110px] font-mono text-[13px]'
+              type='number'
+              min={state.min}
+              max={state.max}
+              aria-label={t('心跳间隔')}
+              value={draft}
+              disabled={busy || state.status !== 'ready'}
+              onChange={event => { clearStreamKeepaliveError(); setDraft(event.target.value) }}
             />
-          ))}
+            <span className='text-muted-foreground'>{t('秒')}</span>
+            <Button disabled={busy || state.status !== 'ready' || !valid || seconds === state.seconds}
+              onClick={() => void saveStreamKeepalive({ seconds })}>{t('保存')}</Button>
+          </div>
         </div>
-        <div className='hint retention-note'>{NOTES.captchaPool}</div>
+        {state.saveError ? <div className='hint text-destructive' role='alert'>{state.saveError}</div> : null}
+        <div className='hint retention-note'>
+          {t('静默超过该时长时：SSE 发送 `: keepalive` 注释行，WebSocket 发送 Ping 帧，不进入业务事件。范围 {min}~{max} 秒。', { min: state.min, max: state.max })}
+        </div>
       </CardContent>
     </Card>
   )
@@ -850,6 +880,8 @@ function GatewayPane({ snap }: { snap: SettingsSnapshot }) {
       </Card>
 
       <TimeoutPane snap={snap} />
+
+      <StreamKeepalivePanel snap={snap} />
 
       <Card render={<section />} className='panel'>
         <PanelHead
@@ -1014,161 +1046,6 @@ function GatewayPane({ snap }: { snap: SettingsSnapshot }) {
         </CardContent>
       </Card>
     </>
-  )
-}
-
-/* ─── Cline 伪装头（网关分类）───────────────── */
-
-/** 伪装头面板的可编辑行：默认行的键锁定，自定义行的键可写 */
-type ClineHeaderRow = { key: string; value: string; isDefault: boolean }
-
-/**
- * 从快照拼出可编辑的行：默认清单全量在前（保持后端给的顺序），覆盖表里
- * 多出来的自定义头跟在后面。默认行的值取「覆盖值优先」（空串 = 用户显式
- * 删了这个头），自定义行原样来自覆盖表。
- */
-function clineRowsFrom(state: ClineHeadersState): ClineHeaderRow[] {
-  const rows: ClineHeaderRow[] = Object.entries(state.defaults).map(([key, value]) => ({
-    key,
-    value: key in state.overrides ? state.overrides[key] : value,
-    isDefault: true,
-  }))
-  for (const [key, value] of Object.entries(state.overrides)) {
-    if (!(key in state.defaults)) rows.push({ key, value, isDefault: false })
-  }
-  return rows
-}
-
-/** 两张覆盖表是否等价（键集合 + 每个键的值，与键序无关） */
-function sameOverrides(a: Record<string, string>, b: Record<string, string>): boolean {
-  const keys = Object.keys(a)
-  if (keys.length !== Object.keys(b).length) return false
-  return keys.every(key => a[key] === b[key])
-}
-
-/**
- * Cline 伪装头面板：一张「头名 → 头值」的行编辑器。
- *
- * 编辑都在**本组件的草稿**里进行（与 NumberRow 同一取向，只是整张表一份草稿）；
- * 后端值一变（加载完成 / 保存成功 / 刷新 / 失败回滚）草稿整体重置。「保存」把
- * 草稿折算成覆盖表交给状态层 —— 默认行改回了默认不进表（后端存的是「改过的
- * 键」，不是全量配置）、默认行值留空 = 这个头不发、自定义行必须有名有值。
- */
-function ClineHeadersPanel({ snap }: { snap: SettingsSnapshot }) {
-  const state = snap.clineHeaders
-  const [rows, setRows] = React.useState<ClineHeaderRow[]>(() => clineRowsFrom(state))
-  React.useEffect(() => { setRows(clineRowsFrom(state)) }, [state])
-
-  const busy = snap.busy === 'clineHeaders'
-  const ready = state.status === 'ready'
-
-  function updateRow(index: number, patch: Partial<ClineHeaderRow>): void {
-    setRows(current => current.map((row, i) => (i === index ? { ...row, ...patch } : row)))
-  }
-
-  function buildOverrides(): Record<string, string> {
-    const out: Record<string, string> = {}
-    for (const row of rows) {
-      const key = row.key.trim()
-      if (!key) continue
-      if (row.isDefault) {
-        if (row.value !== (state.defaults[key] ?? '')) out[key] = row.value
-      } else if (row.value !== '') {
-        out[key] = row.value
-      }
-    }
-    return out
-  }
-
-  // 与后端的覆盖表比「键值是否相同」，**不比对键序**：草稿按行顺序产出（默认行
-  // 在前、自定义行追加在后），而后端的 BTreeMap 是字典序 —— 串起来比字符串会让
-  // 「覆盖了某个默认头 + 加了一个排序在它前面的自定义头」这种组合在保存成功后
-  // 仍被判定为「有未保存的修改」，保存按钮一直亮着。
-  const dirty = ready && !sameOverrides(buildOverrides(), state.overrides)
-
-  return (
-    <CollapsiblePanel
-      title={t('Cline 伪装头')}
-      tip={TIPS.clineHeaders}
-      badge={state.status === 'ready'
-        ? <StatusBadge tone='ok'>{t('已生效')}</StatusBadge>
-        : state.status === 'unavailable'
-          ? <StatusBadge tone='bad'>{t('不可用')}</StatusBadge>
-          : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
-      actions={<RefreshButton id='btn-cline-headers-refresh' onClick={() => void refreshClineHeaders()} />}
-    >
-      <CardContent className='panel-body'>
-        <div className='retention-list'>
-          {ready
-            ? rows.map((row, index) => (
-              <div key={String(index)} className='flex items-center gap-2'>
-                <Input
-                  className='w-[190px] shrink-0 font-mono text-[13px]'
-                  value={row.key}
-                  readOnly={row.isDefault}
-                  disabled={busy}
-                  placeholder='X-Custom-Header'
-                  onChange={event => updateRow(index, { key: event.target.value })}
-                />
-                <Input
-                  className='flex-1 font-mono text-[13px]'
-                  value={row.value}
-                  disabled={busy}
-                  placeholder={row.isDefault ? t('值（留空 = 不发送）') : t('值')}
-                  onChange={event => updateRow(index, { value: event.target.value })}
-                />
-                <Button
-                  variant='ghost'
-                  disabled={busy}
-                  onClick={() => {
-                    if (row.isDefault) {
-                      updateRow(index, { value: state.defaults[row.key] ?? '' })
-                    } else {
-                      setRows(current => current.filter((_, i) => i !== index))
-                    }
-                  }}
-                >
-                  {row.isDefault ? t('还原') : t('删除')}
-                </Button>
-              </div>
-            ))
-            : null}
-          <div className='flex items-center gap-2'>
-            <Button
-              variant='outline'
-              disabled={busy || !ready}
-              onClick={() => setRows(current => [...current, { key: '', value: '', isDefault: false }])}
-            >
-              {t('添加自定义头')}
-            </Button>
-            <div className='flex-1' />
-            <Button
-              variant='ghost'
-              disabled={busy || !ready || Object.keys(state.overrides).length === 0}
-              onClick={() => void saveClineHeaders({})}
-            >
-              {t('恢复默认')}
-            </Button>
-            <Button disabled={busy || !ready || !dirty} onClick={() => void saveClineHeaders(buildOverrides())}>
-              {t('保存')}
-            </Button>
-          </div>
-        </div>
-        <div className='settings-state'>
-          {state.status === 'loading'
-            ? STATES.appLoading
-            : state.status === 'unavailable'
-              ? t('未能读取 Cline 伪装头设置，请稍后重试')
-              : dirty
-                ? t('有未保存的修改')
-                : t('{n} 个头将随每个 Cline 请求发送', { n: Object.keys(state.effective).length })
-                  + (Object.keys(state.overrides).length > 0
-                    ? t('（{n} 项被覆盖）', { n: Object.keys(state.overrides).length })
-                    : t('（全部为默认值）'))}
-        </div>
-        <div className='hint retention-note'>{NOTES.clineHeaders}</div>
-      </CardContent>
-    </CollapsiblePanel>
   )
 }
 
@@ -1452,6 +1329,15 @@ function DataPane({ snap }: { snap: SettingsSnapshot }) {
           actions={<RefreshButton id='btn-retention-refresh' onClick={() => void refreshRetention()} />}
         />
         <CardContent className='panel-body'>
+          <div className='settings-switches'>
+            <SwitchRow
+              id='settings-retention-request-log-enabled'
+              label={t('记录请求日志明细（关闭后不写入逐条请求与正文，显著减少磁盘写入；按天报表、限流和 Key 用量仍正常统计）')}
+              checked={snap.retention.requestLogEnabled}
+              disabled={snap.retention.status !== 'ready' || snap.busy === 'retention'}
+              onCheckedChange={next => void saveRequestLogEnabled(next)}
+            />
+          </div>
           <div className='retention-list'>
             {RETENTION_FIELDS.map(field => (
               <NumberRow
@@ -1680,25 +1566,41 @@ function PasswordDialog({ password }: { password: { busy: boolean; error: string
  * 依赖 `category`：切到「网关」分类时重拉一次，用户刚装完插件切回来
  * 就能看到新面板。
  */
+let cachedAdminPanels: Set<string> | null = null
+let cachedAdminPanelsRev = ''
+let cachedAdminPanelsAt = 0
+
 function useAdminPanels(category: string): Set<string> {
-  const [panels, setPanels] = React.useState<Set<string>>(() => new Set())
+  const [panels, setPanels] = React.useState<Set<string>>(() => cachedAdminPanels ?? new Set())
   React.useEffect(() => {
+    const needRefresh = cachedAdminPanels === null
+      || category === 'gateway'
+      || Date.now() - cachedAdminPanelsAt >= 60_000
+    if (!needRefresh) return
     let cancelled = false
     void (async () => {
       try {
-        const internals = (window as unknown as {
-          __TAURI_INTERNALS__?: {
-            invoke?: (command: string, args?: unknown) => Promise<unknown>
-          }
-        }).__TAURI_INTERNALS__
-        if (!internals?.invoke) return
-        const result = await internals.invoke('api_request', {
-      connection: window.wbServerConnection,
-          request: { method: 'GET', path: '/api/plugins', body: null },
-        })
-        const envelope = result as { data?: { adminPanels?: string[] } } | null
-        const list = envelope?.data?.adminPanels
-        if (!cancelled && Array.isArray(list)) setPanels(new Set(list))
+        const path = cachedAdminPanelsRev
+          ? `/api/plugins?scope=admin&rev=${encodeURIComponent(cachedAdminPanelsRev)}`
+          : '/api/plugins?scope=admin'
+        const data = await pluginsApi<{
+          unchanged?: boolean
+          revision?: string
+          adminPanels?: string[]
+        }>('GET', path)
+        if (typeof data?.revision === 'string' && data.revision) {
+          cachedAdminPanelsRev = data.revision
+        }
+        cachedAdminPanelsAt = Date.now()
+        if (data?.unchanged && cachedAdminPanels) {
+          if (!cancelled) setPanels(cachedAdminPanels)
+          return
+        }
+        if (Array.isArray(data?.adminPanels)) {
+          const next = new Set(data.adminPanels)
+          cachedAdminPanels = next
+          if (!cancelled) setPanels(next)
+        }
       } catch {
         // 读不到按「没有面板」处理：隐藏比画一个空面板好
       }
@@ -1782,6 +1684,12 @@ function SettingsPage() {
 
   function handleSelectSearch(entry: SettingsSearchEntry): void {
     setSearchQuery('')
+    if (entry.pluginProvider !== undefined) {
+      setPendingTarget(null)
+      openPluginDetailsForProvider(entry.pluginProvider)
+      return
+    }
+    if (entry.aboutTab) setAboutTab(entry.aboutTab)
     setPendingTarget(prev => ({ entry, seq: (prev?.seq ?? 0) + 1 }))
     selectCategory(entry.category)
     setMobileDetail(true)
@@ -1862,13 +1770,8 @@ function SettingsPage() {
           {/* 图片兼容已搬到「路由 → 特殊请求路由 → 图片兼容」：它与账号路由是同一层
               （都在模型解析时改写请求），留在设置页会让「改哪只模型」散落在两处。 */}
           <ClientIdentificationPanel api={clientIdentificationApi} t={t} active={snap.category === 'gateway'} />
+          <UsageSchedulePanel active={snap.category === 'gateway'} />
           <GatewayPane snap={snap} />
-        </div>
-        <div className={paneClass('providers')} data-cat='providers'>
-          <ProviderSettingsPane active={snap.category === 'providers'} onOpenDetail={() => setMobileDetail(true)} />
-          {/* 插件专属管理面板（ZCode 验证码令牌池、Cline 伪装头）：按插件申报显隐 */}
-          {adminPanels.has('captcha_pool') ? <CaptchaPoolPanel snap={snap} /> : null}
-          {adminPanels.has('upstream_headers') ? <ClineHeadersPanel snap={snap} /> : null}
         </div>
         <div className={paneClass('security')} data-cat='security'>
           <SecurityPane snap={snap} />

@@ -71,6 +71,18 @@ pub fn apply_accounts(accounts: &[Value], model: &str) -> Vec<Value> {
 pub fn project_accounts(accounts: &[Value], profile: &RoutingProfile) -> Vec<Value> {
     let sorting = account_order::sorting(accounts, crate::server::logging::now_ms());
     let baseline = account_order::ordered_accounts(accounts, &sorting);
+    project_accounts_with_baseline(&baseline, &sorting, profile)
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// 复用已预计算好的全局排序与基线账号列表，将账号投影到指定路由配置下（零克隆）。
+pub fn project_accounts_with_baseline<'a>(
+    baseline: &'a [Value],
+    sorting: &account_order::AccountSorting,
+    profile: &RoutingProfile,
+) -> Vec<&'a Value> {
     let mut providers = profile.providers.clone();
     if profile.scope() == RoutingProviderScope::All {
         for provider in &sorting.provider_order {
@@ -80,11 +92,11 @@ pub fn project_accounts(accounts: &[Value], profile: &RoutingProfile) -> Vec<Val
     let mut ordered = Vec::new();
     for provider in &providers {
         if !profile.includes_provider(provider) { continue; }
-        let mut members: Vec<Value> = baseline.iter()
+        let mut members: Vec<&'a Value> = baseline.iter()
             .filter(|account| routing::provider_of(account) == provider)
             .filter(|account| routing::account_id(account)
                 .is_some_and(|id| !profile.excluded_accounts.iter().any(|excluded| excluded == id)))
-            .cloned().collect();
+            .collect();
         let ids = match profile.order_mode_for(provider) {
             config::AccountOrderMode::FollowGroup => sorting.account_order.get(provider),
             config::AccountOrderMode::Manual => profile.account_order.get(provider).or_else(|| sorting.account_order.get(provider)),
@@ -105,6 +117,16 @@ pub fn materialize_profile(accounts: &[Value], available: &[String], model: &str
 
 pub fn materialize_profile_with(accounts: &[Value], available: &[String], model: &str, profiles: &config::RoutingProfiles) -> RoutingProfile {
     let sorting = account_order::sorting(accounts, crate::server::logging::now_ms());
+    materialize_profile_with_sorting(&sorting, available, model, profiles)
+}
+
+/// 复用已预计算好的全局排序结果构造生效路由配置，避免批量枚举模型时重复计算排序。
+pub fn materialize_profile_with_sorting(
+    sorting: &account_order::AccountSorting,
+    available: &[String],
+    model: &str,
+    profiles: &config::RoutingProfiles,
+) -> RoutingProfile {
     let independent = profiles.model_profile(model).is_some();
     let mut profile = profiles.effective(model).cloned().unwrap_or_else(|| RoutingProfile {
         provider_scope: Some(RoutingProviderScope::All),

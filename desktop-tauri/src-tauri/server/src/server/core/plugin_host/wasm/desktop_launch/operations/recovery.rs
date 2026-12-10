@@ -6,8 +6,7 @@ use serde_json::Value;
 use tokio::sync::{OwnedMutexGuard, Mutex as AsyncMutex};
 
 use super::{find, Operation};
-use crate::server::access::local_session::Source;
-use crate::server::core::plugin_host::wasm::desktop_launch::{paths, storage::{self, Journal}, windows};
+use crate::server::core::plugin_host::wasm::desktop_launch::{binding::Caller, paths, storage::{self, Journal}, windows};
 
 fn operation_lock(id: &str) -> Arc<AsyncMutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> = OnceLock::new();
@@ -29,7 +28,7 @@ async fn enter(operation: &Arc<Operation>, phase: &'static str) -> Result<OwnedM
     Ok(lock)
 }
 
-pub async fn retry_start(manager: Source, intent: &str, restart_confirmed: bool) -> Result<Value, String> {
+pub async fn retry_start(manager: Caller, intent: &str, restart_confirmed: bool) -> Result<Value, String> {
     let operation = find(&manager, intent)?;
     if operation.binding.client.switch_only {
         return Err("当前客户端无需自动启动".into());
@@ -97,7 +96,7 @@ pub async fn retry_start(manager: Source, intent: &str, restart_confirmed: bool)
     Ok(find(&manager, intent)?.public())
 }
 
-pub async fn restore(manager: Source, intent: &str, confirmed: bool) -> Result<Value, String> {
+pub async fn restore(manager: Caller, intent: &str, confirmed: bool) -> Result<Value, String> {
     if !confirmed { return Err("恢复原凭证前请确认会关闭客户端".into()); }
     let operation = find(&manager, intent)?;
     {

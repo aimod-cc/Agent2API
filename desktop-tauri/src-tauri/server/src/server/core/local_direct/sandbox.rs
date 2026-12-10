@@ -61,6 +61,11 @@ fn engine() -> Result<Engine, String> {
                 .max_wasm_stack(512 * 1024)
                 .memory_reservation((MAX_MEMORY_MIB * 1024 * 1024) as u64)
                 .memory_guard_size(64 * 1024);
+            if let Err(err) =
+                crate::server::core::plugin_host::wasm::configure_compatible_target(&mut config)
+            {
+                return Err(format!("初始化本机采集 Wasm 引擎失败：{err}"));
+            }
             let cache_dir = crate::paths::config_dir().join("wasm-collector-cache");
             if std::fs::create_dir_all(&cache_dir).is_ok() {
                 let mut cache_cfg = wasmtime::CacheConfig::new();

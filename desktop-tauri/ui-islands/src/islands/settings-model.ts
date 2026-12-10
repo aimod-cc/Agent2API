@@ -169,6 +169,7 @@ export type GraphicsSettings = {
 export type SystemInfo = {
   app?: {
     version?: string | null
+    minDesktopClientVersion?: string | null
     license?: string | null
     sourceUrl?: string | null
     licenseUrl?: string | null
@@ -331,15 +332,19 @@ export type SettingsBridge = {
   exportAccounts(): Promise<ExportResult | null | undefined>
   importAccounts(): Promise<ImportResult | null | undefined>
   getRetention(): Promise<unknown>
-  saveRetention(patch: Record<string, number>): Promise<unknown>
+  saveRetention(patch: Record<string, number | boolean>): Promise<unknown>
   getRetry(): Promise<unknown>
   saveRetry(patch: Record<string, unknown>): Promise<unknown>
   getTimeouts(): Promise<unknown>
   saveTimeouts(patch: Record<string, number>): Promise<unknown>
+  getStreamKeepalive(): Promise<unknown>
+  saveStreamKeepalive(patch: { enabled?: boolean; seconds?: number }): Promise<unknown>
   getQueue(): Promise<unknown>
   saveQueue(patch: Record<string, number>): Promise<unknown>
   getImageCompress(): Promise<unknown>
   saveImageCompress(patch: Record<string, number | boolean>): Promise<unknown>
+  getUsageSchedule?(): Promise<unknown>
+  saveUsageSchedule?(patch: Record<string, unknown>): Promise<unknown>
   getDebug(): Promise<unknown>
   saveDebug(enabled: boolean): Promise<unknown>
   getSanitize(): Promise<unknown>
@@ -450,6 +455,8 @@ export type SharedWindow = {
   wbUnits?: { isChinese?: () => boolean; setChinese?: (on: boolean) => void }
   /** 软件更新面板的岛（update-panel.tsx）：切到设置页时让它自己刷新一次 */
   wbUpdatePanel?: { load?: () => Promise<void> | void; check?: () => Promise<unknown> }
+  /** 远端模式下桌面客户端独立更新面板 */
+  wbClientUpdatePanel?: { load?: () => Promise<void> | void; check?: () => Promise<unknown>; syncOnStartup?: () => Promise<void>; focusAndDownload?: () => Promise<void> }
   /** 版本信息面板的岛（system-info-pane.tsx）：同上 */
   wbSystemInfoPane?: { load?: () => Promise<void> | void }
   /** 内联图标集（icons.js）：左栏分类图标由它渲染（返回 SVG 串，注入用） */
@@ -519,13 +526,14 @@ export const CATEGORIES = [
   // 老用户 localStorage 里存着的 'assistant' 由 settings-state 的兜底回落到首项。
   { id: 'display', label: t('显示'), icon: 'display' },
   { id: 'gateway', label: t('网关'), icon: 'traffic' },
-  { id: 'providers', label: t('提供商'), icon: 'sliders' },
+  // 注：各提供商插件的专属设置、官方 CLI 环境与维护动作已统一收拢到「插件」页各自插件的详情弹窗，
+  // 不再在设置页单独拆分「提供商」分类；老用户 localStorage 里的 'providers' 由兜底回落到首项。
   { id: 'security', label: t('安全'), icon: 'shield' },
   { id: 'data', label: t('数据'), icon: 'database' },
   // 「版本信息」：软件版本 / 运行环境 / 路径 / 开关状态 / 关键计数，可一键
   // 复制成纯文本（面板在 system-info-pane.tsx）。
   { id: 'system', label: t('版本信息'), icon: 'info' },
-  ...(!window.wbServerConnection ? [{ id: 'about', label: t('关于与更新'), icon: 'download' }] : []),
+  { id: 'about', label: t('关于与更新'), icon: 'download' },
 ] as const
 
 /**
@@ -628,7 +636,7 @@ export type NumberField = {
   hint: string
 }
 
-export { RETENTION_FIELDS, RETENTION_MIN, RETENTION_MAX } from './settings-retention-model'
+export { REQUEST_LOG_ENABLED_KEY, RETENTION_FIELDS, RETENTION_MIN, RETENTION_MAX } from './settings-retention-model'
 
 /**
  * 三项重试字段。第二项的键名 `retryCrossProviderCount` 是**旧措辞**（配置兼容，
@@ -883,6 +891,7 @@ export const TIPS = {
   captchaPool: t('模型请求是否需要验证码由 ZCode 上游配置决定，领取验证与模型请求免验证分别处理。后台只检查配置和库存，不自动运行验证码或弹出拼图；需要验证时，在账号的「套餐明细」中点击「开始验证」。验证令牌一次性使用，短时间内过期，失败或取消后不会自动重试。'),
   captchaSides: t('两组设置分别用于桌面端托管的网页管理面板与网页端（Docker / 服务端）的浏览器面板。是否可被其他设备访问取决于网络访问与防火墙设置，不限于局域网。两端默认都开启人机验证，建议保持开启。'),
   timeouts: t('上游请求四个阶段各自的等待上限（秒，1~3600）：①「连接中超时」= 建立 TCP/TLS 连接或代理隧道的最大等待，默认 30 秒；②「等待响应超时」= 请求发出后等上游响应头的最大时间，默认 300 秒 —— 网关请求上游恒带 stream，响应头在 SSE 建立时就到达，与模型思考多久无关；③「流式响应空闲超时」= 流式响应相邻两块数据之间允许的最大空闲，收到新数据即重新计时，默认 300 秒 —— 上游长时间不吐数据即判定连接僵死并断开；④「非流式响应超时」= 读完整份非流式响应体的总预算（一次性计时、不重置），默认 300 秒。四项都是「等待上限」，只要数据还在来，正常的流式回答就一直往下传。保存后对下一个请求立即生效，不用重启。'),
+  streamKeepalive: t('在 SSE / WebSocket 长时间没有业务数据时，主动补一帧心跳：SSE 是 `: keepalive` 注释行，WebSocket 是协议层 Ping。两者都不会进入客户端的业务事件，只维持链路有字节流动，避免 Cloudflare 等中间层按空闲超时掐断长连接。默认开启，间隔 15 秒；修改后对下一条新建的流 / 连接生效。'),
   retry: t('请求转发到上游失败时（服务器瞬时错误、连接失败，以及 WorkBuddy 的 11-128 敏感词拦截），网关会等一段间隔后再发一次。次数分两档，管的是两件事：①「同一账号重试次数」在同一账号上原地重发几次 —— 一般是提示词被上游拦截、或链路瞬时抖动，等一会儿重发往往就好了；②「切换账号重试次数」这份请求最多再换几个账号试 —— 首发的那个账号不算，每换一个扣一次，不分是不是同一家（换到同一家的下一个账号也算一次），换满还失败就把错误返回给客户端。两项都设为 0 表示失败不重试、直接报错。注意账号级限额（429）不占这里的换号次数 —— 那类失败走「冷却该账号并换下一个账号」的降级，与这里的重试是两条路。另有「指定错误码直接换号」名单（默认 402）：命中名单的上游状态码不在同一账号重发，直接按队列换下一个账号继续试（换号也占「切换账号重试次数」），换满仍失败才把错误返回给客户端。'),
   routing: t('转发一个请求时按什么顺序挑账号：①「路由策略」决定排队规则 —— 顺序优先是排第 1 的接走所有请求、直到它不能答（限流 / 故障 / 额度尽）才轮到下一位；负载均衡是每条请求换下一位，把负载摊到各个账号上。②「会话粘性」让同一会话（相同的模型 + 相同的开头消息）尽量跟住同一个账号 —— 多轮对话的上下文缓存能复用、少换号少浪费；自动档粘 5 分钟、会话内档粘 6 小时、每轮与关闭都不粘。账号的排队位次（账号表的第一列）在所有策略下都是地基，策略在它之上再排。此外路由还有三层自愈保护：转发失败的账号退避休息一会儿（15 分钟起步翻倍、封顶 1 小时）、被 429 的账号垫底排到队尾 30 分钟、余额不足 / Token 周期用量到顶的账号由限制器拦下 —— 前两层可以在下面按需开关，限制器由账号的「限制器」设置管。'),
   sanitize: t('关键词替换会在转发前按词表顺序改写或删除请求中的指定文本与表头，包括对话内容、思考内容和工具调用参数。默认词表包含常见客户端特征句与计费表头的精确替换、正则删除规则，可以新增、编辑、删除、启停和调整顺序；替换内容留空表示删除匹配内容。默认仅应用 WorkBuddy 国内版与国际版，也可切换为全部提供商或指定多家。改动只作用于发给上游的副本，响应内容不变。编辑后点击「保存设置」，下一次请求生效；清空词表表示不做任何改写，恢复默认只重置词表。'),
@@ -895,7 +904,7 @@ export const TIPS = {
   debug: t('开启后，网关会把每次转发**发给上游的请求**（请求头 + 请求体）与**上游返回的响应**（状态码 + 响应头 + 响应体）完整保存到本地，供请求日志页的「详情」查看。请求头里的 Authorization、Cookie、API Key 等凭据字段一律替换成 [redacted]，不会明文落盘；请求体与响应体按原样保存（可能包含你的对话内容）。报文只保留最近 500 条，超出后丢弃最旧的。这是排障用的临时开关，不需要时建议关闭。'),
   io: t('导出会把全部账号与自定义提供商定义写入一个 JSON 文件，可以拷到另一台机器上导入后继续使用。导入采用合并策略：同提供商下按业务身份（UID / userId / apiKey 等）去重 —— 已存在的账号只更新凭证，保留本机原有的优先级顺序；新账号追加到转发顺序末尾，不会抢占当前正在使用的账号；自定义提供商定义按 id 合并，本机缺失时自动补建。'),
   backup: t('将数据库和恢复凭证所需的密钥一起保存为密码加密的 .a2ab 备份，可在 Windows、macOS 或 Linux 上恢复，无需手工复制密钥。恢复时整体替换账号、配置、日志与桌面设置，并使用目标机器的密钥重新加密凭证，不覆盖本机已有钥匙。可取消包含日志以减小文件；旧 .sql 备份仍可导入。恢复前自动保留安全备份，完成后需要重新登录管理面板。'),
-  retention: t('日志与请求日志同时受保留天数和数量上限限制。日志默认 30 天、10000 条，各级别按比例保留；调试详情最多保留 3 天。请求日志默认 99999 天、1000000 条（100 万），超出后从最旧的记录开始清理，并同步删除对应原始正文。按天聚合默认 99999 天，只按天数保留，不受请求日志数量清理影响。天数可填 1–99999，数量可填 1–100000000。调小任一设置并确认后立即清理，且不可恢复。'),
+  retention: t('日志与请求日志同时受保留天数和数量上限限制。日志默认 30 天、10000 条，各级别按比例保留；调试详情最多保留 3 天。请求日志默认 99999 天、1000000 条（100 万），超出后从最旧的记录开始清理，并同步删除对应原始正文。若处于老旧 NAS、小容量硬盘或极高并发场景，可关闭「记录请求日志明细」停止写入逐条请求和正文，按天聚合报表、限流与 Key 用量仍保留，已有历史记录不会被删除。按天聚合默认 99999 天，只按天数保留，不受请求日志数量清理影响。天数可填 1–99999，数量可填 1–100000000。调小任一设置并确认后立即清理，且不可恢复。'),
   storage: t('全部数据（账号、事件日志、请求记录、调试报文、设置）统一保存在配置目录下的 agent2api.db 中，加密密钥单独保存在库外。跨机器备份请使用「整库备份 / 恢复」，不要只复制数据库。更换保存位置请设置环境变量 AGENT2API_PROXY_HOME 后重启程序。'),
   modelsDev: t('models.dev 是一个开源的模型资料库（社区维护），这里用它补齐「上游没告诉我们」的模型能力：上下文窗口、最大输出、工具调用、图片、视频、是否支持思考，以及这个模型认识哪些思考档位。优先级是：你在「模型能力」里手工改的值 > 上游清单自己声明的值 > models.dev 的值 —— 它只填上游没声明的空位，从不推翻上游已声明的。网关随包内嵌了一份快照，所以离线、首次启动、访问不通时也有数据；开启时会按「模型目录刷新」任务的间隔联网更新（同一轮里一并刷新，也可在这里立即刷新）。关闭只停联网刷新，已经拿到的数据继续用。'),
 } as const

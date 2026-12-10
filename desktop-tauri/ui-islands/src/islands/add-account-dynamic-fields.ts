@@ -17,10 +17,9 @@ export type Prompt = {
 
 export type CallbackInput = 'url' | 'code'
 
-export type SmsInitialChallenge = {
-  type: 'alicom4'
-  captchaId: string
-}
+export type SmsInitialChallenge =
+  | { type: 'alicom4'; captchaId: string }
+  | { type: 'aliyun'; protocol?: 'v2' | 'v3'; prefix: string; sceneId: string; region: string }
 
 export type SmsConfig = {
   phoneLabel: string
@@ -161,10 +160,25 @@ function parseSms(value: unknown): SmsConfig {
   let challenge: SmsInitialChallenge | undefined
   if (raw.challenge !== undefined && raw.challenge !== null) {
     const ch = objectOf(raw.challenge)
-    if (!ch || ch.type !== 'alicom4' || ch.captchaId !== 'bb7f810ecc9f6d21dcf72bcae120c8c5') {
+    if (ch?.type === 'alicom4' && typeof ch.captchaId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(ch.captchaId)) {
+      challenge = { type: 'alicom4', captchaId: ch.captchaId }
+    } else if (
+      ch?.type === 'aliyun'
+      && (ch.protocol === undefined || ch.protocol === 'v2' || ch.protocol === 'v3')
+      && typeof ch.prefix === 'string' && ch.prefix.length > 0 && ch.prefix.length <= 256 && !/[\u0000-\u0020\u007f]/.test(ch.prefix)
+      && typeof ch.sceneId === 'string' && ch.sceneId.length > 0 && ch.sceneId.length <= 256 && !/[\u0000-\u0020\u007f]/.test(ch.sceneId)
+      && typeof ch.region === 'string' && ch.region.length > 0 && ch.region.length <= 32 && !/[\u0000-\u0020\u007f]/.test(ch.region)
+    ) {
+      challenge = {
+        type: 'aliyun',
+        ...(ch.protocol ? { protocol: ch.protocol } : {}),
+        prefix: ch.prefix,
+        sceneId: ch.sceneId,
+        region: ch.region,
+      }
+    } else {
       throw new Error(t('插件返回的短信登录声明无效'))
     }
-    challenge = { type: 'alicom4', captchaId: ch.captchaId }
   }
   return {
     phoneLabel: loginText(raw.phoneLabel), phonePlaceholder: loginText(raw.phonePlaceholder), countryCodes,

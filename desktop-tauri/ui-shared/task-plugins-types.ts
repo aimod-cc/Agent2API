@@ -68,6 +68,8 @@ export type TaskPlugin = {
   domains: string[]
   declaresNotify: boolean
   notifyAllowed: boolean
+  declaresCaptcha?: boolean
+  captchaAllowed?: boolean
   fields: TaskFieldDef[]
   actions: TaskActionDef[]
   statusFields: TaskStatusFieldDef[]
@@ -126,10 +128,103 @@ export type TaskPluginsPayload = {
 
 export type TaskProxyOption = {
   id: string
-  name: string
-  protocol: string
-  host: string
-  port: number
+  name?: string
+  source?: string
+  enabled?: boolean
+  protocol?: string
+  host?: string
+  port?: number | null
+  resolved?: { protocol?: string; host?: string; port?: number | null; label?: string } | null
+  resolveError?: string | null
+}
+
+export type TaskProxySelectItem = {
+  value: string
+  label: string
+  disabled?: boolean
+}
+
+export function formatTaskProxyAddress(item: TaskProxyOption): string {
+  const proxy = item.resolved || item
+  if (proxy.protocol && proxy.host && proxy.port) {
+    const host = proxy.host.includes(':') && !proxy.host.startsWith('[') ? `[${proxy.host}]` : proxy.host
+    return `${String(proxy.protocol).toLowerCase()}://${host}:${proxy.port}`
+  }
+  return item.resolved?.label || ''
+}
+
+export function formatTaskProxyOptionLabel(item: TaskProxyOption, t: TaskTranslate): string {
+  const name = item.name || item.id
+  const parts = [
+    item.source === 'clash' ? 'EasyClash' : '',
+    item.resolveError ? t('解析失败') : formatTaskProxyAddress(item),
+    item.enabled === false ? t('已禁用') : '',
+  ].filter(Boolean)
+  return parts.length ? t('{name}（{parts}）', { name, parts: parts.join(' · ') }) : name
+}
+
+export function isTaskProxySelectable(item: TaskProxyOption): boolean {
+  return item.enabled !== false && !item.resolveError
+}
+
+export function formatTaskProxyLabel(
+  proxyId: string,
+  proxies: TaskProxyOption[],
+  t: TaskTranslate,
+  directLabel = t('直连（不使用代理）'),
+): string {
+  if (!proxyId) return directLabel
+  const found = proxies.find(item => item.id === proxyId)
+  return found ? formatTaskProxyOptionLabel(found, t) : `${proxyId}${t('（不可用）')}`
+}
+
+export function describeTaskProxySelection(
+  proxyId: string,
+  proxies: TaskProxyOption[],
+  t: TaskTranslate,
+  options: { directLabel?: string; poolReady?: boolean; poolError?: string | null } = {},
+): {
+  value: string
+  label: string
+  title: string
+  broken: boolean
+  items: TaskProxySelectItem[]
+} {
+  const directLabel = options.directLabel ?? t('直连（不使用代理）')
+  const value = proxyId || '__direct__'
+  const found = proxyId ? proxies.find(item => item.id === proxyId) : undefined
+  const label = formatTaskProxyLabel(proxyId, proxies, t, directLabel)
+  const missing = Boolean(proxyId && options.poolReady !== false && !found)
+  const broken = Boolean(found && !isTaskProxySelectable(found)) || missing
+
+  const items: TaskProxySelectItem[] = [{ value: '__direct__', label: directLabel }]
+  for (const item of proxies) {
+    items.push({
+      value: item.id,
+      label: formatTaskProxyOptionLabel(item, t),
+      disabled: !isTaskProxySelectable(item),
+    })
+  }
+  if (options.poolReady === false) {
+    items.push({ value: '__hint_pool__', label: t('正在读取代理列表…'), disabled: true })
+  } else if (!proxies.length) {
+    items.push({
+      value: '__hint_pool__',
+      label: options.poolError ? t('代理列表读取失败（重试中）') : t('还没有代理（去「网络代理」页添加）'),
+      disabled: true,
+    })
+  }
+  if (proxyId && !found) {
+    items.push({ value: proxyId, label })
+  }
+
+  let title = label
+  if (found?.resolveError) {
+    title = t('代理不可用：{error}', { error: found.resolveError })
+  } else if (found?.enabled === false) {
+    title = t('「{name}」已在「网络代理」页禁用，请先启用它或换一条', { name: found.name || found.id })
+  }
+  return { value, label, title, broken, items }
 }
 
 export type TaskJob = {
@@ -218,6 +313,7 @@ export function serializeTaskPluginFile(plugin: TaskPlugin): string {
     permissions: {
       domains: plugin.domains,
       notify: plugin.declaresNotify,
+      captcha: Boolean(plugin.declaresCaptcha),
     },
     fields: plugin.fields,
     actions: plugin.actions,
@@ -258,6 +354,7 @@ export function parseTaskPluginFileLocal(
           ? perms.domains.filter((d): d is string => typeof d === 'string')
           : fallback.domains,
         declaresNotify: typeof perms.notify === 'boolean' ? perms.notify : fallback.declaresNotify,
+        declaresCaptcha: typeof perms.captcha === 'boolean' ? perms.captcha : Boolean(fallback.declaresCaptcha),
         fields: Array.isArray(meta.fields) ? (meta.fields as TaskFieldDef[]) : fallback.fields,
         actions: Array.isArray(meta.actions) ? (meta.actions as TaskActionDef[]) : fallback.actions,
         statusFields: Array.isArray(meta.statusFields)
@@ -306,6 +403,8 @@ export function templateLoginCheckin(): TaskPlugin {
     domains: ['httpbin.org'],
     declaresNotify: true,
     notifyAllowed: true,
+    declaresCaptcha: false,
+    captchaAllowed: true,
     fields: [
       { key: 'account', label: '账号 / 邮箱', type: 'text', placeholder: '输入登录账号', required: true, group: 'basic' },
       { key: 'password', label: '登录密码', type: 'password', secret: true, placeholder: '加密保存，不随插件导出', required: true, group: 'basic' },
@@ -397,6 +496,8 @@ export function templateWebWatch(): TaskPlugin {
     domains: ['httpbin.org'],
     declaresNotify: true,
     notifyAllowed: true,
+    declaresCaptcha: false,
+    captchaAllowed: true,
     fields: [
       { key: 'url', label: '目标地址', type: 'text', placeholder: 'https://httpbin.org/json', defaultValue: 'https://httpbin.org/json', required: true, group: 'basic' },
       { key: 'keyword', label: '关注关键词', type: 'text', placeholder: '输入要检测的文字', defaultValue: 'slideshow', required: true, group: 'basic' },

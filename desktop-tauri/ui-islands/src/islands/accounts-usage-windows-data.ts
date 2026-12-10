@@ -60,7 +60,11 @@ function windowOrderRank(code: string): number {
     case 'daily': return 1
     case 'weekly': return 2
     case 'monthly': return 3
-    default: return 4
+    case 'mcp_daily': return 4
+    case 'mcp_weekly': return 5
+    case 'mcp_monthly': return 6
+    case 'mcp': return 7
+    default: return 8
   }
 }
 
@@ -70,6 +74,10 @@ function windowLabel(code: string): string {
     case 'weekly': return t('每周')
     case 'monthly': return t('每月')
     case 'daily': return t('每日')
+    case 'mcp_monthly': return t('MCP 每月')
+    case 'mcp_weekly': return t('MCP 每周')
+    case 'mcp_daily': return t('MCP 每日')
+    case 'mcp': return t('MCP 工具')
     default: return code.trim()
   }
 }

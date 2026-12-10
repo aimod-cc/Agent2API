@@ -96,7 +96,9 @@ impl Call {
     }
 
     pub(crate) fn proxy_overridden(&self) -> bool {
-        self.task.context.as_ref().is_some_and(|context| context.proxy.is_some())
+        self.task.context.as_ref().is_some_and(|context| {
+            context.proxy.as_ref().is_some_and(|proxy| proxy.resolved.is_null())
+        })
     }
 
     pub(crate) fn bind_runtime(&self, identity: usize, run: impl Fn() + Send + Sync + 'static) -> Result<(), GatewayError> {

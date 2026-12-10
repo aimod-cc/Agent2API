@@ -11,6 +11,42 @@ use crate::server::core::account_store::{desktop_launch::LaunchOrigin, AccountSt
 use crate::server::core::plugin_host::{self as plugin, Host};
 use crate::server::core::plugin_host::wasm::{context::Context, runtime::Runtime};
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum RemoteCaller {
+    PanelAdmin,
+    ApiKey(String),
+}
+
+#[derive(Clone)]
+pub(crate) enum Caller {
+    Local(Source),
+    Remote(RemoteCaller),
+}
+
+impl Caller {
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local(a), Self::Local(b)) => a.same(b),
+            (Self::Remote(a), Self::Remote(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        match self {
+            Self::Local(source) => source.is_current(),
+            Self::Remote(_) => true,
+        }
+    }
+
+    pub(crate) fn local_source(&self) -> Option<&Source> {
+        match self {
+            Self::Local(source) => Some(source),
+            Self::Remote(_) => None,
+        }
+    }
+}
+
 pub struct Binding {
     pub host: Arc<Host>,
     pub runtime: Arc<Runtime>,
@@ -30,13 +66,38 @@ impl Binding {
         Ok(binding)
     }
 
+    pub fn remote_capture(store: &AccountStore, provider: &str, account: &str, client: &str) -> Result<Self, String> {
+        let mut binding = Self::resolve_host(provider, account, client, false)?;
+        binding.origin = Some(Arc::new(store.desktop_launch_origin(provider, account)?));
+        binding.current()?;
+        Ok(binding)
+    }
+
+    pub fn remote_declaration(provider: &str, client: &str) -> Result<(declaration::Client, Value), String> {
+        let binding = Self::resolve_host(provider, "", client, false)?;
+        Ok((binding.client, binding.package))
+    }
+
     pub fn recovery(provider: &str, account: &str, client: &str) -> Result<Self, String> {
-        if !cfg!(windows) || !crate::server::core::update::desktop_shell() { return Err("本机启动仅在当前 Windows 桌面端可用".into()); }
+        Self::resolve_host(provider, account, client, true)
+    }
+
+    fn resolve_host(provider: &str, account: &str, client: &str, require_local_host: bool) -> Result<Self, String> {
+        let host_platform = if require_local_host {
+            Some(super::host_supported()?)
+        } else {
+            None
+        };
         if plugin::runtime::admission_closed() || plugin::registry::is_switching(provider) { return Err("插件正在切换，请稍后重试".into()); }
         let host = plugin::host_for_provider(provider).filter(|host| host.ready()).ok_or("提供商插件尚未就绪")?;
         let runtime = host.embedded.runtime.try_read().map_err(|_| "插件运行实例正在切换")?.clone().ok_or("插件运行实例不可用")?;
         let declaration = runtime.shared.options.manifest.desktop_launch.as_ref().ok_or("插件没有声明本机启动能力")?;
         let client = declaration.clients.iter().find(|item| item.id == client).cloned().ok_or("插件没有声明该客户端")?;
+        if let Some(platform) = host_platform {
+            if client.platform != platform {
+                return Err("当前服务器的操作系统不支持该客户端".into());
+            }
+        }
         let pack = plugin::provider_pack(provider).ok_or("插件归属不可用")?;
         let entry = plugin::PackRegistry::load().packs.into_iter().find(|entry| entry.id == pack).ok_or("插件安装记录不可用")?;
         let generation = host.generation.load(Ordering::Acquire);
@@ -97,19 +158,29 @@ pub struct Call {
     provider: String,
     account: String,
     client: String,
-    manager: Source,
+    platform: String,
+    manager: Option<Source>,
     executable: Option<PathBuf>,
     resources: Option<Arc<BTreeMap<String, Target>>>,
+    remote_existing: Option<Arc<BTreeMap<String, super::Secret>>>,
     origin: Option<Arc<LaunchOrigin>>,
     reads: Arc<Mutex<BTreeMap<String, super::Secret>>>,
     cancel: tokio_util::sync::CancellationToken,
 }
 
 impl Call {
-    pub fn new(binding: &Binding, manager: Source, executable: Option<PathBuf>, resources: Option<Arc<BTreeMap<String, Target>>>) -> Self {
+    pub fn new(binding: &Binding, manager: Caller, executable: Option<PathBuf>, resources: Option<Arc<BTreeMap<String, Target>>>) -> Self {
         Self { host: Arc::downgrade(&binding.host), runtime: Arc::downgrade(&binding.runtime), generation: binding.generation,
-            provider: binding.provider.clone(), account: binding.account.clone(), client: binding.client.id.clone(), manager, executable, resources,
-            origin: binding.origin.clone(), reads: Arc::new(Mutex::new(BTreeMap::new())), cancel: tokio_util::sync::CancellationToken::new() }
+            provider: binding.provider.clone(), account: binding.account.clone(), client: binding.client.id.clone(),
+            platform: binding.client.platform.clone(), manager: manager.local_source().cloned(), executable, resources,
+            remote_existing: None, origin: binding.origin.clone(), reads: Arc::new(Mutex::new(BTreeMap::new())), cancel: tokio_util::sync::CancellationToken::new() }
+    }
+
+    pub fn new_remote(binding: &Binding, existing: Option<BTreeMap<String, super::Secret>>) -> Self {
+        Self { host: Arc::downgrade(&binding.host), runtime: Arc::downgrade(&binding.runtime), generation: binding.generation,
+            provider: binding.provider.clone(), account: binding.account.clone(), client: binding.client.id.clone(),
+            platform: binding.client.platform.clone(), manager: None, executable: None, resources: None,
+            remote_existing: existing.map(Arc::new), origin: binding.origin.clone(), reads: Arc::new(Mutex::new(BTreeMap::new())), cancel: tokio_util::sync::CancellationToken::new() }
     }
 
     pub fn with_cancel(mut self, cancel: tokio_util::sync::CancellationToken) -> Self { self.cancel = cancel; self }
@@ -118,7 +189,8 @@ impl Call {
         let error = || agent2api_provider_protocol::WireError::with_code("本机启动调用来源已失效", "forbidden");
         let host = self.host.upgrade().ok_or_else(error)?;
         let runtime = self.runtime.upgrade().ok_or_else(error)?;
-        if self.cancel.is_cancelled() || !self.manager.is_current() || !host.ready() || host.generation.load(Ordering::Acquire) != self.generation
+        if self.cancel.is_cancelled() || self.manager.as_ref().is_some_and(|manager| !manager.is_current())
+            || !host.ready() || host.generation.load(Ordering::Acquire) != self.generation
             || runtime.shared.cancel.is_cancelled() || !Arc::ptr_eq(&runtime.shared, &context.shared)
             || context.account != self.account || context.shared.options.provider != self.provider
             || !plugin::host_for_provider(&self.provider).is_some_and(|current| Arc::ptr_eq(&host, &current)) {
@@ -134,14 +206,18 @@ impl Call {
     pub fn update(&self, expect: &Value, secret: &Value, public: &Value) -> Result<Value, String> {
         if !self.preparing() { return Err("本机启动资格检查不能修改账号".into()); }
         if self.cancel.is_cancelled() { return Err("本次启动已取消".into()); }
-        self.origin.as_ref().ok_or("当前调用没有原账号凭证来源")?.update(&self.manager, expect, secret, public)
+        self.origin.as_ref().ok_or("当前调用没有原账号凭证来源")?.update(self.manager.as_ref(), expect, secret, public)
     }
 
-    pub fn preparing(&self) -> bool { self.resources.is_some() }
+    pub fn preparing(&self) -> bool { self.resources.is_some() || self.remote_existing.is_some() }
 
-    pub fn context(&self) -> Value { json!({ "client": self.client, "platform": "windows", "preparing": self.preparing() }) }
+    pub fn context(&self) -> Value { json!({ "client": self.client, "platform": self.platform, "preparing": self.preparing() }) }
 
     pub fn read(&self, resource: &str) -> Result<Value, String> {
+        if let Some(remote) = &self.remote_existing {
+            let value = remote.get(resource).ok_or("当前调用不能读取此客户端资源")?;
+            return Ok(value.0.clone());
+        }
         let target = self.resources.as_ref().and_then(|resources| resources.get(resource)).ok_or("当前调用不能读取此客户端资源")?;
         if self.executable.is_none() { return Err("本次客户端路径未确认".into()); }
         let mut reads = self.reads.lock().map_err(|_| "本机凭证读取快照不可用")?;

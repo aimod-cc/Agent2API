@@ -1,5 +1,6 @@
 //! 定时任务类插件子系统：协议解析、加密持久化、内置沙箱、Cron 调度与远程商店集成。
 
+pub mod captcha;
 pub mod cron_schedule;
 pub mod sandbox;
 pub mod sandbox_bridge;

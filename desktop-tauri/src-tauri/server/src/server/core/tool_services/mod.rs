@@ -53,8 +53,10 @@ mod vision;
 
 pub use bridge::VISION_BRIDGE_SCRIPT;
 pub use install::{
-    install_mcp, install_skill, installed_client_ids, mcp_targets, skill_targets, uninstall_mcp,
-    uninstall_mcp_by_name, uninstall_skill, uninstall_skill_by_package, InstallOutcome,
+    install_builtin_mcp, install_custom_mcp_spec, install_mcp, install_skill, install_skill_files,
+    installed_client_ids, mcp_targets, mcp_targets_for, skill_targets, skill_targets_for,
+    uninstall_mcp, uninstall_mcp_by_name, uninstall_skill, uninstall_skill_by_package,
+    InstallOutcome,
 };
 pub use mcp::{dispatch as mcp_dispatch, McpRequestContext, McpServerKind, McpSpec};
 pub use account_search::test_provider;

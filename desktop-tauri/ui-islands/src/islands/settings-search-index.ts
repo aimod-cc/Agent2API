@@ -1,4 +1,5 @@
 import { t } from '../i18n'
+import type { AboutTab } from './about-tab-state'
 import { hasServerSettings, target } from './desktop-connection'
 import { CATEGORIES, shared } from './settings-model'
 import type { SettingsSnapshot } from './settings-state'
@@ -18,6 +19,10 @@ export type SettingsSearchEntry = {
   selector?: string
   /** 按卡片标题兜底定位（无固定 id 的卡片） */
   heading?: string
+  /** 跳转到「关于与更新」时自动切换对应的分段 */
+  aboutTab?: AboutTab
+  /** 跳转到「插件」页并自动打开对应提供商所属插件的详情弹窗（空串仅打开插件页） */
+  pluginProvider?: string
   /** 是否在当前运行环境可见；省略表示始终可见 */
   visible?: (ctx: SettingsSearchContext) => boolean
 }
@@ -36,8 +41,10 @@ export type SettingsSearchGroup = {
   items: SettingsSearchMatch[]
 }
 
-const isLinuxDesktop = (): boolean => shared().workbuddyDesktop?.platform === 'linux' && !target()
-const hasUpdateTab = (): boolean => !window.wbServerConnection
+const supportsGraphicsDesktop = (): boolean => {
+  const platform = shared().workbuddyDesktop?.platform
+  return (platform === 'linux' || platform === 'windows') && !target()
+}
 
 /**
  * 设置页内建搜索索引。
@@ -167,6 +174,14 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     selector: '#settings-login-no-auto-open',
     heading: t('AI 账号授权方式'),
   },
+  {
+    id: 'general-onboarding',
+    category: 'general',
+    title: t('新手引导'),
+    summary: t('重新播放界面功能悬浮导览，或重新打开首次启动设置向导'),
+    keywords: '新手引导 新手教程 导览 向导 首次启动 onboarding tutorial tour wizard guide',
+    heading: t('新手引导'),
+  },
 
   // ── 显示 ──
   {
@@ -191,11 +206,11 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     id: 'display-graphics',
     category: 'display',
     title: t('界面渲染'),
-    summary: t('开启或关闭 Linux 桌面端硬件加速（遇到白屏或卡顿时切换兼容模式）'),
-    keywords: '硬件加速 gpu 渲染 白屏 兼容模式 卡顿 linux hardware acceleration webkit',
+    summary: t('开启或关闭桌面端硬件加速（遇到黑屏、白屏或卡顿时切换兼容模式）'),
+    keywords: '硬件加速 gpu 渲染 黑屏 白屏 兼容模式 卡顿 rdp windows webview2 linux hardware acceleration webkit',
     selector: '#settings-hardware-acceleration',
     heading: t('界面渲染'),
-    visible: isLinuxDesktop,
+    visible: supportsGraphicsDesktop,
   },
   {
     id: 'display-language',
@@ -261,6 +276,15 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     heading: t('客户端识别'),
   },
   {
+    id: 'gateway-usage-schedule',
+    category: 'gateway',
+    title: t('余额自动查询调度'),
+    summary: t('配置调用后快速补查、空闲账号自动降频、已禁用账号策略与同出口防风控错峰'),
+    keywords: '余额 额度 查询 调度 降频 错峰 补查 空闲 禁用 风控 usage query schedule throttle stagger',
+    selector: '#settings-usage-schedule',
+    heading: t('余额自动查询调度'),
+  },
+  {
     id: 'gateway-queue',
     category: 'gateway',
     title: t('排队等待'),
@@ -277,6 +301,15 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     keywords: '超时 连接超时 响应超时 流式 空闲 断流 timeout connect headers stream body',
     selector: '#settings-timeout-connect',
     heading: t('请求超时'),
+  },
+  {
+    id: 'gateway-stream-keepalive',
+    category: 'gateway',
+    title: t('心跳保活'),
+    summary: t('配置下游 SSE 注释心跳与 WebSocket Ping 间隔，避免长连接被代理空闲断开'),
+    keywords: '心跳 保活 断连 空闲超时 sse websocket ping keepalive heartbeat cloudflare nginx',
+    selector: '#settings-stream-keepalive',
+    heading: t('心跳保活'),
   },
   {
     id: 'gateway-image-compress',
@@ -340,31 +373,31 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     heading: t('调试模式'),
   },
 
-  // ── 提供商 ──
+  // ── 插件（跨页快捷跳转）──
   {
     id: 'providers-panel',
-    category: 'providers',
-    title: t('提供商'),
-    summary: t('管理已安装提供商插件的专属运行配置与上游同步项'),
-    keywords: '提供商 插件 专属设置 同步 provider plugin settings',
-    heading: t('提供商'),
+    category: 'plugins',
+    pluginProvider: '',
+    title: t('插件与提供商设置'),
+    summary: t('前往「插件」页管理各提供商插件的专属参数、官方 CLI 环境与维护任务'),
+    keywords: '提供商 插件 专属设置 同步 agy cli antigravity officeace 探测 provider plugin settings',
   },
   {
     id: 'providers-captcha-pool',
-    category: 'providers',
+    category: 'plugins',
+    pluginProvider: 'zcode',
     title: t('验证码令牌池'),
-    summary: t('配置 ZCode 插件的验证码令牌池并发与预热参数'),
+    summary: t('前往 ZCode 插件详情配置验证码令牌池参数'),
     keywords: '验证码 令牌池 zcode captcha pool',
-    heading: t('验证码令牌池'),
     visible: ctx => ctx.adminPanels.has('captcha_pool'),
   },
   {
     id: 'providers-cline-headers',
-    category: 'providers',
+    category: 'plugins',
+    pluginProvider: 'cline-free',
     title: t('Cline 伪装头'),
-    summary: t('自定义发往 Cline 上游的默认与附加请求头'),
+    summary: t('前往 Cline 插件详情自定义发往上游的默认与附加请求头'),
     keywords: 'cline 伪装头 请求头 header',
-    heading: t('Cline 伪装头'),
     visible: ctx => ctx.adminPanels.has('upstream_headers'),
   },
 
@@ -429,7 +462,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     category: 'data',
     title: t('数据保留'),
     summary: t('设置事件日志、请求记录、报表与调试报文的保留天数和条数上限'),
-    keywords: '数据保留 日志 保留天数 条数 清理 历史 空间 retention cleanup',
+    keywords: '数据保留 日志 保留天数 条数 清理 历史 空间 关闭请求日志 停止记录 请求明细 省盘 写入 ssd nas retention cleanup requestLogEnabled',
     selector: '#settings-retention-log',
     heading: t('数据保留'),
   },
@@ -455,22 +488,35 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
 
   // ── 关于与更新 ──
   {
+    id: 'about-client-update',
+    category: 'about',
+    aboutTab: 'client',
+    title: t('桌面客户端'),
+    summary: t('检查并更新当前桌面客户端版本、切换 beta 通道与查看更新日志'),
+    keywords: '桌面客户端 客户端更新 升级 版本 beta 预发布 desktop client update upgrade',
+    selector: '#desktop-client-update-card',
+    heading: t('桌面客户端'),
+    visible: () => Boolean(target()),
+  },
+  {
     id: 'about-update',
     category: 'about',
-    title: t('软件更新'),
-    summary: t('检查新版本、配置自动更新与预发布通道、设置更新代理或加入交流群'),
-    keywords: '关于 更新 升级 检查更新 自动更新 beta 预发布 代理 下载 交流群 qq群 telegram star update upgrade about',
-    heading: t('软件更新'),
-    visible: hasUpdateTab,
+    aboutTab: 'server',
+    title: target() ? t('远端服务器') : t('软件更新'),
+    summary: t('检查新版本、更新桌面客户端或远端服务端、配置更新通道与代理或加入交流群'),
+    keywords: '关于 更新 升级 检查更新 自动更新 beta 预发布 代理 下载 客户端 服务端 远端版本 远端服务器更新 交流群 qq群 telegram 开源仓库 github 手机端 移动端 官网 官方网站 二维码 扫码 android ios app star update upgrade about client server website mobile',
+    selector: '#update-panel-card',
+    heading: target() ? t('远端服务器') : t('软件更新'),
   },
   {
     id: 'about-feedback',
     category: 'about',
+    aboutTab: 'feedback',
     title: t('反馈与需求'),
     summary: t('前往 GitHub 提交问题反馈、功能建议或申请新提供商与模型支持'),
     keywords: '反馈 bug 报错 建议 需求 issue github 申请提供商 申请模型 feedback',
+    selector: '#settings-feedback-card',
     heading: t('反馈与需求'),
-    visible: hasUpdateTab,
   },
 ]
 
@@ -567,6 +613,7 @@ export function searchSettings(
   CATEGORIES.forEach((cat, order) => {
     categoryMap.set(cat.id, { label: cat.label, icon: cat.icon, order })
   })
+  categoryMap.set('plugins', { label: t('插件'), icon: 'plugins', order: CATEGORIES.length + 1 })
 
   const base = SETTINGS_SEARCH_ENTRIES.filter(entry => {
     if (!categoryMap.has(entry.category)) return false

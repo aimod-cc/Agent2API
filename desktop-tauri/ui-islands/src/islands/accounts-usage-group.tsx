@@ -8,7 +8,7 @@ import {
   creditExpirySummaryOf, creditExpiryText, expiringCreditsOf,
   type CreditExpirySummary, type ExpiringCredit,
 } from '../../../ui-shared/credit-expiry'
-import { usageNumberOrNull, usageUnitLabel, usageWarningsOf } from '../../../ui-shared/usage-readings'
+import { usageHeadlineAmountOf, usageUnitLabel, usageWarningsOf } from '../../../ui-shared/usage-readings'
 
 type GroupRatioReading = {
   label: string
@@ -109,10 +109,11 @@ export function groupBalanceOf(members: AccountRecord[], scope: 'group' | 'filte
     if (entry.statisticsError || usageWarningsOf(entry).length > 0) out.partial++
     if (supportsCreditDetail(account)) expiring.push(...expiringCreditsOf(entry, now))
     if (entry.unlimited === true) { out.unlimited++; continue }
-    const hasTotalLeft = Object.prototype.hasOwnProperty.call(entry, 'totalLeft')
-    const rawValue = usageNumberOrNull(hasTotalLeft ? entry.totalLeft : entry.available)
+    const headline = usageHeadlineAmountOf(entry)
+    if (headline?.unlimited) { out.unlimited++; continue }
+    const rawValue = headline ? headline.value : null
     const ratio = groupRatioOf(usageWindows(entry, now), rawValue)
-    const unit = String(entry.unit || t('积分')).trim()
+    const unit = String(headline?.unit || entry.unit || t('积分')).trim()
     const entryMode: 'additive' | 'ratio' | null =
       rawValue === null && ratio === null ? null : unit === '%' || rawValue === null ? 'ratio' : 'additive'
     if (entryMode === null) { out.uncountable++; continue }

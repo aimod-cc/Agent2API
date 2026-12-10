@@ -26,9 +26,9 @@ export function usePluginPrompts(provider: string, method: Method | undefined, i
           if (!Array.isArray(result.prompts)) throw new Error('Invalid login fields')
           const prompts = result.prompts.map(parsePrompt)
           if (current) setState(previous => ({ key, pending: false, error: '', prompts: [
+            ...prompts,
             ...previous.prompts.filter(prompt => !method.prompts.some(item => item.key === prompt.key)
               && Object.hasOwn(inputs, prompt.key) && !prompts.some(item => item.key === prompt.key)),
-            ...prompts,
           ] }))
         }).catch(error => {
           if (current) setState(previous => ({ ...previous, key, pending: false, error: error instanceof Error ? error.message : String(error) }))

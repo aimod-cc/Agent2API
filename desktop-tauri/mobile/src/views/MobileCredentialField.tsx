@@ -62,7 +62,13 @@ async function readMobileCredentialFile(
     size: file.size,
     text,
     detail: summarizeUploadedTextDetail(text),
-    ...(exportInfo ? { exportKind: exportInfo.kind, accountCount: exportInfo.accountCount } : {}),
+    ...(exportInfo
+      ? {
+          exportKind: exportInfo.kind,
+          accountCount: exportInfo.accountCount,
+          ...(exportInfo.sealedKind ? { sealedKind: exportInfo.sealedKind } : {}),
+        }
+      : {}),
   }
 }
 
@@ -170,6 +176,7 @@ export function MobileCredentialField({
 
   const hasFiles = activeUploads.length > 0
   const analysis = useMemo(() => analyzeCredentialText(value), [value])
+  const hasSealed = activeUploads.some(item => item.sealedKind === 'zcode-switch')
   const totalAccounts = activeUploads.reduce((sum, item) => sum + Math.max(1, item.accountCount ?? 1), 0)
   const busy = Boolean(disabled || reading)
 
@@ -242,7 +249,11 @@ export function MobileCredentialField({
                 <div className='fc-cred-file-info'>
                   <div className='fc-cred-file-title'>
                     <span className='fc-cred-file-name'>{item.name}</span>
-                    {item.exportKind === 'multi' ? (
+                    {item.sealedKind === 'zcode-switch' ? (
+                      <span className='fc-cred-badge'>
+                        {t('加密导出包')}
+                      </span>
+                    ) : item.exportKind === 'multi' ? (
                       <span className='fc-cred-badge'>
                         {t('含 {count} 个账号', { count: item.accountCount ?? 0 })}
                       </span>
@@ -299,7 +310,7 @@ export function MobileCredentialField({
             {reading
               ? t('正在读取文件…')
               : hasFiles
-                ? (totalAccounts > 1
+                ? (!hasSealed && totalAccounts > 1
                     ? t('已选 {count} 个文件 · 共 {accounts} 个账号', { count: activeUploads.length, accounts: totalAccounts })
                     : t('已选 {count} 个文件', { count: activeUploads.length }))
                 : analysis.state === 'ok' || analysis.state === 'warn' || analysis.state === 'plain'

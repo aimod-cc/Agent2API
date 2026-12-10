@@ -1,4 +1,5 @@
 import { t } from '../i18n'
+import { setAboutTab, type AboutTab } from './about-tab-state'
 
 declare global {
   interface Window {
@@ -16,9 +17,18 @@ export type ServerState = {
   autoConnectLast: boolean
   rememberRemoteSession: boolean
 }
+export type RemoteCompatibility = {
+  clientVersion: string
+  serverVersion?: string | null
+  minClientVersion?: string | null
+  status: 'compatible' | 'client_outdated_blocking' | 'client_outdated' | 'server_outdated' | 'unknown'
+  severity: 'none' | 'info' | 'warn' | 'block'
+}
 export type Probe = {
   latencyMs: number
-  version?: string
+  version?: string | null
+  minClientVersion?: string | null
+  compatibility?: RemoteCompatibility | null
   panel: {
     registered: boolean
     captchaEnabled: boolean
@@ -29,12 +39,16 @@ export type Probe = {
 }
 export type DesktopTarget = { id: string; base: string; name: string; connection: string }
 export type ConnectionBridge = {
+  platform?: string
+  clientVersion?: string
   target?: DesktopTarget | null
   serverAction?<T>(action: string, input?: Record<string, unknown>): Promise<T>
-  getBackendStatus?(): Promise<{ ready: boolean; phase?: string }>
+  getBackendStatus?(): Promise<{ ready: boolean; phase?: string; probe?: Probe; detail?: string }>
+  openReleasePage?(url: string): Promise<unknown>
 }
 export const connectionBridge = () => (window as unknown as { workbuddyDesktop?: ConnectionBridge }).workbuddyDesktop
 export const target = () => connectionBridge()?.target
+export const clientVersion = () => String(connectionBridge()?.clientVersion || '').trim()
 export const hasServerSettings = () => typeof connectionBridge()?.serverAction === 'function'
 export function action<T>(name: string, input: Record<string, unknown> = {}): Promise<T> {
   const api = connectionBridge()
@@ -55,6 +69,36 @@ export function openServerSettings() {
   }
   host.wbApp?.showPage('settings')
   host.wbSettingsPanel?.showCategory('server')
+}
+export function openAboutSettings(options?: { focusClientUpdate?: boolean; startClientUpdate?: boolean; tab?: AboutTab }) {
+  const host = window as unknown as {
+    wbApp?: { showPage(name: string): void }
+    wbSettingsPanel?: { showCategory(name: string): void }
+    wbClientUpdatePanel?: { focusAndDownload?: () => Promise<void>; check?: () => Promise<unknown> }
+  }
+  const nextTab: AboutTab = options?.startClientUpdate || options?.focusClientUpdate
+    ? 'client'
+    : (options?.tab ?? 'server')
+  setAboutTab(nextTab)
+  host.wbApp?.showPage('settings')
+  host.wbSettingsPanel?.showCategory('about')
+  if (options?.startClientUpdate) {
+    void host.wbClientUpdatePanel?.focusAndDownload?.()
+  } else if (options?.focusClientUpdate) {
+    window.setTimeout(() => {
+      document.getElementById('desktop-client-update-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 60)
+  }
+}
+export async function openRemoteInBrowser(): Promise<void> {
+  const url = target()?.base
+  if (!url) return
+  const api = connectionBridge()
+  if (api?.openReleasePage) {
+    await api.openReleasePage(url)
+  } else {
+    window.open(url, '_blank', 'noopener')
+  }
 }
 export function insecurePublic(base: string) {
   if (!base.startsWith('http://')) return false

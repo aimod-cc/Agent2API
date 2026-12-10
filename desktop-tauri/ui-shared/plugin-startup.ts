@@ -101,7 +101,7 @@ export function refreshPluginStartupIfIdle() { wake?.(true) }
 
 export function startPluginStartupPolling(options: {
   read(signal: AbortSignal): Promise<PluginStartupSnapshot>
-  refresh(): Promise<unknown>
+  refresh(options?: { force?: boolean }): Promise<unknown>
   session(): PluginStartupSnapshot | null | undefined
   onChange?(): void
 }) {
@@ -112,15 +112,35 @@ export function startPluginStartupPolling(options: {
   let controller: AbortController | undefined
   let syncing: Promise<void> | null = null
   let syncAgain = false
+  let syncForce = false
+  let latestSnapshot: PluginStartupSnapshot | null = null
   let lastAvailable = ''
   let failures = 0
   publish({ value: null, error: '', receivedAt: 0, unavailable: false })
-  const sync = () => {
+  const sync = (force: boolean) => {
+    if (force) syncForce = true
     if (syncing) { syncAgain = true; return }
     syncing = (async () => {
+      let nextForce = force
       do {
         syncAgain = false
-        try { await options.refresh() } catch { /* 会话读取错误由账号页展示 */ }
+        const runForce = nextForce || syncForce
+        syncForce = false
+        try { await options.refresh({ force: runForce }) } catch { /* 会话读取错误由账号页展示 */ }
+        // 首次启动复用了在途 /api/session（force=false）时，落定后再核对一次快照；
+        // 仅当回来的会话快照确实落后于最新插件可用性时才补一次强制刷新。
+        if (!disposed && !runForce && !syncAgain && latestSnapshot && !latestSnapshot.booting) {
+          const after = options.session()
+          if (after && (
+            after.bootId !== latestSnapshot.bootId
+            || after.availabilityRevision !== latestSnapshot.availabilityRevision
+            || Boolean(after.booting) !== Boolean(latestSnapshot.booting)
+          )) {
+            syncAgain = true
+            syncForce = true
+          }
+        }
+        nextForce = false
       } while (!disposed && syncAgain)
     })().finally(() => { syncing = null })
   }
@@ -153,11 +173,18 @@ export function startPluginStartupPolling(options: {
         publish({ value: next, error: next.error || '', receivedAt: Date.now(), unavailable: false })
       }
       if (prev && (prev.bootId !== next.bootId || prev.revision !== next.revision)) options.onChange?.()
+      latestSnapshot = next
       const availability = `${next.bootId}:${next.availabilityRevision}:${Boolean(next.booting)}`
       const session = options.session()
-      if ((lastAvailable && lastAvailable !== availability || !session
-        || session.bootId !== next.bootId || session.availabilityRevision !== next.availabilityRevision
-        || Boolean(session.booting) !== Boolean(next.booting)) && (!next.booting || !session)) sync()
+      const availabilityChanged = Boolean(lastAvailable && lastAvailable !== availability)
+      const sessionStale = Boolean(session && (
+        session.bootId !== next.bootId
+        || session.availabilityRevision !== next.availabilityRevision
+        || Boolean(session.booting) !== Boolean(next.booting)
+      ))
+      if ((availabilityChanged || !session || sessionStale) && (!next.booting || !session)) {
+        sync(availabilityChanged || sessionStale)
+      }
       lastAvailable = availability
     } catch (error) {
       if (disposed) return

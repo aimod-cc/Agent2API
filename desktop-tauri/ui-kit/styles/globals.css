@@ -34,6 +34,9 @@
 
 /* 窗口最小化、隐藏到托盘或页面切入后台时暂停全站无限循环动画，避免空耗显卡与电量 */
 :root[data-app-hidden='true'] .uq-shimmer-bar,
+:root[data-app-hidden='true'] .acct-loading-beam,
+:root[data-app-hidden='true'] .acct-skel::after,
+:root[data-app-hidden='true'] .acct-sync-dot,
 :root[data-app-hidden='true'] .req-live-dot,
 :root[data-app-hidden='true'] .asst-caret,
 :root[data-app-hidden='true'] .routing-canvas-edges .is-running path,

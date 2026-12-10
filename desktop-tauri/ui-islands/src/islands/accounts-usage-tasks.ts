@@ -54,7 +54,7 @@ function schedule(): void {
     timer = undefined
     pollBusy = true
     try {
-      if (!document.hidden && !accountEventsConnected()) await usageQueryDeadline(sync!(), 5000)
+      if (!document.hidden && !accountEventsConnected()) await usageQueryDeadline(sync!(), 20_000)
     } catch { /* 保留已知查询状态。 */ }
     const tasks = new Map(getStore().usageTasks)
     let changed = false
@@ -116,6 +116,7 @@ export function applyUsageTasks(incoming?: UsageQueryTask[]): void {
       || current.requestId === task.requestId && current.status === 'running' && task.status === 'queued'
       || current.requestId === task.requestId && current.status === 'config_changed')) continue
     if (current?.requestId === task.requestId && current.status === task.status
+      && current.manual === task.manual
       && current.runningAt === task.runningAt
       && current.deadlineAt === task.deadlineAt && current.error === task.error
       && current.code === task.code && JSON.stringify(current.diagnostics) === JSON.stringify(task.diagnostics)) {

@@ -1,7 +1,14 @@
 import { t } from '../i18n'
+import { target as remoteTarget } from './desktop-connection'
 import { acceptProxyPool } from './proxy-pool-cache'
 import type { ProxyUsage } from '../../../ui-shared/proxy-usage'
 import type { ClashProxySnapshot } from '../../../ui-shared/clash-proxy'
+
+export type ProxyScope = 'server' | 'client'
+
+export function isRemoteDesktop(): boolean {
+  return Boolean(remoteTarget())
+}
 
 /* ─── 后端形态 ───────────────────────────────── */
 
@@ -75,6 +82,17 @@ export type ProxyPoolBridge = {
   /** 连通性测试目标网址 */
   getProxySettings?: () => Promise<ProxySettings | null | undefined>
   saveProxySettings?: (payload: Record<string, unknown>) => Promise<ProxySettings | null | undefined>
+  /** 远端连接模式下的当前桌面设备本机代理池 */
+  getClientProxyPool?: () => Promise<ProxyPoolPayload | null | undefined>
+  createClientProxyPoolItem?: (payload: Record<string, unknown>) => Promise<ProxyPoolPayload | null | undefined>
+  updateClientProxyPoolItem?: (payload: Record<string, unknown>) => Promise<ProxyPoolPayload | null | undefined>
+  setClientProxyPoolItemEnabled?: (payload: { id: string; enabled: boolean }) => Promise<ProxyPoolPayload | null | undefined>
+  removeClientProxyPoolItem?: (id: string) => Promise<ProxyPoolPayload | null | undefined>
+  testClientProxyPoolItem?: (id: string) => Promise<ProxyTestResult | null | undefined>
+  syncClashToClientProxyPool?: () => Promise<ProxyPoolPayload | null | undefined>
+  testClientProxy?: (payload: { proxy: unknown }) => Promise<ProxyTestResult | null | undefined>
+  getClientProxySettings?: () => Promise<ProxySettings | null | undefined>
+  saveClientProxySettings?: (payload: Record<string, unknown>) => Promise<ProxySettings | null | undefined>
 }
 
 export type ProxySharedWindow = {
@@ -121,7 +139,9 @@ export function canRemoveItem(item: ProxyPoolItem): boolean {
 /* ─── store ─────────────────────────────────── */
 
 type PoolState = {
+  scope: ProxyScope
   data: ProxyPoolPayload | null
+  cache: Record<ProxyScope, ProxyPoolPayload | null>
   loading: boolean
   syncing: boolean
   error: string
@@ -138,7 +158,9 @@ type PoolState = {
 }
 
 let state: PoolState = {
+  scope: 'server',
   data: null,
+  cache: { server: null, client: null },
   loading: false,
   syncing: false,
   error: '',
@@ -148,6 +170,8 @@ let state: PoolState = {
   batchProgress: null,
   selected: new Set<string>(),
 }
+
+const loadSeq: Record<ProxyScope, number> = { server: 0, client: 0 }
 
 const listeners = new Set<() => void>()
 
@@ -163,6 +187,29 @@ export function getSnapshot(): PoolState {
 function patch(partial: Partial<PoolState>): void {
   state = { ...state, ...partial }
   listeners.forEach(listener => listener())
+}
+
+function resolveScope(scope?: ProxyScope): ProxyScope {
+  if (!isRemoteDesktop()) return 'server'
+  return scope ?? state.scope
+}
+
+export function getScope(): ProxyScope {
+  return resolveScope(state.scope)
+}
+
+export function setScope(next: ProxyScope): void {
+  const resolved = resolveScope(next)
+  if (resolved === state.scope) return
+  if (state.syncing || state.batchBusy || state.testing || state.pending.size) return
+  patch({
+    scope: resolved,
+    data: state.cache[resolved],
+    error: '',
+    loading: false,
+    selected: new Set<string>(),
+  })
+  void loadPanel(false, resolved)
 }
 
 /** 当前列表（`[]` = 还没读到或一条都没有，用 `state.data` 区分） */
@@ -201,47 +248,73 @@ export function clearSelection(): void {
   patch({ selected: new Set<string>() })
 }
 
-export function accept(payload: ProxyPoolPayload | null | undefined): void {
+export function accept(
+  payload: ProxyPoolPayload | null | undefined,
+  targetScope: ProxyScope = state.scope,
+): void {
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.items)) return
-  const alive = new Set(payload.items.map(item => item.id))
-  const selected = new Set([...state.selected].filter(id => alive.has(id)))
-  patch({ data: { ...state.data, ...payload }, error: '', selected })
-  acceptProxyPool(payload.items)
+  const scope = resolveScope(targetScope)
+  const merged = { ...state.cache[scope], ...payload }
+  const nextCache = { ...state.cache, [scope]: merged }
+  if (scope === state.scope) {
+    const alive = new Set(payload.items.map(item => item.id))
+    const selected = new Set([...state.selected].filter(id => alive.has(id)))
+    patch({ cache: nextCache, data: merged, error: '', selected })
+  } else {
+    patch({ cache: nextCache })
+  }
+  // 只有远程服务器（或本机网关）代理池同步到账号页共享缓存；本机切号代理池严格隔离。
+  if (scope === 'server') {
+    acceptProxyPool(payload.items)
+  }
 }
 
 /* ─── 取数与单条动作 ─────────────────────────── */
 
-export async function loadPanel(silent = false): Promise<void> {
+export async function loadPanel(silent = false, targetScope?: ProxyScope): Promise<void> {
+  const scope = resolveScope(targetScope)
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.getProxyPool !== 'function') {
-    patch({ error: t('当前环境不支持代理池（桥接方法缺失）') })
+  const getter = scope === 'client' ? bridge?.getClientProxyPool : bridge?.getProxyPool
+  if (typeof getter !== 'function') {
+    if (scope === state.scope) {
+      patch({ error: t('当前环境不支持代理池（桥接方法缺失）') })
+    }
     return
   }
-  if (!silent) patch({ loading: true })
+  const seq = ++loadSeq[scope]
+  if (!silent && scope === state.scope) patch({ loading: true })
   try {
-    const data = await bridge.getProxyPool()
+    const data = await getter()
+    if (seq !== loadSeq[scope]) return
     if (!data || !Array.isArray(data.items)) throw new Error(t('代理列表响应异常'))
-    accept(data)
+    accept(data, scope)
   } catch (error) {
-    patch({ error: errorMessage(error) })
-    if (!silent) toast(t('代理列表加载失败：{reason}', { reason: errorMessage(error) }), 'err')
+    if (seq !== loadSeq[scope]) return
+    if (scope === state.scope) {
+      patch({ error: errorMessage(error) })
+      if (!silent) toast(t('代理列表加载失败：{reason}', { reason: errorMessage(error) }), 'err')
+    }
   } finally {
-    patch({ loading: false })
+    if (seq === loadSeq[scope] && scope === state.scope) {
+      patch({ loading: false })
+    }
   }
 }
 
 export async function syncClash(): Promise<void> {
+  const scope = getScope()
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.syncClashToProxyPool !== 'function') {
+  const syncer = scope === 'client' ? bridge?.syncClashToClientProxyPool : bridge?.syncClashToProxyPool
+  if (typeof syncer !== 'function') {
     toast(t('当前环境不支持同步（桥接方法缺失）'), 'err')
     return
   }
   if (state.syncing || state.batchBusy || state.testing || state.pending.size) return
   patch({ syncing: true })
   try {
-    const data = await bridge.syncClashToProxyPool()
+    const data = await syncer()
     if (!data || !Array.isArray(data.items)) throw new Error(t('代理列表响应异常'))
-    accept(data)
+    accept(data, scope)
     if (data.syncError) toast(t('没能同步：{reason}', { reason: data.syncError }), 'err')
     else toast(data.changes
       ? t('✅ 已同步 EasyClash 出口（{n} 项变更）', { n: data.changes })
@@ -254,16 +327,18 @@ export async function syncClash(): Promise<void> {
 }
 
 export async function testItem(item: ProxyPoolItem): Promise<void> {
+  const scope = getScope()
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.testProxyPoolItem !== 'function') {
+  const tester = scope === 'client' ? bridge?.testClientProxyPoolItem : bridge?.testProxyPoolItem
+  if (typeof tester !== 'function') {
     toast(t('当前环境不支持代理测试（桥接方法缺失）'), 'err')
     return
   }
   if (state.testing) return
   patch({ testing: item.id })
   try {
-    const data = await bridge.testProxyPoolItem(item.id)
-    if (data?.items) accept({ items: data.items })
+    const data = await tester(item.id)
+    if (data?.items) accept({ items: data.items }, scope)
     if (data?.success) {
       const suffix = durationText(data.durationMs)
       // 出口 IP / 耗时是附带读数：IP 是后端数据、耗时只有数字，各自做形参不做键
@@ -284,8 +359,10 @@ export async function testItem(item: ProxyPoolItem): Promise<void> {
 }
 
 export async function toggleItem(item: ProxyPoolItem, enabled: boolean): Promise<void> {
+  const scope = getScope()
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.setProxyPoolItemEnabled !== 'function') {
+  const setter = scope === 'client' ? bridge?.setClientProxyPoolItemEnabled : bridge?.setProxyPoolItemEnabled
+  if (typeof setter !== 'function') {
     toast(t('当前环境不支持启停（桥接方法缺失）'), 'err')
     return
   }
@@ -293,8 +370,8 @@ export async function toggleItem(item: ProxyPoolItem, enabled: boolean): Promise
   pending.add(item.id)
   patch({ pending })
   try {
-    const data = await bridge.setProxyPoolItemEnabled({ id: item.id, enabled })
-    accept(data)
+    const data = await setter({ id: item.id, enabled })
+    accept(data, scope)
     const name = itemName(item)
     toast(enabled ? t('已启用「{name}」', { name }) : t('已禁用「{name}」', { name }))
   } catch (error) {
@@ -314,14 +391,18 @@ export async function executeRemoveItem(
     toast(t('该代理正在与 EasyClash 同步，不能删除（请到 EasyClash 里删）'), 'err')
     return false
   }
+  const scope = getScope()
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.removeProxyPoolItem !== 'function') return false
+  const remover = scope === 'client' ? bridge?.removeClientProxyPoolItem : bridge?.removeProxyPoolItem
+  if (typeof remover !== 'function') return false
   const pending = new Set(state.pending)
   pending.add(item.id)
   patch({ pending })
   try {
-    const data = await bridge.removeProxyPoolItem(item.id, options)
-    accept(data)
+    const data = scope === 'client'
+      ? await bridge!.removeClientProxyPoolItem!(item.id)
+      : await bridge!.removeProxyPoolItem!(item.id, options)
+    accept(data, scope)
     if (data?.updateProxyReset && data.updateProxyResetSaved === false) {
       toast(t('已删除「{name}」；更新出网线路已切回默认线路，但写入磁盘失败', { name: itemName(item) }), 'err')
     } else if (data?.updateProxyReset) {
@@ -343,8 +424,10 @@ export async function executeRemoveItem(
 /* ─── 批量 ───────────────────────────────────── */
 
 export async function batchTest(): Promise<void> {
+  const scope = getScope()
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.testProxyPoolItem !== 'function') {
+  const tester = scope === 'client' ? bridge?.testClientProxyPoolItem : bridge?.testProxyPoolItem
+  if (typeof tester !== 'function') {
     toast(t('当前环境不支持代理测试（桥接方法缺失）'), 'err')
     return
   }
@@ -358,8 +441,8 @@ export async function batchTest(): Promise<void> {
   for (const [index, item] of targets.entries()) {
     patch({ testing: item.id, batchProgress: { done: index, total: targets.length } })
     try {
-      const data = await bridge.testProxyPoolItem(item.id)
-      if (data?.items) accept({ items: data.items })
+      const data = await tester(item.id)
+      if (data?.items) accept({ items: data.items }, scope)
       if (data?.success) ok += 1
       else failed += 1
       if (data?.saveError && !saveError) saveError = data.saveError
@@ -376,8 +459,10 @@ export async function batchTest(): Promise<void> {
 }
 
 export function prepareBatchRemove(): { deletable: ProxyPoolItem[]; skipped: number } | null {
+  const scope = getScope()
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.removeProxyPoolItem !== 'function') return null
+  const remover = scope === 'client' ? bridge?.removeClientProxyPoolItem : bridge?.removeProxyPoolItem
+  if (typeof remover !== 'function') return null
   // 与批量测试互斥（一条在测时删它，测试结果回来会报「条目不存在」）；
   // 行内启停 / 单条测试同理 —— 视图侧按钮也按同一组条件禁用
   if (state.batchBusy || state.testing) return null
@@ -396,8 +481,10 @@ export async function executeBatchRemove(
   skipped: number,
   options?: { resetUpdateProxy?: boolean },
 ): Promise<void> {
+  const scope = getScope()
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.removeProxyPoolItem !== 'function') return
+  const remover = scope === 'client' ? bridge?.removeClientProxyPoolItem : bridge?.removeProxyPoolItem
+  if (typeof remover !== 'function') return
   if (state.batchBusy || state.testing || !deletable.length) return
   patch({ batchBusy: true, batchProgress: { done: 0, total: deletable.length } })
   let done = 0
@@ -408,8 +495,10 @@ export async function executeBatchRemove(
   for (const [index, item] of deletable.entries()) {
     patch({ batchProgress: { done: index, total: deletable.length } })
     try {
-      const data = await bridge.removeProxyPoolItem(item.id, options)
-      accept(data)
+      const data = scope === 'client'
+        ? await bridge!.removeClientProxyPoolItem!(item.id)
+        : await bridge!.removeProxyPoolItem!(item.id, options)
+      accept(data, scope)
       done += 1
       if (data?.updateProxyReset) {
         updateProxyReset = true
@@ -435,40 +524,61 @@ export async function executeBatchRemove(
 export async function saveItem(
   editing: ProxyPoolItem | null,
   payload: Record<string, unknown>,
+  targetScope: ProxyScope = state.scope,
 ): Promise<ProxyPoolPayload | null | undefined> {
+  const scope = resolveScope(targetScope)
   const bridge = wb().workbuddyDesktop
   const body = editing ? { ...payload, id: editing.id } : payload
   const data = editing
-    ? await bridge?.updateProxyPoolItem?.(body)
-    : await bridge?.createProxyPoolItem?.(body)
+    ? await (scope === 'client' ? bridge?.updateClientProxyPoolItem?.(body) : bridge?.updateProxyPoolItem?.(body))
+    : await (scope === 'client' ? bridge?.createClientProxyPoolItem?.(body) : bridge?.createProxyPoolItem?.(body))
   if (!data || !Array.isArray(data.items)) throw new Error(t('代理列表响应异常'))
-  accept(data)
+  accept(data, scope)
   return data
+}
+
+/** 测试弹窗里尚未保存的代理草稿 */
+export async function testDraftProxy(
+  proxy: unknown,
+  targetScope: ProxyScope = state.scope,
+): Promise<ProxyTestResult | null | undefined> {
+  const scope = resolveScope(targetScope)
+  const bridge = wb().workbuddyDesktop
+  const tester = scope === 'client' ? bridge?.testClientProxy : bridge?.testProxy
+  if (typeof tester !== 'function') {
+    throw new Error(t('当前环境不支持代理测试（桥接方法缺失）'))
+  }
+  return tester({ proxy })
 }
 
 /* ─── 代理设置（设置弹窗）────────────────────── */
 
 /** 读代理设置（设置弹窗打开时调一次；拿不到返回 null，弹窗显示读取失败） */
-export async function loadSettings(): Promise<ProxySettings | null> {
+export async function loadSettings(targetScope: ProxyScope = state.scope): Promise<ProxySettings | null> {
+  const scope = resolveScope(targetScope)
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.getProxySettings !== 'function') {
+  const getter = scope === 'client' ? bridge?.getClientProxySettings : bridge?.getProxySettings
+  if (typeof getter !== 'function') {
     throw new Error(t('当前环境不支持代理设置（桥接方法缺失）'))
   }
-  const data = await bridge.getProxySettings()
+  const data = await getter()
   if (!data || typeof data !== 'object') {
     throw new Error(t('代理设置响应异常'))
   }
   return data
 }
 
-export async function saveSettings(payload: {
-  testUrl: string
-}): Promise<ProxySettings> {
+export async function saveSettings(
+  payload: { testUrl: string },
+  targetScope: ProxyScope = state.scope,
+): Promise<ProxySettings> {
+  const scope = resolveScope(targetScope)
   const bridge = wb().workbuddyDesktop
-  if (typeof bridge?.saveProxySettings !== 'function') {
+  const saver = scope === 'client' ? bridge?.saveClientProxySettings : bridge?.saveProxySettings
+  if (typeof saver !== 'function') {
     throw new Error(t('当前环境不支持代理设置（桥接方法缺失）'))
   }
-  const data = await bridge.saveProxySettings(payload)
+  const data = await saver(payload)
   if (!data || typeof data !== 'object') {
     throw new Error(t('代理设置响应异常'))
   }

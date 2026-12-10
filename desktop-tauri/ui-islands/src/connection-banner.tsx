@@ -27,16 +27,21 @@ export function ConnectionBanner() {
   if (!banner.visible || banner.dismissed) return null
 
   const starting = banner.kind === 'starting'
-  const reason = banner.kind === 'failed' ? banner.reason.trim() : ''
-  const message = reason
-    ? t('未连接上服务器（{reason}），正在等待连接…', { reason })
-    : t('未连接上服务器，正在等待连接…')
+  const failed = banner.kind === 'failed'
+  const reason = failed ? banner.reason.trim() : ''
+  const message = starting
+    ? t('本地网关正在启动，请稍候…')
+    : failed
+      ? (reason && reason !== '网关启动失败' && reason !== t('网关启动失败')
+        ? t('本地网关启动失败（{reason}）', { reason })
+        : t('本地网关启动失败，请检查端口或重启软件'))
+      : t('未连接上服务器，正在等待连接…')
 
   return (
     <div
       role='status'
       aria-live='polite'
-      title={banner.reason || undefined}
+      title={banner.detail || banner.reason || undefined}
       className={cn(
         'fixed left-1/2 z-[95] flex w-max max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-2 rounded-lg border bg-raised px-3.5 py-2 text-[12.5px] font-medium shadow-3',
         starting ? 'border-warning-bd text-warning' : 'border-destructive-bd text-destructive',
@@ -50,7 +55,25 @@ export function ConnectionBanner() {
         )}
         aria-hidden='true'
       />
-      <Spinner className='relative z-[1] size-3.5 shrink-0' />
+      {failed ? (
+        <svg
+          viewBox='0 0 24 24'
+          width={14}
+          height={14}
+          fill='none'
+          stroke='currentColor'
+          strokeWidth={2}
+          strokeLinecap='round'
+          strokeLinejoin='round'
+          className='relative z-[1] shrink-0'
+          aria-hidden='true'
+        >
+          <circle cx='12' cy='12' r='9' />
+          <path d='M12 8v5M12 16.5h.01' />
+        </svg>
+      ) : (
+        <Spinner className='relative z-[1] size-3.5 shrink-0' />
+      )}
       <span className='relative z-[1] min-w-0 leading-snug text-foreground'>
         {message}
       </span>

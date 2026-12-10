@@ -108,15 +108,15 @@ cd agent2api-server-linux-amd64      # 或解包後的目錄名
 sudo bash install.sh
 ```
 
-腳本會：建 `agent2api` 系統帳號（不允許登入）、裝程式到 `/opt/agent2api`、資料落
-`/var/lib/agent2api`、設定寫到 `/etc/agent2api/agent2api.env`、裝 systemd 單元並
-`enable + start`。
+腳本會：預設以**目前登入帳號**執行（不新建不可登入系統帳號；透過 `sudo` 執行自動取目前登入使用者，直接 `root` 登入則取 `root`；也可用 `sudo bash install.sh --user <使用者名稱>` 指定其他已存在的登入帳號），裝程式到 `/opt/agent2api`、資料落 `/var/lib/agent2api`、設定寫到 `/etc/agent2api/agent2api.env`、裝 systemd 單元並 `enable + start`。
+
+服務僅放行資料目錄與該使用者主目錄的讀寫權限（程式目錄、系統目錄與其他使用者主目錄仍維持唯讀保護），裝完即支援**遠端切換用戶端帳號、遠端設定伺服器用戶端、安裝 MCP/Skill 與伺服器直連用量採集**。如需完全隔離部署，建議使用 Docker。
 
 ```bash
-# 升級（保留資料與設定，舊二進位檔備份為 .bak）
+# 升級（保留資料與設定，舊二進位檔備份為 .bak；舊版隔離模式安裝會自動無損遷移至目前登入帳號）
 sudo bash install.sh --upgrade
 
-# 解除安裝（保留資料）；加 --purge 連資料與設定一起刪
+# 解除安裝（保留資料）；加 --purge 連資料與設定一起刪（絕不刪除個人登入帳號）
 sudo bash install.sh --uninstall
 
 # 日常管理
@@ -129,9 +129,9 @@ journalctl -u agent2api -f
 再結束，SSE 長連線不會被打斷）都已配好。設定改 `/etc/agent2api/agent2api.env`
 後 `systemctl restart agent2api` 生效。
 
-> **systemd 一鍵更新**：標準安裝已包含受限升級程式，在面板點擊「一鍵更新」並確認後，會下載、獨立驗證官方校驗值、備份替換、重新啟動並確認新版服務。帳號與設定保留，閘道繼續以一般帳號執行，程式目錄仍由 root 保護。
+> **systemd 一鍵更新**：標準安裝均包含受限升級程式，在面板點擊「一鍵更新」並確認後，會下載、獨立驗證官方校驗值、備份替換、重新啟動並確認新版服務。服務執行帳號、帳號資料與設定均保持不變，程式目錄始終由 root 保護。
 >
-> 舊安裝先下載包含本功能的新版伺服器套件，在新套件目錄執行一次 `sudo bash install.sh --upgrade`，補裝升級元件後即可使用。自訂服務帳號或安裝路徑不會被腳本強制改寫，繼續使用原部署方式升級。`AGENT2API_SYSTEMD_UPDATE=0` 可關閉面板入口；停用 `agent2api-updater.socket` 可停用升級元件。`AGENT2API_SELF_UPDATE` 仍為 Docker 專用，不要在裸機開啟。
+> 早期以隔離帳號 `agent2api` 安裝的機器，面板仍可正常一鍵更新；若需自動遷移至目前登入帳號以解鎖遠端用戶端功能，下載新版伺服器套件後在解壓目錄執行一次 `sudo bash install.sh --upgrade` 即可（保留全部帳號與設定）。非官方受管的自訂服務帳號或安裝路徑不會被腳本強制改寫，繼續使用原部署方式升級。`AGENT2API_SYSTEMD_UPDATE=0` 可關閉面板入口；停用 `agent2api-updater.socket` 可停用升級元件。`AGENT2API_SELF_UPDATE` 仍為 Docker 專用，不要在裸機開啟。
 >
 > 更新元件透過本機 socket 運作，不開放網路連接埠。發布策略與校驗資訊只從官網取得；獨立驗證需要代理時，可在 `/etc/agent2api/updater.env` 設定 `HTTPS_PROXY`。替換失敗會還原；新版啟動未確認成功時保留 `/opt/agent2api/.before-update-*` 恢復檔案並報告失敗，不自動回退資料庫。
 
@@ -282,6 +282,48 @@ print(resp.choices[0].message.content)
 桌面端預設只監聽 `127.0.0.1`。在「設定 → 閘道 → 網路存取」開啟「允許其他裝置存取閘道」後，改為監聽所有 IPv4 網路介面卡（`0.0.0.0`）。**這不是僅限區域網路的限制，也不會自動開放到公網**；實際存取範圍取決於網路路由、連接埠轉送與防火牆。介面分開顯示本機 API 位址和網頁管理位址，連線時使用目標裝置可達的位址，顯示本機位址不代表公網可達。開啟前必須註冊面板管理員：管理介面要求管理員工作階段或閘道 Key，API 呼叫需要已啟用的閘道 Key，沒有時自動建立一把「預設」Key。「同時開放網頁管理面板」預設關閉。修改任一開關都需要重新啟動應用程式。
 
 桌面安裝包含有網頁面板資源 `ui/`。開啟「同時開放網頁管理面板」後，能連線到閘道的裝置可用瀏覽器登入管理，存取範圍與閘道相同；關閉此項只停止提供網頁介面，不影響 API 轉發與本機桌面管理。**桌面視窗使用獨立的本機工作階段，不需要額外網頁登入**；瀏覽器存取面板時需要管理員帳號登入。
+
+### 反向代理（Nginx）
+
+若透過 Nginx 開放面板或閘道，除了調大 `proxy_read_timeout` 之外，還需注意：
+
+- **面板即時推送（`/api/panel/events`）必須關閉緩衝與 gzip 壓縮**：伺服器每 15 秒發送一次心跳，並已附上 `X-Accel-Buffering: no` 與 `Cache-Control: no-cache, no-store, no-transform`，但若 Nginx 啟用了 `gzip on`（或前置 CDN / 反向代理啟用了回應緩衝與壓縮），小塊事件串流仍會被滯留在緩衝區中，導致前端逾時反覆重連。
+- **保持 `/health` 原樣轉發**：面板會定期偵測 `/health` 回傳的 JSON 狀態；若反向代理攔截、改寫或未轉發 `/health`，頂部會反覆提示「未連上伺服器」。拆連接埠部署（設定 `AGENT2API_PANEL_PORT`）時，面板連接埠同樣提供 `/health`（`3.6.3` 及更早版本未在面板連接埠掛載此路徑，需在面板反向代理中將 `location = /health` 單獨轉發至閘道連接埠）。
+
+參考設定：
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+# 面板 SSE 即時推送：關閉緩衝與 gzip，避免心跳被滯留
+location = /api/panel/events {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+> 若 Nginx 前方還有 CDN、WAF 或多層反向代理，同樣需要為 `/api/panel/events`（以及 `/v1/` 串流介面）關閉緩衝與壓縮。
 
 ## 手機端
 

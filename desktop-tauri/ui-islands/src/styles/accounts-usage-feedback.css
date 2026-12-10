@@ -113,19 +113,19 @@
   background: var(--primary-soft);
 }
 
-/* ─── 积分 / 纯读数 / 无额度单行轻聚拢胶囊（方案 S2）：居中贴合内容，去闲置长框 ─── */
+/* ─── 积分 / 纯读数 / 无额度单行统一等宽横条（224px 居中收口对齐，去锯齿与跳动时间） ─── */
 .uq-pill-shell {
   position: relative;
   display: inline-flex;
   align-items: stretch;
   vertical-align: middle;
-  width: fit-content;
+  width: 224px;
   max-width: 100%;
   height: 32px;
   margin: 0 auto;
-  border: 1px solid transparent;
+  border: 1px solid var(--control-border);
   border-radius: var(--r-sm);
-  background: color-mix(in srgb, var(--surface-inset) 54%, transparent);
+  background: var(--control-bg);
   overflow: hidden;
   font-variant-numeric: tabular-nums;
   transition: border-color 150ms ease, background-color 150ms ease, box-shadow 220ms ease;
@@ -157,12 +157,15 @@
 }
 
 .uq-pill-shell.is-empty {
+  border-color: var(--hairline);
   background: color-mix(in srgb, var(--surface-inset) 48%, transparent);
 }
 
 .uq-pill-shell.is-empty.is-warn-pill {
-  height: 28px;
-  border-radius: var(--r-pill);
+  height: 32px;
+  margin: 0 auto;
+  border-color: var(--warn-bd);
+  border-radius: var(--r-sm);
   background: var(--warn-soft);
 }
 
@@ -179,8 +182,10 @@
 }
 
 .uq-pill-shell.is-empty.is-bad-pill {
-  height: 28px;
-  border-radius: var(--r-pill);
+  height: 32px;
+  margin: 0 auto;
+  border-color: var(--danger-bd);
+  border-radius: var(--r-sm);
   background: var(--danger-soft);
 }
 
@@ -189,9 +194,9 @@
   background: color-mix(in srgb, var(--primary-soft) 45%, var(--control-bg));
 }
 
-/* 无额度状态：融入 S2 紧凑居中胶囊家族，柔和浅底、温和字重 */
+/* 无额度状态：与单值横条等宽（224px）对齐，柔和浅底、温和字重 */
 .uq-pill-shell.is-no-quota {
-  border-color: transparent;
+  border-color: var(--hairline);
   background: color-mix(in srgb, var(--surface-inset) 48%, transparent);
 }
 
@@ -269,15 +274,16 @@
   font-weight: 500;
 }
 
-/* 左侧主余额区（紧凑居中贴合，可点开明细或纯读数） */
+/* 主余额区（等宽横条内：有快到期/状态/差额时左主值右信息；纯主值+箭头与只读读数统一居中对齐） */
 .uq-pill-main {
   position: relative;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 6px;
   padding: 0 11px;
   border: 0;
   background: transparent;
@@ -288,7 +294,43 @@
 }
 
 button.uq-pill-main {
+  justify-content: space-between;
+  text-align: left;
   cursor: pointer;
+}
+
+/* 仅含主余额与展开箭头（无快到期标签、同行状态、差额徽标及失败分栏）时主值居中，箭头贴右不占居中空间 */
+.uq-pill-shell:not(.is-failed) button.uq-pill-main:not(:has(.uq-pill-soon, .uq-pill-status, .uq-delta-pill)) {
+  justify-content: center;
+  text-align: center;
+  padding: 0 24px;
+}
+
+.uq-pill-shell:not(.is-failed) button.uq-pill-main:not(:has(.uq-pill-soon, .uq-pill-status, .uq-delta-pill)) .uq-pill-left {
+  justify-content: center;
+}
+
+.uq-pill-shell:not(.is-failed) button.uq-pill-main:not(:has(.uq-pill-soon, .uq-pill-status, .uq-delta-pill)) .uq-pill-right {
+  position: absolute;
+  right: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.uq-pill-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.uq-pill-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
 }
 
 .uq-pill-shell.is-failed button.uq-pill-main:hover {
@@ -447,9 +489,10 @@ button.uq-pill-main[aria-expanded='true'] .uq-pill-caret {
   z-index: 1;
 }
 
-/* 空态（未查询 / 首次查询 / 待验证）居中紧凑内容 */
+/* 空态（未查询 / 首次查询 / 待验证）在统一 224px 宽度内居中对齐 */
 .uq-empty-inner {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -734,23 +777,94 @@ button.uq-pool-main[aria-expanded='true'] {
   border-top: 1px solid var(--hairline);
 }
 
-/* ─── 操作列按钮状态（固定最小宽度防抖，悬停转取消） ─── */
-.acct-actions > button.uq-act-usage {
-  min-width: 60px;
-  gap: 4px;
+/* ─── 按钮固定原宽（方案 A）：宽度始终锁死在空闲文案的自然宽度，状态变化原地展示 ─── */
+.acct-actions > button.uq-act-usage,
+.toolbar .actions > button.uq-toolbar-usage {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.acct-actions > button.uq-act-usage.is-running {
+.uq-btn-sizer {
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.uq-btn-face {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 4px;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.uq-btn-face > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uq-btn-hover {
+  display: none;
+}
+
+.uq-btn-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  z-index: 1;
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.uq-btn-fill {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transition: width 220ms ease-out;
+}
+
+.uq-btn-shimmer {
+  display: block;
+  width: 44%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent);
+  animation: uq-indeterminate 1.15s ease-in-out infinite;
+}
+
+.uq-toolbar-fraction {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.uq-toolbar-compact {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* 行内「余额」与顶部「查询余额」共用状态配色 */
+.acct-actions > button.uq-act-usage.is-starting,
+.acct-actions > button.uq-act-usage.is-running,
+.toolbar .actions > button.uq-toolbar-usage.is-starting,
+.toolbar .actions > button.uq-toolbar-usage.is-running {
   border-color: var(--primary-bd);
   background: var(--primary-soft);
   color: var(--primary-fg);
-}
-
-.acct-actions > button.uq-act-usage.is-running:hover:not(:disabled) {
-  border-color: var(--danger-bd);
-  background: var(--danger-soft);
-  color: var(--danger);
 }
 
 .acct-actions > button.uq-act-usage.is-queued {
@@ -759,12 +873,14 @@ button.uq-pool-main[aria-expanded='true'] {
   color: var(--text-2);
 }
 
-.acct-actions > button.uq-act-usage.is-queued:hover:not(:disabled) {
-  border-color: var(--danger-bd);
-  background: var(--danger-soft);
-  color: var(--danger);
+.acct-actions > button.uq-act-usage.is-done-ok,
+.toolbar .actions > button.uq-toolbar-usage.is-done-ok {
+  border-color: var(--ok-bd);
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 
+.toolbar .actions > button.uq-toolbar-usage.is-done-warn,
 .acct-actions > button.uq-act-usage.is-retry {
   border-color: var(--warn-bd);
   color: var(--warn);
@@ -776,64 +892,35 @@ button.uq-pool-main[aria-expanded='true'] {
   color: var(--warn);
 }
 
-.uq-act-usage .uq-hover-label {
-  display: none;
-}
-
-.uq-act-usage.is-running:hover:not(:disabled) .uq-idle-label,
-.uq-act-usage.is-queued:hover:not(:disabled) .uq-idle-label {
-  display: none;
-}
-
-.uq-act-usage.is-running:hover:not(:disabled) .uq-hover-label,
-.uq-act-usage.is-queued:hover:not(:disabled) .uq-hover-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-/* ─── 工具栏「查询余额」按钮（固定单槽最小宽度，查询中悬停原地切换为取消） ─── */
-.toolbar .actions > button.uq-toolbar-usage {
-  min-width: 118px;
-  justify-content: center;
-  gap: 6px;
-  font-variant-numeric: tabular-nums;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
-}
-
-.toolbar .actions > button.uq-toolbar-usage .uq-idle-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.toolbar .actions > button.uq-toolbar-usage .uq-hover-label {
-  display: none;
-}
-
-.toolbar .actions > button.uq-toolbar-usage.is-running {
-  border-color: var(--primary-bd);
-  background: var(--primary-soft);
-  color: var(--primary-fg);
-}
-
-.toolbar .actions > button.uq-toolbar-usage.is-running:hover:not(:disabled),
-.toolbar .actions > button.uq-toolbar-usage.is-running:focus-visible:not(:disabled) {
+/* 进行中 / 排队中：悬停或键盘聚焦时原地切换为取消态，宽度零变化 */
+.acct-actions > button.uq-act-usage.is-cancellable:hover:not(:disabled),
+.acct-actions > button.uq-act-usage.is-cancellable:focus-visible:not(:disabled),
+.toolbar .actions > button.uq-toolbar-usage.is-cancellable:hover:not(:disabled),
+.toolbar .actions > button.uq-toolbar-usage.is-cancellable:focus-visible:not(:disabled) {
   border-color: var(--danger-bd);
   background: var(--danger-soft);
   color: var(--danger);
 }
 
-.toolbar .actions > button.uq-toolbar-usage.is-running:hover:not(:disabled) .uq-idle-label,
-.toolbar .actions > button.uq-toolbar-usage.is-running:focus-visible:not(:disabled) .uq-idle-label {
+.uq-act-usage.is-cancellable:hover:not(:disabled) .uq-btn-idle,
+.uq-act-usage.is-cancellable:focus-visible:not(:disabled) .uq-btn-idle,
+.uq-toolbar-usage.is-cancellable:hover:not(:disabled) .uq-btn-idle,
+.uq-toolbar-usage.is-cancellable:focus-visible:not(:disabled) .uq-btn-idle {
   display: none;
 }
 
-.toolbar .actions > button.uq-toolbar-usage.is-running:hover:not(:disabled) .uq-hover-label,
-.toolbar .actions > button.uq-toolbar-usage.is-running:focus-visible:not(:disabled) .uq-hover-label {
+.uq-act-usage.is-cancellable:hover:not(:disabled) .uq-btn-hover,
+.uq-act-usage.is-cancellable:focus-visible:not(:disabled) .uq-btn-hover,
+.uq-toolbar-usage.is-cancellable:hover:not(:disabled) .uq-btn-hover,
+.uq-toolbar-usage.is-cancellable:focus-visible:not(:disabled) .uq-btn-hover {
   display: inline-flex;
-  align-items: center;
-  gap: 4px;
+}
+
+.uq-act-usage.is-cancellable:hover:not(:disabled) .uq-btn-track,
+.uq-act-usage.is-cancellable:focus-visible:not(:disabled) .uq-btn-track,
+.uq-toolbar-usage.is-cancellable:hover:not(:disabled) .uq-btn-track,
+.uq-toolbar-usage.is-cancellable:focus-visible:not(:disabled) .uq-btn-track {
+  opacity: 0;
 }
 
 /* ─── 动画 ─── */

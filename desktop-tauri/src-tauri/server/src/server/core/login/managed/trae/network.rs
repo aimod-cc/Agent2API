@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::{context::IDE_VERSION, response::SecretJson, ExchangeInput};
-use crate::server::errors::GatewayError;
+use crate::server::{errors::GatewayError, logging};
 
 pub(super) const EXCHANGE_URL: &str = "https://api.trae.cn/trae/api/v3/oauth/ExchangeToken";
 pub(super) const PROFILE_URL: &str = "https://api.trae.cn/cloudide/api/v3/trae/GetUserInfo";
@@ -28,6 +28,12 @@ impl Kind {
             Self::Profile => PROFILE_URL,
         }
     }
+    pub(super) fn stage(self) -> &'static str {
+        match self {
+            Self::Exchange => "ExchangeToken",
+            Self::Profile => "GetUserInfo",
+        }
+    }
     pub(super) fn budget(self) -> Duration {
         match self {
             Self::Exchange => Duration::from_secs(25),
@@ -38,6 +44,12 @@ impl Kind {
         match self {
             Self::Exchange => super::stopped_error(),
             Self::Profile => super::identity_error(),
+        }
+    }
+    pub(super) fn error_with_detail(self, detail: &str) -> GatewayError {
+        match self {
+            Self::Exchange => super::stopped_error_with_detail(detail),
+            Self::Profile => super::identity_error_with_detail(detail),
         }
     }
 }
@@ -98,36 +110,75 @@ pub(super) async fn observe(
     kind: Kind,
     deadline: Instant,
 ) -> Result<SecretJson, GatewayError> {
+    let stage = kind.stage();
     let operation = async {
         let mut response = input
             .context
             .client
             .client()
-            .map_err(|_| kind.error())?
+            .map_err(|_| {
+                logging::log("[Login][Trae]", &format!("{stage} 冻结出口客户端不可用"));
+                kind.error_with_detail("出口客户端不可用")
+            })?
             .execute(request)
             .await
-            .map_err(|_| kind.error())?;
+            .map_err(|error| {
+                let reason = if error.is_timeout() {
+                    "网络超时"
+                } else if error.is_connect() {
+                    "网络连接失败"
+                } else if error.is_redirect() {
+                    "意外重定向"
+                } else {
+                    "网络传输失败"
+                };
+                logging::log("[Login][Trae]", &format!("{stage} 请求失败（{reason}）"));
+                kind.error_with_detail(reason)
+            })?;
         let status = response.status();
         if response
             .content_length()
             .is_some_and(|length| length > BODY_LIMIT as u64)
         {
-            return Err(kind.error());
+            logging::log(
+                "[Login][Trae]",
+                &format!("{stage} 响应体超出大小上限（HTTP {}）", status.as_u16()),
+            );
+            return Err(kind.error_with_detail(&format!("HTTP {}，响应体过大", status.as_u16())));
         }
         let mut bytes = Zeroizing::new(Vec::new());
-        while let Some(chunk) = response.chunk().await.map_err(|_| kind.error())? {
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            logging::log(
+                "[Login][Trae]",
+                &format!("{stage} 读取响应流失败（HTTP {}）", status.as_u16()),
+            );
+            kind.error_with_detail(&format!("HTTP {}，读取响应流失败", status.as_u16()))
+        })? {
             if bytes.len().saturating_add(chunk.len()) > BODY_LIMIT {
-                return Err(kind.error());
+                logging::log(
+                    "[Login][Trae]",
+                    &format!("{stage} 响应体超出大小上限（HTTP {}）", status.as_u16()),
+                );
+                return Err(kind.error_with_detail(&format!("HTTP {}，响应体过大", status.as_u16())));
             }
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
-            // 不暴露URL、授权码、token或上游原文，也不把401/404改成重兑许可。
-            return Err(kind.error());
+            // 仅记录与返回脱敏后的 HTTP 状态码与数值业务码，绝不暴露 URL、授权码、token 或上游原文。
+            let biz_code = super::response::sanitized_biz_code(&bytes);
+            let detail = match biz_code {
+                Some(code) => format!("HTTP {}，业务码 {code}", status.as_u16()),
+                None => format!("HTTP {}", status.as_u16()),
+            };
+            logging::log("[Login][Trae]", &format!("{stage} 上游拒绝（{detail}）"));
+            return Err(kind.error_with_detail(&detail).with_optional_code(biz_code));
         }
         super::response::decode(&bytes, kind)
     };
     tokio::time::timeout_at(deadline, operation)
         .await
-        .map_err(|_| kind.error())?
+        .map_err(|_| {
+            logging::log("[Login][Trae]", &format!("{stage} 请求超时"));
+            kind.error_with_detail("请求超时")
+        })?
 }

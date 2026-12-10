@@ -18,93 +18,15 @@ pub async fn startup() -> Response {
     ok_json(plugin_host::startup::snapshot())
 }
 
-#[derive(serde::Deserialize, Default)]
-pub struct ListQuery {
-    #[serde(default)]
-    rev: Option<String>,
-}
-
-struct Sha256Writer(sha2::Sha256);
-
-impl std::io::Write for Sha256Writer {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        use sha2::Digest;
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
+pub use super::plugins_list::ListQuery;
 
 pub async fn list(
     axum::extract::State(state): axum::extract::State<crate::server::ServerState>,
     axum::extract::Query(query): axum::extract::Query<ListQuery>,
 ) -> Response {
     let store = state.store().clone();
-    let expected_rev = query.rev;
-    let built = tokio::task::spawn_blocking(move || -> Value {
-        let packs = plugin_host::list_packs();
-        let states = crate::server::core::task_state::read_all().unwrap_or_default();
-        let catalog = plugin_host::catalog::snapshot_with_states(&states);
-        let mut result = plugin_host::management_snapshot_with_packs(&packs);
-        result["target"] = json!(plugin_host::host_target());
-        result["protocol"] = json!(agent2api_provider_protocol::PROTOCOL_VERSION);
-        result["maxPackBytes"] = json!(MAX_PACK_BYTES);
-        result["supportsPackPreview"] = json!(true);
-        result["pluginsDir"] = json!(plugin_host::plugins_dir_display());
-        let mut updates = plugin_host::catalog::updates_with_packs(&packs, &catalog)["updates"].clone();
-        let third_party_updates = plugin_host::third_party::catalog::updates_for_packs(&packs, &states);
-        if let Some(items) = updates.as_array_mut() {
-            for item in items.iter_mut() {
-                if let Some(id) = item["id"].as_str() {
-                    if let Some(override_entry) = third_party_updates.get(id) {
-                        *item = override_entry.clone();
-                    }
-                }
-            }
-        }
-        result["updates"] = updates;
-        result["taskUpdateCount"] = json!(
-            crate::server::core::task_plugins::store_remote::updatable_count_with_catalog_and_states(&catalog, &states)
-        );
-        result["collectorUpdateCount"] = json!(
-            crate::server::core::local_direct::store_remote::updatable_count_with_catalog_and_states(&catalog, &states)
-        );
-        result["catalog"] = catalog;
-        result["communityWasmCatalog"] = plugin_host::third_party::catalog::community_snapshot_with_states(&states);
-        result["customSources"] = plugin_host::third_party::catalog::custom_sources_snapshot_with_states(&states);
-        result["operations"] = plugin_host::operations::snapshot_with_states(&states)["operations"].clone();
-        result["scripts"] = plugin_host::script::snapshot();
-        result["startup"] = plugin_host::startup::snapshot();
-        let accounts = store.plugin_account_summary();
-        result["accountCounts"] = accounts["counts"].clone();
-        result["hiddenAccounts"] = accounts["hidden"].clone();
-
-        let startup_now = result
-            .get_mut("startup")
-            .and_then(Value::as_object_mut)
-            .and_then(|obj| obj.remove("now"));
-        let rev = {
-            use sha2::Digest;
-            let mut writer = Sha256Writer(sha2::Sha256::new());
-            let _ = serde_json::to_writer(&mut writer, &result);
-            format!("{:x}", writer.0.finalize())
-        };
-        if expected_rev.as_deref() == Some(rev.as_str()) {
-            return json!({ "unchanged": true, "revision": rev });
-        }
-        if let Some(now) = startup_now {
-            if let Some(obj) = result.get_mut("startup").and_then(Value::as_object_mut) {
-                obj.insert("now".to_string(), now);
-            }
-        }
-        result["capacity"] = crate::server::core::runtime_capacity::snapshot();
-        result["revision"] = json!(rev);
-        result
-    })
-    .await;
+    let built = tokio::task::spawn_blocking(move || super::plugins_list::build_list_response(store, query))
+        .await;
     match built {
         Ok(result) => ok_json(result),
         Err(error) => management_error(500, format!("插件状态读取中断：{error}")),

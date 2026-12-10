@@ -43,7 +43,7 @@ fn source(record: &StoredAccount) -> [u8; 32] {
         if matches!(key.as_str(), "name" | "nickname" | "nameCustom" | "updatedAt" | "priority" | "enabled"
             | "proxy" | "rateLimits" | "pluginPublic" | "pluginState" | "usageQuery" | "checkinAt" | "streakDays"
             | "upstreamCooldownUntil" | "upstreamBlockedReason" | "lowBalance" | "limiters" | "limiterGroups"
-            | "maxConcurrent" | "maxConcurrentConfigured") || key.starts_with("pluginLedger.") { continue; }
+            | "maxConcurrent" | "maxConcurrentConfigured" | "maxRpm" | "rpmWaitSeconds") || key.starts_with("pluginLedger.") { continue; }
         let encoded = value.to_string();
         hash.update((key.len() as u64).to_be_bytes());
         hash.update(key.as_bytes());

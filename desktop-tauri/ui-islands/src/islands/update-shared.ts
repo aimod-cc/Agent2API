@@ -110,11 +110,18 @@ export function serviceUpdateTask(info: UpdateInfo | null | undefined): ServiceU
   return info?.serviceTask ?? info?.systemdTask ?? null
 }
 
+export function isRemoteDesktopTarget(info: UpdateInfo | null | undefined): boolean {
+  return Boolean(window.wbServerConnection) && info?.updateCapability?.mode === 'desktop'
+}
+
 export function isManualUpdate(info: UpdateInfo | null | undefined): boolean {
-  return info?.updateCapability?.installSupported === false
+  return isRemoteDesktopTarget(info) || info?.updateCapability?.installSupported === false
 }
 
 export function manualUpdateReason(info: UpdateInfo | null | undefined): string {
+  if (isRemoteDesktopTarget(info)) {
+    return t('远端运行的是桌面端，请前往该主机上的客户端完成更新。')
+  }
   if (!info?.updateCapability) return ''
   const reason = updateUnavailableReason(info.updateCapability, t)
   return info.updateCapability.deployment === 'docker'
@@ -171,6 +178,25 @@ export type UpdateProxyChoice = {
   config?: { source?: string; listenerUid?: string; proxyId?: string } | null
 } | null
 
+export type InstallPreflight = {
+  activeRequests: number
+  activeConnections: number
+  activePlugins: number
+  totalActive: number
+  closing: boolean
+  downloadDir: string
+}
+
+export type InstallProgressEvent = {
+  phase: 'stopping' | 'draining' | 'flushing' | 'launching' | 'failed'
+  elapsedSec: number
+  activeRequests: number
+  activeConnections: number
+  activePlugins: number
+  blockers: string[]
+  detail?: string | null
+}
+
 /** 「软件更新」这一族用到的壳侧接口（见 bridge.rs 的「软件更新」一节） */
 export type UpdateBridge = {
   /** 壳命令：当前版本号只有壳知道，由壳带上去交给后端比较 */
@@ -212,7 +238,13 @@ export type UpdateBridge = {
   runInstaller(
     path: string,
     restart: boolean,
+    force?: boolean,
   ): Promise<{ launched?: boolean; path?: string; restart?: boolean } | null | undefined>
+  getInstallPreflight?(): Promise<InstallPreflight | null | undefined>
+  openUpdateDownloadDir?(path?: string | null): Promise<{ opened?: boolean; path?: string } | null | undefined>
+  onInstallProgress?(
+    callback: (event: InstallProgressEvent) => void,
+  ): Promise<(() => void) | void> | (() => void) | void
   /* ── 容器内更新（Linux headless / Docker）：这两条只有网页桥实现 ──
    * 桌面壳没有它们（桌面的安装是 runInstaller 跑安装包），所以调用点都用
    * 可选调用 + selfUpdate 判定兜住。 */
@@ -229,6 +261,19 @@ export type UpdateBridge = {
   restartService?(): Promise<{ restarting?: boolean } | null | undefined>
   /** 打开外链的唯一出口（只放行 http(s)，见 commands.rs） */
   openReleasePage(url: string): Promise<{ url?: string } | null | undefined>
+  /* ── 桌面客户端独立更新（远端模式下由桌面壳直接执行，不经过远端服务器）── */
+  getClientUpdateStatus?(): Promise<UpdateInfo | null | undefined>
+  checkClientUpdate?(): Promise<UpdateInfo | null | undefined>
+  getClientUpdateChannels?(): Promise<UpdateChannels | null | undefined>
+  setClientUpdateChannels?(payload: Partial<Pick<UpdateChannels, 'stable' | 'beta'>>): Promise<UpdateChannels | null | undefined>
+  downloadClientUpdate?(payload: { url: string; name?: string }): Promise<DownloadTask | null | undefined>
+  clientUpdateProgress?(): Promise<DownloadTask | null | undefined>
+  cancelClientUpdate?(): Promise<{ canceled?: boolean } | null | undefined>
+  runClientInstaller?(
+    path: string,
+    restart: boolean,
+    force?: boolean,
+  ): Promise<{ launched?: boolean; path?: string; restart?: boolean } | null | undefined>
 }
 
 /**
@@ -246,6 +291,8 @@ export type SharedWindow = {
     toast?: (message: string, kind?: 'err' | 'ok') => void
     /** 把「有新版本」翻译成「设置」导航项上的「新」提示（app.js 的出口） */
     updateUpdateBadge?: (info: unknown) => void
+    /** 远端模式下桌面客户端独立检查结果的导航徽标出口 */
+    updateClientUpdateBadge?: (info: unknown) => void
     /** 切页：弹窗「去更新」要跳到设置页（与旧 app.js 的实现同一条路） */
     showPage?: (name: string, options?: { persist?: boolean }) => void
     /** 当前页标识：人已经在设置页时不弹窗（照抄旧 app.js 的判定） */
@@ -317,6 +364,14 @@ export const QQ_GROUPS = [
 export const COMMUNITY_LINKS = [
   { id: 'telegram', url: 'https://t.me/+9gM8YPvgRL02NGRl' },
 ] as const
+
+/** Agent2API 官方网站与手机端各平台下载页（与官网 /downloads 路由参数一致） */
+export const OFFICIAL_WEBSITE_URL = 'https://agent2api.dev'
+
+export const MOBILE_DOWNLOAD_URLS = {
+  android: `${OFFICIAL_WEBSITE_URL}/downloads?platform=android`,
+  ios: `${OFFICIAL_WEBSITE_URL}/downloads?platform=ios`,
+} as const
 
 /** 更新日志正文：渲染交给 wbMarkdown（不重写它），只做缺失兜底 */
 export function markdownHtml(notes: string): string {

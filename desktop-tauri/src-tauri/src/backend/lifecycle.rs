@@ -20,7 +20,9 @@ use crate::state::{AppState, BackendHandle};
 pub(super) use startup::Startup;
 
 type Backend = Arc<Mutex<BackendHandle>>;
-const TIMEOUT: Duration = Duration::from_secs(55);
+/// 桌面端两阶段停机：先给 5 秒优雅宽限让在途请求自然收尾，再触发主动收口，总上限 13 秒。
+pub(super) const DESKTOP_GRACE: Duration = Duration::from_secs(5);
+const TIMEOUT: Duration = Duration::from_secs(13);
 const CLOSING: &str = "本地网关正在关闭，未重新启动或发布就绪状态";
 const LOST: &str = "桌面后端执行任务异常结束，启动或关闭状态未确认";
 
@@ -118,7 +120,7 @@ fn seal(backend: &Backend, stop_startup: bool) -> Instant {
         crate::startup::stop();
     }
     if let Some(server) = server {
-        server.request_shutdown_until(deadline);
+        server.request_desktop_shutdown(DESKTOP_GRACE, TIMEOUT);
     }
     changed.notify_waiters();
     deadline
@@ -220,6 +222,50 @@ pub(super) async fn shutdown_and_wait(backend: &Backend) -> Result<(), String> {
     }
 }
 
+pub(super) fn is_closing(backend: &Backend) -> bool {
+    lock(backend).lifecycle.deadline.is_some()
+}
+
+pub(super) fn is_draining_cutoff(backend: &Backend) -> bool {
+    lock(backend)
+        .server
+        .as_ref()
+        .is_some_and(crate::server::ServerHandle::is_draining_cutoff)
+}
+
+pub(super) fn pending_blockers(backend: &Backend) -> Vec<&'static str> {
+    let (startup_pending, server) = {
+        let state = lock(backend);
+        let startup_pending = [Role::Startup, Role::Bootstrap].iter().any(|role| {
+            let job = &state.lifecycle.jobs[*role as usize];
+            job.claimed && !job.released
+        });
+        (startup_pending, state.server.clone())
+    };
+    let mut blockers = Vec::new();
+    if startup_pending {
+        blockers.push("startup");
+    }
+    if let Some(server) = server {
+        for code in server.pending_blockers() {
+            if !blockers.contains(&code) {
+                blockers.push(code);
+            }
+        }
+    }
+    blockers
+}
+
+/// 强退前保底收尾：立即截断所有在途流式连接，并同步执行一次 SQLite WAL 落盘。
+pub(super) fn trigger_force_cleanup(backend: &Backend) {
+    seal(backend, true);
+    let server = lock(backend).server.clone();
+    if let Some(server) = server {
+        server.trigger_drain_cutoff();
+        server.flush_database_now();
+    }
+}
+
 pub(super) fn running_port(backend: &Backend) -> Option<u16> {
     let (port, server) = {
         let state = lock(backend);
@@ -312,7 +358,7 @@ fn publish_close(backend: &Backend, result: Result<(), String>) {
 
 fn pending_close(backend: &Backend, stage: &str) {
     publish_close(backend, Err(format!(
-        "关闭等待已到首次55秒截止，{stage}仍未确认退出；保留原任务和运行时，不代表清理完成"
+        "关闭等待已到截止时间，{stage}仍未确认退出；保留原任务和运行时，不代表清理完成"
     )));
 }
 

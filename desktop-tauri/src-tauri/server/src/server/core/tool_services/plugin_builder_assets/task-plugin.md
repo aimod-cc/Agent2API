@@ -32,7 +32,8 @@ Place the JSON manifest block at the top of `script.js`:
   "timeoutSecs": 60,
   "permissions": {
     "domains": ["*"],
-    "notify": true
+    "notify": true,
+    "captcha": false
   },
   "fields": [
     {
@@ -97,7 +98,8 @@ Place the JSON manifest block at the top of `script.js`:
 
 ### Permissions
 - `permissions.domains`: exact hostnames (e.g. `["api.example.com"]`) or `["*"]` when the user configures custom site URLs.
-- `permissions.notify`: set `true` only if the script calls `ctx.notify(...)`.
+- `permissions.notify`: set `true` only if the script calls `ctx.notify.send(...)`.
+- `permissions.captcha`: set `true` if the script calls `ctx.captcha.solve(...)` to pop up interactive CAPTCHA verification (Aliyun V2/V3, Geetest v3, or Alicom4) on desktop, web, or mobile; users can toggle this permission per plugin at any time.
 
 ## 3. Entrypoints & `ctx` Sandbox API
 
@@ -110,8 +112,12 @@ Export two async functions:
 - `ctx.task`: `{ id, name, pluginId, cron }`.
 - `ctx.http.request({ method, url, headers, body, timeoutMs, followRedirects })`: Returns `{ status, headers, setCookies, body }`.
 - `ctx.storage`: Per-task encrypted KV store (`await ctx.storage.get(k)`, `set(k, v)`, `delete(k)`, `keys()`).
-- `ctx.notify({ title, body, level })`: Sends notification via host channels.
-- `ctx.crypto`: `sha256`, `hmacSha256`, `md5`, `randomBytes`, `base64Encode`, `base64Decode`.
+- `ctx.notify.send(title, body, data?)`: Sends notification via host channels (requires `permissions.notify: true`).
+- `await ctx.captcha.solve(options)`: Requests an interactive CAPTCHA from any open desktop, web, or mobile client (requires `permissions.captcha: true` and user permission enabled). Supports:
+  - `{ engine: "aliyun", protocol?: "v2" | "v3", prefix, sceneId, region, title?, timeoutMs? }` → `{ ok: true, engine: "aliyun", param }`
+  - `{ engine: "geetest", gt, challenge, success?, new_captcha?, title?, timeoutMs? }` → `{ ok: true, engine: "geetest", geetest_challenge, geetest_validate, geetest_seccode }`
+  - `{ engine: "alicom4", captchaId, title?, timeoutMs? }` → `{ ok: true, engine: "alicom4", lot_number, captcha_output, pass_token, gen_time }`
+- `ctx.crypto`: `sha256`, `hmacSha256`, `md5`, `sha1`, `randomHex`, `base64Encode`, `base64Decode`.
 - `ctx.sleep(ms)` and `ctx.log(msg)`.
 
 ### Return Object Fields
@@ -176,6 +182,12 @@ export async function onSchedule(ctx) {
   - Keep `pack.json` (`"category": "scheduled_task"`, `"target": "task-script"`) and `script.js` / `plugin.js` at the repository root with matching `id` and `version`, attach `*-task-script.zip` to a non-draft GitHub Release, and add GitHub topic `agent2api-plugin` (or reference `"target": "task-script"` in a `schemaVersion: 2` custom plugin source).
 
 ## 6. Protocol & Distribution Changelog
+
+### 2026-12 (after `3.6.6`): Interactive CAPTCHA Channel (`permissions.captcha` & `ctx.captcha.solve`)
+
+- **What changed**: Added `permissions.captcha` (default `false`, with per-plugin user toggle `captchaAllowed`) and `await ctx.captcha.solve(options)` in the QuickJS-NG task sandbox, backed by host-managed temporary verification leases (`/api/task-plugins/captcha/poll` & `/complete`) and native verification prompts across desktop, web, and mobile supporting Aliyun V2/V3, Geetest v3, and Alicom4.
+- **Effective from**: First Agent2API release after `3.6.6`.
+- **Compatibility & migration**: 100% backward-compatible with all existing task scripts and `.zip` packages (defaults to `captcha: false`). Scripts calling `ctx.captcha.solve(...)` require upgrading the Agent2API host to a version that supports `permissions.captcha`.
 
 ### After `3.6.2-beta.2`: Unified Third-Party Distribution Support
 

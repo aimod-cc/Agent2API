@@ -138,8 +138,12 @@ pub(super) fn install(install: &control::Installation, stage: &Path, task: &mut 
     publish(&install.updates, task)?;
     if let Err(error) = control::stop(&service, source_pid) {
         return Err(security::error(match control::start(&service) {
-            Ok(()) => format!("停止失败，未替换文件，旧服务运行已确认：{}", error.message),
-            Err(restart) => format!("停止失败，未替换文件：{}；旧服务恢复未确认：{}", error.message, restart.message),
+            Ok(()) => format!("停止失败，未替换文件，旧服务运行已确认：{}", security::detail(&error)),
+            Err(restart) => format!(
+                "停止失败，未替换文件：{}；旧服务恢复未确认：{}",
+                security::detail(&error),
+                security::detail(&restart)
+            ),
         }));
     }
     let binary = install.root.join("agent2api-server.exe");
@@ -169,15 +173,25 @@ pub(super) fn install(install: &control::Installation, stage: &Path, task: &mut 
             control::start(&service)
         })();
         return Err(security::error(match restore {
-            Ok(()) => format!("替换失败，已还原并启动旧服务：{}", error.message),
-            Err(restore) => format!("替换失败：{}；恢复未完成：{}；恢复文件：{}", error.message, restore.message, backup.display()),
+            Ok(()) => format!("替换失败，已还原并启动旧服务：{}", security::detail(&error)),
+            Err(restore) => format!(
+                "替换失败：{}；恢复未完成：{}；恢复文件：{}",
+                security::detail(&error),
+                security::detail(&restore),
+                backup.display()
+            ),
         }));
     }
     task.set_phase("restarting", None);
     let _ = publish(&install.updates, task);
+    let _ = std::fs::remove_file(install.updates.join("ready.json"));
     let started = control::start(&service).and_then(|_| wait_ready(&service, install, task));
     if let Err(error) = started {
-        return Err(security::error(format!("新服务未确认恢复：{}；旧程序保留于 {}，数据库未回退", error.message, backup.display())));
+        return Err(security::error(format!(
+            "新服务未确认恢复：{}；旧程序保留于 {}，数据库未回退",
+            security::detail(&error),
+            backup.display()
+        )));
     }
     task.set_phase("completed", None);
     publish(&install.updates, task)
@@ -185,19 +199,30 @@ pub(super) fn install(install: &control::Installation, stage: &Path, task: &mut 
 
 fn wait_ready(service: &windows_service::service::Service, install: &control::Installation, task: &ServiceUpdateTask) -> Result<(), UpdateError> {
     let deadline = Instant::now() + Duration::from_secs(90);
+    let mut stopped_since: Option<Instant> = None;
     while Instant::now() < deadline {
-        if let Ok(ready) = read_json(&install.updates.join("ready.json")) {
-            let status = service.query_status().map_err(security::error)?;
-            let pid = ready["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).unwrap_or(0);
-            if ready["version"].as_str() == Some(task.version.as_str()) && pid != 0
-                && ready["startedAt"].as_i64().unwrap_or(0) >= task.updated_at
-                && status.current_state == windows_service::service::ServiceState::Running && status.process_id == Some(pid)
-                && control::process_is(pid, &install.root.join("agent2api-server.exe"))
-            {
-                return Ok(());
+        let status = service.query_status().map_err(security::error)?;
+        if status.current_state == windows_service::service::ServiceState::Stopped {
+            let since = *stopped_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= control::STOPPED_CONFIRM_WINDOW {
+                return Err(security::error(control::format_stopped_error(status.exit_code)));
+            }
+        } else {
+            stopped_since = None;
+        }
+        if status.current_state == windows_service::service::ServiceState::Running {
+            if let Ok(ready) = read_json(&install.updates.join("ready.json")) {
+                let pid = ready["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).unwrap_or(0);
+                if ready["version"].as_str() == Some(task.version.as_str()) && pid != 0
+                    && ready["startedAt"].as_i64().unwrap_or(0) >= task.started_at
+                    && status.process_id == Some(pid)
+                    && control::process_is(pid, &install.root.join("agent2api-server.exe"))
+                {
+                    return Ok(());
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    Err(security::error("等待新版本确认超时"))
+    Err(security::error("等待新版本就绪确认超时"))
 }

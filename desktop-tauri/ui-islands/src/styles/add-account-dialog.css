@@ -184,20 +184,15 @@
   text-align: left;
 }
 .acct-add-dialog .add-provider-card:hover { border-color: var(--primary); background: var(--primary-soft); }
-.acct-add-dialog .add-provider-card.is-sponsored,
-.acct-add-dialog .add-provider-card.is-sponsored:hover {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  --sponsor-inner-radius: calc(var(--radius-md, 10px) - 3px);
-  --sponsor-card-bg: linear-gradient(120deg, #d6a13e14, var(--surface) 72%), var(--surface);
-  border-color: #d6a13e;
-  background: var(--sponsor-card-bg);
+.acct-add-dialog .add-provider-card.is-sponsored {
+  border: 1.5px solid transparent;
+  background: var(--sponsor-fill-top) padding-box, var(--sponsor-fill-base) padding-box, var(--sponsor-border-grad) border-box;
+  box-shadow: var(--sponsor-shadow);
 }
 .acct-add-dialog .add-provider-card.is-sponsored:hover {
-  --sponsor-card-bg: color-mix(in srgb, #d6a13e 12%, var(--surface));
-  border-color: #e8bf65;
-  background: var(--sponsor-card-bg);
+  border-color: transparent;
+  background: var(--sponsor-fill-top-hover) padding-box, var(--sponsor-fill-base) padding-box, var(--sponsor-border-grad-hover) border-box;
+  box-shadow: var(--sponsor-shadow-hover);
 }
 .acct-add-dialog .add-provider-card:focus-visible { box-shadow: var(--ring); }
 .acct-add-dialog .add-provider-card.is-new,

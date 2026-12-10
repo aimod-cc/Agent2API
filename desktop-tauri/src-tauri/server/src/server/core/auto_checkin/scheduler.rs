@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::{checkin, checkin_schedules, retry, times, AutoCheckin, RunningGuard};
-use crate::server::core::checkin_schedules::account_plan;
+use crate::server::core::checkin_schedules::{account_plan, target};
 use crate::server::logging;
 
 impl AutoCheckin {
@@ -11,17 +11,14 @@ impl AutoCheckin {
         let mut schedules = checkin_schedules::list();
         if schedules.is_empty() { return schedules; }
         let providers: Vec<_> = schedules.iter().flat_map(|schedule| schedule.providers.iter().cloned()).collect();
-        let targets = match checkin::resolve_checkin_targets(&self.store, &providers, None) {
-            Ok((targets, _)) => targets,
-            Err(_) => return schedules,
-        };
+        let targets = checkin::resolve_schedule_targets(&self.store, &providers);
         let now = times::now();
         for schedule in &mut schedules {
-            let scoped: Vec<_> = targets.iter().filter(|account| {
-                let provider = account.get("provider").and_then(Value::as_str)
-                    .unwrap_or(crate::server::core::providers::DEFAULT_PROVIDER_ID);
-                schedule.providers.iter().any(|id| id == provider)
-            }).cloned().collect();
+            let scoped: Vec<_> = targets
+                .iter()
+                .filter(|(target_key, _)| schedule.providers.iter().any(|id| id == target_key))
+                .cloned()
+                .collect();
             match account_plan::prepare(schedule, &scoped, now) {
                 Ok(plan) if plan != schedule.account_plan => {
                     match account_plan::prepare_saved(&schedule.id, &scoped, now) {
@@ -81,7 +78,7 @@ impl AutoCheckin {
             let Some(planned) = current.account_plan.accounts.get(&account) else {
                 continue;
             };
-            if !crate::server::core::plugin_host::serves_provider(&planned.provider) {
+            if !crate::server::core::plugin_host::serves_provider(target::provider_id(&planned.provider)) {
                 continue;
             }
             let Some(provider) = account_plan::take_due(id, &account, &date) else {
@@ -95,11 +92,10 @@ impl AutoCheckin {
             };
             let selected = vec![account.clone()];
             super::write_state(json!({ "lastFiredDate": date }));
-            match checkin::run_checkin_selected(
+            match checkin::run_schedule_targets(
                 &self.store,
                 &self.billing,
                 &[provider.clone()],
-                None,
                 &reason,
                 source,
                 Some(&selected),
@@ -107,6 +103,7 @@ impl AutoCheckin {
             .await
             {
                 Ok(result) => {
+                    account_plan::mark_result(id, &result, &date);
                     let previous = checkin_schedules::list()
                         .into_iter()
                         .find(|schedule| schedule.id == id)

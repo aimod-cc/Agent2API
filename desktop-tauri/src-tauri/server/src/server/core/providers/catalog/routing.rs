@@ -1,5 +1,7 @@
 //! 对外模型名到上游模型的解析。路由与发送侧共用本解析，避免选中一家后再换一套规则。
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::Value;
 
 use crate::server::core::{custom_providers, model_rules};
@@ -76,10 +78,25 @@ pub fn providers_for_model(model: &str) -> Vec<String> {
             (provider, manifest)
         })
         .collect();
+    let custom_list = custom_providers::shared_list();
+    providers_for_model_with(&rules, &manifests, &custom_list, model)
+}
+
+/// 复用已构建好的内置清单与自定义提供商快照执行同口径查询，避免在批量循环中重复构建所有提供商清单。
+pub(super) fn providers_for_model_with(
+    rules: &model_rules::ModelRules,
+    manifests: &[(String, Vec<Value>)],
+    custom_list: &[Value],
+    model: &str,
+) -> Vec<String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Vec::new();
+    }
     let exact = manifests.iter().any(|(_, items)| {
         items.iter().any(|item| model_id(item).eq_ignore_ascii_case(model))
     });
-    let mut result: Vec<_> = manifests.into_iter().filter(|(provider, items)| {
+    let mut result: Vec<_> = manifests.iter().filter(|(provider, items)| {
         let declared = if exact {
             items.iter().any(|item| model_id(item).eq_ignore_ascii_case(model))
         } else {
@@ -91,8 +108,8 @@ pub fn providers_for_model(model: &str) -> Vec<String> {
                 && entry_id_in_manifest(items, &mapping.target).is_some()
         });
         declared || mapped
-    }).map(|(provider, _)| provider).collect();
-    result.extend(custom_providers::list().into_iter().filter_map(|provider| {
+    }).map(|(provider, _)| provider.clone()).collect();
+    result.extend(custom_list.iter().filter_map(|provider| {
         let models = provider.get("models")?.as_array()?;
         let declared = models.iter().any(|entry| model_id(entry).eq_ignore_ascii_case(model));
         let mapped = provider
@@ -179,6 +196,7 @@ pub fn default_model_catalog() -> Vec<Value> {
                 && !super::super::images::model_is_image(&entry)
                 && !super::super::embeddings::model_is_embedding(&entry)
                 && !super::super::rerank::model_is_rerank(&entry)
+                && !super::super::decisions::model_is_decision(&entry)
                 && rules.default_enabled(&provider, &id)
                 && !result.iter().any(|item| model_id(item).eq_ignore_ascii_case(&id))
             {
@@ -191,4 +209,136 @@ pub fn default_model_catalog() -> Vec<Value> {
 
 pub fn default_model_usable(model: &str) -> bool {
     entry_id_in_manifest(&default_model_catalog(), model).is_some()
+}
+
+/// 批量查询「哪些提供商可将某对话模型纳入转发」的一次性倒排索引。
+///
+/// 供管理面批量遍历全量模型（如并发请求配置页）复用：只构建一次全部提供商的
+/// 模型清单与自定义提供商快照，并按小写对外模型名建立倒排表，查询复杂度为 O(1)。
+pub struct ChatRoutingIndex {
+    by_model: HashMap<String, Vec<String>>,
+}
+
+impl ChatRoutingIndex {
+    pub fn build() -> Self {
+        let rules = model_rules::shared();
+        let mut by_model: HashMap<String, Vec<String>> = HashMap::new();
+
+        for provider in all_provider_ids() {
+            let manifest = manifest_for_provider(&provider);
+            let mut seen_ids = HashSet::new();
+            let mut non_chat_ids = HashSet::new();
+            let mut candidates: Vec<String> = Vec::with_capacity(manifest.len());
+            let mut seen_candidates = HashSet::new();
+
+            for entry in &manifest {
+                let id = model_id(entry);
+                let key = id.to_ascii_lowercase();
+                if !key.is_empty() && seen_ids.insert(key.clone()) {
+                    if super::super::images::model_is_image(entry)
+                        || super::super::embeddings::model_is_embedding(entry)
+                        || super::super::rerank::model_is_rerank(entry)
+                        || super::super::decisions::model_is_decision(entry)
+                    {
+                        non_chat_ids.insert(key.clone());
+                    }
+                    if seen_candidates.insert(key) {
+                        candidates.push(id);
+                    }
+                }
+                if let Some(name) = entry.get("name").map(crate::server::core::models::shape_value_text) {
+                    let trimmed = name.trim();
+                    let name_key = trimmed.to_ascii_lowercase();
+                    if !name_key.is_empty() && seen_candidates.insert(name_key) {
+                        candidates.push(trimmed.to_string());
+                    }
+                }
+            }
+            for mapping in &rules.mappings {
+                if !mapping.enabled {
+                    continue;
+                }
+                if !mapping
+                    .provider
+                    .as_deref()
+                    .map_or(true, |owner| owner.eq_ignore_ascii_case(&provider))
+                {
+                    continue;
+                }
+                let key = mapping.alias.trim().to_ascii_lowercase();
+                if !key.is_empty() && seen_candidates.insert(key) {
+                    candidates.push(mapping.alias.trim().to_string());
+                }
+            }
+
+            for candidate in candidates {
+                let Some(wire) = builtin_target(&rules, &provider, &manifest, &candidate) else {
+                    continue;
+                };
+                if non_chat_ids.contains(&wire.model.to_ascii_lowercase()) {
+                    continue;
+                }
+                by_model
+                    .entry(candidate.to_ascii_lowercase())
+                    .or_default()
+                    .push(provider.clone());
+            }
+        }
+
+        let custom_items = custom_providers::shared_list();
+        for provider in custom_items.iter() {
+            if !provider.get("enabled").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            let Some(id) = provider.get("id").and_then(Value::as_str).map(str::to_string) else {
+                continue;
+            };
+            let mut seen_names = HashSet::new();
+            let mut names = Vec::new();
+            if let Some(models) = provider.get("models").and_then(Value::as_array) {
+                for model in models {
+                    let name = model_id(model);
+                    let key = name.to_ascii_lowercase();
+                    if !key.is_empty() && seen_names.insert(key) {
+                        names.push(name);
+                    }
+                }
+            }
+            if let Some(mappings) = provider.get("mappings").and_then(Value::as_array) {
+                for mapping in mappings {
+                    if let Some(alias) = mapping.get("alias").and_then(Value::as_str).map(str::trim) {
+                        let key = alias.to_ascii_lowercase();
+                        if !key.is_empty() && seen_names.insert(key) {
+                            names.push(alias.to_string());
+                        }
+                    }
+                }
+            }
+            for name in names {
+                if custom_providers::resolve_binding(&provider, &name).is_none() {
+                    continue;
+                }
+                let protocol = custom_providers::effective_protocol_of_provider(&provider, Some(&name));
+                if protocol == custom_providers::PROTOCOL_IMAGES
+                    || protocol == custom_providers::PROTOCOL_EMBEDDINGS
+                    || protocol == custom_providers::PROTOCOL_RERANK
+                    || super::super::decisions::is_decision_protocol(&protocol)
+                {
+                    continue;
+                }
+                by_model
+                    .entry(name.to_ascii_lowercase())
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
+
+        Self { by_model }
+    }
+
+    /// 返回开启了绑定且属于对话模型的提供商列表（O(1) 查表，口径与 `forwarding_providers` + 排除非对话模型一致）。
+    pub fn eligible_providers(&self, model: &str) -> &[String] {
+        let key = model.trim().to_ascii_lowercase();
+        self.by_model.get(&key).map(Vec::as_slice).unwrap_or(&[])
+    }
 }

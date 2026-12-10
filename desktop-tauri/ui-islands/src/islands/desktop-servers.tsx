@@ -32,13 +32,22 @@ import {
   connectionBridge,
   displayName,
   message,
+  openAboutSettings,
+  openRemoteInBrowser,
   type ServerEntry,
   type ServerState,
   type Probe,
 } from './desktop-connection'
-import { RemoteLogin, ServerForm } from './desktop-server-dialogs'
+import { publishRemoteCompatibility } from '../remote-compat-notice'
+import { ServerForm } from './desktop-server-dialogs'
 
-type Status = { ready: boolean; phase?: string; probe?: Probe; detail?: string }
+type Status = {
+  ready: boolean
+  phase?: string
+  probe?: Probe
+  detail?: string
+  failure?: { label?: string; message?: string } | null
+}
 type Outcome = { probe?: Probe; error?: string }
 const grouped = 'divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface'
 function Icon({ name, size = 15 }: { name: string; size?: number }) {
@@ -149,8 +158,7 @@ export function DesktopServers() {
   const [results, setResults] = React.useState<Record<string, Outcome>>({}),
     [busy, setBusy] = React.useState(''),
     [error, setError] = React.useState('')
-  const [form, setForm] = React.useState<ServerEntry | null | undefined>(),
-    [login, setLogin] = React.useState(false)
+  const [form, setForm] = React.useState<ServerEntry | null | undefined>()
   const busyRef = React.useRef(false),
     alive = React.useRef(true)
   const current = state?.servers.find((p) => p.id === state.activeServerId),
@@ -162,6 +170,7 @@ export function DesktopServers() {
     const info = (await connectionBridge()?.getBackendStatus?.()) as Status | undefined
     if (alive.current) {
       setStatus(info)
+      if (info?.probe?.compatibility) publishRemoteCompatibility(info.probe.compatibility)
       if (info?.probe && current) setResults((prev) => ({ ...prev, [current.base]: { probe: info.probe } }))
     }
   }, [current?.base])
@@ -176,10 +185,12 @@ export function DesktopServers() {
     refresh()
     const timer = setInterval(refresh, 15000)
     window.addEventListener('wb:management-session-changed', refresh)
+    window.addEventListener('wb:backend-reconnected', refresh)
     return () => {
       alive.current = false
       clearInterval(timer)
       window.removeEventListener('wb:management-session-changed', refresh)
+      window.removeEventListener('wb:backend-reconnected', refresh)
     }
   }, [sync])
   async function run(label: string, fn: () => Promise<void>) {
@@ -271,18 +282,24 @@ export function DesktopServers() {
   const base = current?.base || `http://127.0.0.1:${state.localPort}`,
     phase = status?.phase,
     needsLogin = phase === 'login',
+    failed = local && (Boolean(status?.failure) || phase === 'failed' || phase === 'stopped'),
+    starting = local && !status?.ready && !failed && phase === 'starting',
     offline = phase === 'offline' || phase === 'error'
   const metric = status?.probe?.latencyMs,
     label = current ? displayName(current) : t('本机服务')
-  const statusText = offline
-    ? t('连接失败')
-    : needsLogin
-      ? t('需要登录')
-      : status?.ready
-        ? local
-          ? t('运行中')
-          : t('已连接')
-        : t('检测中…')
+  const statusText = failed
+    ? t('启动失败')
+    : offline
+      ? t('连接失败')
+      : needsLogin
+        ? t('需要登录')
+        : status?.ready
+          ? local
+            ? t('运行中')
+            : t('已连接')
+          : starting
+            ? t('启动中…')
+            : t('检测中…')
   const locked = !!busy
   const testCurrent = () =>
     void run('test', async () => {
@@ -306,7 +323,7 @@ export function DesktopServers() {
         <CardHeader>
           <div className='flex flex-wrap items-center gap-2'>
             <CardTitle>{t('当前连接')}</CardTitle>
-            <Badge variant={offline ? 'destructive' : needsLogin ? 'warning' : status?.ready ? 'success' : 'outline'}>
+            <Badge variant={failed || offline ? 'destructive' : needsLogin ? 'warning' : status?.ready ? 'success' : 'outline'}>
               <BadgeDot />
               {statusText}
               {!local && status?.ready && metric ? ` · ${metric} ms` : ''}
@@ -314,6 +331,9 @@ export function DesktopServers() {
           </div>
           {current && (
             <CardAction>
+              <Button size='sm' variant='outline' disabled={locked} onClick={() => void openRemoteInBrowser()}>
+                {t('浏览器打开')}
+              </Button>
               <Button size='sm' variant='outline' disabled={locked} onClick={testCurrent}>
                 <Icon name='refresh' />
                 {t('测试连接')}
@@ -326,7 +346,7 @@ export function DesktopServers() {
                   onClick={() =>
                     void run('logout', async () => {
                       await action('logout')
-                      location.reload()
+                      window.location.replace(`login.html${window.location.search}`)
                     })
                   }
                 >
@@ -348,6 +368,11 @@ export function DesktopServers() {
                 <small className='font-mono text-muted-foreground'>
                   {local ? `v${state.localVersion}` : status?.probe?.version && `v${status.probe.version}`}
                 </small>
+                {!local && state.localVersion ? (
+                  <Badge variant={status?.probe?.compatibility?.status?.startsWith('client_outdated') ? 'warning' : 'outline'} shape='tag'>
+                    {t('客户端 v{version}', { version: state.localVersion })}
+                  </Badge>
+                ) : null}
                 {current?.authKind && <Badge variant='outline'>{auth(current)}</Badge>}
               </div>
               <p className='text-xs text-muted-foreground'>
@@ -355,6 +380,14 @@ export function DesktopServers() {
               </p>
             </div>
           </div>
+          {local && failed && (
+            <Alert variant='destructive'>
+              <AlertTitle>{status?.failure?.label || t('网关启动失败')}</AlertTitle>
+              <AlertDescription>
+                {status?.failure?.message || t('本地网关启动失败，请检查端口占用或查看运行日志。')}
+              </AlertDescription>
+            </Alert>
+          )}
           {current && (offline || needsLogin) && (
             <Alert variant={offline ? 'destructive' : 'warning'}>
               <AlertTitle>{offline ? t('无法连接到「{name}」', { name: label }) : t('需要登录验证')}</AlertTitle>
@@ -373,8 +406,46 @@ export function DesktopServers() {
                     </Button>
                   </>
                 ) : (
-                  <Button size='sm' onClick={() => setLogin(true)}>
+                  <Button size='sm' onClick={() => window.location.replace(`login.html${window.location.search}`)}>
                     {t('立即登录')}
+                  </Button>
+                )}
+              </div>
+            </Alert>
+          )}
+          {!local && status?.probe?.compatibility && status.probe.compatibility.severity !== 'none' && (
+            <Alert variant={status.probe.compatibility.severity === 'block' ? 'destructive' : 'warning'}>
+              <AlertTitle>
+                {status.probe.compatibility.status === 'client_outdated_blocking'
+                  ? t('桌面客户端版本过旧（最低要求 v{min}）', { min: status.probe.compatibility.minClientVersion || '' })
+                  : status.probe.compatibility.status === 'client_outdated'
+                    ? t('桌面客户端版本低于当前服务器')
+                    : t('当前服务器版本低于桌面客户端')}
+              </AlertTitle>
+              <AlertDescription>
+                {status.probe.compatibility.status.startsWith('client_outdated')
+                  ? t('当前桌面客户端 v{client}，服务器 v{server}。建议更新桌面客户端，或直接用浏览器打开服务端网页。', {
+                    client: status.probe.compatibility.clientVersion,
+                    server: status.probe.compatibility.serverVersion || '',
+                  })
+                  : t('当前桌面客户端 v{client}，服务器 v{server}。可在「关于与更新」中升级远端服务端。', {
+                    client: status.probe.compatibility.clientVersion,
+                    server: status.probe.compatibility.serverVersion || '',
+                  })}
+              </AlertDescription>
+              <div className='mt-2 flex flex-wrap gap-2'>
+                {status.probe.compatibility.status.startsWith('client_outdated') ? (
+                  <>
+                    <Button size='sm' onClick={() => openAboutSettings({ startClientUpdate: true })}>
+                      {t('更新客户端')}
+                    </Button>
+                    <Button size='sm' variant='outline' onClick={() => void openRemoteInBrowser()}>
+                      {t('用浏览器打开')}
+                    </Button>
+                  </>
+                ) : (
+                  <Button size='sm' variant='outline' onClick={() => openAboutSettings()}>
+                    {t('去更新服务端')}
                   </Button>
                 )}
               </div>
@@ -571,9 +642,6 @@ export function DesktopServers() {
             else toast(t('已保存'))
           }}
         />
-      )}
-      {login && current && status?.probe && (
-        <RemoteLogin entry={current} panel={status.probe.panel} close={() => setLogin(false)} done={() => location.reload()} />
       )}
     </div>
   )

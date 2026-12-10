@@ -53,6 +53,7 @@ export function RoutingParallelPanel({
   active = true,
   identity = '',
   reloadToken = 0,
+  initialView = null,
   onDirty,
   onSaved,
 }: {
@@ -61,25 +62,34 @@ export function RoutingParallelPanel({
   active?: boolean
   identity?: string
   reloadToken?: number
+  initialView?: ParallelPolicyView | null
   onDirty?(dirty: boolean): void
   onSaved?(view: ParallelPolicyView): void
 }) {
-  const [view, setView] = React.useState<ParallelPolicyView | null>(null)
-  const [draft, setDraft] = React.useState<ParallelSettings | null>(null)
+  const [view, setView] = React.useState<ParallelPolicyView | null>(() => initialView)
+  const [draft, setDraft] = React.useState<ParallelSettings | null>(() => (initialView ? structuredClone(initialView.settings) : null))
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   const [message, setMessage] = React.useState('')
   const [search, setSearch] = React.useState('')
   const [onlyEnabled, setOnlyEnabled] = React.useState(false)
   const [editingTarget, setEditingTarget] = React.useState<ParallelTarget | null>(null)
-  const [previewTargetId, setPreviewTargetId] = React.useState('')
+  const [previewTargetId, setPreviewTargetId] = React.useState(() => {
+    if (!initialView) return ''
+    const preferred = initialView.targets.find(item => isTargetEnabled(initialView.settings, item.id) && item.accountCount >= 2)
+      || initialView.targets.find(item => item.accountCount >= 2)
+      || initialView.targets[0]
+    return preferred?.id || ''
+  })
   const [scenario, setScenario] = React.useState<ParallelSimScenario>('slow-first')
 
   const generation = React.useRef(0)
   const pending = React.useRef(false)
   const dirtyRef = React.useRef(false)
+  const hasViewRef = React.useRef(Boolean(initialView))
   const currentApi = React.useRef(api)
   currentApi.current = api
+  hasViewRef.current = Boolean(view)
 
   const dirty = Boolean(view && draft && JSON.stringify(view.settings) !== JSON.stringify(draft))
   dirtyRef.current = dirty
@@ -117,24 +127,47 @@ export function RoutingParallelPanel({
     }
   }, [adopt])
 
+  React.useEffect(() => () => { generation.current++ }, [])
+
+  const firstIdentity = React.useRef(true)
   React.useEffect(() => {
+    if (firstIdentity.current) {
+      firstIdentity.current = false
+      return
+    }
     generation.current++
     pending.current = false
     dirtyRef.current = false
+    hasViewRef.current = false
     setView(null)
     setDraft(null)
     setError('')
     setMessage('')
-    return () => { generation.current++ }
   }, [identity])
 
-  React.useEffect(() => { if (active) void load() }, [active, identity, load])
+  React.useEffect(() => {
+    if (!initialView || dirtyRef.current) return
+    if (!hasViewRef.current || (view && view.revision !== initialView.revision)) {
+      adopt(initialView)
+    }
+  }, [initialView, view, adopt])
+
+  React.useEffect(() => {
+    if (active && !hasViewRef.current) void load()
+  }, [active, identity, load])
   React.useEffect(() => { if (reloadToken) void load(true) }, [reloadToken, load])
   React.useEffect(() => {
-    const reload = () => { if (active) void load() }
+    const reload = (event: Event) => {
+      const detail = (event as CustomEvent<ParallelPolicyView | undefined>).detail
+      if (detail && typeof detail === 'object' && 'settings' in detail && Array.isArray(detail.targets)) {
+        if (!dirtyRef.current) adopt(detail)
+        return
+      }
+      if (active) void load()
+    }
     window.addEventListener(PARALLEL_POLICY_CHANGED, reload)
     return () => window.removeEventListener(PARALLEL_POLICY_CHANGED, reload)
-  }, [active, load])
+  }, [active, adopt, load])
   React.useEffect(() => {
     const protectDraft = (event: BeforeUnloadEvent) => { if (dirtyRef.current) event.preventDefault() }
     window.addEventListener('beforeunload', protectDraft)
@@ -157,7 +190,7 @@ export function RoutingParallelPanel({
       if (generation.current !== id) return
       adopt(next)
       setMessage(t('并发请求设置已保存，下一个请求生效'))
-      window.dispatchEvent(new Event(PARALLEL_POLICY_CHANGED))
+      window.dispatchEvent(new CustomEvent<ParallelPolicyView>(PARALLEL_POLICY_CHANGED, { detail: next }))
       onSaved?.(next)
     } catch (cause) {
       if (generation.current === id) setError(cause instanceof Error ? cause.message : String(cause))

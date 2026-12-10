@@ -70,6 +70,7 @@ fn routing_aliases_preserve_specialized_endpoints_and_key_scopes() {
                 ).unwrap();
                 h.provider("custom-alias-embed", "embeddings", &specialized, json!([{"id":"suite-embed"}]), json!([]));
                 h.provider("custom-alias-rank", "rerank", &specialized, json!([{"id":"suite-rank"}]), json!([]));
+                h.provider("custom-alias-decision", "decisions", &specialized, json!([{"id":"suite-decision"}]), json!([]));
                 assert!(config::update_raw_field("routingProfiles", json!({
                     "models": { "suite-chat": {"strategy":"order"} },
                     "groups": { "pool": {
@@ -87,6 +88,17 @@ fn routing_aliases_preserve_specialized_endpoints_and_key_scopes() {
                 h.key("group-only", &[provider], &["chat-pool"]);
                 h.key("wrong-provider", &["custom-alias-embed"], &["chat-alias", "chat-pool"]);
                 h.key("image-no-provider", &[provider], &["gpt-image-2"]);
+                h.key("bound-group", &[provider], &[]);
+                h.key("wrong-bound-group", &[provider], &[]);
+                let mut keys = config::current().raw()["apiKeys"].as_array().unwrap().clone();
+                for key in &mut keys {
+                    match key["id"].as_str() {
+                        Some("bound-group") => key["allowedRoutingGroups"] = json!(["pool"]),
+                        Some("wrong-bound-group") => key["allowedRoutingGroups"] = json!(["other-pool"]),
+                        _ => {},
+                    }
+                }
+                config::replace_api_keys(json!(keys));
 
                 let management = http::router(h.state.clone());
                 let (status, keys) = request_json(&management, "GET", "/api/keys", admin, None).await;
@@ -105,23 +117,33 @@ fn routing_aliases_preserve_specialized_endpoints_and_key_scopes() {
                 let (status, models) = request_json(&h.router, "GET", "/v1/models", admin, None).await;
                 assert_eq!(status, StatusCode::OK, "{models}");
                 let models = models["data"].as_array().unwrap();
-                for (id, kind) in [("gpt-image-2", "image"), ("suite-embed", "embedding"), ("suite-rank", "rerank")] {
+                for (id, kind) in [("gpt-image-2", "image"), ("suite-embed", "embedding"), ("suite-rank", "rerank"), ("suite-decision", "decision")] {
                     assert!(models.iter().any(|model| model["id"] == id && model["kind"] == kind), "{id}: {models:?}");
                 }
                 let (status, models) = request_json(&h.router, "GET", "/v1/models", "alias-only", None).await;
                 assert_eq!(status, StatusCode::OK, "{models}");
                 assert!(models["data"].as_array().unwrap().is_empty());
+                let (status, models) = request_json(&h.router, "GET", "/v1/models", "bound-group", None).await;
+                assert_eq!(status, StatusCode::OK, "{models}");
+                for model in ["chat-pool", "chat-alias"] {
+                    assert!(models["data"].as_array().unwrap().iter().any(|item| item["id"] == model), "{models}");
+                }
 
                 let chat_request = json!({"model":"chat-alias","messages":[{"role":"user","content":"hello"}]});
-                for key in ["alias-only", "group-only", "wrong-provider"] {
+                for key in ["alias-only", "group-only", "wrong-provider", "wrong-bound-group"] {
                     let (status, _, body) = h.call("/v1/chat/completions", key, chat_request.clone()).await;
                     assert!(status.is_client_error(), "{key}: {status}, {}", String::from_utf8_lossy(&body));
                 }
                 assert_eq!(chat.count(), 0, "denied requests must not reach the upstream");
-                chat.push(Reply::sse(chat_stream("suite-chat")));
-                let (status, _, body) = h.call("/v1/chat/completions", scoped, chat_request).await;
-                assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-                assert_eq!(chat.last().body["model"], "suite-chat");
+                for key in [scoped, "bound-group"] {
+                    chat.push(Reply::sse(chat_stream("suite-chat")));
+                    let (status, _, body) = h.call("/v1/chat/completions", key, chat_request.clone()).await;
+                    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+                    assert_eq!(chat.last().body["model"], "suite-chat");
+                }
+
+                let mut decision_request = json!({"model":"suite-decision"});
+                assert_eq!(crate::server::api::pipeline::resolve_decision_model(&h.state, &mut decision_request, None).unwrap(), "suite-decision");
 
                 for model in ["chat-pool", "chat-alias"] {
                     let (status, body) = request_json(&h.router, "POST", "/v1/images/generations", admin,

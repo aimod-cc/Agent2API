@@ -25,6 +25,12 @@ pub struct LocalDirectRef {
     pub response_id: String,
     pub ts: i64,
     pub created_at: i64,
+    /// 来源设备唯一标识：空串代表服务器本机采集，非空代表远程桌面客户端上报。
+    #[serde(default)]
+    pub device_id: String,
+    /// 来源设备可读名称（如电脑主机名），仅用于展示与跨机预览提示。
+    #[serde(default)]
+    pub device_name: String,
 }
 
 /// 单个本地数据源文件的增量扫描水位。
@@ -47,7 +53,7 @@ pub struct LocalDirectIngestItem {
 }
 
 /// 批量导入统计。
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalDirectIngestReport {
     pub inserted: usize,
@@ -56,7 +62,7 @@ pub struct LocalDirectIngestReport {
 }
 
 /// 每个本机直连 Agent 在库中的已导入统计摘要。
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalDirectAgentStats {
     pub requests: i64,
@@ -77,9 +83,12 @@ pub struct LocalDirectReasoningCandidate {
 
 const GATEWAY_DEDUP_WINDOW_MS: i64 = 180_000;
 const ZERO_TOKEN_DEDUP_WINDOW_MS: i64 = 15_000;
+/// 覆盖超长单轮生成耗时（最长 30 分钟），防止请求开始时刻与客户端日志结束时刻间隔超 3 分钟而漏过去重。
+const MAX_GATEWAY_SPAN_LOOKBACK_MS: i64 = 30 * 60 * 1000;
 
 struct GatewayCandidate {
     ts: i64,
+    duration_ms: i64,
     model: String,
     upstream_model: String,
     client_model: String,
@@ -106,7 +115,7 @@ pub(super) fn select_ref_by_request_id(
     let mut stmt = conn.prepare(
         "SELECT request_id, agent_id, root_kind, source_key, conversation_id, \
          conversation_title, workspace_uri, db_path, transcript_path, step_index, \
-         response_id, ts, created_at \
+         response_id, ts, created_at, device_id, device_name \
          FROM local_direct_refs WHERE request_id = ?1 LIMIT 1",
     )?;
     let mut rows = stmt.query(params![id])?;
@@ -131,6 +140,8 @@ fn decode_ref(row: &rusqlite::Row<'_>) -> rusqlite::Result<LocalDirectRef> {
         response_id: row.get(10)?,
         ts: row.get(11)?,
         created_at: row.get(12)?,
+        device_id: row.get(13)?,
+        device_name: row.get(14)?,
     })
 }
 
@@ -198,10 +209,12 @@ fn matches_existing_gateway(conn: &Connection, entry: &RequestEntry) -> rusqlite
     } else {
         GATEWAY_DEDUP_WINDOW_MS
     };
-    let from_ts = entry.ts.saturating_sub(window);
+    let from_ts = entry
+        .ts
+        .saturating_sub(window.saturating_add(MAX_GATEWAY_SPAN_LOOKBACK_MS));
     let to_ts = entry.ts.saturating_add(window);
     let mut stmt = conn.prepare_cached(
-        "SELECT ts, model, upstream_model, client_model, prompt_tokens, completion_tokens, \
+        "SELECT ts, duration_ms, model, upstream_model, client_model, prompt_tokens, completion_tokens, \
          cache_read_tokens, cache_creation_tokens \
          FROM requests \
          WHERE origin = ?1 AND ts >= ?2 AND ts <= ?3 AND status <> 0 AND is_test = 0",
@@ -211,14 +224,27 @@ fn matches_existing_gateway(conn: &Connection, entry: &RequestEntry) -> rusqlite
     while let Some(row) = rows.next()? {
         let cand = GatewayCandidate {
             ts: row.get(0)?,
-            model: row.get(1)?,
-            upstream_model: row.get(2)?,
-            client_model: row.get(3)?,
-            prompt_tokens: row.get(4)?,
-            completion_tokens: row.get(5)?,
-            cache_read_tokens: row.get(6)?,
-            cache_creation_tokens: row.get(7)?,
+            duration_ms: row.get::<_, i64>(1)?.clamp(0, MAX_GATEWAY_SPAN_LOOKBACK_MS),
+            model: row.get(2)?,
+            upstream_model: row.get(3)?,
+            client_model: row.get(4)?,
+            prompt_tokens: row.get(5)?,
+            completion_tokens: row.get(6)?,
+            cache_read_tokens: row.get(7)?,
+            cache_creation_tokens: row.get(8)?,
         };
+        // 将本机日志时刻与网关请求的 [开始时刻, 结束时刻] 区间求距离，避免超长单轮生成躲过去重。
+        let cand_end = cand.ts.saturating_add(cand.duration_ms);
+        let time_gap = if entry.ts < cand.ts {
+            cand.ts - entry.ts
+        } else if entry.ts > cand_end {
+            entry.ts - cand_end
+        } else {
+            0
+        };
+        if time_gap > window {
+            continue;
+        }
         if !models_compatible(entry, &cand) {
             continue;
         }
@@ -229,7 +255,7 @@ fn matches_existing_gateway(conn: &Connection, entry: &RequestEntry) -> rusqlite
             continue;
         }
         if entry.prompt_tokens == 0 && entry.completion_tokens > 0 {
-            if (entry.ts - cand.ts).abs() <= 30_000
+            if time_gap <= 30_000
                 && cand.completion_tokens.abs_diff(entry.completion_tokens) <= 4
             {
                 return Ok(true);
@@ -312,17 +338,27 @@ impl RequestStats {
         });
     }
 
-    /// 汇总每个已启用/已采集本机 Agent 的已入库条数与最近活动时间。
+    /// 汇总本机服务端每个采集 Agent 的已入库条数与最近活动时间。
     pub fn local_direct_agent_stats(&self) -> HashMap<String, LocalDirectAgentStats> {
+        self.local_direct_agent_stats_for_device("")
+    }
+
+    /// 按来源设备标识汇总各采集 Agent 的已入库条数与最近活动时间（空串为服务端本机）。
+    pub fn local_direct_agent_stats_for_device(
+        &self,
+        device_id: &str,
+    ) -> HashMap<String, LocalDirectAgentStats> {
         let guard = self.guard();
+        let target_device = device_id.trim().to_string();
         self.with_conn(&guard, |conn| {
             let mut stmt = conn.prepare(
                 "SELECT l.agent_id, COUNT(*), COALESCE(SUM(r.total_tokens), 0), MAX(r.ts) \
                  FROM local_direct_refs l \
                  JOIN requests r ON r.id = l.request_id \
+                 WHERE l.device_id = ?1 \
                  GROUP BY l.agent_id",
             )?;
-            let mut rows = stmt.query([])?;
+            let mut rows = stmt.query(params![target_device])?;
             let mut out = HashMap::new();
             while let Some(row) = rows.next()? {
                 let agent_id: String = row.get(0)?;
@@ -373,6 +409,7 @@ impl RequestStats {
                  FROM local_direct_refs l \
                  JOIN requests r ON r.id = l.request_id \
                  WHERE l.agent_id = ?1 \
+                   AND l.device_id = '' \
                    AND r.origin = ?2 \
                    AND r.client_reasoning = '' \
                    AND r.upstream_reasoning = '' \
@@ -440,7 +477,6 @@ impl RequestStats {
         }
 
         if total_updated > 0 {
-            self.filters_cache.invalidate();
             crate::server::core::panel_events::notify_requests();
         }
         total_updated
@@ -488,6 +524,7 @@ impl RequestStats {
                     let mut updated_existing = 0usize;
                     let mut dirty_days: BTreeMap<String, DailyEntry> = BTreeMap::new();
                     let mut inserted_entries: Vec<RequestEntry> = Vec::new();
+                    let mut inserted_filters: Vec<(String, String, String, String, String)> = Vec::new();
 
                     for (entry, reference) in chunk {
                         if reference.source_key.is_empty()
@@ -527,8 +564,8 @@ impl RequestStats {
                             "INSERT INTO local_direct_refs \
                              (request_id, agent_id, root_kind, source_key, conversation_id, \
                               conversation_title, workspace_uri, db_path, transcript_path, \
-                              step_index, response_id, ts, created_at) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                              step_index, response_id, ts, created_at, device_id, device_name) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                             params![
                                 reference.request_id,
                                 reference.agent_id,
@@ -543,6 +580,8 @@ impl RequestStats {
                                 reference.response_id,
                                 reference.ts,
                                 reference.created_at,
+                                reference.device_id,
+                                reference.device_name,
                             ],
                         )?;
 
@@ -559,6 +598,13 @@ impl RequestStats {
                             fold_into_daily(day, entry);
                             inserted_entries.push(entry.clone());
                         }
+                        inserted_filters.push((
+                            entry.model.clone(),
+                            entry.upstream_model.clone(),
+                            entry.provider.clone(),
+                            entry.source.client.clone(),
+                            entry.source.api_key.filter_value(),
+                        ));
                         report.inserted += 1;
                     }
 
@@ -600,12 +646,16 @@ impl RequestStats {
                     }
 
                     tx.commit()?;
-                    Ok((report, updated_existing, inserted_entries))
+                    Ok((report, updated_existing, inserted_entries, inserted_filters))
                 })
             };
 
-            let (rep, upd, inserted_entries) = step?;
+            let (rep, upd, inserted_entries, inserted_filters) = step?;
             self.origin_daily_cache.note_recorded_many(&inserted_entries);
+            for (model, upstream_model, provider, client, api_key) in &inserted_filters {
+                self.filters_cache
+                    .note_written(model, upstream_model, provider, client, api_key);
+            }
             total_report.inserted += rep.inserted;
             total_report.deduped_existing += rep.deduped_existing;
             total_report.deduped_gateway += rep.deduped_gateway;
@@ -616,7 +666,6 @@ impl RequestStats {
         }
 
         if total_report.inserted > 0 || total_updated_existing > 0 {
-            self.filters_cache.invalidate();
             crate::server::core::panel_events::notify_requests();
         }
         Some(total_report)

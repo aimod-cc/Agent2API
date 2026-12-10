@@ -199,6 +199,57 @@ fn record_conversion_respects_recent_account_window_and_gateway_dedup() {
     assert_eq!(report.inserted, 1);
     assert_eq!(report.deduped_gateway, 1);
 
+    // 3b. 长耗时单轮（网关耗时 6 分钟，本地日志记在结束时刻）仍能正确命中网关去重
+    let mut long_gw = NewRequestEntry::new("gemini-4-hydrogen", 200);
+    long_gw.id = "gw-long-1".into();
+    long_gw.ts = Some(now_ms - 400_000);
+    long_gw.duration_ms = 360_000;
+    long_gw.prompt_tokens = 20_000;
+    long_gw.completion_tokens = 1_200;
+    long_gw.total_tokens = 21_200;
+    long_gw.cache_read_tokens = 12_000;
+    long_gw.provider = Some("antigravity".into());
+    stats.record(long_gw);
+
+    let long_local = record_to_ingest_item(
+        "claude-code",
+        "Claude Code",
+        &names,
+        CollectorScanRecord {
+            source_key: "cc:long:1".into(),
+            request_id: "ld-cc-long-1".into(),
+            provider: "antigravity".into(),
+            client: "Claude Code".into(),
+            root_kind: "cli".into(),
+            account_id: "local-direct:claude:cli".into(),
+            account_name: "CLI".into(),
+            account_email_hint: None,
+            model: "gemini-4-hydrogen".into(),
+            client_model: "gemini-4-hydrogen".into(),
+            reasoning: String::new(),
+            protocol: "anthropic".into(),
+            ts: now_ms - 38_000,
+            duration_ms: 0,
+            first_response_ms: None,
+            prompt_tokens: 20_000,
+            completion_tokens: 1_200,
+            cache_read_tokens: 12_000,
+            cache_creation_tokens: 0,
+            conversation_id: "c-long".into(),
+            conversation_title: String::new(),
+            workspace_uri: String::new(),
+            db_path: String::new(),
+            transcript_path: "/tmp/c-long.jsonl".into(),
+            step_index: 1,
+            response_id: String::new(),
+        },
+        now_ms,
+    )
+    .expect("long item");
+    let long_rep = stats.ingest_local_direct(vec![long_local], &[]).expect("ingest long");
+    assert_eq!(long_rep.inserted, 0);
+    assert_eq!(long_rep.deduped_gateway, 1);
+
     let rows = stats.query_requests(&RequestQuery {
         origin: Some("local_direct".into()),
         ..Default::default()

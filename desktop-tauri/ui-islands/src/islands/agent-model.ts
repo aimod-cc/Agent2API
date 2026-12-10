@@ -7,7 +7,19 @@ import { modelFields, modelLevels } from './agent-model-config'
 export const AGENT_MODEL_LIMIT = 200
 
 export function protocolLabel(value: string): string {
-  return { anthropic: 'Anthropic Messages', responses: 'OpenAI Responses', openai_chat: 'OpenAI Chat Completions', gemini: 'Gemini API', native: t('客户端原生配置') }[value] || value
+  return {
+    anthropic: 'Anthropic Messages',
+    responses: 'OpenAI Responses',
+    openai_chat: 'OpenAI Chat Completions',
+    gemini: 'Gemini API',
+    'google-interactions': 'Google Interactions',
+    native: t('客户端原生配置'),
+  }[value] || value
+}
+export function gatewayUrlFor(clientId: string, gateway: string, protocol: string): string {
+  const base = gateway.replace(/\/+$/, '')
+  if (protocol === 'gemini') return clientId === 'zcode' ? `${base}/v1beta` : base
+  return protocol === 'anthropic' ? base : `${base}/v1`
 }
 export function kindLabel(value: string): string {
   return { gateway: t('本网关'), official: t('自定义服务'), relay: t('自定义服务'), local: t('自定义服务') }[value] || value
@@ -27,7 +39,7 @@ export function blankProfile(client: AgentClient, gateway: string): AgentProfile
   const protocol = client.protocols[0] || ''
   return {
     id: `p-${newId()}`, name: '', kind: client.supportsGateway ? 'gateway' : 'relay', protocol,
-    baseUrl: client.supportsGateway ? (protocol === 'anthropic' || protocol === 'gemini') ? gateway : `${gateway}/v1` : '',
+    baseUrl: client.supportsGateway ? gatewayUrlFor(client.id, gateway, protocol) : '',
     model: '', provider: '', effort: '', enabled: true, default: false, note: '',
     models: [],
     claudeModels: { opus: '', sonnet: '', haiku: '', subagent: '' },

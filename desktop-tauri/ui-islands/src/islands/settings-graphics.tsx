@@ -28,10 +28,11 @@ export function GraphicsSettingsPanel() {
   const [restarting, setRestarting] = React.useState(false)
   const busyRef = React.useRef(false)
   const cancelRef = React.useRef<HTMLButtonElement | null>(null)
-  const isLinux = api?.platform === 'linux'
+  const isWindows = api?.platform === 'windows'
+  const supportsGraphics = api?.platform === 'linux' || isWindows
 
   React.useEffect(() => {
-    if (!isLinux || !api?.getGraphicsSettings) return
+    if (!supportsGraphics || !api?.getGraphicsSettings) return
     let cancelled = false
     api.getGraphicsSettings().then(value => {
       if (!cancelled) setSettings(value)
@@ -39,9 +40,9 @@ export function GraphicsSettingsPanel() {
       if (!cancelled) setLoadError(t('未能读取硬件加速设置'))
     })
     return () => { cancelled = true }
-  }, [isLinux, api])
+  }, [supportsGraphics, api])
 
-  if (!isLinux) return null
+  if (!supportsGraphics) return null
 
   function requestChange(next: boolean) {
     if (!settings || busyRef.current || restarting || snap.busy !== null) return
@@ -75,7 +76,9 @@ export function GraphicsSettingsPanel() {
     ? t('✅ 设置已保存，应用正在重启…')
     : loadError || (settings
       ? settings.environmentOverride
-        ? t('启动环境已关闭硬件加速；重新开启前需移除 WEBKIT_DISABLE_COMPOSITING_MODE。')
+        ? isWindows
+          ? t('启动环境已通过 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 关闭硬件加速；重新开启前需移除 --disable-gpu。')
+          : t('启动环境已关闭硬件加速；重新开启前需移除 WEBKIT_DISABLE_COMPOSITING_MODE。')
         : pending
           ? t('设置已保存，需要重启应用才能生效。')
           : settings.active ? '' : t('当前使用兼容模式。')
@@ -100,7 +103,7 @@ export function GraphicsSettingsPanel() {
             </Label>
           </div>
           <div className='hint retention-note'>
-            {t('遇到白屏、画面不更新或点击无响应时可关闭。修改后需重启应用。')}
+            {t('遇到黑屏、白屏、画面不更新或点击无响应时可关闭。修改后需重启应用。')}
           </div>
           {stateText ? <div className='settings-state'>{stateText}</div> : null}
           {pending && !restarting && !settings.environmentOverride ? (
@@ -123,7 +126,7 @@ export function GraphicsSettingsPanel() {
           </DialogHeader>
           <DialogBody>
             <p>{confirm
-              ? t('开启后恢复加速渲染。若此前出现白屏或卡住，可从托盘选择「以兼容模式重启」。')
+              ? t('开启后恢复加速渲染。若此前出现黑屏、白屏或卡住，可从托盘选择「以兼容模式重启」。')
               : t('关闭后使用兼容模式，可能降低滚动和动画的流畅度。')}</p>
             <p className='mt-3'>{t('保存后将重启应用，网关会短暂中断。')}</p>
             {error ? <div className='mt-3 whitespace-pre-wrap text-destructive'>{error}</div> : null}

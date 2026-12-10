@@ -21,12 +21,110 @@ pub(super) fn allocation() -> &'static str {
     }
 }
 
+/// 探测当前环境是否能安全执行原生 JIT 的多线程指令流水线刷新。
+///
+/// ── 根因（Issue #767）───────────────────────────────────────
+/// 在 `aarch64` Linux / Android 上，wasmtime 将 JIT 代码页设为可执行后会调用
+/// `wasmtime_internal_jit_icache_coherence::pipeline_flush_mt()`，内部发起 Linux
+/// `SYS_membarrier`（先 `PRIVATE_EXPEDITED_SYNC_CORE`，遇 `EPERM` 注册后重试，遇
+/// `EINVAL` 退回 `GLOBAL`）。老旧内核、裁剪内核或受限容器 seccomp 返回 `ENOSYS`
+/// （或拦截后的 `EPERM`）时，wasmtime 会直接 panic 并导致 `panic=abort` 进程崩溃。
+///
+/// 提前做同口径探测：不支持时把 target 切到同位宽同字节序的 Pulley 解释器
+/// （如 `pulley64`），产物 `.text` 带 `SH_WASMTIME_NOT_EXECUTED` 标志，发布时跳过
+/// `make_executable` 与 `pipeline_flush_mt`，彻底避开崩溃；正常环境仍走原生 JIT。
+#[cfg(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android")
+))]
+fn probe_native_jit_pipeline_flush() -> Result<(), String> {
+    const MEMBARRIER_CMD_GLOBAL: libc::c_int = 1;
+    const MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE: libc::c_int = 32;
+    const MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE: libc::c_int = 64;
+
+    fn membarrier(cmd: libc::c_int) -> std::io::Result<()> {
+        let res = unsafe { libc::syscall(libc::SYS_membarrier, cmd, 0 as libc::c_int) };
+        if res == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    match membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE) {
+        Ok(()) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+            membarrier(MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE)
+                .and_then(|()| membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE))
+                .map_err(|err| err.to_string())
+        }
+        Err(error) if error.raw_os_error() == Some(libc::EINVAL) => {
+            membarrier(MEMBARRIER_CMD_GLOBAL).map_err(|err| err.to_string())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+#[cfg(not(all(
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "android")
+)))]
+fn probe_native_jit_pipeline_flush() -> Result<(), String> {
+    Ok(())
+}
+
+fn pulley_host_target() -> &'static str {
+    match (cfg!(target_pointer_width = "64"), cfg!(target_endian = "big")) {
+        (true, false) => "pulley64",
+        (true, true) => "pulley64be",
+        (false, false) => "pulley32",
+        (false, true) => "pulley32be",
+    }
+}
+
+fn native_jit_fallback_reason() -> Option<&'static str> {
+    static REASON: OnceLock<Option<String>> = OnceLock::new();
+    REASON
+        .get_or_init(|| match probe_native_jit_pipeline_flush() {
+            Ok(()) => None,
+            Err(reason) => {
+                crate::server::logging::log(
+                    "[Plugin]",
+                    &format!(
+                        "⚠️ 当前 ARM64 Linux 内核或容器环境不支持 membarrier（{reason}），Wasm 引擎已自动切换为解释执行兼容模式（{}）",
+                        pulley_host_target()
+                    ),
+                );
+                Some(reason)
+            }
+        })
+        .as_deref()
+}
+
+fn apply_pulley_target(config: &mut Config) -> Result<(), String> {
+    let target = pulley_host_target();
+    config
+        .target(target)
+        .map(|_| ())
+        .map_err(|error| format!("配置 Wasm 解释执行目标（{target}）失败：{error}"))
+}
+
+pub(crate) fn configure_compatible_target(config: &mut Config) -> Result<bool, String> {
+    if native_jit_fallback_reason().is_some() {
+        apply_pulley_target(config)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn engine() -> Result<Engine, String> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
     ENGINE.get_or_init(|| {
         let mut config = Config::new();
         config.async_support(true).consume_fuel(true).max_wasm_stack(MAX_WASM_STACK_BYTES).async_stack_zeroing(true)
             .memory_reservation(MAX_WASM_MEMORY_BYTES as u64).memory_guard_size(64 * 1024);
+        configure_compatible_target(&mut config)
+            .map_err(|error| format!("Wasm 运行环境初始化失败：{error}"))?;
         let mut fallback = config.clone();
         let pooling = cfg!(all(target_pointer_width = "64", target_os = "linux"));
         // Windows 表池会提前提交全部表空间；仅 Linux 使用大型底层池。
@@ -102,4 +200,62 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
         if cancel.is_cancelled() { return Err("Wasm 插件已关闭".into()); }
         Ok((module, digest))
     }).await.map_err(|_| "Wasm 编译任务中断".to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmtime::{Instance, Store};
+
+    /// `(module (func (export "add") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))`
+    const ADD_WASM: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+        0x03, 0x02, 0x01, 0x00,
+        0x07, 0x07, 0x01, 0x03, b'a', b'd', b'd', 0x00, 0x00,
+        0x0a, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6a, 0x0b,
+    ];
+
+    #[tokio::test]
+    async fn pulley_async_and_sync_engines_compile_and_run_module() {
+        let mut async_cfg = Config::new();
+        async_cfg
+            .async_support(true)
+            .consume_fuel(true)
+            .max_wasm_stack(MAX_WASM_STACK_BYTES)
+            .async_stack_zeroing(true)
+            .memory_reservation(MAX_WASM_MEMORY_BYTES as u64)
+            .memory_guard_size(64 * 1024);
+        apply_pulley_target(&mut async_cfg).expect("配置 async Pulley 目标应成功");
+        let async_engine = Engine::new(&async_cfg).expect("创建 async Pulley 引擎应成功");
+        assert!(async_engine.is_pulley());
+        let module = Module::new(&async_engine, ADD_WASM).expect("编译 async Pulley 模块应成功");
+        let mut store = Store::new(&async_engine, ());
+        store.set_fuel(1_000_000).expect("设置 fuel 应成功");
+        let instance = Instance::new_async(&mut store, &module, &[])
+            .await
+            .expect("实例化 async Pulley 模块应成功");
+        let add = instance
+            .get_typed_func::<(i32, i32), i32>(&mut store, "add")
+            .expect("导出函数 add 应存在");
+        assert_eq!(add.call_async(&mut store, (20, 22)).await.expect("异步调用应成功"), 42);
+
+        let mut sync_cfg = Config::new();
+        sync_cfg
+            .consume_fuel(true)
+            .max_wasm_stack(512 * 1024)
+            .memory_reservation(64 * 1024 * 1024)
+            .memory_guard_size(64 * 1024);
+        apply_pulley_target(&mut sync_cfg).expect("配置 sync Pulley 目标应成功");
+        let sync_engine = Engine::new(&sync_cfg).expect("创建 sync Pulley 引擎应成功");
+        assert!(sync_engine.is_pulley());
+        let module = Module::new(&sync_engine, ADD_WASM).expect("编译 sync Pulley 模块应成功");
+        let mut store = Store::new(&sync_engine, ());
+        store.set_fuel(1_000_000).expect("设置 fuel 应成功");
+        let instance = Instance::new(&mut store, &module, &[]).expect("实例化 sync Pulley 模块应成功");
+        let add = instance
+            .get_typed_func::<(i32, i32), i32>(&mut store, "add")
+            .expect("导出函数 add 应存在");
+        assert_eq!(add.call(&mut store, (20, 22)).expect("同步调用应成功"), 42);
+    }
 }

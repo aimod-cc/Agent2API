@@ -116,6 +116,9 @@ export type CustomProviderRecord = {
   /** 客户端形态伪装（预置卡写入的记录字段）：'opencode' = 按官方 CLI 形状补齐请求 */
   clientEmulation?: string
   urlSuffix?: string
+  headers?: Record<string, string>
+  extraBody?: Record<string, unknown>
+  extraBodyMode?: 'default' | 'override' | string
   models?: Array<{ id?: unknown }>
   /**
    * 余额查询方案（预置卡写入的记录字段，见 `custom_providers::BALANCE_SCHEMES`）：
@@ -523,12 +526,17 @@ export async function startLogin(
   try {
     const bridge = shared().workbuddyDesktop
     let result: unknown
-    if (!window.wbServerConnection && bridge?.platform !== 'web') {
-      const internals = shared().__TAURI_INTERNALS__
-      if (!internals?.invoke) throw new Error(t('桌面运行时不可用（Tauri 未初始化）'))
-      result = await internals.invoke('start_login', {
-        provider, edition, mode, socialRestore: socialRestore === true, options,
-      })
+    if (bridge?.platform !== 'web') {
+      if (bridge?.startLogin) {
+        result = await bridge.startLogin(edition, mode, provider, socialRestore, options)
+      } else {
+        const internals = shared().__TAURI_INTERNALS__
+        if (!internals?.invoke) throw new Error(t('桌面运行时不可用（Tauri 未初始化）'))
+        result = await internals.invoke('start_login', {
+          connection: window.wbServerConnection,
+          provider, edition, mode, socialRestore: socialRestore === true, options,
+        })
+      }
     } else {
       if (!bridge?.startLogin) throw new Error(t('共享登录桥不可用，请重新打开面板'))
       result = await bridge.startLogin(edition, mode, provider, socialRestore, options)

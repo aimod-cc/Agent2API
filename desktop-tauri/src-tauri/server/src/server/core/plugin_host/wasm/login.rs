@@ -42,6 +42,19 @@ pub(crate) struct Interaction {
 pub(crate) enum Captcha {
     Geetest(Geetest),
     Alicom4(Alicom4),
+    Aliyun(Aliyun),
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Aliyun {
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    pub prefix: String,
+    #[serde(rename = "sceneId")]
+    pub scene_id: String,
+    pub region: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -55,7 +68,12 @@ pub(crate) struct Alicom4 {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Qr {
-    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, rename = "imageDataUrl", skip_serializing_if = "Option::is_none")]
+    pub image_data_url: Option<String>,
     #[serde(rename = "expiresAt")]
     pub expires_at: i64,
 }
@@ -105,23 +123,30 @@ impl Interactions {
                     || captcha.challenge.is_empty() || captcha.challenge.len() > 256 { return Err(super::error("登录验证码声明无效")); }
             }
             Some(Captcha::Alicom4(captcha)) => {
-                if !options.allows("login.captcha.alicom4.v1") || options.provider != "codar"
+                if !options.allows("login.captcha.alicom4.v1")
                     || captcha.engine != "alicom4"
-                    || captcha.captcha_id != crate::server::core::login::sms::ALICOM4_CODAR_CAPTCHA_ID {
+                    || !crate::server::core::login::sms::valid_alicom4_captcha_id(&captcha.captcha_id)
+                {
                     return Err(super::error("登录验证码声明无效"));
+                }
+            }
+            Some(Captcha::Aliyun(captcha)) => {
+                if !options.allows("login.captcha.aliyun.v1")
+                    || captcha.engine != "aliyun"
+                    || !crate::server::core::login::sms::valid_aliyun_config(
+                        captcha.protocol.as_deref(),
+                        &captcha.prefix,
+                        &captcha.scene_id,
+                        &captcha.region,
+                    )
+                {
+                    return Err(super::error("阿里云登录验证码声明无效"));
                 }
             }
             None => {}
         }
         if let Some(qr) = &interaction.qr {
-            let url = url::Url::parse(&qr.url).map_err(|_| super::error("登录二维码地址无效"))?;
-            let now = crate::server::logging::now_ms();
-            if options.provider != "codar" || qr.url.len() > 8192 || url.scheme() != "https"
-                || !url.username().is_empty() || url.password().is_some() || url.fragment().is_some()
-                || !matches!(url.host_str(), Some("mp.weixin.qq.com" | "api.kuaipaper.com" | "api.claw.speedai.com"))
-                || qr.expires_at <= now || qr.expires_at > now.saturating_add(900_000) {
-                return Err(super::error("登录二维码来源或有效期无效"));
-            }
+            validate_qr(qr, options)?;
         }
         if interaction.captcha.is_some() && !interaction.fields.iter().all(|field| field.key != "captcha") {
             return Err(super::error("登录输入字段不能与验证码结果重名"));
@@ -168,9 +193,74 @@ impl Interactions {
                     return Err(super::error("请完成当前步骤的人机验证"));
                 }
             }
+            Some(Captcha::Aliyun(_)) => {
+                if !crate::server::core::login::sms::check_aliyun_response(&params["captcha"]) {
+                    return Err(super::error("请完成当前步骤的阿里云人机验证"));
+                }
+            }
             None if params.get("captcha").is_some_and(|value| !value.is_null()) => return Err(super::error("当前步骤不接受验证码结果")),
             None => {}
         }
         Ok(())
     }
+}
+
+const MAX_QR_IMAGE_BYTES: usize = 128 * 1024;
+const MAX_QR_TEXT_BYTES: usize = 450;
+
+fn validate_qr(qr: &Qr, options: &super::manifest::Options) -> Result<(), proto::WireError> {
+    let now = crate::server::logging::now_ms();
+    if qr.expires_at <= now || qr.expires_at > now.saturating_add(900_000) {
+        return Err(super::error("登录二维码有效期无效"));
+    }
+    let sources = usize::from(qr.url.is_some())
+        + usize::from(qr.text.is_some())
+        + usize::from(qr.image_data_url.is_some());
+    if sources != 1 {
+        return Err(super::error("登录二维码必须且只能指定 url、text 或 imageDataUrl 中的一项"));
+    }
+    if let Some(text) = &qr.text {
+        if text.trim().is_empty() || text.len() > MAX_QR_TEXT_BYTES || text.chars().any(char::is_control) {
+            return Err(super::error("登录二维码扫码文本无效或超过 450 字节上限"));
+        }
+        return Ok(());
+    }
+    if let Some(data_url) = &qr.image_data_url {
+        let Some((header, encoded)) = data_url.split_once(',') else {
+            return Err(super::error("登录二维码图片格式无效"));
+        };
+        let expected_magic: &[u8] = match header {
+            "data:image/png;base64" => b"\x89PNG\r\n\x1a\n",
+            "data:image/jpeg;base64" => b"\xff\xd8\xff",
+            "data:image/webp;base64" => b"RIFF",
+            _ => return Err(super::error("登录二维码内联图片仅支持 PNG、JPEG 或 WebP")),
+        };
+        if encoded.is_empty() || encoded.len() > MAX_QR_IMAGE_BYTES.div_ceil(3) * 4 {
+            return Err(super::error("登录二维码内联图片超过 128 KiB 上限"));
+        }
+        let decoded = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+            .map_err(|_| super::error("登录二维码内联图片编码无效"))?;
+        let magic_ok = decoded.len() <= MAX_QR_IMAGE_BYTES
+            && decoded.starts_with(expected_magic)
+            && (header != "data:image/webp;base64" || decoded.get(8..12) == Some(b"WEBP"));
+        if !magic_ok {
+            return Err(super::error("登录二维码内联图片内容与声明类型不符"));
+        }
+        return Ok(());
+    }
+    let raw_url = qr.url.as_deref().unwrap_or("");
+    let url = url::Url::parse(raw_url).map_err(|_| super::error("登录二维码地址无效"))?;
+    let origin = url.origin().ascii_serialization();
+    let allowed_origin = options.manifest.origins.contains(&origin)
+        || url.host_str() == Some("mp.weixin.qq.com");
+    if raw_url.len() > 8192
+        || url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || !allowed_origin
+    {
+        return Err(super::error("登录二维码图片地址必须为已授权 HTTPS 来源或微信官方二维码域"));
+    }
+    Ok(())
 }

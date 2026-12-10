@@ -126,6 +126,7 @@ export function TaskPluginEditorDialog({
         ...res.plugin,
         source: prev.source,
         notifyAllowed: prev.notifyAllowed,
+        captchaAllowed: prev.captchaAllowed ?? true,
       }))
       setPreviewValues(defaultValuesForPlugin(res.plugin))
       setCodeNotice({
@@ -256,7 +257,12 @@ export function TaskPluginEditorDialog({
         const res = await request<{ plugin: TaskPlugin }>('POST', '/api/task-plugins/parse', {
           rawScript: codeText,
         })
-        target = { ...res.plugin, source: draft.source, notifyAllowed: draft.notifyAllowed }
+        target = {
+          ...res.plugin,
+          source: draft.source,
+          notifyAllowed: draft.notifyAllowed,
+          captchaAllowed: draft.captchaAllowed ?? true,
+        }
       }
       const res = isNew
         ? await request<{ plugin: TaskPlugin }>('POST', '/api/task-plugins', target)
@@ -602,6 +608,18 @@ export function TaskPluginEditorDialog({
                       </p>
                     </div>
                     <Switch checked={draft.declaresNotify} onCheckedChange={v => syncVisualToCode({ ...draft, declaresNotify: v, notifyAllowed: v })} />
+                  </div>
+                  <div className='flex items-center justify-between gap-3 rounded-md border border-hairline bg-surface-2 p-3'>
+                    <div>
+                      <Label className='text-[13px]'>{t('声明人机验证权限')}</Label>
+                      <p className='m-0 mt-0.5 text-[11.5px] text-muted-foreground'>
+                        {t('声明后可在脚本中调用阿里云、极验或极验 4 代人机验证弹窗；用户可随时关闭。')}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={Boolean(draft.declaresCaptcha)}
+                      onCheckedChange={v => syncVisualToCode({ ...draft, declaresCaptcha: v, captchaAllowed: v })}
+                    />
                   </div>
                 </div>
               ) : (

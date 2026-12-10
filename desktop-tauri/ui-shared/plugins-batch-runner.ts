@@ -50,7 +50,7 @@ export async function waitScriptOperation(initial: ScriptOperation, request: Plu
     if (performance.now() >= deadline) throw new PluginOperationUnconfirmed(defaultMessage(t))
     await pause()
     let payload: PluginsPayload
-    try { payload = await request('GET', '/api/plugins') }
+    try { payload = await request('GET', '/api/plugins?scope=installed&icons=url') }
     catch { throw new PluginOperationUnconfirmed(defaultMessage(t)) }
     const next = payload.scripts?.operation
     // 旧网关没有任务编号，至少保留开始时刻或来源与动作的一致性。
@@ -237,7 +237,7 @@ export function usePluginBatch({ request, refresh, synchronize, t, disabled, tar
           }
           if (action === 'install' && item.required) {
             let state: PluginsPayload
-            try { state = await req('GET', '/api/plugins') }
+            try { state = await req('GET', '/api/plugins?scope=installed&icons=url') }
             catch { throw new PluginOperationUnconfirmed(defaultMessage(translate)) }
             const installed = item.kind === 'pack'
               ? state.packs.find(pack => pack.id === item.id)

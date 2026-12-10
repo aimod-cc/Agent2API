@@ -65,7 +65,7 @@ export function usageSummary(value: unknown, t: Translate) {
     wallets: page(rows(usage.wallets).map(wallet => fields(wallet, [
       'type', 'displayName', 'balance', 'balanceView', 'unit', 'total', 'used', 'remaining',
     ])), 0, 10, rows(usage.wallets).length, 2000),
-    windows: page(rows(usage.windows).map(window => fields(window, ['key', 'label', 'remainingPercent', 'resetsAt'])), 0, 10, rows(usage.windows).length, 2000),
+    windows: page(rows(usage.windows).map(window => fields(window, ['key', 'label', 'remaining', 'unit', 'remainingPercent', 'resetsAt'])), 0, 10, rows(usage.windows).length, 2000),
   }
 }
 
@@ -152,7 +152,7 @@ export function accountReadTools(api: AssistantReadApi, t: Translate): Assistant
             currentAccount: snapshot.currentAccountId === id,
             connections: number(counts[id]) ?? 0,
             proxy: proxySummary(account.proxy, t),
-            usageQuery: fields(account.usageQuery, ['enabled', 'interval', 'retries']),
+            usageQuery: fields(account.usageQuery, ['enabled', 'interval', 'retries', 'timeoutSeconds', 'scheduleMode']),
             lowBalance: fields(account.lowBalance, ['mode', 'threshold']),
           }
           payload.balance = usageRow ? {

@@ -32,6 +32,8 @@ pub mod anthropic_thinking;
 pub mod antigravity_signature_cache;
 pub mod antigravity_stream;
 pub mod chatglm_stream;
+pub mod decisions;
+mod decisions_response;
 pub mod ai_sdk_ndjson;
 pub mod freeform;
 pub mod gemini;

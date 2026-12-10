@@ -35,7 +35,15 @@ pub async fn verification(State(state): State<ServerState>, body: Bytes) -> Resp
             .find(|provider| bridge::legacy_native(provider)) else { return unsupported(); };
         provider.to_string()
     } else if !supplied_provider.is_empty() {
-        if zcode::region::Region::from_provider_id(&supplied_provider).is_none() { return management_error(400, "领取验证提供商无效"); }
+        let allowed = zcode::region::Region::from_provider_id(&supplied_provider).is_some()
+            || plugin_host::wasm::has_capability(&supplied_provider, bridge::CLAIM_CAPABILITY);
+        if !allowed {
+            return if complete {
+                management_error(400, "领取验证提供商无效")
+            } else {
+                unsupported()
+            };
+        }
         supplied_provider
     } else {
         // 只有确实属于旧原生的完整旧回传允许省略 provider；WASM 后续仍强制检查。

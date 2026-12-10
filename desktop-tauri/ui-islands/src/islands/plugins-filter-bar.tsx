@@ -24,12 +24,14 @@ export const PluginOverviewFilterBar = React.memo(function PluginOverviewFilterB
   providerCount,
   scheduledCount,
   collectorCount,
+  collectorLabel,
   onChange,
 }: {
   value: OverviewTypeFilter
   providerCount: number
   scheduledCount: number
   collectorCount: number
+  collectorLabel?: string
   onChange: (next: OverviewTypeFilter) => void
 }) {
   const total = providerCount + scheduledCount + collectorCount
@@ -44,7 +46,7 @@ export const PluginOverviewFilterBar = React.memo(function PluginOverviewFilterB
           { value: 'all', label: t('全部类型'), count: total },
           { value: 'providers', label: t('提供商'), count: providerCount },
           { value: 'scheduled', label: t('定时任务'), count: scheduledCount },
-          { value: 'local-collectors', label: t('本机采集'), count: collectorCount },
+          { value: 'local-collectors', label: collectorLabel || t('本机采集'), count: collectorCount },
         ]}
       />
     </div>

@@ -1,6 +1,6 @@
 [package]
 name = "workbuddy-proxy-desktop"
-version = "3.6.2-beta.3"
+version = "3.6.6"
 description = "Agent2API 桌面端 — AI 路由网关与 Agent 客户端接管"
 authors = ["Agent2API"]
 edition = "2021"
@@ -9,6 +9,8 @@ edition = "2021"
 # 会让「照着 rust-version 装旧工具链」的构建直接失败。
 rust-version = "1.90"
 license = "AGPL-3.0-only"
+# workspace 拆出 server/ 后有两个 bin，显式指定桌面端为默认入口，避免 `tauri dev` / 裸 `cargo run` 报歧义。
+default-run = "workbuddy-proxy-desktop"
 repository = "https://github.com/aimod-cc/Agent2API"
 homepage = "https://github.com/aimod-cc/Agent2API"
 
@@ -68,7 +70,9 @@ axum = "0.8"
 # 打包与交叉编译都没有额外平台负担。
 # socks：账号出网代理支持 socks5（切片 3）—— 没有它 `http://` 之外的代理
 # URI 会被 reqwest 拒绝（unknown proxy scheme），自定义 socks5 出口直接不可用。
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls", "socks"] }
+# gzip：远端连接云服务器时启用自动压缩/解压，避免 JSON 响应按原体积传输占满带宽。
+# http2：远端连接支持 HTTP/2 的 HTTPS 网关时复用单条 TLS 连接多路并发，减少启动阶段多连接冷握手开销；不支持时 ALPN 自动回落 HTTP/1.1。
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls", "socks", "gzip", "http2"] }
 # 远端备份在所选目录内暂存，传输完整后才覆盖目标文件。
 tempfile = "3"
 # 请求体去重键（后续切片：转发链路）
@@ -204,6 +208,11 @@ windows-sys = { version = "0.59", features = [
 # 版本锁 0.61：tauri 2.11 已经在用 windows 0.61.3（见 Cargo.lock），
 # 这里只是**给同一个 crate 追加特性**（特性合并），不再引入第二个 windows。
 windows = { version = "0.61", features = ["Win32_Security_Cryptography"] }
+# Windows WebView2 原生事件监听（ProcessFailed / NewBrowserVersionAvailable /
+# BrowserProcessExited）：两者已由 tauri 2.12 / wry 0.57 引入 Cargo.lock，
+# 这里仅提升为直接依赖以便通过 `window.with_webview` 挂载故障检测与自动恢复。
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [features]
 default = ["custom-protocol"]

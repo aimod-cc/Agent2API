@@ -300,6 +300,12 @@ pub struct RequestEntry {
     /// `upstream_burst` / `hidden_reasoning` / `no_data`，空串 = v44 前历史记录）。
     #[serde(rename = "decodeStatus", default)]
     pub decode_status: String,
+    /// 下游请求头里的 x-request-id / cf-ray（含来源头名）。
+    #[serde(rename = "downstreamRequestId", default)]
+    pub downstream_request_id: String,
+    /// 上游响应头里的 x-request-id / cf-ray；展示时优先于下游。
+    #[serde(rename = "upstreamRequestId", default)]
+    pub upstream_request_id: String,
 }
 
 pub(crate) const ORIGIN_GATEWAY: &str = "gateway";
@@ -561,6 +567,10 @@ pub struct NewRequestEntry {
     pub decode_ms: Option<i64>,
     /// 测速判定状态或不可测原因。
     pub decode_status: String,
+    /// 下游请求头里的 x-request-id / cf-ray（含来源头名）。
+    pub downstream_request_id: String,
+    /// 上游响应头里的 x-request-id / cf-ray（含来源头名）。
+    pub upstream_request_id: String,
 }
 
 /// 把模型名截到 `MAX_MODEL_CHARS` 个字符以内（没超限零拷贝借用）。
@@ -628,6 +638,8 @@ impl NewRequestEntry {
             decode_tokens: None,
             decode_ms: None,
             decode_status: String::new(),
+            downstream_request_id: String::new(),
+            upstream_request_id: String::new(),
         }
     }
 
@@ -643,6 +655,8 @@ impl NewRequestEntry {
         // 错误帧只能靠 `error` 表达。空串摘要按没有错误算（下面 filter 同口径）。
         let failed = !(200..300).contains(&self.status)
             || self.error.as_deref().is_some_and(|text| !text.is_empty());
+        // 路由快照保留口径：非 2xx 失败留全量供排障；2xx（含已吐响应头后的断流）落精简摘要，减少写放大。
+        let route_failed = !(200..300).contains(&self.status);
         // 辅助识图即使被截断或拒答也可能已计费，只保留其实际报告的读数。
         let measured_vision = self.route.pointer("/visionCompatibility/mode").and_then(Value::as_str) == Some("assist_call");
         let discard_usage = failed && !measured_vision;
@@ -718,8 +732,11 @@ impl NewRequestEntry {
             // 两个等级列同一口径：trim 后透传，空串 = 没有等级
             client_reasoning: self.client_reasoning.trim().to_string(),
             upstream_reasoning: self.upstream_reasoning.trim().to_string(),
-            // 决策快照透传（Null 或对象，原样入库 —— 形状由采集侧保证）
-            route: self.route,
+            // 请求 id 同一口径：规整控制字符并限长，空串 = 旧行或没采到
+            downstream_request_id: crate::server::core::upstream::usage::clamp_request_id(&self.downstream_request_id),
+            upstream_request_id: crate::server::core::upstream::usage::clamp_request_id(&self.upstream_request_id),
+            // 决策快照：非 2xx 保留全量，2xx 落精简摘要（保留全部会话、并发、改写与路由组摘要字段）
+            route: stored_route(self.route, route_failed),
             // ── 两个明细字段的归一（本次改造）───────────────────────
             // 都做「清掉空项 + 夹到合理形状」，让读侧（SQL false 编码、前端渲染）
             // 拿到的永远是可直接消费的表：
@@ -837,6 +854,68 @@ impl NewRequestEntry {
     }
 }
 
+/// 2xx 摘要里保留的 `ordered` / `blocked` 条数。
+const ROUTE_SUMMARY_ENTRIES: usize = 3;
+
+/// 落库前的 `route` 瘦身：非 2xx 保留全量，2xx（含已响应后的断流）只保留精简摘要。
+///
+/// 刻意保留读侧 SQL、路由流画布、路由回放、辅助识图计费和并发展示所需的全部字段，
+/// 仅截短大候选数组（`ordered` / `blocked`）并省去 `configSnapshot.members` 冗长成员明细。
+fn stored_route(route: Value, keep_full: bool) -> Value {
+    if keep_full || !route.is_object() {
+        return route;
+    }
+    let Some(object) = route.as_object() else {
+        return route;
+    };
+    let mut kept = serde_json::Map::new();
+    for key in [
+        "scope", "strategy", "sticky", "priority", "stickyHit", "picked", "pickedCandidate",
+        "sessionId", "stickyId", "sessionSource",
+        "orderedTotal", "blockedTotal", "queuedTotal", "blockedByReason",
+        "visionCompatibility", "compactRoute", "titleRoute", "errorPolicyConfig", "parallel",
+    ] {
+        if let Some(value) = object.get(key) {
+            kept.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(snapshot) = object.get("configSnapshot").and_then(Value::as_object) {
+        let mut compact_snapshot = serde_json::Map::new();
+        for key in [
+            "groupId", "groupName", "capturedAt", "scope", "strategy", "sticky",
+            "priority", "providerScope", "accountCount", "providerCount",
+        ] {
+            if let Some(value) = snapshot.get(key) {
+                compact_snapshot.insert(key.to_string(), value.clone());
+            }
+        }
+        if !compact_snapshot.is_empty() {
+            kept.insert("configSnapshot".into(), Value::Object(compact_snapshot));
+        }
+    }
+    if let Some(list) = object.get("ordered").and_then(Value::as_array) {
+        let picked = object.get("picked").and_then(Value::as_str).unwrap_or("");
+        let mut summary: Vec<Value> = list.iter().take(ROUTE_SUMMARY_ENTRIES).cloned().collect();
+        if !picked.is_empty() && !summary.iter().any(|item| item.get("id").and_then(Value::as_str) == Some(picked)) {
+            if let Some(found) = list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(picked)) {
+                if summary.len() >= ROUTE_SUMMARY_ENTRIES {
+                    summary.pop();
+                }
+                summary.push(found.clone());
+            }
+        }
+        kept.insert("ordered".into(), Value::Array(summary));
+    }
+    if let Some(list) = object.get("blocked").and_then(Value::as_array) {
+        kept.insert(
+            "blocked".into(),
+            Value::Array(list.iter().take(ROUTE_SUMMARY_ENTRIES).cloned().collect()),
+        );
+    }
+    kept.insert("compact".into(), Value::Bool(true));
+    Value::Object(kept)
+}
+
 fn normalize_decode_status(raw: &str, has_metrics: bool) -> String {
     let trimmed = raw.trim();
     if has_metrics {
@@ -893,6 +972,10 @@ pub struct RunningProgress {
     pub upstream_reasoning: String,
     /// 实际发给上游的协议（空串 = 尚未确定）
     pub upstream_protocol: String,
+    /// 下游请求头采集到的 Request ID（空串 = 没采到）
+    pub downstream_request_id: String,
+    /// 上游响应头采集到的 Request ID（覆盖式，空串 = 还没拿到或本次响应无追踪头）
+    pub upstream_request_id: String,
     /// 到此刻为止**已经发出去**的账号数（口径同 `TelemetrySnapshot::attempts`，
     /// 恒 ≥1；前端「重试」列的标签与悬停面板的「共 N 次尝试」读它）
     pub attempts: i64,
@@ -1288,4 +1371,59 @@ pub(super) struct RequestListRow {
     pub decode_tokens: Option<i64>,
     pub decode_ms: Option<i64>,
     pub decode_status: String,
+    pub downstream_request_id: String,
+    pub upstream_request_id: String,
+}
+
+#[cfg(test)]
+mod route_summary_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stored_route_compacts_2xx_while_preserving_replay_and_flow_fields() {
+        let route = json!({
+            "strategy": "order",
+            "sticky": "session",
+            "priority": "sticky_first",
+            "stickyHit": true,
+            "sessionId": "sess-1",
+            "stickyId": "sess-1",
+            "sessionSource": "header",
+            "picked": "a4",
+            "ordered": [
+                {"id": "a1"}, {"id": "a2"}, {"id": "a3"}, {"id": "a4"}, {"id": "a5"}
+            ],
+            "blocked": [
+                {"id": "b1"}, {"id": "b2"}, {"id": "b3"}, {"id": "b4"}
+            ],
+            "orderedTotal": 5,
+            "blockedTotal": 4,
+            "queuedTotal": 1,
+            "blockedByReason": {"cooldown": 4},
+            "parallel": {"enabled": true, "concurrency": 2},
+            "visionCompatibility": {"mode": "assist_call"},
+            "configSnapshot": {
+                "groupId": "grp-1",
+                "groupName": "Pro",
+                "members": [{"id": "m1"}, {"id": "m2"}]
+            }
+        });
+        let compact = stored_route(route.clone(), false);
+        assert_eq!(compact["compact"], true);
+        assert_eq!(compact["sessionId"], "sess-1");
+        assert_eq!(compact["stickyId"], "sess-1");
+        assert_eq!(compact["priority"], "sticky_first");
+        assert_eq!(compact["parallel"]["concurrency"], 2);
+        assert_eq!(compact["visionCompatibility"]["mode"], "assist_call");
+        assert_eq!(compact["configSnapshot"]["groupId"], "grp-1");
+        assert!(compact["configSnapshot"].get("members").is_none());
+        let ordered = compact["ordered"].as_array().expect("ordered array");
+        assert_eq!(ordered.len(), 3);
+        assert!(ordered.iter().any(|item| item["id"] == "a4"), "最终选中的候选必须保留在摘要内");
+        assert_eq!(compact["blocked"].as_array().expect("blocked array").len(), 3);
+
+        let full = stored_route(route.clone(), true);
+        assert_eq!(full, route, "非 2xx 失败必须保留完整路由快照");
+    }
 }

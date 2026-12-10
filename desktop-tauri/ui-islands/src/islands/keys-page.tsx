@@ -117,29 +117,84 @@ function providersOf(payload: KeysPayload | null): ProviderOption[] {
   return Array.isArray(payload?.providers) ? payload.providers : []
 }
 
+function accountsOf(payload: KeysPayload | null) {
+  return Array.isArray(payload?.accounts) ? payload.accounts : []
+}
+
+function routingGroupsOf(payload: KeysPayload | null) {
+  return Array.isArray(payload?.routingGroups) ? payload.routingGroups : []
+}
+
 function modelsByProviderOf(payload: KeysPayload | null): Record<string, string[]> {
   const map = payload?.modelsByProvider
   return map && typeof map === 'object' ? map : {}
 }
 
-function scopeText(k: KeyEntry): string {
+function accountDisplayLabel(id: string, accounts: ReturnType<typeof accountsOf>): string {
+  const hit = accounts.find(item => item.id === id)
+  if (!hit) return id
+  const prov = t(String(hit.providerLabel ?? hit.provider ?? ''))
+  const name = String(hit.name ?? '').trim() || id
+  return `${prov} · ${name}`
+}
+
+function groupDisplayLabel(id: string, groups: ReturnType<typeof routingGroupsOf>): string {
+  const hit = groups.find(item => item.id === id)
+  return hit ? `${hit.name} (${hit.model})` : id
+}
+
+function scopeText(
+  k: KeyEntry,
+  accounts: ReturnType<typeof accountsOf>,
+  groups: ReturnType<typeof routingGroupsOf>,
+): string {
   const providers = Array.isArray(k.allowedProviders) ? k.allowedProviders : []
+  const pickedAccounts = Array.isArray(k.allowedAccounts) ? k.allowedAccounts : []
+  const pickedGroups = Array.isArray(k.allowedRoutingGroups) ? k.allowedRoutingGroups : []
   const models = Array.isArray(k.allowedModels) ? k.allowedModels : []
-  if (!providers.length && !models.length) return t('全部提供商与模型')
+  if (!providers.length && !pickedAccounts.length && !pickedGroups.length && !models.length) {
+    return t('全部提供商与模型')
+  }
   const parts: string[] = []
+  if (pickedGroups.length) {
+    parts.push(
+      pickedGroups.length === 1
+        ? t('路由组：{name}', { name: groupDisplayLabel(pickedGroups[0], groups) })
+        : t('{n} 个路由组', { n: pickedGroups.length }),
+    )
+  }
   if (providers.length) parts.push(providers.map(providerLabel).join(t('、')))
+  if (pickedAccounts.length) {
+    parts.push(
+      pickedAccounts.length === 1
+        ? accountDisplayLabel(pickedAccounts[0], accounts)
+        : t('{n} 个账号', { n: pickedAccounts.length }),
+    )
+  }
   if (models.length) parts.push(t('{n} 个模型', { n: models.length }))
   return parts.join(' · ')
 }
 
-function scopeTitle(k: KeyEntry): string {
+function scopeTitle(
+  k: KeyEntry,
+  accounts: ReturnType<typeof accountsOf>,
+  groups: ReturnType<typeof routingGroupsOf>,
+): string {
   const providers = Array.isArray(k.allowedProviders) ? k.allowedProviders : []
+  const pickedAccounts = Array.isArray(k.allowedAccounts) ? k.allowedAccounts : []
+  const pickedGroups = Array.isArray(k.allowedRoutingGroups) ? k.allowedRoutingGroups : []
   const models = Array.isArray(k.allowedModels) ? k.allowedModels : []
-  if (!providers.length && !models.length) {
+  if (!providers.length && !pickedAccounts.length && !pickedGroups.length && !models.length) {
     return t('不限制访问范围：可用全部提供商与全部对外模型')
   }
   const lines: string[] = []
+  if (pickedGroups.length) {
+    lines.push(t('绑定路由组：{names}', { names: pickedGroups.map(id => groupDisplayLabel(id, groups)).join(t('、')) }))
+  }
   if (providers.length) lines.push(t('可用提供商：{names}', { names: providers.map(providerLabel).join(t('、')) }))
+  if (pickedAccounts.length) {
+    lines.push(t('指定账号：{names}', { names: pickedAccounts.map(id => accountDisplayLabel(id, accounts)).join(t('、')) }))
+  }
   if (models.length) lines.push(t('可用模型：{names}', { names: models.join(t('、')) }))
   return lines.join('\n')
 }
@@ -278,6 +333,8 @@ function KeysPage() {
   }, [data])
 
   const keys = keysOf(data)
+  const accountsList = accountsOf(data)
+  const routingGroupsList = routingGroupsOf(data)
   const enabledCount = data?.usableKeyCount ?? keys.filter(item => item.enabled !== false).length
   const activeCount = keys.filter(item => item.enabled !== false).length
   const disabledCount = keys.length - activeCount
@@ -296,14 +353,16 @@ function KeysPage() {
       if (filter === 'limited' && !isKeyRestricted(item)) return false
       if (!q) return true
       const providers = Array.isArray(item.allowedProviders) ? item.allowedProviders.map(providerLabel) : []
+      const accts = Array.isArray(item.allowedAccounts) ? item.allowedAccounts.map(id => accountDisplayLabel(id, accountsList)) : []
+      const groups = Array.isArray(item.allowedRoutingGroups) ? item.allowedRoutingGroups.map(id => groupDisplayLabel(id, routingGroupsList)) : []
       const models = Array.isArray(item.allowedModels) ? item.allowedModels : []
-      const hay = [item.name, item.key, item.masked, ...providers, ...models]
+      const hay = [item.name, item.key, item.masked, ...providers, ...accts, ...groups, ...models]
         .filter(Boolean)
         .join(' ')
         .toLowerCase()
       return hay.includes(q)
     })
-  }, [keys, filter, query])
+  }, [keys, accountsList, routingGroupsList, filter, query])
 
   const paging = useClientPaging(filtered.length, 'keys')
   const list = paging.paged ? paging.slice(filtered) : filtered
@@ -317,7 +376,10 @@ function KeysPage() {
     const enabled = k.enabled !== false
     switch (columnKey) {
       case 'name': {
-        const hasScope = (k.allowedProviders?.length ?? 0) > 0 || (k.allowedModels?.length ?? 0) > 0
+        const hasScope = (k.allowedProviders?.length ?? 0) > 0
+          || (k.allowedAccounts?.length ?? 0) > 0
+          || (k.allowedRoutingGroups?.length ?? 0) > 0
+          || (k.allowedModels?.length ?? 0) > 0
         return (
           <div className='keys-name-cell'>
             <div className='keys-name-row'>
@@ -330,9 +392,9 @@ function KeysPage() {
                 </Badge>
               ) : null}
             </div>
-            <div className={`keys-scope-line ${hasScope ? 'is-limited' : ''}`} title={scopeTitle(k)}>
+            <div className={`keys-scope-line ${hasScope ? 'is-limited' : ''}`} title={scopeTitle(k, accountsList, routingGroupsList)}>
               {hasScope ? <span className='keys-scope-dot' /> : null}
-              <span className='truncate'>{scopeText(k)}</span>
+              <span className='truncate'>{scopeText(k, accountsList, routingGroupsList)}</span>
             </div>
           </div>
         )
@@ -589,6 +651,8 @@ function KeysPage() {
           <KeyModal
             target={modal.key}
             providers={providersOf(data)}
+            accounts={accountsList}
+            routingGroups={routingGroupsList}
             modelsByProvider={modelsByProviderOf(data)}
             onClose={() => setModal(null)}
             onSaved={(next, revealId) => {

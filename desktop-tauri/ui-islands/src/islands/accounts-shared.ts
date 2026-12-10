@@ -113,6 +113,8 @@ export type BatchAccountsPayload = {
   ids: string[]
   proxy?: unknown
   maxConcurrent?: number
+  maxRpm?: number
+  rpmWaitSeconds?: number
   usageQuery?: UsageQuerySettings
   limiterGroups?: LimiterGroup[]
   limiters?: LimiterRule[]
@@ -133,8 +135,11 @@ export type AccountUpdateResult = {
   list?: AccountsSnapshot
 }
 
-/** 与后端 MAX_CONCURRENT_LIMIT 一致。 */
+/** 与后端 MAX_CONCURRENT_LIMIT / MAX_RPM_LIMIT / MAX_RPM_WAIT_SECONDS 一致。 */
 export const ACCOUNT_CONCURRENCY_MAX = 999
+export const ACCOUNT_RPM_MAX = 100_000
+export const ACCOUNT_RPM_WAIT_DEFAULT = 60
+export const ACCOUNT_RPM_WAIT_MAX = 300
 
 /**
  * 一个 Token 规则窗口在**当前窗口**的消耗读数（用量快照 `tokenUsage` 的行，
@@ -238,6 +243,8 @@ export type AccountRecord = {
    */
   balanceQuery?: BalanceQueryPublic
   maxConcurrent?: number
+  maxRpm?: number
+  rpmWaitSeconds?: number
   allowRouteSkip?: boolean
   checkinAt?: number
   /**
@@ -268,6 +275,10 @@ export type AccountRecord = {
   rateLimits?: Record<string, RateLimitInfo>
   routingCooldowns?: Record<string, RateLimitInfo>
   providerCooldown?: RateLimitInfo
+  /** 运行期熔断到期时刻（毫秒，与限流/冷却分开，仅由账号列表和详情接口注入）。 */
+  breakerUntil?: number
+  /** 触发本次熔断时的连续失败次数。 */
+  breakerFailures?: number
   upstreamCooldownUntil?: number | null
   upstreamBlockedReason?: string
   [key: string]: unknown
@@ -283,7 +294,10 @@ export type AccountsSnapshot = {
   summary?: AccountListSummary
   accountFeatures?: Record<string, unknown>
   providerIcons?: Record<string, string>
+  providerIconsRev?: string
+  providerIconsUnchanged?: boolean
   desktopLaunch?: unknown
+  desktopLaunchHost?: unknown
   providers?: Array<{ id?: string; label?: string; count?: number }>
   sorting?: AccountSorting
   /** 插件未就绪而隐藏的账号，只含数量与提供商元数据，不含账号记录。 */
@@ -351,9 +365,12 @@ export type AccountsBridge = {
    * 同一模式）；`getRoutingQueue` 的 model 缺省 = 不限模型的全局队列。
    */
   /** 全量会话态（/api/session，app.js 的首屏数据源）；路由面板读 models / lastRequestModel */
-  getState?(): Promise<{
+  getState?(query?: { iconsRev?: string }): Promise<{
     models?: Array<{ id?: string; providerLabel?: string }>
     lastRequestModel?: string | null
+    providerIcons?: Record<string, string>
+    providerIconsRev?: string
+    providerIconsUnchanged?: boolean
   } | null | undefined>
   getRoutingConfig(): Promise<Record<string, unknown> | null | undefined>
   setRoutingConfig(patch: Record<string, unknown>): Promise<Record<string, unknown> | null | undefined>
@@ -364,20 +381,34 @@ export type AccountsBridge = {
    * `skipped` 是能力不适用的账号，与真正保存失败的 `failed` 分开。
    */
   batchAccounts(payload: BatchAccountsPayload): Promise<BatchAccountsResult | null | undefined>
+  getWarmupConfig?(): Promise<import('../../../ui-shared/maintenance-types').WarmupConfigPayload>
+  runManualWarmup?(payload: {
+    accountIds: string[]
+    targets?: Record<string, Record<string, string>>
+    groupIds?: string[]
+    onlyFullWindow: boolean
+    windowTarget: import('../../../ui-shared/maintenance-types').WarmupWindowTarget
+    prompt: string
+  }): Promise<import('../../../ui-shared/maintenance-types').MaintenanceDetail>
+  getMaintenanceRecord?(id: string): Promise<import('../../../ui-shared/maintenance-types').MaintenanceDetail>
   getAllBalances(id?: string): Promise<{ results?: Array<Record<string, unknown>> } | null | undefined>
   startBalanceQuery(target?: string | string[], replace?: boolean): Promise<UsageQueryStart>
   cancelBalanceQuery(id: string, requestId: string): Promise<{ cancelled: boolean }>
+  getUsageSchedule?(): Promise<unknown>
+  saveUsageSchedule?(patch: Record<string, unknown>): Promise<unknown>
   /**
    * 用量快照（后端 `usage_query::snapshot`）：余额结论之外还带 Token 限制器的
    * 周期读数 —— `tokenAt` 是这批读数的计算时刻（与余额的 `at` 各走各的，前端
    * 按它判断要不要应用），`tokenUsage` 按账号给启用中的每个 Token 周期一条
    * `{period, windowStart, used}`（没配规则的账号不出现）。
    */
-  getBalancesSnapshot(ids?: string[]): Promise<LimiterSnapshot & {
+  getBalancesSnapshot(ids?: string[], options?: { resultsRev?: string }): Promise<LimiterSnapshot & {
     partial?: boolean
     at?: number
     queries?: UsageQueryTask[]
     results?: Array<Record<string, unknown>>
+    resultsRev?: string
+    resultsUnchanged?: boolean
     tokenAt?: number
     tokenUsage?: Record<string, unknown>
     dailyBurn?: Record<string, unknown>
@@ -475,6 +506,7 @@ export type SharedWindow = {
       /** 插件申报的账号行渲染参数（`/api/session` 的 `accountFeatures`，键为 provider id） */
       accountFeatures?: Record<string, unknown>
       desktopLaunch?: unknown
+  desktopLaunchHost?: unknown
     } | null | undefined
     /** 顶栏状态区重画：余额结论会翻转「已限流」计数，应用完读数后调它跟上 */
     renderTopbarStatus?: () => void
@@ -513,9 +545,15 @@ export type SharedWindow = {
       id: string; name?: string; protocol?: string; baseUrl?: string
       /** 客户端形态伪装（'' / 'opencode'）：账号设置弹窗的「提供商」段读它做初值 */
       clientEmulation?: string
+      headers?: Record<string, string>
+      extraBody?: Record<string, unknown>
+      extraBodyMode?: 'default' | 'override' | string
     } | null | undefined>
     update?: (patch: {
       id: string; name: string; protocol: string; baseUrl: string; clientEmulation?: string
+      headers?: Record<string, string>
+      extraBody?: Record<string, unknown>
+      extraBodyMode?: 'default' | 'override'
     }) => Promise<unknown>
     remove?: (id: string) => Promise<boolean>
   }

@@ -68,6 +68,44 @@ pub fn for_detection(def: &ClientDef, detection: &paths::Detection) -> ResourceP
             mcp: Some((parent.join("mcp.json"), ConfigFormat::Jsonc, vec!["servers"])),
             note: "支持 VS Code Copilot 用户级 Skill（~/.copilot/skills 与 ~/.agents/skills）与用户级 mcp.json；自定义指令为多文件目录，暂不在此页修改。",
         },
+        "antigravity" => {
+            let gemini = home.join(".gemini");
+            let config_dir = gemini.join("config");
+            let legacy_dir = gemini.join("antigravity");
+            let ide_dir = gemini.join("antigravity-ide");
+            let config_mcp = config_dir.join("mcp_config.json");
+            let legacy_mcp = legacy_dir.join("mcp_config.json");
+            let ide_mcp = ide_dir.join("mcp_config.json");
+            let mcp_path = if !detection.override_path.is_empty()
+                && config.file_name().is_some_and(|name| name == "mcp_config.json")
+            {
+                config.clone()
+            } else if config_mcp.is_file() || config_dir.is_dir() {
+                config_mcp
+            } else if legacy_mcp.is_file() || legacy_dir.is_dir() {
+                legacy_mcp
+            } else if ide_mcp.is_file() || ide_dir.is_dir() {
+                ide_mcp
+            } else {
+                config_mcp
+            };
+            let prompt = if config_dir.join("GEMINI.md").is_file() {
+                config_dir.join("GEMINI.md")
+            } else {
+                gemini.join("GEMINI.md")
+            };
+            let skills = if !config_dir.is_dir() && legacy_dir.is_dir() {
+                vec![legacy_dir.join("skills"), config_dir.join("skills")]
+            } else {
+                vec![config_dir.join("skills"), legacy_dir.join("skills")]
+            };
+            ResourcePaths {
+                prompt: Some(prompt),
+                skills,
+                mcp: json_mcp(mcp_path, vec!["mcpServers"]),
+                note: "管理 Antigravity 用户级全局规则（GEMINI.md）、Skill 与 mcp_config.json 中的 MCP；桌面端与 CLI 共用配置，工作区 .agents/ 规则优先级更高。",
+            }
+        }
         _ => ResourcePaths { prompt: None, skills: Vec::new(), mcp: None,
             note: "这个客户端的用户级资源路径与写入格式尚未完成核实，暂不修改；模型配置仍可正常管理。" },
     }

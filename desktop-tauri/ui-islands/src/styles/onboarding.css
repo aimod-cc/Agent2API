@@ -1,0 +1,163 @@
+@layer components {
+  .ob-wizard-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: grid;
+    grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  body.has-titlebar .ob-wizard-layer {
+    top: var(--titlebar-h);
+  }
+
+  @media (max-width: 767px) {
+    .ob-wizard-layer {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .ob-wizard-layer > .sidebar {
+      display: none;
+    }
+  }
+
+  .ob-choice-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    padding: 13px 14px;
+    border-radius: var(--r-lg, 10px);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    text-align: left;
+    transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  }
+
+  .ob-choice-card:hover:not(:disabled) {
+    border-color: var(--ui-control-border-hover);
+    background: var(--surface-2);
+  }
+
+  .ob-choice-card.is-selected {
+    border-color: var(--ui-primary);
+    background: color-mix(in srgb, var(--ui-primary-soft) 55%, var(--surface));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--ui-primary) 28%, transparent);
+  }
+
+  .ob-radio-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    border: 1.5px solid var(--ui-border-strong);
+    background: var(--ui-control-bg);
+    color: transparent;
+    flex-shrink: 0;
+    transition: all 0.15s ease;
+  }
+
+  .ob-radio-dot.is-checked {
+    border-color: var(--ui-primary);
+    background: var(--ui-primary);
+    color: var(--ui-primary-on);
+  }
+
+  .ob-step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 19px;
+    height: 19px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    border: 1px solid var(--sidebar-border);
+    background: var(--surface-2);
+    color: var(--sidebar-muted);
+    flex-shrink: 0;
+  }
+
+  .ob-step-num.is-active {
+    border-color: rgba(255, 255, 255, 0.35);
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+  }
+
+  .ob-step-num.is-done {
+    border-color: var(--ui-success-bd);
+    background: var(--ui-success-soft);
+    color: var(--ui-success);
+  }
+
+  .ob-tour-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 45;
+    pointer-events: auto;
+  }
+
+  body.has-titlebar .ob-tour-layer {
+    top: var(--titlebar-h);
+  }
+
+  .ob-tour-spotlight {
+    position: fixed;
+    border-radius: var(--r-md, 10px);
+    border: 1.5px solid var(--ui-primary);
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--ui-primary) 22%, transparent),
+      0 0 0 9999px rgba(0, 0, 0, 0.44);
+    pointer-events: none;
+    transition:
+      top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+      left 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+      width 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+      height 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .ob-tour-popover {
+    position: fixed;
+    z-index: 46;
+    padding: 15px 16px 13px;
+    border-radius: var(--r-lg, 12px);
+    border: 1px solid var(--ui-border-strong);
+    background: var(--ui-raised);
+    color: var(--ui-foreground);
+    box-shadow: var(--shadow-3);
+    transition:
+      top 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+      left 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .ob-tour-arrow {
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    background: var(--ui-raised);
+    transform: rotate(45deg);
+  }
+
+  .ob-tour-arrow.is-left {
+    left: -6px;
+    border-left: 1px solid var(--ui-border-strong);
+    border-bottom: 1px solid var(--ui-border-strong);
+  }
+
+  .ob-tour-arrow.is-bottom {
+    bottom: -6px;
+    border-right: 1px solid var(--ui-border-strong);
+    border-bottom: 1px solid var(--ui-border-strong);
+  }
+
+  .ob-tour-arrow.is-top {
+    top: -6px;
+    border-left: 1px solid var(--ui-border-strong);
+    border-top: 1px solid var(--ui-border-strong);
+  }
+}

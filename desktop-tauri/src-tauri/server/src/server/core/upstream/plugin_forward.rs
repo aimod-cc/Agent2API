@@ -63,6 +63,7 @@ pub(super) async fn forward(
         if !adapter.forwards_response() { return Err(error); }
         if decision.refreshes() {
             if refreshed || !adapter.supports_refresh() || account.is_empty() || !budget.can_wait(decision.retry_delay(0)) { return Err(error); }
+            let refresh_before = crate::server::core::blocking::in_place(|| store.credential_stamp(account));
             let refresh = adapter.refresh_access_token(store, account);
             let refreshed_result = if let Some(cancel) = telemetry.cancel_token() {
                 tokio::select! {
@@ -71,6 +72,21 @@ pub(super) async fn forward(
                     result = refresh => result,
                 }
             } else { refresh.await };
+            match &refreshed_result {
+                Ok(_) => crate::server::core::blocking::in_place(|| {
+                    crate::server::core::credential_maintenance::note_refresh_success(store, account);
+                }),
+                Err(refresh_error) => {
+                    crate::server::core::blocking::in_place(|| {
+                        crate::server::core::credential_maintenance::note_refresh_failure(
+                            store,
+                            account,
+                            refresh_before,
+                            refresh_error,
+                        );
+                    });
+                }
+            }
             if telemetry.replay_guard().blocked() || telemetry.response_started() { return Err(error); }
             let delay = decision.retry_delay(0);
             if refreshed_result.is_err() || !budget.take_retry(delay) { return Err(error); }

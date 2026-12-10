@@ -22,37 +22,46 @@ fn default_limit() -> i64 {
     30
 }
 
+fn project_task_proxy(item: &Value) -> Value {
+    let resolved = item.get("resolved").filter(|value| value.is_object());
+    json!({
+        "id": item["id"],
+        "name": item["name"],
+        "source": item["source"],
+        "enabled": item["enabled"],
+        "protocol": resolved.and_then(|value| value.get("protocol")).unwrap_or(&item["protocol"]),
+        "host": resolved.and_then(|value| value.get("host")).unwrap_or(&item["host"]),
+        "port": resolved.and_then(|value| value.get("port")).unwrap_or(&item["port"]),
+        "resolved": item["resolved"],
+        "resolveError": item["resolveError"],
+    })
+}
+
 pub async fn list() -> Response {
-    match store::list_jobs() {
-        Ok(mut jobs) => {
-            for job in &mut jobs {
-                if scheduler::is_job_running(&job.id) {
-                    job.last_status = Some("running".to_string());
-                }
+    match crate::server::core::blocking::run(|| {
+        let mut jobs = store::list_jobs()?;
+        for job in &mut jobs {
+            if scheduler::is_job_running(&job.id) {
+                job.last_status = Some("running".to_string());
             }
-            let proxies: Vec<Value> = proxy_pool::list()
-                .into_iter()
-                .filter(|item| {
-                    item.get("enabled").and_then(Value::as_bool).unwrap_or(true)
-                        && item.get("resolveError").is_none_or(Value::is_null)
-                })
-                .map(|item| {
-                    let resolved = item.get("resolved").filter(|value| value.is_object());
-                    json!({
-                        "id": item["id"],
-                        "name": item["name"],
-                        "protocol": resolved.and_then(|value| value.get("protocol")).unwrap_or(&item["protocol"]),
-                        "host": resolved.and_then(|value| value.get("host")).unwrap_or(&item["host"]),
-                        "port": resolved.and_then(|value| value.get("port")).unwrap_or(&item["port"]),
-                    })
-                })
-                .collect();
-            ok_json(json!({
-                "jobs": jobs,
-                "proxies": proxies,
-            }))
         }
-        Err(error) => management_error(500, error),
+        // 与 `/api/proxies/pool` 保持同一口径：先刷新 EasyClash 同步快照，再返回完整代理池
+        // （保留已禁用与解析失败条目，由前端置灰提示，避免列表缺项或已绑定代理退化成原始 id）。
+        let _ = proxy_pool::sync_clash(false);
+        let proxies: Vec<Value> = proxy_pool::list()
+            .iter()
+            .map(project_task_proxy)
+            .collect();
+        Ok::<Value, String>(json!({
+            "jobs": jobs,
+            "proxies": proxies,
+        }))
+    })
+    .await
+    {
+        Ok(Ok(data)) => ok_json(data),
+        Ok(Err(error)) => management_error(500, error),
+        Err(error) => management_error(error.status_code, error.message),
     }
 }
 
@@ -271,4 +280,53 @@ fn parse_job_input(id: Option<String>, payload: &Value) -> Result<store::JobUpse
         values,
         clear_secrets,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_task_proxy_preserves_pool_fields_for_enabled_and_disabled_items() {
+        let clash_item = json!({
+            "id": "px_1",
+            "name": "TW 台湾01",
+            "source": "clash",
+            "enabled": true,
+            "protocol": "",
+            "host": "",
+            "port": null,
+            "resolved": { "protocol": "http", "host": "127.0.0.1", "port": 18001, "label": "TW 台湾01" },
+            "resolveError": null,
+        });
+        let out = project_task_proxy(&clash_item);
+        assert_eq!(out["id"], "px_1");
+        assert_eq!(out["name"], "TW 台湾01");
+        assert_eq!(out["source"], "clash");
+        assert_eq!(out["enabled"], true);
+        assert_eq!(out["protocol"], "http");
+        assert_eq!(out["host"], "127.0.0.1");
+        assert_eq!(out["port"], 18001);
+        assert_eq!(out["resolved"]["port"], 18001);
+        assert!(out["resolveError"].is_null());
+
+        let disabled_item = json!({
+            "id": "px_2",
+            "name": "备用代理",
+            "source": "manual",
+            "enabled": false,
+            "protocol": "socks5",
+            "host": "10.0.0.2",
+            "port": 1080,
+            "resolved": null,
+            "resolveError": "未连上",
+        });
+        let out2 = project_task_proxy(&disabled_item);
+        assert_eq!(out2["source"], "manual");
+        assert_eq!(out2["enabled"], false);
+        assert_eq!(out2["protocol"], "socks5");
+        assert_eq!(out2["host"], "10.0.0.2");
+        assert_eq!(out2["port"], 1080);
+        assert_eq!(out2["resolveError"], "未连上");
+    }
 }

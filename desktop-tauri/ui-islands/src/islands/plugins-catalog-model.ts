@@ -15,6 +15,7 @@ const EMPTY_SCRIPTS: ScriptPackage[] = []
 
 export function usePluginsCatalogModel({
   payload,
+  storeLoaded = true,
   startupSnapshot,
   detailsStore,
   settingsPackId,
@@ -22,6 +23,7 @@ export function usePluginsCatalogModel({
   t,
 }: {
   payload: PluginsPayload | null
+  storeLoaded?: boolean
   startupSnapshot: PluginStartupSnapshot | null
   detailsStore: StorePlugin | null
   settingsPackId: string | null
@@ -73,8 +75,10 @@ export function usePluginsCatalogModel({
     && detailsItem.platforms.some(platform => platform.target === 'wasm32-unknown-unknown'))
 
   const unpublishedCount = React.useMemo(
-    () => store.filter(item => !installedIds.has(item.id) && !item.version).length,
-    [store, installedIds],
+    () => (!storeLoaded && payload?.scope === 'installed' && typeof payload.unpublishedStoreCount === 'number'
+      ? payload.unpublishedStoreCount
+      : store.filter(item => !installedIds.has(item.id) && !item.version).length),
+    [storeLoaded, payload?.scope, payload?.unpublishedStoreCount, store, installedIds],
   )
   const storePlugins = React.useMemo(
     () => store.filter(item => !installedIds.has(item.id) && Boolean(item.version)),
@@ -111,7 +115,7 @@ export function usePluginsCatalogModel({
     })
   }, [recommendations, scriptItems])
 
-  const { allRows, providerCounts } = React.useMemo(() => buildUnifiedRows({
+  const { allRows, providerCounts: computedProviderCounts } = React.useMemo(() => buildUnifiedRows({
     packs,
     storeById,
     storePlugins,
@@ -126,6 +130,23 @@ export function usePluginsCatalogModel({
     startupSnapshot,
     t,
   }), [packs, storeById, storePlugins, communityWasmPlugins, customSourcePlugins, host, updatesById, scripts, scriptItems, recommendations, missingScripts, startupSnapshot, t])
+
+  const providerCounts = React.useMemo(() => {
+    const summary = !storeLoaded && payload?.scope === 'installed' ? payload.providerStoreCounts : undefined
+    if (!summary) return computedProviderCounts
+    return {
+      ...computedProviderCounts,
+      total: Math.max(computedProviderCounts.total, summary.total),
+      agent2apiTotal: Math.max(computedProviderCounts.agent2apiTotal, summary.agent2apiTotal),
+      agent2apiOfficial: Math.max(computedProviderCounts.agent2apiOfficial, summary.agent2apiOfficial),
+      agent2apiCommunity: Math.max(computedProviderCounts.agent2apiCommunity, summary.agent2apiCommunity),
+      magpieTotal: Math.max(computedProviderCounts.magpieTotal, summary.magpieTotal),
+      magpieOfficial: Math.max(computedProviderCounts.magpieOfficial, summary.magpieOfficial),
+      magpieRecommended: Math.max(computedProviderCounts.magpieRecommended, summary.magpieRecommended),
+      magpieCommunity: Math.max(computedProviderCounts.magpieCommunity, summary.magpieCommunity),
+      customTotal: Math.max(computedProviderCounts.customTotal, summary.customTotal),
+    }
+  }, [storeLoaded, payload?.scope, payload?.providerStoreCounts, computedProviderCounts])
 
   const batchItems = React.useMemo(() => pluginBatchItems(payload, t, resolveIcon), [payload, resolveIcon, t])
   const batchItemByKey = React.useMemo(() => new Map(batchItems.map(item => [item.key, item])), [batchItems])

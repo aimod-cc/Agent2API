@@ -22,7 +22,10 @@ use serde_json::{json, Map, Value};
 
 use crate::server::core::account_store::state::{AccountState, StoredAccount};
 use crate::server::core::account_store::store::{forwards_requests, AccountStore};
-use crate::server::core::account_store::store_util::{js_truthy, max_concurrent_public_for, value_or, value_or_nullish};
+use crate::server::core::account_store::store_util::{
+    js_truthy, max_concurrent_public_for, max_rpm_public, rpm_wait_seconds_public, value_or,
+    value_or_nullish,
+};
 use crate::server::core::custom_providers;
 use crate::server::core::endpoints::{resolve_edition, EditionInfo};
 use crate::server::core::proxies::describe_account_proxy;
@@ -614,6 +617,14 @@ impl AccountStore {
                     )),
                 );
                 fields.insert(
+                    "maxRpm".to_string(),
+                    Value::from(max_rpm_public(record.get("maxRpm"))),
+                );
+                fields.insert(
+                    "rpmWaitSeconds".to_string(),
+                    Value::from(rpm_wait_seconds_public(record.get("rpmWaitSeconds"))),
+                );
+                fields.insert(
                     "allowRouteSkip".to_string(),
                     Value::Bool(record.get("allowRouteSkip").and_then(Value::as_bool).unwrap_or(true)),
                 );
@@ -808,7 +819,10 @@ impl AccountStore {
         // **绝不透出**，只给 `has*` 标记（输入框的占位文案与「清除」按钮要用）；
         // 两个非密字段（`userId` / `username`）原样回显 —— 与 apiKey 的
         // 「值与尾号两条管道分开」同一条纪律（见 `custom_credential_by_id`）。
-        if let Some(scheme) = custom_providers::balance_scheme_of(&record.provider()) {
+        let account_base_url = fields.get("baseUrl").and_then(Value::as_str);
+        if let Some(scheme) =
+            custom_providers::balance_scheme_for_account(&record.provider(), account_base_url)
+        {
             public.insert(
                 "balanceQuery".to_string(),
                 balance_query_public(fields, &scheme),

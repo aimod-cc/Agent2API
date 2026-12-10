@@ -40,6 +40,7 @@
 //! 所以所有方法都吞掉异常、不 panic —— 统计少记一条是可接受的，把用户请求
 //! 搞坏不可接受（release 是 panic=abort，一次 panic 会带走整个桌面应用）。
 
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Map, Value};
@@ -221,6 +222,58 @@ impl LogPhase {
     }
 }
 
+/// 单条上下游 Request ID 存入库与遥测的字符上限（防恶意超长头撑爆 `requests` 表）。
+pub(crate) const MAX_REQUEST_ID_CHARS: usize = 256;
+
+/// 规整上下游 Request ID：去首尾空白、剔除控制字符并按上限截断。
+pub(crate) fn clamp_request_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_REQUEST_ID_CHARS)
+        .collect();
+    cleaned.trim().to_string()
+}
+
+/// 常见上游/下游请求追踪头，按优先级取第一个非空值，并保留头名。
+pub(crate) fn request_id_from(headers: &axum::http::HeaderMap) -> String {
+    const NAMES: [&str; 6] = [
+        "x-request-id",
+        "request-id",
+        "x-amzn-requestid",
+        "x-correlation-id",
+        "cf-ray",
+        "x-trace-id",
+    ];
+    for name in NAMES {
+        if let Some(value) = headers.get(name).and_then(|value| value.to_str().ok()) {
+            let value = clamp_request_id(value);
+            if !value.is_empty() {
+                return clamp_request_id(&format!("{name}: {value}"));
+            }
+        }
+    }
+    String::new()
+}
+
+tokio::task_local! {
+    static DOWNSTREAM_REQUEST_ID: String;
+}
+
+pub(crate) async fn scope_downstream_request_id_from_headers<F: Future>(
+    headers: &axum::http::HeaderMap,
+    work: F,
+) -> F::Output {
+    DOWNSTREAM_REQUEST_ID.scope(request_id_from(headers), work).await
+}
+
+pub(crate) fn current_downstream_request_id() -> String {
+    DOWNSTREAM_REQUEST_ID
+        .try_with(|value| value.clone())
+        .unwrap_or_default()
+}
+
 /// 记账点要的最终快照（一次性读走，避免读字段时逐次加锁）
 #[derive(Clone, Debug, Default)]
 pub struct TelemetrySnapshot {
@@ -271,6 +324,10 @@ pub struct TelemetrySnapshot {
     pub upstream_reasoning: String,
     /// 实际发给上游的协议（空串 = 尚未选定上游或转发前已失败）。
     pub upstream_protocol: String,
+    /// 下游（客户端 → 网关）带来的 x-request-id / cf-ray（含来源头名）。
+    pub downstream_request_id: String,
+    /// 上游响应头里的 x-request-id / cf-ray（含来源头名；有值时优先于下游）。
+    pub upstream_request_id: String,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
     pub total_tokens: i64,
@@ -363,7 +420,7 @@ pub struct TelemetrySnapshot {
     pub attempts_detail: Vec<AttemptDetail>,
     pub route: Option<Value>,
     pub(crate) vision_calls: Vec<super::vision_compat::VisionCall>,
-    route_revision: u64,
+    pub route_revision: u64,
 }
 
 /// 一个被命中的敏感词及其次数（`TelemetrySnapshot::sensitive_hits` 的元素）。
@@ -407,6 +464,12 @@ pub fn normalize_protocol(raw: &str) -> String {
         }
         "rerank" | "reranks" | "cohere_rerank" | "/rerank" | "/v1/rerank" | "/v2/rerank" => {
             "rerank".to_string()
+        }
+        "decisions" | "decision" | "openai_decisions" | "/decisions" | "/v1/decisions" => {
+            "decisions".to_string()
+        }
+        "systemone" | "system_one" | "system-one" | "typesafe_systemone" | "/systemone" | "/v1/systemone" => {
+            "systemone".to_string()
         }
         "claude_cli" => "claude_cli".to_string(),
         "ai_sdk_ndjson" => "ai_sdk_ndjson".to_string(),
@@ -564,6 +627,8 @@ pub struct RequestTelemetry {
     cancel: Mutex<Option<Arc<super::cancellation::CancelToken>>>,
     /// 并发请求胜出分支的回传镜像：分支胜出后把后续流式用量/首字/错误同步回主请求遥测。
     mirror: Mutex<Option<Arc<RequestTelemetry>>>,
+    /// 选路准入阶段发生的本地排队等待提示（下一次 `note_attempt_started` 时自动写入该次尝试的 notice）。
+    pending_queue_notice: Mutex<Option<String>>,
 }
 
 impl Default for RequestTelemetry {
@@ -578,8 +643,10 @@ impl RequestTelemetry {
     }
 
     fn with_replay_guard(replay_guard: Arc<super::replay_guard::ReplayGuard>) -> Self {
+        let mut snapshot = TelemetrySnapshot::default();
+        snapshot.downstream_request_id = current_downstream_request_id();
         Self {
-            inner: Mutex::new(TelemetrySnapshot::default()),
+            inner: Mutex::new(snapshot),
             replay_guard,
             model_key: None,
             prompt_request: Mutex::new(None),
@@ -591,6 +658,7 @@ impl RequestTelemetry {
             live: Mutex::new(LiveWrite::default()),
             cancel: Mutex::new(None),
             mirror: Mutex::new(None),
+            pending_queue_notice: Mutex::new(None),
         }
     }
 
@@ -652,6 +720,7 @@ impl RequestTelemetry {
             guard.upstream_model = snap.upstream_model;
             guard.upstream_reasoning = snap.upstream_reasoning;
             guard.upstream_protocol = snap.upstream_protocol;
+            guard.upstream_request_id = snap.upstream_request_id;
             guard.quota_channel = snap.quota_channel;
             if snap.prompt_tokens > 0 || snap.completion_tokens > 0 || snap.total_tokens > 0 || snap.credit.is_some() {
                 guard.prompt_tokens = snap.prompt_tokens;
@@ -1011,6 +1080,27 @@ impl RequestTelemetry {
         self.flush_live(&guard);
     }
 
+    /// 记录本次转发在选路准入阶段经历的本地排队等待，待该轮尝试启动时写入尝试明细。
+    pub fn note_local_queue_wait(&self, reason: &str, waited_ms: u64) {
+        let reason = reason.trim();
+        if reason.is_empty() || waited_ms == 0 {
+            return;
+        }
+        let secs = waited_ms as f64 / 1000.0;
+        let text = if secs >= 10.0 {
+            format!("{reason}（等待 {:.1} 秒）", secs)
+        } else {
+            format!("{reason}（等待 {:.2} 秒）", secs)
+        };
+        if let Ok(mut slot) = self.pending_queue_notice.lock() {
+            *slot = Some(text);
+        }
+    }
+
+    pub(super) fn take_pending_queue_notice(&self) -> Option<String> {
+        self.pending_queue_notice.lock().ok().and_then(|mut slot| slot.take())
+    }
+
     /// 给**最后一条**尝试明细记一条提示（目前只有代理回退直连）。
     ///
     /// **首次为准**（与 `note_error` 同一取向）：同一轮里代理提示只会有一条，
@@ -1080,6 +1170,37 @@ impl RequestTelemetry {
         }
         // 在途回写：这一轮定局（成功 / 失败）是「切换路径」上最值得看到的一步
         self.flush_live(&guard);
+    }
+
+    /// 从入站请求头记录 x-request-id / cf-ray（首次为准）。
+    pub fn note_downstream_request_id(&self, headers: &axum::http::HeaderMap) {
+        let value = request_id_from(headers);
+        if value.is_empty() {
+            return;
+        }
+        let mut guard = self.lock();
+        if guard.downstream_request_id.is_empty() {
+            guard.downstream_request_id = value;
+        }
+    }
+
+    /// 从上游响应头记录 x-request-id / cf-ray（覆盖式，最后一次为准）。
+    pub fn note_upstream_request_id(&self, headers: &axum::http::HeaderMap) {
+        let value = request_id_from(headers);
+        {
+            let mut guard = self.lock();
+            if guard.upstream_request_id != value {
+                guard.upstream_request_id = value.clone();
+                self.flush_live(&guard);
+            }
+        }
+        if let Some(parent) = self.mirror_target() {
+            let mut guard = parent.lock();
+            if guard.upstream_request_id != value {
+                guard.upstream_request_id = value;
+                parent.flush_live(&guard);
+            }
+        }
     }
 
     /// 记录「这一次尝试实际发给上游的模型名」（覆盖式，最后一次为准）。
@@ -1542,5 +1663,68 @@ mod body_bytes_observation {
         // 负数只可能来自手改的库：夹成 0，展示层不为一位数写分支
         telemetry.note_attempt_body_bytes(-5);
         assert_eq!(Some(0), telemetry.snapshot().attempts_detail[1].body_bytes);
+    }
+}
+
+#[cfg(test)]
+mod request_ids {
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &str)]) -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                axum::http::HeaderName::from_static(name),
+                axum::http::HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[tokio::test]
+    async fn downstream_request_id_reaches_early_failure_telemetry() {
+        let inbound = headers(&[("x-request-id", "req-down")]);
+        let scoped = scope_downstream_request_id_from_headers(&inbound, async {
+            RequestTelemetry::new().snapshot().downstream_request_id
+        })
+        .await;
+        assert_eq!("x-request-id: req-down", scoped);
+        assert_eq!("", RequestTelemetry::new().snapshot().downstream_request_id);
+    }
+
+    #[tokio::test]
+    async fn upstream_request_id_is_replaced_including_empty() {
+        let telemetry = RequestTelemetry::new();
+        telemetry.note_upstream_request_id(&headers(&[("cf-ray", "ray-1")]));
+        assert_eq!("cf-ray: ray-1", telemetry.snapshot().upstream_request_id);
+        telemetry.note_upstream_request_id(&axum::http::HeaderMap::new());
+        assert_eq!("", telemetry.snapshot().upstream_request_id);
+    }
+
+    #[test]
+    fn request_id_clamps_length_and_strips_control_chars() {
+        let long = "a".repeat(MAX_REQUEST_ID_CHARS + 50);
+        let parsed = request_id_from(&headers(&[("x-request-id", &long)]));
+        assert_eq!(parsed.chars().count(), MAX_REQUEST_ID_CHARS);
+        assert!(parsed.starts_with("x-request-id: "));
+        assert_eq!(clamp_request_id("  abc\tdef\r\nghi  "), "abcdefghi");
+    }
+
+    #[tokio::test]
+    async fn adopt_parallel_winner_copies_upstream_id_and_preserves_downstream_id() {
+        let inbound = headers(&[("x-request-id", "down-1")]);
+        let main = scope_downstream_request_id_from_headers(&inbound, async {
+            Arc::new(RequestTelemetry::new())
+        })
+        .await;
+        let branch = main.for_parallel_branch(Arc::new(super::super::cancellation::CancelToken::new()));
+        branch.note_upstream_request_id(&headers(&[("x-request-id", "up-win")]));
+        main.adopt_parallel_winner(&branch, Vec::new(), serde_json::json!({}));
+        let snap = main.snapshot();
+        assert_eq!(snap.downstream_request_id, "x-request-id: down-1");
+        assert_eq!(snap.upstream_request_id, "x-request-id: up-win");
+        // 胜出分支后续更新也会镜像回主遥测
+        branch.note_upstream_request_id(&headers(&[("cf-ray", "ray-2")]));
+        assert_eq!(main.snapshot().upstream_request_id, "cf-ray: ray-2");
     }
 }

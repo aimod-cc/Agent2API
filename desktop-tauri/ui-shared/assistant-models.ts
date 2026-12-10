@@ -17,6 +17,8 @@ export function modelOptionsFrom(publicModels: unknown[]): ModelOption[] {
       || item.supports_embeddings === true
       || item.kind === 'rerank'
       || item.supports_rerank === true
+      || item.kind === 'decision'
+      || item.supports_decisions === true
     ) continue
     const name = typeof item.id === 'string' ? item.id.trim() : ''
     const key = name.toLowerCase()

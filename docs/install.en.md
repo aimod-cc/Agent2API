@@ -101,13 +101,15 @@ cd agent2api-server-linux-amd64      # or whatever the unpacked directory is cal
 sudo bash install.sh
 ```
 
-The script creates an `agent2api` system account (login disabled), installs the program to `/opt/agent2api`, puts data in `/var/lib/agent2api`, writes config to `/etc/agent2api/agent2api.env`, and installs the systemd unit with `enable + start`.
+The script runs the service under your **current login account** by default (no dedicated non-login account is created; it picks the invoking `sudo` user, or `root` when run directly as root, and you can pass `sudo bash install.sh --user <username>` to target another existing login account). It installs the program to `/opt/agent2api`, puts data in `/var/lib/agent2api`, writes config to `/etc/agent2api/agent2api.env`, and installs the systemd unit with `enable + start`.
+
+Write access is restricted to the data directory and that user's home directory (the program directory, system paths, and other users' homes remain read-only). This enables **remote client account switching, remote client configuration, MCP/Skill installation, and direct usage collection** out of the box. For fully isolated deployments, use Docker instead.
 
 ```bash
-# Upgrade (keeps data and config; the old binary is backed up as .bak)
+# Upgrade (keeps data and config; old binary is backed up as .bak; legacy isolated installs auto-migrate to your login account)
 sudo bash install.sh --upgrade
 
-# Uninstall (keeps data); add --purge to delete data and config together
+# Uninstall (keeps data); add --purge to delete data and config (never deletes personal login users)
 sudo bash install.sh --uninstall
 
 # Day-to-day management
@@ -118,9 +120,9 @@ journalctl -u agent2api -f
 
 Launch at boot, automatic restart after a crash (`Restart=always`) and graceful shutdown on SIGTERM (it waits for in-flight requests, so long-lived SSE connections are not cut off) are all preconfigured. After editing `/etc/agent2api/agent2api.env`, run `systemctl restart agent2api` to apply it.
 
-> **systemd one-click updates**: standard installations include a restricted update helper. Click “One-click update” and confirm to download, independently verify official checksums, back up and replace files, restart and confirm the new service. Accounts and settings are preserved; the gateway remains unprivileged and program files stay root-owned.
+> **systemd one-click updates**: standard installations include a restricted update helper. Click “One-click update” and confirm to download, independently verify official checksums, back up and replace files, restart and confirm the new service. The service account, accounts, and settings are preserved, and program files stay root-owned.
 >
-> For an older installation, download a new server package containing this feature and run `sudo bash install.sh --upgrade` from that package once. This installs the update helper. Custom service accounts or paths are not overwritten; keep using your existing deployment procedure. Set `AGENT2API_SYSTEMD_UPDATE=0` to hide the panel entry, or disable `agent2api-updater.socket` to disable the helper. `AGENT2API_SELF_UPDATE` remains Docker-only; do not enable it on bare metal.
+> Legacy installations using the isolated `agent2api` account can still use one-click updates; to migrate automatically to your current login account and unlock remote client features, download a new server package and run `sudo bash install.sh --upgrade` once from the extracted directory (all accounts and settings are preserved). Unmanaged custom service accounts or paths are not overwritten; keep using your existing deployment procedure. Set `AGENT2API_SYSTEMD_UPDATE=0` to hide the panel entry, or disable `agent2api-updater.socket` to disable the helper. `AGENT2API_SELF_UPDATE` remains Docker-only; do not enable it on bare metal.
 >
 > The helper uses a local socket, not a network port. Release policies and checksums come only from the official website. Set `HTTPS_PROXY` in `/etc/agent2api/updater.env` if independent verification needs a proxy. Replacement failures restore the old files. If the new service cannot be confirmed ready, recovery files remain in `/opt/agent2api/.before-update-*` and failure is reported; the database is never rolled back automatically.
 
@@ -266,6 +268,48 @@ print(resp.choices[0].message.content)
 The desktop app listens only on `127.0.0.1` by default. Under "Settings → Gateway → Network access", enable "Allow other devices to access the gateway" to listen on all IPv4 interfaces (`0.0.0.0`). **This does not restrict access to the LAN or automatically expose the gateway to the internet**; actual reachability depends on routing, port forwarding, and firewall settings. The UI displays separate API and web management addresses for this machine. Use an address reachable from the connecting device; the displayed address does not guarantee public internet access. A panel administrator must be registered first. Management endpoints require an admin session or gateway key; API calls require an enabled gateway key, with a default key created automatically if needed. The web management panel is off by default. Either switch requires an app restart.
 
 Desktop packages include the web panel's `ui/` resources. Enabling "Also expose the web management panel" lets devices that can reach the gateway open the panel in a browser and sign in. Its access scope is the same as the gateway's. Disabling it only stops serving the web UI; API forwarding and local desktop management remain available. **The desktop window uses its own local session and does not require a separate web sign-in**; browser access requires an administrator account.
+
+### Reverse proxy (Nginx)
+
+When exposing the panel or gateway behind Nginx, increasing `proxy_read_timeout` alone is not enough:
+
+- **Disable buffering and gzip for `/api/panel/events`**: the server sends a heartbeat every 15 seconds and sets `X-Accel-Buffering: no` plus `Cache-Control: no-cache, no-store, no-transform`, but if Nginx has `gzip on` (or an upstream CDN/proxy buffers or compresses responses), small SSE chunks can still be held in the buffer until the frontend times out and reconnects.
+- **Forward `/health` as-is**: the web panel periodically checks `/health` for its JSON status payload. If a proxy blocks, rewrites, or omits `/health`, the top banner will repeatedly report that the server is disconnected. In split-port deployments (`AGENT2API_PANEL_PORT`), the panel port also serves `/health` (versions `3.6.3` and earlier did not mount `/health` on the panel port, so older deployments must proxy `location = /health` to the gateway port).
+
+Reference configuration:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+
+# Panel SSE stream: disable buffering and gzip so heartbeats flush immediately
+location = /api/panel/events {
+    proxy_pass http://127.0.0.1:3065;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    proxy_cache off;
+    gzip off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+> If another CDN, WAF, or reverse proxy sits in front of Nginx, disable response buffering and compression for `/api/panel/events` (and `/v1/` streaming endpoints) there as well.
 
 ## Mobile
 

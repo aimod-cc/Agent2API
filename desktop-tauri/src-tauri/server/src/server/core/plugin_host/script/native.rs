@@ -78,6 +78,21 @@ pub async fn forward(
     let source = RpcStream::with_pending(adapter.provider_id(), host, id, events, None,
         telemetry.clone(), None, None, lease).raw();
     opening.handoff();
+    let mut kept = axum::http::HeaderMap::new();
+    for (key, value) in &head.headers {
+        if key.eq_ignore_ascii_case("x-agent2api-native")
+            || key.eq_ignore_ascii_case("x-agent2api-upstream-protocol")
+        {
+            continue;
+        }
+        if let (Ok(key), Ok(value)) = (
+            axum::http::HeaderName::from_bytes(key.as_bytes()),
+            axum::http::HeaderValue::from_str(value),
+        ) {
+            kept.insert(key, value);
+        }
+    }
+    telemetry.note_upstream_request_id(&kept);
     if head.status >= 400 {
         let source = crate::server::core::upstream::stall::idle_guard(source.boxed(),
             Duration::from_millis(crate::server::config::timeout_settings().stream_idle_ms()));
@@ -98,15 +113,6 @@ pub async fn forward(
     }
     if head.headers.get("x-agent2api-native").map(String::as_str) != Some(protocol.as_str()) {
         return Err(GatewayError::with_status(502, "插件没有确认原生响应协议"));
-    }
-    let mut kept = axum::http::HeaderMap::new();
-    for (key, value) in &head.headers {
-        if key.eq_ignore_ascii_case("x-agent2api-native")
-            || key.eq_ignore_ascii_case("x-agent2api-upstream-protocol")
-        {
-            continue;
-        }
-        if let (Ok(key), Ok(value)) = (axum::http::HeaderName::from_bytes(key.as_bytes()), axum::http::HeaderValue::from_str(value)) { kept.insert(key, value); }
     }
     let response = crate::server::core::upstream::native::receive_plugin(Box::new(source), protocol, head.status,
         crate::server::core::upstream::native::response_headers(&kept), requested, stream, telemetry.clone()).await?;

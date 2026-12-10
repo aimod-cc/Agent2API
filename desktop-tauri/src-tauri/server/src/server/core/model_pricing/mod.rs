@@ -58,7 +58,7 @@ pub fn settings_view() -> Value {
         "modelSameAs": current.model_same_as,
         "providerPricing": current.provider_pricing,
         "fx": fx_snap.to_json(now),
-        "referenceModels": catalog::reference_model_suggestions(),
+        "referenceModels": catalog::reference_model_suggestions().as_slice(),
     })
 }
 

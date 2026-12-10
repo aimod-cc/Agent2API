@@ -144,11 +144,46 @@ pub fn snapshot() -> Value {
     snapshot_with_states(&task_state::read_all().unwrap_or_default())
 }
 
+/// 精简操作结果中缓存的包摘要，剔除体积庞大的内联图标与清单冗余字段，
+/// 仅保留界面提示与状态同步需要的核心元数据，避免把几十 KB 图标重复写进数据库和列表响应。
+fn slim_operation_pack(pack: &Value) -> Value {
+    let Some(obj) = pack.as_object() else {
+        return pack.clone();
+    };
+    let mut slim = serde_json::Map::new();
+    for key in ["id", "name", "version", "enabled", "signed", "providers"] {
+        if let Some(val) = obj.get(key) {
+            slim.insert(key.to_string(), val.clone());
+        }
+    }
+    Value::Object(slim)
+}
+
+fn slim_operation_result(result: Option<&Value>) -> Option<Value> {
+    let result = result?;
+    let Some(obj) = result.as_object() else {
+        return Some(result.clone());
+    };
+    let mut out = serde_json::Map::new();
+    if let Some(notice) = obj.get("installNotice") {
+        out.insert("installNotice".to_string(), notice.clone());
+    }
+    if let Some(pack) = obj.get("pack") {
+        if !pack.is_null() {
+            out.insert("pack".to_string(), slim_operation_pack(pack));
+        }
+    }
+    Some(Value::Object(out))
+}
+
 pub fn snapshot_with_states(states: &HashMap<String, task_state::TaskState>) -> Value {
     let mut operations = tasks()
         .lock()
         .map(|tasks| tasks.clone())
         .unwrap_or_default();
+    for operation in operations.values_mut() {
+        operation.result = slim_operation_result(operation.result.as_ref());
+    }
     for (key, state) in states {
         let Some(id) = key.strip_prefix("pluginOperation:") else {
             continue;
@@ -275,9 +310,14 @@ fn finish_operation(
             Ok(result) => operation.host_error = result["hostError"].as_str().map(str::to_string),
             Err(error) => operation.error = Some(error.clone()),
         }
-        operation.result = result.ok().map(|result| json!({
-            "pack": result["pack"], "installNotice": result["installNotice"],
-        }));
+        operation.result = result.ok().map(|result| {
+            let mut out = serde_json::Map::new();
+            out.insert("installNotice".to_string(), result["installNotice"].clone());
+            if !result["pack"].is_null() {
+                out.insert("pack".to_string(), slim_operation_pack(&result["pack"]));
+            }
+            Value::Object(out)
+        });
         value = serde_json::to_value(&*operation).unwrap_or(Value::Null);
     });
     let message = value["error"].as_str().or_else(|| value["hostError"].as_str())

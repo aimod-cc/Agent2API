@@ -875,7 +875,11 @@ impl PreparedCollectorZip {
         })
     }
 
-    pub fn install(mut self) -> Result<InstalledCollectorPack, String> {
+    pub fn install(self) -> Result<InstalledCollectorPack, String> {
+        self.install_with_db_sync(true)
+    }
+
+    pub fn install_with_db_sync(mut self, sync_db: bool) -> Result<InstalledCollectorPack, String> {
         let incoming_source = self.source_info.clone().unwrap_or_else(|| {
             if self.signed || self.source == "official" {
                 PackInstallSource::Official
@@ -966,8 +970,10 @@ impl PreparedCollectorZip {
             registry.save()?;
         }
 
-        // 确保本地设置表里同步注册该 collector_id
-        super::settings::ensure_collector_entry(&record.collector_id, record.enabled);
+        if sync_db {
+            // 确保本地设置表里同步注册该 collector_id
+            super::settings::ensure_collector_entry(&record.collector_id, record.enabled);
+        }
         super::sandbox::invalidate_cache_for(&wasm_path);
         super::notify_settings_changed();
         Ok(record)
@@ -990,6 +996,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 pub fn set_pack_enabled(pack_id: &str, enabled: bool) -> Result<InstalledCollectorPack, String> {
+    set_pack_enabled_with_db_sync(pack_id, enabled, true)
+}
+
+pub fn set_pack_enabled_with_db_sync(
+    pack_id: &str,
+    enabled: bool,
+    sync_db: bool,
+) -> Result<InstalledCollectorPack, String> {
     let mut registry = CollectorRegistry::load();
     let Some(pack) = registry.packs.iter_mut().find(|p| p.id == pack_id) else {
         return Err(format!("未找到本机采集插件：{pack_id}"));
@@ -997,7 +1011,9 @@ pub fn set_pack_enabled(pack_id: &str, enabled: bool) -> Result<InstalledCollect
     pack.enabled = enabled;
     let updated = pack.clone();
     registry.save()?;
-    super::settings::set_collector_enabled(&updated.collector_id, enabled);
+    if sync_db {
+        super::settings::set_collector_enabled(&updated.collector_id, enabled);
+    }
     super::notify_settings_changed();
     Ok(updated)
 }

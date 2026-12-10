@@ -34,6 +34,8 @@ import { t } from '../i18n'
 import { useDesktopBranding } from '../branding'
 import { BrandLogo } from '../../../ui-shared/brand-logo'
 import { ConnectionBanner } from '../connection-banner'
+import { target } from './desktop-connection'
+import { RemoteLoginPage } from './remote-login-page'
 
 /** 挂载点 id：login.html 里唯一的岛容器 */
 const HOST_ID = 'login-app'
@@ -180,6 +182,21 @@ function LoginPage() {
   )
 }
 
+function notifyWindowReady(): void {
+  const api = (window as unknown as { workbuddyDesktop?: { windowReady?(): Promise<unknown> } }).workbuddyDesktop
+  if (!api?.windowReady) return
+  let sent = false
+  const send = () => {
+    if (sent) return
+    sent = true
+    void api.windowReady?.()?.catch?.(() => {})
+  }
+  window.setTimeout(send, 60)
+  if (typeof window.requestAnimationFrame === 'function') {
+    window.requestAnimationFrame(() => window.setTimeout(send, 0))
+  }
+}
+
 /**
  * 挂载。本文件由独立的 login.js 引入，正常只在登录页执行；保留 #login-app
  * 存在性判断是为了防止将来有人把 login.js 误引到其它页面 —— 那种情况下
@@ -188,15 +205,17 @@ function LoginPage() {
 function mount(): void {
   const host = document.getElementById(HOST_ID)
   if (!host) return
+  const remoteTarget = target()
   // 同步提交，理由见文件头
   flushSync(() => {
     createRoot(host).render(
       <>
         <ConnectionBanner />
-        <LoginPage />
+        {remoteTarget ? <RemoteLoginPage entry={remoteTarget} brand={<LoginBrand />} /> : <LoginPage />}
       </>,
     )
   })
+  notifyWindowReady()
 }
 
 mount()

@@ -44,7 +44,7 @@ pub(super) struct Validator {
 }
 
 fn invalid() -> proto::WireError {
-    super::invalid("DeepSeek GIF 图片结构无效或被截断，未登记资源")
+    super::invalid("GIF 图片结构无效或被截断，未登记资源")
 }
 
 fn word(bytes: &[u8], index: usize) -> u32 {
@@ -98,7 +98,7 @@ impl Validator {
                 Step::Application => 12,
                 Step::Done => {
                     return Err(super::invalid(
-                        "DeepSeek GIF 结束标记后还有未知内容，未登记资源",
+                        "GIF 结束标记后还有未知内容，未登记资源",
                     ))
                 }
                 _ => 1,
@@ -111,7 +111,7 @@ impl Validator {
                 self.steps += 1;
                 if self.steps > MAX_STEPS {
                     return Err(super::limit(
-                        "DeepSeek GIF 块数量超过本地安全处理上限，未登记资源",
+                        "GIF 块数量超过本地安全处理上限，未登记资源",
                     ));
                 }
                 self.advance()?;

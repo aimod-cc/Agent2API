@@ -16,7 +16,7 @@ use crate::server::{core::plugin_host::wasm::{manifest::Options, managed_policy:
 mod post;
 
 pub(super) struct Lease {
-    pub(super) profile: &'static str,
+    pub(super) profile: String,
     pub(super) expected: String,
     pub(super) uri: String,
     pub(super) step: Option<String>,
@@ -72,12 +72,12 @@ pub(super) async fn open(call: &Call, params: &Value, options: &Options) -> Resu
         if !state.leases.is_empty() { return Err(GatewayError::with_status(409, "当前登录已申请回调监听")); }
     }
     let mut bound = None;
-    for port in profile.ports {
+    for port in &profile.ports {
         let Ok(v4) = TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).await else { continue; };
         let actual = v4.local_addr().map_err(|_| unavailable())?.port();
         if actual == 0 { return Err(unavailable()); }
-        if profile.callback == CallbackKind::CatpawPassport {
-            // CatPaw 授权地址固定127.0.0.1，不绑定或猜测localhost的IPv6端口。
+        if profile.callback == CallbackKind::CatpawPassport || profile.host == "127.0.0.1" {
+            // 127.0.0.1 仅绑 IPv4，不额外抢占 localhost IPv6 端口。
             bound = Some((actual, v4, None));
             break;
         }
@@ -111,7 +111,7 @@ pub(super) async fn open(call: &Call, params: &Value, options: &Options) -> Resu
             || state.active.as_deref() != Some(call.id())
             || state.step.as_ref().is_none_or(|step| step.id != call.expected()) { return Err(unavailable()); }
         let passport = opened.map(|opened| opened.install(&mut state));
-        state.leases.insert(id.clone(), Lease { profile: profile.id, expected: call.expected().into(), uri: uri.clone(),
+        state.leases.insert(id.clone(), Lease { profile: profile.id.clone(), expected: call.expected().into(), uri: uri.clone(),
             step: None, official_state: None, authorization_url: None, passport, kiro: None, consumed: false, queued: false, cancel: cancel.clone() });
     }
     let slots = Arc::new(Semaphore::new(4));
@@ -180,9 +180,10 @@ fn required<'a>(params: &'a BTreeMap<String, String>, key: &str, limit: usize) -
         && !value.chars().any(|ch| ch.is_control() || ch.is_whitespace())).ok_or_else(invalid)
 }
 
-pub(super) fn authorization(raw: &str, callback: &str, origins: &[&str]) -> Result<String, GatewayError> {
+pub(super) fn authorization(raw: &str, callback: &str, origins: &[String]) -> Result<String, GatewayError> {
     let url = parse(raw, 16 * 1024)?;
-    if url.scheme() != "https" || !origins.contains(&url.origin().ascii_serialization().as_str()) {
+    let origin = url.origin().ascii_serialization();
+    if url.scheme() != "https" || !origins.iter().any(|item| item == &origin) {
         return Err(GatewayError::with_status(403, "授权页面不在主程序批准的精确来源中"));
     }
     let params = query(&url)?;

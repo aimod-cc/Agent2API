@@ -2,8 +2,9 @@ use chrono::Duration as ChronoDuration;
 use rusqlite::{params, Connection};
 
 use crate::server::config::{
-    DEFAULT_DAILY_RETENTION_DAYS, DEFAULT_REQUEST_RETENTION_COUNT, DEFAULT_REQUEST_RETENTION_DAYS,
-    RETENTION_MAX_COUNT, RETENTION_MAX_DAYS, RETENTION_MIN_COUNT, RETENTION_MIN_DAYS,
+    DEFAULT_DAILY_RETENTION_DAYS, DEFAULT_REQUEST_LOG_ENABLED, DEFAULT_REQUEST_RETENTION_COUNT,
+    DEFAULT_REQUEST_RETENTION_DAYS, RETENTION_MAX_COUNT, RETENTION_MAX_DAYS, RETENTION_MIN_COUNT,
+    RETENTION_MIN_DAYS,
 };
 
 use super::clock::{date_key, local_midnight_ms, today};
@@ -14,6 +15,7 @@ pub struct Retention {
     pub request_days: i64,
     pub request_count: i64,
     pub daily_days: i64,
+    pub request_log_enabled: bool,
 }
 
 impl Default for Retention {
@@ -22,6 +24,7 @@ impl Default for Retention {
             request_days: DEFAULT_REQUEST_RETENTION_DAYS,
             request_count: DEFAULT_REQUEST_RETENTION_COUNT,
             daily_days: DEFAULT_DAILY_RETENTION_DAYS,
+            request_log_enabled: DEFAULT_REQUEST_LOG_ENABLED,
         }
     }
 }
@@ -32,6 +35,7 @@ impl Retention {
             request_days: self.request_days.clamp(RETENTION_MIN_DAYS, RETENTION_MAX_DAYS),
             request_count: self.request_count.clamp(RETENTION_MIN_COUNT, RETENTION_MAX_COUNT),
             daily_days: self.daily_days.clamp(RETENTION_MIN_DAYS, RETENTION_MAX_DAYS),
+            request_log_enabled: self.request_log_enabled,
         }
     }
 }

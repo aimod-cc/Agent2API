@@ -7,7 +7,6 @@ import {
 import { t } from '../i18n'
 import { isFreePlan, planBadgeLabel } from './accounts-domain'
 import { formatTime, numberText, type UsageEntry } from './accounts-shared'
-import { usageAgeText } from '../../../ui-shared/usage-query-state'
 import { usageWarningsOf } from '../../../ui-shared/usage-readings'
 import {
   CheckCircleSmallIcon, ClockSmallIcon, UsageFailurePopover, type UsageFeedbackState,
@@ -362,7 +361,6 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
   })()
   const hasAnyReset = rows.some(row => row.resetsAt !== null || row.modelResetsAt !== null)
     || models.some(model => model.percent !== null && model.percent < 20)
-  const age = updatedAt ? usageAgeText(updatedAt, t, now) : ''
   const updateTitle = updatedAt ? t('上次成功查询：{time}', { time: formatTime(updatedAt) }) : ''
   const caption = rows.every(row => row.percentText || row.view === '—') ? t('剩余比例') : t('分窗口额度')
   const maxCols = grouped ? Math.min(2, groups.length) : 1
@@ -467,7 +465,7 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
     }
     return (
       <span className='usage-window-updated' title={updateTitle}>
-        <span className='usage-window-caption'>{caption}{age ? ' · ' : ''}</span>{age}
+        <span className='usage-window-caption'>{caption}</span>
       </span>
     )
   }
@@ -630,6 +628,11 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
                   <PopoverDescription className='usage-window-explanation'>
                     {t('各窗口独立限制请求，不相加为总余额。')}
                   </PopoverDescription>
+                  {updatedAt ? (
+                    <div className='usage-window-pop-updated'>
+                      {t('上次成功查询：{time}', { time: formatTime(updatedAt) })}
+                    </div>
+                  ) : null}
                 </div>
               </PopoverContent>
             </Popover>

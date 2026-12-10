@@ -68,23 +68,8 @@ fn safe_proxy_host(host: &str) -> Result<String, String> {
     Ok(normalized)
 }
 
-fn evaluate_raw(raw_proxy: &Value, refresh_clash: bool) -> EvaluatedProxy {
-    if raw_proxy.is_null() {
-        return EvaluatedProxy::NotConfigured;
-    }
-    if raw_proxy.get("source").and_then(Value::as_str) == Some("direct") {
-        return EvaluatedProxy::NotConfigured;
-    }
-    if is_rotate_config(raw_proxy) {
-        return EvaluatedProxy::Unavailable {
-            label: "轮询代理".into(),
-            error: "轮询代理不支持带入客户端启动，请关闭代理开关或改用固定 HTTP 代理".into(),
-        };
-    }
-    if refresh_clash {
-        let _ = crate::server::core::clash::clash_snapshot_with(true);
-    }
-    let Some(resolution) = resolve_account_proxy(Some(raw_proxy)) else {
+fn evaluate_resolution(resolution: Option<ProxyResolution>) -> EvaluatedProxy {
+    let Some(resolution) = resolution else {
         return EvaluatedProxy::NotConfigured;
     };
     match resolution {
@@ -137,6 +122,69 @@ fn evaluate_raw(raw_proxy: &Value, refresh_clash: bool) -> EvaluatedProxy {
     }
 }
 
+fn evaluate_raw(raw_proxy: &Value, refresh_clash: bool) -> EvaluatedProxy {
+    if raw_proxy.is_null() {
+        return EvaluatedProxy::NotConfigured;
+    }
+    if raw_proxy.get("source").and_then(Value::as_str) == Some("direct") {
+        return EvaluatedProxy::NotConfigured;
+    }
+    if is_rotate_config(raw_proxy) {
+        return EvaluatedProxy::Unavailable {
+            label: "轮询代理".into(),
+            error: "轮询代理不支持带入客户端启动，请关闭代理开关或改用固定 HTTP 代理".into(),
+        };
+    }
+    if refresh_clash {
+        let _ = crate::server::core::clash::clash_snapshot_with(true);
+    }
+    evaluate_resolution(resolve_account_proxy(Some(raw_proxy)))
+}
+
+fn finish_prepare_state(
+    evaluated: EvaluatedProxy,
+    requested_use_proxy: Option<bool>,
+) -> LaunchProxyState {
+    match evaluated {
+        EvaluatedProxy::NotConfigured => LaunchProxyState {
+            supported: true,
+            configured: false,
+            enabled: false,
+            available: false,
+            label: String::new(),
+            address: String::new(),
+            error: None,
+            resolved: None,
+        },
+        EvaluatedProxy::Supported(proxy) => {
+            let enabled = requested_use_proxy.unwrap_or(true);
+            LaunchProxyState {
+                supported: true,
+                configured: true,
+                enabled,
+                available: true,
+                label: proxy.label.clone(),
+                address: proxy.address.clone(),
+                error: None,
+                resolved: enabled.then_some(proxy),
+            }
+        }
+        EvaluatedProxy::Unavailable { label, error } => {
+            let enabled = requested_use_proxy.unwrap_or(true);
+            LaunchProxyState {
+                supported: true,
+                configured: true,
+                enabled,
+                available: false,
+                label,
+                address: String::new(),
+                error: enabled.then_some(error),
+                resolved: None,
+            }
+        }
+    }
+}
+
 pub fn prepare_state(
     supported: bool,
     raw_proxy: &Value,
@@ -148,45 +196,21 @@ pub fn prepare_state(
         }
         return Ok(LaunchProxyState::disabled());
     }
-    let evaluated = evaluate_raw(raw_proxy, true);
-    match evaluated {
-        EvaluatedProxy::NotConfigured => Ok(LaunchProxyState {
-            supported: true,
-            configured: false,
-            enabled: false,
-            available: false,
-            label: String::new(),
-            address: String::new(),
-            error: None,
-            resolved: None,
-        }),
-        EvaluatedProxy::Supported(proxy) => {
-            let enabled = requested_use_proxy.unwrap_or(true);
-            Ok(LaunchProxyState {
-                supported: true,
-                configured: true,
-                enabled,
-                available: true,
-                label: proxy.label.clone(),
-                address: proxy.address.clone(),
-                error: None,
-                resolved: enabled.then_some(proxy),
-            })
+    Ok(finish_prepare_state(evaluate_raw(raw_proxy, true), requested_use_proxy))
+}
+
+pub fn prepare_state_from_resolution(
+    supported: bool,
+    resolution: Option<ProxyResolution>,
+    requested_use_proxy: Option<bool>,
+) -> Result<LaunchProxyState, String> {
+    if !supported {
+        if requested_use_proxy == Some(true) {
+            return Err("当前客户端不支持使用代理启动".into());
         }
-        EvaluatedProxy::Unavailable { label, error } => {
-            let enabled = requested_use_proxy.unwrap_or(true);
-            Ok(LaunchProxyState {
-                supported: true,
-                configured: true,
-                enabled,
-                available: false,
-                label,
-                address: String::new(),
-                error: enabled.then_some(error),
-                resolved: None,
-            })
-        }
+        return Ok(LaunchProxyState::disabled());
     }
+    Ok(finish_prepare_state(evaluate_resolution(resolution), requested_use_proxy))
 }
 
 pub fn reverify(raw_proxy: &Value, expected: &LaunchProxy) -> Result<(), String> {
@@ -194,6 +218,19 @@ pub fn reverify(raw_proxy: &Value, expected: &LaunchProxy) -> Result<(), String>
         EvaluatedProxy::Supported(current) if current.url == expected.url => Ok(()),
         EvaluatedProxy::Supported(_) | EvaluatedProxy::NotConfigured => {
             Err("账号代理配置已变化，请重新确认".into())
+        }
+        EvaluatedProxy::Unavailable { error, .. } => Err(error),
+    }
+}
+
+pub fn reverify_resolution(
+    resolution: Option<ProxyResolution>,
+    expected: &LaunchProxy,
+) -> Result<(), String> {
+    match evaluate_resolution(resolution) {
+        EvaluatedProxy::Supported(current) if current.url == expected.url => Ok(()),
+        EvaluatedProxy::Supported(_) | EvaluatedProxy::NotConfigured => {
+            Err("本机代理配置已变化，请重新确认".into())
         }
         EvaluatedProxy::Unavailable { error, .. } => Err(error),
     }

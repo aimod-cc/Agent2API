@@ -7,21 +7,26 @@ import { requestPluginDiagnostics, usePluginLoadStatus } from '../../../ui-share
 import { PluginDiagnosticsMenu, PluginStartupSummary } from '../../../ui-shared/plugins-startup-summary'
 import { pluginPhaseLabel } from '../../../ui-shared/plugin-startup'
 import { packSourceLabel, PluginUpdateDetails } from './plugins-cards'
+import { PluginPackExtras } from './plugins-pack-extras'
+import { resolvePluginIconSrc } from '../../../ui-shared/provider-icons'
 import { t } from '../i18n'
 
-export function PluginPackSettingsDialog({ pack, store, update, operation, disabled, initialPane, onClose, onEnabled, onProvider,
-  onRemove, onUpdate, onNotes, onReload }: {
+export function PluginPackSettingsDialog({ pack, store, update, operation, disabled, checking = false, initialPane, resolveIcon, onClose, onEnabled, onProvider,
+  onRemove, onUpdate, onCheck, onNotes, onReload }: {
   pack: PackSummary
   store?: StorePlugin
   update?: PluginUpdate
   operation?: PluginOperation
   disabled: boolean
+  checking?: boolean
   initialPane?: PluginDetailsPane
+  resolveIcon: (path: string) => string
   onClose: () => void
   onEnabled: (enabled: boolean) => void
   onProvider: (provider: PackProvider, enabled: boolean) => void
   onRemove: () => void
   onUpdate: () => void
+  onCheck?: () => void
   onNotes: () => void
   onReload: () => Promise<unknown>
 }) {
@@ -54,7 +59,7 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
   return <PluginDetailsDialog name={pluginName(pack.id, store?.name || pack.name)} version={pack.version}
     sourceLabel={packSourceLabel(pack.source, pack.signed)}
     downloads={store?.downloads}
-    description={pluginDescription(pack.id, store?.description || pack.description)} icon={pack.icon || store?.icon}
+    description={pluginDescription(pack.id, store?.description || pack.description)} icon={resolvePluginIconSrc(pack.icon || store?.icon, resolveIcon)}
     artwork={pack.id === 'agent2api-web-providers' ? 'web' : 'providers'} initialPane={initialPane ?? 'settings'}
     onClose={onClose} t={t}
     metadata={(sourceRepo || origins.length > 0) ? (
@@ -71,7 +76,7 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
     settingsActions={<Button variant='destructive' size='sm' disabled={locked} onClick={onRemove}>{t('卸载插件')}</Button>}
     settings={<>
       {/* 合并运行状态与版本信息为统一的平面分组，用发丝线分隔，不再拆成多个孤立卡片 */}
-      <div className='divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
+      <div className='shrink-0 divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
         <div className='flex flex-col gap-2 px-3.5 py-3'>
           <Label htmlFor={`${idPrefix}-enabled`} className='justify-between text-[13px] font-semibold text-foreground'>
             {t('启用')}
@@ -91,9 +96,11 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
         </div>
         <div className='flex flex-col gap-2 px-3.5 py-3'>
           <h3 className='m-0 text-[13px] font-semibold text-foreground'>{t('版本')}</h3>
-          <PluginUpdateDetails pack={pack} update={update} operation={operation} disabled={locked} onUpdate={onUpdate} onNotes={onNotes} />
+          <PluginUpdateDetails pack={pack} update={update} operation={operation} disabled={locked} checking={checking} onUpdate={onUpdate} onCheck={onCheck} onNotes={onNotes} />
         </div>
       </div>
+
+      <PluginPackExtras pack={pack} disabled={locked} />
 
       {showProviders ? <DialogSection>
         <h3 className='m-0 flex items-baseline justify-between gap-3'>

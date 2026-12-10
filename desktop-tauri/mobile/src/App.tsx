@@ -25,7 +25,10 @@ import {
 import { NotificationSheet } from './views/NotificationSheet'
 import { OauthSheet } from './views/OauthSheet'
 import { PricingSheet } from './views/PricingSheet'
+import { UsageScheduleSheet } from './views/UsageScheduleSheet'
 import { SettingsView } from './views/SettingsView'
+import { MobileClaimVerificationNotice } from './views/MobileClaimVerificationNotice'
+import { MobileTaskCaptchaNotice } from './views/MobileTaskCaptchaNotice'
 
 function ActiveSheetHost() {
   const { sheet } = useStore()
@@ -53,6 +56,8 @@ function ActiveSheetHost() {
       return <LogsSheet onClose={close} />
     case 'forwarding-config':
       return <ForwardingConfigSheet onClose={close} />
+    case 'usage-schedule':
+      return <UsageScheduleSheet onClose={close} />
     case 'password':
       return <PasswordSheet onClose={close} />
     case 'notifications':
@@ -149,6 +154,8 @@ export function App() {
       {tab === 'chat' ? <ChatView /> : null}
       {tab === 'settings' ? <SettingsView /> : null}
       <ConnectionBanner />
+      <MobileClaimVerificationNotice />
+      <MobileTaskCaptchaNotice />
       <NavigationDock />
       <ActiveSheetHost />
       <ToastHost />

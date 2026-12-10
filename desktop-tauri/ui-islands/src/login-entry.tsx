@@ -9,4 +9,5 @@
  * 登录岛在模块求值时就同步挂载（见 login-page.tsx 末尾），所以这里只做
  * 一次副作用导入。
  */
+import './desktop-titlebar'
 import './islands/login-page'

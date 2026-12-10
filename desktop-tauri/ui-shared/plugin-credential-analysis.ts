@@ -30,10 +30,12 @@ function t(key: string, params?: Record<string, string | number>): string {
 }
 
 export const ACCOUNT_FILE_FORMAT = 'agent2api-account'
+export const ZCODE_SWITCH_SEALED_FORMAT = 'zsw-accounts-bundle'
+export const ZCODE_SWITCH_BUNDLE_FORMAT = 'zcode-accounts-bundle'
 export const NATIVE_TEXT_LIMIT = 262144
 export const SOFTWARE_EXPORT_LIMIT = 16 * 1024 * 1024
 export const MAX_SELECTED_FILES = 200
-export const DEFAULT_CREDENTIAL_ACCEPT = '.json,.info,.txt,.bin,.dsh'
+export const DEFAULT_CREDENTIAL_ACCEPT = '.json,.zsb,.info,.txt,.bin,.dsh'
 
 export type CredentialUploadItem = {
   id: string
@@ -42,6 +44,7 @@ export type CredentialUploadItem = {
   text?: string
   base64?: string
   exportKind?: 'single' | 'multi'
+  sealedKind?: 'zcode-switch'
   accountCount?: number
   detail?: string
 }
@@ -49,6 +52,8 @@ export type CredentialUploadItem = {
 export type SoftwareExportInfo = {
   kind: 'single' | 'multi'
   accountCount: number
+  sealedKind?: 'zcode-switch'
+  bundleKind?: 'zcode-switch'
 }
 
 export type EffectiveCredentialFile = CredentialFileShape & {
@@ -78,12 +83,46 @@ function isSoftwareAccountRecord(value: unknown): boolean {
     || typeof value.apiKey === 'string'
 }
 
+function isZcodeSwitchSealedObject(value: Record<string, unknown>): boolean {
+  if (value.format === ZCODE_SWITCH_SEALED_FORMAT) return true
+  return isPlainObject(value.kdf)
+    && isPlainObject(value.cipher)
+    && value.cipher.algo === 'aes-256-gcm'
+}
+
+function isZcodeNativeCredentialObject(value: Record<string, unknown>): boolean {
+  if (isPlainObject(value.credentials) && isZcodeNativeCredentialObject(value.credentials)) {
+    return true
+  }
+  if (typeof value.zcodejwttoken === 'string' || typeof value['oauth:active_provider'] === 'string') {
+    return true
+  }
+  if (Object.keys(value).some(key => key.startsWith('oauth:bigmodel:') || key.startsWith('oauth:zai:'))) {
+    return true
+  }
+  const providers = isPlainObject(value.config) && isPlainObject(value.config.provider)
+    ? value.config.provider
+    : isPlainObject(value.provider)
+      ? value.provider
+      : undefined
+  if (providers && Object.keys(providers).some(key => key.startsWith('builtin:bigmodel') || key.startsWith('builtin:zai'))) {
+    return true
+  }
+  return false
+}
+
 export function inspectSoftwareExport(text: string): SoftwareExportInfo | undefined {
   const trimmed = text.trim()
   if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return undefined
   let parsed: unknown
   try { parsed = JSON.parse(trimmed) } catch { return undefined }
   if (isPlainObject(parsed)) {
+    if (isZcodeSwitchSealedObject(parsed)) {
+      return { kind: 'multi', accountCount: 0, sealedKind: 'zcode-switch', bundleKind: 'zcode-switch' }
+    }
+    if (parsed.format === ZCODE_SWITCH_BUNDLE_FORMAT && Array.isArray(parsed.accounts)) {
+      return { kind: 'multi', accountCount: parsed.accounts.length, bundleKind: 'zcode-switch' }
+    }
     if (parsed.format === ACCOUNT_FILE_FORMAT) return { kind: 'single', accountCount: 1 }
     let root: Record<string, unknown> = parsed
     if (!Object.hasOwn(parsed, 'accounts') && !Object.hasOwn(parsed, 'provider')
@@ -99,6 +138,14 @@ export function inspectSoftwareExport(text: string): SoftwareExportInfo | undefi
     return { kind: 'multi', accountCount: parsed.length }
   }
   return undefined
+}
+
+export function needsBundlePassword(uploads: CredentialUploadItem[], textValue: string): boolean {
+  if (uploads.some(item => item.sealedKind === 'zcode-switch')) return true
+  if (!uploads.length && textValue.trim()) {
+    return inspectSoftwareExport(textValue)?.sealedKind === 'zcode-switch'
+  }
+  return false
 }
 
 export function multilineLoginPrompt(
@@ -213,10 +260,19 @@ export function analyzeCredentialText(raw: string): CredentialTextAnalysis {
 
   const softwareExport = inspectSoftwareExport(trimmed)
   if (softwareExport) {
+    if (softwareExport.sealedKind === 'zcode-switch') {
+      return {
+        state: 'ok',
+        summary: t('已识别 zcode-switch 加密导出包（.zsb），需输入口令解密'),
+        accountCount: 1,
+      }
+    }
     if (softwareExport.kind === 'multi') {
       return {
         state: 'ok',
-        summary: t('已识别多账号导出 · 含 {count} 个账号', { count: softwareExport.accountCount }),
+        summary: softwareExport.bundleKind === 'zcode-switch'
+          ? t('已识别 zcode-switch 账号包 · 含 {count} 个账号', { count: softwareExport.accountCount })
+          : t('已识别多账号导出 · 含 {count} 个账号', { count: softwareExport.accountCount }),
         accountCount: softwareExport.accountCount,
       }
     }
@@ -257,6 +313,16 @@ export function analyzeCredentialText(raw: string): CredentialTextAnalysis {
       }
       if (isPlainObject(parsed)) {
         const detail = extractCredentialIdentity(parsed)
+        if (isZcodeNativeCredentialObject(parsed)) {
+          const isSwitch = isPlainObject(parsed.credentials)
+          return {
+            state: 'ok',
+            summary: isSwitch
+              ? (detail ? t('已识别 zcode-switch 凭据 · {detail}', { detail }) : t('已识别 zcode-switch 凭据'))
+              : (detail ? t('已识别 ZCode 原生凭据 · {detail}', { detail }) : t('已识别 ZCode 原生凭据')),
+            accountCount: 1,
+          }
+        }
         if (isPlainObject(parsed.token)) {
           return {
             state: 'ok',
@@ -290,8 +356,13 @@ export function formatFileSize(bytes: number): string {
 
 export function summarizeUploadedTextDetail(text: string): string | undefined {
   const softwareExport = inspectSoftwareExport(text)
+  if (softwareExport?.sealedKind === 'zcode-switch') {
+    return t('zcode-switch 加密导出包')
+  }
   if (softwareExport?.kind === 'multi') {
-    return t('多账号导出')
+    return softwareExport.bundleKind === 'zcode-switch'
+      ? t('zcode-switch 账号包')
+      : t('多账号导出')
   }
   const analysis = analyzeCredentialText(text)
   if (analysis.state === 'ok') {

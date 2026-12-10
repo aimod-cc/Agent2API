@@ -193,6 +193,8 @@ mod tests {
                 upstream_model: "claude-sonnet".into(),
                 upstream_reasoning: String::new(),
                 upstream_protocol: String::new(),
+                downstream_request_id: String::new(),
+                upstream_request_id: String::new(),
                 attempts: 1,
                 first_response_ms: None,
                 phase: "waiting".into(),

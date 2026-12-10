@@ -119,12 +119,19 @@ struct Ownership {
 impl Drop for Ownership {
     fn drop(&mut self) {
         if !self.operation.success.load(Ordering::Acquire) {
-            self.operation.cancel();
+            // 只封发送门，不提前 cancel operation.stop，以免在 biased select 中抢先覆盖 run() 的真实错误。
+            self.operation.gate.fetch_or(SEND_CLOSED, Ordering::AcqRel);
         }
         drop(self.input.take());
         drop(self.execution.take());
         drop(self.permit.take());
         self.operation.ended();
+    }
+}
+
+fn revoke_trae_only(call: &Call) {
+    if let Ok(state) = call.session.state.lock() {
+        state.trae.revoke();
     }
 }
 
@@ -179,7 +186,7 @@ pub(in crate::server::core::login::managed) async fn exchange(
     let input = match call.take_trae_exchange() {
         Ok(input) => input,
         Err(error) => {
-            call.session.close();
+            revoke_trae_only(call);
             return Err(error);
         }
     };
@@ -206,18 +213,39 @@ pub(in crate::server::core::login::managed) async fn exchange(
         operation: operation.clone(),
         returned: false,
     };
-    let mut ownership = Ownership {
+    let ownership = Ownership {
         operation: operation.clone(),
         input: Some(input),
         execution: Some(execution.clone()),
         permit: None,
     };
+    let outcome = exchange_inner(call, &operation, ownership).await;
+    // 正常返回 Err 时只封 Trae 发送与监听门，留给上层 managed::invoke 先落定真实错误再关闭 session，
+    // 避免提前 cancel session 导致 call_wasm_managed / call.validate 吞掉真实换码或身份错误。
+    // 若外层 Future 被异步丢弃或 panic，Waiter::drop 仍会兜底 close session。
+    waiter.returned = true;
+    if outcome.is_err() {
+        super::cancel_exchange(call, &operation);
+        revoke_trae_only(call);
+    }
+    outcome
+}
+
+async fn exchange_inner(
+    call: &Call,
+    operation: &Arc<Operation>,
+    mut ownership: Ownership,
+) -> Result<Value, GatewayError> {
     ownership.permit = Some(
         slots()
             .try_acquire_owned()
             .map_err(|_| super::stopped_error())?,
     );
-    register(&operation)?;
+    register(operation)?;
+    let execution = ownership
+        .execution
+        .as_ref()
+        .ok_or_else(super::stopped_error)?;
     execution.with_current(call, || {
         let mut state = call
             .session
@@ -232,7 +260,7 @@ pub(in crate::server::core::login::managed) async fn exchange(
             &state,
             call,
             ownership.input.as_ref().ok_or_else(super::stopped_error)?,
-            &operation,
+            operation,
         ) {
             return Err(super::stopped_error());
         }
@@ -264,10 +292,10 @@ pub(in crate::server::core::login::managed) async fn exchange(
     begin.send(()).map_err(|_| super::stopped_error())?;
     let result = tokio::select! {
         biased;
+        result = result_rx => result.map_err(|_| super::stopped_error())??,
         _ = call.ended() => return Err(super::stopped_error()),
         _ = operation.stop.cancelled() => return Err(super::stopped_error()),
         _ = operation.runtime.stopped.cancelled() => return Err(super::stopped_error()),
-        result = result_rx => result.map_err(|_| super::stopped_error())??,
     };
     identity::validate_value(
         call,
@@ -276,7 +304,6 @@ pub(in crate::server::core::login::managed) async fn exchange(
             .get("account")
             .ok_or_else(super::identity_error)?,
     )?;
-    waiter.returned = true;
     Ok(result.into_value())
 }
 
@@ -343,7 +370,8 @@ async fn run(
         .expires_at
         .is_some_and(|at| at <= crate::server::logging::now_ms())
     {
-        return Err(super::stopped_error());
+        crate::server::logging::log("[Login][Trae]", "ExchangeToken 返回的令牌已过期");
+        return Err(super::stopped_error_with_detail("上游返回的令牌已过期"));
     }
     let worker_deadline = deadline.min(Instant::now() + network::Kind::Profile.budget());
     if Instant::now() >= worker_deadline {

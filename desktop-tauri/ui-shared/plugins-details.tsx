@@ -100,7 +100,7 @@ export function PluginDetailsDialog({
     >
       <DialogContent
         showCloseButton={!closeDisabled}
-        className='h-[min(520px,calc(100dvh-48px))] w-[min(560px,calc(100vw-32px))] text-foreground'
+        className='flex max-h-[min(720px,calc(100dvh-48px))] w-[min(640px,calc(100vw-32px))] flex-col text-foreground'
       >
         <DialogHeader className='shrink-0 items-start gap-3 pr-11'>
           <PluginArtwork src={icon} kind={artwork} />
@@ -122,7 +122,7 @@ export function PluginDetailsDialog({
         </DialogHeader>
         <DialogDescription className='sr-only'>{t('插件详情')}</DialogDescription>
 
-        <DialogBody className='min-h-0 flex-1 gap-3.5 [scrollbar-gutter:stable]'>
+        <DialogBody className='min-h-0 flex-1 overflow-y-auto gap-3.5 [scrollbar-gutter:stable] [&>*]:shrink-0'>
           <div className='flex flex-col gap-2'>
             <p className='m-0 whitespace-pre-wrap break-words text-[13px] leading-6 text-subtle'>
               {description || t('作者尚未提供插件介绍。')}

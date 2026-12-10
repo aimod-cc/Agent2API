@@ -218,6 +218,9 @@ pub const RESERVED_KV_KEYS: &[&str] = &[
     "scriptPluginIdentities",
     // 本机直连 Agent 采集配置与目录列表（core::local_direct），属于本机配置，不随网关配置保存被清空。
     "localDirectAgents",
+    // 账号预热配置与排期冷却状态（core::account_warmup），不随普通网关配置保存被清空。
+    "accountWarmup",
+    "accountWarmupState",
 ];
 
 /// 这个键是否属于「其它零散状态」（即不归网关配置管）。
@@ -392,7 +395,16 @@ pub fn is_reserved(key: &str) -> bool {
 /// 区分精准测速（`exact`）、参考估算（`estimated`）与具体未测速原因（`non_stream` /
 /// `too_short` / `upstream_burst` / `hidden_reasoning` / `no_data`），消除前端统一
 /// 报错感提示；旧行默认空串沿用既有兜底逻辑。
-pub const SCHEMA_VERSION: i64 = 44;
+///
+/// ── 版本 45：本机直连索引补齐远端客户端设备标识 ──────────────
+/// 为 `local_direct_refs` 增加 `device_id` 与 `device_name` 列（空串表示服务端
+/// 本机采集，非空表示某台桌面客户端电脑上报），用于多台电脑接入同一远端服务器
+/// 时的去重隔离、按设备统计与原电脑按需预览对话原文。
+/// ── 版本 46：请求日志记录上下游 request id ────────────────────
+/// `requests` 增加 `downstream_request_id` 与 `upstream_request_id` 两列：前者来自
+/// 客户端请求头（x-request-id / cf-ray），后者来自上游响应头；都保留来源头名，
+/// 空串表示旧行或没采到。请求日志的「请求 ID」列与详情用它们对账上游。
+pub const SCHEMA_VERSION: i64 = 47;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1147,8 +1159,96 @@ fn apply_version(
         42 => conn.execute_batch(include_str!("schema_task_plugins_source.sql")),
         43 => v43_upgrade_logs_and_indexes(conn),
         44 => v44_upgrade_request_speed_status(conn),
+        45 => v45_upgrade_local_direct_device_cols(conn),
+        46 => v46_upgrade_request_ids(conn),
+        47 => v47_upgrade_task_plugins_captcha(conn),
         _ => Ok(()),
     }
+}
+
+/// 版本 46：为 `requests` 补齐上下游 request id 两列（请求日志的请求 ID 列与详情）。
+fn v46_upgrade_request_ids(conn: &Connection) -> rusqlite::Result<()> {
+    let has_downstream: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'downstream_request_id'",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_upstream: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name = 'upstream_request_id'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_downstream > 0 && has_upstream > 0 {
+        return Ok(());
+    }
+    if has_downstream == 0 && has_upstream == 0 {
+        return conn.execute_batch(include_str!("schema_request_ids.sql"));
+    }
+    if has_downstream == 0 {
+        conn.execute_batch(
+            "ALTER TABLE requests ADD COLUMN downstream_request_id TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    if has_upstream == 0 {
+        conn.execute_batch(
+            "ALTER TABLE requests ADD COLUMN upstream_request_id TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    Ok(())
+}
+
+/// 版本 47：为 `task_plugins` 补充人机验证权限声明与用户开关列。
+fn v47_upgrade_task_plugins_captcha(conn: &Connection) -> rusqlite::Result<()> {
+    let has_declares: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('task_plugins') WHERE name = 'declares_captcha'",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_allowed: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('task_plugins') WHERE name = 'captcha_allowed'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_declares == 0 {
+        conn.execute_batch(
+            "ALTER TABLE task_plugins ADD COLUMN declares_captcha INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    if has_allowed == 0 {
+        conn.execute_batch(
+            "ALTER TABLE task_plugins ADD COLUMN captcha_allowed INTEGER NOT NULL DEFAULT 1;",
+        )?;
+    }
+    Ok(())
+}
+
+/// 版本 45：为 `local_direct_refs` 补齐 `device_id` 与 `device_name` 列，支持桌面客户端远端上报本机直连用量。
+fn v45_upgrade_local_direct_device_cols(conn: &Connection) -> rusqlite::Result<()> {
+    let has_device_id: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('local_direct_refs') WHERE name = 'device_id'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_device_id == 0 {
+        conn.execute_batch(
+            "ALTER TABLE local_direct_refs ADD COLUMN device_id TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    let has_device_name: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('local_direct_refs') WHERE name = 'device_name'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_device_name == 0 {
+        conn.execute_batch(
+            "ALTER TABLE local_direct_refs ADD COLUMN device_name TEXT NOT NULL DEFAULT '';",
+        )?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_local_direct_refs_device_agent \
+         ON local_direct_refs(device_id, agent_id, ts DESC);",
+    )?;
+    Ok(())
 }
 
 /// 版本 44：为 `requests` 补齐 `decode_status` 列，记录测速判定状态。

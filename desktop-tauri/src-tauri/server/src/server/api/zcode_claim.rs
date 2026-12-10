@@ -160,7 +160,7 @@ pub async fn captcha_config(state: &ServerState, account_id: &str) -> Response {
     };
     let wasm = plugin_host::wasm::owns(&provider);
     if !wasm && !verification::legacy_native(&provider) {
-        return management_error(400, "当前执行体不支持 ZCode 验证码配置");
+        return management_error(400, "当前执行体不支持账号验证码配置");
     }
     match call_action(state, account_id, "claim.captcha-config", &Value::Null).await {
         Ok(body) => {

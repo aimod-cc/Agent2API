@@ -23,8 +23,9 @@ use super::clock::{date_key, day_of, local_midnight_ms};
 use super::record::{DailyEntry, RequestEntry};
 use super::report::{
     build_accounts, build_models, build_providers, build_top_model, cache_rates, cache_trend_24h,
-    daily_trend, heatmap, model_stat_key, normalize_range, push_account_accum, push_model_accum,
-    push_provider_accum, range_bounds, range_totals, streak, SummaryRow,
+    daily_trend, heatmap, heatmap_months, heatmap_weeks, model_stat_key, normalize_range,
+    push_account_accum, push_model_accum, push_provider_accum, range_bounds, range_totals, streak,
+    SummaryRow,
 };
 use super::{daily, sql};
 use super::legacy;
@@ -297,6 +298,8 @@ pub(super) fn summarize(
     let models = build_models(&totals.model_totals);
     let trend = daily_trend(daily, &start_date, &end_date);
     let map = heatmap(daily, now_day);
+    let weeks = heatmap_weeks(daily);
+    let months = heatmap_months(daily);
     let consecutive = streak(daily, now_day);
 
     // cacheRates 走 SQL 侧的窗口合计（四组 (hit, input)，见 `sql::sum_cache_windows`）；
@@ -334,6 +337,8 @@ pub(super) fn summarize(
         // 「用量花在哪个模型上」——报表的「模型用量」环形图直接读它
         "models": models,
         "heatmap": map,
+        "heatmapWeeks": weeks,
+        "heatmapMonths": months,
         "cacheRates": rates,
         "cacheTrend24h": cache_trend,
         "dailyTrend": trend,

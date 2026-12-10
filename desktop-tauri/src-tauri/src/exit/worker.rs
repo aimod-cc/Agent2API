@@ -21,17 +21,24 @@ pub(super) fn spawn(app: AppHandle, shared: Arc<Coordinator>, operation: Arc<Ope
             return;
         }
         let outcome = std::panic::AssertUnwindSafe(run(&app_task, &state, &current)).catch_unwind().await;
+        let is_install = matches!(current.action, Action::Install(_));
         match outcome {
             Ok(Ok(())) => guard.complete(),
             Ok(Err(message)) => {
                 state.lock().allowed = None;
-                current.fail(message);
-                ui::error(&app_task, &state, message);
+                current.fail(message.clone());
+                if !is_install {
+                    let allow_force = message == CLEANUP_FAILED
+                        || message.contains("未能确认本地网关和插件已安全停止");
+                    ui::error(&app_task, &state, &message, allow_force);
+                }
             }
             Err(_) => {
                 state.lock().allowed = None;
                 current.fail(INTERRUPTED);
-                ui::error(&app_task, &state, INTERRUPTED);
+                if !is_install {
+                    ui::error(&app_task, &state, INTERRUPTED, false);
+                }
             }
         }
     };
@@ -45,34 +52,109 @@ pub(super) fn spawn(app: AppHandle, shared: Arc<Coordinator>, operation: Arc<Ope
         }
         Err(_) => {
             operation.fail(INTERRUPTED);
-            ui::error(&app, &shared, INTERRUPTED);
+            if !matches!(operation.action, Action::Install(_)) {
+                ui::error(&app, &shared, INTERRUPTED, false);
+            }
         }
     }
 }
 
-async fn run(app: &AppHandle, shared: &Arc<Coordinator>, operation: &Arc<Operation>) -> Result<(), &'static str> {
+fn describe_blockers(blockers: &[&str]) -> String {
+    let labels: Vec<&'static str> = blockers
+        .iter()
+        .filter_map(|code| match *code {
+            "main" => Some("外部对话或接口连接尚未断开"),
+            "panel" => Some("本地管理界面请求尚未结束"),
+            "plugins" => Some("部分插件未能及时退出"),
+            "stats" => Some("数据库统计收尾尚未完成"),
+            "startup" => Some("服务初始化尚未完成"),
+            _ => None,
+        })
+        .collect();
+    if labels.is_empty() {
+        String::new()
+    } else {
+        labels.join("、")
+    }
+}
+
+async fn run(app: &AppHandle, shared: &Arc<Coordinator>, operation: &Arc<Operation>) -> Result<(), String> {
     let action = operation.action.clone();
+    let is_install = matches!(action, Action::Install(_));
+    let started = std::time::Instant::now();
     if action.closes_backend() {
-        let state = app.state::<AppState>();
-        if let Err(detail) = backend::shutdown_and_wait(&state).await {
-            // 后端只返回固定状态/计数；用户提示不混入凭据或未知安装路径。
-            eprintln!("[Exit] 后端关闭未完成: {detail}");
-            return Err(CLEANUP_FAILED);
+        let already_cleaned = shared.lock().cleaned;
+        if !already_cleaned {
+            let state = app.state::<AppState>();
+            let progress_task = if is_install {
+                let app_prog = app.clone();
+                Some(tauri::async_runtime::handle().inner().spawn(async move {
+                    let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+                    loop {
+                        interval.tick().await;
+                        let st = app_prog.state::<AppState>();
+                        let phase = if backend::is_draining_cutoff(&st) {
+                            "draining"
+                        } else {
+                            "stopping"
+                        };
+                        let blockers = backend::pending_blockers(&st);
+                        super::emit_install_progress(
+                            &app_prog,
+                            phase,
+                            started.elapsed().as_secs(),
+                            &blockers,
+                            None,
+                        );
+                    }
+                }))
+            } else {
+                None
+            };
+            let shutdown_result = backend::shutdown_and_wait(&state).await;
+            if let Some(task) = progress_task {
+                task.abort();
+            }
+            if let Err(detail) = shutdown_result {
+                // 后端只返回固定状态/计数；用户提示不混入凭据或未知安装路径。
+                eprintln!("[Exit] 后端关闭未完成: {detail}");
+                let blockers = backend::pending_blockers(&state);
+                let reason = describe_blockers(&blockers);
+                if is_install {
+                    let message = if reason.is_empty() {
+                        "未能确认本地网关和插件已安全停止，已自动完成数据库保底保存。您可以点击「强制退出并安装」或打开安装包目录手动安装。".to_string()
+                    } else {
+                        format!(
+                            "未能确认本地网关和插件已安全停止（{reason}），已自动完成数据库保底保存。您可以点击「强制退出并安装」或打开安装包目录手动安装。"
+                        )
+                    };
+                    super::emit_install_progress(
+                        app,
+                        "failed",
+                        started.elapsed().as_secs(),
+                        &blockers,
+                        Some(&message),
+                    );
+                    return Err(message);
+                }
+                return Err(CLEANUP_FAILED.to_string());
+            }
+            shared.lock().cleaned = true;
         }
-        shared.lock().cleaned = true;
         operation.lock().cleanup_confirmed = true;
     }
     let running = matches!(operation.lock().phase, Phase::Running);
     if !running || shared.lock().poisoned {
-        return Err(INTERRUPTED);
+        return Err(INTERRUPTED.to_string());
     }
     match action {
         Action::Quit(code) => final_exit(app, shared, operation, Allowed::Quit(code), json!({"requested": true})),
         Action::Restart => final_exit(app, shared, operation, Allowed::Restart, json!({"restarting": true})),
         Action::Install(installer) => {
             if installer.closes_backend() && !operation.lock().cleanup_confirmed {
-                return Err(CLEANUP_FAILED);
+                return Err(CLEANUP_FAILED.to_string());
             }
+            super::emit_install_progress(app, "launching", started.elapsed().as_secs(), &[], None);
             let value = launch(operation, installer.clone()).await?;
             if installer.exit_after() {
                 final_exit(app, shared, operation, Allowed::Quit(0), value)
@@ -83,11 +165,11 @@ async fn run(app: &AppHandle, shared: &Arc<Coordinator>, operation: &Arc<Operati
     }
 }
 
-fn complete(operation: &Operation, value: Value) -> Result<(), &'static str> {
+fn complete(operation: &Operation, value: Value) -> Result<(), String> {
     {
         let mut state = operation.lock();
         if !matches!(state.phase, Phase::Running) {
-            return Err(INTERRUPTED);
+            return Err(INTERRUPTED.to_string());
         }
         state.phase = Phase::Done(value);
     }
@@ -95,12 +177,12 @@ fn complete(operation: &Operation, value: Value) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn final_exit(app: &AppHandle, shared: &Coordinator, operation: &Operation, allow: Allowed, value: Value) -> Result<(), &'static str> {
+fn final_exit(app: &AppHandle, shared: &Coordinator, operation: &Operation, allow: Allowed, value: Value) -> Result<(), String> {
     {
         let mut state = shared.lock();
         let mut current = operation.lock();
         if !state.cleaned || !current.cleanup_confirmed || state.poisoned || !matches!(current.phase, Phase::Running) {
-            return Err(INTERRUPTED);
+            return Err(INTERRUPTED.to_string());
         }
         state.allowed = Some(allow);
         current.phase = Phase::Done(value);
@@ -114,7 +196,7 @@ fn final_exit(app: &AppHandle, shared: &Coordinator, operation: &Operation, allo
     Ok(())
 }
 
-async fn launch(operation: &Arc<Operation>, installer: super::installer::Verified) -> Result<Value, &'static str> {
+async fn launch(operation: &Arc<Operation>, installer: super::installer::Verified) -> Result<Value, String> {
     let (sender, receiver) = oneshot::channel();
     let guard = LaunchGuard { operation: operation.clone(), completed: false };
     let runner = operation.clone();
@@ -136,19 +218,23 @@ async fn launch(operation: &Arc<Operation>, installer: super::installer::Verifie
             guard.complete();
             runner.changed.notify_waiters();
         })
-    })).map_err(|_| INTERRUPTED)?;
+    })).map_err(|_| INTERRUPTED.to_string())?;
     operation.lock().final_task = Some(task);
-    let result = receiver.await.map_err(|_| INTERRUPTED)?;
+    let result = receiver.await.map_err(|_| INTERRUPTED.to_string())?;
     let mut waiting = WaitingLaunch { operation: operation.clone(), job: operation.lock().final_task.take() };
     let Some(job) = waiting.job.as_mut() else {
-        return Err(INTERRUPTED);
+        return Err(INTERRUPTED.to_string());
     };
     let joined = job.await;
     waiting.job.take();
-    joined.map_err(|_| INTERRUPTED)?;
+    joined.map_err(|_| INTERRUPTED.to_string())?;
     result.map_err(|detail| {
         eprintln!("[Exit] 安装器未确认启动: {detail}");
-        ACTION_FAILED
+        if detail.contains("UAC") || detail.contains("管理员权限") {
+            detail
+        } else {
+            ACTION_FAILED.to_string()
+        }
     })
 }
 

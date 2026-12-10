@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 use super::{UpdateError, UpdateManager};
 
+#[cfg(any(target_os = "linux", test))]
+mod identity;
 #[cfg(target_os = "linux")]
 mod transport;
 #[cfg(target_os = "linux")]
@@ -72,6 +74,9 @@ pub fn status() -> Option<UpdateTask> {
         || (task.phase != "downloading" && now - task.updated_at > 10 * 60_000))
     {
         task.set_phase("failed", Some("升级任务中断，请检查服务日志后重新发起更新".to_string()));
+    }
+    if task.obsolete_failure(super::CURRENT_VERSION) {
+        return None;
     }
     Some(task)
 }

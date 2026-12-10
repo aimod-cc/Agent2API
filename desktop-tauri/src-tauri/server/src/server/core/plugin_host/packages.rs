@@ -33,17 +33,43 @@ impl Drop for PreparedPack {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PrepareFailure {
+    /// 签名缺失、算法不支持、公钥不在信任列表或签名与内容不匹配。
+    Signature(String),
+    /// 解包、清单、版本、权限或托管来源等非签名类安全/兼容性校验失败。
+    Validation(String),
+}
+
+impl PrepareFailure {
+    pub(super) fn into_message(self) -> String {
+        match self {
+            Self::Signature(message) | Self::Validation(message) => message,
+        }
+    }
+}
+
 pub fn prepare(
     bytes: &[u8],
     expected_id: Option<&str>,
     expected_version: Option<&str>,
     require_signed: bool,
 ) -> Result<PreparedPack, String> {
+    prepare_detailed(bytes, expected_id, expected_version, require_signed)
+        .map_err(PrepareFailure::into_message)
+}
+
+pub(super) fn prepare_detailed(
+    bytes: &[u8],
+    expected_id: Option<&str>,
+    expected_version: Option<&str>,
+    require_signed: bool,
+) -> Result<PreparedPack, PrepareFailure> {
     if bytes.is_empty() || bytes.len() > MAX_PACK_BYTES {
-        return Err(format!(
+        return Err(PrepareFailure::Validation(format!(
             "插件包必须为非空且不超过 {} MiB 的 zip",
             MAX_PACK_BYTES / (1024 * 1024)
-        ));
+        )));
     }
     let staging = install::plugins_dir().join(".staging").join(format!(
         "pack-{}-{}-{}",
@@ -51,22 +77,30 @@ pub fn prepare(
         crate::server::logging::now_ms(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed),
     ));
-    std::fs::create_dir_all(&staging).map_err(|error| format!("创建临时目录失败：{error}"))?;
-    let prepared = (|| {
-        let extracted = install::extract_zip(bytes, &staging)?;
-        let manifest = extracted.manifest()?;
-        install::validate_manifest(&manifest, proto::PROTOCOL_VERSION)?;
+    std::fs::create_dir_all(&staging)
+        .map_err(|error| PrepareFailure::Validation(format!("创建临时目录失败：{error}")))?;
+    let prepared: Result<PreparedPack, PrepareFailure> = (|| {
+        let extracted = install::extract_zip(bytes, &staging).map_err(PrepareFailure::Validation)?;
+        let manifest = extracted.manifest().map_err(PrepareFailure::Validation)?;
+        install::validate_manifest(&manifest, proto::PROTOCOL_VERSION)
+            .map_err(PrepareFailure::Validation)?;
         if manifest.id == super::script::HOST_ID || super::script::is_package(&manifest.id) {
-            return Err("该插件标识保留给脚本运行环境，不能安装为原生插件".to_string());
+            return Err(PrepareFailure::Validation(
+                "该插件标识保留给脚本运行环境，不能安装为原生插件".to_string(),
+            ));
         }
-        let is_wasm = extracted.validate(&staging, &manifest)?;
+        let is_wasm = extracted
+            .validate(&staging, &manifest)
+            .map_err(PrepareFailure::Validation)?;
         if manifest.id.is_empty() || manifest.id.len() > 128
             || !manifest
                 .id
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
         {
-            return Err("插件包 id 只能包含小写字母、数字和连字符".to_string());
+            return Err(PrepareFailure::Validation(
+                "插件包 id 只能包含小写字母、数字和连字符".to_string(),
+            ));
         }
         if manifest.version.is_empty() || manifest.version.len() > 128
             || !manifest
@@ -76,25 +110,43 @@ pub fn prepare(
             || crate::server::core::update::compare_versions(&manifest.version, &manifest.version)
                 .is_none()
         {
-            return Err("插件包版本号不是合法的语义化版本".to_string());
+            return Err(PrepareFailure::Validation(
+                "插件包版本号不是合法的语义化版本".to_string(),
+            ));
         }
         if expected_id.is_some_and(|id| id != manifest.id)
             || expected_version.is_some_and(|version| version != manifest.version)
         {
-            return Err("下载包的 id 或版本与所选发行版不一致，已拒绝安装".to_string());
+            return Err(PrepareFailure::Validation(
+                "下载包的 id 或版本与所选发行版不一致，已拒绝安装".to_string(),
+            ));
         }
         let target = super::host_target();
         let entry = install::entry_for_target(&manifest, &target)
-            .ok_or_else(|| format!("插件包没有为当前平台（{target}）提供入口"))?;
+            .ok_or_else(|| PrepareFailure::Validation(format!("插件包没有为当前平台（{target}）提供入口")))?;
         if !staging.join(&entry).is_file() {
-            return Err(format!("包里的入口二进制不存在：{entry}"));
+            return Err(PrepareFailure::Validation(format!("包里的入口二进制不存在：{entry}")));
         }
-        let signature = extracted.signature(&manifest, &target)?;
+        let signature = extracted.signature(&manifest, &target).map_err(|_| {
+            PrepareFailure::Signature(
+                "签名算法不受支持、公钥不在信任列表或签名与包内容不匹配".to_string(),
+            )
+        })?;
         if require_signed && signature != SignatureState::Verified {
-            return Err("此下载方式只接受通过可信签名校验的插件包；未签名包请从原来源下载后手动安装".to_string());
+            return Err(PrepareFailure::Signature(
+                "此下载方式只接受通过可信签名校验的插件包；未签名包请从原来源下载后手动安装"
+                    .to_string(),
+            ));
         }
-        if !is_wasm { return Err(super::support::LEGACY_REASON.to_string()); }
-        let artifact = provenance::VerifiedArtifact::from_prepared(extracted, &manifest, &entry, &target, signature, &staging)?;
+        if !is_wasm {
+            return Err(PrepareFailure::Validation(
+                super::support::LEGACY_REASON.to_string(),
+            ));
+        }
+        let artifact = provenance::VerifiedArtifact::from_prepared(
+            extracted, &manifest, &entry, &target, signature, &staging,
+        )
+        .map_err(PrepareFailure::Validation)?;
         Ok(PreparedPack {
             staging: staging.clone(),
             manifest,

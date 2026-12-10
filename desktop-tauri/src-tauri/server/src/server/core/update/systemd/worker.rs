@@ -4,7 +4,7 @@ use std::os::unix::fs::OpenOptionsExt;
 
 use serde_json::json;
 
-use super::{files, transport, trust, UpdateTask};
+use super::{files, identity, transport, trust, UpdateTask};
 use crate::server::core::update::{compare_versions, selfupdate, UpdateError, CURRENT_VERSION, MAX_INSTALLER_BYTES};
 
 pub(super) fn run() -> i32 {
@@ -27,9 +27,12 @@ fn handle() -> Result<(), UpdateError> {
     if unsafe { libc::geteuid() } != 0 { return Err(UpdateError::new("升级程序必须由系统服务启动")); }
     let stdin = std::io::stdin();
     let peer = transport::peer_uid(stdin.as_raw_fd())?;
-    let service_uid = std::env::var("AGENT2API_UPDATER_UID").ok().and_then(|value| value.parse::<u32>().ok())
+    let service_uid = std::env::var("AGENT2API_UPDATER_UID").ok().and_then(|value| value.trim().parse::<u32>().ok())
         .ok_or_else(|| UpdateError::new("升级组件缺少服务账号配置"))?;
-    if service_uid == 0 || peer != service_uid { return Err(UpdateError::new("无权访问本机升级入口")); }
+    let service_user = identity::resolve_expected_user(std::env::var("AGENT2API_UPDATER_USER").ok().as_deref());
+    let passwd = std::fs::read_to_string("/etc/passwd")
+        .map_err(|error| UpdateError::new(format!("无法读取系统账号表：{error}")))?;
+    identity::validate_peer_and_identity(&service_user, service_uid, peer, &passwd)?;
     files::check_installation()?;
     let timeout = libc::timeval { tv_sec: 60, tv_usec: 0 };
     let result = unsafe {
@@ -78,7 +81,7 @@ fn handle() -> Result<(), UpdateError> {
             return Err(UpdateError::new("更新包与官方校验值不一致，现有程序未修改"));
         }
         let prepared = files::prepare(archive.path())?;
-        files::apply(prepared, &mut task)
+        files::apply(prepared, &mut task, &service_user)
     })();
     if let Err(error) = &result {
         task.set_phase("failed", Some(error.message.clone()));

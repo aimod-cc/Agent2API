@@ -405,5 +405,15 @@
   "首次购买使用优惠码 AGENT2API25 享 75 折。": "Use code AGENT2API25 for 25% off your first purchase.",
   "＋ 新增代理": "+ New proxy",
   "＋ 新增订阅": "+ New subscription",
-  "，": ", "
+  "，": ", ",
+  "代理范围": "Proxy scope",
+  "{n} 个本机切号在用": "{n} local switches using",
+  "还没有保存的本机代理": "No local proxies saved yet",
+  "添加当前设备的 HTTP / SOCKS5 地址，或同步本机 EasyClash 端口，供连接远程服务器时本机切号使用。": "Add HTTP / SOCKS5 addresses on this device, or sync local EasyClash ports, for local client switching while connected to a remote server.",
+  "地址由当前桌面设备访问，可用于连接远程服务器时本机切号；客户端带代理启动仅支持无认证的普通 HTTP 代理。": "Accessed from this desktop device and used for local client switching while connected to a remote server. Launching a client with a proxy only supports unauthenticated plain HTTP proxies.",
+  "非直连会先经过当前设备的系统代理，再连接到此代理；系统代理不可用时不会改走直连。": "Non-direct proxies connect through this device's system proxy first, then through this proxy. If the system proxy is unavailable, it will not fall back to direct.",
+  "启用（禁用后，本机切号将无法使用此代理；仍可测试）": "Enabled (when disabled, local client switching cannot use this proxy; testing remains available)",
+  "通过本机代理访问该网址，检查是否能收到 HTTP 响应。留空沿用默认值。": "Visit this URL through the local proxy to check whether an HTTP response is received. Leave blank to use the default.",
+  "有 {n} 个本机切号配置正在使用它（{names}）—— 删除后这些账号在本机切号时需重新选择代理，不会自动直连。": "{n} local switch configurations are using it ({names}) — after deletion, you must reselect a local proxy when switching these accounts (they will not fall back to direct).",
+  "其中 {n} 条正被本机切号配置使用 —— 删除后需重新选择相关账号的本机代理，不会自动直连。": "{n} of them are used by local switch configurations — after deletion, you must reselect local proxies for those accounts (they will not fall back to direct)."
 }

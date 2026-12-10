@@ -13,7 +13,15 @@ const MAX_INTERVAL = 1440
 
 type PaneId = 'check' | 'channel' | 'network'
 
-export function UpdateSettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function UpdateSettingsDialog({
+  open,
+  onClose,
+  title,
+}: {
+  open: boolean
+  onClose: () => void
+  title?: string
+}) {
   const [checkTask, setCheckTask] = React.useState<{ enabled: boolean; interval: number } | null>(null)
   const [intervalDraft, setIntervalDraft] = React.useState('')
   const [checkBusy, setCheckBusy] = React.useState(false)
@@ -97,7 +105,7 @@ export function UpdateSettingsDialog({ open, onClose }: { open: boolean; onClose
   return (
     <Dialog open={open} onOpenChange={next => { if (!next) onClose() }}>
       <DialogContent className='settings-dlg'>
-        <DialogHeader><DialogTitle>{t('更新设置')}</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle>{title || t('更新设置')}</DialogTitle></DialogHeader>
         <DialogBody className='settings-dlg-body'>
           <Sidebar className='prov-rail settings-dlg-rail' aria-label={t('更新设置')}>
             <NavList className='rail-scroll' render={<nav />}>

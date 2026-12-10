@@ -16,7 +16,7 @@ pub fn read(paths: &ResourcePaths) -> Result<Value, String> {
         }
     }
     let servers = node.as_object().ok_or("MCP 配置根不是对象")?.iter().map(|(name, entry)| {
-        let endpoint = entry.get("url").or_else(|| entry.get("httpUrl")).and_then(Value::as_str).map(str::to_string)
+        let endpoint = entry.get("url").or_else(|| entry.get("httpUrl")).or_else(|| entry.get("serverUrl")).and_then(Value::as_str).map(str::to_string)
             .unwrap_or_else(|| match entry.get("command") {
                 Some(Value::String(value)) => value.clone(),
                 Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
@@ -61,7 +61,13 @@ fn validate(def: &ClientDef, value: &Value) -> Result<(), String> {
             Some("remote") => validate_url(object.get("url"))?,
             _ => return Err("OpenCode MCP 类型必须为 local 或 remote".into()),
         }
-    } else if let Some(url) = object.get("httpUrl").or_else(|| object.get("url")) { validate_url(Some(url))?; }
+    } else if let Some(url) = object
+        .get("httpUrl")
+        .or_else(|| object.get("url"))
+        .or_else(|| (def.id == "antigravity").then(|| object.get("serverUrl")).flatten())
+    {
+        validate_url(Some(url))?;
+    }
     else if !object.get("command").and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty()) {
         return Err("MCP 配置需要 command 或 HTTP(S) 地址".into());
     }
@@ -79,4 +85,22 @@ fn format_for(def: &ClientDef) -> &ConfigFormat { &def.format }
 fn validate_url(value: Option<&Value>) -> Result<(), String> {
     let valid = value.and_then(Value::as_str).and_then(|text| url::Url::parse(text).ok()).is_some_and(|url| matches!(url.scheme(), "https" | "http") && url.host_str().is_some() && url.username().is_empty() && url.password().is_none());
     if valid { Ok(()) } else { Err("MCP 地址必须是有效的 HTTP(S) URL".into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::agents::registry;
+
+    #[test]
+    fn antigravity_accepts_server_url_and_url() {
+        let def = registry::find("antigravity").expect("antigravity client");
+        assert!(validate(def, &json!({ "serverUrl": "https://example.com/mcp" })).is_ok());
+        assert!(validate(def, &json!({ "url": "https://example.com/mcp" })).is_ok());
+        assert!(validate(def, &json!({ "command": "npx", "args": ["-y", "demo"] })).is_ok());
+        assert!(validate(def, &json!({ "serverUrl": "ftp://example.com/mcp" })).is_err());
+
+        let claude = registry::find("claude-code").expect("claude-code client");
+        assert!(validate(claude, &json!({ "serverUrl": "https://example.com/mcp" })).is_err());
+    }
 }

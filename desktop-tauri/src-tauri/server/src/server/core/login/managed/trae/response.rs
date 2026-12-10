@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::{context::Variant, network::Kind};
-use crate::server::errors::GatewayError;
+use crate::server::{errors::GatewayError, logging};
 
 pub(super) struct SecretJson(Value);
 impl SecretJson {
@@ -71,25 +71,85 @@ pub(super) struct Profile {
     pub(super) enterprise: Option<String>,
 }
 
+/// 仅提取脱敏后的数值业务码供日志/诊断使用；不返回任何字符串原文，并自动清零解析缓冲。
+pub(super) fn sanitized_biz_code(bytes: &[u8]) -> Option<i64> {
+    let value = SecretJson::new(serde_json::from_slice::<Value>(bytes).ok()?);
+    let root = value.value().as_object()?;
+    for field in ["Code", "code"] {
+        if let Some(code) = root
+            .get(field)
+            .filter(|value| !value.is_null())
+            .and_then(integer)
+            .filter(|code| *code != 0)
+        {
+            return Some(code);
+        }
+    }
+    for container in ["Result", "result"] {
+        if let Some(fields) = root.get(container).and_then(Value::as_object) {
+            for field in ["Code", "code"] {
+                if let Some(code) = fields
+                    .get(field)
+                    .filter(|value| !value.is_null())
+                    .and_then(integer)
+                    .filter(|code| *code != 0)
+                {
+                    return Some(code);
+                }
+            }
+        }
+    }
+    if let Some(error) = root
+        .get("ResponseMetadata")
+        .and_then(Value::as_object)
+        .and_then(|meta| meta.get("Error"))
+        .and_then(Value::as_object)
+    {
+        for field in ["CodeN", "Code", "code"] {
+            if let Some(code) = error.get(field).and_then(integer).filter(|code| *code != 0) {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
+fn log_and_error(kind: Kind, detail: &str, biz_code: Option<i64>) -> GatewayError {
+    logging::log("[Login][Trae]", &format!("{} {detail}", kind.stage()));
+    kind.error_with_detail(detail).with_optional_code(biz_code)
+}
+
 pub(super) fn decode(bytes: &[u8], kind: Kind) -> Result<SecretJson, GatewayError> {
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     Shape { depth: 0 }
         .deserialize(&mut decoder)
-        .map_err(|_| kind.error())?;
-    decoder.end().map_err(|_| kind.error())?;
-    let value = SecretJson::new(serde_json::from_slice(bytes).map_err(|_| kind.error())?);
+        .map_err(|_| log_and_error(kind, "上游响应 JSON 结构无效", None))?;
+    decoder
+        .end()
+        .map_err(|_| log_and_error(kind, "上游响应包含多余尾部数据", None))?;
+    let value = SecretJson::new(
+        serde_json::from_slice(bytes)
+            .map_err(|_| log_and_error(kind, "上游响应 JSON 解析失败", None))?,
+    );
     business(value.value(), kind)?;
     Ok(value)
 }
 
 fn business(value: &Value, kind: Kind) -> Result<(), GatewayError> {
-    let root = value.as_object().ok_or_else(|| kind.error())?;
+    let root = value
+        .as_object()
+        .ok_or_else(|| log_and_error(kind, "上游响应不是 JSON 对象", None))?;
     let mut code = None;
     for field in ["Code", "code"] {
         if let Some(value) = root.get(field).filter(|value| !value.is_null()) {
-            let next = integer(value).ok_or_else(|| kind.error())?;
+            let next = integer(value)
+                .ok_or_else(|| log_and_error(kind, "上游响应业务码格式无效", None))?;
             if next != 0 || code.is_some_and(|old| old != next) {
-                return Err(kind.error());
+                return Err(log_and_error(
+                    kind,
+                    &format!("上游返回业务码 {next}"),
+                    Some(next),
+                ));
             }
             code = Some(next);
         }
@@ -100,7 +160,7 @@ fn business(value: &Value, kind: Kind) -> Result<(), GatewayError> {
             && !root.contains_key("result")
             && !root.contains_key("ResponseMetadata"))
     {
-        return Err(kind.error());
+        return Err(log_and_error(kind, "上游响应缺少有效业务信封", code));
     }
     for field in ["success", "Success"] {
         if root
@@ -108,20 +168,29 @@ fn business(value: &Value, kind: Kind) -> Result<(), GatewayError> {
             .filter(|value| !value.is_null())
             .is_some_and(|value| value != &Value::Bool(true))
         {
-            return Err(kind.error());
+            return Err(log_and_error(kind, "上游返回失败状态标记", code));
         }
     }
     for field in ["error", "Error", "__Message.error", "upstreamCode"] {
         if root.get(field).is_some_and(|value| {
             !value.is_null() && value != &Value::Bool(false) && value.as_str() != Some("")
         }) {
-            return Err(kind.error());
+            return Err(log_and_error(kind, "上游返回错误字段", code));
         }
     }
     if let Some(metadata) = root.get("ResponseMetadata") {
-        let metadata = metadata.as_object().ok_or_else(|| kind.error())?;
-        if metadata.get("Error").is_some_and(|error| !error.is_null()) {
-            return Err(kind.error());
+        let metadata = metadata
+            .as_object()
+            .ok_or_else(|| log_and_error(kind, "上游 ResponseMetadata 格式无效", None))?;
+        if let Some(error) = metadata.get("Error").filter(|error| !error.is_null()) {
+            let meta_code = error
+                .as_object()
+                .and_then(|obj| ["CodeN", "Code", "code"].iter().find_map(|f| obj.get(*f).and_then(integer)));
+            let detail = match meta_code {
+                Some(c) => format!("上游 ResponseMetadata 错误（业务码 {c}）"),
+                None => "上游 ResponseMetadata 返回错误".to_string(),
+            };
+            return Err(log_and_error(kind, &detail, meta_code));
         }
     }
     Ok(())
@@ -146,12 +215,15 @@ fn result<'a>(
         Some(value) => {
             let fields = value.as_object().ok_or_else(|| kind.error())?;
             for field in ["Code", "code"] {
-                if fields
-                    .get(field)
-                    .filter(|value| !value.is_null())
-                    .is_some_and(|value| integer(value) != Some(0))
-                {
-                    return Err(kind.error());
+                if let Some(val) = fields.get(field).filter(|value| !value.is_null()) {
+                    let next = integer(val);
+                    if next != Some(0) {
+                        let detail = match next {
+                            Some(c) => format!("上游 Result 业务码 {c}"),
+                            None => "上游 Result 业务码格式无效".to_string(),
+                        };
+                        return Err(log_and_error(kind, &detail, next));
+                    }
                 }
             }
             for field in ["success", "Success"] {
@@ -160,20 +232,20 @@ fn result<'a>(
                     .filter(|value| !value.is_null())
                     .is_some_and(|value| value != &Value::Bool(true))
                 {
-                    return Err(kind.error());
+                    return Err(log_and_error(kind, "上游 Result 返回失败标记", None));
                 }
             }
             for field in ["error", "Error", "__Message.error"] {
                 if fields.get(field).is_some_and(|value| {
                     !value.is_null() && value != &Value::Bool(false) && value.as_str() != Some("")
                 }) {
-                    return Err(kind.error());
+                    return Err(log_and_error(kind, "上游 Result 包含错误字段", None));
                 }
             }
             Ok(fields)
         }
         None if !required => Ok(root),
-        None => Err(kind.error()),
+        None => Err(log_and_error(kind, "上游响应缺少 Result 对象", None)),
     }
 }
 
@@ -192,7 +264,7 @@ pub(super) fn tokens(root: &Value, variant: Variant) -> Result<Tokens, GatewayEr
         kind,
     )?
     .filter(|token| valid_token(token))
-    .ok_or_else(|| kind.error())?;
+    .ok_or_else(|| log_and_error(kind, "响应缺少有效访问令牌", None))?;
     let refresh = text_optional_token(
         fields,
         &["RefreshToken", "refreshToken", "refresh_token"],
@@ -291,12 +363,12 @@ pub(super) fn profile(
 ) -> Result<Profile, GatewayError> {
     let kind = Kind::Profile;
     let fields = result(root, false, kind)?;
-    let uid = uid(fields, kind)?.ok_or_else(|| kind.error())?;
+    let uid = uid(fields, kind)?.ok_or_else(|| log_and_error(kind, "响应缺少有效 UID", None))?;
     let root_fields = root.as_object().ok_or_else(|| kind.error())?;
     if uid_field(root_fields, kind)?.is_some_and(|root_uid| root_uid != uid)
         || tokens.uid_hint.as_ref().is_some_and(|hint| hint != &uid)
     {
-        return Err(kind.error());
+        return Err(log_and_error(kind, "响应 UID 与换码阶段不一致", None));
     }
     for source in [root_fields, fields] {
         if text(
@@ -569,5 +641,29 @@ impl<'de> Visitor<'de> for Shape {
             })?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitized_biz_code_and_decode_preserve_numeric_code_without_leaking_body() {
+        let body = br#"{"Code":4001,"Message":"secret_token_abc_should_not_leak"}"#;
+        assert_eq!(sanitized_biz_code(body), Some(4001));
+        let err = decode(body, Kind::Exchange).err().expect("non-zero biz code must fail");
+        assert_eq!(err.status_code, 502);
+        assert_eq!(err.code.as_deref(), Some("trae_oauth_code_exchange_stopped"));
+        assert_eq!(err.upstream_code, Some(4001));
+        assert!(err.message.contains("4001"));
+        assert!(!err.message.contains("secret_token_abc"));
+
+        let meta_body = br#"{"ResponseMetadata":{"Error":{"CodeN":100025,"Message":"private_detail"}}}"#;
+        assert_eq!(sanitized_biz_code(meta_body), Some(100025));
+        let meta_err = decode(meta_body, Kind::Profile).err().expect("ResponseMetadata.Error must fail");
+        assert_eq!(meta_err.code.as_deref(), Some("trae_oauth_identity_unconfirmed"));
+        assert_eq!(meta_err.upstream_code, Some(100025));
+        assert!(!meta_err.message.contains("private_detail"));
     }
 }

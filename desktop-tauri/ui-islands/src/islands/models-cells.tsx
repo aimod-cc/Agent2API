@@ -7,9 +7,11 @@ import * as customSource from './models-custom-source'
 import type { ManageModel } from './models-custom-source'
 import { bindingReasoningLevel, modelReasoning } from './models-reasoning'
 import { testBlockReason, type ModelTestTarget } from './model-test-dialog'
+import { fingerprintVerdictMeta, useLastFingerprint } from './model-fingerprint-store'
 import {
   BOOLEAN_KEYS, CAPABILITY_LABELS, capabilitiesOf, capabilityState, capabilityTip, capSourceOf,
-  exactTokens, formatTokens, normalizeOverrides, type CapabilityKey,
+  exactTokens, formatTokens, hasReasoningLevelsOverride, normalizeOverrides, reasoningLevelsMetaOf,
+  type CapabilityKey,
 } from './model-capability'
 import {
   formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, usePricingDisplay,
@@ -84,6 +86,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
 }) {
   const pricingDisplay = usePricingDisplay()
   const state = React.useSyncExternalStore(subscribe, getSnapshot)
+  const lastFingerprint = useLastFingerprint(model.provider || '', model.id)
   const busyRow = state.pending.has(rowKeyOf(model))
   const showRateCol = columns.some(col => col.key === 'rate')
   const showVisibilityCol = columns.some(col => col.key === 'visibility')
@@ -139,7 +142,7 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
     const chip = (binding: Binding) => {
       const alias = binding.alias
       const on = binding.enabled !== false
-      const conflicts = on ? [] : enabledBindingConflicts(providerId, alias, row.id)
+      const conflicts = on ? [] : enabledBindingConflicts(providerId, alias, row.id, true)
       const busy = state.pending.has(bindingKeyOf(alias, row.id, providerId))
       return (
         <span className={cn('alias', !on && 'map-off')} key={`${alias}\u0001${binding.isDefault ? 'd' : 'm'}`}>
@@ -252,8 +255,15 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
     }) + tokenOriginSuffix(row)
 
     const isImage = row.kind === 'image'
+      || row.supports_image_generation === true
+      || row.supports_image_editing === true
+      || row.effectiveProtocol === 'images'
     const isEmbedding = row.kind === 'embedding' || row.supports_embeddings === true || row.effectiveProtocol === 'embeddings'
     const isRerank = row.kind === 'rerank' || row.supports_rerank === true || row.effectiveProtocol === 'rerank'
+    const isDecision = row.kind === 'decision'
+      || row.supports_decisions === true
+      || row.effectiveProtocol === 'decisions'
+      || row.effectiveProtocol === 'systemone'
     const imageTags: Array<{ key: string; label: string; title: string }> = []
     if (isImage) {
       if (row.supports_image_generation) imageTags.push({ key: 'generate', label: t('图片生成'), title: 'POST /v1/images/generations' })
@@ -289,16 +299,30 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
           <span className='mm-spec-img-tags'>
             <span className='binding-default' title='POST /v1/rerank'>{t('文档重排')}</span>
           </span>
+        ) : isDecision ? (
+          <span className='mm-spec-img-tags'>
+            <span className='binding-default' title='POST /v1/decisions · /v1/systemone'>{t('决策评估')}</span>
+          </span>
         ) : (
           <span className='mm-spec-dots'>
             {BOOLEAN_KEYS.map(key => {
               const value = caps[key] ?? null
               const capState = capabilityState(value)
-              const overridden = overrides.includes(key)
+              const levelsOverridden = key === 'supportsReasoning' && hasReasoningLevelsOverride(row.capOverrides)
+              const overridden = overrides.includes(key) || levelsOverridden
               const source = capSourceOf(row, key)
+              let tip = capabilityTip(key, value, overrides.includes(key), source, row.toolCallingMode)
+              if (key === 'supportsReasoning') {
+                const meta = reasoningLevelsMetaOf(row)
+                if (meta.levels.length) {
+                  tip += t(' · 档位：{levels}', { levels: meta.levels.join(' / ') })
+                } else if (levelsOverridden) {
+                  tip += t(' · 已手动清空档位')
+                }
+              }
               return (
                 <span key={key} className={cn('cap-dot', capState, source === 'modelsdev' && 'filled', overridden && 'marked')}
-                  title={capabilityTip(key, value, overridden, source, row.toolCallingMode)}>
+                  title={tip}>
                   {CAP_ICON[key]}
                   {overridden ? <i className='cap-mark' /> : null}
                 </span>
@@ -358,6 +382,29 @@ export function ModelCell({ columns, model, selection, togglePick, setTestTarget
                   {t('内置')}
                 </Badge>
               ) : null}
+              {lastFingerprint ? (() => {
+                const fpMeta = fingerprintVerdictMeta(lastFingerprint.verdict)
+                const label = lastFingerprint.verdict === 'mismatch' && lastFingerprint.topModel
+                  ? `${fpMeta.label} → ${lastFingerprint.topModel}`
+                  : lastFingerprint.verdict === 'blind' && lastFingerprint.topModel
+                    ? `${t('指纹')} ${lastFingerprint.topModel}`
+                    : fpMeta.label
+                return (
+                  <button
+                    type='button'
+                    className='inline-flex cursor-pointer border-0 bg-transparent p-0'
+                    title={t('上次指纹检测（{at}）：{summary}', { at: lastFingerprint.at, summary: lastFingerprint.summary })}
+                    onClick={e => {
+                      e.stopPropagation()
+                      setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'fingerprint' })
+                    }}
+                  >
+                    <Badge variant={fpMeta.variant} shape='tag' className='mm-inline-badge'>
+                      {label}
+                    </Badge>
+                  </button>
+                )
+              })() : null}
             </div>
             {(row.name && row.name !== row.id) || isCustomModel ? (
               <div className='mm-model-subrow'>

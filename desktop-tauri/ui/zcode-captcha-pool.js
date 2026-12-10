@@ -15,8 +15,13 @@
   let readSequence = 0;
 
   const idle = accountId => ({ state: 'idle', error: '', accountId, provider: '' });
-  const providerValid = value => value === 'zcode' || value === 'zcode-intl';
   const text = value => typeof value === 'string' && value.trim() && !/[\u0000-\u001f\u007f]/.test(value);
+  function allowedProviders() {
+    const declared = window.wbApp?.getState?.()?.accountVerificationProviders;
+    if (Array.isArray(declared)) return new Set(declared.filter(text));
+    return new Set(['zcode', 'zcode-intl']);
+  }
+  const providerValid = value => text(value) && (allowedProviders().has(value) || value === 'zcode' || value === 'zcode-intl');
   const cancelled = () => new DOMException('请求已取消', 'AbortError');
   function remember(map, key, value) {
     if (!map.has(key) && map.size >= 128) map.delete(map.keys().next().value);
@@ -149,7 +154,10 @@
       if (!config.enabled) throw new Error('captcha_config_unavailable');
       const captcha = window.wbAliyunCaptcha;
       if (!captcha?.requestToken) throw new Error('captcha_component_unavailable');
-      const token = await captcha.requestToken(config, current.controller.signal, { onPhase: reportPhase });
+      const token = await captcha.requestToken(config, current.controller.signal, {
+        protocol: config.protocol === 'v2' ? 'v2' : 'v3',
+        onPhase: reportPhase,
+      });
       requireCurrent();
       if (!text(token?.param)) throw new Error('invalid_captcha_token');
       reportPhase('submitting');

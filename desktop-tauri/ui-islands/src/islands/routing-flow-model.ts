@@ -97,6 +97,6 @@ export function accountFlowState(workspace: RoutingWorkspace, account: AccountRe
   if (account.hasCredentials === false) return { state: 'no-credentials', label: t('无凭证'), reason: '', resetAt: 0 }
   if (!accountParticipation(workspace, account)) return { state: 'excluded', label: t('当前配置已排除'), reason: '', resetAt: 0 }
   const state = entry?.state || 'unready'
-  const label = state === 'usable' ? workspace.metrics.accountRunning?.[account.id] ? t('当前承载') : t('可用待命') : state === 'concurrency' ? t('并发已满') : state === 'limiter' ? t('限制器跳过') : state === 'cooldown' ? t('冷却中') : t('未就绪')
+  const label = state === 'usable' ? workspace.metrics.accountRunning?.[account.id] ? t('当前承载') : t('可用待命') : state === 'concurrency' ? t('并发已满') : state === 'rate-limit' ? t('速率已满') : state === 'limiter' ? t('限制器跳过') : state === 'cooldown' ? t('冷却中') : t('未就绪')
   return { state, label, reason: entry?.reason || '', resetAt: entry?.resetAt || 0 }
 }

@@ -3,10 +3,11 @@ import { mountOnPage } from '../island-lazy'
 import '../styles/agent-redesign.css'
 import { Alert, Button, Card, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, EmptyDescription, EmptyTitle, NavItem, NavList, SearchInput, SegmentedControl, Sidebar, Skeleton, Spinner, StatusDot, cn } from '@ui'
 import { t } from '../i18n'
-import { clearFilters, counts, getAgentStore, isDesktopEnvironment, loadPanel, selectClient, selectedClient, setFilter, setQuery, subscribeAgentStore, visibleClients, type LoadOptions } from './agent-state'
+import { clearFilters, counts, getAgentStore, isLocalTarget, isRemoteDesktop, loadPanel, selectClient, selectedClient, setAgentScope, setFilter, setQuery, subscribeAgentStore, visibleClients, type AgentScope, type LoadOptions } from './agent-state'
+import { displayName as remoteDisplayName, target as desktopRemoteTarget } from './desktop-connection'
 import { blankProfile, detectionLabel } from './agent-model'
 import { ProfileEditor } from './agent-editor'
-import { LocalDirectDockItem, LocalDirectPanel, useLocalDirect } from './agent-local-direct-card'
+import { LocalDirectDockItem, LocalDirectPanel, useLocalDirect, type LocalDirectScope } from './agent-local-direct-card'
 import { PathDialog } from './agent-path-dialog'
 import { ApplyDialog } from './agent-preview'
 import { ProfileDialog } from './agent-profile-dialog'
@@ -41,16 +42,22 @@ export function AgentPage() {
   const [directSelected, setDirectSelected] = React.useState(false)
   const localDirect = useLocalDirect()
   React.useEffect(() => {
-    currentOpenLocalDirect = () => {
+    currentOpenLocalDirect = (scope?: LocalDirectScope) => {
+      if (scope) localDirect.setScope(scope)
       setDirectSelected(true)
-      void localDirect.refresh()
+      void localDirect.refresh(scope)
     }
     currentRefreshLocalDirect = localDirect.refresh
+    if (pendingOpenLocalDirect) {
+      const pending = pendingOpenLocalDirect
+      pendingOpenLocalDirect = null
+      currentOpenLocalDirect(pending === 'default' ? undefined : pending)
+    }
     return () => {
       currentOpenLocalDirect = null
       currentRefreshLocalDirect = null
     }
-  }, [localDirect.refresh])
+  }, [localDirect.refresh, localDirect.setScope])
   const client = selectedClient()
   const list = visibleClients(store)
   const stats = counts(store)
@@ -64,9 +71,35 @@ export function AgentPage() {
     : detectedTime
       ? t('上次检测 {time}', { time: detectedTime })
       : ''
+  const remoteTarget = desktopRemoteTarget()
+  const remoteMode = isRemoteDesktop()
+  const remoteServerName = remoteTarget ? remoteDisplayName(remoteTarget) : ''
+  const isClientScope = remoteMode && store.scope === 'client'
+  const remoteScopeLabel = remoteServerName ? t('远程 · {name}', { name: remoteServerName }) : t('远程服务器')
   const showDirectPanel = directSelected && Boolean(localDirect.status)
 
-  return <Card render={<section/>} className='panel agent-panel'>
+  return <>
+    {remoteMode ? <div className='mb-3 flex shrink-0 flex-wrap items-center gap-3'>
+      <SegmentedControl<AgentScope>
+        aria-label={t('配置目标机器')}
+        value={store.scope}
+        disabled={Boolean(store.busy)}
+        onValueChange={next => {
+          setAgentScope(next)
+          if (showDirectPanel) localDirect.setScope(next)
+        }}
+        options={[
+          { value: 'client', label: t('当前电脑') },
+          { value: 'server', label: remoteScopeLabel },
+        ]}
+      />
+      <span className='text-xs text-subtle'>
+        {isClientScope
+          ? t('检测并配置当前电脑上的客户端，接入远程服务器「{name}」', { name: remoteServerName || t('远程服务器') })
+          : t('检测并配置远程服务器「{name}」本机上的客户端', { name: remoteServerName || t('远程服务器') })}
+      </span>
+    </div> : null}
+    <Card render={<section/>} className='panel agent-panel'>
     <div className='toolbar agent-toolbar'>
       <SearchInput
         className='agent-search'
@@ -113,24 +146,25 @@ export function AgentPage() {
           </Empty>}
         </>}
       </NavList>
-      {localDirect.status ? <LocalDirectDockItem status={localDirect.status} active={showDirectPanel} onSelect={() => setDirectSelected(true)} /> : null}
+      {localDirect.dockStatus ? <LocalDirectDockItem status={localDirect.dockStatus} active={showDirectPanel} onSelect={() => setDirectSelected(true)} /> : null}
       </Sidebar>
       <div className='agent-detail'>
         {showDirectPanel ? <LocalDirectPanel controller={localDirect} />
         : initialLoading ? <div className='agent-detail-center'>
           <Spinner className='size-6 text-primary' />
-          <p className='text-sm text-subtle'>{t('正在检测本机客户端与配置文件…')}</p>
+          <p className='text-sm text-subtle'>{remoteMode && store.scope === 'server' ? t('正在检测远程服务器客户端与配置文件…') : t('正在检测本机客户端与配置文件…')}</p>
         </div> : store.clients.length > 0 && !list.length ? <Empty className='agent-detail-center'>
           <EmptyTitle>{t('没有找到匹配的客户端')}</EmptyTitle>
           <EmptyDescription>{t('试试调整搜索关键词，或切换到其他筛选分类')}</EmptyDescription>
           <Button variant='outline' size='sm' onClick={clearFilters}>{t('清除筛选')}</Button>
-        </Empty> : client ? <ClientDetail key={client.id} client={client} tab={tab} onTabChange={setTab} /> : <Empty className='agent-detail-center'>
+        </Empty> : client ? <ClientDetail key={`${store.scope}:${client.id}`} client={client} tab={tab} onTabChange={setTab} /> : <Empty className='agent-detail-center'>
           <EmptyTitle>{t('暂无客户端数据')}</EmptyTitle>
           <Button variant='outline' size='sm' disabled={isDetecting || Boolean(store.busy)} onClick={() => void loadPanel({ force: true })}>{t('重新检测')}</Button>
         </Empty>}
       </div>
     </div>
   </Card>
+  </>
 }
 
 function ClientRow({client,active,onPick}:{client:AgentClient;active:boolean;onPick:()=>void}) {
@@ -166,7 +200,9 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
   const [detailsOpen, setDetailsOpen] = React.useState(false)
   const dshTarget = client.configTargets?.find(target => target.path === (client.pathOverride || client.configPath)) || client.configTargets?.[0]
   const busy = Boolean(store.busy)
-  const desktop = isDesktopEnvironment()
+  const localTarget = isLocalTarget(store.scope)
+  const remoteMode = isRemoteDesktop()
+  const isClientLocal = remoteMode && store.scope === 'client'
   const addReason = client.readError || client.storeError || (!client.writable ? client.supportNote : '')
   const add = () => {
     onTabChange('config')
@@ -189,9 +225,9 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
       { value: 'config', label: t('模型配置') }, { value: 'prompt', label: t('提示词') }, { value: 'skills', label: 'Skill' }, { value: 'mcp', label: 'MCP' },
     ]} />
     {tab !== 'config' ? <>
-      {!desktop && <p className='agent-machine-note'>{t('操作目标：网关所在机器')}{store.hostName?` · ${store.hostName}`:''}</p>}
-      <AgentResourcesPanel key={`${tab}:${client.pathOverride}:${client.configPath}`} clientId={client.id} kind={tab as ResourceKind} capabilities={client.resources}
-        request={callJson} t={t} notify={(text, bad) => toast(text, bad ? 'err' : 'ok')} />
+      {!localTarget && <p className='agent-machine-note'>{remoteMode ? t('操作目标：远程服务器') : t('操作目标：网关所在机器')}{store.hostName?` · ${store.hostName}`:''}</p>}
+      <AgentResourcesPanel key={`${store.scope}:${tab}:${client.pathOverride}:${client.configPath}`} clientId={client.id} kind={tab as ResourceKind} capabilities={client.resources}
+        request={callJson} t={t} notify={(text, bad) => toast(text, bad ? 'err' : 'ok')} clientLocal={isClientLocal} />
     </> : <>
       {!client.detected && <p className='agent-detection-hint'>{t('未找到客户端程序或配置文件')}{client.writable ? ` · ${t('可先新增配置，安装后再使用')}` : ''}</p>}
       {!client.writable && !client.readError && <Alert variant='warning' className='mt-4'>{client.supportNote}</Alert>}
@@ -202,7 +238,8 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
       <Collapsible className='agent-client-details' open={detailsOpen} onOpenChange={setDetailsOpen}>
         <CollapsibleTrigger render={<Button variant='ghost' size='sm' />}><span className={cn('agent-chevron', detailsOpen && 'is-open')}><AgentIcon name='chevron' /></span>{t('配置位置与说明')}</CollapsibleTrigger>
         <CollapsibleContent>
-          {!desktop && <p className='agent-machine-note'>{t('操作目标：网关所在机器')}{store.hostName?` · ${store.hostName}`:''}</p>}
+          {!localTarget && <p className='agent-machine-note'>{remoteMode ? t('操作目标：远程服务器') : t('操作目标：网关所在机器')}{store.hostName?` · ${store.hostName}`:''}</p>}
+          {isClientLocal && <p className='agent-machine-note'>{t('操作目标：当前电脑')}{store.hostName?` · ${store.hostName}`:''}</p>}
           <code className='agent-resolved-path'>{client.resolvedPath}</code>
           {client.evidence.length > 0 && <ul className='agent-evidence'>{client.evidence.map((evidence, index) => <li key={index}>{evidence}</li>)}</ul>}
           <p className='agent-details-note'>{client.supportNote}</p>
@@ -221,7 +258,8 @@ export default AgentPage
 
 const PAGE_SELECTOR = '.page[data-page="agent"]'
 let mounted = false
-let currentOpenLocalDirect: (() => void) | null = null
+let currentOpenLocalDirect: ((scope?: LocalDirectScope) => void) | null = null
+let pendingOpenLocalDirect: LocalDirectScope | 'default' | null = null
 let currentRefreshLocalDirect: (() => Promise<void>) | null = null
 function mount(): void {
   if (mounted) return
@@ -235,13 +273,16 @@ declare global {
   interface Window {
     wbAgentPanel?: {
       load: (optionsOrSilent?: boolean | LoadOptions) => Promise<void>
-      openLocalDirect?: () => void
+      openLocalDirect?: (scope?: LocalDirectScope) => void
       refreshLocalDirect?: () => Promise<void>
     }
   }
 }
 window.wbAgentPanel = {
   load: loadPanel,
-  openLocalDirect: () => { currentOpenLocalDirect?.() },
+  openLocalDirect: (scope?: LocalDirectScope) => {
+    if (currentOpenLocalDirect) currentOpenLocalDirect(scope)
+    else pendingOpenLocalDirect = scope ?? 'default'
+  },
   refreshLocalDirect: async () => { await currentRefreshLocalDirect?.() },
 }

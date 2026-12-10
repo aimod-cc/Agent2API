@@ -1,10 +1,71 @@
 import * as React from 'react'
 import { Alert, Button, Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Spinner, Switch } from '@ui'
-import { launchMessage, launchPending, launchPhaseText, readLaunchResult, readLaunchSettings, type LaunchClient, type LaunchMode, type LaunchRequest, type LaunchResult, type LaunchSelection, type LaunchSettings, type LaunchTranslate } from './plugin-desktop-launch'
+import { launchMessage, launchPending, launchPhaseText, readLaunchResult, readLaunchSettings, type LaunchClient, type LaunchHostStatus, type LaunchLocalProxyOption, type LaunchMode, type LaunchRequest, type LaunchResult, type LaunchSelection, type LaunchSettings, type LaunchTarget, type LaunchTranslate } from './plugin-desktop-launch'
 
-const BASE = '/api/plugins/desktop-launch'
+const LOCAL_BASE = '/api/plugins/desktop-launch'
+const REMOTE_BASE = '/api/plugins/remote-desktop-launch'
+const TARGET_STORAGE_KEY = 'agent2api.desktopLaunchTarget'
+const NO_LOCAL_PROXY = '__none__'
 let managementGeneration = 0
 if (typeof window !== 'undefined') window.addEventListener('wb:management-session-changed', () => { managementGeneration++ })
+
+function localProxyAddress(item: LaunchLocalProxyOption): string {
+  const host = item.resolved?.host || item.host || ''
+  const port = item.resolved?.port ?? item.port
+  if (!host || !port) return ''
+  return host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
+}
+
+function localProxyHint(item: LaunchLocalProxyOption, t: LaunchTranslate): string {
+  if (item.enabled === false) return t('已禁用')
+  if (item.resolveError) return t('不可用')
+  const proto = (item.resolved?.protocol || item.protocol || '').toLowerCase()
+  if (item.nonDirect) return t('非直连')
+  if (item.username || item.password) return t('需认证')
+  if (proto && proto !== 'http') return proto.toUpperCase()
+  return ''
+}
+
+function localProxyOptionLabel(item: LaunchLocalProxyOption, t: LaunchTranslate): string {
+  const base = item.name || item.id
+  const addr = localProxyAddress(item)
+  const hint = localProxyHint(item, t)
+  const parts = [base]
+  if (addr && !base.includes(addr)) parts.push(`(${addr})`)
+  if (hint) parts.push(`· ${hint}`)
+  return parts.join(' ')
+}
+
+function baseFor(target: LaunchTarget): string {
+  return target === 'remote' ? REMOTE_BASE : LOCAL_BASE
+}
+
+function readSavedTarget(): LaunchTarget | null {
+  try {
+    const saved = window.localStorage.getItem(TARGET_STORAGE_KEY)
+    return saved === 'local' || saved === 'remote' ? saved : null
+  } catch {
+    return null
+  }
+}
+
+function saveTarget(target: LaunchTarget): void {
+  try { window.localStorage.setItem(TARGET_STORAGE_KEY, target) } catch { /* 忽略 */ }
+}
+
+function launchTargetLabel(target: LaunchTarget, t: LaunchTranslate): string {
+  return target === 'remote' ? t('远程服务器') : t('本机')
+}
+
+function launchPlatformLabel(platform: string): string {
+  switch (platform.trim().toLowerCase()) {
+    case 'windows': return 'Windows'
+    case 'linux': return 'Linux'
+    case 'macos':
+    case 'darwin': return 'macOS'
+    default: return platform.trim()
+  }
+}
 
 function launchModeLabel(mode: LaunchMode, t: LaunchTranslate): string {
   switch (mode) {
@@ -14,7 +75,11 @@ function launchModeLabel(mode: LaunchMode, t: LaunchTranslate): string {
   }
 }
 
-export function PluginDesktopLaunchDialog({ provider, account, name, clients, request, pickProgram, onClose, onChanged, recoveryBackup, t }: {
+export function PluginDesktopLaunchDialog({
+  provider, account, name, clients, request, pickProgram, onClose, onChanged, recoveryBackup, t,
+  remoteMode = false, target: initialTargetProp, localClients: localClientsProp, remoteClients: remoteClientsProp, remoteHost = null,
+  loadLocalProxies, openLocalProxies,
+}: {
   provider: string
   account: string
   name: string
@@ -25,8 +90,31 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
   onChanged(): Promise<unknown> | void
   recoveryBackup?: string
   t: LaunchTranslate
+  remoteMode?: boolean
+  target?: LaunchTarget
+  localClients?: LaunchClient[]
+  remoteClients?: LaunchClient[]
+  remoteHost?: LaunchHostStatus | null
+  loadLocalProxies?: () => Promise<LaunchLocalProxyOption[]>
+  openLocalProxies?: () => void
 }) {
-  const [client, setClient] = React.useState(clients[0]?.id || '')
+  const localList = localClientsProp ?? (initialTargetProp === 'remote' ? [] : clients)
+  const remoteList = remoteClientsProp ?? (initialTargetProp === 'remote' ? clients : [])
+  const hasLocal = localList.length > 0
+  const hasRemote = Boolean(remoteMode && (recoveryBackup ? initialTargetProp === 'remote' : (remoteHost?.supported && remoteList.length > 0)))
+  const [target, setTarget] = React.useState<LaunchTarget>(() => {
+    if (initialTargetProp) return initialTargetProp
+    if (!remoteMode) return 'local'
+    const saved = readSavedTarget()
+    if (saved === 'remote' && hasRemote) return 'remote'
+    if (saved === 'local' && hasLocal) return 'local'
+    return hasLocal ? 'local' : 'remote'
+  })
+  const activeClients = remoteMode ? (target === 'remote' ? remoteList : localList) : clients
+  const basePath = remoteMode ? baseFor(target) : LOCAL_BASE
+  const isRemoteTarget = remoteMode && target === 'remote'
+  const isRemoteLocalTarget = remoteMode && !isRemoteTarget && !recoveryBackup
+  const [client, setClient] = React.useState(() => activeClients[0]?.id || '')
   const [settings, setSettings] = React.useState<LaunchSettings | null>(null)
   const [path, setPath] = React.useState('')
   const [args, setArgs] = React.useState('')
@@ -35,12 +123,17 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
   const [notice, setNotice] = React.useState('')
   const [unknown, setUnknown] = React.useState(false)
   const [showPath, setShowPath] = React.useState(false)
+  const [localProxies, setLocalProxies] = React.useState<LaunchLocalProxyOption[]>([])
+  const [localProxiesLoading, setLocalProxiesLoading] = React.useState(false)
+  const [localProxiesError, setLocalProxiesError] = React.useState('')
   const alive = React.useRef(true)
   const sent = React.useRef(new Set<string>())
   const generation = React.useRef(0)
   const session = React.useRef(managementGeneration)
   const resultRef = React.useRef<LaunchResult | null>(null)
+  const resultBaseRef = React.useRef<string>(basePath)
   const useProxyRef = React.useRef<boolean | undefined>(undefined)
+  const localProxyIdRef = React.useRef<string | undefined>(undefined)
   const [mode, setMode] = React.useState<LaunchMode>('switch_and_restart')
   const modeRef = React.useRef<LaunchMode>('switch_and_restart')
   const pending = React.useRef(false)
@@ -48,18 +141,43 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
   const [restartConfirm, setRestartConfirm] = React.useState(false)
   const selection: LaunchSelection = { provider, account, client }
   const [queuedClient, setQueuedClient] = React.useState('')
-  const selected = clients.find(item => item.id === client)
+  const [queuedTarget, setQueuedTarget] = React.useState<LaunchTarget | null>(null)
+  const selected = activeClients.find(item => item.id === client)
   const processing = !!result && launchPending(result.phase)
   const locked = busy || processing
   const switchOnly = result ? result.switchOnly : !!settings?.switchOnly
   const effectiveMode: LaunchMode = switchOnly ? 'switch_only' : (result?.mode || mode)
   const isSwitchOnlyMode = switchOnly || effectiveMode === 'switch_only'
   const isRestartOnlyMode = !switchOnly && effectiveMode === 'restart_only'
+  const canChangeTarget = remoteMode && !recoveryBackup && !locked && !result?.committed && !result?.started && !result?.restored
   const canChangeMode = !recoveryBackup && !!settings && !settings.switchOnly && !locked && !result?.committed && !result?.started && !result?.restored
+  const canChangeLocalProxy = isRemoteLocalTarget && !locked && result?.phase === 'awaiting_confirmation' && !result.committed && !result.started && !result.restored
+  const selectedLocalProxyId = isRemoteLocalTarget ? (result?.proxy.proxyId ?? localProxyIdRef.current ?? '') : ''
+  const enabledLocalProxies = React.useMemo(() => localProxies.filter(item => item.enabled !== false), [localProxies])
+  const selectedLocalProxyItem = selectedLocalProxyId
+    ? localProxies.find(item => item.id === selectedLocalProxyId) || null
+    : null
+  const currentLocalProxyLabel = !selectedLocalProxyId
+    ? t('不使用代理')
+    : selectedLocalProxyItem
+      ? localProxyOptionLabel(selectedLocalProxyItem, t)
+      : result?.proxy.label && result.proxy.label !== '解析失败'
+        ? `${launchMessage(result.proxy.label, t)}${result.proxy.address && !result.proxy.label.includes(result.proxy.address) ? ` (${result.proxy.address})` : ''}`
+        : `${selectedLocalProxyId} · ${t('已删除')}`
   const activeClient = result?.client.label || selected?.label
   const argsDirty = !!settings && !settings.switchOnly && !isSwitchOnlyMode && args.trim() !== settings.args
   const pathInput = React.useId()
   const argsInput = React.useId()
+  const remotePlatform = remoteHost ? launchPlatformLabel(remoteHost.platform) : ''
+  const remoteUnavailableReason = !remoteMode || hasRemote
+    ? ''
+    : !remoteHost
+      ? t('远程服务器版本较旧，请升级服务端后即可支持切远程服务器')
+      : !remoteHost.supported
+        ? launchMessage(remoteHost.reason || t('远程服务器当前环境不支持切号'), t)
+        : remotePlatform
+          ? t('远程服务器暂不可选：插件需更新或暂未适配 {platform}', { platform: remotePlatform })
+          : t('远程服务器暂不可选：插件需更新或暂未适配该系统')
 
   React.useEffect(() => {
     alive.current = true
@@ -75,10 +193,30 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
       window.removeEventListener('wb:management-session-changed', changed)
       const value = resultRef.current
       if (value && (!value.committed || launchPending(value.phase)) && session.current === managementGeneration) {
-        void request('POST', `${BASE}/cancel`, { intent: value.intent }, { retry: 'never' }).catch(() => {})
+        void request('POST', `${resultBaseRef.current}/cancel`, { intent: value.intent }, { retry: 'never' }).catch(() => {})
       }
     }
   }, [])
+
+  React.useEffect(() => {
+    if (!isRemoteLocalTarget || !loadLocalProxies) return
+    let cancelled = false
+    setLocalProxiesLoading(true)
+    setLocalProxiesError('')
+    void loadLocalProxies()
+      .then(items => {
+        if (cancelled) return
+        setLocalProxies(Array.isArray(items) ? items : [])
+      })
+      .catch(error => {
+        if (cancelled) return
+        setLocalProxiesError(launchMessage(error instanceof Error ? error.message : String(error), t))
+      })
+      .finally(() => {
+        if (!cancelled) setLocalProxiesLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [isRemoteLocalTarget])
 
   async function action(work: () => Promise<void>) {
     if (pending.current || session.current !== managementGeneration) return
@@ -95,7 +233,7 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
     }
   }
 
-  function accept(raw: unknown) {
+  function accept(raw: unknown, requestBase = basePath) {
     const value = readLaunchResult(raw)
     if (value.provider !== provider || value.account !== account || value.client.id !== client
       || resultRef.current && resultRef.current.intent !== value.intent) throw new Error(t('本机启动响应不属于当前账号'))
@@ -103,6 +241,11 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
     const previous = resultRef.current
     const changed = !previous || previous.phase !== value.phase || previous.message !== value.message
     resultRef.current = value
+    resultBaseRef.current = requestBase
+    if (isRemoteLocalTarget && value.mode !== 'switch_only' && value.proxy.supported && typeof value.proxy.proxyId === 'string') {
+      localProxyIdRef.current = value.proxy.proxyId
+      useProxyRef.current = value.proxy.enabled
+    }
     setResult(value)
     setUnknown(false)
     if (changed) {
@@ -114,7 +257,7 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
   async function cancelPending(clearView: boolean) {
     const previous = resultRef.current
     if (previous?.phase === 'awaiting_confirmation') {
-      await request('POST', `${BASE}/cancel`, { intent: previous.intent }, { retry: 'never' })
+      await request('POST', `${resultBaseRef.current}/cancel`, { intent: previous.intent }, { retry: 'never' })
     }
     if (clearView) setResult(null)
     resultRef.current = null
@@ -124,20 +267,34 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
     setRestartConfirm(false)
   }
 
-  async function prepareLaunch(nextUseProxy = useProxyRef.current, nextMode = modeRef.current, clientSwitchOnly = !!settings?.switchOnly): Promise<LaunchResult> {
+  async function prepareLaunch(
+    nextUseProxy = useProxyRef.current,
+    nextMode = modeRef.current,
+    clientSwitchOnly = !!settings?.switchOnly,
+    nextLocalProxyId = localProxyIdRef.current,
+    saveLocalProxy = false,
+  ): Promise<LaunchResult> {
     const resolvedMode: LaunchMode = clientSwitchOnly ? 'switch_only' : nextMode
     const payload = {
       ...selection,
       ...(resolvedMode !== 'switch_only' && nextUseProxy !== undefined ? { useProxy: nextUseProxy } : {}),
+      ...(isRemoteLocalTarget && resolvedMode !== 'switch_only'
+        ? {
+            ...(nextLocalProxyId !== undefined ? { localProxyId: nextLocalProxyId } : {}),
+            ...(saveLocalProxy ? { saveLocalProxy: true } : {}),
+            accountName: name,
+          }
+        : {}),
       mode: resolvedMode,
     }
-    const value = readLaunchResult(await request('POST', `${BASE}/prepare`, payload, { retry: 'never' }))
-    accept(value)
+    const value = readLaunchResult(await request('POST', `${basePath}/prepare`, payload, { retry: 'never' }))
+    accept(value, basePath)
     return value
   }
 
-  async function load(resetMode = false) {
+  async function load(resetMode = false): Promise<LaunchSettings | null> {
     useProxyRef.current = undefined
+    localProxyIdRef.current = undefined
     if (resetMode) {
       modeRef.current = 'switch_and_restart'
       setMode('switch_and_restart')
@@ -146,17 +303,18 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
     await cancelPending(true)
     setShowPath(false)
     if (recoveryBackup) {
-      accept(await request('POST', `${BASE}/recovery-prepare`, { backup: recoveryBackup }, { retry: 'never' }))
-      return
+      accept(await request('POST', `${basePath}/recovery-prepare`, { backup: recoveryBackup }, { retry: 'never' }), basePath)
+      return null
     }
-    const value = readLaunchSettings(await request('POST', `${BASE}/settings`, selection, { retry: 'never' }), selection)
-    if (!alive.current || session.current !== managementGeneration) return
+    const value = readLaunchSettings(await request('POST', `${basePath}/settings`, selection, { retry: 'never' }), selection)
+    if (!alive.current || session.current !== managementGeneration) return null
     setSettings(value)
     setPath(value.path || value.detected || '')
     setArgs(value.args || '')
     setShowPath(!value.detected || !!value.error)
-    if (!value.detected || value.error) return
-    await prepareLaunch(undefined, value.switchOnly ? 'switch_only' : modeRef.current, value.switchOnly)
+    if (!value.detected || value.error) return value
+    await prepareLaunch(undefined, value.switchOnly ? 'switch_only' : modeRef.current, value.switchOnly, undefined)
+    return value
   }
 
   async function toggleProxy(nextEnabled: boolean) {
@@ -166,6 +324,24 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
       try {
         await cancelPending(false)
         await prepareLaunch(nextEnabled, modeRef.current)
+      } catch (error) {
+        if (alive.current) setResult(null)
+        throw error
+      }
+    })
+  }
+
+  async function selectLocalProxy(nextValue: string) {
+    if (!result || result.phase !== 'awaiting_confirmation' || locked) return
+    const normalized = nextValue === NO_LOCAL_PROXY ? '' : nextValue
+    const current = result.proxy.proxyId || ''
+    if (normalized === current) return
+    localProxyIdRef.current = normalized
+    useProxyRef.current = normalized !== ''
+    await action(async () => {
+      try {
+        await cancelPending(false)
+        await prepareLaunch(normalized !== '', modeRef.current, false, normalized, true)
       } catch (error) {
         if (alive.current) setResult(null)
         throw error
@@ -189,23 +365,37 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
     })
   }
 
-  React.useEffect(() => { if (client) void action(() => load(true)) }, [client])
+  function applyTarget(nextTarget: LaunchTarget) {
+    if (nextTarget === target) return
+    saveTarget(nextTarget)
+    const nextList = nextTarget === 'remote' ? remoteList : localList
+    setTarget(nextTarget)
+    setClient(nextList[0]?.id || '')
+  }
+
+  React.useEffect(() => { if (client) void action(async () => { await load(true) }) }, [target, client])
   React.useEffect(() => {
+    if (queuedTarget && !pending.current && !busy && !processing) {
+      applyTarget(queuedTarget)
+      setQueuedTarget(null)
+      return
+    }
     if (queuedClient && !pending.current && !busy && !processing) {
       setClient(queuedClient)
       setQueuedClient('')
     }
-  }, [queuedClient, busy, processing])
+  }, [queuedTarget, queuedClient, busy, processing])
 
   React.useEffect(() => {
     if (!result || !processing || unknown) return
     const intent = result.intent
+    const pollBase = resultBaseRef.current
     let checking = false
     const timer = window.setInterval(() => {
       if (checking || pending.current || !alive.current || session.current !== managementGeneration) return
       checking = true
-      void request('GET', `${BASE}/status?intent=${encodeURIComponent(intent)}`, undefined, { retry: 'never' })
-        .then(accept).catch(error => {
+      void request('GET', `${pollBase}/status?intent=${encodeURIComponent(intent)}`, undefined, { retry: 'never' })
+        .then(value => accept(value, pollBase)).catch(error => {
           if (!alive.current || session.current !== managementGeneration) return
           setUnknown(true)
           setNotice(launchMessage(error instanceof Error ? error.message : String(error), t))
@@ -220,7 +410,7 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
       const payload = settings.switchOnly
         ? { selection, path: path.trim(), revision: settings.revision }
         : { selection, path: path.trim(), args: args.trim(), revision: settings.revision }
-      await request('PATCH', `${BASE}/settings`, payload, { retry: 'never' })
+      await request('PATCH', `${basePath}/settings`, payload, { retry: 'never' })
       await load()
     })
   }
@@ -228,7 +418,7 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
   async function persistArgs(): Promise<LaunchResult | null> {
     if (!settings) return null
     const next = readLaunchSettings(
-      await request('PATCH', `${BASE}/settings`, { selection, args: args.trim(), revision: settings.revision }, { retry: 'never' }),
+      await request('PATCH', `${basePath}/settings`, { selection, args: args.trim(), revision: settings.revision }, { retry: 'never' }),
       selection
     )
     if (!alive.current || session.current !== managementGeneration) return null
@@ -254,6 +444,7 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
 
   async function execute(kind: 'confirm' | 'restore' | 'retry-start') {
     if (!result || pending.current || session.current !== managementGeneration) return
+    const activeBase = resultBaseRef.current
     if (kind === 'confirm' && argsDirty) {
       const prevRequiresRestart = result.requiresRestart
       const prevHotSwitch = result.hotSwitch
@@ -266,12 +457,12 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
         if (sent.current.has(freshKey)) return
         sent.current.add(freshKey)
         try {
-          const value = await request('POST', `${BASE}/confirm`, {
+          const value = await request('POST', `${resultBaseRef.current}/confirm`, {
             intent: fresh.intent,
             confirmed: true,
             restartConfirmed: fresh.requiresRestart,
           }, { retry: 'never' })
-          accept(value)
+          accept(value, resultBaseRef.current)
         } catch (error) {
           setUnknown(true)
           throw error
@@ -284,11 +475,11 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
     sent.current.add(key)
     await action(async () => {
       try {
-        const value = await request('POST', `${BASE}/${kind}`, { intent: result.intent,
+        const value = await request('POST', `${activeBase}/${kind}`, { intent: result.intent,
           ...(kind === 'confirm' ? { confirmed: true, restartConfirmed: result.requiresRestart }
             : kind === 'restore' ? { confirmed: true }
             : result.running ? { restartConfirmed: true } : {}) }, { retry: 'never' })
-        accept(value)
+        accept(value, activeBase)
         if (kind !== 'confirm') sent.current.delete(key)
       } catch (error) {
         setUnknown(true)
@@ -299,8 +490,9 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
 
   async function readStatus() {
     if (!result) return
+    const activeBase = resultBaseRef.current
     await action(async () => {
-      accept(await request('GET', `${BASE}/status?intent=${encodeURIComponent(result.intent)}`, undefined, { retry: 'never' }))
+      accept(await request('GET', `${activeBase}/status?intent=${encodeURIComponent(result.intent)}`, undefined, { retry: 'never' }), activeBase)
       if (resultRef.current && !launchPending(resultRef.current.phase)) {
         sent.current.delete(`retry-start:${result.intent}`)
         sent.current.delete(`restore:${result.intent}`)
@@ -310,9 +502,10 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
 
   async function cancel() {
     if (!result || pending.current || session.current !== managementGeneration || sent.current.has(`cancel:${result.intent}`)) return
+    const activeBase = resultBaseRef.current
     sent.current.add(`cancel:${result.intent}`)
     await action(async () => {
-      try { accept(await request('POST', `${BASE}/cancel`, { intent: result.intent }, { retry: 'never' })) }
+      try { accept(await request('POST', `${activeBase}/cancel`, { intent: result.intent }, { retry: 'never' }), activeBase) }
       catch (error) { setUnknown(true); throw error }
     })
   }
@@ -322,24 +515,43 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
       <DialogHeader className='py-4'><DialogTitle>{recoveryBackup ? t('恢复原凭证') : isRestartOnlyMode ? t('重启客户端') : (result?.hotSwitch || isSwitchOnlyMode) ? t('切换客户端账号') : t('启动客户端')}</DialogTitle></DialogHeader>
       <DialogBody className='gap-4 py-4'>
         <DialogDescription>{recoveryBackup
-          ? t('关闭客户端并恢复上次切换前的登录凭证')
+          ? (isRemoteTarget ? t('关闭远程服务器客户端并恢复上次切换前的登录凭证') : t('关闭客户端并恢复上次切换前的登录凭证'))
           : isRestartOnlyMode
-            ? t('仅重启本机客户端，不修改登录凭证')
+            ? (isRemoteTarget ? t('仅重启远程服务器客户端，不修改登录凭证') : t('仅重启本机客户端，不修改登录凭证'))
             : effectiveMode === 'switch_only' && !switchOnly
-              ? t('仅替换本机客户端的登录凭证，不关闭也不重启客户端')
+              ? (isRemoteTarget ? t('仅替换远程服务器客户端的登录凭证，不关闭也不重启客户端') : t('仅替换本机客户端的登录凭证，不关闭也不重启客户端'))
               : result?.hotSwitch
                 ? t('在线切换当前客户端的登录账号，无需重启')
                 : switchOnly
-                  ? t('将本机客户端切换到此账号，不自动启动')
-                  : t('将本机客户端切换到此账号后启动')}</DialogDescription>
+                  ? (isRemoteTarget ? t('将远程服务器上的客户端切换到此账号，不自动启动') : t('将本机客户端切换到此账号，不自动启动'))
+                  : (isRemoteTarget ? t('将远程服务器上的客户端切换到此账号后启动') : t('将本机客户端切换到此账号后启动'))}</DialogDescription>
         <dl className='grid grid-cols-[84px_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm'>
           <dt className='text-muted-foreground'>{t('账号')}</dt><dd className='break-words'>{name}</dd>
+          {remoteMode ? <>
+            <dt className='self-center text-muted-foreground'>{t('切换目标')}</dt>
+            <dd className='flex flex-col gap-1'>
+              {canChangeTarget ? <Select value={target} onValueChange={value => {
+                if (value !== 'local' && value !== 'remote') return
+                if (value === 'local' && !hasLocal) return
+                if (value === 'remote' && !hasRemote) return
+                if (pending.current) setQueuedTarget(value)
+                else applyTarget(value)
+              }}>
+                <SelectTrigger className='w-full'><SelectValue>{launchTargetLabel(target, t)}</SelectValue></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='local' disabled={!hasLocal}>{t('本机')}</SelectItem>
+                  <SelectItem value='remote' disabled={!hasRemote}>{t('远程服务器')}</SelectItem>
+                </SelectContent>
+              </Select> : launchTargetLabel(target, t)}
+              {remoteUnavailableReason && !recoveryBackup ? <span className='text-xs text-muted-foreground'>{remoteUnavailableReason}</span> : null}
+            </dd>
+          </> : null}
           <dt className='self-center text-muted-foreground'>{t('客户端')}</dt><dd>
-            {clients.length > 1 && !locked && !result?.committed && !result?.started && !result?.restored ? <Select value={client} onValueChange={value => {
+            {activeClients.length > 1 && !locked && !result?.committed && !result?.started && !result?.restored ? <Select value={client} onValueChange={value => {
               if (value) { if (pending.current) setQueuedClient(value); else setClient(value) }
             }}>
               <SelectTrigger className='w-full'><SelectValue>{activeClient || t('请选择')}</SelectValue></SelectTrigger>
-              <SelectContent>{clients.map(item => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent>
+              <SelectContent>{activeClients.map(item => <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>)}</SelectContent>
             </Select> : activeClient}
           </dd>
           {!recoveryBackup && settings && !settings.switchOnly ? <>
@@ -357,7 +569,7 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
               </Select> : launchModeLabel(effectiveMode, t)}
             </dd>
           </> : null}
-          {result?.proxy.supported && result.proxy.configured && !recoveryBackup && !isSwitchOnlyMode ? <>
+          {!isRemoteLocalTarget && result?.proxy.supported && result.proxy.configured && !recoveryBackup && !isSwitchOnlyMode ? <>
             <dt className='self-center text-muted-foreground'>{t('账号代理')}</dt>
             <dd className='flex min-w-0 items-center justify-between gap-3'>
               <span className='flex min-w-0 items-center gap-1.5'>
@@ -367,6 +579,38 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
               </span>
               <Switch checked={result.proxy.enabled} disabled={locked || result.phase !== 'awaiting_confirmation'}
                 aria-label={t('使用账号代理启动')} onCheckedChange={checked => void toggleProxy(checked === true)} />
+            </dd>
+          </> : null}
+          {isRemoteLocalTarget && result?.proxy.supported && !isSwitchOnlyMode ? <>
+            <dt className='self-center text-muted-foreground'>{t('本机代理')}</dt>
+            <dd className='flex min-w-0 flex-col gap-1'>
+              {canChangeLocalProxy ? <Select value={selectedLocalProxyId || NO_LOCAL_PROXY} onValueChange={value => {
+                if (value) void selectLocalProxy(value)
+              }}>
+                <SelectTrigger className='w-full' aria-label={t('选择本机代理')}>
+                  <SelectValue>{currentLocalProxyLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_LOCAL_PROXY}>{t('不使用代理')}</SelectItem>
+                  {enabledLocalProxies.map(item => (
+                    <SelectItem key={item.id} value={item.id}>{localProxyOptionLabel(item, t)}</SelectItem>
+                  ))}
+                  {selectedLocalProxyId && !enabledLocalProxies.some(item => item.id === selectedLocalProxyId) ? (
+                    <SelectItem value={selectedLocalProxyId}>{currentLocalProxyLabel}</SelectItem>
+                  ) : null}
+                </SelectContent>
+              </Select> : <span className='truncate' title={currentLocalProxyLabel}>{currentLocalProxyLabel}</span>}
+              {!localProxiesLoading && ((enabledLocalProxies.length === 0 && !selectedLocalProxyId) || (Boolean(openLocalProxies) && (enabledLocalProxies.length === 0 || (result.proxy.enabled && !result.proxy.available)))) ? (
+                <span className='flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground'>
+                  {enabledLocalProxies.length === 0 && !selectedLocalProxyId ? <span>{t('尚未配置本机代理')}</span> : null}
+                  {openLocalProxies ? (
+                    <Button type='button' size='xs' variant='ghost' className='h-auto px-1 py-0 text-xs text-primary' onClick={openLocalProxies}>
+                      {t('前往配置')}
+                    </Button>
+                  ) : null}
+                </span>
+              ) : null}
+              {localProxiesError ? <span className='text-xs text-warning'>{localProxiesError}</span> : null}
             </dd>
           </> : null}
           {!recoveryBackup && settings && !settings.switchOnly && !isSwitchOnlyMode ? <>
@@ -389,21 +633,33 @@ export function PluginDesktopLaunchDialog({ provider, account, name, clients, re
         {settings && (showPath || !result) ? <div className='flex flex-col gap-2'>
           <Label htmlFor={pathInput}>{t('程序位置')}</Label>
           <div className='flex items-center gap-2'><Input id={pathInput} className='min-w-0 flex-1' value={path} disabled={locked}
-            placeholder={t('选择本机客户端程序')} onChange={event => setPath(event.currentTarget.value)} />
-            <Button variant='outline' disabled={locked} onClick={() => void action(async () => {
+            placeholder={isRemoteTarget ? t('输入远程服务器上的客户端程序路径') : t('选择本机客户端程序')} onChange={event => setPath(event.currentTarget.value)} />
+            {!isRemoteTarget ? <Button variant='outline' disabled={locked} onClick={() => void action(async () => {
               const picked = await pickProgram(path)
               if (!picked.canceled && picked.path) setPath(picked.path)
-            })}>{t('选择')}</Button></div>
+            })}>{t('选择')}</Button> : null}</div>
           <div className='flex items-center gap-2'>
             <Button size='sm' variant='outline' disabled={locked} onClick={() => void savePath()}>{t('保存并继续')}</Button>
             <Button size='sm' variant='ghost' disabled={locked} onClick={() => { setPath(''); void action(async () => {
               const payload = settings.switchOnly
                 ? { selection, path: '', revision: settings.revision }
                 : { selection, path: '', args: args.trim(), revision: settings.revision }
-              await request('PATCH', `${BASE}/settings`, payload, { retry: 'never' }); await load()
+              await request('PATCH', `${basePath}/settings`, payload, { retry: 'never' })
+              const loaded = await load()
+              if (alive.current && loaded && !loaded.detected && !loaded.error) {
+                setNotice(isRemoteTarget
+                  ? t('未在远程服务器上自动探测到客户端程序，请手动输入路径')
+                  : t('未在本机自动探测到客户端程序，请手动选择或输入路径'))
+              }
             }) }}>{t('自动探测')}</Button>
           </div>
-          {settings.error ? <p className='text-xs text-warning'>{launchMessage(settings.error, t)}</p> : null}
+          {settings.error
+            ? <p className='text-xs text-warning'>{launchMessage(settings.error, t)}</p>
+            : !settings.detected && !notice
+              ? <p className='text-xs text-muted-foreground'>{isRemoteTarget
+                ? t('未在远程服务器上自动探测到该客户端，请手动输入程序路径')
+                : t('未在本机自动探测到该客户端，请手动选择或输入程序路径')}</p>
+              : null}
         </div> : null}
         {result ? <>
           {!showPath ? <div className='flex min-w-0 items-start justify-between gap-2 text-xs text-muted-foreground'>

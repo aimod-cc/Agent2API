@@ -25,7 +25,7 @@ import { t } from '../i18n'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { AgentIcon, AgentSelect } from './agent-actions'
 import { catalogModel, refreshCatalogModels, useAgentCatalog, type CatalogModel } from './agent-catalog'
-import { cloneProfile, fillDefaultProfile, profileSignature, protocolLabel, validateDraft } from './agent-model'
+import { cloneProfile, fillDefaultProfile, gatewayUrlFor, profileSignature, protocolLabel, validateDraft } from './agent-model'
 import { WritePreview } from './agent-preview'
 import {
   ClaudeMappingWorkspace,
@@ -39,14 +39,14 @@ import {
 import { applyProfile, confirm, errorMessage, getAgentStore, requestPreview, saveConfiguration, subscribeAgentStore, toast } from './agent-state'
 import type { AgentClient, AgentPreview, AgentProfile } from './agent-types'
 
-function gatewayUrlFor(gateway: string, protocol: string): string {
-  return (protocol === 'anthropic' || protocol === 'gemini') ? gateway : `${gateway}/v1`
-}
-
 function urlPlaceholder(clientId: string, protocol: string): string {
   if (clientId === 'workbuddy') return t('https://api.example.com/v1（保存时自动补全完整路径）')
   if (protocol === 'anthropic') return t('https://api.anthropic.com（不要附加 /v1/messages）')
-  if (protocol === 'gemini') return t('https://generativelanguage.googleapis.com（不要附加 /v1beta）')
+  if (protocol === 'gemini') {
+    return clientId === 'zcode'
+      ? t('https://generativelanguage.googleapis.com/v1beta（通常以 /v1beta 结尾）')
+      : t('https://generativelanguage.googleapis.com（不要附加 /v1beta）')
+  }
   return t('https://api.example.com/v1（通常以 /v1 结尾）')
 }
 
@@ -158,7 +158,7 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     if (mode === 'gateway') {
       update({
         kind: 'gateway',
-        baseUrl: gatewayUrlFor(store.gateway, draft.protocol),
+        baseUrl: gatewayUrlFor(client.id, store.gateway, draft.protocol),
         authMode: client.id === 'zed' ? 'preserve' : 'gateway',
       })
     } else {
@@ -476,7 +476,7 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
                         options={client.protocols.map(v => ({ value: v, label: protocolLabel(v) }))}
                         onChange={protocol => update({
                           protocol,
-                          ...(isGateway ? { baseUrl: gatewayUrlFor(store.gateway, protocol) } : {}),
+                          ...(isGateway ? { baseUrl: gatewayUrlFor(client.id, store.gateway, protocol) } : {}),
                         })}
                       />
                     </Field>

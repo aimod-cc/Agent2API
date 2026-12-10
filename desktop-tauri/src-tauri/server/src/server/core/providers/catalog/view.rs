@@ -1,6 +1,6 @@
 //! 模型的管理视图和对外视图。所有对外出口使用相同的开启绑定集合。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
@@ -11,8 +11,8 @@ use crate::server::core::model_meta;
 use crate::server::core::model_rules;
 use crate::server::core::models::{list_item, list_response_from, model_id, suggest_from};
 
-use super::routing::{builtin_target, entry_id_in_manifest};
-use super::{active_manifests, aggregate_source, managed_manifests, manifest_for_provider, refresh_meta_for_provider};
+use super::routing::{builtin_target, entry_id_in_manifest, providers_for_model_with};
+use super::{active_manifests, aggregate_source, all_provider_ids, managed_manifests, manifest_for_provider, refresh_meta_for_provider};
 
 /// 一家会对外广告哪些名字：清单里原生的上游 id + **已启用**的映射别名。
 ///
@@ -29,11 +29,29 @@ fn advertised_names(
     provider: &str,
     manifest: &[Value],
 ) -> Vec<String> {
-    let mut names: Vec<String> = manifest.iter().map(model_id).collect();
-    names.extend(rules.mappings.iter()
+    let mut names: Vec<String> = manifest
+        .iter()
+        .map(model_id)
+        .filter(|id| !id.is_empty() && rules.default_enabled(provider, id))
+        .collect();
+    for mapping in rules
+        .mappings
+        .iter()
         .filter(|mapping| mapping.enabled)
-        .filter(|mapping| mapping.provider.as_deref().map_or(true, |owner| owner.eq_ignore_ascii_case(provider)))
-        .map(|mapping| mapping.alias.clone()));
+        .filter(|mapping| {
+            mapping
+                .provider
+                .as_deref()
+                .map_or(true, |owner| owner.eq_ignore_ascii_case(provider))
+        })
+        .filter(|mapping| {
+            rules.binding_enabled(provider, &mapping.alias, &mapping.target, manifest)
+        })
+    {
+        if !names.iter().any(|existing| existing == &mapping.alias) {
+            names.push(mapping.alias.clone());
+        }
+    }
     names
 }
 
@@ -69,6 +87,12 @@ fn public_builtin_items(active: &[(String, Vec<Value>)]) -> Vec<(String, Value)>
                 if !name.eq_ignore_ascii_case(&wire.model) {
                     object.insert("name".to_string(), Value::String(name));
                     object.insert("is_default".to_string(), Value::Bool(false));
+                } else if object
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|display| display == wire.model && display != name)
+                {
+                    object.insert("name".to_string(), Value::String(name));
                 }
             }
             result.push((provider.to_string(), item));
@@ -86,8 +110,29 @@ pub(super) fn models_response_with_active(
     scope: Option<&KeyScope>,
     active: Vec<(String, Vec<Value>)>,
 ) -> Value {
+    let allowed_account_providers: Option<HashSet<String>> =
+        scope.filter(|scope| scope.restricts_accounts()).map(|scope| {
+            store
+                .routing_snapshot()
+                .accounts
+                .iter()
+                .filter(|account| account.get("enabled") != Some(&Value::Bool(false)))
+                .filter(|account| {
+                    crate::server::core::routing::account_id(account)
+                        .is_some_and(|id| scope.allows_account(id))
+                })
+                .map(|account| {
+                    crate::server::core::routing::provider_of(account).to_ascii_lowercase()
+                })
+                .collect()
+        });
     let active: Vec<_> = active.into_iter()
-        .filter(|(provider, _)| key_scope::allows_provider(scope, provider))
+        .filter(|(provider, _)| {
+            key_scope::allows_provider(scope, provider)
+                && allowed_account_providers
+                    .as_ref()
+                    .is_none_or(|allowed| allowed.contains(&provider.to_ascii_lowercase()))
+        })
         .collect();
     let (source, refreshed_at) = aggregate_source(&active);
     let mut data: Vec<_> = public_builtin_items(&active).into_iter()
@@ -213,6 +258,7 @@ pub fn models_by_provider(store: &AccountStore) -> Value {
 #[allow(clippy::too_many_arguments)]
 fn push_managed_model(
     rules: &model_rules::ModelRules,
+    mappings_by_target: &HashMap<String, Vec<usize>>,
     pricing: &crate::server::core::model_pricing::ModelPricingSettings,
     now_ms: i64,
     models: &mut Vec<Value>,
@@ -240,21 +286,24 @@ fn push_managed_model(
         "isDefault": true, "dangling": false, "carried": true,
     }));
     let mut aliases = Vec::new();
-    for (index, mapping) in rules.mappings.iter().enumerate() {
-        if !mapping.target.eq_ignore_ascii_case(&id)
-            || !mapping.provider.as_deref().map_or(true, |owner| owner.eq_ignore_ascii_case(provider))
-        { continue; }
-        attached.insert(index);
-        if mapping.alias.eq_ignore_ascii_case(&id)
-            || aliases.iter().any(|alias: &String| alias.eq_ignore_ascii_case(&mapping.alias))
-        { continue; }
-        let Some(effective) = rules.binding(provider, &mapping.alias, &id) else { continue };
-        aliases.push(mapping.alias.clone());
-        mappings.push(json!({
-            "alias": effective.alias, "target": id, "provider": provider,
-            "enabled": rules.binding_enabled(provider, &effective.alias, &id, manifest), "reasoning": effective.reasoning,
-            "isDefault": false, "dangling": false, "carried": true,
-        }));
+    if let Some(indices) = mappings_by_target.get(&id.to_ascii_lowercase()) {
+        for &index in indices {
+            let mapping = &rules.mappings[index];
+            if !mapping.provider.as_deref().map_or(true, |owner| owner.eq_ignore_ascii_case(provider)) {
+                continue;
+            }
+            attached.insert(index);
+            if mapping.alias == id
+                || aliases.iter().any(|alias: &String| alias == &mapping.alias)
+            { continue; }
+            let Some(effective) = rules.binding(provider, &mapping.alias, &id) else { continue };
+            aliases.push(mapping.alias.clone());
+            mappings.push(json!({
+                "alias": effective.alias, "target": id, "provider": provider,
+                "enabled": rules.binding_enabled(provider, &effective.alias, &id, manifest), "reasoning": effective.reasoning,
+                "isDefault": false, "dangling": false, "carried": true,
+            }));
+        }
     }
     let source = if item.get("_manualModel").and_then(Value::as_bool) == Some(true) {
         "manual"
@@ -276,12 +325,14 @@ fn push_managed_model(
         "kind": if super::super::images::model_is_image(&item) { json!("image") }
             else if super::super::embeddings::model_is_embedding(&item) { json!("embedding") }
             else if super::super::rerank::model_is_rerank(&item) { json!("rerank") }
+            else if super::super::decisions::model_is_decision(&item) { json!("decision") }
             else { item.get("kind").cloned().unwrap_or(json!("chat")) },
         "output_modalities": item.get("output_modalities"),
         "supports_image_generation": super::super::images::provider_model_supports_generation(provider, &item),
         "supports_image_editing": super::super::images::provider_model_supports_editing(provider, &item),
         "supports_embeddings": super::super::embeddings::model_is_embedding(&item),
         "supports_rerank": super::super::rerank::model_is_rerank(&item),
+        "supports_decisions": super::super::decisions::model_is_decision(&item),
         "capOverrides": cap_overrides,
         // 每个能力键的**来源**（`upstream` / `modelsdev` / `user`，见
         // `core::model_meta` 的模块头）。管理页据它把「上游实测」「社区
@@ -299,6 +350,8 @@ fn push_managed_model(
         "reasoningFixedLevel": item.get("reasoningFixedLevel"),
         "reasoningBindingSupported": item.get("reasoningBindingSupported"),
         "reasoningSource": item.get("reasoningSource"),
+        "modelsDevCanonical": item.get("modelsDevCanonical"),
+        "modelsDevLevelsProvider": item.get("modelsDevLevelsProvider"),
         // 这一家的清单是什么时候拉到的（毫秒；0 = 从未成功拉过）。
         // 缓存恢复的清单与刚拉的清单**都是 `remote`**，时效只能靠这个
         // 时间戳说明（见 `providers::catalog_cache` 的模块头）。
@@ -343,12 +396,20 @@ fn push_managed_model(
 /// 出路 —— 管理页的「未挂载的模型映射」正是给这批条目留的入口（见 [`manage_view`]
 /// 末尾的 dangling 分支）。这里与视图共用同一份「有没有行」的判据，免得出现
 /// 「界面显示为未挂载、点删除却被后端拒掉」的死锁。
-pub(crate) fn host_row_exists(store: &AccountStore, provider: Option<&str>, target: &str) -> bool {
+pub(crate) fn is_default_host_binding(
+    store: &AccountStore,
+    provider: Option<&str>,
+    alias: &str,
+    target: &str,
+) -> bool {
     managed_manifests(store)
         .into_iter()
         .any(|(owner, manifest)| {
             provider.map_or(true, |provider| owner.eq_ignore_ascii_case(provider))
-                && manifest.iter().any(|item| model_id(item).eq_ignore_ascii_case(target))
+                && manifest.iter().any(|item| {
+                    let id = model_id(item);
+                    id == alias && id.eq_ignore_ascii_case(target)
+                })
         })
 }
 
@@ -365,14 +426,21 @@ pub fn manage_view(store: &AccountStore) -> Value {
     // 是「清单的可视检查」，同 id 画出两行会连带下面那条默认映射也重复一条。
     // 这一层独立于源头：不管哪家目录出了脏数据，这里只认第一次出现的那条。
     let mut claimed: HashSet<(String, String)> = HashSet::new();
-    // 本视图里**真正出现了的家**（= 有可用账号的家）。悬空映射的归属家不在这份名单里
-    // 时就不列它 —— 页面上根本没有这一家（左栏也不会有它），把它名下的映射列出来
-    // 只会多出一批用户在这儿无从下手的条目（要管那家得先去账号页把它加回来）。
-    let mut managed_providers = HashSet::new();
+    // 按 target 小写预建映射索引，避免每个模型都线性扫描整份 mappings 表。
+    let mut mappings_by_target: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, mapping) in rules.mappings.iter().enumerate() {
+        mappings_by_target
+            .entry(mapping.target.to_ascii_lowercase())
+            .or_default()
+            .push(index);
+    }
+    // 本视图里**真正出现了的家**（= 有可用账号的家）及其已构建的清单。悬空映射复用这份清单，
+    // 不再在循环里反复调用 `manifest_for_provider`。
+    let mut managed_manifests_map: HashMap<String, Vec<Value>> = HashMap::new();
     let pricing = crate::server::core::model_pricing::settings();
     let now_ms = crate::server::logging::now_ms();
     for (provider, mut manifest) in managed_manifests(store) {
-        managed_providers.insert(provider.to_lowercase());
+        let provider_lower = provider.to_lowercase();
         manifest.sort_by_key(|item| !rules.default_enabled(&provider, &model_id(item)));
         let (remote, refreshed_at) = refresh_meta_for_provider(&provider);
         let source = if remote { "remote" } else { "builtin" };
@@ -388,32 +456,57 @@ pub fn manage_view(store: &AccountStore) -> Value {
         }));
         for item in manifest.iter().cloned() {
             push_managed_model(
-                &rules, &pricing, now_ms, &mut models, &mut mappings, &mut attached, &mut claimed,
+                &rules, &mappings_by_target, &pricing, now_ms, &mut models, &mut mappings, &mut attached, &mut claimed,
                 &provider, source, refreshed_at, &manifest, item,
             );
         }
+        managed_manifests_map.insert(provider_lower, manifest);
     }
+    // 仅在真的存在「无归属家的旧版全局悬空映射」时懒构建一次全量提供商清单，并复用到所有全局悬空映射。
+    let mut all_provider_manifests: Option<Vec<(String, Vec<Value>)>> = None;
+    let mut custom_providers_cache: Option<std::sync::Arc<Vec<Value>>> = None;
     for (index, mapping) in rules.mappings.iter().enumerate() {
         if attached.contains(&index) { continue; }
-        // 归属的家不在本视图里就跳过（见 `managed_providers` 的说明）。旧版全局
+        // 归属的家不在本视图里就跳过（见 `managed_manifests_map` 的说明）。旧版全局
         // 条目（provider 缺失）不属于任何一家，不受这条约束 —— 它是「对所有家生效」
         // 的遗留形态，没有「哪一家没出现」这回事。
-        if let Some(provider) = mapping.provider.as_deref() {
-            if !managed_providers.contains(&provider.to_lowercase()) {
-                continue;
-            }
-        }
-        let carried = match mapping.provider.as_deref() {
-            Some(provider) => entry_id_in_manifest(&manifest_for_provider(provider), &mapping.target).is_some(),
-            None => !super::providers_for_model(&mapping.target).is_empty(),
+        let owner_manifest = match mapping.provider.as_deref() {
+            Some(provider) => match managed_manifests_map.get(&provider.to_lowercase()) {
+                Some(manifest) => Some((provider, manifest.as_slice())),
+                None => continue,
+            },
+            None => None,
         };
-        let enabled = mapping.provider.as_deref().map_or(mapping.enabled, |provider| {
-            rules.binding_enabled(provider, &mapping.alias, &mapping.target, &manifest_for_provider(provider))
-        });
+        let carried = match owner_manifest {
+            Some((_, manifest)) => entry_id_in_manifest(manifest, &mapping.target).is_some(),
+            None => {
+                let manifests = all_provider_manifests.get_or_insert_with(|| {
+                    all_provider_ids()
+                        .into_iter()
+                        .map(|provider| {
+                            let manifest = managed_manifests_map
+                                .get(&provider.to_lowercase())
+                                .cloned()
+                                .unwrap_or_else(|| manifest_for_provider(&provider));
+                            (provider, manifest)
+                        })
+                        .collect()
+                });
+                let custom_list = custom_providers_cache
+                    .get_or_insert_with(crate::server::core::custom_providers::shared_list);
+                !providers_for_model_with(&rules, manifests, custom_list, &mapping.target).is_empty()
+            }
+        };
+        let enabled = match owner_manifest {
+            Some((provider, manifest)) => {
+                rules.binding_enabled(provider, &mapping.alias, &mapping.target, manifest)
+            }
+            None => mapping.enabled,
+        };
         mappings.push(json!({
             "alias": mapping.alias, "target": mapping.target, "provider": mapping.provider,
             "enabled": enabled, "reasoning": mapping.reasoning,
-            "isDefault": mapping.alias.eq_ignore_ascii_case(&mapping.target),
+            "isDefault": mapping.alias == mapping.target,
             "dangling": true, "carried": carried,
         }));
     }
@@ -494,5 +587,48 @@ mod tests {
         ]));
         let names = advertised_names(&rules, "cline-free", &manifest());
         assert!(!names.iter().any(|name| name == "x-alias"));
+    }
+
+    #[test]
+    fn case_only_alias_advertises_alias_casing_while_routing_both_cases() {
+        let manifest = vec![json!({ "id": "Kimi-K3", "name": "Kimi-K3" })];
+        let raw = json!({
+            "modelRules": {
+                "disabled": [{ "provider": "workbuddy", "id": "Kimi-K3" }],
+                "mappings": [
+                    { "alias": "kimi-k3", "target": "Kimi-K3", "provider": "workbuddy", "enabled": true, "reasoning": "high" }
+                ]
+            }
+        });
+        let rules = model_rules::ModelRules::from_raw(raw.as_object().expect("对象字面量"));
+        let names = advertised_names(&rules, "workbuddy", &manifest);
+        assert_eq!(names, vec!["kimi-k3".to_string()]);
+
+        for requested in ["kimi-k3", "Kimi-K3", "KIMI-K3"] {
+            let wire = builtin_target(&rules, "workbuddy", &manifest, requested)
+                .expect("大小写不敏感路由都应命中 Kimi-K3");
+            assert_eq!(wire.model, "Kimi-K3");
+            assert_eq!(wire.reasoning.as_deref(), Some("high"));
+        }
+
+        // 切回默认启用、别名关闭时，对外仅展示默认大小写
+        let raw_default = json!({
+            "modelRules": {
+                "mappings": [
+                    { "alias": "Kimi-K3", "target": "Kimi-K3", "provider": "workbuddy", "enabled": true, "reasoning": "low" },
+                    { "alias": "kimi-k3", "target": "Kimi-K3", "provider": "workbuddy", "enabled": false, "reasoning": "high" }
+                ]
+            }
+        });
+        let rules_default =
+            model_rules::ModelRules::from_raw(raw_default.as_object().expect("对象字面量"));
+        assert_eq!(
+            advertised_names(&rules_default, "workbuddy", &manifest),
+            vec!["Kimi-K3".to_string()]
+        );
+        let wire = builtin_target(&rules_default, "workbuddy", &manifest, "kimi-k3")
+            .expect("默认启用时请求小写也应兼容路由");
+        assert_eq!(wire.model, "Kimi-K3");
+        assert_eq!(wire.reasoning.as_deref(), Some("low"));
     }
 }

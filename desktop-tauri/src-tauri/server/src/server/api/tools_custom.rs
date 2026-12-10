@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use axum::body::Bytes;
 use axum::extract::{Path, Query};
 use axum::response::Response;
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::server::core::blocking;
@@ -56,6 +57,17 @@ pub async fn get_mcp(Path(id): Path<String>) -> Response {
         "service": custom_mcp::service_info(&server),
         "mcp": custom_mcp::detail_info(&server),
     }))
+}
+
+/// GET /api/tools/custom-mcps/{id}/install-spec —— 供桌面远端模式写入当前电脑客户端（含已解密请求头/环境变量）。
+pub async fn get_mcp_install_spec(Path(id): Path<String>) -> Response {
+    let Some(server) = custom_mcp::find(&id) else {
+        return errors::management_error(404, "未找到该自定义 MCP");
+    };
+    match custom_mcp::install_spec(&server) {
+        Ok(spec) => ok_json(json!({ "spec": spec })),
+        Err(error) => errors::management_error(400, error),
+    }
 }
 
 /// PUT /api/tools/custom-mcps/{id}
@@ -177,6 +189,38 @@ pub async fn update_skill(Path(id): Path<String>, body: Bytes) -> Response {
             "skill": custom_skill::detail_info(&record),
         })),
         Ok(Err(error)) => errors::management_error(400, error),
+        Err(error) => errors::management_error(500, error.message),
+    }
+}
+
+/// GET /api/tools/custom-skills/{id}/package —— 供桌面远端模式下载自定义 Skill 完整包并安装到当前电脑。
+pub async fn get_skill_package(Path(id): Path<String>) -> Response {
+    let id_clone = id.clone();
+    match blocking::run(move || {
+        let Some(record) = custom_skill::find(&id_clone) else {
+            return Err((404i32, "未找到该自定义 Skill".to_string()));
+        };
+        let files = custom_skill::read_package_files(&record.slug).map_err(|error| (400i32, error))?;
+        let encoded: Vec<Value> = files
+            .into_iter()
+            .map(|(path, bytes)| {
+                json!({
+                    "path": path,
+                    "contentBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "id": record.id,
+            "slug": record.slug,
+            "version": record.version,
+            "files": encoded,
+        }))
+    })
+    .await
+    {
+        Ok(Ok(value)) => ok_json(value),
+        Ok(Err((code, message))) => errors::management_error(code, message),
         Err(error) => errors::management_error(500, error.message),
     }
 }

@@ -6,6 +6,7 @@ import { useGatewayBase } from './port-panel'
 type IconBridge = {
   wbApp?: {
     getState?: () => { providerIcons?: unknown } | null
+    getCachedProviderIcons?: () => unknown
     subscribeRefresh?: (listener: () => void) => () => void
   }
 }
@@ -13,10 +14,14 @@ type IconBridge = {
 const iconListeners = new Set<() => void>()
 let bridgeConnected = false
 let unsubscribeRefresh: (() => void) | undefined
-let cachedProviderIcons: unknown = (window as unknown as IconBridge).wbApp?.getState?.()?.providerIcons
+const readIcons = () => {
+  const app = (window as unknown as IconBridge).wbApp
+  return app?.getState?.()?.providerIcons || app?.getCachedProviderIcons?.()
+}
+let cachedProviderIcons: unknown = readIcons()
 
 function syncProviderIcons(): void {
-  const next = (window as unknown as IconBridge).wbApp?.getState?.()?.providerIcons
+  const next = readIcons()
   if (next === cachedProviderIcons) return
   cachedProviderIcons = next
   for (const listener of iconListeners) listener()

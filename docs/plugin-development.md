@@ -36,7 +36,7 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 外部开发者无需向官方提交合并申请，只需完成三步即可被官网后台定时扫描并收录进客户端的 **「Agent2API 社区」** 发现区（支持 **提供商 WASM**、**定时任务脚本**、**本机直连采集** 全部三类插件）：
 
 1. **按类型在发布 tag 对应 GitHub 公开（非归档）仓库根目录放置清单**：
-   - **提供商（`agent` / `web`）**：仓库根目录包含 `pack.json`（`protocol: 1`）与 `wasm.json`（`abi: 1`，声明精确 `origins` 与 `requires`）。
+   - **提供商（`agent` / `web`）**：仓库根目录包含 `pack.json`（`protocol: 1`）与 `wasm.json`（`abi: 1`，声明精确 HTTPS `origins` 或受控单级子域通配来源 `https://*.<注册域名>` 与 `requires`）。
    - **本机直连采集（`local_collector`）**：仓库根目录包含 `pack.json`（`protocol: 1`、`"category": "local_collector"`）与 `wasm.json`（`abi: 1`、零 `origins`、仅允许 4 项离线只读能力、`allowed_roots` 非空）。
    - **定时任务（`scheduled_task`）**：仓库根目录包含 `pack.json`（`"category": "scheduled_task"`、`"target": "task-script"`）以及 `script.js`（或 `plugin.js`，含 `@agent2api-task-plugin` 头部且 `id` / `version` 与 `pack.json` 一致）。**注意：仅含零散 `.js` 单文件的仓库不会进入社区自动收录，仅支持本地导入。**
 2. **发布正式 GitHub Release**：版本号需与清单一致（不能是 Draft / Prerelease），上传对应命名资产（建议附带同名 `.sha256`）：
@@ -147,6 +147,36 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 ---
 
 ## 五、协议与分发变更记录
+
+### 2026-12（3.6.6 之后）：全面开放提供商宿主能力，定时任务插件新增交互式人机验证通道
+
+- **变更内容**：
+  - **提供商插件（WASM）**：向第三方全面开放入站对话图片资源通道（`resources.inbound-images.v1`）、通用二维码登录（离线文本 / 内联图片 / 白名单 URL）、登录与短信阿里云人机验证（V2/V3）及自定义 Alicom4（`login.captcha.aliyun.v1`、`login.captcha.alicom4.v1`、`login.sms.alicom4.v1`）、账号/模型请求人机验证令牌池（`verification.account.v1`）以及受控自定义本机 OAuth 回调端口（`managed_login.custom_loopback_profiles`）；同时正式公开此前已开放的签到验证（`verification.claim.v1`）、短信/设备码/回调登录、插件周期任务（`tasks.v1`）、按账号动态源（`http.account-origin.v1`）与客户端切号（`desktop.launch.v1`）能力说明。
+  - **定时任务插件（JS 沙箱）**：头部 `permissions` 新增可选布尔字段 `"captcha": true`（默认未声明则禁用，声明安装后用户可随时在插件卡片权限开关中关闭），沙箱新增 `await ctx.captcha.solve(options)` 交互式人机验证接口（支持阿里云 V2/V3、极验、Alicom4），桌面端、网页端、手机端均原生弹窗完成验证。
+- **生效版本**：主程序 `3.6.6` 之后的发布版本、更新后的 `agent2api-wasm-sdk` 与内置「Agent2API 插件制作」Skill（`1.0.7`）。
+- **兼容性与迁移**：
+  - 既有提供商插件、定时任务插件与采集插件 **100% 向后兼容**，无需修改；
+  - 使用本次新开放能力的插件在 `<= 3.6.6` 的旧版主程序上无法通过清单校验或无 `ctx.captcha` 接口，安装或运行前需先升级主程序。
+
+### 2026-12（3.6.6 之后）：提供商插件 `wasm.json` `origins` 支持受控单级子域通配白名单
+
+- **变更内容**：
+  - `wasm.json` 的 `origins` 在原有精确来源 `https://host[:port]` 之外，新增支持受严格约束的单级子域通配来源 `https://*.<注册域名>`（仅默认 443 端口、仅匹配单级子域、不匹配裸域或多级子域，用于支持由官方网关动态签发同域推理节点的平台，如 `https://*.qwenwork.ai`）。
+  - 宿主与社区巡检同步内置安全护栏：拒绝本机/内网/保留后缀、拒绝常见公共二级后缀（如 `com.cn`、`co.uk`）与公共多租户托管/云服务共享域名（如 `github.io`、`workers.dev`、`amazonaws.com`、`aliyuncs.com` 等）；禁止与 `account_origin` 重叠；继续禁用自动重定向；纯直连访问命中的通配子域时拦截指向本机、私网与保留段的解析结果（同时兼容代理远端解析与 TUN FakeIP）。
+- **生效版本**：主程序 `3.6.6` 之后的发布版本、同步更新的社区巡检服务，以及声明单级子域白名单的新版提供商插件（如接入 MaaS 动态会话通道的 `agent2api-wasm-qwenwork-intl`）。
+- **兼容性与迁移**：
+  - 仅使用精确 `origins` 的既有插件 **100% 向后兼容**，无需任何修改；
+  - 声明了 `https://*.<域名>` 的新版插件在 `<= 3.6.6` 的旧版主程序上会被清单校验拒绝，安装前需先升级主程序。
+
+### 2026-12（3.6.2-beta.3 之后）：`desktop.launch.v1` 扩展支持 Linux 命令行切号与远程服务器切号
+
+- **变更内容**：
+  - `wasm.json` 的 `desktop_launch.clients[]` 校验新增支持 `"platform": "linux"`（仅限 `"switch_only": true`、主目录/安装目录基准、`json_file` / `sqlite` 存储以及 `"identity": { "kind": "elf_executable" }` 或 `"json_product"`），并把 `desktop.launch.check` / `prepare` 上下文中的 `platform` 改为按所选客户端真实平台传值。
+  - 桌面端连接远程服务器时，支持按目标选择切换「本机」或「远程服务器」上的客户端（覆盖 Linux 非容器与 Windows 非后台服务环境）。
+- **生效版本**：主程序 `3.6.2-beta.3` 之后的发布版本及新增 Linux 切号声明的提供商插件（如 `agent2api-wasm-antigravity`）。
+- **兼容性与迁移**：
+  - 仅声明 Windows 客户端或未使用 `desktop.launch.v1` 的既有插件 **100% 向后兼容**，无需修改；
+  - 声明了 `"platform": "linux"` 的新版插件在旧版主程序上会被清单校验拦截，需先升级主程序再升级插件。
 
 ### 2026-12（3.6.2-beta.2 之后）：新增官方 Antigravity 受控 ACP 宿主能力（`antigravity.acp.v1`）
 

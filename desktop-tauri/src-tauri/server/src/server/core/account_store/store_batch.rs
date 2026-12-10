@@ -20,7 +20,9 @@ use crate::server::core::account_store::sql;
 use crate::server::core::account_store::state::StoredAccount;
 use crate::server::core::account_store::store_view::Visibility;
 use crate::server::core::account_store::store::{AccountStore, AccountStoreError};
-use crate::server::core::account_store::store_crud::normalize_max_concurrent;
+use crate::server::core::account_store::store_crud::{
+    normalize_max_concurrent, normalize_max_rpm, normalize_rpm_wait_seconds,
+};
 use crate::server::core::account_store::store_util::truncate_chars;
 use crate::server::core::proxies::describe_account_proxy;
 use crate::server::core::{limiter, usage_query};
@@ -127,6 +129,14 @@ impl AccountStore {
             let next = normalize_max_concurrent(value)?;
             allowed.insert("maxConcurrent".to_string(), Value::from(next));
         }
+        if let Some(value) = patch_object.get("maxRpm") {
+            let next = normalize_max_rpm(value)?;
+            allowed.insert("maxRpm".to_string(), Value::from(next));
+        }
+        if let Some(value) = patch_object.get("rpmWaitSeconds") {
+            let next = normalize_rpm_wait_seconds(value)?;
+            allowed.insert("rpmWaitSeconds".to_string(), Value::from(next));
+        }
         if let Some(value) = patch_object.get("usageQuery") {
             if !value.is_object() {
                 return Err(AccountStoreError::bad_request("批量查询设置必须是 JSON 对象"));
@@ -137,6 +147,9 @@ impl AccountStore {
             }
             if value.get("timeoutSeconds").is_none() {
                 if let Some(fields) = next.as_object_mut() { fields.remove("timeoutSeconds"); }
+            }
+            if value.get("scheduleMode").is_none() {
+                if let Some(fields) = next.as_object_mut() { fields.remove("scheduleMode"); }
             }
             allowed.insert("usageQuery".to_string(), next);
         }
@@ -172,7 +185,7 @@ impl AccountStore {
         };
         if allowed.is_empty() && limiter_mode.is_none() {
             return Err(AccountStoreError::bad_request(
-                "批量修改只支持启用状态、代理、并发上限、查询设置与限制器",
+                "批量修改只支持启用状态、代理、并发上限、请求速率、查询设置与限制器",
             ));
         }
 
@@ -334,6 +347,20 @@ impl AccountStore {
                 "并发上限 → 不限".to_string()
             } else {
                 format!("并发上限 → {value}")
+            });
+        }
+        if let Some(value) = allowed.get("maxRpm").and_then(Value::as_u64) {
+            summary.push(if value == 0 {
+                "请求速率上限 → 不限".to_string()
+            } else {
+                format!("请求速率上限 → {value} 次/分")
+            });
+        }
+        if let Some(value) = allowed.get("rpmWaitSeconds").and_then(Value::as_u64) {
+            summary.push(if value == 0 {
+                "超速最长等待 → 不等待".to_string()
+            } else {
+                format!("超速最长等待 → {value} 秒")
             });
         }
         if let Some(value) = allowed.get("usageQuery") {

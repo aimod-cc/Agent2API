@@ -1,4 +1,4 @@
-//! 仅 DeepSeek 显式启用的 Chat 内联图片入场，不处理图片生成或公网下载。
+//! 显式声明 `resources.inbound-images.v1` 能力的 Chat 内联图片入场，不处理图片生成或公网下载。
 //! 原 Call、Shared 和 params 封闭按值传递；JSON 资源标识不构成入场凭据。
 //! 解码只在原 Runtime 并发名额内进行，失败/取消直接丢弃本批资源。
 
@@ -75,10 +75,10 @@ impl Prepared {
         }
         call.validate_params(shared, &params)?;
         let enabled = shared.options.allows(CAPABILITY);
-        let deepseek = shared.options.provider == "deepseek-web";
-        if enabled && (!deepseek || !shared.options.allows("resources.v1")) {
+        let legacy_guard = shared.options.provider == "deepseek-web";
+        if enabled && !shared.options.allows("resources.v1") {
             return Err(proto::WireError::with_code(
-                "内联图片资源仅接入显式声明资源能力的 DeepSeek 网页对话",
+                "内联图片资源需要同时声明 resources.v1 资源能力",
                 "forbidden",
             ));
         }
@@ -90,7 +90,7 @@ impl Prepared {
         let work = async {
             checkpoint(&call, shared, &account, &cancel, deadline)?;
             let mut resources = Resources::default();
-            if deepseek {
+            if enabled || legacy_guard {
                 // 未启用新能力也检查保留块；不能把客户端伪造标识交给新旧插件。
                 let pending = plan::extract(&mut params, enabled).await?;
                 if enabled {
@@ -168,15 +168,15 @@ async fn validate_encoded(
     for (index, chunk) in encoded.as_bytes().chunks(BASE64_CHUNK).enumerate() {
         checkpoint(call, shared, account, cancel, deadline)?;
         if (index + 1) * BASE64_CHUNK < encoded.len() && chunk.contains(&b'=') {
-            return Err(invalid("DeepSeek 内联图片 base64 中间出现结束填充"));
+            return Err(invalid("内联图片 base64 中间出现结束填充"));
         }
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(chunk)
-            .map_err(|_| invalid("DeepSeek 内联图片 base64 无效"))?;
+            .map_err(|_| invalid("内联图片 base64 无效"))?;
         size = size
             .checked_add(decoded.len())
             .filter(|size| *size <= image.size())
-            .ok_or_else(|| invalid("DeepSeek 内联图片实际字节数与编码长度不一致"))?;
+            .ok_or_else(|| invalid("内联图片实际字节数与编码长度不一致"))?;
         if index == 0 {
             image.format().check_magic(&decoded)?;
         }
@@ -187,7 +187,7 @@ async fn validate_encoded(
         tokio::task::yield_now().await;
     }
     if size != image.size() || size == 0 {
-        return Err(invalid("DeepSeek 内联图片实际字节数与编码长度不一致"));
+        return Err(invalid("内联图片实际字节数与编码长度不一致"));
     }
     if let Some(validator) = gif {
         validator.finish()?;
@@ -208,23 +208,23 @@ async fn decode(
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(image.size())
-        .map_err(|_| limit("DeepSeek 图片内存分配失败，未进入对话"))?;
+        .map_err(|_| limit("图片内存分配失败，未进入对话"))?;
     let mut gif = (image.format() == format::Format::Gif).then(gif::Validator::new);
     for (index, chunk) in encoded.as_bytes().chunks(BASE64_CHUNK).enumerate() {
         checkpoint(call, shared, account, cancel, deadline)?;
         // 64 KiB 是 4 的倍数；只有最后一个片段可以出现 base64 结束填充。
         if (index + 1) * BASE64_CHUNK < encoded.len() && chunk.contains(&b'=') {
-            return Err(invalid("DeepSeek 内联图片 base64 中间出现结束填充"));
+            return Err(invalid("内联图片 base64 中间出现结束填充"));
         }
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(chunk)
-            .map_err(|_| invalid("DeepSeek 内联图片 base64 无效"))?;
+            .map_err(|_| invalid("内联图片 base64 无效"))?;
         if bytes
             .len()
             .checked_add(decoded.len())
             .is_none_or(|size| size > image.size())
         {
-            return Err(invalid("DeepSeek 内联图片实际字节数与编码长度不一致"));
+            return Err(invalid("内联图片实际字节数与编码长度不一致"));
         }
         if index == 0 {
             image.format().check_magic(&decoded)?;
@@ -237,7 +237,7 @@ async fn decode(
         tokio::task::yield_now().await;
     }
     if bytes.len() != image.size() || bytes.is_empty() {
-        return Err(invalid("DeepSeek 内联图片实际字节数与编码长度不一致"));
+        return Err(invalid("内联图片实际字节数与编码长度不一致"));
     }
     if let Some(validator) = gif {
         validator.finish()?;
@@ -300,7 +300,7 @@ fn envelope_budget(params: &Value) -> Result<(), proto::WireError> {
         params,
     };
     serde_json::to_writer(BudgetWriter { bytes: 0 }, &envelope).map_err(|_| {
-        limit(&format!("DeepSeek 图片资源化后其余请求内容与调用信封仍超过 {} MiB，请缩短非图片内容",
+        limit(&format!("图片资源化后其余请求内容与调用信封仍超过 {} MiB，请缩短非图片内容",
             super::MAX_MESSAGE / (1024 * 1024)))
     })
 }

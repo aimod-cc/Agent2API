@@ -14,6 +14,7 @@ pub fn route_for_forward(model: &str) -> Vec<String> {
             !super::images::provider_model_is_image(provider, model)
                 && !super::embeddings::provider_model_is_embedding(provider, model)
                 && !super::rerank::provider_model_is_rerank(provider, model)
+                && !super::decisions::provider_model_is_decision(provider, model)
         })
         .collect();
     if !providers.is_empty() {

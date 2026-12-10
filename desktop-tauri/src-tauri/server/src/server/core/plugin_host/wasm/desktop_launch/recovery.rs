@@ -3,13 +3,14 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use super::{binding::Binding, operations::{Operation, State}, paths, storage::{self, Journal}, windows};
-use crate::server::{access::local_session::Source, db::Db};
+use super::{binding::{Binding, Caller}, operations::{Operation, State}, paths, storage::{self, Journal}, windows};
+use crate::server::db::Db;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-pub async fn pending(manager: &Source) -> Result<Value, String> {
+pub async fn pending(manager: &Caller) -> Result<Value, String> {
+    super::host_supported()?;
     if !manager.is_current() { return Err("本机管理会话不可用".into()); }
     let rows = crate::server::core::blocking::run(storage::journal::pending_list).await
         .map_err(|_| "本机启动备份读取中断")??;
@@ -25,7 +26,7 @@ pub async fn pending(manager: &Source) -> Result<Value, String> {
     })).collect::<Vec<_>>() }))
 }
 
-pub async fn prepare(manager: Source, db: Db, id: String) -> Result<Value, String> {
+pub async fn prepare(manager: Caller, db: Db, id: String) -> Result<Value, String> {
     let journal = crate::server::core::blocking::run(move || Journal::read(&id)).await
         .map_err(|_| "本机启动备份读取中断")??;
     let id = journal.id.clone();

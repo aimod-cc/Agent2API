@@ -2,7 +2,7 @@ import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
 import {
-  Badge, Button, SegmentedControl, Toggle,
+  Alert, Badge, Button, SegmentedControl, Toggle,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Card, CardHeader, CardContent, Empty,
 } from '@ui'
@@ -150,16 +150,21 @@ function visibleColumns(): VisibleColumn[] {
 type PanelData = {
   entries: RequestEntry[]; total: number; matched: number; running: number
   summary: RequestSummary | null
+  requestLogEnabled: boolean
   loadedAt: number; loaded: boolean; error: string
 }
 
 const EMPTY_DATA: PanelData = {
-  entries: [], total: 0, matched: 0, running: 0, summary: null, loadedAt: 0, loaded: false, error: '',
+  entries: [], total: 0, matched: 0, running: 0, summary: null, requestLogEnabled: true, loadedAt: 0, loaded: false, error: '',
 }
 
 function emptyText(data: PanelData): string {
   if (!data.loaded) return t('正在加载请求日志…')
-  if (!data.total) return t('暂无请求日志，网关还没有转发过请求')
+  if (!data.total) {
+    return data.requestLogEnabled
+      ? t('暂无请求日志，网关还没有转发过请求')
+      : t('当前已关闭请求日志明细记录，暂无历史请求记录')
+  }
   return t('没有符合筛选条件的请求')
 }
 
@@ -241,6 +246,7 @@ function RequestsPage() {
         matched: Number(result?.matched) || 0,
         running: Number(result?.running) || 0,
         summary: result?.summary ?? null,
+        requestLogEnabled: result?.requestLogEnabled !== false,
         loadedAt: now,
         loaded: true,
         error: '',
@@ -637,6 +643,22 @@ function RequestsPage() {
               </span>
             ))}
           </div>
+        ) : null}
+
+        {data.loaded && !data.error && !data.requestLogEnabled ? (
+          <Alert variant='warning' className='mb-3 flex flex-wrap items-center justify-between gap-3'>
+            <span>{t('当前已关闭请求日志明细记录，新转发的请求不再写入此处；按天报表、限流与 Key 用量仍正常统计。')}</span>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => {
+                shared().wbApp?.showPage?.('settings')
+                shared().wbSettingsPanel?.showCategory?.('data')
+              }}
+            >
+              {t('前往设置开启')}
+            </Button>
+          </Alert>
         ) : null}
 
         <div className='log-list' id='req-list' ref={listRef}>

@@ -6,8 +6,12 @@ import type { PluginSettingsPaneId } from './plugins-settings'
 import { api, bridge, errorMessage, pluginName, toast } from './plugins-shared'
 import { clampMaxPackBytes, LEGACY_MAX_PACK_BYTES, usePluginFileInstall, type UnifiedInstallTab } from './plugins-file-install'
 import { pluginOperationNotice, samePackOperation } from '../../../ui-shared/plugins'
-import type { PackSummary, PluginMutation, PluginOperation, PluginUpdate, PluginsPayload, ReleaseState, StorePlugin } from './plugins-types'
-import { useThirdPartyWasmController } from './plugins-third-party-controller'
+import type { PackSummary, PluginMutation, PluginOperation, PluginUpdate, PluginsPayload, PluginsStorePayload, ReleaseState, StorePlugin } from './plugins-types'
+import { mergePluginsPayloads, readCachedInstalledPlugins, writeCachedInstalledPlugins } from './plugins-cache'
+import { useThirdPartyWasmController, type ThirdPartyInstallScope } from './plugins-third-party-controller'
+import { displayName as remoteDisplayName, target as desktopRemoteTarget } from './desktop-connection'
+import type { PluginRequest } from '../../../ui-shared/plugins-batch-runner'
+import type { UnifiedInstallTarget } from '../../../ui-shared/plugins-unified-install'
 import { t } from '../i18n'
 import { useScriptPluginsController } from '../../../ui-shared/plugins-scripts-controller'
 import type { PluginViewMode } from '../../../ui-shared/plugins-store'
@@ -32,6 +36,7 @@ import type { OverviewTypeFilter } from './plugins-filter-bar'
 import { PluginsPageDialogs } from './plugins-dialogs'
 import { PluginsGalleryPane } from './plugins-gallery-pane'
 import { usePluginsCatalogModel } from './plugins-catalog-model'
+import { clearPendingPluginProvider, peekPendingPluginProvider, subscribePluginProviderOpen } from './plugins-navigation'
 import '../styles/plugins-page.css'
 
 const VIEW_MODE_KEY = 'agent2api-plugins-view-mode'
@@ -48,6 +53,11 @@ type ConditionalPluginsResponse =
   | (PluginsPayload & { maxPackBytes?: unknown; unchanged?: false })
   | { unchanged: true; revision?: string }
 
+type ConditionalStoreResponse =
+  | (PluginsStorePayload & { unchanged?: false })
+  | (PluginsPayload & { unchanged?: false })
+  | { unchanged: true; revision?: string }
+
 function readStoredViewMode(): PluginViewMode {
   try {
     return window.localStorage.getItem(VIEW_MODE_KEY) === 'list' ? 'list' : 'cards'
@@ -59,8 +69,19 @@ function readStoredViewMode(): PluginViewMode {
 function PluginsPage(): React.ReactElement {
   const startupView = React.useSyncExternalStore(subscribePluginStartup, getPluginStartup)
   const gatewayBase = useGatewayBase()
-  const [payload, setPayload] = React.useState<PluginsPayload | null>(null)
-  const [maxPackBytes, setMaxPackBytes] = React.useState(LEGACY_MAX_PACK_BYTES)
+  const remoteTarget = desktopRemoteTarget()
+  const remoteMode = Boolean(remoteTarget)
+  const remoteServerName = remoteTarget ? remoteDisplayName(remoteTarget) : ''
+  const initialCached = React.useMemo(() => readCachedInstalledPlugins(gatewayBase), [])
+  const [installedPayload, setInstalledPayload] = React.useState<PluginsPayload | null>(() => initialCached?.payload ?? null)
+  const [storePayload, setStorePayload] = React.useState<PluginsStorePayload | null>(null)
+  const [storeLoaded, setStoreLoaded] = React.useState(false)
+  const [storeLoading, setStoreLoading] = React.useState(false)
+  const payload = React.useMemo(
+    () => mergePluginsPayloads(installedPayload, storePayload),
+    [installedPayload, storePayload],
+  )
+  const [maxPackBytes, setMaxPackBytes] = React.useState(() => clampMaxPackBytes(initialCached?.payload?.maxPackBytes))
   const [error, setError] = React.useState('')
   const [syncError, setSyncError] = React.useState('')
   const [busy, setBusy] = React.useState('')
@@ -77,9 +98,10 @@ function PluginsPage(): React.ReactElement {
   const [providerFilters, setProviderFilters] = React.useState<ProviderFilterState>(DEFAULT_PROVIDER_FILTERS)
   const [taskStatus, setTaskStatus] = React.useState<PluginStatusFilter>('all')
   const [collectorStatus, setCollectorStatus] = React.useState<PluginStatusFilter>('all')
+  const [clientCollectorStatus, setClientCollectorStatus] = React.useState<PluginStatusFilter>('all')
   const [search, setSearch] = React.useState('')
   const deferredSearch = React.useDeferredValue(search)
-  const [sortBy, setSortBy] = React.useState<PluginSortKey>('default')
+  const [sortBy, setSortBy] = React.useState<PluginSortKey>('downloads')
   const [viewMode, setViewModeState] = React.useState<PluginViewMode>(readStoredViewMode)
   const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false)
   const [startupId, setStartupId] = React.useState<string | null>(null)
@@ -91,17 +113,25 @@ function PluginsPage(): React.ReactElement {
   const [scriptBusy, setScriptBusy] = React.useState(false)
   const [installTab, setInstallTab] = React.useState<UnifiedInstallTab>('file')
   const [installTabRequest, setInstallTabRequest] = React.useState(0)
+  const [installTarget, setInstallTarget] = React.useState<UnifiedInstallTarget>('server')
   const [taskCreateRequest, setTaskCreateRequest] = React.useState(0)
   const [selecting, setSelecting] = React.useState(false)
   const [selected, setSelected] = React.useState(new Set<string>())
   const [missingOpen, setMissingOpen] = React.useState(false)
   const listRef = React.useRef<HTMLDivElement>(null)
   const taskData = usePluginsTaskData()
-  const collectorData = usePluginsCollectorData()
+  const collectorData = usePluginsCollectorData('/api/local-collectors', true)
+  const clientCollectorData = usePluginsCollectorData('/api/client-collectors', remoteMode)
   // 仅单个、由本页发起的安装需要弹窗；本地导入和批量操作有各自的结果面板。
   const pendingNotices = React.useRef(new Map<string, PluginOperation>())
   const previousSignature = React.useRef('')
-  const lastRevision = React.useRef('')
+  const lastRevision = React.useRef(initialCached?.revision || '')
+  const storeRevision = React.useRef('')
+  const storeLoadedRef = React.useRef(false)
+  storeLoadedRef.current = storeLoaded
+  const railRef = React.useRef<PluginRailKey>(rail)
+  railRef.current = rail
+  const gatewayBaseRef = React.useRef(gatewayBase)
   const lastPacksSignature = React.useRef('')
   const mounted = React.useRef(true)
   const fileOperationLocked = React.useRef(false)
@@ -113,6 +143,7 @@ function PluginsPage(): React.ReactElement {
   const targetRef = React.useRef(payload?.target)
   targetRef.current = payload?.target
   const loading = React.useRef<Promise<void> | null>(null)
+  const storeLoadingPromise = React.useRef<Promise<void> | null>(null)
 
   const setViewMode = React.useCallback((next: PluginViewMode) => {
     setViewModeState(next)
@@ -128,7 +159,7 @@ function PluginsPage(): React.ReactElement {
   }, [])
 
   const selectRail = React.useCallback((rawNext: PluginRailKey | string) => {
-    const next = normalizePluginRailKey(rawNext)
+    const next = normalizePluginRailKey(rawNext, remoteMode)
     setRailTouched(true)
     setRail(next)
     setOverviewType('all')
@@ -142,11 +173,16 @@ function PluginsPage(): React.ReactElement {
       setSelected(new Set())
       setCollectorStatus('all')
       void collectorData.load()
+    } else if (next === 'client-collectors') {
+      setSelecting(false)
+      setSelected(new Set())
+      setClientCollectorStatus('all')
+      void clientCollectorData.load()
     } else if (next === 'installed' || next === 'updatable' || next === 'error') {
       void taskData.load()
       void collectorData.load()
     }
-  }, [taskData.load, collectorData.load])
+  }, [remoteMode, taskData.load, collectorData.load, clientCollectorData.load])
 
   const synchronize = React.useCallback(async (result: PluginMutation): Promise<void> => {
     const app = bridge().wbApp
@@ -157,6 +193,46 @@ function PluginsPage(): React.ReactElement {
     }
   }, [])
 
+  const loadStore = React.useCallback(async (options?: { force?: boolean }): Promise<void> => {
+    if (storeLoadingPromise.current) {
+      if (!options?.force) return storeLoadingPromise.current
+      await storeLoadingPromise.current.catch(() => undefined)
+    }
+    const request = (async () => {
+      if (mounted.current && !storeLoadedRef.current) setStoreLoading(true)
+      try {
+        const path = !options?.force && storeRevision.current
+          ? `/api/plugins?scope=store&icons=url&rev=${encodeURIComponent(storeRevision.current)}`
+          : '/api/plugins?scope=store&icons=url'
+        const response = await api<ConditionalStoreResponse>('GET', path)
+        if (!mounted.current) return
+        if ('unchanged' in response && response.unchanged === true) {
+          if (typeof response.revision === 'string' && response.revision) storeRevision.current = response.revision
+          setStoreLoaded(true)
+          return
+        }
+        if ('scope' in response && response.scope === 'store') {
+          const storeData = response as PluginsStorePayload
+          storeRevision.current = typeof storeData.revision === 'string' ? storeData.revision : ''
+          setStorePayload(storeData)
+          setStoreLoaded(true)
+          return
+        }
+        // 旧服务端不识别 scope=store，直接返回全量数据时复用并标记商店已就绪。
+        const full = response as PluginsPayload
+        setInstalledPayload(full)
+        setStorePayload(null)
+        setStoreLoaded(true)
+      } catch {
+        /* 商店按需加载失败时保持已安装列表可见，由主错误或商店重试处理 */
+      } finally {
+        if (mounted.current) setStoreLoading(false)
+      }
+    })()
+    storeLoadingPromise.current = request
+    try { await request } finally { if (storeLoadingPromise.current === request) storeLoadingPromise.current = null }
+  }, [])
+
   const load = React.useCallback(async (options?: { force?: boolean }): Promise<void> => {
     if (loading.current) {
       if (!options?.force) return loading.current
@@ -165,8 +241,8 @@ function PluginsPage(): React.ReactElement {
     const request = (async () => {
       try {
         const path = !options?.force && lastRevision.current
-          ? `/api/plugins?rev=${encodeURIComponent(lastRevision.current)}`
-          : '/api/plugins'
+          ? `/api/plugins?scope=installed&icons=url&rev=${encodeURIComponent(lastRevision.current)}`
+          : '/api/plugins?scope=installed&icons=url'
         const response = await api<ConditionalPluginsResponse>('GET', path)
         if (!mounted.current) return
         if ('unchanged' in response && response.unchanged === true) {
@@ -175,7 +251,8 @@ function PluginsPage(): React.ReactElement {
           return
         }
         const next = response as PluginsPayload & { maxPackBytes?: unknown }
-        lastRevision.current = typeof next.revision === 'string' ? next.revision : ''
+        const rev = typeof next.revision === 'string' ? next.revision : ''
+        lastRevision.current = rev
         const signature = JSON.stringify({
           packs: next.packs.map(pack => ({ id: pack.id, version: pack.version, enabled: pack.enabled, providers: pack.providers })),
           running: next.host?.running,
@@ -191,7 +268,13 @@ function PluginsPage(): React.ReactElement {
         const packsUiChanged = packsSig !== lastPacksSignature.current
         lastPacksSignature.current = packsSig
         setMaxPackBytes(clampMaxPackBytes(next.maxPackBytes))
-        setPayload(next)
+        setInstalledPayload(next)
+        writeCachedInstalledPlugins(gatewayBaseRef.current, next, rev)
+        if (next.scope !== 'installed') {
+          // 兼容旧服务端：未拆分时已携带完整商店目录。
+          setStorePayload(null)
+          setStoreLoaded(true)
+        }
         if (packsUiChanged) void bridge().wbApp?.refreshPluginPages?.(next)
         setError('')
         for (const operation of next.operations || []) {
@@ -207,16 +290,28 @@ function PluginsPage(): React.ReactElement {
       }
     })()
     loading.current = request
-    try { await request } finally { loading.current = null }
+    try { await request } finally { if (loading.current === request) loading.current = null }
   }, [synchronize])
 
   const forceLoad = React.useCallback(async () => {
-    await Promise.all([load({ force: true }), taskData.load(), collectorData.load()])
-  }, [load, taskData.load, collectorData.load])
+    await Promise.all([
+      load({ force: true }),
+      storeLoadedRef.current || railRef.current === 'providers' ? loadStore({ force: true }) : Promise.resolve(),
+      taskData.load(),
+      collectorData.load(),
+      remoteMode ? clientCollectorData.refresh() : Promise.resolve(),
+    ])
+  }, [load, loadStore, taskData.load, collectorData.load, remoteMode, clientCollectorData.refresh])
 
   const pageLoad = React.useCallback(async () => {
-    await Promise.all([load(), taskData.load(), collectorData.load()])
-  }, [load, taskData.load, collectorData.load])
+    await Promise.all([
+      load(),
+      storeLoadedRef.current || railRef.current === 'providers' ? loadStore() : Promise.resolve(),
+      taskData.load(),
+      collectorData.load(),
+      remoteMode ? clientCollectorData.load() : Promise.resolve(),
+    ])
+  }, [load, loadStore, taskData.load, collectorData.load, remoteMode, clientCollectorData.load])
 
   React.useEffect(() => {
     mounted.current = true
@@ -225,8 +320,34 @@ function PluginsPage(): React.ReactElement {
   }, [load])
 
   React.useEffect(() => {
+    if (gatewayBaseRef.current === gatewayBase) return
+    gatewayBaseRef.current = gatewayBase
+    const cached = readCachedInstalledPlugins(gatewayBase)
+    lastRevision.current = cached?.revision || ''
+    storeRevision.current = ''
+    setStorePayload(null)
+    setStoreLoaded(false)
+    setInstalledPayload(cached?.payload ?? null)
+    void load()
+  }, [gatewayBase, load])
+
+  React.useEffect(() => {
+    const needsStore = rail === 'providers'
+      || missingOpen
+      || Boolean(installedPayload?.hiddenAccounts?.providers?.length)
+    if (needsStore && !storeLoaded) {
+      void loadStore()
+    }
+  }, [rail, missingOpen, installedPayload?.hiddenAccounts?.providers?.length, storeLoaded, loadStore])
+
+  React.useEffect(() => {
     currentLoad = pageLoad
     currentOpenRail = selectRail
+    if (pendingOpenRail) {
+      const next = pendingOpenRail
+      pendingOpenRail = null
+      selectRail(next)
+    }
     return () => {
       if (currentLoad === pageLoad) currentLoad = null
       if (currentOpenRail === selectRail) currentOpenRail = null
@@ -262,7 +383,7 @@ function PluginsPage(): React.ReactElement {
   }, [run, forceLoad])
 
   const accept = React.useCallback(async (result: PluginMutation): Promise<void> => {
-    setPayload(previous => previous ? { ...previous, ...result } : previous)
+    setInstalledPayload(previous => previous ? { ...previous, ...result } : previous)
     await synchronize(result)
     await forceLoad()
   }, [synchronize, forceLoad])
@@ -277,7 +398,7 @@ function PluginsPage(): React.ReactElement {
   }, [run, accept])
 
   const rememberPackOperation = React.useCallback((operation: PluginOperation) => {
-    setPayload(previous => previous ? {
+    setInstalledPayload(previous => previous ? {
       ...previous,
       operations: [...(previous.operations || []).filter(item => item.id !== operation.id), operation],
     } : previous)
@@ -298,9 +419,10 @@ function PluginsPage(): React.ReactElement {
   }, [run, trackInstall])
 
   const batchSynchronize = React.useCallback(async () => {
-    const next = await api<PluginsPayload>('GET', '/api/plugins')
+    const next = await api<PluginsPayload>('GET', '/api/plugins?scope=installed&icons=url')
     lastRevision.current = typeof next.revision === 'string' ? next.revision : ''
-    setPayload(next)
+    setInstalledPayload(next)
+    writeCachedInstalledPlugins(gatewayBaseRef.current, next, lastRevision.current)
     await synchronize(next)
   }, [synchronize])
 
@@ -323,19 +445,41 @@ function PluginsPage(): React.ReactElement {
   })
 
   const onTaskPluginInstalled = React.useCallback(() => taskData.refresh(), [taskData.refresh])
-  const onCollectorInstalled = React.useCallback(async () => {
-    await collectorData.refresh()
+  const onCollectorInstalled = React.useCallback(async (scope?: ThirdPartyInstallScope) => {
+    const isClient = scope ? scope === 'client' : installTarget === 'client'
+    if (isClient) {
+      await clientCollectorData.refresh()
+    } else {
+      await collectorData.refresh()
+    }
     void window.wbAgentPanel?.refreshLocalDirect?.()
-  }, [collectorData.refresh])
+  }, [installTarget, clientCollectorData.refresh, collectorData.refresh])
+
+  const installRequest = React.useCallback<PluginRequest>(async (method, path, body, options) => {
+    if (remoteMode && installTarget === 'client') {
+      if (path.startsWith('/api/plugins/install')) {
+        return api(method, path.replace('/api/plugins/install', '/api/client-collectors/install'), body, options)
+      }
+      if (path.startsWith('/api/plugins/third-party/')) {
+        return api(method, path.replace('/api/plugins/third-party/', '/api/client-collectors/third-party/'), body, options)
+      }
+      if (path.startsWith('/api/task-plugins/')) {
+        throw new Error(t('当前安装位置为「当前电脑」，仅支持本机采集插件；如需安装定时任务插件，请将安装位置切到「远程服务器」'))
+      }
+    }
+    return api(method, path, body, options)
+  }, [remoteMode, installTarget])
+
   const fileInstall = usePluginFileInstall({
-    request: api,
+    request: installRequest,
     t,
+    scope: remoteMode ? installTarget : 'server',
     maxPackBytes,
-    previewAvailable: payload?.supportsPackPreview === true,
+    previewAvailable: (remoteMode && installTarget === 'client') || payload?.supportsPackPreview === true,
     disabled: Boolean(busy) || scriptBusy || batch.running,
     accept,
     onTaskPluginInstalled,
-    onCollectorInstalled,
+    onCollectorInstalled: () => onCollectorInstalled(remoteMode ? installTarget : 'server'),
     refresh: forceLoad,
     remember: rememberPackOperation,
   })
@@ -354,6 +498,7 @@ function PluginsPage(): React.ReactElement {
     batchItems, batchItemByKey, pendingUpdates, missing, missingAccounts,
   } = usePluginsCatalogModel({
     payload,
+    storeLoaded,
     startupSnapshot: startupView.value,
     detailsStore,
     settingsPackId,
@@ -383,6 +528,7 @@ function PluginsPage(): React.ReactElement {
 
   const taskUpdatable = taskData.loaded ? taskData.updatableCount : (payload?.taskUpdateCount ?? 0)
   const collectorUpdatable = collectorData.loaded ? collectorData.updatableCount : (payload?.collectorUpdateCount ?? 0)
+  const clientCollectorUpdatable = remoteMode ? clientCollectorData.updatableCount : 0
   const mergedRailCounts = React.useMemo(() => ({
     installed: providerCounts.installed + taskData.installedCount + collectorData.installedCount,
     updatable: providerCounts.updatable + taskUpdatable + collectorUpdatable,
@@ -392,10 +538,13 @@ function PluginsPage(): React.ReactElement {
     scheduledUpdatable: taskUpdatable,
     localCollectors: collectorData.totalCount,
     localCollectorsUpdatable: collectorUpdatable,
+    clientCollectors: remoteMode ? clientCollectorData.totalCount : 0,
+    clientCollectorsUpdatable: clientCollectorUpdatable,
   }), [
     providerCounts.installed, providerCounts.updatable, providerCounts.error, providerCounts.total,
     taskData.installedCount, taskData.totalCount, taskUpdatable,
     collectorData.installedCount, collectorData.totalCount, collectorData.errorCount, collectorUpdatable,
+    remoteMode, clientCollectorData.totalCount, clientCollectorUpdatable,
   ])
 
   React.useEffect(() => {
@@ -411,8 +560,8 @@ function PluginsPage(): React.ReactElement {
 
   React.useEffect(() => {
     if (!payload) return
-    bridge().wbApp?.updatePluginsBadge?.(mergedRailCounts.updatable)
-  }, [payload, mergedRailCounts.updatable])
+    bridge().wbApp?.updatePluginsBadge?.(mergedRailCounts.updatable + clientCollectorUpdatable)
+  }, [payload, mergedRailCounts.updatable, clientCollectorUpdatable])
 
   const deferredKeyword = deferredSearch.trim().toLocaleLowerCase()
   const filteredRows = React.useMemo(
@@ -442,13 +591,18 @@ function PluginsPage(): React.ReactElement {
       timer = window.setTimeout(async () => {
         if (!activeTimer || !mounted.current) return
         const page = bridge().wbApp?.currentPage
-        if (!document.hidden && (!page || page === 'plugins')) await load()
+        if (!document.hidden && (!page || page === 'plugins')) {
+          await load()
+          if (railRef.current === 'providers' && (pollBusy || !storeLoadedRef.current)) {
+            await loadStore()
+          }
+        }
         if (activeTimer && mounted.current) schedule()
       }, interval)
     }
     schedule()
     return () => { activeTimer = false; window.clearTimeout(timer) }
-  }, [load, pollBusy])
+  }, [load, loadStore, pollBusy])
 
   const hasAny = allRows.length > 0
   const selectableVisibleKeys = React.useMemo(
@@ -499,12 +653,40 @@ function PluginsPage(): React.ReactElement {
 
   React.useEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0
-  }, [rail, overviewType, providerFilters, deferredKeyword, sortBy, taskStatus, collectorStatus])
+  }, [rail, overviewType, providerFilters, deferredKeyword, sortBy, taskStatus, collectorStatus, clientCollectorStatus])
 
   React.useEffect(() => {
     if (settingsPackId && payload && !settingsPack) setSettingsPackId(null)
     if (detailsStore && installedIds.has(detailsStore.id)) setDetailsStore(null)
   }, [payload, settingsPack, settingsPackId, detailsStore, installedIds])
+
+  const [pendingProviderOpen, setPendingProviderOpen] = React.useState<{ provider: string; seq: number } | null>(() => peekPendingPluginProvider())
+  React.useEffect(() => {
+    const existing = peekPendingPluginProvider()
+    if (existing) setPendingProviderOpen(existing)
+    return subscribePluginProviderOpen(target => setPendingProviderOpen(target))
+  }, [])
+  React.useEffect(() => {
+    if (!pendingProviderOpen) return
+    const { provider, seq } = pendingProviderOpen
+    if (!provider) {
+      selectRail('installed')
+      clearPendingPluginProvider(seq)
+      setPendingProviderOpen(null)
+      return
+    }
+    if (!payload) return
+    const matched = packs.find(pack => pack.id === provider || pack.providers.some(item => item.id === provider))
+    selectRail('installed')
+    if (matched) {
+      setDetailsPane('settings')
+      setSettingsPackId(matched.id)
+    } else {
+      setSearch(provider)
+    }
+    clearPendingPluginProvider(seq)
+    setPendingProviderOpen(null)
+  }, [pendingProviderOpen, payload, packs, selectRail])
 
   const openPackDetails = React.useCallback((id: string, pane: PluginDetailsPane): void => {
     setDetailsPane(pane)
@@ -521,15 +703,28 @@ function PluginsPage(): React.ReactElement {
     onTaskPluginInstalled,
     onCollectorInstalled,
   })
+  const handleUpdatePack = React.useCallback((id: string) => {
+    const update = updatesById.get(id)
+    if (update?.sourceKind === 'community_wasm') {
+      if (settingsPackId === id) setSettingsPackId(null)
+      thirdParty.prepare({ sourceKind: 'community_wasm', id })
+    } else if (update?.sourceKind === 'custom_source' && update.sourceId) {
+      if (settingsPackId === id) setSettingsPackId(null)
+      thirdParty.prepare({ sourceKind: 'custom_source', id, sourceId: update.sourceId })
+    } else {
+      void start(id, true)
+    }
+  }, [updatesById, settingsPackId, thirdParty.prepare, start])
 
   const handleInstallStore = React.useCallback((item: StorePlugin) => {
     if (!thirdParty.installStoreItem(item)) void start(item.id, false)
   }, [thirdParty.installStoreItem, start])
-  const openUnifiedInstall = React.useCallback((tab: UnifiedInstallTab = 'file') => {
+  const openUnifiedInstall = React.useCallback((tab: UnifiedInstallTab = 'file', targetOverride?: UnifiedInstallTarget) => {
+    setInstallTarget(remoteMode ? (targetOverride ?? (rail === 'client-collectors' ? 'client' : 'server')) : 'server')
     setInstallTab(tab)
     setInstallTabRequest(value => value + 1)
     fileInstall.show()
-  }, [fileInstall.show])
+  }, [fileInstall.show, remoteMode, rail])
   React.useEffect(() => {
     currentOpenInstall = openUnifiedInstall
     return () => {
@@ -538,6 +733,12 @@ function PluginsPage(): React.ReactElement {
   }, [openUnifiedInstall])
   const handleOpenInstall = React.useCallback(() => openUnifiedInstall('file'), [openUnifiedInstall])
   const handleOpenRemoteInstall = React.useCallback(() => openUnifiedInstall('remote'), [openUnifiedInstall])
+  const handlePrepareServerThirdParty = React.useCallback((input: Parameters<typeof thirdParty.prepare>[0]) => {
+    thirdParty.prepare(input, 'server')
+  }, [thirdParty.prepare])
+  const handlePrepareClientThirdParty = React.useCallback((input: Parameters<typeof thirdParty.prepare>[0]) => {
+    thirdParty.prepare(input, 'client')
+  }, [thirdParty.prepare])
   const handleOpenStoreDetails = React.useCallback((item: StorePlugin) => setDetailsStore(item), [])
   const handleShowStoreNotes = React.useCallback((item: StorePlugin) => {
     setNotes({
@@ -581,6 +782,7 @@ function PluginsPage(): React.ReactElement {
   const isErrorRail = rail === 'error'
   const isScheduledRail = rail === 'scheduled'
   const isCollectorRail = rail === 'local-collectors'
+  const isClientCollectorRail = rail === 'client-collectors'
 
   const effectiveTaskStatus: PluginStatusFilter = isScheduledRail
     ? taskStatus
@@ -588,20 +790,24 @@ function PluginsPage(): React.ReactElement {
   const effectiveCollectorStatus: PluginStatusFilter = isCollectorRail
     ? collectorStatus
     : rail === 'updatable' ? 'updatable' : 'installed'
+  const effectiveClientCollectorStatus: PluginStatusFilter = clientCollectorStatus
 
   const matchingTasksCount = taskData.countMatching(effectiveTaskStatus, deferredKeyword)
   const matchingCollectorsCount = collectorData.countMatching(deferredKeyword, effectiveCollectorStatus, isErrorRail)
+  const matchingClientCollectorsCount = clientCollectorData.countMatching(deferredKeyword, effectiveClientCollectorStatus, false)
   const toolbarCount = isScheduledRail
     ? matchingTasksCount
     : isCollectorRail
       ? matchingCollectorsCount
-      : isErrorRail
-        ? filteredRows.length + matchingCollectorsCount
-        : isOverviewRail
-          ? (overviewType === 'all' ? filteredRows.length + matchingTasksCount + matchingCollectorsCount
-            : overviewType === 'providers' ? filteredRows.length
-              : overviewType === 'scheduled' ? matchingTasksCount : matchingCollectorsCount)
-          : filteredRows.length
+      : isClientCollectorRail
+        ? matchingClientCollectorsCount
+        : isErrorRail
+          ? filteredRows.length + matchingCollectorsCount
+          : isOverviewRail
+            ? (overviewType === 'all' ? filteredRows.length + matchingTasksCount + matchingCollectorsCount
+              : overviewType === 'providers' ? filteredRows.length
+                : overviewType === 'scheduled' ? matchingTasksCount : matchingCollectorsCount)
+            : filteredRows.length
 
   const topBanner: PluginErrorBannerState | null = isScheduledRail
     ? (taskData.error ? {
@@ -617,7 +823,14 @@ function PluginsPage(): React.ReactElement {
         onRetry: () => { void collectorData.refresh() },
         onDismiss: collectorData.clearError,
       } : null)
-      : error ? {
+      : isClientCollectorRail
+        ? (clientCollectorData.error ? {
+          message: clientCollectorData.error,
+          retryDisabled: locked,
+          onRetry: () => { void clientCollectorData.refresh() },
+          onDismiss: clientCollectorData.clearError,
+        } : null)
+        : error ? {
         message: error,
         retryDisabled: locked,
         onRetry: () => { void forceLoad() },
@@ -635,11 +848,19 @@ function PluginsPage(): React.ReactElement {
 
   return <>
     <div className='plugins-page-layout'>
-      <PluginCategoryRail value={rail} counts={mergedRailCounts} onChange={selectRail} />
+      <PluginCategoryRail
+        value={rail}
+        counts={mergedRailCounts}
+        remoteMode={remoteMode}
+        remoteServerName={remoteServerName}
+        onChange={selectRail}
+      />
 
       <PluginsGalleryPane
         rail={rail}
+        remoteMode={remoteMode}
         payload={payload}
+        storeLoading={storeLoading}
         host={host}
         scripts={scripts}
         catalog={catalog}
@@ -663,14 +884,17 @@ function PluginsPage(): React.ReactElement {
         providerCounts={providerCounts}
         taskStatus={taskStatus}
         collectorStatus={collectorStatus}
+        clientCollectorStatus={clientCollectorStatus}
         taskData={taskData}
         collectorData={collectorData}
+        clientCollectorData={clientCollectorData}
         taskUpdatable={taskUpdatable}
         collectorUpdatable={collectorUpdatable}
         matchingTasksCount={matchingTasksCount}
         matchingCollectorsCount={matchingCollectorsCount}
         effectiveTaskStatus={effectiveTaskStatus}
         effectiveCollectorStatus={effectiveCollectorStatus}
+        effectiveClientCollectorStatus={effectiveClientCollectorStatus}
         filteredRows={filteredRows}
         visibleRows={visibleRows}
         stream={stream}
@@ -704,6 +928,7 @@ function PluginsPage(): React.ReactElement {
         onManageCustomSources={handleManageCustomSources}
         onTaskStatusChange={setTaskStatus}
         onCollectorStatusChange={setCollectorStatus}
+        onClientCollectorStatusChange={setClientCollectorStatus}
         onSearch={setSearch}
         onSort={setSortBy}
         onViewMode={setViewMode}
@@ -722,13 +947,15 @@ function PluginsPage(): React.ReactElement {
         onOpenSettings={handleOpenSettings}
         onOpenDiagnostics={handleOpenDiagnostics}
         onEnablePack={handleEnablePack}
+        onUpdatePack={handleUpdatePack}
         onPackSettings={handlePackSettings}
         onPackAbout={handlePackAbout}
         onInstallStore={handleInstallStore}
         onOpenStoreDetails={handleOpenStoreDetails}
         onShowStoreNotes={handleShowStoreNotes}
         onTaskNotify={handleTaskNotify}
-        onPrepareThirdParty={thirdParty.prepare}
+        onPrepareThirdParty={handlePrepareServerThirdParty}
+        onPrepareClientThirdParty={handlePrepareClientThirdParty}
         onOpenScheduledPage={handleOpenScheduledPage}
         onScrollToTop={scrollListToTop}
       />
@@ -741,13 +968,18 @@ function PluginsPage(): React.ReactElement {
       updatesById={updatesById}
       storeById={storeById}
       locked={locked}
+      checking={busy === 'check' || catalog?.checking === true}
       maxPackBytes={maxPackBytes}
       fileInstall={fileInstall}
       installTab={installTab}
       installTabRequest={installTabRequest}
+      installTarget={remoteMode ? installTarget : 'server'}
+      onInstallTargetChange={remoteMode ? setInstallTarget : undefined}
+      remoteServerName={remoteServerName}
+      installRequest={installRequest}
       onStartedThirdParty={trackInstall}
       onTaskPluginInstalled={onTaskPluginInstalled}
-      onCollectorInstalled={onCollectorInstalled}
+      onCollectorInstalled={() => onCollectorInstalled(remoteMode ? installTarget : 'server')}
       batch={batch}
       missing={missing}
       missingOpen={missingOpen}
@@ -770,17 +1002,17 @@ function PluginsPage(): React.ReactElement {
       detailsPane={detailsPane}
       onClosePackSettings={() => setSettingsPackId(null)}
       onMutation={mutation}
-      onStartPack={start}
-      onPrepareThirdParty={thirdParty.prepare}
+      onUpdatePack={handleUpdatePack}
       notes={notes}
       onSetNotes={setNotes}
       confirmRemove={confirmRemove}
       onSetConfirmRemove={setConfirmRemove}
       scriptDialogs={scriptCtrl.dialogs}
       thirdPartyDialogs={thirdParty.dialogs}
+      resolveIcon={resolveIcon}
       onForceLoad={forceLoad}
       onSynchronize={synchronize}
-      onSetPayload={setPayload}
+      onSetPayload={setInstalledPayload}
       onUpdateRevision={rev => { lastRevision.current = rev }}
     />
   </>
@@ -790,6 +1022,7 @@ const PAGE_SELECTOR = '.page[data-page="plugins"]'
 let mounted = false
 let currentLoad: (() => Promise<void>) | null = null
 let currentOpenRail: ((rail: PluginRailKey | string) => void) | null = null
+let pendingOpenRail: PluginRailKey | string | null = null
 let currentOpenInstall: ((tab?: UnifiedInstallTab) => void) | null = null
 
 function mount(): void {
@@ -816,6 +1049,9 @@ declare global {
 
 window.wbPluginsPage = {
   async load() { await currentLoad?.() },
-  openRail(rail: PluginRailKey | string) { currentOpenRail?.(rail) },
+  openRail(rail: PluginRailKey | string) {
+    if (currentOpenRail) currentOpenRail(rail)
+    else pendingOpenRail = rail
+  },
   openInstall(tab?: UnifiedInstallTab) { currentOpenInstall?.(tab) },
 }

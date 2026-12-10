@@ -86,7 +86,7 @@ export type SharedWindow = {
     removeCustomModel(provider: string, id: string): Promise<ManageView | null | undefined>
     /** 能力位覆盖（只服务内置家；自定义家走 wbModelsCustom.setCapabilities） */
     setModelCapabilities(
-      provider: string, id: string, patch: Record<string, number | boolean | null>,
+      provider: string, id: string, patch: Record<string, import('./model-capability').CapabilityPatchValue>,
     ): Promise<ManageView | null | undefined>
   }
   wbApp?: {
@@ -114,6 +114,7 @@ export type SharedWindow = {
     all?: () => Array<{ id?: string; label?: string }>
     labelOf?: (id: string) => string
     refreshCustom?: () => Promise<unknown>
+    isCustomLoaded?: () => boolean
   }
   /** 预置提供商目录（preset-providers.js）：自定义家记录不带图标，按名字回match预置图标用 */
   wbPresetProviders?: {
@@ -162,9 +163,11 @@ export function formatTime(value: unknown): string {
   return String(fn?.(value) ?? '')
 }
 
-/** 归一化判重口径：去空白 + 大小写不敏感（与后端一致） */
+/** 归一化判重口径：去空白 + 大小写不敏感（路由与目标定位用） */
 const norm = (value: unknown): string => String(value ?? '').trim().toLowerCase()
 export const same = (left: unknown, right: unknown): boolean => norm(left) === norm(right)
+/** 精确比对口径：去空白 + 区分大小写（区分默认绑定与仅大小写不同的别名） */
+export const exact = (left: unknown, right: unknown): boolean => String(left ?? '').trim() === String(right ?? '').trim()
 
 /* ─── 常量 ───────────────────────────────────── */
 
@@ -287,6 +290,8 @@ export type PanelState = {
   sort: string
   /** 内置家的 manage 视图（null = 还没拉到） */
   data: ManageView | null
+  /** 首次 /api/models/manage 是否已落定（成功或失败；供定价设置按需兜底） */
+  manageSettled: boolean
   /** 已展开全部行的提供商集合 */
   expanded: ReadonlySet<string>
   /** 行内操作在途标记（防同一行连点） */
@@ -327,6 +332,7 @@ let snapshot: PanelState = {
   search: initialFilters.search,
   sort: initialFilters.sort,
   data: null,
+  manageSettled: false,
   expanded: new Set<string>(),
   pending: new Set<string>(),
   mapping: null,
@@ -418,7 +424,9 @@ export function currentProvider(): string {
  * 那时候不能把「查不到这家」当成「这家已被删除」。
  */
 export function directoryReady(): boolean {
-  return Boolean(shared().wbProviders)
+  const providers = shared().wbProviders
+  if (!providers || customRefreshCount > 0) return false
+  return typeof providers.isCustomLoaded === 'function' ? providers.isCustomLoaded() : true
 }
 
 /** 当前选中项是不是「自定义 · 全部」聚合视图 */
@@ -663,6 +671,14 @@ export function registerColumnSettings(): void {
 /** 在途加载的序号：force 重入时用它作废更早那次的响应 */
 let loadSeq = 0
 let loading = false
+let lastLoadedAt = 0
+let customRefreshCount = 0
+let refreshingAll: Promise<void> | null = null
+
+/** 供页面岛首挂载判重：切页已经触发过加载或数据已落定时，不再重复拉一遍 */
+export function isManageLoadActiveOrDone(): boolean {
+  return loading || Boolean(refreshingAll) || snapshot.manageSettled
+}
 
 /**
  * 拉内置家的 manage 清单并重绘。
@@ -675,7 +691,7 @@ let loading = false
  * （内置家的那份保持上一份成功结果）。
  */
 export async function load({ force = false }: { force?: boolean } = {}): Promise<void> {
-  if (loading && !force) return
+  if (!force && (loading || (snapshot.data && Date.now() - lastLoadedAt < 2500))) return
   const seq = ++loadSeq
   loading = true
   // 补读一次筛选记忆（挂载那一刻 filter-memory.js 可能还没执行，见 restoreSavedFilters）
@@ -684,10 +700,11 @@ export async function load({ force = false }: { force?: boolean } = {}): Promise
     const next = await shared().workbuddyDesktop?.getModelManage()
     // 期间若有更新的一次加载发起，本次结果作废
     if (seq !== loadSeq) return
-    patch({ data: next && Array.isArray(next.models) ? next : null })
+    lastLoadedAt = Date.now()
+    patch({ data: next && Array.isArray(next.models) ? next : null, manageSettled: true })
   } catch (error) {
     if (seq !== loadSeq) return
-    render()
+    patch({ manageSettled: true })
     toast(t('读取模型清单失败：{message}', { message: errorMessage(error) }), 'err')
   } finally {
     if (seq === loadSeq) loading = false
@@ -695,19 +712,30 @@ export async function load({ force = false }: { force?: boolean } = {}): Promise
 }
 
 /**
- * 切到本页时的整页刷新（app.js 的 showPage 转发进来），两件事：
+ * 切到本页时的整页刷新（app.js 的 showPage 转发进来），两件事并行发出：
  *   1. **自定义提供商目录**（providers.js 的缓存）：左栏那组条目、每个家的模型清单与
- *      「这家还在不在」全读它。提供商是运行期数据，可能在账号页被添加 / 改名 / 删除，而这一页
- *      自持数据、不随主状态轮询更新；
+ *      「这家还在不在」全读它；
  *   2. **内置家的 manage 清单**：上游目录可能被别处的「获取模型」刷新过。
- * 顺序不能颠倒：目录缓存是自定义家的数据源，先刷它再重绘，左栏与表格才是同一份数据画出来的。
- * 目录刷新失败不阻断 —— 按现有缓存重绘，总比整页停更好。
+ * 两者独立并行可避免远端链路下的串行两轮 RTT；在自定义目录返回前 `directoryReady()`
+ * 返回 false，保证内置清单先到达时不会误把用户上次选中的自定义提供商重置回「全部」，
+ * 自定义目录落定后立即补一次 render() 同步左栏与选中校验。
  */
-export async function refreshAll(): Promise<void> {
-  try {
-    await shared().wbProviders?.refreshCustom?.()
-  } catch { /* 目录偶发打不通：用现有缓存重绘，别把整页刷新拖没 */ }
-  await load({ force: true })
+export function refreshAll(): Promise<void> {
+  customRefreshCount += 1
+  const customTask = Promise.resolve()
+    .then(() => shared().wbProviders?.refreshCustom?.())
+    .catch(() => { /* 目录偶发打不通：用现有缓存重绘，别把整页刷新拖没 */ })
+    .finally(() => {
+      customRefreshCount = Math.max(0, customRefreshCount - 1)
+      render()
+    })
+  const manageTask = load({ force: true })
+  const task = Promise.all([customTask, manageTask]).then(() => undefined)
+  refreshingAll = task
+  void task.finally(() => {
+    if (refreshingAll === task) refreshingAll = null
+  })
+  return task
 }
 
 /** 重绘（app.js 的轮询提醒 / 列设置变更 / 目录可能变了时调用） */
@@ -727,7 +755,8 @@ export function accept(next: unknown): void {
   if (view && Array.isArray(view.models)) {
     loadSeq++
     loading = false
-    patch({ data: view })
+    lastLoadedAt = Date.now()
+    patch({ data: view, manageSettled: true })
     return
   }
   render()
@@ -745,12 +774,14 @@ function providerView(provider: string): ManageView {
   return customSource.isCustom(provider) ? customViewOf(provider) : (snapshot.data || EMPTY_VIEW)
 }
 
-export function enabledBindingConflicts(provider: string, alias: string, target: string): Array<{ alias: string; target: string }> {
+export function enabledBindingConflicts(
+  provider: string, alias: string, target: string, includeSameTarget = false,
+): Array<{ alias: string; target: string }> {
   const view = providerView(provider)
   return activeModelBindings(
     (view.models || []).filter(model => same(model.provider, provider)),
     (view.mappings || []).filter(mapping => !mapping.provider || same(mapping.provider, provider)),
-    alias, target,
+    alias, target, includeSameTarget,
   )
 }
 
@@ -765,11 +796,12 @@ export function addModelError(provider: string, id: string): string {
 
 export function addMappingError(provider: string, alias: string, target: string): string {
   const view = providerView(provider)
-  if (same(alias, target) || (view.mappings || []).some(mapping => same(mapping.alias, alias)
-    && same(mapping.target, target) && (!mapping.provider || same(mapping.provider, provider)))) {
+  const canonicalTarget = (view.models || []).find(model => same(model.provider, provider) && same(model.id, target))?.id || target
+  if (exact(alias, canonicalTarget) || (view.mappings || []).some(mapping => exact(mapping.alias, alias)
+    && same(mapping.target, canonicalTarget) && (!mapping.provider || same(mapping.provider, provider)))) {
     return t('模型 ID「{id}」已绑定到此上游模型，请直接使用已有绑定', { id: alias })
   }
-  return enabledBindingConflicts(provider, alias, target).length
+  return enabledBindingConflicts(provider, alias, canonicalTarget).length
     ? t('模型 ID「{id}」在该提供商已有启用绑定，请先关闭它再添加', { id: alias }) : ''
 }
 
@@ -827,7 +859,7 @@ export async function writeRemoveModel(provider: string, id: string): Promise<un
 export async function writeCapabilities(
   provider: string,
   id: string,
-  capabilities: Record<string, number | boolean | null>,
+  capabilities: Record<string, import('./model-capability').CapabilityPatchValue>,
 ): Promise<unknown> {
   if (customSource.isCustom(provider)) return customSource.setCapabilities(provider, id, capabilities)
   const api = shared().workbuddyDesktop
@@ -875,10 +907,10 @@ export function bindingsOf(model: ManageModel): Binding[] {
     && (!mapping.provider || same(mapping.provider, provider)))
   const unique = new Map<string, ManageMapping>()
   for (const binding of matched) {
-    const key = String(binding.alias).toLowerCase()
+    const key = String(binding.alias).trim()
     if (!unique.has(key) || binding.provider) unique.set(key, binding)
   }
-  const idKey = String(model.id).toLowerCase()
+  const idKey = String(model.id).trim()
   const defaults = unique.get(idKey)
   unique.delete(idKey)
   const rows: Binding[] = [{

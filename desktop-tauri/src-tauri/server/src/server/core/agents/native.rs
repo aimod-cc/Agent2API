@@ -7,7 +7,7 @@ fn live_profile(def: &ClientDef, path: &Path, id: &str, port: u16) -> Result<Pro
     let mut profile = discover::read(def, path)?.into_iter()
         .find(|profile| profile.id == id)
         .ok_or("客户端配置已变化，请重新检测后再编辑")?;
-    profile.kind = super::kind_of(&profile.base_url, &format!("http://127.0.0.1:{port}")).into();
+    profile.kind = super::kind_of(&profile.base_url, &super::validate::gateway_base_or(port)).into();
     Ok(profile)
 }
 

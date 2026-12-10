@@ -70,6 +70,9 @@ pub fn apply(item: &mut Value) {
     let mut sources: Map<String, Value> = Map::new();
     if let Some(record) = &record {
         if let Some(object) = item.as_object_mut() {
+            if !record.canonical.is_empty() {
+                object.insert("modelsDevCanonical".to_string(), json!(record.canonical));
+            }
             for (key, pick) in BOOL_BRIDGE {
                 match object.get(key) {
                     // 上游声明过：岿然不动，只记来源
@@ -169,7 +172,7 @@ fn normalize_levels(item: &mut Value, record: Option<&Record>) {
         .pointer("/capSources/supportsReasoning")
         .and_then(Value::as_str);
     let source = item.get("reasoningSource").and_then(Value::as_str)
-        .filter(|source| matches!(*source, "upstream" | "modelsdev" | "undeclared"))
+        .filter(|source| matches!(*source, "user" | "upstream" | "modelsdev" | "undeclared"))
         .map(str::to_string)
         .unwrap_or_else(|| {
             if has_declared || fixed.is_some() || binding_supported == Some(false) {
@@ -189,8 +192,14 @@ fn normalize_levels(item: &mut Value, record: Option<&Record>) {
     }
     object.remove("reasoningDefaultLevel");
     object.remove("reasoningFixedLevel");
+    object.remove("modelsDevLevelsProvider");
     if let Some(default) = default { object.insert("reasoningDefaultLevel".into(), json!(default)); }
     if let Some(fixed) = fixed { object.insert("reasoningFixedLevel".into(), json!(fixed)); }
+    if source == "modelsdev" && !levels.is_empty() {
+        if let Some(provider) = record.and_then(|r| r.levels_provider.as_deref()).filter(|s| !s.is_empty()) {
+            object.insert("modelsDevLevelsProvider".into(), json!(provider));
+        }
+    }
     object.insert("reasoningSource".into(), json!(source));
 }
 
@@ -229,10 +238,16 @@ pub fn mark_user(item: &mut Value, keys: &[String]) {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let mut changed = false;
     for key in keys {
-        sources.insert(key.clone(), json!("user"));
+        if capability::KEYS.contains(&key.as_str()) {
+            sources.insert(key.clone(), json!("user"));
+            changed = true;
+        }
     }
-    object.insert("capSources".to_string(), Value::Object(sources));
+    if changed {
+        object.insert("capSources".to_string(), Value::Object(sources));
+    }
 }
 
 #[cfg(test)]
@@ -275,9 +290,23 @@ mod tests {
         assert_eq!(undeclared["supportsReasoning"], json!(true));
         assert_eq!(
             undeclared["reasoningLevels"],
-            json!(["none", "low", "medium", "high", "xhigh"])
+            json!(["none", "low", "medium", "high"])
         );
         assert_eq!(undeclared["reasoningSource"], json!("modelsdev"));
+        assert_eq!(undeclared["modelsDevCanonical"], json!("xiaomi/mimo-v2.6-flash"));
+        assert!(undeclared["modelsDevLevelsProvider"].is_string());
+
+        let mut qwen_next = json!({
+            "id": "qwen3.8-flash-next"
+        });
+        apply(&mut qwen_next);
+        assert_eq!(
+            qwen_next["reasoningLevels"],
+            json!(["low", "medium", "xhigh"])
+        );
+        assert_eq!(qwen_next["reasoningSource"], json!("modelsdev"));
+        assert_eq!(qwen_next["modelsDevCanonical"], json!("alibaba/qwen3.8-flash-next"));
+        assert_eq!(qwen_next["modelsDevLevelsProvider"], json!("amd"));
     }
 
     #[test]

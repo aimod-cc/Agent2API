@@ -119,10 +119,18 @@ fn observed_exe(process: &sysinfo::Process) -> Option<&Path> {
     process.exe().filter(|path| !path.as_os_str().is_empty())
 }
 
+fn has_isolated_gemini_dir(cmd: &[OsString]) -> bool {
+    cmd.iter().skip(1).any(|raw| {
+        let arg = raw.to_string_lossy();
+        arg == "--gemini_dir" || arg.starts_with("--gemini_dir=")
+    })
+}
+
 pub fn running_executables(names: &[String], include_all_args: bool) -> Result<Vec<PathBuf>, String> {
     let mut system = system();
     let candidates: Vec<_> = system.processes().iter().filter(|(_, process)| {
-        names.iter().any(|name| process.name().to_string_lossy().eq_ignore_ascii_case(name))
+        !has_isolated_gemini_dir(process.cmd())
+            && names.iter().any(|name| process.name().to_string_lossy().eq_ignore_ascii_case(name))
             && (include_all_args || !is_non_main_cmd(process.cmd()))
     }).map(|(pid, _)| *pid).collect();
     let node_pids = if include_all_args { HashSet::new() } else { run_as_node_pids(&mut system, &candidates) };
@@ -147,7 +155,8 @@ fn has_explicit_profile(cmd: &[OsString]) -> bool {
 
 fn main_root_pids(system: &mut sysinfo::System, executable: &Path, include_all_args: bool) -> HashSet<u32> {
     let candidates: Vec<_> = system.processes().iter().filter(|(_, process)| {
-        observed_exe(process).is_some_and(|path| paths::same(path, executable))
+        !has_isolated_gemini_dir(process.cmd())
+            && observed_exe(process).is_some_and(|path| paths::same(path, executable))
             && (include_all_args || !is_non_main_cmd(process.cmd()))
     }).map(|(pid, _)| *pid).collect();
     let node_pids = if include_all_args { HashSet::new() } else { run_as_node_pids(system, &candidates) };

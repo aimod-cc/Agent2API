@@ -46,6 +46,7 @@ function scopeColumnTitle(taskId: MaintenanceTaskId | undefined): string {
 
 function changeColumnTitle(taskId: MaintenanceTaskId | undefined): string {
   if (taskId === 'credentialMaintenance') return t('凭证变化')
+  if (taskId === 'accountWarmup') return t('预热结果')
   if (taskId === 'modelRefresh') return t('模型目录')
   return t('检查结果')
 }
@@ -150,7 +151,16 @@ export function MaintenanceDetailDialog({ detail, loading, error, busy, onReload
               const changeText = itemChange(item, detail.taskId)
               return <TableRow key={item.id}>
                 <TableCell className='whitespace-normal break-words leading-[1.5]'>{item.providerLabel || item.provider || '—'}</TableCell>
-                <TableCell className='whitespace-normal [overflow-wrap:anywhere] leading-[1.5]'><span title={item.accountId ?? undefined}>{item.accountName || item.accountId || emptyScope}</span></TableCell>
+                <TableCell className='whitespace-normal [overflow-wrap:anywhere] leading-[1.5]'>
+                  <div className='flex flex-col gap-0.5'>
+                    <span title={item.accountId ?? undefined}>{item.accountName || item.accountId || emptyScope}</span>
+                    {item.warmupGroup || item.warmupModel ? (
+                      <span className='font-mono text-[10.5px] text-muted-foreground'>
+                        {[item.warmupGroup === 'default' ? t('默认配额') : item.warmupGroup, item.warmupModel].filter(Boolean).join(' · ')}
+                      </span>
+                    ) : null}
+                  </div>
+                </TableCell>
                 <TableCell className='overflow-hidden whitespace-nowrap'><ItemStatus status={item.status} /></TableCell>
                 <TableCell className='overflow-hidden text-ellipsis whitespace-nowrap' title={changeText}>{changeText}</TableCell>
                 <TableCell className='maintenance-reason'>{itemMessage(item, detail.taskId)}</TableCell>

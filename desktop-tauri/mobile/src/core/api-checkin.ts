@@ -1,4 +1,5 @@
 import { apiCall } from './client'
+import { watchClaimVerification } from './claim-verification'
 import type {
   ActivityRunStatus,
   AutoState,
@@ -234,8 +235,13 @@ export function deleteCheckinSchedule(id: string): Promise<unknown> {
   return apiCall(`/api/checkin-schedules/${encodeURIComponent(id)}/delete`, { method: 'POST' })
 }
 
-export function runCheckinSchedule(id: string): Promise<CheckinResult & AutoState> {
-  return apiCall<CheckinResult & AutoState>(`/api/checkin-schedules/${encodeURIComponent(id)}/run`, { method: 'POST' })
+export async function runCheckinSchedule(id: string): Promise<CheckinResult & AutoState> {
+  const stop = watchClaimVerification()
+  try {
+    return await apiCall<CheckinResult & AutoState>(`/api/checkin-schedules/${encodeURIComponent(id)}/run`, { method: 'POST' })
+  } finally {
+    stop()
+  }
 }
 
 export function saveKeepalive(models: string[], apiKeyId?: string | null): Promise<KeepaliveState> {

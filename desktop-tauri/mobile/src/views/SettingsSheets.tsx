@@ -180,19 +180,6 @@ export function ServersSheet({ onClose }: { onClose: () => void }) {
           placeholder='例如 192.168.1.10:3065 或 https://gw.example.com'
         />
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          <button
-            type='button'
-            className='fc-btn is-sm is-pill'
-            onClick={() => {
-              setName('本地调试网关')
-              setAddress('http://127.0.0.1:3065')
-            }}
-          >
-            填入 127.0.0.1:3065
-          </button>
-        </div>
-
         <div style={{ display: 'flex', gap: 8 }}>
           {editId ? (
             <button
@@ -558,8 +545,9 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
                     try {
                       await saveDebugMode(next)
                       store.toast(next ? '已开启调试日志' : '已关闭调试日志', 'success')
-                    } catch {
+                    } catch (err) {
                       setDebugMode(!next)
+                      store.toast(err instanceof Error ? err.message : '保存失败', 'danger')
                     }
                   }}
                 />
@@ -583,9 +571,13 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
               type='button'
               className='fc-btn is-danger is-sm is-pill'
               onClick={async () => {
-                await clearLogs().catch(() => {})
-                setLogs([])
-                store.toast('已清空运行日志', 'success')
+                try {
+                  await clearLogs()
+                  setLogs([])
+                  store.toast('已清空运行日志', 'success')
+                } catch (err) {
+                  store.toast(err instanceof Error ? err.message : '清理失败', 'danger')
+                }
               }}
             >
               清空
@@ -776,11 +768,17 @@ export function ForwardingConfigSheet({ onClose }: { onClose: () => void }) {
             <CommonSwitch
               checked={Boolean(bundle?.autoContinue?.autoContinue)}
               onChange={async next => {
-                setBundle(prev =>
-                  prev ? { ...prev, autoContinue: { ...prev.autoContinue, autoContinue: next } } : prev,
+                const prev = bundle
+                setBundle(cur =>
+                  cur ? { ...cur, autoContinue: { ...cur.autoContinue, autoContinue: next } } : cur,
                 )
-                await saveAutoContinue({ autoContinue: next }).catch(() => {})
-                store.toast('已更新自动续写', 'success')
+                try {
+                  await saveAutoContinue({ autoContinue: next })
+                  store.toast('已更新自动续写', 'success')
+                } catch (err) {
+                  setBundle(prev)
+                  store.toast(err instanceof Error ? err.message : '保存失败', 'danger')
+                }
               }}
             />
           }
@@ -793,9 +791,15 @@ export function ForwardingConfigSheet({ onClose }: { onClose: () => void }) {
             <CommonSwitch
               checked={Boolean(bundle?.sanitize)}
               onChange={async next => {
-                setBundle(prev => (prev ? { ...prev, sanitize: next } : prev))
-                await saveCompatSwitch('sanitize', next).catch(() => {})
-                store.toast('已更新关键词替换', 'success')
+                const prev = bundle
+                setBundle(cur => (cur ? { ...cur, sanitize: next } : cur))
+                try {
+                  await saveCompatSwitch('sanitize', next)
+                  store.toast('已更新关键词替换', 'success')
+                } catch (err) {
+                  setBundle(prev)
+                  store.toast(err instanceof Error ? err.message : '保存失败', 'danger')
+                }
               }}
             />
           }
@@ -879,9 +883,15 @@ export function ForwardingConfigSheet({ onClose }: { onClose: () => void }) {
             <CommonSwitch
               checked={Boolean(bundle?.developerRoleCompat)}
               onChange={async next => {
-                setBundle(prev => (prev ? { ...prev, developerRoleCompat: next } : prev))
-                await saveCompatSwitch('developer-role-compat', next).catch(() => {})
-                store.toast('已更新角色兼容', 'success')
+                const prev = bundle
+                setBundle(cur => (cur ? { ...cur, developerRoleCompat: next } : cur))
+                try {
+                  await saveCompatSwitch('developer-role-compat', next)
+                  store.toast('已更新角色兼容', 'success')
+                } catch (err) {
+                  setBundle(prev)
+                  store.toast(err instanceof Error ? err.message : '保存失败', 'danger')
+                }
               }}
             />
           }
@@ -894,9 +904,15 @@ export function ForwardingConfigSheet({ onClose }: { onClose: () => void }) {
             <CommonSwitch
               checked={Boolean(bundle?.corsEnabled)}
               onChange={async next => {
-                setBundle(prev => (prev ? { ...prev, corsEnabled: next } : prev))
-                await saveCompatSwitch('cors', next).catch(() => {})
-                store.toast('已更新 CORS 设置', 'success')
+                const prev = bundle
+                setBundle(cur => (cur ? { ...cur, corsEnabled: next } : cur))
+                try {
+                  await saveCompatSwitch('cors', next)
+                  store.toast('已更新 CORS 设置', 'success')
+                } catch (err) {
+                  setBundle(prev)
+                  store.toast(err instanceof Error ? err.message : '保存失败', 'danger')
+                }
               }}
             />
           }

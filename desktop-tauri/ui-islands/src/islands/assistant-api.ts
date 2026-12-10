@@ -54,6 +54,7 @@ type DesktopBridge = {
   getBackendStatus?: () => Promise<BackendStatus | null | undefined>
   waitForBackend?: () => Promise<BackendStatus | null | undefined>
   /** 当前管理凭证；网页端 refresh=true 时先静默续期，桌面端由壳自行换证。 */
+  remoteRequest?: (method: string, path: string, body?: unknown, apiKey?: string) => Promise<unknown>
   remoteFetch?: (path: string, options: { method: string; body?: unknown; signal?: AbortSignal; apiKey?: string }, refresh: boolean) => Promise<Response>
   directCredentials?: (refresh?: boolean) => Promise<unknown>
 }
@@ -232,6 +233,11 @@ export async function requestDirect(
 }
 
 export async function callJson<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, apiKey?: string): Promise<T> {
+  if (target() && (path.startsWith('/api/client-agents') || path.startsWith('/api/client-tools'))) {
+    const api = bridge()
+    if (!api?.remoteRequest) throw new Error(t('桌面运行时不可用'))
+    return await api.remoteRequest(method, path, body === undefined ? null : body, apiKey) as T
+  }
   const response = await requestDirect(path, { method, body, signal, apiKey })
   const text = await response.text()
   let parsed: unknown = null

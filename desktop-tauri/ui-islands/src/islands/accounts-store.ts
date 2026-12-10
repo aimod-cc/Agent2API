@@ -32,6 +32,8 @@ export type UsageBatchTracker = {
 export type AccountsStore = {
   /** 每次变更 +1；React 靠它判断「该重画了」（快照对象同时被换掉） */
   version: number
+  /** 手动刷新或实时连接断线重连后递增，驱动列表清除失败态并重试缺失详情 */
+  detailRecoveryRevision: number
   listBusy: boolean
   listError: string
   filter: AccountFilter
@@ -174,6 +176,7 @@ function loadGroupTotalFiltered(): boolean {
 
 let store: AccountsStore = {
   version: 0,
+  detailRecoveryRevision: 0,
   listBusy: false,
   listError: '',
   filter: loadFilter(),
@@ -214,6 +217,11 @@ export function patch(partial: Partial<AccountsStore>): void {
 /** 原地改过 Map / Set 之后调它（内容变了但对象引用没变） */
 export function bump(): void {
   patch({})
+}
+
+/** 触发账号详情恢复：清除此前超时/失败标记，并重新拉取缺失或失效的详情。 */
+export function requestDetailRecovery(): void {
+  patch({ detailRecoveryRevision: store.detailRecoveryRevision + 1 })
 }
 
 /* ─── 从后端快照派生的读法（唯一入口）─────────── */

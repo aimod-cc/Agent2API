@@ -101,7 +101,11 @@ fn fold_epoch() -> u64 {
 }
 
 fn should_trim_now() -> bool {
-    let count = APPENDS_SINCE_TRIM.fetch_add(1, Ordering::Relaxed) + 1;
+    should_trim_after(1)
+}
+
+fn should_trim_after(delta: u64) -> bool {
+    let count = APPENDS_SINCE_TRIM.fetch_add(delta.max(1), Ordering::Relaxed) + delta.max(1);
     if count >= MAINTENANCE_EVERY {
         APPENDS_SINCE_TRIM.store(0, Ordering::Relaxed);
         true
@@ -420,6 +424,77 @@ impl LogStore {
         None
     }
 
+    /// 批量追加多条日志（单事务 + 单次高水位更新），供后台调试日志队列合批落盘。
+    pub fn append_batch(&self, entries: Vec<OwnedNewEntry>) -> usize {
+        let now = crate::server::logging::now_ms();
+        let mut prepared = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let message = clamp_message(&squeeze_whitespace(&entry.message));
+            if message.is_empty() {
+                continue;
+            }
+            prepared.push((
+                entry.ts.unwrap_or(now),
+                normalize_level(&entry.level),
+                normalize_category(&entry.category),
+                message,
+                normalize_data(entry.data.as_ref()),
+            ));
+        }
+        if prepared.is_empty() {
+            return 0;
+        }
+        let guard = self.guard();
+        let cutoff = self.retention_cutoff_ms();
+        let debug_cutoff = self.debug_cutoff_ms();
+        let trim_now = should_trim_after(prepared.len() as u64);
+        let result = self.with_conn_mut(&guard, |conn| {
+            let tx = conn.transaction()?;
+            let first_id = sql::allocate_id_range(&tx, prepared.len())?;
+            let mut last_id = first_id;
+            let mut levels = Vec::new();
+            let written = prepared.len();
+            for (idx, (ts, level, category, message, data)) in prepared.into_iter().enumerate() {
+                let id = first_id.saturating_add(idx as u64);
+                last_id = id;
+                let record = presentation::prepare(LogEntry {
+                    id,
+                    ts,
+                    level,
+                    category,
+                    message,
+                    data,
+                });
+                if !levels.iter().any(|existing| existing == &record.level) {
+                    levels.push(record.level.clone());
+                }
+                sql::insert(&tx, &record)?;
+            }
+            let trimmed = if trim_now {
+                let mut deleted = sql::delete_expired(&tx, cutoff, Some(last_id))?;
+                deleted += sql::delete_expired_debug(&tx, debug_cutoff, Some(last_id))?;
+                let capacity = retention_capacity();
+                for level in &levels {
+                    deleted += sql::trim_level_capacity(&tx, level, capacity)?;
+                }
+                deleted += sql::trim_total_capacity(&tx, capacity)?;
+                deleted
+            } else {
+                0
+            };
+            tx.commit()?;
+            Ok((written, trimmed > 0))
+        });
+        if let Some((written, trimmed)) = result {
+            if trimmed {
+                bump_fold_epoch();
+            }
+            bump_cache_epoch();
+            return written;
+        }
+        0
+    }
+
     pub fn query(&self, query: &Query) -> QueryResult {
         let guard = self.guard();
         let key = format!("{query:?}");
@@ -649,6 +724,14 @@ pub struct NewEntry<'a> {
     pub category: &'a str,
     pub message: &'a str,
     pub data: Option<&'a Value>,
+    pub ts: Option<i64>,
+}
+
+pub struct OwnedNewEntry {
+    pub level: String,
+    pub category: String,
+    pub message: String,
+    pub data: Option<Value>,
     pub ts: Option<i64>,
 }
 

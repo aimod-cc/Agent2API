@@ -147,7 +147,7 @@ pub(super) fn normalize_plugin_item(
         .filter(|value| net::validate_public_https_url(value).is_ok())
         .map(str::to_string)
         .or_else(|| repository.as_ref().map(|repo| format!("https://github.com/{repo}")));
-    let icon = item
+    let icon_source = item
         .get("icon")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -160,7 +160,7 @@ pub(super) fn normalize_plugin_item(
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
-                .filter(|value| net::validate_public_https_url(value).is_ok())
+                .filter(|value| wasm::origin_policy::is_valid_public_origin_entry(value))
                 .map(str::to_string)
                 .take(64)
                 .collect()
@@ -317,7 +317,8 @@ pub(super) fn normalize_plugin_item(
         "verified": item.get("verified").and_then(Value::as_bool).unwrap_or(false),
         "repository": repository,
         "homepage": homepage,
-        "icon": icon,
+        "icon": Value::Null,
+        "iconSource": icon_source,
         "stars": item.get("stars").and_then(Value::as_u64).unwrap_or(0),
         "downloads": item.get("downloads").and_then(Value::as_u64).unwrap_or(0),
         "version": version,

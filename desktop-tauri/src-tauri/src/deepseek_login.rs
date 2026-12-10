@@ -64,13 +64,22 @@ fn window_proxy(value: Option<&Value>) -> Result<Option<url::Url>, String> {
     Ok(Some(url))
 }
 
-pub async fn start(app: &AppHandle, options: &Value) -> Result<Value, String> {
+pub(crate) async fn start(
+    app: &AppHandle,
+    options: &Value,
+    target: &crate::login::LoginTarget,
+) -> Result<Value, String> {
     if options.get("methodIndex").and_then(Value::as_u64) != Some(1) {
         return Err("DeepSeek 网页登录方式索引无效".into());
     }
-    crate::startup::wait().await?;
-    let proxy = window_proxy(options.get("proxy"))?;
-    let started = crate::gateway::call("POST", "/api/session/login/start", Some(&json!({
+    target.wait_ready().await?;
+    // 远端模式下账号代理由远端服务器解析并使用；本机登录窗口走本机网络，避免尝试解析远端代理池 ID。
+    let proxy = if target.is_remote() {
+        None
+    } else {
+        window_proxy(options.get("proxy"))?
+    };
+    let started = target.call("POST", "/api/session/login/start", Some(&json!({
         "provider": "deepseek-web", "methodIndex": 1, "mode": "embedded",
         "locale": options.get("locale").and_then(Value::as_str).unwrap_or("zh-CN"),
         "inputs": options.get("inputs").cloned().unwrap_or_else(|| json!({})),
@@ -85,12 +94,21 @@ pub async fn start(app: &AppHandle, options: &Value) -> Result<Value, String> {
             allowed(&url) && url.host_str() == Some("chat.deepseek.com")
         });
     let result = if valid {
-        crate::login::run_cookie_login_with_proxy(app, "deepseek-web", auth_url, "登录 DeepSeek 账号", &flow, proxy).await
+        crate::login::run_cookie_login_with_proxy(
+            app,
+            target,
+            "deepseek-web",
+            auth_url,
+            "登录 DeepSeek 账号",
+            &flow,
+            proxy,
+        )
+        .await
     } else {
         Err("DeepSeek 登录地址不是官方站点".into())
     };
     if result.as_ref().map(|value| value["ok"].as_bool()) != Ok(Some(true)) {
-        let _ = crate::gateway::call("POST", "/api/session/login/cancel", Some(&json!({ "state": flow }))).await;
+        let _ = target.call("POST", "/api/session/login/cancel", Some(&json!({ "state": flow }))).await;
     }
     result
 }

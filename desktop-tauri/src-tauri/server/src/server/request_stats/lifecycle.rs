@@ -47,6 +47,10 @@ impl RequestStats {
     pub fn finalize_interrupted(&self, id: &str, error: &str, progress: &RunningProgress, finished_at: i64) {
         let id = id.trim();
         if id.is_empty() { return; }
+        let had_running = self.take_logged_running(id);
+        if !self.retention().request_log_enabled && !had_running {
+            return;
+        }
         let bounds = self.retention_bounds();
         let guard = self.guard();
         let finished = self.with_conn_mut(&guard, |conn| {

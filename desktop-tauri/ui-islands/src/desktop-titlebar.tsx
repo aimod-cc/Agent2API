@@ -55,7 +55,7 @@ function TitleBar({ api }: { api: WindowBridge }) {
 }
 
 function mount() {
-  if (!document.getElementById('desktop-app') || !bridge?.platform || bridge.platform === 'web') return
+  if ((!document.getElementById('desktop-app') && !document.getElementById('login-app')) || !bridge?.platform || bridge.platform === 'web') return
   if (bridge.platform !== 'macos' && (!bridge.windowMinimize || !bridge.windowToggleMaximize || !bridge.windowClose)) return
   const container = document.createElement('div')
   document.body.prepend(container)

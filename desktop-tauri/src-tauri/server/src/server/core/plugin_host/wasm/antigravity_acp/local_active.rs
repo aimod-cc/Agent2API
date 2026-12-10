@@ -38,20 +38,39 @@ impl Drop for LocalIdentity {
     }
 }
 
-/// 扫描本机 Antigravity 客户端当前登录账号，返回 `account_id -> 客户端显示名列表`。
+/// 扫描当前主机 Antigravity 客户端当前登录账号，返回 `account_id -> 客户端显示名列表`。
 pub(crate) fn detect_active_accounts(store: &AccountStore) -> HashMap<String, Vec<String>> {
-    let mut detected: Vec<(&'static str, LocalIdentity)> = Vec::new();
-    if let Some(identity) = read_classic_or_cli_identity() {
-        detected.push(("Antigravity", identity));
-    }
-    if let Some(identity) = read_ide_identity() {
-        detected.push(("Antigravity IDE", identity));
-    }
+    let detected = scan_local_identities();
     if detected.is_empty() {
         return HashMap::new();
     }
     let candidates = store.antigravity_match_candidates();
     match_identities(&detected, &candidates)
+}
+
+/// 只读扫描本机 Antigravity 客户端当前登录邮箱（绝不暴露原始令牌），供远端模式桌面壳识别本机当前账号。
+pub fn detect_active_emails() -> Vec<(String, String)> {
+    scan_local_identities()
+        .into_iter()
+        .filter(|(_, identity)| !identity.email.is_empty())
+        .map(|(label, identity)| (label.to_string(), identity.email.clone()))
+        .collect()
+}
+
+fn scan_local_identities() -> Vec<(&'static str, LocalIdentity)> {
+    let mut detected: Vec<(&'static str, LocalIdentity)> = Vec::new();
+    if let Some(identity) = read_classic_or_cli_identity() {
+        let label = if cfg!(target_os = "linux") {
+            "Antigravity CLI (agy)"
+        } else {
+            "Antigravity"
+        };
+        detected.push((label, identity));
+    }
+    if let Some(identity) = read_ide_identity() {
+        detected.push(("Antigravity IDE", identity));
+    }
+    detected
 }
 
 fn match_identities(

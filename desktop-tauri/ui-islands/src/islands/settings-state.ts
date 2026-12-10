@@ -40,6 +40,7 @@ import {
   NO_RETRY_CODES_KEY,
   PROMPT_MODES,
   QUEUE_FIELDS,
+  REQUEST_LOG_ENABLED_KEY,
   RETENTION_FIELDS,
   RETRY_CODE_MAX,
   RETRY_CODE_MIN,
@@ -90,6 +91,7 @@ export type BusyScope =
   | 'retry'
   | 'codes'
   | 'timeouts'
+  | 'streamKeepalive'
   | 'queue'
   | 'imageCompress'
   | 'captchaPool'
@@ -140,6 +142,9 @@ export type AppState = {
 /** 数值面板：values 为 null 时（loading / unavailable）各输入框保持禁用 */
 export type NumericState = { status: LoadStatus; values: Record<string, number> | null }
 
+/** 数据保留面板：五项天数 / 条数上限 + 是否记录逐条请求日志明细 */
+export type RetentionState = NumericState & { requestLogEnabled: boolean }
+
 /**
  * 账号路由（策略 + 会话粘性）：两档都是受控枚举，读不到时档位回落后端默认
  * （order / auto，由视图侧按合法值表兜底）。
@@ -169,6 +174,16 @@ export type DeveloperRoleCompatState = { status: LoadStatus; on: boolean }
 
 /** 第三方模型回答完自动折叠过程开关 */
 export type ReasoningCollapseState = { status: LoadStatus; on: boolean }
+
+/** 下游流式心跳保活（SSE 注释帧 / WebSocket Ping） */
+export type StreamKeepaliveState = {
+  status: LoadStatus
+  enabled: boolean
+  seconds: number
+  min: number
+  max: number
+  saveError: string
+}
 
 /**
  * 会话图片压缩：一个开关 + 三项参数。`values` 为 null（loading / unavailable）
@@ -287,11 +302,12 @@ export type SettingsSnapshot = {
   busy: BusyScope
   app: AppState
   unitsChinese: boolean
-  retention: NumericState
+  retention: RetentionState
   retry: NumericState
   /** 「指定错误码直接换号」名单；retry.status 为 unavailable 时是 null */
   retryCodes: number[] | null
   timeouts: NumericState
+  streamKeepalive: StreamKeepaliveState
   queue: NumericState
   /** 会话图片压缩：开关 + 三项参数（长边 / 质量 / 阈值） */
   imageCompress: ImageCompressState
@@ -422,10 +438,11 @@ const INITIAL: SettingsSnapshot = {
     adminRegistered: null,
   },
   unitsChinese: true,
-  retention: { status: 'loading', values: null },
+  retention: { status: 'loading', values: null, requestLogEnabled: true },
   retry: { status: 'loading', values: null },
   retryCodes: null,
   timeouts: { status: 'loading', values: null },
+  streamKeepalive: { status: 'loading', enabled: true, seconds: 15, min: 1, max: 300, saveError: '' },
   queue: { status: 'loading', values: null },
   imageCompress: { status: 'loading', enabled: true, values: null },
   captchaPool: { status: 'loading', values: null },
@@ -1271,10 +1288,23 @@ export function dismissDbRestore(): void {
 
 /* ─── 数据保留 ──────────────────────────── */
 
+function requestLogEnabledFlag(data: unknown, fallback: boolean): boolean {
+  if (!data || typeof data !== 'object') return fallback
+  const value = (data as Record<string, unknown>)[REQUEST_LOG_ENABLED_KEY]
+  return typeof value === 'boolean' ? value : fallback
+}
+
 export function renderRetention(data?: unknown): void {
   if (data === undefined) return
   const values = normalizeNumbers(RETENTION_FIELDS, data, snapshot.retention.values)
-  publish({ retention: { status: values === null ? 'unavailable' : 'ready', values } })
+  const requestLogEnabled = requestLogEnabledFlag(data, snapshot.retention.requestLogEnabled)
+  publish({
+    retention: {
+      status: values === null ? 'unavailable' : 'ready',
+      values,
+      requestLogEnabled,
+    },
+  })
 }
 
 async function loadRetention(): Promise<void> {
@@ -1344,7 +1374,15 @@ async function commitRetention(field: RetentionField, value: number, shrinking: 
   // 提交会走忙碌分支早退；不先记新值，用户就会看到「刚改的数字闪回旧值、过一下又变回来」。
   // 真失败了下面的 catch 会重读后端覆盖，所以这个乐观值不会被留在界面上。
   const optimistic = snapshot.retention.values
-  if (optimistic) publish({ retention: { status: 'ready', values: { ...optimistic, [field.key]: value } } })
+  if (optimistic) {
+    publish({
+      retention: {
+        ...snapshot.retention,
+        status: 'ready',
+        values: { ...optimistic, [field.key]: value },
+      },
+    })
+  }
   try {
     const saved = await shared().workbuddyDesktop?.saveRetention({ [field.key]: value })
     renderRetention(saved)
@@ -1360,6 +1398,23 @@ async function commitRetention(field: RetentionField, value: number, shrinking: 
     // 400 的 message（点名哪个字段、超出多少）比自造一句更指向具体问题
     toast(t('保存失败：{message}', { message: errorMessage(error) }), 'err')
     await loadRetention() // 回滚到后端的真实值
+  } finally {
+    endBusy()
+  }
+}
+
+/** 切换「记录请求日志明细」开关（不触发历史清理，失败回滚到后端真实值） */
+export async function saveRequestLogEnabled(next: boolean): Promise<void> {
+  if (busyScope) { repaint(); return }
+  beginBusy('retention')
+  publish({ retention: { ...snapshot.retention, requestLogEnabled: next } })
+  try {
+    const saved = await shared().workbuddyDesktop?.saveRetention({ [REQUEST_LOG_ENABLED_KEY]: next })
+    renderRetention(saved)
+    toast(next ? t('✅ 已开启请求日志明细记录') : t('已关闭请求日志明细记录（已有历史不会被删除）'))
+  } catch (error) {
+    toast(t('保存失败：{message}', { message: errorMessage(error) }), 'err')
+    await loadRetention()
   } finally {
     endBusy()
   }
@@ -1741,6 +1796,97 @@ export async function loadTimeouts(): Promise<void> {
 
 export async function saveTimeoutField(field: NumberField, raw: string): Promise<void> {
   await saveNumericField(timeoutsPanel, field, raw)
+}
+
+/* ─── 下游流式心跳保活（/api/stream-keepalive）── */
+
+let streamKeepaliveSeq = 0
+
+function applyStreamKeepalive(data: unknown, keepSaveError = false): boolean {
+  const saveError = keepSaveError ? snapshot.streamKeepalive.saveError : ''
+  if (!data || typeof data !== 'object') {
+    publish({ streamKeepalive: { ...snapshot.streamKeepalive, status: 'unavailable', saveError } })
+    return false
+  }
+  const source = data as { enabled?: unknown; seconds?: unknown; minSeconds?: unknown; maxSeconds?: unknown }
+  const seconds = Number(source.seconds) || 15
+  publish({
+    streamKeepalive: {
+      status: 'ready',
+      enabled: source.enabled !== false,
+      seconds,
+      min: Number(source.minSeconds) || 1,
+      max: Number(source.maxSeconds) || 300,
+      saveError,
+    },
+  })
+  return true
+}
+
+export function clearStreamKeepaliveError(): void {
+  if (!snapshot.streamKeepalive.saveError) return
+  publish({ streamKeepalive: { ...snapshot.streamKeepalive, saveError: '' } })
+}
+
+export async function loadStreamKeepalive(): Promise<void> {
+  const seq = ++streamKeepaliveSeq
+  try {
+    const data = await shared().workbuddyDesktop?.getStreamKeepalive()
+    if (seq === streamKeepaliveSeq) applyStreamKeepalive(data, true)
+  } catch (error) {
+    console.warn('读取流式心跳保活设置失败:', errorMessage(error))
+    if (seq === streamKeepaliveSeq) {
+      publish({ streamKeepalive: { ...snapshot.streamKeepalive, status: 'unavailable' } })
+    }
+  }
+}
+
+export async function reloadStreamKeepalive(): Promise<void> {
+  if (busyScope) { repaint(); return }
+  const seq = ++streamKeepaliveSeq
+  beginBusy('streamKeepalive')
+  try {
+    const data = await shared().workbuddyDesktop?.getStreamKeepalive()
+    if (seq === streamKeepaliveSeq) applyStreamKeepalive(data, false)
+  } catch (error) {
+    console.warn('重新读取流式心跳保活设置失败:', errorMessage(error))
+    if (seq === streamKeepaliveSeq) {
+      publish({ streamKeepalive: { ...snapshot.streamKeepalive, status: 'unavailable', saveError: '' } })
+    }
+  } finally {
+    endBusy()
+  }
+}
+
+export async function saveStreamKeepalive(patch: { enabled?: boolean; seconds?: number }): Promise<void> {
+  if (busyScope || snapshot.streamKeepalive.status !== 'ready') { repaint(); return }
+  const seq = ++streamKeepaliveSeq
+  beginBusy('streamKeepalive')
+  publish({ streamKeepalive: { ...snapshot.streamKeepalive, saveError: '' } })
+  try {
+    const data = await shared().workbuddyDesktop?.saveStreamKeepalive(patch)
+    if (seq !== streamKeepaliveSeq) return
+    if (!applyStreamKeepalive(data, false)) {
+      throw new Error(t('保存失败，请重试'))
+    }
+    if ((data as { saved?: unknown } | null)?.saved === false) {
+      toast(t('设置已生效，但写入磁盘失败，重启后会恢复原值'), 'warn')
+    }
+  } catch {
+    if (seq !== streamKeepaliveSeq) return
+    const msg = t('保存失败，请重试')
+    publish({ streamKeepalive: { ...snapshot.streamKeepalive, saveError: msg } })
+    try {
+      const data = await shared().workbuddyDesktop?.getStreamKeepalive()
+      if (seq === streamKeepaliveSeq) applyStreamKeepalive(data, true)
+    } catch {
+      if (seq === streamKeepaliveSeq) {
+        publish({ streamKeepalive: { ...snapshot.streamKeepalive, status: 'unavailable', saveError: msg } })
+      }
+    }
+  } finally {
+    endBusy()
+  }
 }
 
 /* ─── 调试模式 / 指纹脱敏 ── */
@@ -2742,6 +2888,7 @@ export async function load({ checkUpdate = false }: { checkUpdate?: boolean } = 
     loadLanExtras(),
     loadRetention(),
     loadTimeouts(),
+    loadStreamKeepalive(),
     loadQueue(),
     loadImageCompress(),
     loadCaptchaPool(),
@@ -2758,7 +2905,8 @@ export async function load({ checkUpdate = false }: { checkUpdate?: boolean } = 
     loadPricingSettings().catch(() => null),
     reconnectDbRestore(),
     // 托盘只检查版本，不能恢复下载任务后顺带启动已完成的安装包。
-    !window.wbServerConnection && (checkUpdate ? shared().wbUpdatePanel?.check?.() : shared().wbUpdatePanel?.load?.()),
+    checkUpdate ? shared().wbUpdatePanel?.check?.() : shared().wbUpdatePanel?.load?.(),
+    window.wbServerConnection && (checkUpdate ? shared().wbClientUpdatePanel?.check?.() : shared().wbClientUpdatePanel?.load?.()),
     // 「版本信息」也是独立岛（system-info-pane.tsx）：同样在切进设置页时重拉 ——
     // 版本 / 运行时长 / 在途请求这些读数会随时间变，缓存一份旧的没有意义
     shared().wbSystemInfoPane?.load?.(),

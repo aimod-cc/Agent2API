@@ -128,10 +128,10 @@ export function DanglingMappings() {
           const providerId = item.provider || ''
           const alias = String(item.alias)
           const target = String(item.target)
-          // 自映射（alias == target）= 模型自己的默认绑定。用户对该模型启停过，配置里
-          // 就会留下这一条；模型随后下线，它就挂不到行了。显示成 `x → x` 只会让人困惑，
-          // 所以只写一次并挂一枚「默认绑定」标注。
-          const isDefault = item.isDefault === true || same(alias, target)
+          // 自映射（alias 与 target 大小写完全一致）= 模型自己的默认绑定。用户对该模型启停过，
+          // 配置里就会留下这一条；模型随后下线，它就挂不到行了。显示成 `x → x` 只会让人困惑，
+          // 所以只写一次并挂一枚「默认绑定」标注；仅大小写不同的别名仍展示 `alias → target`。
+          const isDefault = item.isDefault === true || alias.trim() === target.trim()
           const busy = confirmingAll || removingAll || state.pending.has(bindingKeyOf(alias, target, providerId))
           return (
             <li className='dg-item' key={`${providerId}\u0001${alias}\u0001${target}`}>

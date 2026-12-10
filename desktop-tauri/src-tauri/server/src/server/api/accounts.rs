@@ -465,7 +465,10 @@ pub async fn dispatch(
         // 两个后缀互不包含（`/zcode-claim/preview` 不以 `/zcode-claim` 结尾），
         // 因此这里的先后不影响命中 —— 但读的时候按「先探测后领取」排列，
         // 与界面上用户的操作顺序一致。
-        if let Some(id) = rest.strip_suffix("/zcode-claim/captcha-config") {
+        if let Some(id) = rest
+            .strip_suffix("/zcode-claim/captcha-config")
+            .or_else(|| rest.strip_suffix("/verification/captcha-config"))
+        {
             let id = decode_segment(id);
             if !id.is_empty() {
                 return super::zcode_claim::captcha_config(&state, &id).await;
@@ -671,6 +674,9 @@ pub async fn add_account(state: &ServerState, body: &Bytes) -> Response {
     }
     if crate::server::core::providers::availability::is_suspended(provider) {
         return management_error(503, "该提供商已暂停接入，暂不支持添加账号；已有数据保留");
+    }
+    if let Some(response) = super::zcode_switch_import::maybe_handle_zcode_post(state, provider, &payload, import_name).await {
+        return response;
     }
     // ── 「文件导入」三字段（均为可选；文件导入契约）─────────────
     // 用户在界面上**手选**桌面客户端的凭证文件时，前端把文件内容放进这些字段：

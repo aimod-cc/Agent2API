@@ -60,6 +60,7 @@ const JS_BOOTSTRAP: &str = r#"
   const hostHttp = globalThis.__host_http;
   const hostSleep = globalThis.__host_sleep;
   const hostNotify = globalThis.__host_notify;
+  const hostCaptcha = globalThis.__host_captcha;
   const hostLog = globalThis.__host_log;
   const hostStorageGet = globalThis.__host_storage_get;
   const hostStorageSet = globalThis.__host_storage_set;
@@ -69,6 +70,7 @@ const JS_BOOTSTRAP: &str = r#"
   delete globalThis.__host_http;
   delete globalThis.__host_sleep;
   delete globalThis.__host_notify;
+  delete globalThis.__host_captcha;
   delete globalThis.__host_log;
   delete globalThis.__host_storage_get;
   delete globalThis.__host_storage_set;
@@ -189,6 +191,15 @@ const JS_BOOTSTRAP: &str = r#"
     },
   });
 
+  const captchaHelper = Object.freeze({
+    async solve(options = {}) {
+      const raw = await hostCaptcha(JSON.stringify(options && typeof options === 'object' ? options : {}));
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.__err) throw new Error(parsed.__err);
+      return parsed;
+    },
+  });
+
   const cryptoHelper = Object.freeze({
     md5: (s) => unwrapSync(hostCrypto('md5', String(s ?? ''), '')),
     sha1: (s) => unwrapSync(hostCrypto('sha1', String(s ?? ''), '')),
@@ -207,6 +218,7 @@ const JS_BOOTSTRAP: &str = r#"
       http: httpHelper,
       storage: storageHelper,
       notify: notifyHelper,
+      captcha: captchaHelper,
       crypto: cryptoHelper,
       sleep: (ms) => doSleep(ms),
       log: (...args) => logLine('log', args),
@@ -243,9 +255,13 @@ pub async fn execute(input: SandboxInput) -> SandboxOutcome {
     let host = SandboxHost {
         plugin_id: input.plugin.id.clone(),
         plugin_name: input.plugin.name.clone(),
+        job_id: input.job_id.clone(),
+        job_name: input.job_name.clone(),
         domains: input.plugin.domains.clone(),
         declares_notify: input.plugin.declares_notify,
         notify_allowed: input.plugin.notify_allowed,
+        declares_captcha: input.plugin.declares_captcha,
+        captcha_allowed: input.plugin.captcha_allowed,
         proxy_id: input.proxy_id.clone(),
         timeout_ms,
         preview_mode: input.preview_mode,
@@ -476,6 +492,26 @@ async fn run_in_quickjs(input: &SandboxInput, host: &SandboxHost) -> Result<Valu
                 )
                 .map_err(|e| e.to_string())?;
                 globals.set("__host_notify", fn_notify).map_err(|e| e.to_string())?;
+
+                let h_captcha = host.clone();
+                let fn_captcha = Function::new(
+                    js.clone(),
+                    Async(move |req_json: String| {
+                        let h = h_captcha.clone();
+                        async move {
+                            let parsed: Value = match serde_json::from_str(&req_json) {
+                                Ok(v) => v,
+                                Err(_) => return json!({ "__err": "人机验证参数格式无效" }).to_string(),
+                            };
+                            match h.captcha_solve(parsed).await {
+                                Ok(v) => v.to_string(),
+                                Err(err) => json!({ "__err": err }).to_string(),
+                            }
+                        }
+                    }),
+                )
+                .map_err(|e| e.to_string())?;
+                globals.set("__host_captcha", fn_captcha).map_err(|e| e.to_string())?;
 
                 js.eval::<(), _>(JS_BOOTSTRAP)
                     .map_err(|e| format_js_error(&js, e))?;

@@ -153,6 +153,31 @@ fn render(host: &Host, provider: &str, label: &str, schema: &Schema,
         "revision": revision(host, provider, schema, &values) })
 }
 
+async fn apply_auto_effective_fallbacks(provider: &str, rendered: &mut Value) {
+    if provider != "antigravity" {
+        return;
+    }
+    let needs_agy_path = rendered
+        .pointer("/effective/agyPath")
+        .is_some_and(Value::is_null)
+        && rendered.pointer("/invalid/agyPath").is_none();
+    if !needs_agy_path {
+        return;
+    }
+    let detected = crate::server::core::blocking::run(|| {
+        super::wasm::antigravity_acp::auto_discovered_path()
+    })
+    .await
+    .ok()
+    .flatten();
+    if let (Some(path), Some(effective)) = (
+        detected,
+        rendered.get_mut("effective").and_then(Value::as_object_mut),
+    ) {
+        effective.insert("agyPath".to_string(), Value::String(path));
+    }
+}
+
 async fn row(host: &Arc<Host>, provider: &str, label: &str, schema: &Schema) -> Result<Value, GatewayError> {
     let _lease = host.activity.acquire().ok_or_else(|| GatewayError::with_status(409, "插件正在切换"))?;
     let generation = host.generation.load(Ordering::Acquire);
@@ -177,7 +202,9 @@ async fn row(host: &Arc<Host>, provider: &str, label: &str, schema: &Schema) -> 
     if !host.ready() || host.generation.load(Ordering::Acquire) != generation {
         return Err(GatewayError::with_status(503, "提供商插件当前不可用或已重新加载"));
     }
-    Ok(render(host, provider, label, schema, stored(schema, provider), overrides))
+    let mut rendered = render(host, provider, label, schema, stored(schema, provider), overrides);
+    apply_auto_effective_fallbacks(provider, &mut rendered).await;
+    Ok(rendered)
 }
 
 pub(crate) async fn snapshot() -> Value {
@@ -253,6 +280,7 @@ pub(crate) async fn configure(provider: &str, expected: &str, patch: &Value) -> 
     }
     let overrides = current["overrides"].as_object().cloned().unwrap_or_default();
     let mut result = render(&host, provider, provider, &schema, stored(&schema, provider), overrides);
+    apply_auto_effective_fallbacks(provider, &mut result).await;
     result["saved"] = json!(saved);
     Ok(result)
 }

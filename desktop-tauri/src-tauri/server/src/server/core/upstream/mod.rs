@@ -49,6 +49,7 @@ mod account_admission;
 pub mod aggregate;
 pub mod cancellation;
 pub mod connections;
+pub mod rate_limiter;
 pub mod continuation;
 mod image_tasks;
 mod images;
@@ -105,6 +106,7 @@ use crate::server::errors::GatewayError;
 use crate::server::logging;
 
 use self::connections::{ConnectionGuard, Connections};
+use self::rate_limiter::AccountRateLimiter;
 use self::sse::{FramePolicy, ReasoningCoalescer};
 
 #[cfg(test)]
@@ -197,6 +199,8 @@ pub struct UpstreamService {
     in_flight: Arc<Mutex<HashMap<String, Arc<InFlight>>>>,
     /// 账号级活跃连接计数（账号页「连接数」列的数据源，见 `connections.rs`）
     connections: Connections,
+    /// 账号级每分钟请求速率限制器（纯内存 60 秒滑动窗口，见 `rate_limiter.rs`）
+    rate_limiter: AccountRateLimiter,
     /// 账号路由的运行期状态（轮转游标 / 粘性 / 退避 / 垫底 / 熔断，
     /// 见 `route_state.rs`）。转发选路读它的快照、请求收尾写它。
     /// 字段刻意保持**私有**：子孙模块（rotate / provider_loop）本就看得到，
@@ -334,8 +338,15 @@ impl UpstreamService {
             auth,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             connections: Connections::new(),
+            rate_limiter: AccountRateLimiter::new(),
             route: std::sync::Arc::new(route_state::RouteState::new()),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_rate_limiter(mut self, rate_limiter: AccountRateLimiter) -> Self {
+        self.rate_limiter = rate_limiter;
+        self
     }
 
     /// 路由运行期状态的**只读快照**（`api::routing` 的队列端点用）。
@@ -352,6 +363,16 @@ impl UpstreamService {
     ) {
         let snapshot = self.route.snapshot("", now, 0);
         (snapshot.sunk, snapshot.resting, snapshot.open)
+    }
+
+    /// 账号级熔断明细（账号 id → 到期时刻 / 连续失败次数），供账号列表和详情展示。
+    pub fn breaker_facts(&self, now: i64) -> HashMap<String, (i64, u32)> {
+        self.route.breaker_facts(now)
+    }
+
+    /// 手动测试成功时清除该账号的运行期熔断状态（不动限流与冷却）。
+    pub fn clear_breaker(&self, account_id: &str) {
+        self.route.breaker_clear(account_id);
     }
 
     pub fn route_queue_facts_for(
@@ -385,6 +406,11 @@ impl UpstreamService {
         self.connections.clone()
     }
 
+    /// 账号级内存滑动窗口请求速率限制器句柄（供选路、队列展示与准入排队共用）。
+    pub fn rate_limiter(&self) -> AccountRateLimiter {
+        self.rate_limiter.clone()
+    }
+
     /// 转发一次对话请求。
     ///
     /// 去重语义（对照 Node 的 waitForInFlight / trackInFlight）：
@@ -395,35 +421,52 @@ impl UpstreamService {
     ///     一个卡住的前序请求被无限期挂住。
     ///   - **槽位一直占到大半个响应结束**（流式请求也一样，见 InFlightGuard）。
     pub async fn forward(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, false, None).await
+        self.forward_request(request, None, false, false, None, false, None).await
     }
 
     pub async fn forward_native(&self, request: ForwardRequest, native: crate::server::core::protocol::native::NativeRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, false, Some(native)).await
+        self.forward_request(request, None, false, false, None, false, Some(native)).await
     }
 
     pub async fn forward_assistant(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, true, None).await
+        self.forward_request(request, None, false, false, None, true, None).await
     }
 
     pub async fn generate_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, false, false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, false, None, false, None).await
     }
 
     pub async fn edit_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, false, false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, false, None, false, None).await
     }
 
     pub async fn create_embeddings(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, true, false, false, None).await
+        self.forward_request(request, None, true, false, None, false, None).await
     }
 
     pub async fn create_rerank(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, true, false, None).await
+        self.forward_request(request, None, false, true, None, false, None).await
     }
 
-    async fn forward_request(&self, mut request: ForwardRequest, images: Option<crate::server::core::providers::images::ImageOperation>, embeddings: bool, rerank: bool, preserve_system_prompt: bool,
-        native: Option<crate::server::core::protocol::native::NativeRequest>) -> Result<ForwardOutcome, GatewayError> {
+    pub async fn create_decisions(
+        &self,
+        request: ForwardRequest,
+        protocol: crate::server::core::protocol::decisions::DecisionProtocol,
+    ) -> Result<ForwardOutcome, GatewayError> {
+        self.forward_request(request, None, false, false, Some(protocol), false, None).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn forward_request(
+        &self,
+        mut request: ForwardRequest,
+        images: Option<crate::server::core::providers::images::ImageOperation>,
+        embeddings: bool,
+        rerank: bool,
+        decision: Option<crate::server::core::protocol::decisions::DecisionProtocol>,
+        preserve_system_prompt: bool,
+        native: Option<crate::server::core::protocol::native::NativeRequest>,
+    ) -> Result<ForwardOutcome, GatewayError> {
         if let Some(rule) = super::update::required_update() {
             return Err(GatewayError::with_status(426, rule["message"].as_str().unwrap_or("当前版本需要强制更新")).with_code("update_required"));
         }
@@ -448,7 +491,7 @@ impl UpstreamService {
         if cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
             return Err(cancellation::cancelled_error());
         }
-        let non_chat = images.is_some() || embeddings || rerank;
+        let non_chat = images.is_some() || embeddings || rerank || decision.is_some();
         let resumed_vision = if !non_chat { vision_compat::resume(&mut request)? } else { None };
         let route_model = request.body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
         let route_store = self.store.clone();
@@ -537,6 +580,12 @@ impl UpstreamService {
             )
             .with_code("privacy_unsupported_endpoint"));
         }
+        if decision.is_some() && privacy.settings.enabled {
+            return Err(GatewayError::bad_request(
+                "隐私脱敏已开启，决策评估（Decisions / System One）接口不支持本地脱敏，未转发",
+            )
+            .with_code("privacy_unsupported_endpoint"));
+        }
         if privacy.settings.enabled
             && privacy.settings.ephemeral_placeholders
             && native.as_ref().is_some_and(|n| {
@@ -605,6 +654,7 @@ impl UpstreamService {
             images,
             embeddings,
             rerank,
+            decision,
             client_headers: &request.client_headers,
             telemetry: &request.telemetry,
             sanitize,

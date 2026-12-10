@@ -142,11 +142,12 @@ impl RequestTelemetry {
             .and_then(|entry| entry.get("reason")).and_then(Value::as_str).unwrap_or("");
         let reason = truncate_chars(reason, MAX_ATTEMPT_NOTICE_CHARS);
         let sticky_hit = guard.route.as_ref().and_then(|route| route.get("stickyHit")).and_then(Value::as_bool).unwrap_or(false);
+        let pending_notice = self.take_pending_queue_notice().map(|text| truncate_chars(&text, MAX_ATTEMPT_NOTICE_CHARS));
         guard.attempts_detail.push(AttemptDetail {
             provider: provider.to_string(), account: truncate_chars(account, MAX_ATTEMPT_ACCOUNT_CHARS),
             account_id, candidate_id, member_id, model: String::new(), reasoning: String::new(), reason, sticky_hit,
             started_at: Some(crate::server::logging::now_ms()), response_at: None, finished_at: None,
-            status: None, error: None, retries: Vec::new(), notice: None, body_bytes: None, error_policy: None,
+            status: None, error: None, retries: Vec::new(), notice: pending_notice, body_bytes: None, error_policy: None,
             parallel_batch: None, parallel_outcome: None,
         });
         self.enter_phase(&mut guard, LogPhase::Waiting);

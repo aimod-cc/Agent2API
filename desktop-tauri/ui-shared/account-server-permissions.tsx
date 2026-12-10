@@ -20,7 +20,7 @@ export function AccountServerPermissions({ provider, scopeIdentity, disabled, on
   React.useEffect(() => {
     let current = true
     setView(null)
-    void request<PluginsPayload>('GET', '/api/plugins').then(payload => {
+    void request<PluginsPayload>('GET', '/api/plugins?scope=installed&icons=url').then(payload => {
       if (!current) return
       const pack = payload.packs.find(pack => pack.providers.some(item => item.id === provider && !item.overriddenBy))
       setView({ scope, pack, error: !pack })

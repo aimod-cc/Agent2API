@@ -25,6 +25,7 @@ let reader: Reader | null = null
 let identity = () => ''
 let sourceIdentity = ''
 let current: readonly Advertisement[] = EMPTY
+let currentKey = ''
 let requestGeneration = 0
 let inFlight = false
 let timer: ReturnType<typeof setInterval> | null = null
@@ -49,6 +50,9 @@ export function resetAdvertisements(): void {
 
 function publish(items: readonly Advertisement[]): void {
   if (items.length === 0 && current.length === 0) return
+  const nextKey = items.length ? JSON.stringify(items) : ''
+  if (nextKey === currentKey) return
+  currentKey = nextKey
   current = items
   for (const listener of listeners) listener()
 }

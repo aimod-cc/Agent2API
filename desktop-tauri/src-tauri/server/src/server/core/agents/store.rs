@@ -1,13 +1,22 @@
 use rusqlite::OptionalExtension;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::sync::Mutex;
 
 use crate::server::core::crypto::{self, SecretScope};
 use crate::server::{access, db::Db};
 
-use super::{types::NativeConfig, Profile};
+use super::{files, types::NativeConfig, Profile};
 
 const KEY: &str = "agentProfiles";
+static FILE_STORE_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Copy)]
+pub enum Backend<'a> {
+    Db(Option<&'a Db>),
+    File { path: &'a Path, namespace: &'a str },
+}
 
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -27,6 +36,10 @@ pub fn load_client(client: &str) -> Result<Vec<Profile>, String> {
     load_with_revision(client).map(|(profiles, _)| profiles)
 }
 
+pub fn load_client_from(backend: Backend<'_>, client: &str) -> Result<Vec<Profile>, String> {
+    load_with_revision_from(backend, client).map(|(profiles, _)| profiles)
+}
+
 pub fn load_snapshot() -> Result<Value, String> {
     let text = access::kv_get(KEY);
     let value: Value = text
@@ -39,8 +52,38 @@ pub fn load_snapshot() -> Result<Value, String> {
     Ok(value)
 }
 
+pub fn load_snapshot_with(backend: Backend<'_>) -> Result<Value, String> {
+    match backend {
+        Backend::Db(_) => load_snapshot(),
+        Backend::File { path, namespace } => {
+            let Some(bytes) = files::read(path)? else {
+                return Ok(serde_json::json!({}));
+            };
+            let root: Value = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("已保存方案无法读取: {e}"))?;
+            let Some(root_obj) = root.as_object() else {
+                return Err("已保存方案存储不是对象，拒绝覆盖".into());
+            };
+            let Some(ns) = root_obj.get(namespace) else {
+                return Ok(serde_json::json!({}));
+            };
+            if !ns.is_object() {
+                return Err("已保存方案存储不是对象，拒绝覆盖".into());
+            }
+            Ok(ns.clone())
+        }
+    }
+}
+
 pub fn load_with_revision(client: &str) -> Result<(Vec<Profile>, String), String> {
     load_from_snapshot(&load_snapshot()?, client)
+}
+
+pub fn load_with_revision_from(
+    backend: Backend<'_>,
+    client: &str,
+) -> Result<(Vec<Profile>, String), String> {
+    load_from_snapshot(&load_snapshot_with(backend)?, client)
 }
 
 pub fn load_from_snapshot(value: &Value, client: &str) -> Result<(Vec<Profile>, String), String> {
@@ -119,6 +162,55 @@ pub fn save_client(
     save_client_with(db, client, profiles, expected, || Ok(()))
 }
 
+pub fn save_client_into(
+    backend: Backend<'_>,
+    client: &str,
+    profiles: &[Profile],
+    expected: &str,
+) -> Result<(), String> {
+    save_client_into_with(backend, client, profiles, expected, || Ok(()))
+}
+
+pub fn save_client_into_with<T>(
+    backend: Backend<'_>,
+    client: &str,
+    profiles: &[Profile],
+    expected: &str,
+    apply: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    match backend {
+        Backend::Db(db) => save_client_with(db, client, profiles, expected, apply),
+        Backend::File { path, namespace } => {
+            let _guard = FILE_STORE_LOCK
+                .lock()
+                .map_err(|_| "方案存储锁不可用".to_string())?;
+            let encoded: Vec<Value> = profiles.iter().map(encode).collect::<Result<_, _>>()?;
+            let mut root: Map<String, Value> = match files::read(path)? {
+                Some(bytes) => serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("方案存储已损坏，拒绝覆盖: {e}"))?,
+                None => Map::new(),
+            };
+            let mut ns_map: Map<String, Value> = match root.get(namespace) {
+                Some(Value::Object(map)) => map.clone(),
+                None => Map::new(),
+                Some(_) => return Err("方案存储已损坏，拒绝覆盖".into()),
+            };
+            if expected.is_empty() || client_revision(ns_map.get(client)) != expected {
+                return Err("方案列表已被其他窗口修改，请重新检测后再保存".into());
+            }
+            ns_map.insert(client.into(), Value::Array(encoded));
+            root.insert(namespace.into(), Value::Object(ns_map));
+            let bytes = serde_json::to_vec_pretty(&Value::Object(root))
+                .map_err(|e| format!("生成方案失败: {e}"))?;
+            let result = apply()?;
+            files::write_atomic(path, &bytes).map_err(|e| {
+                format!("配置列表保存失败: {e}；如已写入客户端，请重新检测，原文件备份仍保留")
+            })?;
+            Ok(result)
+        }
+    }
+}
+
 pub fn save_client_with<T>(
     db: Option<&Db>,
     client: &str,
@@ -182,4 +274,46 @@ pub fn from_request(value: &Value, old: Option<&Profile>) -> Result<Profile, Str
         profile.auth_mode = "preserve".into();
     }
     Ok(profile)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support;
+
+    #[test]
+    fn file_backend_isolates_servers_encrypts_secrets_and_checks_revision() {
+        test_support::isolated(
+            concat!(module_path!(), "::file_backend_isolates_servers_encrypts_secrets_and_checks_revision"),
+            || {
+                let path = crate::paths::config_dir().join("remote-agent-profiles.json");
+                let b1 = Backend::File { path: &path, namespace: "srv-a" };
+                let b2 = Backend::File { path: &path, namespace: "srv-b" };
+
+                let (initial, rev1) = load_with_revision_from(b1, "workbuddy").unwrap();
+                assert!(initial.is_empty());
+
+                let mut p = Profile::new("p-1", "Remote", "openai_chat", "https://a.example.com/v1");
+                p.api_key = "sk-plain-secret-abc".into();
+                save_client_into(b1, "workbuddy", &[p.clone()], &rev1).unwrap();
+
+                // Raw file must not store plaintext api_key
+                let raw = std::fs::read_to_string(&path).unwrap();
+                assert!(!raw.contains("sk-plain-secret-abc"));
+
+                // Reloading decrypts api_key and updates revision
+                let (loaded, rev2) = load_with_revision_from(b1, "workbuddy").unwrap();
+                assert_eq!(loaded.len(), 1);
+                assert_eq!(loaded[0].api_key, "sk-plain-secret-abc");
+                assert_ne!(rev1, rev2);
+
+                // Stale revision is rejected
+                assert!(save_client_into(b1, "workbuddy", &[p], &rev1).is_err());
+
+                // Different server namespace stays isolated
+                let (other, _) = load_with_revision_from(b2, "workbuddy").unwrap();
+                assert!(other.is_empty());
+            },
+        );
+    }
 }

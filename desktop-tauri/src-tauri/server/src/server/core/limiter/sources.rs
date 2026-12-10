@@ -29,9 +29,7 @@ pub fn parse(usage: &Value) -> SourceFacts {
             .filter(|source| !source.id.is_empty() && source.id.len() <= 512).collect()
     }).unwrap_or_default();
     let (remaining, unlimited) = crate::server::core::usage_records::extract_remaining(usage);
-    let unit = usage.get("unit").and_then(Value::as_str).unwrap_or_else(|| {
-        if usage.get("totalLeft").is_some() { "积分" } else { "" }
-    }).trim().to_string();
+    let unit = crate::server::core::usage_records::extract_unit(usage);
     SourceFacts { sources, remaining, unlimited, unit, query_config: String::new() }
 }
 

@@ -127,12 +127,13 @@ pub(super) fn build(params: &Value, session: &Session, state: &mut State, option
         if lease.closed() || lease.step.is_some() || lease.expected != input.expected {
             return Err(unavailable());
         }
-        let profile = declaration.profile(&session.provider, session.method_index, lease.profile)
+        let profile = declaration.profile(&session.provider, session.method_index, lease.profile.as_str())
             .ok_or_else(|| GatewayError::with_status(403, "当前回调配置没有授权来源许可"))?;
         let official_state = match profile.callback {
-            crate::server::core::plugin_host::wasm::managed_policy::CallbackKind::GoogleCode => {
+            crate::server::core::plugin_host::wasm::managed_policy::CallbackKind::GoogleCode
+            | crate::server::core::plugin_host::wasm::managed_policy::CallbackKind::GenericOAuthCode => {
                 if !browser.manual_callback { return Err(GatewayError::bad_request("此授权步骤要求完整回调地址")); }
-                Some(super::loopback::authorization(&browser.url, &lease.uri, profile.origins)?)
+                Some(super::loopback::authorization(&browser.url, &lease.uri, &profile.origins)?)
             }
             crate::server::core::plugin_host::wasm::managed_policy::CallbackKind::AutoclawCode => {
                 if !browser.manual_callback || lease.authorization_url.as_deref() != Some(browser.url.as_str()) {

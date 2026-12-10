@@ -389,7 +389,7 @@ export function filterAndSortRows(
     if (rail === 'updatable' && !(row.installed && row.updatable)) return false
     if (rail === 'error' && !(row.installed && row.errored)) return false
     if (rail === 'providers' && !matchesProviderFilters(row, filters)) return false
-    if (rail === 'scheduled' || rail === 'local-collectors') return false
+    if (rail === 'scheduled' || rail === 'local-collectors' || rail === 'client-collectors') return false
     return !keyword || row.searchText.includes(keyword)
   })
   return sortRows(filtered, sortBy)

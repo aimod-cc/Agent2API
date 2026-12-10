@@ -22,21 +22,26 @@ pub struct CaptchaQuery {
     provider: Option<String>,
 }
 
+fn is_verification_provider(provider: &str) -> bool {
+    zcode::region::Region::from_provider_id(provider).is_some()
+        || plugin_host::wasm::has_capability(provider, verification::CAPABILITY)
+}
+
 /// 配置与库存的常规查询入口；仅 POST 的短通道避开公开账号/出口投影。
 pub(super) fn account_provider(state: &ServerState, account_id: &str, requested: Option<&str>) -> Result<String, ApiError> {
     if account_id.is_empty() || account_id.len() > 512 || account_id.chars().any(char::is_control) {
         return Err((400, "请明确选择验证码所属账号".into()));
     }
-    let record = state.store().route_account(account_id).ok_or_else(|| (404, "找不到该 ZCode 账号".into()))?;
+    let record = state.store().route_account(account_id).ok_or_else(|| (404, "找不到该账号".into()))?;
     let provider = record["provider"].as_str().unwrap_or("");
-    if zcode::region::Region::from_provider_id(provider).is_none() {
-        return Err((400, "该账号不是 ZCode 账号".into()));
+    if !is_verification_provider(provider) {
+        return Err((400, "该账号所属提供商未声明账号验证码能力".into()));
     }
     if requested.is_some_and(|requested| requested != provider) {
         return Err((400, "验证码提供商与账号真实归属不一致".into()));
     }
     if !plugin_host::serves_provider(provider) || plugin_host::host_for_provider(provider).is_none_or(|host| !host.ready()) {
-        return Err((503, "ZCode 提供商执行体未启用或尚未就绪".into()));
+        return Err((503, "提供商执行体未启用或尚未就绪".into()));
     }
     Ok(provider.to_string())
 }
@@ -59,9 +64,19 @@ pub(super) fn project_config(value: &Value, provider: &str, account_id: &str) ->
     let scene_id = config_text(value, "sceneId", enabled, 256)?;
     let region = config_text(value, "region", enabled, 256)?;
     let skip = value["skipModelRequest"].as_bool().ok_or_else(|| (502, "验证码配置缺少模型验证规则".into()))?;
-    Ok(json!({ "enabled": enabled, "engine": if enabled { "aliyun" } else { "none" },
+    let protocol = match value.get("protocol").and_then(Value::as_str) {
+        None => None,
+        Some("v2") => Some("v2"),
+        Some("v3") => Some("v3"),
+        Some(_) => return Err((502, "验证码协议版本不受支持".into())),
+    };
+    let mut projected = json!({ "enabled": enabled, "engine": if enabled { "aliyun" } else { "none" },
         "provider": provider, "accountId": account_id, "configId": config_id,
-        "prefix": prefix, "sceneId": scene_id, "region": region, "skipModelRequest": skip }))
+        "prefix": prefix, "sceneId": scene_id, "region": region, "skipModelRequest": skip });
+    if let Some(proto) = protocol {
+        projected["protocol"] = json!(proto);
+    }
+    Ok(projected)
 }
 
 fn project_stats(value: Value, provider: &str, account_id: &str) -> Result<Value, ApiError> {
@@ -109,7 +124,7 @@ async fn account_stats(state: &ServerState, account_id: &str, requested: Option<
     let provider = account_provider(state, account_id, requested)?;
     let wasm = plugin_host::wasm::owns(&provider);
     let native = verification::legacy_native(&provider);
-    if !wasm && !native { return Err((400, "当前执行体不支持 ZCode 验证码库存".into())); }
+    if !wasm && !native { return Err((400, "当前执行体不支持账号验证码库存".into())); }
     let adapter = adapter::adapter_by_id(&provider).ok_or_else(|| (503, "验证码执行体不可用".into()))?;
     let result = adapter.admin_action(state.store(), account_id, "captcha.stats", &Value::Null).await
         .map_err(|error| (error.status_code, error.message))?;
@@ -118,8 +133,12 @@ async fn account_stats(state: &ServerState, account_id: &str, requested: Option<
         return Err((409, "验证码执行体已变化，请重新读取当前账号状态".into()));
     }
     let result = if wasm { project_stats(result, &provider, account_id)? } else { result };
-    let start_plan = state.store().route_account(account_id).is_some_and(|record| zcode::plan_of(&record) == zcode::PLAN_START);
-    Ok(decorate(result, Some(&provider), Some(account_id), usize::from(start_plan)))
+    let active_pool_account = if zcode::region::Region::from_provider_id(&provider).is_some() {
+        usize::from(state.store().route_account(account_id).is_some_and(|record| zcode::plan_of(&record) == zcode::PLAN_START))
+    } else {
+        usize::from(state.store().route_account(account_id).is_some_and(|record| record["enabled"] != false))
+    };
+    Ok(decorate(result, Some(&provider), Some(account_id), active_pool_account))
 }
 
 async fn overview(state: &ServerState) -> Value {
@@ -130,9 +149,14 @@ async fn overview(state: &ServerState) -> Value {
     for record in &snapshot.accounts {
         let provider = record["provider"].as_str().unwrap_or("");
         let id = record["id"].as_str().unwrap_or("");
-        if id.is_empty() || record["enabled"] == false || zcode::region::Region::from_provider_id(provider).is_none() { continue; }
+        if id.is_empty() || record["enabled"] == false || !is_verification_provider(provider) { continue; }
         fallback.get_or_insert_with(|| (provider.to_string(), id.to_string()));
-        if zcode::plan_of(record) == zcode::PLAN_START {
+        let is_active = if zcode::region::Region::from_provider_id(provider).is_some() {
+            zcode::plan_of(record) == zcode::PLAN_START
+        } else {
+            true
+        };
+        if is_active {
             count += 1;
             chosen.get_or_insert_with(|| (provider.to_string(), id.to_string()));
         }
@@ -156,7 +180,7 @@ pub async fn get_captcha(State(state): State<ServerState>, Query(query): Query<C
 }
 
 async fn push_bound(state: &ServerState, payload: &Value) -> Result<Value, ApiError> {
-    let provider = payload["provider"].as_str().filter(|provider| zcode::region::Region::from_provider_id(provider).is_some())
+    let provider = payload["provider"].as_str().filter(|provider| is_verification_provider(provider))
         .ok_or_else(|| (400, "验证码提交必须明确提供商".into()))?;
     let account = payload["accountId"].as_str().filter(|id| !id.is_empty())
         .ok_or_else(|| (400, "验证码提交必须明确账号".into()))?;

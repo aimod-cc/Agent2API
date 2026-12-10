@@ -63,6 +63,7 @@
 
 pub(crate) mod panel_events;
 pub mod account_order;
+pub mod account_warmup;
 pub mod advertisements;
 pub mod docs;
 pub mod accounts_list;
@@ -102,8 +103,10 @@ pub mod debug_traffic;
 pub mod degrade;
 pub mod egress;
 pub mod endpoints;
+pub mod fingerprint;
 pub mod growth_scheduler;
 pub mod import_ccswitch;
+pub mod import_zcode_switch;
 pub mod key_scope;
 pub mod key_usage;
 pub mod legacy_api_key;
@@ -143,6 +146,7 @@ pub mod scheduled_tasks;
 // 布局的合法形状由前端 `ui/sidebar-layout.js` 拥有，后端只当不透明文档，
 // 见该模块头
 pub mod sidebar_layout;
+pub mod stream_keepalive;
 // 工具服务（「工具服务」页）：网络搜索 / 视觉分析的上游配置、运行时编排与
 // 本机接入。三种对外协议（Skill / MCP / API）共享同一份上游配置，见该模块头
 pub mod tool_services;

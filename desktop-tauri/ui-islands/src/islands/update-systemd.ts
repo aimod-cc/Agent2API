@@ -17,13 +17,28 @@ let lastInfo: UpdateInfo | null = null
 let loadedVersion = ''
 let listener: Listener | null = null
 
+function normalizeVersion(value: unknown): string {
+  return String(value || '').trim().replace(/^v/i, '')
+}
+
 export function serviceTaskActive(task?: ServiceUpdateTask | null): boolean {
   return !!task && ['downloading', 'verifying', 'installing', 'restarting'].includes(task.phase)
 }
 
+/** 失败任务的目标版本已经运行在当前服务上时，不再继续展示过时的「更新失败」提示。 */
+export function isObsoleteFailedServiceTask(
+  info: UpdateInfo | null | undefined,
+  task: ServiceUpdateTask | null | undefined = serviceUpdateTask(info),
+): boolean {
+  if (!task || task.phase !== 'failed') return false
+  const current = normalizeVersion(info?.currentVersion)
+  const target = normalizeVersion(task.version)
+  return Boolean(current && target && current === target)
+}
+
 export function serviceProgress(info: UpdateInfo): ServiceProgress | null {
   const task = serviceUpdateTask(info)
-  if (!task) return null
+  if (!task || isObsoleteFailedServiceTask(info, task)) return null
   const names = {
     downloading: t('下载中'), verifying: t('校验中'), installing: t('安装中'),
     restarting: t('重启中'), completed: t('更新完成'), failed: t('更新失败'),
@@ -60,11 +75,30 @@ export function watchServiceUpdate(info: UpdateInfo, onProgress: Listener): void
 async function poll(): Promise<void> {
   let disconnectedAt = 0
   while (lastInfo && serviceTaskActive(serviceUpdateTask(lastInfo))) {
+    const expectedVersion = serviceUpdateTask(lastInfo)?.version || ''
     await new Promise<void>(resolve => { window.setTimeout(resolve, 1000) })
     try {
       const info = await shared().workbuddyDesktop?.getUpdateStatus()
+      if (!info) throw new Error('Update status unavailable')
       const task = serviceUpdateTask(info)
-      if (!info || !task) throw new Error('Update status unavailable')
+      if (!task || isObsoleteFailedServiceTask(info, task)) {
+        const current = normalizeVersion(info.currentVersion)
+        const target = normalizeVersion(expectedVersion)
+        if (current && target && current === target) {
+          lastInfo = info
+          listener?.({
+            info,
+            badge: t('更新完成'),
+            text: t('已更新至 {version}，服务已恢复。', { version: expectedVersion }),
+            active: false,
+            failed: false,
+            percent: 0,
+          })
+          if (loadedVersion !== info.currentVersion) window.location.reload()
+          return
+        }
+        throw new Error('Update status unavailable')
+      }
       lastInfo = info
       const progress = serviceProgress(info)
       if (!progress) continue
@@ -81,7 +115,7 @@ async function poll(): Promise<void> {
       }
     } catch {
       if (!disconnectedAt) disconnectedAt = Date.now()
-      if (Date.now() - disconnectedAt > 180_000) {
+      if (Date.now() - disconnectedAt > 240_000) {
         const info = lastInfo
         listener?.({ info, badge: t('等待恢复'), text: t('暂未确认服务恢复，请检查服务器状态后刷新页面；不会自动重复安装。'),
           active: false, failed: true, percent: 0 })

@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 use agent2api_provider_protocol as proto;
 use base64::Engine;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use super::install::{plugins_dir, PackRegistry};
 
@@ -259,6 +260,10 @@ pub struct PackProviderSummary {
 /// 到几 MB，所以宁可不显示图标（回落字母），也不把列表拖慢。
 const ICON_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
+fn shrink_raster_icon(mime: &'static str, bytes: Vec<u8>) -> (&'static str, Vec<u8>) {
+    super::icon_store::shrink_raster_icon(mime, bytes)
+}
+
 /// 从版本目录里读出包图标，转成 data URI。
 ///
 /// ── 找哪个文件 ──────────────────────────────────────────────
@@ -332,6 +337,7 @@ fn pack_icon_with_path(
         "svg" => "image/svg+xml",
         _ => return (Some(path), stamp, None),
     };
+    let (mime, bytes) = shrink_raster_icon(mime, bytes);
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     (Some(path), stamp, Some(format!("data:{mime};base64,{encoded}")))
 }
@@ -494,6 +500,32 @@ pub fn provider_icons() -> serde_json::Value {
         }
     }
     serde_json::Value::Object(icons)
+}
+
+/// 当前归属包的提供商图标及内容版本哈希；供 `/api/session` 与 `/api/accounts?view=index`
+/// 做条件跳过，避免客户端每次刷新都重下全部插件图标。
+pub fn provider_icons_with_rev() -> (serde_json::Value, String) {
+    let icons = provider_icons();
+    let mut hasher = Sha256::new();
+    if let Some(map) = icons.as_object() {
+        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        for key in keys {
+            hasher.update(key.as_bytes());
+            hasher.update([0u8]);
+            if let Some(value) = map.get(key).and_then(serde_json::Value::as_str) {
+                hasher.update(value.as_bytes());
+            }
+            hasher.update([0xffu8]);
+        }
+    }
+    let digest = hasher.finalize();
+    let mut rev = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut rev, "{byte:02x}");
+    }
+    (icons, rev)
 }
 
 // ─── UI 资源托管 ─────────────────────────────────────────────

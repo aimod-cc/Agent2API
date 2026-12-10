@@ -23,6 +23,7 @@ import {
   isKeyPairPemPrompt,
   multilineLoginPrompt,
   NATIVE_TEXT_LIMIT,
+  needsBundlePassword,
   totalAccountCount,
   type CredentialUploadItem,
 } from '../../../ui-shared/plugin-credential-analysis'
@@ -240,6 +241,7 @@ export function AddAccountSheet({
   const [loadingMethods, setLoadingMethods] = useState(false)
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [uploads, setUploads] = useState<CredentialUploadItem[]>([])
+  const [bundlePassword, setBundlePassword] = useState('')
   const [accountName, setAccountName] = useState('')
   const [loginFlow, setLoginFlow] = useState<DynamicLoginStart | null>(null)
   const [smsFlow, setSmsFlow] = useState('')
@@ -284,6 +286,7 @@ export function AddAccountSheet({
         setMethodIdx(0)
         setInputs({})
         setUploads([])
+        setBundlePassword('')
       })
       .catch(() => {
         setMethods([])
@@ -360,6 +363,7 @@ export function AddAccountSheet({
   })()
   const primaryText = primaryCredential ? (inputs[primaryCredential.field] || '') : ''
   const pastedExport = !uploads.length && primaryCredential ? inspectSoftwareExport(primaryText) : undefined
+  const requiresBundlePassword = Boolean(primaryCredential && needsBundlePassword(uploads, primaryText))
   const isMultiImport = uploads.length > 1 || uploads.some(item => item.exportKind === 'multi') || pastedExport?.kind === 'multi'
   const plannedAccountCount = primaryCredential ? totalAccountCount(uploads, primaryText) : 0
 
@@ -430,10 +434,24 @@ export function AddAccountSheet({
         return {}
       }
 
+      const trimmedPassword = bundlePassword.trim()
+      if (requiresBundlePassword && !trimmedPassword) {
+        store.toast(t('请输入 zcode-switch 导出包口令'), 'danger')
+        return
+      }
+
       const batchItems: CredentialUploadItem[] = uploads.length > 0
         ? uploads
         : (pastedExport?.kind === 'multi' && primaryCredential
-            ? [{ id: 'paste', name: '', size: primaryText.length, text: primaryText, exportKind: 'multi', accountCount: pastedExport.accountCount }]
+            ? [{
+                id: 'paste',
+                name: '',
+                size: primaryText.length,
+                text: primaryText,
+                exportKind: 'multi',
+                accountCount: pastedExport.accountCount,
+                ...(pastedExport.sealedKind ? { sealedKind: pastedExport.sealedKind } : {}),
+              }]
             : [])
 
       if (batchItems.length > 1 || batchItems.some(item => item.exportKind === 'multi')) {
@@ -451,6 +469,7 @@ export function AddAccountSheet({
               provider: selectedProvider,
               methodIndex,
               inputs: itemInputs,
+              ...(trimmedPassword ? { bundlePassword: trimmedPassword } : {}),
               ...buildFileFields(item, itemInputs),
             })
             if (res?.batch) {
@@ -495,6 +514,7 @@ export function AddAccountSheet({
         methodIndex,
         name: accountName.trim() || undefined,
         inputs: payloadInputs,
+        ...(trimmedPassword ? { bundlePassword: trimmedPassword } : {}),
         ...buildFileFields(singleItem, payloadInputs),
       })
       store.toast(t('账号添加成功'), 'success')
@@ -572,6 +592,7 @@ export function AddAccountSheet({
                   cancelActiveFlow()
                   setMethodIdx(idx)
                   setUploads([])
+                  setBundlePassword('')
                   setStatusMsg('')
                 }}
               >
@@ -725,6 +746,22 @@ export function AddAccountSheet({
                   )
                 })}
 
+                {requiresBundlePassword ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--fc-text-secondary)' }}>
+                      {t('导出包口令')}
+                    </span>
+                    <input
+                      type='password'
+                      className='fc-input'
+                      disabled={busy || Boolean(methodUnavailableReason)}
+                      value={bundlePassword}
+                      onChange={e => setBundlePassword(e.currentTarget.value)}
+                      placeholder={t('请输入 zcode-switch 导出 .zsb 时设置的口令')}
+                    />
+                  </div>
+                ) : null}
+
                 {isOAuthMethod ? (
                   <>
                     <div
@@ -772,9 +809,11 @@ export function AddAccountSheet({
                     <span>
                       {busy
                         ? t('提交中…')
-                        : plannedAccountCount > 1
-                          ? t('批量导入 {count} 个账号', { count: plannedAccountCount })
-                          : t('保存并添加账号')}
+                        : requiresBundlePassword
+                          ? t('解密并导入')
+                          : plannedAccountCount > 1
+                            ? t('批量导入 {count} 个账号', { count: plannedAccountCount })
+                            : t('保存并添加账号')}
                     </span>
                   </button>
                 )}

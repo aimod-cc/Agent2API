@@ -90,3 +90,50 @@ export function updateTaskPluginNotifyPermission(
     body: { notifyAllowed },
   })
 }
+
+export function updateTaskPluginCaptchaPermission(
+  pluginId: string,
+  captchaAllowed: boolean,
+): Promise<unknown> {
+  return apiCall(`/api/task-plugins/${encodeURIComponent(pluginId)}`, {
+    method: 'PATCH',
+    body: { captchaAllowed },
+  })
+}
+
+export type MobileTaskCaptchaTask = {
+  requestId: string
+  pluginId: string
+  pluginName: string
+  jobId: string
+  jobName: string
+  title: string
+  engine: 'aliyun' | 'geetest' | 'alicom4'
+  config: Record<string, unknown>
+  expiresAt: number
+  remainingMs: number
+}
+
+export function pollTaskCaptcha(
+  clientId: string,
+  ready: boolean,
+): Promise<{ active?: boolean; task?: MobileTaskCaptchaTask | null }> {
+  return apiCall('/api/task-plugins/captcha/poll', {
+    method: 'POST',
+    body: { clientId, ready },
+    quiet: true,
+  })
+}
+
+export function completeTaskCaptcha(payload: {
+  clientId: string
+  requestId: string
+  status: 'verified' | 'cancelled' | 'timeout' | 'failed'
+  result?: Record<string, unknown>
+}): Promise<{ accepted?: boolean }> {
+  return apiCall('/api/task-plugins/captcha/complete', {
+    method: 'POST',
+    body: payload,
+    quiet: true,
+  })
+}

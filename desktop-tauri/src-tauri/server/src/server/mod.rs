@@ -149,6 +149,7 @@ pub mod logging;
 pub mod logs_store;
 mod listener;
 mod shutdown;
+pub use core::runtime_capacity::{active_work_counts, ActiveWorkCounts};
 pub use shutdown::ServerHandle;
 mod panel_captcha;
 pub mod request_stats;
@@ -241,6 +242,9 @@ pub struct ServerState {
     /// 数据库问题不该让整个应用闪退；网关降级启动至少能给出可读错误。
     db: Option<Db>,
     pub(crate) panel_events_stop: tokio_util::sync::CancellationToken,
+    /// 桌面端停机第二阶段（主动收口）截断信号：仅在短优雅等待期过后触发，
+    /// 通知在途流式对话、WebSocket 回合与大文件下载主动收尾，避免拖死退出或更新。
+    pub(crate) drain_cutoff: tokio_util::sync::CancellationToken,
     advertisements: core::advertisements::AdvertisementCache,
     docs: core::docs::DocsCache,
     /// 启动时发现「还有旧 JSON/JSONL 文件没搬进库」。
@@ -547,6 +551,7 @@ impl ServerState {
                 request_days: settings.request_days,
                 request_count: settings.request_count,
                 daily_days: settings.daily_days,
+                request_log_enabled: settings.request_log_enabled,
             }
         }));
         // 启动即收尾上次运行遗留的进行中行（详情见方法注释）：不等到第一条
@@ -608,6 +613,7 @@ impl ServerState {
             advertisements: core::advertisements::AdvertisementCache::new(db.clone()),
             docs: core::docs::DocsCache::new(db.clone()),
             panel_events_stop: tokio_util::sync::CancellationToken::new(),
+            drain_cutoff: tokio_util::sync::CancellationToken::new(),
             db,
             upgrade_pending: Arc::new(AtomicBool::new(upgrade_pending)),
             startup_maintenance: Arc::new(AtomicBool::new(false)),
@@ -781,6 +787,7 @@ impl ServerState {
         // 服务器停机时进程会结束，任务随之消失。用 crate::spawn_task
         // （与 auto_checkin 同一理由）保证从非 tokio 上下文调用也能进入全局运行时。
         core::scheduled_tasks::spawn(state.store.clone(), state.update.clone());
+        core::account_warmup::spawn(state.store.clone(), state.upstream.clone());
         core::task_plugins::spawn_scheduler();
         core::upstream_versions::spawn();
         state.advertisements.warm_up();

@@ -31,7 +31,7 @@ use chrono::{DateTime, FixedOffset};
 
 use crate::server::core::auto_checkin::{normalize_time, today_at};
 use crate::server::core::beijing;
-use crate::server::core::checkin_schedules::Schedule;
+use crate::server::core::checkin_schedules::{target, Schedule};
 
 /// 补签不早于的缺省时刻；实际补签仍从各家区间结束后计算。
 pub const DEFAULT_RETRY_TIME: &str = "00:10";
@@ -81,7 +81,11 @@ pub fn provider_time(provider: &str) -> Option<&'static str> {
 }
 
 /// 一家在某个条目里的**生效时刻**：条目覆盖 > 内置专属 > 条目自己的 time。
+/// 限时活动不套用每日签到的平台专属窗口，默认跟随条目时刻。
 pub fn declared_time(provider: &str) -> Option<String> {
+    if target::is_campaign(provider) {
+        return None;
+    }
     crate::server::core::plugin_host::wasm::tasks::checkin_time(provider)
         .or_else(|| (!crate::server::core::plugin_host::wasm::has_capability(provider, "tasks.v1"))
             .then(|| provider_time(provider).map(str::to_string)).flatten())
@@ -164,7 +168,7 @@ pub fn retry_due_providers(
     schedule
         .providers
         .iter()
-        .filter(|provider| crate::server::core::plugin_host::serves_provider(provider))
+        .filter(|provider| crate::server::core::plugin_host::serves_provider(target::provider_id(provider)))
         .filter(|provider| !fired_on(&schedule.last_retried_providers, provider, today))
         .filter(|provider| main_fired(schedule, provider, today))
         .filter(|provider| {
@@ -214,7 +218,7 @@ pub fn next_run_at(
         schedule.account_plan.next_at().map(|at| at.max(now.timestamp_millis()))
     } else { None };
     for provider in &schedule.providers {
-        if !crate::server::core::plugin_host::serves_provider(provider) { continue; }
+        if !crate::server::core::plugin_host::serves_provider(target::provider_id(provider)) { continue; }
         let fired = main_fired(schedule, provider, today);
         if !fired && schedule.account_plan.date == today { continue; }
         let Some(at) = next_occurrence(&effective_time(schedule, provider), fired, now) else {
@@ -242,7 +246,7 @@ pub fn retry_next_at(
     // 逐家算补签点，取最近的那个「今天还没补过」的；都已补过就顺延到明天
     let mut earliest: Option<i64> = None;
     for provider in &schedule.providers {
-        if !crate::server::core::plugin_host::serves_provider(provider) { continue; }
+        if !crate::server::core::plugin_host::serves_provider(target::provider_id(provider)) { continue; }
         let Some(time) = provider_retry_time(schedule, provider) else {
             continue;
         };
@@ -328,7 +332,7 @@ pub fn normalize_overrides(value: Option<&serde_json::Value>) -> BTreeMap<String
     if value.and_then(serde_json::Value::as_object).is_none() {
         return BTreeMap::new();
     }
-    let known = crate::server::core::auto_checkin::checkin_providers();
+    let known = crate::server::core::auto_checkin::known_schedule_targets();
     normalize_overrides_with(value, &known)
 }
 

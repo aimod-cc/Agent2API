@@ -1,6 +1,8 @@
 ﻿import { apiCall } from './client'
+import { watchClaimVerification } from './claim-verification'
 import { locale } from './i18n'
 import type { UsageQueryRow } from '../../../ui-shared/usage-query-state'
+import type { UsageQuerySettings } from '../../../ui-shared/usage-query-settings'
 
 /* ─── 会话与账号 ─────────────────────────────────────────── */
 
@@ -51,6 +53,8 @@ export type Account = {
   rateLimits?: Record<string, RateLimitInfo>
   routingCooldowns?: Record<string, RateLimitInfo>
   providerCooldown?: RateLimitInfo
+  breakerUntil?: number
+  breakerFailures?: number
   upstreamCooldownUntil?: number | null
   upstreamBlockedReason?: string
   claimPlans?: Record<string, unknown>
@@ -61,6 +65,10 @@ export type Account = {
     host?: string
     port?: number | null
   } | null
+  maxConcurrent?: number
+  maxRpm?: number
+  rpmWaitSeconds?: number
+  usageQuery?: Partial<UsageQuerySettings>
   [key: string]: unknown
 }
 
@@ -91,6 +99,8 @@ export type SessionPayload = {
     providers?: ProviderSummary[]
   }
   providerIcons?: Record<string, string>
+  claimVerificationProviders?: string[]
+  accountVerificationProviders?: string[]
   lastRequestModel?: string | null
   routedAccountId?: string | null
   defaultModel?: string | null
@@ -121,7 +131,16 @@ export function setAccountEnabled(id: string, enabled: boolean): Promise<unknown
 
 export function updateAccountPatch(
   id: string,
-  patch: { name?: string; enabled?: boolean; priority?: number; proxy?: unknown },
+  patch: {
+    name?: string
+    enabled?: boolean
+    priority?: number
+    proxy?: unknown
+    maxConcurrent?: number
+    maxRpm?: number
+    rpmWaitSeconds?: number
+    usageQuery?: UsageQuerySettings
+  },
 ): Promise<unknown> {
   return apiCall(`/api/accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch })
 }
@@ -193,7 +212,7 @@ export function fetchAccountUsage(id: string): Promise<{ results?: UsageRow[] }>
 
 /* ─── 动态添加账号 ───────────────────────────────────────── */
 
-import type { Alicom4Config, GeetestConfig } from '../../../ui-shared/plugin-captcha-frames'
+import type { Alicom4Config, AliyunLoginConfig, GeetestConfig, LoginQr } from '../../../ui-shared/plugin-captcha-frames'
 
 export type DynamicLoginPromptOption = {
   value: string
@@ -218,6 +237,7 @@ export type DynamicLoginField = {
 export type SmsChallenge =
   | ({ type: 'geetest' } & GeetestConfig)
   | ({ type: 'alicom4' } & Alicom4Config)
+  | ({ type: 'aliyun' } & AliyunLoginConfig)
   | { type: 'external'; url: string }
 
 export type SmsConfig = {
@@ -230,7 +250,9 @@ export type SmsConfig = {
   codeMaxLength: number
   resendAfterSeconds: number
   expiresAfterSeconds: number
-  challenge?: { type: 'alicom4'; captchaId: string }
+  challenge?:
+    | { type: 'alicom4'; captchaId: string }
+    | ({ type: 'aliyun' } & AliyunLoginConfig)
 }
 
 export type DynamicLoginMethod = {
@@ -268,6 +290,7 @@ export type DynamicLoginStart = {
   flow?: string
   provider?: string
   methodIndex?: number
+  managedLogin?: boolean
   url?: string
   authUrl?: string
   instructions?: string
@@ -308,11 +331,39 @@ export type GenericInteractionStep = {
     optional: boolean
     options: Array<{ value: string; label: string }>
   }>
-  captcha?: GeetestConfig | Alicom4Config | null
-  qr?: { url: string; expiresAt: number } | null
+  captcha?: GeetestConfig | Alicom4Config | AliyunLoginConfig | null
+  qr?: LoginQr | null
 }
 
-export type LoginInteractionStep = SmsInteractionStep | GenericInteractionStep
+export type ManagedInteractionStep = {
+  id: string
+  type: 'managed'
+  provider: string
+  flow: string
+  methodIndex: number
+  status: 'preparing' | 'ready' | 'processing'
+  title: string
+  message: string
+  fields: []
+  expiresAt: number
+  remainingMs: number
+  captcha: null | {
+    engine: 'aliyun'
+    protocol: 'v2'
+    configId: string
+    prefix: string
+    sceneId: string
+    region: string
+  }
+  browser: null | {
+    url: string
+    browserMode: 'external' | 'embedded'
+    manualCallback: boolean
+    callbackInput: 'url'
+  }
+}
+
+export type LoginInteractionStep = SmsInteractionStep | GenericInteractionStep | ManagedInteractionStep
 
 export type DynamicLoginWait = {
   pending?: boolean
@@ -405,6 +456,7 @@ export function createAccountDirect(input: {
   authFileContent?: string
   authFileB64?: string
   authFileName?: string
+  bundlePassword?: string
 }): Promise<{
   account?: { id?: string; provider?: string }
   warning?: string
@@ -476,8 +528,13 @@ export function fetchCheckinCenter(signal?: AbortSignal): Promise<CheckinCenterP
   return apiCall('/api/checkin-center', { signal })
 }
 
-export function runCheckin(id?: string): Promise<CheckinRunResult> {
-  return apiCall('/api/accounts/checkin', { method: 'POST', body: id ? { id } : {} })
+export async function runCheckin(id?: string): Promise<CheckinRunResult> {
+  const stop = watchClaimVerification(id)
+  try {
+    return await apiCall('/api/accounts/checkin', { method: 'POST', body: id ? { id } : {} })
+  } finally {
+    stop()
+  }
 }
 
 export function setAutoCheckin(enabled: boolean): Promise<unknown> {
@@ -542,8 +599,10 @@ export type ManageModel = {
   aliases?: string[]
   supports_image_generation?: boolean
   supports_image_editing?: boolean
+  effectiveProtocol?: string
   supports_embeddings?: boolean
   supports_rerank?: boolean
+  supports_decisions?: boolean
   toolCallingMode?: string | null
   reasoningLevels?: string[] | null
   pricing?: import('./pricing').ModelPricingInfo | null
@@ -598,20 +657,34 @@ export function removeModelMapping(payload: {
   return apiCall<ManageView>('/api/models/mappings/remove', { method: 'POST', body: payload })
 }
 
+export type ModelTestImage = {
+  id: string
+  url?: string
+  mime?: string
+  width?: number
+  height?: number
+  revised_prompt?: string
+}
+
 export type ModelTestResponse = {
   ok?: boolean
   success?: boolean
   status?: number
   durationMs?: number
+  duration_ms?: number
   firstByteMs?: number
   firstResponseMs?: number
   accountId?: string
+  account_id?: string
   accountName?: string
+  account_name?: string
   provider?: string
   model?: string
+  protocol?: string
   reply?: string
   content?: string
   reasoning?: string
+  images?: ModelTestImage[]
   error?: string
   usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number }
 }
@@ -622,7 +695,19 @@ export function testModelOnline(
     model: string
     account_id?: string
     prompt?: string
-    protocol?: 'chat_completions' | 'responses' | 'anthropic' | 'gemini' | 'embeddings' | 'rerank'
+    size?: string
+    images?: string[]
+    protocol?:
+      | 'chat_completions'
+      | 'responses'
+      | 'anthropic'
+      | 'gemini'
+      | 'images_generations'
+      | 'images_edits'
+      | 'embeddings'
+      | 'rerank'
+      | 'decisions'
+      | 'systemone'
   },
   signal?: AbortSignal,
 ): Promise<ModelTestResponse> {
@@ -706,6 +791,21 @@ export type KeyUsageSnapshot = {
   exceededReason?: string | null
 }
 
+export type KeyAccountOption = {
+  id: string
+  name?: string
+  provider: string
+  providerLabel?: string
+  enabled?: boolean
+}
+
+export type KeyRoutingGroupOption = {
+  id: string
+  name: string
+  model: string
+  memberCount?: number
+}
+
 export type GatewayKey = {
   id?: string
   name?: string
@@ -714,6 +814,8 @@ export type GatewayKey = {
   enabled?: boolean
   createdAt?: number
   allowedProviders?: string[]
+  allowedAccounts?: string[]
+  allowedRoutingGroups?: string[]
   allowedModels?: string[]
   maxConcurrent?: number | null
   inFlight?: number
@@ -725,6 +827,8 @@ export type KeysPayload = {
   keys?: GatewayKey[]
   authRequired?: boolean
   providers?: ProviderSummary[]
+  accounts?: KeyAccountOption[]
+  routingGroups?: KeyRoutingGroupOption[]
   modelsByProvider?: Record<string, string[]>
 }
 
@@ -736,6 +840,8 @@ export function createKey(payload: {
   name: string
   key?: string
   allowedProviders: string[]
+  allowedAccounts?: string[]
+  allowedRoutingGroups?: string[]
   allowedModels: string[]
   maxConcurrent?: number | null
   usageLimit?: KeyUsageLimit | null
@@ -749,6 +855,8 @@ export function updateKey(
     name?: string
     enabled?: boolean
     allowedProviders?: string[]
+    allowedAccounts?: string[]
+    allowedRoutingGroups?: string[]
     allowedModels?: string[]
     maxConcurrent?: number | null
     usageLimit?: KeyUsageLimit | null
@@ -802,10 +910,27 @@ export type CustomProviderSummary = {
   id?: string
   name?: string
   label?: string
+  protocol?: string
+  baseUrl?: string
+  headers?: Record<string, string>
+  extraBody?: Record<string, unknown>
+  extraBodyMode?: 'default' | 'override' | string
 }
 
 export function fetchCustomProviders(signal?: AbortSignal): Promise<{ providers?: CustomProviderSummary[] }> {
   return apiCall<{ providers?: CustomProviderSummary[] }>('/api/custom-providers', { signal })
+}
+
+export function updateCustomProvider(patch: {
+  id: string
+  headers?: Record<string, string>
+  extraBody?: Record<string, unknown>
+  extraBodyMode?: 'default' | 'override'
+}): Promise<{ provider?: CustomProviderSummary }> {
+  return apiCall<{ provider?: CustomProviderSummary }>('/api/custom-providers/update', {
+    method: 'POST',
+    body: patch,
+  })
 }
 
 export type AccountStatusFilter = 'all' | 'enabled' | 'disabled' | 'limited' | 'relogin' | 'expired'

@@ -1,5 +1,5 @@
 import type { HiddenAccountProvider, PackSummary, PluginsPayload, ScriptIdentityRecord, ScriptPackage, ScriptRecommendation, StorePlugin } from './plugins'
-import { cachedPluginIconPath } from './provider-icons'
+import { cachedPluginIconPath, resolvePluginIconSrc } from './provider-icons'
 import { isRecommendationInstalled, recommendationKey, reinstallRequest, scriptPluginName, scriptRecommendations, scriptSourceLabel, scriptUpdate } from './plugins-script-display'
 import { scriptUnavailableReason } from './plugins-script-catalog'
 import type { PluginTranslate } from './plugins-store'
@@ -77,7 +77,7 @@ export function pluginBatchItems(payload: PluginsPayload | null, t: PluginTransl
         : pack.source?.kind === 'github_repo' ? t('GitHub 仓库')
           : pack.source?.kind === 'local' ? t('本地导入') : t('Agent2API 官方')
     rows.push({ key: packSelectionKey(pack.id), kind: 'pack', id: pack.id, name: store?.name || pack.name || pack.id,
-      icon: pack.icon || store?.icon, version: pack.version, latest: update?.latest, sourceLabel: packSource,
+      icon: resolvePluginIconSrc(pack.icon || store?.icon, resolveIcon), version: pack.version, latest: update?.latest, sourceLabel: packSource,
       providers, installed: true, enabled: pack.enabled, installable: false, enableable: supported && pack.entryPresent && !pack.unavailableReason && !pack.updateRequired,
       updatable: officialUpdate && update?.available === true && !update.error && !update.repairing && supported,
       active: activeOpIds.has(pack.id), size: update?.asset?.size, accounts: accountCount(providers), pack, store })
@@ -90,7 +90,7 @@ export function pluginBatchItems(payload: PluginsPayload | null, t: PluginTransl
     const installable = Boolean(store.version && asset && !store.error)
     const storeSource = store.sourceKind === 'community_wasm' ? t('Agent2API 社区')
       : store.sourceKind === 'custom_source' ? (store.sourceName || t('自定义源')) : t('Agent2API 官方')
-    rows.push({ key: packSelectionKey(store.id), kind: 'pack', id: store.id, name: store.name || store.id, icon: store.icon,
+    rows.push({ key: packSelectionKey(store.id), kind: 'pack', id: store.id, name: store.name || store.id, icon: resolvePluginIconSrc(store.icon, resolveIcon),
       version: store.version, sourceLabel: storeSource, providers, installed: false, enabled: false,
       installable, enableable: false, updatable: false, active: activeOpIds.has(store.id), size: asset?.size,
       reason: installable ? undefined : store.reason || t('当前通道暂无可安装的版本'), accounts: accountCount(providers), store })

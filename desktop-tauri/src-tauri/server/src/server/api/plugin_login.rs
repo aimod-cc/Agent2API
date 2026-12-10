@@ -63,9 +63,7 @@ pub async fn submit(State(state): State<ServerState>, headers: HeaderMap, body: 
             return management_error(error.status_code, error.message);
         }
         let result = crate::spawn_task(async move {
-            let _operation = task.operation.try_lock().map_err(|_|
-                crate::server::errors::GatewayError::with_status(409, "当前登录步骤正在处理，请等待完成，不要重复提交"))?;
-            crate::server::core::login::managed::submit(&task, value).await
+            crate::server::core::login::managed::submit_with_lock(&task, value).await
         }).await;
         return match result {
             Ok(Ok(value)) => ok_json(value),

@@ -1,15 +1,93 @@
-export const ALICOM4_CODAR_CAPTCHA_ID = 'bb7f810ecc9f6d21dcf72bcae120c8c5'
+import { qrTextToDataUrl } from './qr-svg'
+
+export type LoginQr = {
+  url?: string
+  text?: string
+  imageDataUrl?: string
+  expiresAt: number
+}
 
 export type Alicom4Config = { engine?: 'alicom4'; type?: 'alicom4'; captchaId: string }
 export type GeetestConfig = { gt: string; challenge: string; success: boolean; new_captcha: boolean }
+export type AliyunLoginConfig = {
+  engine?: 'aliyun'
+  type?: 'aliyun'
+  protocol?: 'v2' | 'v3'
+  prefix: string
+  sceneId: string
+  region: string
+}
 
-export function isAlicom4Config(config: Alicom4Config | GeetestConfig): config is Alicom4Config {
+export function isAlicom4Config(config: Alicom4Config | GeetestConfig | AliyunLoginConfig): config is Alicom4Config {
   return 'captchaId' in config
 }
 
+export function isAliyunConfig(config: Alicom4Config | GeetestConfig | AliyunLoginConfig): config is AliyunLoginConfig {
+  return 'prefix' in config && 'sceneId' in config && 'region' in config
+}
+
+const ALICOM4_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+
 export function isValidAlicom4Config(config: Alicom4Config): boolean {
   const kind = config.engine === 'alicom4' || config.type === 'alicom4'
-  return kind && config.captchaId === ALICOM4_CODAR_CAPTCHA_ID
+  return kind && typeof config.captchaId === 'string' && ALICOM4_ID_RE.test(config.captchaId)
+}
+
+function validAliyunField(value: unknown, maxLen: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLen && !/[\u0000-\u0020\u007f]/.test(value)
+}
+
+export function isValidAliyunConfig(config: AliyunLoginConfig): boolean {
+  const kind = config.engine === 'aliyun' || config.type === 'aliyun'
+  const protocolOk = config.protocol === undefined || config.protocol === 'v2' || config.protocol === 'v3'
+  return kind && protocolOk
+    && validAliyunField(config.prefix, 256)
+    && validAliyunField(config.sceneId, 256)
+    && validAliyunField(config.region, 32)
+}
+
+export type AliyunCaptchaRuntime = {
+  requestToken(
+    config: { prefix: string; sceneId: string; region: string; protocol?: 'v2' | 'v3' },
+    signal?: AbortSignal,
+    options?: { protocol?: 'v2' | 'v3'; onPhase?: (phase: string) => void },
+  ): Promise<{ param: string }>
+  cancel(): boolean
+  isBusy(): boolean
+}
+
+let aliyunLoading: Promise<AliyunCaptchaRuntime> | null = null
+
+export function loadAliyunCaptchaApi(): Promise<AliyunCaptchaRuntime> {
+  const existing = (window as Window & { wbAliyunCaptcha?: AliyunCaptchaRuntime }).wbAliyunCaptcha
+  if (typeof existing?.requestToken === 'function' && typeof existing.isBusy === 'function') {
+    return Promise.resolve(existing)
+  }
+  if (aliyunLoading) return aliyunLoading
+  aliyunLoading = new Promise<AliyunCaptchaRuntime>((resolve, reject) => {
+    const script = document.createElement('script')
+    const finish = (error?: Error) => {
+      window.clearTimeout(timer)
+      script.onload = null
+      script.onerror = null
+      const loaded = (window as Window & { wbAliyunCaptcha?: AliyunCaptchaRuntime }).wbAliyunCaptcha
+      if (error || typeof loaded?.requestToken !== 'function' || typeof loaded.isBusy !== 'function') {
+        script.remove()
+        reject(error || new Error('captcha_unavailable'))
+      } else {
+        resolve(loaded)
+      }
+    }
+    const timer = window.setTimeout(() => finish(new Error('captcha_load_timeout')), 15000)
+    script.src = new URL('aliyun-captcha.js', document.baseURI).href
+    script.onload = () => finish()
+    script.onerror = () => finish(new Error('captcha_load_failed'))
+    document.head.appendChild(script)
+  }).catch(error => {
+    aliyunLoading = null
+    throw error
+  })
+  return aliyunLoading
 }
 
 export function parseAlicom4Result(value: unknown): Record<string, string> | null {
@@ -98,13 +176,26 @@ export function safeHttpsUrl(value: string): string {
 export function safeLoginQrUrl(value: string): string {
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' && !url.username && !url.password && !url.hash
-      && ['mp.weixin.qq.com', 'api.kuaipaper.com', 'api.claw.speedai.com'].includes(url.hostname)
-      ? url.href
-      : ''
+    return url.protocol === 'https:' && !url.username && !url.password && !url.hash ? url.href : ''
   } catch {
     return ''
   }
+}
+
+const QR_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/
+
+export function resolveLoginQrSrc(qr: LoginQr | null | undefined): string {
+  if (!qr || typeof qr !== 'object') return ''
+  if (typeof qr.text === 'string' && qr.text.length > 0 && qr.text.length <= 450) {
+    return qrTextToDataUrl(qr.text)
+  }
+  if (typeof qr.imageDataUrl === 'string' && qr.imageDataUrl.length <= 200_000 && QR_DATA_URL_RE.test(qr.imageDataUrl)) {
+    return qr.imageDataUrl
+  }
+  if (typeof qr.url === 'string' && qr.url.length > 0) {
+    return safeLoginQrUrl(qr.url)
+  }
+  return ''
 }
 
 export function formatSmsNotice(message: string, t: (key: string) => string): string {

@@ -211,6 +211,17 @@
   overscroll-behavior: contain;
 }
 
+/* 新版单层通透更新日志滚动框（update-card-view.tsx 共用） */
+.update-notes-scroll {
+  max-height: 46vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.update-notes-scroll .md-body > :first-child {
+  margin-top: 0;
+}
+
 /* 卡头里的「在 GitHub 查看完整说明」。
    放在卡头而不是正文末尾：正文是限高滚动的（.rel-note-body 46vh），日志一长，
    页脚那个入口就得滚到底才看得见。卡头不参与滚动，永远在第一屏。
@@ -495,4 +506,325 @@ button.qq-card:focus-visible { box-shadow: var(--ring); }
   border-right: 1.5px solid var(--ok);
   border-bottom: 1.5px solid var(--ok);
   transform: rotate(45deg);
+}
+
+/* ─── 下载手机端弹窗：双列 3D 翻转卡片 + 取景框二维码动效 ─── */
+.mobile-dl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 600px) {
+  .mobile-dl-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.mobile-flip-scene {
+  perspective: 1100px;
+  min-height: 296px;
+}
+
+.mobile-flip-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 296px;
+  transform-style: preserve-3d;
+  transition: transform 620ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mobile-flip-scene[data-flipped='true'] .mobile-flip-inner {
+  transform: rotateY(180deg);
+}
+
+.mobile-flip-face {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-inset);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.mobile-flip-face:hover {
+  border-color: var(--border-strong);
+}
+
+.mobile-flip-back {
+  transform: rotateY(180deg);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--surface-inset);
+  pointer-events: none;
+}
+
+.mobile-flip-scene[data-flipped='true'] .mobile-flip-front {
+  pointer-events: none;
+}
+
+.mobile-flip-scene[data-flipped='true'] .mobile-flip-back {
+  pointer-events: auto;
+}
+
+.mobile-flip-scene[data-flipped='true'] .mobile-flip-back[data-platform='android'] {
+  border-color: color-mix(in srgb, #27B866 42%, var(--border));
+  box-shadow: 0 10px 28px -18px rgba(39, 184, 102, 0.45);
+}
+
+.mobile-flip-scene[data-flipped='true'] .mobile-flip-back[data-platform='ios'] {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  box-shadow: 0 10px 28px -18px rgba(0, 122, 255, 0.38);
+}
+
+.mobile-dl-brand {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+}
+
+.mobile-dl-brand[data-platform='android'] {
+  background: #27B866;
+  color: #fff;
+}
+
+.mobile-dl-brand[data-platform='ios'] {
+  background: #1D1D1F;
+  color: #fff;
+}
+
+:root[data-theme='dark'] .mobile-dl-brand[data-platform='ios'] {
+  background: #2C2C2E;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.qr-stage {
+  --qr-accent: var(--primary);
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: 10px;
+}
+
+.qr-stage[data-platform='android'] {
+  --qr-accent: #27B866;
+}
+
+.qr-stage[data-platform='ios'] {
+  --qr-accent: var(--primary);
+}
+
+.qr-corner {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: var(--qr-accent);
+  border-style: solid;
+  border-width: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1) 180ms, opacity 280ms ease 140ms;
+}
+
+.qr-corner.tl {
+  top: 2px;
+  left: 2px;
+  border-top-width: 2.2px;
+  border-left-width: 2.2px;
+  border-top-left-radius: 5px;
+  transform: translate(-6px, -6px);
+}
+
+.qr-corner.tr {
+  top: 2px;
+  right: 2px;
+  border-top-width: 2.2px;
+  border-right-width: 2.2px;
+  border-top-right-radius: 5px;
+  transform: translate(6px, -6px);
+}
+
+.qr-corner.bl {
+  bottom: 2px;
+  left: 2px;
+  border-bottom-width: 2.2px;
+  border-left-width: 2.2px;
+  border-bottom-left-radius: 5px;
+  transform: translate(-6px, 6px);
+}
+
+.qr-corner.br {
+  bottom: 2px;
+  right: 2px;
+  border-bottom-width: 2.2px;
+  border-right-width: 2.2px;
+  border-bottom-right-radius: 5px;
+  transform: translate(6px, 6px);
+}
+
+.qr-stage[data-active='true'] .qr-corner {
+  opacity: 1;
+  transform: translate(0, 0);
+}
+
+/* 二维码必须保留纯白底与完整静区，深色主题下不反色，保证手机秒扫。 */
+.qr-frame {
+  position: relative;
+  width: 158px;
+  height: 158px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+
+.qr-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  shape-rendering: crispEdges;
+}
+
+@keyframes qr-ring-reveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.qr-ring {
+  transform-box: view-box;
+  transform-origin: center;
+}
+
+.qr-stage[data-active='true'] .qr-ring {
+  animation: qr-ring-reveal 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.qr-stage[data-active='true'] .qr-ring-0 { animation-delay: 140ms; }
+.qr-stage[data-active='true'] .qr-ring-1 { animation-delay: 185ms; }
+.qr-stage[data-active='true'] .qr-ring-2 { animation-delay: 230ms; }
+.qr-stage[data-active='true'] .qr-ring-3 { animation-delay: 275ms; }
+.qr-stage[data-active='true'] .qr-ring-4 { animation-delay: 320ms; }
+
+@keyframes qr-badge-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.55);
+  }
+  70% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+.qr-center-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: #fff;
+  padding: 3px;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.18);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.qr-stage[data-active='true'] .qr-center-badge {
+  animation: qr-badge-pop 420ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both;
+}
+
+.qr-center-badge-inner {
+  width: 100%;
+  height: 100%;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+}
+
+.qr-center-badge-inner[data-platform='android'] {
+  background: #27B866;
+}
+
+.qr-center-badge-inner[data-platform='ios'] {
+  background: #1D1D1F;
+}
+
+@keyframes qr-laser-sweep {
+  0% {
+    transform: translateY(-18px);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  88% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateY(156px);
+    opacity: 0;
+  }
+}
+
+.qr-laser {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 0;
+  height: 18px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    color-mix(in srgb, var(--qr-accent) 18%, transparent) 68%,
+    color-mix(in srgb, var(--qr-accent) 88%, transparent) 94%,
+    transparent 100%
+  );
+}
+
+.qr-stage[data-active='true'] .qr-laser {
+  animation: qr-laser-sweep 2.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) 520ms infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-flip-inner,
+  .qr-corner {
+    transition-duration: 0.01ms !important;
+  }
+  .qr-ring,
+  .qr-center-badge,
+  .qr-laser {
+    animation: none !important;
+  }
+  .qr-stage[data-active='true'] .qr-laser {
+    display: none;
+  }
 }

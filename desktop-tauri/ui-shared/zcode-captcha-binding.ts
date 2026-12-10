@@ -1,8 +1,9 @@
-export type ZcodeCaptchaProvider = 'zcode' | 'zcode-intl'
+export type ZcodeCaptchaProvider = string
 export type ZcodeCaptchaBinding = { provider: ZcodeCaptchaProvider; accountId: string; configId: string }
 export type ZcodeCaptchaConfig = {
   enabled?: boolean
   engine?: string
+  protocol?: 'v2' | 'v3'
   provider?: string
   accountId?: string
   configId?: string
@@ -44,8 +45,10 @@ function text(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(value)
 }
 
+const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/
+
 export function isZcodeCaptchaProvider(value: unknown): value is ZcodeCaptchaProvider {
-  return value === 'zcode' || value === 'zcode-intl'
+  return typeof value === 'string' && PROVIDER_ID_RE.test(value)
 }
 
 /** 仅完全没有绑定字段的旧原生配置可走兼容分支；部分绑定不能降级。 */

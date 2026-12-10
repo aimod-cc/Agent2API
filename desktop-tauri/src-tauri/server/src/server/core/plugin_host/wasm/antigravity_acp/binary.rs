@@ -231,11 +231,11 @@ pub(super) fn discover(custom: Option<&str>) -> Result<AgyBinary, proto::WireErr
     }
     let detail = match rejected_reason {
         Some(reason) => format!(
-            "检测到本机 agy 但校验未通过（{reason}）。请安装官方 Antigravity CLI（{}）或在插件任务中点击安装。",
+            "检测到本机 agy 但校验未通过（{reason}）。请安装官方 Antigravity CLI（{}）或在「插件 → Antigravity」详情中点击下载安装。",
             install_command_hint()
         ),
         None => format!(
-            "未检测到官方 Antigravity CLI (agy)。请执行 {} 安装，或在插件任务中点击下载官方 CLI。",
+            "未检测到官方 Antigravity CLI (agy)。请执行 {} 安装，或在「插件 → Antigravity」详情中点击下载官方 CLI。",
             install_command_hint()
         ),
     };

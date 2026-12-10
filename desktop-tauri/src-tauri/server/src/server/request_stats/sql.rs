@@ -60,7 +60,7 @@ use serde_json::Value;
 
 use super::record::{AttemptDetail, RequestEntry, RequestListRow, RequestQuery, RunningProgress, SensitiveHit};
 use super::report::normalize_status_filter;
-pub(super) use super::cache_report::{select_summary_rows, sum_cache_windows};
+pub(super) use super::cache_report::{select_heatmap_buckets, select_summary_rows, sum_cache_windows};
 
 mod query_fast;
 mod raw;
@@ -83,7 +83,8 @@ pub(super) const REQUEST_COLUMNS: &str = "id, ts, model, account_id, account_nam
      client_reasoning, upstream_reasoning, phase, phase_started_at, is_test, route, client, \
      api_key_id, api_key_name, api_key_source, credit, client_evidence, \
      cache_creation_tokens, cache_creation_1h_tokens, cost_usd, privacy_hits, origin, \
-     client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms, decode_status";
+     client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms, decode_status, \
+     downstream_request_id, upstream_request_id";
 
 /// 列表页轻量查询列：跳过四个大 JSON 文本列，仅在 SQL 里判定极轻量布尔/字符串提示，
 /// 彻底省掉整页行上的 JSON 解析与超大对象序列化开销。
@@ -117,7 +118,8 @@ pub(super) const REQUEST_LIST_SELECT: &str = "row_id, id, ts, model, account_id,
      CASE WHEN sensitive_hits <> '' AND sensitive_hits <> '[]' AND json_valid(sensitive_hits) \
           THEN COALESCE(json_array_length(sensitive_hits), 0) ELSE 0 END AS sensitive_hit_count, \
      CASE WHEN privacy_hits <> '' AND privacy_hits <> '[]' AND json_valid(privacy_hits) \
-          THEN COALESCE(json_array_length(privacy_hits), 0) ELSE 0 END AS privacy_hit_count, decode_status";
+          THEN COALESCE(json_array_length(privacy_hits), 0) ELSE 0 END AS privacy_hit_count, decode_status, \
+     downstream_request_id, upstream_request_id";
 
 // `request_daily`（按天聚合）那一支的列常量、编解码与读-改-写语句在
 // `daily.rs` —— 两张表的语句分文件后各自独立演化。
@@ -205,6 +207,8 @@ pub(super) fn decode_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
         decode_tokens: row.get(40)?,
         decode_ms: row.get(41)?,
         decode_status: row.get::<_, Option<String>>(42)?.unwrap_or_default(),
+        downstream_request_id: row.get::<_, Option<String>>(43)?.unwrap_or_default(),
+        upstream_request_id: row.get::<_, Option<String>>(44)?.unwrap_or_default(),
     })
 }
 
@@ -261,6 +265,8 @@ pub(super) fn decode_request_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<R
         sensitive_hit_count: row.get(48)?,
         privacy_hit_count: row.get(49)?,
         decode_status: row.get::<_, Option<String>>(50)?.unwrap_or_default(),
+        downstream_request_id: row.get::<_, Option<String>>(51)?.unwrap_or_default(),
+        upstream_request_id: row.get::<_, Option<String>>(52)?.unwrap_or_default(),
     })
 }
 
@@ -635,20 +641,15 @@ pub(super) fn select_filter_options(
 
 /// 模型筛选候选：`model` 与 `upstream_model` 两列非空值的并集。
 ///
-/// 与 [`FilterPlan`] 的模型条件同一口径（两个名字都该能筛到，理由见那边的
-/// 注释）：候选清单若只取 `model` 列，报表按上游真名聚合后，用户拿着真名
-/// 来明细里筛时下拉里没有那个选项 —— 正是「列表里有这一行、下拉里却没有
-/// 这个选项」的不一致（见 `stats_request_filters` 的说明）。非映射请求两个
-/// 名字相同，在并集里自然合成一项，计数按两列出现次数合计。
-///
-/// 不复用 [`select_distinct_ordered`]：那个函数按单列分组，这里是两列
-/// `UNION ALL` 后再分组，硬套会让列名参数变成两段 SQL 拼接，可读性反而差。
+/// 先各自沿 `idx_requests_model_ts` / `idx_requests_upstream_model_ts` 覆盖索引
+/// 流式分组计数，再合并少量去重后的模型名求总频次，避免在几十万行 `UNION ALL`
+/// 明细上建立大体积临时 B-tree。
 fn select_model_options(conn: &Connection, max: usize) -> rusqlite::Result<Vec<String>> {
     let sql = "SELECT name FROM (
-         SELECT model AS name FROM requests WHERE model <> ''
+         SELECT model AS name, COUNT(*) AS n FROM requests WHERE model <> '' GROUP BY model
          UNION ALL
-         SELECT upstream_model AS name FROM requests WHERE upstream_model <> ''
-       ) GROUP BY name ORDER BY COUNT(*) DESC, name ASC LIMIT ?1";
+         SELECT upstream_model AS name, COUNT(*) AS n FROM requests WHERE upstream_model <> '' GROUP BY upstream_model
+       ) GROUP BY name ORDER BY SUM(n) DESC, name ASC LIMIT ?1";
     let mut stmt = conn.prepare(sql)?;
     let mut rows = stmt.query(params![max as i64])?;
     let mut out = Vec::new();
@@ -684,7 +685,15 @@ fn select_distinct_ordered(
     Ok(out)
 }
 
-pub(super) fn source_filter_options(conn: &Connection, max: usize) -> rusqlite::Result<Value> {
+pub(super) struct RawSourceFilterOptions {
+    pub clients: Vec<(String, String)>,
+    pub keys: Vec<super::ApiKeyIdentity>,
+}
+
+pub(super) fn source_filter_options(
+    conn: &Connection,
+    max: usize,
+) -> rusqlite::Result<RawSourceFilterOptions> {
     let mut client_stmt = conn.prepare(
         "SELECT grouped.client, CASE WHEN json_valid(r.client_evidence) \
          THEN COALESCE(json_extract(r.client_evidence, '$.clientName'), '') ELSE '' END \
@@ -695,24 +704,28 @@ pub(super) fn source_filter_options(conn: &Connection, max: usize) -> rusqlite::
     let clients = client_stmt.query_map(params![max as i64], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    // 只有 `api_key_source = 'key'` 才会展示 api_key_name；其余来源（空值 / local_direct / env / none）
+    // 固定按来源映射中文标签，直接跳过子查询。并且子查询按 (api_key_source, api_key_id, ts DESC, row_id DESC)
+    // 只取最新 1 条，避免带 `api_key_name <> ''` 在无名称分组上把几十万行全量回表扫穿。
     let mut stmt = conn.prepare(
         "SELECT api_key_id, api_key_source, \
-         (SELECT r.api_key_name FROM requests r WHERE r.api_key_id = requests.api_key_id \
-          AND r.api_key_source = requests.api_key_source AND r.api_key_name <> '' ORDER BY r.ts DESC, r.row_id DESC LIMIT 1) \
+         CASE WHEN api_key_source = 'key' AND api_key_id <> '' THEN \
+           (SELECT r.api_key_name FROM requests r \
+            WHERE r.api_key_source = requests.api_key_source \
+              AND r.api_key_id = requests.api_key_id \
+            ORDER BY r.ts DESC, r.row_id DESC LIMIT 1) \
+         ELSE '' END \
          FROM requests GROUP BY api_key_source, api_key_id \
          ORDER BY COUNT(*) DESC, api_key_source, api_key_id LIMIT ?1",
     )?;
     let keys = stmt.query_map(params![max as i64], |row| {
-        let identity = super::ApiKeyIdentity {
-            id: row.get(0)?, source: row.get(1)?, name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-        };
-        Ok(serde_json::json!({ "value": identity.filter_value(), "label": super::source_report::key_label(&identity) }))
+        Ok(super::ApiKeyIdentity {
+            id: row.get(0)?,
+            source: row.get(1)?,
+            name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        })
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut clients: Vec<Value> = clients.into_iter().filter(|(client, _)| !client.is_empty()).map(|(client, label)| serde_json::json!({
-        "value": client, "label": if label.is_empty() { super::source_report::client_label(&client).to_string() } else { label },
-    })).collect();
-    clients.push(serde_json::json!({ "value": "", "label": "未记录客户端" }));
-    Ok(serde_json::json!({ "clients": clients, "apiKeys": keys }))
+    Ok(RawSourceFilterOptions { clients, keys })
 }
 
 /// 最早 / 最晚的明细时间戳（空表为 `None`）—— `stats()` 的 `firstTs` / `lastTs`。
@@ -757,7 +770,7 @@ pub(super) fn select_detail_by_row_id(
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params![row_id])?;
     let Some(row) = rows.next()? else { return Ok(None); };
-    Ok(Some((row.get(43)?, decode_request(row)?)))
+    Ok(Some((row.get(45)?, decode_request(row)?)))
 }
 
 pub(super) fn select_detail_by_id(
@@ -772,7 +785,7 @@ pub(super) fn select_detail_by_id(
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params![id, ts])?;
     let Some(row) = rows.next()? else { return Ok(None); };
-    Ok(Some((row.get(43)?, decode_request(row)?)))
+    Ok(Some((row.get(45)?, decode_request(row)?)))
 }
 
 /// 取区间 `[from_ms, to_ms]` 内的**完整明细**，按写入顺序（ts 升序、同 ts 按 row_id）。
@@ -821,7 +834,8 @@ pub(super) const REQUEST_REPRICE_COLUMNS: &str = "id, ts, model, account_id, acc
           ELSE NULL END AS route, \
      client, api_key_id, api_key_name, api_key_source, credit, client_evidence, \
      cache_creation_tokens, cache_creation_1h_tokens, cost_usd, '[]' AS privacy_hits, origin, \
-     client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms, decode_status";
+     client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms, decode_status, \
+     downstream_request_id, upstream_request_id";
 
 pub(super) fn select_between_with_row_id(
     conn: &Connection,
@@ -838,7 +852,7 @@ pub(super) fn select_between_with_row_id(
     let mut rows = stmt.query(params![from_ms, to_ms])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        let row_id: i64 = row.get(43)?;
+        let row_id: i64 = row.get(45)?;
         out.push((row_id, decode_request(row)?));
     }
     Ok(out)
@@ -894,6 +908,9 @@ pub(super) fn insert_started_request(
         return Ok(false);
     }
     let client_protocol = crate::server::core::upstream::usage::normalize_protocol(client_protocol);
+    let downstream_request_id = crate::server::core::upstream::usage::clamp_request_id(
+        &crate::server::core::upstream::usage::current_downstream_request_id(),
+    );
     // client_reasoning 随首发写入：下游等级在请求开始时就定稿了（与 client_model
     // 同一时刻、同一来源），进行中行就能显示「请求的什么(等级)」
     // is_test 同样随首发写入：来源是入口就知道的事实，等收尾再补会让「进行中」
@@ -903,11 +920,11 @@ pub(super) fn insert_started_request(
     conn.execute(
         "INSERT INTO requests (id, ts, model, client_model, client_reasoning, status, \
          phase, phase_started_at, is_test, client, api_key_id, api_key_name, api_key_source, \
-         client_evidence, client_protocol) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'connecting', ?2, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         client_evidence, client_protocol, downstream_request_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'connecting', ?2, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![id, ts, model, client_model, client_reasoning, is_test as i64,
             source.client, source.api_key.id, source.api_key.name, source.api_key.source,
-            source.evidence_json(), client_protocol],
+            source.evidence_json(), client_protocol, downstream_request_id],
     )?;
     Ok(true)
 }
@@ -988,11 +1005,17 @@ pub(super) fn update_running_progress(
     id: &str,
     progress: &RunningProgress,
 ) -> rusqlite::Result<usize> {
+    let downstream_request_id =
+        crate::server::core::upstream::usage::clamp_request_id(&progress.downstream_request_id);
+    let upstream_request_id =
+        crate::server::core::upstream::usage::clamp_request_id(&progress.upstream_request_id);
     conn.execute(
         "UPDATE requests SET provider = ?2, account_id = ?3, account_name = ?4, \
          upstream_model = ?5, upstream_reasoning = ?6, attempts = ?7, first_response_ms = ?8, \
          attempt_details = ?9, sensitive_hits = ?10, phase = ?11, phase_started_at = ?12, \
-         route = COALESCE(?13, route), privacy_hits = ?14, upstream_protocol = ?15 \
+         route = COALESCE(?13, route), privacy_hits = ?14, upstream_protocol = ?15, \
+         downstream_request_id = CASE WHEN ?16 <> '' THEN ?16 ELSE downstream_request_id END, \
+         upstream_request_id = ?17 \
          WHERE id = ?1 AND status = 0",
         params![
             id,
@@ -1010,6 +1033,8 @@ pub(super) fn update_running_progress(
             progress.route.as_ref().map(Value::to_string),
             encode_json_list(&progress.privacy_hits),
             crate::server::core::upstream::usage::normalize_protocol(&progress.upstream_protocol),
+            downstream_request_id,
+            upstream_request_id,
         ],
     )
 }
@@ -1046,7 +1071,8 @@ pub(super) fn update_running_request(
          api_key_id = ?25, api_key_name = ?26, api_key_source = ?27, credit = ?28, client_evidence = ?29, \
          cache_creation_tokens = ?30, cache_creation_1h_tokens = ?31, cost_usd = ?32, privacy_hits = ?33, \
          origin = ?34, client_protocol = ?35, upstream_protocol = ?36, \
-         is_stream = ?37, reasoning_tokens = ?38, decode_tokens = ?39, decode_ms = ?40, decode_status = ?41 \
+         is_stream = ?37, reasoning_tokens = ?38, decode_tokens = ?39, decode_ms = ?40, decode_status = ?41, \
+         downstream_request_id = ?42, upstream_request_id = ?43 \
          WHERE id = ?1 AND status = 0",
         params![
             entry.id,
@@ -1094,6 +1120,8 @@ pub(super) fn update_running_request(
             entry.decode_tokens,
             entry.decode_ms,
             entry.decode_status,
+            entry.downstream_request_id,
+            entry.upstream_request_id,
         ],
     )
 }
@@ -1122,10 +1150,11 @@ pub(super) fn insert_request(conn: &Connection, entry: &RequestEntry) -> rusqlit
          sensitive_hits, client_reasoning, upstream_reasoning, is_test, route, client, \
          api_key_id, api_key_name, api_key_source, credit, client_evidence, \
          cache_creation_tokens, cache_creation_1h_tokens, cost_usd, privacy_hits, origin, \
-         client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms, decode_status) \
+         client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms, decode_status, \
+         downstream_request_id, upstream_request_id) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
          ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, \
-         ?37, ?38, ?39, ?40, ?41)",
+         ?37, ?38, ?39, ?40, ?41, ?42, ?43)",
         params![
             entry.id,
             entry.ts,
@@ -1168,6 +1197,8 @@ pub(super) fn insert_request(conn: &Connection, entry: &RequestEntry) -> rusqlit
             entry.decode_tokens,
             entry.decode_ms,
             entry.decode_status,
+            entry.downstream_request_id,
+            entry.upstream_request_id,
         ],
     )?;
     Ok(())

@@ -62,6 +62,9 @@ pub fn save_override(def: &ClientDef, raw: &str) -> Result<(), String> {
             "vscode-copilot" => path
                 .file_name()
                 .is_some_and(|name| name == "chatLanguageModels.json"),
+            "antigravity" => path.file_name().is_some_and(|name| {
+                name == "config.json" || name == "mcp_config.json" || name == "settings.json"
+            }),
             _ => path.file_name().is_some_and(|name| name == "settings.json"),
         };
         if !valid_name {
@@ -187,6 +190,16 @@ pub fn candidates(def: &ClientDef) -> Vec<PathBuf> {
                 root.join("Code - Insiders").join("User").join("chatLanguageModels.json"),
             ]
         }
+        "antigravity" => {
+            let gemini = home.join(".gemini");
+            vec![
+                gemini.join("config/config.json"),
+                gemini.join("config/mcp_config.json"),
+                gemini.join("antigravity-cli/settings.json"),
+                gemini.join("antigravity/mcp_config.json"),
+                gemini.join("antigravity-ide/mcp_config.json"),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -279,12 +292,19 @@ fn build_binary_index(key: &BinaryCacheKey) -> BinaryIndex {
         key.home.join(".local/bin"),
         key.home.join(".npm-global/bin"),
         key.home.join(".bun/bin"),
+        key.home.join(".gemini/bin"),
     ]);
+    if cfg!(not(windows)) {
+        dirs.push(key.home.join(".local/share/magpie-agy-cli"));
+    }
     if let Some(ref appdata) = key.appdata {
         dirs.push(appdata.join("npm"));
     }
     if let Some(ref local) = key.localappdata {
         dirs.push(local.join("Microsoft/WinGet/Links"));
+        dirs.push(local.join("agy/bin"));
+        dirs.push(local.join("Programs/Antigravity/bin"));
+        dirs.push(local.join("magpie-agy-cli"));
     }
     let mut seen_dirs = HashSet::new();
     dirs.retain(|dir| seen_dirs.insert(dir.clone()));
@@ -421,6 +441,17 @@ pub fn detect_with_context(
             path.with_file_name("settings.json").display()
         ));
     }
+    if def.id == "antigravity" {
+        let home = home();
+        for (dir, label) in [
+            (home.join(".gemini/antigravity"), "发现 Antigravity 数据目录"),
+            (home.join(".gemini/antigravity-ide"), "发现 Antigravity IDE 数据目录"),
+        ] {
+            if dir.is_dir() {
+                evidence.push(format!("{label}: {}", dir.display()));
+            }
+        }
+    }
     if override_path.is_some() {
         evidence.push("使用手动指定的配置路径".into());
     }
@@ -479,11 +510,20 @@ fn app_path(def: &ClientDef) -> Option<PathBuf> {
             "codex" => vec!["Codex"],
             "zed" => vec!["Zed"],
             "vscode-copilot" => vec!["Visual Studio Code", "Visual Studio Code - Insiders"],
+            "antigravity" => vec!["Antigravity", "Antigravity IDE"],
             _ => vec![],
         } {
             paths.push(PathBuf::from(format!("/Applications/{name}.app")));
             paths.push(home().join(format!("Applications/{name}.app")));
         }
+    }
+    if cfg!(target_os = "linux") && def.id == "antigravity" {
+        paths.extend([
+            PathBuf::from("/usr/share/antigravity/antigravity"),
+            PathBuf::from("/opt/Antigravity/antigravity"),
+            PathBuf::from("/opt/antigravity/antigravity"),
+            PathBuf::from("/usr/lib/antigravity/antigravity"),
+        ]);
     }
     if cfg!(windows) {
         if let Some(local) = env_dir("LOCALAPPDATA") {
@@ -498,6 +538,11 @@ fn app_path(def: &ClientDef) -> Option<PathBuf> {
                     ("Microsoft VS Code", "Code.exe"),
                     ("Microsoft VS Code Insiders", "Code - Insiders.exe"),
                 ],
+                "antigravity" => vec![
+                    ("Antigravity", "Antigravity.exe"),
+                    ("Antigravity IDE", "Antigravity IDE.exe"),
+                    ("Antigravity IDE", "Antigravity.exe"),
+                ],
                 _ => vec![],
             } {
                 paths.push(local.join("Programs").join(folder).join(exe));
@@ -508,6 +553,13 @@ fn app_path(def: &ClientDef) -> Option<PathBuf> {
             if let Some(program_files) = env_dir("ProgramFiles") {
                 paths.push(program_files.join("Microsoft VS Code").join("Code.exe"));
                 paths.push(program_files.join("Microsoft VS Code Insiders").join("Code - Insiders.exe"));
+            }
+        }
+        if def.id == "antigravity" {
+            if let Some(program_files) = env_dir("ProgramFiles") {
+                paths.push(program_files.join("Antigravity").join("Antigravity.exe"));
+                paths.push(program_files.join("Antigravity IDE").join("Antigravity IDE.exe"));
+                paths.push(program_files.join("Antigravity IDE").join("Antigravity.exe"));
             }
         }
     }

@@ -4,7 +4,7 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{patch_entry, Schedule};
+use super::{patch_entry, target, Schedule};
 use crate::server::core::{auto_checkin::times, beijing};
 use crate::server::logging;
 
@@ -22,6 +22,8 @@ pub struct PlannedAccount {
     pub provider: String,
     pub at: i64,
     pub attempted_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
 }
 
 impl AccountPlan {
@@ -39,10 +41,11 @@ impl AccountPlan {
             .accounts
             .iter()
             .filter(|(_, account)| {
+                let real_provider = target::provider_id(&account.provider);
                 account.at <= now
                     && account.attempted_at.is_none()
-                    && crate::server::core::plugin_host::serves_provider(&account.provider)
-                    && !crate::server::core::plugin_host::operations::active_for_provider(&account.provider)
+                    && crate::server::core::plugin_host::serves_provider(real_provider)
+                    && !crate::server::core::plugin_host::operations::active_for_provider(real_provider)
             })
             .map(|(id, account)| (account.at, id.clone()))
             .collect();
@@ -60,9 +63,10 @@ impl AccountPlan {
         self.accounts
             .values()
             .filter(|account| {
+                let real_provider = target::provider_id(&account.provider);
                 account.attempted_at.is_none()
-                    && crate::server::core::plugin_host::serves_provider(&account.provider)
-                    && !crate::server::core::plugin_host::operations::active_for_provider(&account.provider)
+                    && crate::server::core::plugin_host::serves_provider(real_provider)
+                    && !crate::server::core::plugin_host::operations::active_for_provider(real_provider)
             })
             .map(|account| account.at)
             .min()
@@ -71,7 +75,7 @@ impl AccountPlan {
 
 pub fn prepare(
     schedule: &Schedule,
-    targets: &[Value],
+    targets: &[(String, Value)],
     now: DateTime<FixedOffset>,
 ) -> Result<AccountPlan, String> {
     let date = beijing::date_key(now);
@@ -99,36 +103,60 @@ pub fn prepare(
         })
         .map(|(provider, _)| provider.clone())
         .collect();
-    for account in targets {
+    let mut entry_keys: BTreeSet<String> = BTreeSet::new();
+    for (target_key, account) in targets {
         let Some(id) = account.get("id").and_then(Value::as_str) else {
             continue;
         };
-        let Some(provider) = account.get("provider").and_then(Value::as_str) else {
+        let Some(&(start, end)) = windows.get(target_key) else {
             continue;
         };
-        let Some(&(start, end)) = windows.get(provider) else {
-            continue;
-        };
-        if let Some(until) = account.get("dailyCheckin")
-            .and_then(crate::server::core::account_store::checkin_state::rolling_until)
-        {
-            let existing = plan.accounts.get(id);
-            let at = until.max(start);
-            let attempted_at = existing.filter(|existing| existing.provider == provider)
-                .and_then(|existing| existing.attempted_at).filter(|attempted| *attempted >= until);
-            plan.accounts.insert(id.to_string(), PlannedAccount { provider: provider.into(), at, attempted_at });
-            continue;
+        let entry_key = target::plan_entry_key(target_key, id);
+        entry_keys.insert(entry_key.clone());
+        let is_campaign = target::is_campaign(target_key);
+        if !is_campaign {
+            if let Some(until) = account
+                .get("dailyCheckin")
+                .and_then(crate::server::core::account_store::checkin_state::rolling_until)
+            {
+                let existing = plan.accounts.get(&entry_key);
+                let at = until.max(start);
+                let attempted_at = existing
+                    .filter(|existing| existing.provider == *target_key)
+                    .and_then(|existing| existing.attempted_at)
+                    .filter(|attempted| *attempted >= until);
+                let completed_at = existing
+                    .filter(|existing| existing.provider == *target_key)
+                    .and_then(|existing| existing.completed_at)
+                    .filter(|completed| *completed >= until);
+                plan.accounts.insert(
+                    entry_key,
+                    PlannedAccount {
+                        provider: target_key.clone(),
+                        at,
+                        attempted_at,
+                        completed_at,
+                    },
+                );
+                continue;
+            }
         }
-        let completed = (schedule.account_plan.date != date
-            && times::main_fired(schedule, provider, &date))
-            || crate::server::core::account_store::checkin_state::checked_in_today(account);
-        if let Some(existing) = plan.accounts.get_mut(id) {
-            if existing.provider == provider {
+        let completed = if is_campaign {
+            schedule.account_plan.date != date && times::main_fired(schedule, target_key, &date)
+        } else {
+            (schedule.account_plan.date != date && times::main_fired(schedule, target_key, &date))
+                || crate::server::core::account_store::checkin_state::checked_in_today(account)
+        };
+        if let Some(existing) = plan.accounts.get_mut(&entry_key) {
+            if existing.provider == *target_key {
                 if completed && existing.attempted_at.is_none() {
                     existing.attempted_at = Some(now.timestamp_millis());
                 }
+                if !is_campaign && completed && existing.completed_at.is_none() {
+                    existing.completed_at = Some(now.timestamp_millis());
+                }
                 if existing.attempted_at.is_some()
-                    || (!changed.contains(provider) && (start..=end).contains(&existing.at))
+                    || (!changed.contains(target_key) && (start..=end).contains(&existing.at))
                 {
                     continue;
                 }
@@ -142,23 +170,21 @@ pub fn prepare(
             random_time(lower, end)?
         };
         plan.accounts.insert(
-            id.to_string(),
+            entry_key,
             PlannedAccount {
-                provider: provider.to_string(),
+                provider: target_key.clone(),
                 at,
                 attempted_at: completed.then_some(now.timestamp_millis()),
+                completed_at: (!is_campaign && completed).then_some(now.timestamp_millis()),
             },
         );
     }
-    let ids: BTreeSet<&str> = targets
-        .iter()
-        .filter_map(|account| account.get("id").and_then(Value::as_str))
-        .collect();
-    plan.accounts.retain(|id, account| {
-        (ids.contains(id.as_str()) && windows.contains_key(&account.provider))
+    plan.accounts.retain(|key, account| {
+        let real_provider = target::provider_id(&account.provider);
+        (entry_keys.contains(key) && windows.contains_key(&account.provider))
             || account.attempted_at.is_some()
-            || windows.contains_key(&account.provider)
-                && !crate::server::core::plugin_host::serves_provider(&account.provider)
+            || (windows.contains_key(&account.provider)
+                && !crate::server::core::plugin_host::serves_provider(real_provider))
     });
     plan.windows = windows;
     Ok(plan)
@@ -173,7 +199,7 @@ fn random_time(start: i64, end: i64) -> Result<i64, String> {
 
 pub fn prepare_saved(
     id: &str,
-    targets: &[Value],
+    targets: &[(String, Value)],
     now: DateTime<FixedOffset>,
 ) -> Result<(), String> {
     let mut outcome = Ok(());
@@ -185,7 +211,7 @@ pub fn prepare_saved(
     outcome
 }
 
-pub fn take_due(id: &str, account_id: &str, date: &str) -> Option<String> {
+pub fn take_due(id: &str, entry_key: &str, date: &str) -> Option<String> {
     let mut provider = None;
     patch_entry(id, |schedule| {
         let now = beijing::now();
@@ -196,14 +222,15 @@ pub fn take_due(id: &str, account_id: &str, date: &str) -> Option<String> {
         {
             return;
         }
-        let Some(account) = schedule.account_plan.accounts.get(account_id) else {
+        let Some(account) = schedule.account_plan.accounts.get(entry_key) else {
             return;
         };
+        let real_provider = target::provider_id(&account.provider);
         if account.attempted_at.is_some()
             || account.at > now.timestamp_millis()
             || !schedule.providers.contains(&account.provider)
-            || !crate::server::core::plugin_host::serves_provider(&account.provider)
-            || crate::server::core::plugin_host::operations::active_for_provider(&account.provider)
+            || !crate::server::core::plugin_host::serves_provider(real_provider)
+            || crate::server::core::plugin_host::operations::active_for_provider(real_provider)
             || schedule
                 .account_plan
                 .windows
@@ -214,20 +241,20 @@ pub fn take_due(id: &str, account_id: &str, date: &str) -> Option<String> {
             return;
         }
         provider = Some(account.provider.clone());
-        if let Some(account) = schedule.account_plan.accounts.get_mut(account_id) {
+        if let Some(account) = schedule.account_plan.accounts.get_mut(entry_key) {
             account.attempted_at = Some(now.timestamp_millis());
         }
     });
     provider
 }
 
-pub fn mark_attempted(id: &str, account_ids: &[String], date: &str) {
+pub fn mark_attempted(id: &str, entry_keys: &[String], date: &str) {
     patch_entry(id, |schedule| {
         if schedule.account_plan.date != date || beijing::today_key() != date {
             return;
         }
-        for id in account_ids {
-            if let Some(account) = schedule.account_plan.accounts.get_mut(id) {
+        for key in entry_keys {
+            if let Some(account) = schedule.account_plan.accounts.get_mut(key) {
                 account.attempted_at = Some(logging::now_ms());
             }
         }
@@ -235,15 +262,49 @@ pub fn mark_attempted(id: &str, account_ids: &[String], date: &str) {
 }
 
 pub fn mark_result(id: &str, result: &Value, date: &str) {
-    let ids: Vec<String> = result
+    let rows = result
         .get("results")
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|row| row.get("id").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect();
-    mark_attempted(id, &ids, date);
+        .cloned()
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return;
+    }
+    patch_entry(id, |schedule| {
+        if schedule.account_plan.date != date || beijing::today_key() != date {
+            return;
+        }
+        let now = logging::now_ms();
+        for row in &rows {
+            let Some(key) = row
+                .get("entryKey")
+                .and_then(Value::as_str)
+                .or_else(|| row.get("id").and_then(Value::as_str))
+            else {
+                continue;
+            };
+            if let Some(account) = schedule.account_plan.accounts.get_mut(key) {
+                account.attempted_at = Some(now);
+                if crate::server::core::billing::checkin::day_completed(row) {
+                    account.completed_at = Some(now);
+                }
+            }
+        }
+    });
+}
+
+/// 当天已完成（含限时活动）的 entry key 集合，供补签轮跳过已领完账号。
+pub fn completed_entry_keys(schedule: &Schedule, today: &str) -> BTreeSet<String> {
+    if schedule.account_plan.date != today {
+        return BTreeSet::new();
+    }
+    schedule
+        .account_plan
+        .accounts
+        .iter()
+        .filter(|(_, account)| account.completed_at.is_some())
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 pub fn finish_providers(id: &str, providers: &[String], date: &str) {

@@ -171,11 +171,15 @@ fn database() -> Result<&'static Db, String> {
 }
 
 pub fn read(key: &str) -> Result<TaskState, String> {
-    Ok(read_all()?.get(key).cloned().unwrap_or_default())
+    Ok(read_all_shared()?.get(key).cloned().unwrap_or_default())
 }
 
 pub fn read_all() -> Result<HashMap<String, TaskState>, String> {
-    storage::read_all()
+    Ok((*read_all_shared()?).clone())
+}
+
+pub fn read_all_shared() -> Result<std::sync::Arc<HashMap<String, TaskState>>, String> {
+    storage::read_all_shared()
 }
 
 pub fn store_value(key: &str, value: Value) -> Result<(), String> {

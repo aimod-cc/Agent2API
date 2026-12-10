@@ -128,6 +128,7 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
     let image_generation = crate::server::core::providers::images::model_is_image(model);
     let embedding = crate::server::core::providers::embeddings::model_is_embedding(model);
     let rerank = crate::server::core::providers::rerank::model_is_rerank(model);
+    let decision = crate::server::core::providers::decisions::model_is_decision(model);
     item.insert("supports_image_generation".to_string(), Value::Bool(
         crate::server::core::providers::images::provider_model_supports_generation(provider_id, model),
     ));
@@ -136,6 +137,7 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
     ));
     item.insert("supports_embeddings".to_string(), Value::Bool(embedding));
     item.insert("supports_rerank".to_string(), Value::Bool(rerank));
+    item.insert("supports_decisions".to_string(), Value::Bool(decision));
     if let Some(output) = model.get("output_modalities").filter(|value| value.is_array()) {
         item.insert("output_modalities".to_string(), output.clone());
     } else if image_generation {
@@ -143,7 +145,7 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
     }
     item.insert(
         "is_default".to_string(),
-        Value::Bool(!image_generation && !embedding && !rerank && model.get("isDefault").map(js_truthy).unwrap_or(false)),
+        Value::Bool(!image_generation && !embedding && !rerank && !decision && model.get("isDefault").map(js_truthy).unwrap_or(false)),
     );
     item.insert(
         "kind".to_string(),
@@ -151,6 +153,7 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
             _ if image_generation => Value::String("image".to_string()),
             _ if embedding => Value::String("embedding".to_string()),
             _ if rerank => Value::String("rerank".to_string()),
+            _ if decision => Value::String("decision".to_string()),
             Some(value) if js_truthy(value) => value.clone(),
             _ => Value::String("chat".to_string()),
         },
@@ -161,6 +164,8 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
         ("reasoningFixedLevel", "reasoning_fixed_effort"),
         ("reasoningBindingSupported", "reasoning_binding_supported"),
         ("reasoningSource", "reasoning_source"),
+        ("modelsDevCanonical", "models_dev_canonical"),
+        ("modelsDevLevelsProvider", "reasoning_levels_provider"),
     ] {
         if let Some(value) = model.get(source).filter(|value| !value.is_null()) {
             item.insert(target.to_string(), value.clone());

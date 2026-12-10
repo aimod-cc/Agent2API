@@ -4,20 +4,20 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 use tokio::time::Instant;
 
-use super::{emit_login_progress, login_is_current, result};
-use crate::{gateway, panel_session};
+use super::{emit_login_progress, login_is_current, result, LoginTarget};
 
 const UNKNOWN: &str = "账号保存未确认，请查询本次状态；不会再次保存。";
 
 pub(super) async fn wait(
     app: &AppHandle,
+    target: &LoginTarget,
     provider: &str,
     flow: &str,
     started: &Value,
     instructions: &str,
     generation: u64,
 ) -> Result<Value, String> {
-    let result = wait_inner(app, provider, flow, started, instructions, generation).await;
+    let result = wait_inner(app, target, provider, flow, started, instructions, generation).await;
     let is_unconfirmed = result.as_ref().is_ok_and(|value| {
         value
             .get("payload")
@@ -28,7 +28,7 @@ pub(super) async fn wait(
             })
     });
     if (result.is_err() || is_unconfirmed)
-        && panel_session::revision() == generation
+        && target.check_session(generation)
         && login_is_current(app, flow)
     {
         let mut progress = started.clone();
@@ -42,6 +42,7 @@ pub(super) async fn wait(
 
 async fn wait_inner(
     app: &AppHandle,
+    target: &LoginTarget,
     provider: &str,
     flow: &str,
     started: &Value,
@@ -65,7 +66,7 @@ async fn wait_inner(
     let mut progress = started.clone();
     let mut read_only = false;
     loop {
-        if panel_session::revision() != generation {
+        if !target.check_session(generation) {
             return Err("管理会话已变化，本次登录资格已失效；不会继续查询或重发原流程。".into());
         }
         if !login_is_current(app, flow) {
@@ -83,8 +84,8 @@ async fn wait_inner(
             query.append_pair("state", flow);
             format!("/api/session/login/wait?{}", query.finish())
         };
-        let reply = gateway::call_without_auth_replay("GET", &path, None).await;
-        if panel_session::revision() != generation {
+        let reply = target.call_without_auth_replay("GET", &path, None).await;
+        if !target.check_session(generation) {
             return Err("管理会话已变化，本次登录资格已失效；不会继续查询或重发原流程。".into());
         }
         if !login_is_current(app, flow) {

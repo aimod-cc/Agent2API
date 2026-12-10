@@ -50,6 +50,18 @@ const text = (value: unknown, limit = 512): value is string => typeof value === 
 const managedId = (value: unknown, limit = 512): value is string => text(value, limit) && value.trim() === value
 const MANAGED_WAIT_PHASES: readonly string[] = ['waiting', 'saving', 'saved', 'failed', 'canceled', 'unconfirmed']
 
+/** 仅提取有限层级的文本错误，兼容 Error、裸字符串及桥返回的 { success: false, error } 信封，不序列化整包。 */
+function failureMessage(failure: unknown, depth = 0): string {
+  if (typeof failure === 'string') return failure.trim()
+  if (failure instanceof Error) return failure.message.trim()
+  if (!record(failure) || depth > 3) return ''
+  for (const key of ['message', 'error', 'msg', 'reason']) {
+    const found = failureMessage(failure[key], depth + 1)
+    if (found) return found
+  }
+  return ''
+}
+
 /** 只查看既有桥包装层；外层 ok/summary 不能覆盖内部 managed 保存事实。 */
 export function managedLoginWaitRecord(value: unknown): Record<string, unknown> | undefined {
   const seen = new Set<Record<string, unknown>>()
@@ -390,8 +402,8 @@ export function ManagedLoginInteraction({ step, deadline, scope, request, refres
 
   async function submitCallback() {
     if (controller.current || callbackLocked.current || !current() || step.status !== 'ready' || !step.browser?.manualCallback) return
-    const callbackUrl = input.current?.value || ''
-    if (!callbackUrl.trim()) return
+    const callbackUrl = (input.current?.value || '').trim()
+    if (!callbackUrl) return
     try {
       const url = new URL(callbackUrl)
       if (callbackUrl.length > 32768 || /[\u0000-\u0020\u007f]/.test(callbackUrl)
@@ -400,8 +412,8 @@ export function ManagedLoginInteraction({ step, deadline, scope, request, refres
     const abort = new AbortController()
     controller.current = abort
     const context = latest.current
-    callbackLocked.current = true; markCallbackSubmitted(true)
-    setBusy('submitting'); setError(''); setNotice(''); setCallbackSent(true); clearInput()
+    // 发送中仅靠 controller/busy 防连点，不提前锁死或清空输入框；仅后端确认受理后才锁定该步提交。
+    setBusy('submitting'); setError(''); setNotice('')
     context.onSubmitting(true, owner.current)
     try {
       const reply = await untilAborted(context.request<unknown>('POST', '/api/session/login/interaction', {
@@ -409,14 +421,18 @@ export function ManagedLoginInteraction({ step, deadline, scope, request, refres
       }, { signal: abort.signal }), abort.signal)
       if (!current() || abort.signal.aborted || managedStepKey(latest.current.step) !== stepKey || latest.current.scope.key !== scopeKey) return
       if (record(reply) && reply.retryable === true && reply.accepted !== true) {
-        callbackLocked.current = false; markCallbackSubmitted(false)
-        setCallbackSent(false)
-        setError(t('回调未被接受，请重新复制本次登录的完整回调地址'))
+        const hint = text(reply.hint, 512) ? reply.hint.trim() : ''
+        setError(hint ? t(hint) : t('回调未被接受，请重新复制本次登录的完整回调地址'))
       } else if (record(reply) && reply.accepted === true) {
+        callbackLocked.current = true; markCallbackSubmitted(true)
+        setCallbackSent(true); clearInput()
         setNotice(t('回调已提交，仍需等待网关确认账号登录完成。'))
       } else setError(t('授权回调提交结果未确认，请刷新当前步骤；不会自动重发。'))
-    } catch {
-      if (current() && !abort.signal.aborted) setError(t('授权回调提交结果未确认，请刷新当前步骤；不会自动重发。'))
+    } catch (failure) {
+      if (current() && !abort.signal.aborted) {
+        const message = failureMessage(failure)
+        setError(text(message, 512) ? t(message) : t('授权回调提交结果未确认，请刷新当前步骤；不会自动重发。'))
+      }
     } finally {
       context.onSubmitting(false, owner.current)
       if (controller.current === abort) controller.current = null
@@ -487,7 +503,7 @@ export function ManagedLoginInteraction({ step, deadline, scope, request, refres
         <p className='text-xs text-muted-foreground'>{t('授权完成后如未自动返回，请粘贴本次完整回调地址。打开浏览器不代表登录成功。')}</p>
         <Label>{t('完整回调地址（原样提交）')}
           <Input ref={input} type='password' autoComplete='off' autoCapitalize='none' spellCheck={false}
-            disabled={disabled || callbackSent} maxLength={32768} onChange={event => { setHasCallback(Boolean(event.currentTarget.value)); setError(''); setNotice('') }} />
+            disabled={disabled || callbackSent} maxLength={32768} onChange={event => { setHasCallback(Boolean(event.currentTarget.value.trim())); setError(''); setNotice('') }} />
         </Label>
         <Button variant='outline' disabled={disabled || callbackSent || !hasCallback} onClick={() => void submitCallback()}>
           {busy ? <Spinner /> : null}{t('提交授权回调')}

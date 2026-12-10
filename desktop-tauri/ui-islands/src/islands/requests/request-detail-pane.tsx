@@ -67,6 +67,8 @@ export type RequestRow = {
   model?: unknown
   clientModel?: unknown
   upstreamModel?: unknown
+  downstreamRequestId?: unknown
+  upstreamRequestId?: unknown
   clientReasoning?: unknown
   upstreamReasoning?: unknown
   clientProtocol?: unknown
@@ -403,6 +405,7 @@ function localRootKindLabel(kind?: string): string {
     case 'insiders': return t('Insiders 版')
     case 'cli': return 'CLI (agy)'
     case 't3_acp': return 'T3 Code ACP'
+    case 'orca_acp': return 'Orca Antigravity'
     case 'wsl': return 'WSL'
     case 'custom': return t('自定义目录')
     default: return kind || '—'
@@ -420,6 +423,9 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
   const account = String(row.accountName ?? '').trim()
   const clientLabel = requestClientLabel(row, t)
   const apiKeyLabel = requestApiKeyLabel(row, t)
+  const requestId = String(row.id ?? '').trim()
+  const downstreamRequestId = String(row.downstreamRequestId ?? '').trim()
+  const upstreamRequestId = String(row.upstreamRequestId ?? '').trim()
 
   const clientModel = String(row.clientModel ?? '').trim()
   const upstreamModel = String(row.upstreamModel ?? '').trim()
@@ -570,6 +576,34 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
           </div>
         </div>
       </div>
+
+      {requestId || upstreamRequestId || downstreamRequestId ? (
+        <div className='req-detail-group'>
+          <div className='req-detail-group-head'>
+            <span className='req-detail-group-title'>{t('请求 ID')}</span>
+          </div>
+          <div className='req-detail-dl'>
+            <div className='req-detail-row'>
+              <span className='req-detail-k'>{t('请求 ID')}</span>
+              <span className={cn('req-detail-v is-mono select-all', !requestId && 'is-muted')}>
+                {requestId || '—'}
+              </span>
+            </div>
+            <div className='req-detail-row'>
+              <span className='req-detail-k'>{t('上游 Request ID')}</span>
+              <span className={cn('req-detail-v is-mono select-all', !upstreamRequestId && 'is-muted')}>
+                {upstreamRequestId || '—'}
+              </span>
+            </div>
+            <div className='req-detail-row'>
+              <span className='req-detail-k'>{t('下游 Request ID')}</span>
+              <span className={cn('req-detail-v is-mono select-all', !downstreamRequestId && 'is-muted')}>
+                {downstreamRequestId || '—'}
+              </span>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* 四宫格核心指标 */}
       <div className='req-detail-kpi-grid'>

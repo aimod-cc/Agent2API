@@ -458,3 +458,57 @@ fn free_model_cache_reuses_lookup_across_accounts() {
     }
     assert_eq!(lookups, 1);
 }
+
+#[test]
+fn fallback_remaining_covers_dumate_legacy_shape_without_affecting_explicit_null_or_multi_windows() {
+    use crate::server::core::{account_order_balance::AccountSortBalance, usage_records};
+
+    // 旧版 dumate 0.1.1/0.1.2 形态：无 totalLeft/available，只有单一 points 来源和单一主窗口
+    let legacy_dumate = json!({
+        "provider": "dumate",
+        "unit": "积分",
+        "quotaSources": [{
+            "id": "points", "label": "搭子积分", "provider": "dumate",
+            "remaining": 5310.0, "total": 5310.0, "used": 0.0, "unit": "积分", "unlimited": false
+        }],
+        "windows": [{
+            "label": "搭子积分", "name": "搭子积分", "balance": 5310.0, "remaining": 5310.0,
+            "total": 5310.0, "used": 0.0, "unit": "积分", "aside": false
+        }]
+    });
+    assert_eq!(usage_records::extract_remaining(&legacy_dumate), (Some(5310.0), false));
+    let sort_balance = AccountSortBalance::from_usage(&legacy_dumate);
+    assert_eq!(sort_balance.comparable(), Some(5310.0));
+    assert_eq!(sort_balance.unit, "积分");
+
+    let parsed = sources::parse(&legacy_dumate);
+    assert_eq!(parsed.remaining, Some(5310.0));
+    let facts_map = sources::Facts::from([("dumate-1".into(), parsed)]);
+    let account = json!({"id": "dumate-1", "provider": "dumate"});
+    let default_cond = Condition {
+        join: Join::Or, source_id: "account".into(), source: None, models: vec![],
+        metric: Metric::Remaining, comparison: Comparison::Lt, threshold: 6000.0, window: None,
+    };
+    let reading = read(&account, &default_cond, &facts_map, &counter::Facts::new(), 1000);
+    assert!(reading.known);
+    assert_eq!(reading.value, Some(5310.0));
+    assert!(reading.hit);
+
+    // 显式 available: null（如 CodeArts 重叠分项 / 豆包工作）不得误兜底
+    let explicit_null = json!({
+        "available": null,
+        "unit": "积分",
+        "quotaSources": [{ "id": "meter:a", "remaining": 100.0, "unit": "积分" }]
+    });
+    assert_eq!(usage_records::extract_remaining(&explicit_null), (None, false));
+
+    // 多时间窗口 / 百分比窗口（如 Antigravity / Kiro 周期重置）不得误当成主余额
+    let rolling_window = json!({
+        "unit": "credits",
+        "windows": [{
+            "label": "Credits", "remaining": 45.0, "limit": 50.0,
+            "remainingPercent": 90.0, "resetsAt": 1_800_000_000_000_i64, "unit": "credits"
+        }]
+    });
+    assert_eq!(usage_records::extract_remaining(&rolling_window), (None, false));
+}

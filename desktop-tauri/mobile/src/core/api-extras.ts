@@ -499,5 +499,17 @@ export function changePanelPassword(
   oldPassword: string,
   newPassword: string,
 ): Promise<{ changed?: boolean }> {
-  return apiCall('/api/panel/password', { method: 'POST', body: { oldPassword, newPassword } })
+  return apiCall('/api/panel/change-password', { method: 'POST', body: { oldPassword, newPassword } })
+}
+
+export function fetchUsageSchedule(
+  signal?: AbortSignal,
+): Promise<import('../../../ui-shared/usage-query-settings').UsageScheduleSettings> {
+  return apiCall('/api/usage-schedule', { signal })
+}
+
+export function saveUsageSchedule(
+  patch: Partial<import('../../../ui-shared/usage-query-settings').UsageScheduleSettings>,
+): Promise<import('../../../ui-shared/usage-query-settings').UsageScheduleSettings> {
+  return apiCall('/api/usage-schedule', { method: 'PUT', body: patch })
 }

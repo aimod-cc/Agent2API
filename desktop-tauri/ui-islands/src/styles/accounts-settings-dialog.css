@@ -238,6 +238,17 @@
 .acct-dlg-advanced-content { padding: 0 14px 12px; }
 .acct-dlg-advanced-content > [data-slot='field'] { padding: 10px 0 0; }
 .acct-dlg-advanced-note { margin-top: 10px; border-radius: var(--radius-sm); background: var(--surface-inset); padding: 9px 11px; font-size: 11px; }
+.acct-dlg-advanced-divider { height: 1px; background: var(--hairline); margin: 12px 0 2px; }
+.acct-dlg-payload-field { padding: 10px 0 0; }
+.acct-dlg-kv-empty { font-size: 11.5px; color: var(--text-3); padding: 8px 10px; border: 1px dashed var(--hairline); border-radius: var(--radius-sm); background: var(--surface-inset); }
+.acct-dlg-kv-list { display: flex; flex-direction: column; gap: 6px; }
+.acct-dlg-kv-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) auto; gap: 6px; align-items: center; }
+.acct-dlg-kv-remove { color: var(--text-3); font-size: 15px; line-height: 1; }
+.acct-dlg-kv-remove:hover { color: var(--danger); }
+.acct-dlg-body-head { flex-wrap: wrap; gap: 8px; }
+.acct-dlg-body-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.acct-dlg-json-input { min-height: 88px; font-size: 11.5px; line-height: 1.5; resize: vertical; }
+.acct-dlg-field-error { margin-top: 4px; font-size: 11px; line-height: 1.45; color: var(--danger); }
 
 .acct-dlg-danger { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--hairline); border-radius: var(--radius-md); background: var(--surface); }
 .acct-dlg-danger h3 { font-size: 12.5px; font-weight: 400; color: var(--danger); }
@@ -274,7 +285,8 @@
 .acct-usage-interval { min-height: 40px; }
 .acct-usage-interval [data-slot='field-label'] { color: var(--text-2); font-size: 11.5px; }
 .acct-settings-dialog .acct-usage-interval [data-slot='input'] { max-width: 88px; }
-.acct-settings-dialog .acct-usage-interval [data-slot='select-trigger'] { width: 88px; }
+.acct-settings-dialog .acct-usage-interval .acct-usage-unit[data-slot='select-trigger'] { width: 88px; }
+.acct-settings-dialog .acct-usage-interval .acct-usage-schedule-mode[data-slot='select-trigger'] { width: auto; min-width: min(220px, 100%); max-width: 100%; }
 
 /* ── 底栏 ───────────────────────────────────────────────────── */
 

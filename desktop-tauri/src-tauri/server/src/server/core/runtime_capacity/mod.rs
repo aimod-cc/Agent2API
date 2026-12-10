@@ -106,6 +106,39 @@ fn effective(settings: &CapacitySettings, resources: monitor::Resources) -> Limi
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ActiveWorkCounts {
+    /// 进行中或排队中的 HTTP 模型/生图请求数
+    pub requests: usize,
+    /// 活跃中的 WebSocket 等长连接数
+    pub connections: usize,
+    /// 进行中的插件对话、交互或后台任务数
+    pub plugins: usize,
+}
+
+impl ActiveWorkCounts {
+    pub fn total(self) -> usize {
+        self.requests
+            .saturating_add(self.connections)
+            .saturating_add(self.plugins)
+    }
+}
+
+/// 轻量只读采样：不触碰系统资源探针、不拼装 JSON，供桌面更新预检与停机进度展示使用。
+pub fn active_work_counts() -> ActiveWorkCounts {
+    let state = manager().state.lock().unwrap_or_else(|error| error.into_inner());
+    ActiveWorkCounts {
+        requests: state.active[5]
+            .saturating_add(state.active[6])
+            .saturating_add(state.waiters.len()),
+        connections: state.active[4],
+        plugins: state.active[0]
+            .saturating_add(state.active[1])
+            .saturating_add(state.active[2])
+            .saturating_add(state.active[3]),
+    }
+}
+
 pub fn snapshot() -> Value {
     let configured = runtime_capacity::current();
     let resources = monitor::sample();

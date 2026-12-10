@@ -106,7 +106,7 @@ function BindingRowCard({
   }, [savedLevel, binding.alias, model.id, providerId, candidates.join('\u0001')])
 
   const on = binding.enabled !== false
-  const conflicts = on ? [] : enabledBindingConflicts(providerId, binding.alias, model.id)
+  const conflicts = on ? [] : enabledBindingConflicts(providerId, binding.alias, model.id, true)
   const effectiveLevel = reasoningInfo.bindingSupported === true
     ? bindingReasoningLevel(savedLevel, model)
     : ''

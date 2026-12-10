@@ -80,9 +80,9 @@ pub const CLIENTS: &[ClientDef] = &[
     ClientDef {
         id: "zcode", name: "ZCode", vendor: "Z.ai", hue: 265, letter: "ZC",
         icon: "zcode.png", icon_full: true, format: ConfigFormat::Json, binaries: &["zcode"],
-        behavior: "providers", protocols: &["openai_chat", "responses", "anthropic"], writable: true, gateway: true,
+        behavior: "providers", protocols: &["openai_chat", "responses", "anthropic", "gemini"], writable: true, gateway: true,
         models: true, effort: false, default_model: false, toggle: true, env_key: false,
-        needs_restart: true, note: "提供商及模型可并存；本页不把提供商排序当作会话默认模型。",
+        needs_restart: true, note: "提供商及模型可并存；Gemini 协议需要 ZCode 4.2.0+，本页不把提供商排序当作会话默认模型。",
         docs: "https://zcode.ai/",
     },
     ClientDef {
@@ -148,6 +148,14 @@ pub const CLIENTS: &[ClientDef] = &[
         models: false, effort: false, default_model: false, toggle: false, env_key: false,
         needs_restart: true, note: "可读取原生模型选择；没有经过验证的任意网关基址字段，暂不开放写入。",
         docs: "https://cursor.com/docs/cli/reference/configuration",
+    },
+    ClientDef {
+        id: "antigravity", name: "Antigravity", vendor: "Google", hue: 220, letter: "AG",
+        icon: "antigravity.png", icon_full: false, format: ConfigFormat::Json, binaries: &["agy", "antigravity"],
+        behavior: "readonly", protocols: &[], writable: false, gateway: false,
+        models: false, effort: false, default_model: false, toggle: false, env_key: false,
+        needs_restart: true, note: "使用 Google 官方账号与内置模型，不提供自定义网关地址；当前支持检测桌面端与 CLI 安装状态，并管理用户级提示词、Skill 与 MCP。",
+        docs: "https://antigravity.google/docs/getting-started",
     },
     ClientDef {
         id: "vscode-copilot", name: "VS Code Copilot", vendor: "GitHub", hue: 205, letter: "VC",

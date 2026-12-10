@@ -238,8 +238,19 @@ pub(super) async fn normalize(
     headers: &HeaderMap,
     telemetry: &Arc<RequestTelemetry>,
 ) -> Result<Value, GatewayError> {
+    normalize_with_proxy(state, payload, response, headers, telemetry, None).await
+}
+
+pub(super) async fn normalize_with_proxy(
+    state: &ServerState,
+    payload: &Value,
+    response: Value,
+    headers: &HeaderMap,
+    telemetry: &Arc<RequestTelemetry>,
+    proxy_override: Option<Option<&crate::server::core::proxies::ResolvedProxy>>,
+) -> Result<Value, GatewayError> {
     let budget = Duration::from_millis(crate::server::config::timeout_settings().body_ms());
-    let normalize = normalize_inner(state, payload, response, headers, telemetry);
+    let normalize = normalize_inner(state, payload, response, headers, telemetry, proxy_override);
     let timed = async {
         tokio::time::timeout(budget, normalize)
             .await
@@ -260,6 +271,7 @@ async fn normalize_inner(
     response: Value,
     headers: &HeaderMap,
     telemetry: &Arc<RequestTelemetry>,
+    proxy_override: Option<Option<&crate::server::core::proxies::ResolvedProxy>>,
 ) -> Result<Value, GatewayError> {
     let data = response
         .get("data")
@@ -274,18 +286,24 @@ async fn normalize_inner(
         )));
     }
     let snapshot = telemetry.snapshot();
-    let session = state.store().get_session_by_id(&snapshot.account_id);
-    let proxy = session.as_ref().and_then(|session| {
-        crate::server::core::proxies::ResolvedProxy::from_json(&session.proxy)
-            .ok()
-            .flatten()
-    });
-    let system_proxy = snapshot
-        .provider
-        .as_deref()
-        .and_then(adapter_by_id)
-        .is_some_and(|adapter| adapter.system_proxy_when_unset())
-        && proxy.is_none();
+    let (proxy, system_proxy) = match proxy_override {
+        Some(override_proxy) => (override_proxy.cloned(), false),
+        None => {
+            let session = state.store().get_session_by_id(&snapshot.account_id);
+            let proxy = session.as_ref().and_then(|session| {
+                crate::server::core::proxies::ResolvedProxy::from_json(&session.proxy)
+                    .ok()
+                    .flatten()
+            });
+            let system_proxy = snapshot
+                .provider
+                .as_deref()
+                .and_then(adapter_by_id)
+                .is_some_and(|adapter| adapter.system_proxy_when_unset())
+                && proxy.is_none();
+            (proxy, system_proxy)
+        }
+    };
     let output_format = payload
         .get("output_format")
         .and_then(Value::as_str)

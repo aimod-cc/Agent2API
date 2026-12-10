@@ -14,24 +14,28 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-# install.sh 会把这里的用户名 / 路径按实际安装位置改写
-User=agent2api
-Group=agent2api
+# 参考模板：install.sh 会自动将 User / Group / HOME / PATH / ReadWritePaths
+# 改写为当前登录账号（或 --user 指定的已有登录账号），以便访问该账号下的客户端目录。
+User=YOUR_USER
+Group=YOUR_GROUP
 WorkingDirectory=/opt/agent2api
 
 # ── 配置：全部走环境变量 ────────────────────────────────────
 # 变量清单见 /etc/agent2api/agent2api.env（由 install.sh 生成）。
 #
 # ⚠️ 顺序有意义：systemd 按出现顺序赋值，**同名变量的后者覆盖前者**。
-# 所以 EnvironmentFile 必须放在前两条 Environment= **之后** —— 否则用户在
+# 所以 EnvironmentFile 必须放在前几条 Environment= **之后** —— 否则用户在
 # env 文件里改的 AGENT2API_PROXY_HOME / _UI_DIR 会被硬编码默认值顶掉，
 # 表现为「改了配置不生效」。
+Environment=AGENT2API_LINUX_SERVICE_MODE=user
+Environment="HOME=/home/YOUR_USER"
+Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/YOUR_USER/.local/bin"
 Environment=AGENT2API_PROXY_HOME=/var/lib/agent2api
 Environment=AGENT2API_UI_DIR=/opt/agent2api/ui
 EnvironmentFile=/etc/agent2api/agent2api.env
 
 # 关闭直接改写文件的容器更新方式；systemd 通过独立受限升级程序更新。
-# install.sh 会配置本机 socket 与 50-updater.conf，主服务始终没有程序目录写权限。
+# install.sh 会配置本机 socket 与 50-updater.conf，程序目录始终归 root 保护。
 Environment=AGENT2API_SELF_UPDATE=0
 
 ExecStart=/opt/agent2api/agent2api-server
@@ -56,13 +60,12 @@ TimeoutStopSec=65
 LimitNOFILE=65535
 
 # ── 加固 ────────────────────────────────────────────────────
-# 网关只需要：读自己的程序与界面、读写数据目录、出网。
+# 仅放行数据目录与目标登录用户的主目录写权限；系统目录与其他用户主目录保持只读。
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
-# 唯一可写的路径（SQLite 库 / 配置 / 日志都在这下面）
-ReadWritePaths=/var/lib/agent2api
+ProtectHome=no
+ReadWritePaths="/var/lib/agent2api" "/home/YOUR_USER"
 
 [Install]
 WantedBy=multi-user.target

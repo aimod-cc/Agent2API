@@ -73,6 +73,10 @@ fn marker_is_ours_for(target: &Path, service: &str, package_name: &str) -> bool 
 
 pub fn skill_targets(service: &str) -> Vec<Value> {
     let pkg = super::package_name_owned(service);
+    skill_targets_for(service, &pkg)
+}
+
+pub fn skill_targets_for(service: &str, pkg: &str) -> Vec<Value> {
     if pkg.is_empty() {
         return Vec::new();
     }
@@ -82,9 +86,9 @@ pub fn skill_targets(service: &str) -> Vec<Value> {
         if roots.is_empty() {
             continue;
         }
-        let existing = roots.iter().map(|root| skill_dir(root, &pkg)).find(|path| path.exists());
-        let installed = existing.as_ref().is_some_and(|path| marker_is_ours_for(path, service, &pkg));
-        let path = existing.unwrap_or_else(|| skill_dir(&roots[0], &pkg));
+        let existing = roots.iter().map(|root| skill_dir(root, pkg)).find(|path| path.exists());
+        let installed = existing.as_ref().is_some_and(|path| marker_is_ours_for(path, service, pkg));
+        let path = existing.unwrap_or_else(|| skill_dir(&roots[0], pkg));
         rows.push(json!({
             "key": def.id,
             "label": def.name,
@@ -97,6 +101,39 @@ pub fn skill_targets(service: &str) -> Vec<Value> {
     rows
 }
 
+pub fn install_skill_files(
+    service: &str,
+    pkg: &str,
+    contents: &[(String, Vec<u8>)],
+    is_custom: bool,
+    client_ids: &[String],
+) -> Vec<InstallOutcome> {
+    let mut outcomes = Vec::new();
+    for client_id in client_ids {
+        let Some(def) = agents::find(client_id) else {
+            outcomes.push(InstallOutcome::failed(client_id, client_id, "未知客户端"));
+            continue;
+        };
+        let roots = resources::skill_roots(def);
+        if roots.is_empty() {
+            outcomes.push(InstallOutcome::failed(client_id, def.name, "该客户端不支持 Skill"));
+            continue;
+        }
+        // 已装过的那一份优先（保持路径稳定），否则装到该客户端的首选根目录
+        let target = roots
+            .iter()
+            .map(|root| skill_dir(root, pkg))
+            .find(|path| path.exists())
+            .unwrap_or_else(|| skill_dir(&roots[0], pkg));
+        let clean_managed = is_custom && target.exists() && marker_is_ours_for(&target, service, pkg);
+        match write_skill_pack(&target, contents, clean_managed) {
+            Ok(()) => outcomes.push(InstallOutcome::ok(client_id, def.name, target.display().to_string())),
+            Err(error) => outcomes.push(InstallOutcome::failed(client_id, def.name, error)),
+        }
+    }
+    outcomes
+}
+
 pub fn install_skill(
     service: &str,
     variant: &str,
@@ -104,7 +141,6 @@ pub fn install_skill(
     api_key: &str,
     client_ids: &[String],
 ) -> Vec<InstallOutcome> {
-    let mut outcomes = Vec::new();
     let is_custom = super::custom_skill::is_custom_skill_id(service);
     let pkg = super::package_name_owned(service);
     let contents: Vec<(String, Vec<u8>)> = if is_custom {
@@ -167,29 +203,7 @@ pub fn install_skill(
         }
     };
 
-    for client_id in client_ids {
-        let Some(def) = agents::find(client_id) else {
-            outcomes.push(InstallOutcome::failed(client_id, client_id, "未知客户端"));
-            continue;
-        };
-        let roots = resources::skill_roots(def);
-        if roots.is_empty() {
-            outcomes.push(InstallOutcome::failed(client_id, def.name, "该客户端不支持 Skill"));
-            continue;
-        }
-        // 已装过的那一份优先（保持路径稳定），否则装到该客户端的首选根目录
-        let target = roots
-            .iter()
-            .map(|root| skill_dir(root, &pkg))
-            .find(|path| path.exists())
-            .unwrap_or_else(|| skill_dir(&roots[0], &pkg));
-        let clean_managed = is_custom && target.exists() && marker_is_ours_for(&target, service, &pkg);
-        match write_skill_pack(&target, &contents, clean_managed) {
-            Ok(()) => outcomes.push(InstallOutcome::ok(client_id, def.name, target.display().to_string())),
-            Err(error) => outcomes.push(InstallOutcome::failed(client_id, def.name, error)),
-        }
-    }
-    outcomes
+    install_skill_files(service, &pkg, &contents, is_custom, client_ids)
 }
 
 fn write_skill_pack(target: &Path, files: &[(String, Vec<u8>)], clean_managed: bool) -> Result<(), String> {
@@ -258,10 +272,17 @@ fn server_name(service: &str) -> String {
 
 pub fn mcp_targets(service: &str) -> Vec<Value> {
     let name = server_name(service);
+    let custom_transport = super::custom_mcp::find(service).map(|server| server.transport);
+    mcp_targets_for(&name, custom_transport)
+}
+
+pub fn mcp_targets_for(
+    name: &str,
+    custom_transport: Option<super::custom_mcp::CustomMcpTransport>,
+) -> Vec<Value> {
     if name.is_empty() {
         return Vec::new();
     }
-    let custom = super::custom_mcp::find(service);
     let mut rows = Vec::new();
     for def in agents::CLIENTS {
         if def.id == "dsh" && resources::mcp_config_path(def).is_none() {
@@ -275,7 +296,8 @@ pub fn mcp_targets(service: &str) -> Vec<Value> {
             continue;
         };
         let snapshot = resources::snapshot(def, "mcp");
-        let custom_note = custom.as_ref().and_then(|server| super::custom_mcp::client_support_note(server, def));
+        let custom_note = custom_transport
+            .and_then(|transport| super::custom_mcp::client_support_note_for(name, transport, def));
         let supported = custom_note.is_none() && (def.id != "dsh" || snapshot.is_ok());
         let note = custom_note.or_else(|| if def.id == "dsh" { snapshot.as_ref().err().cloned() } else { None });
         let installed = snapshot
@@ -284,7 +306,7 @@ pub fn mcp_targets(service: &str) -> Vec<Value> {
                 snapshot
                     .get("servers")
                     .and_then(Value::as_array)
-                    .map(|servers| servers.iter().any(|server| server.get("name").and_then(Value::as_str) == Some(name.as_str())))
+                    .map(|servers| servers.iter().any(|server| server.get("name").and_then(Value::as_str) == Some(name)))
             })
             .unwrap_or(false);
         rows.push(json!({
@@ -370,6 +392,10 @@ fn mcp_entry(
                 "httpUrl": url,
                 "headers": { "Authorization": authorization },
             }),
+            "antigravity" => json!({
+                "serverUrl": url,
+                "headers": { "Authorization": authorization },
+            }),
             "codex" => json!({
                 "url": url,
                 "http_headers": { "Authorization": authorization },
@@ -425,47 +451,56 @@ fn remove_mcp_entry(def: &agents::ClientDef, name: &str) -> Result<bool, String>
     Ok(true)
 }
 
-pub fn install_mcp(
+pub fn install_custom_mcp_spec(
+    spec: &super::custom_mcp::CustomMcpInstallSpec,
+    client_ids: &[String],
+) -> Vec<InstallOutcome> {
+    let mut outcomes = Vec::new();
+    for client_id in client_ids {
+        let Some(def) = agents::find(client_id) else {
+            outcomes.push(InstallOutcome::failed(client_id, client_id, "未知客户端"));
+            continue;
+        };
+        if resources::mcp_config_path(def).is_none() {
+            outcomes.push(InstallOutcome::failed(client_id, def.name, "该客户端不支持 MCP 配置写入"));
+            continue;
+        }
+        let config = match super::custom_mcp::build_client_entry_from_spec(spec, def) {
+            Ok(config) => config,
+            Err(error) => {
+                outcomes.push(InstallOutcome::failed(client_id, def.name, error));
+                continue;
+            }
+        };
+        match write_mcp_entry(def, &spec.server_name, config) {
+            Ok(path) => outcomes.push(InstallOutcome::ok(client_id, def.name, path)),
+            Err(error) => outcomes.push(InstallOutcome::failed(client_id, def.name, error)),
+        }
+    }
+    outcomes
+}
+
+pub fn install_builtin_mcp(
     service: &str,
     mode: &str,
     base_url: &str,
     api_key: &str,
+    timeout: u64,
     client_ids: &[String],
     image_options: Option<&super::ImageBridgeOptions>,
 ) -> Vec<InstallOutcome> {
-    if let Some(custom) = super::custom_mcp::find(service) {
-        let mut outcomes = Vec::new();
-        for client_id in client_ids {
-            let Some(def) = agents::find(client_id) else {
-                outcomes.push(InstallOutcome::failed(client_id, client_id, "未知客户端"));
-                continue;
-            };
-            if resources::mcp_config_path(def).is_none() {
-                outcomes.push(InstallOutcome::failed(client_id, def.name, "该客户端不支持 MCP 配置写入"));
-                continue;
-            }
-            let config = match super::custom_mcp::build_client_entry(&custom, def) {
-                Ok(config) => config,
-                Err(error) => {
-                    outcomes.push(InstallOutcome::failed(client_id, def.name, error));
-                    continue;
-                }
-            };
-            match write_mcp_entry(def, &custom.server_name, config) {
-                Ok(path) => outcomes.push(InstallOutcome::ok(client_id, def.name, path)),
-                Err(error) => outcomes.push(InstallOutcome::failed(client_id, def.name, error)),
-            }
-        }
-        return outcomes;
+    let name = super::package_name(service);
+    if name.is_empty() {
+        return client_ids
+            .iter()
+            .map(|id| InstallOutcome::failed(id, id, "未知的 MCP 工具服务"))
+            .collect();
     }
-
-    let name = server_name(service);
     let url = format!(
         "{}{}",
         base_url.trim_end_matches('/'),
         super::endpoint(service, "mcp")
     );
-    let timeout = if service == super::IMAGE_GENERATION_SERVICE_ID { 120 } else { super::timeout_seconds(service) };
     let image_bridge = if service == super::IMAGE_GENERATION_SERVICE_ID && mode == "bridge" {
         let options = image_options.ok_or_else(|| "请选择图片输出目录".to_string());
         match options.and_then(super::image_bridge::prepare) {
@@ -510,12 +545,44 @@ pub fn install_mcp(
             config["failOnStartupError"] = json!(false);
             if let Some(object) = config.as_object_mut() { object.remove("type"); }
         }
-        match write_mcp_entry(def, &name, config) {
+        match write_mcp_entry(def, name, config) {
             Ok(path) => outcomes.push(InstallOutcome::ok(client_id, def.name, path)),
             Err(error) => outcomes.push(InstallOutcome::failed(client_id, def.name, error)),
         }
     }
     outcomes
+}
+
+pub fn install_mcp(
+    service: &str,
+    mode: &str,
+    base_url: &str,
+    api_key: &str,
+    client_ids: &[String],
+    image_options: Option<&super::ImageBridgeOptions>,
+) -> Vec<InstallOutcome> {
+    if let Some(custom) = super::custom_mcp::find(service) {
+        let spec = match super::custom_mcp::install_spec(&custom) {
+            Ok(spec) => spec,
+            Err(error) => {
+                return client_ids
+                    .iter()
+                    .map(|client_id| {
+                        let label = agents::find(client_id).map(|def| def.name).unwrap_or(client_id.as_str());
+                        InstallOutcome::failed(client_id, label, error.clone())
+                    })
+                    .collect();
+            }
+        };
+        return install_custom_mcp_spec(&spec, client_ids);
+    }
+
+    let timeout = if service == super::IMAGE_GENERATION_SERVICE_ID {
+        120
+    } else {
+        super::timeout_seconds(service)
+    };
+    install_builtin_mcp(service, mode, base_url, api_key, timeout, client_ids, image_options)
 }
 
 pub fn uninstall_mcp(service: &str, client_ids: &[String]) -> Vec<InstallOutcome> {
