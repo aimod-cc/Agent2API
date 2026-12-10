@@ -211,7 +211,10 @@ fn clear_relogin_after_usage_auth_proven(
 fn error_proves_auth_alive(error: &crate::server::errors::GatewayError) -> bool {
     error.status_code == 403
         && (is_verification_required(error.code.as_deref())
-            || error.code.as_deref() == Some("antigravity_eligibility"))
+            || matches!(
+                error.code.as_deref(),
+                Some("antigravity_eligibility" | "usage_unavailable")
+            ))
 }
 
 /// 查询一个账号的余额 / 积分（**按账号所属 provider 分流到适配器**）。

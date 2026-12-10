@@ -97,6 +97,7 @@ pub(super) struct LiveTurnHandles {
     pub event_rx: mpsc::UnboundedReceiver<AcpEvent>,
     pub mcp_call_rx: mpsc::UnboundedReceiver<(ToolCallRequest, oneshot::Sender<ToolCallResponse>)>,
     pub prompt_rx: oneshot::Receiver<Result<Value, AcpRpcError>>,
+    pub sent_prompt: Vec<Value>,
     pub pending_tools: HashMap<String, oneshot::Sender<ToolCallResponse>>,
     pub usage_cursor: UsageCursor,
 }

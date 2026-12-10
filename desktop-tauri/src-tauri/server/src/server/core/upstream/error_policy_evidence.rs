@@ -85,7 +85,7 @@ pub(super) fn kind(
     if matches!(code, "content_policy_violation" | "content_filter" | "content_blocked" | "content_policy_rejected"
         | "workbuddy_content_blocked" | "prohibited_content" | "refusal" | "safety" | "runtime_sdk_content") { return ErrorKind::Content; }
     if matches!(status, 400 | 413 | 422) || matches!(code, "context_length_exceeded" | "payload_too_large" | "invalid_request_error"
-        | "invalid_request" | "context_window_exceeded" | "model_context_window_exceeded") { return ErrorKind::BadRequest; }
+        | "invalid_request" | "invalid_prompt" | "context_window_exceeded" | "model_context_window_exceeded") { return ErrorKind::BadRequest; }
     if status == 429 || matches!(class, UpstreamErrorClass::QuotaLimited { .. }) { return ErrorKind::RateLimit; }
     if matches!(status, 408 | 500 | 502 | 503 | 504) { return ErrorKind::Transient; }
     if status == 401 { return ErrorKind::Auth; }
@@ -279,6 +279,7 @@ pub(super) fn hard_stop(status: u16, code: &str, codes: &[String]) -> bool {
                     | "image_result_uncertain"
                     | "image_download_failed"
                     | "codar_image_uncertain"
+                    | "invalid_prompt"
             )
     };
     status == 499 || (!code.is_empty() && matches_stop_code(code)) || codes.iter().any(|item| matches_stop_code(item))
@@ -409,5 +410,35 @@ mod tests {
             assert!(!decision.switches(), "{code} must not switch accounts");
             assert!(!decision.cooldown(), "{code} must not trigger cooldown");
         }
+    }
+
+    #[test]
+    fn invalid_prompt_is_bad_request_hard_stop_without_retry_or_cooldown() {
+        let snapshot = ErrorPolicySnapshot::default();
+        let class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "官方 Antigravity CLI 无法解析请求中的图片（image/jpeg）".into(),
+            upstream_code: None,
+        };
+        let body = json!({
+            "code": "invalid_prompt",
+            "message": "官方 Antigravity CLI 无法解析请求中的图片（image/jpeg）"
+        });
+        let decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "antigravity",
+            "gemini-4-neon",
+            &class,
+            400,
+            &body,
+            false,
+            false,
+        );
+        assert_eq!(decision.kind, ErrorKind::BadRequest);
+        assert!(decision.hard_stop, "invalid_prompt must hard_stop");
+        assert!(!decision.retries(), "invalid_prompt must not retry");
+        assert!(!decision.switches(), "invalid_prompt must not switch accounts");
+        assert!(!decision.cooldown(), "invalid_prompt must not trigger cooldown");
     }
 }

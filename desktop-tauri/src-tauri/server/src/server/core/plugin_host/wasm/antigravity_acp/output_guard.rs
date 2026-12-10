@@ -91,12 +91,18 @@ impl InlineError {
                 "Antigravity 已停用该账号服务，请在官方页面申诉或切换账号".to_string(),
                 None,
             ),
-            Self::Eligibility(_) => (
-                403,
-                "antigravity_eligibility",
-                "该账号或当前地区不符合 Antigravity 官方使用条件，请检查账号地区或代理节点".to_string(),
-                None,
-            ),
+            Self::Eligibility(detail) => {
+                let lower = detail.to_ascii_lowercase();
+                let msg = if lower.contains("location")
+                    || lower.contains("region")
+                    || lower.contains("country")
+                {
+                    "Google 判定当前出口地区不支持 Antigravity：请将账号代理切换到 Google 支持的地区，或关闭指向不支持地区的代理".to_string()
+                } else {
+                    "官方报告该账号不符合 Antigravity 使用资格，请在官方页面确认账号状态".to_string()
+                };
+                (403, "antigravity_eligibility", msg, None)
+            }
             Self::ContentBlocked(_) => (
                 400,
                 "antigravity_content_blocked",

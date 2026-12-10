@@ -731,16 +731,29 @@ pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
             "antigravity_service_restricted",
             "Antigravity 已限制或停用该账号服务，请在官方页面处理或切换账号",
         )
-    } else if lower.contains("not eligible")
-        || lower.contains("eligibility check failed")
-        || lower.contains("unsupported country")
+    } else if lower.contains("invalid prompt:") {
+        (
+            400,
+            "invalid_prompt",
+            "官方 Antigravity CLI 拒绝了本次请求内容（输入格式或附件无效），继续原样重发仍会失败，请调整输入内容或开启新对话后重试",
+        )
+    } else if lower.contains("unsupported country")
         || lower.contains("unsupported region")
         || lower.contains("user location is not supported")
     {
         (
             403,
             "antigravity_eligibility",
-            "该账号或当前地区不符合 Antigravity 官方资格要求，请检查账号地区或代理节点",
+            "Google 判定当前出口地区不支持 Antigravity：请将账号代理切换到 Google 支持的地区，或关闭指向不支持地区的代理",
+        )
+    } else if lower.contains("not eligible")
+        || lower.contains("ineligible")
+        || lower.contains("eligibility check failed")
+    {
+        (
+            403,
+            "antigravity_eligibility",
+            "官方报告该账号不符合 Antigravity 使用资格，请在官方页面确认账号状态",
         )
     } else if lower.contains("no capacity available")
         || lower.contains("experiencing high traffic")

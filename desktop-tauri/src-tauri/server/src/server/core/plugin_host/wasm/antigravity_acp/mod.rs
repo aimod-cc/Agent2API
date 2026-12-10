@@ -14,9 +14,11 @@ mod output_guard;
 mod pool;
 mod profile;
 mod prompt;
+mod prompt_guard;
 mod step_usage;
 mod tool_gate;
 mod turn;
+mod usage_cli;
 
 use std::sync::Arc;
 
@@ -106,7 +108,7 @@ pub(super) async fn invoke(
             .await
         }
         "agy.acp.models" => cli::list_models(context, params).await,
-        "agy.acp.usage" => cli::query_usage(context, params).await,
+        "agy.acp.usage" => usage_cli::query_usage(context, params).await,
         "agy.acp.refresh" => cli::refresh_token(context, params).await,
         "agy.acp.verify_import" => cli::verify_import(context, params).await,
         "agy.acp.login.start" => login::start(context, params).await,
