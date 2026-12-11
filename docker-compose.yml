@@ -38,6 +38,9 @@ services:
     ports:
       - "3065:3065"
     environment:
+      # 报表 / 请求日志按天切分用的时区（chrono::Local 读 TZ）。默认北京时间，
+      # 海外部署可用 TZ=UTC 等覆盖。
+      TZ: ${TZ:-Asia/Shanghai}
       # 面板管理员：可选。不设时走登录页注册（首次打开面板即提示）；
       # 无人值守 / IaC 部署才需要在这里预置（密码明文填，启动时自动
       # 转 bcrypt 哈希，库里只存哈希）。
