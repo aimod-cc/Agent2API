@@ -27,6 +27,9 @@
 
 use serde_json::Value;
 
+use crate::server::core::account_store::store_util::js_truthy;
+use crate::server::core::usage_records;
+
 /// 明细表名。建表 / 写入 / 裁剪共用。
 pub const TABLE: &str = "account_credit_snapshots";
 
@@ -42,9 +45,16 @@ pub const MIN_GAP_MS: i64 = 5 * 60 * 1000;
 /// 看见、让闲置账号每天都有样本 —— 否则一天只有一条变化样本的日子会被标成「不完整」。
 pub const HEARTBEAT_MS: i64 = 30 * 60 * 1000;
 
-/// 报表只统计的合计钱包。已对线上数据核实它等于三个子钱包之和
+/// 报表优先统计的合计钱包（带累计已用量）。已对线上数据核实它等于三个子钱包之和
 /// （`usageOnDemand / Bonus / BasicPackageCredit`），所以只取它一个就不会重复计。
 pub const TOTAL_WALLET: &str = "meter:usageTotalPackageCredit";
+
+/// 仅返回剩余余额、无累计已用量（`creditUsed`）的提供商使用的合成钱包类型。
+/// 报表按相邻快照的 `credit_remaining` 下降量之和算消耗，余额上升（签到 / 充值 / 礼包）不计入。
+pub const BALANCE_WALLET: &str = "balance:remaining";
+
+/// 过滤浮点计算误差。
+const EPSILON: f64 = 1e-6;
 
 /// 一条积分钱包快照（数值全是积分单位）。
 #[derive(Debug, Clone, PartialEq)]
@@ -55,44 +65,114 @@ pub struct CreditSnapshot {
     pub credit_total: f64,
 }
 
-/// 从余额查询结果里提取每个积分钱包的快照行。
+/// 从余额查询结果里提取积分快照行。
 ///
-/// 认两种形状：CodeArts 的 `wallets[]`（每个钱包自带 `creditUsed / creditRemaining /
-/// creditTotal`）；`credits[]` 是按积分包的列表，它多出有效期与面额，这里不取
-/// ——同一个账号会重复计（一个包一行，加起来才是账号余额），差分口径会乱。
-/// 钱包没有 `creditUsed`（只给了剩余量）的跳过：没有已用量就做不了差分。
+/// 优先认带 `creditUsed` 的 `wallets[]`（如 CodeArts 合计钱包）；若没有可用的
+/// `creditUsed` 钱包，则回退提取非百分比、非货币单位的剩余积分（`totalLeft` /
+/// `available` / 单来源 / `wallets[].balance`），记为 [`BALANCE_WALLET`]，由报表按
+/// 相邻快照剩余余额的下降量累加消耗。
 /// 数值不是有限数的（NaN / 缺失）整条跳过，不写 0 进去冒充「用完了」。
 pub fn extract_wallets(usage: &Value) -> Vec<CreditSnapshot> {
     let mut out = Vec::new();
-    let Some(wallets) = usage.get("wallets").and_then(Value::as_array) else {
+    if let Some(wallets) = usage.get("wallets").and_then(Value::as_array) {
+        for wallet in wallets {
+            let Some(wallet) = wallet.as_object() else { continue };
+            let Some(credit_used) = finite(wallet.get("creditUsed")) else { continue };
+            // 已用量在就认这条；剩余 / 总量缺失时记 0.0 而不是跳过 —— 差分只用已用量，
+            // 不能因为上游少给一个字段就丢掉整条可用的样本。
+            let credit_remaining = finite(wallet.get("creditRemaining")).unwrap_or(0.0);
+            let credit_total = finite(wallet.get("creditTotal")).unwrap_or(0.0);
+            let wallet_type = wallet
+                .get("type")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("default")
+                .to_string();
+            out.push(CreditSnapshot {
+                wallet_type,
+                credit_used,
+                credit_remaining,
+                credit_total,
+            });
+        }
+    }
+    if !out.is_empty() {
         return out;
-    };
-    for wallet in wallets {
-        let Some(wallet) = wallet.as_object() else { continue };
-        let Some(credit_used) = finite(wallet.get("creditUsed")) else { continue };
-        // 已用量在就认这条；剩余 / 总量缺失时记 0.0 而不是跳过 —— 差分只用已用量，
-        // 不能因为上游少给一个字段就丢掉整条可用的样本。
-        let credit_remaining = finite(wallet.get("creditRemaining")).unwrap_or(0.0);
-        let credit_total = finite(wallet.get("creditTotal")).unwrap_or(0.0);
-        let wallet_type = wallet
-            .get("type")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("default")
-            .to_string();
+    }
+    if let Some(remaining) = extract_remaining_balance(usage) {
         out.push(CreditSnapshot {
-            wallet_type,
-            credit_used,
-            credit_remaining,
-            credit_total,
+            wallet_type: BALANCE_WALLET.to_string(),
+            credit_used: 0.0,
+            credit_remaining: remaining,
+            credit_total: 0.0,
         });
     }
     out
 }
 
+/// 从无 `creditUsed` 的余额形状里提取可统计的剩余积分。
+/// 跳过无限额、百分比及货币单位（如 `$` / `¥`），避免把非积分余额混入积分报表。
+fn extract_remaining_balance(usage: &Value) -> Option<f64> {
+    let fields = usage.as_object()?;
+    if fields.get("unlimited").map(js_truthy).unwrap_or(false) {
+        return None;
+    }
+    let unit = usage_records::extract_unit(usage);
+    if is_non_credit_unit(&unit) {
+        return None;
+    }
+    let (remaining, unlimited) = usage_records::extract_remaining(usage);
+    if unlimited {
+        return None;
+    }
+    if let Some(value) = remaining {
+        return Some(value);
+    }
+    // 插件显式声明 `available: null`（如纯百分比/窗口制订阅）时尊重声明，不强行兜底。
+    if matches!(fields.get("available"), Some(Value::Null)) {
+        return None;
+    }
+    // 兜底：部分上游只在 `wallets[]` 里给 `balance` / `creditRemaining`（如 Raccoon）。
+    let wallets = fields.get("wallets").and_then(Value::as_array)?;
+    let mut sum = 0.0;
+    let mut matched = false;
+    for wallet in wallets {
+        let Some(obj) = wallet.as_object() else { continue };
+        let wallet_unit = obj.get("unit").and_then(Value::as_str).unwrap_or("");
+        if is_non_credit_unit(wallet_unit) {
+            continue;
+        }
+        let Some(balance) = finite(obj.get("balance")).or_else(|| finite(obj.get("creditRemaining"))) else {
+            continue;
+        };
+        sum += balance;
+        matched = true;
+    }
+    matched.then_some(sum)
+}
+
+fn is_non_credit_unit(unit: &str) -> bool {
+    let trimmed = unit.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "%" | "percent" | "百分比" | "$" | "usd" | "¥" | "￥" | "cny" | "rmb" | "€" | "eur" | "元" | "美元"
+    )
+}
+
 fn finite(value: Option<&Value>) -> Option<f64> {
     value.and_then(Value::as_f64).filter(|value| value.is_finite())
+}
+
+fn primary_snapshot(snapshots: &[CreditSnapshot]) -> Option<&CreditSnapshot> {
+    snapshots
+        .iter()
+        .find(|snapshot| snapshot.wallet_type == TOTAL_WALLET)
+        .or_else(|| snapshots.iter().find(|snapshot| snapshot.wallet_type == BALANCE_WALLET))
 }
 
 // ─── 落库 ──────────────────────────────────────────────────────
@@ -209,14 +289,14 @@ fn write_snapshots(
             ],
         )?;
     }
-    // 名册：有合计钱包就登记，首次时刻取明细里最早的一条（主键索引上的 MIN 是一次定位，
-    // 不是扫描）。INSERT OR IGNORE：登记过的账号不动。
-    if snapshots.iter().any(|snapshot| snapshot.wallet_type == TOTAL_WALLET) {
+    // 名册：有合计钱包或剩余余额快照就登记，首次时刻取明细里最早的一条（主键索引上的
+    // MIN 是一次定位，不是扫描）。INSERT OR IGNORE：登记过的账号不动。
+    if let Some(primary) = primary_snapshot(snapshots) {
         conn.execute(
             "INSERT OR IGNORE INTO account_credit_seen (account_id, first_ts) \
              VALUES (?1, (SELECT MIN(ts) FROM account_credit_snapshots \
                           WHERE account_id = ?1 AND wallet_type = ?2))",
-            params![account_id, TOTAL_WALLET],
+            params![account_id, primary.wallet_type],
         )?;
     }
     // 裁剪：只删**已经成功汇总**的完整日期对应的明细。如果汇总没跟上（每轮最多 7 天），
@@ -239,42 +319,51 @@ fn reopen_rolled_days(conn: &rusqlite::Connection, now_ms: i64) -> rusqlite::Res
     )
 }
 
-/// 这次余额查询要不要落快照。以合计钱包的已用量为准（报表只认它）：
+/// 这次余额查询要不要落快照。以合计钱包的已用量或合成钱包的剩余余额为准（报表只认它）：
 ///
-/// * 这个账号还没有合计钱包的明细 → 记（第一次见到它）；
-/// * 读数变了 → 离上一条满 [`MIN_GAP_MS`] 才记。中间几次查询的上升量不会丢，
+/// * 这个账号还没有对应主钱包的明细 → 记（第一次见到它）；
+/// * 读数变了 → 离上一条满 [`MIN_GAP_MS`] 才记。中间几次查询的变化不会丢，
 ///   到点那条样本带着全部差值；
 /// * 读数没变 → 每 [`HEARTBEAT_MS`] 记一条。
 ///
-/// 快照里没有合计钱包的（报表用不上）不判断，照旧每次都记。
+/// 快照里没有合计钱包也没有剩余余额钱包的（报表用不上）不判断，照旧每次都记。
 fn should_write(
     conn: &rusqlite::Connection,
     account_id: &str,
     snapshots: &[CreditSnapshot],
     now_ms: i64,
 ) -> rusqlite::Result<bool> {
-    let Some(total) = snapshots.iter().find(|snapshot| snapshot.wallet_type == TOTAL_WALLET) else {
+    let Some(primary) = primary_snapshot(snapshots) else {
         return Ok(true);
     };
-    let Some((last_ts, last_used)) = last_total_sample(conn, account_id)? else {
+    let Some((last_ts, last_used, last_remaining)) = last_wallet_sample(conn, account_id, &primary.wallet_type)? else {
         return Ok(true);
     };
     let since_last = now_ms - last_ts;
-    Ok(if last_used == total.credit_used {
+    let unchanged = if primary.wallet_type == BALANCE_WALLET {
+        (last_remaining - primary.credit_remaining).abs() <= EPSILON
+    } else {
+        last_used == primary.credit_used
+    };
+    Ok(if unchanged {
         since_last >= HEARTBEAT_MS
     } else {
         since_last >= MIN_GAP_MS
     })
 }
 
-const LAST_TOTAL_SQL: &str = "SELECT ts, credit_used FROM account_credit_snapshots \
+const LAST_TOTAL_SQL: &str = "SELECT ts, credit_used, credit_remaining FROM account_credit_snapshots \
      WHERE account_id = ?1 AND wallet_type = ?2 ORDER BY ts DESC LIMIT 1";
 
-/// 某账号合计钱包的最后一条明细 `(时间戳, 已用积分)`；没有时为 `None`。
+/// 某账号指定钱包的最后一条明细 `(时间戳, 已用积分, 剩余积分)`；没有时为 `None`。
 /// 走主键索引 `(account_id, wallet_type, ts)` 倒着取第一条，不排序。
-fn last_total_sample(conn: &rusqlite::Connection, account_id: &str) -> rusqlite::Result<Option<(i64, f64)>> {
-    conn.query_row(LAST_TOTAL_SQL, params![account_id, TOTAL_WALLET], |row| {
-        Ok((row.get(0)?, row.get(1)?))
+fn last_wallet_sample(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    wallet_type: &str,
+) -> rusqlite::Result<Option<(i64, f64, f64)>> {
+    conn.query_row(LAST_TOTAL_SQL, params![account_id, wallet_type], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
     })
     .optional()
 }
@@ -392,6 +481,58 @@ fn daily_usage(samples: &[(i64, f64)], day_of: impl Fn(i64) -> NaiveDate) -> BTr
     out
 }
 
+/// 按剩余余额时间序列（`(毫秒时间戳, 剩余积分)`）逐日算出积分消耗：
+/// 相邻两条余额下降量之和为消耗；余额上升（签到 / 充值 / 新礼包）不计入消耗，也不记为重置。
+fn daily_usage_from_balance(
+    samples: &[(i64, f64)],
+    day_of: impl Fn(i64) -> NaiveDate,
+) -> BTreeMap<NaiveDate, DayUsage> {
+    let mut out: BTreeMap<NaiveDate, DayUsage> = BTreeMap::new();
+    let mut counts: BTreeMap<NaiveDate, usize> = BTreeMap::new();
+    let mut previous: Option<(NaiveDate, f64)> = None;
+    for &(ts, remaining) in samples {
+        let day = day_of(ts);
+        *counts.entry(day).or_insert(0) += 1;
+        let entry = out
+            .entry(day)
+            .or_insert_with(|| DayUsage { credit_used: 0.0, resets: 0, partial: false });
+        if let Some((previous_day, previous_remaining)) = previous {
+            if previous_day == day {
+                let drop = previous_remaining - remaining;
+                if drop > EPSILON {
+                    entry.credit_used += drop;
+                }
+            }
+        }
+        previous = Some((day, remaining));
+    }
+    for (day, usage) in &mut out {
+        usage.partial = counts.get(day).copied().unwrap_or(0) < 2;
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeriesKind {
+    Used,
+    Remaining,
+}
+
+struct DaySeries {
+    kind: SeriesKind,
+    points: Vec<(i64, f64)>,
+}
+
+fn daily_usage_for_series(
+    series: &DaySeries,
+    day_of: impl Fn(i64) -> NaiveDate,
+) -> BTreeMap<NaiveDate, DayUsage> {
+    match series.kind {
+        SeriesKind::Used => daily_usage(&series.points, day_of),
+        SeriesKind::Remaining => daily_usage_from_balance(&series.points, day_of),
+    }
+}
+
 /// 毫秒时间戳 → 本地时区的日期。
 ///
 /// 与 `request_stats::clock::day_of` 是同一口径（`chrono::Local`，即容器时区）；
@@ -461,12 +602,16 @@ pub fn first_snapshot_ts(conn: &rusqlite::Connection) -> rusqlite::Result<Option
 const DAY_SERIES_SQL: &str = "SELECT ts, credit_used FROM account_credit_snapshots \
      WHERE account_id = ?1 AND wallet_type = ?2 AND ts >= ?3 AND ts < ?4 ORDER BY ts";
 
-/// 某一天里每个账号的合计钱包明细（按时间升序），只列这一天有样本的账号。
+const DAY_BALANCE_SERIES_SQL: &str = "SELECT ts, credit_remaining FROM account_credit_snapshots \
+     WHERE account_id = ?1 AND wallet_type = ?2 AND ts >= ?3 AND ts < ?4 ORDER BY ts";
+
+/// 某一天里每个账号的主钱包明细（按时间升序），只列这一天有样本的账号。
+/// 优先读带 `creditUsed` 的 [`TOTAL_WALLET`]，若当天无该钱包则回退读 [`BALANCE_WALLET`]。
 ///
 /// 账号清单取名册，再逐账号走主键索引取一段 —— 不排序、不扫全表：连接没开内存
 /// 临时表，大排序在只读根文件系统的容器里可能落不了盘；而全表按时间扫再过滤
 /// 钱包类型，读的行是这里的 4 倍。
-fn day_series(conn: &rusqlite::Connection, day: NaiveDate) -> rusqlite::Result<BTreeMap<String, Vec<(i64, f64)>>> {
+fn day_series(conn: &rusqlite::Connection, day: NaiveDate) -> rusqlite::Result<BTreeMap<String, DaySeries>> {
     let Some((start_ts, end_ts)) = day_bounds(day) else {
         return Ok(BTreeMap::new());
     };
@@ -478,14 +623,23 @@ fn day_series(conn: &rusqlite::Connection, day: NaiveDate) -> rusqlite::Result<B
         rows.collect::<rusqlite::Result<_>>()?
     };
     let mut out = BTreeMap::new();
-    let mut stmt = conn.prepare_cached(DAY_SERIES_SQL)?;
+    let mut used_stmt = conn.prepare_cached(DAY_SERIES_SQL)?;
+    let mut balance_stmt = conn.prepare_cached(DAY_BALANCE_SERIES_SQL)?;
     for account_id in accounts {
-        let rows = stmt.query_map(params![account_id, TOTAL_WALLET, start_ts, end_ts], |row| {
+        let used_rows = used_stmt.query_map(params![account_id, TOTAL_WALLET, start_ts, end_ts], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
-        let series: Vec<(i64, f64)> = rows.collect::<rusqlite::Result<_>>()?;
-        if !series.is_empty() {
-            out.insert(account_id, series);
+        let used_points: Vec<(i64, f64)> = used_rows.collect::<rusqlite::Result<_>>()?;
+        if !used_points.is_empty() {
+            out.insert(account_id, DaySeries { kind: SeriesKind::Used, points: used_points });
+            continue;
+        }
+        let balance_rows = balance_stmt.query_map(params![account_id, BALANCE_WALLET, start_ts, end_ts], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        let balance_points: Vec<(i64, f64)> = balance_rows.collect::<rusqlite::Result<_>>()?;
+        if !balance_points.is_empty() {
+            out.insert(account_id, DaySeries { kind: SeriesKind::Remaining, points: balance_points });
         }
     }
     Ok(out)
@@ -499,8 +653,9 @@ fn rollup_day(conn: &rusqlite::Connection, day: NaiveDate) -> rusqlite::Result<(
          VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
     for (account_id, series) in day_series(conn, day)? {
-        let Some(usage) = daily_usage(&series, day_of_local).remove(&day) else { continue };
-        put.execute(params![account_id, date_key(day), usage.credit_used, usage.resets, series.len() as i64])?;
+        let samples = series.points.len() as i64;
+        let Some(usage) = daily_usage_for_series(&series, day_of_local).remove(&day) else { continue };
+        put.execute(params![account_id, date_key(day), usage.credit_used, usage.resets, samples])?;
     }
     Ok(())
 }
@@ -703,7 +858,7 @@ fn usage_by_day(
             for day in actual_days {
                 if !rolled.contains(&day) {
                     for (account_id, series) in day_series(conn, day)? {
-                        out.entry(account_id).or_default().extend(daily_usage(&series, day_of_local));
+                        out.entry(account_id).or_default().extend(daily_usage_for_series(&series, day_of_local));
                     }
                 }
             }
@@ -711,7 +866,7 @@ fn usage_by_day(
     }
     if start_date <= today && today <= end_date {
         for (account_id, series) in day_series(conn, today)? {
-            out.entry(account_id).or_default().extend(daily_usage(&series, day_of_local));
+            out.entry(account_id).or_default().extend(daily_usage_for_series(&series, day_of_local));
         }
     }
     Ok(out)
@@ -875,11 +1030,32 @@ mod tests {
     }
 
     #[test]
-    fn returns_empty_when_there_is_no_wallets_array() {
-        // WorkBuddy 的形状（credits[] 按积分包）与完全空的结果都不产快照
-        assert!(extract_wallets(&json!({"credits": [{"remain": 10.0, "total": 20.0}], "totalLeft": 10})).is_empty());
+    fn returns_empty_when_there_is_no_usable_balance() {
         assert!(extract_wallets(&json!({})).is_empty());
         assert!(extract_wallets(&json!({"wallets": "not-an-array"})).is_empty());
+        assert!(extract_wallets(&json!({"unlimited": true, "available": 100.0})).is_empty());
+        assert!(extract_wallets(&json!({"available": 80.0, "unit": "%"})).is_empty());
+        assert!(extract_wallets(&json!({"available": 12.5, "unit": "$"})).is_empty());
+        assert!(extract_wallets(&json!({"available": 50.0, "unit": "¥"})).is_empty());
+        assert!(extract_wallets(&json!({"available": null, "wallets": [{"type": "credits", "balance": 10.0}]})).is_empty());
+    }
+
+    #[test]
+    fn extracts_remaining_balance_for_workbuddy_plugin_and_raccoon_shapes() {
+        // WorkBuddy：totalLeft + credits[]
+        let workbuddy = json!({"credits": [{"remain": 10.0, "total": 20.0}], "totalLeft": 10.0});
+        assert_eq!(extract_wallets(&workbuddy), vec![snap(BALANCE_WALLET, 0.0, 10.0, 0.0)]);
+
+        // WorkBuddy 插件版：available
+        let plugin = json!({"available": 320.5, "windows": [], "quotaSources": []});
+        assert_eq!(extract_wallets(&plugin), vec![snap(BALANCE_WALLET, 0.0, 320.5, 0.0)]);
+
+        // Raccoon：仅有 wallets[].balance，无 creditUsed 与顶层 available
+        let raccoon = json!({"wallets": [
+            {"type": "daily_points", "displayName": "每日积分", "balance": 100.0},
+            {"type": "reward_points", "displayName": "奖励积分", "balance": 50.5},
+        ]});
+        assert_eq!(extract_wallets(&raccoon), vec![snap(BALANCE_WALLET, 0.0, 150.5, 0.0)]);
     }
 
     #[test]
@@ -1104,6 +1280,9 @@ mod tests {
             let day = plan(conn, DAY_SERIES_SQL, params!["a", TOTAL_WALLET, 1_000, 2_000]);
             assert!(day.iter().any(|line| line.contains("sqlite_autoindex_account_credit_snapshots_1")), "{day:?}");
             assert!(!day.iter().any(|line| line.contains("TEMP B-TREE")), "按天取明细不该排序：{day:?}");
+            let balance_day = plan(conn, DAY_BALANCE_SERIES_SQL, params!["a", BALANCE_WALLET, 1_000, 2_000]);
+            assert!(balance_day.iter().any(|line| line.contains("sqlite_autoindex_account_credit_snapshots_1")), "{balance_day:?}");
+            assert!(!balance_day.iter().any(|line| line.contains("TEMP B-TREE")), "按天取剩余余额明细不该排序：{balance_day:?}");
             let scan = plan(conn, BACKFILL_SQL, params![TOTAL_WALLET]);
             assert!(scan.iter().any(|line| line.contains("idx_account_credit_snapshots_ts")), "{scan:?}");
             assert!(!scan.iter().any(|line| line.contains("TEMP B-TREE")), "补名册不该排序：{scan:?}");
@@ -1509,6 +1688,61 @@ mod tests {
             // 间隔内的写入不再触发：拿「27 日也过完了」的时刻去试，它不该被汇总
             rollup_if_due(conn, now + ROLLUP_INTERVAL_MS, &next);
             assert_eq!(rolled_days(conn).len(), 1);
+        })
+        .expect("库不可用");
+    }
+
+    #[test]
+    fn balance_only_accounts_record_throttle_rollup_and_ignore_recharges() {
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("credit-snapshots-balance-only");
+        let now = at("2026-11-27", 12, 0);
+        db.with(|conn| {
+            // WorkBuddy 账号：26 日 10:00 余额 500 -> 10:02 变 490（不满 MIN_GAP_MS 跳过）->
+            // 10:10 变 460（消耗 40）-> 10:20 签到涨到 560（不计入消耗）-> 10:30 降到 545（再消耗 15）
+            // 27 日 09:00 545 -> 09:10 535（消耗 10）
+            let write_wb = |remaining: f64, ts: i64| {
+                let snaps = extract_wallets(&json!({"totalLeft": remaining, "credits": [{"remain": remaining}]}));
+                write_snapshots(conn, "wb-1", &snaps, ts).unwrap();
+            };
+            write_wb(500.0, at("2026-11-26", 10, 0));
+            write_wb(490.0, at("2026-11-26", 10, 2));
+            write_wb(460.0, at("2026-11-26", 10, 10));
+            write_wb(560.0, at("2026-11-26", 10, 20));
+            write_wb(545.0, at("2026-11-26", 10, 30));
+            write_wb(545.0, at("2026-11-27", 9, 0));
+            write_wb(535.0, at("2026-11-27", 9, 10));
+
+            // Raccoon 账号：仅有 wallets[].balance，26 日消耗 20
+            let write_rc = |daily: f64, reward: f64, ts: i64| {
+                let snaps = extract_wallets(&json!({"wallets": [
+                    {"type": "daily_points", "balance": daily},
+                    {"type": "reward_points", "balance": reward},
+                ]}));
+                write_snapshots(conn, "rc-1", &snaps, ts).unwrap();
+            };
+            write_rc(100.0, 50.0, at("2026-11-26", 11, 0));
+            write_rc(80.0, 50.0, at("2026-11-26", 11, 10));
+
+            // CodeArts 账号同库共存：26 日消耗 30
+            write_total(conn, "ca-1", 10.0, at("2026-11-26", 10, 0));
+            write_total(conn, "ca-1", 40.0, at("2026-11-26", 10, 10));
+
+            let out = read(
+                conn,
+                &names(&[("wb-1", "WorkBuddy"), ("rc-1", "Raccoon"), ("ca-1", "CodeArts")]),
+                day("2026-11-26"),
+                day("2026-11-27"),
+                now,
+            );
+            // wb-1: 26 日 55 + 27 日 10 = 65；ca-1: 30；rc-1: 20；总计 115
+            assert_eq!(out["totalCreditUsed"], 115.0);
+            assert_eq!(out["firstSnapshotAt"], at("2026-11-26", 10, 0));
+            let accounts = out["accounts"].as_array().unwrap();
+            assert_eq!(accounts.len(), 3);
+            assert_eq!((accounts[0]["id"].as_str(), accounts[0]["creditUsed"].as_f64(), accounts[0]["resets"].as_u64()), (Some("wb-1"), Some(65.0), Some(0)));
+            assert_eq!((accounts[1]["id"].as_str(), accounts[1]["creditUsed"].as_f64()), (Some("ca-1"), Some(30.0)));
+            assert_eq!((accounts[2]["id"].as_str(), accounts[2]["creditUsed"].as_f64()), (Some("rc-1"), Some(20.0)));
+            assert_eq!(rolled_days(conn), vec!["2026-11-26".to_string()]);
         })
         .expect("库不可用");
     }

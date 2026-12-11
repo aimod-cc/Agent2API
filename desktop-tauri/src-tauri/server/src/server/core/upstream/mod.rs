@@ -107,7 +107,7 @@ use crate::server::logging;
 
 use self::connections::{ConnectionGuard, Connections};
 use self::rate_limiter::AccountRateLimiter;
-use self::sse::{FramePolicy, ReasoningCoalescer};
+use self::sse::{FramePolicy, ReasoningCoalescer, REASONING_COALESCE_MAX_WAIT};
 
 #[cfg(test)]
 mod capture_tests;
@@ -846,6 +846,9 @@ pub struct ForwardStream {
     /// 收尾，描述口径也一致。
     inner: Option<futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>>>,
     coalescer: ReasoningCoalescer,
+    /// 思考帧定时冲刷器：绑定到 `ReasoningCoalescer::pending_reasoning_batch()` 批次号，
+    /// 仅在新一批思考进入空缓冲时武装，避免不足字符阈值时长时间停顿。
+    reasoning_flush_timer: Option<(u64, std::pin::Pin<Box<tokio::time::Sleep>>)>,
     /// 上游已结束（不再 poll 上游，只把 pending 吐完）
     upstream_done: bool,
     /// 缓存的待下发帧（一个上游 chunk 可能产出多帧）
@@ -934,6 +937,7 @@ impl ForwardStream {
             inner: Some(inner),
             coalescer: ReasoningCoalescer::with_telemetry(telemetry.clone())
                 .with_policy(policy),
+            reasoning_flush_timer: None,
             upstream_done: false,
             pending: std::collections::VecDeque::new(),
             _slot: slot,
@@ -948,6 +952,28 @@ impl ForwardStream {
     fn finish_upstream_timing(&mut self) {
         if let Some(timing) = self.upstream_timing.take() {
             self.telemetry.commit_upstream_stream_timing(timing.finish());
+        }
+    }
+
+    /// 同步思考帧定时冲刷器：缓冲清空时撤销；进入新批次时按最大等待时长武装；
+    /// 同一批次继续追加字符时不重置，保证最迟经过 `REASONING_COALESCE_MAX_WAIT` 必下发。
+    fn sync_reasoning_timer(&mut self) {
+        match self.coalescer.pending_reasoning_batch() {
+            None => {
+                self.reasoning_flush_timer = None;
+            }
+            Some(batch_id) => {
+                let already_armed = matches!(
+                    self.reasoning_flush_timer,
+                    Some((armed_id, _)) if armed_id == batch_id
+                );
+                if !already_armed {
+                    self.reasoning_flush_timer = Some((
+                        batch_id,
+                        Box::pin(tokio::time::sleep(REASONING_COALESCE_MAX_WAIT)),
+                    ));
+                }
+            }
         }
     }
 }
@@ -978,10 +1004,21 @@ impl Stream for ForwardStream {
                 None => std::task::Poll::Ready(None),
             };
             match next {
-                std::task::Poll::Pending => return std::task::Poll::Pending,
+                std::task::Poll::Pending => {
+                    if let Some((_, timer)) = self.reasoning_flush_timer.as_mut() {
+                        if std::future::Future::poll(timer.as_mut(), context).is_ready() {
+                            self.reasoning_flush_timer = None;
+                            if let Some(frame) = self.coalescer.flush_reasoning() {
+                                return std::task::Poll::Ready(Some(Ok(frame)));
+                            }
+                        }
+                    }
+                    return std::task::Poll::Pending;
+                }
                 std::task::Poll::Ready(None) => {
                     // 先释放真实来源并收口合并前计时，再排收尾帧；外层记账槽仍保留到响应流结束。
                     drop(self.inner.take());
+                    self.reasoning_flush_timer = None;
                     self.upstream_done = true;
                     self.finish_upstream_timing();
                     for frame in self.coalescer.finish() {
@@ -1001,12 +1038,14 @@ impl Stream for ForwardStream {
                     for frame in self.coalescer.push(&bytes[..]) {
                         self.pending.push_back(frame);
                     }
+                    self.sync_reasoning_timer();
                     // 单行超过上限（见 `protocol::MAX_LINE_BYTES`）：合并器已丢弃滞留的
                     // 半行，这条流不可能再完整。就地断流：丢掉上游（不再读它），换成
                     // 一条只吐一个错误的流，下一轮就走下面传输中断那条收尾路径（已累积
                     // 的思考 → 错误帧 → [DONE]）；同一行走非流式聚合器时的 502 同一结论。
                     if self.coalescer.overflowed() {
                         drop(self.inner.take());
+                        self.reasoning_flush_timer = None;
                         let failure: futures::stream::BoxStream<
                             'static,
                             Result<Bytes, std::io::Error>,
@@ -1021,6 +1060,7 @@ impl Stream for ForwardStream {
                     // 不 panic。先把已累积的 reasoning 冲刷出去，再补上
                     // 「错误帧 + [DONE]」收尾（与 Node 一致）。
                     drop(self.inner.take());
+                    self.reasoning_flush_timer = None;
                     self.upstream_done = true;
                     self.finish_upstream_timing();
                     for frame in self.coalescer.finish() {
@@ -1233,7 +1273,10 @@ mod tests {
         );
         let output = drain(stream).await;
         let _ = producer.await;
-        assert!(output.contains("think1 think2"), "合并输出应包含完整思考");
+        assert!(
+            output.contains("think1 ") && output.contains("think2"),
+            "输出应包含完整思考内容: {output}"
+        );
 
         let snap = telemetry.snapshot();
         assert_eq!(snap.upstream_timing_rounds, 1);
@@ -1245,5 +1288,36 @@ mod tests {
             "合并前思考跨度应保留真实间隔: {}ms",
             last.saturating_sub(first)
         );
+    }
+
+    #[tokio::test]
+    async fn forward_stream_flushes_buffered_reasoning_after_max_wait() {
+        use futures::StreamExt;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let _ = tx.send(Ok(Bytes::from_static(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"短思考\"}}]}\n\n".as_bytes(),
+        )));
+        let upstream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let mut stream = ForwardStream::from_translated(
+            Box::pin(upstream),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            Arc::new(usage::RequestTelemetry::new()),
+            FramePolicy::default(),
+        );
+        // 即使上游保持打开且未凑满字符阈值，超过最大等待时间后也应立刻下发
+        let first = tokio::time::timeout(
+            std::time::Duration::from_millis(600),
+            stream.next(),
+        )
+        .await
+        .expect("定时冲刷应在等待窗口内触发")
+        .expect("流不应提前结束")
+        .expect("不应产生错误");
+        let text = String::from_utf8_lossy(&first);
+        assert!(text.contains("短思考"), "定时冲刷应下发已攒的思考文本: {text}");
+        drop(tx);
     }
 }

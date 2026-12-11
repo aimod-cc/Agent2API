@@ -4,8 +4,9 @@
 //! ── 为什么需要它 ────────────────────────────────────────────
 //! 上游把思考（reasoning_content）拆成 1-2 个词一帧的小分片，部分客户端按
 //! SSE 帧渲染思考块，会把一句思考碎成几十个小块。透传时把相邻 reasoning 帧
-//! 攒到 ≥ REASONING_COALESCE_CHARS（或遇到非 reasoning 事件/流结束）再下发，
-//! **只影响分帧粒度，不改变任何内容**。
+//! 攒到 ≥ REASONING_COALESCE_CHARS，或由外层转发流在等待超过
+//! REASONING_COALESCE_MAX_WAIT 后定时冲刷（或遇到非 reasoning 事件/流结束）
+//! 再下发，**只影响分帧粒度，不改变任何内容**。
 //!
 //! ── 契约（逐条对照 Node 的 Transform）────────────────────────
 //!   - 按 `\n` 切行，**跨 chunk 的半行留在 tail 里**（网络分片不会按行对齐，
@@ -71,8 +72,11 @@ use crate::server::logging;
 
 use super::usage::RequestTelemetry;
 
-/// 思考（reasoning_content）帧合并阈值（照抄 Node 的 REASONING_COALESCE_CHARS）
-pub const REASONING_COALESCE_CHARS: usize = 60;
+/// 思考（reasoning_content）帧合并的字符阈值：兼顾防客户端碎块渲染与流式顺滑度
+pub const REASONING_COALESCE_CHARS: usize = 20;
+
+/// 思考（reasoning_content）帧合并的最大等待时间：未攒满字符阈值时到期即冲刷，避免顿挫
+pub const REASONING_COALESCE_MAX_WAIT: std::time::Duration = std::time::Duration::from_millis(180);
 
 /// 一帧的输出：`Bytes` 已经是完整的 `data: ...\n\n` 字节串
 pub type Frame = Bytes;
@@ -216,6 +220,8 @@ struct FrameMeta {
 /// reasoning 合并状态机
 pub struct ReasoningCoalescer {
     acc: String,
+    /// 每次 `acc` 从空变为非空时递增，供外层转发流识别「是否是同一批待冲刷的思考」
+    reasoning_batch_id: u64,
     meta: FrameMeta,
     /// 跨 chunk 的半行缓冲（网络分片不会按行对齐）
     ///
@@ -250,6 +256,7 @@ impl ReasoningCoalescer {
     pub fn new() -> Self {
         Self {
             acc: String::new(),
+            reasoning_batch_id: 0,
             meta: FrameMeta::default(),
             tail: Vec::new(),
             overflowed: false,
@@ -309,6 +316,22 @@ impl ReasoningCoalescer {
     /// 成功的补全。
     pub fn overflowed(&self) -> bool {
         self.overflowed
+    }
+
+    /// 当前是否有滞留的思考文本待下发；若有，返回该批次号。
+    /// 外层流式转发器据此武装/撤销定时冲刷，且同一批次追加字符时不重置倒计时。
+    pub fn pending_reasoning_batch(&self) -> Option<u64> {
+        (!self.acc.is_empty()).then_some(self.reasoning_batch_id)
+    }
+
+    /// 主动冲刷当前已累积的思考文本（定时冲刷到期时由外层转发流调用）。
+    pub fn flush_reasoning(&mut self) -> Option<Frame> {
+        if self.acc.is_empty() {
+            return None;
+        }
+        let frame = self.coalesced_frame();
+        self.acc.clear();
+        Some(frame)
     }
 
     /// 流结束：冲刷累积的 reasoning。
@@ -434,7 +457,12 @@ impl ReasoningCoalescer {
         // 且因「已吐过 tool_call 参数」拒绝重试）：见 `carries_terminal_signal`。
         if reasoning.is_some() && !other_delta && !carries_terminal_signal(&chunk) {
             if let Some(text) = reasoning {
-                self.acc.push_str(&text);
+                if !text.is_empty() {
+                    if self.acc.is_empty() {
+                        self.reasoning_batch_id = self.reasoning_batch_id.wrapping_add(1);
+                    }
+                    self.acc.push_str(&text);
+                }
             }
             if self.acc.chars().count() >= REASONING_COALESCE_CHARS {
                 out.push(self.coalesced_frame());

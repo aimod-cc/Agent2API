@@ -1,7 +1,8 @@
 //! 账号页「今日消耗积分」的采样与实时汇总。
 //!
 //! ── 与 `credit_snapshots`（统计报表）的分工 ─────────────────────
-//! * `credit_snapshots` 面向多日历史报表，只统计 CodeArts 的合计钱包，并按 5 分钟节流；
+//! * `credit_snapshots` 面向多日历史报表，按 5 分钟节流并按天汇总，兼容 CodeArts 合计钱包
+//!   与无 `creditUsed` 的剩余积分形状（WorkBuddy / Raccoon / 智谱清言等）；
 //! * 本模块面向账号页「今日消耗」列：覆盖所有返回数值余额（`totalLeft` / `available`
 //!   或 CodeArts 合计钱包）的提供商（WorkBuddy / CodeArts / 智谱清言 / Trae / Qoder 等），
 //!   数值有变化即刻落点（手动查完余额立刻反映），并常驻当日内存缓存供余额快照接口零 SQL 读取。
