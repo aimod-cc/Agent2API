@@ -63,14 +63,22 @@ pub fn advertise(model: &mut Value) {
     sources["supportsToolCall"] = json!("gateway");
 }
 
-pub fn prepare(body: &Value, models: &[Value]) -> Result<Option<Prepared>, GatewayError> {
+pub fn prepare(
+    body: &Value,
+    models: &[Value],
+    fallback: Option<&Profile>,
+) -> Result<Option<Prepared>, GatewayError> {
     if !config::web_tools::enabled() {
         return Ok(None);
     }
     let wanted = body.get("model").and_then(Value::as_str).unwrap_or("");
-    let model = models
-        .iter()
-        .find(|model| {
+    let matched = if wanted.is_empty() {
+        models
+            .iter()
+            .find(|model| model["isDefault"] == true)
+            .or_else(|| models.first())
+    } else {
+        models.iter().find(|model| {
             ["id", "name", "upstreamModel"].iter().any(|key| {
                 model
                     .get(*key)
@@ -78,18 +86,19 @@ pub fn prepare(body: &Value, models: &[Value]) -> Result<Option<Prepared>, Gatew
                     .is_some_and(|id| id.eq_ignore_ascii_case(wanted))
             })
         })
-        .or_else(|| {
-            wanted
-                .is_empty()
-                .then(|| {
-                    models
-                        .iter()
-                        .find(|model| model["isDefault"] == true)
-                        .or_else(|| models.first())
-                })
-                .flatten()
-        });
-    let Some(profile) = model.and_then(Profile::from_model) else {
+    };
+    let profile = match matched {
+        // 命中已知模型条目时严格以该条目的声明为准（例如生图/向量模型不能误套工具模拟）。
+        Some(model) => Profile::from_model(model),
+        // 目录尚未刷新或用户点名新模型（如 glm5.4）时，回落到插件默认声明的文本工具模拟契约。
+        None => models
+            .iter()
+            .find(|model| model["isDefault"] == true)
+            .and_then(Profile::from_model)
+            .or_else(|| models.iter().find_map(Profile::from_model))
+            .or_else(|| fallback.cloned()),
+    };
+    let Some(profile) = profile else {
         return Ok(None);
     };
     request::prepare(body, &profile)

@@ -166,6 +166,7 @@ pub struct RpcAdapter {
     /// 握手时取回的能力位（本地缓存）。
     capabilities: proto::Capabilities,
     web_tool_emulation: bool,
+    web_tool_fallback: Option<crate::server::core::upstream::web_tools::Profile>,
     image_generation: bool,
     account_user_agent: bool,
     sms_login: bool,
@@ -192,6 +193,11 @@ impl RpcAdapter {
         host: Arc<Host>,
         info: proto::ProviderInfo,
     ) -> Self {
+        let web_tool_fallback = info.default_models.iter()
+            .find(|model| model["isDefault"] == true)
+            .and_then(crate::server::core::upstream::web_tools::Profile::from_model)
+            .or_else(|| info.default_models.iter()
+                .find_map(crate::server::core::upstream::web_tools::Profile::from_model));
         Self {
             id: leak_str(id),
             label: leak_str(info.label.clone()),
@@ -202,8 +208,8 @@ impl RpcAdapter {
             host,
             lease: None,
             binding: None,
-            web_tool_emulation: info.default_models.iter()
-                .any(|model| crate::server::core::upstream::web_tools::Profile::from_model(model).is_some()),
+            web_tool_emulation: web_tool_fallback.is_some(),
+            web_tool_fallback,
             capabilities: info.capabilities,
             image_generation: false,
             image_editing: false,
@@ -1366,7 +1372,11 @@ impl ProviderAdapter for RpcAdapter {
             super::wasm::catalog::ensure(self, account_id, body["model"].as_str().unwrap_or("")).await?;
             let execution = self.execution().await?;
             let prepared_tools = if execution.web_tool_emulation {
-                crate::server::core::upstream::web_tools::prepare(body, &execution.list_models())?
+                crate::server::core::upstream::web_tools::prepare(
+                    body,
+                    &execution.list_models(),
+                    execution.web_tool_fallback.as_ref(),
+                )?
             } else { None };
             let (body, tool_context) = match &prepared_tools {
                 Some(prepared) => (&prepared.body, prepared.context.is_some()),

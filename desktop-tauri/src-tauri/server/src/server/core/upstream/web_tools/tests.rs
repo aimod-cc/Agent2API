@@ -133,3 +133,34 @@ fn parser_still_rejects_malformed_json_and_unknown_sibling_fields() {
     );
     assert!(parser::parse(&wrong_nonce, &ctx).is_err());
 }
+
+#[test]
+fn prepare_falls_back_for_unlisted_model_but_respects_known_non_emulated_model() {
+    let profile = test_profile();
+    let catalog = vec![
+        json!({
+            "id": "glm-5.3",
+            "toolEmulation": { "protocol": "tagged_json_v1", "maxPromptChars": 190000 }
+        }),
+        json!({
+            "id": "cogview-4",
+            "kind": "image",
+            "output_modalities": ["image"]
+        }),
+    ];
+
+    let mut unlisted = sample_body();
+    unlisted["model"] = json!("glm5.4");
+    assert!(super::prepare(&unlisted, &catalog, Some(&profile))
+        .unwrap()
+        .is_some());
+    assert!(super::prepare(&unlisted, &[], Some(&profile))
+        .unwrap()
+        .is_some());
+
+    let mut image_req = sample_body();
+    image_req["model"] = json!("cogview-4");
+    assert!(super::prepare(&image_req, &catalog, Some(&profile))
+        .unwrap()
+        .is_none());
+}
