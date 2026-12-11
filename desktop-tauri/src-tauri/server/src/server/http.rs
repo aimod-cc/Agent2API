@@ -1188,6 +1188,11 @@ pub fn gateway_router(state: ServerState) -> Router {
         .route("/v1/models", get(api::chat::list_models))
         .route("/v1beta/models", get(api::gemini::list_models))
         .route("/v1/images/files/{id}", get(api::images::download))
+        // Ollama 兼容探针与模型元数据接口（免鉴权只读，带 Key 时按 KeyScope 过滤，与 /v1/models 同口径）
+        .route("/api/version", get(api::ollama::version))
+        .route("/api/tags", get(api::ollama::tags))
+        .route("/api/ps", get(api::ollama::ps))
+        .route("/api/show", post(api::ollama::show))
         // 工具服务的元数据与 REST 端点：GET 是免鉴权的服务说明；POST 由 handler
         // 自己校验网关 Key（与 /skill、/mcp 同一口径），所以放在不挂统一中间件的
         // 这一组 —— 放进 guarded 反而会被 `require_api_key` 的「/api/ 需面板会话
@@ -1218,6 +1223,8 @@ pub fn gateway_router(state: ServerState) -> Router {
     // 会让客户端按「网关不支持」处理，比一个粗略数字更糟。
     let guarded = Router::new()
         .route("/v1/chat/completions", post(api::chat::chat_completions))
+        .route("/openai/v1/chat/completions", post(api::chat::chat_completions))
+        .route("/api/chat", post(api::ollama::chat))
         // GET 是 Responses 的 WebSocket 传输（Codex 会先试 wss），POST 仍是
         // 普通 HTTP 流式入口；两者共用同一套协议与转发链路。
         .route(
@@ -1503,7 +1510,10 @@ fn attach_cors(headers: &mut axum::http::HeaderMap) {
 /// `/v1/models` 是独立的只读探针：不带 Key 可读取，携带 Key 时必须有效。
 async fn require_api_key(mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
-    if path.starts_with("/v1/") {
+    if path.starts_with("/v1/")
+        || path == "/api/chat"
+        || path == "/openai/v1/chat/completions"
+    {
         // `GET /v1/responses` 是 WebSocket 握手入口（或返回 426 的普通探针），
         // 握手阶段只验 Key 有效性，不预占单次调用的用量租约；每轮真实
         // `response.create` 对话由 `responses_ws` 逐轮执行 `authenticate_call`。

@@ -241,6 +241,7 @@ pub(super) fn put_binding(
     alias: &str,
     target: &str,
     reasoning: Option<Option<&str>>,
+    owned_by: Option<Option<&str>>,
     enabled: Option<bool>,
 ) {
     let inherited = provider.and_then(|owner| rules.binding(owner, alias, target).cloned());
@@ -264,6 +265,9 @@ pub(super) fn put_binding(
             reasoning: inherited
                 .as_ref()
                 .and_then(|mapping| mapping.reasoning.clone()),
+            owned_by: inherited
+                .as_ref()
+                .and_then(|mapping| mapping.owned_by.clone()),
             enabled: inherited.as_ref().map_or(true, |mapping| mapping.enabled),
         });
         let Some(mapping) = rules.mappings.last_mut() else {
@@ -273,6 +277,9 @@ pub(super) fn put_binding(
     };
     if let Some(reasoning) = reasoning {
         mapping.reasoning = reasoning.and_then(super::normalize_reasoning);
+    }
+    if let Some(owned_by) = owned_by {
+        mapping.owned_by = owned_by.and_then(crate::server::core::models::normalize_owned_by);
     }
     if let Some(enabled) = enabled {
         mapping.enabled = enabled;
@@ -291,7 +298,7 @@ pub(super) fn set_default(
     } else {
         set_membership(&mut rules.disabled, Some(provider), id, true);
     }
-    put_binding(rules, Some(provider), id, id, None, Some(enabled));
+    put_binding(rules, Some(provider), id, id, None, None, Some(enabled));
 }
 
 pub(super) fn enable_exclusive(
@@ -333,13 +340,14 @@ pub(super) fn enable_exclusive(
             &rival_alias,
             &rival_target,
             None,
+            None,
             Some(false),
         );
     }
     if alias == canonical_target {
         set_default(rules, catalog, provider, &canonical_target, true);
     } else {
-        put_binding(rules, Some(provider), alias, target, None, Some(true));
+        put_binding(rules, Some(provider), alias, target, None, None, Some(true));
     }
 }
 
@@ -384,6 +392,7 @@ pub(super) fn normalize_name(
             Some(provider),
             &rival_alias,
             &rival_target,
+            None,
             None,
             Some(false),
         );

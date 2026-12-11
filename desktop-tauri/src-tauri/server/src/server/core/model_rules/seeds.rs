@@ -58,6 +58,7 @@ pub(super) fn seed_extra_aliases(
             target: id.to_string(),
             provider: Some(provider.to_string()),
             reasoning: None,
+            owned_by: None,
             enabled: !occupied,
         });
         if !occupied {

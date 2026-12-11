@@ -470,7 +470,13 @@ export function poolItemAddress(item: PoolItem): string {
 
 export function poolItemLabel(item: PoolItem): string {
   const name = item.name || item.id
-  const parts = [item.source === 'clash' ? 'EasyClash' : '', item.resolveError ? t('解析失败') : poolItemAddress(item), item.enabled === false ? t('已禁用') : ''].filter(Boolean)
+  const usedCount = item.usedBy?.length ?? 0
+  const parts = [
+    item.source === 'clash' ? 'EasyClash' : '',
+    item.resolveError ? t('解析失败') : poolItemAddress(item),
+    usedCount > 0 ? t('{n} 个账号在用', { n: usedCount }) : '',
+    item.enabled === false ? t('已禁用') : '',
+  ].filter(Boolean)
   return parts.length ? t('{name}（{parts}）', { name, parts: parts.join(' · ') }) : name
 }
 

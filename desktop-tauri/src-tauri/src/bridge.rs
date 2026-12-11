@@ -403,11 +403,12 @@ const BRIDGE_JS: &str = r#"
     getTitleRoutes: () => call('GET', '/api/models/title-routes'),
     saveTitleRoutes: payload => call('PUT', '/api/models/title-routes', payload),
     setModelState: payload => call('POST', '/api/models/state', payload),
-    addModelMapping: (alias, target, provider, reasoning, enabled, create) => call('POST', '/api/models/mappings', {
+    addModelMapping: (alias, target, provider, reasoning, enabled, create, ownedBy) => call('POST', '/api/models/mappings', {
       alias, target, provider,
       ...(reasoning === undefined ? {} : { reasoning }),
       ...(enabled === undefined ? {} : { enabled }),
       ...(create === undefined ? {} : { create }),
+      ...(ownedBy === undefined ? {} : { ownedBy }),
     }),
     removeModelMapping: (alias, target, provider) => call('POST', '/api/models/mappings/remove', { alias, target, provider }),
     // 自定义模型（手动登记上游目录里没有的模型）。「移除」而不是「隐藏」——

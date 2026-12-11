@@ -34,7 +34,11 @@ pub(crate) fn catalog_providers(store: &AccountStore) -> Vec<(String, Vec<Value>
     }).collect()
 }
 
-pub fn append_models_response(store: &AccountStore, scope: Option<&KeyScope>, data: &mut Vec<Value>) {
+pub fn models_response_with_provider(
+    store: &AccountStore,
+    scope: Option<&KeyScope>,
+    claimed: &mut std::collections::HashSet<String>,
+) -> Vec<(String, Value)> {
     let allowed_account_providers: Option<std::collections::HashSet<String>> =
         scope.filter(|scope| scope.restricts_accounts()).map(|scope| {
             store
@@ -51,8 +55,7 @@ pub fn append_models_response(store: &AccountStore, scope: Option<&KeyScope>, da
                 })
                 .collect()
         });
-    let mut claimed: std::collections::HashSet<_> = data.iter()
-        .map(|item| model_id(item).to_lowercase()).collect();
+    let mut out = Vec::new();
     for (provider, models) in catalog_providers(store) {
         if !key_scope::allows_provider(scope, &provider) { continue; }
         if allowed_account_providers
@@ -64,8 +67,17 @@ pub fn append_models_response(store: &AccountStore, scope: Option<&KeyScope>, da
         for model in models {
             let id = model_id(&model);
             if key_scope::allows_model(scope, &id) && claimed.insert(id.to_lowercase()) {
-                data.push(list_item(&model, &provider));
+                out.push((provider.clone(), list_item(&model, &provider)));
             }
         }
+    }
+    out
+}
+
+pub fn append_models_response(store: &AccountStore, scope: Option<&KeyScope>, data: &mut Vec<Value>) {
+    let mut claimed: std::collections::HashSet<_> = data.iter()
+        .map(|item| model_id(item).to_lowercase()).collect();
+    for (_, item) in models_response_with_provider(store, scope, &mut claimed) {
+        data.push(item);
     }
 }

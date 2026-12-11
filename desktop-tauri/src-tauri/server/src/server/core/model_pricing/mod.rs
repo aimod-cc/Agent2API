@@ -120,3 +120,41 @@ pub fn model_manage_pricing_json(
         }
     }
 }
+
+fn round_usd_price(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 0.0;
+    }
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+/// 供 `/v1/models` 公开模型条目附带可选的 `pricing` 元数据（统一折算为 USD / 1M tokens）。
+/// 查不到定价时返回 `None`，保持老客户端兼容且不猜测价格。
+pub fn public_model_pricing_json(
+    settings: &ModelPricingSettings,
+    provider_id: &str,
+    model_id: &str,
+    now_ms: i64,
+    cny_per_usd: f64,
+) -> Option<Value> {
+    let resolved = resolve_tariff(settings, provider_id, model_id)?;
+    let active = resolved.effective_at(now_ms);
+    let divisor = if active.currency_code() == "cny" && cny_per_usd.is_finite() && cny_per_usd > 0.0 {
+        cny_per_usd
+    } else {
+        1.0
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("input".to_string(), json!(round_usd_price(active.input / divisor)));
+    map.insert("output".to_string(), json!(round_usd_price(active.output / divisor)));
+    map.insert("cache_read".to_string(), json!(round_usd_price(active.cache_read / divisor)));
+    map.insert("cache_write".to_string(), json!(round_usd_price(active.cache_write / divisor)));
+    if active.cache_write_1h > 0.0 {
+        map.insert(
+            "cache_write_1h".to_string(),
+            json!(round_usd_price(active.cache_write_1h / divisor)),
+        );
+    }
+    Some(Value::Object(map))
+}
+

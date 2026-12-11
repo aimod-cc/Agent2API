@@ -71,6 +71,7 @@ pub(crate) mod legacy;
 mod aggregate;
 mod daily;
 mod maintenance;
+pub use maintenance::ClearOptions;
 mod record;
 // 报表计算层（纯函数）与「模型请求日志」的查询实现。
 //

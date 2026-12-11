@@ -69,17 +69,40 @@ pub fn apply_accounts(accounts: &[Value], model: &str) -> Vec<Value> {
 }
 
 pub fn project_accounts(accounts: &[Value], profile: &RoutingProfile) -> Vec<Value> {
-    let sorting = account_order::sorting(accounts, crate::server::logging::now_ms());
-    let baseline = account_order::ordered_accounts(accounts, &sorting);
-    project_accounts_with_baseline(&baseline, &sorting, profile)
+    let refs: Vec<&Value> = accounts.iter().collect();
+    let sorting = account_order::sorting_for_routing(&refs, crate::server::logging::now_ms());
+    let baseline = account_order::ordered_account_refs(&refs, &sorting);
+    project_account_refs_with_baseline(&baseline, &sorting, profile)
         .into_iter()
         .cloned()
+        .collect()
+}
+
+/// 选路热路径专用：基于只读账号引用与预计算排序，直接投影出按顺序排列的账号 ID（零账号 JSON 克隆）。
+pub fn project_account_ids(
+    accounts: &[&Value],
+    sorting: &account_order::AccountSorting,
+    profile: &RoutingProfile,
+) -> Vec<String> {
+    let baseline = account_order::ordered_account_refs(accounts, sorting);
+    project_account_refs_with_baseline(&baseline, sorting, profile)
+        .into_iter()
+        .filter_map(|account| routing::account_id(account).map(str::to_string))
         .collect()
 }
 
 /// 复用已预计算好的全局排序与基线账号列表，将账号投影到指定路由配置下（零克隆）。
 pub fn project_accounts_with_baseline<'a>(
     baseline: &'a [Value],
+    sorting: &account_order::AccountSorting,
+    profile: &RoutingProfile,
+) -> Vec<&'a Value> {
+    let refs: Vec<&'a Value> = baseline.iter().collect();
+    project_account_refs_with_baseline(&refs, sorting, profile)
+}
+
+fn project_account_refs_with_baseline<'a>(
+    baseline: &[&'a Value],
     sorting: &account_order::AccountSorting,
     profile: &RoutingProfile,
 ) -> Vec<&'a Value> {
@@ -92,7 +115,7 @@ pub fn project_accounts_with_baseline<'a>(
     let mut ordered = Vec::new();
     for provider in &providers {
         if !profile.includes_provider(provider) { continue; }
-        let mut members: Vec<&'a Value> = baseline.iter()
+        let mut members: Vec<&'a Value> = baseline.iter().copied()
             .filter(|account| routing::provider_of(account) == provider)
             .filter(|account| routing::account_id(account)
                 .is_some_and(|id| !profile.excluded_accounts.iter().any(|excluded| excluded == id)))

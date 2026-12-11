@@ -68,6 +68,21 @@ pub fn save_override(def: &ClientDef, raw: &str) -> Result<(), String> {
             _ => path.file_name().is_some_and(|name| name == "settings.json"),
         };
         if !valid_name {
+            if def.id == "dsh"
+                && path.file_name().and_then(|name| name.to_str()).is_some_and(
+                    |name| {
+                        matches!(
+                            name,
+                            "desktop-next.cordis.patch.json" | "desktop-next.runtime.patch.json"
+                        )
+                    },
+                )
+            {
+                return Err(
+                    "DSH NEXT 的 desktop-next.*.patch.json 会在启动时自动重写，请选择同目录的 cordis.patch.yml"
+                        .into(),
+                );
+            }
             return Err("文件名与这个客户端的配置文件不匹配".into());
         }
         preferences

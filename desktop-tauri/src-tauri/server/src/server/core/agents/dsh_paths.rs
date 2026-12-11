@@ -51,10 +51,38 @@ pub fn home_for(path: &Path) -> PathBuf {
     parent.into()
 }
 
+fn dsh_next_location_home() -> Option<PathBuf> {
+    let base = if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA").map(PathBuf::from)?
+    } else if cfg!(target_os = "macos") {
+        paths::home().join("Library/Application Support")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| paths::home().join(".config"))
+    };
+    let file = base
+        .join("DSH NEXT")
+        .join("home")
+        .join("desktop-next-location.json");
+    let bytes = files::read_limited(&file, 64 * 1024).ok()??;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let home = value.get("home").and_then(serde_json::Value::as_str)?;
+    let path = PathBuf::from(home);
+    path.is_absolute().then_some(path)
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("DSH_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+        .or_else(dsh_next_location_home)
+        .or_else(|| {
+            std::env::var_os("DSH_DESKTOP_NEXT_HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
         .unwrap_or_else(|| paths::home().join(".dsh"))
 }
 

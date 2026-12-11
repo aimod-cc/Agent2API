@@ -8,6 +8,7 @@ type ReadBridge = {
   getAccountConnections?: () => Promise<unknown>
   getRoutingQueue?: (model?: string) => Promise<unknown>
   getStatsSummary?: (range: string, dates?: { start: string; end: string }, options?: { apiKey?: string }) => Promise<unknown>
+  getStatsCredits?: (range: string, dates?: { start: string; end: string }) => Promise<unknown>
   getStatsRequests?: (query: QueryParams | string) => Promise<unknown>
   getLogs?: (query: QueryParams) => Promise<unknown>
 }
@@ -30,6 +31,7 @@ const api: AssistantReadApi = {
   connections: () => method('getAccountConnections')(),
   routingQueue: model => method('getRoutingQueue')(model),
   usageReport: (range, dates, options) => method('getStatsSummary')(range, dates, options),
+  creditReport: (range, dates) => method('getStatsCredits')(range, dates),
   requestLogs: query => {
     const params = new URLSearchParams()
     for (const [key, value] of Object.entries(query)) params.set(key, String(value))

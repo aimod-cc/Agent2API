@@ -18,6 +18,7 @@ export type AssistantReadApi = {
   connections: () => Promise<unknown>
   routingQueue: (model?: string) => Promise<unknown>
   usageReport: (range: string, dates?: { start: string; end: string }, options?: { apiKey?: string }) => Promise<unknown>
+  creditReport?: (range: string, dates?: { start: string; end: string }) => Promise<unknown>
   requestLogs: (query: QueryParams) => Promise<unknown>
   runtimeLogs: (query: QueryParams) => Promise<unknown>
 }

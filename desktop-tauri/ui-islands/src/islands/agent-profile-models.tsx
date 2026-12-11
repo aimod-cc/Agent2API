@@ -19,7 +19,7 @@ import { newId } from '../../../ui-shared/ids'
 import { AgentIcon, AgentSelect } from './agent-actions'
 import { catalogModel, type CatalogModel } from './agent-catalog'
 import { AGENT_MODEL_LIMIT, blankModel, selectProfileModels } from './agent-model'
-import { modelFieldNote, modelFields, modelLevels } from './agent-model-config'
+import { defaultModelLevels, modelFieldNote, modelFields, modelLevels } from './agent-model-config'
 import type { AgentClient, AgentModel, AgentProfile } from './agent-types'
 
 type CatalogTab = 'group' | 'model'
@@ -343,7 +343,10 @@ export function SplitModelsWorkspace({
                 const isGroup = Boolean(known?.routingGroup)
                 const isDefault = client.supportsDefault && Boolean(item.id) && item.id === draft.model
                 const expanded = expandedKey === key
-                const levels = modelLevels(client, item.reasoningLevels, draft.protocol)
+                const declaredLevels = modelLevels(client, item.reasoningLevels, draft.protocol)
+                const levels = declaredLevels.length > 0
+                  ? declaredLevels
+                  : (!known && item.supportsReasoning !== false ? defaultModelLevels(client, draft.protocol) : [])
                 const showContext = fields.includes('contextWindow')
                 const showOutput = fields.includes('maxOutputTokens')
                 const showTools = visibleCapabilities.includes('supportsTools')

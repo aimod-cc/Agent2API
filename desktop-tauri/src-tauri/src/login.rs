@@ -1807,7 +1807,8 @@ async fn run_dynamic_login(
     let mut cookie_submitted = false;
     let mut doubao_submitted = false;
     let mut kuku_submitted = false;
-    let mut kuku_cookie_seen: Option<(String, tokio::time::Instant)> = None;
+    let mut kuku_bduss_seen: Option<((String, String), tokio::time::Instant)> = None;
+    let mut kuku_last_log: Option<(usize, bool)> = None;
     let mut dumate_submitted = false;
     let mut dumate_cookie_seen: Option<(String, tokio::time::Instant)> = None;
     let mut monkeycode_submitted = false;
@@ -1864,23 +1865,47 @@ async fn run_dynamic_login(
                         Ok(cookies) => cookies,
                         Err(_) => break Err("读取库库登录窗口失败，请重新发起或改用粘贴 Cookie".into()),
                     };
-                    let (cookie, has_bduss) = kuku_cookie_header(&cookies);
+                    let (cookie, bduss_key) = kuku_cookie_snapshot(&cookies);
+                    let has_bduss = bduss_key.is_some();
+                    if kuku_last_log != Some((cookies.len(), has_bduss)) {
+                        eprintln!(
+                            "[login] KukuAI Cookie 检测：共 {} 条，BDUSS {}（头长 {}）",
+                            cookies.len(),
+                            if has_bduss { "已出现" } else { "未出现" },
+                            cookie.len()
+                        );
+                        kuku_last_log = Some((cookies.len(), has_bduss));
+                    }
                     if !login_is_current_for(app, flow, target) {
                         break Ok(json!({ "ok": false, "canceled": true }));
                     }
-                    if has_bduss {
-                        match &kuku_cookie_seen {
-                            Some((previous, since)) if previous == &cookie && since.elapsed() >= Duration::from_secs(4) => {
+                    if let Some(key) = bduss_key {
+                        match &kuku_bduss_seen {
+                            Some((previous, since)) if previous == &key && since.elapsed() >= Duration::from_secs(4) => {
                                 // 请求结果未知时不重放 Cookie，成功/失败仅由原任务 /wait 确认。
                                 kuku_submitted = true;
-                                let _ = target.call("POST", "/api/session/login/callback",
-                                    Some(&json!({"state":flow,"callbackUrl":cookie}))).await;
-                                kuku_cookie_seen = None;
+                                kuku_bduss_seen = None;
+                                eprintln!("[login] KukuAI 会话已稳定，正在交回登录态…");
+                                if let Err(error) = target.call(
+                                    "POST",
+                                    "/api/session/login/callback",
+                                    Some(&json!({"state":flow,"callbackUrl":cookie})),
+                                ).await {
+                                    if target.is_remote() {
+                                        eprintln!("[login] KukuAI 交回登录态请求未直接成功，将由轮询确认状态");
+                                    } else {
+                                        eprintln!("[login] KukuAI 交回登录态请求未直接成功: {error}");
+                                    }
+                                }
                             }
-                            Some((previous, _)) if previous == &cookie => {}
-                            _ => kuku_cookie_seen = Some((cookie, tokio::time::Instant::now())),
+                            Some((previous, _)) if previous == &key => {}
+                            _ => {
+                                kuku_log_bduss_candidates(&cookies);
+                                eprintln!("[login] KukuAI 已发现 BDUSS，等 4 秒让会话稳定后再交回…");
+                                kuku_bduss_seen = Some((key, tokio::time::Instant::now()));
+                            }
                         }
-                    } else { kuku_cookie_seen = None; }
+                    } else { kuku_bduss_seen = None; }
                 }
             }
         }
@@ -2794,38 +2819,95 @@ pub(crate) async fn read_window_cookies(
     }
 }
 
-/// 库库登录窗口只访问固定官方主站和百度通行证，不由插件 JSON 扩大捕获来源。
+/// 库库登录窗口只访问官方百度域站点，不由插件 JSON 扩大捕获来源。
 fn kuku_login_url(url: &url::Url) -> bool {
     url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
         && url.port_or_known_default() == Some(443)
-        && matches!(url.host_str(), Some("kuku.baidu.com" | "passport.baidu.com" | "wappass.baidu.com" | "baidu.com"))
+        && url.host_str().is_some_and(|host| {
+            let domain = host.trim_end_matches('.').to_ascii_lowercase();
+            domain == "baidu.com" || domain.ends_with(".baidu.com")
+        })
 }
 
-/// 仅投影本次官方窗口中协议需要的百度 Cookie，含 HttpOnly；不同值的同名项不拼号。
-fn kuku_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> (String, bool) {
+fn kuku_cookie_rank(name: &str, domain: &str) -> u8 {
+    match name {
+        "PTOKEN" | "PTOKEN_BFESS" | "PASS_STOKEN" => match domain {
+            "passport.baidu.com" => 5,
+            "wappass.baidu.com" => 4,
+            "baidu.com" => 3,
+            "kuku.baidu.com" => 2,
+            _ => 1,
+        },
+        "BDUSS" | "BDUSS_BFESS" => match domain {
+            "baidu.com" => 5,
+            "kuku.baidu.com" => 4,
+            "passport.baidu.com" => 3,
+            "wappass.baidu.com" => 2,
+            _ => 1,
+        },
+        _ => match domain {
+            "kuku.baidu.com" => 5,
+            "baidu.com" => 4,
+            "passport.baidu.com" => 3,
+            "wappass.baidu.com" => 2,
+            _ => 1,
+        },
+    }
+}
+
+/// 仅投影本次官方窗口中协议需要的百度 Cookie，含 HttpOnly；同名项按百度子域优先级择一保留。
+fn kuku_cookie_snapshot(
+    cookies: &[tauri::webview::Cookie<'static>],
+) -> (String, Option<(String, String)>) {
     const ALLOWED: &[&str] = &["BDUSS", "BDUSS_BFESS", "STOKEN", "PTOKEN", "PTOKEN_BFESS",
         "BAIDUID", "BAIDUID_BFESS", "PANPSC", "BIDUPSID", "PSTM", "PASS_STOKEN"];
-    if cookies.len() > 2048 { return (String::new(), false); }
-    let mut values: Vec<(&str, &str)> = Vec::new();
+    struct Candidate<'a> {
+        name: &'static str,
+        value: &'a str,
+        rank: u8,
+        expires: i64,
+    }
+    if cookies.len() > 2048 { return (String::new(), None); }
+    let now = chrono::Utc::now().timestamp();
+    let mut values: Vec<Candidate<'_>> = Vec::new();
     for cookie in cookies {
-        let domain = cookie.domain().unwrap_or("").trim_start_matches('.').to_ascii_lowercase();
+        let domain = cookie.domain().unwrap_or("")
+            .trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
         if domain != "baidu.com" && !domain.ends_with(".baidu.com") { continue; }
         let Some(name) = ALLOWED.iter().copied().find(|name| cookie.name().eq_ignore_ascii_case(name)) else { continue; };
-        if cookie.path().is_some_and(|path| path != "/") { continue; }
+        if cookie.path().is_some_and(|path| !matches!(path, "/" | "")) { continue; }
         let value = cookie.value();
-        if value.is_empty() || cookie.expires_datetime()
-            .is_some_and(|expires| expires.unix_timestamp() <= chrono::Utc::now().timestamp()) { continue; }
+        let expires = cookie.expires_datetime().map(|dt| dt.unix_timestamp());
+        if value.is_empty() || expires.is_some_and(|timestamp| timestamp <= now) { continue; }
         if value.len() > 8192 || !value.bytes().all(|byte| (0x21..=0x7e).contains(&byte) && byte != b';') {
-            return (String::new(), false);
+            continue;
         }
-        if let Some((_, previous)) = values.iter().find(|(existing, _)| *existing == name) {
-            if *previous != value { return (String::new(), false); }
-        } else { values.push((name, value)); }
+        let rank = kuku_cookie_rank(name, &domain);
+        let expires_key = expires.unwrap_or(0);
+        if let Some(existing) = values.iter_mut().find(|entry| entry.name == name) {
+            if (rank, expires_key) > (existing.rank, existing.expires) {
+                *existing = Candidate { name, value, rank, expires: expires_key };
+            }
+        } else {
+            values.push(Candidate { name, value, rank, expires: expires_key });
+        }
     }
-    values.sort_unstable_by_key(|(name, _)| *name);
-    let has_bduss = values.iter().any(|(name, value)| matches!(*name, "BDUSS" | "BDUSS_BFESS") && value.len() >= 8);
-    let header = values.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("; ");
-    if header.len() > 64 * 1024 { (String::new(), false) } else { (header, has_bduss) }
+    values.sort_unstable_by_key(|entry| entry.name);
+    let bduss = values.iter().find(|entry| entry.name == "BDUSS" && entry.value.len() >= 8)
+        .map(|entry| entry.value);
+    let bduss_bfess = values.iter().find(|entry| entry.name == "BDUSS_BFESS" && entry.value.len() >= 8)
+        .map(|entry| entry.value);
+    let bduss_key = (bduss.is_some() || bduss_bfess.is_some()).then(|| {
+        (bduss.unwrap_or_default().to_string(), bduss_bfess.unwrap_or_default().to_string())
+    });
+    let header = values.iter().map(|entry| format!("{}={}", entry.name, entry.value))
+        .collect::<Vec<_>>().join("; ");
+    if header.len() > 64 * 1024 { (String::new(), None) } else { (header, bduss_key) }
+}
+
+fn kuku_cookie_header(cookies: &[tauri::webview::Cookie<'static>]) -> (String, bool) {
+    let (header, bduss_key) = kuku_cookie_snapshot(cookies);
+    (header, bduss_key.is_some())
 }
 
 /// 诊断只记候选域、路径和长度，不输出 Cookie 或 BDUSS 的任何片段。
@@ -3196,5 +3278,43 @@ mod trae_repro_tests {
         )
         .unwrap();
         assert!(loopback_policy.matches_loopback_page(&loopback_auth));
+    }
+
+    #[test]
+    fn kuku_cookie_snapshot_resolves_multi_subdomain_cookies() {
+        let mk = |name: &'static str, value: &'static str, domain: &'static str| {
+            tauri::webview::Cookie::build((name, value)).domain(domain).path("/").build()
+        };
+        let cookies = vec![
+            mk("PANPSC", "passport_panpsc", "passport.baidu.com"),
+            mk("PANPSC", "kuku_panpsc", "kuku.baidu.com"),
+            mk("STOKEN", "passport_stoken", "passport.baidu.com"),
+            mk("STOKEN", "root_stoken", ".baidu.com"),
+            mk("STOKEN", "genflow_stoken", "kuku.baidu.com"),
+            mk("PTOKEN", "root_ptoken", ".baidu.com"),
+            mk("PTOKEN", "passport_ptoken", "passport.baidu.com"),
+            mk("BAIDUID", "passport_baiduid", "passport.baidu.com"),
+            mk("BAIDUID", "root_baiduid", ".baidu.com"),
+            mk("BDUSS", "bduss_1234567890", ".baidu.com"),
+            mk("BDUSS_BFESS", "bfess_1234567890", ".baidu.com"),
+            mk("PSTM", "invalid space", "kuku.baidu.com"),
+            tauri::webview::Cookie::build(("STOKEN", "subpath_stoken"))
+                .domain("kuku.baidu.com")
+                .path("/v2")
+                .build(),
+        ];
+
+        let (header, bduss_key) = kuku_cookie_snapshot(&cookies);
+        assert_eq!(
+            bduss_key,
+            Some(("bduss_1234567890".to_string(), "bfess_1234567890".to_string()))
+        );
+        assert_eq!(
+            header,
+            "BAIDUID=root_baiduid; BDUSS=bduss_1234567890; BDUSS_BFESS=bfess_1234567890; PANPSC=kuku_panpsc; PTOKEN=passport_ptoken; STOKEN=genflow_stoken"
+        );
+        assert!(kuku_login_url(&url::Url::parse("https://kuku.baidu.com/auth/callback").unwrap()));
+        assert!(kuku_login_url(&url::Url::parse("https://wk.baidu.com/").unwrap()));
+        assert!(!kuku_login_url(&url::Url::parse("https://evilbaidu.com/").unwrap()));
     }
 }

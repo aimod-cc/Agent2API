@@ -211,7 +211,7 @@ export const PRIVACY_TIPS = {
 } as const
 
 export const PRIVACY_NOTES = {
-  panel: t('默认关闭，配置与词表不参与云同步。开启后生图/改图与独立识图接口会被拒绝以防漏脱敏；原生思考块与签名块保持原样。'),
+  panel: t('默认关闭，配置与词表不参与云同步。脱敏仅作用于文本，不处理图片内容（视觉 MCP 的提示词与回复照常脱敏）；开启后生图/改图接口会被拒绝以防漏脱敏，原生思考块与签名块保持原样。'),
 } as const
 
 function isPrivacyAction(value: unknown): value is PrivacyAction {

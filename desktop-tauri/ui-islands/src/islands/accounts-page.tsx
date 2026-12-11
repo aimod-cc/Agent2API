@@ -27,9 +27,8 @@ import {
   syncGroupTotalPreference, tokenUsageOf, usageEntryOf, usageFailureStatusOf, GROUP_TOTAL_FILTERED_KEY,
 } from './accounts-data'
 import { TableHead } from './accounts-panels'
-import {
-  CheckMarkSmallIcon, computeBatchMetrics, USAGE_BUTTON_FLASH_MS, UsageBatchBanner, useUsageLiveClock,
-} from './accounts-usage-feedback'
+import { computeBatchMetrics } from './accounts-usage-feedback'
+import { ToolbarUsageCapsule } from './accounts-usage-batch-capsule'
 import { AccountTableRow } from './accounts-table-row'
 import {
   AccountsColdSkeleton, AccountsLoadingRail, AccountsSyncBadge, useAccountLoadingSignals,
@@ -40,7 +39,7 @@ import { AccountsDialogs } from './accounts-dialogs'
 import { AccountWarmupBanner } from './accounts-warmup'
 import { HiddenAccountsDrawer, HiddenAccountsEmptyNote, HiddenAccountsEntry, type HiddenAccountsDrawerHandle } from './accounts-hidden-notice'
 import { activeGroupSortRules, manualOrderBlockedMessage } from './accounts-group-settings'
-import { Badge, Spinner } from '@ui'
+import { Badge } from '@ui'
 import { Alert } from '@ui'
 
 /** 列设置的句柄（注册在挂载后的布局 effect 里，见下方说明） */
@@ -184,24 +183,6 @@ function AccountsPage() {
   )
   const startingAllUsage = store.usageStarting.has('*')
   const anyUsageInflight = store.usageBusy || store.usageInflight.size > 0
-  const batchFinishedAt = store.usageBatch && !store.usageBatch.dismissed ? store.usageBatch.finishedAt : null
-  const needsToolbarFlashClock = !startingAllUsage && !anyUsageInflight && Boolean(
-    batchFinishedAt && Date.now() - batchFinishedAt < USAGE_BUTTON_FLASH_MS + 350,
-  )
-  const toolbarFlashNow = useUsageLiveClock(needsToolbarFlashClock)
-  const toolbarDoneFresh = !startingAllUsage && !anyUsageInflight && Boolean(
-    batchFinishedAt && toolbarFlashNow - batchFinishedAt < USAGE_BUTTON_FLASH_MS,
-  )
-  const toolbarDoneKind = toolbarDoneFresh && batchMetrics && !batchMetrics.active
-    ? batchMetrics.failed > 0
-      ? 'warn'
-      : batchMetrics.succeeded > 0
-        ? 'ok'
-        : null
-    : null
-  const toolbarProgressPct = batchMetrics?.active && batchMetrics.total > 0
-    ? Math.max(6, Math.min(100, Math.round((batchMetrics.done / batchMetrics.total) * 100)))
-    : 0
   const selectedUsageIds = React.useMemo(
     () => [...store.selected].filter(id => {
       const account = findAccount(id)
@@ -550,76 +531,19 @@ function AccountsPage() {
                 shared().wbAddAccountModal?.open?.()
                 shared().wbAccountAddForms?.syncAddProvider?.()
               }}>{t('添加账号')}</Button>
-            <Button id='btn-query-usage' variant='outline'
-              data-active={anyUsageInflight ? 'true' : undefined}
-              className={cn(
-                'uq-toolbar-usage',
-                startingAllUsage && 'is-starting',
-                !startingAllUsage && anyUsageInflight && 'is-running is-cancellable',
-                toolbarDoneKind === 'ok' && 'is-done-ok',
-                toolbarDoneKind === 'warn' && 'is-done-warn',
-              )}
+            <ToolbarUsageCapsule
               disabled={startingAllUsage || (!anyUsageInflight && !all.some(supportsUsage))}
-              title={startingAllUsage
-                ? t('正在启动余额查询…')
-                : anyUsageInflight
-                  ? t('正在查询余额，点击可取消当前查询')
-                  : t('查询全部账号的余额（含已禁用账号 —— 禁用只表示不参与转发）')}
-              onClick={() => void (anyUsageInflight ? cancelAllUsage() : queryAllUsage())}>
-              <span className='uq-btn-sizer' aria-hidden='true'>{t('查询余额')}</span>
-              {startingAllUsage || (anyUsageInflight && !batchMetrics?.active) ? (
-                <span className='uq-btn-track' aria-hidden='true'>
-                  <span className='uq-btn-shimmer' />
-                </span>
-              ) : anyUsageInflight && batchMetrics?.active && batchMetrics.total > 0 ? (
-                <span className='uq-btn-track' aria-hidden='true'>
-                  <span className='uq-btn-fill' style={{ width: `${toolbarProgressPct}%` }} />
-                </span>
-              ) : null}
-              {startingAllUsage ? (
-                <span className='uq-btn-face'>
-                  <Spinner className='size-3' />
-                  <span className='uq-toolbar-compact'>{t('启动中')}</span>
-                </span>
-              ) : anyUsageInflight ? (
-                <>
-                  <span className='uq-btn-face uq-btn-idle'>
-                    <Spinner className='size-3' />
-                    {batchMetrics?.active && batchMetrics.total > 0 ? (
-                      <span className='uq-toolbar-fraction'>{`${batchMetrics.done}/${batchMetrics.total}`}</span>
-                    ) : (
-                      <span className='uq-toolbar-compact'>{t('查询中')}</span>
-                    )}
-                  </span>
-                  <span className='uq-btn-face uq-btn-hover'>
-                    <span>{t('取消查询')}</span>
-                  </span>
-                </>
-              ) : toolbarDoneKind === 'ok' ? (
-                <span className='uq-btn-face'>
-                  <CheckMarkSmallIcon size={12.5} />
-                  <span className='uq-toolbar-compact'>{t('已更新')}</span>
-                </span>
-              ) : toolbarDoneKind === 'warn' ? (
-                <span className='uq-btn-face'>
-                  <span className='uq-toolbar-compact'>{t('失败 {n}', { n: batchMetrics?.failed ?? 0 })}</span>
-                </span>
-              ) : (
-                <span className='uq-btn-face'>
-                  <span>{t('查询余额')}</span>
-                </span>
-              )}
-            </Button>
+              startingAll={startingAllUsage}
+              anyInflight={anyUsageInflight}
+              onlyFailed={store.usageFailedOnly}
+              onQueryAll={() => void queryAllUsage()}
+              onCancelAll={() => void cancelAllUsage()}
+              onRetryFailed={() => void queryFailedUsage()}
+              onToggleOnlyFailed={() => setUsageFailedOnly(!store.usageFailedOnly)}
+              onDismiss={() => dismissUsageBatch()}
+            />
           </div>
         </div>
-
-        <UsageBatchBanner
-          onlyFailed={store.usageFailedOnly}
-          onToggleOnlyFailed={() => setUsageFailedOnly(!store.usageFailedOnly)}
-          onCancelAll={() => void cancelAllUsage()}
-          onRetryFailed={() => void queryFailedUsage()}
-          onDismiss={() => dismissUsageBatch()}
-        />
 
         <AccountWarmupBanner />
 

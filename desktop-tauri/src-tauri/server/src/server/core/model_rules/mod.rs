@@ -170,6 +170,7 @@ pub struct Mapping {
     pub target: String,
     pub provider: Option<String>,
     pub reasoning: Option<String>,
+    pub owned_by: Option<String>,
     pub enabled: bool,
 }
 
@@ -288,6 +289,11 @@ impl Mapping {
             "provider": self.provider,
             "reasoning": self.reasoning,
         });
+        if let Some(owned_by) = &self.owned_by {
+            if let Some(map) = object.as_object_mut() {
+                map.insert("ownedBy".to_string(), Value::String(owned_by.clone()));
+            }
+        }
         if !self.enabled {
             if let Some(map) = object.as_object_mut() {
                 map.insert("enabled".to_string(), Value::Bool(false));
@@ -456,12 +462,17 @@ impl ModelRules {
                         // 「升级不能让已有映射变样」的实现方式 —— 读出来是
                         // enabled，而写回时 true 不落键（见 `Mapping::to_value`），
                         // 历史配置在升级前后逐字相同。
+                        let owned_by = item
+                            .get("ownedBy")
+                            .and_then(Value::as_str)
+                            .and_then(crate::server::core::models::normalize_owned_by);
                         let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
                         Some(Mapping {
                             alias: alias.to_string(),
                             target: target.to_string(),
                             provider: provider.map(str::to_string),
                             reasoning,
+                            owned_by,
                             enabled,
                         })
                     })

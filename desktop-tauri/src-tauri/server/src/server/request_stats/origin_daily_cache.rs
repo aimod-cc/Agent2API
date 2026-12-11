@@ -144,7 +144,7 @@ pub(super) fn select_daily_for_origin_stream(
                      THEN COALESCE(json_extract(client_evidence, '$.clientName'), '') \
                      ELSE '' END \
          FROM requests \
-         WHERE origin = ?1 AND is_test = 0 AND status <> 0 \
+         WHERE origin = ?1 AND is_test = 0 AND status <> 0 AND stats_cleared = 0 \
          ORDER BY ts ASC, row_id ASC",
     )?;
     let mut rows = stmt.query(params![origin])?;

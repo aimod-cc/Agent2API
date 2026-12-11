@@ -13,9 +13,9 @@ use super::{content, invalid, object, project, selected};
 use super::super::{account_snapshot, HELPER_RACCOON_REFRESH};
 use crate::server::core::plugin_host::{activity::UsageLease, script, wasm::{context::{Context, Shared}, native}};
 
-const URL: &str = "https://xiaohuanxiong.com/api/web/auth/v1/refresh";
-const PROFILE_URL: &str = "https://xiaohuanxiong.com/api/web/auth/v1/user_info";
-const CONFIRM_URL: &str = "https://xiaohuanxiong.com/api/web/auth/v1/iam/confirm";
+const URL: &str = "https://www.xiaohuanxiong.com/api/web/auth/v1/refresh";
+const PROFILE_URL: &str = "https://www.xiaohuanxiong.com/api/web/auth/v1/user_info";
+const CONFIRM_URL: &str = "https://www.xiaohuanxiong.com/api/web/auth/v1/iam/confirm";
 const MAXIMUM: usize = 256 * 1024;
 const STATE: &str = "host.raccoon-refresh.v1";
 

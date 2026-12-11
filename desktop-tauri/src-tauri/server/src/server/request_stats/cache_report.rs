@@ -138,7 +138,7 @@ pub(super) fn select_summary_rows(
         "SELECT ts, model, upstream_model, total_tokens, cache_read_tokens, prompt_tokens, \
          completion_tokens, (status >= 200 AND status < 300 AND error IS NULL), \
          origin, is_stream, decode_tokens, decode_ms, decode_status, duration_ms, first_response_ms \
-         FROM requests WHERE ts >= ?1 AND ts <= ?2 AND is_test = 0 AND status <> 0{origin_clause}"
+         FROM requests WHERE ts >= ?1 AND ts <= ?2 AND is_test = 0 AND status <> 0 AND stats_cleared = 0{origin_clause}"
     );
     let mut stmt = conn.prepare(&sql)?;
     let map_row = |row: &rusqlite::Row<'_>| {
@@ -328,7 +328,7 @@ pub(super) fn sum_cache_windows(
         ));
     }
     let last = windows_ms.len() + 2;
-    sql.push_str(&format!(" FROM requests WHERE ts >= ?1 AND ts <= ?{last} AND is_test = 0"));
+    sql.push_str(&format!(" FROM requests WHERE ts >= ?1 AND ts <= ?{last} AND is_test = 0 AND stats_cleared = 0"));
     let mut binds: Vec<rusqlite::types::Value> = Vec::with_capacity(windows_ms.len() + 3);
     binds.push(rusqlite::types::Value::Integer(now_ms - longest));
     binds.extend(windows_ms.iter().map(|window| rusqlite::types::Value::Integer(now_ms - window)));
@@ -360,7 +360,7 @@ pub(super) fn select_heatmap_buckets(
          COALESCE(SUM(total_tokens), 0) AS tokens, \
          COALESCE(SUM(CASE WHEN cost_usd > 0 THEN cost_usd ELSE 0.0 END), 0.0) AS cost_usd \
          FROM requests \
-         WHERE ts >= ?1 AND ts < ?3 AND is_test = 0 AND status <> 0{origin_clause} \
+         WHERE ts >= ?1 AND ts < ?3 AND is_test = 0 AND status <> 0 AND stats_cleared = 0{origin_clause} \
          GROUP BY bucket \
          ORDER BY bucket ASC"
     );

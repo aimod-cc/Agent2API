@@ -81,9 +81,9 @@ import { usageTaskPending } from '../../../ui-shared/usage-query-task'
 import { cancelUsageQuery } from './accounts-usage-tasks'
 import { usageSettlementOf } from './accounts-usage-cache'
 import {
-  CheckMarkSmallIcon, ClockSmallIcon, USAGE_BUTTON_FLASH_MS, UsageDeltaChip, UsageFailurePopover,
-  UsageInlineRightStatus, UsagePlainInlinePill, useUsageFeedbackState, useUsageLiveClock,
-  type UsageFeedbackState,
+  CheckCircleSmallIcon, CheckMarkSmallIcon, ClockSmallIcon, USAGE_BUTTON_FLASH_MS, UsageDeltaChip,
+  UsageFailurePopover, UsageInlineRightStatus, UsagePlainInlinePill, WarnSmallIcon,
+  useUsageFeedbackState, useUsageLiveClock, type UsageFeedbackState,
 } from './accounts-usage-feedback'
 import { DesktopLaunchButton, useRemoteLocalActiveClients } from './accounts-desktop-launch'
 import { t } from '../i18n'
@@ -257,6 +257,38 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCoun
     return busy
   })
   const groupDone = Math.max(0, groupUsageIds.length - groupBusy)
+  const prevBusyRef = React.useRef(groupBusy)
+  const [groupFlash, setGroupFlash] = React.useState<{ kind: 'ok' | 'warn'; label: string } | null>(null)
+  React.useEffect(() => {
+    const prevBusy = prevBusyRef.current
+    prevBusyRef.current = groupBusy
+    if (groupBusy > 0) {
+      if (groupFlash) setGroupFlash(null)
+      return
+    }
+    if (prevBusy > 0 && groupUsageIds.length > 0) {
+      const tasks = getStore().usageTasks
+      let failedCount = 0
+      let okCount = 0
+      for (const id of groupUsageIds) {
+        const task = tasks.get(id)
+        const member = group.members.find(account => account.id === id)
+        const failureStatus = member ? usageFailureStatusOf(member) : null
+        if (task?.status === 'failed' || task?.status === 'timeout' || failureStatus) failedCount++
+        else if (task?.status === 'success') okCount++
+      }
+      if (failedCount > 0) {
+        setGroupFlash({ kind: 'warn', label: t('失败 {n}', { n: failedCount }) })
+      } else if (okCount > 0) {
+        setGroupFlash({ kind: 'ok', label: t('已更新') })
+      }
+    }
+  }, [groupBusy, groupUsageIds, group.members])
+  React.useEffect(() => {
+    if (!groupFlash) return
+    const timer = window.setTimeout(() => setGroupFlash(null), 2400)
+    return () => window.clearTimeout(timer)
+  }, [groupFlash])
   return (
     <TableRow className='grp-band' data-provider={group.provider} data-index={virtualIndex} ref={measure}>
       <TableCell colSpan={colSpan} onClick={onBandClick}
@@ -310,6 +342,17 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCoun
               <Spinner className='size-2.5' />
               <span>{t('查余额 {done}/{total}', { done: groupDone, total: groupUsageIds.length })}</span>
             </span>
+          ) : groupFlash ? (
+            <span
+              className={cn(
+                'uq-grp-progress',
+                groupFlash.kind === 'ok' ? 'is-done-ok' : 'is-done-warn',
+              )}
+              role='status'
+            >
+              {groupFlash.kind === 'ok' ? <CheckCircleSmallIcon size={10.5} /> : <WarnSmallIcon size={10.5} />}
+              <span>{groupFlash.label}</span>
+            </span>
           ) : null}
           <span className='grp-spacer' />
           {groupUsageIds.length > 0 ? (
@@ -318,14 +361,34 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCoun
               variant='ghost'
               type='button'
               className={cn('grp-iconbtn uq-grp-refresh', groupBusy > 0 && 'is-busy')}
-              title={t('查询「{name}」本组全部账号余额', { name: t(group.label) })}
-              aria-label={t('查询「{name}」本组全部账号余额', { name: t(group.label) })}
+              title={groupBusy > 0
+                ? t('点击停止查询「{name}」余额', { name: t(group.label) })
+                : t('查询「{name}」本组全部账号余额', { name: t(group.label) })}
+              aria-label={groupBusy > 0
+                ? t('点击停止查询「{name}」余额', { name: t(group.label) })
+                : t('查询「{name}」本组全部账号余额', { name: t(group.label) })}
               onClick={event => {
                 event.stopPropagation()
+                if (groupBusy > 0) {
+                  const inflight = getStore().usageInflight
+                  for (const id of groupUsageIds) {
+                    if (inflight.has(id)) void cancelUsageQuery(id)
+                  }
+                  return
+                }
                 void queryGroupUsage(t(group.label), groupUsageIds)
               }}
             >
-              {groupBusy > 0 ? <Spinner className='size-3' /> : (
+              {groupBusy > 0 ? (
+                <>
+                  <span className='uq-grp-busy-spin'><Spinner className='size-3' /></span>
+                  <span className='uq-grp-busy-stop' aria-hidden='true'>
+                    <svg width='10' height='10' viewBox='0 0 16 16' fill='currentColor'>
+                      <rect x='3.5' y='3.5' width='9' height='9' rx='2' />
+                    </svg>
+                  </span>
+                </>
+              ) : (
                 <span dangerouslySetInnerHTML={{ __html: iconHtml('refresh', 13) }} />
               )}
             </Button>

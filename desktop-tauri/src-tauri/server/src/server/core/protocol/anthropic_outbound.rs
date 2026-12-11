@@ -257,21 +257,9 @@ fn anthropic_blocks_of(message: &Value, role: &str) -> Vec<Value> {
         return vec![block];
     }
     let mut blocks: Vec<Value> = Vec::new();
-    if role == "assistant" {
-        // 思考 → thinking 块（不带 signature：Chat 侧没有签名概念，
-        // 见 `anthropic.rs` 模块头的方向约定）
-        let reasoning = {
-            let from_field = string_field(message, "reasoning_content");
-            if from_field.is_empty() {
-                string_field(message, "reasoning")
-            } else {
-                from_field
-            }
-        };
-        if !reasoning.is_empty() {
-            blocks.push(json!({ "type": "thinking", "thinking": reasoning }));
-        }
-    }
+    // 历史 assistant 消息的 reasoning_content / reasoning 在 Chat 协议侧不携带
+    // Anthropic signature；重建无签名的 thinking 块会被 Claude 新模型强校验 400 拒收，
+    // 而 Anthropic 允许省略历史思考块，因此此处不再回放无签名 thinking 块。
     // 正文：字符串 / 块数组（图片 → image 块，见 [`image_to_anthropic`]）
     match message.get("content").unwrap_or(&Value::Null) {
         Value::String(text) => {

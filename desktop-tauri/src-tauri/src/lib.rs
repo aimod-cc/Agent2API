@@ -31,6 +31,7 @@ mod desktop_client;
 mod deepseek_login;
 mod doubaowork_login;
 mod exit;
+mod float_island;
 mod gateway;
 mod graphics;
 mod legacy_install;
@@ -707,6 +708,13 @@ pub fn run() {
             commands::run_installer,
             commands::update_install_preflight,
             commands::open_update_download_dir,
+            float_island::float_island_show,
+            float_island::float_island_hide,
+            float_island::float_island_toggle,
+            float_island::float_island_is_visible,
+            float_island::float_island_set_bounds,
+            float_island::float_island_open_main,
+            float_island::float_island_open_web,
             client_update::client_update_status,
             client_update::client_update_check,
             client_update::client_update_get_channels,
@@ -875,8 +883,14 @@ pub fn run() {
             // create_main_window 一处声明：轻量模式下托盘重建也走它，
             // 两边必须长得一模一样。
             let autostarted = launched_by_autostart() && !switching_server;
+            let launch_island_only = app_settings.float_island_enabled
+                && app_settings.float_island_launch_only
+                && !switching_server;
             if !(autostarted && app_settings.lightweight_mode) {
-                create_main_window(&handle, !autostarted)?;
+                create_main_window(&handle, !autostarted && !launch_island_only)?;
+            }
+            if app_settings.float_island_enabled {
+                let _ = float_island::show(&handle);
             }
 
             if remote::remote() {

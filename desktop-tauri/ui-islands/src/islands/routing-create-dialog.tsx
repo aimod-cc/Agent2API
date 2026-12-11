@@ -26,7 +26,7 @@ export function RoutingCreateDialog({ workspace, choices, accounts, lastUsed, re
   const [providerFilter, setProviderFilter] = React.useState('all')
   const [selectedModel, setSelectedModel] = React.useState('')
   const [selectedMembers, setSelectedMembers] = React.useState<string[]>([])
-  const [fields, setFields] = React.useState<RoutingGroupFields>({ name: '', model: '', description: '' })
+  const [fields, setFields] = React.useState<RoutingGroupFields>({ name: '', model: '', description: '', ownedBy: '' })
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
   // 弹窗打开后保持排序快照，后台刷新不能移动正在选择的模型。
@@ -111,7 +111,9 @@ export function RoutingCreateDialog({ workspace, choices, accounts, lastUsed, re
       const message = routeGroupFieldsError(fields, reserved)
       if (message) { setError(message); return }
       if (!picked.length) { setError(t('请选择模型')); return }
+      const ownedBy = (fields.ownedBy || '').trim()
       if (!onCreateGroup({ id: newRouteId(), name: fields.name.trim(), model: fields.model.trim().toLowerCase(), description: fields.description.trim(),
+        ...(ownedBy ? { ownedBy } : {}),
         strategy: 'order', sticky: 'auto', members: createRouteMembers(picked, accounts) })) {
         setError(t('路由数据正在更新，请稍后重试')); return
       }

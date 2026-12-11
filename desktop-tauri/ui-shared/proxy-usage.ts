@@ -1,8 +1,22 @@
 export type ProxyService = 'update'
 
+export type ProxyUsageAccount = {
+  id?: string
+  name?: string
+  provider?: string
+  providerLabel?: string
+  enabled?: boolean
+}
+
 export type ProxyUsage = {
-  usedBy?: Array<{ id?: string; name?: string; enabled?: boolean }>
+  usedBy?: ProxyUsageAccount[]
   usedByServices?: ProxyService[]
+}
+
+export function formatProxyUsageAccount(entry: ProxyUsageAccount): string {
+  const accountName = entry.name || entry.id || ''
+  const provider = entry.providerLabel || entry.provider || ''
+  return provider && accountName ? `${provider} · ${accountName}` : (accountName || provider)
 }
 
 export function hasProxyUsage(item: ProxyUsage): boolean {

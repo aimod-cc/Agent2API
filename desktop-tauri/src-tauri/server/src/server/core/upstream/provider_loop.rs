@@ -1238,6 +1238,7 @@ async fn attempt_queue(
         // **不算一次新尝试**（口径见 TelemetrySnapshot::attempts 的说明），
         // 若在循环里起头就会多出几条「同名同账号」的重复项。
         ctx.telemetry.note_attempt_started(provider_id, &attempt_account);
+        ctx.telemetry.note_attempt_proxy(target.proxy.as_ref());
         // 代理回退提示：选路时记下的「代理不可用、本次直连」跟着这一轮走
         // （改造前它是一行运行日志，见 `with_proxy_notice`）
         if let Some(notice) = target.proxy_notice.as_deref() {
@@ -2293,6 +2294,7 @@ pub(super) async fn attempt_custom(
         .note_attempt(target.account_id.as_deref(), &attempt_account, &provider_id);
     ctx.telemetry
         .note_attempt_started(&provider_id, &attempt_account);
+    ctx.telemetry.note_attempt_proxy(target.proxy.as_ref());
     if let Some(notice) = target.proxy_notice.as_deref() {
         ctx.telemetry.note_attempt_notice(notice);
     }
@@ -2658,6 +2660,7 @@ pub(super) async fn attempt_stateful(
     // 所以一轮就是一条明细，链路至多一项（`provider_loop` 的 `'accounts` 循环
     // 仍可能在外层顺延到下一个账号，那会走本函数第二次调用）。
     ctx.telemetry.note_attempt_started(provider_id, &attempt_account);
+    ctx.telemetry.note_attempt_proxy(target.proxy.as_ref());
     ctx.telemetry.note_upstream_model(wire_model);
     ctx.telemetry.note_upstream_reasoning(send.wire_reasoning.clone());
     if let Some(notice) = target.proxy_notice.as_deref() {

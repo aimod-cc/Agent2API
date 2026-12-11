@@ -31,6 +31,9 @@ pub(super) fn stored_attempt_details(list: &[usage::AttemptDetail]) -> Vec<Attem
             error_policy: item.error_policy.clone(),
             parallel_batch: item.parallel_batch.clone(),
             parallel_outcome: item.parallel_outcome.clone(),
+            proxy_mode: item.proxy_mode.clone(),
+            proxy_label: item.proxy_label.clone(),
+            proxy_addr: item.proxy_addr.clone(),
         })
         .collect()
 }

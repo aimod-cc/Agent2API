@@ -667,6 +667,9 @@ fn list_query_supports_stream_event_filters_and_stable_summary() {
         error_policy: None,
         parallel_batch: None,
         parallel_outcome: None,
+        proxy_mode: None,
+        proxy_label: None,
+        proxy_addr: None,
     }];
     stats.record(direct_stream);
 

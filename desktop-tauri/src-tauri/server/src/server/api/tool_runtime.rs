@@ -256,7 +256,9 @@ async fn mcp_post(state: &ServerState, headers: HeaderMap, body: Bytes, kind: Mc
             json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32600, "message": "Unauthorized" } }),
         );
     };
-    if matches!(kind, McpServerKind::Vision | McpServerKind::ImageGeneration)
+    // 视觉分析 MCP 内部通过本机 /v1/chat/completions 回环，提示词与回复自动复用网关脱敏管线，
+    // 图片部分与普通多模态对话一致保持原样；仅图片生成 MCP 仍需拦截。
+    if kind == McpServerKind::ImageGeneration
         && crate::server::config::current().privacy_settings().settings.enabled
     {
         return json_response(

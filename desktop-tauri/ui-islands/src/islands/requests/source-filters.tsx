@@ -1,5 +1,8 @@
 import * as React from 'react'
-import { Button, Popover, PopoverContent, PopoverTrigger, cn } from '@ui'
+import {
+  Button, Popover, PopoverContent, PopoverTrigger,
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn,
+} from '@ui'
 import { SearchableSelect } from '../../../../ui-shared/searchable-select'
 import { type CustomDates } from '../../../../ui-shared/date-range'
 export { DateRangeFields as LogDateFilters } from '../date-range-fields'
@@ -45,7 +48,22 @@ export type AdvancedFiltersState = {
   model: string
   client: string
   apiKey: string
+  origin: string
+  event: string
 }
+
+const ORIGIN_ITEMS: readonly { value: string; label: string }[] = [
+  { value: '', label: t('全部来源') },
+  { value: 'gateway', label: t('网关转发') },
+  { value: 'local_direct', label: t('本机直连') },
+]
+
+const EVENT_ITEMS: readonly { value: string; label: string }[] = [
+  { value: '', label: t('全部处理') },
+  { value: 'retry', label: t('重试') },
+  { value: 'sensitive', label: t('替换') },
+  { value: 'privacy', label: t('脱敏 / 拦截') },
+]
 
 export function AdvancedFiltersPopover({
   filters,
@@ -94,7 +112,12 @@ export function AdvancedFiltersPopover({
     Boolean(filters.provider),
     Boolean(filters.model),
     Boolean(filters.apiKey),
+    Boolean(filters.origin),
+    Boolean(filters.event),
   ].filter(Boolean).length
+
+  const originLabel = ORIGIN_ITEMS.find(item => item.value === filters.origin)?.label ?? t('全部来源')
+  const eventLabel = EVENT_ITEMS.find(item => item.value === filters.event)?.label ?? t('全部处理')
 
   return (
     <Popover>
@@ -170,6 +193,34 @@ export function AdvancedFiltersPopover({
               className='w-full'
               aria-label={t('按 API Key 筛选')}
             />
+          </div>
+          <div className='grid grid-cols-2 gap-2'>
+            <div className='flex flex-col gap-1'>
+              <span className='text-[11px] text-muted-foreground'>{t('记录来源')}</span>
+              <Select value={filters.origin} onValueChange={next => onChange({ origin: String(next ?? '') })}>
+                <SelectTrigger id='req-origin' className='w-full' aria-label={t('按记录来源筛选')}>
+                  <SelectValue>{originLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {ORIGIN_ITEMS.map(option => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='flex flex-col gap-1'>
+              <span className='text-[11px] text-muted-foreground'>{t('网关处理')}</span>
+              <Select value={filters.event} onValueChange={next => onChange({ event: String(next ?? '') })}>
+                <SelectTrigger id='req-event' className='w-full' aria-label={t('按网关处理筛选')}>
+                  <SelectValue>{eventLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  {EVENT_ITEMS.map(option => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
         </div>
       </PopoverContent>

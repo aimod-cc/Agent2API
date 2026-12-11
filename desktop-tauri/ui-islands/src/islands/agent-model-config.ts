@@ -10,17 +10,23 @@ export function modelFields(client: AgentClient, profile?: AgentProfile): Array<
   return defaults
 }
 
+const CLIENT_EFFORT_LEVELS: Record<string, string[]> = {
+  'claude-code': ['low', 'medium', 'high', 'xhigh'],
+  codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  zed: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  dsh: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+}
+
+export function defaultModelLevels(client: AgentClient, protocol?: string): string[] {
+  if (client.id === 'opencode' && protocol === 'anthropic') return ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+  return CLIENT_EFFORT_LEVELS[client.id] ?? ['low', 'medium', 'high']
+}
+
 export function modelLevels(client: AgentClient, levels: string[], protocol?: string): string[] {
   if (client.id === 'opencode' && protocol === 'anthropic') return [...new Set(levels.map(level => ['off', 'disabled'].includes(level) ? 'none' : level).filter(level => ['none', 'low', 'medium', 'high', 'xhigh', 'max'].includes(level)))]
-  const supported: Record<string, string[]> = {
-    'claude-code': ['low', 'medium', 'high', 'xhigh'],
-    codex: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-    zed: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-    dsh: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-  }
   return [...new Set(levels.map(level => client.id === 'dsh' ? ['none', 'disabled'].includes(level) ? 'off' : level === 'mid' ? 'medium' : level
     : client.id === 'codex' && ['off', 'disabled'].includes(level) ? 'none' : level)
-    .filter(level => !supported[client.id] || supported[client.id].includes(level)))]
+    .filter(level => !CLIENT_EFFORT_LEVELS[client.id] || CLIENT_EFFORT_LEVELS[client.id].includes(level)))]
 }
 
 export function modelFieldNote(client: AgentClient): string {

@@ -140,14 +140,22 @@ pub fn rules_for(provider: &str, settings: &AccountSortSettings) -> Vec<AccountS
 }
 
 pub fn manual_groups(accounts: &[Value]) -> Vec<(String, Vec<Value>)> {
-    let mut accounts = accounts.to_vec();
+    let refs: Vec<&Value> = accounts.iter().collect();
+    manual_group_refs(&refs)
+        .into_iter()
+        .map(|(provider, members)| (provider, members.into_iter().cloned().collect()))
+        .collect()
+}
+
+fn manual_group_refs<'a>(accounts: &[&'a Value]) -> Vec<(String, Vec<&'a Value>)> {
+    let mut accounts: Vec<&'a Value> = accounts.to_vec();
     accounts.sort_by_key(|account| (
         account.get("priority").and_then(Value::as_i64).unwrap_or(i64::MAX),
         account.get("addedAt").and_then(Value::as_i64).unwrap_or(0),
     ));
-    let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut groups: Vec<(String, Vec<&'a Value>)> = Vec::new();
     for account in accounts {
-        let provider = routing::provider_of(&account).to_string();
+        let provider = routing::provider_of(account).to_string();
         match groups.iter_mut().find(|(id, _)| *id == provider) {
             Some((_, members)) => members.push(account),
             None => groups.push((provider, vec![account])),
@@ -199,12 +207,32 @@ impl AccountSorting {
 }
 
 pub fn sorting(accounts: &[Value], now: i64) -> AccountSorting {
+    let refs: Vec<&Value> = accounts.iter().collect();
     let configured = config::account_sort_settings();
     let facts = usage_slot().lock().map(|facts| facts.clone()).unwrap_or_default();
-    sorting_with(accounts, now, &configured, &facts)
+    sorting_refs_with(&refs, now, &configured, &facts, true)
 }
 
+/// 选路热路径专用轻量排序：直接消费只读引用，且仅对实际开启的排序规则计算积分过期/余额状态。
+pub fn sorting_for_routing(accounts: &[&Value], now: i64) -> AccountSorting {
+    let configured = config::account_sort_settings();
+    let facts = usage_slot().lock().map(|facts| facts.clone()).unwrap_or_default();
+    sorting_refs_with(accounts, now, &configured, &facts, false)
+}
+
+#[cfg(test)]
 fn sorting_with(accounts: &[Value], now: i64, configured: &AccountSortSettings, facts: &AccountFacts) -> AccountSorting {
+    let refs: Vec<&Value> = accounts.iter().collect();
+    sorting_refs_with(&refs, now, configured, facts, true)
+}
+
+fn sorting_refs_with(
+    accounts: &[&Value],
+    now: i64,
+    configured: &AccountSortSettings,
+    facts: &AccountFacts,
+    compute_display_states: bool,
+) -> AccountSorting {
     let mut result = AccountSorting {
         updated_at: now,
         configured: configured.clone(), rules: BTreeMap::new(), provider_order: Vec::new(),
@@ -212,41 +240,63 @@ fn sorting_with(accounts: &[Value], now: i64, configured: &AccountSortSettings, 
         credit_sort_states: BTreeMap::new(),
         balances: BTreeMap::new(), balance_sort_states: BTreeMap::new(),
     };
-    for (provider, mut members) in manual_groups(accounts) {
-        let credit_supported = supports_credit_expiry(&provider);
+    for (provider, mut members) in manual_group_refs(accounts) {
         let rules = rules_for(&provider, configured);
+        let need_credit = compute_display_states
+            || rules.iter().any(|rule| matches!(rule, AccountSortRule::Credit { on: true, .. }));
+        let need_balance = compute_display_states
+            || rules.iter().any(|rule| matches!(rule, AccountSortRule::Balance { on: true, .. }));
         let mut any_credit_ready = false;
         let mut any_credit_declared = false;
-        for account in &members {
-            if let Some(id) = routing::account_id(account) {
-                let guest = account.get("isGuest") == Some(&Value::Bool(true));
-                let fact = if guest { None } else {
-                    facts.get(id).filter(|fact| fact.query_config.is_empty()
-                        || account.get("usageConfigKey").and_then(Value::as_str).is_none_or(|key| key == fact.query_config))
-                };
-                let expiry = fact.and_then(|fact| fact.credit_expiries.iter().find(|expiry| **expiry > now)).copied();
-                if expiry.is_some() { any_credit_ready = true; }
-                if fact.is_some_and(|fact| fact.credit_expiry_declared) { any_credit_declared = true; }
-                result.credit_expires_at.insert(id.to_string(), expiry);
-                let balance = fact.map(|fact| fact.balance.clone()).unwrap_or_default();
-                result.balances.insert(id.to_string(), balance);
+        if need_credit || need_balance {
+            for account in &members {
+                if let Some(id) = routing::account_id(account) {
+                    let guest = account.get("isGuest") == Some(&Value::Bool(true));
+                    let fact = if guest { None } else {
+                        facts.get(id).filter(|fact| fact.query_config.is_empty()
+                            || account.get("usageConfigKey").and_then(Value::as_str).is_none_or(|key| key == fact.query_config))
+                    };
+                    if need_credit {
+                        let expiry = fact.and_then(|fact| fact.credit_expiries.iter().find(|expiry| **expiry > now)).copied();
+                        if expiry.is_some() { any_credit_ready = true; }
+                        if fact.is_some_and(|fact| fact.credit_expiry_declared) { any_credit_declared = true; }
+                        result.credit_expires_at.insert(id.to_string(), expiry);
+                    }
+                    if need_balance {
+                        let balance = fact.map(|fact| fact.balance.clone()).unwrap_or_default();
+                        result.balances.insert(id.to_string(), balance);
+                    }
+                }
             }
         }
-        let credit_configured_on = configured.get(&provider)
-            .is_some_and(|rules| rules.iter().any(|rule| matches!(rule, AccountSortRule::Credit { on: true, .. })));
-        let credit_state = if any_credit_ready {
-            CreditSortState::Ready
-        } else if credit_supported || any_credit_declared
-            || (credit_configured_on && super::usage_query::supports_usage_provider(&provider))
-        {
-            CreditSortState::NoData
+        let credit_state = if need_credit {
+            let credit_supported = supports_credit_expiry(&provider);
+            let credit_configured_on = configured.get(&provider)
+                .is_some_and(|rules| rules.iter().any(|rule| matches!(rule, AccountSortRule::Credit { on: true, .. })));
+            let state = if any_credit_ready {
+                CreditSortState::Ready
+            } else if credit_supported || any_credit_declared
+                || (credit_configured_on && super::usage_query::supports_usage_provider(&provider))
+            {
+                CreditSortState::NoData
+            } else {
+                CreditSortState::Unsupported
+            };
+            result.credit_sort_states.insert(provider.clone(), state);
+            state
         } else {
             CreditSortState::Unsupported
         };
-        result.credit_sort_states.insert(provider.clone(), credit_state);
-        let balance_state = account_order_balance::state(super::usage_query::supports_usage_provider(&provider),
-            members.iter().filter_map(|account| routing::account_id(account).and_then(|id| result.balances.get(id))));
-        result.balance_sort_states.insert(provider.clone(), balance_state);
+        let balance_state = if need_balance {
+            let state = account_order_balance::state(
+                super::usage_query::supports_usage_provider(&provider),
+                members.iter().filter_map(|account| routing::account_id(account).and_then(|id| result.balances.get(id))),
+            );
+            result.balance_sort_states.insert(provider.clone(), state);
+            state
+        } else {
+            BalanceSortState::Unsupported
+        };
         members.sort_by(|left, right| {
             for rule in &rules {
                 let order = match rule {
@@ -278,10 +328,15 @@ fn sorting_with(accounts: &[Value], now: i64, configured: &AccountSortSettings, 
     result
 }
 
-pub fn ordered_accounts(accounts: &[Value], sorting: &AccountSorting) -> Vec<Value> {
-    let by_id: HashMap<&str, &Value> = accounts.iter().filter_map(|account| routing::account_id(account).map(|id| (id, account))).collect();
+pub fn ordered_account_refs<'a>(accounts: &[&'a Value], sorting: &AccountSorting) -> Vec<&'a Value> {
+    let by_id: HashMap<&str, &'a Value> = accounts.iter().filter_map(|account| routing::account_id(account).map(|id| (id, *account))).collect();
     sorting.provider_order.iter().flat_map(|provider| sorting.account_order.get(provider).into_iter().flatten())
-        .filter_map(|id| by_id.get(id.as_str()).map(|account| (*account).clone())).collect()
+        .filter_map(|id| by_id.get(id.as_str()).copied()).collect()
+}
+
+pub fn ordered_accounts(accounts: &[Value], sorting: &AccountSorting) -> Vec<Value> {
+    let refs: Vec<&Value> = accounts.iter().collect();
+    ordered_account_refs(&refs, sorting).into_iter().cloned().collect()
 }
 
 pub fn enrich_snapshot(snapshot: &mut Value) {
@@ -348,6 +403,20 @@ mod tests {
         configured.insert(provider.into(), vec![AccountSortRule::Credit { on: true, dir: CreditSortDirection::Soon }]);
         let enabled_sort = sorting_with(&accounts, now, &configured, &facts);
         assert_eq!(enabled_sort.account_order.get(provider).unwrap(), &vec!["a3", "a2", "a1"]);
+
+        // Routing-only lightweight sorting matches full sorting order while skipping disabled balance/credit precomputation.
+        let refs: Vec<&Value> = accounts.iter().collect();
+        let routing_default = sorting_refs_with(&refs, now, &AccountSortSettings::new(), &facts, false);
+        assert_eq!(routing_default.provider_order, default_sort.provider_order);
+        assert_eq!(routing_default.account_order, default_sort.account_order);
+        assert!(routing_default.balances.is_empty());
+        assert!(routing_default.credit_expires_at.is_empty());
+
+        let routing_enabled = sorting_refs_with(&refs, now, &configured, &facts, false);
+        assert_eq!(routing_enabled.provider_order, enabled_sort.provider_order);
+        assert_eq!(routing_enabled.account_order, enabled_sort.account_order);
+        assert!(routing_enabled.balances.is_empty());
+        assert!(!routing_enabled.credit_expires_at.is_empty());
         assert!(enabled_sort.rule_enabled(provider, &AccountSortRule::Credit { on: true, dir: CreditSortDirection::Soon }));
 
         // Once all expiring credits pass, provider degrades to NoData instead of Unsupported.

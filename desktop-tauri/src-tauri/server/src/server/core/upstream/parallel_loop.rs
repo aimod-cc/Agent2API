@@ -694,6 +694,9 @@ fn build_cancelled_attempt(meta: &ActiveBranchMeta, now: i64) -> AttemptDetail {
         error_policy: None,
         parallel_batch: Some(meta.batch_label.clone()),
         parallel_outcome: Some("cancelled".into()),
+        proxy_mode: None,
+        proxy_label: None,
+        proxy_addr: None,
     }
 }
 
@@ -745,6 +748,9 @@ fn extract_branch_attempt(
         error_policy: None,
         parallel_batch: Some(batch_label.to_string()),
         parallel_outcome: Some(outcome.to_string()),
+        proxy_mode: None,
+        proxy_label: None,
+        proxy_addr: None,
     }
 }
 

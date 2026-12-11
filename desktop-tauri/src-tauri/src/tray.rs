@@ -21,6 +21,7 @@ use crate::state::AppState;
 
 pub const TRAY_ID: &str = "main-tray";
 const MENU_SHOW: &str = "tray-show";
+const MENU_FLOAT_ISLAND: &str = "tray-float-island";
 const MENU_RESET_UI: &str = "tray-reset-ui";
 const MENU_CHECK_UPDATE: &str = "tray-check-update";
 const MENU_QUIT: &str = "tray-quit";
@@ -33,6 +34,21 @@ fn build_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>
         app,
         MENU_SHOW,
         native_ui::text_for(locale, TextKey::TrayShowMain),
+        true,
+        None::<&str>,
+    )?;
+    let float_island_label = match locale {
+        Locale::ZhHans => "显示 / 隐藏灵动岛",
+        Locale::ZhHant => "顯示 / 隱藏靈動島",
+        Locale::Ja => "ダイナミックアイランド表示/非表示",
+        Locale::Ko => "다이내믹 아일랜드 표시/숨기기",
+        Locale::PtBr => "Mostrar / Ocultar Ilha Flutuante",
+        Locale::En => "Show / Hide Float Island",
+    };
+    let float_island_item = MenuItem::with_id(
+        app,
+        MENU_FLOAT_ISLAND,
+        float_island_label,
         true,
         None::<&str>,
     )?;
@@ -71,6 +87,7 @@ fn build_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>
         app,
         &[
             &show_item,
+            &float_island_item,
             &reset_ui_item,
             &check_update_item,
             &compatibility_item,
@@ -81,7 +98,14 @@ fn build_menu(app: &AppHandle, locale: Locale) -> tauri::Result<Menu<tauri::Wry>
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     Menu::with_items(
         app,
-        &[&show_item, &reset_ui_item, &check_update_item, &separator, &quit_item],
+        &[
+            &show_item,
+            &float_island_item,
+            &reset_ui_item,
+            &check_update_item,
+            &separator,
+            &quit_item,
+        ],
     )
 }
 
@@ -105,6 +129,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_SHOW => show_main_window(app),
+            MENU_FLOAT_ISLAND => crate::float_island::toggle(app),
             MENU_RESET_UI => crate::reset_main_window(app),
             MENU_CHECK_UPDATE => request_update_check(app),
             #[cfg(any(target_os = "linux", target_os = "windows"))]

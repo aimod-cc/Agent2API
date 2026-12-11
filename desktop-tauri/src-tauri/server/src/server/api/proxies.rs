@@ -125,10 +125,18 @@ fn pool_references(state: &ServerState) -> std::collections::HashMap<String, Vec
         } else {
             proxy_pool::usage::pool_reference_id(config).map(|id| vec![id.to_string()]).unwrap_or_default()
         };
+        let provider = account.get("provider").and_then(Value::as_str).unwrap_or("");
+        let provider_label = if provider.is_empty() {
+            String::new()
+        } else {
+            crate::server::core::providers::label_of(provider)
+        };
         let entry = json!({
             "id": account.get("id"),
             "name": account.get("displayName").filter(|value| value.as_str().is_some_and(|text| !text.is_empty()))
                 .or_else(|| account.get("name")),
+            "provider": if provider.is_empty() { Value::Null } else { Value::String(provider.to_string()) },
+            "providerLabel": if provider_label.is_empty() { Value::Null } else { Value::String(provider_label) },
             "enabled": account.get("enabled").cloned().unwrap_or(Value::Bool(true)),
         });
         for id in ids {

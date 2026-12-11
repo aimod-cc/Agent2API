@@ -68,8 +68,7 @@ pub(super) fn build(
         out.insert("background".into(), json!(value));
     }
     if let Some(quality) = fields.get("quality").filter(|value| !value.is_null()) {
-        let mapped = map_quality(quality)?;
-        out.insert("quality".into(), json!(mapped));
+        out.insert("quality".into(), json!(map_quality(quality)));
     }
     if let Some(n) = fields.get("n").filter(|value| !value.is_null()) {
         let n = n
@@ -123,15 +122,13 @@ fn reject_unsupported(fields: &Map<String, Value>) -> Result<(), GatewayError> {
     Ok(())
 }
 
-fn map_quality(value: &Value) -> Result<&'static str, GatewayError> {
-    match value.as_str().map(str::trim) {
-        Some("auto") => Ok("auto"),
-        Some("low") => Ok("low"),
-        Some("medium" | "standard") => Ok("medium"),
-        Some("high" | "hd") => Ok("high"),
-        _ => Err(GatewayError::bad_request(
-            "Codex 图片 quality 仅支持 auto、low、medium、high（或 standard/hd）",
-        )),
+fn map_quality(value: &Value) -> &'static str {
+    match value.as_str().map(|text| text.trim().to_ascii_lowercase()).as_deref() {
+        Some("auto") => "auto",
+        Some("low") => "low",
+        Some("medium" | "standard" | "middle") => "medium",
+        Some("high" | "hd") => "high",
+        _ => "auto",
     }
 }
 
@@ -282,7 +279,6 @@ mod tests {
         for bad in [
             json!({ "model": "gpt-image-2", "prompt": "cat", "style": "vivid" }),
             json!({ "model": "gpt-image-2", "prompt": "cat", "moderation": "low" }),
-            json!({ "model": "gpt-image-2", "prompt": "cat", "quality": "xhigh" }),
         ] {
             let err = build(
                 &sample_account(),
@@ -294,5 +290,23 @@ mod tests {
             .expect("不支持的参数应返回 400");
             assert_eq!(err.status_code, 400);
         }
+
+        let fallback = build(
+            &sample_account(),
+            &json!({ "model": "gpt-image-2", "prompt": "cat", "quality": "xhigh" }),
+            &HeaderMap::new(),
+            ImageOperation::Generate,
+        )
+        .expect("未知 quality 应自动回退为 auto");
+        assert_eq!(fallback.body["quality"], json!("auto"));
+
+        let middle = build(
+            &sample_account(),
+            &json!({ "model": "gpt-image-2", "prompt": "cat", "quality": "middle" }),
+            &HeaderMap::new(),
+            ImageOperation::Generate,
+        )
+        .expect("middle 应自动映射为 medium");
+        assert_eq!(middle.body["quality"], json!("medium"));
     }
 }

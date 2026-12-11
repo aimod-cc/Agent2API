@@ -136,6 +136,12 @@ pub struct AppSettings {
     pub lightweight_mode: bool,
     /// Linux（WebKitGTK）与 Windows（WebView2）硬件加速；创建界面前读取，改动需重启整个进程。
     pub hardware_acceleration: bool,
+    /// 开启独立置顶「灵动岛」悬浮窗（支持本机网关与远程连接模式）
+    #[serde(default)]
+    pub float_island_enabled: bool,
+    /// 启动时仅显示灵动岛悬浮窗，不弹出主窗口
+    #[serde(default)]
+    pub float_island_launch_only: bool,
     /// 旧版保存的网页会话；保留字段以兼容已有设置，本机壳不再读取它。
     #[serde(default)]
     pub panel_session: PanelSession,
@@ -172,6 +178,8 @@ impl Default for AppSettings {
             lan_panel: false,
             lightweight_mode: false,
             hardware_acceleration: true,
+            float_island_enabled: false,
+            float_island_launch_only: false,
             panel_session: PanelSession::default(),
         }
     }

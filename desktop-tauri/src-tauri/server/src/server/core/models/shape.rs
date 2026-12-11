@@ -44,13 +44,157 @@ pub fn js_truthy(value: &Value) -> bool {
     }
 }
 
+/// 校验并归一化自定义的 `owned_by` 字段（去首尾空白，非空且 <= 64 字符、不含控制字符）。
+pub fn normalize_owned_by(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 64
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// 按模型 ID 自动识别常见厂商名（用于 `/v1/models` 的 `owned_by`）。
+///
+/// 识别顺序：
+/// 1. 若带 `vendor/model` 前缀且前缀是已知厂商，归一为标准厂商名；
+/// 2. 否则对模型名主体（去掉可能的前缀后）按常见模型家族前缀匹配；
+/// 3. 识别不出返回 `None`，由调用方回退到默认 `provider_id` 或 `"routing-group"`。
+pub fn infer_owned_by(model_id: &str) -> Option<&'static str> {
+    let trimmed = model_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some((prefix, _)) = lower.split_once('/') {
+        let vendor = match prefix {
+            "openai" | "oai" => Some("openai"),
+            "anthropic" | "claude" => Some("anthropic"),
+            "google" | "gemini" => Some("google"),
+            "deepseek" => Some("deepseek"),
+            "qwen" | "alibaba" | "aliyun" | "dashscope" => Some("qwen"),
+            "zhipu" | "zhipuai" | "z-ai" | "zai" | "bigmodel" => Some("zhipu"),
+            "moonshot" | "moonshotai" | "kimi" => Some("moonshot"),
+            "minimax" => Some("minimax"),
+            "bytedance" | "doubao" | "volcengine" => Some("bytedance"),
+            "xai" | "x-ai" => Some("xai"),
+            "meta" | "meta-llama" => Some("meta"),
+            "mistral" | "mistralai" => Some("mistral"),
+            "tencent" | "hunyuan" => Some("tencent"),
+            "baidu" | "ernie" => Some("baidu"),
+            "stepfun" => Some("stepfun"),
+            "01-ai" | "yi" => Some("01-ai"),
+            "xiaomi" => Some("xiaomi"),
+            "cohere" => Some("cohere"),
+            "perplexity" => Some("perplexity"),
+            "amazon" => Some("amazon"),
+            "microsoft" => Some("microsoft"),
+            "nvidia" => Some("nvidia"),
+            _ => None,
+        };
+        if vendor.is_some() {
+            return vendor;
+        }
+    }
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    if name.starts_with("claude") {
+        Some("anthropic")
+    } else if name.starts_with("gpt-")
+        || name.starts_with("gpt4")
+        || name.starts_with("gpt5")
+        || name.starts_with("chatgpt")
+        || name.starts_with("codex")
+        || name.starts_with("dall-e")
+        || name.starts_with("whisper")
+        || name.starts_with("tts-")
+        || name.starts_with("text-embedding")
+        || name.starts_with("omni-moderation")
+        || name == "o1"
+        || name.starts_with("o1-")
+        || name == "o3"
+        || name.starts_with("o3-")
+        || name == "o4"
+        || name.starts_with("o4-")
+    {
+        Some("openai")
+    } else if name.starts_with("gemini")
+        || name.starts_with("gemma")
+        || name.starts_with("imagen")
+        || name.starts_with("veo")
+    {
+        Some("google")
+    } else if name.starts_with("deepseek") {
+        Some("deepseek")
+    } else if name.starts_with("qwen")
+        || name.starts_with("qwq")
+        || name.starts_with("qvq")
+        || name.starts_with("wanx")
+    {
+        Some("qwen")
+    } else if name.starts_with("glm")
+        || name.starts_with("chatglm")
+        || name.starts_with("cogview")
+        || name.starts_with("cogvideo")
+    {
+        Some("zhipu")
+    } else if name.starts_with("kimi") || name.starts_with("moonshot") {
+        Some("moonshot")
+    } else if name.starts_with("minimax") || name.starts_with("abab") {
+        Some("minimax")
+    } else if name.starts_with("doubao") || name.starts_with("seed-") {
+        Some("bytedance")
+    } else if name.starts_with("grok") {
+        Some("xai")
+    } else if name.starts_with("llama") {
+        Some("meta")
+    } else if name.starts_with("mistral")
+        || name.starts_with("mixtral")
+        || name.starts_with("codestral")
+        || name.starts_with("pixtral")
+        || name.starts_with("ministral")
+    {
+        Some("mistral")
+    } else if name.starts_with("hunyuan") {
+        Some("tencent")
+    } else if name.starts_with("ernie") {
+        Some("baidu")
+    } else if name.starts_with("step-") {
+        Some("stepfun")
+    } else if name.starts_with("yi-") {
+        Some("01-ai")
+    } else if name.starts_with("mimo") {
+        Some("xiaomi")
+    } else {
+        None
+    }
+}
+
+/// 解析对外 `/v1/models` 的 `owned_by`：
+/// 1. 用户显式配置优先；
+/// 2. 否则按模型 ID 自动识别常见厂商；
+/// 3. 识别不出回退到 `fallback`（默认提供商 ID 或 `"routing-group"`）。
+pub fn resolve_owned_by(model_id: &str, custom_owned_by: Option<&str>, fallback: &str) -> String {
+    if let Some(custom) = custom_owned_by.and_then(normalize_owned_by) {
+        return custom;
+    }
+    if let Some(inferred) = infer_owned_by(model_id) {
+        return inferred.to_string();
+    }
+    fallback.to_string()
+}
+
 /// 单条模型 → /v1/models 的条目（字段名与顺序照抄 Node 的 listResponse）。
 ///
-/// `provider_id` 只用于 `owned_by`：workbuddy 传 `"workbuddy"` 保持既有输出；
-/// 聚合层传条目**归属的 provider id**（同名去重后保留的那一家）。
-/// `owned_by` 是本次改造唯一新增的语义位（原先恒为 "workbuddy"），
-/// 对单一 workbuddy 用户而言输出逐字节不变。
+/// `provider_id` 作为 `owned_by` 识别不出时的兜底值（优先按模型名自动识别厂商）。
 pub fn list_item(model: &Value, provider_id: &str) -> Value {
+    let owned_by = resolve_owned_by(&model_id(model), None, provider_id);
+    list_item_with_owner(model, provider_id, &owned_by)
+}
+
+/// 单条模型 → /v1/models 的条目，使用调用方指定的 `owned_by`。
+pub fn list_item_with_owner(model: &Value, provider_id: &str, owned_by: &str) -> Value {
     // 逐个字段复刻 Node 的对象字面量：值为 undefined（键缺失）时
     // JSON 化会**丢掉这个键**，所以这里也只在存在时插入 ——
     // 例如图像模型的 maxOutputTokens 缺失，Node 的输出里就没有
@@ -63,7 +207,7 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
     item.insert("created".to_string(), Value::from(0));
     item.insert(
         "owned_by".to_string(),
-        Value::String(provider_id.to_string()),
+        Value::String(owned_by.to_string()),
     );
     if let Some(name) = model.get("name").filter(|value| !value.is_null()) {
         item.insert("name".to_string(), name.clone());
@@ -173,6 +317,21 @@ pub fn list_item(model: &Value, provider_id: &str) -> Value {
     }
     if let Some(status) = model.get("upstreamStatus").filter(|value| value.is_string()) {
         item.insert("upstream_status".to_string(), status.clone());
+    }
+    let resolved_id = model_id(model);
+    if !resolved_id.is_empty() {
+        let pricing_settings = crate::server::core::model_pricing::settings();
+        let now_ms = crate::server::logging::now_ms();
+        let cny_per_usd = crate::server::core::model_pricing::fx::current_rate_soon().rate;
+        if let Some(pricing) = crate::server::core::model_pricing::public_model_pricing_json(
+            &pricing_settings,
+            provider_id,
+            &resolved_id,
+            now_ms,
+            cny_per_usd,
+        ) {
+            item.insert("pricing".to_string(), pricing);
+        }
     }
     Value::Object(item)
 }

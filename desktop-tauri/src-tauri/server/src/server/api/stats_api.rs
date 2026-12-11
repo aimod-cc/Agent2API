@@ -405,24 +405,20 @@ pub async fn clear_stats_requests(
     State(state): State<ServerState>,
     Query(params): Query<Params>,
 ) -> Response {
-    let mode = match params.get("mode").map(|value| value.trim()) {
-        Some("raw") => "raw",
-        // 缺省按 all：与「不带 mode 的旧调用方」行为兼容
-        Some("all") | None => "all",
-        Some(other) => {
-            return errors::management_error(
-                400,
-                format!("mode 取值非法: {other}（合法值: raw、all）"),
-            )
-        }
+    let parse_flag = |key: &str| -> Option<bool> {
+        params.get(key).map(|value| {
+            let text = value.trim();
+            text == "1" || text.eq_ignore_ascii_case("true")
+        })
     };
+    let explicit_flags = params.contains_key("clearRaw")
+        || params.contains_key("clearRequests")
+        || params.contains_key("clearReports");
+
     let filter = match checked_filter(&params) { Ok(value) => value, Err(response) => return response };
     let has_filters = filter.has_filters();
     if !has_filters {
-        let explicit_all = params.get("all").map_or(false, |value| {
-            let text = value.trim();
-            text == "1" || text.eq_ignore_ascii_case("true")
-        });
+        let explicit_all = parse_flag("all").unwrap_or(false);
         if !explicit_all {
             return errors::management_error(
                 400,
@@ -430,41 +426,78 @@ pub async fn clear_stats_requests(
             );
         }
     }
+
+    let (mode, options) = if explicit_flags {
+        let clear_requests = parse_flag("clearRequests").unwrap_or(false);
+        let clear_raw = parse_flag("clearRaw").unwrap_or(false) || clear_requests;
+        let clear_reports = parse_flag("clearReports").unwrap_or(false);
+        if !clear_raw && !clear_requests && !clear_reports {
+            return errors::management_error(400, "请至少选择一项要清理的数据");
+        }
+        if clear_reports && has_filters {
+            return errors::management_error(400, "存在筛选条件时不支持部分重置用量统计与报表");
+        }
+        let mode_name = if !clear_requests && !clear_reports { "raw" } else { "custom" };
+        (
+            mode_name,
+            crate::server::request_stats::ClearOptions {
+                clear_raw,
+                clear_requests,
+                clear_reports,
+            },
+        )
+    } else {
+        let mode = match params.get("mode").map(|value| value.trim()) {
+            Some("raw") => "raw",
+            Some("all") | None => "all",
+            Some(other) => {
+                return errors::management_error(
+                    400,
+                    format!("mode 取值非法: {other}（合法值: raw、all）"),
+                )
+            }
+        };
+        (
+            mode,
+            crate::server::request_stats::ClearOptions {
+                clear_raw: true,
+                clear_requests: mode != "raw",
+                clear_reports: mode != "raw" && !has_filters,
+            },
+        )
+    };
+
     let stats = state.request_stats();
-    let result = tokio::task::spawn_blocking(move || stats.clear_requests(&filter, mode == "raw")).await;
+    let result = tokio::task::spawn_blocking(move || stats.clear_requests_with_options(&filter, options)).await;
     let cleared = match result {
         Ok(Some(value)) => value,
         Ok(None) => return errors::management_error(500, "请求数据清理失败：数据库不可用或事务执行失败"),
         Err(error) => return errors::management_error(500, format!("请求数据清理任务失败: {error}")),
     };
     let deleted = cleared.deleted;
-    match (mode, has_filters) {
-        ("raw", _) => logging::log(
-            "[Stats]",
-            &format!(
-                "已清空 {deleted} 个请求的原始报文（上游 {} 条、下游 {} 条；明细与按天聚合不受影响）",
-                cleared.upstream_raw, cleared.downstream_raw,
-            ),
-        ),
-        ("all", true) => logging::log(
-            "[Stats]",
-            &format!("已按筛选条件删除 {deleted} 条请求明细与两侧原始报文（按天聚合未重算）"),
-        ),
-        _ => logging::log("[Stats]", "请求统计已清空（明细 + 按天聚合 + 两侧原始报文）"),
+    let mut parts = Vec::new();
+    if options.clear_raw || options.clear_requests {
+        parts.push(format!("上游报文 {} 条、下游正文 {} 条", cleared.upstream_raw, cleared.downstream_raw));
     }
-    let mut body = json!({
+    if options.clear_requests {
+        parts.push(format!("请求记录 {deleted} 条"));
+    }
+    if cleared.reports_cleared {
+        parts.push("用量统计与报表".to_string());
+    }
+    logging::log(
+        "[Stats]",
+        &format!("已执行请求数据清理：{}", parts.join("，")),
+    );
+    let body = json!({
         "success": true,
         "mode": mode,
         "deleted": deleted,
         "raw": cleared.raw,
         "downstreamRaw": cleared.downstream_raw,
         "upstreamRaw": cleared.upstream_raw,
+        "reportsCleared": cleared.reports_cleared,
     });
-    if mode == "all" && has_filters {
-        body["note"] = Value::String(
-            "已删除命中的请求明细与对应的上游、下游原始报文；按天聚合是全量数据，未按筛选重算，报表数字仍包含已删除的请求".to_string(),
-        );
-    }
     ok_json(body)
 }
 

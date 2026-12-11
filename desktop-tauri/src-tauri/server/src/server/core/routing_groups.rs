@@ -235,7 +235,8 @@ fn member_block_reason(
 pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &RequestNeeds, scope: Option<&KeyScope>,
     vision: Option<&config::vision_compat::VisionSettings>) -> GroupProjection {
     let mut result = GroupProjection::default();
-    let sorting = super::account_order::sorting(accounts, crate::server::logging::now_ms());
+    let account_refs: Vec<&Value> = accounts.iter().collect();
+    let sorting = super::account_order::sorting_for_routing(&account_refs, crate::server::logging::now_ms());
     let by_id: HashMap<_, _> = accounts.iter().filter_map(|account| routing::account_id(account).map(|id| (id, account))).collect();
     let rules = model_rules::shared();
     let provider_ids: HashSet<String> = group.members.iter().map(|member| member.provider.clone()).collect();
@@ -330,7 +331,12 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
             })
             .collect();
         if members.is_empty() { continue; }
-        let mut item = json!({ "id": group.model, "name": group.name, "object": "model", "owned_by": "routing-group", "kind": "chat", "routing_group": true });
+        let owned_by = crate::server::core::models::resolve_owned_by(
+            &group.model,
+            group.owned_by.as_deref(),
+            "routing-group",
+        );
+        let mut item = json!({ "id": group.model, "name": group.name, "object": "model", "owned_by": owned_by, "kind": "chat", "routing_group": true });
         for (key, public) in [("supportsToolCall", "supports_tool_call"), ("supportsImages", "supports_images"),
             ("supportsVideo", "supports_video"), ("supportsReasoning", "supports_reasoning")] {
             item[public] = members.iter().all(|item| item.get(key).and_then(Value::as_bool) == Some(true)).into();

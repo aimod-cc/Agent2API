@@ -24,6 +24,20 @@ pub struct Composition {
     pub inherited: BTreeMap<String, Entry>,
 }
 
+/// DSH NEXT (anywhere-labs/dsh-desktop) 由宿主内置挂载的插件组合：
+/// 这些包不安装在 profile 的 node_modules 下，其配置由 NEXT 宿主自动生成到
+/// `desktop-next.cordis.patch.json` 等托管 overlay 中，不包含模型/网关配置，
+/// 读不到本地 package.json 时应安全跳过，避免阻断整个 DSH 管理页。
+fn is_dsh_next_managed_bundle(name: &str) -> bool {
+    matches!(
+        name,
+        "@agents-anywhere/dsh-bridge-next"
+            | "dsh-desktop-next"
+            | "dsh-community-market"
+            | "dshmarket"
+    )
+}
+
 impl Composition {
     pub fn load(path: &Path) -> Result<Self, String> {
         Self::load_with(path, None)
@@ -119,6 +133,8 @@ impl Composition {
                             )?;
                         }
                     }
+                } else if is_dsh_next_managed_bundle(name) {
+                    continue;
                 } else {
                     return Err(format!(
                         "无法读取 DSH 插件组合 {name} 的配置，已停止以免覆盖继承设置"

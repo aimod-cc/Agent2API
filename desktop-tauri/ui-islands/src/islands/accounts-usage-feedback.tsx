@@ -1,7 +1,7 @@
 import * as React from 'react'
 import {
-  Badge, BadgeDot, Button, Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger,
-  Progress, ProgressIndicator, ProgressTrack, Spinner, cn,
+  Badge, Button, Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger,
+  Spinner, cn,
 } from '@ui'
 import { t } from '../i18n'
 import { formatTime, numberText, type AccountRecord } from './accounts-shared'
@@ -126,9 +126,9 @@ function EmptyCircleSmallIcon({ size = 11.5 }: { size?: number }) {
   )
 }
 
-function WarnSmallIcon() {
+export function WarnSmallIcon({ size = 13 }: { size?: number }) {
   return (
-    <svg width='13' height='13' viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='1.7'
+    <svg width={size} height={size} viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='1.7'
       strokeLinecap='round' strokeLinejoin='round' aria-hidden='true' className='shrink-0'>
       <path d='M8 2.4 14 13H2L8 2.4Z' />
       <path d='M8 6.3v3' />
@@ -767,7 +767,7 @@ export function UsagePlainInlinePill({
   )
 }
 
-/* ─── 顶部批量查询进度与结果汇总横幅 ─── */
+/* ─── 批量查询统计聚合（供工具栏原位胶囊与按需浮层共用） ─── */
 
 export type BatchMetrics = {
   total: number
@@ -816,129 +816,4 @@ export function computeBatchMetrics(
   const total = batch.entries.size
   const done = succeeded + failed + cancelled
   return { total, done, succeeded, failed, cancelled, running, queued, active: done < total }
-}
-
-export function UsageBatchBanner({
-  onlyFailed,
-  onToggleOnlyFailed,
-  onCancelAll,
-  onRetryFailed,
-  onDismiss,
-}: {
-  onlyFailed: boolean
-  onToggleOnlyFailed: () => void
-  onCancelAll: () => void
-  onRetryFailed: () => void
-  onDismiss: () => void
-}) {
-  const batch = React.useSyncExternalStore(subscribe, () => getStore().usageBatch)
-  const tasks = React.useSyncExternalStore(subscribe, () => getStore().usageTasks)
-  const metrics = batch && !batch.dismissed ? computeBatchMetrics(batch, tasks) : null
-  const now = useUsageLiveClock(Boolean(metrics?.active))
-
-  if (!batch || batch.dismissed || !metrics || metrics.total === 0) return null
-
-  const isDone = !metrics.active
-  const pct = metrics.total > 0 ? Math.round((metrics.done / metrics.total) * 100) : 0
-  const durationSec = Math.max(0.1, (((batch.finishedAt ?? now) - batch.startedAt) / 1000)).toFixed(1)
-
-  const toneClass = !isDone
-    ? ''
-    : metrics.failed > 0
-      ? 'is-done-warn'
-      : metrics.succeeded > 0
-        ? 'is-done-ok'
-        : 'is-done-muted'
-
-  return (
-    <div className={cn('uq-batch-strip', toneClass)} role='status' aria-live='polite'>
-      {!isDone ? (
-        <span className='uq-batch-lead primary'>
-          <Spinner className='size-3.5' />
-          <span>{t('正在查询{scope}余额', { scope: batch.scopeLabel })}</span>
-        </span>
-      ) : metrics.failed > 0 ? (
-        <span className='uq-batch-lead warn'>
-          <WarnSmallIcon />
-          <span>{t('{scope}余额查询完成（有 {n} 个失败）', { scope: batch.scopeLabel, n: metrics.failed })}</span>
-        </span>
-      ) : metrics.succeeded > 0 ? (
-        <span className='uq-batch-lead ok'>
-          <CheckCircleSmallIcon size={13} />
-          <span>{t('{scope}余额已全部更新', { scope: batch.scopeLabel })}</span>
-        </span>
-      ) : (
-        <span className='uq-batch-lead'>
-          <span>{t('{scope}余额查询已取消', { scope: batch.scopeLabel })}</span>
-        </span>
-      )}
-
-      <div className='uq-batch-progress'>
-        <Progress value={pct} className='gap-0'>
-          <ProgressTrack className='h-[5px]'>
-            <ProgressIndicator
-              className={cn(
-                isDone && metrics.failed === 0 && metrics.succeeded > 0 && 'bg-success',
-                isDone && metrics.failed > 0 && 'bg-warning',
-              )}
-            />
-          </ProgressTrack>
-        </Progress>
-        <span className='uq-batch-fraction'>{`${metrics.done} / ${metrics.total}`}</span>
-      </div>
-
-      <div className='uq-batch-stats'>
-        <span className='uq-stat-chip ok'>
-          <BadgeDot />
-          <span>{t('成功 {n}', { n: metrics.succeeded })}</span>
-        </span>
-        {metrics.failed > 0 ? (
-          <span className='uq-stat-chip bad'>
-            <BadgeDot />
-            <span>{t('失败 {n}', { n: metrics.failed })}</span>
-          </span>
-        ) : null}
-        {metrics.running > 0 ? (
-          <span className='uq-stat-chip primary'>{t('查询中 {n}', { n: metrics.running })}</span>
-        ) : null}
-        {metrics.queued > 0 ? (
-          <span className='uq-stat-chip muted'>{t('排队 {n}', { n: metrics.queued })}</span>
-        ) : null}
-        {metrics.cancelled > 0 ? (
-          <span className='uq-stat-chip muted'>{t('已取消 {n}', { n: metrics.cancelled })}</span>
-        ) : null}
-        <span className='uq-stat-chip muted'>{t('耗时 {sec}s', { sec: durationSec })}</span>
-      </div>
-
-      <div className='uq-batch-ops'>
-        {metrics.failed > 0 ? (
-          <Button
-            type='button'
-            variant='outline'
-            size='xs'
-            className={cn(onlyFailed && 'uq-filter-pill-on')}
-            onClick={onToggleOnlyFailed}
-          >
-            {onlyFailed
-              ? t('已仅看失败 ({n})', { n: metrics.failed })
-              : t('仅看失败 ({n})', { n: metrics.failed })}
-          </Button>
-        ) : null}
-        {isDone && metrics.failed > 0 ? (
-          <Button type='button' variant='default' size='xs' onClick={onRetryFailed}>
-            {t('重试失败 ({n})', { n: metrics.failed })}
-          </Button>
-        ) : null}
-        {!isDone ? (
-          <Button type='button' variant='outline' size='xs' onClick={onCancelAll}>
-            {t('取消全部')}
-          </Button>
-        ) : (
-          <Button type='button' variant='ghost' size='xs' onClick={onDismiss} aria-label={t('收起汇总条')}>
-            {t('关闭')}
-          </Button>
-        )}
-      </div>
-    </div>
-  )
 }

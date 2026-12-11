@@ -144,6 +144,8 @@ pub mod model_test;
 mod model_test_images;
 pub mod models;
 pub mod notifications;
+// Ollama 兼容入口（Visual Studio Copilot Chat BYOM 等本地 Ollama 客户端）
+pub mod ollama;
 // Loomy 新手任务的查询 / 一键领取（签到后在界面弹窗），见该文件模块头
 pub mod onboarding;
 mod officeace_subscription;

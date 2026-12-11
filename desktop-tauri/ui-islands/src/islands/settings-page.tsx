@@ -409,6 +409,20 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
                 disabled={snap.busy === 'app'}
                 onCheckedChange={next => void saveToggle('autostart', next)}
               />
+              <SwitchRow
+                id='settings-float-island'
+                label={t('桌面灵动岛悬浮窗（支持本机与远程模式）')}
+                checked={app.floatIslandEnabled}
+                disabled={snap.busy === 'app'}
+                onCheckedChange={next => void saveToggle('floatIsland', next)}
+              />
+              <SwitchRow
+                id='settings-float-island-launch-only'
+                label={t('启动时仅显示灵动岛（不弹出主窗口）')}
+                checked={app.floatIslandLaunchOnly}
+                disabled={snap.busy === 'app' || !app.floatIslandEnabled}
+                onCheckedChange={next => void saveToggle('floatIslandLaunchOnly', next)}
+              />
             </div>
             <div className='settings-state'>{appState}</div>
           </CardContent>

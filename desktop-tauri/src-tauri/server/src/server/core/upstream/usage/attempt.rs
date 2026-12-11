@@ -50,6 +50,12 @@ pub struct AttemptDetail {
     pub parallel_batch: Option<String>,
     #[serde(rename = "parallelOutcome", default, skip_serializing_if = "Option::is_none")]
     pub parallel_outcome: Option<String>,
+    #[serde(rename = "proxyMode", default, skip_serializing_if = "Option::is_none")]
+    pub proxy_mode: Option<String>,
+    #[serde(rename = "proxyLabel", default, skip_serializing_if = "Option::is_none")]
+    pub proxy_label: Option<String>,
+    #[serde(rename = "proxyAddr", default, skip_serializing_if = "Option::is_none")]
+    pub proxy_addr: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -149,8 +155,41 @@ impl RequestTelemetry {
             started_at: Some(crate::server::logging::now_ms()), response_at: None, finished_at: None,
             status: None, error: None, retries: Vec::new(), notice: pending_notice, body_bytes: None, error_policy: None,
             parallel_batch: None, parallel_outcome: None,
+            proxy_mode: None, proxy_label: None, proxy_addr: None,
         });
         self.enter_phase(&mut guard, LogPhase::Waiting);
         self.flush_live(&guard);
+    }
+
+    pub fn note_attempt_proxy(&self, proxy: Option<&crate::server::core::proxies::ResolvedProxy>) {
+        let mut guard = self.lock();
+        let Some(last) = guard.current_attempt_mut() else { return };
+        match proxy {
+            None => {
+                last.proxy_mode = Some("direct".to_string());
+                last.proxy_label = None;
+                last.proxy_addr = None;
+            }
+            Some(resolved) => {
+                let mode = match resolved.source.as_str() {
+                    "global" | "system" => "global",
+                    _ => "account",
+                };
+                last.proxy_mode = Some(mode.to_string());
+                let label = resolved.label.trim();
+                last.proxy_label = (!label.is_empty()).then(|| truncate_chars(label, MAX_ATTEMPT_ACCOUNT_CHARS));
+                let host = resolved.host.trim();
+                if !host.is_empty() {
+                    let proto = if resolved.protocol.trim().is_empty() { "http" } else { resolved.protocol.trim() };
+                    let addr = match resolved.port {
+                        Some(port) => format!("{proto}://{host}:{port}"),
+                        None => format!("{proto}://{host}"),
+                    };
+                    last.proxy_addr = Some(truncate_chars(&addr, MAX_ATTEMPT_NOTICE_CHARS));
+                } else {
+                    last.proxy_addr = None;
+                }
+            }
+        }
     }
 }

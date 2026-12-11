@@ -66,16 +66,16 @@ fn group_meta(id: &str) -> (Option<usize>, Option<String>) {
 }
 
 fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogModel> {
-    let public = providers::catalog::models_response(store, scope);
+    let rows = providers::catalog::models_with_provider(store, scope);
     let mut manifests = HashMap::<String, Vec<Value>>::new();
     let mut result = Vec::new();
-    for item in public.get("data").and_then(Value::as_array).into_iter().flatten() {
+    for (provider, item) in &rows {
         let id = model_id(item);
         let kind = item.get("kind").and_then(Value::as_str);
         if id.is_empty() || matches!(kind, Some("image") | Some("embedding") | Some("rerank") | Some("decision")) {
             continue;
         }
-        let provider = item.get("owned_by").and_then(Value::as_str).unwrap_or("");
+        let provider = provider.as_str();
         let grouped = item.get("routing_group").and_then(Value::as_bool) == Some(true);
         let raw = if grouped {
             None

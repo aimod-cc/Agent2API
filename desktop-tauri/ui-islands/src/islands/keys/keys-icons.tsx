@@ -102,6 +102,24 @@ export function InfoIcon({ size = 12.5 }: { size?: number }) {
   )
 }
 
+export function ExternalLinkIcon({ size = 13.5 }: { size?: number }) {
+  return (
+    <StrokeIcon size={size}>
+      <path d='M15 3h6v6' />
+      <path d='M10 14 21 3' />
+      <path d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6' />
+    </StrokeIcon>
+  )
+}
+
+export function ChevronDownIcon({ size = 14, className }: { size?: number; className?: string }) {
+  return (
+    <StrokeIcon size={size} className={className}>
+      <path d='m6 9 6 6 6-6' />
+    </StrokeIcon>
+  )
+}
+
 export function SparkleIcon({ size = 12.5 }: { size?: number }) {
   return (
     <StrokeIcon size={size}>

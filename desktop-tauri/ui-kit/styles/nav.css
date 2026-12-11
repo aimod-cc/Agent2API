@@ -68,6 +68,33 @@
    里那版之后不再要它 —— 一整栏读起来是一块，分组名自己就分得开 */
 .rail-label::after { display: none; }
 
+/* 侧边栏手动收起态：彻底隐藏 flex-1 文字容器保证图标正居中，角标缩成右上角红点 */
+.shell[data-sidebar-collapsed='true'] [data-slot='sidebar'] [data-slot='nav-item'],
+.shell[data-sidebar-collapsed='true'] [data-slot='nav-list'] [data-slot='nav-item'] {
+  justify-content: center;
+  padding: 7px 0;
+  gap: 0;
+}
+
+.shell[data-sidebar-collapsed='true'] [data-slot='sidebar'] [data-slot='nav-item-label'] {
+  display: none;
+}
+
+.shell[data-sidebar-collapsed='true'] [data-slot='sidebar'] [data-slot='nav-item'] .count {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  width: 7px;
+  height: 7px;
+  min-width: 0;
+  padding: 0;
+  border-radius: 999px;
+  font-size: 0;
+  line-height: 0;
+  overflow: hidden;
+  box-shadow: 0 0 0 2px var(--sidebar-bg);
+}
+
 /* 移动端与窄窗口保持触控尺寸：这套紧凑行高只在桌面宽度里生效
    （mobile.css 另有 `.nav-item { min-height: 44px }`，那是触控目标的下限） */
 @media (max-width: 767px) {

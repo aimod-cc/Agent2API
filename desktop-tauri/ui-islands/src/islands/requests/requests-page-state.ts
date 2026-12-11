@@ -253,7 +253,8 @@ export function ensureRequestColumns(onRepaint: () => void): void {
     columns: COLUMNS.map(({ key, label, desc, visible, locked, align, legacyAlign }) => ({
       key, label, desc, visible, locked, align, legacyAlign,
     })),
-    mount: () => document.querySelector('.page[data-page="requests"] .panel-head .head-actions'),
+    mount: () => document.querySelector('.page[data-page="requests"] .req-toolbar-actions')
+      || document.querySelector('.page[data-page="requests"] .panel-head .head-actions'),
     onChange: () => {
       flushSync(() => onRepaint())
       shared().wbTableColumns?.repaint?.('requests')

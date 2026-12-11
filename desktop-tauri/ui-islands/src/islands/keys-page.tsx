@@ -25,10 +25,12 @@ import {
 import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
 import { KeyModal } from './keys/keys-modal'
+import { CcSwitchModal } from './keys/keys-cc-switch-modal'
 import { ConcurrencyCell, UsageCell } from './keys/keys-usage-limit'
 import {
   CheckIcon,
   CopyIcon,
+  ExternalLinkIcon,
   EyeIcon,
   EyeOffIcon,
   InfoIcon,
@@ -222,6 +224,7 @@ function KeysPage() {
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState<ReadonlySet<string>>(() => new Set())
   const [modal, setModal] = React.useState<{ key: KeyEntry | null } | null>(null)
+  const [ccSwitchKey, setCcSwitchKey] = React.useState<KeyEntry | null>(null)
   const [, setVersion] = React.useState(0)
 
   const pendingRef = React.useRef<Set<string>>(new Set())
@@ -465,6 +468,16 @@ function KeysPage() {
       case 'act':
         return (
           <div className='row-actions'>
+            <Button
+              size='sm'
+              variant='ghost'
+              disabled={busyRow || !enabled || !k.key}
+              title={enabled ? t('一键导入到 CC Switch') : t('请先启用此 Key 再导入')}
+              onClick={() => setCcSwitchKey(k)}
+            >
+              <ExternalLinkIcon size={13} />
+              CC Switch
+            </Button>
             <Button size='sm' variant='ghost' disabled={busyRow} onClick={() => setModal({ key: k })}>
               {t('编辑')}
             </Button>
@@ -659,6 +672,17 @@ function KeysPage() {
               if (revealId) setRevealed(prev => new Set(prev).add(revealId))
               accept(next)
             }}
+          />
+        ) : null}
+
+        {ccSwitchKey ? (
+          <CcSwitchModal
+            entry={ccSwitchKey}
+            scopeSummary={scopeText(ccSwitchKey, accountsList, routingGroupsList)}
+            routingGroups={routingGroupsList}
+            accounts={accountsList}
+            modelsByProvider={modelsByProviderOf(data)}
+            onClose={() => setCcSwitchKey(null)}
           />
         ) : null}
       </Card>

@@ -1,15 +1,15 @@
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  Badge,
   Button,
+  Checkbox,
   Dialog,
   DialogBody,
   DialogContent,
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  RadioGroup,
-  RadioGroupItem,
   Label } from '@ui'
 import { t } from '../i18n'
 
@@ -50,30 +50,6 @@ import { t } from '../i18n'
 
 /* ─── 常量与类型 ─────────────────────────────── */
 
-type Mode = 'all' | 'raw'
-
-/**
- * 两种清理方式。说明文案与后端语义逐条对齐（见 stats_api.rs 的
- * clear_stats_requests）：「按天聚合报表不受影响」是带筛选删除的刻意取舍 ——
- * 日报是全量聚合，无法按筛选部分重算；全量清空则连报表一起归零。
- * 文案与旧实现 MODES 逐字一致（旧实现靠 esc() 转义后塞 innerHTML，
- * 这里交给 React 的文本节点，天然不解析标签）。
- * 文案整段作为 t() 的键（中文即键）：写成单个字符串字面量而不是多段拼接，扫描器才认得出。
- */
-const MODES: Record<Mode, { title: string; desc: string }> = {
-  all: {
-    title: t('全部删除'),
-    desc: t('删除请求记录，并同步清理对应的上游调试报文与下游正文。有筛选时只删除命中的记录，按天聚合报表不受影响；无筛选时清空全部并重置报表。此操作无法恢复。'),
-  },
-  raw: {
-    title: t('仅清空报文原文'),
-    desc: t('保留请求记录、用量统计与报表，同时清理上游调试报文和下游请求 / 响应正文。清理后「预览对话」与「原始报文」不再保留原文。有筛选时只清理命中请求的报文；无筛选时清空两侧全部报文。此操作无法恢复。'),
-  },
-}
-
-/** 卡片的渲染顺序：默认选中「全部删除」（不带筛选时最常用；raw 是精细选择，主动选比默认选中更安全） */
-const MODE_ORDER: readonly Mode[] = ['all', 'raw']
-
 /** 压缩进度的轮询间隔：3 秒一拍（照 OmniProxy 的节奏） */
 const POLL_MS = 3_000
 
@@ -83,6 +59,9 @@ type ClearPreviewResponse = {
   raw?: unknown
   downstreamRaw?: unknown
   upstreamRaw?: unknown
+  reportDays?: unknown
+  reportTokens?: unknown
+  creditRows?: unknown
   dbBytes?: unknown
   vacuumRunning?: unknown
 }
@@ -91,6 +70,7 @@ type ClearResponse = {
   deleted?: unknown
   downstreamRaw?: unknown
   upstreamRaw?: unknown
+  reportsCleared?: unknown
 }
 
 /** 归一化后的预览读数 */
@@ -99,6 +79,9 @@ type Counts = {
   raw: number
   downstreamRaw: number | null
   upstreamRaw: number | null
+  reportDays: number
+  reportTokens: number
+  creditRows: number
   dbBytes: number
   vacuumRunning: boolean
 }
@@ -202,6 +185,16 @@ function countOrNull(value: unknown): number | null {
   return Number.isSafeInteger(count) && count >= 0 ? count : null
 }
 
+function formatTokens(value: number): string {
+  const n = Math.max(0, Number(value) || 0)
+  const api = (window as unknown as { wbUnits?: { formatTokens?: (v: number) => string } }).wbUnits
+  if (api?.formatTokens) return api.formatTokens(n)
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`
+  if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`
+  return n.toLocaleString()
+}
+
 function toCounts(preview: ClearPreviewResponse | null | undefined): Counts {
   const all = countOrNull(preview?.all)
   const raw = countOrNull(preview?.raw)
@@ -211,6 +204,9 @@ function toCounts(preview: ClearPreviewResponse | null | undefined): Counts {
     raw,
     downstreamRaw: countOrNull(preview?.downstreamRaw),
     upstreamRaw: countOrNull(preview?.upstreamRaw),
+    reportDays: countOrNull(preview?.reportDays) ?? 0,
+    reportTokens: Math.max(0, Number(preview?.reportTokens) || 0),
+    creditRows: countOrNull(preview?.creditRows) ?? 0,
     dbBytes: Number(preview?.dbBytes) || 0,
     vacuumRunning: preview?.vacuumRunning === true,
   }
@@ -249,16 +245,27 @@ type RequestClearModalProps = {
 }
 
 function RequestClearModal({ onClose }: RequestClearModalProps) {
-  const [mode, setMode] = React.useState<Mode>('all')
+  const [clearRaw, setClearRaw] = React.useState(true)
+  const [clearRequests, setClearRequests] = React.useState(true)
+  const [clearReports, setClearReports] = React.useState(false)
   const [preview, setPreview] = React.useState<PreviewState>({ status: 'loading' })
   const [hint, setHint] = React.useState('')
   const [vacuumRunning, setVacuumRunning] = React.useState(false)
   /** 清理在途的**界面**态（按钮变「清理中…」并禁用）；守卫用的是模块级 clearing */
   const [clearingView, setClearingView] = React.useState(false)
   const queryRef = React.useRef(currentQuery())
+  const hasFilters = queryRef.current.length > 0
+  const rawLocked = clearRequests
+  const effectiveRaw = clearRaw || clearRequests
+  const effectiveReports = !hasFilters && clearReports
+  const hasSelection = effectiveRaw || clearRequests || effectiveReports
+  const hasRawData = preview.status === 'ready' && preview.raw > 0
+  const hasRequestData = preview.status === 'ready' && preview.all > 0
+  const hasReportData = preview.status === 'ready' && (preview.reportDays > 0 || preview.creditRows > 0 || preview.all > 0)
   const canClear = preview.status === 'ready'
     && preview.downstreamRaw !== null && preview.upstreamRaw !== null
-    && (mode !== 'raw' || preview.raw > 0)
+    && hasSelection
+    && ((effectiveRaw && hasRawData) || (clearRequests && hasRequestData) || (effectiveReports && hasReportData))
 
   /** 卸载标志：await 期间用户关了窗，回来的响应一律丢弃 */
   const aliveRef = React.useRef(true)
@@ -391,83 +398,119 @@ function RequestClearModal({ onClose }: RequestClearModalProps) {
     }
   }
 
-  /**
-   * 二次确认后执行清理。DELETE 的参数拼装（**安全关键**）：
-   *   · `mode` 必带（后端缺省也是 all，但显式写出来，回看请求也一目了然）；
-   *   · 带筛选 = 只删命中（`mode=all&<筛选参数>`）；
-   *   · 不带筛选 = 全量清空，两种 mode 都必须显式 `all=1`（后端护栏，见
-   *     stats_api::clear_stats_requests）—— 参数漏传的代价是不可逆的全删，
-   *     这里拼死，不指望后端那句 400 提示来兜。
-   */
+  function toggleRequests(checked: boolean) {
+    if (clearing) return
+    setClearRequests(checked)
+    if (checked) setClearRaw(true)
+  }
+
   async function handleExecute() {
     if (clearing || !canClear || preview.status !== 'ready') return
     const api = shared().workbuddyDesktop
     const ask = shared().wbConfirm?.ask
     if (!api || !ask) return
 
-    const label = MODES[mode].title
     const query = queryRef.current
-    const hasFilters = query.length > 0
     const scope = hasFilters ? t('当前筛选范围') : t('全部请求数据')
-    const counts = {
-      count: preview.all,
-      upstream: preview.upstreamRaw ?? 0,
-      downstream: preview.downstreamRaw ?? 0,
+    const upstream = preview.upstreamRaw ?? 0
+    const downstream = preview.downstreamRaw ?? 0
+    const actionParts: string[] = []
+    if (effectiveRaw) {
+      actionParts.push(t('清理报文原文（上游 {upstream} 条、下游 {downstream} 条）', { upstream, downstream }))
     }
-    const summary = mode === 'raw'
-      ? t('保留 {count} 条请求记录；将清理上游调试报文 {upstream} 条、下游正文 {downstream} 条。用量统计与报表不变。', counts)
-      : t('将删除 {count} 条请求记录，并清理上游调试报文 {upstream} 条、下游正文 {downstream} 条。', counts)
+    if (clearRequests) {
+      actionParts.push(t('删除请求记录 {count} 条', { count: preview.all }))
+    }
+    if (effectiveReports) {
+      actionParts.push(t('清空用量统计与报表'))
+    }
+    const keptParts: string[] = []
+    if (!clearRequests) keptParts.push(t('请求记录'))
+    if (!effectiveReports) keptParts.push(t('用量统计与报表'))
+    const summary = keptParts.length > 0
+      ? t('本次将{actions}；保留{kept}。', { actions: actionParts.join('、'), kept: keptParts.join('、') })
+      : t('本次将{actions}。', { actions: actionParts.join('、') })
+
     const confirmed = await ask({
       title: t('清理请求日志'),
-      html: t('确定对<strong>{scope}</strong>执行「<strong>{label}</strong>」？<br>{summary}<br>此操作无法恢复。', {
-        scope: escapeHtml(scope), label: escapeHtml(label), summary: escapeHtml(summary),
+      html: t('确定对<strong>{scope}</strong>执行清理？<br>{summary}<br>此操作无法恢复。', {
+        scope: escapeHtml(scope), summary: escapeHtml(summary),
       }),
-      okText: mode === 'raw' ? t('清空两侧原文') : t('删除'),
+      okText: t('确认清理'),
       okClass: 'danger',
     })
     if (!confirmed || clearing || !aliveRef.current) return
 
     setInFlight(true)
     try {
-      const requestQuery = hasFilters ? `mode=${mode}&${query}` : `mode=${mode}&all=1`
+      const flags = `clearRaw=${effectiveRaw ? 1 : 0}&clearRequests=${clearRequests ? 1 : 0}&clearReports=${effectiveReports ? 1 : 0}`
+      const requestQuery = hasFilters ? `${flags}&${query}` : `${flags}&all=1`
       const result = await api.clearStatsRequests(requestQuery)
       const deleted = countOrNull(result?.deleted)
-      const upstream = countOrNull(result?.upstreamRaw)
-      const downstream = countOrNull(result?.downstreamRaw)
-      if (deleted === null || upstream === null || downstream === null) {
+      const upstreamCleared = countOrNull(result?.upstreamRaw)
+      const downstreamCleared = countOrNull(result?.downstreamRaw)
+      if (deleted === null || upstreamCleared === null || downstreamCleared === null) {
         toast(t('清理请求已返回，但结果数据不完整，请刷新后确认。'), 'err')
       } else {
-        toast(mode === 'raw'
-          ? t('已清理上游调试报文 {upstream} 条、下游正文 {downstream} 条；请求记录与报表已保留。', { upstream, downstream })
-          : t('已删除 {count} 条请求记录，并清理上游调试报文 {upstream} 条、下游正文 {downstream} 条。', { count: deleted, upstream, downstream }))
+        const doneParts: string[] = []
+        if (effectiveRaw) {
+          doneParts.push(t('上游调试报文 {upstream} 条、下游正文 {downstream} 条', {
+            upstream: upstreamCleared, downstream: downstreamCleared,
+          }))
+        }
+        if (clearRequests) {
+          doneParts.push(t('请求记录 {count} 条', { count: deleted }))
+        }
+        if (effectiveReports) {
+          doneParts.push(t('用量统计与报表'))
+        }
+        toast(t('已清理：{items}', { items: doneParts.join('、') }), 'ok')
       }
-      setInFlight(false) // 先解除守卫，closeModal() 才放行（与旧实现同序）
+      setInFlight(false)
       onClose()
-      // 列表收口刷新：筛选清单可能整批消失（清了明细后下拉不该再列着旧值），
-      // 由面板的 notifyCleared 一并处理（清单节流清零 + 回第 1 页）
       void shared().wbRequestsPanel?.notifyCleared?.()
       void refreshStorageCounts()
     } catch (error) {
       const message = errorMessage(error)
       setHint(t('清理失败：{message}', { message }))
       toast(t('清理失败：{message}', { message }), 'err')
-      // 失败必须解除守卫，否则弹窗再也关不掉（按钮与取消键一并恢复可用）
       setInFlight(false)
     }
   }
 
+  const summaryParts: string[] = []
+  if (preview.status === 'ready' && preview.upstreamRaw !== null && preview.downstreamRaw !== null) {
+    if (effectiveRaw) {
+      summaryParts.push(t('清理报文原文（上游 {upstream} 条、下游 {downstream} 条）', {
+        upstream: preview.upstreamRaw, downstream: preview.downstreamRaw,
+      }))
+    }
+    if (clearRequests) {
+      summaryParts.push(t('删除请求记录 {count} 条', { count: preview.all }))
+    }
+    if (effectiveReports) {
+      summaryParts.push(t('清空用量统计与报表'))
+    }
+  }
+  const keptParts: string[] = []
+  if (!clearRequests) keptParts.push(t('请求记录'))
+  if (!effectiveReports) keptParts.push(t('用量统计与报表'))
+
   const previewText = preview.status === 'ready'
     ? preview.downstreamRaw === null || preview.upstreamRaw === null
       ? t('当前网关未提供上游 / 下游清理统计，请更新网关后再清理。')
-      : mode === 'raw'
-        ? t('保留 {count} 条请求记录 · 将清理上游调试报文 {upstream} 条、下游正文 {downstream} 条 · 数据库占用 {db}', {
-            count: preview.all, upstream: preview.upstreamRaw, downstream: preview.downstreamRaw,
-            db: formatBytes(preview.dbBytes),
-          })
-        : t('将删除 {count} 条请求记录 · 同步清理上游调试报文 {upstream} 条、下游正文 {downstream} 条 · 数据库占用 {db}', {
-            count: preview.all, upstream: preview.upstreamRaw, downstream: preview.downstreamRaw,
-            db: formatBytes(preview.dbBytes),
-          })
+      : !hasSelection
+        ? t('请至少勾选一项要清理的数据。')
+        : keptParts.length > 0
+          ? t('本次将{actions}；保留{kept} · 数据库占用 {db}', {
+              actions: summaryParts.join('、'),
+              kept: keptParts.join('、'),
+              db: formatBytes(preview.dbBytes),
+            })
+          : t('本次将{actions} · 数据库占用 {db}', {
+              actions: summaryParts.join('、'),
+              db: formatBytes(preview.dbBytes),
+            })
     : preview.status === 'failed'
       ? t('预览读取失败')
       : t('正在统计…')
@@ -476,11 +519,7 @@ function RequestClearModal({ onClose }: RequestClearModalProps) {
     <Dialog
       open
       onOpenChange={(next, eventDetails) => {
-        // 关闭请求（Esc / 点遮罩 / 右上角 ✕）全部汇到这里。
         if (next) return
-        // 清理在途时拒绝关闭：必须走 eventDetails.cancel()，光「不更新 open prop」
-        // 是拦不住的 —— Base UI 的 store 状态与受控 prop 解耦，忽略回调它照样会
-        // 把 open 落成 false。关掉会让「到底删没删」变成未知状态。
         if (clearing) {
           eventDetails.cancel()
           return
@@ -488,46 +527,119 @@ function RequestClearModal({ onClose }: RequestClearModalProps) {
         onClose()
       }}
     >
-      <DialogContent>
+      <DialogContent className='w-[min(580px,calc(100vw-32px))]'>
         <DialogHeader>
           <DialogTitle>{t('清理请求日志')}</DialogTitle>
+          <Badge variant={hasFilters ? 'secondary' : 'outline'}>
+            {hasFilters ? t('当前筛选范围') : t('全部数据')}
+          </Badge>
         </DialogHeader>
-        <DialogBody>
-          <RadioGroup
-            aria-label={t('清理方式')}
-            value={mode}
-            onValueChange={next => {
-              if (!clearing) setMode(next === 'raw' ? 'raw' : 'all')
-            }}
+        <DialogBody className='gap-3'>
+          {/* 1. 报文原文 */}
+          <Label
+            data-checked={effectiveRaw ? '' : undefined}
+            className='group/card grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-md border border-border px-3.5 py-3 transition-colors duration-150 ease-out hover:border-border-strong data-checked:border-primary data-checked:bg-primary-soft'
           >
-            {MODE_ORDER.map(key => {
-              const checked = mode === key
-              return (
-                <Label
-                  key={key}
-                  // 选中态由受控 value 推出来，交给 data-checked 变体表达
-                  // （卡片底与描边走 data-checked:，卡内文字走 group-data-checked/card:）。
-                  // 未选中时**不输出该属性**（而不是 data-checked="false"）：
-                  // Tailwind 的 data-checked: 变体是「属性存在即命中」，写成 false
-                  // 会让未选中的卡片也吃到选中样式；这也与 Base UI 自己的写法一致
-                  //（它用 data-checked="" / data-unchecked="" 两个属性互斥表达）。
-                  data-checked={checked ? '' : undefined}
-                  className='group/card grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-0.5 rounded-md border border-border px-3 py-2.5 transition-colors duration-150 ease-out hover:border-border-strong data-checked:border-primary data-checked:bg-primary-soft'
-                >
-                  {/* 圆钮独占左列、竖向居中；标题与说明在右列上下两行 */}
-                  <RadioGroupItem value={key} className='row-span-2 self-center' />
-                  <span className='text-[13px] font-semibold text-foreground group-data-checked/card:text-primary-fg'>
-                    {MODES[key].title}
+            <Checkbox
+              checked={effectiveRaw}
+              disabled={clearingView || rawLocked}
+              onCheckedChange={next => { if (!clearing) setClearRaw(Boolean(next)) }}
+              className='mt-0.5'
+            />
+            <div className='flex min-w-0 flex-col gap-1'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <span className='text-[13px] font-semibold text-foreground group-data-checked/card:text-primary-fg'>
+                  {t('报文原文')}
+                </span>
+                {preview.status === 'ready' && preview.upstreamRaw !== null && preview.downstreamRaw !== null ? (
+                  <span className='font-mono text-[11px] text-muted-foreground tabular-nums'>
+                    {t('上游 {upstream} 条 · 下游 {downstream} 条', {
+                      upstream: preview.upstreamRaw, downstream: preview.downstreamRaw,
+                    })}
                   </span>
-                  <span className='text-[11.5px] leading-[1.55] text-subtle'>{MODES[key].desc}</span>
-                </Label>
-              )
-            })}
-          </RadioGroup>
-          <p className='text-[11.5px] text-muted-foreground'>{previewText}</p>
-          <p className='text-[11.5px] text-muted-foreground'>
-            {t('数据库占用包含主文件与 WAL 文件；清理后可点击「压缩数据库」回收空闲空间。')}
-          </p>
+                ) : null}
+              </div>
+              <span className='text-[11.5px] leading-[1.55] text-subtle'>
+                {t('清理「预览对话」与「原始报文」正文，释放主要磁盘空间，不影响请求列表与用量报表。')}
+              </span>
+              {rawLocked ? (
+                <span className='text-[11px] text-primary-fg'>
+                  {t('已勾选「请求记录」，关联的报文原文将自动一并清理。')}
+                </span>
+              ) : null}
+            </div>
+          </Label>
+
+          {/* 2. 请求记录 */}
+          <Label
+            data-checked={clearRequests ? '' : undefined}
+            className='group/card grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-md border border-border px-3.5 py-3 transition-colors duration-150 ease-out hover:border-border-strong data-checked:border-primary data-checked:bg-primary-soft'
+          >
+            <Checkbox
+              checked={clearRequests}
+              disabled={clearingView}
+              onCheckedChange={next => toggleRequests(Boolean(next))}
+              className='mt-0.5'
+            />
+            <div className='flex min-w-0 flex-col gap-1'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <span className='text-[13px] font-semibold text-foreground group-data-checked/card:text-primary-fg'>
+                  {t('请求记录')}
+                </span>
+                {preview.status === 'ready' ? (
+                  <span className='font-mono text-[11px] text-muted-foreground tabular-nums'>
+                    {t('{count} 条明细', { count: preview.all })}
+                  </span>
+                ) : null}
+              </div>
+              <span className='text-[11.5px] leading-[1.55] text-subtle'>
+                {t('删除请求列表中的明细记录，并同步清理关联的报文原文；默认完整保留报表模块中的所有统计与图表。')}
+              </span>
+            </div>
+          </Label>
+
+          {/* 3. 用量统计与报表 */}
+          <Label
+            data-checked={effectiveReports ? '' : undefined}
+            className={`group/card grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-md border border-border px-3.5 py-3 transition-colors duration-150 ease-out ${
+              hasFilters
+                ? 'cursor-not-allowed opacity-55'
+                : 'cursor-pointer hover:border-border-strong data-checked:border-destructive data-checked:bg-destructive/10'
+            }`}
+          >
+            <Checkbox
+              checked={effectiveReports}
+              disabled={clearingView || hasFilters}
+              onCheckedChange={next => { if (!clearing) setClearReports(Boolean(next)) }}
+              className='mt-0.5'
+            />
+            <div className='flex min-w-0 flex-col gap-1'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <span className='text-[13px] font-semibold text-foreground'>
+                  {t('用量统计与报表')}
+                </span>
+                {preview.status === 'ready' ? (
+                  <span className='font-mono text-[11px] text-muted-foreground tabular-nums'>
+                    {t('{days} 天 · 累计 {tokens} Token', {
+                      days: preview.reportDays, tokens: formatTokens(preview.reportTokens),
+                    })}
+                  </span>
+                ) : null}
+              </div>
+              <span className='text-[11.5px] leading-[1.55] text-subtle'>
+                {hasFilters
+                  ? t('当前处于筛选状态，不支持按筛选条件部分重置报表；清空筛选后可全量重置。')
+                  : t('清空报表模块中的历史 Token 消耗、热力图、缓存趋势与积分报表。不勾选即可在清理记录后完整保留全部报表。')}
+              </span>
+            </div>
+          </Label>
+
+          <div className='rounded-md border border-hairline bg-surface-inset px-3 py-2.5 text-[11.5px] leading-[1.6] text-muted-foreground'>
+            <div>{previewText}</div>
+            <div className='mt-1'>
+              {t('数据库占用包含主文件与 WAL 文件；清理后可点击「压缩数据库」回收空闲空间。')}
+            </div>
+          </div>
         </DialogBody>
         <DialogFooter>
           <span className='min-w-0 text-[11.5px] text-muted-foreground'>{hint}</span>

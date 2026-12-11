@@ -911,6 +911,24 @@ fn schedule_notify() -> &'static Arc<Notify> {
     NOTIFY.get_or_init(|| Arc::new(Notify::new()))
 }
 
+fn check_done_notify() -> &'static Notify {
+    static DONE: OnceLock<Notify> = OnceLock::new();
+    DONE.get_or_init(Notify::new)
+}
+
+struct CheckingGuard;
+
+impl Drop for CheckingGuard {
+    fn drop(&mut self) {
+        let mut guard = lock();
+        if guard.checking {
+            guard.checking = false;
+            drop(guard);
+            check_done_notify().notify_waiters();
+        }
+    }
+}
+
 pub fn wake_scheduler() {
     schedule_notify().notify_one();
 }
@@ -918,18 +936,37 @@ pub fn wake_scheduler() {
 async fn run_check_inner(app: &AppHandle) -> Result<Value, String> {
     let current = app.package_info().version.to_string();
     let channels = current_channels(&current);
-    {
+    let already_checking = {
         let mut guard = lock();
         if guard.checking {
-            return Ok(build_snapshot(&current));
+            true
+        } else {
+            guard.checking = true;
+            guard.last_attempt_at = now_ms();
+            false
         }
-        guard.checking = true;
-        guard.last_attempt_at = now_ms();
+    };
+    if already_checking {
+        let notified = check_done_notify().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if lock().checking {
+            let _ = tokio::time::timeout(Duration::from_secs(60), notified).await;
+        }
+        let last_error = lock().last_error.clone();
+        let snap = build_snapshot(&current);
+        if snap["checked"] != true {
+            if let Some(err) = last_error {
+                return Err(err);
+            }
+        }
+        return Ok(snap);
     }
+    let _checking_guard = CheckingGuard;
     let index = resolve_app_index().await;
     let required = index.required(&current);
     let outcome = fetch_release(&index.repo, channels, required.as_ref()).await;
-    {
+    let err_out = {
         let mut guard = lock();
         guard.checking = false;
         match outcome {
@@ -938,15 +975,20 @@ async fn run_check_inner(app: &AppHandle) -> Result<Value, String> {
                 guard.latest_channels = Some(channels);
                 guard.checked_at = now_ms();
                 guard.last_error = None;
+                None
             }
             Err(err) => {
                 guard.last_error = Some(err.clone());
-                return Err(err);
+                Some(err)
             }
         }
-    }
+    };
+    check_done_notify().notify_waiters();
     let snap = build_snapshot(&current);
     let _ = app.emit("client-update-status", &snap);
+    if let Some(err) = err_out {
+        return Err(err);
+    }
     Ok(snap)
 }
 

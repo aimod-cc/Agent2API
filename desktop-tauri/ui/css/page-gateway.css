@@ -269,13 +269,13 @@
 .models-table .c-spec { width: 13.5%; }
 .models-table .c-alias { width: 39%; }
 .models-table .c-act { width: 9.5%; }
-.keys-table .k-name { width: 20%; }
-.keys-table .k-key { width: 19.5%; }
-.keys-table .k-concurrency { width: 14%; }
-.keys-table .k-usage { width: 20%; }
-.keys-table .k-time { width: 11.5%; }
+.keys-table .k-name { width: 19%; }
+.keys-table .k-key { width: 18.5%; }
+.keys-table .k-concurrency { width: 12.5%; }
+.keys-table .k-usage { width: 18%; }
+.keys-table .k-time { width: 10.5%; }
 .keys-table .k-state { width: 5.5%; }
-.keys-table .k-act { width: 9.5%; }
+.keys-table .k-act { width: 16%; }
 @media (min-width: 768px) {
   .keys-table { min-width: 920px; }
 }

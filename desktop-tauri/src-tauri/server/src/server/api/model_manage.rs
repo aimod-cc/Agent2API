@@ -161,6 +161,21 @@ pub async fn add_mapping(State(state): State<ServerState>, body: Bytes) -> Respo
     // 映射开关的三态见函数头 / `model_rules::add_mapping`：键缺失 = 不动
     // （新建默认开）；带 bool = 显式开 / 关。非 bool 在这里就拒掉，不留一条
     // 读回来会被丢弃的脏数据。
+    let owned_by = match object.get("ownedBy") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => {
+            let text = text.trim();
+            if text.is_empty() {
+                Some(None)
+            } else if crate::server::core::models::normalize_owned_by(text).is_none() {
+                return errors::management_error(400, "归属厂商不能超过 64 个字符或包含控制字符");
+            } else {
+                Some(Some(text))
+            }
+        }
+        Some(_) => return errors::management_error(400, "ownedBy 必须是字符串或 null"),
+    };
     let enabled = match object.get("enabled") {
         None => None,
         Some(Value::Bool(value)) => Some(*value),
@@ -171,7 +186,7 @@ pub async fn add_mapping(State(state): State<ServerState>, body: Bytes) -> Respo
         Some(Value::Bool(value)) => Some(*value),
         Some(_) => return errors::management_error(400, "create 必须是布尔值"),
     };
-    if let Err(error) = model_rules::add_mapping(&alias, &target, provider_opt, reasoning, enabled, create) {
+    if let Err(error) = model_rules::add_mapping(&alias, &target, provider_opt, reasoning, owned_by, enabled, create) {
         return errors::management_error(error.status_code, error.message);
     }
     let subject = match provider_opt {

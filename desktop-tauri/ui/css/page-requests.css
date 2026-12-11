@@ -149,8 +149,52 @@
   background: color-mix(in srgb, var(--primary) 16%, transparent);
 }
 
-/* ─── 单行筛选工具栏与无边框轻快筛 ─── */
+/* ─── 单行合并工具栏（省去独立标题行与重复快筛） ─── */
 .log-filters.req-toolbar { gap: 6px; }
+.req-unified-toolbar {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.req-toolbar-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--hairline);
+  margin: 0 2px;
+  flex: none;
+}
+.req-running-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--info-bd);
+  background: var(--info-soft);
+  color: var(--info);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: opacity .12s ease, background .12s ease, color .12s ease;
+}
+.req-running-pill:hover { opacity: .9; }
+.req-running-pill.is-active {
+  background: var(--info);
+  color: #fff;
+  border-color: var(--info);
+}
+.req-count-badge {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.req-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
 .req-facet-strip {
   display: flex;
   align-items: center;

@@ -662,6 +662,86 @@ export function removeModelMapping(payload: {
   return apiCall<ManageView>('/api/models/mappings/remove', { method: 'POST', body: payload })
 }
 
+export type CustomProviderModelRecord = {
+  id: string
+  kind?: string
+  enabled?: boolean
+  reasoning?: string
+  protocol?: string
+  capabilities?: Record<string, unknown>
+  supports_image_generation?: boolean
+  supports_image_editing?: boolean
+  supports_embeddings?: boolean
+  supports_rerank?: boolean
+  supports_decisions?: boolean
+  reasoningLevels?: string[] | null
+  pricing?: import('./pricing').ModelPricingInfo | null
+}
+
+export type CustomProviderMappingRecord = {
+  alias: string
+  target: string
+  enabled?: boolean
+  reasoning?: string
+}
+
+export type CustomProviderRecord = CustomProviderSummary
+
+export function createCustomProvider(payload: {
+  name: string
+  protocol: string
+  baseUrl: string
+  urlSuffix?: string
+  presetKey?: string
+  headers?: Record<string, string>
+  anthropicToolType?: string
+  clientEmulation?: string
+  balanceScheme?: string
+  apiKey?: string
+  noAuth?: boolean
+  accountName?: string
+  models?: Array<{ id: string; enabled?: boolean; reasoning?: string; protocol?: string }>
+}): Promise<{ provider?: CustomProviderRecord; account?: Account }> {
+  return apiCall<{ provider?: CustomProviderRecord; account?: Account }>('/api/custom-providers', {
+    method: 'POST',
+    body: payload,
+  })
+}
+
+export function addCustomProviderAccount(payload: {
+  provider: string
+  name?: string
+  apiKey?: string
+  noAuth?: boolean
+}): Promise<{ account?: Account }> {
+  return apiCall<{ account?: Account }>('/api/accounts', {
+    method: 'POST',
+    body: payload,
+  })
+}
+
+export function saveCustomProviderModels(payload: {
+  providerId: string
+  models: Array<{
+    id: string
+    enabled: boolean
+    reasoning: string
+    protocol?: string
+    capabilities?: Record<string, unknown>
+  }>
+  mappings: Array<{
+    alias: string
+    target: string
+    enabled: boolean
+    reasoning: string
+  }>
+}): Promise<{ provider?: CustomProviderRecord }> {
+  return apiCall<{ provider?: CustomProviderRecord }>('/api/custom-providers/models', {
+    method: 'POST',
+    body: payload,
+  })
+}
+
 export type ModelTestImage = {
   id: string
   url?: string
@@ -917,9 +997,14 @@ export type CustomProviderSummary = {
   label?: string
   protocol?: string
   baseUrl?: string
+  urlSuffix?: string
+  presetKey?: string
+  enabled?: boolean
   headers?: Record<string, string>
   extraBody?: Record<string, unknown>
   extraBodyMode?: 'default' | 'override' | string
+  models?: CustomProviderModelRecord[]
+  mappings?: CustomProviderMappingRecord[]
 }
 
 export function fetchCustomProviders(signal?: AbortSignal): Promise<{ providers?: CustomProviderSummary[] }> {

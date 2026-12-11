@@ -35,6 +35,8 @@ pub struct RoutingGroup {
     pub model: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_by: Option<String>,
     pub strategy: String,
     pub sticky: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +82,12 @@ pub fn validate(group: &RoutingGroup) -> Result<(), String> {
     }
     if group.model.is_empty() || super::normalize_routing_model(&group.model)? != group.model {
         return Err("对外模型 ID 不能为空，请去掉首尾空格并使用小写英文字母".into());
+    }
+    if let Some(owned_by) = group.owned_by.as_deref() {
+        let trimmed = owned_by.trim();
+        if trimmed.chars().count() > 64 || trimmed.chars().any(char::is_control) {
+            return Err("归属厂商不能超过 64 个字符或包含控制字符".into());
+        }
     }
     super::validate_routing_profile(&group.profile())?;
     if group.members.len() > MAX_MEMBERS { return Err(format!("一个路由组最多允许 {MAX_MEMBERS} 个成员")); }

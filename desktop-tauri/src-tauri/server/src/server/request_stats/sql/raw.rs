@@ -12,7 +12,7 @@ pub(in crate::server::request_stats) struct RawCounts {
 }
 
 fn raw_where(plan: &FilterPlan) -> String {
-    if plan.where_sql.is_empty() {
+    if plan.is_empty() {
         String::new()
     } else {
         format!(" WHERE id IN (SELECT id FROM requests{})", plan.where_sql)
@@ -76,7 +76,7 @@ pub(in crate::server::request_stats) fn upsert_raw(
 ) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO request_raw (id, ts, request_body, response_body, size, truncated) \
-         SELECT ?1, ?2, ?3, ?4, ?5, 0 WHERE EXISTS (SELECT 1 FROM requests WHERE id = ?1) \
+         SELECT ?1, ?2, ?3, ?4, ?5, 0 WHERE EXISTS (SELECT 1 FROM requests WHERE id = ?1 AND log_cleared = 0) \
          ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, request_body = excluded.request_body, \
          response_body = excluded.response_body, size = excluded.size, truncated = 0",
         params![id, ts, request_body, response_body, size],

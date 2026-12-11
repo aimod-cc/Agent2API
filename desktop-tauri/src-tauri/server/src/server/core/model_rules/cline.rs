@@ -73,7 +73,7 @@ pub fn seed_cline_defaults(provider: &str, ids: &[String]) -> Option<String> {
             { continue; }
             rules.mappings.push(Mapping {
                 alias: alias.to_string(), target: id.to_string(), provider: Some(provider.to_string()),
-                reasoning: None, enabled: true,
+                reasoning: None, owned_by: None, enabled: true,
             });
             added.push(format!("{alias} → {id}"));
         }

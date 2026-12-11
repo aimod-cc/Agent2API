@@ -7,6 +7,7 @@ import {
   fetchForwardingBundle,
   fetchLogs,
   fetchRequestDetail,
+  fetchRequestFilters,
   fetchRequests,
   saveAutoContinue,
   saveCompatSwitch,
@@ -16,6 +17,7 @@ import {
   saveTimeoutSettings,
   type ForwardingBundle,
   type LogEntry,
+  type RequestFilterOptions,
   type RequestRow,
 } from '../core/api'
 import { probe } from '../core/client'
@@ -44,6 +46,7 @@ import {
   TonalChip,
 } from '../ui/components'
 import { GlyphIcon } from '../ui/icons'
+import { PickerSheet, type PickerOption } from '../ui/pickers'
 
 /* ─── 1. 服务器管理抽屉 ──────────────────────────────────── */
 
@@ -226,6 +229,9 @@ function streamModeLabel(row: RequestRow): string {
 }
 
 type ReqFilter = 'all' | 'ok' | 'error' | 'running'
+type ReqTimeRange = 'all' | '1h' | 'today' | '24h' | '7d' | '30d'
+
+const REQ_PAGE_SIZE = 50
 
 const REQ_FILTERS: ReadonlyArray<{ id: ReqFilter; label: string }> = [
   { id: 'all', label: '全部' },
@@ -234,36 +240,142 @@ const REQ_FILTERS: ReadonlyArray<{ id: ReqFilter; label: string }> = [
   { id: 'running', label: '进行中' },
 ]
 
+const REQ_TIME_OPTIONS: ReadonlyArray<{ id: ReqTimeRange; label: string }> = [
+  { id: 'all', label: '全部时间' },
+  { id: '1h', label: '近 1 小时' },
+  { id: 'today', label: '今天' },
+  { id: '24h', label: '近 24 小时' },
+  { id: '7d', label: '近 7 天' },
+  { id: '30d', label: '近 30 天' },
+]
+
+function resolveTimeBounds(range: ReqTimeRange): { start?: number; end?: number } {
+  if (range === 'all') return {}
+  const now = Date.now()
+  if (range === '1h') return { start: now - 3600_000 }
+  if (range === '24h') return { start: now - 24 * 3600_000 }
+  if (range === '7d') return { start: now - 7 * 24 * 3600_000 }
+  if (range === '30d') return { start: now - 30 * 24 * 3600_000 }
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  return { start: today.getTime() }
+}
+
 export function RequestsSheet({ onClose }: { onClose: () => void }) {
   const pricing = usePricingDisplay()
   const [filter, setFilter] = useState<ReqFilter>('all')
+  const [providerFilter, setProviderFilter] = useState('')
+  const [modelFilter, setModelFilter] = useState('')
+  const [timeRange, setTimeRange] = useState<ReqTimeRange>('all')
+  const [filterOptions, setFilterOptions] = useState<RequestFilterOptions>({ models: [], providers: [] })
+  const [pickerOpen, setPickerOpen] = useState<'provider' | 'model' | 'time' | null>(null)
   const [entries, setEntries] = useState<RequestRow[]>([])
+  const [matchedTotal, setMatchedTotal] = useState<number>(0)
   const [selected, setSelected] = useState<RequestRow | null>(null)
   const [busy, setBusy] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
 
-  const load = async (currentFilter = filter) => {
-    setBusy(true)
+  const loadFilters = async () => {
     try {
+      const opts = await fetchRequestFilters()
+      setFilterOptions({
+        models: Array.isArray(opts?.models) ? opts.models : [],
+        providers: Array.isArray(opts?.providers) ? opts.providers : [],
+      })
+    } catch {
+      /* ignore */
+    }
+  }
+
+  useEffect(() => {
+    void loadFilters()
+  }, [])
+
+  const load = async (options?: {
+    append?: boolean
+    offset?: number
+    status?: ReqFilter
+    provider?: string
+    model?: string
+    range?: ReqTimeRange
+  }) => {
+    const append = Boolean(options?.append)
+    const offset = options?.offset ?? 0
+    const nextStatus = options?.status ?? filter
+    const nextProvider = options?.provider ?? providerFilter
+    const nextModel = options?.model ?? modelFilter
+    const nextRange = options?.range ?? timeRange
+    if (append) {
+      setLoadingMore(true)
+    } else {
+      setBusy(true)
+    }
+    try {
+      const bounds = resolveTimeBounds(nextRange)
       const page = await fetchRequests({
-        limit: 50,
-        status: currentFilter === 'all' ? undefined : currentFilter,
+        offset,
+        limit: REQ_PAGE_SIZE,
+        status: nextStatus === 'all' ? undefined : nextStatus,
+        provider: nextProvider || undefined,
+        model: nextModel || undefined,
+        start: bounds.start,
+        end: bounds.end,
       })
       const extra = page as { currency?: 'usd' | 'cny'; exchangeRate?: number }
       if (extra.currency || extra.exchangeRate) {
         syncPricingDisplay({ currency: extra.currency, exchangeRate: extra.exchangeRate })
       }
-      setEntries(page.entries || [])
+      const rows = page.entries || []
+      setMatchedTotal(page.matched ?? page.total ?? (append ? offset + rows.length : rows.length))
+      if (append) {
+        setEntries(prev => [...prev, ...rows])
+      } else {
+        setEntries(rows)
+      }
     } catch {
       /* ignore */
     } finally {
-      setBusy(false)
+      if (append) {
+        setLoadingMore(false)
+      } else {
+        setBusy(false)
+      }
     }
   }
 
   useEffect(() => {
-    void load(filter)
+    void load({ append: false, offset: 0, status: filter, provider: providerFilter, model: modelFilter, range: timeRange })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter])
+  }, [filter, providerFilter, modelFilter, timeRange])
+
+  const hasMore = entries.length < matchedTotal
+  const hasExtraFilter = Boolean(providerFilter || modelFilter || timeRange !== 'all')
+
+  const providerOptions: PickerOption[] = [
+    { value: '', label: '全部提供商' },
+    ...(filterOptions.providers || [])
+      .filter(item => item.id)
+      .map(item => ({
+        value: item.id!,
+        label: item.label || providerDisplayName(item.id),
+      })),
+  ]
+
+  const modelOptions: PickerOption[] = [
+    { value: '', label: '全部模型' },
+    ...(filterOptions.models || []).map(m => ({ value: m, label: m })),
+  ]
+
+  const timeOptions: PickerOption[] = REQ_TIME_OPTIONS.map(item => ({
+    value: item.id,
+    label: item.label,
+  }))
+
+  const selectedProviderLabel = providerFilter
+    ? providerOptions.find(o => o.value === providerFilter)?.label || providerDisplayName(providerFilter)
+    : '提供商'
+  const selectedModelLabel = modelFilter || '模型'
+  const selectedTimeLabel = REQ_TIME_OPTIONS.find(o => o.id === timeRange)?.label || '时间'
 
   const handleOpenDetail = async (row: RequestRow) => {
     setSelected(row)
@@ -279,7 +391,9 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
     try {
       await clearRequests('all')
       setEntries([])
+      setMatchedTotal(0)
       setSelected(null)
+      void loadFilters()
       store.toast('已清空请求日志', 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : '清理失败', 'danger')
@@ -287,205 +401,339 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <BottomSheet
-      open
-      title='请求日志'
-      onClose={onClose}
-      fixedHeader={<ConnectedButtonGroup options={REQ_FILTERS} value={filter} onChange={setFilter} />}
-      actions={
-        <>
-          <button
-            type='button'
-            className='fc-btn is-sm is-pill'
-            disabled={busy}
-            onClick={() => void load()}
-          >
-            刷新
-          </button>
-          {entries.length > 0 ? (
-            <button
-              type='button'
-              className='fc-btn is-danger is-sm is-pill'
-              onClick={handleClear}
-            >
-              清空
-            </button>
-          ) : null}
-        </>
-      }
-    >
-      {selected ? (
-        <CommonCard>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 14, fontWeight: 700 }}>请求详情</span>
-            <button
-              type='button'
-              className='fc-btn is-sm is-pill'
-              onClick={() => setSelected(null)}
-            >
-              返回列表
-            </button>
-          </div>
-          <div className='fc-inner-block' style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div className='fc-mono' style={{ fontSize: 13.5, fontWeight: 700 }}>
-              {selected.model || selected.clientModel || '未知模型'}
-            </div>
-            {(() => {
-              const proto = describeRequestProtocol(selected.clientProtocol, selected.upstreamProtocol, undefined, {
-                provider: selected.provider,
-                isStream: selected.isStream,
-              })
-              const streamLabel = streamModeLabel(selected)
-              return proto.inlineText || streamLabel ? (
-                <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
-                  {proto.inlineText ? (
-                    <>协议：<span className='fc-mono'>{proto.inlineText}</span></>
-                  ) : null}
-                  {proto.inlineText && streamLabel ? ' · ' : null}
-                  {streamLabel || null}
-                </div>
-              ) : null
-            })()}
-            <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
-              状态码：{selected.status ?? '进行中'} · 耗时：{formatDuration(selected.durationMs)}
-            </div>
-            <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
-              账号：{selected.accountName || selected.accountId || '—'} (
-              {providerDisplayName(selected.provider, selected.providerLabel)})
-            </div>
-            <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
-              Token：输入 {selected.promptTokens ?? 0} / 输出 {selected.completionTokens ?? 0} / 总计{' '}
-              {selected.totalTokens ?? 0}
-            </div>
-            {(selected.cacheReadTokens || selected.cacheCreationTokens) ? (
-              <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
-                缓存：读取 {selected.cacheReadTokens ?? 0} / 写入 {selected.cacheCreationTokens ?? 0}
+    <>
+      <BottomSheet
+        open
+        title={selected ? '请求详情' : '请求日志'}
+        onClose={selected ? () => setSelected(null) : onClose}
+        fixedHeader={
+          selected ? undefined : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <ConnectedButtonGroup options={REQ_FILTERS} value={filter} onChange={setFilter} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type='button'
+                  className={`fc-btn is-sm is-pill ${providerFilter ? 'is-tonal' : ''}`}
+                  style={{ maxWidth: '46%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  onClick={() => setPickerOpen('provider')}
+                >
+                  {selectedProviderLabel}
+                </button>
+                <button
+                  type='button'
+                  className={`fc-btn is-sm is-pill ${modelFilter ? 'is-tonal' : ''}`}
+                  style={{ maxWidth: '46%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  onClick={() => setPickerOpen('model')}
+                >
+                  {selectedModelLabel}
+                </button>
+                <button
+                  type='button'
+                  className={`fc-btn is-sm is-pill ${timeRange !== 'all' ? 'is-tonal' : ''}`}
+                  onClick={() => setPickerOpen('time')}
+                >
+                  {selectedTimeLabel}
+                </button>
+                {hasExtraFilter ? (
+                  <button
+                    type='button'
+                    className='fc-btn is-sm is-pill'
+                    onClick={() => {
+                      setProviderFilter('')
+                      setModelFilter('')
+                      setTimeRange('all')
+                    }}
+                  >
+                    重置
+                  </button>
+                ) : null}
               </div>
-            ) : null}
-            <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
-              预估费用：
-              {selected.costUsd !== null && selected.costUsd !== undefined
-                ? formatCost(selected.costUsd, pricing.currency, pricing.exchangeRate)
-                : '未定价'}
-              {selected.priceSource ? `（${pricingSourceLabel(selected.priceSource)}）` : ''}
-            </div>
-            <div style={{ fontSize: 12, color: 'var(--fc-text-tertiary)' }}>
-              时间：{formatDateTime(selected.ts)}
-            </div>
-          </div>
-          {selected.error ? (
-            <div
-              className='fc-inner-block'
-              style={{
-                color: 'var(--fc-danger)',
-                fontSize: 12.5,
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
-              }}
-            >
-              {selected.error}
-            </div>
-          ) : null}
-        </CommonCard>
-      ) : entries.length === 0 ? (
-        <EmptyBlock icon='activity' title='暂无请求记录' />
-      ) : (
-        entries.map((row, idx) => {
-          const ok = row.status && row.status >= 200 && row.status < 300
-          const running = !row.status
-          const proto = describeRequestProtocol(row.clientProtocol, row.upstreamProtocol, undefined, {
-            provider: row.provider,
-            isStream: row.isStream,
-          })
-          const streamLabel = streamModeLabel(row)
-          return (
-            <RecordCard
-              key={row.rowId || row.id || idx}
-              onClick={() => void handleOpenDetail(row)}
-            >
               <div
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: 10,
-                }}
-              >
-                <span
-                  className='fc-mono'
-                  style={{
-                    fontSize: 13.5,
-                    fontWeight: 700,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {row.model || row.clientModel || '未知模型'}
-                </span>
-                <TonalChip tone={running ? 'primary' : ok ? 'success' : 'danger'}>
-                  {running ? '进行中' : `HTTP ${row.status}`}
-                </TonalChip>
-              </div>
-              {proto.mainLabel || streamLabel ? (
-                <div
-                  className='fc-mono'
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 1,
-                    fontSize: 11.5,
-                    color: 'var(--fc-text-secondary)',
-                  }}
-                >
-                  <span>
-                    {proto.mainLabel || ''}
-                    {proto.mainLabel && streamLabel ? ' · ' : ''}
-                    {streamLabel || ''}
-                  </span>
-                  {proto.subLabel ? (
-                    <span style={{ color: 'var(--fc-text-tertiary)' }}>↳ {proto.subLabel}</span>
-                  ) : null}
-                </div>
-              ) : null}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
+                  padding: '0 2px',
                   fontSize: 12,
                   color: 'var(--fc-text-secondary)',
                 }}
               >
                 <span>
-                  {providerDisplayName(row.provider, row.providerLabel)}
-                  {row.accountName ? ` · ${row.accountName}` : ''}
+                  {matchedTotal > entries.length
+                    ? `已加载 ${entries.length} / 共 ${matchedTotal} 条`
+                    : `共 ${matchedTotal} 条记录`}
                 </span>
-                <span className='fc-mono'>
-                  {row.costUsd !== null && row.costUsd !== undefined
-                    ? `${formatCost(row.costUsd, pricing.currency, pricing.exchangeRate)} · `
-                    : ''}
-                  {formatDuration(row.durationMs)} · {formatCompact(row.totalTokens)} T
-                </span>
+                {busy ? <span>加载中…</span> : null}
               </div>
-              {row.error ? (
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: 'var(--fc-danger)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
+            </div>
+          )
+        }
+        actions={
+          selected ? (
+            <button
+              type='button'
+              className='fc-btn is-tonal is-sm is-pill'
+              onClick={e => {
+                e.stopPropagation()
+                setSelected(null)
+              }}
+            >
+              返回列表
+            </button>
+          ) : (
+            <>
+              <button
+                type='button'
+                className='fc-btn is-sm is-pill'
+                disabled={busy}
+                onClick={() => {
+                  void loadFilters()
+                  void load({ append: false, offset: 0 })
+                }}
+              >
+                刷新
+              </button>
+              {entries.length > 0 ? (
+                <button
+                  type='button'
+                  className='fc-btn is-danger is-sm is-pill'
+                  onClick={handleClear}
                 >
-                  {row.error}
+                  清空
+                </button>
+              ) : null}
+            </>
+          )
+        }
+      >
+        {selected ? (
+          <CommonCard>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 14, fontWeight: 700 }}>请求详情</span>
+              <button
+                type='button'
+                className='fc-btn is-sm is-pill'
+                onClick={e => {
+                  e.stopPropagation()
+                  setSelected(null)
+                }}
+              >
+                返回列表
+              </button>
+            </div>
+            <div className='fc-inner-block' style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className='fc-mono' style={{ fontSize: 13.5, fontWeight: 700 }}>
+                {selected.model || selected.clientModel || '未知模型'}
+              </div>
+              {(() => {
+                const proto = describeRequestProtocol(selected.clientProtocol, selected.upstreamProtocol, undefined, {
+                  provider: selected.provider,
+                  isStream: selected.isStream,
+                })
+                const streamLabel = streamModeLabel(selected)
+                return proto.inlineText || streamLabel ? (
+                  <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
+                    {proto.inlineText ? (
+                      <>协议：<span className='fc-mono'>{proto.inlineText}</span></>
+                    ) : null}
+                    {proto.inlineText && streamLabel ? ' · ' : null}
+                    {streamLabel || null}
+                  </div>
+                ) : null
+              })()}
+              <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
+                状态码：{selected.status ?? '进行中'} · 耗时：{formatDuration(selected.durationMs)}
+              </div>
+              <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
+                账号：{selected.accountName || selected.accountId || '—'} (
+                {providerDisplayName(selected.provider, selected.providerLabel)})
+              </div>
+              <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
+                Token：输入 {selected.promptTokens ?? 0} / 输出 {selected.completionTokens ?? 0} / 总计{' '}
+                {selected.totalTokens ?? 0}
+              </div>
+              {(selected.cacheReadTokens || selected.cacheCreationTokens) ? (
+                <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
+                  缓存：读取 {selected.cacheReadTokens ?? 0} / 写入 {selected.cacheCreationTokens ?? 0}
                 </div>
               ) : null}
-            </RecordCard>
-          )
-        })
-      )}
-    </BottomSheet>
+              <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)' }}>
+                预估费用：
+                {selected.costUsd !== null && selected.costUsd !== undefined
+                  ? formatCost(selected.costUsd, pricing.currency, pricing.exchangeRate)
+                  : '未定价'}
+                {selected.priceSource ? `（${pricingSourceLabel(selected.priceSource)}）` : ''}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--fc-text-tertiary)' }}>
+                时间：{formatDateTime(selected.ts)}
+              </div>
+            </div>
+            {selected.error ? (
+              <div
+                className='fc-inner-block'
+                style={{
+                  color: 'var(--fc-danger)',
+                  fontSize: 12.5,
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                }}
+              >
+                {selected.error}
+              </div>
+            ) : null}
+          </CommonCard>
+        ) : entries.length === 0 ? (
+          <EmptyBlock
+            icon='activity'
+            title={busy ? '加载中…' : '暂无请求记录'}
+            description={hasExtraFilter || filter !== 'all' ? '当前筛选条件下没有匹配的请求' : undefined}
+          />
+        ) : (
+          <>
+            {entries.map((row, idx) => {
+              const ok = row.status && row.status >= 200 && row.status < 300
+              const running = !row.status
+              const proto = describeRequestProtocol(row.clientProtocol, row.upstreamProtocol, undefined, {
+                provider: row.provider,
+                isStream: row.isStream,
+              })
+              const streamLabel = streamModeLabel(row)
+              return (
+                <RecordCard
+                  key={row.rowId || row.id || idx}
+                  onClick={() => void handleOpenDetail(row)}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                    }}
+                  >
+                    <span
+                      className='fc-mono'
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: 700,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {row.model || row.clientModel || '未知模型'}
+                    </span>
+                    <TonalChip tone={running ? 'primary' : ok ? 'success' : 'danger'}>
+                      {running ? '进行中' : `HTTP ${row.status}`}
+                    </TonalChip>
+                  </div>
+                  {proto.mainLabel || streamLabel ? (
+                    <div
+                      className='fc-mono'
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 1,
+                        fontSize: 11.5,
+                        color: 'var(--fc-text-secondary)',
+                      }}
+                    >
+                      <span>
+                        {proto.mainLabel || ''}
+                        {proto.mainLabel && streamLabel ? ' · ' : ''}
+                        {streamLabel || ''}
+                      </span>
+                      {proto.subLabel ? (
+                        <span style={{ color: 'var(--fc-text-tertiary)' }}>↳ {proto.subLabel}</span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      fontSize: 12,
+                      color: 'var(--fc-text-secondary)',
+                    }}
+                  >
+                    <span>
+                      {providerDisplayName(row.provider, row.providerLabel)}
+                      {row.accountName ? ` · ${row.accountName}` : ''}
+                    </span>
+                    <span className='fc-mono'>
+                      {row.costUsd !== null && row.costUsd !== undefined
+                        ? `${formatCost(row.costUsd, pricing.currency, pricing.exchangeRate)} · `
+                        : ''}
+                      {formatDuration(row.durationMs)} · {formatCompact(row.totalTokens)} T
+                    </span>
+                  </div>
+                  {row.error ? (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: 'var(--fc-danger)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {row.error}
+                    </div>
+                  ) : null}
+                </RecordCard>
+              )
+            })}
+            {hasMore ? (
+              <button
+                type='button'
+                className='fc-btn is-tonal is-full'
+                disabled={loadingMore}
+                onClick={() => void load({ append: true, offset: entries.length })}
+              >
+                {loadingMore ? '加载中…' : `加载更多（剩余 ${matchedTotal - entries.length} 条）`}
+              </button>
+            ) : null}
+          </>
+        )}
+      </BottomSheet>
+
+      <PickerSheet
+        open={pickerOpen === 'provider'}
+        title='按提供商筛选'
+        options={providerOptions}
+        value={providerFilter}
+        searchable={providerOptions.length > 8}
+        onSelect={v => {
+          setProviderFilter(v)
+          setPickerOpen(null)
+        }}
+        onClose={() => setPickerOpen(null)}
+      />
+      <PickerSheet
+        open={pickerOpen === 'model'}
+        title='按模型筛选'
+        options={modelOptions}
+        value={modelFilter}
+        searchable={modelOptions.length > 8}
+        onSelect={v => {
+          setModelFilter(v)
+          setPickerOpen(null)
+        }}
+        onClose={() => setPickerOpen(null)}
+      />
+      <PickerSheet
+        open={pickerOpen === 'time'}
+        title='按时间范围筛选'
+        options={timeOptions}
+        value={timeRange}
+        onSelect={v => {
+          setTimeRange(v as ReqTimeRange)
+          setPickerOpen(null)
+        }}
+        onClose={() => setPickerOpen(null)}
+      />
+    </>
   )
 }
 

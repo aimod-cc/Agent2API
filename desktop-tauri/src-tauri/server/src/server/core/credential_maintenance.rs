@@ -183,6 +183,10 @@ pub async fn refresh_checked(
         (before, after)
     {
         if expires_after <= expires_before && updated_after <= updated_before {
+            if matches!(adapter.check_credentials_expiring(store, id).await, Ok(false)) {
+                note_refresh_success(store, id);
+                return Ok(token);
+            }
             return Err(GatewayError::with_status(
                 502,
                 format!(

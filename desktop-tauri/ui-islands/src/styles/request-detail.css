@@ -50,6 +50,127 @@
   background: var(--surface-inset);
 }
 
+.req-detail-flow.is-three-hop {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.05fr) auto minmax(0, 1.1fr);
+  gap: 8px;
+}
+
+.req-detail-proxy-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--text-3);
+}
+
+.req-detail-proxy-badge.is-proxy {
+  border-color: color-mix(in srgb, var(--primary-bd) 70%, var(--hairline));
+  background: color-mix(in srgb, var(--primary-soft) 65%, var(--surface));
+  color: var(--primary-fg);
+}
+
+/* ─── 转发与网络双列卡片 & 折叠次要区 ─── */
+.req-detail-net-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.req-detail-net-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--surface-inset) 65%, transparent);
+}
+
+.req-detail-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.req-detail-kv-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline);
+  min-width: 0;
+}
+
+.req-detail-kv-item:nth-child(odd) {
+  border-right: 1px solid var(--hairline);
+}
+
+.req-detail-kv-grid .req-detail-kv-item:last-child,
+.req-detail-kv-grid .req-detail-kv-item:nth-last-child(2):nth-child(odd) {
+  border-bottom: none;
+}
+
+.req-detail-kv-k {
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+  flex: none;
+}
+
+.req-detail-kv-v {
+  font-size: 12px;
+  color: var(--text);
+  text-align: right;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.req-detail-kv-v.is-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.req-detail-collapse-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background .12s ease;
+}
+
+.req-detail-collapse-btn:hover {
+  background: var(--row-hover);
+}
+
+@media (max-width: 680px) {
+  .req-detail-flow.is-three-hop,
+  .req-detail-kv-grid {
+    grid-template-columns: 1fr;
+  }
+  .req-detail-kv-item:nth-child(odd) {
+    border-right: none;
+  }
+}
+
 .req-detail-flow-node {
   display: flex;
   align-items: center;

@@ -135,5 +135,43 @@ export function reportReadTools(api: AssistantReadApi, t: Translate): AssistantR
     },
   }
 
-  return [getRoutingQueue, getUsageReport]
+  const getCreditReport: AssistantReadTool = {
+    id: 'get_credit_report', label: t('查询积分消耗报表'), kind: 'read',
+    desc: '读取按账号、按本地自然日统计的实测积分消耗报表（来自定时记录的余额快照）。回答「今天/这周/本月消耗了多少积分」「哪个账号消耗积分最多」「每天积分消耗趋势」之前调用。range 的日期边界按网关所在机器的本地自然日，自定义日期含首尾两天。accounts 按消耗从高到低排序，包含账号实测积分（creditUsed）、重置偏低次数（resets）、是否不完整（partial）及按天明细（daily）。',
+    params: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        range: { type: 'string', enum: ['today', 'yesterday', '7', '30', 'month', 'all', 'custom'], description: '默认 today；custom 时必须带 startDate/endDate' },
+        startDate: { type: 'string', description: '自定义范围开始日期，YYYY-MM-DD（包含）' },
+        endDate: { type: 'string', description: '自定义范围结束日期，YYYY-MM-DD（包含）' },
+        ...PAGE_PARAMS,
+      },
+    },
+    run: async args => {
+      if (typeof api.creditReport !== 'function') {
+        throw new Error(t('当前客户端暂不支持读取积分消耗报表'))
+      }
+      const range = enumArg(args, 'range', ['today', 'yesterday', '7', '30', 'month', 'all', 'custom'], 'today', t)
+      const { offset, limit } = pageArgs(args, t)
+      const dates = range === 'custom' ? { start: dateArg(args, 'startDate', t), end: dateArg(args, 'endDate', t) } : undefined
+      if (dates && dates.start > dates.end) throw new Error(t('开始日期不能晚于结束日期'))
+      const data = expectObject(await api.creditReport(range, dates), 'creditReport', t)
+      const totalCreditUsed = number(data.totalCreditUsed) ?? 0
+      const accounts = expectRows(data, 'accounts', 'creditReport.accounts', t)
+      const projected = accounts.slice(offset).map(account => ({
+        ...fields(account, ['id', 'label', 'creditUsed', 'resets', 'partial']),
+        ...(Array.isArray(account.daily)
+          ? { daily: rows(account.daily).map(day => fields(day, ['date', 'creditUsed', 'resets', 'partial'])) }
+          : {}),
+      }))
+      const payload: Record<string, unknown> = {
+        asOf: Date.now(), calendar: 'gateway-local',
+        ...fields(data, ['range', 'startDate', 'endDate', 'currency', 'totalCreditUsed', 'firstSnapshotAt']),
+        accounts: page(projected, offset, limit, accounts.length),
+      }
+      return result(payload, t('{n} 账号，实测消耗 {credits} 积分', { n: accounts.length, credits: Number(totalCreditUsed.toFixed(2)) }))
+    },
+  }
+
+  return [getRoutingQueue, getUsageReport, getCreditReport]
 }

@@ -4,7 +4,7 @@ import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
 import {
-  Badge, Button, Card, CardHeader, Checkbox,
+  Badge, Button, Card, CardHeader, Checkbox, Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger,
   ResponsiveSheet, SearchInput, SegmentedControl, Select, SelectContent,
   SelectItem, SelectTrigger, SelectValue, Spinner, StatusDot, Switch, Table, TableBody, TableCell,
   TableHead, TableHeader, TableRow, cn, type SegmentedControlOption,
@@ -21,7 +21,7 @@ import { ProxyDeleteDialog, ProxyModal, ProxySettingsModal, type ProxyDeleteTarg
 import { COL_CLASS, closeColumnPanel, repaintColumnWidths, setupColumns, visibleColumns } from './proxies-columns'
 import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
-import { proxyServiceLabels } from '../../../ui-shared/proxy-usage'
+import { formatProxyUsageAccount, proxyServiceLabels } from '../../../ui-shared/proxy-usage'
 import { shouldShowProxyRetirement } from '../../../ui-shared/proxy-retirement'
 import { ProxyRetirementDialog } from '../../../ui-shared/proxy-retirement-dialog'
 
@@ -178,9 +178,37 @@ function ProxiesPage() {
         const accountLine = usedBy.length
           ? (isClient ? t('{n} 个本机切号在用', { n: usedBy.length }) : t('{n} 个账号在用', { n: usedBy.length }))
           : ''
+        const accountSummary = usedBy.map(formatProxyUsageAccount).filter(Boolean).join(t('、'))
         return <div className='flex min-w-0 flex-col gap-0.5'>
-          {accountLine ? <span className='truncate text-[11.5px] text-subtle'
-            title={usedBy.map(entry => entry.name || entry.id).join(t('、'))}>{accountLine}</span> : null}
+          {accountLine ? <Popover>
+            <PopoverTrigger
+              type='button'
+              className='w-fit max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[11.5px] text-subtle underline decoration-dashed underline-offset-2 hover:text-foreground'
+              title={accountSummary}>
+              {accountLine}
+            </PopoverTrigger>
+            <PopoverContent align='start' className='w-72 p-0'>
+              <PopoverHeader className='border-b border-border px-3 py-2'>
+                <PopoverTitle className='text-[12px] font-medium'>{accountLine}</PopoverTitle>
+              </PopoverHeader>
+              <div className='max-h-60 overflow-y-auto px-3 py-2'>
+                <ul className='m-0 flex list-none flex-col gap-1.5 p-0'>
+                  {usedBy.map((entry, idx) => {
+                    const provider = entry.providerLabel || entry.provider || ''
+                    const accountName = entry.name || entry.id || t('未命名')
+                    return <li key={entry.id || `${provider}-${accountName}-${idx}`}
+                      className='flex items-center justify-between gap-2 text-[12px] leading-snug'>
+                      <div className='flex min-w-0 items-center gap-1.5'>
+                        {provider ? <Badge variant='secondary' className='shrink-0 px-1.5 py-0 text-[10.5px] font-normal'>{provider}</Badge> : null}
+                        <span className='truncate text-foreground' title={accountName}>{accountName}</span>
+                      </div>
+                      {entry.enabled === false ? <span className='shrink-0 text-[10.5px] text-muted-foreground'>{t('已禁用')}</span> : null}
+                    </li>
+                  })}
+                </ul>
+              </div>
+            </PopoverContent>
+          </Popover> : null}
           {services.length ? <span className='truncate text-[10.5px] text-muted-foreground'
             title={services.join(t('、'))}>{services.join(' · ')}</span> : null}
           {!accountLine && !services.length ? <span className='text-[11.5px] text-muted-foreground'>{t('暂未使用')}</span> : null}

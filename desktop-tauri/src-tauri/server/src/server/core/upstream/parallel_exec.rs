@@ -215,6 +215,7 @@ pub(super) async fn execute_single_target_for_parallel(
     branch_telemetry.note_quota_channel(target.account.as_ref());
     branch_telemetry.note_attempt(target.account_id.as_deref(), &attempt_account, provider_id);
     branch_telemetry.note_attempt_started(provider_id, &attempt_account);
+    branch_telemetry.note_attempt_proxy(target.proxy.as_ref());
     if let Some(notice) = target.proxy_notice.as_deref() {
         branch_telemetry.note_attempt_notice(notice);
     }

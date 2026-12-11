@@ -26,7 +26,7 @@ pub(in super::super) fn filtered_counts(
             None => super::count_all(conn)?,
         };
         let running: i64 =
-            conn.query_row("SELECT COUNT(*) FROM requests WHERE status = 0", [], |row| {
+            conn.query_row("SELECT COUNT(*) FROM requests WHERE status = 0 AND log_cleared = 0", [], |row| {
                 row.get(0)
             })?;
         return Ok((total, running.max(0) as usize));
@@ -240,7 +240,7 @@ fn count_ts_only(
     start: Option<i64>,
     end: Option<i64>,
 ) -> rusqlite::Result<usize> {
-    let mut fragments = Vec::new();
+    let mut fragments = vec!["log_cleared = 0"];
     let mut binds = Vec::new();
     if let Some(cond) = extra {
         fragments.push(cond);

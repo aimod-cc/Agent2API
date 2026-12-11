@@ -171,7 +171,70 @@ pub fn responses_request_from_chat(chat: &Value, model: &str) -> Result<Value, C
     }
     // store:false 与模块头同一理由（网关无状态，也不许上游存）
     out.insert("store".to_string(), Value::Bool(false));
+    // prompt_cache_key：OpenAI Responses 依赖顶层该字段把同一会话路由到同一缓存节点。
+    // 客户端已传则原样保留；缺省时按 metadata.user_id / user / 首条 user 消息稳定派生，
+    // 避免跨协议转换（如 Anthropic /v1/messages → /v1/responses）丢掉缓存亲和性。
+    if let Some(cache_key) = resolve_prompt_cache_key(chat, &out) {
+        out.insert("prompt_cache_key".to_string(), Value::String(cache_key));
+    }
     Ok(Value::Object(out))
+}
+
+/// 为 Responses 出站请求解析或派生稳定的 `prompt_cache_key`。
+///
+/// 优先级：
+/// 1. 客户端显式传入的非空 `prompt_cache_key`（不覆盖）；
+/// 2. `metadata.user_id` 或 `user` 字段做 SHA-256 格式化为 UUID（避免超长被上游拒绝）；
+/// 3. `instructions` + 到第一条 `user` 消息为止的 `input` 项做 SHA-256 格式化为 UUID，
+///    多轮追加历史时前缀不变，key 保持稳定。
+fn resolve_prompt_cache_key(chat: &Value, out: &Map<String, Value>) -> Option<String> {
+    if let Some(existing) = chat
+        .get("prompt_cache_key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        return Some(existing.to_string());
+    }
+    use sha2::{Digest, Sha256};
+    if let Some(identity) = chat
+        .pointer("/metadata/user_id")
+        .and_then(Value::as_str)
+        .or_else(|| chat.get("user").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        let mut hash = Sha256::new();
+        hash.update(b"user:");
+        hash.update(identity.as_bytes());
+        return Some(format_uuid_hex(&format!("{:x}", hash.finalize())));
+    }
+    let instructions = out
+        .get("instructions")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let items = out.get("input").and_then(Value::as_array)?;
+    let mut hash = Sha256::new();
+    hash.update(instructions.as_bytes());
+    hash.update([0]);
+    for item in items {
+        hash.update(serde_json::to_vec(item).ok()?);
+        if item.get("role").and_then(Value::as_str) == Some("user") {
+            return Some(format_uuid_hex(&format!("{:x}", hash.finalize())));
+        }
+    }
+    None
+}
+
+fn format_uuid_hex(hex: &str) -> String {
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 /// 一条 assistant 消息 → 零到多个 input 项（顺序：reasoning → message →
@@ -433,3 +496,65 @@ fn format_to_responses(format: &Value) -> Value {
 
 mod stream;
 pub use stream::ChatFromResponsesStream;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_cache_key_preserves_client_value() {
+        let chat = json!({
+            "prompt_cache_key": "client-custom-key",
+            "metadata": { "user_id": "u-123" },
+            "messages": [{ "role": "user", "content": "hello" }],
+        });
+        let out = responses_request_from_chat(&chat, "gpt-5").expect("convert");
+        assert_eq!(out["prompt_cache_key"], "client-custom-key");
+    }
+
+    #[test]
+    fn prompt_cache_key_derives_stably_from_metadata_user_id() {
+        let turn1 = json!({
+            "metadata": { "user_id": "user_abc_session_1" },
+            "messages": [{ "role": "user", "content": "first" }],
+        });
+        let turn2 = json!({
+            "metadata": { "user_id": "user_abc_session_1" },
+            "messages": [
+                { "role": "user", "content": "first" },
+                { "role": "assistant", "content": "reply" },
+                { "role": "user", "content": "second" },
+            ],
+        });
+        let out1 = responses_request_from_chat(&turn1, "gpt-5").expect("turn1");
+        let out2 = responses_request_from_chat(&turn2, "gpt-5").expect("turn2");
+        let k1 = out1["prompt_cache_key"].as_str().expect("key1");
+        let k2 = out2["prompt_cache_key"].as_str().expect("key2");
+        assert_eq!(k1, k2);
+        assert_eq!(k1.len(), 36);
+    }
+
+    #[test]
+    fn prompt_cache_key_falls_back_to_first_user_message_across_turns() {
+        let turn1 = json!({
+            "messages": [
+                { "role": "system", "content": "be helpful" },
+                { "role": "user", "content": "start task" },
+            ],
+        });
+        let turn2 = json!({
+            "messages": [
+                { "role": "system", "content": "be helpful" },
+                { "role": "user", "content": "start task" },
+                { "role": "assistant", "content": "working" },
+                { "role": "user", "content": "continue" },
+            ],
+        });
+        let out1 = responses_request_from_chat(&turn1, "gpt-5").expect("turn1");
+        let out2 = responses_request_from_chat(&turn2, "gpt-5").expect("turn2");
+        let k1 = out1["prompt_cache_key"].as_str().expect("key1");
+        let k2 = out2["prompt_cache_key"].as_str().expect("key2");
+        assert_eq!(k1, k2);
+        assert_eq!(k1.len(), 36);
+    }
+}

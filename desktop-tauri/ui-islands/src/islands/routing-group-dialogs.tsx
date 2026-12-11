@@ -11,12 +11,13 @@ import { RoutingModelPicker, RoutingModelSummaryBar } from './routing-model-pick
 export function RoutingGroupDialog({ group, reserved, onSave, onClose }: {
   group: RouteGroup; reserved: string[]; onSave(group: RouteGroup): void; onClose(): void
 }) {
-  const [fields, setFields] = React.useState<RoutingGroupFields>({ name: group.name, model: group.model, description: group.description })
+  const [fields, setFields] = React.useState<RoutingGroupFields>({ name: group.name, model: group.model, description: group.description, ownedBy: group.ownedBy || '' })
   const [error, setError] = React.useState('')
   const save = () => {
     const message = routeGroupFieldsError(fields, reserved, group.model)
     if (message) { setError(message); return }
-    onSave({ ...group, name: fields.name.trim(), model: fields.model.trim().toLowerCase(), description: fields.description.trim() })
+    const ownedBy = (fields.ownedBy || '').trim()
+    onSave({ ...group, name: fields.name.trim(), model: fields.model.trim().toLowerCase(), description: fields.description.trim(), ownedBy: ownedBy || undefined })
     onClose()
   }
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}><DialogContent className='w-[min(600px,calc(100vw-40px))]'>

@@ -1,98 +1,6 @@
-/* 余额查询反馈优化：单行盒内融合（零高度跳动）、失败诊断弹层、顶部批量进度条、分组刷余额态 */
+/* 余额查询反馈优化：单行盒内融合（零高度跳动）、失败诊断弹层、分组刷余额/停止态 */
 
-/* ─── 顶部批量查询进度与汇总条（仅在查询进行中或未关闭的结果汇总时渲染） ─── */
-.uq-batch-strip {
-  display: flex;
-  align-items: center;
-  gap: 10px 12px;
-  flex-wrap: wrap;
-  padding: 9px 16px;
-  border-bottom: 1px solid var(--primary-bd);
-  background: color-mix(in srgb, var(--primary-soft) 72%, var(--surface));
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  animation: uq-slide-in 180ms ease-out;
-}
-
-.uq-batch-strip.is-done-ok {
-  border-bottom-color: var(--ok-bd);
-  background: color-mix(in srgb, var(--ok-soft) 72%, var(--surface));
-}
-
-.uq-batch-strip.is-done-warn {
-  border-bottom-color: var(--warn-bd);
-  background: color-mix(in srgb, var(--warn-soft) 72%, var(--surface));
-}
-
-.uq-batch-strip.is-done-muted {
-  border-bottom-color: var(--border);
-  background: var(--surface-2);
-}
-
-.uq-batch-lead {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-weight: 600;
-  color: var(--text);
-  white-space: nowrap;
-}
-
-.uq-batch-lead.ok { color: var(--ok); }
-.uq-batch-lead.warn { color: var(--warn); }
-.uq-batch-lead.primary { color: var(--primary-fg); }
-
-.uq-batch-progress {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex: 0 1 200px;
-  min-width: 120px;
-}
-
-.uq-batch-fraction {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-2);
-  white-space: nowrap;
-}
-
-.uq-batch-stats {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  font-size: 11.5px;
-  color: var(--text-2);
-}
-
-.uq-stat-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-}
-
-.uq-stat-chip.ok { color: var(--ok); }
-.uq-stat-chip.bad { color: var(--danger); }
-.uq-stat-chip.primary { color: var(--primary-fg); }
-.uq-stat-chip.muted { color: var(--text-3); }
-
-.uq-batch-ops {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.uq-filter-pill-on {
-  border-color: var(--danger-bd) !important;
-  background: var(--danger-soft) !important;
-  color: var(--danger) !important;
-}
-
-/* ─── 分组带实时查询胶囊与刷余额按钮 ─── */
+/* ─── 分组带实时查询胶囊与刷余额/停止按钮 ─── */
 .uq-grp-progress {
   display: inline-flex;
   align-items: center;
@@ -108,9 +16,39 @@
   white-space: nowrap;
 }
 
+.uq-grp-progress.is-done-ok {
+  border-color: var(--ok-bd);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.uq-grp-progress.is-done-warn {
+  border-color: var(--warn-bd);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
 .grp-iconbtn.uq-grp-refresh.is-busy {
   color: var(--primary-fg);
   background: var(--primary-soft);
+}
+
+.grp-iconbtn.uq-grp-refresh.is-busy .uq-grp-busy-stop {
+  display: none;
+}
+
+.grp-iconbtn.uq-grp-refresh.is-busy:hover {
+  border-color: var(--danger-bd);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.grp-iconbtn.uq-grp-refresh.is-busy:hover .uq-grp-busy-spin {
+  display: none;
+}
+
+.grp-iconbtn.uq-grp-refresh.is-busy:hover .uq-grp-busy-stop {
+  display: inline-flex;
 }
 
 /* ─── 积分 / 纯读数 / 无额度单行统一等宽横条（224px 居中收口对齐，去锯齿与跳动时间） ─── */

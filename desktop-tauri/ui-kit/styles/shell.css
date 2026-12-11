@@ -5,6 +5,11 @@
   grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
+  transition: grid-template-columns 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.shell[data-sidebar-collapsed='true'] {
+  --sidebar-w: 64px;
 }
 
 body.has-titlebar .shell {
@@ -20,6 +25,12 @@ body.has-titlebar .shell {
   padding: 14px 12px 10px;
   background: var(--sidebar-bg);
   border-right: 1px solid var(--sidebar-border);
+  overflow: hidden;
+  transition: padding 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.shell[data-sidebar-collapsed='true'] .sidebar {
+  padding: 14px 8px 10px;
 }
 
 .brand {
@@ -29,6 +40,56 @@ body.has-titlebar .shell {
   gap: 10px;
   padding: 2px 4px 12px;
   border-bottom: 1px solid var(--sidebar-border);
+}
+
+.brand-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.brand-toggle:hover {
+  background: var(--surface-hover, rgba(127, 127, 127, 0.1));
+}
+
+.shell[data-sidebar-collapsed='true'] .brand {
+  padding: 2px 0 12px;
+}
+
+.shell[data-sidebar-collapsed='true'] .brand-toggle {
+  padding: 3px;
+}
+
+.shell[data-sidebar-collapsed='true'] .brand-text {
+  display: none;
+}
+
+.nav-group-divider {
+  height: 1px;
+  margin: 6px 10px;
+  background: var(--sidebar-border);
+  opacity: 0.7;
+}
+
+.sidebar-collapse-btn {
+  width: 28px;
+  height: 28px;
+  margin-right: 2px;
+  color: var(--text-2);
+  flex: 0 0 auto;
+}
+
+.sidebar-collapse-btn:hover {
+  color: var(--text);
 }
 
 .brand-logo {
@@ -105,8 +166,19 @@ body.has-titlebar .shell {
 .status-line {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
   min-width: 0;
+}
+
+.shell[data-sidebar-collapsed='true'] .sidebar-status {
+  padding: 9px 0;
+  align-items: center;
+}
+
+.shell[data-sidebar-collapsed='true'] .sidebar-status .txt,
+.shell[data-sidebar-collapsed='true'] .status-actions {
+  display: none;
 }
 
 .sidebar-status .txt {

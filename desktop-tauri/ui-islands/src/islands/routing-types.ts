@@ -19,7 +19,7 @@ export type RouteProfile = {
   priority?: string
 }
 export type RouteMember = { id: string; provider: string; model: string; included: boolean; accounts: string[]; accountOrderMode?: RouteAccountOrderMode }
-export type RouteGroup = { id: string; name: string; model: string; description: string; strategy: string; sticky: string; priority?: string; members: RouteMember[] }
+export type RouteGroup = { id: string; name: string; model: string; description: string; ownedBy?: string; strategy: string; sticky: string; priority?: string; members: RouteMember[] }
 export type RouteModelChoice = { provider: string; providerLabel: string; model: string; name: string; accountCount: number;
   capabilities: { supportsToolCall?: boolean | null; supportsImages?: boolean | null; supportsVideo?: boolean | null; supportsReasoning?: boolean | null; maxInputTokens?: number | null; maxOutputTokens?: number | null } }
 export type RouteGroups = { groups: Array<{ group: RouteGroup; revision: string }>; newRevision: string; catalog: RouteModelChoice[] }

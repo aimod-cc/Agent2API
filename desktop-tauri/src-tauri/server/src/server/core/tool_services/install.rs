@@ -375,10 +375,12 @@ fn mcp_entry(
                 "AGENT2API_VISION_KEY": api_key,
             });
             if timeout > 0 {
-                env["AGENT2API_VISION_TIMEOUT_MS"] = json!(timeout.saturating_mul(1000) + 60_000);
+                env["AGENT2API_VISION_TIMEOUT_MS"] =
+                    json!(timeout.saturating_mul(1000).saturating_add(60_000).to_string());
             }
             match def.id {
                 "opencode" => json!({ "type": "local", "command": ["node", bridge_path], "environment": env }),
+                "zcode" => json!({ "type": "stdio", "command": "node", "args": [bridge_path], "env": env }),
                 _ => json!({ "command": "node", "args": [bridge_path], "env": env }),
             }
         }

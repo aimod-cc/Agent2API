@@ -10,7 +10,7 @@ import { modelsDevOriginLabel } from './model-capability'
 import { CUSTOM_LEVEL, bindingReasoningLevel, modelReasoning, levels as reasoningLevels } from './models-reasoning'
 import {
   accept, addMappingError, addModelError, customProviderOptions, errorMessage, getSnapshot,
-  levelOf, modelRowOf, providerOptions, shared, toast, upstreamOptions, writeAddModel, writeBinding,
+  levelOf, modelRowOf, ownedByOf, providerOptions, shared, toast, upstreamOptions, writeAddModel, writeBinding,
   type CustomModelContext, type MappingContext,
 } from './models-panel-state'
 import { t } from '../i18n'
@@ -46,6 +46,7 @@ export function MappingDialog({ context, onClose }: { context: MappingContext; o
   const editing = Boolean(context.alias)
   const [provider, setProvider] = React.useState(() => context.provider || providerOptions()[0]?.id || '')
   const [alias, setAlias] = React.useState(context.alias || '')
+  const [ownedBy, setOwnedBy] = React.useState(() => (editing ? ownedByOf(context.alias, context.target, context.provider) : ''))
   // 初值用上面那个 provider（context.provider 为空时它已经落到了首项），两者必须同源
   const [upstream, setUpstream] = React.useState(() => pickUpstream(provider, context.target, true))
   const [status, setStatus] = React.useState('')
@@ -150,7 +151,7 @@ export function MappingDialog({ context, onClose }: { context: MappingContext; o
       // `reasoning` **总是显式给出**（空串 = 清空绑定）：三元组相同走的也是这条接口，而用户
       // 在这个弹窗里看到的就是他要的结果 —— 传 undefined（= 不改）会让「从 high 改成不覆盖」
       // 这一步静默无效
-      accept(await writeBinding(provider, wanted, target, { reasoning: level, create: !editing }))
+      accept(await writeBinding(provider, wanted, target, { reasoning: level, ownedBy: ownedBy.trim(), create: !editing }))
       setSaving(false)
       onClose()
       const suffix = level ? t(' · 思考等级 {level}', { level }) : ''
@@ -270,6 +271,16 @@ export function MappingDialog({ context, onClose }: { context: MappingContext; o
             {reasoningInfo.defaultLevel && !reasoningInfo.fixedLevel
               ? <p className='text-xs text-subtle'>{t('默认档位：{level}', { level: reasoningInfo.defaultLevel })}</p> : null}
           </div>
+          {!customSource.isCustom(provider) ? (
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='mapping-owned-by'>{t('归属厂商（owned_by，可选）')}</Label>
+              <Input id='mapping-owned-by' maxLength={64} className='font-mono'
+                placeholder={t('留空自动识别（如 openai、anthropic）')} autoComplete='off'
+                disabled={saving} value={ownedBy}
+                onChange={event => setOwnedBy(event.currentTarget.value)}
+                onKeyDown={onEnter} />
+            </div>
+          ) : null}
           <p className='text-xs leading-[1.65] text-subtle'>
             {t('对外名可以是中文、字母、数字与 ')}<code>- _ . / :</code>{t(' 这类符号，但不能含空格或换行，且不超过 128 个字符。同一提供商内，同名绑定最多启用一条；已有启用绑定时不能新增，启用备用绑定会自动关闭其他同名绑定。不同提供商可各启用一条同名绑定，用于主备切换。')}
           </p>

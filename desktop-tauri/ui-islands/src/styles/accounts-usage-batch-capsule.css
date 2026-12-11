@@ -1,0 +1,231 @@
+/* 工具栏批量查询原位状态胶囊 + 按需浮层（零高度跳动，全部成功自动收起） */
+
+.toolbar .actions > button.uq-toolbar-usage {
+  min-width: 118px;
+}
+
+.uq-capsule-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 118px;
+  height: 30px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-md);
+  background: var(--control-bg);
+  color: var(--text);
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-1);
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.uq-capsule-wrap:hover {
+  border-color: var(--control-border-hover);
+}
+
+.uq-capsule-wrap.is-running {
+  border-color: var(--primary-bd);
+  background: var(--primary-soft);
+  color: var(--primary-fg);
+}
+
+.uq-capsule-wrap.is-done-ok {
+  border-color: var(--ok-bd);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.uq-capsule-wrap.is-done-warn {
+  border-color: var(--warn-bd);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.uq-capsule-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 7px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.uq-capsule-main:hover {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.uq-capsule-stop {
+  flex: none;
+  width: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-left: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.uq-capsule-stop:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.uq-capsule-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--primary) 20%, transparent);
+  pointer-events: none;
+}
+
+.uq-capsule-fill {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transition: width 180ms ease-out;
+}
+
+/* ─── 工具栏按需批量详情浮层（脱离文档流，实底防透色） ─── */
+.uq-pop-panel {
+  width: 382px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+  background-color: var(--ui-raised) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38) !important;
+  animation: none !important;
+}
+
+.uq-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.uq-pop-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.uq-pop-title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.uq-pop-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 210px;
+  overflow-y: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+}
+
+.uq-pop-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-top: 1px solid var(--hairline);
+  font-size: 11.5px;
+}
+
+.uq-pop-item:first-child {
+  border-top: 0;
+}
+
+.uq-pop-item-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.uq-pop-item-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.uq-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.uq-batch-fraction {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+
+.uq-batch-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.uq-stat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.uq-stat-chip.ok { color: var(--ok); }
+.uq-stat-chip.bad { color: var(--danger); }
+.uq-stat-chip.primary { color: var(--primary-fg); }
+.uq-stat-chip.muted { color: var(--text-3); }
+
+.uq-filter-pill-on {
+  border-color: var(--danger-bd) !important;
+  background: var(--danger-soft) !important;
+  color: var(--danger) !important;
+}
+
+@media (max-width: 767px) {
+  .toolbar .actions > button.uq-toolbar-usage,
+  .uq-capsule-wrap {
+    min-width: 0;
+    width: 100%;
+  }
+}

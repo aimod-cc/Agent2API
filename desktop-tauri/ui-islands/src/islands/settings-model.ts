@@ -148,6 +148,10 @@ export type AppSettings = {
   /** 轻量模式：关窗销毁界面进程（释放 WebView2 内存），托盘按需重建 */
   lightweightMode: boolean
   hardwareAcceleration: boolean
+  /** 开启独立置顶灵动岛悬浮窗（兼容本机与远程模式） */
+  floatIslandEnabled?: boolean
+  /** 启动时仅显示灵动岛悬浮窗，不弹出主窗口 */
+  floatIslandLaunchOnly?: boolean
 }
 
 export type GraphicsSettings = {
@@ -825,6 +829,8 @@ export function normalizeApp(saved: unknown, fallback: AppSettings): AppSettings
     if (typeof record.lanPanel === 'boolean') result.lanPanel = record.lanPanel
     if (typeof record.lightweightMode === 'boolean') result.lightweightMode = record.lightweightMode
     if (typeof record.hardwareAcceleration === 'boolean') result.hardwareAcceleration = record.hardwareAcceleration
+    if (typeof record.floatIslandEnabled === 'boolean') result.floatIslandEnabled = record.floatIslandEnabled
+    if (typeof record.floatIslandLaunchOnly === 'boolean') result.floatIslandLaunchOnly = record.floatIslandLaunchOnly
   }
   return result
 }

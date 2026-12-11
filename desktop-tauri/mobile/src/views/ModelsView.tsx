@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
+  fetchCustomProviders,
   fetchManageModels,
   refreshModelsCatalog,
+  saveCustomProviderModels,
   setModelEnabled,
+  type CustomProviderRecord,
   type ManageModel,
   type ManageView,
 } from '../core/api'
@@ -24,10 +27,54 @@ import { GlyphIcon, ProviderAvatar } from '../ui/icons'
 
 const PAGE_SIZE = 50
 
+function isCustomProviderId(id?: string): boolean {
+  return typeof id === 'string' && id.startsWith('custom-')
+}
+
+function buildCustomManageModels(providers: CustomProviderRecord[]): ManageModel[] {
+  const result: ManageModel[] = []
+  for (const cp of providers) {
+    if (!isCustomProviderId(cp?.id)) continue
+    const label = cp.name || cp.id
+    const rawMappings = Array.isArray(cp.mappings) ? cp.mappings : []
+    const rawModels = Array.isArray(cp.models) ? cp.models : []
+    for (const item of rawModels) {
+      const id = String(item?.id ?? '').trim()
+      if (!id) continue
+      const normId = id.toLowerCase()
+      const aliases = rawMappings
+        .filter(m => {
+          const alias = String(m?.alias ?? '').trim()
+          const target = String(m?.target ?? '').trim()
+          return alias && target.toLowerCase() === normId && alias !== id
+        })
+        .map(m => String(m.alias).trim())
+      result.push({
+        id,
+        name: id,
+        provider: cp.id,
+        providerLabel: label,
+        enabled: item.enabled !== false,
+        aliases,
+        kind: item.kind,
+        supports_image_generation: item.supports_image_generation,
+        supports_image_editing: item.supports_image_editing,
+        supports_embeddings: item.supports_embeddings,
+        supports_rerank: item.supports_rerank,
+        supports_decisions: item.supports_decisions,
+        reasoningLevels: item.reasoningLevels ?? null,
+        pricing: item.pricing ?? null,
+      })
+    }
+  }
+  return result
+}
+
 export function ModelsView() {
   const { server, revision, navTabs } = useStore()
   const pricing = usePricingDisplay()
   const [manage, setManage] = useState<ManageView | null>(null)
+  const [customProviders, setCustomProviders] = useState<CustomProviderRecord[]>([])
   const [keyword, setKeyword] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE)
@@ -36,9 +83,16 @@ export function ModelsView() {
     const id = serverIdentity()
     if (!server?.base) return
     try {
-      const res = await fetchManageModels(signal)
+      const [res, customRes] = await Promise.all([
+        fetchManageModels(signal),
+        fetchCustomProviders(signal).catch(() => ({ providers: [] as CustomProviderRecord[] })),
+      ])
       if (serverIdentity() !== id) return
-      syncProviderLabels(res.providers)
+      const customs = Array.isArray(customRes?.providers) ? customRes.providers : []
+      syncProviderLabels([
+        ...(res.providers || []),
+        ...customs.map(cp => ({ provider: cp.id, providerLabel: cp.name || cp.id })),
+      ])
       const extra = res as {
         pricingSettings?: {
           currency?: 'usd' | 'cny'
@@ -53,6 +107,7 @@ export function ModelsView() {
         })
       }
       setManage(res)
+      setCustomProviders(customs)
     } catch {
       /* ignore */
     }
@@ -65,7 +120,10 @@ export function ModelsView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revision, server?.base])
 
-  const models = manage?.models || []
+  const models = useMemo(
+    () => [...(manage?.models || []), ...buildCustomManageModels(customProviders)],
+    [manage?.models, customProviders],
+  )
 
   const filteredModels = useMemo(() => {
     const q = keyword.trim().toLowerCase()
@@ -104,6 +162,68 @@ export function ModelsView() {
     const id = m.id || m.name || ''
     const provider = m.provider || ''
     if (!id) return
+    if (isCustomProviderId(provider)) {
+      const targetProvider = customProviders.find(cp => cp.id === provider)
+      if (!targetProvider) return
+      const nextModels = (targetProvider.models || []).map(item => {
+        const itemId = String(item.id || '').trim()
+        const updatedEnabled = itemId.toLowerCase() === id.toLowerCase() ? next : item.enabled !== false
+        const row: {
+          id: string
+          enabled: boolean
+          reasoning: string
+          protocol?: string
+          capabilities?: Record<string, unknown>
+        } = {
+          id: itemId,
+          enabled: updatedEnabled,
+          reasoning: typeof item.reasoning === 'string' ? item.reasoning : '',
+        }
+        if (item.protocol) row.protocol = item.protocol
+        if (item.capabilities && Object.keys(item.capabilities).length > 0) {
+          row.capabilities = item.capabilities
+        }
+        return row
+      })
+      const nextMappings = (targetProvider.mappings || [])
+        .map(item => ({
+          alias: String(item.alias || '').trim(),
+          target: String(item.target || '').trim(),
+          enabled: item.enabled !== false,
+          reasoning: typeof item.reasoning === 'string' ? item.reasoning : '',
+        }))
+        .filter(item => item.alias && item.target && !(item.alias === id && item.target.toLowerCase() === id.toLowerCase()))
+
+      setCustomProviders(prev =>
+        prev.map(cp =>
+          cp.id === provider
+            ? {
+                ...cp,
+                models: (cp.models || []).map(item =>
+                  String(item.id || '').trim().toLowerCase() === id.toLowerCase()
+                    ? { ...item, enabled: next }
+                    : item,
+                ),
+              }
+            : cp,
+        ),
+      )
+      try {
+        const res = await saveCustomProviderModels({
+          providerId: provider,
+          models: nextModels,
+          mappings: nextMappings,
+        })
+        if (res?.provider) {
+          setCustomProviders(prev => prev.map(cp => (cp.id === provider ? res.provider! : cp)))
+        }
+        store.toast(next ? t('已启用模型 {id}', { id }) : t('已停用模型 {id}', { id }), 'success')
+      } catch (err) {
+        store.toast(err instanceof Error ? err.message : t('修改模型状态失败'), 'danger')
+        void loadModels()
+      }
+      return
+    }
     setManage(prev =>
       prev
         ? {
