@@ -96,6 +96,7 @@ async function perform(input, init = {}) {
     if (closed) return
     closed = true
     context.resources?.delete(head.id)
+    context.localCleanups?.delete(dispose)
     signal.removeEventListener("abort", abort)
     void rpc("script.http.close", { id: head.id }).catch(() => {})
   }
@@ -104,6 +105,12 @@ async function perform(input, init = {}) {
     if (loginExchange) loginNetworkError(context)
     try { controller?.error(signal.reason) } catch {}
   }
+  const dispose = () => {
+    close()
+    try { controller?.error(new Error("Plugin request context has ended")) } catch {}
+  }
+  context.localCleanups ??= new Set()
+  context.localCleanups.add(dispose)
   const stream = new ReadableStream({
     start(value) { controller = value; signal.addEventListener("abort", abort, { once: true }); if (signal.aborted) abort() },
     async pull(value) {
