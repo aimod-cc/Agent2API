@@ -189,10 +189,14 @@ pub(crate) fn snapshot(task: &LoginTaskHandle) -> Result<Value, GatewayError> {
 
 /// 只在本地登记，返回后才在后台读取上游配置；不能等验证码或等授权地址。
 pub(crate) fn start(state: &ServerState, adapter: Arc<dyn ProviderAdapter>, method_index: u64,
-    options: Value, proxy: Option<LoginProxySelection>, local_source: Option<crate::server::access::login_source::Source>,
+    mut options: Value, proxy: Option<LoginProxySelection>, local_source: Option<crate::server::access::login_source::Source>,
 ) -> Result<Value, GatewayError> {
     if trae::applies(adapter.provider_id(), method_index) && local_source.as_ref().is_none_or(|source| !source.is_current()) {
         return Err(GatewayError::with_status(403, "Trae 网页登录需要有效的面板管理会话，请登录面板后重新发起"));
+    }
+    // 托管登录的代理覆盖标记已由 Call::params 放在外层信封，不在 payload 中重复传递，兼容严格校验 payload 字段的旧版插件。
+    if let Some(fields) = options.as_object_mut() {
+        fields.remove("proxy_override");
     }
     let adapter = adapter.managed_login_owner().ok_or_else(unavailable)?;
     static LIMIT: OnceLock<Arc<Semaphore>> = OnceLock::new();
