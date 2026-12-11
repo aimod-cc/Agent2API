@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "agent2api-server"
-version = "3.6.7"
+version = "3.6.8"
 dependencies = [
  "aead-stream",
  "aes",
@@ -7841,7 +7841,7 @@ dependencies = [
 
 [[package]]
 name = "workbuddy-proxy-desktop"
-version = "3.6.7"
+version = "3.6.8"
 dependencies = [
  "aes",
  "aes-gcm",
