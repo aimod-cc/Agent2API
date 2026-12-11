@@ -173,8 +173,10 @@
   "仅展示已发生的请求，不表示当前可选": "Shows recorded requests, not current eligibility",
   "仅影响此路由的后续请求": "Only affects subsequent requests to this route",
   "仅按消耗顺序": "Consumption order only",
+  "仅看已启用": "Enabled only",
   "仅看已开": "Enabled only",
   "仅看已选": "Selected only",
+  "仅看有账号": "With accounts",
   "仅看选中路径": "Selected paths only",
   "仅筛选右侧账号列表，不改变路由配置。": "Only filters the account list on the right. Routing settings stay unchanged.",
   "仅统计连接与服务异常，连续失败逐次延长": "Only connection and service errors are counted; consecutive failures increase the delay",
@@ -1498,5 +1500,7 @@
   "默认自动参与；新增可用提供商无需再添加路由，明确停用项保持不变。": "Participation is automatic by default. New available providers need no extra routing setup; explicitly disabled providers remain disabled.",
   "默认规则": "Default rules",
   "默认路由": "Default route",
-  "（不补位）": " (no refill)"
+  "（不补位）": " (no refill)",
+  "供应商前缀模型名": "Provider-Prefixed Model Names",
+  "开启后，模型列表会额外输出「供应商名/模型名」格式，用于按供应商定向调用（原有不带前缀的模型名仍保留）。": "When enabled, model lists also expose \"Provider/Model\" entries for provider-targeted routing (original unprefixed model names are kept)."
 }

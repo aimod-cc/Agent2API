@@ -21,6 +21,7 @@ export type CheckinAccount = {
   id: string
   name: string
   available: boolean
+  checkinEnabled?: boolean
   checkinAt: number | null
   checkedInToday: boolean
   dailyCheckin?: DailyCheckinState | null

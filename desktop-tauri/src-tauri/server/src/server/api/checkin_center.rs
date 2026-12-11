@@ -183,7 +183,10 @@ fn build_center(state: &ServerState, summary_only: bool) -> Value {
                 .and_then(Value::as_str)
                 .filter(|provider| !provider.is_empty())
                 .unwrap_or(crate::server::core::providers::DEFAULT_PROVIDER_ID);
-            if checkin_providers.iter().any(|id| id == provider) && checkin::supports_checkin(account) {
+            if checkin_providers.iter().any(|id| id == provider)
+                && checkin::supports_checkin(account)
+                && checkin::is_checkin_enabled(account)
+            {
                 eligible += 1;
                 if checked_in_today(account) {
                     done += 1;
@@ -220,6 +223,7 @@ fn build_center(state: &ServerState, summary_only: bool) -> Value {
                 "id": account_text(account, "id"),
                 "name": Value::from(account_display_name(account)),
                 "available": account.get("available").and_then(Value::as_bool).unwrap_or(true),
+                "checkinEnabled": checkin::is_checkin_enabled(account),
                 "checkinAt": account.get("checkinAt").cloned().unwrap_or(Value::Null),
                 "checkedInToday": checked_in_today(account),
                 "dailyCheckin": account.get("dailyCheckin").cloned().unwrap_or(Value::Null),
@@ -249,8 +253,11 @@ fn build_center(state: &ServerState, summary_only: bool) -> Value {
         .iter()
         .zip(buckets.into_iter())
         .map(|(id, rows)| {
-            let done = rows
+            let enabled_rows = rows
                 .iter()
+                .filter(|row| row.get("checkinEnabled").and_then(Value::as_bool) != Some(false));
+            let total = enabled_rows.clone().count();
+            let done = enabled_rows
                 .filter(|row| row.get("checkedInToday").and_then(Value::as_bool) == Some(true))
                 .count();
             // 插件申报的链路信息（说明 / 执行档位 / 附加 UI 钩子）。
@@ -262,7 +269,7 @@ fn build_center(state: &ServerState, summary_only: bool) -> Value {
                 "label": label_of(id),
                 "accounts": rows,
                 "doneCount": done,
-                "totalCount": rows.len(),
+                "totalCount": total,
                 "manualPlans": manual_plans,
             });
             if let Some(declared) = declared {
@@ -284,7 +291,12 @@ fn build_center(state: &ServerState, summary_only: bool) -> Value {
             row
         })
         .collect();
-    provider_rows.sort_by_key(|row| row.get("totalCount").and_then(Value::as_u64).unwrap_or(0) == 0);
+    provider_rows.sort_by_key(|row| {
+        row.get("accounts")
+            .and_then(Value::as_array)
+            .map(|accounts| accounts.is_empty())
+            .unwrap_or(true)
+    });
     let today_done: u64 = provider_rows
         .iter()
         .map(|row| row.get("doneCount").and_then(Value::as_u64).unwrap_or(0))

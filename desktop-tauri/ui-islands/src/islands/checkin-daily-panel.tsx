@@ -1,6 +1,6 @@
 import * as React from 'react'
-import { Badge, Button } from '@ui'
-import { signSingle, store } from './checkin-store'
+import { Badge, Button, Switch } from '@ui'
+import { signSingle, store, toggleAccountCheckinEnabled } from './checkin-store'
 import { MODE_LABEL, MODE_TITLE, formatShort, modesOf, type CheckinAccount, type ProviderGroup } from './checkin-types'
 import { ProviderLogo } from './checkin-row'
 import { DetailLine, StatusBadge } from './checkin-shared'
@@ -57,6 +57,13 @@ export function AccountLine({ account, group, onInspect }: {
         {account.checkinAt ? t('上次 {time}', { time: formatShort(account.checkinAt) }) : t('从未签到')}
       </span>
       <StatusBadge status={status} />
+      <Switch
+        checked={account.checkinEnabled !== false}
+        disabled={store.saving}
+        aria-label={t('{name}参与签到开关', { name: account.name })}
+        title={t('关闭后跳过定时与全部签到，仍可手动单签')}
+        onCheckedChange={checked => void toggleAccountCheckinEnabled(account.id, checked)}
+      />
       <span className='flex shrink-0 items-center gap-0.5'>
         {dailyActivity ? (
           <>

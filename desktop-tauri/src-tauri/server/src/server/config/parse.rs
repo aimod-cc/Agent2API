@@ -581,6 +581,10 @@ pub(super) fn routing_from(map: &Map<String, Value>) -> RoutingSettings {
             ROUTING_BREAKER_MIN_SUCCESS,
             ROUTING_BREAKER_MAX_SUCCESS,
         ),
+        provider_prefixed_models: bool_field(
+            KEY_ROUTING_PROVIDER_PREFIXED_MODELS,
+            defaults.provider_prefixed_models,
+        ),
     }
 }
 

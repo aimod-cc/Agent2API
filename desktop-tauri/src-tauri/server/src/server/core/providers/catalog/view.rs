@@ -11,7 +11,7 @@ use crate::server::core::model_meta;
 use crate::server::core::model_rules;
 use crate::server::core::models::{list_response_from, model_id, suggest_from};
 
-use super::routing::{builtin_target, entry_id_in_manifest, providers_for_model_with};
+use super::routing::{builtin_target, entry_id_in_manifest, providers_for_model_with, split_provider_prefixed_model};
 use super::{active_manifests, aggregate_source, all_provider_ids, managed_manifests, manifest_for_provider, refresh_meta_for_provider};
 
 /// 一家会对外广告哪些名字：清单里原生的上游 id + **已启用**的映射别名。
@@ -109,6 +109,65 @@ fn public_builtin_items(active: &[(String, Vec<Value>)]) -> Vec<(String, Value)>
     result
 }
 
+/// 开关开启时，为活跃的内置/插件及自定义提供商额外生成 `<中文显示名>/<模型名>` 条目（保留原有无前缀模型）。
+fn provider_prefixed_items(
+    store: &AccountStore,
+    scope: Option<&KeyScope>,
+    active_builtin: &[(String, Vec<Value>)],
+    allowed_account_providers: Option<&HashSet<String>>,
+    claimed: &mut HashSet<String>,
+) -> Vec<(String, Value)> {
+    if !crate::server::config::routing_settings().provider_prefixed_models {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut push_prefixed = |provider: &str, mut item: Value| {
+        let raw_id = model_id(&item);
+        if raw_id.is_empty() {
+            return;
+        }
+        let label = super::super::label_of(provider);
+        let prefix = label.trim();
+        if prefix.is_empty() {
+            return;
+        }
+        let prefixed_id = format!("{prefix}/{raw_id}");
+        if !key_scope::allows_model(scope, &prefixed_id) && !key_scope::allows_model(scope, &raw_id) {
+            return;
+        }
+        if !claimed.insert(prefixed_id.to_lowercase()) {
+            return;
+        }
+        if let Some(object) = item.as_object_mut() {
+            object.insert("id".to_string(), Value::String(prefixed_id.clone()));
+            object.insert("name".to_string(), Value::String(prefixed_id));
+            object.insert("is_default".to_string(), Value::Bool(false));
+        }
+        out.push((provider.to_string(), item));
+    };
+
+    for (provider, manifest) in active_builtin {
+        let items = public_builtin_items(&[(provider.clone(), manifest.clone())]);
+        for (_, item) in items {
+            push_prefixed(provider, item);
+        }
+    }
+    for (provider, models) in super::super::custom::catalog_providers(store) {
+        if !key_scope::allows_provider(scope, &provider) {
+            continue;
+        }
+        if allowed_account_providers
+            .is_some_and(|allowed| !allowed.contains(&provider.to_ascii_lowercase()))
+        {
+            continue;
+        }
+        for model in models {
+            push_prefixed(&provider, crate::server::core::models::list_item(&model, &provider));
+        }
+    }
+    out
+}
+
 pub fn models_response(store: &AccountStore, scope: Option<&KeyScope>) -> Value {
     models_response_with_active(store, scope, active_manifests(store))
 }
@@ -149,6 +208,21 @@ pub(super) fn models_response_with_active(
         .collect();
     let builtin_count = data.len();
     super::super::custom::append_models_response(store, scope, &mut data);
+    if crate::server::config::routing_settings().provider_prefixed_models {
+        let mut claimed: HashSet<String> = data
+            .iter()
+            .map(|item| model_id(item).to_lowercase())
+            .collect();
+        for (_, item) in provider_prefixed_items(
+            store,
+            scope,
+            &active,
+            allowed_account_providers.as_ref(),
+            &mut claimed,
+        ) {
+            data.push(item);
+        }
+    }
     crate::server::core::routing_groups::append_public(store, scope, &mut data);
     let source = if data.len() > builtin_count { "aggregate" } else { source };
     list_response_from(data, source, refreshed_at)
@@ -207,7 +281,19 @@ pub fn upstream_model_ids(store: &AccountStore) -> Vec<String> {
 }
 
 pub fn advertised_manifest_contains(store: &AccountStore, model: &str) -> bool {
-    super::validation_snapshot(store).models.iter().any(|id| id.eq_ignore_ascii_case(model))
+    let snapshot = super::validation_snapshot(store);
+    if snapshot.models.iter().any(|id| id.eq_ignore_ascii_case(model)) {
+        return true;
+    }
+    // 兼容英文提供商标识前缀（例如 `raccoon/xxx` 对应目录里广告的 `小浣熊/xxx`）
+    if let Some((target_provider, inner_model)) = split_provider_prefixed_model(model) {
+        let label = super::super::label_of(&target_provider);
+        let canonical = format!("{}/{inner_model}", label.trim());
+        if snapshot.models.iter().any(|id| id.eq_ignore_ascii_case(&canonical)) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn suggest_advertised(store: &AccountStore, model: &str, limit: usize) -> Vec<String> {
@@ -247,6 +333,13 @@ pub fn models_with_provider(store: &AccountStore, scope: Option<&KeyScope>) -> V
         .map(|(_, item)| model_id(item).to_lowercase())
         .collect();
     rows.extend(super::super::custom::models_response_with_provider(store, scope, &mut claimed));
+    rows.extend(provider_prefixed_items(
+        store,
+        scope,
+        &active,
+        allowed_account_providers.as_ref(),
+        &mut claimed,
+    ));
     let mut group_items: Vec<Value> = rows.iter().map(|(_, item)| item.clone()).collect();
     let before = group_items.len();
     crate::server::core::routing_groups::append_public(store, scope, &mut group_items);

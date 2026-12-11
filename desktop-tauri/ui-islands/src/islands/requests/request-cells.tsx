@@ -58,6 +58,7 @@ export type RequestEntry = {
   isTest?: boolean
   phase?: string; phaseElapsedMs?: number | null; phaseStartedAt?: number | null
   client?: string
+  clientIp?: string
   clientLabel?: string
   clientEvidence?: import('../../../../ui-shared/client-identification').ClientEvidence
   apiKeyId?: string; apiKeyName?: string; apiKeySource?: string
@@ -536,6 +537,19 @@ export function RequestCell({
             <span className='req-acct req-sub-indent is-empty'
               title={t('请求在任何账号接手之前就失败了')}>—</span>
           )}
+        </span>
+      )
+    }
+
+    case 'clientIp': {
+      const ip = String(entry.clientIp ?? '').trim()
+      return (
+        <span
+          key={key}
+          className={`${className} font-mono text-[11px] truncate${ip ? '' : ' text-muted-foreground'}`}
+          title={ip || t('未记录 IP')}
+        >
+          {ip || '—'}
         </span>
       )
     }

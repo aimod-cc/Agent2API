@@ -129,6 +129,7 @@ export function SourceDetailPane({
 }) {
   const pricing = usePricingDisplay()
   const isKey = kind === 'apiKeys'
+  const isIp = kind === 'clientIps'
   const identityKey = sourceIdentityKey(selected, kind)
   const originParam = origin && origin !== 'all' ? origin : ''
   const cacheKey = `${range}|${dates?.start || ''}|${dates?.end || ''}|${originParam}|${summary.startDate || ''}|${summary.endDate || ''}|${kind}|${identityKey}`
@@ -143,6 +144,10 @@ export function SourceDetailPane({
   })
 
   React.useEffect(() => {
+    if (isIp) {
+      setDetailState({ key: cacheKey, detail: null, error: '' })
+      return
+    }
     const cached = cacheRef.current.get(cacheKey)
     if (cached) {
       setDetailState({ key: cacheKey, detail: cached.detail, error: '' })
@@ -279,6 +284,7 @@ export function SourceDetailPane({
         </MetricCard>
       </MetricGrid>
 
+      {!isIp ? (
       <div className='report-source-breakdown'>
         {isKey ? (
           <>
@@ -326,6 +332,7 @@ export function SourceDetailPane({
           </>
         )}
       </div>
+      ) : null}
     </div>
   )
 }

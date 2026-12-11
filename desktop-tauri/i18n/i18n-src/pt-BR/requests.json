@@ -413,5 +413,10 @@
   "（请求仍在转发中）": "(a requisição ainda está sendo encaminhada)",
   "（账号：{account}）": "(conta: {account})",
   "，{n}毫秒后重试": ", retry em {n}ms",
-  "，{n}秒后重试": ", retry em {n}s"
+  "，{n}秒后重试": ", retry em {n}s",
+  "客户端 IP": "IP do cliente",
+  "发起请求的直连客户端 IP 地址": "Endereço IP direto do cliente que iniciou a requisição",
+  "未记录 IP": "IP não registrado",
+  "输入 IP，如 192.168.1.10": "Digite o IP, ex.: 192.168.1.10",
+  "按客户端 IP 筛选": "Filtrar por IP do cliente"
 }

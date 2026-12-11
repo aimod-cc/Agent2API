@@ -1,6 +1,24 @@
+use std::net::{IpAddr, SocketAddr};
+
 use serde::{Deserialize, Serialize};
 
 pub(super) const SOURCE_STATS_VERSION: i64 = 2;
+
+/// 推理入口由中间件提取的直连客户端 IP（经 IPv4-mapped IPv6 归一化）。
+/// 绝不默认信任 `X-Forwarded-For` / `X-Real-IP` 等可伪造请求头。
+#[derive(Clone, Debug, Default)]
+pub struct RequestClientIp(pub String);
+
+/// 归一化直连对端地址：将 IPv4-mapped IPv6（如 `::ffff:127.0.0.1`）转为标准 IPv4 字符串。
+pub fn normalize_client_ip(addr: SocketAddr) -> String {
+    match addr.ip() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => v6.to_string(),
+        },
+    }
+}
 
 /// 只保存已通过鉴权的身份，不包含密钥值；空来源表示历史未记录。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -37,6 +55,8 @@ impl ApiKeyIdentity {
 pub struct RequestSource {
     #[serde(default)]
     pub client: String,
+    #[serde(rename = "clientIp", default)]
+    pub client_ip: String,
     #[serde(flatten)]
     pub api_key: ApiKeyIdentity,
     #[serde(rename = "clientEvidence", default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +81,7 @@ impl RequestSource {
 
     pub(super) fn normalized(mut self) -> Self {
         self.client = self.client.trim().to_string();
+        self.client_ip = self.client_ip.trim().to_string();
         self.evidence = self.evidence.map(|evidence| evidence.normalized());
         self.api_key.id = self.api_key.id.trim().to_string();
         self.api_key.name = self.api_key.name.trim().to_string();

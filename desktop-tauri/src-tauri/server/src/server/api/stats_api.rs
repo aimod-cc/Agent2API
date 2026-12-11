@@ -320,6 +320,7 @@ fn filter_from_params(params: &Params) -> RequestQuery {
         // provider id 精确匹配；空串当没筛（见 RequestQuery::provider）
         provider: text_of(&params, "provider"),
         client: params.get("client").map(|value| value.trim().to_string()),
+        client_ip: text_of(&params, "clientIp").or_else(|| text_of(&params, "ip")),
         api_key: text_of(&params, "apiKey"),
         production_only: params.get("productionOnly").is_some_and(|value| value == "1"),
         completed_only: params.get("completedOnly").is_some_and(|value| value == "1"),

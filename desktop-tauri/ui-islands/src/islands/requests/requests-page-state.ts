@@ -93,6 +93,7 @@ export const COLUMNS: Column[] = [
   { key: 'time', label: t('时间'), desc: t('时刻与短日期'), sel: '.req-time', track: '68px', align: 'left', locked: true },
   { key: 'process', label: t('状态'), desc: t('状态码、转发阶段与重试 / 替换 / 脱敏标记'), sel: '.req-process', track: '118px', align: 'center', legacyAlign: 'right' },
   { key: 'source', label: t('来源'), desc: t('客户端软件、API Key 或本机直连'), sel: '.req-source', track: 'minmax(92px, 0.78fr)', align: 'left' },
+  { key: 'clientIp', label: t('客户端 IP'), desc: t('发起请求的直连客户端 IP 地址'), sel: '.req-client-ip', track: '126px', align: 'left', visible: false },
   { key: 'target', label: t('提供商 / 账号'), desc: t('命中提供商与账号'), sel: '.req-target', track: 'minmax(110px, 0.94fr)', align: 'left' },
   { key: 'model', label: t('模型'), desc: t('实际转发模型与原请求映射'), sel: '.req-model', track: 'minmax(132px, 1.2fr)', align: 'left' },
   { key: 'id', label: t('请求 ID'), desc: t('上下游 Request ID，上游优先'), sel: '.req-id', track: '120px', align: 'left', visible: false },
@@ -164,6 +165,7 @@ export type Filters = {
   provider: string
   model: string
   client: string
+  clientIp: string
   apiKey: string
 }
 
@@ -175,6 +177,7 @@ export const DEFAULT_FILTERS: Filters = {
   provider: '',
   model: '',
   client: ALL_CLIENTS,
+  clientIp: '',
   apiKey: '',
 }
 
@@ -214,6 +217,7 @@ export function persistFilters(filters: Filters): void {
     provider: filters.provider || '',
     model: filters.model || '',
     client: filters.client || ALL_CLIENTS,
+    clientIp: filters.clientIp || '',
     apiKey: filters.apiKey || '',
   })
 }
@@ -233,6 +237,7 @@ export function buildFilterParams(
   if (filters.origin) params.set('origin', filters.origin)
   if (filters.provider) params.set('provider', filters.provider)
   if (filters.model) params.set('model', filters.model)
+  if (filters.clientIp?.trim()) params.set('clientIp', filters.clientIp.trim())
   sourceParams(params, filters, dates)
   if (runningOnly) params.delete('completedOnly')
   return params

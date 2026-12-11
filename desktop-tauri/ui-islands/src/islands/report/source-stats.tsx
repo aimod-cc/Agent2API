@@ -5,16 +5,21 @@ import { t } from '../../i18n'
 import { ClientIcon } from '../requests/request-brand'
 import { SourceDetailPane } from './source-inspector-detail'
 
-export type SourceKind = 'clients' | 'apiKeys'
-export type RequestDrilldown = { client?: string; apiKey?: string; startDate?: string; endDate?: string; model?: string }
+export type SourceKind = 'clients' | 'clientIps' | 'apiKeys'
+export type RequestDrilldown = { client?: string; clientIp?: string; apiKey?: string; startDate?: string; endDate?: string; model?: string }
 
 const TIP_CLIENTS = t('按每条请求的软件标识和识别规则统计，不依赖 API Key，也不代表设备或用户数。待确认的软件统一计入“其它”；规则修改不重新归类历史请求。')
+const TIP_CLIENT_IPS = t('按发起请求的直连客户端 IP 统计生产请求（仅取真实网络连接对端 IP，不信任可伪造的转发头）。未记录 IP 的历史请求统一归入“未记录 IP”。')
 const TIP_KEYS = t('按访问网关的 API Key 统计生产请求，不包含助手对话和模型测试。停用、删除 Key 不会删除历史用量；密钥值不会进入报表。历史没有记录身份的请求单列，不能追溯到某把 Key。')
 
 export function sourceName(row: StatsGroup, kind: SourceKind): string {
   if (kind === 'clients') {
     if (!row.id) return t('未记录客户端')
     return row.id === 'other' ? t('其它') : String(row.label || row.id)
+  }
+  if (kind === 'clientIps') {
+    if (!row.id) return t('未记录 IP')
+    return String(row.label || row.id)
   }
   if (row.source === 'none') return t('免鉴权调用')
   if (row.source === 'env') return t('环境变量 Key')
@@ -32,6 +37,7 @@ export function openRequestLogs(query: RequestDrilldown): void {
 
 export function sourceIdentityKey(row: StatsGroup, kind: SourceKind): string {
   if (kind === 'apiKeys') return row.filterValue || row.id || 'unknown'
+  if (kind === 'clientIps') return row.filterValue || row.id || '__unknown__'
   return row.id || '__unknown__'
 }
 
@@ -53,6 +59,17 @@ export function SourceAvatar({ row, kind, size = 18 }: { row: StatsGroup; kind: 
     return (
       <span className='report-source-avatar' style={{ width: size, height: size }}>
         <ClientIcon client={row.id || ''} label={row.label || row.id || ''} size={Math.max(14, size - 4)} />
+      </span>
+    )
+  }
+  if (kind === 'clientIps') {
+    return (
+      <span className='report-source-avatar' style={{ width: size, height: size }} aria-hidden='true'>
+        <svg width={Math.round(size * 0.6)} height={Math.round(size * 0.6)} viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' strokeLinejoin='round'>
+          <circle cx='12' cy='12' r='9' />
+          <path d='M3.6 9h16.8M3.6 15h16.8' />
+          <path d='M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18' />
+        </svg>
       </span>
     )
   }
@@ -89,32 +106,41 @@ export function SourceStatsPanel({
   origin?: string
 }) {
   const clientRows = Array.isArray(summary.clients) ? summary.clients : null
+  const clientIpRows = Array.isArray(summary.clientIps) ? summary.clientIps : null
   const keyRows = Array.isArray(summary.apiKeys) ? summary.apiKeys : null
 
-  const [kind, setKind] = React.useState<SourceKind>(() => (clientRows ? 'clients' : 'apiKeys'))
+  const [kind, setKind] = React.useState<SourceKind>(() => (clientRows ? 'clients' : clientIpRows ? 'clientIps' : 'apiKeys'))
   const [sort, setSort] = React.useState<'tokens' | 'requests'>('tokens')
   const [selectedClientKey, setSelectedClientKey] = React.useState<string | null>(null)
+  const [selectedClientIpKey, setSelectedClientIpKey] = React.useState<string | null>(null)
   const [selectedApiKey, setSelectedApiKey] = React.useState<string | null>(null)
 
   const activeKind: SourceKind = kind === 'clients' && clientRows
     ? 'clients'
-    : kind === 'apiKeys' && keyRows
-      ? 'apiKeys'
-      : clientRows ? 'clients' : 'apiKeys'
+    : kind === 'clientIps' && clientIpRows
+      ? 'clientIps'
+      : kind === 'apiKeys' && keyRows
+        ? 'apiKeys'
+        : clientRows ? 'clients' : clientIpRows ? 'clientIps' : 'apiKeys'
 
   const tabOptions = React.useMemo<readonly SegmentedControlOption<SourceKind>[]>(() => {
     const list: SegmentedControlOption<SourceKind>[] = []
     if (clientRows) list.push({ value: 'clients', label: t('客户端'), count: clientRows.length })
+    if (clientIpRows) list.push({ value: 'clientIps', label: t('客户端 IP'), count: clientIpRows.length })
     if (keyRows) list.push({ value: 'apiKeys', label: t('API Key'), count: keyRows.length })
     return list
-  }, [clientRows?.length, keyRows?.length])
+  }, [clientRows?.length, clientIpRows?.length, keyRows?.length])
 
   const sortOptions = React.useMemo<readonly SegmentedControlOption<'tokens' | 'requests'>[]>(() => [
     { value: 'tokens', label: t('按 Token') },
     { value: 'requests', label: t('按请求数') },
   ], [])
 
-  const rawList = activeKind === 'clients' ? (clientRows || []) : (keyRows || [])
+  const rawList = activeKind === 'clients'
+    ? (clientRows || [])
+    : activeKind === 'clientIps'
+      ? (clientIpRows || [])
+      : (keyRows || [])
   const sorted = React.useMemo(() => sortRows(rawList, sort), [rawList, sort])
 
   const totalMetric = React.useMemo(
@@ -126,7 +152,11 @@ export function SourceStatsPanel({
     [sorted]
   )
 
-  const currentSelectionKey = activeKind === 'clients' ? selectedClientKey : selectedApiKey
+  const currentSelectionKey = activeKind === 'clients'
+    ? selectedClientKey
+    : activeKind === 'clientIps'
+      ? selectedClientIpKey
+      : selectedApiKey
   const selected = React.useMemo(() => {
     if (!sorted.length) return null
     if (currentSelectionKey) {
@@ -140,10 +170,15 @@ export function SourceStatsPanel({
   }, [sorted, currentSelectionKey, activeKind])
 
   const isKey = activeKind === 'apiKeys'
+  const isIp = activeKind === 'clientIps'
   const queryOf = (row: StatsGroup, extra: Partial<RequestDrilldown> = {}): RequestDrilldown => ({
     startDate: summary.startDate,
     endDate: summary.endDate,
-    ...(isKey ? { apiKey: row.filterValue || 'unknown' } : { client: row.id || '' }),
+    ...(isKey
+      ? { apiKey: row.filterValue || 'unknown' }
+      : isIp
+        ? { clientIp: row.filterValue || (row.id || '__unknown__') }
+        : { client: row.id || '' }),
     ...extra,
   })
 
@@ -162,7 +197,7 @@ export function SourceStatsPanel({
           ) : (
             <span className='report-card-meta'>{t('{n} 项', { n: formatInt(sorted.length) })}</span>
           )}
-          <span className='tip-q' data-tip={isKey ? TIP_KEYS : TIP_CLIENTS} />
+          <span className='tip-q' data-tip={isKey ? TIP_KEYS : isIp ? TIP_CLIENT_IPS : TIP_CLIENTS} />
           <div className='report-header-actions'>
             <SegmentedControl<'tokens' | 'requests'>
               options={sortOptions}
@@ -192,6 +227,7 @@ export function SourceStatsPanel({
                     className='report-source-split-item'
                     onClick={() => {
                       if (activeKind === 'clients') setSelectedClientKey(key)
+                      else if (activeKind === 'clientIps') setSelectedClientIpKey(key)
                       else setSelectedApiKey(key)
                     }}
                   >

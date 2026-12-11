@@ -1308,6 +1308,8 @@ pub struct RequestQuery {
     pub provider: Option<String>,
     /// Some("") 精确匹配未记录客户端，None 不过滤。
     pub client: Option<String>,
+    /// 精确匹配客户端 IP（`client_ip` 列）；None 不过滤。
+    pub client_ip: Option<String>,
     /// key:<id> / env / none / unknown，与报表的 filterValue 同口径。
     pub api_key: Option<String>,
     pub production_only: bool,
@@ -1385,6 +1387,7 @@ pub(super) struct RequestListRow {
     pub decode_status: String,
     pub downstream_request_id: String,
     pub upstream_request_id: String,
+    pub client_ip: String,
 }
 
 #[cfg(test)]

@@ -260,6 +260,7 @@ pub(super) async fn handle_message(
                 scope,
                 identity,
                 key_source,
+                None,
                 body,
                 cancel_handle.clone(),
             ),

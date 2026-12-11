@@ -246,6 +246,71 @@ pub(super) fn select_client_models(
     Ok(out)
 }
 
+pub(super) fn select_client_ips(
+    conn: &Connection,
+    start_ms: i64,
+    end_ms: i64,
+    origin_filter: Option<&str>,
+) -> rusqlite::Result<Vec<Value>> {
+    let mut binds: Vec<SqlValue> = vec![
+        SqlValue::Integer(start_ms),
+        SqlValue::Integer(end_ms),
+    ];
+    let origin_clause = if let Some(origin) = origin_filter {
+        binds.push(SqlValue::Text(origin.to_string()));
+        " AND origin = ?3"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT COALESCE(client_ip, '') AS ip, \
+         COUNT(*) AS reqs, \
+         COALESCE(SUM(CASE WHEN status >= 200 AND status < 300 AND error IS NULL THEN 1 ELSE 0 END), 0) AS ok_reqs, \
+         COALESCE(SUM(total_tokens), 0) AS toks, \
+         COALESCE(SUM(prompt_tokens), 0) AS p_toks, \
+         COALESCE(SUM(completion_tokens), 0) AS c_toks, \
+         COALESCE(SUM(cache_read_tokens), 0) AS cr_toks, \
+         MAX(ts) AS last_ts, \
+         COALESCE(SUM(CASE WHEN cost_usd >= 0 THEN cost_usd ELSE 0.0 END), 0.0) AS cost_usd, \
+         COALESCE(SUM(CASE WHEN total_tokens > 0 AND cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unpriced \
+         FROM requests \
+         WHERE ts >= ?1 AND ts < ?2 AND status <> 0 AND is_test = 0 AND stats_cleared = 0{origin_clause} \
+         GROUP BY ip ORDER BY toks DESC, reqs DESC, ip ASC LIMIT 200"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query(params_from_iter(binds.iter()))?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        let ip: String = row.get(0)?;
+        let requests: i64 = row.get(1)?;
+        let successful: i64 = row.get(2)?;
+        let usage = UsageAccum {
+            requests,
+            successful,
+            tokens: row.get(3)?,
+            prompt_tokens: row.get(4)?,
+            completion_tokens: row.get(5)?,
+            cache_read_tokens: row.get(6)?,
+            token_details_requests: requests,
+            last_used_at: row.get(7)?,
+            cost_usd: row.get(8)?,
+            unpriced_requests: row.get(9)?,
+        };
+        let mut item = usage_json(&usage);
+        if let Some(object) = item.as_object_mut() {
+            let label = if ip.is_empty() { "未记录 IP" } else { ip.as_str() };
+            object.insert("id".to_string(), json!(ip));
+            object.insert("label".to_string(), json!(label));
+            object.insert(
+                "filterValue".to_string(),
+                json!(if ip.is_empty() { "__unknown__" } else { ip.as_str() }),
+            );
+        }
+        out.push(item);
+    }
+    Ok(out)
+}
+
 fn build_client_api_keys(keys: &[ApiKeyAccum], client_id: &str) -> Vec<Value> {
     struct KeySlice<'a> {
         identity: &'a ApiKeyIdentity,

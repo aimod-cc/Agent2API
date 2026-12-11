@@ -305,6 +305,16 @@ impl StoredAccount {
             .insert("enabled".to_string(), Value::Bool(enabled));
     }
 
+    /// 是否参与自动/批量签到：缺省视为启用（与转发开关 `enabled` 解耦）
+    pub fn checkin_enabled(&self) -> bool {
+        !matches!(self.fields.get("checkinEnabled"), Some(Value::Bool(false)))
+    }
+
+    pub fn set_checkin_enabled(&mut self, enabled: bool) {
+        self.fields
+            .insert("checkinEnabled".to_string(), Value::Bool(enabled));
+    }
+
     pub fn added_at(&self) -> i64 {
         integer_of(self.fields.get("addedAt"))
     }

@@ -827,6 +827,7 @@ pub(super) fn list_entry_json(
     object.insert("decodeTokens".into(), json!(row.decode_tokens));
     object.insert("decodeMs".into(), json!(row.decode_ms));
     object.insert("decodeStatus".into(), json!(row.decode_status));
+    object.insert("clientIp".into(), json!(row.client_ip));
     Value::Object(object)
 }
 

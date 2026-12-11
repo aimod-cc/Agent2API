@@ -16,6 +16,52 @@ pub struct WireTarget {
     pub reasoning: Option<String>,
 }
 
+/// 当「供应商前缀模型名」开关开启时，按第一道 `/` 拆解 `<供应商名或ID>/<模型名>`。
+///
+/// - 开关关闭时直接返回 `None`（零开销、不改变既有行为）；
+/// - 仅按第一道 `/` 拆分，保留模型名自身可能携带的 `/`（如 `小浣熊/deepseek-ai/DeepSeek-V3`）；
+/// - 同时兼容提供商的英文标识（`provider_id`）与中文显示名（`providers::label_of`）；
+/// - 第一段无法匹配任何已知提供商时返回 `None`，按普通模型名走原有路由，绝不误伤。
+pub fn split_provider_prefixed_model(model: &str) -> Option<(String, String)> {
+    if !crate::server::config::routing_settings().provider_prefixed_models {
+        return None;
+    }
+    let custom_list = custom_providers::shared_list();
+    split_provider_prefixed_model_with(model, &custom_list)
+}
+
+fn split_provider_prefixed_model_with(model: &str, custom_list: &[Value]) -> Option<(String, String)> {
+    if !crate::server::config::routing_settings().provider_prefixed_models {
+        return None;
+    }
+    let (prefix, rest) = model.trim().split_once('/')?;
+    let prefix = prefix.trim();
+    let rest = rest.trim();
+    if prefix.is_empty() || rest.is_empty() {
+        return None;
+    }
+    let mut all_ids = all_provider_ids();
+    for provider in custom_list {
+        if let Some(id) = provider.get("id").and_then(Value::as_str) {
+            if !id.is_empty() && !all_ids.iter().any(|existing| existing.eq_ignore_ascii_case(id)) {
+                all_ids.push(id.to_string());
+            }
+        }
+    }
+    // 先匹配英文 provider_id，再匹配中文显示名
+    if let Some(matched) = all_ids.iter().find(|id| id.eq_ignore_ascii_case(prefix)) {
+        return Some((matched.clone(), rest.to_string()));
+    }
+    for id in &all_ids {
+        let label = super::super::label_of(id);
+        let label = label.trim();
+        if !label.is_empty() && label.eq_ignore_ascii_case(prefix) {
+            return Some((id.clone(), rest.to_string()));
+        }
+    }
+    None
+}
+
 pub(crate) fn entry_id_in_manifest(manifest: &[Value], requested: &str) -> Option<String> {
     let requested = requested.trim();
     if requested.is_empty() {
@@ -93,6 +139,48 @@ pub(super) fn providers_for_model_with(
     if model.is_empty() {
         return Vec::new();
     }
+    if let Some((target_provider, inner_model)) = split_provider_prefixed_model_with(model, custom_list) {
+        if let Some((provider, items)) = manifests
+            .iter()
+            .find(|(provider, _)| provider.eq_ignore_ascii_case(&target_provider))
+        {
+            let declared = entry_id_in_manifest(items, &inner_model).is_some();
+            let mapped = rules.mappings.iter().any(|mapping| {
+                mapping.alias.eq_ignore_ascii_case(&inner_model)
+                    && mapping.provider.as_deref().map_or(true, |owner| owner.eq_ignore_ascii_case(provider))
+                    && entry_id_in_manifest(items, &mapping.target).is_some()
+            });
+            return if declared || mapped { vec![provider.clone()] } else { Vec::new() };
+        }
+        if let Some(provider) = custom_list.iter().find(|provider| {
+            provider
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(&target_provider))
+        }) {
+            let declared = provider
+                .get("models")
+                .and_then(Value::as_array)
+                .is_some_and(|models| models.iter().any(|entry| model_id(entry).eq_ignore_ascii_case(&inner_model)));
+            let mapped = provider
+                .get("mappings")
+                .and_then(Value::as_array)
+                .is_some_and(|mappings| {
+                    mappings.iter().any(|mapping| {
+                        mapping
+                            .get("alias")
+                            .and_then(Value::as_str)
+                            .is_some_and(|alias| alias.eq_ignore_ascii_case(&inner_model))
+                    })
+                });
+            if declared || mapped {
+                if let Some(id) = provider.get("id").and_then(Value::as_str) {
+                    return vec![id.to_string()];
+                }
+            }
+        }
+        return Vec::new();
+    }
     let exact = manifests.iter().any(|(_, items)| {
         items.iter().any(|item| model_id(item).eq_ignore_ascii_case(model))
     });
@@ -131,6 +219,27 @@ pub(super) fn providers_for_model_with(
 
 /// 只返回有开启绑定的提供商，不把关闭的 ID 回落给默认提供商。
 pub fn forwarding_providers(model: &str) -> Vec<String> {
+    if let Some((target_provider, inner_model)) = split_provider_prefixed_model(model) {
+        if custom_providers::is_custom_provider_id(&target_provider) {
+            return custom_providers::carriers_of_model(&inner_model)
+                .into_iter()
+                .filter(|id| id.eq_ignore_ascii_case(&target_provider))
+                .collect();
+        }
+        let rules = model_rules::shared();
+        return if builtin_target(
+            &rules,
+            &target_provider,
+            &manifest_for_provider(&target_provider),
+            &inner_model,
+        )
+        .is_some()
+        {
+            vec![target_provider]
+        } else {
+            Vec::new()
+        };
+    }
     let rules = model_rules::shared();
     let mut result: Vec<_> = all_provider_ids().into_iter().filter(|provider| {
         builtin_target(&rules, provider, &manifest_for_provider(provider), model).is_some()
@@ -161,7 +270,10 @@ pub fn model_blocked_everywhere(model: &str) -> bool {
 }
 
 pub fn wire_target_for_provider(model: &str, provider_id: &str, _account: Option<&Value>) -> WireTarget {
-    let requested = model.trim();
+    let stripped = split_provider_prefixed_model(model)
+        .filter(|(target_provider, _)| target_provider.eq_ignore_ascii_case(provider_id))
+        .map(|(_, inner)| inner);
+    let requested = stripped.as_deref().unwrap_or(model).trim();
     // 自定义提供商在自己的转发模块解析一次，避免把别名提前改写后丢失其等级绑定。
     let resolved = if custom_providers::is_custom_provider_id(provider_id) {
         None

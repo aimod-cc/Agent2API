@@ -474,7 +474,11 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
               <CardAction>
                 {section === 'daily' ? (
                   <>
-                    <Button size="sm" disabled={runningAll} onClick={() => void runAllCheckin()}>
+                    <Button
+                      size="sm"
+                      disabled={runningAll}
+                      onClick={() => void runAllCheckin(undefined, providerId || undefined)}
+                    >
                       {runningAll ? t('签到中…') : t('全部签到')}
                     </Button>
                     <SegmentedControl

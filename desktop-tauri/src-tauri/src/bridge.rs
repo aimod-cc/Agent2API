@@ -473,6 +473,9 @@ const BRIDGE_JS: &str = r#"
     clearRateLimits: (id, model, includeProvider) =>
       call('POST', '/api/accounts/' + encodeURIComponent(id) + '/rate-limits/clear',
         model ? { model } : { includeProvider: includeProvider === true }),
+    // 按需查看单账号明文凭证（高敏操作，需二次确认/密码校验）
+    revealAccountCredentials: (id, payload) =>
+      call('POST', '/api/accounts/' + encodeURIComponent(id) + '/reveal-credentials', payload || {}),
     // ── 账号路由（策略 / 粘性 / 退避 / 垫底 / 熔断 + 队列可见化）──
     getRoutingErrors: () => call('GET', '/api/routing/errors'),
     saveRoutingErrors: payload => call('PUT', '/api/routing/errors', payload),
@@ -642,7 +645,11 @@ const BRIDGE_JS: &str = r#"
     // 逐账号活跃连接数 `{counts: {id: n}}`（只含非零项，缺失即 0）。
     // 账号页「连接数」列 2 秒轮询它 —— 后端是进程内计数，这条请求很轻。
     getAccountConnections: () => call('GET', '/api/accounts/connections'),
-    checkinAllAccounts: id => call('POST', '/api/accounts/checkin', id ? { id } : {}),
+    checkinAllAccounts: arg => call(
+      'POST',
+      '/api/accounts/checkin',
+      typeof arg === 'string' ? { id: arg } : (arg && typeof arg === 'object' ? arg : {}),
+    ),
     getCampaignRewards: id =>
       call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/campaigns'),
     claimCampaignReward: (id, campaignId) =>

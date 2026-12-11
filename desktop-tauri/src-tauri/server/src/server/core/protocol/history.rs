@@ -31,7 +31,10 @@
 //! ── 硬约束 ──────────────────────────────────────────────────
 //! 同 `mod.rs`：零 unwrap/expect/panic；纯函数，不做 IO。
 
-use serde_json::{Map, Value};
+use std::io::Cursor;
+
+use base64::Engine;
+use serde_json::{json, Map, Value};
 
 /// 工具调用空名补的占位名。
 ///
@@ -52,12 +55,17 @@ pub struct HistoryReport {
     pub repacked: bool,
     /// 剔除的孤儿 tool_call / tool 结果条目数
     pub orphans_removed: usize,
+    /// 替换为文本占位的损坏内联图片数
+    pub corrupted_images: usize,
 }
 
 impl HistoryReport {
     /// 是否有值得写进详细日志的修复
     pub fn notable(&self) -> bool {
-        self.renamed_tools > 0 || self.repacked || self.orphans_removed > 0
+        self.renamed_tools > 0
+            || self.repacked
+            || self.orphans_removed > 0
+            || self.corrupted_images > 0
     }
 
     /// 一行可读的中文描述（供 `logging::verbose`）
@@ -71,6 +79,9 @@ impl HistoryReport {
         }
         if self.orphans_removed > 0 {
             parts.push(format!("剔除无法配对的 tool 条目 {} 个", self.orphans_removed));
+        }
+        if self.corrupted_images > 0 {
+            parts.push(format!("损坏图片替换为占位文本 {} 张", self.corrupted_images));
         }
         parts.join("；")
     }
@@ -92,6 +103,7 @@ pub fn sanitize_history(body: &mut Value) -> HistoryReport {
     rename_empty_tool_names(messages, &mut report);
     repack_tool_results(messages, &mut report);
     cleanup_orphan_tools(messages, &mut report);
+    replace_corrupted_images(messages, &mut report);
     report
 }
 
@@ -377,6 +389,93 @@ fn non_empty_str(value: Option<&Value>) -> Option<String> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_string)
+}
+
+/// 坏图替换后的文本占位：原地替换而不是删除，避免 `content` 数组变空引发新的 400。
+const CORRUPTED_IMAGE_PLACEHOLDER: &str = "[图片数据损坏，无法解析]";
+
+/// 解码上限：与 `image_compress.rs` 保持同一口径；超限的大图原样放行，不当作坏图误杀。
+const MAX_CHECK_IMAGE_EDGE: u32 = 8192;
+const MAX_CHECK_IMAGE_ALLOC: u64 = 128 * 1024 * 1024;
+
+/// 第四步：检查消息中的内联 `data:image/...;base64,...` 图片，无法解码的坏图原地替换为文本占位。
+///
+/// 解决客户端将损坏图片持久化进会话历史后、后续每轮都被严格校验的上游拒收 400（整条会话死亡）的问题。
+/// 外链图片、SVG/GIF、以及超过解码内存上限的正常大图均原样放行。
+fn replace_corrupted_images(messages: &mut [Value], report: &mut HistoryReport) {
+    for message in messages.iter_mut() {
+        let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for part in parts.iter_mut() {
+            let Some(url) = inline_image_url(part) else {
+                continue;
+            };
+            if is_corrupted_data_image(url) {
+                *part = json!({
+                    "type": "text",
+                    "text": CORRUPTED_IMAGE_PLACEHOLDER,
+                });
+                report.corrupted_images += 1;
+            }
+        }
+    }
+}
+
+/// 提取 `image_url` / `input_image` 块里的 URL 字符串（仅匹配 `data:image/` 开头）。
+fn inline_image_url(part: &Value) -> Option<&str> {
+    let kind = part.get("type").and_then(Value::as_str)?;
+    let url = match kind {
+        "image_url" => part
+            .get("image_url")
+            .and_then(|v| v.get("url").and_then(Value::as_str).or_else(|| v.as_str()))?,
+        "input_image" => part.get("image_url").and_then(Value::as_str)?,
+        _ => return None,
+    };
+    if url.starts_with("data:image/") {
+        Some(url)
+    } else {
+        None
+    }
+}
+
+/// 判断一张内联 `data:image/...;base64,...` 图片是否损坏。
+fn is_corrupted_data_image(data_url: &str) -> bool {
+    let Some((header, payload)) = data_url.split_once(',') else {
+        return true;
+    };
+    let header_lower = header.to_ascii_lowercase();
+    if !header_lower.contains(";base64") {
+        return false;
+    }
+    // SVG / GIF 不走栅格严格解码，原样放行
+    if header_lower.contains("image/svg") || header_lower.contains("image/gif") {
+        return false;
+    }
+    let compact: String = payload.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&compact) else {
+        return true;
+    };
+    if bytes.is_empty() {
+        return true;
+    }
+    let Ok(mut reader) = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format() else {
+        return true;
+    };
+    if reader.format().is_none() {
+        return true;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_CHECK_IMAGE_EDGE);
+    limits.max_image_height = Some(MAX_CHECK_IMAGE_EDGE);
+    limits.max_alloc = Some(MAX_CHECK_IMAGE_ALLOC);
+    reader.limits(limits);
+    match reader.decode() {
+        Ok(_) => false,
+        // 超出解码尺寸/内存上限属于大图而非坏图，原样放行
+        Err(image::ImageError::Limits(_)) => false,
+        Err(_) => true,
+    }
 }
 
 /// 取 assistant 消息里 `tool_calls[].id` 的集合（非 assistant / 无调用则空 vec）

@@ -84,7 +84,7 @@ pub(super) const REQUEST_COLUMNS: &str = "id, ts, model, account_id, account_nam
      api_key_id, api_key_name, api_key_source, credit, client_evidence, \
      cache_creation_tokens, cache_creation_1h_tokens, cost_usd, privacy_hits, origin, \
      client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms, decode_status, \
-     downstream_request_id, upstream_request_id";
+     downstream_request_id, upstream_request_id, client_ip";
 
 /// 列表页轻量查询列：跳过四个大 JSON 文本列，仅在 SQL 里判定极轻量布尔/字符串提示，
 /// 彻底省掉整页行上的 JSON 解析与超大对象序列化开销。
@@ -119,7 +119,7 @@ pub(super) const REQUEST_LIST_SELECT: &str = "row_id, id, ts, model, account_id,
           THEN COALESCE(json_array_length(sensitive_hits), 0) ELSE 0 END AS sensitive_hit_count, \
      CASE WHEN privacy_hits <> '' AND privacy_hits <> '[]' AND json_valid(privacy_hits) \
           THEN COALESCE(json_array_length(privacy_hits), 0) ELSE 0 END AS privacy_hit_count, decode_status, \
-     downstream_request_id, upstream_request_id";
+     downstream_request_id, upstream_request_id, client_ip";
 
 // `request_daily`（按天聚合）那一支的列常量、编解码与读-改-写语句在
 // `daily.rs` —— 两张表的语句分文件后各自独立演化。
@@ -190,6 +190,7 @@ pub(super) fn decode_request(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
             },
             evidence: serde_json::from_str::<crate::server::core::client::ClientEvidence>(&row.get::<_, String>(30)?).ok()
                 .filter(|evidence| !evidence.method.is_empty()),
+            client_ip: row.get::<_, Option<String>>(45)?.unwrap_or_default(),
             behavior_client: String::new(),
         },
         // 末列是 schema v23 加的（积分消耗）；旧行 / 没上报的行是 NULL ——
@@ -267,6 +268,7 @@ pub(super) fn decode_request_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<R
         decode_status: row.get::<_, Option<String>>(50)?.unwrap_or_default(),
         downstream_request_id: row.get::<_, Option<String>>(51)?.unwrap_or_default(),
         upstream_request_id: row.get::<_, Option<String>>(52)?.unwrap_or_default(),
+        client_ip: row.get::<_, Option<String>>(53)?.unwrap_or_default(),
     })
 }
 
@@ -405,6 +407,14 @@ impl FilterPlan {
         if let Some(want) = filter.client.as_deref() {
             has_non_ts_filter = true;
             push_rest("client = ?".to_string(), vec![SqlValue::Text(want.to_string())]);
+        }
+        if let Some(want) = filter.client_ip.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
+            has_non_ts_filter = true;
+            if want == "__unknown__" {
+                push_rest("client_ip = ''".to_string(), Vec::new());
+            } else {
+                push_rest("client_ip = ?".to_string(), vec![SqlValue::Text(want.to_string())]);
+            }
         }
         if let Some(identity) = filter.api_key.as_deref().and_then(super::ApiKeyIdentity::from_filter) {
             has_non_ts_filter = true;
@@ -838,7 +848,7 @@ pub(super) const REQUEST_REPRICE_COLUMNS: &str = "id, ts, model, account_id, acc
      client, api_key_id, api_key_name, api_key_source, credit, client_evidence, \
      cache_creation_tokens, cache_creation_1h_tokens, cost_usd, '[]' AS privacy_hits, origin, \
      client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms, decode_status, \
-     downstream_request_id, upstream_request_id";
+     downstream_request_id, upstream_request_id, client_ip";
 
 pub(super) fn select_between_with_row_id(
     conn: &Connection,
@@ -855,7 +865,7 @@ pub(super) fn select_between_with_row_id(
     let mut rows = stmt.query(params![from_ms, to_ms])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
-        let row_id: i64 = row.get(45)?;
+        let row_id: i64 = row.get(46)?;
         out.push((row_id, decode_request(row)?));
     }
     Ok(out)
@@ -923,11 +933,11 @@ pub(super) fn insert_started_request(
     conn.execute(
         "INSERT INTO requests (id, ts, model, client_model, client_reasoning, status, \
          phase, phase_started_at, is_test, client, api_key_id, api_key_name, api_key_source, \
-         client_evidence, client_protocol, downstream_request_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'connecting', ?2, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+         client_evidence, client_protocol, downstream_request_id, client_ip) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, 'connecting', ?2, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![id, ts, model, client_model, client_reasoning, is_test as i64,
             source.client, source.api_key.id, source.api_key.name, source.api_key.source,
-            source.evidence_json(), client_protocol, downstream_request_id],
+            source.evidence_json(), client_protocol, downstream_request_id, source.client_ip],
     )?;
     Ok(true)
 }
@@ -1075,7 +1085,7 @@ pub(super) fn update_running_request(
          cache_creation_tokens = ?30, cache_creation_1h_tokens = ?31, cost_usd = ?32, privacy_hits = ?33, \
          origin = ?34, client_protocol = ?35, upstream_protocol = ?36, \
          is_stream = ?37, reasoning_tokens = ?38, decode_tokens = ?39, decode_ms = ?40, decode_status = ?41, \
-         downstream_request_id = ?42, upstream_request_id = ?43 \
+         downstream_request_id = ?42, upstream_request_id = ?43, client_ip = ?44 \
          WHERE id = ?1 AND status = 0",
         params![
             entry.id,
@@ -1125,6 +1135,7 @@ pub(super) fn update_running_request(
             entry.decode_status,
             entry.downstream_request_id,
             entry.upstream_request_id,
+            entry.source.client_ip,
         ],
     )
 }
@@ -1154,10 +1165,10 @@ pub(super) fn insert_request(conn: &Connection, entry: &RequestEntry) -> rusqlit
          api_key_id, api_key_name, api_key_source, credit, client_evidence, \
          cache_creation_tokens, cache_creation_1h_tokens, cost_usd, privacy_hits, origin, \
          client_protocol, upstream_protocol, is_stream, reasoning_tokens, decode_tokens, decode_ms, decode_status, \
-         downstream_request_id, upstream_request_id) \
+         downstream_request_id, upstream_request_id, client_ip) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
          ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, \
-         ?37, ?38, ?39, ?40, ?41, ?42, ?43)",
+         ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44)",
         params![
             entry.id,
             entry.ts,
@@ -1202,6 +1213,7 @@ pub(super) fn insert_request(conn: &Connection, entry: &RequestEntry) -> rusqlit
             entry.decode_status,
             entry.downstream_request_id,
             entry.upstream_request_id,
+            entry.source.client_ip,
         ],
     )?;
     Ok(())

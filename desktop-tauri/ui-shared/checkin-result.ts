@@ -1,10 +1,11 @@
 import type { ActivityRunStatus, ActivityStepFailure, CheckinAccount, CheckinResultRow, DailyCheckinState } from './checkin'
 
-export type AccountCheckinStatus = 'done' | 'pending' | 'confirming' | 'inactive' | 'ineligible' | 'captcha' | 'failed'
+export type AccountCheckinStatus = 'done' | 'disabled' | 'pending' | 'confirming' | 'inactive' | 'ineligible' | 'captcha' | 'failed'
 
 /** 新插件的当日状态优先；旧插件仍按 checkedInToday 展示。 */
 export function accountCheckinStatus(account: CheckinAccount): AccountCheckinStatus {
   if (account.checkedInToday) return 'done'
+  if (account.checkinEnabled === false) return 'disabled'
   switch (account.dailyCheckin?.status) {
     case 'confirming': return 'confirming'
     case 'inactive': return 'inactive'
@@ -18,6 +19,7 @@ export function accountCheckinStatus(account: CheckinAccount): AccountCheckinSta
 export function checkinStatusLabel(status: AccountCheckinStatus): string {
   switch (status) {
     case 'done': return '已签'
+    case 'disabled': return '已关闭签到'
     case 'confirming': return '待确认'
     case 'inactive': return '暂无活动'
     case 'ineligible': return '不适用'
@@ -32,6 +34,7 @@ export function checkinStatusTone(status: AccountCheckinStatus): 'ok' | 'warn' |
     case 'done': return 'ok'
     case 'confirming':
     case 'captcha': return 'warn'
+    case 'disabled':
     case 'inactive':
     case 'ineligible': return 'mute'
     case 'failed': return 'bad'

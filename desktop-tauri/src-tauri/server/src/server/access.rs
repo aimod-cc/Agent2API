@@ -400,6 +400,11 @@ pub fn verify_login(username: &str, password: &str) -> bool {
     store_admin().is_some_and(|expected| verify_credentials(username, password, &expected))
 }
 
+/// 仅校验当前管理员密码（用于查看账号明文凭证等高敏操作的二次确认）。
+pub fn verify_admin_password(password: &str) -> bool {
+    store_admin().is_some_and(|expected| verify_credentials(&expected.0, password, &expected))
+}
+
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;

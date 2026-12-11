@@ -270,5 +270,8 @@
   "饼图显示": "Exibição dos gráficos",
   "{n} 项#one": "{n} item",
   "{n} 次请求#one": "{n} requisição",
-  "区间共 {n} 天#one": "{n} dia no período"
+  "区间共 {n} 天#one": "{n} dia no período",
+  "客户端 IP": "IP do cliente",
+  "未记录 IP": "IP não registrado",
+  "按发起请求的直连客户端 IP 统计生产请求（仅取真实网络连接对端 IP，不信任可伪造的转发头）。未记录 IP 的历史请求统一归入“未记录 IP”。": "Agrega requisições de produção pelo IP direto do cliente (usa apenas o IP real da conexão, ignorando cabeçalhos de encaminhamento). Requisições antigas sem IP ficam em \"IP não registrado\"."
 }

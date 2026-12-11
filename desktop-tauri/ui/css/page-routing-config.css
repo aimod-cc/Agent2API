@@ -272,7 +272,8 @@
 .routing-model-choices-title > span { flex: none; color: var(--text-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .routing-model-search-box { width: 216px; flex: none; }
 
-.routing-picker-batchbar { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; height: 38px; padding: 0 14px; border-bottom: 1px solid var(--hairline); background: color-mix(in srgb, var(--surface-2) 40%, transparent); }
+.routing-picker-batchbar { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; min-height: 38px; padding: 4px 14px; border-bottom: 1px solid var(--hairline); background: color-mix(in srgb, var(--surface-2) 40%, transparent); }
+.routing-picker-filters { display: inline-flex; flex: none; align-items: center; gap: 4px; }
 .routing-picker-selectall { display: inline-flex; min-width: 0; align-items: center; gap: 10px; cursor: pointer; user-select: none; font-size: 12px; color: var(--text-2); }
 .routing-picker-selectall.is-disabled { cursor: not-allowed; opacity: .5; }
 .routing-picker-selectall-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }

@@ -270,5 +270,8 @@
   "饼图显示": "Donut display",
   "{n} 项#one": "{n} item",
   "{n} 次请求#one": "{n} request",
-  "区间共 {n} 天#one": "{n} day in range"
+  "区间共 {n} 天#one": "{n} day in range",
+  "客户端 IP": "Client IP",
+  "未记录 IP": "Unrecorded IP",
+  "按发起请求的直连客户端 IP 统计生产请求（仅取真实网络连接对端 IP，不信任可伪造的转发头）。未记录 IP 的历史请求统一归入“未记录 IP”。": "Aggregates production requests by direct peer client IP (uses actual socket peer IP only; untrusted forwarding headers are ignored). Historical requests without an IP are grouped under \"Unrecorded IP\"."
 }

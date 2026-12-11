@@ -27,6 +27,7 @@ pub(crate) async fn create_decisions(
     scope: Option<Extension<KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
     body: Bytes,
 ) -> Response {
     handle(
@@ -36,6 +37,7 @@ pub(crate) async fn create_decisions(
         scope,
         key_identity,
         key_source,
+        client_ip,
         body,
     )
     .await
@@ -48,6 +50,7 @@ pub(crate) async fn create_systemone(
     scope: Option<Extension<KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
     body: Bytes,
 ) -> Response {
     handle(
@@ -57,6 +60,7 @@ pub(crate) async fn create_systemone(
         scope,
         key_identity,
         key_source,
+        client_ip,
         body,
     )
     .await
@@ -69,10 +73,11 @@ async fn handle(
     scope: Option<Extension<KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
     body: Bytes,
 ) -> Response {
     let started_at = logging::now_ms();
-    let source = pipeline::request_source(&headers, key_identity);
+    let source = pipeline::request_source(&headers, key_identity, client_ip);
     let proto_name = protocol.as_str();
     if crate::server::config::current().privacy_settings().settings.enabled {
         let error = GatewayError::bad_request(

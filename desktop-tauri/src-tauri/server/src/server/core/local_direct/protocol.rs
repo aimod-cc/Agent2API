@@ -287,6 +287,7 @@ pub fn record_to_ingest_item_for_device(
     entry.origin = "local_direct".to_string();
     entry.source = RequestSource {
         client,
+        client_ip: String::new(),
         api_key: ApiKeyIdentity {
             id: String::new(),
             name: String::new(),

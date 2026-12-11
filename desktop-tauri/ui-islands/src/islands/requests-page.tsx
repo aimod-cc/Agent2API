@@ -284,6 +284,7 @@ function RequestsPage() {
           ...DEFAULT_FILTERS,
           model: query.model || '',
           client: query.client === undefined ? ALL_CLIENTS : clientFilterValue(query.client),
+          clientIp: query.clientIp || '',
           apiKey: query.apiKey || '',
         }
         persistFilters(applyFilters(next))
@@ -466,6 +467,10 @@ function RequestsPage() {
       || (filters.client === UNKNOWN_CLIENT ? t('未记录客户端') : filters.client)
     activeChips.push({ key: 'client', label: `${t('来源')}：${clientName}`, clear: () => onSelectChange({ client: ALL_CLIENTS }) })
   }
+  if (filters.clientIp?.trim()) {
+    const ipLabel = filters.clientIp.trim() === '__unknown__' ? t('未记录 IP') : filters.clientIp.trim()
+    activeChips.push({ key: 'clientIp', label: `${t('客户端 IP')}：${ipLabel}`, clear: () => onSelectChange({ clientIp: '' }) })
+  }
   if (filters.provider) {
     const providerName = providerOptions.find(item => item.value === filters.provider)?.label || providerLabelOf(filters.provider)
     activeChips.push({ key: 'provider', label: `${t('提供商')}：${providerName}`, clear: () => onSelectChange({ provider: '' }) })
@@ -578,7 +583,7 @@ function RequestsPage() {
             clients={clientOptions}
             apiKeys={apiKeyOptions}
             onChange={onSelectChange}
-            onClearAll={() => onSelectChange({ client: ALL_CLIENTS, provider: '', model: '', apiKey: '', origin: '', event: '' })}
+            onClearAll={() => onSelectChange({ client: ALL_CLIENTS, clientIp: '', provider: '', model: '', apiKey: '', origin: '', event: '' })}
           />
 
           <div className='spacer' />

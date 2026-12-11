@@ -20,7 +20,7 @@ export type RouteProfile = {
 }
 export type RouteMember = { id: string; provider: string; model: string; included: boolean; accounts: string[]; accountOrderMode?: RouteAccountOrderMode }
 export type RouteGroup = { id: string; name: string; model: string; description: string; ownedBy?: string; strategy: string; sticky: string; priority?: string; members: RouteMember[] }
-export type RouteModelChoice = { provider: string; providerLabel: string; model: string; name: string; accountCount: number;
+export type RouteModelChoice = { provider: string; providerLabel: string; model: string; name: string; accountCount: number; enabled?: boolean;
   capabilities: { supportsToolCall?: boolean | null; supportsImages?: boolean | null; supportsVideo?: boolean | null; supportsReasoning?: boolean | null; maxInputTokens?: number | null; maxOutputTokens?: number | null } }
 export type RouteGroups = { groups: Array<{ group: RouteGroup; revision: string }>; newRevision: string; catalog: RouteModelChoice[] }
 export type RoutePreviewInput = { model: string; group?: RouteGroup; profile?: RouteProfile; global?: boolean; needs?: { tools?: boolean; images?: boolean; video?: boolean }; failFirst?: boolean }
@@ -84,6 +84,7 @@ export type RouteSettings = {
   routingBreakerThreshold: number
   routingBreakerTimeoutSeconds: number
   routingBreakerSuccessThreshold: number
+  providerPrefixedModels?: boolean
 }
 export type RoutingWorkspace = {
   model: string | null

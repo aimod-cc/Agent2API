@@ -173,8 +173,10 @@
   "仅展示已发生的请求，不表示当前可选": "Exibe solicitações registradas, não a elegibilidade atual",
   "仅影响此路由的后续请求": "Afeta apenas solicitações futuras desta rota",
   "仅按消耗顺序": "Apenas ordem de consumo",
+  "仅看已启用": "Apenas ativados",
   "仅看已开": "Apenas ativos",
   "仅看已选": "Somente selecionados",
+  "仅看有账号": "Com contas",
   "仅看选中路径": "Somente caminhos selecionados",
   "仅筛选右侧账号列表，不改变路由配置。": "Filtra apenas a lista de contas à direita, sem alterar as configurações de roteamento.",
   "仅统计连接与服务异常，连续失败逐次延长": "Somente erros de conexão e serviço são contados; falhas consecutivas aumentam a espera",
@@ -1498,5 +1500,7 @@
   "默认自动参与；新增可用提供商无需再添加路由，明确停用项保持不变。": "A participação é automática por padrão. Novos provedores disponíveis não precisam de configuração extra de rotas; os desativados explicitamente permanecem desativados.",
   "默认规则": "Regras padrão",
   "默认路由": "Roteamento padrão",
-  "（不补位）": " (sem reposição)"
+  "（不补位）": " (sem reposição)",
+  "供应商前缀模型名": "Nomes de modelo com prefixo do provedor",
+  "开启后，模型列表会额外输出「供应商名/模型名」格式，用于按供应商定向调用（原有不带前缀的模型名仍保留）。": "Quando ativado, a lista de modelos também exibe o formato \"Provedor/Modelo\" para roteamento direcionado por provedor (os nomes originais sem prefixo são mantidos)."
 }

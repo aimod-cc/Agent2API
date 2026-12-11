@@ -118,9 +118,14 @@ pub async fn put_routing(State(_state): State<ServerState>, body: Bytes) -> Resp
         Ok(value) => value,
         Err(response) => return response,
     };
+    let provider_prefixed_models = match bool_field(config::KEY_ROUTING_PROVIDER_PREFIXED_MODELS) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
     patch.failover_backoff = failover_backoff;
     patch.sink = sink;
     patch.breaker_enabled = breaker_enabled;
+    patch.provider_prefixed_models = provider_prefixed_models;
     let int_field = |key: &str, min: i64, max: i64| -> Result<Option<i64>, Response> {
         match object.get(key) {
             None => Ok(None),
@@ -178,6 +183,7 @@ pub(crate) fn routing_json(settings: RoutingSettings) -> Value {
         config::KEY_ROUTING_BREAKER_THRESHOLD: settings.breaker_threshold,
         config::KEY_ROUTING_BREAKER_TIMEOUT: settings.breaker_timeout_seconds,
         config::KEY_ROUTING_BREAKER_SUCCESS: settings.breaker_success_threshold,
+        config::KEY_ROUTING_PROVIDER_PREFIXED_MODELS: settings.provider_prefixed_models,
     })
 }
 

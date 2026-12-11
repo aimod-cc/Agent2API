@@ -467,6 +467,12 @@ pub async fn dispatch(
                 return clear_rate_limits(&state, &id, body);
             }
         }
+        if let Some(id) = rest.strip_suffix("/reveal-credentials") {
+            let id = decode_segment(id);
+            if !id.is_empty() {
+                return reveal_account_credentials(&state, &id, body);
+            }
+        }
         // ZCode「限时套餐」：探测（只读、不要验证码）与领取（要验证码）。
         // 两个后缀互不包含（`/zcode-claim/preview` 不以 `/zcode-claim` 结尾），
         // 因此这里的先后不影响命中 —— 但读的时候按「先探测后领取」排列，
@@ -1374,18 +1380,44 @@ pub async fn refresh_expiring_accounts(state: &ServerState) -> Response {
 /// 管理信封（`management_error`）。这里保持**本文件既有形状**不变，避免
 /// 切片 6 顺手改掉已交付的契约 —— 两种信封都在 400/404 上，前端只看 message。
 pub async fn accounts_checkin(state: &ServerState, body: &Bytes) -> Response {
-    let id = match parse_body(body) {
-        Ok(payload) => payload
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .filter(|value| !value.is_empty()),
+    let payload = match parse_body(body) {
+        Ok(payload) => payload,
         Err(_) => return management_error(400, "请求内容不是有效 JSON"),
     };
-    // 批量路径签**全部提供商**（多条目改造后配置勾选属于定时条目，见
-    // `batch_providers` 的说明）；指定 id 的单签不受范围限制
-    // （见 resolve_checkin_targets 的说明）
-    let providers = state.auto_checkin().batch_providers();
+    let id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|value| !value.is_empty());
+    let mut filter_providers: Vec<String> = Vec::new();
+    if let Some(provider) = payload
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        filter_providers.push(provider.to_string());
+    }
+    if let Some(items) = payload.get("providers").and_then(Value::as_array) {
+        for item in items {
+            if let Some(provider) = item
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                if !filter_providers.iter().any(|existing| existing == provider) {
+                    filter_providers.push(provider.to_string());
+                }
+            }
+        }
+    }
+    // 批量路径默认签**全部提供商**；若调用方指定了 provider / providers
+    // （如签到中心左侧选中了某个提供商分类），则只签交集内的提供商。
+    // 指定 id 的单签不受范围限制（见 resolve_checkin_targets 的说明）。
+    let mut providers = state.auto_checkin().batch_providers();
+    if id.is_none() && !filter_providers.is_empty() {
+        providers.retain(|item| filter_providers.iter().any(|wanted| wanted == item));
+    }
     // reason 进签到历史台账（仅批量轮次记账，见 checkin_history 的说明）：
     // 账号页「全部签到」与签到中心的批量动作都从这条路由走，与定时触发的
     // 「到点触发 / 启动补签」在时间线上区分开。
@@ -1714,6 +1746,148 @@ pub fn clear_rate_limits(state: &ServerState, id: &str, body: &Bytes) -> Respons
         );
     }
     ok_json(json!({ "cleared": cleared, "list": state.store().list_visible_accounts() }))
+}
+
+// ─── POST /api/accounts/{id}/reveal-credentials ─────────────
+
+/// 按需查看单账号的明文凭证（不进常规列表/详情接口，也不暴露给内置 AI 助手）。
+///
+/// - `{ "probe": true }`：仅返回当前部署是否需要输入面板密码，绝不返回凭证。
+/// - 开启面板登录密码时：必须校验 `password`；错误返回 403。
+/// - 未开启面板登录密码时：必须显式传入 `confirm: true`。
+fn reveal_account_credentials(state: &ServerState, id: &str, body: &Bytes) -> Response {
+    let payload = if body.is_empty() {
+        Value::Object(Default::default())
+    } else {
+        match parse_json_body(body, "请求内容不是有效 JSON") {
+            Ok(value) => value,
+            Err(response) => return response,
+        }
+    };
+    let requires_password = crate::server::access::panel_auth_enabled();
+    if payload.get("probe").and_then(Value::as_bool) == Some(true) {
+        return ok_json(json!({ "requiresPassword": requires_password }));
+    }
+    if requires_password {
+        let password = payload.get("password").and_then(Value::as_str).unwrap_or("");
+        if password.is_empty() {
+            return management_error(400, "请输入面板密码以确认查看凭证");
+        }
+        if !crate::server::access::verify_admin_password(password) {
+            return management_error(403, "面板密码错误");
+        }
+    } else if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
+        return management_error(400, "请先确认后再查看凭证");
+    }
+
+    let found = state.store().with_lock(|guard| {
+        let state = state.store().load_locked(guard);
+        state
+            .accounts
+            .iter()
+            .find(|record| record.id() == id)
+            .map(|record| (record.provider(), extract_reveal_fields(record)))
+    });
+    let Some((provider, fields)) = found else {
+        return management_error(404, "账号不存在");
+    };
+    logging::log("[Accounts]", &format!("🔑 已通过确认读取账号 {id}（{provider}）的凭证字段（{} 项）", fields.len()));
+    ok_json(json!({
+        "id": id,
+        "provider": provider,
+        "fields": fields,
+    }))
+}
+
+fn extract_reveal_fields(record: &crate::server::core::account_store::state::StoredAccount) -> Vec<Value> {
+    let mut fields: Vec<Value> = Vec::new();
+    let mut seen_values: Vec<(String, String)> = Vec::new();
+    let mut push_field = |key: &str, label: &str, value: &str| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if seen_values.iter().any(|(k, v)| k == key || v == trimmed) {
+            return;
+        }
+        seen_values.push((key.to_string(), trimmed.to_string()));
+        fields.push(json!({
+            "key": key,
+            "label": label,
+            "value": trimmed,
+        }));
+    };
+
+    if let Some(api_key) = record.get("apiKey").and_then(Value::as_str) {
+        push_field("apiKey", "API Key", api_key);
+    }
+    if let Some(balance_token) = record.get("balanceToken").and_then(Value::as_str) {
+        push_field("balanceToken", "余额查询令牌", balance_token);
+    }
+
+    let secret = record.get("pluginSecret").and_then(Value::as_object);
+    let access = if let Some(secret) = secret {
+        crate::server::core::account_store::raccoon_accounts::first_non_empty(
+            secret,
+            &["accessToken", "access_token", "token", "access", "session", "oauth_access_token"],
+        )
+    } else {
+        record.access_token()
+    };
+    push_field("accessToken", "访问令牌", &access);
+
+    let refresh = if let Some(secret) = secret {
+        let refresh_keys: &[&str] = if record.provider() == "copilot-subscription" {
+            &["refreshToken", "refresh_token"]
+        } else {
+            &["refreshToken", "refresh_token", "refresh"]
+        };
+        crate::server::core::account_store::raccoon_accounts::first_non_empty(secret, refresh_keys)
+    } else {
+        record.refresh_token()
+    };
+    push_field("refreshToken", "刷新令牌", &refresh);
+
+    for key in ["cookie", "cookies"] {
+        if let Some(val) = record.get(key).and_then(Value::as_str) {
+            push_field("cookie", "Cookie", val);
+        }
+        if let Some(val) = secret.and_then(|s| s.get(key)).and_then(Value::as_str) {
+            push_field("cookie", "Cookie", val);
+        }
+    }
+
+    if let Some(secret) = secret {
+        let mut extra_keys: Vec<&String> = secret.keys().collect();
+        extra_keys.sort();
+        for key in extra_keys {
+            let lower = key.to_ascii_lowercase();
+            let looks_sensitive = ["token", "key", "secret", "cookie", "session", "auth", "ticket", "jwt", "password"]
+                .iter()
+                .any(|needle| lower.contains(needle));
+            if !looks_sensitive {
+                continue;
+            }
+            if let Some(val) = secret.get(key).and_then(Value::as_str) {
+                push_field(key, key, val);
+            }
+        }
+    }
+
+    if let Some(bq) = record.get("balanceQuery").and_then(Value::as_object) {
+        for (key, label) in [
+            ("token", "余额查询令牌"),
+            ("apiKey", "余额查询 API Key"),
+            ("password", "余额查询密码"),
+            ("cookie", "余额查询 Cookie"),
+        ] {
+            if let Some(val) = bq.get(key).and_then(Value::as_str) {
+                push_field(&format!("balanceQuery.{key}"), label, val);
+            }
+        }
+    }
+
+    fields
 }
 
 // ─── DELETE /api/accounts/{id} ──────────────────────────────

@@ -143,6 +143,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 携带管理 API Key，因此由一次性任务 state 保护。参数形状不看 provider
         // —— 网关只转发查询串，解释权在插件。
         .route("/api/session/login/wasm-callback", get(api::plugin_login::callback))
+        .route("/api/session/login/wasm-callback/{flow}", get(api::plugin_login::callback_with_flow))
         .route("/auth/callback-accio", get(api::plugin_login::callback))
         .route(
             "/api/session/login/remote-callback",
@@ -1552,6 +1553,16 @@ fn attach_cors(headers: &mut axum::http::HeaderMap) {
 /// 管理接口另认可管理员会话；受限 Key 没有管理权限。
 /// `/v1/models` 是独立的只读探针：不带 Key 可读取，携带 Key 时必须有效。
 async fn require_api_key(mut request: Request, next: Next) -> Response {
+    if let Some(axum::extract::ConnectInfo(addr)) = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .copied()
+    {
+        let ip = crate::server::request_stats::normalize_client_ip(addr);
+        request
+            .extensions_mut()
+            .insert(crate::server::request_stats::RequestClientIp(ip));
+    }
     let path = request.uri().path().to_string();
     if path.starts_with("/v1/")
         || path == "/api/chat"

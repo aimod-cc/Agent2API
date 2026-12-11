@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 
 use super::{
     activity_report_ok, checkin_completed_today, checkin_for, day_completed, failure_of,
-    is_available, provider_of, spawn_streak_bonus, supports_checkin, web_conversation_ok,
-    CheckinError,
+    is_available, is_checkin_enabled, provider_of, spawn_streak_bonus, supports_checkin,
+    web_conversation_ok, CheckinError,
 };
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::beijing;
@@ -489,7 +489,10 @@ pub fn resolve_schedule_targets(
         match kind {
             TargetKind::Daily => {
                 for account in &available {
-                    if provider_of(account) == provider && supports_checkin(account) {
+                    if provider_of(account) == provider
+                        && supports_checkin(account)
+                        && is_checkin_enabled(account)
+                    {
                         resolved.push((target_key.clone(), (*account).clone()));
                     }
                 }

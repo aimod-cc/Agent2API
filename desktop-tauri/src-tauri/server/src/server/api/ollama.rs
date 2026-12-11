@@ -159,6 +159,7 @@ pub async fn chat(
     key_scope: Option<Extension<crate::server::core::key_scope::KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
     body: Bytes,
 ) -> Response {
     let parsed = match serde_json::from_slice::<Value>(&body) {
@@ -194,6 +195,7 @@ pub async fn chat(
         key_scope,
         key_identity,
         key_source,
+        client_ip,
         openai_bytes,
     )
     .await;

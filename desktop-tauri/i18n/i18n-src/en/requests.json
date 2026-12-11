@@ -413,5 +413,10 @@
   "（请求仍在转发中）": "(request is still being forwarded)",
   "（账号：{account}）": "(Account: {account})",
   "，{n}毫秒后重试": ", retry in {n}ms",
-  "，{n}秒后重试": ", retry in {n}s"
+  "，{n}秒后重试": ", retry in {n}s",
+  "客户端 IP": "Client IP",
+  "发起请求的直连客户端 IP 地址": "Direct peer IP address of the requesting client",
+  "未记录 IP": "Unrecorded IP",
+  "输入 IP，如 192.168.1.10": "Enter IP, e.g. 192.168.1.10",
+  "按客户端 IP 筛选": "Filter by client IP"
 }

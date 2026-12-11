@@ -105,7 +105,7 @@ pub use local_direct::{
 #[cfg(test)]
 mod tests;
 
-pub use source::{ApiKeyIdentity, RequestSource};
+pub use source::{normalize_client_ip, ApiKeyIdentity, RequestClientIp, RequestSource};
 pub fn request_date_bounds(start: NaiveDate, end: NaiveDate) -> Option<(i64, i64)> {
     let next = end.succ_opt()?;
     Some((clock::local_midnight_ms(start), clock::local_midnight_ms(next)))
@@ -739,6 +739,16 @@ impl RequestStats {
                 source_report::select_client_models(conn, from_ms, to_ms, client_id, origin_filter)
             })
         });
+        let client_ips = (|| {
+            let start_day = NaiveDate::parse_from_str(start, "%Y-%m-%d").ok()?;
+            let end_day = NaiveDate::parse_from_str(end, "%Y-%m-%d").ok()?;
+            let (from_ms, to_ms) = request_date_bounds(start_day, end_day)?;
+            let guard = self.guard();
+            self.with_conn(&guard, |conn| {
+                source_report::select_client_ips(conn, from_ms, to_ms, origin_filter)
+            })
+        })()
+        .unwrap_or_default();
         let mut sources = source_report::source_summary(
             daily.as_ref(),
             start,
@@ -773,6 +783,7 @@ impl RequestStats {
             target.insert("fx".to_string(), fx_snap.to_json(now));
             target.insert("origin".to_string(), json!(origin_filter.unwrap_or("all")));
             target.insert("hasLocalDirect".to_string(), Value::Bool(has_local_direct));
+            target.insert("clientIps".to_string(), json!(client_ips));
         }
         if let (Some(target), Some(sources)) = (summary.as_object_mut(), sources.as_object()) {
             target.extend(sources.clone());

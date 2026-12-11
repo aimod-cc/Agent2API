@@ -1,6 +1,6 @@
 import * as React from 'react'
 import {
-  Button, Popover, PopoverContent, PopoverTrigger,
+  Button, Input, Popover, PopoverContent, PopoverTrigger,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn,
 } from '@ui'
 import { SearchableSelect } from '../../../../ui-shared/searchable-select'
@@ -13,7 +13,7 @@ export type SourceFilters = { client: string; apiKey: string }
 export type SourceOption = { value: string; label: string }
 export type ProviderOption = { value: string; label: string }
 export type LogDates = CustomDates & { productionOnly?: boolean; completedOnly?: boolean }
-export type LogDrilldown = { client?: string; apiKey?: string; model?: string; startDate?: string; endDate?: string }
+export type LogDrilldown = { client?: string; clientIp?: string; apiKey?: string; model?: string; startDate?: string; endDate?: string }
 
 export const ALL_CLIENTS = '__all_clients__'
 export const UNKNOWN_CLIENT = '__unknown_client__'
@@ -47,6 +47,7 @@ export type AdvancedFiltersState = {
   provider: string
   model: string
   client: string
+  clientIp: string
   apiKey: string
   origin: string
   event: string
@@ -109,6 +110,7 @@ export function AdvancedFiltersPopover({
 
   const activeCount = [
     filters.client !== ALL_CLIENTS,
+    Boolean(filters.clientIp?.trim()),
     Boolean(filters.provider),
     Boolean(filters.model),
     Boolean(filters.apiKey),
@@ -156,6 +158,17 @@ export function AdvancedFiltersPopover({
               searchPlaceholder={t('搜索来源')}
               className='w-full'
               aria-label={t('按客户端筛选')}
+            />
+          </div>
+          <div className='flex flex-col gap-1'>
+            <span className='text-[11px] text-muted-foreground'>{t('客户端 IP')}</span>
+            <Input
+              id='req-client-ip'
+              value={filters.clientIp === '__unknown__' ? '' : filters.clientIp}
+              onChange={event => onChange({ clientIp: event.target.value })}
+              placeholder={t('输入 IP，如 192.168.1.10')}
+              className='h-8 w-full font-mono text-xs'
+              aria-label={t('按客户端 IP 筛选')}
             />
           </div>
           <div className='flex flex-col gap-1'>

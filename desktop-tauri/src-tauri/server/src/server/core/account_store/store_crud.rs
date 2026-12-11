@@ -737,8 +737,9 @@ impl AccountStore {
     }
 
     /// 新建账号表单可能附带的账号级设置字段（不参与提供商凭证归一化）。
-    pub(crate) const INITIAL_SETTING_KEYS: [&'static str; 8] = [
+    pub(crate) const INITIAL_SETTING_KEYS: [&'static str; 9] = [
         "enabled",
+        "checkinEnabled",
         "allowRouteSkip",
         "maxConcurrent",
         "maxRpm",
@@ -766,6 +767,11 @@ impl AccountStore {
         if let Some(value) = object.get("enabled") {
             if !value.is_boolean() {
                 return Err(AccountStoreError::bad_request("enabled 必须是布尔值"));
+            }
+        }
+        if let Some(value) = object.get("checkinEnabled") {
+            if !value.is_boolean() {
+                return Err(AccountStoreError::bad_request("checkinEnabled 必须是布尔值"));
             }
         }
         if let Some(value) = object.get("allowRouteSkip") {
@@ -917,6 +923,17 @@ impl AccountStore {
             if next != current {
                 record.set("allowRouteSkip", Value::Bool(next));
                 changes.push(if next { "允许失败后换号".to_string() } else { "失败后不换号".to_string() });
+            }
+        }
+
+        if let Some(value) = patch.get("checkinEnabled") {
+            let Some(next) = value.as_bool() else {
+                return Err(AccountStoreError::bad_request("checkinEnabled 必须是布尔值"));
+            };
+            let current = record.checkin_enabled();
+            if next != current {
+                record.set_checkin_enabled(next);
+                changes.push(if next { "已开启签到".to_string() } else { "已关闭签到".to_string() });
             }
         }
 

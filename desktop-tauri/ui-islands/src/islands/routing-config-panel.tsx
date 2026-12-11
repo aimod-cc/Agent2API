@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, Label, SearchInput, Spinner, confirmDialog } from '@ui'
+import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, Label, SearchInput, Spinner, Switch, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import { displayNameOf, providerOf } from './accounts-domain'
 import { RoutingDragOverlay, reorderRoute, useRoutingDrag, type RoutingDrop } from './routing-drag'
@@ -14,7 +14,7 @@ import { routingAccountSections, routingCollapsedSections, useRoutingExpansion }
 import { RouteIcon, stickyLabel, strategyLabel } from './routing-ui'
 import { draftDirty, type RoutingEditorState } from './routing-editor-state'
 import { RoutingLegacyAccountsDialog, type useRoutingAccounts } from './routing-accounts'
-import { errorMessage, host, type RouteAccountOrderMode, type RouteProfile, type RoutingWorkspace } from './routing-types'
+import { bridge, errorMessage, host, notify, type RouteAccountOrderMode, type RouteProfile, type RoutingWorkspace } from './routing-types'
 import { RoutingParallelTargetDialog } from '../../../ui-shared/routing-parallel-dialog'
 import {
   effectiveParallelFor,
@@ -40,6 +40,7 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
   const [parallelDialogOpen, setParallelDialogOpen] = React.useState(false)
   const [parallelBusy, setParallelBusy] = React.useState(false)
   const [parallelError, setParallelError] = React.useState('')
+  const [prefixBusy, setPrefixBusy] = React.useState(false)
   const draft = editor.draft
   const globalAccounts = !scope
   const legacy = draft?.workspace.legacyGlobalParticipation
@@ -244,6 +245,34 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
             <Badge variant='ghost' shape='tag'>{[workspace.settings.routingFailoverBackoff && t('失败退避'), workspace.settings.routingSink && t('限流垫底'), workspace.settings.routingBreakerEnabled && t('熔断保护')].filter(Boolean).join(' · ') || t('已停用')}</Badge>
             <Button variant='link' size='sm' disabled={editor.busy} onClick={() => onProtection(workspace)}>{t('设置')}</Button>
           </div>
+          {globalAccounts ? <div className='routing-protection-summary'>
+            <RouteIcon name='plugins' size={14} />
+            <div className='min-w-0 flex-1'>
+              <div className='text-xs font-medium'>{t('供应商前缀模型名')}</div>
+              <p className='text-xs text-muted-foreground'>{t('开启后，模型列表会额外输出「供应商名/模型名」格式，用于按供应商定向调用（原有不带前缀的模型名仍保留）。')}</p>
+            </div>
+            <Switch
+              checked={Boolean(workspace.settings.providerPrefixedModels)}
+              disabled={editor.busy || prefixBusy}
+              aria-label={t('供应商前缀模型名')}
+              onCheckedChange={async checked => {
+                setPrefixBusy(true)
+                try {
+                  const updated = await bridge().setRoutingConfig({ providerPrefixedModels: checked })
+                  onWorkspace({
+                    ...workspace,
+                    settings: { ...workspace.settings, ...updated },
+                    globalSettings: workspace.globalSettings ? { ...workspace.globalSettings, ...updated } : workspace.globalSettings,
+                  })
+                  live.refresh()
+                } catch (error) {
+                  notify(errorMessage(error), 'error')
+                } finally {
+                  setPrefixBusy(false)
+                }
+              }}
+            />
+          </div> : null}
           {parallelSettings ? (() => {
             const targetId = scope ? modelTargetId(scope) : ''
             const eff = targetId ? effectiveParallelFor(parallelSettings, targetId) : null

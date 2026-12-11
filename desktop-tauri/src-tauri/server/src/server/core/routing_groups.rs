@@ -91,6 +91,7 @@ pub fn catalog_model(provider: &str, model: &str) -> Option<Value> {
 
 pub fn choices(store: &AccountStore) -> Vec<Value> {
     let accounts = store.routing_snapshot();
+    let rules = model_rules::shared();
     let mut ids: Vec<_> = accounts.accounts.iter().map(|account| routing::provider_of(account).to_string()).collect();
     ids.extend(providers::executable_provider_ids());
     ids.extend(custom_providers::list().iter().filter_map(|provider| provider.get("id").and_then(Value::as_str).map(str::to_string)));
@@ -98,6 +99,8 @@ pub fn choices(store: &AccountStore) -> Vec<Value> {
     let mut result = Vec::new();
     for provider in ids {
         if !super::account_store::store_view::account_visible(&provider) { continue; }
+        let custom_owner = custom_providers::get(&provider);
+        let account_count = accounts.accounts.iter().filter(|account| routing::provider_of(account) == provider).count();
         let models = manifest(&provider);
         let mut seen = HashSet::new();
         for item in models {
@@ -110,9 +113,10 @@ pub fn choices(store: &AccountStore) -> Vec<Value> {
             {
                 continue;
             }
+            let enabled = model_enabled_with(&rules, custom_owner.as_ref(), &provider, &model);
             result.push(json!({ "provider": provider, "providerLabel": providers::label_of(&provider), "model": model,
                 "name": item.get("name").and_then(Value::as_str).unwrap_or(&model), "capabilities": capability::effective(&item),
-                "accountCount": accounts.accounts.iter().filter(|account| routing::provider_of(account) == provider).count() }));
+                "accountCount": account_count, "enabled": enabled }));
         }
     }
     result

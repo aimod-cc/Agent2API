@@ -73,6 +73,7 @@ export type RequestRow = {
   upstreamModel?: unknown
   downstreamRequestId?: unknown
   upstreamRequestId?: unknown
+  clientIp?: unknown
   clientReasoning?: unknown
   upstreamReasoning?: unknown
   clientProtocol?: unknown
@@ -511,6 +512,7 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
   const requestId = String(row.id ?? '').trim()
   const downstreamRequestId = String(row.downstreamRequestId ?? '').trim()
   const upstreamRequestId = String(row.upstreamRequestId ?? '').trim()
+  const clientIp = String(row.clientIp ?? '').trim()
 
   const clientModel = String(row.clientModel ?? '').trim()
   const upstreamModel = String(row.upstreamModel ?? '').trim()
@@ -895,6 +897,20 @@ export function RequestDetailPane({ row, loadingDetail = false }: { row: Request
                 </div>
               </div>
             ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {clientIp ? (
+        <div className='req-detail-net-card'>
+          <div className='req-detail-dl'>
+            <div className='req-detail-row'>
+              <span className='req-detail-k'>{t('客户端 IP')}</span>
+              <span className='inline-flex min-w-0 items-center gap-2'>
+                <span className='req-detail-v is-mono select-all'>{clientIp}</span>
+                <Button variant='outline' size='xs' data-copy={clientIp}>{t('复制')}</Button>
+              </span>
+            </div>
           </div>
         </div>
       ) : null}

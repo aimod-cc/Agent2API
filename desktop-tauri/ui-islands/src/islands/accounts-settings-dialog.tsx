@@ -35,6 +35,7 @@ import {
   AccountSettingsIcon, BalanceTokenField, CustomCredentialFields, ProviderSection, SettingGroup,
   type ProviderSettings,
 } from './accounts-settings-fields'
+import { AccountsCredentialReveal } from './accounts-credential-reveal'
 import {
   extraBodyEqual, formatExtraBodyDraft, headersEqual, headersRecordToRows, normalizeExtraBodyMode,
   parseExtraBodyDraft, parseHeaderRows, type CustomHeaderRow, type ExtraBodyMode,
@@ -583,7 +584,8 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   }).wbApp?.getState?.()?.accountVerificationProviders) ?? []
   const supportsAccountVerification = verificationProviders.includes(providerOf(target))
   const concDefault = Number(providerFeatures(providerOf(target)).concurrencyDefault) || 0
-  const hasCredentialPane = isCatpaw || isCustomAccount || supportsPlanChannel(target) || supportsAccountVerification
+  const canRevealCredentials = target.desktop !== true
+  const hasCredentialPane = canRevealCredentials || isCatpaw || isCustomAccount || supportsPlanChannel(target) || supportsAccountVerification
   const accountPanes: PaneId[] = ['basic', ...(hasCredentialPane ? ['credential' as const] : []),
     ...(supportsUsage(target) ? ['query' as const] : []), 'limiter', 'network']
   const providerLabel = provider?.name || shared().wbProviders?.labelOf?.(providerOf(target)) || providerOf(target)
@@ -741,6 +743,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
                     {supportsAccountVerification ? <SettingGroup title={t('人机验证令牌池')}>
                       <ZcodeCaptchaStatus accountId={target.id} disabled={interactionBusy} />
                     </SettingGroup> : null}
+                    {canRevealCredentials ? <AccountsCredentialReveal accountId={target.id} disabled={interactionBusy} /> : null}
                     {provider ? <div className='acct-dlg-related'>
                       <AccountSettingsIcon name='agent' size={18} />
                       <div><h3>{t('要修改连接地址或协议？')}</h3><p>{t('{count} 个账号共用提供商的连接配置。', { count: providerCount })}</p></div>

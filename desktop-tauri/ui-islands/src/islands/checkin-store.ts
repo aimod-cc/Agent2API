@@ -85,7 +85,8 @@ export type GrowthTask = {
 /** 本页用到的壳侧接口（`bridge.rs` 的签到那一段） */
 type CheckinBridge = {
   getCheckinCenter?: () => Promise<CheckinCenter | null | undefined>
-  checkinAllAccounts?: (id?: string) => Promise<CheckinRunResult | null | undefined>
+  checkinAllAccounts?: (arg?: string | { id?: string; provider?: string; providers?: string[] }) => Promise<CheckinRunResult | null | undefined>
+  updateAccount?: (id: string, patch: Record<string, unknown>) => Promise<unknown>
   runCheckinActivity?: (id: string, mode: string) => Promise<CheckinRunResult | null | undefined>
   getCheckinActivityStatus?: (id: string) => Promise<ActivityRunStatus | undefined>
   resetCheckinActivity?: (id: string) => Promise<{ cleared?: string[]; message?: string } | null | undefined>
@@ -435,13 +436,14 @@ async function run<T>(
   }
 }
 
-/** 全部签到（`id` 为空 = 签全部可签账号） */
-export async function runAllCheckin(accountId?: string): Promise<void> {
+/** 全部签到（`accountId` 为空且 `provider` 为空 = 签全部可签账号；给了 `provider` 则只签该分类） */
+export async function runAllCheckin(accountId?: string, provider?: string): Promise<void> {
   if (store.runningAll) return
   patch({ runningAll: true })
   const stopWatch = (window as unknown as SharedWindow).wbZcodeClaimVerification?.watch?.(accountId)
   try {
-    const result = await bridge().checkinAllAccounts?.(accountId)
+    const arg = accountId ? accountId : provider ? { provider } : undefined
+    const result = await bridge().checkinAllAccounts?.(arg)
     reportRunResult(result)
   } catch (error) {
     toast(`签到失败：${errorMessage(error)}`, 'err')
@@ -449,6 +451,21 @@ export async function runAllCheckin(accountId?: string): Promise<void> {
     stopWatch?.()
     patch({ runningAll: false, recordsStale: true })
     await loadCenter(true)
+  }
+}
+
+/** 切换单账号「参与签到」开关（关闭后跳过定时与全部签到，不影响手动单签） */
+export async function toggleAccountCheckinEnabled(accountId: string, enabled: boolean): Promise<void> {
+  if (store.saving) return
+  patch({ saving: true })
+  try {
+    await bridge().updateAccount?.(accountId, { checkinEnabled: enabled })
+    toast(t(enabled ? '已开启该账号参与签到' : '已关闭该账号参与签到'), 'ok')
+    await loadCenter(true)
+  } catch (error) {
+    toast(`${t('保存失败')}：${errorMessage(error)}`, 'err')
+  } finally {
+    patch({ saving: false })
   }
 }
 

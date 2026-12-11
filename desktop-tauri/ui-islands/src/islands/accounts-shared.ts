@@ -359,6 +359,15 @@ export type AccountsBridge = {
   saveAccountSorting(payload: { provider: string; rules: GroupSortRule[] | null; onlyIfUnset?: boolean }): Promise<AccountSorting>
   moveAccount(id: string, direction: 'up' | 'down'): Promise<unknown>
   clearRateLimits(id: string, model?: string | null, includeProvider?: boolean): Promise<unknown>
+  revealAccountCredentials?(
+    id: string,
+    payload: { probe?: boolean; password?: string; confirm?: boolean },
+  ): Promise<{
+    requiresPassword?: boolean
+    id?: string
+    provider?: string
+    fields?: Array<{ key: string; label: string; value: string }>
+  } | null | undefined>
   /**
    * 账号路由（策略 / 粘性 / 退避 / 垫底 / 熔断）与候选队列可见化。
    * `setRoutingConfig` 收**部分**补丁、返回生效后的全量值（与 /api/timeouts

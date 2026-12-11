@@ -2143,6 +2143,9 @@ pub fn shim_js() -> &'static str {
       return call('POST', '/api/accounts/' + encodeURIComponent(id) + '/rate-limits/clear',
         model ? { model: model } : { includeProvider: includeProvider === true });
     },
+    revealAccountCredentials: function (id, payload) {
+      return call('POST', '/api/accounts/' + encodeURIComponent(id) + '/reveal-credentials', payload || {});
+    },
     batchAccounts: function (payload) {
       payload = payload || {};
       var body = {
@@ -2253,7 +2256,10 @@ pub fn shim_js() -> &'static str {
       return call('GET', '/api/accounts/usage/snapshot' + (resultsRev ? '?resultsRev=' + encodeURIComponent(resultsRev) : ''));
     },
     getAccountConnections: function () { return call('GET', '/api/accounts/connections'); },
-    checkinAllAccounts: function (id) { return call('POST', '/api/accounts/checkin', id ? { id: id } : {}); },
+    checkinAllAccounts: function (arg) {
+      var body = typeof arg === 'string' ? { id: arg } : (arg && typeof arg === 'object' ? arg : {});
+      return call('POST', '/api/accounts/checkin', body);
+    },
     getCampaignRewards: function (id) {
       return call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/campaigns');
     },
