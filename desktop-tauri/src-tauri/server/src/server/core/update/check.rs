@@ -57,7 +57,13 @@ impl UpdateManager {
     }
 
     pub fn invalidate_channel(&self) {
-        self.lock().latest = None;
+        {
+            let mut guard = self.lock();
+            guard.latest = None;
+            if guard.task.as_ref().is_some_and(|task| !task.active) {
+                guard.task = None;
+            }
+        }
         if let Err(error) = task_state::store_value(&self.check_key(), json!({ "invalidated": true })) {
             logging::log("[Update]", &format!("更新通道缓存失效失败：{error}"));
         }
@@ -148,7 +154,25 @@ impl UpdateManager {
         let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
         match outcome {
             Ok(release) => {
-                self.lock().latest = release.clone();
+                {
+                    let mut guard = self.lock();
+                    guard.latest = release.clone();
+                    if let Some(task) = guard.task.as_ref() {
+                        if !task.active {
+                            let still_matches = release.as_ref().is_some_and(|rel| {
+                                ["asset", "serverBundle"].iter().any(|key| {
+                                    rel.get(*key)
+                                        .and_then(|item| item.get("url"))
+                                        .and_then(Value::as_str)
+                                        == Some(task.source_url.as_str())
+                                })
+                            });
+                            if !still_matches {
+                                guard.task = None;
+                            }
+                        }
+                    }
+                }
                 let result = self.build_check_result(current_version);
                 let has_update = result.get("hasUpdate").and_then(Value::as_bool) == Some(true);
                 let latest_version = result

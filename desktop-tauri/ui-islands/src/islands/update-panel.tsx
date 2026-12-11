@@ -471,7 +471,13 @@ function applyStatus(info?: UpdateInfo | null): void {
   }
   if (info?.channelChanged && info.checked === false) {
     failedOnCheckedAt = -1
-    publish({ info: null, checkedAt: 0, checkError: '' })
+    const resetReady = snapshot.phase !== 'downloading'
+    publish({
+      info: null,
+      checkedAt: 0,
+      checkError: '',
+      ...(resetReady ? { phase: 'idle' as const, readyPath: '', installFailed: false } : {}),
+    })
     fillCurrentVersion(info)
     if (snapshot.phase === 'idle') {
       setBadge(t('未检查'))
@@ -491,7 +497,16 @@ function applyStatus(info?: UpdateInfo | null): void {
     }
     return
   }
-  publish({ info, checkedAt: Number(info.checkedAt) || 0 })
+  const prevLatest = String(snapshot.info?.latestVersion || '').trim()
+  const nextLatest = String(info.latestVersion || '').trim()
+  const versionChanged = Boolean(prevLatest && nextLatest && prevLatest !== nextLatest)
+  publish({
+    info,
+    checkedAt: Number(info.checkedAt) || 0,
+    ...(versionChanged && snapshot.phase === 'ready'
+      ? { phase: 'idle' as const, readyPath: '', installFailed: false }
+      : {}),
+  })
   fillCurrentVersion(info)
   if (info.sourceRepository) applySourceRepository(info.sourceRepository)
   // ── 失败提示的保留与清除 ────────────────────────────────────
@@ -782,6 +797,10 @@ async function installSelfUpdate(): Promise<void> {
     await api.restartService?.().catch(() => undefined)
     beginRestartCountdown(version)
   } catch (error) {
+    const latestTask = await shared().workbuddyDesktop?.updateProgress?.().catch(() => null)
+    if (!latestTask || (!latestTask.active && !latestTask.done)) {
+      publish({ phase: 'idle', readyPath: '', installFailed: false })
+    }
     setBadge(t('安装失败'), 'bad')
     setState(t('安装失败：{error}', { error: errorMessage(error) }), true)
   }

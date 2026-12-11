@@ -77,6 +77,7 @@ impl UpdateManager {
                 canceled: false,
                 error: None,
                 filename,
+                source_url: target.as_str().to_string(),
                 path: None,
                 received: 0,
                 total: 0,
