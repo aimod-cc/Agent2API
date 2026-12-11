@@ -1342,6 +1342,15 @@ pub fn wire_model_for(provider_id: &str, requested_name: &str) -> (String, Optio
         .unwrap_or_else(|| (requested.to_string(), None))
 }
 
+/// 路由分组已选定上游目标模型时的直接解析（不经别名重定向）：
+/// 保留模型清单中的精确大小写，并继承该默认模型在模型管理中绑定的思考等级。
+pub fn direct_wire_model_for(provider_id: &str, target_model: &str) -> (String, Option<String>) {
+    let target = target_model.trim();
+    get(provider_id)
+        .and_then(|provider| bindings::resolve_direct(&provider, target))
+        .unwrap_or_else(|| (target.to_string(), None))
+}
+
 /// **服务端代理拉取**上游的模型清单（`POST /api/custom-providers/fetch-models`）。
 ///
 /// 为什么由网关代拉而不是浏览器直连：桌面壳的页面跑在本地 origin 上，

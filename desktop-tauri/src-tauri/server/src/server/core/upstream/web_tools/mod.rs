@@ -16,6 +16,7 @@ use crate::server::errors::GatewayError;
 
 pub(super) const OPEN: &str = "<agent2api_tool_calls>";
 pub(super) const CLOSE: &str = "</agent2api_tool_calls>";
+pub(super) const MAX_TOOLS: usize = 1024;
 pub(super) const MAX_CALLS: usize = 64;
 pub(super) const MAX_ARGUMENT_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;

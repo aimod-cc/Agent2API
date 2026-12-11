@@ -8,7 +8,7 @@ use tokio::sync::oneshot;
 
 pub(super) const SERVER: &str = "agent2api";
 pub(super) const PREFIX: &str = "mcp__agent2api__";
-pub(super) const MAX_TOOLS: usize = 256;
+pub(super) const MAX_TOOLS: usize = 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +32,9 @@ impl ToolSet {
     pub fn parse(body: &Value) -> Result<Self, GatewayError> {
         let offered = body.get("tools").and_then(Value::as_array);
         if offered.is_some_and(|tools| tools.len() > MAX_TOOLS) {
-            return Err(GatewayError::bad_request("Claude 单次最多声明 256 个客户端工具"));
+            return Err(GatewayError::bad_request(format!(
+                "Claude 单次最多声明 {MAX_TOOLS} 个客户端工具"
+            )));
         }
         let mut offered = Vec::new();
         let mut names = BTreeMap::new();
@@ -59,7 +61,9 @@ impl ToolSet {
         }
         for raw in body.get("tools").and_then(Value::as_array).into_iter().flatten() {
             if offered.len() >= MAX_TOOLS {
-                return Err(GatewayError::bad_request("Claude 单次最多声明 256 个客户端工具"));
+                return Err(GatewayError::bad_request(format!(
+                    "Claude 单次最多声明 {MAX_TOOLS} 个客户端工具"
+                )));
             }
             let definition = if raw.get("type").and_then(Value::as_str) == Some("function") {
                 raw.get("function").unwrap_or(raw)

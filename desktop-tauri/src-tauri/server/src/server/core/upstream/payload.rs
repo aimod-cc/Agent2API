@@ -228,23 +228,26 @@ pub(super) async fn send_body<'a>(
         .unwrap_or("")
         .trim()
         .to_string();
-    let direct = ctx
-        .direct_model
-        .as_deref()
-        .or_else(|| account.and_then(crate::server::core::routing_groups::candidate_model));
+    let candidate = account.and_then(crate::server::core::routing_groups::candidate_model);
+    let direct = ctx.direct_model.as_deref().or(candidate);
     let wire = (!requested.is_empty()).then(|| {
-        direct
-            .map(|model| crate::server::core::providers::catalog::WireTarget {
+        if let Some(model) = ctx.direct_model.as_deref() {
+            crate::server::core::providers::catalog::WireTarget {
                 model: model.to_string(),
                 reasoning: None,
-            })
-            .unwrap_or_else(|| {
-                crate::server::core::providers::catalog::wire_target_for_provider(
-                    &requested,
-                    provider_id,
-                    account,
-                )
-            })
+            }
+        } else if let Some(model) = candidate {
+            crate::server::core::providers::catalog::direct_wire_target_for_provider(
+                model,
+                provider_id,
+            )
+        } else {
+            crate::server::core::providers::catalog::wire_target_for_provider(
+                &requested,
+                provider_id,
+                account,
+            )
+        }
     });
     let prompt_upstream_model = if let Some(model) = direct {
         model.to_string()

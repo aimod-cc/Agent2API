@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use crate::server::core::protocol;
 use crate::server::errors::GatewayError;
 
-use super::{invalid, parser, Profile, MAX_ARGUMENT_BYTES, MAX_CALLS};
+use super::{invalid, parser, Profile, MAX_ARGUMENT_BYTES, MAX_CALLS, MAX_TOOLS};
 
 pub struct Prepared {
     pub body: Value,
@@ -159,8 +159,8 @@ fn definitions(body: &Value) -> Result<Vec<Value>, GatewayError> {
     };
     let rows = rows
         .as_array()
-        .filter(|rows| rows.len() <= 256)
-        .ok_or_else(|| invalid("工具声明必须是最多 256 项的数组"))?;
+        .filter(|rows| rows.len() <= MAX_TOOLS)
+        .ok_or_else(|| invalid(format!("工具声明必须是最多 {MAX_TOOLS} 项的数组")))?;
     let mut names = std::collections::HashSet::new();
     let mut result = Vec::new();
     for row in rows {

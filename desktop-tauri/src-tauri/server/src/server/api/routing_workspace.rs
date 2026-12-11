@@ -72,7 +72,11 @@ fn workspace_json(state: &ServerState, model: Option<String>) -> Value {
     models.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
     let now = crate::server::logging::now_ms();
     let settings = profiles.settings_for(model_name, base_settings);
-    let revision = config::routing_workspace::revision(&effective, settings, profiles.model_profile(model_name).is_some());
+    let revision = config::routing_workspace::revision(
+        profiles.effective(model_name),
+        settings,
+        profiles.model_profile(model_name).is_some(),
+    );
     let keys = routing::CooldownKeys::new(model_name);
     let account_states: HashMap<String, Value> = accounts.iter().filter_map(|account| {
         let id = routing::account_id(account)?;

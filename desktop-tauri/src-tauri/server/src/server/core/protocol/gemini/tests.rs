@@ -361,3 +361,60 @@ async fn json_array_stream_wraps_sse_chunks_into_valid_json_array() {
     assert_eq!(items[0]["candidates"][0]["content"]["parts"][0]["text"], "A");
     assert_eq!(items[1]["candidates"][0]["finishReason"], "STOP");
 }
+
+#[test]
+fn gemini4_xhigh_thinking_level_respects_model_support() {
+    // Gemini 4 Neon / Hydrogen 支持 XHIGH，且不接受 MINIMAL（最低落到 LOW）
+    for model in ["gemini-4-neon", "models/gemini-4-neon", "gemini-4-hydrogen", "google/gemini-4-hydrogen"] {
+        let mut body = json!({
+            "generationConfig": {
+                "thinkingConfig": { "thinkingLevel": "HIGH" }
+            }
+        });
+        set_thinking_effort(&mut body, model, "xhigh");
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            json!("XHIGH"),
+            "{model} 应下发 XHIGH"
+        );
+        assert_eq!(read_thinking_effort(&body).as_deref(), Some("xhigh"));
+
+        set_thinking_effort(&mut body, model, "minimal");
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            json!("LOW"),
+            "{model} 应将 minimal 折算为 LOW"
+        );
+    }
+
+    // Gemini 4 Carbon / Argon 与 Gemini 3 仅支持到 HIGH，xhigh 安全折算回 HIGH
+    for model in ["gemini-4-carbon", "gemini-4-argon", "gemini-3-pro", "gemini-3.5-flash"] {
+        let mut body = json!({});
+        set_thinking_effort(&mut body, model, "xhigh");
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            json!("HIGH"),
+            "{model} 不支持 XHIGH，应安全折算为 HIGH"
+        );
+    }
+
+    // Gemini 3 Flash 仍保留 MINIMAL
+    let mut g3 = json!({});
+    set_thinking_effort(&mut g3, "gemini-3.5-flash", "minimal");
+    assert_eq!(
+        g3["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        json!("MINIMAL")
+    );
+
+    // 跨协议 Chat -> Gemini 出站同样生效
+    let chat = json!({
+        "model": "gemini-4-neon",
+        "messages": [{ "role": "user", "content": "hi" }],
+        "reasoning_effort": "xhigh"
+    });
+    let out = gemini_request_from_chat(&chat, "gemini-4-neon", "sess-g4").expect("outbound");
+    assert_eq!(
+        out["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        json!("XHIGH")
+    );
+}

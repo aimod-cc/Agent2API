@@ -201,11 +201,54 @@ pub fn parse_upstream_models(payload: &Value) -> Vec<String> {
     ids
 }
 
-/// 判断目标 Gemini 模型是否属于使用 `thinkingLevel` 的世代（Gemini 3+ 拒绝 `thinkingBudget`）。
-pub fn uses_thinking_level(model: &str) -> bool {
+/// 提取模型名中的 Gemini 主版本号（如 `gemini-3-pro` → 3、`models/gemini-4-neon` → 4）。
+fn gemini_major_version(model: &str) -> Option<u32> {
     let lower = strip_models_prefix(model).to_ascii_lowercase();
     let bare = lower.rsplit('/').next().unwrap_or(&lower);
-    bare.starts_with("gemini-3") || bare.starts_with("gemini-4") || bare.contains("gemini-3")
+    let rest = bare.split("gemini-").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// 判断目标 Gemini 模型是否属于使用 `thinkingLevel` 的世代（Gemini 3+ 拒绝 `thinkingBudget`）。
+pub fn uses_thinking_level(model: &str) -> bool {
+    gemini_major_version(model).is_some_and(|major| major >= 3)
+}
+
+/// 判断目标 Gemini 模型是否支持 `thinkingLevel: "XHIGH"`。
+/// 优先采信 models.dev 快照中该模型声明的档位列表（如 `gemini-4-neon` / `gemini-4-hydrogen` 支持，
+/// `gemini-4-carbon` / `gemini-4-argon` 与 Gemini 3 仅支持到 `HIGH`）；未收录的新一代 Gemini 4+ 默认放开，
+/// 显式包含 `argon` / `carbon` 的变体仍保守收敛到 `HIGH`，避免触发上游参数校验报错。
+fn supports_xhigh_thinking_level(model: &str) -> bool {
+    if let Some(record) = crate::server::core::model_meta::snapshot::lookup(model) {
+        if !record.levels.is_empty() {
+            return record
+                .levels
+                .iter()
+                .any(|level| level.eq_ignore_ascii_case("xhigh"));
+        }
+    }
+    let lower = strip_models_prefix(model).to_ascii_lowercase();
+    let bare = lower.rsplit('/').next().unwrap_or(&lower);
+    gemini_major_version(model).is_some_and(|major| major >= 4)
+        && !bare.contains("argon")
+        && !bare.contains("carbon")
+}
+
+/// 判断目标 Gemini 模型是否支持 `thinkingLevel: "MINIMAL"`（Gemini 4+ 拒绝 `MINIMAL`，最低下发 `LOW`）。
+fn supports_minimal_thinking_level(model: &str) -> bool {
+    if let Some(record) = crate::server::core::model_meta::snapshot::lookup(model) {
+        if !record.levels.is_empty() {
+            return record
+                .levels
+                .iter()
+                .any(|level| level.eq_ignore_ascii_case("minimal"));
+        }
+    }
+    gemini_major_version(model).is_some_and(|major| major < 4)
 }
 
 /// 从 Gemini 请求体读取思考档位（兼容 camelCase 与 snake_case）。
@@ -215,7 +258,11 @@ pub fn read_thinking_effort(body: &Value) -> Option<String> {
     if let Some(level) = get_str(thinking, "thinkingLevel", "thinking_level") {
         let lower = level.trim().to_ascii_lowercase();
         if !lower.is_empty() {
-            return Some(lower);
+            let normalized = match lower.replace('_', "-").as_str() {
+                "xhigh" | "x-high" | "extra-high" => "xhigh".to_string(),
+                _ => lower,
+            };
+            return Some(normalized);
         }
     }
     if let Some(budget) = get_val(thinking, "thinkingBudget", "thinking_budget")
@@ -255,12 +302,25 @@ fn budget_from_effort(effort: &str) -> i64 {
     }
 }
 
-fn level_from_effort(effort: &str) -> &'static str {
-    match effort.trim().to_ascii_lowercase().as_str() {
-        "minimal" => "MINIMAL",
+fn level_from_effort(model: &str, effort: &str) -> &'static str {
+    match effort.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+        "minimal" | "min" | "extra-low" | "xlow" => {
+            if supports_minimal_thinking_level(model) {
+                "MINIMAL"
+            } else {
+                "LOW"
+            }
+        }
         "low" => "LOW",
-        "medium" => "MEDIUM",
-        "high" | "xhigh" | "max" => "HIGH",
+        "medium" | "med" => "MEDIUM",
+        "high" => "HIGH",
+        "xhigh" | "x-high" | "extra-high" | "max" => {
+            if supports_xhigh_thinking_level(model) {
+                "XHIGH"
+            } else {
+                "HIGH"
+            }
+        }
         _ => "MEDIUM",
     }
 }
@@ -313,7 +373,7 @@ pub fn set_thinking_effort(body: &mut Value, model: &str, effort: &str) {
     if uses_thinking_level(model) {
         thinking_map.insert(
             "thinkingLevel".to_string(),
-            Value::String(level_from_effort(trimmed).to_string()),
+            Value::String(level_from_effort(model, trimmed).to_string()),
         );
     } else {
         thinking_map.insert(

@@ -16,8 +16,14 @@ pub(super) const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
 const MAX_URL_BYTES: usize = 8192;
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
-const TOTAL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
+/// 单次建立连接并等待响应头的超时
+const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+/// 接收图片正文时相邻两片数据的最大空闲间隔：只要持续有字节到达就不半路掐断
+const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
+/// 单一出口的整图下载兜底上限
+const SINGLE_ROUTE_TIMEOUT: Duration = Duration::from_secs(90);
+/// 含备用出口回退时的整次下载总上限
+const TOTAL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const DIRECT_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub(super) struct Image {
@@ -270,22 +276,46 @@ pub(super) async fn download(
     checked_url(&parsed)?;
 
     let candidates = resolve_candidates(ordinary, egress);
-    let total_budget = if candidates.len() > 1 { TOTAL_DOWNLOAD_TIMEOUT } else { DOWNLOAD_TIMEOUT };
+    let total_budget = if candidates.len() > 1 { TOTAL_DOWNLOAD_TIMEOUT } else { SINGLE_ROUTE_TIMEOUT };
     // 不 spawn：宿主取消/关闭实例会直接 drop 此 future 和响应体；预算按已读取字节立即记账。
     tokio::time::timeout(total_budget, async {
         let mut last_error = None;
         for (index, proxy) in candidates.iter().enumerate() {
             let has_more = index + 1 < candidates.len();
             let has_proxy_fallback = candidates[index + 1..].iter().any(Option::is_some);
-            match request_via_candidate(
-                parsed.clone(),
-                proxy.as_ref(),
-                has_more,
-                has_proxy_fallback,
-                remaining,
-                downloaded,
-                ordinary,
-            ).await {
+            let route_result = if has_more {
+                tokio::time::timeout(
+                    SINGLE_ROUTE_TIMEOUT,
+                    request_via_candidate(
+                        parsed.clone(),
+                        proxy.as_ref(),
+                        has_more,
+                        has_proxy_fallback,
+                        remaining,
+                        downloaded,
+                        ordinary,
+                    ),
+                )
+                .await
+                .unwrap_or_else(|_| {
+                    Err(AttemptError::Retryable(proto::WireError::with_code(
+                        "公共图片下载超时",
+                        "timeout",
+                    )))
+                })
+            } else {
+                request_via_candidate(
+                    parsed.clone(),
+                    proxy.as_ref(),
+                    has_more,
+                    has_proxy_fallback,
+                    remaining,
+                    downloaded,
+                    ordinary,
+                )
+                .await
+            };
+            match route_result {
                 Ok(image) => return Ok(image),
                 Err(AttemptError::Fatal(err)) => return Err(err),
                 Err(AttemptError::Retryable(err)) => {
@@ -325,27 +355,28 @@ async fn request_via_candidate(
             crate::server::core::egress::image_download_client(None, false, &host, &addresses)
                 .map_err(|_| AttemptError::Retryable(super::error("无法创建公共图片下载连接")))?
         };
+        // 不在 reqwest 请求上绑死整包超时，改由下方分别守护响应头超时与逐分片空闲超时，
+        // 避免高清大图正在稳定传输时被整包短超时半路掐断。
         let send = client.get(url.clone())
-            .timeout(DOWNLOAD_TIMEOUT)
             .header("user-agent", "Agent2API-PublicImages/1.0")
             .header("accept", "image/png, image/jpeg, image/webp")
             .header("accept-encoding", "identity")
             .send();
-        let mut response = if proxy.is_none() && has_more {
-            tokio::time::timeout(DIRECT_PROBE_TIMEOUT, send)
-                .await
-                .map_err(|_| AttemptError::Retryable(proto::WireError::with_code("公共图片下载超时", "timeout")))?
-                .map_err(|_| AttemptError::Retryable(super::error("公共图片下载连接失败")))?
+        let header_budget = if proxy.is_none() && has_more {
+            DIRECT_PROBE_TIMEOUT
         } else {
-            send.await
-                .map_err(|err| {
-                    if err.is_timeout() {
-                        AttemptError::Retryable(proto::WireError::with_code("公共图片下载超时", "timeout"))
-                    } else {
-                        AttemptError::Retryable(super::error("公共图片下载连接失败"))
-                    }
-                })?
+            HEADER_TIMEOUT
         };
+        let mut response = tokio::time::timeout(header_budget, send)
+            .await
+            .map_err(|_| AttemptError::Retryable(proto::WireError::with_code("公共图片下载超时", "timeout")))?
+            .map_err(|err| {
+                if err.is_timeout() {
+                    AttemptError::Retryable(proto::WireError::with_code("公共图片下载超时", "timeout"))
+                } else {
+                    AttemptError::Retryable(super::error("公共图片下载连接失败"))
+                }
+            })?;
         if response.status().is_redirection() {
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 return Err(AttemptError::Fatal(super::error("公共图片返回了不支持的跳转状态")));
@@ -381,7 +412,18 @@ async fn request_via_candidate(
         }
         let memory = crate::server::core::runtime_capacity::MemoryBudget::new();
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| AttemptError::Fatal(super::error("公共图片下载中断")))? {
+        loop {
+            let chunk = tokio::time::timeout(CHUNK_IDLE_TIMEOUT, response.chunk())
+                .await
+                .map_err(|_| AttemptError::Retryable(proto::WireError::with_code("公共图片下载超时", "timeout")))?
+                .map_err(|err| {
+                    if err.is_timeout() {
+                        AttemptError::Retryable(proto::WireError::with_code("公共图片下载超时", "timeout"))
+                    } else {
+                        AttemptError::Retryable(super::error("公共图片下载中断"))
+                    }
+                })?;
+            let Some(chunk) = chunk else { break; };
             // 即使这片越界、之后图片无效或下载失败，也不返还已经读取的累计预算。
             *downloaded = (*downloaded).saturating_add(chunk.len());
             if *downloaded > MAX_TOTAL_BYTES || bytes.len().saturating_add(chunk.len()) > budget {

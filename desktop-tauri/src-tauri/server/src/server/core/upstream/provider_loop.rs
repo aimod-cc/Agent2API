@@ -1302,9 +1302,23 @@ async fn attempt_queue(
                             return Err(error);
                         }
                     };
-                    let requested = model_of(ctx.body);
-                    let wire = crate::server::core::providers::catalog::wire_target_for_provider(&requested, provider_id, target.account.as_ref());
-                    if ctx.direct_model.is_none() && target.account.as_ref().and_then(crate::server::core::routing_groups::candidate_model).is_none() {
+                    if ctx.direct_model.is_none() {
+                        let requested = model_of(ctx.body);
+                        let candidate = target
+                            .account
+                            .as_ref()
+                            .and_then(crate::server::core::routing_groups::candidate_model);
+                        let wire = match candidate {
+                            Some(model) => crate::server::core::providers::catalog::direct_wire_target_for_provider(
+                                model,
+                                provider_id,
+                            ),
+                            None => crate::server::core::providers::catalog::wire_target_for_provider(
+                                &requested,
+                                provider_id,
+                                target.account.as_ref(),
+                            ),
+                        };
                         prepared.wire_model = wire.model;
                         prepared.body.to_mut()["model"] = json!(prepared.wire_model);
                         prepared.wire_reasoning = super::payload::apply_reasoning(
@@ -2351,6 +2365,7 @@ pub(super) async fn attempt_custom(
         let direct_model = ctx.direct_model.as_ref().map(|_| model_of(ctx.body));
         let route_model = direct_model.as_deref()
             .or_else(|| ctx.routing.group.as_ref().map(|group| group.model.as_str()));
+        let inherit_default_reasoning = ctx.direct_model.is_none() && ctx.routing.group.is_some();
         let attempt = if let Some(operation) = ctx.images {
             Box::pin(custom_forward::forward_images(
                 &service.store,
@@ -2410,6 +2425,7 @@ pub(super) async fn attempt_custom(
                 native.map(|native| native.protocol),
                 ctx.client_headers,
                 route_model,
+                inherit_default_reasoning,
                 proxy.clone(),
                 system_proxy_when_unset,
                 ctx.stream,

@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use super::{RoutingProfile, RoutingProfiles, CONFIG, CONFIG_UPDATE_LOCK};
 use crate::server::core::{account_order, account_store::store::AccountStore, routing, routing_scope};
 
-pub fn revision(profile: &RoutingProfile, settings: super::RoutingSettings, customized: bool) -> String {
+pub fn revision(profile: Option<&RoutingProfile>, settings: super::RoutingSettings, customized: bool) -> String {
     let value = json!({
         "profile": profile,
         "strategy": settings.strategy.as_str(),
@@ -34,9 +34,12 @@ pub fn save_workspace(
     let available = available.unwrap_or_else(|| routing_scope::available_providers(&visible));
     let mut next = super::current();
     if next.routing_profiles.group_for_model(model).is_some() { return Err("此模型 ID 已被自定义路由组占用".into()); }
-    let effective = routing_scope::materialize_profile_with(&visible, &available, model, &next.routing_profiles);
     let current_settings = next.routing_profiles.settings_for(model, next.routing);
-    if revision(&effective, current_settings, next.routing_profiles.model_profile(model).is_some()) != expected {
+    if revision(
+        next.routing_profiles.effective(model),
+        current_settings,
+        next.routing_profiles.model_profile(model).is_some(),
+    ) != expected {
         return Err("路由配置已在其他位置修改，请刷新当前配置后重试；草稿未丢失".to_string());
     }
     let mut profiles: RoutingProfiles = (*next.routing_profiles).clone();
@@ -49,6 +52,7 @@ pub fn save_workspace(
     }
     let mut priorities = Vec::new();
     if model.is_empty() {
+        let effective = routing_scope::materialize_profile_with(&visible, &available, model, &next.routing_profiles);
         if let Some(profile) = &profile {
             let sorting = account_order::sorting(&visible, crate::server::logging::now_ms());
             let mut groups = account_order::manual_groups(&visible);
@@ -107,3 +111,52 @@ pub fn save_workspace(
     crate::server::core::cloud_sync::auto_sync::notify_change();
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::config::{RoutingProviderScope, RoutingSettings};
+
+    #[test]
+    fn revision_tracks_persisted_profile_without_runtime_projection() {
+        let mut profiles = RoutingProfiles::default();
+        let settings = RoutingSettings::default();
+        let base_rev = revision(profiles.effective("gpt-4o"), settings, false);
+        assert_eq!(base_rev.len(), 64);
+
+        // 仅修改持久化配置时，revision 必须变化
+        let mut model_profile = RoutingProfile {
+            provider_scope: Some(RoutingProviderScope::All),
+            providers: vec!["p1".into()],
+            ..Default::default()
+        };
+        profiles.models.insert("gpt-4o".into(), model_profile.clone());
+        let custom_rev = revision(profiles.effective("gpt-4o"), settings, true);
+        assert_ne!(base_rev, custom_rev);
+
+        // 模拟后台展开出的运行时视图变化（providers/account_order 改变），不影响持久化配置的 revision
+        let accounts_before = vec![
+            json!({ "id": "a1", "provider": "p1", "priority": 1 }),
+            json!({ "id": "a2", "provider": "p1", "priority": 2 }),
+        ];
+        let accounts_after = vec![
+            json!({ "id": "a2", "provider": "p1", "priority": 1 }),
+            json!({ "id": "a1", "provider": "p1", "priority": 2 }),
+        ];
+        let eff_before = routing_scope::materialize_profile_with(
+            &accounts_before, &["p1".into()], "gpt-4o", &profiles,
+        );
+        let eff_after = routing_scope::materialize_profile_with(
+            &accounts_after, &["p1".into(), "p2".into()], "gpt-4o", &profiles,
+        );
+        assert_ne!(eff_before.providers, eff_after.providers);
+        assert_ne!(eff_before.account_order, eff_after.account_order);
+        assert_eq!(custom_rev, revision(profiles.effective("gpt-4o"), settings, true));
+
+        // 真实修改手动配置（如禁用提供商）时，revision 必须变化
+        model_profile.disabled_providers.push("p1".into());
+        profiles.models.insert("gpt-4o".into(), model_profile);
+        assert_ne!(custom_rev, revision(profiles.effective("gpt-4o"), settings, true));
+    }
+}
+

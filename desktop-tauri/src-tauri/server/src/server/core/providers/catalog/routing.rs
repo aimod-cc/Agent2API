@@ -171,6 +171,26 @@ pub fn wire_target_for_provider(model: &str, provider_id: &str, _account: Option
     resolved.unwrap_or_else(|| WireTarget { model: requested.to_string(), reasoning: None })
 }
 
+/// 路由分组已选定上游目标模型时的直接解析（不经别名重定向）：
+/// 保留模型清单中的精确大小写，并继承该默认模型在模型管理中绑定的思考等级。
+pub fn direct_wire_target_for_provider(model: &str, provider_id: &str) -> WireTarget {
+    let requested = model.trim();
+    if requested.is_empty() || custom_providers::is_custom_provider_id(provider_id) {
+        return WireTarget { model: requested.to_string(), reasoning: None };
+    }
+    let rules = model_rules::shared();
+    let manifest = manifest_for_provider(provider_id);
+    let id = manifest
+        .iter()
+        .find(|entry| model_id(entry).eq_ignore_ascii_case(requested))
+        .map(model_id)
+        .unwrap_or_else(|| requested.to_string());
+    let reasoning = rules
+        .binding(provider_id, &id, &id)
+        .and_then(|mapping| mapping.reasoning.clone());
+    WireTarget { model: id, reasoning }
+}
+
 /// 某一家实际会收到的上游模型真名（内置 / 插件与自定义提供商统一口径，供提示词规则与命中测试使用）。
 pub fn effective_upstream_model(model: &str, provider_id: &str, account: Option<&Value>) -> String {
     let requested = model.trim();

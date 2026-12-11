@@ -28,6 +28,7 @@ pub(super) async fn forward(
     quirks: &ProviderQuirks,
     body: &Value,
     route_model: Option<&str>,
+    inherit_default_reasoning: bool,
     client_headers: &HeaderMap,
     proxy: Option<ResolvedProxy>,
     system_proxy_when_unset: bool,
@@ -38,7 +39,11 @@ pub(super) async fn forward(
 ) -> Result<ForwardOutcome, GatewayError> {
     let requested = body.get("model").and_then(Value::as_str).unwrap_or("");
     let (wire_model, reasoning) = if route_model.is_some() {
-        (requested.to_string(), None)
+        if inherit_default_reasoning {
+            custom_providers::direct_wire_model_for(provider_id, requested)
+        } else {
+            (requested.to_string(), None)
+        }
     } else {
         custom_providers::wire_model_for(provider_id, requested)
     };

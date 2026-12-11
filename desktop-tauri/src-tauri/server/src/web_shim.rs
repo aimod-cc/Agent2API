@@ -27,10 +27,10 @@
 //!   · WorkBuddy / Qoder / Cline：设备授权轮询，网页端完全可用；
 //!   · AutoClaw（OAuth）：优先接收 loopback 回调，远程面板由网页端粘贴
 //!     最终回调地址兜底；CatPaw 由服务端 poll-token 兜底；
-//!   · 小浣熊：网页端把授权页切换到官方 `redirect` 分支，直接回到网关的
-//!     HTTP 回调 —— 前提是浏览器以回环地址访问面板（上游白名单只收
-//!     http://127.0.0.1 / localhost / [::1] + 显式端口，见
-//!     `raccoonCallbackOriginProblem`），不满足时发起前就弹指引拦下；
+//!   · 小浣熊：上游授权页白名单只接受 http://127.0.0.1 / localhost / [::1] +
+//!     显式端口。浏览器以回环地址访问面板时自动回跳接回；通过局域网 IP /
+//!     域名等远程地址访问时，不再拦截报错，而是省略 callbackOrigin 让网关
+//!     回退到本机回环回调地址，并在页面直接引导用户授权后复制回调链接粘贴提交；
 //!     Trae / Accio / CodeArts / Antigravity：网页端自动提供“粘贴回调地址”兜底。
 //!
 //! ── 壳特有命令的降级 ────────────────────────────────────────
@@ -1230,6 +1230,9 @@ pub fn shim_js() -> &'static str {
       if (dynamic && onlyExternal && config.mode === 'embedded' && hasUrl) {
         flow.notices.push('该供应商只支持外部浏览器，授权页将在浏览器标签页中打开，不会伪装成内嵌窗口。');
       }
+      if (config.raccoonRemoteManual) {
+        flow.notices.push('当前通过远程地址访问面板，小浣熊授权完成后浏览器会跳转到本机回环地址（页面显示无法访问属正常现象），请直接复制浏览器地址栏中的完整回调地址粘贴到下方提交。');
+      }
       var interval = Number(started.pollIntervalMs);
       // 插件 pollIntervalMs=0 是回调型，不代表关闭网关 /wait；不用于猜 manualCallback。
       flow.pollIntervalMs = Number.isFinite(interval) && interval > 0
@@ -1856,12 +1859,9 @@ pub fn shim_js() -> &'static str {
         flow.method = await selectedLoginMethod(target, options);
         if (desktop && flow.method.localOnly) throw new Error('此登录方式仅适用于本机网关');
         if (flow.canceled) throw canceledError();
-        if (target === 'raccoon') {
-          var problem = raccoonCallbackOriginProblem();
-          if (problem) await reportRaccoonCallbackProblem(problem);
-        }
+        var raccoonRemoteManual = target === 'raccoon' && Boolean(raccoonCallbackOriginProblem());
         var body = { provider: target, mode: 'external', methodIndex: options.methodIndex, locale: options.locale || 'zh-CN' };
-        if (target === 'raccoon') body.callbackOrigin = gatewayLocation.origin;
+        if (target === 'raccoon' && !raccoonRemoteManual) body.callbackOrigin = gatewayLocation.origin;
         if (flow.requestId) body.requestId = flow.requestId;
         if (Object.prototype.hasOwnProperty.call(options, 'inputs')) body.inputs = options.inputs;
         if (Object.prototype.hasOwnProperty.call(options, 'proxy')) body.proxy = options.proxy;
@@ -1871,6 +1871,7 @@ pub fn shim_js() -> &'static str {
         mode: mode || 'embedded',
         edition: edition || 'cn',
         autoOpenBrowser: !(options && options.autoOpenBrowser === false),
+        raccoonRemoteManual: target === 'raccoon' && Boolean(raccoonCallbackOriginProblem()),
       });
     },
     submitLoginCallback: function (state, callbackUrl) {
