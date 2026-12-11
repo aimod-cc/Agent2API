@@ -418,8 +418,16 @@ pub async fn start(id: &str, action: &str, target: &str) -> Result<Operation, St
     if action == "update" && pack.is_some_and(|pack| pack.support_state == super::PackSupportState::LegacyUnsupported) {
         return Err(super::support::LEGACY_REASON.to_string());
     }
+    const INSTALL_CATALOG_TTL_MS: i64 = 5 * 60 * 1000;
     let cached = catalog::snapshot();
-    let catalog = if cached["checked"] == true && cached["stale"] != true {
+    let now = logging::now_ms();
+    let checked_at = cached["checkedAt"].as_i64().unwrap_or(0);
+    let fresh = cached["checked"] == true
+        && cached["stale"] != true
+        && checked_at > 0
+        && now >= checked_at
+        && now - checked_at < INSTALL_CATALOG_TTL_MS;
+    let catalog = if fresh {
         cached
     } else {
         catalog::refresh(true).await?
