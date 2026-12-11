@@ -150,6 +150,7 @@ http://<サーバーIP>:3065/
 | `AGENT2API_PROXY_API_KEY` | ゲートウェイキーを 1 本事前設定し、「パネルで最初の 1 本を作る」手順を省略 |
 | `AGENT2API_PROXY_HOME` | データディレクトリ |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | リッスンアドレス（既定 `0.0.0.0`）/ ポート（既定 `3065`） |
+| `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推論リクエスト本文の上限（バイト単位の正整数、既定は無制限）。超過時は HTTP 413。 |
 | `AGENT2API_PANEL_PORT` | パネルを別ポートに分離: 管理プレーンがそのポートで待ち受け、メインポートは `/v1/*` のみを提供 |
 | `AGENT2API_ALLOW_NO_KEY` | `1` で fail-closed を無効化（純粋な内部ネットワーク限定） |
 | `AGENT2API_LOG_FILE` | ログファイルのパス。既定は `{データディレクトリ}/logs/server.log` |
@@ -195,6 +196,7 @@ services:
 | `AGENT2API_ADMIN_USER` + `AGENT2API_ADMIN_PASSWORD` | 管理者アカウントとパスワードを事前設定（パスワードは平文で指定、起動時に自動でハッシュ化）。未設定ならパネルで登録 |
 | `AGENT2API_PANEL_PORT` | パネルを別ポートに分離: 設定するとパネル（UI + `/api/*`）がそのポートだけで待ち受け、公開側はメインポートのみをマッピングして管理面を内部に留められます（パネルポートはループバックに束縛。`127.0.0.1:3066:3066` のように記述） |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | リッスンアドレス（既定 `0.0.0.0`）/ ポート（既定 `3065`） |
+| `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推論リクエスト本文の上限（バイト単位の正整数、既定は無制限）。超過時は HTTP 413。 |
 | `AGENT2API_ALLOW_NO_KEY` | `1` で fail-closed を無効化（キー未設定でも `/v1` を許可。純粋な内部ネットワーク限定） |
 | `AGENT2API_CAPTCHA_ENABLED` | ログインページの人間確認ウィジェット: 既定 `1`（有効）、`0` で無効 |
 | `AGENT2API_SELF_UPDATE` | コンテナ内の更新入口: 既定 `1`（有効。パネルから「ダウンロードして更新」可能）。`0` で無効化し手動更新のみに |
