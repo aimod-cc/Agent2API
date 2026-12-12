@@ -1088,6 +1088,27 @@ mod persistent_media_asset_tests {
             "task.list_recoverable", &serde_json::json!({"limit":10})).unwrap();
         assert_eq!(other["data"].as_array().map(Vec::len), Some(0));
 
+        let queued_upload = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.create", &serde_json::json!({
+                "media_kind":"video",
+                "request":{"prompt":"asset ownership test","duration":5},
+            })).unwrap();
+        let upload_task_id = queued_upload["task_id"].as_str().unwrap().to_string();
+        let processing = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.advance", &serde_json::json!({
+                "task_id":upload_task_id,
+                "revision":queued_upload["revision"],
+                "status":"processing"
+            })).unwrap();
+        let asset = persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.begin", &serde_json::json!({
+                "task_id":upload_task_id,
+                "kind":"video",
+                "mime":"video/mp4"
+            })).unwrap();
+        assert_eq!(asset["task_id"].as_str(), Some(upload_task_id.as_str()));
+        assert_eq!(processing["status"], "processing");
+
         drop(accounts);
         let _ = std::fs::remove_dir_all(dir);
     }
