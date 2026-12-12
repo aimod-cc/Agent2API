@@ -18,6 +18,10 @@ pub const PCM_SAMPLE_RATE: u32 = 24_000;
 
 /// 把 OpenAI 形状的请求映射成 Gemini `generateContent` 的请求体。
 pub fn build_request(model: &str, input: &str, voice: Option<&str>, speed: Option<f64>) -> Value {
+    // Gemini TTS 把纯文本当「指令」：只给正文它有时会去生成文本并回 400
+    // （"Model tried to generate text, but it should only be used for TTS"）。
+    // 实测 "Read aloud: …" 与 "请朗读以下内容：…" 都能稳定出音频，这里统一用英文前缀。
+    let spoken = format!("Read aloud: {}", input.trim());
     let voice = voice.map(str::trim).filter(|text| !text.is_empty()).unwrap_or(DEFAULT_VOICE);
     let mut generation = json!({
         "responseModalities": ["AUDIO"],
@@ -30,7 +34,7 @@ pub fn build_request(model: &str, input: &str, voice: Option<&str>, speed: Optio
     }
     json!({
         "model": model,
-        "contents": [{ "role": "user", "parts": [{ "text": input }] }],
+        "contents": [{ "role": "user", "parts": [{ "text": spoken }] }],
         "generationConfig": generation,
     })
 }
@@ -135,7 +139,7 @@ mod tests {
     #[test]
     fn request_carries_audio_modality_and_voice() {
         let body = build_request("gemini-2.5-flash-preview-tts", "你好", Some("Puck"), Some(1.5));
-        assert_eq!(body["contents"][0]["parts"][0]["text"], "你好");
+        assert_eq!(body["contents"][0]["parts"][0]["text"], "Read aloud: 你好");
         assert_eq!(body["generationConfig"]["responseModalities"][0], "AUDIO");
         assert_eq!(
             body["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
