@@ -956,20 +956,23 @@ impl ServerState {
             crate::spawn_task(async move {
                 loop {
                     let db = media_db.clone();
-                    let outcome = tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize), String> {
+                    let outcome = tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize, usize, usize), String> {
+                        let tasks = db::provider_media_tasks::Store::new(db.clone());
                         let store = db::provider_media_assets::Store::new(db)?;
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
+                        let (interrupted_failed, canceled_before_start) = tasks.recover_interrupted(now, 1000)?;
                         let stale_before = now.saturating_sub(24 * 60 * 60 * 1000);
                         let expired = store.prune_expired(now, 1000)?;
                         let abandoned = store.prune_stale_writing(now, stale_before, 1000)?;
                         let orphaned = store.cleanup_orphans()?;
-                        Ok((expired, abandoned, orphaned))
+                        Ok((expired, abandoned, orphaned, interrupted_failed, canceled_before_start))
                     }).await;
                     match outcome {
-                        Ok(Ok((expired, abandoned, orphaned))) if expired > 0 || abandoned > 0 || orphaned > 0 =>
-                            logging::log("[Media]", &format!("媒体存储维护完成：过期资源 {expired} 个，废弃未完成上传 {abandoned} 个，孤立文件 {orphaned} 个")),
+                        Ok(Ok((expired, abandoned, orphaned, interrupted_failed, canceled_before_start)))
+                            if expired > 0 || abandoned > 0 || orphaned > 0 || interrupted_failed > 0 || canceled_before_start > 0 =>
+                            logging::log("[Media]", &format!("媒体存储维护完成：过期资源 {expired} 个，废弃未完成上传 {abandoned} 个，孤立文件 {orphaned} 个；重启中断任务终止 {interrupted_failed} 个，未启动即取消 {canceled_before_start} 个")),
                         Ok(Ok(_)) => {}
                         Ok(Err(error)) => logging::log("[Media]", &format!("媒体存储维护失败：{error}")),
                         Err(error) => logging::log("[Media]", &format!("媒体存储维护任务异常：{error}")),
