@@ -1,0 +1,127 @@
+# Provider Media Tasks v1 (RFC)
+
+Status: Draft architecture for the Muse2API integration. This is a proposed host contract, not an implemented API.
+
+## Why this contract is needed
+
+Agent2API's existing scheduled/plugin task endpoints model scheduled work and plugin-defined automation. They are not a durable lifecycle for a user-requested image/video generation job. The WASM `tasks.v1` helper and MonkeyCode `http.managed-task.v1` likewise do not provide a general Provider media-job contract.
+
+Muse video generation is asynchronous and may take several minutes. A request must be accepted once, survive desktop/server restarts, be polled without resubmitting generation, support cancellation, and expose the finished media without moving large byte arrays through the 256 KiB native-helper JSON-RPC envelope.
+
+## Capability boundary
+
+A WASM Provider must explicitly declare `provider.media-tasks.v1`. The host owns:
+- task identity and durable task metadata;
+- account/provider binding and authorization on every operation;
+- idempotency and monotonic status transitions;
+- resource handles, chunk storage, retention and download URLs;
+- restart recovery and cancellation state.
+
+The Provider owns:
+- upstream submission and upstream task identifiers;
+- mapping upstream status to the common state machine;
+- polling/cancel behavior;
+- producing validated media resources and metadata.
+
+The native helper remains a narrowly scoped browser runtime. It must not become a general filesystem or arbitrary network API.
+
+## Common task state
+
+Allowed states:
+
+- `queued`: accepted by the host, upstream submission may still be pending;
+- `processing`: Muse has accepted the generation and is working;
+- `completed`: output resource is sealed and available;
+- `failed`: terminal failure with a sanitized error;
+- `canceled`: terminal cancellation confirmed or locally stopped.
+
+Transitions are monotonic. `completed`, `failed`, and `canceled` are terminal. An unknown Muse state must map to `processing` with an explanatory status note; it must never trigger another generation submission.
+
+## Provider-facing operations
+
+The exact wire names are subject to review, but the v1 behavior is fixed:
+
+### `media.task.create`
+
+Input: media kind (`image` or `video`), normalized request, account context, optional idempotency key.
+
+Behavior:
+1. Host validates the capability, account ownership, limits, and idempotency key.
+2. Provider submits exactly one upstream generation request.
+3. Host persists a new task ID, provider ID, account ID, upstream task ID, status, request digest, timestamps, and revision.
+4. The call returns `202` semantics with the host task ID. Repeating the same idempotency key and request returns the same task; reusing the key with a different digest returns conflict.
+
+### `media.task.get`
+
+Input: host task ID and expected revision (optional).
+
+Behavior:
+1. Host loads the task and verifies provider/account scope.
+2. Provider polls the existing upstream task; it must not submit a new generation.
+3. Host validates and persists the next monotonic state and returns a sanitized task view.
+4. A poll timeout does not change the task to failed; transient errors are retryable and recorded separately.
+
+### `media.task.cancel`
+
+Input: host task ID.
+
+Behavior:
+1. Host marks cancellation requested before invoking the Provider.
+2. Provider attempts a fixed upstream stop/cancel action for the associated browser task.
+3. Host records `canceled` only after local execution is stopped or upstream cancellation is confirmed. If the upstream cannot confirm, report a distinct cancellation-pending state/note without pretending the job is canceled.
+
+## Media resource contract
+
+Large media must never be returned in one helper JSON response.
+
+- Provider asks the host to create a write-only resource handle with a declared media kind, MIME type, and maximum byte budget.
+- Provider writes ordered chunks (recommended 64 KiB; hard maximum 128 KiB per call) with an expected offset and revision.
+- Host rejects gaps, overlaps, duplicate writes with different bytes, size overruns, invalid MIME/kind combinations, and writes after sealing.
+- Provider seals the resource with final byte length and SHA-256. Host verifies the digest and atomically makes the resource readable.
+- Task completion is valid only when the referenced resource is sealed and belongs to that task/account/provider.
+- Host serves the resource via an authenticated, range-capable content route. Video content must support HTTP Range and HEAD.
+- Resource handles are opaque and scoped; the Provider cannot choose arbitrary host filesystem paths or read another task's resource.
+
+Initial limits should be conservative and configurable (e.g. image 32 MiB, video 512 MiB) and enforced before disk allocation. Temporary partial resources are cleaned on task failure, cancellation, expiry, and startup recovery.
+
+## Persistence and concurrency
+
+Persist tasks/resources in the host database, not WASM memory or the native helper process. Every mutation uses a revision/CAS check. Account operations are serialized per account; independent accounts may proceed concurrently. The host must preserve the account binding captured at task creation even if the user later switches the active account or changes its proxy.
+
+On restart:
+- queued/processing tasks are restored;
+- the Provider is polled using the persisted upstream task identity;
+- no create/submission call is replayed automatically;
+- resources in writing state are either resumed from a verified offset or marked incomplete and cleaned;
+- terminal tasks remain queryable until retention expiry.
+
+## Security requirements
+
+- No Cookie, proxy password, raw page text, or arbitrary remote URL is exposed in task views/logs.
+- Reference media is validated by MIME, size, file signature, and safe URL policy before upload.
+- Account Cookie jars, browser contexts, proxy egress, and download/resource directories remain isolated.
+- Proxy failure is fail-closed and must never be translated into authentication failure.
+- Cancellation and polling are bounded and cannot execute arbitrary CDP methods or JavaScript from the WASM caller.
+
+## HTTP API mapping
+
+The host should expose provider-neutral routes for clients:
+- `POST /v1/videos` and `POST /v1/images/tasks` -> `media.task.create`;
+- `GET /v1/videos/{id}` and `GET /v1/images/tasks/{id}` -> `media.task.get`;
+- `POST /v1/videos/{id}/cancel` -> `media.task.cancel`;
+- `GET|HEAD /v1/videos/{id}/content` -> sealed resource stream with Range support.
+
+The route must not be enabled for providers that do not declare the capability. Existing scheduled/plugin tasks remain unchanged.
+
+## Acceptance tests
+
+1. Idempotent create returns one host task and does not double-submit.
+2. Polling never calls upstream create.
+3. Task status transitions are monotonic and terminal states cannot regress.
+4. Account binding survives active-account switches and proxy edits.
+5. Restart recovery polls existing upstream IDs without resubmitting.
+6. Chunk writes reject gaps, overlap, cross-task handles, and byte-budget overflow.
+7. Sealed resources pass digest verification and support Range/HEAD.
+8. Cancel races with completion safely; only one terminal state wins.
+9. Cookie/proxy secrets never appear in logs or public task views.
+10. A fake Provider exercises the complete lifecycle before Muse is enabled.
