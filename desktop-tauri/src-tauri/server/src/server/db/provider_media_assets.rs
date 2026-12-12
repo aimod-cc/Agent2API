@@ -216,6 +216,86 @@ impl Store {
         Ok((asset, data))
     }
 
+    /// List a bounded newest-first page for one provider/account only.
+    pub fn list(&self, provider: &str, account: &str, limit: usize, before: Option<i64>) -> Result<Vec<Asset>, String> {
+        if limit == 0 || limit > 200 { return Err("媒体列表分页大小无效".into()); }
+        self.db.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT r.resource_id,r.task_id,t.provider_id,t.account_id,r.media_kind,r.mime_type,
+                        r.state,r.byte_length,r.sha256,r.created_at,r.expires_at
+                 FROM provider_media_resources r JOIN provider_media_tasks t ON t.task_id=r.task_id
+                 WHERE t.provider_id=?1 AND t.account_id=?2 AND (?3 IS NULL OR r.created_at < ?3)
+                 ORDER BY r.created_at DESC,r.resource_id DESC LIMIT ?4"
+            ).map_err(|e| e.to_string())?;
+            let rows = statement.query_map(params![provider, account, before, limit as i64], row_to_asset)
+                .map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+        }).ok_or_else(|| "媒体资源数据库暂不可用".to_string())?
+    }
+
+    /// Remove expired resources in bounded batches. Task history is retained,
+    /// but the output pointer is cleared before bytes are unlinked.
+    pub fn prune_expired(&self, now: i64, limit: usize) -> Result<usize, String> {
+        if limit == 0 || limit > 1000 { return Err("媒体清理批量大小无效".into()); }
+        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let removed = self.db.with_mut(|conn| -> Result<Vec<String>, String> {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let keys = {
+                let mut statement = tx.prepare(
+                    "SELECT storage_key FROM provider_media_resources
+                     WHERE expires_at IS NOT NULL AND expires_at <= ?1
+                     ORDER BY expires_at ASC LIMIT ?2"
+                ).map_err(|e| e.to_string())?;
+                let rows = statement.query_map(params![now, limit as i64], |row| row.get::<_,String>(0))
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
+            };
+            for key in &keys {
+                tx.execute("UPDATE provider_media_tasks SET resource_id=NULL,revision=revision+1,updated_at=?1 WHERE resource_id=(SELECT resource_id FROM provider_media_resources WHERE storage_key=?2)",
+                    params![now,key]).map_err(|e| e.to_string())?;
+                tx.execute("DELETE FROM provider_media_resources WHERE storage_key=?1",[key])
+                    .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(keys)
+        }).ok_or_else(|| "媒体资源数据库暂不可用".to_string())??;
+        let count = removed.len();
+        for key in removed {
+            let _ = fs::remove_file(self.path(&key, false)?);
+            let _ = fs::remove_file(self.path(&key, true)?);
+        }
+        Ok(count)
+    }
+
+    /// Reconcile the private directory after a crash. Rows are authoritative:
+    /// files without a database resource row are safe to unlink.
+    pub fn cleanup_orphans(&self) -> Result<usize, String> {
+        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let known = self.db.with(|conn| {
+            let mut statement = conn.prepare("SELECT storage_key FROM provider_media_resources")
+                .map_err(|e| e.to_string())?;
+            let rows = statement.query_map([], |row| row.get::<_,String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<std::collections::HashSet<_>>>()
+                .map_err(|e| e.to_string())
+        }).ok_or_else(|| "媒体资源数据库暂不可用".to_string())??;
+        let mut removed = 0usize;
+        for entry in fs::read_dir(self.root.as_ref()).map_err(|e| format!("扫描媒体目录失败: {e}"))? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_type().map_err(|e| e.to_string())?.is_file() { continue; }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue; };
+            let key = name.strip_suffix(".part").or_else(|| name.strip_suffix(".blob"));
+            if let Some(key) = key {
+                if !known.contains(key) {
+                    fs::remove_file(entry.path()).map_err(|e| format!("清理孤立媒体文件失败: {e}"))?;
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
+    }
+
     /// Delete only the caller's resource. The completed task record remains as
     /// an audit entry, but its now-removed output reference is cleared.
     pub fn delete(&self, provider: &str, account: &str, resource_id: &str) -> Result<bool, String> {
