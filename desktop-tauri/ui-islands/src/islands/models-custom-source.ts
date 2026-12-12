@@ -181,6 +181,8 @@ export const CUSTOM_PROTOCOL_OPTIONS = [
   { value: 'anthropic', label: 'Anthropic - Messages', shortLabel: 'Anthropic Messages' },
   { value: 'gemini', label: 'Google - Gemini', shortLabel: 'Gemini' },
   { value: 'images', label: 'OpenAI - Images (/images/generations)', shortLabel: 'Images' },
+  { value: 'images_edits', label: 'OpenAI - Images (/images/edits)', shortLabel: 'Images Edits' },
+  { value: 'tts', label: 'OpenAI - Speech (/audio/speech)', shortLabel: 'Speech' },
   { value: 'embeddings', label: 'OpenAI - Embeddings', shortLabel: 'Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)', shortLabel: 'Rerank' },
   { value: 'decisions', label: 'OpenAI - Decisions (/decisions)', shortLabel: 'Decisions' },
@@ -196,6 +198,28 @@ export function normalizeCustomProtocol(value: unknown): CustomProtocolValue | u
 
 export function customProtocolLabel(value: unknown, short = false): string {
   const hit = CUSTOM_PROTOCOL_OPTIONS.find(item => item.value === String(value ?? '').trim())
+  if (!hit) return String(value || 'OpenAI - Chat Completions')
+  return short ? hit.shortLabel : hit.label
+}
+
+/**
+ * 插件提供商可选的请求协议。
+ *
+ * 与自定义家同一份清单：`images_edits`（改图）与 `tts`（语音合成）现在两边都有 ——
+ * 自定义家由宿主自己翻译（见 `core/providers/custom/forward`），插件那边只作为覆盖值
+ * 原样下发（见 `core/plugin_host/protocol_overrides`），插件不实现就没有效果。
+ */
+export const PLUGIN_PROTOCOL_OPTIONS = [...CUSTOM_PROTOCOL_OPTIONS] as const
+
+export type PluginProtocolValue = (typeof PLUGIN_PROTOCOL_OPTIONS)[number]['value']
+
+export function normalizePluginProtocol(value: unknown): PluginProtocolValue | undefined {
+  const text = String(value ?? '').trim()
+  return PLUGIN_PROTOCOL_OPTIONS.find(item => item.value === text)?.value
+}
+
+export function pluginProtocolLabel(value: unknown, short = false): string {
+  const hit = PLUGIN_PROTOCOL_OPTIONS.find(item => item.value === String(value ?? '').trim())
   if (!hit) return String(value || 'OpenAI - Chat Completions')
   return short ? hit.shortLabel : hit.label
 }

@@ -747,6 +747,9 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 安装的 Bytes 提取器读取最终扩展：局部有限上限后写覆盖外层 32 MiB。
         .route("/api/plugins", get(api::plugins::list))
         .route("/api/plugins/startup", get(api::plugins::startup))
+        // 插件提供商的请求协议覆盖（面板「模型」页读写）。
+        .route("/api/plugins/protocols", get(api::plugin_protocols::list))
+        .route("/api/plugins/protocols/{provider}", axum::routing::put(api::plugin_protocols::save).delete(api::plugin_protocols::clear))
         .route("/api/plugins/tasks", get(api::plugin_tasks::list).patch(api::plugin_tasks::configure))
         .route("/api/plugins/tasks/run", post(api::plugin_tasks::run))
         .route("/api/task-plugins", get(api::task_plugins::list).post(api::task_plugins::create))
@@ -1243,6 +1246,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         .route("/v1/images/generations", post(api::images::generations))
         .route("/v1/images/edits", post(api::images::edits))
         .route("/v1/embeddings", post(api::embeddings::create))
+        .route("/v1/audio/speech", post(api::tts::create))
         .route("/v1/rerank", post(api::rerank::create))
         .route("/v1/decisions", post(api::decisions::create_decisions))
         .route("/v1/systemone", post(api::decisions::create_systemone))

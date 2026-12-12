@@ -99,6 +99,43 @@ fn build_generate_payload(body: &Value, wire_model: &str) -> Value {
     Value::Object(outbound)
 }
 
+/// 改图的 JSON 形状（商汤等国产上游）：`{model, images:[{image_url}], prompt, n, size, ...}`。
+///
+/// 与 OpenAI 的 multipart 改图并列存在：`images_edits` 协议走这一支，`images` 仍走
+/// multipart。`watermark=false` / `prompt_extend=true` / `size=auto` 是商汤的硬要求，
+/// 但只在调用方没显式给的时候补默认值，不覆盖用户参数。
+fn build_edit_json_payload(body: &Value, wire_model: &str) -> Value {
+    let mut outbound = Map::new();
+    if let Some(object) = body.as_object() {
+        for (key, value) in object {
+            if key.starts_with("_wb_")
+                || value.is_null()
+                || matches!(key.as_str(), "stream" | "partial_images" | "mask")
+            {
+                continue;
+            }
+            outbound.insert(key.clone(), value.clone());
+        }
+    }
+    if !wire_model.is_empty() {
+        outbound.insert("model".to_string(), Value::String(wire_model.to_string()));
+    }
+    outbound.entry("n".to_string()).or_insert_with(|| json!(1));
+    outbound
+        .entry("size".to_string())
+        .or_insert_with(|| Value::String("auto".to_string()));
+    outbound
+        .entry("watermark".to_string())
+        .or_insert_with(|| Value::Bool(false));
+    outbound
+        .entry("prompt_extend".to_string())
+        .or_insert_with(|| Value::Bool(true));
+    outbound
+        .entry("response_format".to_string())
+        .or_insert_with(|| Value::String("url".to_string()));
+    Value::Object(outbound)
+}
+
 fn parse_data_image_url(link: &str) -> Result<(&str, &'static str, &str), GatewayError> {
     let rest = link.strip_prefix("data:").ok_or_else(|| {
         GatewayError::bad_request("图片编辑参考图必须是 data:image/...;base64 格式")
@@ -216,12 +253,21 @@ pub(crate) async fn forward(
     })?;
     let requested_model = route_model.or_else(|| body.get("model").and_then(Value::as_str));
     let protocol_owned = custom_providers::effective_protocol_of_provider(&provider, requested_model);
-    if protocol_owned != custom_providers::PROTOCOL_IMAGES {
+    let edits_only = protocol_owned == custom_providers::PROTOCOL_IMAGES_EDITS;
+    if protocol_owned != custom_providers::PROTOCOL_IMAGES && !edits_only {
         return Err(GatewayError::bad_request(format!(
             "自定义提供商「{}」当前模型未配置为图片生成协议（当前为 {protocol_owned}），请在模型管理中将请求协议调整为 Images",
             custom_providers::label_of(provider_id).unwrap_or_else(|| provider_id.to_string()),
         ))
         .with_code(unsupported_code(operation)));
+    }
+    // 改图协议只认 /v1/images/edits：生成入口在这里明确拒绝，别让上游报一个看不懂的错。
+    if edits_only && operation != ImageOperation::Edit {
+        return Err(GatewayError::bad_request(format!(
+            "自定义提供商「{}」的该模型配置为图片编辑协议，请通过 POST /v1/images/edits 调用",
+            custom_providers::label_of(provider_id).unwrap_or_else(|| provider_id.to_string()),
+        ))
+        .with_code("image_edit_required"));
     }
     let upstream_proto = upstream_protocol_label(operation);
     telemetry.note_upstream_protocol(upstream_proto);
@@ -278,6 +324,13 @@ pub(crate) async fn forward(
     let (content_type, outbound, capture_body) = match operation {
         ImageOperation::Generate => {
             let mut outbound = build_generate_payload(body, &wire_model);
+            quirks.apply_extra_body(&mut outbound);
+            let capture_body = outbound.clone();
+            ("application/json", outbound, capture_body)
+        }
+        ImageOperation::Edit if edits_only => {
+            // `images_edits` 协议：JSON 改图（商汤那套 images[] 形状）。
+            let mut outbound = build_edit_json_payload(body, &wire_model);
             quirks.apply_extra_body(&mut outbound);
             let capture_body = outbound.clone();
             ("application/json", outbound, capture_body)

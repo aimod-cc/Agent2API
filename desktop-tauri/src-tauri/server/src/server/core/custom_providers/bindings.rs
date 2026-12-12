@@ -327,7 +327,9 @@ pub fn public_models(provider: &Value) -> Vec<Value> {
         let effective_protocol = super::effective_protocol_of_provider(provider, Some(&target));
         if let Some(object) = item.as_object_mut() {
             object.insert("id".to_string(), Value::String(name));
-            if effective_protocol == super::PROTOCOL_IMAGES {
+            if effective_protocol == super::PROTOCOL_IMAGES
+                || effective_protocol == super::PROTOCOL_IMAGES_EDITS
+            {
                 object.insert("kind".to_string(), Value::String("image".to_string()));
                 object.insert("output_modalities".to_string(), json!(["image"]));
                 object.insert("supports_image_generation".to_string(), Value::Bool(true));

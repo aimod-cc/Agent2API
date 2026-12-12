@@ -302,9 +302,48 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 
 ---
 
-## 六、协议变更记录
+## 六、宿主侧的请求协议覆盖
+
+插件提供商的请求协议默认由插件自己决定（脚本插件按模型行的 `scriptApi.npm` 推导，
+WASM 插件在插件内部实现），宿主不干预。面板里可以给**任意插件提供商**再加一层宿主级覆盖，
+用来纠正「插件声明的协议与上游实际协议不一致」的情况。
+
+- **入口**：模型管理页 → 选中插件提供商的模型 → 右侧抽屉「请求协议（插件提供商）」。
+- **粒度**：提供商默认（整家一个）+ 模型级覆盖（逐模型）；模型级优先。
+- **存储**：配置文件的 `pluginProtocols` 键，
+  `{ "<provider>": { "protocol": "responses", "models": { "<模型 id>": "anthropic" } } }`；
+  覆盖与插件包分开存，插件升级、重装、重新拉取目录都不会冲掉。
+- **取值**：`chat_completions` / `responses` / `anthropic` / `gemini` / `images`（出图）/ `images_edits`（改图）/ `tts`（语音合成）；留空 = 跟随插件默认。
+  后三项宿主不翻译，只把值原样下发给插件 —— 插件自己决定要不要按它选上游接口。
+
+- **调用入口**：`tts` 走 `POST /v1/audio/speech`（OpenAI 形状：`{model, input, voice, speed}`）。
+  自定义提供商把协议设为 `tts` 后，宿主按 Google AI Studio 的 `generateContent`（`responseModalities: ["AUDIO"]`）翻译，
+  把返回的 base64 PCM 包成 WAV 回给客户端；`images_edits` 只认 `POST /v1/images/edits`。
+- **生效方式**
+  - **脚本插件**：覆盖值直接替代 `scriptApi.npm` 的推导结果，决定原生直通与协议转换。
+  - **WASM 插件**：宿主把覆盖值作为对话参数 `protocol` 下发给插件；认识该字段的插件按它选择
+    上游协议，不认识的原样忽略（行为与改动前一致）。
+- **接口**
+  - `GET /api/plugins/protocols`：读整份覆盖表。
+  - `PUT /api/plugins/protocols/{provider}`：`{ "protocol": "responses" | null, "models": { "<模型 id>": "anthropic" } }`；
+    两个字段都空等于删除这家。
+  - `DELETE /api/plugins/protocols/{provider}`：清掉这家提供商的全部覆盖。
+
+---
+
+## 七、协议变更记录
 
 每次调整插件协议、宿主能力或体积 / 资源上限，都在这里记录「变了什么、从哪个版本起生效、旧插件怎么办」。
+
+### 2026-12（3.6.7 之后）：插件提供商支持宿主侧请求协议覆盖
+
+- **变更内容**：新增配置文件键 `pluginProtocols` 与 `/api/plugins/protocols` 系列接口；模型管理页的
+  「请求协议」抽屉对插件提供商开放，支持提供商默认 + 模型级覆盖。WASM 对话参数新增可选 `protocol`。
+- **生效版本**：主程序 `3.6.7` 之后的发布版本。
+- **兼容性与迁移**
+  - 未设置覆盖时行为逐字节不变（不写键、不下发 `protocol`）。
+  - WASM 插件忽略未知参数即可，无需改动；想跟随宿主覆盖的插件读取对话参数 `protocol`。
+  - 不涉及 `pack.json` / `wasm.json` 格式变化，ABI 仍为 `1`。
 
 ### 2026-12（3.6.6 之后）：向第三方插件全面开放多组宿主能力（人机验证、通用二维码、入站图片、验证令牌池与受控本机 OAuth 回调）
 

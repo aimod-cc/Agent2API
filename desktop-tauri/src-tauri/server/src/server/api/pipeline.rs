@@ -181,6 +181,7 @@ enum ResolveKind {
     Embedding,
     Rerank,
     Decision,
+    Speech,
 }
 
 pub fn resolve_model(
@@ -205,6 +206,14 @@ pub fn resolve_embedding_model(
     scope: Option<&KeyScope>,
 ) -> Result<String, GatewayError> {
     resolve_model_for(state, payload, scope, ResolveKind::Embedding)
+}
+
+pub fn resolve_speech_model(
+    state: &ServerState,
+    payload: &mut Value,
+    scope: Option<&KeyScope>,
+) -> Result<String, GatewayError> {
+    resolve_model_for(state, payload, scope, ResolveKind::Speech)
 }
 
 pub fn resolve_rerank_model(
@@ -321,6 +330,7 @@ fn resolve_model_for(
         if kind == ResolveKind::Embedding { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
         if kind == ResolveKind::Rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
         if kind == ResolveKind::Decision { return Err(GatewayError::bad_request("对话路由组不能用于决策评估请求")); }
+        if kind == ResolveKind::Speech { return Err(GatewayError::bad_request("对话路由组不能用于语音合成请求")); }
         if let Some(object) = payload.as_object_mut() {
             object.insert("model".into(), group.model.clone().into());
             object.insert("_wb_route_group_id".into(), group.id.clone().into());

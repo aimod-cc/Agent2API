@@ -1427,6 +1427,11 @@ impl ProviderAdapter for RpcAdapter {
             // 网关改好的名字（模型改写发生在这之前）。
             let wire_model = body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
             params.insert("wire_model".into(), Value::String(wire_model.clone()));
+            // 面板里给这家设过请求协议时，把它作为提示下发给插件：认识这个字段的
+            // 插件按它选上游协议，不认识的插件原样忽略。未设置时不写键，老行为不变。
+            if let Some(protocol) = super::protocol_overrides::effective(self.id, body.get("model").and_then(Value::as_str)) {
+                params.insert("protocol".into(), Value::String(protocol));
+            }
 
             let strict = strict::applies(self.id);
             let mut params = Value::Object(params);

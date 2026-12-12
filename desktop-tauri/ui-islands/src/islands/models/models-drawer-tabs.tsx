@@ -65,6 +65,7 @@ import {
   visibilityOf,
   writeCapabilities,
   writeModelProtocol,
+  writeProviderProtocol,
   writeRemoveModel,
 } from '../models-panel-state'
 
@@ -131,16 +132,30 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
   const inheritLabel = custom ? t('自动') : t('继承')
   const clearLabel = custom ? t('恢复默认') : t('恢复继承')
 
-  const defaultProtocol = customSource.normalizeCustomProtocol(providerRecord?.protocol)
-    || customSource.normalizeCustomProtocol(model.providerProtocol)
+  // 自定义家与插件家共用这套选择器，但协议词表不同（插件家多改图 / TTS）。
+  const normalizeProtocol = custom ? customSource.normalizeCustomProtocol : customSource.normalizePluginProtocol
+  const protocolLabel = custom ? customSource.customProtocolLabel : customSource.pluginProtocolLabel
+  const protocolOptions: ReadonlyArray<{ value: string; label: string }> = custom
+    ? customSource.CUSTOM_PROTOCOL_OPTIONS
+    : customSource.PLUGIN_PROTOCOL_OPTIONS
+  const defaultProtocol = normalizeProtocol(providerRecord?.protocol)
+    || normalizeProtocol(model.providerProtocol)
     || 'chat_completions'
   const inferredProtocol = custom ? customSource.inferPresetModelProtocol(providerRecord, model.id) : undefined
-  const explicitProtocol = customSource.normalizeCustomProtocol(model.protocol)
+  const explicitProtocol = normalizeProtocol(model.protocol)
   const effectiveProtocol = explicitProtocol || inferredProtocol || defaultProtocol
   const protocolSelectValue = explicitProtocol || '__default__'
-  const defaultProtocolLabel = inferredProtocol && inferredProtocol !== defaultProtocol
-    ? t('自动匹配（{protocol}）', { protocol: customSource.customProtocolLabel(inferredProtocol) })
-    : t('跟随提供商默认（{protocol}）', { protocol: customSource.customProtocolLabel(defaultProtocol) })
+  const pluginProviderProtocol = custom ? undefined : normalizeProtocol(model.providerProtocol)
+  const providerProtocolValue = pluginProviderProtocol || '__inherit__'
+  const providerProtocolLabel = pluginProviderProtocol
+    ? protocolLabel(pluginProviderProtocol)
+    : t('跟随插件默认')
+  // 插件提供商没设过默认协议时，宿主不知道插件会用哪种协议：别拿 chat_completions 冒充。
+  const defaultProtocolLabel = !custom && !pluginProviderProtocol
+    ? t('跟随插件默认')
+    : inferredProtocol && inferredProtocol !== defaultProtocol
+      ? t('自动匹配（{protocol}）', { protocol: protocolLabel(inferredProtocol) })
+      : t('跟随提供商默认（{protocol}）', { protocol: protocolLabel(defaultProtocol) })
   const endpointUrl = custom
     ? customSource.previewCustomEndpointUrl(providerRecord?.baseUrl, effectiveProtocol, providerRecord?.urlSuffix)
     : ''
@@ -175,11 +190,36 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
 
   return (
     <>
-      {custom ? (
-        <section className='mm-drawer-section'>
+      <section className='mm-drawer-section'>
           <div className='mm-drawer-section-head'>
-            <h3>{t('请求协议（自定义提供商）')}</h3>
+            <h3>{custom ? t('请求协议（自定义提供商）') : t('请求协议（插件提供商）')}</h3>
           </div>
+          {custom ? null : (
+            <div className='mb-2.5 flex flex-col gap-1.5'>
+              <span className='text-[11px] text-muted-foreground'>{t('提供商默认协议（整家生效，模型级优先）')}</span>
+              <Select
+                value={providerProtocolValue}
+                onValueChange={next => {
+                  const val = String(next)
+                  void runRowAction(
+                    providerId + ':__provider_protocol__',
+                    () => writeProviderProtocol(providerId, val === '__inherit__' ? null : val),
+                    t('已更新 {provider} 的默认请求协议', { provider: providerLabelOf(providerId) }),
+                  )
+                }}
+              >
+                <SelectTrigger className='w-full'>
+                  <SelectValue>{providerProtocolLabel}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='__inherit__'>{t('跟随插件默认')}</SelectItem>
+                  {protocolOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <Select
             value={protocolSelectValue}
             onValueChange={next => {
@@ -189,19 +229,19 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
                 rowKeyOf(model),
                 () => writeModelProtocol(providerId, model.id, nextProto),
                 nextProto
-                  ? t('已将 {model} 的请求协议设为 {protocol}', { model: model.id, protocol: customSource.customProtocolLabel(nextProto) })
+                  ? t('已将 {model} 的请求协议设为 {protocol}', { model: model.id, protocol: protocolLabel(nextProto) })
                   : t('已将 {model} 恢复为默认协议', { model: model.id }),
               )
             }}
           >
             <SelectTrigger className='w-full'>
               <SelectValue>
-                {explicitProtocol ? customSource.customProtocolLabel(explicitProtocol) : defaultProtocolLabel}
+                {explicitProtocol ? protocolLabel(explicitProtocol) : defaultProtocolLabel}
               </SelectValue>
             </SelectTrigger>
             <SelectContent>
               <SelectItem value='__default__'>{defaultProtocolLabel}</SelectItem>
-              {customSource.CUSTOM_PROTOCOL_OPTIONS.map(option => (
+              {protocolOptions.map(option => (
                 <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
               ))}
             </SelectContent>
@@ -211,8 +251,7 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
               {endpointUrl}
             </div>
           ) : null}
-        </section>
-      ) : null}
+      </section>
 
       <section className='mm-drawer-section'>
         <div className='mm-drawer-section-head'>

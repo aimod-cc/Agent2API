@@ -51,6 +51,7 @@ mod packages;
 mod pack_view;
 mod process;
 pub(crate) mod process_guard;
+pub(crate) mod protocol_overrides;
 pub(crate) mod provider_settings;
 mod registry;
 mod rpc;

@@ -11,15 +11,25 @@ use crate::server::core::plugin_host::{Host, StreamEvent};
 use super::super::{account_egress, rpc, RpcStream};
 
 pub fn protocol(provider: &str, model: &str) -> Option<WireProtocol> {
+    // 先确认这家确实挂在脚本宿主上：本函数只回答「脚本插件这条链路会走哪种协议」，
+    // WASM 提供商的协议由插件自己决定（覆盖值经 rpc 的对话参数下发）。
     if !super::runtime::host().is_some_and(|host| {
         crate::server::core::plugin_host::host_for_provider(provider).is_some_and(|owner| Arc::ptr_eq(&owner, &host))
     }) { return None; }
+    // 用户显式设过覆盖时优先：脚本插件的 scriptApi.npm 只是插件作者的默认
+    // 声明，上游实际协议可能与之不符（同一家混着 Responses / Anthropic）。
+    if let Some(overridden) = super::super::protocol_overrides::effective(provider, Some(model)) {
+        // 覆盖值可能是 images / images_edits / tts —— 这些不是脚本通道能承接的
+        // 对话协议，映射不到就返回 None（脚本链路按「未知协议」处理，不猜）。
+        return WireProtocol::from_provider(&overridden);
+    }
     let rows = crate::server::core::plugin_host::rpc_cache::models_for(provider)?;
     let row = rows.iter().find(|row| row["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(model)))?;
     row_protocol(row)
 }
 
 pub fn has_protocol(provider: &str, protocol: WireProtocol) -> bool {
+    if super::super::protocol_overrides::effective(provider, None).as_deref() == Some(protocol.as_str()) { return true; }
     if !crate::server::core::plugin_host::host_for_provider(provider).is_some_and(|host| host.options.script) { return false; }
     crate::server::core::plugin_host::rpc_cache::models_for(provider)
         .is_some_and(|rows| rows.iter().any(|row| row_protocol(row) == Some(protocol)))

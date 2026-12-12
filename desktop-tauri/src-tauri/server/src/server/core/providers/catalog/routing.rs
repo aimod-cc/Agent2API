@@ -340,6 +340,7 @@ impl ChatRoutingIndex {
                 }
                 let protocol = custom_providers::effective_protocol_of_provider(&provider, Some(&name));
                 if protocol == custom_providers::PROTOCOL_IMAGES
+                    || protocol == custom_providers::PROTOCOL_IMAGES_EDITS
                     || protocol == custom_providers::PROTOCOL_EMBEDDINGS
                     || protocol == custom_providers::PROTOCOL_RERANK
                     || super::super::decisions::is_decision_protocol(&protocol)
