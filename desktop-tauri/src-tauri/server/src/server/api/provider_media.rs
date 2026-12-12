@@ -72,6 +72,10 @@ fn task_store(state: &ServerState) -> Result<TaskStore, Response> {
 }
 
 fn task_view(task: Task) -> serde_json::Value {
+    let safe_error = task.error_message.as_deref().map(|message| {
+        crate::server::core::plugin_host::redact_diagnostic(message)
+            .chars().take(512).collect::<String>()
+    });
     json!({
         "id":task.task_id,
         "provider":task.provider_id,
@@ -81,7 +85,7 @@ fn task_view(task: Task) -> serde_json::Value {
         "upstream_task_id":task.upstream_task_id,
         "resource_id":task.resource_id,
         "error_code":task.error_code,
-        "error_message":task.error_message,
+        "error_message":safe_error,
         "cancel_requested":task.cancel_requested,
         "poll_attempts":task.poll_attempts,
         "revision":task.revision,
@@ -350,7 +354,7 @@ mod tests {
             request_json:r#"{"prompt":"private prompt"}"#.into(),
             request_digest:"private-digest".into(), idempotency_key:Some("private-key".into()),
             upstream_task_id:Some("upstream-1".into()), resource_id:None,
-            error_code:None, error_message:None, cancel_requested:false,
+            error_code:None, error_message:Some("Authorization: Bearer very-secret-token".into()), cancel_requested:false,
             poll_attempts:2, revision:3, created_at:100, updated_at:200, expires_at:None,
         };
         let view = super::task_view(task);
@@ -360,6 +364,9 @@ mod tests {
         assert!(view.get("request_json").is_none());
         assert!(view.get("request_digest").is_none());
         assert!(view.get("idempotency_key").is_none());
+        let safe_error = view["error_message"].as_str().unwrap_or("");
+        assert!(!safe_error.contains("very-secret-token"));
+        assert!(!safe_error.contains("Bearer"));
     }
 
     #[test]
