@@ -365,7 +365,7 @@ mod tests {
     use crate::server::db::test_temp::TempDb;
 
     #[test]
-    fn lists_prunes_expired_and_reconciles_orphans() {
+    fn lists_prunes_expired_and_preserves_fresh_orphans() {
         let (db, _guard) = TempDb::open("media-assets-cleanup");
         let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
             task_id:"task-expiry".into(),provider_id:"muse".into(),account_id:"account-a".into(),
@@ -386,8 +386,8 @@ mod tests {
 
         let orphan = store.root.join(format!("asset_{}.part", "a".repeat(30)));
         fs::write(&orphan,b"orphan").unwrap();
-        assert_eq!(store.cleanup_orphans().unwrap(),1);
-        assert!(!orphan.exists());
+        assert_eq!(store.cleanup_orphans().unwrap(),0);
+        assert!(orphan.exists());
     }
 
     #[test]
