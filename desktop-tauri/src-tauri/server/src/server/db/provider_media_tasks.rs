@@ -472,14 +472,23 @@ mod tests {
     fn recoverable_task_lookup_is_scoped_to_the_selected_account() {
         let store = store();
         store.create(input("task-account-a", None, "digest-a")).unwrap();
+        let mut image = input("image-account-a", None, "digest-image");
+        image.media_kind = "image".into();
+        store.create(image).unwrap();
         let mut other = input("task-account-b", None, "digest-b");
         other.account_id = "acct-B".into();
         store.create(other).unwrap();
 
         let selected = store.list_recoverable_for_account("muse", "acct-A", 10).unwrap();
-        assert_eq!(selected.len(), 1);
-        assert_eq!(selected[0].task_id, "task-account-a");
-        assert_eq!(selected[0].account_id, "acct-A");
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().any(|task| task.task_id == "task-account-a"));
+        assert!(selected.iter().all(|task| task.account_id == "acct-A"));
+        let videos = store.list_recoverable_for_account_kind("muse", "acct-A", "video", 10).unwrap();
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].task_id, "task-account-a");
+        let images = store.list_recoverable_for_account_kind("muse", "acct-A", "image", 10).unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].task_id, "image-account-a");
         assert!(store.list_recoverable_for_account("muse", "acct-C", 10).unwrap().is_empty());
     }
 
