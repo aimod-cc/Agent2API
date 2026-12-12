@@ -399,11 +399,13 @@ mod muse_account_binding_tests {
 
     #[test]
     fn muse_media_resource_operations_are_bound_to_host_account() {
-        for operation in ["media.prepare_latest_image", "media.read_chunk", "media.clear"] {
+        for operation in ["media.generate_image", "media.prepare_latest_image", "media.read_chunk", "media.clear"] {
             let input = if operation == "media.read_chunk" {
                 json!({"account_key":"attacker-account","media_id":"media-1","offset":0,"length":1024})
             } else if operation == "media.clear" {
                 json!({"account_key":"attacker-account","media_id":"media-1"})
+            } else if operation == "media.generate_image" {
+                json!({"account_key":"attacker-account","prompt":"draw a blue bird"})
             } else {
                 json!({"account_key":"attacker-account"})
             };
@@ -419,6 +421,7 @@ mod muse_account_binding_tests {
             assert_eq!(bound["host_account_id"], "trusted-media-account");
             assert!(bound.get("account_key").is_none());
             assert_eq!(bound["media_id"], input["media_id"]);
+            assert_eq!(bound["prompt"], input["prompt"]);
         }
     }
 
