@@ -399,13 +399,22 @@ mod muse_account_binding_tests {
 
     #[test]
     fn muse_media_resource_operations_are_bound_to_host_account() {
-        for operation in ["media.generate_image", "media.prepare_latest_image", "media.read_chunk", "media.clear"] {
+        for operation in [
+            "media.generate_image", "media.prepare_latest_image", "media.read_chunk", "media.clear",
+            "media.upload_begin", "media.upload_chunk", "media.upload_attach", "media.clear_uploads",
+        ] {
             let input = if operation == "media.read_chunk" {
                 json!({"account_key":"attacker-account","media_id":"media-1","offset":0,"length":1024})
             } else if operation == "media.clear" {
                 json!({"account_key":"attacker-account","media_id":"media-1"})
             } else if operation == "media.generate_image" {
                 json!({"account_key":"attacker-account","prompt":"draw a blue bird"})
+            } else if operation == "media.upload_begin" {
+                json!({"account_key":"attacker-account","upload_id":"ref-0","mime":"image/png","size":64})
+            } else if operation == "media.upload_chunk" {
+                json!({"account_key":"attacker-account","upload_id":"ref-0","offset":0,"data":"AQID"})
+            } else if operation == "media.upload_attach" {
+                json!({"account_key":"attacker-account","upload_id":"ref-0"})
             } else {
                 json!({"account_key":"attacker-account"})
             };
@@ -422,6 +431,11 @@ mod muse_account_binding_tests {
             assert!(bound.get("account_key").is_none());
             assert_eq!(bound["media_id"], input["media_id"]);
             assert_eq!(bound["prompt"], input["prompt"]);
+            assert_eq!(bound["upload_id"], input["upload_id"]);
+            assert_eq!(bound["mime"], input["mime"]);
+            assert_eq!(bound["size"], input["size"]);
+            assert_eq!(bound["offset"], input["offset"]);
+            assert_eq!(bound["data"], input["data"]);
         }
     }
 
