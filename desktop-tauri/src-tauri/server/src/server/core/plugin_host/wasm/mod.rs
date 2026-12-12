@@ -128,7 +128,7 @@ pub(crate) fn contract() -> serde_json::Value {
         "mediaAssets": { "capability": "provider.media-assets.v1", "helper": "agent2api.media-assets.v1",
             "ownership": "host_current_provider_account", "chunkBytes": 48 * 1024,
             "operations": ["media.asset.begin", "media.asset.append", "media.asset.seal",
-                "media.asset.list", "media.asset.read", "media.asset.delete"] },
+                "media.asset.list", "media.asset.read", "media.asset.delete", "media.asset.clear_all"] },
         "catalog": "account_snapshots_provider_union",
         "tasks": { "declarations": "tasks.list", "categories": "tasks.categories", "placement": "host_owned",
             "categoryValues": ["checkin", "growth", "rewards", "maintenance", "other"],
