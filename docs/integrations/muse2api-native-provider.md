@@ -19,7 +19,7 @@ Agent2API 的 Provider Plugin 使用独立 WASM 包（`wasm32-unknown-unknown`�
 
 当前桥接的边界也必须准确理解：
 - `native.call` 是有界 JSON RPC，宿主请求/响应限制为 256 KiB；
-- 宿主不会自动把 Muse 账号 Cookie、账号代理注入 helper；首版需要由 Muse WASM 在当前账号上下文中构造最小化 payload；
+- 宿主已对 Muse Helper 的上下文操作注入可信账号绑定：移除 WASM 自报的 `account_key`，改用本次宿主调用的账号 ID；`context.ensure` 还会注入宿主选定的代理出口和直连/系统代理策略。Cookie 仍由 Muse WASM 从当前账号 secret 中取出后传给受限 helper；
 - 大媒体不能通过该 JSON RPC 回传；
 - Agent2API 尚无通用 Provider 级持久化视频任务接口。
 
@@ -47,14 +47,13 @@ Muse2API 的 `app.py` 提供 Chat / Responses / Anthropic、Images、Videos 和�
 
 Helper ID：`muse.browser.v1`
 
-首期固定操作：
-- `runtime.check`：检查 Chromium/runtime 是否可用，不启动浏览器。
-- `browser.start`：启动或连接 helper 自己管理的浏览器 supervisor。
-- `context.open`：根据校验过的 Cookie 与代理配置创建隔离账号上下文。
-- `context.close`：关闭一个不透明上下文句柄。
-- `chat.start` / `chat.read`：后续文本聊天工作流。
-- `operation.cancel`：取消操作并清理页面与 CDP session。
-- `media.describe`：只返回媒体元数据与不透明引用，不回传媒体二进制。
+当前已实现的固定操作：
+- `runtime.check`、`browser.start`、`browser.stop`：检查、启动和停止受控 Chromium Runtime。
+- `context.ensure`、`context.dispose`：按宿主账号创建/复用/销毁独立 BrowserContext，并使用宿主选定代理。
+- `context.set_cookies`：只清理目标 BrowserContext 的旧 Cookie，再注入 `.muse.ai` Cookie，保留过期时间并拒绝过期 `hatch_sess`。
+- `session.verify`：只访问固定 `https://muse.ai/thread/new` 页面，检测页面初始化、聊天输入框和登录提示；仅返回 authenticated / logged_out / indeterminate，不返回 Cookie 或页面正文。
+
+后续操作规划：`chat.start` / `chat.poll` / `chat.cancel`、媒体资源引用与读取；这些尚未实现。
 
 禁止通用 `cdp.send`、`page.evaluate`、shell、任意文件路径和任意 URL 操作。所有操作严格校验输入字段、长度、期限、并发和取消信号。
 
@@ -62,8 +61,9 @@ Helper ID：`muse.browser.v1`
 
 ## 5. 账号、Cookie 与代理边界
 
-当前 `native.call` payload 是调用方提供的 JSON，宿主不会自动解析 Muse 账号 secret/proxy。首版必须遵循：
-- Muse WASM 仅传递当前请求账号所需的最小 Cookie 和代理信息；
+当前 `native.call` payload 仍是受限 JSON，但 Muse 上下文操作的账号身份和代理由宿主绑定：
+- Muse WASM 仅传递当前账号所需的最小 Cookie 和过期时间；
+- 宿主覆盖账号标识并注入代理选择，helper 不信任 WASM 自报 account_key；
 - helper 不得枚举账号，也不得仅凭外部 account ID 读取其他账号；
 - helper 不能将 Cookie、代理密码、Authorization 或 CDP websocket token 写入日志；
 - 每个账号使用独立 BrowserContext、Cookie jar、下载目录和代理出口；
@@ -100,11 +100,12 @@ Agent2Providers Fork 的 `wasm/muse/` 已新增：
 - 盘点 Agent2API WASM、Native Helper、scheduled tasks 和 image task API。
 - 确认已有 `native.helpers.v1` 桥接，以及视频任务/媒体资源接口缺口。
 
-### Phase 1 — 账号与 Browser Helper
-- 保持 Cookie 导入安全边界和测试。
-- 在 Agent2Providers 增加专用原生 `muse.browser.v1` Helper，接入现有 `native_helpers` / `native_call` SDK。
-- 先实现 runtime 检测、BrowserContext 创建/关闭和登录态探测。
-- 接入最小 Cookie/代理 payload、CAS Cookie 写回、账号隔离、代理失败关闭、取消和资源清理测试。
+### Phase 1 — 账号与 Browser Helper（基础切片已完成）
+- 已实现专用原生 `muse.browser.v1` Helper、Chromium Runtime 和受限 CDP 通道。
+- 已实现宿主账号绑定、宿主代理注入、BrowserContext 隔离、Cookie 注入/过期检查/按上下文清理。
+- 已实现固定 Muse 页面会话探测；真实 Muse 账号登录尚未验收。
+- 真实 Chrome CI 已通过双账号 Cookie 隔离、Cookie 刷新清理、页面级 CDP 命令和每账号代理路由测试；Agent2API Ubuntu/Windows/macOS 服务端测试通过。
+- 仍需完成真实 Muse 登录验收、认证代理、系统代理转发、Cookie 轮换 CAS 写回和取消/资源清理。
 
 ### Phase 2 — 最小文本聊天
 - 完成 Muse 页面工作流、超时与取消语义。
