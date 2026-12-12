@@ -960,7 +960,7 @@ impl ServerState {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
-            match tasks.recover_interrupted(now, 1000) {
+            match tasks.recover_interrupted("muse", now, 1000) {
                 Ok((failed, canceled)) if failed > 0 || canceled > 0 =>
                     logging::log("[Media]", &format!("媒体任务启动恢复完成：中断任务终止 {failed} 个，未启动即取消 {canceled} 个")),
                 Ok(_) => {}
