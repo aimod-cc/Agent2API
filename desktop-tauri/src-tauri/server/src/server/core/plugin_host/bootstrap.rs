@@ -698,8 +698,13 @@ fn persistent_media_task_call(
         "task.list_recoverable" => {
             let limit = payload.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(50);
             if limit == 0 || limit > 100 { return Err("媒体任务恢复列表上限为 100".into()); }
-            let items = tasks.list_recoverable_for_account(provider, account, limit as usize)?
-                .iter().map(|task| {
+            let recoverable = if let Some(kind) = optional_text("media_kind") {
+                if !matches!(kind, "image" | "video") { return Err("媒体任务类型筛选无效".into()); }
+                tasks.list_recoverable_for_account_kind(provider, account, kind, limit as usize)?
+            } else {
+                tasks.list_recoverable_for_account(provider, account, limit as usize)?
+            };
+            let items = recoverable.iter().map(|task| {
                     // Only the provider's trusted, account-scoped worker receives its
                     // own request body; management API projections never expose it.
                     let mut item = view(task);
