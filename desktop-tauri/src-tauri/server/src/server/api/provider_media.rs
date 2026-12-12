@@ -126,6 +126,9 @@ pub async fn create_task(
     if provider != "muse" {
         return management_error(StatusCode::BAD_REQUEST, "当前管理队列仅接入 Muse 视频任务");
     }
+    if !crate::server::core::plugin_host::serves_provider(provider) {
+        return management_error(StatusCode::SERVICE_UNAVAILABLE, "Muse 提供商插件尚未加载，暂时不能创建视频任务");
+    }
     let actual_provider = state.store().account_provider_of(account);
     if actual_provider.as_deref() != Some(provider) {
         return management_error(StatusCode::NOT_FOUND, "账号不存在或不属于该提供商");
