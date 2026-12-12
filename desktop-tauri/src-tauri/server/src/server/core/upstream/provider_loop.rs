@@ -3111,7 +3111,13 @@ mod local_failure {
         let now = crate::server::logging::now_ms();
         let error = super::quota_refusal_error("配额拒绝".to_string(), now + 90_000, true);
         assert_eq!(429, error.status_code);
-        assert_eq!(Some(90), error.retry_after_secs);
+        // 秒数是「reset_at - 取数时刻」现算的：两次 now_ms() 之间跨过毫秒边界就会
+        // 从 90 掉到 89（覆盖率插桩下更容易触发），断言给一个 1 秒的容差。
+        assert!(
+            matches!(error.retry_after_secs, Some(89) | Some(90)),
+            "retry_after_secs 应为 89~90，实际 {:?}",
+            error.retry_after_secs
+        );
         // 算不出恢复时刻（0）：仍然是 429，但**不带头** —— 不给编造的等待时长
         let unknown = super::quota_refusal_error("配额拒绝".to_string(), 0, true);
         assert_eq!(429, unknown.status_code);
