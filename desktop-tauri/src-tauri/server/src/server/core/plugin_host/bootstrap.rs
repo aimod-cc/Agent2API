@@ -623,7 +623,13 @@ fn persistent_media_task_call(
             if !request.is_object() { return Err("媒体任务请求必须是 JSON 对象".into()); }
             let request_json = serde_json::to_string(request).map_err(|_| "媒体任务请求无法序列化")?;
             if request_json.len() > 64 * 1024 { return Err("媒体任务请求超过 64 KiB".into()); }
-            let digest = Sha256::digest(request_json.as_bytes());
+            // The idempotency digest covers both the media kind and the normalized
+            // request. Reusing a key for an image instead of a video is a conflict.
+            let digest_input = serde_json::to_vec(&serde_json::json!({
+                "media_kind": media_kind,
+                "request": request
+            })).map_err(|_| "媒体任务摘要无法计算")?;
+            let digest = Sha256::digest(&digest_input);
             let request_digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
             let idempotency_key = optional_text("idempotency_key").map(str::to_string);
             if idempotency_key.as_ref().is_some_and(|key| key.is_empty() || key.len() > 256) {
