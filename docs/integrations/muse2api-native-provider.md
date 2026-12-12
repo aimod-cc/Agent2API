@@ -1,6 +1,6 @@
 # Muse2API WASM Provider 整合方案
 
-状态：Phase 0 源码与接口盘点完成；WASM 账号导入骨架已提交到 Agent2Providers Fork，账号单元测试和 wasm32 编译检查已通过 CI；Chromium Runtime、聊天、图片和视频尚未实现或验收。
+状态：Phase 0 源码与接口盘点完成；WASM 账号导入骨架已提交到 Agent2Providers Fork，账号单元测试和 wasm32 编译检查已通过 CI。最新 SDK 源码核对发现，旧原生 Provider 进程不是 WASM Native Helper，且当前尚未确认第三方可用的 helper API；宿主契约是 Chromium Runtime 的前置阻塞。聊天、图片和视频尚未实现或验收。
 
 目标分支：`feat/muse-native-provider`
 
@@ -13,7 +13,7 @@
 
 Agent2API 的正式 Provider Plugin 使用独立 WASM 包（`wasm32-unknown-unknown`），通过 `agent2api-wasm-sdk` 和 `wasm.json` 的宿主能力 / HTTPS origins 白名单运行。WASM 不提供 WASI，不能直接启动 Chromium、读本机文件或任意建立套接字。
 
-Agent2Providers 仓库还保留旧原生进程 Provider 包（`crates/providers`），并提供可由 WASM 显式授权调用的 `native.helpers.v1` / `sdk::native_call` 机制。两者不能混为一谈。
+Agent2Providers 仓库还保留旧原生进程 Provider 包（`crates/providers`），使用 `agent2api-provider-sdk` 的 `Provider` trait 和 stdin/stdout JSON-RPC。源码核对显示，这套旧 SDK 并没有 `native_helpers()` / `native_call()` 注册与调用入口；旧原生 Provider 进程也不会自动成为 WASM 的 helper。Agent2API 文档提到若干宿主本机能力，但其中部分明确受官方提供商白名单保护，不能据此推断第三方 Muse 包已获授权。两套体系不能混为一谈。
 
 目标拆分：
 1. `wasm/muse`：Muse Provider、账号规范化、Cookie secret/public、协议适配。
@@ -32,9 +32,11 @@ Muse2API 的 `app.py` 提供 Chat / Responses / Anthropic、Images、Videos、�
 - Chat / Responses / Anthropic 目前主要是纯文本兼容；不能宣称结构化工具调用闭环。
 - Videos 是异步任务，需要提交、轮询、取消和取回媒体内容。
 
-## 3. Chromium Runtime 设计
+## 3. Chromium Runtime 设计与宿主前置条件
 
-优先使用 Agent2API 已有的受控原生辅助机制，而不是给 WASM 开放通用进程执行：
+**当前阻塞：尚未确认存在已向第三方开放的 Native Helper API。** 在宿主正式提供可授权、可撤销、按包 digest 绑定的 helper 能力之前，不应在 Agent2Providers 里写一个 WASM 无法调用的孤立原生进程，也不能把 Muse 伪装成普通 HTTP Provider。
+
+建议先由 Agent2API 宿主增加通用受控能力（暂定 `native.helpers.v1`），而不是给 WASM 开放通用进程执行：
 - WASM 声明固定 helper ID；原生包声明可提供的 helper 与 operations；
 - 用户明确授权后，宿主按 helper 包版本和 digest 绑定授权；
 - helper 只接受严格 schema 的结构化 Muse 操作；
@@ -78,11 +80,11 @@ Agent2Providers Fork 的 `wasm/muse/` 已新增：
 - 盘点 Agent2API WASM、native helper、scheduled tasks 和 image task API。
 - 确认视频任务缺少 Provider 级异步 API。
 
-### Phase 1 — 账号与 Runtime
+### Phase 1 — 账号与 Runtime 宿主契约
 - 编译并修复 WASM Cookie 导入。
-- 实现固定的 Chromium 检测、启动、账号 BrowserContext 隔离与关闭。
-- 接入账号代理、Cookie 注入/读取与 CAS 写回。
-- 测试账号隔离、代理失败关闭、取消和资源清理。
+- 提交并评审第三方可授权的 Native Helper 宿主契约；明确用户授权、包 digest 绑定、operation schema、账号 secret/proxy 注入和资源句柄。
+- 宿主 API 合入后，再实现固定的 Chromium 检测、启动、账号 BrowserContext 隔离与关闭。
+- 接入账号代理、Cookie 注入/读取与 CAS 写回，并测试账号隔离、代理失败关闭、取消和资源清理。
 
 ### Phase 2 — 最小文本聊天
 - 完成 Muse 页面流程和取消语义。
