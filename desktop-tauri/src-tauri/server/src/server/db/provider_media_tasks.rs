@@ -246,6 +246,30 @@ impl Store {
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
+    /// Account-scoped startup recovery. A provider runtime must never receive
+    /// another account's task IDs through a selected-account invocation.
+    pub fn list_recoverable_for_account(
+        &self, provider: &str, account: &str, limit: usize,
+    ) -> Result<Vec<Task>, String> {
+        if limit == 0 || limit > 1000 {
+            return Err("媒体任务恢复批量大小无效".into());
+        }
+        self.db.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                        idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                 FROM provider_media_tasks
+                 WHERE provider_id=?1 AND account_id=?2
+                   AND status IN ('queued','processing','cancel_pending')
+                 ORDER BY updated_at ASC LIMIT ?3",
+            ).map_err(|e| e.to_string())?;
+            let rows = statement.query_map(params![provider, account, limit as i64], row_to_task)
+                .map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
     /// Persist cancellation intent before invoking the provider. The provider
     /// must confirm stopping before the task can become canceled.
     pub fn request_cancel(&self, provider: &str, account: &str, task_id: &str, now: i64) -> Result<Task, String> {
