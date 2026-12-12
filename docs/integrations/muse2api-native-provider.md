@@ -10,7 +10,7 @@
 
 ## 1. 已核实的架构约束
 
-Agent2API 的提供商必须使用独立 WASM 包；WASM 不提供 WASI、任意进程启动、任意文件系统或浏览器绑定。网络请求必须经宿主 SDK 和清单授权。每次 WASM 调用会创建新实例，账号与会话状态必须使用宿主提供的受控持久化能力。
+Agent2API 的 Provider 插件源码位于独立仓库 Agent2Providers。该仓库当前的 Provider SDK 采用独立原生可执行文件，由网关通过 stdin/stdout 的 JSON 行 RPC 启动与通信；Provider trait、PluginCtx、账号回调、设置和管理动作均定义在该仓库。不得把 WASM 当作当前插件仓库的实现前提。
 
 Muse2API 当前不是纯 HTTP API 适配器。其 README 描述的主要执行路径依赖 Chromium CDP、热标签页 / WebSocket 隧道、独立 BrowserContext、账号 Cookie、浏览器媒体上传与异步生成任务。仓库还包含 FastAPI 管理 API、管理页面、JSON 账号 / 任务存储、Chrome 导号扩展、媒体库和缩略图逻辑。
 
@@ -18,9 +18,9 @@ Muse2API 当前不是纯 HTTP API 适配器。其 README 描述的主要执行�
 
 ## 2. 目标架构
 
-### 2.1 Provider 包（WASM）
+### 2.1 Provider 原生插件（独立可执行文件）
 
-新增独立身份 `muse` 的 WASM Provider，负责：
+新增独立身份 `muse` 的 Rust 原生 Provider（由 Agent2Providers 构建为独立插件可执行文件），负责：
 - Provider 握手、模型目录与能力声明；
 - 账号规范化、稳定身份、凭证公开视图；
 - Chat / SSE 协议适配；
@@ -30,9 +30,9 @@ Muse2API 当前不是纯 HTTP API 适配器。其 README 描述的主要执行�
 
 包只声明经过源码与真实协议证据确认的 HTTPS origins 和宿主 requires。初始 `verified` 必须为 false；未真实验收的能力标记为 implemented-unverified 或 undeclared。
 
-### 2.2 受控 Muse Runtime（宿主侧能力，需另行设计审批）
+### 2.2 受控 Muse Runtime（Provider 进程内或辅助进程）
 
-CDP、Chromium BrowserContext、热连接复用、浏览器上传下载等不能由 WASM 自行执行。若逆向确认这些步骤不可由受支持的 HTTPS / WebSocket 请求替代，则需要新增一个最小权限宿主服务，例如 `muse.browser.v1`：
+CDP、Chromium BrowserContext、热连接复用、浏览器上传下载应由 Provider 的原生进程管理，或经审查后由其受控辅助进程管理。先核对插件进程的子进程、数据目录和关闭生命周期约束；不要未经核实就假定 `native_helpers/native_call` 是通用浏览器运行时。Runtime 至少需要：
 - 只接受结构化的 Muse 操作，不暴露任意命令执行；
 - 按 provider、账号和任务隔离 BrowserContext；
 - Cookie / Session 只在加密账号 secret 与受控 runtime 间传递；
@@ -41,7 +41,7 @@ CDP、Chromium BrowserContext、热连接复用、浏览器上传下载等不能
 - Docker、Windows、macOS、Linux 使用同一受控接口，平台差异留在 runtime 实现层；
 - 不允许远程管理接口直接读取本机浏览器 Cookie 或任意文件。
 
-该能力会涉及 WASM 宿主 ABI / SDK 权限契约变更，必须先完成威胁建模和协议联动文档，再编写插件调用。不能在 `wasm.json` 中虚构 requires 名称。
+如果最终确需网关侧能力扩展，必须先完成威胁建模、协议契约与兼容性设计，再实现调用。
 
 ### 2.3 管理界面
 
@@ -112,6 +112,6 @@ CDP、Chromium BrowserContext、热连接复用、浏览器上传下载等不能
 
 ## 6. 当前阻塞与下一步
 
-Agent2API 主仓库的 WASM Provider 源码位于独立插件仓库工作区；主仓库树中没有可直接提交的 `plugin/Agent2Providers` 源码目录。本分支目前只能提交主仓库范围内的设计基线。开始 Phase 1 前，需要取得并连接 Agent2Providers 插件仓库的写入权限，或由用户提供该仓库的可写 Fork。
+Agent2Providers 插件仓库已取得可写 Fork，并已创建工作分支。已确认当前插件契约为原生独立进程，不是 WASM。下一步在 Agent2Providers 仓库继续完成 SDK / 网关契约盘点，再开始最小原生 Provider。
 
 本次提交不修改 `main`，不创建 Release，不触发上游账号操作，也不宣称功能已实现。
