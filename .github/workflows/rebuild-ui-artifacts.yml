@@ -1,0 +1,60 @@
+name: Rebuild checked-in UI artifacts
+
+on:
+  push:
+    branches: [feat/muse-native-provider]
+    paths:
+      - "desktop-tauri/ui-kit/**"
+      - "desktop-tauri/ui-islands/**"
+      - "desktop-tauri/mobile/**"
+      - "desktop-tauri/i18n/**"
+      - ".github/workflows/rebuild-ui-artifacts.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rebuild-ui-artifacts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }}
+          persist-credentials: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            desktop-tauri/ui-kit/package-lock.json
+            desktop-tauri/ui-islands/package-lock.json
+            desktop-tauri/mobile/package-lock.json
+            desktop-tauri/i18n/package-lock.json
+      - name: Install frontend dependencies
+        run: |
+          npm --prefix desktop-tauri/ui-kit ci
+          npm --prefix desktop-tauri/ui-islands ci
+          npm --prefix desktop-tauri/mobile ci
+          npm --prefix desktop-tauri/i18n ci
+      - name: Rebuild source-derived UI assets
+        run: |
+          npm --prefix desktop-tauri/ui-islands run build
+          npm --prefix desktop-tauri/mobile run build
+          node desktop-tauri/i18n/build.mjs
+      - name: Commit generated assets
+        shell: bash
+        run: |
+          git add desktop-tauri/ui
+          if git diff --cached --quiet; then
+            echo "UI artifacts already match source."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build(ui): refresh generated artifacts [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
