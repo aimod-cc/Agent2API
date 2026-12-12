@@ -1,0 +1,30 @@
+name: Muse host account binding check
+
+on:
+  push:
+    branches: [feat/muse-native-provider]
+    paths:
+      - "desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/native.rs"
+      - ".github/workflows/muse-host-binding-check.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/native.rs"
+      - ".github/workflows/muse-host-binding-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  muse-host-binding:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-tauri/src-tauri -> ../../target
+      - name: Test Muse host account and proxy binding
+        working-directory: desktop-tauri/src-tauri
+        run: cargo test --locked -p agent2api-server muse_account_binding_tests
