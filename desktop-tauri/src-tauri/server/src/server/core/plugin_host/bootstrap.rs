@@ -391,6 +391,27 @@ impl GatewayCallbacks for StoreCallbacks {
         })
     }
 
+    fn media_task_call(
+        &self,
+        provider: String,
+        account: String,
+        operation: String,
+        payload: serde_json::Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<serde_json::Value, proto::WireError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            self.check_provider(&provider)?;
+            let actual = self.check_account(&account, Some(&provider))?;
+            let store = self.store.clone();
+            crate::server::core::blocking::run(move || {
+                persistent_media_task_call(&store, &provider, &actual, &operation, &payload)
+            }).await
+                .map_err(|error| proto::WireError::with_code(error.message, proto::WireError::INTERNAL))?
+                .map_err(|message| proto::WireError::with_code(message, "bad_params"))
+        })
+    }
+
     fn log(&self, level: String, message: String) {
         super::logs::receive(&self.store, &level, &message, serde_json::Value::Null);
     }
@@ -559,6 +580,111 @@ fn persistent_media_asset_call(
             Ok(serde_json::json!({ "deleted": deleted }))
         }
         _ => Err("未知的宿主持久化媒体操作".into()),
+    }
+}
+
+/// Dispatch provider task lifecycle operations. Ownership and task IDs are host-controlled.
+fn persistent_media_task_call(
+    accounts: &AccountStore,
+    provider: &str,
+    account: &str,
+    operation: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use crate::server::db::provider_media_tasks::{Create, Status, Store as TaskStore};
+    use sha2::{Digest, Sha256};
+
+    let db = accounts.database().cloned().ok_or("媒体数据库不可用")?;
+    let tasks = TaskStore::new(db);
+    let now = media_now_ms();
+    let text = |key: &str| payload.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+    let optional_text = |key: &str| payload.get(key).and_then(serde_json::Value::as_str);
+    let view = |task: &crate::server::db::provider_media_tasks::Task| serde_json::json!({
+        "task_id":task.task_id,
+        "media_kind":task.media_kind,
+        "status":task.status,
+        "upstream_task_id":task.upstream_task_id,
+        "resource_id":task.resource_id,
+        "error_code":task.error_code,
+        "error_message":task.error_message.as_deref().map(super::redact_diagnostic),
+        "cancel_requested":task.cancel_requested,
+        "poll_attempts":task.poll_attempts,
+        "revision":task.revision,
+        "created_at":task.created_at,
+        "updated_at":task.updated_at,
+        "expires_at":task.expires_at
+    });
+
+    match operation {
+        "task.create" => {
+            let media_kind = text("media_kind");
+            if !matches!(media_kind, "image" | "video") { return Err("媒体任务类型无效".into()); }
+            let request = payload.get("request").ok_or("媒体任务缺少请求数据")?;
+            if !request.is_object() { return Err("媒体任务请求必须是 JSON 对象".into()); }
+            let request_json = serde_json::to_string(request).map_err(|_| "媒体任务请求无法序列化")?;
+            if request_json.len() > 64 * 1024 { return Err("媒体任务请求超过 64 KiB".into()); }
+            let digest = Sha256::digest(request_json.as_bytes());
+            let request_digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+            let idempotency_key = optional_text("idempotency_key").map(str::to_string);
+            if idempotency_key.as_ref().is_some_and(|key| key.is_empty() || key.len() > 256) {
+                return Err("媒体任务幂等键无效".into());
+            }
+            let expires_at = payload.get("expires_at").and_then(serde_json::Value::as_i64);
+            let task = tasks.create(Create {
+                task_id: crate::server::core::protocol::random_id("media_task"),
+                provider_id: provider.to_string(),
+                account_id: account.to_string(),
+                media_kind: media_kind.to_string(),
+                request_json,
+                request_digest: request_digest.clone(),
+                idempotency_key,
+                now,
+                expires_at,
+            })?;
+            Ok(view(&task))
+        }
+        "task.get" => {
+            let task = tasks.get(provider, account, text("task_id"))?
+                .ok_or("媒体任务不存在或无权访问")?;
+            Ok(view(&task))
+        }
+        "task.advance" => {
+            let task_id = text("task_id");
+            let revision = payload.get("revision").and_then(serde_json::Value::as_u64)
+                .ok_or("媒体任务 revision 无效")?;
+            let status_name = text("status");
+            let status: Status = serde_json::from_value(serde_json::json!(status_name))
+                .map_err(|_| "媒体任务状态无效")?;
+            let upstream_task_id = optional_text("upstream_task_id");
+            if upstream_task_id.is_some_and(|value| value.is_empty() || value.len() > 256) {
+                return Err("上游媒体任务 ID 无效".into());
+            }
+            let resource_id = optional_text("resource_id");
+            if resource_id.is_some_and(|value| value.is_empty() || value.len() > 128) {
+                return Err("媒体输出资源 ID 无效".into());
+            }
+            let error_code = optional_text("error_code");
+            if error_code.is_some_and(|value| value.len() > 128) { return Err("媒体错误代码过长".into()); }
+            let error_message = optional_text("error_message").map(|value| {
+                let bounded = value.chars().take(2048).collect::<String>();
+                super::redact_diagnostic(&bounded).chars().take(512).collect::<String>()
+            });
+            let task = tasks.advance(provider, account, task_id, revision, status,
+                upstream_task_id, resource_id, error_code, error_message.as_deref(), now)?;
+            Ok(view(&task))
+        }
+        "task.request_cancel" => {
+            let task = tasks.request_cancel(provider, account, text("task_id"), now)?;
+            Ok(view(&task))
+        }
+        "task.list_recoverable" => {
+            let limit = payload.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(50);
+            if limit == 0 || limit > 100 { return Err("媒体任务恢复列表上限为 100".into()); }
+            let items = tasks.list_recoverable_for_account(provider, account, limit as usize)?
+                .iter().map(view).collect::<Vec<_>>();
+            Ok(serde_json::json!({"data":items}))
+        }
+        _ => Err("未知的宿主持久化媒体任务操作".into()),
     }
 }
 
