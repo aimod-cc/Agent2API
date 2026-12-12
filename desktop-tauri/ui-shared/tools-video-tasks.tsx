@@ -211,3 +211,16 @@ export function VideoTaskManager({ api, accounts }: {
     </CardContent>
   </Card>
 }
+
+
+export function downloadToolVideoBlob(task: VideoTask, blob: Blob): void {
+  const extension = blob.type === 'video/webm' ? 'webm' : 'mp4'
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `muse-video-${task.task_id.slice(0, 12)}.${extension}`
+  document.body.append(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
