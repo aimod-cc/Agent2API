@@ -160,6 +160,7 @@ db::provider_media_assets::Store stores bytes below the host database directory 
 Protected management routes are registered under /api/media/assets:
 - GET /api/media/assets?provider=&account=&limit=&before=&before_id= lists a bounded newest-first page scoped to one provider/account. Responses include `has_more` and `next_cursor`; the composite `(created_at, resource_id)` cursor prevents same-millisecond records from being skipped. `limit` is strictly 1–200 (default 50); malformed limits, timestamps, missing timestamp components, and empty/oversized resource cursors are rejected as HTTP 400 rather than silently defaulted or reported as server errors.
 - GET /api/media/assets/{id}?provider=&account= reads a small asset or a bounded Range slice (maximum 1 MiB per request).
+- GET /api/media/tasks?provider=&account=&limit=&before=&before_id= and GET /api/media/tasks/{id}?provider=&account= expose protected, account-scoped task inspection. List pages use composite `(created_at, task_id)` cursors, default 50, strict limit 1–200; responses omit raw request JSON, request digests, and idempotency keys.
 - HEAD /api/media/assets/{id}?provider=&account= returns MIME, total length, and Range metadata without reading the bytes.
 - DELETE /api/media/assets/{id}?provider=&account= deletes only the scoped resource and clears the task output pointer.
 
