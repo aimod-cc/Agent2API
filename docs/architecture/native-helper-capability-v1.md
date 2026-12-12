@@ -1,175 +1,127 @@
-# RFC: Native Helper Host Capability for Third-Party WASM Providers
+# Muse Browser Helper Integration: Existing Host Contract and Remaining Gaps
 
-- Status: Proposal
-- Capability ID: `native.helpers.v1`
-- Initial consumer: Muse2API Provider (`muse.browser.v1`)
-- Target: Agent2API host + `agent2api-wasm-sdk`
+- Status: Integration design correction; existing host capability is implemented in Agent2API.
+- Existing capability: `native.helpers.v1`
+- Initial helper ID: `muse.browser.v1`
+- Consumer: Muse2API WASM Provider (`muse`)
 
-## 1. Summary
+## 1. Executive summary
 
-Expose a constrained, explicitly user-authorized native helper facility to third-party WASM Providers. A helper is a host-managed executable capability, not a general-purpose process API. WASM invokes declared operations through the host; it never receives shell, arbitrary filesystem, arbitrary JavaScript, or unrestricted process access.
+Agent2API already implements a constrained Native Helper bridge for third-party WASM Providers. The earlier draft of this document incorrectly described `native.helpers.v1` as a capability that still needed to be invented.
 
-This RFC is a prerequisite for browser-driven Providers such as Muse2API. It does not claim the capability already exists.
+The current host implementation provides:
+- WASM manifest declaration through `wasm.json` (`requires` and `helpers`);
+- helper discovery through the native Provider RPC method `native.helpers`;
+- explicit helper selection/grant, with caller package identity and digest binding;
+- operation allowlisting against both the helper declaration and the persisted grant;
+- invocation through `native.call`, with a bounded JSON request/response and deadline;
+- host-side checks for enabled/loaded helper package, package version/digest, provider ownership and caller package identity.
 
-## 2. Goals
+The Agent2Providers SDK already exposes `Provider::native_helpers()` and `Provider::native_call()`. Therefore a separate native helper Provider can be implemented in Agent2Providers and called by the Muse WASM Provider. No new generic shell API or new host-side helper transport is required for the first browser-runtime milestone.
 
-- Permit a WASM Provider to request a fixed helper by manifest ID.
-- Require an explicit user grant before any helper starts or receives secrets.
-- Bind grants to provider ID, helper ID, package version and cryptographic package digest.
-- Give each operation bounded input/output, deadlines, cancellation and concurrency limits.
-- Keep account selection and secret/proxy resolution in the host.
-- Support large media through host-managed resource handles and bounded reads.
-- Work on Windows, macOS, Linux and Docker with a common contract.
+**Important:** this bridge is a bounded JSON RPC. It is not a browser runtime, does not automatically inject Muse account secrets or account proxy settings, and does not provide large binary media streaming or durable video jobs. Those are the actual remaining engineering gaps.
 
-## 3. Non-goals
+## 2. Existing call flow
 
-- Arbitrary shell or command execution.
-- Arbitrary executable paths supplied by a WASM package.
-- Arbitrary JavaScript or raw CDP passthrough.
-- Arbitrary local file access.
-- A generic network proxy or unrestricted URL fetch service.
-- Passing large media blobs through WASM JSON messages.
-- Giving one provider access to another provider's accounts.
+1. Muse WASM declares `native.helpers.v1` and helper ID `muse.browser.v1` in its WASM manifest.
+2. A native helper Provider advertises `muse.browser.v1` and a finite operation list through `native.helpers`.
+3. Agent2API displays the available helper and persists explicit authorization bound to the caller package and selected helper package/version/digests.
+4. Muse WASM calls the host `native.call` operation with helper ID, operation, and structured payload.
+5. The host validates the caller grant, package ownership, helper version/digest and operation allowlist before forwarding the request to the native Provider process.
 
-## 4. Manifest declaration
+The native helper process is a normal Agent2Providers native Provider package. It is not a WASM module and must not be confused with arbitrary process execution exposed to a WASM package.
 
-A provider declares only the helper identifiers and operation names it needs. The host resolves the installed helper package; the WASM manifest cannot supply an executable path.
+## 3. What the current bridge does not do
 
-Illustrative declaration:
+### 3.1 Account secret and proxy handoff
 
-```json
-{
-  "native_helpers": [
-    {
-      "id": "muse.browser.v1",
-      "operations": [
-        "runtime.check", "browser.start", "browser.stop",
-        "context.create", "context.close",
-        "muse.chat.start", "muse.chat.read", "muse.chat.cancel",
-        "media.open", "media.read", "media.release"
-      ]
-    }
-  ]
-}
-```
+The existing `native.call` payload is caller-supplied JSON. The host does not automatically resolve the calling Muse account's secret, cookie jar, or proxy and inject them into the helper context.
 
-Unknown helper IDs, unknown operations, undeclared operations and incompatible protocol versions must fail closed.
+For the first implementation:
+- Muse WASM must select the current account from its own invocation context and construct a minimal, explicit helper payload.
+- Only the required cookie values and account-scoped proxy configuration may cross the helper boundary.
+- The helper must never enumerate accounts or accept an arbitrary account identifier without validating that it is bound to the caller's request.
+- Never log payloads containing cookies, authorization values, proxy passwords, or CDP websocket tokens.
+- Proxy connection/authentication failure must fail closed; it must never silently fall back to direct egress.
+- Cookie writeback must return only cookies actually observed from upstream. The WASM provider persists changes using its account compare-and-swap capability.
 
-## 5. Authorization and identity
+A follow-up host enhancement may provide opaque account-scoped credential and egress handles, avoiding raw credential handoff in the JSON payload. This is not a prerequisite for the first isolated prototype if the explicit handoff is tightly bounded and audited.
 
-The host must display a permission screen before first use, including provider/publisher, helper package/version/digest, operation names, account-cookie/proxy access and data classes that may leave the machine.
+### 3.2 Per-account browser isolation
 
-Persist a grant tuple:
+The native helper owns Chromium and must enforce:
+- one isolated BrowserContext per active provider/account session;
+- independent cookie/storage partitions and download/temp directories;
+- proxy binding before navigation;
+- no shared default browser profile;
+- deterministic cleanup on cancel, timeout, helper shutdown and crash;
+- no arbitrary CDP or JavaScript passthrough from the WASM caller.
 
-```
-(provider_id, provider_version, provider_digest,
- helper_id, helper_version, helper_digest, granted_operations)
-```
+Use a stable opaque account key derived by the Muse provider, not a cookie value, as the browser-context key. Context reuse is allowed only for the same caller package, Muse provider and account key, and must be serialized.
 
-A provider or helper digest change invalidates the grant and requires renewed consent. Revocation prevents new calls and cancels active operations. No secret is delivered before authorization.
+### 3.3 Media resource streaming
 
-## 6. Host call contract
+The existing `native.call` request and response are bounded JSON messages (the host currently caps each side at 256 KiB). Do not return base64-encoded image/video files through this channel.
 
-The WASM SDK should expose a typed call, not a generic host syscall:
+The first browser milestone may return only metadata and a short-lived opaque media reference. A production media path still needs a host-managed resource API with:
+- bounded chunk reads or a streaming resource handle;
+- caller/account/task ownership;
+- byte, lifetime, idle-time and disk quotas;
+- cancellation and cleanup on helper unload/crash;
+- safe filename and verified MIME metadata.
 
-```rust
-pub async fn native_call(
-    helper_id: &str,
-    operation: &str,
-    account_id: &str,
-    input: serde_json::Value,
-    cancellation: CancellationToken,
-) -> Result<NativeCallResult, NativeHelperError>;
-```
+### 3.4 Durable asynchronous video tasks
 
-This is illustrative; align naming and async model with the existing SDK.
+Muse video generation needs submit, poll, cancel and content retrieval. Existing scheduled plugin tasks and MonkeyCode managed conversation tasks are not generic video jobs.
 
-The host must verify caller identity and digest from the loaded module, exact grant and operation allowlist, and account ownership within the calling provider namespace. Secrets and normalized proxy configuration travel over a private helper channel, never public JSON arguments. Enforce message size, deadline, concurrency and per-account quotas. Redact credentials, cookies, authorization headers and sensitive metadata from logs.
+A separate Provider-level durable media-task contract (tentatively `provider.media-tasks.v1`) is still required. It must persist host task ID, provider/account identity, upstream task ID, state and timestamps; use idempotency on submit; recover after host restart; and never blindly replay an uncertain side-effecting submission.
 
-The helper cannot enumerate accounts or request another provider's account. Errors must distinguish permission denial, invalid account/input, proxy failure, browser failure, timeout, cancellation and upstream failure.
+## 4. Proposed fixed helper protocol
 
-## 7. Helper process lifecycle
+Helper ID: `muse.browser.v1`
 
-The host owns helper startup, health checks, restart policy and shutdown. The helper package is installed and verified independently from the WASM package.
+Initial operations:
+- `runtime.check`: report Chromium/runtime availability and version; no browser launch.
+- `browser.start`: start or attach to the helper-owned browser supervisor.
+- `context.open`: create an isolated account context using validated cookies and proxy settings.
+- `context.close`: close one opaque context handle.
+- `chat.start`: start a Muse chat workflow and return an opaque operation ID.
+- `chat.read`: read a bounded text/event chunk for that operation.
+- `operation.cancel`: cancel an active workflow and release its page/session.
+- `media.describe`: return media metadata and an opaque media reference only.
 
-- Start lazily on the first authorized operation.
-- Negotiate protocol version before accepting work.
-- Enforce process-level budgets and per-account context limits.
-- Track every browser child process and CDP endpoint.
-- On cancellation, close page, BrowserContext, CDP session, proxy relay and temporary files.
-- On host shutdown or helper crash, terminate orphan browser processes and clean temporary state.
-- Never fall back to direct networking if a configured proxy cannot be established.
+Do not add generic `cdp.send`, `page.evaluate`, shell, arbitrary path, or arbitrary URL operations. Each operation needs a strict input/output schema, size limits, deadline and cancellation behavior. The helper must reject unknown fields.
 
-## 8. Muse browser isolation contract
+The first vertical slice should be `runtime.check`, `context.open`, `context.close` and a small authenticated Muse session probe. Chat remains disabled in the WASM manifest until the helper passes multi-account isolation and cancellation tests.
 
-For each provider/account pair:
-- Isolated Chromium BrowserContext, not a shared default profile.
-- Separate cookie jar and storage partition.
-- Separate download/temp directory with restrictive permissions.
-- Proxy egress bound before navigation; proxy credentials never enter logs.
-- No cross-account reuse of tabs, storage, cookies or downloaded assets.
-- Only Muse-specific, versioned workflow operations; no arbitrary CDP/JavaScript operation exposed to WASM.
-- Cookie updates returned only when actually observed upstream and persisted with compare-and-swap semantics.
+## 5. Authorization and security
 
-Proxy connection/authentication failure is a proxy error, not evidence of an invalid Muse cookie.
+The current host grant mechanism already binds authorization to package identity/digests and declared operations. The Muse integration must preserve that mechanism:
+- require explicit user grant before calling the helper;
+- pin helper version and digest through the host grant;
+- require renewed authorization after helper package content changes;
+- keep helper operations narrowly scoped and independently validated;
+- redact secrets from logs, errors, traces and public account views;
+- do not claim a helper is trusted merely because it is installed or loaded.
 
-## 9. Media resource contract
+Tests must cover undeclared helper/operation rejection, revoked grants, caller/helper digest changes, cross-account context isolation, proxy fail-closed behavior, cancellation cleanup, and secret redaction.
 
-Large images and videos must not be encoded into one JSON response.
+## 6. Cross-platform runtime
 
-The host should provide opaque resource handles:
-- `media.open` returns a handle, content type, known length if available and safe filename.
-- `media.read(handle, offset, max_bytes)` returns no more than the configured chunk size and next offset.
-- `media.release(handle)` releases the resource and temporary storage.
-- Handles are scoped to caller, account, task and process lifetime.
-- Enforce total bytes, idle timeout, lifetime, content-type allowlist and disk quota.
-- Clean up on provider unload, helper crash and host shutdown.
+The native helper is responsible for locating or provisioning a compatible Chromium runtime on Windows, macOS and Linux. Docker uses the Linux runtime path and must document required shared libraries, sandbox constraints and writable temp/cache directories.
 
-## 10. Async media task contract
+Do not silently download an unpinned browser binary at runtime. Browser provisioning must use a versioned, integrity-checked distribution or a user-supplied executable selected through a trusted host setting. The helper must report missing dependencies clearly.
 
-Video generation is a durable task, not a long-running synchronous helper call. The host needs a separate provider-level contract (tentatively `provider.media-tasks.v1`):
-- Submit with an idempotency key and persist host task ID before returning.
-- Persist provider, account, upstream task ID, state, timestamps and safe metadata.
-- Poll status without re-submitting generation.
-- Cancel and represent terminal states explicitly.
-- Recover tasks after host restart.
-- Never blindly replay a side-effecting submit when upstream state is unknown.
-- Expose result bytes only through media resource handles / bounded Range reads.
+## 7. Rollout
 
-Scheduled plugin tasks and MonkeyCode managed conversation tasks are not substitutes.
+1. Implement the native `muse.browser.v1` helper in Agent2Providers using the existing `native_helpers` / `native_call` SDK methods.
+2. Add a fake helper conformance test and verify discovery, explicit grant, digest pinning and operation rejection against Agent2API.
+3. Add Chromium runtime detection and isolated BrowserContext lifecycle.
+4. Add Muse session validation, cookie injection/writeback and proxy fail-closed tests.
+5. Implement one minimal chat flow; enable chat only after end-to-end tests pass.
+6. Add host-managed media resources and then the durable video-task contract.
+7. Validate Windows, macOS, Linux and Docker before marking the provider verified.
 
-## 11. Stable error codes
+## 8. License and distribution
 
-`permission_denied`, `helper_unavailable`, `protocol_mismatch`, `operation_not_declared`, `account_not_found`, `invalid_input`, `resource_limit`, `proxy_unavailable`, `browser_unavailable`, `upstream_rejected`, `timeout`, `cancelled`, `resource_expired`.
-
-Errors must not contain raw cookies, proxy credentials, tokenized CDP websocket URLs or full local paths.
-
-## 12. Security and integration tests
-
-A host implementation is incomplete until automated tests demonstrate:
-1. A third-party test WASM module is denied before explicit authorization.
-2. A grant for digest A does not authorize digest B.
-3. Undeclared operations and helper IDs are rejected.
-4. Provider A cannot resolve Provider B's account or secret.
-5. Two Muse accounts do not share BrowserContext, cookies, downloads or proxy egress.
-6. Proxy auth/connection failure never results in direct egress.
-7. Cancellation terminates browser work and releases resources.
-8. Host restart/helper crash leaves no orphan Chromium processes.
-9. Media reads obey chunk, lifetime, byte and disk quotas.
-10. Revocation blocks new calls and cancels active work.
-11. Logs/errors contain no cookies, proxy passwords or authorization headers.
-12. CI covers Windows, macOS, Linux and Docker-compatible Linux.
-
-## 13. Rollout
-
-1. Add manifest parsing, grant storage/UI and typed SDK interface behind an experimental feature flag.
-2. Add a fake helper and host integration tests.
-3. Add helper verification, process supervision and cancellation.
-4. Add Muse Chromium helper and per-account isolation tests.
-5. Add media resource handles.
-6. Add durable provider media tasks.
-7. Enable Muse text chat only after end-to-end tests; images/videos stay disabled until their acceptance suites pass.
-
-## 14. Compatibility
-
-The capability is opt-in. Existing WASM Providers continue unchanged. No legacy native Provider is implicitly exposed as a helper. Unsupported or undeclared capabilities are rejected.
+Muse2API is MIT. Agent2Providers uses AGPL-3.0-only in the current repository. Preserve upstream notices and review distribution obligations before publishing combined binaries or modified packages.
