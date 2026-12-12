@@ -505,9 +505,9 @@ fn persistent_media_asset_call(
             }))
         }
         "media.asset.list" => {
-            let limit = payload.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(50) as usize;
-            if limit == 0 || limit > 50 { return Err("媒体历史列表上限为 50".into()); }
-            let items = assets.list(provider, account, limit, None, None)?
+            let raw_limit = payload.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(50);
+            if raw_limit == 0 || raw_limit > 50 { return Err("媒体历史列表上限为 50".into()); }
+            let items = assets.list(provider, account, raw_limit as usize, None, None)?
                 .into_iter().filter(|asset| asset.state == "sealed").collect::<Vec<_>>();
             serde_json::to_value(items).map_err(|error| error.to_string())
         }
@@ -515,10 +515,10 @@ fn persistent_media_asset_call(
             let resource_id = field("resource_id");
             let offset = payload.get("offset").and_then(serde_json::Value::as_u64)
                 .ok_or("媒体读取偏移无效")?;
-            let length = payload.get("length").and_then(serde_json::Value::as_u64)
-                .unwrap_or(48 * 1024) as usize;
-            if length == 0 || length > 48 * 1024 { return Err("单次媒体读取不得超过 48 KiB".into()); }
-            let (asset, bytes) = assets.read_range(provider, account, resource_id, offset, length)?;
+            let raw_length = payload.get("length").and_then(serde_json::Value::as_u64)
+                .unwrap_or(48 * 1024);
+            if raw_length == 0 || raw_length > 48 * 1024 { return Err("单次媒体读取不得超过 48 KiB".into()); }
+            let (asset, bytes) = assets.read_range(provider, account, resource_id, offset, raw_length as usize)?;
             Ok(serde_json::json!({
                 "resource_id": asset.resource_id,
                 "offset": offset,
@@ -529,7 +529,19 @@ fn persistent_media_asset_call(
             }))
         }
         "media.asset.delete" => {
-            let deleted = assets.delete(provider, account, field("resource_id"))?;
+            let resource_id = field("resource_id");
+            let existing = assets.get(provider, account, resource_id)?;
+            let task = existing.as_ref().and_then(|asset| tasks.get(provider, account, &asset.task_id).ok().flatten());
+            let deleted = assets.delete(provider, account, resource_id)?;
+            if deleted {
+                if let Some(task) = task.filter(|task| !matches!(task.status,
+                    Status::Completed | Status::Failed | Status::Canceled))
+                {
+                    let _ = tasks.advance(provider, account, &task.task_id, task.revision,
+                        Status::Failed, None, None, Some("media_asset_deleted"),
+                        Some("媒体输出资源已被清理"), media_now_ms());
+                }
+            }
             Ok(serde_json::json!({ "deleted": deleted }))
         }
         _ => Err("未知的宿主持久化媒体操作".into()),
@@ -858,11 +870,6 @@ pub fn spawn(store: AccountStore) {
 mod persistent_media_asset_tests {
     use super::*;
     use base64::Engine as _;
-
-    fn now_ms() -> i64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64
-    }
 
     #[test]
     fn host_media_asset_bridge_persists_chunks_and_enforces_account_scope() {
