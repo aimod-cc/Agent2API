@@ -23,17 +23,16 @@
   gap: 12px;
   /* 宽屏下左右面板各自滚动；中窄屏堆叠或矮窗口时由这一层兜底整体滚动 */
   overflow-y: auto;
-  padding: var(--pad);
+  padding: 0;
   color: var(--text);
 }
 
 .maintenance-page > * { flex-shrink: 0; }
 
-/* ── 页头 ── */
-.maintenance-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.maintenance-heading h2 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
-.maintenance-heading p { margin: 4px 0 0; color: var(--text-3); font-size: 12px; line-height: 1.6; }
-.maintenance-heading-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* ── 页头（顶栏面包屑已展示「自动维护」，此处说明与操作按钮同行排布以节省纵向空间） ── */
+.maintenance-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.maintenance-heading p { margin: 0; flex: 1 1 260px; min-width: 0; color: var(--text-3); font-size: 12px; line-height: 1.5; }
+.maintenance-heading-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
 
 /* ── 左右分栏工作区 ── */
 .maintenance-workspace {
@@ -263,9 +262,8 @@
 
 /* ── 手机端（≤700px）：与组件的 compact 判定同一阈值 ── */
 @media (max-width: 700px) {
-  .maintenance-page { gap: 10px; padding: 0; }
-  .maintenance-heading h2 { display: none; }
-  .maintenance-heading p { margin-top: 0; }
+  .maintenance-page { gap: 10px; }
+  .maintenance-heading p { flex-basis: 100%; }
   .maintenance-heading-actions { width: 100%; justify-content: flex-end; }
   .maintenance-toolbar { padding: 10px 12px; gap: 8px; }
   .maintenance-toolbar > [data-slot='segmented-control'] { width: 100%; justify-content: center; }

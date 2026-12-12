@@ -340,14 +340,16 @@ fn create_main_window(app: &AppHandle, show_on_ready: bool) -> tauri::Result<tau
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         // 圆点位置：x 是首颗圆点到窗口左边缘的距离（系统标准就是 20），
-        // y 是 wry 的 inset 语义 —— 它按 `圆点高 + y` 收窄标题栏容器、让三颗
-        // 圆点在其中垂直居中，所以 20 落在我们那条 32px 标题条里正好上下各
-        // 留 10px。不给这个值就走系统默认（按系统标题栏高度摆，Big Sur+ 是
-        // 28pt），在 32px 的条里会偏高约 2px。
+        // y 是 tao 的 inset 语义 —— `inset_traffic_lights` 按
+        // `title_bar_frame_height = close_rect.size.height + y` 设定标题栏容器高度
+        // 并让三颗圆点在其中垂直居中。macOS `NSWindowButton::CloseButton` 的
+        // frame 高度为 16pt（视觉圆点 12pt，frame 含上下留白共 16pt），
+        // 因此 y = 16.0 时容器高 `16 + 16 = 32pt`，红绿灯垂直中心落在 16pt，
+        // 与前端 32px 标题条文字精确垂直居中对齐。
         // 注意这里定的是**逻辑点**，不随界面缩放（设置里的 80%–130%）变化 ——
         // 缩放会改变那条 32px 标题条的逻辑高度，此时圆点不再严格居中（最多
         // 偏 5pt 上下），可接受；系统没给运行时改这个位置的接口。
-        .traffic_light_position(tauri::LogicalPosition::new(20.0, 20.0));
+        .traffic_light_position(tauri::LogicalPosition::new(20.0, 16.0));
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))

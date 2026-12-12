@@ -157,6 +157,43 @@
 .re-boundaries strong { font-size: 12.5px; font-weight: 550; }
 .re-boundaries p { color: var(--ui-muted-foreground); font-size: 11.5px; line-height: 1.7; margin: 7px 0 0; }
 .re-loading { display: flex; min-height: 100px; align-items: center; justify-content: center; }
-@container routing-errors (max-width: 720px) { .re-content-grid { grid-template-columns: minmax(0, 1fr); } .re-preview { position: static; } .routing-errors-host .re-content-grid { grid-template-rows: auto; overflow-y: auto; overscroll-behavior: contain; } .routing-errors-host .re-primary, .routing-errors-host .re-primary.is-rules { height: auto; max-height: none; overflow: visible; scrollbar-gutter: auto; padding: 0; } .routing-errors-host .re-primary.is-rules > .re-rules-card, .routing-errors-host .re-primary.is-rules > .re-exceptions-card { flex: none; } .routing-errors-host .re-primary.is-rules > .re-rules-card > [data-slot='table-container'], .routing-errors-host .re-primary.is-rules > .re-exceptions-card > .re-exceptions { flex: none; overflow-y: visible; scrollbar-gutter: auto; } .routing-errors-host .re-preview { max-height: none; } .routing-errors-host .re-preview-content { overflow: visible; } }
-@media (max-width: 767px) { .re-cool-detail { flex-direction: column; align-items: flex-start; } .routing-errors-host, .routing-errors-host > .re-panel { height: auto; overflow: visible; } .re-panel { padding: 5px; } .re-content-grid { grid-template-columns: minmax(0, 1fr); } .re-preview { position: static; } .routing-errors-host .re-content-grid { flex: none; grid-template-rows: auto; overflow: visible; } .routing-errors-host .re-primary, .routing-errors-host .re-primary.is-rules { height: auto; max-height: none; overflow: visible; scrollbar-gutter: auto; padding: 0; } .routing-errors-host .re-primary.is-rules > .re-rules-card, .routing-errors-host .re-primary.is-rules > .re-exceptions-card { flex: none; } .routing-errors-host .re-primary.is-rules > .re-rules-card > [data-slot='table-container'], .routing-errors-host .re-primary.is-rules > .re-exceptions-card > .re-exceptions { flex: none; overflow-y: visible; scrollbar-gutter: auto; } .routing-errors-host .re-preview { max-height: none; } .routing-errors-host .re-preview-content { overflow: visible; } .re-compact-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; } .re-number.is-compact { justify-content: space-between; } .re-number.is-compact [data-slot='input-group'] { height: 34px; } .re-time-protection { grid-template-columns: 1fr; } .re-time-protection .re-number { max-width: 180px; } .re-form-three { grid-template-columns: repeat(2, minmax(0, 1fr)); } .re-boundaries { grid-template-columns: 1fr; } }
+@container routing-errors (max-width: 720px) {
+  .re-content-grid { display: flex; flex-direction: column; align-items: stretch; }
+  .re-content-grid > * { flex: none; min-height: auto; }
+  .re-preview { position: static; }
+  .routing-errors-host .re-content-grid { overflow-y: auto; overscroll-behavior: contain; }
+  .routing-errors-host .re-primary,
+  .routing-errors-host .re-primary.is-rules { flex: none; height: auto; max-height: none; min-height: auto; overflow: visible; scrollbar-gutter: auto; padding: 0; }
+  .routing-errors-host .re-primary.is-rules > .re-rules-card,
+  .routing-errors-host .re-primary.is-rules > .re-exceptions-card { flex: none; }
+  .routing-errors-host .re-primary.is-rules > .re-rules-card > [data-slot='table-container'],
+  .routing-errors-host .re-primary.is-rules > .re-exceptions-card > .re-exceptions { flex: none; overflow-y: visible; scrollbar-gutter: auto; }
+  .routing-errors-host .re-preview { flex: none; height: auto; max-height: none; min-height: auto; }
+  .routing-errors-host .re-preview-content { flex: none; min-height: auto; overflow: visible; scrollbar-gutter: auto; }
+}
+@media (max-width: 767px) {
+  .re-cool-detail { flex-direction: column; align-items: flex-start; }
+  .routing-errors-host,
+  .routing-errors-host > .re-panel { flex: none; height: auto; min-height: auto; overflow: visible; }
+  .re-panel { padding: 5px; }
+  .re-content-grid { display: flex; flex-direction: column; align-items: stretch; }
+  .re-content-grid > * { flex: none; min-height: auto; }
+  .re-preview { position: static; }
+  .routing-errors-host .re-content-grid { flex: none; min-height: auto; overflow: visible; }
+  .routing-errors-host .re-primary,
+  .routing-errors-host .re-primary.is-rules { flex: none; height: auto; max-height: none; min-height: auto; overflow: visible; scrollbar-gutter: auto; padding: 0; }
+  .routing-errors-host .re-primary.is-rules > .re-rules-card,
+  .routing-errors-host .re-primary.is-rules > .re-exceptions-card { flex: none; }
+  .routing-errors-host .re-primary.is-rules > .re-rules-card > [data-slot='table-container'],
+  .routing-errors-host .re-primary.is-rules > .re-exceptions-card > .re-exceptions { flex: none; overflow-y: visible; scrollbar-gutter: auto; }
+  .routing-errors-host .re-preview { flex: none; height: auto; max-height: none; min-height: auto; }
+  .routing-errors-host .re-preview-content { flex: none; min-height: auto; overflow: visible; scrollbar-gutter: auto; }
+  .re-compact-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+  .re-number.is-compact { justify-content: space-between; }
+  .re-number.is-compact [data-slot='input-group'] { height: 34px; }
+  .re-time-protection { grid-template-columns: 1fr; }
+  .re-time-protection .re-number { max-width: 180px; }
+  .re-form-three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .re-boundaries { grid-template-columns: 1fr; }
+}
 @media (max-width: 440px) { .re-actions { width: 100%; justify-content: flex-end; } .re-compact-fields { column-gap: 10px; } .re-number.is-compact [data-slot='field-label'] { font-size: 11px; } .re-number.is-compact [data-slot='input-group'] { width: 62px; } }

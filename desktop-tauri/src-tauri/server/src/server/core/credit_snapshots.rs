@@ -68,15 +68,19 @@ pub struct CreditSnapshot {
 /// 从余额查询结果里提取积分快照行。
 ///
 /// 优先认带 `creditUsed` 的 `wallets[]`（如 CodeArts 合计钱包）；若没有可用的
-/// `creditUsed` 钱包，则回退提取非百分比、非货币单位的剩余积分（`totalLeft` /
-/// `available` / 单来源 / `wallets[].balance`），记为 [`BALANCE_WALLET`]，由报表按
-/// 相邻快照剩余余额的下降量累加消耗。
+/// `creditUsed` 钱包，则回退提取非积分单位之外的剩余积分（排除百分比、货币、token、
+/// 次数、时长等非积分单位，支持 `totalLeft` / `available` / 单来源 / `wallets[].balance`），
+/// 记为 [`BALANCE_WALLET`]，由报表按相邻快照剩余余额的下降量累加消耗。
 /// 数值不是有限数的（NaN / 缺失）整条跳过，不写 0 进去冒充「用完了」。
 pub fn extract_wallets(usage: &Value) -> Vec<CreditSnapshot> {
     let mut out = Vec::new();
     if let Some(wallets) = usage.get("wallets").and_then(Value::as_array) {
         for wallet in wallets {
             let Some(wallet) = wallet.as_object() else { continue };
+            let wallet_unit = wallet.get("unit").and_then(Value::as_str).unwrap_or("");
+            if is_non_credit_unit(wallet_unit) {
+                continue;
+            }
             let Some(credit_used) = finite(wallet.get("creditUsed")) else { continue };
             // 已用量在就认这条；剩余 / 总量缺失时记 0.0 而不是跳过 —— 差分只用已用量，
             // 不能因为上游少给一个字段就丢掉整条可用的样本。
@@ -112,7 +116,7 @@ pub fn extract_wallets(usage: &Value) -> Vec<CreditSnapshot> {
 }
 
 /// 从无 `creditUsed` 的余额形状里提取可统计的剩余积分。
-/// 跳过无限额、百分比及货币单位（如 `$` / `¥`），避免把非积分余额混入积分报表。
+/// 跳过无限额以及非积分单位（如百分比、货币、token、次数、时长等），避免把非积分余额混入积分报表。
 fn extract_remaining_balance(usage: &Value) -> Option<f64> {
     let fields = usage.as_object()?;
     if fields.get("unlimited").map(js_truthy).unwrap_or(false) {
@@ -160,7 +164,46 @@ fn is_non_credit_unit(unit: &str) -> bool {
     let lower = trimmed.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "%" | "percent" | "百分比" | "$" | "usd" | "¥" | "￥" | "cny" | "rmb" | "€" | "eur" | "元" | "美元"
+        "%" | "percent"
+            | "百分比"
+            | "$"
+            | "usd"
+            | "¥"
+            | "￥"
+            | "cny"
+            | "rmb"
+            | "€"
+            | "eur"
+            | "元"
+            | "美元"
+            | "token"
+            | "tokens"
+            | "次"
+            | "次数"
+            | "条"
+            | "request"
+            | "requests"
+            | "req"
+            | "reqs"
+            | "call"
+            | "calls"
+            | "time"
+            | "times"
+            | "秒"
+            | "sec"
+            | "secs"
+            | "second"
+            | "seconds"
+            | "分钟"
+            | "min"
+            | "mins"
+            | "minute"
+            | "minutes"
+            | "小时"
+            | "hr"
+            | "hrs"
+            | "hour"
+            | "hours"
     )
 }
 
@@ -1038,6 +1081,29 @@ mod tests {
         assert!(extract_wallets(&json!({"available": 12.5, "unit": "$"})).is_empty());
         assert!(extract_wallets(&json!({"available": 50.0, "unit": "¥"})).is_empty());
         assert!(extract_wallets(&json!({"available": null, "wallets": [{"type": "credits", "balance": 10.0}]})).is_empty());
+    }
+
+    #[test]
+    fn skips_non_credit_units_like_tokens_and_requests() {
+        // SCNet 免费额度（tokens 计量）不应计入积分快照
+        let scnet = json!({
+            "unit": "tokens",
+            "totalLeft": 128405964,
+            "quotaSources": [{"unit": "tokens", "used": 1594036, "total": 130000000}],
+        });
+        assert!(extract_wallets(&scnet).is_empty());
+
+        // 常见非积分单位（大小写不敏感、含首尾空白）均应跳过
+        for unit in ["token", "tokens", "  Tokens ", "次", "次数", "条", "request", "requests", "calls", "times", "分钟", "minutes", "hours"] {
+            assert!(
+                extract_wallets(&json!({"available": 100.0, "unit": unit})).is_empty(),
+                "unit `{unit}` 不应生成积分快照",
+            );
+        }
+
+        // wallets[] 中显式标记非积分单位时也不应提取
+        assert!(extract_wallets(&json!({"wallets": [{"type": "free", "unit": "tokens", "creditUsed": 1000.0}]})).is_empty());
+        assert!(extract_wallets(&json!({"wallets": [{"type": "free", "unit": "次", "balance": 50.0}]})).is_empty());
     }
 
     #[test]

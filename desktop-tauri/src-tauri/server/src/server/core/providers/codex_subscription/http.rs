@@ -1,25 +1,239 @@
 //! Magpie Codex 管理请求的公共传输：只使用本家固定地址与账号选定的出口。
 //! 客户端协议版本取参考项目 codex_models.go；不扫描或执行用户安装的 Codex。
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, OnceLock,
+};
 use std::time::Duration;
 
 use axum::http::HeaderMap;
 use futures::StreamExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::server::core::{egress, proxies::ResolvedProxy};
+use crate::server::core::{egress, providers::catalog_cache, proxies::ResolvedProxy};
 use crate::server::errors::GatewayError;
+use crate::server::logging;
 
 pub(super) const ISSUER: &str = "https://auth.openai.com";
 pub(super) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub(super) const BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub(super) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub(super) const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
-const REFERENCE_VERSION: &str = "0.171.0";
+const REFERENCE_VERSION: &str = "0.177.3";
+const VERSION_CACHE_SCOPE: &str = "codexClientVersion";
+const VERSION_CHECK_INTERVAL_MS: i64 = 12 * 60 * 60 * 1000;
+const VERSION_FORCE_CHECK_INTERVAL_MS: i64 = 10 * 60 * 1000;
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const VERSION_PROBE_LIMIT: usize = 512 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(25);
 
-static SEEN_VERSION: OnceLock<Mutex<String>> = OnceLock::new();
+const VERSION_SOURCES: &[(&str, &str)] = &[
+    ("npm", "https://registry.npmjs.org/@openai/codex/latest"),
+    (
+        "npmmirror",
+        "https://registry.npmmirror.com/@openai/codex/latest",
+    ),
+    (
+        "github",
+        "https://api.github.com/repos/openai/codex/releases/latest",
+    ),
+];
+
+struct VersionState {
+    version: String,
+    checked_at: i64,
+}
+
+static SEEN_VERSION: OnceLock<Mutex<VersionState>> = OnceLock::new();
+static VERSION_SYNCING: AtomicBool = AtomicBool::new(false);
+
+struct SyncGuard;
+
+impl Drop for SyncGuard {
+    fn drop(&mut self) {
+        VERSION_SYNCING.store(false, Ordering::Release);
+    }
+}
+
+fn version_state() -> &'static Mutex<VersionState> {
+    SEEN_VERSION.get_or_init(|| {
+        let mut version = REFERENCE_VERSION.to_string();
+        let mut checked_at = 0;
+        if let Some(saved) = catalog_cache::load(VERSION_CACHE_SCOPE) {
+            if let Some(saved_version) = saved
+                .models
+                .first()
+                .and_then(|item| item.get("version"))
+                .and_then(Value::as_str)
+                .filter(|candidate| numbers(candidate).is_some())
+            {
+                if numbers(saved_version) >= numbers(&version) {
+                    version = saved_version.to_string();
+                    checked_at = saved.fetched_at;
+                }
+            }
+        }
+        Mutex::new(VersionState {
+            version,
+            checked_at,
+        })
+    })
+}
+
+fn persist_version_state(version: &str, checked_at: i64) {
+    catalog_cache::save(
+        VERSION_CACHE_SCOPE,
+        &[json!({ "version": version })],
+        checked_at,
+    );
+}
+
+fn apply_candidate_version(current: &mut String, candidate: &str) -> Option<String> {
+    if numbers(candidate) > numbers(current) {
+        let previous = std::mem::replace(current, candidate.to_string());
+        Some(previous)
+    } else {
+        None
+    }
+}
+
+fn extract_stable_version(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let stripped = trimmed
+        .strip_prefix("rust-v")
+        .or_else(|| trimmed.strip_prefix("rust-V"))
+        .or_else(|| trimmed.strip_prefix('v'))
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    if stripped.contains('-') {
+        return None;
+    }
+    let parts = numbers(stripped)?;
+    if parts.iter().any(|part| *part > 10_000) {
+        return None;
+    }
+    Some(stripped.to_string())
+}
+
+fn parse_version_from_source(source: &str, body: &Value) -> Option<String> {
+    let raw = match source {
+        "github" => body.get("tag_name").and_then(Value::as_str),
+        _ => body.get("version").and_then(Value::as_str),
+    }?;
+    extract_stable_version(raw)
+}
+
+async fn probe_version_source(
+    client: &reqwest::Client,
+    source: &str,
+    url: &str,
+) -> Option<String> {
+    let response = tokio::time::timeout(
+        VERSION_PROBE_TIMEOUT,
+        client
+            .get(url)
+            .header("Accept", "application/json")
+            .header(
+                "User-Agent",
+                format!("Agent2API/{}", env!("CARGO_PKG_VERSION")),
+            )
+            .timeout(VERSION_PROBE_TIMEOUT)
+            .send(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    let read = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.ok()?;
+            if bytes.len().saturating_add(chunk.len()) > VERSION_PROBE_LIMIT {
+                return None;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Some(bytes)
+    };
+    let bytes = tokio::time::timeout(VERSION_PROBE_TIMEOUT, read)
+        .await
+        .ok()??;
+    let body = serde_json::from_slice::<Value>(&bytes).ok()?;
+    parse_version_from_source(source, &body)
+}
+
+/// 按节流策略自动同步官方最新稳定版 Codex CLI 版本号，失败静默回退不阻塞模型拉取。
+pub(super) async fn sync_latest_version(
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+    force: bool,
+) {
+    let now = logging::now_ms();
+    let interval = if force {
+        VERSION_FORCE_CHECK_INTERVAL_MS
+    } else {
+        VERSION_CHECK_INTERVAL_MS
+    };
+    {
+        let state = version_state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if state.checked_at > 0 && now.saturating_sub(state.checked_at) < interval {
+            return;
+        }
+    }
+    if VERSION_SYNCING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _guard = SyncGuard;
+
+    let Ok(http_client) = client(proxy, system_proxy) else {
+        return;
+    };
+
+    let mut discovered: Option<(&str, String)> = None;
+    for (source, url) in VERSION_SOURCES {
+        if let Some(found) = probe_version_source(&http_client, source, url).await {
+            discovered = Some((*source, found));
+            break;
+        }
+    }
+
+    let checked_at = logging::now_ms();
+    let Some((source, found)) = discovered else {
+        // 全部查询源不可用时仅更新内存时间戳，避免短时间内反复等待超时。
+        let mut state = version_state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.checked_at = checked_at;
+        return;
+    };
+
+    let (upgraded, current_version) = {
+        let mut state = version_state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        state.checked_at = checked_at;
+        let upgraded = apply_candidate_version(&mut state.version, &found);
+        (upgraded, state.version.clone())
+    };
+    persist_version_state(&current_version, checked_at);
+    if let Some(previous) = upgraded {
+        logging::log(
+            "info",
+            &format!(
+                "已自动同步 Codex 最新客户端版本（来源: {source}）: {previous} -> {current_version}"
+            ),
+        );
+    }
+}
 
 pub(super) struct Reply {
     pub status: u16,
@@ -39,10 +253,10 @@ pub(super) fn client(
 }
 
 pub(super) fn version() -> String {
-    SEEN_VERSION
-        .get_or_init(|| Mutex::new(REFERENCE_VERSION.to_string()))
+    version_state()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
+        .version
         .clone()
 }
 
@@ -85,12 +299,15 @@ pub(super) fn observe_client(headers: &HeaderMap) {
     let Some(candidate) = candidate.filter(|candidate| numbers(candidate).is_some()) else {
         return;
     };
-    let mut seen = SEEN_VERSION
-        .get_or_init(|| Mutex::new(REFERENCE_VERSION.to_string()))
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if numbers(candidate) > numbers(&seen) {
-        *seen = candidate.to_string();
+    let persisted = {
+        let mut seen = version_state()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        apply_candidate_version(&mut seen.version, candidate)
+            .map(|_| (seen.version.clone(), seen.checked_at))
+    };
+    if let Some((version, checked_at)) = persisted {
+        persist_version_state(&version, checked_at);
     }
 }
 
@@ -243,4 +460,61 @@ pub(super) fn response_error(action: &str, reply: &Reply) -> GatewayError {
         error = error.with_code(code);
     }
     error
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_client_version_meets_gpt_6_3_astra_requirement() {
+        assert_eq!(REFERENCE_VERSION, "0.177.3");
+        assert!(
+            numbers(&version()) >= numbers("0.177.3"),
+            "Codex 默认 client_version 应不低于 0.177.3"
+        );
+    }
+
+    #[test]
+    fn extracts_only_stable_versions_from_release_sources() {
+        assert_eq!(
+            parse_version_from_source("npm", &json!({ "version": "0.178.2" })).as_deref(),
+            Some("0.178.2")
+        );
+        assert_eq!(
+            parse_version_from_source("npmmirror", &json!({ "version": " 0.179.0 " })).as_deref(),
+            Some("0.179.0")
+        );
+        assert_eq!(
+            parse_version_from_source("github", &json!({ "tag_name": "rust-v0.180.1" })).as_deref(),
+            Some("0.180.1")
+        );
+        assert_eq!(
+            parse_version_from_source("github", &json!({ "tag_name": "v0.181.0" })).as_deref(),
+            Some("0.181.0")
+        );
+        // 拒绝预发布版本与非法字符串
+        assert!(
+            parse_version_from_source("npm", &json!({ "version": "0.182.0-alpha.1" })).is_none()
+        );
+        assert!(
+            parse_version_from_source("github", &json!({ "tag_name": "rust-v0.182.0-beta.2" }))
+                .is_none()
+        );
+        assert!(parse_version_from_source("npm", &json!({ "version": "latest" })).is_none());
+    }
+
+    #[test]
+    fn candidate_version_only_moves_forward() {
+        let mut current = "0.177.3".to_string();
+        assert_eq!(apply_candidate_version(&mut current, "0.171.0"), None);
+        assert_eq!(current, "0.177.3");
+        assert_eq!(apply_candidate_version(&mut current, "0.177.3"), None);
+        assert_eq!(current, "0.177.3");
+        assert_eq!(
+            apply_candidate_version(&mut current, "0.178.0").as_deref(),
+            Some("0.177.3")
+        );
+        assert_eq!(current, "0.178.0");
+    }
 }

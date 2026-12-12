@@ -1293,3 +1293,122 @@ fn backfill_source_dimensions_v3_recovers_client_models_and_client_ips() {
     assert_eq!(summary["clientIps"][0]["id"], "192.168.1.23");
     assert_eq!(summary["clientIps"][0]["totalTokens"], 100);
 }
+
+#[test]
+fn local_direct_rescan_repairs_placeholder_model_and_daily_stats() {
+    use super::record::ORIGIN_LOCAL_DIRECT;
+    use super::{LocalDirectIngestItem, LocalDirectRef};
+
+    let (_dir, stats) = temp_stats();
+    let now = crate::server::logging::now_ms();
+
+    let make_item = |req_id: &str,
+                     source_key: &str,
+                     model: &str,
+                     reasoning: &str,
+                     offset_ms: i64| {
+        let mut entry = NewRequestEntry::new(model, 200);
+        entry.id = req_id.to_string();
+        entry.ts = Some(now + offset_ms);
+        entry.provider = Some("antigravity".to_string());
+        entry.client_model = model.to_string();
+        entry.upstream_model = model.to_string();
+        entry.client_reasoning = reasoning.to_string();
+        entry.upstream_reasoning = reasoning.to_string();
+        entry.client_protocol = "gemini".to_string();
+        entry.upstream_protocol = "gemini".to_string();
+        entry.account_id = "local-direct:antigravity:desktop".to_string();
+        entry.account_name = "桌面版".to_string();
+        entry.origin = ORIGIN_LOCAL_DIRECT.to_string();
+        entry.source = source("Antigravity", "local_direct");
+        entry.prompt_tokens = 400_000;
+        entry.completion_tokens = 2_000;
+        entry.total_tokens = 402_000;
+        entry.cache_read_tokens = 390_000;
+        LocalDirectIngestItem {
+            entry,
+            reference: LocalDirectRef {
+                request_id: req_id.to_string(),
+                agent_id: "antigravity".to_string(),
+                root_kind: "desktop".to_string(),
+                source_key: source_key.to_string(),
+                conversation_id: "conv-big".to_string(),
+                conversation_title: "长对话".to_string(),
+                workspace_uri: String::new(),
+                db_path: String::new(),
+                transcript_path: String::new(),
+                step_index: 442,
+                response_id: String::new(),
+                ts: now + offset_ms,
+                created_at: now + offset_ms,
+                device_id: "pc-home".to_string(),
+                device_name: "HOMEPC".to_string(),
+            },
+        }
+    };
+
+    // 1. 首次入库：第一条落成占位模型 antigravity，第二条已有真实模型
+    let first = stats
+        .ingest_local_direct(
+            vec![
+                make_item("ld-ag-bad", "antigravity:desktop:conv-big:r:1", "antigravity", "", 10),
+                make_item("ld-ag-ok", "antigravity:desktop:conv-big:r:2", "claude-sonnet-4", "high", 20),
+            ],
+            &[],
+        )
+        .expect("首次导入应成功");
+    assert_eq!(first.inserted, 2);
+
+    // 预热来源日报缓存，确认修复后会自动失效刷新
+    let before_origin = stats.usage_summary("today", None, None, None, Some("local_direct"));
+    let before_models: Vec<&str> = before_origin["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["model"].as_str())
+        .collect();
+    assert!(before_models.contains(&"antigravity"));
+
+    // 2. 重扫：第一条携带真实模型 gemini-4-neon + xhigh；第二条即便传了别的模型也不应覆盖
+    let second = stats
+        .ingest_local_direct(
+            vec![
+                make_item("ld-ag-bad", "antigravity:desktop:conv-big:r:1", "gemini-4-neon", "xhigh", 10),
+                make_item("ld-ag-ok", "antigravity:desktop:conv-big:r:2", "gemini-2.5-pro", "low", 20),
+            ],
+            &[],
+        )
+        .expect("重扫导入应成功");
+    assert_eq!(second.inserted, 0);
+    assert_eq!(second.deduped_existing, 2);
+
+    let list_page = stats.query_requests(&RequestQuery {
+        list_only: true,
+        limit: Some(10),
+        ..Default::default()
+    });
+    let rows = list_page["entries"].as_array().expect("entries 应为数组");
+    let repaired = rows.iter().find(|r| r["id"] == "ld-ag-bad").unwrap();
+    assert_eq!(repaired["model"], "gemini-4-neon");
+    assert_eq!(repaired["upstreamModel"], "gemini-4-neon");
+    assert_eq!(repaired["clientReasoning"], "xhigh");
+    assert_eq!(repaired["upstreamReasoning"], "xhigh");
+
+    let untouched = rows.iter().find(|r| r["id"] == "ld-ag-ok").unwrap();
+    assert_eq!(untouched["model"], "claude-sonnet-4");
+    assert_eq!(untouched["clientReasoning"], "high");
+
+    // 3. 总日报与按来源日报均不再残留占位模型 antigravity
+    for origin_filter in [None, Some("local_direct")] {
+        let summary = stats.usage_summary("today", None, None, None, origin_filter);
+        let models: Vec<&str> = summary["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["model"].as_str())
+            .collect();
+        assert!(models.contains(&"gemini-4-neon"), "origin={origin_filter:?} models={models:?}");
+        assert!(models.contains(&"claude-sonnet-4"), "origin={origin_filter:?} models={models:?}");
+        assert!(!models.contains(&"antigravity"), "origin={origin_filter:?} models={models:?}");
+    }
+}

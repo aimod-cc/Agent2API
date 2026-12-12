@@ -195,17 +195,38 @@ pub(super) fn advertise(store: &AccountStore, manifest: Vec<Value>) -> Vec<Value
                 .map(|tokens| tokens.identity())
         })
         .collect();
-    let allowed: HashSet<String> = list_for(Some(&identities))
+    advertise_with_identities(&identities, manifest)
+}
+
+fn advertise_with_identities(identities: &HashSet<String>, manifest: Vec<Value>) -> Vec<Value> {
+    let allowed: HashSet<String> = list_for(Some(identities))
         .into_iter()
         .filter_map(|item| item.get("id").and_then(Value::as_str).map(str::to_string))
         .collect();
-    // 只做收窄，不重造条目而丢弃上层已应用的手工能力覆盖。
+    let allowed_lower: HashSet<String> = allowed
+        .iter()
+        .map(|id| id.to_ascii_lowercase())
+        .collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    // 只做收窄，不重造条目而丢弃上层已应用的手工能力覆盖；用户手动添加的模型一并放行。
     manifest
         .into_iter()
         .filter(|item| {
-            item.get("id")
+            let Some(id) = item
+                .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(|id| allowed.contains(id))
+                .filter(|id| !id.is_empty())
+            else {
+                return false;
+            };
+            let id_lower = id.to_ascii_lowercase();
+            let is_manual = item.get("_manualModel").and_then(Value::as_bool) == Some(true);
+            let keep = if is_manual {
+                !allowed_lower.contains(&id_lower)
+            } else {
+                allowed.contains(id)
+            };
+            keep && seen.insert(id_lower)
         })
         .collect()
 }
@@ -356,6 +377,7 @@ async fn refresh_inner(
             "指定 Codex 账号没有可用于获取模型的凭据，未改用其他账号",
         ));
     }
+    http::sync_latest_version(initial.proxy.as_ref(), initial.system_proxy, force).await;
     let mut ids = vec![initial.id];
     if account_id.is_empty() {
         for account in candidates {
@@ -517,5 +539,54 @@ mod tests {
             cooldown_models(&store, "acc-1", IMAGE_MODEL),
             vec![IMAGE_MODEL.to_string()]
         );
+    }
+
+    #[test]
+    fn advertise_keeps_manual_models_and_deduplicates_against_upstream() {
+        let identity = "acct_codex_issue_858_advertise";
+        seed_for_test(
+            identity,
+            vec![json!({
+                "slug": "gpt-5.6-luna",
+                "display_name": "GPT-5.6 Luna",
+                "visibility": "list"
+            })],
+        );
+        let identities: HashSet<String> = [identity.to_string()].into_iter().collect();
+        let manifest = vec![
+            json!({ "id": "gpt-5.6-luna", "name": "GPT-5.6 Luna" }),
+            json!({ "id": "gpt-unlisted", "name": "Unlisted" }),
+            json!({ "id": "gpt-6.3-astra", "name": "gpt-6.3-astra", "_manualModel": true }),
+            json!({ "id": "gpt-5.6-luna", "name": "dup-manual", "_manualModel": true }),
+            json!({ "id": "GPT-5.6-LUNA", "name": "dup-case-manual", "_manualModel": true }),
+        ];
+
+        let advertised = advertise_with_identities(&identities, manifest);
+        clear_for_test(identity);
+
+        let ids: Vec<&str> = advertised
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(ids, vec!["gpt-5.6-luna", "gpt-6.3-astra"]);
+        assert_ne!(
+            advertised[0].get("_manualModel").and_then(Value::as_bool),
+            Some(true),
+            "同 ID 时应优先保留上游模型条目"
+        );
+
+        let empty_store = AccountStore::with_db(None);
+        let manual_only = advertise(
+            &empty_store,
+            vec![
+                json!({ "id": "gpt-unlisted" }),
+                json!({ "id": "gpt-6.3-astra", "_manualModel": true }),
+            ],
+        );
+        let manual_ids: Vec<&str> = manual_only
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(manual_ids, vec!["gpt-6.3-astra"]);
     }
 }

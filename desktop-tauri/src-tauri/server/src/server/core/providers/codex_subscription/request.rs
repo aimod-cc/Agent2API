@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, HeaderValue};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::server::core::model_rules;
 use crate::server::core::protocol::responses_outbound::responses_request_from_chat;
 use crate::server::core::providers::adapter::{ChatRequestPlan, ReasoningPatch, UpstreamResponse};
 use crate::server::errors::GatewayError;
@@ -122,6 +123,18 @@ fn build(
     client_headers: &HeaderMap,
     native: bool,
 ) -> Result<ChatRequestPlan, GatewayError> {
+    let model = account::text(body, &["model"]);
+    let manual_model = !model.is_empty() && model_rules::is_custom(super::ID, model);
+    build_inner(account, body, client_headers, native, manual_model)
+}
+
+fn build_inner(
+    account: &Value,
+    body: &Value,
+    client_headers: &HeaderMap,
+    native: bool,
+    manual_model: bool,
+) -> Result<ChatRequestPlan, GatewayError> {
     let tokens = authorized_tokens(account)?;
     let model = account::text(body, &["model"]);
     if model.is_empty() {
@@ -134,17 +147,19 @@ fn build(
     }
     let identity = tokens.identity();
     let catalog = models::entry(&identity, model);
-    if !models::known(&identity) {
-        return Err(GatewayError::bad_request(
-            "尚未取得这个 Codex 账号的模型权限，请先获取模型目录",
-        )
-        .with_code("account_model_permissions_unknown"));
-    }
-    if catalog.is_none() {
-        return Err(GatewayError::bad_request(
-            "这个 Codex 账号的目录未包含所选模型，请换用有权限的账号或刷新目录",
-        )
-        .with_code("account_model_unavailable"));
+    if !manual_model {
+        if !models::known(&identity) {
+            return Err(GatewayError::bad_request(
+                "尚未取得这个 Codex 账号的模型权限，请先获取模型目录",
+            )
+            .with_code("account_model_permissions_unknown"));
+        }
+        if catalog.is_none() {
+            return Err(GatewayError::bad_request(
+                "这个 Codex 账号的目录未包含所选模型，请换用有权限的账号或刷新目录",
+            )
+            .with_code("account_model_unavailable"));
+        }
     }
     http::observe_client(client_headers);
     let mut body = body
@@ -770,5 +785,46 @@ mod tests {
             plan.body["stream_options"]["reasoning_summary_delivery"],
             json!("auto")
         );
+    }
+
+    #[test]
+    fn manual_model_falls_back_when_absent_from_account_catalog() {
+        let account = sample_account("acct_codex_issue_858_manual");
+        let identity = seed_test_model(&account, "gpt-5.6-luna");
+        let body = json!({
+            "model": "gpt-6.3-astra",
+            "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hello" }] }],
+            "reasoning": { "effort": "high" }
+        });
+
+        let rejected = build_inner(&account, &body, &HeaderMap::new(), true, false)
+            .err()
+            .expect("非手动模型不在目录中时应保持原有拒绝逻辑");
+        assert_eq!(rejected.code.as_deref(), Some("account_model_unavailable"));
+
+        let plan = build_inner(&account, &body, &HeaderMap::new(), true, true)
+            .expect("手动模型不在上游目录中时应允许透传回退");
+        models::clear_for_test(&identity);
+
+        assert_eq!(plan.url, "https://chatgpt.com/backend-api/codex/responses");
+        assert_eq!(plan.body["model"], json!("gpt-6.3-astra"));
+        assert_eq!(plan.body["store"], json!(false));
+        assert_eq!(plan.body["stream"], json!(true));
+        assert_eq!(plan.body["instructions"], json!(""));
+        assert_eq!(plan.body["reasoning"]["effort"], json!("high"));
+
+        let unknown_account = sample_account("acct_codex_issue_858_unknown_catalog");
+        let unknown_rejected =
+            build_inner(&unknown_account, &body, &HeaderMap::new(), true, false)
+                .err()
+                .expect("账号未拉取目录时非手动模型应返回权限未知错误");
+        assert_eq!(
+            unknown_rejected.code.as_deref(),
+            Some("account_model_permissions_unknown")
+        );
+
+        let unknown_plan = build_inner(&unknown_account, &body, &HeaderMap::new(), true, true)
+            .expect("账号未拉取目录时手动模型也应允许直接透传");
+        assert_eq!(unknown_plan.body["model"], json!("gpt-6.3-astra"));
     }
 }

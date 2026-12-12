@@ -1,10 +1,11 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use chrono::{Duration as ChronoDuration, NaiveDate};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
-use super::aggregate::fold_into_daily;
-use super::clock::{date_key, day_of};
+use super::aggregate::{fold_into_daily, rebuild_day};
+use super::clock::{date_key, day_of, local_midnight_ms};
 use super::record::{DailyEntry, NewRequestEntry, RequestEntry, ORIGIN_GATEWAY, ORIGIN_LOCAL_DIRECT};
 use super::{daily, sql, RequestStats};
 
@@ -578,7 +579,9 @@ impl RequestStats {
                     let tx = conn.transaction()?;
                     let mut report = LocalDirectIngestReport::default();
                     let mut updated_existing = 0usize;
+                    let mut repaired_models = 0usize;
                     let mut dirty_days: BTreeMap<String, DailyEntry> = BTreeMap::new();
+                    let mut repaired_days: BTreeSet<NaiveDate> = BTreeSet::new();
                     let mut inserted_entries: Vec<RequestEntry> = Vec::new();
                     let mut inserted_filters: Vec<(String, String, String, String, String)> = Vec::new();
 
@@ -597,15 +600,22 @@ impl RequestStats {
                                 || !entry.upstream_reasoning.is_empty()
                                 || !entry.client_protocol.is_empty()
                                 || !entry.upstream_protocol.is_empty()
+                                || !is_placeholder_local_direct_model(
+                                    &entry.model,
+                                    &entry.provider,
+                                    &reference.agent_id,
+                                )
                             {
-                                updated_existing += backfill_existing_fields_by_id(
-                                    &tx,
-                                    &existing_id,
-                                    &entry.client_reasoning,
-                                    &entry.upstream_reasoning,
-                                    &entry.client_protocol,
-                                    &entry.upstream_protocol,
-                                )?;
+                                let (changed, model_repaired, days) =
+                                    backfill_existing_fields_by_id(
+                                        &tx,
+                                        &existing_id,
+                                        &reference.agent_id,
+                                        entry,
+                                    )?;
+                                updated_existing += changed;
+                                repaired_models += model_repaired;
+                                repaired_days.extend(days);
                             }
                             report.deduped_existing += 1;
                             continue;
@@ -668,6 +678,25 @@ impl RequestStats {
                         daily::upsert_daily(&tx, day)?;
                     }
 
+                    for day in &repaired_days {
+                        let key = date_key(*day);
+                        let aggregate_requests = daily::request_count(&tx, &key)?;
+                        if aggregate_requests > 0 {
+                            let start = local_midnight_ms(*day);
+                            let end = local_midnight_ms(*day + ChronoDuration::days(1))
+                                .saturating_sub(1);
+                            let non_test_count: i64 = tx.query_row(
+                                "SELECT COUNT(*) FROM requests \
+                                 WHERE ts >= ?1 AND ts <= ?2 AND is_test = 0 AND status <> 0",
+                                params![start, end],
+                                |row| row.get(0),
+                            )?;
+                            if non_test_count >= aggregate_requests {
+                                rebuild_day(&tx, *day)?;
+                            }
+                        }
+                    }
+
                     if write_files {
                         let mut file_stmt = tx.prepare_cached(
                             "INSERT INTO local_direct_files \
@@ -702,15 +731,26 @@ impl RequestStats {
                     }
 
                     tx.commit()?;
-                    Ok((report, updated_existing, inserted_entries, inserted_filters))
+                    Ok((
+                        report,
+                        updated_existing,
+                        repaired_models,
+                        inserted_entries,
+                        inserted_filters,
+                    ))
                 })
             };
 
-            let (rep, upd, inserted_entries, inserted_filters) = step?;
-            self.origin_daily_cache.note_recorded_many(&inserted_entries);
-            for (model, upstream_model, provider, client, api_key) in &inserted_filters {
-                self.filters_cache
-                    .note_written(model, upstream_model, provider, client, api_key);
+            let (rep, upd, repaired_models, inserted_entries, inserted_filters) = step?;
+            if repaired_models > 0 {
+                self.origin_daily_cache.invalidate();
+                self.filters_cache.invalidate();
+            } else {
+                self.origin_daily_cache.note_recorded_many(&inserted_entries);
+                for (model, upstream_model, provider, client, api_key) in &inserted_filters {
+                    self.filters_cache
+                        .note_written(model, upstream_model, provider, client, api_key);
+                }
             }
             total_report.inserted += rep.inserted;
             total_report.deduped_existing += rep.deduped_existing;
@@ -752,61 +792,153 @@ fn find_existing_local_direct_request_id(
     }
 }
 
+/// 判断本机直连记录的模型名是否为采集失败时落库的占位值（空串、提供商名或采集插件 ID，如 `antigravity`）。
+fn is_placeholder_local_direct_model(model: &str, provider: &str, agent_id: &str) -> bool {
+    let m = model.trim();
+    if m.is_empty() {
+        return true;
+    }
+    let p = provider.trim();
+    if !p.is_empty() && m.eq_ignore_ascii_case(p) {
+        return true;
+    }
+    let a = agent_id.trim();
+    !a.is_empty() && m.eq_ignore_ascii_case(a)
+}
+
 /// 先按 `idx_requests_id`（仅带 `id = ?1`，绝不把 `origin` 放进 WHERE 以免 SQLite 误选 `idx_requests_origin_ts`
-/// 对两万多条本机直连大记录做全表扫）定位主键 `row_id`，仅在思考等级或协议确实为空时才按主键补齐。
+/// 对两万多条本机直连大记录做全表扫）定位主键 `row_id`，仅在思考等级/协议为空或历史模型为占位值
+/// （如 `antigravity`）时按主键原地修复，返回 `(更新行数, 修复模型行数, 受影响的自然日)`。
 fn backfill_existing_fields_by_id(
     conn: &Connection,
     existing_id: &str,
-    client_reasoning: &str,
-    upstream_reasoning: &str,
-    client_protocol: &str,
-    upstream_protocol: &str,
-) -> rusqlite::Result<usize> {
-    let mut targets: Vec<i64> = Vec::new();
+    agent_id: &str,
+    entry: &RequestEntry,
+) -> rusqlite::Result<(usize, usize, Vec<NaiveDate>)> {
+    let incoming_real_model =
+        !is_placeholder_local_direct_model(&entry.model, &entry.provider, agent_id);
+    let mut meta_targets: Vec<i64> = Vec::new();
+    let mut model_targets: Vec<(i64, String, String, Option<NaiveDate>)> = Vec::new();
+
     {
         let mut sel = conn.prepare_cached(
-            "SELECT row_id, origin, client_reasoning, upstream_reasoning, \
-                    client_protocol, upstream_protocol \
+            "SELECT row_id, origin, provider, model, client_model, upstream_model, \
+                    client_reasoning, upstream_reasoning, client_protocol, upstream_protocol, \
+                    ts, is_test, status \
              FROM requests WHERE id = ?1",
         )?;
         let mut rows = sel.query(params![existing_id])?;
         while let Some(row) = rows.next()? {
             let row_id: i64 = row.get(0)?;
             let origin: String = row.get(1)?;
-            let cur_client_r: String = row.get(2)?;
-            let cur_upstream_r: String = row.get(3)?;
-            let cur_client_p: String = row.get(4)?;
-            let cur_upstream_p: String = row.get(5)?;
-            if origin == ORIGIN_LOCAL_DIRECT
-                && ((cur_client_r.is_empty() && !client_reasoning.is_empty())
-                    || (cur_upstream_r.is_empty() && !upstream_reasoning.is_empty())
-                    || (cur_client_p.is_empty() && !client_protocol.is_empty())
-                    || (cur_upstream_p.is_empty() && !upstream_protocol.is_empty()))
+            if origin != ORIGIN_LOCAL_DIRECT {
+                continue;
+            }
+            let cur_provider: String = row.get(2)?;
+            let cur_model: String = row.get(3)?;
+            let cur_client_model: String = row.get(4)?;
+            let cur_upstream_model: String = row.get(5)?;
+            let cur_client_r: String = row.get(6)?;
+            let cur_upstream_r: String = row.get(7)?;
+            let cur_client_p: String = row.get(8)?;
+            let cur_upstream_p: String = row.get(9)?;
+            let cur_ts: i64 = row.get(10)?;
+            let cur_is_test: i64 = row.get(11)?;
+            let cur_status: i64 = row.get(12)?;
+
+            let needs_model_repair = incoming_real_model
+                && is_placeholder_local_direct_model(&cur_model, &cur_provider, agent_id);
+            if needs_model_repair {
+                let next_client_model =
+                    if is_placeholder_local_direct_model(&cur_client_model, &cur_provider, agent_id)
+                    {
+                        entry.client_model.clone()
+                    } else {
+                        cur_client_model
+                    };
+                let next_upstream_model = if is_placeholder_local_direct_model(
+                    &cur_upstream_model,
+                    &cur_provider,
+                    agent_id,
+                ) {
+                    entry.upstream_model.clone()
+                } else {
+                    cur_upstream_model
+                };
+                let affected_day =
+                    (cur_is_test == 0 && cur_status != 0 && cur_ts > 0).then(|| day_of(cur_ts));
+                model_targets.push((row_id, next_client_model, next_upstream_model, affected_day));
+                continue;
+            }
+
+            if (cur_client_r.is_empty() && !entry.client_reasoning.is_empty())
+                || (cur_upstream_r.is_empty() && !entry.upstream_reasoning.is_empty())
+                || (cur_client_p.is_empty() && !entry.client_protocol.is_empty())
+                || (cur_upstream_p.is_empty() && !entry.upstream_protocol.is_empty())
             {
-                targets.push(row_id);
+                meta_targets.push(row_id);
             }
         }
     }
-    if targets.is_empty() {
-        return Ok(0);
-    }
-    let mut upd = conn.prepare_cached(
-        "UPDATE requests \
-         SET client_reasoning = CASE WHEN client_reasoning = '' THEN ?1 ELSE client_reasoning END, \
-             upstream_reasoning = CASE WHEN upstream_reasoning = '' THEN ?2 ELSE upstream_reasoning END, \
-             client_protocol = CASE WHEN client_protocol = '' THEN ?3 ELSE client_protocol END, \
-             upstream_protocol = CASE WHEN upstream_protocol = '' THEN ?4 ELSE upstream_protocol END \
-         WHERE row_id = ?5",
-    )?;
+
     let mut changed = 0usize;
-    for row_id in targets {
-        changed += upd.execute(params![
-            client_reasoning,
-            upstream_reasoning,
-            client_protocol,
-            upstream_protocol,
-            row_id
-        ])?;
+    let mut repaired_models = 0usize;
+    let mut affected_days = Vec::new();
+
+    if !model_targets.is_empty() {
+        let mut upd_model = conn.prepare_cached(
+            "UPDATE requests \
+             SET model = ?1, \
+                 client_model = ?2, \
+                 upstream_model = ?3, \
+                 cost_usd = ?4, \
+                 client_reasoning = CASE WHEN client_reasoning = '' THEN ?5 ELSE client_reasoning END, \
+                 upstream_reasoning = CASE WHEN upstream_reasoning = '' THEN ?6 ELSE upstream_reasoning END, \
+                 client_protocol = CASE WHEN client_protocol = '' THEN ?7 ELSE client_protocol END, \
+                 upstream_protocol = CASE WHEN upstream_protocol = '' THEN ?8 ELSE upstream_protocol END \
+             WHERE row_id = ?9",
+        )?;
+        for (row_id, next_client_model, next_upstream_model, day_opt) in model_targets {
+            let n = upd_model.execute(params![
+                entry.model,
+                next_client_model,
+                next_upstream_model,
+                entry.cost_usd,
+                entry.client_reasoning,
+                entry.upstream_reasoning,
+                entry.client_protocol,
+                entry.upstream_protocol,
+                row_id
+            ])?;
+            changed += n;
+            repaired_models += n;
+            if n > 0 {
+                if let Some(d) = day_opt {
+                    affected_days.push(d);
+                }
+            }
+        }
     }
-    Ok(changed)
+
+    if !meta_targets.is_empty() {
+        let mut upd_meta = conn.prepare_cached(
+            "UPDATE requests \
+             SET client_reasoning = CASE WHEN client_reasoning = '' THEN ?1 ELSE client_reasoning END, \
+                 upstream_reasoning = CASE WHEN upstream_reasoning = '' THEN ?2 ELSE upstream_reasoning END, \
+                 client_protocol = CASE WHEN client_protocol = '' THEN ?3 ELSE client_protocol END, \
+                 upstream_protocol = CASE WHEN upstream_protocol = '' THEN ?4 ELSE upstream_protocol END \
+             WHERE row_id = ?5",
+        )?;
+        for row_id in meta_targets {
+            changed += upd_meta.execute(params![
+                entry.client_reasoning,
+                entry.upstream_reasoning,
+                entry.client_protocol,
+                entry.upstream_protocol,
+                row_id
+            ])?;
+        }
+    }
+
+    Ok((changed, repaired_models, affected_days))
 }

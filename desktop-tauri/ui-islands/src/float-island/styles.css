@@ -10,14 +10,14 @@ html, body, #float-island-root {
   -webkit-font-smoothing: antialiased;
 }
 
-/* 所有形态共用相同的左上透明留白（左 36px / 上 24px），确保扩缩前后胶囊像素零位移且阴影不被裁切 */
+/* 固定 504×544 水平居中透明舞台（顶留 24px / 左右各 38px / 底留 48px），收起胶囊与展开面板严格以中心为轴对称形变 */
 .fi-root {
   width: 100%;
   height: 100%;
   display: flex;
-  justify-content: flex-start;
+  justify-content: center;
   align-items: flex-start;
-  padding: 24px 0 0 36px;
+  padding-top: 24px;
   box-sizing: border-box;
   pointer-events: none;
 }
@@ -156,11 +156,12 @@ html[data-theme='light'] .fi-shell.is-expanded {
     transform 150ms ease;
 }
 
-/* 展开面板内容层：固定 428×472 左上定位，形变期间绝不触发内部文字折行重排 */
+/* 展开面板内容层：固定 428×472 水平居中定位，形变期间绝不触发内部文字折行重排 */
 .fi-panel-layer {
   position: absolute;
   top: 0;
-  left: 0;
+  left: 50%;
+  margin-left: -214px;
   width: 428px;
   height: 472px;
   display: flex;

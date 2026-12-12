@@ -212,3 +212,52 @@ const maskablePixels = rasterize(MASKABLE_SIZE, (nx, ny) => {
 
 writeFileSync(MASKABLE_OUT, encodePng(MASKABLE_SIZE, MASKABLE_SIZE, maskablePixels));
 console.log(`[icon] 已生成 ${MASKABLE_OUT}`);
+
+// ─── macOS .icns 图标（Apple HIG 824/1024 安全区规范）─────────
+//
+// macOS 11–15（macOS 26 以下）的 Dock 不会自动给第三方 .icns 加外边距；
+// 若源图 100% 铺满画布，图标在 Dock 里会比系统图标大一圈。
+// 苹果 HIG 要求在 1024×1024 透明画布上，可见圆角主体占中央 824×824，
+// 四周各留 100px 透明安全边距（圆角半径 824 × 0.225 ≈ 185.4px）。
+// 该规范仅用于 macOS `.icns`，Windows `.ico` / Linux `.png` 仍由满幅 `source.png` 派生。
+const ICNS_OUT = join(HERE, '..', 'desktop-tauri', 'src-tauri', 'icons', 'icon.icns');
+const MACOS_CONTENT_SCALE = 824 / 1024;
+const ICNS_ENTRIES = [
+  ['icp4', 16],
+  ['ic11', 32],
+  ['icp5', 32],
+  ['ic12', 64],
+  ['ic07', 128],
+  ['ic13', 256],
+  ['ic08', 256],
+  ['ic14', 512],
+  ['ic09', 512],
+  ['ic10', 1024],
+];
+
+function encodeIcns(entries) {
+  const blocks = entries.map(([type, png]) => {
+    const header = Buffer.alloc(8);
+    header.write(type, 0, 4, 'ascii');
+    header.writeUInt32BE(8 + png.length, 4);
+    return Buffer.concat([header, png]);
+  });
+  const totalLen = 8 + blocks.reduce((sum, b) => sum + b.length, 0);
+  const fileHeader = Buffer.alloc(8);
+  fileHeader.write('icns', 0, 4, 'ascii');
+  fileHeader.writeUInt32BE(totalLen, 4);
+  return Buffer.concat([fileHeader, ...blocks]);
+}
+
+const macosPngBySize = new Map();
+const macosShape = (nx, ny) => shapeAlpha(nx / MACOS_CONTENT_SCALE, ny / MACOS_CONTENT_SCALE);
+for (const [, size] of ICNS_ENTRIES) {
+  if (!macosPngBySize.has(size)) {
+    const px = rasterize(size, macosShape);
+    macosPngBySize.set(size, encodePng(size, size, px));
+  }
+}
+
+const icnsBuffer = encodeIcns(ICNS_ENTRIES.map(([type, size]) => [type, macosPngBySize.get(size)]));
+writeFileSync(ICNS_OUT, icnsBuffer);
+console.log(`[icon] 已生成 ${ICNS_OUT}（824/1024 安全区规范，${icnsBuffer.length} bytes）`);

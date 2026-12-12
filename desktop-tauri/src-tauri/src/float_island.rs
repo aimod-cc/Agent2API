@@ -6,39 +6,34 @@
 //!
 //! 视觉与层级策略：
 //! - **纯桌面层级**（不设 always_on_top）：Windows 下由 `float_island_win` 固定在桌面壁纸/图标之上、
-//!   所有普通软件窗口之下，既不会被其他软件遮挡误触发，也绝不遮挡任何打开中的软件，并兼容 `Win+D` 显示桌面；
-//! - **左上角原地扩缩 + 零 `SetWindowRgn`**：收起态（254×88 / 328×90）与展开态（500×544）共用完全一致的
-//!   左/上透明留白（36px / 24px），扩缩过程窗口左上角零位移（`SWP_NOMOVE`），彻底消除 DWM 非客户区青白条
-//!   与收起后的换帧闪跳，同时保持柔和阴影无方框截断。
+//!   所有普通软件窗口之下，绝不遮挡任何打开中的软件，兼容 `Win+D` 显示桌面与点击空白桌面不消失；
+//! - **固定居中透明舞台（504×544）+ 精确点击穿透**：窗口尺寸恒定不变（零 `SetWindowPos` 改尺寸、
+//!   零 `SetWindowRgn` 区域裁剪），收起胶囊与展开面板在舞台水平中心对称形变，彻底消除换帧闪跳与
+//!   DWM 非客户区青白条；同时透明区域由 `float_island_win` 实时透传鼠标事件至桌面，收起后无任何右键死区。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use tauri::{
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, LogicalPosition, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::{bridge, gateway, remote, server, tray};
 
 pub const FLOAT_ISLAND_LABEL: &str = "float-island";
 
-/// 左/上透明阴影留白（所有形态保持绝对一致，确保扩缩前后胶囊像素零位移）。
-const PAD_LEFT: f64 = 36.0;
-const PAD_TOP: f64 = 24.0;
-const PAD_RIGHT: f64 = 36.0;
-const PAD_BOTTOM_EXPANDED: f64 = 48.0;
+/// 固定居中透明舞台尺寸（与 `float_island_win.rs` / `styles.css` 严格一致）。
+const STAGE_WIDTH: f64 = 504.0;
+const STAGE_HEIGHT: f64 = 544.0;
 
-/// 胶囊视觉宽度（用于在默认启动时把胶囊视觉居中在主显示器顶部）。
-const COMPACT_PILL_WIDTH: f64 = 182.0;
-
-/// 收起态默认窗口尺寸（182×34 胶囊 + 36/36/24/30 透明阴影留白）。
-const COMPACT_WIDTH: f64 = 254.0;
-const COMPACT_HEIGHT: f64 = 88.0;
+/// 展开面板（428×472）在 504×544 居中舞台内的四边留白（用于屏幕边缘防裁切测算）。
+const PANEL_PAD_LEFT: f64 = 38.0;
+const PANEL_PAD_TOP: f64 = 24.0;
+const PANEL_PAD_RIGHT: f64 = 38.0;
+const PANEL_PAD_BOTTOM: f64 = 48.0;
 
 /// 防止快速连点托盘菜单或设置开关时并发创建同名窗口。
 static CREATING: AtomicBool = AtomicBool::new(false);
 
-/// 若胶囊被拖到屏幕右边缘或底边缘导致展开面板出屏，记录临时平移信息以便收起时还原。
+/// 若胶囊被拖到屏幕边缘导致展开面板可能出屏，记录临时平移信息以便收起后静默还原。
 #[derive(Clone, Copy)]
 struct ExpandShift {
     orig_x: i32,
@@ -65,35 +60,24 @@ fn island_url() -> String {
     }
 }
 
-/// 原子调整窗口尺寸，并在靠边展开时临时微调位置防止面板被屏幕边缘裁切。
-/// 绝大多数位置（包含默认顶部居中）展开与收起均使用 `SWP_NOMOVE`，窗口左上角像素零位移、彻底无闪屏。
-fn resize_window_anchored(
-    window: &tauri::WebviewWindow,
-    width: f64,
-    height: f64,
-    expanded: bool,
-) {
+/// 仅在靠边展开可能裁切 428×472 面板时做纯平移（绝不改窗口尺寸），并在收起时静默还原。
+/// 默认顶部居中位置 `dx == 0 && dy == 0`，全程零 `SetWindowPos` 调用。
+fn adjust_edge_shift(window: &tauri::WebviewWindow, expanded: bool) {
     let scale = window.scale_factor().unwrap_or(1.0);
-    let target_w = (width * scale).round() as i32;
-    let target_h = (height * scale).round() as i32;
-    if target_w <= 0 || target_h <= 0 {
+    let Ok(pos) = window.outer_position() else {
         return;
-    }
-
-    let pos = window.outer_position().ok();
+    };
     let mut target_pos: Option<(i32, i32)> = None;
 
     if expanded {
-        if let (Some(pos), Ok(Some(monitor))) = (
-            pos,
-            window
-                .current_monitor()
-                .or_else(|_| window.primary_monitor()),
-        ) {
-            let panel_left = pos.x + (PAD_LEFT * scale).round() as i32;
-            let panel_top = pos.y + (PAD_TOP * scale).round() as i32;
-            let panel_right = pos.x + ((width - PAD_RIGHT) * scale).round() as i32;
-            let panel_bottom = pos.y + ((height - PAD_BOTTOM_EXPANDED) * scale).round() as i32;
+        if let Ok(Some(monitor)) = window
+            .current_monitor()
+            .or_else(|_| window.primary_monitor())
+        {
+            let panel_left = pos.x + (PANEL_PAD_LEFT * scale).round() as i32;
+            let panel_top = pos.y + (PANEL_PAD_TOP * scale).round() as i32;
+            let panel_right = pos.x + ((STAGE_WIDTH - PANEL_PAD_RIGHT) * scale).round() as i32;
+            let panel_bottom = pos.y + ((STAGE_HEIGHT - PANEL_PAD_BOTTOM) * scale).round() as i32;
 
             let margin = (8.0 * scale).round() as i32;
             let mon_left = monitor.position().x + margin;
@@ -132,57 +116,34 @@ fn resize_window_anchored(
         }
     } else if let Ok(mut guard) = EXPAND_SHIFT.lock() {
         if let Some(shift) = guard.take() {
-            if let Some(pos) = pos {
-                // 若展开期间用户没有手动拖动面板，则收起时静默还原到展开前的原始停靠位置
-                if (pos.x - shift.clamped_x).abs() <= 2 && (pos.y - shift.clamped_y).abs() <= 2 {
-                    target_pos = Some((shift.orig_x, shift.orig_y));
-                }
+            // 若展开期间用户没有手动拖动面板，则收起动画完成后静默还原到展开前的位置
+            if (pos.x - shift.clamped_x).abs() <= 2 && (pos.y - shift.clamped_y).abs() <= 2 {
+                target_pos = Some((shift.orig_x, shift.orig_y));
             }
         }
     }
 
+    let Some((nx, ny)) = target_pos else {
+        return;
+    };
+
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING,
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE,
             SWP_NOZORDER,
         };
         if let Ok(hwnd) = window.hwnd() {
-            let base_flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
+            let flags =
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
             unsafe {
-                if let Some((nx, ny)) = target_pos {
-                    let _ = SetWindowPos(
-                        hwnd.0 as _,
-                        std::ptr::null_mut(),
-                        nx,
-                        ny,
-                        target_w,
-                        target_h,
-                        base_flags,
-                    );
-                } else {
-                    let _ = SetWindowPos(
-                        hwnd.0 as _,
-                        std::ptr::null_mut(),
-                        0,
-                        0,
-                        target_w,
-                        target_h,
-                        base_flags | SWP_NOMOVE,
-                    );
-                }
+                let _ = SetWindowPos(hwnd.0 as _, std::ptr::null_mut(), nx, ny, 0, 0, flags);
             }
             return;
         }
     }
 
-    let _ = window.set_size(LogicalSize::new(width, height));
-    if let Some((nx, ny)) = target_pos {
-        let _ = window.set_position(LogicalPosition::new(
-            nx as f64 / scale,
-            ny as f64 / scale,
-        ));
-    }
+    let _ = window.set_position(LogicalPosition::new(nx as f64 / scale, ny as f64 / scale));
 }
 
 fn create_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
@@ -193,7 +154,7 @@ fn create_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
         WebviewUrl::App(island_url().into()),
     )
     .title("Agent2API")
-    .inner_size(COMPACT_WIDTH, COMPACT_HEIGHT)
+    .inner_size(STAGE_WIDTH, STAGE_HEIGHT)
     .decorations(false)
     .transparent(true)
     .background_color(tauri::window::Color(0, 0, 0, 0))
@@ -212,15 +173,18 @@ fn create_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     let window = builder.build()?;
 
     #[cfg(target_os = "windows")]
-    crate::float_island_win::configure_surface(&window);
+    {
+        crate::float_island_win::configure_surface(&window);
+        crate::float_island_win::reset_compact_hitbox();
+    }
 
-    // 初始停靠在主显示器顶部居中（以胶囊本体 182px 视觉居中，胶囊顶部距屏顶 24px）
+    // 固定 504×544 居中舞台默认停靠在主显示器顶部正中（胶囊顶部距屏顶 24px）
     if let Ok(Some(monitor)) = window.primary_monitor() {
         let scale = monitor.scale_factor();
         let origin_x = monitor.position().x as f64 / scale;
         let origin_y = monitor.position().y as f64 / scale;
         let screen_w = monitor.size().width as f64 / scale;
-        let x = origin_x + ((screen_w - COMPACT_PILL_WIDTH) / 2.0 - PAD_LEFT).max(0.0);
+        let x = origin_x + ((screen_w - STAGE_WIDTH) / 2.0).max(0.0);
         let _ = window.set_position(LogicalPosition::new(x, origin_y));
     }
 
@@ -293,8 +257,9 @@ pub fn hide(app: &AppHandle) {
     if let Ok(mut guard) = EXPAND_SHIFT.lock() {
         *guard = None;
     }
+    #[cfg(target_os = "windows")]
+    crate::float_island_win::reset_compact_hitbox();
     if let Some(window) = app.get_webview_window(FLOAT_ISLAND_LABEL) {
-        resize_window_anchored(&window, COMPACT_WIDTH, COMPACT_HEIGHT, false);
         let _ = window.hide();
     }
     tray::sync_float_island_checked(app, false);
@@ -361,33 +326,43 @@ pub fn float_island_is_visible(app: AppHandle) -> bool {
     is_visible(&app)
 }
 
+/// 保留兼容性占位命令（已改用固定居中 504×544 舞台，不再动态调整窗口尺寸）。
 #[tauri::command]
 pub fn float_island_set_bounds(
-    app: AppHandle,
-    width: f64,
-    height: f64,
-    expanded: Option<bool>,
+    _app: AppHandle,
+    _width: f64,
+    _height: f64,
+    _expanded: Option<bool>,
 ) -> Result<(), String> {
-    let Some(window) = app.get_webview_window(FLOAT_ISLAND_LABEL) else {
-        return Ok(());
-    };
-    let w = width.clamp(220.0, 620.0);
-    let h = height.clamp(72.0, 700.0);
-    resize_window_anchored(&window, w, h, expanded.unwrap_or(false));
     Ok(())
 }
 
-/// 保留兼容性占位命令（已废弃 `SetWindowRgn` 区域裁剪，避免 DWM 非客户区青白条瑕疵）。
+/// 更新固定舞台上的交互热区（其余透明区域完全点击穿透至桌面），并按需处理靠边展开的临时平移/还原。
 #[tauri::command]
 pub fn float_island_set_hitbox(
-    _app: AppHandle,
-    _x: f64,
-    _y: f64,
-    _width: f64,
-    _height: f64,
-    _ensure_on_screen: Option<bool>,
-    _full_stage: Option<bool>,
+    app: AppHandle,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    ensure_on_screen: Option<bool>,
+    restore_shift: Option<bool>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        crate::float_island_win::set_hitbox(x, y, width, height);
+        crate::float_island_win::refresh_click_through_async(&app);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (x, y, width, height);
+
+    if let Some(window) = app.get_webview_window(FLOAT_ISLAND_LABEL) {
+        if ensure_on_screen == Some(true) {
+            adjust_edge_shift(&window, true);
+        } else if restore_shift == Some(true) {
+            adjust_edge_shift(&window, false);
+        }
+    }
     Ok(())
 }
 

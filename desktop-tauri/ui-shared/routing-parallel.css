@@ -71,16 +71,20 @@
 .rp-par-loading { display: flex; min-height: 120px; align-items: center; justify-content: center; }
 
 @container routing-parallel (max-width: 760px) {
-  .rp-par-grid { grid-template-columns: minmax(0, 1fr); overflow-y: auto; }
-  .rp-par-left { overflow: visible; padding-right: 0; }
-  .rp-par-right { overflow: visible; }
-  .rp-par-right > [data-slot='card'] { max-height: none; }
-  .rp-par-preview-scroll { overflow: visible; }
+  .rp-par-grid { display: flex; flex-direction: column; align-items: stretch; overflow-y: auto; overscroll-behavior: contain; }
+  .rp-par-left { flex: none; min-height: auto; overflow: visible; scrollbar-gutter: auto; padding-right: 0; }
+  .rp-par-right { flex: none; min-height: auto; overflow: visible; }
+  .rp-par-right > [data-slot='card'] { max-height: none; min-height: auto; }
+  .rp-par-preview-scroll { flex: none; min-height: auto; overflow: visible; }
 }
 
 @media (max-width: 767px) {
-  .routing-parallel-host, .routing-parallel-host > .rp-par-panel { height: auto; overflow: visible; }
-  .rp-par-grid { grid-template-columns: minmax(0, 1fr); overflow: visible; }
-  .rp-par-left, .rp-par-right, .rp-par-preview-scroll { overflow: visible; padding-right: 0; }
+  .routing-parallel-host,
+  .routing-parallel-host > .rp-par-panel { flex: none; height: auto; min-height: auto; overflow: visible; }
+  .rp-par-grid { display: flex; flex: none; flex-direction: column; align-items: stretch; min-height: auto; overflow: visible; }
+  .rp-par-left { flex: none; min-height: auto; overflow: visible; scrollbar-gutter: auto; padding-right: 0; }
+  .rp-par-right { flex: none; min-height: auto; overflow: visible; }
+  .rp-par-right > [data-slot='card'] { max-height: none; min-height: auto; }
+  .rp-par-preview-scroll { flex: none; min-height: auto; overflow: visible; }
   .rp-par-strategy-grid, .rp-par-boundaries { grid-template-columns: minmax(0, 1fr); }
 }

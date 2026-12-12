@@ -202,10 +202,7 @@ export function MaintenancePanel({ api, active = true, revision = 0, onAccount, 
 
   return <div className='maintenance-page'>
     <div className='maintenance-heading'>
-      <div>
-        <h2>{t('自动维护')}</h2>
-        <p>{t('查看凭证、账号预热、模型目录、软件与插件更新的每次维护结果，失败和跳过都有原因')}</p>
-      </div>
+      <p>{t('查看凭证、账号预热、模型目录、软件与插件更新的每次维护结果，失败和跳过都有原因')}</p>
       <div className='maintenance-heading-actions'>
         <Button variant='outline' size='sm' disabled={loading} onClick={() => void load()}>{loading ? <Spinner /> : null}{loading ? t('加载中…') : t('刷新记录')}</Button>
         <Button variant='outline' size='sm' disabled={!overview?.tasks.length} onClick={() => setSettingsOpen(true)}>{t('维护设置')}</Button>

@@ -10,11 +10,11 @@ import {
 
 const THEME_STORAGE_KEY = 'workbuddy-desktop-theme'
 
-// 透明窗口尺寸（含左 36 / 右 36 / 上 24 / 下 30~48 柔和阴影留白，扩缩时左上角原地不变、像素零位移）
-const WIN_COMPACT = { width: 254, height: 88 }
-const WIN_LIVE = { width: 328, height: 90 }
-const WIN_EXPANDED = { width: 500, height: 544 }
-const COLLAPSE_SHRINK_DELAY_MS = 265
+// 固定居中透明舞台（504×544）内的精确交互热区，其余透明区域实时透传给桌面（无右键死区、无闪屏）
+const HITBOX_COMPACT = { x: 157, y: 20, width: 190, height: 42 }
+const HITBOX_LIVE = { x: 120, y: 20, width: 264, height: 44 }
+const HITBOX_EXPANDED = { x: 38, y: 24, width: 428, height: 472 }
+const COLLAPSE_UNMOUNT_DELAY_MS = 265
 
 type DesktopBridge = {
   target?: { base?: string; name?: string } | null
@@ -124,11 +124,11 @@ export function FloatIslandApp() {
     const seq = ++transitionSeqRef.current
     openedAtRef.current = Date.now()
 
-    // 先原地把透明画布撑开到 500×544（左上角不变，胶囊零位移），再播放弹性展开动画
+    // 同步切换原生交互热区为展开面板本体（428×472），靠边时纯平移防裁切，不改窗口尺寸
     try {
-      await invokeTauri('float_island_set_bounds', {
-        ...WIN_EXPANDED,
-        expanded: true,
+      await invokeTauri('float_island_set_hitbox', {
+        ...HITBOX_EXPANDED,
+        ensureOnScreen: true,
       })
     } catch { /* ignore */ }
     if (transitionSeqRef.current !== seq) return
@@ -145,20 +145,27 @@ export function FloatIslandApp() {
     clearCollapseTimer()
     const seq = ++transitionSeqRef.current
 
-    // 先完整播完 240ms 收起动画，期间保持 500×544 透明画布不裁切阴影
+    // 立刻将热区切回居中胶囊，确保收起瞬间下方桌面即可正常左右键点击，同时播完 240ms 居中收起动画
+    const pillHitbox = isLiveRef.current ? HITBOX_LIVE : HITBOX_COMPACT
+    void invokeTauri('float_island_set_hitbox', {
+      ...pillHitbox,
+      ensureOnScreen: false,
+      restoreShift: false,
+    }).catch(() => {})
     setVisualExpanded(false)
 
-    // 动画彻底落定后原地缩回胶囊尺寸（左上角不变，像素零位移、彻底无闪屏）
+    // 动画落定后卸载展开内容，并在曾靠边临时平移时静默还原停靠位
     collapseTimerRef.current = window.setTimeout(() => {
       collapseTimerRef.current = null
       if (transitionSeqRef.current !== seq) return
       setPanelMounted(false)
-      const target = isLiveRef.current ? WIN_LIVE : WIN_COMPACT
-      void invokeTauri('float_island_set_bounds', {
-        ...target,
-        expanded: false,
+      const latestPill = isLiveRef.current ? HITBOX_LIVE : HITBOX_COMPACT
+      void invokeTauri('float_island_set_hitbox', {
+        ...latestPill,
+        ensureOnScreen: false,
+        restoreShift: true,
       }).catch(() => {})
-    }, COLLAPSE_SHRINK_DELAY_MS)
+    }, COLLAPSE_UNMOUNT_DELAY_MS)
   }, [clearCollapseTimer, panelMounted])
 
   React.useEffect(() => () => clearCollapseTimer(), [clearCollapseTimer])
@@ -331,36 +338,15 @@ export function FloatIslandApp() {
   const isLive = online && leadReq !== null
   isLiveRef.current = isLive
 
-  // 收起态在「静默胶囊」与「实时活动胶囊」之间切换时同步透明窗口尺寸（先放后收、左上角原地不动）
-  const liveClipTimerRef = React.useRef<number | null>(null)
+  // 收起态在「静默胶囊」与「实时活动胶囊」之间切换时实时同步居中热区（零尺寸变更）
   React.useEffect(() => {
     if (visualExpanded || panelMounted) return
-    if (liveClipTimerRef.current !== null) {
-      window.clearTimeout(liveClipTimerRef.current)
-      liveClipTimerRef.current = null
-    }
-    if (isLive) {
-      void invokeTauri('float_island_set_bounds', {
-        ...WIN_LIVE,
-        expanded: false,
-      }).catch(() => {})
-    } else {
-      liveClipTimerRef.current = window.setTimeout(() => {
-        liveClipTimerRef.current = null
-        if (!visualExpandedRef.current && !isLiveRef.current) {
-          void invokeTauri('float_island_set_bounds', {
-            ...WIN_COMPACT,
-            expanded: false,
-          }).catch(() => {})
-        }
-      }, COLLAPSE_SHRINK_DELAY_MS)
-    }
-    return () => {
-      if (liveClipTimerRef.current !== null) {
-        window.clearTimeout(liveClipTimerRef.current)
-        liveClipTimerRef.current = null
-      }
-    }
+    const target = isLive ? HITBOX_LIVE : HITBOX_COMPACT
+    void invokeTauri('float_island_set_hitbox', {
+      ...target,
+      ensureOnScreen: false,
+      restoreShift: false,
+    }).catch(() => {})
   }, [isLive, visualExpanded, panelMounted])
 
   const handleReorder = (next: DistDimension[]) => {
@@ -514,7 +500,7 @@ export function FloatIslandApp() {
                 <span className={`fi-dot ${online ? 'is-online' : 'is-offline'}`} />
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    Agent2API 监控岛
+                    Agent2API
                   </div>
                   <div style={{ fontSize: 10.5, color: 'var(--isl-text-3)' }}>
                     {online
