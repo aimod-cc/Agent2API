@@ -27,6 +27,8 @@ const videoApi: VideoTaskApi = {
     `/api/media/tasks?provider=muse&account=${encodeURIComponent(accountId)}`, request),
   cancel: (accountId, taskId) => callJson<VideoTask>('POST',
     `/api/media/tasks/${encodeURIComponent(taskId)}/cancel?provider=muse&account=${encodeURIComponent(accountId)}`),
+  deleteAsset: (accountId, resourceId) => callJson('DELETE',
+    `/api/media/assets/${encodeURIComponent(resourceId)}?provider=muse&account=${encodeURIComponent(accountId)}`),
   download: async (accountId, task) => {
     if (!task.resource_id) throw new Error('视频资源尚未准备好')
     const response = await requestDirect(
