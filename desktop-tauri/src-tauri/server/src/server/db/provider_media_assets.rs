@@ -97,7 +97,7 @@ impl Store {
             let _ = fs::remove_file(part);
             return Err(error);
         }
-        self.get(provider, account, &resource_id)?.ok_or("媒体资源写入后无法读取")
+        self.get(provider, account, &resource_id)?.ok_or_else(|| "媒体资源写入后无法读取".to_string())
     }
 
     /// Append exactly at the caller's expected offset. A retry with a stale offset
@@ -176,7 +176,7 @@ impl Store {
             Ok(())
         }).ok_or("媒体资源数据库暂不可用")?;
         result?;
-        self.get(provider, account, resource_id)?.ok_or("封存后媒体资源无法读取")
+        self.get(provider, account, resource_id)?.ok_or_else(|| "封存后媒体资源无法读取".to_string())
     }
 
     pub fn get(&self, provider: &str, account: &str, resource_id: &str) -> Result<Option<Asset>, String> {
@@ -220,7 +220,7 @@ impl Store {
     /// an audit entry, but its now-removed output reference is cleared.
     pub fn delete(&self, provider: &str, account: &str, resource_id: &str) -> Result<bool, String> {
         let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
-        let key = self.db.with_mut(|conn| {
+        let key = self.db.with_mut(|conn| -> Result<Option<String>, String> {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             let key: Option<String> = tx.query_row(
                 "SELECT r.storage_key FROM provider_media_resources r JOIN provider_media_tasks t ON t.task_id=r.task_id
