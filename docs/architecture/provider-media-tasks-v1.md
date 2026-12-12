@@ -147,4 +147,4 @@ Protected management routes are registered under /api/media/assets:
 - HEAD /api/media/assets/{id}?provider=&account= returns MIME, total length, and Range metadata without reading the bytes.
 - DELETE /api/media/assets/{id}?provider=&account= deletes only the scoped resource and clears the task output pointer.
 
-The store also exposes bounded expiry pruning and orphan-file reconciliation for the future maintenance worker. These methods are not yet scheduled automatically. The endpoints are authenticated management routes, not the public /v1/videos task lifecycle.
+The store also exposes bounded expiry pruning and orphan-file reconciliation. An hourly host maintenance worker runs both operations in bounded batches; fresh orphan candidates are retained for 24 hours to avoid racing another process during file creation. The endpoints are authenticated management routes, not the public /v1/videos task lifecycle.
