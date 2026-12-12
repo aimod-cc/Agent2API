@@ -452,6 +452,24 @@ mod tests {
     }
 
     #[test]
+    fn deleting_unsealed_asset_marks_its_task_failed() {
+        let (db, _guard) = TempDb::open("media-assets-delete-writing");
+        let tasks = TaskStore::new(db.clone());
+        let task = tasks.create(super::super::provider_media_tasks::Create {
+            task_id:"task-writing".into(),provider_id:"muse".into(),account_id:"account-a".into(),
+            media_kind:"image".into(),request_json:"{}".into(),request_digest:"writing".into(),
+            idempotency_key:None,now:10,expires_at:None,
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        let asset = store.begin("muse","account-a",&task.task_id,"image","image/png",11,None).unwrap();
+        assert!(store.delete("muse","account-a",&asset.resource_id).unwrap());
+        let updated = tasks.get("muse","account-a",&task.task_id).unwrap().unwrap();
+        assert_eq!(updated.status, super::super::provider_media_tasks::Status::Failed);
+        assert_eq!(updated.error_code.as_deref(), Some("media_asset_deleted"));
+        assert!(updated.resource_id.is_none());
+    }
+
+    #[test]
     fn stores_sealed_bytes_and_enforces_account_scope() {
         let (db, _guard) = TempDb::open("media-assets");
         let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
@@ -474,5 +492,8 @@ mod tests {
         assert!(store.delete("muse","account-b",&asset).is_err() || !store.delete("muse","account-b",&asset).unwrap());
         assert!(store.delete("muse","account-a",&asset).unwrap());
         assert!(store.get("muse","account-a",&asset).unwrap().is_none());
+        let completed_task = TaskStore::new(store.db.clone()).get("muse","account-a",&task.task_id).unwrap().unwrap();
+        assert_eq!(completed_task.status, super::super::provider_media_tasks::Status::Completed);
+        assert!(completed_task.resource_id.is_none());
     }
 }
