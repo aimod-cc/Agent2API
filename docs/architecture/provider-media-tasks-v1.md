@@ -149,6 +149,7 @@ Supported operations:
 - `media.asset.list`: returns at most 50 sealed assets for the active provider/account.
 - `media.asset.read`: reads at most 48 KiB from a sealed asset by offset.
 - `media.asset.delete`: deletes only the scoped asset; a non-terminal associated task is marked failed rather than left in startup recovery.
+- `media.asset.clear_all`: deletes at most 1,000 assets for the active provider/account per call, returns deleted IDs for history-index reconciliation, and reports whether another bounded cleanup pass is needed.
 
 The operation is implemented inside the host and does not dispatch to the native browser helper. It accepts no filesystem path, and the existing 256 KiB native-helper envelope is avoided for image bytes through 48 KiB chunks. Muse now streams each generated image into this store while also producing the normal one-call SDK image resource for the API response. Muse image history records the durable asset ID; its management history response also returns the sealed asset metadata. This is persistent image storage, not the unfinished asynchronous video task API.
 
