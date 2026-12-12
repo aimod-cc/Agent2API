@@ -73,14 +73,30 @@ fn parse_range(value: &str, total: u64) -> Result<(u64, u64), String> {
     Ok((start, end))
 }
 
-fn media_headers(mime: &str, total: u64) -> HeaderMap {
+fn media_headers(mime: &str, total: u64, digest: Option<&str>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if let Ok(value) = HeaderValue::from_str(mime) { headers.insert(header::CONTENT_TYPE, value); }
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("inline"));
+    if let Some(digest) = digest {
+        if let Ok(value) = HeaderValue::from_str(&format!("\"{digest}\"")) {
+            headers.insert(header::ETAG, value);
+        }
+    }
     if let Ok(value) = HeaderValue::from_str(&total.to_string()) { headers.insert(header::HeaderName::from_static("x-media-total-length"), value); }
     headers
+}
+
+/// If-None-Match uses weak comparison for GET/HEAD. The server emits a strong
+/// SHA-256 ETag, while clients may legally send its weak form or a list.
+fn etag_matches(header: Option<&HeaderValue>, digest: Option<&str>) -> bool {
+    let Some(digest) = digest else { return false; };
+    let Some(value) = header.and_then(|value| value.to_str().ok()) else { return false; };
+    value.split(',').map(str::trim).any(|candidate| {
+        candidate == "*" || candidate.trim_start_matches("W/").trim_matches('"') == digest
+    })
 }
 
 async fn serve_asset(state: ServerState, id: String, params: Params, request_headers: HeaderMap, head_only: bool) -> Response {
@@ -92,9 +108,13 @@ async fn serve_asset(state: ServerState, id: String, params: Params, request_hea
         Err(message) => return management_error(StatusCode::INTERNAL_SERVER_ERROR, message),
     };
     let total = asset.byte_length.unwrap_or(0);
+    if etag_matches(request_headers.get(header::IF_NONE_MATCH), asset.sha256.as_deref()) {
+        let headers = media_headers(&asset.mime_type, total, asset.sha256.as_deref());
+        return (StatusCode::NOT_MODIFIED, headers).into_response();
+    }
     let range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     if head_only && range.is_none() {
-        let mut headers = media_headers(&asset.mime_type, total);
+        let mut headers = media_headers(&asset.mime_type, total, asset.sha256.as_deref());
         if let Ok(value) = HeaderValue::from_str(&total.to_string()) { headers.insert(header::CONTENT_LENGTH, value); }
         return (StatusCode::OK, headers).into_response();
     }
@@ -126,7 +146,7 @@ async fn serve_asset(state: ServerState, id: String, params: Params, request_hea
         }
         return response;
     }
-    let mut headers = media_headers(&asset.mime_type, total);
+    let mut headers = media_headers(&asset.mime_type, total, asset.sha256.as_deref());
     if let Ok(value) = HeaderValue::from_str(&length.to_string()) { headers.insert(header::CONTENT_LENGTH, value); }
     if partial {
         if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
@@ -182,5 +202,17 @@ mod tests {
         assert!(parse_range("bytes=10-2", 100).is_err());
         assert!(parse_range("bytes=-0", 100).is_err());
         assert!(parse_range("bytes=0-", 0).is_err());
+    }
+
+    #[test]
+    fn matches_strong_weak_and_wildcard_etags() {
+        use axum::http::HeaderValue;
+        let digest = "0123456789abcdef";
+        assert!(super::etag_matches(Some(&HeaderValue::from_static("\"0123456789abcdef\"")), Some(digest)));
+        assert!(super::etag_matches(Some(&HeaderValue::from_static("W/\"0123456789abcdef\"")), Some(digest)));
+        assert!(super::etag_matches(Some(&HeaderValue::from_static("\"other\", W/\"0123456789abcdef\"")), Some(digest)));
+        assert!(super::etag_matches(Some(&HeaderValue::from_static("*")), Some(digest)));
+        assert!(!super::etag_matches(Some(&HeaderValue::from_static("\"other\"")), Some(digest)));
+        assert!(!super::etag_matches(Some(&HeaderValue::from_static("*")), None));
     }
 }
