@@ -1,6 +1,6 @@
 # Provider Media Tasks v1 (RFC)
 
-Status: partial implementation on the Muse integration branch. Durable task/resource schema and the first file-backed media store are implemented, along with protected media asset management endpoints. Provider media-task dispatch, client-facing video task routes, and restart polling orchestration remain unimplemented; this is not yet a callable video API.
+Status: partial implementation on the Muse integration branch. Durable task/resource schema, host-owned persistent media storage, provider-facing image asset bridge, and protected media asset management endpoints are implemented. Provider media-task dispatch, client-facing video task routes, and restart polling orchestration remain unimplemented; this is not yet a callable video API.
 
 ## Why this contract is needed
 
@@ -136,6 +136,21 @@ The route must not be enabled for providers that do not declare the capability. 
 8. Cancel races with completion safely; only one terminal state wins.
 9. Cookie/proxy secrets never appear in logs or public task views.
 10. A fake Provider exercises the complete lifecycle before Muse is enabled.
+
+## Provider-facing persistent media asset bridge (implemented)
+
+WASM providers that declare `provider.media-assets.v1` can call the host-only helper `agent2api.media-assets.v1`. The host takes provider identity from the loaded package and account identity from the active call context; neither is accepted from the provider payload. Every operation is additionally checked against the account store's actual provider ownership.
+
+Supported operations:
+
+- `media.asset.begin`: host creates an image task and an opaque, task-owned write handle.
+- `media.asset.append`: accepts one ordered Base64 chunk of at most 48 KiB and commits only at the expected offset.
+- `media.asset.seal`: verifies the staged file length, calculates SHA-256, atomically seals the asset, and completes its task.
+- `media.asset.list`: returns at most 50 sealed assets for the active provider/account.
+- `media.asset.read`: reads at most 48 KiB from a sealed asset by offset.
+- `media.asset.delete`: deletes only the scoped asset; a non-terminal associated task is marked failed rather than left in startup recovery.
+
+The operation is implemented inside the host and does not dispatch to the native browser helper. It accepts no filesystem path, and the existing 256 KiB native-helper envelope is avoided for image bytes through 48 KiB chunks. Muse now streams each generated image into this store while also producing the normal one-call SDK image resource for the API response. Muse image history records the durable asset ID; its management history response also returns the sealed asset metadata. This is persistent image storage, not the unfinished asynchronous video task API.
 
 ## Persistent asset management slice (implemented)
 
