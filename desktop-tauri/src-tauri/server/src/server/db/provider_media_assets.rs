@@ -76,6 +76,9 @@ impl Store {
             ("video", "video/mp4" | "video/webm") => MAX_VIDEO_BYTES,
             _ => return Err("媒体类型或 MIME 不受支持".into()),
         };
+        if expires_at.is_some_and(|expiry| expiry <= now) {
+            return Err("媒体资源过期时间必须晚于创建时间".into());
+        }
         let task = TaskStore::new(self.db.clone()).get(provider, account, task_id)?
             .ok_or("媒体任务不存在或无权访问")?;
         if task.media_kind != kind { return Err("媒体资源类型与任务不一致".into()); }
@@ -369,13 +372,15 @@ mod tests {
     #[test]
     fn lists_prunes_expired_and_preserves_fresh_orphans() {
         let (db, _guard) = TempDb::open("media-assets-cleanup");
+        let now = now_ms();
+        let expires_at = now.saturating_add(1_000);
         let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
             task_id:"task-expiry".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"image".into(),request_json:"{}".into(),request_digest:"expiry".into(),
-            idempotency_key:None,now:1,expires_at:Some(3),
+            idempotency_key:None,now,expires_at:Some(expires_at),
         }).unwrap();
         let store = Store::new(db).unwrap();
-        store.begin("muse","account-a",&task.task_id,"image","image/png",2,Some(3)).unwrap();
+        store.begin("muse","account-a",&task.task_id,"image","image/png",now,Some(expires_at)).unwrap();
         let asset = store.db.with(|conn| conn.query_row(
             "SELECT resource_id FROM provider_media_resources WHERE task_id=?1",[&task.task_id],|r|r.get::<_,String>(0)
         )).unwrap().unwrap();
@@ -383,7 +388,7 @@ mod tests {
         store.seal("muse","account-a",&asset).unwrap();
         assert_eq!(store.list("muse","account-a",20,None).unwrap().len(),1);
         assert!(store.list("muse","other-account",20,None).unwrap().is_empty());
-        assert_eq!(store.prune_expired(3,10).unwrap(),1);
+        assert_eq!(store.prune_expired(expires_at,10).unwrap(),1);
         assert!(store.list("muse","account-a",20,None).unwrap().is_empty());
 
         let orphan = store.root.join(format!("asset_{}.part", "a".repeat(30)));
