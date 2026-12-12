@@ -173,6 +173,7 @@ fn all_filters_compose_without_losing_the_new_fields() {
         model: Some("wire-model".into()),
         provider: Some("test-provider".into()),
         client: Some("zcode".into()),
+        client_ip: None,
         api_key: Some("key:a".into()),
         production_only: true,
         completed_only: true,
