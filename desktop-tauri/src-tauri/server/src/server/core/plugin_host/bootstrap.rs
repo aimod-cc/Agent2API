@@ -947,6 +947,18 @@ mod persistent_media_asset_tests {
         let after_delete = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.read",
             &serde_json::json!({"resource_id":resource_id,"offset":0,"length":48}));
         assert!(after_delete.is_err());
+
+        let unfinished = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.begin",
+            &serde_json::json!({"kind":"image","mime":"image/jpeg"})).unwrap();
+        let unfinished_task = unfinished["task_id"].as_str().unwrap().to_string();
+        let cleared = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.clear_all",
+            &serde_json::json!({})).unwrap();
+        assert_eq!(cleared["deleted"].as_u64(), Some(1));
+        assert_eq!(cleared["truncated"], false);
+        let db = accounts.database().unwrap().clone();
+        let task = crate::server::db::provider_media_tasks::Store::new(db)
+            .get("muse", "account-a", &unfinished_task).unwrap().unwrap();
+        assert_eq!(task.status, crate::server::db::provider_media_tasks::Status::Failed);
         drop(accounts);
         let _ = std::fs::remove_dir_all(dir);
     }
