@@ -225,8 +225,7 @@ impl Store {
         Ok((asset, data))
     }
 
-    /// List a bounded newest-first page for one provider/account only.
-    /// List a bounded newest-first page. The composite cursor includes the
+    /// List a bounded newest-first page for one provider/account. The composite cursor includes the
     /// resource ID so equal-millisecond creation times cannot be skipped.
     pub fn list(&self, provider: &str, account: &str, limit: usize,
         before: Option<i64>, before_id: Option<&str>) -> Result<Vec<Asset>, String> {
@@ -395,8 +394,8 @@ mod tests {
         )).unwrap().unwrap();
         store.append("muse","account-a",&asset,0,b"image").unwrap();
         store.seal("muse","account-a",&asset).unwrap();
-        assert_eq!(store.list("muse","account-a",20,None).unwrap().len(),1);
-        assert!(store.list("muse","other-account",20,None).unwrap().is_empty());
+        assert_eq!(store.list("muse","account-a",20,None,None).unwrap().len(),1);
+        assert!(store.list("muse","other-account",20,None,None).unwrap().is_empty());
         assert_eq!(store.prune_expired(expires_at,10).unwrap(),1);
         assert!(store.list("muse","account-a",20,None).unwrap().is_empty());
 
