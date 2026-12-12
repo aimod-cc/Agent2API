@@ -528,6 +528,37 @@ fn persistent_media_asset_call(
                 "mime": asset.mime_type
             }))
         }
+        "media.asset.clear_all" => {
+            const BATCH: usize = 50;
+            const MAX_DELETE: usize = 1000;
+            let mut deleted = 0usize;
+            for _ in 0..(MAX_DELETE / BATCH) {
+                let batch = assets.list(provider, account, BATCH, None, None)?;
+                if batch.is_empty() { break; }
+                let mut batch_deleted = 0usize;
+                for asset in batch {
+                    let task = tasks.get(provider, account, &asset.task_id)?;
+                    if assets.delete(provider, account, &asset.resource_id)? {
+                        batch_deleted += 1;
+                        if let Some(task) = task.filter(|task| !matches!(&task.status,
+                            Status::Completed | Status::Failed | Status::Canceled))
+                        {
+                            let _ = tasks.advance(provider, account, &task.task_id, task.revision,
+                                Status::Failed, None, None, Some("media_asset_deleted"),
+                                Some("媒体输出资源已被批量清理"), media_now_ms());
+                        }
+                    }
+                }
+                deleted += batch_deleted;
+                if batch_deleted == 0 { break; }
+            }
+            let remaining = !assets.list(provider, account, 1, None, None)?.is_empty();
+            Ok(serde_json::json!({
+                "deleted": deleted,
+                "limit": MAX_DELETE,
+                "truncated": remaining
+            }))
+        }
         "media.asset.delete" => {
             let resource_id = field("resource_id");
             let existing = assets.get(provider, account, resource_id)?;
