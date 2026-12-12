@@ -45,6 +45,12 @@ impl Store {
         let parent = db.file().parent().ok_or("数据库目录不可用")?;
         let root = parent.join("media-assets");
         fs::create_dir_all(&root).map_err(|e| format!("创建媒体存储目录失败: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("设置媒体存储目录权限失败: {e}"))?;
+        }
         Ok(Self { db, root: Arc::new(root), serial: Arc::new(Mutex::new(())) })
     }
 
