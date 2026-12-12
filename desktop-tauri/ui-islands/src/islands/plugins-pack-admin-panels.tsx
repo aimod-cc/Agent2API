@@ -302,6 +302,7 @@ export function MuseMediaLibrarySection({ disabled }: { disabled: boolean }) {
   const [accountId, setAccountId] = React.useState('')
   const [assets, setAssets] = React.useState<MuseMediaAsset[]>([])
   const [cursor, setCursor] = React.useState<MuseMediaPage['next_cursor']>(null)
+  const cursorRef = React.useRef<MuseMediaPage['next_cursor']>(null)
   const [hasMore, setHasMore] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [error, setError] = React.useState('')
@@ -313,11 +314,11 @@ export function MuseMediaLibrarySection({ disabled }: { disabled: boolean }) {
   }, [accounts, accountId])
 
   const load = React.useCallback(async (append = false) => {
-    if (!accountId || disabled || busy) return
+    if (!accountId || disabled) return
     setBusy(true)
     setError('')
     try {
-      const next = append ? cursor : null
+      const next = append ? cursorRef.current : null
       const query = new URLSearchParams({
         provider: 'muse',
         account: accountId,
@@ -328,21 +329,23 @@ export function MuseMediaLibrarySection({ disabled }: { disabled: boolean }) {
       const page = await api<MuseMediaPage>('GET', `/api/media/assets?${query.toString()}`)
       const rows = Array.isArray(page?.data) ? page.data : []
       setAssets(current => append ? [...current, ...rows] : rows)
-      setCursor(page?.next_cursor || null)
+      cursorRef.current = page?.next_cursor || null
+      setCursor(cursorRef.current)
       setHasMore(page?.has_more === true)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
       setBusy(false)
     }
-  }, [accountId, cursor, disabled, busy])
+  }, [accountId, disabled])
 
   React.useEffect(() => {
     setAssets([])
+    cursorRef.current = null
     setCursor(null)
     setHasMore(false)
     if (accountId) void load(false)
-  }, [accountId])
+  }, [accountId, load])
 
   async function remove(asset: MuseMediaAsset) {
     if (disabled || busy) return
