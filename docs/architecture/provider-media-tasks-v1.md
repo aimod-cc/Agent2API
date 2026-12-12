@@ -1,6 +1,6 @@
 # Provider Media Tasks v1 (RFC)
 
-Status: RFC with initial SQLite persistence implemented on the Muse integration branch. HTTP routes, Provider dispatch, resource byte storage, and restart polling orchestration remain unimplemented; this is not yet a callable video API.
+Status: partial implementation on the Muse integration branch. Durable task/resource schema and the first file-backed media store are implemented, along with protected media asset management endpoints. Provider media-task dispatch, client-facing video task routes, and restart polling orchestration remain unimplemented; this is not yet a callable video API.
 
 ## Why this contract is needed
 
@@ -93,7 +93,7 @@ Schema migration v49 adds:
 - A partial unique index for provider + account + idempotency key, and a recovery index for queued/processing/cancel-pending tasks.
 - `db::provider_media_tasks::Store`: transactional create/idempotency, scoped lookup, revision-checked state advancement, cancellation intent persistence, and a bounded recovery query. Recovery returns existing tasks only; it does not replay provider submission.
 
-The store deliberately refuses to mark a task completed unless a sealed resource owned by that task already exists. The database schema is only the metadata foundation: the private file-backed resource writer, SHA-256 verification, authenticated Range/HEAD content route, provider-neutral HTTP endpoints, and restart poll worker are still required before enabling video requests.
+The store deliberately refuses to mark a task completed unless a sealed resource owned by that task already exists. The first private file-backed resource writer, SHA-256 sealing, scoped list/read/delete operations, expiry pruning, orphan cleanup, and protected management asset routes are now implemented. The management download route supports HEAD and bounded (up to 1 MiB per request) HTTP Range reads. Provider media-task dispatch, POST/GET/cancel video task routes, automatic cleanup scheduling, and restart polling remain required before enabling video requests.
 
 ## Persistence and concurrency
 
@@ -136,3 +136,15 @@ The route must not be enabled for providers that do not declare the capability. 
 8. Cancel races with completion safely; only one terminal state wins.
 9. Cookie/proxy secrets never appear in logs or public task views.
 10. A fake Provider exercises the complete lifecycle before Muse is enabled.
+
+## Persistent asset management slice (implemented)
+
+db::provider_media_assets::Store stores bytes below the host database directory using opaque generated names; provider code never supplies a path. It validates provider/account/task ownership, image/video MIME allowlists, byte budgets, ordered append offsets, sealed file length, and SHA-256 metadata. The private directory is 0700 on Unix.
+
+Protected management routes are registered under /api/media/assets:
+- GET /api/media/assets?provider=&account=&limit=&before= lists a bounded newest-first page scoped to one provider/account.
+- GET /api/media/assets/{id}?provider=&account= reads a small asset or a bounded Range slice (maximum 1 MiB per request).
+- HEAD /api/media/assets/{id}?provider=&account= returns MIME, total length, and Range metadata without reading the bytes.
+- DELETE /api/media/assets/{id}?provider=&account= deletes only the scoped resource and clears the task output pointer.
+
+The store also exposes bounded expiry pruning and orphan-file reconciliation for the future maintenance worker. These methods are not yet scheduled automatically. The endpoints are authenticated management routes, not the public /v1/videos task lifecycle.
