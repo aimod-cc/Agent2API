@@ -400,7 +400,7 @@ mod tests {
         assert!(store.list("muse","account-a",20,Some(listed[0].created_at),Some(&listed[0].resource_id)).unwrap().is_empty());
         assert!(store.list("muse","other-account",20,None,None).unwrap().is_empty());
         assert_eq!(store.prune_expired(expires_at,10).unwrap(),1);
-        assert!(store.list("muse","account-a",20,None).unwrap().is_empty());
+        assert!(store.list("muse","account-a",20,None,None).unwrap().is_empty());
 
         let orphan = store.root.join(format!("asset_{}.part", "a".repeat(30)));
         fs::write(&orphan,b"orphan").unwrap();
