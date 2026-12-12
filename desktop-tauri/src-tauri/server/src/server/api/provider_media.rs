@@ -130,7 +130,9 @@ pub async fn create_task(
     if actual_provider.as_deref() != Some(provider) {
         return management_error(StatusCode::NOT_FOUND, "账号不存在或不属于该提供商");
     }
-    let Some(public_account) = state.store().public_account_by_id(account) else {
+    let account_list = state.store().list_accounts();
+    let Some(public_account) = account_list["accounts"].as_array()
+        .and_then(|items| items.iter().find(|item| item["id"].as_str() == Some(account))) else {
         return management_error(StatusCode::NOT_FOUND, "账号不存在或不属于该提供商");
     };
     if public_account["disabled"] == true {
