@@ -398,6 +398,31 @@ mod muse_account_binding_tests {
     }
 
     #[test]
+    fn muse_media_resource_operations_are_bound_to_host_account() {
+        for operation in ["media.prepare_latest_image", "media.read_chunk", "media.clear"] {
+            let input = if operation == "media.read_chunk" {
+                json!({"account_key":"attacker-account","media_id":"media-1","offset":0,"length":1024})
+            } else if operation == "media.clear" {
+                json!({"account_key":"attacker-account","media_id":"media-1"})
+            } else {
+                json!({"account_key":"attacker-account"})
+            };
+            let bound = bind_muse_helper_account(
+                "muse.browser.v1",
+                operation,
+                &input,
+                "trusted-media-account",
+                &Value::Null,
+                false,
+                false,
+            ).expect("media operation should bind host account");
+            assert_eq!(bound["host_account_id"], "trusted-media-account");
+            assert!(bound.get("account_key").is_none());
+            assert_eq!(bound["media_id"], input["media_id"]);
+        }
+    }
+
+    #[test]
     fn muse_system_proxy_selection_is_explicit_and_fail_closed() {
         let (proxy, direct, system) =
             muse_browser_proxy_selection(&Value::Null, false, true, false).expect("no system proxy");
