@@ -226,18 +226,27 @@ impl Store {
     }
 
     /// List a bounded newest-first page for one provider/account only.
-    pub fn list(&self, provider: &str, account: &str, limit: usize, before: Option<i64>) -> Result<Vec<Asset>, String> {
-        if limit == 0 || limit > 200 { return Err("媒体列表分页大小无效".into()); }
+    /// List a bounded newest-first page. The composite cursor includes the
+    /// resource ID so equal-millisecond creation times cannot be skipped.
+    pub fn list(&self, provider: &str, account: &str, limit: usize,
+        before: Option<i64>, before_id: Option<&str>) -> Result<Vec<Asset>, String> {
+        if limit == 0 || limit > 200 || before_id.is_some_and(|id| id.is_empty() || id.len() > 128) {
+            return Err("媒体列表分页参数无效".into());
+        }
+        if before.is_none() && before_id.is_some() {
+            return Err("媒体列表游标缺少时间戳".into());
+        }
         self.db.with(|conn| {
             let mut statement = conn.prepare(
                 "SELECT r.resource_id,r.task_id,t.provider_id,t.account_id,r.media_kind,r.mime_type,
                         r.state,r.byte_length,r.sha256,r.created_at,r.expires_at
                  FROM provider_media_resources r JOIN provider_media_tasks t ON t.task_id=r.task_id
-                 WHERE t.provider_id=?1 AND t.account_id=?2 AND (?3 IS NULL OR r.created_at < ?3)
-                   AND (r.expires_at IS NULL OR r.expires_at > ?5)
-                 ORDER BY r.created_at DESC,r.resource_id DESC LIMIT ?4"
+                 WHERE t.provider_id=?1 AND t.account_id=?2
+                   AND (?3 IS NULL OR r.created_at < ?3 OR (r.created_at = ?3 AND (?4 IS NULL OR r.resource_id < ?4)))
+                   AND (r.expires_at IS NULL OR r.expires_at > ?6)
+                 ORDER BY r.created_at DESC,r.resource_id DESC LIMIT ?5"
             ).map_err(|e| e.to_string())?;
-            let rows = statement.query_map(params![provider, account, before, limit as i64, now_ms()], row_to_asset)
+            let rows = statement.query_map(params![provider, account, before, before_id, limit as i64, now_ms()], row_to_asset)
                 .map_err(|e| e.to_string())?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
         }).ok_or_else(|| "媒体资源数据库暂不可用".to_string())?
