@@ -342,6 +342,27 @@ mod tests {
     }
 
     #[test]
+    fn task_view_omits_raw_request_and_idempotency_material() {
+        use crate::server::db::provider_media_tasks::{Status, Task};
+        let task = Task {
+            task_id:"task-1".into(), provider_id:"muse".into(), account_id:"acct-1".into(),
+            media_kind:"video".into(), status:Status::Processing,
+            request_json:r#"{"prompt":"private prompt"}"#.into(),
+            request_digest:"private-digest".into(), idempotency_key:Some("private-key".into()),
+            upstream_task_id:Some("upstream-1".into()), resource_id:None,
+            error_code:None, error_message:None, cancel_requested:false,
+            poll_attempts:2, revision:3, created_at:100, updated_at:200, expires_at:None,
+        };
+        let view = super::task_view(task);
+        assert_eq!(view["status"], "processing");
+        assert_eq!(view["media_kind"], "video");
+        assert_eq!(view["upstream_task_id"], "upstream-1");
+        assert!(view.get("request_json").is_none());
+        assert!(view.get("request_digest").is_none());
+        assert!(view.get("idempotency_key").is_none());
+    }
+
+    #[test]
     fn parses_and_rejects_task_history_pagination() {
         let mut params = HashMap::new();
         assert_eq!(parse_task_pagination(&params).unwrap(), (50, None, None));
