@@ -165,3 +165,15 @@ Protected management routes are registered under /api/media/assets:
 - DELETE /api/media/assets/{id}?provider=&account= deletes only the scoped resource and clears the task output pointer.
 
 The store also exposes bounded expiry pruning and orphan-file reconciliation. An hourly host maintenance worker runs both operations in bounded batches; fresh orphan candidates are retained for 24 hours to avoid racing another process during file creation. The endpoints are authenticated management routes, not the public /v1/videos task lifecycle.
+## Current implementation status (2026-12)
+
+The current branch now includes the following host/management slice:
+
+- The provider-facing host helper is agent2api.media-tasks.v1, gated by provider.media-tasks.v1. The manifest capability requires accounts.cas.v1 and native.helpers.v1.
+- task.create, task.get, task.advance, task.request_cancel, and account-scoped task.list_recoverable are implemented. The host generates task IDs, computes the idempotency digest over media kind plus normalized request, and injects provider/account ownership from the active invocation. Only the provider's own account-scoped recovery worker receives its request payload.
+- media.asset.begin may attach a new persistent media upload to an existing processing task. media.asset.seal seals the resource and completes that same task.
+- Protected management routes support POST /api/media/tasks (currently Muse video only), GET /api/media/tasks, GET /api/media/tasks/{id}, and POST /api/media/tasks/{id}/cancel, in addition to /api/media/assets history/content routes.
+- Startup maintenance resolves interrupted local browser tasks with no upstream task ID: queued tasks remain queued, a cancellation requested before work starts becomes canceled, and interrupted local work becomes failed without replay. Tasks with a persisted upstream ID remain available for a provider poller.
+- The Muse provider currently supplies an account-scoped maintenance worker that creates and processes queued video tasks, persists video bytes in 48 KiB chunks, and uses a conservative 64 MiB worker upload cap. The current Chromium generation call is not interruptible mid-call; cancellation is checked at safe boundaries.
+
+These management endpoints are not the public OpenAI-compatible video API. The public /v1/videos create/status/cancel/content routes, generic ProviderAdapter dispatch, and upstream-task polling worker remain unimplemented. Real Muse account acceptance is also pending.
