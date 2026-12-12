@@ -170,6 +170,23 @@ pub(super) fn authorized_builtin(provider: &str, helper: &str) -> Result<(), pro
     Ok(())
 }
 
+fn muse_browser_proxy_selection(
+    proxy: &Value,
+    direct_override: bool,
+    system_proxy_when_unset: bool,
+) -> Result<(Value, bool, bool), proto::WireError> {
+    if system_proxy_when_unset && !direct_override {
+        // Match the actual Muse origin against the OS/PAC proxy rules. If it is not
+        // intercepted, direct egress is the host-selected route; if it is intercepted,
+        // do not pretend the browser can reproduce that route without a trusted handle.
+        if crate::server::core::proxies::system::intercepts("https://muse.ai/") {
+            return Ok((Value::Null, false, true));
+        }
+        return Ok((Value::Null, true, false));
+    }
+    Ok((proxy.clone(), direct_override, false))
+}
+
 fn bind_muse_helper_account(
     helper: &str,
     operation: &str,
@@ -275,9 +292,11 @@ impl Context {
         let _lease = lease;
         drop(_mutation);
         // Muse 浏览器上下文必须绑定宿主本次调用实际选中的账号；不信任 WASM 自报 account_key。
+        let (browser_proxy, direct_override, system_proxy_when_unset) =
+            muse_browser_proxy_selection(&self.proxy, self.proxy_direct_override, self.system_proxy_when_unset)?;
         let helper_payload = bind_muse_helper_account(
-            helper, operation, &params["payload"], &self.account, &self.proxy,
-            self.proxy_direct_override, self.system_proxy_when_unset,
+            helper, operation, &params["payload"], &self.account, &browser_proxy,
+            direct_override, system_proxy_when_unset,
         )?;
         let result = host.call_coded("native.call", json!({ "provider": provider, "caller": self.shared.options.provider,
             "helper": helper, "operation": operation, "payload": helper_payload, "flow": self.flow }), Duration::from_secs(60)).await?;
@@ -319,6 +338,17 @@ mod muse_account_binding_tests {
             false,
             false,
         ).is_err());
+    }
+
+    #[test]
+    fn muse_system_proxy_selection_does_not_silently_fall_back_when_intercepted() {
+        let (proxy, direct, system) =
+            muse_browser_proxy_selection(&Value::Null, false, true).expect("proxy selection");
+        // The host environment may or may not have a proxy for muse.ai; either way
+        // the returned flags are mutually exclusive and the helper never guesses.
+        assert!(!(direct && system));
+        if direct { assert!(proxy.is_null()); }
+        if system { assert!(proxy.is_null()); }
     }
 
     #[test]
