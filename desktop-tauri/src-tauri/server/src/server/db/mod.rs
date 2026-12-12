@@ -87,6 +87,7 @@ mod revisions;
 pub mod schema;
 mod task_guard;
 pub mod provider_media_tasks;
+pub mod provider_media_assets;
 
 pub(crate) use codearts_slot::{CodeArtsStorageError, CodeArtsTransaction};
 pub(crate) use durable::Durable;
