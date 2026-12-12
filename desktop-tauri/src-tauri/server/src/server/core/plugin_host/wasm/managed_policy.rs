@@ -14,6 +14,41 @@ pub struct Declaration {
     pub authorization_origins: Vec<String>,
 }
 
+fn default_true() -> bool { true }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallbackMethod {
+    #[default]
+    Get,
+    PostForm,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GenericCallbackRule {
+    pub callback_method: CallbackMethod,
+    pub require_state: bool,
+    pub state_param: String,
+    pub code_param: String,
+    pub redirect_in_query: bool,
+    pub redirect_param: String,
+    pub allow_poll_completion: bool,
+}
+
+impl Default for GenericCallbackRule {
+    fn default() -> Self {
+        Self {
+            callback_method: CallbackMethod::Get,
+            require_state: true,
+            state_param: "state".to_string(),
+            code_param: "code".to_string(),
+            redirect_in_query: true,
+            redirect_param: "redirect_uri".to_string(),
+            allow_poll_completion: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomLoopbackProfile {
@@ -23,6 +58,34 @@ pub struct CustomLoopbackProfile {
     pub path: String,
     pub ports: Vec<u16>,
     pub authorization_origins: Vec<String>,
+    #[serde(default)]
+    pub callback_method: CallbackMethod,
+    #[serde(default = "default_true")]
+    pub require_state: bool,
+    #[serde(default)]
+    pub state_param: Option<String>,
+    #[serde(default)]
+    pub code_param: Option<String>,
+    #[serde(default = "default_true")]
+    pub redirect_in_query: bool,
+    #[serde(default)]
+    pub redirect_param: Option<String>,
+    #[serde(default)]
+    pub allow_poll_completion: bool,
+}
+
+impl CustomLoopbackProfile {
+    pub(crate) fn rule(&self) -> GenericCallbackRule {
+        GenericCallbackRule {
+            callback_method: self.callback_method,
+            require_state: self.require_state,
+            state_param: self.state_param.clone().unwrap_or_else(|| "state".to_string()),
+            code_param: self.code_param.clone().unwrap_or_else(|| "code".to_string()),
+            redirect_in_query: self.redirect_in_query,
+            redirect_param: self.redirect_param.clone().unwrap_or_else(|| "redirect_uri".to_string()),
+            allow_poll_completion: self.allow_poll_completion,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,6 +122,7 @@ pub(crate) struct Profile {
     pub ports: Vec<u16>,
     pub origins: Vec<String>,
     pub callback: CallbackKind,
+    pub generic: Option<GenericCallbackRule>,
 }
 
 fn builtin_profile(
@@ -76,6 +140,7 @@ fn builtin_profile(
         ports: ports.to_vec(),
         origins: origins.iter().map(|origin| (*origin).to_string()).collect(),
         callback,
+        generic: None,
     }
 }
 
@@ -134,6 +199,13 @@ fn valid_custom_path(path: &str) -> bool {
         && (path == "/" || path[1..].split('/').all(|part| !matches!(part, "" | "." | "..")))
 }
 
+fn valid_param_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        && !matches!(name, "__proto__" | "prototype" | "constructor")
+}
+
 fn valid_public_https_origin(origin: &str) -> bool {
     let Ok(parsed) = url::Url::parse(origin) else { return false; };
     let Some(host) = parsed.host_str() else { return false; };
@@ -160,7 +232,7 @@ impl Declaration {
             || self.methods.iter().any(|index| *index > 9_007_199_254_740_991)
             || self.methods.iter().collect::<std::collections::HashSet<_>>().len() != self.methods.len()
             || self.loopback_profiles.len() > 8
-            || self.custom_loopback_profiles.len() > 4
+            || self.custom_loopback_profiles.len() > 8
             || self.authorization_origins.len() > if provider == "kiro" { KIRO_AWS_ORIGINS.len() + 1 } else { 16 }
         { return Err("托管登录权限声明无效".into()); }
         let mut approved_origins: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -199,6 +271,37 @@ impl Declaration {
                 }
                 approved_origins.insert(origin.clone());
             }
+            if !custom.require_state {
+                if custom.state_param.is_some() {
+                    return Err("自定义本地回调关闭 state 校验时不能同时声明 state_param".into());
+                }
+                if custom.ports != [0] {
+                    return Err("自定义本地回调关闭 state 校验时必须仅使用随机本机端口（ports: [0]）".into());
+                }
+            }
+            let state_param = custom.state_param.as_deref().unwrap_or("state");
+            if custom.require_state && (!valid_param_name(state_param) || state_param == "error") {
+                return Err("自定义本地回调的 state_param 无效".into());
+            }
+            let code_param = custom.code_param.as_deref().unwrap_or("code");
+            if !valid_param_name(code_param) || code_param == "error" {
+                return Err("自定义本地回调的 code_param 无效".into());
+            }
+            if custom.require_state && code_param == state_param {
+                return Err("自定义本地回调的 code_param 与 state_param 不能同名".into());
+            }
+            if !custom.redirect_in_query && custom.redirect_param.is_some() {
+                return Err("自定义本地回调关闭查询串回调地址校验时不能同时声明 redirect_param".into());
+            }
+            if custom.redirect_in_query {
+                let redirect_param = custom.redirect_param.as_deref().unwrap_or("redirect_uri");
+                if !valid_param_name(redirect_param) {
+                    return Err("自定义本地回调的 redirect_param 无效".into());
+                }
+                if custom.require_state && redirect_param == state_param {
+                    return Err("自定义本地回调的 redirect_param 与 state_param 不能同名".into());
+                }
+            }
         }
         let mut origins = std::collections::HashSet::new();
         for origin in &self.authorization_origins {
@@ -225,7 +328,8 @@ impl Declaration {
             return required_ok.then_some(profile);
         }
         let custom = self.custom_loopback_profiles.iter().find(|item| item.id == id && item.method == method)?;
-        let required_ok = custom.authorization_origins.iter().all(|origin| self.authorization_origins.iter().any(|item| item == origin));
+        let required_ok = self.authorization_origins.is_empty()
+            || custom.authorization_origins.iter().all(|origin| self.authorization_origins.iter().any(|item| item == origin));
         required_ok.then(|| Profile {
             id: custom.id.clone(),
             host: custom.host.clone(),
@@ -233,6 +337,7 @@ impl Declaration {
             ports: custom.ports.clone(),
             origins: custom.authorization_origins.clone(),
             callback: CallbackKind::GenericOAuthCode,
+            generic: Some(custom.rule()),
         })
     }
 
@@ -250,12 +355,112 @@ impl Declaration {
             if custom.method == method {
                 if let Some(profile) = self.profile(provider, method, &custom.id) {
                     for origin in profile.origins {
-                        if self.authorization_origins.iter().any(|item| item == &origin)
+                        if (self.authorization_origins.is_empty()
+                            || self.authorization_origins.iter().any(|item| item == &origin))
                             && !origins.iter().any(|item| item == &origin) { origins.push(origin); }
                     }
                 }
             }
         }
         origins
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn custom_loopback_profile_supports_flexible_callback_options_and_enforces_guardrails() {
+        let valid: Declaration = serde_json::from_value(json!({
+            "methods": [0],
+            "custom_loopback_profiles": [
+                {
+                    "id": "demo.stateless.v1",
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/callback",
+                    "ports": [0],
+                    "authorization_origins": ["https://auth.example.com"],
+                    "require_state": false,
+                    "code_param": "ticket",
+                    "redirect_in_query": false
+                },
+                {
+                    "id": "demo.post.v1",
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/post-cb",
+                    "ports": [0],
+                    "authorization_origins": ["https://auth.example.com"],
+                    "callback_method": "post_form",
+                    "state_param": "nonce",
+                    "code_param": "token",
+                    "redirect_param": "callback",
+                    "allow_poll_completion": true
+                }
+            ]
+        }))
+        .expect("valid flexible custom profiles");
+        valid.validate("demo-provider").expect("should validate");
+        let p1 = valid.profile("demo-provider", 0, "demo.stateless.v1").expect("profile 1");
+        assert_eq!(p1.origins, vec!["https://auth.example.com"]);
+        let r1 = p1.generic.expect("rule 1");
+        assert!(!r1.require_state && !r1.redirect_in_query && r1.code_param == "ticket");
+        let p2 = valid.profile("demo-provider", 0, "demo.post.v1").expect("profile 2");
+        let r2 = p2.generic.expect("rule 2");
+        assert_eq!(r2.callback_method, CallbackMethod::PostForm);
+        assert!(r2.allow_poll_completion && r2.state_param == "nonce" && r2.code_param == "token");
+        assert_eq!(valid.origins("demo-provider", 0), vec!["https://auth.example.com"]);
+
+        // 关闭 state 校验时禁止绑定固定端口（防 CSRF）
+        let fixed_stateless: Declaration = serde_json::from_value(json!({
+            "methods": [0],
+            "custom_loopback_profiles": [{
+                "id": "demo.bad-port.v1",
+                "method": 0,
+                "host": "127.0.0.1",
+                "path": "/cb",
+                "ports": [18432],
+                "authorization_origins": ["https://auth.example.com"],
+                "require_state": false
+            }]
+        }))
+        .expect("deserialize");
+        assert!(fixed_stateless.validate("demo-provider").is_err());
+
+        // 互斥配置拦截：关闭 state 但仍声明 state_param / 关闭 redirect_in_query 但仍声明 redirect_param
+        let bad_state_param: Declaration = serde_json::from_value(json!({
+            "methods": [0],
+            "custom_loopback_profiles": [{
+                "id": "demo.bad-state.v1",
+                "method": 0,
+                "host": "127.0.0.1",
+                "path": "/cb",
+                "ports": [0],
+                "authorization_origins": ["https://auth.example.com"],
+                "require_state": false,
+                "state_param": "s"
+            }]
+        }))
+        .expect("deserialize");
+        assert!(bad_state_param.validate("demo-provider").is_err());
+
+        let bad_redirect_param: Declaration = serde_json::from_value(json!({
+            "methods": [0],
+            "custom_loopback_profiles": [{
+                "id": "demo.bad-redir.v1",
+                "method": 0,
+                "host": "127.0.0.1",
+                "path": "/cb",
+                "ports": [0],
+                "authorization_origins": ["https://auth.example.com"],
+                "redirect_in_query": false,
+                "redirect_param": "next"
+            }]
+        }))
+        .expect("deserialize");
+        assert!(bad_redirect_param.validate("demo-provider").is_err());
     }
 }

@@ -284,6 +284,7 @@ pub(super) async fn prepare(
                 authorization_url: None,
                 passport: None,
                 kiro: None,
+                generic: None,
                 consumed: false,
                 queued: false,
                 cancel: call.session.cancel.child_token(),

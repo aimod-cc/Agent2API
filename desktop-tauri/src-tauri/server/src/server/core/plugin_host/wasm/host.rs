@@ -338,7 +338,13 @@ impl Host {
             if runtime.shared.options.allows("login.callback.v1") {
                 let port = super::super::bootstrap::loopback_port();
                 if port == 0 { return Err(super::error("网关本机回调端口尚未就绪")); }
-                params["callback_url"] = json!(format!("http://127.0.0.1:{port}/api/session/login/wasm-callback"));
+                let origin = format!("http://127.0.0.1:{port}");
+                let flow_id = params["flow"].as_str().unwrap_or("").to_string();
+                params["callback_origin"] = json!(origin);
+                params["callback_url"] = json!(format!("{origin}/api/session/login/wasm-callback"));
+                if !flow_id.is_empty() {
+                    params["callback_url_with_flow"] = json!(format!("{origin}/api/session/login/wasm-callback/{flow_id}"));
+                }
             }
         }
         let flow = params["flow"].as_str().unwrap_or("").to_string();
@@ -358,7 +364,9 @@ impl Host {
             let url = url::Url::parse(raw).or_else(|_| url::Url::parse(&format!("http://127.0.0.1{}", raw)))
                 .map_err(|_| super::error("登录回调地址无效"))?;
             let states: Vec<_> = url.query_pairs().filter(|(key, _)| key == "state").map(|(_, value)| value.into_owned()).collect();
-            if states.len() != 1 || states[0] != flow { return Err(super::error("登录回调不属于当前流程")); }
+            let query_matches = states.len() == 1 && states[0] == flow;
+            let path_matches = !flow.is_empty() && url.path() == format!("/api/session/login/wasm-callback/{flow}");
+            if !query_matches && !path_matches { return Err(super::error("登录回调不属于当前流程")); }
         }
         if method == "login.submit" { runtime.shared.interactions.check(&flow, &params)?; }
         let proxy = params.get("proxy").cloned().unwrap_or(Value::Null);

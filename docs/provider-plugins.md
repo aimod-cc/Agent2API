@@ -115,9 +115,9 @@ my-provider-plugin/
 | `resources.v1` / `resources.inbound-images.v1` / `resources.fetch-public.v1` | 大正文分片资源通道、入站对话图片资源化读取（全提供商开放）及安全拉取公网图片（不带账号 Cookie、拦截内网 IP） | 后两项依赖 `resources.v1` |
 | `accounts.cas.v1` / `accounts.identity.v1` | 安全读写本插件账号凭据（带原值比较写回）与账号身份 | `accounts.identity.v1` 依赖 `accounts.cas.v1` |
 | `catalog.v1` / `catalog.accounts.v1` | 写入全局或按账号隔离的模型目录 | `catalog.accounts.v1` 依赖 `catalog.v1`、`accounts.cas.v1` |
-| `login.forms.v1` / `login.interaction.v1` / `login.callback.v1` / `login.device.v1` / `login.sms.v1` | 声明式登录表单、交互式登录（支持离线文本 / 内联图片 / 白名单 URL 通用二维码）、网关回调、设备码与短信登录 | `login.interaction.v1`、`login.sms.v1` 依赖 `login.forms.v1`、`state.v1` |
+| `login.forms.v1` / `login.interaction.v1` / `login.callback.v1` / `login.device.v1` / `login.sms.v1` | 声明式登录表单、交互式登录（支持离线文本 / 内联图片 / 白名单 URL 通用二维码）、网关回调（含 `callback_url`、`callback_origin` 与 3.6.8 之后新增的路径绑定 `callback_url_with_flow` → `/api/session/login/wasm-callback/{flow}`）、设备码与短信登录 | `login.interaction.v1`、`login.sms.v1` 依赖 `login.forms.v1`、`state.v1` |
 | `login.captcha.aliyun.v1` / `login.captcha.geetest.v1` / `login.captcha.alicom4.v1` / `login.sms.alicom4.v1` | 登录与短信流程中的跨端人机验证（阿里云 V2/V3、极验、Alicom4 自定义 `captchaId`） | `login.captcha.aliyun.v1` 依赖 `login.managed.v1` / `login.interaction.v1` / `login.sms.v1` 任一；`login.sms.alicom4.v1` 依赖 `login.sms.v1` |
-| `login.managed.v1` / `login.loopback.v1` | 受控自定义本机 OAuth 回调端口（在 `wasm.json` 声明 `managed_login.custom_loopback_profiles`，仅 `127.0.0.1`/`localhost`、端口 `0` 或 `1024–65535`、公网 HTTPS 授权源、标准 OAuth2 `code`+`state` 校验） | `login.managed.v1` 依赖 `login.forms.v1`、`state.v1` |
+| `login.managed.v1` / `login.loopback.v1` | 受控自定义本机 OAuth 回调端口（`wasm.json` `managed_login.custom_loopback_profiles`，最多 8 组，仅 `127.0.0.1`/`localhost`、端口 `0` 或 `1024–65535`、公网 HTTPS 授权源；3.6.8 之后支持 `callback_method: "get" \| "post_form"`、无 `state` 模式 `require_state: false`〔限 `ports: [0]`〕、自定义参数名 `state_param`/`code_param`/`redirect_param`/`redirect_in_query`、多阶段链式回调与双通道 `allow_poll_completion: true`） | `login.managed.v1` 依赖 `login.forms.v1`、`state.v1` |
 | `verification.claim.v1` / `verification.account.v1` | 签到/领取流程交互式阿里云人机验证（V2/V3）；账号/模型请求人机验证令牌池（自动接入三端插件设置与账号设置） | `verification.account.v1` 建议配合 `accounts.cas.v1` |
 | `tasks.v1` / `desktop.launch.v1` | 注册插件私有周期后台任务；本地桌面/CLI 客户端凭据切换与启动（`desktop_launch`） | `desktop.launch.v1` 依赖 `accounts.cas.v1` |
 | `settings.v1` / `settings.schema.v1` | 插件设置读写与可视化设置表单 | `settings.schema.v1` 依赖 `settings.v1` |
@@ -305,6 +305,21 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ## 六、协议变更记录
 
 每次调整插件协议、宿主能力或体积 / 资源上限，都在这里记录「变了什么、从哪个版本起生效、旧插件怎么办」。
+
+### 2026-12（3.6.8 之后）：放宽通用网页授权登录回调（多阶段回调、自定义参数/无 `state`、`POST` 表单回调、双通道轮询完成与路径绑定网关回调）
+
+- **变更内容**
+  - **扩展 `wasm.json` `managed_login.custom_loopback_profiles`**（最多 8 组；仅使用自定义配置时可省略顶层 `authorization_origins`）：
+    - `callback_method`：支持 `"get"`（默认）与 `"post_form"`（仅接收来自已声明 `authorization_origins` 的 `POST application/x-www-form-urlencoded` 表单及受控 `OPTIONS` 预检，要求 `manualCallback: false`）；
+    - `require_state`（默认 `true`；设为 `false` 时强制 `ports: [0]` 使用系统随机高位端口防 CSRF）与自定义参数名 `state_param`（默认 `"state"`）、`code_param`（默认 `"code"`）、`redirect_in_query`（默认 `true`）、`redirect_param`（默认 `"redirect_uri"`）；
+    - `allow_poll_completion`（默认 `false`）：设为 `true` 时，发布浏览器步骤后允许 `login.poll` 原子完成登录并关闭未触发的本地监听（支持本地回调 + 上游轮询双通道）。
+  - **多阶段链式浏览器/验证回调**：插件在 `login.callback` 通过 `login.input.take` 消费完当前步回调输入后，允许继续调用 `login.loopback.open` 并 `login.step.publish` 发布下一阶段浏览器或人机验证步骤（单次登录最多切换 6 步）；调用结束时未发布的残留监听租约自动回收。
+  - **网关内置回调路径绑定（`login.callback.v1`）**：新增 `GET /api/session/login/wasm-callback/{flow}` 路由（与原 `?state={flow}` 共存），`login.start` 同步注入 `callback_url_with_flow` 与 `callback_origin`，满足上游不回传 `state` 或自带自有 `state` 时的复用需求。
+  - **SDK 同步（`agent2api-wasm-sdk`）**：`login::managed` 新增 `publish_browser_with_options`、`CallbackInput` 与 `take_callback_input`。
+- **生效版本**：主程序 `3.6.8` 之后的发布版本及同步更新后的 `agent2api-wasm-sdk`（内置 Skill `1.0.9`）。
+- **兼容性与迁移**
+  - **既有插件 100% 向后兼容**：`pack.json`（`protocol: 1`）与 `wasm.json`（`abi: 1`）无破坏性变更，新增配置项均带原有严格默认值，旧版 `/api/session/login/wasm-callback?state=<flow>` 保持不变。
+  - **使用新配置项或路径绑定回调的插件 + 旧版主程序（`<= 3.6.8`）**：旧版主程序加载时会因不识别新增清单字段而拒绝或缺少 `/api/session/login/wasm-callback/{flow}` 路由，请先升级主程序再安装此类插件。
 
 ### 2026-12（3.6.6 之后）：向第三方插件全面开放多组宿主能力（人机验证、通用二维码、入站图片、验证令牌池与受控本机 OAuth 回调）
 

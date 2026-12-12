@@ -31,10 +31,13 @@ struct RuntimeBinding {
     cleanup: Arc<dyn Fn() + Send + Sync>,
 }
 
+pub(super) const MAX_MANAGED_STEPS: u8 = 6;
+
 struct State {
     step: Option<Step>,
     active: Option<String>,
     callback_step: Option<String>,
+    transitions: u8,
     runtime: Option<Arc<RuntimeBinding>>,
     leases: std::collections::HashMap<String, loopback::Lease>,
     catpaw: catpaw::SessionState,
@@ -209,7 +212,7 @@ pub(crate) fn start(state: &ServerState, adapter: Arc<dyn ProviderAdapter>, meth
     let session = Arc::new(Session { flow: flow.clone(), provider: adapter.provider_id().into(), method_index, browser_mode,
         expires_at: now + LOGIN_TIMEOUT_MS as i64, deadline: tokio::time::Instant::now() + Duration::from_millis(LOGIN_TIMEOUT_MS),
         cancel: CancellationToken::new(), local_source, state: Mutex::new(State { step: Some(Step::preparing(nonce()?)),
-            active: None, callback_step: None, runtime: None, leases: Default::default(),
+            active: None, callback_step: None, transitions: 0, runtime: None, leases: Default::default(),
             catpaw: Default::default(), kiro: Default::default(), trae: Default::default() }),
             kiro_completed: Mutex::new(None), submit_in_flight: AtomicBool::new(false), _reservation: reservation });
     *task.context.as_ref().ok_or_else(unavailable)?.managed.lock().map_err(|_| unavailable())? = Some(session.clone());
@@ -338,7 +341,7 @@ async fn invoke_inner(task: &LoginTaskHandle, call: &Call) -> Result<Value, Gate
             .map_err(|_| GatewayError::with_status(502, "插件返回的托管登录结果无效"))?;
         match poll {
             agent2api_provider_protocol::LoginPoll::Done { account } => {
-                if call.is_captcha() || !call.can_complete()? {
+                if call.is_captcha() || (!call.can_complete()? && !call.claim_poll_completion()?) {
                     return Err(GatewayError::with_status(502, "未完成当前可信验证或回调，不能直接作为账号登录成功"));
                 }
                 call.validate(adapter.provider_id())?;
@@ -530,6 +533,26 @@ async fn receive_callback(task: LoginTaskHandle, lease: &str, raw: &str) -> Resu
     result.map(|_| ())
 }
 
+pub(super) async fn receive_post_callback(
+    task: LoginTaskHandle,
+    lease: &str,
+    fields: std::collections::BTreeMap<String, String>,
+) -> Result<(), GatewayError> {
+    let session = session(&task)?;
+    let _operation = tokio::select! {
+        biased;
+        _ = session.cancel.cancelled() => return Err(unavailable()),
+        operation = task.operation.lock() => operation,
+    };
+    let call = Call::callback_post(&task, lease, fields)?;
+    let result = invoke(&task, &call).await;
+    if let Err(error) = &result { fail(&task, &error.message); }
+    if task.snapshot().done || task.snapshot().canceled {
+        task.cancel_provider_flow_locked(call.flow()).await;
+    }
+    result.map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,6 +628,7 @@ mod tests {
                 step: Some(step),
                 active: None,
                 callback_step: None,
+                transitions: 0,
                 runtime: Some(Arc::new(RuntimeBinding {
                     identity: 1,
                     generation: 1,
@@ -706,5 +730,237 @@ mod tests {
             .expect("legacy callback must reject managed task");
         assert_eq!(legacy.status_code, 400);
         assert!(legacy.message.contains("POST /api/session/login/interaction"));
+    }
+
+    fn demo_wasm_options(managed_login: Value) -> crate::server::core::plugin_host::wasm::manifest::Options {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("demo.wasm"), b"wasm").expect("write wasm");
+        let pack: agent2api_provider_protocol::PackManifest = serde_json::from_value(json!({
+            "id": "demo-pack",
+            "name": "Demo",
+            "version": "0.1.0",
+            "protocol": 1,
+            "providers": [{ "id": "demo", "label": "Demo" }],
+            "entry": { "wasm32-unknown-unknown": "demo.wasm" }
+        }))
+        .expect("pack");
+        let wasm_bytes = serde_json::to_vec(&json!({
+            "abi": 1,
+            "requires": ["login.forms.v1", "state.v1", "login.managed.v1", "login.loopback.v1"],
+            "origins": ["https://auth.example.com"],
+            "managed_login": managed_login
+        }))
+        .expect("wasm bytes");
+        crate::server::core::plugin_host::wasm::manifest::read_bytes(dir.path(), &pack, &wasm_bytes)
+            .expect("valid wasm options")
+    }
+
+    struct DemoAdapter(&'static str);
+    impl ProviderAdapter for DemoAdapter {
+        fn kind(&self) -> ProviderKind { ProviderKind::WorkBuddy }
+        fn provider_id(&self) -> &'static str { self.0 }
+        fn list_models(&self) -> Vec<Value> { Vec::new() }
+        fn build_chat_request(&self, _: &Value, _: &Value, _: &axum::http::HeaderMap)
+            -> Result<ChatRequestPlan, GatewayError> { Err(GatewayError::new("unused")) }
+        fn ensure_access_token<'a>(&'a self, _: &'a AccountStore, _: &'a str)
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, GatewayError>> + Send + 'a>> {
+            Box::pin(async { Err(GatewayError::new("unused")) })
+        }
+        fn refresh_models<'a>(&'a self, _: &'a AccountStore, _: &'a str, _: bool)
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = ModelRefreshOutcome> + Send + 'a>> {
+            Box::pin(async { ModelRefreshOutcome::unchanged() })
+        }
+        fn classify_error(&self, status: u16, _: &Value) -> UpstreamErrorClass {
+            UpstreamErrorClass::Fatal { status, message: "err".into(), upstream_code: None }
+        }
+    }
+
+    fn setup_demo_task(provider: &'static str) -> (LoginService, LoginTaskHandle, Arc<Session>, String, String) {
+        let adapter: Arc<dyn ProviderAdapter> = Arc::new(DemoAdapter(provider));
+        let (login, task, session, flow, step_id) = setup_managed_task(adapter, 60_000, false);
+        let mut new_session = Session {
+            flow: flow.clone(),
+            provider: provider.into(),
+            method_index: 0,
+            browser_mode: "external",
+            expires_at: session.expires_at,
+            deadline: session.deadline,
+            cancel: CancellationToken::new(),
+            local_source: None,
+            state: Mutex::new(State {
+                step: Some(Step::preparing(step_id.clone())),
+                active: None,
+                callback_step: None,
+                transitions: 0,
+                runtime: Some(Arc::new(RuntimeBinding {
+                    identity: 1,
+                    generation: 1,
+                    stopped: CancellationToken::new(),
+                    alive: Arc::new(|| true),
+                    cleanup: Arc::new(|| {}),
+                })),
+                leases: Default::default(),
+                catpaw: Default::default(),
+                kiro: Default::default(),
+                trae: Default::default(),
+            }),
+            kiro_completed: Mutex::new(None),
+            submit_in_flight: AtomicBool::new(false),
+            _reservation: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+        };
+        let _ = &mut new_session;
+        let session = Arc::new(new_session);
+        *task.context.as_ref().unwrap().managed.lock().unwrap() = Some(session.clone());
+        task.update(|snapshot| { snapshot.provider = provider.into(); });
+        (login, task, session, flow, step_id)
+    }
+
+    #[tokio::test]
+    async fn stateless_and_chained_multistage_custom_loopback_callbacks_work() {
+        let options = demo_wasm_options(json!({
+            "methods": [0],
+            "custom_loopback_profiles": [
+                {
+                    "id": "demo.stage1.v1",
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/stage1",
+                    "ports": [0],
+                    "authorization_origins": ["https://auth.example.com"],
+                    "require_state": false,
+                    "code_param": "ticket",
+                    "redirect_in_query": false
+                },
+                {
+                    "id": "demo.stage2.v1",
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/stage2",
+                    "ports": [0],
+                    "authorization_origins": ["https://auth.example.com"],
+                    "state_param": "nonce",
+                    "code_param": "auth_code",
+                    "redirect_param": "callback"
+                }
+            ]
+        }));
+        let (_login, task, session, flow, step0) = setup_demo_task("demo");
+
+        // Stage 1: Start -> open stateless loopback -> publish browser without redirect_uri/state
+        let start_call = Call::start(&task, json!({})).unwrap();
+        let lb1 = start_call.open_loopback(&json!({ "profile": "demo.stage1.v1", "expected": step0 }), &options).await.unwrap();
+        let lease1 = lb1["leaseId"].as_str().unwrap().to_string();
+        let uri1 = lb1["callbackUrl"].as_str().unwrap().to_string();
+        let step1 = start_call.publish(&json!({
+            "expected": step0, "title": "Stage 1", "message": "Open stage 1", "captcha": null,
+            "browser": { "url": "https://auth.example.com/start", "leaseId": lease1, "browserMode": "external", "manualCallback": true, "callbackInput": "url" }
+        }), &options).unwrap();
+        let step1_id = step1["id"].as_str().unwrap().to_string();
+        start_call.finish();
+
+        // Manual submit of stateless callback URL with custom code_param "ticket"
+        let cb_url1 = format!("{uri1}?ticket=tkt_123");
+        let cb_call = Call::submit(&task, &Input {
+            state: flow.clone(), interaction: step1_id.clone(),
+            inputs: json!({ "callbackUrl": cb_url1 }), captcha: Value::Null,
+        }).unwrap();
+        let material1 = cb_call.take_input().unwrap();
+        assert_eq!(material1["url"], json!(cb_url1));
+
+        // Chain Stage 2 inside Stage 1's Callback call!
+        let lb2 = cb_call.open_loopback(&json!({ "profile": "demo.stage2.v1", "expected": step1_id }), &options).await.unwrap();
+        let lease2 = lb2["leaseId"].as_str().unwrap().to_string();
+        let uri2 = lb2["callbackUrl"].as_str().unwrap().to_string();
+        let encoded_cb2 = url::form_urlencoded::byte_serialize(uri2.as_bytes()).collect::<String>();
+        let auth2 = format!("https://auth.example.com/step2?callback={encoded_cb2}&nonce=xyz999");
+        let step2 = cb_call.publish(&json!({
+            "expected": step1_id, "title": "Stage 2", "message": "Open stage 2", "captcha": null,
+            "browser": { "url": auth2, "leaseId": lease2, "browserMode": "external", "manualCallback": true, "callbackInput": "url" }
+        }), &options).unwrap();
+        let step2_id = step2["id"].as_str().unwrap().to_string();
+        cb_call.finish();
+
+        // Stage 2 callback with wrong nonce must fail; right nonce + auth_code must succeed
+        let bad = Call::submit(&task, &Input {
+            state: flow.clone(), interaction: step2_id.clone(),
+            inputs: json!({ "callbackUrl": format!("{uri2}?nonce=wrong&auth_code=ok") }), captcha: Value::Null,
+        });
+        assert!(bad.is_err());
+        let good = Call::submit(&task, &Input {
+            state: flow, interaction: step2_id,
+            inputs: json!({ "callbackUrl": format!("{uri2}?nonce=xyz999&auth_code=final_code") }), captcha: Value::Null,
+        }).unwrap();
+        assert!(good.can_complete().unwrap());
+        good.finish();
+        session.close();
+    }
+
+    #[tokio::test]
+    async fn post_form_loopback_cors_and_poll_completion_work() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let options = demo_wasm_options(json!({
+            "methods": [0],
+            "custom_loopback_profiles": [{
+                "id": "demo.post.v1",
+                "method": 0,
+                "host": "127.0.0.1",
+                "path": "/post-cb",
+                "ports": [0],
+                "authorization_origins": ["https://auth.example.com"],
+                "callback_method": "post_form",
+                "state_param": "s",
+                "code_param": "tok",
+                "redirect_in_query": false,
+                "allow_poll_completion": true
+            }]
+        }));
+        let (_login, task, session, _flow, step0) = setup_demo_task("demo");
+
+        let start_call = Call::start(&task, json!({})).unwrap();
+        let lb = start_call.open_loopback(&json!({ "profile": "demo.post.v1", "expected": step0 }), &options).await.unwrap();
+        let lease_id = lb["leaseId"].as_str().unwrap().to_string();
+        let uri = lb["callbackUrl"].as_str().unwrap().to_string();
+        // post_form must reject manualCallback: true
+        assert!(start_call.publish(&json!({
+            "expected": step0, "title": "Post", "message": "Post login", "captcha": null,
+            "browser": { "url": "https://auth.example.com/login?s=st_1", "leaseId": lease_id, "browserMode": "external", "manualCallback": true, "callbackInput": "url" }
+        }), &options).is_err());
+        let _step1 = start_call.publish(&json!({
+            "expected": step0, "title": "Post", "message": "Post login", "captcha": null,
+            "browser": { "url": "https://auth.example.com/login?s=st_1", "leaseId": lease_id, "browserMode": "external", "manualCallback": false, "callbackInput": "url" }
+        }), &options).unwrap();
+        start_call.finish();
+
+        // Send OPTIONS preflight from approved Origin -> expect 204 + Access-Control-Allow-Origin
+        let parsed = url::Url::parse(&uri).unwrap();
+        let addr = format!("127.0.0.1:{}", parsed.port().unwrap());
+        let mut conn = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let preflight = format!(
+            "OPTIONS /post-cb HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://auth.example.com\r\nAccess-Control-Request-Method: POST\r\nAccess-Control-Request-Private-Network: true\r\n\r\n"
+        );
+        conn.write_all(preflight.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        conn.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 204 No Content"), "unexpected preflight: {reply}");
+        assert!(reply.contains("Access-Control-Allow-Origin: https://auth.example.com"));
+        assert!(reply.contains("Access-Control-Allow-Private-Network: true"));
+
+        // Send OPTIONS from evil Origin -> expect 400 without ACAO
+        let mut evil = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let bad_preflight = format!(
+            "OPTIONS /post-cb HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://evil.example.net\r\nAccess-Control-Request-Method: POST\r\n\r\n"
+        );
+        evil.write_all(bad_preflight.as_bytes()).await.unwrap();
+        let mut bad_reply = String::new();
+        evil.read_to_string(&mut bad_reply).await.unwrap();
+        assert!(bad_reply.starts_with("HTTP/1.1 400 Bad Request"));
+        assert!(!bad_reply.contains("Access-Control-Allow-Origin"));
+
+        // Poll completion should atomically claim and consume the lease when allow_poll_completion == true
+        let poll_call = Call::poll(&task).unwrap();
+        assert!(poll_call.claim_poll_completion().unwrap());
+        assert!(poll_call.can_complete().unwrap());
+        poll_call.finish();
+        session.close();
     }
 }

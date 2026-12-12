@@ -118,7 +118,7 @@ pub(super) fn build(params: &Value, session: &Session, state: &mut State, option
             prefix: captcha.prefix, scene_id: captcha.scene_id, region: captcha.region });
     }
     if let Some(browser) = input.browser {
-        if !options.allows("login.loopback.v1") || browser.browser_mode != "external"
+        if !options.allows("login.loopback.v1") || !matches!(browser.browser_mode.as_str(), "external" | "embedded")
             || browser.callback_input != "url" {
             return Err(GatewayError::bad_request("托管登录浏览器声明无效"));
         }
@@ -130,10 +130,18 @@ pub(super) fn build(params: &Value, session: &Session, state: &mut State, option
         let profile = declaration.profile(&session.provider, session.method_index, lease.profile.as_str())
             .ok_or_else(|| GatewayError::with_status(403, "当前回调配置没有授权来源许可"))?;
         let official_state = match profile.callback {
-            crate::server::core::plugin_host::wasm::managed_policy::CallbackKind::GoogleCode
-            | crate::server::core::plugin_host::wasm::managed_policy::CallbackKind::GenericOAuthCode => {
+            crate::server::core::plugin_host::wasm::managed_policy::CallbackKind::GoogleCode => {
                 if !browser.manual_callback { return Err(GatewayError::bad_request("此授权步骤要求完整回调地址")); }
                 Some(super::loopback::authorization(&browser.url, &lease.uri, &profile.origins)?)
+            }
+            crate::server::core::plugin_host::wasm::managed_policy::CallbackKind::GenericOAuthCode => {
+                let rule = profile.generic.clone().unwrap_or_default();
+                if rule.callback_method == crate::server::core::plugin_host::wasm::managed_policy::CallbackMethod::PostForm
+                    && browser.manual_callback
+                {
+                    return Err(GatewayError::bad_request("POST 表单本地回调不支持手工粘贴地址，请关闭 manualCallback"));
+                }
+                super::loopback::authorization_generic(&browser.url, &lease.uri, &profile.origins, &rule)?
             }
             crate::server::core::plugin_host::wasm::managed_policy::CallbackKind::AutoclawCode => {
                 if !browser.manual_callback || lease.authorization_url.as_deref() != Some(browser.url.as_str()) {

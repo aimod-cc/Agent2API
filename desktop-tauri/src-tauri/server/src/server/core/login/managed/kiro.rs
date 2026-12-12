@@ -290,6 +290,7 @@ fn lease(
             login_provider: None,
             terminal: None,
         }),
+        generic: None,
         consumed: false,
         queued: false,
         cancel: receiver.cancel.child_token(),

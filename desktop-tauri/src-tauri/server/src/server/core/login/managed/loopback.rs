@@ -11,8 +11,15 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use super::{Call, Session, State, WeakTask, unavailable};
-use crate::server::{core::plugin_host::wasm::{manifest::Options, managed_policy::CallbackKind}, errors::GatewayError};
+use crate::server::{
+    core::plugin_host::wasm::{
+        managed_policy::{CallbackKind, CallbackMethod, GenericCallbackRule},
+        manifest::Options,
+    },
+    errors::GatewayError,
+};
 
+mod generic_post;
 mod post;
 
 pub(super) struct Lease {
@@ -24,6 +31,7 @@ pub(super) struct Lease {
     pub(super) authorization_url: Option<String>,
     pub(super) passport: Option<super::catpaw::Passport>,
     pub(super) kiro: Option<super::kiro::Binding>,
+    pub(super) generic: Option<GenericCallbackRule>,
     pub(super) consumed: bool,
     pub(super) queued: bool,
     pub(super) cancel: CancellationToken,
@@ -69,7 +77,9 @@ pub(super) async fn open(call: &Call, params: &Value, options: &Options) -> Resu
     }
     {
         let state = call.session.state.lock().map_err(|_| unavailable())?;
-        if !state.leases.is_empty() { return Err(GatewayError::with_status(409, "当前登录已申请回调监听")); }
+        if state.leases.values().any(|lease| !lease.closed()) {
+            return Err(GatewayError::with_status(409, "当前登录已申请回调监听"));
+        }
     }
     let mut bound = None;
     for port in &profile.ports {
@@ -107,16 +117,23 @@ pub(super) async fn open(call: &Call, params: &Value, options: &Options) -> Resu
     call.validate(call.provider())?;
     {
         let mut state = call.session.state.lock().map_err(|_| unavailable())?;
-        if !call.session.valid() || !state.leases.is_empty()
+        if !call.session.valid() || state.leases.values().any(|lease| !lease.closed())
             || state.active.as_deref() != Some(call.id())
             || state.step.as_ref().is_none_or(|step| step.id != call.expected()) { return Err(unavailable()); }
+        state.leases.retain(|_, lease| !lease.closed());
         let passport = opened.map(|opened| opened.install(&mut state));
         state.leases.insert(id.clone(), Lease { profile: profile.id.clone(), expected: call.expected().into(), uri: uri.clone(),
-            step: None, official_state: None, authorization_url: None, passport, kiro: None, consumed: false, queued: false, cancel: cancel.clone() });
+            step: None, official_state: None, authorization_url: None, passport, kiro: None,
+            generic: profile.generic.clone(), consumed: false, queued: false, cancel: cancel.clone() });
     }
     let slots = Arc::new(Semaphore::new(4));
     if profile.callback == CallbackKind::CatpawPassport {
         post::spawn(v4, &call.task, &call.session, &id, &uri, &cancel, &slots);
+    } else if profile.generic.as_ref().is_some_and(|rule| rule.callback_method == CallbackMethod::PostForm) {
+        generic_post::spawn(v4, &call.task, &call.session, &id, &uri, &profile.origins, &cancel, &slots);
+        if let Some(v6) = v6 {
+            generic_post::spawn(v6, &call.task, &call.session, &id, &uri, &profile.origins, &cancel, &slots);
+        }
     } else {
         spawn(v4, &call.task, &call.session, &id, &uri, &cancel, &slots);
         if let Some(v6) = v6 { spawn(v6, &call.task, &call.session, &id, &uri, &cancel, &slots); }
@@ -192,18 +209,107 @@ pub(super) fn authorization(raw: &str, callback: &str, origins: &[String]) -> Re
     Ok(required(&params, "state", 4096)?.to_string())
 }
 
+pub(super) fn authorization_generic(
+    raw: &str,
+    callback: &str,
+    origins: &[String],
+    rule: &GenericCallbackRule,
+) -> Result<Option<String>, GatewayError> {
+    let url = parse(raw, 16 * 1024)?;
+    let origin = url.origin().ascii_serialization();
+    if url.scheme() != "https" || !origins.iter().any(|item| item == &origin) {
+        return Err(GatewayError::with_status(403, "授权页面不在主程序批准的精确来源中"));
+    }
+    let params = if url.query().is_some() {
+        query(&url)?
+    } else if rule.redirect_in_query || rule.require_state {
+        return Err(invalid());
+    } else {
+        BTreeMap::new()
+    };
+    if rule.redirect_in_query && params.get(&rule.redirect_param).map(String::as_str) != Some(callback) {
+        return Err(invalid());
+    }
+    if rule.callback_method == CallbackMethod::Get && rule.code_param == "code" {
+        if let Some(response_type) = params.get("response_type") {
+            if !response_type.split_whitespace().any(|token| token == "code") {
+                return Err(invalid());
+            }
+        }
+    }
+    if rule.require_state {
+        Ok(Some(required(&params, &rule.state_param, 4096)?.to_string()))
+    } else {
+        Ok(None)
+    }
+}
+
+fn check_params(
+    params: &BTreeMap<String, String>,
+    require_state: bool,
+    state_param: &str,
+    official_state: Option<&str>,
+    code_param: &str,
+) -> Result<(), GatewayError> {
+    if require_state && Some(required(params, state_param, 4096)?) != official_state {
+        return Err(invalid());
+    }
+    if params.contains_key("error") {
+        if params.contains_key(code_param) { return Err(invalid()); }
+        required(params, "error", 256)?;
+    } else {
+        required(params, code_param, 4096)?;
+    }
+    Ok(())
+}
+
 fn check(lease: &Lease, step: &str, raw: &str) -> Result<(), GatewayError> {
-    if lease.passport.is_some() { return Err(invalid()); }
+    if lease.passport.is_some()
+        || lease.generic.as_ref().is_some_and(|rule| rule.callback_method == CallbackMethod::PostForm)
+    {
+        return Err(invalid());
+    }
     if lease.closed() || lease.step.as_deref() != Some(step) { return Err(unavailable()); }
     let url = parse(raw, 8192)?;
     if raw.split_once('?').map(|(base, _)| base) != Some(lease.uri.as_str()) { return Err(invalid()); }
     let params = query(&url)?;
-    if Some(required(&params, "state", 4096)?) != lease.official_state.as_deref() { return Err(invalid()); }
-    if params.contains_key("error") {
-        if params.contains_key("code") { return Err(invalid()); }
-        required(&params, "error", 256)?;
-    } else { required(&params, "code", 4096)?; }
-    Ok(())
+    let (require_state, state_param, code_param) = match &lease.generic {
+        Some(rule) => (rule.require_state, rule.state_param.as_str(), rule.code_param.as_str()),
+        None => (true, "state", "code"),
+    };
+    check_params(&params, require_state, state_param, lease.official_state.as_deref(), code_param)
+}
+
+pub(super) fn check_post_fields(lease: &Lease, step: &str, fields: &BTreeMap<String, String>) -> Result<(), GatewayError> {
+    let Some(rule) = lease.generic.as_ref().filter(|rule| rule.callback_method == CallbackMethod::PostForm) else {
+        return Err(invalid());
+    };
+    if lease.passport.is_some() || lease.closed() || lease.step.as_deref() != Some(step) {
+        return Err(unavailable());
+    }
+    check_params(fields, rule.require_state, &rule.state_param, lease.official_state.as_deref(), &rule.code_param)
+}
+
+pub(super) fn claim_post(
+    state: &mut State,
+    id: &str,
+    step: &str,
+    fields: &BTreeMap<String, String>,
+) -> Result<String, GatewayError> {
+    let current = state.step.as_ref().ok_or_else(unavailable)?;
+    if current.id != step || current.lease.as_deref() != Some(id) || current.status != "ready" || current.browser.is_none() {
+        return Err(unavailable());
+    }
+    let lease = state.leases.get_mut(id).ok_or_else(unavailable)?;
+    if !lease.queued { return Err(invalid()); }
+    check_post_fields(lease, step, fields)?;
+    let uri = lease.uri.clone();
+    lease.consumed = true;
+    lease.queued = false;
+    lease.cancel.cancel();
+    lease.official_state.take();
+    state.callback_step = Some(step.to_string());
+    Ok(uri)
 }
 
 pub(super) fn claim(state: &mut State, id: &str, step: &str, raw: &str, manual: bool) -> Result<Option<super::kiro::Receipt>, GatewayError> {
@@ -213,14 +319,16 @@ pub(super) fn claim(state: &mut State, id: &str, step: &str, raw: &str, manual: 
     }
     if state.leases.get(id).is_some_and(|lease| lease.kiro.is_some()) {
         return super::kiro::claim(state, id, step, raw, manual).map(Some);
- }
+    }
     let current = state.step.as_ref().ok_or_else(unavailable)?;
     if current.id != step || current.lease.as_deref() != Some(id) || current.status != "ready" || current.browser.is_none() {
         return Err(unavailable());
     }
     let lease = state.leases.get_mut(id).ok_or_else(unavailable)?;
-    // 当前 profile 都要求 state；未来没有 state 的 PKCE flow 不能沿用手填入口。
-    if manual && (lease.official_state.is_none() || lease.queued) || !manual && !lease.queued { return Err(invalid()); }
+    let require_state = lease.generic.as_ref().map_or(true, |rule| rule.require_state);
+    if manual && (require_state && lease.official_state.is_none() || lease.queued) || !manual && !lease.queued {
+        return Err(invalid());
+    }
     check(lease, step, raw)?;
     lease.consumed = true;
     lease.queued = false;

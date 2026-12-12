@@ -162,6 +162,28 @@ impl Call {
         Ok(call)
     }
 
+    pub(super) fn callback_post(
+        task: &LoginTaskHandle,
+        lease: &str,
+        fields: std::collections::BTreeMap<String, String>,
+    ) -> Result<Self, GatewayError> {
+        let call = Self::new(task, Action::Callback, Value::Null)?;
+        let claimed = (|| {
+            let mut state = call.session.state.lock().map_err(|_| unavailable())?;
+            if !call.session.valid() || state.active.as_deref() != Some(call.id.as_str()) { return Err(unavailable()); }
+            let uri = super::loopback::claim_post(&mut state, lease, &call.expected, &fields)?;
+            state.step.as_mut().ok_or_else(unavailable)?.status = "processing";
+            *call.material.value.lock().map_err(|_| unavailable())? = Some(json!({
+                "url": uri,
+                "method": "POST",
+                "fields": fields,
+            }));
+            Ok(())
+        })();
+        if let Err(error) = claimed { call.finish(); return Err(error); }
+        Ok(call)
+    }
+
     pub(super) fn trae_callback(task: &LoginTaskHandle, queued: super::trae::QueuedCallback)
         -> Result<Self, GatewayError> {
         let call = Self::new(task, Action::Callback, Value::Null)?;
@@ -438,6 +460,8 @@ impl Call {
     pub(super) fn finish(&self) {
         if let Ok(mut state) = self.session.state.lock() {
             super::trae::finish_call(self, &mut state);
+            // 未在本轮发布的租约不会再被下一步使用，立即回收避免遗留监听端口。
+            state.leases.retain(|_, lease| lease.step.is_some());
             if state.active.as_deref() == Some(self.id.as_str()) { state.active = None; }
         }
         kiro_exchange::finish(self);
@@ -464,6 +488,45 @@ impl Call {
         let preparing = state.step.as_ref().is_some_and(|step| step.status == "processing"
             && state.callback_step.as_deref() == Some(step.id.as_str()));
         Ok(preparing)
+    }
+
+    /// 仅当当前浏览器步骤的自定义回调配置显式声明 `allow_poll_completion: true` 时，
+    /// 允许 `login.poll` 在用户已打开浏览器步骤后以原子方式收尾并取消未触发的监听租约。
+    pub(super) fn claim_poll_completion(&self) -> Result<bool, GatewayError> {
+        if self.action != Action::Poll || self.published() {
+            return Ok(false);
+        }
+        self.validate(self.provider())?;
+        let mut state = self.session.state.lock().map_err(|_| unavailable())?;
+        if !self.session.valid() || state.active.as_deref() != Some(self.id.as_str()) {
+            return Err(unavailable());
+        }
+        let (step_id, lease_id) = match state.step.as_ref() {
+            Some(step) if step.status == "ready" && step.browser.is_some() => {
+                let Some(lease_id) = step.lease.clone() else { return Ok(false); };
+                (step.id.clone(), lease_id)
+            }
+            _ => return Ok(false),
+        };
+        let allowed = state.leases.get(&lease_id).is_some_and(|lease| {
+            !lease.closed()
+                && !lease.queued
+                && lease.step.as_deref() == Some(step_id.as_str())
+                && lease.generic.as_ref().is_some_and(|rule| rule.allow_poll_completion)
+        });
+        if !allowed {
+            return Ok(false);
+        }
+        if let Some(lease) = state.leases.get_mut(&lease_id) {
+            lease.consumed = true;
+            lease.cancel.cancel();
+            lease.official_state.take();
+        }
+        if let Some(step) = state.step.as_mut() {
+            step.status = "processing";
+        }
+        state.callback_step = Some(step_id);
+        Ok(true)
     }
 
     pub(super) fn published_browser(&self) -> Result<bool, GatewayError> {
@@ -533,8 +596,12 @@ impl Call {
         let mut state = self.session.state.lock().map_err(|_| unavailable())?;
         if !self.session.valid() || state.active.as_deref() != Some(self.id.as_str())
             || state.step.as_ref().is_none_or(|step| step.id != self.expected) { return Err(unavailable()); }
+        if state.transitions >= super::MAX_MANAGED_STEPS {
+            return Err(GatewayError::with_status(409, "托管登录步骤切换次数已达上限，请重新发起"));
+        }
         let step = super::step::build(params, &self.session, &mut state, options)?;
         let public = step.public(&self.session);
+        state.transitions = state.transitions.saturating_add(1);
         state.callback_step = None;
         state.step = Some(step);
         self.published.store(true, Ordering::Release);
@@ -549,11 +616,23 @@ impl Call {
     pub(crate) async fn open_loopback(&self, params: &Value,
         options: &crate::server::core::plugin_host::wasm::manifest::Options) -> Result<Value, GatewayError> {
         self.validate(self.provider())?;
-        if self.published() || !matches!(self.action, Action::Start | Action::Captcha)
-            || self.action == Action::Captcha && !self.material.taken.load(Ordering::Acquire)
-                && !(self.provider() == "autoclaw-intl" && self.method_index() == 0
-                    && params["profile"] == "autoclaw-intl.zai.v1") {
+        let untaken_allowed = self.action == Action::Captcha
+            && self.provider() == "autoclaw-intl"
+            && self.method_index() == 0
+            && params["profile"] == "autoclaw-intl.zai.v1";
+        if self.published()
+            || !matches!(self.action, Action::Start | Action::Captcha | Action::Callback)
+            || matches!(self.action, Action::Captcha | Action::Callback)
+                && !self.material.taken.load(Ordering::Acquire)
+                && !untaken_allowed
+        {
             return Err(GatewayError::with_status(403, "当前登录步骤不能申请回调监听"));
+        }
+        {
+            let state = self.session.state.lock().map_err(|_| unavailable())?;
+            if state.transitions >= super::MAX_MANAGED_STEPS {
+                return Err(GatewayError::with_status(409, "托管登录步骤切换次数已达上限，请重新发起"));
+            }
         }
         super::loopback::open(self, params, options).await
     }

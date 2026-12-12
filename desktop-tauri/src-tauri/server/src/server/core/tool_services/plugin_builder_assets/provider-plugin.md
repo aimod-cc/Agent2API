@@ -83,9 +83,9 @@
 | `accounts.cas.v1` / `accounts.identity.v1` | Atomic compare-and-swap (CAS) credential updates and account identity |
 | `chat.stream.v1` | Stream text, reasoning, tool calls, images, and usage to the gateway |
 | `catalog.v1` / `catalog.accounts.v1` | Static/online model catalogs and per-account model buckets |
-| `login.forms.v1` / `login.interaction.v1` / `login.callback.v1` / `login.device.v1` / `login.sms.v1` | Cross-platform login forms, interactive steps (including universal QR via `text` / `imageDataUrl` / allowlisted `url`), gateway callbacks, device code, and SMS login |
+| `login.forms.v1` / `login.interaction.v1` / `login.callback.v1` / `login.device.v1` / `login.sms.v1` | Cross-platform login forms, interactive steps (including universal QR via `text` / `imageDataUrl` / allowlisted `url`), gateway callbacks (`callback_url`, `callback_origin`, and path-bound `callback_url_with_flow` → `/api/session/login/wasm-callback/{flow}` after `3.6.8`), device code, and SMS login |
 | `login.captcha.aliyun.v1` / `login.captcha.geetest.v1` / `login.captcha.alicom4.v1` / `login.sms.alicom4.v1` | Cross-platform interactive CAPTCHA during login & SMS flows (Aliyun V2/V3, Geetest, Alicom4 with custom `captchaId`) |
-| `login.managed.v1` / `login.loopback.v1` | Sandboxed OAuth loopback callbacks via `wasm.json` `managed_login.custom_loopback_profiles` (`127.0.0.1`/`localhost`, ports `0` or `1024–65535`, public HTTPS `authorization_origins`, standard OAuth2 `code`+`state`) |
+| `login.managed.v1` / `login.loopback.v1` | Sandboxed OAuth loopback callbacks via `wasm.json` `managed_login.custom_loopback_profiles` (up to 8 profiles; `127.0.0.1`/`localhost`; ports `0` or `1024–65535`; public HTTPS `authorization_origins`; after `3.6.8` also supports `callback_method: "get" \| "post_form"`, optional stateless mode `require_state: false` with `ports: [0]`, custom `state_param`/`code_param`/`redirect_param`/`redirect_in_query`, chained multi-stage browser callbacks up to 6 transitions, and dual-channel `allow_poll_completion: true`) |
 | `verification.claim.v1` / `verification.account.v1` | Interactive Aliyun V2/V3 CAPTCHA for check-in/claim flows (`claim.status`/`claim`/`checkin.claim`) and per-account/model-request CAPTCHA token pool (auto-wired into desktop, web, and mobile UIs) |
 | `resources.v1` / `resources.inbound-images.v1` / `resources.fetch-public.v1` | Handle large payloads & inbound chat images outside WASM linear memory (single message ≤ 128 MiB, per-call resource pool ≤ 128 MiB; open to all providers); fetch public image URLs without leaking account cookies or hitting private IPs |
 | `tasks.v1` / `desktop.launch.v1` | Register plugin-scoped scheduled background tasks; switch or launch local desktop/CLI credentials (`desktop_launch`) |
@@ -172,6 +172,21 @@ cargo build --release --target wasm32-unknown-unknown
 Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.entry["wasm32-unknown-unknown"]`, zip it together with `pack.json`, `wasm.json`, and `assets/` at ZIP root as `{id}-{version}-wasm32-unknown-unknown.zip`, and test via Agent2API **Plugins → More actions → Install from file**.
 
 ## 7. Protocol Change Log
+
+### After `3.6.8` — Flexible Generic Web Auth Callbacks (`managed_login.custom_loopback_profiles` & `login.callback.v1`)
+
+- **What changed**:
+  - **Expanded `wasm.json` `managed_login.custom_loopback_profiles`** (up to 8 profiles; top-level `authorization_origins` may be omitted when only custom profiles are declared):
+    - `callback_method`: `"get"` (default) or `"post_form"` (CORS-pinned `POST application/x-www-form-urlencoded` + `OPTIONS` preflight restricted strictly to the profile's declared `authorization_origins`; requires `manualCallback: false`).
+    - `require_state` (default `true`; setting `false` requires ephemeral port `ports: [0]` for CSRF protection) and custom `state_param` (default `"state"`), `code_param` (default `"code"`), `redirect_in_query` (default `true`), `redirect_param` (default `"redirect_uri"`).
+    - `allow_poll_completion` (default `false`): when `true`, `login.poll` may atomically complete login once the browser step is published (supporting dual-channel loopback + upstream polling).
+  - **Chained multi-stage callbacks**: After consuming input via `login.input.take` inside `login.callback`, plugins may call `login.loopback.open` and `login.step.publish` to chain a subsequent browser or CAPTCHA step (up to 6 transitions per flow); unpublished leases are reclaimed automatically when a call finishes.
+  - **Path-bound gateway callback (`login.callback.v1`)**: Added `GET /api/session/login/wasm-callback/{flow}` alongside `/api/session/login/wasm-callback?state={flow}`, and injected `callback_url_with_flow` and `callback_origin` into `login.start` so providers whose upstream strips or rewrites `state` can still reuse the gateway's loopback port.
+  - **SDK (`agent2api-wasm-sdk`)**: Added `login::managed::publish_browser_with_options`, `CallbackInput`, and `take_callback_input`.
+- **Effective from**: First Agent2API host release after `3.6.8` (paired with updated `agent2api-wasm-sdk` and Skill `1.0.9`).
+- **Compatibility & migration**:
+  - **Existing plugins**: 100% backward-compatible (`protocol: 1`, `abi: 1`, all new fields optional with legacy defaults; existing `/api/session/login/wasm-callback?state=<flow>` unchanged).
+  - **Plugins using the new fields or path-bound callback on an older host (`<= 3.6.8`)**: Older hosts reject new `custom_loopback_profiles` keys at manifest load time and lack `/api/session/login/wasm-callback/{flow}` — upgrade the Agent2API host first.
 
 ### After `3.6.6` — Broad Third-Party Capability Opening (CAPTCHA, Universal QR, Inbound Images, Verification Pool & Custom Loopback OAuth)
 
