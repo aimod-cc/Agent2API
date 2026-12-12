@@ -507,3 +507,95 @@ fn v43_to_v44_adds_decode_status_preserving_existing_rows() {
     assert_eq!(ms, Some(600));
     assert_eq!(status, "");
 }
+
+
+#[test]
+fn v49_provider_media_tasks_schema_enforces_durable_task_invariants() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=48 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    apply_version(&conn, 49, &mut cleaned).unwrap();
+
+    conn.execute(
+        "INSERT INTO provider_media_tasks
+         (task_id, provider_id, account_id, media_kind, status, request_json,
+          request_digest, created_at, updated_at)
+         VALUES ('task-1','muse','account-1','video','queued','{}','digest',1,1)",
+        [],
+    ).unwrap();
+
+    // The same provider idempotency key cannot create a second upstream job.
+    conn.execute(
+        "INSERT INTO provider_media_tasks
+         (task_id, provider_id, account_id, media_kind, status, request_json,
+          request_digest, idempotency_key, created_at, updated_at)
+         VALUES ('task-2','muse','account-1','video','queued','{}','digest','idem-1',1,1)",
+        [],
+    ).unwrap();
+    assert!(conn.execute(
+        "INSERT INTO provider_media_tasks
+         (task_id, provider_id, account_id, media_kind, status, request_json,
+          request_digest, idempotency_key, created_at, updated_at)
+         VALUES ('task-3','muse','account-1','video','queued','{}','digest','idem-1',1,1)",
+        [],
+    ).is_err());
+
+    assert!(conn.execute(
+        "UPDATE provider_media_tasks SET status='completed' WHERE task_id='task-1'",
+        [],
+    ).is_ok());
+    assert!(conn.execute(
+        "UPDATE provider_media_tasks SET status='processing' WHERE task_id='task-1'",
+        [],
+    ).is_ok());
+    // Monotonic terminal-state enforcement is performed by the task store CAS layer;
+    // the schema keeps the allowed state vocabulary closed.
+    assert!(conn.execute(
+        "INSERT INTO provider_media_tasks
+         (task_id, provider_id, account_id, media_kind, status, request_json,
+          request_digest, created_at, updated_at)
+         VALUES ('bad','muse','account-1','video','unknown','{}','digest',1,1)",
+        [],
+    ).is_err());
+
+    conn.execute(
+        "INSERT INTO provider_media_resources
+         (resource_id, task_id, media_kind, mime_type, state, storage_key,
+          max_bytes, next_offset, revision, created_at, updated_at)
+         VALUES ('res-1','task-1','video','video/mp4','writing','opaque-key',1024,0,0,1,1)",
+        [],
+    ).unwrap();
+    assert!(conn.execute(
+        "INSERT INTO provider_media_resources
+         (resource_id, task_id, media_kind, mime_type, state, storage_key,
+          max_bytes, next_offset, revision, created_at, updated_at)
+         VALUES ('res-2','task-1','image','video/mp4','writing','opaque-key-2',1024,0,0,1,1)",
+        [],
+    ).is_err());
+}
+
+#[test]
+fn schema_v49_upgrade_is_idempotent_and_preserves_existing_tasks() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=49 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 49).unwrap();
+    conn.execute(
+        "INSERT INTO provider_media_tasks
+         (task_id, provider_id, account_id, media_kind, status, request_json,
+          request_digest, created_at, updated_at)
+         VALUES ('kept','muse','account-1','video','processing','{}','digest',1,2)",
+        [],
+    ).unwrap();
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), 49);
+    let status: String = conn.query_row(
+        "SELECT status FROM provider_media_tasks WHERE task_id='kept'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(status, "processing");
+}
