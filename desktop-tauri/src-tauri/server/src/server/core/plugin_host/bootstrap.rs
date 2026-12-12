@@ -1052,6 +1052,13 @@ mod persistent_media_asset_tests {
         });
         assert!(persistent_media_task_call(&accounts, "muse", "account-a",
             "task.create", &changed).is_err());
+        let changed_kind = serde_json::json!({
+            "media_kind":"image",
+            "request":request,
+            "idempotency_key":"client-request-001"
+        });
+        assert!(persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.create", &changed_kind).is_err());
 
         assert!(persistent_media_task_call(&accounts, "muse", "account-b",
             "task.get", &serde_json::json!({"task_id":task_id})).is_err());
