@@ -18,7 +18,7 @@ const MAX_VIDEO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_APPEND_BYTES: usize = 1024 * 1024;
 const MAX_READ_BYTES: usize = 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Asset {
     pub resource_id: String,
     pub task_id: String,
