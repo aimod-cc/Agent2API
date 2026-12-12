@@ -27,13 +27,13 @@ name: frontend-artifacts
 
 on:
   push:
-    branches: [main, beta]
+    branches: [main, beta, feat/muse-native-provider]
   pull_request:
     branches: [main, beta]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   artifacts:
@@ -76,6 +76,20 @@ jobs:
           npm --prefix desktop-tauri/mobile run build
           # 多语言词典产物
           npm --prefix desktop-tauri/i18n run build
+
+      # Feature branch only: keep the checked-in static UI assets synchronized
+      # with the source that this repository serves directly.
+      - name: Commit rebuilt UI artifacts on Muse feature branch
+        if: github.event_name == 'push' && github.ref_name == 'feat/muse-native-provider'
+        run: |
+          changed="$(git status --porcelain -- desktop-tauri/ui)"
+          if [ -n "$changed" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add desktop-tauri/ui
+            git commit -m "chore(ui): rebuild checked-in assets [skip ci]"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
 
       - name: 校验产物与源码同源
         run: |
