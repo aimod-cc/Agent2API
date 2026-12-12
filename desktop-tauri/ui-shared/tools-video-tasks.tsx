@@ -49,10 +49,11 @@ export function VideoTaskManager({ api, accounts }: {
   accounts: ImageAccountOption[]
 }) {
   const available = React.useMemo(
-    () => accounts.filter(account => account.provider === 'muse' && account.enabled),
+    () => accounts.filter(account => account.provider === 'muse'),
     [accounts],
   )
   const [accountId, setAccountId] = React.useState(available[0]?.id || '')
+  const selectedAccount = available.find(account => account.id === accountId)
   const [prompt, setPrompt] = React.useState('')
   const [duration, setDuration] = React.useState(8)
   const [aspect, setAspect] = React.useState('16:9')
@@ -97,7 +98,7 @@ export function VideoTaskManager({ api, accounts }: {
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!accountId || !prompt.trim() || busy) return
+    if (!accountId || !selectedAccount?.enabled || !prompt.trim() || busy) return
     if (!Number.isInteger(duration) || duration < 1 || duration > 60) {
       setError(t('视频时长必须在 1 至 60 秒之间'))
       return
@@ -184,7 +185,7 @@ export function VideoTaskManager({ api, accounts }: {
             <span className='font-medium'>{t('Muse 账号')}</span>
             <select className='h-9 rounded-md border border-border bg-background px-2' value={accountId}
               disabled={Boolean(busy)} onChange={event => setAccountId(event.currentTarget.value)}>
-              {available.map(account => <option key={account.id} value={account.id}>{account.name || account.id}</option>)}
+              {available.map(account => <option key={account.id} value={account.id}>{account.name || account.id}{account.enabled ? '' : ` (${t('已停用')})`}</option>)}
             </select>
           </label>
           <label className='flex flex-col gap-1 text-sm'>
@@ -209,7 +210,8 @@ export function VideoTaskManager({ api, accounts }: {
               </select>
             </label>
           </div>
-          <div><Button type='submit' disabled={Boolean(busy) || !prompt.trim() || !accountId}>
+          {!selectedAccount?.enabled ? <Alert variant='warning'>{t('账号已停用：仍可查看历史和下载文件，但不能创建新任务。')}</Alert> : null}
+          <div><Button type='submit' disabled={Boolean(busy) || !prompt.trim() || !accountId || !selectedAccount?.enabled}>
             {busy === 'create' ? <Spinner /> : null}{t('加入视频生成队列')}
           </Button></div>
         </form>
