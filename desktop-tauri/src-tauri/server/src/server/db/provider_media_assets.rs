@@ -511,6 +511,13 @@ mod tests {
         let store = Store::new(db).unwrap();
         let asset = store.begin("muse","account-a",&task.task_id,"image","image/png",now,None).unwrap();
         store.append("muse","account-a",&asset.resource_id,0,b"partial").unwrap();
+        let active_task = tasks.create(super::super::provider_media_tasks::Create {
+            task_id:"task-active-writing".into(),provider_id:"muse".into(),account_id:"account-a".into(),
+            media_kind:"image".into(),request_json:"{}".into(),request_digest:"active-writing".into(),
+            idempotency_key:None,now,expires_at:None,
+        }).unwrap();
+        let active = store.begin("muse","account-a",&active_task.task_id,"image","image/png",now,None).unwrap();
+        store.append("muse","account-a",&active.resource_id,0,b"still active").unwrap();
         let stale_before = now;
         store.db.with_mut(|conn| conn.execute(
             "UPDATE provider_media_resources SET updated_at=?1 WHERE resource_id=?2",
@@ -518,6 +525,7 @@ mod tests {
         )).unwrap().unwrap();
         assert_eq!(store.prune_stale_writing(now,stale_before,1000).unwrap(),1);
         assert!(store.get("muse","account-a",&asset.resource_id).unwrap().is_none());
+        assert_eq!(store.get("muse","account-a",&active.resource_id).unwrap().unwrap().state,"writing");
         let updated = tasks.get("muse","account-a",&task.task_id).unwrap().unwrap();
         assert_eq!(updated.status, super::super::provider_media_tasks::Status::Failed);
         assert_eq!(updated.error_code.as_deref(), Some("media_upload_abandoned"));
