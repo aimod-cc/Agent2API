@@ -368,6 +368,20 @@ mod muse_account_binding_tests {
     }
 
     #[test]
+    fn muse_cookie_readback_is_bound_to_host_selected_account() {
+        let bound = bind_muse_helper_account(
+            "muse.browser.v1",
+            "context.get_cookies",
+            &json!({"account_key":"attacker-account"}),
+            "trusted-account",
+            &Value::Null,
+            false,
+            false,
+        ).expect("Cookie readback should bind the host account");
+        assert_eq!(bound, json!({"host_account_id":"trusted-account"}));
+    }
+
+    #[test]
     fn muse_system_proxy_selection_is_explicit_and_fail_closed() {
         let (proxy, direct, system) =
             muse_browser_proxy_selection(&Value::Null, false, true, false).expect("no system proxy");
