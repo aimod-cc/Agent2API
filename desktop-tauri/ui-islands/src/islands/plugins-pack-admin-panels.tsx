@@ -301,7 +301,6 @@ export function MuseMediaLibrarySection({ disabled }: { disabled: boolean }) {
   )
   const [accountId, setAccountId] = React.useState('')
   const [assets, setAssets] = React.useState<MuseMediaAsset[]>([])
-  const [cursor, setCursor] = React.useState<MuseMediaPage['next_cursor']>(null)
   const cursorRef = React.useRef<MuseMediaPage['next_cursor']>(null)
   const [hasMore, setHasMore] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
@@ -330,7 +329,6 @@ export function MuseMediaLibrarySection({ disabled }: { disabled: boolean }) {
       const rows = Array.isArray(page?.data) ? page.data : []
       setAssets(current => append ? [...current, ...rows] : rows)
       cursorRef.current = page?.next_cursor || null
-      setCursor(cursorRef.current)
       setHasMore(page?.has_more === true)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -342,7 +340,6 @@ export function MuseMediaLibrarySection({ disabled }: { disabled: boolean }) {
   React.useEffect(() => {
     setAssets([])
     cursorRef.current = null
-    setCursor(null)
     setHasMore(false)
     if (accountId) void load(false)
   }, [accountId, load])
