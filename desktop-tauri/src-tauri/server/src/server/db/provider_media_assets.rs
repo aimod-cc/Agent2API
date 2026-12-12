@@ -485,6 +485,9 @@ mod tests {
         assert_eq!(store.append("muse","account-a",&asset,0,b"png-bytes").unwrap(),9);
         let sealed = store.seal("muse","account-a",&asset).unwrap();
         assert_eq!(sealed.state,"sealed");
+        let task_store = TaskStore::new(store.db.clone());
+        task_store.advance("muse","account-a",&task.task_id,task.revision,
+            super::super::provider_media_tasks::Status::Completed,None,Some(&asset),None,None,3).unwrap();
         assert!(store.get("muse","account-b",&asset).unwrap().is_none());
         let (metadata, bytes) = store.read_range("muse","account-a",&asset,2,4).unwrap();
         assert_eq!(metadata.sha256.unwrap().len(),64);
