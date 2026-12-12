@@ -852,3 +852,62 @@ pub fn spawn(store: AccountStore) {
         super::catalog::spawn();
     });
 }
+
+
+#[cfg(test)]
+mod persistent_media_asset_tests {
+    use super::*;
+    use base64::Engine as _;
+
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64
+    }
+
+    #[test]
+    fn host_media_asset_bridge_persists_chunks_and_enforces_account_scope() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("a2a-host-media-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent2api.db");
+        let db = crate::server::db::Db::open(&path).unwrap();
+        let accounts = AccountStore::with_db(Some(db));
+
+        let begun = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.begin",
+            &serde_json::json!({"kind":"image","mime":"image/png"})).unwrap();
+        let resource_id = begun["resource_id"].as_str().unwrap();
+        let bytes = b"durable-image-bytes";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let appended = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.append",
+            &serde_json::json!({"resource_id":resource_id,"offset":0,"data":encoded})).unwrap();
+        assert_eq!(appended["next_offset"].as_u64(), Some(bytes.len() as u64));
+
+        let sealed = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.seal",
+            &serde_json::json!({"resource_id":resource_id})).unwrap();
+        assert_eq!(sealed["state"], "sealed");
+        assert_eq!(sealed["byte_length"].as_u64(), Some(bytes.len() as u64));
+
+        let listed = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.list",
+            &serde_json::json!({"limit":50})).unwrap();
+        assert_eq!(listed.as_array().map(Vec::len), Some(1));
+        let other_account = persistent_media_asset_call(&accounts, "muse", "account-b", "media.asset.read",
+            &serde_json::json!({"resource_id":resource_id,"offset":0,"length":48})); 
+        assert!(other_account.is_err());
+
+        let read = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.read",
+            &serde_json::json!({"resource_id":resource_id,"offset":0,"length":48})).unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(read["data"].as_str().unwrap()).unwrap();
+        assert_eq!(decoded, bytes);
+
+        let deleted = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.delete",
+            &serde_json::json!({"resource_id":resource_id})).unwrap();
+        assert_eq!(deleted["deleted"], true);
+        let after_delete = persistent_media_asset_call(&accounts, "muse", "account-a", "media.asset.read",
+            &serde_json::json!({"resource_id":resource_id,"offset":0,"length":48}));
+        assert!(after_delete.is_err());
+        drop(accounts);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
