@@ -418,6 +418,7 @@ fn persistent_media_asset_call(
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     use base64::Engine;
+    use sha2::Digest;
     use crate::server::db::provider_media_tasks::{Create, Status, Store as TaskStore};
 
     let db = accounts.database().cloned().ok_or("媒体数据库不可用")?;
