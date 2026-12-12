@@ -296,8 +296,18 @@ pub(crate) async fn forward(
     let api_key = credential.api_key.trim();
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
     if !api_key.is_empty() {
-        headers.push(("Authorization".to_string(), format!("Bearer {api_key}")));
-        headers.push(("x-goog-api-key".to_string(), api_key.to_string()));
+        // Gemini 原生接口只认 x-goog-api-key：再带一个 Authorization: Bearer 会被
+        // 当成 OAuth 凭据而拒绝（401 "API keys are not supported by this API"）。
+        // 第三方代理通常只认 Bearer，所以按上游 host 区分。
+        let host = base_url.to_ascii_lowercase();
+        let native_gemini = host.contains("generativelanguage.googleapis.com")
+            || host.contains("aiplatform.googleapis.com");
+        if native_gemini {
+            headers.push(("x-goog-api-key".to_string(), api_key.to_string()));
+        } else {
+            headers.push(("Authorization".to_string(), format!("Bearer {api_key}")));
+            headers.push(("x-goog-api-key".to_string(), api_key.to_string()));
+        }
     }
     quirks.apply_to(&mut headers);
     let user_agent = crate::server::core::user_agent::override_value(provider_id, &credential.user_agent);
