@@ -237,6 +237,8 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/session", get(api::session::get_session))
         .route("/api/panel/events", get(api::panel_events::events))
         // Persistent media routes are protected; provider/account ownership is checked on every operation.
+        .route("/api/media/tasks", get(api::provider_media::list_tasks))
+        .route("/api/media/tasks/{id}", get(api::provider_media::get_task))
         .route("/api/media/assets", get(api::provider_media::list))
         .route("/api/media/assets/{id}", get(api::provider_media::download)
             .head(api::provider_media::head).delete(api::provider_media::delete))
