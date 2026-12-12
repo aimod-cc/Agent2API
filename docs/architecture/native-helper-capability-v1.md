@@ -42,12 +42,15 @@ The Muse integration branch now changes the `native.call` forwarding path for `m
 
 This host-account binding is committed on the integration branch but is not yet merged or end-to-end verified. It still needs host compilation/tests and a real Chromium two-account isolation test.
 
-Not implemented yet:
-- the host does not inject a trusted account-specific proxy/egress handle into Chromium;
-- the helper does not yet enforce per-account proxy routing or proxy fail-closed behavior;
+The host now also injects the current invocation's selected proxy projection plus the explicit-direct and system-proxy flags for `context.ensure`. The helper applies the proxy to the matching BrowserContext through CDP `Target.createBrowserContext.proxyServer`; a real Chrome test verifies that a page created in that context reaches the selected local HTTP proxy. The native Provider CI also compiles the full package successfully (run 48932949210).
+
+Current limitations are deliberately fail-closed:
+- only unauthenticated HTTP/SOCKS5 proxy endpoints and explicit direct mode are supported;
+- authenticated proxies (including the host's authenticated local chain bridge) are rejected until CDP proxy-auth handling is implemented;
+- system-proxy mode is rejected until the host can provide a stable, trusted system-egress endpoint;
 - cookie writeback/CAS from real Muse responses is not implemented.
 
-Until the proxy path exists, the integration must not claim complete account network isolation. Never log payloads containing cookies, authorization values, proxy passwords, or CDP websocket tokens.
+Therefore complete account network isolation is not yet achieved for every supported Agent2API proxy mode. Never log payloads containing cookies, authorization values, proxy passwords, or CDP websocket tokens.
 ### 3.2 Per-account browser isolation
 
 The native helper owns Chromium and must enforce:
