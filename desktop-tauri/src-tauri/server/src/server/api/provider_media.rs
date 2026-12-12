@@ -156,3 +156,26 @@ pub async fn delete(Path(id): Path<String>, State(state): State<ServerState>, Qu
         Err(response) => response,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_range;
+
+    #[test]
+    fn parses_standard_suffix_and_open_ranges() {
+        assert_eq!(parse_range("bytes=0-9", 100).unwrap(), (0, 9));
+        assert_eq!(parse_range("bytes=10-", 100).unwrap(), (10, 99));
+        assert_eq!(parse_range("bytes=-10", 100).unwrap(), (90, 99));
+        assert_eq!(parse_range("bytes=0-999", 100).unwrap(), (0, 99));
+    }
+
+    #[test]
+    fn rejects_invalid_or_unsatisfiable_ranges() {
+        assert!(parse_range("items=0-1", 100).is_err());
+        assert!(parse_range("bytes=0-1,4-5", 100).is_err());
+        assert!(parse_range("bytes=100-", 100).is_err());
+        assert!(parse_range("bytes=10-2", 100).is_err());
+        assert!(parse_range("bytes=-0", 100).is_err());
+        assert!(parse_range("bytes=0-", 0).is_err());
+    }
+}
