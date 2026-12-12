@@ -1,0 +1,313 @@
+//! Durable provider-neutral media task records.
+//!
+//! Task metadata lives in the host database. Provider code may only advance an
+//! existing task using its current revision; it cannot replace task identity or
+//! account ownership. Media bytes are handled by the separate host resource store.
+
+use super::Db;
+use rusqlite::{params, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Queued,
+    Processing,
+    CancelPending,
+    Completed,
+    Failed,
+    Canceled,
+}
+
+impl Status {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Processing => "processing",
+            Self::CancelPending => "cancel_pending",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Canceled => "canceled",
+        }
+    }
+
+    fn terminal(&self) -> bool {
+        matches!(self, Self::Completed | Self::Failed | Self::Canceled)
+    }
+
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "processing" => Ok(Self::Processing),
+            "cancel_pending" => Ok(Self::CancelPending),
+            "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
+            "canceled" => Ok(Self::Canceled),
+            _ => Err("数据库中的媒体任务状态无效".into()),
+        }
+    }
+
+    fn may_advance_to(&self, next: &Self) -> bool {
+        use Status::*;
+        match self {
+            Queued => matches!(next, Queued | Processing | CancelPending | Completed | Failed | Canceled),
+            Processing => matches!(next, Processing | CancelPending | Completed | Failed | Canceled),
+            CancelPending => matches!(next, CancelPending | Completed | Failed | Canceled),
+            Completed | Failed | Canceled => self == next,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    pub task_id: String,
+    pub provider_id: String,
+    pub account_id: String,
+    pub media_kind: String,
+    pub status: Status,
+    pub request_json: String,
+    pub request_digest: String,
+    pub idempotency_key: Option<String>,
+    pub upstream_task_id: Option<String>,
+    pub resource_id: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub cancel_requested: bool,
+    pub poll_attempts: u32,
+    pub revision: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub expires_at: Option<i64>,
+}
+
+pub struct Create {
+    pub task_id: String,
+    pub provider_id: String,
+    pub account_id: String,
+    pub media_kind: String,
+    pub request_json: String,
+    pub request_digest: String,
+    pub idempotency_key: Option<String>,
+    pub now: i64,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    db: Db,
+}
+
+impl Store {
+    pub fn new(db: Db) -> Self { Self { db } }
+
+    /// Creates once per provider/account/idempotency key. A reused key with a
+    /// different normalized request digest is a conflict, never a resubmission.
+    pub fn create(&self, input: Create) -> Result<Task, String> {
+        if input.task_id.is_empty() || input.task_id.len() > 128
+            || input.provider_id.is_empty() || input.provider_id.len() > 128
+            || input.account_id.is_empty() || input.account_id.len() > 256
+            || !matches!(input.media_kind.as_str(), "image" | "video")
+            || input.request_json.len() > 256 * 1024
+            || input.request_digest.is_empty() || input.request_digest.len() > 128
+            || input.idempotency_key.as_ref().is_some_and(|key| key.is_empty() || key.len() > 256)
+        {
+            return Err("媒体任务参数无效".into());
+        }
+        self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            if let Some(key) = input.idempotency_key.as_deref() {
+                if let Some(existing) = read_by_idempotency(&tx, &input.provider_id, &input.account_id, key)? {
+                    if existing.request_digest != input.request_digest {
+                        return Err("idempotency key 已用于不同的媒体请求".into());
+                    }
+                    tx.commit().map_err(|e| e.to_string())?;
+                    return Ok(existing);
+                }
+            }
+            tx.execute(
+                "INSERT INTO provider_media_tasks
+                 (task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                  idempotency_key,created_at,updated_at,expires_at)
+                 VALUES (?1,?2,?3,?4,'queued',?5,?6,?7,?8,?8,?9)",
+                params![input.task_id, input.provider_id, input.account_id, input.media_kind,
+                    input.request_json, input.request_digest, input.idempotency_key, input.now, input.expires_at],
+            ).map_err(|e| e.to_string())?;
+            let task = read_by_id(&tx, &input.task_id)?.ok_or("媒体任务写入后无法读取")?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(task)
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
+    pub fn get(&self, provider: &str, account: &str, task_id: &str) -> Result<Option<Task>, String> {
+        self.db.with(|conn| {
+            conn.query_row(
+                "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                        idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                 FROM provider_media_tasks WHERE task_id=?1 AND provider_id=?2 AND account_id=?3",
+                params![task_id, provider, account], row_to_task,
+            ).optional().map_err(|e| e.to_string())
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
+    /// Records a provider poll result with compare-and-swap. Terminal states
+    /// cannot regress, and completion requires a sealed resource for this task.
+    pub fn advance(
+        &self, provider: &str, account: &str, task_id: &str, expected_revision: u64,
+        next: Status, upstream_task_id: Option<&str>, resource_id: Option<&str>,
+        error_code: Option<&str>, error_message: Option<&str>, now: i64,
+    ) -> Result<Task, String> {
+        self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let current = read_scoped(&tx, provider, account, task_id)?
+                .ok_or("媒体任务不存在或无权访问")?;
+            if current.revision != expected_revision {
+                return Err("媒体任务版本冲突，请重新读取".into());
+            }
+            if !current.status.may_advance_to(&next) {
+                return Err("媒体任务状态不能回退".into());
+            }
+            if next == Status::Completed {
+                let resource = resource_id.or(current.resource_id.as_deref())
+                    .ok_or("媒体任务完成时缺少输出资源")?;
+                let sealed: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM provider_media_resources
+                     WHERE resource_id=?1 AND task_id=?2 AND state='sealed')",
+                    params![resource, task_id], |row| row.get(0),
+                ).map_err(|e| e.to_string())?;
+                if !sealed { return Err("媒体任务输出资源尚未封存".into()); }
+            }
+            tx.execute(
+                "UPDATE provider_media_tasks SET status=?1,
+                 upstream_task_id=COALESCE(?2,upstream_task_id),
+                 resource_id=COALESCE(?3,resource_id),error_code=?4,error_message=?5,
+                 poll_attempts=poll_attempts+1,revision=revision+1,updated_at=?6
+                 WHERE task_id=?7 AND provider_id=?8 AND account_id=?9 AND revision=?10",
+                params![next.as_str(), upstream_task_id, resource_id, error_code, error_message,
+                    now, task_id, provider, account, expected_revision as i64],
+            ).map_err(|e| e.to_string())?;
+            let updated = read_by_id(&tx, task_id)?.ok_or("媒体任务更新后无法读取")?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(updated)
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
+    /// Persist cancellation intent before invoking the provider. The provider
+    /// must confirm stopping before the task can become canceled.
+    pub fn request_cancel(&self, provider: &str, account: &str, task_id: &str, now: i64) -> Result<Task, String> {
+        self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let current = read_scoped(&tx, provider, account, task_id)?
+                .ok_or("媒体任务不存在或无权访问")?;
+            if current.status.terminal() {
+                tx.commit().map_err(|e| e.to_string())?;
+                return Ok(current);
+            }
+            tx.execute(
+                "UPDATE provider_media_tasks SET status='cancel_pending',cancel_requested=1,
+                 revision=revision+1,updated_at=?1 WHERE task_id=?2 AND revision=?3",
+                params![now, task_id, current.revision as i64],
+            ).map_err(|e| e.to_string())?;
+            let updated = read_by_id(&tx, task_id)?.ok_or("媒体任务更新后无法读取")?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(updated)
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+}
+
+fn read_by_id(tx: &Transaction<'_>, id: &str) -> Result<Option<Task>, String> {
+    tx.query_row(
+        "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+         FROM provider_media_tasks WHERE task_id=?1", [id], row_to_task,
+    ).optional().map_err(|e| e.to_string())
+}
+
+fn read_scoped(tx: &Transaction<'_>, provider: &str, account: &str, id: &str) -> Result<Option<Task>, String> {
+    tx.query_row(
+        "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+         FROM provider_media_tasks WHERE task_id=?1 AND provider_id=?2 AND account_id=?3",
+        params![id, provider, account], row_to_task,
+    ).optional().map_err(|e| e.to_string())
+}
+
+fn read_by_idempotency(tx: &Transaction<'_>, provider: &str, account: &str, key: &str) -> Result<Option<Task>, String> {
+    tx.query_row(
+        "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+         FROM provider_media_tasks WHERE provider_id=?1 AND account_id=?2 AND idempotency_key=?3",
+        params![provider, account, key], row_to_task,
+    ).optional().map_err(|e| e.to_string())
+}
+
+fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
+    let status: String = row.get(4)?;
+    Ok(Task {
+        task_id: row.get(0)?, provider_id: row.get(1)?, account_id: row.get(2)?,
+        media_kind: row.get(3)?, status: Status::parse(&status)
+            .map_err(|error| rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(std::io::Error::other(error))))?,
+        request_json: row.get(5)?, request_digest: row.get(6)?, idempotency_key: row.get(7)?,
+        upstream_task_id: row.get(8)?, resource_id: row.get(9)?, error_code: row.get(10)?,
+        error_message: row.get(11)?, cancel_requested: row.get::<_, i64>(12)? != 0,
+        poll_attempts: row.get::<_, i64>(13)?.max(0) as u32,
+        revision: row.get::<_, i64>(14)?.max(0) as u64,
+        created_at: row.get(15)?, updated_at: row.get(16)?, expires_at: row.get(17)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn store() -> Store {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!("a2a-media-task-{}-{nonce}.db", std::process::id()));
+        Store::new(Db::open(&path).unwrap())
+    }
+
+    fn input(task_id: &str, key: Option<&str>, digest: &str) -> Create {
+        Create {
+            task_id: task_id.into(), provider_id: "muse".into(), account_id: "acct-A".into(),
+            media_kind: "video".into(), request_json: r#"{"prompt":"hello"}"#.into(),
+            request_digest: digest.into(), idempotency_key: key.map(str::to_string),
+            now: 100, expires_at: None,
+        }
+    }
+
+    #[test]
+    fn idempotency_is_scoped_and_digest_checked() {
+        let store = store();
+        let first = store.create(input("task-1", Some("key-1"), "digest-1")).unwrap();
+        let same = store.create(input("task-2", Some("key-1"), "digest-1")).unwrap();
+        assert_eq!(first.task_id, same.task_id);
+        assert!(store.create(input("task-3", Some("key-1"), "different")).is_err());
+        assert!(store.get("muse", "acct-B", "task-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn cancellation_is_persisted_before_provider_confirmation() {
+        let store = store();
+        store.create(input("task-1", None, "digest-1")).unwrap();
+        let pending = store.request_cancel("muse", "acct-A", "task-1", 200).unwrap();
+        assert_eq!(pending.status, Status::CancelPending);
+        assert!(pending.cancel_requested);
+        assert_eq!(pending.revision, 1);
+    }
+
+    #[test]
+    fn compare_and_swap_rejects_stale_and_terminal_regression() {
+        let store = store();
+        let created = store.create(input("task-1", None, "digest-1")).unwrap();
+        let processing = store.advance("muse", "acct-A", "task-1", created.revision,
+            Status::Processing, Some("upstream-1"), None, None, None, 200).unwrap();
+        assert!(store.advance("muse", "acct-A", "task-1", created.revision,
+            Status::Completed, None, Some("resource-1"), None, None, 300).is_err());
+        assert!(store.advance("muse", "acct-A", "task-1", processing.revision,
+            Status::Queued, None, None, None, None, 300).is_err());
+    }
+}
