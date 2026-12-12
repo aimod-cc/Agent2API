@@ -793,6 +793,7 @@ mod new_accounts_disabled_tests {
             concat!(module_path!(), "::new_accounts_disabled_by_default_applies_only_to_newly_created_accounts"),
             || {
                 let (db, _temp_db) = crate::server::db::test_temp::TempDb::open("new-accounts-disabled");
+                config::init(Some(db.clone()));
                 let store = AccountStore::with_db(Some(db));
                 assert!(!config::new_accounts_disabled_by_default());
 
