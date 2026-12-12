@@ -953,35 +953,37 @@ impl ServerState {
         }
 
         if let Some(media_db) = self.db().cloned() {
+            // Recover once synchronously before starting periodic media cleanup.
+            // This closes the race where a provider scheduler could pick up a
+            // previous process's "processing" row before startup recovery runs.
+            let tasks = db::provider_media_tasks::Store::new(media_db.clone());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
+            match tasks.recover_interrupted(now, 1000) {
+                Ok((failed, canceled)) if failed > 0 || canceled > 0 =>
+                    logging::log("[Media]", &format!("媒体任务启动恢复完成：中断任务终止 {failed} 个，未启动即取消 {canceled} 个")),
+                Ok(_) => {}
+                Err(error) => logging::log("[Media]", &format!("媒体任务启动恢复失败：{error}")),
+            }
             crate::spawn_task(async move {
-                let mut recovery_done = false;
                 loop {
                     let db = media_db.clone();
-                    let run_recovery = !recovery_done;
-                    let outcome = tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize, usize, usize), String> {
-                        let tasks = db::provider_media_tasks::Store::new(db.clone());
+                    let outcome = tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize), String> {
                         let store = db::provider_media_assets::Store::new(db)?;
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
-                        let (interrupted_failed, canceled_before_start) = if run_recovery {
-                            tasks.recover_interrupted(now, 1000)?
-                        } else {
-                            (0, 0)
-                        };
                         let stale_before = now.saturating_sub(24 * 60 * 60 * 1000);
                         let expired = store.prune_expired(now, 1000)?;
                         let abandoned = store.prune_stale_writing(now, stale_before, 1000)?;
                         let orphaned = store.cleanup_orphans()?;
-                        Ok((expired, abandoned, orphaned, interrupted_failed, canceled_before_start))
+                        Ok((expired, abandoned, orphaned))
                     }).await;
                     match outcome {
-                        Ok(Ok((expired, abandoned, orphaned, interrupted_failed, canceled_before_start))) => {
-                            if run_recovery { recovery_done = true; }
-                            if expired > 0 || abandoned > 0 || orphaned > 0 || interrupted_failed > 0 || canceled_before_start > 0 {
-                                logging::log("[Media]", &format!("媒体存储维护完成：过期资源 {expired} 个，废弃未完成上传 {abandoned} 个，孤立文件 {orphaned} 个；重启中断任务终止 {interrupted_failed} 个，未启动即取消 {canceled_before_start} 个"));
-                            }
-                        }
+                        Ok(Ok((expired, abandoned, orphaned))) if expired > 0 || abandoned > 0 || orphaned > 0 =>
+                            logging::log("[Media]", &format!("媒体存储维护完成：过期资源 {expired} 个，废弃未完成上传 {abandoned} 个，孤立文件 {orphaned} 个")),
+                        Ok(Ok(_)) => {}
                         Ok(Err(error)) => logging::log("[Media]", &format!("媒体存储维护失败：{error}")),
                         Err(error) => logging::log("[Media]", &format!("媒体存储维护任务异常：{error}")),
                     }
