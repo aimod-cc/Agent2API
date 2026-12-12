@@ -956,18 +956,20 @@ impl ServerState {
             crate::spawn_task(async move {
                 loop {
                     let db = media_db.clone();
-                    let outcome = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
+                    let outcome = tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize), String> {
                         let store = db::provider_media_assets::Store::new(db)?;
                         let now = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
+                        let stale_before = now.saturating_sub(24 * 60 * 60 * 1000);
                         let expired = store.prune_expired(now, 1000)?;
+                        let abandoned = store.prune_stale_writing(now, stale_before, 1000)?;
                         let orphaned = store.cleanup_orphans()?;
-                        Ok((expired, orphaned))
+                        Ok((expired, abandoned, orphaned))
                     }).await;
                     match outcome {
-                        Ok(Ok((expired, orphaned))) if expired > 0 || orphaned > 0 =>
-                            logging::log("[Media]", &format!("媒体存储维护完成：过期资源 {expired} 个，孤立文件 {orphaned} 个")),
+                        Ok(Ok((expired, abandoned, orphaned))) if expired > 0 || abandoned > 0 || orphaned > 0 =>
+                            logging::log("[Media]", &format!("媒体存储维护完成：过期资源 {expired} 个，废弃未完成上传 {abandoned} 个，孤立文件 {orphaned} 个")),
                         Ok(Ok(_)) => {}
                         Ok(Err(error)) => logging::log("[Media]", &format!("媒体存储维护失败：{error}")),
                         Err(error) => logging::log("[Media]", &format!("媒体存储维护任务异常：{error}")),
