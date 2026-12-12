@@ -112,6 +112,103 @@ fn parse_task_pagination(params: &Params) -> Result<(usize, Option<i64>, Option<
     Ok((limit, before, before_id))
 }
 
+/// POST /api/media/tasks?provider=muse&account=...
+///
+/// Queues a Muse video task for the account-scoped background worker. The API
+/// returns immediately; it does not perform browser automation in the request.
+pub async fn create_task(
+    State(state): State<ServerState>,
+    Query(params): Query<Params>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
+    let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
+    if provider != "muse" {
+        return management_error(StatusCode::BAD_REQUEST, "当前管理队列仅接入 Muse 视频任务");
+    }
+    let actual_provider = state.store().account_provider_of(account);
+    if actual_provider.as_deref() != Some(provider) {
+        return management_error(StatusCode::NOT_FOUND, "账号不存在或不属于该提供商");
+    }
+    let Some(public_account) = state.store().public_account_by_id(account) else {
+        return management_error(StatusCode::NOT_FOUND, "账号不存在或不属于该提供商");
+    };
+    if public_account["disabled"] == true {
+        return management_error(StatusCode::CONFLICT, "账号已停用，不能创建视频任务");
+    }
+
+    let prompt = body["prompt"].as_str().unwrap_or("").trim();
+    let duration = match body.get("duration_seconds") {
+        Some(value) => match value.as_u64() {
+            Some(value) => value,
+            None => return management_error(StatusCode::BAD_REQUEST, "视频时长必须是整数"),
+        },
+        None => 8,
+    };
+    let aspect = match body.get("aspect_ratio") {
+        Some(value) => match value.as_str() {
+            Some(value) => value,
+            None => return management_error(StatusCode::BAD_REQUEST, "视频宽高比必须是文本"),
+        },
+        None => "16:9",
+    };
+    if prompt.is_empty() || prompt.len() > 32 * 1024 - 256 {
+        return management_error(StatusCode::BAD_REQUEST, "视频提示词为空或超过 32 KiB 限制");
+    }
+    if !(1..=60).contains(&duration) {
+        return management_error(StatusCode::BAD_REQUEST, "视频时长必须在 1 至 60 秒之间");
+    }
+    if !matches!(aspect, "16:9" | "9:16" | "1:1" | "4:3" | "3:4") {
+        return management_error(StatusCode::BAD_REQUEST, "视频宽高比不受支持");
+    }
+    let idempotency_key = match body.get("idempotency_key") {
+        None => None,
+        Some(value) => match value.as_str().filter(|key| !key.is_empty() && key.len() <= 256) {
+            Some(value) => Some(value.to_string()),
+            None => return management_error(StatusCode::BAD_REQUEST, "视频任务幂等键无效"),
+        },
+    };
+    let request = json!({
+        "prompt":prompt,
+        "duration_seconds":duration,
+        "aspect_ratio":aspect
+    });
+    let request_json = match serde_json::to_string(&request) {
+        Ok(value) => value,
+        Err(_) => return management_error(StatusCode::BAD_REQUEST, "视频任务请求无法序列化"),
+    };
+    let digest_input = match serde_json::to_vec(&json!({"media_kind":"video","request":request})) {
+        Ok(value) => value,
+        Err(_) => return management_error(StatusCode::BAD_REQUEST, "视频任务摘要无法计算"),
+    };
+    let digest = sha2::Sha256::digest(&digest_input);
+    let request_digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
+    let input = crate::server::db::provider_media_tasks::Create {
+        task_id: crate::server::core::protocol::random_id("media_task"),
+        provider_id: provider.to_string(),
+        account_id: account.to_string(),
+        media_kind: "video".into(),
+        request_json,
+        request_digest,
+        idempotency_key,
+        now,
+        expires_at: None,
+    };
+    match task_store(&state).and_then(|store| store.create(input)
+        .map_err(|message| {
+            let status = if message.contains("idempotency key") { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR };
+            management_error(status, message)
+        })) {
+        Ok(task) => (StatusCode::ACCEPTED, Json(json!({
+            "success":true,
+            "data":task_view(task),
+            "message":"视频任务已进入队列；后台工作器将按账号隔离执行"
+        }))).into_response(),
+        Err(response) => response,
+    }
+}
+
 /// GET /api/media/tasks?provider=&account=&limit=&before=&before_id=
 pub async fn list_tasks(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
     let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
