@@ -18,6 +18,12 @@ const MAX_VIDEO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_APPEND_BYTES: usize = 1024 * 1024;
 const MAX_READ_BYTES: usize = 1024 * 1024;
 
+/// One process-wide lock coordinates independently constructed Store handles.
+fn media_lock() -> &'static Mutex<()> {
+    static LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Asset {
     pub resource_id: String,
@@ -37,7 +43,6 @@ pub struct Asset {
 pub struct Store {
     db: Db,
     root: Arc<PathBuf>,
-    serial: Arc<Mutex<()>>,
 }
 
 impl Store {
@@ -51,7 +56,7 @@ impl Store {
             fs::set_permissions(&root, fs::Permissions::from_mode(0o700))
                 .map_err(|e| format!("设置媒体存储目录权限失败: {e}"))?;
         }
-        Ok(Self { db, root: Arc::new(root), serial: Arc::new(Mutex::new(())) })
+        Ok(Self { db, root: Arc::new(root) })
     }
 
     fn path(&self, key: &str, sealed: bool) -> Result<PathBuf, String> {
@@ -65,7 +70,7 @@ impl Store {
     /// Allocate an empty private file and a task-owned metadata row.
     pub fn begin(&self, provider: &str, account: &str, task_id: &str, kind: &str,
         mime: &str, now: i64, expires_at: Option<i64>) -> Result<Asset, String> {
-        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
         let max = match (kind, mime) {
             ("image", "image/png" | "image/jpeg" | "image/webp") => MAX_IMAGE_BYTES,
             ("video", "video/mp4" | "video/webm") => MAX_VIDEO_BYTES,
@@ -107,7 +112,7 @@ impl Store {
         if bytes.is_empty() || bytes.len() > MAX_APPEND_BYTES {
             return Err("媒体分片大小无效".into());
         }
-        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
         self.db.with_mut(|conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             let row = scoped_row(&tx, provider, account, resource_id)?
@@ -137,7 +142,7 @@ impl Store {
     /// Seal only when file length matches the committed offset; persist SHA-256
     /// and atomically rename the private staging file to its immutable blob name.
     pub fn seal(&self, provider: &str, account: &str, resource_id: &str) -> Result<Asset, String> {
-        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
         let result = self.db.with_mut(|conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             let row = scoped_row(&tx, provider, account, resource_id)?
@@ -194,7 +199,7 @@ impl Store {
     pub fn read_range(&self, provider: &str, account: &str, resource_id: &str,
         offset: u64, length: usize) -> Result<(Asset, Vec<u8>), String> {
         if length == 0 || length > MAX_READ_BYTES { return Err("媒体读取范围无效".into()); }
-        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
         let asset = self.get(provider, account, resource_id)?.ok_or("媒体资源不存在或无权访问")?;
         if asset.state != "sealed" { return Err("媒体资源尚未封存".into()); }
         let row = self.db.with(|conn| conn.query_row(
@@ -237,7 +242,7 @@ impl Store {
     /// but the output pointer is cleared before bytes are unlinked.
     pub fn prune_expired(&self, now: i64, limit: usize) -> Result<usize, String> {
         if limit == 0 || limit > 1000 { return Err("媒体清理批量大小无效".into()); }
-        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
         let removed = self.db.with_mut(|conn| -> Result<Vec<String>, String> {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             let keys = {
@@ -270,7 +275,7 @@ impl Store {
     /// Reconcile the private directory after a crash. Rows are authoritative:
     /// files without a database resource row are safe to unlink.
     pub fn cleanup_orphans(&self) -> Result<usize, String> {
-        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
         let known = self.db.with(|conn| {
             let mut statement = conn.prepare("SELECT storage_key FROM provider_media_resources")
                 .map_err(|e| e.to_string())?;
@@ -288,8 +293,16 @@ impl Store {
             let key = name.strip_suffix(".part").or_else(|| name.strip_suffix(".blob"));
             if let Some(key) = key {
                 if !known.contains(key) {
-                    fs::remove_file(entry.path()).map_err(|e| format!("清理孤立媒体文件失败: {e}"))?;
-                    removed += 1;
+                    // Cross-process startup may be between file creation and row commit.
+                    // Only remove orphan candidates older than 24 hours.
+                    let stale = entry.metadata().map_err(|e| e.to_string())?
+                        .modified().ok()
+                        .and_then(|modified| modified.elapsed().ok())
+                        .is_some_and(|age| age >= std::time::Duration::from_secs(24 * 60 * 60));
+                    if stale {
+                        fs::remove_file(entry.path()).map_err(|e| format!("清理孤立媒体文件失败: {e}"))?;
+                        removed += 1;
+                    }
                 }
             }
         }
@@ -299,7 +312,7 @@ impl Store {
     /// Delete only the caller's resource. The completed task record remains as
     /// an audit entry, but its now-removed output reference is cleared.
     pub fn delete(&self, provider: &str, account: &str, resource_id: &str) -> Result<bool, String> {
-        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
         let key = self.db.with_mut(|conn| -> Result<Option<String>, String> {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             let key: Option<String> = tx.query_row(
