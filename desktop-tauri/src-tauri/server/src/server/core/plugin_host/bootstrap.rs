@@ -459,18 +459,30 @@ fn persistent_media_asset_call(
             }).to_string();
             let digest = sha2::Sha256::digest(request.as_bytes());
             let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-            let task_id = crate::server::core::protocol::random_id("media_task");
-            let task = tasks.create(Create {
-                task_id: task_id.clone(),
-                provider_id: provider.to_string(),
-                account_id: account.to_string(),
-                media_kind: kind.to_string(),
-                request_json: request,
-                request_digest: digest,
-                idempotency_key: None,
-                now,
-                expires_at: None,
-            })?;
+            let task = if let Some(task_id) = payload.get("task_id").and_then(serde_json::Value::as_str) {
+                if task_id.is_empty() || task_id.len() > 128 {
+                    return Err("媒体任务 ID 无效".into());
+                }
+                let existing = tasks.get(provider, account, task_id)?
+                    .ok_or("媒体任务不存在或无权访问")?;
+                if existing.status != Status::Processing || existing.media_kind != kind || existing.resource_id.is_some() {
+                    return Err("媒体任务状态、类型或输出资源不允许开始上传".into());
+                }
+                existing
+            } else {
+                let task_id = crate::server::core::protocol::random_id("media_task");
+                tasks.create(Create {
+                    task_id,
+                    provider_id: provider.to_string(),
+                    account_id: account.to_string(),
+                    media_kind: kind.to_string(),
+                    request_json: request,
+                    request_digest: digest,
+                    idempotency_key: None,
+                    now,
+                    expires_at: None,
+                })?
+            };
             match assets.begin(provider, account, &task.task_id, kind, mime, now, None) {
                 Ok(asset) => Ok(serde_json::json!({
                     "task_id": task.task_id,
