@@ -293,21 +293,21 @@ impl Store {
             let mut canceled = 0usize;
             for (task_id, status, attempts) in interrupted {
                 if status == "cancel_pending" && attempts == 0 {
-                    tx.execute(
+                    let changed = tx.execute(
                         "UPDATE provider_media_tasks SET status='canceled',revision=revision+1,updated_at=?1
                          WHERE task_id=?2 AND status='cancel_pending' AND poll_attempts=0 AND upstream_task_id IS NULL",
                         params![now, task_id],
                     ).map_err(|e| e.to_string())?;
-                    canceled += 1;
+                    canceled += changed;
                 } else {
-                    tx.execute(
+                    let changed = tx.execute(
                         "UPDATE provider_media_tasks SET status='failed',error_code='worker_interrupted',
                          error_message='宿主重启后无法确认本地浏览器任务状态；为避免重复提交，已终止任务',
                          revision=revision+1,updated_at=?1
                          WHERE task_id=?2 AND status IN ('processing','cancel_pending') AND upstream_task_id IS NULL",
                         params![now, task_id],
                     ).map_err(|e| e.to_string())?;
-                    failed += 1;
+                    failed += changed;
                 }
             }
             tx.commit().map_err(|e| e.to_string())?;
