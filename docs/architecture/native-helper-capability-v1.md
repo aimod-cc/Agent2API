@@ -33,20 +33,21 @@ The native helper process is a normal Agent2Providers native Provider package. I
 
 ## 3. What the current bridge does not do
 
-### 3.1 Account secret and proxy handoff
+### 3.1 Account identity, secret and proxy handoff
 
-The existing `native.call` payload is caller-supplied JSON. The host does not automatically resolve the calling Muse account's secret, cookie jar, or proxy and inject them into the helper context.
+The Muse integration branch now changes the `native.call` forwarding path for `muse.browser.v1` account-scoped operations:
+- For `context.ensure`, `context.dispose` and `context.set_cookies`, the host removes the WASM-supplied `account_key` and injects `host_account_id` from the host invocation's selected account field.
+- The native Muse helper accepts only `host_account_id`; it no longer treats an arbitrary WASM-provided account key as authoritative.
+- The helper receives the minimum required cookie map for `context.set_cookies`; Cookie values must never be logged or returned.
 
-For the first implementation:
-- Muse WASM must select the current account from its own invocation context and construct a minimal, explicit helper payload.
-- Only the required cookie values and account-scoped proxy configuration may cross the helper boundary.
-- The helper must never enumerate accounts or accept an arbitrary account identifier without validating that it is bound to the caller's request.
-- Never log payloads containing cookies, authorization values, proxy passwords, or CDP websocket tokens.
-- Proxy connection/authentication failure must fail closed; it must never silently fall back to direct egress.
-- Cookie writeback must return only cookies actually observed from upstream. The WASM provider persists changes using its account compare-and-swap capability.
+This host-account binding is committed on the integration branch but is not yet merged or end-to-end verified. It still needs host compilation/tests and a real Chromium two-account isolation test.
 
-A follow-up host enhancement may provide opaque account-scoped credential and egress handles, avoiding raw credential handoff in the JSON payload. This is not a prerequisite for the first isolated prototype if the explicit handoff is tightly bounded and audited.
+Not implemented yet:
+- the host does not inject a trusted account-specific proxy/egress handle into Chromium;
+- the helper does not yet enforce per-account proxy routing or proxy fail-closed behavior;
+- cookie writeback/CAS from real Muse responses is not implemented.
 
+Until the proxy path exists, the integration must not claim complete account network isolation. Never log payloads containing cookies, authorization values, proxy passwords, or CDP websocket tokens.
 ### 3.2 Per-account browser isolation
 
 The native helper owns Chromium and must enforce:
@@ -57,7 +58,7 @@ The native helper owns Chromium and must enforce:
 - deterministic cleanup on cancel, timeout, helper shutdown and crash;
 - no arbitrary CDP or JavaScript passthrough from the WASM caller.
 
-Use a stable opaque account key derived by the Muse provider, not a cookie value, as the browser-context key. Context reuse is allowed only for the same caller package, Muse provider and account key, and must be serialized.
+Use the host-injected `host_account_id` as the account-context binding, never a cookie value or caller-supplied account key. Context reuse is allowed only for the same caller package, Muse provider and host account ID, and must be serialized. This binding is implemented in the integration branch but awaits host CI and end-to-end verification.
 
 ### 3.3 Media resource streaming
 
