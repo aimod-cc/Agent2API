@@ -696,14 +696,13 @@ fn persistent_media_task_call(
             Ok(view(&task))
         }
         "task.list_recoverable" => {
-            let limit = payload.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(50);
-            if limit == 0 || limit > 100 { return Err("媒体任务恢复列表上限为 100".into()); }
-            let recoverable = if let Some(kind) = optional_text("media_kind") {
-                if !matches!(kind, "image" | "video") { return Err("媒体任务类型筛选无效".into()); }
-                tasks.list_recoverable_for_account_kind(provider, account, kind, limit as usize)?
-            } else {
-                tasks.list_recoverable_for_account(provider, account, limit as usize)?
-            };
+            // This RPC includes the stored request body for the provider worker.
+            // Return one item only to stay well below the 256 KiB native-call envelope.
+            let limit = payload.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(1);
+            if limit != 1 { return Err("媒体任务恢复调用每次只能读取一项".into()); }
+            let kind = optional_text("media_kind").ok_or("媒体任务恢复调用必须指定类型")?;
+            if !matches!(kind, "image" | "video") { return Err("媒体任务类型筛选无效".into()); }
+            let recoverable = tasks.list_recoverable_for_account_kind(provider, account, kind, limit as usize)?;
             let items = recoverable.iter().map(|task| {
                     // Only the provider's trusted, account-scoped worker receives its
                     // own request body; management API projections never expose it.
@@ -1093,7 +1092,7 @@ mod persistent_media_asset_tests {
         assert_eq!(cancel["cancel_requested"], true);
 
         let recoverable = persistent_media_task_call(&accounts, "muse", "account-a",
-            "task.list_recoverable", &serde_json::json!({"limit":10})).unwrap();
+            "task.list_recoverable", &serde_json::json!({"limit":1,"media_kind":"video"})).unwrap();
         assert_eq!(recoverable["data"].as_array().map(Vec::len), Some(1));
         assert_eq!(recoverable["data"][0]["task_id"], task_id);
         assert_eq!(recoverable["data"][0]["request"]["prompt"], "short cinematic clip");
