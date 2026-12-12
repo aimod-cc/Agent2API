@@ -387,7 +387,7 @@ impl GatewayCallbacks for StoreCallbacks {
                 persistent_media_asset_call(&store, &provider, &actual, &operation, &payload)
             }).await
                 .map_err(|error| proto::WireError::with_code(error.message, proto::WireError::INTERNAL))?
-                .map_err(|message| proto::WireError::with_code(message, proto::WireError::BAD_REQUEST))
+                .map_err(|message| proto::WireError::with_code(message, "bad_params"))
         })
     }
 
