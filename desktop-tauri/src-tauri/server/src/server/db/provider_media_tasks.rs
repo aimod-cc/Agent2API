@@ -461,6 +461,36 @@ mod tests {
     }
 
     #[test]
+    fn startup_recovery_fails_local_interrupted_work_but_preserves_upstream_polling() {
+        let store = store();
+        let local = store.create(input("local-processing", None, "local")).unwrap();
+        store.advance("muse", "acct-A", "local-processing", local.revision,
+            Status::Processing, None, None, None, None, 200).unwrap();
+
+        store.create(input("cancel-before-start", None, "cancel-queued")).unwrap();
+        store.request_cancel("muse", "acct-A", "cancel-before-start", 210).unwrap();
+
+        let canceled_during_work = store.create(input("cancel-processing", None, "cancel-active")).unwrap();
+        store.advance("muse", "acct-A", "cancel-processing", canceled_during_work.revision,
+            Status::Processing, None, None, None, None, 220).unwrap();
+        store.request_cancel("muse", "acct-A", "cancel-processing", 230).unwrap();
+
+        let upstream = store.create(input("upstream-processing", None, "upstream")).unwrap();
+        store.advance("muse", "acct-A", "upstream-processing", upstream.revision,
+            Status::Processing, Some("upstream-video-1"), None, None, None, 240).unwrap();
+        store.create(input("still-queued", None, "queued")).unwrap();
+
+        assert_eq!(store.recover_interrupted(500, 1000).unwrap(), (2, 1));
+        assert_eq!(store.get("muse", "acct-A", "local-processing").unwrap().unwrap().status, Status::Failed);
+        assert_eq!(store.get("muse", "acct-A", "cancel-before-start").unwrap().unwrap().status, Status::Canceled);
+        assert_eq!(store.get("muse", "acct-A", "cancel-processing").unwrap().unwrap().status, Status::Failed);
+        let upstream_after = store.get("muse", "acct-A", "upstream-processing").unwrap().unwrap();
+        assert_eq!(upstream_after.status, Status::Processing);
+        assert_eq!(upstream_after.upstream_task_id.as_deref(), Some("upstream-video-1"));
+        assert_eq!(store.get("muse", "acct-A", "still-queued").unwrap().unwrap().status, Status::Queued);
+    }
+
+    #[test]
     fn cancellation_is_persisted_before_provider_confirmation() {
         let store = store();
         store.create(input("task-1", None, "digest-1")).unwrap();
