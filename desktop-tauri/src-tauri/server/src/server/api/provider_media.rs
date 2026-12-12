@@ -93,6 +93,11 @@ async fn serve_asset(state: ServerState, id: String, params: Params, request_hea
     };
     let total = asset.byte_length.unwrap_or(0);
     let range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    if head_only && range.is_none() {
+        let mut headers = media_headers(&asset.mime_type, total);
+        if let Ok(value) = HeaderValue::from_str(&total.to_string()) { headers.insert(header::CONTENT_LENGTH, value); }
+        return (StatusCode::OK, headers).into_response();
+    }
     let (start, end, partial) = match range {
         Some(value) => match parse_range(value, total) {
             Ok((start, end)) => (start, end, true),
