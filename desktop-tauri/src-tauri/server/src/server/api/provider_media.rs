@@ -121,6 +121,7 @@ pub async fn create_task(
     Query(params): Query<Params>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
+    use sha2::Digest;
     let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
     if provider != "muse" {
         return management_error(StatusCode::BAD_REQUEST, "当前管理队列仅接入 Muse 视频任务");
