@@ -373,7 +373,7 @@ mod tests {
     fn lists_prunes_expired_and_preserves_fresh_orphans() {
         let (db, _guard) = TempDb::open("media-assets-cleanup");
         let now = now_ms();
-        let expires_at = now.saturating_add(1_000);
+        let expires_at = now.saturating_add(60 * 60 * 1_000);
         let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
             task_id:"task-expiry".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"image".into(),request_json:"{}".into(),request_digest:"expiry".into(),
