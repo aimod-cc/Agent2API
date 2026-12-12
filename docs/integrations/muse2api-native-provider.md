@@ -34,6 +34,8 @@ Muse2API 的 `app.py` 提供 Chat / Responses / Anthropic、Images、Videos、�
 
 ## 3. Chromium Runtime 设计与宿主前置条件
 
+Native Helper 宿主能力的独立 RFC 已提交：[`docs/architecture/native-helper-capability-v1.md`](../architecture/native-helper-capability-v1.md)。该 RFC 定义了授权绑定、调用边界、账号隔离、进程生命周期、媒体资源句柄和验收测试。
+
 **当前阻塞：尚未确认存在已向第三方开放的 Native Helper API。** 在宿主正式提供可授权、可撤销、按包 digest 绑定的 helper 能力之前，不应在 Agent2Providers 里写一个 WASM 无法调用的孤立原生进程，也不能把 Muse 伪装成普通 HTTP Provider。
 
 建议先由 Agent2API 宿主增加通用受控能力（暂定 `native.helpers.v1`），而不是给 WASM 开放通用进程执行：
