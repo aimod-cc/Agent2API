@@ -99,6 +99,31 @@ pub fn summary(detail: &Detail) -> String {
             }
         }
     }
+    // A bare count is not actionable from the log alone: the per-item reason is
+    // already recorded in Detail.results, so name up to three failing providers
+    // instead of leaving the operator to open the dashboard for a 5-provider
+    // failure that repeats every cycle.
+    if run.failed > 0 {
+        let mut parts: Vec<String> = Vec::new();
+        for item in detail.results.iter().filter(|item| item.status == "failed") {
+            if parts.len() == 3 {
+                break;
+            }
+            let who = if item.provider_label.is_empty() {
+                item.provider.as_str()
+            } else {
+                item.provider_label.as_str()
+            };
+            let why = item.message.as_deref().unwrap_or("未知原因");
+            parts.push(format!("{who}: {why}"));
+        }
+        if !parts.is_empty() {
+            text.push_str(&format!("；失败详情：{}", parts.join("；")));
+            if run.failed > parts.len() {
+                text.push_str(&format!(" 等 {} 项", run.failed));
+            }
+        }
+    }
     text
 }
 
