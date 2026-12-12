@@ -241,8 +241,20 @@ impl Context {
         }
         let _lease = lease;
         drop(_mutation);
+        // Muse 浏览器上下文必须绑定宿主本次调用实际选中的账号；不信任 WASM 自报 account_key。
+        let mut helper_payload = params["payload"].clone();
+        if helper == "muse.browser.v1" && matches!(operation,
+            "context.ensure" | "context.dispose" | "context.set_cookies") {
+            if self.account.is_empty() {
+                return Err(proto::WireError::with_code("当前调用缺少宿主账号绑定，已拒绝创建浏览器上下文", "account_binding_missing"));
+            }
+            let fields = helper_payload.as_object_mut()
+                .ok_or_else(|| proto::WireError::with_code("Muse Runtime 账号参数无效", "bad_params"))?;
+            fields.remove("account_key");
+            fields.insert("host_account_id".into(), json!(self.account));
+        }
         let result = host.call_coded("native.call", json!({ "provider": provider, "caller": self.shared.options.provider,
-            "helper": helper, "operation": operation, "payload": params["payload"], "flow": self.flow }), Duration::from_secs(60)).await?;
+            "helper": helper, "operation": operation, "payload": helper_payload, "flow": self.flow }), Duration::from_secs(60)).await?;
         if result.to_string().len() > 256 * 1024 { return Err(super::error("原生辅助结果过大")); }
         Ok(result)
     }
