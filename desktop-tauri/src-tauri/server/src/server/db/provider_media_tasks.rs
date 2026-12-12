@@ -270,6 +270,51 @@ impl Store {
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
+    /// Resolve tasks whose in-process worker was lost during a host restart.
+    /// Queued tasks remain queued. A task with an upstream ID is left recoverable
+    /// for a provider-specific poller; local browser work is never resubmitted.
+    pub fn recover_interrupted(&self, now: i64, limit: usize) -> Result<(usize, usize), String> {
+        if limit == 0 || limit > 1000 {
+            return Err("媒体任务恢复批量大小无效".into());
+        }
+        self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let mut statement = tx.prepare(
+                "SELECT task_id,status,poll_attempts FROM provider_media_tasks
+                 WHERE status IN ('processing','cancel_pending') AND upstream_task_id IS NULL
+                 ORDER BY updated_at ASC LIMIT ?1",
+            ).map_err(|e| e.to_string())?;
+            let rows = statement.query_map([limit as i64], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, u32>(2)?))
+            }).map_err(|e| e.to_string())?;
+            let interrupted = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+            drop(statement);
+            let mut failed = 0usize;
+            let mut canceled = 0usize;
+            for (task_id, status, attempts) in interrupted {
+                if status == "cancel_pending" && attempts == 0 {
+                    tx.execute(
+                        "UPDATE provider_media_tasks SET status='canceled',revision=revision+1,updated_at=?1
+                         WHERE task_id=?2 AND status='cancel_pending' AND poll_attempts=0 AND upstream_task_id IS NULL",
+                        params![now, task_id],
+                    ).map_err(|e| e.to_string())?;
+                    canceled += 1;
+                } else {
+                    tx.execute(
+                        "UPDATE provider_media_tasks SET status='failed',error_code='worker_interrupted',
+                         error_message='宿主重启后无法确认本地浏览器任务状态；为避免重复提交，已终止任务',
+                         revision=revision+1,updated_at=?1
+                         WHERE task_id=?2 AND status IN ('processing','cancel_pending') AND upstream_task_id IS NULL",
+                        params![now, task_id],
+                    ).map_err(|e| e.to_string())?;
+                    failed += 1;
+                }
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok((failed, canceled))
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
     /// Persist cancellation intent before invoking the provider. The provider
     /// must confirm stopping before the task can become canceled.
     pub fn request_cancel(&self, provider: &str, account: &str, task_id: &str, now: i64) -> Result<Task, String> {
