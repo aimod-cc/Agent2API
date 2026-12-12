@@ -199,7 +199,7 @@ fn bind_muse_helper_account(
 ) -> Result<Value, proto::WireError> {
     let mut bound = payload.clone();
     if helper == "muse.browser.v1"
-        && matches!(operation, "context.ensure" | "context.dispose" | "context.set_cookies")
+        && matches!(operation, "context.ensure" | "context.dispose" | "context.set_cookies" | "session.verify")
     {
         if host_account.is_empty() {
             return Err(proto::WireError::with_code(
@@ -350,6 +350,21 @@ mod muse_account_binding_tests {
             false,
             false,
         ).is_err());
+    }
+
+    #[test]
+    fn muse_session_verification_uses_only_host_selected_account() {
+        let input = json!({"account_key":"attacker-account"});
+        let bound = bind_muse_helper_account(
+            "muse.browser.v1",
+            "session.verify",
+            &input,
+            "verified-host-account",
+            &Value::Null,
+            false,
+            false,
+        ).expect("session verification should bind the host account");
+        assert_eq!(bound, json!({"host_account_id":"verified-host-account"}));
     }
 
     #[test]
