@@ -189,8 +189,9 @@ impl Store {
             "SELECT r.resource_id,r.task_id,t.provider_id,t.account_id,r.media_kind,r.mime_type,
                     r.state,r.byte_length,r.sha256,r.created_at,r.expires_at
              FROM provider_media_resources r JOIN provider_media_tasks t ON t.task_id=r.task_id
-             WHERE r.resource_id=?1 AND t.provider_id=?2 AND t.account_id=?3",
-            params![resource_id, provider, account], row_to_asset,
+             WHERE r.resource_id=?1 AND t.provider_id=?2 AND t.account_id=?3
+               AND (r.expires_at IS NULL OR r.expires_at > ?4)",
+            params![resource_id, provider, account, now_ms()], row_to_asset,
         ).optional().map_err(|e| e.to_string()))
             .ok_or("媒体资源数据库暂不可用")?
     }
@@ -230,9 +231,10 @@ impl Store {
                         r.state,r.byte_length,r.sha256,r.created_at,r.expires_at
                  FROM provider_media_resources r JOIN provider_media_tasks t ON t.task_id=r.task_id
                  WHERE t.provider_id=?1 AND t.account_id=?2 AND (?3 IS NULL OR r.created_at < ?3)
+                   AND (r.expires_at IS NULL OR r.expires_at > ?5)
                  ORDER BY r.created_at DESC,r.resource_id DESC LIMIT ?4"
             ).map_err(|e| e.to_string())?;
-            let rows = statement.query_map(params![provider, account, before, limit as i64], row_to_asset)
+            let rows = statement.query_map(params![provider, account, before, limit as i64, now_ms()], row_to_asset)
                 .map_err(|e| e.to_string())?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
         }).ok_or_else(|| "媒体资源数据库暂不可用".to_string())?
