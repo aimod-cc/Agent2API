@@ -1558,7 +1558,8 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .copied()
     {
-        let ip = crate::server::request_stats::normalize_client_ip(addr);
+        let ip = crate::server::trusted_proxies::resolve_client_ip(addr, request.headers())
+            .to_string();
         request
             .extensions_mut()
             .insert(crate::server::request_stats::RequestClientIp(ip));
@@ -2454,6 +2455,65 @@ mod body_limit_tests {
                     let body = json_body(resp).await;
                     assert_eq!(body["error"]["code"], 404);
                     assert_eq!(body["error"]["status"], "NOT_FOUND");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn require_api_key_extracts_client_ip_only_for_trusted_proxies() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::require_api_key_extracts_client_ip_only_for_trusted_proxies"
+            ),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    use axum::extract::ConnectInfo;
+                    use std::net::SocketAddr;
+
+                    std::env::set_var(
+                        crate::server::trusted_proxies::ENV_TRUSTED_PROXIES,
+                        "127.0.0.1/32,10.0.0.0/8",
+                    );
+                    crate::server::config::init(None);
+                    let app = Router::new()
+                        .route(
+                            "/api/probe-ip",
+                            get(|ip: Option<axum::extract::Extension<crate::server::request_stats::RequestClientIp>>| async move {
+                                ip.map(|axum::extract::Extension(val)| val.0).unwrap_or_default()
+                            }),
+                        )
+                        .layer(middleware::from_fn(require_api_key));
+
+                    // 可信反代（127.0.0.1）+ X-Forwarded-For -> 剥离可信链取真实客户端 IP
+                    let mut req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/api/probe-ip")
+                        .header("x-forwarded-for", "1.2.3.4, 203.0.113.5, 10.0.0.2")
+                        .body(Body::empty())
+                        .unwrap();
+                    req.extensions_mut()
+                        .insert(ConnectInfo("127.0.0.1:54321".parse::<SocketAddr>().unwrap()));
+                    let resp = app.clone().oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::OK);
+                    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+                    assert_eq!(std::str::from_utf8(&body).unwrap(), "203.0.113.5");
+
+                    // 不可信对端（203.0.113.99）带 X-Forwarded-For -> 忽略请求头，保留直连 IP
+                    let mut untrusted = Request::builder()
+                        .method(Method::GET)
+                        .uri("/api/probe-ip")
+                        .header("x-forwarded-for", "8.8.8.8")
+                        .body(Body::empty())
+                        .unwrap();
+                    untrusted
+                        .extensions_mut()
+                        .insert(ConnectInfo("203.0.113.99:54321".parse::<SocketAddr>().unwrap()));
+                    let resp = app.oneshot(untrusted).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::OK);
+                    let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+                    assert_eq!(std::str::from_utf8(&body).unwrap(), "203.0.113.99");
                 });
             },
         );

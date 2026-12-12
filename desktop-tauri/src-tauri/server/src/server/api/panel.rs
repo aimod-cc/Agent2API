@@ -312,9 +312,10 @@ pub async fn panel_setup(
     };
     match access::setup_admin(&username, &hash) {
         Ok(true) => {
+            let client_ip = crate::server::trusted_proxies::resolve_client_ip(addr, &headers);
             logging::log(
                 "[Security]",
-                &format!("✅ 管理员「{username}」注册完成（{}）", addr.ip()),
+                &format!("✅ 管理员「{username}」注册完成（{client_ip}）"),
             );
             issue_response(access::IssuedSession::new_session(), tokens_in_body(&headers, &query))
         }
@@ -339,9 +340,10 @@ pub async fn panel_login(
     }
     let payload = parse_body(&body).unwrap_or(serde_json::Value::Null);
     let username = body_str(&payload, "username");
-    let ip_text = addr.ip().to_string();
-    if access::login_locked(addr.ip()) {
-        logging::log("[Security]", &format!("❌ 面板登录已锁定（{}）", addr.ip()));
+    let client_ip = crate::server::trusted_proxies::resolve_client_ip(addr, &headers);
+    let ip_text = client_ip.to_string();
+    if access::login_locked(client_ip) {
+        logging::log("[Security]", &format!("❌ 面板登录已锁定（{client_ip}）"));
         crate::server::core::notifications::notify_login_failure(
             "账号密码",
             &username,
@@ -359,9 +361,9 @@ pub async fn panel_login(
         .unwrap_or("");
 
     if !access::verify_login(&username, password) {
-        access::record_login_failure(addr.ip());
-        logging::log("[Security]", &format!("❌ 面板登录失败（{}）", addr.ip()));
-        let reason = if access::login_locked(addr.ip()) {
+        access::record_login_failure(client_ip);
+        logging::log("[Security]", &format!("❌ 面板登录失败（{client_ip}）"));
+        let reason = if access::login_locked(client_ip) {
             "账号或密码不正确（连续失败已触发 5 分钟临时锁定）"
         } else {
             "账号或密码不正确"
@@ -374,7 +376,7 @@ pub async fn panel_login(
         );
         return management_error(401, "账号或密码不正确");
     }
-    access::clear_login_failures(addr.ip());
+    access::clear_login_failures(client_ip);
     crate::server::core::notifications::notify_login_success("账号密码", &username, &ip_text);
     // 判定依据跟着日志走：中转环境下「令牌到底走没走响应体」是排查
     // 「登录成功却被弹回登录页」的第一个分叉点 —— 标记头有没有穿过来、
@@ -387,8 +389,7 @@ pub async fn panel_login(
     logging::log(
         "[Security]",
         &format!(
-            "✅ 面板登录成功（{}）令牌进响应体={} 标记={} 探针={} 本次会话指纹={}",
-            addr.ip(),
+            "✅ 面板登录成功（{client_ip}）令牌进响应体={} 标记={} 探针={} 本次会话指纹={}",
             body_mode,
             marker_source(&headers, &query),
             probe_shape(&headers),

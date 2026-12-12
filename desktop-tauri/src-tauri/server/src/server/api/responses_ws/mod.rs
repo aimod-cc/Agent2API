@@ -35,7 +35,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::State;
+use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::stream::{SplitSink, SplitStream};
@@ -69,6 +69,7 @@ pub(super) type WsRx = SplitStream<WebSocket>;
 pub(crate) async fn responses_ws(
     State(state): State<ServerState>,
     headers: HeaderMap,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     // 普通 GET（没有 Upgrade 头）不是本入口的用法：明确回 426，而不是走 404。
@@ -97,14 +98,20 @@ pub(crate) async fn responses_ws(
         .on_upgrade(move |socket| async move {
             crate::server::core::upstream::usage::scope_downstream_request_id_from_headers(
                 &ws_headers,
-                serve(socket, state, headers, conn_ticket),
+                serve(socket, state, headers, client_ip, conn_ticket),
             )
             .await
         })
 }
 
 /// 连接主循环：收业务消息（兼顾心跳与空闲超时）→ 执行回合 → 直到关闭、超时或写失败。
-async fn serve(socket: WebSocket, state: ServerState, headers: HeaderMap, _conn_ticket: Ticket) {
+async fn serve(
+    socket: WebSocket,
+    state: ServerState,
+    headers: HeaderMap,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
+    _conn_ticket: Ticket,
+) {
     let (mut sink, mut rx) = socket.split();
     let mut history = StreamHistory::new();
     let mut pending: VecDeque<String> = VecDeque::new();
@@ -138,6 +145,7 @@ async fn serve(socket: WebSocket, state: ServerState, headers: HeaderMap, _conn_
             &mut pending,
             &state,
             &headers,
+            client_ip.clone(),
             &mut history,
             &text,
         )

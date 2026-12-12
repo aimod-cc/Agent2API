@@ -150,6 +150,7 @@ http://<서버IP>:3065/
 | `AGENT2API_PROXY_API_KEY` | 게이트웨이 키를 하나 미리 설정해 "패널에서 첫 키 만들기"를 건너뜀 |
 | `AGENT2API_PROXY_HOME` | 데이터 디렉터리 |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 수신 주소(기본 `0.0.0.0`) / 포트(기본 `3065`) |
+| `AGENT2API_TRUSTED_PROXIES` | 신뢰할 리버스 프록시 IP/CIDR 허용 목록(쉼표 구분, 예: `127.0.0.1/32,10.0.0.0/8`). 비워 두면 전달 헤더를 신뢰하지 않으며, 직접 연결 주소가 일치할 때만 `X-Forwarded-For`를 오른쪽부터 해석해 실제 클라이언트 IP를 기록 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 추론 요청 본문의 최대 크기(바이트 단위 양의 정수, 기본값은 무제한). 초과하면 HTTP 413을 반환합니다. |
 | `AGENT2API_PANEL_PORT` | 패널을 별도 포트로 분리: 관리 플레인이 그 포트에서 수신하고 주 포트는 `/v1/*` 만 제공 |
 | `AGENT2API_ALLOW_NO_KEY` | `1`이면 fail-closed 해제(순수 내부망 한정) |
@@ -196,6 +197,7 @@ services:
 | `AGENT2API_ADMIN_USER` + `AGENT2API_ADMIN_PASSWORD` | 관리자 계정과 비밀번호 사전 설정(비밀번호는 평문으로 입력, 시작 시 자동 해시). 미설정 시 패널에서 등록 |
 | `AGENT2API_PANEL_PORT` | 패널을 별도 포트로 분리: 설정하면 패널(UI + `/api/*`)이 해당 포트만 수신하고, 공개 측에는 메인 포트만 매핑해 관리 표면을 내부에 둘 수 있습니다(패널 포트는 루프백에 바인딩. `127.0.0.1:3066:3066`처럼 기재) |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 수신 주소(기본 `0.0.0.0`) / 포트(기본 `3065`) |
+| `AGENT2API_TRUSTED_PROXIES` | 신뢰할 리버스 프록시 IP/CIDR 허용 목록(쉼표 구분, 예: `127.0.0.1/32,10.0.0.0/8`). 비워 두면 전달 헤더를 신뢰하지 않으며, 직접 연결 주소가 일치할 때만 `X-Forwarded-For`를 오른쪽부터 해석해 실제 클라이언트 IP를 기록 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 추론 요청 본문의 최대 크기(바이트 단위 양의 정수, 기본값은 무제한). 초과하면 HTTP 413을 반환합니다. |
 | `AGENT2API_ALLOW_NO_KEY` | `1`이면 fail-closed 해제(키 미설정이어도 `/v1` 허용, 순수 내부망 한정) |
 | `AGENT2API_CAPTCHA_ENABLED` | 로그인 페이지 사람 확인 위젯: 기본 `1`(켜짐), `0`은 끔 |
@@ -279,6 +281,7 @@ Nginx 뒤에서 패널이나 게이트웨이를 공개할 때는 `proxy_read_tim
 
 - **패널 실시간 푸시(`/api/panel/events`)에서 버퍼링과 gzip 압축 끄기**: 서버는 15초마다 하트비트를 보내고 `X-Accel-Buffering: no` 및 `Cache-Control: no-cache, no-store, no-transform` 헤더를 반환하지만, Nginx에 `gzip on`이 켜져 있거나 앞단 CDN/프록시가 응답을 버퍼링·압축하면 작은 SSE 청크가 버퍼에 쌓여 프런트엔드가 타임아웃으로 재연결을 반복할 수 있습니다.
 - **`/health`를 그대로 전달하기**: 웹 패널은 `/health`의 JSON 상태를 주기적으로 확인합니다. 프록시가 `/health`를 차단·변조하거나 전달하지 않으면 상단에 서버 연결 끊김 배너가 반복해서 표시됩니다. 포트 분리 배포(`AGENT2API_PANEL_PORT` 설정)에서도 패널 포트가 `/health`를 제공합니다(`3.6.3` 이하 버전은 패널 포트에 `/health`가 마운트되지 않았으므로 구버전에서는 패널 리버스 프록시에서 `location = /health`만 게이트웨이 포트로 전달해야 합니다).
+- **실제 클라이언트 IP 전달(필요 시 설정)**: 헤더 스푸핑을 막기 위해 기본값은 직접 TCP 연결 주소만 사용합니다. Nginx 등 리버스 프록시 뒤에서는 게이트웨이 프로세스에 `AGENT2API_TRUSTED_PROXIES`를 지정하세요(예: 동일 호스트는 `127.0.0.1/32`, 컨테이너 브리지는 실제 프록시 CIDR. 다중 프록시는 허용 목록 기준으로 오른쪽부터 벗겨 내며 `X-Real-IP`만 단독 사용하지 않습니다). 직접 통제하는 프록시 주소만 허용 목록에 넣으세요.
 
 참고 설정:
 

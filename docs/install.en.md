@@ -150,6 +150,7 @@ Both the administrator and the gateway key can be preset with environment variab
 | `AGENT2API_PROXY_API_KEY` | Preset one gateway key, skipping "create the first one in the panel" |
 | `AGENT2API_PROXY_HOME` | Data directory |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | Listen address (default `0.0.0.0`) / port (default `3065`) |
+| `AGENT2API_TRUSTED_PROXIES` | Comma-separated trusted reverse-proxy IP/CIDR allowlist (e.g. `127.0.0.1/32,10.0.0.0/8`). Empty by default (forwarding headers are ignored); when the direct peer matches, the client IP is resolved right-to-left from `X-Forwarded-For` |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Maximum inference request body size in bytes (positive integer, unlimited by default). Larger requests return HTTP 413. |
 | `AGENT2API_PANEL_PORT` | Split the panel onto its own port: the management plane listens there and the main port only serves `/v1/*` |
 | `AGENT2API_ALLOW_NO_KEY` | Set to `1` to turn fail-closed off (private networks only) |
@@ -196,6 +197,7 @@ Environment variables (all optional):
 | `AGENT2API_ADMIN_USER` + `AGENT2API_ADMIN_PASSWORD` | Preset the admin account & password (password in plain text, hashed automatically at startup). Leave unset to register in the panel |
 | `AGENT2API_PANEL_PORT` | Serve the panel (UI + `/api/*`) on its own port; map only the main port publicly to keep the management plane internal (bind the panel port as `127.0.0.1:3066:3066`) |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | Listen address (default `0.0.0.0`) / port (default `3065`) |
+| `AGENT2API_TRUSTED_PROXIES` | Comma-separated trusted reverse-proxy IP/CIDR allowlist (e.g. `127.0.0.1/32,10.0.0.0/8`). Empty by default (forwarding headers are ignored); when the direct peer matches, the client IP is resolved right-to-left from `X-Forwarded-For` |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Maximum inference request body size in bytes (positive integer, unlimited by default). Larger requests return HTTP 413. |
 | `AGENT2API_ALLOW_NO_KEY` | Set to `1` to serve `/v1` without any key — private networks only |
 | `AGENT2API_CAPTCHA_ENABLED` | Login-page human verification widget: `1` enabled (default), `0` disabled |
@@ -279,6 +281,7 @@ When exposing the panel or gateway behind Nginx, increasing `proxy_read_timeout`
 
 - **Disable buffering and gzip for `/api/panel/events`**: the server sends a heartbeat every 15 seconds and sets `X-Accel-Buffering: no` plus `Cache-Control: no-cache, no-store, no-transform`, but if Nginx has `gzip on` (or an upstream CDN/proxy buffers or compresses responses), small SSE chunks can still be held in the buffer until the frontend times out and reconnects.
 - **Forward `/health` as-is**: the web panel periodically checks `/health` for its JSON status payload. If a proxy blocks, rewrites, or omits `/health`, the top banner will repeatedly report that the server is disconnected. In split-port deployments (`AGENT2API_PANEL_PORT`), the panel port also serves `/health` (versions `3.6.3` and earlier did not mount `/health` on the panel port, so older deployments must proxy `location = /health` to the gateway port).
+- **Preserve real client IPs (opt-in)**: by default, the gateway uses only the direct TCP peer address and ignores `X-Forwarded-For` / `X-Real-IP` to prevent header spoofing. Behind Nginx or another reverse proxy, set `AGENT2API_TRUSTED_PROXIES` on the gateway process (for example `127.0.0.1/32` on the same host, or your container/proxy CIDR; multi-hop chains are stripped right-to-left across trusted entries, and `X-Real-IP` is intentionally not used alone). Add only proxy addresses you control.
 
 Reference configuration:
 

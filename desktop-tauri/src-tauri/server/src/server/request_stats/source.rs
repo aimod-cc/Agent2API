@@ -1,23 +1,18 @@
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
 pub(super) const SOURCE_STATS_VERSION: i64 = 3;
 
-/// 推理入口由中间件提取的直连客户端 IP（经 IPv4-mapped IPv6 归一化）。
-/// 绝不默认信任 `X-Forwarded-For` / `X-Real-IP` 等可伪造请求头。
+/// 推理入口由中间件提取的客户端 IP（经 IPv4-mapped IPv6 归一化）。
+/// 默认只取直连对端地址，绝不默认信任 `X-Forwarded-For` / `X-Real-IP` 等可伪造请求头；
+/// 仅当配置了 `AGENT2API_TRUSTED_PROXIES` 且直连对端命中白名单时，才沿 `X-Forwarded-For` 解析。
 #[derive(Clone, Debug, Default)]
 pub struct RequestClientIp(pub String);
 
 /// 归一化直连对端地址：将 IPv4-mapped IPv6（如 `::ffff:127.0.0.1`）转为标准 IPv4 字符串。
 pub fn normalize_client_ip(addr: SocketAddr) -> String {
-    match addr.ip() {
-        IpAddr::V4(v4) => v4.to_string(),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4.to_string(),
-            None => v6.to_string(),
-        },
-    }
+    crate::server::trusted_proxies::normalize_ip(addr.ip()).to_string()
 }
 
 /// 只保存已通过鉴权的身份，不包含密钥值；空来源表示历史未记录。

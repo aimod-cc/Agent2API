@@ -24,6 +24,8 @@
 //!   AGENT2API_PROXY_HOME        配置/数据目录（旧名 WORKBUDDY_PROXY_HOME 兼容读）
 //!   AGENT2API_HOST              监听地址，默认 0.0.0.0
 //!   AGENT2API_PROXY_PORT        监听端口（旧名 WORKBUDDY_PROXY_PORT），默认 3065
+//!   AGENT2API_TRUSTED_PROXIES   可信反向代理 IP/CIDR 列表（逗号分隔，如 `127.0.0.1/32,10.0.0.0/8`）；
+//!                               未设置时绝不信任 `X-Forwarded-For` 等转发头，一律使用直连对端地址
 //!   AGENT2API_PANEL_PORT        可选：面板分端口 —— 设置后管理面（界面 + /api/*）
 //!                               单独监听该端口，主端口只保留 /v1/* 网关；
 //!                               公网部署只映射主端口，即可把面板留在内网
