@@ -199,7 +199,7 @@ fn bind_muse_helper_account(
 ) -> Result<Value, proto::WireError> {
     let mut bound = payload.clone();
     if helper == "muse.browser.v1"
-        && matches!(operation, "runtime.status" | "context.ensure" | "context.dispose" | "context.set_cookies" | "session.verify" | "context.get_cookies" | "chat.send" | "media.generate_image" | "media.prepare_latest_image" | "media.read_chunk" | "media.clear" | "media.upload_begin" | "media.upload_chunk" | "media.upload_attach" | "media.clear_uploads")
+        && matches!(operation, "runtime.status" | "context.ensure" | "context.dispose" | "context.set_cookies" | "session.verify" | "context.get_cookies" | "chat.send" | "media.generate_image" | "media.generate_video" | "media.prepare_latest_image" | "media.read_chunk" | "media.clear" | "media.upload_begin" | "media.upload_chunk" | "media.upload_attach" | "media.clear_uploads")
     {
         if host_account.is_empty() {
             return Err(proto::WireError::with_code(
@@ -421,7 +421,7 @@ mod muse_account_binding_tests {
     #[test]
     fn muse_media_resource_operations_are_bound_to_host_account() {
         for operation in [
-            "media.generate_image", "media.prepare_latest_image", "media.read_chunk", "media.clear",
+            "media.generate_image", "media.generate_video", "media.prepare_latest_image", "media.read_chunk", "media.clear",
             "media.upload_begin", "media.upload_chunk", "media.upload_attach", "media.clear_uploads",
         ] {
             let input = if operation == "media.read_chunk" {
@@ -430,6 +430,8 @@ mod muse_account_binding_tests {
                 json!({"account_key":"attacker-account","media_id":"media-1"})
             } else if operation == "media.generate_image" {
                 json!({"account_key":"attacker-account","prompt":"draw a blue bird"})
+            } else if operation == "media.generate_video" {
+                json!({"account_key":"attacker-account","prompt":"a slow ocean wave","duration_seconds":6,"aspect_ratio":"16:9"})
             } else if operation == "media.upload_begin" {
                 json!({"account_key":"attacker-account","upload_id":"ref-0","mime":"image/png","size":64})
             } else if operation == "media.upload_chunk" {
