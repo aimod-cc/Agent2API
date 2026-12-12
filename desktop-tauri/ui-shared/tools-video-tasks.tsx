@@ -85,7 +85,10 @@ export function VideoTaskManager({ api, accounts }: {
     const timer = window.setInterval(() => {
       if (!document.hidden) void load()
     }, 10_000)
-    return () => window.clearInterval(timer)
+    return () => {
+      window.clearInterval(timer)
+      requestSequence.current += 1
+    }
   }, [load])
 
   const create = async (event: React.FormEvent) => {
