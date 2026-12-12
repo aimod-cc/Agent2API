@@ -159,10 +159,15 @@ pub async fn cancel_task(
     Query(params): Query<Params>,
 ) -> Response {
     let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
+    let store = match task_store(&state) { Ok(store) => store, Err(response) => return response };
+    match store.get(provider, account, &task_id) {
+        Ok(Some(_)) => {}
+        Ok(None) => return management_error(StatusCode::NOT_FOUND, "媒体任务不存在或无权访问"),
+        Err(message) => return management_error(StatusCode::INTERNAL_SERVER_ERROR, message),
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
-    match task_store(&state).and_then(|store| store.request_cancel(provider, account, &task_id, now)
-        .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
+    match store.request_cancel(provider, account, &task_id, now) {
         Ok(task) => {
             let status = if task.status == crate::server::db::provider_media_tasks::Status::CancelPending {
                 StatusCode::ACCEPTED
@@ -171,7 +176,7 @@ pub async fn cancel_task(
             };
             (status, Json(json!({"success":true,"data":task_view(task)}))).into_response()
         }
-        Err(response) => response,
+        Err(message) => management_error(StatusCode::CONFLICT, message),
     }
 }
 
