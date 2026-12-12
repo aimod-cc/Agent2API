@@ -1,6 +1,6 @@
 # Muse2API WASM Provider 整合方案
 
-状态：Phase 0 源码与接口盘点完成；WASM 账号导入骨架已提交到 Agent2Providers Fork；Chromium Runtime、聊天、图片和视频尚未实现或验收。
+状态：Phase 0 源码与接口盘点完成；WASM 账号导入骨架已提交到 Agent2Providers Fork，账号单元测试和 wasm32 编译检查已通过 CI；Chromium Runtime、聊天、图片和视频尚未实现或验收。
 
 目标分支：`feat/muse-native-provider`
 
@@ -69,7 +69,7 @@ Agent2Providers Fork 的 `wasm/muse/` 已新增：
 - `src/lib.rs`：Provider 入口，明确 chat、images、videos 全部关闭；
 - `src/account.rs`：手工 Cookie、JSON、Base64 文本导入；要求 `hatch_sess`；限制输入大小、Cookie 数量和值长度；公开视图不回显 Cookie。
 
-导入仅做格式检查，不访问 Muse，也不代表 Cookie 有效。尚未编译、尚未运行测试、尚未真实账号验收。`wasm.json` 的 `verified` 保持 false。
+导入仅做格式检查，不访问 Muse，也不代表 Cookie 有效。账号单元测试与 wasm32 编译检查已通过 GitHub Actions；尚未真实账号验收。`wasm.json` 的 `verified` 保持 false。
 
 ## 6. 分阶段实施
 
