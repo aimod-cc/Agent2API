@@ -401,6 +401,21 @@ mod tests {
     }
 
     #[test]
+    fn recoverable_task_lookup_is_scoped_to_the_selected_account() {
+        let store = store();
+        store.create(input("task-account-a", None, "digest-a")).unwrap();
+        let mut other = input("task-account-b", None, "digest-b");
+        other.account_id = "acct-B".into();
+        store.create(other).unwrap();
+
+        let selected = store.list_recoverable_for_account("muse", "acct-A", 10).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].task_id, "task-account-a");
+        assert_eq!(selected[0].account_id, "acct-A");
+        assert!(store.list_recoverable_for_account("muse", "acct-C", 10).unwrap().is_empty());
+    }
+
+    #[test]
     fn cancellation_is_persisted_before_provider_confirmation() {
         let store = store();
         store.create(input("task-1", None, "digest-1")).unwrap();
