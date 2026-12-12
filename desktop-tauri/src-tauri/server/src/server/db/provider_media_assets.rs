@@ -229,7 +229,7 @@ impl Store {
     /// resource ID so equal-millisecond creation times cannot be skipped.
     pub fn list(&self, provider: &str, account: &str, limit: usize,
         before: Option<i64>, before_id: Option<&str>) -> Result<Vec<Asset>, String> {
-        if limit == 0 || limit > 200 || before_id.is_some_and(|id| id.is_empty() || id.len() > 128) {
+        if limit == 0 || limit > 201 || before_id.is_some_and(|id| id.is_empty() || id.len() > 128) {
             return Err("媒体列表分页参数无效".into());
         }
         if before.is_none() && before_id.is_some() {
