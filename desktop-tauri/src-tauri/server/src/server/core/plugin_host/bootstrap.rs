@@ -370,6 +370,27 @@ impl GatewayCallbacks for StoreCallbacks {
         })
     }
 
+    fn media_asset_call(
+        &self,
+        provider: String,
+        account: String,
+        operation: String,
+        payload: serde_json::Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<serde_json::Value, proto::WireError>> + Send + '_>,
+    > {
+        Box::pin(async move {
+            self.check_provider(&provider)?;
+            let actual = self.check_account(&account, Some(&provider))?;
+            let store = self.store.clone();
+            crate::server::core::blocking::run(move || {
+                persistent_media_asset_call(&store, &provider, &actual, &operation, &payload)
+            }).await
+                .map_err(|error| proto::WireError::with_code(error.message, proto::WireError::INTERNAL))?
+                .map_err(|message| proto::WireError::with_code(message, proto::WireError::BAD_REQUEST))
+        })
+    }
+
     fn log(&self, level: String, message: String) {
         super::logs::receive(&self.store, &level, &message, serde_json::Value::Null);
     }
@@ -385,6 +406,138 @@ impl GatewayCallbacks for StoreCallbacks {
         }
         logging::log("Plugin", &format!("通知 {kind}: {payload}"));
     }
+}
+
+/// Dispatch host-owned media storage operations. The account and provider values
+/// have already been resolved from the host account store; payloads never select ownership.
+fn persistent_media_asset_call(
+    accounts: &AccountStore,
+    provider: &str,
+    account: &str,
+    operation: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+    use crate::server::db::provider_media_tasks::{Create, Status, Store as TaskStore};
+
+    let db = accounts.database().cloned().ok_or("媒体数据库不可用")?;
+    let tasks = TaskStore::new(db.clone());
+    let assets = crate::server::db::provider_media_assets::Store::new(db)?;
+
+    let field = |key: &str| payload.get(key).and_then(serde_json::Value::as_str).unwrap_or("");
+    let now = media_now_ms();
+    match operation {
+        "media.asset.begin" => {
+            let kind = field("kind");
+            let mime = field("mime");
+            let request = serde_json::json!({
+                "operation": "provider_media_asset",
+                "kind": kind,
+                "mime": mime
+            }).to_string();
+            let digest = sha2::Sha256::digest(request.as_bytes());
+            let digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+            let task_id = crate::server::core::protocol::random_id("media_task");
+            let task = tasks.create(Create {
+                task_id: task_id.clone(),
+                provider_id: provider.to_string(),
+                account_id: account.to_string(),
+                media_kind: kind.to_string(),
+                request_json: request,
+                request_digest: digest,
+                idempotency_key: None,
+                now,
+                expires_at: None,
+            })?;
+            match assets.begin(provider, account, &task.task_id, kind, mime, now, None) {
+                Ok(asset) => Ok(serde_json::json!({
+                    "task_id": task.task_id,
+                    "resource_id": asset.resource_id,
+                    "offset": 0,
+                    "mime": asset.mime_type
+                })),
+                Err(error) => {
+                    let _ = tasks.advance(provider, account, &task.task_id, task.revision,
+                        Status::Failed, None, None, Some("asset_begin_failed"), Some(&error), media_now_ms());
+                    Err(error)
+                }
+            }
+        }
+        "media.asset.append" => {
+            let resource_id = field("resource_id");
+            let offset = payload.get("offset").and_then(serde_json::Value::as_u64)
+                .ok_or("媒体分片偏移无效")?;
+            let encoded = field("data");
+            if encoded.is_empty() || encoded.len() > 64 * 1024 {
+                return Err("媒体分片编码大小无效".into());
+            }
+            let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)
+                .map_err(|_| "媒体分片 Base64 无效")?;
+            if bytes.is_empty() || bytes.len() > 48 * 1024 {
+                return Err("单次媒体分片不得超过 48 KiB".into());
+            }
+            let next = assets.append(provider, account, resource_id, offset, &bytes)?;
+            Ok(serde_json::json!({ "next_offset": next }))
+        }
+        "media.asset.seal" => {
+            let resource_id = field("resource_id");
+            let existing = assets.get(provider, account, resource_id)?
+                .ok_or("媒体资源不存在或无权访问")?;
+            let asset = if existing.state == "sealed" {
+                existing
+            } else {
+                assets.seal(provider, account, resource_id)?
+            };
+            let task = tasks.get(provider, account, &asset.task_id)?
+                .ok_or("媒体任务不存在或无权访问")?;
+            if task.status != Status::Completed {
+                tasks.advance(provider, account, &asset.task_id, task.revision,
+                    Status::Completed, None, Some(resource_id), None, None, media_now_ms())?;
+            }
+            Ok(serde_json::json!({
+                "task_id": asset.task_id,
+                "resource_id": asset.resource_id,
+                "mime": asset.mime_type,
+                "byte_length": asset.byte_length,
+                "sha256": asset.sha256,
+                "state": asset.state
+            }))
+        }
+        "media.asset.list" => {
+            let limit = payload.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(50) as usize;
+            if limit == 0 || limit > 50 { return Err("媒体历史列表上限为 50".into()); }
+            let items = assets.list(provider, account, limit, None, None)?
+                .into_iter().filter(|asset| asset.state == "sealed").collect::<Vec<_>>();
+            serde_json::to_value(items).map_err(|error| error.to_string())
+        }
+        "media.asset.read" => {
+            let resource_id = field("resource_id");
+            let offset = payload.get("offset").and_then(serde_json::Value::as_u64)
+                .ok_or("媒体读取偏移无效")?;
+            let length = payload.get("length").and_then(serde_json::Value::as_u64)
+                .unwrap_or(48 * 1024) as usize;
+            if length == 0 || length > 48 * 1024 { return Err("单次媒体读取不得超过 48 KiB".into()); }
+            let (asset, bytes) = assets.read_range(provider, account, resource_id, offset, length)?;
+            Ok(serde_json::json!({
+                "resource_id": asset.resource_id,
+                "offset": offset,
+                "data": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                "done": offset.saturating_add(bytes.len() as u64) >= asset.byte_length.unwrap_or(0),
+                "byte_length": asset.byte_length,
+                "mime": asset.mime_type
+            }))
+        }
+        "media.asset.delete" => {
+            let deleted = assets.delete(provider, account, field("resource_id"))?;
+            Ok(serde_json::json!({ "deleted": deleted }))
+        }
+        _ => Err("未知的宿主持久化媒体操作".into()),
+    }
+}
+
+fn media_now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64
 }
 
 /// 插件设置的键前缀（`plugin.<provider>.<key>`）。
