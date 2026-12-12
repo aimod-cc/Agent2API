@@ -149,6 +149,30 @@ pub async fn get_task(
     }
 }
 
+/// POST /api/media/tasks/{id}/cancel?provider=&account=
+///
+/// Persists cancellation intent. The task remains cancel_pending until the provider
+/// confirms that its browser-side operation has actually stopped.
+pub async fn cancel_task(
+    State(state): State<ServerState>,
+    Path(task_id): Path<String>,
+    Query(params): Query<Params>,
+) -> Response {
+    let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
+    match task_store(&state).and_then(|store| store.request_cancel(provider, account, &task_id, crate::server::core::plugin_host::media_now_ms())
+        .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
+        Ok(task) => {
+            let status = if task.status == crate::server::db::provider_media_tasks::Status::CancelPending {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            (status, Json(json!({"success":true,"data":task_view(task)}))).into_response()
+        }
+        Err(response) => response,
+    }
+}
+
 /// GET /api/media/assets?provider=&account=&limit=&before=&before_id=
 pub async fn list(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
     let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
