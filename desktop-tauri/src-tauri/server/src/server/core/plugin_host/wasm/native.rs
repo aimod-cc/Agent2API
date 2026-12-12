@@ -293,7 +293,11 @@ impl Context {
         drop(_mutation);
         // Muse 浏览器上下文必须绑定宿主本次调用实际选中的账号；不信任 WASM 自报 account_key。
         let (browser_proxy, direct_override, system_proxy_when_unset) =
-            muse_browser_proxy_selection(&self.proxy, self.proxy_direct_override, self.system_proxy_when_unset)?;
+            if helper == "muse.browser.v1" && operation == "context.ensure" {
+                muse_browser_proxy_selection(&self.proxy, self.proxy_direct_override, self.system_proxy_when_unset)?
+            } else {
+                (self.proxy.clone(), self.proxy_direct_override, self.system_proxy_when_unset)
+            };
         let helper_payload = bind_muse_helper_account(
             helper, operation, &params["payload"], &self.account, &browser_proxy,
             direct_override, system_proxy_when_unset,
