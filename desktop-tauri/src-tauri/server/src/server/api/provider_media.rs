@@ -15,7 +15,7 @@ use axum::{
 };
 use serde_json::json;
 
-use crate::server::{db::provider_media_assets::Store, ServerState};
+use crate::server::{db::{provider_media_assets::Store, provider_media_tasks::{Store as TaskStore, Task}}, ServerState};
 
 type Params = HashMap<String, String>;
 
@@ -62,6 +62,87 @@ fn parse_list_pagination(params: &Params) -> Result<(usize, Option<i64>, Option<
         }
     }
     Ok((limit, before, before_id))
+}
+
+fn task_store(state: &ServerState) -> Result<TaskStore, Response> {
+    let db = state.db().ok_or_else(|| {
+        management_error(StatusCode::SERVICE_UNAVAILABLE, "媒体任务数据库不可用")
+    })?;
+    Ok(TaskStore::new(db.clone()))
+}
+
+fn task_view(task: Task) -> serde_json::Value {
+    json!({
+        "id":task.task_id,
+        "provider":task.provider_id,
+        "account":task.account_id,
+        "media_kind":task.media_kind,
+        "status":task.status,
+        "upstream_task_id":task.upstream_task_id,
+        "resource_id":task.resource_id,
+        "error_code":task.error_code,
+        "error_message":task.error_message,
+        "cancel_requested":task.cancel_requested,
+        "poll_attempts":task.poll_attempts,
+        "revision":task.revision,
+        "created_at":task.created_at,
+        "updated_at":task.updated_at,
+        "expires_at":task.expires_at
+    })
+}
+
+fn parse_task_pagination(params: &Params) -> Result<(usize, Option<i64>, Option<String>), &'static str> {
+    let limit = match params.get("limit") {
+        Some(value) => value.parse::<usize>().map_err(|_| "媒体任务 limit 参数无效")?,
+        None => 50,
+    };
+    if !(1..=200).contains(&limit) { return Err("媒体任务 limit 必须在 1 到 200 之间"); }
+    let before = params.get("before").map(|value|
+        value.parse::<i64>().map_err(|_| "媒体任务时间游标无效")
+    ).transpose()?;
+    let before_id = params.get("before_id").cloned();
+    if let Some(id) = &before_id {
+        if id.is_empty() || id.len() > 128 { return Err("媒体任务资源游标无效"); }
+        if before.is_none() { return Err("媒体任务游标缺少时间戳"); }
+    }
+    Ok((limit, before, before_id))
+}
+
+/// GET /api/media/tasks?provider=&account=&limit=&before=&before_id=
+pub async fn list_tasks(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
+    let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
+    let (limit, before, before_id) = match parse_task_pagination(&params) {
+        Ok(value) => value,
+        Err(message) => return management_error(StatusCode::BAD_REQUEST, message),
+    };
+    match task_store(&state).and_then(|store| store.list(provider, account, limit + 1, before, before_id.as_deref())
+        .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
+        Ok(mut tasks) => {
+            let has_more = tasks.len() > limit;
+            if has_more { tasks.truncate(limit); }
+            let cursor = if has_more {
+                tasks.last().map(|task| json!({"before":task.created_at,"before_id":task.task_id}))
+            } else { None };
+            let data = tasks.into_iter().map(task_view).collect::<Vec<_>>();
+            Json(json!({"success":true,"data":data,"has_more":has_more,"next_cursor":cursor})).into_response()
+        }
+        Err(response) => response,
+    }
+}
+
+/// GET /api/media/tasks/{id}?provider=&account=
+pub async fn get_task(
+    State(state): State<ServerState>,
+    Path(task_id): Path<String>,
+    Query(params): Query<Params>,
+) -> Response {
+    let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
+    match task_store(&state).and_then(|store| store.get(provider, account, &task_id)
+        .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
+        Ok(Some(task)) => Json(json!({"success":true,"data":task_view(task)})).into_response(),
+        Ok(None) => management_error(StatusCode::NOT_FOUND, "媒体任务不存在或无权访问"),
+        Err(response) => response,
+    }
 }
 
 /// GET /api/media/assets?provider=&account=&limit=&before=&before_id=
@@ -226,7 +307,7 @@ pub async fn delete(Path(id): Path<String>, State(state): State<ServerState>, Qu
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_list_pagination, parse_range};
+    use super::{parse_list_pagination, parse_task_pagination, parse_range};
     use std::collections::HashMap;
 
     #[test]
@@ -258,6 +339,24 @@ mod tests {
         assert!(parse_list_pagination(&params).is_err());
         params.insert("before_id".into(), "x".repeat(129));
         assert!(parse_list_pagination(&params).is_err());
+    }
+
+    #[test]
+    fn parses_and_rejects_task_history_pagination() {
+        let mut params = HashMap::new();
+        assert_eq!(parse_task_pagination(&params).unwrap(), (50, None, None));
+        params.insert("limit".into(), "200".into());
+        params.insert("before".into(), "1700000000123".into());
+        params.insert("before_id".into(), "task-123".into());
+        assert_eq!(parse_task_pagination(&params).unwrap(), (200, Some(1700000000123), Some("task-123".into())));
+        params.insert("limit".into(), "201".into());
+        assert!(parse_task_pagination(&params).is_err());
+        params.insert("limit".into(), "10".into());
+        params.insert("before_id".into(), "x".repeat(129));
+        assert!(parse_task_pagination(&params).is_err());
+        params.insert("before_id".into(), "task-123".into());
+        params.remove("before");
+        assert!(parse_task_pagination(&params).is_err());
     }
 
     #[test]
