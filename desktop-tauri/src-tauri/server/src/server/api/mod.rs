@@ -148,6 +148,7 @@ pub mod notifications;
 pub mod onboarding;
 mod officeace_subscription;
 pub mod panel;
+pub mod provider_media;
 pub mod panel_events;
 pub mod panel_oauth;
 pub mod pipeline;

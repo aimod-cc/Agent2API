@@ -408,7 +408,7 @@ pub fn is_reserved(key: &str) -> bool {
 /// 近 24 小时趋势新增「输出速度（tok/s）」折线，重建 `idx_requests_summary` 覆盖
 /// `is_stream` / `decode_tokens` / `decode_ms` / `decode_status` / `duration_ms` /
 /// `first_response_ms`，保持纯索引扫描、避免在共享连接锁内逐行回表。
-pub const SCHEMA_VERSION: i64 = 48;
+pub const SCHEMA_VERSION: i64 = 49;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1167,6 +1167,8 @@ fn apply_version(
         46 => v46_upgrade_request_ids(conn),
         47 => v47_upgrade_task_plugins_captcha(conn),
         48 => conn.execute_batch(include_str!("schema_summary_speed_index.sql")),
+        // v49：Provider 媒体任务及其资源写入句柄，供异步视频任务持久化。
+        49 => conn.execute_batch(include_str!("schema_provider_media_tasks.sql")),
         _ => Ok(()),
     }
 }

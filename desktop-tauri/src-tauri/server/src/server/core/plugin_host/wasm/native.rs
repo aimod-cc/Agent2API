@@ -170,8 +170,80 @@ pub(super) fn authorized_builtin(provider: &str, helper: &str) -> Result<(), pro
     Ok(())
 }
 
+fn muse_browser_proxy_selection(
+    proxy: &Value,
+    direct_override: bool,
+    system_proxy_when_unset: bool,
+    system_intercepts_muse: bool,
+) -> Result<(Value, bool, bool), proto::WireError> {
+    if system_proxy_when_unset && !direct_override {
+        // Match the actual Muse origin against the OS/PAC proxy rules. If it is not
+        // intercepted, direct egress is the host-selected route; if it is intercepted,
+        // do not pretend the browser can reproduce that route without a trusted handle.
+        if system_intercepts_muse {
+            return Ok((Value::Null, false, true));
+        }
+        return Ok((Value::Null, true, false));
+    }
+    Ok((proxy.clone(), direct_override, false))
+}
+
+fn bind_muse_helper_account(
+    helper: &str,
+    operation: &str,
+    payload: &Value,
+    host_account: &str,
+    host_proxy: &Value,
+    proxy_direct_override: bool,
+    system_proxy_when_unset: bool,
+) -> Result<Value, proto::WireError> {
+    let mut bound = payload.clone();
+    if helper == "muse.browser.v1"
+        && matches!(operation, "runtime.status" | "context.ensure" | "context.dispose" | "context.set_cookies" | "session.verify" | "context.get_cookies" | "chat.send" | "media.generate_image" | "media.generate_video" | "media.prepare_latest_image" | "media.read_chunk" | "media.clear" | "media.upload_begin" | "media.upload_chunk" | "media.upload_attach" | "media.clear_uploads")
+    {
+        if host_account.is_empty() {
+            return Err(proto::WireError::with_code(
+                "当前调用缺少宿主账号绑定，已拒绝创建浏览器上下文",
+                "account_binding_missing",
+            ));
+        }
+        let fields = bound.as_object_mut().ok_or_else(|| {
+            proto::WireError::with_code("Muse Runtime 账号参数无效", "bad_params")
+        })?;
+        fields.remove("account_key");
+        fields.insert("host_account_id".into(), json!(host_account));
+        if operation == "context.ensure" {
+            fields.insert("host_proxy".into(), host_proxy.clone());
+            fields.insert("host_proxy_direct_override".into(), json!(proxy_direct_override));
+            fields.insert("host_system_proxy_when_unset".into(), json!(system_proxy_when_unset));
+        }
+    }
+    Ok(bound)
+}
+
 impl Context {
     pub(super) async fn native(&mut self, params: &Value) -> Result<Value, proto::WireError> {
+        // Persistent media bytes are stored by the host, never by the browser helper.
+        // Ownership is taken exclusively from this invocation's trusted context.
+        if params["helper"] == "agent2api.media-assets.v1" {
+            self.permission("provider.media-assets.v1")?;
+            let operation = params["operation"].as_str().unwrap_or("");
+            if !matches!(operation,
+                "media.asset.begin" | "media.asset.append" | "media.asset.seal" |
+                "media.asset.list" | "media.asset.read" | "media.asset.delete" |
+                "media.asset.clear_all")
+                || params.to_string().len() > 128 * 1024
+            {
+                return Err(proto::WireError::with_code("宿主持久化媒体操作或参数无效", "bad_params"));
+            }
+            let callbacks = self.shared.callbacks.clone();
+            return callbacks.media_asset_call(
+                self.shared.options.provider.clone(),
+                self.account.clone(),
+                operation.to_string(),
+                params.get("payload").cloned().unwrap_or(Value::Null),
+            ).await;
+        }
         self.permission("native.helpers.v1")?;
         if self.shared.options.provider == "raccoon"
             && params["helper"] == super::desktop_credentials::HELPER_RACCOON_REFRESH {
@@ -241,9 +313,201 @@ impl Context {
         }
         let _lease = lease;
         drop(_mutation);
+        // Muse 浏览器上下文必须绑定宿主本次调用实际选中的账号；不信任 WASM 自报 account_key。
+        let (browser_proxy, direct_override, system_proxy_when_unset) =
+            if helper == "muse.browser.v1" && operation == "context.ensure" {
+                muse_browser_proxy_selection(
+                    &self.proxy,
+                    self.proxy_direct_override,
+                    self.system_proxy_when_unset,
+                    self.system_proxy_when_unset
+                        && !self.proxy_direct_override
+                        && crate::server::core::proxies::system::intercepts("https://muse.ai/"),
+                )?
+            } else {
+                (self.proxy.clone(), self.proxy_direct_override, self.system_proxy_when_unset)
+            };
+        let helper_payload = bind_muse_helper_account(
+            helper, operation, &params["payload"], &self.account, &browser_proxy,
+            direct_override, system_proxy_when_unset,
+        )?;
         let result = host.call_coded("native.call", json!({ "provider": provider, "caller": self.shared.options.provider,
-            "helper": helper, "operation": operation, "payload": params["payload"], "flow": self.flow }), Duration::from_secs(60)).await?;
+            "helper": helper, "operation": operation, "payload": helper_payload, "flow": self.flow }), Duration::from_secs(60)).await?;
         if result.to_string().len() > 256 * 1024 { return Err(super::error("原生辅助结果过大")); }
         Ok(result)
+    }
+}
+
+
+#[cfg(test)]
+mod muse_account_binding_tests {
+    use super::*;
+
+    #[test]
+    fn muse_context_identity_is_overwritten_by_host_account() {
+        let input = json!({
+            "account_key": "attacker-selected-account",
+            "host_account_id": "attacker-spoofed-host-id",
+            "cookies": {"hatch_sess": "secret"}
+        });
+        let bound = bind_muse_helper_account(
+            "muse.browser.v1",
+            "context.set_cookies",
+            &input,
+            "host-account-42",
+            &Value::Null,
+            false,
+            false,
+        ).expect("host account should be bound");
+        assert_eq!(bound["host_account_id"], "host-account-42");
+        assert!(bound.get("account_key").is_none());
+        assert_eq!(bound["cookies"]["hatch_sess"], "secret");
+        assert!(bind_muse_helper_account(
+            "muse.browser.v1",
+            "context.ensure",
+            &json!({"account_key":"attacker-selected-account"}),
+            "",
+            &Value::Null,
+            false,
+            false,
+        ).is_err());
+    }
+
+    #[test]
+    fn muse_session_verification_uses_only_host_selected_account() {
+        let input = json!({"account_key":"attacker-account"});
+        let bound = bind_muse_helper_account(
+            "muse.browser.v1",
+            "session.verify",
+            &input,
+            "verified-host-account",
+            &Value::Null,
+            false,
+            false,
+        ).expect("session verification should bind the host account");
+        assert_eq!(bound, json!({"host_account_id":"verified-host-account"}));
+    }
+
+    #[test]
+    fn muse_cookie_readback_is_bound_to_host_selected_account() {
+        let bound = bind_muse_helper_account(
+            "muse.browser.v1",
+            "context.get_cookies",
+            &json!({"account_key":"attacker-account"}),
+            "trusted-account",
+            &Value::Null,
+            false,
+            false,
+        ).expect("Cookie readback should bind the host account");
+        assert_eq!(bound, json!({"host_account_id":"trusted-account"}));
+    }
+
+    #[test]
+    fn muse_chat_helper_is_bound_to_host_selected_account() {
+        let bound = bind_muse_helper_account(
+            "muse.browser.v1",
+            "chat.send",
+            &json!({"account_key":"attacker-account","message":"hello"}),
+            "trusted-chat-account",
+            &Value::Null,
+            false,
+            false,
+        ).expect("chat operation should bind the host account");
+        assert_eq!(bound["host_account_id"], "trusted-chat-account");
+        assert!(bound.get("account_key").is_none());
+        assert_eq!(bound["message"], "hello");
+    }
+
+    #[test]
+    fn muse_media_resource_operations_are_bound_to_host_account() {
+        for operation in [
+            "media.generate_image", "media.generate_video", "media.prepare_latest_image", "media.read_chunk", "media.clear",
+            "media.upload_begin", "media.upload_chunk", "media.upload_attach", "media.clear_uploads",
+        ] {
+            let input = if operation == "media.read_chunk" {
+                json!({"account_key":"attacker-account","media_id":"media-1","offset":0,"length":1024})
+            } else if operation == "media.clear" {
+                json!({"account_key":"attacker-account","media_id":"media-1"})
+            } else if operation == "media.generate_image" {
+                json!({"account_key":"attacker-account","prompt":"draw a blue bird"})
+            } else if operation == "media.generate_video" {
+                json!({"account_key":"attacker-account","prompt":"a slow ocean wave","duration_seconds":6,"aspect_ratio":"16:9"})
+            } else if operation == "media.upload_begin" {
+                json!({"account_key":"attacker-account","upload_id":"ref-0","mime":"image/png","size":64})
+            } else if operation == "media.upload_chunk" {
+                json!({"account_key":"attacker-account","upload_id":"ref-0","offset":0,"data":"AQID"})
+            } else if operation == "media.upload_attach" {
+                json!({"account_key":"attacker-account","upload_id":"ref-0"})
+            } else {
+                json!({"account_key":"attacker-account"})
+            };
+            let bound = bind_muse_helper_account(
+                "muse.browser.v1",
+                operation,
+                &input,
+                "trusted-media-account",
+                &Value::Null,
+                false,
+                false,
+            ).expect("media operation should bind host account");
+            assert_eq!(bound["host_account_id"], "trusted-media-account");
+            assert!(bound.get("account_key").is_none());
+            assert_eq!(bound["media_id"], input["media_id"]);
+            assert_eq!(bound["prompt"], input["prompt"]);
+            assert_eq!(bound["upload_id"], input["upload_id"]);
+            assert_eq!(bound["mime"], input["mime"]);
+            assert_eq!(bound["size"], input["size"]);
+            assert_eq!(bound["offset"], input["offset"]);
+            assert_eq!(bound["data"], input["data"]);
+        }
+    }
+
+    #[test]
+    fn muse_system_proxy_selection_is_explicit_and_fail_closed() {
+        let (proxy, direct, system) =
+            muse_browser_proxy_selection(&Value::Null, false, true, false).expect("no system proxy");
+        assert!(proxy.is_null());
+        assert!(direct);
+        assert!(!system);
+
+        let (proxy, direct, system) =
+            muse_browser_proxy_selection(&Value::Null, false, true, true).expect("system proxy intercept");
+        assert!(proxy.is_null());
+        assert!(!direct);
+        assert!(system);
+
+        let (proxy, direct, system) =
+            muse_browser_proxy_selection(&Value::Null, true, false, true).expect("explicit direct wins");
+        assert!(proxy.is_null());
+        assert!(direct);
+        assert!(!system);
+    }
+
+    #[test]
+    fn muse_context_ensure_receives_only_host_selected_proxy_metadata() {
+        let input = json!({"account_key":"caller-account"});
+        let proxy = json!({"protocol":"http","host":"127.0.0.1","port":43210,"username":"ephemeral","password":"secret"});
+        let bound = bind_muse_helper_account(
+            "muse.browser.v1",
+            "context.ensure",
+            &input,
+            "trusted-account",
+            &proxy,
+            false,
+            false,
+        ).expect("host account and proxy should be attached");
+        assert_eq!(bound["host_account_id"], "trusted-account");
+        assert_eq!(bound["host_proxy"], proxy);
+        assert_eq!(bound["host_proxy_direct_override"], false);
+        assert_eq!(bound["host_system_proxy_when_unset"], false);
+        assert!(bound.get("account_key").is_none());
+    }
+
+    #[test]
+    fn unrelated_helpers_keep_their_payload_unchanged() {
+        let input = json!({"account_key":"caller-value"});
+        let bound = bind_muse_helper_account("other.helper", "context.ensure", &input, "", &Value::Null, false, false)
+            .expect("unrelated helpers should remain compatible");
+        assert_eq!(bound, input);
     }
 }
