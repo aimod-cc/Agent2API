@@ -285,6 +285,53 @@ impl Store {
         Ok(count)
     }
 
+    /// Abandon stale, unsealed uploads left behind by a crashed provider call.
+    /// The updated_at watermark is refreshed on every append, so active uploads are
+    /// not reclaimed. Task history is retained and non-terminal tasks become failed.
+    pub fn prune_stale_writing(&self, now: i64, stale_before: i64, limit: usize) -> Result<usize, String> {
+        if limit == 0 || limit > 1000 || stale_before > now {
+            return Err("媒体未完成上传清理参数无效".into());
+        }
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
+        let removed = self.db.with_mut(|conn| -> Result<Vec<String>, String> {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let rows = {
+                let mut statement = tx.prepare(
+                    "SELECT resource_id,task_id,storage_key FROM provider_media_resources
+                     WHERE state='writing' AND updated_at <= ?1
+                     ORDER BY updated_at ASC,resource_id ASC LIMIT ?2"
+                ).map_err(|e| e.to_string())?;
+                let rows = statement.query_map(params![stale_before, limit as i64], |row| {
+                    Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?, row.get::<_,String>(2)?))
+                }).map_err(|e| e.to_string())?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
+            };
+            for (resource_id, task_id, _) in &rows {
+                tx.execute(
+                    "UPDATE provider_media_tasks SET resource_id=NULL,
+                     status=CASE WHEN status IN ('queued','processing','cancel_pending') THEN 'failed' ELSE status END,
+                     error_code=CASE WHEN status IN ('queued','processing','cancel_pending') THEN 'media_upload_abandoned' ELSE error_code END,
+                     error_message=CASE WHEN status IN ('queued','processing','cancel_pending') THEN '媒体上传超过 24 小时未完成，已清理' ELSE error_message END,
+                     revision=revision+1,updated_at=?1
+                     WHERE task_id=?2 AND resource_id=?3",
+                    params![now, task_id, resource_id],
+                ).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "DELETE FROM provider_media_resources WHERE resource_id=?1 AND state='writing'",
+                    [resource_id],
+                ).map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(rows.into_iter().map(|(_,_,key)| key).collect())
+        }).ok_or_else(|| "媒体资源数据库暂不可用".to_string())??;
+        let count = removed.len();
+        for key in removed {
+            let _ = fs::remove_file(self.path(&key, false)?);
+            let _ = fs::remove_file(self.path(&key, true)?);
+        }
+        Ok(count)
+    }
+
     /// Reconcile the private directory after a crash. Rows are authoritative:
     /// files without a database resource row are safe to unlink.
     pub fn cleanup_orphans(&self) -> Result<usize, String> {
@@ -449,6 +496,32 @@ mod tests {
         assert!(first.iter().all(|asset| asset.created_at == now));
         assert_ne!(first[0].resource_id, first[1].resource_id);
         assert_ne!(first[1].resource_id, second[0].resource_id);
+    }
+
+    #[test]
+    fn prunes_stale_writing_assets_and_fails_nonterminal_tasks() {
+        let (db, _guard) = TempDb::open("media-assets-stale-writing");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let task = tasks.create(super::super::provider_media_tasks::Create {
+            task_id:"task-stale-writing".into(),provider_id:"muse".into(),account_id:"account-a".into(),
+            media_kind:"image".into(),request_json:"{}".into(),request_digest:"stale-writing".into(),
+            idempotency_key:None,now,expires_at:None,
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        let asset = store.begin("muse","account-a",&task.task_id,"image","image/png",now,None).unwrap();
+        store.append("muse","account-a",&asset.resource_id,0,b"partial").unwrap();
+        let stale_before = now.saturating_add(1);
+        store.db.with_mut(|conn| conn.execute(
+            "UPDATE provider_media_resources SET updated_at=?1 WHERE resource_id=?2",
+            params![now.saturating_sub(1),asset.resource_id],
+        )).unwrap().unwrap();
+        assert_eq!(store.prune_stale_writing(now,stale_before,1000).unwrap(),1);
+        assert!(store.get("muse","account-a",&asset.resource_id).unwrap().is_none());
+        let updated = tasks.get("muse","account-a",&task.task_id).unwrap().unwrap();
+        assert_eq!(updated.status, super::super::provider_media_tasks::Status::Failed);
+        assert_eq!(updated.error_code.as_deref(), Some("media_upload_abandoned"));
+        assert!(updated.resource_id.is_none());
     }
 
     #[test]
