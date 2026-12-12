@@ -538,17 +538,9 @@ fn persistent_media_asset_call(
                 if batch.is_empty() { break; }
                 let mut batch_deleted = 0usize;
                 for asset in batch {
-                    let task = tasks.get(provider, account, &asset.task_id)?;
                     if assets.delete(provider, account, &asset.resource_id)? {
                         batch_deleted += 1;
-                        deleted_ids.push(asset.resource_id.clone());
-                        if let Some(task) = task.filter(|task| !matches!(&task.status,
-                            Status::Completed | Status::Failed | Status::Canceled))
-                        {
-                            let _ = tasks.advance(provider, account, &task.task_id, task.revision,
-                                Status::Failed, None, None, Some("media_asset_deleted"),
-                                Some("媒体输出资源已被批量清理"), media_now_ms());
-                        }
+                        deleted_ids.push(asset.resource_id);
                     }
                 }
                 deleted += batch_deleted;
@@ -563,21 +555,7 @@ fn persistent_media_asset_call(
             }))
         }
         "media.asset.delete" => {
-            let resource_id = field("resource_id");
-            let existing = assets.get(provider, account, resource_id)?;
-            let task = if let Some(asset) = existing.as_ref() {
-                tasks.get(provider, account, &asset.task_id)?
-            } else { None };
-            let deleted = assets.delete(provider, account, resource_id)?;
-            if deleted {
-                if let Some(task) = task.filter(|task| !matches!(&task.status,
-                    Status::Completed | Status::Failed | Status::Canceled))
-                {
-                    let _ = tasks.advance(provider, account, &task.task_id, task.revision,
-                        Status::Failed, None, None, Some("media_asset_deleted"),
-                        Some("媒体输出资源已被清理"), media_now_ms());
-                }
-            }
+            let deleted = assets.delete(provider, account, field("resource_id"))?;
             Ok(serde_json::json!({ "deleted": deleted }))
         }
         _ => Err("未知的宿主持久化媒体操作".into()),
