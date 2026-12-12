@@ -82,14 +82,17 @@ impl Store {
         let part = self.path(&storage_key, false)?;
         OpenOptions::new().write(true).create_new(true).open(&part)
             .map_err(|e| format!("创建媒体文件失败: {e}"))?;
-        let result = self.db.with_mut(|conn| {
+        let result = match self.db.with_mut(|conn| {
             conn.execute(
                 "INSERT INTO provider_media_resources
                  (resource_id,task_id,media_kind,mime_type,state,storage_key,max_bytes,created_at,updated_at,expires_at)
                  VALUES (?1,?2,?3,?4,'writing',?5,?6,?7,?7,?8)",
                 params![resource_id, task_id, kind, mime, storage_key, max as i64, now, expires_at],
             ).map_err(|e| e.to_string())
-        }).ok_or("媒体资源数据库暂不可用")?;
+        }) {
+            Some(result) => result,
+            None => { let _ = fs::remove_file(part); return Err("媒体资源数据库暂不可用".into()); }
+        };
         if let Err(error) = result {
             let _ = fs::remove_file(part);
             return Err(error);
