@@ -409,6 +409,40 @@ mod tests {
     }
 
     #[test]
+    fn composite_cursor_keeps_same_millisecond_assets_across_pages() {
+        let (db, _guard) = TempDb::open("media-assets-composite-cursor");
+        let store = Store::new(db.clone()).unwrap();
+        let tasks = TaskStore::new(db);
+        let now = now_ms();
+        for index in 0..3 {
+            let task_id = format!("task-same-ms-{index}");
+            let task = tasks.create(super::super::provider_media_tasks::Create {
+                task_id: task_id.clone(), provider_id: "muse".into(), account_id: "account-a".into(),
+                media_kind: "image".into(), request_json: "{}".into(),
+                request_digest: format!("same-ms-{index}"), idempotency_key: None,
+                now, expires_at: None,
+            }).unwrap();
+            store.begin("muse", "account-a", &task.task_id, "image", "image/png", now, None).unwrap();
+            let asset_id = store.db.with(|conn| conn.query_row(
+                "SELECT resource_id FROM provider_media_resources WHERE task_id=?1",
+                [&task.task_id], |row| row.get::<_, String>(0),
+            )).unwrap().unwrap();
+            store.append("muse", "account-a", &asset_id, 0, b"image").unwrap();
+            store.seal("muse", "account-a", &asset_id).unwrap();
+        }
+
+        let first = store.list("muse", "account-a", 2, None, None).unwrap();
+        assert_eq!(first.len(), 2);
+        let last = first.last().unwrap();
+        let second = store.list("muse", "account-a", 2, Some(last.created_at), Some(&last.resource_id)).unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(second[0].created_at == now);
+        assert!(first.iter().all(|asset| asset.created_at == now));
+        assert_ne!(first[0].resource_id, first[1].resource_id);
+        assert_ne!(first[1].resource_id, second[0].resource_id);
+    }
+
+    #[test]
     fn stores_sealed_bytes_and_enforces_account_scope() {
         let (db, _guard) = TempDb::open("media-assets");
         let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
