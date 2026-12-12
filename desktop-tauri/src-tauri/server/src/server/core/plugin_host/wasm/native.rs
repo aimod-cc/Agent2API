@@ -230,7 +230,8 @@ impl Context {
             let operation = params["operation"].as_str().unwrap_or("");
             if !matches!(operation,
                 "media.asset.begin" | "media.asset.append" | "media.asset.seal" |
-                "media.asset.list" | "media.asset.read" | "media.asset.delete")
+                "media.asset.list" | "media.asset.read" | "media.asset.delete" |
+                "media.asset.clear_all")
                 || params.to_string().len() > 128 * 1024
             {
                 return Err(proto::WireError::with_code("宿主持久化媒体操作或参数无效", "bad_params"));
