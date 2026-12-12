@@ -203,7 +203,7 @@ impl Store {
              WHERE r.resource_id=?1 AND t.provider_id=?2 AND t.account_id=?3 AND r.state='sealed'",
             params![resource_id, provider, account],
             |row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?)),
-        ).optional().map_err(|e| e.to_string())).ok_or("媒体资源数据库暂不可用")?
+        ).optional().map_err(|e| e.to_string())).ok_or("媒体资源数据库暂不可用")??
             .ok_or("媒体资源不存在或无权访问")?;
         let total = row.1.max(0) as u64;
         if offset > total { return Err("媒体读取偏移超出文件范围".into()); }
