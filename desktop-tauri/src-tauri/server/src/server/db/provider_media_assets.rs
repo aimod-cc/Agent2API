@@ -352,6 +352,32 @@ mod tests {
     use crate::server::db::test_temp::TempDb;
 
     #[test]
+    fn lists_prunes_expired_and_reconciles_orphans() {
+        let (db, _guard) = TempDb::open("media-assets-cleanup");
+        let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
+            task_id:"task-expiry".into(),provider_id:"muse".into(),account_id:"account-a".into(),
+            media_kind:"image".into(),request_json:"{}".into(),request_digest:"expiry".into(),
+            idempotency_key:None,now:1,expires_at:Some(3),
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        store.begin("muse","account-a",&task.task_id,"image","image/png",2,Some(3)).unwrap();
+        let asset = store.db.with(|conn| conn.query_row(
+            "SELECT resource_id FROM provider_media_resources WHERE task_id=?1",[&task.task_id],|r|r.get::<_,String>(0)
+        )).unwrap().unwrap();
+        store.append("muse","account-a",&asset,0,b"image").unwrap();
+        store.seal("muse","account-a",&asset).unwrap();
+        assert_eq!(store.list("muse","account-a",20,None).unwrap().len(),1);
+        assert!(store.list("muse","other-account",20,None).unwrap().is_empty());
+        assert_eq!(store.prune_expired(3,10).unwrap(),1);
+        assert!(store.list("muse","account-a",20,None).unwrap().is_empty());
+
+        let orphan = store.root.join(format!("asset_{}.part", "a".repeat(30)));
+        fs::write(&orphan,b"orphan").unwrap();
+        assert_eq!(store.cleanup_orphans().unwrap(),1);
+        assert!(!orphan.exists());
+    }
+
+    #[test]
     fn stores_sealed_bytes_and_enforces_account_scope() {
         let (db, _guard) = TempDb::open("media-assets");
         let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
