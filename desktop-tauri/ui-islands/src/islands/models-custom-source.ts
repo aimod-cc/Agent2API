@@ -181,6 +181,8 @@ export const CUSTOM_PROTOCOL_OPTIONS = [
   { value: 'anthropic', label: 'Anthropic - Messages', shortLabel: 'Anthropic Messages' },
   { value: 'gemini', label: 'Google - Gemini', shortLabel: 'Gemini' },
   { value: 'images', label: 'OpenAI - Images (/images/generations)', shortLabel: 'Images' },
+  { value: 'images_edits', label: 'OpenAI - Images (/images/edits)', shortLabel: 'Images Edits' },
+  { value: 'tts', label: 'OpenAI - Speech (/audio/speech)', shortLabel: 'Speech' },
   { value: 'embeddings', label: 'OpenAI - Embeddings', shortLabel: 'Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)', shortLabel: 'Rerank' },
   { value: 'decisions', label: 'OpenAI - Decisions (/decisions)', shortLabel: 'Decisions' },
@@ -203,15 +205,11 @@ export function customProtocolLabel(value: unknown, short = false): string {
 /**
  * 插件提供商可选的请求协议。
  *
- * 比自定义家多两项：`images_edits`（改图）与 `tts`（语音合成）。这两项宿主不翻译，
- * 只作为覆盖值原样下发给插件（见后端 `core/plugin_host/protocol_overrides`）：
- * 插件自己决定要不要按它选上游接口，不实现就没有效果。
+ * 与自定义家同一份清单：`images_edits`（改图）与 `tts`（语音合成）现在两边都有 ——
+ * 自定义家由宿主自己翻译（见 `core/providers/custom/forward`），插件那边只作为覆盖值
+ * 原样下发（见 `core/plugin_host/protocol_overrides`），插件不实现就没有效果。
  */
-export const PLUGIN_PROTOCOL_OPTIONS = [
-  ...CUSTOM_PROTOCOL_OPTIONS,
-  { value: 'images_edits', label: 'OpenAI - Images (/images/edits)', shortLabel: 'Images Edits' },
-  { value: 'tts', label: 'OpenAI - Speech (/audio/speech)', shortLabel: 'Speech' },
-] as const
+export const PLUGIN_PROTOCOL_OPTIONS = [...CUSTOM_PROTOCOL_OPTIONS] as const
 
 export type PluginProtocolValue = (typeof PLUGIN_PROTOCOL_OPTIONS)[number]['value']
 
