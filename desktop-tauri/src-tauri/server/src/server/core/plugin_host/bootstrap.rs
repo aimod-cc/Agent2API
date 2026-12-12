@@ -532,6 +532,7 @@ fn persistent_media_asset_call(
             const BATCH: usize = 50;
             const MAX_DELETE: usize = 1000;
             let mut deleted = 0usize;
+            let mut deleted_ids = Vec::new();
             for _ in 0..(MAX_DELETE / BATCH) {
                 let batch = assets.list(provider, account, BATCH, None, None)?;
                 if batch.is_empty() { break; }
@@ -540,6 +541,7 @@ fn persistent_media_asset_call(
                     let task = tasks.get(provider, account, &asset.task_id)?;
                     if assets.delete(provider, account, &asset.resource_id)? {
                         batch_deleted += 1;
+                        deleted_ids.push(asset.resource_id.clone());
                         if let Some(task) = task.filter(|task| !matches!(&task.status,
                             Status::Completed | Status::Failed | Status::Canceled))
                         {
@@ -555,6 +557,7 @@ fn persistent_media_asset_call(
             let remaining = !assets.list(provider, account, 1, None, None)?.is_empty();
             Ok(serde_json::json!({
                 "deleted": deleted,
+                "deleted_ids": deleted_ids,
                 "limit": MAX_DELETE,
                 "truncated": remaining
             }))
