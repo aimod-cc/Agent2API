@@ -4,7 +4,6 @@
 //!     只向前端返回轻量的预览地址与元数据，避免把数 MB 的 base64 塞进测试响应或日志。
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::http::HeaderMap;
 use base64::Engine;
@@ -22,8 +21,6 @@ use super::{image_assets, image_input, image_output, pipeline};
 pub(super) const DEFAULT_IMAGE_GENERATE_PROMPT: &str = "一只坐在窗台晒太阳的橘猫";
 /// 图片编辑测试留空时的默认提示词。
 pub(super) const DEFAULT_IMAGE_EDIT_PROMPT: &str = "把画面改成温暖的日落色调";
-/// 生图/编辑单次测试总预算（异步出图、去水印与图片下载比对话慢得多）。
-pub(super) const IMAGE_TEST_TIMEOUT: Duration = Duration::from_secs(180);
 /// 测试弹窗单次允许携带的参考图上限。
 const MAX_TEST_REFERENCE_IMAGES: usize = 4;
 

@@ -255,11 +255,20 @@ pub async fn call_with_api_key(method: &str, path: &str, body: Option<&Value>, a
     if path != "/api/models/test" {
         return Err("显式 API Key 仅用于模型测试".to_string());
     }
-    // 后端自行按模型类型卡超时（对话等 50 秒、生图/编辑 180 秒），壳层放宽至 195 秒避免生图被提前截断。
-    const MODEL_TEST_TIMEOUT_MS: u64 = 195_000;
+    // 后端默认 180 秒，允许在 10..=600 秒内由弹窗自定义；壳层额外留 15 秒缓冲避免被提前截断。
+    let requested_secs = body
+        .and_then(|value| value.get("timeout_secs"))
+        .and_then(|raw| {
+            raw.as_u64()
+                .or_else(|| raw.as_i64().and_then(|v| (v >= 0).then_some(v as u64)))
+                .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .unwrap_or(180)
+        .clamp(10, 600);
+    let model_test_timeout_ms = (requested_secs + 15) * 1000;
     crate::startup::wait().await?;
     let send = || async {
-        let mut request = request_builder_with_timeout(method, path, body, MODEL_TEST_TIMEOUT_MS)?.build()
+        let mut request = request_builder_with_timeout(method, path, body, model_test_timeout_ms)?.build()
             .map_err(|error| format!("构造模型测试请求失败: {error}"))?;
         let key = reqwest::header::HeaderValue::from_str(api_key)
             .map_err(|_| "API Key 包含无效的请求头字符".to_string())?;

@@ -604,7 +604,18 @@ async fn request_inner(
         stored.ok_or("需要登录远端服务器")?
     };
     let timeout_secs = timeout_override.unwrap_or_else(|| {
-        if matches!(url.path(), "/api/accounts/usage" | "/api/models/test") {
+        if url.path() == "/api/models/test" {
+            let requested = body
+                .and_then(|value| value.get("timeout_secs"))
+                .and_then(|raw| {
+                    raw.as_u64()
+                        .or_else(|| raw.as_i64().and_then(|v| (v >= 0).then_some(v as u64)))
+                        .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                })
+                .unwrap_or(180)
+                .clamp(10, 600);
+            requested + 15
+        } else if url.path() == "/api/accounts/usage" {
             195
         } else if url.path() == "/api/session/login/callback" {
             130

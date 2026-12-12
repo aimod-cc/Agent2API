@@ -49,6 +49,7 @@ const LEGACY_ESTIMATE_MIN_MS = 400
 const MAX_DECODE_TPS = 10_000
 const HELD_SHARE = 4
 const HELD_WINDOW_MS = 1_000
+const HELD_BURST_MAX_TPS = 1_500
 const LOCAL_EXACT_MIN_TOKENS = 40
 const LOCAL_EXACT_MIN_MS = 400
 const LOCAL_HELD_WINDOW_MS = 400
@@ -142,9 +143,9 @@ export function measureRequestSpeed(entry: SpeedInput): SpeedMeasurement {
     const first = positiveNumber(entry.firstResponseMs)
     if (duration !== null && first !== null && first < duration) {
       const genMs = duration - first
-      const burst = genMs < HELD_WINDOW_MS && first > genMs * HELD_SHARE
+      const rate = completion / (genMs / 1000)
+      const burst = genMs < HELD_WINDOW_MS && first > genMs * HELD_SHARE && rate > HELD_BURST_MAX_TPS
       if (!burst && completion >= MIN_DECODE_TOKENS && genMs >= LEGACY_ESTIMATE_MIN_MS) {
-        const rate = completion / (genMs / 1000)
         if (Number.isFinite(rate) && rate > 0 && rate <= MAX_DECODE_TPS) {
           return {
             rate,
@@ -219,11 +220,11 @@ export function measureRequestSpeed(entry: SpeedInput): SpeedMeasurement {
     return emptyMeasurement('unmeasurable', reasoning)
   }
   const genMs = duration - first
-  const burst = genMs < HELD_WINDOW_MS && first > genMs * HELD_SHARE
+  const rate = completion / (genMs / 1000)
+  const burst = genMs < HELD_WINDOW_MS && first > genMs * HELD_SHARE && rate > HELD_BURST_MAX_TPS
   if (burst || completion < MIN_DECODE_TOKENS || genMs < MIN_DECODE_MS) {
     return emptyMeasurement('unmeasurable', reasoning)
   }
-  const rate = completion / (genMs / 1000)
   if (!Number.isFinite(rate) || rate <= 0 || rate > MAX_DECODE_TPS) {
     return emptyMeasurement('unmeasurable', reasoning)
   }

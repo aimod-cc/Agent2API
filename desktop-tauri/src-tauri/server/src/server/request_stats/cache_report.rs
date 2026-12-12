@@ -34,6 +34,7 @@ const LEGACY_ESTIMATE_MIN_MS: i64 = 400;
 const MAX_DECODE_TPS: i64 = 10_000;
 const HELD_SHARE: i64 = 4;
 const HELD_WINDOW_MS: i64 = 1_000;
+const HELD_BURST_MAX_TPS: i64 = 1_500;
 const LOCAL_EXACT_MIN_TOKENS: i64 = 40;
 const LOCAL_EXACT_MIN_MS: i64 = 400;
 const LOCAL_HELD_WINDOW_MS: i64 = 400;
@@ -77,7 +78,9 @@ fn measure_row_speed(item: &SummaryRow) -> Option<(i64, i64)> {
         let first = item.first_response_ms.filter(|value| *value > 0)?;
         if duration > first {
             let gen_ms = duration - first;
-            let burst = gen_ms < HELD_WINDOW_MS && first > gen_ms.saturating_mul(HELD_SHARE);
+            let burst = gen_ms < HELD_WINDOW_MS
+                && first > gen_ms.saturating_mul(HELD_SHARE)
+                && !within_max_tps(completion, gen_ms, HELD_BURST_MAX_TPS);
             if !burst
                 && completion >= MIN_DECODE_TOKENS
                 && gen_ms >= LEGACY_ESTIMATE_MIN_MS
@@ -120,7 +123,9 @@ fn measure_row_speed(item: &SummaryRow) -> Option<(i64, i64)> {
 
     let first_ms = first.filter(|value| *value < duration)?;
     let gen_ms = duration - first_ms;
-    let burst = gen_ms < HELD_WINDOW_MS && first_ms > gen_ms.saturating_mul(HELD_SHARE);
+    let burst = gen_ms < HELD_WINDOW_MS
+        && first_ms > gen_ms.saturating_mul(HELD_SHARE)
+        && !within_max_tps(completion, gen_ms, HELD_BURST_MAX_TPS);
     if burst || completion < MIN_DECODE_TOKENS || gen_ms < MIN_DECODE_MS {
         return None;
     }

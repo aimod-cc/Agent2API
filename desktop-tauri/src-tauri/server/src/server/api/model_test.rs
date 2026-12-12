@@ -1,7 +1,7 @@
 //! 模型测试 API（模型管理页操作列那颗「测试」）：
 //!
 //!   POST /api/models/test   `{provider, model, account_id?, prompt?, system_prompt?,
-//!                            reasoning?, stream?, protocol?, proxy?, test_id?}`
+//!                            reasoning?, stream?, protocol?, proxy?, timeout_secs?, test_id?}`
 //!                            → 一次真实请求的结果
 //!
 //! ── 为什么单独开一个模块 ─────────────────────────────────────
@@ -98,19 +98,18 @@ pub const DEFAULT_TEST_PROMPT: &str = "你好";
 /// 与 OmniProxy 的 `MAX_TEST_PROMPT_LENGTH` 同值：测试不是聊天，一段超长提示词
 /// 既没有意义（结论还是「通不通」），又可能把上游的限额 / 风控额度一次烧掉。
 const MAX_PROMPT_CHARS: usize = 4000;
-/// 单次测试的**总预算**（含等上游首帧与聚合完整段回答）。
+/// 单次测试的默认总预算（含等上游首帧与聚合完整段回答），对话、指纹探针与图片模型统一为 180 秒。
 ///
 /// 为什么测试要有自己的上界（而生产请求没有）：生产请求的等待由客户端自己决定
 /// （它随时能断开），而测试是**弹窗里的一次等待** —— 没有上界时，一个上游卡住
 /// 的账号会让弹窗一直转圈，用户既不知道该等多久、也不知道能不能关。
 ///
-/// ── 为什么是 50 秒（这个数字被桌面壳的请求超时卡住）────────────
-/// 桌面端的管理 API 调用经 `workbuddyDesktop` 桥走本机 HTTP，而那条通道有
-/// **60 秒**总超时（`src/gateway.rs` 的 `REQUEST_TIMEOUT_MS`）。测试若跑得比它久，
-/// 界面看到的是「连接本地代理超时」—— 一个与真实原因无关的错。
-/// 所以这里的上界必须留在它之内：50 秒 ≤ 60 秒，客户端先拿到一个说明白的
-/// 「测试超时」，而不是一个误导性的传输层错误。
-const TEST_TIMEOUT: Duration = Duration::from_secs(50);
+/// 桌面壳（`src/gateway.rs`）与远端传输层（`src/remote/transport.rs`）会按本次请求的
+/// `timeout_secs` 额外留出 15 秒缓冲，确保后端先返回清晰的「测试超时」而不是传输层报错。
+const DEFAULT_TEST_TIMEOUT_SECS: u64 = 180;
+const MIN_TEST_TIMEOUT_SECS: u64 = 10;
+const MAX_TEST_TIMEOUT_SECS: u64 = 600;
+const TEST_TIMEOUT: Duration = Duration::from_secs(DEFAULT_TEST_TIMEOUT_SECS);
 
 /// 模型测试协议（对话四选一 + 图片生成/编辑 + 嵌入 Embeddings + 重排 Rerank + 决策 Decisions / System One）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +184,37 @@ fn text_field(body: &Value, key: &str, limit: usize) -> String {
         .map(str::trim)
         .map(|text| pipeline::truncate_chars(text, limit))
         .unwrap_or_default()
+}
+
+/// 解析测试超时（秒）：缺省或为 null 时使用默认 180 秒，允许范围 10..=600 秒。
+fn parse_timeout_secs(body: &Value) -> Result<Duration, String> {
+    let Some(raw) = body.get("timeout_secs") else {
+        return Ok(TEST_TIMEOUT);
+    };
+    if raw.is_null() {
+        return Ok(TEST_TIMEOUT);
+    }
+    let parsed = raw
+        .as_u64()
+        .or_else(|| {
+            raw.as_i64()
+                .and_then(|v| if v >= 0 { Some(v as u64) } else { None })
+        })
+        .or_else(|| {
+            raw.as_str()
+                .and_then(|text| text.trim().parse::<u64>().ok())
+        });
+    let Some(secs) = parsed else {
+        return Err(format!(
+            "超时时间需为 {MIN_TEST_TIMEOUT_SECS} 到 {MAX_TEST_TIMEOUT_SECS} 之间的整数（秒）"
+        ));
+    };
+    if !(MIN_TEST_TIMEOUT_SECS..=MAX_TEST_TIMEOUT_SECS).contains(&secs) {
+        return Err(format!(
+            "超时时间需在 {MIN_TEST_TIMEOUT_SECS} 到 {MAX_TEST_TIMEOUT_SECS} 秒之间"
+        ));
+    }
+    Ok(Duration::from_secs(secs))
 }
 
 /// 组装标准 Chat Completions 下游请求体。
@@ -1021,6 +1051,10 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         );
     }
     let account_id = text_field(&payload, "account_id", 128);
+    let timeout = match parse_timeout_secs(&payload) {
+        Ok(timeout) => timeout,
+        Err(message) => return errors::management_error(400, message),
+    };
     let proxy_raw = text_field(&payload, "proxy", 128);
     let (proxy_override, proxy_label) = match parse_proxy_override(&proxy_raw) {
         Ok(parsed) => parsed,
@@ -1179,6 +1213,7 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         stream,
         proxy_override,
         test_scope,
+        timeout,
     )
     .await;
     let finished_at = logging::now_ms();
@@ -1265,12 +1300,8 @@ async fn run_forward(
     stream: bool,
     proxy_override: Option<ProxyOverride>,
     test_scope: KeyScope,
+    timeout: Duration,
 ) -> TestOutcome {
-    let timeout = if protocol.is_image() {
-        model_test_images::IMAGE_TEST_TIMEOUT
-    } else {
-        TEST_TIMEOUT
-    };
     let deadline = tokio::time::Instant::now() + timeout;
     let finalize_request = protocol.is_image().then(|| request_body.clone());
     let finalize_proxy = proxy_override.clone();

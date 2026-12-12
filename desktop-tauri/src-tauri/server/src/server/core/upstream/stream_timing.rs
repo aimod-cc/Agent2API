@@ -37,14 +37,17 @@ pub const MIN_DECODE_TOKENS: i64 = 20;
 pub const MIN_DECODE_MS: i64 = 200;
 pub const MAX_DECODE_TPS: i64 = 10_000;
 
-/// 缓冲突发拦截常量（口径同 magpie）：
+/// 缓冲突发拦截常量（口径同 magpie，并兼容大上下文 + 快模型的短回复）：
 /// - 中间 80% 内容流出跨度不足解码窗口的 1/8 → 严重缓冲突发，直接判不可测；
 /// - 中间 80% 内容流出跨度不足解码窗口的 1/4（但 ≥ 1/8 且 ≥ 200ms）→ 温和停顿，降级为估算；
-/// - 解码窗口不足 1 秒且前置等待超过窗口 4 倍 → 长时间静默后瞬间吐完；
+/// - 解码窗口不足 1 秒且前置等待超过窗口 4 倍，同时速率超过 1,500 tok/s → 长时间静默后瞬间吐完；
+///   若速率在正常范围内则保留（窗口不足 400ms 时标记为估算），避免误杀大上下文快模型短输出；
 /// - 非思考输出速率超过可见思考速率 20 倍 → 短窗口视为突发放行，长窗口降级估算。
 const SEVERE_HELD_SHARE: i64 = 8;
 const HELD_SHARE: i64 = 4;
 const HELD_WINDOW_MS: i64 = 1_000;
+const HELD_BURST_MAX_TPS: i64 = 1_500;
+const SHORT_WINDOW_ESTIMATE_MS: i64 = 400;
 const THINK_PACE: i64 = 20;
 
 /// 可见思考流式节奏门槛：至少持续 200ms 才视为按真实生成节奏逐帧流出的思考。
@@ -374,7 +377,9 @@ pub fn compute_decode_metrics(
             .min(finished_at)
     };
     let reasoning = reasoning_tokens.max(0);
-    let visible_reasoning_protocol = !matches!(protocol, "responses" | "gemini");
+    // Responses 协议仅返回思考摘要或加密思考，不能按思考时长合并测速；
+    // 其余协议（含 Gemini 开启 includeThoughts 时的逐片思考）只要真实持续流出，纳入整体测速。
+    let visible_reasoning_protocol = protocol != "responses";
     let paced_visible_reasoning = visible_reasoning_protocol
         && !summary.reasoning_hidden
         && summary.first_reasoning_at == Some(first_content_at)
@@ -450,7 +455,7 @@ pub fn compute_decode_metrics(
         return DecodeMetricsOutcome::empty(DecodeStatus::TooShort);
     }
 
-    evaluate_window(
+    let outcome = evaluate_window(
         tokens,
         start_at,
         end_at,
@@ -461,7 +466,29 @@ pub fn compute_decode_metrics(
         reasoning,
         summary.truncated,
         first_content_at,
-    )
+    );
+    // 若剔除思考后仅剩单帧工具调用或极短正文导致不可测，但整体存在可见思考过程，回落按整体估算。
+    if matches!(outcome.status, DecodeStatus::TooShort | DecodeStatus::UpstreamBurst)
+        && excluded_reasoning
+        && visible_reasoning_protocol
+        && !summary.reasoning_hidden
+        && summary.first_reasoning_at.is_some()
+        && completion_tokens >= MIN_DECODE_TOKENS
+    {
+        return evaluate_window(
+            completion_tokens,
+            first_content_at,
+            end_at,
+            started_at,
+            attempt_started_at,
+            summary.flow_from_content_ms,
+            false,
+            0,
+            true,
+            first_content_at,
+        );
+    }
+    outcome
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -492,8 +519,13 @@ fn evaluate_window(
     if i128::from(tokens) * 1000 > i128::from(MAX_DECODE_TPS) * i128::from(decode_ms) {
         return DecodeMetricsOutcome::empty(DecodeStatus::UpstreamBurst);
     }
-    // 缓冲突发拦截 1：前置等待超过窗口 4 倍且窗口不足 1 秒（长时间憋住后瞬间吐完）。
-    if decode_ms < HELD_WINDOW_MS && wait_ms > decode_ms.saturating_mul(HELD_SHARE) {
+    let long_wait_short_decode =
+        decode_ms < HELD_WINDOW_MS && wait_ms > decode_ms.saturating_mul(HELD_SHARE);
+    // 缓冲突发拦截 1：前置等待超过窗口 4 倍且窗口不足 1 秒，仅当速率也异常偏高（> 1,500 tok/s）时拦截，
+    // 避免误杀大上下文 + 快模型的正常短回复。
+    if long_wait_short_decode
+        && i128::from(tokens) * 1000 > i128::from(HELD_BURST_MAX_TPS) * i128::from(decode_ms)
+    {
         return DecodeMetricsOutcome::empty(DecodeStatus::UpstreamBurst);
     }
     // 缓冲突发拦截 2：内容实际流出跨度严重集中（不足 1/8 窗口，或长窗口下流出跨度不足 200ms）。
@@ -504,7 +536,8 @@ fn evaluate_window(
         return DecodeMetricsOutcome::empty(DecodeStatus::UpstreamBurst);
     }
 
-    let mut estimated = force_estimated;
+    let mut estimated =
+        force_estimated || (long_wait_short_decode && decode_ms < SHORT_WINDOW_ESTIMATE_MS);
     // 温和停顿（流出跨度在 1/8 ~ 1/4 之间）：存在真实流式间隔，保留为估算速度而非丢弃。
     if flow_ms > 0 && flow_ms.saturating_mul(HELD_SHARE) < decode_ms {
         estimated = true;
@@ -740,8 +773,12 @@ fn classify_event(ev: &[u8]) -> EventKind {
         return kind;
     }
 
-    // Gemini
-    if let Some(candidates) = value.get("candidates").and_then(Value::as_array) {
+    // Gemini（兼容标准 `candidates` 与 Vertex/Code Assist 外包 `response.candidates`）
+    if let Some(candidates) = value
+        .get("candidates")
+        .or_else(|| value.pointer("/response/candidates"))
+        .and_then(Value::as_array)
+    {
         for candidate in candidates {
             let Some(parts) = candidate.pointer("/content/parts").and_then(Value::as_array) else {
                 continue;

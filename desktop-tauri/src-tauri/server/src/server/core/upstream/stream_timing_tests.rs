@@ -281,3 +281,74 @@ fn failover_attempt_start_prevents_false_burst_rejection() {
         DecodeMetricsOutcome::exact(50, 700)
     );
 }
+
+#[test]
+fn allows_short_normal_decode_after_long_prefill_wait() {
+    // 场景 1：大上下文等待 6s 后，700ms 内流式输出 154 token (220 tok/s) → 正常测速
+    let mut tracker = StreamTimingTracker::new();
+    for step in 0..=7 {
+        let _ = tracker.feed_at(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"word \"}}]}\n\n",
+            7000 + step * 100,
+        );
+    }
+    let summary = tracker.finish_at(7750);
+    assert_eq!(
+        compute_decode_metrics(154, 0, 1000, Some(1000), 7750, "chat_completions", &summary),
+        DecodeMetricsOutcome::exact(154, 700)
+    );
+
+    // 场景 2：大上下文等待 10s 后，300ms 内流式输出 120 token (400 tok/s) → 较短窗口标为估算
+    let mut short_tracker = StreamTimingTracker::new();
+    for step in 0..=3 {
+        let _ = short_tracker.feed_at(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"tok\"}}]}\n\n",
+            11000 + step * 100,
+        );
+    }
+    let short_summary = short_tracker.finish_at(11350);
+    assert_eq!(
+        compute_decode_metrics(120, 0, 1000, Some(1000), 11350, "chat_completions", &short_summary),
+        DecodeMetricsOutcome::estimated(120, 300)
+    );
+}
+
+#[test]
+fn gemini_paced_visible_reasoning_with_single_tool_call_measures_full_stream() {
+    let mut tracker = StreamTimingTracker::new();
+    // 持续 5 秒流式输出思考分片，最后单帧返回一个 functionCall
+    for step in 0..=25 {
+        let _ = tracker.feed_at(
+            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"plan \"}]}}]}\n\n",
+            6000 + step * 200,
+        );
+    }
+    let _ = tracker.feed_at(
+        b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read_file\",\"args\":{\"path\":\"a.rs\"}}}]}}]}\n\n",
+        11100,
+    );
+    let summary = tracker.finish_at(11200);
+    // 总输出 1020（思考 950 + 工具调用 70），完整吐字窗口 6000..11100ms (5.1s) → 200 tok/s
+    assert_eq!(
+        compute_decode_metrics(1020, 950, 1000, Some(1000), 11200, "gemini", &summary),
+        DecodeMetricsOutcome::exact(1020, 5100)
+    );
+}
+
+#[test]
+fn gemini_without_visible_thought_chunks_still_excludes_reasoning_tokens() {
+    let mut tracker = StreamTimingTracker::new();
+    // 未返回思考分片，仅正文在 8000..10000ms (2s) 流出
+    for step in 0..=20 {
+        let _ = tracker.feed_at(
+            b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ans \"}]}}]}\n\n",
+            8000 + step * 100,
+        );
+    }
+    let summary = tracker.finish_at(10100);
+    // 总输出 1500（隐藏思考 1200 + 正文 300），应仅按正文 300 / 2s 计算
+    assert_eq!(
+        compute_decode_metrics(1500, 1200, 1000, Some(1000), 10100, "gemini", &summary),
+        DecodeMetricsOutcome::exact(300, 2000)
+    );
+}
