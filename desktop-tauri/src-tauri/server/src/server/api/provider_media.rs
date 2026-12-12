@@ -45,10 +45,23 @@ fn management_error(status: StatusCode, message: impl Into<String>) -> Response 
 pub async fn list(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
     let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
     let limit = params.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 200);
-    let before = params.get("before").and_then(|v| v.parse::<i64>().ok());
-    match store(&state).and_then(|store| store.list(provider, account, limit, before)
+    let before = match params.get("before") {
+        Some(value) => match value.parse::<i64>() {
+            Ok(value) => Some(value),
+            Err(_) => return management_error(StatusCode::BAD_REQUEST, "媒体列表时间游标无效"),
+        },
+        None => None,
+    };
+    let before_id = params.get("before_id").map(String::as_str);
+    match store(&state).and_then(|store| store.list(provider, account, limit, before, before_id)
         .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
-        Ok(assets) => Json(json!({"success":true,"data":assets})).into_response(),
+        Ok(assets) => {
+            let has_more = assets.len() == limit;
+            let cursor = if has_more {
+                assets.last().map(|last| json!({"before":last.created_at,"before_id":last.resource_id}))
+            } else { None };
+            Json(json!({"success":true,"data":assets,"has_more":has_more,"next_cursor":cursor})).into_response()
+        },
         Err(response) => response,
     }
 }
