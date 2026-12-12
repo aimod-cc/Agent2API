@@ -135,7 +135,7 @@ pub async fn create_task(
         .and_then(|items| items.iter().find(|item| item["id"].as_str() == Some(account))) else {
         return management_error(StatusCode::NOT_FOUND, "账号不存在或不属于该提供商");
     };
-    if public_account["disabled"] == true {
+    if public_account["enabled"] != true {
         return management_error(StatusCode::CONFLICT, "账号已停用，不能创建视频任务");
     }
 
