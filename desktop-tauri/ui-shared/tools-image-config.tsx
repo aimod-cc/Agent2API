@@ -7,6 +7,7 @@ import { SearchableSelect } from './searchable-select'
 import { t } from '../ui-kit/src/i18n'
 import { emptyImageTarget, type ImageConfigView, type ImageGenerationConfig, type ImageTarget, type ImageToolApi } from './tools-image-types'
 import { ToolImageHistory } from './tools-image-history'
+import { VideoTaskManager, type VideoTaskApi } from './tools-video-tasks'
 
 function TargetFields({ target, view, editing, onChange, disabled }: {
   target: ImageTarget; view: ImageConfigView; editing: boolean; onChange: (target: ImageTarget) => void; disabled: boolean
@@ -56,8 +57,8 @@ function TargetFields({ target, view, editing, onChange, disabled }: {
   </div>
 }
 
-export function ImageGenerationPanel({ api, onChanged, showTimeout = false }: {
-  api: ImageToolApi; onChanged?: () => void; showTimeout?: boolean
+export function ImageGenerationPanel({ api, onChanged, showTimeout = false, videoApi }: {
+  api: ImageToolApi; onChanged?: () => void; showTimeout?: boolean; videoApi?: VideoTaskApi
 }) {
   const [view, setView] = React.useState<ImageConfigView | null>(null)
   const [draft, setDraft] = React.useState<ImageGenerationConfig | null>(null)
@@ -157,5 +158,6 @@ export function ImageGenerationPanel({ api, onChanged, showTimeout = false }: {
       </CardContent>
     </Card>
     <ToolImageHistory api={api} />
+    {videoApi ? <VideoTaskManager api={videoApi} accounts={view?.accounts || []} /> : null}
   </div>
 }
