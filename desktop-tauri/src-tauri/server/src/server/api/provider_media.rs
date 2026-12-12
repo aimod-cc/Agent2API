@@ -1,0 +1,158 @@
+//! Host-managed persistent media asset management endpoints.
+//!
+//! All routes are registered under the authenticated management router. The
+//! provider/account pair is required on every lookup and is checked against the
+//! task ownership stored by the host. Large downloads use bounded HTTP Range
+//! requests so a video never has to be buffered in memory as one allocation.
+use std::collections::HashMap;
+
+use axum::{
+    body::Body,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde_json::{json, Value};
+
+use crate::server::{db::provider_media_assets::Store, ServerState};
+
+type Params = HashMap<String, String>;
+
+fn store(state: &ServerState) -> Result<Store, Response> {
+    let db = state.db().ok_or_else(|| {
+        (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"success":false,"error":"媒体数据库不可用"}))).into_response()
+    })?;
+    Store::new(db.clone()).map_err(|message| {
+        (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"success":false,"error":message}))).into_response()
+    })
+}
+
+fn scope(params: &Params) -> Result<(&str, &str), Response> {
+    let provider = params.get("provider").map(String::as_str).unwrap_or("");
+    let account = params.get("account").map(String::as_str).unwrap_or("");
+    if provider.is_empty() || account.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, Json(json!({"success":false,"error":"必须提供 provider 和 account"}))).into_response());
+    }
+    Ok((provider, account))
+}
+
+fn management_error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, Json(json!({"success":false,"error":message.into()}))).into_response()
+}
+
+/// GET /api/media/assets?provider=&account=&limit=&before=
+pub async fn list(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
+    let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
+    let limit = params.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 200);
+    let before = params.get("before").and_then(|v| v.parse::<i64>().ok());
+    match store(&state).and_then(|store| store.list(provider, account, limit, before)
+        .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
+        Ok(assets) => Json(json!({"success":true,"data":assets})).into_response(),
+        Err(response) => response,
+    }
+}
+
+fn parse_range(value: &str, total: u64) -> Result<(u64, u64), String> {
+    let raw = value.strip_prefix("bytes=").ok_or("仅支持 bytes Range")?;
+    if raw.contains(',') { return Err("暂不支持多段 Range".into()); }
+    let (start, end) = raw.split_once('-').ok_or("Range 格式无效")?;
+    if total == 0 { return Err("空文件没有可读取范围".into()); }
+    if start.is_empty() {
+        let suffix = end.parse::<u64>().map_err(|_| "Range 后缀无效")?;
+        if suffix == 0 { return Err("Range 后缀不能为 0".into()); }
+        let length = suffix.min(total);
+        return Ok((total - length, total - 1));
+    }
+    let start = start.parse::<u64>().map_err(|_| "Range 起点无效")?;
+    if start >= total { return Err("Range 起点超出文件长度".into()); }
+    let end = if end.is_empty() { total - 1 } else {
+        end.parse::<u64>().map_err(|_| "Range 终点无效")?.min(total - 1)
+    };
+    if end < start { return Err("Range 终点小于起点".into()); }
+    Ok((start, end))
+}
+
+fn media_headers(mime: &str, total: u64) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = HeaderValue::from_str(mime) { headers.insert(header::CONTENT_TYPE, value); }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    if let Ok(value) = HeaderValue::from_str(&total.to_string()) { headers.insert(header::HeaderName::from_static("x-media-total-length"), value); }
+    headers
+}
+
+async fn serve_asset(state: ServerState, id: String, params: Params, request_headers: HeaderMap, head_only: bool) -> Response {
+    let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
+    let store = match store(&state) { Ok(store) => store, Err(response) => return response };
+    let asset = match store.get(provider, account, &id) {
+        Ok(Some(asset)) if asset.state == "sealed" => asset,
+        Ok(_) => return management_error(StatusCode::NOT_FOUND, "媒体资源不存在或尚未封存"),
+        Err(message) => return management_error(StatusCode::INTERNAL_SERVER_ERROR, message),
+    };
+    let total = asset.byte_length.unwrap_or(0);
+    let range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let (start, end, partial) = match range {
+        Some(value) => match parse_range(value, total) {
+            Ok((start, end)) => (start, end, true),
+            Err(message) => {
+                let mut response = management_error(StatusCode::RANGE_NOT_SATISFIABLE, message);
+                if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                    response.headers_mut().insert(header::CONTENT_RANGE, value);
+                }
+                return response;
+            }
+        },
+        None if total <= 1024 * 1024 => (0, total.saturating_sub(1), false),
+        None => {
+            let mut response = management_error(StatusCode::RANGE_NOT_SATISFIABLE, "文件超过 1 MiB，请使用分段 Range 下载");
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                response.headers_mut().insert(header::CONTENT_RANGE, value);
+            }
+            return response;
+        }
+    };
+    let length = if total == 0 { 0 } else { end.saturating_sub(start).saturating_add(1) };
+    if length > 1024 * 1024 {
+        let mut response = management_error(StatusCode::RANGE_NOT_SATISFIABLE, "单次 Range 最大为 1 MiB");
+        if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) {
+            response.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
+        return response;
+    }
+    let mut headers = media_headers(&asset.mime_type, total);
+    if let Ok(value) = HeaderValue::from_str(&length.to_string()) { headers.insert(header::CONTENT_LENGTH, value); }
+    if partial {
+        if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+            headers.insert(header::CONTENT_RANGE, value);
+        }
+    }
+    if head_only {
+        return (if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK }, headers).into_response();
+    }
+    match store.read_range(provider, account, &id, start, length as usize) {
+        Ok((_asset, bytes)) => (if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK }, headers, Body::from(bytes)).into_response(),
+        Err(message) => management_error(StatusCode::INTERNAL_SERVER_ERROR, message),
+    }
+}
+
+/// GET /api/media/assets/{id}?provider=&account= (supports bounded Range)
+pub async fn download(Path(id): Path<String>, State(state): State<ServerState>, Query(params): Query<Params>, headers: HeaderMap) -> Response {
+    serve_asset(state, id, params, headers, false).await
+}
+
+/// HEAD /api/media/assets/{id}?provider=&account=
+pub async fn head(Path(id): Path<String>, State(state): State<ServerState>, Query(params): Query<Params>, headers: HeaderMap) -> Response {
+    serve_asset(state, id, params, headers, true).await
+}
+
+/// DELETE /api/media/assets/{id}?provider=&account=
+pub async fn delete(Path(id): Path<String>, State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
+    let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
+    match store(&state).and_then(|store| store.delete(provider, account, &id)
+        .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
+        Ok(deleted) => Json(json!({"success":true,"deleted":deleted})).into_response(),
+        Err(response) => response,
+    }
+}
