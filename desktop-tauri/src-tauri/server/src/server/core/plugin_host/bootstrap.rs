@@ -531,10 +531,12 @@ fn persistent_media_asset_call(
         "media.asset.delete" => {
             let resource_id = field("resource_id");
             let existing = assets.get(provider, account, resource_id)?;
-            let task = existing.as_ref().and_then(|asset| tasks.get(provider, account, &asset.task_id).ok().flatten());
+            let task = if let Some(asset) = existing.as_ref() {
+                tasks.get(provider, account, &asset.task_id)?
+            } else { None };
             let deleted = assets.delete(provider, account, resource_id)?;
             if deleted {
-                if let Some(task) = task.filter(|task| !matches!(task.status,
+                if let Some(task) = task.filter(|task| !matches!(&task.status,
                     Status::Completed | Status::Failed | Status::Canceled))
                 {
                     let _ = tasks.advance(provider, account, &task.task_id, task.revision,
