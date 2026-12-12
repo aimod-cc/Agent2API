@@ -142,7 +142,7 @@ The route must not be enabled for providers that do not declare the capability. 
 db::provider_media_assets::Store stores bytes below the host database directory using opaque generated names; provider code never supplies a path. It validates provider/account/task ownership, image/video MIME allowlists, byte budgets, ordered append offsets, sealed file length, and SHA-256 metadata. The private directory is 0700 on Unix.
 
 Protected management routes are registered under /api/media/assets:
-- GET /api/media/assets?provider=&account=&limit=&before=&before_id= lists a bounded newest-first page scoped to one provider/account. Responses include `has_more` and `next_cursor`; the composite `(created_at, resource_id)` cursor prevents same-millisecond records from being skipped.
+- GET /api/media/assets?provider=&account=&limit=&before=&before_id= lists a bounded newest-first page scoped to one provider/account. Responses include `has_more` and `next_cursor`; the composite `(created_at, resource_id)` cursor prevents same-millisecond records from being skipped. `limit` is strictly 1–200 (default 50); malformed limits, timestamps, missing timestamp components, and empty/oversized resource cursors are rejected as HTTP 400 rather than silently defaulted or reported as server errors.
 - GET /api/media/assets/{id}?provider=&account= reads a small asset or a bounded Range slice (maximum 1 MiB per request).
 - HEAD /api/media/assets/{id}?provider=&account= returns MIME, total length, and Range metadata without reading the bytes.
 - DELETE /api/media/assets/{id}?provider=&account= deletes only the scoped resource and clears the task output pointer.
