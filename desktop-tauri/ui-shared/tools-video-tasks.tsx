@@ -56,6 +56,7 @@ export function VideoTaskManager({ api, accounts }: {
   const [loading, setLoading] = React.useState(false)
   const [busy, setBusy] = React.useState('')
   const [error, setError] = React.useState('')
+  const requestSequence = React.useRef(0)
 
   React.useEffect(() => {
     if (!available.some(account => account.id === accountId)) {
@@ -64,19 +65,22 @@ export function VideoTaskManager({ api, accounts }: {
   }, [available, accountId])
 
   const load = React.useCallback(async () => {
-    if (!accountId) { setTasks([]); setLoading(false); return }
+    const sequence = ++requestSequence.current
+    const selectedAccount = accountId
+    if (!selectedAccount) { setTasks([]); setLoading(false); return }
     setLoading(true)
     try {
-      setTasks(await api.list(accountId))
-      setError('')
+      const next = await api.list(selectedAccount)
+      if (sequence === requestSequence.current) { setTasks(next); setError('') }
     } catch (failure) {
-      setError(t(failure instanceof Error ? failure.message : String(failure)))
+      if (sequence === requestSequence.current) setError(t(failure instanceof Error ? failure.message : String(failure)))
     } finally {
-      setLoading(false)
+      if (sequence === requestSequence.current) setLoading(false)
     }
   }, [api, accountId])
 
   React.useEffect(() => {
+    setTasks([])
     void load()
     const timer = window.setInterval(() => {
       if (!document.hidden) void load()
