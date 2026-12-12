@@ -511,7 +511,7 @@ mod tests {
         let store = Store::new(db).unwrap();
         let asset = store.begin("muse","account-a",&task.task_id,"image","image/png",now,None).unwrap();
         store.append("muse","account-a",&asset.resource_id,0,b"partial").unwrap();
-        let stale_before = now.saturating_add(1);
+        let stale_before = now;
         store.db.with_mut(|conn| conn.execute(
             "UPDATE provider_media_resources SET updated_at=?1 WHERE resource_id=?2",
             params![now.saturating_sub(1),asset.resource_id],
