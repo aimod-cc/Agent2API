@@ -41,22 +41,37 @@ fn management_error(status: StatusCode, message: impl Into<String>) -> Response 
     (status, Json(json!({"success":false,"error":message.into()}))).into_response()
 }
 
-/// GET /api/media/assets?provider=&account=&limit=&before=
+fn parse_list_pagination(params: &Params) -> Result<(usize, Option<i64>, Option<String>), &'static str> {
+    let limit = match params.get("limit") {
+        Some(value) => value.parse::<usize>().map_err(|_| "媒体列表 limit 参数无效")?,
+        None => 50,
+    };
+    if !(1..=200).contains(&limit) {
+        return Err("媒体列表 limit 必须在 1 到 200 之间");
+    }
+    let before = params.get("before").map(|value| {
+        value.parse::<i64>().map_err(|_| "媒体列表时间游标无效")
+    }).transpose()?;
+    let before_id = params.get("before_id").cloned();
+    if let Some(id) = &before_id {
+        if id.is_empty() || id.len() > 128 {
+            return Err("媒体列表资源游标无效");
+        }
+        if before.is_none() {
+            return Err("媒体列表游标缺少时间戳");
+        }
+    }
+    Ok((limit, before, before_id))
+}
+
+/// GET /api/media/assets?provider=&account=&limit=&before=&before_id=
 pub async fn list(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
     let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
-    let limit = params.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 200);
-    let before = match params.get("before") {
-        Some(value) => match value.parse::<i64>() {
-            Ok(value) => Some(value),
-            Err(_) => return management_error(StatusCode::BAD_REQUEST, "媒体列表时间游标无效"),
-        },
-        None => None,
+    let (limit, before, before_id) = match parse_list_pagination(&params) {
+        Ok(value) => value,
+        Err(message) => return management_error(StatusCode::BAD_REQUEST, message),
     };
-    let before_id = params.get("before_id").map(String::as_str);
-    if before.is_none() && before_id.is_some() {
-        return management_error(StatusCode::BAD_REQUEST, "媒体列表游标缺少时间戳");
-    }
-    match store(&state).and_then(|store| store.list(provider, account, limit + 1, before, before_id)
+    match store(&state).and_then(|store| store.list(provider, account, limit + 1, before, before_id.as_deref())
         .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
         Ok(mut assets) => {
             let has_more = assets.len() > limit;
@@ -211,7 +226,39 @@ pub async fn delete(Path(id): Path<String>, State(state): State<ServerState>, Qu
 
 #[cfg(test)]
 mod tests {
-    use super::parse_range;
+    use super::{parse_list_pagination, parse_range};
+    use std::collections::HashMap;
+
+    #[test]
+    fn parses_bounded_media_history_pagination() {
+        let mut params = HashMap::new();
+        assert_eq!(parse_list_pagination(&params).unwrap(), (50, None, None));
+        params.insert("limit".into(), "200".into());
+        params.insert("before".into(), "1700000000123".into());
+        params.insert("before_id".into(), "asset-123".into());
+        assert_eq!(parse_list_pagination(&params).unwrap(), (200, Some(1700000000123), Some("asset-123".into())));
+    }
+
+    #[test]
+    fn rejects_malformed_media_history_pagination_as_client_input() {
+        let mut params = HashMap::new();
+        params.insert("limit".into(), "many".into());
+        assert!(parse_list_pagination(&params).is_err());
+        params.insert("limit".into(), "0".into());
+        assert!(parse_list_pagination(&params).is_err());
+        params.insert("limit".into(), "201".into());
+        assert!(parse_list_pagination(&params).is_err());
+        params.clear();
+        params.insert("before_id".into(), "asset-123".into());
+        assert!(parse_list_pagination(&params).is_err());
+        params.insert("before".into(), "not-a-timestamp".into());
+        assert!(parse_list_pagination(&params).is_err());
+        params.insert("before".into(), "1700000000123".into());
+        params.insert("before_id".into(), "".into());
+        assert!(parse_list_pagination(&params).is_err());
+        params.insert("before_id".into(), "x".repeat(129));
+        assert!(parse_list_pagination(&params).is_err());
+    }
 
     #[test]
     fn parses_standard_suffix_and_open_ranges() {
