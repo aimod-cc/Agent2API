@@ -159,7 +159,9 @@ pub async fn cancel_task(
     Query(params): Query<Params>,
 ) -> Response {
     let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
-    match task_store(&state).and_then(|store| store.request_cancel(provider, account, &task_id, crate::server::core::plugin_host::media_now_ms())
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
+    match task_store(&state).and_then(|store| store.request_cancel(provider, account, &task_id, now)
         .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
         Ok(task) => {
             let status = if task.status == crate::server::db::provider_media_tasks::Status::CancelPending {
