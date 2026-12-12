@@ -76,8 +76,16 @@ fn task_view(task: Task) -> serde_json::Value {
         crate::server::core::plugin_host::redact_diagnostic(message)
             .chars().take(512).collect::<String>()
     });
+    let request = serde_json::from_str::<serde_json::Value>(&task.request_json).unwrap_or(serde_json::Value::Null);
+    let task_id = task.task_id.clone();
+    let prompt_preview = request.get("prompt").and_then(serde_json::Value::as_str)
+        .map(|prompt| prompt.chars().take(160).collect::<String>());
     json!({
-        "id":task.task_id,
+        "id":task_id.clone(),
+        "task_id":task_id,
+        "prompt_preview":prompt_preview,
+        "duration_seconds":request.get("duration_seconds").and_then(serde_json::Value::as_u64),
+        "aspect_ratio":request.get("aspect_ratio").and_then(serde_json::Value::as_str),
         "provider":task.provider_id,
         "account":task.account_id,
         "media_kind":task.media_kind,
