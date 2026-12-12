@@ -358,6 +358,50 @@ function RefreshButton({ id, onClick }: { id: string; onClick: () => void }) {
 function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
   const app = snap.app
   const [loginNoAutoOpen, setLoginNoAutoOpen] = useLoginNoAutoOpen()
+  const [newAccountsDisabled, setNewAccountsDisabled] = React.useState(false)
+  const [newAccountsDisabledReady, setNewAccountsDisabledReady] = React.useState(false)
+  const [newAccountsDisabledBusy, setNewAccountsDisabledBusy] = React.useState(false)
+
+  React.useEffect(() => {
+    let active = true
+    const loadConfig = async () => {
+      try {
+        const res = await shared().workbuddyDesktop?.getConfig?.()
+        if (!active) return
+        const data = (res && typeof res === 'object' && 'data' in res && res.data && typeof res.data === 'object')
+          ? (res.data as Record<string, unknown>)
+          : (res as Record<string, unknown> | null)
+        setNewAccountsDisabled(data?.newAccountsDisabledByDefault === true)
+      } catch {
+        // 忽略首次读取失败，保留默认关闭态
+      } finally {
+        if (active) setNewAccountsDisabledReady(true)
+      }
+    }
+    void loadConfig()
+    return () => { active = false }
+  }, [])
+
+  const toggleNewAccountsDisabled = async (next: boolean) => {
+    if (newAccountsDisabledBusy) return
+    const prev = newAccountsDisabled
+    setNewAccountsDisabled(next)
+    setNewAccountsDisabledBusy(true)
+    try {
+      const res = await shared().workbuddyDesktop?.saveConfig?.({ newAccountsDisabledByDefault: next })
+      const data = (res && typeof res === 'object' && 'data' in res && res.data && typeof res.data === 'object')
+        ? (res.data as Record<string, unknown>)
+        : (res as Record<string, unknown> | null)
+      const saved = typeof data?.newAccountsDisabledByDefault === 'boolean' ? data.newAccountsDisabledByDefault : next
+      setNewAccountsDisabled(saved)
+      toast(saved ? t('已开启：新导入/添加的账号将默认设为禁用') : t('已关闭：新导入/添加的账号将默认启用'))
+    } catch (error) {
+      setNewAccountsDisabled(prev)
+      toast(t('保存失败：{message}', { message: error instanceof Error ? error.message : String(error) }), 'err')
+    } finally {
+      setNewAccountsDisabledBusy(false)
+    }
+  }
   // 轻量模式只挂在「关闭到托盘」上（关闭即退出时没有窗口可轻量），
   // 状态行按 未开启托盘 → 开启托盘 → 轻量模式 三级派生
   const appState = app.status === 'unavailable'
@@ -439,11 +483,23 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
               checked={loginNoAutoOpen}
               onCheckedChange={setLoginNoAutoOpen}
             />
+            <SwitchRow
+              id='settings-new-accounts-disabled'
+              label={t('新导入/添加的账号默认设为禁用')}
+              checked={newAccountsDisabled}
+              disabled={!newAccountsDisabledReady || newAccountsDisabledBusy}
+              onCheckedChange={next => void toggleNewAccountsDisabled(next)}
+            />
           </div>
           <div className='settings-state'>
             {loginNoAutoOpen
               ? t('使用系统浏览器登录时，仅在弹窗内生成只读授权链接供复制，不自动拉起默认浏览器。')
               : t('使用系统浏览器登录时，自动拉起默认浏览器，同时在弹窗内保留授权链接供复制。')}
+          </div>
+          <div className='settings-state'>
+            {newAccountsDisabled
+              ? t('已开启：新添加或导入的账号将默认处于禁用状态（不自动查余额、不签到、不参与转发），便于先分配独立代理再手动启用；已有账号重新登录不受影响。')
+              : t('已关闭：新添加或导入的账号默认启用；多号场景如需先分配独立代理再联网，可开启此项。')}
           </div>
         </CardContent>
       </Card>

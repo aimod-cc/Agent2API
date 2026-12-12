@@ -160,7 +160,7 @@
 .models-table thead th {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 4;
   padding: 8px;
   border-bottom: 1px solid var(--border);
   background: var(--table-head-bg);
@@ -168,14 +168,14 @@
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: .05em;
-  text-align: left;
+  text-align: center;
   white-space: nowrap;
 }
 
 .models-table td { padding: 8px; border-bottom: 1px solid var(--hairline); vertical-align: middle; }
 .models-table tbody tr:last-child td { border-bottom: 0; }
 .models-table tbody tr:hover td { background: var(--row-hover); }
-.models-table th.r, .models-table td.r { text-align: right; }
+.models-table td.r { text-align: right; }
 .models-table td.empty { padding: 26px 8px; text-align: center; color: var(--text-3); }
 
 /* ── 模型管理页的密度与表头（2026-10 重设计）──────────────
@@ -236,7 +236,7 @@
     position: sticky;
     top: 0;
     right: 0;
-    z-index: 3;
+    z-index: 5;
     background: var(--table-head-bg);
     box-shadow: -1px 0 0 var(--hairline);
   }
@@ -260,7 +260,6 @@
 
 /* 列宽（方案 A 默认 6 列合计 100%，展开独立列后由 table-layout + min-width 自动配合横向滚动） */
 .models-table .c-check { width: 3.5%; }
-.models-table th[data-col="check"] { text-align: center; }
 .models-table .c-model { width: 22%; }
 .models-table .c-rate { width: 6.5%; }
 .models-table .c-pricing { width: 12.5%; }
@@ -304,8 +303,6 @@
    收到 8px（与表头同一档）后行高约 46px —— 名称与最近检测仍是两行读数，
    不靠压缩字号换密度。 */
 .page[data-page="proxies"] .models-table td { padding: 8px 12px; }
-.page[data-page="proxies"] .models-table th[data-col="pick"],
-.page[data-page="proxies"] .models-table th[data-col="state"] { text-align: center; }
 
 /* 禁用 / 已删除的行整体压淡，开关与操作列保持可点 */
 .models-table tr.off td { opacity: .5; }
@@ -609,7 +606,6 @@
 .keys-search { width: 268px; max-width: 100%; }
 .keys-table thead th { padding: 8px 12px; font-size: 11px; letter-spacing: 0; }
 .keys-table td { padding: 10px 12px; }
-.keys-table th[data-col="state"] { text-align: center; }
 .keys-name-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .keys-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .keys-name-text { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -671,7 +667,35 @@
   .keys-search { width: 100%; }
 }
 .keys-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.keys-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .keys-field-label { font-size: 12px; font-weight: 500; color: var(--text-2); }
+.keys-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+}
+.keys-mode-btn {
+  height: 20px;
+  padding: 0 7px;
+  border: none;
+  border-radius: calc(var(--r-sm) - 1px);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1;
+  transition: background-color .14s ease, color .14s ease;
+}
+.keys-mode-btn:hover:not(:disabled) { color: var(--text); }
+.keys-mode-btn.is-active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
+.keys-mode-btn.is-active.is-deny { background: var(--danger-soft); color: var(--danger); box-shadow: none; }
+.keys-expiry-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.keys-expiry-input { width: 204px; flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.keys-time-cell { display: flex; flex-direction: column; gap: 2px; }
+.keys-time-sub { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.keys-time-sub.is-expired { color: var(--danger); font-weight: 500; }
 .keys-sub-label { font-size: 12.5px; font-weight: 600; color: var(--text); }
 .keys-hint-line { margin: 0; font-size: 11.5px !important; line-height: 1.5 !important; color: var(--text-3) !important; }
 .keys-readonly-key { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 30px; padding: 0 6px 0 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }

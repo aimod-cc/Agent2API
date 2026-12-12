@@ -116,6 +116,13 @@ pub const KEY_DEVELOPER_ROLE_COMPAT: &str = "developerRoleCompat";
 /// 报表规则与来源声明不改变此开关的作用范围。
 pub const KEY_THIRD_PARTY_REASONING_COLLAPSE: &str = "thirdPartyReasoningCollapse";
 
+/// 新导入/添加的账号默认设为禁用开关（config.json 键，默认关闭）。
+///
+/// 开启后，任何新添加或导入的账号落库时默认 `enabled = false`（不参与转发、
+/// 不自动查余额、不自动签到），方便多号场景先绑定独立代理后再手动启用；
+/// 已有账号重新登录或刷新凭证时保留原有启用状态，不受此开关影响。
+pub const KEY_NEW_ACCOUNTS_DISABLED_BY_DEFAULT: &str = "newAccountsDisabledByDefault";
+
 /// **Cline 转发头的逐键覆盖**（config.json 键）。
 ///
 /// 形状：`{"User-Agent": "Cline/3.0.62", ...}`（string → string）。语义是

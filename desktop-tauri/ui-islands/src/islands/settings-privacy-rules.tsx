@@ -174,7 +174,7 @@ export function PrivacyCustomRulesSection({
             <TableHead>{t('名称 / 类别')}</TableHead>
             <TableHead>{t('匹配表达式')}</TableHead>
             <TableHead>{t('动作')}</TableHead>
-            <TableHead className='text-right'>{t('操作')}</TableHead>
+            <TableHead>{t('操作')}</TableHead>
           </TableRow></TableHeader>
           <TableBody>
             {rules.map(rule => (

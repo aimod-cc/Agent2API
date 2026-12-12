@@ -126,6 +126,8 @@ type TableSpec = {
   label?: string
   /** 列结构版本号：递增时说明列集合发生了结构性合并/重设计，自动迁移到新默认配置 */
   schemaVersion?: number
+  /** 默认表头对齐（不声明即居中） */
+  headerAlign?: Align
   columns: ColumnDecl[]
   mount?: string | (() => Element | null)
   /** 改动落地后的回调：各表拿它重画自己（表头重排 + 数据行） */
@@ -136,10 +138,10 @@ type TableSpec = {
 }
 
 /** 登记项 = 声明 + 当前配置（配置是运行期被面板改写的那一份，五张表也读它） */
-type TableEntry = TableSpec & { config: ColConfigItem[] }
+type TableEntry = TableSpec & { config: ColConfigItem[]; headerAlign: Align }
 
-/** 存盘形态 v2：`{ v, sv, defaults, items }`；v1 是裸数组（见 normalize） */
-type SavedV2 = { v?: number; sv?: number; defaults?: Record<string, string>; items?: unknown[] }
+/** 存盘形态 v2：`{ v, sv, headerAlign, defaults, items }`；v1 是裸数组（见 normalize） */
+type SavedV2 = { v?: number; sv?: number; headerAlign?: unknown; defaults?: Record<string, string>; items?: unknown[] }
 
 /**
  * window 上由其它脚本 / 其它岛挂载的共享桥。
@@ -163,6 +165,10 @@ function shared(): SharedWindow {
 
 /** 注册过的表：id → 登记项 */
 const registry = new Map<string, TableEntry>()
+
+function defaultHeaderAlignOf(spec: TableSpec): Align {
+  return spec.headerAlign || 'center'
+}
 
 function defaultsOf(spec: TableSpec): ColConfigItem[] {
   return spec.columns.map(column => ({
@@ -229,30 +235,27 @@ function insertBySpecOrder(out: ColConfigItem[], spec: TableSpec, item: ColConfi
   out.unshift(item)
 }
 
-function load(spec: TableSpec): ColConfigItem[] {
+function loadState(spec: TableSpec): { config: ColConfigItem[]; headerAlign: Align } {
   try {
     const raw = localStorage.getItem(STORE_PREFIX + spec.id)
-    return normalize(spec, raw ? JSON.parse(raw) : [])
+    const parsed: unknown = raw ? JSON.parse(raw) : []
+    const savedObject = !Array.isArray(parsed) && parsed && typeof parsed === 'object' ? (parsed as SavedV2) : null
+    const schemaExpired = Boolean(spec.schemaVersion && (savedObject?.sv ?? 1) < spec.schemaVersion)
+    const headerAlign = !schemaExpired && isAlign(savedObject?.headerAlign)
+      ? savedObject.headerAlign
+      : defaultHeaderAlignOf(spec)
+    return { config: normalize(spec, parsed), headerAlign }
   } catch {
     // 存坏了就退回默认：列设置读不出来不该让整张表渲染不了
-    return defaultsOf(spec)
+    return { config: defaultsOf(spec), headerAlign: defaultHeaderAlignOf(spec) }
   }
 }
 
-/**
- * 写盘。存 `{ v, defaults, items }`：
- *   · `items` 是配置本体（key / visible / align），与 v1 的裸数组同形；
- *   · `defaults` 是**本次写盘时各列的默认对齐**，只为下次启动时能分辨「存的这一档是
- *     用户挑的」还是「当时的默认值」—— 见 normalize。不写这份快照，将来再改默认值时
- *     就没法只对「没动过的列」生效。
- * 多出来的 v / defaults 两个键不影响老版本读它（老代码只读数组本身会失败，于是退回默认
- * —— 那正是升级前的行为，不会更糟）。
- */
 function persist(spec: TableEntry): void {
   try {
     const defaults: Record<string, string> = {}
     for (const column of spec.columns) defaults[column.key] = column.align || 'left'
-    const payload: SavedV2 = { v: 2, defaults, items: spec.config }
+    const payload: SavedV2 = { v: 2, headerAlign: spec.headerAlign, defaults, items: spec.config }
     if (spec.schemaVersion) payload.sv = spec.schemaVersion
     localStorage.setItem(STORE_PREFIX + spec.id, JSON.stringify(payload))
   } catch {
@@ -266,9 +269,11 @@ function persist(spec: TableEntry): void {
 type ColSettingsHandle = {
   apply<C extends { key: string }>(columns: C[]): (C & { align: Align })[]
   config(): ColConfigItem[]
+  headerAlign(): Align
 }
 
 const configOf = (id: string): ColConfigItem[] | null => registry.get(id)?.config || null
+const headerAlignOf = (id: string): Align => registry.get(id)?.headerAlign || 'center'
 
 /**
  * 把一份「按渲染顺序排好的列数组」投影成用户配置的顺序与显隐，并带上对齐。
@@ -468,9 +473,17 @@ function ColSettingsPanel({ spec, anchor, repaintRef, onClose }: PanelProps) {
     commit(spec)
   }
 
-  /** 恢复默认：顺序、显隐、对齐一起回到列声明（旧实现同） */
+  /** 表头对齐三档（整表统一） */
+  function setHeaderAlign(next: Align): void {
+    if (spec.headerAlign === next) return
+    spec.headerAlign = next
+    commit(spec)
+  }
+
+  /** 恢复默认：顺序、显隐、内容对齐与表头对齐一起回到默认 */
   function resetAll(): void {
     spec.config = defaultsOf(spec)
+    spec.headerAlign = defaultHeaderAlignOf(spec)
     commit(spec)
   }
 
@@ -542,7 +555,20 @@ function ColSettingsPanel({ spec, anchor, repaintRef, onClose }: PanelProps) {
         className='w-[336px]'
         aria-label={t('{name}的列设置', { name: spec.label || spec.id })}
       >
-        {/* 表头：与数据行同一套网格，四列依次是 手柄 / 列名 / 显示 / 对齐 */}
+        {/* 整表表头对齐：与下方每行的内容对齐右缘对齐 */}
+        <div className={cn(ROW_GRID, 'border-b border-hairline px-3 py-2')}>
+          <span />
+          <span className='col-span-2 text-xs font-medium text-foreground'>{t('表头对齐')}</span>
+          <SegmentedControl
+            className='w-full justify-center'
+            options={ALIGNS}
+            value={spec.headerAlign}
+            onValueChange={next => setHeaderAlign(next)}
+            aria-label={t('「{name}」的表头对齐', { name: spec.label || spec.id })}
+          />
+        </div>
+
+        {/* 列头：与数据行同一套网格，四列依次是 手柄 / 列名 / 显示 / 内容对齐 */}
         <div
           className={cn(
             ROW_GRID,
@@ -553,7 +579,7 @@ function ColSettingsPanel({ spec, anchor, repaintRef, onClose }: PanelProps) {
           <span />
           <span className='text-center'>{t('列')}</span>
           <span className='text-center'>{t('显示')}</span>
-          <span className='text-center'>{t('对齐')}</span>
+          <span className='text-center'>{t('内容对齐')}</span>
         </div>
 
         {/* 行区滚动：列多时面板不跟着长，最大高度由外层（组件库）的 max-h 兜底 */}
@@ -581,10 +607,7 @@ function ColSettingsPanel({ spec, anchor, repaintRef, onClose }: PanelProps) {
                   {GRIP_ICON}
                 </span>
                 <div className='min-w-0'>
-                  <div className='truncate text-xs text-foreground' title={label}>{label}</div>
-                  {decl?.desc ? (
-                    <div className='truncate text-[10.5px] text-muted-foreground' title={decl.desc}>{decl.desc}</div>
-                  ) : null}
+                  <div className='truncate text-xs text-foreground' title={decl?.desc ? `${label} · ${decl.desc}` : label}>{label}</div>
                 </div>
                 <Switch
                   className='justify-self-center'
@@ -698,7 +721,8 @@ function syncStaticHead(
       col?.remove()
       continue
     }
-    applyAlign(th, item.align)
+    const isSelectionCol = item.key === 'pick' || item.key === 'check'
+    applyAlign(th, isSelectionCol ? item.align : spec.headerAlign)
     // 顺序即配置顺序：appendChild 把它们逐个移到末尾，最终顺序就是遍历顺序
     row.appendChild(th)
     if (col && group) group.appendChild(col)
@@ -751,7 +775,8 @@ function mountOf(spec: TableSpec): Element | null {
  * 顺序产出单元格（模型管理 / 网关 Key 的 DOM 同步按位置给 <td> 认列，靠的就是它）。
  */
 function register(spec: TableSpec): ColSettingsHandle {
-  const entry: TableEntry = { ...spec, config: load(spec) }
+  const initial = loadState(spec)
+  const entry: TableEntry = { ...spec, config: initial.config, headerAlign: initial.headerAlign }
   registry.set(spec.id, entry)
   const host = mountOf(spec)
   const button = makeButton(entry)
@@ -762,12 +787,13 @@ function register(spec: TableSpec): ColSettingsHandle {
   return {
     apply: columns => apply(spec.id, columns),
     config: () => entry.config,
+    headerAlign: () => entry.headerAlign,
   }
 }
 
 /* ─── 注册：对外契约 ─────────────────────────── */
 
-window.wbColSettings = { register, apply, configOf, syncStaticHead, close: closePanel }
+window.wbColSettings = { register, apply, configOf, headerAlignOf, syncStaticHead, close: closePanel }
 
 declare global {
   interface Window {
@@ -779,6 +805,8 @@ declare global {
       apply<C extends { key: string }>(id: string, columns: C[]): (C & { align: Align })[]
       /** 直接拿有序配置（自己判断显隐与对齐） */
       configOf(id: string): ColConfigItem[] | null
+      /** 读取整张表的表头对齐方式（默认居中） */
+      headerAlignOf(id: string): Align
       /** 静态表头就地重排（模型管理 / 网关 Key）；viewHidden 是视图级额外隐藏集合 */
       syncStaticHead(id: string, table: Element | null | undefined, viewHidden?: ReadonlySet<string> | null): void
       /** 收起浮层（切页时由 app.js 调） */

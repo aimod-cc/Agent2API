@@ -10,7 +10,7 @@ if (target) {
   // 登录、账号选择、助手会话、日志游标和侧栏布局不能沿用另一台服务器的缓存。
   // 只共享与服务器无关的界面偏好；不改变原来的本机存储键。
   const prefix = `remote:${target.id}:${encodeURIComponent(target.base)}:`;
-  const common = new Set(['workbuddy-desktop-theme', 'workbuddy-desktop-zoom', 'workbuddy-desktop-locale', 'agent2api.locale']);
+  const common = new Set(['workbuddy-desktop-theme', 'workbuddy-desktop-zoom', 'workbuddy-desktop-locale', 'agent2api.locale', 'workbuddy-desktop-chinese-units']);
   for (const property of ['localStorage', 'sessionStorage']) {
     const storage = window[property];
     const name = key => common.has(String(key)) ? String(key) : prefix + key;

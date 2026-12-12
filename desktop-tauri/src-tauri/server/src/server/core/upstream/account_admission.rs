@@ -248,6 +248,14 @@ fn queue_wait_reason(waited_concurrency: bool, waited_rpm: bool) -> &'static str
     }
 }
 
+fn format_provider_labels(providers: &[&str]) -> String {
+    providers
+        .iter()
+        .map(|provider| crate::server::core::providers::label_of(provider))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn busy_timeout(
     providers: &[&str],
     tried_count: usize,
@@ -258,7 +266,7 @@ fn busy_timeout(
         "[Upstream]",
         &format!(
             "⚠️ 路由内可用账号均忙，排队超时 (503 account_busy): 提供商=[{}] 已尝试排除={} 等待={}ms 上限={}s",
-            providers.join(","),
+            format_provider_labels(providers),
             tried_count,
             waited.as_millis(),
             wait_seconds,
@@ -287,7 +295,7 @@ fn rpm_timeout(
         &format!(
             "⚠️ 路由内可用账号均已达本地请求速率上限（RPM），{} (429 account_rate_limited): 提供商=[{}] 已尝试排除={} 等待={}ms 上限={}s",
             if wait_seconds == 0 { "未开启等待直接拒绝" } else { "排队等待超时" },
-            providers.join(","),
+            format_provider_labels(providers),
             tried_count,
             waited.as_millis(),
             wait_seconds,

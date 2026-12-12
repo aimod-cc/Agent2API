@@ -130,7 +130,15 @@
       id: 'proxies',
       mode: 'table',
       root: 'table.proxies-table',
-      columns: ['pick', 'name', 'addr', 'state', 'test', 'act'].map(key => ({ key })),
+      columns: [
+        { key: 'pick', minWidth: 38 },
+        { key: 'name', minWidth: 120 },
+        { key: 'addr', minWidth: 160 },
+        { key: 'usage', minWidth: 108 },
+        { key: 'state', minWidth: 64 },
+        { key: 'test', minWidth: 160 },
+        { key: 'act', minWidth: 164 },
+      ],
       columnsOf: visibleColumnsOf(() => window.wbProxiesPanel?.visibleColumns?.()),
     },
     {
@@ -215,6 +223,73 @@
         { key: 'reason', minWidth: 200 },
         { key: 'action', minWidth: 96 },
       ],
+    },
+    // 系统日志（islands/logs-list.tsx）：grid 模式，与请求日志共用同一套拖动与横滚口径。
+    {
+      id: 'event-logs',
+      mode: 'grid',
+      root: '#log-list',
+      head: '.event-log-head',
+      varName: '--log-cols',
+      spanVar: '--log-row-min',
+      columns: [
+        { key: 'time', sel: '.event-log-col-time', track: '140px' },
+        { key: 'level', sel: '.event-log-col-level', track: '56px' },
+        { key: 'source', sel: '.event-log-col-source', track: 'minmax(110px, 180px)' },
+        { key: 'message', sel: '.event-log-col-message', track: 'minmax(240px, 1fr)' },
+        { key: 'count', sel: '.event-log-col-count', track: '56px' },
+        { key: 'act', sel: '.event-log-col-act', track: '64px' },
+      ],
+    },
+    // 自动维护「执行记录」主表（ui-shared/maintenance-records.tsx）。
+    {
+      id: 'maintenance-history',
+      mode: 'table',
+      root: '#maintenance-history-table',
+      columns: [
+        { key: 'time', minWidth: 132 },
+        { key: 'task', minWidth: 108 },
+        { key: 'source', minWidth: 78 },
+        { key: 'status', minWidth: 84 },
+        { key: 'summary', minWidth: 168 },
+        { key: 'duration', minWidth: 68 },
+        { key: 'action', minWidth: 84 },
+      ],
+    },
+    // 定时任务列表（islands/scheduled-jobs-page.tsx）。
+    {
+      id: 'scheduled-jobs',
+      mode: 'table',
+      root: '#scheduled-jobs-table',
+      columns: [
+        { key: 'job', minWidth: 180 },
+        { key: 'schedule', minWidth: 120 },
+        { key: 'proxy', minWidth: 136 },
+        { key: 'lastRun', minWidth: 124 },
+        { key: 'enabled', minWidth: 60 },
+        { key: 'actions', minWidth: 168 },
+      ],
+    },
+    // MCP & Skills 工具服务表（islands/tools-page.tsx，桌面端多 1 列「本机接入」）。
+    {
+      id: 'tools-services',
+      mode: 'table',
+      root: '#tools-services-table',
+      columns: [
+        { key: 'name', minWidth: 180 },
+        { key: 'protocol', minWidth: 112 },
+        { key: 'status', minWidth: 96 },
+        { key: 'count', minWidth: 68 },
+        { key: 'version', minWidth: 72 },
+        { key: 'endpoint', minWidth: 140 },
+        { key: 'actions', minWidth: 84 },
+        { key: 'install', minWidth: 108 },
+      ],
+      columnsOf() {
+        const root = document.querySelector(this.root);
+        if (!root) return this.columns;
+        return this.columns.filter(column => Boolean(root.querySelector(`th[data-col="${column.key}"]`)));
+      },
     },
   ];
 
@@ -505,6 +580,7 @@
       const column = columnOfCell(table, root, grip?.parentElement);
       if (!column) return;
       event.preventDefault();
+      event.stopPropagation();
 
       const startX = event.clientX;
       const startWidth = grip.parentElement.getBoundingClientRect().width;
@@ -550,6 +626,10 @@
       persist(table);
       paint(table);
     });
+
+    root.addEventListener('click', event => {
+      if (event.target.closest?.(`.${GRIP_CLASS}`)) event.stopPropagation();
+    });
   }
 
   /**
@@ -580,35 +660,6 @@
     }).observe(root, { childList: true, subtree: true });
   }
 
-  /**
-   * 等 root 出现：注册那一刻表还没渲染出来（React 岛的首帧、弹窗里的表）时，
-   * 盯着文档等它挂上去，出现后立刻完成 恢复列宽 / 补把手 / 绑事件。
-   *
-   * 这一条是**兜底**：渲染方那侧仍可以在表头重建后调 `repaint(id)`（幂等），
-   * 但漏调不再等于「这张表永远拖不动」—— 那正是模型管理页与请求日志行为不一致的
-   * 一部分成因（请求日志踩过同一个坑，当时是靠渲染方补一次调用绕过的）。
-   */
-  function awaitRoot(table) {
-    if (typeof MutationObserver !== 'function') return;
-    if (table.awaiting) return;
-    table.awaiting = true;
-    let pending = false;
-    const observer = new MutationObserver(() => {
-      if (pending) return;
-      pending = true;
-      const flush = () => {
-        pending = false;
-        if (!rootOf(table)) return;
-        observer.disconnect();
-        table.awaiting = false;
-        attach(table);
-      };
-      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
-      else Promise.resolve().then(flush);
-    });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-  }
-
   /** 接入一张表：恢复列宽 → 补把手 → 绑事件 → 装上重绘观察者 */
   function attach(table) {
     bind(table);
@@ -617,28 +668,208 @@
     watch(table);
   }
 
-  /** 注册：root 在就立刻接入，不在就等它出现（见 awaitRoot） */
+  // ─── 全站通用表格自动接管（未显式登记的所有 <Table>）─────────────
+
+  const autoStates = new WeakMap();
+
+  function autoHeaderCells(tableEl) {
+    const rows = tableEl.querySelectorAll(':scope > thead > tr');
+    if (rows.length !== 1) return null;
+    const ths = [...rows[0].children].filter(node => node.tagName === 'TH');
+    if (ths.length < 2) return null;
+    if (ths.some(th => th.colSpan > 1 || th.rowSpan > 1)) return null;
+    return ths;
+  }
+
+  function paintAutoGrips(tableEl) {
+    const ths = autoHeaderCells(tableEl);
+    if (!ths) return;
+    ths.forEach((th, index) => {
+      const isLast = index === ths.length - 1;
+      const existing = th.querySelector(`:scope > .${GRIP_CLASS}`);
+      if (existing) {
+        if (isLast !== existing.classList.contains(GRIP_END_CLASS)) {
+          existing.classList.toggle(GRIP_END_CLASS, isLast);
+        }
+        return;
+      }
+      if (getComputedStyle(th).position === 'static') th.style.position = 'relative';
+      th.insertAdjacentHTML('beforeend', gripHtml(isLast));
+    });
+  }
+
+  function autoColumnTargets(tableEl, ths) {
+    const cols = [...tableEl.querySelectorAll(':scope > colgroup > col')];
+    return cols.length === ths.length ? cols : ths;
+  }
+
+  function applyAutoWidths(tableEl, state) {
+    const ths = autoHeaderCells(tableEl);
+    if (!ths || ths.length !== state.widths.length) return;
+    const targets = autoColumnTargets(tableEl, ths);
+    let total = 0;
+    targets.forEach((target, index) => {
+      const width = Math.max(MIN_WIDTH, Math.round(state.widths[index]));
+      target.style.width = `${width}px`;
+      total += width;
+    });
+    tableEl.style.tableLayout = 'fixed';
+    tableEl.style.minWidth = `${total}px`;
+  }
+
+  function resetAutoTable(tableEl, state) {
+    const ths = autoHeaderCells(tableEl);
+    if (ths) {
+      const targets = autoColumnTargets(tableEl, ths);
+      targets.forEach((target, index) => {
+        const orig = state.origWidths[index];
+        if (orig) target.style.width = orig;
+        else target.style.removeProperty('width');
+      });
+    }
+    if (state.origLayout) tableEl.style.tableLayout = state.origLayout;
+    else tableEl.style.removeProperty('table-layout');
+    if (state.origMinWidth) tableEl.style.minWidth = state.origMinWidth;
+    else tableEl.style.removeProperty('min-width');
+    state.active = false;
+    state.customized.clear();
+  }
+
+  function attachAutoTable(tableEl) {
+    paintAutoGrips(tableEl);
+    if (autoStates.has(tableEl)) return;
+    const state = {
+      active: false,
+      initialWidths: [],
+      widths: [],
+      origWidths: [],
+      origLayout: '',
+      origMinWidth: '',
+      customized: new Set(),
+    };
+    autoStates.set(tableEl, state);
+
+    tableEl.addEventListener('pointerdown', event => {
+      if (event.button !== 0) return;
+      const grip = event.target.closest?.(`.${GRIP_CLASS}`);
+      if (!grip) return;
+      const ths = autoHeaderCells(tableEl);
+      if (!ths) return;
+      const colIndex = ths.indexOf(grip.parentElement);
+      if (colIndex < 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+
+      if (!state.active || state.widths.length !== ths.length) {
+        const targets = autoColumnTargets(tableEl, ths);
+        state.origLayout = tableEl.style.tableLayout;
+        state.origMinWidth = tableEl.style.minWidth;
+        state.origWidths = targets.map(target => target.style.width);
+        state.initialWidths = ths.map(th => Math.max(MIN_WIDTH, Math.round(th.getBoundingClientRect().width)));
+        state.widths = state.initialWidths.slice();
+        state.customized.clear();
+        state.active = true;
+        applyAutoWidths(tableEl, state);
+      }
+
+      const startX = event.clientX;
+      const startWidth = state.widths[colIndex];
+      const total = tableEl.getBoundingClientRect().width;
+      const limit = Math.max(MIN_WIDTH, Math.round(total * 2), Math.round(startWidth));
+      grip.classList.add('active');
+      document.body.classList.add('col-resizing');
+      try { grip.setPointerCapture(event.pointerId); } catch { /* 退回全局监听 */ }
+
+      const move = moveEvent => {
+        if (moveEvent.buttons === 0) { up(); return; }
+        state.widths[colIndex] = clamp(startWidth + moveEvent.clientX - startX, MIN_WIDTH, limit);
+        state.customized.add(colIndex);
+        applyAutoWidths(tableEl, state);
+      };
+      const up = () => {
+        grip.classList.remove('active');
+        document.body.classList.remove('col-resizing');
+        try { grip.releasePointerCapture(event.pointerId); } catch { /* 已自动释放 */ }
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('pointerup', up);
+        window.removeEventListener('pointercancel', up);
+        window.removeEventListener('blur', up);
+      };
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
+      window.addEventListener('blur', up);
+    });
+
+    tableEl.addEventListener('dblclick', event => {
+      const grip = event.target.closest?.(`.${GRIP_CLASS}`);
+      if (!grip || !state.active) return;
+      const ths = autoHeaderCells(tableEl);
+      if (!ths) return;
+      const colIndex = ths.indexOf(grip.parentElement);
+      if (colIndex < 0 || !state.customized.has(colIndex)) return;
+      state.widths[colIndex] = state.initialWidths[colIndex] ?? MIN_WIDTH;
+      state.customized.delete(colIndex);
+      if (state.customized.size === 0) resetAutoTable(tableEl, state);
+      else applyAutoWidths(tableEl, state);
+    });
+
+    tableEl.addEventListener('click', event => {
+      if (event.target.closest?.(`.${GRIP_CLASS}`)) event.stopPropagation();
+    });
+  }
+
+  /** 扫描全部已登记表（含卸载重挂载）及全站任意原生 <Table> */
+  function scanTables() {
+    const managed = new Set();
+    for (const table of TABLES) {
+      const root = rootOf(table);
+      if (!root) continue;
+      managed.add(root);
+      if (table.boundRoot !== root) attach(table);
+    }
+    for (const tableEl of document.querySelectorAll('table[data-slot="table"]')) {
+      if (managed.has(tableEl)) continue;
+      if (tableEl.classList.contains('acct-table')) continue;
+      if (tableEl.getAttribute('data-col-resize') === 'false') continue;
+      attachAutoTable(tableEl);
+    }
+  }
+
+  let docObserverStarted = false;
+  function ensureDocumentObserver() {
+    if (docObserverStarted || typeof MutationObserver !== 'function') return;
+    docObserverStarted = true;
+    let pending = false;
+    new MutationObserver(() => {
+      if (pending) return;
+      pending = true;
+      const flush = () => { pending = false; scanTables(); };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
+      else Promise.resolve().then(flush);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+  }
+
+  /** 注册：root 在就立刻接入，不在则由统一文档观察者在挂载后自动接入 */
   function register(table) {
     TABLES.push(table);
     if (rootOf(table)) attach(table);
-    else awaitRoot(table);
+    ensureDocumentObserver();
   }
 
-  for (const table of TABLES.slice()) register(table);
+  for (const table of TABLES.slice()) {
+    if (rootOf(table)) attach(table);
+  }
+  scanTables();
+  ensureDocumentObserver();
 
   /**
    * 按 id 重画某张表：列设置改了显隐 / 顺序之后调它。
-   *
-   * 列宽与把手两件事都要重对一遍 —— 轨道条数（grid 模式）、覆盖值落到哪个
-   * <col>（table 模式）、以及「末列把手往里挪」这条规则，全都按当前可见列算。
-   *
-   * 也负责**补绑**：动态表（弹窗）的表头被重建之后，绑定与把手要重来一遍
-   * （见 attach）。渲染方调它即可 —— 但漏调也有 awaitRoot / watch 兜底。
    */
   function repaint(id) {
     const table = TABLES.find(item => item.id === id);
     if (!table) return;
-    if (!rootOf(table)) { awaitRoot(table); return; }
+    if (!rootOf(table)) { ensureDocumentObserver(); return; }
     attach(table);
   }
 

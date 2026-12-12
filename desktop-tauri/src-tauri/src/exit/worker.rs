@@ -188,6 +188,7 @@ fn final_exit(app: &AppHandle, shared: &Coordinator, operation: &Operation, allo
         current.phase = Phase::Done(value);
     }
     operation.changed.notify_waiters();
+    crate::crash_marker::clear_session();
     // 仅此处调用Tauri最终动作；request_restart的特殊退出码不能依赖回调阻止。
     match allow {
         Allowed::Quit(code) => app.exit(code),

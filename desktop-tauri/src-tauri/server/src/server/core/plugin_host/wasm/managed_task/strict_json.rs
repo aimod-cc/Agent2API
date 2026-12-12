@@ -175,6 +175,10 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 struct Envelope {
     #[serde(default)]
     code: Value,
+    #[serde(default)]
+    message: Value,
+    #[serde(default)]
+    msg: Value,
 }
 
 pub(super) fn code(bytes: &[u8]) -> Option<i64> {
@@ -183,4 +187,23 @@ pub(super) fn code(bytes: &[u8]) -> Option<i64> {
         .0
         .code
         .as_i64()
+}
+
+/// 从已通过严格 JSON 校验的响应里提取受控上游说明（去控制字符、限长 256 字、排除会话关键字）。
+pub(super) fn message(bytes: &[u8]) -> Option<String> {
+    let envelope = serde_json::from_slice::<Object<Envelope>>(bytes).ok()?.0;
+    let raw = [envelope.message, envelope.msg]
+        .into_iter()
+        .find_map(|value| value.as_str().map(str::to_string))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("monkeycode_ai_session") {
+        return None;
+    }
+    let clean: String = trimmed
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(256)
+        .collect();
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_string())
 }

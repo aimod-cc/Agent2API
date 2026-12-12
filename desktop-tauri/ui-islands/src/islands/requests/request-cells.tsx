@@ -810,12 +810,12 @@ export function RequestCell({
   }
 }
 
-export function headRow(columns: VisibleColumn[], namesHidden: boolean): React.ReactNode {
+export function headRow(columns: VisibleColumn[], namesHidden: boolean, headerAlign: 'left' | 'center' | 'right' = 'center'): React.ReactNode {
   return (
     <div className='req-head' key='__head'>
       {columns.map(column => (
         <span key={column.key} data-col={column.key}
-          className={`${column.sel.slice(1)}${column.key === 'dur' || column.key === 'speed' || column.key === 'billing' ? ' req-num' : ''}`}
+          className={`${column.sel.slice(1)}${column.key === 'dur' || column.key === 'speed' || column.key === 'billing' ? ' req-num' : ''} ta-${headerAlign}`}
           title={column.key === 'speed' ? SPEED_HEADER_TIP : undefined}>
           {column.key === 'target' ? (
             <span className='req-target-label'>

@@ -52,6 +52,7 @@ pub async fn get_config(State(_state): State<ServerState>) -> Response {
         "defaultModel": snapshot.default_model(),
         // 指纹脱敏开关（与 GET /api/sanitize 同一个键、同一个值）
         config::KEY_SANITIZE_FINGERPRINTS: snapshot.sanitize_fingerprints(),
+        config::KEY_NEW_ACCOUNTS_DISABLED_BY_DEFAULT: config::new_accounts_disabled_by_default(),
     }))
 }
 
@@ -108,11 +109,28 @@ pub async fn post_config(State(_state): State<ServerState>, body: Bytes) -> Resp
         }
     }
 
+    // ── newAccountsDisabledByDefault ────────────────────────
+    if let Some(value) = object.get(config::KEY_NEW_ACCOUNTS_DISABLED_BY_DEFAULT) {
+        let Some(enabled) = value.as_bool() else {
+            return errors::management_error(400, "newAccountsDisabledByDefault 必须是 true 或 false");
+        };
+        config::set_new_accounts_disabled_by_default(enabled);
+        logging::log(
+            "[Config]",
+            if enabled {
+                "新导入/添加的账号默认设为禁用：已开启"
+            } else {
+                "新导入/添加的账号默认设为禁用：已关闭"
+            },
+        );
+    }
+
     let snapshot = config::current();
     ok_json(json!({
         "apiKeySet": snapshot.api_key_set(),
         "locale": snapshot.locale(),
         "defaultModel": snapshot.default_model(),
+        config::KEY_NEW_ACCOUNTS_DISABLED_BY_DEFAULT: config::new_accounts_disabled_by_default(),
     }))
 }
 

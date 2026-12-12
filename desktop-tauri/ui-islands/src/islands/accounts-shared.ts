@@ -287,12 +287,24 @@ export type AccountRecord = {
 export type { HiddenAccountReason, HiddenAccountProvider, HiddenAccountsSummary } from '../../../ui-shared/plugins'
 
 /** `wbApp.getState()?.accounts` 的形状（providers 摘要 + 账号清单） */
+export type ProviderCustomGroup = {
+  id: string
+  name: string
+  color: string
+}
+
+export type ProviderGroupsSettings = {
+  groups: ProviderCustomGroup[]
+  assignments: Record<string, string>
+}
+
 export type AccountsSnapshot = {
   accounts?: AccountRecord[]
   indexOnly?: boolean
   total?: number
   summary?: AccountListSummary
   accountFeatures?: Record<string, unknown>
+  providerGroups?: ProviderGroupsSettings
   providerIcons?: Record<string, string>
   providerIconsRev?: string
   providerIconsUnchanged?: boolean
@@ -357,6 +369,8 @@ export type AccountsBridge = {
   reorderAccounts(queue: string[]): Promise<unknown>
   getAccountSorting(): Promise<AccountSorting>
   saveAccountSorting(payload: { provider: string; rules: GroupSortRule[] | null; onlyIfUnset?: boolean }): Promise<AccountSorting>
+  getProviderGroups?(): Promise<ProviderGroupsSettings>
+  saveProviderGroups?(payload: ProviderGroupsSettings): Promise<ProviderGroupsSettings>
   moveAccount(id: string, direction: 'up' | 'down'): Promise<unknown>
   clearRateLimits(id: string, model?: string | null, includeProvider?: boolean): Promise<unknown>
   revealAccountCredentials?(
@@ -611,6 +625,7 @@ export type ColSettingsSpec = {
 export type ColSettingsHandle = {
   apply<C extends { key: string }>(columns: C[]): Array<C & { align: Align }>
   config(): Array<{ key: string; visible: boolean; align: Align }>
+  headerAlign?(): Align
 }
 
 export function shared(): SharedWindow {

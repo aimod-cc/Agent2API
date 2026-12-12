@@ -24,13 +24,14 @@ export type AccountsBodyProps = {
   groupLocked?: boolean
   groupLockTitle?: string
   showDailyBurn?: boolean
+  onOpenGroupOrder?: (provider?: string) => void
 }
 
 type Item = { key: string; group: AccountGroup; account?: AccountRecord; rank?: number }
 type VisibleItem = { key: string | number | bigint; index: number; start: number; end: number; size: number }
 
 export function AccountsListBody(props: AccountsBodyProps) {
-  const { groups, accounts, collapsed, columns, columnDefs, detailErrorIds, continuous, loading = false, total, scrollRef, loadMore, renderRow, groupLocked, groupLockTitle, showDailyBurn } = props
+  const { groups, accounts, collapsed, columns, columnDefs, detailErrorIds, continuous, loading = false, total, scrollRef, loadMore, renderRow, groupLocked, groupLockTitle, showDailyBurn, onOpenGroupOrder } = props
   const { byProvider, loadingByProvider } = React.useMemo(() => {
     const map = new Map<string, AccountRecord[]>()
     const pending = new Map<string, number>()
@@ -168,7 +169,7 @@ export function AccountsListBody(props: AccountsBodyProps) {
     {sections.map(({ group, rows, gap }) => <React.Fragment key={group.provider}>
       {gap > 0 ? <Spacer height={gap} columns={columns} /> : null}
       <TableBody className='acct-group' data-provider={group.provider}>
-      {!items[rows[0].index]?.account ? null : <GroupBandRow group={group} collapsed={false} colSpan={columns} loadingCount={loadingByProvider.get(group.provider) || 0} stickyTop={headerHeight} groupLocked={groupLocked} groupLockTitle={groupLockTitle} showDailyBurn={showDailyBurn} />}
+      {!items[rows[0].index]?.account ? null : <GroupBandRow group={group} collapsed={false} colSpan={columns} loadingCount={loadingByProvider.get(group.provider) || 0} stickyTop={headerHeight} groupLocked={groupLocked} groupLockTitle={groupLockTitle} showDailyBurn={showDailyBurn} onOpenGroupOrder={onOpenGroupOrder} />}
       {rows.map((row, index) => {
         const item = items[row.index]
         const gap = virtual && index > 0 ? Math.max(0, row.start - rows[index - 1].end) : 0
@@ -181,7 +182,7 @@ export function AccountsListBody(props: AccountsBodyProps) {
               loadingCount={collapsed.has(group.provider) ? 0 : (loadingByProvider.get(group.provider) || 0)}
               stickyTop={virtual && headings.get(group.provider) === row.index ? headerHeight : undefined}
               virtualIndex={virtual ? row.index : undefined} measure={virtual ? virtualizer.measureElement : undefined}
-              groupLocked={groupLocked} groupLockTitle={groupLockTitle} showDailyBurn={showDailyBurn} />}
+              groupLocked={groupLocked} groupLockTitle={groupLockTitle} showDailyBurn={showDailyBurn} onOpenGroupOrder={onOpenGroupOrder} />}
         </React.Fragment>
       })}
     </TableBody></React.Fragment>)}

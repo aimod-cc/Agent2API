@@ -329,7 +329,7 @@ body.ck-chain-dragging { cursor: grabbing; user-select: none; }
 .ck-records-table col.ck-col-source { width: 11%; }
 .ck-records-table col.ck-col-outcome { width: 13%; }
 .ck-records-table col.ck-col-detail { width: 48%; }
-.ck-records-table thead th { position: sticky; top: 0; }
+.ck-records-table thead th { position: sticky; top: 0; z-index: 4; text-align: center; }
 .ck-records-table td { overflow: hidden; overflow-wrap: anywhere; }
 .ck-records-table .ck-record-time { white-space: nowrap; }
 .ck-record-date {

@@ -59,6 +59,8 @@ pub(crate) enum TextKey {
     StartupFailureMessage,
     DuplicateInstanceTitle,
     DuplicateInstanceMessage,
+    UncleanExitTitle,
+    UncleanExitMessage,
     ExitFailureTitle,
     ExitCleanupFailed,
     ExitActionFailed,
@@ -87,7 +89,7 @@ pub(crate) enum TextKey {
 
 impl TextKey {
     #[cfg(test)]
-    const ALL: [Self; 37] = [
+    const ALL: [Self; 39] = [
         Self::TrayShowMain,
         Self::TrayResetUi,
         Self::TrayCheckUpdate,
@@ -101,6 +103,8 @@ impl TextKey {
         Self::StartupFailureMessage,
         Self::DuplicateInstanceTitle,
         Self::DuplicateInstanceMessage,
+        Self::UncleanExitTitle,
+        Self::UncleanExitMessage,
         Self::ExitFailureTitle,
         Self::ExitCleanupFailed,
         Self::ExitActionFailed,
@@ -269,6 +273,22 @@ pub(crate) fn text_for(locale: Locale, key: TextKey) -> &'static str {
             "Agent2API は別のサインイン セッション（別のリモート デスクトップ接続など）で既に実行されており、同時に実行できるのは 1 つだけです。このセッションでは再度起動しません。実行中のゲートウェイには影響しません。",
             "Agent2API가 다른 로그인 세션(예: 다른 원격 데스크톱 연결)에서 이미 실행 중이며 한 번에 하나만 실행할 수 있습니다. 이 세션에서는 다시 시작하지 않습니다. 실행 중인 게이트웨이에는 영향이 없습니다.",
             "O Agent2API já está em execução em outra sessão de logon (por exemplo, outra conexão de Área de Trabalho Remota), e apenas uma instância pode ser executada por vez. Ele não foi iniciado novamente nesta sessão; o gateway em execução não é afetado.",
+        ],
+        TextKey::UncleanExitTitle => [
+            "检测到上次异常退出",
+            "偵測到上次異常結束",
+            "Previous Unclean Exit Detected",
+            "前回の異常終了を検出しました",
+            "이전 비정상 종료가 감지됨",
+            "Saída anormal anterior detectada",
+        ],
+        TextKey::UncleanExitMessage => [
+            "检测到 Agent2API 上次未能正常退出（可能是内存不足、程序崩溃或被系统强制结束）。\n\n本次已重新启动，运行日志位于：{path}",
+            "偵測到 Agent2API 上次未能正常結束（可能是記憶體不足、程式當機或被系統強制結束）。\n\n本次已重新啟動，執行日誌位於：{path}",
+            "Agent2API did not exit cleanly on the previous run (this may have been caused by low memory, a crash, or forced termination).\n\nThe app has restarted normally. Runtime logs are located at: {path}",
+            "前回の実行時に Agent2API が正常に終了しませんでした（メモリ不足、クラッシュ、または強制終了の可能性があります）。\n\n今回は正常に再起動しました。実行ログの場所：{path}",
+            "이전 실행에서 Agent2API가 정상적으로 종료되지 않았습니다(메모리 부족, 충돌 또는 강제 종료 때문일 수 있습니다).\n\n이번에는 정상적으로 다시 시작되었습니다. 실행 로그 위치: {path}",
+            "O Agent2API não foi encerrado corretamente na execução anterior (isso pode ter ocorrido por falta de memória, falha inesperada ou encerramento forçado).\n\nO aplicativo foi reiniciado normalmente. Os logs de execução ficam em: {path}",
         ],
         TextKey::ExitFailureTitle => [
             "Agent2API 未完成退出操作",

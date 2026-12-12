@@ -21,10 +21,10 @@ use rusqlite::{params, Connection};
 
 use super::aggregate::fold_into_daily;
 use super::clock::{date_key, day_of};
-use super::record::{bound_model_accum, DailyEntry, ModelAccum, RequestEntry};
+use super::record::{bound_client_ip_accum, bound_model_accum, DailyEntry, ModelAccum, RequestEntry};
 use super::report::{model_stat_key, push_account_accum, push_model_accum, push_provider_accum};
 use super::source::{ApiKeyAccum, ApiKeyIdentity, ClientAccum, UsageAccum};
-use super::source_report::{merge_client, merge_key};
+use super::source_report::{merge_client_ip, merge_client_with_models, merge_key};
 
 struct CachedOriginDaily {
     database: u64,
@@ -142,7 +142,8 @@ pub(super) fn select_daily_for_origin_stream(
                           AND instr(client_evidence, 'clientName') > 0 \
                           AND json_valid(client_evidence) \
                      THEN COALESCE(json_extract(client_evidence, '$.clientName'), '') \
-                     ELSE '' END \
+                     ELSE '' END, \
+                COALESCE(client_ip, '') \
          FROM requests \
          WHERE origin = ?1 AND is_test = 0 AND status <> 0 AND stats_cleared = 0 \
          ORDER BY ts ASC, row_id ASC",
@@ -169,6 +170,7 @@ pub(super) fn select_daily_for_origin_stream(
         let api_key_name: String = row.get(16)?;
         let api_key_source: String = row.get(17)?;
         let recorded_client_name: String = row.get(18)?;
+        let client_ip: String = row.get(19)?;
 
         let key = date_key(day_of(ts));
         let day = map
@@ -199,7 +201,21 @@ pub(super) fn select_daily_for_origin_stream(
             unpriced_requests: item_unpriced,
         };
         let label = recorded_client_name.trim();
-        merge_client(&mut day.client_stats, &client, label, &usage);
+        let model_accum = ModelAccum {
+            model: model_key.to_string(),
+            requests: 1,
+            tokens: total_tokens,
+            cost_usd: item_cost,
+            unpriced_requests: item_unpriced,
+        };
+        merge_client_with_models(
+            &mut day.client_stats,
+            &client,
+            label,
+            &usage,
+            std::slice::from_ref(&model_accum),
+        );
+        merge_client_ip(&mut day.client_ip_stats, &client_ip, &usage);
         let key_entry = merge_key(
             &mut day.api_key_stats,
             &ApiKeyAccum {
@@ -213,14 +229,9 @@ pub(super) fn select_daily_for_origin_stream(
                     client,
                     label: label.to_string(),
                     usage,
+                    models: Vec::new(),
                 }],
-                models: vec![ModelAccum {
-                    model: model_key.to_string(),
-                    requests: 1,
-                    tokens: total_tokens,
-                    cost_usd: item_cost,
-                    unpriced_requests: item_unpriced,
-                }],
+                models: vec![model_accum],
             },
         );
         bound_model_accum(&mut key_entry.models);
@@ -264,6 +275,12 @@ pub(super) fn select_daily_for_origin_stream(
             item_cost,
             item_unpriced,
         );
+    }
+    for day in map.values_mut() {
+        for client in &mut day.client_stats {
+            bound_model_accum(&mut client.models);
+        }
+        bound_client_ip_accum(&mut day.client_ip_stats);
     }
     Ok(map)
 }

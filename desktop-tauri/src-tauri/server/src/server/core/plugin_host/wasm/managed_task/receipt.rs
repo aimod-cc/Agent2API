@@ -3,6 +3,8 @@
 //! 才可产生内部权限收据；没有 ABI 入口，也不提供从任意 taskId 恢复接口。
 //! 官方停止只确认接口受理，VM 回收错误可被上游记录后忽略，不能称已确定清理。
 
+use std::borrow::Cow;
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -48,20 +50,24 @@ pub(super) struct ParsedCreation {
 pub(super) struct Failure {
     http_status: Option<u16>,
     business_code: Option<i64>,
-    message: &'static str,
+    message: Cow<'static, str>,
 }
 
 impl Failure {
-    fn new(http_status: Option<u16>, business_code: Option<i64>, message: &'static str) -> Self {
+    pub(super) fn new(
+        http_status: Option<u16>,
+        business_code: Option<i64>,
+        message: impl Into<Cow<'static, str>>,
+    ) -> Self {
         Self {
             http_status,
             business_code,
-            message,
+            message: message.into(),
         }
     }
 
     fn projection(&self, state: &'static str) -> Value {
-        projection(state, self.http_status, self.business_code, self.message)
+        projection(state, self.http_status, self.business_code, self.message.as_ref())
     }
 
     pub(super) fn executor_unknown() -> Self {
@@ -78,8 +84,15 @@ impl Failure {
     pub(super) fn business_code(&self) -> Option<i64> {
         self.business_code
     }
-    pub(super) fn message(&self) -> &'static str {
+    pub(super) fn message(&self) -> &str {
+        self.message.as_ref()
+    }
+    pub(super) fn into_message(self) -> Cow<'static, str> {
         self.message
+    }
+    pub(super) fn with_message(mut self, message: impl Into<Cow<'static, str>>) -> Self {
+        self.message = message.into();
+        self
     }
 }
 
@@ -87,7 +100,7 @@ fn projection(
     state: &'static str,
     status: Option<u16>,
     code: Option<i64>,
-    message: &'static str,
+    message: &str,
 ) -> Value {
     json!({ "state": state, "httpStatus": status, "businessCode": code, "message": message })
 }
@@ -121,6 +134,9 @@ impl ParsedCreation {
 
     pub(super) fn detail_route(&self, provider: &str) -> Result<policy::Route, ValidationError> {
         policy::detail_route(provider, &self.id)
+    }
+    pub(super) fn delete_route(&self, provider: &str) -> Result<policy::Route, ValidationError> {
+        policy::delete_route(provider, &self.id)
     }
     pub(super) fn stream_route(&self, provider: &str) -> Result<policy::Route, ValidationError> {
         policy::stream_route(provider, &self.id)
@@ -193,11 +209,22 @@ pub(super) fn parse_creation(input: ResponseInput<'_>) -> CreationOutcome {
         } else {
             None
         };
-        return CreationOutcome::Rejected(Failure::new(
-            Some(status),
-            code,
-            "创建请求被 HTTP 明确拒绝，未授予任务编号或清理权限",
-        ));
+        let upstream_msg = if shape.is_ok() {
+            strict_json::message(bytes)
+        } else {
+            None
+        };
+        let message: Cow<'static, str> = match (code, upstream_msg) {
+            (Some(code), Some(msg)) => {
+                Cow::Owned(format!("创建任务被拒（HTTP {status}，业务码 {code}）：{msg}"))
+            }
+            (None, Some(msg)) => Cow::Owned(format!("创建任务被拒（HTTP {status}）：{msg}")),
+            (Some(code), None) => {
+                Cow::Owned(format!("创建任务被 HTTP {status} 拒绝（业务码 {code}）"))
+            }
+            (None, None) => Cow::Borrowed("创建请求被 HTTP 明确拒绝，未授予任务编号或清理权限"),
+        };
+        return CreationOutcome::Rejected(Failure::new(Some(status), code, message));
     }
     if let Err(error) = shape {
         return CreationOutcome::Unknown(Failure::new(
@@ -219,15 +246,19 @@ pub(super) fn parse_creation(input: ResponseInput<'_>) -> CreationOutcome {
         ));
     };
     if code != 0 {
-        return CreationOutcome::Rejected(Failure::new(
-            Some(status),
-            Some(code),
-            if code == 10811 {
-                "上游任务名额已占用；未枚举或停止其他任务"
-            } else {
-                "创建回应包含明确失败业务码，未授予清理权限"
-            },
-        ));
+        let upstream_msg = strict_json::message(bytes);
+        let message: Cow<'static, str> = if code == 10811 {
+            match upstream_msg {
+                Some(msg) => Cow::Owned(format!("上游任务名额已占用（10811）：{msg}")),
+                None => Cow::Borrowed("上游任务名额已占用（10811）"),
+            }
+        } else {
+            match upstream_msg {
+                Some(msg) => Cow::Owned(format!("创建任务被拒（HTTP {status}，业务码 {code}）：{msg}")),
+                None => Cow::Owned(format!("创建任务被拒（HTTP {status}，业务码 {code}）")),
+            }
+        };
+        return CreationOutcome::Rejected(Failure::new(Some(status), Some(code), message));
     }
     let id = serde_json::from_slice::<Object<CreationEnvelope>>(bytes)
         .ok()
@@ -315,12 +346,81 @@ pub(super) fn parse_stop(input: ResponseInput<'_>) -> StopOutcome {
         Some(code) => StopOutcome::Rejected(Failure::new(
             Some(status),
             Some(code),
-            "停止接口返回失败业务码，没有确认清理",
+            match strict_json::message(bytes) {
+                Some(msg) => Cow::Owned(format!("停止接口返回失败业务码 {code}：{msg}")),
+                None => Cow::Borrowed("停止接口返回失败业务码，没有确认清理"),
+            },
         )),
         None => StopOutcome::Unknown(Failure::new(
             Some(status),
             None,
             "停止回应缺少整数成功业务码，结果未知",
         )),
+    }
+}
+
+pub(super) fn parse_delete(input: ResponseInput<'_>) -> StopOutcome {
+    let (status, bytes) = match input {
+        ResponseInput::Complete { http_status, bytes } => (http_status, bytes),
+        ResponseInput::Incomplete {
+            http_status,
+            reason,
+        } => {
+            return StopOutcome::Unknown(incomplete(http_status, reason));
+        }
+    };
+    if !valid_status(status) {
+        return StopOutcome::Unknown(Failure::new(
+            None,
+            None,
+            "传输层未提供有效 HTTP 状态，删除结果未知",
+        ));
+    }
+    let trimmed = bytes.iter().copied().skip_while(u8::is_ascii_whitespace).count();
+    if success_status(status) && trimmed == 0 {
+        return StopOutcome::Acknowledged {
+            http_status: status,
+        };
+    }
+    parse_stop(ResponseInput::Complete {
+        http_status: status,
+        bytes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creation_rejection_preserves_upstream_code_and_message() {
+        let body = r#"{"code":10811,"message":"你已有一个正在运行的任务"}"#.as_bytes();
+        let outcome = parse_creation(ResponseInput::Complete {
+            http_status: 200,
+            bytes: body,
+        });
+        match outcome {
+            CreationOutcome::Rejected(failure) => {
+                assert_eq!(failure.http_status(), Some(200));
+                assert_eq!(failure.business_code(), Some(10811));
+                assert!(failure.message().contains("10811"));
+                assert!(failure.message().contains("你已有一个正在运行的任务"));
+            }
+            _ => panic!("expected rejected"),
+        }
+
+        let err500 = r#"{"code":500,"message":"服务器错误"}"#.as_bytes();
+        let outcome = parse_creation(ResponseInput::Complete {
+            http_status: 200,
+            bytes: err500,
+        });
+        match outcome {
+            CreationOutcome::Rejected(failure) => {
+                assert_eq!(failure.business_code(), Some(500));
+                assert!(failure.message().contains("500"));
+                assert!(failure.message().contains("服务器错误"));
+            }
+            _ => panic!("expected rejected"),
+        }
     }
 }

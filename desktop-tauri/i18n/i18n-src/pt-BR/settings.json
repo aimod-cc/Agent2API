@@ -1796,5 +1796,11 @@
   "，替换前的数据已备份为 {name}": ", os dados pré-substituição foram backupados como {name}",
   "，自定义提供商新增 {added} 个、更新 {updated} 个": ", provedores personalizados: {added} adicionados, {updated} atualizados",
   "；开关关闭时词表不执行": "; as regras não são executadas quando o mascaramento está desativado",
-  "；网页管理面板已一并开放（浏览器打开同一地址）": "; o painel de administração web também está aberto (acesse pelo mesmo endereço no navegador)"
+  "；网页管理面板已一并开放（浏览器打开同一地址）": "; o painel de administração web também está aberto (acesse pelo mesmo endereço no navegador)",
+  "新导入/添加的账号默认设为禁用": "Desativar contas recém-adicionadas/importadas por padrão",
+  "不自动查余额、签到或转发，配好独立代理后再手动启用": "Sem consulta automática de saldo, check-in ou encaminhamento até atribuir um proxy e ativar manualmente",
+  "已开启：新导入/添加的账号将默认设为禁用": "Ativado: contas recém-adicionadas/importadas ficarão desativadas por padrão",
+  "已关闭：新导入/添加的账号将默认启用": "Desativado: contas recém-adicionadas/importadas ficarão ativadas por padrão",
+  "已开启：新添加或导入的账号将默认处于禁用状态（不自动查余额、不签到、不参与转发），便于先分配独立代理再手动启用；已有账号重新登录不受影响。": "Ativado: contas novas ou importadas entram desativadas (sem consulta automática de saldo, check-in ou encaminhamento) para que você atribua um proxy dedicado antes de ativá-las. Relogin em contas existentes não é afetado.",
+  "已关闭：新添加或导入的账号默认启用；多号场景如需先分配独立代理再联网，可开启此项。": "Desativado: contas novas ou importadas ficam ativas por padrão. Ative esta opção se quiser atribuir proxies dedicados antes de colocá-las online."
 }

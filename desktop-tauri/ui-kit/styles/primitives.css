@@ -49,5 +49,10 @@
   }
   .col-grip.active::after { left: 3.5px; width: 2px; background: var(--ui-primary); }
   .col-grip-end { right: 0; }
+  /* 原生表格的粘性 th 各自建立层叠上下文，后一列 th 会盖住前一列溢出到 right: -4px 的半边把手；
+     将 th 内把手收在当前格右缘内部（宽 8px），整块热区完全可点且竖线紧贴列分隔线。 */
+  th > .col-grip { right: 0; width: 8px; }
+  th > .col-grip::after { left: auto; right: 0; }
+  th > .col-grip.active::after { left: auto; right: 0; width: 2px; }
   body.col-resizing { cursor: col-resize; user-select: none; }
 }

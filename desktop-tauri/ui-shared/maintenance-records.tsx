@@ -84,28 +84,37 @@ export function MaintenanceRecords({ compact, loading, busy, runs, total, page, 
         </div>)}
         {!runs.length ? <Empty>{filtered ? t('没有符合筛选条件的维护记录') : t('暂无维护记录，首次执行后会自动保存')}</Empty> : null}
       </div>
-      : <Table containerClassName='maintenance-scroll min-h-0 flex-1' className='maintenance-history-table'>
+      : <Table id='maintenance-history-table' containerClassName='maintenance-scroll min-h-0 flex-1' className='maintenance-history-table table-fixed'>
+        <colgroup>
+          <col data-col='time' className='w-[17%]' />
+          <col data-col='task' className='w-[15%]' />
+          <col data-col='source' className='w-[11%]' />
+          <col data-col='status' className='w-[11%]' />
+          <col data-col='summary' className='w-[25%]' />
+          <col data-col='duration' className='w-[10%]' />
+          <col data-col='action' className='w-[11%]' />
+        </colgroup>
         <TableHeader><TableRow>
-          <TableHead>{t('执行时间')}</TableHead>
-          <TableHead>{t('维护类型')}</TableHead>
-          <TableHead>{t('触发方式')}</TableHead>
-          <TableHead>{t('结果')}</TableHead>
-          <TableHead>{t('执行汇总')}</TableHead>
-          <TableHead>{t('耗时')}</TableHead>
-          <TableHead className='text-right'>{t('操作')}</TableHead>
+          <TableHead data-col='time'>{t('执行时间')}</TableHead>
+          <TableHead data-col='task'>{t('维护类型')}</TableHead>
+          <TableHead data-col='source'>{t('触发方式')}</TableHead>
+          <TableHead data-col='status'>{t('结果')}</TableHead>
+          <TableHead data-col='summary'>{t('执行汇总')}</TableHead>
+          <TableHead data-col='duration'>{t('耗时')}</TableHead>
+          <TableHead data-col='action'>{t('操作')}</TableHead>
         </TableRow></TableHeader>
         <TableBody>
           {runs.map(run => <TableRow key={run.id}>
-            <TableCell><span className='maintenance-num'>{stamp(run.startedAt)}</span></TableCell>
-            <TableCell>
+            <TableCell className='text-center'><span className='maintenance-num'>{stamp(run.startedAt)}</span></TableCell>
+            <TableCell className='text-center'>
               {maintenanceLabel(run.taskId)}
               {run.retryOf ? <span className='maintenance-retry-label'>{t('失败重试')}</span> : null}
             </TableCell>
-            <TableCell>{sourceLabel(run.source)}</TableCell>
-            <TableCell><RunStatus status={run.status} /></TableCell>
-            <TableCell><RunCounts run={run} /></TableCell>
-            <TableCell><span className='maintenance-num'>{duration(run.durationMs)}</span></TableCell>
-            <TableCell className='text-right'>
+            <TableCell className='text-center'>{sourceLabel(run.source)}</TableCell>
+            <TableCell className='text-center'><RunStatus status={run.status} /></TableCell>
+            <TableCell className='text-center'><RunCounts run={run} /></TableCell>
+            <TableCell className='text-center'><span className='maintenance-num'>{duration(run.durationMs)}</span></TableCell>
+            <TableCell className='text-center'>
               <Button size='sm' variant='link' className='hover:no-underline' onClick={() => onToggle(run.id)}>
                 {t('查看明细')}
                 <RowChevron />

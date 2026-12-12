@@ -412,7 +412,12 @@ pub fn is_reserved(key: &str) -> bool {
 /// `requests` 增加 `log_cleared` 与 `stats_cleared` 两列（默认 0）：支持在清理
 /// 请求日志时独立保留报表模块的完整数据（含按天汇总、热力图、缓存命中率与近 24
 /// 小时趋势），或独立重置报表而保留请求明细。
-pub const SCHEMA_VERSION: i64 = 50;
+/// ── 版本 51：报表覆盖索引补齐与按天客户端 IP 汇总列 ──────────
+/// `request_daily` 增加 `client_ip_stats` 列（默认 `'[]'`），将客户端 IP 统计收进
+/// 按天聚合表，避免每次打开报表都扫描全量 `requests` 明细；同时重建
+/// `idx_requests_summary` 纳入 `stats_cleared` 与 `cost_usd`，保持缓存窗口、24 小时
+/// 趋势与热力图纯索引扫描（零回表）。
+pub const SCHEMA_VERSION: i64 = 51;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1173,8 +1178,24 @@ fn apply_version(
         48 => conn.execute_batch(include_str!("schema_summary_speed_index.sql")),
         49 => v49_upgrade_request_clear_flags(conn),
         50 => v50_upgrade_request_client_ip(conn),
+        51 => v51_upgrade_report_perf(conn),
         _ => Ok(()),
     }
+}
+
+/// 版本 51：为 `request_daily` 补齐 `client_ip_stats` 列并升级 `idx_requests_summary` 覆盖索引。
+fn v51_upgrade_report_perf(conn: &Connection) -> rusqlite::Result<()> {
+    let has_col: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('request_daily') WHERE name = 'client_ip_stats'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_col == 0 {
+        conn.execute_batch(
+            "ALTER TABLE request_daily ADD COLUMN client_ip_stats TEXT NOT NULL DEFAULT '[]';",
+        )?;
+    }
+    conn.execute_batch(include_str!("schema_v51_report_perf.sql"))
 }
 
 /// 版本 50：为 `requests` 补齐 `client_ip` 列，记录直连客户端 IP（用于日志与报表排查）。

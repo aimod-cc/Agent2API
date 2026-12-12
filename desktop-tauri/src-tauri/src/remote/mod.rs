@@ -82,6 +82,7 @@ where
                     | "float_island_toggle"
                     | "float_island_is_visible"
                     | "float_island_set_bounds"
+                    | "float_island_set_hitbox"
                     | "float_island_open_main"
                     | "float_island_open_web"
             )
@@ -285,6 +286,8 @@ pub async fn server_action(
                     })?;
                     return Err(error);
                 }
+            } else {
+                crate::float_island::on_remote_server_changed(&app);
             }
             Ok(json!({"restart":restart,"page":page}))
         }

@@ -50,7 +50,11 @@ pub(super) fn spawn(
                 _ = cancel.cancelled() => return,
                 accepted = listener.accept() => accepted,
             };
-            let Ok((stream, peer)) = accepted else { return; };
+            let (stream, peer) = match accepted {
+                Ok(pair) => pair,
+                Err(error) if super::is_transient_accept_error(&error) => continue,
+                Err(_) => return,
+            };
             if !peer.ip().is_loopback() { continue; }
             if !session.upgrade().is_some_and(|session| live(&session, &id)) { continue; }
             let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };

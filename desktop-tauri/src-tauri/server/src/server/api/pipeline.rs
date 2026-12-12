@@ -336,7 +336,7 @@ fn resolve_model_for(
     // 空路由也是已登记入口；权限照常检查，具体不可用原因交给组内选路报告。
     if let Some(group) = kind.routing_group(&config::routing_profiles(), &requested_model) {
         if !key_scope::allows_routing_group(scope, &group.id, &requested_model) {
-            return Err(GatewayError::with_status(404, "此路由组不在网关 Key 的绑定路由组或可用模型列表里").with_code("model_not_found"));
+            return Err(GatewayError::with_status(404, "此路由组不在网关 Key 的允许访问范围内").with_code("model_not_found"));
         }
         if kind == ResolveKind::Image { return Err(GatewayError::bad_request("对话路由组不能用于图片生成")); }
         if kind == ResolveKind::Embedding { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
@@ -395,9 +395,9 @@ fn resolve_model_for(
     }
     if !requested_model.is_empty() && !key_scope::allows_model(scope, &requested_model) {
         let message = if scope.is_some_and(KeyScope::restricts_routing_groups) {
-            format!("模型 '{requested_model}' 不可用：不在这把网关 Key 的绑定路由组或可用模型列表里")
+            format!("模型 '{requested_model}' 不可用：不在这把网关 Key 的允许访问范围内")
         } else {
-            format!("模型 '{requested_model}' 不可用：不在这把网关 Key 的可用模型列表里")
+            format!("模型 '{requested_model}' 不可用：已被这把网关 Key 的模型名单限制")
         };
         return Err(GatewayError::with_status(404, message).with_code("model_not_found"));
     }

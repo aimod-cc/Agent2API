@@ -38,7 +38,7 @@ type HoveredTip = {
   y: number
 }
 
-export function ActivityPanel({ summary, loading }: { summary: StatsSummary | null; loading: React.ReactNode }) {
+export const ActivityPanel = React.memo(function ActivityPanel({ summary, loading }: { summary: StatsSummary | null; loading: React.ReactNode }) {
   const pricing = usePricingDisplay()
   const [metric, setMetric] = React.useState<HeatmapMetric>(() => readHeatmapMetric())
   const [granularity, setGranularity] = React.useState<HeatmapGranularity>(() => readHeatmapGranularity())
@@ -253,4 +253,4 @@ export function ActivityPanel({ summary, loading }: { summary: StatsSummary | nu
       </div>
     </Card>
   )
-}
+})

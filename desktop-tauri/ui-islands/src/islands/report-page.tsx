@@ -33,8 +33,8 @@ type IntervalTask = { id?: string; enabled?: boolean; interval?: number; unit?: 
 
 /** 本页用到的壳侧接口（见 bridge.rs 的统计那一段） */
 type StatsBridge = {
-  /** GET /api/stats/summary?range=<档位>[&startDate=&endDate=&origin=] */
-  getStatsSummary(range: string, dates?: CustomRange, options?: { apiKey?: string; client?: string; origin?: string }): Promise<StatsSummary | null | undefined>
+  /** GET /api/stats/summary?range=<档位>[&startDate=&endDate=&origin=&view=] */
+  getStatsSummary(range: string, dates?: CustomRange, options?: { apiKey?: string; client?: string; origin?: string; view?: string }): Promise<StatsSummary | null | undefined>
   /** GET /api/stats/credits?range=<档位>[&startDate=&endDate=]（积分报表；老版本后端没有这个方法，用前先判空） */
   getStatsCredits?(range: string, dates?: CustomRange): Promise<CreditReport | null | undefined>
 }
@@ -225,7 +225,7 @@ function ReportPage() {
   const auto = usePageAutoRefresh('reportAutoRefresh')
   /** 单位口径（中文亿/万 ⇄ 英文 M/k）变了就整页重算：数值一个都没变，变的只是「怎么写成字」，
    *  所以拨一下开关是瞬时的 —— 不必重新拉一次报表 */
-  const [, setUnitsTick] = React.useState(0)
+  const [unitsTick, setUnitsTick] = React.useState(0)
 
   /** 当前档位：异步回调（loadPanel）必须立刻读到最新值，state 的更新要等下一次渲染，
    *  所以写入时同时落 ref 与 state，读一律走 ref.current */
@@ -458,17 +458,29 @@ function ReportPage() {
     [],
   )
   const summary = React.useMemo(
-    () => applyReportMerge(
-      rawSummary,
-      providerMergeRules,
-      modelMergeRules,
-      { unknownProvider: t('未知'), unknownModel: t('未知模型') },
-      lookupProviderLabel,
-    ),
-    [rawSummary, providerMergeRules, modelMergeRules, lookupProviderLabel],
+    () => {
+      const merged = applyReportMerge(
+        rawSummary,
+        providerMergeRules,
+        modelMergeRules,
+        { unknownProvider: t('未知'), unknownModel: t('未知模型') },
+        lookupProviderLabel,
+      )
+      return merged ? { ...merged } : merged
+    },
+    [rawSummary, providerMergeRules, modelMergeRules, lookupProviderLabel, unitsTick],
   )
-  // 概览小格的说明文字用后端回显的档位（与这份数据同一轮），后端没回显才退回本地档位
+  // 概览小格与来源透视均使用与当前 summary 严格同源的档位/来源，
+  // 防止切档位瞬间 range 先变、summary.startDate 后变触发两次重复明细请求。
   const rangeKey = summary && RANGES.includes(summary.range ?? '') ? (summary.range as string) : range
+  const summaryOrigin = summary?.origin || origin
+  const summaryDates = React.useMemo<CustomRange | undefined>(() => {
+    if (rangeKey !== CUSTOM_RANGE) return undefined
+    if (summary?.startDate && summary?.endDate) {
+      return { start: summary.startDate, end: summary.endDate }
+    }
+    return custom
+  }, [rangeKey, summary?.startDate, summary?.endDate, custom])
 
   // 契约里没有这一维（undefined）就整块隐藏；空数组是「这一维没数据」（给空态）
   const providerList: StatsGroup[] | null = summary && Array.isArray(summary.providers) ? summary.providers : null
@@ -477,10 +489,20 @@ function ReportPage() {
   const rawProviderList: StatsGroup[] | null = rawSummary && Array.isArray(rawSummary.providers) ? rawSummary.providers : null
   const rawModelList: StatsGroup[] | null = rawSummary && Array.isArray(rawSummary.models) ? rawSummary.models : null
 
-  /** 各板块的公共三态：错误态 / 正在加载 / 内容 */
-  const errorBlock = error ? placeholder(t('读取报表失败：{error}', { error }), 'empty report-error') : null
-  const loadingBlock = placeholder(t('正在加载…'))
+  /** 各板块的公共三态：错误态 / 正在加载 / 内容（memo 稳定引用，避免 setRange / setCredit 触发重图表无谓重绘） */
+  const errorBlock = React.useMemo(
+    () => (error ? placeholder(t('读取报表失败：{error}', { error }), 'empty report-error') : null),
+    [error],
+  )
+  const loadingBlock = React.useMemo(() => placeholder(t('正在加载…')), [])
   const loading = errorBlock ?? loadingBlock
+
+  const renderAccountBadge = React.useCallback(
+    (row: { id: string; provider?: string; providerLabel?: string }) => (
+      <ProviderBadge accountId={row.id} provider={row.provider} providerLabel={row.providerLabel} />
+    ),
+    [],
+  )
 
   const modelColors = React.useMemo(() => modelColorMap(modelList || (summary?.cacheTrend24h || []).flatMap(hour =>
     (hour.models || []).map(row => ({ model: row.model, label: row.label, tokens: row.tokens })))), [modelList, summary?.cacheTrend24h])
@@ -509,7 +531,7 @@ function ReportPage() {
         {accountList ? (
           <RankPanel panelId='report-accounts-panel' listId='report-accounts' labelId='report-accounts-label'
             title={t('Top 账号')} tip={TIP_ACCOUNTS} rows={accountList}
-            badge={row => <ProviderBadge accountId={row.id} provider={row.provider} providerLabel={row.providerLabel} />} emptyText={t('所选范围内还没有账号用量')} />
+            badge={renderAccountBadge} emptyText={t('所选范围内还没有账号用量')} />
         ) : null}
         {providerList ? (
           <RankPanel panelId='report-providers-panel' listId='report-providers' labelId='report-providers-label'
@@ -543,9 +565,9 @@ function ReportPage() {
       {(summary?.clients || summary?.apiKeys) ? (
         <SourceStatsPanel
           summary={summary}
-          range={range}
-          dates={range === CUSTOM_RANGE ? custom : undefined}
-          origin={origin}
+          range={rangeKey}
+          dates={summaryDates}
+          origin={summaryOrigin}
         />
       ) : null}
       </div>

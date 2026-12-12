@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { compactRequestsDb, fetchStorageInfo, type StorageSummary } from '../core/api'
+import { compactRequestsDb, fetchGatewayConfig, fetchStorageInfo, saveGatewayConfig, type StorageSummary } from '../core/api'
 import { logout } from '../core/auth'
 import { probe } from '../core/client'
 import { formatBytes, formatNumber } from '../core/format'
@@ -64,6 +64,8 @@ export function SettingsView() {
   } = useStore()
   const currentLocale = rawLocale()
   const [loginNoAutoOpen, setLoginNoAutoOpen] = useLoginNoAutoOpen()
+  const [newAccountsDisabled, setNewAccountsDisabled] = useState(false)
+  const [newAccountsDisabledBusy, setNewAccountsDisabledBusy] = useState(false)
   const [langPickerOpen, setLangPickerOpen] = useState(false)
   const [storage, setStorage] = useState<StorageSummary | null>(null)
   const [compacting, setCompacting] = useState(false)
@@ -78,6 +80,33 @@ export function SettingsView() {
   const [updateErr, setUpdateErr] = useState('')
   const platform = nativePlatform()
   const selfUpdate = canSelfUpdate()
+
+  useEffect(() => {
+    if (!session) return
+    const controller = new AbortController()
+    fetchGatewayConfig(controller.signal)
+      .then(cfg => setNewAccountsDisabled(cfg?.newAccountsDisabledByDefault === true))
+      .catch(() => {})
+    return () => controller.abort()
+  }, [session, server, revision])
+
+  async function toggleNewAccountsDisabled(next: boolean) {
+    if (!session || newAccountsDisabledBusy) return
+    const prev = newAccountsDisabled
+    setNewAccountsDisabled(next)
+    setNewAccountsDisabledBusy(true)
+    try {
+      const saved = await saveGatewayConfig({ newAccountsDisabledByDefault: next })
+      const val = typeof saved?.newAccountsDisabledByDefault === 'boolean' ? saved.newAccountsDisabledByDefault : next
+      setNewAccountsDisabled(val)
+      store.toast(val ? t('已开启：新导入/添加的账号将默认设为禁用') : t('已关闭：新导入/添加的账号将默认启用'))
+    } catch (error) {
+      setNewAccountsDisabled(prev)
+      store.toast(t('保存失败：{message}', { message: error instanceof Error ? error.message : String(error) }))
+    } finally {
+      setNewAccountsDisabledBusy(false)
+    }
+  }
 
   useEffect(() => {
     void hasDownloadedApk().then(res => {
@@ -432,6 +461,20 @@ export function SettingsView() {
             />
           }
         />
+        {session ? (
+          <ListItem
+            icon='shield'
+            title={t('新导入/添加的账号默认设为禁用')}
+            subtitle={t('不自动查余额、签到或转发，配好独立代理后再手动启用')}
+            trailing={
+              <CommonSwitch
+                checked={newAccountsDisabled}
+                disabled={newAccountsDisabledBusy}
+                onChange={next => void toggleNewAccountsDisabled(next)}
+              />
+            }
+          />
+        ) : null}
         <ListItem
           icon='sliders'
           title={t('自定义底部导航栏')}

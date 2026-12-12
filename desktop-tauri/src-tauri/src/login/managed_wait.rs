@@ -65,6 +65,8 @@ async fn wait_inner(
     );
     let mut progress = started.clone();
     let mut read_only = false;
+    let mut transient_errors: u32 = 0;
+    const MAX_TRANSIENT_ERRORS: u32 = 6;
     loop {
         if !target.check_session(generation) {
             return Err("管理会话已变化，本次登录资格已失效；不会继续查询或重发原流程。".into());
@@ -95,7 +97,28 @@ async fn wait_inner(
                 Ok(json!({ "ok": false, "canceled": true }))
             };
         }
-        let value = reply.map_err(|_| UNKNOWN.to_string())?;
+        let value = match reply {
+            Ok(value) => {
+                transient_errors = 0;
+                value
+            }
+            Err(error) if super::target::is_session_lost_error(&error) => return Err(error),
+            Err(error) if super::task_gone(&error) => {
+                return if read_only {
+                    Err(UNKNOWN.into())
+                } else {
+                    Ok(json!({ "ok": false, "canceled": true }))
+                };
+            }
+            Err(_) => {
+                transient_errors += 1;
+                if transient_errors >= MAX_TRANSIENT_ERRORS || Instant::now() >= deadline {
+                    return Err(UNKNOWN.into());
+                }
+                tokio::time::sleep_until((Instant::now() + interval).min(deadline)).await;
+                continue;
+            }
+        };
         match result::wait(&value, provider, flow, method_index)? {
             result::WaitState::Saved => return Ok(json!({ "ok":true, "payload":value })),
             result::WaitState::Failed => return Ok(json!({ "ok":false, "payload":value })),

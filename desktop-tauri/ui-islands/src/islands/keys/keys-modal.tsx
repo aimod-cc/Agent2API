@@ -25,12 +25,17 @@ import {
 import { t } from '../../i18n'
 import {
   CONCURRENCY_PRESETS,
+  EXPIRY_PRESET_DAYS,
   MAX_KEY_CONCURRENT,
   draftFromLimit,
   errorMessage,
   escapeHtml,
+  formatDateTimeLocalInput,
   formatKeyTimeShort,
   generatePreviewKey,
+  isKeyExpired,
+  normalizeListMode,
+  parseDateTimeLocalInput,
   parseMaxConcurrentDraft,
   parseUsageDraft,
   shared,
@@ -39,6 +44,7 @@ import {
   type AccountOption,
   type KeyEntry,
   type KeysPayload,
+  type ListMode,
   type ProviderOption,
   type RoutingGroupOption,
 } from './keys-types'
@@ -48,6 +54,7 @@ import { UsageLimitEditor } from './keys-usage-limit'
 function modelOptions(
   table: Record<string, string[]>,
   selectedProviders: string[],
+  providerListMode: ListMode,
   selected: string[],
 ): MultiSelectOption[] {
   const names = new Map<string, string>()
@@ -57,10 +64,18 @@ function modelOptions(
     const key = text.toLowerCase()
     if (!names.has(key)) names.set(key, text)
   }
-  selectedProviders.forEach(id => {
-    const list = table[id] ?? table[String(id).toLowerCase()]
-    if (Array.isArray(list)) list.forEach(put)
-  })
+  const providerSet = new Set(selectedProviders.map(id => id.toLowerCase()))
+  if (providerSet.size > 0 && providerListMode === 'allow') {
+    selectedProviders.forEach(id => {
+      const list = table[id] ?? table[String(id).toLowerCase()]
+      if (Array.isArray(list)) list.forEach(put)
+    })
+  } else {
+    Object.entries(table).forEach(([id, list]) => {
+      if (providerListMode === 'deny' && providerSet.has(id.toLowerCase())) return
+      if (Array.isArray(list)) list.forEach(put)
+    })
+  }
   selected.forEach(put)
   const out = [...names.values()].map(value => ({ value, label: t(value) }))
   out.sort((a, b) => (a.value.toLowerCase() < b.value.toLowerCase() ? -1 : 1))
@@ -85,6 +100,7 @@ function pickedExactFromOptions(values: readonly string[], options: readonly Mul
 function accountOptions(
   accounts: readonly AccountOption[],
   selectedProviders: readonly string[],
+  providerListMode: ListMode,
   selectedAccounts: readonly string[],
 ): MultiSelectOption[] {
   const providerSet = new Set(selectedProviders.map(id => id.toLowerCase()))
@@ -95,7 +111,10 @@ function accountOptions(
     const id = String(item.id ?? '').trim()
     if (!id || seen.has(id)) continue
     const provKey = String(item.provider ?? '').toLowerCase()
-    if (providerSet.size > 0 && !providerSet.has(provKey) && !pickedSet.has(id)) continue
+    if (providerSet.size > 0 && !pickedSet.has(id)) {
+      if (providerListMode === 'allow' && !providerSet.has(provKey)) continue
+      if (providerListMode === 'deny' && providerSet.has(provKey)) continue
+    }
     seen.add(id)
     const provLabel = t(String(item.providerLabel ?? item.provider ?? ''))
     const acctName = String(item.name ?? '').trim() || id
@@ -109,6 +128,39 @@ function accountOptions(
     out.push({ value: trimmed, label: `${trimmed}${t('（已移除）')}` })
   }
   return out
+}
+
+function ListModeSwitch({
+  value,
+  disabled,
+  ariaLabel,
+  onChange,
+}: {
+  value: ListMode
+  disabled?: boolean
+  ariaLabel: string
+  onChange: (next: ListMode) => void
+}) {
+  return (
+    <div className='keys-mode-toggle' role='group' aria-label={ariaLabel}>
+      <button
+        type='button'
+        disabled={disabled}
+        className={`keys-mode-btn ${value === 'allow' ? 'is-active' : ''}`}
+        onClick={() => onChange('allow')}
+      >
+        {t('白名单')}
+      </button>
+      <button
+        type='button'
+        disabled={disabled}
+        className={`keys-mode-btn ${value === 'deny' ? 'is-active is-deny' : ''}`}
+        onClick={() => onChange('deny')}
+      >
+        {t('黑名单')}
+      </button>
+    </div>
+  )
 }
 
 function routingGroupOptions(
@@ -179,6 +231,21 @@ export function KeyModal({
   const [pickedModels, setPickedModels] = React.useState<string[]>(
     () => stringList(target?.allowedModels),
   )
+  const [providerListMode, setProviderListMode] = React.useState<ListMode>(
+    () => normalizeListMode(target?.providerListMode),
+  )
+  const [accountListMode, setAccountListMode] = React.useState<ListMode>(
+    () => normalizeListMode(target?.accountListMode),
+  )
+  const [routingGroupListMode, setRoutingGroupListMode] = React.useState<ListMode>(
+    () => normalizeListMode(target?.routingGroupListMode),
+  )
+  const [modelListMode, setModelListMode] = React.useState<ListMode>(
+    () => normalizeListMode(target?.modelListMode),
+  )
+  const [expiresAtInput, setExpiresAtInput] = React.useState<string>(
+    () => formatDateTimeLocalInput(target?.expiresAt),
+  )
   const [maxConcurrentInput, setMaxConcurrentInput] = React.useState<string>(() =>
     target?.maxConcurrent && target.maxConcurrent > 0 ? String(target.maxConcurrent) : '',
   )
@@ -195,8 +262,8 @@ export function KeyModal({
   )
 
   const accountCandidates = React.useMemo(
-    () => accountOptions(accounts, allowedProviders, pickedAccounts),
-    [accounts, allowedProviders, pickedAccounts],
+    () => accountOptions(accounts, allowedProviders, providerListMode, pickedAccounts),
+    [accounts, allowedProviders, providerListMode, pickedAccounts],
   )
 
   const allowedAccounts = React.useMemo(
@@ -215,8 +282,8 @@ export function KeyModal({
   )
 
   const modelCandidates = React.useMemo(
-    () => modelOptions(modelsByProvider, allowedProviders, pickedModels),
-    [modelsByProvider, allowedProviders, pickedModels],
+    () => modelOptions(modelsByProvider, allowedProviders, providerListMode, pickedModels),
+    [modelsByProvider, allowedProviders, providerListMode, pickedModels],
   )
 
   const allowedModels = React.useMemo(
@@ -227,6 +294,11 @@ export function KeyModal({
   const parsedConcurrency = React.useMemo(
     () => parseMaxConcurrentDraft(maxConcurrentInput),
     [maxConcurrentInput],
+  )
+
+  const parsedExpiry = React.useMemo(
+    () => parseDateTimeLocalInput(expiresAtInput),
+    [expiresAtInput],
   )
 
   const activePreset: number | null | 'custom' = React.useMemo(() => {
@@ -241,12 +313,45 @@ export function KeyModal({
     const mCount = allowedModels.length
     if (!pCount && !aCount && !gCount && !mCount) return { restricted: false, text: t('不限制') }
     const parts: string[] = []
-    if (gCount) parts.push(t('{n} 个路由组', { n: gCount }))
-    if (pCount) parts.push(t('{n} 家提供商', { n: pCount }))
-    if (aCount) parts.push(t('{n} 个账号', { n: aCount }))
-    if (mCount) parts.push(t('{n} 个模型', { n: mCount }))
+    if (gCount) {
+      parts.push(
+        routingGroupListMode === 'deny'
+          ? t('排除 {n} 个路由组', { n: gCount })
+          : t('{n} 个路由组', { n: gCount }),
+      )
+    }
+    if (pCount) {
+      parts.push(
+        providerListMode === 'deny'
+          ? t('排除 {n} 家提供商', { n: pCount })
+          : t('{n} 家提供商', { n: pCount }),
+      )
+    }
+    if (aCount) {
+      parts.push(
+        accountListMode === 'deny'
+          ? t('排除 {n} 个账号', { n: aCount })
+          : t('{n} 个账号', { n: aCount }),
+      )
+    }
+    if (mCount) {
+      parts.push(
+        modelListMode === 'deny'
+          ? t('排除 {n} 个模型', { n: mCount })
+          : t('{n} 个模型', { n: mCount }),
+      )
+    }
     return { restricted: true, text: parts.join(' · ') }
-  }, [allowedProviders.length, allowedAccounts.length, allowedRoutingGroups.length, allowedModels.length])
+  }, [
+    allowedProviders.length,
+    allowedAccounts.length,
+    allowedRoutingGroups.length,
+    allowedModels.length,
+    providerListMode,
+    accountListMode,
+    routingGroupListMode,
+    modelListMode,
+  ])
 
   const limitsBadge = React.useMemo(() => {
     const parts: string[] = []
@@ -261,13 +366,11 @@ export function KeyModal({
 
   const modelEmptyHint = modelCandidates.length
     ? t('没有匹配的选项')
-    : allowedProviders.length
-      ? t('这几家当前没有可用模型（账号未登录或清单为空）')
-      : t('请先在左侧选择可用提供商')
+    : t('当前没有可用模型（账号未登录或清单为空）')
 
-  const modelPlaceholder = allowedProviders.length
-    ? t('全部模型（{n} 个可选）', { n: modelCandidates.length })
-    : t('请先选择提供商')
+  const modelPlaceholder = modelListMode === 'deny'
+    ? t('不排除任何模型（{n} 个可选）', { n: modelCandidates.length })
+    : t('全部模型（{n} 个可选）', { n: modelCandidates.length })
 
   function setError(message: string): void {
     setStatusKind('err')
@@ -319,6 +422,11 @@ export function KeyModal({
       setError(parsedConc.error)
       return
     }
+    const parsedExp = parseDateTimeLocalInput(expiresAtInput)
+    if (!parsedExp.ok) {
+      setError(parsedExp.error)
+      return
+    }
     const parsedUsage = parseUsageDraft(usageDraft)
     if (!parsedUsage.ok) {
       setError(parsedUsage.error)
@@ -345,6 +453,11 @@ export function KeyModal({
           allowedAccounts,
           allowedRoutingGroups,
           allowedModels,
+          providerListMode,
+          accountListMode,
+          routingGroupListMode,
+          modelListMode,
+          expiresAt: parsedExp.value,
           maxConcurrent: parsedConc.value,
           usageLimit: parsedUsage.value,
         })
@@ -362,6 +475,11 @@ export function KeyModal({
         allowedAccounts,
         allowedRoutingGroups,
         allowedModels,
+        providerListMode,
+        accountListMode,
+        routingGroupListMode,
+        modelListMode,
+        expiresAt: parsedExp.value,
         maxConcurrent: parsedConc.value,
         usageLimit: parsedUsage.value,
       })
@@ -521,6 +639,59 @@ export function KeyModal({
                 </div>
               ) : null}
             </div>
+
+            <div className='keys-field'>
+              <div className='keys-field-head'>
+                <Label htmlFor='key-expires-at' className='keys-field-label'>{t('有效期')}</Label>
+                {editing && currentTarget && isKeyExpired(currentTarget) ? (
+                  <Badge shape='tag' variant='warning'>{t('已过期')}</Badge>
+                ) : null}
+              </div>
+              <div className='keys-expiry-row'>
+                <div className='keys-presets' role='group' aria-label={t('快捷有效期')}>
+                  {EXPIRY_PRESET_DAYS.map(days => {
+                    const isPermanent = days === null
+                    const active = isPermanent && !expiresAtInput.trim()
+                    const label = isPermanent ? t('永久') : t('{n} 天', { n: days })
+                    return (
+                      <button
+                        key={label}
+                        type='button'
+                        disabled={saving}
+                        className={`keys-preset-btn ${active ? 'is-active' : ''}`}
+                        onClick={() => {
+                          if (isPermanent) {
+                            setExpiresAtInput('')
+                          } else {
+                            setExpiresAtInput(formatDateTimeLocalInput(Date.now() + days * 24 * 60 * 60 * 1000))
+                          }
+                          clearStatus()
+                        }}
+                      >
+                        {label}
+                      </button>
+                    )
+                  })}
+                </div>
+                <Input
+                  id='key-expires-at'
+                  type='datetime-local'
+                  className='keys-expiry-input'
+                  value={expiresAtInput}
+                  disabled={saving}
+                  aria-label={t('到期时间')}
+                  onChange={event => {
+                    setExpiresAtInput(event.currentTarget.value)
+                    clearStatus()
+                  }}
+                />
+              </div>
+              {parsedExpiry.ok && parsedExpiry.value && parsedExpiry.value <= Date.now() ? (
+                <p className='keys-hint-line text-destructive'>
+                  {t('所选时间已过，保存后该 Key 将立即失效。')}
+                </p>
+              ) : null}
+            </div>
           </DialogSection>
 
           {/* ── 分区 2：访问范围（不展示下方 tag，直接看下拉框与顶部汇总） ── */}
@@ -552,51 +723,83 @@ export function KeyModal({
 
             <div className='keys-scope-grid'>
               <div className='keys-field'>
-                <Label className='keys-field-label'>{t('可用提供商')}</Label>
+                <div className='keys-field-head'>
+                  <Label className='keys-field-label'>{t('提供商')}</Label>
+                  <ListModeSwitch
+                    value={providerListMode}
+                    disabled={saving}
+                    ariaLabel={t('提供商名单模式')}
+                    onChange={setProviderListMode}
+                  />
+                </div>
                 <MultiSelect
                   value={allowedProviders}
                   onValueChange={setPickedProviders}
                   options={providerOptions}
-                  placeholder={t('全部提供商（不限）')}
+                  placeholder={providerListMode === 'deny' ? t('不排除任何提供商（不限）') : t('全部提供商（不限）')}
                   searchPlaceholder={t('搜索提供商…')}
-                  aria-label={t('可用提供商')}
+                  aria-label={t('提供商')}
                   disabled={saving}
                   className='w-full'
                 />
               </div>
 
               <div className='keys-field'>
-                <Label className='keys-field-label'>{t('指定账号')}</Label>
+                <div className='keys-field-head'>
+                  <Label className='keys-field-label'>{t('账号')}</Label>
+                  <ListModeSwitch
+                    value={accountListMode}
+                    disabled={saving}
+                    ariaLabel={t('账号名单模式')}
+                    onChange={setAccountListMode}
+                  />
+                </div>
                 <MultiSelect
                   value={allowedAccounts}
                   onValueChange={setPickedAccounts}
                   options={accountCandidates}
-                  placeholder={t('全部账号（不限）')}
+                  placeholder={accountListMode === 'deny' ? t('不排除任何账号（不限）') : t('全部账号（不限）')}
                   emptyHint={accountCandidates.length ? t('没有匹配的选项') : t('暂无可选账号')}
                   searchPlaceholder={t('搜索账号或提供商…')}
-                  aria-label={t('指定账号')}
+                  aria-label={t('账号')}
                   disabled={saving}
                   className='w-full'
                 />
               </div>
 
               <div className='keys-field'>
-                <Label className='keys-field-label'>{t('绑定路由组')}</Label>
+                <div className='keys-field-head'>
+                  <Label className='keys-field-label'>{t('路由组')}</Label>
+                  <ListModeSwitch
+                    value={routingGroupListMode}
+                    disabled={saving}
+                    ariaLabel={t('路由组名单模式')}
+                    onChange={setRoutingGroupListMode}
+                  />
+                </div>
                 <MultiSelect
                   value={allowedRoutingGroups}
                   onValueChange={setPickedRoutingGroups}
                   options={groupCandidates}
-                  placeholder={t('全部路由组（不限）')}
+                  placeholder={routingGroupListMode === 'deny' ? t('不排除任何路由组（不限）') : t('全部路由组（不限）')}
                   emptyHint={groupCandidates.length ? t('没有匹配的选项') : t('暂无自定义路由组')}
                   searchPlaceholder={t('搜索路由组…')}
-                  aria-label={t('绑定路由组')}
+                  aria-label={t('路由组')}
                   disabled={saving}
                   className='w-full'
                 />
               </div>
 
               <div className='keys-field'>
-                <Label className='keys-field-label'>{t('可用模型')}</Label>
+                <div className='keys-field-head'>
+                  <Label className='keys-field-label'>{t('模型')}</Label>
+                  <ListModeSwitch
+                    value={modelListMode}
+                    disabled={saving}
+                    ariaLabel={t('模型名单模式')}
+                    onChange={setModelListMode}
+                  />
+                </div>
                 <MultiSelect
                   value={allowedModels}
                   onValueChange={setPickedModels}
@@ -604,7 +807,7 @@ export function KeyModal({
                   placeholder={modelPlaceholder}
                   emptyHint={modelEmptyHint}
                   searchPlaceholder={t('搜索模型…')}
-                  aria-label={t('可用模型')}
+                  aria-label={t('模型')}
                   disabled={saving}
                   className='w-full'
                 />
@@ -612,7 +815,7 @@ export function KeyModal({
             </div>
 
             <p className='keys-hint-line'>
-              {t('留空表示不限制；绑定路由组后，组内新增提供商或账号会自动生效。')}
+              {t('留空表示不限制；白名单仅允许所选项，黑名单排除所选项，每个维度二选一。')}
             </p>
           </DialogSection>
 

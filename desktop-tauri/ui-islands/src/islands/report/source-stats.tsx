@@ -94,7 +94,7 @@ function sortRows(rows: StatsGroup[], sort: string): StatsGroup[] {
   })
 }
 
-export function SourceStatsPanel({
+export const SourceStatsPanel = React.memo(function SourceStatsPanel({
   summary,
   range,
   dates,
@@ -274,4 +274,4 @@ export function SourceStatsPanel({
       </p>
     </>
   )
-}
+})

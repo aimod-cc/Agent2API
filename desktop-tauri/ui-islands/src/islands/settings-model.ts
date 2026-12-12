@@ -337,6 +337,8 @@ export type SettingsBridge = {
   importAccounts(): Promise<ImportResult | null | undefined>
   getRetention(): Promise<unknown>
   saveRetention(patch: Record<string, number | boolean>): Promise<unknown>
+  getConfig?(): Promise<Record<string, unknown> | null>
+  saveConfig?(payload: Record<string, unknown>): Promise<Record<string, unknown> | null>
   getRetry(): Promise<unknown>
   saveRetry(patch: Record<string, unknown>): Promise<unknown>
   getTimeouts(): Promise<unknown>

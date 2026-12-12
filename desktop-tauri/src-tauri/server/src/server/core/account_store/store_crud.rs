@@ -417,7 +417,10 @@ impl AccountStore {
         record.insert("priority".to_string(), Value::from(priority));
         let enabled = match payload_object.get("enabled") {
             Some(value) => !matches!(value, Value::Bool(false)),
-            None => existing.as_ref().map(StoredAccount::enabled).unwrap_or(true),
+            None => existing
+                .as_ref()
+                .map(StoredAccount::enabled)
+                .unwrap_or_else(|| !crate::server::config::new_accounts_disabled_by_default()),
         };
         record.insert("enabled".to_string(), Value::Bool(enabled));
         record.insert("proxy".to_string(), resolved_proxy);

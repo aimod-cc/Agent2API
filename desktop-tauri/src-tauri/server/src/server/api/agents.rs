@@ -99,6 +99,10 @@ pub async fn gateway_context(State(state): State<ServerState>) -> Response {
                     "allowedProviders": key.allowed_providers,
                     "allowedAccounts": key.allowed_accounts,
                     "allowedRoutingGroups": key.allowed_routing_groups,
+                    "providerListMode": key.list_modes.providers.as_str(),
+                    "accountListMode": key.list_modes.accounts.as_str(),
+                    "routingGroupListMode": key.list_modes.routing_groups.as_str(),
+                    "modelListMode": key.list_modes.models.as_str(),
                 })
             })
             .collect();

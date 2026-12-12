@@ -175,8 +175,23 @@ export function KeysView() {
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {item.expired || (item.expiresAt && item.expiresAt <= Date.now()) ? (
+                    <TonalChip tone='danger'>{t('已过期')}</TonalChip>
+                  ) : item.expiresAt ? (
+                    <TonalChip tone='neutral'>
+                      {t('到期 {date}', {
+                        date: new Date(item.expiresAt).toLocaleString([], {
+                          month: '2-digit',
+                          day: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        }),
+                      })}
+                    </TonalChip>
+                  ) : null}
                   {provList.length > 0 ? (
-                    <TonalChip tone='primary'>
+                    <TonalChip tone={item.providerListMode === 'deny' ? 'danger' : 'primary'}>
+                      {item.providerListMode === 'deny' ? `${t('排除')} ` : ''}
                       {provList.slice(0, 2).map(p => providerDisplayName(p)).join('、')}
                       {provList.length > 2 ? ` +${provList.length - 2}` : ''}
                     </TonalChip>
@@ -184,13 +199,25 @@ export function KeysView() {
                     <TonalChip>{t('全提供商可用')}</TonalChip>
                   )}
                   {(item.allowedRoutingGroups?.length || 0) > 0 ? (
-                    <TonalChip tone='primary'>{t('限 {n} 路由组', { n: item.allowedRoutingGroups?.length || 0 })}</TonalChip>
+                    <TonalChip tone={item.routingGroupListMode === 'deny' ? 'danger' : 'primary'}>
+                      {item.routingGroupListMode === 'deny'
+                        ? t('排除 {n} 路由组', { n: item.allowedRoutingGroups?.length || 0 })
+                        : t('限 {n} 路由组', { n: item.allowedRoutingGroups?.length || 0 })}
+                    </TonalChip>
                   ) : null}
                   {(item.allowedAccounts?.length || 0) > 0 ? (
-                    <TonalChip tone='primary'>{t('限 {n} 账号', { n: item.allowedAccounts?.length || 0 })}</TonalChip>
+                    <TonalChip tone={item.accountListMode === 'deny' ? 'danger' : 'primary'}>
+                      {item.accountListMode === 'deny'
+                        ? t('排除 {n} 账号', { n: item.allowedAccounts?.length || 0 })
+                        : t('限 {n} 账号', { n: item.allowedAccounts?.length || 0 })}
+                    </TonalChip>
                   ) : null}
                   {(item.allowedModels?.length || 0) > 0 ? (
-                    <TonalChip>{t('限 {n} 模型', { n: item.allowedModels?.length || 0 })}</TonalChip>
+                    <TonalChip tone={item.modelListMode === 'deny' ? 'danger' : 'neutral'}>
+                      {item.modelListMode === 'deny'
+                        ? t('排除 {n} 模型', { n: item.allowedModels?.length || 0 })
+                        : t('限 {n} 模型', { n: item.allowedModels?.length || 0 })}
+                    </TonalChip>
                   ) : null}
                   {item.maxConcurrent && item.maxConcurrent > 0 ? (
                     <TonalChip

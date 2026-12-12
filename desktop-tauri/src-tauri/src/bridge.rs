@@ -453,6 +453,8 @@ const BRIDGE_JS: &str = r#"
     getAccount: id => call('GET', '/api/accounts/' + encodeURIComponent(id)),
     getAccountSorting: () => call('GET', '/api/accounts/sorting'),
     saveAccountSorting: payload => call('PUT', '/api/accounts/sorting', payload || {}),
+    getProviderGroups: () => call('GET', '/api/accounts/provider-groups'),
+    saveProviderGroups: payload => call('PUT', '/api/accounts/provider-groups', payload || {}),
     // switchAccount 仅把账号移到全局队列第一位，不改变启用状态
     switchAccount: id => call('POST', '/api/accounts/current', { id }),
     refreshAccountToken: id => call('POST', '/api/accounts/refresh', id ? { id } : {}),
@@ -1054,6 +1056,7 @@ const BRIDGE_JS: &str = r#"
       apiKey: options && options.apiKey,
       client: options && options.client,
       origin: options && options.origin,
+      view: options && options.view,
     })),
     // 积分报表（按账号 × 天的实测积分消耗）。档位与 dates 的口径同上；
     // 没有 apiKey / client / origin —— 积分按账号扣，快照里没有「哪把 Key 发的」
@@ -1166,6 +1169,10 @@ const BRIDGE_JS: &str = r#"
       label: window.__TAURI_INTERNALS__.metadata.currentWebview.label,
     }, callback),
     takeTrayUpdateCheck: () => invoke('take_update_check_request'),
+    onFloatIslandNavigate: callback => on('float-island-navigate', callback, {
+      kind: 'WebviewWindow',
+      label: window.__TAURI_INTERNALS__.metadata.currentWebview.label,
+    }),
 
     // ── 本壳特有：后端就绪状态与端口冲突处置（界面可选使用） ──
     // 后端返回 { ready, phase, port, portFromEnv, failure }：failure 为 null 表示

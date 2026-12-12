@@ -520,6 +520,13 @@ export function ModelMappingSheet({ onClose }: { onClose: () => void }) {
 
 /* ─── 3. 网关 API Key 编辑 / 新建抽屉 ───────────────────── */
 
+function toMobileDateTimeInput(ms?: number | null): string {
+  if (!ms || !Number.isFinite(ms) || ms <= 0) return ''
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export function KeyEditorSheet({
   item,
   onClose,
@@ -531,6 +538,7 @@ export function KeyEditorSheet({
   const [currentItem, setCurrentItem] = useState<GatewayKey | undefined>(item)
   const [name, setName] = useState(item?.name || '')
   const [customKey, setCustomKey] = useState('')
+  const [expiresAtInput, setExpiresAtInput] = useState<string>(() => toMobileDateTimeInput(item?.expiresAt))
   const [allowedProviders, setAllowedProviders] = useState<string[]>(
     () => item?.allowedProviders || [],
   )
@@ -539,6 +547,15 @@ export function KeyEditorSheet({
   )
   const [allowedRoutingGroups, setAllowedRoutingGroups] = useState<string[]>(
     () => item?.allowedRoutingGroups || [],
+  )
+  const [providerListMode, setProviderListMode] = useState<'allow' | 'deny'>(
+    () => (item?.providerListMode === 'deny' ? 'deny' : 'allow'),
+  )
+  const [accountListMode, setAccountListMode] = useState<'allow' | 'deny'>(
+    () => (item?.accountListMode === 'deny' ? 'deny' : 'allow'),
+  )
+  const [routingGroupListMode, setRoutingGroupListMode] = useState<'allow' | 'deny'>(
+    () => (item?.routingGroupListMode === 'deny' ? 'deny' : 'allow'),
   )
   const [maxConcurrentInput, setMaxConcurrentInput] = useState<string>(() =>
     item?.maxConcurrent && item.maxConcurrent > 0 ? String(item.maxConcurrent) : '',
@@ -610,6 +627,15 @@ export function KeyEditorSheet({
       }
       parsedConcurrent = n === 0 ? null : n
     }
+    let parsedExpiresAt: number | null = null
+    if (expiresAtInput.trim()) {
+      const ms = new Date(expiresAtInput.trim()).getTime()
+      if (!Number.isFinite(ms) || ms <= 0) {
+        store.toast('请输入有效的到期时间', 'danger')
+        return
+      }
+      parsedExpiresAt = Math.round(ms)
+    }
     const parsedUsage = parseMobileUsageDraft(usageDraft)
     if (!parsedUsage.ok) {
       store.toast(parsedUsage.error, 'danger')
@@ -623,6 +649,10 @@ export function KeyEditorSheet({
           allowedProviders,
           allowedAccounts,
           allowedRoutingGroups,
+          providerListMode,
+          accountListMode,
+          routingGroupListMode,
+          expiresAt: parsedExpiresAt,
           maxConcurrent: parsedConcurrent,
           usageLimit: parsedUsage.value,
         })
@@ -635,6 +665,10 @@ export function KeyEditorSheet({
           allowedAccounts,
           allowedRoutingGroups,
           allowedModels: [],
+          providerListMode,
+          accountListMode,
+          routingGroupListMode,
+          expiresAt: parsedExpiresAt,
           maxConcurrent: parsedConcurrent,
           usageLimit: parsedUsage.value,
         })
@@ -686,28 +720,55 @@ export function KeyEditorSheet({
         ) : null}
       </CommonCard>
 
+      <CommonCard>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <span style={{ fontSize: 13, fontWeight: 700 }}>有效期</span>
+          {!expiresAtInput.trim() ? <TonalChip tone='success'>永久有效</TonalChip> : null}
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {([null, 1, 7, 30] as const).map(days => (
+            <button
+              key={days === null ? 'forever' : days}
+              type='button'
+              className={`fc-btn is-sm is-pill ${days === null && !expiresAtInput.trim() ? 'is-primary' : ''}`}
+              onClick={() =>
+                setExpiresAtInput(
+                  days === null ? '' : toMobileDateTimeInput(Date.now() + days * 24 * 60 * 60 * 1000),
+                )
+              }
+            >
+              {days === null ? '永久' : `${days} 天`}
+            </button>
+          ))}
+        </div>
+        <input
+          type='datetime-local'
+          className='fc-input'
+          value={expiresAtInput}
+          onChange={e => setExpiresAtInput(e.target.value)}
+        />
+      </CommonCard>
+
       {providers.length > 0 ? (
         <CommonCard>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 13, fontWeight: 700 }}>可用提供商范围</span>
-            {allowedProviders.length > 0 ? (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 700 }}>提供商范围</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button
                 type='button'
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--fc-primary)',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-                onClick={() => setAllowedProviders([])}
+                className={`fc-btn is-sm is-pill ${providerListMode === 'allow' ? 'is-primary' : ''}`}
+                onClick={() => setProviderListMode('allow')}
               >
-                重置为全部
+                白名单
               </button>
-            ) : (
-              <TonalChip tone='success'>不限（允许全部）</TonalChip>
-            )}
+              <button
+                type='button'
+                className={`fc-btn is-sm is-pill ${providerListMode === 'deny' ? 'is-danger' : ''}`}
+                onClick={() => setProviderListMode('deny')}
+              >
+                黑名单
+              </button>
+            </div>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             {providers.map(p => {
@@ -731,26 +792,24 @@ export function KeyEditorSheet({
 
       {routingGroups.length > 0 || allowedRoutingGroups.length > 0 ? (
         <CommonCard>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 13, fontWeight: 700 }}>绑定路由组</span>
-            {allowedRoutingGroups.length > 0 ? (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 700 }}>路由组</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button
                 type='button'
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--fc-primary)',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-                onClick={() => setAllowedRoutingGroups([])}
+                className={`fc-btn is-sm is-pill ${routingGroupListMode === 'allow' ? 'is-primary' : ''}`}
+                onClick={() => setRoutingGroupListMode('allow')}
               >
-                重置为全部
+                白名单
               </button>
-            ) : (
-              <TonalChip tone='success'>不限</TonalChip>
-            )}
+              <button
+                type='button'
+                className={`fc-btn is-sm is-pill ${routingGroupListMode === 'deny' ? 'is-danger' : ''}`}
+                onClick={() => setRoutingGroupListMode('deny')}
+              >
+                黑名单
+              </button>
+            </div>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             {routingGroups.map(g => {
@@ -772,30 +831,33 @@ export function KeyEditorSheet({
 
       {accounts.length > 0 || allowedAccounts.length > 0 ? (
         <CommonCard>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 13, fontWeight: 700 }}>指定账号</span>
-            {allowedAccounts.length > 0 ? (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 13, fontWeight: 700 }}>账号</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button
                 type='button'
-                style={{
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--fc-primary)',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-                onClick={() => setAllowedAccounts([])}
+                className={`fc-btn is-sm is-pill ${accountListMode === 'allow' ? 'is-primary' : ''}`}
+                onClick={() => setAccountListMode('allow')}
               >
-                重置为全部
+                白名单
               </button>
-            ) : (
-              <TonalChip tone='success'>不限</TonalChip>
-            )}
+              <button
+                type='button'
+                className={`fc-btn is-sm is-pill ${accountListMode === 'deny' ? 'is-danger' : ''}`}
+                onClick={() => setAccountListMode('deny')}
+              >
+                黑名单
+              </button>
+            </div>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             {accounts
-              .filter(a => allowedProviders.length === 0 || allowedProviders.includes(a.provider) || allowedAccounts.includes(a.id))
+              .filter(a => {
+                if (allowedProviders.length === 0 || allowedAccounts.includes(a.id)) return true
+                return providerListMode === 'deny'
+                  ? !allowedProviders.includes(a.provider)
+                  : allowedProviders.includes(a.provider)
+              })
               .map(a => {
                 const active = allowedAccounts.includes(a.id)
                 const label = `${providerDisplayName(a.provider, a.providerLabel)} · ${a.name || a.id}`

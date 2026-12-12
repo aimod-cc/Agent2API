@@ -10,7 +10,7 @@ import {
   type RecordRow,
 } from './checkin-types'
 import {
-  RECORDS_TABLE_ID, closeRecordColumns, repaintRecordColumns, setupRecordColumns,
+  RECORDS_TABLE_ID, closeRecordColumns, recordHeaderAlign, repaintRecordColumns, setupRecordColumns,
   visibleRecordColumns, type RecordColumn,
 } from './checkin-records-columns'
 import { SERVER_PAGE_SIZES, TableFooter, writePageSize, type PageSizeChoice } from './table-shell'
@@ -274,7 +274,7 @@ export function RecordsTab(): React.ReactElement {
               <TableHeader>
                 <TableRow>
                   {columns.map(column => (
-                    <TableHead key={column.key} data-col={column.key} className={`ta-${column.align}`}>{column.label}</TableHead>
+                    <TableHead key={column.key} data-col={column.key} className={`ta-${recordHeaderAlign()}`}>{column.label}</TableHead>
                   ))}
                 </TableRow>
               </TableHeader>

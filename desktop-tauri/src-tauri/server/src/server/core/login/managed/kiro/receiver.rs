@@ -83,8 +83,10 @@ fn spawn_one(
                 accepted = listener.accept() => accepted,
             };
             drop(listener);
-            let Ok((stream, peer)) = accepted else {
-                return;
+            let (stream, peer) = match accepted {
+                Ok(pair) => pair,
+                Err(error) if super::super::loopback::is_transient_accept_error(&error) => continue,
+                Err(_) => return,
             };
             if !peer.ip().is_loopback() {
                 continue;

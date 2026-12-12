@@ -190,6 +190,14 @@ pub(super) fn detail_route(provider: &str, id: &NonZeroUuid) -> Result<Route, Va
     Ok(Route { method: "GET", url: format!("{}{TASKS_PATH}/{}", origin(provider).ok_or_else(body_error)?, id.as_str()) })
 }
 
+pub(super) fn list_tasks_route(provider: &str) -> Result<Route, ValidationError> {
+    Ok(Route { method: "GET", url: format!("{}{TASKS_PATH}?page=1&page_size=20", origin(provider).ok_or_else(body_error)?) })
+}
+
+pub(super) fn delete_route(provider: &str, id: &NonZeroUuid) -> Result<Route, ValidationError> {
+    Ok(Route { method: "DELETE", url: format!("{}{TASKS_PATH}/{}", origin(provider).ok_or_else(body_error)?, id.as_str()) })
+}
+
 pub(super) fn stream_route(provider: &str, id: &NonZeroUuid) -> Result<Route, ValidationError> {
     Ok(Route { method: "GET", url: format!("wss://{}{STREAM_PATH}?id={}&mode=attach", hostname(provider).ok_or_else(body_error)?, id.as_str()) })
 }

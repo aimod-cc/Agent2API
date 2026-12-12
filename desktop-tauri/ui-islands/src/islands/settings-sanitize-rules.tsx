@@ -133,7 +133,7 @@ export function SanitizeRulesTable({ rules, defaults, disabled, onChange, onEdit
         <TableHead>{t('消息角色')}</TableHead>
         <TableHead>{t('匹配内容')}</TableHead>
         <TableHead>{t('替换内容')}</TableHead>
-        <TableHead className='text-right'>{t('操作')}</TableHead>
+        <TableHead>{t('操作')}</TableHead>
       </TableRow></TableHeader>
       <TableBody>{rules.length ? rules.map((rule, index) => (
         <TableRow key={rule.id}>

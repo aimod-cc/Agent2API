@@ -41,6 +41,7 @@ pub fn list(state: &ServerState, query: &str) -> Response {
         return crate::server::core::blocking::in_place(|| {
             let mut snapshot = accounts_list::summary(state.store());
             snapshot["accountFeatures"] = super::session::account_features();
+            snapshot["providerGroups"] = json!(*crate::server::config::provider_groups_settings());
             let (icons, icons_rev) = crate::server::core::plugin_host::provider_icons_with_rev();
             snapshot["providerIconsRev"] = json!(icons_rev);
             if expected_icons_rev.as_deref() == Some(icons_rev.as_str()) {

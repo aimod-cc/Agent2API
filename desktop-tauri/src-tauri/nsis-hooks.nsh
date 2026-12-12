@@ -45,13 +45,41 @@
   ${EndIf}
 !macroend
 
+; ── 清理覆盖安装强杀旧进程留下的运行标记 ──────────────────────
+; 直接双击安装包覆盖安装时，NSIS 的 CheckIfAppIsRunning 会强行结束仍在运行的
+; 旧进程，导致它来不及删除 desktop-running.json，新版首次启动会误报「上次异常退出」。
+; 此处清理当前用户及自定义配置目录的运行标记，并在安装目录写入 .last-install
+; 时间戳供异账户 UAC 提权安装场景兜底识别（卸载时一并移除）。
+!macro ClearDesktopRunningMarker
+  Push $0
+  ${If} $PROFILE != ""
+    Delete "$PROFILE\.agent2api\desktop-running.json"
+  ${EndIf}
+  ReadEnvStr $0 "AGENT2API_PROXY_HOME"
+  ${If} $0 != ""
+    Delete "$0\desktop-running.json"
+  ${EndIf}
+  ${If} $INSTDIR != ""
+    ClearErrors
+    FileOpen $0 "$INSTDIR\.last-install" w
+    ${IfNot} ${Errors}
+      FileWrite $0 "installed$\r$\n"
+      FileClose $0
+    ${EndIf}
+  ${EndIf}
+  Pop $0
+  ClearErrors
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro CleanupLegacyInstallArtifacts
+  !insertmacro ClearDesktopRunningMarker
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
   !insertmacro CleanupLegacyInstallArtifacts
   ${If} $INSTDIR != ""
+    Delete "$INSTDIR\.last-install"
     RMDir "$INSTDIR"
     ClearErrors
   ${EndIf}

@@ -53,6 +53,7 @@ import {
   STREAM_OPTIONS,
   buildFilterParams,
   ensureRequestColumns,
+  getRequestHeaderAlign,
   getVisibleRequestColumns,
   initialRequestPageSize,
   loadSavedFilters,
@@ -643,7 +644,7 @@ function RequestsPage() {
           {data.error
             ? <Empty className='log-empty'>{data.error}</Empty>
             : data.entries.length
-              ? [headRow(columns, namesHidden), ...rows]
+              ? [headRow(columns, namesHidden, getRequestHeaderAlign()), ...rows]
               : <Empty className='log-empty'>{emptyText(data)}</Empty>}
         </div>
       </CardContent>

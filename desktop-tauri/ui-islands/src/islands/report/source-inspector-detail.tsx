@@ -14,7 +14,7 @@ import {
 } from './source-stats'
 
 type DetailApi = {
-  getStatsSummary(range: string, dates?: CustomRange, options?: { apiKey?: string; client?: string; origin?: string }): Promise<StatsSummary | null | undefined>
+  getStatsSummary(range: string, dates?: CustomRange, options?: { apiKey?: string; client?: string; origin?: string; view?: string }): Promise<StatsSummary | null | undefined>
 }
 
 type DetailState = {
@@ -148,6 +148,12 @@ export function SourceDetailPane({
       setDetailState({ key: cacheKey, detail: null, error: '' })
       return
     }
+    // 切换时间范围或来源通道时，主报表返回前 summary 仍属于旧区间；等主报表同步后再发一次详情请求，
+    // 避免点击瞬间发一次错位请求、主报表回来后再发第二次。
+    if (summary.range && summary.range !== range) return
+    if (originParam && summary.origin && summary.origin !== originParam) return
+    if (range === 'custom' && dates && (summary.startDate !== dates.start || summary.endDate !== dates.end)) return
+
     const cached = cacheRef.current.get(cacheKey)
     if (cached) {
       setDetailState({ key: cacheKey, detail: cached.detail, error: '' })
@@ -166,6 +172,7 @@ export function SourceDetailPane({
     const options = {
       ...(isKey ? { apiKey: selected.filterValue || 'unknown' } : { client: selected.id ? selected.id : '__unknown__' }),
       ...(originParam ? { origin: originParam } : {}),
+      view: 'sourceDetail',
     }
 
     let cancelled = false
@@ -192,7 +199,7 @@ export function SourceDetailPane({
     })
 
     return () => { cancelled = true }
-  }, [cacheKey, liveSignature, isKey, range, dates?.start, dates?.end, originParam, selected.filterValue, selected.id])
+  }, [cacheKey, liveSignature, isKey, isIp, range, dates?.start, dates?.end, originParam, selected.filterValue, selected.id, summary.range, summary.origin, summary.startDate, summary.endDate])
 
   const detail = detailState.key === cacheKey ? detailState.detail : cacheRef.current.get(cacheKey)?.detail || null
   const loading = detail === null && !detailState.error

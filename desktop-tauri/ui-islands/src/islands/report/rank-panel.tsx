@@ -6,7 +6,7 @@ import { t } from '../../i18n'
 
 const COUNTS = [5, 10, 20, 0] as const
 
-export function RankPanel({ panelId, listId, labelId, title, tip, rows, badge, emptyText }: {
+export const RankPanel = React.memo(function RankPanel({ panelId, listId, labelId, title, tip, rows, badge, emptyText }: {
   panelId: string; listId: string; labelId: string; title: string; tip: string
   rows: StatsGroup[]; badge?: (row: RankRowView) => React.ReactNode; emptyText: string
 }) {
@@ -51,4 +51,4 @@ export function RankPanel({ panelId, listId, labelId, title, tip, rows, badge, e
       </div>
     </CardContent>
   </Card>
-}
+})

@@ -2118,6 +2118,8 @@ pub fn shim_js() -> &'static str {
     getAccount: function (id) { return call('GET', '/api/accounts/' + encodeURIComponent(id)); },
     getAccountSorting: function () { return call('GET', '/api/accounts/sorting'); },
     saveAccountSorting: function (payload) { return call('PUT', '/api/accounts/sorting', payload || {}); },
+    getProviderGroups: function () { return call('GET', '/api/accounts/provider-groups'); },
+    saveProviderGroups: function (payload) { return call('PUT', '/api/accounts/provider-groups', payload || {}); },
     switchAccount: function (id) { return call('POST', '/api/accounts/current', { id: id }); },
     refreshAccountToken: function (id) { return call('POST', '/api/accounts/refresh', id ? { id: id } : {}); },
     removeAccount: function (id) { return call('DELETE', '/api/accounts/' + encodeURIComponent(id)); },
@@ -2593,6 +2595,7 @@ pub fn shim_js() -> &'static str {
         apiKey: options && options.apiKey,
         client: options && options.client,
         origin: options && options.origin,
+        view: options && options.view,
       }));
     },
     // 积分报表（按账号 × 天的实测积分消耗）。档位与 dates 的口径同上，

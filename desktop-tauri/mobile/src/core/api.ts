@@ -898,10 +898,16 @@ export type GatewayKey = {
   masked?: string
   enabled?: boolean
   createdAt?: number
+  expiresAt?: number | null
+  expired?: boolean
   allowedProviders?: string[]
   allowedAccounts?: string[]
   allowedRoutingGroups?: string[]
   allowedModels?: string[]
+  providerListMode?: 'allow' | 'deny'
+  accountListMode?: 'allow' | 'deny'
+  routingGroupListMode?: 'allow' | 'deny'
+  modelListMode?: 'allow' | 'deny'
   maxConcurrent?: number | null
   inFlight?: number
   usageLimit?: KeyUsageLimit | null
@@ -928,6 +934,11 @@ export function createKey(payload: {
   allowedAccounts?: string[]
   allowedRoutingGroups?: string[]
   allowedModels: string[]
+  providerListMode?: 'allow' | 'deny'
+  accountListMode?: 'allow' | 'deny'
+  routingGroupListMode?: 'allow' | 'deny'
+  modelListMode?: 'allow' | 'deny'
+  expiresAt?: number | null
   maxConcurrent?: number | null
   usageLimit?: KeyUsageLimit | null
 }): Promise<KeysPayload & { created?: GatewayKey }> {
@@ -943,6 +954,11 @@ export function updateKey(
     allowedAccounts?: string[]
     allowedRoutingGroups?: string[]
     allowedModels?: string[]
+    providerListMode?: 'allow' | 'deny'
+    accountListMode?: 'allow' | 'deny'
+    routingGroupListMode?: 'allow' | 'deny'
+    modelListMode?: 'allow' | 'deny'
+    expiresAt?: number | null
     maxConcurrent?: number | null
     usageLimit?: KeyUsageLimit | null
   },
@@ -985,10 +1001,20 @@ export type GatewayConfig = {
   apiKeySet?: boolean
   locale?: string | null
   defaultModel?: string | null
+  newAccountsDisabledByDefault?: boolean
 }
 
 export function fetchGatewayConfig(signal?: AbortSignal): Promise<GatewayConfig> {
   return apiCall<GatewayConfig>('/api/config', { signal })
+}
+
+export function saveGatewayConfig(
+  patch: { newAccountsDisabledByDefault?: boolean },
+): Promise<GatewayConfig> {
+  return apiCall<GatewayConfig>('/api/config', {
+    method: 'POST',
+    body: patch,
+  })
 }
 
 export type CustomProviderSummary = {

@@ -2,7 +2,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
 
-pub(super) const SOURCE_STATS_VERSION: i64 = 2;
+pub(super) const SOURCE_STATS_VERSION: i64 = 3;
 
 /// 推理入口由中间件提取的直连客户端 IP（经 IPv4-mapped IPv6 归一化）。
 /// 绝不默认信任 `X-Forwarded-For` / `X-Real-IP` 等可伪造请求头。
@@ -135,6 +135,17 @@ pub(super) struct ClientAccum {
     pub client: String,
     #[serde(default)]
     pub label: String,
+    #[serde(flatten)]
+    pub usage: UsageAccum,
+    /// 该客户端当天的模型用量分布；嵌套在 `ApiKeyAccum::clients` 中时为空且省略序列化。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<super::record::ModelAccum>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct ClientIpAccum {
+    #[serde(default)]
+    pub ip: String,
     #[serde(flatten)]
     pub usage: UsageAccum,
 }

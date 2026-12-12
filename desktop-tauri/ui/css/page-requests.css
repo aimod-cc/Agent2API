@@ -21,7 +21,7 @@
 .req-head {
   position: sticky;
   top: 0;
-  z-index: 2;
+  z-index: 4;
   padding-top: 8px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--border);

@@ -1,5 +1,7 @@
 //! 有限、无凭据的生命周期快照。没有事件队列，不覆写对话响应、usage 或尝试记录。
 
+use std::borrow::Cow;
+
 use tokio::time::Instant;
 
 use super::input::Trace;
@@ -56,12 +58,12 @@ pub(in crate::server::core::plugin_host::wasm) enum NotSentReason {
     RequestUnavailable,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct StageResult {
     kind: ResultKind,
     http_status: Option<u16>,
     business_code: Option<i64>,
-    message: &'static str,
+    message: Cow<'static, str>,
 }
 
 impl StageResult {
@@ -69,13 +71,13 @@ impl StageResult {
         kind: ResultKind,
         http_status: Option<u16>,
         business_code: Option<i64>,
-        message: &'static str,
+        message: impl Into<Cow<'static, str>>,
     ) -> Self {
         Self {
             kind,
             http_status,
             business_code,
-            message,
+            message: message.into(),
         }
     }
     pub(super) fn kind(&self) -> ResultKind {
@@ -87,8 +89,8 @@ impl StageResult {
     pub(super) fn business_code(&self) -> Option<i64> {
         self.business_code
     }
-    pub(super) fn message(&self) -> &'static str {
-        self.message
+    pub(super) fn message(&self) -> &str {
+        self.message.as_ref()
     }
 
     pub(super) fn pending() -> Self {
@@ -169,10 +171,10 @@ impl Snapshot {
         self.frozen || self.submitted
     }
     pub(super) fn creation(&self) -> StageResult {
-        self.create
+        self.create.clone()
     }
     pub(super) fn stopping(&self) -> Option<StageResult> {
-        self.stop
+        self.stop.clone()
     }
     pub(super) fn stop_attempts(&self) -> u8 {
         self.stop_attempts

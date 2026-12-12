@@ -195,7 +195,7 @@ export function ModelsFetchCustomPanel({
         <TableHead data-col='pick' />
         <TableHead data-col='model'>{t('模型 ID')}</TableHead>
         <TableHead data-col='state'>{t('状态')}</TableHead>
-        {showOpCol ? <TableHead data-col='op' className='text-right'>{t('操作')}</TableHead> : null}
+        {showOpCol ? <TableHead data-col='op'>{t('操作')}</TableHead> : null}
       </TableRow>
     </TableHeader>
   )
@@ -381,7 +381,7 @@ export function ModelsFetchCustomPanel({
                         </Badge>
                       </TableCell>
                       {showOpCol ? (
-                        <TableCell className='text-right'>
+                        <TableCell className='text-center'>
                           <Button
                             variant='destructive'
                             size='xs'

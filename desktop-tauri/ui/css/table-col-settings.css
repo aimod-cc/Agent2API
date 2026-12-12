@@ -62,7 +62,13 @@ body.colset-dragging { cursor: grabbing; user-select: none; }
 .models-table th.ta-center, .models-table td.ta-center { text-align: center; }
 .models-table th.ta-right, .models-table td.ta-right { text-align: right; }
 
-/* 请求日志：表头统一居中，列设置的对齐只作用于数据行格子（压过 `.req-row .req-dur` 等默认对齐） */
+/* 请求日志：表头默认居中，支持列设置中的「表头对齐」独立切换；数据行格子按各自列对齐 */
+.req-head > span.ta-left { text-align: left; }
+.req-head > span.ta-center { text-align: center; }
+.req-head > span.ta-right { text-align: right; }
+.req-head > span.ta-left .req-target-label { justify-content: flex-start; }
+.req-head > span.ta-center .req-target-label { justify-content: center; }
+.req-head > span.ta-right .req-target-label { justify-content: flex-end; }
 .req-row > .ta-left { text-align: left; }
 .req-row > .ta-center { text-align: center; }
 .req-row > .ta-right { text-align: right; }
@@ -88,24 +94,53 @@ body.colset-dragging { cursor: grabbing; user-select: none; }
 .acct-table td.ta-right > .acct-sub,
 .acct-table td.ta-right > .status-tags { justify-content: flex-end; }
 
-/* 模型管理 / 网关 Key */
+/* 模型管理 / 网关 Key / 网络代理 */
 .models-table td.ta-center > .mid,
+.models-table td.ta-center > .mm-model-subrow,
 .models-table td.ta-center > .row-actions,
-.models-table td.ta-center > .keycell { justify-content: center; }
+.models-table td.ta-center > .keycell,
+.models-table td.ta-center .keys-name-row,
+.models-table td.ta-center .keys-conc-head,
+.models-table td.ta-center .key-usage-status,
+.proxies-table td.ta-center > .proxy-cell-inline,
+.proxies-table td.ta-center .proxy-cell-line { justify-content: center; }
 
-/* .aliases 是纵向容器（每条绑定一行），水平对齐走 align-items 而不是
-   justify-content —— 主轴已经竖过来了，justify 会变成上下撑开 */
+/* .aliases / .pricing-open / .mm-spec-open / .keys-* 是纵向 flex 容器，水平对齐走 align-items */
 .models-table td.ta-center > .aliases,
-.models-table td.ta-center > .pricing-open { align-items: center; }
-.models-table td.ta-center > .pricing-open { text-align: center; }
+.models-table td.ta-center > .pricing-open,
+.models-table td.ta-center > .mm-spec-open,
+.models-table td.ta-center > .keys-name-cell,
+.models-table td.ta-center > .keys-conc-cell,
+.models-table td.ta-center > .keys-time-cell,
+.models-table td.ta-center > .key-usage-cell,
+.proxies-table td.ta-center > .proxy-cell-stack { align-items: center; }
+.models-table td.ta-center > .pricing-open,
+.models-table td.ta-center > .mm-spec-open { text-align: center; }
+.models-table td.ta-center > .keys-conc-cell { margin-inline: auto; }
+.models-table td.ta-center .key-usage-bars { width: 100%; }
 
 .models-table td.ta-right > .mid,
+.models-table td.ta-right > .mm-model-subrow,
 .models-table td.ta-right > .row-actions,
-.models-table td.ta-right > .keycell { justify-content: flex-end; }
+.models-table td.ta-right > .keycell,
+.models-table td.ta-right .keys-name-row,
+.models-table td.ta-right .keys-conc-head,
+.models-table td.ta-right .key-usage-status,
+.proxies-table td.ta-right > .proxy-cell-inline,
+.proxies-table td.ta-right .proxy-cell-line { justify-content: flex-end; }
 
 .models-table td.ta-right > .aliases,
-.models-table td.ta-right > .pricing-open { align-items: flex-end; }
-.models-table td.ta-right > .pricing-open { text-align: right; }
+.models-table td.ta-right > .pricing-open,
+.models-table td.ta-right > .mm-spec-open,
+.models-table td.ta-right > .keys-name-cell,
+.models-table td.ta-right > .keys-conc-cell,
+.models-table td.ta-right > .keys-time-cell,
+.models-table td.ta-right > .key-usage-cell,
+.proxies-table td.ta-right > .proxy-cell-stack { align-items: flex-end; }
+.models-table td.ta-right > .pricing-open,
+.models-table td.ta-right > .mm-spec-open { text-align: right; }
+.models-table td.ta-right > .keys-conc-cell { margin-left: auto; }
+.models-table td.ta-right .key-usage-bars { width: 100%; }
 
 /* ── 3. 竖排读数与靠边的 grid 项 ── */
 

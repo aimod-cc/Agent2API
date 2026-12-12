@@ -65,11 +65,18 @@ pub async fn open_managed_login(
         "trae" => vec![
             "trae.cn",
             "trae.com.cn",
+            "trae.ai",
+            "marscode.cn",
+            "marscode.com",
             "doubao.com",
             "bytedance.com",
             "byteimg.com",
             "bytetos.com",
             "bytegoofy.com",
+            "byted-static.com",
+            "bytescm.com",
+            "bytecdn.cn",
+            "bdurl.net",
             "ibytedapm.com",
             "zijieapi.com",
             "snssdk.com",
@@ -91,6 +98,8 @@ pub async fn open_managed_login(
             "apple.com",
             "open.weixin.qq.com",
             "weixin.qq.com",
+            "qq.com",
+            "gtimg.com",
         ],
         "kiro" => vec!["kiro.dev", "amazonaws.com", "awsapps.com", "amazon.com", "aws.amazon.com", "signin.aws", "accounts.google.com", "github.com"],
         "autoclaw-intl" => vec![
@@ -181,7 +190,7 @@ pub async fn open_managed_login(
                 }
                 return tauri::webview::NewWindowResponse::Deny;
             }
-            if policy.allows(&url) {
+            if url.as_str() != "about:blank" && policy.allows(&url) {
                 let handle = popup_app.clone();
                 let label = popup_label.clone();
                 tauri::async_runtime::spawn(async move {
@@ -211,12 +220,24 @@ pub async fn open_managed_login(
     tauri::async_runtime::spawn(async move {
         let _profile = profile;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(remaining);
+        let mut transient_errors: u32 = 0;
+        const MAX_TRANSIENT_ERRORS: u32 = 8;
+        tokio::time::sleep(Duration::from_millis(750)).await;
         loop {
             if !login_is_current_for(&app, &monitor_flow, &monitor_target) || !monitor_target.check_session(revision)
                 || tokio::time::Instant::now() >= deadline || app.get_webview_window(&label).is_none() { break; }
             match monitor_target.call_without_auth_replay("GET", &path, None).await {
-                Ok(value) if value["interaction"]["id"] == monitor_step => {},
-                _ => break,
+                Ok(value) if value["interaction"]["id"] == monitor_step => {
+                    transient_errors = 0;
+                }
+                Ok(_) => break,
+                Err(error) if super::task_gone(&error) || super::target::is_session_lost_error(&error) => break,
+                Err(_) => {
+                    transient_errors += 1;
+                    if transient_errors >= MAX_TRANSIENT_ERRORS {
+                        break;
+                    }
+                }
             }
             tokio::time::sleep(Duration::from_millis(750)).await;
         }

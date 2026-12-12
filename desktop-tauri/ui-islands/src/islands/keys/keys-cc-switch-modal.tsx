@@ -110,45 +110,64 @@ function collectAllowedModels(
   const allowedProviders = Array.isArray(entry.allowedProviders) ? entry.allowedProviders : []
   const allowedAccounts = Array.isArray(entry.allowedAccounts) ? entry.allowedAccounts : []
   const allowedModels = Array.isArray(entry.allowedModels) ? entry.allowedModels : []
-  const hasRestriction =
-    allowedGroups.length > 0
-    || allowedProviders.length > 0
-    || allowedAccounts.length > 0
-    || allowedModels.length > 0
+  const groupDeny = entry.routingGroupListMode === 'deny'
+  const providerDeny = entry.providerListMode === 'deny'
+  const accountDeny = entry.accountListMode === 'deny'
+  const modelDeny = entry.modelListMode === 'deny'
+  const hasGroupAllow = allowedGroups.length > 0 && !groupDeny
+  const hasModelAllow = allowedModels.length > 0 && !modelDeny
+  const hasModelDeny = allowedModels.length > 0 && modelDeny
+  const deniedModelSet = new Set(hasModelDeny ? allowedModels.map(m => m.toLowerCase()) : [])
+  const isModelAllowed = (m: string) => {
+    if (hasModelAllow) return allowedModels.some(item => item.toLowerCase() === m.toLowerCase())
+    if (hasModelDeny) return !deniedModelSet.has(m.toLowerCase())
+    return true
+  }
 
-  // 1. 路由分组（受限时仅展示绑定的路由组；未受限时展示全部路由组）
+  // 1. 路由分组（按白名单/黑名单过滤）
   const groupSource = allowedGroups.length > 0
-    ? routingGroups.filter(g => allowedGroups.includes(g.id))
-    : hasRestriction
-      ? []
-      : routingGroups
+    ? routingGroups.filter(g => (groupDeny ? !allowedGroups.includes(g.id) : allowedGroups.includes(g.id)))
+    : routingGroups
   for (const group of groupSource) {
-    if (group.model) {
+    if (group.model && (!groupDeny || isModelAllowed(group.model))) {
       push(group.model, `${group.model}（${group.name}）`)
     }
   }
 
-  // 2. 显式指定模型列表
-  if (allowedModels.length > 0) {
+  // 2. 仅绑定路由组白名单且未设普通模型名单时，不列普通模型
+  if (hasGroupAllow && allowedModels.length === 0) {
+    return result
+  }
+
+  // 3. 模型白名单直接展示
+  if (hasModelAllow) {
     for (const model of allowedModels) push(model)
     return result
   }
 
-  // 3. 按提供商/账号收集可用模型
-  const providerSet = new Set<string>()
-  for (const p of allowedProviders) providerSet.add(p)
-  for (const accId of allowedAccounts) {
-    const acc = accounts.find(a => a.id === accId)
-    if (acc?.provider) providerSet.add(acc.provider)
+  // 4. 按提供商/账号收集可用模型
+  const providerAllowSet = new Set(!providerDeny ? allowedProviders : [])
+  const providerDenySet = new Set(providerDeny ? allowedProviders : [])
+  if (!accountDeny && allowedAccounts.length > 0) {
+    for (const accId of allowedAccounts) {
+      const acc = accounts.find(a => a.id === accId)
+      if (acc?.provider && !providerDenySet.has(acc.provider)) providerAllowSet.add(acc.provider)
+    }
   }
 
-  if (providerSet.size > 0) {
-    for (const provider of providerSet) {
-      for (const model of modelsByProvider[provider] || []) push(model)
+  if (providerAllowSet.size > 0) {
+    for (const provider of providerAllowSet) {
+      if (providerDenySet.has(provider)) continue
+      for (const model of modelsByProvider[provider] || []) {
+        if (isModelAllowed(model)) push(model)
+      }
     }
-  } else if (!hasRestriction) {
-    for (const list of Object.values(modelsByProvider)) {
-      for (const model of list || []) push(model)
+  } else {
+    for (const [provider, list] of Object.entries(modelsByProvider)) {
+      if (providerDenySet.has(provider)) continue
+      for (const model of list || []) {
+        if (isModelAllowed(model)) push(model)
+      }
     }
   }
 

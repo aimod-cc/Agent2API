@@ -18,7 +18,7 @@ const DIMENSIONS = [
 const METRICS = [{ value: 'tokens', label: t('Token 用量') }, { value: 'requests', label: t('请求数') }]
 const TYPES = [{ value: 'bar', label: t('柱状') }, { value: 'line', label: t('折线') }]
 
-export function ReportDailyTrend({ summary, loading }: { summary: StatsSummary | null; loading: React.ReactNode }) {
+export const ReportDailyTrend = React.memo(function ReportDailyTrend({ summary, loading }: { summary: StatsSummary | null; loading: React.ReactNode }) {
   const pricing = usePricingDisplay()
   const [dimension, setDimension] = React.useState<TrendDimension>('models')
   const [metric, setMetric] = React.useState<TrendMetric>('tokens')
@@ -95,4 +95,4 @@ export function ReportDailyTrend({ summary, loading }: { summary: StatsSummary |
       </div>
     </CardContent>
   </Card>
-}
+})

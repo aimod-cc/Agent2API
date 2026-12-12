@@ -85,7 +85,6 @@ export const ACCOUNT_COLUMNS: AccountColumn[] = [
   { key: 'usage', label: t('余额'), align: 'center', legacyAlign: 'left' },
   {
     key: 'dailyburn', label: t('今日消耗'),
-    desc: t('默认隐藏，基于余额快照分段统计'),
     title: t('该账号今日累计消耗积分（基于余额快照分段统计）；点击查看明细'),
     align: 'center', visible: false,
   },
@@ -272,6 +271,7 @@ export function bindColumnGrips(host: HTMLElement | null, onChange: () => void):
     const grip = (event.target as Element | null)?.closest?.('.col-grip')
     if (!grip) return
     event.preventDefault()
+    event.stopPropagation()
     const th = grip.closest('th')
     const table = th?.closest('table') || null
     const index = th?.parentElement ? [...th.parentElement.children].indexOf(th) : -1

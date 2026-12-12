@@ -84,7 +84,7 @@ export function ModelsFetchTable({
       <TableRow>
         {COLS_INTL.map(key => (
           <TableHead key={key} data-col={key}
-            className={key === 'op' ? 'sticky right-0 top-0 z-[3] bg-[var(--ui-table-head-bg)] shadow-[-1px_0_0_var(--hairline)]' : undefined}>
+            className={key === 'op' ? 'sticky right-0 top-0 z-[5] bg-[var(--ui-table-head-bg)] shadow-[-1px_0_0_var(--hairline)]' : undefined}>
             {HEAD_LABEL[key]}
           </TableHead>
         ))}

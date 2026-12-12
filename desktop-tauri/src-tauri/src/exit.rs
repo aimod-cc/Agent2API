@@ -385,6 +385,7 @@ pub(crate) fn install_preflight(app: &AppHandle) -> Value {
 /// 经用户明确确认「强制退出」或「强制退出并安装」后调用：
 /// 先允许退出门放行并调用 Tauri exit，同时留 2 秒保底线程防止卡死事件循环导致旧进程残留。
 pub(crate) fn force_exit_now(app: &AppHandle, code: i32) {
+    crate::crash_marker::clear_session();
     let shared = coordinator(app);
     {
         let mut state = shared.lock();
@@ -398,7 +399,9 @@ pub(crate) fn force_exit_now(app: &AppHandle, code: i32) {
 }
 
 pub(crate) fn on_exit(app: &AppHandle) {
-    if !allowed(&app.state::<AppState>()) {
+    if allowed(&app.state::<AppState>()) {
+        crate::crash_marker::clear_session();
+    } else {
         // Exit已不能阻止进程结束，不在这里派出清理后假装它有时间完成。
         eprintln!("[Exit] 程序在未取得安全退出确认时结束；未确认所有本地任务或远端资源已回收");
     }

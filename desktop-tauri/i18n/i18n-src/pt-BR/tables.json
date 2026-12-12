@@ -1,7 +1,9 @@
 {
   "{name}的列设置": "Configurações de colunas de {name}",
   "「{label}」列的对齐": "Alinhamento da coluna “{label}”",
+  "「{name}」的表头对齐": "Alinhamento do cabeçalho de “{name}”",
   "中": "Centro",
+  "内容对齐": "Alinhamento",
   "共 0 条": "Nenhum registro",
   "共 {total} 条 · 当前第 {start}–{end} 条": "{total} no total · exibindo {start}–{end}",
   "共 {total} 条（全部显示）": "{total} no total (todos exibidos)",
@@ -18,6 +20,7 @@
   "此列始终显示": "Sempre visível",
   "每页": "Por página",
   "每页条数": "Itens por página",
+  "表头对齐": "Cabeçalho",
   "调整「{name}」的列：显示 / 隐藏、顺序、对齐": "Ajustar as colunas de “{name}”: exibir / ocultar, ordem e alinhamento",
   "跳至": "Ir para",
   "跳转到指定页": "Ir para uma página específica",

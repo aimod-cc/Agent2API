@@ -446,6 +446,8 @@ pub async fn change_lan_access(app: AppHandle, enabled: bool, panel: bool) -> Re
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            crate::server::core::api_keys::KeyListModes::default(),
+            None,
             None,
             None,
         )
@@ -774,7 +776,11 @@ pub async fn save_app_settings(app: AppHandle, patch: AppSettings) -> Result<App
     app.state::<AppState>().window.set_close_to_tray(saved.close_to_tray);
     app.state::<AppState>().window.set_lightweight(saved.lightweight_mode);
     if saved.float_island_enabled {
-        let _ = crate::float_island::show(&app);
+        if let Err(error) = crate::float_island::show_async(app.clone()).await {
+            saved.float_island_enabled = current.float_island_enabled;
+            let _ = settings::save(&saved);
+            return Err(error);
+        }
     } else {
         crate::float_island::hide(&app);
     }

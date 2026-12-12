@@ -26,7 +26,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::source::{ApiKeyAccum, ClientAccum, RequestSource, SOURCE_STATS_VERSION};
+use super::source::{ApiKeyAccum, ClientAccum, ClientIpAccum, RequestSource, SOURCE_STATS_VERSION};
 
 /// `request_raw` 的留存条数上限；正文完整保存，仅淘汰最旧的记录。
 pub const MAX_RAW_ROWS: usize = 1000;
@@ -1062,6 +1062,8 @@ pub struct DailyEntry {
     pub account_stats: Vec<AccountAccum>,
     #[serde(rename = "clientStats", default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::server::request_stats) client_stats: Vec<ClientAccum>,
+    #[serde(rename = "clientIpStats", default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::server::request_stats) client_ip_stats: Vec<ClientIpAccum>,
     #[serde(rename = "apiKeyStats", default, skip_serializing_if = "Vec::is_empty")]
     pub(in crate::server::request_stats) api_key_stats: Vec<ApiKeyAccum>,
     /// 来源维度回填版本，旧行默认 0；用于一次性修正历史回填口径。
@@ -1087,6 +1089,7 @@ impl DailyEntry {
             provider_stats: Vec::new(),
             account_stats: Vec::new(),
             client_stats: Vec::new(),
+            client_ip_stats: Vec::new(),
             api_key_stats: Vec::new(),
             source_stats_version: SOURCE_STATS_VERSION,
             cost_usd: 0.0,
@@ -1102,10 +1105,32 @@ impl DailyEntry {
     /// 是历史数据、要么已经过这里。
     pub(super) fn bound_model_lists(&mut self) {
         bound_model_accum(&mut self.model_tokens);
+        for client in &mut self.client_stats {
+            bound_model_accum(&mut client.models);
+        }
         for key in &mut self.api_key_stats {
             bound_model_accum(&mut key.models);
         }
+        bound_client_ip_accum(&mut self.client_ip_stats);
     }
+}
+
+/// 单日/区间内按客户端 IP 汇总的条目上限（与接口返回上限一致，避免异常高频随机 IP 撑爆聚合列）。
+const MAX_CLIENT_IP_ENTRIES: usize = 200;
+
+pub(super) fn bound_client_ip_accum(list: &mut Vec<ClientIpAccum>) {
+    if list.len() <= MAX_CLIENT_IP_ENTRIES {
+        return;
+    }
+    list.sort_by(|left, right| {
+        right
+            .usage
+            .tokens
+            .cmp(&left.usage.tokens)
+            .then(right.usage.requests.cmp(&left.usage.requests))
+            .then(left.ip.cmp(&right.ip))
+    });
+    list.truncate(MAX_CLIENT_IP_ENTRIES);
 }
 
 /// 一张按模型累计的表（当天的 `model_tokens`、每把 Key 的 `models` 分表）的条目上限。

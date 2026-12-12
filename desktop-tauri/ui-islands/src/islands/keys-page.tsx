@@ -41,7 +41,9 @@ import {
   errorMessage,
   escapeHtml,
   formatKeyTimeShort,
+  isKeyExpired,
   isKeyRestricted,
+  normalizeListMode,
   providerLabel,
   shared,
   toast,
@@ -62,9 +64,9 @@ import {
 const COLUMNS: readonly ColumnDecl[] = [
   { key: 'name', label: t('名称与范围') },
   { key: 'key', label: 'Key' },
-  { key: 'concurrency', label: t('并发上限') },
-  { key: 'usage', label: t('用量限制') },
-  { key: 'time', label: t('创建时间') },
+  { key: 'concurrency', label: t('并发上限'), align: 'center', legacyAlign: 'left' },
+  { key: 'usage', label: t('用量限制'), align: 'center', legacyAlign: 'left' },
+  { key: 'time', label: t('创建时间'), align: 'center', legacyAlign: 'left' },
   { key: 'state', label: t('启用'), align: 'center' },
   { key: 'act', label: t('操作'), align: 'right' },
 ]
@@ -157,23 +159,40 @@ function scopeText(
   if (!providers.length && !pickedAccounts.length && !pickedGroups.length && !models.length) {
     return t('全部提供商与模型')
   }
+  const pDeny = normalizeListMode(k.providerListMode) === 'deny'
+  const aDeny = normalizeListMode(k.accountListMode) === 'deny'
+  const gDeny = normalizeListMode(k.routingGroupListMode) === 'deny'
+  const mDeny = normalizeListMode(k.modelListMode) === 'deny'
   const parts: string[] = []
   if (pickedGroups.length) {
-    parts.push(
-      pickedGroups.length === 1
-        ? t('路由组：{name}', { name: groupDisplayLabel(pickedGroups[0], groups) })
-        : t('{n} 个路由组', { n: pickedGroups.length }),
-    )
+    if (gDeny) {
+      parts.push(t('排除 {n} 个路由组', { n: pickedGroups.length }))
+    } else {
+      parts.push(
+        pickedGroups.length === 1
+          ? t('路由组：{name}', { name: groupDisplayLabel(pickedGroups[0], groups) })
+          : t('{n} 个路由组', { n: pickedGroups.length }),
+      )
+    }
   }
-  if (providers.length) parts.push(providers.map(providerLabel).join(t('、')))
+  if (providers.length) {
+    const names = providers.map(providerLabel).join(t('、'))
+    parts.push(pDeny ? t('排除 {names}', { names }) : names)
+  }
   if (pickedAccounts.length) {
-    parts.push(
-      pickedAccounts.length === 1
-        ? accountDisplayLabel(pickedAccounts[0], accounts)
-        : t('{n} 个账号', { n: pickedAccounts.length }),
-    )
+    if (aDeny) {
+      parts.push(t('排除 {n} 个账号', { n: pickedAccounts.length }))
+    } else {
+      parts.push(
+        pickedAccounts.length === 1
+          ? accountDisplayLabel(pickedAccounts[0], accounts)
+          : t('{n} 个账号', { n: pickedAccounts.length }),
+      )
+    }
   }
-  if (models.length) parts.push(t('{n} 个模型', { n: models.length }))
+  if (models.length) {
+    parts.push(mDeny ? t('排除 {n} 个模型', { n: models.length }) : t('{n} 个模型', { n: models.length }))
+  }
   return parts.join(' · ')
 }
 
@@ -189,15 +208,27 @@ function scopeTitle(
   if (!providers.length && !pickedAccounts.length && !pickedGroups.length && !models.length) {
     return t('不限制访问范围：可用全部提供商与全部对外模型')
   }
+  const pDeny = normalizeListMode(k.providerListMode) === 'deny'
+  const aDeny = normalizeListMode(k.accountListMode) === 'deny'
+  const gDeny = normalizeListMode(k.routingGroupListMode) === 'deny'
+  const mDeny = normalizeListMode(k.modelListMode) === 'deny'
   const lines: string[] = []
   if (pickedGroups.length) {
-    lines.push(t('绑定路由组：{names}', { names: pickedGroups.map(id => groupDisplayLabel(id, groups)).join(t('、')) }))
+    const names = pickedGroups.map(id => groupDisplayLabel(id, groups)).join(t('、'))
+    lines.push(gDeny ? t('排除路由组：{names}', { names }) : t('绑定路由组：{names}', { names }))
   }
-  if (providers.length) lines.push(t('可用提供商：{names}', { names: providers.map(providerLabel).join(t('、')) }))
+  if (providers.length) {
+    const names = providers.map(providerLabel).join(t('、'))
+    lines.push(pDeny ? t('排除提供商：{names}', { names }) : t('可用提供商：{names}', { names }))
+  }
   if (pickedAccounts.length) {
-    lines.push(t('指定账号：{names}', { names: pickedAccounts.map(id => accountDisplayLabel(id, accounts)).join(t('、')) }))
+    const names = pickedAccounts.map(id => accountDisplayLabel(id, accounts)).join(t('、'))
+    lines.push(aDeny ? t('排除账号：{names}', { names }) : t('指定账号：{names}', { names }))
   }
-  if (models.length) lines.push(t('可用模型：{names}', { names: models.join(t('、')) }))
+  if (models.length) {
+    const names = models.join(t('、'))
+    lines.push(mDeny ? t('排除模型：{names}', { names }) : t('可用模型：{names}', { names }))
+  }
   return lines.join('\n')
 }
 
@@ -377,6 +408,7 @@ function KeysPage() {
 
   function cell(columnKey: string, k: KeyEntry, busyRow: boolean): React.ReactNode {
     const enabled = k.enabled !== false
+    const expired = isKeyExpired(k)
     switch (columnKey) {
       case 'name': {
         const hasScope = (k.allowedProviders?.length ?? 0) > 0
@@ -392,6 +424,11 @@ function KeysPage() {
               {!enabled ? (
                 <Badge shape='tag' variant='outline' className='px-1.5 text-[10px]'>
                   {t('已停用')}
+                </Badge>
+              ) : null}
+              {expired ? (
+                <Badge shape='tag' variant='warning' className='px-1.5 text-[10px]'>
+                  {t('已过期')}
                 </Badge>
               ) : null}
             </div>
@@ -448,10 +485,18 @@ function KeysPage() {
         return <UsageCell entry={k} />
       case 'time': {
         const full = k.createdAt ? shared().wbApp?.formatTime?.(k.createdAt) : ''
+        const expiryText = k.expiresAt ? formatKeyTimeShort(k.expiresAt) : ''
         return (
-          <span className='keys-time-text' title={full || undefined}>
-            {formatKeyTimeShort(k.createdAt)}
-          </span>
+          <div className='keys-time-cell'>
+            <span className='keys-time-text' title={full || undefined}>
+              {formatKeyTimeShort(k.createdAt)}
+            </span>
+            {expiryText ? (
+              <span className={`keys-time-sub ${expired ? 'is-expired' : ''}`}>
+                {expired ? t('已过期 {time}', { time: expiryText }) : t('到期 {time}', { time: expiryText })}
+              </span>
+            ) : null}
+          </div>
         )
       }
       case 'state':
@@ -471,8 +516,14 @@ function KeysPage() {
             <Button
               size='sm'
               variant='ghost'
-              disabled={busyRow || !enabled || !k.key}
-              title={enabled ? t('一键导入到 CC Switch') : t('请先启用此 Key 再导入')}
+              disabled={busyRow || !enabled || expired || !k.key}
+              title={
+                !enabled
+                  ? t('请先启用此 Key 再导入')
+                  : expired
+                    ? t('此 Key 已过期，请先延长有效期')
+                    : t('一键导入到 CC Switch')
+              }
               onClick={() => setCcSwitchKey(k)}
             >
               <ExternalLinkIcon size={13} />
@@ -575,8 +626,8 @@ function KeysPage() {
                 <TableHead data-col='concurrency'>{t('并发上限')}</TableHead>
                 <TableHead data-col='usage'>{t('用量限制')}</TableHead>
                 <TableHead data-col='time'>{t('创建时间')}</TableHead>
-                <TableHead className='text-center' data-col='state'>{t('启用')}</TableHead>
-                <TableHead className='r' data-col='act'>{t('操作')}</TableHead>
+                <TableHead data-col='state'>{t('启用')}</TableHead>
+                <TableHead data-col='act'>{t('操作')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

@@ -1628,6 +1628,14 @@ async fn submit_dynamic_callback(
     }
 }
 
+/// 区分真正的凭据/安全校验拒绝与 WebView2 初始化/跳转期间的瞬时读取失败。
+fn is_fatal_cookie_read_error(message: &str) -> bool {
+    message.contains("数量异常")
+        || message.contains("数量超过读取上限")
+        || message.contains("格式无效")
+        || message.contains("出现不同 Session")
+}
+
 /// 动态流程独立于旧 Cookie/自定义协议支路；空 URL 也有流程，只跳过开页。
 async fn run_dynamic_login(
     app: &AppHandle, target: &LoginTarget, provider: &str, flow: &str, auth_url: &str, mode: &str, auto_open_browser: bool,
@@ -1695,8 +1703,12 @@ async fn run_dynamic_login(
             let popup_target = target.clone();
             let direct_callback = !target.is_remote() && provider == "codearts";
             // 华为云登录页（auth.huaweicloud.com）把 IAM 用户、华为账号、企业联邦等入口
-            // 用 window.open(…, "_blank") 打开；CodeArts 与 OfficeAce 开的是同一张页面。
-            let huawei_login_page = matches!(provider, "codearts" | "officeace");
+            // 用 window.open(…, "_blank") 打开：
+            // - CodeArts 依赖主窗口直连本机回环回调，改道在当前窗口打开；
+            // - OfficeAce（果办）依赖原窗口保留 service= 回调链并在登录后跳去云端回调，
+            //   改道覆盖当前窗口会把 service= 冲掉，导致登录成功却一直等待回调，因此放行独立 HTTPS 弹窗。
+            let codearts_login_page = provider == "codearts";
+            let officeace_login_page = provider == "officeace";
             let capture_doubao = provider == "doubaowork";
             let app_for_nav = app.clone();
             let app_for_popup = app.clone();
@@ -1730,10 +1742,10 @@ async fn run_dynamic_login(
                 .on_new_window(move |url, _| {
                     // 华为云等直连回环回调的登录页会把华为账号、IAM、企业联邦与第三方登录通过
                     // window.open / target="_blank" 打开；仅转发回调 URL 会导致点击这些入口
-                    // 静默无响应。这里将策略允许范围内的目标改道在当前窗口打开，既保持单窗与策略
-                    // 校验，又不放开未受控的新窗口。
+                    // 静默无响应。CodeArts 在当前窗口改道以保持回环捕获，OfficeAce 则放行 HTTPS
+                    // 弹窗以保留主窗口的 service= 回调上下文。
                     if (direct_callback && policy.is_callback(&url))
-                        || (huawei_login_page && url.as_str() != "about:blank" && !policy.is_callback(&url) && policy.allows(&url))
+                        || (codearts_login_page && url.as_str() != "about:blank" && !policy.is_callback(&url) && policy.allows(&url))
                     {
                         let handle = app_for_popup.clone();
                         let label = popup_window_label.clone();
@@ -1741,6 +1753,9 @@ async fn run_dynamic_login(
                             if let Some(window) = handle.get_webview_window(&label) { let _ = window.navigate(url); }
                         });
                         return tauri::webview::NewWindowResponse::Deny;
+                    }
+                    if officeace_login_page && url.scheme() == "https" && !policy.is_callback(&url) && policy.allows(&url) {
+                        return tauri::webview::NewWindowResponse::Allow;
                     }
                     if capture_doubao && crate::doubaowork_login::allowed(&url) && policy.allows(&url) {
                         return tauri::webview::NewWindowResponse::Allow;
@@ -1812,21 +1827,47 @@ async fn run_dynamic_login(
     let mut dumate_submitted = false;
     let mut dumate_cookie_seen: Option<(String, tokio::time::Instant)> = None;
     let mut monkeycode_submitted = false;
+    let mut cookie_read_failures: u32 = 0;
+    const MAX_COOKIE_READ_FAILURES: u32 = 15;
+    let window_label_for_loop = login_window_label(flow);
+    // 窗口刚创建完成时 WebView2 CookieManager/页面尚未就绪，留出短暂缓冲，避免首拍读窗失败直接关窗。
+    if window.is_some()
+        && (capture_cookie
+            || provider == "doubaowork"
+            || monkeycode_region.is_some()
+            || capture_kuku
+            || capture_dumate)
+    {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
     let result = loop {
         if !login_is_current_for(app, flow, target) { break Ok(json!({ "ok": false, "canceled": true })); }
         if tokio::time::Instant::now() >= deadline { break Err(format!("登录等待超时（{} 分钟），请重试", timeout.as_secs() / 60)); }
+        if window.is_some() && app.get_webview_window(&window_label_for_loop).is_none() {
+            break Ok(json!({ "ok": false, "canceled": true }));
+        }
         if capture_cookie && !cookie_submitted {
             if let Some(window) = &window {
                 match crate::script_login::wps_cookie(window).await {
                     Ok(Some(cookie)) if login_is_current_for(app, flow, target) => {
+                        cookie_read_failures = 0;
                         let payload = json!({ "state": flow, "callbackUrl": cookie });
                         if target.call("POST", "/api/session/login/callback", Some(&payload)).await.is_err() {
                             break Err("WPS 登录凭据提交失败，请重新发起登录".into());
                         }
                         cookie_submitted = true;
                     }
-                    Ok(_) => {}
-                    Err(_) => break Err("读取 WPS 登录窗口失败，请重试或改用粘贴 Cookie".into()),
+                    Ok(_) => { cookie_read_failures = 0; }
+                    Err(error) => {
+                        if app.get_webview_window(&window_label_for_loop).is_none() || !login_is_current_for(app, flow, target) {
+                            break Ok(json!({ "ok": false, "canceled": true }));
+                        }
+                        cookie_read_failures += 1;
+                        eprintln!("[login] 读取 WPS 登录窗口 Cookie 暂未就绪（第 {cookie_read_failures} 次）: {error}");
+                        if is_fatal_cookie_read_error(&error) || cookie_read_failures >= MAX_COOKIE_READ_FAILURES {
+                            break Err("读取 WPS 登录窗口失败，请重试或改用粘贴 Cookie".into());
+                        }
+                    }
                 }
             }
         }
@@ -1834,13 +1875,23 @@ async fn run_dynamic_login(
             if let Some(window) = &window {
                 match crate::doubaowork_login::cookie(window).await {
                     Ok(Some(cookie)) if login_is_current_for(app, flow, target) => {
+                        cookie_read_failures = 0;
                         // 先锁本次提交；请求未知时也不重复发送凭据，结果由原/wait回执确认。
                         doubao_submitted = true;
                         let _ = target.call("POST", "/api/session/login/callback",
                             Some(&json!({"state":flow,"callbackUrl":cookie}))).await;
                     }
-                    Ok(_) => {}
-                    Err(_) => break Err("读取豆包工作登录窗口失败，请重新发起或改用凭据导入".into()),
+                    Ok(_) => { cookie_read_failures = 0; }
+                    Err(error) => {
+                        if app.get_webview_window(&window_label_for_loop).is_none() || !login_is_current_for(app, flow, target) {
+                            break Ok(json!({ "ok": false, "canceled": true }));
+                        }
+                        cookie_read_failures += 1;
+                        eprintln!("[login] 读取豆包工作登录窗口 Cookie 暂未就绪（第 {cookie_read_failures} 次）: {error}");
+                        if is_fatal_cookie_read_error(&error) || cookie_read_failures >= MAX_COOKIE_READ_FAILURES {
+                            break Err("读取豆包工作登录窗口失败，请重新发起或改用凭据导入".into());
+                        }
+                    }
                 }
             }
         }
@@ -1848,13 +1899,23 @@ async fn run_dynamic_login(
             if let Some(window) = &window {
                 match crate::monkeycode_login::credentials(window, region).await {
                     Ok(Some(credentials)) if login_is_current_for(app, flow, target) => {
+                        cookie_read_failures = 0;
                         // 凭据只交给原 flow 一次；网络结果未知时由原 /wait 确认，不重放。
                         monkeycode_submitted = true;
                         let _ = target.call("POST", "/api/session/login/callback",
                             Some(&json!({"state":flow,"callbackUrl":credentials}))).await;
                     }
-                    Ok(_) => {}
-                    Err(_) => break Err("读取 MonkeyCode 登录窗口失败，请重新发起或改用粘贴 Session".into()),
+                    Ok(_) => { cookie_read_failures = 0; }
+                    Err(error) => {
+                        if app.get_webview_window(&window_label_for_loop).is_none() || !login_is_current_for(app, flow, target) {
+                            break Ok(json!({ "ok": false, "canceled": true }));
+                        }
+                        cookie_read_failures += 1;
+                        eprintln!("[login] 读取 MonkeyCode 登录窗口 Cookie 暂未就绪（第 {cookie_read_failures} 次）: {error}");
+                        if is_fatal_cookie_read_error(&error) || cookie_read_failures >= MAX_COOKIE_READ_FAILURES {
+                            break Err("读取 MonkeyCode 登录窗口失败，请重新发起或改用粘贴 Session".into());
+                        }
+                    }
                 }
             }
         }
@@ -1862,50 +1923,65 @@ async fn run_dynamic_login(
             if let Some(window) = &window {
                 if window.url().is_ok_and(|url| kuku_login_url(&url)) {
                     let cookies = match read_window_cookies(window).await {
-                        Ok(cookies) => cookies,
-                        Err(_) => break Err("读取库库登录窗口失败，请重新发起或改用粘贴 Cookie".into()),
+                        Ok(cookies) => {
+                            cookie_read_failures = 0;
+                            Some(cookies)
+                        }
+                        Err(error) => {
+                            if app.get_webview_window(&window_label_for_loop).is_none() || !login_is_current_for(app, flow, target) {
+                                break Ok(json!({ "ok": false, "canceled": true }));
+                            }
+                            cookie_read_failures += 1;
+                            eprintln!("[login] 读取库库登录窗口 Cookie 暂未就绪（第 {cookie_read_failures} 次）: {error}");
+                            if cookie_read_failures >= MAX_COOKIE_READ_FAILURES {
+                                break Err("读取库库登录窗口失败，请重新发起或改用粘贴 Cookie".into());
+                            }
+                            None
+                        }
                     };
-                    let (cookie, bduss_key) = kuku_cookie_snapshot(&cookies);
-                    let has_bduss = bduss_key.is_some();
-                    if kuku_last_log != Some((cookies.len(), has_bduss)) {
-                        eprintln!(
-                            "[login] KukuAI Cookie 检测：共 {} 条，BDUSS {}（头长 {}）",
-                            cookies.len(),
-                            if has_bduss { "已出现" } else { "未出现" },
-                            cookie.len()
-                        );
-                        kuku_last_log = Some((cookies.len(), has_bduss));
-                    }
-                    if !login_is_current_for(app, flow, target) {
-                        break Ok(json!({ "ok": false, "canceled": true }));
-                    }
-                    if let Some(key) = bduss_key {
-                        match &kuku_bduss_seen {
-                            Some((previous, since)) if previous == &key && since.elapsed() >= Duration::from_secs(4) => {
-                                // 请求结果未知时不重放 Cookie，成功/失败仅由原任务 /wait 确认。
-                                kuku_submitted = true;
-                                kuku_bduss_seen = None;
-                                eprintln!("[login] KukuAI 会话已稳定，正在交回登录态…");
-                                if let Err(error) = target.call(
-                                    "POST",
-                                    "/api/session/login/callback",
-                                    Some(&json!({"state":flow,"callbackUrl":cookie})),
-                                ).await {
-                                    if target.is_remote() {
-                                        eprintln!("[login] KukuAI 交回登录态请求未直接成功，将由轮询确认状态");
-                                    } else {
-                                        eprintln!("[login] KukuAI 交回登录态请求未直接成功: {error}");
+                    if let Some(cookies) = cookies {
+                        let (cookie, bduss_key) = kuku_cookie_snapshot(&cookies);
+                        let has_bduss = bduss_key.is_some();
+                        if kuku_last_log != Some((cookies.len(), has_bduss)) {
+                            eprintln!(
+                                "[login] KukuAI Cookie 检测：共 {} 条，BDUSS {}（头长 {}）",
+                                cookies.len(),
+                                if has_bduss { "已出现" } else { "未出现" },
+                                cookie.len()
+                            );
+                            kuku_last_log = Some((cookies.len(), has_bduss));
+                        }
+                        if !login_is_current_for(app, flow, target) {
+                            break Ok(json!({ "ok": false, "canceled": true }));
+                        }
+                        if let Some(key) = bduss_key {
+                            match &kuku_bduss_seen {
+                                Some((previous, since)) if previous == &key && since.elapsed() >= Duration::from_secs(4) => {
+                                    // 请求结果未知时不重放 Cookie，成功/失败仅由原任务 /wait 确认。
+                                    kuku_submitted = true;
+                                    kuku_bduss_seen = None;
+                                    eprintln!("[login] KukuAI 会话已稳定，正在交回登录态…");
+                                    if let Err(error) = target.call(
+                                        "POST",
+                                        "/api/session/login/callback",
+                                        Some(&json!({"state":flow,"callbackUrl":cookie})),
+                                    ).await {
+                                        if target.is_remote() {
+                                            eprintln!("[login] KukuAI 交回登录态请求未直接成功，将由轮询确认状态");
+                                        } else {
+                                            eprintln!("[login] KukuAI 交回登录态请求未直接成功: {error}");
+                                        }
                                     }
                                 }
+                                Some((previous, _)) if previous == &key => {}
+                                _ => {
+                                    kuku_log_bduss_candidates(&cookies);
+                                    eprintln!("[login] KukuAI 已发现 BDUSS，等 4 秒让会话稳定后再交回…");
+                                    kuku_bduss_seen = Some((key, tokio::time::Instant::now()));
+                                }
                             }
-                            Some((previous, _)) if previous == &key => {}
-                            _ => {
-                                kuku_log_bduss_candidates(&cookies);
-                                eprintln!("[login] KukuAI 已发现 BDUSS，等 4 秒让会话稳定后再交回…");
-                                kuku_bduss_seen = Some((key, tokio::time::Instant::now()));
-                            }
-                        }
-                    } else { kuku_bduss_seen = None; }
+                        } else { kuku_bduss_seen = None; }
+                    }
                 }
             }
         }
@@ -1913,23 +1989,38 @@ async fn run_dynamic_login(
             if let Some(window) = &window {
                 if window.url().is_ok_and(|url| dumate_login_url(&url)) {
                     let cookies = match read_window_cookies(window).await {
-                        Ok(cookies) => cookies,
-                        Err(_) => break Err("读取百度搭子登录窗口失败，请重新发起或改用粘贴 Cookie".into()),
-                    };
-                    if !login_is_current_for(app, flow, target) { break Ok(json!({"ok":false,"canceled":true})); }
-                    if let Some(cookie) = dumate_cookie_payload(&cookies) {
-                        match &dumate_cookie_seen {
-                            Some((previous, since)) if previous == &cookie && since.elapsed() >= Duration::from_secs(4) => {
-                                // 原 flow 的凭据只提交一次；未知提交结果继续由原 /wait 确认。
-                                dumate_submitted = true;
-                                let _ = target.call("POST", "/api/session/login/callback",
-                                    Some(&json!({"state":flow,"callbackUrl":cookie}))).await;
-                                dumate_cookie_seen = None;
-                            }
-                            Some((previous, _)) if previous == &cookie => {}
-                            _ => dumate_cookie_seen = Some((cookie, tokio::time::Instant::now())),
+                        Ok(cookies) => {
+                            cookie_read_failures = 0;
+                            Some(cookies)
                         }
-                    } else { dumate_cookie_seen = None; }
+                        Err(error) => {
+                            if app.get_webview_window(&window_label_for_loop).is_none() || !login_is_current_for(app, flow, target) {
+                                break Ok(json!({ "ok": false, "canceled": true }));
+                            }
+                            cookie_read_failures += 1;
+                            eprintln!("[login] 读取百度搭子登录窗口 Cookie 暂未就绪（第 {cookie_read_failures} 次）: {error}");
+                            if cookie_read_failures >= MAX_COOKIE_READ_FAILURES {
+                                break Err("读取百度搭子登录窗口失败，请重新发起或改用粘贴 Cookie".into());
+                            }
+                            None
+                        }
+                    };
+                    if let Some(cookies) = cookies {
+                        if !login_is_current_for(app, flow, target) { break Ok(json!({"ok":false,"canceled":true})); }
+                        if let Some(cookie) = dumate_cookie_payload(&cookies) {
+                            match &dumate_cookie_seen {
+                                Some((previous, since)) if previous == &cookie && since.elapsed() >= Duration::from_secs(4) => {
+                                    // 原 flow 的凭据只提交一次；未知提交结果继续由原 /wait 确认。
+                                    dumate_submitted = true;
+                                    let _ = target.call("POST", "/api/session/login/callback",
+                                        Some(&json!({"state":flow,"callbackUrl":cookie}))).await;
+                                    dumate_cookie_seen = None;
+                                }
+                                Some((previous, _)) if previous == &cookie => {}
+                                _ => dumate_cookie_seen = Some((cookie, tokio::time::Instant::now())),
+                            }
+                        } else { dumate_cookie_seen = None; }
+                    }
                 }
             }
         }

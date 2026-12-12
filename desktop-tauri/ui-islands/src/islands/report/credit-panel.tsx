@@ -71,7 +71,7 @@ function CreditReadings({ report, count, daily }: { report: CreditReport; count:
   </>
 }
 
-export function CreditPanel({ report, loading, error }: { report: CreditReport | null; loading: React.ReactNode; error: string | null }) {
+export const CreditPanel = React.memo(function CreditPanel({ report, loading, error }: { report: CreditReport | null; loading: React.ReactNode; error: string | null }) {
   const [count, setCount] = React.useState('10')
   const [view, setView] = React.useState<'rank' | 'daily'>('daily')
   const hasDaily = report?.accounts.some(row => Array.isArray(row.daily)) ?? false
@@ -94,4 +94,4 @@ export function CreditPanel({ report, loading, error }: { report: CreditReport |
       ))}
     </CardContent>
   </Card>
-}
+})

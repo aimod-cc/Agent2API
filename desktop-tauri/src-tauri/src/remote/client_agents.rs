@@ -64,7 +64,9 @@ fn parse_gateway_keys(value: &Value) -> Vec<GatewayKeyRecord> {
             items
                 .iter()
                 .filter_map(|item| {
-                    if matches!(item.get("enabled"), Some(Value::Bool(false))) {
+                    if matches!(item.get("enabled"), Some(Value::Bool(false)))
+                        || matches!(item.get("expired"), Some(Value::Bool(true)))
+                    {
                         return None;
                     }
                     let id = item.get("id").and_then(Value::as_str)?.trim();
@@ -86,6 +88,20 @@ fn parse_gateway_keys(value: &Value) -> Vec<GatewayKeyRecord> {
                         allowed_providers: string_array(item.get("allowedProviders")),
                         allowed_accounts: string_array(item.get("allowedAccounts")),
                         allowed_routing_groups: string_array(item.get("allowedRoutingGroups")),
+                        list_modes: agent2api_server::server::core::api_keys::KeyListModes {
+                            providers: agent2api_server::server::core::api_keys::ListMode::from_value_tolerant(
+                                item.get("providerListMode"),
+                            ),
+                            accounts: agent2api_server::server::core::api_keys::ListMode::from_value_tolerant(
+                                item.get("accountListMode"),
+                            ),
+                            routing_groups: agent2api_server::server::core::api_keys::ListMode::from_value_tolerant(
+                                item.get("routingGroupListMode"),
+                            ),
+                            models: agent2api_server::server::core::api_keys::ListMode::from_value_tolerant(
+                                item.get("modelListMode"),
+                            ),
+                        },
                     })
                 })
                 .collect()
@@ -686,6 +702,7 @@ mod tests {
                 allowed_providers: Vec::new(),
                 allowed_accounts: Vec::new(),
                 allowed_routing_groups: Vec::new(),
+                list_modes: agent2api_server::server::core::api_keys::KeyListModes::default(),
             }],
             allow_remote_host: true,
         };

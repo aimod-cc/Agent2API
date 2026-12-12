@@ -7,50 +7,180 @@ html, body, #float-island-root {
   overflow: hidden;
   user-select: none;
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Geist", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
+/* 所有形态共用相同的左上透明留白（左 36px / 上 24px），确保扩缩前后胶囊像素零位移且阴影不被裁切 */
 .fi-root {
   width: 100%;
   height: 100%;
   display: flex;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: flex-start;
-  padding: 2px 4px 6px;
+  padding: 24px 0 0 36px;
   box-sizing: border-box;
+  pointer-events: none;
 }
 
-.fi-island {
+.fi-root.is-expanded {
+  pointer-events: auto;
+}
+
+/* 单一形变外壳：收起胶囊与展开面板共用同一个节点，全程 GPU 合成过渡 */
+.fi-shell {
+  --isl-bg: rgba(14, 15, 20, 0.96);
+  --isl-surface: rgba(255, 255, 255, 0.055);
+  --isl-surface-hover: rgba(255, 255, 255, 0.095);
+  --isl-border: rgba(255, 255, 255, 0.12);
+  --isl-border-soft: rgba(255, 255, 255, 0.07);
+  --isl-text: #f5f7fb;
+  --isl-text-2: rgba(235, 238, 248, 0.72);
+  --isl-text-3: rgba(235, 238, 248, 0.46);
+  --isl-pill-bg: rgba(255, 255, 255, 0.08);
+  --isl-pill-thumb: rgba(255, 255, 255, 0.18);
+  --isl-pill-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --isl-btn-bg: rgba(255, 255, 255, 0.08);
+  --isl-btn-hover: rgba(255, 255, 255, 0.15);
+  --isl-menu-bg: rgba(22, 24, 31, 0.98);
+
+  position: relative;
+  pointer-events: auto;
+  overflow: hidden;
+  box-sizing: border-box;
   background: #0a0c10;
   color: #f4f6fa;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  /* 阴影模糊半径严格小于透明窗口边距（10px vs 24~30px），在窗口边界前彻底衰减为 0 */
   box-shadow:
-    0 10px 28px rgba(0, 0, 0, 0.44),
-    0 2px 6px rgba(0, 0, 0, 0.25),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  overflow: hidden;
-  transition: width 0.28s cubic-bezier(0.22, 1.15, 0.36, 1), transform 0.2s ease;
+    0 3px 10px rgba(0, 0, 0, 0.22),
+    0 1px 2px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  will-change: width, height, border-radius;
+  transform: translateZ(0);
+  /* 收起态与实时态切换：利落无拖尾 */
+  transition:
+    width 240ms cubic-bezier(0.32, 0.96, 0.42, 1),
+    height 240ms cubic-bezier(0.32, 0.96, 0.42, 1),
+    border-radius 240ms cubic-bezier(0.32, 0.96, 0.42, 1),
+    background-color 200ms ease,
+    border-color 200ms ease,
+    box-shadow 220ms ease;
 }
 
-.fi-island.is-compact {
+.fi-shell.is-compact {
   width: 182px;
   height: 34px;
-  border-radius: 999px;
+  border-radius: 17px;
 }
 
-.fi-island.is-live {
+.fi-shell.is-live {
   width: 256px;
   height: 36px;
-  border-radius: 999px;
+  border-radius: 18px;
 }
 
-.fi-compact-row {
+.fi-shell:not(.is-expanded):hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.fi-shell.is-expanded {
+  width: 428px;
+  height: 472px;
+  border-radius: 26px;
+  background: var(--isl-bg);
+  color: var(--isl-text);
+  border-color: var(--isl-border);
+  /* 展开态阴影模糊 22px，配合 24/38/48px 透明留白，边缘彻底无方框截断 */
+  box-shadow:
+    0 10px 22px rgba(0, 0, 0, 0.28),
+    0 2px 6px rgba(0, 0, 0, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  /* 展开时带轻微弹性过冲，复刻灵动岛自然弹开手感 */
+  transition:
+    width 340ms cubic-bezier(0.22, 1.07, 0.36, 1),
+    height 360ms cubic-bezier(0.22, 1.05, 0.36, 1),
+    border-radius 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 240ms ease,
+    border-color 240ms ease,
+    box-shadow 300ms ease;
+}
+
+html[data-theme='light'] .fi-shell.is-expanded {
+  --isl-bg: rgba(255, 255, 255, 0.97);
+  --isl-surface: rgba(15, 23, 42, 0.04);
+  --isl-surface-hover: rgba(15, 23, 42, 0.07);
+  --isl-border: rgba(15, 23, 42, 0.11);
+  --isl-border-soft: rgba(15, 23, 42, 0.07);
+  --isl-text: #111827;
+  --isl-text-2: rgba(17, 24, 39, 0.68);
+  --isl-text-3: rgba(17, 24, 39, 0.45);
+  --isl-pill-bg: rgba(15, 23, 42, 0.06);
+  --isl-pill-thumb: #ffffff;
+  --isl-pill-shadow: 0 1px 4px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.04);
+  --isl-btn-bg: rgba(15, 23, 42, 0.055);
+  --isl-btn-hover: rgba(15, 23, 42, 0.1);
+  --isl-menu-bg: rgba(255, 255, 255, 0.98);
+  box-shadow:
+    0 10px 22px rgba(15, 23, 42, 0.16),
+    0 2px 6px rgba(15, 23, 42, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+/* 收起胶囊内容层 */
+.fi-compact-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 100%;
   padding: 0 12px;
+  box-sizing: border-box;
   cursor: pointer;
+  opacity: 1;
+  transform: scale(1);
+  transition:
+    opacity 160ms ease 90ms,
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1) 70ms;
+}
+
+.fi-shell.is-expanded .fi-compact-layer {
+  opacity: 0;
+  transform: scale(0.92);
+  pointer-events: none;
+  transition:
+    opacity 90ms ease,
+    transform 150ms ease;
+}
+
+/* 展开面板内容层：固定 428×472 左上定位，形变期间绝不触发内部文字折行重排 */
+.fi-panel-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 428px;
+  height: 472px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition:
+    opacity 100ms ease,
+    transform 160ms ease;
+}
+
+.fi-shell.is-expanded .fi-panel-layer {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+  transition:
+    opacity 200ms ease 85ms,
+    transform 280ms cubic-bezier(0.22, 1.04, 0.36, 1) 60ms;
 }
 
 .fi-wave {
@@ -93,52 +223,6 @@ html, body, #float-island-root {
 .fi-dot.is-offline {
   background: var(--danger, #ef4444);
   box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.24);
-}
-
-/* 展开态面板：深/浅色双精调 */
-.fi-panel {
-  --isl-bg: rgba(14, 15, 20, 0.96);
-  --isl-surface: rgba(255, 255, 255, 0.055);
-  --isl-surface-hover: rgba(255, 255, 255, 0.095);
-  --isl-border: rgba(255, 255, 255, 0.11);
-  --isl-border-soft: rgba(255, 255, 255, 0.07);
-  --isl-text: #f5f7fb;
-  --isl-text-2: rgba(235, 238, 248, 0.72);
-  --isl-text-3: rgba(235, 238, 248, 0.46);
-  --isl-pill-bg: rgba(255, 255, 255, 0.08);
-  --isl-pill-thumb: rgba(255, 255, 255, 0.18);
-  --isl-pill-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-  --isl-btn-bg: rgba(255, 255, 255, 0.08);
-  --isl-btn-hover: rgba(255, 255, 255, 0.15);
-  --isl-menu-bg: rgba(22, 24, 31, 0.98);
-
-  width: 428px;
-  height: 472px;
-  border-radius: 26px;
-  border: 1px solid var(--isl-border);
-  background: var(--isl-bg);
-  color: var(--isl-text);
-  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-html[data-theme='light'] .fi-panel {
-  --isl-bg: rgba(255, 255, 255, 0.97);
-  --isl-surface: rgba(15, 23, 42, 0.04);
-  --isl-surface-hover: rgba(15, 23, 42, 0.07);
-  --isl-border: rgba(15, 23, 42, 0.11);
-  --isl-border-soft: rgba(15, 23, 42, 0.07);
-  --isl-text: #111827;
-  --isl-text-2: rgba(17, 24, 39, 0.68);
-  --isl-text-3: rgba(17, 24, 39, 0.45);
-  --isl-pill-bg: rgba(15, 23, 42, 0.06);
-  --isl-pill-thumb: #ffffff;
-  --isl-pill-shadow: 0 1px 4px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.04);
-  --isl-btn-bg: rgba(15, 23, 42, 0.055);
-  --isl-btn-hover: rgba(15, 23, 42, 0.1);
-  --isl-menu-bg: rgba(255, 255, 255, 0.98);
 }
 
 .fi-head {
@@ -263,7 +347,7 @@ html[data-theme='light'] .fi-panel {
   border-radius: 14px;
   border: 1px solid var(--isl-border);
   background: var(--isl-menu-bg);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.26);
   z-index: 60;
   display: flex;
   flex-direction: column;

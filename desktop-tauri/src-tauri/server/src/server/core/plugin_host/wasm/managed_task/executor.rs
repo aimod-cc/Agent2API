@@ -237,7 +237,7 @@ impl Worker {
             }
             CreateResult::Rejected(failure) => {
                 let result = failure_result(ResultKind::Rejected, failure);
-                self.record.complete_creation(result);
+                self.record.complete_creation(result.clone());
                 self.deliver(Delivery::Rejected {
                     result,
                     replay_forbidden: true,
@@ -245,7 +245,7 @@ impl Worker {
             }
             CreateResult::Unknown(failure) => {
                 let result = failure_result(ResultKind::Unknown, failure);
-                self.record.complete_creation(result);
+                self.record.complete_creation(result.clone());
                 self.deliver(Delivery::Unknown {
                     result,
                     replay_forbidden: true,
@@ -342,6 +342,6 @@ fn failure_result(kind: ResultKind, failure: Failure) -> StageResult {
         kind,
         failure.http_status(),
         failure.business_code(),
-        failure.message(),
+        failure.into_message(),
     )
 }

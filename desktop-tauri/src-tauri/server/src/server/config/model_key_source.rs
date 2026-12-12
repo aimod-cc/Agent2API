@@ -156,43 +156,58 @@ fn matches_current(
     })
 }
 
+/// 鉴权失败原因：区分「已过期」与「无效/停用/未命中」，供入口给出准确提示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AuthError {
+    Invalid,
+    Expired,
+}
+
 /// 唯一签发入口，仅供真实 model_access 鉴权成功链接入，不供插件/JSON 使用。
-/// 短门捕获原权威 → 门外既有解析/解密 → 同门终检原对象；未命中/换代返回 None。
+/// 短门捕获原权威 → 门外既有解析/解密 → 同门终检原对象；未命中/换代返回 Err。
 /// 不接环境变量分支，也不接受 ApiKeyEntry、日志、用户名、ID、hash 或外部 index。
-pub(crate) fn authenticate_key(presented: &str) -> Option<(KeyScope, Source)> {
+pub(crate) fn authenticate_key(presented: &str) -> Result<(KeyScope, Source), AuthError> {
     if presented.is_empty() {
-        return None;
+        return Err(AuthError::Invalid);
     }
     let current = {
         // 门内仅克隆 Arc 与核对原子标记，不克隆配置 JSON，避免高并发 try_lock 竞态误报 401。
-        let state = AUTHORITY.lock().ok()?;
+        let state = AUTHORITY.lock().map_err(|_| AuthError::Invalid)?;
         if state.failed || state.replacement {
-            return None;
+            return Err(AuthError::Invalid);
         }
-        let current = state.current.as_ref()?.clone();
+        let current = state.current.as_ref().ok_or(AuthError::Invalid)?.clone();
         if current.authority.revoked.load(Ordering::Acquire) {
-            return None;
+            return Err(AuthError::Invalid);
         }
         current
     };
+    let mut saw_expired = false;
     // entries_from 可能解密/记录日志，必须在所有权威/CONFIG 锁外执行。
     for (index, record) in current.authority.records.iter().enumerate() {
         if current.authority.revoked.load(Ordering::Acquire) {
-            return None;
+            return Err(AuthError::Invalid);
         }
         let Some(raw) = current.definition.slot_raw(index) else {
             continue;
         };
-        let Some(entry) = api_keys::entries_from(&raw).into_iter()
-            .find(|entry| entry.is_usable() && entry.key == presented)
-        else { continue; };
+        let entries = api_keys::entries_from(&raw);
+        let Some(entry) = entries.into_iter().find(|entry| entry.key == presented) else {
+            continue;
+        };
+        if !entry.is_usable() {
+            if entry.enabled && entry.is_expired() {
+                saw_expired = true;
+            }
+            continue;
+        }
         let scope = KeyScope::from_entry(&entry);
         let identity = ApiKeyIdentity { id: entry.id, name: entry.name, source: "key".to_string() };
-        let state = AUTHORITY.lock().ok()?;
+        let state = AUTHORITY.lock().map_err(|_| AuthError::Invalid)?;
         if !matches_current(&state, &current.authority, record, current.authority.generation, record.revision) {
-            return None;
+            return Err(AuthError::Invalid);
         }
-        return Some((scope, Source {
+        return Ok((scope, Source {
             generation: current.authority.generation,
             revision: record.revision,
             authority: current.authority.clone(),
@@ -200,7 +215,11 @@ pub(crate) fn authenticate_key(presented: &str) -> Option<(KeyScope, Source)> {
             identity,
         }));
     }
-    None
+    if saw_expired {
+        Err(AuthError::Expired)
+    } else {
+        Err(AuthError::Invalid)
+    }
 }
 
 fn revoke_locked(state: &mut State) -> Option<Arc<Published>> {

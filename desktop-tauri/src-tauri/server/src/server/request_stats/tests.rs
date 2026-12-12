@@ -1166,3 +1166,130 @@ fn local_direct_requests_expose_and_rename_device_name() {
     assert_eq!(detail["localDirect"]["deviceId"], "pc-home-111");
     assert_eq!(detail["localDirect"]["deviceName"], "家里电脑");
 }
+
+#[test]
+fn client_models_and_client_ips_come_from_daily_and_survive_request_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("agent2api.db")).unwrap();
+    let stats = RequestStats::with_db(Some(db.clone()), Retention::default);
+    let now = crate::server::logging::now_ms();
+
+    let mut req1 = entry("ip-1", now);
+    req1.upstream_model = "claude-opus-4-6".into();
+    req1.source = RequestSource {
+        client: "ZCode".into(),
+        client_ip: "10.0.0.8".into(),
+        api_key: ApiKeyIdentity::from_filter("key:a").unwrap(),
+        ..Default::default()
+    };
+    req1.prompt_tokens = 80;
+    req1.completion_tokens = 20;
+    req1.total_tokens = 100;
+    stats.record(req1);
+
+    let mut req2 = entry("ip-2", now + 10);
+    req2.upstream_model = "gemini-4-neon".into();
+    req2.source = RequestSource {
+        client: "ZCode".into(),
+        client_ip: "10.0.0.9".into(),
+        api_key: ApiKeyIdentity::from_filter("key:a").unwrap(),
+        ..Default::default()
+    };
+    req2.prompt_tokens = 40;
+    req2.completion_tokens = 10;
+    req2.total_tokens = 50;
+    stats.record(req2);
+
+    // 清空 requests 明细表后，按天汇总仍能直接给出客户端模型分布与客户端 IP 统计（零扫明细表）
+    db.with_mut(|conn| conn.execute("DELETE FROM requests", [])).unwrap().unwrap();
+
+    let summary = stats.usage_summary("all", None, None, None, None);
+    let ips = summary["clientIps"].as_array().expect("clientIps 应为数组");
+    assert_eq!(ips.len(), 2);
+    assert_eq!(ips[0]["id"], "10.0.0.8");
+    assert_eq!(ips[0]["totalTokens"], 100);
+    assert_eq!(ips[1]["id"], "10.0.0.9");
+    assert_eq!(ips[1]["totalTokens"], 50);
+
+    // 轻量来源明细视图仅返回详情字段，不携带 dailyTrend / heatmap / overview 等重负载
+    let light = stats.usage_source_detail("all", None, None, Some("ZCode"), None);
+    assert!(light.get("dailyTrend").is_none());
+    assert!(light.get("heatmap").is_none());
+    assert!(light.get("overview").is_none());
+    assert_eq!(light["clientDetail"]["id"], "ZCode");
+    assert_eq!(light["clientDetail"]["requests"], 2);
+    assert_eq!(light["clientDetail"]["modelsComplete"], true);
+    let models = light["clientDetail"]["models"].as_array().expect("models 应为数组");
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0]["model"], "claude-opus-4-6");
+    assert_eq!(models[0]["totalTokens"], 100);
+    assert_eq!(models[1]["model"], "gemini-4-neon");
+    assert_eq!(models[1]["totalTokens"], 50);
+}
+
+#[test]
+fn backfill_source_dimensions_v3_recovers_client_models_and_client_ips() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(&dir.path().join("agent2api.db")).unwrap();
+    let stats = RequestStats::with_db(Some(db.clone()), Retention::default);
+    let now = crate::server::logging::now_ms();
+    let today = super::clock::date_key(super::clock::day_of(now));
+
+    let mut req = entry("legacy-v2-1", now);
+    req.upstream_model = "gpt-5.4".into();
+    req.source = RequestSource {
+        client: "Codex".into(),
+        client_ip: "192.168.1.23".into(),
+        api_key: ApiKeyIdentity::from_filter("env").unwrap(),
+        ..Default::default()
+    };
+    req.prompt_tokens = 60;
+    req.completion_tokens = 40;
+    req.total_tokens = 100;
+    stats.record(req);
+
+    // 模拟升级前 v2 日报：client_stats 缺少 models，client_ip_stats 为空，source_stats_version = 2
+    let legacy_clients = json!([{
+        "client": "Codex",
+        "label": "",
+        "requests": 1,
+        "successful": 1,
+        "tokens": 100,
+        "promptTokens": 60,
+        "completionTokens": 40,
+        "cacheReadTokens": 0,
+        "tokenDetailsRequests": 1
+    }])
+    .to_string();
+    db.with_mut(|conn| {
+        conn.execute(
+            "UPDATE request_daily SET client_stats = ?1, client_ip_stats = '[]', source_stats_version = 2 WHERE date = ?2",
+            rusqlite::params![legacy_clients, today],
+        )
+    })
+    .unwrap()
+    .unwrap();
+
+    stats.backfill_source_dimensions();
+
+    let version: i64 = db
+        .with(|conn| {
+            conn.query_row(
+                "SELECT source_stats_version FROM request_daily WHERE date = ?1",
+                [&today],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(version, super::source::SOURCE_STATS_VERSION);
+
+    let light = stats.usage_source_detail("today", None, None, Some("Codex"), None);
+    assert_eq!(light["clientDetail"]["modelsComplete"], true);
+    assert_eq!(light["clientDetail"]["models"][0]["model"], "gpt-5.4");
+    assert_eq!(light["clientDetail"]["models"][0]["totalTokens"], 100);
+
+    let summary = stats.usage_summary("today", None, None, None, None);
+    assert_eq!(summary["clientIps"][0]["id"], "192.168.1.23");
+    assert_eq!(summary["clientIps"][0]["totalTokens"], 100);
+}

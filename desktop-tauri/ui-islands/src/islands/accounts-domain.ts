@@ -833,7 +833,7 @@ export function welfareTodoTitle(state: WelfareState): string {
    其余那几家；账号多了之后，把别家整体请出视野正是筛选该干的事。
    `q` 是搜索框（账号名 / 备注 / 邮箱 / 标识），与另外三维共用同一条可见性口径。 */
 
-export type AccountFilter = { provider: string; enabled: string; limit: string; q: string }
+export type AccountFilter = { group: string; provider: string; enabled: string; limit: string; q: string }
 
 /** 余额读数的查找口（账号 → `usageEntryOf` 的结果）；不传视作「都没有读数」 */
 export type UsageLookup = (account: AccountRecord) => UsageEntry | undefined
@@ -882,10 +882,22 @@ export function matchQuery(account: AccountRecord, filter: AccountFilter): boole
   return haystack.some(value => String(value || '').toLowerCase().includes(q))
 }
 
-/** 提供商维度：'all' 不限；其余按 provider id 精确相等（与 `providerOf` 同一口径 ——
- *  字段缺失的老记录归默认家，不会因为筛选而漏掉） */
-export function matchProvider(account: AccountRecord, filter: AccountFilter): boolean {
-  return filter.provider === 'all' || providerOf(account) === filter.provider
+/** 提供商与自定义分组维度：'all' 不限；group 支持按分组 id 或 '__ungrouped__' 过滤 */
+export function matchProvider(
+  account: AccountRecord,
+  filter: AccountFilter,
+  providerGroupOf?: (provider: string) => string,
+): boolean {
+  const provider = providerOf(account)
+  if (filter.group && filter.group !== 'all' && providerGroupOf) {
+    const groupId = providerGroupOf(provider)
+    if (filter.group === '__ungrouped__') {
+      if (groupId !== '') return false
+    } else if (groupId !== filter.group) {
+      return false
+    }
+  }
+  return filter.provider === 'all' || provider === filter.provider
 }
 
 export function matchEnabled(account: AccountRecord, filter: AccountFilter): boolean {
@@ -906,34 +918,36 @@ export function matchLimit(
   return filter.limit === 'limited' ? limited : !limited
 }
 
-/** 单条账号是否通过当前筛选（四个维度的合取）。`visibleAccounts` 就是它在列表上的 filter */
+/** 单条账号是否通过当前筛选（各维度的合取）。`visibleAccounts` 就是它在列表上的 filter */
 export function matchesFilter(
   account: AccountRecord,
   filter: AccountFilter,
   usageOf?: UsageLookup,
   tokenUsageOf?: TokenUsageLookup,
+  providerGroupOf?: (provider: string) => string,
 ): boolean {
-  return matchProvider(account, filter)
+  return matchProvider(account, filter, providerGroupOf)
     && matchEnabled(account, filter)
     && matchLimit(account, filter, usageOf, tokenUsageOf)
     && matchQuery(account, filter)
 }
 
-/** 当前筛选条件下的可见账号（四个维度同时生效） */
+/** 当前筛选条件下的可见账号（各维度同时生效） */
 export function visibleAccounts(
   all: AccountRecord[] | null | undefined,
   filter: AccountFilter,
   usageOf?: UsageLookup,
   tokenUsageOf?: TokenUsageLookup,
+  providerGroupOf?: (provider: string) => string,
 ): AccountRecord[] {
-  return (all || []).filter(account => matchesFilter(account, filter, usageOf, tokenUsageOf))
+  return (all || []).filter(account => matchesFilter(account, filter, usageOf, tokenUsageOf, providerGroupOf))
 }
 
 /**
  * 分段计数：状态与限额按「两级筛选」各管一段 ——
- *   · 状态段的数字 = 全量（提供商 + 搜索取景后），不受限额档位影响：状态是
+ *   · 状态段的数字 = 全量（分组 + 提供商 + 搜索取景后），不受限额档位影响：状态是
  *     一级筛选，它要回答「现在一共有多少账号」，数字必须恒定；
- *   · 限额段的数字 = 状态收窄后的范围（提供商 + 搜索 + 状态档），再按
+ *   · 限额段的数字 = 状态收窄后的范围（分组 + 提供商 + 搜索 + 状态档），再按
  *     正常 / 已限流分档：限额是二级筛选，它数的是「这一级里还有多少」。
  * 徽标与点进去看到的行数仍然一致（状态段在限额=全部时所见即徽标；限额段
  * 在当前状态档下所见即徽标），而「全部」恒等于家底总数，切限额不再让状态
@@ -944,10 +958,11 @@ export function filterCounts(
   filter: AccountFilter,
   usageOf?: UsageLookup,
   tokenUsageOf?: TokenUsageLookup,
+  providerGroupOf?: (provider: string) => string,
 ): Record<string, number> {
   const list = all || []
   const scope = (except: 'enabled' | 'limit') => list.filter(account =>
-    matchProvider(account, filter)
+    matchProvider(account, filter, providerGroupOf)
     && (except === 'enabled' || matchEnabled(account, filter))
     && matchQuery(account, filter))
 

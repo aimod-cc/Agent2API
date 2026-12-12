@@ -108,9 +108,17 @@ fn verify_presented_key(presented: Option<&str>, client: &str) -> Result<ModelAc
     let (scope, key_source, identity) = if config::parse::env_api_key_value().as_deref() == Some(key) {
         (None, None, ApiKeyIdentity { source: "env".to_string(), ..Default::default() })
     } else {
-        let (scope, source) = config::model_key_source::authenticate_key(key).ok_or_else(|| {
-            GatewayError::with_status(401, "所选 API Key 已失效、停用或不可用，请重新选择一把启用的 Key")
-                .with_code("invalid_api_key")
+        let (scope, source) = config::model_key_source::authenticate_key(key).map_err(|err| match err {
+            config::model_key_source::AuthError::Expired => GatewayError::with_status(
+                401,
+                "所选 API Key 已过期，请在「网关 Key」页延长有效期或更换其他可用 Key",
+            )
+            .with_code("api_key_expired"),
+            config::model_key_source::AuthError::Invalid => GatewayError::with_status(
+                401,
+                "所选 API Key 已失效、停用或不可用，请重新选择一把启用的 Key",
+            )
+            .with_code("invalid_api_key"),
         })?;
         let identity = source.log_identity();
         (Some(scope), Some(std::sync::Arc::new(source)), identity)

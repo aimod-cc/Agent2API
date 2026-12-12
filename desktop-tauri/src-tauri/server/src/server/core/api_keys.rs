@@ -90,6 +90,70 @@ pub const MIN_KEY_LENGTH: usize = 8;
 /// 单把网关 Key 允许配置的最大并发上限（0 或 null = 不限制）
 pub const MAX_KEY_CONCURRENT: u32 = 10_000;
 
+/// 权限列表模式：白名单（仅允许所选）或黑名单（排除所选）。
+/// 列表为空时无论处于何种模式均表示该维度不限制。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListMode {
+    #[default]
+    Allow,
+    Deny,
+}
+
+impl ListMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
+
+    pub fn is_deny(self) -> bool {
+        matches!(self, Self::Deny)
+    }
+
+    pub fn from_value_tolerant(value: Option<&Value>) -> Self {
+        match value.and_then(Value::as_str).map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("deny") => Self::Deny,
+            _ => Self::Allow,
+        }
+    }
+
+    pub fn parse_strict(value: &Value, field: &str) -> Result<Self, String> {
+        match value {
+            Value::Null => Ok(Self::Allow),
+            Value::String(s) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("allow") {
+                    Ok(Self::Allow)
+                } else if trimmed.eq_ignore_ascii_case("deny") {
+                    Ok(Self::Deny)
+                } else {
+                    Err(format!("{field} 必须是 allow 或 deny"))
+                }
+            }
+            _ => Err(format!("{field} 必须是 allow 或 deny")),
+        }
+    }
+}
+
+/// 四个访问范围维度各自的黑白名单模式（默认全部为白名单，与旧版完全兼容）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyListModes {
+    pub providers: ListMode,
+    pub accounts: ListMode,
+    pub routing_groups: ListMode,
+    pub models: ListMode,
+}
+
+/// PATCH 更新用的模式三态补丁（`None` = 该维度模式不动）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyListModePatch {
+    pub providers: Option<ListMode>,
+    pub accounts: Option<ListMode>,
+    pub routing_groups: Option<ListMode>,
+    pub models: Option<ListMode>,
+}
+
 /// 一条 Key 记录
 #[derive(Clone, Debug)]
 pub struct ApiKeyEntry {
@@ -98,14 +162,18 @@ pub struct ApiKeyEntry {
     pub key: String,
     pub enabled: bool,
     pub created_at: i64,
-    /// 可用提供商白名单（provider id 字符串）；**空 = 不限制**（见模块头）
+    /// 到期时间（毫秒级 Unix 时间戳）；`None` = 永不过期
+    pub expires_at: Option<i64>,
+    /// 提供商名单（provider id 字符串）；**空 = 不限制**（见模块头）
     pub allowed_providers: Vec<String>,
-    /// 可用账号白名单（账号 id 字符串，精确匹配）；**空 = 不限制**
+    /// 账号名单（账号 id 字符串，精确匹配）；**空 = 不限制**
     pub allowed_accounts: Vec<String>,
-    /// 直接绑定的对话路由组白名单（路由组 id 字符串，精确匹配）；**空 = 不限制**
+    /// 对话路由组名单（路由组 id 字符串，精确匹配）；**空 = 不限制**
     pub allowed_routing_groups: Vec<String>,
-    /// 可用模型白名单（**对外模型名**，含映射 alias）；**空 = 不限制**
+    /// 模型名单（**对外模型名**，含映射 alias）；**空 = 不限制**
     pub allowed_models: Vec<String>,
+    /// 各维度是白名单（allow）还是黑名单（deny）
+    pub list_modes: KeyListModes,
     /// 用量限制（Token 用量或请求次数二选一，支持日/周/月/累计上限）；`None` = 不限制
     pub usage_limit: Option<KeyUsageLimit>,
     /// 同一时刻最多允许多少个请求并发执行；`None` = 不限制
@@ -184,6 +252,11 @@ fn parse_max_concurrent_tolerant(value: Option<&Value>) -> Option<u32> {
     }
 }
 
+/// 读侧容错解析 `expiresAt`：缺失 / null / 非正整数均视为永不过期（`None`）。
+fn parse_expires_at_tolerant(value: Option<&Value>) -> Option<i64> {
+    value?.as_i64().filter(|ts| *ts > 0)
+}
+
 /// 「有一把网关 Key 解不开」的**进程级一次性**告警。
 ///
 /// ── 为什么必须限流成一条 ────────────────────────────────────
@@ -240,8 +313,12 @@ fn decode_key(raw: &str, id: &str) -> (String, bool) {
 }
 
 impl ApiKeyEntry {
+    pub fn is_expired(&self) -> bool {
+        self.expires_at.is_some_and(|at| at <= now_millis())
+    }
+
     pub fn is_usable(&self) -> bool {
-        self.enabled && !self.key_unreadable && !self.key.is_empty()
+        self.enabled && !self.is_expired() && !self.key_unreadable && !self.key.is_empty()
     }
 
     /// 从一条 JSON 记录解析出条目（**密文与历史明文都能读**）。
@@ -283,10 +360,17 @@ impl ApiKeyEntry {
             key,
             enabled: !matches!(value.get("enabled"), Some(Value::Bool(false))),
             created_at: value.get("createdAt").and_then(Value::as_i64).unwrap_or(0),
+            expires_at: parse_expires_at_tolerant(value.get("expiresAt")),
             allowed_providers: string_list(value.get("allowedProviders")),
             allowed_accounts: exact_string_list(value.get("allowedAccounts")),
             allowed_routing_groups: exact_string_list(value.get("allowedRoutingGroups")),
             allowed_models: string_list(value.get("allowedModels")),
+            list_modes: KeyListModes {
+                providers: ListMode::from_value_tolerant(value.get("providerListMode")),
+                accounts: ListMode::from_value_tolerant(value.get("accountListMode")),
+                routing_groups: ListMode::from_value_tolerant(value.get("routingGroupListMode")),
+                models: ListMode::from_value_tolerant(value.get("modelListMode")),
+            },
             usage_limit: KeyUsageLimit::from_value(value.get("usageLimit")),
             max_concurrent: parse_max_concurrent_tolerant(value.get("maxConcurrent")),
             key_unreadable,
@@ -319,10 +403,15 @@ impl ApiKeyEntry {
             "key": key,
             "enabled": self.enabled,
             "createdAt": self.created_at,
+            "expiresAt": self.expires_at,
             "allowedProviders": list_value(&self.allowed_providers),
             "allowedAccounts": list_value(&self.allowed_accounts),
             "allowedRoutingGroups": list_value(&self.allowed_routing_groups),
             "allowedModels": list_value(&self.allowed_models),
+            "providerListMode": self.list_modes.providers.as_str(),
+            "accountListMode": self.list_modes.accounts.as_str(),
+            "routingGroupListMode": self.list_modes.routing_groups.as_str(),
+            "modelListMode": self.list_modes.models.as_str(),
             "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
             "maxConcurrent": self.max_concurrent,
         }))
@@ -341,10 +430,16 @@ impl ApiKeyEntry {
             "masked": mask(&self.key),
             "enabled": self.enabled,
             "createdAt": self.created_at,
+            "expiresAt": self.expires_at,
+            "expired": self.is_expired(),
             "allowedProviders": list_value(&self.allowed_providers),
             "allowedAccounts": list_value(&self.allowed_accounts),
             "allowedRoutingGroups": list_value(&self.allowed_routing_groups),
             "allowedModels": list_value(&self.allowed_models),
+            "providerListMode": self.list_modes.providers.as_str(),
+            "accountListMode": self.list_modes.accounts.as_str(),
+            "routingGroupListMode": self.list_modes.routing_groups.as_str(),
+            "modelListMode": self.list_modes.models.as_str(),
             "usageLimit": self.usage_limit.as_ref().map(KeyUsageLimit::to_value).unwrap_or(Value::Null),
             "maxConcurrent": self.max_concurrent,
         })
@@ -448,12 +543,14 @@ fn legacy_entry_from_str(stored: &str) -> Option<ApiKeyEntry> {
         key,
         enabled: true,
         created_at: 0,
+        expires_at: None,
         // 旧字段形态的 Key 从来没有白名单概念 —— 空 = 不限制，
         // 与它升级前的行为（放行一切）逐字一致
         allowed_providers: Vec::new(),
         allowed_accounts: Vec::new(),
         allowed_routing_groups: Vec::new(),
         allowed_models: Vec::new(),
+        list_modes: KeyListModes::default(),
         usage_limit: None,
         max_concurrent: None,
         key_unreadable,
@@ -696,6 +793,7 @@ pub fn encrypt_legacy_keys() -> usize {
 /// 是否在注册表里：那是管理 API（写入侧）的职责 —— 本模块是「存取 + 判定」，
 /// 校验集中在入口可以让「哪些值算合法」只有一处定义，而读侧永远宽容
 /// （见模块头那条硬不变量）。
+#[allow(clippy::too_many_arguments)]
 pub fn add(
     name: &str,
     key: Option<&str>,
@@ -703,6 +801,8 @@ pub fn add(
     allowed_accounts: Vec<String>,
     allowed_routing_groups: Vec<String>,
     allowed_models: Vec<String>,
+    list_modes: KeyListModes,
+    expires_at: Option<i64>,
     usage_limit: Option<KeyUsageLimit>,
     max_concurrent: Option<u32>,
 ) -> Result<ApiKeyEntry, String> {
@@ -726,10 +826,12 @@ pub fn add(
         key,
         enabled: true,
         created_at,
+        expires_at: expires_at.filter(|ts| *ts > 0),
         allowed_providers,
         allowed_accounts,
         allowed_routing_groups,
         allowed_models,
+        list_modes,
         usage_limit: usage_limit.filter(KeyUsageLimit::is_active),
         max_concurrent: max_concurrent.filter(|v| *v > 0 && *v <= MAX_KEY_CONCURRENT),
         // 刚生成的 Key 当然是明文可读的，与降级态无关
@@ -742,13 +844,14 @@ pub fn add(
     Ok(entry)
 }
 
-/// 改名 / 启停 / 改白名单 / 改用量限制 / 改并发上限（`None` = 该项不动，与原来的两字段语义一致）。
+/// 改名 / 启停 / 改黑白名单 / 改有效期 / 改用量限制 / 改并发上限（`None` = 该项不动，与原来的两字段语义一致）。
 ///
 /// ── 白名单为什么用 `Option<Vec<String>>` 而不是 `Vec<String>` ──────
 /// `PATCH /api/keys/{id}` 是部分更新：旧版前端只发 `{name}` / `{enabled}`，
 /// 用 `Vec` 表达「不改」只能靠「空列表」，而那正是「清除限制」的语义 ——
 /// 于是「在管理页改个名字」会把已有的限制静默清掉。`Option` 把这两件事分开：
 /// `None` = 不动，`Some(vec![])` = 清成不限制，`Some(list)` = 设成 list。
+#[allow(clippy::too_many_arguments)]
 pub fn update(
     id: &str,
     name: Option<&str>,
@@ -757,6 +860,8 @@ pub fn update(
     allowed_accounts: Option<Vec<String>>,
     allowed_routing_groups: Option<Vec<String>>,
     allowed_models: Option<Vec<String>>,
+    list_modes: KeyListModePatch,
+    expires_at: Option<Option<i64>>,
     usage_limit: Option<Option<KeyUsageLimit>>,
     max_concurrent: Option<Option<u32>>,
 ) -> Result<ApiKeyEntry, String> {
@@ -781,6 +886,21 @@ pub fn update(
     }
     if let Some(list) = allowed_models {
         entry.allowed_models = list;
+    }
+    if let Some(mode) = list_modes.providers {
+        entry.list_modes.providers = mode;
+    }
+    if let Some(mode) = list_modes.accounts {
+        entry.list_modes.accounts = mode;
+    }
+    if let Some(mode) = list_modes.routing_groups {
+        entry.list_modes.routing_groups = mode;
+    }
+    if let Some(mode) = list_modes.models {
+        entry.list_modes.models = mode;
+    }
+    if let Some(expires) = expires_at {
+        entry.expires_at = expires.filter(|ts| *ts > 0);
     }
     if let Some(limit) = usage_limit {
         entry.usage_limit = limit.filter(KeyUsageLimit::is_active);

@@ -17,7 +17,11 @@ pub(super) async fn complete(state: &ServerState, ids: &[String], result: &mut V
         if !seen.insert(id.as_str()) || state.store().account_provider_of(id).as_deref() != Some(PROVIDER) {
             continue;
         }
-        let name = state.store().route_account(id)
+        let account = state.store().route_account(id);
+        if account.as_ref().and_then(|item| item.get("enabled")).and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let name = account
             .and_then(|account| account.get("name").and_then(Value::as_str).map(str::to_string))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| id.clone());

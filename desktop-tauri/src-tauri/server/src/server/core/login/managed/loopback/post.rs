@@ -35,7 +35,11 @@ pub(super) fn spawn(listener: TcpListener, task: &WeakTask, session: &Arc<Sessio
                 _ = cancel.cancelled() => return,
                 accepted = listener.accept() => accepted,
             };
-            let Ok((stream, peer)) = accepted else { return; };
+            let (stream, peer) = match accepted {
+                Ok(pair) => pair,
+                Err(error) if super::is_transient_accept_error(&error) => continue,
+                Err(_) => return,
+            };
             if !peer.ip().is_loopback() { continue; }
             // 尚未发布browser时接受到的连接不保留，不能等到后续步骤再占机会。
             if !session.upgrade().is_some_and(|session| catpaw::preflight_live(&session, &id)) { continue; }

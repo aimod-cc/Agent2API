@@ -132,19 +132,20 @@ fn v39_summary_index_upgrade_covers_report_queries_and_preserves_results() {
 
     migrate(&conn).unwrap();
     assert_eq!(version(&conn), SCHEMA_VERSION);
-    assert_eq!(select(summary_sql), before);
+    let summary_sql_after = format!("{summary_sql} AND stats_cleared = 0");
+    assert_eq!(select(&summary_sql_after), before);
     for (origin_clause, expected, expected_cache) in [
         ("", before.clone(), (8, 22)),
         (" AND origin = 'gateway'", before[..3].to_vec(), (6, 18)),
         (" AND origin = 'local_direct'", before[3..].to_vec(), (2, 4)),
     ] {
-        let sql = format!("{summary_sql}{origin_clause}");
+        let sql = format!("{summary_sql_after}{origin_clause}");
         assert_eq!(select(&sql), expected);
         // The cache-window aggregate also runs under the shared database lock.
         let cache_sql = format!(
             "SELECT COALESCE(SUM(CASE WHEN ts >= 300 THEN cache_read_tokens END), 0), \
              COALESCE(SUM(CASE WHEN ts >= 300 THEN prompt_tokens END), 0) \
-             FROM requests WHERE ts >= 100 AND ts <= 900 AND is_test = 0{origin_clause}"
+             FROM requests WHERE ts >= 100 AND ts <= 900 AND is_test = 0 AND stats_cleared = 0{origin_clause}"
         );
         let cache: (i64, i64) = conn
             .query_row(&cache_sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -156,7 +157,7 @@ fn v39_summary_index_upgrade_covers_report_queries_and_preserves_results() {
              (status >= 200 AND status < 300 AND error IS NULL), \
              origin, is_stream, decode_tokens, decode_ms, decode_status, duration_ms, first_response_ms \
              FROM requests WHERE ts >= 100 AND ts <= 900 \
-             AND is_test = 0 AND status <> 0{origin_clause}"
+             AND is_test = 0 AND status <> 0 AND stats_cleared = 0{origin_clause}"
         );
         for query in [&sql, &speed_summary_sql, &cache_sql] {
             let plan: Vec<String> = conn
@@ -506,4 +507,80 @@ fn v43_to_v44_adds_decode_status_preserving_existing_rows() {
     assert_eq!(tokens, Some(120));
     assert_eq!(ms, Some(600));
     assert_eq!(status, "");
+}
+
+#[test]
+fn v50_to_v51_adds_daily_client_ip_stats_and_covers_stats_cleared_and_heatmap_queries() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=50 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 50).unwrap();
+
+    conn.execute(
+        "INSERT INTO request_daily (date, requests, successful, tokens) VALUES ('2026-12-12', 1, 1, 100)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO requests (ts, model, upstream_model, status, is_test, stats_cleared, total_tokens, cache_read_tokens, prompt_tokens, completion_tokens, cost_usd, origin) \
+         VALUES (1765500000000, 'm1', 'm1', 200, 0, 0, 100, 20, 60, 40, 0.05, 'gateway')",
+        [],
+    )
+    .unwrap();
+
+    migrate(&conn).unwrap();
+    assert_eq!(version(&conn), SCHEMA_VERSION);
+
+    let ip_stats: String = conn
+        .query_row(
+            "SELECT client_ip_stats FROM request_daily WHERE date = '2026-12-12'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(ip_stats, "[]");
+
+    for origin_clause in ["", " AND origin = 'gateway'", " AND origin = 'local_direct'"] {
+        let queries = [
+            format!(
+                "SELECT ts, model, upstream_model, total_tokens, cache_read_tokens, prompt_tokens, \
+                 completion_tokens, (status >= 200 AND status < 300 AND error IS NULL), \
+                 origin, is_stream, decode_tokens, decode_ms, decode_status, duration_ms, first_response_ms \
+                 FROM requests WHERE ts >= 1765400000000 AND ts <= 1765600000000 \
+                 AND is_test = 0 AND status <> 0 AND stats_cleared = 0{origin_clause}"
+            ),
+            format!(
+                "SELECT COALESCE(SUM(CASE WHEN ts >= 1765450000000 THEN cache_read_tokens END), 0), \
+                 COALESCE(SUM(CASE WHEN ts >= 1765450000000 THEN prompt_tokens END), 0) \
+                 FROM requests WHERE ts >= 1765400000000 AND ts <= 1765600000000 \
+                 AND is_test = 0 AND stats_cleared = 0{origin_clause}"
+            ),
+            format!(
+                "SELECT CAST(((ts - 1765400000000) * 371) / 200000000 AS INTEGER) AS bucket, \
+                 COUNT(*) AS requests, COALESCE(SUM(total_tokens), 0) AS tokens, \
+                 COALESCE(SUM(CASE WHEN cost_usd > 0 THEN cost_usd ELSE 0.0 END), 0.0) AS cost_usd \
+                 FROM requests WHERE ts >= 1765400000000 AND ts < 1765600000000 \
+                 AND is_test = 0 AND status <> 0 AND stats_cleared = 0{origin_clause} \
+                 GROUP BY bucket ORDER BY bucket ASC"
+            ),
+        ];
+        for query in queries {
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+                .unwrap()
+                .query_map([], |row| row.get(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(
+                plan.iter().any(|step| {
+                    step.contains("USING COVERING INDEX idx_requests_summary")
+                        && step.contains("stats_cleared=?")
+                }),
+                "query={query}, plan={plan:?}"
+            );
+        }
+    }
 }

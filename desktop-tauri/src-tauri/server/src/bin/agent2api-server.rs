@@ -144,6 +144,9 @@ enum GatewayEvent {
 }
 
 fn main() -> ExitCode {
+    // 崩溃现场（issue #463）：`panic = "abort"` 下进程会无声秒退，
+    // 这条钩子让 panic 位置先落进日志再 abort。必须排在所有子命令分支之前。
+    agent2api_server::server::crash_report::install();
     if std::env::args_os().nth(1).is_some_and(|arg| {
         arg == agent2api_server::server::core::plugin_host::ANTIGRAVITY_MCP_BRIDGE_ARG
     }) {

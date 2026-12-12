@@ -4,6 +4,7 @@
 mod attach;
 mod detail;
 mod observation;
+mod recovery;
 mod wire;
 pub(super) use observation::{
     ObservationEnd, ObservationFailure, ObservationItem, ObservationWindow, TextChunk,
@@ -12,7 +13,7 @@ pub(super) use observation::{
 use std::sync::Arc;
 
 use reqwest::{
-    header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, USER_AGENT},
+    header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, ORIGIN, REFERER, USER_AGENT},
     Method, Request,
 };
 use tokio::time::{timeout_at, Instant};
@@ -95,6 +96,7 @@ pub(super) struct CreateWitness {
 
 pub(super) struct PreparedStop {
     request: Request,
+    fallback_delete: Option<Request>,
     session: Arc<()>,
     deadline: Instant,
 }
@@ -198,6 +200,15 @@ impl Session {
         {
             return Err(unavailable());
         }
+        let fallback_delete = creation
+            .parsed
+            .delete_route(self.binding.provider())
+            .ok()
+            .and_then(|route| {
+                let mut req = self.prepare(Method::DELETE, route, Vec::new()).ok()?;
+                *req.body_mut() = None;
+                Some(req)
+            });
         self.prepare(
             Method::PUT,
             policy::stop_route(self.binding.provider())?,
@@ -205,6 +216,7 @@ impl Session {
         )
         .map(|request| PreparedStop {
             request,
+            fallback_delete,
             deadline,
             session: self.identity.clone(),
         })
@@ -220,6 +232,12 @@ impl Session {
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(USER_AGENT, self.user_agent.header());
+        if let Some(origin) = policy::origin(self.binding.provider()) {
+            headers.insert(ORIGIN, HeaderValue::from_static(origin));
+            if let Ok(referer) = HeaderValue::from_str(&format!("{origin}/")) {
+                headers.insert(REFERER, referer);
+            }
+        }
         self.cookie.insert_into(&mut headers);
         let url = url::Url::parse(route.url()).map_err(|_| unavailable())?;
         let mut request = Request::new(method, url);
@@ -239,6 +257,7 @@ impl Session {
             return CreateResult::Unknown(receipt::Failure::executor_unknown());
         }
         let deadline = permit.deadline();
+        let retry_request = request.request.try_clone();
         let response = self
             .exchange(
                 request.request,
@@ -252,9 +271,58 @@ impl Session {
                 binding: self.binding.clone(),
                 session: self.identity.clone(),
             }),
+            CreationOutcome::Rejected(failure) if failure.business_code() == Some(10811) => {
+                self.recover_busy_creation(failure, retry_request, deadline)
+                    .await
+            }
             CreationOutcome::Rejected(failure) => CreateResult::Rejected(failure),
             CreationOutcome::Unknown(failure) => CreateResult::Unknown(failure),
         }
+    }
+
+    async fn recover_busy_creation(
+        &self,
+        failure: receipt::Failure,
+        retry_request: Option<Request>,
+        deadline: Instant,
+    ) -> CreateResult {
+        let outcome = recovery::inspect_and_clean(self, deadline).await;
+        if outcome.cleaned > 0 {
+            if let Some(retry_req) = retry_request {
+                if Instant::now() < deadline {
+                    let retry_resp = self
+                        .exchange(
+                            retry_req,
+                            deadline,
+                            super::types::MAX_CREATION_RESPONSE_BYTES,
+                        )
+                        .await;
+                    return match receipt::parse_creation(retry_resp.input()) {
+                        CreationOutcome::Parsed(parsed) => {
+                            CreateResult::Created(WitnessedCreation {
+                                parsed,
+                                binding: self.binding.clone(),
+                                session: self.identity.clone(),
+                            })
+                        }
+                        CreationOutcome::Rejected(retry_failure) => {
+                            let summary = outcome.format_summary();
+                            let enriched = match summary {
+                                Some(summary) => format!("{}；{summary}", retry_failure.message()),
+                                None => retry_failure.message().to_string(),
+                            };
+                            CreateResult::Rejected(retry_failure.with_message(enriched))
+                        }
+                        CreationOutcome::Unknown(unknown) => CreateResult::Unknown(unknown),
+                    };
+                }
+            }
+        }
+        if let Some(summary) = outcome.format_summary() {
+            let enriched = format!("{}；{summary}", failure.message());
+            return CreateResult::Rejected(failure.with_message(enriched));
+        }
+        CreateResult::Rejected(failure)
     }
 
     pub(super) async fn stop(&self, request: PreparedStop) -> StopOutcome {
@@ -268,7 +336,25 @@ impl Session {
                 super::types::MAX_STOP_RESPONSE_BYTES,
             )
             .await;
-        receipt::parse_stop(response.input())
+        let outcome = receipt::parse_stop(response.input());
+        if matches!(outcome, StopOutcome::Rejected(_)) {
+            if let Some(delete_req) = request.fallback_delete {
+                if Instant::now() < request.deadline {
+                    let delete_resp = self
+                        .exchange(
+                            delete_req,
+                            request.deadline,
+                            super::types::MAX_STOP_RESPONSE_BYTES,
+                        )
+                        .await;
+                    let deleted = receipt::parse_delete(delete_resp.input());
+                    if matches!(deleted, StopOutcome::Acknowledged { .. }) {
+                        return deleted;
+                    }
+                }
+            }
+        }
+        outcome
     }
 
     async fn exchange(

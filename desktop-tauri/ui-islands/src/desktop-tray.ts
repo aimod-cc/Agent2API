@@ -3,6 +3,7 @@ import { t } from './i18n'
 type TrayBridge = {
   onTrayUpdateCheck?(callback: () => void): (() => void) | void
   takeTrayUpdateCheck?(): Promise<boolean>
+  onFloatIslandNavigate?(callback: (tab: unknown) => void): (() => void) | void
 }
 
 type TrayWindow = {
@@ -16,7 +17,17 @@ type TrayWindow = {
 function connectTray(): void {
   const host = window as unknown as TrayWindow
   const api = host.workbuddyDesktop
-  if (!api?.onTrayUpdateCheck || !api.takeTrayUpdateCheck) return
+  if (!api) return
+
+  if (api.onFloatIslandNavigate) {
+    api.onFloatIslandNavigate(tab => {
+      if (typeof tab === 'string' && tab.trim()) {
+        host.wbApp?.showPage(tab.trim(), { persist: true })
+      }
+    })
+  }
+
+  if (!api.onTrayUpdateCheck || !api.takeTrayUpdateCheck) return
 
   const takeUpdateCheck = api.takeTrayUpdateCheck
 

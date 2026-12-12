@@ -25,9 +25,13 @@ export function LogsList({ groups, empty, loading, listRef, onDetail }: {
 
   return (
     <div className='log-list event-log-list' id='log-list' ref={listRef} aria-busy={loading}>
-      <div className='event-log-head' aria-hidden='true'>
-        <span>{t('时间')}</span><span>{t('级别')}</span><span>{t('来源')}</span>
-        <span>{t('事件摘要')}</span><span>{t('次数')}</span><span />
+      <div className='event-log-head'>
+        <span className='event-log-col-time'>{t('时间')}</span>
+        <span className='event-log-col-level'>{t('级别')}</span>
+        <span className='event-log-col-source'>{t('来源')}</span>
+        <span className='event-log-col-message'>{t('事件摘要')}</span>
+        <span className='event-log-col-count'>{t('次数')}</span>
+        <span className='event-log-col-act'>{t('操作')}</span>
       </div>
       {groups.length ? groups.map(group => {
         const entry = group.entry

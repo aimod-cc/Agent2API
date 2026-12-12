@@ -69,7 +69,7 @@ import { limiterHit } from './accounts-limiter-model'
 import {
   PROXY_DIRECT_VALUE, PROXY_CUSTOM_CURRENT, PROXY_CUSTOM_EDIT, applyProxyPick,
   connectionsOf, getStore, subscribe, subscribeProxyPool, groupSortRules, maskName, openGroupDialog, openSettingsDialog,
-  poolError, proxyPoolSnapshot, queryGroupUsage, queryUsageOnce, setAccountEnabled, setGroupEnabled,
+  poolError, providerGroupColorHex, providerGroupMeta, proxyPoolSnapshot, queryGroupUsage, queryUsageOnce, setAccountEnabled, setGroupEnabled,
   tokenUsageOf, toggleGroupCollapsed, toggleNamesHidden, usageEntryOf, usageFailureOf, usageFailureStatusOf, usageUpdatedAtOf,
 } from './accounts-data'
 import type { AccountGroup } from './accounts-domain'
@@ -197,7 +197,7 @@ function GroupMenu({ group, ids, collapsed }: { group: AccountGroup; ids: string
  * 样式刻意保持中性（surface 底 + 一条 hairline）：一家一色会让整页像调色板，
  * 而「哪一段是哪一家」由家名与图标已经说清楚了。
  */
-export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCount = 0, virtualIndex, measure, stickyTop, groupLocked, groupLockTitle, showDailyBurn }: {
+export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCount = 0, virtualIndex, measure, stickyTop, groupLocked, groupLockTitle, showDailyBurn, onOpenGroupOrder }: {
   group: AccountGroup
   collapsed: boolean
   colSpan: number
@@ -209,6 +209,7 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCoun
   groupLocked?: boolean
   groupLockTitle?: string
   showDailyBurn?: boolean
+  onOpenGroupOrder?: (provider?: string) => void
 }) {
   const now = useDisplayClock()
   const { src: icon, onError: onIconError } = useProviderIcon(group.provider)
@@ -308,6 +309,27 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCoun
               : <span className='grp-logo-txt'>{String(group.label || '?').trim().slice(0, 1).toUpperCase()}</span>}
           </span>
           <span className='grp-name'>{t(group.label)}</span>
+          {(() => {
+            const customGroup = providerGroupMeta(group.provider)
+            if (!customGroup || getStore().filter.group !== 'all') return null
+            return (
+              <button
+                type='button'
+                className='inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:border-border-strong hover:text-foreground transition-colors cursor-pointer'
+                title={t('所属分组：{name}，点击调整分组', { name: customGroup.name })}
+                onClick={event => {
+                  event.stopPropagation()
+                  onOpenGroupOrder?.(group.provider)
+                }}
+              >
+                <span
+                  className='size-1.5 rounded-full flex-none'
+                  style={{ backgroundColor: providerGroupColorHex(customGroup.color) }}
+                />
+                <span>{customGroup.name}</span>
+              </button>
+            )
+          })()}
           <span className='grp-stat'>{t('{total} 个账号 · 启用 {enabled} · 禁用 {disabled}{limited}', {
             total: group.summary?.total ?? group.members.length,
             enabled: group.summary?.enabled ?? group.enabled,
@@ -1987,8 +2009,8 @@ export function TableHead({ namesHidden, allPicked, somePicked, disabled, onTogg
           </button>
           {grip}
         </UiTableHead>
-        {/* 最后一列不给把手：它绝对定位在右缘，钉在表格右缘会顶出一条横向滚动条 */}
-        <UiTableHead className='cell-actions' data-col='actions'><span className='th-label'>{t('操作')}</span></UiTableHead>
+        {/* 末列同样可拖宽：由 syncHead 给最后一列的把手挂 col-grip-end（right: 0），避免顶出横向滚动条 */}
+        <UiTableHead className='cell-actions' data-col='actions'><span className='th-label'>{t('操作')}</span>{grip}</UiTableHead>
       </TableRow>
     </TableHeader>
   )

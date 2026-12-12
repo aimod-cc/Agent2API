@@ -339,7 +339,12 @@ impl AccountStore {
         fields.insert("priority".to_string(), Value::from(priority));
         fields.insert(
             "enabled".to_string(),
-            Value::Bool(existing.as_ref().map(StoredAccount::enabled).unwrap_or(true)),
+            Value::Bool(
+                existing
+                    .as_ref()
+                    .map(StoredAccount::enabled)
+                    .unwrap_or_else(|| !crate::server::config::new_accounts_disabled_by_default()),
+            ),
         );
         fields.insert(
             "addedAt".to_string(),

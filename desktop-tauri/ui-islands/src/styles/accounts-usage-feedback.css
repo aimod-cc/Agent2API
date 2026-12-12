@@ -54,6 +54,7 @@
 /* ─── 积分 / 纯读数 / 无额度单行统一等宽横条（224px 居中收口对齐，去锯齿与跳动时间） ─── */
 .uq-pill-shell {
   position: relative;
+  isolation: isolate;
   display: inline-flex;
   align-items: stretch;
   vertical-align: middle;
@@ -476,6 +477,7 @@ button.uq-empty-btn {
 /* 主额度桶（pool 形态，如 ZCode / Trae 桶）的同高融合包裹 */
 .uq-pool-shell {
   position: relative;
+  isolation: isolate;
   display: flex;
   align-items: stretch;
   width: calc(100% + 16px);
@@ -563,6 +565,7 @@ button.uq-pool-main[aria-expanded='true'] {
 /* 分窗口型（Antigravity 等）：复用原有底部一行原地切换状态，0px 跳动 */
 .uq-win-grid-wrap {
   position: relative;
+  isolation: isolate;
   border-radius: var(--r-sm);
   overflow: hidden;
   transition: opacity 150ms ease;
@@ -719,6 +722,7 @@ button.uq-pool-main[aria-expanded='true'] {
 .acct-actions > button.uq-act-usage,
 .toolbar .actions > button.uq-toolbar-usage {
   position: relative;
+  isolation: isolate;
   min-width: 0;
   overflow: hidden;
   justify-content: center;

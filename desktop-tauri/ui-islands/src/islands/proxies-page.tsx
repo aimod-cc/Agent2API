@@ -18,7 +18,7 @@ import {
   togglePick, wb, type ProxyPoolItem, type ProxyScope,
 } from './proxies-state'
 import { ProxyDeleteDialog, ProxyModal, ProxySettingsModal, type ProxyDeleteTarget } from './proxies-dialogs'
-import { COL_CLASS, closeColumnPanel, repaintColumnWidths, setupColumns, visibleColumns } from './proxies-columns'
+import { COL_CLASS, closeColumnPanel, headerAlign as proxyHeaderAlign, repaintColumnWidths, setupColumns, visibleColumns } from './proxies-columns'
 import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
 import { formatProxyUsageAccount, proxyServiceLabels } from '../../../ui-shared/proxy-usage'
@@ -109,9 +109,9 @@ function ProxiesPage() {
            标签盒子一多，整张表就从「列表」变成「仪表盘」 */
         const protocolText = (item.resolved?.protocol || item.protocol || '').toUpperCase()
         const clashSynced = item.source === 'clash' && !canRemoveItem(item)
-        return <div className='flex min-w-0 flex-col gap-0.5'>
+        return <div className='proxy-cell-stack flex min-w-0 flex-col gap-0.5'>
           <span className='truncate text-[12.5px] font-medium' title={item.name || t('未命名')}>{item.name || t('未命名')}</span>
-          <span className='flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground'>
+          <span className='proxy-cell-line flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground'>
             {protocolText ? <>
               <span className='shrink-0 font-mono'>{protocolText}</span>
               <span className='opacity-45' aria-hidden='true'>·</span>
@@ -142,7 +142,7 @@ function ProxiesPage() {
       case 'addr': {
         const address = poolItemAddress(item)
         if (!address && item.resolveError) {
-          return <div className='flex min-w-0 items-center gap-1.5'>
+          return <div className='proxy-cell-inline flex min-w-0 items-center gap-1.5'>
             <span className='min-w-0 truncate text-xs leading-[1.5] text-destructive' title={item.resolveError}>
               {item.resolveError}
             </span>
@@ -154,7 +154,7 @@ function ProxiesPage() {
         const scheme = /^[a-z0-9]+:\/\//i.exec(address)?.[0] ?? ''
         const rest = scheme && address.length > scheme.length ? address.slice(scheme.length) : address
         const copied = copiedId === item.id
-        return <div className='flex min-w-0 items-center gap-1.5'>
+        return <div className='proxy-cell-inline flex min-w-0 items-center gap-1.5'>
           <span className='min-w-0 truncate font-mono text-xs leading-[1.5] text-subtle'
             title={item.resolveError || address}>
             {rest !== address ? <span className='text-muted-foreground'>{scheme}</span> : null}
@@ -179,7 +179,7 @@ function ProxiesPage() {
           ? (isClient ? t('{n} 个本机切号在用', { n: usedBy.length }) : t('{n} 个账号在用', { n: usedBy.length }))
           : ''
         const accountSummary = usedBy.map(formatProxyUsageAccount).filter(Boolean).join(t('、'))
-        return <div className='flex min-w-0 flex-col gap-0.5'>
+        return <div className='proxy-cell-stack flex min-w-0 flex-col gap-0.5'>
           {accountLine ? <Popover>
             <PopoverTrigger
               type='button'
@@ -226,15 +226,15 @@ function ProxiesPage() {
           onCheckedChange={next => void toggleItem(item, next)} />
       }
       case 'test': {
-        if (snapshot.testing === item.id) return <span className='flex items-center gap-1.5 text-[11.5px] text-muted-foreground'><Spinner />{t('测试中…')}</span>
+        if (snapshot.testing === item.id) return <span className='proxy-cell-inline flex items-center gap-1.5 text-[11.5px] text-muted-foreground'><Spinner />{t('测试中…')}</span>
         const last = item.lastTest
         if (item.resolveError) {
-          return <div className='flex min-w-0 flex-col gap-0.5'>
-            <span className='flex items-baseline gap-1.5'>
+          return <div className='proxy-cell-stack flex min-w-0 flex-col gap-0.5'>
+            <span className='proxy-cell-line flex items-baseline gap-1.5'>
               <StatusDot variant='destructive' className='translate-y-[-1px]' />
               <span className='text-[12px] text-destructive'>{t('不可用')}</span>
             </span>
-            {last?.at ? <span className='flex min-w-0 items-baseline gap-1 text-[10.5px] text-muted-foreground'>
+            {last?.at ? <span className='proxy-cell-line flex min-w-0 items-baseline gap-1 text-[10.5px] text-muted-foreground'>
               <span className='shrink-0 font-mono'>{formatTime(last.at)}</span>
               {last.success && last.ip ? <>
                 <span className='opacity-45' aria-hidden='true'>·</span>
@@ -243,17 +243,17 @@ function ProxiesPage() {
             </span> : null}
           </div>
         }
-        if (!last?.at) return <span className='flex items-center gap-1.5 text-[11.5px] text-muted-foreground'>
+        if (!last?.at) return <span className='proxy-cell-inline flex items-center gap-1.5 text-[11.5px] text-muted-foreground'>
           <StatusDot variant='muted' />{t('未检测')}</span>
         /* 颜色只落在状态点上、文字是常规色：结果一眼能扫，整列却不吵。
            时间在前、出口 IP 或失败原因在后 —— 时间永远不会被长文案挤掉 */
-        return <div className='flex min-w-0 flex-col gap-0.5'>
-          <span className='flex items-baseline gap-1.5'>
+        return <div className='proxy-cell-stack flex min-w-0 flex-col gap-0.5'>
+          <span className='proxy-cell-line flex items-baseline gap-1.5'>
             <StatusDot variant={last.success ? 'success' : 'destructive'} className='translate-y-[-1px]' />
             <span className='text-[12px]'>{last.success ? t('可用') : t('失败')}</span>
             <span className='font-mono text-[10.5px] text-muted-foreground'>{durationText(last.durationMs)}</span>
           </span>
-          <span className='flex min-w-0 items-baseline gap-1 text-[10.5px]'>
+          <span className='proxy-cell-line flex min-w-0 items-baseline gap-1 text-[10.5px]'>
             <span className='shrink-0 font-mono text-muted-foreground'>{formatTime(last.at)}</span>
             <span className='opacity-45' aria-hidden='true'>·</span>
             <span className={cn('truncate font-mono', last.success ? 'text-muted-foreground' : 'text-destructive')}
@@ -355,7 +355,8 @@ function ProxiesPage() {
       <div className='models-table-wrap'>
         <Table container={false} className='models-table proxies-table'>
           <colgroup>{columns.map(column => <col key={column.key} data-col={column.key} className={COL_CLASS[column.key] || undefined} />)}</colgroup>
-          <TableHeader><TableRow>{columns.map(column => <TableHead key={column.key} data-col={column.key} className={`ta-${column.align}`}>
+          <TableHeader><TableRow>{columns.map(column => <TableHead key={column.key} data-col={column.key}
+            className={`ta-${column.key === 'pick' ? column.align : proxyHeaderAlign()}`}>
             {column.key === 'pick' ? <Checkbox checked={allPicked} indeterminate={somePicked} disabled={!shownIds.length || locked}
               aria-label={t('全选当前筛选出的出口')} onCheckedChange={next => setAllPicked(shownIds, next)} /> : column.label}
           </TableHead>)}</TableRow></TableHeader>

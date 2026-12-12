@@ -38,8 +38,10 @@ pub(super) fn spawn(receiver: &Arc<ReceiverOwner>, task: &WeakTask, session: &Ar
                 result = listener.accept() => result,
             };
             drop(listener);
-            let Ok((stream, peer)) = accepted else {
-                return;
+            let (stream, peer) = match accepted {
+                Ok(pair) => pair,
+                Err(error) if super::super::loopback::is_transient_accept_error(&error) => continue,
+                Err(_) => return,
             };
             if !matches!(peer.ip(), std::net::IpAddr::V4(address) if address.is_loopback()) {
                 continue;

@@ -33,7 +33,27 @@ export function modelSlices(list: StatsSlice[] | undefined, colors: Map<string, 
   return [...rows.values()].sort((left, right) => right.tokens - left.tokens || left.name.localeCompare(right.name))
 }
 
+/** 堆叠柱状图单日可见层数上限：长跨度每根柱子极窄，超过前 5 层合并入「其他」可显著降低 SVG 节点数。 */
+const LONG_SPAN_DAYS = 45
+const LONG_SPAN_MAX_STACKS = 5
+const SHORT_SPAN_MAX_STACKS = 8
+
+function compactBarSegments(segments: ModelSlice[], maxVisible: number): ModelSlice[] {
+  if (segments.length <= maxVisible) return segments
+  const head = segments.slice(0, maxVisible)
+  const restTokens = segments.slice(maxVisible).reduce((sum, item) => sum + item.tokens, 0)
+  if (restTokens <= 0) return head
+  const otherLabel = t('其他')
+  const existing = head.find(item => item.name === otherLabel)
+  if (existing) {
+    existing.tokens += restTokens
+    return head
+  }
+  return [...head, { name: otherLabel, tokens: restTokens, fill: TIP_DOT_FALLBACK }]
+}
+
 export function dailyTrendData(series: StatsDay[], colors: Map<string, string>, unknownLabel = t('未知模型'), metric: ChartMetric = 'tokens'): DailyTrendRow[] {
+  const maxVisible = series.length > LONG_SPAN_DAYS ? LONG_SPAN_MAX_STACKS : SHORT_SPAN_MAX_STACKS
   return series.map(day => {
     const total = amount(day[metric])
     const models = modelSlices(day.models, colors, metric)
@@ -48,10 +68,11 @@ export function dailyTrendData(series: StatsDay[], colors: Map<string, string>, 
       segments.splice(0, segments.length, { name: metric === 'tokens' ? t('总 Token') : t('总请求数'), tokens: total, fill: TIP_DOT_FALLBACK })
     }
     segments.sort((left, right) => right.tokens - left.tokens || left.name.localeCompare(right.name))
+    const positiveSegments = compactBarSegments(segments.filter(model => model.tokens > 0), maxVisible)
     const row: DailyTrendRow = {
       date: String(day.date || ''), total, requests: amount(day.requests), models,
       usage: { ...day, totalTokens: amount(day.tokens) },
-      segments: segments.filter(model => model.tokens > 0),
+      segments: positiveSegments,
     }
     row.segments.forEach((model, index) => { row[`slot${index}`] = model.tokens })
     return row
@@ -60,7 +81,10 @@ export function dailyTrendData(series: StatsDay[], colors: Map<string, string>, 
 
 export function dailyModelLegend(rows: DailyTrendRow[], colors: Map<string, string>): ModelLegendRow[] {
   const used = new Map<string, string>()
-  for (const row of rows) for (const model of row.segments) used.set(model.name, model.fill)
+  for (const row of rows) {
+    const source = row.models.length ? row.models : row.segments
+    for (const model of source) used.set(model.name, model.fill)
+  }
   const legend: ModelLegendRow[] = []
   for (const [name, fill] of colors) {
     if (!used.has(name)) continue

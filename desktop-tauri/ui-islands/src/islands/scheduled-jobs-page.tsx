@@ -542,14 +542,22 @@ function ScheduledJobsPage(): React.ReactElement {
           </Empty></Card>
         ) : (
           <Card className='overflow-hidden'><div className='overflow-x-auto'>
-            <Table>
+            <Table id='scheduled-jobs-table' container={false} className='table-fixed'>
+              <colgroup>
+                <col data-col='job' className='w-[26%]' />
+                <col data-col='schedule' className='w-[15%]' />
+                <col data-col='proxy' className='w-[17%]' />
+                <col data-col='lastRun' className='w-[16%]' />
+                <col data-col='enabled' className='w-[7%]' />
+                <col data-col='actions' className='w-[19%]' />
+              </colgroup>
               <TableHeader><TableRow>
-                <TableHead>{t('任务与状态')}</TableHead>
-                <TableHead>{t('执行计划')}</TableHead>
-                <TableHead>{t('网络代理')}</TableHead>
-                <TableHead>{t('最近执行')}</TableHead>
-                <TableHead className='w-16 text-center'>{t('启用')}</TableHead>
-                <TableHead className='text-right'>{t('操作')}</TableHead>
+                <TableHead data-col='job'>{t('任务与状态')}</TableHead>
+                <TableHead data-col='schedule'>{t('执行计划')}</TableHead>
+                <TableHead data-col='proxy'>{t('网络代理')}</TableHead>
+                <TableHead data-col='lastRun'>{t('最近执行')}</TableHead>
+                <TableHead data-col='enabled'>{t('启用')}</TableHead>
+                <TableHead data-col='actions'>{t('操作')}</TableHead>
               </TableRow></TableHeader>
               <TableBody>
                 {filteredJobs.map(job => {
@@ -582,15 +590,15 @@ function ScheduledJobsPage(): React.ReactElement {
                           </div> : null}
                         </div>
                       </TableCell>
-                      <TableCell>
-                        <div className='flex flex-col gap-0.5 text-xs'>
+                      <TableCell className='text-center'>
+                        <div className='flex flex-col items-center gap-0.5 text-xs'>
                           <code className='font-mono text-[12px] text-foreground'>{job.cronExpression}</code>
                           <span className='text-[11px] text-muted-foreground'>
                             {job.enabled && job.nextRunAt ? t('下次：{time}', { time: formatTaskDateTime(job.nextRunAt) }) : t('未调度')}
                           </span>
                         </div>
                       </TableCell>
-                      <TableCell className='w-48'>
+                      <TableCell className='text-center'>
                         <Select value={proxySelection.value} disabled={busy}
                           onValueChange={val => {
                             if (val === '__hint_pool__') return
@@ -615,9 +623,9 @@ function ScheduledJobsPage(): React.ReactElement {
                           </SelectContent>
                         </Select>
                       </TableCell>
-                      <TableCell>
-                        <div className='flex flex-col gap-0.5 text-xs'>
-                          <div className='flex items-center gap-1.5'>
+                      <TableCell className='text-center'>
+                        <div className='flex flex-col items-center gap-0.5 text-xs'>
+                          <div className='flex items-center justify-center gap-1.5'>
                             {running ? <Badge variant='brand' className='gap-1 text-[10.5px]'><Spinner className='size-3' />{t('运行中')}</Badge>
                               : job.lastStatus === 'success' ? <Badge variant='success' className='text-[10.5px]'>{t('成功')}</Badge>
                                 : job.lastStatus === 'failed' ? <Badge variant='destructive' className='text-[10.5px]' title={job.lastError || ''}>{t('失败')}</Badge>
@@ -635,8 +643,8 @@ function ScheduledJobsPage(): React.ReactElement {
                             await load()
                           })} />
                       </TableCell>
-                      <TableCell className='text-right'>
-                        <div className='flex flex-wrap items-center justify-end gap-1.5'>
+                      <TableCell className='text-center'>
+                        <div className='flex flex-wrap items-center justify-center gap-1.5'>
                           <Button size='xs' variant={running ? 'destructive' : 'outline'} disabled={busy || (!running && !pluginAvailable)}
                             onClick={() => void runJobMutation(job.id, async () => {
                               if (running) {

@@ -27,11 +27,14 @@ mod backend;
 mod bridge;
 mod client_update;
 mod commands;
+mod crash_marker;
 mod desktop_client;
 mod deepseek_login;
 mod doubaowork_login;
 mod exit;
 mod float_island;
+#[cfg(target_os = "windows")]
+mod float_island_win;
 mod gateway;
 mod graphics;
 mod legacy_install;
@@ -599,6 +602,9 @@ fn install_desktop_runtime() {
 }
 
 pub fn run() {
+    // 崩溃现场（issue #463）：`panic = "abort"` 下进程会无声秒退，
+    // 这条钩子让 panic 位置先落进日志再 abort。必须早于任何可能 panic 的初始化。
+    server::crash_report::install();
     if std::env::args_os().nth(1).is_some_and(|arg| {
         arg == server::core::plugin_host::ANTIGRAVITY_MCP_BRIDGE_ARG
     }) {
@@ -713,6 +719,7 @@ pub fn run() {
             float_island::float_island_toggle,
             float_island::float_island_is_visible,
             float_island::float_island_set_bounds,
+            float_island::float_island_set_hitbox,
             float_island::float_island_open_main,
             float_island::float_island_open_web,
             client_update::client_update_status,
@@ -773,6 +780,10 @@ pub fn run() {
                 }
             }
 
+            // 配置目录迁移完成后立刻打开本地轮转日志（`{config_dir}/logs/server.log`，8MB 轮转），
+            // 确保桌面端在无控制台环境下也能留下完整的启动、运行与崩溃现场（issue #463）。
+            server::logging::init_file_sink();
+
             // 设置先读一次并缓存：窗口事件回调是同步的，需要立即拿到
             // close_to_tray 才能决定关窗是隐藏还是退出；lightweight 同理 ——
             // 它决定关窗是「销毁窗口」还是「隐藏」。#188：早先只缓存了前者，
@@ -804,6 +815,10 @@ pub fn run() {
                 refuse_duplicate_instance(&handle, sibling_pid);
                 return Ok(());
             }
+
+            // 登记本次桌面端运行标记；若上次标记未清理，说明上次疑似异常退出（issue #463）。
+            let previous_unclean_exit =
+                crash_marker::begin_session(&handle.package_info().version.to_string());
 
             // ── 旧「当前用户」级安装的清理 + 自启登记刷新（1.x → perMachine 迁移）──
             // 安装器改成 perMachine 后以管理员身份运行，此时 `%LOCALAPPDATA%` 与
@@ -890,10 +905,36 @@ pub fn run() {
                 create_main_window(&handle, !autostarted && !launch_island_only)?;
             }
             if app_settings.float_island_enabled {
-                let _ = float_island::show(&handle);
+                float_island::spawn_show(&handle);
             }
 
+            let unclean_exit_log = previous_unclean_exit.map(|unclean| {
+                let log_path = server::logging::log_file_path_public();
+                let log_path_display = log_path.display().to_string();
+                if !autostarted {
+                    let message = native_ui::text(native_ui::TextKey::UncleanExitMessage)
+                        .replace("{path}", &log_path_display);
+                    handle
+                        .dialog()
+                        .message(message)
+                        .title(native_ui::text(native_ui::TextKey::UncleanExitTitle))
+                        .kind(MessageDialogKind::Warning)
+                        .buttons(MessageDialogButtons::OkCustom(
+                            native_ui::text(native_ui::TextKey::Ok).to_string(),
+                        ))
+                        .show(|_| {});
+                }
+                format!(
+                    "⚠️ 检测到上次桌面端疑似异常退出（{}），本次已重新启动；完整运行日志位于：{}",
+                    unclean.summary(),
+                    log_path_display
+                )
+            });
+
             if remote::remote() {
+                if let Some(message) = unclean_exit_log {
+                    server::logging::log_with_level("[Crash]", &message, "warn");
+                }
                 startup::stop(); // 纯客户端不初始化本机数据库、插件、定时任务或监听端口。
                 remote::client_collectors_sync::spawn_background_loop();
                 client_update::spawn_background_loop(handle.clone());
@@ -904,6 +945,9 @@ pub fn run() {
             // 显式投递到配置了大栈的 desktop_runtime，避免极端情况下落到 Tauri 默认小栈上。
             desktop_runtime().spawn(async move {
                 let started = backend::ensure_ready(&handle).await;
+                if let Some(message) = unclean_exit_log {
+                    server::logging::log_with_level("[Crash]", &message, "warn");
+                }
                 exit::startup_result(&handle, started);
             });
 
@@ -919,6 +963,13 @@ pub fn run() {
                 event: tauri::WindowEvent::CloseRequested { api, .. },
                 ..
             } => {
+                if label == float_island::FLOAT_ISLAND_LABEL {
+                    if !exit::allowed(&app.state::<AppState>()) {
+                        api.prevent_close();
+                        float_island::hide(app);
+                    }
+                    return;
+                }
                 if label != MAIN_WINDOW_LABEL {
                     return;
                 }
@@ -980,6 +1031,10 @@ pub fn run() {
                 event: tauri::WindowEvent::Destroyed,
                 ..
             } => {
+                if label == float_island::FLOAT_ISLAND_LABEL {
+                    tray::sync_float_island_checked(app, false);
+                    return;
+                }
                 if label != MAIN_WINDOW_LABEL {
                     return;
                 }

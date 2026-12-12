@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::{ClientDef, Profile};
+use crate::server::core::api_keys::KeyListModes;
 use crate::server::core::key_scope::KeyScope;
 
 #[derive(Clone, Debug)]
@@ -15,6 +16,7 @@ pub struct GatewayKeyRecord {
     pub allowed_providers: Vec<String>,
     pub allowed_accounts: Vec<String>,
     pub allowed_routing_groups: Vec<String>,
+    pub list_modes: KeyListModes,
 }
 
 #[derive(Clone, Debug)]
@@ -297,11 +299,12 @@ pub fn gateway_credential(id: &str) -> Result<(String, Option<KeyScope>), String
             let scope = if entry.id == "env" {
                 None
             } else {
-                Some(KeyScope::from_allowlists_full(
+                Some(KeyScope::from_lists_with_modes(
                     &entry.allowed_providers,
                     &entry.allowed_accounts,
                     &entry.allowed_routing_groups,
                     &entry.allowed_models,
+                    entry.list_modes,
                 ))
             };
             Ok((entry.key.clone(), scope))
@@ -408,6 +411,7 @@ mod tests {
                 allowed_providers: Vec::new(),
                 allowed_accounts: Vec::new(),
                 allowed_routing_groups: Vec::new(),
+                list_modes: KeyListModes::default(),
             }],
             allow_remote_host: true,
         };

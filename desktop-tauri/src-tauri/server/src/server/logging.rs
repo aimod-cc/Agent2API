@@ -111,6 +111,11 @@ pub fn init_file_sink() {
     let _ = FILE_SINK.set(sink);
 }
 
+/// 当前是否已启用本地日志文件通道（供崩溃钩子判断是否需要兜底直写）。
+pub fn file_sink_enabled() -> bool {
+    FILE_SINK.get().is_some_and(Option::is_some)
+}
+
 /// 初始化日志库。重复调用只生效一次（OnceLock 语义），返回是否本次装入成功。
 ///
 /// 在 `ServerState::bootstrap` 里调用 —— 数据库就绪之后、其余模块之前，

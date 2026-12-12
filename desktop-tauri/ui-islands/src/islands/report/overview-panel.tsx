@@ -6,7 +6,7 @@ import { formatCost, usePricingDisplay } from '../model-pricing'
 import { measured, sumUsage } from './usage-data'
 import { CompactValue } from './compact-value'
 
-export function ReportOverview({ summary, loading }: { summary: StatsSummary | null; loading: React.ReactNode }) {
+export const ReportOverview = React.memo(function ReportOverview({ summary, loading }: { summary: StatsSummary | null; loading: React.ReactNode }) {
   const pricing = usePricingDisplay()
   const overview = summary?.overview
   const fallback = sumUsage((summary?.clients || []).map(row => ({ ...row })))
@@ -43,4 +43,4 @@ export function ReportOverview({ summary, loading }: { summary: StatsSummary | n
         {overview?.topModel ? <small>{formatTokens(overview.topModel.tokens)} · {formatPercent(overview.topModel.percentage)}</small> : null}</span>
     </div> : null}
   </Card>
-}
+})

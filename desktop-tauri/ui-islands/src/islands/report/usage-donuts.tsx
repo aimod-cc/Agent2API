@@ -49,7 +49,7 @@ function DonutPanel({ panelId, listId, title, tip, view, ariaLabel, itemLabel, c
   </Card>
 }
 
-export function ReportUsageDonuts({
+export const ReportUsageDonuts = React.memo(function ReportUsageDonuts({
   models,
   providers,
   rawModels,
@@ -148,4 +148,4 @@ export function ReportUsageDonuts({
       }}
     />
   </section>
-}
+})

@@ -163,16 +163,26 @@ export function ToolsPage() {
         {error && <Alert variant='destructive' className='whitespace-pre-wrap'>{error}</Alert>}
         {loading && !services.length ? <div className='flex items-center gap-2 py-8 text-sm text-subtle'><Spinner />{t('正在加载工具服务…')}</div>
           : visible.length ? <div className='overflow-x-auto'>
-            <Table>
+            <Table id='tools-services-table' container={false} className='table-fixed'>
+              <colgroup>
+                <col data-col='name' className='w-[24%]' />
+                <col data-col='protocol' className='w-[14%]' />
+                <col data-col='status' className='w-[11%]' />
+                <col data-col='count' className='w-[7%]' />
+                <col data-col='version' className='w-[8%]' />
+                <col data-col='endpoint' className='w-[16%]' />
+                <col data-col='actions' className='w-[9%]' />
+                {desktop ? <col data-col='install' className='w-[11%]' /> : null}
+              </colgroup>
               <TableHeader><TableRow>
-                <TableHead>{t('服务名称')}</TableHead>
-                <TableHead>{t('接入协议')}</TableHead>
-                <TableHead>{t('状态')}</TableHead>
-                <TableHead>{t('能力数量')}</TableHead>
-                <TableHead>{t('版本')}</TableHead>
-                <TableHead>{t('服务入口')}</TableHead>
-                <TableHead>{t('操作')}</TableHead>
-                {desktop ? <TableHead>{remoteMode ? (scope === 'client' ? t('当前电脑接入') : t('服务器接入')) : t('本机接入')}</TableHead> : null}
+                <TableHead data-col='name'>{t('服务名称')}</TableHead>
+                <TableHead data-col='protocol'>{t('接入协议')}</TableHead>
+                <TableHead data-col='status'>{t('状态')}</TableHead>
+                <TableHead data-col='count'>{t('能力数量')}</TableHead>
+                <TableHead data-col='version'>{t('版本')}</TableHead>
+                <TableHead data-col='endpoint'>{t('服务入口')}</TableHead>
+                <TableHead data-col='actions'>{t('操作')}</TableHead>
+                {desktop ? <TableHead data-col='install'>{remoteMode ? (scope === 'client' ? t('当前电脑接入') : t('服务器接入')) : t('本机接入')}</TableHead> : null}
               </TableRow></TableHeader>
               <TableBody>
                 {visible.map(service => {
@@ -206,25 +216,25 @@ export function ToolsPage() {
                           : <span className='max-w-[220px] text-[11px] text-subtle'>{PROTOCOL_DESC[service.protocol]}</span>}
                       </div>
                     </TableCell>
-                    <TableCell>
-                      <div className='flex items-center gap-2'>
+                    <TableCell className='text-center'>
+                      <div className='flex items-center justify-center gap-2'>
                         <Badge variant={service.enabled ? 'success' : 'outline'}>{service.enabled ? t('已启用') : t('已停用')}</Badge>
                         <Switch checked={service.enabled} disabled={toggling === service.key} onCheckedChange={checked => void toggle(service, checked === true)} aria-label={t('启用 / 停用此服务')} />
                       </div>
                     </TableCell>
-                    <TableCell>{service.custom ? '—' : service.capability_count}</TableCell>
-                    <TableCell>{service.version ? <Badge variant='outline'>v{service.version}</Badge> : '—'}</TableCell>
+                    <TableCell className='text-center'>{service.custom ? '—' : service.capability_count}</TableCell>
+                    <TableCell className='text-center'>{service.version ? <Badge variant='outline'>v{service.version}</Badge> : '—'}</TableCell>
                     <TableCell>
-                      <code className='inline-block max-w-[260px] truncate whitespace-nowrap align-bottom text-[11.5px]' title={entryText}>{entryText}</code>
+                      <code className='inline-block max-w-full truncate whitespace-nowrap align-bottom text-[11.5px]' title={entryText}>{entryText}</code>
                     </TableCell>
-                    <TableCell>
-                      <div className='flex items-center gap-1'>
+                    <TableCell className='text-center'>
+                      <div className='flex items-center justify-center gap-1'>
                         <Button size='sm' variant='ghost' onClick={() => setDetail(service)}>{t('详情')}</Button>
                         {service.custom ? <Button size='sm' variant='ghost' className='text-destructive hover:text-destructive' onClick={() => setDeleting(service)}>{t('删除')}</Button> : null}
                       </div>
                     </TableCell>
-                    {desktop ? <TableCell>
-                      <div className='flex flex-wrap gap-1.5'>
+                    {desktop ? <TableCell className='text-center'>
+                      <div className='flex flex-wrap justify-center gap-1.5'>
                         <Button size='sm' variant='outline' disabled={!service.enabled || Boolean(service.package_missing) || toggling === service.key}
                           onClick={() => setInstall({ service, mode: service.protocol === 'mcp' ? 'mcp' : 'skill' })}>
                           {installed > 0 ? t('更新') : t('安装')}

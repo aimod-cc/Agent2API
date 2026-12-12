@@ -208,14 +208,18 @@ pub async fn stats_summary(State(state): State<ServerState>, Query(params): Quer
         }
     }
     let stats = state.request_stats();
-    let count_only = params.get("view").is_some_and(|view| view == "requestCount")
+    let view = params.get("view").map(|value| value.trim());
+    let count_only = view == Some("requestCount")
         && requested == "today"
         && api_key.is_none()
         && client.is_none()
         && origin.as_deref().is_none_or(|v| v.eq_ignore_ascii_case("all"));
+    let source_detail_only = view == Some("sourceDetail");
     let result = tokio::task::spawn_blocking(move || {
         if count_only {
             stats.today_request_count()
+        } else if source_detail_only {
+            stats.usage_source_detail(&requested, custom, api_key.as_deref(), client.as_deref(), origin.as_deref())
         } else {
             stats.usage_summary(&requested, custom, api_key.as_deref(), client.as_deref(), origin.as_deref())
         }

@@ -15,7 +15,7 @@ function cacheMeterVariant(rate: number | null): 'success' | 'warning' | 'destru
   return 'destructive'
 }
 
-export function CacheWindows({ summary, loading }: { summary: StatsSummary | null; loading: React.ReactNode }) {
+export const CacheWindows = React.memo(function CacheWindows({ summary, loading }: { summary: StatsSummary | null; loading: React.ReactNode }) {
   return <Card render={<section />} className='report-card report-cache-windows'>
     <CardHeader className='report-card-header'><CardTitle>{t('缓存命中率')}</CardTitle><span className='tip-q' data-tip={TIP_CACHE} /></CardHeader>
     <CardContent className='report-cache-window-content'>
@@ -34,9 +34,9 @@ export function CacheWindows({ summary, loading }: { summary: StatsSummary | nul
       </MetricGrid>
     </CardContent>
   </Card>
-}
+})
 
-export function CacheTrendPanel({ summary, loading, colors }: { summary: StatsSummary | null; loading: React.ReactNode; colors: Map<string, string> }) {
+export const CacheTrendPanel = React.memo(function CacheTrendPanel({ summary, loading, colors }: { summary: StatsSummary | null; loading: React.ReactNode; colors: Map<string, string> }) {
   const [visible, setVisible] = React.useState<CacheTrendVisibility>({ rate: true, tokens: true, speed: true })
   const toggleLine = React.useCallback((key: keyof CacheTrendVisibility) => {
     setVisible(current => {
@@ -88,4 +88,4 @@ export function CacheTrendPanel({ summary, loading, colors }: { summary: StatsSu
       </div>
     </CardContent>
   </Card>
-}
+})

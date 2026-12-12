@@ -15,10 +15,10 @@ export function ApiKeyUsageDialog({ target, range, dates, onClose }: {
     setData(null)
     setError('')
     const api = (window as unknown as { workbuddyDesktop?: {
-      getStatsSummary(range: string, dates?: CustomRange, options?: { apiKey?: string }): Promise<StatsSummary>
+      getStatsSummary(range: string, dates?: CustomRange, options?: { apiKey?: string; view?: string }): Promise<StatsSummary>
     } }).workbuddyDesktop
     if (!api) { setError(t('后端桥不可用')); return }
-    void api.getStatsSummary(range, dates, { apiKey: filterValue }).then(value => {
+    void api.getStatsSummary(range, dates, { apiKey: filterValue, view: 'sourceDetail' }).then(value => {
       if (!cancelled) setData(value)
     }).catch(failure => {
       if (!cancelled) setError(failure instanceof Error ? failure.message : String(failure))
@@ -31,10 +31,10 @@ export function ApiKeyUsageDialog({ target, range, dates, onClose }: {
     return rows?.length ? (
       <Table><TableHeader><TableRow>
         <TableHead>{clients ? t('客户端') : t('模型')}</TableHead>
-        <TableHead className='text-right'>{t('请求数')}</TableHead>
-        <TableHead className='text-right'>{t('总 Token')}</TableHead>
-        <TableHead className='text-right'>{t('占比')}</TableHead>
-        <TableHead className='text-right'>{t('操作')}</TableHead>
+        <TableHead>{t('请求数')}</TableHead>
+        <TableHead>{t('总 Token')}</TableHead>
+        <TableHead>{t('占比')}</TableHead>
+        <TableHead>{t('操作')}</TableHead>
       </TableRow></TableHeader><TableBody>{rows.map((row, index) => (
         <TableRow key={row.id || row.model || index}>
           <TableCell>{clients ? sourceName(row, 'clients') : row.label || row.model || t('未知模型')}</TableCell>

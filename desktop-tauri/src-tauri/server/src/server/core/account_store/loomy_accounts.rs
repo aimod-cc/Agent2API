@@ -215,7 +215,7 @@ impl AccountStore {
                 existing
                     .as_ref()
                     .map(StoredAccount::enabled)
-                    .unwrap_or(true),
+                    .unwrap_or_else(|| !crate::server::config::new_accounts_disabled_by_default()),
             ),
         );
         record.insert(

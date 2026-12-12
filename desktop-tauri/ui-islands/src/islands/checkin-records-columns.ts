@@ -6,21 +6,23 @@ export type RecordColumn = {
   key: 'time' | 'account' | 'provider' | 'source' | 'outcome' | 'detail'
   label: string
   align?: Align
+  legacyAlign?: Align
 }
 
 export const RECORDS_TABLE_ID = 'checkin-records'
 
 const RECORD_COLUMNS: RecordColumn[] = [
-  { key: 'time', label: t('时间') },
-  { key: 'account', label: t('账号') },
-  { key: 'provider', label: t('提供商') },
-  { key: 'source', label: t('来源') },
-  { key: 'outcome', label: t('结果') },
-  { key: 'detail', label: t('说明') },
+  { key: 'time', label: t('时间'), align: 'center', legacyAlign: 'left' },
+  { key: 'account', label: t('账号'), align: 'center', legacyAlign: 'left' },
+  { key: 'provider', label: t('提供商'), align: 'center', legacyAlign: 'left' },
+  { key: 'source', label: t('来源'), align: 'center', legacyAlign: 'left' },
+  { key: 'outcome', label: t('结果'), align: 'center', legacyAlign: 'left' },
+  { key: 'detail', label: t('说明'), align: 'left' },
 ]
 
 type ColSettingsHandle = {
   apply<C extends { key: string }>(columns: C[]): (C & { align: Align })[]
+  headerAlign?(): Align
 }
 
 type ColumnsWindow = {
@@ -34,6 +36,10 @@ let onColumnsChanged: (() => void) | null = null
 export function visibleRecordColumns(): (RecordColumn & { align: Align })[] {
   if (handle) return handle.apply(RECORD_COLUMNS)
   return RECORD_COLUMNS.map(column => ({ ...column, align: column.align ?? 'left' }))
+}
+
+export function recordHeaderAlign(): Align {
+  return handle?.headerAlign?.() ?? 'center'
 }
 
 export function setupRecordColumns(mount: HTMLElement | null, onChange: () => void): boolean {

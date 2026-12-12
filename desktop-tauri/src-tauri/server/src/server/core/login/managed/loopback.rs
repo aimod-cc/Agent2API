@@ -338,6 +338,17 @@ pub(super) fn claim(state: &mut State, id: &str, step: &str, raw: &str, manual: 
     Ok(None)
 }
 
+pub(super) fn is_transient_accept_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+    )
+}
+
 fn spawn(listener: TcpListener, task: &WeakTask, session: &Arc<Session>, id: &str, uri: &str,
     cancel: &CancellationToken, slots: &Arc<Semaphore>) {
     let task = task.clone();
@@ -354,7 +365,11 @@ fn spawn(listener: TcpListener, task: &WeakTask, session: &Arc<Session>, id: &st
                 _ = cancel.cancelled() => return,
                 result = listener.accept() => result,
             };
-            let Ok((stream, peer)) = accepted else { return; };
+            let (stream, peer) = match accepted {
+                Ok(pair) => pair,
+                Err(error) if is_transient_accept_error(&error) => continue,
+                Err(_) => return,
+            };
             if !peer.ip().is_loopback() { continue; }
             let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
             let task = task.clone();

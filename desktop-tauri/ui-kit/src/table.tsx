@@ -73,8 +73,8 @@ function TableHead({ className, children, sortDirection = false, onSortChange, s
     <th
       data-slot='table-head'
       className={cn(
-        'sticky top-0 z-[2] whitespace-nowrap border-b border-border bg-[var(--ui-table-head-bg)] px-2 py-2',
-        'text-left text-[10.5px] font-semibold tracking-[.05em] text-muted-foreground',
+        'sticky top-0 z-[4] whitespace-nowrap border-b border-border bg-[var(--ui-table-head-bg)] px-2 py-2',
+        'text-center text-[10.5px] font-semibold tracking-[.05em] text-muted-foreground',
         className
       )}
       {...props}

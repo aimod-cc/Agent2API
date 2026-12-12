@@ -425,6 +425,8 @@ pub async fn dispatch(
         ("POST", "selection") => return super::accounts_list::query(&state, body, true),
         ("GET", "sorting") => return super::accounts_sort::get_sorting(&state),
         ("PUT", "sorting") => return super::accounts_sort::save_sorting(&state, body),
+        ("GET", "provider-groups") => return super::accounts_provider_groups::get_provider_groups(),
+        ("PUT", "provider-groups") => return super::accounts_provider_groups::save_provider_groups(body),
         ("GET", "export") => return export_accounts(&state),
         ("POST", "export-files") => return super::accounts_export::account_files(&state, body).await,
         ("POST", "import") => return import_accounts(&state, body).await,

@@ -27,7 +27,7 @@ function formatSpeedTick(value: number, max: number): string {
   return `${numberText} tok/s`
 }
 
-export function UsageDonut({ view, ariaLabel, itemLabel }: { view: DonutView; ariaLabel: string; itemLabel?: string }) {
+export const UsageDonut = React.memo(function UsageDonut({ view, ariaLabel, itemLabel }: { view: DonutView; ariaLabel: string; itemLabel?: string }) {
   const container = React.useRef<HTMLDivElement>(null)
   const [highlighted, setHighlighted] = React.useState<DonutDatum | null>(null)
   const selected = highlighted && view.rows.concat(view.data).find(row => row.key === highlighted.key)
@@ -73,9 +73,9 @@ export function UsageDonut({ view, ariaLabel, itemLabel }: { view: DonutView; ar
       </div>
     </div>
   </div>
-}
+})
 
-export function CacheTrendChart({ series, colors, visible = DEFAULT_CACHE_VISIBILITY }: {
+export const CacheTrendChart = React.memo(function CacheTrendChart({ series, colors, visible = DEFAULT_CACHE_VISIBILITY }: {
   series: StatsHour[]; colors: Map<string, string>; visible?: CacheTrendVisibility
 }) {
   const { ref: container, width } = useWidth()
@@ -174,9 +174,9 @@ export function CacheTrendChart({ series, colors, visible = DEFAULT_CACHE_VISIBI
       </LineChart>
     </ResponsiveContainer>
   </div>
-}
+})
 
-export function DailyTrendChart({ series, colors, metric = 'tokens', type = 'bar', unknownLabel = t('未知模型'), breakdownLabel = t('模型分布') }: {
+export const DailyTrendChart = React.memo(function DailyTrendChart({ series, colors, metric = 'tokens', type = 'bar', unknownLabel = t('未知模型'), breakdownLabel = t('模型分布') }: {
   series: StatsDay[]; colors: Map<string, string>; metric?: 'tokens' | 'requests'; type?: 'bar' | 'line'; unknownLabel?: string; breakdownLabel?: string
 }) {
   const container = React.useRef<HTMLDivElement>(null)
@@ -222,4 +222,4 @@ export function DailyTrendChart({ series, colors, metric = 'tokens', type = 'bar
       <span>{t('悬停查看完整读数与分项')}</span>
     </div>
   </>
-}
+})

@@ -45,6 +45,7 @@ export type Column = {
 
 export type ColSettingsHandle = {
   apply<C extends { key: string }>(columns: C[]): (C & { align: Align })[]
+  headerAlign?(): Align
 }
 
 export type DetailNavOptions = {
@@ -90,20 +91,20 @@ export type RequestsSharedWindow = {
 export const shared = (): RequestsSharedWindow => window as unknown as RequestsSharedWindow
 
 export const COLUMNS: Column[] = [
-  { key: 'time', label: t('时间'), desc: t('时刻与短日期'), sel: '.req-time', track: '68px', align: 'left', locked: true },
-  { key: 'process', label: t('状态'), desc: t('状态码、转发阶段与重试 / 替换 / 脱敏标记'), sel: '.req-process', track: '118px', align: 'center', legacyAlign: 'right' },
-  { key: 'source', label: t('来源'), desc: t('客户端软件、API Key 或本机直连'), sel: '.req-source', track: 'minmax(92px, 0.78fr)', align: 'left' },
-  { key: 'clientIp', label: t('客户端 IP'), desc: t('发起请求的直连客户端 IP 地址'), sel: '.req-client-ip', track: '126px', align: 'left', visible: false },
-  { key: 'target', label: t('提供商 / 账号'), desc: t('命中提供商与账号'), sel: '.req-target', track: 'minmax(110px, 0.94fr)', align: 'left' },
-  { key: 'model', label: t('模型'), desc: t('实际转发模型与原请求映射'), sel: '.req-model', track: 'minmax(132px, 1.2fr)', align: 'left' },
-  { key: 'id', label: t('请求 ID'), desc: t('上下游 Request ID，上游优先'), sel: '.req-id', track: '120px', align: 'left', visible: false },
-  { key: 'protocol', label: t('协议'), desc: t('请求协议与协议转换'), sel: '.req-protocol', track: 'minmax(138px, 1.32fr)', align: 'left' },
-  { key: 'dur', label: t('耗时'), desc: t('总耗时与首字响应'), sel: '.req-dur', track: '84px', align: 'right', legacyAlign: 'center' },
-  { key: 'speed', label: t('速度 / 方式'), desc: t('流式 / 非流式方式与吐字速度'), sel: '.req-speed', track: '86px', align: 'right', legacyAlign: 'center' },
-  { key: 'usage', label: t('用量 / 缓存'), desc: t('输入输出与缓存命中率'), sel: '.req-usage', track: '122px', align: 'right', legacyAlign: 'center' },
-  { key: 'billing', label: t('花费'), desc: t('预估费用与积分消耗'), sel: '.req-billing', track: '62px', align: 'right', legacyAlign: 'center' },
-  { key: 'error', label: t('错误'), desc: t('关闭时失败行自动在底部显示报错条'), sel: '.req-error-cell', track: 'minmax(160px, 1.2fr)', align: 'left', visible: false },
-  { key: 'detail', label: t('详情'), desc: t('点击整行可直接打开抽屉，按需显示按钮'), sel: '.req-detail', track: '58px', align: 'right', visible: false },
+  { key: 'time', label: t('时间'), sel: '.req-time', track: '68px', align: 'left', locked: true },
+  { key: 'process', label: t('状态'), sel: '.req-process', track: '118px', align: 'center', legacyAlign: 'right' },
+  { key: 'source', label: t('来源'), sel: '.req-source', track: 'minmax(92px, 0.78fr)', align: 'left' },
+  { key: 'clientIp', label: t('客户端 IP'), sel: '.req-client-ip', track: '126px', align: 'left', visible: false },
+  { key: 'target', label: t('提供商 / 账号'), sel: '.req-target', track: 'minmax(110px, 0.94fr)', align: 'left' },
+  { key: 'model', label: t('模型'), sel: '.req-model', track: 'minmax(132px, 1.2fr)', align: 'left' },
+  { key: 'id', label: t('请求 ID'), sel: '.req-id', track: '120px', align: 'left', visible: false },
+  { key: 'protocol', label: t('协议'), sel: '.req-protocol', track: 'minmax(138px, 1.32fr)', align: 'left' },
+  { key: 'dur', label: t('耗时'), sel: '.req-dur', track: '84px', align: 'right', legacyAlign: 'center' },
+  { key: 'speed', label: t('速度 / 方式'), sel: '.req-speed', track: '86px', align: 'right', legacyAlign: 'center' },
+  { key: 'usage', label: t('用量 / 缓存'), sel: '.req-usage', track: '122px', align: 'right', legacyAlign: 'center' },
+  { key: 'billing', label: t('花费'), sel: '.req-billing', track: '62px', align: 'right', legacyAlign: 'center' },
+  { key: 'error', label: t('错误'), sel: '.req-error-cell', track: 'minmax(160px, 1.2fr)', align: 'left', visible: false },
+  { key: 'detail', label: t('详情'), sel: '.req-detail', track: '58px', align: 'right', visible: false },
 ]
 
 export const PAGE_SIZES = SERVER_PAGE_SIZES
@@ -270,6 +271,10 @@ export function ensureRequestColumns(onRepaint: () => void): void {
 export function getVisibleRequestColumns(): VisibleColumn[] {
   const applied = colHandle ? colHandle.apply(COLUMNS) : COLUMNS.filter(column => column.visible !== false)
   return applied.map(column => ({ ...column, align: column.align || 'left' }))
+}
+
+export function getRequestHeaderAlign(): Align {
+  return colHandle?.headerAlign?.() || 'center'
 }
 
 export function initialRequestPageSize(): number {
