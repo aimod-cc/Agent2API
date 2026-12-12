@@ -79,7 +79,8 @@ fn task_view(task: Task) -> serde_json::Value {
     let request = serde_json::from_str::<serde_json::Value>(&task.request_json).unwrap_or(serde_json::Value::Null);
     let task_id = task.task_id.clone();
     let prompt_preview = request.get("prompt").and_then(serde_json::Value::as_str)
-        .map(|prompt| prompt.chars().take(160).collect::<String>());
+        .map(|prompt| crate::server::core::plugin_host::redact_diagnostic(prompt)
+            .chars().take(160).collect::<String>());
     json!({
         "id":task_id.clone(),
         "task_id":task_id,
