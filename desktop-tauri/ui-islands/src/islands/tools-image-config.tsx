@@ -1,6 +1,7 @@
 import { callJson, requestDirect } from './assistant-api'
 import { ImageGenerationPanel } from '../../../ui-shared/tools-image-config'
 import { downloadToolImageBlob } from '../../../ui-shared/tools-image-history'
+import { downloadToolVideoBlob, type VideoTaskApi } from '../../../ui-shared/tools-video-tasks'
 import type { ImageToolApi } from '../../../ui-shared/tools-image-types'
 
 const BASE = '/api/tools/image-generation'
@@ -18,6 +19,24 @@ const api: ImageToolApi = {
   },
 }
 
+const videoApi: VideoTaskApi = {
+  list: accountId => callJson('GET',
+    `/api/media/tasks?provider=muse&account=${encodeURIComponent(accountId)}&limit=50`),
+  create: (accountId, request) => callJson('POST',
+    `/api/media/tasks?provider=muse&account=${encodeURIComponent(accountId)}`, request),
+  cancel: (accountId, taskId) => callJson('POST',
+    `/api/media/tasks/${encodeURIComponent(taskId)}/cancel?provider=muse&account=${encodeURIComponent(accountId)}`),
+  download: async (accountId, task) => {
+    if (!task.resource_id) throw new Error('视频资源尚未准备好')
+    const response = await requestDirect(
+      `/api/media/assets/${encodeURIComponent(task.resource_id)}?provider=muse&account=${encodeURIComponent(accountId)}`,
+      { method: 'GET' },
+    )
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    downloadToolVideoBlob(task, await response.blob())
+  },
+}
+
 export function ImageGenerationConfigPanel({ onChanged }: { onChanged: () => void }) {
-  return <ImageGenerationPanel api={api} onChanged={onChanged} />
+  return <ImageGenerationPanel api={api} videoApi={videoApi} onChanged={onChanged} />
 }
