@@ -25,6 +25,7 @@ export type VideoTaskApi = {
     prompt: string; duration_seconds: number; aspect_ratio: string; idempotency_key: string
   }) => Promise<VideoTask>
   cancel: (accountId: string, taskId: string) => Promise<VideoTask>
+  deleteAsset: (accountId: string, resourceId: string) => Promise<unknown>
   download: (accountId: string, task: VideoTask) => Promise<void>
 }
 
@@ -138,6 +139,23 @@ export function VideoTaskManager({ api, accounts }: {
     }
   }
 
+  const removeAsset = async (task: VideoTask) => {
+    if (!task.resource_id || !await confirmDialog(
+      t('确定删除这个视频文件吗？任务记录会保留，但文件将无法下载。'),
+      { destructive: true },
+    )) return
+    setBusy(task.task_id)
+    setError('')
+    try {
+      await api.deleteAsset(accountId, task.resource_id)
+      await load()
+    } catch (failure) {
+      setError(t(failure instanceof Error ? failure.message : String(failure)))
+    } finally {
+      setBusy('')
+    }
+  }
+
   const download = async (task: VideoTask) => {
     setBusy(task.task_id)
     setError('')
@@ -205,10 +223,16 @@ export function VideoTaskManager({ api, accounts }: {
           <div className='flex flex-wrap items-center gap-2'>
             <Badge variant={statusVariant(task.status)}>{STATUS[task.status] || task.status}</Badge>
             <span className='text-xs text-subtle'>{new Date(task.created_at).toLocaleString()}</span>
-            {task.status === 'completed' && task.resource_id ? <Button className='ml-auto' size='sm' variant='outline'
-              disabled={Boolean(busy)} onClick={() => void download(task)}>
-              {busy === task.task_id ? <Spinner /> : null}{t('下载视频')}
-            </Button> : null}
+            {task.status === 'completed' && task.resource_id ? <>
+              <Button className='ml-auto' size='sm' variant='outline'
+                disabled={Boolean(busy)} onClick={() => void download(task)}>
+                {busy === task.task_id ? <Spinner /> : null}{t('下载视频')}
+              </Button>
+              <Button size='sm' variant='ghost' disabled={Boolean(busy)}
+                onClick={() => void removeAsset(task)}>{t('删除文件')}</Button>
+            </> : null}
+            {task.status === 'completed' && !task.resource_id
+              ? <span className='ml-auto text-xs text-subtle'>{t('视频文件已清理')}</span> : null}
             {['queued', 'processing', 'cancel_pending'].includes(task.status) ? <Button className='ml-auto' size='sm' variant='ghost'
               disabled={Boolean(busy) || task.status === 'cancel_pending'} onClick={() => void cancel(task)}>{t('取消')}</Button> : null}
           </div>
