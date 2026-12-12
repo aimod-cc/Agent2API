@@ -129,6 +129,24 @@ pub trait GatewayCallbacks: Send + Sync + 'static {
         Box<dyn std::future::Future<Output = Result<(), proto::WireError>> + Send + '_>,
     >;
 
+    /// Host-owned persistent media storage. Provider/account scope is validated by the callback implementation.
+    fn media_asset_call(
+        &self,
+        provider: String,
+        account: String,
+        operation: String,
+        payload: serde_json::Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<serde_json::Value, proto::WireError>> + Send + '_>,
+    > {
+        Box::pin(async {
+            Err(proto::WireError::with_code(
+                "宿主未提供持久化媒体存储能力",
+                proto::WireError::UNSUPPORTED,
+            ))
+        })
+    }
+
     fn log(&self, level: String, message: String);
 
     fn log_context(&self, level: String, message: String, _context: serde_json::Value) {
