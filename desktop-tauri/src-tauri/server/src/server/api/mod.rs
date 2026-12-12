@@ -60,6 +60,7 @@ pub mod assistant_images;
 // 本机接入的管理面，以及对外运行时端点（Skill / MCP / REST）。上游配置与
 // 编排在 `core::tool_services`，见那两个文件模块头
 pub mod tools;
+pub mod tts;
 pub mod tools_custom;
 pub mod tool_runtime;
 pub mod tool_image_admin;
@@ -164,6 +165,7 @@ pub mod plugin_desktop_import;
 pub mod plugin_desktop_launch;
 pub mod plugin_permissions;
 pub mod plugin_icons;
+pub mod plugin_protocols;
 pub mod plugin_provider_settings;
 pub mod plugin_third_party;
 // 插件 UI 资源的托管（`/plugins/{pack}/ui/*`）：插件包可以带页面，由网关

@@ -117,6 +117,8 @@ pub const PROTOCOL_ANTHROPIC: &str = "anthropic";
 pub const PROTOCOL_GEMINI: &str = "gemini";
 /// 协议枚举：OpenAI Images（/v1/images/generations 与 /v1/images/edits）
 pub const PROTOCOL_IMAGES: &str = "images";
+/// 协议枚举：OpenAI Images 改图（只走 /v1/images/edits，生成入口会被拒）
+pub const PROTOCOL_IMAGES_EDITS: &str = "images_edits";
 /// 协议枚举：OpenAI Embeddings
 pub const PROTOCOL_EMBEDDINGS: &str = "embeddings";
 /// 协议枚举：Rerank（Cohere / Jina / SiliconFlow /v1/rerank）
@@ -125,6 +127,8 @@ pub const PROTOCOL_RERANK: &str = "rerank";
 pub const PROTOCOL_DECISIONS: &str = "decisions";
 /// 协议枚举：TypeSafe System One（/v1/systemone）
 pub const PROTOCOL_SYSTEMONE: &str = "systemone";
+/// 协议枚举：OpenAI Speech（/v1/audio/speech，上游按 Google AI Studio 的 TTS 形状翻译）
+pub const PROTOCOL_TTS: &str = "tts";
 
 /// 全部合法协议（校验用；顺序即错误文案与前端下拉的顺序）
 pub const PROTOCOLS: &[&str] = &[
@@ -133,10 +137,12 @@ pub const PROTOCOLS: &[&str] = &[
     PROTOCOL_ANTHROPIC,
     PROTOCOL_GEMINI,
     PROTOCOL_IMAGES,
+    PROTOCOL_IMAGES_EDITS,
     PROTOCOL_EMBEDDINGS,
     PROTOCOL_RERANK,
     PROTOCOL_DECISIONS,
     PROTOCOL_SYSTEMONE,
+    PROTOCOL_TTS,
 ];
 
 /// 展示名长度上限（字符数；1~64 是契约）
@@ -926,6 +932,7 @@ pub fn infer_preset_model_protocol(provider: &Value, model_id: &str) -> Option<&
     if default_protocol != PROTOCOL_ANTHROPIC
         && default_protocol != PROTOCOL_GEMINI
         && default_protocol != PROTOCOL_IMAGES
+        && default_protocol != PROTOCOL_IMAGES_EDITS
     {
         if let Some(decision_proto) =
             crate::server::core::providers::decisions::inferred_decision_protocol(provider, model_id)
@@ -958,6 +965,7 @@ pub fn infer_preset_model_protocol(provider: &Value, model_id: &str) -> Option<&
     if default_protocol != PROTOCOL_ANTHROPIC
         && default_protocol != PROTOCOL_GEMINI
         && default_protocol != PROTOCOL_IMAGES
+        && default_protocol != PROTOCOL_IMAGES_EDITS
     {
         if crate::server::core::providers::rerank::looks_like_rerank_model(model_id) {
             return Some(PROTOCOL_RERANK);

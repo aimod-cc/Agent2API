@@ -2391,6 +2391,18 @@ pub(super) async fn attempt_custom(
                 ctx.telemetry,
             ))
             .await
+        } else if ctx.tts {
+            Box::pin(custom_forward::forward_tts(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                route_model,
+                proxy.clone(),
+                system_proxy_when_unset,
+                ctx.telemetry,
+            ))
+            .await
         } else if ctx.rerank {
             Box::pin(custom_forward::forward_rerank(
                 &service.store,
@@ -2678,6 +2690,15 @@ pub(super) async fn attempt_stateful(
             describe_proxy(target.proxy.as_ref()),
         ),
     );
+    if ctx.tts {
+        // 插件契约里还没有语音合成方法：与其把文本请求塞进对话通道让上游报错，
+        // 不如在这里明确回 501，用户能一眼看出是插件能力缺口。
+        return Err(GatewayError::with_status(
+            501,
+            "该提供商的插件尚未声明语音合成能力（TTS），请改用自定义提供商的 tts 协议",
+        )
+        .with_code("tts_not_supported"));
+    }
     let forwarded = if let Some(operation) = ctx.images {
         adapter.forward_images(target.account_id.as_deref().unwrap_or(""), body,
             ctx.client_headers, target.proxy.clone(), operation, ctx.telemetry).await

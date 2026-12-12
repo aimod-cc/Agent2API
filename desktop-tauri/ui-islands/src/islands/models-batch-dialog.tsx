@@ -44,7 +44,7 @@ import {
   Field, FieldLabel,
 } from '@ui'
 import {
-  CUSTOM_PROTOCOL_OPTIONS, customProtocolLabel, isCustom, type ManageModel,
+  CUSTOM_PROTOCOL_OPTIONS, customProtocolLabel, isCustom, pluginProtocolLabel, PLUGIN_PROTOCOL_OPTIONS, type ManageModel,
 } from './models-custom-source'
 import { CUSTOM_LEVEL, POSITIVE_REASONING_LEVELS, commonLevels, modelReasoning } from './models-reasoning'
 import {
@@ -97,8 +97,10 @@ export function ModelBatchDialog({ models, onClose, onDone }: {
   const [result, setResult] = React.useState<React.ReactNode>('')
   const level = reasoning.select === CUSTOM_LEVEL ? reasoning.custom.trim() : reasoning.select
   const removableCount = models.filter(isRemovable).length
-  const customCount = models.filter(model => isCustom(model.provider)).length
-  const availableActions = customCount > 0 ? ACTIONS : ACTIONS.filter(item => item.value !== 'protocol')
+  const availableActions = ACTIONS
+  // 选中的全是插件家时，协议词表带上改图 / TTS；混选或含自定义家时按自定义家的口径。
+  const pluginOnly = models.length > 0 && models.every(model => !isCustom(model.provider || ''))
+  const protocolOptions: ReadonlyArray<{ value: string; label: string }> = pluginOnly ? PLUGIN_PROTOCOL_OPTIONS : CUSTOM_PROTOCOL_OPTIONS
   const label = ACTIONS.find(item => item.value === action)?.label || t('操作')
 
   /** 批量删除不可逆，按数量做二次确认（与账号页批量删除同一口子，原生 confirm 在
@@ -146,10 +148,6 @@ export function ModelBatchDialog({ models, onClose, onDone }: {
         return
       }
     }
-    if (action === 'protocol' && customCount === 0) {
-      setResult(<span className='text-destructive'>{t('选中的模型都不是自定义提供商模型，无法按模型设置请求协议')}</span>)
-      return
-    }
     if (action === 'delete') {
       if (removableCount === 0) {
         setResult(<span className='text-destructive'>{t('选中的模型都不是手动登记，无法删除（开关映射才是它们的手段）')}</span>)
@@ -171,7 +169,6 @@ export function ModelBatchDialog({ models, onClose, onDone }: {
           if (!isRemovable(model)) { skipped += 1; continue }
           accept(await writeRemoveModel(provider, model.id))
         } else if (action === 'protocol') {
-          if (!isCustom(provider)) { skipped += 1; continue }
           accept(await writeModelProtocol(provider, model.id, protocol === '__default__' ? null : protocol))
         } else if (action === 'enable' || action === 'disable') {
           const next = action === 'enable'
@@ -237,24 +234,19 @@ export function ModelBatchDialog({ models, onClose, onDone }: {
                       <SelectValue>
                         {protocol === '__default__'
                           ? t('跟随提供商默认 / 自动匹配')
-                          : customProtocolLabel(protocol)}
+                          : pluginOnly ? pluginProtocolLabel(protocol) : customProtocolLabel(protocol)}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value='__default__'>{t('跟随提供商默认 / 自动匹配')}</SelectItem>
-                      {CUSTOM_PROTOCOL_OPTIONS.map(option => (
+                      {protocolOptions.map(option => (
                         <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
                 </Field>
                 <p className='detail mt-1.5'>
-                  {models.length > customCount
-                    ? t('将修改 {n} 个自定义提供商模型的请求协议，其余 {rest} 个内置模型将被跳过。', {
-                      n: customCount,
-                      rest: models.length - customCount,
-                    })
-                    : t('单独指定协议后，转发该模型时会优先使用此协议拼接请求地址并转换报文。')}
+                  {t('单独指定协议后，转发该模型时会优先使用此协议：自定义提供商改写上游请求，插件提供商写成宿主级覆盖。')}
                 </p>
               </div>
             ) : null}

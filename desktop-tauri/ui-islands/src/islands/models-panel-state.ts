@@ -19,6 +19,7 @@
  */
 
 import { activeModelBindings } from '../../../ui-shared/models-bindings'
+import { callJson } from './assistant-api'
 import { buildIndex as buildReasoningIndex } from './models-reasoning'
 import * as customSource from './models-custom-source'
 import { ALL_CUSTOM } from './models-custom-source'
@@ -323,6 +324,50 @@ const initialFilters = readSavedFilters()
 let filtersRestored = Boolean(shared().wbFilterMemory)
 /** 用户是否已经动过筛选：动过就不再回灌，免得把用户刚敲进去的字冲掉 */
 let filtersTouched = false
+
+/* ─── 插件提供商的请求协议覆盖 ─────────────────────
+ * 宿主把覆盖值存在配置文件的 `pluginProtocols` 里（后端
+ * `core/plugin_host/protocol_overrides`）：模型级 > 提供商默认。
+ * 这里在**读清单时合并**成 `protocol` / `providerProtocol`，让抽屉里的选择器
+ * 与自定义家共用同一套展示逻辑；写入走 `/api/plugins/protocols`。
+ */
+export type PluginProtocolEntry = { protocol?: string; models?: Record<string, string> }
+let pluginProtocols: Record<string, PluginProtocolEntry> = {}
+/** 合并前的原始 manage 视图（覆盖值随时可能被清掉，不能就地改它） */
+let rawView: ManageView | null = null
+
+function mergedView(view: ManageView | null): ManageView | null {
+  if (!view) return view
+  const providers = pluginProtocols || {}
+  if (!Object.keys(providers).length) return view
+  const models = (view.models || []).map(model => {
+    const entry = providers[String(model.provider || '')]
+    if (!entry) return model
+    const override = entry.models?.[String(model.id || '').trim().toLowerCase()]
+    return { ...model, protocol: override || model.protocol, providerProtocol: entry.protocol || model.providerProtocol }
+  })
+  return { ...view, models }
+}
+
+async function readPluginProtocols(): Promise<Record<string, PluginProtocolEntry>> {
+  try {
+    const value = (await callJson('GET', '/api/plugins/protocols')) as { providers?: Record<string, PluginProtocolEntry> }
+    return value?.providers || {}
+  } catch {
+    // 后端还没有这条接口时按「没有覆盖」处理，页面照常可用
+    return pluginProtocols || {}
+  }
+}
+
+/** 写一家插件提供商的覆盖，并把新快照合并回当前视图。 */
+async function putPluginProtocols(provider: string, next: PluginProtocolEntry): Promise<void> {
+  const value = (await callJson('PUT', `/api/plugins/protocols/${encodeURIComponent(provider)}`, {
+    protocol: next.protocol || null,
+    models: next.models || {},
+  })) as { providers?: Record<string, PluginProtocolEntry> }
+  pluginProtocols = value?.providers || {}
+  patch({ data: mergedView(rawView) })
+}
 
 let snapshot: PanelState = {
   provider: initialFilters.provider,
@@ -697,11 +742,16 @@ export async function load({ force = false }: { force?: boolean } = {}): Promise
   // 补读一次筛选记忆（挂载那一刻 filter-memory.js 可能还没执行，见 restoreSavedFilters）
   restoreSavedFilters()
   try {
-    const next = await shared().workbuddyDesktop?.getModelManage()
+    const [next, protocols] = await Promise.all([
+      shared().workbuddyDesktop?.getModelManage(),
+      readPluginProtocols(),
+    ])
     // 期间若有更新的一次加载发起，本次结果作废
     if (seq !== loadSeq) return
     lastLoadedAt = Date.now()
-    patch({ data: next && Array.isArray(next.models) ? next : null, manageSettled: true })
+    pluginProtocols = protocols
+    rawView = next && Array.isArray(next.models) ? next : null
+    patch({ data: mergedView(rawView), manageSettled: true })
   } catch (error) {
     if (seq !== loadSeq) return
     patch({ manageSettled: true })
@@ -756,7 +806,8 @@ export function accept(next: unknown): void {
     loadSeq++
     loading = false
     lastLoadedAt = Date.now()
-    patch({ data: view, manageSettled: true })
+    rawView = view
+    patch({ data: mergedView(view), manageSettled: true })
     return
   }
   render()
@@ -836,8 +887,27 @@ export async function writeAddModel(provider: string, id: string, protocol?: str
 }
 
 export async function writeModelProtocol(provider: string, id: string, protocol: string | null): Promise<unknown> {
-  if (!customSource.isCustom(provider)) throw new Error(t('仅自定义提供商支持按模型设置请求协议'))
-  return customSource.setModelProtocol(provider, id, protocol)
+  if (customSource.isCustom(provider)) return customSource.setModelProtocol(provider, id, protocol)
+  // 插件提供商：写宿主级覆盖（`pluginProtocols`），插件升级/重装都不会冲掉。
+  return enqueueWrite(async () => {
+    const current = pluginProtocols[provider] || {}
+    const models = { ...(current.models || {}) }
+    const key = id.trim().toLowerCase()
+    if (protocol) models[key] = protocol
+    else delete models[key]
+    await putPluginProtocols(provider, { protocol: current.protocol, models })
+    return null
+  })
+}
+
+/** 写插件提供商的默认协议（整家一个，模型级覆盖仍然优先）。 */
+export async function writeProviderProtocol(provider: string, protocol: string | null): Promise<unknown> {
+  if (customSource.isCustom(provider)) throw new Error(t('自定义提供商请直接在提供商设置里改协议'))
+  return enqueueWrite(async () => {
+    const current = pluginProtocols[provider] || {}
+    await putPluginProtocols(provider, { protocol: protocol || undefined, models: current.models })
+    return null
+  })
 }
 
 export async function writeRemoveModel(provider: string, id: string): Promise<unknown> {

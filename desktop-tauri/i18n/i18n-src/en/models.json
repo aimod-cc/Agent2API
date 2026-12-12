@@ -849,5 +849,11 @@
   "：": ": ",
   "：这里的模型不会出现在其他家，别名也只在这一家内生效。改名称 / 协议 / Base URL 在账号页该家账号的「设置」→ 提供商一栏；整家不要了，鼠标移到左栏这家上点 × 删除（连同名下账号）。": ": the models here won't appear under other providers, and aliases take effect only within this provider. To change the name / protocol / Base URL, use the “Settings” → Provider section of this provider's account on the Accounts page; to remove the whole provider, hover over it in the left rail and click × to delete it (along with its accounts).",
   "；其中 {keys} 由 models.dev 补齐": "; {keys} filled in by models.dev",
-  "；首个失败：{error}": "; first failure: {error}"
+  "；首个失败：{error}": "; first failure: {error}",
+  "单独指定协议后，转发该模型时会优先使用此协议：自定义提供商改写上游请求，插件提供商写成宿主级覆盖。": "Once set, forwarding this model uses this protocol first: custom providers rewrite the upstream request, plugin providers store it as a host-level override.",
+  "已更新 {provider} 的默认请求协议": "Updated the default request protocol for {provider}",
+  "提供商默认协议（整家生效，模型级优先）": "Provider default protocol (applies to the whole provider; per-model overrides win)",
+  "自定义提供商请直接在提供商设置里改协议": "For custom providers, change the protocol in the provider settings",
+  "请求协议（插件提供商）": "Request protocol (plugin provider)",
+  "跟随插件默认": "Follow plugin default"
 }

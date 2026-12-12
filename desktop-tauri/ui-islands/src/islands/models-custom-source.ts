@@ -200,6 +200,32 @@ export function customProtocolLabel(value: unknown, short = false): string {
   return short ? hit.shortLabel : hit.label
 }
 
+/**
+ * 插件提供商可选的请求协议。
+ *
+ * 比自定义家多两项：`images_edits`（改图）与 `tts`（语音合成）。这两项宿主不翻译，
+ * 只作为覆盖值原样下发给插件（见后端 `core/plugin_host/protocol_overrides`）：
+ * 插件自己决定要不要按它选上游接口，不实现就没有效果。
+ */
+export const PLUGIN_PROTOCOL_OPTIONS = [
+  ...CUSTOM_PROTOCOL_OPTIONS,
+  { value: 'images_edits', label: 'OpenAI - Images (/images/edits)', shortLabel: 'Images Edits' },
+  { value: 'tts', label: 'OpenAI - Speech (/audio/speech)', shortLabel: 'Speech' },
+] as const
+
+export type PluginProtocolValue = (typeof PLUGIN_PROTOCOL_OPTIONS)[number]['value']
+
+export function normalizePluginProtocol(value: unknown): PluginProtocolValue | undefined {
+  const text = String(value ?? '').trim()
+  return PLUGIN_PROTOCOL_OPTIONS.find(item => item.value === text)?.value
+}
+
+export function pluginProtocolLabel(value: unknown, short = false): string {
+  const hit = PLUGIN_PROTOCOL_OPTIONS.find(item => item.value === String(value ?? '').trim())
+  if (!hit) return String(value || 'OpenAI - Chat Completions')
+  return short ? hit.shortLabel : hit.label
+}
+
 export function geminiVersionedBase(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '').replace(/\/models$/i, '')
   if (!trimmed) return ''

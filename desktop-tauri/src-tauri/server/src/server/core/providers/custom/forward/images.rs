@@ -216,12 +216,21 @@ pub(crate) async fn forward(
     })?;
     let requested_model = route_model.or_else(|| body.get("model").and_then(Value::as_str));
     let protocol_owned = custom_providers::effective_protocol_of_provider(&provider, requested_model);
-    if protocol_owned != custom_providers::PROTOCOL_IMAGES {
+    let edits_only = protocol_owned == custom_providers::PROTOCOL_IMAGES_EDITS;
+    if protocol_owned != custom_providers::PROTOCOL_IMAGES && !edits_only {
         return Err(GatewayError::bad_request(format!(
             "自定义提供商「{}」当前模型未配置为图片生成协议（当前为 {protocol_owned}），请在模型管理中将请求协议调整为 Images",
             custom_providers::label_of(provider_id).unwrap_or_else(|| provider_id.to_string()),
         ))
         .with_code(unsupported_code(operation)));
+    }
+    // 改图协议只认 /v1/images/edits：生成入口在这里明确拒绝，别让上游报一个看不懂的错。
+    if edits_only && operation != ImageOperation::Edit {
+        return Err(GatewayError::bad_request(format!(
+            "自定义提供商「{}」的该模型配置为图片编辑协议，请通过 POST /v1/images/edits 调用",
+            custom_providers::label_of(provider_id).unwrap_or_else(|| provider_id.to_string()),
+        ))
+        .with_code("image_edit_required"));
     }
     let upstream_proto = upstream_protocol_label(operation);
     telemetry.note_upstream_protocol(upstream_proto);

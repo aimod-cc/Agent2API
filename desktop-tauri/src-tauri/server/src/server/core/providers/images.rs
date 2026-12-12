@@ -80,6 +80,7 @@ pub fn model_is_image(model: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|protocol| {
                 protocol.eq_ignore_ascii_case(crate::server::core::custom_providers::PROTOCOL_IMAGES)
+                    || protocol.eq_ignore_ascii_case(crate::server::core::custom_providers::PROTOCOL_IMAGES_EDITS)
             })
 }
 
@@ -90,7 +91,10 @@ pub fn provider_model_is_image(provider: &str, requested: &str) -> bool {
             Some(requested),
         )
         .as_deref()
-            == Some(crate::server::core::custom_providers::PROTOCOL_IMAGES);
+            .is_some_and(|protocol| {
+                protocol == crate::server::core::custom_providers::PROTOCOL_IMAGES
+                    || protocol == crate::server::core::custom_providers::PROTOCOL_IMAGES_EDITS
+            });
     }
     let wire = super::catalog::wire_target_for_provider(requested, provider, None);
     super::catalog::manifest_for_provider(provider)
