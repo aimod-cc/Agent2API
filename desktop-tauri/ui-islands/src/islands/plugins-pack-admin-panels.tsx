@@ -448,3 +448,5 @@ export function MuseMediaLibrarySection({ disabled }: { disabled: boolean }) {
     </Card>
   )
 }
+
+// Source-derived build artifacts are refreshed by the feature-branch UI workflow.
