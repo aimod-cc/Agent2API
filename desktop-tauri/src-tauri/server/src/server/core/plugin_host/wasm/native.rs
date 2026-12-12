@@ -199,7 +199,7 @@ fn bind_muse_helper_account(
 ) -> Result<Value, proto::WireError> {
     let mut bound = payload.clone();
     if helper == "muse.browser.v1"
-        && matches!(operation, "context.ensure" | "context.dispose" | "context.set_cookies" | "session.verify" | "context.get_cookies" | "chat.send" | "media.generate_image" | "media.prepare_latest_image" | "media.read_chunk" | "media.clear" | "media.upload_begin" | "media.upload_chunk" | "media.upload_attach" | "media.clear_uploads")
+        && matches!(operation, "runtime.status" | "context.ensure" | "context.dispose" | "context.set_cookies" | "session.verify" | "context.get_cookies" | "chat.send" | "media.generate_image" | "media.prepare_latest_image" | "media.read_chunk" | "media.clear" | "media.upload_begin" | "media.upload_chunk" | "media.upload_attach" | "media.clear_uploads")
     {
         if host_account.is_empty() {
             return Err(proto::WireError::with_code(
