@@ -170,6 +170,31 @@ pub(super) fn authorized_builtin(provider: &str, helper: &str) -> Result<(), pro
     Ok(())
 }
 
+fn bind_muse_helper_account(
+    helper: &str,
+    operation: &str,
+    payload: &Value,
+    host_account: &str,
+) -> Result<Value, proto::WireError> {
+    let mut bound = payload.clone();
+    if helper == "muse.browser.v1"
+        && matches!(operation, "context.ensure" | "context.dispose" | "context.set_cookies")
+    {
+        if host_account.is_empty() {
+            return Err(proto::WireError::with_code(
+                "当前调用缺少宿主账号绑定，已拒绝创建浏览器上下文",
+                "account_binding_missing",
+            ));
+        }
+        let fields = bound.as_object_mut().ok_or_else(|| {
+            proto::WireError::with_code("Muse Runtime 账号参数无效", "bad_params")
+        })?;
+        fields.remove("account_key");
+        fields.insert("host_account_id".into(), json!(host_account));
+    }
+    Ok(bound)
+}
+
 impl Context {
     pub(super) async fn native(&mut self, params: &Value) -> Result<Value, proto::WireError> {
         self.permission("native.helpers.v1")?;
@@ -242,20 +267,48 @@ impl Context {
         let _lease = lease;
         drop(_mutation);
         // Muse 浏览器上下文必须绑定宿主本次调用实际选中的账号；不信任 WASM 自报 account_key。
-        let mut helper_payload = params["payload"].clone();
-        if helper == "muse.browser.v1" && matches!(operation,
-            "context.ensure" | "context.dispose" | "context.set_cookies") {
-            if self.account.is_empty() {
-                return Err(proto::WireError::with_code("当前调用缺少宿主账号绑定，已拒绝创建浏览器上下文", "account_binding_missing"));
-            }
-            let fields = helper_payload.as_object_mut()
-                .ok_or_else(|| proto::WireError::with_code("Muse Runtime 账号参数无效", "bad_params"))?;
-            fields.remove("account_key");
-            fields.insert("host_account_id".into(), json!(self.account));
-        }
+        let helper_payload = bind_muse_helper_account(helper, operation, &params["payload"], &self.account)?;
         let result = host.call_coded("native.call", json!({ "provider": provider, "caller": self.shared.options.provider,
             "helper": helper, "operation": operation, "payload": helper_payload, "flow": self.flow }), Duration::from_secs(60)).await?;
         if result.to_string().len() > 256 * 1024 { return Err(super::error("原生辅助结果过大")); }
         Ok(result)
+    }
+}
+
+
+#[cfg(test)]
+mod muse_account_binding_tests {
+    use super::*;
+
+    #[test]
+    fn muse_context_identity_is_overwritten_by_host_account() {
+        let input = json!({
+            "account_key": "attacker-selected-account",
+            "host_account_id": "attacker-spoofed-host-id",
+            "cookies": {"hatch_sess": "secret"}
+        });
+        let bound = bind_muse_helper_account(
+            "muse.browser.v1",
+            "context.set_cookies",
+            &input,
+            "host-account-42",
+        ).expect("host account should be bound");
+        assert_eq!(bound["host_account_id"], "host-account-42");
+        assert!(bound.get("account_key").is_none());
+        assert_eq!(bound["cookies"]["hatch_sess"], "secret");
+        assert!(bind_muse_helper_account(
+            "muse.browser.v1",
+            "context.ensure",
+            &json!({"account_key":"attacker-selected-account"}),
+            "",
+        ).is_err());
+    }
+
+    #[test]
+    fn unrelated_helpers_keep_their_payload_unchanged() {
+        let input = json!({"account_key":"caller-value"});
+        let bound = bind_muse_helper_account("other.helper", "context.ensure", &input, "")
+            .expect("unrelated helpers should remain compatible");
+        assert_eq!(bound, input);
     }
 }
