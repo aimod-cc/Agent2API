@@ -5,6 +5,9 @@ import type { ImageAccountOption } from './tools-image-types'
 
 export type VideoTask = {
   task_id: string
+  prompt_preview?: string | null
+  duration_seconds?: number | null
+  aspect_ratio?: string | null
   media_kind: 'video' | string
   status: 'queued' | 'processing' | 'cancel_pending' | 'completed' | 'failed' | 'canceled' | string
   resource_id?: string | null
@@ -210,6 +213,9 @@ export function VideoTaskManager({ api, accounts }: {
               disabled={Boolean(busy) || task.status === 'cancel_pending'} onClick={() => void cancel(task)}>{t('取消')}</Button> : null}
           </div>
           <div className='break-all text-xs text-subtle'>{task.task_id}</div>
+          {task.prompt_preview ? <p className='whitespace-pre-wrap text-sm'>{task.prompt_preview}</p> : null}
+          {task.duration_seconds || task.aspect_ratio
+            ? <p className='text-xs text-subtle'>{task.duration_seconds ? `${task.duration_seconds} s` : ''}{task.duration_seconds && task.aspect_ratio ? ' · ' : ''}{task.aspect_ratio || ''}</p> : null}
           {task.error_message ? <p className='whitespace-pre-wrap text-xs text-warning'>{task.error_message}</p> : null}
           {task.resource_id && task.status === 'completed'
             ? <p className='break-all text-xs text-subtle'>{t('媒体资源 ID')}: {task.resource_id}</p> : null}
