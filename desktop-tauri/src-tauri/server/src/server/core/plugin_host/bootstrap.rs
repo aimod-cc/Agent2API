@@ -699,7 +699,14 @@ fn persistent_media_task_call(
             let limit = payload.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(50);
             if limit == 0 || limit > 100 { return Err("媒体任务恢复列表上限为 100".into()); }
             let items = tasks.list_recoverable_for_account(provider, account, limit as usize)?
-                .iter().map(view).collect::<Vec<_>>();
+                .iter().map(|task| {
+                    // Only the provider's trusted, account-scoped worker receives its
+                    // own request body; management API projections never expose it.
+                    let mut item = view(task);
+                    item["request"] = serde_json::from_str(&task.request_json)
+                        .unwrap_or(serde_json::Value::Null);
+                    item
+                }).collect::<Vec<_>>();
             Ok(serde_json::json!({"data":items}))
         }
         _ => Err("未知的宿主持久化媒体任务操作".into()),
