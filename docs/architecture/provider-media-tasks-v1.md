@@ -1,6 +1,6 @@
 # Provider Media Tasks v1 (RFC)
 
-Status: Draft architecture for the Muse2API integration. This is a proposed host contract, not an implemented API.
+Status: RFC with initial SQLite persistence implemented on the Muse integration branch. HTTP routes, Provider dispatch, resource byte storage, and restart polling orchestration remain unimplemented; this is not yet a callable video API.
 
 ## Why this contract is needed
 
@@ -83,6 +83,17 @@ Large media must never be returned in one helper JSON response.
 - Resource handles are opaque and scoped; the Provider cannot choose arbitrary host filesystem paths or read another task's resource.
 
 Initial limits should be conservative and configurable (e.g. image 32 MiB, video 512 MiB) and enforced before disk allocation. Temporary partial resources are cleaned on task failure, cancellation, expiry, and startup recovery.
+
+## Initial host persistence slice (implemented)
+
+Schema migration v49 adds:
+
+- `provider_media_tasks`: provider/account-scoped task identity, normalized request and digest, idempotency key, upstream task ID, status, cancellation intent, revision, poll count, timestamps, and expiry.
+- `provider_media_resources`: opaque host storage key, task ownership, media/MIME constraints, bounded byte budget, sequential write offset, revision, and sealed digest metadata.
+- A partial unique index for provider + account + idempotency key, and a recovery index for queued/processing/cancel-pending tasks.
+- `db::provider_media_tasks::Store`: transactional create/idempotency, scoped lookup, revision-checked state advancement, cancellation intent persistence, and a bounded recovery query. Recovery returns existing tasks only; it does not replay provider submission.
+
+The store deliberately refuses to mark a task completed unless a sealed resource owned by that task already exists. The database schema is only the metadata foundation: the private file-backed resource writer, SHA-256 verification, authenticated Range/HEAD content route, provider-neutral HTTP endpoints, and restart poll worker are still required before enabling video requests.
 
 ## Persistence and concurrency
 
