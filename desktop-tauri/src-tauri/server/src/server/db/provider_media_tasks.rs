@@ -225,6 +225,29 @@ impl Store {
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
+    /// Account- and media-kind-scoped recovery lookup for provider workers.
+    pub fn list_recoverable_for_account_kind(
+        &self, provider: &str, account: &str, media_kind: &str, limit: usize,
+    ) -> Result<Vec<Task>, String> {
+        if limit == 0 || limit > 1000 || !matches!(media_kind, "image" | "video") {
+            return Err("媒体任务恢复列表参数无效".into());
+        }
+        self.db.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                        idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                 FROM provider_media_tasks
+                 WHERE provider_id=?1 AND account_id=?2 AND media_kind=?3
+                   AND status IN ('queued','processing','cancel_pending')
+                 ORDER BY updated_at ASC LIMIT ?4",
+            ).map_err(|e| e.to_string())?;
+            let rows = statement.query_map(params![provider, account, media_kind, limit as i64], row_to_task)
+                .map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
     /// Lists only non-terminal work for startup recovery. The caller must poll
     /// these stored upstream IDs; it must never replay the create operation.
     pub fn list_recoverable(&self, provider: &str, limit: usize) -> Result<Vec<Task>, String> {
