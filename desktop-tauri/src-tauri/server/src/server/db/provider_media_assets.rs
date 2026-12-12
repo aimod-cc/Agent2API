@@ -518,10 +518,10 @@ mod tests {
         }).unwrap();
         let active = store.begin("muse","account-a",&active_task.task_id,"image","image/png",now,None).unwrap();
         store.append("muse","account-a",&active.resource_id,0,b"still active").unwrap();
-        let stale_before = now;
+        let stale_before = now.saturating_sub(1);
         store.db.with_mut(|conn| conn.execute(
             "UPDATE provider_media_resources SET updated_at=?1 WHERE resource_id=?2",
-            params![now.saturating_sub(1),asset.resource_id],
+            params![now.saturating_sub(2),asset.resource_id],
         )).unwrap().unwrap();
         assert_eq!(store.prune_stale_writing(now,stale_before,1000).unwrap(),1);
         assert!(store.get("muse","account-a",&asset.resource_id).unwrap().is_none());
