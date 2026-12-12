@@ -34,7 +34,7 @@ use axum::extract::Request;
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{any, get, patch, post};
+use axum::routing::{any, delete, get, head, patch, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
@@ -236,6 +236,10 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 桌面壳的请求由壳带第一把 Key（gateway::request_builder）不受影响。
         .route("/api/session", get(api::session::get_session))
         .route("/api/panel/events", get(api::panel_events::events))
+        // Persistent media routes are protected; provider/account ownership is checked on every operation.
+        .route("/api/media/assets", get(api::provider_media::list))
+        .route("/api/media/assets/{id}", get(api::provider_media::download)
+            .head(api::provider_media::head).delete(api::provider_media::delete))
         .route(
             "/api/config",
             get(api::config_api::get_config)
