@@ -308,12 +308,13 @@ impl Store {
             };
             for (resource_id, task_id, _) in &rows {
                 tx.execute(
-                    "UPDATE provider_media_tasks SET resource_id=NULL,
+                    "UPDATE provider_media_tasks SET
+                     resource_id=CASE WHEN resource_id=?3 THEN NULL ELSE resource_id END,
                      status=CASE WHEN status IN ('queued','processing','cancel_pending') THEN 'failed' ELSE status END,
                      error_code=CASE WHEN status IN ('queued','processing','cancel_pending') THEN 'media_upload_abandoned' ELSE error_code END,
                      error_message=CASE WHEN status IN ('queued','processing','cancel_pending') THEN '媒体上传超过 24 小时未完成，已清理' ELSE error_message END,
                      revision=revision+1,updated_at=?1
-                     WHERE task_id=?2 AND resource_id=?3",
+                     WHERE task_id=?2",
                     params![now, task_id, resource_id],
                 ).map_err(|e| e.to_string())?;
                 tx.execute(
