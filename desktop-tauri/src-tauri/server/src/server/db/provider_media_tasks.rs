@@ -110,8 +110,9 @@ impl Store {
             || input.request_json.len() > 256 * 1024
             || input.request_digest.is_empty() || input.request_digest.len() > 128
             || input.idempotency_key.as_ref().is_some_and(|key| key.is_empty() || key.len() > 256)
+            || input.expires_at.is_some_and(|expires_at| expires_at <= input.now)
         {
-            return Err("媒体任务参数无效".into());
+            return Err("媒体任务参数无效（过期时间必须晚于创建时间）".into());
         }
         self.db.with_mut(|conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -223,7 +224,7 @@ impl Store {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             let current = read_scoped(&tx, provider, account, task_id)?
                 .ok_or("媒体任务不存在或无权访问")?;
-            if current.status.terminal() {
+            if current.status.terminal() || current.status == Status::CancelPending {
                 tx.commit().map_err(|e| e.to_string())?;
                 return Ok(current);
             }
@@ -314,6 +315,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_expiry_not_after_creation_time() {
+        let store = store();
+        let mut same_time = input("task-same-time", None, "digest");
+        same_time.expires_at = Some(same_time.now);
+        assert!(store.create(same_time).is_err());
+        let mut earlier = input("task-earlier", None, "digest");
+        earlier.expires_at = Some(earlier.now - 1);
+        assert!(store.create(earlier).is_err());
+        let mut valid = input("task-valid", None, "digest");
+        valid.expires_at = Some(valid.now + 1);
+        assert!(store.create(valid).is_ok());
+    }
+
+    #[test]
     fn cancellation_is_persisted_before_provider_confirmation() {
         let store = store();
         store.create(input("task-1", None, "digest-1")).unwrap();
@@ -321,6 +336,9 @@ mod tests {
         assert_eq!(pending.status, Status::CancelPending);
         assert!(pending.cancel_requested);
         assert_eq!(pending.revision, 1);
+        let repeated = store.request_cancel("muse", "acct-A", "task-1", 300).unwrap();
+        assert_eq!(repeated.revision, pending.revision);
+        assert_eq!(repeated.updated_at, pending.updated_at);
         assert_eq!(store.list_recoverable("muse", 10).unwrap().len(), 1);
         assert!(store.list_recoverable("other-provider", 10).unwrap().is_empty());
     }
