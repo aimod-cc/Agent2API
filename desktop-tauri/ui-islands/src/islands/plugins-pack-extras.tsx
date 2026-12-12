@@ -21,7 +21,7 @@ import {
   pluginTaskRunning,
   type PluginTaskRow,
 } from '../../../ui-shared/plugin-task-types'
-import { ClineHeadersSection, MuseMediaLibrarySection, ZCodeCaptchaPoolSection } from './plugins-pack-admin-panels'
+import { ClineHeadersSection, ZCodeCaptchaPoolSection } from './plugins-pack-admin-panels'
 
 /** Antigravity 的 CLI 检测与下载属于按需环境操作，不需要定时开关和 86400 秒间隔展示 */
 function isEnvironmentActionTask(row: PluginTaskRow): boolean {
@@ -393,9 +393,8 @@ export function PluginPackExtras({
   const showZCodePool = providerSet.has('zcode') || providerSet.has('zcode-intl')
     || verificationProviders.some(id => providerSet.has(id))
   const showClineHeaders = providerSet.has('cline-free') || providerSet.has('cline')
-  const showMuseMediaLibrary = providerSet.has('muse')
 
-  if (!settingsRows.length && !taskRows.length && !showZCodePool && !showClineHeaders && !showMuseMediaLibrary) {
+  if (!settingsRows.length && !taskRows.length && !showZCodePool && !showClineHeaders) {
     return null
   }
 
@@ -416,7 +415,6 @@ export function PluginPackExtras({
       <PluginPackTasksSection tasks={taskRows} disabled={disabled} refresh={loadTasks} />
       {showZCodePool ? <ZCodeCaptchaPoolSection disabled={disabled} /> : null}
       {showClineHeaders ? <ClineHeadersSection disabled={disabled} /> : null}
-      {showMuseMediaLibrary ? <MuseMediaLibrarySection disabled={disabled} /> : null}
     </div>
   )
 }
