@@ -394,9 +394,10 @@ mod tests {
         )).unwrap().unwrap();
         store.append("muse","account-a",&asset,0,b"image").unwrap();
         store.seal("muse","account-a",&asset).unwrap();
-        assert_eq!(store.list("muse","account-a",20,None,None).unwrap().len(),1);
+        let listed = store.list("muse","account-a",20,None,None).unwrap();
+        assert_eq!(listed.len(),1);
         assert!(store.list("muse","account-a",20,None,Some("asset_cursor")).is_err());
-        assert!(store.list("muse","account-a",20,Some(asset.created_at),Some(&asset.resource_id)).unwrap().is_empty());
+        assert!(store.list("muse","account-a",20,Some(listed[0].created_at),Some(&listed[0].resource_id)).unwrap().is_empty());
         assert!(store.list("muse","other-account",20,None,None).unwrap().is_empty());
         assert_eq!(store.prune_expired(expires_at,10).unwrap(),1);
         assert!(store.list("muse","account-a",20,None).unwrap().is_empty());
