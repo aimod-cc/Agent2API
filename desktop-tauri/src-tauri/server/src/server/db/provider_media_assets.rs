@@ -328,14 +328,23 @@ impl Store {
         let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
         let key = self.db.with_mut(|conn| -> Result<Option<String>, String> {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
-            let key: Option<String> = tx.query_row(
-                "SELECT r.storage_key FROM provider_media_resources r JOIN provider_media_tasks t ON t.task_id=r.task_id
+            let row: Option<(String, String)> = tx.query_row(
+                "SELECT r.storage_key,r.task_id FROM provider_media_resources r JOIN provider_media_tasks t ON t.task_id=r.task_id
                  WHERE r.resource_id=?1 AND t.provider_id=?2 AND t.account_id=?3",
-                params![resource_id,provider,account], |row| row.get(0),
+                params![resource_id,provider,account], |row| Ok((row.get(0)?, row.get(1)?)),
             ).optional().map_err(|e| e.to_string())?;
-            let Some(key) = key else { tx.commit().map_err(|e| e.to_string())?; return Ok(None); };
-            tx.execute("UPDATE provider_media_tasks SET resource_id=NULL,revision=revision+1,updated_at=?1 WHERE resource_id=?2",
-                params![now_ms(),resource_id]).map_err(|e| e.to_string())?;
+            let Some((key, task_id)) = row else { tx.commit().map_err(|e| e.to_string())?; return Ok(None); };
+            let now = now_ms();
+            tx.execute(
+                "UPDATE provider_media_tasks SET
+                    resource_id=NULL,
+                    status=CASE WHEN status IN ('queued','processing','cancel_pending') THEN 'failed' ELSE status END,
+                    error_code=CASE WHEN status IN ('queued','processing','cancel_pending') THEN 'media_asset_deleted' ELSE error_code END,
+                    error_message=CASE WHEN status IN ('queued','processing','cancel_pending') THEN '媒体输出资源已被删除' ELSE error_message END,
+                    revision=revision+1,updated_at=?1
+                 WHERE task_id=?2 AND provider_id=?3 AND account_id=?4",
+                params![now,task_id,provider,account],
+            ).map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM provider_media_resources WHERE resource_id=?1",[resource_id])
                 .map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
