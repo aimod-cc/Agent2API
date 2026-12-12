@@ -40,7 +40,7 @@ The Muse integration branch now changes the `native.call` forwarding path for `m
 - The native Muse helper accepts only `host_account_id`; it no longer treats an arbitrary WASM-provided account key as authoritative.
 - The helper receives the minimum required cookie map for `context.set_cookies`; Cookie values must never be logged or returned.
 
-This host-account binding is committed on the integration branch but is not yet merged or end-to-end verified. It still needs host compilation/tests and a real Chromium two-account isolation test.
+This host-account binding is committed on the integration branch but is not yet merged or cross-repository end-to-end verified. The focused host account/proxy binding tests pass (run 48933273341); the matching Agent2Providers real Chrome tests pass for two-account Cookie isolation and per-context proxy routing (run 48932949210).
 
 The host now also injects the current invocation's selected proxy projection plus the explicit-direct and system-proxy flags for `context.ensure`. The helper applies the proxy to the matching BrowserContext through CDP `Target.createBrowserContext.proxyServer`; a real Chrome test verifies that a page created in that context reaches the selected local HTTP proxy. The native Provider CI also compiles the full package successfully (run 48932949210).
 
@@ -61,7 +61,7 @@ The native helper owns Chromium and must enforce:
 - deterministic cleanup on cancel, timeout, helper shutdown and crash;
 - no arbitrary CDP or JavaScript passthrough from the WASM caller.
 
-Use the host-injected `host_account_id` as the account-context binding, never a cookie value or caller-supplied account key. Context reuse is allowed only for the same caller package, Muse provider and host account ID, and must be serialized. This binding is implemented in the integration branch but awaits host CI and end-to-end verification.
+Use the host-injected `host_account_id` as the account-context binding, never a cookie value or caller-supplied account key. Context reuse is allowed only for the same caller package, Muse provider and host account ID, and must be serialized. This binding is implemented in the integration branch and its focused host tests pass; cross-repository end-to-end verification remains pending.
 
 ### 3.3 Media resource streaming
 
