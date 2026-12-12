@@ -1,0 +1,289 @@
+//! Persistent, account-scoped media bytes owned by the host process.
+//!
+//! The database stores opaque metadata; bytes live below the database directory.
+//! Provider code never supplies a filesystem path. Every lookup is scoped through
+//! the owning provider task and account, and only sealed resources can be read.
+use super::{provider_media_tasks::Store as TaskStore, Db};
+use rusqlite::{params, OptionalExtension};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_VIDEO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_APPEND_BYTES: usize = 1024 * 1024;
+const MAX_READ_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asset {
+    pub resource_id: String,
+    pub task_id: String,
+    pub provider_id: String,
+    pub account_id: String,
+    pub media_kind: String,
+    pub mime_type: String,
+    pub state: String,
+    pub byte_length: Option<u64>,
+    pub sha256: Option<String>,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Clone)]
+pub struct Store {
+    db: Db,
+    root: Arc<PathBuf>,
+    serial: Arc<Mutex<()>>,
+}
+
+impl Store {
+    pub fn new(db: Db) -> Result<Self, String> {
+        let parent = db.file().parent().ok_or("数据库目录不可用")?;
+        let root = parent.join("media-assets");
+        fs::create_dir_all(&root).map_err(|e| format!("创建媒体存储目录失败: {e}"))?;
+        Ok(Self { db, root: Arc::new(root), serial: Arc::new(Mutex::new(())) })
+    }
+
+    fn path(&self, key: &str, sealed: bool) -> Result<PathBuf, String> {
+        if key.len() != 36 || !key.starts_with("asset_")
+            || !key[6..].bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("媒体存储键无效".into());
+        }
+        Ok(self.root.join(format!("{key}.{}", if sealed { "blob" } else { "part" })))
+    }
+
+    /// Allocate an empty private file and a task-owned metadata row.
+    pub fn begin(&self, provider: &str, account: &str, task_id: &str, kind: &str,
+        mime: &str, now: i64, expires_at: Option<i64>) -> Result<Asset, String> {
+        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let max = match (kind, mime) {
+            ("image", "image/png" | "image/jpeg" | "image/webp") => MAX_IMAGE_BYTES,
+            ("video", "video/mp4" | "video/webm") => MAX_VIDEO_BYTES,
+            _ => return Err("媒体类型或 MIME 不受支持".into()),
+        };
+        let task = TaskStore::new(self.db.clone()).get(provider, account, task_id)?
+            .ok_or("媒体任务不存在或无权访问")?;
+        if task.media_kind != kind { return Err("媒体资源类型与任务不一致".into()); }
+
+        let resource_id = crate::server::core::protocol::random_id("asset");
+        let mut random = [0u8; 15];
+        getrandom::getrandom(&mut random).map_err(|_| "无法生成媒体存储键")?;
+        let storage_key = format!("asset_{}", random.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let part = self.path(&storage_key, false)?;
+        OpenOptions::new().write(true).create_new(true).open(&part)
+            .map_err(|e| format!("创建媒体文件失败: {e}"))?;
+        let result = self.db.with_mut(|conn| {
+            conn.execute(
+                "INSERT INTO provider_media_resources
+                 (resource_id,task_id,media_kind,mime_type,state,storage_key,max_bytes,created_at,updated_at,expires_at)
+                 VALUES (?1,?2,?3,?4,'writing',?5,?6,?7,?7,?8)",
+                params![resource_id, task_id, kind, mime, storage_key, max as i64, now, expires_at],
+            ).map_err(|e| e.to_string())
+        }).ok_or("媒体资源数据库暂不可用")?;
+        if let Err(error) = result {
+            let _ = fs::remove_file(part);
+            return Err(error);
+        }
+        self.get(provider, account, &resource_id)?.ok_or("媒体资源写入后无法读取")
+    }
+
+    /// Append exactly at the caller's expected offset. A retry with a stale offset
+    /// is rejected; the file is truncated back to the committed offset first.
+    pub fn append(&self, provider: &str, account: &str, resource_id: &str,
+        expected_offset: u64, bytes: &[u8]) -> Result<u64, String> {
+        if bytes.is_empty() || bytes.len() > MAX_APPEND_BYTES {
+            return Err("媒体分片大小无效".into());
+        }
+        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let row = scoped_row(&tx, provider, account, resource_id)?
+                .ok_or("媒体资源不存在或无权访问")?;
+            if row.state != "writing" || row.next_offset != expected_offset {
+                return Err("媒体资源偏移冲突或资源已封存".into());
+            }
+            let next = expected_offset.checked_add(bytes.len() as u64).ok_or("媒体资源长度溢出")?;
+            if next > row.max_bytes { return Err("媒体资源超过大小限制".into()); }
+            let path = self.path(&row.storage_key, false)?;
+            let mut file = OpenOptions::new().read(true).write(true).open(&path)
+                .map_err(|e| format!("打开媒体文件失败: {e}"))?;
+            file.set_len(expected_offset).map_err(|e| format!("恢复媒体分片边界失败: {e}"))?;
+            file.seek(SeekFrom::Start(expected_offset)).map_err(|e| e.to_string())?;
+            file.write_all(bytes).map_err(|e| format!("写入媒体分片失败: {e}"))?;
+            file.sync_data().map_err(|e| format!("同步媒体分片失败: {e}"))?;
+            tx.execute(
+                "UPDATE provider_media_resources SET next_offset=?1,revision=revision+1,updated_at=?2
+                 WHERE resource_id=?3 AND state='writing' AND next_offset=?4",
+                params![next as i64, now_ms(), resource_id, expected_offset as i64],
+            ).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(next)
+        }).ok_or("媒体资源数据库暂不可用")?
+    }
+
+    /// Seal only when file length matches the committed offset; persist SHA-256
+    /// and atomically rename the private staging file to its immutable blob name.
+    pub fn seal(&self, provider: &str, account: &str, resource_id: &str) -> Result<Asset, String> {
+        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let result = self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let row = scoped_row(&tx, provider, account, resource_id)?
+                .ok_or("媒体资源不存在或无权访问")?;
+            if row.state != "writing" || row.next_offset == 0 {
+                return Err("媒体资源为空或已封存".into());
+            }
+            let part = self.path(&row.storage_key, false)?;
+            let blob = self.path(&row.storage_key, true)?;
+            let mut file = File::open(&part).map_err(|e| format!("打开媒体文件失败: {e}"))?;
+            if file.metadata().map_err(|e| e.to_string())?.len() != row.next_offset {
+                return Err("媒体文件长度与已提交偏移不一致".into());
+            }
+            let mut hasher = Sha256::new();
+            let mut buffer = [0u8; 64 * 1024];
+            loop {
+                let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
+                if count == 0 { break; }
+                hasher.update(&buffer[..count]);
+            }
+            let digest = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
+            fs::rename(&part, &blob).map_err(|e| format!("封存媒体文件失败: {e}"))?;
+            let update = tx.execute(
+                "UPDATE provider_media_resources SET state='sealed',byte_length=next_offset,sha256=?1,
+                 revision=revision+1,updated_at=?2 WHERE resource_id=?3 AND state='writing'",
+                params![digest, now_ms(), resource_id],
+            );
+            if let Err(error) = update {
+                let _ = fs::rename(&blob, &part);
+                return Err(error.to_string());
+            }
+            tx.commit().map_err(|e| {
+                let _ = fs::rename(&blob, &part);
+                e.to_string()
+            })?;
+            Ok(())
+        }).ok_or("媒体资源数据库暂不可用")?;
+        result?;
+        self.get(provider, account, resource_id)?.ok_or("封存后媒体资源无法读取")
+    }
+
+    pub fn get(&self, provider: &str, account: &str, resource_id: &str) -> Result<Option<Asset>, String> {
+        self.db.with(|conn| conn.query_row(
+            "SELECT r.resource_id,r.task_id,t.provider_id,t.account_id,r.media_kind,r.mime_type,
+                    r.state,r.byte_length,r.sha256,r.created_at,r.expires_at
+             FROM provider_media_resources r JOIN provider_media_tasks t ON t.task_id=r.task_id
+             WHERE r.resource_id=?1 AND t.provider_id=?2 AND t.account_id=?3",
+            params![resource_id, provider, account], row_to_asset,
+        ).optional().map_err(|e| e.to_string()))
+            .ok_or("媒体资源数据库暂不可用")?
+    }
+
+    /// Read a bounded byte range; no caller-controlled path is accepted.
+    pub fn read_range(&self, provider: &str, account: &str, resource_id: &str,
+        offset: u64, length: usize) -> Result<(Asset, Vec<u8>), String> {
+        if length == 0 || length > MAX_READ_BYTES { return Err("媒体读取范围无效".into()); }
+        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let asset = self.get(provider, account, resource_id)?.ok_or("媒体资源不存在或无权访问")?;
+        if asset.state != "sealed" { return Err("媒体资源尚未封存".into()); }
+        let row = self.db.with(|conn| conn.query_row(
+            "SELECT storage_key,byte_length FROM provider_media_resources r
+             JOIN provider_media_tasks t ON t.task_id=r.task_id
+             WHERE r.resource_id=?1 AND t.provider_id=?2 AND t.account_id=?3 AND r.state='sealed'",
+            params![resource_id, provider, account],
+            |row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?)),
+        ).optional().map_err(|e| e.to_string())).ok_or("媒体资源数据库暂不可用")?
+            .ok_or("媒体资源不存在或无权访问")?;
+        let total = row.1.max(0) as u64;
+        if offset > total { return Err("媒体读取偏移超出文件范围".into()); }
+        let take = (total - offset).min(length as u64) as usize;
+        let path = self.path(&row.0, true)?;
+        let mut file = File::open(path).map_err(|e| format!("读取媒体文件失败: {e}"))?;
+        file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+        let mut data = vec![0; take];
+        file.read_exact(&mut data).map_err(|e| format!("媒体文件读取不完整: {e}"))?;
+        Ok((asset, data))
+    }
+
+    /// Delete only the caller's resource. The completed task record remains as
+    /// an audit entry, but its now-removed output reference is cleared.
+    pub fn delete(&self, provider: &str, account: &str, resource_id: &str) -> Result<bool, String> {
+        let _guard = self.serial.lock().map_err(|_| "媒体存储正忙")?;
+        let key = self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let key: Option<String> = tx.query_row(
+                "SELECT r.storage_key FROM provider_media_resources r JOIN provider_media_tasks t ON t.task_id=r.task_id
+                 WHERE r.resource_id=?1 AND t.provider_id=?2 AND t.account_id=?3",
+                params![resource_id,provider,account], |row| row.get(0),
+            ).optional().map_err(|e| e.to_string())?;
+            let Some(key) = key else { tx.commit().map_err(|e| e.to_string())?; return Ok(None); };
+            tx.execute("UPDATE provider_media_tasks SET resource_id=NULL,revision=revision+1,updated_at=?1 WHERE resource_id=?2",
+                params![now_ms(),resource_id]).map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM provider_media_resources WHERE resource_id=?1",[resource_id])
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(Some(key))
+        }).ok_or("媒体资源数据库暂不可用")??;
+        if let Some(key) = key {
+            let _ = fs::remove_file(self.path(&key, false)?);
+            let _ = fs::remove_file(self.path(&key, true)?);
+            Ok(true)
+        } else { Ok(false) }
+    }
+}
+
+struct ResourceRow { storage_key: String, state: String, next_offset: u64, max_bytes: u64 }
+fn scoped_row(conn: &rusqlite::Connection, provider: &str, account: &str, id: &str)
+    -> Result<Option<ResourceRow>, String> {
+    conn.query_row(
+        "SELECT r.storage_key,r.state,r.next_offset,r.max_bytes FROM provider_media_resources r
+         JOIN provider_media_tasks t ON t.task_id=r.task_id
+         WHERE r.resource_id=?1 AND t.provider_id=?2 AND t.account_id=?3",
+        params![id,provider,account],
+        |row| Ok(ResourceRow { storage_key:row.get(0)?,state:row.get(1)?,
+            next_offset:row.get::<_,i64>(2)?.max(0) as u64,max_bytes:row.get::<_,i64>(3)?.max(0) as u64 }),
+    ).optional().map_err(|e| e.to_string())
+}
+fn row_to_asset(row: &rusqlite::Row<'_>) -> rusqlite::Result<Asset> {
+    Ok(Asset { resource_id:row.get(0)?,task_id:row.get(1)?,provider_id:row.get(2)?,account_id:row.get(3)?,
+        media_kind:row.get(4)?,mime_type:row.get(5)?,state:row.get(6)?,
+        byte_length:row.get::<_,Option<i64>>(7)?.map(|v|v.max(0) as u64),sha256:row.get(8)?,
+        created_at:row.get(9)?,expires_at:row.get(10)? })
+}
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::db::test_temp::TempDb;
+
+    #[test]
+    fn stores_sealed_bytes_and_enforces_account_scope() {
+        let (db, _guard) = TempDb::open("media-assets");
+        let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
+            task_id:"task-media".into(),provider_id:"muse".into(),account_id:"account-a".into(),
+            media_kind:"image".into(),request_json:"{}".into(),request_digest:"d".into(),
+            idempotency_key:None,now:1,expires_at:None,
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        store.begin("muse","account-a",&task.task_id,"image","image/png",2,None).unwrap();
+        let asset = store.db.with(|conn| conn.query_row(
+            "SELECT resource_id FROM provider_media_resources WHERE task_id=?1",[&task.task_id],|r|r.get::<_,String>(0)
+        )).unwrap().unwrap();
+        assert_eq!(store.append("muse","account-a",&asset,0,b"png-bytes").unwrap(),9);
+        let sealed = store.seal("muse","account-a",&asset).unwrap();
+        assert_eq!(sealed.state,"sealed");
+        assert!(store.get("muse","account-b",&asset).unwrap().is_none());
+        let (metadata, bytes) = store.read_range("muse","account-a",&asset,2,4).unwrap();
+        assert_eq!(metadata.sha256.unwrap().len(),64);
+        assert_eq!(bytes,b"g-by");
+        assert!(store.delete("muse","account-b",&asset).is_err() || !store.delete("muse","account-b",&asset).unwrap());
+        assert!(store.delete("muse","account-a",&asset).unwrap());
+        assert!(store.get("muse","account-a",&asset).unwrap().is_none());
+    }
+}
