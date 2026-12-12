@@ -1012,6 +1012,62 @@ mod persistent_media_asset_tests {
     use base64::Engine as _;
 
     #[test]
+    fn host_media_task_bridge_is_idempotent_scoped_and_recoverable() {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("a2a-host-task-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent2api.db");
+        let db = crate::server::db::Db::open(&path).unwrap();
+        let accounts = AccountStore::with_db(Some(db));
+
+        let request = serde_json::json!({"prompt":"short cinematic clip","duration":8,"aspect_ratio":"16:9"});
+        let payload = serde_json::json!({
+            "media_kind":"video",
+            "request":request,
+            "idempotency_key":"client-request-001"
+        });
+        let created = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.create", &payload).unwrap();
+        let task_id = created["task_id"].as_str().unwrap().to_string();
+        assert_eq!(created["status"], "queued");
+        assert!(created.get("request_json").is_none());
+        assert!(created.get("request_digest").is_none());
+        assert!(created.get("idempotency_key").is_none());
+
+        let repeated = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.create", &payload).unwrap();
+        assert_eq!(repeated["task_id"].as_str(), Some(task_id.as_str()));
+
+        let changed = serde_json::json!({
+            "media_kind":"video",
+            "request":{"prompt":"different clip","duration":8,"aspect_ratio":"16:9"},
+            "idempotency_key":"client-request-001"
+        });
+        assert!(persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.create", &changed).is_err());
+
+        assert!(persistent_media_task_call(&accounts, "muse", "account-b",
+            "task.get", &serde_json::json!({"task_id":task_id})).is_err());
+
+        let cancel = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.request_cancel", &serde_json::json!({"task_id":task_id})).unwrap();
+        assert_eq!(cancel["status"], "cancel_pending");
+        assert_eq!(cancel["cancel_requested"], true);
+
+        let recoverable = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.list_recoverable", &serde_json::json!({"limit":10})).unwrap();
+        assert_eq!(recoverable["data"].as_array().map(Vec::len), Some(1));
+        assert_eq!(recoverable["data"][0]["task_id"], task_id);
+        let other = persistent_media_task_call(&accounts, "muse", "account-b",
+            "task.list_recoverable", &serde_json::json!({"limit":10})).unwrap();
+        assert_eq!(other["data"].as_array().map(Vec::len), Some(0));
+
+        drop(accounts);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn host_media_asset_bridge_persists_chunks_and_enforces_account_scope() {
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .unwrap().as_nanos();
