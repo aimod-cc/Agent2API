@@ -20,8 +20,9 @@ const api: ImageToolApi = {
 }
 
 const videoApi: VideoTaskApi = {
-  list: accountId => callJson<VideoTask[]>('GET',
-    `/api/media/tasks?provider=muse&account=${encodeURIComponent(accountId)}&limit=50`),
+  list: async accountId => (await callJson<VideoTask[]>('GET',
+    `/api/media/tasks?provider=muse&account=${encodeURIComponent(accountId)}&limit=50`))
+    .filter(task => task.media_kind === 'video'),
   create: (accountId, request) => callJson<VideoTask>('POST',
     `/api/media/tasks?provider=muse&account=${encodeURIComponent(accountId)}`, request),
   cancel: (accountId, taskId) => callJson<VideoTask>('POST',
