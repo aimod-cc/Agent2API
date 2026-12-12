@@ -783,7 +783,7 @@ pub(super) fn select_detail_by_row_id(
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params![row_id])?;
     let Some(row) = rows.next()? else { return Ok(None); };
-    Ok(Some((row.get(45)?, decode_request(row)?)))
+    Ok(Some((row.get(46)?, decode_request(row)?)))
 }
 
 pub(super) fn select_detail_by_id(
@@ -798,7 +798,7 @@ pub(super) fn select_detail_by_id(
     let mut stmt = conn.prepare(&sql)?;
     let mut rows = stmt.query(params![id, ts])?;
     let Some(row) = rows.next()? else { return Ok(None); };
-    Ok(Some((row.get(45)?, decode_request(row)?)))
+    Ok(Some((row.get(46)?, decode_request(row)?)))
 }
 
 /// 取区间 `[from_ms, to_ms]` 内的**完整明细**，按写入顺序（ts 升序、同 ts 按 row_id）。
