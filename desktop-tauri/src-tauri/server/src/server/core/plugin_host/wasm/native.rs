@@ -223,6 +223,26 @@ fn bind_muse_helper_account(
 
 impl Context {
     pub(super) async fn native(&mut self, params: &Value) -> Result<Value, proto::WireError> {
+        // Persistent media bytes are stored by the host, never by the browser helper.
+        // Ownership is taken exclusively from this invocation's trusted context.
+        if params["helper"] == "agent2api.media-assets.v1" {
+            self.permission("provider.media-assets.v1")?;
+            let operation = params["operation"].as_str().unwrap_or("");
+            if !matches!(operation,
+                "media.asset.begin" | "media.asset.append" | "media.asset.seal" |
+                "media.asset.list" | "media.asset.read" | "media.asset.delete")
+                || params.to_string().len() > 128 * 1024
+            {
+                return Err(proto::WireError::with_code("宿主持久化媒体操作或参数无效", "bad_params"));
+            }
+            let callbacks = self.shared.callbacks.clone();
+            return callbacks.media_asset_call(
+                self.shared.options.provider.clone(),
+                self.account.clone(),
+                operation.to_string(),
+                params.get("payload").cloned().unwrap_or(Value::Null),
+            ).await;
+        }
         self.permission("native.helpers.v1")?;
         if self.shared.options.provider == "raccoon"
             && params["helper"] == super::desktop_credentials::HELPER_RACCOON_REFRESH {
