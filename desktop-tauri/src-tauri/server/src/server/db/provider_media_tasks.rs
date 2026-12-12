@@ -512,6 +512,12 @@ mod tests {
             Status::Processing, Some("upstream-video-1"), None, None, None, 240).unwrap();
         store.create(input("still-queued", None, "queued")).unwrap();
 
+        let mut other_provider = input("other-provider-processing", None, "other-provider");
+        other_provider.provider_id = "other-provider".into();
+        let other = store.create(other_provider).unwrap();
+        store.advance("other-provider", "acct-A", "other-provider-processing", other.revision,
+            Status::Processing, None, None, None, None, 250).unwrap();
+
         assert_eq!(store.recover_interrupted("muse", 500, 1000).unwrap(), (2, 1));
         assert_eq!(store.get("muse", "acct-A", "local-processing").unwrap().unwrap().status, Status::Failed);
         assert_eq!(store.get("muse", "acct-A", "cancel-before-start").unwrap().unwrap().status, Status::Canceled);
@@ -520,6 +526,7 @@ mod tests {
         assert_eq!(upstream_after.status, Status::Processing);
         assert_eq!(upstream_after.upstream_task_id.as_deref(), Some("upstream-video-1"));
         assert_eq!(store.get("muse", "acct-A", "still-queued").unwrap().unwrap().status, Status::Queued);
+        assert_eq!(store.get("other-provider", "acct-A", "other-provider-processing").unwrap().unwrap().status, Status::Processing);
     }
 
     #[test]
