@@ -99,6 +99,14 @@ fn etag_matches(header: Option<&HeaderValue>, digest: Option<&str>) -> bool {
     })
 }
 
+/// If-Range requires a strong validator. Weak tags and dates are not accepted
+/// because this endpoint does not emit Last-Modified.
+fn if_range_matches(header: Option<&HeaderValue>, digest: Option<&str>) -> bool {
+    let Some(digest) = digest else { return false; };
+    let Some(value) = header.and_then(|value| value.to_str().ok()) else { return false; };
+    value.trim() == format!("\"{digest}\"")
+}
+
 async fn serve_asset(state: ServerState, id: String, params: Params, request_headers: HeaderMap, head_only: bool) -> Response {
     let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
     let store = match store(&state) { Ok(store) => store, Err(response) => return response };
@@ -112,7 +120,9 @@ async fn serve_asset(state: ServerState, id: String, params: Params, request_hea
         let headers = media_headers(&asset.mime_type, total, asset.sha256.as_deref());
         return (StatusCode::NOT_MODIFIED, headers).into_response();
     }
-    let range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+        .filter(|_| request_headers.get(header::IF_RANGE).is_none_or(|value|
+            if_range_matches(Some(value), asset.sha256.as_deref())));
     if head_only && range.is_none() {
         let mut headers = media_headers(&asset.mime_type, total, asset.sha256.as_deref());
         if let Ok(value) = HeaderValue::from_str(&total.to_string()) { headers.insert(header::CONTENT_LENGTH, value); }
@@ -214,5 +224,16 @@ mod tests {
         assert!(super::etag_matches(Some(&HeaderValue::from_static("*")), Some(digest)));
         assert!(!super::etag_matches(Some(&HeaderValue::from_static("\"other\"")), Some(digest)));
         assert!(!super::etag_matches(Some(&HeaderValue::from_static("*")), None));
+    }
+
+    #[test]
+    fn if_range_requires_exact_strong_etag() {
+        use axum::http::HeaderValue;
+        let digest = "0123456789abcdef";
+        assert!(super::if_range_matches(Some(&HeaderValue::from_static("\"0123456789abcdef\"")), Some(digest)));
+        assert!(!super::if_range_matches(Some(&HeaderValue::from_static("W/\"0123456789abcdef\"")), Some(digest)));
+        assert!(!super::if_range_matches(Some(&HeaderValue::from_static("\"other\"")), Some(digest)));
+        assert!(!super::if_range_matches(Some(&HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT")), Some(digest)));
+        assert!(!super::if_range_matches(None, Some(digest)));
     }
 }
