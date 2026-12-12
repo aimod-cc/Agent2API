@@ -175,6 +175,9 @@ fn bind_muse_helper_account(
     operation: &str,
     payload: &Value,
     host_account: &str,
+    host_proxy: &Value,
+    proxy_direct_override: bool,
+    system_proxy_when_unset: bool,
 ) -> Result<Value, proto::WireError> {
     let mut bound = payload.clone();
     if helper == "muse.browser.v1"
@@ -191,6 +194,11 @@ fn bind_muse_helper_account(
         })?;
         fields.remove("account_key");
         fields.insert("host_account_id".into(), json!(host_account));
+        if operation == "context.ensure" {
+            fields.insert("host_proxy".into(), host_proxy.clone());
+            fields.insert("host_proxy_direct_override".into(), json!(proxy_direct_override));
+            fields.insert("host_system_proxy_when_unset".into(), json!(system_proxy_when_unset));
+        }
     }
     Ok(bound)
 }
@@ -267,7 +275,10 @@ impl Context {
         let _lease = lease;
         drop(_mutation);
         // Muse 浏览器上下文必须绑定宿主本次调用实际选中的账号；不信任 WASM 自报 account_key。
-        let helper_payload = bind_muse_helper_account(helper, operation, &params["payload"], &self.account)?;
+        let helper_payload = bind_muse_helper_account(
+            helper, operation, &params["payload"], &self.account, &self.proxy,
+            self.proxy_direct_override, self.system_proxy_when_unset,
+        )?;
         let result = host.call_coded("native.call", json!({ "provider": provider, "caller": self.shared.options.provider,
             "helper": helper, "operation": operation, "payload": helper_payload, "flow": self.flow }), Duration::from_secs(60)).await?;
         if result.to_string().len() > 256 * 1024 { return Err(super::error("原生辅助结果过大")); }
@@ -292,6 +303,9 @@ mod muse_account_binding_tests {
             "context.set_cookies",
             &input,
             "host-account-42",
+            &Value::Null,
+            false,
+            false,
         ).expect("host account should be bound");
         assert_eq!(bound["host_account_id"], "host-account-42");
         assert!(bound.get("account_key").is_none());
@@ -301,13 +315,36 @@ mod muse_account_binding_tests {
             "context.ensure",
             &json!({"account_key":"attacker-selected-account"}),
             "",
+            &Value::Null,
+            false,
+            false,
         ).is_err());
+    }
+
+    #[test]
+    fn muse_context_ensure_receives_only_host_selected_proxy_metadata() {
+        let input = json!({"account_key":"caller-account"});
+        let proxy = json!({"protocol":"http","host":"127.0.0.1","port":43210,"username":"ephemeral","password":"secret"});
+        let bound = bind_muse_helper_account(
+            "muse.browser.v1",
+            "context.ensure",
+            &input,
+            "trusted-account",
+            &proxy,
+            false,
+            false,
+        ).expect("host account and proxy should be attached");
+        assert_eq!(bound["host_account_id"], "trusted-account");
+        assert_eq!(bound["host_proxy"], proxy);
+        assert_eq!(bound["host_proxy_direct_override"], false);
+        assert_eq!(bound["host_system_proxy_when_unset"], false);
+        assert!(bound.get("account_key").is_none());
     }
 
     #[test]
     fn unrelated_helpers_keep_their_payload_unchanged() {
         let input = json!({"account_key":"caller-value"});
-        let bound = bind_muse_helper_account("other.helper", "context.ensure", &input, "")
+        let bound = bind_muse_helper_account("other.helper", "context.ensure", &input, "", &Value::Null, false, false)
             .expect("unrelated helpers should remain compatible");
         assert_eq!(bound, input);
     }
