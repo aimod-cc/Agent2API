@@ -151,6 +151,35 @@ impl Store {
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
+    /// Lists account-scoped task history newest-first. The composite cursor avoids
+    /// skipping tasks created in the same millisecond.
+    pub fn list(
+        &self, provider: &str, account: &str, limit: usize,
+        before: Option<i64>, before_id: Option<&str>,
+    ) -> Result<Vec<Task>, String> {
+        if limit == 0 || limit > 201
+            || before_id.is_some_and(|id| id.is_empty() || id.len() > 128)
+            || (before.is_none() && before_id.is_some())
+        {
+            return Err("媒体任务列表分页参数无效".into());
+        }
+        self.db.with(|conn| {
+            let mut statement = conn.prepare(
+                "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                        idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                 FROM provider_media_tasks
+                 WHERE provider_id=?1 AND account_id=?2
+                   AND (?3 IS NULL OR created_at < ?3 OR (created_at = ?3 AND (?4 IS NULL OR task_id < ?4)))
+                 ORDER BY created_at DESC,task_id DESC LIMIT ?5",
+            ).map_err(|e| e.to_string())?;
+            let rows = statement.query_map(
+                params![provider, account, before, before_id, limit as i64], row_to_task,
+            ).map_err(|e| e.to_string())?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
     /// Records a provider poll result with compare-and-swap. Terminal states
     /// cannot regress, and completion requires a sealed resource for this task.
     pub fn advance(
@@ -326,6 +355,25 @@ mod tests {
         let mut valid = input("task-valid", None, "digest");
         valid.expires_at = Some(valid.now + 1);
         assert!(store.create(valid).is_ok());
+    }
+
+    #[test]
+    fn task_history_cursor_keeps_same_millisecond_records_and_scopes_accounts() {
+        let store = store();
+        for id in ["task-a", "task-b", "task-c"] {
+            let mut row = input(id, None, id);
+            row.now = 500;
+            store.create(row).unwrap();
+        }
+        let first = store.list("muse", "acct-A", 2, None, None).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].created_at, first[1].created_at);
+        let last = first.last().unwrap();
+        let second = store.list("muse", "acct-A", 2, Some(last.created_at), Some(&last.task_id)).unwrap();
+        assert_eq!(second.len(), 1);
+        assert_ne!(first[0].task_id, second[0].task_id);
+        assert!(store.list("muse", "acct-B", 10, None, None).unwrap().is_empty());
+        assert!(store.list("muse", "acct-A", 10, None, Some("task-a")).is_err());
     }
 
     #[test]
