@@ -191,6 +191,9 @@ async fn execute(
         proxy_override: None,
     };
     let outcome = state.upstream().create_speech(request).await;
+    // 失败时把**上游的真实错误**带出去：早先这里统一回「语音合成失败」，把
+    // 401/400 的具体文案全吞了，排查时只能看服务端日志。
+    let mut failure: Option<GatewayError> = None;
     let (status, raw_response, error, audio) = match outcome {
         Ok(ForwardOutcome::Completion { body }) => {
             let content_type = body
@@ -199,35 +202,36 @@ async fn execute(
                 .unwrap_or("audio/wav")
                 .to_string();
             let encoded = body.get("audio").and_then(Value::as_str).unwrap_or("");
-            let decoded = base64::engine::general_purpose::STANDARD.decode(encoded.trim());
-            match decoded {
+            match base64::engine::general_purpose::STANDARD.decode(encoded.trim()) {
                 Ok(bytes) if !bytes.is_empty() => (
                     200,
-                    pipeline::capture_raw_json(&serde_json::json!({ "contentType": content_type, "bytes": bytes.len() })),
+                    pipeline::capture_raw_json(&serde_json::json!({
+                        "contentType": content_type,
+                        "bytes": bytes.len(),
+                    })),
                     None,
                     Some((content_type, bytes)),
                 ),
                 _ => {
-                    let error = GatewayError::with_status(502, "上游返回了空音频或无效的 base64");
-                    (
-                        502,
-                        None,
-                        Some(error.message.clone()),
-                        None,
-                    )
+                    let err = GatewayError::with_status(502, "上游返回了空音频或无效的 base64");
+                    let message = err.message.clone();
+                    failure = Some(err);
+                    (502, None, Some(message), None)
                 }
             }
         }
         Ok(ForwardOutcome::Stream { .. } | ForwardOutcome::Native(_)) => {
-            let error = GatewayError::with_status(502, "上游错误地将语音合成当作文本响应返回");
-            (502, None, Some(error.message.clone()), None)
+            let err = GatewayError::with_status(502, "上游错误地将语音合成当作文本响应返回");
+            let message = err.message.clone();
+            failure = Some(err);
+            (502, None, Some(message), None)
         }
-        Err(error) => (
-            i64::from(error.http_status().as_u16()),
-            None,
-            Some(error.message.clone()),
-            None,
-        ),
+        Err(err) => {
+            let status = i64::from(err.http_status().as_u16());
+            let message = err.message.clone();
+            failure = Some(err);
+            (status, None, Some(message), None)
+        }
     };
     pipeline::record_entry(
         &RecordContext {
@@ -250,7 +254,7 @@ async fn execute(
     guard.complete();
     match audio {
         Some((content_type, bytes)) => Ok((content_type, bytes)),
-        None => Err(GatewayError::with_status(502, "语音合成失败")),
+        None => Err(failure.unwrap_or_else(|| GatewayError::with_status(502, "语音合成失败"))),
     }
 }
 
