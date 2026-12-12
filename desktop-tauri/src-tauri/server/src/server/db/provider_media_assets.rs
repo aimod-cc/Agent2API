@@ -298,7 +298,13 @@ impl Store {
             let rows = {
                 let mut statement = tx.prepare(
                     "SELECT resource_id,task_id,storage_key FROM provider_media_resources
-                     WHERE state='writing' AND updated_at <= ?1
+                     WHERE state='writing' AND (
+                       updated_at <= ?1 OR EXISTS (
+                         SELECT 1 FROM provider_media_tasks t
+                         WHERE t.task_id=provider_media_resources.task_id
+                           AND t.status IN ('completed','failed','canceled')
+                       )
+                     )
                      ORDER BY updated_at ASC,resource_id ASC LIMIT ?2"
                 ).map_err(|e| e.to_string())?;
                 let rows = statement.query_map(params![stale_before, limit as i64], |row| {
