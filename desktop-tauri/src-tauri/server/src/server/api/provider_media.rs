@@ -53,10 +53,14 @@ pub async fn list(State(state): State<ServerState>, Query(params): Query<Params>
         None => None,
     };
     let before_id = params.get("before_id").map(String::as_str);
-    match store(&state).and_then(|store| store.list(provider, account, limit, before, before_id)
+    if before.is_none() && before_id.is_some() {
+        return management_error(StatusCode::BAD_REQUEST, "媒体列表游标缺少时间戳");
+    }
+    match store(&state).and_then(|store| store.list(provider, account, limit + 1, before, before_id)
         .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
-        Ok(assets) => {
-            let has_more = assets.len() == limit;
+        Ok(mut assets) => {
+            let has_more = assets.len() > limit;
+            if has_more { assets.truncate(limit); }
             let cursor = if has_more {
                 assets.last().map(|last| json!({"before":last.created_at,"before_id":last.resource_id}))
             } else { None };
