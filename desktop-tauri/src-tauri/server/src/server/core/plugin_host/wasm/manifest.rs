@@ -15,6 +15,7 @@ pub const CAPABILITIES: &[&str] = &[
     "login.interaction.v1", "login.callback.v1", "login.captcha.geetest.v1", "login.captcha.alicom4.v1", "native.helpers.v1",
     "settings.schema.v1", "login.sms.v1", "login.sms.alicom4.v1", "login.device.v1", "resources.fetch-public.v1", "protocol.convert.v1",
     "http.account-origin.v1", "runtime.platform.v1", "verification.account.v1", "verification.claim.v1",
+    "provider.media-assets.v1",
     "runtime.architecture.v1", "runtime.client-fingerprint.v1", "request.context.v1",
     "login.managed.v1", "login.loopback.v1", "login.captcha.aliyun.v1",
     "resources.inbound-images.v1", "login.desktop.chatglm.v1", "http.catpaw-turn.v1",
