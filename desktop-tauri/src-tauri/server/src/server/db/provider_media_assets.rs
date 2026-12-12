@@ -540,6 +540,29 @@ mod tests {
     }
 
     #[test]
+    fn terminal_task_partial_asset_is_pruned_without_waiting_24_hours() {
+        let (db, _guard) = TempDb::open("media-assets-terminal-writing");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let task = tasks.create(super::super::provider_media_tasks::Create {
+            task_id:"task-terminal-writing".into(),provider_id:"muse".into(),account_id:"account-a".into(),
+            media_kind:"video".into(),request_json:"{}".into(),request_digest:"terminal-writing".into(),
+            idempotency_key:None,now,expires_at:None,
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        let asset = store.begin("muse","account-a",&task.task_id,"video","video/mp4",now,None).unwrap();
+        tasks.advance("muse","account-a",&task.task_id,task.revision,
+            super::super::provider_media_tasks::Status::Failed,None,None,
+            Some("worker_interrupted"),Some("worker stopped"),now+1).unwrap();
+
+        assert_eq!(store.prune_stale_writing(now+2, now.saturating_sub(24*60*60*1000), 1000).unwrap(),1);
+        assert!(store.get("muse","account-a",&asset.resource_id).unwrap().is_none());
+        let terminal = tasks.get("muse","account-a",&task.task_id).unwrap().unwrap();
+        assert_eq!(terminal.status, super::super::provider_media_tasks::Status::Failed);
+        assert_eq!(terminal.error_code.as_deref(), Some("worker_interrupted"));
+    }
+
+    #[test]
     fn deleting_unsealed_asset_marks_its_task_failed() {
         let (db, _guard) = TempDb::open("media-assets-delete-writing");
         let tasks = TaskStore::new(db.clone());
