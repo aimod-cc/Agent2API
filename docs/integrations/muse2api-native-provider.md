@@ -51,6 +51,7 @@ Muse2API 的 `app.py` 提供 Chat / Responses / Anthropic、Images、Videos、�
 - `/api/plugin-tasks` + `tasks.v1`：WASM 插件周期后台任务声明（签到、维护等），不是用户生成任务 API。
 - `/api/task-jobs`：定时任务实例与运行记录，也不是视频生成任务 API。
 - `core/upstream/image_tasks.rs`：图片上游异步轮询，不是通用视频任务接口。
+- `http.managed-task.v1` / `managed_task.rs`：固定约束的 MonkeyCode 对话任务生命周期，不是通用 Provider 视频任务接口。
 - WASM SDK 当前没有与 Muse `POST /v1/videos`、`GET /v1/videos/{id}`、`GET /content` 对等的 Provider 级异步视频契约。
 
 结论：当前不能直接复用一个通用 Provider 视频任务 API。需要新增宿主契约（暂定 `provider.media-tasks.v1`），覆盖：
