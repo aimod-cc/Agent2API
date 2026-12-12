@@ -112,14 +112,14 @@ fn view(state: &ServerState, snapshot: &ParallelPolicySnapshot) -> Value {
         }));
     }
 
-    // 2. 对话模型（排除图片模型与路由组别名）
+    // 2. 对话模型（命中路由组的对话请求使用组级并发配置）。
     let mut models = providers::catalog::advertised_model_ids(&state.store());
-    models.retain(|model| profiles.group_for_model(model).is_none());
     for model in profiles.models.keys() {
         if !models.iter().any(|known| known.eq_ignore_ascii_case(model)) {
             models.push(model.clone());
         }
     }
+    models.retain(|model| profiles.group_for_model(model).is_none());
     models.sort_by_key(|model| model.to_ascii_lowercase());
     models.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
 

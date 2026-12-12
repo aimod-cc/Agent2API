@@ -44,7 +44,7 @@ impl RequestRouting {
                 .filter_map(|(index, account)| routing::account_id(account).map(|id| (id.to_string(), index)))
                 .collect()
         };
-        Self { settings: profiles.settings_for(model, base), profile: profiles.effective(model).cloned(),
+        Self { settings: profiles.settings_without_group(model, base), profile: profiles.effective(model).cloned(),
             scope: profiles.scope(model).to_string(), captured_at: now, group: None,
             account_id: None, allowed_accounts: None, require_account: false, strict_vision: false, vision_model: None,
             group_projection: Default::default(), positions }

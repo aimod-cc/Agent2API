@@ -33,7 +33,7 @@ pub fn save_workspace(
         .map(|record| store.public_account(record)).collect();
     let available = available.unwrap_or_else(|| routing_scope::available_providers(&visible));
     let mut next = super::current();
-    if next.routing_profiles.group_for_model(model).is_some() { return Err("此模型 ID 已被自定义路由组占用".into()); }
+    if next.routing_profiles.group_for_id(model).is_some() { return Err("此模型 ID 已被自定义路由组占用".into()); }
     let current_settings = next.routing_profiles.settings_for(model, next.routing);
     if revision(
         next.routing_profiles.effective(model),

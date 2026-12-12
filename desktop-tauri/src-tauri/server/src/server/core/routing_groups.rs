@@ -317,9 +317,11 @@ pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accoun
 
 pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut Vec<Value>) {
     let accounts = store.routing_snapshot();
+    let profiles = config::routing_profiles();
     let rules = model_rules::shared();
-    for group in config::routing_profiles().groups.values() {
-        if !key_scope::allows_routing_group(scope, &group.id, &group.model) || data.iter().any(|item| model_id(item).eq_ignore_ascii_case(&group.model)) { continue; }
+    let mut entries = HashMap::new();
+    for group in profiles.groups.values() {
+        if !key_scope::allows_routing_group(scope, &group.id, &group.model) { continue; }
         let members: Vec<_> = group.members.iter().filter(|member| member.included && key_scope::allows_provider(scope, &member.provider)
             && provider_active(&member.provider)
             && model_enabled_with(&rules, custom_providers::get(&member.provider).as_ref(), &member.provider, &member.model)
@@ -327,12 +329,7 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
                 key_scope::allows_account(scope, id)
                     && accounts.accounts.iter().any(|account| routing::account_id(account) == Some(id) && routing::provider_of(account) == member.provider && account.get("enabled") != Some(&Value::Bool(false)))))
             .filter_map(|member| catalog_model(&member.provider, &member.model))
-            .filter(|item| {
-                !providers::images::model_is_image(item)
-                    && !providers::embeddings::model_is_embedding(item)
-                    && !providers::rerank::model_is_rerank(item)
-                    && !providers::decisions::model_is_decision(item)
-            })
+            .filter(is_chat_model)
             .collect();
         if members.is_empty() { continue; }
         let owned_by = crate::server::core::models::resolve_owned_by(
@@ -364,8 +361,42 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
         item["input_modalities"] = json!(modalities);
         item["created"] = 0.into();
         item["is_default"] = false.into();
-        data.push(item);
+        entries.insert(group.id.clone(), item);
     }
+    // 已有目录名称被重定向后，能力声明也必须来自实际路由组。
+    data.retain_mut(|item| {
+        let model = model_id(item);
+        let group = if is_chat_model(item) {
+            profiles.group_for_model(&model)
+        } else {
+            profiles.group_for_exact_model(&model)
+        };
+        let Some(group) = group else { return true; };
+        let Some(entry) = entries.get(&group.id) else { return false; };
+        if !key_scope::allows_routing_group(scope, &group.id, &model) { return false; }
+        *item = entry.clone();
+        item["id"] = model.into();
+        true
+    });
+    for group in profiles.groups.values() {
+        let Some(entry) = entries.get(&group.id) else { continue; };
+        let names = std::iter::once(group.model.as_str()).chain(group.exact_aliases());
+        for name in names {
+            if !key_scope::allows_routing_group(scope, &group.id, name)
+                || profiles.group_for_exact_model(name).is_none_or(|selected| selected.id != group.id)
+                || data.iter().any(|item| model_id(item).eq_ignore_ascii_case(name)) { continue; }
+            let mut item = entry.clone();
+            item["id"] = name.into();
+            data.push(item);
+        }
+    }
+}
+
+fn is_chat_model(item: &Value) -> bool {
+    !providers::images::model_is_image(item)
+        && !providers::embeddings::model_is_embedding(item)
+        && !providers::rerank::model_is_rerank(item)
+        && !providers::decisions::model_is_decision(item)
 }
 
 #[cfg(test)]

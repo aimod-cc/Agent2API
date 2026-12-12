@@ -1282,7 +1282,7 @@ pub fn set_models(id: &str, models: Value, mappings: Value) -> Result<Value, Gat
         let groups = config::routing_profiles();
         if models.iter().filter_map(|item| item.get("id").and_then(Value::as_str))
             .chain(mappings.iter().filter_map(|item| item.get("alias").and_then(Value::as_str)))
-            .any(|model| groups.group_for_model(model).is_some()) {
+            .any(|model| groups.group_for_id(model).is_some()) {
             return Err(GatewayError::with_status(409, "模型或映射的对外 ID 已被自定义路由组占用"));
         }
         bindings::validate_change(&previous, &models, &mappings)?;
