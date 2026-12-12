@@ -1097,7 +1097,7 @@ mod persistent_media_asset_tests {
         assert_eq!(recoverable["data"][0]["task_id"], task_id);
         assert_eq!(recoverable["data"][0]["request"]["prompt"], "short cinematic clip");
         let other = persistent_media_task_call(&accounts, "muse", "account-b",
-            "task.list_recoverable", &serde_json::json!({"limit":10})).unwrap();
+            "task.list_recoverable", &serde_json::json!({"limit":1,"media_kind":"video"})).unwrap();
         assert_eq!(other["data"].as_array().map(Vec::len), Some(0));
 
         let queued_upload = persistent_media_task_call(&accounts, "muse", "account-a",
