@@ -2130,7 +2130,7 @@ mod body_limit_tests {
                     let (router, _directory) = gateway();
                     let boundary = "video-gate";
                     let body = format!(
-                        "--{boundary}\\r\\nContent-Disposition: form-data; name=\\"model\\"\\r\\n\\r\\nmuse-video\\r\\n--{boundary}\\r\\nContent-Disposition: form-data; name=\\"prompt\\"\\r\\n\\r\\nacceptance\\r\\n--{boundary}--\\r\\n"
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmuse-video\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nacceptance\r\n--{boundary}--\r\n"
                     );
                     let create = router.clone().oneshot(
                         Request::builder()
