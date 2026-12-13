@@ -686,7 +686,7 @@ mod tests {
             let processing = tasks.advance("muse","account-a",task_id,created.revision,
                 Status::Processing,None,None,None,None,now+1).unwrap();
             let asset = store.begin("muse","account-a",task_id,"video","video/mp4",now+2,None).unwrap();
-            store.append("muse","account-a",&asset.resource_id,0,b"\\0\\0\\0\\x18ftypisom").unwrap();
+            store.append("muse","account-a",&asset.resource_id,0,b"\0\0\0\x18ftypisom").unwrap();
             let sealed = store.seal("muse","account-a",&asset.resource_id).unwrap();
             (processing,sealed)
         };
