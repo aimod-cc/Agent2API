@@ -79,6 +79,7 @@ pub struct Task {
     pub updated_at: i64,
     pub expires_at: Option<i64>,
     /// Stable gateway API Key identity; NULL is reserved for host management tasks.
+    #[serde(default)]
     pub api_key_id: Option<String>,
 }
 
@@ -103,7 +104,7 @@ pub struct Store {
 impl Store {
     pub fn new(db: Db) -> Self { Self { db } }
 
-    /// Creates once per provider/account/idempotency key. A reused key with a
+    /// Creates once per provider/account/API-key/idempotency key. A reused key with a
     /// different normalized request digest is a conflict, never a resubmission.
     pub fn create(&self, input: Create) -> Result<Task, String> {
         if input.task_id.is_empty() || input.task_id.len() > 128
