@@ -2428,6 +2428,66 @@ mod body_limit_tests {
         );
     }
 
+    /// Public video lifecycle routes are mounted behind gateway API-key auth.
+    /// Until the Fake Provider lifecycle is accepted, every lifecycle operation
+    /// must fail closed with the same stable 503 envelope (including HEAD).
+    #[test]
+    fn public_video_routes_are_registered_authenticated_and_fail_closed() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::public_video_routes_are_registered_authenticated_and_fail_closed"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+
+                    let unauthorized = router.clone().oneshot(
+                        Request::builder()
+                            .method(Method::GET)
+                            .uri("/v1/videos/video_test")
+                            .body(Body::empty())
+                            .unwrap(),
+                    ).await.unwrap();
+                    assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+                    let boundary = "video-test-boundary";
+                    let multipart = format!(
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmuse-video\r\n\
+                         --{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nA test video\r\n\
+                         --{boundary}--\r\n"
+                    );
+                    let requests = [
+                        (Method::POST, "/v1/videos", Some(format!("multipart/form-data; boundary={boundary}")), multipart),
+                        (Method::GET, "/v1/videos/video_test", None, String::new()),
+                        (Method::POST, "/v1/videos/video_test/cancel", None, String::new()),
+                        (Method::GET, "/v1/videos/video_test/content", None, String::new()),
+                        (Method::HEAD, "/v1/videos/video_test/content", None, String::new()),
+                    ];
+
+                    for (method, uri, content_type, body) in requests {
+                        let mut builder = Request::builder()
+                            .method(method.clone())
+                            .uri(uri)
+                            .header("x-api-key", KEY);
+                        if let Some(value) = content_type {
+                            builder = builder.header("content-type", value);
+                        }
+                        let response = router.clone().oneshot(
+                            builder.body(Body::from(body)).unwrap()
+                        ).await.unwrap();
+                        assert_eq!(
+                            response.status(),
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "{method} {uri} must remain fail-closed"
+                        );
+                        if method != Method::HEAD {
+                            let payload = json_body(response).await;
+                            assert_eq!(payload["error"]["code"], "video_api_not_enabled");
+                        }
+                    }
+                });
+            },
+        );
+    }
+
     #[test]
     fn gemini_v1beta_routes_auth_count_tokens_and_error_envelope() {
         crate::test_support::isolated(
