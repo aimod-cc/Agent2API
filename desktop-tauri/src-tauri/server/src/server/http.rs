@@ -1251,6 +1251,17 @@ pub fn gateway_router(state: ServerState) -> Router {
         )
         .route("/v1/images/generations", post(api::images::generations))
         .route("/v1/images/edits", post(api::images::edits))
+        // OpenAI-compatible asynchronous video lifecycle. The create route has
+        // its own multipart cap; status, cancel and content all reuse the same
+        // authenticated API Key identity injected by require_api_key.
+        .route(
+            "/v1/videos",
+            post(api::video_api::create)
+                .route_layer(axum::extract::DefaultBodyLimit::max(api::video_api::MAX_MULTIPART_BYTES)),
+        )
+        .route("/v1/videos/{id}", get(api::video_api::get))
+        .route("/v1/videos/{id}/cancel", post(api::video_api::cancel))
+        .route("/v1/videos/{id}/content", get(api::video_api::content).head(api::video_api::content_head))
         .route("/v1/embeddings", post(api::embeddings::create))
         .route("/v1/rerank", post(api::rerank::create))
         .route("/v1/decisions", post(api::decisions::create_decisions))
