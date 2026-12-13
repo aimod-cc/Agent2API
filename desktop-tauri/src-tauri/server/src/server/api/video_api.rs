@@ -29,7 +29,7 @@ use crate::server::{
 const VIDEO_MODEL: &str = "muse-video";
 const VIDEO_PROVIDER: &str = "muse";
 const MAX_PROMPT_BYTES: usize = 32 * 1024 - 256;
-const MAX_MULTIPART_BYTES: usize = 40 * 1024;
+pub const MAX_MULTIPART_BYTES: usize = 40 * 1024;
 
 fn public_error(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
     (status, Json(json!({
@@ -68,7 +68,7 @@ fn size_to_aspect(size: &str) -> Option<&'static str> {
     }
 }
 
-async fn parse_multipart(mut multipart: Multipart, headers: &HeaderMap) -> Result<(String, String, u64, String, Option<String>), Response> {
+async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u64, String, Option<String>), Response> {
     let mut model = None;
     let mut prompt = None;
     let mut seconds = None;
@@ -121,7 +121,6 @@ async fn parse_multipart(mut multipart: Multipart, headers: &HeaderMap) -> Resul
     let size = size_to_aspect(size.as_deref().unwrap_or("1280x720")).ok_or_else(|| public_error(
         StatusCode::BAD_REQUEST, "invalid_size", "size 仅支持 1280x720、720x1280、1024x1024、1440x1080、1080x1440",
     ))?;
-    let _ = headers;
     Ok((model, prompt, seconds, size.to_string(), input_reference))
 }
 
@@ -134,7 +133,7 @@ pub async fn create(
     multipart: Multipart,
 ) -> Response {
     let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
-    let (model, prompt, seconds, aspect, input_reference) = match parse_multipart(multipart, &headers).await {
+    let (model, prompt, seconds, aspect, input_reference) = match parse_multipart(multipart).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -328,7 +327,16 @@ async fn serve_content(
             return (StatusCode::NOT_MODIFIED, content_headers(&asset.mime_type, total, Some(tag))).into_response();
         }
     }
-    let range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let requested_range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let range = requested_range.filter(|_| {
+        let Some(if_range) = request_headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) else { return true; };
+        asset.sha256.as_deref().is_some_and(|digest| if_range.trim() == format!("\"{digest}\""))
+    });
+    if head_only && range.is_none() {
+        let mut headers = content_headers(&asset.mime_type, total, asset.sha256.as_deref());
+        if let Ok(value) = HeaderValue::from_str(&total.to_string()) { headers.insert(header::CONTENT_LENGTH, value); }
+        return (StatusCode::OK, headers).into_response();
+    }
     let (start, end, partial) = match range {
         Some(value) => match parse_byte_range(value, total) {
             Ok((start, end)) => (start, end, true),
