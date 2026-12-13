@@ -669,6 +669,7 @@ mod muse_account_binding_tests {
         let task = runtime.invoke(
             "native.call",
             json!({
+                "provider":"muse",
                 "account":account,
                 "helper":"agent2api.media-tasks.v1",
                 "operation":"task.create",
@@ -686,6 +687,7 @@ mod muse_account_binding_tests {
         let processing = runtime.invoke(
             "native.call",
             json!({
+                "provider":"muse",
                 "account":account,
                 "helper":"agent2api.media-tasks.v1",
                 "operation":"task.advance",
@@ -703,6 +705,7 @@ mod muse_account_binding_tests {
         let asset = runtime.invoke(
             "native.call",
             json!({
+                "provider":"muse",
                 "account":account,
                 "helper":"agent2api.media-assets.v1",
                 "operation":"media.asset.begin",
@@ -718,6 +721,7 @@ mod muse_account_binding_tests {
         let appended = runtime.invoke(
             "native.call",
             json!({
+                "provider":"muse",
                 "account":account,
                 "helper":"agent2api.media-assets.v1",
                 "operation":"media.asset.append",
@@ -731,6 +735,7 @@ mod muse_account_binding_tests {
         let sealed = runtime.invoke(
             "native.call",
             json!({
+                "provider":"muse",
                 "account":account,
                 "helper":"agent2api.media-assets.v1",
                 "operation":"media.asset.seal",
@@ -744,6 +749,7 @@ mod muse_account_binding_tests {
         let completed = runtime.invoke(
             "native.call",
             json!({
+                "provider":"muse",
                 "account":account,
                 "helper":"agent2api.media-tasks.v1",
                 "operation":"task.get",
@@ -758,6 +764,7 @@ mod muse_account_binding_tests {
         let downloaded = runtime.invoke(
             "native.call",
             json!({
+                "provider":"muse",
                 "account":account,
                 "helper":"agent2api.media-assets.v1",
                 "operation":"media.asset.read",
@@ -774,6 +781,7 @@ mod muse_account_binding_tests {
         let unscoped = runtime.invoke(
             "native.call",
             json!({
+                "provider":"muse",
                 "account":"",
                 "helper":"agent2api.media-tasks.v1",
                 "operation":"task.create",
