@@ -2119,6 +2119,51 @@ mod body_limit_tests {
         );
     }
 
+    /// Public video lifecycle remains unavailable until the Fake Provider acceptance
+    /// suite exercises the complete plugin-RPC-to-HTTP path. Keep every method gated.
+    #[test]
+    fn public_video_lifecycle_is_fail_closed_for_all_http_methods() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::public_video_lifecycle_is_fail_closed_for_all_http_methods"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    let boundary = "video-gate";
+                    let body = format!(
+                        "--{boundary}\\r\\nContent-Disposition: form-data; name=\\"model\\"\\r\\n\\r\\nmuse-video\\r\\n--{boundary}\\r\\nContent-Disposition: form-data; name=\\"prompt\\"\\r\\n\\r\\nacceptance\\r\\n--{boundary}--\\r\\n"
+                    );
+                    let create = router.clone().oneshot(
+                        Request::builder()
+                            .method(Method::POST)
+                            .uri("/v1/videos")
+                            .header("x-api-key", KEY)
+                            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                            .body(Body::from(body))
+                            .expect("视频创建请求构造不应失败"),
+                    ).await.expect("Router 的错误类型是 Infallible");
+                    assert_eq!(create.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+                    for (method, path) in [
+                        (Method::GET, "/v1/videos/fake-task"),
+                        (Method::POST, "/v1/videos/fake-task/cancel"),
+                        (Method::GET, "/v1/videos/fake-task/content"),
+                        (Method::HEAD, "/v1/videos/fake-task/content"),
+                    ] {
+                        let response = router.clone().oneshot(
+                            Request::builder()
+                                .method(method)
+                                .uri(path)
+                                .header("x-api-key", KEY)
+                                .body(Body::empty())
+                                .expect("视频生命周期请求构造不应失败"),
+                        ).await.expect("Router 的错误类型是 Infallible");
+                        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+                    }
+                });
+            },
+        );
+    }
+
     /// count_tokens 的请求体比上限多 1 字节：413，不再解析
     #[test]
     fn body_limits_count_tokens_rejects_oversized_request() {
