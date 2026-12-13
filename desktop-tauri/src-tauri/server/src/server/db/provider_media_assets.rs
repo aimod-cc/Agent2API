@@ -735,6 +735,85 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_cancel_and_asset_seal_publish_exactly_one_terminal_outcome() {
+        use super::super::provider_media_tasks::Status;
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let (db, _guard) = TempDb::open("media-assets-cancel-seal-race");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let queued = tasks.create(super::super::provider_media_tasks::Create {
+            task_id: "task-cancel-seal-race".into(),
+            provider_id: "muse".into(),
+            account_id: "account-a".into(),
+            media_kind: "video".into(),
+            request_json: "{}".into(),
+            request_digest: "cancel-seal-race".into(),
+            idempotency_key: None,
+            api_key_id: None,
+            now,
+            expires_at: None,
+        }).unwrap();
+        tasks.advance("muse", "account-a", &queued.task_id, queued.revision,
+            Status::Processing, Some("fake-upstream-race".into()), None, None, None, now + 1).unwrap();
+
+        let store = Store::new(db).unwrap();
+        let asset = store.begin("muse", "account-a", &queued.task_id,
+            "video", "video/mp4", now + 2, None).unwrap();
+        let bytes = b"\\0\\0\\0\\x18ftypisom-cancel-seal-race";
+        store.append("muse", "account-a", &asset.resource_id, 0, bytes).unwrap();
+
+        let barrier = Arc::new(Barrier::new(3));
+        let seal_store = store.clone();
+        let seal_barrier = barrier.clone();
+        let resource_id = asset.resource_id.clone();
+        let seal = thread::spawn(move || {
+            seal_barrier.wait();
+            seal_store.seal_and_complete("muse", "account-a", &resource_id)
+        });
+
+        let cancel_tasks = tasks.clone();
+        let cancel_barrier = barrier.clone();
+        let task_id = queued.task_id.clone();
+        let cancel = thread::spawn(move || {
+            cancel_barrier.wait();
+            cancel_tasks.request_cancel("muse", "account-a", &task_id, now + 3)
+        });
+
+        barrier.wait();
+        let seal_result = seal.join().expect("seal thread must not panic");
+        let cancel_result = cancel.join().expect("cancel thread must not panic");
+        let final_task = tasks.get("muse", "account-a", &queued.task_id).unwrap().unwrap();
+        let final_asset = store.get("muse", "account-a", &asset.resource_id).unwrap().unwrap();
+
+        match final_task.status {
+            Status::Completed => {
+                assert!(seal_result.is_ok(), "successful publication must return the sealed asset");
+                assert_eq!(cancel_result.unwrap().status, Status::Completed);
+                assert!(!final_task.cancel_requested);
+                assert_eq!(final_task.resource_id.as_deref(), Some(asset.resource_id.as_str()));
+                assert_eq!(final_asset.state, "sealed");
+                let (_, downloaded) = store.read_range(
+                    "muse", "account-a", &asset.resource_id, 0, 1024,
+                ).unwrap();
+                assert_eq!(downloaded, bytes);
+            }
+            Status::CancelPending => {
+                assert!(seal_result.is_err(), "a winning cancellation must block publication");
+                assert_eq!(cancel_result.unwrap().status, Status::CancelPending);
+                assert!(final_task.cancel_requested);
+                assert!(final_task.resource_id.is_none());
+                assert_eq!(final_asset.state, "writing");
+                assert!(store.read_range(
+                    "muse", "account-a", &asset.resource_id, 0, 1024,
+                ).is_err(), "unsealed canceled output must never be downloadable");
+            }
+            status => panic!("unexpected terminal outcome for cancel/seal race: {status:?}"),
+        }
+    }
+
+    #[test]
     fn lists_prunes_expired_and_preserves_fresh_orphans() {
         let (db, _guard) = TempDb::open("media-assets-cleanup");
         let now = now_ms();
