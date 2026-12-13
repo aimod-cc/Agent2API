@@ -656,7 +656,7 @@ mod muse_account_binding_tests {
         let shared = Shared::new(
             manifest::test_options(
                 "muse",
-                &["provider.media-tasks.v1", "provider.media-assets.v1"],
+                &["accounts.cas.v1", "native.helpers.v1", "provider.media-tasks.v1", "provider.media-assets.v1"],
             ),
             callbacks,
         );
