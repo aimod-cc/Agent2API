@@ -508,6 +508,69 @@ mod tests {
     }
 
     #[test]
+    fn fake_provider_lifecycle_survives_restart_without_resubmission_and_serves_ranges() {
+        use crate::server::db::{
+            Db,
+            provider_media_assets::Store as AssetStore,
+            provider_media_tasks::{Create, Store as TaskStore},
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("a2a-fake-provider-{nonce}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Db::open(&root.join("gateway.db")).unwrap();
+        let tasks = TaskStore::new(db.clone());
+        let assets = AssetStore::new(db.clone()).unwrap();
+        let submissions = AtomicUsize::new(0);
+
+        let create = |task_id: &str| Create {
+            task_id: task_id.into(), provider_id: "fake-video".into(), account_id: "acct-A".into(),
+            media_kind: "video".into(), request_json: r#"{"model":"fake-video","prompt":"acceptance"}"#.into(),
+            request_digest: "fake-request-digest".into(), idempotency_key: Some("fake-idempotency".into()),
+            api_key_id: Some("key:acceptance".into()), now: 100, expires_at: None,
+        };
+        let first = tasks.create(create("fake-task-1")).unwrap();
+        if first.task_id == "fake-task-1" {
+            submissions.fetch_add(1, Ordering::SeqCst);
+            let processing = tasks.advance("fake-video", "acct-A", &first.task_id, first.revision,
+                Status::Processing, Some("fake-upstream-1"), None, None, None, 110).unwrap();
+            assert_eq!(processing.status, Status::Processing);
+        }
+        let retry = tasks.create(create("fake-task-retry")).unwrap();
+        if retry.task_id == "fake-task-retry" { submissions.fetch_add(1, Ordering::SeqCst); }
+        assert_eq!(retry.task_id, first.task_id);
+        assert_eq!(submissions.load(Ordering::SeqCst), 1);
+
+        // Simulate host restart: upstream-backed work remains recoverable and is never resubmitted.
+        assert_eq!(tasks.recover_interrupted("fake-video", 200, 100).unwrap(), (0, 0));
+        let recovered = tasks.list_recoverable_for_account_kind("fake-video", "acct-A", "video", 10).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].upstream_task_id.as_deref(), Some("fake-upstream-1"));
+        assert_eq!(submissions.load(Ordering::SeqCst), 1);
+
+        let asset = assets.begin("fake-video", "acct-A", &first.task_id, "video", "video/mp4", 210, None).unwrap();
+        let bytes = b"\\x00\\x00\\x00\\x18ftypisomFAKE-MP4-DATA";
+        assets.append("fake-video", "acct-A", &asset.resource_id, 0, bytes).unwrap();
+        let sealed = assets.seal("fake-video", "acct-A", &asset.resource_id).unwrap();
+        assert_eq!(sealed.state, "sealed");
+        let completed = tasks.advance("fake-video", "acct-A", &first.task_id, recovered[0].revision,
+            Status::Completed, None, Some(&asset.resource_id), None, None, 220).unwrap();
+        assert_eq!(completed.status, Status::Completed);
+        let (download, range) = assets.read_range("fake-video", "acct-A", &asset.resource_id, 4, 8).unwrap();
+        assert_eq!(download.byte_length, Some(bytes.len() as u64));
+        assert_eq!(range, b"ftypisom");
+        assert!(tasks.get_by_api_key("key:other", &first.task_id).unwrap().is_none());
+        assert_eq!(tasks.get_by_api_key("key:acceptance", &first.task_id).unwrap().unwrap().status, Status::Completed);
+
+        drop(assets);
+        drop(tasks);
+        drop(db);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn size_aliases_map_to_supported_muse_aspect_hints() {
         assert_eq!(size_to_aspect("1280x720"), Some("16:9"));
         assert_eq!(size_to_aspect("720x1280"), Some("9:16"));
