@@ -272,7 +272,16 @@ impl Store {
                 }
                 let part = self.path(&row.storage_key, false)?;
                 let blob = self.path(&row.storage_key, true)?;
-                let mut file = File::open(&part).map_err(|e| format!("打开媒体文件失败: {e}"))?;
+                // A process may stop after the filesystem rename but before SQLite
+                // commits. In that case the row is still "writing" while the blob
+                // already exists; validate and finish that interrupted seal.
+                let source = match (part.exists(), blob.exists()) {
+                    (true, false) => part.clone(),
+                    (false, true) => blob.clone(),
+                    (true, true) => return Err("媒体资源同时存在临时文件和封存文件".into()),
+                    (false, false) => return Err("媒体资源文件丢失，无法封存".into()),
+                };
+                let mut file = File::open(&source).map_err(|e| format!("打开媒体文件失败: {e}"))?;
                 if file.metadata().map_err(|e| e.to_string())?.len() != row.next_offset {
                     return Err("媒体文件长度与已提交偏移不一致".into());
                 }
@@ -284,8 +293,10 @@ impl Store {
                     hasher.update(&buffer[..count]);
                 }
                 let digest = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-                fs::rename(&part, &blob).map_err(|e| format!("封存媒体文件失败: {e}"))?;
-                renamed = true;
+                if source == part {
+                    fs::rename(&part, &blob).map_err(|e| format!("封存媒体文件失败: {e}"))?;
+                    renamed = true;
+                }
                 if let Err(error) = tx.execute(
                     "UPDATE provider_media_resources SET state='sealed',byte_length=next_offset,sha256=?1,
                      revision=revision+1,updated_at=?2 WHERE resource_id=?3 AND state='writing'",
