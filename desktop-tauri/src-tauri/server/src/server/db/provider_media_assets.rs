@@ -242,6 +242,90 @@ impl Store {
         self.get(provider, account, resource_id)?.ok_or_else(|| "封存后媒体资源无法读取".to_string())
     }
 
+    /// Seal an output and publish its task completion in one SQLite transaction.
+    /// The file rename is rolled back if the database commit fails. A cancellation
+    /// that wins the transaction prevents both publication and completion.
+    pub fn seal_and_complete(&self, provider: &str, account: &str, resource_id: &str) -> Result<Asset, String> {
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
+        let result = self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let row = scoped_row(&tx, provider, account, resource_id)?
+                .ok_or("媒体资源不存在或无权访问")?;
+            let task: (String, bool, i64, Option<String>) = tx.query_row(
+                "SELECT status,cancel_requested,revision,resource_id FROM provider_media_tasks
+                 WHERE task_id=(SELECT task_id FROM provider_media_resources WHERE resource_id=?1)
+                   AND provider_id=?2 AND account_id=?3",
+                params![resource_id, provider, account],
+                |record| Ok((record.get(0)?, record.get(1)?, record.get(2)?, record.get(3)?)),
+            ).map_err(|error| error.to_string())?;
+            if task.0 == "completed" && task.3.as_deref() == Some(resource_id) && row.state == "sealed" {
+                tx.commit().map_err(|e| e.to_string())?;
+                return Ok(false);
+            }
+            if task.1 || !matches!(task.0.as_str(), "queued" | "processing") {
+                return Err("媒体任务已取消或进入终态，不能发布输出资源".into());
+            }
+            let mut renamed = false;
+            if row.state == "writing" {
+                if row.next_offset == 0 {
+                    return Err("媒体资源为空，不能封存".into());
+                }
+                let part = self.path(&row.storage_key, false)?;
+                let blob = self.path(&row.storage_key, true)?;
+                let mut file = File::open(&part).map_err(|e| format!("打开媒体文件失败: {e}"))?;
+                if file.metadata().map_err(|e| e.to_string())?.len() != row.next_offset {
+                    return Err("媒体文件长度与已提交偏移不一致".into());
+                }
+                let mut hasher = Sha256::new();
+                let mut buffer = [0u8; 64 * 1024];
+                loop {
+                    let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
+                    if count == 0 { break; }
+                    hasher.update(&buffer[..count]);
+                }
+                let digest = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+                fs::rename(&part, &blob).map_err(|e| format!("封存媒体文件失败: {e}"))?;
+                renamed = true;
+                tx.execute(
+                    "UPDATE provider_media_resources SET state='sealed',byte_length=next_offset,sha256=?1,
+                     revision=revision+1,updated_at=?2 WHERE resource_id=?3 AND state='writing'",
+                    params![digest, now_ms(), resource_id],
+                ).map_err(|error| error.to_string())?;
+            } else if row.state != "sealed" {
+                return Err("媒体资源状态不允许封存".into());
+            }
+            let update = tx.execute(
+                "UPDATE provider_media_tasks SET status='completed',resource_id=?1,
+                 error_code=NULL,error_message=NULL,revision=revision+1,updated_at=?2
+                 WHERE task_id=(SELECT task_id FROM provider_media_resources WHERE resource_id=?1)
+                   AND provider_id=?3 AND account_id=?4 AND revision=?5
+                   AND status IN ('queued','processing') AND cancel_requested=0",
+                params![resource_id, now_ms(), provider, account, task.2],
+            );
+            if let Err(error) = update {
+                if renamed {
+                    let _ = fs::rename(self.path(&row.storage_key, true)?, self.path(&row.storage_key, false)?);
+                }
+                return Err(error.to_string());
+            }
+            if update.unwrap_or(0) != 1 {
+                if renamed {
+                    let _ = fs::rename(self.path(&row.storage_key, true)?, self.path(&row.storage_key, false)?);
+                }
+                return Err("媒体任务版本冲突或已请求取消，输出未发布".into());
+            }
+            if let Err(error) = tx.commit() {
+                if renamed {
+                    let _ = fs::rename(self.path(&row.storage_key, true)?, self.path(&row.storage_key, false)?);
+                }
+                return Err(error.to_string());
+            }
+            Ok(renamed)
+        }).ok_or("媒体资源数据库暂不可用")?;
+        result?;
+        self.get(provider, account, resource_id)?.ok_or_else(|| "完成后媒体资源无法读取".to_string())
+    }
+
     pub fn get(&self, provider: &str, account: &str, resource_id: &str) -> Result<Option<Asset>, String> {
         self.db.with(|conn| conn.query_row(
             "SELECT r.resource_id,r.task_id,t.provider_id,t.account_id,r.media_kind,r.mime_type,
