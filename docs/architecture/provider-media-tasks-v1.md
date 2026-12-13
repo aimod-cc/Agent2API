@@ -194,7 +194,7 @@ The current branch now includes the following host/management slice:
 - Startup maintenance resolves interrupted local browser tasks with no upstream task ID: queued tasks remain queued, a cancellation requested before work starts becomes canceled, and interrupted local work becomes failed without replay. Tasks with a persisted upstream ID remain available for a provider poller.
 - The Muse provider currently supplies an account-scoped maintenance worker that creates and processes queued video tasks, persists video bytes in 48 KiB chunks, and uses a conservative 64 MiB worker upload cap. The current Chromium generation call is not interruptible mid-call; cancellation is checked at safe boundaries.
 
-These management endpoints are not the public OpenAI-compatible video API. The public /v1/videos create/status/cancel/content routes, generic ProviderAdapter dispatch, and upstream-task polling worker remain unimplemented. Real Muse account acceptance is also pending.
+These management endpoints remain separate from the public OpenAI-compatible video API. The first Muse-specific `/v1/videos` create/status/cancel/content handlers are now registered behind the normal API-key middleware, but `PUBLIC_VIDEO_API_ENABLED` remains false. Create uses API-Key-owned task records; idempotency lookup is stable across account rerouting and the SQLite create transaction serializes owner-scoped retries. The implementation is still Muse-specific: generic ProviderAdapter dispatch, provider-neutral model routing, upstream-task polling, and Fake Provider lifecycle acceptance remain incomplete. Real Muse account acceptance is also pending.
 
 ## Public video API implementation contract (next implementation slice)
 
@@ -225,7 +225,7 @@ Map host states as follows: `queued` -> `queued`; `processing` -> `in_progress`;
 
 ### Idempotency, limits, and accounting
 
-- Honor the standard `Idempotency-Key` header with provider/account/model/request digest binding. A repeated key and identical normalized request returns the original task; a changed request returns 409.
+- Honor the standard `Idempotency-Key` header with provider/media-kind/API-Key/model/request digest binding for public tasks. Resolve an existing owner-scoped task before selecting a current account, and repeat the lookup transactionally during insert so concurrent retries or account rerouting cannot double-submit. A repeated key and identical normalized request returns the original task; a changed request returns 409.
 - Validate prompt length, supported duration and output dimensions before selecting an account. Reject unsupported fields instead of implying that prompt hints are native controls.
 - Bound multipart body size, reference-file count, reference-file size, MIME and file signatures before the upload reaches the provider helper.
 - Record one request-started and one terminal usage outcome. Do not charge again for polling, cancellation, content download, or retrying an idempotent create.
