@@ -178,3 +178,52 @@ The current branch now includes the following host/management slice:
 - The Muse provider currently supplies an account-scoped maintenance worker that creates and processes queued video tasks, persists video bytes in 48 KiB chunks, and uses a conservative 64 MiB worker upload cap. The current Chromium generation call is not interruptible mid-call; cancellation is checked at safe boundaries.
 
 These management endpoints are not the public OpenAI-compatible video API. The public /v1/videos create/status/cancel/content routes, generic ProviderAdapter dispatch, and upstream-task polling worker remain unimplemented. Real Muse account acceptance is also pending.
+
+## Public video API implementation contract (next implementation slice)
+
+The public video API is a gateway protocol surface, not an alias for the protected management queue. It must use the same gateway bearer-key middleware, key model allowlist, model resolution, provider/account routing, capacity admission, request telemetry, and usage accounting conventions as the existing public image/chat endpoints.
+
+### Public routes and semantics
+
+- `POST /v1/videos`: accept a video-generation request and return HTTP 202 with the host task ID and initial `queued` state. The initial implementation accepts the OpenAI-style multipart form fields `model`, `prompt`, `seconds`, `size`, and optional `input_reference` file. A JSON request may be supported only as a documented extension; it must not silently reinterpret multipart input.
+- `GET /v1/videos/{id}`: return the task representation for the authenticated owner. Unknown IDs and IDs owned by another API-key/account scope must have indistinguishable not-found responses.
+- `POST /v1/videos/{id}/cancel`: request cancellation. Return 200 only when already terminal or cancellation is confirmed; return 202 while the provider/browser has not confirmed the stop. This is an explicit gateway extension until a common upstream cancellation contract exists.
+- `GET|HEAD /v1/videos/{id}/content`: serve only a sealed output resource. Support standard single byte ranges, 206/416, strong SHA-256 ETag, If-None-Match, and If-Range. Do not expose host filesystem paths or internal resource IDs.
+
+The management endpoints under `/api/media/*` remain separate, protected by the panel credential and retain their current response shape.
+
+### Authentication, scope, and routing
+
+1. Register all public task routes in the guarded gateway router behind `require_api_key` and the existing capacity-admission layer. Never place create/status/cancel behind the open `/v1/models` probe.
+2. Read the resolved `KeyScope` and API-key identity from request extensions. Apply the same model allowlist check as `/v1/chat/completions` and `/v1/images/generations`; do not trust a provider or account ID from multipart/body fields.
+3. Resolve the requested public model through the existing model catalog and routing policy. Select a provider/account using the normal routing groups, provider availability, account health, and key scope. Muse is eligible only when its installed manifest declares the asynchronous media-task capability.
+4. Persist the selected provider/account binding before returning 202. Subsequent GET, cancel, recovery, and content operations must use that persisted binding, not the currently selected account or current routing policy.
+5. Scope public task IDs to the creating API-key identity as well as provider/account. The host database may retain its provider/account ownership model; a separate owner binding or a cryptographically opaque public ID lookup must prevent one key from reading another key's task even when both keys can route to the same account.
+
+### Task representation and status mapping
+
+Return a stable, provider-neutral object with at least `id`, `object: "video"`, `model`, `status`, `created_at`, `completed_at` when terminal-successful, `expires_at` when present, and a sanitized `error` object on failure. Do not return raw request JSON, idempotency material, Cookies, proxy details, browser diagnostics, upstream task IDs, or internal resource IDs.
+
+Map host states as follows: `queued` -> `queued`; `processing` -> `in_progress`; `cancel_pending` -> `canceling`; `completed` -> `completed`; `failed` -> `failed`; `canceled` -> `canceled`. Unknown provider states remain nonterminal and must not be treated as completion.
+
+### Idempotency, limits, and accounting
+
+- Honor the standard `Idempotency-Key` header with provider/account/model/request digest binding. A repeated key and identical normalized request returns the original task; a changed request returns 409.
+- Validate prompt length, supported duration and output dimensions before selecting an account. Reject unsupported fields instead of implying that prompt hints are native controls.
+- Bound multipart body size, reference-file count, reference-file size, MIME and file signatures before the upload reaches the provider helper.
+- Record one request-started and one terminal usage outcome. Do not charge again for polling, cancellation, content download, or retrying an idempotent create.
+- The host must never automatically replay a video create operation after restart. It may resume polling only when a durable upstream task identity exists; a local browser task without one must become a sanitized terminal failure or remain queued only if it is provably never submitted.
+
+### Acceptance gates before enabling the route
+
+1. A fake asynchronous Provider exercises create -> poll -> complete -> Range download without Muse or a real account.
+2. Key A cannot read, cancel, or download Key B's task, including when both keys share one provider account.
+3. Model allowlists and normal provider routing apply identically to create requests.
+4. Repeated Idempotency-Key requests cannot double-submit; digest mismatch returns 409.
+5. Cancellation racing completion produces exactly one terminal state and never deletes a completed output silently.
+6. Multipart limits and reference signature validation happen before native helper calls.
+7. Restart recovery never repeats upstream creation and does not leak upstream identifiers.
+8. Content supports HEAD, single byte ranges, ETag revalidation, and rejects malformed or oversized ranges.
+9. API errors and task views redact bearer keys, Cookie values, proxy credentials, raw prompts where not required, and internal paths.
+
+The public routes must remain disabled until the fake-provider acceptance suite passes. The first Muse live-account test is a separate release gate; no route should claim live Muse support based only on a mocked browser helper.
