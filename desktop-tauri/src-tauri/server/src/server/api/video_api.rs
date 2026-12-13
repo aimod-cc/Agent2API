@@ -620,6 +620,11 @@ mod tests {
         assert_eq!(tasks.get_by_api_key_and_idempotency(
             "key:acceptance", "fake-video", "video", "fake-idempotency",
         ).unwrap().unwrap().status, Status::Completed);
+        // Public task lookup and cancellation use the same owner boundary even
+        // when another key could otherwise access the same provider/account.
+        assert!(tasks.get_by_api_key("key:other", &first.task_id).unwrap().is_none());
+        assert!(tasks.request_cancel_by_api_key("key:other", &first.task_id, 230).is_err());
+        assert_eq!(tasks.get_by_api_key("key:acceptance", &first.task_id).unwrap().unwrap().status, Status::Completed);
 
         drop(assets);
         drop(tasks);
