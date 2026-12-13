@@ -657,7 +657,7 @@ fn persistent_media_task_call(
                 request_json,
                 request_digest: request_digest.clone(),
                 idempotency_key,
-                    api_key_id: None,
+                api_key_id: None,
                 now,
                 expires_at,
             })?;
