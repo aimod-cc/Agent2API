@@ -167,7 +167,7 @@ impl Store {
                 "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                         idempotency_key,upstream_task_id,resource_id,error_code,error_message,
                         cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
-                 FROM provider_media_tasks WHERE task_id=?1 AND api_key_id=?2",
+                 FROM provider_media_tasks WHERE task_id=?1 AND api_key_id=?2 AND media_kind='video'",
                 params![task_id, api_key_id], row_to_task,
             ).optional().map_err(|e| e.to_string())
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
@@ -186,7 +186,7 @@ impl Store {
                 "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                         idempotency_key,upstream_task_id,resource_id,error_code,error_message,
                         cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
-                 FROM provider_media_tasks WHERE task_id=?1 AND api_key_id=?2",
+                 FROM provider_media_tasks WHERE task_id=?1 AND api_key_id=?2 AND media_kind='video'",
                 params![task_id, api_key_id], row_to_task,
             ).optional().map_err(|e| e.to_string())?
                 .ok_or("媒体任务不存在或无权访问")?;
