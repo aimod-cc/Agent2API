@@ -408,7 +408,7 @@ pub fn is_reserved(key: &str) -> bool {
 /// 近 24 小时趋势新增「输出速度（tok/s）」折线，重建 `idx_requests_summary` 覆盖
 /// `is_stream` / `decode_tokens` / `decode_ms` / `decode_status` / `duration_ms` /
 /// `first_response_ms`，保持纯索引扫描、避免在共享连接锁内逐行回表。
-pub const SCHEMA_VERSION: i64 = 49;
+pub const SCHEMA_VERSION: i64 = 50;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1169,8 +1169,34 @@ fn apply_version(
         48 => conn.execute_batch(include_str!("schema_summary_speed_index.sql")),
         // v49：Provider 媒体任务及其资源写入句柄，供异步视频任务持久化。
         49 => conn.execute_batch(include_str!("schema_provider_media_tasks.sql")),
+        // v50: bind each public media task to the authenticated gateway API Key.
+        50 => v50_provider_media_api_key_owner(conn),
         _ => Ok(()),
     }
+}
+
+
+/// Version 50: persist the authenticated API Key owner on media tasks.
+/// Existing management-created tasks remain NULL and are never retroactively
+/// assigned to a key. The idempotency uniqueness scope includes this owner.
+fn v50_provider_media_api_key_owner(conn: &Connection) -> rusqlite::Result<()> {
+    let has_column: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('provider_media_tasks') WHERE name = 'api_key_id'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_column == 0 {
+        conn.execute_batch("ALTER TABLE provider_media_tasks ADD COLUMN api_key_id TEXT;")?;
+    }
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_provider_media_tasks_idempotency;
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_media_tasks_idempotency
+         ON provider_media_tasks(provider_id, account_id, COALESCE(api_key_id, ''), idempotency_key)
+         WHERE idempotency_key IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_provider_media_tasks_api_key
+         ON provider_media_tasks(api_key_id, created_at DESC)
+         WHERE api_key_id IS NOT NULL;"
+    )
 }
 
 /// 版本 46：为 `requests` 补齐上下游 request id 两列（请求日志的请求 ID 列与详情）。
