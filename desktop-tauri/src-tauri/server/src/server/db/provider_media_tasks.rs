@@ -291,6 +291,14 @@ impl Store {
             if !current.status.may_advance_to(&next) {
                 return Err("媒体任务状态不能回退".into());
             }
+            // Cancellation is a durable intent, not merely a revision bump.
+            // Even a provider that rereads the newest revision must not publish
+            // a late success after cancellation has been requested.
+            if (current.cancel_requested || current.status == Status::CancelPending)
+                && next == Status::Completed
+            {
+                return Err("媒体任务已请求取消，不能再标记为完成".into());
+            }
             if next == Status::Completed {
                 let resource = resource_id.or(current.resource_id.as_deref())
                     .ok_or("媒体任务完成时缺少输出资源")?;
@@ -646,9 +654,16 @@ mod tests {
             Status::Processing, Some("fake-upstream-1"), None, None, None, 200).unwrap();
         let cancel = store.request_cancel("muse", "acct-A", &processing.task_id, 210).unwrap();
         assert_eq!(cancel.status, Status::CancelPending);
+        // Old in-flight completion is rejected by CAS revision.
         assert!(store.advance("muse", "acct-A", &processing.task_id, processing.revision,
             Status::Completed, None, Some("fake-resource"), None, None, 220).is_err());
-        assert_eq!(store.get("muse", "acct-A", &processing.task_id).unwrap().unwrap().status, Status::CancelPending);
+        // A buggy provider might reread the cancellation revision and still report
+        // success; cancellation intent itself must reject that as well.
+        assert!(store.advance("muse", "acct-A", &processing.task_id, cancel.revision,
+            Status::Completed, None, Some("fake-resource"), None, None, 221).is_err());
+        let after = store.get("muse", "acct-A", &processing.task_id).unwrap().unwrap();
+        assert_eq!(after.status, Status::CancelPending);
+        assert!(after.resource_id.is_none());
     }
 
     #[test]
