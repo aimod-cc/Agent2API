@@ -169,12 +169,14 @@ pub async fn create(
     headers: HeaderMap,
     multipart: Multipart,
 ) -> Response {
-    if let Err(response) = public_video_gate() { return response; }
     let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
     let (model, prompt, seconds, aspect) = match parse_multipart(multipart).await {
         Ok(value) => value,
         Err(response) => return response,
     };
+    // Parse under the strict streaming byte budget before returning the feature gate.
+    // Oversized requests must consistently fail with 413 even while public creation is disabled.
+    if let Err(response) = public_video_gate() { return response; }
     if model != VIDEO_MODEL {
         return public_error(StatusCode::BAD_REQUEST, "model_not_supported", "当前视频接口仅支持 muse-video");
     }
