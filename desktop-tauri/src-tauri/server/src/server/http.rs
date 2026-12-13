@@ -2103,10 +2103,10 @@ mod body_limit_tests {
                 crate::test_support::runtime().block_on(async {
                     let (router, _directory) = gateway();
                     let mut body = String::from(
-                        "--video-limit\\r\\nContent-Disposition: form-data; name=\\"prompt\\"\\r\\n\\r\\n"
+                        "--video-limit\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n"
                     );
                     body.push_str(&"a".repeat(api::video_api::MAX_MULTIPART_BYTES));
-                    body.push_str("\\r\\n--video-limit--\\r\\n");
+                    body.push_str("\r\n--video-limit--\r\n");
                     let response = router.clone().oneshot(
                         Request::builder()
                             .method(Method::POST)
