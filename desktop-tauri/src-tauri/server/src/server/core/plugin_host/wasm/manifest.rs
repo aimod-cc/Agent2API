@@ -282,6 +282,29 @@ pub fn checked_entry(dir: &Path, entry: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+
+#[cfg(test)]
+pub(super) fn test_options(provider: &str, requires: &[&str]) -> Options {
+    Options {
+        provider: provider.to_string(),
+        manifest: Manifest {
+            abi: ABI,
+            requires: requires.iter().map(|value| (*value).to_string()).collect(),
+            origins: Vec::new(),
+            account_origin: None,
+            desktop_launch: None,
+            managed_login: None,
+            managed_task: None,
+            helpers: Vec::new(),
+            memory_mib: DEFAULT_MEMORY_MIB,
+            concurrency: 1,
+            concurrency_hard_limit: None,
+            verified: false,
+        },
+        source_digest: [0; 32],
+    }
+}
+
 impl Options {
     pub(crate) fn source_digest(&self) -> &[u8; 32] { &self.source_digest }
 
