@@ -453,6 +453,27 @@ async fn serve_asset(state: ServerState, id: String, params: Params, request_hea
     }
 }
 
+/// GET /api/media/assets/usage?provider=&account=
+pub async fn usage(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
+    let (provider, account) = match scope(&params) { Ok(value) => value, Err(response) => return response };
+    match store(&state).and_then(|store| store.usage(provider, account)
+        .map_err(|message| management_error(StatusCode::INTERNAL_SERVER_ERROR, message))) {
+        Ok(usage) => Json(json!({
+            "success":true,
+            "data":{
+                "provider":provider,
+                "account":account,
+                "used_bytes":usage.used_bytes,
+                "quota_bytes":usage.quota_bytes,
+                "asset_count":usage.asset_count,
+                "writing_count":usage.writing_count,
+                "remaining_bytes":usage.quota_bytes.saturating_sub(usage.used_bytes)
+            }
+        })).into_response(),
+        Err(response) => response,
+    }
+}
+
 /// GET /api/media/assets/{id}?provider=&account= (supports bounded Range)
 pub async fn download(Path(id): Path<String>, State(state): State<ServerState>, Query(params): Query<Params>, headers: HeaderMap) -> Response {
     serve_asset(state, id, params, headers, false).await
