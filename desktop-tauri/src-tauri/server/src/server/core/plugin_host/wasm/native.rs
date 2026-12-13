@@ -794,6 +794,125 @@ mod muse_account_binding_tests {
             None,
         ).await;
         assert!(unscoped.is_err(), "Wasm media calls without a trusted account must fail closed");
+
+        // A second task exercises cancellation through the real Wasmtime guest ABI.
+        let canceled = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.create",
+                "payload":{
+                    "media_kind":"video",
+                    "request":{"prompt":"Wasmtime cancellation race"}
+                }
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("Wasm guest should create a second durable task");
+        let canceled_task_id = canceled["task_id"].as_str().expect("second task ID").to_string();
+        let canceled_processing = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.advance",
+                "payload":{
+                    "task_id":canceled_task_id,
+                    "revision":canceled["revision"],
+                    "status":"processing"
+                }
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("second task should enter processing");
+        let pending_asset = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-assets.v1",
+                "operation":"media.asset.begin",
+                "payload":{"task_id":canceled_task_id,"kind":"video","mime":"video/mp4"}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("second task should begin a host-owned asset");
+        let pending_resource_id = pending_asset["resource_id"].as_str()
+            .expect("second resource ID").to_string();
+        let partial_video = b"\\0\\0\\0\\x18ftypisom-cancel-race";
+        let partial_encoded = base64::engine::general_purpose::STANDARD.encode(partial_video);
+        runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-assets.v1",
+                "operation":"media.asset.append",
+                "payload":{"resource_id":pending_resource_id,"offset":0,"data":partial_encoded}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("second task should append a partial video chunk");
+        let cancellation = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.request_cancel",
+                "payload":{"task_id":canceled_task_id}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("Wasm guest should persist cancellation intent");
+        assert_eq!(cancellation["status"], "cancel_pending");
+        assert!(cancellation["cancel_requested"].as_bool().unwrap_or(false));
+        assert!(pending_asset["resource_id"].is_string());
+        assert!(canceled_processing["status"] == "processing");
+
+        let rejected_seal = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-assets.v1",
+                "operation":"media.asset.seal",
+                "payload":{"resource_id":pending_resource_id}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await;
+        assert!(rejected_seal.is_err(), "cancellation intent must prevent publishing a late video");
+        let still_cancel_pending = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.get",
+                "payload":{"task_id":canceled_task_id}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("canceled task remains queryable");
+        assert_eq!(still_cancel_pending["status"], "cancel_pending");
+        assert!(still_cancel_pending["resource_id"].is_null());
+        let rejected_download = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-assets.v1",
+                "operation":"media.asset.read",
+                "payload":{"resource_id":pending_resource_id,"offset":0,"length":1024}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await;
+        assert!(rejected_download.is_err(), "unsealed canceled output must not be downloadable");
     }
 
     #[tokio::test]
