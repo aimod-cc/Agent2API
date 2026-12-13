@@ -803,8 +803,8 @@ mod muse_account_binding_tests {
             }),
             Duration::from_secs(5),
             None,
-        ).await;
-        assert!(unscoped.is_err(), "Wasm media calls without a trusted account must fail closed");
+        ).await.expect("guest ABI should return a structured host error");
+        assert!(unscoped.get("error").is_some(), "Wasm media calls without a trusted account must fail closed");
 
         // A second task exercises cancellation through the real Wasmtime guest ABI.
         let canceled = runtime.invoke(
@@ -882,6 +882,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("Wasm guest should persist cancellation intent");
+        let cancellation = cancellation.get("result").cloned().unwrap_or(cancellation);
         assert_eq!(cancellation["status"], "cancel_pending");
         assert!(cancellation["cancel_requested"].as_bool().unwrap_or(false));
         assert!(pending_asset["resource_id"].is_string());
@@ -898,8 +899,8 @@ mod muse_account_binding_tests {
             }),
             Duration::from_secs(5),
             None,
-        ).await;
-        assert!(rejected_seal.is_err(), "cancellation intent must prevent publishing a late video");
+        ).await.expect("guest ABI should return a structured host error");
+        assert!(rejected_seal.get("error").is_some(), "cancellation intent must prevent publishing a late video");
         let still_cancel_pending = runtime.invoke(
             "native.call",
             json!({
@@ -912,6 +913,8 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("canceled task remains queryable");
+        let still_cancel_pending = still_cancel_pending.get("result").cloned().unwrap_or(still_cancel_pending);
+        let still_cancel_pending = still_cancel_pending.get("result").cloned().unwrap_or(still_cancel_pending);
         assert_eq!(still_cancel_pending["status"], "cancel_pending");
         assert!(still_cancel_pending["resource_id"].is_null());
         let rejected_download = runtime.invoke(
@@ -925,8 +928,8 @@ mod muse_account_binding_tests {
             }),
             Duration::from_secs(5),
             None,
-        ).await;
-        assert!(rejected_download.is_err(), "unsealed canceled output must not be downloadable");
+        ).await.expect("guest ABI should return a structured host error");
+        assert!(rejected_download.get("error").is_some(), "unsealed canceled output must not be downloadable");
                 });
             },
         );
