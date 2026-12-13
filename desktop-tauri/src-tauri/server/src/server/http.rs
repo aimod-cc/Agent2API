@@ -1529,7 +1529,14 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
         // `response.create` 对话由 `responses_ws` 逐轮执行 `authenticate_call`。
         let is_responses_ws_handshake =
             path == "/v1/responses" && *request.method() == Method::GET;
-        let access = if path == "/v1/messages/count_tokens" || is_responses_ws_handshake {
+        // Video status, cancellation and content reads are task-management
+        // operations, not billable generation calls. They still require a valid
+        // API Key and receive its identity extension for owner checks.
+        let is_video_management = path.starts_with("/v1/videos/")
+            && (*request.method() == Method::GET
+                || (*request.method() == Method::HEAD && path.ends_with("/content"))
+                || (*request.method() == Method::POST && path.ends_with("/cancel")));
+        let access = if path == "/v1/messages/count_tokens" || is_responses_ws_handshake || is_video_management {
             api::model_access::authenticate(request.headers(), "")
         } else {
             api::model_access::authenticate_call(request.headers(), "")
