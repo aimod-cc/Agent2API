@@ -119,7 +119,7 @@ async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u6
             "prompt" => prompt = Some(value.trim().to_string()),
             "seconds" => seconds = Some(value.trim().to_string()),
             "size" => size = Some(value.trim().to_string()),
-            _ => unreachable!("field names validated above"),
+            _ => return Err(public_error(StatusCode::BAD_REQUEST, "unknown_field", "请求包含不支持的字段")),
         }
     }
     let model = model.filter(|v| !v.is_empty()).ok_or_else(|| public_error(
