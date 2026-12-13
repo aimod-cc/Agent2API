@@ -1,7 +1,7 @@
 import { callJson, requestDirect } from './assistant-api'
 import { ImageGenerationPanel } from '../../../ui-shared/tools-image-config'
 import { downloadToolImageBlob } from '../../../ui-shared/tools-image-history'
-import { downloadToolVideoBlob, type VideoTask, type VideoTaskApi } from '../../../ui-shared/tools-video-tasks'
+import { downloadToolVideoBlob, type RuntimeDiagnostic, type VideoTask, type VideoTaskApi } from '../../../ui-shared/tools-video-tasks'
 import type { ImageToolApi } from '../../../ui-shared/tools-image-types'
 
 const BASE = '/api/tools/image-generation'
@@ -20,6 +20,10 @@ const api: ImageToolApi = {
 }
 
 const videoApi: VideoTaskApi = {
+  diagnose: () => callJson<RuntimeDiagnostic>('POST', '/api/plugins/tasks/run', {
+    provider: 'muse',
+    task: 'runtime_diagnostics',
+  }),
   list: async accountId => (await callJson<VideoTask[]>('GET',
     `/api/media/tasks?provider=muse&account=${encodeURIComponent(accountId)}&limit=50`))
     .filter(task => task.media_kind === 'video'),
