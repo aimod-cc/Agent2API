@@ -450,6 +450,26 @@ mod tests {
     }
 
     #[test]
+    fn idempotency_is_isolated_between_gateway_api_keys() {
+        let store = store();
+        let mut key_a = input("task-key-a", Some("same-client-key"), "same-digest");
+        key_a.api_key_id = Some("gateway-key-a".into());
+        let first_a = store.create(key_a).unwrap();
+
+        let mut key_b = input("task-key-b", Some("same-client-key"), "same-digest");
+        key_b.api_key_id = Some("gateway-key-b".into());
+        let first_b = store.create(key_b).unwrap();
+        assert_ne!(first_a.task_id, first_b.task_id);
+        assert_eq!(first_a.api_key_id.as_deref(), Some("gateway-key-a"));
+        assert_eq!(first_b.api_key_id.as_deref(), Some("gateway-key-b"));
+
+        let mut retry_a = input("task-key-a-retry", Some("same-client-key"), "same-digest");
+        retry_a.api_key_id = Some("gateway-key-a".into());
+        let retry = store.create(retry_a).unwrap();
+        assert_eq!(retry.task_id, first_a.task_id);
+    }
+
+    #[test]
     fn rejects_expiry_not_after_creation_time() {
         let store = store();
         let mut same_time = input("task-same-time", None, "digest");
