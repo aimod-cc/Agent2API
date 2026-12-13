@@ -193,10 +193,15 @@ impl Store {
             return Err("媒体任务幂等查询参数无效".into());
         }
         self.db.with(|conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            let found = read_by_api_key_idempotency(&tx, api_key_id, provider, media_kind, key)?;
-            tx.commit().map_err(|e| e.to_string())?;
-            Ok(found)
+            conn.query_row(
+                "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                        idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
+                 FROM provider_media_tasks
+                 WHERE api_key_id=?1 AND provider_id=?2 AND media_kind=?3 AND idempotency_key=?4
+                 ORDER BY created_at ASC,task_id ASC LIMIT 1",
+                params![api_key_id, provider, media_kind, key], row_to_task,
+            ).optional().map_err(|e| e.to_string())
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
