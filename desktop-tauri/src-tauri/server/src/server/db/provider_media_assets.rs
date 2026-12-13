@@ -683,12 +683,55 @@ mod tests {
         let sealed = store.seal_and_complete("muse", "account-a", &asset.resource_id).unwrap();
         assert_eq!(sealed.state, "sealed");
         assert_eq!(sealed.byte_length, Some(bytes.len() as u64));
+        // Retrying after a lost response must be safe and return the same sealed asset.
+        let retried = store.seal_and_complete("muse", "account-a", &asset.resource_id).unwrap();
+        assert_eq!(retried.resource_id, sealed.resource_id);
+        assert_eq!(retried.sha256, sealed.sha256);
         let completed = tasks.get("muse", "account-a", &created.task_id).unwrap().unwrap();
         assert_eq!(completed.status, Status::Completed);
         assert_eq!(completed.resource_id.as_deref(), Some(asset.resource_id.as_str()));
         let (_, read) = store.read_range("muse", "account-a", &asset.resource_id, 0, 64).unwrap();
         assert_eq!(read, bytes);
         assert!(completed.revision > processing.revision);
+    }
+
+    #[test]
+    fn cancel_winning_before_asset_seal_prevents_output_publication() {
+        use super::super::provider_media_tasks::Status;
+        let (db, _guard) = TempDb::open("media-assets-cancel-before-seal");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let queued = tasks.create(super::super::provider_media_tasks::Create {
+            task_id: "task-cancel-before-seal".into(),
+            provider_id: "muse".into(),
+            account_id: "account-a".into(),
+            media_kind: "video".into(),
+            request_json: "{}".into(),
+            request_digest: "cancel-before-seal".into(),
+            idempotency_key: None,
+            api_key_id: None,
+            now,
+            expires_at: None,
+        }).unwrap();
+        let processing = tasks.advance("muse", "account-a", &queued.task_id, queued.revision,
+            Status::Processing, Some("fake-upstream-cancel".into()), None, None, None, now + 1).unwrap();
+        let store = Store::new(db).unwrap();
+        let asset = store.begin("muse", "account-a", &queued.task_id,
+            "video", "video/mp4", now + 2, None).unwrap();
+        let bytes = b"\0\0\0\x18ftypisom-cancel";
+        store.append("muse", "account-a", &asset.resource_id, 0, bytes).unwrap();
+
+        let canceled = tasks.request_cancel("muse", "account-a", &queued.task_id, now + 3).unwrap();
+        assert_eq!(canceled.status, Status::CancelPending);
+        assert!(store.seal_and_complete("muse", "account-a", &asset.resource_id).is_err());
+
+        let after = tasks.get("muse", "account-a", &queued.task_id).unwrap().unwrap();
+        assert_eq!(after.status, Status::CancelPending);
+        assert!(after.cancel_requested);
+        assert!(after.resource_id.is_none());
+        let resource = store.get("muse", "account-a", &asset.resource_id).unwrap().unwrap();
+        assert_eq!(resource.state, "writing");
+        assert!(after.revision > processing.revision);
     }
 
     #[test]
