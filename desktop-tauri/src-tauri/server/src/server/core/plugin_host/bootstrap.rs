@@ -1162,7 +1162,64 @@ mod persistent_media_asset_tests {
         assert_eq!(asset["task_id"].as_str(), Some(upload_task_id.as_str()));
         assert_eq!(processing["status"], "processing");
 
+        // Exercise the same host-owned resource bridge used by a provider worker:
+        // append bounded chunks, seal the resource, and let sealing complete the task.
+        let resource_id = asset["resource_id"].as_str().unwrap().to_string();
+        let media_bytes: &[u8] = b"fake-provider-video-payload";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(media_bytes);
+        let appended = persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.append", &serde_json::json!({
+                "resource_id":resource_id,
+                "offset":0,
+                "data":encoded
+            })).unwrap();
+        assert_eq!(appended["next_offset"].as_u64(), Some(media_bytes.len() as u64));
+
+        let sealed = persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.seal", &serde_json::json!({"resource_id":resource_id})).unwrap();
+        assert_eq!(sealed["state"], "sealed");
+        assert_eq!(sealed["byte_length"].as_u64(), Some(media_bytes.len() as u64));
+
+        let completed = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.get", &serde_json::json!({"task_id":upload_task_id})).unwrap();
+        assert_eq!(completed["status"], "completed");
+        assert_eq!(completed["resource_id"], resource_id);
+
+        let downloaded = persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.read", &serde_json::json!({
+                "resource_id":resource_id,
+                "offset":0,
+                "length":48
+            })).unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(downloaded["data"].as_str().unwrap()).unwrap();
+        assert_eq!(decoded, media_bytes);
+        assert!(persistent_media_asset_call(&accounts, "muse", "account-b",
+            "media.asset.read", &serde_json::json!({
+                "resource_id":resource_id,
+                "offset":0,
+                "length":48
+            })).is_err());
+
+        // Reopen the SQLite database to verify that the host bridge state and sealed
+        // output survive a host restart, not merely an in-memory task object.
         drop(accounts);
+        let reopened = AccountStore::with_db(Some(crate::server::db::Db::open(&path).unwrap()));
+        let after_restart = persistent_media_task_call(&reopened, "muse", "account-a",
+            "task.get", &serde_json::json!({"task_id":upload_task_id})).unwrap();
+        assert_eq!(after_restart["status"], "completed");
+        assert_eq!(after_restart["resource_id"], resource_id);
+        let persisted_asset = persistent_media_asset_call(&reopened, "muse", "account-a",
+            "media.asset.read", &serde_json::json!({
+                "resource_id":resource_id,
+                "offset":0,
+                "length":48
+            })).unwrap();
+        let persisted_bytes = base64::engine::general_purpose::STANDARD
+            .decode(persisted_asset["data"].as_str().unwrap()).unwrap();
+        assert_eq!(persisted_bytes, media_bytes);
+
+        drop(reopened);
         let _ = std::fs::remove_dir_all(dir);
     }
 
