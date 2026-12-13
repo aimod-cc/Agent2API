@@ -162,22 +162,6 @@ pub async fn create(
         return public_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable", "Muse 视频提供商暂不可用");
     }
 
-    let accounts = state.store().list_accounts();
-    let candidates = accounts.get("accounts").and_then(Value::as_array);
-    let account = candidates.into_iter().flatten().find_map(|entry| {
-        let id = entry.get("id")?.as_str()?;
-        if entry.get("enabled").and_then(Value::as_bool) != Some(true)
-            || state.store().account_provider_of(id).as_deref() != Some(VIDEO_PROVIDER)
-            || !crate::server::core::key_scope::allows_account(scope, id)
-        {
-            return None;
-        }
-        Some(id.to_string())
-    });
-    let Some(account) = account else {
-        return public_error(StatusCode::SERVICE_UNAVAILABLE, "no_eligible_account", "没有符合当前 API Key 账号权限的可用 Muse 账号");
-    };
-
     let idempotency_key = match headers.get("idempotency-key") {
         None => None,
         Some(value) => match value.to_str().ok().map(str::trim).filter(|value| !value.is_empty() && value.len() <= 256) {
@@ -201,6 +185,39 @@ pub async fn create(
     };
     let digest = sha2::Sha256::digest(&digest_input);
     let request_digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    if let Some(key) = idempotency_key.as_deref() {
+        let existing = match task_store(&state).and_then(|store| store.get_by_api_key_and_idempotency(
+            &owner, VIDEO_PROVIDER, "video", key,
+        ).map_err(|message| public_error(StatusCode::INTERNAL_SERVER_ERROR, "video_task_read_failed", message))) {
+            Ok(value) => value,
+            Err(response) => return response,
+        };
+        if let Some(existing) = existing {
+            if !crate::server::core::key_scope::allows_account(scope, &existing.account_id) {
+                return public_error(StatusCode::NOT_FOUND, "video_not_found", "视频任务不存在");
+            }
+            if existing.request_digest != request_digest {
+                return public_error(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency-Key 已用于不同的视频请求");
+            }
+            return (StatusCode::ACCEPTED, Json(public_task(&existing))).into_response();
+        }
+    }
+    let accounts = state.store().list_accounts();
+    let candidates = accounts.get("accounts").and_then(Value::as_array);
+    let account = candidates.into_iter().flatten().find_map(|entry| {
+        let id = entry.get("id")?.as_str()?;
+        if entry.get("enabled").and_then(Value::as_bool) != Some(true)
+            || state.store().account_provider_of(id).as_deref() != Some(VIDEO_PROVIDER)
+            || !crate::server::core::key_scope::allows_account(scope, id)
+        {
+            return None;
+        }
+        Some(id.to_string())
+    });
+    let Some(account) = account else {
+        return public_error(StatusCode::SERVICE_UNAVAILABLE, "no_eligible_account", "没有符合当前 API Key 账号权限的可用 Muse 账号");
+    };
+
     let input = crate::server::db::provider_media_tasks::Create {
         task_id: crate::server::core::protocol::random_id("video"),
         provider_id: VIDEO_PROVIDER.to_string(),
