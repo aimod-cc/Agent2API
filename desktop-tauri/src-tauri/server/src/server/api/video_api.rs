@@ -606,11 +606,19 @@ mod tests {
         let asset = assets.begin("muse", "acct-A", &first.task_id, "video", "video/mp4", 210, None).unwrap();
         let bytes: &[u8] = &[0, 0, 0, 24, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm', b'F', b'A', b'K', b'E', b'-', b'M', b'P', b'4', b'-', b'D', b'A', b'T', b'A'];
         assets.append("muse", "acct-A", &asset.resource_id, 0, bytes).unwrap();
-        let sealed = assets.seal("muse", "acct-A", &asset.resource_id).unwrap();
-        assert_eq!(sealed.state, "sealed");
-        let completed = tasks.advance("muse", "acct-A", &first.task_id, recovered[0].revision,
-            Status::Completed, None, Some(&asset.resource_id), None, None, 220).unwrap();
+        // The acceptance path must use the same atomic host operation as the
+        // production Native Helper bridge: asset sealing and task completion
+        // commit together, rather than exposing a sealed-but-uncompleted window.
+        let completed_asset = assets.seal_and_complete("muse", "acct-A", &asset.resource_id).unwrap();
+        assert_eq!(completed_asset.state, "sealed");
+        assert_eq!(completed_asset.byte_length, Some(bytes.len() as u64));
+        let completed = tasks.get("muse", "acct-A", &first.task_id).unwrap().unwrap();
         assert_eq!(completed.status, Status::Completed);
+        assert_eq!(completed.resource_id.as_deref(), Some(asset.resource_id.as_str()));
+        // A retried seal is idempotent and must not create another resource/task.
+        let retried_asset = assets.seal_and_complete("muse", "acct-A", &asset.resource_id).unwrap();
+        assert_eq!(retried_asset.resource_id, completed_asset.resource_id);
+        assert_eq!(retried_asset.sha256, completed_asset.sha256);
         let (download, range) = assets.read_range("muse", "acct-A", &asset.resource_id, 4, 8).unwrap();
         assert_eq!(download.byte_length, Some(bytes.len() as u64));
         assert_eq!(range, b"ftypisom");
