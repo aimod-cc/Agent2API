@@ -30,6 +30,14 @@ const VIDEO_MODEL: &str = "muse-video";
 const VIDEO_PROVIDER: &str = "muse";
 const MAX_PROMPT_BYTES: usize = 32 * 1024 - 256;
 pub const MAX_MULTIPART_BYTES: usize = 40 * 1024;
+/// Keep public video traffic fail-closed until fake-provider lifecycle acceptance passes.
+pub const PUBLIC_VIDEO_API_ENABLED: bool = false;
+
+fn public_video_gate() -> Result<(), Response> {
+    if PUBLIC_VIDEO_API_ENABLED { Ok(()) } else {
+        Err(public_error(StatusCode::SERVICE_UNAVAILABLE, "video_api_not_enabled", "公开视频 API 尚未通过 Fake Provider 验收，暂未启用"))
+    }
+}
 
 fn public_error(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
     (status, Json(json!({
@@ -132,6 +140,7 @@ pub async fn create(
     headers: HeaderMap,
     multipart: Multipart,
 ) -> Response {
+    if let Err(response) = public_video_gate() { return response; }
     let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
     let (model, prompt, seconds, aspect, input_reference) = match parse_multipart(multipart).await {
         Ok(value) => value,
@@ -219,6 +228,7 @@ pub async fn get(
     Extension(identity): Extension<ApiKeyIdentity>,
     Path(task_id): Path<String>,
 ) -> Response {
+    if let Err(response) = public_video_gate() { return response; }
     let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
     match task_store(&state).and_then(|store| store.get_by_api_key(&owner, &task_id)
         .map_err(|message| public_error(StatusCode::INTERNAL_SERVER_ERROR, "video_task_read_failed", message))) {
@@ -234,6 +244,7 @@ pub async fn cancel(
     Extension(identity): Extension<ApiKeyIdentity>,
     Path(task_id): Path<String>,
 ) -> Response {
+    if let Err(response) = public_video_gate() { return response; }
     let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
     let store = match task_store(&state) { Ok(value) => value, Err(response) => return response };
     match store.request_cancel_by_api_key(&owner, &task_id, now_ms()) {
@@ -380,6 +391,7 @@ pub async fn content(
     Path(task_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    if let Err(response) = public_video_gate() { return response; }
     serve_content(state, task_id, identity, headers, false).await
 }
 
@@ -390,6 +402,7 @@ pub async fn content_head(
     Path(task_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    if let Err(response) = public_video_gate() { return response; }
     serve_content(state, task_id, identity, headers, true).await
 }
 
@@ -469,6 +482,12 @@ mod tests {
             expires_at: Some(1_800_086_400_000),
             api_key_id: None,
         }
+    }
+
+    #[test]
+    fn public_video_routes_remain_fail_closed_until_fake_provider_acceptance() {
+        assert!(!PUBLIC_VIDEO_API_ENABLED);
+        assert!(public_video_gate().is_err());
     }
 
     #[test]
