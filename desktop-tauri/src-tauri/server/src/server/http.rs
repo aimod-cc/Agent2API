@@ -2483,6 +2483,34 @@ mod body_limit_tests {
                             assert_eq!(payload["error"]["code"], "video_api_not_enabled");
                         }
                     }
+
+                    // Parsing and strict field validation happen before the feature gate:
+                    // malformed input must not be hidden behind the generic 503 response.
+                    let malformed = [
+                        ("duplicate_field", "model", "muse-video", "model", "muse-video", "prompt", "A test video"),
+                        ("input_reference_not_supported", "model", "muse-video", "prompt", "A test video", "input_reference", "not-a-file"),
+                        ("invalid_seconds", "model", "muse-video", "prompt", "A test video", "seconds", "0"),
+                    ];
+                    for (expected, first_name, first_value, second_name, second_value, third_name, third_value) in malformed {
+                        let body = format!(
+                            "--{boundary}\r\nContent-Disposition: form-data; name=\"{first_name}\"\r\n\r\n{first_value}\r\n\
+                             --{boundary}\r\nContent-Disposition: form-data; name=\"{second_name}\"\r\n\r\n{second_value}\r\n\
+                             --{boundary}\r\nContent-Disposition: form-data; name=\"{third_name}\"\r\n\r\n{third_value}\r\n\
+                             --{boundary}--\r\n"
+                        );
+                        let response = router.clone().oneshot(
+                            Request::builder()
+                                .method(Method::POST)
+                                .uri("/v1/videos")
+                                .header("x-api-key", KEY)
+                                .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                                .body(Body::from(body))
+                                .unwrap()
+                        ).await.unwrap();
+                        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{expected}");
+                        let payload = json_body(response).await;
+                        assert_eq!(payload["error"]["code"], expected);
+                    }
                 });
             },
         );
