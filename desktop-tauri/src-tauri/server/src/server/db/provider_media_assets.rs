@@ -669,6 +669,67 @@ mod tests {
         assert_eq!(terminal.error_code.as_deref(), Some("worker_interrupted"));
     }
 
+
+    #[test]
+    fn prunes_only_old_unreferenced_sealed_assets_of_terminal_tasks() {
+        use super::super::provider_media_tasks::Status;
+        let (db, _guard) = TempDb::open("media-assets-sealed-orphans");
+        let tasks = TaskStore::new(db.clone());
+        let store = Store::new(db).unwrap();
+        let now = now_ms();
+        let make_sealed = |task_id: &str| {
+            let created = tasks.create(super::super::provider_media_tasks::Create {
+                task_id:task_id.into(),provider_id:"muse".into(),account_id:"account-a".into(),
+                media_kind:"video".into(),request_json:"{}".into(),request_digest:task_id.into(),
+                idempotency_key:None,api_key_id:None,now,expires_at:None,
+            }).unwrap();
+            let processing = tasks.advance("muse","account-a",task_id,created.revision,
+                Status::Processing,None,None,None,None,now+1).unwrap();
+            let asset = store.begin("muse","account-a",task_id,"video","video/mp4",now+2,None).unwrap();
+            store.append("muse","account-a",&asset.resource_id,0,b"\\0\\0\\0\\x18ftypisom").unwrap();
+            let sealed = store.seal("muse","account-a",&asset.resource_id).unwrap();
+            (processing,sealed)
+        };
+
+        let (cancel_processing,canceled_asset) = make_sealed("sealed-canceled");
+        let cancel_pending = tasks.request_cancel("muse","account-a","sealed-canceled",now+3).unwrap();
+        assert_eq!(cancel_pending.status,Status::CancelPending);
+        tasks.advance("muse","account-a","sealed-canceled",cancel_pending.revision,
+            Status::Canceled,None,None,None,None,now+4).unwrap();
+
+        let (failed_processing,failed_asset) = make_sealed("sealed-failed");
+        tasks.advance("muse","account-a","sealed-failed",failed_processing.revision,
+            Status::Failed,None,None,Some("test_failure"),Some("test"),now+4).unwrap();
+
+        let (completed_processing,completed_asset) = make_sealed("sealed-completed");
+        tasks.advance("muse","account-a","sealed-completed",completed_processing.revision,
+            Status::Completed,None,Some(&completed_asset.resource_id),None,None,now+4).unwrap();
+
+        let (_active_processing,active_asset) = make_sealed("sealed-processing");
+        let (fresh_processing,fresh_asset) = make_sealed("sealed-fresh-canceled");
+        let fresh_pending = tasks.request_cancel("muse","account-a","sealed-fresh-canceled",now+3).unwrap();
+        tasks.advance("muse","account-a","sealed-fresh-canceled",fresh_pending.revision,
+            Status::Canceled,None,None,None,None,now+4).unwrap();
+
+        let old = now.saturating_sub(48*60*60*1000);
+        for asset in [&canceled_asset,&failed_asset,&completed_asset,&active_asset] {
+            store.db.with_mut(|conn| conn.execute(
+                "UPDATE provider_media_resources SET updated_at=?1 WHERE resource_id=?2",
+                params![old,asset.resource_id],
+            )).unwrap().unwrap();
+        }
+        let stale_before = now.saturating_sub(24*60*60*1000);
+        assert_eq!(store.prune_unreferenced_sealed(now,stale_before,1000).unwrap(),2);
+        assert!(store.get("muse","account-a",&canceled_asset.resource_id).unwrap().is_none());
+        assert!(store.get("muse","account-a",&failed_asset.resource_id).unwrap().is_none());
+        assert!(store.get("muse","account-a",&completed_asset.resource_id).unwrap().is_some());
+        assert!(store.get("muse","account-a",&active_asset.resource_id).unwrap().is_some());
+        assert!(store.get("muse","account-a",&fresh_asset.resource_id).unwrap().is_some());
+        assert_eq!(tasks.get("muse","account-a","sealed-completed").unwrap().unwrap().status,Status::Completed);
+        assert_eq!(tasks.get("muse","account-a","sealed-processing").unwrap().unwrap().status,Status::Processing);
+        assert_eq!(tasks.get("muse","account-a","sealed-fresh-canceled").unwrap().unwrap().status,Status::Canceled);
+    }
+
     #[test]
     fn deleting_unsealed_asset_marks_its_task_failed() {
         let (db, _guard) = TempDb::open("media-assets-delete-writing");
