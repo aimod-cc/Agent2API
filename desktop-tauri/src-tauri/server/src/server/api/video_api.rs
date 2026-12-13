@@ -551,7 +551,7 @@ mod tests {
         assert_eq!(submissions.load(Ordering::SeqCst), 1);
 
         let asset = assets.begin("fake-video", "acct-A", &first.task_id, "video", "video/mp4", 210, None).unwrap();
-        let bytes = b"\\x00\\x00\\x00\\x18ftypisomFAKE-MP4-DATA";
+        let bytes: &[u8] = &[0, 0, 0, 24, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm', b'F', b'A', b'K', b'E', b'-', b'M', b'P', b'4', b'-', b'D', b'A', b'T', b'A'];
         assets.append("fake-video", "acct-A", &asset.resource_id, 0, bytes).unwrap();
         let sealed = assets.seal("fake-video", "acct-A", &asset.resource_id).unwrap();
         assert_eq!(sealed.state, "sealed");
