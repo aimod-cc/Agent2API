@@ -2094,6 +2094,34 @@ mod body_limit_tests {
             .unwrap_or(0)
     }
 
+    /// 视频 multipart 在进入解析器前由路由级 body limit 限制整个请求体。
+    #[test]
+    fn body_limits_video_multipart_rejects_oversized_request() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::body_limits_video_multipart_rejects_oversized_request"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    let mut body = String::from(
+                        "--video-limit\\r\\nContent-Disposition: form-data; name=\\"prompt\\"\\r\\n\\r\\n"
+                    );
+                    body.push_str(&"a".repeat(api::video_api::MAX_MULTIPART_BYTES));
+                    body.push_str("\\r\\n--video-limit--\\r\\n");
+                    let response = router.clone().oneshot(
+                        Request::builder()
+                            .method(Method::POST)
+                            .uri("/v1/videos")
+                            .header("x-api-key", KEY)
+                            .header("content-type", "multipart/form-data; boundary=video-limit")
+                            .body(Body::from(body))
+                            .expect("视频 multipart 请求构造不应失败"),
+                    ).await.expect("Router 的错误类型是 Infallible");
+                    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+                });
+            },
+        );
+    }
+
     /// count_tokens 的请求体比上限多 1 字节：413，不再解析
     #[test]
     fn body_limits_count_tokens_rejects_oversized_request() {
