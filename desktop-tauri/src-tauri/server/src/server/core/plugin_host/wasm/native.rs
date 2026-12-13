@@ -227,6 +227,12 @@ impl Context {
         // may advance only tasks belonging to this invocation's trusted account.
         if params["helper"] == "agent2api.media-tasks.v1" {
             self.permission("provider.media-tasks.v1")?;
+            if self.account.is_empty() {
+                return Err(proto::WireError::with_code(
+                    "持久化媒体任务需要可信账号上下文",
+                    "forbidden",
+                ));
+            }
             let operation = params["operation"].as_str().unwrap_or("");
             if !matches!(operation,
                 "task.create" | "task.get" | "task.advance" |
@@ -248,6 +254,12 @@ impl Context {
         // Ownership is taken exclusively from this invocation's trusted context.
         if params["helper"] == "agent2api.media-assets.v1" {
             self.permission("provider.media-assets.v1")?;
+            if self.account.is_empty() {
+                return Err(proto::WireError::with_code(
+                    "持久化媒体资源需要可信账号上下文",
+                    "forbidden",
+                ));
+            }
             let operation = params["operation"].as_str().unwrap_or("");
             if !matches!(operation,
                 "media.asset.begin" | "media.asset.append" | "media.asset.seal" |
@@ -586,8 +598,16 @@ mod muse_account_binding_tests {
     }
 
     fn media_context(callbacks: Arc<RecordingMediaCallbacks>, requires: &[&str]) -> Context {
+        media_context_for_account(callbacks, requires, "trusted-account")
+    }
+
+    fn media_context_for_account(
+        callbacks: Arc<RecordingMediaCallbacks>,
+        requires: &[&str],
+        account: &str,
+    ) -> Context {
         let shared = Shared::new(manifest::test_options("muse", requires), callbacks);
-        Context::new(shared, &json!({"account":"trusted-account"}), None,
+        Context::new(shared, &json!({"account":account}), None,
             tokio::time::Instant::now() + Duration::from_secs(5))
     }
 
@@ -643,6 +663,50 @@ mod muse_account_binding_tests {
         let mut unknown_asset_operation = media_context(callbacks.clone(), &["provider.media-assets.v1"]);
         assert!(unknown_asset_operation.native(&json!({
             "helper":"agent2api.media-assets.v1","operation":"media.asset.export","payload":{}
+        })).await.is_err());
+
+        assert!(callbacks.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn wasm_native_media_bridges_require_trusted_account_context() {
+        let callbacks = Arc::new(RecordingMediaCallbacks::default());
+        let mut task_context = media_context_for_account(
+            callbacks.clone(), &["provider.media-tasks.v1"], "",
+        );
+        assert!(task_context.native(&json!({
+            "helper":"agent2api.media-tasks.v1",
+            "operation":"task.create",
+            "payload":{"task_id":"unscoped-task"}
+        })).await.is_err());
+
+        let mut asset_context = media_context_for_account(
+            callbacks.clone(), &["provider.media-assets.v1"], "",
+        );
+        assert!(asset_context.native(&json!({
+            "helper":"agent2api.media-assets.v1",
+            "operation":"media.asset.begin",
+            "payload":{"resource_id":"unscoped-resource"}
+        })).await.is_err());
+
+        assert!(callbacks.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn wasm_native_media_bridges_do_not_cross_grant_task_and_asset_capabilities() {
+        let callbacks = Arc::new(RecordingMediaCallbacks::default());
+        let mut task_only = media_context(callbacks.clone(), &["provider.media-tasks.v1"]);
+        assert!(task_only.native(&json!({
+            "helper":"agent2api.media-assets.v1",
+            "operation":"media.asset.begin",
+            "payload":{}
+        })).await.is_err());
+
+        let mut asset_only = media_context(callbacks.clone(), &["provider.media-assets.v1"]);
+        assert!(asset_only.native(&json!({
+            "helper":"agent2api.media-tasks.v1",
+            "operation":"task.create",
+            "payload":{}
         })).await.is_err());
 
         assert!(callbacks.calls.lock().unwrap().is_empty());
