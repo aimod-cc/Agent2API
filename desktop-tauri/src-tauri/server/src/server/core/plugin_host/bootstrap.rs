@@ -1229,6 +1229,7 @@ mod persistent_media_asset_tests {
                 "revision":canceled_upload["revision"],
                 "status":"processing"
             })).unwrap();
+        assert_eq!(canceled_processing["status"], "processing");
         let canceled_asset = persistent_media_asset_call(&reopened, "muse", "account-a",
             "media.asset.begin", &serde_json::json!({
                 "task_id":canceled_task_id,
