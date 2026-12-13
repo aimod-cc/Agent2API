@@ -158,10 +158,6 @@ pub async fn create(
     if input_reference.is_some() {
         return public_error(StatusCode::BAD_REQUEST, "input_reference_not_supported", "当前 Muse 视频适配器尚不支持参考文件");
     }
-    if !plugin_host::serves_provider(VIDEO_PROVIDER) {
-        return public_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable", "Muse 视频提供商暂不可用");
-    }
-
     let idempotency_key = match headers.get("idempotency-key") {
         None => None,
         Some(value) => match value.to_str().ok().map(str::trim).filter(|value| !value.is_empty() && value.len() <= 256) {
@@ -202,6 +198,10 @@ pub async fn create(
             return (StatusCode::ACCEPTED, Json(public_task(&existing))).into_response();
         }
     }
+    if !plugin_host::serves_provider(VIDEO_PROVIDER) {
+        return public_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable", "Muse 视频提供商暂不可用");
+    }
+
     let accounts = state.store().list_accounts();
     let candidates = accounts.get("accounts").and_then(Value::as_array);
     let account = candidates.into_iter().flatten().find_map(|entry| {
