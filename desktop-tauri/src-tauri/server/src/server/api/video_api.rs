@@ -4,7 +4,7 @@
 //! by the account-isolated Muse worker; API-key identity is injected by the
 //! gateway authentication middleware and never accepted from client input.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use axum::{
     body::Body,
@@ -90,12 +90,22 @@ fn size_to_aspect(size: &str) -> Option<&'static str> {
     }
 }
 
-async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u64, String, Option<String>), Response> {
+fn validate_multipart_field(seen: &mut HashSet<String>, name: &str) -> Result<(), Response> {
+    if !matches!(name, "model" | "prompt" | "seconds" | "size") {
+        return Err(public_error(StatusCode::BAD_REQUEST, "unknown_field", "请求包含不支持的字段"));
+    }
+    if !seen.insert(name.to_string()) {
+        return Err(public_error(StatusCode::BAD_REQUEST, "duplicate_field", "multipart 字段不能重复"));
+    }
+    Ok(())
+}
+
+async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u64, String), Response> {
     let mut model = None;
     let mut prompt = None;
     let mut seconds = None;
     let mut size = None;
-    let input_reference = None;
+    let mut seen_fields = HashSet::new();
     let mut total_bytes = 0usize;
     while let Some(mut field) = multipart.next_field().await.map_err(|_| public_error(
         StatusCode::BAD_REQUEST, "invalid_multipart", "无法解析 multipart 请求体",
@@ -106,9 +116,7 @@ async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u6
         if name == "input_reference" {
             return Err(public_error(StatusCode::BAD_REQUEST, "input_reference_not_supported", "当前 Muse 视频适配器尚不支持参考文件"));
         }
-        if !matches!(name.as_str(), "model" | "prompt" | "seconds" | "size") {
-            return Err(public_error(StatusCode::BAD_REQUEST, "unknown_field", "请求包含不支持的字段"));
-        }
+        validate_multipart_field(&mut seen_fields, &name)?;
 
         // Read incrementally and enforce one aggregate payload budget across all
         // text fields. Never call Field::text()/bytes(), which buffer a whole field.
@@ -150,7 +158,7 @@ async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u6
     let size = size_to_aspect(size.as_deref().unwrap_or("1280x720")).ok_or_else(|| public_error(
         StatusCode::BAD_REQUEST, "invalid_size", "size 仅支持 1280x720、720x1280、1024x1024、1440x1080、1080x1440",
     ))?;
-    Ok((model, prompt, seconds, size.to_string(), input_reference))
+    Ok((model, prompt, seconds, size.to_string()))
 }
 
 /// POST /v1/videos (multipart/form-data).
@@ -163,7 +171,7 @@ pub async fn create(
 ) -> Response {
     if let Err(response) = public_video_gate() { return response; }
     let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
-    let (model, prompt, seconds, aspect, input_reference) = match parse_multipart(multipart).await {
+    let (model, prompt, seconds, aspect) = match parse_multipart(multipart).await {
         Ok(value) => value,
         Err(response) => return response,
     };
@@ -175,9 +183,6 @@ pub async fn create(
         || !crate::server::core::key_scope::allows_provider(scope, VIDEO_PROVIDER)
     {
         return public_error(StatusCode::FORBIDDEN, "model_not_allowed", "当前 API Key 无权使用该视频模型");
-    }
-    if input_reference.is_some() {
-        return public_error(StatusCode::BAD_REQUEST, "input_reference_not_supported", "当前 Muse 视频适配器尚不支持参考文件");
     }
     let idempotency_key = match headers.get("idempotency-key") {
         None => None,
@@ -520,6 +525,16 @@ mod tests {
             expires_at: Some(1_800_086_400_000),
             api_key_id: None,
         }
+    }
+
+    #[test]
+    fn multipart_fields_must_be_supported_and_unique() {
+        let mut seen = HashSet::new();
+        assert!(validate_multipart_field(&mut seen, "model").is_ok());
+        assert!(validate_multipart_field(&mut seen, "prompt").is_ok());
+        assert!(validate_multipart_field(&mut seen, "model").is_err());
+        assert!(validate_multipart_field(&mut seen, "input_reference").is_err());
+        assert!(validate_multipart_field(&mut seen, "unexpected").is_err());
     }
 
     #[test]
