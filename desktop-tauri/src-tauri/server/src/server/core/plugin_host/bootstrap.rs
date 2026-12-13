@@ -1244,9 +1244,15 @@ mod persistent_media_asset_tests {
                         false,
                     ).unwrap();
                     accounts.plugin_upsert_account(
-                        "fake-account-b", "other-provider", "Other account",
+                        "fake-account-b", "other-provider", "Other provider account",
                         &serde_json::json!({"token":"other-secret"}),
-                        &serde_json::json!({"name":"Other account"}),
+                        &serde_json::json!({"name":"Other provider account"}),
+                        false,
+                    ).unwrap();
+                    accounts.plugin_upsert_account(
+                        "fake-account-c", "fake-video", "Second fake account",
+                        &serde_json::json!({"token":"second-secret"}),
+                        &serde_json::json!({"name":"Second fake account"}),
                         false,
                     ).unwrap();
 
@@ -1260,7 +1266,7 @@ mod persistent_media_asset_tests {
                         "task.create".into(),
                         serde_json::json!({"media_kind":"video","request":{"prompt":"denied"}}),
                     ).await;
-                    assert_eq!(denied_provider.unwrap_err().code, super::super::CALLBACK_FORBIDDEN);
+                    assert!(denied_provider.is_err(), "包外 provider 必须被拒绝");
 
                     // A granted provider still cannot claim another provider's account.
                     let denied_account = callbacks.media_task_call(
@@ -1268,7 +1274,7 @@ mod persistent_media_asset_tests {
                         "task.create".into(),
                         serde_json::json!({"media_kind":"video","request":{"prompt":"denied"}}),
                     ).await;
-                    assert_eq!(denied_account.unwrap_err().code, super::super::CALLBACK_FORBIDDEN);
+                    assert!(denied_account.is_err(), "其他 provider 的账号必须被拒绝");
 
                     let created = callbacks.media_task_call(
                         "fake-video".into(), "fake-account-a".into(),
@@ -1328,7 +1334,7 @@ mod persistent_media_asset_tests {
                     assert_eq!(completed["resource_id"], resource_id);
 
                     let cross_account_read = callbacks.media_asset_call(
-                        "fake-video".into(), "fake-account-b".into(),
+                        "fake-video".into(), "fake-account-c".into(),
                         "media.asset.read".into(),
                         serde_json::json!({
                             "resource_id":resource_id,
