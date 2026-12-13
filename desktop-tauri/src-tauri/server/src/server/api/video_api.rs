@@ -448,7 +448,7 @@ pub fn public_task(task: &Task) -> Value {
 }
 
 fn safe_error_code(value: &str) -> &str {
-    if value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+    if !value.is_empty() && value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
         value
     } else {
         "video_generation_failed"
@@ -560,5 +560,7 @@ mod tests {
         let view = public_task(&value);
         assert_eq!(view["error"]["code"], "video_generation_failed");
         assert_eq!(view["error"]["message"], "failure");
+        value.error_code = Some(String::new());
+        assert_eq!(public_task(&value)["error"]["code"], "video_generation_failed");
     }
 }
