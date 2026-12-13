@@ -394,6 +394,58 @@ impl Store {
         Ok(count)
     }
 
+
+    /// Reclaim sealed bytes left behind when a task became terminal before its
+    /// resource pointer could be committed (for example, cancellation racing
+    /// with the final seal). A 24-hour grace period avoids racing a live worker.
+    /// Completed tasks and resources still referenced by any task are preserved.
+    pub fn prune_unreferenced_sealed(&self, now: i64, stale_before: i64, limit: usize) -> Result<usize, String> {
+        if limit == 0 || limit > 1000 || stale_before > now {
+            return Err("媒体孤立封存资源清理参数无效".into());
+        }
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
+        let removed = self.db.with_mut(|conn| -> Result<Vec<String>, String> {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let keys = {
+                let mut statement = tx.prepare(
+                    "SELECT r.resource_id,r.storage_key
+                     FROM provider_media_resources r
+                     JOIN provider_media_tasks t ON t.task_id=r.task_id
+                     WHERE r.state='sealed'
+                       AND r.updated_at <= ?1
+                       AND t.status IN ('failed','canceled')
+                       AND (t.resource_id IS NULL OR t.resource_id != r.resource_id)
+                     ORDER BY r.updated_at ASC,r.resource_id ASC LIMIT ?2"
+                ).map_err(|e| e.to_string())?;
+                let rows = statement.query_map(params![stale_before, limit as i64], |row| {
+                    Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?))
+                }).map_err(|e| e.to_string())?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?
+            };
+            for (resource_id, _) in &keys {
+                tx.execute(
+                    "DELETE FROM provider_media_resources
+                     WHERE resource_id=?1 AND state='sealed'
+                       AND EXISTS (
+                         SELECT 1 FROM provider_media_tasks t
+                         WHERE t.task_id=provider_media_resources.task_id
+                           AND t.status IN ('failed','canceled')
+                           AND (t.resource_id IS NULL OR t.resource_id != provider_media_resources.resource_id)
+                       )",
+                    [resource_id],
+                ).map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(keys.into_iter().map(|(_,key)| key).collect())
+        }).ok_or_else(|| "媒体资源数据库暂不可用".to_string())??;
+        let count = removed.len();
+        for key in removed {
+            let _ = fs::remove_file(self.path(&key, false)?);
+            let _ = fs::remove_file(self.path(&key, true)?);
+        }
+        Ok(count)
+    }
+
     /// Reconcile the private directory after a crash. Rows are authoritative:
     /// files without a database resource row are safe to unlink.
     pub fn cleanup_orphans(&self) -> Result<usize, String> {
