@@ -577,7 +577,44 @@ fn v49_provider_media_tasks_schema_enforces_durable_task_invariants() {
 }
 
 #[test]
-fn schema_v49_upgrade_is_idempotent_and_preserves_existing_tasks() {
+fn v50_api_key_owner_migration_scopes_idempotency_without_reassigning_legacy_tasks() {
+    let conn = Connection::open_in_memory().unwrap();
+    let mut cleaned = 0;
+    for v in 1..=49 {
+        apply_version(&conn, v, &mut cleaned).unwrap();
+    }
+    conn.execute(
+        "INSERT INTO provider_media_tasks
+         (task_id,provider_id,account_id,media_kind,status,request_json,request_digest,idempotency_key,created_at,updated_at)
+         VALUES ('legacy','muse','acct','video','queued','{}','legacy-digest','same-key',1,1)",
+        [],
+    ).unwrap();
+    apply_version(&conn, 50, &mut cleaned).unwrap();
+
+    let legacy_owner: Option<String> = conn.query_row(
+        "SELECT api_key_id FROM provider_media_tasks WHERE task_id='legacy'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(legacy_owner, None);
+
+    for (task_id, owner) in [("key-a", "owner-a"), ("key-b", "owner-b")] {
+        conn.execute(
+            "INSERT INTO provider_media_tasks
+             (task_id,provider_id,account_id,media_kind,status,request_json,request_digest,idempotency_key,created_at,updated_at,api_key_id)
+             VALUES (?1,'muse','acct','video','queued','{}','digest','same-key',2,2,?2)",
+            rusqlite::params![task_id, owner],
+        ).unwrap();
+    }
+    assert!(conn.execute(
+        "INSERT INTO provider_media_tasks
+         (task_id,provider_id,account_id,media_kind,status,request_json,request_digest,idempotency_key,created_at,updated_at,api_key_id)
+         VALUES ('duplicate','muse','acct','video','queued','{}','digest','same-key',3,3,'owner-a')",
+        [],
+    ).is_err());
+}
+
+#[test]
+fn schema_v50_upgrade_is_idempotent_and_preserves_existing_tasks_and_unowned_legacy_rows() {
     let conn = Connection::open_in_memory().unwrap();
     let mut cleaned = 0;
     for v in 1..=49 {
@@ -592,7 +629,12 @@ fn schema_v49_upgrade_is_idempotent_and_preserves_existing_tasks() {
         [],
     ).unwrap();
     migrate(&conn).unwrap();
-    assert_eq!(version(&conn), 49);
+    assert_eq!(version(&conn), 50);
+    let owner: Option<String> = conn.query_row(
+        "SELECT api_key_id FROM provider_media_tasks WHERE task_id='kept'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(owner, None);
     let status: String = conn.query_row(
         "SELECT status FROM provider_media_tasks WHERE task_id='kept'",
         [], |row| row.get(0),
