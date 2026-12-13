@@ -173,6 +173,32 @@ impl Store {
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
+    /// Resolves an existing public task by API Key + provider + media kind + idempotency key.
+    /// This lookup intentionally ignores the currently selected account: retries must return
+    /// the original task even if account ordering or health-based routing has changed.
+    pub fn get_by_api_key_and_idempotency(
+        &self, api_key_id: &str, provider: &str, media_kind: &str, key: &str,
+    ) -> Result<Option<Task>, String> {
+        if api_key_id.is_empty() || api_key_id.len() > 128
+            || provider.is_empty() || provider.len() > 128
+            || !matches!(media_kind, "image" | "video")
+            || key.is_empty() || key.len() > 256
+        {
+            return Err("媒体任务幂等查询参数无效".into());
+        }
+        self.db.with(|conn| {
+            conn.query_row(
+                "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                        idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
+                 FROM provider_media_tasks
+                 WHERE api_key_id=?1 AND provider_id=?2 AND media_kind=?3 AND idempotency_key=?4
+                 ORDER BY created_at ASC,task_id ASC LIMIT 1",
+                params![api_key_id, provider, media_kind, key], row_to_task,
+            ).optional().map_err(|e| e.to_string())
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
     /// Atomically verifies API Key ownership and persists cancellation intent.
     pub fn request_cancel_by_api_key(
         &self, api_key_id: &str, task_id: &str, now: i64,
@@ -537,6 +563,32 @@ mod tests {
         retry_a.api_key_id = Some("gateway-key-a".into());
         let retry = store.create(retry_a).unwrap();
         assert_eq!(retry.task_id, first_a.task_id);
+    }
+
+    #[test]
+    fn public_idempotency_lookup_survives_account_rerouting() {
+        let store = store();
+        let mut original = input("original-task", Some("stable-request-key"), "same-request");
+        original.api_key_id = Some("gateway-owner".into());
+        original.account_id = "acct-A".into();
+        store.create(original).unwrap();
+
+        let mut rerouted = input("rerouted-task", Some("stable-request-key"), "same-request");
+        rerouted.api_key_id = Some("gateway-owner".into());
+        rerouted.account_id = "acct-B".into();
+        store.create(rerouted).unwrap();
+
+        let found = store.get_by_api_key_and_idempotency(
+            "gateway-owner", "muse", "video", "stable-request-key",
+        ).unwrap().unwrap();
+        assert_eq!(found.task_id, "original-task");
+        assert_eq!(found.account_id, "acct-A");
+        assert!(store.get_by_api_key_and_idempotency(
+            "other-owner", "muse", "video", "stable-request-key",
+        ).unwrap().is_none());
+        assert!(store.get_by_api_key_and_idempotency(
+            "gateway-owner", "muse", "image", "stable-request-key",
+        ).unwrap().is_none());
     }
 
     #[test]
