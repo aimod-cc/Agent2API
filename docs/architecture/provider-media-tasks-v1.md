@@ -82,7 +82,7 @@ Large media must never be returned in one helper JSON response.
 - Host serves the resource via an authenticated, range-capable content route. Video content must support HTTP Range and HEAD.
 - Resource handles are opaque and scoped; the Provider cannot choose arbitrary host filesystem paths or read another task's resource.
 
-Initial limits should be conservative and configurable (e.g. image 32 MiB, video 512 MiB) and enforced before disk allocation. Temporary partial resources are cleaned on task failure, cancellation, expiry, and startup recovery.
+Initial per-resource limits are enforced before and during writes (image 32 MiB, video 2 GiB). The host additionally enforces an 8 GiB committed-byte quota per provider/account across writing and sealed resources; expired assets do not consume quota. Quota checks run in the serialized append transaction, so parallel uploads for one account cannot race past the ceiling and another account is unaffected. Temporary partial resources are cleaned on task failure, cancellation, expiry, and startup recovery.
 
 ## Initial host persistence slice (implemented)
 
