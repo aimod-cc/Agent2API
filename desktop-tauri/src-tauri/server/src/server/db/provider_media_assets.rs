@@ -286,29 +286,34 @@ impl Store {
                 let digest = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
                 fs::rename(&part, &blob).map_err(|e| format!("封存媒体文件失败: {e}"))?;
                 renamed = true;
-                tx.execute(
+                if let Err(error) = tx.execute(
                     "UPDATE provider_media_resources SET state='sealed',byte_length=next_offset,sha256=?1,
                      revision=revision+1,updated_at=?2 WHERE resource_id=?3 AND state='writing'",
                     params![digest, now_ms(), resource_id],
-                ).map_err(|error| error.to_string())?;
+                ) {
+                    let _ = fs::rename(&blob, &part);
+                    return Err(error.to_string());
+                }
             } else if row.state != "sealed" {
                 return Err("媒体资源状态不允许封存".into());
             }
-            let update = tx.execute(
+            let changed = match tx.execute(
                 "UPDATE provider_media_tasks SET status='completed',resource_id=?1,
                  error_code=NULL,error_message=NULL,revision=revision+1,updated_at=?2
                  WHERE task_id=(SELECT task_id FROM provider_media_resources WHERE resource_id=?1)
                    AND provider_id=?3 AND account_id=?4 AND revision=?5
                    AND status IN ('queued','processing') AND cancel_requested=0",
                 params![resource_id, now_ms(), provider, account, task.2],
-            );
-            if let Err(error) = update {
-                if renamed {
-                    let _ = fs::rename(self.path(&row.storage_key, true)?, self.path(&row.storage_key, false)?);
+            ) {
+                Ok(changed) => changed,
+                Err(error) => {
+                    if renamed {
+                        let _ = fs::rename(self.path(&row.storage_key, true)?, self.path(&row.storage_key, false)?);
+                    }
+                    return Err(error.to_string());
                 }
-                return Err(error.to_string());
-            }
-            if update.unwrap_or(0) != 1 {
+            };
+            if changed != 1 {
                 if renamed {
                     let _ = fs::rename(self.path(&row.storage_key, true)?, self.path(&row.storage_key, false)?);
                 }
