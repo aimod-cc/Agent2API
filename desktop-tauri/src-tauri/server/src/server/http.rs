@@ -2511,6 +2511,47 @@ mod body_limit_tests {
                         let payload = json_body(response).await;
                         assert_eq!(payload["error"]["code"], expected);
                     }
+
+                    // Enforce both the per-prompt cap and aggregate multipart budget
+                    // through the real HTTP extractor, not only helper-level tests.
+                    let oversized_prompt = format!(
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmuse-video\r\n\
+                         --{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{}\r\n\
+                         --{boundary}--\r\n",
+                        "p".repeat(crate::server::api::video_api::MAX_MULTIPART_BYTES.min(32 * 1024))
+                    );
+                    let response = router.clone().oneshot(
+                        Request::builder()
+                            .method(Method::POST)
+                            .uri("/v1/videos")
+                            .header("x-api-key", KEY)
+                            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                            .body(Body::from(oversized_prompt))
+                            .unwrap()
+                    ).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+                    let payload = json_body(response).await;
+                    assert_eq!(payload["error"]["code"], "prompt_too_large");
+
+                    let aggregate_overflow = format!(
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n\
+                         --{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{}\r\n\
+                         --{boundary}--\r\n",
+                        "m".repeat(20 * 1024 + 1),
+                        "p".repeat(20 * 1024)
+                    );
+                    let response = router.clone().oneshot(
+                        Request::builder()
+                            .method(Method::POST)
+                            .uri("/v1/videos")
+                            .header("x-api-key", KEY)
+                            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                            .body(Body::from(aggregate_overflow))
+                            .unwrap()
+                    ).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+                    let payload = json_body(response).await;
+                    assert_eq!(payload["error"]["code"], "multipart_too_large");
                 });
             },
         );
