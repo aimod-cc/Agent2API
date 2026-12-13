@@ -155,6 +155,60 @@ impl Store {
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
+    /// Looks up a public task using the authenticated gateway API Key identity.
+    /// Provider/account values are deliberately not accepted from the caller.
+    pub fn get_by_api_key(&self, api_key_id: &str, task_id: &str) -> Result<Option<Task>, String> {
+        if api_key_id.is_empty() || api_key_id.len() > 128 {
+            return Err("网关 API Key 身份无效".into());
+        }
+        self.db.with(|conn| {
+            conn.query_row(
+                "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                        idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
+                 FROM provider_media_tasks WHERE task_id=?1 AND api_key_id=?2",
+                params![task_id, api_key_id], row_to_task,
+            ).optional().map_err(|e| e.to_string())
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
+    /// Atomically verifies API Key ownership and persists cancellation intent.
+    pub fn request_cancel_by_api_key(
+        &self, api_key_id: &str, task_id: &str, now: i64,
+    ) -> Result<Task, String> {
+        if api_key_id.is_empty() || api_key_id.len() > 128 {
+            return Err("网关 API Key 身份无效".into());
+        }
+        self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let current = tx.query_row(
+                "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                        idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
+                 FROM provider_media_tasks WHERE task_id=?1 AND api_key_id=?2",
+                params![task_id, api_key_id], row_to_task,
+            ).optional().map_err(|e| e.to_string())?
+                .ok_or("媒体任务不存在或无权访问")?;
+            if current.status.terminal() || current.status == Status::CancelPending {
+                tx.commit().map_err(|e| e.to_string())?;
+                return Ok(current);
+            }
+            let next_status = if current.status == Status::Queued {
+                Status::Canceled
+            } else {
+                Status::CancelPending
+            };
+            tx.execute(
+                "UPDATE provider_media_tasks SET status=?1,cancel_requested=1,
+                 revision=revision+1,updated_at=?2 WHERE task_id=?3 AND api_key_id=?4 AND revision=?5",
+                params![next_status.as_str(), now, task_id, api_key_id, current.revision as i64],
+            ).map_err(|e| e.to_string())?;
+            let updated = read_by_id(&tx, task_id)?.ok_or("媒体任务更新后无法读取")?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(updated)
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
     /// Lists account-scoped task history newest-first. The composite cursor avoids
     /// skipping tasks created in the same millisecond.
     pub fn list(
@@ -447,6 +501,21 @@ mod tests {
         assert_eq!(first.task_id, same.task_id);
         assert!(store.create(input("task-3", Some("key-1"), "different")).is_err());
         assert!(store.get("muse", "acct-B", "task-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn public_task_lookup_and_cancel_are_owned_by_api_key() {
+        let store = store();
+        let mut input = input("owned-task", None, "digest");
+        input.api_key_id = Some("owner-a".into());
+        store.create(input).unwrap();
+
+        assert!(store.get_by_api_key("owner-b", "owned-task").unwrap().is_none());
+        assert_eq!(store.get_by_api_key("owner-a", "owned-task").unwrap().unwrap().api_key_id.as_deref(), Some("owner-a"));
+        assert!(store.request_cancel_by_api_key("owner-b", "owned-task", 200).is_err());
+        let canceled = store.request_cancel_by_api_key("owner-a", "owned-task", 201).unwrap();
+        assert_eq!(canceled.status, Status::Canceled);
+        assert!(canceled.cancel_requested);
     }
 
     #[test]
