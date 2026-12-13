@@ -653,8 +653,26 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=0-9", 100), Ok((0, 9)));
         assert_eq!(parse_byte_range("bytes=90-", 100), Ok((90, 99)));
         assert_eq!(parse_byte_range("bytes=-10", 100), Ok((90, 99)));
+        assert_eq!(parse_byte_range("bytes=-500", 100), Ok((0, 99)));
+        assert_eq!(parse_byte_range("bytes=10-500", 100), Ok((10, 99)));
         assert!(parse_byte_range("bytes=0-9,20-29", 100).is_err());
         assert!(parse_byte_range("bytes=100-", 100).is_err());
+        assert!(parse_byte_range("bytes=9-8", 100).is_err());
+        assert!(parse_byte_range("bytes=-0", 100).is_err());
+        assert!(parse_byte_range("bytes=-1", 0).is_err());
+        assert!(parse_byte_range("bytes=0-", 0).is_err());
+        assert!(parse_byte_range("bytes=18446744073709551616-", 100).is_err());
+        assert!(parse_byte_range("bytes=-18446744073709551616", 100).is_err());
+    }
+
+    #[test]
+    fn media_content_headers_are_private_and_prevent_sniffing() {
+        let headers = content_headers("video/mp4", 1234, Some("abc123"));
+        assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "video/mp4");
+        assert_eq!(headers.get(header::ACCEPT_RANGES).unwrap(), "bytes");
+        assert_eq!(headers.get(header::ETAG).unwrap(), "\"abc123\"");
+        assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "private, no-store");
+        assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
     }
 
     #[test]
