@@ -479,6 +479,7 @@ fn persistent_media_asset_call(
                     request_json: request,
                     request_digest: digest,
                     idempotency_key: None,
+                    api_key_id: None,
                     now,
                     expires_at: None,
                 })?
@@ -656,6 +657,7 @@ fn persistent_media_task_call(
                 request_json,
                 request_digest: request_digest.clone(),
                 idempotency_key,
+                    api_key_id: None,
                 now,
                 expires_at,
             })?;
