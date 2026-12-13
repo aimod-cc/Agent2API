@@ -1215,6 +1215,51 @@ mod persistent_media_asset_tests {
             .decode(persisted_asset["data"].as_str().unwrap()).unwrap();
         assert_eq!(persisted_bytes, media_bytes);
 
+        // Exercise cancellation through the same host bridge before sealing.
+        // A late provider output must not publish a resource or complete the task.
+        let canceled_upload = persistent_media_task_call(&reopened, "muse", "account-a",
+            "task.create", &serde_json::json!({
+                "media_kind":"video",
+                "request":{"prompt":"output must lose to cancellation","duration":5}
+            })).unwrap();
+        let canceled_task_id = canceled_upload["task_id"].as_str().unwrap().to_string();
+        let canceled_processing = persistent_media_task_call(&reopened, "muse", "account-a",
+            "task.advance", &serde_json::json!({
+                "task_id":canceled_task_id,
+                "revision":canceled_upload["revision"],
+                "status":"processing"
+            })).unwrap();
+        let canceled_asset = persistent_media_asset_call(&reopened, "muse", "account-a",
+            "media.asset.begin", &serde_json::json!({
+                "task_id":canceled_task_id,
+                "kind":"video",
+                "mime":"video/mp4"
+            })).unwrap();
+        let canceled_resource_id = canceled_asset["resource_id"].as_str().unwrap().to_string();
+        let canceled_append = persistent_media_asset_call(&reopened, "muse", "account-a",
+            "media.asset.append", &serde_json::json!({
+                "resource_id":canceled_resource_id,
+                "offset":0,
+                "data":encoded
+            })).unwrap();
+        assert_eq!(canceled_append["next_offset"].as_u64(), Some(media_bytes.len() as u64));
+        let cancel_intent = persistent_media_task_call(&reopened, "muse", "account-a",
+            "task.request_cancel", &serde_json::json!({"task_id":canceled_task_id})).unwrap();
+        assert_eq!(cancel_intent["status"], "cancel_pending");
+        assert_eq!(cancel_intent["cancel_requested"], true);
+        assert!(persistent_media_asset_call(&reopened, "muse", "account-a",
+            "media.asset.seal", &serde_json::json!({"resource_id":canceled_resource_id})).is_err());
+        let canceled_after_late_output = persistent_media_task_call(&reopened, "muse", "account-a",
+            "task.get", &serde_json::json!({"task_id":canceled_task_id})).unwrap();
+        assert_eq!(canceled_after_late_output["status"], "cancel_pending");
+        assert_eq!(canceled_after_late_output["cancel_requested"], true);
+        assert!(canceled_after_late_output["resource_id"].is_null());
+        let canceled_resource = persistent_media_asset_call(&reopened, "muse", "account-a",
+            "media.asset.list", &serde_json::json!({"limit":50})).unwrap();
+        assert!(!canceled_resource.as_array().unwrap().iter().any(|asset|
+            asset["resource_id"].as_str() == Some(canceled_resource_id.as_str())
+                && asset["state"] == "sealed"));
+
         drop(reopened);
         let _ = std::fs::remove_dir_all(dir);
     }
