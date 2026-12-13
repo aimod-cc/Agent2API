@@ -381,10 +381,10 @@ impl GatewayCallbacks for StoreCallbacks {
     > {
         Box::pin(async move {
             self.check_provider(&provider)?;
-            let actual = self.check_account(&account, Some(&provider))?;
+            self.check_account(&account, Some(&provider))?;
             let store = self.store.clone();
             crate::server::core::blocking::run(move || {
-                persistent_media_asset_call(&store, &provider, &actual, &operation, &payload)
+                persistent_media_asset_call(&store, &provider, &account, &operation, &payload)
             }).await
                 .map_err(|error| proto::WireError::with_code(error.message, proto::WireError::INTERNAL))?
                 .map_err(|message| proto::WireError::with_code(message, "bad_params"))
@@ -402,10 +402,10 @@ impl GatewayCallbacks for StoreCallbacks {
     > {
         Box::pin(async move {
             self.check_provider(&provider)?;
-            let actual = self.check_account(&account, Some(&provider))?;
+            self.check_account(&account, Some(&provider))?;
             let store = self.store.clone();
             crate::server::core::blocking::run(move || {
-                persistent_media_task_call(&store, &provider, &actual, &operation, &payload)
+                persistent_media_task_call(&store, &provider, &account, &operation, &payload)
             }).await
                 .map_err(|error| proto::WireError::with_code(error.message, proto::WireError::INTERNAL))?
                 .map_err(|message| proto::WireError::with_code(message, "bad_params"))
