@@ -27,6 +27,14 @@ fn media_lock() -> &'static Mutex<()> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Usage {
+    pub used_bytes: u64,
+    pub quota_bytes: u64,
+    pub asset_count: u64,
+    pub writing_count: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Asset {
     pub resource_id: String,
     pub task_id: String,
@@ -108,6 +116,33 @@ impl Store {
             return Err(error);
         }
         self.get(provider, account, &resource_id)?.ok_or_else(|| "媒体资源写入后无法读取".to_string())
+    }
+
+    /// Return the current account-scoped storage ledger for management surfaces.
+    /// The same accounting rules are used by append(): writing bytes reserve their
+    /// committed offset and sealed resources count their immutable byte_length.
+    pub fn usage(&self, provider: &str, account: &str) -> Result<Usage, String> {
+        self.db.with(|conn| conn.query_row(
+            "SELECT
+                COALESCE(SUM(CASE
+                    WHEN r.state='writing' THEN r.next_offset
+                    WHEN r.state='sealed' THEN COALESCE(r.byte_length,0)
+                    ELSE 0 END),0),
+                COUNT(*),
+                COALESCE(SUM(CASE WHEN r.state='writing' THEN 1 ELSE 0 END),0)
+             FROM provider_media_resources r
+             JOIN provider_media_tasks t ON t.task_id=r.task_id
+             WHERE t.provider_id=?1 AND t.account_id=?2
+               AND (r.expires_at IS NULL OR r.expires_at > ?3)",
+            params![provider, account, now_ms()],
+            |row| Ok(Usage {
+                used_bytes: row.get::<_,i64>(0)?.max(0) as u64,
+                quota_bytes: MAX_ACCOUNT_BYTES,
+                asset_count: row.get::<_,i64>(1)?.max(0) as u64,
+                writing_count: row.get::<_,i64>(2)?.max(0) as u64,
+            }),
+        ).map_err(|e| e.to_string()))
+            .ok_or_else(|| "媒体资源数据库暂不可用".to_string())?
     }
 
     /// Append exactly at the caller's expected offset. A retry with a stale offset
@@ -598,6 +633,37 @@ mod tests {
         assert_eq!(updated.status, super::super::provider_media_tasks::Status::Failed);
         assert_eq!(updated.error_code.as_deref(), Some("media_asset_deleted"));
         assert!(updated.resource_id.is_none());
+    }
+
+    #[test]
+    fn usage_reports_only_current_account_unexpired_media() {
+        let (db, _guard) = TempDb::open("media-assets-usage");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let task_a = tasks.create(super::super::provider_media_tasks::Create {
+            task_id:"usage-a".into(),provider_id:"muse".into(),account_id:"account-a".into(),
+            media_kind:"image".into(),request_json:"{}".into(),request_digest:"usage-a".into(),
+            idempotency_key:None,now,expires_at:None,
+        }).unwrap();
+        let task_b = tasks.create(super::super::provider_media_tasks::Create {
+            task_id:"usage-b".into(),provider_id:"muse".into(),account_id:"account-b".into(),
+            media_kind:"image".into(),request_json:"{}".into(),request_digest:"usage-b".into(),
+            idempotency_key:None,now,expires_at:None,
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        let a = store.begin("muse","account-a",&task_a.task_id,"image","image/png",now,None).unwrap();
+        let b = store.begin("muse","account-b",&task_b.task_id,"image","image/png",now,None).unwrap();
+        store.append("muse","account-a",&a.resource_id,0,b"12345").unwrap();
+        store.append("muse","account-b",&b.resource_id,0,b"123456789").unwrap();
+
+        let usage_a = store.usage("muse","account-a").unwrap();
+        assert_eq!(usage_a.used_bytes,5);
+        assert_eq!(usage_a.asset_count,1);
+        assert_eq!(usage_a.writing_count,1);
+        assert_eq!(usage_a.quota_bytes,MAX_ACCOUNT_BYTES);
+        let usage_b = store.usage("muse","account-b").unwrap();
+        assert_eq!(usage_b.used_bytes,9);
+        assert_eq!(usage_b.asset_count,1);
     }
 
     #[test]
