@@ -153,6 +153,7 @@ The authenticated API Key identity is persisted as a namespaced stable owner (`k
 8. Cancel races with completion safely; only one terminal state wins.
 9. Cookie/proxy secrets never appear in logs or public task views.
 10. A fake Provider exercises the complete lifecycle before Muse is enabled.
+11. The current DB-backed fake-provider acceptance test covers single-submit idempotency, account-stable retry, preservation of an existing upstream ID across startup recovery, sealed MP4 resource completion, bounded range reads, and API-Key owner isolation. This is a persistence/lifecycle foundation, not yet the final plugin-RPC acceptance suite; the public gate stays closed until the provider adapter and HTTP route are exercised together.
 
 ## Provider-facing persistent media asset bridge (implemented)
 
