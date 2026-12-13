@@ -82,22 +82,34 @@ async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u6
     let mut seconds = None;
     let mut size = None;
     let mut input_reference = None;
-    while let Some(field) = multipart.next_field().await.map_err(|_| public_error(
+    let mut total_bytes = 0usize;
+    while let Some(mut field) = multipart.next_field().await.map_err(|_| public_error(
         StatusCode::BAD_REQUEST, "invalid_multipart", "无法解析 multipart 请求体",
     ))? {
         let name = field.name().unwrap_or("").to_string();
+        // Reference uploads are not implemented yet. Reject before reading even
+        // one byte so an unsupported file cannot force an unbounded allocation.
         if name == "input_reference" {
-            let filename = field.file_name().unwrap_or("").to_string();
-            let bytes = field.bytes().await.map_err(|_| public_error(
-                StatusCode::BAD_REQUEST, "invalid_reference", "参考文件读取失败",
-            ))?;
-            if !bytes.is_empty() || !filename.is_empty() {
-                input_reference = Some("provided".to_string());
-            }
-            continue;
+            return Err(public_error(StatusCode::BAD_REQUEST, "input_reference_not_supported", "当前 Muse 视频适配器尚不支持参考文件"));
         }
-        let value = field.text().await.map_err(|_| public_error(
-            StatusCode::BAD_REQUEST, "invalid_multipart_field", "multipart 字段不是有效文本",
+        if !matches!(name.as_str(), "model" | "prompt" | "seconds" | "size") {
+            return Err(public_error(StatusCode::BAD_REQUEST, "unknown_field", "请求包含不支持的字段"));
+        }
+
+        // Read incrementally and enforce one aggregate payload budget across all
+        // text fields. Never call Field::text()/bytes(), which buffer a whole field.
+        let mut bytes = Vec::new();
+        while let Some(chunk) = field.chunk().await.map_err(|_| public_error(
+            StatusCode::BAD_REQUEST, "invalid_multipart_field", "multipart 字段读取失败",
+        ))? {
+            total_bytes = total_bytes.saturating_add(chunk.len());
+            if total_bytes > MAX_MULTIPART_BYTES {
+                return Err(public_error(StatusCode::PAYLOAD_TOO_LARGE, "multipart_too_large", "multipart 请求体字段总长度超过 40 KiB"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let value = String::from_utf8(bytes).map_err(|_| public_error(
+            StatusCode::BAD_REQUEST, "invalid_multipart_field", "multipart 字段不是有效 UTF-8 文本",
         ))?;
         if value.len() > MAX_PROMPT_BYTES && name == "prompt" {
             return Err(public_error(StatusCode::PAYLOAD_TOO_LARGE, "prompt_too_large", "提示词超过 32 KiB"));
@@ -107,8 +119,7 @@ async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u6
             "prompt" => prompt = Some(value.trim().to_string()),
             "seconds" => seconds = Some(value.trim().to_string()),
             "size" => size = Some(value.trim().to_string()),
-            "input_reference" => input_reference = Some(value),
-            _ => return Err(public_error(StatusCode::BAD_REQUEST, "unknown_field", "请求包含不支持的字段")),
+            _ => unreachable!("field names validated above"),
         }
     }
     let model = model.filter(|v| !v.is_empty()).ok_or_else(|| public_error(
