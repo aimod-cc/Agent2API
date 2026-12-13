@@ -1532,10 +1532,11 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
         // Video status, cancellation and content reads are task-management
         // operations, not billable generation calls. They still require a valid
         // API Key and receive its identity extension for owner checks.
-        let is_video_management = path.starts_with("/v1/videos/")
+        let is_video_management = (path.starts_with("/v1/videos/")
             && (*request.method() == Method::GET
                 || (*request.method() == Method::HEAD && path.ends_with("/content"))
-                || (*request.method() == Method::POST && path.ends_with("/cancel")));
+                || (*request.method() == Method::POST && path.ends_with("/cancel"))))
+            || (path == "/v1/videos" && !api::video_api::PUBLIC_VIDEO_API_ENABLED);
         let access = if path == "/v1/messages/count_tokens" || is_responses_ws_handshake || is_video_management {
             api::model_access::authenticate(request.headers(), "")
         } else {
