@@ -516,19 +516,7 @@ fn persistent_media_asset_call(
         }
         "media.asset.seal" => {
             let resource_id = field("resource_id");
-            let existing = assets.get(provider, account, resource_id)?
-                .ok_or("媒体资源不存在或无权访问")?;
-            let asset = if existing.state == "sealed" {
-                existing
-            } else {
-                assets.seal(provider, account, resource_id)?
-            };
-            let task = tasks.get(provider, account, &asset.task_id)?
-                .ok_or("媒体任务不存在或无权访问")?;
-            if task.status != Status::Completed {
-                tasks.advance(provider, account, &asset.task_id, task.revision,
-                    Status::Completed, None, Some(resource_id), None, None, media_now_ms())?;
-            }
+            let asset = assets.seal_and_complete(provider, account, resource_id)?;
             Ok(serde_json::json!({
                 "task_id": asset.task_id,
                 "resource_id": asset.resource_id,
