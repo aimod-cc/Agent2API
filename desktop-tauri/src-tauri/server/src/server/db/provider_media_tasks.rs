@@ -78,6 +78,8 @@ pub struct Task {
     pub created_at: i64,
     pub updated_at: i64,
     pub expires_at: Option<i64>,
+    /// Stable gateway API Key identity; NULL is reserved for host management tasks.
+    pub api_key_id: Option<String>,
 }
 
 pub struct Create {
@@ -88,6 +90,7 @@ pub struct Create {
     pub request_json: String,
     pub request_digest: String,
     pub idempotency_key: Option<String>,
+    pub api_key_id: Option<String>,
     pub now: i64,
     pub expires_at: Option<i64>,
 }
@@ -110,6 +113,7 @@ impl Store {
             || input.request_json.len() > 256 * 1024
             || input.request_digest.is_empty() || input.request_digest.len() > 128
             || input.idempotency_key.as_ref().is_some_and(|key| key.is_empty() || key.len() > 256)
+            || input.api_key_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128)
             || input.expires_at.is_some_and(|expires_at| expires_at <= input.now)
         {
             return Err("媒体任务参数无效（过期时间必须晚于创建时间）".into());
@@ -117,7 +121,7 @@ impl Store {
         self.db.with_mut(|conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             if let Some(key) = input.idempotency_key.as_deref() {
-                if let Some(existing) = read_by_idempotency(&tx, &input.provider_id, &input.account_id, key)? {
+                if let Some(existing) = read_by_idempotency(&tx, &input.provider_id, &input.account_id, input.api_key_id.as_deref(), key)? {
                     if existing.request_digest != input.request_digest {
                         return Err("idempotency key 已用于不同的媒体请求".into());
                     }
@@ -128,10 +132,10 @@ impl Store {
             tx.execute(
                 "INSERT INTO provider_media_tasks
                  (task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
-                  idempotency_key,created_at,updated_at,expires_at)
-                 VALUES (?1,?2,?3,?4,'queued',?5,?6,?7,?8,?8,?9)",
+                  idempotency_key,created_at,updated_at,expires_at,api_key_id)
+                 VALUES (?1,?2,?3,?4,'queued',?5,?6,?7,?8,?8,?9,?10)",
                 params![input.task_id, input.provider_id, input.account_id, input.media_kind,
-                    input.request_json, input.request_digest, input.idempotency_key, input.now, input.expires_at],
+                    input.request_json, input.request_digest, input.idempotency_key, input.now, input.expires_at, input.api_key_id],
             ).map_err(|e| e.to_string())?;
             let task = read_by_id(&tx, &input.task_id)?.ok_or("媒体任务写入后无法读取")?;
             tx.commit().map_err(|e| e.to_string())?;
@@ -144,7 +148,7 @@ impl Store {
             conn.query_row(
                 "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                         idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
                  FROM provider_media_tasks WHERE task_id=?1 AND provider_id=?2 AND account_id=?3",
                 params![task_id, provider, account], row_to_task,
             ).optional().map_err(|e| e.to_string())
@@ -389,13 +393,13 @@ fn read_scoped(tx: &Transaction<'_>, provider: &str, account: &str, id: &str) ->
     ).optional().map_err(|e| e.to_string())
 }
 
-fn read_by_idempotency(tx: &Transaction<'_>, provider: &str, account: &str, key: &str) -> Result<Option<Task>, String> {
+fn read_by_idempotency(tx: &Transaction<'_>, provider: &str, account: &str, api_key_id: Option<&str>, key: &str) -> Result<Option<Task>, String> {
     tx.query_row(
         "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                 idempotency_key,upstream_task_id,resource_id,error_code,error_message,
                 cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
-         FROM provider_media_tasks WHERE provider_id=?1 AND account_id=?2 AND idempotency_key=?3",
-        params![provider, account, key], row_to_task,
+         FROM provider_media_tasks WHERE provider_id=?1 AND account_id=?2 AND api_key_id IS ?3 AND idempotency_key=?4",
+        params![provider, account, api_key_id, key], row_to_task,
     ).optional().map_err(|e| e.to_string())
 }
 
@@ -411,6 +415,7 @@ fn row_to_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         poll_attempts: row.get::<_, i64>(13)?.max(0) as u32,
         revision: row.get::<_, i64>(14)?.max(0) as u64,
         created_at: row.get(15)?, updated_at: row.get(16)?, expires_at: row.get(17)?,
+        api_key_id: row.get(18)?,
     })
 }
 
@@ -430,7 +435,7 @@ mod tests {
             task_id: task_id.into(), provider_id: "muse".into(), account_id: "acct-A".into(),
             media_kind: "video".into(), request_json: r#"{"prompt":"hello"}"#.into(),
             request_digest: digest.into(), idempotency_key: key.map(str::to_string),
-            now: 100, expires_at: None,
+            api_key_id: None, now: 100, expires_at: None,
         }
     }
 
