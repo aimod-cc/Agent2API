@@ -81,7 +81,7 @@ async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u6
     let mut prompt = None;
     let mut seconds = None;
     let mut size = None;
-    let mut input_reference = None;
+    let input_reference = None;
     let mut total_bytes = 0usize;
     while let Some(mut field) = multipart.next_field().await.map_err(|_| public_error(
         StatusCode::BAD_REQUEST, "invalid_multipart", "无法解析 multipart 请求体",
