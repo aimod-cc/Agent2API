@@ -207,6 +207,7 @@ pub async fn create_task(
         request_json,
         request_digest,
         idempotency_key,
+        api_key_id: None,
         now,
         expires_at: None,
     };
@@ -540,7 +541,7 @@ mod tests {
             request_digest:"private-digest".into(), idempotency_key:Some("private-key".into()),
             upstream_task_id:Some("upstream-1".into()), resource_id:None,
             error_code:None, error_message:Some("Authorization: Bearer very-secret-token".into()), cancel_requested:false,
-            poll_attempts:2, revision:3, created_at:100, updated_at:200, expires_at:None,
+            poll_attempts:2, revision:3, created_at:100, updated_at:200, expires_at:None, api_key_id:None,
         };
         let view = super::task_view(task);
         assert_eq!(view["status"], "processing");
