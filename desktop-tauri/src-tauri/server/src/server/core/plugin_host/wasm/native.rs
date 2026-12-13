@@ -648,4 +648,17 @@ mod muse_account_binding_tests {
         assert!(callbacks.calls.lock().unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn wasm_native_media_bridge_rejects_oversized_payload_before_callback() {
+        let callbacks = Arc::new(RecordingMediaCallbacks::default());
+        let mut context = media_context(callbacks.clone(), &["provider.media-tasks.v1"]);
+        let oversized = "x".repeat(128 * 1024);
+        assert!(context.native(&json!({
+            "helper":"agent2api.media-tasks.v1",
+            "operation":"task.create",
+            "payload":{"large":oversized}
+        })).await.is_err());
+        assert!(callbacks.calls.lock().unwrap().is_empty());
+    }
+
 }
