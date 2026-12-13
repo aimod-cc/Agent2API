@@ -648,6 +648,50 @@ mod tests {
     use crate::server::db::test_temp::TempDb;
 
     #[test]
+    fn seal_and_complete_recovers_filesystem_rename_after_restart() {
+        use super::super::provider_media_tasks::Status;
+        let (db, _guard) = TempDb::open("media-assets-atomic-seal-recovery");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let created = tasks.create(super::super::provider_media_tasks::Create {
+            task_id: "task-atomic-seal-recovery".into(),
+            provider_id: "muse".into(),
+            account_id: "account-a".into(),
+            media_kind: "video".into(),
+            request_json: "{}".into(),
+            request_digest: "atomic-seal-recovery".into(),
+            idempotency_key: None,
+            api_key_id: None,
+            now,
+            expires_at: None,
+        }).unwrap();
+        let processing = tasks.advance("muse", "account-a", &created.task_id, created.revision,
+            Status::Processing, None, None, None, None, now + 1).unwrap();
+        let store = Store::new(db).unwrap();
+        let asset = store.begin("muse", "account-a", &created.task_id,
+            "video", "video/mp4", now + 2, None).unwrap();
+        let bytes = b"\0\0\0\x18ftypisom-atomic-recovery";
+        store.append("muse", "account-a", &asset.resource_id, 0, bytes).unwrap();
+
+        // Simulate process death after rename but before the SQLite transaction commits.
+        let key = store.db.with(|conn| conn.query_row(
+            "SELECT storage_key FROM provider_media_resources WHERE resource_id=?1",
+            [&asset.resource_id], |row| row.get::<_, String>(0),
+        )).unwrap().unwrap();
+        fs::rename(store.path(&key, false).unwrap(), store.path(&key, true).unwrap()).unwrap();
+
+        let sealed = store.seal_and_complete("muse", "account-a", &asset.resource_id).unwrap();
+        assert_eq!(sealed.state, "sealed");
+        assert_eq!(sealed.byte_length, Some(bytes.len() as u64));
+        let completed = tasks.get("muse", "account-a", &created.task_id).unwrap().unwrap();
+        assert_eq!(completed.status, Status::Completed);
+        assert_eq!(completed.resource_id.as_deref(), Some(asset.resource_id.as_str()));
+        let (_, read) = store.read_range("muse", "account-a", &asset.resource_id, 0, 64).unwrap();
+        assert_eq!(read, bytes);
+        assert!(completed.revision > processing.revision);
+    }
+
+    #[test]
     fn lists_prunes_expired_and_preserves_fresh_orphans() {
         let (db, _guard) = TempDb::open("media-assets-cleanup");
         let now = now_ms();
