@@ -1224,6 +1224,129 @@ mod persistent_media_asset_tests {
     }
 
     #[test]
+    fn store_callbacks_authorize_media_rpc_and_keep_ownership_host_bound() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::store_callbacks_authorize_media_rpc_and_keep_ownership_host_bound"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let nonce = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+                    let dir = std::env::temp_dir().join(format!(
+                        "a2a-media-callback-{}-{nonce}", std::process::id()
+                    ));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let db = crate::server::db::Db::open(&dir.join("agent2api.db")).unwrap();
+                    let accounts = AccountStore::with_db(Some(db));
+                    accounts.plugin_upsert_account(
+                        "fake-account-a", "fake-video", "Fake account",
+                        &serde_json::json!({"token":"test-secret"}),
+                        &serde_json::json!({"name":"Fake account"}),
+                        false,
+                    ).unwrap();
+                    accounts.plugin_upsert_account(
+                        "fake-account-b", "other-provider", "Other account",
+                        &serde_json::json!({"token":"other-secret"}),
+                        &serde_json::json!({"name":"Other account"}),
+                        false,
+                    ).unwrap();
+
+                    let callbacks = StoreCallbacks::for_providers(
+                        accounts.clone(), vec!["fake-video".to_string()]
+                    );
+
+                    // A provider cannot call a media operation outside the pack grant.
+                    let denied_provider = callbacks.media_task_call(
+                        "other-provider".into(), "fake-account-b".into(),
+                        "task.create".into(),
+                        serde_json::json!({"media_kind":"video","request":{"prompt":"denied"}}),
+                    ).await;
+                    assert_eq!(denied_provider.unwrap_err().code, super::super::CALLBACK_FORBIDDEN);
+
+                    // A granted provider still cannot claim another provider's account.
+                    let denied_account = callbacks.media_task_call(
+                        "fake-video".into(), "fake-account-b".into(),
+                        "task.create".into(),
+                        serde_json::json!({"media_kind":"video","request":{"prompt":"denied"}}),
+                    ).await;
+                    assert_eq!(denied_account.unwrap_err().code, super::super::CALLBACK_FORBIDDEN);
+
+                    let created = callbacks.media_task_call(
+                        "fake-video".into(), "fake-account-a".into(),
+                        "task.create".into(),
+                        serde_json::json!({
+                            "media_kind":"video",
+                            "request":{"prompt":"rpc-shaped fake video"}
+                        }),
+                    ).await.unwrap();
+                    let task_id = created["task_id"].as_str().unwrap().to_string();
+                    assert_eq!(created["status"], "queued");
+
+                    let processing = callbacks.media_task_call(
+                        "fake-video".into(), "fake-account-a".into(),
+                        "task.advance".into(),
+                        serde_json::json!({
+                            "task_id":task_id,
+                            "revision":created["revision"],
+                            "status":"processing"
+                        }),
+                    ).await.unwrap();
+                    assert_eq!(processing["status"], "processing");
+
+                    let asset = callbacks.media_asset_call(
+                        "fake-video".into(), "fake-account-a".into(),
+                        "media.asset.begin".into(),
+                        serde_json::json!({
+                            "task_id":task_id,
+                            "kind":"video",
+                            "mime":"video/mp4"
+                        }),
+                    ).await.unwrap();
+                    let resource_id = asset["resource_id"].as_str().unwrap().to_string();
+                    let bytes = b"rpc-fake-video";
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                    callbacks.media_asset_call(
+                        "fake-video".into(), "fake-account-a".into(),
+                        "media.asset.append".into(),
+                        serde_json::json!({
+                            "resource_id":resource_id,
+                            "offset":0,
+                            "data":encoded
+                        }),
+                    ).await.unwrap();
+                    callbacks.media_asset_call(
+                        "fake-video".into(), "fake-account-a".into(),
+                        "media.asset.seal".into(),
+                        serde_json::json!({"resource_id":resource_id}),
+                    ).await.unwrap();
+
+                    let completed = callbacks.media_task_call(
+                        "fake-video".into(), "fake-account-a".into(),
+                        "task.get".into(),
+                        serde_json::json!({"task_id":task_id}),
+                    ).await.unwrap();
+                    assert_eq!(completed["status"], "completed");
+                    assert_eq!(completed["resource_id"], resource_id);
+
+                    let cross_account_read = callbacks.media_asset_call(
+                        "fake-video".into(), "fake-account-b".into(),
+                        "media.asset.read".into(),
+                        serde_json::json!({
+                            "resource_id":resource_id,
+                            "offset":0,
+                            "length":48
+                        }),
+                    ).await;
+                    assert!(cross_account_read.is_err());
+
+                    drop(callbacks);
+                    drop(accounts);
+                    let _ = std::fs::remove_dir_all(dir);
+                });
+            },
+        );
+    }
+
+    #[test]
     fn host_media_asset_bridge_persists_chunks_and_enforces_account_scope() {
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .unwrap().as_nanos();
