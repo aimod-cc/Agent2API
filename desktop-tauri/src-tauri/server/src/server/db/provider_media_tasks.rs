@@ -132,7 +132,7 @@ impl Store {
             tx.execute(
                 "INSERT INTO provider_media_tasks
                  (task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
-                  idempotency_key,created_at,updated_at,expires_at,api_key_id)
+                  idempotency_key,created_at,updated_at,expires_at,api_key_id,api_key_id)
                  VALUES (?1,?2,?3,?4,'queued',?5,?6,?7,?8,?8,?9,?10)",
                 params![input.task_id, input.provider_id, input.account_id, input.media_kind,
                     input.request_json, input.request_digest, input.idempotency_key, input.now, input.expires_at, input.api_key_id],
@@ -148,7 +148,7 @@ impl Store {
             conn.query_row(
                 "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                         idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id,api_key_id
                  FROM provider_media_tasks WHERE task_id=?1 AND provider_id=?2 AND account_id=?3",
                 params![task_id, provider, account], row_to_task,
             ).optional().map_err(|e| e.to_string())
@@ -171,7 +171,7 @@ impl Store {
             let mut statement = conn.prepare(
                 "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                         idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
                  FROM provider_media_tasks
                  WHERE provider_id=?1 AND account_id=?2
                    AND (?3 IS NULL OR created_at < ?3 OR (created_at = ?3 AND (?4 IS NULL OR task_id < ?4)))
@@ -240,7 +240,7 @@ impl Store {
             let mut statement = conn.prepare(
                 "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                         idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
                  FROM provider_media_tasks
                  WHERE provider_id=?1 AND account_id=?2 AND media_kind=?3
                    AND status IN ('queued','processing','cancel_pending')
@@ -262,7 +262,7 @@ impl Store {
             let mut statement = conn.prepare(
                 "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                         idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
                  FROM provider_media_tasks
                  WHERE provider_id=?1 AND status IN ('queued','processing','cancel_pending')
                  ORDER BY updated_at ASC LIMIT ?2",
@@ -285,7 +285,7 @@ impl Store {
             let mut statement = conn.prepare(
                 "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                         idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
                  FROM provider_media_tasks
                  WHERE provider_id=?1 AND account_id=?2
                    AND status IN ('queued','processing','cancel_pending')
@@ -378,7 +378,7 @@ fn read_by_id(tx: &Transaction<'_>, id: &str) -> Result<Option<Task>, String> {
     tx.query_row(
         "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                 idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
          FROM provider_media_tasks WHERE task_id=?1", [id], row_to_task,
     ).optional().map_err(|e| e.to_string())
 }
@@ -387,7 +387,7 @@ fn read_scoped(tx: &Transaction<'_>, provider: &str, account: &str, id: &str) ->
     tx.query_row(
         "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                 idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
          FROM provider_media_tasks WHERE task_id=?1 AND provider_id=?2 AND account_id=?3",
         params![id, provider, account], row_to_task,
     ).optional().map_err(|e| e.to_string())
@@ -397,7 +397,7 @@ fn read_by_idempotency(tx: &Transaction<'_>, provider: &str, account: &str, api_
     tx.query_row(
         "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
                 idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at
+                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
          FROM provider_media_tasks WHERE provider_id=?1 AND account_id=?2 AND api_key_id IS ?3 AND idempotency_key=?4",
         params![provider, account, api_key_id, key], row_to_task,
     ).optional().map_err(|e| e.to_string())
