@@ -46,7 +46,7 @@ fn task_store(state: &ServerState) -> Result<TaskStore, Response> {
 
 fn api_key_owner(identity: &ApiKeyIdentity) -> Result<String, Response> {
     match identity.source.as_str() {
-        "key" if !identity.id.trim().is_empty() && identity.id.len() <= 128 => Ok(identity.id.clone()),
+        "key" if !identity.id.trim().is_empty() && identity.id.len() <= 124 => Ok(format!("key:{}", identity.id)),
         "env" => Ok("env".to_string()),
         _ => Err(public_error(StatusCode::UNAUTHORIZED, "invalid_api_key_identity", "无法确认当前 API Key 身份")),
     }
@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn only_persisted_key_identity_can_own_public_tasks() {
         let key = ApiKeyIdentity { id: "key-123".into(), source: "key".into(), ..Default::default() };
-        assert_eq!(api_key_owner(&key).unwrap(), "key-123");
+        assert_eq!(api_key_owner(&key).unwrap(), "key:key-123");
         let env = ApiKeyIdentity { source: "env".into(), ..Default::default() };
         assert_eq!(api_key_owner(&env).unwrap(), "env");
         let none = ApiKeyIdentity { source: "none".into(), ..Default::default() };
