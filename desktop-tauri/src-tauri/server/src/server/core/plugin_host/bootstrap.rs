@@ -1237,24 +1237,24 @@ mod persistent_media_asset_tests {
                     std::fs::create_dir_all(&dir).unwrap();
                     let db = crate::server::db::Db::open(&dir.join("agent2api.db")).unwrap();
                     let accounts = AccountStore::with_db(Some(db));
-                    accounts.plugin_upsert_account(
-                        "fake-account-a", "fake-video", "Fake account",
+                    let account_a = accounts.plugin_upsert_account(
+                        "fake-uid-a", "fake-video", "Fake account",
                         &serde_json::json!({"token":"test-secret"}),
                         &serde_json::json!({"name":"Fake account"}),
                         false,
-                    ).unwrap();
-                    accounts.plugin_upsert_account(
-                        "fake-account-b", "other-provider", "Other provider account",
+                    ).unwrap()["id"].as_str().unwrap().to_string();
+                    let account_b = accounts.plugin_upsert_account(
+                        "fake-uid-b", "other-provider", "Other provider account",
                         &serde_json::json!({"token":"other-secret"}),
                         &serde_json::json!({"name":"Other provider account"}),
                         false,
-                    ).unwrap();
-                    accounts.plugin_upsert_account(
-                        "fake-account-c", "fake-video", "Second fake account",
+                    ).unwrap()["id"].as_str().unwrap().to_string();
+                    let account_c = accounts.plugin_upsert_account(
+                        "fake-uid-c", "fake-video", "Second fake account",
                         &serde_json::json!({"token":"second-secret"}),
                         &serde_json::json!({"name":"Second fake account"}),
                         false,
-                    ).unwrap();
+                    ).unwrap()["id"].as_str().unwrap().to_string();
 
                     let callbacks = StoreCallbacks::for_providers(
                         accounts.clone(), vec!["fake-video".to_string()]
@@ -1262,7 +1262,7 @@ mod persistent_media_asset_tests {
 
                     // A provider cannot call a media operation outside the pack grant.
                     let denied_provider = callbacks.media_task_call(
-                        "other-provider".into(), "fake-account-b".into(),
+                        "other-provider".into(), account_b.clone(),
                         "task.create".into(),
                         serde_json::json!({"media_kind":"video","request":{"prompt":"denied"}}),
                     ).await;
@@ -1270,14 +1270,14 @@ mod persistent_media_asset_tests {
 
                     // A granted provider still cannot claim another provider's account.
                     let denied_account = callbacks.media_task_call(
-                        "fake-video".into(), "fake-account-b".into(),
+                        "fake-video".into(), account_b.clone(),
                         "task.create".into(),
                         serde_json::json!({"media_kind":"video","request":{"prompt":"denied"}}),
                     ).await;
                     assert!(denied_account.is_err(), "其他 provider 的账号必须被拒绝");
 
                     let created = callbacks.media_task_call(
-                        "fake-video".into(), "fake-account-a".into(),
+                        "fake-video".into(), account_a.clone(),
                         "task.create".into(),
                         serde_json::json!({
                             "media_kind":"video",
@@ -1288,7 +1288,7 @@ mod persistent_media_asset_tests {
                     assert_eq!(created["status"], "queued");
 
                     let processing = callbacks.media_task_call(
-                        "fake-video".into(), "fake-account-a".into(),
+                        "fake-video".into(), account_a.clone(),
                         "task.advance".into(),
                         serde_json::json!({
                             "task_id":task_id,
@@ -1299,7 +1299,7 @@ mod persistent_media_asset_tests {
                     assert_eq!(processing["status"], "processing");
 
                     let asset = callbacks.media_asset_call(
-                        "fake-video".into(), "fake-account-a".into(),
+                        "fake-video".into(), account_a.clone(),
                         "media.asset.begin".into(),
                         serde_json::json!({
                             "task_id":task_id,
@@ -1311,7 +1311,7 @@ mod persistent_media_asset_tests {
                     let bytes = b"rpc-fake-video";
                     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
                     callbacks.media_asset_call(
-                        "fake-video".into(), "fake-account-a".into(),
+                        "fake-video".into(), account_a.clone(),
                         "media.asset.append".into(),
                         serde_json::json!({
                             "resource_id":resource_id,
@@ -1320,13 +1320,13 @@ mod persistent_media_asset_tests {
                         }),
                     ).await.unwrap();
                     callbacks.media_asset_call(
-                        "fake-video".into(), "fake-account-a".into(),
+                        "fake-video".into(), account_a.clone(),
                         "media.asset.seal".into(),
                         serde_json::json!({"resource_id":resource_id}),
                     ).await.unwrap();
 
                     let completed = callbacks.media_task_call(
-                        "fake-video".into(), "fake-account-a".into(),
+                        "fake-video".into(), account_a.clone(),
                         "task.get".into(),
                         serde_json::json!({"task_id":task_id}),
                     ).await.unwrap();
@@ -1334,7 +1334,7 @@ mod persistent_media_asset_tests {
                     assert_eq!(completed["resource_id"], resource_id);
 
                     let cross_account_read = callbacks.media_asset_call(
-                        "fake-video".into(), "fake-account-c".into(),
+                        "fake-video".into(), account_c.clone(),
                         "media.asset.read".into(),
                         serde_json::json!({
                             "resource_id":resource_id,
