@@ -105,6 +105,9 @@ impl<S: Stream + Unpin> Stream for Admitted<S> {
 }
 
 pub async fn admit(State(state): State<ServerState>, mut request: Request, next: Next) -> Response {
+    if request.uri().path() == "/v1/videos" && !super::video_api::PUBLIC_VIDEO_API_ENABLED {
+        return next.run(request).await;
+    }
     // `GET /v1/responses` 是 WebSocket 握手（101 Switching Protocols）或 426 探针：
     // 一方面不能用 `Body::from_stream` 改写 101 升级响应体，另一方面握手本身不代表
     // 单次对话推理 —— 真正的连接数占位与逐轮并发/内存准入由 `responses_ws` 执行。
