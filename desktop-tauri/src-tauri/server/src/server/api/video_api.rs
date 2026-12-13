@@ -14,6 +14,7 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
+use sha2::Digest;
 
 use crate::server::{
     core::{key_scope::KeyScope, plugin_host},
@@ -282,12 +283,12 @@ fn parse_byte_range(value: &str, total: u64) -> Result<(u64, u64), ()> {
 fn content_headers(mime: &str, total: u64, digest: Option<&str>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if let Ok(value) = HeaderValue::from_str(mime) { headers.insert(header::CONTENT_TYPE, value); }
-    if let Ok(value) = HeaderValue::from_str(&total.to_string()) { headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes")); }
+    headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     if let Some(digest) = digest {
         if let Ok(value) = HeaderValue::from_str(&format!("\"{digest}\"")) { headers.insert(header::ETAG, value); }
     }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(axum::http::HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
     headers
 }
 
@@ -460,6 +461,33 @@ mod tests {
             expires_at: Some(1_800_086_400_000),
             api_key_id: None,
         }
+    }
+
+    #[test]
+    fn size_aliases_map_to_supported_muse_aspect_hints() {
+        assert_eq!(size_to_aspect("1280x720"), Some("16:9"));
+        assert_eq!(size_to_aspect("720x1280"), Some("9:16"));
+        assert_eq!(size_to_aspect("1024x1024"), Some("1:1"));
+        assert_eq!(size_to_aspect("640x480"), None);
+    }
+
+    #[test]
+    fn byte_ranges_are_single_and_bounded() {
+        assert_eq!(parse_byte_range("bytes=0-9", 100), Ok((0, 9)));
+        assert_eq!(parse_byte_range("bytes=90-", 100), Ok((90, 99)));
+        assert_eq!(parse_byte_range("bytes=-10", 100), Ok((90, 99)));
+        assert!(parse_byte_range("bytes=0-9,20-29", 100).is_err());
+        assert!(parse_byte_range("bytes=100-", 100).is_err());
+    }
+
+    #[test]
+    fn only_persisted_key_identity_can_own_public_tasks() {
+        let key = ApiKeyIdentity { id: "key-123".into(), source: "key".into(), ..Default::default() };
+        assert_eq!(api_key_owner(&key).unwrap(), "key-123");
+        let env = ApiKeyIdentity { source: "env".into(), ..Default::default() };
+        assert_eq!(api_key_owner(&env).unwrap(), "env");
+        let none = ApiKeyIdentity { source: "none".into(), ..Default::default() };
+        assert!(api_key_owner(&none).is_err());
     }
 
     #[test]
