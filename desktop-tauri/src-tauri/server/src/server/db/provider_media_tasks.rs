@@ -639,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_wins_stale_completion_but_provider_completion_can_win_after_confirmation() {
+    fn cancel_intent_invalidates_a_stale_provider_completion_revision() {
         let store = store();
         let queued = store.create(input("fake-cancel-race", None, "cancel-race")).unwrap();
         let processing = store.advance("muse", "acct-A", &queued.task_id, queued.revision,
