@@ -1088,14 +1088,36 @@ mod persistent_media_asset_tests {
 
         let cancel = persistent_media_task_call(&accounts, "muse", "account-a",
             "task.request_cancel", &serde_json::json!({"task_id":task_id})).unwrap();
-        assert_eq!(cancel["status"], "cancel_pending");
+        assert_eq!(cancel["status"], "canceled");
         assert_eq!(cancel["cancel_requested"], true);
+
+        let canceled_recoverable = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.list_recoverable", &serde_json::json!({"limit":1,"media_kind":"video"})).unwrap();
+        assert_eq!(canceled_recoverable["data"].as_array().map(Vec::len), Some(0));
+
+        let active = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.create", &serde_json::json!({
+                "media_kind":"video",
+                "request":{"prompt":"active cancellation test","duration":5}
+            })).unwrap();
+        let active_id = active["task_id"].as_str().unwrap().to_string();
+        let active = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.advance", &serde_json::json!({
+                "task_id":active_id,
+                "revision":active["revision"],
+                "status":"processing"
+            })).unwrap();
+        assert_eq!(active["status"], "processing");
+        let active_cancel = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.request_cancel", &serde_json::json!({"task_id":active_id})).unwrap();
+        assert_eq!(active_cancel["status"], "cancel_pending");
+        assert_eq!(active_cancel["cancel_requested"], true);
 
         let recoverable = persistent_media_task_call(&accounts, "muse", "account-a",
             "task.list_recoverable", &serde_json::json!({"limit":1,"media_kind":"video"})).unwrap();
         assert_eq!(recoverable["data"].as_array().map(Vec::len), Some(1));
-        assert_eq!(recoverable["data"][0]["task_id"], task_id);
-        assert_eq!(recoverable["data"][0]["request"]["prompt"], "short cinematic clip");
+        assert_eq!(recoverable["data"][0]["task_id"], active_id);
+        assert_eq!(recoverable["data"][0]["request"]["prompt"], "active cancellation test");
         let other = persistent_media_task_call(&accounts, "muse", "account-b",
             "task.list_recoverable", &serde_json::json!({"limit":1,"media_kind":"video"})).unwrap();
         assert_eq!(other["data"].as_array().map(Vec::len), Some(0));
