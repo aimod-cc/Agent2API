@@ -691,7 +691,7 @@ mod tests {
             (processing,sealed)
         };
 
-        let (cancel_processing,canceled_asset) = make_sealed("sealed-canceled");
+        let (_cancel_processing,canceled_asset) = make_sealed("sealed-canceled");
         let cancel_pending = tasks.request_cancel("muse","account-a","sealed-canceled",now+3).unwrap();
         assert_eq!(cancel_pending.status,Status::CancelPending);
         tasks.advance("muse","account-a","sealed-canceled",cancel_pending.revision,
@@ -706,7 +706,7 @@ mod tests {
             Status::Completed,None,Some(&completed_asset.resource_id),None,None,now+4).unwrap();
 
         let (_active_processing,active_asset) = make_sealed("sealed-processing");
-        let (fresh_processing,fresh_asset) = make_sealed("sealed-fresh-canceled");
+        let (_fresh_processing,fresh_asset) = make_sealed("sealed-fresh-canceled");
         let fresh_pending = tasks.request_cancel("muse","account-a","sealed-fresh-canceled",now+3).unwrap();
         tasks.advance("muse","account-a","sealed-fresh-canceled",fresh_pending.revision,
             Status::Canceled,None,None,None,None,now+4).unwrap();
