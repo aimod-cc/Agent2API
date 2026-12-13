@@ -19,7 +19,16 @@ export type VideoTask = {
   updated_at: number
 }
 
+export type RuntimeDiagnostic = {
+  success?: boolean | null
+  accounts?: number
+  failed?: number
+  skipped?: number
+  results?: Array<{ account?: string; name?: string; success?: boolean; message?: string }>
+}
+
 export type VideoTaskApi = {
+  diagnose?: () => Promise<RuntimeDiagnostic>
   list: (accountId: string) => Promise<VideoTask[]>
   create: (accountId: string, request: {
     prompt: string; duration_seconds: number; aspect_ratio: string; idempotency_key: string
@@ -61,6 +70,7 @@ export function VideoTaskManager({ api, accounts }: {
   const [loading, setLoading] = React.useState(false)
   const [busy, setBusy] = React.useState('')
   const [error, setError] = React.useState('')
+  const [diagnostic, setDiagnostic] = React.useState<RuntimeDiagnostic | null>(null)
   const requestSequence = React.useRef(0)
 
   React.useEffect(() => {
@@ -95,6 +105,20 @@ export function VideoTaskManager({ api, accounts }: {
       requestSequence.current += 1
     }
   }, [load])
+
+  const diagnose = async () => {
+    if (!api.diagnose || busy) return
+    setBusy('diagnose')
+    setError('')
+    setDiagnostic(null)
+    try {
+      setDiagnostic(await api.diagnose())
+    } catch (failure) {
+      setError(t(failure instanceof Error ? failure.message : String(failure)))
+    } finally {
+      setBusy('')
+    }
+  }
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -178,6 +202,21 @@ export function VideoTaskManager({ api, accounts }: {
     </CardHeader>
     <CardContent className='flex flex-col gap-3'>
       <p className='text-xs text-subtle'>{t('视频任务先进入持久化队列，再由账号隔离的 Chromium 工作器执行。时长与比例作为提示词偏好，不保证是 Muse 原生控制项。')}</p>
+      {api.diagnose ? <div className='flex flex-wrap items-center gap-2'>
+        <Button size='sm' variant='outline' disabled={Boolean(busy)} onClick={() => void diagnose()}>
+          {busy === 'diagnose' ? <Spinner /> : null}{t('检查浏览器与代理环境')}
+        </Button>
+        <span className='text-xs text-subtle'>{t('只检查运行环境，不会启动浏览器或发起生成。')}</span>
+      </div> : null}
+      {diagnostic ? <Alert variant={diagnostic.success === true ? 'success' : 'warning'}>
+        <div className='flex flex-col gap-1'>
+          <strong>{t('运行环境检查')}: {diagnostic.success === true ? t('正常') : t('发现问题或部分账号不可用')}</strong>
+          <span>{t('检查账号')}: {diagnostic.accounts ?? 0} · {t('异常')}: {diagnostic.failed ?? 0} · {t('跳过')}: {diagnostic.skipped ?? 0}</span>
+          {diagnostic.results?.map((item, index) => <span key={item.account || index} className='text-xs'>
+            {item.name || item.account || t('账号')}：{item.message || (item.success ? t('正常') : t('检查失败'))}
+          </span>)}
+        </div>
+      </Alert> : null}
       {error ? <Alert variant='destructive'>{error}</Alert> : null}
       {!available.length ? <Alert variant='warning'>{t('没有可用的 Muse 账号。请先启用 Muse 插件并导入有效登录 Cookie。')}</Alert> : <>
         <form className='flex flex-col gap-3 rounded-md border border-border p-3' onSubmit={event => void create(event)}>
