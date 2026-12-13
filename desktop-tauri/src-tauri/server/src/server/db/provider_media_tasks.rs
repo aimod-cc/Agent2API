@@ -104,7 +104,8 @@ pub struct Store {
 impl Store {
     pub fn new(db: Db) -> Self { Self { db } }
 
-    /// Creates once per provider/account/API-key/idempotency key. A reused key with a
+    /// Creates once per provider/account for host tasks, and once per provider/media-kind/API-key
+    /// for public tasks so account rerouting cannot duplicate a submission. A reused key with a
     /// different normalized request digest is a conflict, never a resubmission.
     pub fn create(&self, input: Create) -> Result<Task, String> {
         if input.task_id.is_empty() || input.task_id.len() > 128
