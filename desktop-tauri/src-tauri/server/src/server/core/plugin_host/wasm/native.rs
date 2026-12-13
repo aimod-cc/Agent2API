@@ -442,7 +442,7 @@ mod muse_account_binding_tests {
     #[test]
     fn muse_media_resource_operations_are_bound_to_host_account() {
         for operation in [
-            "media.generate_image", "media.generate_video", "media.prepare_latest_image", "media.read_chunk", "media.clear",
+            "media.generate_image", "media.generate_video", "media.cancel_video_generation", "media.prepare_latest_image", "media.read_chunk", "media.clear",
             "media.upload_begin", "media.upload_chunk", "media.upload_attach", "media.clear_uploads",
         ] {
             let input = if operation == "media.read_chunk" {
