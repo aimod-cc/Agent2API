@@ -561,8 +561,12 @@ mod tests {
         let (download, range) = assets.read_range("fake-video", "acct-A", &asset.resource_id, 4, 8).unwrap();
         assert_eq!(download.byte_length, Some(bytes.len() as u64));
         assert_eq!(range, b"ftypisom");
-        assert!(tasks.get_by_api_key("key:other", &first.task_id).unwrap().is_none());
-        assert_eq!(tasks.get_by_api_key("key:acceptance", &first.task_id).unwrap().unwrap().status, Status::Completed);
+        assert!(tasks.get_by_api_key_and_idempotency(
+            "key:other", "fake-video", "video", "fake-idempotency",
+        ).unwrap().is_none());
+        assert_eq!(tasks.get_by_api_key_and_idempotency(
+            "key:acceptance", "fake-video", "video", "fake-idempotency",
+        ).unwrap().unwrap().status, Status::Completed);
 
         drop(assets);
         drop(tasks);
