@@ -2147,10 +2147,10 @@ mod body_limit_tests {
                         let mut body = String::new();
                         for (name, value) in fields {
                             body.push_str(&format!(
-                                "--{boundary}\\r\\nContent-Disposition: form-data; name=\\"{name}\\"\\r\\n\\r\\n{value}\\r\\n"
+                                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
                             ));
                         }
-                        body.push_str(&format!("--{boundary}--\\r\\n"));
+                        body.push_str(&format!("--{boundary}--\r\n"));
                         let response = router.clone().oneshot(
                             Request::builder()
                                 .method(Method::POST)
