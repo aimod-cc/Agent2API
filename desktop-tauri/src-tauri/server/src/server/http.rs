@@ -2552,6 +2552,29 @@ mod body_limit_tests {
                     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
                     let payload = json_body(response).await;
                     assert_eq!(payload["error"]["code"], "multipart_too_large");
+
+                    // The exact aggregate ceiling is accepted; only the next byte
+                    // crosses the limit. With the feature gate closed, valid input
+                    // proceeds to the expected 503 rather than a size rejection.
+                    let exact_limit = format!(
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n\
+                         --{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{}\r\n\
+                         --{boundary}--\r\n",
+                        "m".repeat(20 * 1024),
+                        "p".repeat(20 * 1024)
+                    );
+                    let response = router.clone().oneshot(
+                        Request::builder()
+                            .method(Method::POST)
+                            .uri("/v1/videos")
+                            .header("x-api-key", KEY)
+                            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                            .body(Body::from(exact_limit))
+                            .unwrap()
+                    ).await.unwrap();
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                    let payload = json_body(response).await;
+                    assert_eq!(payload["error"]["code"], "video_api_not_enabled");
                 });
             },
         );
