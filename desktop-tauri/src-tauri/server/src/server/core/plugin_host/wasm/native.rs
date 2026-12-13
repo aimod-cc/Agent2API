@@ -628,18 +628,38 @@ mod muse_account_binding_tests {
     ];
 
     #[tokio::test]
-    async fn wasmtime_fake_provider_executes_host_media_task_and_asset_bridges() {
+    async fn wasmtime_fake_provider_executes_sqlite_media_task_and_asset_lifecycle() {
         use super::super::runtime::Runtime;
+        use crate::server::core::account_store::AccountStore;
+        use crate::server::core::plugin_host::bootstrap::StoreCallbacks;
+        use base64::Engine as _;
 
-        let callbacks = Arc::new(RecordingMediaCallbacks::default());
+        let directory = tempfile::tempdir().expect("temporary Wasm and SQLite directory");
+        let accounts = AccountStore::with_db(Some(
+            crate::server::db::Db::open(&directory.path().join("agent2api.db"))
+                .expect("open test SQLite database"),
+        ));
+        let account = accounts.plugin_upsert_account(
+            "wasmtime-fake-uid",
+            "muse",
+            "Wasmtime fake account",
+            &json!({"token":"test-only-secret"}),
+            &json!({"name":"Wasmtime fake account"}),
+            false,
+        ).expect("create fake Muse account")["id"]
+            .as_str().expect("fake account ID").to_string();
+
+        let callbacks = Arc::new(StoreCallbacks::for_providers(
+            accounts.clone(),
+            vec!["muse".to_string()],
+        ));
         let shared = Shared::new(
             manifest::test_options(
                 "muse",
                 &["provider.media-tasks.v1", "provider.media-assets.v1"],
             ),
-            callbacks.clone(),
+            callbacks,
         );
-        let directory = tempfile::tempdir().expect("temporary Wasm fixture directory");
         let wasm_path = directory.path().join("fake-provider.wasm");
         std::fs::write(&wasm_path, WASM_NATIVE_CALL_FIXTURE).expect("write Wasm fixture");
         let runtime = Runtime::load(wasm_path, shared)
@@ -649,28 +669,107 @@ mod muse_account_binding_tests {
         let task = runtime.invoke(
             "native.call",
             json!({
-                "account":"trusted-account",
+                "account":account,
                 "helper":"agent2api.media-tasks.v1",
                 "operation":"task.create",
-                "payload":{"task_id":"wasmtime-fake-task"}
+                "payload":{
+                    "media_kind":"video",
+                    "request":{"prompt":"Wasmtime fake provider video"}
+                }
             }),
             Duration::from_secs(5),
             None,
-        ).await.expect("Wasm guest should invoke the Host media-task bridge");
-        assert_eq!(task["accepted"], true);
+        ).await.expect("Wasm guest should create a durable media task");
+        assert_eq!(task["status"], "queued");
+        let task_id = task["task_id"].as_str().expect("durable task ID").to_string();
+
+        let processing = runtime.invoke(
+            "native.call",
+            json!({
+                "account":account,
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.advance",
+                "payload":{
+                    "task_id":task_id,
+                    "revision":task["revision"],
+                    "status":"processing"
+                }
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("Wasm guest should advance durable task");
+        assert_eq!(processing["status"], "processing");
 
         let asset = runtime.invoke(
             "native.call",
             json!({
-                "account":"trusted-account",
+                "account":account,
                 "helper":"agent2api.media-assets.v1",
                 "operation":"media.asset.begin",
-                "payload":{"resource_id":"wasmtime-fake-asset"}
+                "payload":{"task_id":task_id,"kind":"video","mime":"video/mp4"}
             }),
             Duration::from_secs(5),
             None,
-        ).await.expect("Wasm guest should invoke the Host media-asset bridge");
-        assert_eq!(asset["accepted"], true);
+        ).await.expect("Wasm guest should create a host-owned media asset");
+        let resource_id = asset["resource_id"].as_str().expect("host resource ID").to_string();
+
+        let video_bytes = b"wasmtime fake provider video bytes";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(video_bytes);
+        let appended = runtime.invoke(
+            "native.call",
+            json!({
+                "account":account,
+                "helper":"agent2api.media-assets.v1",
+                "operation":"media.asset.append",
+                "payload":{"resource_id":resource_id,"offset":0,"data":encoded}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("Wasm guest should append a media chunk");
+        assert_eq!(appended["next_offset"].as_u64(), Some(video_bytes.len() as u64));
+
+        let sealed = runtime.invoke(
+            "native.call",
+            json!({
+                "account":account,
+                "helper":"agent2api.media-assets.v1",
+                "operation":"media.asset.seal",
+                "payload":{"resource_id":resource_id}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("Wasm guest should seal the media asset");
+        assert_eq!(sealed["state"], "sealed");
+
+        let completed = runtime.invoke(
+            "native.call",
+            json!({
+                "account":account,
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.get",
+                "payload":{"task_id":task_id}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("Wasm guest should read the completed durable task");
+        assert_eq!(completed["status"], "completed");
+        assert_eq!(completed["resource_id"], resource_id);
+
+        let downloaded = runtime.invoke(
+            "native.call",
+            json!({
+                "account":account,
+                "helper":"agent2api.media-assets.v1",
+                "operation":"media.asset.read",
+                "payload":{"resource_id":resource_id,"offset":0,"length":1024}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("Wasm guest should read the sealed host-owned asset");
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(downloaded["data"].as_str().expect("encoded media bytes"))
+            .expect("decode returned media bytes");
+        assert_eq!(decoded, video_bytes);
 
         let unscoped = runtime.invoke(
             "native.call",
@@ -678,23 +777,15 @@ mod muse_account_binding_tests {
                 "account":"",
                 "helper":"agent2api.media-tasks.v1",
                 "operation":"task.create",
-                "payload":{"task_id":"unscoped"}
+                "payload":{
+                    "media_kind":"video",
+                    "request":{"prompt":"must be rejected without account scope"}
+                }
             }),
             Duration::from_secs(5),
             None,
         ).await;
         assert!(unscoped.is_err(), "Wasm media calls without a trusted account must fail closed");
-
-        let calls = callbacks.calls.lock().unwrap();
-        assert_eq!(calls.len(), 2, "the rejected unscoped call must not reach Host callbacks");
-        assert_eq!(calls[0].0, "muse");
-        assert_eq!(calls[0].1, "trusted-account");
-        assert_eq!(calls[0].2, "task.create");
-        assert_eq!(calls[0].3["task_id"], "wasmtime-fake-task");
-        assert_eq!(calls[1].0, "muse");
-        assert_eq!(calls[1].1, "trusted-account");
-        assert_eq!(calls[1].2, "media.asset.begin");
-        assert_eq!(calls[1].3["resource_id"], "wasmtime-fake-asset");
     }
 
     #[tokio::test]
