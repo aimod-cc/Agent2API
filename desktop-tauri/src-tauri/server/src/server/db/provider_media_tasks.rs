@@ -349,10 +349,19 @@ impl Store {
                 tx.commit().map_err(|e| e.to_string())?;
                 return Ok(current);
             }
+            // A queued task has not crossed the dispatch boundary: cancel it
+            // immediately so a worker racing to claim it cannot start browser work.
+            // Once processing has begun, persist intent and let the provider confirm
+            // that the in-flight browser operation has actually stopped.
+            let next_status = if current.status == Status::Queued {
+                Status::Canceled
+            } else {
+                Status::CancelPending
+            };
             tx.execute(
-                "UPDATE provider_media_tasks SET status='cancel_pending',cancel_requested=1,
-                 revision=revision+1,updated_at=?1 WHERE task_id=?2 AND revision=?3",
-                params![now, task_id, current.revision as i64],
+                "UPDATE provider_media_tasks SET status=?1,cancel_requested=1,
+                 revision=revision+1,updated_at=?2 WHERE task_id=?3 AND revision=?4",
+                params![next_status.as_str(), now, task_id, current.revision as i64],
             ).map_err(|e| e.to_string())?;
             let updated = read_by_id(&tx, task_id)?.ok_or("媒体任务更新后无法读取")?;
             tx.commit().map_err(|e| e.to_string())?;
@@ -500,7 +509,8 @@ mod tests {
             Status::Processing, None, None, None, None, 200).unwrap();
 
         store.create(input("cancel-before-start", None, "cancel-queued")).unwrap();
-        store.request_cancel("muse", "acct-A", "cancel-before-start", 210).unwrap();
+        let canceled_before_dispatch = store.request_cancel("muse", "acct-A", "cancel-before-start", 210).unwrap();
+        assert_eq!(canceled_before_dispatch.status, Status::Canceled);
 
         let canceled_during_work = store.create(input("cancel-processing", None, "cancel-active")).unwrap();
         store.advance("muse", "acct-A", "cancel-processing", canceled_during_work.revision,
@@ -518,7 +528,7 @@ mod tests {
         store.advance("other-provider", "acct-A", "other-provider-processing", other.revision,
             Status::Processing, None, None, None, None, 250).unwrap();
 
-        assert_eq!(store.recover_interrupted("muse", 500, 1000).unwrap(), (2, 1));
+        assert_eq!(store.recover_interrupted("muse", 500, 1000).unwrap(), (2, 0));
         assert_eq!(store.get("muse", "acct-A", "local-processing").unwrap().unwrap().status, Status::Failed);
         assert_eq!(store.get("muse", "acct-A", "cancel-before-start").unwrap().unwrap().status, Status::Canceled);
         assert_eq!(store.get("muse", "acct-A", "cancel-processing").unwrap().unwrap().status, Status::Failed);
@@ -533,15 +543,26 @@ mod tests {
     fn cancellation_is_persisted_before_provider_confirmation() {
         let store = store();
         store.create(input("task-1", None, "digest-1")).unwrap();
-        let pending = store.request_cancel("muse", "acct-A", "task-1", 200).unwrap();
+        let canceled = store.request_cancel("muse", "acct-A", "task-1", 200).unwrap();
+        assert_eq!(canceled.status, Status::Canceled);
+        assert!(canceled.cancel_requested);
+        assert_eq!(canceled.revision, 1);
+        let repeated = store.request_cancel("muse", "acct-A", "task-1", 300).unwrap();
+        assert_eq!(repeated.revision, canceled.revision);
+        assert_eq!(repeated.updated_at, canceled.updated_at);
+        assert!(store.list_recoverable("muse", 10).unwrap().is_empty());
+        assert!(store.list_recoverable("other-provider", 10).unwrap().is_empty());
+
+        let active = store.create(input("task-active", None, "digest-active")).unwrap();
+        store.advance("muse", "acct-A", "task-active", active.revision,
+            Status::Processing, None, None, None, None, 210).unwrap();
+        let pending = store.request_cancel("muse", "acct-A", "task-active", 220).unwrap();
         assert_eq!(pending.status, Status::CancelPending);
         assert!(pending.cancel_requested);
-        assert_eq!(pending.revision, 1);
-        let repeated = store.request_cancel("muse", "acct-A", "task-1", 300).unwrap();
-        assert_eq!(repeated.revision, pending.revision);
-        assert_eq!(repeated.updated_at, pending.updated_at);
+        let repeated_active = store.request_cancel("muse", "acct-A", "task-active", 230).unwrap();
+        assert_eq!(repeated_active.revision, pending.revision);
+        assert_eq!(repeated_active.updated_at, pending.updated_at);
         assert_eq!(store.list_recoverable("muse", 10).unwrap().len(), 1);
-        assert!(store.list_recoverable("other-provider", 10).unwrap().is_empty());
     }
 
     #[test]
