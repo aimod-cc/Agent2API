@@ -1151,9 +1151,39 @@ mod persistent_media_asset_tests {
         assert_eq!(processing["status"], "processing");
 
         // Exercise the same host-owned resource bridge used by a provider worker:
-        // append bounded chunks, seal the resource, and let sealing complete the task.
+        // unsealed resources stay private, malformed chunks cannot advance the offset,
+        // and only a successful seal publishes the completed task.
         let resource_id = asset["resource_id"].as_str().unwrap().to_string();
+        let hidden_uploads = persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.list", &serde_json::json!({"limit":50})).unwrap();
+        assert!(hidden_uploads.as_array().unwrap().is_empty(),
+            "an uploading resource must not appear in sealed media history");
+
         let media_bytes: &[u8] = b"fake-provider-video-payload";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(media_bytes);
+        assert!(persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.append", &serde_json::json!({
+                "resource_id":resource_id,
+                "offset":1,
+                "data":encoded
+            })).is_err(), "out-of-order chunks must be rejected");
+
+        assert!(persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.append", &serde_json::json!({
+                "resource_id":resource_id,
+                "offset":0,
+                "data":"not-base64!"
+            })).is_err(), "invalid base64 must be rejected before persistence");
+
+        let oversized_chunk = vec![b'x'; 48 * 1024 + 1];
+        let oversized_encoded = base64::engine::general_purpose::STANDARD.encode(&oversized_chunk);
+        assert!(persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.append", &serde_json::json!({
+                "resource_id":resource_id,
+                "offset":0,
+                "data":oversized_encoded
+            })).is_err(), "chunks larger than 48 KiB must be rejected");
+
         let encoded = base64::engine::general_purpose::STANDARD.encode(media_bytes);
         let appended = persistent_media_asset_call(&accounts, "muse", "account-a",
             "media.asset.append", &serde_json::json!({
@@ -1167,6 +1197,10 @@ mod persistent_media_asset_tests {
             "media.asset.seal", &serde_json::json!({"resource_id":resource_id})).unwrap();
         assert_eq!(sealed["state"], "sealed");
         assert_eq!(sealed["byte_length"].as_u64(), Some(media_bytes.len() as u64));
+        let published_assets = persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.list", &serde_json::json!({"limit":50})).unwrap();
+        assert_eq!(published_assets.as_array().unwrap().len(), 1);
+        assert_eq!(published_assets[0]["resource_id"], resource_id);
 
         // A retried seal after a lost response must be idempotent through the
         // actual host bridge: it returns the same durable resource and digest.
