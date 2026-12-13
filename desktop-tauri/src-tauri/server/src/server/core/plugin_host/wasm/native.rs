@@ -842,7 +842,7 @@ mod muse_account_binding_tests {
         ).await.expect("second task should begin a host-owned asset");
         let pending_resource_id = pending_asset["resource_id"].as_str()
             .expect("second resource ID").to_string();
-        let partial_video = b"\\0\\0\\0\\x18ftypisom-cancel-race";
+        let partial_video = b"\0\0\0\x18ftypisom-cancel-race";
         let partial_encoded = base64::engine::general_purpose::STANDARD.encode(partial_video);
         runtime.invoke(
             "native.call",
