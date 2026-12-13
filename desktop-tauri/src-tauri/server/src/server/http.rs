@@ -2119,6 +2119,58 @@ mod body_limit_tests {
         );
     }
 
+
+    /// The multipart parser must reject malformed/unsupported requests before the
+    /// feature gate, so enabling the endpoint later does not expose parser gaps.
+    #[test]
+    fn video_multipart_rejects_invalid_fields_before_feature_gate() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::video_multipart_rejects_invalid_fields_before_feature_gate"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (router, _directory) = gateway();
+                    let cases = [
+                        ("reference", vec![
+                            ("model", "muse-video"), ("prompt", "hello"), ("input_reference", "file-bytes")
+                        ], "input_reference_not_supported"),
+                        ("duplicate", vec![
+                            ("model", "muse-video"), ("model", "muse-video"), ("prompt", "hello")
+                        ], "duplicate_field"),
+                        ("seconds", vec![
+                            ("model", "muse-video"), ("prompt", "hello"), ("seconds", "0")
+                        ], "invalid_seconds"),
+                        ("size", vec![
+                            ("model", "muse-video"), ("prompt", "hello"), ("size", "640x480")
+                        ], "invalid_size"),
+                    ];
+                    for (boundary, fields, expected_code) in cases {
+                        let mut body = String::new();
+                        for (name, value) in fields {
+                            body.push_str(&format!(
+                                "--{boundary}\\r\\nContent-Disposition: form-data; name=\\"{name}\\"\\r\\n\\r\\n{value}\\r\\n"
+                            ));
+                        }
+                        body.push_str(&format!("--{boundary}--\\r\\n"));
+                        let response = router.clone().oneshot(
+                            Request::builder()
+                                .method(Method::POST)
+                                .uri("/v1/videos")
+                                .header("x-api-key", KEY)
+                                .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                                .body(Body::from(body))
+                                .expect("视频 multipart 请求构造不应失败"),
+                        ).await.expect("Router 的错误类型是 Infallible");
+                        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{boundary}");
+                        let value = serde_json::from_slice::<Value>(
+                            &axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()
+                        ).unwrap();
+                        assert_eq!(value["error"]["code"], expected_code, "{boundary}");
+                    }
+                });
+            },
+        );
+    }
+
     /// Public video lifecycle remains unavailable until the Fake Provider acceptance
     /// suite exercises the complete plugin-RPC-to-HTTP path. Keep every method gated.
     #[test]
