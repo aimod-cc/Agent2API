@@ -15,6 +15,8 @@ use std::{
 
 const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_VIDEO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Hard per-provider/account ceiling for committed media bytes (writing + sealed).
+const MAX_ACCOUNT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_APPEND_BYTES: usize = 1024 * 1024;
 const MAX_READ_BYTES: usize = 1024 * 1024;
 
@@ -124,6 +126,24 @@ impl Store {
                 return Err("媒体资源偏移冲突或资源已封存".into());
             }
             let next = expected_offset.checked_add(bytes.len() as u64).ok_or("媒体资源长度溢出")?;
+            // Enforce an account-scoped quota at the same serialized write boundary.
+            // Writing assets reserve their committed bytes; sealed assets count their
+            // immutable byte_length. Expired assets do not consume quota.
+            let used: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(CASE
+                    WHEN r.state='writing' THEN r.next_offset
+                    WHEN r.state='sealed' THEN COALESCE(r.byte_length,0)
+                    ELSE 0 END),0)
+                 FROM provider_media_resources r
+                 JOIN provider_media_tasks t ON t.task_id=r.task_id
+                 WHERE t.provider_id=?1 AND t.account_id=?2
+                   AND (r.expires_at IS NULL OR r.expires_at > ?3)",
+                params![provider, account, now_ms()],
+                |record| record.get(0),
+            ).map_err(|e| e.to_string())?;
+            if (used.max(0) as u64).saturating_add(bytes.len() as u64) > MAX_ACCOUNT_BYTES {
+                return Err("账号媒体存储空间已达到 8 GiB 上限".into());
+            }
             if next > row.max_bytes { return Err("媒体资源超过大小限制".into()); }
             let path = self.path(&row.storage_key, false)?;
             let mut file = OpenOptions::new().read(true).write(true).open(&path)
@@ -578,6 +598,36 @@ mod tests {
         assert_eq!(updated.status, super::super::provider_media_tasks::Status::Failed);
         assert_eq!(updated.error_code.as_deref(), Some("media_asset_deleted"));
         assert!(updated.resource_id.is_none());
+    }
+
+    #[test]
+    fn account_media_quota_is_enforced_without_affecting_other_accounts() {
+        let (db, _guard) = TempDb::open("media-assets-account-quota");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let task_a = tasks.create(super::super::provider_media_tasks::Create {
+            task_id:"quota-a".into(),provider_id:"muse".into(),account_id:"account-a".into(),
+            media_kind:"video".into(),request_json:"{}".into(),request_digest:"quota-a".into(),
+            idempotency_key:None,now,expires_at:None,
+        }).unwrap();
+        let task_b = tasks.create(super::super::provider_media_tasks::Create {
+            task_id:"quota-b".into(),provider_id:"muse".into(),account_id:"account-b".into(),
+            media_kind:"video".into(),request_json:"{}".into(),request_digest:"quota-b".into(),
+            idempotency_key:None,now,expires_at:None,
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        let asset_a = store.begin("muse","account-a",&task_a.task_id,"video","video/mp4",now,None).unwrap();
+        let asset_b = store.begin("muse","account-b",&task_b.task_id,"video","video/mp4",now,None).unwrap();
+
+        // Simulate an account with an already-full committed media ledger without
+        // allocating multi-gigabyte test files. The quota check must run before IO.
+        store.db.with_mut(|conn| conn.execute(
+            "UPDATE provider_media_resources SET next_offset=?1 WHERE resource_id=?2",
+            params![MAX_ACCOUNT_BYTES as i64,asset_a.resource_id],
+        )).unwrap().unwrap();
+        assert!(store.append("muse","account-a",&asset_a.resource_id,MAX_ACCOUNT_BYTES,b"x")
+            .unwrap_err().contains("8 GiB"));
+        assert_eq!(store.append("muse","account-b",&asset_b.resource_id,0,b"x").unwrap(),1);
     }
 
     #[test]
