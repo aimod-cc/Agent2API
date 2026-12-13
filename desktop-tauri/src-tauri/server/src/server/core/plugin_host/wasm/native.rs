@@ -531,4 +531,121 @@ mod muse_account_binding_tests {
             .expect("unrelated helpers should remain compatible");
         assert_eq!(bound, input);
     }
+
+    use crate::server::core::plugin_host::wasm::{context::{Context, Shared}, manifest};
+    use crate::server::core::plugin_host::GatewayCallbacks;
+    use agent2api_provider_protocol as proto;
+    use std::{future::Future, pin::Pin, sync::{Arc, Mutex}, time::Duration};
+
+    #[derive(Default)]
+    struct RecordingMediaCallbacks {
+        calls: Mutex<Vec<(String, String, String, Value)>>,
+    }
+
+    impl GatewayCallbacks for RecordingMediaCallbacks {
+        fn store_get(&self, _: String, _: String) -> Pin<Box<dyn Future<Output=Result<Value, proto::WireError>> + Send + '_>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn store_list(&self, _: String) -> Pin<Box<dyn Future<Output=Result<Value, proto::WireError>> + Send + '_>> {
+            Box::pin(async { Ok(json!([])) })
+        }
+        fn store_update(&self, _: String, _: Value, _: Value) -> Pin<Box<dyn Future<Output=Result<Value, proto::WireError>> + Send + '_>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn store_mark_limited(&self, _: String, _: String, _: Option<i64>) -> Pin<Box<dyn Future<Output=Result<(), proto::WireError>> + Send + '_>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn ledger_get(&self, _: String, _: String) -> Pin<Box<dyn Future<Output=Result<Value, proto::WireError>> + Send + '_>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn ledger_put(&self, _: String, _: String, _: Value) -> Pin<Box<dyn Future<Output=Result<(), proto::WireError>> + Send + '_>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn settings_get(&self, _: String, _: String) -> Pin<Box<dyn Future<Output=Result<Value, proto::WireError>> + Send + '_>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn settings_set(&self, _: String, _: String, _: Value) -> Pin<Box<dyn Future<Output=Result<(), proto::WireError>> + Send + '_>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn log(&self, _: String, _: String) {}
+        fn notify(&self, _: String, _: Value) {}
+        fn media_task_call(&self, provider: String, account: String, operation: String, payload: Value)
+            -> Pin<Box<dyn Future<Output=Result<Value, proto::WireError>> + Send + '_>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push((provider, account, operation, payload));
+                Ok(json!({"accepted":true}))
+            })
+        }
+        fn media_asset_call(&self, provider: String, account: String, operation: String, payload: Value)
+            -> Pin<Box<dyn Future<Output=Result<Value, proto::WireError>> + Send + '_>> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push((provider, account, operation, payload));
+                Ok(json!({"accepted":true}))
+            })
+        }
+    }
+
+    fn media_context(callbacks: Arc<RecordingMediaCallbacks>, requires: &[&str]) -> Context {
+        let shared = Shared::new(manifest::test_options("muse", requires), callbacks);
+        Context::new(shared, &json!({"account":"trusted-account"}), None,
+            tokio::time::Instant::now() + Duration::from_secs(5))
+    }
+
+    #[tokio::test]
+    async fn wasm_native_media_task_bridge_uses_trusted_provider_and_account_scope() {
+        let callbacks = Arc::new(RecordingMediaCallbacks::default());
+        let mut context = media_context(callbacks.clone(), &["provider.media-tasks.v1"]);
+        let result = context.native(&json!({
+            "helper":"agent2api.media-tasks.v1",
+            "operation":"task.create",
+            "payload":{"provider":"attacker-provider","account":"attacker-account","task_id":"fake-1"}
+        })).await.expect("authorized task bridge call");
+        assert_eq!(result["accepted"], true);
+        let calls = callbacks.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "muse");
+        assert_eq!(calls[0].1, "trusted-account");
+        assert_eq!(calls[0].2, "task.create");
+        assert_eq!(calls[0].3["task_id"], "fake-1");
+    }
+
+    #[tokio::test]
+    async fn wasm_native_media_asset_bridge_uses_trusted_provider_and_account_scope() {
+        let callbacks = Arc::new(RecordingMediaCallbacks::default());
+        let mut context = media_context(callbacks.clone(), &["provider.media-assets.v1"]);
+        let result = context.native(&json!({
+            "helper":"agent2api.media-assets.v1",
+            "operation":"media.asset.begin",
+            "payload":{"provider":"attacker-provider","account":"attacker-account","resource_id":"asset-1"}
+        })).await.expect("authorized asset bridge call");
+        assert_eq!(result["accepted"], true);
+        let calls = callbacks.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "muse");
+        assert_eq!(calls[0].1, "trusted-account");
+        assert_eq!(calls[0].2, "media.asset.begin");
+        assert_eq!(calls[0].3["resource_id"], "asset-1");
+    }
+
+    #[tokio::test]
+    async fn wasm_native_media_bridges_fail_closed_without_capability_or_for_unknown_operation() {
+        let callbacks = Arc::new(RecordingMediaCallbacks::default());
+        let mut no_task_permission = media_context(callbacks.clone(), &[]);
+        assert!(no_task_permission.native(&json!({
+            "helper":"agent2api.media-tasks.v1","operation":"task.create","payload":{}
+        })).await.is_err());
+
+        let mut unknown_task_operation = media_context(callbacks.clone(), &["provider.media-tasks.v1"]);
+        assert!(unknown_task_operation.native(&json!({
+            "helper":"agent2api.media-tasks.v1","operation":"task.delete","payload":{}
+        })).await.is_err());
+
+        let mut unknown_asset_operation = media_context(callbacks.clone(), &["provider.media-assets.v1"]);
+        assert!(unknown_asset_operation.native(&json!({
+            "helper":"agent2api.media-assets.v1","operation":"media.asset.export","payload":{}
+        })).await.is_err());
+
+        assert!(callbacks.calls.lock().unwrap().is_empty());
+    }
+
 }
