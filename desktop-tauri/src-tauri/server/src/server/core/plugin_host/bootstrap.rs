@@ -1276,6 +1276,52 @@ mod persistent_media_asset_tests {
                     ).await;
                     assert!(denied_account.is_err(), "其他 provider 的账号必须被拒绝");
 
+                    // Cancellation must survive the same StoreCallbacks boundary as
+                    // task creation/advancement; a stale provider completion cannot win.
+                    let cancel_created = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.create".into(),
+                        serde_json::json!({
+                            "media_kind":"video",
+                            "request":{"prompt":"callback cancellation race"}
+                        }),
+                    ).await.unwrap();
+                    let cancel_processing = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.advance".into(),
+                        serde_json::json!({
+                            "task_id":cancel_created["task_id"],
+                            "revision":cancel_created["revision"],
+                            "status":"processing"
+                        }),
+                    ).await.unwrap();
+                    assert_eq!(cancel_processing["status"], "processing");
+                    let cancel_pending = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.request_cancel".into(),
+                        serde_json::json!({"task_id":cancel_created["task_id"]}),
+                    ).await.unwrap();
+                    assert_eq!(cancel_pending["status"], "cancel_pending");
+                    assert_eq!(cancel_pending["cancel_requested"], true);
+                    let stale_completion = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.advance".into(),
+                        serde_json::json!({
+                            "task_id":cancel_created["task_id"],
+                            "revision":cancel_processing["revision"],
+                            "status":"completed",
+                            "resource_id":"must-not-be-published"
+                        }),
+                    ).await;
+                    assert!(stale_completion.is_err(), "StoreCallbacks 不得接受取消后的旧完成回调");
+                    let canceled_state = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.get".into(),
+                        serde_json::json!({"task_id":cancel_created["task_id"]}),
+                    ).await.unwrap();
+                    assert_eq!(canceled_state["status"], "cancel_pending");
+                    assert!(canceled_state["resource_id"].is_null());
+
                     let created = callbacks.media_task_call(
                         "fake-video".into(), account_a.clone(),
                         "task.create".into(),
