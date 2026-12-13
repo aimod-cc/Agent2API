@@ -65,6 +65,20 @@ fn now_ms() -> i64 {
         .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64
 }
 
+fn append_multipart_chunk(
+    buffer: &mut Vec<u8>,
+    total_bytes: &mut usize,
+    chunk: &[u8],
+) -> Result<(), Response> {
+    let next_total = total_bytes.saturating_add(chunk.len());
+    if next_total > MAX_MULTIPART_BYTES {
+        return Err(public_error(StatusCode::PAYLOAD_TOO_LARGE, "multipart_too_large", "multipart 请求体字段总长度超过 40 KiB"));
+    }
+    *total_bytes = next_total;
+    buffer.extend_from_slice(chunk);
+    Ok(())
+}
+
 fn size_to_aspect(size: &str) -> Option<&'static str> {
     match size {
         "1280x720" | "16:9" => Some("16:9"),
@@ -102,11 +116,7 @@ async fn parse_multipart(mut multipart: Multipart) -> Result<(String, String, u6
         while let Some(chunk) = field.chunk().await.map_err(|_| public_error(
             StatusCode::BAD_REQUEST, "invalid_multipart_field", "multipart 字段读取失败",
         ))? {
-            total_bytes = total_bytes.saturating_add(chunk.len());
-            if total_bytes > MAX_MULTIPART_BYTES {
-                return Err(public_error(StatusCode::PAYLOAD_TOO_LARGE, "multipart_too_large", "multipart 请求体字段总长度超过 40 KiB"));
-            }
-            bytes.extend_from_slice(&chunk);
+            append_multipart_chunk(&mut bytes, &mut total_bytes, &chunk)?;
         }
         let value = String::from_utf8(bytes).map_err(|_| public_error(
             StatusCode::BAD_REQUEST, "invalid_multipart_field", "multipart 字段不是有效 UTF-8 文本",
@@ -510,6 +520,21 @@ mod tests {
             expires_at: Some(1_800_086_400_000),
             api_key_id: None,
         }
+    }
+
+    #[test]
+    fn multipart_limit_is_aggregate_and_checked_before_buffer_growth() {
+        let mut first = Vec::new();
+        let mut total = 0usize;
+        append_multipart_chunk(&mut first, &mut total, &vec![b'a'; MAX_MULTIPART_BYTES - 8]).unwrap();
+        assert_eq!(total, MAX_MULTIPART_BYTES - 8);
+        let mut second = Vec::new();
+        append_multipart_chunk(&mut second, &mut total, b"12345678").unwrap();
+        assert_eq!(total, MAX_MULTIPART_BYTES);
+        let before = second.len();
+        assert!(append_multipart_chunk(&mut second, &mut total, b"x").is_err());
+        assert_eq!(second.len(), before);
+        assert_eq!(total, MAX_MULTIPART_BYTES);
     }
 
     #[test]
