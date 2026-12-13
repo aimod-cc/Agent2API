@@ -538,7 +538,7 @@ mod tests {
                 task_id: task_id.clone(), provider_id: "muse".into(), account_id: "account-a".into(),
                 media_kind: "image".into(), request_json: "{}".into(),
                 request_digest: format!("same-ms-{index}"), idempotency_key: None,
-                now, expires_at: None,
+                api_key_id: None, now, expires_at: None,
             }).unwrap();
             store.begin("muse", "account-a", &task.task_id, "image", "image/png", now, None).unwrap();
             let asset_id = store.db.with(|conn| conn.query_row(
