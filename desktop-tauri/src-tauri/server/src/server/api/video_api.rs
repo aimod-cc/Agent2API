@@ -579,7 +579,7 @@ mod tests {
         let submissions = AtomicUsize::new(0);
 
         let create = |task_id: &str| Create {
-            task_id: task_id.into(), provider_id: "fake-video".into(), account_id: "acct-A".into(),
+            task_id: task_id.into(), provider_id: "muse".into(), account_id: "acct-A".into(),
             media_kind: "video".into(), request_json: r#"{"model":"fake-video","prompt":"acceptance"}"#.into(),
             request_digest: "fake-request-digest".into(), idempotency_key: Some("fake-idempotency".into()),
             api_key_id: Some("key:acceptance".into()), now: 100, expires_at: None,
@@ -587,7 +587,7 @@ mod tests {
         let first = tasks.create(create("fake-task-1")).unwrap();
         if first.task_id == "fake-task-1" {
             submissions.fetch_add(1, Ordering::SeqCst);
-            let processing = tasks.advance("fake-video", "acct-A", &first.task_id, first.revision,
+            let processing = tasks.advance("muse", "acct-A", &first.task_id, first.revision,
                 Status::Processing, Some("fake-upstream-1"), None, None, None, 110).unwrap();
             assert_eq!(processing.status, Status::Processing);
         }
@@ -597,28 +597,28 @@ mod tests {
         assert_eq!(submissions.load(Ordering::SeqCst), 1);
 
         // Simulate host restart: upstream-backed work remains recoverable and is never resubmitted.
-        assert_eq!(tasks.recover_interrupted("fake-video", 200, 100).unwrap(), (0, 0));
-        let recovered = tasks.list_recoverable_for_account_kind("fake-video", "acct-A", "video", 10).unwrap();
+        assert_eq!(tasks.recover_interrupted("muse", 200, 100).unwrap(), (0, 0));
+        let recovered = tasks.list_recoverable_for_account_kind("muse", "acct-A", "video", 10).unwrap();
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].upstream_task_id.as_deref(), Some("fake-upstream-1"));
         assert_eq!(submissions.load(Ordering::SeqCst), 1);
 
-        let asset = assets.begin("fake-video", "acct-A", &first.task_id, "video", "video/mp4", 210, None).unwrap();
+        let asset = assets.begin("muse", "acct-A", &first.task_id, "video", "video/mp4", 210, None).unwrap();
         let bytes: &[u8] = &[0, 0, 0, 24, b'f', b't', b'y', b'p', b'i', b's', b'o', b'm', b'F', b'A', b'K', b'E', b'-', b'M', b'P', b'4', b'-', b'D', b'A', b'T', b'A'];
-        assets.append("fake-video", "acct-A", &asset.resource_id, 0, bytes).unwrap();
-        let sealed = assets.seal("fake-video", "acct-A", &asset.resource_id).unwrap();
+        assets.append("muse", "acct-A", &asset.resource_id, 0, bytes).unwrap();
+        let sealed = assets.seal("muse", "acct-A", &asset.resource_id).unwrap();
         assert_eq!(sealed.state, "sealed");
-        let completed = tasks.advance("fake-video", "acct-A", &first.task_id, recovered[0].revision,
+        let completed = tasks.advance("muse", "acct-A", &first.task_id, recovered[0].revision,
             Status::Completed, None, Some(&asset.resource_id), None, None, 220).unwrap();
         assert_eq!(completed.status, Status::Completed);
-        let (download, range) = assets.read_range("fake-video", "acct-A", &asset.resource_id, 4, 8).unwrap();
+        let (download, range) = assets.read_range("muse", "acct-A", &asset.resource_id, 4, 8).unwrap();
         assert_eq!(download.byte_length, Some(bytes.len() as u64));
         assert_eq!(range, b"ftypisom");
         assert!(tasks.get_by_api_key_and_idempotency(
-            "key:other", "fake-video", "video", "fake-idempotency",
+            "key:other", "muse", "video", "fake-idempotency",
         ).unwrap().is_none());
         assert_eq!(tasks.get_by_api_key_and_idempotency(
-            "key:acceptance", "fake-video", "video", "fake-idempotency",
+            "key:acceptance", "muse", "video", "fake-idempotency",
         ).unwrap().unwrap().status, Status::Completed);
         // Public task lookup and cancellation use the same owner boundary even
         // when another key could otherwise access the same provider/account.
