@@ -2448,6 +2448,31 @@ mod body_limit_tests {
                     ).await.unwrap();
                     assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
 
+                    // Every public lifecycle verb must reject both missing and invalid
+                    // credentials before reaching task lookup, cancellation, or content IO.
+                    for (method, uri) in [
+                        (Method::POST, "/v1/videos"),
+                        (Method::GET, "/v1/videos/video_test"),
+                        (Method::POST, "/v1/videos/video_test/cancel"),
+                        (Method::GET, "/v1/videos/video_test/content"),
+                        (Method::HEAD, "/v1/videos/video_test/content"),
+                    ] {
+                        for key in [None, Some("definitely-invalid-key")] {
+                            let mut request = Request::builder().method(method.clone()).uri(uri);
+                            if let Some(key) = key {
+                                request = request.header("x-api-key", key);
+                            }
+                            let response = router.clone().oneshot(
+                                request.body(Body::empty()).unwrap()
+                            ).await.unwrap();
+                            assert_eq!(
+                                response.status(),
+                                StatusCode::UNAUTHORIZED,
+                                "{method} {uri} must reject missing/invalid API keys"
+                            );
+                        }
+                    }
+
                     let boundary = "video-test-boundary";
                     let multipart = format!(
                         "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmuse-video\r\n\
