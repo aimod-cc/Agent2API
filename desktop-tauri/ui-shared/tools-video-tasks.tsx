@@ -148,7 +148,7 @@ export function VideoTaskManager({ api, accounts }: {
 
   const cancel = async (task: VideoTask) => {
     if (!await confirmDialog(
-      t('提交取消请求？如果 Chromium 正在生成视频，当前生成步骤无法立即中断，工作器会在安全节点处理取消。'),
+      t('提交取消请求？系统会向当前账号的 Muse 浏览器页面发送停止信号；如果页面暂时没有停止控件，工作器仍会在安全节点处理取消。'),
       { destructive: true },
     )) return
     setBusy(task.task_id)
