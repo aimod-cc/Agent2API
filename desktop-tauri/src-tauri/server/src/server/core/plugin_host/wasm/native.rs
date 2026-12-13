@@ -627,8 +627,12 @@ mod muse_account_binding_tests {
         34,1,1,127,32,0,32,1,16,0,26,65,128,192,0,65,128,32,16,1,33,2,32,2,173,66,32,134,65,128,192,0,173,132,11,
     ];
 
-    #[tokio::test]
-    async fn wasmtime_fake_provider_executes_sqlite_media_task_and_asset_lifecycle() {
+    #[test]
+    fn wasmtime_fake_provider_executes_sqlite_media_task_and_asset_lifecycle() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::wasmtime_fake_provider_executes_sqlite_media_task_and_asset_lifecycle"),
+            || {
+                crate::test_support::runtime().block_on(async {
         use super::super::runtime::Runtime;
         use crate::server::core::account_store::AccountStore;
         use crate::server::core::plugin_host::bootstrap::StoreCallbacks;
@@ -913,6 +917,9 @@ mod muse_account_binding_tests {
             None,
         ).await;
         assert!(rejected_download.is_err(), "unsealed canceled output must not be downloadable");
+                });
+            },
+        );
     }
 
     #[tokio::test]
