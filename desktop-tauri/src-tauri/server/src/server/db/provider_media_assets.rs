@@ -503,7 +503,7 @@ mod tests {
         let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
             task_id:"task-expiry".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"image".into(),request_json:"{}".into(),request_digest:"expiry".into(),
-            idempotency_key:None,now,expires_at:Some(expires_at),
+            idempotency_key:None, api_key_id:None,now,expires_at:Some(expires_at),
         }).unwrap();
         let store = Store::new(db).unwrap();
         store.begin("muse","account-a",&task.task_id,"image","image/png",now,Some(expires_at)).unwrap();
@@ -568,7 +568,7 @@ mod tests {
         let task = tasks.create(super::super::provider_media_tasks::Create {
             task_id:"task-stale-writing".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"image".into(),request_json:"{}".into(),request_digest:"stale-writing".into(),
-            idempotency_key:None,now,expires_at:None,
+            idempotency_key:None, api_key_id:None,now,expires_at:None,
         }).unwrap();
         let store = Store::new(db).unwrap();
         let asset = store.begin("muse","account-a",&task.task_id,"image","image/png",now,None).unwrap();
@@ -576,7 +576,7 @@ mod tests {
         let active_task = tasks.create(super::super::provider_media_tasks::Create {
             task_id:"task-active-writing".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"image".into(),request_json:"{}".into(),request_digest:"active-writing".into(),
-            idempotency_key:None,now,expires_at:None,
+            idempotency_key:None, api_key_id:None,now,expires_at:None,
         }).unwrap();
         let active = store.begin("muse","account-a",&active_task.task_id,"image","image/png",now,None).unwrap();
         store.append("muse","account-a",&active.resource_id,0,b"still active").unwrap();
@@ -602,7 +602,7 @@ mod tests {
         let task = tasks.create(super::super::provider_media_tasks::Create {
             task_id:"task-terminal-writing".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"video".into(),request_json:"{}".into(),request_digest:"terminal-writing".into(),
-            idempotency_key:None,now,expires_at:None,
+            idempotency_key:None, api_key_id:None,now,expires_at:None,
         }).unwrap();
         let store = Store::new(db).unwrap();
         let asset = store.begin("muse","account-a",&task.task_id,"video","video/mp4",now,None).unwrap();
@@ -624,7 +624,7 @@ mod tests {
         let task = tasks.create(super::super::provider_media_tasks::Create {
             task_id:"task-writing".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"image".into(),request_json:"{}".into(),request_digest:"writing".into(),
-            idempotency_key:None,now:10,expires_at:None,
+            idempotency_key:None, api_key_id:None,now:10,expires_at:None,
         }).unwrap();
         let store = Store::new(db).unwrap();
         let asset = store.begin("muse","account-a",&task.task_id,"image","image/png",11,None).unwrap();
@@ -643,12 +643,12 @@ mod tests {
         let task_a = tasks.create(super::super::provider_media_tasks::Create {
             task_id:"usage-a".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"image".into(),request_json:"{}".into(),request_digest:"usage-a".into(),
-            idempotency_key:None,now,expires_at:None,
+            idempotency_key:None, api_key_id:None,now,expires_at:None,
         }).unwrap();
         let task_b = tasks.create(super::super::provider_media_tasks::Create {
             task_id:"usage-b".into(),provider_id:"muse".into(),account_id:"account-b".into(),
             media_kind:"image".into(),request_json:"{}".into(),request_digest:"usage-b".into(),
-            idempotency_key:None,now,expires_at:None,
+            idempotency_key:None, api_key_id:None,now,expires_at:None,
         }).unwrap();
         let store = Store::new(db).unwrap();
         let a = store.begin("muse","account-a",&task_a.task_id,"image","image/png",now,None).unwrap();
@@ -674,12 +674,12 @@ mod tests {
         let task_a = tasks.create(super::super::provider_media_tasks::Create {
             task_id:"quota-a".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"video".into(),request_json:"{}".into(),request_digest:"quota-a".into(),
-            idempotency_key:None,now,expires_at:None,
+            idempotency_key:None, api_key_id:None,now,expires_at:None,
         }).unwrap();
         let task_b = tasks.create(super::super::provider_media_tasks::Create {
             task_id:"quota-b".into(),provider_id:"muse".into(),account_id:"account-b".into(),
             media_kind:"video".into(),request_json:"{}".into(),request_digest:"quota-b".into(),
-            idempotency_key:None,now,expires_at:None,
+            idempotency_key:None, api_key_id:None,now,expires_at:None,
         }).unwrap();
         let store = Store::new(db).unwrap();
         let asset_a = store.begin("muse","account-a",&task_a.task_id,"video","video/mp4",now,None).unwrap();
@@ -702,7 +702,7 @@ mod tests {
         let task = TaskStore::new(db.clone()).create(super::super::provider_media_tasks::Create {
             task_id:"task-media".into(),provider_id:"muse".into(),account_id:"account-a".into(),
             media_kind:"image".into(),request_json:"{}".into(),request_digest:"d".into(),
-            idempotency_key:None,now:1,expires_at:None,
+            idempotency_key:None, api_key_id:None,now:1,expires_at:None,
         }).unwrap();
         let store = Store::new(db).unwrap();
         store.begin("muse","account-a",&task.task_id,"image","image/png",2,None).unwrap();
