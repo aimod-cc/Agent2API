@@ -685,6 +685,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("Wasm guest should create a durable media task");
+        let task = task.get("result").cloned().unwrap_or(task);
         assert_eq!(task["status"], "queued");
         let task_id = task["task_id"].as_str().expect("durable task ID").to_string();
 
@@ -704,6 +705,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("Wasm guest should advance durable task");
+        let processing = processing.get("result").cloned().unwrap_or(processing);
         assert_eq!(processing["status"], "processing");
 
         let asset = runtime.invoke(
@@ -718,6 +720,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("Wasm guest should create a host-owned media asset");
+        let asset = asset.get("result").cloned().unwrap_or(asset);
         let resource_id = asset["resource_id"].as_str().expect("host resource ID").to_string();
 
         let video_bytes = b"wasmtime fake provider video bytes";
@@ -734,6 +737,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("Wasm guest should append a media chunk");
+        let appended = appended.get("result").cloned().unwrap_or(appended);
         assert_eq!(appended["next_offset"].as_u64(), Some(video_bytes.len() as u64));
 
         let sealed = runtime.invoke(
@@ -748,6 +752,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("Wasm guest should seal the media asset");
+        let sealed = sealed.get("result").cloned().unwrap_or(sealed);
         assert_eq!(sealed["state"], "sealed");
 
         let completed = runtime.invoke(
@@ -762,6 +767,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("Wasm guest should read the completed durable task");
+        let completed = completed.get("result").cloned().unwrap_or(completed);
         assert_eq!(completed["status"], "completed");
         assert_eq!(completed["resource_id"], resource_id);
 
@@ -777,6 +783,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("Wasm guest should read the sealed host-owned asset");
+        let downloaded = downloaded.get("result").cloned().unwrap_or(downloaded);
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(downloaded["data"].as_str().expect("encoded media bytes"))
             .expect("decode returned media bytes");
@@ -815,6 +822,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("Wasm guest should create a second durable task");
+        let canceled = canceled.get("result").cloned().unwrap_or(canceled);
         let canceled_task_id = canceled["task_id"].as_str().expect("second task ID").to_string();
         let canceled_processing = runtime.invoke(
             "native.call",
@@ -832,6 +840,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("second task should enter processing");
+        let canceled_processing = canceled_processing.get("result").cloned().unwrap_or(canceled_processing);
         let pending_asset = runtime.invoke(
             "native.call",
             json!({
@@ -844,6 +853,7 @@ mod muse_account_binding_tests {
             Duration::from_secs(5),
             None,
         ).await.expect("second task should begin a host-owned asset");
+        let pending_asset = pending_asset.get("result").cloned().unwrap_or(pending_asset);
         let pending_resource_id = pending_asset["resource_id"].as_str()
             .expect("second resource ID").to_string();
         let partial_video = b"\0\0\0\x18ftypisom-cancel-race";
