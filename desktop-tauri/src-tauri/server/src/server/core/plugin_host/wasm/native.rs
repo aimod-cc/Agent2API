@@ -723,7 +723,7 @@ mod muse_account_binding_tests {
         let asset = asset.get("result").cloned().unwrap_or(asset);
         let resource_id = asset["resource_id"].as_str().expect("host resource ID").to_string();
 
-        let video_bytes = b"wasmtime fake provider video bytes";
+        let video_bytes = b"\0\0\0\x18ftypisom-wasmtime-fake-provider";
         let encoded = base64::engine::general_purpose::STANDARD.encode(video_bytes);
         let appended = runtime.invoke(
             "native.call",
