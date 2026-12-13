@@ -1381,11 +1381,6 @@ mod persistent_media_asset_tests {
                     ).await.unwrap();
                     assert_eq!(seal_race_state["status"], "cancel_pending");
                     assert!(seal_race_state["resource_id"].is_null());
-                    callbacks.media_asset_call(
-                        "fake-video".into(), account_a.clone(),
-                        "media.asset.delete".into(),
-                        serde_json::json!({"resource_id":seal_race_resource}),
-                    ).await.unwrap();
                     callbacks.media_task_call(
                         "fake-video".into(), account_a.clone(),
                         "task.advance".into(),
@@ -1394,6 +1389,11 @@ mod persistent_media_asset_tests {
                             "revision":seal_race_cancel["revision"],
                             "status":"canceled"
                         }),
+                    ).await.unwrap();
+                    callbacks.media_asset_call(
+                        "fake-video".into(), account_a.clone(),
+                        "media.asset.delete".into(),
+                        serde_json::json!({"resource_id":seal_race_resource}),
                     ).await.unwrap();
                     assert_eq!(seal_race_processing["status"], "processing");
 
