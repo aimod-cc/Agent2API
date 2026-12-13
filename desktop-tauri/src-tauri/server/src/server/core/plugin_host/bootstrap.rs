@@ -1168,6 +1168,14 @@ mod persistent_media_asset_tests {
         assert_eq!(sealed["state"], "sealed");
         assert_eq!(sealed["byte_length"].as_u64(), Some(media_bytes.len() as u64));
 
+        // A retried seal after a lost response must be idempotent through the
+        // actual host bridge: it returns the same durable resource and digest.
+        let sealed_retry = persistent_media_asset_call(&accounts, "muse", "account-a",
+            "media.asset.seal", &serde_json::json!({"resource_id":resource_id})).unwrap();
+        assert_eq!(sealed_retry["resource_id"], sealed["resource_id"]);
+        assert_eq!(sealed_retry["sha256"], sealed["sha256"]);
+        assert_eq!(sealed_retry["byte_length"], sealed["byte_length"]);
+
         let completed = persistent_media_task_call(&accounts, "muse", "account-a",
             "task.get", &serde_json::json!({"task_id":upload_task_id})).unwrap();
         assert_eq!(completed["status"], "completed");
