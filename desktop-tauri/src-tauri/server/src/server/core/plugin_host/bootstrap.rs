@@ -1115,6 +1115,23 @@ mod persistent_media_asset_tests {
         assert_eq!(active_cancel["status"], "cancel_pending");
         assert_eq!(active_cancel["cancel_requested"], true);
 
+        // A provider completion that races cancellation must use the revision it
+        // observed before cancellation. The host rejects that stale write and
+        // keeps the persisted cancellation intent as the winning transition.
+        let stale_completion = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.advance", &serde_json::json!({
+                "task_id":active_id,
+                "revision":active["revision"],
+                "status":"completed",
+                "resource_id":"must-not-be-attached"
+            }));
+        assert!(stale_completion.is_err(), "取消后的旧 revision 不得覆盖终态");
+        let after_race = persistent_media_task_call(&accounts, "muse", "account-a",
+            "task.get", &serde_json::json!({"task_id":active_id})).unwrap();
+        assert_eq!(after_race["status"], "cancel_pending");
+        assert_eq!(after_race["cancel_requested"], true);
+        assert!(after_race["resource_id"].is_null());
+
         let recoverable = persistent_media_task_call(&accounts, "muse", "account-a",
             "task.list_recoverable", &serde_json::json!({"limit":1,"media_kind":"video"})).unwrap();
         assert_eq!(recoverable["data"].as_array().map(Vec::len), Some(1));
