@@ -560,8 +560,10 @@ mod tests {
         assert!(public_video_gate().is_err());
     }
 
+    // Database/store simulation only: this deliberately does not claim to exercise
+    // Wasmtime, the Native Helper process, or the public HTTP router.
     #[test]
-    fn fake_provider_lifecycle_survives_restart_without_resubmission_and_serves_ranges() {
+    fn fake_provider_database_lifecycle_survives_restart_without_resubmission_and_serves_ranges() {
         use crate::server::db::{
             Db,
             provider_media_assets::Store as AssetStore,
