@@ -120,9 +120,14 @@ impl Store {
             return Err("媒体任务参数无效（过期时间必须晚于创建时间）".into());
         }
         self.db.with_mut(|conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
             if let Some(key) = input.idempotency_key.as_deref() {
-                if let Some(existing) = read_by_idempotency(&tx, &input.provider_id, &input.account_id, input.api_key_id.as_deref(), key)? {
+                let existing = if let Some(owner) = input.api_key_id.as_deref() {
+                    read_by_api_key_idempotency(&tx, owner, &input.provider_id, &input.media_kind, key)?
+                } else {
+                    read_by_idempotency(&tx, &input.provider_id, &input.account_id, None, key)?
+                };
+                if let Some(existing) = existing {
                     if existing.request_digest != input.request_digest {
                         return Err("idempotency key 已用于不同的媒体请求".into());
                     }
@@ -187,15 +192,10 @@ impl Store {
             return Err("媒体任务幂等查询参数无效".into());
         }
         self.db.with(|conn| {
-            conn.query_row(
-                "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
-                        idempotency_key,upstream_task_id,resource_id,error_code,error_message,
-                        cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
-                 FROM provider_media_tasks
-                 WHERE api_key_id=?1 AND provider_id=?2 AND media_kind=?3 AND idempotency_key=?4
-                 ORDER BY created_at ASC,task_id ASC LIMIT 1",
-                params![api_key_id, provider, media_kind, key], row_to_task,
-            ).optional().map_err(|e| e.to_string())
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let found = read_by_api_key_idempotency(&tx, api_key_id, provider, media_kind, key)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(found)
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
@@ -474,6 +474,20 @@ fn read_scoped(tx: &Transaction<'_>, provider: &str, account: &str, id: &str) ->
     ).optional().map_err(|e| e.to_string())
 }
 
+fn read_by_api_key_idempotency(
+    tx: &Transaction<'_>, api_key_id: &str, provider: &str, media_kind: &str, key: &str,
+) -> Result<Option<Task>, String> {
+    tx.query_row(
+        "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
+                idempotency_key,upstream_task_id,resource_id,error_code,error_message,
+                cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
+         FROM provider_media_tasks
+         WHERE api_key_id=?1 AND provider_id=?2 AND media_kind=?3 AND idempotency_key=?4
+         ORDER BY created_at ASC,task_id ASC LIMIT 1",
+        params![api_key_id, provider, media_kind, key], row_to_task,
+    ).optional().map_err(|e| e.to_string())
+}
+
 fn read_by_idempotency(tx: &Transaction<'_>, provider: &str, account: &str, api_key_id: Option<&str>, key: &str) -> Result<Option<Task>, String> {
     tx.query_row(
         "SELECT task_id,provider_id,account_id,media_kind,status,request_json,request_digest,
@@ -566,23 +580,24 @@ mod tests {
     }
 
     #[test]
-    fn public_idempotency_lookup_survives_account_rerouting() {
+    fn public_idempotency_is_atomic_and_survives_account_rerouting() {
         let store = store();
         let mut original = input("original-task", Some("stable-request-key"), "same-request");
         original.api_key_id = Some("gateway-owner".into());
         original.account_id = "acct-A".into();
-        store.create(original).unwrap();
+        let first = store.create(original).unwrap();
 
         let mut rerouted = input("rerouted-task", Some("stable-request-key"), "same-request");
         rerouted.api_key_id = Some("gateway-owner".into());
         rerouted.account_id = "acct-B".into();
-        store.create(rerouted).unwrap();
+        let retry = store.create(rerouted).unwrap();
+        assert_eq!(retry.task_id, first.task_id);
+        assert_eq!(retry.account_id, "acct-A");
 
-        let found = store.get_by_api_key_and_idempotency(
-            "gateway-owner", "muse", "video", "stable-request-key",
-        ).unwrap().unwrap();
-        assert_eq!(found.task_id, "original-task");
-        assert_eq!(found.account_id, "acct-A");
+        let mut mismatch = input("mismatch-task", Some("stable-request-key"), "different-request");
+        mismatch.api_key_id = Some("gateway-owner".into());
+        mismatch.account_id = "acct-B".into();
+        assert!(store.create(mismatch).is_err());
         assert!(store.get_by_api_key_and_idempotency(
             "other-owner", "muse", "video", "stable-request-key",
         ).unwrap().is_none());
