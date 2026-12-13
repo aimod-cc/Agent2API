@@ -1,14 +1,388 @@
-//! Provider-neutral public video task representation helpers.
+//! OpenAI-compatible asynchronous video task endpoints.
 //!
-//! This module deliberately contains no HTTP routes yet. Public task endpoints
-//! must not be enabled until API-key ownership is persisted independently from
-//! provider/account ownership and the generic provider dispatch contract exists.
-//! Keeping the status projection here gives the eventual handlers one canonical,
-//! tested mapping without leaking host task internals.
+//! The first adapter is Muse-only. Tasks are created on the host queue and run
+//! by the account-isolated Muse worker; API-key identity is injected by the
+//! gateway authentication middleware and never accepted from client input.
 
+use std::time::Duration;
+
+use axum::{
+    body::Body,
+    extract::{Extension, Multipart, Path, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
 use serde_json::{json, Value};
 
-use crate::server::db::provider_media_tasks::{Status, Task};
+use crate::server::{
+    core::{key_scope::KeyScope, plugin_host},
+    db::{
+        provider_media_assets::Store as AssetStore,
+        provider_media_tasks::{Status, Store as TaskStore, Task},
+    },
+    request_stats::ApiKeyIdentity,
+    ServerState,
+};
+
+const VIDEO_MODEL: &str = "muse-video";
+const VIDEO_PROVIDER: &str = "muse";
+const MAX_PROMPT_BYTES: usize = 32 * 1024 - 256;
+const MAX_MULTIPART_BYTES: usize = 40 * 1024;
+
+fn public_error(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
+    (status, Json(json!({
+        "error": {"type":"invalid_request_error", "code":code, "message":message.into()}
+    }))).into_response()
+}
+
+fn task_store(state: &ServerState) -> Result<TaskStore, Response> {
+    let db = state.db().ok_or_else(|| public_error(
+        StatusCode::SERVICE_UNAVAILABLE, "media_store_unavailable", "视频任务存储暂不可用",
+    ))?;
+    Ok(TaskStore::new(db.clone()))
+}
+
+fn api_key_owner(identity: &ApiKeyIdentity) -> Result<String, Response> {
+    match identity.source.as_str() {
+        "key" if !identity.id.trim().is_empty() && identity.id.len() <= 128 => Ok(identity.id.clone()),
+        "env" => Ok("env".to_string()),
+        _ => Err(public_error(StatusCode::UNAUTHORIZED, "invalid_api_key_identity", "无法确认当前 API Key 身份")),
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64
+}
+
+fn size_to_aspect(size: &str) -> Option<&'static str> {
+    match size {
+        "1280x720" | "16:9" => Some("16:9"),
+        "720x1280" | "9:16" => Some("9:16"),
+        "1024x1024" | "1:1" => Some("1:1"),
+        "1440x1080" | "4:3" => Some("4:3"),
+        "1080x1440" | "3:4" => Some("3:4"),
+        _ => None,
+    }
+}
+
+async fn parse_multipart(mut multipart: Multipart, headers: &HeaderMap) -> Result<(String, String, u64, String, Option<String>), Response> {
+    let mut model = None;
+    let mut prompt = None;
+    let mut seconds = None;
+    let mut size = None;
+    let mut input_reference = None;
+    while let Some(field) = multipart.next_field().await.map_err(|_| public_error(
+        StatusCode::BAD_REQUEST, "invalid_multipart", "无法解析 multipart 请求体",
+    ))? {
+        let name = field.name().unwrap_or("").to_string();
+        if name == "input_reference" {
+            let filename = field.file_name().unwrap_or("").to_string();
+            let bytes = field.bytes().await.map_err(|_| public_error(
+                StatusCode::BAD_REQUEST, "invalid_reference", "参考文件读取失败",
+            ))?;
+            if !bytes.is_empty() || !filename.is_empty() {
+                input_reference = Some("provided".to_string());
+            }
+            continue;
+        }
+        let value = field.text().await.map_err(|_| public_error(
+            StatusCode::BAD_REQUEST, "invalid_multipart_field", "multipart 字段不是有效文本",
+        ))?;
+        if value.len() > MAX_PROMPT_BYTES && name == "prompt" {
+            return Err(public_error(StatusCode::PAYLOAD_TOO_LARGE, "prompt_too_large", "提示词超过 32 KiB"));
+        }
+        match name.as_str() {
+            "model" => model = Some(value.trim().to_string()),
+            "prompt" => prompt = Some(value.trim().to_string()),
+            "seconds" => seconds = Some(value.trim().to_string()),
+            "size" => size = Some(value.trim().to_string()),
+            "input_reference" => input_reference = Some(value),
+            _ => return Err(public_error(StatusCode::BAD_REQUEST, "unknown_field", "请求包含不支持的字段")),
+        }
+    }
+    let model = model.filter(|v| !v.is_empty()).ok_or_else(|| public_error(
+        StatusCode::BAD_REQUEST, "model_required", "必须提供 model",
+    ))?;
+    let prompt = prompt.filter(|v| !v.is_empty()).ok_or_else(|| public_error(
+        StatusCode::BAD_REQUEST, "prompt_required", "必须提供 prompt",
+    ))?;
+    if prompt.len() > MAX_PROMPT_BYTES {
+        return Err(public_error(StatusCode::PAYLOAD_TOO_LARGE, "prompt_too_large", "提示词超过 32 KiB"));
+    }
+    let seconds = seconds.as_deref().unwrap_or("8").parse::<u64>().map_err(|_| public_error(
+        StatusCode::BAD_REQUEST, "invalid_seconds", "seconds 必须是整数",
+    ))?;
+    if !(1..=60).contains(&seconds) {
+        return Err(public_error(StatusCode::BAD_REQUEST, "invalid_seconds", "seconds 必须在 1 至 60 之间"));
+    }
+    let size = size_to_aspect(size.as_deref().unwrap_or("1280x720")).ok_or_else(|| public_error(
+        StatusCode::BAD_REQUEST, "invalid_size", "size 仅支持 1280x720、720x1280、1024x1024、1440x1080、1080x1440",
+    ))?;
+    let _ = headers;
+    Ok((model, prompt, seconds, size.to_string(), input_reference))
+}
+
+/// POST /v1/videos (multipart/form-data).
+pub async fn create(
+    State(state): State<ServerState>,
+    Extension(identity): Extension<ApiKeyIdentity>,
+    scope: Option<Extension<KeyScope>>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Response {
+    let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
+    let (model, prompt, seconds, aspect, input_reference) = match parse_multipart(multipart, &headers).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if model != VIDEO_MODEL {
+        return public_error(StatusCode::BAD_REQUEST, "model_not_supported", "当前视频接口仅支持 muse-video");
+    }
+    let scope = scope.as_ref().map(|value| &value.0);
+    if !crate::server::core::key_scope::allows_model(scope, &model)
+        || !crate::server::core::key_scope::allows_provider(scope, VIDEO_PROVIDER)
+    {
+        return public_error(StatusCode::FORBIDDEN, "model_not_allowed", "当前 API Key 无权使用该视频模型");
+    }
+    if input_reference.is_some() {
+        return public_error(StatusCode::BAD_REQUEST, "input_reference_not_supported", "当前 Muse 视频适配器尚不支持参考文件");
+    }
+    if !plugin_host::serves_provider(VIDEO_PROVIDER) {
+        return public_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable", "Muse 视频提供商暂不可用");
+    }
+
+    let accounts = state.store().list_accounts();
+    let candidates = accounts.get("accounts").and_then(Value::as_array);
+    let account = candidates.into_iter().flatten().find_map(|entry| {
+        let id = entry.get("id")?.as_str()?;
+        if entry.get("enabled").and_then(Value::as_bool) != Some(true)
+            || state.store().account_provider_of(id).as_deref() != Some(VIDEO_PROVIDER)
+            || !crate::server::core::key_scope::allows_account(scope, id)
+        {
+            return None;
+        }
+        Some(id.to_string())
+    });
+    let Some(account) = account else {
+        return public_error(StatusCode::SERVICE_UNAVAILABLE, "no_eligible_account", "没有符合当前 API Key 账号权限的可用 Muse 账号");
+    };
+
+    let idempotency_key = match headers.get("idempotency-key") {
+        None => None,
+        Some(value) => match value.to_str().ok().map(str::trim).filter(|value| !value.is_empty() && value.len() <= 256) {
+            Some(value) => Some(value.to_string()),
+            None => return public_error(StatusCode::BAD_REQUEST, "invalid_idempotency_key", "Idempotency-Key 无效"),
+        },
+    };
+    let request = json!({
+        "model": model,
+        "prompt": prompt,
+        "duration_seconds": seconds,
+        "aspect_ratio": aspect
+    });
+    let request_json = match serde_json::to_string(&request) {
+        Ok(value) => value,
+        Err(_) => return public_error(StatusCode::BAD_REQUEST, "invalid_request", "视频任务请求无法序列化"),
+    };
+    let digest_input = match serde_json::to_vec(&json!({"media_kind":"video","request":request})) {
+        Ok(value) => value,
+        Err(_) => return public_error(StatusCode::BAD_REQUEST, "invalid_request", "视频任务摘要无法计算"),
+    };
+    let digest = sha2::Sha256::digest(&digest_input);
+    let request_digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let input = crate::server::db::provider_media_tasks::Create {
+        task_id: crate::server::core::protocol::random_id("video"),
+        provider_id: VIDEO_PROVIDER.to_string(),
+        account_id: account,
+        media_kind: "video".into(),
+        request_json,
+        request_digest,
+        idempotency_key,
+        api_key_id: Some(owner),
+        now: now_ms(),
+        expires_at: None,
+    };
+    match task_store(&state).and_then(|store| store.create(input).map_err(|message| {
+        let status = if message.contains("idempotency key") { StatusCode::CONFLICT } else { StatusCode::INTERNAL_SERVER_ERROR };
+        public_error(status, "video_task_create_failed", message)
+    })) {
+        Ok(task) => (StatusCode::ACCEPTED, Json(public_task(&task))).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// GET /v1/videos/{id}; only the creating API Key can read the task.
+pub async fn get(
+    State(state): State<ServerState>,
+    Extension(identity): Extension<ApiKeyIdentity>,
+    Path(task_id): Path<String>,
+) -> Response {
+    let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
+    match task_store(&state).and_then(|store| store.get_by_api_key(&owner, &task_id)
+        .map_err(|message| public_error(StatusCode::INTERNAL_SERVER_ERROR, "video_task_read_failed", message))) {
+        Ok(Some(task)) => Json(public_task(&task)).into_response(),
+        Ok(None) => public_error(StatusCode::NOT_FOUND, "video_not_found", "视频任务不存在"),
+        Err(response) => response,
+    }
+}
+
+/// POST /v1/videos/{id}/cancel.
+pub async fn cancel(
+    State(state): State<ServerState>,
+    Extension(identity): Extension<ApiKeyIdentity>,
+    Path(task_id): Path<String>,
+) -> Response {
+    let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
+    let store = match task_store(&state) { Ok(value) => value, Err(response) => return response };
+    match store.request_cancel_by_api_key(&owner, &task_id, now_ms()) {
+        Ok(task) => {
+            if task.status == Status::CancelPending {
+                let stopped = if let Some(host) = plugin_host::host_for_provider(VIDEO_PROVIDER) {
+                    host.call("admin.action", json!({
+                        "provider":VIDEO_PROVIDER,
+                        "account":task.account_id,
+                        "action":"media.cancel_video_generation",
+                        "payload":{"task_id":task_id}
+                    }), Duration::from_secs(15)).await
+                } else {
+                    Err("Muse provider runtime unavailable".to_string())
+                };
+                return (StatusCode::ACCEPTED, Json(json!({
+                    "task":public_task(&task),
+                    "cancellation":{"status":"pending","browser_stop_recorded":stopped.as_ref().is_ok_and(|v| v["cancel_recorded"] == true)}
+                }))).into_response();
+            }
+            (StatusCode::OK, Json(public_task(&task))).into_response()
+        }
+        Err(message) if message.contains("无权访问") || message.contains("不存在") =>
+            public_error(StatusCode::NOT_FOUND, "video_not_found", "视频任务不存在"),
+        Err(message) => public_error(StatusCode::CONFLICT, "video_cancel_failed", message),
+    }
+}
+
+fn parse_byte_range(value: &str, total: u64) -> Result<(u64, u64), ()> {
+    let value = value.strip_prefix("bytes=").ok_or(())?;
+    if value.contains(',') { return Err(()); }
+    let (start, end) = value.split_once('-').ok_or(())?;
+    if start.is_empty() {
+        let suffix = end.parse::<u64>().map_err(|_| ())?;
+        if suffix == 0 || total == 0 { return Err(()); }
+        let length = suffix.min(total);
+        return Ok((total - length, total - 1));
+    }
+    let start = start.parse::<u64>().map_err(|_| ())?;
+    if start >= total { return Err(()); }
+    let end = if end.is_empty() { total - 1 } else { end.parse::<u64>().map_err(|_| ())?.min(total - 1) };
+    if end < start { return Err(()); }
+    Ok((start, end))
+}
+
+fn content_headers(mime: &str, total: u64, digest: Option<&str>) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if let Ok(value) = HeaderValue::from_str(mime) { headers.insert(header::CONTENT_TYPE, value); }
+    if let Ok(value) = HeaderValue::from_str(&total.to_string()) { headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes")); }
+    if let Some(digest) = digest {
+        if let Ok(value) = HeaderValue::from_str(&format!("\"{digest}\"")) { headers.insert(header::ETAG, value); }
+    }
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers
+}
+
+async fn serve_content(
+    state: ServerState, task_id: String, identity: ApiKeyIdentity, request_headers: HeaderMap, head_only: bool,
+) -> Response {
+    let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
+    let tasks = match task_store(&state) { Ok(value) => value, Err(response) => return response };
+    let task = match tasks.get_by_api_key(&owner, &task_id) {
+        Ok(Some(task)) => task,
+        Ok(None) => return public_error(StatusCode::NOT_FOUND, "video_not_found", "视频任务不存在"),
+        Err(message) => return public_error(StatusCode::INTERNAL_SERVER_ERROR, "video_task_read_failed", message),
+    };
+    if task.status != Status::Completed {
+        return public_error(StatusCode::CONFLICT, "video_not_ready", "视频尚未生成完成");
+    }
+    let Some(asset_id) = task.resource_id.as_deref() else {
+        return public_error(StatusCode::NOT_FOUND, "video_content_missing", "视频内容不存在");
+    };
+    let db = match state.db() {
+        Some(db) => db.clone(),
+        None => return public_error(StatusCode::SERVICE_UNAVAILABLE, "media_store_unavailable", "媒体存储暂不可用"),
+    };
+    let assets = match AssetStore::new(db) {
+        Ok(value) => value,
+        Err(message) => return public_error(StatusCode::SERVICE_UNAVAILABLE, "media_store_unavailable", message),
+    };
+    let asset = match assets.get(VIDEO_PROVIDER, &task.account_id, asset_id) {
+        Ok(Some(asset)) if asset.state == "sealed" => asset,
+        _ => return public_error(StatusCode::NOT_FOUND, "video_content_missing", "视频内容不存在"),
+    };
+    let total = asset.byte_length.unwrap_or(0);
+    if let Some(tag) = asset.sha256.as_deref() {
+        if request_headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(',').map(str::trim).any(|candidate| candidate == "*" || candidate.trim_start_matches("W/").trim_matches('"') == tag))
+        {
+            return (StatusCode::NOT_MODIFIED, content_headers(&asset.mime_type, total, Some(tag))).into_response();
+        }
+    }
+    let range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let (start, end, partial) = match range {
+        Some(value) => match parse_byte_range(value, total) {
+            Ok((start, end)) => (start, end, true),
+            Err(_) => {
+                let mut response = public_error(StatusCode::RANGE_NOT_SATISFIABLE, "invalid_range", "请求的字节范围无效");
+                if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) { response.headers_mut().insert(header::CONTENT_RANGE, value); }
+                return response;
+            }
+        },
+        None if total <= 1024 * 1024 => (0, total.saturating_sub(1), false),
+        None => {
+            let mut response = public_error(StatusCode::RANGE_NOT_SATISFIABLE, "range_required", "视频文件请使用不超过 1 MiB 的 Range 分段下载");
+            if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) { response.headers_mut().insert(header::CONTENT_RANGE, value); }
+            return response;
+        }
+    };
+    let length = if total == 0 { 0 } else { end.saturating_sub(start).saturating_add(1) };
+    if length > 1024 * 1024 {
+        let mut response = public_error(StatusCode::RANGE_NOT_SATISFIABLE, "range_too_large", "单次下载最多 1 MiB");
+        if let Ok(value) = HeaderValue::from_str(&format!("bytes */{total}")) { response.headers_mut().insert(header::CONTENT_RANGE, value); }
+        return response;
+    }
+    let mut headers = content_headers(&asset.mime_type, total, asset.sha256.as_deref());
+    if let Ok(value) = HeaderValue::from_str(&length.to_string()) { headers.insert(header::CONTENT_LENGTH, value); }
+    if partial {
+        if let Ok(value) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) { headers.insert(header::CONTENT_RANGE, value); }
+    }
+    if head_only {
+        return (if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK }, headers).into_response();
+    }
+    match assets.read_range(VIDEO_PROVIDER, &task.account_id, asset_id, start, length as usize) {
+        Ok((_asset, bytes)) => (if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK }, headers, Body::from(bytes)).into_response(),
+        Err(message) => public_error(StatusCode::INTERNAL_SERVER_ERROR, "video_download_failed", message),
+    }
+}
+
+/// GET /v1/videos/{id}/content.
+pub async fn content(
+    State(state): State<ServerState>,
+    Extension(identity): Extension<ApiKeyIdentity>,
+    Path(task_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve_content(state, task_id, identity, headers, false).await
+}
+
+/// HEAD /v1/videos/{id}/content.
+pub async fn content_head(
+    State(state): State<ServerState>,
+    Extension(identity): Extension<ApiKeyIdentity>,
+    Path(task_id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    serve_content(state, task_id, identity, headers, true).await
+}
 
 /// Maps host lifecycle states to the stable public video-task vocabulary.
 pub fn public_status(status: &Status) -> &'static str {
@@ -22,15 +396,11 @@ pub fn public_status(status: &Status) -> &'static str {
     }
 }
 
-/// Build the public, provider-neutral task view.
-///
-/// Host IDs are opaque. Provider/account IDs, upstream IDs, resource IDs,
-/// revisions, request digests, idempotency keys and raw request JSON are never
-/// included. Unix timestamps in the DB are milliseconds and are converted to
-/// seconds for the OpenAI-compatible response shape.
+/// Build the public, provider-neutral task view. Internal ownership and resource
+/// identifiers are intentionally omitted from the response.
 pub fn public_task(task: &Task) -> Value {
     let request = serde_json::from_str::<Value>(&task.request_json).unwrap_or(Value::Null);
-    let model = request.get("model").and_then(Value::as_str).unwrap_or("video-generation");
+    let model = request.get("model").and_then(Value::as_str).unwrap_or(VIDEO_MODEL);
     let mut result = json!({
         "id": task.task_id,
         "object": "video",
@@ -38,7 +408,6 @@ pub fn public_task(task: &Task) -> Value {
         "status": public_status(&task.status),
         "created_at": task.created_at.div_euclid(1000),
     });
-
     if task.status == Status::Completed {
         result["completed_at"] = json!(task.updated_at.div_euclid(1000));
     }
@@ -50,17 +419,14 @@ pub fn public_task(task: &Task) -> Value {
         let message = task.error_message.as_deref().unwrap_or("视频生成失败");
         result["error"] = json!({
             "code": safe_error_code(code),
-            "message": crate::server::core::plugin_host::redact_diagnostic(message)
-                .chars().take(512).collect::<String>(),
+            "message": plugin_host::redact_diagnostic(message).chars().take(512).collect::<String>(),
         });
     }
     result
 }
 
 fn safe_error_code(value: &str) -> &str {
-    if value.len() <= 64
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-    {
+    if value.len() <= 64 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
         value
     } else {
         "video_generation_failed"
@@ -110,11 +476,7 @@ mod tests {
     fn public_view_omits_internal_ownership_and_submission_secrets() {
         let view = public_task(&task(Status::Processing));
         let serialized = view.to_string();
-        for forbidden in [
-            "account-secret", "digest-secret", "idem-secret",
-            "upstream-secret", "resource-secret", "private prompt",
-            "provider_id", "account_id", "request_json", "revision",
-        ] {
+        for forbidden in ["account-secret", "digest-secret", "idem-secret", "upstream-secret", "resource-secret", "private prompt", "provider_id", "account_id", "request_json", "revision"] {
             assert!(!serialized.contains(forbidden), "leaked {forbidden}");
         }
         assert_eq!(view["id"], "vid_test_123");
