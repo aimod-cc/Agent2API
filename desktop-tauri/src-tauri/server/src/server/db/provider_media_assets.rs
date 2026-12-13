@@ -761,7 +761,7 @@ mod tests {
         let store = Store::new(db).unwrap();
         let asset = store.begin("muse", "account-a", &queued.task_id,
             "video", "video/mp4", now + 2, None).unwrap();
-        let bytes = b"\\0\\0\\0\\x18ftypisom-cancel-seal-race";
+        let bytes = b"\0\0\0\x18ftypisom-cancel-seal-race";
         store.append("muse", "account-a", &asset.resource_id, 0, bytes).unwrap();
 
         let barrier = Arc::new(Barrier::new(3));
