@@ -92,6 +92,7 @@ mod tests {
             created_at: 1_800_000_000_123,
             updated_at: 1_800_000_060_999,
             expires_at: Some(1_800_086_400_000),
+            api_key_id: None,
         }
     }
 
