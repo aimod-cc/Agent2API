@@ -1322,6 +1322,81 @@ mod persistent_media_asset_tests {
                     assert_eq!(canceled_state["status"], "cancel_pending");
                     assert!(canceled_state["resource_id"].is_null());
 
+                    // Race at the final media-asset seal boundary: cancellation may
+                    // arrive after the last chunk but before seal() auto-completes the
+                    // task. The asset bridge must not publish a canceled task as done.
+                    let seal_race_created = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.create".into(),
+                        serde_json::json!({
+                            "media_kind":"video",
+                            "request":{"prompt":"cancel while sealing"}
+                        }),
+                    ).await.unwrap();
+                    let seal_race_processing = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.advance".into(),
+                        serde_json::json!({
+                            "task_id":seal_race_created["task_id"],
+                            "revision":seal_race_created["revision"],
+                            "status":"processing"
+                        }),
+                    ).await.unwrap();
+                    let seal_race_asset = callbacks.media_asset_call(
+                        "fake-video".into(), account_a.clone(),
+                        "media.asset.begin".into(),
+                        serde_json::json!({
+                            "task_id":seal_race_created["task_id"],
+                            "kind":"video",
+                            "mime":"video/mp4"
+                        }),
+                    ).await.unwrap();
+                    let seal_race_resource = seal_race_asset["resource_id"].as_str().unwrap().to_string();
+                    let seal_race_bytes = base64::engine::general_purpose::STANDARD.encode(b"fake-video-final-chunk");
+                    callbacks.media_asset_call(
+                        "fake-video".into(), account_a.clone(),
+                        "media.asset.append".into(),
+                        serde_json::json!({
+                            "resource_id":seal_race_resource,
+                            "offset":0,
+                            "data":seal_race_bytes
+                        }),
+                    ).await.unwrap();
+                    let seal_race_cancel = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.request_cancel".into(),
+                        serde_json::json!({"task_id":seal_race_created["task_id"]}),
+                    ).await.unwrap();
+                    assert_eq!(seal_race_cancel["status"], "cancel_pending");
+                    let late_seal = callbacks.media_asset_call(
+                        "fake-video".into(), account_a.clone(),
+                        "media.asset.seal".into(),
+                        serde_json::json!({"resource_id":seal_race_resource}),
+                    ).await;
+                    assert!(late_seal.is_err(), "取消后的最终资源封存不得完成任务");
+                    let seal_race_state = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.get".into(),
+                        serde_json::json!({"task_id":seal_race_created["task_id"]}),
+                    ).await.unwrap();
+                    assert_eq!(seal_race_state["status"], "cancel_pending");
+                    assert!(seal_race_state["resource_id"].is_null());
+                    callbacks.media_asset_call(
+                        "fake-video".into(), account_a.clone(),
+                        "media.asset.delete".into(),
+                        serde_json::json!({"resource_id":seal_race_resource}),
+                    ).await.unwrap();
+                    callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.advance".into(),
+                        serde_json::json!({
+                            "task_id":seal_race_created["task_id"],
+                            "revision":seal_race_cancel["revision"],
+                            "status":"canceled"
+                        }),
+                    ).await.unwrap();
+                    assert_eq!(seal_race_processing["status"], "processing");
+
                     let created = callbacks.media_task_call(
                         "fake-video".into(), account_a.clone(),
                         "task.create".into(),
