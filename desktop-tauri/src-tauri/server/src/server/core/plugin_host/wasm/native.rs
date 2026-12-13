@@ -611,6 +611,92 @@ mod muse_account_binding_tests {
             tokio::time::Instant::now() + Duration::from_secs(5))
     }
 
+    // Minimal real Wasm module: it imports only the documented Host call/read ABI,
+    // forwards the invocation envelope to the Host, and returns the Host reply.
+    // Kept as raw bytes so the test does not add a WAT parser to production or dev dependencies.
+    const WASM_NATIVE_CALL_FIXTURE: &[u8] = &[
+        0,97,115,109,1,0,0,0,
+        1,28,5,96,2,127,127,1,127,96,2,127,127,1,127,96,0,1,127,96,1,127,1,127,96,2,127,127,1,126,
+        2,35,2,9,97,103,101,110,116,50,97,112,105,4,99,97,108,108,0,0,9,97,103,101,110,116,50,97,112,105,4,114,101,97,100,0,1,
+        3,5,4,2,2,3,4,
+        5,3,1,0,2,
+        7,71,5,6,109,101,109,111,114,121,2,0,15,97,50,97,95,97,98,105,95,118,101,114,115,105,111,110,0,2,
+        17,97,50,97,95,109,101,115,115,97,103,101,95,108,105,109,105,116,0,3,
+        9,97,50,97,95,97,108,108,111,99,0,4,8,97,50,97,95,99,97,108,108,0,5,
+        10,54,4,4,0,65,1,11,6,0,65,128,128,8,11,5,0,65,128,8,11,
+        34,1,1,127,32,0,32,1,16,0,26,65,128,192,0,65,128,32,16,1,33,2,32,2,173,66,32,134,65,128,192,0,173,132,11,
+    ];
+
+    #[tokio::test]
+    async fn wasmtime_fake_provider_executes_host_media_task_and_asset_bridges() {
+        use super::super::runtime::Runtime;
+
+        let callbacks = Arc::new(RecordingMediaCallbacks::default());
+        let shared = Shared::new(
+            manifest::test_options(
+                "muse",
+                &["provider.media-tasks.v1", "provider.media-assets.v1"],
+            ),
+            callbacks.clone(),
+        );
+        let directory = tempfile::tempdir().expect("temporary Wasm fixture directory");
+        let wasm_path = directory.path().join("fake-provider.wasm");
+        std::fs::write(&wasm_path, WASM_NATIVE_CALL_FIXTURE).expect("write Wasm fixture");
+        let runtime = Runtime::load(wasm_path, shared)
+            .await
+            .expect("load actual Wasmtime fixture");
+
+        let task = runtime.invoke(
+            "native.call",
+            json!({
+                "account":"trusted-account",
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.create",
+                "payload":{"task_id":"wasmtime-fake-task"}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("Wasm guest should invoke the Host media-task bridge");
+        assert_eq!(task["accepted"], true);
+
+        let asset = runtime.invoke(
+            "native.call",
+            json!({
+                "account":"trusted-account",
+                "helper":"agent2api.media-assets.v1",
+                "operation":"media.asset.begin",
+                "payload":{"resource_id":"wasmtime-fake-asset"}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("Wasm guest should invoke the Host media-asset bridge");
+        assert_eq!(asset["accepted"], true);
+
+        let unscoped = runtime.invoke(
+            "native.call",
+            json!({
+                "account":"",
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.create",
+                "payload":{"task_id":"unscoped"}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await;
+        assert!(unscoped.is_err(), "Wasm media calls without a trusted account must fail closed");
+
+        let calls = callbacks.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "the rejected unscoped call must not reach Host callbacks");
+        assert_eq!(calls[0].0, "muse");
+        assert_eq!(calls[0].1, "trusted-account");
+        assert_eq!(calls[0].2, "task.create");
+        assert_eq!(calls[0].3["task_id"], "wasmtime-fake-task");
+        assert_eq!(calls[1].0, "muse");
+        assert_eq!(calls[1].1, "trusted-account");
+        assert_eq!(calls[1].2, "media.asset.begin");
+        assert_eq!(calls[1].3["resource_id"], "wasmtime-fake-asset");
+    }
+
     #[tokio::test]
     async fn wasm_native_media_task_bridge_uses_trusted_provider_and_account_scope() {
         let callbacks = Arc::new(RecordingMediaCallbacks::default());
