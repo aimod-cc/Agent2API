@@ -1,6 +1,6 @@
 # Provider Media Tasks v1 (RFC)
 
-Status: partial implementation on the Muse integration branch. Durable task/resource schema, host-owned persistent media storage, provider-facing image asset bridge, and protected media asset management endpoints are implemented. Provider media-task dispatch, client-facing video task routes, and restart polling orchestration remain unimplemented; this is not yet a callable video API.
+Status: partial implementation on the Muse integration branch. Durable task/resource schema, host-owned persistent media storage, provider-facing media asset bridge, protected management endpoints, API-key-owned task persistence, and Muse-specific public video handlers are implemented. Public video handlers are deliberately fail-closed (HTTP 503) until the fake-provider lifecycle acceptance suite passes. Generic provider dispatch and restart polling orchestration remain incomplete; live Muse acceptance is a separate gate.
 
 ## Why this contract is needed
 
@@ -86,14 +86,16 @@ Initial per-resource limits are enforced before and during writes (image 32 MiB,
 
 ## Initial host persistence slice (implemented)
 
+Schema migration v49 initially added the task/resource tables. Schema migration v50 adds nullable `api_key_id` ownership and replaces the idempotency uniqueness scope with provider + account + API Key identity. Existing management tasks remain unowned (`NULL`) and are not assigned to a gateway key.
+
 Schema migration v49 adds:
 
 - `provider_media_tasks`: provider/account-scoped task identity, normalized request and digest, idempotency key, upstream task ID, status, cancellation intent, revision, poll count, timestamps, and expiry.
 - `provider_media_resources`: opaque host storage key, task ownership, media/MIME constraints, bounded byte budget, sequential write offset, revision, and sealed digest metadata.
-- A partial unique index for provider + account + idempotency key, and a recovery index for queued/processing/cancel-pending tasks.
+- A partial unique index for provider + account + API Key identity + idempotency key (v50), and a recovery index for queued/processing/cancel-pending tasks.
 - `db::provider_media_tasks::Store`: transactional create/idempotency, scoped lookup, revision-checked state advancement, cancellation intent persistence, and a bounded recovery query. Recovery returns existing tasks only; it does not replay provider submission.
 
-Task creation rejects an expiry timestamp that is not later than its creation time. Repeating a cancellation request for a task already in `cancel_pending` is idempotent and does not advance its revision or timestamp. The store deliberately refuses to mark a task completed unless a sealed resource owned by that task already exists. The first private file-backed resource writer, SHA-256 sealing, scoped list/read/delete operations, expiry pruning, orphan cleanup, and protected management asset routes are now implemented. The management download route supports HEAD and bounded (up to 1 MiB per request) HTTP Range reads. `GET /api/media/assets/usage?provider=&account=` exposes the account's committed bytes, quota, remaining bytes, asset count, and active writing count without exposing storage paths. Provider media-task dispatch, POST/GET/cancel video task routes, automatic cleanup scheduling, and restart polling remain required before enabling video requests.
+Task creation rejects an expiry timestamp that is not later than its creation time. Repeating a cancellation request for a task already in `cancel_pending` is idempotent and does not advance its revision or timestamp. The store deliberately refuses to mark a task completed unless a sealed resource owned by that task already exists. The first private file-backed resource writer, SHA-256 sealing, scoped list/read/delete operations, expiry pruning, orphan cleanup, and protected management asset routes are now implemented. The management download route supports HEAD and bounded (up to 1 MiB per request) HTTP Range reads. `GET /api/media/assets/usage?provider=&account=` exposes the account's committed bytes, quota, remaining bytes, asset count, and active writing count without exposing storage paths. The Muse account-scoped worker and management task queue are implemented. Public HTTP route handlers now exist in `api::video_api` and are registered behind the gateway API-key and capacity middleware, but a constant fail-closed gate returns 503 until fake-provider lifecycle acceptance passes. Automatic cleanup scheduling and restart recovery exist for interrupted local jobs; durable upstream polling for a generic provider task protocol remains incomplete.
 
 ## Persistence and concurrency
 
@@ -123,6 +125,21 @@ The host should expose provider-neutral routes for clients:
 - `GET|HEAD /v1/videos/{id}/content` -> sealed resource stream with Range support.
 
 The route must not be enabled for providers that do not declare the capability. Existing scheduled/plugin tasks remain unchanged.
+
+## Current public video API slice (implemented but gated)
+
+The current branch registers the following routes behind the ordinary gateway bearer-key middleware:
+
+- `POST /v1/videos`
+- `GET /v1/videos/{id}`
+- `POST /v1/videos/{id}/cancel`
+- `GET|HEAD /v1/videos/{id}/content`
+
+The handlers currently implement a Muse-only adapter, not the final generic Provider dispatch abstraction. Creation accepts multipart fields `model=muse-video`, `prompt`, optional `seconds` (default 8), and optional `size` (mapped to Muse aspect-ratio hints). `input_reference` is explicitly rejected until reference-file upload is supported. Eligible enabled Muse accounts are selected on the host, respecting the authenticated Key's provider/model/account restrictions; callers cannot submit a provider or account ID.
+
+The authenticated API Key identity is persisted as a namespaced stable owner (`key:{id}`; environment Key uses `env`). Status, cancellation, and content operations query by that owner and return indistinguishable not-found responses for foreign tasks. These management-style operations authenticate the Key but do not reserve a generation usage lease or capacity ticket. The create route uses the normal generation authentication and capacity admission. Content is available only for completed tasks with a sealed asset; downloads support HEAD, ETag revalidation, and bounded single byte ranges (maximum 1 MiB per response).
+
+**Safety gate:** `PUBLIC_VIDEO_API_ENABLED` is currently `false`. All public video handlers return 503 until fake-provider acceptance covers create/idempotency, cross-Key isolation, cancellation races, restart behavior, and range downloads. Do not switch this gate on merely because the Rust code compiles. A live Muse account end-to-end test is still required after the fake-provider suite passes.
 
 ## Acceptance tests
 
