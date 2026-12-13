@@ -4,7 +4,7 @@
 //! provider/account pair is required on every lookup and is checked against the
 //! task ownership stored by the host. Large downloads use bounded HTTP Range
 //! requests so a video never has to be buffered in memory as one allocation.
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use axum::{
     body::Body,
@@ -281,12 +281,33 @@ pub async fn cancel_task(
         .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64;
     match store.request_cancel(provider, account, &task_id, now) {
         Ok(task) => {
-            let status = if task.status == crate::server::db::provider_media_tasks::Status::CancelPending {
-                StatusCode::ACCEPTED
-            } else {
-                StatusCode::OK
-            };
-            (status, Json(json!({"success":true,"data":task_view(task)}))).into_response()
+            if task.status == crate::server::db::provider_media_tasks::Status::CancelPending {
+                // The host invokes a second, account-bound WASM call. Muse's
+                // manifest allows two concurrent invocations so this stop signal
+                // can reach Chromium while the background worker awaits generation.
+                let stop_result = if let Some(host) = crate::server::core::plugin_host::host_for_provider(provider) {
+                    host.call("admin.action", json!({
+                        "provider":provider,
+                        "account":account,
+                        "action":"media.cancel_video_generation",
+                        "payload":{"task_id":task_id}
+                    }), Duration::from_secs(15)).await
+                } else {
+                    Err("Muse 提供商运行时当前不可用".to_string())
+                };
+                let stop_recorded = stop_result
+                    .as_ref()
+                    .is_ok_and(|result| result["cancel_recorded"] == true);
+                return (StatusCode::ACCEPTED, Json(json!({
+                    "success":true,
+                    "data":task_view(task),
+                    "cancellation":{
+                        "status":"pending",
+                        "browser_stop_recorded":stop_recorded
+                    }
+                }))).into_response();
+            }
+            (StatusCode::OK, Json(json!({"success":true,"data":task_view(task)}))).into_response()
         }
         Err(message) => management_error(StatusCode::CONFLICT, message),
     }
