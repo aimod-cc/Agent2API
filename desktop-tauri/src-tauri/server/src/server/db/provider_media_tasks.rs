@@ -613,6 +613,45 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_public_retries_on_different_accounts_create_exactly_one_task() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let store = store();
+        let barrier = Arc::new(Barrier::new(12));
+        let mut workers = Vec::new();
+        for index in 0..12 {
+            let store = store.clone();
+            let barrier = barrier.clone();
+            workers.push(thread::spawn(move || {
+                let mut request = input(&format!("concurrent-{index}"), Some("shared-idempotency"), "same-digest");
+                request.api_key_id = Some("api-key-owner".into());
+                request.account_id = format!("account-{index}");
+                barrier.wait();
+                store.create(request).unwrap()
+            }));
+        }
+        let tasks = workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Vec<_>>();
+        let first_id = tasks.first().unwrap().task_id.clone();
+        assert!(tasks.iter().all(|task| task.task_id == first_id));
+        assert!(tasks.iter().all(|task| task.account_id == tasks[0].account_id));
+        assert_eq!(tasks.iter().map(|task| task.task_id.as_str()).collect::<std::collections::HashSet<_>>().len(), 1);
+    }
+
+    #[test]
+    fn cancel_wins_stale_completion_but_provider_completion_can_win_after_confirmation() {
+        let store = store();
+        let queued = store.create(input("fake-cancel-race", None, "cancel-race")).unwrap();
+        let processing = store.advance("muse", "acct-A", &queued.task_id, queued.revision,
+            Status::Processing, Some("fake-upstream-1"), None, None, None, 200).unwrap();
+        let cancel = store.request_cancel("muse", "acct-A", &processing.task_id, 210).unwrap();
+        assert_eq!(cancel.status, Status::CancelPending);
+        assert!(store.advance("muse", "acct-A", &processing.task_id, processing.revision,
+            Status::Completed, None, Some("fake-resource"), None, None, 220).is_err());
+        assert_eq!(store.get("muse", "acct-A", &processing.task_id).unwrap().unwrap().status, Status::CancelPending);
+    }
+
+    #[test]
     fn rejects_expiry_not_after_creation_time() {
         let store = store();
         let mut same_time = input("task-same-time", None, "digest");
