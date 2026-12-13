@@ -242,6 +242,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/media/tasks/{id}", get(api::provider_media::get_task)
             .post(api::provider_media::cancel_task))
         .route("/api/media/assets", get(api::provider_media::list))
+        .route("/api/media/assets/usage", get(api::provider_media::usage))
         .route("/api/media/assets/{id}", get(api::provider_media::download)
             .head(api::provider_media::head).delete(api::provider_media::delete))
         .route(
