@@ -339,13 +339,32 @@ fn parse_byte_range(value: &str, total: u64) -> Result<(u64, u64), ()> {
 /// A wildcard matches any existing representation; a list matches when any
 /// quoted or weakly quoted tag carries the sealed asset digest.
 fn if_none_match_matches(value: &str, digest: &str) -> bool {
-    value.split(',').map(str::trim).any(|candidate| {
-        if candidate == "*" {
-            return true;
+    // An entity-tag's quoted opaque value may itself contain a comma. Split
+    // the header list only at commas outside quotes, otherwise a malformed
+    // substring could be mistaken for a separate validator.
+    let mut start = 0;
+    let mut quoted = false;
+    for (index, character) in value.char_indices() {
+        match character {
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                if entity_tag_matches(value[start..index].trim(), digest) {
+                    return true;
+                }
+                start = index + character.len_utf8();
+            }
+            _ => {}
         }
-        let tag = candidate.strip_prefix("W/").unwrap_or(candidate);
-        tag.strip_prefix('"').and_then(|value| value.strip_suffix('"')) == Some(digest)
-    })
+    }
+    !quoted && entity_tag_matches(value[start..].trim(), digest)
+}
+
+fn entity_tag_matches(candidate: &str, digest: &str) -> bool {
+    if candidate == "*" {
+        return true;
+    }
+    let tag = candidate.strip_prefix("W/").unwrap_or(candidate);
+    tag.strip_prefix('"').and_then(|value| value.strip_suffix('"')) == Some(digest)
 }
 
 /// If-Range uses strong entity-tag comparison. Weak tags and dates do not
@@ -687,6 +706,13 @@ mod tests {
         assert!(!if_none_match_matches("abc123", "abc123"));
         assert!(!if_none_match_matches("\"\"abc123\"\"", "abc123"));
         assert!(!if_none_match_matches("", "abc123"));
+    }
+
+    #[test]
+    fn if_none_match_keeps_commas_inside_quoted_entity_tags() {
+        assert!(!if_none_match_matches("\\"prefix,abc123\\"", "abc123"));
+        assert!(if_none_match_matches("\\"older,tag\\", W/\\"abc123\\"", "abc123"));
+        assert!(!if_none_match_matches("\\"unterminated, W/\\"abc123\\"", "abc123"));
     }
 
     #[test]
