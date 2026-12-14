@@ -181,6 +181,10 @@ struct LegacyAppSettings {
     _lan_panel: bool,
     _lightweight_mode: bool,
     _hardware_acceleration: bool,
+    _float_island_enabled: bool,
+    _float_island_launch_only: bool,
+    _show_tray_icon: bool,
+    _hide_dock_when_minimized: bool,
     /// 面板会话令牌（两个字段都是密文）。旧版文件不会有，`default` 让缺失照常通过。
     _panel_session: LegacyPanelSession,
 }
@@ -202,6 +206,10 @@ impl Default for LegacyAppSettings {
             _lan_panel: false,
             _lightweight_mode: false,
             _hardware_acceleration: true,
+            _float_island_enabled: false,
+            _float_island_launch_only: false,
+            _show_tray_icon: true,
+            _hide_dock_when_minimized: false,
             _panel_session: LegacyPanelSession::default(),
         }
     }

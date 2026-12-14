@@ -1098,6 +1098,10 @@ fn db() -> Option<Db> {
     DB.get().and_then(|slot| slot.as_ref()).cloned()
 }
 
+pub(crate) fn shared_db() -> Option<Db> {
+    db()
+}
+
 /// 读取当前生效配置的克隆。
 ///
 /// 未初始化时按「空磁盘 + 环境变量」临时构造一份，保证任何初始化顺序都不会 panic。
@@ -1587,6 +1591,32 @@ pub fn set_new_accounts_disabled_by_default(enabled: bool) -> bool {
         config
             .raw
             .insert(KEY_NEW_ACCOUNTS_DISABLED_BY_DEFAULT.to_string(), Value::Bool(enabled));
+    })
+}
+
+/// 读取 Codex 网关全局默认推理速度档位（"" / "default" / "priority" / "ultrafast"）。
+pub fn codex_default_service_tier() -> String {
+    current()
+        .raw
+        .get(KEY_CODEX_DEFAULT_SERVICE_TIER)
+        .and_then(Value::as_str)
+        .and_then(crate::server::core::service_tier::normalize)
+        .unwrap_or("default")
+        .to_string()
+}
+
+/// 更新 Codex 网关全局默认推理速度档位，立即热生效。
+pub fn set_codex_default_service_tier(tier: &str) -> bool {
+    let normalized = crate::server::core::service_tier::normalize(tier).unwrap_or("default");
+    update(|config| {
+        if normalized == "default" {
+            config.raw.remove(KEY_CODEX_DEFAULT_SERVICE_TIER);
+        } else {
+            config.raw.insert(
+                KEY_CODEX_DEFAULT_SERVICE_TIER.to_string(),
+                Value::String(normalized.to_string()),
+            );
+        }
     })
 }
 

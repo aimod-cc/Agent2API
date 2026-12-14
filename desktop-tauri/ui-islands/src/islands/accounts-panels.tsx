@@ -56,6 +56,8 @@ import { CreditDetailButton, creditRowsOf } from './accounts-credit-detail'
 import { creditExpirySummaryOf, creditExpiryText, creditExpiryUnitOf } from '../../../ui-shared/credit-expiry'
 import { useDisplayClock } from '../../../ui-shared/use-display-clock'
 import { UsageWindowsCell, usageWindows } from './accounts-usage-windows'
+import { CodexResetCreditsBadge, openCodexResetCreditsDialog } from './accounts-codex-reset-credits'
+import { CodexSwitchButton, useCodexLocalActive } from './accounts-codex-switch'
 import { GroupBalanceBadge, groupBalanceOf } from './accounts-usage-group'
 import { dailyBurnRevision, groupDailyBurnOf } from './accounts-daily-burn'
 import { GroupDailyBurnBadge } from './accounts-daily-burn-cell'
@@ -1295,6 +1297,7 @@ function UsageReadingCell({ account, entry, feedback }: {
     ? account.localActiveClients.map(item => String(item || '').trim()).filter(Boolean)
     : []
   const remoteLocalClients = useRemoteLocalActiveClients(account)
+  const codexLocalActive = useCodexLocalActive(account)
   const activeBadgeText = isRemoteMode
     ? (remoteLocalClients.length && serverActiveClients.length
         ? t('本机/远程当前')
@@ -1302,8 +1305,10 @@ function UsageReadingCell({ account, entry, feedback }: {
           ? t('远程当前')
           : remoteLocalClients.length
             ? t('本机当前')
-            : '')
-    : (serverActiveClients.length ? t('当前账号') : '')
+            : codexLocalActive
+              ? t('当前账号')
+              : '')
+    : (serverActiveClients.length || codexLocalActive ? t('当前账号') : '')
   const activeBadgeTitle = isRemoteMode
     ? (remoteLocalClients.length && serverActiveClients.length
         ? t('本机：{local}；远程服务器：{remote}', { local: remoteLocalClients.join(' / '), remote: serverActiveClients.join(' / ') })
@@ -1311,8 +1316,14 @@ function UsageReadingCell({ account, entry, feedback }: {
           ? t('远程服务器当前登录账号：{clients}', { clients: serverActiveClients.join(' / ') })
           : remoteLocalClients.length
             ? t('本机当前登录账号：{clients}', { clients: remoteLocalClients.join(' / ') })
-            : '')
-    : (serverActiveClients.length ? t('本机当前登录账号：{clients}', { clients: serverActiveClients.join(' / ') }) : '')
+            : codexLocalActive
+              ? t('当前 Codex 客户端正在登录该账号')
+              : '')
+    : (serverActiveClients.length
+        ? t('本机当前登录账号：{clients}', { clients: serverActiveClients.join(' / ') })
+        : codexLocalActive
+          ? t('当前 Codex 客户端正在登录该账号')
+          : '')
   const localActiveBadge = activeBadgeText ? (
     <Badge
       variant='success'
@@ -1323,6 +1334,7 @@ function UsageReadingCell({ account, entry, feedback }: {
       {activeBadgeText}
     </Badge>
   ) : null
+  const resetCreditsBadge = hasReading ? <CodexResetCreditsBadge account={account} entry={entry} now={now} /> : null
   const windows = hasReading ? usageWindows(entry, now) : []
   if (windows.length && !isSingleScalarBalanceWindows(entry, windows)) {
     const detail = creditDetail ? (
@@ -1330,6 +1342,7 @@ function UsageReadingCell({ account, entry, feedback }: {
     ) : null
     return (
       <UsageWindowsCell entry={entry} rows={windows} updatedAt={usageUpdatedAtOf(account)} now={now} creditDetail={detail} topBadge={localActiveBadge} feedback={feedback}>
+        {resetCreditsBadge}
         {blockedBadge}
         {pendingBadge}
         {tokenSub}
@@ -1762,6 +1775,7 @@ export function ActionsCell({ account, atFront }: { account: AccountRecord; atFr
   return (
     <div className='acct-actions'>
       <DesktopLaunchButton account={account} />
+      <CodexSwitchButton account={account} />
       {canUsage ? (
         <Button
           variant='outline'
@@ -1906,6 +1920,13 @@ export function MoreMenu({ account, atFront }: { account: AccountRecord; atFront
             onClick={() => { setOpen(false); shared().wbApp?.runAccountAction?.('refresh', account.id) }}>
             {t('刷新 Token')}
           </Button>
+          {providerOf(account) === 'codex-subscription' ? (
+            <Button variant='ghost' size='sm' className={itemClass}
+              title={t('查看该账号的 Codex 额度重置卡明细并手动使用')}
+              onClick={() => { setOpen(false); openCodexResetCreditsDialog(account) }}>
+              {t('重置卡')}
+            </Button>
+          ) : null}
           <Button variant='ghost' size='sm' className={itemClass}
             title={t('将这个账号及其登录凭证保存为单独的 JSON 文件')}
             onClick={() => { setOpen(false); void exportAccountFiles({ id: account.id }) }}>

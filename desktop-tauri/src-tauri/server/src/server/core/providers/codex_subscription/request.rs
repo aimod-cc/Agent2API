@@ -187,12 +187,21 @@ fn build_inner(
         body.remove(*key);
     }
     body.retain(|key, _| !key.starts_with("_wb_"));
-    if !body
+    match body
         .get("service_tier")
         .and_then(Value::as_str)
-        .is_some_and(|tier| matches!(tier, "priority" | "ultrafast"))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
     {
-        body.remove("service_tier");
+        Some("fast") | Some("priority") => {
+            body.insert("service_tier".into(), json!("priority"));
+        }
+        Some("ultrafast") | Some("ultra_fast") | Some("ultra-fast") => {
+            body.insert("service_tier".into(), json!("ultrafast"));
+        }
+        _ => {
+            body.remove("service_tier");
+        }
     }
     for key in ["tools", "include"] {
         if body.get(key).is_some_and(|value| !value.is_array()) {

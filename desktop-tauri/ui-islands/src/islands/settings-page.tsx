@@ -402,6 +402,7 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
       setNewAccountsDisabledBusy(false)
     }
   }
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '')
   // 轻量模式只挂在「关闭到托盘」上（关闭即退出时没有窗口可轻量），
   // 状态行按 未开启托盘 → 开启托盘 → 轻量模式 三级派生
   const appState = app.status === 'unavailable'
@@ -437,15 +438,33 @@ function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
                 disabled={snap.busy === 'app'}
                 onCheckedChange={next => void saveToggle('tray', next)}
               />
-              {/* 轻量模式依赖「关闭到托盘」：关掉托盘时该开关无意义，置灰并提示 */}
+              {/* 轻量模式依赖「关闭到托盘」（macOS 上同时要求显示托盘图标） */}
               <SwitchRow
                 id='settings-lightweight'
                 label={t('轻量模式（关窗释放界面内存）')}
                 tip={TIPS.lightweight}
                 checked={app.lightweightMode}
-                disabled={snap.busy === 'app' || !app.closeToTray}
+                disabled={snap.busy === 'app' || !app.closeToTray || (isMac && !app.showTrayIcon)}
                 onCheckedChange={next => void saveToggle('lightweight', next)}
               />
+              {isMac ? (
+                <>
+                  <SwitchRow
+                    id='settings-show-tray-icon'
+                    label={t('显示顶部菜单栏托盘图标')}
+                    checked={app.showTrayIcon}
+                    disabled={snap.busy === 'app'}
+                    onCheckedChange={next => void saveToggle('showTrayIcon', next)}
+                  />
+                  <SwitchRow
+                    id='settings-hide-dock-when-minimized'
+                    label={t('隐藏到托盘时隐藏程序坞图标')}
+                    checked={app.hideDockWhenMinimized}
+                    disabled={snap.busy === 'app' || !app.closeToTray || !app.showTrayIcon}
+                    onCheckedChange={next => void saveToggle('hideDockWhenMinimized', next)}
+                  />
+                </>
+              ) : null}
               <SwitchRow
                 id='settings-autostart'
                 label={t('开机自动启动')}

@@ -278,6 +278,17 @@ fn model_view(raw: &Value) -> Option<Value> {
                 .filter_map(|tier| tier.get("id").cloned())
                 .collect(),
         );
+        model["service_tiers"] = Value::Array(tiers.clone());
+    }
+    if let Some(speed_tiers) = raw.get("additional_speed_tiers").and_then(Value::as_array) {
+        model["additionalSpeedTiers"] = Value::Array(speed_tiers.clone());
+        model["additional_speed_tiers"] = Value::Array(speed_tiers.clone());
+    }
+    if let Some(default_tier) = raw.get("default_service_tier") {
+        if !default_tier.is_null() {
+            model["defaultServiceTier"] = default_tier.clone();
+            model["default_service_tier"] = default_tier.clone();
+        }
     }
     if let Some(description) = raw.get("description").and_then(Value::as_str) {
         model["description"] = json!(description);
@@ -302,6 +313,29 @@ pub(super) fn entry(identity: &str, model: &str) -> Option<Value> {
             account::text(raw, &["slug"]) == model && account::text(raw, &["visibility"]) != "hide"
         })
         .cloned()
+}
+
+/// 从已缓存的 Codex 上游模型目录中查找指定模型的速度档位元数据（service_tiers / additional_speed_tiers / default_service_tier）。
+pub fn cached_speed_tiers_for_model(model_id: &str) -> Option<(Option<Value>, Option<Value>, Option<Value>)> {
+    let wanted = model_id.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    let state = cache().read().unwrap_or_else(|error| error.into_inner());
+    for entry in state.accounts.values() {
+        for raw in &entry.models {
+            let slug = account::text(raw, &["slug"]);
+            if slug.eq_ignore_ascii_case(wanted) {
+                let st = raw.get("service_tiers").cloned();
+                let ast = raw.get("additional_speed_tiers").cloned();
+                let dst = raw.get("default_service_tier").cloned();
+                if st.is_some() || ast.is_some() || dst.is_some() {
+                    return Some((st, ast, dst));
+                }
+            }
+        }
+    }
+    None
 }
 
 pub(super) fn known(identity: &str) -> bool {

@@ -126,6 +126,13 @@ select {
 }
 
 input,
+textarea,
+select {
+  /* iOS WKWebView / Safari 在输入框字号小于 16px 时聚焦会自动放大页面 */
+  font-size: 16px;
+}
+
+input,
 textarea {
   user-select: text;
 }

@@ -183,6 +183,8 @@ fn no_usage_retry(code: Option<&str>) -> bool {
                     | "credential_refresh_unavailable"
                     | "plugin_busy"
                     | "antigravity_service_restricted"
+                    | "accio_auth"
+                    | "accio_refresh_unconfirmed"
             ) || code.starts_with("cline_refresh_")
         })
 }
@@ -264,6 +266,7 @@ async fn query_usage_inner(
             501,
         ));
     };
+    let query_before = store.credential_stamp(id);
     match adapter.query_usage(store, id).await {
         Ok(usage) => {
             clear_relogin_after_usage_auth_proven(store, provider_id, id, "余额查询成功");
@@ -276,6 +279,14 @@ async fn query_usage_inner(
                     provider_id,
                     id,
                     "余额查询已通过登录鉴权（仅账号验证或资格受限）",
+                );
+            }
+            if error.code.as_deref() == Some("accio_refresh_unconfirmed") {
+                crate::server::core::credential_maintenance::note_refresh_failure(
+                    store,
+                    id,
+                    query_before,
+                    &error,
                 );
             }
             // 不支持刷新的家直接返回原错误（CatPaw：重试必然失败，见上）
@@ -777,6 +788,9 @@ mod tests {
         assert!(error_proves_auth_alive(&verify));
         assert!(error_proves_auth_alive(&elig));
         assert!(!error_proves_auth_alive(&unauth));
+        assert!(no_usage_retry(Some("accio_auth")));
+        assert!(no_usage_retry(Some("accio_refresh_unconfirmed")));
+        assert!(!no_usage_retry(Some("accio_quota")));
     }
 }
 

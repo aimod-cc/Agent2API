@@ -648,7 +648,7 @@ export function SettingsView() {
         <ListItem
           icon='link'
           title='第三方登录 (OAuth)'
-          subtitle='配置 Google / GitHub 登录白名单与绑定账号'
+          subtitle='配置 Google / GitHub / OIDC 登录白名单与绑定账号'
           chevron
           onClick={() => store.openSheet({ kind: 'oauth' })}
         />

@@ -24,6 +24,7 @@ const DROPPED_FIELDS: &[&str] = &[
     "prompt",
     "prompt_cache_retention",
     "safety_identifier",
+    "service_tier",
     "temperature",
     "top_logprobs",
     "top_p",

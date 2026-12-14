@@ -553,7 +553,7 @@ function NumberField({
       <div style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', marginBottom: 4 }}>{label}</div>
       <input
         className='fc-input fc-mono'
-        style={{ height: 38, fontSize: 13.5 }}
+        style={{ height: 38 }}
         type='number'
         min={min}
         max={max}

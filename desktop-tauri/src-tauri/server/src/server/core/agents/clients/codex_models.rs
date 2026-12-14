@@ -108,9 +108,31 @@ fn entry(model: &Model, previous: Option<&Value>, index: usize) -> Value {
     entry["priority"] = json!(index);
     entry["upgrade"] = Value::Null;
     entry["availability_nux"] = Value::Null;
-    entry["service_tiers"] = json!([]);
-    entry["additional_speed_tiers"] = json!([]);
-    entry["default_service_tier"] = Value::Null;
+    // 从上游 Codex 缓存目录继承速度档位元数据，避免客户端接管时抹掉 Fast / Ultrafast 选项；
+    // 若缓存未命中则保留原有条目中的配置，仅在缺失时回退为空。
+    if let Some((st, ast, dst)) =
+        crate::server::core::providers::codex_subscription::models::cached_speed_tiers_for_model(&model.id)
+    {
+        if let Some(v) = st {
+            entry["service_tiers"] = v;
+        }
+        if let Some(v) = ast {
+            entry["additional_speed_tiers"] = v;
+        }
+        if let Some(v) = dst {
+            entry["default_service_tier"] = v;
+        }
+    } else {
+        if entry.get("service_tiers").is_none() {
+            entry["service_tiers"] = json!([]);
+        }
+        if entry.get("additional_speed_tiers").is_none() {
+            entry["additional_speed_tiers"] = json!([]);
+        }
+        if entry.get("default_service_tier").is_none() {
+            entry["default_service_tier"] = Value::Null;
+        }
+    }
     if let Some(value) = model.context_window {
         entry["context_window"] = json!(value);
         entry["max_context_window"] = json!(value);

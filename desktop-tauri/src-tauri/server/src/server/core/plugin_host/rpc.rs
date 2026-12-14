@@ -976,7 +976,7 @@ impl ProviderAdapter for RpcAdapter {
     }
 
     fn system_proxy_when_unset(&self) -> bool {
-        true
+        self.metadata().capabilities.system_proxy_when_unset
     }
 
     fn refresh_uses_account(&self) -> bool {
@@ -1431,7 +1431,7 @@ impl ProviderAdapter for RpcAdapter {
             let strict = strict::applies(self.id);
             let mut params = Value::Object(params);
             // 不先降格proxy再apply；兼容JSON和可信来源使用同一次完整路径选择。
-            super::account_egress::apply_conversation(&mut params, proxy)?;
+            super::account_egress::apply_conversation(&mut params, proxy, !self.system_proxy_when_unset())?;
             let opening_call = async {
                 match trusted_call {
                     Some(call) => host.open_wasm_conversation(params, call).await,
@@ -1550,7 +1550,16 @@ impl ProviderAdapter for RpcAdapter {
                         }
                         let status = failure.status_code as u16;
                         let class = self.classify_error_async(status, &detail).await;
-                        let mut classified = conversation_error(status, class, &detail);
+                        let mut classified = conversation_error(status, class.clone(), &detail);
+                        if matches!(class, UpstreamErrorClass::Fatal { .. })
+                            && failure.code.as_deref().is_some_and(|c| matches!(
+                                c,
+                                "account_model_unavailable" | "account_model_permissions_unknown" | "model_not_available_for_account"
+                            ))
+                            && !failure.message.trim().is_empty()
+                        {
+                            classified.message = failure.message.clone();
+                        }
                         classified.code = failure.code;
                         classified = classified.with_optional_code(failure.upstream_code);
                         classified.plugin_metadata = failure.plugin_metadata;
@@ -2363,14 +2372,28 @@ impl RpcAdapter {
                 }
                 if !strict {
                     let status = u16::try_from(error.status_code).unwrap_or(502);
-                    let mut detail = serde_json::json!({ "message": error.message, "code": error.code });
+                    let mut detail = serde_json::json!({
+                        "message": error.message,
+                        "code": error.code,
+                        "providerCode": error.code,
+                        "upstreamCode": error.upstream_code,
+                    });
+                    if let Some(meta) = &error.plugin_metadata {
+                        if let Some(reset_at) = meta.reset_at { detail["resetAt"] = Value::from(reset_at); }
+                        if let Some(scope) = &meta.credential_scope { detail["credentialScope"] = Value::String(scope.clone()); }
+                        if let Some(code) = &meta.provider_code { detail["providerCode"] = Value::String(code.clone()); }
+                    }
                     if let Some(reset_at) = error.code.as_deref().and_then(|code| code.strip_prefix("provider_http:"))
                         .and_then(|metadata| serde_json::from_str::<Value>(metadata).ok())
                         .and_then(|metadata| metadata["resetAt"].as_i64()) {
                         detail["resetAt"] = Value::from(reset_at);
                     }
+                    if let Some(secs) = error.retry_after_secs { detail["retryAfterSecs"] = Value::from(secs); }
                     let class = self.classify_error_async(status, &detail).await;
                     let mut classified = conversation_error(status, class, &detail);
+                    classified = classified.with_optional_code(error.upstream_code);
+                    if classified.plugin_metadata.is_none() { classified.plugin_metadata = error.plugin_metadata; }
+                    if classified.retry_after_secs.is_none() { classified.retry_after_secs = error.retry_after_secs; }
                     classified.code = Some("plugin_response_started".into());
                     return Err(classified);
                 }

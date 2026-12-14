@@ -172,6 +172,22 @@ function LoginPage() {
             </svg>
             <span>{t('使用 GitHub 账号登录')}</span>
           </Button>
+          <Button
+            id='oauth-oidc'
+            type='button'
+            variant='outline'
+            size='lg'
+            style={{ display: 'none' }}
+            className='w-full justify-center gap-2'
+          >
+            <svg width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+              <path stroke='#F7931E' d='M12 3v17' />
+              <path d='M8.5 8.2a6.5 6.5 0 1 0 7 0' />
+              <path d='M15.5 8.2V4.5' />
+              <path d='M15.5 8.2h3.5' />
+            </svg>
+            <span id='oauth-oidc-label'>{t('使用 OIDC 账号登录')}</span>
+          </Button>
         </div>
       </div>
 

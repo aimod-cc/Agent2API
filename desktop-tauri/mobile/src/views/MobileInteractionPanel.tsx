@@ -293,7 +293,7 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
                 value={authLink}
                 className='fc-input fc-mono'
                 aria-label={t('授权链接')}
-                style={{ fontSize: 12, whiteSpace: 'nowrap', overflowX: 'auto' }}
+                style={{ whiteSpace: 'nowrap', overflowX: 'auto' }}
                 onFocus={event => event.currentTarget.select()}
               />
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>

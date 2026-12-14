@@ -913,6 +913,83 @@ pub fn update(
     Ok(updated)
 }
 
+/// 为克隆出的 Key 生成递增后缀名称（如 `原名-1`、`原名-2`）。
+///
+/// 仅当剥离末尾 `-数字` 后的前缀本身已存在于现有列表中时，才复用该前缀作为基准名
+/// （避免把 `gpt-4` 这类自带编号的名称误变成 `gpt-5`，同时让连续克隆 `原名-1` 得到 `原名-2`）。
+fn next_cloned_name(source_name: &str, existing: &[ApiKeyEntry]) -> String {
+    let trimmed = source_name.trim();
+    let base = if trimmed.is_empty() {
+        "Key"
+    } else if let Some((prefix, suffix)) = trimmed.rsplit_once('-') {
+        let is_positive_num = !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit());
+        if is_positive_num
+            && !prefix.is_empty()
+            && existing.iter().any(|entry| entry.name.trim() == prefix)
+        {
+            prefix
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+
+    let mut index: usize = 1;
+    loop {
+        let candidate = format!("{base}-{index}");
+        if !existing.iter().any(|entry| entry.name.trim() == candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
+}
+
+/// 克隆一把已有 Key：自动生成全新密钥与 ID，继承原 Key 的全部配置（黑白名单、模式、
+/// 有效期、用量限制、并发上限、启用状态），名称自动附加递增后缀（如 `原名-1`），
+/// 并插入到原 Key 紧后方方便立刻查看与微调。
+pub fn clone_entry(id: &str) -> Result<ApiKeyEntry, String> {
+    let mut entries = list();
+    let Some(source_idx) = entries.iter().position(|entry| entry.id == id) else {
+        return Err("Key 不存在".to_string());
+    };
+    let source = entries[source_idx].clone();
+    let created_at = now_millis();
+    let mut id_suffix = entries.len();
+    let new_id = loop {
+        let candidate = format!("k{created_at:x}{id_suffix}");
+        if !entries.iter().any(|entry| entry.id == candidate) {
+            break candidate;
+        }
+        id_suffix += 1;
+    };
+    let new_key = loop {
+        let candidate = generate();
+        if !entries.iter().any(|entry| entry.key == candidate) {
+            break candidate;
+        }
+    };
+    let cloned = ApiKeyEntry {
+        id: new_id,
+        name: next_cloned_name(&source.name, &entries),
+        key: new_key,
+        enabled: source.enabled,
+        created_at,
+        expires_at: source.expires_at,
+        allowed_providers: source.allowed_providers,
+        allowed_accounts: source.allowed_accounts,
+        allowed_routing_groups: source.allowed_routing_groups,
+        allowed_models: source.allowed_models,
+        list_modes: source.list_modes,
+        usage_limit: source.usage_limit,
+        max_concurrent: source.max_concurrent,
+        key_unreadable: false,
+    };
+    entries.insert(source_idx + 1, cloned.clone());
+    save(&entries)?;
+    Ok(cloned)
+}
+
 /// 删除
 pub fn remove(id: &str) -> Result<(), String> {
     let mut entries = list();
@@ -1036,4 +1113,47 @@ pub fn add_intl_to_workbuddy_allowlists() -> Vec<ApiKeyEntry> {
         }
     }
     touched
+}
+
+#[cfg(test)]
+mod clone_name_tests {
+    use super::*;
+
+    fn stub_entry(name: &str) -> ApiKeyEntry {
+        ApiKeyEntry {
+            id: format!("id-{name}"),
+            name: name.to_string(),
+            key: format!("sk-a2a-{name}"),
+            enabled: true,
+            created_at: 0,
+            expires_at: None,
+            allowed_providers: Vec::new(),
+            allowed_accounts: Vec::new(),
+            allowed_routing_groups: Vec::new(),
+            allowed_models: Vec::new(),
+            list_modes: KeyListModes::default(),
+            usage_limit: None,
+            max_concurrent: None,
+            key_unreadable: false,
+        }
+    }
+
+    #[test]
+    fn next_cloned_name_increments_and_avoids_suffix_stacking() {
+        let existing = vec![stub_entry("主力")];
+        assert_eq!(next_cloned_name("主力", &existing), "主力-1");
+
+        let existing = vec![stub_entry("主力"), stub_entry("主力-1")];
+        assert_eq!(next_cloned_name("主力", &existing), "主力-2");
+        assert_eq!(next_cloned_name("主力-1", &existing), "主力-2");
+
+        let existing = vec![stub_entry("gpt-4")];
+        assert_eq!(next_cloned_name("gpt-4", &existing), "gpt-4-1");
+
+        let existing = vec![stub_entry("gpt-4"), stub_entry("gpt-4-1")];
+        assert_eq!(next_cloned_name("gpt-4-1", &existing), "gpt-4-2");
+
+        let existing = vec![stub_entry("")];
+        assert_eq!(next_cloned_name("", &existing), "Key-1");
+    }
 }

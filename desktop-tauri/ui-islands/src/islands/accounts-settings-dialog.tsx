@@ -3,7 +3,8 @@
 import * as React from 'react'
 import {
   Badge, BadgeDot, Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader,
-  DialogTitle, Input, NavList, NavItem, Sidebar, Switch,
+  DialogTitle, Input, NavList, NavItem, Select, SelectContent, SelectItem, SelectTrigger,
+  SelectValue, Sidebar, Switch,
   Field, FieldDescription, FieldLabel,
 } from '@ui'
 import '../styles/accounts-settings-dialog.css'
@@ -103,13 +104,14 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   const [rpmWaitDraft, setRpmWaitDraft] = React.useState(() =>
     String(typeof account?.rpmWaitSeconds === 'number' ? account.rpmWaitSeconds : RPM_WAIT_DEFAULT),
   )
+  const [codexTierDraft, setCodexTierDraft] = React.useState(() => String(account?.codexServiceTier || ''))
   const [confirming, setConfirming] = React.useState(false)
   const actionLock = React.useRef(false)
   const paneScroll = React.useRef<HTMLDivElement | null>(null)
   const panePositions = React.useRef<Partial<Record<PaneId, number>>>({})
   const initial = React.useRef({
     enabled, allowRouteSkip, name, userAgent, proxyDraft, planChannel, usageDraft,
-    balanceQueryDraft, limiterDraft, concDraft, rpmDraft, rpmWaitDraft, noAuthDraft,
+    balanceQueryDraft, limiterDraft, concDraft, rpmDraft, rpmWaitDraft, codexTierDraft, noAuthDraft,
   })
   const credentialLabel = providerOf(account).startsWith('custom-') ? t('凭证设置') : t('凭证与套餐')
   const paneInfo: Record<PaneId, { title: string; description: string; icon: string }> = {
@@ -209,7 +211,8 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   const dirtyPanes: Record<PaneId, boolean> = {
     basic: enabled !== before.enabled || allowRouteSkip !== before.allowRouteSkip
       || (name.trim() || before.name) !== before.name || userAgent.trim() !== before.userAgent
-      || concDraft !== before.concDraft || rpmDraft !== before.rpmDraft || rpmWaitDraft !== before.rpmWaitDraft,
+      || concDraft !== before.concDraft || rpmDraft !== before.rpmDraft || rpmWaitDraft !== before.rpmWaitDraft
+      || codexTierDraft !== before.codexTierDraft,
     credential: Boolean(balanceToken.trim() || apiKeyDraft.trim())
       || noAuthDraft !== before.noAuthDraft || planChannel !== before.planChannel,
     query: !same(usageDraft, before.usageDraft) || !same(balanceQueryDraft, before.balanceQueryDraft),
@@ -519,6 +522,10 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
       // 空串 = 清除自定义 UA（后端 `apply_patch` 把空串解释成「回到该家默认」）。
       // 只在真的改了时带上，避免每次保存都多一条「User-Agent → 默认」的变更日志。
       const nextUserAgent = userAgent.trim()
+      const codexTierPatch = providerOf(target) === 'codex-subscription'
+        && codexTierDraft !== String(target.codexServiceTier || '')
+        ? { codexServiceTier: codexTierDraft }
+        : {}
       const saved = await updateAccountConfirmed(id, {
         ...(nextName !== target.name ? { name: nextName } : {}),
         ...(uaEditable && nextUserAgent !== (target.userAgent || '').trim() ? { userAgent: nextUserAgent } : {}),
@@ -527,6 +534,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
         proxy,
         ...balancePatch,
         ...planPatch,
+        ...codexTierPatch,
         ...credentialPatch,
         ...concPatch,
         ...rpmPatch,
@@ -710,6 +718,27 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
                           </div>
                           <Input id='account-rpm-wait-input' type='number' min={0} max={RPM_WAIT_MAX} step={1}
                             value={rpmWaitDraft} onChange={event => setRpmWaitDraft(event.currentTarget.value)} />
+                        </Field> : null}
+                        {providerOf(account) === 'codex-subscription' ? <Field className='acct-dlg-concurrency'>
+                          <div><FieldLabel>{t('Codex 推理速度档位')}</FieldLabel>
+                            <FieldDescription>{t('覆盖该账号的转发速度与切号默认档位（Fast 约 2×、Ultrafast 约 6× 消耗）。')}</FieldDescription>
+                          </div>
+                          <Select value={codexTierDraft || '__follow__'} onValueChange={v => setCodexTierDraft(!v || v === '__follow__' ? '' : v)}>
+                            <SelectTrigger className='w-[180px]'>
+                              <SelectValue>
+                                {codexTierDraft === 'priority' ? t('快速 (Fast)')
+                                  : codexTierDraft === 'ultrafast' ? t('超高速 (Ultrafast)')
+                                    : codexTierDraft === 'default' ? t('标准 (Standard)')
+                                      : t('跟随默认')}
+                              </SelectValue>
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value='__follow__'>{t('跟随默认')}</SelectItem>
+                              <SelectItem value='default'>{t('标准 (Standard)')}</SelectItem>
+                              <SelectItem value='priority'>{t('快速 (Fast)')}</SelectItem>
+                              <SelectItem value='ultrafast'>{t('超高速 (Ultrafast)')}</SelectItem>
+                            </SelectContent>
+                          </Select>
                         </Field> : null}
                       </SettingGroup>
                       <p className='detail acct-dlg-hint'>{concDefault > 0

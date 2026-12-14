@@ -676,9 +676,38 @@ pub(super) fn classify_agy_error_with_log(raw: &str, log_text: Option<&str>) -> 
     primary
 }
 
+fn extract_unknown_model_id(raw: &str) -> Option<String> {
+    let lower = raw.to_ascii_lowercase();
+    let idx = lower.find("unknown model id:")?;
+    let after = raw[idx + "unknown model id:".len()..].trim();
+    let token: String = after
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|ch: char| matches!(ch, '"' | '\'' | ',' | '.' | ';' | ')'))
+        .chars()
+        .take(80)
+        .collect();
+    (!token.is_empty() && token.is_ascii()).then_some(token)
+}
+
 /// 统一归类来自官方 `agy` CLI / ACP 的上游报错，供网关自动换号、提示重登或限流退避。
 pub(super) fn classify_agy_error(raw: &str) -> proto::WireError {
     let lower = raw.to_ascii_lowercase();
+    if lower.contains("unknown model id")
+        || lower.contains("model is not supported")
+        || lower.contains("model not found")
+        || (lower.contains("model") && lower.contains("not available for"))
+    {
+        let msg = match extract_unknown_model_id(raw) {
+            Some(model) => format!(
+                "当前 Antigravity 账号不支持模型「{model}」（可能受账号套餐或官方权限限制），请在账号模型列表核对"
+            ),
+            None => "当前 Antigravity 账号不支持所选模型（可能受账号套餐或官方权限限制），请在账号模型列表核对"
+                .to_string(),
+        };
+        return wire_error(400, "account_model_unavailable", &msg);
+    }
     let (status, code, message) = if is_oauth_scope_error(&lower) {
         (
             401,
@@ -867,5 +896,13 @@ I1209 22:53:47.757986 296 keyring.go:73] keyringAuth: saved token invalid: oauth
         // 非登录错误（如 403 待验证）绝不被日志中的网络或启动噪音覆盖
         let err_verify = classify_agy_error_with_log("VALIDATION_REQUIRED: verify your account", Some(refused_log));
         assert!(err_verify.code.as_deref().unwrap_or("").contains("antigravity_verification_required"));
+    }
+
+    #[test]
+    fn classifies_unknown_model_id_as_account_model_unavailable() {
+        let err = classify_agy_error("Unknown model ID: claude-sonnet-5-5");
+        assert!(err.code.as_deref().unwrap_or("").contains("account_model_unavailable"));
+        assert!(err.code.as_deref().unwrap_or("").contains("\"status\":400"));
+        assert!(err.message.contains("claude-sonnet-5-5"));
     }
 }

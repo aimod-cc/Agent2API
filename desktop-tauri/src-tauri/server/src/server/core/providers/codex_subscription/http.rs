@@ -20,6 +20,10 @@ pub(super) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub(super) const BASE: &str = "https://chatgpt.com/backend-api/codex";
 pub(super) const TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub(super) const USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+pub(super) const RESET_CREDITS_URL: &str =
+    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+pub(super) const RESET_CREDITS_CONSUME_URL: &str =
+    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume";
 const REFERENCE_VERSION: &str = "0.177.3";
 const VERSION_CACHE_SCOPE: &str = "codexClientVersion";
 const VERSION_CHECK_INTERVAL_MS: i64 = 12 * 60 * 60 * 1000;

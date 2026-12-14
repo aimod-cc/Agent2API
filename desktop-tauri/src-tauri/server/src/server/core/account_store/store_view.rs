@@ -625,6 +625,13 @@ impl AccountStore {
                     "rpmWaitSeconds".to_string(),
                     Value::from(rpm_wait_seconds_public(record.get("rpmWaitSeconds"))),
                 );
+                if let Some(tier) = record
+                    .get("codexServiceTier")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                {
+                    fields.insert("codexServiceTier".to_string(), Value::String(tier.to_string()));
+                }
                 fields.insert(
                     "allowRouteSkip".to_string(),
                     Value::Bool(record.get("allowRouteSkip").and_then(Value::as_bool).unwrap_or(true)),

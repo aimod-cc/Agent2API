@@ -208,6 +208,19 @@ impl SecretTransform<'_> {
             "panelCaptcha" => {
                 self.field(value, "secretKey", SecretScope::PanelCaptcha, "Turnstile 服务端密钥", false)?;
             }
+            "panelOauth" => {
+                for section in ["google", "github", "oidc"] {
+                    if let Some(provider) = value.get_mut(section) {
+                        self.field(
+                            provider,
+                            "clientSecretEnc",
+                            SecretScope::PanelCaptcha,
+                            "第三方登录密钥",
+                            false,
+                        )?;
+                    }
+                }
+            }
             "assistantCoding" => {
                 self.field(value, "accessToken", SecretScope::CodingSessions, "编程会话连接密钥", false)?;
             }
@@ -300,6 +313,7 @@ fn transform(conn: &Connection, source: &BackupKeys, rewrite: bool) -> Result<us
         "agentProfiles",
         "assistantCoding",
         "panelCaptcha",
+        "panelOauth",
         "cloudSync",
     ] {
         let text: Option<String> = conn

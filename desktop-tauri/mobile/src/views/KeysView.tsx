@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { deleteKey, fetchKeys, updateKey, type GatewayKey, type KeysPayload } from '../core/api'
+import { cloneKey, deleteKey, fetchKeys, updateKey, type GatewayKey, type KeysPayload } from '../core/api'
 import { copyText, providerDisplayName, syncProviderLabels } from '../core/format'
 import { t } from '../core/i18n'
 import { serverIdentity } from '../core/servers'
@@ -73,6 +73,21 @@ export function KeysView() {
       store.toast(t('已删除 Key'), 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('删除 Key 失败'), 'danger')
+    }
+  }
+
+  const handleCloneKey = async (item: GatewayKey) => {
+    if (!item.id) return
+    try {
+      const updated = await cloneKey(item.id)
+      setKeysData(updated)
+      const createdName = updated.created?.name?.trim()
+      store.toast(
+        createdName ? t('已克隆为「{name}」', { name: createdName }) : t('Key 已克隆'),
+        'success',
+      )
+    } catch (err) {
+      store.toast(err instanceof Error ? err.message : t('克隆 Key 失败'), 'danger')
     }
   }
 
@@ -254,7 +269,7 @@ export function KeysView() {
                   ) : null}
                 </div>
 
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {item.key ? (
                     <button
                       type='button'
@@ -278,6 +293,14 @@ export function KeysView() {
                       <span>{t('复制')}</span>
                     </button>
                   ) : null}
+                  <button
+                    type='button'
+                    className='fc-btn is-sm is-pill'
+                    onClick={() => void handleCloneKey(item)}
+                    aria-label={t('克隆')}
+                  >
+                    <span>{t('克隆')}</span>
+                  </button>
                   <button
                     type='button'
                     className='fc-btn is-sm is-pill'

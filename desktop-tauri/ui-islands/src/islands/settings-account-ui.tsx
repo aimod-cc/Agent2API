@@ -21,6 +21,17 @@ export function GitHubMark({ size = 16 }: { size?: number }) {
   )
 }
 
+export function OidcMark({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true' className='block shrink-0'>
+      <path stroke='#F7931E' d='M12 3v17' />
+      <path d='M8.5 8.2a6.5 6.5 0 1 0 7 0' />
+      <path d='M15.5 8.2V4.5' />
+      <path d='M15.5 8.2h3.5' />
+    </svg>
+  )
+}
+
 export function RefreshIcon({ size = 14 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>

@@ -301,9 +301,46 @@ fn parse(raw: &Value) -> Result<Value, GatewayError> {
     {
         report["resetCreditsAvailable"] = json!(count);
     }
+    if let Some(soonest) = extract_soonest_reset_credit_expiry(raw.get("rate_limit_reset_credits"))
+    {
+        report["resetCreditsSoonestExpiresAt"] = json!(soonest);
+    }
     // 不把原始账号资料直接公开，只保留额度排障所需的读数子树。
     report["raw"] = json!({ "plan_type": plan, "rate_limit": raw.get("rate_limit"), "credits": credits,
         "spend_control": raw.get("spend_control"), "rate_limit_reached_type": raw.get("rate_limit_reached_type"),
         "rate_limit_reset_credits": raw.get("rate_limit_reset_credits") });
     Ok(report)
+}
+
+fn extract_soonest_reset_credit_expiry(section: Option<&Value>) -> Option<i64> {
+    let section = section?.as_object()?;
+    let now = logging::now_ms();
+    if let Some(credits) = section.get("credits").and_then(Value::as_array) {
+        let soonest = credits
+            .iter()
+            .filter(|item| {
+                item.get("status")
+                    .and_then(Value::as_str)
+                    .map(|s| s.eq_ignore_ascii_case("available"))
+                    .unwrap_or(true)
+            })
+            .filter_map(|item| {
+                super::reset_credits::parse_timestamp_ms(
+                    item.get("expires_at").or_else(|| item.get("expiresAt")),
+                )
+            })
+            .filter(|ts| *ts > now)
+            .min();
+        if soonest.is_some() {
+            return soonest;
+        }
+    }
+    super::reset_credits::parse_timestamp_ms(
+        section
+            .get("soonest_expires_at")
+            .or_else(|| section.get("soonestExpiresAt"))
+            .or_else(|| section.get("next_expires_at"))
+            .or_else(|| section.get("expires_at")),
+    )
+    .filter(|ts| *ts > now)
 }

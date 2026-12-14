@@ -727,8 +727,11 @@ pub async fn get_app_settings(app: AppHandle) -> Result<AppSettings, String> {
         current.autostart = enabled;
     }
     // 顺手把缓存与磁盘对齐：拦截关窗时要用到最新值
-    app.state::<AppState>().window.set_close_to_tray(current.close_to_tray);
-    app.state::<AppState>().window.set_lightweight(current.lightweight_mode);
+    let window_state = &app.state::<AppState>().window;
+    window_state.set_close_to_tray(current.close_to_tray);
+    window_state.set_lightweight(current.lightweight_mode);
+    window_state.set_show_tray_icon(current.show_tray_icon);
+    window_state.set_hide_dock_when_minimized(current.hide_dock_when_minimized);
     if crate::remote::remote() { current.panel_session = Default::default(); }
     Ok(current)
 }
@@ -771,10 +774,28 @@ pub async fn save_app_settings(app: AppHandle, patch: AppSettings) -> Result<App
         saved.autostart = autolaunch.is_enabled().unwrap_or(saved.autostart);
     }
 
+    // macOS 关闭顶部菜单栏托盘图标时，强制保留程序坞图标且关窗不销毁界面，
+    // 防止用户失去唤起入口并满足「关闭托盘时点程序坞直接唤起」的预期。
+    if !saved.show_tray_icon {
+        saved.hide_dock_when_minimized = false;
+        saved.lightweight_mode = false;
+    }
+
     settings::save(&saved)?;
     // 立即生效：配置改完不用重启，下一次关窗就走新行为
-    app.state::<AppState>().window.set_close_to_tray(saved.close_to_tray);
-    app.state::<AppState>().window.set_lightweight(saved.lightweight_mode);
+    {
+        let window_state = &app.state::<AppState>().window;
+        window_state.set_close_to_tray(saved.close_to_tray);
+        window_state.set_lightweight(saved.lightweight_mode);
+        window_state.set_show_tray_icon(saved.show_tray_icon);
+        window_state.set_hide_dock_when_minimized(saved.hide_dock_when_minimized);
+    }
+    crate::tray::set_visible(&app, saved.show_tray_icon);
+    let main_visible = app
+        .get_webview_window(crate::MAIN_WINDOW_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    crate::tray::sync_macos_dock_visibility(&app, main_visible);
     if saved.float_island_enabled {
         if let Err(error) = crate::float_island::show_async(app.clone()).await {
             saved.float_island_enabled = current.float_island_enabled;

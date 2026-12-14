@@ -412,16 +412,7 @@ impl RpcStream {
             }
             return;
         }
-        let status = error.get("status").or_else(|| error.get("statusCode")).and_then(Value::as_u64)
-            .and_then(|status| i32::try_from(status).ok()).filter(|status| (400..600).contains(status)).unwrap_or(502);
-        let mut failure = GatewayError::with_status(status,
-            error.get("message").and_then(Value::as_str).unwrap_or("上游流式返回错误"));
-        failure.code = error.get("code").and_then(|value| value.as_str().map(str::to_string)
-            .or_else(|| value.as_i64().map(|code| code.to_string())))
-            .or_else(|| error.get("type").and_then(Value::as_str).map(str::to_string));
-        failure.upstream_code = error.get("upstreamCode").or_else(|| error.get("upstream_code"))
-            .and_then(Value::as_i64).or_else(|| error.get("code").and_then(Value::as_i64));
-        self.capture_failure(failure);
+        self.capture_failure(frame_failure(error));
     }
 
     /// 排上「错误帧 + [DONE]」收尾。
@@ -617,5 +608,104 @@ impl Drop for RpcStream {
                 host.abort(id).await;
             });
         }
+    }
+}
+
+fn frame_failure(error: &Value) -> GatewayError {
+    let raw_code = error.get("code").and_then(|value| {
+        value
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| value.as_i64().map(|code| code.to_string()))
+    });
+    let raw_message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("上游流式返回错误")
+        .to_string();
+    if let Some(parsed) = raw_code
+        .as_deref()
+        .filter(|code| code.starts_with("provider_http:"))
+        .and_then(|code| {
+            super::errors::control_error(&proto::WireError::with_code(raw_message.clone(), code))
+        })
+    {
+        return parsed;
+    }
+    let status = error
+        .get("status")
+        .or_else(|| error.get("statusCode"))
+        .and_then(Value::as_u64)
+        .and_then(|status| i32::try_from(status).ok())
+        .filter(|status| (400..600).contains(status))
+        .unwrap_or(502);
+    let mut failure = GatewayError::with_status(status, raw_message);
+    failure.code = error
+        .get("providerCode")
+        .or_else(|| error.get("provider_code"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or(raw_code)
+        .or_else(|| error.get("type").and_then(Value::as_str).map(str::to_string));
+    failure.upstream_code = error
+        .get("upstreamCode")
+        .or_else(|| error.get("upstream_code"))
+        .and_then(Value::as_i64)
+        .or_else(|| error.get("code").and_then(Value::as_i64));
+    let reset_at = error
+        .get("resetAt")
+        .or_else(|| error.get("reset_at"))
+        .and_then(Value::as_i64)
+        .filter(|reset| {
+            *reset >= 0
+                && *reset <= (1_i64 << 53) - 1
+                && chrono::DateTime::from_timestamp_millis(*reset).is_some()
+        });
+    let credential_scope = error
+        .get("credentialScope")
+        .or_else(|| error.get("credential_scope"))
+        .and_then(Value::as_str)
+        .filter(|scope| super::errors::credential_scope_allowed(scope))
+        .map(str::to_string);
+    if reset_at.is_some() || credential_scope.is_some() || failure.code.is_some() {
+        failure.plugin_metadata = Some(crate::server::errors::PluginErrorMetadata {
+            reset_at,
+            credential_scope,
+            provider_code: failure.code.clone(),
+        });
+    }
+    failure.retry_after_secs = error
+        .get("retryAfterSecs")
+        .or_else(|| error.get("retry_after_secs"))
+        .or_else(|| error.get("retryAfter"))
+        .and_then(Value::as_u64);
+    failure
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_failure_unpacks_provider_http_and_explicit_status_metadata() {
+        let wrapped = json!({
+            "message": "Antigravity 要求完成官方账号验证，请在官方页面处理后重试",
+            "code": r#"provider_http:{"status":403,"code":"antigravity_verification_required"}"#,
+            "type": "upstream_error"
+        });
+        let parsed = frame_failure(&wrapped);
+        assert_eq!(parsed.status_code, 403);
+        assert_eq!(parsed.code.as_deref(), Some("antigravity_verification_required"));
+
+        let explicit = json!({
+            "message": "Antigravity 要求完成官方账号验证，请在官方页面处理后重试",
+            "code": "antigravity_verification_required",
+            "providerCode": "antigravity_verification_required",
+            "status": 403,
+            "type": "upstream_error"
+        });
+        let parsed2 = frame_failure(&explicit);
+        assert_eq!(parsed2.status_code, 403);
+        assert_eq!(parsed2.code.as_deref(), Some("antigravity_verification_required"));
     }
 }

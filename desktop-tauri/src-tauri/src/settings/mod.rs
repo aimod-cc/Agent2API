@@ -142,9 +142,19 @@ pub struct AppSettings {
     /// 启动时仅显示灵动岛悬浮窗，不弹出主窗口
     #[serde(default)]
     pub float_island_launch_only: bool,
+    /// macOS 是否在顶部菜单栏显示托盘图标（默认 true；关闭时保留程序坞图标且关窗不销毁界面）
+    #[serde(default = "default_true")]
+    pub show_tray_icon: bool,
+    /// macOS 最小化/隐藏到托盘时是否同时隐藏底部程序坞（Dock）图标（默认 false；仅显示托盘时生效）
+    #[serde(default)]
+    pub hide_dock_when_minimized: bool,
     /// 旧版保存的网页会话；保留字段以兼容已有设置，本机壳不再读取它。
     #[serde(default)]
     pub panel_session: PanelSession,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// 面板会话的持久化形态（两者都是 `enc1:` 信封；空串 = 没有）。
@@ -180,6 +190,8 @@ impl Default for AppSettings {
             hardware_acceleration: true,
             float_island_enabled: false,
             float_island_launch_only: false,
+            show_tray_icon: true,
+            hide_dock_when_minimized: false,
             panel_session: PanelSession::default(),
         }
     }

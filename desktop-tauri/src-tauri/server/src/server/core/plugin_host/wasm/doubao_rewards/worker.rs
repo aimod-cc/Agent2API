@@ -43,9 +43,13 @@ async fn run(owner: Owner) -> Result<Value, proto::WireError> {
     let credentials = credentials::from_original(snapshot.account(), crate::server::logging::now_ms()).map_err(|_| unavailable())?;
     let config = snapshot.account().original_doubao_proxy().map_err(|_| unavailable())?;
     let config = config.get("config").filter(|value| value.is_object()).unwrap_or(&config);
-    let path = if proxies::is_system_proxy_config(Some(config)) {
+    let explicit_system = config
+        .get("source")
+        .and_then(Value::as_str)
+        .is_some_and(|source| source.trim().eq_ignore_ascii_case("system"));
+    let path = if explicit_system {
         proxies::chain::capture_system_proxy()
-    } else if proxies::is_direct_config(Some(config)) {
+    } else if config.is_null() || proxies::is_direct_config(Some(config)) {
         proxies::chain::capture_selected(None).map_err(|_| unavailable())?
     } else {
         match proxies::resolve_account_proxy(Some(config)) {

@@ -80,6 +80,16 @@ export type OauthSettingsData = {
     allowedUsers: string[]
     boundAccounts: BoundOauthAccount[]
   }
+  oidc?: {
+    enabled: boolean
+    displayName: string
+    issuerUrl: string
+    clientId: string
+    clientSecretSet: boolean
+    scopes: string
+    allowedUsers: string[]
+    boundAccounts: BoundOauthAccount[]
+  }
 }
 
 export function fetchOauthSettings(signal?: AbortSignal): Promise<OauthSettingsData> {
@@ -94,7 +104,7 @@ export function saveOauthSettings(patch: Record<string, unknown>): Promise<Oauth
 }
 
 export function startOauthBind(payload: {
-  provider: 'google' | 'github'
+  provider: 'google' | 'github' | 'oidc'
   origin: string
   patch?: Record<string, unknown>
 }): Promise<{ state: string; authorizeUrl: string }> {

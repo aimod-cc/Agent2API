@@ -228,7 +228,8 @@ impl Context {
                     let is_direct = record["proxy"]["state"] == "static"
                         && record["proxy"]["config"]["source"] == "direct";
                     self.proxy_direct_override = is_direct;
-                    self.system_proxy_when_unset = record["proxy"]["state"] == "unset";
+                    self.system_proxy_when_unset = self.shared.system_proxy_when_unset.load(std::sync::atomic::Ordering::Acquire)
+                        && record["proxy"]["state"] == "unset";
                     self.proxy_selected = true;
                 }
                 let mut record = record;

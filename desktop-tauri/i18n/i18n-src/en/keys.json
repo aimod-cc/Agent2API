@@ -131,5 +131,11 @@
   "； 修改后立即生效，本程序自身会自动使用第一把启用的 Key。每把 Key 可单独限制": "; changes take effect immediately, and this app itself automatically uses the first enabled key. Each key can restrict ",
   "；一把启用的 Key 都没有时不鉴权。": "",
   "；修改后立即生效。模型测试、助手和日活保活必须选择 Key，受限 Key 不能访问管理接口。每把 Key 可单独限制": "; changes take effect immediately. Model tests, the assistant, and daily keepalive must use a selected Key. Restricted Keys cannot access management endpoints. Each Key can separately restrict ",
-  "；当前必须带 Key。": "; an enabled Key is required."
+  "；当前必须带 Key。": "; an enabled Key is required.",
+  "克隆": "Clone",
+  "一键克隆为新 Key（继承全部配置）": "Clone as a new key (inherits all settings)",
+  "已克隆为「{name}」": "Cloned as \"{name}\"",
+  "Key 已克隆": "Key cloned",
+  "克隆失败：{reason}": "Clone failed: {reason}",
+  "克隆 Key 失败": "Failed to clone key"
 }

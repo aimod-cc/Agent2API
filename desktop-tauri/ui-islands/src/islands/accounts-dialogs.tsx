@@ -8,6 +8,7 @@ import { BatchDialog } from './accounts-batch-dialog'
 import { GroupSettingsDialog } from './accounts-group-settings'
 import { AccountSettingsDialog } from './accounts-settings-dialog'
 import { AccountWarmupDialogHost } from './accounts-warmup'
+import { CodexResetCreditsDialogHost } from './accounts-codex-reset-credits'
 
 export { AccountSettingsDialog } from './accounts-settings-dialog'
 export { draftOfProxy, ProxyForm, readProxyDraft } from './accounts-proxy-form'
@@ -40,6 +41,7 @@ export function AccountsDialogs() {
         )
       ) : null}
       <AccountWarmupDialogHost />
+      <CodexResetCreditsDialogHost />
     </>
   )
 }

@@ -182,6 +182,52 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 按设置切换系统托盘图标的显示/隐藏（仅 macOS 支持动态隐藏顶部菜单栏图标）。
+#[cfg(target_os = "macos")]
+pub fn set_visible(app: &AppHandle, visible: bool) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if visible {
+            if handle.tray_by_id(TRAY_ID).is_none() {
+                if let Err(error) = create(&handle) {
+                    eprintln!("[tray] 重新创建托盘图标失败: {error}");
+                }
+            }
+        } else if handle.tray_by_id(TRAY_ID).is_some() {
+            let _ = handle.remove_tray_by_id(TRAY_ID);
+            if let Ok(mut guard) = FLOAT_ISLAND_MENU_ITEM.lock() {
+                *guard = None;
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_visible(_app: &AppHandle, _visible: bool) {}
+
+/// 同步 macOS 底部程序坞（Dock）图标显隐：
+/// 仅在同时开启「显示顶部菜单栏托盘图标」与「隐藏到托盘时隐藏程序坞图标」，
+/// 且主窗口当前不可见时切换为 Accessory 隐藏程序坞图标；其余情况保持 Regular。
+#[cfg(target_os = "macos")]
+pub fn sync_macos_dock_visibility(app: &AppHandle, main_window_visible: bool) {
+    let state = app.state::<AppState>();
+    let hide_dock = !main_window_visible
+        && state.window.show_tray_icon()
+        && state.window.hide_dock_when_minimized();
+    let policy = if hide_dock {
+        tauri::ActivationPolicy::Accessory
+    } else {
+        tauri::ActivationPolicy::Regular
+    };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = handle.set_activation_policy(policy);
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sync_macos_dock_visibility(_app: &AppHandle, _main_window_visible: bool) {}
+
 /// 显示并聚焦主窗口。窗口可能处于「隐藏」「最小化」两种状态，
 /// 也可能在轻量模式下已被销毁 —— 三种都要能恢复：
 /// 前两种按 unminimize → show → set_focus 走一遍；

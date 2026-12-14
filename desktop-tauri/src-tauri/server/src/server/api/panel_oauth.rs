@@ -162,9 +162,10 @@ pub async fn put_oauth_settings(body: Bytes) -> Response {
     logging::log(
         "[Security]",
         &format!(
-            "第三方登录设置已更新：Google={}，GitHub={}",
+            "第三方登录设置已更新：Google={}，GitHub={}，OIDC={}",
             if settings.google.enabled { "开启" } else { "关闭" },
             if settings.github.enabled { "开启" } else { "关闭" },
+            if settings.oidc.enabled { "开启" } else { "关闭" },
         ),
     );
     ok_json(settings.management_json())
@@ -190,10 +191,10 @@ pub async fn post_oauth_bind_url(headers: HeaderMap, body: Bytes) -> Response {
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let Some(provider) = OauthProvider::parse(provider_raw) else {
-        return errors::management_error(400, "请选择 google 或 github");
+        return errors::management_error(400, "请选择 google、github 或 oidc");
     };
     let origin = infer_request_origin(&headers, object.get("origin").and_then(|v| v.as_str()));
-    match flow::start_flow(provider, OauthMode::Bind, true, "", &origin) {
+    match flow::start_flow(provider, OauthMode::Bind, true, "", &origin).await {
         Ok((state, authorize_url)) => ok_json(json!({
             "state": state,
             "authorizeUrl": authorize_url,
@@ -216,11 +217,11 @@ pub async fn post_oauth_start_url(headers: HeaderMap, body: Bytes) -> Response {
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let Some(provider) = OauthProvider::parse(provider_raw) else {
-        return errors::management_error(400, "请选择 google 或 github");
+        return errors::management_error(400, "请选择 google、github 或 oidc");
     };
     let next = object.get("next").and_then(|v| v.as_str()).unwrap_or("");
     let origin = infer_request_origin(&headers, object.get("origin").and_then(|v| v.as_str()));
-    match flow::start_flow(provider, OauthMode::Login, true, next, &origin) {
+    match flow::start_flow(provider, OauthMode::Login, true, next, &origin).await {
         Ok((state, authorize_url)) => ok_json(json!({
             "state": state,
             "authorizeUrl": authorize_url,
@@ -248,7 +249,7 @@ pub async fn get_oauth_start(
         );
     };
     let origin = infer_request_origin(&headers, query.get("origin").map(String::as_str));
-    match flow::start_flow(provider, OauthMode::Login, popup, next, &origin) {
+    match flow::start_flow(provider, OauthMode::Login, popup, next, &origin).await {
         Ok((_, authorize_url)) => redirect_to(&authorize_url, None),
         Err(msg) => {
             if popup {

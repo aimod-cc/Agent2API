@@ -119,7 +119,9 @@ pub(super) const REQUEST_LIST_SELECT: &str = "row_id, id, ts, model, account_id,
           THEN COALESCE(json_array_length(sensitive_hits), 0) ELSE 0 END AS sensitive_hit_count, \
      CASE WHEN privacy_hits <> '' AND privacy_hits <> '[]' AND json_valid(privacy_hits) \
           THEN COALESCE(json_array_length(privacy_hits), 0) ELSE 0 END AS privacy_hit_count, decode_status, \
-     downstream_request_id, upstream_request_id, client_ip";
+     downstream_request_id, upstream_request_id, client_ip, \
+     CASE WHEN route IS NOT NULL AND instr(route, 'serviceTier') > 0 AND json_valid(route) \
+          THEN COALESCE(json_extract(route, '$.serviceTier'), '') ELSE '' END AS service_tier_json";
 
 // `request_daily`（按天聚合）那一支的列常量、编解码与读-改-写语句在
 // `daily.rs` —— 两张表的语句分文件后各自独立演化。
@@ -269,6 +271,7 @@ pub(super) fn decode_request_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<R
         downstream_request_id: row.get::<_, Option<String>>(51)?.unwrap_or_default(),
         upstream_request_id: row.get::<_, Option<String>>(52)?.unwrap_or_default(),
         client_ip: row.get::<_, Option<String>>(53)?.unwrap_or_default(),
+        service_tier_json: row.get::<_, Option<String>>(54)?.unwrap_or_default(),
     })
 }
 

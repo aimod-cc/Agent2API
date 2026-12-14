@@ -152,6 +152,10 @@ export type AppSettings = {
   floatIslandEnabled?: boolean
   /** 启动时仅显示灵动岛悬浮窗，不弹出主窗口 */
   floatIslandLaunchOnly?: boolean
+  /** macOS 是否显示顶部菜单栏托盘图标（默认 true） */
+  showTrayIcon?: boolean
+  /** macOS 最小化到托盘时是否同时隐藏底部程序坞图标（默认 false） */
+  hideDockWhenMinimized?: boolean
 }
 
 export type GraphicsSettings = {
@@ -833,6 +837,8 @@ export function normalizeApp(saved: unknown, fallback: AppSettings): AppSettings
     if (typeof record.hardwareAcceleration === 'boolean') result.hardwareAcceleration = record.hardwareAcceleration
     if (typeof record.floatIslandEnabled === 'boolean') result.floatIslandEnabled = record.floatIslandEnabled
     if (typeof record.floatIslandLaunchOnly === 'boolean') result.floatIslandLaunchOnly = record.floatIslandLaunchOnly
+    if (typeof record.showTrayIcon === 'boolean') result.showTrayIcon = record.showTrayIcon
+    if (typeof record.hideDockWhenMinimized === 'boolean') result.hideDockWhenMinimized = record.hideDockWhenMinimized
   }
   return result
 }

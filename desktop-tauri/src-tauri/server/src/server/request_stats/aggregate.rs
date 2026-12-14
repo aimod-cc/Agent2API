@@ -96,11 +96,19 @@ pub(super) fn compute_day_reprice(
             .pointer("/visionCompatibility/mode")
             .and_then(Value::as_str)
             .unwrap_or("");
+        let tier_obj = entry.route.get("serviceTier").and_then(Value::as_object);
+        let requested_tier = tier_obj.and_then(|o| o.get("requested")).and_then(Value::as_str);
+        let outbound_tier = tier_obj.and_then(|o| o.get("outbound")).and_then(Value::as_str);
+        let response_tier = tier_obj.and_then(|o| o.get("response")).and_then(Value::as_str);
+        let effective_tier = crate::server::core::service_tier::effective_billing_tier(
+            outbound_tier.or(requested_tier),
+            response_tier,
+        );
         let failed = !entry.is_success();
         let new_cost = if failed && vision_mode != "assist_call" {
             None
         } else {
-            crate::server::core::model_pricing::calc_request_cost_usd(
+            crate::server::core::model_pricing::calc::calc_request_cost_detail_with_tier(
                 settings,
                 &entry.provider,
                 &entry.model,
@@ -111,8 +119,10 @@ pub(super) fn compute_day_reprice(
                 entry.cache_read_tokens,
                 entry.cache_creation_tokens,
                 entry.cache_creation_1h_tokens,
+                (effective_tier != "default").then_some(effective_tier),
             )
             .flatten()
+            .map(|detail| detail.cost_usd)
         };
         if new_cost != entry.cost_usd {
             updates.push((*row_id, new_cost));

@@ -315,6 +315,9 @@ pub fn list_item_with_owner(model: &Value, provider_id: &str, owned_by: &str) ->
             item.insert(target.to_string(), value.clone());
         }
     }
+    if let Some(reasoning) = build_reasoning_metadata(model) {
+        item.insert("reasoning".to_string(), reasoning);
+    }
     if let Some(status) = model.get("upstreamStatus").filter(|value| value.is_string()) {
         item.insert("upstream_status".to_string(), status.clone());
     }
@@ -434,4 +437,138 @@ pub fn suggest_from(
     scored.sort_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)));
     scored.truncate(limit);
     scored.into_iter().map(|(id, _, _)| id).collect()
+}
+
+/// 将单个思考强度档位格式化为客户端展示名。
+fn reasoning_effort_display_name(level: &str) -> String {
+    match level.to_ascii_lowercase().as_str() {
+        "off" => "Off".to_string(),
+        "none" => "None".to_string(),
+        "minimal" => "Minimal".to_string(),
+        "low" => "Low".to_string(),
+        "medium" => "Medium".to_string(),
+        "high" => "High".to_string(),
+        "xhigh" => "Extra High".to_string(),
+        "max" => "Max".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+/// 构造 `/v1/models` 条目上的结构化 `reasoning` 对象（与平铺的 `reasoning_efforts`
+/// 同源，供 DeepSeek Harness 等读取嵌套结构的客户端直接识别思考强度档位）。
+///
+/// 仅在 `reasoningLevels` 存在且至少有一个非空档位时输出；否则返回 `None`（整键省略）。
+fn build_reasoning_metadata(model: &Value) -> Option<Value> {
+    let raw_levels = model.get("reasoningLevels")?.as_array()?;
+    let mut efforts = Vec::new();
+    let mut openai_efforts = Vec::new();
+    let mut seen = Vec::new();
+
+    for raw in raw_levels {
+        let Some(text) = raw.as_str() else {
+            continue;
+        };
+        let id = text.trim();
+        if id.is_empty() {
+            continue;
+        }
+        let canonical = id.to_ascii_lowercase();
+        if seen.contains(&canonical) {
+            continue;
+        }
+        seen.push(canonical.clone());
+        efforts.push(json!({
+            "id": id,
+            "name": reasoning_effort_display_name(id),
+            "canonical": canonical,
+        }));
+        openai_efforts.push(Value::String(canonical));
+    }
+
+    if efforts.is_empty() {
+        return None;
+    }
+
+    let mut reasoning = Map::new();
+    reasoning.insert("efforts".to_string(), Value::Array(efforts));
+    if let Some(default_level) = model
+        .get("reasoningDefaultLevel")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        reasoning.insert(
+            "default".to_string(),
+            Value::String(default_level.to_string()),
+        );
+    }
+    reasoning.insert("openai_efforts".to_string(), Value::Array(openai_efforts));
+    Some(Value::Object(reasoning))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_item_emits_structured_reasoning_alongside_flat_fields() {
+        let model = json!({
+            "id": "deepseek-v4",
+            "name": "DeepSeek V4",
+            "supportsReasoning": true,
+            "reasoningLevels": ["low", "high", "max"],
+            "reasoningDefaultLevel": "high"
+        });
+
+        let item = list_item(&model, "demo");
+        assert_eq!(item["reasoning_efforts"], json!(["low", "high", "max"]));
+        assert_eq!(item["reasoning_default_effort"], json!("high"));
+        assert_eq!(
+            item["reasoning"],
+            json!({
+                "efforts": [
+                    { "id": "low", "name": "Low", "canonical": "low" },
+                    { "id": "high", "name": "High", "canonical": "high" },
+                    { "id": "max", "name": "Max", "canonical": "max" }
+                ],
+                "default": "high",
+                "openai_efforts": ["low", "high", "max"]
+            })
+        );
+    }
+
+    #[test]
+    fn list_item_omits_reasoning_when_levels_empty_or_missing() {
+        let empty_levels = json!({
+            "id": "plain-chat",
+            "reasoningLevels": []
+        });
+        assert!(list_item(&empty_levels, "demo").get("reasoning").is_none());
+
+        let missing_levels = json!({
+            "id": "plain-chat-2"
+        });
+        assert!(list_item(&missing_levels, "demo").get("reasoning").is_none());
+    }
+
+    #[test]
+    fn list_item_omits_reasoning_default_when_not_declared() {
+        let model = json!({
+            "id": "gpt-5",
+            "reasoningLevels": ["minimal", "low", "medium", "high", "xhigh"]
+        });
+        let item = list_item(&model, "openai");
+        assert!(item["reasoning"].get("default").is_none());
+        assert_eq!(item["reasoning"]["efforts"][4]["name"], json!("Extra High"));
+        assert_eq!(
+            item["reasoning"]["openai_efforts"],
+            json!(["minimal", "low", "medium", "high", "xhigh"])
+        );
+    }
 }

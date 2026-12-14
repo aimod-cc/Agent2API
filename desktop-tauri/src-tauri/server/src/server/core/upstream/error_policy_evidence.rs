@@ -441,4 +441,33 @@ mod tests {
         assert!(!decision.switches(), "invalid_prompt must not switch accounts");
         assert!(!decision.cooldown(), "invalid_prompt must not trigger cooldown");
     }
+
+    #[test]
+    fn account_model_unavailable_switches_account_without_retrying() {
+        let snapshot = ErrorPolicySnapshot::default();
+        let class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "当前 Antigravity 账号不支持模型「claude-sonnet-5-5」（可能受账号套餐或官方权限限制），请在账号模型列表核对".into(),
+            upstream_code: None,
+        };
+        let body = json!({
+            "code": "account_model_unavailable",
+            "message": "当前 Antigravity 账号不支持模型「claude-sonnet-5-5」（可能受账号套餐或官方权限限制），请在账号模型列表核对"
+        });
+        let decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "antigravity",
+            "claude-sonnet-5-5",
+            &class,
+            400,
+            &body,
+            false,
+            false,
+        );
+        assert_eq!(decision.kind, ErrorKind::Unsupported);
+        assert_eq!(decision.scope, CooldownScope::Model);
+        assert!(!decision.retries(), "account_model_unavailable must not burn retries");
+        assert!(decision.switches(), "account_model_unavailable should switch account in normal routing");
+    }
 }

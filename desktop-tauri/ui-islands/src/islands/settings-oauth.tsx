@@ -20,7 +20,7 @@ import {
   Switch,
 } from '@ui'
 import { errorMessage, openExternal, shared, toast } from './settings-model'
-import { GitHubMark, GoogleMark, RefreshIcon } from './settings-account-ui'
+import { GitHubMark, GoogleMark, OidcMark, RefreshIcon } from './settings-account-ui'
 import { OauthProviderDialog, type OauthProvider } from './settings-oauth-dialog'
 import { t } from '../i18n'
 
@@ -49,27 +49,62 @@ export type PanelOauthSettingsData = {
     allowedUsers: string[]
     boundAccounts: BoundOauthAccount[]
   }
+  oidc?: {
+    enabled: boolean
+    displayName: string
+    issuerUrl: string
+    clientId: string
+    clientSecretSet: boolean
+    scopes: string
+    allowedUsers: string[]
+    boundAccounts: BoundOauthAccount[]
+  }
+}
+
+function providerLabel(provider: OauthProvider, saved: PanelOauthSettingsData | null): string {
+  if (provider === 'google') return 'Google'
+  if (provider === 'github') return 'GitHub'
+  const custom = saved?.oidc?.displayName?.trim()
+  return custom ? `${custom} (OIDC)` : 'OIDC'
+}
+
+function isProviderConfigured(provider: OauthProvider, saved: PanelOauthSettingsData | null): boolean {
+  if (!saved) return false
+  if (provider === 'oidc') {
+    const oidc = saved.oidc
+    return Boolean(oidc?.issuerUrl?.trim()) && Boolean(oidc?.clientId?.trim())
+  }
+  const item = saved[provider]
+  return Boolean(item?.clientId?.trim()) && item?.clientSecretSet === true
 }
 
 function OauthProviderTile({
   provider,
   saved,
   locked,
+  className,
   onConfigure,
   onToggle,
 }: {
   provider: OauthProvider
   saved: PanelOauthSettingsData | null
   locked: boolean
+  className?: string
   onConfigure: () => void
   onToggle: (next: boolean) => void
 }) {
   const isGoogle = provider === 'google'
-  const label = isGoogle ? 'Google' : 'GitHub'
-  const item = saved?.[provider]
+  const isGithub = provider === 'github'
+  const isOidc = provider === 'oidc'
+  const label = providerLabel(provider, saved)
+  const item = isOidc ? saved?.oidc : saved?.[provider]
   const bound = item?.boundAccounts || []
-  const allowList = provider === 'google' ? (saved?.google.allowedEmails || []) : (saved?.github.allowedUsers || [])
-  const configured = Boolean(item?.clientId?.trim()) && item?.clientSecretSet === true
+  const allowList = isGoogle
+    ? (saved?.google.allowedEmails || [])
+    : isGithub
+      ? (saved?.github.allowedUsers || [])
+      : (saved?.oidc?.allowedUsers || [])
+  const configured = isProviderConfigured(provider, saved)
 
   let summary = t('未配置')
   if (!saved) {
@@ -77,21 +112,23 @@ function OauthProviderTile({
   } else if (bound.length > 0) {
     const first = isGoogle
       ? (bound[0].email || bound[0].name || bound[0].id)
-      : (bound[0].login || bound[0].email || bound[0].id)
+      : isGithub
+        ? (bound[0].login || bound[0].email || bound[0].id)
+        : (bound[0].email || bound[0].login || bound[0].name || bound[0].id)
     summary = bound.length > 1
       ? t('已绑定 {first} 等 {count} 项', { first, count: bound.length })
       : t('已绑定 {name}', { name: first })
   } else if (allowList.length > 0) {
     summary = t('已配置 · 白名单 {count} 项', { count: allowList.length })
   } else if (configured) {
-    summary = t('已配置凭据')
+    summary = isOidc && saved?.oidc?.issuerUrl ? saved.oidc.issuerUrl : t('已配置凭据')
   }
 
   return (
-    <Item variant='outline' className='flex-wrap bg-surface px-3.5 py-2.5 sm:flex-nowrap'>
+    <Item variant='outline' className={`flex-wrap bg-surface px-3.5 py-2.5 sm:flex-nowrap${className ? ` ${className}` : ''}`}>
       <ItemMedia>
         <div className='flex size-8 items-center justify-center rounded-sm border border-hairline bg-surface-2'>
-          {isGoogle ? <GoogleMark size={16} /> : <GitHubMark size={16} />}
+          {isGoogle ? <GoogleMark size={16} /> : isGithub ? <GitHubMark size={16} /> : <OidcMark size={16} />}
         </div>
       </ItemMedia>
       <ItemContent>
@@ -108,7 +145,13 @@ function OauthProviderTile({
         <Switch
           checked={item?.enabled === true}
           disabled={locked}
-          aria-label={isGoogle ? t('启用 Google 登录') : t('启用 GitHub 登录')}
+          aria-label={
+            isGoogle
+              ? t('启用 Google 登录')
+              : isGithub
+                ? t('启用 GitHub 登录')
+                : t('启用 OIDC 登录')
+          }
           onCheckedChange={onToggle}
         />
       </ItemActions>
@@ -251,7 +294,7 @@ export function OauthSettingsPanel() {
               await load()
               toast(
                 t('已绑定 {provider} 账号：{id}', {
-                  provider: poll.provider || (provider === 'google' ? 'Google' : 'GitHub'),
+                  provider: poll.provider || providerLabel(provider, saved),
                   id: poll.identity || '',
                 }),
                 'ok',
@@ -274,12 +317,16 @@ export function OauthSettingsPanel() {
 
   async function handleToggle(provider: OauthProvider, next: boolean) {
     if (!saved || busy) return
-    const item = saved[provider]
-    const label = provider === 'google' ? 'Google' : 'GitHub'
-    const configured = Boolean(item.clientId.trim()) && item.clientSecretSet === true
+    const label = providerLabel(provider, saved)
+    const configured = isProviderConfigured(provider, saved)
     if (next && !configured) {
       setDialogState({ provider, forceEnable: true })
-      toast(t('请先填写 {provider} 应用凭据', { provider: label }), 'warn')
+      toast(
+        provider === 'oidc'
+          ? t('请先填写 OIDC 配置信息')
+          : t('请先填写 {provider} 应用凭据', { provider: label }),
+        'warn',
+      )
       return
     }
     await save(
@@ -289,7 +336,7 @@ export function OauthSettingsPanel() {
   }
 
   const locked = busy || !saved
-  const anyEnabled = saved !== null && (saved.google.enabled || saved.github.enabled)
+  const anyEnabled = saved !== null && (saved.google.enabled || saved.github.enabled || saved.oidc?.enabled === true)
   const customBaseUrl = saved?.publicBaseUrl?.trim() || ''
 
   return (
@@ -331,6 +378,14 @@ export function OauthSettingsPanel() {
               onConfigure={() => setDialogState({ provider: 'github', forceEnable: false })}
               onToggle={next => void handleToggle('github', next)}
             />
+            <OauthProviderTile
+              provider='oidc'
+              saved={saved}
+              locked={locked}
+              className='lg:col-span-2'
+              onConfigure={() => setDialogState({ provider: 'oidc', forceEnable: false })}
+              onToggle={next => void handleToggle('oidc', next)}
+            />
           </div>
 
           {error ? (
@@ -364,7 +419,11 @@ export function OauthSettingsPanel() {
         onUnbind={async (provider, accountId) => {
           await save(
             { [provider]: { unbindId: accountId } },
-            provider === 'google' ? t('已解除 Google 账号绑定') : t('已解除 GitHub 账号绑定'),
+            provider === 'google'
+              ? t('已解除 Google 账号绑定')
+              : provider === 'github'
+                ? t('已解除 GitHub 账号绑定')
+                : t('已解除 OIDC 账号绑定'),
             true,
           )
         }}

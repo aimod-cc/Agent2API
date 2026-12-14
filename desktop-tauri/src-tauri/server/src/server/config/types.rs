@@ -122,6 +122,7 @@ pub const KEY_THIRD_PARTY_REASONING_COLLAPSE: &str = "thirdPartyReasoningCollaps
 /// 不自动查余额、不自动签到），方便多号场景先绑定独立代理后再手动启用；
 /// 已有账号重新登录或刷新凭证时保留原有启用状态，不受此开关影响。
 pub const KEY_NEW_ACCOUNTS_DISABLED_BY_DEFAULT: &str = "newAccountsDisabledByDefault";
+pub const KEY_CODEX_DEFAULT_SERVICE_TIER: &str = "codexDefaultServiceTier";
 
 /// **Cline 转发头的逐键覆盖**（config.json 键）。
 ///

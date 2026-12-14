@@ -137,7 +137,7 @@ export async function fetchPanelStatus(): Promise<PanelStatus> {
 }
 
 export async function startOauthLoginUrl(
-  provider: 'google' | 'github',
+  provider: 'google' | 'github' | 'oidc',
   origin: string,
 ): Promise<{ state: string; authorizeUrl: string }> {
   return apiCall<{ state: string; authorizeUrl: string }>('/api/panel/oauth/start-url', {

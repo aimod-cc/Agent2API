@@ -62,9 +62,13 @@ impl CheckinCallRef {
             let config = account.account().original_doubao_proxy().map_err(|_| unavailable())?;
             // 原账号与Db锁已经退出，才读取一次选定代理/上游；不反向持库锁进入配置。
             let config = config.get("config").filter(|value| value.is_object()).unwrap_or(&config);
-            let path = if proxies::is_system_proxy_config(Some(config)) {
+            let explicit_system = config
+                .get("source")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|source| source.trim().eq_ignore_ascii_case("system"));
+            let path = if explicit_system {
                 chain::capture_system_proxy()
-            } else if proxies::is_direct_config(Some(config)) {
+            } else if config.is_null() || proxies::is_direct_config(Some(config)) {
                 chain::capture_selected(None).map_err(|_| unavailable())?
             } else {
                 match proxies::resolve_account_proxy_rotating(Some(config), account.account().account()) {

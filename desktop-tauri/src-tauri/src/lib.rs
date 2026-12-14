@@ -227,6 +227,7 @@ pub(crate) fn show_and_focus_main_window(app: &AppHandle, window: &tauri::Webvie
         hwnd
     };
 
+    tray::sync_macos_dock_visibility(app, true);
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
@@ -804,6 +805,8 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 state.window.set_close_to_tray(app_settings.close_to_tray);
                 state.window.set_lightweight(app_settings.lightweight_mode);
+                state.window.set_show_tray_icon(app_settings.show_tray_icon);
+                state.window.set_hide_dock_when_minimized(app_settings.hide_dock_when_minimized);
             }
 
             // ── 另一份实例已在别的登录会话里运行（issue #737）──────────
@@ -873,9 +876,11 @@ pub fn run() {
                 }
             });
 
-            // 托盘先建好再建窗口：开机自启不显示窗口，托盘是唯一入口
-            if let Err(error) = tray::create(&handle) {
-                eprintln!("[tray] 创建托盘图标失败: {error}");
+            // 托盘先建好再建窗口：开机自启不显示窗口，托盘是唯一入口（macOS 关闭托盘图标时跳过）
+            if !cfg!(target_os = "macos") || app_settings.show_tray_icon {
+                if let Err(error) = tray::create(&handle) {
+                    eprintln!("[tray] 创建托盘图标失败: {error}");
+                }
             }
 
             // 主窗口先建好并加载界面，后端在后台异步拉起，
@@ -903,9 +908,13 @@ pub fn run() {
             let launch_island_only = app_settings.float_island_enabled
                 && app_settings.float_island_launch_only
                 && !switching_server;
-            if !(autostarted && app_settings.lightweight_mode) {
-                create_main_window(&handle, !autostarted && !launch_island_only)?;
+            let effective_lightweight = app_settings.lightweight_mode
+                && (!cfg!(target_os = "macos") || app_settings.show_tray_icon);
+            let show_main_on_launch = !autostarted && !launch_island_only;
+            if !(autostarted && effective_lightweight) {
+                create_main_window(&handle, show_main_on_launch)?;
             }
+            tray::sync_macos_dock_visibility(&handle, show_main_on_launch);
             if app_settings.float_island_enabled {
                 float_island::spawn_show(&handle);
             }
@@ -984,18 +993,22 @@ pub fn run() {
                 if state.window.close_to_tray() && !exit::requested(&state) {
                     let _ = state.window.take_reveal_pending();
                     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                        if state.window.lightweight() {
+                        let effective_lightweight = state.window.lightweight()
+                            && (!cfg!(target_os = "macos") || state.window.show_tray_icon());
+                        if effective_lightweight {
                             // 轻量模式：直接销毁窗口 —— WebView2 那 6 个进程
                             // 随之退出（释放约 200MB 常驻内存），网关在进程内
                             // 不受影响。销毁后 `ExitRequested` 由下面的分支拦下
                             // （close_to_tray 开着 → prevent_exit，进程留在托盘），
-                            // 托盘点击时由 `ensure_main_window` 按同一份参数重建。
+                            // 托盘或 macOS 程序坞点击时由 `ensure_main_window` 按同一份参数重建。
                             let _ = window.destroy();
+                            tray::sync_macos_dock_visibility(app, false);
                         } else if state.window.webview_update_pending() {
                             // WebView2 Evergreen 已在后台更新：趁用户收起窗口到托盘时
                             // 先隐藏再在后台静默重建，无感切换到新版运行时且不打断网关。
                             let _ = window.hide();
                             sync_window_visibility(app, true);
+                            tray::sync_macos_dock_visibility(app, false);
                             rebuild_main_window(
                                 app,
                                 false,
@@ -1006,6 +1019,7 @@ pub fn run() {
                         } else {
                             let _ = window.hide();
                             sync_window_visibility(app, true);
+                            tray::sync_macos_dock_visibility(app, false);
                         }
                     }
                 } else if !exit::exit_in_flight(&state) {
@@ -1043,6 +1057,15 @@ pub fn run() {
                 let state = app.state::<AppState>();
                 state.window.set_hidden(true);
                 state.window.notify_main_destroyed();
+            }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows,
+                ..
+            } => {
+                if !has_visible_windows {
+                    tray::show_main_window(app);
+                }
             }
             tauri::RunEvent::ExitRequested { api, code, .. } => {
                 exit::on_exit_requested(app, &api, code);

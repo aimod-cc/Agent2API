@@ -830,13 +830,34 @@ async fn run_single_attempt(
                 TurnFail::Inline(inline) => inline.into_wire_error(log_hint.as_deref()),
             };
             if head_sent {
-                let err_chunk = json!({
-                    "error": {
-                        "message": wire_err.message,
-                        "code": wire_err.code,
-                        "type": "upstream_error"
-                    }
+                let parsed = crate::server::core::plugin_host::errors::control_error(&wire_err);
+                let status = parsed.as_ref().map(|e| e.status_code).unwrap_or(502);
+                let code = parsed
+                    .as_ref()
+                    .and_then(|e| e.code.clone())
+                    .or_else(|| wire_err.code.clone());
+                let mut err_obj = json!({
+                    "message": wire_err.message,
+                    "code": code,
+                    "status": status,
+                    "type": "upstream_error"
                 });
+                if let Some(c) = &code {
+                    err_obj["providerCode"] = json!(c);
+                }
+                if let Some(upstream_code) = parsed.as_ref().and_then(|e| e.upstream_code) {
+                    err_obj["upstreamCode"] = json!(upstream_code);
+                }
+                if let Some(reset_at) = parsed
+                    .as_ref()
+                    .and_then(|e| e.plugin_metadata.as_ref()?.reset_at)
+                {
+                    err_obj["resetAt"] = json!(reset_at);
+                }
+                if let Some(retry_after) = parsed.as_ref().and_then(|e| e.retry_after_secs) {
+                    err_obj["retryAfterSecs"] = json!(retry_after);
+                }
+                let err_chunk = json!({ "error": err_obj });
                 let _ = send_sse_json(sink, &err_chunk).await;
             }
             Err(AttemptError::Fatal(wire_err))

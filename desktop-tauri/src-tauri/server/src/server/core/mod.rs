@@ -118,6 +118,7 @@ pub mod model_meta;
 pub mod model_pricing;
 pub mod model_rules;
 pub mod models;
+pub mod service_tier;
 pub mod notifications;
 pub mod panel_oauth;
 /// 提供商插件宿主：子进程监管 + RPC 客户端 + 包安装。

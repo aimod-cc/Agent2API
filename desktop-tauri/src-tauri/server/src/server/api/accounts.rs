@@ -451,6 +451,7 @@ pub async fn dispatch(
         }
         // 账号级活跃连接数（账号页「连接数」列；见 `core::upstream::connections`）
         ("GET", "connections") => return account_connections(&state),
+        ("GET", "codex-switch/status") => return codex_switch_status(query),
         ("POST", "checkin") => return accounts_checkin(&state, body).await,
         _ => {}
     }
@@ -563,6 +564,18 @@ pub async fn dispatch(
                 return super::growth::travel_run(&state, &id).await;
             }
         }
+        if let Some(id) = rest.strip_suffix("/codex-reset-credits/consume") {
+            let id = decode_segment(id);
+            if !id.is_empty() {
+                return consume_codex_reset_credit(&state, &id, body).await;
+            }
+        }
+        if let Some(id) = rest.strip_suffix("/codex-switch") {
+            let id = decode_segment(id);
+            if !id.is_empty() {
+                return execute_codex_switch(&state, &id, body).await;
+            }
+        }
     }
 
     // ③' GET + /onboarding 结尾 → 新手任务状态（只读，签到后弹窗的查询口）。
@@ -596,6 +609,12 @@ pub async fn dispatch(
             let id = decode_segment(id);
             if !id.is_empty() {
                 return super::growth::status(&state, &id).await;
+            }
+        }
+        if let Some(id) = rest.strip_suffix("/codex-reset-credits") {
+            let id = decode_segment(id);
+            if !id.is_empty() {
+                return list_codex_reset_credits(&state, &id).await;
             }
         }
     }
@@ -1748,6 +1767,82 @@ pub fn clear_rate_limits(state: &ServerState, id: &str, body: &Bytes) -> Respons
         );
     }
     ok_json(json!({ "cleared": cleared, "list": state.store().list_visible_accounts() }))
+}
+
+// ─── GET /api/accounts/{id}/codex-reset-credits ───────────────
+
+async fn list_codex_reset_credits(state: &ServerState, id: &str) -> Response {
+    match crate::server::core::providers::codex_subscription::reset_credits::list(state.store(), id).await {
+        Ok(report) => ok_json(json!(report)),
+        Err(error) => management_error(error.status_code, error.message),
+    }
+}
+
+// ─── POST /api/accounts/{id}/codex-reset-credits/consume ──────
+
+async fn consume_codex_reset_credit(state: &ServerState, id: &str, body: &Bytes) -> Response {
+    let payload = if body.is_empty() {
+        Value::Object(Default::default())
+    } else {
+        match parse_json_body(body, "请求内容不是有效 JSON") {
+            Ok(value) => value,
+            Err(response) => return response,
+        }
+    };
+    if payload.get("confirm").and_then(Value::as_bool) != Some(true) {
+        return management_error(400, "使用重置卡前需要明确确认（confirm: true）");
+    }
+    let credit_id = payload
+        .get("creditId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match crate::server::core::providers::codex_subscription::reset_credits::consume(
+        state.store(),
+        id,
+        credit_id,
+    )
+    .await
+    {
+        Ok(result) => ok_json(result),
+        Err(error) => management_error(error.status_code, error.message),
+    }
+}
+
+// ─── GET /api/accounts/codex-switch/status ────────────────────
+
+fn codex_switch_status(query: &str) -> Response {
+    let codex_home = query_param(query, "codexHome").filter(|s| !s.trim().is_empty());
+    match crate::server::core::providers::codex_subscription::switch_account::inspect_status(
+        codex_home.as_deref(),
+    ) {
+        Ok(status) => ok_json(json!(status)),
+        Err(error) => management_error(error.status_code, error.message),
+    }
+}
+
+// ─── POST /api/accounts/{id}/codex-switch ─────────────────────
+
+async fn execute_codex_switch(state: &ServerState, id: &str, body: &Bytes) -> Response {
+    let options: crate::server::core::providers::codex_subscription::switch_account::SwitchOptions =
+        if body.is_empty() {
+            serde_json::from_value(json!({})).unwrap()
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(opts) => opts,
+                Err(_) => return management_error(400, "Codex 切号参数无效"),
+            }
+        };
+    match crate::server::core::providers::codex_subscription::switch_account::execute(
+        state.store(),
+        id,
+        options,
+    )
+    .await
+    {
+        Ok(result) => ok_json(result),
+        Err(error) => management_error(error.status_code, error.message),
+    }
 }
 
 // ─── POST /api/accounts/{id}/reveal-credentials ─────────────

@@ -204,6 +204,35 @@ pub fn calc_request_cost_detail(
     cache_creation_tokens: i64,
     cache_creation_1h_tokens: i64,
 ) -> Option<Option<RequestCostDetail>> {
+    calc_request_cost_detail_with_tier(
+        settings,
+        provider,
+        model,
+        upstream_model,
+        ts_ms,
+        prompt_tokens,
+        completion_tokens,
+        cache_read_tokens,
+        cache_creation_tokens,
+        cache_creation_1h_tokens,
+        None,
+    )
+}
+
+/// 带推理速度档位（Fast 2× / Ultrafast 6×）的单次请求费用估算。
+pub fn calc_request_cost_detail_with_tier(
+    settings: &ModelPricingSettings,
+    provider: &str,
+    model: &str,
+    upstream_model: &str,
+    ts_ms: i64,
+    prompt_tokens: i64,
+    completion_tokens: i64,
+    cache_read_tokens: i64,
+    cache_creation_tokens: i64,
+    cache_creation_1h_tokens: i64,
+    service_tier: Option<&str>,
+) -> Option<Option<RequestCostDetail>> {
     let prompt = prompt_tokens.max(0);
     let completion = completion_tokens.max(0);
     let cache_read = cache_read_tokens.max(0);
@@ -231,7 +260,13 @@ pub fn calc_request_cost_detail(
         return Some(None);
     };
 
-    let price = tariff.effective_at(ts_ms);
+    let mut price = tariff.effective_at(ts_ms);
+    if let Some(tier) = service_tier {
+        let factor = crate::server::core::service_tier::tier_multiplier(tier, false);
+        if (factor - 1.0).abs() > f64::EPSILON {
+            price = price.times(factor);
+        }
+    }
     let cached_sum = cache_read.saturating_add(cache_write);
     let uncached_input = if prompt >= cached_sum {
         prompt - cached_sum

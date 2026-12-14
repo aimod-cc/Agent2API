@@ -343,6 +343,29 @@ function KeysPage() {
     )
   }
 
+  async function cloneKey(k: KeyEntry): Promise<void> {
+    const api = shared().workbuddyDesktop
+    if (!api?.cloneKey) return
+    if (pendingRef.current.has(k.id)) return
+    pendingRef.current.add(k.id)
+    setPending(new Set(pendingRef.current))
+    try {
+      const next = await api.cloneKey(k.id)
+      accept(next)
+      const createdName = next?.created?.name?.trim()
+      toast(
+        createdName
+          ? t('已克隆为「{name}」', { name: createdName })
+          : t('Key 已克隆'),
+      )
+    } catch (error) {
+      toast(t('克隆失败：{reason}', { reason: errorMessage(error) }), 'err')
+    } finally {
+      pendingRef.current.delete(k.id)
+      setPending(new Set(pendingRef.current))
+    }
+  }
+
   React.useLayoutEffect(() => {
     handle = {
       load: loadPanel,
@@ -528,6 +551,15 @@ function KeysPage() {
             >
               <ExternalLinkIcon size={13} />
               CC Switch
+            </Button>
+            <Button
+              size='sm'
+              variant='ghost'
+              disabled={busyRow}
+              title={t('一键克隆为新 Key（继承全部配置）')}
+              onClick={() => void cloneKey(k)}
+            >
+              {t('克隆')}
             </Button>
             <Button size='sm' variant='ghost' disabled={busyRow} onClick={() => setModal({ key: k })}>
               {t('编辑')}

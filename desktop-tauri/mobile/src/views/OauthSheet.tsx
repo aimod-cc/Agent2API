@@ -19,7 +19,7 @@ import {
 export function OauthSheet({ onClose }: { onClose: () => void }) {
   const [saved, setSaved] = useState<OauthSettingsData | null>(null)
   const [busy, setBusy] = useState(false)
-  const [binding, setBinding] = useState<'google' | 'github' | null>(null)
+  const [binding, setBinding] = useState<'google' | 'github' | 'oidc' | null>(null)
 
   const [publicBaseUrl, setPublicBaseUrl] = useState('')
   const [gEnabled, setGEnabled] = useState(false)
@@ -32,6 +32,15 @@ export function OauthSheet({ onClose }: { onClose: () => void }) {
   const [ghSecret, setGhSecret] = useState('')
   const [ghUsers, setGhUsers] = useState('')
 
+  const [oidcEnabled, setOidcEnabled] = useState(false)
+  const [oidcDisplayName, setOidcDisplayName] = useState('')
+  const [oidcIssuerUrl, setOidcIssuerUrl] = useState('')
+  const [oidcId, setOidcId] = useState('')
+  const [oidcSecret, setOidcSecret] = useState('')
+  const [oidcClearSecret, setOidcClearSecret] = useState(false)
+  const [oidcScopes, setOidcScopes] = useState('openid email profile')
+  const [oidcUsers, setOidcUsers] = useState('')
+
   const applyData = (data: OauthSettingsData) => {
     setSaved(data)
     setPublicBaseUrl(data.publicBaseUrl || '')
@@ -43,6 +52,14 @@ export function OauthSheet({ onClose }: { onClose: () => void }) {
     setGhId(data.github.clientId || '')
     setGhSecret('')
     setGhUsers((data.github.allowedUsers || []).join('\n'))
+    setOidcEnabled(data.oidc?.enabled === true)
+    setOidcDisplayName(data.oidc?.displayName || '')
+    setOidcIssuerUrl(data.oidc?.issuerUrl || '')
+    setOidcId(data.oidc?.clientId || '')
+    setOidcSecret('')
+    setOidcClearSecret(false)
+    setOidcScopes(data.oidc?.scopes || 'openid email profile')
+    setOidcUsers((data.oidc?.allowedUsers || []).join('\n'))
   }
 
   const load = () => {
@@ -73,6 +90,19 @@ export function OauthSheet({ onClose }: { onClose: () => void }) {
       allowedUsers: ghUsers.split(/[\n,，;；]/).map(s => s.trim()).filter(Boolean),
       ...(ghSecret.trim() ? { clientSecret: ghSecret.trim() } : {}),
     },
+    oidc: {
+      enabled: oidcEnabled,
+      displayName: oidcDisplayName.trim(),
+      issuerUrl: oidcIssuerUrl.trim(),
+      clientId: oidcId.trim(),
+      scopes: oidcScopes.trim() || 'openid email profile',
+      allowedUsers: oidcUsers.split(/[\n,，;；]/).map(s => s.trim()).filter(Boolean),
+      ...(oidcClearSecret
+        ? { clearClientSecret: true }
+        : oidcSecret.trim()
+          ? { clientSecret: oidcSecret.trim() }
+          : {}),
+    },
   })
 
   const handleSave = async (patch: Record<string, unknown>, msg = '第三方登录设置已保存') => {
@@ -88,7 +118,7 @@ export function OauthSheet({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const handleBind = async (provider: 'google' | 'github') => {
+  const handleBind = async (provider: 'google' | 'github' | 'oidc') => {
     setBinding(provider)
     try {
       const { state, authorizeUrl } = await startOauthBind({
@@ -251,6 +281,108 @@ export function OauthSheet({ onClose }: { onClose: () => void }) {
           onClick={() => void handleBind('github')}
         >
           {binding === 'github' ? '等待授权绑定…' : '跳转绑定当前 GitHub 账号'}
+        </button>
+      </CommonCard>
+
+      <SectionHeader title='OIDC 登录' />
+      <CommonCard>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span style={{ fontSize: 14.5, fontWeight: 700 }}>
+              {oidcDisplayName.trim() ? `${oidcDisplayName.trim()} (OIDC)` : 'OIDC'}
+            </span>
+            <TonalChip tone={saved?.oidc?.enabled ? 'success' : 'neutral'}>
+              {saved?.oidc?.enabled ? '已启用' : '未启用'}
+            </TonalChip>
+          </div>
+          <CommonSwitch checked={oidcEnabled} disabled={locked} onChange={setOidcEnabled} />
+        </div>
+        <input
+          className='fc-input'
+          placeholder='显示名称（选填，如 Authentik / Keycloak）'
+          value={oidcDisplayName}
+          disabled={locked}
+          onChange={e => setOidcDisplayName(e.target.value)}
+        />
+        <input
+          className='fc-input'
+          placeholder='Issuer 地址（如 https://auth.example.com/application/o/agent2api/）'
+          value={oidcIssuerUrl}
+          disabled={locked}
+          onChange={e => setOidcIssuerUrl(e.target.value)}
+        />
+        <input
+          className='fc-input'
+          placeholder='Client ID'
+          value={oidcId}
+          disabled={locked}
+          onChange={e => setOidcId(e.target.value)}
+        />
+        <input
+          className='fc-input'
+          type='password'
+          placeholder={
+            !oidcClearSecret && saved?.oidc?.clientSecretSet
+              ? 'Client Secret 已保存，留空不修改'
+              : 'Client Secret（PKCE 公开客户端可留空）'
+          }
+          value={oidcSecret}
+          disabled={locked}
+          onChange={e => {
+            setOidcSecret(e.target.value)
+            if (e.target.value.trim() && oidcClearSecret) setOidcClearSecret(false)
+          }}
+        />
+        {!oidcClearSecret && saved?.oidc?.clientSecretSet ? (
+          <button
+            type='button'
+            className='fc-btn is-sm is-pill'
+            disabled={locked}
+            onClick={() => {
+              setOidcClearSecret(true)
+              setOidcSecret('')
+            }}
+          >
+            清空已保存的 Client Secret
+          </button>
+        ) : null}
+        <input
+          className='fc-input'
+          placeholder='Scopes（默认 openid email profile）'
+          value={oidcScopes}
+          disabled={locked}
+          onChange={e => setOidcScopes(e.target.value)}
+        />
+        <textarea
+          className='fc-input'
+          rows={2}
+          placeholder='允许登录的 OIDC 账号（邮箱 / 用户名 / sub，每行一个）'
+          value={oidcUsers}
+          disabled={locked}
+          onChange={e => setOidcUsers(e.target.value)}
+        />
+        {saved?.oidc?.boundAccounts.length ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {saved.oidc.boundAccounts.map(acc => (
+              <button
+                key={acc.id}
+                type='button'
+                className='fc-btn is-sm is-pill'
+                disabled={locked}
+                onClick={() => void handleSave({ oidc: { unbindId: acc.id } }, '已解除 OIDC 绑定')}
+              >
+                {acc.email || acc.login || acc.name || acc.id} ×
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <button
+          type='button'
+          className='fc-btn is-sm is-pill'
+          disabled={locked || binding !== null || !oidcIssuerUrl.trim() || !oidcId.trim()}
+          onClick={() => void handleBind('oidc')}
+        >
+          {binding === 'oidc' ? '等待授权绑定…' : '跳转绑定当前 OIDC 账号'}
         </button>
       </CommonCard>
 

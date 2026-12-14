@@ -57,6 +57,10 @@ pub struct WindowState {
     pub close_to_tray: AtomicBool,
     /// 轻量模式：关窗时销毁窗口（释放 WebView2 内存）而不是隐藏
     pub lightweight: AtomicBool,
+    /// macOS 是否隐藏顶部菜单栏托盘图标（内部取反存储以配合 Default = false → 默认显示托盘）
+    hide_tray_icon: AtomicBool,
+    /// macOS 隐藏到托盘时是否同时隐藏底部程序坞（Dock）图标
+    hide_dock_when_minimized: AtomicBool,
     /// 主窗口当前是否处于隐藏或最小化状态（用于去重派发显隐变更事件）。
     hidden: AtomicBool,
     /// 窗口重建期间保留托盘请求，页面就绪后只领取一次。
@@ -96,6 +100,23 @@ impl WindowState {
 
     pub fn lightweight(&self) -> bool {
         self.lightweight.load(Ordering::SeqCst)
+    }
+
+    pub fn set_show_tray_icon(&self, value: bool) {
+        self.hide_tray_icon.store(!value, Ordering::SeqCst);
+    }
+
+    pub fn show_tray_icon(&self) -> bool {
+        !self.hide_tray_icon.load(Ordering::SeqCst)
+    }
+
+    pub fn set_hide_dock_when_minimized(&self, value: bool) {
+        self.hide_dock_when_minimized.store(value, Ordering::SeqCst);
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn hide_dock_when_minimized(&self) -> bool {
+        self.hide_dock_when_minimized.load(Ordering::SeqCst)
     }
 
     pub fn set_hidden(&self, value: bool) -> bool {

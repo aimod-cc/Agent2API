@@ -34,7 +34,7 @@ export type Probe = {
     captchaEnabled: boolean
     captchaProvider?: 'altcha' | 'turnstile'
     captchaError?: string
-    oauth?: { github?: boolean; google?: boolean }
+    oauth?: { github?: boolean; google?: boolean; oidc?: boolean; oidcName?: string }
   }
 }
 export type DesktopTarget = { id: string; base: string; name: string; connection: string }

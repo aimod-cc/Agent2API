@@ -140,12 +140,17 @@ pub(super) struct FilterStep {
     pub filtered_notices: Vec<String>,
 }
 
+const MAX_LEADING_WS_HOLD_BYTES: usize = 4096;
+
 /// 逐块处理 `agent_message_chunk` 文本，在几乎零延迟的前提下剥离 `agy` 重试垃圾行并捕获尾部错误通告。
 pub(super) struct TextStreamFilter {
     at_line_start: bool,
     line_buf: String,
     skip_prev_tail: u8,
     held_terminal: Option<HeldTerminal>,
+    /// 尚未吐出任何非空白正文前暂存的前导空白（防止 `\n⚠ Verification Required` 先吐 `\n` 触发假 200）。
+    leading_ws_held: String,
+    has_emitted_content: bool,
     pub invalid_output_seen: bool,
 }
 
@@ -161,8 +166,32 @@ impl TextStreamFilter {
             line_buf: String::new(),
             skip_prev_tail: 0,
             held_terminal: None,
+            leading_ws_held: String::new(),
+            has_emitted_content: false,
             invalid_output_seen: false,
         }
+    }
+
+    /// 尚未输出过真实正文时暂存纯空白，确认收到非空白正文后再连同前导空白一起释放。
+    fn push_emit(&mut self, emit: &mut String, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if self.has_emitted_content {
+            emit.push_str(text);
+            return;
+        }
+        if text.chars().all(char::is_whitespace)
+            && self.leading_ws_held.len() + text.len() <= MAX_LEADING_WS_HOLD_BYTES
+        {
+            self.leading_ws_held.push_str(text);
+            return;
+        }
+        if !self.leading_ws_held.is_empty() {
+            emit.push_str(&std::mem::take(&mut self.leading_ws_held));
+        }
+        emit.push_str(text);
+        self.has_emitted_content = true;
     }
 
     pub(super) fn push(&mut self, chunk: &str) -> FilterStep {
@@ -192,6 +221,9 @@ impl TextStreamFilter {
                     if let Some(abort) =
                         self.process_complete_line(&line, &mut emit, &mut filtered_notices)
                     {
+                        if !self.has_emitted_content {
+                            self.leading_ws_held.clear();
+                        }
                         return FilterStep {
                             emit,
                             abort: Some(abort),
@@ -199,7 +231,7 @@ impl TextStreamFilter {
                         };
                     }
                 } else {
-                    emit.push_str(seg);
+                    self.push_emit(&mut emit, seg);
                     self.at_line_start = true;
                 }
             } else {
@@ -209,17 +241,17 @@ impl TextStreamFilter {
                     && self.skip_prev_tail == 0
                     && self.held_terminal.is_none()
                 {
-                    emit.push_str(rest);
+                    self.push_emit(&mut emit, rest);
                     break;
                 }
                 self.line_buf.push_str(rest);
                 self.at_line_start = false;
                 if self.should_release_partial() {
                     if let Some(held) = self.held_terminal.take() {
-                        emit.push_str(&held.raw_lines);
+                        self.push_emit(&mut emit, &held.raw_lines);
                     }
-                    emit.push_str(&self.line_buf);
-                    self.line_buf.clear();
+                    let buffered = std::mem::take(&mut self.line_buf);
+                    self.push_emit(&mut emit, &buffered);
                     self.skip_prev_tail = 0;
                 }
                 break;
@@ -240,11 +272,22 @@ impl TextStreamFilter {
         if !self.line_buf.is_empty() {
             let tail = std::mem::take(&mut self.line_buf);
             if let Some(abort) = self.process_complete_line(&tail, &mut emit, &mut filtered) {
+                if !self.has_emitted_content {
+                    self.leading_ws_held.clear();
+                }
                 return (emit, Some(abort), filtered);
             }
         }
         if let Some(held) = self.held_terminal.take() {
+            if !self.has_emitted_content {
+                self.leading_ws_held.clear();
+            }
             return (emit, Some(held.error), filtered);
+        }
+        if !self.leading_ws_held.is_empty() {
+            let ws = std::mem::take(&mut self.leading_ws_held);
+            emit = format!("{ws}{emit}");
+            self.has_emitted_content = true;
         }
         (emit, None, filtered)
     }
@@ -291,7 +334,7 @@ impl TextStreamFilter {
             }
             // 后续又出现了正常文本，说明刚才只是模型在回复中引用了错误样例，如实补发给客户端！
             let released = self.held_terminal.take().expect("some");
-            emit.push_str(&released.raw_lines);
+            self.push_emit(emit, &released.raw_lines);
         }
 
         // 处理 `⚠ Your previous response ...` 之后的 2 行重试提示
@@ -308,7 +351,7 @@ impl TextStreamFilter {
         }
 
         if !trimmed.starts_with(WARN_PREFIX) {
-            emit.push_str(raw_line);
+            self.push_emit(emit, raw_line);
             return None;
         }
 
@@ -347,7 +390,7 @@ impl TextStreamFilter {
             return None;
         }
 
-        emit.push_str(raw_line);
+        self.push_emit(emit, raw_line);
         None
     }
 }
@@ -715,5 +758,27 @@ mod tests {
         let mut f = TextStreamFilter::new();
         let step = f.push("⚠ API error (attempt 1): RESOURCE_EXHAUSTED (code 429): Resource has been exhausted.\n");
         assert!(matches!(step.abort, Some(InlineError::Quota { .. })));
+    }
+
+    #[test]
+    fn suppresses_leading_whitespace_before_terminal_verification_notice() {
+        let mut f = TextStreamFilter::new();
+        let s1 = f.push("\n");
+        assert!(s1.emit.is_empty(), "前导空行不应在确认正文前抢先触发 SSE head");
+        let s2 = f.push("⚠ Verification Required\n");
+        assert!(s2.emit.is_empty());
+        let (tail, err, _) = f.finish();
+        assert!(tail.is_empty(), "终态报错时应丢弃前导空白，得到 {tail:?}");
+        assert!(matches!(err, Some(InlineError::VerificationRequired { .. })));
+
+        // 普通文本前面带前导换行时，收到真实正文后会如实补齐前导空白
+        let mut normal = TextStreamFilter::new();
+        let n1 = normal.push("\n  ");
+        assert!(n1.emit.is_empty());
+        let n2 = normal.push("Hello!");
+        assert_eq!(n2.emit, "\n  Hello!");
+        let (ntail, nerr, _) = normal.finish();
+        assert!(ntail.is_empty());
+        assert!(nerr.is_none());
     }
 }

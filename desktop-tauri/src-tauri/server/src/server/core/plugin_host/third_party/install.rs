@@ -185,6 +185,64 @@ fn find_catalog_entry<'a>(snap: &'a Value, id: &str, category_hint: Option<&str>
     items.iter().find(|item| item["id"] == id)
 }
 
+struct CatalogDownloadSpec {
+    category: String,
+    version: String,
+    repository: Option<String>,
+    url: String,
+    sha256: Option<String>,
+    max_bytes: usize,
+}
+
+fn resolve_catalog_download_spec(
+    entry: &Value,
+    default_error: &str,
+) -> Result<CatalogDownloadSpec, String> {
+    if entry["error"] == true {
+        return Err(entry["reason"]
+            .as_str()
+            .unwrap_or(default_error)
+            .to_string());
+    }
+    let category = entry["category"].as_str().unwrap_or("agent").to_string();
+    let target_name = if category == "scheduled_task" {
+        task_types::TASK_SCRIPT_TARGET
+    } else {
+        wasm::manifest::TARGET
+    };
+    let max_bytes = match category.as_str() {
+        "scheduled_task" => MAX_TASK_ZIP_BYTES,
+        "local_collector" => collector_manifest::MAX_COLLECTOR_ZIP_BYTES,
+        _ => MAX_PACK_BYTES,
+    };
+    let version = entry["version"]
+        .as_str()
+        .ok_or_else(|| "当前通道暂无可安装的版本".to_string())?
+        .to_string();
+    let repository = entry["repository"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let platform = entry["platforms"]
+        .as_array()
+        .and_then(|list| list.iter().find(|item| item["target"] == target_name))
+        .ok_or_else(|| "缺少合规的安装包".to_string())?;
+    let url = platform["url"]
+        .as_str()
+        .ok_or_else(|| "缺少下载地址".to_string())?
+        .to_string();
+    let sha256 = platform["sha256"].as_str().map(str::to_string);
+    Ok(CatalogDownloadSpec {
+        category,
+        version,
+        repository,
+        url,
+        sha256,
+        max_bytes,
+    })
+}
+
 pub async fn prepare(payload: &Value) -> Result<Value, String> {
     let source_kind = payload
         .get("sourceKind")
@@ -221,49 +279,61 @@ pub async fn prepare(payload: &Value) -> Result<Value, String> {
                 entry = find_catalog_entry(&snap, id, category_hint).cloned();
             }
             let entry = entry.ok_or_else(|| format!("社区发现目录中找不到插件：{id}"))?;
-            if entry["error"] == true {
-                return Err(entry["reason"]
-                    .as_str()
-                    .unwrap_or("社区插件信息异常，暂不可安装")
-                    .to_string());
-            }
-            let category = entry["category"].as_str().unwrap_or("agent").to_string();
-            let target_name = if category == "scheduled_task" {
-                task_types::TASK_SCRIPT_TARGET
-            } else {
-                wasm::manifest::TARGET
+            let mut spec = resolve_catalog_download_spec(&entry, "社区插件信息异常，暂不可安装")?;
+            let mut source = PackInstallSource::CommunityWasm {
+                repository: spec.repository.clone().unwrap_or_default(),
             };
-            let max_bytes = match category.as_str() {
-                "scheduled_task" => MAX_TASK_ZIP_BYTES,
-                "local_collector" => collector_manifest::MAX_COLLECTOR_ZIP_BYTES,
-                _ => MAX_PACK_BYTES,
+            check_conflict_by_category(&spec.category, id, &source, &spec.version)?;
+            let bytes = match net::download_community_wasm_asset(&spec.url, spec.max_bytes).await {
+                Ok(bytes) => bytes,
+                Err(err) if err.is_not_found() => {
+                    match catalog::refresh_community_wasm_direct().await {
+                        Ok(fresh_snap) => {
+                            if fresh_snap["enabled"] == false {
+                                return Err("社区插件发现当前已关闭".to_string());
+                            }
+                            let Some(fresh_entry) = find_catalog_entry(&fresh_snap, id, category_hint) else {
+                                return Err("该社区插件已下架或暂不可用，请刷新插件列表后查看".to_string());
+                            };
+                            let fresh_spec = resolve_catalog_download_spec(
+                                fresh_entry,
+                                "社区插件信息异常，暂不可安装",
+                            )?;
+                            if fresh_spec.url == spec.url {
+                                return Err(err.message);
+                            }
+                            let fresh_source = PackInstallSource::CommunityWasm {
+                                repository: fresh_spec.repository.clone().unwrap_or_default(),
+                            };
+                            check_conflict_by_category(
+                                &fresh_spec.category,
+                                id,
+                                &fresh_source,
+                                &fresh_spec.version,
+                            )?;
+                            let retried = net::download_community_wasm_asset(
+                                &fresh_spec.url,
+                                fresh_spec.max_bytes,
+                            )
+                            .await
+                            .map_err(|retry_err| retry_err.message)?;
+                            spec = fresh_spec;
+                            source = fresh_source;
+                            retried
+                        }
+                        Err(_) => return Err(err.message),
+                    }
+                }
+                Err(err) => return Err(err.message),
             };
-            let version = entry["version"]
-                .as_str()
-                .ok_or_else(|| "当前通道暂无可安装的版本".to_string())?
-                .to_string();
-            let repo = entry["repository"].as_str().unwrap_or("").to_string();
-            let platform = entry["platforms"]
-                .as_array()
-                .and_then(|list| list.iter().find(|item| item["target"] == target_name))
-                .ok_or_else(|| "缺少合规的安装包".to_string())?;
-            let url = platform["url"]
-                .as_str()
-                .ok_or_else(|| "缺少下载地址".to_string())?;
-            let sha256 = platform["sha256"].as_str().map(str::to_string);
-            let source = PackInstallSource::CommunityWasm {
-                repository: repo.clone(),
-            };
-            check_conflict_by_category(&category, id, &source, &version)?;
-            let bytes = net::download_community_wasm_asset(url, max_bytes).await?;
             (
                 bytes,
                 Some(id.to_string()),
-                Some(version),
-                sha256,
-                Some(category),
+                Some(spec.version),
+                spec.sha256,
+                Some(spec.category),
                 source,
-                (!repo.is_empty()).then_some(repo),
+                spec.repository,
                 "Agent2API 社区".to_string(),
             )
         }
@@ -287,57 +357,72 @@ pub async fn prepare(payload: &Value) -> Result<Value, String> {
             }
             let mut snap = catalog::custom_source_snapshot(source_id).unwrap_or(Value::Null);
             let mut entry = find_catalog_entry(&snap, id, category_hint).cloned();
+            let mut refreshed = false;
             if entry.is_none() {
+                refreshed = true;
                 snap = catalog::refresh_custom_source(&cfg, true).await?;
                 entry = find_catalog_entry(&snap, id, category_hint).cloned();
             }
             let entry = entry.ok_or_else(|| format!("该自定义插件源中找不到插件：{id}"))?;
-            if entry["error"] == true {
-                return Err(entry["reason"]
-                    .as_str()
-                    .unwrap_or("插件信息异常，暂不可安装")
-                    .to_string());
-            }
-            let category = entry["category"].as_str().unwrap_or("agent").to_string();
-            let target_name = if category == "scheduled_task" {
-                task_types::TASK_SCRIPT_TARGET
-            } else {
-                wasm::manifest::TARGET
-            };
-            let max_bytes = match category.as_str() {
-                "scheduled_task" => MAX_TASK_ZIP_BYTES,
-                "local_collector" => collector_manifest::MAX_COLLECTOR_ZIP_BYTES,
-                _ => MAX_PACK_BYTES,
-            };
-            let version = entry["version"]
-                .as_str()
-                .ok_or_else(|| "当前通道暂无可安装的版本".to_string())?
-                .to_string();
-            let platform = entry["platforms"]
-                .as_array()
-                .and_then(|list| list.iter().find(|item| item["target"] == target_name))
-                .ok_or_else(|| "缺少合规的安装包".to_string())?;
-            let url = platform["url"]
-                .as_str()
-                .ok_or_else(|| "缺少下载地址".to_string())?;
-            let sha256 = platform["sha256"].as_str().map(str::to_string);
+            let mut spec = resolve_catalog_download_spec(&entry, "插件信息异常，暂不可安装")?;
             let source = PackInstallSource::CustomSource {
                 source_id: cfg.id.clone(),
                 source_name: cfg.name.clone(),
                 catalog_url: cfg.url.clone(),
             };
-            check_conflict_by_category(&category, id, &source, &version)?;
-            let (bytes, _) =
-                net::fetch_public_bytes(url, "application/octet-stream", max_bytes, 90_000)
-                    .await?;
+            check_conflict_by_category(&spec.category, id, &source, &spec.version)?;
+            let (bytes, _) = match net::fetch_public_bytes_checked(
+                &spec.url,
+                "application/octet-stream",
+                spec.max_bytes,
+                90_000,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(err) if err.is_not_found() && !refreshed => {
+                    match catalog::refresh_custom_source(&cfg, true).await {
+                        Ok(fresh_snap) => {
+                            let Some(fresh_entry) = find_catalog_entry(&fresh_snap, id, category_hint) else {
+                                return Err("该插件已从自定义源移除或暂不可用，请刷新插件列表后查看".to_string());
+                            };
+                            let fresh_spec = resolve_catalog_download_spec(
+                                fresh_entry,
+                                "插件信息异常，暂不可安装",
+                            )?;
+                            if fresh_spec.url == spec.url {
+                                return Err(err.message);
+                            }
+                            check_conflict_by_category(
+                                &fresh_spec.category,
+                                id,
+                                &source,
+                                &fresh_spec.version,
+                            )?;
+                            let retried = net::fetch_public_bytes_checked(
+                                &fresh_spec.url,
+                                "application/octet-stream",
+                                fresh_spec.max_bytes,
+                                90_000,
+                            )
+                            .await
+                            .map_err(|retry_err| retry_err.message)?;
+                            spec = fresh_spec;
+                            retried
+                        }
+                        Err(_) => return Err(err.message),
+                    }
+                }
+                Err(err) => return Err(err.message),
+            };
             (
                 bytes,
                 Some(id.to_string()),
-                Some(version),
-                sha256,
-                Some(category),
+                Some(spec.version),
+                spec.sha256,
+                Some(spec.category),
                 source,
-                entry["repository"].as_str().map(str::to_string),
+                spec.repository,
                 format!("自定义源 · {}", cfg.name),
             )
         }

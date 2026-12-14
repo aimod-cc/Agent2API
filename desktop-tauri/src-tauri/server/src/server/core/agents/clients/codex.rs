@@ -93,6 +93,12 @@ pub fn write(
         set(&mut entry, &["name"], json!(profile.name))?;
         set(&mut entry, &["base_url"], json!(profile.base_url))?;
         set(&mut entry, &["wire_api"], json!("responses"))?;
+        // 标记为 Agent2API 接管客户端：客户端选 Standard 省略 service_tier 时，网关不强制叠加全局默认速度。
+        set(
+            &mut entry,
+            &["http_headers", "x-agent2api-service-tier"],
+            json!("client"),
+        )?;
         match profile.auth_mode.as_str() {
             "env" => {
                 set(&mut entry, &["env_key"], json!(profile.env_key))?;

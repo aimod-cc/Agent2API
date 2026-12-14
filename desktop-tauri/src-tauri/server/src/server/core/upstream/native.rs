@@ -608,6 +608,13 @@ impl NativeStream {
         };
         self.observer
             .observe(self.protocol, &event, &self.telemetry);
+        if let Some(tier) = event
+            .pointer("/response/service_tier")
+            .or_else(|| event.get("service_tier"))
+            .and_then(Value::as_str)
+        {
+            self.telemetry.record_response_service_tier(tier);
+        }
         let prepend_event = terminal
             && event_name.is_empty()
             && !kind.is_empty()

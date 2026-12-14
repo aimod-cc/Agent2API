@@ -88,6 +88,8 @@ pub struct WarmupStep {
     pub only_full_window: bool,
     pub window_target: WarmupWindowTarget,
     pub check_cooldown_hours: Option<u32>,
+    /// 定时任务与全量「立即预热」时跳过已知需验证/无资格/需重登的账号；单账号手测或点「重试」仍实时探测。
+    pub skip_known_unusable: bool,
 }
 
 fn build_steps_from_config(store: &AccountStore, cfg: &WarmupConfig, enforce_cooldown: bool) -> Vec<WarmupStep> {
@@ -145,6 +147,7 @@ fn build_steps_from_config(store: &AccountStore, cfg: &WarmupConfig, enforce_coo
                     only_full_window: only_full,
                     window_target: cfg.window_target.clone(),
                     check_cooldown_hours: cooldown,
+                    skip_known_unusable: true,
                 });
             }
         }
@@ -225,6 +228,7 @@ fn build_steps_for_manual(store: &AccountStore, req: &ManualWarmupRequest) -> Re
                 only_full_window: req.only_full_window,
                 window_target: window_target.clone(),
                 check_cooldown_hours: None,
+                skip_known_unusable: false,
             });
         }
     }
@@ -296,6 +300,7 @@ pub fn launch_retry(
             only_full_window: false,
             window_target: saved_cfg.window_target.clone(),
             check_cooldown_hours: None,
+            skip_known_unusable: false,
         });
     }
     if steps.is_empty() {
@@ -386,6 +391,36 @@ async fn execute_steps(
             continue;
         }
 
+        let rec = usage_records::load(&step.account_id);
+
+        if let Some(reason) = account_missing_group_reason(&rec, &step.group_id, &step.group_name) {
+            items.push(make_item(
+                step,
+                index,
+                &snapshots,
+                "skipped",
+                "已跳过",
+                reason,
+                step_started.elapsed(),
+            ));
+            continue;
+        }
+
+        if step.skip_known_unusable {
+            if let Some(reason) = account_unusable_reason(&account, &rec) {
+                items.push(make_item(
+                    step,
+                    index,
+                    &snapshots,
+                    "skipped",
+                    "已跳过",
+                    reason,
+                    step_started.elapsed(),
+                ));
+                continue;
+            }
+        }
+
         // 冷却判定（仅满额自动模式）
         if let Some(cooldown_hours) = step.check_cooldown_hours {
             let key = format!("{}:{}", step.account_id, step.group_id);
@@ -410,7 +445,6 @@ async fn execute_steps(
 
         // 仅预热满额（100%）未计时窗口判定
         if step.only_full_window {
-            let rec = usage_records::load(&step.account_id);
             let fullness = inspect_group_fullness(rec.usage.as_ref(), &step.group_id, &step.window_target);
             if fullness == WindowFullness::AlreadyActive {
                 items.push(make_item(
@@ -611,6 +645,86 @@ pub fn spawn(store: AccountStore, upstream: UpstreamService) {
     });
 }
 
+fn account_missing_group_reason(
+    rec: &usage_records::UsageRecord,
+    group_id: &str,
+    group_name: &str,
+) -> Option<String> {
+    if rec.error.is_some() || group_id.trim().is_empty() || group_id == DEFAULT_GROUP_ID {
+        return None;
+    }
+    let usage = rec.usage.as_ref()?.as_object()?;
+    let windows = usage.get("windows").and_then(Value::as_array)?;
+    let mut named_groups = 0usize;
+    let mut matched = false;
+    for row in windows {
+        let Some(obj) = row.as_object() else { continue };
+        if obj.get("aside").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let group = obj.get("group").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if group.is_empty() {
+            return None;
+        }
+        named_groups += 1;
+        if group.eq_ignore_ascii_case(group_id) {
+            matched = true;
+        }
+    }
+    if named_groups == 0 {
+        return None;
+    }
+    if !matched {
+        if let Some(quotas) = usage.get("modelQuotas").and_then(Value::as_array) {
+            matched = quotas.iter().any(|row| {
+                row.get("group")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_some_and(|group| group.eq_ignore_ascii_case(group_id))
+            });
+        }
+    }
+    (!matched).then(|| format!("该账号当前套餐不含「{group_name}」配额分组，自动跳过"))
+}
+
+fn account_unusable_reason(account: &Value, rec: &usage_records::UsageRecord) -> Option<String> {
+    if account.get("needsRelogin").and_then(Value::as_bool) == Some(true) {
+        let reason = account
+            .get("needsReloginReason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("凭证已失效或需重新授权");
+        return Some(format!("账号需要重新登录（{reason}），自动跳过"));
+    }
+    let err_msg = rec
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let code = rec.code.as_deref();
+    let label = if usage_query::is_verification_required(code) {
+        "账号待完成官方验证，自动跳过"
+    } else if code == Some("antigravity_eligibility") {
+        "账号不符合官方使用资格，自动跳过"
+    } else if code == Some("antigravity_service_restricted") {
+        "账号已被官方限制服务，自动跳过"
+    } else if matches!(
+        code,
+        Some(
+            "antigravity_scope_relogin"
+                | "refresh_token_expired"
+                | "credential_refresh_unavailable"
+                | "account_origin_authorization_required"
+        )
+    ) {
+        "账号凭证或授权异常，自动跳过"
+    } else {
+        return None;
+    };
+    Some(format!("{label}：{}", maint_types::safe_message(err_msg)))
+}
+
 fn has_any_ready_on_reset(
     store: &AccountStore,
     cfg: &WarmupConfig,
@@ -629,6 +743,15 @@ fn has_any_ready_on_reset(
             continue;
         }
         let rec = usage_records::load(&step.account_id);
+        if account_missing_group_reason(&rec, &step.group_id, &step.group_name).is_some() {
+            continue;
+        }
+        if store
+            .public_account_by_id(&step.account_id)
+            .is_some_and(|account| account_unusable_reason(&account, &rec).is_some())
+        {
+            continue;
+        }
         if inspect_group_fullness(rec.usage.as_ref(), &step.group_id, &cfg.window_target)
             == WindowFullness::FullUnstarted
         {
@@ -636,4 +759,62 @@ fn has_any_ready_on_reset(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_usage_record() -> usage_records::UsageRecord {
+        usage_records::UsageRecord {
+            usage: None,
+            error: None,
+            diagnostics: None,
+            code: None,
+            remaining: None,
+            unlimited: false,
+            last_success_at: 0,
+            last_attempt_at: 0,
+            query_config: String::new(),
+            query_request_id: String::new(),
+        }
+    }
+
+    #[test]
+    fn skips_missing_group_only_for_valid_named_group_reports() {
+        let mut free_rec = empty_usage_record();
+        free_rec.usage = Some(json!({
+            "windows": [
+                { "group": "Gemini", "window": "weekly", "remainingPercent": 100.0 }
+            ]
+        }));
+        assert!(account_missing_group_reason(&free_rec, "Claude/GPT", "Claude/GPT").is_some());
+        assert!(account_missing_group_reason(&free_rec, "Gemini", "Gemini").is_none());
+        assert!(account_missing_group_reason(&free_rec, DEFAULT_GROUP_ID, DEFAULT_GROUP_NAME).is_none());
+
+        // 最近一次查询失败时保留旧快照也不草率跳过缺组
+        let mut stale_rec = free_rec.clone();
+        stale_rec.error = Some("临时网络错误".into());
+        assert!(account_missing_group_reason(&stale_rec, "Claude/GPT", "Claude/GPT").is_none());
+    }
+
+    #[test]
+    fn identifies_unusable_accounts_from_usage_or_relogin_state() {
+        let normal = json!({ "id": "acc-1", "enabled": true });
+        let mut verify_rec = empty_usage_record();
+        verify_rec.error = Some("Antigravity 要求完成官方账号验证，请在官方页面处理后重试".into());
+        verify_rec.code = Some("usage_verification_required".into());
+        assert!(account_unusable_reason(&normal, &verify_rec)
+            .is_some_and(|msg| msg.contains("官方验证")));
+
+        let mut elig_rec = empty_usage_record();
+        elig_rec.error = Some("官方报告该账号不符合 Antigravity 使用资格".into());
+        elig_rec.code = Some("antigravity_eligibility".into());
+        assert!(account_unusable_reason(&normal, &elig_rec)
+            .is_some_and(|msg| msg.contains("使用资格")));
+
+        let relogin_acc = json!({ "id": "acc-2", "needsRelogin": true, "needsReloginReason": "授权已撤销" });
+        assert!(account_unusable_reason(&relogin_acc, &empty_usage_record())
+            .is_some_and(|msg| msg.contains("重新登录")));
+    }
 }

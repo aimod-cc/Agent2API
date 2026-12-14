@@ -630,6 +630,36 @@ pub async fn delete_key(State(state): State<ServerState>, Path(id): Path<String>
     }
 }
 
+/// POST /api/keys/{id}/clone
+pub async fn clone_key(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
+    match api_keys::clone_entry(&id) {
+        Ok(entry) => {
+            logging::log_with_level(
+                "[Config]",
+                &format!("✅ 克隆 API Key 生成「{}」", entry.name),
+                "info",
+            );
+            let mut payload = list_json(&state);
+            let created = payload
+                .get("keys")
+                .and_then(Value::as_array)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item.get("id").and_then(Value::as_str) == Some(entry.id.as_str()))
+                })
+                .cloned()
+                .unwrap_or_else(|| entry.public_json());
+            if let Some(map) = payload.as_object_mut() {
+                map.insert("created".to_string(), created);
+            }
+            ok_json(payload)
+        }
+        Err(message) if message == "Key 不存在" => errors::management_error(404, message),
+        Err(message) => errors::management_error(500, message),
+    }
+}
+
 /// POST /api/keys/{id}/reset-usage
 pub async fn reset_key_usage(State(state): State<ServerState>, Path(id): Path<String>) -> Response {
     let Some(entry) = api_keys::list().into_iter().find(|entry| entry.id == id) else {

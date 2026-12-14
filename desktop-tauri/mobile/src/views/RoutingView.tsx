@@ -157,7 +157,7 @@ export function RoutingView() {
             <input
               type='text'
               className='fc-input fc-mono'
-              style={{ height: 40, fontSize: 13 }}
+              style={{ height: 40 }}
               value={queueModel}
               onChange={e => setQueueModel(e.target.value)}
               placeholder={t('输入模型名预演候选队列（留空查全局）')}

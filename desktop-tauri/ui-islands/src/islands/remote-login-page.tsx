@@ -45,6 +45,17 @@ function GithubIcon() {
   )
 }
 
+function OidcIcon() {
+  return (
+    <svg width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+      <path stroke='#F7931E' d='M12 3v17' />
+      <path d='M8.5 8.2a6.5 6.5 0 1 0 7 0' />
+      <path d='M15.5 8.2V4.5' />
+      <path d='M15.5 8.2h3.5' />
+    </svg>
+  )
+}
+
 function RemoteLoginCaptcha({
   base,
   panel,
@@ -191,14 +202,20 @@ export function RemoteLoginPage({
     }
   }
 
-  async function startOauth(provider: 'google' | 'github') {
+  async function startOauth(provider: 'google' | 'github' | 'oidc') {
     if (busy) return
     setBusy(provider)
     setError('')
     try {
       const { state, authorizeUrl } = await action<{ state: string; authorizeUrl: string }>('oauthStart', { provider })
       const url = new URL(authorizeUrl)
-      if (!state || url.protocol !== 'https:' || url.hostname !== (provider === 'github' ? 'github.com' : 'accounts.google.com')) {
+      const validProtocol = provider === 'oidc'
+        ? (url.protocol === 'https:' || url.protocol === 'http:')
+        : url.protocol === 'https:'
+      const validHost = provider === 'oidc'
+        ? Boolean(url.hostname)
+        : url.hostname === (provider === 'github' ? 'github.com' : 'accounts.google.com')
+      if (!state || !validProtocol || !validHost) {
         throw new Error(t('授权地址无效'))
       }
       const open = connectionBridge()?.openReleasePage
@@ -242,7 +259,11 @@ export function RemoteLoginPage({
 
   const label = displayName(entry)
   const hasCustomName = Boolean(entry.name.trim())
-  const oauthProviders = (['google', 'github'] as const).filter(provider => panel?.registered && panel.oauth?.[provider])
+  const oauthProviders = (['google', 'github', 'oidc'] as const).filter(provider => panel?.registered && panel.oauth?.[provider])
+  const oidcName = panel?.oauth?.oidcName?.trim() || ''
+  const oidcLabel = oidcName && oidcName !== 'OIDC'
+    ? t('使用 {name} 登录', { name: oidcName })
+    : t('使用 OIDC 账号登录')
   const submitDisabled =
     Boolean(busy) ||
     !panel ||
@@ -351,7 +372,7 @@ export function RemoteLoginPage({
 
             <Button type='submit' size='lg' className='mt-1 w-full' disabled={submitDisabled}>
               {busy === 'login' && <Spinner />}
-              {busy === 'google' || busy === 'github'
+              {busy === 'google' || busy === 'github' || busy === 'oidc'
                 ? t('等待浏览器授权…')
                 : mode === 'admin' && !panel.registered
                   ? t('创建账号并进入面板')
@@ -381,8 +402,14 @@ export function RemoteLoginPage({
                     disabled={Boolean(busy)}
                     onClick={() => void startOauth(provider)}
                   >
-                    {provider === 'google' ? <GoogleIcon /> : <GithubIcon />}
-                    <span>{provider === 'google' ? t('使用 Google 账号登录') : t('使用 GitHub 账号登录')}</span>
+                    {provider === 'google' ? <GoogleIcon /> : provider === 'github' ? <GithubIcon /> : <OidcIcon />}
+                    <span>
+                      {provider === 'google'
+                        ? t('使用 Google 账号登录')
+                        : provider === 'github'
+                          ? t('使用 GitHub 账号登录')
+                          : oidcLabel}
+                    </span>
                   </Button>
                 ))}
               </div>

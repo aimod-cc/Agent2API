@@ -115,8 +115,8 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     id: 'account-oauth',
     category: 'account',
     title: t('第三方登录 (OAuth)'),
-    summary: t('配置 Google / GitHub 第三方登录白名单与绑定管理员账号'),
-    keywords: 'oauth google github 第三方登录 谷歌 绑定 白名单 回调',
+    summary: t('配置 Google / GitHub / OIDC 第三方登录白名单与绑定管理员账号'),
+    keywords: 'oauth oidc openid sso google github authentik authelia keycloak 第三方登录 单点登录 谷歌 绑定 白名单 回调',
     heading: t('第三方登录 (OAuth)'),
   },
 

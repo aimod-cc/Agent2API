@@ -668,11 +668,20 @@ pub(super) fn entry_json(
         return Value::Object(serde_json::Map::new());
     };
     let vision_mode = entry.route.pointer("/visionCompatibility/mode").and_then(Value::as_str).unwrap_or("");
+    let tier_obj = entry.route.get("serviceTier").and_then(Value::as_object);
+    let requested_tier = tier_obj.and_then(|o| o.get("requested")).and_then(Value::as_str);
+    let outbound_tier = tier_obj.and_then(|o| o.get("outbound")).and_then(Value::as_str);
+    let response_tier = tier_obj.and_then(|o| o.get("response")).and_then(Value::as_str);
+    let tier_adaptation = tier_obj.and_then(|o| o.get("adaptation")).and_then(Value::as_str);
+    let effective_tier = crate::server::core::service_tier::effective_billing_tier(
+        outbound_tier.or(requested_tier),
+        response_tier,
+    );
     let failed = !(200..300).contains(&entry.status) || entry.error.as_deref().is_some_and(|e| !e.is_empty());
     let cost_calc = if entry.status == 0 || (failed && vision_mode != "assist_call") {
         None
     } else {
-        crate::server::core::model_pricing::calc::calc_request_cost_detail(
+        crate::server::core::model_pricing::calc::calc_request_cost_detail_with_tier(
             pricing,
             &entry.provider,
             &entry.model,
@@ -683,6 +692,7 @@ pub(super) fn entry_json(
             entry.cache_read_tokens,
             entry.cache_creation_tokens,
             entry.cache_creation_1h_tokens,
+            (effective_tier != "default").then_some(effective_tier),
         )
     };
     let (cost_usd, priced, price_source) = match cost_calc {
@@ -717,6 +727,21 @@ pub(super) fn entry_json(
         object.insert("costUsd".to_string(), json!(cost_usd));
         object.insert("costPriced".to_string(), Value::Bool(priced));
         object.insert("priceSource".to_string(), json!(price_source));
+        if let Some(v) = requested_tier {
+            object.insert("requestedServiceTier".into(), json!(v));
+        }
+        if let Some(v) = outbound_tier {
+            object.insert("outboundServiceTier".into(), json!(v));
+        }
+        if let Some(v) = response_tier {
+            object.insert("responseServiceTier".into(), json!(v));
+        }
+        if let Some(v) = tier_adaptation {
+            object.insert("serviceTierAdaptation".into(), json!(v));
+        }
+        if effective_tier != "default" {
+            object.insert("effectiveServiceTier".into(), json!(effective_tier));
+        }
     }
     value
 }
@@ -727,11 +752,25 @@ pub(super) fn list_entry_json(
     pricing: &crate::server::core::model_pricing::ModelPricingSettings,
 ) -> Value {
     let phase_elapsed = row.phase_started_at.map(|started| (now_ms() - started).max(0));
+    let tier_val: Option<Value> = if !row.service_tier_json.is_empty() {
+        serde_json::from_str(&row.service_tier_json).ok()
+    } else {
+        None
+    };
+    let tier_obj = tier_val.as_ref().and_then(Value::as_object);
+    let requested_tier = tier_obj.and_then(|o| o.get("requested")).and_then(Value::as_str);
+    let outbound_tier = tier_obj.and_then(|o| o.get("outbound")).and_then(Value::as_str);
+    let response_tier = tier_obj.and_then(|o| o.get("response")).and_then(Value::as_str);
+    let tier_adaptation = tier_obj.and_then(|o| o.get("adaptation")).and_then(Value::as_str);
+    let effective_tier = crate::server::core::service_tier::effective_billing_tier(
+        outbound_tier.or(requested_tier),
+        response_tier,
+    );
     let failed = !(200..300).contains(&row.status) || row.error.as_deref().is_some_and(|e| !e.is_empty());
     let cost_calc = if row.status == 0 || (failed && row.vision_mode != "assist_call") {
         None
     } else {
-        crate::server::core::model_pricing::calc::calc_request_cost_detail(
+        crate::server::core::model_pricing::calc::calc_request_cost_detail_with_tier(
             pricing,
             &row.provider,
             &row.model,
@@ -742,6 +781,7 @@ pub(super) fn list_entry_json(
             row.cache_read_tokens,
             row.cache_creation_tokens,
             row.cache_creation_1h_tokens,
+            (effective_tier != "default").then_some(effective_tier),
         )
     };
     let (cost_usd, priced, price_source) = match cost_calc {
@@ -771,6 +811,21 @@ pub(super) fn list_entry_json(
     object.insert("costUsd".into(), json!(cost_usd));
     object.insert("costPriced".into(), Value::Bool(priced));
     object.insert("priceSource".into(), json!(price_source));
+    if let Some(v) = requested_tier {
+        object.insert("requestedServiceTier".into(), json!(v));
+    }
+    if let Some(v) = outbound_tier {
+        object.insert("outboundServiceTier".into(), json!(v));
+    }
+    if let Some(v) = response_tier {
+        object.insert("responseServiceTier".into(), json!(v));
+    }
+    if let Some(v) = tier_adaptation {
+        object.insert("serviceTierAdaptation".into(), json!(v));
+    }
+    if effective_tier != "default" {
+        object.insert("effectiveServiceTier".into(), json!(effective_tier));
+    }
     object.insert("provider".into(), json!(row.provider));
     object.insert("providerLabel".into(), Value::String(provider_label(&row.provider)));
     object.insert("clientModel".into(), json!(row.client_model));

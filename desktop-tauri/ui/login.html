@@ -131,7 +131,7 @@
       var tip = $('mode-tip');
       var errorEl = $('error');
       var button = $('submit');
-      var t = function (key) { return window.wbI18n ? window.wbI18n.t(key) : key; };
+      var t = function (key, params) { return window.wbI18n ? window.wbI18n.t(key, params) : key; };
       var isSetup = false;
 
       // ── 面板双令牌（agent2api.panelAuth，与 web_shim 的 PANEL_AUTH 段同键）──
@@ -274,7 +274,14 @@
       var oauthSection = $('oauth-section');
       var oauthGoogleBtn = $('oauth-google');
       var oauthGithubBtn = $('oauth-github');
+      var oauthOidcBtn = $('oauth-oidc');
+      var oauthOidcLabel = $('oauth-oidc-label');
       var oauthBusy = false;
+      function setOauthDisabled(disabled) {
+        if (oauthGoogleBtn) oauthGoogleBtn.disabled = disabled;
+        if (oauthGithubBtn) oauthGithubBtn.disabled = disabled;
+        if (oauthOidcBtn) oauthOidcBtn.disabled = disabled;
+      }
 
       function completeLoginSuccess(data) {
         var hasTokens = data && typeof data.accessToken === 'string' && data.accessToken
@@ -403,10 +410,19 @@
             gatewayBase: result[1],
           });
           var oauth = data.oauth || {};
-          if (!isSetup && oauthSection && (oauth.google || oauth.github)) {
+          if (!isSetup && oauthSection && (oauth.google || oauth.github || oauth.oidc)) {
             oauthSection.style.display = '';
             if (oauthGoogleBtn) oauthGoogleBtn.style.display = oauth.google ? '' : 'none';
             if (oauthGithubBtn) oauthGithubBtn.style.display = oauth.github ? '' : 'none';
+            if (oauthOidcBtn) {
+              oauthOidcBtn.style.display = oauth.oidc ? '' : 'none';
+              if (oauthOidcLabel) {
+                var oidcName = (typeof oauth.oidcName === 'string' && oauth.oidcName.trim()) ? oauth.oidcName.trim() : '';
+                oauthOidcLabel.textContent = oidcName && oidcName !== 'OIDC'
+                  ? (window.wbI18n ? window.wbI18n.t('使用 {name} 登录', { name: oidcName }) : ('使用 ' + oidcName + ' 登录'))
+                  : t('使用 OIDC 账号登录');
+              }
+            }
           }
           statusKnown = true;
         }).catch(function () {
@@ -508,8 +524,7 @@
           return;
         }
         oauthBusy = true;
-        if (oauthGoogleBtn) oauthGoogleBtn.disabled = true;
-        if (oauthGithubBtn) oauthGithubBtn.disabled = true;
+        setOauthDisabled(true);
         var currentState = '';
         Promise.all([probeDone, gatewayReady]).then(function (results) {
           var base = results[1];
@@ -538,8 +553,7 @@
             if (Date.now() - startedAt > 180000) {
               clearInterval(timer);
               oauthBusy = false;
-              if (oauthGoogleBtn) oauthGoogleBtn.disabled = false;
-              if (oauthGithubBtn) oauthGithubBtn.disabled = false;
+              setOauthDisabled(false);
               errorEl.textContent = '第三方登录超时，请重试';
               return;
             }
@@ -561,29 +575,27 @@
                       completeLoginSuccess(ex.payload.data);
                     } else {
                       oauthBusy = false;
-                      if (oauthGoogleBtn) oauthGoogleBtn.disabled = false;
-                      if (oauthGithubBtn) oauthGithubBtn.disabled = false;
+                      setOauthDisabled(false);
                       errorEl.textContent = '换取登录会话失败，请重试';
                     }
                   });
                 } else {
                   oauthBusy = false;
-                  if (oauthGoogleBtn) oauthGoogleBtn.disabled = false;
-                  if (oauthGithubBtn) oauthGithubBtn.disabled = false;
+                  setOauthDisabled(false);
                   errorEl.textContent = (data && data.error) || '第三方登录失败';
                 }
               }).catch(function () {});
           }, 1200);
         }).catch(function (err) {
           oauthBusy = false;
-          if (oauthGoogleBtn) oauthGoogleBtn.disabled = false;
-          if (oauthGithubBtn) oauthGithubBtn.disabled = false;
+          setOauthDisabled(false);
           errorEl.textContent = (err && err.message) || '无法发起第三方登录';
         });
       }
 
       if (oauthGoogleBtn) oauthGoogleBtn.addEventListener('click', function () { startOauthLogin('google'); });
       if (oauthGithubBtn) oauthGithubBtn.addEventListener('click', function () { startOauthLogin('github'); });
+      if (oauthOidcBtn) oauthOidcBtn.addEventListener('click', function () { startOauthLogin('oidc'); });
 
       // capture：先于官方 widget 的 form 集成逻辑跑，未验证时给出明确提示
       $('form').addEventListener('submit', function (event) {

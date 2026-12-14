@@ -920,11 +920,19 @@ async fn attempt_queue(
         }
         let direct = match ctx.proxy_override {
             Some(override_proxy) => override_proxy.is_direct(),
-            None => target.account.as_ref().and_then(|account| account.pointer("/proxy/source"))
-                .and_then(Value::as_str) == Some("direct"),
+            None => target.account.as_ref().is_some_and(|account| {
+                crate::server::core::proxies::is_direct_config(account.get("proxy"))
+            }),
+        };
+        let egress_direct = match ctx.proxy_override {
+            Some(override_proxy) => override_proxy.is_direct(),
+            None => direct || (target.proxy.is_none()
+                && !crate::server::core::custom_providers::is_custom_provider_id(&target.provider)
+                && crate::server::core::providers::kind_from_id(&target.provider)
+                    .is_some_and(|kind| !crate::server::core::providers::adapter::adapter_for(kind).system_proxy_when_unset())),
         };
         crate::server::core::plugin_host::account_egress::select(
-            &target.provider, target.account_id.as_deref().unwrap_or(""), target.proxy.as_ref(), direct,
+            &target.provider, target.account_id.as_deref().unwrap_or(""), target.proxy.as_ref(), egress_direct,
         );
         // 决策快照挂进 telemetry（最后一次为准：请求日志的「路由回放」显示
         // 的是最终承载那次选路的完整排序 —— 与 attempts 明细的换号链互补，
@@ -1382,12 +1390,25 @@ async fn attempt_queue(
                     session["proxyError"] = Value::Null;
                 }
             }
-            let planned = if let Some(operation) = ctx.images {
-                adapter.build_image_request_async(&session, body, ctx.client_headers, operation).await
-            } else if subscription_native.is_some() {
-                crate::server::core::providers::subscriptions::build_native_request(provider_id, &session, body, ctx.client_headers)
+            let route_body = if ctx.images.is_none() {
+                let (adapted, decision) = crate::server::core::service_tier::apply_to_route_body(
+                    provider_id,
+                    &session,
+                    body,
+                    ctx.client_headers,
+                );
+                ctx.telemetry.record_service_tier_decision(&decision);
+                Some(adapted)
             } else {
-                adapter.build_chat_request_async(&session, body, ctx.client_headers).await
+                None
+            };
+            let effective_body = route_body.as_ref().unwrap_or(body);
+            let planned = if let Some(operation) = ctx.images {
+                adapter.build_image_request_async(&session, effective_body, ctx.client_headers, operation).await
+            } else if subscription_native.is_some() {
+                crate::server::core::providers::subscriptions::build_native_request(provider_id, &session, effective_body, ctx.client_headers)
+            } else {
+                adapter.build_chat_request_async(&session, effective_body, ctx.client_headers).await
             };
             let mut plan = match planned {
                 Ok(plan) => plan,

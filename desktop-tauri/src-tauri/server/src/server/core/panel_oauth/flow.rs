@@ -9,7 +9,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::{record_bound_github, record_bound_google, PanelOauthSettings};
+use super::{oidc, record_bound_github, record_bound_google, record_bound_oidc, PanelOauthSettings};
 use crate::server::access::{self, IssuedSession};
 use crate::server::core::egress;
 use crate::server::core::notifications;
@@ -23,6 +23,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 pub enum OauthProvider {
     Google,
     Github,
+    Oidc,
 }
 
 impl OauthProvider {
@@ -30,6 +31,7 @@ impl OauthProvider {
         match raw.trim().to_ascii_lowercase().as_str() {
             "google" => Some(Self::Google),
             "github" => Some(Self::Github),
+            "oidc" => Some(Self::Oidc),
             _ => None,
         }
     }
@@ -38,6 +40,7 @@ impl OauthProvider {
         match self {
             Self::Google => "Google",
             Self::Github => "GitHub",
+            Self::Oidc => "OIDC",
         }
     }
 }
@@ -54,7 +57,7 @@ pub enum OauthFlowOutcome {
     Done {
         ticket: Option<String>,
         identity: String,
-        provider: &'static str,
+        provider: String,
     },
     Error(String),
 }
@@ -67,6 +70,7 @@ struct OauthFlowEntry {
     next: String,
     redirect_uri: String,
     code_verifier: String,
+    nonce: String,
     created_at: Instant,
     outcome: OauthFlowOutcome,
 }
@@ -116,7 +120,7 @@ pub fn resolve_callback_url(settings: &PanelOauthSettings, request_origin: &str)
     Ok(format!("{base}/api/panel/oauth/callback"))
 }
 
-pub fn start_flow(
+pub async fn start_flow(
     provider: OauthProvider,
     mode: OauthMode,
     popup: bool,
@@ -130,6 +134,11 @@ pub fn start_flow(
     let redirect_uri = resolve_callback_url(&settings, request_origin)?;
     let (verifier, challenge) = generate_pkce();
     let state = access::random_hex(20);
+    let nonce = if provider == OauthProvider::Oidc {
+        access::random_hex(20)
+    } else {
+        String::new()
+    };
 
     let authorize_url = match provider {
         OauthProvider::Google => {
@@ -166,6 +175,28 @@ pub fn start_flow(
                 url_encode(&challenge),
             )
         }
+        OauthProvider::Oidc => {
+            if mode == OauthMode::Login && !settings.oidc.enabled {
+                return Err("OIDC 登录未启用".to_string());
+            }
+            if settings.oidc.issuer_url.is_empty() {
+                return Err("请先填写 OIDC Issuer 地址".to_string());
+            }
+            if settings.oidc.client_id.is_empty() {
+                return Err("请先填写 OIDC Client ID".to_string());
+            }
+            let _ = settings.oidc_secret()?;
+            let discovery = oidc::discover(&settings.oidc.issuer_url).await?;
+            oidc::build_authorize_url(
+                &discovery,
+                &settings.oidc.client_id,
+                &redirect_uri,
+                &settings.oidc.effective_scopes(),
+                &state,
+                &nonce,
+                &challenge,
+            )?
+        }
     };
 
     let safe_next = if next == "/m" { "/m".to_string() } else { String::new() };
@@ -180,6 +211,7 @@ pub fn start_flow(
             next: safe_next,
             redirect_uri,
             code_verifier: verifier,
+            nonce,
             created_at: Instant::now(),
             outcome: OauthFlowOutcome::Pending,
         },
@@ -233,11 +265,41 @@ pub struct CallbackResult {
     pub mode: OauthMode,
     pub popup: bool,
     pub next: String,
-    pub provider_label: &'static str,
+    pub provider_label: String,
     pub session: Option<IssuedSession>,
     pub ticket: Option<String>,
     pub identity: Option<String>,
     pub error: Option<String>,
+}
+
+struct AuthenticatedIdentity {
+    provider_label: String,
+    id: String,
+    login: String,
+    email: String,
+    email_verified: bool,
+    name: String,
+    display: String,
+    allowed: bool,
+    deny_reason: Option<String>,
+}
+
+fn error_callback_result(
+    entry: &OauthFlowEntry,
+    provider_label: String,
+    identity: Option<String>,
+    error: String,
+) -> CallbackResult {
+    CallbackResult {
+        mode: entry.mode,
+        popup: entry.popup,
+        next: entry.next.clone(),
+        provider_label,
+        session: None,
+        ticket: None,
+        identity,
+        error: Some(error),
+    }
 }
 
 pub async fn complete_callback(
@@ -256,7 +318,7 @@ pub async fn complete_callback(
             mode: OauthMode::Login,
             popup: false,
             next: String::new(),
-            provider_label: "OAuth",
+            provider_label: "OAuth".to_string(),
             session: None,
             ticket: None,
             identity: None,
@@ -271,269 +333,256 @@ pub async fn complete_callback(
         }
     };
 
+    let settings = PanelOauthSettings::current();
+    let provider_label = if entry.provider == OauthProvider::Oidc {
+        settings.oidc.effective_display_name()
+    } else {
+        entry.provider.label().to_string()
+    };
+
     if let Some(err) = oauth_error.filter(|s| !s.trim().is_empty()) {
-        let msg = format!("{} 授权已取消或被拒绝：{err}", entry.provider.label());
+        let msg = format!("{provider_label} 授权已取消或被拒绝：{err}");
         set_outcome(OauthFlowOutcome::Error(msg.clone()));
-        return CallbackResult {
-            mode: entry.mode,
-            popup: entry.popup,
-            next: entry.next,
-            provider_label: entry.provider.label(),
-            session: None,
-            ticket: None,
-            identity: None,
-            error: Some(msg),
-        };
+        return error_callback_result(&entry, provider_label, None, msg);
     }
 
     let Some(code) = code.map(str::trim).filter(|s| !s.is_empty()) else {
-        let msg = format!("{} 回调缺少授权码（code）", entry.provider.label());
+        let msg = format!("{provider_label} 回调缺少授权码（code）");
         set_outcome(OauthFlowOutcome::Error(msg.clone()));
-        return CallbackResult {
-            mode: entry.mode,
-            popup: entry.popup,
-            next: entry.next,
-            provider_label: entry.provider.label(),
-            session: None,
-            ticket: None,
-            identity: None,
-            error: Some(msg),
-        };
+        return error_callback_result(&entry, provider_label, None, msg);
     };
 
-    let settings = PanelOauthSettings::current();
-    match entry.provider {
+    let exchanged: Result<AuthenticatedIdentity, String> = match entry.provider {
         OauthProvider::Google => {
-            match exchange_google(&settings, code, &entry.redirect_uri, &entry.code_verifier).await {
-                Ok(profile) => {
-                    let display = if !profile.email.is_empty() {
-                        profile.email.clone()
-                    } else if !profile.name.is_empty() {
-                        profile.name.clone()
+            exchange_google(&settings, code, &entry.redirect_uri, &entry.code_verifier)
+                .await
+                .map(|profile| {
+                    let display = first_non_empty(&[&profile.email, &profile.name, &profile.sub]);
+                    let allowed =
+                        settings.is_google_allowed(&profile.sub, &profile.email, profile.email_verified);
+                    AuthenticatedIdentity {
+                        provider_label: "Google".to_string(),
+                        id: profile.sub,
+                        login: String::new(),
+                        email: profile.email,
+                        email_verified: profile.email_verified,
+                        name: profile.name,
+                        display,
+                        allowed,
+                        deny_reason: None,
+                    }
+                })
+        }
+        OauthProvider::Github => {
+            exchange_github(&settings, code, &entry.redirect_uri, &entry.code_verifier)
+                .await
+                .map(|profile| {
+                    let display = first_non_empty(&[&profile.login, &profile.email, &profile.id]);
+                    let allowed = settings.is_github_allowed(&profile.id, &profile.login);
+                    AuthenticatedIdentity {
+                        provider_label: "GitHub".to_string(),
+                        id: profile.id,
+                        login: profile.login,
+                        email: profile.email,
+                        email_verified: false,
+                        name: profile.name,
+                        display,
+                        allowed,
+                        deny_reason: None,
+                    }
+                })
+        }
+        OauthProvider::Oidc => {
+            let secret = settings.oidc_secret();
+            match secret {
+                Err(err) => Err(err),
+                Ok(secret) => oidc::exchange_code(
+                    &settings.oidc.issuer_url,
+                    &settings.oidc.client_id,
+                    secret.as_deref().map(String::as_str),
+                    code,
+                    &entry.redirect_uri,
+                    &entry.code_verifier,
+                    &entry.nonce,
+                )
+                .await
+                .map(|profile| {
+                    let display = first_non_empty(&[
+                        &profile.email,
+                        &profile.preferred_username,
+                        &profile.name,
+                        &profile.sub,
+                    ]);
+                    let allowed = settings.is_oidc_allowed(
+                        &profile.sub,
+                        &profile.preferred_username,
+                        &profile.email,
+                        profile.email_verified,
+                    );
+                    let deny_reason = if !allowed
+                        && settings.oidc_unverified_email_hint(&profile.email, profile.email_verified)
+                    {
+                        Some(format!(
+                            "{provider_label} 账号「{display}」的邮箱尚未通过验证（email_verified=false），请在白名单填写用户 ID「{}」或先在设置中绑定该账号",
+                            profile.sub
+                        ))
                     } else {
-                        profile.sub.clone()
+                        None
                     };
-                    match entry.mode {
-                        OauthMode::Bind => match record_bound_google(&profile.sub, &profile.email, &profile.name) {
-                            Ok(_) => {
-                                logging::log("[Security]", &format!("✅ 已绑定 Google 登录账号：{display}"));
-                                set_outcome(OauthFlowOutcome::Done {
-                                    ticket: None,
-                                    identity: display.clone(),
-                                    provider: "Google",
-                                });
-                                CallbackResult {
-                                    mode: entry.mode,
-                                    popup: entry.popup,
-                                    next: entry.next,
-                                    provider_label: "Google",
-                                    session: None,
-                                    ticket: None,
-                                    identity: Some(display),
-                                    error: None,
-                                }
-                            }
-                            Err(err) => {
-                                set_outcome(OauthFlowOutcome::Error(err.clone()));
-                                CallbackResult {
-                                    mode: entry.mode,
-                                    popup: entry.popup,
-                                    next: entry.next,
-                                    provider_label: "Google",
-                                    session: None,
-                                    ticket: None,
-                                    identity: None,
-                                    error: Some(err),
-                                }
-                            }
-                        },
-                        OauthMode::Login => {
-                            if !access::admin_registered() {
-                                let msg = "尚未注册管理员账号，请先完成首次注册".to_string();
-                                set_outcome(OauthFlowOutcome::Error(msg.clone()));
-                                return CallbackResult {
-                                    mode: entry.mode,
-                                    popup: entry.popup,
-                                    next: entry.next,
-                                    provider_label: "Google",
-                                    session: None,
-                                    ticket: None,
-                                    identity: Some(display),
-                                    error: Some(msg),
-                                };
-                            }
-                            if !settings.is_google_allowed(&profile.sub, &profile.email, profile.email_verified) {
-                                let msg = format!("Google 账号「{display}」未在允许登录白名单或已绑定列表中");
-                                logging::log("[Security]", &format!("❌ Google 登录被拒（{ip}）：{msg}"));
-                                notifications::notify_login_failure("Google", &display, ip, &msg);
-                                set_outcome(OauthFlowOutcome::Error(msg.clone()));
-                                return CallbackResult {
-                                    mode: entry.mode,
-                                    popup: entry.popup,
-                                    next: entry.next,
-                                    provider_label: "Google",
-                                    session: None,
-                                    ticket: None,
-                                    identity: Some(display),
-                                    error: Some(msg),
-                                };
-                            }
-                            let session = IssuedSession::new_session();
-                            let ticket = issue_ticket(session.clone());
-                            logging::log("[Security]", &format!("✅ Google 面板登录成功（{display} / {ip}）"));
-                            notifications::notify_login_success("Google", &display, ip);
-                            set_outcome(OauthFlowOutcome::Done {
-                                ticket: Some(ticket.clone()),
-                                identity: display.clone(),
-                                provider: "Google",
-                            });
-                            CallbackResult {
-                                mode: entry.mode,
-                                popup: entry.popup,
-                                next: entry.next,
-                                provider_label: "Google",
-                                session: Some(session),
-                                ticket: Some(ticket),
-                                identity: Some(display),
-                                error: None,
-                            }
-                        }
+                    AuthenticatedIdentity {
+                        provider_label: provider_label.clone(),
+                        id: profile.sub,
+                        login: profile.preferred_username,
+                        email: profile.email,
+                        email_verified: profile.email_verified,
+                        name: profile.name,
+                        display,
+                        allowed,
+                        deny_reason,
                     }
+                }),
+            }
+        }
+    };
+
+    let identity = match exchanged {
+        Ok(identity) => identity,
+        Err(err) => {
+            if entry.mode == OauthMode::Login {
+                notifications::notify_login_failure(&provider_label, "未知", ip, &err);
+            }
+            set_outcome(OauthFlowOutcome::Error(err.clone()));
+            return error_callback_result(&entry, provider_label, None, err);
+        }
+    };
+
+    match entry.mode {
+        OauthMode::Bind => {
+            let bind_res = match entry.provider {
+                OauthProvider::Google => {
+                    record_bound_google(&identity.id, &identity.email, &identity.name)
                 }
-                Err(err) => {
-                    if entry.mode == OauthMode::Login {
-                        notifications::notify_login_failure("Google", "未知", ip, &err);
-                    }
-                    set_outcome(OauthFlowOutcome::Error(err.clone()));
+                OauthProvider::Github => record_bound_github(
+                    &identity.id,
+                    &identity.login,
+                    &identity.email,
+                    &identity.name,
+                ),
+                OauthProvider::Oidc => record_bound_oidc(
+                    &identity.id,
+                    &identity.login,
+                    &identity.email,
+                    &identity.name,
+                    identity.email_verified,
+                ),
+            };
+            match bind_res {
+                Ok(_) => {
+                    logging::log(
+                        "[Security]",
+                        &format!("✅ 已绑定 {} 登录账号：{}", identity.provider_label, identity.display),
+                    );
+                    set_outcome(OauthFlowOutcome::Done {
+                        ticket: None,
+                        identity: identity.display.clone(),
+                        provider: identity.provider_label.clone(),
+                    });
                     CallbackResult {
                         mode: entry.mode,
                         popup: entry.popup,
                         next: entry.next,
-                        provider_label: "Google",
+                        provider_label: identity.provider_label,
                         session: None,
                         ticket: None,
-                        identity: None,
-                        error: Some(err),
+                        identity: Some(identity.display),
+                        error: None,
                     }
+                }
+                Err(err) => {
+                    set_outcome(OauthFlowOutcome::Error(err.clone()));
+                    error_callback_result(&entry, identity.provider_label, None, err)
                 }
             }
         }
-        OauthProvider::Github => {
-            match exchange_github(&settings, code, &entry.redirect_uri, &entry.code_verifier).await {
-                Ok(profile) => {
-                    let display = if !profile.login.is_empty() {
-                        profile.login.clone()
-                    } else if !profile.email.is_empty() {
-                        profile.email.clone()
+        OauthMode::Login => {
+            if !access::admin_registered() {
+                let msg = "尚未注册管理员账号，请先完成首次注册".to_string();
+                set_outcome(OauthFlowOutcome::Error(msg.clone()));
+                return error_callback_result(
+                    &entry,
+                    identity.provider_label,
+                    Some(identity.display),
+                    msg,
+                );
+            }
+            if !identity.allowed {
+                let msg = identity.deny_reason.unwrap_or_else(|| {
+                    if entry.provider == OauthProvider::Oidc {
+                        format!(
+                            "{} 账号「{}」未在允许登录白名单或已绑定列表中（sub: {}）",
+                            identity.provider_label, identity.display, identity.id
+                        )
                     } else {
-                        profile.id.clone()
-                    };
-                    match entry.mode {
-                        OauthMode::Bind => match record_bound_github(&profile.id, &profile.login, &profile.email, &profile.name) {
-                            Ok(_) => {
-                                logging::log("[Security]", &format!("✅ 已绑定 GitHub 登录账号：{display}"));
-                                set_outcome(OauthFlowOutcome::Done {
-                                    ticket: None,
-                                    identity: display.clone(),
-                                    provider: "GitHub",
-                                });
-                                CallbackResult {
-                                    mode: entry.mode,
-                                    popup: entry.popup,
-                                    next: entry.next,
-                                    provider_label: "GitHub",
-                                    session: None,
-                                    ticket: None,
-                                    identity: Some(display),
-                                    error: None,
-                                }
-                            }
-                            Err(err) => {
-                                set_outcome(OauthFlowOutcome::Error(err.clone()));
-                                CallbackResult {
-                                    mode: entry.mode,
-                                    popup: entry.popup,
-                                    next: entry.next,
-                                    provider_label: "GitHub",
-                                    session: None,
-                                    ticket: None,
-                                    identity: None,
-                                    error: Some(err),
-                                }
-                            }
-                        },
-                        OauthMode::Login => {
-                            if !access::admin_registered() {
-                                let msg = "尚未注册管理员账号，请先完成首次注册".to_string();
-                                set_outcome(OauthFlowOutcome::Error(msg.clone()));
-                                return CallbackResult {
-                                    mode: entry.mode,
-                                    popup: entry.popup,
-                                    next: entry.next,
-                                    provider_label: "GitHub",
-                                    session: None,
-                                    ticket: None,
-                                    identity: Some(display),
-                                    error: Some(msg),
-                                };
-                            }
-                            if !settings.is_github_allowed(&profile.id, &profile.login) {
-                                let msg = format!("GitHub 账号「{display}」未在允许登录白名单或已绑定列表中");
-                                logging::log("[Security]", &format!("❌ GitHub 登录被拒（{ip}）：{msg}"));
-                                notifications::notify_login_failure("GitHub", &display, ip, &msg);
-                                set_outcome(OauthFlowOutcome::Error(msg.clone()));
-                                return CallbackResult {
-                                    mode: entry.mode,
-                                    popup: entry.popup,
-                                    next: entry.next,
-                                    provider_label: "GitHub",
-                                    session: None,
-                                    ticket: None,
-                                    identity: Some(display),
-                                    error: Some(msg),
-                                };
-                            }
-                            let session = IssuedSession::new_session();
-                            let ticket = issue_ticket(session.clone());
-                            logging::log("[Security]", &format!("✅ GitHub 面板登录成功（{display} / {ip}）"));
-                            notifications::notify_login_success("GitHub", &display, ip);
-                            set_outcome(OauthFlowOutcome::Done {
-                                ticket: Some(ticket.clone()),
-                                identity: display.clone(),
-                                provider: "GitHub",
-                            });
-                            CallbackResult {
-                                mode: entry.mode,
-                                popup: entry.popup,
-                                next: entry.next,
-                                provider_label: "GitHub",
-                                session: Some(session),
-                                ticket: Some(ticket),
-                                identity: Some(display),
-                                error: None,
-                            }
-                        }
+                        format!(
+                            "{} 账号「{}」未在允许登录白名单或已绑定列表中",
+                            identity.provider_label, identity.display
+                        )
                     }
-                }
-                Err(err) => {
-                    if entry.mode == OauthMode::Login {
-                        notifications::notify_login_failure("GitHub", "未知", ip, &err);
-                    }
-                    set_outcome(OauthFlowOutcome::Error(err.clone()));
-                    CallbackResult {
-                        mode: entry.mode,
-                        popup: entry.popup,
-                        next: entry.next,
-                        provider_label: "GitHub",
-                        session: None,
-                        ticket: None,
-                        identity: None,
-                        error: Some(err),
-                    }
-                }
+                });
+                logging::log(
+                    "[Security]",
+                    &format!("❌ {} 登录被拒（{ip}）：{msg}", identity.provider_label),
+                );
+                notifications::notify_login_failure(
+                    &identity.provider_label,
+                    &identity.display,
+                    ip,
+                    &msg,
+                );
+                set_outcome(OauthFlowOutcome::Error(msg.clone()));
+                return error_callback_result(
+                    &entry,
+                    identity.provider_label,
+                    Some(identity.display),
+                    msg,
+                );
+            }
+            let session = IssuedSession::new_session();
+            let ticket = issue_ticket(session.clone());
+            logging::log(
+                "[Security]",
+                &format!(
+                    "✅ {} 面板登录成功（{} / {ip}）",
+                    identity.provider_label, identity.display
+                ),
+            );
+            notifications::notify_login_success(&identity.provider_label, &identity.display, ip);
+            set_outcome(OauthFlowOutcome::Done {
+                ticket: Some(ticket.clone()),
+                identity: identity.display.clone(),
+                provider: identity.provider_label.clone(),
+            });
+            CallbackResult {
+                mode: entry.mode,
+                popup: entry.popup,
+                next: entry.next,
+                provider_label: identity.provider_label,
+                session: Some(session),
+                ticket: Some(ticket),
+                identity: Some(identity.display),
+                error: None,
             }
         }
     }
+}
+
+fn first_non_empty(candidates: &[&str]) -> String {
+    candidates
+        .iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 struct GoogleProfile {

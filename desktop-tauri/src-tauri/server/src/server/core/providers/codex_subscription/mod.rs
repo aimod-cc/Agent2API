@@ -12,8 +12,10 @@ mod errors;
 mod http;
 mod images;
 mod login;
-mod models;
+pub(crate) mod models;
 mod request;
+pub mod reset_credits;
+pub mod switch_account;
 mod usage;
 
 use std::future::Future;

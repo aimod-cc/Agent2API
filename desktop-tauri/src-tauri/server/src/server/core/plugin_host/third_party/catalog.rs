@@ -291,26 +291,57 @@ pub fn custom_source_snapshot(source_id: &str) -> Option<Value> {
         .and_then(|items| items.iter().find(|item| item["id"] == source_id).cloned())
 }
 
+async fn fetch_community_catalog(
+    prefer_api: bool,
+) -> Result<website::JsonResponse, crate::server::core::update::UpdateError> {
+    async fn fetch_pair(
+        cdn_url: &str,
+        api_url: &str,
+        prefer_api: bool,
+    ) -> Result<website::JsonResponse, crate::server::core::update::UpdateError> {
+        if prefer_api {
+            if let Ok(resp) = website::fetch_json(api_url, 25_000).await {
+                if resp.status.is_success() || resp.status.as_u16() == 404 {
+                    return Ok(resp);
+                }
+            }
+            return website::fetch_json(cdn_url, 25_000).await;
+        }
+        website::fetch_json_with_fallback(cdn_url, api_url, 25_000).await
+    }
+
+    let fetched = fetch_pair(
+        website::CDN_COMMUNITY_PLUGINS_CATALOG_URL,
+        website::API_COMMUNITY_PLUGINS_CATALOG_URL,
+        prefer_api,
+    )
+    .await;
+    if fetched.as_ref().is_ok_and(|resp| resp.status.as_u16() == 404) {
+        return fetch_pair(
+            website::CDN_COMMUNITY_WASM_CATALOG_URL,
+            website::API_COMMUNITY_WASM_CATALOG_URL,
+            prefer_api,
+        )
+        .await;
+    }
+    fetched
+}
+
 pub async fn refresh_community_wasm(manual: bool) -> Result<Value, String> {
+    refresh_community_wasm_inner(manual, false).await
+}
+
+pub async fn refresh_community_wasm_direct() -> Result<Value, String> {
+    refresh_community_wasm_inner(true, true).await
+}
+
+async fn refresh_community_wasm_inner(manual: bool, prefer_api: bool) -> Result<Value, String> {
     let backoff = if manual { ManualBackoff::Bypass } else { ManualBackoff::Respect };
     let guard = match task_state::claim(COMMUNITY_KEY, CATALOG_INTERVAL_MS, manual, backoff, 0)? {
         Claim::Acquired(guard) => guard,
         Claim::Deferred(_) => return Ok(community_snapshot()),
     };
-    let mut fetched = website::fetch_json_with_fallback(
-        website::CDN_COMMUNITY_PLUGINS_CATALOG_URL,
-        website::API_COMMUNITY_PLUGINS_CATALOG_URL,
-        25_000,
-    )
-    .await;
-    if fetched.as_ref().is_ok_and(|resp| resp.status.as_u16() == 404) {
-        fetched = website::fetch_json_with_fallback(
-            website::CDN_COMMUNITY_WASM_CATALOG_URL,
-            website::API_COMMUNITY_WASM_CATALOG_URL,
-            25_000,
-        )
-        .await;
-    }
+    let fetched = fetch_community_catalog(prefer_api).await;
     match fetched {
         Ok(resp) if resp.status.is_success() => {
             match parse_catalog_document(&resp.value, "community_wasm", None, Some("Agent2API 社区")) {

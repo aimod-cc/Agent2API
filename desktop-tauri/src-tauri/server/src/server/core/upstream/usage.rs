@@ -805,6 +805,59 @@ impl RequestTelemetry {
         self.flush_live(&guard);
     }
 
+    /// 记录本次请求的推理速度档位决策（客户端意图 / 实际出站 / 网关适配原因）。
+    pub fn record_service_tier_decision(
+        &self,
+        decision: &crate::server::core::service_tier::ServiceTierDecision,
+    ) {
+        if decision.is_empty() {
+            return;
+        }
+        let mut guard = self.lock();
+        let mut route = guard.route.take().unwrap_or_else(|| serde_json::json!({}));
+        if let Some(obj) = route.as_object_mut() {
+            let mut tier = obj
+                .get("serviceTier")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(v) = decision.client_requested {
+                tier.insert("requested".into(), serde_json::json!(v));
+            }
+            if let Some(v) = decision.outbound {
+                tier.insert("outbound".into(), serde_json::json!(v));
+            } else {
+                tier.remove("outbound");
+            }
+            if let Some(v) = decision.adaptation {
+                tier.insert("adaptation".into(), serde_json::json!(v));
+            } else {
+                tier.remove("adaptation");
+            }
+            obj.insert("serviceTier".into(), Value::Object(tier));
+        }
+        guard.route = Some(route);
+    }
+
+    /// 记录上游响应回传的实际 `service_tier`（供日志观测与计费判定）。
+    pub fn record_response_service_tier(&self, raw: &str) {
+        let Some(norm) = crate::server::core::service_tier::normalize(raw) else {
+            return;
+        };
+        let mut guard = self.lock();
+        let mut route = guard.route.take().unwrap_or_else(|| serde_json::json!({}));
+        if let Some(obj) = route.as_object_mut() {
+            let mut tier = obj
+                .get("serviceTier")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            tier.insert("response".into(), serde_json::json!(norm));
+            obj.insert("serviceTier".into(), Value::Object(tier));
+        }
+        guard.route = Some(route);
+    }
+
     /// 不进入统计快照或插件参数；调用方只能借用现有对象，不能替换它。
     pub(crate) fn replay_guard(&self) -> &Arc<super::replay_guard::ReplayGuard> {
         &self.replay_guard

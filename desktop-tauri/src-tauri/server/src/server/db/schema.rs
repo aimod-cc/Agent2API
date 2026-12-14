@@ -221,6 +221,8 @@ pub const RESERVED_KV_KEYS: &[&str] = &[
     // 账号预热配置与排期冷却状态（core::account_warmup），不随普通网关配置保存被清空。
     "accountWarmup",
     "accountWarmupState",
+    // Codex 重置卡未决兑换记录（防网络超时重试重复扣卡，core::providers::codex_subscription::reset_credits）。
+    "codexResetCreditPending",
 ];
 
 /// 这个键是否属于「其它零散状态」（即不归网关配置管）。

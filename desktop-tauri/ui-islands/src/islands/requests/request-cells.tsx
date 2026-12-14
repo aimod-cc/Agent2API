@@ -40,6 +40,8 @@ export type RequestEntry = {
   promptTokens?: number; completionTokens?: number; totalTokens?: number; cacheReadTokens?: number
   cacheCreationTokens?: number; cacheCreation1hTokens?: number
   costUsd?: number | null; costPriced?: boolean; priceSource?: ModelPricingInfo['source']
+  requestedServiceTier?: string; outboundServiceTier?: string; responseServiceTier?: string
+  effectiveServiceTier?: string; serviceTierAdaptation?: string
   credit?: number | null
   route?: unknown
   attempts?: number; attemptDetails?: unknown[]; sensitiveHits?: unknown[]; privacyHits?: unknown[]
@@ -681,9 +683,34 @@ export function RequestCell({
         : speedInfo!.estimated
           ? ' is-estimated'
           : toneClass(speedTone(speedInfo!.rate))
+      const tier = entry.effectiveServiceTier || entry.outboundServiceTier || entry.requestedServiceTier
+      const tierBadge = tier === 'ultrafast' ? (
+        <span
+          className='inline-flex items-center rounded px-1 py-0 text-[10px] font-semibold bg-amber-500/20 text-amber-600 dark:text-amber-400'
+          title={t('超高速档位 (Ultrafast) · 客户端：{req} / 出站：{out} / 上游回传：{resp}', {
+            req: entry.requestedServiceTier || 'default',
+            out: entry.outboundServiceTier || 'default',
+            resp: entry.responseServiceTier || '—',
+          })}
+        >
+          ⚡⚡ Ultrafast
+        </span>
+      ) : tier === 'priority' ? (
+        <span
+          className='inline-flex items-center rounded px-1 py-0 text-[10px] font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-400'
+          title={t('快速档位 (Fast) · 客户端：{req} / 出站：{out} / 上游回传：{resp}', {
+            req: entry.requestedServiceTier || 'default',
+            out: entry.outboundServiceTier || 'default',
+            resp: entry.responseServiceTier || '—',
+          })}
+        >
+          ⚡ Fast
+        </span>
+      ) : null
       return (
         <span key={key} className={className} title={tip}>
           {modePill}
+          {tierBadge}
           <span className={`req-speed-val${speedCls}`}>
             {showRate ? speedInfo!.text : '—'}
           </span>
