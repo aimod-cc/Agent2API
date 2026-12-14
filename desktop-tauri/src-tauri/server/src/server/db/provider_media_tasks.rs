@@ -622,6 +622,15 @@ mod tests {
             let queued = store.create(input("restart-queued", None, "queued-digest")).unwrap();
             queued_id = queued.task_id.clone();
 
+            let mut other_provider_input = input("restart-other-provider", None, "other-provider-digest");
+            other_provider_input.provider_id = "other-provider".into();
+            let other_provider = store.create(other_provider_input).unwrap();
+            let other_provider_processing = store.advance(
+                "other-provider", "acct-A", &other_provider.task_id, other_provider.revision,
+                Status::Processing, None, None, None, None, 105,
+            ).unwrap();
+            assert_eq!(other_provider_processing.status, Status::Processing);
+
             let local = store.create(input("restart-local", None, "local-digest")).unwrap();
             let local_processing = store.advance(
                 "muse", "acct-A", &local.task_id, local.revision,
@@ -658,6 +667,12 @@ mod tests {
 
         let queued = reopened.get("muse", "acct-A", &queued_id).unwrap().unwrap();
         assert_eq!(queued.status, Status::Queued);
+
+        // Recovery is provider-scoped and must not mutate another provider's work.
+        let other_provider = reopened.get(
+            "other-provider", "acct-A", "restart-other-provider",
+        ).unwrap().unwrap();
+        assert_eq!(other_provider.status, Status::Processing);
 
         let local = reopened.get("muse", "acct-A", &local_id).unwrap().unwrap();
         assert_eq!(local.status, Status::Failed);
