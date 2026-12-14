@@ -172,11 +172,26 @@ async fn poll_one(
 
     if matches!(raw_status, "completed" | "succeeded" | "success") {
         if task.cancel_requested || task.status == Status::CancelPending {
-            // Cancellation intent wins locally. Discard any interrupted partial
-            // transfer, and never publish a late completion.
+            // Cancellation intent wins locally even if the provider completed
+            // before observing it. Persist a terminal canceled state so this
+            // task cannot remain in cancel_pending and be polled forever.
             if let Ok(assets) = AssetStore::new(db.clone()) {
                 let _ = assets.discard_writing_for_task(&task.provider_id, &task.account_id, &task.task_id);
             }
+            tasks.advance(
+                &task.provider_id,
+                &task.account_id,
+                &task.task_id,
+                task.revision,
+                Status::Canceled,
+                None,
+                None,
+                Some("canceled"),
+                Some("任务已请求取消；上游完成结果已丢弃"),
+                now,
+            ).map_err(|_| crate::server::errors::GatewayError::with_status(
+                409, "取消中的视频任务状态已变化，请稍后重试",
+            ))?;
             return Ok(());
         }
         return download_completed(db, accounts, task, adapter, &snapshot).await;
