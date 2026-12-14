@@ -418,7 +418,9 @@ async fn serve_content(
         }
     }
     let requested_range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    let if_range = request_headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok());
+    // Preserve presence even for a malformed non-ASCII header: an invalid
+    // If-Range validator must suppress partial delivery, not act like no validator.
+    let if_range = request_headers.get(header::IF_RANGE).map(|v| v.to_str().unwrap_or(""));
     let range = select_range(requested_range, if_range, asset.sha256.as_deref());
     if head_only && range.is_none() {
         let mut headers = content_headers(&asset.mime_type, total, asset.sha256.as_deref());
@@ -720,6 +722,7 @@ mod tests {
         assert_eq!(select_range(range, Some("W/\"abc123\""), Some("abc123")), None);
         assert_eq!(select_range(range, Some("\"stale\""), Some("abc123")), None);
         assert_eq!(select_range(range, Some("\"abc123\""), None), None);
+        assert_eq!(select_range(range, Some(""), Some("abc123")), None);
         assert_eq!(select_range(None, Some("\"abc123\""), Some("abc123")), None);
     }
 
