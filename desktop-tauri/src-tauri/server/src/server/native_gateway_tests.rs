@@ -747,6 +747,11 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                 assert_eq!(status["status"], "completed");
 
                 // Another API Key cannot read or cancel the task.
+                let forbidden_cancel = router.clone().oneshot(
+                    Request::builder().method("POST").uri(format!("/v1/videos/{task_id}/cancel"))
+                        .header("x-api-key", "other-video-key").body(Body::empty()).unwrap()
+                ).await.unwrap();
+                assert_eq!(forbidden_cancel.status(), StatusCode::NOT_FOUND);
                 let response = router.clone().oneshot(
                     Request::builder().method("GET").uri(format!("/v1/videos/{task_id}"))
                         .header("x-api-key", "other-video-key").body(Body::empty()).unwrap()
@@ -770,10 +775,12 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                         .header("x-api-key", "fake-video-key").body(Body::empty()).unwrap()
                 ).await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
-                assert_eq!(response.headers().get("etag"), Some(sealed.sha256.as_ref().map(|d| {
-                    // The public ETag is the quoted sealed SHA-256.
-                    Box::leak(format!("\"{d}\"").into_boxed_str()) as &str
-                }).map(axum::http::HeaderValue::from_static).as_ref()).flatten());
+                // The public ETag is the quoted sealed SHA-256.
+                let expected_etag = format!("\"{}\"", sealed.sha256.as_deref().unwrap());
+                assert_eq!(
+                    response.headers().get("etag").and_then(|value| value.to_str().ok()),
+                    Some(expected_etag.as_str())
+                );
 
                 // A queued task can be canceled immediately through the real HTTP endpoint.
                 let response = router.clone().oneshot(create("fake-video-idem-queued-cancel")).await.unwrap();
