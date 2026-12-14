@@ -614,6 +614,7 @@ mod tests {
 
         let queued_id;
         let local_id;
+        let cancel_id;
         let upstream_id;
         {
             let store = Store::new(Db::open(&path).unwrap());
@@ -629,6 +630,18 @@ mod tests {
             assert_eq!(local_processing.status, Status::Processing);
             local_id = local.task_id.clone();
 
+            let cancel = store.create(input("restart-cancel-pending", None, "cancel-digest")).unwrap();
+            let cancel_processing = store.advance(
+                "muse", "acct-A", &cancel.task_id, cancel.revision,
+                Status::Processing, None, None, None, None, 115,
+            ).unwrap();
+            let cancel_pending = store.request_cancel(
+                "muse", "acct-A", &cancel.task_id, 116,
+            ).unwrap();
+            assert_eq!(cancel_pending.status, Status::CancelPending);
+            assert!(cancel_pending.cancel_requested);
+            cancel_id = cancel_pending.task_id.clone();
+
             let upstream = store.create(input("restart-upstream", None, "upstream-digest")).unwrap();
             let submitted = store.record_submission(
                 "muse", "acct-A", &upstream.task_id, upstream.revision, "remote-job-42", 120,
@@ -640,7 +653,7 @@ mod tests {
         // Reopen the same SQLite file to model a fresh host process.
         let reopened = Store::new(Db::open(&path).unwrap());
         let (failed, canceled) = reopened.recover_interrupted("muse", 200, 100).unwrap();
-        assert_eq!((failed, canceled), (1, 0));
+        assert_eq!((failed, canceled), (2, 0));
 
         let queued = reopened.get("muse", "acct-A", &queued_id).unwrap().unwrap();
         assert_eq!(queued.status, Status::Queued);
@@ -648,6 +661,13 @@ mod tests {
         let local = reopened.get("muse", "acct-A", &local_id).unwrap().unwrap();
         assert_eq!(local.status, Status::Failed);
         assert_eq!(local.error_code.as_deref(), Some("worker_interrupted"));
+
+        // A cancel request that had already entered processing cannot be
+        // reported as confirmed after restart; fail closed instead.
+        let cancel = reopened.get("muse", "acct-A", &cancel_id).unwrap().unwrap();
+        assert_eq!(cancel.status, Status::Failed);
+        assert_eq!(cancel.error_code.as_deref(), Some("worker_interrupted"));
+        assert!(cancel.cancel_requested);
 
         let upstream = reopened.get("muse", "acct-A", &upstream_id).unwrap().unwrap();
         assert_eq!(upstream.status, Status::Processing);
@@ -659,6 +679,7 @@ mod tests {
             task.task_id == upstream_id && task.upstream_task_id.as_deref() == Some("remote-job-42")
         }));
         assert!(!recoverable.iter().any(|task| task.task_id == local_id));
+        assert!(!recoverable.iter().any(|task| task.task_id == cancel_id));
 
         drop(reopened);
         let _ = std::fs::remove_file(&path);
