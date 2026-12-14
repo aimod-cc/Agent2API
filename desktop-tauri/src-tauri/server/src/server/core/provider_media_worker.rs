@@ -61,6 +61,15 @@ async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String
             if task.media_kind != "video" || task.upstream_task_id.is_none() {
                 continue;
             }
+            // Polling and chunk reads are a separate provider capability from
+            // generation. Providers with an account-scoped/native worker must
+            // keep owning their lifecycle unless they explicitly opt in here.
+            let model = serde_json::from_str::<Value>(&task.request_json).ok()
+                .and_then(|request| request.get("model").and_then(Value::as_str).map(str::to_owned));
+            let Some(model) = model else { continue; };
+            if !adapter.supports_video_task_polling(&model) {
+                continue;
+            }
             if accounts.session_for_account(&task.account_id).is_none() {
                 continue;
             }
