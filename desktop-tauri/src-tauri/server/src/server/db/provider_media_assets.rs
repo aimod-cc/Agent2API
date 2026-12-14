@@ -210,7 +210,17 @@ impl Store {
             }
             let part = self.path(&row.storage_key, false)?;
             let blob = self.path(&row.storage_key, true)?;
-            let mut file = File::open(&part).map_err(|e| format!("打开媒体文件失败: {e}"))?;
+            // A previous process may have stopped after the rename but before
+            // the SQLite commit. In that state the row is still "writing" while
+            // the immutable blob already exists; finish that seal instead of
+            // failing forever with a missing .part file.
+            let source = match (part.exists(), blob.exists()) {
+                (true, false) => part.clone(),
+                (false, true) => blob.clone(),
+                (true, true) => return Err("媒体资源同时存在临时文件和封存文件".into()),
+                (false, false) => return Err("媒体资源文件丢失，无法封存".into()),
+            };
+            let mut file = File::open(&source).map_err(|e| format!("打开媒体文件失败: {e}"))?;
             if file.metadata().map_err(|e| e.to_string())?.len() != row.next_offset {
                 return Err("媒体文件长度与已提交偏移不一致".into());
             }
@@ -222,18 +232,22 @@ impl Store {
                 hasher.update(&buffer[..count]);
             }
             let digest = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
-            fs::rename(&part, &blob).map_err(|e| format!("封存媒体文件失败: {e}"))?;
+            let mut renamed = false;
+            if source == part {
+                fs::rename(&part, &blob).map_err(|e| format!("封存媒体文件失败: {e}"))?;
+                renamed = true;
+            }
             let update = tx.execute(
                 "UPDATE provider_media_resources SET state='sealed',byte_length=next_offset,sha256=?1,
                  revision=revision+1,updated_at=?2 WHERE resource_id=?3 AND state='writing'",
                 params![digest, now_ms(), resource_id],
             );
             if let Err(error) = update {
-                let _ = fs::rename(&blob, &part);
+                if renamed { let _ = fs::rename(&blob, &part); }
                 return Err(error.to_string());
             }
             tx.commit().map_err(|e| {
-                let _ = fs::rename(&blob, &part);
+                if renamed { let _ = fs::rename(&blob, &part); }
                 e.to_string()
             })?;
             Ok(())
@@ -747,6 +761,47 @@ mod tests {
         let (_, read) = store.read_range("muse", "account-a", &asset.resource_id, 0, 64).unwrap();
         assert_eq!(read, bytes);
         assert!(completed.revision > processing.revision);
+    }
+
+    #[test]
+    fn seal_recovers_filesystem_rename_after_interrupted_commit() {
+        let (db, _guard) = TempDb::open("media-assets-seal-rename-recovery");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let created = tasks.create(super::super::provider_media_tasks::Create {
+            task_id: "task-seal-rename-recovery".into(),
+            provider_id: "muse".into(),
+            account_id: "account-a".into(),
+            media_kind: "image".into(),
+            request_json: "{}".into(),
+            request_digest: "seal-rename-recovery".into(),
+            idempotency_key: None,
+            api_key_id: None,
+            now,
+            expires_at: None,
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        let asset = store.begin("muse", "account-a", &created.task_id,
+            "image", "image/png", now + 1, None).unwrap();
+        let bytes = b"partial-image-bytes";
+        store.append("muse", "account-a", &asset.resource_id, 0, bytes).unwrap();
+
+        // Simulate a crash between the filesystem rename and the SQLite commit.
+        let key = store.db.with(|conn| conn.query_row(
+            "SELECT storage_key FROM provider_media_resources WHERE resource_id=?1",
+            [&asset.resource_id], |row| row.get::<_, String>(0),
+        )).unwrap().unwrap();
+        fs::rename(store.path(&key, false).unwrap(), store.path(&key, true).unwrap()).unwrap();
+
+        let sealed = store.seal("muse", "account-a", &asset.resource_id).unwrap();
+        assert_eq!(sealed.state, "sealed");
+        assert_eq!(sealed.byte_length, Some(bytes.len() as u64));
+        assert!(sealed.sha256.is_some_and(|digest| digest.len() == 64));
+        let (_, read) = store.read_range("muse", "account-a", &asset.resource_id, 0, 1024).unwrap();
+        assert_eq!(read, bytes);
+        // A repeated seal after a lost response must be harmless.
+        let retried = store.seal("muse", "account-a", &asset.resource_id);
+        assert!(retried.is_err(), "a sealed resource must not be resealed");
     }
 
     #[test]
