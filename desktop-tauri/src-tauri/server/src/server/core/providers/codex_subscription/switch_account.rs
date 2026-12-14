@@ -1,6 +1,13 @@
 //! Codex 订阅账号手动切号：将网关中指定账号的官方 OAuth 凭证写入 `~/.codex/auth.json`，
 //! 支持备份与失败自动回滚、只读检测当前登录账号、网关接管共存提醒与一键切回官方模式、
-//! 凭据存储模式（keyring/file）兼容处理、速度档位同步，以及可选重启 Codex 客户端。
+//! 凭据存储模式（keyring/file）兼容处理、速度档位同步，以及桌面端先退后写、自动重启与账号代理注入。
+
+pub mod desktop;
+#[cfg(target_os = "macos")]
+mod desktop_mac;
+#[cfg(windows)]
+mod desktop_win;
+mod manifest;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,10 +16,41 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::server::core::account_store::AccountStore;
+use crate::server::core::plugin_host::wasm::desktop_launch::{self, proxy as launch_proxy};
+use crate::server::core::proxies;
 use crate::server::errors::GatewayError;
 use crate::server::logging;
 
 use super::{account, credentials};
+use desktop::{DetectedDesktopClient, LaunchPlan, ProxyInjectMode};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAccountProxyState {
+    pub supported: bool,
+    pub configured: bool,
+    pub enabled: bool,
+    pub available: bool,
+    pub direct: bool,
+    pub label: String,
+    pub address: String,
+    pub error: Option<String>,
+}
+
+impl CodexAccountProxyState {
+    fn from_launch_state(state: &launch_proxy::LaunchProxyState, direct: bool) -> Self {
+        Self {
+            supported: state.supported,
+            configured: state.configured,
+            enabled: state.enabled,
+            available: state.available,
+            direct,
+            label: state.label.clone(),
+            address: state.address.clone(),
+            error: state.error.clone(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +65,9 @@ pub struct CodexClientStatus {
     pub gateway_takeover_active: bool,
     pub active_model_provider: Option<String>,
     pub current_service_tier: Option<String>,
+    pub platform: String,
+    pub desktop_client: DetectedDesktopClient,
+    pub account_proxy: Option<CodexAccountProxyState>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -47,6 +88,21 @@ pub struct SwitchOptions {
     /// 当 `cli_auth_credentials_store` 为 `keyring` / `auto` 时，是否切为 `"file"` 确保 `auth.json` 生效
     #[serde(default = "default_true")]
     pub ensure_file_store: bool,
+    /// 重启桌面端时是否注入代理：
+    /// - `Some(true)`：启用代理注入（跟随账号代理或指定 `proxy_id`）
+    /// - `Some(false)`：明确不使用代理（显式直连：`--no-proxy-server` + 清空代理变量 + `NO_PROXY=*`）
+    /// - `None`：账号配了代理时默认注入；未配代理时跟随系统默认网络
+    #[serde(default)]
+    pub use_proxy: Option<bool>,
+    /// 可选指定网关代理池中的代理 ID（覆盖账号默认代理）
+    #[serde(default)]
+    pub proxy_id: Option<String>,
+    /// 可选手动指定 Codex / ChatGPT 桌面端程序路径（兼容非商店发行版或自定义路径）
+    #[serde(default)]
+    pub desktop_executable: Option<String>,
+    /// 可选附加给桌面端的启动参数（会自动剥离冲突的代理参数）
+    #[serde(default)]
+    pub launch_args: Option<String>,
 }
 
 fn default_mode() -> String {
@@ -74,8 +130,117 @@ pub fn resolve_codex_home(override_dir: Option<&str>) -> Result<PathBuf, Gateway
     Ok(crate::server::core::system_info::home_dir().join(".codex"))
 }
 
-/// 只读检测本机 Codex 客户端状态与当前激活账号（绝不自动导入、绝不透出令牌）。
-pub fn inspect_status(codex_home_override: Option<&str>) -> Result<CodexClientStatus, GatewayError> {
+fn read_account_raw_proxy(store: &AccountStore, account_id: &str) -> Option<Value> {
+    let trimmed = account_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    store
+        .desktop_launch_origin(super::ID, trimmed)
+        .ok()
+        .map(|origin| origin.initial_proxy().clone())
+}
+
+fn evaluate_account_proxy(
+    raw_proxy: &Value,
+    supports_proxy_launch: bool,
+    requested_use_proxy: Option<bool>,
+) -> Result<(launch_proxy::LaunchProxyState, bool), GatewayError> {
+    let direct = proxies::is_direct_config(Some(raw_proxy));
+    let state = launch_proxy::prepare_state(supports_proxy_launch, raw_proxy, requested_use_proxy)
+        .map_err(GatewayError::bad_request)?;
+    Ok((state, direct))
+}
+
+fn resolve_proxy_injection(
+    supports_proxy_launch: bool,
+    raw_account_proxy: &Value,
+    use_proxy: Option<bool>,
+    proxy_id: Option<&str>,
+) -> Result<(ProxyInjectMode, CodexAccountProxyState), GatewayError> {
+    let explicit_pool_id = proxy_id.map(str::trim).filter(|s| !s.is_empty());
+
+    if use_proxy == Some(false) {
+        let (state, direct) = if let Some(pool_id) = explicit_pool_id {
+            let synthetic = json!({ "source": "pool", "proxyId": pool_id });
+            evaluate_account_proxy(&synthetic, supports_proxy_launch, Some(false))?
+        } else {
+            evaluate_account_proxy(raw_account_proxy, supports_proxy_launch, Some(false))?
+        };
+        return Ok((
+            ProxyInjectMode::Direct,
+            CodexAccountProxyState::from_launch_state(&state, direct),
+        ));
+    }
+
+    if let Some(pool_id) = explicit_pool_id {
+        if !supports_proxy_launch {
+            return Err(GatewayError::bad_request(
+                "当前平台暂不支持带代理启动 Codex 客户端",
+            ));
+        }
+        let synthetic = json!({ "source": "pool", "proxyId": pool_id });
+        let (state, direct) = evaluate_account_proxy(&synthetic, true, Some(true))?;
+        let public = CodexAccountProxyState::from_launch_state(&state, direct);
+        if !state.available {
+            return Err(GatewayError::bad_request(
+                state
+                    .error
+                    .unwrap_or_else(|| "所选代理不可用，无法带入客户端启动".to_string()),
+            ));
+        }
+        let resolved = state.resolved.ok_or_else(|| {
+            GatewayError::bad_request("所选代理不存在或未启用，请重新选择代理")
+        })?;
+        return Ok((
+            ProxyInjectMode::Proxy {
+                url: resolved.url,
+                label: resolved.label,
+                address: resolved.address,
+            },
+            public,
+        ));
+    }
+
+    let (state, direct) =
+        evaluate_account_proxy(raw_account_proxy, supports_proxy_launch, use_proxy)?;
+    let public = CodexAccountProxyState::from_launch_state(&state, direct);
+
+    if direct {
+        return Ok((ProxyInjectMode::Direct, public));
+    }
+    if state.configured {
+        if state.enabled && !state.available {
+            return Err(GatewayError::bad_request(
+                state
+                    .error
+                    .unwrap_or_else(|| "当前账号代理不支持带入客户端启动，请关闭代理开关或改用无认证 HTTP 代理".to_string()),
+            ));
+        }
+        if let Some(resolved) = state.resolved {
+            return Ok((
+                ProxyInjectMode::Proxy {
+                    url: resolved.url,
+                    label: resolved.label,
+                    address: resolved.address,
+                },
+                public,
+            ));
+        }
+        return Ok((ProxyInjectMode::Direct, public));
+    }
+
+    Ok((ProxyInjectMode::Inherit, public))
+}
+
+/// 只读检测本机 Codex 客户端状态、当前激活账号、桌面端安装状态及账号代理可用性
+/// （绝不自动导入、绝不透出令牌）。
+pub fn inspect_status(
+    store: Option<&AccountStore>,
+    codex_home_override: Option<&str>,
+    account_id: Option<&str>,
+    desktop_executable: Option<&str>,
+) -> Result<CodexClientStatus, GatewayError> {
     let codex_home = resolve_codex_home(codex_home_override)?;
     let auth_path = codex_home.join("auth.json");
     let config_path = codex_home.join("config.toml");
@@ -147,6 +312,20 @@ pub fn inspect_status(codex_home_override: Option<&str>) -> Result<CodexClientSt
     }
 
     let keyring_may_override = matches!(credentials_store.as_str(), "keyring" | "auto");
+    let desktop_client = desktop::inspect_desktop_client(desktop_executable);
+
+    let account_proxy = match (store, account_id.map(str::trim).filter(|s| !s.is_empty())) {
+        (Some(store), Some(id)) => {
+            if let Some(raw_proxy) = read_account_raw_proxy(store, id) {
+                evaluate_account_proxy(&raw_proxy, desktop_client.supports_proxy_launch, None)
+                    .ok()
+                    .map(|(state, direct)| CodexAccountProxyState::from_launch_state(&state, direct))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
 
     Ok(CodexClientStatus {
         codex_home: codex_home.to_string_lossy().to_string(),
@@ -159,6 +338,9 @@ pub fn inspect_status(codex_home_override: Option<&str>) -> Result<CodexClientSt
         gateway_takeover_active,
         active_model_provider,
         current_service_tier,
+        platform: desktop::platform_name().to_string(),
+        desktop_client,
+        account_proxy,
     })
 }
 
@@ -249,9 +431,9 @@ fn update_config_toml(
     warnings: &mut Vec<String>,
 ) -> Result<Option<String>, String> {
     let mut doc: toml::Table = match existing_raw {
-        Some(text) if !text.trim().is_empty() => {
-            text.parse::<toml::Table>().map_err(|e| format!("解析 config.toml 失败：{e}"))?
-        }
+        Some(text) if !text.trim().is_empty() => text
+            .parse::<toml::Table>()
+            .map_err(|e| format!("解析 config.toml 失败：{e}"))?,
         _ => toml::Table::new(),
     };
     let mut changed = false;
@@ -336,42 +518,6 @@ fn update_config_toml(
         .map_err(|e| format!("序列化 config.toml 失败：{e}"))
 }
 
-fn try_restart_codex_desktop() -> (bool, Option<String>) {
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/IM", "Codex.exe", "/F"])
-            .output();
-        (
-            false,
-            Some("已关闭正在运行的 Codex 桌面端（如有），请重新打开 Codex App 加载新账号".to_string()),
-        )
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("osascript")
-            .args(["-e", "tell application \"Codex\" to quit"])
-            .output();
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        let relaunched = std::process::Command::new("open")
-            .args(["-a", "Codex"])
-            .status()
-            .is_ok_and(|s| s.success());
-        if relaunched {
-            (true, None)
-        } else {
-            (false, Some("未能自动重新拉起 Codex App，请手动打开".to_string()))
-        }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        (
-            false,
-            Some("当前平台请手动重启 Codex 客户端以加载新凭证".to_string()),
-        )
-    }
-}
-
 pub async fn execute(
     store: &AccountStore,
     account_id: &str,
@@ -396,6 +542,55 @@ pub async fn execute(
     }
 
     let codex_home = resolve_codex_home(options.codex_home.as_deref())?;
+    let has_custom_codex_home = options
+        .codex_home
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let restart_requested = options.mode.eq_ignore_ascii_case("switch_and_restart");
+
+    let extra_args = if restart_requested {
+        match options.launch_args.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => {
+                desktop_launch::local::parse_args(raw).map_err(GatewayError::bad_request)?
+            }
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+
+    // 切号重启前先校验客户端目标与代理可用性，避免代理不可用却已强关客户端。
+    let mut desktop_target: Option<desktop::DesktopTarget> = None;
+    let mut proxy_mode = ProxyInjectMode::Inherit;
+    if restart_requested {
+        let custom_exe = options.desktop_executable.clone();
+        desktop_target = crate::server::core::blocking::run(move || {
+            desktop::resolve_target(custom_exe.as_deref())
+        })
+        .await
+        .map_err(|_| GatewayError::with_status(500, "探测 Codex 桌面端失败"))?
+        .map_err(GatewayError::bad_request)?;
+
+        let supports_proxy_launch = cfg!(any(windows, target_os = "macos"));
+        let raw_proxy = read_account_raw_proxy(store, &snapshot.id).unwrap_or(Value::Null);
+        let (resolved_mode, _) = resolve_proxy_injection(
+            supports_proxy_launch,
+            &raw_proxy,
+            options.use_proxy,
+            options.proxy_id.as_deref(),
+        )?;
+        proxy_mode = resolved_mode;
+
+        // 严格保证「客户端完全退出后再写入 auth.json / config.toml」，防止旧进程退出回写旧登录态。
+        if let Some(target_for_close) = desktop_target.clone() {
+            crate::server::core::blocking::run(move || desktop::close_target(&target_for_close))
+                .await
+                .map_err(|_| GatewayError::with_status(500, "关闭 Codex 桌面端任务中断"))?
+                .map_err(|msg| GatewayError::with_status(409, msg))?;
+        }
+    }
+
     let auth_path = codex_home.join("auth.json");
     let config_path = codex_home.join("config.toml");
 
@@ -423,7 +618,6 @@ pub async fn execute(
 
     if let Some(next_cfg) = next_config_str {
         if let Err(err) = write_file_atomic(&config_path, next_cfg.as_bytes(), false) {
-            // 回滚 auth.json
             if let Some(old_auth) = prev_auth {
                 let _ = fs::write(&auth_path, old_auth);
             } else {
@@ -437,25 +631,97 @@ pub async fn execute(
     }
 
     let mut restarted = false;
-    if options.mode.eq_ignore_ascii_case("switch_and_restart") {
-        let (ok, note) = try_restart_codex_desktop();
-        restarted = ok;
-        if let Some(msg) = note {
-            warnings.push(msg);
+    let mut launch_method: Option<&'static str> = None;
+    if restart_requested {
+        if let Some(target_for_launch) = desktop_target {
+            let plan = LaunchPlan {
+                proxy: proxy_mode.clone(),
+                codex_home_override: has_custom_codex_home.then(|| codex_home.clone()),
+                extra_args,
+            };
+            match crate::server::core::blocking::run(move || {
+                desktop::launch_target(&target_for_launch, &plan)
+            })
+            .await
+            {
+                Ok(Ok(outcome)) => {
+                    restarted = true;
+                    launch_method = Some(outcome.method);
+                    if let Some(note) = outcome.note {
+                        warnings.push(note);
+                    }
+                }
+                Ok(Err(msg)) => {
+                    warnings.push(msg);
+                }
+                Err(_) => {
+                    warnings.push("重启 Codex 桌面端任务中断，请手动打开客户端".to_string());
+                }
+            }
+        } else if cfg!(any(windows, target_os = "macos")) {
+            warnings.push(
+                "未检测到本机 Codex 桌面端，已完成凭证切换；请手动启动或在弹窗中指定程序路径"
+                    .to_string(),
+            );
+        } else {
+            warnings.push("当前平台请手动重启 Codex 客户端以加载新凭证".to_string());
         }
     }
 
+    let proxy_applied = if restart_requested {
+        match &proxy_mode {
+            ProxyInjectMode::Proxy { label, address, .. } => Some(json!({
+                "mode": "proxy",
+                "label": label,
+                "address": address,
+            })),
+            ProxyInjectMode::Direct => Some(json!({
+                "mode": "direct",
+                "label": "",
+                "address": "",
+            })),
+            ProxyInjectMode::Inherit => Some(json!({
+                "mode": "inherit",
+                "label": "",
+                "address": "",
+            })),
+        }
+    } else {
+        None
+    };
+
+    let proxy_log_suffix = match &proxy_mode {
+        ProxyInjectMode::Proxy { address, .. } if restarted => format!("，代理：{address}"),
+        ProxyInjectMode::Direct if restarted => "，代理：直连".to_string(),
+        _ => String::new(),
+    };
     logging::log(
         "[Codex]",
         &format!(
-            "🔄 已将本机 Codex 登录态切换至账号 {}（目录：{}，模式：{}）",
+            "🔄 已将本机 Codex 登录态切换至账号 {}（目录：{}，模式：{}，已重启：{}{}）",
             snapshot.id,
             codex_home.display(),
-            options.mode
+            options.mode,
+            restarted,
+            proxy_log_suffix
         ),
     );
 
-    let status_after = inspect_status(options.codex_home.as_deref()).ok();
+    let store_clone = store.clone();
+    let codex_home_opt = options.codex_home.clone();
+    let desktop_exe_opt = options.desktop_executable.clone();
+    let account_id_str = snapshot.id.clone();
+    let status_after = crate::server::core::blocking::run(move || {
+        inspect_status(
+            Some(&store_clone),
+            codex_home_opt.as_deref(),
+            Some(&account_id_str),
+            desktop_exe_opt.as_deref(),
+        )
+    })
+    .await
+    .ok()
+    .and_then(Result::ok);
 
     Ok(json!({
         "ok": true,
@@ -463,7 +729,88 @@ pub async fn execute(
         "codexHome": codex_home.to_string_lossy(),
         "mode": options.mode,
         "restarted": restarted,
+        "launchMethod": launch_method,
+        "proxyApplied": proxy_applied,
         "warnings": warnings,
         "status": status_after,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_proxy_injection_matches_agy_constraints() {
+        let http_proxy = json!({
+            "source": "custom",
+            "protocol": "http",
+            "host": "127.0.0.1",
+            "port": 7890
+        });
+        let (mode, state) = resolve_proxy_injection(true, &http_proxy, None, None)
+            .expect("unauthenticated http proxy should succeed");
+        assert_eq!(mode.kind_name(), "proxy");
+        assert!(state.configured && state.available && state.enabled);
+
+        let (direct_mode, direct_state) =
+            resolve_proxy_injection(true, &http_proxy, Some(false), None)
+                .expect("disabling proxy should select direct");
+        assert_eq!(direct_mode, ProxyInjectMode::Direct);
+        assert!(!direct_state.enabled);
+
+        let auth_proxy = json!({
+            "source": "custom",
+            "protocol": "http",
+            "host": "127.0.0.1",
+            "port": 7890,
+            "username": "u",
+            "password": "p"
+        });
+        let err = resolve_proxy_injection(true, &auth_proxy, Some(true), None)
+            .expect_err("auth proxy should be rejected when enabled");
+        assert!(err.message.contains("账号密码"));
+
+        let (bypass_auth, _) = resolve_proxy_injection(true, &auth_proxy, Some(false), None)
+            .expect("auth proxy should succeed when switch is off");
+        assert_eq!(bypass_auth, ProxyInjectMode::Direct);
+
+        let chain_proxy = json!({
+            "source": "custom",
+            "protocol": "http",
+            "host": "127.0.0.1",
+            "port": 7890,
+            "nonDirect": true
+        });
+        let err = resolve_proxy_injection(true, &chain_proxy, None, None)
+            .expect_err("nonDirect chain proxy should be rejected");
+        assert!(err.message.contains("链式代理"));
+
+        let socks_proxy = json!({
+            "source": "custom",
+            "protocol": "socks5",
+            "host": "127.0.0.1",
+            "port": 1080
+        });
+        let err = resolve_proxy_injection(true, &socks_proxy, None, None)
+            .expect_err("socks5 proxy should be rejected when enabled");
+        assert!(err.message.contains("SOCKS5"));
+
+        let rotate_proxy = json!({ "source": "rotate", "proxyIds": ["a", "b"] });
+        let err = resolve_proxy_injection(true, &rotate_proxy, None, None)
+            .expect_err("rotate proxy should be rejected");
+        assert!(err.message.contains("轮询代理"));
+
+        let explicit_direct = json!({ "source": "direct" });
+        let (mode, state) = resolve_proxy_injection(true, &explicit_direct, None, None)
+            .expect("direct config should map to direct");
+        assert_eq!(mode, ProxyInjectMode::Direct);
+        assert!(state.direct);
+
+        let (inherit_mode, inherit_state) =
+            resolve_proxy_injection(true, &Value::Null, None, None)
+                .expect("unset proxy should inherit system");
+        assert_eq!(inherit_mode, ProxyInjectMode::Inherit);
+        assert!(!inherit_state.configured && !inherit_state.direct);
+    }
 }

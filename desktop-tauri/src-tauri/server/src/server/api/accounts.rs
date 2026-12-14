@@ -451,7 +451,7 @@ pub async fn dispatch(
         }
         // 账号级活跃连接数（账号页「连接数」列；见 `core::upstream::connections`）
         ("GET", "connections") => return account_connections(&state),
-        ("GET", "codex-switch/status") => return codex_switch_status(query),
+        ("GET", "codex-switch/status") => return codex_switch_status(&state, query).await,
         ("POST", "checkin") => return accounts_checkin(&state, body).await,
         _ => {}
     }
@@ -1811,13 +1811,25 @@ async fn consume_codex_reset_credit(state: &ServerState, id: &str, body: &Bytes)
 
 // ─── GET /api/accounts/codex-switch/status ────────────────────
 
-fn codex_switch_status(query: &str) -> Response {
+async fn codex_switch_status(state: &ServerState, query: &str) -> Response {
     let codex_home = query_param(query, "codexHome").filter(|s| !s.trim().is_empty());
-    match crate::server::core::providers::codex_subscription::switch_account::inspect_status(
-        codex_home.as_deref(),
-    ) {
-        Ok(status) => ok_json(json!(status)),
-        Err(error) => management_error(error.status_code, error.message),
+    let account_id = query_param(query, "accountId").filter(|s| !s.trim().is_empty());
+    let desktop_executable =
+        query_param(query, "desktopExecutable").filter(|s| !s.trim().is_empty());
+    let store = state.store().clone();
+    let result = crate::server::core::blocking::run(move || {
+        crate::server::core::providers::codex_subscription::switch_account::inspect_status(
+            Some(&store),
+            codex_home.as_deref(),
+            account_id.as_deref(),
+            desktop_executable.as_deref(),
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(status)) => ok_json(json!(status)),
+        Ok(Err(error)) => management_error(error.status_code, error.message),
+        Err(_) => management_error(500, "检测本机 Codex 状态中断"),
     }
 }
 
