@@ -335,6 +335,16 @@ fn parse_byte_range(value: &str, total: u64) -> Result<(u64, u64), ()> {
     Ok((start, end))
 }
 
+/// Apply the entity-tag comparison used by If-None-Match (weak comparison).
+/// A wildcard matches any existing representation; a list matches when any
+/// quoted or weakly quoted tag carries the sealed asset digest.
+fn if_none_match_matches(value: &str, digest: &str) -> bool {
+    value.split(',').map(str::trim).any(|candidate| {
+        candidate == "*"
+            || candidate.strip_prefix("W/").unwrap_or(candidate).trim_matches('"') == digest
+    })
+}
+
 fn content_headers(mime: &str, total: u64, digest: Option<&str>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if let Ok(value) = HeaderValue::from_str(mime) { headers.insert(header::CONTENT_TYPE, value); }
@@ -378,7 +388,7 @@ async fn serve_content(
     let total = asset.byte_length.unwrap_or(0);
     if let Some(tag) = asset.sha256.as_deref() {
         if request_headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.split(',').map(str::trim).any(|candidate| candidate == "*" || candidate.trim_start_matches("W/").trim_matches('"') == tag))
+            .is_some_and(|value| if_none_match_matches(value, tag))
         {
             return (StatusCode::NOT_MODIFIED, content_headers(&asset.mime_type, total, Some(tag))).into_response();
         }
@@ -640,6 +650,17 @@ mod tests {
         drop(tasks);
         drop(db);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn if_none_match_supports_strong_weak_lists_and_wildcard_tags() {
+        assert!(if_none_match_matches("\"abc123\"", "abc123"));
+        assert!(if_none_match_matches("W/\"abc123\"", "abc123"));
+        assert!(if_none_match_matches("\"older\", W/\"abc123\"", "abc123"));
+        assert!(if_none_match_matches("*", "abc123"));
+        assert!(!if_none_match_matches("\"older\"", "abc123"));
+        assert!(!if_none_match_matches("W/\"abc123x\"", "abc123"));
+        assert!(!if_none_match_matches("", "abc123"));
     }
 
     #[test]
