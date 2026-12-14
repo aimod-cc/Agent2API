@@ -632,7 +632,11 @@ fn persistent_media_task_call(
             })).map_err(|_| "媒体任务摘要无法计算")?;
             let digest = Sha256::digest(&digest_input);
             let request_digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-            let idempotency_key = optional_text("idempotency_key").map(str::to_string);
+            let idempotency_key = match payload.get("idempotency_key") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(value)) => Some(value.clone()),
+                _ => return Err("媒体任务幂等键必须是字符串或 null".into()),
+            };
             if idempotency_key.as_ref().is_some_and(|key| key.is_empty() || key.len() > 256) {
                 return Err("媒体任务幂等键无效".into());
             }
@@ -1366,6 +1370,18 @@ mod persistent_media_asset_tests {
 
                     // Malformed provider-controlled identifiers and error codes are
                     // rejected at the host RPC boundary before the task revision moves.
+                    for malformed_key in [serde_json::json!(123), serde_json::json!({"key":"bad"}), serde_json::json!(false)] {
+                        let rejected = callbacks.media_task_call(
+                            "fake-video".into(), account_a.clone(),
+                            "task.create".into(),
+                            serde_json::json!({
+                                "media_kind":"video",
+                                "request":{"prompt":"must not lose idempotency"},
+                                "idempotency_key":malformed_key
+                            }),
+                        ).await;
+                        assert!(rejected.is_err(), "non-string idempotency keys must be rejected");
+                    }
                     let validation_task = callbacks.media_task_call(
                         "fake-video".into(), account_a.clone(),
                         "task.create".into(),
