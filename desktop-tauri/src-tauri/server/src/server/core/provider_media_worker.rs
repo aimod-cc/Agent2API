@@ -513,11 +513,11 @@ mod tests {
 
     #[test]
     fn video_signature_validation_accepts_matching_containers_only() {
-        assert!(validate_video_signature("video/mp4", b"\\0\\0\\0\\x18ftypisom").is_ok());
+        assert!(validate_video_signature("video/mp4", b"\0\0\0\x18ftypisom").is_ok());
         assert!(validate_video_signature("video/webm", &[0x1A, 0x45, 0xDF, 0xA3, 0x00]).is_ok());
         assert!(validate_video_signature("video/mp4", b"not-a-video").is_err());
-        assert!(validate_video_signature("video/webm", b"\\0\\0\\0\\x18ftypisom").is_err());
-        assert!(validate_video_signature("video/unknown", b"\\0\\0\\0\\x18ftypisom").is_err());
+        assert!(validate_video_signature("video/webm", b"\0\0\0\x18ftypisom").is_err());
+        assert!(validate_video_signature("video/unknown", b"\0\0\0\x18ftypisom").is_err());
         assert!(validate_video_signature("video/mp4", b"ftyp").is_err());
     }
 }
