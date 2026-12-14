@@ -667,10 +667,10 @@ mod tests {
             "muse", "acct-A", "submit-invalid-id", queued.revision, "upstream-1 ", 200,
         ).is_err());
         assert!(store.record_submission(
-            "muse", "acct-A", "submit-invalid-id", queued.revision, "upstream\\n1", 200,
+            "muse", "acct-A", "submit-invalid-id", queued.revision, "upstream\n1", 200,
         ).is_err());
         assert!(store.record_submission(
-            "muse", "acct-A", "submit-invalid-id", queued.revision, "upstream\\u{0000}1", 200,
+            "muse", "acct-A", "submit-invalid-id", queued.revision, "upstream\01", 200,
         ).is_err());
         assert!(store.record_submission(
             "muse", "acct-A", "submit-invalid-id", queued.revision, &"x".repeat(513), 200,
