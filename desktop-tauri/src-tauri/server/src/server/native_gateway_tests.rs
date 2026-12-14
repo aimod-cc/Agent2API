@@ -664,3 +664,161 @@ fn full_lifecycle_bootstrap_maintenance_and_panel_smoke() {
         },
     );
 }
+
+
+#[test]
+fn fake_provider_public_video_http_lifecycle_acceptance() {
+    crate::test_support::isolated(
+        concat!(module_path!(), "::fake_provider_public_video_http_lifecycle_acceptance"),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let harness = Harness::new();
+                harness.key("fake-video-key", &["muse"], &["muse-video"]);
+                harness.key("other-video-key", &["muse"], &["muse-video"]);
+                harness.state.store().add_custom_account(
+                    "muse",
+                    &json!({"apiKey":"fake-provider-secret","proxy":{"source":"direct"}}),
+                    Some("Fake Muse Account"),
+                ).expect("fake Muse account should be created");
+                // This extension is server-injected by the test router only. Production
+                // builds compile the bypass out and retain the closed public API gate.
+                let router = harness.router.clone().layer(axum::Extension(true));
+                let boundary = "fake-video-acceptance-boundary";
+                let multipart = format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmuse-video\r\n\
+                     --{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nA deterministic test video\r\n\
+                     --{boundary}\r\nContent-Disposition: form-data; name=\"seconds\"\r\n\r\n8\r\n\
+                     --{boundary}--\r\n"
+                );
+                let create = |idempotency: &'static str| {
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/videos")
+                        .header("x-api-key", "fake-video-key")
+                        .header("idempotency-key", idempotency)
+                        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                        .body(Body::from(multipart.clone()))
+                        .unwrap()
+                };
+                let response = router.clone().oneshot(create("fake-video-idem-1")).await.unwrap();
+                assert_eq!(response.status(), StatusCode::ACCEPTED);
+                let first: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()
+                ).unwrap();
+                let task_id = first["id"].as_str().unwrap().to_string();
+                assert_eq!(first["status"], "queued");
+
+                // An HTTP retry returns the original durable task, not a second submission.
+                let response = router.clone().oneshot(create("fake-video-idem-1")).await.unwrap();
+                assert_eq!(response.status(), StatusCode::ACCEPTED);
+                let retry: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()
+                ).unwrap();
+                assert_eq!(retry["id"], task_id);
+
+                let db = harness.state.db().unwrap().clone();
+                let tasks = crate::server::db::provider_media_tasks::Store::new(db.clone());
+                let assets = crate::server::db::provider_media_assets::Store::new(db).unwrap();
+                let queued = tasks.get_by_api_key("key:fake-video-key", &task_id)
+                    .unwrap().unwrap();
+                let processing = tasks.advance(
+                    "muse", &queued.account_id, &task_id, queued.revision,
+                    crate::server::db::provider_media_tasks::Status::Processing,
+                    Some("fake-upstream-task"), None, None, None, 200,
+                ).unwrap();
+
+                // Fake worker writes through the real Host asset store and atomically seals/completes.
+                let asset = assets.begin(
+                    "muse", &processing.account_id, &task_id, "video", "video/mp4", 210, None,
+                ).unwrap();
+                let video = b"\0\0\0\x18ftypisom-fake-http-video";
+                assets.append("muse", &processing.account_id, &asset.resource_id, 0, video).unwrap();
+                let sealed = assets.seal_and_complete("muse", &processing.account_id, &asset.resource_id).unwrap();
+                assert_eq!(sealed.state, "sealed");
+
+                let response = router.clone().oneshot(
+                    Request::builder().method("GET").uri(format!("/v1/videos/{task_id}"))
+                        .header("x-api-key", "fake-video-key").body(Body::empty()).unwrap()
+                ).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let status: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()
+                ).unwrap();
+                assert_eq!(status["status"], "completed");
+
+                // Another API Key cannot read or cancel the task.
+                let response = router.clone().oneshot(
+                    Request::builder().method("GET").uri(format!("/v1/videos/{task_id}"))
+                        .header("x-api-key", "other-video-key").body(Body::empty()).unwrap()
+                ).await.unwrap();
+                assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+                let response = router.clone().oneshot(
+                    Request::builder().method("GET").uri(format!("/v1/videos/{task_id}/content"))
+                        .header("x-api-key", "fake-video-key").header("range", "bytes=4-11")
+                        .body(Body::empty()).unwrap()
+                ).await.unwrap();
+                assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+                assert_eq!(response.headers().get("content-range").unwrap(), format!("bytes 4-11/{}", video.len()).as_str());
+                assert_eq!(
+                    axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap().as_ref(),
+                    b"ftypisom"
+                );
+
+                let response = router.clone().oneshot(
+                    Request::builder().method("HEAD").uri(format!("/v1/videos/{task_id}/content"))
+                        .header("x-api-key", "fake-video-key").body(Body::empty()).unwrap()
+                ).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers().get("etag"), Some(sealed.sha256.as_ref().map(|d| {
+                    // The public ETag is the quoted sealed SHA-256.
+                    Box::leak(format!("\"{d}\"").into_boxed_str()) as &str
+                }).map(axum::http::HeaderValue::from_static).as_ref()).flatten());
+
+                // A queued task can be canceled immediately through the real HTTP endpoint.
+                let response = router.clone().oneshot(create("fake-video-idem-queued-cancel")).await.unwrap();
+                assert_eq!(response.status(), StatusCode::ACCEPTED);
+                let queued_view: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()
+                ).unwrap();
+                let queued_id = queued_view["id"].as_str().unwrap();
+                let response = router.clone().oneshot(
+                    Request::builder().method("POST").uri(format!("/v1/videos/{queued_id}/cancel"))
+                        .header("x-api-key", "fake-video-key").body(Body::empty()).unwrap()
+                ).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                let canceled: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()
+                ).unwrap();
+                assert_eq!(canceled["status"], "canceled");
+
+                // A processing cancellation is durable and rejects a late worker completion.
+                let response = router.clone().oneshot(create("fake-video-idem-processing-cancel")).await.unwrap();
+                let pending_view: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()
+                ).unwrap();
+                let pending_id = pending_view["id"].as_str().unwrap().to_string();
+                let pending_task = tasks.get_by_api_key("key:fake-video-key", &pending_id).unwrap().unwrap();
+                let processing_task = tasks.advance(
+                    "muse", &pending_task.account_id, &pending_id, pending_task.revision,
+                    crate::server::db::provider_media_tasks::Status::Processing,
+                    Some("fake-upstream-cancel"), None, None, None, 300,
+                ).unwrap();
+                let response = router.clone().oneshot(
+                    Request::builder().method("POST").uri(format!("/v1/videos/{pending_id}/cancel"))
+                        .header("x-api-key", "fake-video-key").body(Body::empty()).unwrap()
+                ).await.unwrap();
+                assert_eq!(response.status(), StatusCode::ACCEPTED);
+                let cancel_payload: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()
+                ).unwrap();
+                assert_eq!(cancel_payload["task"]["status"], "canceling");
+                assert!(tasks.advance(
+                    "muse", &processing_task.account_id, &pending_id, processing_task.revision,
+                    crate::server::db::provider_media_tasks::Status::Completed,
+                    None, None, None, None, 310,
+                ).is_err());
+            });
+        },
+    );
+}
