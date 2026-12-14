@@ -118,10 +118,12 @@ async fn poll_one(
         return Ok(());
     }
     let error_code = if next == Status::Failed {
-        snapshot.get("error_code").and_then(Value::as_str).map(|v| bounded(v, 64))
+        snapshot.get("error_code").and_then(Value::as_str).map(safe_error_code)
     } else { None };
+    // Provider diagnostics can contain upstream response fragments or account
+    // details. Persist a fixed public-safe summary, not provider-controlled text.
     let error_message = if next == Status::Failed {
-        snapshot.get("error_message").and_then(Value::as_str).map(|v| bounded(v, 512))
+        Some("上游视频生成失败".to_string())
     } else { None };
     tasks.advance(
         &task.provider_id,
@@ -225,8 +227,11 @@ async fn download_completed(
     Ok(())
 }
 
-fn bounded(value: &str, max: usize) -> String {
-    value.chars().take(max).collect()
+fn safe_error_code(value: &str) -> String {
+    value.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        .take(64)
+        .collect()
 }
 
 fn map_provider_status(raw: &str, cancel_requested: bool) -> Status {
