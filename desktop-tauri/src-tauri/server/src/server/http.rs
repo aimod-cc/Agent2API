@@ -902,6 +902,10 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
             "/api/cors",
             get(api::cors::get_cors).put(api::cors::put_cors),
         )
+        .route(
+            "/api/quota",
+            get(api::quota::get_settings).put(api::quota::put_settings),
+        )
         // ── 保活换行丢弃开关 ──
         // 与 /api/sanitize、/api/debug 同形的单开关端点（GET 读 / PUT 写），挂
         // protected：它决定「声明了该能力位的提供商」的下发帧要不要丢掉只含换行
@@ -1236,6 +1240,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         .route("/v1/models", get(api::chat::list_models))
         .route("/claude-desktop/v1/models", get(api::chat::list_claude_desktop_models))
         .route("/v1beta/models", get(api::gemini::list_models))
+        .route("/v1/quota", get(api::quota::quota))
         .route("/v1/images/files/{id}", get(api::images::download))
         // Ollama 兼容探针与模型元数据接口（免鉴权只读，带 Key 时按 KeyScope 过滤，与 /v1/models 同口径）
         .route("/api/version", get(api::ollama::version))

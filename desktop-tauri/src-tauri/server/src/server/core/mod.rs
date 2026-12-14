@@ -67,7 +67,7 @@ pub mod account_warmup;
 pub mod advertisements;
 pub mod docs;
 pub mod accounts_list;
-mod account_order_balance;
+pub(crate) mod account_order_balance;
 pub mod account_store;
 // 本机 AI 客户端的接管注册表（「Agent」页）：客户端定义 + 配置读写
 pub mod agents;

@@ -115,6 +115,8 @@ pub struct RuntimeConfig {
     /// 生效，不重启进程），解析一次存下来最省事。默认 `false`，见 `KEY_CORS_ENABLED`。
     /// 只作用于网关面，面板路由不受它影响。
     pub(super) cors_enabled: bool,
+    /// 配额查询 API 是否允许访问，默认 `false`，见 `KEY_QUOTA_API_ENABLED`。
+    pub(super) quota_api_enabled: bool,
     /// AI 助手配置（助手页「助手设置」抽屉：默认行为 / 系统提示词 / 工具勾选）。
     ///
     /// 与 `prompt` 同一模式：低频读取 + 整块进出（只有助手页的设置抽屉与对话
@@ -245,6 +247,11 @@ impl RuntimeConfig {
     /// 网关面（`/v1/*`）跨域访问是否开启（CORS 中间件逐请求判一次，见字段说明）
     pub fn cors_enabled(&self) -> bool {
         self.cors_enabled
+    }
+
+    /// 配额查询 API 是否允许访问（默认关闭）。
+    pub fn quota_api_enabled(&self) -> bool {
+        self.quota_api_enabled
     }
 
     /// 「丢弃保活换行分片」开关（与能力位相与后才生效，见字段说明）
