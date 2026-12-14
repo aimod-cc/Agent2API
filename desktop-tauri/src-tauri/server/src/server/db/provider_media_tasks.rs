@@ -635,6 +635,7 @@ mod tests {
                 "muse", "acct-A", &cancel.task_id, cancel.revision,
                 Status::Processing, None, None, None, None, 115,
             ).unwrap();
+            assert_eq!(cancel_processing.status, Status::Processing);
             let cancel_pending = store.request_cancel(
                 "muse", "acct-A", &cancel.task_id, 116,
             ).unwrap();
