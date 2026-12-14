@@ -166,7 +166,10 @@ async fn poll_one(
         ));
     }
     let returned_upstream = snapshot.get("upstream_task_id").and_then(Value::as_str);
-    let raw_status = snapshot.get("status").and_then(Value::as_str).unwrap_or("");
+    let raw_status = validated_provider_status(snapshot.get("status"))
+        .ok_or_else(|| crate::server::errors::GatewayError::with_status(
+            502, "提供商轮询未返回有效的任务状态",
+        ))?;
     let now = crate::server::logging::now_ms();
 
     if matches!(raw_status, "completed" | "succeeded" | "success") {
@@ -352,6 +355,18 @@ fn validated_upstream_task_id(value: Option<&Value>) -> Option<&str> {
     (!value.is_empty() && value == value.trim() && value.len() <= 512).then_some(value)
 }
 
+/// A missing or malformed status is a broken provider response, not an
+/// implicit "still processing" state. Unknown but well-formed strings remain
+/// forward-compatible and are handled conservatively by map_provider_status.
+fn validated_provider_status(value: Option<&Value>) -> Option<&str> {
+    let value = value?.as_str()?;
+    (!value.is_empty()
+        && value == value.trim()
+        && value.len() <= 64
+        && value.is_ascii())
+        .then_some(value)
+}
+
 /// Providers may omit the echoed upstream ID, but if they include the field it
 /// must be a valid opaque ID matching the host's persisted binding. In
 /// particular, numbers, null, blank strings, and whitespace-padded IDs must
@@ -442,6 +457,25 @@ mod tests {
         assert_eq!(validated_upstream_task_id(Some(&json!("remote-task-1 "))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(513)))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(512)))).map(str::len), Some(512));
+    }
+
+    #[test]
+    fn provider_poll_status_must_be_nonempty_trimmed_ascii_text() {
+        assert_eq!(validated_provider_status(Some(&json!("processing"))), Some("processing"));
+        assert_eq!(validated_provider_status(Some(&json!("new-provider-state"))), Some("new-provider-state"));
+        for invalid in [
+            None,
+            Some(&json!(null)),
+            Some(&json!(123)),
+            Some(&json!("")),
+            Some(&json!("  ")),
+            Some(&json!(" processing")),
+            Some(&json!("processing ")),
+            Some(&json!("处理中")),
+            Some(&json!("x".repeat(65))),
+        ] {
+            assert_eq!(validated_provider_status(invalid), None);
+        }
     }
 
     #[test]
