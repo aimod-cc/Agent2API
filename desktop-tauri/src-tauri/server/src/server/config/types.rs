@@ -156,6 +156,11 @@ pub const KEY_CLINE_UPSTREAM_HEADERS: &str = "clineUpstreamHeaders";
 /// （见 `http::panel_router` 与 `http::cors`）。
 pub const KEY_CORS_ENABLED: &str = "corsEnabled";
 
+/// 配额查询 API 是否允许访问（默认关闭）。
+///
+/// 开关由管理面 GET/PUT /api/quota 读写；缺失或非布尔值均回退关闭。
+pub const KEY_QUOTA_API_ENABLED: &str = "quotaApiEnabled";
+
 /// 「丢弃保活换行分片」开关的键（详见 `core::upstream::sse::is_newline_keepalive`）。
 ///
 /// 打开后，**声明了该能力位的**提供商（目前只有 WorkBuddy 与 AutoClaw）在下发
