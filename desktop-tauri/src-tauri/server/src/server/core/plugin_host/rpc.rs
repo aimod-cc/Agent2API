@@ -173,6 +173,8 @@ pub struct RpcAdapter {
     stop_on_error: bool,
     image_editing: bool,
     image_models: Vec<Value>,
+    /// Video models explicitly declared by the plugin's provider.info handshake.
+    video_models: Vec<String>,
     web_search: Option<crate::server::core::providers::adapter::WebSearchCapability>,
     /// `finish_reason` 拒答集合（握手时取回）。
     ///
@@ -198,6 +200,10 @@ impl RpcAdapter {
             .and_then(crate::server::core::upstream::web_tools::Profile::from_model)
             .or_else(|| info.default_models.iter()
                 .find_map(crate::server::core::upstream::web_tools::Profile::from_model));
+        let video_models = info.default_models.iter()
+            .filter(|model| model.get("supports_video_generation").and_then(Value::as_bool) == Some(true))
+            .filter_map(|model| model.get("id").and_then(Value::as_str).map(str::to_string))
+            .collect();
         Self {
             id: leak_str(id),
             label: leak_str(info.label.clone()),
@@ -215,6 +221,7 @@ impl RpcAdapter {
             image_editing: false,
             image_models: info.default_models.into_iter()
                 .filter(crate::server::core::providers::images::model_is_image).collect(),
+            video_models,
             web_search: None,
             refusal_finishes: leak_slice(info.refusal_finishes),
             refusal_markers: leak_slice(info.refusal_markers),
@@ -639,6 +646,11 @@ impl ProviderAdapter for RpcAdapter {
 
     fn supports_image_editing(&self) -> bool {
         self.metadata().image_editing
+    }
+
+    fn supports_video_generation(&self, model: &str) -> bool {
+        !model.trim().is_empty() && self.metadata().video_models
+            .iter().any(|candidate| candidate.eq_ignore_ascii_case(model))
     }
 
     fn web_search_capability(
