@@ -459,7 +459,7 @@ mod tests {
         assert_eq!(validated_upstream_task_id(Some(&json!("   "))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!(" remote-task-1"))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("remote-task-1 "))), None);
-        assert_eq!(validated_upstream_task_id(Some(&json!("remote\\ntask"))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!("remote\ntask"))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("remote\\u0000task"))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(513)))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(512)))).map(str::len), Some(512));
