@@ -1,8 +1,8 @@
 //! OpenAI-compatible asynchronous video task endpoints.
 //!
-//! The first adapter is Muse-only. Tasks are created on the host queue and run
-//! by the account-isolated Muse worker; API-key identity is injected by the
-//! gateway authentication middleware and never accepted from client input.
+//! Video models are resolved through explicit ProviderAdapter capability metadata.
+//! Tasks are created in the host-owned durable queue and consumed by provider workers;
+//! API-key identity is injected by gateway middleware and never accepted from client input.
 
 use std::collections::HashSet;
 
