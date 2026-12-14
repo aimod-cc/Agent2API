@@ -1348,6 +1348,50 @@ mod persistent_media_asset_tests {
                         accounts.clone(), vec!["fake-video".to_string()]
                     );
 
+                    // Malformed provider-controlled identifiers and error codes are
+                    // rejected at the host RPC boundary before the task revision moves.
+                    let validation_task = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.create".into(),
+                        serde_json::json!({
+                            "media_kind":"video",
+                            "request":{"prompt":"host boundary validation"}
+                        }),
+                    ).await.unwrap();
+                    for bad_id in [" leading", "trailing ", "line\nbreak", "nul\0byte"] {
+                        let rejected = callbacks.media_task_call(
+                            "fake-video".into(), account_a.clone(),
+                            "task.advance".into(),
+                            serde_json::json!({
+                                "task_id":validation_task["task_id"],
+                                "revision":validation_task["revision"],
+                                "status":"processing",
+                                "upstream_task_id":bad_id
+                            }),
+                        ).await;
+                        assert!(rejected.is_err(), "malformed upstream ID must be rejected");
+                    }
+                    for bad_code in ["", "bad code", "line\nbreak", "非ASCII"] {
+                        let rejected = callbacks.media_task_call(
+                            "fake-video".into(), account_a.clone(),
+                            "task.advance".into(),
+                            serde_json::json!({
+                                "task_id":validation_task["task_id"],
+                                "revision":validation_task["revision"],
+                                "status":"failed",
+                                "error_code":bad_code
+                            }),
+                        ).await;
+                        assert!(rejected.is_err(), "malformed error code must be rejected");
+                    }
+                    let unchanged = callbacks.media_task_call(
+                        "fake-video".into(), account_a.clone(),
+                        "task.get".into(),
+                        serde_json::json!({"task_id":validation_task["task_id"]}),
+                    ).await.unwrap();
+                    assert_eq!(unchanged["status"], "queued");
+                    assert_eq!(unchanged["revision"], validation_task["revision"]);
+
                     // A provider cannot call a media operation outside the pack grant.
                     let denied_provider = callbacks.media_task_call(
                         "other-provider".into(), account_b.clone(),
