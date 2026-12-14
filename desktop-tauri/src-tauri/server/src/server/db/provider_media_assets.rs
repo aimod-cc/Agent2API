@@ -606,15 +606,20 @@ impl Store {
             drop(statement);
             for (resource_id, _) in &found {
                 tx.execute(
+                    "UPDATE provider_media_tasks SET resource_id=NULL,revision=revision+1,updated_at=?1
+                     WHERE task_id=?2 AND provider_id=?3 AND account_id=?4 AND resource_id=?5",
+                    params![now_ms(),task_id,provider,account,resource_id],
+                ).map_err(|e| e.to_string())?;
+                tx.execute(
                     "DELETE FROM provider_media_resources WHERE resource_id=?1 AND state='writing'",
                     [resource_id],
                 ).map_err(|e| e.to_string())?;
             }
             tx.commit().map_err(|e| e.to_string())?;
-            Ok(found.into_iter().map(|(_,key)| key).collect())
+            Ok(found)
         }).ok_or("媒体资源数据库暂不可用")??;
         let count = removed.len();
-        for key in removed {
+        for (_, key) in removed {
             let _ = fs::remove_file(self.path(&key, false)?);
         }
         Ok(count)
