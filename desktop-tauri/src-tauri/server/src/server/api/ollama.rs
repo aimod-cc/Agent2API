@@ -260,18 +260,23 @@ fn refreshed_iso(body: &Value) -> String {
 
 fn find_catalog_model<'a>(catalog: &'a Value, requested: &str) -> Option<&'a Value> {
     let items = catalog.get("data").and_then(Value::as_array)?;
-    if let Some(exact) = items
-        .iter()
-        .find(|item| item.get("id").and_then(Value::as_str) == Some(requested))
-    {
-        return Some(exact);
-    }
-    if let Some(stripped) = requested.strip_suffix(":latest") {
-        return items
+    let stripped = requested.strip_suffix(":latest");
+    let match_exact = |target: &str| {
+        items
             .iter()
-            .find(|item| item.get("id").and_then(Value::as_str) == Some(stripped));
-    }
-    None
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(target))
+    };
+    let match_ignore_case = |target: &str| {
+        items.iter().find(|item| {
+            item.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(target))
+        })
+    };
+    match_exact(requested)
+        .or_else(|| stripped.and_then(match_exact))
+        .or_else(|| match_ignore_case(requested))
+        .or_else(|| stripped.and_then(match_ignore_case))
 }
 
 fn extract_context_length(item: &Value) -> Option<u64> {
@@ -279,27 +284,49 @@ fn extract_context_length(item: &Value) -> Option<u64> {
     // （`maxInputTokens` → `max_input_tokens`），所以 catalog 里的键是
     // `max_input_tokens`；camelCase 只在未过 shape 的原始模型条目上出现。
     // 两边都认，否则永远取不到、静默落到 DEFAULT_CONTEXT_LENGTH。
-    item.get("max_input_tokens")
-        .or_else(|| item.get("maxInputTokens"))
-        .or_else(|| item.get("context_window"))
-        .or_else(|| item.get("contextWindow"))
-        .or_else(|| item.get("context_length"))
-        .and_then(Value::as_u64)
-        .filter(|&v| v > 0)
+    [
+        "max_input_tokens",
+        "maxInputTokens",
+        "context_window",
+        "contextWindow",
+        "context_length",
+    ]
+    .into_iter()
+    .find_map(|key| item.get(key).and_then(Value::as_u64).filter(|&v| v > 0))
 }
 
 fn supports_vision(item: &Value) -> bool {
-    item.get("supportsVision")
-        .or_else(|| item.get("vision"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    if let Some(supported) = [
+        "supports_images",
+        "supportsImages",
+        "supports_vision",
+        "supportsVision",
+        "vision",
+    ]
+    .into_iter()
+    .find_map(|key| item.get(key).and_then(Value::as_bool))
+    {
+        return supported;
+    }
+    item.get("input_modalities")
+        .and_then(Value::as_array)
+        .is_some_and(|modalities| {
+            modalities
+                .iter()
+                .any(|m| m.as_str().is_some_and(|s| s.eq_ignore_ascii_case("image")))
+        })
 }
 
 fn supports_thinking(item: &Value) -> bool {
-    item.get("supportsReasoning")
-        .or_else(|| item.get("thinking"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    [
+        "supports_reasoning",
+        "supportsReasoning",
+        "supports_thinking",
+        "thinking",
+    ]
+    .into_iter()
+    .find_map(|key| item.get(key).and_then(Value::as_bool))
+    .unwrap_or(false)
 }
 
 fn infer_family(model_id: &str) -> &'static str {
@@ -718,5 +745,35 @@ mod tests {
         // 0 视为「未声明」，不能当成窗口 0。
         assert_eq!(extract_context_length(&json!({ "id": "x" })), None);
         assert_eq!(extract_context_length(&json!({ "max_input_tokens": 0u64 })), None);
+    }
+
+    #[test]
+    fn ollama_metadata_matches_shaped_catalog_item() {
+        let raw = json!({
+            "id": "Qwen4-Max",
+            "maxInputTokens": 1_048_576,
+            "supportsImages": true,
+            "supportsReasoning": true
+        });
+        let shaped = crate::server::core::models::list_item(&raw, "qwen");
+        assert_eq!(extract_context_length(&shaped), Some(1_048_576));
+        assert!(supports_vision(&shaped));
+        assert!(supports_thinking(&shaped));
+
+        let catalog = json!({ "data": [shaped] });
+        assert!(find_catalog_model(&catalog, "Qwen4-Max").is_some());
+        assert!(find_catalog_model(&catalog, "Qwen4-Max:latest").is_some());
+        assert!(find_catalog_model(&catalog, "qwen4-max").is_some());
+        assert!(find_catalog_model(&catalog, "qwen4-max:latest").is_some());
+    }
+
+    #[test]
+    fn supports_vision_and_thinking_accept_modalities_and_legacy_keys() {
+        assert!(supports_vision(&json!({ "input_modalities": ["text", "image"] })));
+        assert!(supports_vision(&json!({ "supportsVision": true })));
+        assert!(!supports_vision(&json!({ "supports_images": false })));
+        assert!(supports_thinking(&json!({ "supports_reasoning": true })));
+        assert!(supports_thinking(&json!({ "supportsReasoning": true })));
+        assert!(!supports_thinking(&json!({ "supports_reasoning": false })));
     }
 }
