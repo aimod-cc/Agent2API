@@ -157,17 +157,20 @@ async fn download_completed(
     if total < 8 || total > MAX_VIDEO_BYTES {
         return Err(crate::server::errors::GatewayError::with_status(502, "提供商返回的视频长度无效"));
     }
-    if task.resource_id.is_some() {
-        return Err(crate::server::errors::GatewayError::with_status(
-            409, "视频任务已有未完成的输出资源，拒绝重复创建资源",
-        ));
-    }
-
     let assets = AssetStore::new(db.clone()).map_err(|_| {
         crate::server::errors::GatewayError::with_status(500, "视频资源存储暂不可用")
     })?;
+    if let Some(resource_id) = task.resource_id.as_deref() {
+        if assets.get(&task.provider_id, &task.account_id, resource_id)
+            .ok().flatten().is_some_and(|asset| asset.state == "sealed")
+        {
+            return Err(crate::server::errors::GatewayError::with_status(
+                409, "视频任务已有封存资源，拒绝重复下载",
+            ));
+        }
+    }
     // A prior process may have stopped after writing only part of the file.
-    // Remove only this task's unsealed chunks, then restart at offset zero.
+    // Remove only this task's unsealed chunks, clear stale pointers, then restart at offset zero.
     assets.discard_writing_for_task(&task.provider_id, &task.account_id, &task.task_id)
         .map_err(|_| crate::server::errors::GatewayError::with_status(500, "清理中断的视频分片失败"))?;
     let asset = assets.begin(
