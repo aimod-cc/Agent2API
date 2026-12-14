@@ -628,10 +628,11 @@ pub trait ProviderAdapter: Send + Sync {
     /// Poll a provider-owned asynchronous video task.
     ///
     /// The provider returns a normalized lifecycle snapshot:
-    /// `status` is one of queued, processing, completed, failed, or canceled;
-    /// `upstream_task_id` is stable after submission; failed results may include
-    /// `error_code` and `error_message`. Completion is not published until the
-    /// host has downloaded and sealed the output asset.
+    /// `status` is queued, processing, completed, failed, or canceled;
+    /// `upstream_task_id` is stable after submission. A completed snapshot also
+    /// includes `mime_type` and `total_size`; failed results may include
+    /// `error_code` and `error_message` (the host stores only a sanitized summary).
+    /// Completion is not published until the host has downloaded and sealed the output asset.
     fn poll_video_async<'a>(
         &'a self,
         store: &'a AccountStore,
@@ -644,9 +645,10 @@ pub trait ProviderAdapter: Send + Sync {
     /// Read one bounded chunk of a completed provider-owned video.
     ///
     /// The request carries task_id, upstream_task_id, offset, and length. The
-    /// response carries mime_type, total_size, offset, and base64 data. The host
-    /// validates every field and persists the bytes into its task-owned asset
-    /// store; providers never choose a host resource ID or filesystem path.
+    /// response carries mime_type, total_size, offset, and Base64 `data` for
+    /// at most 48 KiB of bytes. The host validates every field and persists the
+    /// bytes into its task-owned asset store; providers never choose a host resource
+    /// ID or filesystem path.
     fn read_video_chunk_async<'a>(
         &'a self,
         store: &'a AccountStore,
