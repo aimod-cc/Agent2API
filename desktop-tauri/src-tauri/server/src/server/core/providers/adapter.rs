@@ -469,6 +469,20 @@ pub enum ReasoningPatch {
 /// trait 里不能写 `async fn`（Rust 1.77 的 MSRV 不支持原生 async fn in trait，
 /// 而 `async_trait` crate 会给每个方法加一层 Box 分配）。手写 Box 的代价
 /// 只在这几个签名上，收益是 trait 保持 object-safe 且不引入新依赖。
+/// Fail-closed, model-scoped capability check shared by the asynchronous
+/// video worker gates. Generation, submission and polling are independent:
+/// a model must explicitly declare generation plus the requested lifecycle flag.
+fn model_declares_video_capability(models: &[Value], model: &str, capability: &str) -> bool {
+    if model.trim().is_empty() {
+        return false;
+    }
+    models.iter().any(|item| {
+        crate::server::core::models::model_id(item).eq_ignore_ascii_case(model.trim())
+            && item.get("supports_video_generation").and_then(Value::as_bool) == Some(true)
+            && item.get(capability).and_then(Value::as_bool) == Some(true)
+    })
+}
+
 pub trait ProviderAdapter: Send + Sync {
     /// 本适配器对应的 provider
     fn kind(&self) -> ProviderKind;
@@ -596,9 +610,9 @@ pub trait ProviderAdapter: Send + Sync {
     /// Whether this provider explicitly declares asynchronous video generation
     /// for the requested model. Unknown model metadata is never treated as support.
     fn supports_video_generation(&self, model: &str) -> bool {
-        if model.trim().is_empty() { return false; }
         self.list_models().iter().any(|item| {
-            crate::server::core::models::model_id(item).eq_ignore_ascii_case(model)
+            crate::server::core::models::model_id(item).eq_ignore_ascii_case(model.trim())
+                && !model.trim().is_empty()
                 && item.get("supports_video_generation").and_then(Value::as_bool) == Some(true)
         })
     }
@@ -611,12 +625,9 @@ pub trait ProviderAdapter: Send + Sync {
     /// both metadata flags only after implementing media.poll_video_generation
     /// and media.read_video_generation_chunk with the documented response shape.
     fn supports_video_task_polling(&self, model: &str) -> bool {
-        if model.trim().is_empty() { return false; }
-        self.list_models().iter().any(|item| {
-            crate::server::core::models::model_id(item).eq_ignore_ascii_case(model)
-                && item.get("supports_video_generation").and_then(Value::as_bool) == Some(true)
-                && item.get("supports_video_task_polling").and_then(Value::as_bool) == Some(true)
-        })
+        model_declares_video_capability(
+            &self.list_models(), model, "supports_video_task_polling",
+        )
     }
 
     /// Whether this model explicitly supports host-managed idempotent submission.
@@ -626,12 +637,9 @@ pub trait ProviderAdapter: Send + Sync {
     /// This is separate from video generation and polling: missing metadata is
     /// fail-closed, and providers with account-scoped workers must not opt in.
     fn supports_video_task_submission(&self, model: &str) -> bool {
-        if model.trim().is_empty() { return false; }
-        self.list_models().iter().any(|item| {
-            crate::server::core::models::model_id(item).eq_ignore_ascii_case(model)
-                && item.get("supports_video_generation").and_then(Value::as_bool) == Some(true)
-                && item.get("supports_video_task_submission").and_then(Value::as_bool) == Some(true)
-        })
+        model_declares_video_capability(
+            &self.list_models(), model, "supports_video_task_submission",
+        )
     }
 
     /// Submit an asynchronous video-generation request through the provider's
@@ -2910,3 +2918,28 @@ pub async fn refresh_implemented_forced(
 // 两家先后接上真身（W5-T-d4 / W4b-T-c2）后，占位实现不再有任何生产调用点，
 // W6 收尾时连文件一起删除 —— 现在加 provider 的过渡方案是：先在
 // `adapter_for` 里给一个最小实现，而不是重新引入一层占位结构。
+
+#[cfg(test)]
+mod video_capability_tests {
+    use super::*;
+
+    #[test]
+    fn submission_and_polling_are_independent_fail_closed_capabilities() {
+        let models = vec![
+            json!({"id":"video-a","supports_video_generation":true}),
+            json!({"id":"video-b","supports_video_generation":true,"supports_video_task_submission":true}),
+            json!({"id":"video-c","supports_video_generation":true,"supports_video_task_polling":true}),
+            json!({"id":"video-d","supports_video_task_submission":true,"supports_video_task_polling":true}),
+        ];
+        assert!(!model_declares_video_capability(&models, "video-a", "supports_video_task_submission"));
+        assert!(model_declares_video_capability(&models, "video-b", "supports_video_task_submission"));
+        assert!(!model_declares_video_capability(&models, "video-b", "supports_video_task_polling"));
+        assert!(model_declares_video_capability(&models, "video-c", "supports_video_task_polling"));
+        assert!(!model_declares_video_capability(&models, "video-d", "supports_video_task_submission"));
+        assert!(!model_declares_video_capability(&models, "video-d", "supports_video_task_polling"));
+        assert!(!model_declares_video_capability(&models, "missing", "supports_video_task_submission"));
+        assert!(!model_declares_video_capability(&models, "  ", "supports_video_task_submission"));
+        assert!(model_declares_video_capability(&models, " VIDEO-B ", "supports_video_task_submission"));
+    }
+}
+
