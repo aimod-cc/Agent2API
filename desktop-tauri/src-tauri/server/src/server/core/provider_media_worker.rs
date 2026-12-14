@@ -1,10 +1,9 @@
 //! Provider-neutral recovery poller for durable asynchronous video tasks.
 //!
-//! This worker deliberately polls only tasks that already have a persisted
-//! upstream task ID. It never submits generation work: a restart must not turn
-//! an uncertain submission into a duplicate upstream job. Providers that own
-//! submission continue to enqueue through their account-scoped worker and
-//! persist the upstream identity through the host media-task bridge.
+//! This worker submits only models that explicitly promise durable idempotent
+//! create keyed by the host task ID, and polls only models with the separate
+//! polling capability. Providers that own account-scoped workers remain outside
+//! both generic paths unless they opt in to the matching contract.
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -63,7 +62,7 @@ async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String
             if accounts.session_for_account(&task.account_id).is_none() {
                 continue;
             }
-            if let Some(upstream_id) = task.upstream_task_id.as_deref() {
+            if task.upstream_task_id.is_some() {
                 // Polling and chunk reads are a separate provider capability from
                 // generation. Account-scoped providers stay on their own worker.
                 if !adapter.supports_video_task_polling(&model) { continue; }
@@ -76,7 +75,6 @@ async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String
                         ),
                     );
                 }
-                let _ = upstream_id;
             } else if task.status == Status::Queued
                 && adapter.supports_video_task_submission(&model)
             {
