@@ -324,6 +324,58 @@ impl Store {
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
+    /// Persist the result of an upstream create operation exactly once.
+    ///
+    /// Providers must use the host task ID as their idempotency key when
+    /// creating the upstream job. This CAS method prevents concurrent host
+    /// workers from attaching different upstream IDs to one task, and makes
+    /// replaying the same successful response harmless. It cannot by itself
+    /// close the network/DB crash window; that requires provider-side idempotency.
+    pub fn record_submission(
+        &self, provider: &str, account: &str, task_id: &str,
+        expected_revision: u64, upstream_task_id: &str, now: i64,
+    ) -> Result<Task, String> {
+        if upstream_task_id.trim().is_empty() || upstream_task_id.len() > 512 {
+            return Err("上游视频任务 ID 无效".into());
+        }
+        self.db.with_mut(|conn| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            let current = read_scoped(&tx, provider, account, task_id)?
+                .ok_or("媒体任务不存在或无权访问")?;
+
+            if let Some(existing) = current.upstream_task_id.as_deref() {
+                if existing == upstream_task_id {
+                    tx.commit().map_err(|e| e.to_string())?;
+                    return Ok(current);
+                }
+                return Err("媒体任务已绑定不同的上游任务 ID".into());
+            }
+            if current.revision != expected_revision {
+                return Err("媒体任务版本冲突，请重新读取".into());
+            }
+            if current.status != Status::Queued || current.cancel_requested {
+                return Err("媒体任务已离开可提交状态".into());
+            }
+
+            let changed = tx.execute(
+                "UPDATE provider_media_tasks
+                 SET status='processing',upstream_task_id=?1,
+                     revision=revision+1,updated_at=?2
+                 WHERE task_id=?3 AND provider_id=?4 AND account_id=?5
+                   AND status='queued' AND upstream_task_id IS NULL
+                   AND cancel_requested=0 AND revision=?6",
+                params![upstream_task_id, now, task_id, provider, account, expected_revision as i64],
+            ).map_err(|e| e.to_string())?;
+            if changed != 1 {
+                return Err("媒体任务提交结果发生并发冲突".into());
+            }
+            let updated = read_by_id(&tx, task_id)?.ok_or("媒体任务更新后无法读取")?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(updated)
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
     /// Account- and media-kind-scoped recovery lookup for provider workers.
     pub fn list_recoverable_for_account_kind(
         &self, provider: &str, account: &str, media_kind: &str, limit: usize,
@@ -546,6 +598,50 @@ mod tests {
             request_digest: digest.into(), idempotency_key: key.map(str::to_string),
             api_key_id: None, now: 100, expires_at: None,
         }
+    }
+
+    #[test]
+    fn submission_binding_is_immutable_and_same_response_is_idempotent() {
+        let store = store();
+        let queued = store.create(input("submit-task", None, "digest")).unwrap();
+        let submitted = store.record_submission(
+            "muse", "acct-A", "submit-task", queued.revision, "upstream-1", 200,
+        ).unwrap();
+        assert_eq!(submitted.status, Status::Processing);
+        assert_eq!(submitted.upstream_task_id.as_deref(), Some("upstream-1"));
+
+        // A repeated response from a retrying host worker is a no-op.
+        let replay = store.record_submission(
+            "muse", "acct-A", "submit-task", queued.revision, "upstream-1", 201,
+        ).unwrap();
+        assert_eq!(replay.revision, submitted.revision);
+        assert_eq!(replay.upstream_task_id, submitted.upstream_task_id);
+
+        // A different upstream job can never replace the original binding.
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-task", submitted.revision, "upstream-2", 202,
+        ).is_err());
+    }
+
+    #[test]
+    fn submission_binding_rejects_stale_revision_and_cancelled_queue() {
+        let store = store();
+        let queued = store.create(input("submit-stale", None, "digest")).unwrap();
+        let canceled = store.request_cancel("muse", "acct-A", "submit-stale", 200).unwrap();
+        assert_eq!(canceled.status, Status::Canceled);
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-stale", queued.revision, "upstream-late", 201,
+        ).is_err());
+
+        let second = store.create(input("submit-cas", None, "digest-2")).unwrap();
+        let advanced = store.advance(
+            "muse", "acct-A", "submit-cas", second.revision,
+            Status::Processing, None, None, None, None, 202,
+        ).unwrap();
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-cas", second.revision, "upstream-stale", 203,
+        ).is_err());
+        assert_eq!(advanced.upstream_task_id, None);
     }
 
     #[test]
