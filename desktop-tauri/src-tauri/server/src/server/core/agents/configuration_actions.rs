@@ -172,7 +172,7 @@ fn plan(def: &ClientDef, context: &Context, selected: &configurations::Configura
                 validator.sync(def, Some(&context.path), &mut profile, None, true)?;
             }
             validator.validate(&profile)?;
-            if live.is_none() && profile.native.source_id.is_empty() && !matches!(def.id, "claude-code" | "gemini-cli" | "cline" | "workbuddy") {
+            if live.is_none() && profile.native.source_id.is_empty() && !matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli" | "cline" | "workbuddy") {
                 if let Some(existing) = context.live.iter().find(|current| current.native.source_id == clients::native_id(&profile)) {
                     if profile.protocol != existing.protocol || profile.base_url.trim_end_matches('/') != existing.base_url.trim_end_matches('/') {
                         return Err("目标配置标识已被客户端占用，请重新检测后编辑已有配置".into());
@@ -187,7 +187,7 @@ fn plan(def: &ClientDef, context: &Context, selected: &configurations::Configura
                 if live.is_none() {
                     let wanted = profile.models.iter().map(|model| model.id.as_str()).collect();
                     for old in &context.live {
-                        let replaces = matches!(def.id, "claude-code" | "gemini-cli")
+                        let replaces = matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli")
                             || (def.id == "cline" && old.native.source_id == "openai-compatible")
                             || (!profile.native.source_id.is_empty() && profile.native.source_id == old.native.source_id && profile.protocol == old.protocol);
                         if replaces { clients::remove_models(def, &mut planned, old, &wanted)?; }
@@ -231,7 +231,7 @@ fn plan_save_use(
     validate_save(def, &context.path, &profile, None, port)?;
     validator.validate(&profile)?;
     if profile.native.source_id.is_empty()
-        && !matches!(def.id, "claude-code" | "gemini-cli" | "cline" | "workbuddy")
+        && !matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli" | "cline" | "workbuddy")
     {
         if let Some(existing) = context
             .live
@@ -250,7 +250,7 @@ fn plan_save_use(
     let mut planned = clients::plan(def, &context.path, &profile, operation, port)?;
     let wanted = profile.models.iter().map(|model| model.id.as_str()).collect();
     for existing in &context.live {
-        let replaces = matches!(def.id, "claude-code" | "gemini-cli")
+        let replaces = matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli")
             || (def.id == "cline" && existing.native.source_id == "openai-compatible")
             || (!profile.native.source_id.is_empty()
                 && profile.native.source_id == existing.native.source_id

@@ -50,6 +50,8 @@ const CLIENT_ICON_MAP: Readonly<Record<string, ClientIconSpec>> = {
   'claude code': { src: 'assets/agents/claude-code.svg' },
   'claude-code': { src: 'assets/agents/claude-code.svg' },
   'claude-cli': { src: 'assets/agents/claude-code.svg' },
+  'claude desktop': { src: 'assets/agents/claude-desktop.svg' },
+  'claude-desktop': { src: 'assets/agents/claude-desktop.svg' },
   codex: { src: 'assets/agents/codex.png', rounded: true },
   zcode: { src: 'assets/agents/zcode.png', rounded: true },
   'github copilot': { src: 'assets/providers/copilot.svg', rounded: true },

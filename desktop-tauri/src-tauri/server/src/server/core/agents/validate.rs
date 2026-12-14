@@ -134,6 +134,12 @@ pub fn profile_at(def: &ClientDef, path: Option<&Path>, profile: &Profile) -> Re
                 return Err("Gemini 请填写服务根地址，客户端会自行追加 API 版本和请求路径".into());
             }
         }
+        if def.id == "claude-desktop"
+            && profile.kind == "gateway"
+            && !trimmed_path.ends_with("/claude-desktop")
+        {
+            return Err("Claude Desktop 接入本网关时，接口地址需以 /claude-desktop 结尾".into());
+        }
         if profile.protocol != "gemini"
             && def.id != "workbuddy"
             && ["/chat/completions", "/responses", "/messages"]
@@ -167,7 +173,8 @@ pub fn profile_at(def: &ClientDef, path: Option<&Path>, profile: &Profile) -> Re
     if def.id == "zed" && !matches!(profile.auth_mode.as_str(), "preserve" | "none") {
         return Err("请在 Zed 中配置 API Key，本页不会写入系统凭证".into());
     }
-    let optional_catalog = matches!(def.id, "codex" | "claude-code") && profile.models.is_empty();
+    let optional_catalog = (matches!(def.id, "codex" | "claude-code") && profile.models.is_empty())
+        || (def.id == "claude-desktop" && profile.kind != "gateway" && profile.models.is_empty());
     if def.models && !optional_catalog {
         if profile.models.is_empty() || profile.models.len() > 200 {
             return Err("请配置至少一个模型，最多 200 个".into());
@@ -184,6 +191,15 @@ pub fn profile_at(def: &ClientDef, path: Option<&Path>, profile: &Profile) -> Re
                 || !ids.insert(&model.id)
             {
                 return Err("模型 ID 不能为空或重复".into());
+            }
+            if def.id == "claude-desktop"
+                && profile.kind != "gateway"
+                && !crate::server::core::claude_desktop_models::is_claude_safe_model_id(&model.id)
+            {
+                return Err(format!(
+                    "直连模式下 Claude Desktop 仅支持 claude-sonnet-* / claude-opus-* / claude-haiku-* / claude-fable-* 模型名，不支持「{}」；使用其他模型请切换为「本网关」模式",
+                    model.id
+                ));
             }
             if (supports_context
                 && model
@@ -219,7 +235,11 @@ pub fn profile_at(def: &ClientDef, path: Option<&Path>, profile: &Profile) -> Re
         if def.default_model && !profile.models.iter().any(|model| model.id == profile.model) {
             return Err("默认模型必须是模型列表中的一项".into());
         }
-    } else if def.default_model && profile.model.is_empty() && !inherited_official {
+    } else if def.default_model
+        && profile.model.is_empty()
+        && !inherited_official
+        && !(def.id == "claude-desktop" && profile.kind != "gateway" && profile.models.is_empty())
+    {
         return Err("请选择或填写模型 ID".into());
     }
     if !profile.effort.is_empty() && profile.effort != "default" {
@@ -481,5 +501,52 @@ mod tests {
         assert!(profile(gemini_cli, &g).is_ok());
         g.base_url = "http://127.0.0.1:3065/v1beta".into();
         assert!(profile(gemini_cli, &g).is_err());
+    }
+
+    #[test]
+    fn claude_desktop_enforces_gateway_suffix_and_direct_safe_models() {
+        let desktop = registry::find("claude-desktop").unwrap();
+        let mut gw = Profile::new(
+            "cd-gw",
+            "Agent2API",
+            "anthropic",
+            "http://127.0.0.1:3065/claude-desktop",
+        );
+        gw.kind = "gateway".into();
+        gw.auth_mode = "key".into();
+        gw.api_key = "sk-test".into();
+        gw.model = "deepseek-v4".into();
+        gw.models = vec![Model {
+            id: "deepseek-v4".into(),
+            name: "DeepSeek V4".into(),
+            ..Default::default()
+        }];
+        assert!(profile(desktop, &gw).is_ok());
+
+        // 本网关缺少 /claude-desktop 后缀必须拒绝
+        let mut wrong_gw = gw.clone();
+        wrong_gw.base_url = "http://127.0.0.1:3065".into();
+        assert!(profile(desktop, &wrong_gw).is_err());
+
+        // 直连允许留空模型列表自动发现
+        let mut direct = Profile::new("cd-direct", "Direct", "anthropic", "https://api.example.com");
+        direct.kind = "relay".into();
+        direct.auth_mode = "key".into();
+        direct.api_key = "sk-direct".into();
+        assert!(profile(desktop, &direct).is_ok());
+
+        // 直连手动填安全 Claude 模型合法
+        direct.model = "claude-sonnet-4-6".into();
+        direct.models = vec![Model {
+            id: "claude-sonnet-4-6".into(),
+            name: "Claude Sonnet 4.6".into(),
+            ..Default::default()
+        }];
+        assert!(profile(desktop, &direct).is_ok());
+
+        // 直连手动填非安全模型必须拒绝
+        direct.model = "deepseek-v4".into();
+        direct.models[0].id = "deepseek-v4".into();
+        assert!(profile(desktop, &direct).is_err());
     }
 }

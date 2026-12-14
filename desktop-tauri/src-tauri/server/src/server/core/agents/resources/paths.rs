@@ -30,6 +30,12 @@ pub fn for_detection(def: &ClientDef, detection: &paths::Detection) -> ResourceP
             ResourcePaths { prompt: Some(root.join("CLAUDE.md")), skills: vec![root.join("skills")], mcp: json_mcp(mcp, vec!["mcpServers"]),
                 note: "管理用户级 CLAUDE.md、Skill 与 MCP；项目级和托管设置仍可覆盖它们。" }
         }
+        "claude-desktop" => ResourcePaths {
+            prompt: None,
+            skills: Vec::new(),
+            mcp: None,
+            note: "Claude Desktop 3P 模式的本地配置与官方目录隔离，暂不在此页自动修改 MCP / Skill；内置 Code 模式的提示词、Skill 与 MCP 与 Claude Code 共用，请在「Claude Code」中管理。",
+        },
         "codex" => ResourcePaths { prompt: Some(parent.join("AGENTS.md")), skills: vec![home.join(".agents/skills"), parent.join("skills")],
             mcp: Some((config, ConfigFormat::Toml, vec!["mcp_servers"])), note: "Skill 同时列出共享 .agents/skills 与旧 .codex/skills；MCP 保留 TOML 注释与其它设置。" },
         "gemini-cli" => ResourcePaths { prompt: Some(parent.join("GEMINI.md")), skills: vec![parent.join("skills")], mcp: json_mcp(config, vec!["mcpServers"]),

@@ -408,6 +408,21 @@ pub async fn list_models(State(state): State<ServerState>, headers: HeaderMap) -
     raw_json(body)
 }
 
+/// GET /claude-desktop/v1/models —— Claude Desktop 3P 专用模型发现入口。
+/// 与 `/v1/models` 共用可选 Key 鉴权与 `KeyScope` 过滤，并将非 Claude 角色模型无状态编码为
+/// Claude Desktop 认可的安全路由 ID，避免触发客户端 fail-all 校验拒收整组模型。
+pub async fn list_claude_desktop_models(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    let scope = if headers.contains_key("x-api-key") || headers.contains_key(axum::http::header::AUTHORIZATION) {
+        match super::model_access::authenticate(&headers, "") {
+            Ok(access) => access.scope,
+            Err(error) => return error.payload_response(),
+        }
+    } else { None };
+    let body = crate::server::core::providers::catalog::models_response(state.store(), scope.as_ref());
+    spawn_catalog_refresh(&state);
+    json_response(crate::server::core::claude_desktop_models::desktop_models_view(&body))
+}
+
 /// 把聚合目录的 OpenAI 形态转成 Anthropic 原生列表形态。
 ///
 /// 字段对应关系（Anthropic 官方 List Models 响应）：

@@ -18,8 +18,23 @@ export function protocolLabel(value: string): string {
 }
 export function gatewayUrlFor(clientId: string, gateway: string, protocol: string): string {
   const base = gateway.replace(/\/+$/, '')
+  if (clientId === 'claude-desktop') return `${base}/claude-desktop`
   if (protocol === 'gemini') return clientId === 'zcode' ? `${base}/v1beta` : base
   return protocol === 'anthropic' ? base : `${base}/v1`
+}
+
+export function isClaudeDesktopSafeModelId(model: string): boolean {
+  const normalized = model.trim().toLowerCase()
+  if (!normalized || normalized.includes('[1m]')) return false
+  const tail = normalized.startsWith('anthropic/claude-')
+    ? normalized.slice('anthropic/claude-'.length)
+    : normalized.startsWith('claude-')
+      ? normalized.slice('claude-'.length)
+      : ''
+  if (!tail) return false
+  return ['sonnet-', 'opus-', 'haiku-', 'fable-'].some(
+    prefix => tail.startsWith(prefix) && tail.length > prefix.length,
+  )
 }
 export function kindLabel(value: string): string {
   return { gateway: t('本网关'), official: t('自定义服务'), relay: t('自定义服务'), local: t('自定义服务') }[value] || value
@@ -79,6 +94,29 @@ export function validateDraft(client: AgentClient, profile: AgentProfile): strin
       if (!model.id.trim() || ids.has(model.id.trim())) return t('模型 ID 不能为空或重复')
       ids.add(model.id.trim())
       if (model.effort && model.effort !== 'default' && !modelLevels(client, model.reasoningLevels, profile.protocol).includes(model.effort)) return t('模型或客户端不支持所选思考等级')
+    }
+    return ''
+  }
+
+  if (client.id === 'claude-desktop') {
+    const gateway = profile.kind === 'gateway'
+    if (gateway) {
+      const path = profile.baseUrl.replace(/\/+$/, '')
+      if (!path.endsWith('/claude-desktop')) return t('Claude Desktop 接入本网关时，接口地址需以 /claude-desktop 结尾')
+      if (!profile.models.length) return t('请至少添加一个模型')
+    }
+    if (profile.models.length > 200) return t('最多选择 {n} 个模型', { n: 200 })
+    const ids = new Set<string>()
+    for (const model of profile.models) {
+      const id = model.id.trim()
+      if (!id || ids.has(id)) return t('模型 ID 不能为空或重复')
+      ids.add(id)
+      if (!gateway && !isClaudeDesktopSafeModelId(id)) {
+        return t('直连模式下 Claude Desktop 仅支持 claude-sonnet-* / claude-opus-* / claude-haiku-* / claude-fable-* 模型名；使用其他模型请切换为「本网关」模式')
+      }
+    }
+    if (profile.models.length > 0 && !profile.models.some(model => model.id === profile.model)) {
+      return t('默认模型必须来自模型列表')
     }
     return ''
   }

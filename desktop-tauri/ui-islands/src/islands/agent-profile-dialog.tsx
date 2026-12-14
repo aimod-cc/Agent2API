@@ -41,6 +41,7 @@ import type { AgentClient, AgentPreview, AgentProfile } from './agent-types'
 
 function urlPlaceholder(clientId: string, protocol: string): string {
   if (clientId === 'workbuddy') return t('https://api.example.com/v1（保存时自动补全完整路径）')
+  if (clientId === 'claude-desktop') return t('https://api.example.com（不要附加 /v1/messages）')
   if (protocol === 'anthropic') return t('https://api.anthropic.com（不要附加 /v1/messages）')
   if (protocol === 'gemini') {
     return clientId === 'zcode'
@@ -297,6 +298,9 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     }
     if (validationClient.supportsModels) {
       const count = draft.models.filter(m => m.id).length
+      if (client.id === 'claude-desktop' && !isGateway && count === 0) {
+        return t('留空将由 Claude Desktop 自动读取 /v1/models')
+      }
       return draft.model
         ? t('已选 {n} 项 · 默认 {model}', { n: count, model: resolveLabel(draft.model) })
         : t('已选 {n} 项', { n: count })
