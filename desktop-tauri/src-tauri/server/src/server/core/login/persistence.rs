@@ -113,6 +113,65 @@ pub(super) fn persist(
     Ok(Some(id))
 }
 
+/// Batch persist: store the primary account, then each account in `extra`.
+///
+/// ── Why a separate function ──────────────────────────────────────
+/// `persist` treats this save as the whole truth, and callers derive the task
+/// end-state from it. Batch needs a different contract: the first account
+/// succeeding is enough to declare the login complete, while the rest are
+/// best-effort. Primary failure = overall failure (same as single account);
+/// `extra` failure only logs, because the user already got a success and the
+/// first account — rewriting the task to failed would be a lie.
+///
+/// Returns the primary account id plus the ids saved from `extra`.
+pub(super) fn persist_batch(
+    handle: &LoginTaskHandle,
+    adapter: &dyn ProviderAdapter,
+    account: &NormalizedAccount,
+    extra: &[NormalizedAccount],
+) -> Result<(Option<String>, Vec<String>), GatewayError> {
+    let primary = persist(handle, adapter, account)?;
+    if extra.is_empty() || primary.is_none() {
+        return Ok((primary, Vec::new()));
+    }
+    let proxy = handle.context.as_ref().and_then(|context| context.proxy.as_ref());
+    let mut saved = Vec::new();
+    for item in extra {
+        // `extra` deliberately bypasses the task state machine: these accounts
+        // are not "the saved fact of this login", and a failure must not flip
+        // an already-successful login into an error.
+        let attempt = catch_unwind(AssertUnwindSafe(|| {
+            adapter.persist_login_account_with_proxy(item, proxy.map(|proxy| &proxy.config))
+        }));
+        match attempt {
+            Ok(Ok(id)) if valid_id(&id) => {
+                crate::server::logging::log(
+                    "[Login]",
+                    &format!("{} batch login: additional account saved {}", adapter.label(), id),
+                );
+                saved.push(id);
+            }
+            Ok(Ok(_)) => crate::server::logging::log(
+                "[Login]",
+                &format!("{} batch login: additional account returned invalid id, skipped", adapter.label()),
+            ),
+            Ok(Err(error)) => crate::server::logging::log(
+                "[Login]",
+                &format!(
+                    "{} batch login: additional account failed (login already succeeded): {}",
+                    adapter.label(),
+                    error.message
+                ),
+            ),
+            Err(_) => crate::server::logging::log(
+                "[Login]",
+                &format!("{} batch login: additional account panicked, skipped", adapter.label()),
+            ),
+        }
+    }
+    Ok((primary, saved))
+}
+
 fn valid_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= 512 && value.trim() == value && !value.chars().any(char::is_control)
 }

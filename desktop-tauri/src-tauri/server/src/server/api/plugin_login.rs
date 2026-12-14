@@ -115,8 +115,10 @@ pub async fn submit(State(state): State<ServerState>, headers: HeaderMap, body: 
     if task.snapshot().canceled || task.snapshot().done { return management_error(409, "登录流程已结束") }
     let value = match result { Ok(value) => value, Err(error) => return management_error(error.status_code, error.message) };
     match serde_json::from_value::<agent2api_provider_protocol::LoginPoll>(value) {
-        Ok(agent2api_provider_protocol::LoginPoll::Done { account }) => {
-            let saved = crate::server::core::login::persist_plugin_login(&task, adapter.as_ref(), &account);
+        Ok(agent2api_provider_protocol::LoginPoll::Done { account, extra_accounts }) => {
+            let saved = crate::server::core::login::persist_plugin_login_batch(
+                &task, adapter.as_ref(), &account, &extra_accounts,
+            );
             task.cancel_provider_flow_locked(flow).await;
             match saved {
                 Ok(Some(id)) => ok_json(json!({ "accepted": true, "accountId": id })),

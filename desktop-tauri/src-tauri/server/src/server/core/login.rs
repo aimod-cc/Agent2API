@@ -849,8 +849,10 @@ impl LoginService {
                 None => (None, None),
             };
             match poll {
-                Some(agent2api_provider_protocol::LoginPoll::Done { account }) => {
-                    let outcome = match persist_plugin_login(&handle, adapter.as_ref(), &account) {
+                Some(agent2api_provider_protocol::LoginPoll::Done { account, extra_accounts }) => {
+                    let outcome = match persist_plugin_login_batch(
+                        &handle, adapter.as_ref(), &account, &extra_accounts,
+                    ) {
                         Ok(Some(id)) => {
                             logging::log("[Login]", &format!("{} 登录完成，账号已加入列表", adapter.label()));
                             Ok(LoginCallbackSubmission::Completed(id))
@@ -1088,6 +1090,22 @@ pub(crate) fn persist_plugin_login(
     account: &agent2api_provider_protocol::NormalizedAccount,
 ) -> Result<Option<String>, GatewayError> {
     persistence::persist(handle, adapter, account)
+}
+
+/// Batch variant of `persist_plugin_login`: the primary account decides whether
+/// this login succeeded; `extra` accounts are best-effort (failures only log and
+/// never change the task end-state).
+pub(crate) fn persist_plugin_login_batch(
+    handle: &LoginTaskHandle,
+    adapter: &dyn ProviderAdapter,
+    account: &agent2api_provider_protocol::NormalizedAccount,
+    extra: &[agent2api_provider_protocol::NormalizedAccount],
+) -> Result<Option<String>, GatewayError> {
+    if extra.is_empty() {
+        return persist_plugin_login(handle, adapter, account);
+    }
+    let (primary, _saved) = persistence::persist_batch(handle, adapter, account, extra)?;
+    Ok(primary)
 }
 
 fn finish_adapter_login(handle: &LoginTaskHandle, account_id: &str) -> Result<bool, GatewayError> {

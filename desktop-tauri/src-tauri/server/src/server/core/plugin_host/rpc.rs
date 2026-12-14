@@ -1887,7 +1887,22 @@ impl ProviderAdapter for RpcAdapter {
             }).unwrap_or_else(|| code.to_string());
             let callback = proto::LoginCallback { flow: state.to_string(), code: credential, url: code.to_string() };
             match self.login_callback_poll_async(store, callback).await? {
-                Some(proto::LoginPoll::Done { account }) => self.save_login_account(&account),
+                Some(proto::LoginPoll::Done { account, extra_accounts }) => {
+                    let primary = self.save_login_account(&account);
+                    // Batch logins may yield more accounts from one flow; these
+                    // are best-effort and never fail the primary result.
+                    if primary.is_ok() {
+                        for item in &extra_accounts {
+                            if let Err(error) = self.save_login_account(item) {
+                                crate::server::logging::log(
+                                    "[Login]",
+                                    &format!("批量账号保存失败（已完成登录不受影响）: {}", error.message),
+                                );
+                            }
+                        }
+                    }
+                    primary
+                }
                 Some(proto::LoginPoll::Failed { message }) => Err(GatewayError::with_status(400, message)),
                 // 旧 String API 无法表达 pending；新路由一律走 callback-poll API。
                 Some(proto::LoginPoll::Pending { .. }) | None => Err(GatewayError::with_status(

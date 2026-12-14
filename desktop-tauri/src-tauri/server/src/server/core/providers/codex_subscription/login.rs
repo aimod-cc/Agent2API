@@ -1,4 +1,4 @@
-//! Magpie codex_device_signin.go 的设备授权流程：验证码、间隔、15 分钟截止与取消。
+﻿//! Magpie codex_device_signin.go 的设备授权流程：验证码、间隔、15 分钟截止与取消。
 //! 仅访问 auth.openai.com 的公开 Codex OAuth；不使用 ChatGPT API 动态客户端注册。
 
 use std::collections::HashMap;
@@ -181,7 +181,10 @@ pub(super) async fn start(options: Value) -> Result<LoginStart, GatewayError> {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         *slot = match result {
-            Ok(account) => LoginPoll::Done { account },
+            Ok(account) => LoginPoll::Done {
+                account,
+                extra_accounts: Vec::new(),
+            },
             Err(error) => LoginPoll::Failed {
                 message: error.message,
             },

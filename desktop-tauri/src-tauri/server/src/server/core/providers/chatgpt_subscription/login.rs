@@ -1,4 +1,4 @@
-//! Magpie signin.go / chatgpt_api.go 的 loopback 授权与手动回调。
+﻿//! Magpie signin.go / chatgpt_api.go 的 loopback 授权与手动回调。
 //! 只在本进程等待回调；poll 检查本地状态，不对上游发设备码轮询。
 //! Pending 中的 code/verifier/nonce 不落盘，完成、取消或超时均释放监听端口。
 
@@ -416,6 +416,7 @@ fn as_poll(progress: &Progress) -> Result<LoginPoll, GatewayError> {
         },
         Progress::Done(account) => LoginPoll::Done {
             account: account.clone(),
+            extra_accounts: Vec::new(),
         },
         Progress::Failed(error) => return Err(error.clone()),
     })

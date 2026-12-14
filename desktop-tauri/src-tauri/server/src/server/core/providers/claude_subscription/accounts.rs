@@ -1,4 +1,4 @@
-//! 仅关联用户主动选择的官方本机登录态；不读取 .credentials.json 或系统钥匙串。
+﻿//! 仅关联用户主动选择的官方本机登录态；不读取 .credentials.json 或系统钥匙串。
 //! Magpie claude_signin 的 auth status + logins 的 oauthAccount 身份判据。
 //! 删除账号只删除网关记录；原 CLI 目录、登录态和自动续期仍归官方程序所有。
 use std::{
@@ -379,7 +379,10 @@ pub(super) fn poll(flow: &str) -> Result<LoginPoll, GatewayError> {
     let pending =
         flows().lock().map_err(|_| errors::local("claude_login_unavailable", "Claude 登录流程暂不可用"))?.remove(flow);
     match pending {
-        Some(pending) if pending.expires > Instant::now() => Ok(LoginPoll::Done { account: pending.account }),
+        Some(pending) if pending.expires > Instant::now() => Ok(LoginPoll::Done {
+            account: pending.account,
+            extra_accounts: Vec::new(),
+        }),
         _ => Ok(LoginPoll::Failed { message: "Claude 关联流程已过期或取消，请重新关联".into() }),
     }
 }

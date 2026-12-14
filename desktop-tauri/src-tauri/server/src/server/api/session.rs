@@ -869,9 +869,18 @@ pub(crate) fn spawn_plugin_login_poll(
             let task = handle.snapshot();
             if task.canceled || task.done { return; }
             match poll {
-                Ok(agent2api_provider_protocol::LoginPoll::Done { account }) => {
-                    match crate::server::core::login::persist_plugin_login(&handle, adapter.as_ref(), &account) {
-                        Ok(Some(_)) => logging::log("[Login]", &format!("{provider} 登录完成，账号已加入列表")),
+                Ok(agent2api_provider_protocol::LoginPoll::Done { account, extra_accounts }) => {
+                    match crate::server::core::login::persist_plugin_login_batch(
+                        &handle, adapter.as_ref(), &account, &extra_accounts,
+                    ) {
+                        Ok(Some(_)) => logging::log(
+                            "[Login]",
+                            &format!(
+                                "{provider} 登录完成，账号已加入列表{}",
+                                if extra_accounts.is_empty() { String::new() }
+                                else { format!("（含 {} 个批量账号）", extra_accounts.len()) }
+                            ),
+                        ),
                         Ok(None) => {}
                         Err(error) => crate::server::core::login::fail_plugin_login(&handle, &error.message),
                     }
@@ -2062,10 +2071,21 @@ pub async fn auth_login(State(_state): State<ServerState>, body: Bytes) -> Respo
         }
         match adapter.login_poll_async(&start.flow).await {
             Ok(agent2api_provider_protocol::LoginPoll::Pending { .. }) => continue,
-            Ok(agent2api_provider_protocol::LoginPoll::Done { account }) => {
+            Ok(agent2api_provider_protocol::LoginPoll::Done { account, extra_accounts }) => {
                 let public = account.public.clone();
                 return match adapter.persist_login_account(&account) {
                     Ok(account_id) => {
+                        // Batch logins may yield more accounts from one flow;
+                        // these are best-effort and never fail the response.
+                        for item in &extra_accounts {
+                            match adapter.persist_login_account(item) {
+                                Ok(_) => {}
+                                Err(error) => logging::log(
+                                    "[Login]",
+                                    &format!("{label} 批量账号保存失败（已完成登录不受影响）: {}", error.message),
+                                ),
+                            }
+                        }
                         logging::log(
                             "[Login]",
                             &format!("✅ {label}登录完成，账号已加入列表"),

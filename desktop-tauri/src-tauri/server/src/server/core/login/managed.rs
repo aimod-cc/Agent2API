@@ -340,7 +340,7 @@ async fn invoke_inner(task: &LoginTaskHandle, call: &Call) -> Result<Value, Gate
         let poll: agent2api_provider_protocol::LoginPoll = serde_json::from_value(result.clone())
             .map_err(|_| GatewayError::with_status(502, "插件返回的托管登录结果无效"))?;
         match poll {
-            agent2api_provider_protocol::LoginPoll::Done { account } => {
+            agent2api_provider_protocol::LoginPoll::Done { account, extra_accounts } => {
                 if call.is_captcha() || (!call.can_complete()? && !call.claim_poll_completion()?) {
                     return Err(GatewayError::with_status(502, "未完成当前可信验证或回调，不能直接作为账号登录成功"));
                 }
@@ -348,7 +348,8 @@ async fn invoke_inner(task: &LoginTaskHandle, call: &Call) -> Result<Value, Gate
                 catpaw::validate_account(call, &account)?;
                 call.validate_trae_account(&account)?;
                 call.validate_kiro_account(&account)?;
-                super::persist_plugin_login(task, adapter.as_ref(), &account)?.ok_or_else(unavailable)?;
+                super::persist_plugin_login_batch(task, adapter.as_ref(), &account, &extra_accounts)?
+                    .ok_or_else(unavailable)?;
                 interrupt(task);
             }
             agent2api_provider_protocol::LoginPoll::Failed { message } => {
