@@ -170,6 +170,10 @@ async fn download_completed(
     let assets = AssetStore::new(db.clone()).map_err(|_| {
         crate::server::errors::GatewayError::with_status(500, "视频资源存储暂不可用")
     })?;
+    // A prior process may have stopped after writing only part of the file.
+    // Remove only this task's unsealed chunks, then restart at offset zero.
+    assets.discard_writing_for_task(&task.provider_id, &task.account_id, &task.task_id)
+        .map_err(|_| crate::server::errors::GatewayError::with_status(500, "清理中断的视频分片失败"))?;
     let asset = assets.begin(
         &task.provider_id,
         &task.account_id,
