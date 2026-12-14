@@ -735,6 +735,7 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                 assets.append("muse", &processing.account_id, &asset.resource_id, 0, video).unwrap();
                 let sealed = assets.seal_and_complete("muse", &processing.account_id, &asset.resource_id).unwrap();
                 assert_eq!(sealed.state, "sealed");
+                let expected_etag = format!("\"{}\"", sealed.sha256.as_deref().unwrap());
 
                 let response = router.clone().oneshot(
                     Request::builder().method("GET").uri(format!("/v1/videos/{task_id}"))
@@ -795,7 +796,6 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                 ).await.unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
                 // The public ETag is the quoted sealed SHA-256.
-                let expected_etag = format!("\"{}\"", sealed.sha256.as_deref().unwrap());
                 assert_eq!(
                     response.headers().get("etag").and_then(|value| value.to_str().ok()),
                     Some(expected_etag.as_str())
