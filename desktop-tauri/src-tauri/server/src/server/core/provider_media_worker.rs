@@ -107,8 +107,7 @@ async fn submit_one(
     })?;
     let payload = submission_payload(task, request);
     let result = adapter.generate_video_async(accounts, &task.account_id, &payload).await?;
-    let upstream_id = result.get("upstream_task_id").and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty() && value.len() <= 512)
+    let upstream_id = validated_upstream_task_id(result.get("upstream_task_id"))
         .ok_or_else(|| crate::server::errors::GatewayError::with_status(
             502, "提供商未返回有效的上游视频任务标识",
         ))?;
@@ -335,6 +334,11 @@ fn decode_video_chunk(
     Ok(bytes)
 }
 
+fn validated_upstream_task_id(value: Option<&Value>) -> Option<&str> {
+    let value = value?.as_str()?;
+    (!value.is_empty() && value == value.trim() && value.len() <= 512).then_some(value)
+}
+
 fn requested_model(request_json: &str) -> Option<String> {
     let request: Value = serde_json::from_str(request_json).ok()?;
     let model = request.get("model")?.as_str()?.trim();
@@ -395,6 +399,20 @@ mod tests {
         assert_eq!(payload["idempotency_key"], "host-task-123");
         assert_eq!(payload["request"], request);
         assert_eq!(payload["revision"], 7);
+    }
+
+    #[test]
+    fn upstream_task_id_must_be_trimmed_nonempty_text_within_limit() {
+        assert_eq!(validated_upstream_task_id(Some(&json!("remote-task-1"))), Some("remote-task-1"));
+        assert_eq!(validated_upstream_task_id(None), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!(null))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!(123))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!(""))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!("   "))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!(" remote-task-1"))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!("remote-task-1 "))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(513)))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(512)))).map(str::len), Some(512));
     }
 
     #[test]
