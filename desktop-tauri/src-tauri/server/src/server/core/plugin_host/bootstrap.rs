@@ -663,21 +663,33 @@ fn persistent_media_task_call(
             let status_name = text("status");
             let status: Status = serde_json::from_value(serde_json::json!(status_name))
                 .map_err(|_| "媒体任务状态无效")?;
-            let upstream_task_id = optional_text("upstream_task_id");
+            let upstream_task_id = match payload.get("upstream_task_id") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(value)) => Some(value.as_str()),
+                _ => return Err("上游媒体任务 ID 必须是字符串或 null".into()),
+            };
             if upstream_task_id.is_some_and(|value| {
                 value.is_empty() || value.trim() != value || value.len() > 256
                     || value.chars().any(char::is_control)
             }) {
                 return Err("上游媒体任务 ID 无效".into());
             }
-            let resource_id = optional_text("resource_id");
+            let resource_id = match payload.get("resource_id") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(value)) => Some(value.as_str()),
+                _ => return Err("媒体输出资源 ID 必须是字符串或 null".into()),
+            };
             if resource_id.is_some_and(|value| {
                 value.is_empty() || value.trim() != value || value.len() > 128
                     || value.chars().any(char::is_control)
             }) {
                 return Err("媒体输出资源 ID 无效".into());
             }
-            let error_code = optional_text("error_code");
+            let error_code = match payload.get("error_code") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(value)) => Some(value.as_str()),
+                _ => return Err("媒体错误代码必须是字符串或 null".into()),
+            };
             if error_code.is_some_and(|value| {
                 value.is_empty() || value.len() > 64
                     || !value.bytes().all(|byte| byte.is_ascii_alphanumeric()
@@ -685,7 +697,11 @@ fn persistent_media_task_call(
             }) {
                 return Err("媒体错误代码格式无效".into());
             }
-            let error_message = optional_text("error_message").map(|value| {
+            let error_message = match payload.get("error_message") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(value)) => Some(value.as_str()),
+                _ => return Err("媒体错误信息必须是字符串或 null".into()),
+            }.map(|value| {
                 let bounded = value.chars().take(2048).collect::<String>();
                 super::redact_diagnostic(&bounded).chars().take(512).collect::<String>()
             });
@@ -1383,6 +1399,29 @@ mod persistent_media_asset_tests {
                             }),
                         ).await;
                         assert!(rejected.is_err(), "malformed error code must be rejected");
+                    }
+                    for malformed in [
+                        serde_json::json!({"upstream_task_id":123}),
+                        serde_json::json!({"upstream_task_id":{"id":"bad"}}),
+                        serde_json::json!({"resource_id":false}),
+                        serde_json::json!({"resource_id":["bad"]}),
+                        serde_json::json!({"error_code":500}),
+                        serde_json::json!({"error_code":{"code":"bad"}}),
+                        serde_json::json!({"error_message":true}),
+                    ] {
+                        let mut payload = serde_json::json!({
+                            "task_id":validation_task["task_id"],
+                            "revision":validation_task["revision"],
+                            "status":"processing"
+                        });
+                        for (key, value) in malformed.as_object().unwrap() {
+                            payload[key] = value.clone();
+                        }
+                        let rejected = callbacks.media_task_call(
+                            "fake-video".into(), account_a.clone(),
+                            "task.advance".into(), payload,
+                        ).await;
+                        assert!(rejected.is_err(), "wrong JSON field type must be rejected");
                     }
                     let unchanged = callbacks.media_task_call(
                         "fake-video".into(), account_a.clone(),
