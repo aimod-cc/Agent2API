@@ -207,7 +207,18 @@ The current branch now includes the following host/management slice:
 - media.asset.begin may attach a new persistent media upload to an existing processing task. media.asset.seal seals the resource and completes that same task.
 - Protected management routes support POST /api/media/tasks (currently Muse video only), GET /api/media/tasks, GET /api/media/tasks/{id}, and POST /api/media/tasks/{id}/cancel, in addition to /api/media/assets history/content routes.
 - The existing Tools page includes a Muse video task panel for account selection, queue submission, status refresh, cancellation requests, error display, and persistent video download.
-- A provider-neutral host recovery poller now scans installed providers for durable video tasks that already have an upstream task ID. It polls through `ProviderAdapter::poll_video_async`, maps non-terminal/failed/canceled states with cancellation-intent protection, and never resubmits a create operation. For provider-reported completion it retrieves bounded Base64 chunks through `read_video_chunk_async`, validates offsets, MIME, total size, and MP4/WebM signatures, then seals the task-owned host asset before completion.
+- A provider-neutral host recovery ## Provider-neutral polling opt-in
+
+Video generation and provider-neutral task polling are separate capabilities.
+A model is eligible for the host recovery poller only when its model metadata
+explicitly declares both `supports_video_generation: true` and
+`supports_video_task_polling: true`. The latter is a contract for both
+`media.poll_video_generation` and `media.read_video_generation_chunk`.
+Missing, malformed, or false metadata is treated as unsupported. Providers
+that manage their own account-scoped task lifecycle must not opt in merely
+because they can generate video.
+
+poller now scans installed providers for durable video tasks that already have an upstream task ID. It polls through `ProviderAdapter::poll_video_async`, maps non-terminal/failed/canceled states with cancellation-intent protection, and never resubmits a create operation. For provider-reported completion it retrieves bounded Base64 chunks through `read_video_chunk_async`, validates offsets, MIME, total size, and MP4/WebM signatures, then seals the task-owned host asset before completion.
 - Interrupted generic chunk downloads are discarded task-scoped before a retry; this leaves the durable task eligible for another poll without accumulating partial output resources.
 - This poll/download worker does not yet submit queued tasks that lack an upstream ID. Generic submission dispatch, provider-side idempotent create keyed by the host task ID, and fake-provider RPC acceptance remain outstanding.
 - Startup maintenance resolves interrupted local browser tasks with no upstream task ID: queued tasks remain queued, a cancellation requested before work starts becomes canceled, and interrupted local work becomes failed without replay. Tasks with a persisted upstream ID remain available for a provider poller.
