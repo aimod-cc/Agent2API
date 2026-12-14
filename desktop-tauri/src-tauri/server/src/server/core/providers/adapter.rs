@@ -625,6 +625,37 @@ pub trait ProviderAdapter: Send + Sync {
         self.admin_action(store, account_id, "media.cancel_video_generation", payload)
     }
 
+    /// Poll a provider-owned asynchronous video task.
+    ///
+    /// The provider returns a normalized lifecycle snapshot:
+    /// `status` is one of queued, processing, completed, failed, or canceled;
+    /// `upstream_task_id` is stable after submission; failed results may include
+    /// `error_code` and `error_message`. Completion is not published until the
+    /// host has downloaded and sealed the output asset.
+    fn poll_video_async<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        account_id: &'a str,
+        payload: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+        self.admin_action(store, account_id, "media.poll_video_generation", payload)
+    }
+
+    /// Read one bounded chunk of a completed provider-owned video.
+    ///
+    /// The request carries task_id, upstream_task_id, offset, and length. The
+    /// response carries mime_type, total_size, offset, and base64 data. The host
+    /// validates every field and persists the bytes into its task-owned asset
+    /// store; providers never choose a host resource ID or filesystem path.
+    fn read_video_chunk_async<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        account_id: &'a str,
+        payload: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+        self.admin_action(store, account_id, "media.read_video_generation_chunk", payload)
+    }
+
     fn web_search_capability(&self) -> Option<WebSearchCapability> {
         None
     }
@@ -2081,6 +2112,24 @@ impl ProviderAdapter for BuiltinAdapter {
         payload: &'a Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
         adapter_for(self.0).cancel_video_async(store, account_id, payload)
+    }
+
+    fn poll_video_async<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        account_id: &'a str,
+        payload: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+        adapter_for(self.0).poll_video_async(store, account_id, payload)
+    }
+
+    fn read_video_chunk_async<'a>(
+        &'a self,
+        store: &'a AccountStore,
+        account_id: &'a str,
+        payload: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+        adapter_for(self.0).read_video_chunk_async(store, account_id, payload)
     }
 
     fn web_search_capability(&self) -> Option<WebSearchCapability> {
