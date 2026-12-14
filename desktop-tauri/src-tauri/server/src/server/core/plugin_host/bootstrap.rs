@@ -664,15 +664,27 @@ fn persistent_media_task_call(
             let status: Status = serde_json::from_value(serde_json::json!(status_name))
                 .map_err(|_| "媒体任务状态无效")?;
             let upstream_task_id = optional_text("upstream_task_id");
-            if upstream_task_id.is_some_and(|value| value.is_empty() || value.len() > 256) {
+            if upstream_task_id.is_some_and(|value| {
+                value.is_empty() || value.trim() != value || value.len() > 256
+                    || value.chars().any(char::is_control)
+            }) {
                 return Err("上游媒体任务 ID 无效".into());
             }
             let resource_id = optional_text("resource_id");
-            if resource_id.is_some_and(|value| value.is_empty() || value.len() > 128) {
+            if resource_id.is_some_and(|value| {
+                value.is_empty() || value.trim() != value || value.len() > 128
+                    || value.chars().any(char::is_control)
+            }) {
                 return Err("媒体输出资源 ID 无效".into());
             }
             let error_code = optional_text("error_code");
-            if error_code.is_some_and(|value| value.len() > 128) { return Err("媒体错误代码过长".into()); }
+            if error_code.is_some_and(|value| {
+                value.is_empty() || value.len() > 64
+                    || !value.bytes().all(|byte| byte.is_ascii_alphanumeric()
+                        || matches!(byte, b'_' | b'-' | b'.'))
+            }) {
+                return Err("媒体错误代码格式无效".into());
+            }
             let error_message = optional_text("error_message").map(|value| {
                 let bounded = value.chars().take(2048).collect::<String>();
                 super::redact_diagnostic(&bounded).chars().take(512).collect::<String>()
