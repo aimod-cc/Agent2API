@@ -765,7 +765,10 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                         .body(Body::empty()).unwrap()
                 ).await.unwrap();
                 assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-                assert_eq!(response.headers().get("content-range").unwrap(), format!("bytes 4-11/{}", video.len()).as_str());
+                assert_eq!(
+                    response.headers().get("content-range").and_then(|value| value.to_str().ok()),
+                    Some(format!("bytes 4-11/{}", video.len()).as_str())
+                );
                 assert_eq!(
                     axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap().as_ref(),
                     b"ftypisom"
