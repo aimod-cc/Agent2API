@@ -1052,6 +1052,38 @@ mod tests {
     }
 
     #[test]
+    fn discard_writing_for_task_is_scoped_and_keeps_task_active() {
+        use super::super::provider_media_tasks::Status;
+        let (db, _guard) = TempDb::open("media-assets-discard-task-writing");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let make_processing = |task_id: &str, account_id: &str| {
+            let created = tasks.create(super::super::provider_media_tasks::Create {
+                task_id: task_id.into(), provider_id: "fake".into(), account_id: account_id.into(),
+                media_kind: "video".into(), request_json: "{}".into(),
+                request_digest: task_id.into(), idempotency_key: None, api_key_id: None,
+                now, expires_at: None,
+            }).unwrap();
+            tasks.advance("fake", account_id, task_id, created.revision, Status::Processing,
+                Some(format!("upstream-{task_id}").as_str()), None, None, None, now + 1).unwrap()
+        };
+        let task_a = make_processing("partial-a", "account-a");
+        let task_b = make_processing("partial-b", "account-b");
+        let store = Store::new(db).unwrap();
+        let asset_a = store.begin("fake", "account-a", &task_a.task_id, "video", "video/mp4", now + 2, None).unwrap();
+        let asset_b = store.begin("fake", "account-b", &task_b.task_id, "video", "video/mp4", now + 2, None).unwrap();
+        store.append("fake", "account-a", &asset_a.resource_id, 0, b"partial-a").unwrap();
+        store.append("fake", "account-b", &asset_b.resource_id, 0, b"partial-b").unwrap();
+
+        assert_eq!(store.discard_writing_for_task("fake", "account-a", &task_a.task_id).unwrap(), 1);
+        assert!(store.get("fake", "account-a", &asset_a.resource_id).unwrap().is_none());
+        assert_eq!(store.get("fake", "account-b", &asset_b.resource_id).unwrap().unwrap().state, "writing");
+        let still_active = tasks.get("fake", "account-a", &task_a.task_id).unwrap().unwrap();
+        assert_eq!(still_active.status, Status::Processing);
+        assert!(still_active.resource_id.is_none());
+    }
+
+    #[test]
     fn usage_reports_only_current_account_unexpired_media() {
         let (db, _guard) = TempDb::open("media-assets-usage");
         let tasks = TaskStore::new(db.clone());
