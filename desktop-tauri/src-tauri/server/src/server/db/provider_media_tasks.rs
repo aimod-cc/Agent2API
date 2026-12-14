@@ -606,6 +606,65 @@ mod tests {
     }
 
     #[test]
+    fn restart_recovery_preserves_upstream_jobs_and_never_requeues_local_work() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "a2a-media-restart-recovery-{}-{nonce}.db", std::process::id()
+        ));
+
+        let queued_id;
+        let local_id;
+        let upstream_id;
+        {
+            let store = Store::new(Db::open(&path).unwrap());
+
+            let queued = store.create(input("restart-queued", None, "queued-digest")).unwrap();
+            queued_id = queued.task_id.clone();
+
+            let local = store.create(input("restart-local", None, "local-digest")).unwrap();
+            let local_processing = store.advance(
+                "muse", "acct-A", &local.task_id, local.revision,
+                Status::Processing, None, None, None, None, 110,
+            ).unwrap();
+            assert_eq!(local_processing.status, Status::Processing);
+            local_id = local.task_id.clone();
+
+            let upstream = store.create(input("restart-upstream", None, "upstream-digest")).unwrap();
+            let submitted = store.record_submission(
+                "muse", "acct-A", &upstream.task_id, upstream.revision, "remote-job-42", 120,
+            ).unwrap();
+            assert_eq!(submitted.upstream_task_id.as_deref(), Some("remote-job-42"));
+            upstream_id = upstream.task_id.clone();
+        }
+
+        // Reopen the same SQLite file to model a fresh host process.
+        let reopened = Store::new(Db::open(&path).unwrap());
+        let (failed, canceled) = reopened.recover_interrupted("muse", 200, 100).unwrap();
+        assert_eq!((failed, canceled), (1, 0));
+
+        let queued = reopened.get("muse", "acct-A", &queued_id).unwrap().unwrap();
+        assert_eq!(queued.status, Status::Queued);
+
+        let local = reopened.get("muse", "acct-A", &local_id).unwrap().unwrap();
+        assert_eq!(local.status, Status::Failed);
+        assert_eq!(local.error_code.as_deref(), Some("worker_interrupted"));
+
+        let upstream = reopened.get("muse", "acct-A", &upstream_id).unwrap().unwrap();
+        assert_eq!(upstream.status, Status::Processing);
+        assert_eq!(upstream.upstream_task_id.as_deref(), Some("remote-job-42"));
+
+        let recoverable = reopened.list_recoverable("muse", 100).unwrap();
+        assert!(recoverable.iter().any(|task| task.task_id == queued_id));
+        assert!(recoverable.iter().any(|task| {
+            task.task_id == upstream_id && task.upstream_task_id.as_deref() == Some("remote-job-42")
+        }));
+        assert!(!recoverable.iter().any(|task| task.task_id == local_id));
+
+        drop(reopened);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn submission_binding_is_immutable_and_same_response_is_idempotent() {
         let store = store();
         let queued = store.create(input("submit-task", None, "digest")).unwrap();
