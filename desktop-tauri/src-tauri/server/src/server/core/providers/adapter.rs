@@ -2926,10 +2926,10 @@ mod video_capability_tests {
     #[test]
     fn submission_and_polling_are_independent_fail_closed_capabilities() {
         let models = vec![
-            json!({"id":"video-a","supports_video_generation":true}),
-            json!({"id":"video-b","supports_video_generation":true,"supports_video_task_submission":true}),
-            json!({"id":"video-c","supports_video_generation":true,"supports_video_task_polling":true}),
-            json!({"id":"video-d","supports_video_task_submission":true,"supports_video_task_polling":true}),
+            serde_json::json!({"id":"video-a","supports_video_generation":true}),
+            serde_json::json!({"id":"video-b","supports_video_generation":true,"supports_video_task_submission":true}),
+            serde_json::json!({"id":"video-c","supports_video_generation":true,"supports_video_task_polling":true}),
+            serde_json::json!({"id":"video-d","supports_video_task_submission":true,"supports_video_task_polling":true}),
         ];
         assert!(!model_declares_video_capability(&models, "video-a", "supports_video_task_submission"));
         assert!(model_declares_video_capability(&models, "video-b", "supports_video_task_submission"));
