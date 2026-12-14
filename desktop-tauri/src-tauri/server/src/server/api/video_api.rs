@@ -340,8 +340,11 @@ fn parse_byte_range(value: &str, total: u64) -> Result<(u64, u64), ()> {
 /// quoted or weakly quoted tag carries the sealed asset digest.
 fn if_none_match_matches(value: &str, digest: &str) -> bool {
     value.split(',').map(str::trim).any(|candidate| {
-        candidate == "*"
-            || candidate.strip_prefix("W/").unwrap_or(candidate).trim_matches('"') == digest
+        if candidate == "*" {
+            return true;
+        }
+        let tag = candidate.strip_prefix("W/").unwrap_or(candidate);
+        tag.strip_prefix('"').and_then(|value| value.strip_suffix('"')) == Some(digest)
     })
 }
 
@@ -660,6 +663,8 @@ mod tests {
         assert!(if_none_match_matches("*", "abc123"));
         assert!(!if_none_match_matches("\"older\"", "abc123"));
         assert!(!if_none_match_matches("W/\"abc123x\"", "abc123"));
+        assert!(!if_none_match_matches("abc123", "abc123"));
+        assert!(!if_none_match_matches("\"\"abc123\"\"", "abc123"));
         assert!(!if_none_match_matches("", "abc123"));
     }
 
