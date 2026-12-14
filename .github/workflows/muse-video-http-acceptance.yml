@@ -1,0 +1,44 @@
+name: Muse fake video HTTP acceptance
+
+on:
+  push:
+    branches:
+      - feat/muse-native-provider
+  pull_request:
+    branches:
+      - feat/muse-native-provider
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: muse-video-http-acceptance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fake-video-http-acceptance:
+    name: Fake video HTTP lifecycle (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+
+      - name: Run fake-provider HTTP lifecycle acceptance
+        run: cargo test --locked -p agent2api-server fake_provider_public_video_http_lifecycle_acceptance -- --nocapture
