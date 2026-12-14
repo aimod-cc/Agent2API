@@ -349,6 +349,7 @@ fn map_provider_status(raw: &str, cancel_requested: bool) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
 
     #[test]
     fn submission_payload_uses_host_task_id_as_stable_idempotency_key() {
