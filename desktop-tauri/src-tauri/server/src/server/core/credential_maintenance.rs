@@ -545,8 +545,9 @@ mod tests {
             ("accio_auth", 401, "NOT_LOGIN"),
             ("accio_refresh_unconfirmed", 409, "上次续期结果尚未确认"),
         ] {
+            let current = store.credential_stamp(id);
             let err = GatewayError::with_status(status, message).with_code(code);
-            assert!(note_refresh_failure(&store, id, before, &err));
+            assert!(note_refresh_failure(&store, id, current, &err));
             assert!(store.needs_relogin(id));
             note_refresh_success(&store, id);
         }
