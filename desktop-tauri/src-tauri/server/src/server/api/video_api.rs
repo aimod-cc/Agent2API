@@ -4,7 +4,7 @@
 //! by the account-isolated Muse worker; API-key identity is injected by the
 //! gateway authentication middleware and never accepted from client input.
 
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 
 use axum::{
     body::Body,
@@ -242,7 +242,7 @@ pub async fn create(
         }
     }
     if !fake_acceptance && adapter_by_id(&provider).is_none() {
-        return public_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable", "Muse 视频提供商暂不可用");
+        return public_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable", "视频提供商暂不可用");
     }
 
     let accounts = state.store().list_accounts();
@@ -258,7 +258,7 @@ pub async fn create(
         Some(id.to_string())
     });
     let Some(account) = account else {
-        return public_error(StatusCode::SERVICE_UNAVAILABLE, "no_eligible_account", "没有符合当前 API Key 账号权限的可用 Muse 账号");
+        return public_error(StatusCode::SERVICE_UNAVAILABLE, "no_eligible_account", "没有符合当前 API Key 账号权限的可用视频生成账号");
     };
 
     let input = crate::server::db::provider_media_tasks::Create {
