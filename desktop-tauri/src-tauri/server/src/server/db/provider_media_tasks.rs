@@ -783,6 +783,28 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_wins_when_upstream_finishes_before_stop_confirmation() {
+        let store = store();
+        let queued = store.create(input("fake-cancel-complete", None, "cancel-complete")).unwrap();
+        let processing = store.advance("muse", "acct-A", &queued.task_id, queued.revision,
+            Status::Processing, Some("fake-upstream-complete"), None, None, None, 200).unwrap();
+        let cancel = store.request_cancel("muse", "acct-A", &processing.task_id, 210).unwrap();
+        assert_eq!(cancel.status, Status::CancelPending);
+
+        // Provider reports completion after cancellation was requested. The
+        // worker must discard its output and persist Canceled, not leave a
+        // permanently recoverable cancel_pending task.
+        let canceled = store.advance("muse", "acct-A", &cancel.task_id, cancel.revision,
+            Status::Canceled, None, None, Some("canceled"),
+            Some("任务已请求取消；上游完成结果已丢弃"), 220).unwrap();
+        assert_eq!(canceled.status, Status::Canceled);
+        assert!(canceled.resource_id.is_none());
+        assert!(canceled.cancel_requested);
+        assert!(store.advance("muse", "acct-A", &cancel.task_id, canceled.revision,
+            Status::Processing, None, None, None, None, 230).is_err());
+    }
+
+    #[test]
     fn rejects_expiry_not_after_creation_time() {
         let store = store();
         let mut same_time = input("task-same-time", None, "digest");
