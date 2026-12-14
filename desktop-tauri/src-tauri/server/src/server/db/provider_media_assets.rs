@@ -1184,4 +1184,57 @@ mod tests {
         assert_eq!(completed_task.status, super::super::provider_media_tasks::Status::Completed);
         assert!(completed_task.resource_id.is_none());
     }
+    #[test]
+    fn orphan_cleanup_removes_only_stale_untracked_asset_files() {
+        let (db, _guard) = TempDb::open("media-assets-orphan-reconciliation");
+        let now = now_ms();
+        let tasks = TaskStore::new(db.clone());
+        let task = tasks.create(super::super::provider_media_tasks::Create {
+            task_id: "orphan-reconcile-task".into(),
+            provider_id: "muse".into(),
+            account_id: "account-a".into(),
+            media_kind: "image".into(),
+            request_json: "{}".into(),
+            request_digest: "orphan-reconcile".into(),
+            idempotency_key: None,
+            api_key_id: None,
+            now,
+            expires_at: None,
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        let known = store.begin(
+            "muse", "account-a", &task.task_id, "image", "image/png", now, None,
+        ).unwrap();
+        let known_key = store.db.with(|conn| conn.query_row(
+            "SELECT storage_key FROM provider_media_resources WHERE resource_id=?1",
+            [&known.resource_id], |row| row.get::<_, String>(0),
+        )).unwrap().unwrap();
+        let known_part = store.path(&known_key, false).unwrap();
+        let known_blob = store.path(&known_key, true).unwrap();
+        File::create(&known_blob).unwrap();
+
+        let stale_key = "asset_111111111111111111111111111111";
+        let stale_part = store.path(stale_key, false).unwrap();
+        File::create(&stale_part).unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+
+        let fresh_key = "asset_222222222222222222222222222222";
+        let fresh_blob = store.path(fresh_key, true).unwrap();
+        File::create(&fresh_blob).unwrap();
+
+        let unrelated = store.root.join("operator-notes.txt");
+        File::create(&unrelated).unwrap();
+        let directory = store.root.join("nested");
+        fs::create_dir_all(&directory).unwrap();
+
+        assert_eq!(store.cleanup_orphans().unwrap(), 1);
+        assert!(!stale_part.exists(), "stale untracked .part files are removed");
+        assert!(fresh_blob.exists(), "recent untracked files are retained for the crash window");
+        assert!(known_part.exists(), "database-referenced .part files are retained");
+        assert!(known_blob.exists(), "database-referenced .blob files are retained");
+        assert!(unrelated.exists(), "unrecognized files are ignored");
+        assert!(directory.exists(), "directories are not traversed or removed");
+    }
+
 }
