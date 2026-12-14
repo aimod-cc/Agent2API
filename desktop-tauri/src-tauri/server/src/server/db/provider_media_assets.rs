@@ -571,6 +571,12 @@ impl Store {
             let Some(name) = name.to_str() else { continue; };
             let key = name.strip_suffix(".part").or_else(|| name.strip_suffix(".blob"));
             if let Some(key) = key {
+                // Only names emitted by begin() belong to this store. A stale
+                // operator file that merely ends in .part/.blob is not ours to delete.
+                if key.len() != 36 || !key.starts_with("asset_")
+                    || !key[6..].bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                    continue;
+                }
                 if !known.contains(key) {
                     // Cross-process startup may be between file creation and row commit.
                     // Only remove orphan candidates older than 24 hours.
@@ -1231,6 +1237,14 @@ mod tests {
 
         let unrelated = store.root.join("operator-notes.txt");
         File::create(&unrelated).unwrap();
+        let unrelated_suffix = store.root.join("operator-notes.txt.part");
+        File::create(&unrelated_suffix).unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+        let malformed_asset_name = store.root.join("asset_not-a-storage-key.blob");
+        File::create(&malformed_asset_name).unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
         let directory = store.root.join("nested");
         fs::create_dir_all(&directory).unwrap();
 
@@ -1240,6 +1254,8 @@ mod tests {
         assert!(known_part.exists(), "database-referenced .part files are retained");
         assert!(known_blob.exists(), "database-referenced .blob files are retained");
         assert!(unrelated.exists(), "unrecognized files are ignored");
+        assert!(unrelated_suffix.exists(), "arbitrary stale .part files are not owned by the media store");
+        assert!(malformed_asset_name.exists(), "malformed asset keys are not owned by the media store");
         assert!(directory.exists(), "directories are not traversed or removed");
     }
 
