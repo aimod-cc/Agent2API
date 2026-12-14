@@ -206,7 +206,8 @@ async fn download_completed(
         let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| {
             crate::server::errors::GatewayError::with_status(502, "提供商视频分片不是有效 Base64")
         })?;
-        if bytes.is_empty() || bytes.len() as u64 > CHUNK_BYTES || offset + bytes.len() as u64 > total {
+        let expected_len = CHUNK_BYTES.min(total - offset);
+        if bytes.len() as u64 != expected_len || offset + bytes.len() as u64 > total {
             return Err(crate::server::errors::GatewayError::with_status(502, "提供商视频分片长度无效"));
         }
         if signature.len() < 16 {
