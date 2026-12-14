@@ -64,9 +64,7 @@ async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String
             // Polling and chunk reads are a separate provider capability from
             // generation. Providers with an account-scoped/native worker must
             // keep owning their lifecycle unless they explicitly opt in here.
-            let model = serde_json::from_str::<Value>(&task.request_json).ok()
-                .and_then(|request| request.get("model").and_then(Value::as_str).map(str::to_owned));
-            let Some(model) = model else { continue; };
+            let Some(model) = requested_model(&task.request_json) else { continue; };
             if !adapter.supports_video_task_polling(&model) {
                 continue;
             }
@@ -240,6 +238,13 @@ async fn download_completed(
     Ok(())
 }
 
+fn requested_model(request_json: &str) -> Option<String> {
+    let request: Value = serde_json::from_str(request_json).ok()?;
+    let model = request.get("model")?.as_str()?.trim();
+    if model.is_empty() || model.len() > 256 { return None; }
+    Some(model.to_owned())
+}
+
 fn safe_error_code(value: &str) -> String {
     value.chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
@@ -262,6 +267,15 @@ fn map_provider_status(raw: &str, cancel_requested: bool) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polling_requires_a_valid_model_identifier_in_task_request() {
+        assert_eq!(requested_model(r#"{"model":"muse-video"}"#).as_deref(), Some("muse-video"));
+        assert_eq!(requested_model(r#"{"model":"  model-x  "}"#).as_deref(), Some("model-x"));
+        assert_eq!(requested_model(r#"{"prompt":"no model"}"#), None);
+        assert_eq!(requested_model(r#"{"model":""}"#), None);
+        assert_eq!(requested_model("not-json"), None);
+    }
 
     #[test]
     fn unknown_provider_status_never_becomes_completed() {
