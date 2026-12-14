@@ -339,7 +339,8 @@ impl Store {
     ) -> Result<Task, String> {
         if upstream_task_id.trim().is_empty()
             || upstream_task_id != upstream_task_id.trim()
-            || upstream_task_id.len() > 512 {
+            || upstream_task_id.len() > 512
+            || upstream_task_id.chars().any(char::is_control) {
             return Err("上游视频任务 ID 无效".into());
         }
         self.db.with_mut(|conn| {
@@ -664,6 +665,12 @@ mod tests {
         ).is_err());
         assert!(store.record_submission(
             "muse", "acct-A", "submit-invalid-id", queued.revision, "upstream-1 ", 200,
+        ).is_err());
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-invalid-id", queued.revision, "upstream\\n1", 200,
+        ).is_err());
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-invalid-id", queued.revision, "upstream\\u{0000}1", 200,
         ).is_err());
         assert!(store.record_submission(
             "muse", "acct-A", "submit-invalid-id", queued.revision, &"x".repeat(513), 200,
