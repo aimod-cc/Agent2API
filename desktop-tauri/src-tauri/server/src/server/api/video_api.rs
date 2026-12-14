@@ -33,10 +33,14 @@ pub const MAX_MULTIPART_BYTES: usize = 40 * 1024;
 /// Keep public video traffic fail-closed until fake-provider lifecycle acceptance passes.
 pub const PUBLIC_VIDEO_API_ENABLED: bool = false;
 
-fn public_video_gate() -> Result<(), Response> {
-    if PUBLIC_VIDEO_API_ENABLED { Ok(()) } else {
+fn public_video_gate(fake_acceptance: bool) -> Result<(), Response> {
+    if PUBLIC_VIDEO_API_ENABLED || (cfg!(test) && fake_acceptance) { Ok(()) } else {
         Err(public_error(StatusCode::SERVICE_UNAVAILABLE, "video_api_not_enabled", "公开视频 API 尚未通过 Fake Provider 验收，暂未启用"))
     }
+}
+
+fn fake_acceptance_enabled(mode: Option<&Extension<bool>>) -> bool {
+    cfg!(test) && mode.is_some_and(|value| value.0)
 }
 
 fn public_error(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
@@ -166,6 +170,7 @@ pub async fn create(
     State(state): State<ServerState>,
     Extension(identity): Extension<ApiKeyIdentity>,
     scope: Option<Extension<KeyScope>>,
+    fake_mode: Option<Extension<bool>>,
     headers: HeaderMap,
     multipart: Multipart,
 ) -> Response {
@@ -176,7 +181,8 @@ pub async fn create(
     };
     // Parse under the strict streaming byte budget before returning the feature gate.
     // Oversized requests must consistently fail with 413 even while public creation is disabled.
-    if let Err(response) = public_video_gate() { return response; }
+    let fake_acceptance = fake_acceptance_enabled(fake_mode.as_ref());
+    if let Err(response) = public_video_gate(fake_acceptance) { return response; }
     if model != VIDEO_MODEL {
         return public_error(StatusCode::BAD_REQUEST, "model_not_supported", "当前视频接口仅支持 muse-video");
     }
@@ -226,7 +232,7 @@ pub async fn create(
             return (StatusCode::ACCEPTED, Json(public_task(&existing))).into_response();
         }
     }
-    if !plugin_host::serves_provider(VIDEO_PROVIDER) {
+    if !fake_acceptance && !plugin_host::serves_provider(VIDEO_PROVIDER) {
         return public_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable", "Muse 视频提供商暂不可用");
     }
 
@@ -271,9 +277,10 @@ pub async fn create(
 pub async fn get(
     State(state): State<ServerState>,
     Extension(identity): Extension<ApiKeyIdentity>,
+    fake_mode: Option<Extension<bool>>,
     Path(task_id): Path<String>,
 ) -> Response {
-    if let Err(response) = public_video_gate() { return response; }
+    if let Err(response) = public_video_gate(fake_acceptance_enabled(fake_mode.as_ref())) { return response; }
     let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
     match task_store(&state).and_then(|store| store.get_by_api_key(&owner, &task_id)
         .map_err(|message| public_error(StatusCode::INTERNAL_SERVER_ERROR, "video_task_read_failed", message))) {
@@ -287,15 +294,19 @@ pub async fn get(
 pub async fn cancel(
     State(state): State<ServerState>,
     Extension(identity): Extension<ApiKeyIdentity>,
+    fake_mode: Option<Extension<bool>>,
     Path(task_id): Path<String>,
 ) -> Response {
-    if let Err(response) = public_video_gate() { return response; }
+    let fake_acceptance = fake_acceptance_enabled(fake_mode.as_ref());
+    if let Err(response) = public_video_gate(fake_acceptance) { return response; }
     let owner = match api_key_owner(&identity) { Ok(value) => value, Err(response) => return response };
     let store = match task_store(&state) { Ok(value) => value, Err(response) => return response };
     match store.request_cancel_by_api_key(&owner, &task_id, now_ms()) {
         Ok(task) => {
             if task.status == Status::CancelPending {
-                let stopped = if let Some(host) = plugin_host::host_for_provider(VIDEO_PROVIDER) {
+                let stopped = if fake_acceptance {
+                    Ok(json!({"cancel_recorded":true}))
+                } else if let Some(host) = plugin_host::host_for_provider(VIDEO_PROVIDER) {
                     host.call("admin.action", json!({
                         "provider":VIDEO_PROVIDER,
                         "account":task.account_id,
@@ -488,8 +499,9 @@ pub async fn content(
     Extension(identity): Extension<ApiKeyIdentity>,
     Path(task_id): Path<String>,
     headers: HeaderMap,
+    fake_mode: Option<Extension<bool>>,
 ) -> Response {
-    if let Err(response) = public_video_gate() { return response; }
+    if let Err(response) = public_video_gate(fake_acceptance_enabled(fake_mode.as_ref())) { return response; }
     serve_content(state, task_id, identity, headers, false).await
 }
 
@@ -499,8 +511,9 @@ pub async fn content_head(
     Extension(identity): Extension<ApiKeyIdentity>,
     Path(task_id): Path<String>,
     headers: HeaderMap,
+    fake_mode: Option<Extension<bool>>,
 ) -> Response {
-    if let Err(response) = public_video_gate() { return response; }
+    if let Err(response) = public_video_gate(fake_acceptance_enabled(fake_mode.as_ref())) { return response; }
     serve_content(state, task_id, identity, headers, true).await
 }
 
@@ -610,7 +623,8 @@ mod tests {
     #[test]
     fn public_video_routes_remain_fail_closed_until_fake_provider_acceptance() {
         assert!(!PUBLIC_VIDEO_API_ENABLED);
-        assert!(public_video_gate().is_err());
+        assert!(public_video_gate(false).is_err());
+        assert!(public_video_gate(true).is_err() == !cfg!(test));
     }
 
     // Database/store simulation only: this deliberately does not claim to exercise
