@@ -24,7 +24,7 @@ import {
 import { t } from '../i18n'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { AgentIcon, AgentSelect } from './agent-actions'
-import { catalogModel, refreshCatalogModels, useAgentCatalog, type CatalogModel } from './agent-catalog'
+import { catalogModel, hasCatalogUpdates, refreshCatalogModels, syncCatalogModels, useAgentCatalog, type CatalogModel } from './agent-catalog'
 import { cloneProfile, fillDefaultProfile, gatewayUrlFor, profileSignature, protocolLabel, validateDraft } from './agent-model'
 import { WritePreview } from './agent-preview'
 import {
@@ -213,6 +213,10 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
   const unavailableModels = React.useMemo(
     () => collectUnavailable(draft),
     [draft, isClaude, validationClient.supportsModels, catalogLoading, catalogError, catalog]
+  )
+  const catalogStale = React.useMemo(
+    () => isGateway && !catalogLoading && !catalogError && validationClient.supportsModels && hasCatalogUpdates(validationClient, draft, catalog),
+    [isGateway, catalogLoading, catalogError, validationClient, draft, catalog]
   )
 
   const close = async () => {
@@ -549,6 +553,8 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
                     catalog={catalog}
                     disabled={busy}
                     native={native}
+                    catalogStale={catalogStale}
+                    onSyncCatalog={() => update({ models: syncCatalogModels(validationClient, draft.models, catalog) })}
                     update={update}
                   />
                 ) : (
@@ -603,7 +609,7 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
               </Button>
             </>
           ) : native ? (
-            <Button disabled={busy || !dirty} onClick={() => void saveAndApply()}>
+            <Button disabled={busy || (!dirty && !catalogStale)} onClick={() => void saveAndApply()}>
               {previewing ? t('处理中…') : t('预览并保存')}
             </Button>
           ) : (

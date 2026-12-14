@@ -93,6 +93,8 @@ export function SplitModelsWorkspace({
   catalog,
   disabled,
   native,
+  catalogStale = false,
+  onSyncCatalog,
   update,
 }: {
   client: AgentClient
@@ -100,6 +102,8 @@ export function SplitModelsWorkspace({
   catalog: CatalogModel[]
   disabled: boolean
   native: boolean
+  catalogStale?: boolean
+  onSyncCatalog?: () => void
   update: (patch: Partial<AgentProfile>) => void
 }) {
   const isGateway = draft.kind === 'gateway'
@@ -310,6 +314,12 @@ export function SplitModelsWorkspace({
             <span className='text-[13px] font-semibold text-foreground'>{t('已选模型')}</span>
             <Badge variant='outline' shape='tag'>{draft.models.filter(m => m.id).length}</Badge>
             <div className='ml-auto flex items-center gap-1'>
+              {isGateway && catalogStale && onSyncCatalog ? (
+                <Button type='button' variant='ghost' size='xs' disabled={disabled} onClick={onSyncCatalog}>
+                  <AgentIcon name='refresh' size={12} />
+                  {t('同步目录能力')}
+                </Button>
+              ) : null}
               {isGateway ? (
                 <Button type='button' variant='ghost' size='xs' disabled={disabled || remaining <= 0} onClick={addManual}>
                   <AgentIcon name='plus' size={12} />
