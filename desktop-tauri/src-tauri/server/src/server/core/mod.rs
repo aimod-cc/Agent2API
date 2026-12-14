@@ -130,6 +130,7 @@ pub mod privacy;
 pub mod task_plugins;
 pub mod prompt;
 pub mod protocol;
+pub mod provider_media_worker;
 pub mod providers;
 pub mod proxy_pool;
 pub mod proxy_rotate;
