@@ -25,6 +25,8 @@ use crate::server::http::raw_json;
 use crate::server::ServerState;
 
 const OLLAMA_COMPAT_VERSION: &str = "0.12.0";
+/// 模型条目没声明输入窗口时的兜底值。它只该是「探测不到」的退路，
+/// 不该被当成真实窗口 —— 取不到真实值时会静默按 128k 截断，掩盖字段缺失。
 const DEFAULT_CONTEXT_LENGTH: u64 = 128_000;
 
 /// GET /api/version
@@ -273,7 +275,13 @@ fn find_catalog_model<'a>(catalog: &'a Value, requested: &str) -> Option<&'a Val
 }
 
 fn extract_context_length(item: &Value) -> Option<u64> {
-    item.get("maxInputTokens")
+    // `/v1/models` 的条目由 `core::models::shape` 导出，键名统一转成 snake_case
+    // （`maxInputTokens` → `max_input_tokens`），所以 catalog 里的键是
+    // `max_input_tokens`；camelCase 只在未过 shape 的原始模型条目上出现。
+    // 两边都认，否则永远取不到、静默落到 DEFAULT_CONTEXT_LENGTH。
+    item.get("max_input_tokens")
+        .or_else(|| item.get("maxInputTokens"))
+        .or_else(|| item.get("context_window"))
         .or_else(|| item.get("contextWindow"))
         .or_else(|| item.get("context_length"))
         .and_then(Value::as_u64)
@@ -670,4 +678,45 @@ fn make_ollama_chunk(
     let mut s = Value::Object(obj).to_string();
     s.push('\n');
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extract_context_length_reads_shaped_catalog_item() {
+        // `/v1/models` 导出的是 snake_case 键；catalog 条目就是这个形状。
+        let item = json!({ "id": "deepseek-flash", "max_input_tokens": 1_048_576u64 });
+        assert_eq!(extract_context_length(&item), Some(1_048_576));
+    }
+
+    #[test]
+    fn extract_context_length_still_reads_camel_case_and_aliases() {
+        assert_eq!(
+            extract_context_length(&json!({ "maxInputTokens": 200_000u64 })),
+            Some(200_000)
+        );
+        assert_eq!(
+            extract_context_length(&json!({ "context_window": 98_304u64 })),
+            Some(98_304)
+        );
+        assert_eq!(
+            extract_context_length(&json!({ "contextWindow": 65_536u64 })),
+            Some(65_536)
+        );
+        assert_eq!(
+            extract_context_length(&json!({ "context_length": 32_768u64 })),
+            Some(32_768)
+        );
+    }
+
+    #[test]
+    fn extract_context_length_rejects_missing_or_zero() {
+        // 取不到时返回 None，由调用方回落 DEFAULT_CONTEXT_LENGTH；
+        // 0 视为「未声明」，不能当成窗口 0。
+        assert_eq!(extract_context_length(&json!({ "id": "x" })), None);
+        assert_eq!(extract_context_length(&json!({ "max_input_tokens": 0u64 })), None);
+    }
 }
