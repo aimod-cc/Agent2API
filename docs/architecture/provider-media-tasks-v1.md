@@ -1,6 +1,6 @@
 # Provider Media Tasks v1 (RFC)
 
-Status: partial implementation on the Muse integration branch. Durable task/resource schema, host-owned persistent media storage, provider-facing media asset bridge, protected management endpoints, API-key-owned task persistence, and Muse-specific public video handlers are implemented. Public video handlers are deliberately fail-closed (HTTP 503) until the fake-provider lifecycle acceptance suite passes. Generic provider dispatch and restart polling orchestration remain incomplete; live Muse acceptance is a separate gate.
+Status: partial implementation on the Muse integration branch. Durable task/resource schema, host-owned persistent media storage, provider-facing media asset bridge, protected management endpoints, API-key-owned task persistence, provider-neutral video model capability lookup, provider-neutral public task ownership/content routing, and adapter-based cancellation dispatch are implemented. Public video handlers are deliberately fail-closed (HTTP 503) until the fake-provider lifecycle acceptance suite passes. Provider-specific scheduled workers still own upstream submission/polling and must obey the shared host task state machine; restart polling orchestration and live Muse acceptance remain separate gates.
 
 ## Why this contract is needed
 
@@ -24,6 +24,19 @@ The Provider owns:
 - producing validated media resources and metadata.
 
 The native helper remains a narrowly scoped browser runtime. It must not become a general filesystem or arbitrary network API.
+
+## ProviderAdapter integration (partial)
+
+The gateway now treats video generation as an explicit provider model capability rather than a Muse-only route:
+
+- A plugin model descriptor must include `supports_video_generation: true` on the model record. Missing or false metadata means unsupported.
+- `RpcAdapter` snapshots the declared video model IDs from the provider handshake; `ProviderAdapter::supports_video_generation(model)` is the common capability check.
+- `POST /v1/videos` resolves the requested model to an installed provider that declares the capability, applies API-Key provider/model/account scope, and stores that provider ID on the durable task.
+- Public task lookup and cancellation are API-Key-owned across providers. Content retrieval uses the provider ID persisted on the task, not a hard-coded Muse identifier.
+- Cancellation dispatch goes through `ProviderAdapter::cancel_video_async`, which maps to the standard `media.cancel_video_generation` plugin action.
+- The HTTP request only creates the host-owned durable task and returns acceptance. A provider's scheduled worker is responsible for consuming queued tasks, submitting exactly once, polling existing upstream task IDs, and writing output through the host asset bridge. A provider must not mark a task complete before its output resource is sealed.
+
+This does not claim that arbitrary plugins already implement video generation. They must declare model capability and implement a worker that honors the host task/resource contract before their models become eligible.
 
 ## Common task state
 
