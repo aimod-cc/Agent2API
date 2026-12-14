@@ -107,29 +107,46 @@ async fn submit_one(
     let request: Value = serde_json::from_str(&task.request_json).map_err(|_| {
         crate::server::errors::GatewayError::with_status(400, "视频任务请求数据无效")
     })?;
-    let payload = json!({
-        "task_id": task.task_id,
-        "idempotency_key": task.task_id,
-        "request": request,
-        "revision": task.revision,
-    });
+    let payload = submission_payload(task, request);
     let result = adapter.generate_video_async(accounts, &task.account_id, &payload).await?;
     let upstream_id = result.get("upstream_task_id").and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty() && value.len() <= 512)
         .ok_or_else(|| crate::server::errors::GatewayError::with_status(
             502, "提供商未返回有效的上游视频任务标识",
         ))?;
-    tasks.record_submission(
+    if tasks.record_submission(
         &task.provider_id,
         &task.account_id,
         &task.task_id,
         task.revision,
         upstream_id,
         crate::server::logging::now_ms(),
-    ).map_err(|_| crate::server::errors::GatewayError::with_status(
-        409, "视频任务提交结果发生并发变化",
-    ))?;
+    ).is_err() {
+        // If cancellation won the race after upstream acceptance, best-effort
+        // cancel the exact accepted job. Do not cancel on an ordinary stale-CAS
+        // conflict: another host worker may already have persisted this same ID.
+        if tasks.get(&task.provider_id, &task.account_id, &task.task_id)
+            .ok().flatten().is_some_and(|current| current.cancel_requested) {
+            let cancel = json!({
+                "task_id": task.task_id,
+                "upstream_task_id": upstream_id,
+            });
+            let _ = adapter.cancel_video_async(accounts, &task.account_id, &cancel).await;
+        }
+        return Err(crate::server::errors::GatewayError::with_status(
+            409, "视频任务提交结果发生并发变化",
+        ));
+    }
     Ok(())
+}
+
+fn submission_payload(task: &Task, request: Value) -> Value {
+    json!({
+        "task_id": task.task_id,
+        "idempotency_key": task.task_id,
+        "request": request,
+        "revision": task.revision,
+    })
 }
 
 async fn poll_one(
@@ -314,6 +331,37 @@ fn map_provider_status(raw: &str, cancel_requested: bool) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submission_payload_uses_host_task_id_as_stable_idempotency_key() {
+        let task = Task {
+            task_id: "host-task-123".into(),
+            provider_id: "fake".into(),
+            account_id: "account-1".into(),
+            media_kind: "video".into(),
+            status: Status::Queued,
+            request_json: r#"{"model":"fake-video"}"#.into(),
+            request_digest: "digest".into(),
+            idempotency_key: None,
+            upstream_task_id: None,
+            resource_id: None,
+            error_code: None,
+            error_message: None,
+            cancel_requested: false,
+            poll_attempts: 0,
+            revision: 7,
+            created_at: 1,
+            updated_at: 1,
+            expires_at: None,
+            api_key_id: None,
+        };
+        let request = json!({"model":"fake-video","prompt":"hello"});
+        let payload = submission_payload(&task, request.clone());
+        assert_eq!(payload["task_id"], "host-task-123");
+        assert_eq!(payload["idempotency_key"], "host-task-123");
+        assert_eq!(payload["request"], request);
+        assert_eq!(payload["revision"], 7);
+    }
 
     #[test]
     fn polling_requires_a_valid_model_identifier_in_task_request() {
