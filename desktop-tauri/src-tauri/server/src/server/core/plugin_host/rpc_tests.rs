@@ -121,3 +121,27 @@ fn legacy_errors_without_classification_keep_their_fallback_behavior() {
         UpstreamErrorClass::Fatal { status: 403, .. }
     ));
 }
+
+#[test]
+fn video_generation_is_enabled_only_for_explicitly_declared_models() {
+    let info = serde_json::from_value(serde_json::json!({
+        "id": "demo",
+        "label": "测试",
+        "default_models": [
+            {"id": "demo-video", "kind": "video", "supports_video_generation": true},
+            {"id": "demo-image", "kind": "image", "supports_image_generation": true},
+            {"id": "demo-unknown", "kind": "video"}
+        ]
+    })).expect("provider model metadata should deserialize");
+    let host = Arc::new(Host::new(
+        HostOptions::new("unused-test-plugin"),
+        Arc::new(super::super::tests::TestCallbacks),
+    ));
+    let adapter = RpcAdapter::new("demo".into(), ProviderKind::WorkBuddy, host, info);
+
+    assert!(adapter.supports_video_generation("demo-video"));
+    assert!(adapter.supports_video_generation("DEMO-VIDEO"));
+    assert!(!adapter.supports_video_generation("demo-image"));
+    assert!(!adapter.supports_video_generation("demo-unknown"));
+    assert!(!adapter.supports_video_generation(""));
+}
