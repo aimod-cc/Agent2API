@@ -1064,8 +1064,9 @@ mod tests {
                 request_digest: task_id.into(), idempotency_key: None, api_key_id: None,
                 now, expires_at: None,
             }).unwrap();
+            let upstream_id = format!("upstream-{task_id}");
             tasks.advance("fake", account_id, task_id, created.revision, Status::Processing,
-                Some(format!("upstream-{task_id}").as_str()), None, None, None, now + 1).unwrap()
+                Some(&upstream_id), None, None, None, now + 1).unwrap()
         };
         let task_a = make_processing("partial-a", "account-a");
         let task_b = make_processing("partial-b", "account-b");
