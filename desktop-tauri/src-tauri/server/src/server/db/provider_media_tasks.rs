@@ -809,7 +809,7 @@ mod tests {
         let queued = store.create(request).unwrap();
         let processing = store.advance(
             "muse", "acct-A", &queued.task_id, queued.revision,
-            Status::Processing, Some("upstream-cancel-race".into()), None, None, None, 200,
+            Status::Processing, Some("upstream-cancel-race"), None, None, None, 200,
         ).unwrap();
 
         let barrier = Arc::new(Barrier::new(8));
@@ -836,7 +836,7 @@ mod tests {
         assert_eq!(persisted.revision, processing.revision + 1);
         assert!(store.advance(
             "muse", "acct-A", &persisted.task_id, persisted.revision,
-            Status::Completed, None, Some("late-resource".into()), None, None, 500,
+            Status::Completed, None, Some("late-resource"), None, None, 500,
         ).is_err());
     }
 
