@@ -966,6 +966,9 @@ impl ServerState {
                 Ok(_) => {}
                 Err(error) => logging::log("[Media]", &format!("媒体任务启动恢复失败：{error}")),
             }
+            // Provider-neutral polling is separate from the Muse local-browser worker.
+            // It only consumes tasks with a persisted upstream ID and never resubmits.
+            core::provider_media_worker::spawn(media_db.clone(), self.store.clone());
             crate::spawn_task(async move {
                 loop {
                     let db = media_db.clone();
