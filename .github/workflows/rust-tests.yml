@@ -2,7 +2,7 @@ name: rust-tests
 
 on:
   push:
-    branches: [main, beta]
+    branches: [main, beta, feat/muse-native-provider]
     paths:
       - 'desktop-tauri/src-tauri/**'
       - 'scripts/cargo-test.mjs'
