@@ -1071,7 +1071,7 @@ mod tests {
             }).unwrap();
             let upstream_id = format!("upstream-{task_id}");
             tasks.advance("fake", account_id, task_id, created.revision, Status::Processing,
-                Some(&upstream_id), None, None, None, now + 1).unwrap()
+                Some(upstream_id.as_str()), None, None, None, now + 1).unwrap()
         };
         let task_a = make_processing("partial-a", "account-a");
         let task_b = make_processing("partial-b", "account-b");
