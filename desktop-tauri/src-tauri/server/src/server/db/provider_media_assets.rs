@@ -1080,6 +1080,10 @@ mod tests {
         let asset_b = store.begin("fake", "account-b", &task_b.task_id, "video", "video/mp4", now + 2, None).unwrap();
         store.append("fake", "account-a", &asset_a.resource_id, 0, b"partial-a").unwrap();
         store.append("fake", "account-b", &asset_b.resource_id, 0, b"partial-b").unwrap();
+        tasks.advance("fake", "account-a", &task_a.task_id, task_a.revision, Status::Processing,
+            None, Some(&asset_a.resource_id), None, None, now + 3).unwrap();
+        tasks.advance("fake", "account-b", &task_b.task_id, task_b.revision, Status::Processing,
+            None, Some(&asset_b.resource_id), None, None, now + 3).unwrap();
 
         assert_eq!(store.discard_writing_for_task("fake", "account-a", &task_a.task_id).unwrap(), 1);
         assert!(store.get("fake", "account-a", &asset_a.resource_id).unwrap().is_none());
