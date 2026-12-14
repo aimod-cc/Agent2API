@@ -771,6 +771,25 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                 );
 
                 let response = router.clone().oneshot(
+                    Request::builder().method("GET").uri(format!("/v1/videos/{task_id}/content"))
+                        .header("x-api-key", "fake-video-key").header("if-none-match", expected_etag.as_str())
+                        .body(Body::empty()).unwrap()
+                ).await.unwrap();
+                assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+
+                // A stale If-Range suppresses the partial response and returns the full small asset.
+                let response = router.clone().oneshot(
+                    Request::builder().method("GET").uri(format!("/v1/videos/{task_id}/content"))
+                        .header("x-api-key", "fake-video-key").header("range", "bytes=4-11")
+                        .header("if-range", "\"stale\"").body(Body::empty()).unwrap()
+                ).await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(
+                    axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap().as_ref(),
+                    video
+                );
+
+                let response = router.clone().oneshot(
                     Request::builder().method("HEAD").uri(format!("/v1/videos/{task_id}/content"))
                         .header("x-api-key", "fake-video-key").body(Body::empty()).unwrap()
                 ).await.unwrap();
