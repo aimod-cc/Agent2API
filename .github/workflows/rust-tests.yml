@@ -28,12 +28,14 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
   CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '5'
+  CARGO_HTTP_TIMEOUT: '120'
 
 jobs:
   server:
     name: 服务端测试 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
