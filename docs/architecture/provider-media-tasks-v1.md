@@ -324,3 +324,18 @@ solve the external side-effect crash window: if upstream creation succeeds and
 the host crashes before persisting the response, only provider-side idempotent
 create (or a provider lookup-by-host-task-id operation) can safely recover.
 Without that guarantee, the host must not automatically repeat create.
+
+
+## Current generic worker boundary (2026-12-14)
+
+The host now has two separately gated generic worker capabilities:
+
+- **Submission** is opt-in only when the selected model metadata declares both `supports_video_generation=true` and `supports_video_task_submission=true`. The worker considers only queued tasks without an upstream task ID and passes the durable host task ID as both `task_id` and `idempotency_key` to the provider. A successful response must contain a trimmed, non-empty upstream task ID no longer than 512 bytes; the host binds it with `Store::record_submission` using revision compare-and-swap.
+- **Polling and chunk retrieval** are independently opt-in only when model metadata declares both `supports_video_generation=true` and `supports_video_task_polling=true`. Recovery never replays a create operation; it can only poll tasks that already have a durable upstream task ID.
+- The two opt-ins are intentionally independent. A provider may submit without being ready for host polling, or poll externally-created tasks without allowing host submission. Missing, malformed, or incomplete metadata fails closed.
+- The host-side CAS prevents stale workers from replacing a task's upstream ID, and replaying the same ID is idempotent. It cannot close the external side-effect crash window. Providers must deduplicate create by the supplied host task ID across process restarts (or provide a durable lookup by that ID) before enabling generic submission.
+- **Muse remains opted out of both generic submission and generic polling.** Its account-scoped Chromium worker creates and processes browser tasks itself; the returned identifier is a host task ID, not a separately durable upstream task ID. Do not add either opt-in until a real host-ID-to-upstream-ID mapping, replay-safe create, poll, cancel, and restart recovery have been implemented and accepted.
+
+### Verification boundary
+
+The worker helper unit tests and SQLite store tests cover payload identity, capability gating, strict upstream-ID validation, and compare-and-swap binding. They do not by themselves prove a complete fake-provider RPC lifecycle through Wasmtime/native helper and the public HTTP router. The public `/v1/videos` feature flag therefore remains disabled. Keep the route disabled until the full fake-provider acceptance matrix above runs against the actual host/provider RPC path, including key isolation, restart recovery, cancellation races, and range downloads. A green workflow on an older commit is not evidence for the current branch head.
