@@ -352,7 +352,11 @@ fn validate_video_signature(
 
 fn validated_upstream_task_id(value: Option<&Value>) -> Option<&str> {
     let value = value?.as_str()?;
-    (!value.is_empty() && value == value.trim() && value.len() <= 512).then_some(value)
+    (!value.is_empty()
+        && value == value.trim()
+        && value.len() <= 512
+        && !value.chars().any(char::is_control))
+        .then_some(value)
 }
 
 /// A missing or malformed status is a broken provider response, not an
@@ -455,6 +459,8 @@ mod tests {
         assert_eq!(validated_upstream_task_id(Some(&json!("   "))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!(" remote-task-1"))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("remote-task-1 "))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!("remote\\ntask"))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!("remote\\u0000task"))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(513)))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(512)))).map(str::len), Some(512));
     }
