@@ -583,6 +583,43 @@ impl Store {
         Ok(removed)
     }
 
+    /// Discard incomplete uploads for one non-terminal task before retrying a
+    /// provider chunk transfer. Unlike public delete(), this does not fail the
+    /// task or touch a sealed resource.
+    pub fn discard_writing_for_task(
+        &self, provider: &str, account: &str, task_id: &str,
+    ) -> Result<usize, String> {
+        let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
+        let removed = self.db.with_mut(|conn| -> Result<Vec<String>, String> {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let mut statement = tx.prepare(
+                "SELECT r.resource_id,r.storage_key
+                 FROM provider_media_resources r
+                 JOIN provider_media_tasks t ON t.task_id=r.task_id
+                 WHERE r.task_id=?1 AND t.provider_id=?2 AND t.account_id=?3
+                   AND r.state='writing' AND t.status IN ('queued','processing','cancel_pending')",
+            ).map_err(|e| e.to_string())?;
+            let rows = statement.query_map(params![task_id,provider,account], |row| {
+                Ok((row.get::<_,String>(0)?, row.get::<_,String>(1)?))
+            }).map_err(|e| e.to_string())?;
+            let found = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+            drop(statement);
+            for (resource_id, _) in &found {
+                tx.execute(
+                    "DELETE FROM provider_media_resources WHERE resource_id=?1 AND state='writing'",
+                    [resource_id],
+                ).map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(found.into_iter().map(|(_,key)| key).collect())
+        }).ok_or("媒体资源数据库暂不可用")??;
+        let count = removed.len();
+        for key in removed {
+            let _ = fs::remove_file(self.path(&key, false)?);
+        }
+        Ok(count)
+    }
+
     /// Delete only the caller's resource. The completed task record remains as
     /// an audit entry, but its now-removed output reference is cleared.
     pub fn delete(&self, provider: &str, account: &str, resource_id: &str) -> Result<bool, String> {
