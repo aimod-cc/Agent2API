@@ -53,6 +53,9 @@ jobs:
           cache-on-failure: true
       - name: 单元测试
         run: node scripts/cargo-test.mjs
+      - name: Fake Provider HTTP 视频全生命周期验收
+        working-directory: desktop-tauri/src-tauri
+        run: cargo test --locked -p agent2api-server --lib fake_provider_public_video_http_lifecycle_acceptance -- --nocapture
       - name: 检查服务端可执行入口编译
         # 只在最快的 ubuntu-latest 上顺带检查 bin 入口。
         if: matrix.os == 'ubuntu-latest'
