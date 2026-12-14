@@ -160,12 +160,12 @@ async fn poll_one(
         "revision": task.revision,
     });
     let snapshot = adapter.poll_video_async(accounts, &task.account_id, &request).await?;
-    let returned_upstream = snapshot.get("upstream_task_id").and_then(Value::as_str);
-    if returned_upstream.is_some_and(|value| value != upstream_id) {
+    if !poll_response_matches_upstream_task_id(&snapshot, upstream_id) {
         return Err(crate::server::errors::GatewayError::with_status(
-            502, "提供商轮询返回了不匹配的上游任务标识",
+            502, "提供商轮询返回了无效或不匹配的上游任务标识",
         ));
     }
+    let returned_upstream = snapshot.get("upstream_task_id").and_then(Value::as_str);
     let raw_status = snapshot.get("status").and_then(Value::as_str).unwrap_or("");
     let now = crate::server::logging::now_ms();
 
@@ -352,6 +352,17 @@ fn validated_upstream_task_id(value: Option<&Value>) -> Option<&str> {
     (!value.is_empty() && value == value.trim() && value.len() <= 512).then_some(value)
 }
 
+/// Providers may omit the echoed upstream ID, but if they include the field it
+/// must be a valid opaque ID matching the host's persisted binding. In
+/// particular, numbers, null, blank strings, and whitespace-padded IDs must
+/// never be silently treated as an omitted field.
+fn poll_response_matches_upstream_task_id(snapshot: &Value, expected: &str) -> bool {
+    match snapshot.get("upstream_task_id") {
+        None => true,
+        Some(value) => validated_upstream_task_id(Some(value)) == Some(expected),
+    }
+}
+
 fn requested_model(request_json: &str) -> Option<String> {
     let request: Value = serde_json::from_str(request_json).ok()?;
     let model = request.get("model")?.as_str()?.trim();
@@ -431,6 +442,27 @@ mod tests {
         assert_eq!(validated_upstream_task_id(Some(&json!("remote-task-1 "))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(513)))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(512)))).map(str::len), Some(512));
+    }
+
+    #[test]
+    fn poll_response_rejects_malformed_or_changed_upstream_task_ids() {
+        let expected = "remote-task-1";
+        assert!(poll_response_matches_upstream_task_id(&json!({"status":"processing"}), expected));
+        assert!(poll_response_matches_upstream_task_id(
+            &json!({"upstream_task_id":"remote-task-1"}), expected
+        ));
+        for invalid in [
+            json!({"upstream_task_id":null}),
+            json!({"upstream_task_id":123}),
+            json!({"upstream_task_id":""}),
+            json!({"upstream_task_id":"  "}),
+            json!({"upstream_task_id":" remote-task-1"}),
+            json!({"upstream_task_id":"remote-task-1 "}),
+            json!({"upstream_task_id":"different-task"}),
+            json!({"upstream_task_id":"x".repeat(513)}),
+        ] {
+            assert!(!poll_response_matches_upstream_task_id(&invalid, expected));
+        }
     }
 
     #[test]
