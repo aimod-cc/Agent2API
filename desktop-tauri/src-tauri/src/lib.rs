@@ -749,6 +749,9 @@ pub fn run() {
             commands::window_is_maximized,
             commands::window_is_hidden,
         ]))
+        .on_menu_event(|app, event| {
+            tray::handle_app_menu_event(app, &event);
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             server::core::update::set_desktop_shell(true);
@@ -875,6 +878,13 @@ pub fn run() {
                     }
                 }
             });
+
+            // macOS 上将默认应用菜单中的 Cmd+Q 接入协调退出，既优雅停机也避免残留运行标记（issue #893）。
+            if cfg!(target_os = "macos") {
+                if let Err(error) = tray::install_macos_app_menu(&handle) {
+                    eprintln!("[menu] 初始化 macOS 应用菜单失败: {error}");
+                }
+            }
 
             // 托盘先建好再建窗口：开机自启不显示窗口，托盘是唯一入口（macOS 关闭托盘图标时跳过）
             if !cfg!(target_os = "macos") || app_settings.show_tray_icon {

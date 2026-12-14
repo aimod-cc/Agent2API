@@ -399,9 +399,11 @@ pub(crate) fn force_exit_now(app: &AppHandle, code: i32) {
 }
 
 pub(crate) fn on_exit(app: &AppHandle) {
-    if allowed(&app.state::<AppState>()) {
-        crate::crash_marker::clear_session();
-    } else {
+    // 能够走到 RunEvent::Exit 说明主事件循环正由系统或应用正常收尾
+    // （如 macOS Cmd+Q、程序坞「退出」、系统关机/注销等），并非崩溃、OOM 或被强杀；
+    // 无论是否经过前置退出门，都必须清理运行标记，避免下次启动误报异常退出（issue #893）。
+    crate::crash_marker::clear_session();
+    if !allowed(&app.state::<AppState>()) {
         // Exit已不能阻止进程结束，不在这里派出清理后假装它有时间完成。
         eprintln!("[Exit] 程序在未取得安全退出确认时结束；未确认所有本地任务或远端资源已回收");
     }
