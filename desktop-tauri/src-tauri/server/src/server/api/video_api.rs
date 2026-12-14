@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use sha2::Digest;
 
 use crate::server::{
-    core::{key_scope::KeyScope, plugin_host},
+    core::{key_scope::KeyScope, plugin_host, providers::{adapter::adapter_by_id, catalog::{direct_wire_target_for_provider, providers_for_model}}},
     db::{
         provider_media_assets::Store as AssetStore,
         provider_media_tasks::{Status, Store as TaskStore, Task},
@@ -183,15 +183,24 @@ pub async fn create(
     // Oversized requests must consistently fail with 413 even while public creation is disabled.
     let fake_acceptance = fake_acceptance_enabled(fake_mode.as_ref());
     if let Err(response) = public_video_gate(fake_acceptance) { return response; }
-    if model != VIDEO_MODEL {
-        return public_error(StatusCode::BAD_REQUEST, "model_not_supported", "当前视频接口仅支持 muse-video");
-    }
     let scope = scope.as_ref().map(|value| &value.0);
-    if !crate::server::core::key_scope::allows_model(scope, &model)
-        || !crate::server::core::key_scope::allows_provider(scope, VIDEO_PROVIDER)
-    {
+    if !crate::server::core::key_scope::allows_model(scope, &model) {
         return public_error(StatusCode::FORBIDDEN, "model_not_allowed", "当前 API Key 无权使用该视频模型");
     }
+    // Resolve the requested model to an installed provider that explicitly declares video generation.
+    let mut provider = providers_for_model(&model).into_iter().find(|provider| {
+        crate::server::core::key_scope::allows_provider(scope, provider)
+            && adapter_by_id(provider).is_some_and(|adapter| {
+                let wire_model = direct_wire_target_for_provider(&model, provider).model;
+                adapter.supports_video_generation(&wire_model)
+            })
+    });
+    if provider.is_none() && fake_acceptance && model == VIDEO_MODEL {
+        provider = Some(VIDEO_PROVIDER.to_string());
+    }
+    let Some(provider) = provider else {
+        return public_error(StatusCode::BAD_REQUEST, "model_not_supported", "没有已安装的提供商声明支持该视频模型");
+    };
     let idempotency_key = match headers.get("idempotency-key") {
         None => None,
         Some(value) => match value.to_str().ok().map(str::trim).filter(|value| !value.is_empty() && value.len() <= 256) {
@@ -217,7 +226,7 @@ pub async fn create(
     let request_digest = digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
     if let Some(key) = idempotency_key.as_deref() {
         let existing = match task_store(&state).and_then(|store| store.get_by_api_key_and_idempotency(
-            &owner, VIDEO_PROVIDER, "video", key,
+            &owner, &provider, "video", key,
         ).map_err(|message| public_error(StatusCode::INTERNAL_SERVER_ERROR, "video_task_read_failed", message))) {
             Ok(value) => value,
             Err(response) => return response,
@@ -232,7 +241,7 @@ pub async fn create(
             return (StatusCode::ACCEPTED, Json(public_task(&existing))).into_response();
         }
     }
-    if !fake_acceptance && !plugin_host::serves_provider(VIDEO_PROVIDER) {
+    if !fake_acceptance && adapter_by_id(&provider).is_none() {
         return public_error(StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable", "Muse 视频提供商暂不可用");
     }
 
@@ -241,7 +250,7 @@ pub async fn create(
     let account = candidates.into_iter().flatten().find_map(|entry| {
         let id = entry.get("id")?.as_str()?;
         if entry.get("enabled").and_then(Value::as_bool) != Some(true)
-            || state.store().account_provider_of(id).as_deref() != Some(VIDEO_PROVIDER)
+            || state.store().account_provider_of(id).as_deref() != Some(provider.as_str())
             || !crate::server::core::key_scope::allows_account(scope, id)
         {
             return None;
@@ -254,7 +263,7 @@ pub async fn create(
 
     let input = crate::server::db::provider_media_tasks::Create {
         task_id: crate::server::core::protocol::random_id("video"),
-        provider_id: VIDEO_PROVIDER.to_string(),
+        provider_id: provider.clone(),
         account_id: account,
         media_kind: "video".into(),
         request_json,
@@ -306,15 +315,14 @@ pub async fn cancel(
             if task.status == Status::CancelPending {
                 let stopped = if fake_acceptance {
                     Ok(json!({"cancel_recorded":true}))
-                } else if let Some(host) = plugin_host::host_for_provider(VIDEO_PROVIDER) {
-                    host.call("admin.action", json!({
-                        "provider":VIDEO_PROVIDER,
-                        "account":task.account_id,
-                        "action":"media.cancel_video_generation",
-                        "payload":{"task_id":task_id}
-                    }), Duration::from_secs(15)).await
+                } else if let Some(adapter) = adapter_by_id(&task.provider_id) {
+                    adapter.cancel_video_async(
+                        state.store(),
+                        &task.account_id,
+                        &json!({"task_id":task_id}),
+                    ).await.map_err(|error| error.to_string())
                 } else {
-                    Err("Muse provider runtime unavailable".to_string())
+                    Err("video provider runtime unavailable".to_string())
                 };
                 return (StatusCode::ACCEPTED, Json(json!({
                     "task":public_task(&task),
@@ -435,7 +443,7 @@ async fn serve_content(
         Ok(value) => value,
         Err(message) => return public_error(StatusCode::SERVICE_UNAVAILABLE, "media_store_unavailable", message),
     };
-    let asset = match assets.get(VIDEO_PROVIDER, &task.account_id, asset_id) {
+    let asset = match assets.get(&task.provider_id, &task.account_id, asset_id) {
         Ok(Some(asset)) if asset.state == "sealed" => asset,
         _ => return public_error(StatusCode::NOT_FOUND, "video_content_missing", "视频内容不存在"),
     };
@@ -487,7 +495,7 @@ async fn serve_content(
     if head_only {
         return (if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK }, headers).into_response();
     }
-    match assets.read_range(VIDEO_PROVIDER, &task.account_id, asset_id, start, length as usize) {
+    match assets.read_range(&task.provider_id, &task.account_id, asset_id, start, length as usize) {
         Ok((_asset, bytes)) => (if partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK }, headers, Body::from(bytes)).into_response(),
         Err(message) => public_error(StatusCode::INTERNAL_SERVER_ERROR, "video_download_failed", message),
     }
