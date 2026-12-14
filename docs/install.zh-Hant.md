@@ -160,6 +160,7 @@ http://<伺服器IP>:3065/
 | `AGENT2API_PROXY_API_KEY` | 預置一把閘道 Key，跳過「面板裡建第一把」 |
 | `AGENT2API_PROXY_HOME` | 資料目錄 |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 監聽位址（預設 `0.0.0.0`）/ 連接埠（預設 `3065`） |
+| `AGENT2API_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR 白名單（逗號分隔，如 `127.0.0.1/32,10.0.0.0/8`）。預設留空不信任轉發標頭；僅直連對端命中白名單時從 `X-Forwarded-For` 由右向左解析真實用戶端 IP |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推論請求本文上限（正整數位元組數，預設無限制）。超限時回傳 HTTP 413。 |
 | `AGENT2API_PANEL_PORT` | 面板分連接埠：管理面單獨監聽該連接埠，主連接埠只留 `/v1/*` |
 | `AGENT2API_ALLOW_NO_KEY` | 設 `1` 關閉 fail-closed（僅純內網） |
@@ -210,6 +211,7 @@ services:
 | `AGENT2API_ADMIN_USER` + `AGENT2API_ADMIN_PASSWORD` | 預置管理員帳號密碼（密碼明文填，啟動時自動轉雜湊）；不填走面板註冊 |
 | `AGENT2API_PANEL_PORT` | 面板分連接埠：設定後面板（介面 + `/api/*`）單獨監聽該連接埠，公網只映射主連接埠即可把管理面留在內網（面板連接埠綁定迴環位址，寫 `127.0.0.1:3066:3066`） |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 監聽位址（預設 `0.0.0.0`）/ 連接埠（預設 `3065`） |
+| `AGENT2API_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR 白名單（逗號分隔，如 `127.0.0.1/32,10.0.0.0/8`）。預設留空不信任轉發標頭；僅直連對端命中白名單時從 `X-Forwarded-For` 由右向左解析真實用戶端 IP |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推論請求本文上限（正整數位元組數，預設無限制）。超限時回傳 HTTP 413。 |
 | `AGENT2API_ALLOW_NO_KEY` | 設 `1` 關閉 fail-closed（未設 Key 也放行 `/v1`，僅限純內網） |
 | `AGENT2API_CAPTCHA_ENABLED` | 登入頁人機驗證元件：預設 `1` 開啟，`0` 關閉 |
@@ -293,6 +295,7 @@ print(resp.choices[0].message.content)
 
 - **面板即時推送（`/api/panel/events`）必須關閉緩衝與 gzip 壓縮**：伺服器每 15 秒發送一次心跳，並已附上 `X-Accel-Buffering: no` 與 `Cache-Control: no-cache, no-store, no-transform`，但若 Nginx 啟用了 `gzip on`（或前置 CDN / 反向代理啟用了回應緩衝與壓縮），小塊事件串流仍會被滯留在緩衝區中，導致前端逾時反覆重連。
 - **保持 `/health` 原樣轉發**：面板會定期偵測 `/health` 回傳的 JSON 狀態；若反向代理攔截、改寫或未轉發 `/health`，頂部會反覆提示「未連上伺服器」。拆連接埠部署（設定 `AGENT2API_PANEL_PORT`）時，面板連接埠同樣提供 `/health`（`3.6.3` 及更早版本未在面板連接埠掛載此路徑，需在面板反向代理中將 `location = /health` 單獨轉發至閘道連接埠）。
+- **透傳真實用戶端 IP（按需開啟）**：閘道預設只讀取直連對端 IP，絕不預設信任 `X-Forwarded-For` 等請求標頭以防偽造；經同機或內網 Nginx 反向代理時，可為閘道行程設定 `AGENT2API_TRUSTED_PROXIES`（例如同機填 `127.0.0.1/32`，容器橋接依實際代理 IP/CIDR 填寫，多層代理依白名單由右向左剝離，不單獨讀取 `X-Real-IP`）。僅將確認受控的反向代理位址加入白名單。
 
 參考設定：
 

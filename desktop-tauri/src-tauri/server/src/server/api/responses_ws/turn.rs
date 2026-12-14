@@ -46,6 +46,7 @@ pub(super) async fn handle_message(
     pending: &mut VecDeque<String>,
     state: &ServerState,
     headers: &HeaderMap,
+    client_ip: Option<Extension<crate::server::request_stats::RequestClientIp>>,
     history: &mut StreamHistory,
     text: &str,
 ) -> TurnControl {
@@ -260,7 +261,7 @@ pub(super) async fn handle_message(
                 scope,
                 identity,
                 key_source,
-                None,
+                client_ip,
                 body,
                 cancel_handle.clone(),
             ),

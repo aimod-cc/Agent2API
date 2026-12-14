@@ -155,6 +155,7 @@ pub use shutdown::ServerHandle;
 mod panel_captcha;
 pub mod request_stats;
 mod static_files;
+pub mod trusted_proxies;
 pub use static_files::EmbeddedUiAssets;
 
 #[cfg(test)]
@@ -478,6 +479,8 @@ impl ServerState {
         // 但写入静默丢弃、读取返回空（日志丢一条不影响任何业务，降级值见
         // `LogStore` 各方法的说明）。
         logging::init_store(db.clone(), verbose);
+        // 初始化可信反代白名单（配置有值或包含无效条目时在启动阶段记日志）。
+        let _ = trusted_proxies::current();
         // 调试模式的原始报文存储：无论开关是否打开都初始化 —— 开关是**逐请求**
         // 判定的（改完设置下一个请求就生效），存储没就绪会让开启后的第一批
         // 请求无处可落。

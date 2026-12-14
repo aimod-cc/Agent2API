@@ -275,6 +275,7 @@ pub async fn get_oauth_poll(Query(query): Query<HashMap<String, String>>) -> Res
 
 /// `GET /api/panel/oauth/callback`（免鉴权：Google / GitHub 授权回调）
 pub async fn get_oauth_callback(
+    headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -284,7 +285,7 @@ pub async fn get_oauth_callback(
         .get("error_description")
         .or_else(|| query.get("error"))
         .map(String::as_str);
-    let ip = addr.ip().to_string();
+    let ip = crate::server::trusted_proxies::resolve_client_ip(addr, &headers).to_string();
     let result = flow::complete_callback(state, code, error, &ip).await;
     let next_suffix = if result.next == "/m" { "&next=%2Fm" } else { "" };
 
