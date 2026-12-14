@@ -1274,4 +1274,23 @@ mod tests {
             super::super::provider_media_tasks::Status::Queued);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn orphan_cleanup_never_follows_or_removes_symlinks() {
+        let (db, _guard) = TempDb::open("media-assets-orphan-symlink");
+        let store = Store::new(db).unwrap();
+        let outside = store.root.parent().unwrap().join("media-assets-outside-target");
+        File::create(&outside).unwrap().write_all(b"keep-outside").unwrap();
+
+        let link = store.root.join("asset_333333333333333333333333333333.blob");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        assert_eq!(store.cleanup_orphans().unwrap(), 0);
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&outside).unwrap(), b"keep-outside");
+
+        fs::remove_file(&link).unwrap();
+        fs::remove_file(&outside).unwrap();
+    }
+
 }
