@@ -263,22 +263,7 @@ async fn download_completed(
             "length": CHUNK_BYTES.min(total - offset),
         });
         let chunk = adapter.read_video_chunk_async(accounts, &task.account_id, &request).await?;
-        let chunk_offset = chunk.get("offset").and_then(Value::as_u64);
-        let chunk_total = chunk.get("total_size").and_then(Value::as_u64);
-        let chunk_mime = chunk.get("mime_type").and_then(Value::as_str);
-        let encoded = chunk.get("data").and_then(Value::as_str).unwrap_or("");
-        if chunk_offset != Some(offset) || chunk_total != Some(total) || chunk_mime != Some(mime)
-            || encoded.is_empty() || encoded.len() > 64 * 1024
-        {
-            return Err(crate::server::errors::GatewayError::with_status(502, "提供商视频分片元数据无效"));
-        }
-        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| {
-            crate::server::errors::GatewayError::with_status(502, "提供商视频分片不是有效 Base64")
-        })?;
-        let expected_len = CHUNK_BYTES.min(total - offset);
-        if bytes.len() as u64 != expected_len || offset + bytes.len() as u64 > total {
-            return Err(crate::server::errors::GatewayError::with_status(502, "提供商视频分片长度无效"));
-        }
+        let bytes = decode_video_chunk(&chunk, offset, total, mime)?;
         if signature.len() < 16 {
             let take = (16 - signature.len()).min(bytes.len());
             signature.extend_from_slice(&bytes[..take]);
@@ -298,6 +283,41 @@ async fn download_completed(
     assets.seal_and_complete(&task.provider_id, &task.account_id, &asset.resource_id)
         .map_err(|_| crate::server::errors::GatewayError::with_status(500, "封存视频输出资源失败"))?;
     Ok(())
+}
+
+
+/// Validate provider chunk metadata and bytes before any asset write. Keeping
+/// this boundary pure makes malformed/truncated/out-of-order provider responses
+/// directly testable without starting a browser or provider runtime.
+fn decode_video_chunk(
+    chunk: &Value,
+    expected_offset: u64,
+    expected_total: u64,
+    expected_mime: &str,
+) -> Result<Vec<u8>, crate::server::errors::GatewayError> {
+    let invalid = || crate::server::errors::GatewayError::with_status(
+        502, "提供商视频分片元数据无效",
+    );
+    let offset = chunk.get("offset").and_then(Value::as_u64);
+    let total = chunk.get("total_size").and_then(Value::as_u64);
+    let mime = chunk.get("mime_type").and_then(Value::as_str);
+    let encoded = chunk.get("data").and_then(Value::as_str).unwrap_or("");
+    if offset != Some(expected_offset) || total != Some(expected_total)
+        || mime != Some(expected_mime) || encoded.is_empty() || encoded.len() > 64 * 1024
+        || expected_offset >= expected_total
+    {
+        return Err(invalid());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| {
+        crate::server::errors::GatewayError::with_status(502, "提供商视频分片不是有效 Base64")
+    })?;
+    let expected_len = CHUNK_BYTES.min(expected_total - expected_offset);
+    if bytes.len() as u64 != expected_len || expected_offset + bytes.len() as u64 > expected_total {
+        return Err(crate::server::errors::GatewayError::with_status(
+            502, "提供商视频分片长度无效",
+        ));
+    }
+    Ok(bytes)
 }
 
 fn requested_model(request_json: &str) -> Option<String> {
@@ -378,6 +398,70 @@ mod tests {
     #[test]
     fn cancellation_intent_cannot_be_regressed_by_processing_poll() {
         assert_eq!(map_provider_status("processing", true), Status::CancelPending);
+    }
+
+
+    #[test]
+    fn video_chunk_decoder_rejects_wrong_offset_total_mime_and_short_payloads() {
+        let bytes = vec![7u8; 8];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let valid = json!({
+            "offset": 0, "total_size": 8, "mime_type": "video/mp4", "data": encoded
+        });
+        assert_eq!(decode_video_chunk(&valid, 0, 8, "video/mp4").unwrap(), bytes);
+
+        let wrong_offset = json!({
+            "offset": 1, "total_size": 8, "mime_type": "video/mp4",
+            "data": base64::engine::general_purpose::STANDARD.encode(&bytes)
+        });
+        assert!(decode_video_chunk(&wrong_offset, 0, 8, "video/mp4").is_err());
+
+        let wrong_total = json!({
+            "offset": 0, "total_size": 9, "mime_type": "video/mp4",
+            "data": base64::engine::general_purpose::STANDARD.encode(&bytes)
+        });
+        assert!(decode_video_chunk(&wrong_total, 0, 8, "video/mp4").is_err());
+
+        let wrong_mime = json!({
+            "offset": 0, "total_size": 8, "mime_type": "video/webm",
+            "data": base64::engine::general_purpose::STANDARD.encode(&bytes)
+        });
+        assert!(decode_video_chunk(&wrong_mime, 0, 8, "video/mp4").is_err());
+
+        let short = json!({
+            "offset": 0, "total_size": 8, "mime_type": "video/mp4",
+            "data": base64::engine::general_purpose::STANDARD.encode([7u8; 7])
+        });
+        assert!(decode_video_chunk(&short, 0, 8, "video/mp4").is_err());
+    }
+
+    #[test]
+    fn video_chunk_decoder_enforces_exact_final_chunk_size() {
+        let full_chunk = vec![3u8; CHUNK_BYTES as usize];
+        let full = json!({
+            "offset": 0, "total_size": CHUNK_BYTES + 3,
+            "mime_type": "video/webm",
+            "data": base64::engine::general_purpose::STANDARD.encode(&full_chunk)
+        });
+        assert_eq!(
+            decode_video_chunk(&full, 0, CHUNK_BYTES + 3, "video/webm").unwrap().len(),
+            CHUNK_BYTES as usize
+        );
+        let final_chunk = json!({
+            "offset": CHUNK_BYTES, "total_size": CHUNK_BYTES + 3,
+            "mime_type": "video/webm",
+            "data": base64::engine::general_purpose::STANDARD.encode([1u8, 2, 3])
+        });
+        assert_eq!(
+            decode_video_chunk(&final_chunk, CHUNK_BYTES, CHUNK_BYTES + 3, "video/webm").unwrap(),
+            vec![1, 2, 3]
+        );
+        let oversized_final = json!({
+            "offset": CHUNK_BYTES, "total_size": CHUNK_BYTES + 3,
+            "mime_type": "video/webm",
+            "data": base64::engine::general_purpose::STANDARD.encode([1u8, 2, 3, 4])
+        });
+        assert!(decode_video_chunk(&oversized_final, CHUNK_BYTES, CHUNK_BYTES + 3, "video/webm").is_err());
     }
 
     #[test]
