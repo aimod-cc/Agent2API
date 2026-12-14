@@ -56,32 +56,79 @@ async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String
             continue;
         };
         for task in batch {
-            // A queued task without an upstream identity may be in the narrow
-            // submit/commit crash window. Never replay create here.
-            if task.media_kind != "video" || task.upstream_task_id.is_none() {
+            if task.media_kind != "video" {
                 continue;
             }
-            // Polling and chunk reads are a separate provider capability from
-            // generation. Providers with an account-scoped/native worker must
-            // keep owning their lifecycle unless they explicitly opt in here.
             let Some(model) = requested_model(&task.request_json) else { continue; };
-            if !adapter.supports_video_task_polling(&model) {
-                continue;
-            }
             if accounts.session_for_account(&task.account_id).is_none() {
                 continue;
             }
-            if let Err(error) = poll_one(db, accounts, &tasks, &task, adapter.as_ref()).await {
-                crate::server::logging::log(
-                    "[Media]",
-                    &format!(
-                        "视频任务 {} 轮询失败（提供商 {}，HTTP {}）",
-                        task.task_id, task.provider_id, error.status_code
-                    ),
-                );
+            if let Some(upstream_id) = task.upstream_task_id.as_deref() {
+                // Polling and chunk reads are a separate provider capability from
+                // generation. Account-scoped providers stay on their own worker.
+                if !adapter.supports_video_task_polling(&model) { continue; }
+                if let Err(error) = poll_one(db, accounts, &tasks, &task, adapter.as_ref()).await {
+                    crate::server::logging::log(
+                        "[Media]",
+                        &format!(
+                            "视频任务 {} 轮询失败（提供商 {}，HTTP {}）",
+                            task.task_id, task.provider_id, error.status_code
+                        ),
+                    );
+                }
+                let _ = upstream_id;
+            } else if task.status == Status::Queued
+                && adapter.supports_video_task_submission(&model)
+            {
+                if let Err(error) = submit_one(&tasks, accounts, &task, adapter.as_ref()).await {
+                    crate::server::logging::log(
+                        "[Media]",
+                        &format!(
+                            "视频任务 {} 提交失败（提供商 {}，HTTP {}）",
+                            task.task_id, task.provider_id, error.status_code
+                        ),
+                    );
+                }
             }
         }
     }
+    Ok(())
+}
+
+async fn submit_one(
+    tasks: &TaskStore,
+    accounts: &AccountStore,
+    task: &Task,
+    adapter: &dyn crate::server::core::providers::adapter::ProviderAdapter,
+) -> Result<(), crate::server::errors::GatewayError> {
+    // The host task ID is the only accepted idempotency key. A provider may
+    // retry this call after a crash only because its capability declaration
+    // promises durable key-to-upstream-ID binding across process restarts.
+    let request: Value = serde_json::from_str(&task.request_json).map_err(|_| {
+        crate::server::errors::GatewayError::with_status(400, "视频任务请求数据无效")
+    })?;
+    let payload = json!({
+        "task_id": task.task_id,
+        "idempotency_key": task.task_id,
+        "request": request,
+        "revision": task.revision,
+    });
+    let result = adapter.generate_video_async(accounts, &task.account_id, &payload).await?;
+    let upstream_id = result.get("upstream_task_id").and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty() && value.len() <= 512)
+        .ok_or_else(|| crate::server::errors::GatewayError::with_status(
+            502, "提供商未返回有效的上游视频任务标识",
+        ))?;
+    tasks.record_submission(
+        &task.provider_id,
+        &task.account_id,
+        &task.task_id,
+        task.revision,
+        upstream_id,
+        crate::server::logging::now_ms(),
+    ).map_err(|_| crate::server::errors::GatewayError::with_status(
+        409, "视频任务提交结果发生并发变化",
+    ))?;
     Ok(())
 }
 
