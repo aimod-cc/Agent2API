@@ -561,7 +561,12 @@ impl Store {
         let mut removed = 0usize;
         for entry in fs::read_dir(self.root.as_ref()).map_err(|e| format!("扫描媒体目录失败: {e}"))? {
             let entry = entry.map_err(|e| e.to_string())?;
-            if !entry.file_type().map_err(|e| e.to_string())?.is_file() { continue; }
+            // symlink_metadata never follows a link. Check again here rather than
+            // relying only on DirEntry::file_type, so the age check cannot inspect a
+            // link target if an entry is replaced between directory enumeration and
+            // metadata lookup.
+            let metadata = entry.path().symlink_metadata().map_err(|e| e.to_string())?;
+            if !metadata.file_type().is_file() { continue; }
             let name = entry.file_name();
             let Some(name) = name.to_str() else { continue; };
             let key = name.strip_suffix(".part").or_else(|| name.strip_suffix(".blob"));
@@ -569,11 +574,12 @@ impl Store {
                 if !known.contains(key) {
                     // Cross-process startup may be between file creation and row commit.
                     // Only remove orphan candidates older than 24 hours.
-                    let stale = entry.metadata().map_err(|e| e.to_string())?
-                        .modified().ok()
+                    let stale = metadata.modified().ok()
                         .and_then(|modified| modified.elapsed().ok())
                         .is_some_and(|age| age >= std::time::Duration::from_secs(24 * 60 * 60));
                     if stale {
+                        // remove_file unlinks the directory entry; it does not follow
+                        // a symlink if one is substituted after the metadata check.
                         fs::remove_file(entry.path()).map_err(|e| format!("清理孤立媒体文件失败: {e}"))?;
                         removed += 1;
                     }
