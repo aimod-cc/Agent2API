@@ -637,10 +637,16 @@ fn persistent_media_task_call(
                 Some(serde_json::Value::String(value)) => Some(value.clone()),
                 _ => return Err("媒体任务幂等键必须是字符串或 null".into()),
             };
-            if idempotency_key.as_ref().is_some_and(|key| key.is_empty() || key.len() > 256) {
+            if idempotency_key.as_ref().is_some_and(|key| {
+                key.is_empty() || key.trim() != key || key.len() > 256
+                    || key.chars().any(char::is_control)
+            }) {
                 return Err("媒体任务幂等键无效".into());
             }
-            let expires_at = payload.get("expires_at").and_then(serde_json::Value::as_i64);
+            let expires_at = match payload.get("expires_at") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(value) => Some(value.as_i64().ok_or("媒体任务过期时间必须是整数或 null")?),
+            };
             let task = tasks.create(Create {
                 task_id: crate::server::core::protocol::random_id("media_task"),
                 provider_id: provider.to_string(),
@@ -1381,6 +1387,34 @@ mod persistent_media_asset_tests {
                             }),
                         ).await;
                         assert!(rejected.is_err(), "non-string idempotency keys must be rejected");
+                    }
+                    for malformed_key in [" leading", "trailing ", "line\nbreak", "nul\0byte"] {
+                        let rejected = callbacks.media_task_call(
+                            "fake-video".into(), account_a.clone(),
+                            "task.create".into(),
+                            serde_json::json!({
+                                "media_kind":"video",
+                                "request":{"prompt":"malformed idempotency key"},
+                                "idempotency_key":malformed_key
+                            }),
+                        ).await;
+                        assert!(rejected.is_err(), "malformed idempotency key text must be rejected");
+                    }
+                    for malformed_expiry in [
+                        serde_json::json!("tomorrow"),
+                        serde_json::json!(true),
+                        serde_json::json!({"timestamp":123}),
+                    ] {
+                        let rejected = callbacks.media_task_call(
+                            "fake-video".into(), account_a.clone(),
+                            "task.create".into(),
+                            serde_json::json!({
+                                "media_kind":"video",
+                                "request":{"prompt":"malformed expiry"},
+                                "expires_at":malformed_expiry
+                            }),
+                        ).await;
+                        assert!(rejected.is_err(), "non-integer expiry must be rejected");
                     }
                     let validation_task = callbacks.media_task_call(
                         "fake-video".into(), account_a.clone(),
