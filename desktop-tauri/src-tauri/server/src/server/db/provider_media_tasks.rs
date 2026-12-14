@@ -574,6 +574,26 @@ mod tests {
     }
 
     #[test]
+    fn public_video_ownership_and_cancel_are_provider_neutral() {
+        let store = store();
+        let mut request = input("third-party-video-task", Some("third-party-idem"), "digest");
+        request.provider_id = "third-party-video".into();
+        request.api_key_id = Some("gateway-owner".into());
+        let queued = store.create(request).unwrap();
+
+        let visible = store.get_by_api_key("gateway-owner", &queued.task_id).unwrap().unwrap();
+        assert_eq!(visible.provider_id, "third-party-video");
+        assert!(store.get_by_api_key("other-owner", &queued.task_id).unwrap().is_none());
+        let processing = store.advance(
+            "third-party-video", "acct-A", &queued.task_id, queued.revision,
+            Status::Processing, None, None, None, None, 200,
+        ).unwrap();
+        let canceled = store.request_cancel_by_api_key("gateway-owner", &processing.task_id, 300).unwrap();
+        assert_eq!(canceled.status, Status::CancelPending);
+        assert!(canceled.cancel_requested);
+    }
+
+    #[test]
     fn idempotency_is_isolated_between_gateway_api_keys() {
         let store = store();
         let mut key_a = input("task-key-a", Some("same-client-key"), "same-digest");
