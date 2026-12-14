@@ -149,6 +149,7 @@ pub mod http;
 pub mod logging;
 pub mod logs_store;
 mod listener;
+mod tls;
 mod shutdown;
 pub use core::runtime_capacity::{active_work_counts, ActiveWorkCounts};
 pub use shutdown::ServerHandle;

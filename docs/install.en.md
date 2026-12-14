@@ -150,6 +150,7 @@ Both the administrator and the gateway key can be preset with environment variab
 | `AGENT2API_PROXY_API_KEY` | Preset one gateway key, skipping "create the first one in the panel" |
 | `AGENT2API_PROXY_HOME` | Data directory |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | Listen address (default `0.0.0.0`) / port (default `3065`) |
+| `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | Paths to the PEM certificate chain and unencrypted private key. Set both to serve the gateway and panel over HTTPS on their existing ports. Leave both empty for HTTP. A missing half or a load error prevents startup. |
 | `AGENT2API_TRUSTED_PROXIES` | Comma-separated trusted reverse-proxy IP/CIDR allowlist (e.g. `127.0.0.1/32,10.0.0.0/8`). Empty by default (forwarding headers are ignored); when the direct peer matches, the client IP is resolved right-to-left from `X-Forwarded-For` |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Maximum inference request body size in bytes (positive integer, unlimited by default). Larger requests return HTTP 413. |
 | `AGENT2API_PANEL_PORT` | Split the panel onto its own port: the management plane listens there and the main port only serves `/v1/*` |
@@ -157,6 +158,8 @@ Both the administrator and the gateway key can be preset with environment variab
 | `AGENT2API_LOG_FILE` | Log file path, default `{data directory}/logs/server.log` |
 | `AGENT2API_VERBOSE` | Set to `1` for debug logging |
 | `AGENT2API_BUN_PATH` | Absolute path to a local Bun executable (1.2.0+) for third-party script plugins; takes precedence over UI settings |
+
+**HTTPS** — The server checks both files every 30 seconds. On Unix, send `SIGHUP` for an immediate check. Only a matching pair takes effect on new connections. Failed reloads keep the previous certificate and retry without interrupting existing connections. In Docker, mount the entire certificate directory read-only (e.g. `./certs:/tls:ro`) so the container sees files replaced during renewal.
 
 On Linux put them in `/etc/agent2api/agent2api.env`; on Windows edit the service registry key `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment` (`install-service.ps1` writes the basic settings and preserves existing configuration on reruns, changing only settings explicitly supplied as parameters).
 
@@ -197,6 +200,7 @@ Environment variables (all optional):
 | `AGENT2API_ADMIN_USER` + `AGENT2API_ADMIN_PASSWORD` | Preset the admin account & password (password in plain text, hashed automatically at startup). Leave unset to register in the panel |
 | `AGENT2API_PANEL_PORT` | Serve the panel (UI + `/api/*`) on its own port; map only the main port publicly to keep the management plane internal (bind the panel port as `127.0.0.1:3066:3066`) |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | Listen address (default `0.0.0.0`) / port (default `3065`) |
+| `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | Paths to the PEM certificate chain and unencrypted private key. Set both to serve the gateway and panel over HTTPS on their existing ports. Leave both empty for HTTP. A missing half or a load error prevents startup. |
 | `AGENT2API_TRUSTED_PROXIES` | Comma-separated trusted reverse-proxy IP/CIDR allowlist (e.g. `127.0.0.1/32,10.0.0.0/8`). Empty by default (forwarding headers are ignored); when the direct peer matches, the client IP is resolved right-to-left from `X-Forwarded-For` |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Maximum inference request body size in bytes (positive integer, unlimited by default). Larger requests return HTTP 413. |
 | `AGENT2API_ALLOW_NO_KEY` | Set to `1` to serve `/v1` without any key — private networks only |
@@ -361,7 +365,7 @@ On first launch you get a "Servers" screen. Three steps:
 
 **Known limitations of the APK**:
 
-- Without a scheme it uses a cleartext `http://` LAN address. The risk is "sniffable on the same LAN"; the gateway itself still requires administrator login. To remove it, give the gateway TLS (a reverse proxy or tunnel works) and enter an `https://` address — the scheme is preserved as typed, and an invalid certificate makes the probe fail immediately.
+- Without a scheme it uses a cleartext `http://` LAN address. The risk is "sniffable on the same LAN"; the gateway itself still requires administrator login. To remove it, give the gateway TLS (native HTTPS, a reverse proxy or a tunnel) and enter an `https://` address — the scheme is preserved as typed, and an invalid certificate makes the probe fail immediately.
 - The UI follows the APK version, not the gateway. If a gateway upgrade adds new screens, you need a newer APK to see them; pure data changes are unaffected.
 
 ### Install the IPA (iOS)

@@ -165,5 +165,9 @@ VOLUME ["/data"]
 EXPOSE 3065
 WORKDIR /app
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${AGENT2API_PROXY_PORT:-3065}/health" || exit 1
+    CMD if [ -n "$AGENT2API_TLS_CERT" ]; then \
+        curl --noproxy '*' -kfsS "https://127.0.0.1:${AGENT2API_PROXY_PORT:-3065}/health"; \
+    else \
+        curl --noproxy '*' -fsS "http://127.0.0.1:${AGENT2API_PROXY_PORT:-3065}/health"; \
+    fi
 ENTRYPOINT ["/usr/local/bin/agent2api-server"]

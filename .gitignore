@@ -43,6 +43,7 @@ dist/
 # Docker 部署：密钥与运行数据不入库
 .env
 data/
+/certs/
 
 # ── 手机 APK（Capacitor）──────────────────────────────────────
 # android/ 是 `npx cap add android` 生成的原生工程，需要入库：
