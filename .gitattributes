@@ -5,3 +5,12 @@
 # 报错提示，只是静默不跑）。只约束 .githooks/ 下的文件，仓库其余部分
 # 维持现状，不做全仓库行尾规范化。
 .githooks/** text eol=lf
+
+# Zen 免费档的协议资产以 LF 为准。
+#
+# `opencode_prompt_v2.txt` / `opencode_env_v2.txt` 是官方客户端抓包的正文模板，
+# `include_str!` 进二进制后要与抓包逐段对齐（运行时另有 LF 归一化兜底）；
+# `zen_forward.ts` 会被写到盘上交由 Bun 执行，`opencode_tools_v2.json` 会被
+# 解析成工具定义 —— 钉死 LF 可以避免 Windows 检出差异让这些资产在本地与 CI
+# 之间出现两种字节形态。
+desktop-tauri/src-tauri/server/src/server/core/zen_free/assets/** text eol=lf

@@ -222,6 +222,30 @@ pub(crate) async fn forward(
         cross.as_ref().map(|(next, _)| next).unwrap_or(body),
     );
     let body: &Value = &stripped;
+    // ── v2 免费档车道（zenFree）：命中即整条请求交给 `zen_free::bridge` ──
+    // 这是 v2 唯一的接线点：记录没开键、非免费模型、旧端点或 kill switch 命中
+    // 时 `gate` 返回 None，下面一行不执行 —— 旧链路行为一字不改。
+    if let Some(upstream_model) = crate::server::core::zen_free::bridge::gate(
+        &provider,
+        body,
+        &base_url,
+        credential.api_key.trim(),
+    ) {
+        return Box::pin(crate::server::core::zen_free::bridge::handle(
+            &provider,
+            account_id,
+            &base_url,
+            credential.api_key.trim(),
+            &upstream_model,
+            body,
+            client_headers,
+            stream,
+            telemetry,
+            slot,
+            connections,
+        ))
+        .await;
+    }
     let url = format!(
         "{}/chat/completions{}",
         base_url.trim_end_matches('/'),

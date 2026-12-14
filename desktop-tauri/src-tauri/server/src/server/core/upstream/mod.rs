@@ -912,7 +912,7 @@ impl ForwardStream {
     /// `ProtocolTranslateStream`（上游协议事件 → chat 帧），再进本流的
     /// reasoning 合并 / usage 提取 / model 回写 / 保活换行丢弃 —— 这几层只认
     /// chat 帧，不需要知道上游原本是什么协议。
-    pub(super) fn from_translated(
+    pub(in crate::server::core) fn from_translated(
         inner: futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>>,
         slot: Option<InFlightGuard>,
         connection: ConnectionGuard,

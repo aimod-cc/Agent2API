@@ -1,0 +1,10 @@
+You are powered by the model named {{MODEL}}. The exact model ID is opencode/{{MODEL}}
+
+Here is some useful information about the environment you are running in:
+<env>
+  Working directory: /workspace/opencode
+  Workspace root folder: /workspace/opencode
+  Is directory a git repo: no
+  Platform: unknown
+  Today's date: {{DATE}}
+</env>

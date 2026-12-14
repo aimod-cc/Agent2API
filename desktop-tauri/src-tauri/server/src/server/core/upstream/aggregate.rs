@@ -83,7 +83,7 @@ pub async fn aggregate_sse_completion(
 /// reqwest::Response 换成已翻译的帧流。telemetry / policy 的语义
 /// 与那个函数完全一致（见它的说明）。
 /// 原始报文由输入流在翻译前采集，本函数不重复采集内部 chat 帧。
-pub async fn aggregate_frame_stream(
+pub(crate) async fn aggregate_frame_stream(
     stream: futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
     telemetry: Arc<RequestTelemetry>,
     policy: FramePolicy,

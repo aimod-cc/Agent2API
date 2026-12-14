@@ -29,6 +29,16 @@ export type PresetProviderTemplate = {
     anthropicToolType?: string
   }
   clientEmulation?: string
+  /** Zen 免费档 v2 车道的记录默认值（后端 zen_free::record；缺省 = 走旧伪装链路） */
+  zenFree?: {
+    version: string
+    transport?: string
+    pool?: {
+      bucketIds?: string[]
+      requestBudget?: number
+      freeTierBlockSeconds?: number
+    }
+  }
   account?: {
     noAuth?: boolean
   }
@@ -216,6 +226,9 @@ export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = 
     baseUrl: 'https://opencode.ai/inference/v1',
     hint: '免费模型不用填 Key（默认勾上「该上游无需鉴权」）；付费模型则填 Zen 的 API Key。',
     clientEmulation: 'opencode',
+    // v2 免费档链路默认开启（缺省值不写进记录也能跑，这里写出来是让新建的卡
+    // 一眼可见「走的是新链路」；bucketIds 留空 = 用「网络代理」里全部启用的出口）
+    zenFree: { version: 'v2' },
     account: { noAuth: true },
   },
   {

@@ -147,6 +147,16 @@ export type PresetRecord = {
   quirks?: CustomProviderRecord['quirks']
   /** 客户端形态伪装：随创建写进提供商记录（OpenCode Zen 用它过免费档的三道校验） */
   clientEmulation?: string
+  /** Zen 免费档 v2 车道的记录默认值（`zen_free::record`；缺省 = 旧伪装链路） */
+  zenFree?: {
+    version: string
+    transport?: string
+    pool?: {
+      bucketIds?: string[]
+      requestBudget?: number
+      freeTierBlockSeconds?: number
+    }
+  }
   /** 该家账号的默认取值（表单初始勾选态）：noAuth = 预勾「该上游无需鉴权」 */
   account?: { noAuth?: boolean }
   /** 余额查询方案：创建时随记录写入 `balanceScheme`（见 `CustomProviderRecord`） */

@@ -735,6 +735,7 @@ async function submitCreate(context: FootContext, allowDuplicate = false, target
       }
       if (quirks.anthropicToolType) payload.anthropicToolType = quirks.anthropicToolType
       if (preset?.clientEmulation) payload.clientEmulation = preset.clientEmulation
+      if (preset?.zenFree) payload.zenFree = preset.zenFree
       if (createScheme) payload.balanceScheme = createScheme
     }
     // 合并右侧分栏配置（启用态 / 失败换号 / 并发 / UA / 自动查询与查询凭证 / 限制器 / 代理）

@@ -137,6 +137,7 @@ export function AddCustomProviderForm({
             ? { anthropicToolType: currentPreset.quirks.anthropicToolType }
             : {}),
           ...(currentPreset?.clientEmulation ? { clientEmulation: currentPreset.clientEmulation } : {}),
+          ...(currentPreset?.zenFree ? { zenFree: currentPreset.zenFree } : {}),
           ...(currentPreset?.balance?.scheme ? { balanceScheme: currentPreset.balance.scheme } : {}),
         })
         store.toast(t('已创建「{name}」并添加账号', { name: trimmedName }), 'success')

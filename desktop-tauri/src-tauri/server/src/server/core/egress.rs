@@ -144,7 +144,7 @@ fn cache_key(proxy: Option<&ResolvedProxy>, timeouts: &TimeoutSettings) -> Strin
 /// 用户配 socks5 出口往往正是为了绕开本机 DNS 污染，用 `socks5://` 会让这个
 /// 意图落空。因此这里在构造 reqwest 代理 URI 时换成 socks5h ——
 /// 账号里存的、UI 上显示的仍然是 socks5，只有内部实现换了个等价 scheme。
-fn build_proxy_url(proxy: &ResolvedProxy) -> String {
+pub(crate) fn build_proxy_url(proxy: &ResolvedProxy) -> String {
     let auth = if proxy.username.is_empty() && proxy.password.is_empty() {
         String::new()
     } else {
@@ -177,6 +177,28 @@ fn urlencoding(value: &str) -> String {
         }
     }
     out
+}
+
+/// 代理 URI 的明文形态（含凭证，供 Bun 子进程作 `HTTPS_PROXY`）：
+/// `协议://用户名:密码@主机:端口`，不做 percent 编码。
+///
+/// 与 [`build_proxy_url`] 的区别是有意的：那个喂给 reqwest 的 URI 解析器，
+/// 必须编码；Bun 的 `fetch` 直接读环境变量里的 `http://user:pass@host:port`，
+/// 编码反而会把密码里的 `%` 变成字面量。只用于进程环境变量，**绝不进日志**。
+pub(crate) fn proxy_url_plain(proxy: &ResolvedProxy) -> String {
+    let auth = if proxy.username.is_empty() && proxy.password.is_empty() {
+        String::new()
+    } else {
+        format!("{}:{}@", proxy.username, proxy.password)
+    };
+    let needs_brackets = proxy.host.contains(':') && !proxy.host.starts_with('[');
+    let host = if needs_brackets {
+        format!("[{}]", proxy.host)
+    } else {
+        proxy.host.clone()
+    };
+    let scheme = if proxy.protocol == "socks5" { "socks5h" } else { &proxy.protocol };
+    format!("{}://{}{}:{}", scheme, auth, host, proxy.port.unwrap_or(0))
 }
 
 /// 去掉代理 URI 里的凭证，供日志展示（密码不进日志）

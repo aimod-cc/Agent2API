@@ -70,7 +70,7 @@
 //! 判据入口；`responses` / `anthropic` 两种协议的转换器尚未实现 —— 配置可以
 //! 保存，转发时报 400（见 `providers::custom::forward` 的分派骨架）。
 
-mod bindings;
+pub(crate) mod bindings;
 mod presets;
 /// 自定义提供商**定义**的导入合并（账号导出文件里的 `customProviders` 段）。
 ///
@@ -374,6 +374,9 @@ fn item_of(object: &Map<String, Value>) -> Value {
         "anthropicToolType": tool_type_of(object.get("anthropicToolType")),
         "clientEmulation": client_emulation,
         "stripAssistantReasoning": object.get("stripAssistantReasoning").and_then(Value::as_bool).unwrap_or(false),
+        // Zen 免费档 v2 实验链路（见 `zen_free::record`）：缺键/坏值读侧归一为
+        // 空对象 = 旧行为，存量记录与旧版本写入的记录天然不启用。
+        "zenFree": crate::server::core::zen_free::record::normalize(object.get("zenFree")),
         // 余额查询方案：**读侧也会按 baseUrl 兜底识别**（存量记录没有这个键，
         // 见 BALANCE_SCHEMES 的说明），所以这里给的不是原始值而是归一结果
         "balanceScheme": balance_scheme_of_record(object),
@@ -1060,6 +1063,8 @@ pub fn create(payload: &Value) -> Result<Value, String> {
         "anthropicToolType": validate_tool_type(object.get("anthropicToolType"))?,
         "clientEmulation": validate_client_emulation(object.get("clientEmulation"))?,
         "stripAssistantReasoning": validate_strip_assistant_reasoning(object.get("stripAssistantReasoning"))?,
+        // Zen 免费档 v2 实验链路的 opt-in（缺省 = 关闭；见 `zen_free::record`）
+        "zenFree": crate::server::core::zen_free::record::validate(object.get("zenFree"))?,
         // 余额查询方案（预置卡片提交，见 BALANCE_SCHEMES 的说明）
         "balanceScheme": balance_scheme,
     });
@@ -1153,6 +1158,13 @@ pub fn update(id: &str, payload: &Value) -> Result<Value, String> {
     }
     if let Some(value) = object.get("stripAssistantReasoning") {
         merged.insert("stripAssistantReasoning".to_string(), Value::Bool(validate_strip_assistant_reasoning(Some(value))?));
+    }
+    // Zen 免费档 v2 opt-in：patch 语义（带键才动），显式 null / 空对象 = 关闭
+    if let Some(value) = object.get("zenFree") {
+        merged.insert(
+            "zenFree".to_string(),
+            crate::server::core::zen_free::record::validate(Some(value))?,
+        );
     }
     // 余额查询方案：与上面同一 patch 语义（带键才动）。编辑弹窗不发它 ——
     // 方案是「这一家是谁」的派生事实，用户改协议 / 改名不该顺手把它改掉；

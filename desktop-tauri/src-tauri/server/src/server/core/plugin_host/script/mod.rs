@@ -1,6 +1,6 @@
 //! 可独立安装的 OpenCode（v1 / v2）/ Pi / Magpie 提供商脚本，共用按需下载的 Bun 宿主。
 
-mod bun;
+pub(crate) mod bun;
 mod bun_config;
 mod catalog;
 mod distribution;

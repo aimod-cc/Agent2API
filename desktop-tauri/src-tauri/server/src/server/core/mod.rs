@@ -163,3 +163,5 @@ pub mod upstream_versions;
 pub(crate) mod user_agent;
 pub mod usage_query;
 pub mod usage_records;
+// OpenCode Zen 免费档 v2 车道的协议层（P1：纯函数；opts in 走 provider 记录）
+pub mod zen_free;

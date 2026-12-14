@@ -696,6 +696,15 @@ export function createCustomProvider(payload: {
   headers?: Record<string, string>
   anthropicToolType?: string
   clientEmulation?: string
+  zenFree?: {
+    version: string
+    transport?: string
+    pool?: {
+      bucketIds?: string[]
+      requestBudget?: number
+      freeTierBlockSeconds?: number
+    }
+  }
   balanceScheme?: string
   apiKey?: string
   noAuth?: boolean

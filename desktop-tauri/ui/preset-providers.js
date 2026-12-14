@@ -238,6 +238,9 @@
       // 请求体形态）由该开关统一补齐，见后端 providers::custom::emulation
       // 的模块头（含 2026-10-14 对着官方客户端 v2.0.27 的实测记录）
       clientEmulation: 'opencode',
+      // v2 免费档链路默认开启（与 mobile 预置卡同源；bucketIds 缺省 = 用
+      // 「网络代理」里全部启用的出口，每桶每日预算默认 32 次）
+      zenFree: { version: 'v2' },
       account: { noAuth: true },
     },
     {
