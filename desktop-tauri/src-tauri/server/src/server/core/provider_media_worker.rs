@@ -61,7 +61,7 @@ async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String
             if task.media_kind != "video" || task.upstream_task_id.is_none() {
                 continue;
             }
-            if accounts.get_session_by_id(&task.account_id).is_none() {
+            if accounts.session_for_account(&task.account_id).is_none() {
                 continue;
             }
             if let Err(error) = poll_one(db, accounts, &tasks, &task, adapter.as_ref()).await {
