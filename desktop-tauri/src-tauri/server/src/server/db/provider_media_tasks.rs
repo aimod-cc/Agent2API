@@ -798,4 +798,46 @@ mod tests {
         assert!(store.advance("muse", "acct-A", "task-1", processing.revision,
             Status::Queued, None, None, None, None, 300).is_err());
     }
+    #[test]
+    fn concurrent_public_cancel_retries_persist_one_owner_scoped_intent() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let store = store();
+        let mut request = input("public-cancel-race", None, "cancel-race");
+        request.api_key_id = Some("key:owner-a".into());
+        let queued = store.create(request).unwrap();
+        let processing = store.advance(
+            "muse", "acct-A", &queued.task_id, queued.revision,
+            Status::Processing, Some("upstream-cancel-race".into()), None, None, None, 200,
+        ).unwrap();
+
+        let barrier = Arc::new(Barrier::new(8));
+        let workers = (0..8).map(|_| {
+            let store = store.clone();
+            let barrier = barrier.clone();
+            let task_id = processing.task_id.clone();
+            thread::spawn(move || {
+                barrier.wait();
+                store.request_cancel_by_api_key("key:owner-a", &task_id, 300).unwrap()
+            })
+        }).collect::<Vec<_>>();
+        let results = workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Vec<_>>();
+
+        assert!(results.iter().all(|task| task.status == Status::CancelPending));
+        assert!(results.iter().all(|task| task.cancel_requested));
+        assert!(results.iter().all(|task| task.revision == results[0].revision));
+        assert_eq!(results[0].revision, processing.revision + 1);
+        assert!(store.request_cancel_by_api_key("key:owner-b", &processing.task_id, 400).is_err());
+
+        let persisted = store.get_by_api_key("key:owner-a", &processing.task_id).unwrap().unwrap();
+        assert_eq!(persisted.status, Status::CancelPending);
+        assert!(persisted.cancel_requested);
+        assert_eq!(persisted.revision, processing.revision + 1);
+        assert!(store.advance(
+            "muse", "acct-A", &persisted.task_id, persisted.revision,
+            Status::Completed, None, Some("late-resource".into()), None, None, 500,
+        ).is_err());
+    }
+
 }
