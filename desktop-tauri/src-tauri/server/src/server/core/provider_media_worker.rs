@@ -360,10 +360,15 @@ fn requested_model(request_json: &str) -> Option<String> {
 }
 
 fn safe_error_code(value: &str) -> String {
-    value.chars()
+    let sanitized: String = value.chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
         .take(64)
-        .collect()
+        .collect();
+    if sanitized.is_empty() {
+        "provider_error".to_string()
+    } else {
+        sanitized
+    }
 }
 
 fn map_provider_status(raw: &str, cancel_requested: bool) -> Status {
@@ -435,6 +440,14 @@ mod tests {
         assert_eq!(requested_model(r#"{"prompt":"no model"}"#), None);
         assert_eq!(requested_model(r#"{"model":""}"#), None);
         assert_eq!(requested_model("not-json"), None);
+    }
+
+    #[test]
+    fn provider_error_codes_are_sanitized_and_never_empty() {
+        assert_eq!(safe_error_code("rate_limit-2.v1"), "rate_limit-2.v1");
+        assert_eq!(safe_error_code("upstream error / token"), "upstreamerrortoken");
+        assert_eq!(safe_error_code("🔥/"), "provider_error");
+        assert_eq!(safe_error_code(&"a".repeat(100)).len(), 64);
     }
 
     #[test]
