@@ -348,6 +348,13 @@ fn if_none_match_matches(value: &str, digest: &str) -> bool {
     })
 }
 
+/// If-Range uses strong entity-tag comparison. Weak tags and dates do not
+/// match our digest ETag, so callers must ignore the Range and send the full
+/// representation when either is supplied.
+fn if_range_matches(value: &str, digest: &str) -> bool {
+    value.trim() == format!("\"{digest}\"")
+}
+
 fn content_headers(mime: &str, total: u64, digest: Option<&str>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if let Ok(value) = HeaderValue::from_str(mime) { headers.insert(header::CONTENT_TYPE, value); }
@@ -399,7 +406,7 @@ async fn serve_content(
     let requested_range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
     let range = requested_range.filter(|_| {
         let Some(if_range) = request_headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) else { return true; };
-        asset.sha256.as_deref().is_some_and(|digest| if_range.trim() == format!("\"{digest}\""))
+        asset.sha256.as_deref().is_some_and(|digest| if_range_matches(if_range, digest))
     });
     if head_only && range.is_none() {
         let mut headers = content_headers(&asset.mime_type, total, asset.sha256.as_deref());
@@ -691,6 +698,16 @@ mod tests {
         assert!(parse_byte_range("bytes=0-", 0).is_err());
         assert!(parse_byte_range("bytes=18446744073709551616-", 100).is_err());
         assert!(parse_byte_range("bytes=-18446744073709551616", 100).is_err());
+    }
+
+    #[test]
+    fn if_range_requires_an_exact_strong_digest_etag() {
+        assert!(if_range_matches("\"abc123\"", "abc123"));
+        assert!(!if_range_matches("W/\"abc123\"", "abc123"));
+        assert!(!if_range_matches("\"older\"", "abc123"));
+        assert!(!if_range_matches("abc123", "abc123"));
+        assert!(!if_range_matches("Mon, 01 Jan 2024 00:00:00 GMT", "abc123"));
+        assert!(!if_range_matches("*", "abc123"));
     }
 
     #[test]
