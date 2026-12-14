@@ -41,4 +41,5 @@ jobs:
             . -> target
 
       - name: Run fake-provider HTTP lifecycle acceptance
+        working-directory: desktop-tauri/src-tauri
         run: cargo test --locked -p agent2api-server fake_provider_public_video_http_lifecycle_acceptance -- --nocapture
