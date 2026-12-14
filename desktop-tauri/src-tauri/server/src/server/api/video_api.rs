@@ -624,7 +624,7 @@ mod tests {
     fn public_video_routes_remain_fail_closed_until_fake_provider_acceptance() {
         assert!(!PUBLIC_VIDEO_API_ENABLED);
         assert!(public_video_gate(false).is_err());
-        assert!(public_video_gate(true).is_err() == !cfg!(test));
+        assert!(public_video_gate(true).is_ok(), "the test-only fake provider gate should be injectable");
     }
 
     // Database/store simulation only: this deliberately does not claim to exercise
