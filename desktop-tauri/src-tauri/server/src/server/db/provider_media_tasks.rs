@@ -335,7 +335,9 @@ impl Store {
         &self, provider: &str, account: &str, task_id: &str,
         expected_revision: u64, upstream_task_id: &str, now: i64,
     ) -> Result<Task, String> {
-        if upstream_task_id.trim().is_empty() || upstream_task_id.len() > 512 {
+        if upstream_task_id.trim().is_empty()
+            || upstream_task_id != upstream_task_id.trim()
+            || upstream_task_id.len() > 512 {
             return Err("上游视频任务 ID 无效".into());
         }
         self.db.with_mut(|conn| {
@@ -642,6 +644,51 @@ mod tests {
             "muse", "acct-A", "submit-cas", second.revision, "upstream-stale", 203,
         ).is_err());
         assert_eq!(advanced.upstream_task_id, None);
+    }
+
+    #[test]
+    fn submission_binding_rejects_malformed_upstream_ids_without_mutating_task() {
+        let store = store();
+        let queued = store.create(input("submit-invalid-id", None, "digest")).unwrap();
+
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-invalid-id", queued.revision, "", 200,
+        ).is_err());
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-invalid-id", queued.revision, "   ", 200,
+        ).is_err());
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-invalid-id", queued.revision, " upstream-1", 200,
+        ).is_err());
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-invalid-id", queued.revision, "upstream-1 ", 200,
+        ).is_err());
+        assert!(store.record_submission(
+            "muse", "acct-A", "submit-invalid-id", queued.revision, &"x".repeat(513), 200,
+        ).is_err());
+
+        let unchanged = store.get("muse", "acct-A", "submit-invalid-id").unwrap().unwrap();
+        assert_eq!(unchanged.status, Status::Queued);
+        assert_eq!(unchanged.revision, queued.revision);
+        assert!(unchanged.upstream_task_id.is_none());
+    }
+
+    #[test]
+    fn submission_binding_is_scoped_to_provider_and_account() {
+        let store = store();
+        let queued = store.create(input("submit-scope", None, "digest")).unwrap();
+
+        assert!(store.record_submission(
+            "other-provider", "acct-A", "submit-scope", queued.revision, "upstream-1", 200,
+        ).is_err());
+        assert!(store.record_submission(
+            "muse", "acct-B", "submit-scope", queued.revision, "upstream-1", 200,
+        ).is_err());
+
+        let unchanged = store.get("muse", "acct-A", "submit-scope").unwrap().unwrap();
+        assert_eq!(unchanged.status, Status::Queued);
+        assert_eq!(unchanged.revision, queued.revision);
+        assert!(unchanged.upstream_task_id.is_none());
     }
 
     #[test]
