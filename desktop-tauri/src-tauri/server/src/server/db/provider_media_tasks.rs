@@ -114,8 +114,10 @@ impl Store {
             || !matches!(input.media_kind.as_str(), "image" | "video")
             || input.request_json.len() > 256 * 1024
             || input.request_digest.is_empty() || input.request_digest.len() > 128
-            || input.idempotency_key.as_ref().is_some_and(|key| key.is_empty() || key.len() > 256)
-            || input.api_key_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128)
+            || input.idempotency_key.as_ref().is_some_and(|key|
+                key.trim().is_empty() || key != key.trim() || key.len() > 256)
+            || input.api_key_id.as_ref().is_some_and(|id|
+                id.trim().is_empty() || id != id.trim() || id.len() > 128)
             || input.expires_at.is_some_and(|expires_at| expires_at <= input.now)
         {
             return Err("媒体任务参数无效（过期时间必须晚于创建时间）".into());
@@ -689,6 +691,32 @@ mod tests {
         assert_eq!(unchanged.status, Status::Queued);
         assert_eq!(unchanged.revision, queued.revision);
         assert!(unchanged.upstream_task_id.is_none());
+    }
+
+    #[test]
+    fn create_rejects_malformed_idempotency_keys_and_api_key_owners() {
+        let store = store();
+        for (task_id, key) in [
+            ("idem-empty", ""),
+            ("idem-spaces", "   "),
+            ("idem-leading", " key"),
+            ("idem-trailing", "key "),
+        ] {
+            assert!(store.create(input(task_id, Some(key), "digest")).is_err());
+            assert!(store.get("muse", "acct-A", task_id).unwrap().is_none());
+        }
+
+        let mut empty_owner = input("owner-empty", None, "digest");
+        empty_owner.api_key_id = Some("   ".into());
+        assert!(store.create(empty_owner).is_err());
+
+        let mut padded_owner = input("owner-padded", None, "digest");
+        padded_owner.api_key_id = Some(" owner-a ".into());
+        assert!(store.create(padded_owner).is_err());
+
+        let mut valid = input("valid-idem", Some("stable-key"), "digest");
+        valid.api_key_id = Some("owner-a".into());
+        assert!(store.create(valid).is_ok());
     }
 
     #[test]
