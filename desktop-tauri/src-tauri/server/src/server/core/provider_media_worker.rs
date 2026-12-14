@@ -101,24 +101,18 @@ async fn poll_one(
     let raw_status = snapshot.get("status").and_then(Value::as_str).unwrap_or("");
     let now = crate::server::logging::now_ms();
 
-    let next = match raw_status {
-        "queued" => if task.cancel_requested { Status::CancelPending } else { Status::Queued },
-        "processing" | "" => if task.cancel_requested { Status::CancelPending } else { Status::Processing },
-        "cancel_pending" | "canceling" => Status::CancelPending,
-        "canceled" | "cancelled" => Status::Canceled,
-        "failed" => Status::Failed,
-        "completed" | "succeeded" | "success" => {
-            if task.cancel_requested || task.status == Status::CancelPending {
-                // Cancellation intent wins locally. Do not publish output from a
-                // late completion; the cancellation endpoint owns confirmation.
-                return Ok(());
+    if matches!(raw_status, "completed" | "succeeded" | "success") {
+        if task.cancel_requested || task.status == Status::CancelPending {
+            // Cancellation intent wins locally. Discard any interrupted partial
+            // transfer, and never publish a late completion.
+            if let Ok(assets) = AssetStore::new(db.clone()) {
+                let _ = assets.discard_writing_for_task(&task.provider_id, &task.account_id, &task.task_id);
             }
-            return download_completed(db, accounts, task, adapter, &snapshot).await;
+            return Ok(());
         }
-        // Unknown upstream values are non-terminal. Treat them as processing,
-        // never as completion, and never as a reason to resubmit generation.
-        _ => if task.cancel_requested { Status::CancelPending } else { Status::Processing },
-    };
+        return download_completed(db, accounts, task, adapter, &snapshot).await;
+    }
+    let next = map_provider_status(raw_status, task.cancel_requested);
 
     if next == task.status {
         return Ok(());
@@ -235,22 +229,30 @@ fn bounded(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
 }
 
+fn map_provider_status(raw: &str, cancel_requested: bool) -> Status {
+    match raw {
+        "queued" => if cancel_requested { Status::CancelPending } else { Status::Queued },
+        "processing" | "" => if cancel_requested { Status::CancelPending } else { Status::Processing },
+        "cancel_pending" | "canceling" => Status::CancelPending,
+        "canceled" | "cancelled" => Status::Canceled,
+        "failed" => Status::Failed,
+        // Completed is handled only after the host seals the downloaded resource.
+        _ => if cancel_requested { Status::CancelPending } else { Status::Processing },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn unknown_provider_status_never_becomes_completed() {
-        let status = match "provider_new_state" {
-            "queued" => Status::Queued,
-            "processing" | "" => Status::Processing,
-            "cancel_pending" | "canceling" => Status::CancelPending,
-            "canceled" | "cancelled" => Status::Canceled,
-            "failed" => Status::Failed,
-            "completed" | "succeeded" | "success" => Status::Completed,
-            _ => Status::Processing,
-        };
-        assert_eq!(status, Status::Processing);
+        assert_eq!(map_provider_status("provider_new_state", false), Status::Processing);
+    }
+
+    #[test]
+    fn cancellation_intent_cannot_be_regressed_by_processing_poll() {
+        assert_eq!(map_provider_status("processing", true), Status::CancelPending);
     }
 
     #[test]
