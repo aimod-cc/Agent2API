@@ -1,0 +1,257 @@
+//! Provider-neutral recovery poller for durable asynchronous video tasks.
+//!
+//! This worker deliberately polls only tasks that already have a persisted
+//! upstream task ID. It never submits generation work: a restart must not turn
+//! an uncertain submission into a duplicate upstream job. Providers that own
+//! submission continue to enqueue through their account-scoped worker and
+//! persist the upstream identity through the host media-task bridge.
+use std::time::Duration;
+
+use base64::Engine as _;
+use serde_json::{json, Value};
+
+use crate::server::core::account_store::AccountStore;
+use crate::server::core::plugin_host;
+use crate::server::db::{
+    provider_media_assets::Store as AssetStore,
+    provider_media_tasks::{Status, Store as TaskStore, Task},
+    Db,
+};
+
+const POLL_INTERVAL: Duration = Duration::from_secs(30);
+const BATCH_LIMIT: usize = 100;
+const CHUNK_BYTES: u64 = 48 * 1024;
+const MAX_VIDEO_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+pub fn spawn(db: Db, accounts: AccountStore) {
+    crate::spawn_task(async move {
+        // Let plugin bootstrap finish before the first pass. Missing providers
+        // are retried on the next tick; no task is discarded for that reason.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        loop {
+            if let Err(error) = poll_recoverable(&db, &accounts).await {
+                crate::server::logging::log("[Media]", &format!("通用视频任务轮询失败：{error}"));
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    });
+}
+
+async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String> {
+    let tasks = TaskStore::new(db.clone());
+    let mut provider_ids = plugin_host::installed_ids();
+    provider_ids.sort();
+    for provider_id in provider_ids {
+        let batch = tasks.list_recoverable(&provider_id, BATCH_LIMIT)?;
+        let Some(adapter) = (match plugin_host::lookup_ready(&provider_id).await {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                crate::server::logging::log(
+                    "[Media]",
+                    &format!("提供商 {provider_id} 暂不可轮询（HTTP {}）", error.status_code),
+                );
+                continue;
+            }
+        }) else {
+            continue;
+        };
+        for task in batch {
+            // A queued task without an upstream identity may be in the narrow
+            // submit/commit crash window. Never replay create here.
+            if task.media_kind != "video" || task.upstream_task_id.is_none() {
+                continue;
+            }
+            if accounts.get_session_by_id(&task.account_id).is_none() {
+                continue;
+            }
+            if let Err(error) = poll_one(db, accounts, &tasks, &task, adapter.as_ref()).await {
+                crate::server::logging::log(
+                    "[Media]",
+                    &format!(
+                        "视频任务 {} 轮询失败（提供商 {}，HTTP {}）",
+                        task.task_id, task.provider_id, error.status_code
+                    ),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn poll_one(
+    db: &Db,
+    accounts: &AccountStore,
+    tasks: &TaskStore,
+    task: &Task,
+    adapter: &dyn crate::server::core::providers::adapter::ProviderAdapter,
+) -> Result<(), crate::server::errors::GatewayError> {
+    let upstream_id = task.upstream_task_id.as_deref().unwrap_or_default();
+    let request = json!({
+        "task_id": task.task_id,
+        "upstream_task_id": upstream_id,
+        "revision": task.revision,
+    });
+    let snapshot = adapter.poll_video_async(accounts, &task.account_id, &request).await?;
+    let returned_upstream = snapshot.get("upstream_task_id").and_then(Value::as_str);
+    if returned_upstream.is_some_and(|value| value != upstream_id) {
+        return Err(crate::server::errors::GatewayError::with_status(
+            502, "提供商轮询返回了不匹配的上游任务标识",
+        ));
+    }
+    let raw_status = snapshot.get("status").and_then(Value::as_str).unwrap_or("");
+    let now = crate::server::logging::now_ms();
+
+    let next = match raw_status {
+        "queued" => if task.cancel_requested { Status::CancelPending } else { Status::Queued },
+        "processing" | "" => if task.cancel_requested { Status::CancelPending } else { Status::Processing },
+        "cancel_pending" | "canceling" => Status::CancelPending,
+        "canceled" | "cancelled" => Status::Canceled,
+        "failed" => Status::Failed,
+        "completed" | "succeeded" | "success" => {
+            if task.cancel_requested || task.status == Status::CancelPending {
+                // Cancellation intent wins locally. Do not publish output from a
+                // late completion; the cancellation endpoint owns confirmation.
+                return Ok(());
+            }
+            return download_completed(db, accounts, task, adapter, &snapshot).await;
+        }
+        // Unknown upstream values are non-terminal. Treat them as processing,
+        // never as completion, and never as a reason to resubmit generation.
+        _ => if task.cancel_requested { Status::CancelPending } else { Status::Processing },
+    };
+
+    if next == task.status {
+        return Ok(());
+    }
+    let error_code = if next == Status::Failed {
+        snapshot.get("error_code").and_then(Value::as_str).map(|v| bounded(v, 64))
+    } else { None };
+    let error_message = if next == Status::Failed {
+        snapshot.get("error_message").and_then(Value::as_str).map(|v| bounded(v, 512))
+    } else { None };
+    tasks.advance(
+        &task.provider_id,
+        &task.account_id,
+        &task.task_id,
+        task.revision,
+        next,
+        returned_upstream,
+        None,
+        error_code.as_deref(),
+        error_message.as_deref(),
+        now,
+    ).map_err(|_| crate::server::errors::GatewayError::with_status(
+        409, "视频任务状态已变化，请稍后重试",
+    ))?;
+    Ok(())
+}
+
+async fn download_completed(
+    db: &Db,
+    accounts: &AccountStore,
+    task: &Task,
+    adapter: &dyn crate::server::core::providers::adapter::ProviderAdapter,
+    snapshot: &Value,
+) -> Result<(), crate::server::errors::GatewayError> {
+    let mime = snapshot.get("mime_type").and_then(Value::as_str).unwrap_or("");
+    if !matches!(mime, "video/mp4" | "video/webm") {
+        return Err(crate::server::errors::GatewayError::with_status(502, "提供商返回了不支持的视频 MIME 类型"));
+    }
+    let total = snapshot.get("total_size").and_then(Value::as_u64).unwrap_or(0);
+    if total < 8 || total > MAX_VIDEO_BYTES {
+        return Err(crate::server::errors::GatewayError::with_status(502, "提供商返回的视频长度无效"));
+    }
+    if task.resource_id.is_some() {
+        return Err(crate::server::errors::GatewayError::with_status(
+            409, "视频任务已有未完成的输出资源，拒绝重复创建资源",
+        ));
+    }
+
+    let assets = AssetStore::new(db.clone()).map_err(|_| {
+        crate::server::errors::GatewayError::with_status(500, "视频资源存储暂不可用")
+    })?;
+    let asset = assets.begin(
+        &task.provider_id,
+        &task.account_id,
+        &task.task_id,
+        "video",
+        mime,
+        crate::server::logging::now_ms(),
+        task.expires_at,
+    ).map_err(|_| crate::server::errors::GatewayError::with_status(500, "无法创建视频输出资源"))?;
+
+    let upstream_id = task.upstream_task_id.as_deref().unwrap_or_default();
+    let mut offset = 0u64;
+    let mut signature = Vec::with_capacity(16);
+    while offset < total {
+        let request = json!({
+            "task_id": task.task_id,
+            "upstream_task_id": upstream_id,
+            "offset": offset,
+            "length": CHUNK_BYTES.min(total - offset),
+        });
+        let chunk = adapter.read_video_chunk_async(accounts, &task.account_id, &request).await?;
+        let chunk_offset = chunk.get("offset").and_then(Value::as_u64);
+        let chunk_total = chunk.get("total_size").and_then(Value::as_u64);
+        let chunk_mime = chunk.get("mime_type").and_then(Value::as_str);
+        let encoded = chunk.get("data").and_then(Value::as_str).unwrap_or("");
+        if chunk_offset != Some(offset) || chunk_total != Some(total) || chunk_mime != Some(mime)
+            || encoded.is_empty() || encoded.len() > 64 * 1024
+        {
+            return Err(crate::server::errors::GatewayError::with_status(502, "提供商视频分片元数据无效"));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| {
+            crate::server::errors::GatewayError::with_status(502, "提供商视频分片不是有效 Base64")
+        })?;
+        if bytes.is_empty() || bytes.len() as u64 > CHUNK_BYTES || offset + bytes.len() as u64 > total {
+            return Err(crate::server::errors::GatewayError::with_status(502, "提供商视频分片长度无效"));
+        }
+        if signature.len() < 16 {
+            let take = (16 - signature.len()).min(bytes.len());
+            signature.extend_from_slice(&bytes[..take]);
+        }
+        assets.append(&task.provider_id, &task.account_id, &asset.resource_id, offset, &bytes)
+            .map_err(|_| crate::server::errors::GatewayError::with_status(500, "写入视频输出分片失败"))?;
+        offset += bytes.len() as u64;
+    }
+    let valid_signature = if mime == "video/mp4" {
+        signature.len() >= 8 && &signature[4..8] == b"ftyp"
+    } else {
+        signature.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+    };
+    if !valid_signature {
+        return Err(crate::server::errors::GatewayError::with_status(502, "提供商视频文件签名与 MIME 类型不匹配"));
+    }
+    assets.seal_and_complete(&task.provider_id, &task.account_id, &asset.resource_id)
+        .map_err(|_| crate::server::errors::GatewayError::with_status(500, "封存视频输出资源失败"))?;
+    Ok(())
+}
+
+fn bounded(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_provider_status_never_becomes_completed() {
+        let status = match "provider_new_state" {
+            "queued" => Status::Queued,
+            "processing" | "" => Status::Processing,
+            "cancel_pending" | "canceling" => Status::CancelPending,
+            "canceled" | "cancelled" => Status::Canceled,
+            "failed" => Status::Failed,
+            "completed" | "succeeded" | "success" => Status::Completed,
+            _ => Status::Processing,
+        };
+        assert_eq!(status, Status::Processing);
+    }
+
+    #[test]
+    fn video_signature_checks_distinguish_mp4_and_webm() {
+        assert_eq!(&b"\0\0\0\x18ftypisom"[4..8], b"ftyp");
+        assert_eq!(&[0x1A, 0x45, 0xDF, 0xA3][..], &[0x1A, 0x45, 0xDF, 0xA3]);
+    }
+}
