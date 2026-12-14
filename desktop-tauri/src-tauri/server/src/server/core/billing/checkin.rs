@@ -47,6 +47,7 @@ mod workbuddy;
 pub use campaign::resolve_schedule_targets;
 pub(crate) use campaign::run_schedule_targets;
 pub(crate) use summary::failure_of;
+pub(crate) use workbuddy::spawn_streak_bonus;
 
 /// 签到路径上的错误。对应 Node 版抛出的 AccountStoreError：
 /// 404「账号不存在」与 400「国际版账号暂不支持签到」。
@@ -629,6 +630,7 @@ pub(crate) async fn run_checkin_selected(
     // schedule / startup 是无人值守，必须受闸。见 `checkin_for` 的说明。
     let manual = matches!(source, "single" | "manual");
     let mut results = Vec::with_capacity(targets.len());
+    let mut executed_targets = Vec::with_capacity(targets.len());
     for account in &targets {
         if !manual && crate::server::core::plugin_host::operations::active_for_provider(provider_of(account)) {
             results.push(json!({ "id": account["id"], "name": account["name"], "claim": {
@@ -637,6 +639,7 @@ pub(crate) async fn run_checkin_selected(
             }, "error": Value::Null, "deferred": true }));
             continue;
         }
+        executed_targets.push(account.clone());
         let row = checkin_for(store, billing, account, manual).await;
         // 落签到时间：手动单签与定时签到走的是**这一段**（两条链都调本函数），
         // 所以账号页的「已签到」在两种路径下都会亮起来，不需要各自记一次。
@@ -762,7 +765,7 @@ pub(crate) async fn run_checkin_selected(
     // 顺手替它兑换抽奖会让用户以为点错了按钮；批量（定时 / 手动全量）才是
     // 「维护一遍所有账号」的意图。
     if id.is_none() {
-        spawn_streak_bonus(store.clone(), targets.clone());
+        spawn_streak_bonus(store.clone(), executed_targets);
     }
     Ok(json!({
         "results": results,
@@ -773,55 +776,4 @@ pub(crate) async fn run_checkin_selected(
         "failed": failures.iter().take(5).cloned().collect::<Vec<_>>(),
         "failedCount": failures.len(),
     }))
-}
-
-/// 连登管家：后台跑「补签 → 档位兑换 → 抽奖」，不阻塞签到响应。
-///
-/// 抽成独立函数的原因有三条：
-///   1. **不阻塞**：见 `run_checkin` 里那段「为什么是后台任务」；
-///   2. **隔离失败**：里面任何错误都只进日志，不会冒泡到签到结果；
-///   3. **串行闸**：同一时刻只允许一轮在跑（手动连点签到不会叠出两轮
-///      重复兑换 / 抽奖 —— 上游幂等，但重复打请求本身是浪费且招风控）。
-fn spawn_streak_bonus(store: AccountStore, targets: Vec<Value>) {
-    /// 进程内串行闸：`swap(true)` 抢到才跑，跑完复位。
-    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        logging::verbose("[Streak]", "上一轮连登管家仍在执行，本次跳过");
-        return;
-    }
-    crate::spawn_task(async move {
-        // 连登管家的执行体在插件里（`growth.streak.batch` 自己列本家账号、
-        // 自己门控、自己错峰）。网关只拿回 `{done, failed}` 两个计数记日志。
-        // 插件没装时安静跳过 —— 这是个附加动作，不该在日志里刷错误。
-        let Some(adapter) =
-            crate::server::core::providers::adapter::adapter_by_id("workbuddy")
-        else {
-            RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
-            return;
-        };
-        let summary = match adapter
-            .admin_action(&store, "", "growth.streak.batch", &Value::Null)
-            .await
-        {
-            Ok(summary) => summary,
-            Err(error) => {
-                logging::verbose("[Streak]", &format!("连登管家失败: {}", error.message));
-                RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
-                return;
-            }
-        };
-        let _ = &targets;
-        let done = summary.get("done").and_then(Value::as_u64).unwrap_or(0);
-        let failed = summary.get("failed").and_then(Value::as_u64).unwrap_or(0);
-        if done > 0 || failed > 0 {
-            logging::log(
-                "[Streak]",
-                &format!(
-                    "连登管家完成：{done} 项动作{}",
-                    if failed > 0 { format!("，{failed} 项失败") } else { String::new() }
-                ),
-            );
-        }
-        RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
-    });
 }
