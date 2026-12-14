@@ -34,9 +34,21 @@ The gateway now treats video generation as an explicit provider model capability
 - `POST /v1/videos` resolves the requested model to an installed provider that declares the capability, applies API-Key provider/model/account scope, and stores that provider ID on the durable task.
 - Public task lookup and cancellation are API-Key-owned across providers. Content retrieval uses the provider ID persisted on the task, not a hard-coded Muse identifier.
 - Cancellation dispatch goes through `ProviderAdapter::cancel_video_async`, which maps to the standard `media.cancel_video_generation` plugin action.
-- The adapter contract now also exposes `poll_video_async` (`media.poll_video_generation`) and bounded `read_video_chunk_async` (`media.read_video_generation_chunk`) hooks. Poll results are normalized lifecycle snapshots; the host remains responsible for validating chunk metadata and sealing output before completion.
-- These hooks establish the provider-neutral RPC surface only; the generic host poll/download worker and its fake-provider RPC acceptance test are still pending.
-- The HTTP request only creates the host-owned durable task and returns acceptance. A provider's scheduled worker is responsible for consuming queued tasks, submitting exactly once, polling existing upstream task IDs, and writing output through the host asset bridge. A provider must not mark a task complete before its output resource is sealed.
+- The adapter contract exposes `generate_video_async` (`media.generate_video`),
+`poll_video_async` (`media.poll_video_generation`) and bounded
+`read_video_chunk_async` (`media.read_video_generation_chunk`) hooks. The generic
+host worker submits only queued tasks whose model explicitly opts into
+`supports_video_task_submission`, passes the stable host task ID as the provider
+idempotency key, and stores the returned upstream ID with revision/CAS protection.
+Polling and chunk reads remain separately gated by
+`supports_video_task_polling`. The host validates chunk metadata and seals output
+before completion.
+- The HTTP request only creates the host-owned durable task and returns acceptance.
+The host submission worker handles only models with explicit durable-idempotency
+opt-in; other providers keep their account-scoped workers. The generic poller handles
+only tasks whose model separately opts into polling. Both paths use the persisted
+upstream identity and the host asset bridge; a provider must not mark a task complete
+before its output resource is sealed.
 
 This does not claim that arbitrary plugins already implement video generation. They must declare model capability and implement a worker that honors the host task/resource contract before their models become eligible.
 
@@ -55,6 +67,26 @@ Transitions are monotonic. `completed`, `failed`, and `canceled` are terminal. A
 ## Provider-facing operations
 
 The exact wire names are subject to review, but the v1 behavior is fixed:
+
+### Host-managed submission opt-in
+
+A provider model may declare `supports_video_task_submission: true` only when its
+submission implementation durably binds the host `task_id` to exactly one upstream
+job and returns that same upstream ID for every repeated create call, including
+after provider process restarts. The host passes the host task ID as both
+`task_id` and `idempotency_key`; the provider must not substitute a random key.
+
+This opt-in is independent of `supports_video_generation` and
+`supports_video_task_polling`. Missing metadata is unsupported. Providers with
+account-scoped/browser workers must leave this flag unset unless they explicitly
+implement the same durable idempotency contract. The host records the returned
+upstream ID with a revision-checked transaction. A provider that cannot guarantee
+stable idempotent create must not use the generic submission worker or automatic
+submission retries.
+
+The host cannot atomically commit its SQLite row and a remote provider's job
+creation. The provider-side idempotency record is therefore the required recovery
+boundary for the network/DB crash window; host-side CAS alone is not sufficient.
 
 ### `media.task.create`
 
