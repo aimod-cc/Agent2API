@@ -710,11 +710,10 @@ mod tests {
 
     #[test]
     fn if_none_match_keeps_commas_inside_quoted_entity_tags() {
-        assert!(!if_none_match_matches("\\"prefix,abc123\\"", "abc123"));
-        assert!(if_none_match_matches("\\"older,tag\\", W/\\"abc123\\"", "abc123"));
-        assert!(!if_none_match_matches("\\"unterminated, W/\\"abc123\\"", "abc123"));
+        assert!(!if_none_match_matches("\"prefix,abc123\"", "abc123"));
+        assert!(if_none_match_matches("\"older,tag\", W/\"abc123\"", "abc123"));
+        assert!(!if_none_match_matches("\"unterminated, W/\"abc123\"", "abc123"));
     }
-
     #[test]
     fn size_aliases_map_to_supported_muse_aspect_hints() {
         assert_eq!(size_to_aspect("1280x720"), Some("16:9"));
