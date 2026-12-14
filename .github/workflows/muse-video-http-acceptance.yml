@@ -6,7 +6,7 @@ on:
       - feat/muse-native-provider
   pull_request:
     branches:
-      - feat/muse-native-provider
+      - main
   workflow_dispatch:
 
 permissions:
