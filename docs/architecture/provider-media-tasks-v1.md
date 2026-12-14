@@ -274,3 +274,21 @@ Map host states as follows: `queued` -> `queued`; `processing` -> `in_progress`;
 9. API errors and task views redact bearer keys, Cookie values, proxy credentials, raw prompts where not required, and internal paths.
 
 The public routes must remain disabled until the fake-provider acceptance suite passes. The first Muse live-account test is a separate release gate; no route should claim live Muse support based only on a mocked browser helper.
+
+## Upstream submission idempotency boundary
+
+A future provider-neutral submit worker must pass the durable host `task_id` to
+the provider as its stable create idempotency key. Provider-side create must
+return the same upstream task for repeated calls with that key, including after
+provider process restart. A provider that cannot guarantee this must keep its
+own account-scoped submission worker and must not opt in to generic submission.
+
+The host now exposes `Store::record_submission` to bind a successful upstream
+response to a queued task using an immediate SQLite transaction and revision
+CAS. It accepts a replay of the same upstream ID as a no-op, rejects a different
+upstream ID, and rejects stale, canceled, or already-dispatched tasks. This
+protects the host record against competing workers, but it does not pretend to
+solve the external side-effect crash window: if upstream creation succeeds and
+the host crashes before persisting the response, only provider-side idempotent
+create (or a provider lookup-by-host-task-id operation) can safely recover.
+Without that guarantee, the host must not automatically repeat create.
