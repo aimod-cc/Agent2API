@@ -286,14 +286,7 @@ async fn download_completed(
             .map_err(|_| crate::server::errors::GatewayError::with_status(500, "写入视频输出分片失败"))?;
         offset += bytes.len() as u64;
     }
-    let valid_signature = if mime == "video/mp4" {
-        signature.len() >= 8 && &signature[4..8] == b"ftyp"
-    } else {
-        signature.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
-    };
-    if !valid_signature {
-        return Err(crate::server::errors::GatewayError::with_status(502, "提供商视频文件签名与 MIME 类型不匹配"));
-    }
+    validate_video_signature(mime, &signature)?;
     assets.seal_and_complete(&task.provider_id, &task.account_id, &asset.resource_id)
         .map_err(|_| crate::server::errors::GatewayError::with_status(500, "封存视频输出资源失败"))?;
     Ok(())
@@ -332,6 +325,26 @@ fn decode_video_chunk(
         ));
     }
     Ok(bytes)
+}
+
+/// Check the container signature before sealing provider-controlled bytes.
+fn validate_video_signature(
+    mime: &str,
+    signature: &[u8],
+) -> Result<(), crate::server::errors::GatewayError> {
+    let valid = match mime {
+        "video/mp4" => signature.len() >= 8 && &signature[4..8] == b"ftyp",
+        "video/webm" => signature.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]),
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(crate::server::errors::GatewayError::with_status(
+            502,
+            "提供商视频文件签名与 MIME 类型不匹配",
+        ))
+    }
 }
 
 fn validated_upstream_task_id(value: Option<&Value>) -> Option<&str> {
@@ -499,8 +512,12 @@ mod tests {
     }
 
     #[test]
-    fn video_signature_checks_distinguish_mp4_and_webm() {
-        assert_eq!(&b"\0\0\0\x18ftypisom"[4..8], b"ftyp");
-        assert_eq!(&[0x1A, 0x45, 0xDF, 0xA3][..], &[0x1A, 0x45, 0xDF, 0xA3]);
+    fn video_signature_validation_accepts_matching_containers_only() {
+        assert!(validate_video_signature("video/mp4", b"\\0\\0\\0\\x18ftypisom").is_ok());
+        assert!(validate_video_signature("video/webm", &[0x1A, 0x45, 0xDF, 0xA3, 0x00]).is_ok());
+        assert!(validate_video_signature("video/mp4", b"not-a-video").is_err());
+        assert!(validate_video_signature("video/webm", b"\\0\\0\\0\\x18ftypisom").is_err());
+        assert!(validate_video_signature("video/unknown", b"\\0\\0\\0\\x18ftypisom").is_err());
+        assert!(validate_video_signature("video/mp4", b"ftyp").is_err());
     }
 }
