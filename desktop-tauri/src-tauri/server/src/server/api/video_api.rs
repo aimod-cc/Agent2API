@@ -355,6 +355,20 @@ fn if_range_matches(value: &str, digest: &str) -> bool {
     value.trim() == format!("\"{digest}\"")
 }
 
+/// Return the requested byte range only when If-Range permits partial content.
+/// A missing If-Range keeps normal Range behavior; a present validator must
+/// strongly match the current sealed asset digest or the server sends the full body.
+fn select_range<'a>(
+    requested_range: Option<&'a str>,
+    if_range: Option<&str>,
+    digest: Option<&str>,
+) -> Option<&'a str> {
+    requested_range.filter(|_| match if_range {
+        None => true,
+        Some(value) => digest.is_some_and(|digest| if_range_matches(value, digest)),
+    })
+}
+
 fn content_headers(mime: &str, total: u64, digest: Option<&str>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     if let Ok(value) = HeaderValue::from_str(mime) { headers.insert(header::CONTENT_TYPE, value); }
@@ -404,10 +418,8 @@ async fn serve_content(
         }
     }
     let requested_range = request_headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    let range = requested_range.filter(|_| {
-        let Some(if_range) = request_headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) else { return true; };
-        asset.sha256.as_deref().is_some_and(|digest| if_range_matches(if_range, digest))
-    });
+    let if_range = request_headers.get(header::IF_RANGE).and_then(|v| v.to_str().ok());
+    let range = select_range(requested_range, if_range, asset.sha256.as_deref());
     if head_only && range.is_none() {
         let mut headers = content_headers(&asset.mime_type, total, asset.sha256.as_deref());
         if let Ok(value) = HeaderValue::from_str(&total.to_string()) { headers.insert(header::CONTENT_LENGTH, value); }
@@ -698,6 +710,17 @@ mod tests {
         assert!(parse_byte_range("bytes=0-", 0).is_err());
         assert!(parse_byte_range("bytes=18446744073709551616-", 100).is_err());
         assert!(parse_byte_range("bytes=-18446744073709551616", 100).is_err());
+    }
+
+    #[test]
+    fn if_range_controls_whether_range_is_applied() {
+        let range = Some("bytes=10-19");
+        assert_eq!(select_range(range, None, Some("abc123")), range);
+        assert_eq!(select_range(range, Some("\"abc123\""), Some("abc123")), range);
+        assert_eq!(select_range(range, Some("W/\"abc123\""), Some("abc123")), None);
+        assert_eq!(select_range(range, Some("\"stale\""), Some("abc123")), None);
+        assert_eq!(select_range(range, Some("\"abc123\""), None), None);
+        assert_eq!(select_range(None, Some("\"abc123\""), Some("abc123")), None);
     }
 
     #[test]
