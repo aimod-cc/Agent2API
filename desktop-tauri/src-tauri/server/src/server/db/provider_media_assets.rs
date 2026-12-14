@@ -1237,4 +1237,41 @@ mod tests {
         assert!(directory.exists(), "directories are not traversed or removed");
     }
 
+    #[test]
+    fn cleanup_rejects_unbounded_or_future_cutoffs_without_mutating_assets() {
+        let (db, _guard) = TempDb::open("media-assets-cleanup-argument-bounds");
+        let tasks = TaskStore::new(db.clone());
+        let now = now_ms();
+        let task = tasks.create(super::super::provider_media_tasks::Create {
+            task_id: "cleanup-bounds-task".into(),
+            provider_id: "muse".into(),
+            account_id: "account-a".into(),
+            media_kind: "image".into(),
+            request_json: "{}".into(),
+            request_digest: "cleanup-bounds".into(),
+            idempotency_key: None,
+            api_key_id: None,
+            now,
+            expires_at: None,
+        }).unwrap();
+        let store = Store::new(db).unwrap();
+        let asset = store.begin(
+            "muse", "account-a", &task.task_id, "image", "image/png", now, None,
+        ).unwrap();
+        store.append("muse", "account-a", &asset.resource_id, 0, b"keep-me").unwrap();
+
+        assert!(store.prune_stale_writing(now, now, 0).is_err());
+        assert!(store.prune_stale_writing(now, now, 1001).is_err());
+        assert!(store.prune_stale_writing(now, now + 1, 1).is_err());
+        assert!(store.prune_unreferenced_sealed(now, now, 0).is_err());
+        assert!(store.prune_unreferenced_sealed(now, now, 1001).is_err());
+        assert!(store.prune_unreferenced_sealed(now, now + 1, 1).is_err());
+
+        let preserved = store.get("muse", "account-a", &asset.resource_id).unwrap().unwrap();
+        assert_eq!(preserved.state, "writing");
+        assert_eq!(preserved.byte_length, None);
+        assert_eq!(tasks.get("muse", "account-a", &task.task_id).unwrap().unwrap().status,
+            super::super::provider_media_tasks::Status::Queued);
+    }
+
 }
