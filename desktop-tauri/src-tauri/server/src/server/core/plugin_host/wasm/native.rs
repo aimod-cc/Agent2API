@@ -930,6 +930,67 @@ mod muse_account_binding_tests {
             None,
         ).await.expect("guest ABI should return a structured host error");
         assert!(rejected_download.get("error").is_some(), "unsealed canceled output must not be downloadable");
+
+        // A provider confirms that the account-scoped stop completed. The terminal
+        // transition must pass through the same Wasmtime guest ABI and host CAS.
+        let confirmed_cancel = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.advance",
+                "payload":{
+                    "task_id":canceled_task_id,
+                    "revision":cancellation["revision"],
+                    "status":"canceled",
+                    "error_code":"canceled",
+                    "error_message":"Muse confirmed the stop"
+                }
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("provider stop confirmation should reach the host task store");
+        let confirmed_cancel = confirmed_cancel.get("result").cloned().unwrap_or(confirmed_cancel);
+        assert_eq!(confirmed_cancel["status"], "canceled");
+        assert!(confirmed_cancel["cancel_requested"].as_bool().unwrap_or(false));
+
+        // A late completion carrying the pre-cancel revision must never resurrect
+        // the task or publish the discarded asset.
+        let rejected_late_completion = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.advance",
+                "payload":{
+                    "task_id":canceled_task_id,
+                    "revision":canceled_processing["revision"],
+                    "status":"completed",
+                    "resource_id":pending_resource_id
+                }
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("stale provider completion should return a structured host error");
+        assert!(rejected_late_completion.get("error").is_some(),
+            "a stale completion must not override confirmed cancellation");
+        let terminal = runtime.invoke(
+            "native.call",
+            json!({
+                "provider":"muse",
+                "account":account,
+                "helper":"agent2api.media-tasks.v1",
+                "operation":"task.get",
+                "payload":{"task_id":canceled_task_id}
+            }),
+            Duration::from_secs(5),
+            None,
+        ).await.expect("terminal canceled task remains queryable");
+        let terminal = terminal.get("result").cloned().unwrap_or(terminal);
+        assert_eq!(terminal["status"], "canceled");
+        assert!(terminal["resource_id"].is_null());
                 });
             },
         );
