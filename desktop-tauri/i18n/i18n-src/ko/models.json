@@ -848,5 +848,8 @@
   "：": ":",
   "：这里的模型不会出现在其他家，别名也只在这一家内生效。改名称 / 协议 / Base URL 在账号页该家账号的「设置」→ 提供商一栏；整家不要了，鼠标移到左栏这家上点 × 删除（连同名下账号）。": ": 여기의 모델은 다른 제공자에 나타나지 않으며 별칭도 이 제공자 안에서만 유효합니다. 이름 / 프로토콜 / Base URL 변경은 계정 페이지에서 이 제공자 계정의 '설정' → 제공자 항목에서 합니다; 제공자 전체가 필요 없으면 왼쪽 레일에서 이 제공자에 마우스를 올리고 × 를 눌러 삭제하세요(소속 계정 포함).",
   "；其中 {keys} 由 models.dev 补齐": "; {keys} 항목은 models.dev가 채움",
-  "；首个失败：{error}": "; 첫 실패: {error}"
+  "；首个失败：{error}": "; 첫 실패: {error}",
+  "语音合成 (/audio/speech)": "음성 합성 (/audio/speech)",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone 或 /audio/speech": "OpenAI 호환은 /v1 까지만 입력하면 됩니다. /chat/completions, /responses, /embeddings, /rerank, /decisions, /systemone, /audio/speech 를 덧붙일 필요가 없습니다",
+  "语音合成": "음성 합성"
 }

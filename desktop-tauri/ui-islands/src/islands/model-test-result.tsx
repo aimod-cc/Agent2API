@@ -65,6 +65,7 @@ const PROTOCOL_SHORT: Record<string, string> = {
   rerank: 'Rerank',
   decisions: 'Decisions',
   systemone: 'System One',
+  tts: 'Speech (/audio/speech)',
 }
 
 const STATUS_HINT: Array<{ test: (status: number) => boolean; hint: string }> = [

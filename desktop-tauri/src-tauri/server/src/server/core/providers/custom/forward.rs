@@ -9,12 +9,15 @@ use crate::server::core::protocol::native::WireProtocol;
 
 mod decisions;
 mod embeddings;
+mod gemini_tts;
 mod images;
 mod native;
 mod errors;
 mod rerank;
 mod translate;
+mod tts;
 pub(crate) use decisions::forward as forward_decisions;
+pub(crate) use tts::forward as forward_tts;
 pub(crate) use embeddings::forward as forward_embeddings;
 pub(crate) use images::forward as forward_images;
 pub(crate) use rerank::forward as forward_rerank;
@@ -92,6 +95,12 @@ pub(crate) async fn forward(
             )
             .with_code("image_generation_required"));
         }
+        custom_providers::PROTOCOL_IMAGES_EDITS => {
+            return Err(GatewayError::bad_request(
+                "该模型使用图片编辑协议，请通过 POST /v1/images/edits 调用",
+            )
+            .with_code("image_edit_required"));
+        }
         custom_providers::PROTOCOL_EMBEDDINGS => {
             return Err(GatewayError::bad_request(
                 "该模型使用嵌入协议，请通过 POST /v1/embeddings 调用",
@@ -103,6 +112,12 @@ pub(crate) async fn forward(
                 "该模型使用重排协议，请通过 POST /v1/rerank 调用",
             )
             .with_code("rerank_endpoint_required"));
+        }
+        custom_providers::PROTOCOL_TTS | custom_providers::PROTOCOL_GEMINI_TTS => {
+            return Err(GatewayError::bad_request(
+                "该模型使用语音合成协议，请通过 POST /v1/audio/speech 调用",
+            )
+            .with_code("tts_endpoint_required"));
         }
         custom_providers::PROTOCOL_DECISIONS | custom_providers::PROTOCOL_SYSTEMONE => {
             return Err(GatewayError::bad_request(
