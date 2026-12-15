@@ -83,6 +83,17 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
             object.insert("output_modalities".to_string(), json!(["image"]));
             object.insert("supports_image_generation".to_string(), json!(true));
             object.insert("supports_image_editing".to_string(), json!(true));
+        } else if effective_protocol == custom_providers::PROTOCOL_IMAGES_EDITS {
+            // 只改图：**不能**标成可生图。
+            object.insert("kind".to_string(), json!("image"));
+            object.insert("output_modalities".to_string(), json!(["image"]));
+            object.insert("supports_image_generation".to_string(), json!(false));
+            object.insert("supports_image_editing".to_string(), json!(true));
+        } else if custom_providers::is_speech_protocol(&effective_protocol) {
+            object.insert("kind".to_string(), json!("speech"));
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
         } else if effective_protocol == custom_providers::PROTOCOL_EMBEDDINGS {
             object.insert("kind".to_string(), json!("embedding"));
             object.remove("output_modalities");

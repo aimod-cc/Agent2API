@@ -67,8 +67,32 @@
 //! 存储与管理 API、账号接入、**模型清单存储 + 目录/路由接线 + Chat
 //! Completions 协议转发**（转发实现见 `providers::custom::forward`）。
 //! `is_custom_provider_id` / `protocol_of` / `wire_model_for` 是转发层的
-//! 判据入口；`responses` / `anthropic` 两种协议的转换器尚未实现 —— 配置可以
-//! 保存，转发时报 400（见 `providers::custom::forward` 的分派骨架）。
+//! 判据入口。
+//!
+//! ── 协议清单与各协议的端点 ──────────────────────────────────
+//! 协议是**记录的属性**（见 `PROTOCOLS`）：同一家可以按模型覆盖协议，
+//! 实际生效的协议由 `effective_protocol_of_provider` 解析（模型级 > 模板
+//! 推导 > 提供商默认）。协议决定两件事：转发层用哪种形状说话、网关对外
+//! 暴露哪个端点。
+//!
+//! | 协议 | 上游形状 | 网关端点 |
+//! |---|---|---|
+//! | `chat_completions` | OpenAI Chat Completions | `/v1/chat/completions` |
+//! | `responses` | OpenAI Responses | `/v1/responses` |
+//! | `anthropic` | Anthropic Messages | `/v1/messages` |
+//! | `gemini` | Google Gemini | `/v1/chat/completions`（翻译） |
+//! | `images` | OpenAI Images（multipart） | `/v1/images/{generations,edits}` |
+//! | `images_edits` | OpenAI Images 改图（**JSON 体**） | `/v1/images/edits` |
+//! | `embeddings` | OpenAI Embeddings | `/v1/embeddings` |
+//! | `rerank` | Rerank | `/v1/rerank` |
+//! | `decisions` / `systemone` | OpenAI Decisions / System One | `/v1/decisions` / `/v1/systemone` |
+//! | `tts` | OpenAI Speech（**标准透传**） | `/v1/audio/speech` |
+//! | `gemini_tts` | Gemini `generateContent` + AUDIO（**翻译**） | `/v1/audio/speech` |
+//!
+//! `tts` 与 `gemini_tts` 是**两件事**：前者请求体原样转发、响应音频原样
+//! 回来（上游本身就是 OpenAI 兼容 TTS 时选它）；后者由网关翻译成 Gemini 的
+//! `generateContent`（原生 Gemini TTS 选它）。混用会让本该透传的上游被改写
+//! 而报错。
 
 mod bindings;
 mod presets;
@@ -115,8 +139,15 @@ pub const PROTOCOL_RESPONSES: &str = "responses";
 pub const PROTOCOL_ANTHROPIC: &str = "anthropic";
 /// 协议枚举：Google Gemini (`v1beta`)
 pub const PROTOCOL_GEMINI: &str = "gemini";
-/// 协议枚举：OpenAI Images（/v1/images/generations 与 /v1/images/edits）
+/// 协议枚举：OpenAI Images（/v1/images/generations 与 /v1/images/edits，multipart）
 pub const PROTOCOL_IMAGES: &str = "images";
+/// 协议枚举：OpenAI Images 改图（**JSON 体**，只走 /v1/images/edits）
+///
+/// 与 `PROTOCOL_IMAGES` 的区别只有请求体形状：标准协议发 multipart
+/// （OpenAI 形状），本协议发 JSON `{model, images:[{image_url}], prompt, …}`
+/// —— 部分上游（如商汤）的改图接口只认 JSON。生成入口对本协议一律拒绝
+/// （`image_edit_required`）。
+pub const PROTOCOL_IMAGES_EDITS: &str = "images_edits";
 /// 协议枚举：OpenAI Embeddings
 pub const PROTOCOL_EMBEDDINGS: &str = "embeddings";
 /// 协议枚举：Rerank（Cohere / Jina / SiliconFlow /v1/rerank）
@@ -125,6 +156,19 @@ pub const PROTOCOL_RERANK: &str = "rerank";
 pub const PROTOCOL_DECISIONS: &str = "decisions";
 /// 协议枚举：TypeSafe System One（/v1/systemone）
 pub const PROTOCOL_SYSTEMONE: &str = "systemone";
+/// 协议枚举：OpenAI Speech（/v1/audio/speech，**标准透传**）
+///
+/// 网关对外的形状与上游完全一致：请求体原样转发，响应体原样回给客户端
+/// （音频字节 + 上游的 Content-Type）。上游本身就是 OpenAI 兼容的 TTS
+/// （OpenAI 官方、OneAPI/NewAPI、SiliconFlow 等）时选它。
+pub const PROTOCOL_TTS: &str = "tts";
+/// 协议枚举：Gemini 语音合成（/v1/audio/speech，**翻译**成 Google AI Studio 的
+/// `generateContent` + AUDIO）
+///
+/// 与 `PROTOCOL_TTS` 是两件事：这里由网关把 OpenAI 形状的请求翻译成
+/// Gemini 的 `generateContent`，再把返回的裸 PCM 包成 WAV。原生 Gemini
+/// TTS（`gemini-2.5-flash-preview-tts` 之类）选它。
+pub const PROTOCOL_GEMINI_TTS: &str = "gemini_tts";
 
 /// 全部合法协议（校验用；顺序即错误文案与前端下拉的顺序）
 pub const PROTOCOLS: &[&str] = &[
@@ -133,11 +177,19 @@ pub const PROTOCOLS: &[&str] = &[
     PROTOCOL_ANTHROPIC,
     PROTOCOL_GEMINI,
     PROTOCOL_IMAGES,
+    PROTOCOL_IMAGES_EDITS,
     PROTOCOL_EMBEDDINGS,
     PROTOCOL_RERANK,
     PROTOCOL_DECISIONS,
     PROTOCOL_SYSTEMONE,
+    PROTOCOL_TTS,
+    PROTOCOL_GEMINI_TTS,
 ];
+
+/// 语音合成类的两个协议（都是「非对话」形态，走 /v1/audio/speech）。
+pub fn is_speech_protocol(protocol: &str) -> bool {
+    protocol == PROTOCOL_TTS || protocol == PROTOCOL_GEMINI_TTS
+}
 
 /// 展示名长度上限（字符数；1~64 是契约）
 const MAX_NAME_CHARS: usize = 64;

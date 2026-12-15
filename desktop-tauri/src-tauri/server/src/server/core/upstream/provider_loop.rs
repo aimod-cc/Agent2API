@@ -560,6 +560,7 @@ pub(super) async fn forward_with_providers(
         if ctx.embeddings { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
         if ctx.rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
         if ctx.decision.is_some() { return Err(GatewayError::bad_request("对话路由组不能用于决策评估请求")); }
+        if ctx.tts { return Err(GatewayError::bad_request("对话路由组不能用于语音合成请求")); }
         ctx.routing.providers(Vec::new())
     } else if ctx.ignore_model_gate {
         ctx.key_scope
@@ -569,6 +570,8 @@ pub(super) async fn forward_with_providers(
         ctx.routing.providers(crate::server::core::providers::images::operation_providers(&model, operation))
     } else if ctx.embeddings {
         ctx.routing.providers(crate::server::core::providers::embeddings::embedding_providers(&model))
+    } else if ctx.tts {
+        ctx.routing.providers(crate::server::core::providers::speech::speech_providers(&model))
     } else if ctx.rerank {
         ctx.routing.providers(crate::server::core::providers::rerank::rerank_providers(&model))
     } else if ctx.decision.is_some() {
@@ -581,7 +584,7 @@ pub(super) async fn forward_with_providers(
         } else { available };
         ctx.routing.providers(available)
     };
-    let candidates: Vec<_> = if ctx.images.is_some() || ctx.embeddings || ctx.rerank || ctx.decision.is_some() || ctx.routing.group.is_some() {
+    let candidates: Vec<_> = if ctx.images.is_some() || ctx.embeddings || ctx.tts || ctx.rerank || ctx.decision.is_some() || ctx.routing.group.is_some() {
         candidates
     } else {
         candidates.into_iter().filter(|provider| {
@@ -667,6 +670,7 @@ pub(super) async fn forward_with_providers(
     );
     if ctx.images.is_none()
         && !ctx.embeddings
+        && !ctx.tts
         && !ctx.rerank
         && ctx.decision.is_none()
         && ctx.pinned_account.is_none()
@@ -2324,7 +2328,7 @@ pub(super) async fn attempt_custom(
     // **即将发送**。`send_body` 对自定义 id 是零改写（它的模型名改写只认
     // modelRules），处理结果就是「提示词/脱敏后的客户端请求体」—— 自定义
     // 语义的改写（映射 alias → 真名、思考等级）在 forward 里做。
-    let native = if ctx.images.is_none() && !ctx.embeddings && !ctx.rerank && ctx.decision.is_none() && super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
+    let native = if ctx.images.is_none() && !ctx.embeddings && !ctx.tts && !ctx.rerank && ctx.decision.is_none() && super::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
     let send = match match native {
         Some(native) => super::native_payload::prepare(ctx, native, &provider_id, target.account.as_ref(), degraded),
         None => send_body(ctx, &provider_id, target.account.as_ref(), degraded).await,
@@ -2396,6 +2400,18 @@ pub(super) async fn attempt_custom(
                 target.account_id.as_deref().unwrap_or(""),
                 &send.body,
                 operation,
+                route_model,
+                proxy.clone(),
+                system_proxy_when_unset,
+                ctx.telemetry,
+            ))
+            .await
+        } else if ctx.tts {
+            Box::pin(custom_forward::forward_tts(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
                 route_model,
                 proxy.clone(),
                 system_proxy_when_unset,
@@ -2702,7 +2718,15 @@ pub(super) async fn attempt_stateful(
             describe_proxy(target.proxy.as_ref()),
         ),
     );
-    let forwarded = if let Some(operation) = ctx.images {
+    let forwarded = if ctx.tts {
+        // 插件契约里还没有语音合成方法：与其把文本请求塞进对话通道让上游报错，
+        // 不如在这里明确回 501，用户能一眼看出是插件能力缺口。
+        Err(GatewayError::with_status(
+            501,
+            "该提供商的插件尚未声明语音合成能力（TTS），请改用自定义提供商的 Speech 协议",
+        )
+        .with_code("tts_not_supported"))
+    } else if let Some(operation) = ctx.images {
         adapter.forward_images(target.account_id.as_deref().unwrap_or(""), body,
             ctx.client_headers, target.proxy.clone(), operation, ctx.telemetry).await
     } else if let Some(native) = ctx.native.filter(|native| {
