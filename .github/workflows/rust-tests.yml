@@ -37,8 +37,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 显式钉在 macos-26（与构建仓库一致），避开 macos-latest 通配标签在 arm64 池排队过长甚至被取消的问题
-        os: [ubuntu-latest, windows-latest, macos-26]
+        # 改用 macos-15-intel（与构建仓库一致），避开 macos-latest / macos-26 所在的 arm64 拥堵池排队超时问题
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v7
         with:
