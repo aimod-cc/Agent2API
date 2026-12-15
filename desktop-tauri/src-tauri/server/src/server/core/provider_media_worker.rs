@@ -10,7 +10,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::server::core::account_store::AccountStore;
-use crate::server::core::plugin_host;
+use crate::server::core::{plugin_host, video_task_contract as contract};
 use crate::server::db::{
     provider_media_assets::Store as AssetStore,
     provider_media_tasks::{Status, Store as TaskStore, Task},
@@ -62,10 +62,19 @@ async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String
             if accounts.session_for_account(&task.account_id).is_none() {
                 continue;
             }
+            if task.status == Status::Submitting && task.upstream_task_id.is_none() {
+                // The submit response was never durably recorded. Replaying create
+                // could produce a second upstream job; startup recovery owns this task.
+                continue;
+            }
             if task.upstream_task_id.is_some() {
                 // Polling and chunk reads are a separate provider capability from
                 // generation. Account-scoped providers stay on their own worker.
-                if !adapter.supports_video_task_polling(&model) { continue; }
+                if contract::capabilities_for_model(adapter.as_ref(), &model)
+                    .require_polling().is_err()
+                {
+                    continue;
+                }
                 if let Err(error) = poll_one(db, accounts, &tasks, &task, adapter.as_ref()).await {
                     crate::server::logging::log(
                         "[Media]",
@@ -76,7 +85,8 @@ async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String
                     );
                 }
             } else if task.status == Status::Queued
-                && adapter.supports_video_task_submission(&model)
+                && contract::capabilities_for_model(adapter.as_ref(), &model)
+                    .require_submission().is_ok()
             {
                 if let Err(error) = submit_one(&tasks, accounts, &task, adapter.as_ref()).await {
                     crate::server::logging::log(
@@ -93,30 +103,39 @@ async fn poll_recoverable(db: &Db, accounts: &AccountStore) -> Result<(), String
     Ok(())
 }
 
-async fn submit_one(
+pub(crate) async fn submit_one(
     tasks: &TaskStore,
     accounts: &AccountStore,
     task: &Task,
     adapter: &dyn crate::server::core::providers::adapter::ProviderAdapter,
 ) -> Result<(), crate::server::errors::GatewayError> {
+    use crate::server::errors::GatewayError;
+
     // The host task ID is the only accepted idempotency key. A provider may
     // retry this call after a crash only because its capability declaration
     // promises durable key-to-upstream-ID binding across process restarts.
     let request: Value = serde_json::from_str(&task.request_json).map_err(|_| {
-        crate::server::errors::GatewayError::with_status(400, "视频任务请求数据无效")
+        GatewayError::with_status(400, "视频任务请求数据无效")
     })?;
-    let payload = submission_payload(task, request);
-    let result = adapter.generate_video_async(accounts, &task.account_id, &payload).await?;
-    let upstream_id = validated_upstream_task_id(result.get("upstream_task_id"))
-        .ok_or_else(|| crate::server::errors::GatewayError::with_status(
+    let claimed = tasks.mark_submitting(
+        &task.provider_id, &task.account_id, &task.task_id,
+        task.revision, crate::server::logging::now_ms(),
+    ).map_err(|_| GatewayError::with_status(409, "视频任务提交声明发生并发变化"))?;
+    let payload = submission_payload(&claimed, request);
+    let result = match adapter.generate_video_async(accounts, &task.account_id, &payload).await {
+        Ok(result) => result,
+        Err(error) => return handle_submit_error(tasks, &claimed, error),
+    };
+    let upstream_id = contract::validated_upstream_task_id(result.get("upstream_task_id"))
+        .ok_or_else(|| GatewayError::with_status(
             502, "提供商未返回有效的上游视频任务标识",
-        ))?;
+        ))?.to_owned();
     if tasks.record_submission(
         &task.provider_id,
         &task.account_id,
         &task.task_id,
-        task.revision,
-        upstream_id,
+        claimed.revision,
+        &upstream_id,
         crate::server::logging::now_ms(),
     ).is_err() {
         // If cancellation won the race after upstream acceptance, best-effort
@@ -130,11 +149,35 @@ async fn submit_one(
             });
             let _ = adapter.cancel_video_async(accounts, &task.account_id, &cancel).await;
         }
-        return Err(crate::server::errors::GatewayError::with_status(
-            409, "视频任务提交结果发生并发变化",
-        ));
+        return Err(GatewayError::with_status(409, "视频任务提交结果发生并发变化"));
     }
     Ok(())
+}
+
+/// Provider errors during submit must not blindly leave a task in `submitting`:
+/// retryable errors release the claim for a later bounded pass, permanent and
+/// protocol errors become a sanitized terminal failure.
+fn handle_submit_error(
+    tasks: &TaskStore,
+    task: &Task,
+    error: crate::server::errors::GatewayError,
+) -> Result<(), crate::server::errors::GatewayError> {
+    use crate::server::errors::GatewayError;
+
+    let classified = contract::VideoTaskError::from_gateway_error(&error);
+    let now = crate::server::logging::now_ms();
+    if classified.retryable() {
+        let _ = tasks.release_submission(
+            &task.provider_id, &task.account_id, &task.task_id, task.revision, now,
+        );
+    } else {
+        let _ = tasks.advance(
+            &task.provider_id, &task.account_id, &task.task_id, task.revision,
+            Status::Failed, None, None, Some(&classified.code),
+            Some("视频任务提交被提供商拒绝"), now,
+        );
+    }
+    Err(error)
 }
 
 fn submission_payload(task: &Task, request: Value) -> Value {
@@ -146,7 +189,7 @@ fn submission_payload(task: &Task, request: Value) -> Value {
     })
 }
 
-async fn poll_one(
+pub(crate) async fn poll_one(
     db: &Db,
     accounts: &AccountStore,
     tasks: &TaskStore,
@@ -159,7 +202,10 @@ async fn poll_one(
         "upstream_task_id": upstream_id,
         "revision": task.revision,
     });
-    let snapshot = adapter.poll_video_async(accounts, &task.account_id, &request).await?;
+    let snapshot = match adapter.poll_video_async(accounts, &task.account_id, &request).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => return handle_poll_error(tasks, task, error),
+    };
     if !poll_response_matches_upstream_task_id(&snapshot, upstream_id) {
         return Err(crate::server::errors::GatewayError::with_status(
             502, "提供商轮询返回了无效或不匹配的上游任务标识",
@@ -228,7 +274,29 @@ async fn poll_one(
     Ok(())
 }
 
-async fn download_completed(
+/// A poll timeout/5xx is not a generation failure: record the bounded attempt
+/// and let a later pass poll the same upstream ID. Deterministic rejections
+/// and malformed replies are terminal and carry only a sanitized error code.
+fn handle_poll_error(
+    tasks: &TaskStore,
+    task: &Task,
+    error: crate::server::errors::GatewayError,
+) -> Result<(), crate::server::errors::GatewayError> {
+    let classified = contract::VideoTaskError::from_gateway_error(&error);
+    let now = crate::server::logging::now_ms();
+    let (next, message) = if classified.retryable() {
+        (task.status, "提供商暂时不可用；保留上游任务并稍后重试")
+    } else {
+        (Status::Failed, "视频任务轮询失败")
+    };
+    let _ = tasks.advance(
+        &task.provider_id, &task.account_id, &task.task_id, task.revision,
+        next, None, None, Some(&classified.code), Some(message), now,
+    );
+    Err(error)
+}
+
+pub(crate) async fn download_completed(
     db: &Db,
     accounts: &AccountStore,
     task: &Task,

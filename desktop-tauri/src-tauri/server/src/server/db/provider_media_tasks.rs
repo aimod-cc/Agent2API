@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Queued,
+    /// 宿主已把任务交给 provider 提交，但上游 ID 尚未可靠落盘。
+    Submitting,
     Processing,
     CancelPending,
     Completed,
@@ -23,6 +25,7 @@ impl Status {
     fn as_str(&self) -> &'static str {
         match self {
             Self::Queued => "queued",
+            Self::Submitting => "submitting",
             Self::Processing => "processing",
             Self::CancelPending => "cancel_pending",
             Self::Completed => "completed",
@@ -38,6 +41,7 @@ impl Status {
     fn parse(value: &str) -> Result<Self, String> {
         match value {
             "queued" => Ok(Self::Queued),
+            "submitting" => Ok(Self::Submitting),
             "processing" => Ok(Self::Processing),
             "cancel_pending" => Ok(Self::CancelPending),
             "completed" => Ok(Self::Completed),
@@ -50,7 +54,8 @@ impl Status {
     fn may_advance_to(&self, next: &Self) -> bool {
         use Status::*;
         match self {
-            Queued => matches!(next, Queued | Processing | CancelPending | Completed | Failed | Canceled),
+            Queued => matches!(next, Queued | Submitting | Processing | CancelPending | Completed | Failed | Canceled),
+            Submitting => matches!(next, Processing | CancelPending | Failed | Canceled),
             Processing => matches!(next, Processing | CancelPending | Completed | Failed | Canceled),
             CancelPending => matches!(next, CancelPending | Completed | Failed | Canceled),
             Completed | Failed | Canceled => self == next,
@@ -228,6 +233,8 @@ impl Store {
                 tx.commit().map_err(|e| e.to_string())?;
                 return Ok(current);
             }
+            // Queued tasks have not crossed the dispatch boundary; Submitting
+            // tasks may already have an upstream job, so they need confirmation.
             let next_status = if current.status == Status::Queued {
                 Status::Canceled
             } else {
@@ -326,6 +333,57 @@ impl Store {
         }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
     }
 
+    /// Claim a queued task for submission. A crash after this point leaves the
+    /// task in `submitting` with no upstream ID; startup recovery must fail it
+    /// instead of replaying create (which could produce a duplicate upstream job).
+    pub fn mark_submitting(
+        &self, provider: &str, account: &str, task_id: &str,
+        expected_revision: u64, now: i64,
+    ) -> Result<Task, String> {
+        self.db.with_mut(|conn| {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            let changed = tx.execute(
+                "UPDATE provider_media_tasks SET status='submitting',revision=revision+1,updated_at=?1
+                 WHERE task_id=?2 AND provider_id=?3 AND account_id=?4
+                   AND status='queued' AND upstream_task_id IS NULL
+                   AND cancel_requested=0 AND revision=?5",
+                params![now, task_id, provider, account, expected_revision as i64],
+            ).map_err(|e| e.to_string())?;
+            if changed != 1 {
+                return Err("媒体任务提交声明发生并发冲突".into());
+            }
+            let updated = read_by_id(&tx, task_id)?.ok_or("媒体任务更新后无法读取")?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(updated)
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
+    /// Release an unconfirmed submission after a retryable provider error.
+    /// The CAS prevents a stale worker from resurrecting a canceled or already
+    /// bound task; permanent errors use `advance` to a terminal failed state.
+    pub fn release_submission(
+        &self, provider: &str, account: &str, task_id: &str,
+        expected_revision: u64, now: i64,
+    ) -> Result<Task, String> {
+        self.db.with_mut(|conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let changed = tx.execute(
+                "UPDATE provider_media_tasks SET status='queued',revision=revision+1,updated_at=?1
+                 WHERE task_id=?2 AND provider_id=?3 AND account_id=?4
+                   AND status='submitting' AND upstream_task_id IS NULL
+                   AND cancel_requested=0 AND revision=?5",
+                params![now, task_id, provider, account, expected_revision as i64],
+            ).map_err(|e| e.to_string())?;
+            if changed != 1 {
+                return Err("媒体任务提交回退发生并发冲突".into());
+            }
+            let updated = read_by_id(&tx, task_id)?.ok_or("媒体任务更新后无法读取")?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(updated)
+        }).ok_or_else(|| "媒体任务数据库暂不可用".to_string())?
+    }
+
     /// Persist the result of an upstream create operation exactly once.
     ///
     /// Providers must use the host task ID as their idempotency key when
@@ -359,7 +417,7 @@ impl Store {
             if current.revision != expected_revision {
                 return Err("媒体任务版本冲突，请重新读取".into());
             }
-            if current.status != Status::Queued || current.cancel_requested {
+            if !matches!(current.status, Status::Queued | Status::Submitting) || current.cancel_requested {
                 return Err("媒体任务已离开可提交状态".into());
             }
 
@@ -368,7 +426,7 @@ impl Store {
                  SET status='processing',upstream_task_id=?1,
                      revision=revision+1,updated_at=?2
                  WHERE task_id=?3 AND provider_id=?4 AND account_id=?5
-                   AND status='queued' AND upstream_task_id IS NULL
+                   AND status IN ('queued','submitting') AND upstream_task_id IS NULL
                    AND cancel_requested=0 AND revision=?6",
                 params![upstream_task_id, now, task_id, provider, account, expected_revision as i64],
             ).map_err(|e| e.to_string())?;
@@ -395,7 +453,7 @@ impl Store {
                         cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
                  FROM provider_media_tasks
                  WHERE provider_id=?1 AND account_id=?2 AND media_kind=?3
-                   AND status IN ('queued','processing','cancel_pending')
+                   AND status IN ('queued','submitting','processing','cancel_pending')
                  ORDER BY updated_at ASC LIMIT ?4",
             ).map_err(|e| e.to_string())?;
             let rows = statement.query_map(params![provider, account, media_kind, limit as i64], row_to_task)
@@ -416,7 +474,7 @@ impl Store {
                         idempotency_key,upstream_task_id,resource_id,error_code,error_message,
                         cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
                  FROM provider_media_tasks
-                 WHERE provider_id=?1 AND status IN ('queued','processing','cancel_pending')
+                 WHERE provider_id=?1 AND status IN ('queued','submitting','processing','cancel_pending')
                  ORDER BY updated_at ASC LIMIT ?2",
             ).map_err(|e| e.to_string())?;
             let rows = statement.query_map(params![provider, limit as i64], row_to_task)
@@ -440,7 +498,7 @@ impl Store {
                         cancel_requested,poll_attempts,revision,created_at,updated_at,expires_at,api_key_id
                  FROM provider_media_tasks
                  WHERE provider_id=?1 AND account_id=?2
-                   AND status IN ('queued','processing','cancel_pending')
+                   AND status IN ('queued','submitting','processing','cancel_pending')
                  ORDER BY updated_at ASC LIMIT ?3",
             ).map_err(|e| e.to_string())?;
             let rows = statement.query_map(params![provider, account, limit as i64], row_to_task)
@@ -460,7 +518,7 @@ impl Store {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             let mut statement = tx.prepare(
                 "SELECT task_id,status,poll_attempts FROM provider_media_tasks
-                 WHERE provider_id=?1 AND status IN ('processing','cancel_pending') AND upstream_task_id IS NULL
+                 WHERE provider_id=?1 AND status IN ('submitting','processing','cancel_pending') AND upstream_task_id IS NULL
                  ORDER BY updated_at ASC LIMIT ?2",
             ).map_err(|e| e.to_string())?;
             let rows = statement.query_map(params![provider, limit as i64], |row| {
@@ -481,9 +539,10 @@ impl Store {
                 } else {
                     let changed = tx.execute(
                         "UPDATE provider_media_tasks SET status='failed',error_code='worker_interrupted',
-                         error_message='宿主重启后无法确认本地浏览器任务状态；为避免重复提交，已终止任务',
+                         error_message='宿主重启后无法确认上游任务状态；为避免重复提交，已终止任务',
                          revision=revision+1,updated_at=?1
-                         WHERE task_id=?2 AND provider_id=?3 AND status IN ('processing','cancel_pending') AND upstream_task_id IS NULL",
+                         WHERE task_id=?2 AND provider_id=?3
+                           AND status IN ('submitting','processing','cancel_pending') AND upstream_task_id IS NULL",
                         params![now, task_id, provider],
                     ).map_err(|e| e.to_string())?;
                     failed += changed;
@@ -509,6 +568,8 @@ impl Store {
             // immediately so a worker racing to claim it cannot start browser work.
             // Once processing has begun, persist intent and let the provider confirm
             // that the in-flight browser operation has actually stopped.
+            // Queued tasks have not crossed the dispatch boundary; Submitting
+            // tasks may already have an upstream job, so they need confirmation.
             let next_status = if current.status == Status::Queued {
                 Status::Canceled
             } else {
