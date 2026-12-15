@@ -16,7 +16,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::server::core::api_keys;
+use tower::ServiceExt;
+
+use crate::server::{core::api_keys, http, ServerState};
 
 /// 客户端配置 MCP 时使用的服务名（同时作为 package_name 展示）
 pub const VISION_SERVICE_NAME: &str = "vision";
@@ -191,7 +193,7 @@ async fn fetch_image_as_data_uri(url: &str) -> Result<String, String> {
 }
 
 /// 运行一次视觉分析：组消息 → 抓 URL 图 → 调本进程网关 → 取回复文本
-pub async fn run_vision(base_url: &str, images: Vec<String>, prompt: String) -> Result<Value, String> {
+pub async fn run_vision(state: &ServerState, images: Vec<String>, prompt: String) -> Result<Value, String> {
     let config = super::load().vision.ok_or("Vision model is not configured; ask the administrator to configure it")?;
     if config.downstream_model.is_empty() {
         return Err("Vision model is not configured; ask the administrator to configure it".into());
@@ -224,26 +226,30 @@ pub async fn run_vision(base_url: &str, images: Vec<String>, prompt: String) -> 
     }
 
     let timeout = super::timeout_seconds(super::VISION_SERVICE_ID);
-    let client = crate::server::core::egress::client_for(None);
-    let response = client
-        .post(format!("{}/v1/chat/completions", base_url.trim_end_matches('/')))
-        .timeout(Duration::from_secs(timeout))
+    // 走与外部请求相同的鉴权、容量准入及计费管线，不依赖外部域名或证书信任链。
+    let payload = serde_json::to_vec(&body).map_err(|error| error.to_string())?;
+    drop(body);
+    let request = axum::http::Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
+        .header("content-length", payload.len())
         .header("authorization", format!("Bearer {}", key.key))
         .header("x-agent2api-source", "vision")
         .header("user-agent", "Agent2API-VisionTool/1.0")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|error| {
-            if error.is_timeout() {
-                format!("Vision model request timed out ({timeout}s)")
-            } else {
-                "Unable to reach the Agent2API gateway".to_string()
-            }
-        })?;
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
+        .body(axum::body::Body::from(payload))
+        .map_err(|error| format!("Invalid vision gateway request: {error}"))?;
+    let (status, bytes) = tokio::time::timeout(Duration::from_secs(timeout), async {
+        let response = http::gateway_router(state.clone())
+            .oneshot(request)
+            .await
+            .expect("Axum Router 的错误类型为 Infallible");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await?;
+        Ok::<_, axum::Error>((status, bytes))
+    })
+    .await
+    .map_err(|_| format!("Vision model request timed out ({timeout}s)"))?
+    .map_err(|error| format!("Failed to read vision gateway response: {error}"))?;
+    let text = String::from_utf8_lossy(&bytes);
     let data: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if !status.is_success() {
         let message = data
@@ -276,10 +282,10 @@ pub async fn run_vision(base_url: &str, images: Vec<String>, prompt: String) -> 
 }
 
 /// 管理端「测试连接」：用当前配置跑一次最小视觉请求（1x1 PNG）
-pub async fn test_vision(base_url: &str) -> Value {
+pub async fn test_vision(state: &ServerState) -> Value {
     let started = crate::server::logging::now_ms();
     let result = run_vision(
-        base_url,
+        state,
         vec!["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==".into()],
         "Reply with the single word: ok".into(),
     )

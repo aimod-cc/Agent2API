@@ -169,7 +169,11 @@ http://<伺服器IP>:3065/
 | `AGENT2API_VERBOSE` | 設 `1` 開啟 debug 日誌 |
 | `AGENT2API_BUN_PATH` | 指定本機 Bun 執行檔絕對路徑（需 1.2.0+），用於執行第三方相容腳本外掛，優先級高於介面設定 |
 
-**HTTPS** — 伺服器每 30 秒檢查檔案，Unix 也可傳送 `SIGHUP` 立即檢查。新憑證和私密金鑰相符後才用於新連線。更新失敗時保留舊憑證並重試，不影響現有連線。Docker 請以唯讀方式掛載整個憑證目錄（例如 `./certs:/tls:ro`），讓容器能看見續期時替換的檔案。
+**HTTPS**
+
+- 啟用後原連接埠只接受 HTTPS，HTTP 請求會中斷，不會自動重新導向。請把瀏覽器書籤、AI 用戶端和手機 App 的網址從 `http://` 改成 `https://`。本機 Agent 使用 `https://127.0.0.1` 時，用戶端必須信任憑證，且憑證須涵蓋該 IP。
+- 伺服器每 30 秒檢查檔案，Unix 也可傳送 `SIGHUP` 立即檢查。新憑證和私密金鑰相符後才用於新連線。更新失敗時保留舊憑證並重試，不影響現有連線。Docker 請以唯讀方式掛載整個憑證目錄（例如 `./certs:/tls:ro`），讓容器能看見續期時替換的檔案。
+- 在 Linux 上，`install.sh` 預設使用目前登入帳號執行 systemd 服務。若該帳號無法讀取 Certbot 的 `/etc/letsencrypt/live` 或 `archive` 目錄，請在續期後將憑證鏈和私密金鑰部署到服務帳號可讀的專用目錄（如 `/etc/agent2api/tls`），並限制私密金鑰的讀取權限。只有啟用 HTTPS 才會處理 `SIGHUP`，HTTP 模式下傳送此訊號預設會終止程序。
 
 Linux 寫在 `/etc/agent2api/agent2api.env`；Windows 改服務登錄檔的
 `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment`（`install-service.ps1`

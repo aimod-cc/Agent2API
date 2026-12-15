@@ -159,7 +159,11 @@ Tanto o administrador quanto a chave de gateway podem ser predefinidos por vari�
 | `AGENT2API_VERBOSE` | `1` ativa o log de debug |
 | `AGENT2API_BUN_PATH` | Caminho absoluto de um executável Bun local (1.2.0+) para plugins de script de terceiros; tem prioridade sobre as configurações da interface |
 
-**HTTPS** — O servidor verifica os arquivos a cada 30 segundos. No Unix, envie `SIGHUP` para verificar imediatamente. Só um par válido é aplicado às novas conexões. Em caso de falha, o servidor mantém o certificado anterior e tenta novamente sem interromper conexões abertas. No Docker, monte o diretório inteiro de certificados em modo somente leitura (por exemplo, `./certs:/tls:ro`) para que o contêiner veja os arquivos substituídos na renovação.
+**HTTPS**
+
+- A porta passa a aceitar apenas HTTPS. Conexões HTTP são encerradas sem redirecionamento. Troque `http://` por `https://` nos favoritos do navegador, nos clientes de IA e no aplicativo móvel. Para agentes locais que usam `https://127.0.0.1`, o cliente precisa confiar no certificado e o certificado deve cobrir esse IP.
+- O servidor verifica os arquivos a cada 30 segundos. No Unix, envie `SIGHUP` para verificar imediatamente. Só um par válido é aplicado às novas conexões. Em caso de falha, o servidor mantém o certificado anterior e tenta novamente sem interromper conexões abertas. No Docker, monte o diretório inteiro de certificados em modo somente leitura (por exemplo, `./certs:/tls:ro`) para que o contêiner veja os arquivos substituídos na renovação.
+- No Linux, por padrão, o `install.sh` executa o serviço systemd com a conta do usuário conectado. Se essa conta não puder ler os diretórios `/etc/letsencrypt/live` ou `archive` do Certbot, copie a cadeia e a chave após cada renovação para um diretório dedicado que o serviço possa ler, como `/etc/agent2api/tls`. Restrinja a leitura da chave privada. Somente o modo HTTPS trata `SIGHUP`. No modo HTTP, o sinal encerra o processo por padrão.
 
 No Linux coloque-as em `/etc/agent2api/agent2api.env`; no Windows edite a chave de registro do serviço `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment` (o `install-service.ps1` grava as configurações básicas e, nas execuções seguintes, preserva as existentes, alterando apenas as opções informadas explicitamente como parâmetros).
 

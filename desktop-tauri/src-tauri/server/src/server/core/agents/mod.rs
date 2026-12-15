@@ -34,6 +34,17 @@ pub use validate::{GatewayContext, GatewayKeyRecord};
 
 use serde_json::{json, Value};
 
+/// 在执行配置操作的阻塞线程上统一快照、预览、写入及校验所用的网关地址。
+/// 本机客户端直连网关，不能用外部请求的 Host 或反代协议覆盖回环地址。
+pub(crate) fn with_local_gateway<T>(state: &crate::server::ServerState, action: impl FnOnce() -> T) -> T {
+    if state.local_scheme() == "http" {
+        return action();
+    }
+    let mut ctx = local_gateway_context(state.port);
+    ctx.base_url = format!("https://127.0.0.1:{}", state.port);
+    validate::with_gateway_context(&ctx, action)
+}
+
 pub fn local_gateway_context(port: u16) -> GatewayContext {
     let current = crate::server::config::current();
     let default_model = current.default_model();
@@ -64,7 +75,7 @@ pub fn local_gateway_context(port: u16) -> GatewayContext {
         });
     }
     GatewayContext {
-        base_url: format!("http://127.0.0.1:{port}"),
+        base_url: validate::gateway_base_or(port),
         default_model: default_model.to_string(),
         keys,
         allow_remote_host: false,

@@ -348,11 +348,7 @@ fn start_gateway(
     // env 预置的管理员同步进库（明文在此前已转哈希，库里只存哈希）
     agent2api_server::server::access::sync_env_admin_to_store();
 
-    let scheme = if std::env::var_os("AGENT2API_TLS_CERT").is_some_and(|path| !path.is_empty()) {
-        "https"
-    } else {
-        "http"
-    };
+    let scheme = state.local_scheme();
     apply_security_gates(scheme);
 
     state.set_ui_dir(launch.ui_dir.clone());

@@ -159,7 +159,11 @@ Both the administrator and the gateway key can be preset with environment variab
 | `AGENT2API_VERBOSE` | Set to `1` for debug logging |
 | `AGENT2API_BUN_PATH` | Absolute path to a local Bun executable (1.2.0+) for third-party script plugins; takes precedence over UI settings |
 
-**HTTPS** — The server checks both files every 30 seconds. On Unix, send `SIGHUP` for an immediate check. Only a matching pair takes effect on new connections. Failed reloads keep the previous certificate and retry without interrupting existing connections. In Docker, mount the entire certificate directory read-only (e.g. `./certs:/tls:ro`) so the container sees files replaced during renewal.
+**HTTPS**
+
+- The same port now accepts only HTTPS. Plain HTTP connections close without a redirect. Change `http://` to `https://` in browser bookmarks, AI clients and the mobile app. For local agents using `https://127.0.0.1`, the client must trust the certificate and the certificate must cover that IP.
+- The server checks both files every 30 seconds. On Unix, send `SIGHUP` for an immediate check. Only a matching pair takes effect on new connections. Failed reloads keep the previous certificate and retry without interrupting existing connections. In Docker, mount the entire certificate directory read-only (e.g. `./certs:/tls:ro`) so the container sees files replaced during renewal.
+- On Linux, `install.sh` runs the systemd service as the current login user by default. If that account cannot read Certbot’s `/etc/letsencrypt/live` or `archive` directories, deploy the chain and key after each renewal to a dedicated directory the service can read, such as `/etc/agent2api/tls`. Restrict read access to the key. Only HTTPS mode handles `SIGHUP`. In HTTP mode the signal terminates the process by default.
 
 On Linux put them in `/etc/agent2api/agent2api.env`; on Windows edit the service registry key `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment` (`install-service.ps1` writes the basic settings and preserves existing configuration on reruns, changing only settings explicitly supplied as parameters).
 

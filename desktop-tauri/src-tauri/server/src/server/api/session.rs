@@ -1928,8 +1928,37 @@ pub(super) fn original_callback_url(
         .ok_or_else(|| GatewayError::bad_request("登录回调缺少原始主机地址"))?;
     host.parse::<axum::http::uri::Authority>()
         .map_err(|_| GatewayError::bad_request("登录回调主机地址无效"))?;
-    let scheme = uri.scheme_str().unwrap_or("http");
+    // 原生 TLS 会覆盖此头，反代可能传递逗号分隔的协议链。
+    let https = headers.get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+    let scheme = if https { "https" } else { "http" };
     Ok(format!("{scheme}://{host}{uri}"))
+}
+
+#[test]
+fn callback_preserves_forwarded_scheme_and_raw_query() {
+    use axum::http::{header::HOST, HeaderMap, Uri};
+    let mut headers = HeaderMap::new();
+    headers.insert(HOST, "login.example:8443".parse().unwrap());
+    let path = "/auth/callback?code=a%2Bb&state=x%2Fy";
+    let uri: Uri = path.parse().unwrap();
+    for (proto, expected) in [
+        ("HTTPS, http", "https"),
+        ("http, https", "http"),
+        ("invalid", "http"),
+    ] {
+        headers.insert("x-forwarded-proto", proto.parse().unwrap());
+        assert_eq!(
+            original_callback_url(&uri, &headers).unwrap(),
+            format!("{expected}://login.example:8443{path}")
+        );
+    }
+    headers.remove("x-forwarded-proto");
+    assert_eq!(original_callback_url(&uri, &headers).unwrap(), format!("http://login.example:8443{path}"));
+    let absolute: Uri = format!("https://example.org{path}").parse().unwrap();
+    assert_eq!(original_callback_url(&absolute, &headers).unwrap(), absolute.to_string());
 }
 
 // ─── POST /api/session/refresh ──────────────────────────────

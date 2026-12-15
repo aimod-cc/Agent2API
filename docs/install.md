@@ -167,7 +167,11 @@ http://<服务器IP>:3065/
 | `AGENT2API_VERBOSE` | 置 `1` 打开 debug 日志 |
 | `AGENT2API_BUN_PATH` | 指定本机 Bun 可执行文件绝对路径（需 1.2.0+），用于运行第三方兼容脚本插件，优先级高于界面配置 |
 
-**HTTPS** — 服务端每 30 秒检查一次文件，Unix 下也可发送 `SIGHUP` 立即检查。新证书与私钥匹配后才用于新连接。换证失败时保留旧证书并重试，已有连接不受影响。Docker 请只读挂载整个证书目录（如 `./certs:/tls:ro`），让容器能看到续签时替换的文件。
+**HTTPS**
+
+- 启用后原端口只接受 HTTPS，HTTP 请求会断开，不会自动跳转。请把浏览器书签、AI 客户端和手机 App 里的地址从 `http://` 改成 `https://`。本机 Agent 使用 `https://127.0.0.1` 时，客户端必须信任证书，且证书需覆盖该 IP。
+- 服务端每 30 秒检查一次文件，Unix 下也可发送 `SIGHUP` 立即检查。新证书与私钥匹配后才用于新连接。换证失败时保留旧证书并重试，已有连接不受影响。Docker 请只读挂载整个证书目录（如 `./certs:/tls:ro`），让容器能看到续签时替换的文件。
+- Linux 上，`install.sh` 默认用当前登录账号运行 systemd 服务。若该账号无法读取 Certbot 的 `/etc/letsencrypt/live` 或 `archive` 目录，请在续签后将证书链和私钥部署到服务账号可读的专用目录（如 `/etc/agent2api/tls`），限制私钥读取权限。只有启用 HTTPS 后服务才处理 `SIGHUP`，HTTP 模式下发送该信号默认会终止进程。
 
 Linux 写在 `/etc/agent2api/agent2api.env`；Windows 改服务注册表的
 `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment`（`install-service.ps1`
