@@ -149,6 +149,7 @@ pub mod http;
 pub mod logging;
 pub mod logs_store;
 mod listener;
+mod tls;
 mod shutdown;
 pub use core::runtime_capacity::{active_work_counts, ActiveWorkCounts};
 pub use shutdown::ServerHandle;
@@ -276,6 +277,15 @@ pub struct ServerState {
 }
 
 impl ServerState {
+    /// 当前进程直接提供的协议。桌面壳始终使用 HTTP，外部反代不影响本机配置。
+    pub fn local_scheme(&self) -> &'static str {
+        if !self.local_panel && std::env::var_os("AGENT2API_TLS_CERT").is_some_and(|path| !path.is_empty()) {
+            "https"
+        } else {
+            "http"
+        }
+    }
+
     /// 构造服务状态，并完成启动期的准备工作。
     ///
     /// 顺序很重要（对照 server.mjs 336-353 行）：

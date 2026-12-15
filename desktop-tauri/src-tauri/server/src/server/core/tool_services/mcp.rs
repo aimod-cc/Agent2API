@@ -38,7 +38,7 @@ pub enum McpServerKind {
 }
 
 pub struct McpRequestContext {
-    /// 网关基址（视觉分析内部调用用）
+    /// 对外网关基址，仅用于生成图片下载链接
     pub base_url: String,
     pub store: crate::server::core::account_store::AccountStore,
     pub scope: Option<crate::server::core::key_scope::KeyScope>,
@@ -250,7 +250,7 @@ async fn call_tool(
             }
             let (images, prompt) = super::vision::parse_vision_args(args)
                 .map_err(ToolCallError::InvalidParams)?;
-            match super::run_vision(&ctx.base_url, images, prompt).await {
+            match super::run_vision(&ctx.state, images, prompt).await {
                 Ok(payload) => Ok(tool_result(payload)),
                 Err(error) => Ok(tool_error(error)),
             }

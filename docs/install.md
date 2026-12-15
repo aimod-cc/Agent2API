@@ -158,6 +158,7 @@ http://<服务器IP>:3065/
 | `AGENT2API_PROXY_API_KEY` | 预置一把网关 Key，跳过「面板里建第一把」 |
 | `AGENT2API_PROXY_HOME` | 数据目录 |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 监听地址（默认 `0.0.0.0`）/ 端口（默认 `3065`） |
+| `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | PEM 证书链和未加密私钥路径。同时设置后网关和面板都用 HTTPS，端口不变。两项均留空时仍用 HTTP，缺一项或加载失败时拒绝启动。 |
 | `AGENT2API_TRUSTED_PROXIES` | 可信反代 IP/CIDR 白名单（逗号分隔，如 `127.0.0.1/32,10.0.0.0/8`）。默认留空不信任转发头；仅直连对端命中白名单时从 `X-Forwarded-For` 自右向左解析真实客户端 IP |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推理请求体上限（正整数字节数，默认不限）。超限返回 413。 |
 | `AGENT2API_PANEL_PORT` | 面板分端口：管理面单独监听该端口，主端口只留 `/v1/*` |
@@ -165,6 +166,12 @@ http://<服务器IP>:3065/
 | `AGENT2API_LOG_FILE` | 日志文件路径，默认 `{数据目录}/logs/server.log` |
 | `AGENT2API_VERBOSE` | 置 `1` 打开 debug 日志 |
 | `AGENT2API_BUN_PATH` | 指定本机 Bun 可执行文件绝对路径（需 1.2.0+），用于运行第三方兼容脚本插件，优先级高于界面配置 |
+
+**HTTPS**
+
+- 启用后原端口只接受 HTTPS，HTTP 请求会断开，不会自动跳转。请把浏览器书签、AI 客户端和手机 App 里的地址从 `http://` 改成 `https://`。本机 Agent 使用 `https://127.0.0.1` 时，客户端必须信任证书，且证书需覆盖该 IP。
+- 服务端每 30 秒检查一次文件，Unix 下也可发送 `SIGHUP` 立即检查。新证书与私钥匹配后才用于新连接。换证失败时保留旧证书并重试，已有连接不受影响。Docker 请只读挂载整个证书目录（如 `./certs:/tls:ro`），让容器能看到续签时替换的文件。
+- Linux 上，`install.sh` 默认用当前登录账号运行 systemd 服务。若该账号无法读取 Certbot 的 `/etc/letsencrypt/live` 或 `archive` 目录，请在续签后将证书链和私钥部署到服务账号可读的专用目录（如 `/etc/agent2api/tls`），限制私钥读取权限。只有启用 HTTPS 后服务才处理 `SIGHUP`，HTTP 模式下发送该信号默认会终止进程。
 
 Linux 写在 `/etc/agent2api/agent2api.env`；Windows 改服务注册表的
 `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment`（`install-service.ps1`
@@ -209,6 +216,7 @@ services:
 | `AGENT2API_ADMIN_USER` + `AGENT2API_ADMIN_PASSWORD` | 预置管理员账号密码（密码明文填，启动时自动转哈希）；不填走面板注册 |
 | `AGENT2API_PANEL_PORT` | 面板分端口：设后面板（界面 + `/api/*`）单独监听该端口，公网只映射主端口即可把管理面留在内网（面板端口绑回环，写 `127.0.0.1:3066:3066`） |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 监听地址（默认 `0.0.0.0`）/ 端口（默认 `3065`） |
+| `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | PEM 证书链和未加密私钥路径。同时设置后网关和面板都用 HTTPS，端口不变。两项均留空时仍用 HTTP，缺一项或加载失败时拒绝启动。 |
 | `AGENT2API_TRUSTED_PROXIES` | 可信反代 IP/CIDR 白名单（逗号分隔，如 `127.0.0.1/32,10.0.0.0/8`）。默认留空不信任转发头；仅直连对端命中白名单时从 `X-Forwarded-For` 自右向左解析真实客户端 IP |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推理请求体上限（正整数字节数，默认不限）。超限返回 413。 |
 | `AGENT2API_ALLOW_NO_KEY` | 置 `1` 关闭 fail-closed（未配 Key 也放行 `/v1`，仅限纯内网） |
@@ -373,7 +381,7 @@ location = /api/panel/events {
 
 **APK 的已知限制**：
 
-- 不写协议时默认走 `http://` 局域网地址，明文。风险面是「同一局域网内可嗅探」，网关本身仍然要管理员登录。想消除的话给网关配 TLS（反代或隧道都行），在 App 里填 `https://` 地址即可 —— 协议会被原样保留，证书无效时探活会直接失败。
+- 不写协议时默认走 `http://` 局域网地址，明文。风险面是「同一局域网内可嗅探」，网关本身仍然要管理员登录。想消除的话给网关配 TLS（可用原生 HTTPS、反代或隧道），在 App 里填 `https://` 地址即可 —— 协议会被原样保留，证书无效时探活会直接失败。
 - 界面随 APK 版本走，不随网关升级。网关升级后如果新增了页面，要装新版 APK 才看得到；纯数据变化不受影响。
 
 ### 安装 IPA（iOS）

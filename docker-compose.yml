@@ -48,6 +48,9 @@ services:
       AGENT2API_ADMIN_PASSWORD: ${AGENT2API_ADMIN_PASSWORD:-}
       # 可选：面板分端口（见文件头说明）。不设则面板与网关同在 3065。
       AGENT2API_PANEL_PORT: ${AGENT2API_PANEL_PORT:-}
+      # 可选：在 .env 中配置证书和私钥路径，并取消下方证书目录挂载的注释。
+      AGENT2API_TLS_CERT: "${AGENT2API_TLS_CERT:-}"
+      AGENT2API_TLS_KEY: "${AGENT2API_TLS_KEY:-}"
       # 登录页人机验证组件环境变量，默认为1开启，0为关闭
       AGENT2API_CAPTCHA_ENABLED: ${AGENT2API_CAPTCHA_ENABLED:-1}
       # 可选：AGENT2API_VERBOSE / AGENT2API_ALLOW_NO_KEY / AGENT2API_PROXY_PORT / AGENT2API_TRUSTED_PROXIES
@@ -63,3 +66,4 @@ services:
     volumes:
       # 全部状态（SQLite 库、配置、日志）都在这一个卷里
       - ./data:/data
+      # - ./certs:/tls:ro

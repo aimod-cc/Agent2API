@@ -38,8 +38,14 @@ fn response(result: Result<Value, String>) -> Response {
     }
 }
 
-async fn run_json(action: impl FnOnce() -> Result<Value, String> + Send + 'static) -> Response {
-    match crate::server::core::blocking::run(action).await {
+async fn run_json(
+    state: ServerState,
+    action: impl FnOnce(&ServerState) -> Result<Value, String> + Send + 'static,
+) -> Response {
+    let result = crate::server::core::blocking::run(move || {
+        agents::with_local_gateway(&state, || action(&state))
+    }).await;
+    match result {
         Ok(result) => response(result),
         Err(error) => management_error(500, error.to_string()),
     }
@@ -59,14 +65,7 @@ pub async fn list_agents(
         query.refresh.as_deref().map(str::trim),
         Some("1" | "true" | "TRUE")
     );
-    match crate::server::core::blocking::run(move || {
-        agents::snapshot_with_options(state.port, force_refresh)
-    })
-    .await
-    {
-        Ok(value) => ok_json(value),
-        Err(error) => management_error(500, error.to_string()),
-    }
+    run_json(state, move |state| Ok(agents::snapshot_with_options(state.port, force_refresh))).await
 }
 
 #[derive(serde::Deserialize)]
@@ -76,7 +75,7 @@ pub struct ModelQuery {
 }
 
 pub async fn list_models(State(state): State<ServerState>, Query(query): Query<ModelQuery>) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         agents::catalog::models(state.store(), query.gateway_key_id.as_deref())
             .map(|models| json!({ "models": models }))
     })
@@ -85,7 +84,7 @@ pub async fn list_models(State(state): State<ServerState>, Query(query): Query<M
 
 /// GET /api/agents/gateway-context —— 供桌面远端模式读取默认模型与可用网关 Key（不触发服务端本机客户端扫描）。
 pub async fn gateway_context(State(state): State<ServerState>) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let ctx = agents::local_gateway_context(state.port);
         let keys: Vec<Value> = ctx
             .keys
@@ -115,7 +114,7 @@ pub async fn gateway_context(State(state): State<ServerState>) -> Response {
 }
 
 pub async fn save_profiles(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         // 路径偏好不改变客户端自身的配置加载位置。
@@ -229,7 +228,7 @@ fn selected_profile(
 }
 
 pub async fn preview_profile(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
@@ -252,7 +251,7 @@ pub async fn preview_profile(State(state): State<ServerState>, body: Bytes) -> R
 }
 
 pub async fn apply_profile(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
@@ -277,7 +276,7 @@ pub async fn apply_profile(State(state): State<ServerState>, body: Bytes) -> Res
 }
 
 pub async fn restore_client(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
@@ -297,12 +296,12 @@ pub async fn restore_client(State(state): State<ServerState>, body: Bytes) -> Re
 }
 
 pub async fn import_client(State(state): State<ServerState>, body: Bytes) -> Response {
-    run_json(move || {
+    run_json(state, move |state| {
         let payload = payload(&body)?;
         let def = definition(&payload)?;
         let path = agents::paths::detect(def).path;
         let mut live = agents::discover::read(def, &path)?;
-        let gateway = format!("http://127.0.0.1:{}", state.port);
+        let gateway = agents::validate::gateway_base_or(state.port);
         for profile in &mut live {
             profile.kind = agents::kind_of(&profile.base_url, &gateway).into();
         }

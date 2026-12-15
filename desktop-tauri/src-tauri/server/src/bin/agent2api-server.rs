@@ -24,6 +24,7 @@
 //!   AGENT2API_PROXY_HOME        配置/数据目录（旧名 WORKBUDDY_PROXY_HOME 兼容读）
 //!   AGENT2API_HOST              监听地址，默认 0.0.0.0
 //!   AGENT2API_PROXY_PORT        监听端口（旧名 WORKBUDDY_PROXY_PORT），默认 3065
+//!   AGENT2API_TLS_CERT / AGENT2API_TLS_KEY  PEM 证书链和私钥路径，同时设置时启用 HTTPS
 //!   AGENT2API_TRUSTED_PROXIES   可信反向代理 IP/CIDR 列表（逗号分隔，如 `127.0.0.1/32,10.0.0.0/8`）；
 //!                               未设置时绝不信任 `X-Forwarded-For` 等转发头，一律使用直连对端地址
 //!   AGENT2API_PANEL_PORT        可选：面板分端口 —— 设置后管理面（界面 + /api/*）
@@ -347,7 +348,8 @@ fn start_gateway(
     // env 预置的管理员同步进库（明文在此前已转哈希，库里只存哈希）
     agent2api_server::server::access::sync_env_admin_to_store();
 
-    apply_security_gates();
+    let scheme = state.local_scheme();
+    apply_security_gates(scheme);
 
     state.set_ui_dir(launch.ui_dir.clone());
 
@@ -380,9 +382,9 @@ fn start_gateway(
     logging::log(
         "[Server]",
         &format!(
-            "headless 运行中：面板 http://{}:{}/ ｜ API http://{}:{}/v1",
+            "headless 运行中：面板 {scheme}://{}:{}/ ｜ API {scheme}://{}:{}/v1",
             display_host(launch.host),
-            launch.port,
+            launch.panel_port.unwrap_or(launch.port),
             display_host(launch.host),
             launch.port
         ),
@@ -403,7 +405,7 @@ fn start_gateway(
 ///     注册一完成，管理面立即要求登录。介意这个窗口的，用环境变量
 ///     预置管理员（AGENT2API_ADMIN_USER / …_PASSWORD_HASH，跳过注册）。
 /// 纯内网确要无 Key 裸跑的，显式设 AGENT2API_ALLOW_NO_KEY=1 自己负责。
-fn apply_security_gates() {
+fn apply_security_gates(scheme: &str) {
     if !config::current().active_api_keys().is_empty() {
         logging::log("[Security]", "API Key 认证已启用");
     } else if std::env::var("AGENT2API_ALLOW_NO_KEY")
@@ -427,7 +429,7 @@ fn apply_security_gates() {
         } else {
             logging::log(
                 "[Security]",
-                "⚠️  尚未注册管理员且未配置 API Key：请立即打开 http://<面板地址>/login 完成首次注册",
+                &format!("⚠️  尚未注册管理员且未配置 API Key：请立即打开 {scheme}://<面板地址>/login 完成首次注册"),
             );
             logging::log(
                 "[Security]",

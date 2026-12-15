@@ -32,7 +32,7 @@ fn text_field<'a>(object: &'a serde_json::Map<String, Value>, key: &str) -> &'a 
 /// 网关基址：优先取请求 Host（客户端看到的就是它要填的地址），没有则回环。
 ///
 /// 分端口形态（`panel_port` 有值）下面板与网关不在同一端口：管理请求来自面板
-/// 端口，但 Skill / MCP / 视觉回环要访问的是网关端口，所以把 Host 里的端口换成
+/// 端口，但 Skill / MCP 要访问的是网关端口，所以把 Host 里的端口换成
 /// `state.port` 再拼。单端口形态原样使用 Host（保留反代映射的域名与端口）。
 fn base_url(headers: &HeaderMap, state: &ServerState) -> String {
     let host = headers
@@ -357,8 +357,8 @@ pub async fn delete_vision_config() -> Response {
     ok_json(json!({ "success": true }))
 }
 
-pub async fn test_vision(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    ok_json(tool_services::test_vision(&base_url(&headers, &state)).await)
+pub async fn test_vision(State(state): State<ServerState>) -> Response {
+    ok_json(tool_services::test_vision(&state).await)
 }
 
 /* ─── 本机接入 ─────────────────────────────────────────────── */

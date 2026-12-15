@@ -160,6 +160,7 @@ http://<伺服器IP>:3065/
 | `AGENT2API_PROXY_API_KEY` | 預置一把閘道 Key，跳過「面板裡建第一把」 |
 | `AGENT2API_PROXY_HOME` | 資料目錄 |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 監聽位址（預設 `0.0.0.0`）/ 連接埠（預設 `3065`） |
+| `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | PEM 憑證鏈和未加密私密金鑰路徑。同時設定後，閘道和面板都使用 HTTPS，連接埠不變。兩者皆空時使用 HTTP，缺一項或載入失敗時拒絕啟動。 |
 | `AGENT2API_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR 白名單（逗號分隔，如 `127.0.0.1/32,10.0.0.0/8`）。預設留空不信任轉發標頭；僅直連對端命中白名單時從 `X-Forwarded-For` 由右向左解析真實用戶端 IP |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推論請求本文上限（正整數位元組數，預設無限制）。超限時回傳 HTTP 413。 |
 | `AGENT2API_PANEL_PORT` | 面板分連接埠：管理面單獨監聽該連接埠，主連接埠只留 `/v1/*` |
@@ -167,6 +168,12 @@ http://<伺服器IP>:3065/
 | `AGENT2API_LOG_FILE` | 日誌檔路徑，預設 `{資料目錄}/logs/server.log` |
 | `AGENT2API_VERBOSE` | 設 `1` 開啟 debug 日誌 |
 | `AGENT2API_BUN_PATH` | 指定本機 Bun 執行檔絕對路徑（需 1.2.0+），用於執行第三方相容腳本外掛，優先級高於介面設定 |
+
+**HTTPS**
+
+- 啟用後原連接埠只接受 HTTPS，HTTP 請求會中斷，不會自動重新導向。請把瀏覽器書籤、AI 用戶端和手機 App 的網址從 `http://` 改成 `https://`。本機 Agent 使用 `https://127.0.0.1` 時，用戶端必須信任憑證，且憑證須涵蓋該 IP。
+- 伺服器每 30 秒檢查檔案，Unix 也可傳送 `SIGHUP` 立即檢查。新憑證和私密金鑰相符後才用於新連線。更新失敗時保留舊憑證並重試，不影響現有連線。Docker 請以唯讀方式掛載整個憑證目錄（例如 `./certs:/tls:ro`），讓容器能看見續期時替換的檔案。
+- 在 Linux 上，`install.sh` 預設使用目前登入帳號執行 systemd 服務。若該帳號無法讀取 Certbot 的 `/etc/letsencrypt/live` 或 `archive` 目錄，請在續期後將憑證鏈和私密金鑰部署到服務帳號可讀的專用目錄（如 `/etc/agent2api/tls`），並限制私密金鑰的讀取權限。只有啟用 HTTPS 才會處理 `SIGHUP`，HTTP 模式下傳送此訊號預設會終止程序。
 
 Linux 寫在 `/etc/agent2api/agent2api.env`；Windows 改服務登錄檔的
 `HKLM\SYSTEM\CurrentControlSet\Services\Agent2API\Environment`（`install-service.ps1`
@@ -211,6 +218,7 @@ services:
 | `AGENT2API_ADMIN_USER` + `AGENT2API_ADMIN_PASSWORD` | 預置管理員帳號密碼（密碼明文填，啟動時自動轉雜湊）；不填走面板註冊 |
 | `AGENT2API_PANEL_PORT` | 面板分連接埠：設定後面板（介面 + `/api/*`）單獨監聽該連接埠，公網只映射主連接埠即可把管理面留在內網（面板連接埠綁定迴環位址，寫 `127.0.0.1:3066:3066`） |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 監聽位址（預設 `0.0.0.0`）/ 連接埠（預設 `3065`） |
+| `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | PEM 憑證鏈和未加密私密金鑰路徑。同時設定後，閘道和面板都使用 HTTPS，連接埠不變。兩者皆空時使用 HTTP，缺一項或載入失敗時拒絕啟動。 |
 | `AGENT2API_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR 白名單（逗號分隔，如 `127.0.0.1/32,10.0.0.0/8`）。預設留空不信任轉發標頭；僅直連對端命中白名單時從 `X-Forwarded-For` 由右向左解析真實用戶端 IP |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推論請求本文上限（正整數位元組數，預設無限制）。超限時回傳 HTTP 413。 |
 | `AGENT2API_ALLOW_NO_KEY` | 設 `1` 關閉 fail-closed（未設 Key 也放行 `/v1`，僅限純內網） |
@@ -375,7 +383,7 @@ location = /api/panel/events {
 
 **APK 的已知限制**：
 
-- 不寫協定時預設走 `http://` 區域網路位址，明文。風險面是「同一區域網路內可嗅探」，閘道本身仍然要管理員登入。想消除的話給閘道配 TLS（反向代理或通道都行），在 App 裡填 `https://` 位址即可 —— 協定會原樣保留，憑證無效時探活會直接失敗。
+- 不寫協定時預設走 `http://` 區域網路位址，明文。風險面是「同一區域網路內可嗅探」，閘道本身仍然要管理員登入。想消除的話給閘道配 TLS（可用原生 HTTPS、反向代理或通道），在 App 裡填 `https://` 位址即可 —— 協定會原樣保留，憑證無效時探活會直接失敗。
 - 介面隨 APK 版本走，不隨閘道升級。閘道升級後如果新增了頁面，要裝新版 APK 才看得到；純資料變化不受影響。
 
 ### 安裝 IPA（iOS）

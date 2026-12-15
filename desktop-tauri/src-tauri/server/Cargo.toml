@@ -88,6 +88,8 @@ url = "2"
 # 见 api::responses_ws）。只是入站 upgrade 需要的 feature，
 # 出站 wss（MonkeyCode）仍走 tokio-tungstenite。
 axum = { version = "0.8", features = ["multipart", "ws"] }
+# 视觉分析通过 oneshot 在进程内调用网关，复用正常请求中间件。
+tower = { version = "0.5", features = ["util"] }
 # 出站请求：rustls（纯 Rust，不依赖系统 openssl）+ socks5 出网代理。
 # `system-proxy` 打开 hyper-util 的系统代理匹配器（Windows / macOS 系统设置 +
 # 环境变量）：只有「跟随系统代理」那条出口（`egress::client_for_system_proxy`，
@@ -103,6 +105,8 @@ hyper-util = { version = "0.1.20", features = ["client-proxy", "client-proxy-sys
 # 的 Mozilla 根集，只是两家依赖锁在 0.26 / 1.x 两个版本上，属同一套数据，
 # 不是第二套 TLS 栈；刻意不用 native-roots，免得再拉平台证书库那一串依赖）。
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+# 入站 HTTPS 和出站请求共用 rustls / ring。
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 # 解析 DSH 等代理客户端的 YAML 配置。
 serde_yaml = "0.9"
 # DSH 的 Cordis 配置含序列、注释和 !!js 标签，编辑时保留未触及的语法树。
@@ -244,9 +248,6 @@ tikv-jemallocator = "0.7"
 libc = "0.2"
 
 [dev-dependencies]
-# 路由级测试用 `ServiceExt::oneshot` 直接打 Router（不占端口、不跑 serve），
-# 见 `server/http.rs` 的 CORS 用例。util 是 oneshot 所在的那个 feature。
-tower = { version = "0.5", features = ["util"] }
 # 尺寸墙探针要给同一个请求体做 gzip 对照（`codearts/chat.rs` 的 size_wall 用例）。
 # 只在测试目标里链，不进 release 产物；锁文件里本来就有这个包，没有新增解析结果。
 flate2 = "1"
