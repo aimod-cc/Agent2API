@@ -253,7 +253,9 @@ fn encode_data(record: &StoredAccount) -> rusqlite::Result<String> {
 pub(crate) fn load_by_id(conn: &Connection, id: &str) -> rusqlite::Result<Option<StoredAccount>> {
     let mut stmt = conn.prepare("SELECT data FROM accounts WHERE id = ?1")?;
     let mut rows = stmt.query(params![id])?;
-    while let Some(row) = rows.next()? {
+    // Primary key: at most one row. `if let` documents that intent and keeps
+    // clippy's never_loop lint quiet without changing behavior.
+    if let Some(row) = rows.next()? {
         let text: String = row.get(0)?;
         return match decode_data(&text) {
             Ok(record) => Ok(Some(record)),

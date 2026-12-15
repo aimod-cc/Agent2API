@@ -616,7 +616,7 @@ impl Store {
         &self, provider: &str, account: &str, task_id: &str,
     ) -> Result<usize, String> {
         let _guard = media_lock().lock().map_err(|_| "媒体存储正忙")?;
-        let removed = self.db.with_mut(|conn| -> Result<Vec<String>, String> {
+        let removed = self.db.with_mut(|conn| -> Result<Vec<(String, String)>, String> {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             let mut statement = tx.prepare(
                 "SELECT r.resource_id,r.storage_key

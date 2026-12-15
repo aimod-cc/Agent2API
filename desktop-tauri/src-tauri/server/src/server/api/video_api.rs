@@ -196,7 +196,7 @@ pub async fn create(
     // Test-only fake providers are capability descriptors, not a hard-coded
     // provider identity. Production builds compile this lookup out entirely.
     if provider.is_none() && fake_acceptance {
-        provider = crate::server::core::video_task_contract::test_support::provider_for_model(&model);
+        provider = crate::server::core::video_task_contract::test_fake_provider_for_model(&model);
     }
     let Some(provider) = provider else {
         return public_error(StatusCode::BAD_REQUEST, "model_not_supported", "没有已安装的提供商声明支持该视频模型");
@@ -323,7 +323,7 @@ pub async fn cancel(
                     ),
                 };
                 let model = serde_json::from_str::<Value>(&task.request_json).ok()
-                    .and_then(|request| request.get("model")?.as_str()?.trim().to_owned());
+                    .and_then(|request| request.get("model").and_then(Value::as_str).map(str::trim).map(str::to_owned));
                 if !model.as_deref().is_some_and(|model| adapter.supports_video_task_cancel(model)) {
                     return public_error(
                         StatusCode::NOT_IMPLEMENTED, "video_cancel_capability_missing",

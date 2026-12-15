@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS provider_media_tasks (
   account_id TEXT NOT NULL,
   media_kind TEXT NOT NULL CHECK (media_kind IN ('image', 'video')),
   status TEXT NOT NULL CHECK (status IN
-    ('queued', 'processing', 'cancel_pending', 'completed', 'failed', 'canceled')),
+    ('queued', 'submitting', 'processing', 'cancel_pending', 'completed', 'failed', 'canceled')),
   request_json TEXT NOT NULL,
   request_digest TEXT NOT NULL,
   idempotency_key TEXT,
@@ -26,7 +26,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_media_tasks_idempotency
   WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_provider_media_tasks_recovery
   ON provider_media_tasks(status, updated_at)
-  WHERE status IN ('queued', 'processing', 'cancel_pending');
+  WHERE status IN ('queued', 'submitting', 'processing', 'cancel_pending');
 CREATE INDEX IF NOT EXISTS idx_provider_media_tasks_account
   ON provider_media_tasks(provider_id, account_id, created_at DESC);
 

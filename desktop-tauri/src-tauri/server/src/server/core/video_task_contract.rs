@@ -71,24 +71,29 @@ impl VideoTaskError {
         )
     }
 
-    pub fn retryable(self) -> bool {
+    pub fn retryable(&self) -> bool {
         self.class.retryable()
     }
 
     /// 把插件/GatewayError 收敛成有界 code + 分类；绝不把上游正文写进任务视图。
     pub fn from_gateway_error(error: &GatewayError) -> Self {
         let status = error.status_code;
+        // 502 (Bad Gateway) means the upstream reply was malformed/contradictory,
+        // i.e. a Protocol failure that must not be retried. It is deliberately
+        // excluded from the transient bands so classification stays symmetric
+        // with `VideoTaskErrorClass::Protocol.http_status() == 502` and with the
+        // provider-protocol video contract.
         let code = error.code.clone()
             .or_else(|| error.plugin_metadata.as_ref().and_then(|meta| meta.provider_code.clone()))
             .unwrap_or_else(|| match status {
-                408 | 425 | 429 | 500..=504 => "provider_transient".to_owned(),
+                408 | 425 | 429 | 500 | 503 | 504 => "provider_transient".to_owned(),
                 501 => "provider_capability_missing".to_owned(),
                 400..=499 => "provider_request_rejected".to_owned(),
                 _ => "provider_protocol_error".to_owned(),
             });
         let class = if status == 501 {
             VideoTaskErrorClass::Capability
-        } else if matches!(status, 408 | 409 | 425 | 429 | 500..=504) {
+        } else if matches!(status, 408 | 409 | 425 | 429 | 500 | 503 | 504) {
             VideoTaskErrorClass::Retryable
         } else if (400..499).contains(&status) {
             VideoTaskErrorClass::Permanent
@@ -157,7 +162,7 @@ impl VideoCapabilities {
 }
 
 /// 从 provider 已申报的模型清单里取能力，不信任请求体里的 provider/account 字段。
-pub fn capabilities_for_model(adapter: &dyn ProviderAdapter, model: &str) -> VideoCapabilities {
+pub fn capabilities_for_model<A: ProviderAdapter + ?Sized>(adapter: &A, model: &str) -> VideoCapabilities {
     if model.trim().is_empty() {
         return VideoCapabilities::default();
     }
@@ -238,6 +243,8 @@ mod tests {
         assert_eq!(capability.class, VideoTaskErrorClass::Capability);
         let protocol = VideoTaskError::from_gateway_error(&GatewayError::with_status(502, "broken"));
         assert_eq!(protocol.class, VideoTaskErrorClass::Protocol);
+        assert!(!protocol.retryable(), "502 是协议错误，不得进入重试路径");
+        assert_eq!(protocol.code, "provider_protocol_error");
     }
 
     #[test]
@@ -251,6 +258,16 @@ mod tests {
         assert_eq!(parse_error_class(&json!({"retryable":true,"code":"x"})), VideoTaskErrorClass::Retryable);
         assert_eq!(parse_error_class(&json!({"code":"x"})), VideoTaskErrorClass::Protocol);
     }
+}
+
+/// Test-only fake provider lookup. Production builds always return `None`, so
+/// the public route can call this unconditionally without pulling the test
+/// registry into the production binary.
+pub fn test_fake_provider_for_model(model: &str) -> Option<String> {
+    #[cfg(test)]
+    { test_support::provider_for_model(model) }
+    #[cfg(not(test))]
+    { let _ = model; None }
 }
 
 /// 仅测试使用：为 HTTP 验收注册一个「虚构 Provider」的模型能力，生产构建不含此表。

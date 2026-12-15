@@ -408,7 +408,7 @@ pub fn is_reserved(key: &str) -> bool {
 /// 近 24 小时趋势新增「输出速度（tok/s）」折线，重建 `idx_requests_summary` 覆盖
 /// `is_stream` / `decode_tokens` / `decode_ms` / `decode_status` / `duration_ms` /
 /// `first_response_ms`，保持纯索引扫描、避免在共享连接锁内逐行回表。
-pub const SCHEMA_VERSION: i64 = 50;
+pub const SCHEMA_VERSION: i64 = 51;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1171,6 +1171,8 @@ fn apply_version(
         49 => conn.execute_batch(include_str!("schema_provider_media_tasks.sql")),
         // v50: bind each public media task to the authenticated gateway API Key.
         50 => v50_provider_media_api_key_owner(conn),
+        // v51: allow the durable 'submitting' state used by the CAS submission claim.
+        51 => v51_provider_media_submitting_state(conn),
         _ => Ok(()),
     }
 }
@@ -1197,6 +1199,69 @@ fn v50_provider_media_api_key_owner(conn: &Connection) -> rusqlite::Result<()> {
          ON provider_media_tasks(api_key_id, created_at DESC)
          WHERE api_key_id IS NOT NULL;"
     )
+}
+
+/// Version 51: widen the media-task status CHECK so the durable `submitting`
+/// claim state can be stored. SQLite cannot ALTER a CHECK constraint, so the
+/// table is rebuilt with identical columns/indexes and all rows preserved.
+/// Idempotent: if the new constraint is already present, it is a no-op.
+fn v51_provider_media_submitting_state(conn: &Connection) -> rusqlite::Result<()> {
+    let sql: Option<String> = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_media_tasks'",
+        [], |row| row.get::<_, Option<String>>(0),
+    )?;
+    let sql = sql.unwrap_or_default();
+    if sql.contains("'submitting'") {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "PRAGMA foreign_keys=OFF;
+         BEGIN;
+         CREATE TABLE provider_media_tasks_v51 (
+           task_id TEXT PRIMARY KEY,
+           provider_id TEXT NOT NULL,
+           account_id TEXT NOT NULL,
+           media_kind TEXT NOT NULL CHECK (media_kind IN ('image', 'video')),
+           status TEXT NOT NULL CHECK (status IN
+             ('queued', 'submitting', 'processing', 'cancel_pending', 'completed', 'failed', 'canceled')),
+           request_json TEXT NOT NULL,
+           request_digest TEXT NOT NULL,
+           idempotency_key TEXT,
+           upstream_task_id TEXT,
+           resource_id TEXT,
+           error_code TEXT,
+           error_message TEXT,
+           cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)),
+           poll_attempts INTEGER NOT NULL DEFAULT 0 CHECK (poll_attempts >= 0),
+           revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+           created_at INTEGER NOT NULL,
+           updated_at INTEGER NOT NULL,
+           expires_at INTEGER,
+           api_key_id TEXT
+         );
+         INSERT INTO provider_media_tasks_v51 SELECT
+           task_id, provider_id, account_id, media_kind, status, request_json,
+           request_digest, idempotency_key, upstream_task_id, resource_id,
+           error_code, error_message, cancel_requested, poll_attempts, revision,
+           created_at, updated_at, expires_at, api_key_id
+         FROM provider_media_tasks;
+         DROP TABLE provider_media_tasks;
+         ALTER TABLE provider_media_tasks_v51 RENAME TO provider_media_tasks;
+         DROP INDEX IF EXISTS idx_provider_media_tasks_idempotency;
+         DROP INDEX IF EXISTS idx_provider_media_tasks_recovery;
+         DROP INDEX IF EXISTS idx_provider_media_tasks_account;
+         CREATE UNIQUE INDEX idx_provider_media_tasks_idempotency
+           ON provider_media_tasks(provider_id, account_id, COALESCE(api_key_id, ''), idempotency_key)
+           WHERE idempotency_key IS NOT NULL;
+         CREATE INDEX idx_provider_media_tasks_recovery
+           ON provider_media_tasks(status, updated_at)
+           WHERE status IN ('queued', 'submitting', 'processing', 'cancel_pending');
+         CREATE INDEX idx_provider_media_tasks_account
+           ON provider_media_tasks(provider_id, account_id, created_at DESC);
+         COMMIT;
+         PRAGMA foreign_keys=ON;",
+    )?;
+    Ok(())
 }
 
 /// 版本 46：为 `requests` 补齐上下游 request id 两列（请求日志的请求 ID 列与详情）。

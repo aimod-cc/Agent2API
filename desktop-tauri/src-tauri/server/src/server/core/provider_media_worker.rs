@@ -162,8 +162,6 @@ fn handle_submit_error(
     task: &Task,
     error: crate::server::errors::GatewayError,
 ) -> Result<(), crate::server::errors::GatewayError> {
-    use crate::server::errors::GatewayError;
-
     let classified = contract::VideoTaskError::from_gateway_error(&error);
     let now = crate::server::logging::now_ms();
     if classified.retryable() {
@@ -219,7 +217,13 @@ pub(crate) async fn poll_one(
     let now = crate::server::logging::now_ms();
 
     if matches!(raw_status, "completed" | "succeeded" | "success") {
-        if task.cancel_requested || task.status == Status::CancelPending {
+        // Re-read the authoritative row: the caller's snapshot may predate a
+        // cancellation that arrived while this poll was in flight. Without
+        // this refresh a late provider completion can publish output for a
+        // task the host has already committed to cancel.
+        let current = tasks.get(&task.provider_id, &task.account_id, &task.task_id)
+            .ok().flatten().unwrap_or_else(|| task.clone());
+        if current.cancel_requested || current.status == Status::CancelPending {
             // Cancellation intent wins locally even if the provider completed
             // before observing it. Persist a terminal canceled state so this
             // task cannot remain in cancel_pending and be polled forever.
@@ -230,7 +234,7 @@ pub(crate) async fn poll_one(
                 &task.provider_id,
                 &task.account_id,
                 &task.task_id,
-                task.revision,
+                current.revision,
                 Status::Canceled,
                 None,
                 None,
@@ -242,7 +246,7 @@ pub(crate) async fn poll_one(
             ))?;
             return Ok(());
         }
-        return download_completed(db, accounts, task, adapter, &snapshot).await;
+        return download_completed(db, accounts, &current, adapter, &snapshot).await;
     }
     let next = map_provider_status(raw_status, task.cancel_requested);
 
@@ -285,7 +289,7 @@ fn handle_poll_error(
     let classified = contract::VideoTaskError::from_gateway_error(&error);
     let now = crate::server::logging::now_ms();
     let (next, message) = if classified.retryable() {
-        (task.status, "提供商暂时不可用；保留上游任务并稍后重试")
+        (task.status.clone(), "提供商暂时不可用；保留上游任务并稍后重试")
     } else {
         (Status::Failed, "视频任务轮询失败")
     };
@@ -528,7 +532,7 @@ mod tests {
         assert_eq!(validated_upstream_task_id(Some(&json!(" remote-task-1"))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("remote-task-1 "))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("remote\ntask"))), None);
-        assert_eq!(validated_upstream_task_id(Some(&json!("remote\\u0000task"))), None);
+        assert_eq!(validated_upstream_task_id(Some(&json!("remote\u{0}task"))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(513)))), None);
         assert_eq!(validated_upstream_task_id(Some(&json!("x".repeat(512)))).map(str::len), Some(512));
     }

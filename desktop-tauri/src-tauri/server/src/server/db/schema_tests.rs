@@ -629,7 +629,18 @@ fn schema_v50_upgrade_is_idempotent_and_preserves_existing_tasks_and_unowned_leg
         [],
     ).unwrap();
     migrate(&conn).unwrap();
-    assert_eq!(version(&conn), 50);
+    assert_eq!(version(&conn), 51);
+    // v51 widens the status CHECK for the durable 'submitting' claim while
+    // preserving every existing row (the legacy 'processing' task above).
+    let schema_sql: String = conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='provider_media_tasks'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert!(schema_sql.contains("'submitting'"));
+    let preserved: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM provider_media_tasks WHERE task_id='kept'", [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(preserved, 1);
     let owner: Option<String> = conn.query_row(
         "SELECT api_key_id FROM provider_media_tasks WHERE task_id='kept'",
         [], |row| row.get(0),
