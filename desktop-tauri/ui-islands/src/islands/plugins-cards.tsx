@@ -8,9 +8,11 @@ import { PluginInstallButton, PluginSettingsButton, PluginStoreItem, type Plugin
 import { requestPluginDiagnostics, usePluginLoadStatus } from '../../../ui-shared/plugin-startup-view'
 import { pluginInstallFailure } from '../../../ui-shared/plugins'
 import { resolvePluginIconSrc } from '../../../ui-shared/provider-icons'
+import { ScriptRepository } from '../../../ui-shared/plugins-script-catalog'
+import { openExternal } from './update-shared'
 
 export function packSourceLabel(source: PackInstallSource | undefined, signed: boolean): string {
-  if (source?.kind === 'community_wasm') return t('社区')
+  if (source?.kind === 'community_wasm') return t('Agent2API 社区')
   if (source?.kind === 'custom_source') {
     return source.source_name ? t('自定义源 · {name}', { name: source.source_name }) : t('自定义源')
   }
@@ -26,7 +28,7 @@ export function packSourceVariant(source: PackInstallSource | undefined, signed:
 }
 
 export function storeSourceLabel(item: StorePlugin): string {
-  if (item.sourceKind === 'community_wasm') return t('社区')
+  if (item.sourceKind === 'community_wasm') return t('Agent2API 社区')
   if (item.sourceKind === 'custom_source') return item.sourceName || t('自定义源')
   return t('官方')
 }
@@ -158,8 +160,8 @@ export const StorePluginCard = React.memo(function StorePluginCard({
     sourceLabel={storeSourceLabel(item)} sourceVariant={storeSourceVariant(item)} highlightedSource={isOfficial}
     downloads={item.downloads}
     status='missing' selection={resolvedSelection} onDetails={handleDetails}
+    metadata={!isOfficial && item.repository ? <ScriptRepository item={{ repository: item.repository, stars: item.stars }} onOpenExternal={openExternal} t={t} /> : undefined}
     badges={<>{item.prerelease ? <BetaBadge /> : null}
-      {item.stars && item.stars > 0 ? <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge> : null}
       {!item.version ? <Badge variant='outline' shape='tag'>{t('暂未发布')}</Badge> : null}</>}
     actions={<PluginInstallButton size={viewMode === 'list' ? 'xs' : 'sm'} t={t} disabled={disabled || operation?.active === true || !installable} onClick={handleInstall} />}
     footerAction={item.version ? <Button variant='link' size='xs' onClick={handleNotes}>{t('更新日志')}</Button> : null}
@@ -224,6 +226,8 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
   const handleUpdate = React.useCallback(() => onUpdate?.(pack.id), [onUpdate, pack.id])
   const handleSettings = React.useCallback(() => onSettings(pack.id), [onSettings, pack.id])
   const handleDetails = React.useCallback(() => onDetails(pack.id), [onDetails, pack.id])
+  const isOfficial = pack.source?.kind === 'official' || (!pack.source && pack.signed)
+  const sourceRepo = !isOfficial ? ((pack.source?.kind === 'community_wasm' || pack.source?.kind === 'github_repo') ? pack.source.repository : store?.repository) : undefined
   return <PluginStoreItem viewMode={viewMode} t={t} name={name} description={pluginDescription(pack.id, store?.description || pack.description)}
     version={pack.version} icon={resolvePluginIconSrc(pack.icon || store?.icon, resolveIcon)} artwork={pack.id === 'agent2api-web-providers' ? 'web' : 'providers'}
     sourceLabel={packSourceLabel(pack.source, pack.signed)}
@@ -231,6 +235,7 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
     highlightedSource={pack.source?.kind === 'official' || (!pack.source && pack.signed)}
     downloads={store?.downloads}
     status={!pack.enabled ? 'disabled' : running ? 'running' : 'unavailable'} startup={startup} selection={resolvedSelection}
+    metadata={sourceRepo ? <ScriptRepository item={{ repository: sourceRepo, stars: store?.stars }} onOpenExternal={openExternal} t={t} /> : undefined}
     onDetails={handleDetails}
     footerAction={(loadFailed || (!pack.updateRequired && canUpdate)) ? <>
       {!pack.updateRequired && canUpdate

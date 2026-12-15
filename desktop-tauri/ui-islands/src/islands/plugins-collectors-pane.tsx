@@ -24,6 +24,7 @@ import type { PluginNotes } from './plugins-notes'
 import type { CollectorScope } from './plugins-rail'
 import type { PluginSortKey } from './plugins-toolbar'
 import { api, errorMessage, toast } from './plugins-shared'
+import { ScriptRepository } from '../../../ui-shared/plugins-script-catalog'
 import { openExternal } from './update-shared'
 import { t } from '../i18n'
 
@@ -649,6 +650,10 @@ export function LocalCollectorsSection({
                   sourceVariant={sourceVariant}
                   highlightedSource={sourceMeta.bucket === 'official'}
                   status={!pack.enabled ? 'disabled' : pack.lastError ? 'unavailable' : 'running'}
+                  metadata={sourceMeta.bucket !== 'official' ? (() => {
+                    const repo = (pack.sourceInfo?.kind === 'community_wasm' || pack.sourceInfo?.kind === 'github_repo') ? pack.sourceInfo.repository : store?.repository
+                    return repo ? <ScriptRepository item={{ repository: repo, stars: store?.stars }} onOpenExternal={openExternal} t={t} /> : undefined
+                  })() : undefined}
                   footerMeta={footerMetric}
                   downloads={row.downloads}
                   badges={
@@ -717,12 +722,10 @@ export function LocalCollectorsSection({
                 highlightedSource={sourceMeta.bucket === 'official'}
                 status='missing'
                 downloads={item.downloads}
+                metadata={sourceMeta.bucket !== 'official' && item.repository ? <ScriptRepository item={{ repository: item.repository, stars: item.stars }} onOpenExternal={openExternal} t={t} /> : undefined}
                 badges={
                   <>
                     {item.prerelease ? <Badge variant='warning' shape='tag' className='font-normal'>{t('beta 版')}</Badge> : null}
-                    {item.stars && item.stars > 0 ? (
-                      <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge>
-                    ) : null}
                   </>
                 }
                 selection={selecting && onToggleSelect ? {

@@ -27,7 +27,7 @@ export function resolveInstalledSourceMeta(
   options?: { officialLabel?: string; localLabel?: string; unsignedThirdPartyLabel?: string; forceLocalBucket?: boolean },
 ): PluginSourceBadgeMeta {
   if (source?.kind === 'community_wasm') {
-    return { bucket: 'community', label: t('社区'), variant: 'outline' }
+    return { bucket: 'community', label: t('Agent2API 社区'), variant: 'outline' }
   }
   if (source?.kind === 'custom_source') {
     const label = source.source_name ? t('自定义源 · {name}', { name: source.source_name }) : t('自定义源')
@@ -54,7 +54,7 @@ export function resolveStoreSourceMeta(
   t: PluginTranslate,
 ): PluginSourceBadgeMeta {
   if (sourceKind === 'community_wasm') {
-    return { bucket: 'community', label: t('社区'), variant: 'outline' }
+    return { bucket: 'community', label: t('Agent2API 社区'), variant: 'outline' }
   }
   if (sourceKind === 'custom_source') {
     return { bucket: 'custom', label: sourceName || t('自定义源'), variant: 'info' }
@@ -95,7 +95,7 @@ function sourceFilterLabel(value: PluginSourceBucket, t: PluginTranslate): strin
   switch (value) {
     case 'all': return t('全部来源')
     case 'official': return t('官方')
-    case 'community': return t('社区')
+    case 'community': return t('Agent2API 社区')
     case 'custom': return t('自定义源')
     case 'local': return t('本地')
   }
@@ -125,7 +125,7 @@ export function PluginSourceFilterSelect({
       <SelectContent>
         <SelectItem value='all'>{t('全部来源')}</SelectItem>
         <SelectItem value='official'>{t('官方')}</SelectItem>
-        {hasCommunity ? <SelectItem value='community'>{t('社区')}</SelectItem> : null}
+        {hasCommunity ? <SelectItem value='community'>{t('Agent2API 社区')}</SelectItem> : null}
         {hasCustom ? <SelectItem value='custom'>{t('自定义源')}</SelectItem> : null}
         {hasLocal ? <SelectItem value='local'>{t('本地')}</SelectItem> : null}
       </SelectContent>

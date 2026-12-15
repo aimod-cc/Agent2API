@@ -6,13 +6,23 @@ import { summarizeNetworkError } from './updates'
 
 export type PluginOpenExternal = (url: string) => void | Promise<void>
 
+function normalizeGitHubRepository(raw?: string | null): string | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+  const stripped = trimmed
+    .replace(/^https?:\/\/(?:www\.)?github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '')
+  return /^[a-z\d_-][a-z\d._-]*\/[a-z\d_-][a-z\d._-]*$/i.test(stripped) ? stripped : null
+}
+
 export function ScriptRepository({ item, onOpenExternal, t }: {
   item: ScriptCatalogInfo
   onOpenExternal?: PluginOpenExternal
   t: PluginTranslate
 }) {
-  const repository = item.repository?.trim()
-  if (!repository || !/^[a-z\d_-][a-z\d._-]*\/[a-z\d_-][a-z\d._-]*$/i.test(repository)) return null
+  const repository = normalizeGitHubRepository(item.repository)
+  if (!repository) return null
   const url = `https://github.com/${repository}`
   const stars = typeof item.stars === 'number' && Number.isFinite(item.stars) && item.stars >= 0 ? item.stars : null
   const updated = item.starsAt ? t('Star 更新于 {time}', { time: new Date(item.starsAt).toLocaleString() }) : undefined

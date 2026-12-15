@@ -300,7 +300,6 @@ export function PluginsGalleryPane({
     )
   )
 
-  const compactMagpieSource = isProvidersRail && providerFilters.ecosystem === 'magpie'
   const showUnifiedOverviewEmpty = isGroupedOverview && payload !== null && groupedTotalCount === 0 && !unmatchedScriptOperation
   const showErrorEmpty = isErrorRail && payload !== null && errorTotalCount === 0 && !unmatchedScriptOperation
   const showStandaloneProviderEmpty = (isProvidersRail || (isOverviewRail && overviewType === 'providers'))
@@ -386,7 +385,7 @@ export function PluginsGalleryPane({
     if (row.kind === 'script-installed') {
       return scriptCtrl.renderInstalled(row.pack, {
         viewMode,
-        compactSource: compactMagpieSource,
+        compactSource: false,
         selecting,
         selected: rowSelected,
         selectionDisabled,
@@ -396,7 +395,7 @@ export function PluginsGalleryPane({
     }
     return scriptCtrl.renderRecommended(row.item, {
       viewMode,
-      compactSource: compactMagpieSource,
+      compactSource: false,
       selecting,
       selected: rowSelected,
       selectionDisabled,

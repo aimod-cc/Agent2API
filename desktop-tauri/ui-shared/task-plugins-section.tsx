@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { ScriptRepository } from './plugins-script-catalog'
 import {
   Alert,
   AlertDialog,
@@ -503,6 +504,10 @@ export function TaskPluginsSection({
                     sourceVariant={sourceVariant}
                     highlightedSource={sourceMeta.bucket === 'official'}
                     status={plugin.enabled ? 'running' : 'disabled'}
+                    metadata={sourceMeta.bucket !== 'official' ? (() => {
+                      const repo = (plugin.sourceInfo?.kind === 'community_wasm' || plugin.sourceInfo?.kind === 'github_repo') ? plugin.sourceInfo.repository : storeInfo?.repository
+                      return repo ? <ScriptRepository item={{ repository: repo, stars: storeInfo?.stars }} onOpenExternal={onOpenExternal} t={t} /> : undefined
+                    })() : undefined}
                     footerMeta={usedJobs > 0 ? t('{count} 个任务', { count: usedJobs }) : undefined}
                     downloads={row.downloads}
                     badges={update ? (
@@ -558,12 +563,10 @@ export function TaskPluginsSection({
                   highlightedSource={sourceMeta.bucket === 'official'}
                   status='missing'
                   downloads={item.downloads}
+                  metadata={sourceMeta.bucket !== 'official' && item.repository ? <ScriptRepository item={{ repository: item.repository, stars: item.stars }} onOpenExternal={onOpenExternal} t={t} /> : undefined}
                   badges={
                     <>
                       {item.prerelease ? <Badge variant='warning' shape='tag' className='font-normal'>{t('beta 版')}</Badge> : null}
-                      {item.stars && item.stars > 0 ? (
-                        <Badge variant='outline' shape='tag' className='font-normal tabular-nums'>★ {item.stars}</Badge>
-                      ) : null}
                       {!item.asset ? <Badge variant='outline' shape='tag'>{t('暂未发布')}</Badge> : null}
                     </>
                   }

@@ -136,7 +136,7 @@ export const PluginProvidersFilterBar = React.memo(function PluginProvidersFilte
             options={[
               { value: 'all', label: t('全部'), count: counts.agent2apiTotal },
               { value: 'official', label: t('官方'), count: counts.agent2apiOfficial },
-              { value: 'community', label: t('社区'), count: counts.agent2apiCommunity },
+              { value: 'community', label: t('Agent2API 社区'), count: counts.agent2apiCommunity },
             ]}
           />
         </>
@@ -149,9 +149,9 @@ export const PluginProvidersFilterBar = React.memo(function PluginProvidersFilte
             onValueChange={next => onChange({ magpieTier: next })}
             options={[
               { value: 'all', label: t('全部'), count: counts.magpieTotal },
-              { value: 'official', label: t('官方'), count: counts.magpieOfficial },
-              { value: 'recommended', label: t('推荐'), count: counts.magpieRecommended },
-              { value: 'community', label: t('社区'), count: counts.magpieCommunity },
+              { value: 'official', label: t('Magpie 官方'), count: counts.magpieOfficial },
+              { value: 'recommended', label: t('Magpie 推荐'), count: counts.magpieRecommended },
+              { value: 'community', label: t('Magpie 社区'), count: counts.magpieCommunity },
             ]}
           />
         </>
@@ -241,7 +241,7 @@ export const PluginCategoryFilterBar = React.memo(function PluginCategoryFilterB
   const sourceOptions: Array<{ value: PluginSourceBucket; label: string; count: number }> = [
     { value: 'all', label: t('全部来源'), count: sourceCounts.total },
     { value: 'official', label: t('官方'), count: sourceCounts.official },
-    { value: 'community', label: t('社区'), count: sourceCounts.community },
+    { value: 'community', label: t('Agent2API 社区'), count: sourceCounts.community },
     ...(showCustomSources || sourceCounts.custom > 0
       ? [{ value: 'custom' as const, label: t('自定义源'), count: sourceCounts.custom }]
       : []),
