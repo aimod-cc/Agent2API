@@ -233,9 +233,9 @@ export function RoutingPage() {
   }
   React.useEffect(() => {
     requestTrace = row => { if (row) setSelected({ ...row }); setErrorsOpen(false); setParallelOpen(false); setSpecialKey(null); setMode('replay') }
-    refreshWorkspace = replay.refresh
+    refreshWorkspace = () => { replay.refresh(); void groups.refresh() }
     return () => { requestTrace = undefined; refreshWorkspace = undefined }
-  }, [replay.refresh])
+  }, [replay.refresh, groups.refresh])
 
   const groupModels = React.useMemo(() => Object.values(groups.drafts).map(draft => draft.group.model), [groups.drafts])
   const reserved = [...(workspace?.models || []), ...(workspace?.configuredModels || []), ...Object.keys(editor.drafts),
@@ -272,7 +272,7 @@ export function RoutingPage() {
     parallel={parallelOpen} parallelDirty={parallelDirty} parallelSettings={parallelView?.settings || null}
     onParallel={() => { if (!busyRef.current && !groups.busy) openParallel() }}
     special={specialKey} onSpecial={openSpecial}
-    onAdd={() => setModal({ kind: 'create' })} />
+    onAdd={() => { replay.refresh(); void groups.refresh(); setModal({ kind: 'create' }) }} />
   const accountSettings = (id: string) => {
     if (busyRef.current) return
     setModal({ kind: 'account', id })

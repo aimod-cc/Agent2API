@@ -105,7 +105,8 @@ pub use provider_groups::{
 pub use assistant_config::*;
 pub use privacy_config::{save_privacy_settings, PrivacySaveError, KEY_PRIVACY_REDACTION};
 pub use sanitize_config::{
-    default_sanitize_providers, set_sanitize_settings, SanitizePatch, SanitizeSettings,
+    default_sanitize_providers, remove_plugin_sanitize_overrides, set_sanitize_settings,
+    PluginSanitizeOverride, SanitizePatch, SanitizeSettings, KEY_SANITIZE_PLUGIN_OVERRIDES,
     KEY_SANITIZE_PROVIDERS, KEY_SANITIZE_RULES, MAX_SANITIZE_PROVIDERS,
 };
 pub use routing_groups::{RoutingGroup, RoutingMember};

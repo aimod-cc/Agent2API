@@ -107,6 +107,17 @@ fn parse_github_commit_sha(bytes: &[u8], reference: &str) -> Result<String, Stri
         .ok_or_else(|| "GitHub 没有返回有效的固定提交".to_string())
 }
 
+fn format_github_not_found(reference: &str, server_error: Option<&str>) -> String {
+    if let Some(message) = server_error.filter(|msg| *msg != "社区插件资料不存在") {
+        return message.to_string();
+    }
+    if reference.is_empty() {
+        "GitHub 仓库不存在或已无法访问（可能已被作者删除、改名或设为私有）".into()
+    } else {
+        "GitHub 仓库或指定分支不存在（可能已被作者删除、改名或设为私有）".into()
+    }
+}
+
 pub(super) async fn fetch_github_commit(repository: &str, reference: &str) -> Result<String, String> {
     if reference.len() == 40 && reference.bytes().all(|ch| ch.is_ascii_hexdigit()) {
         return Ok(reference.to_ascii_lowercase());
@@ -118,7 +129,13 @@ pub(super) async fn fetch_github_commit(repository: &str, reference: &str) -> Re
     } else {
         endpoint.path_segments_mut().map_err(|_| "GitHub 版本地址无效")?.push(reference);
     }
-    let bytes = super::download::github_bytes(endpoint.as_str(), 4 * 1024 * 1024).await?;
+    let bytes = match super::download::github_metadata(endpoint.as_str(), 4 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(super::download::FetchError::NotFound(server_error)) => {
+            return Err(format_github_not_found(reference, server_error.as_deref()));
+        }
+        Err(super::download::FetchError::Other(error)) => return Err(error),
+    };
     parse_github_commit_sha(&bytes, reference)
 }
 

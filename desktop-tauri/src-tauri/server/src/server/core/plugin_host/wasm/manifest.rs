@@ -52,6 +52,8 @@ pub struct Manifest {
     #[serde(default)]
     pub concurrency_hard_limit: Option<usize>,
     #[serde(default)]
+    pub sanitize_rules: Vec<crate::server::core::sanitize::SanitizeRule>,
+    #[serde(default)]
     pub verified: bool,
 }
 
@@ -73,6 +75,8 @@ fn concurrency_default() -> usize { 8 }
 pub struct Options {
     pub provider: String,
     pub manifest: Manifest,
+    /// 插件在 wasm.json 中静态声明的预编译关键词替换规则集（仅对该插件生效）。
+    pub sanitize_ruleset: Option<std::sync::Arc<crate::server::core::sanitize::RuleSet>>,
     /// 实际解析的完整wasm.json字节摘要；不代表ZIP归属、安装见证或用户批准。
     source_digest: [u8; 32],
 }
@@ -266,11 +270,25 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
             return Err("账号委托域名不能同时声明为静态网络来源，请使用受控账号来源入口".into());
         }
     }
+    let sanitize_ruleset = if spec.sanitize_rules.is_empty() {
+        None
+    } else {
+        let compiled = crate::server::core::sanitize::RuleSet::compile_plugin_rules(
+            spec.sanitize_rules.clone(),
+        )
+        .map_err(|error| format!("Wasm 关键词替换规则声明无效：{error}"))?;
+        spec.sanitize_rules = compiled.entries().to_vec();
+        Some(std::sync::Arc::new(compiled))
+    };
     let entry = manifest.entry.get(TARGET).ok_or("Wasm 入口不存在")?;
     if !entry.ends_with(".wasm") { return Err("Wasm 入口必须是 .wasm 文件".into()); }
     checked_entry(dir, entry)?;
-    Ok(Options { provider: manifest.providers[0].id.0.clone(), manifest: spec,
-        source_digest: Sha256::digest(text).into() })
+    Ok(Options {
+        provider: manifest.providers[0].id.0.clone(),
+        manifest: spec,
+        sanitize_ruleset,
+        source_digest: Sha256::digest(text).into(),
+    })
 }
 
 pub fn checked_entry(dir: &Path, entry: &str) -> Result<PathBuf, String> {

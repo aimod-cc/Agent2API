@@ -96,7 +96,7 @@ pub(super) fn prepare(
         // 第一轮的内容同样会被后续签名绑定，不能等出现签名才停止改写。
         if !ctx.preserve_system_prompt
             && ctx.prompt.for_provider(provider, &prompt_upstream_model).mode != PromptMode::Passthrough
-            || ctx.sanitize.applies_to(provider)
+            || ctx.sanitize.has_active_rules_for(provider)
             || ctx.image_compress.enabled
             || degraded
         {
@@ -122,6 +122,16 @@ pub(super) fn prepare(
                 &body,
                 native.protocol,
                 &ctx.sanitize.rules,
+            ) {
+                body = next;
+                ctx.telemetry.note_sensitive_hits(&hits);
+            }
+        }
+        if let Some(plugin_rules) = ctx.sanitize.plugin_rules_for(provider) {
+            if let Some((next, hits)) = crate::server::core::sanitize::sanitize_native_body(
+                &body,
+                native.protocol,
+                &plugin_rules,
             ) {
                 body = next;
                 ctx.telemetry.note_sensitive_hits(&hits);

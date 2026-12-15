@@ -65,12 +65,28 @@ pub struct ImageRequestPlan {
     pub response: ImageResponseKind,
 }
 
-pub fn model_is_image(model: &Value) -> bool {
+fn explicit_image_generation(model: &Value) -> Option<bool> {
     model
-        .get("kind")
-        .or_else(|| model.get("type"))
-        .and_then(Value::as_str)
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
+        .get(crate::server::core::capability::KEY_SUPPORTS_IMAGE_GENERATION)
+        .or_else(|| model.get("supports_image_generation"))
+        .and_then(Value::as_bool)
+}
+
+fn explicit_image_editing(model: &Value) -> Option<bool> {
+    model
+        .get(crate::server::core::capability::KEY_SUPPORTS_IMAGE_EDITING)
+        .or_else(|| model.get("supports_image_editing"))
+        .and_then(Value::as_bool)
+}
+
+pub fn model_is_image(model: &Value) -> bool {
+    explicit_image_generation(model) == Some(true)
+        || explicit_image_editing(model) == Some(true)
+        || model
+            .get("kind")
+            .or_else(|| model.get("type"))
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("image"))
         || model
             .get("output_modalities")
             .and_then(Value::as_array)
@@ -117,11 +133,7 @@ pub fn operation_providers(model: &str, operation: ImageOperation) -> Vec<String
                 .iter()
                 .find(|item| super::super::models::model_id(item).eq_ignore_ascii_case(&wire.model))
                 .is_some_and(|item| match operation {
-                    ImageOperation::Generate => {
-                        model_is_image(item)
-                            && item.get("supports_image_generation").and_then(Value::as_bool)
-                                != Some(false)
-                    }
+                    ImageOperation::Generate => provider_model_supports_generation(provider, item),
                     ImageOperation::Edit => provider_model_supports_editing(provider, item),
                 })
         })
@@ -129,9 +141,7 @@ pub fn operation_providers(model: &str, operation: ImageOperation) -> Vec<String
 }
 
 pub fn provider_model_supports_generation(provider: &str, model: &Value) -> bool {
-    if !model_is_image(model)
-        || model.get("supports_image_generation").and_then(Value::as_bool) == Some(false)
-    {
+    if explicit_image_generation(model) == Some(false) || !model_is_image(model) {
         return false;
     }
     if crate::server::core::custom_providers::is_custom_provider_id(provider) {
@@ -142,9 +152,7 @@ pub fn provider_model_supports_generation(provider: &str, model: &Value) -> bool
 }
 
 pub fn provider_model_supports_editing(provider: &str, model: &Value) -> bool {
-    if !model_is_image(model)
-        || model.get("supports_image_editing").and_then(Value::as_bool) == Some(false)
-    {
+    if explicit_image_editing(model) == Some(false) || !model_is_image(model) {
         return false;
     }
     if crate::server::core::custom_providers::is_custom_provider_id(provider) {

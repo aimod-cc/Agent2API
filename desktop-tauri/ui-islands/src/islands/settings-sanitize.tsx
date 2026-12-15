@@ -8,7 +8,7 @@ import { t } from '../i18n'
 import { NOTES, STATES, TIPS } from './settings-model'
 import { refreshSanitize, saveSanitizeConfig, type SettingsSnapshot } from './settings-state'
 import { sameRules, type SanitizePatch, type SanitizeRule } from './settings-sanitize-model'
-import { SanitizeRuleEditor, SanitizeRulesTable } from './settings-sanitize-rules'
+import { PluginSanitizeSection, SanitizeRuleEditor, SanitizeRulesTable } from './settings-sanitize-rules'
 
 export function SanitizePanel({ snap }: { snap: SettingsSnapshot }) {
   const state = snap.sanitize
@@ -92,12 +92,24 @@ export function SanitizePanel({ snap }: { snap: SettingsSnapshot }) {
         <div className='settings-state'>
           {!ready ? (state.status === 'loading' ? STATES.appLoading : STATES.sanitizeUnavailable)
             : !state.on ? STATES.sanitizeOff
-              : t('已启用 {count} 条规则，应用于{scope}。', {
-                  count: state.rules.filter(rule => rule.enabled).length,
-                  scope: state.providers.length
+              : (() => {
+                  const globalCount = state.rules.filter(rule => rule.enabled).length
+                  const pluginCount = state.pluginRules.reduce((sum, group) =>
+                    sum + group.rules.filter(rule => rule.enabled).length, 0)
+                  const scopeLabel = state.providers.length
                     ? state.providers.map(id => state.options.find(option => option.id === id)?.label ?? id).join(t('、'))
-                    : t('全部提供商'),
-                })}
+                    : t('全部提供商')
+                  return pluginCount > 0
+                    ? t('已启用 {count} 条全局规则（应用于{scope}）及 {pluginCount} 条插件规则。', {
+                        count: globalCount,
+                        scope: scopeLabel,
+                        pluginCount,
+                      })
+                    : t('已启用 {count} 条规则，应用于{scope}。', {
+                        count: globalCount,
+                        scope: scopeLabel,
+                      })
+                })()}
         </div>
         {!state.saved ? <Alert variant='destructive' role='alert' className='text-xs text-destructive'>
           {t('关键词替换设置仅本次运行生效，写入数据库失败，请检查配置目录')}
@@ -179,6 +191,15 @@ export function SanitizePanel({ snap }: { snap: SettingsSnapshot }) {
                 }} /> : null}
             </DialogContent>
           </Dialog>
+          <PluginSanitizeSection
+            groups={state.pluginRules}
+            limits={state.limits}
+            roleScopeEditable={state.roleScopeEditable}
+            disabled={disabled}
+            onUpdate={async updates => {
+              await saveSanitizeConfig({ pluginRuleUpdates: updates })
+            }}
+          />
         </> : ready ? <div className='hint'>{t('当前后端不支持词表编辑与提供商范围，请更新后端后重试。')}</div> : null}
         {ready ? <div className='flex flex-wrap items-center justify-end gap-2'>
           {saveStatus}

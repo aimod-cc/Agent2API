@@ -359,6 +359,8 @@
   "详情界面渲染失败，请重试或关闭后重新打开。": "Failed to render the details view. Please retry or close and reopen it.",
   "请求 ID": "Request ID",
   "请求中止于 {time}": "Request aborted at {time}",
+  "请求仍在处理中，且当前未开启「调试模式」，完成后不会保存原始报文": "Request is still in progress and Debug Mode is off, so raw payloads won't be saved after completion",
+  "请求仍在处理中，原始报文将在完成后保存": "Request is still in progress; raw payloads will be saved once completed",
   "请求仍在转发中": "Request is still being forwarded",
   "请求体": "Request body",
   "请求体积 {size}": "Payload {size}",

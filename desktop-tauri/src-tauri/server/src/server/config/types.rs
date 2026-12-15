@@ -537,8 +537,8 @@ pub const DEFAULT_REPORT_AUTO_REFRESH_SECONDS: i64 = 1;
 /// `scheduledTasks.updateCheck.interval` 的配置按原值跑（`interval_field`
 /// 只在键缺失或越界时才回落到默认），所以调整它不会改写老用户的设置。
 pub const DEFAULT_UPDATE_CHECK_MINUTES: i64 = 240;
-/// Magpie 插件清单与更新检查默认间隔（分钟）：6 小时。
-pub const DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES: i64 = 360;
+/// Magpie 插件清单与更新检查默认间隔（分钟）：10 分钟。
+pub const DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES: i64 = 10;
 
 /// 间隔型任务的取值范围。上下限分两套（分钟 / 秒），因为两类任务的合理区间
 /// 差着量级：后端维护任务按分钟（1 分钟～1 天），前端刷新按秒（1 秒～10 分钟）。

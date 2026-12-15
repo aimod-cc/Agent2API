@@ -1440,6 +1440,8 @@
   "请核对声明的本机目录与权限后确认": "",
   "请核对联网域名与沙箱能力后确认": "",
   "请根据不兼容原因更新插件或网关；不会要求两者版本号一致。": "Update the plugin or gateway as indicated by the compatibility error. Their version numbers do not need to match.",
+  "请求仍在处理中，且当前未开启「调试模式」，完成后不会保存对话内容": "Request is still in progress and Debug Mode is off, so conversation content won't be saved after completion",
+  "请求仍在处理中，对话内容将在完成后保存": "Request is still in progress; conversation content will be saved once completed",
   "请求失败": "Request failed",
   "请求失败：{message}": "Request failed: {message}",
   "请求性质": "Request Type",

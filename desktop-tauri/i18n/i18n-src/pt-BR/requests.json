@@ -359,6 +359,8 @@
   "详情界面渲染失败，请重试或关闭后重新打开。": "Falha ao renderizar a visualização de detalhes. Tente novamente ou feche e abra de novo.",
   "请求 ID": "ID da requisição",
   "请求中止于 {time}": "Requisição interrompida em {time}",
+  "请求仍在处理中，且当前未开启「调试模式」，完成后不会保存原始报文": "A requisição ainda está em andamento e o Modo de Depuração está desativado, portanto o payload bruto não será salvo após a conclusão",
+  "请求仍在处理中，原始报文将在完成后保存": "A requisição ainda está em andamento; o payload bruto será salvo após a conclusão",
   "请求仍在转发中": "A requisição ainda está em andamento",
   "请求体": "Corpo da requisição",
   "请求体积 {size}": "Tamanho {size}",

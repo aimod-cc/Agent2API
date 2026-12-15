@@ -263,7 +263,7 @@ export function PluginBatchDialog({ model, disabled, t }: {
       footerStatus={
         task.running ? (
           <>
-            <p className='mb-2'>{current?.item.name || ''} · {completed}/{total}</p>
+            <p className='m-0 mb-2'>{current?.item.name || ''} · {completed}/{total}</p>
             <Progress value={completed} max={Math.max(1, total)} aria-label={t('插件批量操作进度')} />
           </>
         ) : task.phase === 'done' ? (

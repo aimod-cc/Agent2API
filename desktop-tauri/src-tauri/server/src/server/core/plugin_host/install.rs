@@ -641,6 +641,14 @@ pub fn uninstall(id: &str) -> Result<(), String> {
         })?;
     }
     registry.save()?;
+    let removed_providers: Vec<String> = pack
+        .manifest_providers
+        .iter()
+        .map(|item| item.id.0.clone())
+        .collect();
+    if !removed_providers.is_empty() {
+        crate::server::config::remove_plugin_sanitize_overrides(&removed_providers);
+    }
     logging::log("Plugin", &format!("插件包「{id}」已卸载"));
     Ok(())
 }

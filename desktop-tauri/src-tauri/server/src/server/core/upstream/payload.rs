@@ -311,7 +311,7 @@ pub(super) async fn send_body<'a>(
         }
         None => role_base,
     };
-    // ── ② 关键词替换层（核心规则见 `core::sanitize`）─────────────────────
+    // ── ② 关键词替换层（全局词表 + 插件专属规则，核心规则见 `core::sanitize`）──
     let body = if ctx.sanitize.applies_to(provider_id) {
         match crate::server::core::sanitize::sanitize_body(after_prompt.as_ref(), &ctx.sanitize.rules) {
             Some((scrubbed, hits)) => {
@@ -324,6 +324,19 @@ pub(super) async fn send_body<'a>(
         }
     } else {
         after_prompt
+    };
+    let body = if let Some(plugin_rules) = ctx.sanitize.plugin_rules_for(provider_id) {
+        match crate::server::core::sanitize::sanitize_body(body.as_ref(), &plugin_rules) {
+            Some((scrubbed, hits)) => {
+                if !hits.is_empty() {
+                    ctx.telemetry.note_sensitive_hits(&hits);
+                }
+                Cow::Owned(scrubbed)
+            }
+            None => body,
+        }
+    } else {
+        body
     };
     // ── ②.5 隐私脱敏层（核心规则见 `core::privacy`）─────────────────────
     let body = if ctx.privacy.applies_to(provider_id) {

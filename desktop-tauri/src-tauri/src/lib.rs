@@ -52,6 +52,7 @@ mod state;
 mod tray;
 mod update;
 mod webview_recovery;
+mod window_state;
 
 // 网关本体与端口冲突分类已拆到独立 crate（`server/`，桌面与 headless 二进制
 // 共用）。在这里以原名引入：crate 内所有 `crate::server::…` /
@@ -71,8 +72,8 @@ use state::AppState;
 /** 主窗口默认尺寸与最小尺寸（与原 Electron 端保持一致） */
 const WIN_WIDTH: f64 = 1060.0;
 const WIN_HEIGHT: f64 = 800.0;
-const WIN_MIN_WIDTH: f64 = 820.0;
-const WIN_MIN_HEIGHT: f64 = 600.0;
+pub(crate) const WIN_MIN_WIDTH: f64 = 820.0;
+pub(crate) const WIN_MIN_HEIGHT: f64 = 600.0;
 
 /// 主窗口标签：托盘唤起、关闭拦截、单实例激活都按它查找
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -231,6 +232,9 @@ pub(crate) fn show_and_focus_main_window(app: &AppHandle, window: &tauri::Webvie
 
     tray::sync_macos_dock_visibility(app, true);
     let _ = window.unminimize();
+    if app.state::<state::AppState>().window.take_pending_maximize() {
+        let _ = window.maximize();
+    }
     let _ = window.show();
     let _ = window.set_focus();
     sync_window_visibility(app, false);
@@ -358,21 +362,39 @@ fn create_main_window(app: &AppHandle, show_on_ready: bool) -> tauri::Result<tau
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(remote::page().into()))
         .decorations(false);
 
+    let placement = window_state::plan_for_app(app);
     let preferred_theme = app.state::<state::AppState>().window.preferred_theme();
     let mut builder = builder
         .title(app_title())
-        .inner_size(WIN_WIDTH, WIN_HEIGHT)
         .min_inner_size(WIN_MIN_WIDTH, WIN_MIN_HEIGHT)
-        .center()
-        .maximized(true)
         .visible(false)
         .initialization_script(bridge::bridge_js(&app.package_info().version.to_string()));
+    builder = match placement {
+        window_state::WindowPlacementPlan::DefaultCentered { maximized } => builder
+            .inner_size(WIN_WIDTH, WIN_HEIGHT)
+            .center()
+            .maximized(maximized),
+        window_state::WindowPlacementPlan::FallbackCentered {
+            logical_width,
+            logical_height,
+            maximized,
+        } => builder
+            .inner_size(logical_width, logical_height)
+            .center()
+            .maximized(maximized),
+        window_state::WindowPlacementPlan::ExactPhysical {
+            logical_width,
+            logical_height,
+            ..
+        } => builder.inner_size(logical_width, logical_height),
+    };
     if let Some(theme) = preferred_theme {
         builder = builder
             .theme(Some(theme))
             .background_color(background_color_for_theme(theme));
     }
     let window = builder.build()?;
+    window_state::apply_after_build(app, &window, placement);
     if preferred_theme.is_none() {
         let resolved = window.theme().unwrap_or(tauri::Theme::Light);
         let _ = window.set_background_color(Some(background_color_for_theme(resolved)));
@@ -479,6 +501,7 @@ pub(crate) fn rebuild_main_window(
         let old_pid = app_handle.state::<AppState>().window.webview_browser_pid();
 
         if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
+            window_state::capture_and_flush(&app_handle);
             let state = app_handle.state::<AppState>();
             let destroyed_notify = state.window.main_destroyed_notifier();
             let _ = state.window.take_reveal_pending();
@@ -1031,6 +1054,7 @@ pub fn run() {
                 if label != MAIN_WINDOW_LABEL {
                     return;
                 }
+                window_state::capture_and_flush(app);
                 let state = app.state::<AppState>();
                 if exit::allowed(&state) {
                     return;
@@ -1077,7 +1101,34 @@ pub fn run() {
             }
             tauri::RunEvent::WindowEvent {
                 label,
-                event: tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(true),
+                event: tauri::WindowEvent::Moved(_),
+                ..
+            } => {
+                if label != MAIN_WINDOW_LABEL {
+                    return;
+                }
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    window_state::record_from_window(app, &window);
+                }
+            }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Resized(_),
+                ..
+            } => {
+                if label != MAIN_WINDOW_LABEL {
+                    return;
+                }
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    let hidden = window.is_minimized().unwrap_or(false)
+                        || !window.is_visible().unwrap_or(true);
+                    sync_window_visibility(app, hidden);
+                    window_state::record_from_window(app, &window);
+                }
+            }
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Focused(true),
                 ..
             } => {
                 if label != MAIN_WINDOW_LABEL {
@@ -1101,6 +1152,7 @@ pub fn run() {
                 if label != MAIN_WINDOW_LABEL {
                     return;
                 }
+                window_state::capture_and_flush(app);
                 let state = app.state::<AppState>();
                 state.window.set_hidden(true);
                 state.window.notify_main_destroyed();

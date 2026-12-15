@@ -60,7 +60,12 @@ body {
   .shell { height: 100dvh; }
 }
 
-h1, h2, h3, h4, p { margin: 0; }
+/* 放到 @layer base 里并对齐 globals.css 的层序，避免未分层的重置压过组件库 @layer utilities 的间距类（mb-2、mt-1 等）。 */
+@layer theme, base, components, utilities;
+
+@layer base {
+  h1, h2, h3, h4, p { margin: 0; }
+}
 
 button { cursor: pointer; }
 code, kbd { font-family: var(--font-mono); font-size: .93em; }

@@ -121,7 +121,15 @@ pub(super) async fn complete_magpie_plugin(
             let per_item_ms = updates_started.elapsed().as_millis().min(i64::MAX as u128) as i64;
             for outcome in outcomes {
                 let (status, change_label, message) = if let Some(error) = outcome.error {
-                    ("failed", "检查失败".to_string(), error)
+                    let label = if error.starts_with("GitHub 仓库不存在")
+                        || error.starts_with("GitHub 仓库或对应分支不存在")
+                        || error.contains("已隐藏或不存在")
+                    {
+                        "仓库不可访问"
+                    } else {
+                        "检查失败"
+                    };
+                    ("failed", label.to_string(), error)
                 } else if outcome.available {
                     (
                         "skipped",

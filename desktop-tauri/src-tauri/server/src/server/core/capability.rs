@@ -37,15 +37,20 @@ pub const KEYS: [&str; 6] = [
 
 /// 可选的思考档位列表覆盖键（与基础六键同存于 `capabilities` 覆盖对象）。
 pub const KEY_REASONING_LEVELS: &str = "reasoningLevels";
+/// 可选的图片生成 / 图片编辑能力覆盖键。
+pub const KEY_SUPPORTS_IMAGE_GENERATION: &str = "supportsImageGeneration";
+pub const KEY_SUPPORTS_IMAGE_EDITING: &str = "supportsImageEditing";
 
-/// 全部允许写入覆盖对象的键（六项基础能力 + 思考档位列表）。
-pub const OVERRIDE_KEYS: [&str; 7] = [
+/// 全部允许写入覆盖对象的键（六项基础能力 + 图片生成/编辑 + 思考档位列表）。
+pub const OVERRIDE_KEYS: [&str; 9] = [
     "maxInputTokens",
     "maxOutputTokens",
     "supportsToolCall",
     "supportsImages",
     "supportsVideo",
     "supportsReasoning",
+    KEY_SUPPORTS_IMAGE_GENERATION,
+    KEY_SUPPORTS_IMAGE_EDITING,
     KEY_REASONING_LEVELS,
 ];
 
@@ -61,12 +66,26 @@ pub fn is_token_key(key: &str) -> bool {
     key == "maxInputTokens" || key == "maxOutputTokens"
 }
 
+/// 将外部传入的能力覆盖键归一到规范键名（兼容图片生成/编辑的 snake_case 别名）。
+pub fn canonical_override_key(key: &str) -> Option<&'static str> {
+    match key {
+        "supports_image_generation" => Some(KEY_SUPPORTS_IMAGE_GENERATION),
+        "supports_image_editing" => Some(KEY_SUPPORTS_IMAGE_EDITING),
+        _ => OVERRIDE_KEYS.iter().copied().find(|candidate| *candidate == key),
+    }
+}
+
 /// 该键是不是布尔能力键。
 pub fn is_bool_key(key: &str) -> bool {
-    key == "supportsToolCall"
-        || key == "supportsImages"
-        || key == "supportsVideo"
-        || key == "supportsReasoning"
+    matches!(
+        canonical_override_key(key).unwrap_or(key),
+        "supportsToolCall"
+            | "supportsImages"
+            | "supportsVideo"
+            | "supportsReasoning"
+            | KEY_SUPPORTS_IMAGE_GENERATION
+            | KEY_SUPPORTS_IMAGE_EDITING
+    )
 }
 
 /// 该键是不是思考档位列表覆盖键。
@@ -76,7 +95,7 @@ pub fn is_reasoning_levels_key(key: &str) -> bool {
 
 /// 该键是否属于合法的能力覆盖字段。
 pub fn is_override_key(key: &str) -> bool {
-    OVERRIDE_KEYS.contains(&key)
+    canonical_override_key(key).is_some()
 }
 
 /// 校验并归一思考档位列表：
@@ -131,9 +150,11 @@ pub fn normalize_object(value: Option<&Value>) -> Map<String, Value> {
     let Some(object) = value.and_then(Value::as_object) else {
         return result;
     };
-    for key in OVERRIDE_KEYS {
-        if let Some(found) = object.get(key).and_then(|item| normalize_value(key, item)) {
-            result.insert(key.to_string(), found);
+    for (raw_key, raw_value) in object {
+        if let Some(canonical) = canonical_override_key(raw_key) {
+            if let Some(found) = normalize_value(canonical, raw_value) {
+                result.insert(canonical.to_string(), found);
+            }
         }
     }
     result
@@ -252,5 +273,31 @@ mod tests {
         assert!(normalize_value(KEY_REASONING_LEVELS, &json!(["has space"])).is_none());
         assert!(normalize_value(KEY_REASONING_LEVELS, &json!([123])).is_none());
         assert_eq!(normalize_value(KEY_REASONING_LEVELS, &json!([])), Some(json!([])));
+    }
+
+    #[test]
+    fn accepts_image_generation_and_editing_capability_overrides() {
+        assert_eq!(
+            canonical_override_key("supports_image_generation"),
+            Some(KEY_SUPPORTS_IMAGE_GENERATION)
+        );
+        assert_eq!(
+            canonical_override_key("supports_image_editing"),
+            Some(KEY_SUPPORTS_IMAGE_EDITING)
+        );
+        assert!(is_override_key("supportsImageGeneration"));
+        assert!(is_override_key("supports_image_editing"));
+        let normalized = normalize_object(Some(&json!({
+            "supports_image_generation": true,
+            "supports_image_editing": false,
+            "supportsImages": true
+        })));
+        assert_eq!(normalized.get(KEY_SUPPORTS_IMAGE_GENERATION), Some(&json!(true)));
+        assert_eq!(normalized.get(KEY_SUPPORTS_IMAGE_EDITING), Some(&json!(false)));
+        let mut item = json!({ "id": "sensenova-u1.6-lite" });
+        apply_overrides(&mut item, &normalized);
+        assert_eq!(item[KEY_SUPPORTS_IMAGE_GENERATION], json!(true));
+        assert_eq!(item[KEY_SUPPORTS_IMAGE_EDITING], json!(false));
+        assert!(crate::server::core::providers::images::model_is_image(&item));
     }
 }

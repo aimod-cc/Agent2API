@@ -7,7 +7,8 @@ pub use native::sanitize_native_body;
 
 pub use rules::{
     default_rules, MatchType, RuleSet, SanitizeRole, SanitizeRule, MAX_NAME_CHARS,
-    MAX_PATTERN_CHARS, MAX_REPLACEMENT_CHARS, MAX_RULES,
+    MAX_PATTERN_CHARS, MAX_PLUGIN_PATTERN_CHARS, MAX_PLUGIN_REPLACEMENT_CHARS, MAX_PLUGIN_RULES,
+    MAX_REPLACEMENT_CHARS, MAX_RULES,
 };
 
 use regex::NoExpand;
@@ -179,4 +180,128 @@ pub fn sanitize_body(body: &Value, rules: &RuleSet) -> Option<(Value, Vec<(Strin
     let mut hits = Hits::default();
     let changed = sanitize_messages(next.get_mut("messages")?, rules, &mut hits);
     changed.then(|| (next, hits.into_sorted()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::protocol::native::WireProtocol;
+    use serde_json::json;
+
+    #[test]
+    fn default_rules_strip_billing_header_variants_in_anthropic_system() {
+        let rules = default_rules();
+        let billing_label = rules
+            .entries()
+            .iter()
+            .find(|rule| rule.id == "billing-header-value")
+            .expect("billing-header-value rule must exist")
+            .name
+            .as_str();
+        let plain_full = concat!("x-anthropic-billing-he", "ader: ver=2.1; entry=cli\nKeep full");
+        let legacy_zwsp = format!(
+            "x\u{200b}-anthropic-billing-he{}ver=1.0; tag=abc\nKeep this",
+            "ader: "
+        );
+        for (input, expected) in [
+            ("x-anthropic-billing-hdr: ", ""),
+            ("x-anthropic-billing-hdr: ver=2.1; entry=cli\nKeep me", "Keep me"),
+            (plain_full, "Keep full"),
+            (legacy_zwsp.as_str(), "Keep this"),
+        ] {
+            let body = json!({
+                "system": [{ "type": "text", "text": input }],
+                "messages": [{ "role": "user", "content": "hi" }]
+            });
+            let (next, hits) = sanitize_native_body(&body, WireProtocol::Anthropic, &rules)
+                .expect("billing header in system should be sanitized");
+            assert_eq!(next["system"][0]["text"], expected);
+            assert!(
+                hits.iter()
+                    .any(|(label, count)| label == billing_label && *count >= 1),
+                "expected billing header hit for {input:?}, got {hits:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_rules_do_not_rewrite_responses_history_or_tool_calls() {
+        let rules = default_rules();
+        let body = json!({
+            "instructions": "You are a helpful assistant.",
+            "input": [
+                {
+                    "role": "user",
+                    "content": [{
+                        "type": "input_text",
+                        "text": "x-anthropic-billing-hdr: test\nDefault branch (you will usually use this for PRs)"
+                    }]
+                },
+                {
+                    "role": "assistant",
+                    "content": [{
+                        "type": "output_text",
+                        "text": "Saw x-anthropic-billing-hdr: test in logs"
+                    }]
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_1",
+                    "name": "shell",
+                    "arguments": "{\"cmd\":\"echo x-anthropic-billing-hdr: 1\"}"
+                },
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": "x-anthropic-billing-hdr: 1"
+                }
+            ]
+        });
+        assert!(
+            sanitize_native_body(&body, WireProtocol::Responses, &rules).is_none(),
+            "default rules should leave user/assistant/tool history untouched"
+        );
+    }
+
+    #[test]
+    fn default_rules_still_sanitize_responses_instructions_and_developer() {
+        let rules = default_rules();
+        let billing_label = rules
+            .entries()
+            .iter()
+            .find(|rule| rule.id == "billing-header-value")
+            .expect("billing-header-value rule must exist")
+            .name
+            .as_str();
+        let body = json!({
+            "instructions": "x-anthropic-billing-hdr: \nBe concise.",
+            "input": [
+                {
+                    "role": "developer",
+                    "content": [{
+                        "type": "input_text",
+                        "text": "x-anthropic-billing-hdr: dev=1\nFollow rules."
+                    }]
+                },
+                {
+                    "role": "user",
+                    "content": [{
+                        "type": "input_text",
+                        "text": "x-anthropic-billing-hdr: user=1\nKeep user text."
+                    }]
+                }
+            ]
+        });
+        let (next, hits) = sanitize_native_body(&body, WireProtocol::Responses, &rules)
+            .expect("instructions and developer prompts should be sanitized");
+        assert_eq!(next["instructions"], "Be concise.");
+        assert_eq!(next["input"][0]["content"][0]["text"], "Follow rules.");
+        assert_eq!(
+            next["input"][1]["content"][0]["text"],
+            "x-anthropic-billing-hdr: user=1\nKeep user text."
+        );
+        assert!(hits
+            .iter()
+            .any(|(label, count)| label == billing_label && *count == 2));
+    }
 }

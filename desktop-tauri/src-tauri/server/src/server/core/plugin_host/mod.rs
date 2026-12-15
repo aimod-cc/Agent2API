@@ -110,6 +110,63 @@ pub fn host_target() -> String {
     rpc::target_triple()
 }
 
+/// 已加载 WASM 插件在 wasm.json 中静态声明的关键词替换规则。
+#[derive(Clone, Debug)]
+pub struct DeclaredPluginSanitizeRules {
+    pub provider_id: String,
+    pub rules: Vec<crate::server::core::sanitize::SanitizeRule>,
+    pub compiled: std::sync::Arc<crate::server::core::sanitize::RuleSet>,
+}
+
+/// 列出所有已就绪且声明了 sanitize_rules 的提供商插件（按 provider_id 排序）。
+pub fn declared_sanitize_rules() -> Vec<DeclaredPluginSanitizeRules> {
+    let mut items = Vec::new();
+    for provider in installed_ids() {
+        if !serves_provider(&provider) {
+            continue;
+        }
+        let Some(host) = runtime::host_for_provider(&provider).filter(|host| host.ready()) else {
+            continue;
+        };
+        let Some(options) = host.options.wasm.as_ref() else {
+            continue;
+        };
+        let Some(compiled) = options.sanitize_ruleset.as_ref() else {
+            continue;
+        };
+        if options.manifest.sanitize_rules.is_empty() {
+            continue;
+        }
+        items.push(DeclaredPluginSanitizeRules {
+            provider_id: provider,
+            rules: options.manifest.sanitize_rules.clone(),
+            compiled: compiled.clone(),
+        });
+    }
+    items.sort_by(|left, right| left.provider_id.cmp(&right.provider_id));
+    items
+}
+
+/// 读取单个提供商插件声明的关键词替换规则与预编译规则集。
+pub fn declared_sanitize_rules_for(
+    provider_id: &str,
+) -> Option<(
+    Vec<crate::server::core::sanitize::SanitizeRule>,
+    std::sync::Arc<crate::server::core::sanitize::RuleSet>,
+)> {
+    let normalized = provider_id.trim().to_ascii_lowercase();
+    if normalized.is_empty() || !serves_provider(&normalized) {
+        return None;
+    }
+    let host = runtime::host_for_provider(&normalized).filter(|host| host.ready())?;
+    let options = host.options.wasm.as_ref()?;
+    let compiled = options.sanitize_ruleset.as_ref()?;
+    if options.manifest.sanitize_rules.is_empty() {
+        return None;
+    }
+    Some((options.manifest.sanitize_rules.clone(), compiled.clone()))
+}
+
 /// 某个 provider 的**展示名**（按已安装包的清单查，不看它是否在跑）。
 ///
 /// ── 为什么不走 `lookup(id).label()` ─────────────────────────

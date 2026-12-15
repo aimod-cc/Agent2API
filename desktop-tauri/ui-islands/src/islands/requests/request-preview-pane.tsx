@@ -191,6 +191,8 @@ type PrependAnchor = {
 export function PreviewPane({
   state,
   localDirect = false,
+  running = false,
+  debugOn = null,
   active = true,
   requestKey = '',
   scrollContainerRef,
@@ -198,6 +200,8 @@ export function PreviewPane({
 }: {
   state: RawState
   localDirect?: boolean
+  running?: boolean
+  debugOn?: boolean | null
   active?: boolean
   requestKey?: string
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>
@@ -358,6 +362,19 @@ export function PreviewPane({
     return <RequestEmpty text={t('正在读取…')} loading />
   }
   if (state === 'gone') {
+    if (!localDirect && running) {
+      const text = debugOn === false
+        ? t('请求仍在处理中，且当前未开启「调试模式」，完成后不会保存对话内容')
+        : t('请求仍在处理中，对话内容将在完成后保存')
+      return (
+        <div className='flex flex-col items-center gap-2.5 py-6 text-center'>
+          <div className='text-xs text-muted-foreground'>{text}</div>
+          {debugOn !== false && onRetry ? (
+            <Button type='button' variant='outline' size='xs' onClick={onRetry}>{t('刷新')}</Button>
+          ) : null}
+        </div>
+      )
+    }
     return (
       <RequestEmpty
         text={localDirect

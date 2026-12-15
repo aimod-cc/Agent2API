@@ -83,6 +83,10 @@ pub struct WindowState {
     browser_exited: Arc<Notify>,
     /// 是否已收到 WebView2 Evergreen 运行时热更新通知（`NewBrowserVersionAvailable`）。
     webview_update_pending: AtomicBool,
+    /// 建窗后已应用自定义还原位置，待真正展示窗口时再执行最大化（避免 Windows 隐藏态提前弹出）。
+    pending_maximize: AtomicBool,
+    /// 主窗口几何状态（位置、尺寸、最大化）追踪与持久化。
+    pub geometry: crate::window_state::WindowGeometryTracker,
 }
 
 impl WindowState {
@@ -92,6 +96,18 @@ impl WindowState {
 
     pub fn close_to_tray(&self) -> bool {
         self.close_to_tray.load(Ordering::SeqCst)
+    }
+
+    pub fn set_pending_maximize(&self, value: bool) {
+        self.pending_maximize.store(value, Ordering::SeqCst);
+    }
+
+    pub fn is_pending_maximize(&self) -> bool {
+        self.pending_maximize.load(Ordering::SeqCst)
+    }
+
+    pub fn take_pending_maximize(&self) -> bool {
+        self.pending_maximize.swap(false, Ordering::SeqCst)
     }
 
     pub fn set_lightweight(&self, value: bool) {

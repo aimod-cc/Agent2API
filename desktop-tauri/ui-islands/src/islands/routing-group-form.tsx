@@ -12,7 +12,7 @@ export const limitCodePoints = (text: string, max: number) => Array.from(text).s
 export const normalizedMatchers = (fields: RoutingGroupFields) => (fields.matchers || []).map(matcher => ({ ...matcher, pattern: normalizeRouteModel(matcher.pattern) }))
 export const matcherLabel = (mode: RouteModelMatcher['mode']) => ({ exact: t('精确匹配'), prefix: t('前缀匹配'), suffix: t('后缀匹配'), contains: t('包含匹配') })[mode]
 export const ROUTING_MEMBER_LIMIT = 256
-export const routeModelKey = (choice: RouteModelChoice) => `${choice.provider}\0${choice.model.toLowerCase()}`
+export const routeModelKey = (choice: Pick<RouteModelChoice, 'provider' | 'model'>) => `${choice.provider}\0${choice.model.toLowerCase()}`
 const routeModelControlCharacters = /[\u0000-\u001f\u007f-\u009f]/
 const matcherFormatError = () => t('匹配文本不能为空或包含控制字符，最长 256 个字符，最多添加 64 条规则')
 

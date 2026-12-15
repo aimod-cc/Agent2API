@@ -54,6 +54,7 @@ export function protocolOf(provider, model) {
   if (npm === "@ai-sdk/openai") return "responses"
   if (["@ai-sdk/google", "@ai-sdk/google-vertex"].includes(npm)) return "gemini"
   if (["@ai-sdk/openai-compatible", "@ai-sdk/groq", "@ai-sdk/deepseek", "@ai-sdk/xai", "@ai-sdk/mistral", "@ai-sdk/togetherai", "@ai-sdk/fireworks"].includes(npm)) return "chat"
+  if (["images", "@ai-sdk/images"].includes(npm)) return "images"
   throw Object.assign(new Error(`Unsupported provider protocol: ${npm}`), { code: "unsupported" })
 }
 

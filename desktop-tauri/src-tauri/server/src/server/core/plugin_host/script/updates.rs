@@ -305,10 +305,27 @@ async fn npm_entry(name: &str, version: &str) -> Entry {
     Entry { available: latest != version, latest, error: None }
 }
 
+fn friendly_github_update_error(error: String, reference: &str) -> String {
+    if error.starts_with("GitHub 仓库不存在") {
+        return "GitHub 仓库不存在或已设为私有，无法检查更新（不影响已安装版本使用）".into();
+    }
+    if error.starts_with("GitHub 仓库或指定分支不存在") {
+        return if reference.is_empty() {
+            "GitHub 仓库不存在或已设为私有，无法检查更新（不影响已安装版本使用）".into()
+        } else {
+            "GitHub 仓库或对应分支不存在，无法检查更新（不影响已安装版本使用）".into()
+        };
+    }
+    error
+}
+
 async fn github_entry(repository: &str, reference: &str, commit: &str) -> Entry {
     match super::source::fetch_github_commit(repository, reference).await {
         Ok(sha) => Entry { available: !sha.eq_ignore_ascii_case(commit), latest: sha[..12].to_string(), error: None },
-        Err(error) => Entry { error: Some(error), ..Entry::default() },
+        Err(error) => Entry {
+            error: Some(friendly_github_update_error(error, reference)),
+            ..Entry::default()
+        },
     }
 }
 

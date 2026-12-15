@@ -11,6 +11,7 @@ import { checkAllowance, preserveRefreshableSignIn } from "./allowance.mjs"
 import { rpc, send, chunk, MAX_CHUNK } from "./wire.mjs"
 import { acquire } from "./concurrency.mjs"
 import { safeMessage } from "./diagnostics.mjs"
+import { forwardImages } from "./images.mjs"
 import { loginMethods, validateInputs, importCredential } from "./login-policy.mjs"
 import { usageReport, checkinReport } from "./reports.mjs"
 import { compatibleUsageResult } from "./usage-policy.mjs"
@@ -275,12 +276,29 @@ async function warmUsageModels(provider) {
 
 export async function dispatch(provider, method, params, call) {
   if (isLocalProvider(provider)) call.localProvider = provider
-  if (["conversation", "models.list", "models.refresh", "reasoning_patch"].includes(method)) await restoreModels(provider)
+  if (["conversation", "images.generate", "images.edit", "models.list", "models.refresh", "reasoning_patch"].includes(method)) await restoreModels(provider)
   switch (method) {
     case "provider.info": return metadata(provider)
     case "conversation": {
       const release = await acquire(provider)
       try { return await conversation(provider, params, call) } finally { release() }
+    }
+    case "images.capabilities": {
+      const enabled = !isLocalProvider(provider)
+      return { generation: enabled, editing: enabled }
+    }
+    case "images.generate":
+    case "images.edit": {
+      const release = await acquire(provider)
+      const operation = method === "images.edit" ? "edit" : "generate"
+      try {
+        return await forwardImages(provider, operation, params, call, {
+          normalizePluginResponse,
+          pluginHeaders,
+          untilCancelled,
+          localAddress,
+        })
+      } finally { release() }
     }
     case "models.list": return warmCatalogs(provider)
     case "models.refresh": { await warmCatalogs(provider); return refreshModels(provider) }

@@ -8,8 +8,16 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::cache;
 use super::types::Entry;
 
-/// 从官网 CDN 静态聚合目录拉取社区插件列表，默认每 6 小时由自动维护调度刷新一次。
-const CATALOG_TTL_MS: i64 = 6 * 3_600_000;
+/// 从官网 CDN 静态聚合目录拉取社区插件列表，默认每 10 分钟由自动维护调度刷新一次。
+fn catalog_ttl_ms() -> i64 {
+    let minutes = crate::server::config::scheduled_settings()
+        .magpie_plugin_check
+        .interval
+        .max(crate::server::config::INTERVAL_MIN_MINUTES);
+    minutes.saturating_mul(60_000)
+}
+/// 打开插件页触发后台静默刷新的最短间隔（30 秒），避免短时间反复切页重复拉取 CDN。
+const PAGE_OPEN_COOLDOWN_MS: i64 = 30_000;
 const MIN_RETRY_MS: i64 = 5 * 60_000;
 const MAX_RETRY_MS: i64 = 60 * 60_000;
 const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024;
@@ -69,6 +77,29 @@ pub(super) fn wake(force: bool) {
     });
 }
 
+/// 打开插件页时在后台顺手拉取最新清单（带 30 秒冷却，不写自动维护记录）。
+pub(super) fn wake_for_page_open() {
+    if !crate::server::config::scheduled_settings().magpie_plugin_check.enabled {
+        return;
+    }
+    let previous = cache::snapshot();
+    let now = crate::server::logging::now_ms();
+    if previous.market_retry > now {
+        return;
+    }
+    if previous.market_at > 0 && now.saturating_sub(previous.market_at) < PAGE_OPEN_COOLDOWN_MS {
+        return;
+    }
+    if worker().started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    cache::progress(true, 0, 0);
+    crate::spawn_task(async move {
+        let _ = refresh_now(true).await;
+        worker().started.store(false, Ordering::Release);
+    });
+}
+
 pub(super) fn ensure_loaded() {
     if !crate::server::config::scheduled_settings().magpie_plugin_check.enabled {
         return;
@@ -76,7 +107,7 @@ pub(super) fn ensure_loaded() {
     let previous = cache::snapshot();
     let now = crate::server::logging::now_ms();
     let empty = previous.market.is_empty() && previous.github.is_empty();
-    let stale = previous.market_at == 0 || now.saturating_sub(previous.market_at) >= CATALOG_TTL_MS;
+    let stale = previous.market_at == 0 || now.saturating_sub(previous.market_at) >= catalog_ttl_ms();
     if (empty || stale) && (previous.market_retry <= now || empty && previous.market_retry == 0) {
         wake(false);
     }
@@ -96,7 +127,7 @@ async fn refresh_inner(force: bool) -> Result<(usize, usize, Option<String>), St
         }
         if previous.market_retry == 0
             && previous.market_at > 0
-            && now.saturating_sub(previous.market_at) < CATALOG_TTL_MS
+            && now.saturating_sub(previous.market_at) < catalog_ttl_ms()
         {
             return Ok((previous.market.len(), previous.github.len(), previous.market_error));
         }

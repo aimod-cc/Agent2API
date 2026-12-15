@@ -8,26 +8,89 @@ import type { RouteGroup, RouteMember, RouteModelChoice } from './routing-types'
 import { createRouteMembers, normalizeRouteModel, normalizedMatchers, routeGroupFieldsError, routeModelKey, RoutingGroupForm, ROUTING_MEMBER_LIMIT, type RoutingGroupFields } from './routing-group-form'
 import { RoutingModelPicker, RoutingModelSummaryBar } from './routing-model-picker'
 
-export function RoutingGroupDialog({ group, reserved, onSave, onClose }: {
-  group: RouteGroup; reserved: string[]; onSave(group: RouteGroup): void; onClose(): void
+export function RoutingGroupDialog({ group, choices, accounts, lastUsed, reserved, onSave, onClose }: {
+  group: RouteGroup; choices: RouteModelChoice[]; accounts: AccountRecord[]; lastUsed?: Record<string, number>
+  reserved: string[]; onSave(group: RouteGroup): void; onClose(): void
 }) {
   const [fields, setFields] = React.useState<RoutingGroupFields>({ name: group.name, model: group.model, description: group.description, ownedBy: group.ownedBy || '', matchers: group.matchers || [] })
+  const [selected, setSelected] = React.useState<string[]>(() => group.members.map(routeModelKey))
   const [error, setError] = React.useState('')
+  const alias = normalizeRouteModel(fields.model)
+  const existingKeys = React.useMemo(() => new Set(group.members.map(routeModelKey)), [group.members])
+  const { pickerChoices, byKey } = React.useMemo(() => {
+    const providerLabels = new Map<string, string>()
+    for (const choice of choices) {
+      if (!providerLabels.has(choice.provider)) providerLabels.set(choice.provider, choice.providerLabel)
+    }
+    const map = new Map<string, RouteModelChoice>()
+    for (const choice of choices) {
+      const key = routeModelKey(choice)
+      if (choice.model.toLowerCase() === alias && !existingKeys.has(key)) continue
+      if (!map.has(key)) map.set(key, choice)
+    }
+    for (const member of group.members) {
+      const key = routeModelKey(member)
+      if (!map.has(key)) {
+        map.set(key, {
+          provider: member.provider,
+          providerLabel: providerLabels.get(member.provider) || member.provider,
+          model: member.model,
+          name: member.model,
+          accountCount: 0,
+          capabilities: {},
+        })
+      }
+    }
+    return { pickerChoices: [...map.values()], byKey: map }
+  }, [choices, group.members, alias, existingKeys])
+  const picked = React.useMemo(
+    () => selected.flatMap(key => { const choice = byKey.get(key); return choice ? [choice] : [] }),
+    [selected, byKey],
+  )
   const save = () => {
     const message = routeGroupFieldsError(fields, reserved, group.model)
     if (message) { setError(message); return }
+    if (!picked.length) { setError(t('路由组至少保留 1 个成员模型')); return }
+    if (picked.length > ROUTING_MEMBER_LIMIT) return
+    if (picked.some(choice => normalizeRouteModel(choice.model) === alias)) {
+      setError(t('对外模型 ID 不能与参与模型相同'))
+      return
+    }
+    const selectedSet = new Set(picked.map(routeModelKey))
+    const kept = group.members.filter(member => selectedSet.has(routeModelKey(member)))
+    const keptKeys = new Set(kept.map(routeModelKey))
+    const added = createRouteMembers(picked.filter(choice => !keptKeys.has(routeModelKey(choice))), accounts)
     const ownedBy = (fields.ownedBy || '').trim()
     const matchers = normalizedMatchers(fields)
-    onSave({ ...group, name: fields.name.trim(), model: normalizeRouteModel(fields.model), description: fields.description.trim(), ownedBy: ownedBy || undefined, matchers: matchers.length ? matchers : undefined })
+    onSave({
+      ...group,
+      name: fields.name.trim(),
+      model: alias,
+      description: fields.description.trim(),
+      ownedBy: ownedBy || undefined,
+      matchers: matchers.length ? matchers : undefined,
+      members: [...kept, ...added],
+    })
     onClose()
   }
-  return <Dialog open onOpenChange={open => { if (!open) onClose() }}><DialogContent className='w-[min(600px,calc(100vw-40px))]'>
-    <DialogHeader><RouteIcon name='route' /><DialogTitle>{t('编辑路由组')}</DialogTitle></DialogHeader>
-    <DialogBody>
-      <p className='routing-config-note'>{t('把不同提供商、不同模型组合成一个入口。客户端使用对外模型 ID 发起请求。')}</p>
-      <RoutingGroupForm value={fields} onChange={setFields} />
+  return <Dialog open onOpenChange={open => { if (!open) onClose() }}><DialogContent className='routing-create-dialog'>
+    <DialogHeader>
+      <span className='routing-create-badge'><RouteIcon name='route' size={15} /></span>
+      <DialogTitle>{t('编辑路由组')}</DialogTitle>
+    </DialogHeader>
+    <DialogBody className='!overflow-y-auto'>
+      <RoutingGroupForm value={fields} onChange={next => { setFields(next); setError('') }} />
+      <RoutingModelPicker choices={pickerChoices} accounts={accounts} lastUsed={lastUsed} selected={selected}
+        onChange={next => { setSelected(next); setError('') }} limit={ROUTING_MEMBER_LIMIT} />
       {error ? <p className='routing-config-error' role='alert'>{error}</p> : null}
-    </DialogBody><DialogFooter><Button variant='outline' onClick={onClose}>{t('取消')}</Button><Button onClick={save}>{t('应用到草稿')}</Button></DialogFooter>
+    </DialogBody>
+    <DialogFooter>
+      <RoutingModelSummaryBar picked={picked} limit={ROUTING_MEMBER_LIMIT}
+        onRemove={key => { setSelected(prev => prev.filter(item => item !== key)); setError('') }}
+        onClear={() => { setSelected([]); setError('') }} />
+      <Button variant='outline' onClick={onClose}>{t('取消')}</Button>
+      <Button disabled={!picked.length || picked.length > ROUTING_MEMBER_LIMIT || !fields.name.trim() || !fields.model.trim()} onClick={save}>{t('应用到草稿')}</Button>
+    </DialogFooter>
   </DialogContent></Dialog>
 }
 

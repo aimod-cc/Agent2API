@@ -47,6 +47,9 @@ pub fn refresh_catalog() -> serde_json::Value {
     catalog::wake(true);
     catalog::status()
 }
+pub(crate) fn refresh_catalog_on_page_open() {
+    catalog::wake_for_page_open();
+}
 pub(super) use trace::{
     find as capture_for_trace, note_upstream_request_id as note_upstream_request_id_for_trace,
     register as register_trace,
@@ -100,7 +103,8 @@ fn script_files() -> &'static [(&'static str, &'static str)] {
         ("login-prompts.mjs", include_str!("host/login-prompts.mjs")),
         ("login-network.mjs", include_str!("host/login-network.mjs")),
         ("models.mjs", include_str!("host/models.mjs")),
-        ("provider.mjs", include_str!("host/provider.mjs")),
+        ("images.mjs", include_str!("host/images.mjs")),
+    ("provider.mjs", include_str!("host/provider.mjs")),
         ("gemini.mjs", include_str!("host/gemini.mjs")),
         ("request.mjs", include_str!("host/request.mjs")),
         ("errors.mjs", include_str!("host/errors.mjs")),

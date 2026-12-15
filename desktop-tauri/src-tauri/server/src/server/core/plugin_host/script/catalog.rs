@@ -7,6 +7,7 @@ mod refresh;
 mod types;
 
 pub(super) fn wake(force: bool) { refresh::wake(force); }
+pub(super) fn wake_for_page_open() { refresh::wake_for_page_open(); }
 pub(super) fn ensure_loaded() { refresh::ensure_loaded(); }
 pub(crate) fn status() -> Value { cache::status() }
 pub(crate) async fn refresh_now(force: bool) -> Result<(usize, usize, Option<String>), String> {

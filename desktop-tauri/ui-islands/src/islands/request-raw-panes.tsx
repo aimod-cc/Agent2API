@@ -142,7 +142,17 @@ export function RequestEmpty({ text, loading = false }: { text: string; loading?
   )
 }
 
-export function RawPane({ state, onRetry }: { state: DebugState; onRetry?: () => void }) {
+export function RawPane({
+  state,
+  running = false,
+  debugOn = null,
+  onRetry,
+}: {
+  state: DebugState
+  running?: boolean
+  debugOn?: boolean | null
+  onRetry?: () => void
+}) {
   const data = typeof state === 'object' && state !== null && 'data' in state ? state.data : null
 
   const computed = React.useMemo(() => {
@@ -161,6 +171,19 @@ export function RawPane({ state, onRetry }: { state: DebugState; onRetry?: () =>
     return <RequestEmpty text={t('正在读取…')} loading />
   }
   if (state === 'gone') {
+    if (running) {
+      const text = debugOn === false
+        ? t('请求仍在处理中，且当前未开启「调试模式」，完成后不会保存原始报文')
+        : t('请求仍在处理中，原始报文将在完成后保存')
+      return (
+        <div className='flex flex-col items-center gap-2.5 py-6 text-center'>
+          <div className='text-xs text-muted-foreground'>{text}</div>
+          {debugOn !== false && onRetry ? (
+            <Button type='button' variant='outline' size='xs' onClick={onRetry}>{t('刷新')}</Button>
+          ) : null}
+        </div>
+      )
+    }
     return <RequestEmpty text={t('该请求没有保存原始报文（未开启「调试模式」，或记录已超出保留条数）')} />
   }
   if ('error' in state) {

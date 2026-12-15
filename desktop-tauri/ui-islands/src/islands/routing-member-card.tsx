@@ -12,12 +12,12 @@ import { RouteIcon } from './routing-ui'
 
 const MEMBER_ACCOUNT_PAGE_SIZE = 50
 
-export function RoutingMemberCard({ member, accounts, label, name, index, first, last, open, locked, query, drag, sorting, now, activity,
-  onOpen, onJoin, onMove, onAccounts, onToggleAccount, onMoveAccount, onOrderMode, onAccount, onSort }: {
-  member: RouteMember; accounts: AccountRecord[]; label: string; name: string; index: number; first: boolean; last: boolean; open: boolean; locked: boolean; query: string
+export function RoutingMemberCard({ member, accounts, label, name, index, first, last, open, locked, canRemove, query, drag, sorting, now, activity,
+  onOpen, onJoin, onMove, onAccounts, onToggleAccount, onMoveAccount, onOrderMode, onAccount, onSort, onRemove }: {
+  member: RouteMember; accounts: AccountRecord[]; label: string; name: string; index: number; first: boolean; last: boolean; open: boolean; locked: boolean; canRemove: boolean; query: string
   drag: ReturnType<typeof useRoutingDrag>; onOpen(open: boolean): void; onJoin(on: boolean): void; onMove(direction: number): void
   onAccounts(): void; onToggleAccount(id: string): void; onMoveAccount(id: string, direction: number): void; onOrderMode(mode: RouteAccountOrderMode): void
-  onAccount(id: string): void; sorting?: AccountSorting | null; now: number; activity: RoutingCanvasActivity; onSort(): void
+  onAccount(id: string): void; sorting?: AccountSorting | null; now: number; activity: RoutingCanvasActivity; onSort(): void; onRemove(): void
 }) {
   const [shown, setShown] = React.useState<{ joined: number; excluded: number }>({
     joined: MEMBER_ACCOUNT_PAGE_SIZE,
@@ -73,10 +73,15 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
         title={member.included ? t('移出本路由') : t('加入路由')} />
       <Button variant='ghost' size='icon-sm' className='routing-settings-button' disabled={locked}
         title={t('分组设置')} aria-label={t('{name} · 分组设置', { name: label })} onClick={onSort}><RouteIcon name='settings' size={14} /></Button>
+      <Button variant='ghost' size='icon-sm' className='routing-settings-button hover:text-destructive' disabled={locked || !canRemove}
+        title={canRemove ? t('从路由组移除') : t('路由组至少保留 1 个成员模型')}
+        aria-label={canRemove ? t('移除 {model}', { model: name }) : t('路由组至少保留 1 个成员模型')}
+        onClick={onRemove}><RouteIcon name='trash' size={14} /></Button>
       <RoutingActions label={t('路由成员操作')} actions={[
         { label: t('提高优先级'), icon: 'arrowUp', disabled: orderLocked || !member.included || first, onClick: () => onMove(-1) },
         { label: t('降低优先级'), icon: 'arrowDown', disabled: orderLocked || !member.included || last, onClick: () => onMove(1) },
         { label: t('参与账号'), icon: 'accounts', disabled: locked, onClick: onAccounts },
+        { label: t('从路由组移除'), icon: 'trash', destructive: true, disabled: locked || !canRemove, onClick: onRemove },
       ]} />
     </header>
     <RoutingConsumptionOrder provider={member.provider} sorting={sorting} independent disabled={locked}

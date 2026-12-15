@@ -30,6 +30,7 @@ export function modelRecords(models, loads, privateRecord = false) {
     const load = loads?.get(id)
     return {
       id, name: model.name || id,
+      ...(typeof model.kind === "string" && model.kind ? { kind: model.kind } : {}),
       maxOutputTokens: model.limit?.output ?? 0, maxInputTokens: model.limit?.context ?? 0,
       supportsToolCall: caps.toolcall ?? model.tool_call ?? true,
       supportsImages: caps.input?.image ?? input.includes("image"),
@@ -54,6 +55,11 @@ export function modelsFromRecords(records, provider) {
       ...(row.scriptApi ? { api: row.scriptApi } : {}), ...(row.scriptOptions ? { options: row.scriptOptions } : {}),
       ...(row.scriptProvider ? { provider: row.scriptProvider } : {}), cost: row.cost,
       limit: { context: row.maxInputTokens, output: row.maxOutputTokens }, tool_call: row.supportsToolCall,
-      reasoning: row.supportsReasoning, modalities: { input: row.supportsImages ? ["text", "image"] : ["text"], output: ["text"] },
+      ...(typeof row.kind === "string" && row.kind ? { kind: row.kind } : {}),
+      reasoning: row.supportsReasoning,
+      modalities: {
+        input: Array.isArray(row.input_modalities) && row.input_modalities.length ? row.input_modalities : (row.supportsImages ? ["text", "image"] : ["text"]),
+        output: Array.isArray(row.output_modalities) && row.output_modalities.length ? row.output_modalities : ["text"],
+      },
       variants: row.variants ?? {} } ])))
 }

@@ -15,6 +15,7 @@ export function RouteIcon({ name, size = 16 }: { name: string; size?: number }) 
     search: 'M21 21l-5-5M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
     check: 'M5 12l4 4L19 6',
     x: 'M18 6 6 18M6 6l12 12',
+    trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6',
     layers: 'm12 3 9 4.5-9 4.5-9-4.5L12 3ZM3 12l9 4.5 9-4.5M3 16.5l9 4.5 9-4.5',
     filter: 'M4 6h16M7 12h10M10 18h4',
     chevronUp: 'm18 15-6-6-6 6',

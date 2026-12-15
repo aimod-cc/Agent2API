@@ -1429,6 +1429,8 @@
   "请核对声明的本机目录与权限后确认": "",
   "请核对联网域名与沙箱能力后确认": "",
   "请根据不兼容原因更新插件或网关；不会要求两者版本号一致。": "Atualize o plugin ou o gateway conforme o erro de compatibilidade. Os números de versão não precisam coincidir.",
+  "请求仍在处理中，且当前未开启「调试模式」，完成后不会保存对话内容": "A requisição ainda está em andamento e o Modo de Depuração está desativado, portanto o conteúdo da conversa não será salvo após a conclusão",
+  "请求仍在处理中，对话内容将在完成后保存": "A requisição ainda está em andamento; o conteúdo da conversa será salvo após a conclusão",
   "请求失败": "Falha na solicitação",
   "请求失败：{message}": "Falha na requisição: {message}",
   "请求性质": "Tipo de requisição",

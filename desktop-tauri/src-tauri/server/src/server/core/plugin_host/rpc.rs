@@ -647,14 +647,22 @@ impl ProviderAdapter for RpcAdapter {
         self.metadata().web_search.clone()
     }
 
-    fn forwards_images(&self) -> bool { self.metadata().host.options.wasm.is_some() }
+    fn forwards_images(&self) -> bool {
+        self.metadata().host.options.wasm.is_some() || self.metadata().host.options.script
+    }
 
     fn forward_images<'a>(
         &'a self, account_id: &'a str, body: &'a Value, client_headers: &'a HeaderMap,
         proxy: Option<ResolvedProxy>, operation: crate::server::core::providers::images::ImageOperation,
         telemetry: &'a Arc<RequestTelemetry>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ForwardOutcome, GatewayError>> + Send + 'a>> {
-        Box::pin(async move { self.wasm_images(account_id, body, client_headers, proxy, operation, telemetry).await })
+        Box::pin(async move {
+            if self.metadata().host.options.script {
+                self.script_images(account_id, body, client_headers, proxy, operation, telemetry).await
+            } else {
+                self.wasm_images(account_id, body, client_headers, proxy, operation, telemetry).await
+            }
+        })
     }
 
     fn build_image_request_async<'a>(

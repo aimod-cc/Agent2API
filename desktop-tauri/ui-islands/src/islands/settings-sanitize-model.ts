@@ -19,12 +19,42 @@ export type SanitizeRule = {
   roles: SanitizeRole[]
 }
 
+export type PluginSanitizeRule = SanitizeRule & {
+  modified: boolean
+}
+
+export type PluginSanitizeGroup = {
+  providerId: string
+  providerLabel: string
+  declaredCount: number
+  deletedCount: number
+  customized: boolean
+  rules: PluginSanitizeRule[]
+}
+
+export type PluginRuleUpdate =
+  | { providerId: string; action: 'restore' }
+  | { providerId: string; action: 'delete'; ruleId: string }
+  | { providerId: string; action: 'upsert'; rule: Omit<SanitizeRule, 'roles'> & { roles?: SanitizeRole[] } }
+
 export type SanitizePatch = {
   sanitizeBlacklistFingerprints?: boolean
   /** null 恢复内置词表，[] 显式清空，缺失保持原值。 */
   sanitizeFingerprintRules?: (Omit<SanitizeRule, 'roles'> & { roles?: SanitizeRole[] })[] | null
   /** null 恢复默认范围，[] 表示全部提供商（包含之后新增的提供商）。 */
   sanitizeFingerprintProviders?: string[] | null
+  /** 插件自带关键词替换规则的增量更新（修改 / 删除 / 恢复插件默认）。 */
+  pluginRuleUpdates?: PluginRuleUpdate[]
+}
+
+export type SanitizeLimits = {
+  maxRules: number
+  maxNameChars: number
+  maxPatternChars: number
+  maxReplacementChars: number
+  maxPluginRules: number
+  maxPluginPatternChars: number
+  maxPluginReplacementChars: number
 }
 
 export type SanitizeState = {
@@ -32,6 +62,7 @@ export type SanitizeState = {
   on: boolean
   rules: SanitizeRule[]
   defaults: SanitizeRule[]
+  pluginRules: PluginSanitizeGroup[]
   providers: string[]
   defaultProviders: string[]
   options: { id: string; label: string }[]
@@ -39,7 +70,7 @@ export type SanitizeState = {
   saved: boolean
   editable: boolean
   roleScopeEditable: boolean
-  limits: { maxRules: number; maxNameChars: number; maxPatternChars: number; maxReplacementChars: number }
+  limits: SanitizeLimits
 }
 
 export const INITIAL_SANITIZE: SanitizeState = {
@@ -47,6 +78,7 @@ export const INITIAL_SANITIZE: SanitizeState = {
   on: false,
   rules: [],
   defaults: [],
+  pluginRules: [],
   providers: [],
   defaultProviders: ['workbuddy', 'workbuddy-intl'],
   options: [],
@@ -54,7 +86,15 @@ export const INITIAL_SANITIZE: SanitizeState = {
   saved: true,
   editable: false,
   roleScopeEditable: false,
-  limits: { maxRules: 200, maxNameChars: 128, maxPatternChars: 4096, maxReplacementChars: 4096 },
+  limits: {
+    maxRules: 200,
+    maxNameChars: 128,
+    maxPatternChars: 4096,
+    maxReplacementChars: 4096,
+    maxPluginRules: 32,
+    maxPluginPatternChars: 1024,
+    maxPluginReplacementChars: 1024,
+  },
 }
 
 function readRules(value: unknown): SanitizeRule[] | null {
@@ -77,6 +117,35 @@ function readRules(value: unknown): SanitizeRule[] | null {
     })
   }
   return rules
+}
+
+function readPluginGroups(value: unknown): PluginSanitizeGroup[] {
+  if (!Array.isArray(value)) return []
+  const groups: PluginSanitizeGroup[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue
+    const group = item as Record<string, unknown>
+    if (typeof group.providerId !== 'string') continue
+    const rawRules = Array.isArray(group.rules) ? group.rules : []
+    const rules: PluginSanitizeRule[] = []
+    for (const rawRule of rawRules) {
+      const parsed = readRules([rawRule])
+      if (!parsed || !parsed.length) continue
+      const modified = typeof (rawRule as Record<string, unknown>).modified === 'boolean'
+        && (rawRule as Record<string, unknown>).modified === true
+      rules.push({ ...parsed[0], modified })
+    }
+    groups.push({
+      providerId: group.providerId,
+      providerLabel: typeof group.providerLabel === 'string' && group.providerLabel.trim()
+        ? group.providerLabel : group.providerId,
+      declaredCount: typeof group.declaredCount === 'number' ? group.declaredCount : rules.length,
+      deletedCount: typeof group.deletedCount === 'number' ? group.deletedCount : 0,
+      customized: group.customized === true,
+      rules,
+    })
+  }
+  return groups
 }
 
 export function sanitizeStateFrom(data: unknown, previous: SanitizeState): SanitizeState {
@@ -119,6 +188,7 @@ export function sanitizeStateFrom(data: unknown, previous: SanitizeState): Sanit
     on: record.sanitizeBlacklistFingerprints === true,
     rules: rules ?? [],
     defaults: defaults ?? [],
+    pluginRules: readPluginGroups(record.pluginRules),
     providers,
     defaultProviders: defaultProviders.length ? defaultProviders : INITIAL_SANITIZE.defaultProviders,
     options,

@@ -10,6 +10,7 @@ import {
   PreviewPane, RawPane, RequestDebugSwitch, hasDebugTraffic, extractFallbackPayloadText,
   type RawState, type DebugState, type DebugTraffic,
 } from './request-raw-panes'
+import { useSettings } from './settings-state'
 import type { RouteDecision } from './routing-types'
 import {
   RequestDetailPane,
@@ -133,6 +134,9 @@ function RequestDetail({
   const [rawHint, setRawHint] = React.useState('')
   const [actionHint, setActionHint] = React.useState('')
   const [terminate, setTerminate] = React.useState<TerminateState>('idle')
+  const { debug: debugSetting } = useSettings()
+  const debugOn = debugSetting.status === 'ready' ? debugSetting.on : null
+  const running = isRunning(detailRow)
 
   const aliveRef = React.useRef(true)
   const bodyRef = React.useRef<HTMLDivElement | null>(null)
@@ -182,6 +186,23 @@ function RequestDetail({
     return () => { aliveRef.current = false }
   }, [])
 
+  const fetchDetail = React.useCallback(async (activeTarget: ActiveTarget) => {
+    const { id, row, token } = activeTarget
+    const isStale = () => !aliveRef.current || token !== seq
+    const getDetail = api().getStatsRequestDetail
+    if (typeof getDetail !== 'function') return
+    const rowId = Number(row?.rowId)
+    const ts = Number(row?.ts)
+    const query: { rowId?: number; id?: string; ts?: number } = {}
+    if (Number.isFinite(rowId) && rowId > 0) query.rowId = rowId
+    if (id) query.id = id
+    if (Number.isFinite(ts) && ts > 0) query.ts = ts
+    if (!query.rowId && !query.id) return
+    const response = await getDetail(query)
+    if (isStale() || !isPlainObject(response)) return
+    setDetailRow(previous => ({ ...(previous || {}), ...(response as RequestRow), detailsLoaded: true }))
+  }, [])
+
   // 默认只拉取请求基础详情，不预加载预览正文和原始报文
   React.useEffect(() => {
     const { id, row, token } = target
@@ -189,22 +210,8 @@ function RequestDetail({
     const needsDetail = Boolean(row ? row.detailsLoaded === false && (row.rowId || id) : id)
 
     async function loadDetail() {
-      const getDetail = api().getStatsRequestDetail
-      if (typeof getDetail !== 'function') {
-        if (!isStale()) setDetailLoading(false)
-        return
-      }
       try {
-        const rowId = Number(row?.rowId)
-        const ts = Number(row?.ts)
-        const query: { rowId?: number; id?: string; ts?: number } = {}
-        if (Number.isFinite(rowId) && rowId > 0) query.rowId = rowId
-        if (id) query.id = id
-        if (Number.isFinite(ts) && ts > 0) query.ts = ts
-        if (!query.rowId && !query.id) return
-        const response = await getDetail(query)
-        if (isStale() || !isPlainObject(response)) return
-        setDetailRow(previous => ({ ...(previous || {}), ...(response as RequestRow), detailsLoaded: true }))
+        await fetchDetail(target)
       } catch {
         // 降级保留行内基础字段
       } finally {
@@ -214,7 +221,19 @@ function RequestDetail({
 
     if (needsDetail) void loadDetail()
     else setDetailLoading(false)
-  }, [target])
+  }, [target, fetchDetail])
+
+  // 请求仍在处理中时轮询状态，结束后自动补拉已切入但尚无记录的「预览对话 / 原始报文」
+  React.useEffect(() => {
+    if (!running) return
+    const { id, row } = target
+    if (!id && !(Number(row?.rowId) > 0)) return
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      void fetchDetail(target).catch(() => { /* 忽略轮询瞬时错误 */ })
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [running, target, fetchDetail])
 
   const loadRaw = React.useCallback(async () => {
     const { id, row, token } = target
@@ -306,6 +325,40 @@ function RequestDetail({
       void loadDebug()
     }
   }, [visitedTabs, debug, loadDebug])
+
+  const latestTabStateRef = React.useRef({ visitedTabs, raw, debug, loadRaw, loadDebug })
+  latestTabStateRef.current = { visitedTabs, raw, debug, loadRaw, loadDebug }
+  const prevRunningRef = React.useRef({ token: initialToken, running: isRunning(initialRow) })
+
+  React.useEffect(() => {
+    const prev = prevRunningRef.current
+    const finishedNow = prev.token === target.token && prev.running && !running
+    prevRunningRef.current = { token: target.token, running }
+    if (!finishedNow) return
+    const token = target.token
+    // 明细收尾先写主表再提交下游正文，稍等片刻再拉取避免撞上极短的落库间隙
+    const timer = window.setTimeout(() => {
+      if (!aliveRef.current || token !== seq) return
+      const current = latestTabStateRef.current
+      if (current.visitedTabs.has('preview') && current.raw === 'gone') {
+        void current.loadRaw()
+      }
+      if (current.visitedTabs.has('raw') && current.debug === 'gone') {
+        void current.loadDebug()
+      }
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [target.token, running])
+
+  const refreshRaw = React.useCallback(() => {
+    if (running) void fetchDetail(target).catch(() => {})
+    void loadRaw()
+  }, [running, target, fetchDetail, loadRaw])
+
+  const refreshDebug = React.useCallback(() => {
+    if (running) void fetchDetail(target).catch(() => {})
+    void loadDebug()
+  }, [running, target, fetchDetail, loadDebug])
 
   const showRawTab = Boolean(target.id) && detailRow?.origin !== 'local_direct'
   const showRoute = hasRoute(detailRow)
@@ -475,10 +528,12 @@ function RequestDetail({
                   <PreviewPane
                     state={raw}
                     localDirect={detailRow?.origin === 'local_direct'}
+                    running={running}
+                    debugOn={debugOn}
                     active={active === 'preview'}
                     requestKey={requestKey}
                     scrollContainerRef={bodyRef}
-                    onRetry={() => { void loadRaw() }}
+                    onRetry={refreshRaw}
                   />
                 </DetailErrorBoundary>
               </section>
@@ -486,7 +541,7 @@ function RequestDetail({
             {showRawTab && visitedTabs.has('raw') ? (
               <section hidden={active !== 'raw'} className='min-w-0 shrink-0'>
                 <DetailErrorBoundary key={`raw:${requestKey}`} scope='pane' getCopyText={getFallbackCopyText}>
-                  <RawPane state={debug} onRetry={() => { void loadDebug() }} />
+                  <RawPane state={debug} running={running} debugOn={debugOn} onRetry={refreshDebug} />
                 </DetailErrorBoundary>
               </section>
             ) : null}
@@ -497,7 +552,7 @@ function RequestDetail({
               <span className='min-w-0 text-[11.5px] leading-snug text-muted-foreground'>{footerHint}</span>
             ) : null}
             <div className='mr-auto' />
-            {isRunning(detailRow) ? (
+            {running ? (
               <Button variant='destructive' disabled={terminate !== 'idle'}
                 onClick={() => { void handleTerminate() }} title={t('断开上游连接，明细记为「请求已被手动终止」')}>
                 {t('终止请求')}

@@ -23,6 +23,8 @@ pub struct ListQuery {
     pub scope: Option<String>,
     #[serde(default)]
     pub icons: Option<String>,
+    #[serde(default)]
+    pub refresh: Option<String>,
 }
 
 struct Sha256Writer(sha2::Sha256);
@@ -360,6 +362,9 @@ fn build_scoped_list(
 }
 
 pub(super) fn build_list_response(store: AccountStore, query: ListQuery) -> Value {
+    if query.refresh.as_deref() == Some("1") {
+        plugin_host::script::refresh_catalog_on_page_open();
+    }
     let expected_rev = query.rev.as_deref();
     let use_icon_urls = query.icons.as_deref() == Some("url");
     if let Some(scope_name) = query.scope.as_deref() {

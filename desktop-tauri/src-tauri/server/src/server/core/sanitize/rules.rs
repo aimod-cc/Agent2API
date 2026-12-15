@@ -8,6 +8,9 @@ pub const MAX_RULES: usize = 200;
 pub const MAX_NAME_CHARS: usize = 128;
 pub const MAX_PATTERN_CHARS: usize = 4096;
 pub const MAX_REPLACEMENT_CHARS: usize = 4096;
+pub const MAX_PLUGIN_RULES: usize = 32;
+pub const MAX_PLUGIN_PATTERN_CHARS: usize = 1024;
+pub const MAX_PLUGIN_REPLACEMENT_CHARS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -102,9 +105,27 @@ pub struct RuleSet {
 }
 
 impl RuleSet {
-    pub fn compile(mut entries: Vec<SanitizeRule>) -> Result<Self, String> {
-        if entries.len() > MAX_RULES {
-            return Err(format!("替换规则最多 {MAX_RULES} 条"));
+    pub fn compile(entries: Vec<SanitizeRule>) -> Result<Self, String> {
+        Self::compile_with_limits(entries, MAX_RULES, MAX_PATTERN_CHARS, MAX_REPLACEMENT_CHARS)
+    }
+
+    pub fn compile_plugin_rules(entries: Vec<SanitizeRule>) -> Result<Self, String> {
+        Self::compile_with_limits(
+            entries,
+            MAX_PLUGIN_RULES,
+            MAX_PLUGIN_PATTERN_CHARS,
+            MAX_PLUGIN_REPLACEMENT_CHARS,
+        )
+    }
+
+    fn compile_with_limits(
+        mut entries: Vec<SanitizeRule>,
+        max_rules: usize,
+        max_pattern_chars: usize,
+        max_replacement_chars: usize,
+    ) -> Result<Self, String> {
+        if entries.len() > max_rules {
+            return Err(format!("替换规则最多 {max_rules} 条"));
         }
         let mut ids = BTreeSet::new();
         let mut compiled = Vec::with_capacity(entries.len());
@@ -128,14 +149,14 @@ impl RuleSet {
             if rule.name.is_empty() || rule.name.chars().count() > MAX_NAME_CHARS {
                 return Err(format!("{prefix}的名称必须是 1–{MAX_NAME_CHARS} 个字符"));
             }
-            if rule.pattern.trim().is_empty() || rule.pattern.chars().count() > MAX_PATTERN_CHARS {
+            if rule.pattern.trim().is_empty() || rule.pattern.chars().count() > max_pattern_chars {
                 return Err(format!(
-                    "{prefix}的匹配内容不能为空，且最多 {MAX_PATTERN_CHARS} 个字符"
+                    "{prefix}的匹配内容不能为空，且最多 {max_pattern_chars} 个字符"
                 ));
             }
-            if rule.replacement.chars().count() > MAX_REPLACEMENT_CHARS {
+            if rule.replacement.chars().count() > max_replacement_chars {
                 return Err(format!(
-                    "{prefix}的替换内容最多 {MAX_REPLACEMENT_CHARS} 个字符"
+                    "{prefix}的替换内容最多 {max_replacement_chars} 个字符"
                 ));
             }
             rule.roles.sort();
@@ -166,6 +187,10 @@ impl RuleSet {
 
     pub fn entries(&self) -> &[SanitizeRule] {
         &self.entries
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.compiled.is_empty()
     }
 
     pub(super) fn compiled(&self) -> &[CompiledRule] {
@@ -220,7 +245,7 @@ fn default_entries() -> Vec<SanitizeRule> {
             pattern: pattern.to_string(),
             replacement: replacement.to_string(),
             repeat: false,
-            roles: Vec::new(),
+            roles: vec![SanitizeRole::System, SanitizeRole::Developer],
         })
         .collect();
     // 键值删除必须先于裸键名改写；cc_ 删除重复执行以清理新暴露的相邻边界。
@@ -228,7 +253,7 @@ fn default_entries() -> Vec<SanitizeRule> {
         (
             "billing-header-value",
             "x-anthropic-billing-header",
-            r"(?i)x\u{200b}-anthropic-billing-header:[^;\n]*;?[\t\n\f\r ]*",
+            r"(?i)x\u{200b}?-anthropic-billing-h(?:eader|dr)\s*:[^\n]*\n?",
             "",
             false,
         ),
@@ -242,7 +267,7 @@ fn default_entries() -> Vec<SanitizeRule> {
         (
             "billing-header-name",
             "x-anthropic-billing-header",
-            r"(?i)x\u{200b}-anthropic-billing-header",
+            r"(?i)x\u{200b}?-anthropic-billing-h(?:eader|dr)",
             "x-anthropic-billing-hdr",
             false,
         ),
@@ -255,7 +280,7 @@ fn default_entries() -> Vec<SanitizeRule> {
             pattern: pattern.to_string(),
             replacement: replacement.to_string(),
             repeat,
-            roles: Vec::new(),
+            roles: vec![SanitizeRole::System, SanitizeRole::Developer],
         });
     }
     // 身份句与 DSH 提示词指纹：上游按「连续文本」逐字匹配（不是语义审核），
@@ -325,12 +350,70 @@ fn default_entries() -> Vec<SanitizeRule> {
             pattern: pattern.to_string(),
             replacement: replacement.to_string(),
             repeat: false,
-            roles: vec![
-                SanitizeRole::System,
-                SanitizeRole::Developer,
-                SanitizeRole::Assistant,
-            ],
+            roles: vec![SanitizeRole::System, SanitizeRole::Developer],
+        });
+    }
+    // 上游敏感词兜底（全角色生效，避免对话历史/工具正文携带敏感词触发拦截；排在 System/Developer 计费头整行删除之后）。
+    for (id, name, pattern, replacement) in [
+        (
+            "billing-header-plain",
+            "x-anthropic-billing-header",
+            r"(?i)x-anthropic-billing-header",
+            "x-anthropic-billing-hdr",
+        ),
+        (
+            "syncchip",
+            "syncChip cch",
+            r"(?i)syncchip",
+            "s y n c C h i p",
+        ),
+        (
+            "cch",
+            "cch",
+            r"(?i)cch",
+            "c c h",
+        ),
+    ] {
+        entries.push(SanitizeRule {
+            id: id.to_string(),
+            name: name.to_string(),
+            enabled: true,
+            match_type: MatchType::Regex,
+            pattern: pattern.to_string(),
+            replacement: replacement.to_string(),
+            repeat: false,
+            roles: Vec::new(),
         });
     }
     entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::sanitize::sanitize_body;
+    use serde_json::json;
+
+    #[test]
+    fn default_rules_include_sensitive_word_rewrites_case_insensitively() {
+        let rules = default_rules();
+        for id in ["billing-header-plain", "syncchip", "cch"] {
+            assert!(
+                rules.entries().iter().any(|rule| rule.id == id && rule.enabled && rule.roles.is_empty()),
+                "missing default all-role rule {id}"
+            );
+        }
+        let body = json!({
+            "messages": [
+                { "role": "user", "content": "SyncChip and ccH" },
+                { "role": "assistant", "content": "Header X-Anthropic-Billing-Header in reply" }
+            ]
+        });
+        let (next, hits) = sanitize_body(&body, &rules).expect("default rules should rewrite sensitive words");
+        assert_eq!(next["messages"][0]["content"], "s y n c C h i p and c c h");
+        assert_eq!(next["messages"][1]["content"], "Header x-anthropic-billing-hdr in reply");
+        assert!(hits.iter().any(|(label, _)| label == "syncChip cch"));
+        assert!(hits.iter().any(|(label, _)| label == "cch"));
+        assert!(hits.iter().any(|(label, _)| label == "x-anthropic-billing-header"));
+    }
 }

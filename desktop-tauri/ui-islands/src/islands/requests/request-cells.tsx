@@ -680,9 +680,7 @@ export function RequestCell({
       ) : null
       const speedCls = !showRate
         ? ' is-dim'
-        : speedInfo!.estimated
-          ? ' is-estimated'
-          : toneClass(speedTone(speedInfo!.rate))
+        : toneClass(speedTone(speedInfo!.rate))
       const tier = entry.effectiveServiceTier || entry.outboundServiceTier || entry.requestedServiceTier
       const tierBadge = tier === 'ultrafast' ? (
         <span
