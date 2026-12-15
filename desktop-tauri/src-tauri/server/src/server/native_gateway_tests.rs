@@ -674,12 +674,15 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
             crate::test_support::runtime().block_on(async {
                 // Test-only fake provider descriptor: the production router
                 // resolves every provider through declared model capabilities.
-                crate::server::core::video_task_contract::test_support::install("muse", "muse-video");
+                // A `custom-` prefix is required for the account store to accept
+                // a synthetic provider; no real Muse plugin is installed here.
+                const FAKE_PROVIDER: &str = "custom-fake-video";
+                crate::server::core::video_task_contract::test_support::install(FAKE_PROVIDER, "muse-video");
                 let harness = Harness::new();
-                harness.key("fake-video-key", &["muse"], &["muse-video"]);
-                harness.key("other-video-key", &["muse"], &["muse-video"]);
+                harness.key("fake-video-key", &[FAKE_PROVIDER], &["muse-video"]);
+                harness.key("other-video-key", &[FAKE_PROVIDER], &["muse-video"]);
                 harness.state.store().add_custom_account(
-                    "muse",
+                    FAKE_PROVIDER,
                     &json!({"apiKey":"fake-provider-secret","proxy":{"source":"direct"}}),
                     Some("Fake Muse Account"),
                 ).expect("fake Muse account should be created");
@@ -725,18 +728,18 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                 let queued = tasks.get_by_api_key("key:fake-video-key", &task_id)
                     .unwrap().unwrap();
                 let processing = tasks.advance(
-                    "muse", &queued.account_id, &task_id, queued.revision,
+                    FAKE_PROVIDER, &queued.account_id, &task_id, queued.revision,
                     crate::server::db::provider_media_tasks::Status::Processing,
                     Some("fake-upstream-task"), None, None, None, 200,
                 ).unwrap();
 
                 // Fake worker writes through the real Host asset store and atomically seals/completes.
                 let asset = assets.begin(
-                    "muse", &processing.account_id, &task_id, "video", "video/mp4", 210, None,
+                    FAKE_PROVIDER, &processing.account_id, &task_id, "video", "video/mp4", 210, None,
                 ).unwrap();
                 let video = b"\0\0\0\x18ftypisom-fake-http-video";
-                assets.append("muse", &processing.account_id, &asset.resource_id, 0, video).unwrap();
-                let sealed = assets.seal_and_complete("muse", &processing.account_id, &asset.resource_id).unwrap();
+                assets.append(FAKE_PROVIDER, &processing.account_id, &asset.resource_id, 0, video).unwrap();
+                let sealed = assets.seal_and_complete(FAKE_PROVIDER, &processing.account_id, &asset.resource_id).unwrap();
                 assert_eq!(sealed.state, "sealed");
                 let expected_etag = format!("\"{}\"", sealed.sha256.as_deref().unwrap());
 
@@ -832,7 +835,7 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                 let pending_id = pending_view["id"].as_str().unwrap().to_string();
                 let pending_task = tasks.get_by_api_key("key:fake-video-key", &pending_id).unwrap().unwrap();
                 let processing_task = tasks.advance(
-                    "muse", &pending_task.account_id, &pending_id, pending_task.revision,
+                    FAKE_PROVIDER, &pending_task.account_id, &pending_id, pending_task.revision,
                     crate::server::db::provider_media_tasks::Status::Processing,
                     Some("fake-upstream-cancel"), None, None, None, 300,
                 ).unwrap();
@@ -846,7 +849,7 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                 ).unwrap();
                 assert_eq!(cancel_payload["task"]["status"], "canceling");
                 assert!(tasks.advance(
-                    "muse", &processing_task.account_id, &pending_id, processing_task.revision,
+                    FAKE_PROVIDER, &processing_task.account_id, &pending_id, processing_task.revision,
                     crate::server::db::provider_media_tasks::Status::Completed,
                     None, None, None, None, 310,
                 ).is_err());

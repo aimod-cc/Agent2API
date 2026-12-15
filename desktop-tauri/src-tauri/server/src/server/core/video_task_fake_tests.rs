@@ -14,13 +14,16 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use super::provider_media_worker as worker;
-use super::providers::adapter::{ProviderAdapter, UpstreamErrorClass};
+use super::providers::adapter::{
+    ChatRequestPlan, ModelRefreshOutcome, ProviderAdapter, UpstreamErrorClass,
+};
 use super::providers::ProviderKind;
 use super::video_task_contract as contract;
 use crate::server::core::account_store::AccountStore;
 use crate::server::db::provider_media_tasks::{
     Create, Status as TaskStatus, Store as TaskStore,
 };
+use crate::server::db::test_temp::TempDb;
 use crate::server::errors::GatewayError;
 
 const FAKE_VIDEO: &[u8] = b"\0\0\0\x18ftypisom-fake-provider-video";
@@ -106,6 +109,34 @@ impl ProviderAdapter for FakeVideoAdapter {
             "supports_video_task_polling": capabilities.polling,
             "supports_video_task_cancel": capabilities.cancellation,
         })]
+    }
+
+    // Video acceptance never drives chat, token refresh or model-directory
+    // refresh. These required trait methods fail loudly if that ever changes.
+    fn build_chat_request(
+        &self,
+        _: &Value,
+        _: &Value,
+        _: &axum::http::HeaderMap,
+    ) -> Result<ChatRequestPlan, GatewayError> {
+        panic!("视频 fake 测试不应构造聊天请求")
+    }
+
+    fn ensure_access_token<'a>(
+        &'a self,
+        _: &'a AccountStore,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<String, GatewayError>> + Send + 'a>> {
+        Box::pin(async { panic!("视频 fake 测试不应读取真实凭证") })
+    }
+
+    fn refresh_models<'a>(
+        &'a self,
+        _: &'a AccountStore,
+        _: &'a str,
+        _: bool,
+    ) -> Pin<Box<dyn Future<Output = ModelRefreshOutcome> + Send + 'a>> {
+        Box::pin(async { panic!("视频 fake 测试不应拉取远程模型目录") })
     }
 
     fn classify_error(&self, status: u16, _error_body: &Value) -> UpstreamErrorClass {
@@ -253,7 +284,7 @@ fn create_task(
 
 #[tokio::test]
 async fn two_fake_providers_submit_and_poll_through_the_generic_contract() {
-    let (db, _guard) = crate::server::db::TempDb::open("fake-video-two-providers");
+    let (db, _guard) = TempDb::open("fake-video-two-providers");
     let tasks = TaskStore::new(db.clone());
     let accounts = AccountStore::with_db(None);
     let alpha = FakeVideoAdapter::new("fake-alpha", "alpha-video", all_capabilities());
@@ -267,7 +298,7 @@ async fn two_fake_providers_submit_and_poll_through_the_generic_contract() {
         worker::submit_one(&tasks, &accounts, &task, adapter).await.unwrap();
         let submitted = tasks.get(provider, "fake-account", task_id).unwrap().unwrap();
         assert_eq!(submitted.status, TaskStatus::Processing);
-        let upstream = submitted.upstream_task_id.unwrap();
+        let upstream = submitted.upstream_task_id.clone().unwrap();
         assert!(upstream.starts_with(provider));
 
         worker::poll_one(&db, &accounts, &tasks, &submitted, adapter).await.unwrap();
@@ -309,7 +340,7 @@ fn provider_without_async_submission_capability_is_rejected_before_dispatch() {
 
 #[tokio::test]
 async fn upstream_id_is_bound_once_and_idempotent_replay_keeps_it() {
-    let (db, _guard) = crate::server::db::TempDb::open("fake-video-idempotency");
+    let (db, _guard) = TempDb::open("fake-video-idempotency");
     let tasks = TaskStore::new(db.clone());
     let accounts = AccountStore::with_db(None);
     let adapter = FakeVideoAdapter::new("fake-alpha", "alpha-video", all_capabilities());
@@ -337,7 +368,7 @@ async fn upstream_id_is_bound_once_and_idempotent_replay_keeps_it() {
 
 #[tokio::test]
 async fn retryable_submit_error_releases_claim_and_permanent_error_fails() {
-    let (db, _guard) = crate::server::db::TempDb::open("fake-video-submit-errors");
+    let (db, _guard) = TempDb::open("fake-video-submit-errors");
     let tasks = TaskStore::new(db.clone());
     let accounts = AccountStore::with_db(None);
     let adapter = FakeVideoAdapter::new("fake-alpha", "alpha-video", all_capabilities());
@@ -359,7 +390,7 @@ async fn retryable_submit_error_releases_claim_and_permanent_error_fails() {
 
 #[tokio::test]
 async fn cancellation_wins_race_with_late_completed_poll() {
-    let (db, _guard) = crate::server::db::TempDb::open("fake-video-cancel-race");
+    let (db, _guard) = TempDb::open("fake-video-cancel-race");
     let tasks = TaskStore::new(db.clone());
     let accounts = AccountStore::with_db(None);
     let adapter = FakeVideoAdapter::new("fake-alpha", "alpha-video", all_capabilities());
@@ -378,7 +409,7 @@ async fn cancellation_wins_race_with_late_completed_poll() {
 
 #[tokio::test]
 async fn restart_recovery_never_replays_an_unconfirmed_submission() {
-    let (db, _guard) = crate::server::db::TempDb::open("fake-video-restart");
+    let (db, _guard) = TempDb::open("fake-video-restart");
     let tasks = TaskStore::new(db.clone());
     let accounts = AccountStore::with_db(None);
     let adapter = FakeVideoAdapter::new("fake-alpha", "alpha-video", all_capabilities());
@@ -404,7 +435,7 @@ async fn restart_recovery_never_replays_an_unconfirmed_submission() {
 
 #[tokio::test]
 async fn poll_timeout_keeps_upstream_and_permanent_error_becomes_terminal() {
-    let (db, _guard) = crate::server::db::TempDb::open("fake-video-poll-errors");
+    let (db, _guard) = TempDb::open("fake-video-poll-errors");
     let tasks = TaskStore::new(db.clone());
     let accounts = AccountStore::with_db(None);
     let adapter = FakeVideoAdapter::new("fake-alpha", "alpha-video", all_capabilities());
