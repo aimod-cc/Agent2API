@@ -132,6 +132,9 @@ pub mod prompt;
 pub mod protocol;
 pub mod provider_media_worker;
 pub mod providers;
+pub mod video_task_contract;
+#[cfg(test)]
+mod video_task_fake_tests;
 pub mod proxy_pool;
 pub mod proxy_rotate;
 pub mod proxy_settings;
