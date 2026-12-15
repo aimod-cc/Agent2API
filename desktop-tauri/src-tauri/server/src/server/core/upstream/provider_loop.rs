@@ -590,6 +590,7 @@ pub(super) async fn forward_with_providers(
         candidates.into_iter().filter(|provider| {
             !crate::server::core::providers::images::provider_model_is_image(provider, &model)
                 && !crate::server::core::providers::embeddings::provider_model_is_embedding(provider, &model)
+                && !crate::server::core::providers::speech::provider_model_is_speech(provider, &model)
                 && !crate::server::core::providers::rerank::provider_model_is_rerank(provider, &model)
                 && !crate::server::core::providers::decisions::provider_model_is_decision(provider, &model)
         }).collect()

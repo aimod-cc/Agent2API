@@ -13,6 +13,7 @@ pub fn route_for_forward(model: &str) -> Vec<String> {
         .filter(|provider| {
             !super::images::provider_model_is_image(provider, model)
                 && !super::embeddings::provider_model_is_embedding(provider, model)
+                && !super::speech::provider_model_is_speech(provider, model)
                 && !super::rerank::provider_model_is_rerank(provider, model)
                 && !super::decisions::provider_model_is_decision(provider, model)
         })
