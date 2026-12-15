@@ -668,6 +668,7 @@ export type CustomProviderModelRecord = {
   enabled?: boolean
   reasoning?: string
   protocol?: string
+  imagesEditStyle?: string
   capabilities?: Record<string, unknown>
   supports_image_generation?: boolean
   supports_image_editing?: boolean
@@ -727,6 +728,7 @@ export function saveCustomProviderModels(payload: {
     enabled: boolean
     reasoning: string
     protocol?: string
+    imagesEditStyle?: string
     capabilities?: Record<string, unknown>
   }>
   mappings: Array<{

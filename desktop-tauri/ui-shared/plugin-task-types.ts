@@ -7,6 +7,7 @@ export type PluginTaskRun = {
   interrupted?: boolean
   lastRunAt: number
   nextRunAt: number
+  retryAt?: number
   error?: string | null
   result?: string | null
 }

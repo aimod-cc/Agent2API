@@ -9,6 +9,7 @@ export type CustomHeaderRow = {
 }
 
 export type ExtraBodyMode = 'default' | 'override'
+export type ImagesEditStyle = 'multipart' | 'json'
 
 export type CustomHeadersRecord = Record<string, string>
 export type CustomExtraBodyRecord = Record<string, unknown>
@@ -102,6 +103,18 @@ export function normalizeExtraBodyMode(raw: unknown): ExtraBodyMode {
   return typeof raw === 'string' && raw.trim().toLowerCase() === 'override'
     ? 'override'
     : 'default'
+}
+
+export function normalizeOptionalImagesEditStyle(raw: unknown): ImagesEditStyle | undefined {
+  if (typeof raw !== 'string') return undefined
+  const text = raw.trim().toLowerCase()
+  if (text === 'json') return 'json'
+  if (text === 'multipart') return 'multipart'
+  return undefined
+}
+
+export function normalizeImagesEditStyle(raw: unknown): ImagesEditStyle {
+  return normalizeOptionalImagesEditStyle(raw) ?? 'multipart'
 }
 
 export function normalizeHeadersRecord(raw: unknown): CustomHeadersRecord {

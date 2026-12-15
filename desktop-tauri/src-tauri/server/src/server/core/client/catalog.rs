@@ -42,6 +42,7 @@ pub const CLIENTS: &[BuiltinClient] = &[
     BuiltinClient { id: "goose", name: "Goose", value: "Goose", products: &["goose"], ua: "goose/1.0" },
     BuiltinClient { id: "antigravity", name: "Antigravity", value: "Antigravity", products: &["antigravity"], ua: "Antigravity/1.0" },
     BuiltinClient { id: "gemini-cli", name: "Gemini CLI", value: "Gemini CLI", products: &["geminicli", "gemini-cli"], ua: "GeminiCLI/0.1.0" },
+    BuiltinClient { id: "claude-desktop", name: "Claude Desktop", value: "Claude Desktop", products: &["claude-desktop"], ua: "claude-cli/2.1.296 (external, claude-desktop)" },
 ];
 
 pub const DECLARATION_HEADER: &str = "x-agent2api-client";

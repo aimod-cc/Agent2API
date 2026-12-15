@@ -311,6 +311,7 @@ pub struct AppState {
     pub login: Mutex<Option<ActiveLogin>>,
     pub login_cancel: Mutex<Option<PendingLoginControl>>,
     pub window: WindowState,
+    pub deep_links: crate::deep_link::DeepLinkQueue,
     pub(crate) exit: Arc<crate::exit::Coordinator>,
 }
 

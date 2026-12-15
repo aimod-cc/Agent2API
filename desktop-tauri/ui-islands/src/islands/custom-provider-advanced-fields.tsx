@@ -13,6 +13,11 @@ import {
   FieldLabel,
   Input,
   SegmentedControl,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Textarea,
 } from '@ui'
 import {
@@ -23,6 +28,7 @@ import {
   parseHeaderRows,
   type CustomHeaderRow,
   type ExtraBodyMode,
+  type ImagesEditStyle,
 } from '../../../ui-shared/custom-provider-payload'
 import { DIALOG_SEG_CLASS } from './dialog-segmented'
 import { t } from '../i18n'
@@ -37,6 +43,8 @@ export function CustomProviderPayloadFields({
   onExtraBodyTextChange,
   extraBodyMode,
   onExtraBodyModeChange,
+  imagesEditStyle,
+  onImagesEditStyleChange,
   disabled = false,
 }: {
   idPrefix: string
@@ -46,6 +54,8 @@ export function CustomProviderPayloadFields({
   onExtraBodyTextChange: (next: string) => void
   extraBodyMode: ExtraBodyMode
   onExtraBodyModeChange: (next: ExtraBodyMode) => void
+  imagesEditStyle: ImagesEditStyle
+  onImagesEditStyleChange: (next: ImagesEditStyle) => void
   disabled?: boolean
 }): React.ReactElement {
   const headerValidation = React.useMemo(() => parseHeaderRows(headers, t), [headers])
@@ -195,6 +205,30 @@ export function CustomProviderPayloadFields({
           {extraBodyMode === 'override'
             ? t('合并到发往上游的请求体顶层并强制覆盖同名字段；不支持修改 model、stream 或内部字段。')
             : t('仅在客户端未传入对应顶层字段（或为 null）时注入，保留客户端显式参数；不支持修改 model、stream 或内部字段。')}
+        </FieldDescription>
+      </Field>
+
+      <Field className='acct-dlg-field acct-dlg-payload-field'>
+        <FieldLabel htmlFor={`${idPrefix}-images-edit-style`}>{t('图片编辑格式（/images/edits）')}</FieldLabel>
+        <Select
+          value={imagesEditStyle}
+          disabled={disabled}
+          onValueChange={next => onImagesEditStyleChange(String(next) === 'json' ? 'json' : 'multipart')}
+        >
+          <SelectTrigger id={`${idPrefix}-images-edit-style`}>
+            <SelectValue>
+              {imagesEditStyle === 'json'
+                ? t('纯 JSON（images[].image_url）')
+                : t('表单上传（multipart/form-data）')}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='multipart'>{t('表单上传（multipart/form-data）')}</SelectItem>
+            <SelectItem value='json'>{t('纯 JSON（images[].image_url）')}</SelectItem>
+          </SelectContent>
+        </Select>
+        <FieldDescription>
+          {t('作用于 Images 协议模型的参考图编辑；商汤日日新、xAI 等纯 JSON 接口请选择纯 JSON，单个模型也可在模型管理中单独覆盖。')}
         </FieldDescription>
       </Field>
     </>

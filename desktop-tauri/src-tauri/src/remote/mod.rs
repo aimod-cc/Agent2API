@@ -53,6 +53,7 @@ where
                     | "save_app_settings"
                     | "get_graphics_settings"
                     | "take_update_check_request"
+                    | "take_deep_link_imports"
                     | "open_release_page"
                     | "client_update_status"
                     | "client_update_check"

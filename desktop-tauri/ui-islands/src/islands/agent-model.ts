@@ -5,6 +5,11 @@ import type { AgentClient, AgentModel, AgentOperation, AgentProfile } from './ag
 import { modelFields, modelLevels } from './agent-model-config'
 
 export const AGENT_MODEL_LIMIT = 200
+export const CODEX_RECOMMENDED_MODEL_LIMIT = 100
+
+export function recommendedModelLimit(clientId: string): number | null {
+  return clientId === 'codex' ? CODEX_RECOMMENDED_MODEL_LIMIT : null
+}
 
 export function protocolLabel(value: string): string {
   return {

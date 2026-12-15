@@ -26,7 +26,7 @@ import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { AgentIcon, AgentSelect } from './agent-actions'
 import { catalogModel, hasCatalogUpdates, refreshCatalogModels, syncCatalogModels, useAgentCatalog, type CatalogModel } from './agent-catalog'
 import { cloneProfile, fillDefaultProfile, gatewayUrlFor, profileSignature, protocolLabel, validateDraft } from './agent-model'
-import { WritePreview } from './agent-preview'
+import { RiskConfirmDialog } from './agent-preview'
 import {
   ClaudeMappingWorkspace,
   detectClaudeDefaultTier,
@@ -36,8 +36,12 @@ import {
   SingleModelWorkspace,
   SplitModelsWorkspace,
 } from './agent-profile-models'
+import { computeSourceLineDiff, quickSyntaxCheck } from './agent-source-diff'
+import { AgentSourceEditor, type EditableSourceEntry } from './agent-source-editor'
 import { applyProfile, confirm, errorMessage, getAgentStore, requestPreview, saveConfiguration, subscribeAgentStore, toast } from './agent-state'
-import type { AgentClient, AgentPreview, AgentProfile } from './agent-types'
+import type { AgentClient, AgentPreview, AgentProfile, AgentSourceOverride } from './agent-types'
+
+type EditorViewMode = 'visual' | 'source'
 
 function urlPlaceholder(clientId: string, protocol: string): string {
   if (clientId === 'workbuddy') return t('https://api.example.com/v1（保存时自动补全完整路径）')
@@ -65,6 +69,25 @@ function DialogClientAvatar({ client }: { client: AgentClient }) {
   )
 }
 
+function collectSourceOverrides(entries: EditableSourceEntry[]): AgentSourceOverride[] {
+  return entries
+    .filter(item => !item.deleted && item.editedText !== item.text)
+    .map(item => ({ path: item.path, text: item.editedText }))
+}
+
+function mergeParsedProfile(current: AgentProfile, parsed: AgentProfile): AgentProfile {
+  return {
+    ...current,
+    ...(parsed.name ? { name: parsed.name } : {}),
+    ...(parsed.baseUrl ? { baseUrl: parsed.baseUrl, kind: parsed.kind || current.kind } : {}),
+    ...(parsed.protocol ? { protocol: parsed.protocol } : {}),
+    ...(parsed.model ? { model: parsed.model } : {}),
+    ...(parsed.models?.length ? { models: parsed.models } : {}),
+    ...(parsed.claudeModels ? { claudeModels: parsed.claudeModels } : {}),
+    ...(parsed.effort !== undefined ? { effort: parsed.effort } : {}),
+  }
+}
+
 export function ProfileDialog({ client, profile, creating, onClose }: {
   client: AgentClient
   profile: AgentProfile
@@ -75,15 +98,30 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
   const native = Boolean(profile.liveId)
   const isClaude = client.id === 'claude-code'
   const canApplyDirectly = !native && client.writable && client.detected
+  const canEditSource = client.writable && (native || client.detected)
+
+  const [viewMode, setViewMode] = React.useState<EditorViewMode>('visual')
   const [draft, setDraft] = React.useState(() => cloneProfile(profile))
   const [claudeDefaultTier, setClaudeDefaultTier] = React.useState<ClaudeTierKey>(() => detectClaudeDefaultTier(profile))
   const [advancedOpen, setAdvancedOpen] = React.useState(false)
   const [error, setError] = React.useState('')
   const [saving, setSaving] = React.useState(false)
-  const [preview, setPreview] = React.useState<AgentPreview | null>(null)
-  const [previewing, setPreviewing] = React.useState(false)
-  const [confirming, setConfirming] = React.useState(false)
-  const [detailsOpen, setDetailsOpen] = React.useState(false)
+
+  // 源文件双模式编辑状态
+  const [sourceFiles, setSourceFiles] = React.useState<EditableSourceEntry[]>([])
+  const [activeSourcePath, setActiveSourcePath] = React.useState('')
+  const [sourceLoading, setSourceLoading] = React.useState(false)
+  const [sourceError, setSourceError] = React.useState('')
+  const [sourceSignature, setSourceSignature] = React.useState('')
+  const [manualDirty, setManualDirty] = React.useState(false)
+  const [retainedOverrides, setRetainedOverrides] = React.useState<AgentSourceOverride[]>([])
+
+  // 仅当检测到“覆盖已有条目”的阻塞风险时才触发精简确认框
+  const [pendingConfirm, setPendingConfirm] = React.useState<{
+    prepared: AgentProfile
+    preview: AgentPreview
+    overrides?: AgentSourceOverride[]
+  } | null>(null)
 
   const { catalog, loading: catalogLoading, error: catalogError, retry: retryCatalog } = useAgentCatalog(
     draft.kind === 'gateway' && draft.authMode === 'gateway' ? draft.gatewayKeyId : undefined
@@ -94,12 +132,13 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
   const revision = React.useRef(client.revision)
   const configPath = React.useRef(client.configPath)
   const previewClient = { ...client, nativeRevision: nativeRevision.current, revision: revision.current, configPath: configPath.current }
-  const previewGeneration = React.useRef(0)
+  const sourceGeneration = React.useRef(0)
   const previousCatalog = React.useRef<CatalogModel[]>([])
   const initialized = React.useRef(!creating)
   const dirty = profileSignature(draft) !== initial.current
+  const hasUnsaved = dirty || manualDirty || retainedOverrides.length > 0
   const operation = native ? ('config-edit' as const) : ('config-save-use' as const)
-  const busy = saving || previewing
+  const busy = saving || sourceLoading
 
   const single = ['codex', 'claude-code'].includes(client.id) && !draft.baseUrl && draft.authMode === 'preserve' && !draft.models.length
   const validationClient = {
@@ -142,17 +181,20 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
       return
     }
     if (!previous.length || !client.supportsModels) return
-    previewGeneration.current += 1
-    setPreview(null); setConfirming(false); setPreviewing(false)
+    sourceGeneration.current += 1
+    setSourceSignature('')
     setDraft(current => ({ ...current, models: refreshCatalogModels(client, current.models, previous, catalog) }))
   }, [catalogLoading, catalogError, catalog, client, isClaude, draft.kind, store.defaultModel])
 
-  React.useEffect(() => () => { previewGeneration.current += 1 }, [])
+  React.useEffect(() => () => { sourceGeneration.current += 1 }, [])
 
   const update = (values: Partial<AgentProfile>) => {
-    previewGeneration.current += 1
+    sourceGeneration.current += 1
     setDraft(current => ({ ...current, ...values }))
-    setPreview(null); setConfirming(false); setPreviewing(false); setError('')
+    setSourceSignature('')
+    setManualDirty(false)
+    setRetainedOverrides([])
+    setError('')
   }
 
   const switchMode = (mode: 'gateway' | 'custom') => {
@@ -172,7 +214,6 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     }
   }
 
-  /** 提交前归一化：Claude Code 若填了四档或额外 /model 菜单，确保默认启动模型与后端校验一致 */
   const prepareForSubmit = (source: AgentProfile): AgentProfile => {
     if (!isClaude) return source
     const fallbackModel = source.claudeModels[claudeDefaultTier]
@@ -211,6 +252,7 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     const allowed = new Set(catalog.map(item => item.id.toLowerCase()))
     return ids.filter(id => !allowed.has(id.toLowerCase()))
   }
+
   const unavailableModels = React.useMemo(
     () => collectUnavailable(draft),
     [draft, isClaude, validationClient.supportsModels, catalogLoading, catalogError, catalog]
@@ -220,9 +262,135 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     [isGateway, catalogLoading, catalogError, validationClient, draft, catalog]
   )
 
+  const validateVisualForm = (prepared: AgentProfile): string => {
+    if (missingGatewayKey) return t('请先在「网关 Key」页创建并启用一把 Key')
+    const message = validateDraft(validationClient, prepared)
+    if (message) return message
+    if (collectUnavailable(prepared).length) {
+      return t('部分已选模型已不可用或所选 Key 无权使用，请移除或更换 Key。')
+    }
+    return ''
+  }
+
+  const loadSourceFiles = async (prepared: AgentProfile, preserveOverrides?: AgentSourceOverride[]) => {
+    const generation = ++sourceGeneration.current
+    const sig = profileSignature(prepared)
+    setSourceLoading(true)
+    setSourceError('')
+    try {
+      const result = await requestPreview(previewClient, prepared, operation, creating, { includeUnchanged: true })
+      if (generation !== sourceGeneration.current) return
+      const overrideMap = new Map((preserveOverrides || []).map(item => [item.path, item.text]))
+      const entries: EditableSourceEntry[] = result.files.map(file => ({
+        ...file,
+        editedText: overrideMap.get(file.path) ?? file.text,
+      }))
+      setSourceFiles(entries)
+      setSourceSignature(sig)
+      setActiveSourcePath(prev => (
+        entries.some(item => item.path === prev)
+          ? prev
+          : entries.find(item => item.changed)?.path || entries[0]?.path || ''
+      ))
+    } catch (err) {
+      if (generation === sourceGeneration.current) setSourceError(errorMessage(err))
+    } finally {
+      if (generation === sourceGeneration.current) setSourceLoading(false)
+    }
+  }
+
+  const handleViewModeSwitch = async (nextMode: EditorViewMode) => {
+    if (nextMode === viewMode || busy) return
+    setError('')
+
+    if (nextMode === 'source') {
+      const prepared = prepareForSubmit(draft)
+      const invalid = validateVisualForm(prepared)
+      if (invalid) {
+        setError(invalid)
+        return
+      }
+      setViewMode('source')
+      const sig = profileSignature(prepared)
+      if (sourceFiles.length && sourceSignature === sig) return
+      await loadSourceFiles(prepared, retainedOverrides)
+      return
+    }
+
+    // 从「源文件」切回「图形化」
+    if (!manualDirty) {
+      setViewMode('visual')
+      return
+    }
+    const syntaxErr = sourceFiles
+      .filter(item => !item.deleted)
+      .map(item => quickSyntaxCheck(item.path, item.editedText, client.format))
+      .find(Boolean)
+    if (syntaxErr) {
+      setError(syntaxErr)
+      return
+    }
+    const overrides = collectSourceOverrides(sourceFiles)
+    if (!overrides.length) {
+      setManualDirty(false)
+      setRetainedOverrides([])
+      setViewMode('visual')
+      return
+    }
+    const prepared = prepareForSubmit(draft)
+    setSourceLoading(true)
+    try {
+      const checked = await requestPreview(previewClient, prepared, operation, creating, {
+        includeUnchanged: true,
+        parseProfile: true,
+        sourceOverrides: overrides,
+      })
+      if (checked.parsedProfile) {
+        const merged = mergeParsedProfile(prepared, checked.parsedProfile)
+        setDraft(merged)
+        setSourceSignature(profileSignature(merged))
+        if (isClaude) setClaudeDefaultTier(detectClaudeDefaultTier(merged))
+      }
+      setRetainedOverrides(overrides)
+      setViewMode('visual')
+    } catch (err) {
+      setError(errorMessage(err))
+    } finally {
+      setSourceLoading(false)
+    }
+  }
+
+  const handleSourceTextChange = (path: string, nextText: string) => {
+    setSourceFiles(prev => {
+      const updated = prev.map(item => (item.path === path ? { ...item, editedText: nextText } : item))
+      const changed = updated.some(item => !item.deleted && item.editedText !== item.text)
+      setManualDirty(changed)
+      return updated
+    })
+    setError('')
+  }
+
+  const handleResetSourceFromForm = () => {
+    setSourceFiles(prev => prev.map(item => ({ ...item, editedText: item.text })))
+    setManualDirty(false)
+    setRetainedOverrides([])
+    setError('')
+  }
+
+  const totalSourceDiff = React.useMemo(() => {
+    let added = 0
+    let removed = 0
+    for (const file of sourceFiles) {
+      const diff = computeSourceLineDiff(file.before, file.deleted ? '' : file.editedText)
+      added += diff.added
+      removed += diff.removed
+    }
+    return { added, removed }
+  }, [sourceFiles])
+
   const close = async () => {
     if (saving) return
-    if (dirty && !await confirm(t('放弃未保存的修改？'), t('关闭后丢弃本次修改，不会保存配置或改动客户端。'), t('放弃修改'))) return
+    if (hasUnsaved && !await confirm(t('放弃未保存的修改？'), t('关闭后丢弃本次修改，不会保存配置或改动客户端。'), t('放弃修改'))) return
     onClose()
   }
 
@@ -238,38 +406,54 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     } catch (err) { setError(errorMessage(err)); setSaving(false) }
   }
 
+  const executeApply = async (prepared: AgentProfile, preview: AgentPreview, overrides?: AgentSourceOverride[]) => {
+    setSaving(true); setError('')
+    try {
+      await applyProfile(previewClient, prepared, operation, preview, creating, overrides)
+      setPendingConfirm(null)
+      onClose()
+    } catch (err) {
+      setError(errorMessage(err))
+      setPendingConfirm(null)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const saveAndApply = async () => {
     if (busy) return
     const prepared = prepareForSubmit(draft)
-    if (missingGatewayKey) { setError(t('请先在「网关 Key」页创建并启用一把 Key')); return }
-    const message = validateDraft(validationClient, prepared)
-    if (message) { setError(message); return }
-    if (collectUnavailable(prepared).length) {
-      setError(t('部分已选模型已不可用或所选 Key 无权使用，请移除或更换 Key。'))
-      return
-    }
-    await showPreview(prepared)
-  }
+    let overrides: AgentSourceOverride[] | undefined
 
-  const showPreview = async (prepared: AgentProfile) => {
-    const generation = ++previewGeneration.current
-    setPreviewing(true); setError('')
-    try {
-      const result = await requestPreview(previewClient, prepared, operation, creating)
-      if (generation === previewGeneration.current) { setDraft(prepared); setPreview(result); setConfirming(true) }
-    } catch (err) {
-      if (generation === previewGeneration.current) setError(errorMessage(err))
-    } finally {
-      if (generation === previewGeneration.current) setPreviewing(false)
+    if (viewMode === 'source') {
+      const syntaxErr = sourceFiles
+        .filter(item => !item.deleted)
+        .map(item => quickSyntaxCheck(item.path, item.editedText, client.format))
+        .find(Boolean)
+      if (syntaxErr) { setError(syntaxErr); return }
+      const edited = collectSourceOverrides(sourceFiles)
+      if (edited.length) overrides = edited
+    } else {
+      const invalid = validateVisualForm(prepared)
+      if (invalid) { setError(invalid); return }
+      if (retainedOverrides.length) overrides = retainedOverrides
     }
-  }
 
-  const apply = async () => {
-    if (!preview || saving) return
     setSaving(true); setError('')
-    try { await applyProfile(previewClient, draft, operation, preview, creating); onClose() }
-    catch (err) { setError(errorMessage(err)); setPreview(null); setConfirming(false) }
-    finally { setSaving(false) }
+    try {
+      const result = await requestPreview(previewClient, prepared, operation, creating, {
+        sourceOverrides: overrides,
+      })
+      if (result.confirmWarnings?.length) {
+        setSaving(false)
+        setPendingConfirm({ prepared, preview: result, overrides })
+        return
+      }
+      await executeApply(prepared, result, overrides)
+    } catch (err) {
+      setError(errorMessage(err))
+      setSaving(false)
+    }
   }
 
   const connectionMode: 'gateway' | 'custom' = isGateway ? 'gateway' : 'custom'
@@ -286,9 +470,17 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     ...store.gatewayKeys.map(key => ({ value: key.id, label: key.name })),
   ]
   const selectedKeyLabel = gatewayKeyOptions.find(opt => opt.value === draft.gatewayKeyId)?.label || t('第一把启用的 Key')
-
   const resolveLabel = (id: string) => catalog.find(item => item.id === id)?.name || id
+
   const summaryText = React.useMemo(() => {
+    if (viewMode === 'source' && sourceFiles.length) {
+      if (totalSourceDiff.added === 0 && totalSourceDiff.removed === 0) return t('源文件与当前磁盘内容一致')
+      return t('涉及 {files} 个文件 · 新增 {add} 行，删除 {del} 行', {
+        files: sourceFiles.length,
+        add: totalSourceDiff.added,
+        del: totalSourceDiff.removed,
+      })
+    }
     if (isClaude) {
       const filled = Object.values(draft.claudeModels).filter(Boolean).length
       const activeId = draft.claudeModels[claudeDefaultTier] || draft.model
@@ -306,323 +498,365 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
         : t('已选 {n} 项', { n: count })
     }
     return draft.model ? t('当前模型：{model}', { model: resolveLabel(draft.model) }) : t('请选择或填写模型')
-  }, [isClaude, draft, claudeDefaultTier, validationClient.supportsModels, catalog])
+  }, [viewMode, sourceFiles.length, totalSourceDiff, isClaude, draft, claudeDefaultTier, validationClient.supportsModels, catalog, client.id, isGateway])
+
+  const changedLineCount = totalSourceDiff.added + totalSourceDiff.removed
+  const clientConflicts = client.conflicts || []
 
   return (
-    <Dialog open onOpenChange={(open, details) => { if (!open) { details.cancel(); void close() } }}>
-      <DialogContent className='agent-config-dialog agent-redesign-dialog' showCloseButton={!saving}>
-        <DialogHeader className='agent-redesign-head'>
-          <DialogClientAvatar client={client} />
-          <DialogTitle className='truncate'>{creating ? t('新增配置') : t('编辑配置')} · {client.name}</DialogTitle>
-          {native ? <Badge variant='info' shape='tag' className='shrink-0'>{t('使用中 · 保存前会预览改动')}</Badge> : null}
-        </DialogHeader>
+    <>
+      <Dialog open onOpenChange={(open, details) => { if (!open) { details.cancel(); void close() } }}>
+        <DialogContent
+          className={cn('agent-config-dialog agent-redesign-dialog', canEditSource && 'agent-dual-dialog')}
+          showCloseButton={!saving}
+        >
+          <DialogHeader className='agent-redesign-head'>
+            <DialogClientAvatar client={client} />
+            <DialogTitle className='truncate'>{creating ? t('新增配置') : t('编辑配置')} · {client.name}</DialogTitle>
+            {native ? <Badge variant='success' shape='tag' className='shrink-0'>{t('使用中')}</Badge> : null}
+            {canEditSource ? (
+              <div className='ml-auto flex shrink-0 items-center'>
+                <SegmentedControl<EditorViewMode>
+                  value={viewMode}
+                  disabled={busy}
+                  aria-label={t('编辑模式切换')}
+                  options={[
+                    { value: 'visual', label: t('图形化') },
+                    { value: 'source', label: t('源文件'), count: changedLineCount > 0 ? changedLineCount : undefined },
+                  ]}
+                  onValueChange={next => { void handleViewModeSwitch(next) }}
+                />
+              </div>
+            ) : null}
+          </DialogHeader>
 
-        <DialogBody className={cn('agent-redesign-body', confirming && 'is-confirming')}>
-          {!confirming ? (
-            <>
-              {/* 顶部紧凑连接区 */}
-              <section className='agent-conn-bar'>
-                <div className='agent-conn-row'>
-                  {client.supportsGateway ? (
-                    <Field className='agent-conn-kind gap-1'>
-                      <FieldLabel className='text-[11.5px] text-subtle'>{t('连接方式')}</FieldLabel>
-                      <SegmentedControl<'gateway' | 'custom'>
-                        value={connectionMode}
-                        disabled={busy}
-                        aria-label={t('连接方式')}
-                        options={[
-                          { value: 'gateway', label: t('本网关') },
-                          { value: 'custom', label: t('自定义服务') },
-                        ]}
-                        onValueChange={switchMode}
-                      />
-                    </Field>
-                  ) : null}
-
-                  <Field className='min-w-[160px] flex-1 gap-1'>
-                    <FieldLabel className='text-[11.5px] text-subtle'>{t('配置名称')}</FieldLabel>
-                    <Input
-                      value={draft.name}
-                      disabled={busy}
-                      autoComplete='off'
-                      placeholder={client.supportsGateway ? 'Agent2API' : t('填写配置名称')}
-                      onChange={e => update({ name: e.currentTarget.value })}
-                    />
-                  </Field>
-
-                  {isGateway ? (
-                    store.requiresKey && client.id !== 'zed' ? (
-                      <Field className='w-[210px] shrink-0 gap-1'>
-                        <FieldLabel className='text-[11.5px] text-subtle'>{t('网关 Key')}</FieldLabel>
-                        <SearchableSelect
-                          aria-label={t('网关 Key')}
-                          value={draft.gatewayKeyId}
-                          displayValue={selectedKeyLabel}
-                          disabled={busy}
-                          className='w-full'
-                          onValueChange={gatewayKeyId => update({ gatewayKeyId })}
-                          options={gatewayKeyOptions}
-                        />
-                      </Field>
-                    ) : null
-                  ) : (
-                    <Field className='min-w-[240px] flex-[1.6] gap-1'>
-                      <FieldLabel className='text-[11.5px] text-subtle'>{t('接口地址')}</FieldLabel>
-                      <Input
-                        value={draft.baseUrl}
-                        disabled={busy}
-                        autoComplete='off'
-                        spellCheck={false}
-                        className='font-mono text-xs'
-                        placeholder={urlPlaceholder(client.id, draft.protocol)}
-                        onChange={e => update({ baseUrl: e.currentTarget.value })}
-                      />
-                    </Field>
-                  )}
-
-                  <div className='flex shrink-0 items-end pb-[1px]'>
-                    <Button
-                      type='button'
-                      variant={advancedOpen ? 'secondary' : 'ghost'}
-                      size='sm'
-                      className='text-subtle'
-                      onClick={() => setAdvancedOpen(v => !v)}
-                    >
-                      <AgentIcon name='sliders' size={13} />
-                      {t('更多')}
-                    </Button>
-                  </div>
-                </div>
-
-                {!isGateway ? (
+          <DialogBody className='agent-redesign-body'>
+            {viewMode === 'visual' ? (
+              <>
+                <section className='agent-conn-bar'>
                   <div className='agent-conn-row'>
-                    <Field className='w-[175px] shrink-0 gap-1'>
-                      <FieldLabel className='text-[11.5px] text-subtle'>{t('认证方式')}</FieldLabel>
-                      <AgentSelect
-                        label={t('认证方式')}
-                        value={draft.authMode === 'gateway' ? 'key' : draft.authMode}
-                        options={authOptions}
-                        disabled={busy}
-                        onChange={authMode => update({ authMode })}
-                      />
-                    </Field>
-
-                    {draft.authMode === 'key' ? (
-                      <Field className='min-w-[220px] flex-1 gap-1'>
-                        <FieldLabel className='text-[11.5px] text-subtle'>{t('API Key')}</FieldLabel>
-                        <Input
-                          type='password'
-                          autoComplete='new-password'
-                          spellCheck={false}
-                          value={draft.apiKey}
+                    {client.supportsGateway ? (
+                      <Field className='agent-conn-kind gap-1'>
+                        <FieldLabel className='text-[11.5px] text-subtle'>{t('连接方式')}</FieldLabel>
+                        <SegmentedControl<'gateway' | 'custom'>
+                          value={connectionMode}
                           disabled={busy}
-                          placeholder={draft.hasApiKey ? t('留空保留已保存密钥') : t('请输入密钥')}
-                          onChange={e => update({ apiKey: e.currentTarget.value })}
-                        />
-                      </Field>
-                    ) : draft.authMode === 'env' ? (
-                      <Field className='min-w-[220px] flex-1 gap-1'>
-                        <FieldLabel className='text-[11.5px] text-subtle'>{t('环境变量名')}</FieldLabel>
-                        <Input
-                          value={draft.envKey}
-                          disabled={busy}
-                          autoComplete='off'
-                          spellCheck={false}
-                          className='font-mono text-xs'
-                          placeholder='OPENAI_API_KEY'
-                          onChange={e => update({ envKey: e.currentTarget.value })}
-                        />
-                      </Field>
-                    ) : client.id === 'zed' ? (
-                      <div className='flex flex-1 items-end pb-2 text-xs text-muted-foreground'>
-                        {t('请在 Zed 提供商设置中保存 API Key；本页不修改系统凭证存储。')}
-                      </div>
-                    ) : null}
-
-                    {client.protocols.length > 1 ? (
-                      <Field className='w-[205px] shrink-0 gap-1'>
-                        <FieldLabel className='text-[11.5px] text-subtle'>{t('客户端协议')}</FieldLabel>
-                        <AgentSelect
-                          label={t('客户端协议')}
-                          value={draft.protocol}
-                          disabled={busy}
-                          options={client.protocols.map(v => ({ value: v, label: protocolLabel(v) }))}
-                          onChange={protocol => update({ protocol })}
+                          aria-label={t('连接方式')}
+                          options={[
+                            { value: 'gateway', label: t('本网关') },
+                            { value: 'custom', label: t('自定义服务') },
+                          ]}
+                          onValueChange={switchMode}
                         />
                       </Field>
                     ) : null}
-                  </div>
-                ) : (
-                  <div className='agent-conn-meta'>
-                    <span>{t('网关地址')} <code>{draft.baseUrl}</code></span>
-                    <span>· {protocolLabel(draft.protocol)}</span>
-                    {!store.requiresKey ? <span>· {t('网关未启用 Key 鉴权')}</span> : null}
-                    {client.id === 'zed' ? <span>· {t('API Key 在 Zed 中管理')}</span> : null}
-                    {draft.note ? <span>· {draft.note}</span> : null}
-                  </div>
-                )}
 
-                <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
-                  <CollapsibleTrigger render={<span className='sr-only' />} />
-                  <CollapsibleContent className='mt-2.5 grid grid-cols-1 gap-3 border-t border-hairline pt-2.5 sm:grid-cols-3'>
-                    <Field className='gap-1'>
-                      <FieldLabel className='text-[11.5px] text-subtle'>{t('备注')}</FieldLabel>
+                    <Field className='min-w-[160px] flex-1 gap-1'>
+                      <FieldLabel className='text-[11.5px] text-subtle'>{t('配置名称')}</FieldLabel>
                       <Input
-                        value={draft.note}
+                        value={draft.name}
                         disabled={busy}
                         autoComplete='off'
-                        placeholder={t('例如：主力写代码、省钱备用')}
-                        onChange={e => update({ note: e.currentTarget.value })}
+                        placeholder={client.supportsGateway ? 'Agent2API' : t('填写配置名称')}
+                        onChange={e => update({ name: e.currentTarget.value })}
                       />
                     </Field>
-                    <Field className='gap-1'>
-                      <FieldLabel className='text-[11.5px] text-subtle'>{t('客户端协议')}</FieldLabel>
-                      <AgentSelect
-                        label={t('客户端协议')}
-                        value={draft.protocol}
-                        disabled={busy || (client.protocols.length === 1 && client.protocols.includes(draft.protocol))}
-                        options={client.protocols.map(v => ({ value: v, label: protocolLabel(v) }))}
-                        onChange={protocol => update({
-                          protocol,
-                          ...(isGateway ? { baseUrl: gatewayUrlFor(client.id, store.gateway, protocol) } : {}),
-                        })}
-                      />
-                    </Field>
+
                     {isGateway ? (
-                      <Field className='gap-1'>
-                        <FieldLabel className='text-[11.5px] text-subtle'>{t('自定义接口地址')}</FieldLabel>
+                      store.requiresKey && client.id !== 'zed' ? (
+                        <Field className='w-[210px] shrink-0 gap-1'>
+                          <FieldLabel className='text-[11.5px] text-subtle'>{t('网关 Key')}</FieldLabel>
+                          <SearchableSelect
+                            aria-label={t('网关 Key')}
+                            value={draft.gatewayKeyId}
+                            displayValue={selectedKeyLabel}
+                            disabled={busy}
+                            className='w-full'
+                            onValueChange={gatewayKeyId => update({ gatewayKeyId })}
+                            options={gatewayKeyOptions}
+                          />
+                        </Field>
+                      ) : null
+                    ) : (
+                      <Field className='min-w-[240px] flex-[1.6] gap-1'>
+                        <FieldLabel className='text-[11.5px] text-subtle'>{t('接口地址')}</FieldLabel>
                         <Input
                           value={draft.baseUrl}
                           disabled={busy}
                           autoComplete='off'
                           spellCheck={false}
                           className='font-mono text-xs'
+                          placeholder={urlPlaceholder(client.id, draft.protocol)}
                           onChange={e => update({ baseUrl: e.currentTarget.value })}
                         />
                       </Field>
-                    ) : null}
-                    {client.supportsToggle && native ? (
-                      <div className='flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2 sm:col-span-3'>
-                        <span className='text-xs text-foreground'>{t('启用此配置')}</span>
-                        <Switch
-                          checked={draft.enabled}
+                    )}
+
+                    <div className='flex shrink-0 items-end pb-[1px]'>
+                      <Button
+                        type='button'
+                        variant={advancedOpen ? 'secondary' : 'ghost'}
+                        size='sm'
+                        className='text-subtle'
+                        onClick={() => setAdvancedOpen(v => !v)}
+                      >
+                        <AgentIcon name='sliders' size={13} />
+                        {t('更多')}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {!isGateway ? (
+                    <div className='agent-conn-row'>
+                      <Field className='w-[175px] shrink-0 gap-1'>
+                        <FieldLabel className='text-[11.5px] text-subtle'>{t('认证方式')}</FieldLabel>
+                        <AgentSelect
+                          label={t('认证方式')}
+                          value={draft.authMode === 'gateway' ? 'key' : draft.authMode}
+                          options={authOptions}
                           disabled={busy}
-                          aria-label={t('启用此配置')}
-                          onCheckedChange={enabled => update({ enabled })}
+                          onChange={authMode => update({ authMode })}
                         />
-                      </div>
-                    ) : null}
-                  </CollapsibleContent>
-                </Collapsible>
-              </section>
+                      </Field>
 
-              {missingGatewayKey ? (
-                <Alert variant='warning' className='shrink-0'>{t('请先在「网关 Key」页创建并启用一把 Key')}</Alert>
-              ) : isGateway && catalogError ? (
-                <Alert variant='warning' className='flex shrink-0 items-center justify-between gap-3'>
-                  <span>{t('模型目录读取失败，可手动填写真实模型 ID。')} {catalogError}</span>
-                  <Button variant='outline' size='xs' onClick={retryCatalog} disabled={busy}>{t('重试')}</Button>
-                </Alert>
-              ) : isGateway && !catalogLoading && !catalog.length ? (
-                <Alert variant='warning' className='shrink-0'>{t('所选 Key 下没有可用的对话模型，请先启用模型或更换 Key。')}</Alert>
-              ) : unavailableModels.length > 0 ? (
-                <Alert variant='warning' className='shrink-0'>
-                  {t('部分已选模型已不可用或所选 Key 无权使用，请移除或更换 Key。')}
-                  <code className='mt-1 block break-all'>{unavailableModels.join('、')}</code>
-                </Alert>
-              ) : null}
+                      {draft.authMode === 'key' ? (
+                        <Field className='min-w-[220px] flex-1 gap-1'>
+                          <FieldLabel className='text-[11.5px] text-subtle'>{t('API Key')}</FieldLabel>
+                          <Input
+                            type='password'
+                            autoComplete='new-password'
+                            spellCheck={false}
+                            value={draft.apiKey}
+                            disabled={busy}
+                            placeholder={draft.hasApiKey ? t('留空保留已保存密钥') : t('请输入密钥')}
+                            onChange={e => update({ apiKey: e.currentTarget.value })}
+                          />
+                        </Field>
+                      ) : draft.authMode === 'env' ? (
+                        <Field className='min-w-[220px] flex-1 gap-1'>
+                          <FieldLabel className='text-[11.5px] text-subtle'>{t('环境变量名')}</FieldLabel>
+                          <Input
+                            value={draft.envKey}
+                            disabled={busy}
+                            autoComplete='off'
+                            spellCheck={false}
+                            className='font-mono text-xs'
+                            placeholder='OPENAI_API_KEY'
+                            onChange={e => update({ envKey: e.currentTarget.value })}
+                          />
+                        </Field>
+                      ) : client.id === 'zed' ? (
+                        <div className='flex flex-1 items-end pb-2 text-xs text-muted-foreground'>
+                          {t('请在 Zed 提供商设置中保存 API Key；本页不修改系统凭证存储。')}
+                        </div>
+                      ) : null}
 
-              {/* 下半核心区：固定高度模型工作台 */}
-              <section className='agent-ws-stage'>
-                {isGateway && catalogLoading ? (
-                  <Empty className='my-auto py-12'>
-                    <Spinner className='size-5 text-primary' />
-                    <span className='mt-2 text-xs text-subtle'>{t('正在读取网关模型与路由组目录…')}</span>
-                  </Empty>
-                ) : isClaude ? (
-                  <ClaudeMappingWorkspace
-                    client={validationClient}
-                    draft={draft}
-                    catalog={catalog}
-                    disabled={busy}
-                    native={native}
-                    defaultTier={claudeDefaultTier}
-                    onDefaultTierChange={setClaudeDefaultTier}
-                    update={update}
-                  />
-                ) : validationClient.supportsModels ? (
-                  <SplitModelsWorkspace
-                    client={validationClient}
-                    draft={draft}
-                    catalog={catalog}
-                    disabled={busy}
-                    native={native}
-                    catalogStale={catalogStale}
-                    onSyncCatalog={() => update({ models: syncCatalogModels(validationClient, draft.models, catalog) })}
-                    update={update}
-                  />
-                ) : (
-                  <SingleModelWorkspace
-                    client={validationClient}
-                    draft={draft}
-                    catalog={catalog}
-                    disabled={busy}
-                    update={update}
-                  />
-                )}
-              </section>
-            </>
-          ) : preview ? (
-            <div className='flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto'>
-              <Alert>{t('确认后将更新 {name} 的配置文件，原配置会自动备份。', { name: client.name })}</Alert>
-              {preview.warnings.map((warning, index) => (
-                <p key={index} className='m-0 text-xs leading-relaxed text-subtle'>{warning}</p>
-              ))}
-              <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
-                <CollapsibleTrigger render={<Button variant='ghost' size='sm' />}>
-                  <span className={detailsOpen ? 'agent-chevron is-open' : 'agent-chevron'}><AgentIcon name='chevron' /></span>
-                  {t('查看文件改动')}
-                </CollapsibleTrigger>
-                <CollapsibleContent><WritePreview preview={preview} showWarnings={false} /></CollapsibleContent>
-              </Collapsible>
-            </div>
-          ) : null}
+                      {client.protocols.length > 1 ? (
+                        <Field className='w-[205px] shrink-0 gap-1'>
+                          <FieldLabel className='text-[11.5px] text-subtle'>{t('客户端协议')}</FieldLabel>
+                          <AgentSelect
+                            label={t('客户端协议')}
+                            value={draft.protocol}
+                            disabled={busy}
+                            options={client.protocols.map(v => ({ value: v, label: protocolLabel(v) }))}
+                            onChange={protocol => update({ protocol })}
+                          />
+                        </Field>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <div className='agent-conn-meta'>
+                      <span>{t('网关地址')} <code>{draft.baseUrl}</code></span>
+                      <span>· {protocolLabel(draft.protocol)}</span>
+                      {!store.requiresKey ? <span>· {t('网关未启用 Key 鉴权')}</span> : null}
+                      {client.id === 'zed' ? <span>· {t('API Key 在 Zed 中管理')}</span> : null}
+                      {draft.note ? <span>· {draft.note}</span> : null}
+                      {retainedOverrides.length > 0 ? (
+                        <Badge variant='info' shape='tag'>{t('已保留源文件手改内容')}</Badge>
+                      ) : null}
+                    </div>
+                  )}
 
-          {error ? <Alert variant='destructive' className='shrink-0'>{error}</Alert> : null}
-        </DialogBody>
+                  <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+                    <CollapsibleTrigger render={<span className='sr-only' />} />
+                    <CollapsibleContent className='mt-2.5 grid grid-cols-1 gap-3 border-t border-hairline pt-2.5 sm:grid-cols-3'>
+                      <Field className='gap-1'>
+                        <FieldLabel className='text-[11.5px] text-subtle'>{t('备注')}</FieldLabel>
+                        <Input
+                          value={draft.note}
+                          disabled={busy}
+                          autoComplete='off'
+                          placeholder={t('例如：主力写代码、省钱备用')}
+                          onChange={e => update({ note: e.currentTarget.value })}
+                        />
+                      </Field>
+                      <Field className='gap-1'>
+                        <FieldLabel className='text-[11.5px] text-subtle'>{t('客户端协议')}</FieldLabel>
+                        <AgentSelect
+                          label={t('客户端协议')}
+                          value={draft.protocol}
+                          disabled={busy || (client.protocols.length === 1 && client.protocols.includes(draft.protocol))}
+                          options={client.protocols.map(v => ({ value: v, label: protocolLabel(v) }))}
+                          onChange={protocol => update({
+                            protocol,
+                            ...(isGateway ? { baseUrl: gatewayUrlFor(client.id, store.gateway, protocol) } : {}),
+                          })}
+                        />
+                      </Field>
+                      {isGateway ? (
+                        <Field className='gap-1'>
+                          <FieldLabel className='text-[11.5px] text-subtle'>{t('自定义接口地址')}</FieldLabel>
+                          <Input
+                            value={draft.baseUrl}
+                            disabled={busy}
+                            autoComplete='off'
+                            spellCheck={false}
+                            className='font-mono text-xs'
+                            onChange={e => update({ baseUrl: e.currentTarget.value })}
+                          />
+                        </Field>
+                      ) : null}
+                      {client.supportsToggle && native ? (
+                        <div className='flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-2 sm:col-span-3'>
+                          <span className='text-xs text-foreground'>{t('启用此配置')}</span>
+                          <Switch
+                            checked={draft.enabled}
+                            disabled={busy}
+                            aria-label={t('启用此配置')}
+                            onCheckedChange={enabled => update({ enabled })}
+                          />
+                        </div>
+                      ) : null}
+                    </CollapsibleContent>
+                  </Collapsible>
+                </section>
 
-        <DialogFooter className='agent-config-footer'>
-          {confirming ? (
-            <Button variant='ghost' disabled={busy} onClick={() => { setConfirming(false); setPreview(null) }}>
-              {t('返回编辑')}
-            </Button>
-          ) : null}
-          <span className='mr-auto truncate text-xs text-muted-foreground'>{!confirming ? summaryText : ''}</span>
-          <Button variant='outline' disabled={busy} onClick={() => void close()}>{t('取消')}</Button>
-          {confirming ? (
-            <Button disabled={busy || !preview} onClick={() => void apply()}>
-              {saving ? t('保存中…') : native ? t('确认保存') : t('确认应用')}
-            </Button>
-          ) : canApplyDirectly ? (
-            <>
-              <Button variant='outline' disabled={busy || (!creating && !dirty)} onClick={() => void saveOnly()}>
-                {saving ? t('保存中…') : t('仅保存')}
+                {missingGatewayKey ? (
+                  <Alert variant='warning' className='shrink-0'>{t('请先在「网关 Key」页创建并启用一把 Key')}</Alert>
+                ) : isGateway && catalogError ? (
+                  <Alert variant='warning' className='flex shrink-0 items-center justify-between gap-3'>
+                    <span>{t('模型目录读取失败，可手动填写真实模型 ID。')} {catalogError}</span>
+                    <Button variant='outline' size='xs' onClick={retryCatalog} disabled={busy}>{t('重试')}</Button>
+                  </Alert>
+                ) : isGateway && !catalogLoading && !catalog.length ? (
+                  <Alert variant='warning' className='shrink-0'>{t('所选 Key 下没有可用的对话模型，请先启用模型或更换 Key。')}</Alert>
+                ) : unavailableModels.length > 0 ? (
+                  <Alert variant='warning' className='shrink-0'>
+                    {t('部分已选模型已不可用或所选 Key 无权使用，请移除或更换 Key。')}
+                    <code className='mt-1 block break-all'>{unavailableModels.join('、')}</code>
+                  </Alert>
+                ) : clientConflicts.length > 0 ? (
+                  <Alert variant='warning' className='shrink-0 py-2 text-xs'>
+                    {clientConflicts[0]}
+                  </Alert>
+                ) : null}
+
+                <section className='agent-ws-stage'>
+                  {isGateway && catalogLoading ? (
+                    <Empty className='my-auto py-12'>
+                      <Spinner className='size-5 text-primary' />
+                      <span className='mt-2 text-xs text-subtle'>{t('正在读取网关模型与路由组目录…')}</span>
+                    </Empty>
+                  ) : isClaude ? (
+                    <ClaudeMappingWorkspace
+                      client={validationClient}
+                      draft={draft}
+                      catalog={catalog}
+                      disabled={busy}
+                      native={native}
+                      defaultTier={claudeDefaultTier}
+                      onDefaultTierChange={setClaudeDefaultTier}
+                      update={update}
+                    />
+                  ) : validationClient.supportsModels ? (
+                    <SplitModelsWorkspace
+                      client={validationClient}
+                      draft={draft}
+                      catalog={catalog}
+                      disabled={busy}
+                      native={native}
+                      catalogStale={catalogStale}
+                      onSyncCatalog={() => update({ models: syncCatalogModels(validationClient, draft.models, catalog) })}
+                      update={update}
+                    />
+                  ) : (
+                    <SingleModelWorkspace
+                      client={validationClient}
+                      draft={draft}
+                      catalog={catalog}
+                      disabled={busy}
+                      update={update}
+                    />
+                  )}
+                </section>
+              </>
+            ) : (
+              <AgentSourceEditor
+                files={sourceFiles}
+                activePath={activeSourcePath}
+                clientFormat={client.format}
+                loading={sourceLoading}
+                error={sourceError}
+                disabled={saving}
+                manualDirty={manualDirty}
+                onSelectPath={setActiveSourcePath}
+                onChangeText={handleSourceTextChange}
+                onResetFromForm={handleResetSourceFromForm}
+                onRetry={() => { void loadSourceFiles(prepareForSubmit(draft), retainedOverrides) }}
+              />
+            )}
+
+            {error ? <Alert variant='destructive' className='shrink-0'>{error}</Alert> : null}
+          </DialogBody>
+
+          <DialogFooter className='agent-config-footer'>
+            <span className='mr-auto truncate text-xs text-muted-foreground'>{summaryText}</span>
+            <Button variant='outline' disabled={saving} onClick={() => void close()}>{t('取消')}</Button>
+            {canApplyDirectly ? (
+              <>
+                {viewMode === 'visual' && !retainedOverrides.length ? (
+                  <Button variant='outline' disabled={busy || (!creating && !dirty)} onClick={() => void saveOnly()}>
+                    {saving ? t('保存中…') : t('仅保存')}
+                  </Button>
+                ) : null}
+                <Button disabled={busy || (isGateway && catalogLoading)} onClick={() => void saveAndApply()}>
+                  {saving ? <Spinner className='size-3.5' /> : null}
+                  {saving ? t('应用中…') : t('保存并应用')}
+                </Button>
+              </>
+            ) : native ? (
+              <Button
+                disabled={busy || (!dirty && !catalogStale && !manualDirty && !retainedOverrides.length)}
+                onClick={() => void saveAndApply()}
+              >
+                {saving ? <Spinner className='size-3.5' /> : null}
+                {saving ? t('保存中…') : t('保存')}
               </Button>
-              <Button disabled={busy || (isGateway && catalogLoading)} onClick={() => void saveAndApply()}>
-                {previewing ? t('处理中…') : t('保存并应用')}
+            ) : (
+              <Button disabled={busy || (!creating && !dirty)} onClick={() => void saveOnly()}>
+                {saving ? <Spinner className='size-3.5' /> : null}
+                {saving ? t('保存中…') : t('保存')}
               </Button>
-            </>
-          ) : native ? (
-            <Button disabled={busy || (!dirty && !catalogStale)} onClick={() => void saveAndApply()}>
-              {previewing ? t('处理中…') : t('预览并保存')}
-            </Button>
-          ) : (
-            <Button disabled={busy || (!creating && !dirty)} onClick={() => void saveOnly()}>
-              {saving ? t('保存中…') : t('保存')}
-            </Button>
-          )}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <RiskConfirmDialog
+        open={Boolean(pendingConfirm)}
+        title={t('确认覆盖 {name} 中的已有条目？', { name: client.name })}
+        description={t('继续应用会更新对应条目，原有配置文件会自动备份。')}
+        warnings={pendingConfirm?.preview.confirmWarnings || []}
+        preview={pendingConfirm?.preview || null}
+        confirmLabel={t('覆盖并应用')}
+        busy={saving}
+        onConfirm={() => {
+          if (pendingConfirm) {
+            void executeApply(pendingConfirm.prepared, pendingConfirm.preview, pendingConfirm.overrides)
+          }
+        }}
+        onClose={() => setPendingConfirm(null)}
+      />
+    </>
   )
 }

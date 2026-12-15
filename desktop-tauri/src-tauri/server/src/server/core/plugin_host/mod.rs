@@ -373,6 +373,8 @@ pub struct Host {
     retry_after: StdMutex<Option<std::time::Instant>>,
     /// 连续崩溃次数。
     crashes: StdMutex<u32>,
+    /// 短时间窗口内的累计崩溃记录（即使中途短暂 `init` 成功也不清空，防止震荡重启）。
+    crash_history: StdMutex<lifecycle::CrashHistory>,
     /// 是否已停用（崩溃太多次）。
     disabled: AtomicBool,
     /// 主动关闭后该 Host 不得复活；重新启用由管理层创建新 Host。
@@ -465,6 +467,7 @@ impl Host {
             ready: AtomicBool::new(false),
             retry_after: StdMutex::new(None),
             crashes: StdMutex::new(0),
+            crash_history: StdMutex::new(lifecycle::CrashHistory::default()),
             disabled: AtomicBool::new(false),
             closing: AtomicBool::new(false),
             running: AtomicBool::new(false),
@@ -490,13 +493,19 @@ impl Host {
             .lock()
             .map(|list| list.iter().map(|p| p.id.0.clone()).collect())
             .unwrap_or_default();
+        let consecutive_crashes = self.crashes.lock().map(|c| *c).unwrap_or(0);
+        let recent_crashes = self
+            .crash_history
+            .lock()
+            .map(|mut history| history.recent_count(std::time::Instant::now()))
+            .unwrap_or(0);
         HostStatus {
             // 这里用 try_lock 之外的方式判断「在跑」：`inner` 是 tokio Mutex，
             // 同步上下文不能 await。改用一个原子标志 —— 见 `running` 字段。
             running: self.running.load(Ordering::Acquire),
             ready: self.ready(),
             providers,
-            crashes: self.crashes.lock().map(|c| *c).unwrap_or(0),
+            crashes: consecutive_crashes.max(recent_crashes),
             disabled: self.disabled.load(Ordering::Acquire),
             last_error: if self.options.startup.as_ref().is_some_and(startup::Attempt::pending) { None }
                 else { self.last_error.lock().ok().and_then(|e| e.clone()) },

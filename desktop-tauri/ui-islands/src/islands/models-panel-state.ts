@@ -826,10 +826,15 @@ export async function writeRemoveMapping(provider: string, alias: string, target
   return enqueueWrite(() => api.removeModelMapping(alias, target, provider))
 }
 
-export async function writeAddModel(provider: string, id: string, protocol?: string): Promise<unknown> {
+export async function writeAddModel(
+  provider: string,
+  id: string,
+  protocol?: string,
+  imagesEditStyle?: string,
+): Promise<unknown> {
   const error = addModelError(provider, id)
   if (error) throw new Error(error)
-  if (customSource.isCustom(provider)) return customSource.addModel(provider, id, protocol)
+  if (customSource.isCustom(provider)) return customSource.addModel(provider, id, protocol, imagesEditStyle)
   const api = shared().workbuddyDesktop
   if (!api) throw new Error(t('后端桥不可用'))
   return enqueueWrite(() => api.addCustomModel(provider, id))
@@ -838,6 +843,15 @@ export async function writeAddModel(provider: string, id: string, protocol?: str
 export async function writeModelProtocol(provider: string, id: string, protocol: string | null): Promise<unknown> {
   if (!customSource.isCustom(provider)) throw new Error(t('仅自定义提供商支持按模型设置请求协议'))
   return customSource.setModelProtocol(provider, id, protocol)
+}
+
+export async function writeModelImagesEditStyle(
+  provider: string,
+  id: string,
+  imagesEditStyle: string | null,
+): Promise<unknown> {
+  if (!customSource.isCustom(provider)) throw new Error(t('仅自定义提供商支持按模型设置图片编辑格式'))
+  return customSource.setModelImagesEditStyle(provider, id, imagesEditStyle)
 }
 
 export async function writeRemoveModel(provider: string, id: string): Promise<unknown> {

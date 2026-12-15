@@ -311,6 +311,7 @@ export function CustomModelDialog({ initial, onClose }: { initial: CustomModelCo
   const [provider, setProvider] = React.useState(initial.provider)
   const [id, setId] = React.useState('')
   const [protocol, setProtocol] = React.useState('__default__')
+  const [imagesEditStyle, setImagesEditStyle] = React.useState('__default__')
   const [status, setStatus] = React.useState('')
   const [saving, setSaving] = React.useState(false)
 
@@ -336,6 +337,13 @@ export function CustomModelDialog({ initial, onClose }: { initial: CustomModelCo
   const endpointPreview = isCustomProvider
     ? customSource.previewCustomEndpointUrl(providerRecord?.baseUrl, effectiveProtocol, providerRecord?.urlSuffix)
     : ''
+  const providerEditStyle = isCustomProvider
+    ? customSource.defaultProviderImagesEditStyle(providerRecord)
+    : 'multipart'
+  const explicitEditStyle = imagesEditStyle === '__default__' ? undefined : imagesEditStyle
+  const defaultEditStyleLabel = t('跟随提供商默认（{style}）', {
+    style: customSource.customImagesEditStyleLabel(providerEditStyle, true),
+  })
   const duplicateError = id.trim() ? addModelError(providerValue, id.trim()) : ''
 
   async function save(): Promise<void> {
@@ -348,7 +356,12 @@ export function CustomModelDialog({ initial, onClose }: { initial: CustomModelCo
     setSaving(true)
     setStatus(t('保存中…'))
     try {
-      const next = await writeAddModel(providerValue, value, explicitProtocol)
+      const next = await writeAddModel(
+        providerValue,
+        value,
+        explicitProtocol,
+        effectiveProtocol === 'images' ? explicitEditStyle : undefined,
+      )
       accept(next)
       setSaving(false)
       onClose()
@@ -416,6 +429,26 @@ export function CustomModelDialog({ initial, onClose }: { initial: CustomModelCo
                 <SelectContent>
                   <SelectItem value='__default__'>{defaultProtocolOptionLabel}</SelectItem>
                   {customSource.CUSTOM_PROTOCOL_OPTIONS.map(option => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
+          {isCustomProvider && effectiveProtocol === 'images' ? (
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='custom-model-edit-style'>{t('图片编辑格式（/images/edits）')}</Label>
+              <Select value={imagesEditStyle} onValueChange={next => setImagesEditStyle(String(next))}>
+                <SelectTrigger id='custom-model-edit-style' className='w-full'>
+                  <SelectValue>
+                    {explicitEditStyle
+                      ? customSource.customImagesEditStyleLabel(explicitEditStyle)
+                      : defaultEditStyleLabel}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='__default__'>{defaultEditStyleLabel}</SelectItem>
+                  {customSource.CUSTOM_IMAGES_EDIT_STYLE_OPTIONS.map(option => (
                     <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
                   ))}
                 </SelectContent>

@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { t } from '../i18n'
@@ -849,7 +850,13 @@ function mount(): void {
   if (!section) return
   section.replaceChildren()
   root = createRoot(section)
-  flushSync(() => { root!.render(<AccountsPage />) })
+  flushSync(() => {
+    root!.render(
+      <IslandErrorBoundary mode='page' scope='AccountsPage'>
+        <AccountsPage />
+      </IslandErrorBoundary>,
+    )
+  })
 }
 
 // 对外契约与连接数轮询都在模块求值时完成（app.js 的 refresh() 是异步的，但

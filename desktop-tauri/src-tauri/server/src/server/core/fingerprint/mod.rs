@@ -22,6 +22,8 @@ use store::{CalibrationInfo, ReferenceData};
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 const TOP_K_RESULTS: usize = 8;
+const TARGET_VALID_ROUNDS: usize = 3;
+const MAX_PROBE_ATTEMPTS: usize = 6;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ProbeOutput {
@@ -106,12 +108,14 @@ pub async fn analyze(
     reference_model: Option<&str>,
 ) -> Result<FingerprintAnalysis, String> {
     if outputs.is_empty()
-        || outputs.len() > 3
+        || outputs.len() > MAX_PROBE_ATTEMPTS
         || outputs
             .iter()
             .any(|o| o.expected_count == 0 || o.expected_count > MAX_SAFE_INTEGER)
     {
-        return Err("每次指纹分析需提供 1 到 3 条带有效期望数量（expected_count）的探针回答".to_string());
+        return Err(format!(
+            "每次指纹分析需提供 1 到 {MAX_PROBE_ATTEMPTS} 条带有效期望数量（expected_count）的探针回答"
+        ));
     }
 
     let data = store::ensure_loaded().await?;
@@ -160,8 +164,11 @@ fn score_with_data(
         .zip(&diagnostics)
         .filter(|(_, d)| d.accepted)
         .map(|(n, _)| n.clone())
+        .take(TARGET_VALID_ROUNDS)
         .collect();
+    let total = outputs.len();
     let used = accepted.len();
+    let invalid = diagnostics.iter().filter(|d| !d.accepted).count();
     let sequence = (used > 0).then(|| sequence_shape(&accepted));
     let model_like = sequence.as_ref().is_some_and(|s| s.model_like);
 
@@ -170,6 +177,18 @@ fn score_with_data(
     let bank_model_count = data.models.len();
 
     if used == 0 {
+        let can_supplement = total < MAX_PROBE_ATTEMPTS;
+        let (reason, summary) = if total == 1 {
+            (
+                "模型回复中提取到的 1–355 有效整数不足最低门槛（需至少达到期望数量的 55% 且 ≥ 80 个），可能触发了请求失败、拒答、格式异常或输出截断。".to_string(),
+                "未提取到足够数量的有效整数，无法生成指纹排名。".to_string(),
+            )
+        } else {
+            (
+                format!("已测 {total} 轮，均未提取到足够数量的 1–355 有效整数（每轮需达到期望数量的 55% 且 ≥ 80 个），可能触发了请求失败、拒答、格式异常或输出截断。"),
+                format!("已测 {total} 轮，均未提取到足够数量的有效整数，无法生成指纹排名。"),
+            )
+        };
         return Ok(FingerprintAnalysis {
             decision: "unscorable".to_string(),
             verdict: "unscorable".to_string(),
@@ -182,18 +201,18 @@ fn score_with_data(
             probability: None,
             probability_status: "unavailable".to_string(),
             calibration: None,
-            can_supplement: outputs.len() < 3,
+            can_supplement,
             used_outputs: 0,
-            total_outputs: outputs.len(),
+            total_outputs: total,
             diagnostics,
             sequence,
             results: Vec::new(),
             evidence: EvidenceInfo {
                 label: "有效数字不足".to_string(),
-                reason: "模型回复中提取到的 1–355 有效整数不足最低门槛（需至少达到期望数量的 55% 且 ≥ 80 个），可能触发了拒答、格式异常或输出截断。".to_string(),
+                reason,
                 method: "minimum-number-check".to_string(),
             },
-            summary: "未提取到足够数量的有效整数，无法生成指纹排名。".to_string(),
+            summary,
             bank_built_at,
             bank_model_count,
         });
@@ -214,7 +233,7 @@ fn score_with_data(
             calibration: None,
             can_supplement: false,
             used_outputs: used,
-            total_outputs: outputs.len(),
+            total_outputs: total,
             diagnostics,
             sequence,
             results: Vec::new(),
@@ -245,10 +264,11 @@ fn score_with_data(
         }
     }
 
-    let is_complete = outputs.len() == 3 && used == 3;
+    // 只要凑齐 3 轮有效样本即可解锁闭集概率校准；失效/报错轮次不参与评分。
+    let is_complete = used == TARGET_VALID_ROUNDS;
     let ranking = data
         .ranker
-        .rank(if is_complete { &scored } else { &accepted })
+        .rank(&accepted)
         .ok_or_else(|| "指纹排序计算异常（产生非有限值）".to_string())?;
 
     let tau_for_visual = data.calibration.as_ref().map(|(_, t)| *t).unwrap_or(1.5);
@@ -304,91 +324,29 @@ fn score_with_data(
         .map(|&i| ranking[first_idx] - ranking[i])
         .unwrap_or(9.9);
 
-    let can_supplement = outputs.len() < 3 || used < 3;
+    let can_supplement = used < TARGET_VALID_ROUNDS && total < MAX_PROBE_ATTEMPTS;
+    let ref_in_top2 = reference_model.is_some_and(|ref_m| {
+        order
+            .iter()
+            .take(2)
+            .any(|&i| model_matches_reference(&data.models[i].id, ref_m))
+    });
 
-    let (verdict, summary) = match reference_model {
-        None => {
-            if let Some(prob) = top_prob {
-                (
-                    "blind".to_string(),
-                    format!(
-                        "盲测最接近 {}（闭集置信度 {:.1}%）。",
-                        first.display_name,
-                        prob * 100.0
-                    ),
-                )
-            } else {
-                (
-                    "blind".to_string(),
-                    format!(
-                        "当前 {used}/3 轮盲测暂排首位为 {}（补齐 3 轮可解锁闭集校准置信度）。",
-                        first.display_name
-                    ),
-                )
-            }
-        }
-        Some(ref_m) => {
-            let matched = model_matches_reference(&first.id, ref_m);
-            let ref_in_top2 = order
-                .iter()
-                .take(2)
-                .any(|&i| model_matches_reference(&data.models[i].id, ref_m));
-            if matched {
-                if let Some(prob) = top_prob {
-                    (
-                        "match".to_string(),
-                        format!(
-                            "与对照 {} 行为指纹一致（闭集置信度 {:.1}%）。",
-                            ref_m,
-                            prob * 100.0
-                        ),
-                    )
-                } else {
-                    (
-                        "match".to_string(),
-                        format!(
-                            "当前 {used}/3 轮排序首位与对照 {} 一致（补齐 3 轮可计算校准置信度）。",
-                            ref_m
-                        ),
-                    )
-                }
-            } else if (ref_in_top2 && (!is_complete || score_gap < 0.8))
-                || (top_prob.is_some_and(|p| p < 0.6) && top_share - second_share < 0.25)
-            {
-                (
-                    "drift".to_string(),
-                    format!(
-                        "最接近 {}，但与对照 {} 分差较近{}",
-                        first.display_name,
-                        ref_m,
-                        if can_supplement {
-                            "，建议补测 1 轮进一步收敛。"
-                        } else {
-                            "，可能受思考档位或邻近版本影响。"
-                        }
-                    ),
-                )
-            } else if let Some(prob) = top_prob {
-                (
-                    "mismatch".to_string(),
-                    format!(
-                        "最接近 {}（闭集置信度 {:.1}%），与对照 {} 存在明显差异。",
-                        first.display_name,
-                        prob * 100.0,
-                        ref_m
-                    ),
-                )
-            } else {
-                (
-                    "mismatch".to_string(),
-                    format!(
-                        "当前 {used}/3 轮最接近 {}，与对照 {} 不一致（可补测至 3 轮确认）。",
-                        first.display_name, ref_m
-                    ),
-                )
-            }
-        }
-    };
+    let (verdict, summary) = build_verdict_and_summary(
+        reference_model,
+        &first.id,
+        &first.display_name,
+        ref_in_top2,
+        total,
+        used,
+        invalid,
+        is_complete,
+        can_supplement,
+        top_prob,
+        top_share,
+        second_share,
+        score_gap,
+    );
 
     let (decision, probability_status, calibration, evidence) = if is_complete {
         if let Some((cal, _)) = data.calibration.as_ref() {
@@ -415,13 +373,22 @@ fn score_with_data(
             )
         }
     } else {
+        let reason = if invalid > 0 {
+            format!(
+                "已发送 {total} 轮探针，其中 {invalid} 轮请求失败或有效数字不足，当前仅 {used}/{TARGET_VALID_ROUNDS} 轮有效；需凑齐 {TARGET_VALID_ROUNDS} 轮有效探针后才可计算闭集校准置信度。"
+            )
+        } else {
+            format!(
+                "已使用 {used}/{TARGET_VALID_ROUNDS} 轮有效探针生成候选排序；补齐 {TARGET_VALID_ROUNDS} 轮有效探针后可计算闭集校准置信度。"
+            )
+        };
         (
             "partial".to_string(),
             "unavailable".to_string(),
             None,
             EvidenceInfo {
                 label: "部分样本排名".to_string(),
-                reason: format!("使用 {used}/3 轮有效探针生成候选排序；补齐 3 轮有效探针后可计算闭集校准置信度。"),
+                reason,
                 method: "partial-sample-ranking".to_string(),
             },
         )
@@ -441,7 +408,7 @@ fn score_with_data(
         calibration,
         can_supplement,
         used_outputs: used,
-        total_outputs: outputs.len(),
+        total_outputs: total,
         diagnostics,
         sequence,
         results,
@@ -450,6 +417,138 @@ fn score_with_data(
         bank_built_at,
         bank_model_count,
     })
+}
+
+fn partial_supplement_tail(can_supplement: bool) -> &'static str {
+    if can_supplement {
+        "，可点击「补测 1 轮」补齐 3 轮有效样本"
+    } else {
+        "，已达补测次数上限，仅作排序参考"
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_verdict_and_summary(
+    reference_model: Option<&str>,
+    first_id: &str,
+    first_name: &str,
+    ref_in_top2: bool,
+    total: usize,
+    used: usize,
+    invalid: usize,
+    is_complete: bool,
+    can_supplement: bool,
+    top_prob: Option<f64>,
+    top_share: f64,
+    second_share: f64,
+    score_gap: f64,
+) -> (String, String) {
+    let tail = partial_supplement_tail(can_supplement);
+    let Some(ref_m) = reference_model else {
+        let summary = if is_complete {
+            if let Some(prob) = top_prob {
+                if invalid == 0 {
+                    format!("盲测最接近 {first_name}（闭集置信度 {:.1}%）。", prob * 100.0)
+                } else {
+                    format!(
+                        "盲测最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮，闭集置信度 {:.1}%）。",
+                        prob * 100.0
+                    )
+                }
+            } else if invalid == 0 {
+                format!("已完成 {used} 轮盲测，最接近 {first_name}（当前指纹库缺少校准参数，仅展示排序）。")
+            } else {
+                format!("盲测最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮；当前指纹库缺少校准参数，仅展示排序）。")
+            }
+        } else if invalid == 0 {
+            format!(
+                "当前已测 {used}/{TARGET_VALID_ROUNDS} 轮，盲测暂排首位为 {first_name}（补齐 {TARGET_VALID_ROUNDS} 轮可解锁闭集校准置信度）。"
+            )
+        } else {
+            format!(
+                "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），盲测暂排首位为 {first_name}{tail}。"
+            )
+        };
+        return ("blind".to_string(), summary);
+    };
+
+    if model_matches_reference(first_id, ref_m) {
+        let summary = if is_complete {
+            if let Some(prob) = top_prob {
+                if invalid == 0 {
+                    format!("与对照 {ref_m} 行为指纹一致（闭集置信度 {:.1}%）。", prob * 100.0)
+                } else {
+                    format!(
+                        "与对照 {ref_m} 行为指纹一致（已凑齐 {used} 轮有效样本 / 共测 {total} 轮，闭集置信度 {:.1}%）。",
+                        prob * 100.0
+                    )
+                }
+            } else if invalid == 0 {
+                format!("已完成 {used} 轮有效探测，排序首位与对照 {ref_m} 一致（当前指纹库缺少校准参数，仅展示排序）。")
+            } else {
+                format!("排序首位与对照 {ref_m} 一致（已凑齐 {used} 轮有效样本 / 共测 {total} 轮；当前指纹库缺少校准参数，仅展示排序）。")
+            }
+        } else if invalid == 0 {
+            format!(
+                "当前已测 {used}/{TARGET_VALID_ROUNDS} 轮，排序首位与对照 {ref_m} 一致（补齐 {TARGET_VALID_ROUNDS} 轮可计算校准置信度）。"
+            )
+        } else {
+            format!(
+                "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），排序首位与对照 {ref_m} 一致{tail}。"
+            )
+        };
+        return ("match".to_string(), summary);
+    }
+
+    let is_drift = (ref_in_top2 && (!is_complete || score_gap < 0.8))
+        || (top_prob.is_some_and(|p| p < 0.6) && top_share - second_share < 0.25);
+    if is_drift {
+        let summary = if is_complete {
+            if invalid == 0 {
+                format!("最接近 {first_name}，但与对照 {ref_m} 分差较近，可能受思考档位或邻近版本影响。")
+            } else {
+                format!(
+                    "最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮），但与对照 {ref_m} 分差较近，可能受思考档位或邻近版本影响。"
+                )
+            }
+        } else if invalid == 0 {
+            format!("最接近 {first_name}，但与对照 {ref_m} 分差较近，建议补测 1 轮进一步收敛。")
+        } else {
+            format!(
+                "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），当前最接近 {first_name}，与对照 {ref_m} 分差较近{tail}。"
+            )
+        };
+        return ("drift".to_string(), summary);
+    }
+
+    let summary = if is_complete {
+        if let Some(prob) = top_prob {
+            if invalid == 0 {
+                format!(
+                    "最接近 {first_name}（闭集置信度 {:.1}%），与对照 {ref_m} 存在明显差异。",
+                    prob * 100.0
+                )
+            } else {
+                format!(
+                    "最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮，闭集置信度 {:.1}%），与对照 {ref_m} 存在明显差异。",
+                    prob * 100.0
+                )
+            }
+        } else if invalid == 0 {
+            format!("已完成 {used} 轮有效探测，最接近 {first_name}，与对照 {ref_m} 存在明显差异（当前指纹库缺少校准参数，仅展示排序）。")
+        } else {
+            format!("最接近 {first_name}（已凑齐 {used} 轮有效样本 / 共测 {total} 轮；当前指纹库缺少校准参数），与对照 {ref_m} 存在明显差异。")
+        }
+    } else if invalid == 0 {
+        format!(
+            "当前已测 {used}/{TARGET_VALID_ROUNDS} 轮，最接近 {first_name}，与对照 {ref_m} 不一致（可补测至 {TARGET_VALID_ROUNDS} 轮确认）。"
+        )
+    } else {
+        format!(
+            "已测 {total} 轮（其中 {invalid} 轮无效，仅 {used} 轮有效），当前最接近 {first_name}，与对照 {ref_m} 不一致{tail}。"
+        )
+    };
+    ("mismatch".to_string(), summary)
 }
 
 #[cfg(test)]
@@ -488,5 +587,158 @@ mod tests {
         let sorted: Vec<u32> = (1..=300).collect();
         let shape = sequence_shape(&[sorted]);
         assert!(!shape.model_like);
+    }
+
+    fn test_reference_data() -> super::ReferenceData {
+        use super::ranker::{FeatureBank, PositionalHead, Preprocessing, Ranker, References};
+        use super::store::{BankModelInfo, CalibrationInfo};
+
+        let models = vec![
+            BankModelInfo {
+                id: "model-alpha".to_string(),
+                display_name: "model-alpha".to_string(),
+                family: "alpha".to_string(),
+                family_name: "Alpha".to_string(),
+            },
+            BankModelInfo {
+                id: "model-beta".to_string(),
+                display_name: "model-beta".to_string(),
+                family: "beta".to_string(),
+                family_name: "Beta".to_string(),
+            },
+        ];
+        let prep = |size: usize| Preprocessing {
+            mean: vec![0.0; size],
+            scale: vec![1.0; size],
+        };
+        let bank = |size: usize| FeatureBank {
+            feature_mean: vec![0.0; size],
+            feature_scale: vec![1.0; size],
+            nuisance_basis: Vec::new(),
+            centroids: vec![vec![0.0; size], vec![0.0; size]],
+        };
+        let width = 355 + 74;
+        let pos_dim = 355 + 74 + 102 + 220;
+        let ranker = Ranker {
+            head_params: vec![prep(355), prep(74)],
+            full_params: vec![prep(355), prep(74)],
+            lda_weights: vec![vec![0.0; width], vec![0.0; width]],
+            lda_bias: vec![1.5, -1.5],
+            references: vec![
+                References::new(width, &[vec![0.0; width]]),
+                References::new(width, &[vec![0.0; width]]),
+            ],
+            hellinger: bank(355),
+            ordered: bank(74),
+            environment_centroids: vec![vec![vec![0.0; 74], vec![0.0; 74]]],
+            blend_frequency: 0.5,
+            blend_positional: 0.5,
+            positional: PositionalHead {
+                params: vec![prep(355), prep(74), prep(102), prep(220)],
+                weights: vec![vec![0.0; pos_dim], vec![0.0; pos_dim]],
+                bias: vec![1.5, -1.5],
+            },
+        };
+        super::ReferenceData {
+            built_at: "2026-12-01T00:00:00Z".to_string(),
+            base_sha256: String::new(),
+            detector_sha256: String::new(),
+            models,
+            ranker,
+            calibration: Some((
+                CalibrationInfo {
+                    method: "temperature".to_string(),
+                    run: "test".to_string(),
+                    tau: 1.0,
+                    sha256: None,
+                },
+                1.0,
+            )),
+        }
+    }
+
+    fn valid_probe_output(expected_count: u64) -> super::ProbeOutput {
+        let mut text = String::new();
+        for _ in 0..120 {
+            text.push_str("1 355 ");
+        }
+        super::ProbeOutput {
+            text,
+            expected_count,
+        }
+    }
+
+    #[test]
+    fn partial_with_invalid_round_keeps_supplement_and_explains_invalid_count() {
+        let data = test_reference_data();
+        let outputs = vec![
+            valid_probe_output(300),
+            super::ProbeOutput {
+                text: "1 2 3".to_string(),
+                expected_count: 300,
+            },
+            valid_probe_output(305),
+        ];
+        let analysis = super::score_with_data(&outputs, None, &data).expect("analysis");
+        assert_eq!(analysis.used_outputs, 2);
+        assert_eq!(analysis.total_outputs, 3);
+        assert!(analysis.can_supplement);
+        assert_eq!(analysis.decision, "partial");
+        assert!(analysis.probability.is_none());
+        assert!(analysis.summary.contains("已测 3 轮（其中 1 轮无效，仅 2 轮有效）"));
+        assert!(analysis.summary.contains("补测 1 轮"));
+    }
+
+    #[test]
+    fn supplement_after_three_rounds_unlocks_calibrated_confidence() {
+        let data = test_reference_data();
+        let outputs = vec![
+            valid_probe_output(300),
+            super::ProbeOutput {
+                text: String::new(),
+                expected_count: 302,
+            },
+            valid_probe_output(305),
+            valid_probe_output(310),
+        ];
+        let analysis = super::score_with_data(&outputs, None, &data).expect("analysis");
+        assert_eq!(analysis.used_outputs, 3);
+        assert_eq!(analysis.total_outputs, 4);
+        assert!(!analysis.can_supplement);
+        assert_eq!(analysis.decision, "scored");
+        assert!(analysis.probability.is_some());
+        assert!(analysis.summary.contains("已凑齐 3 轮有效样本 / 共测 4 轮"));
+        assert!(analysis.summary.contains("闭集置信度"));
+        assert!(!analysis.diagnostics[1].accepted);
+        assert!(analysis.diagnostics[3].accepted);
+    }
+
+    #[test]
+    fn unscorable_and_attempt_limit_respect_max_attempts() {
+        let data = test_reference_data();
+        let all_invalid = vec![
+            super::ProbeOutput { text: "1 2".to_string(), expected_count: 300 },
+            super::ProbeOutput { text: "3 4".to_string(), expected_count: 302 },
+            super::ProbeOutput { text: "5 6".to_string(), expected_count: 304 },
+        ];
+        let unscorable = super::score_with_data(&all_invalid, None, &data).expect("unscorable");
+        assert_eq!(unscorable.used_outputs, 0);
+        assert_eq!(unscorable.total_outputs, 3);
+        assert!(unscorable.can_supplement);
+        assert!(unscorable.summary.contains("已测 3 轮"));
+
+        let capped_outputs = vec![
+            valid_probe_output(300),
+            super::ProbeOutput { text: String::new(), expected_count: 301 },
+            super::ProbeOutput { text: String::new(), expected_count: 302 },
+            super::ProbeOutput { text: String::new(), expected_count: 303 },
+            super::ProbeOutput { text: String::new(), expected_count: 304 },
+            valid_probe_output(305),
+        ];
+        let capped = super::score_with_data(&capped_outputs, None, &data).expect("capped");
+        assert_eq!(capped.used_outputs, 2);
+        assert_eq!(capped.total_outputs, 6);
+        assert!(!capped.can_supplement);
+        assert!(capped.summary.contains("已达补测次数上限"));
     }
 }

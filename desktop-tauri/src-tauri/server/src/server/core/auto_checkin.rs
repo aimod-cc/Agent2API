@@ -384,6 +384,62 @@ pub(crate) fn normalize_providers_with(value: Option<&Value>, known: &[String]) 
     picked
 }
 
+fn valid_plugin_provider_id(provider: &str) -> bool {
+    !provider.is_empty()
+        && provider.len() <= 128
+        && provider
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"-_.".contains(&ch))
+        && !provider.starts_with(crate::server::core::custom_providers::ID_PREFIX)
+        && !crate::server::core::providers::availability::is_suspended(provider)
+}
+
+/// 插件未加载时仍需在读写/保存中保留的目标：
+/// - 限时活动（`campaign:<provider>`）：只要该插件此刻未在线即保留；
+/// - 每日签到插件（`<provider>`）：只要该插件此刻未在线，且不是已知仅内置且无每日签到的身份，即保留。
+pub(crate) fn is_preserved_unloaded_target(target_id: &str) -> bool {
+    let (kind, provider) = checkin_schedules::target::parse(target_id);
+    if !valid_plugin_provider_id(provider)
+        || crate::server::core::plugin_host::serves_provider(provider)
+    {
+        return false;
+    }
+    match kind {
+        checkin_schedules::target::TargetKind::Campaign => true,
+        checkin_schedules::target::TargetKind::Daily => {
+            crate::server::core::providers::kind_from_id(provider).is_none()
+                || CHECKIN_PROVIDERS.contains(&provider)
+                || matches!(provider, "monkeycode" | "monkeycode-intl")
+        }
+    }
+}
+
+/// 合并在线白名单与「暂未加载但仍应保留」的目标（来自旧条目或本次提交列表）。
+pub(crate) fn known_schedule_targets_with_preserved(
+    existing: Option<&[String]>,
+    submitted: Option<&[Value]>,
+) -> Vec<String> {
+    let mut known = known_schedule_targets();
+    let mut push_preserved = |candidate: &str| {
+        if !known.iter().any(|existing_id| existing_id == candidate)
+            && is_preserved_unloaded_target(candidate)
+        {
+            known.push(candidate.to_string());
+        }
+    };
+    if let Some(items) = existing {
+        for item in items {
+            push_preserved(item);
+        }
+    }
+    if let Some(items) = submitted {
+        for item in items.iter().filter_map(Value::as_str) {
+            push_preserved(item);
+        }
+    }
+    known
+}
+
 pub(crate) fn normalize_schedule_targets_with(
     value: Option<&Value>,
     known: &[String],
@@ -398,14 +454,8 @@ pub(crate) fn normalize_schedule_targets_with(
                 .cloned()
                 .collect();
             for item in list.iter().filter_map(Value::as_str) {
-                if !checkin_schedules::target::is_campaign(item)
-                    || result.iter().any(|existing| existing == item)
-                {
-                    continue;
-                }
-                let provider = checkin_schedules::target::provider_id(item);
-                if !provider.is_empty()
-                    && !crate::server::core::plugin_host::serves_provider(provider)
+                if !result.iter().any(|existing| existing == item)
+                    && is_preserved_unloaded_target(item)
                 {
                     result.push(item.to_string());
                 }
@@ -726,7 +776,7 @@ impl AutoCheckin {
                 let Some(list) = value.as_array() else {
                     return Err(AutoCheckinConfigError::new("providers 必须是字符串数组"));
                 };
-                let known = known_schedule_targets();
+                let known = known_schedule_targets_with_preserved(None, Some(list));
                 let picked: Vec<Value> = known
                     .iter()
                     .filter(|id| list.iter().any(|item| item.as_str() == Some(id.as_str())))

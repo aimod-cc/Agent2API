@@ -63,13 +63,12 @@ pub(super) fn validate(
     payload: &mut Value,
     operation: image_models::ImageOperation,
 ) -> Result<(), GatewayError> {
-    validate_parameters(payload, operation, false)
+    validate_parameters(payload, operation, false, false)
 }
 
-fn validate_parameters(
-    payload: &mut Value,
+fn validate_basic(
+    payload: &Value,
     operation: image_models::ImageOperation,
-    codar: bool,
 ) -> Result<(), GatewayError> {
     if !payload.is_object() {
         return Err(GatewayError::bad_request("请求体必须是 JSON 对象"));
@@ -88,6 +87,46 @@ fn validate_parameters(
     {
         return Err(GatewayError::bad_request("model 必须是字符串"));
     }
+    if payload
+        .get("stream")
+        .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
+    {
+        return Err(GatewayError::bad_request(
+            "当前图片生成仅支持非流式响应，请使用 stream=false",
+        ));
+    }
+    if payload
+        .get("partial_images")
+        .is_some_and(|value| !value.is_null() && value.as_u64() != Some(0))
+    {
+        return Err(GatewayError::bad_request(
+            "当前图片生成不支持 partial_images",
+        ));
+    }
+    let editing = operation == image_models::ImageOperation::Edit;
+    if payload.get("image").is_some() || (!editing && payload.get("images").is_some()) {
+        return Err(GatewayError::bad_request(
+            "参考图请通过 /v1/images/edits 上传 image 文件或 JSON images[].image_url",
+        ));
+    }
+    if editing
+        && !payload
+            .get("images")
+            .and_then(Value::as_array)
+            .is_some_and(|images| !images.is_empty() && images.len() <= 16)
+    {
+        return Err(GatewayError::bad_request("图片编辑需要 1 到 16 张参考图"));
+    }
+    Ok(())
+}
+
+fn validate_parameters(
+    payload: &mut Value,
+    operation: image_models::ImageOperation,
+    codar: bool,
+    custom_passthrough: bool,
+) -> Result<(), GatewayError> {
+    validate_basic(payload, operation)?;
     let n = match payload.get("n").filter(|n| !n.is_null()) {
         Some(n) => n
             .as_u64()
@@ -99,15 +138,6 @@ fn validate_parameters(
     for (field, values) in [
         ("response_format", &["b64_json", "url"][..]),
         ("output_format", &["png", "jpeg", "webp"][..]),
-        ("background", &["auto", "opaque", "transparent"][..]),
-        (
-            "quality",
-            &[
-                "auto", "standard", "hd", "low", "medium", "high", "xhigh", "max",
-            ][..],
-        ),
-        ("style", &["natural", "vivid"][..]),
-        ("moderation", &["auto", "low"][..]),
     ] {
         if let Some(value) = payload.get(field).filter(|value| !value.is_null()) {
             if !value.as_str().is_some_and(|value| values.contains(&value)) {
@@ -118,24 +148,66 @@ fn validate_parameters(
             }
         }
     }
+    if !custom_passthrough {
+        for (field, values) in [
+            ("background", &["auto", "opaque", "transparent"][..]),
+            (
+                "quality",
+                &[
+                    "auto", "standard", "hd", "low", "medium", "high", "xhigh", "max",
+                ][..],
+            ),
+            ("style", &["natural", "vivid"][..]),
+            ("moderation", &["auto", "low"][..]),
+        ] {
+            if let Some(value) = payload.get(field).filter(|value| !value.is_null()) {
+                if !value.as_str().is_some_and(|value| values.contains(&value)) {
+                    return Err(GatewayError::bad_request(format!(
+                        "{field} 必须是 {}",
+                        values.join(" 或 ")
+                    )));
+                }
+            }
+        }
+    }
     if let Some(size) = payload.get("size").filter(|size| !size.is_null()) {
-        let valid = size.as_str().is_some_and(|size| {
-            size == "auto"
-                || size
-                    .split_once('x')
-                    .and_then(|(width, height)| {
-                        Some((width.parse::<u32>().ok()?, height.parse::<u32>().ok()?))
-                    })
-                    .is_some_and(|(width, height)| {
-                        (1..=8192).contains(&width) && (1..=8192).contains(&height)
-                    })
-                || codar && size.len() <= 32 && size.split_once(':')
-                    .and_then(|(width, height)| Some((width.parse::<u32>().ok()?, height.parse::<u32>().ok()?)))
-                    .is_some_and(|(width, height)| (1..=8192).contains(&width) && (1..=8192).contains(&height))
-        });
+        let valid = if custom_passthrough {
+            size.as_str().is_some_and(|text| {
+                let trimmed = text.trim();
+                !trimmed.is_empty()
+                    && trimmed.chars().count() <= 64
+                    && !trimmed.chars().any(char::is_control)
+            })
+        } else {
+            size.as_str().is_some_and(|size| {
+                size == "auto"
+                    || size
+                        .split_once('x')
+                        .and_then(|(width, height)| {
+                            Some((width.parse::<u32>().ok()?, height.parse::<u32>().ok()?))
+                        })
+                        .is_some_and(|(width, height)| {
+                            (1..=8192).contains(&width) && (1..=8192).contains(&height)
+                        })
+                    || codar
+                        && size.len() <= 32
+                        && size
+                            .split_once(':')
+                            .and_then(|(width, height)| {
+                                Some((width.parse::<u32>().ok()?, height.parse::<u32>().ok()?))
+                            })
+                            .is_some_and(|(width, height)| {
+                                (1..=8192).contains(&width) && (1..=8192).contains(&height)
+                            })
+            })
+        };
         if !valid {
             return Err(GatewayError::bad_request(
-                "size 必须是 auto 或 WIDTHxHEIGHT，边长不得超过 8192",
+                if custom_passthrough {
+                    "size 必须是非空字符串"
+                } else {
+                    "size 必须是 auto 或 WIDTHxHEIGHT，边长不得超过 8192"
+                },
             ));
         }
     }
@@ -175,57 +247,31 @@ fn validate_parameters(
             ));
         }
     }
-    if payload
-        .get("stream")
-        .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
-    {
-        return Err(GatewayError::bad_request(
-            "当前图片生成仅支持非流式响应，请使用 stream=false",
-        ));
-    }
-    if payload
-        .get("partial_images")
-        .is_some_and(|value| !value.is_null() && value.as_u64() != Some(0))
-    {
-        return Err(GatewayError::bad_request(
-            "当前图片生成不支持 partial_images",
-        ));
-    }
     let editing = operation == image_models::ImageOperation::Edit;
-    if ["mask", "input_fidelity"]
-        .iter()
-        .any(|key| payload.get(*key).is_some_and(|value| !value.is_null()))
+    if !custom_passthrough
+        && ["mask", "input_fidelity"]
+            .iter()
+            .any(|key| payload.get(*key).is_some_and(|value| !value.is_null()))
     {
         return Err(GatewayError::bad_request(
             "当前参考图编辑通道不支持 mask 或 input_fidelity，请在 prompt 中描述修改范围",
         ));
     }
-    if payload.get("image").is_some() || (!editing && payload.get("images").is_some()) {
-        return Err(GatewayError::bad_request(
-            "参考图请通过 /v1/images/edits 上传 image 文件或 JSON images[].image_url",
-        ));
-    }
-    if editing
-        && !payload
-            .get("images")
-            .and_then(Value::as_array)
-            .is_some_and(|images| !images.is_empty() && images.len() <= 16)
-    {
-        return Err(GatewayError::bad_request("图片编辑需要 1 到 16 张参考图"));
-    }
     if payload.get("response_format").is_none_or(Value::is_null) {
         payload["response_format"] = json!("b64_json");
     }
-    if let Some(field) = payload.as_object().and_then(|object| {
-        object.keys().find(|key| {
-            !parameter_supported(key)
-                && !(codar && matches!(key.as_str(), "resolution" | "image_urls" | "mask_url"))
-                && !(editing && matches!(key.as_str(), "images" | "mask" | "input_fidelity"))
-        })
-    }) {
-        return Err(GatewayError::bad_request(format!(
-            "当前图片生成不支持参数 {field}"
-        )));
+    if !custom_passthrough {
+        if let Some(field) = payload.as_object().and_then(|object| {
+            object.keys().find(|key| {
+                !parameter_supported(key)
+                    && !(codar && matches!(key.as_str(), "resolution" | "image_urls" | "mask_url"))
+                    && !(editing && matches!(key.as_str(), "images" | "mask" | "input_fidelity"))
+            })
+        }) {
+            return Err(GatewayError::bad_request(format!(
+                "当前图片生成不支持参数 {field}"
+            )));
+        }
     }
     if payload
         .get("user")
@@ -441,25 +487,35 @@ pub(super) async fn execute_with_telemetry(
     let state_copy = state.clone();
     let scope_copy = scope.clone();
     let codar = codar_parameters(&payload);
-    let (prepared, resolved) = crate::server::core::blocking::run(move || {
-        let resolved = if codar {
-            // 非标准参数只能交给当前实际安装、模型已绑定且原Key获准的科搭通道。
-            resolve_model(&state_copy, &mut payload, scope_copy.as_ref(), operation).and_then(|model| {
+    let (prepared, resolved, restrict_codar) = crate::server::core::blocking::run(move || {
+        let mut restrict_codar = false;
+        let resolved = validate_basic(&payload, operation).and_then(|()| {
+            let model = resolve_model(&state_copy, &mut payload, scope_copy.as_ref(), operation)?;
+            let allowed_candidates: Vec<String> = image_models::operation_providers(&model, operation)
+                .into_iter()
+                .filter(|provider| key_scope::allows_provider(scope_copy.as_ref(), provider))
+                .collect();
+            let has_custom = allowed_candidates
+                .iter()
+                .any(|provider| crate::server::core::custom_providers::is_custom_provider_id(provider));
+            let has_codar = allowed_candidates.iter().any(|provider| provider == "codar");
+            let use_codar = codar && (!has_custom || has_codar);
+            if use_codar {
+                // 非标准参数只能交给当前实际安装、模型已绑定且原Key获准的科搭通道。
                 if !crate::server::core::plugin_host::wasm::owns("codar")
                     || !crate::server::core::plugin_host::wasm::has_capability("codar", "images.v1")
-                    || !key_scope::allows_provider(scope_copy.as_ref(), "codar")
-                    || !image_models::operation_providers(&model, operation).iter().any(|provider| provider == "codar")
+                    || !has_codar
                 {
                     return Err(GatewayError::bad_request("这些图片参数需要当前模型获准的科搭 WASM 图片生成通道"));
                 }
-                validate_parameters(&mut payload, operation, true)?;
-                Ok(model)
-            })
-        } else {
-            validate(&mut payload, operation)
-                .and_then(|()| resolve_model(&state_copy, &mut payload, scope_copy.as_ref(), operation))
-        };
-        (payload, resolved)
+                validate_parameters(&mut payload, operation, true, false)?;
+                restrict_codar = true;
+            } else {
+                validate_parameters(&mut payload, operation, false, has_custom)?;
+            }
+            Ok(model)
+        });
+        (payload, resolved, restrict_codar)
     }).await?;
     payload = prepared;
     let client_protocol = image_client_protocol(operation);
@@ -470,7 +526,7 @@ pub(super) async fn execute_with_telemetry(
             return Err(error);
         }
     };
-    if codar {
+    if restrict_codar {
         let original_scope = scope.unwrap_or_default();
         let original_account = original_scope.account_id().unwrap_or("").to_string();
         scope = Some(original_scope.restrict_image_target("codar", &original_account)
@@ -580,4 +636,33 @@ pub(super) async fn execute_with_telemetry(
     );
     guard.complete();
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_passthrough_allows_vendor_extensions_while_builtin_keeps_strict_whitelist() {
+        let mut custom_edit = json!({
+            "model": "sensenova/sensenova-u1.6-lite",
+            "prompt": "改为浅灰背景",
+            "images": [{ "image_url": "data:image/png;base64,AAAA" }],
+            "size": "2K",
+            "watermark": true,
+            "prompt_extend": true,
+            "self_correction": true
+        });
+        validate_parameters(&mut custom_edit, image_models::ImageOperation::Edit, false, true)
+            .expect("自定义提供商应放行扩展参数");
+        assert_eq!(custom_edit["response_format"], json!("b64_json"));
+        assert_eq!(custom_edit["self_correction"], json!(true));
+
+        let mut strict_edit = custom_edit.clone();
+        assert!(
+            validate_parameters(&mut strict_edit, image_models::ImageOperation::Edit, false, false)
+                .is_err(),
+            "非自定义提供商仍应拦截未知参数"
+        );
+    }
 }

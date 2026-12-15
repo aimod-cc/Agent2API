@@ -22,6 +22,7 @@ pub mod paths;
 pub mod preview;
 pub mod registry;
 pub mod resources;
+pub mod source_edit;
 pub mod store;
 mod toml_editing;
 pub mod types;
@@ -254,6 +255,7 @@ fn client_view_with(
     view["supportsEffort"] = json!(def.effort && !(def.id == "kimi-code" && paths::kimi_legacy(&detection.path)));
     view["configTargets"] = json!(detection.config_targets);
     view["configLayout"] = json!(if def.id == "dsh" { if dsh_paths::is_patch(&detection.path) { "profile" } else { "legacy" } } else { "" });
+    view["conflicts"] = json!(source_edit::detect_conflicts(def, &detection.path));
     view
 }
 

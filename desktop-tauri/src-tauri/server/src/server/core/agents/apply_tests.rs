@@ -217,3 +217,64 @@ fn latest_active_skips_restored_commits_and_resolves_newest_backup() {
         },
     );
 }
+
+#[test]
+fn source_override_restores_redacted_secrets_and_rejects_invalid_syntax() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let before = b"model = \"old\"\n[model_providers.agent2api]\nexperimental_bearer_token = \"sk-real-secret\"\n";
+    let planned_after = b"model = \"new\"\n[model_providers.agent2api]\nexperimental_bearer_token = \"sk-real-secret\"\n";
+    let mut p = plan(vec![change(&path, Some(before), Some(planned_after))]);
+    let def = registry::find("codex").unwrap();
+
+    // 1. 用户在脱敏预览文本上修改 model 并追加自定义字段，未动的密钥占位符应无损还原为 sk-real-secret
+    let edited = "model = \"custom-model\"\napproval_policy = \"never\"\n[model_providers.agent2api]\nexperimental_bearer_token = \"••••••••\"\n";
+    let overrides = vec![super::super::source_edit::SourceOverride {
+        path: path.display().to_string(),
+        text: edited.into(),
+    }];
+    super::super::source_edit::apply_overrides(def, &path, &mut p, &overrides).unwrap();
+    let final_text = std::str::from_utf8(p.changes[0].after.as_deref().unwrap()).unwrap();
+    assert!(final_text.contains("custom-model"));
+    assert!(final_text.contains("approval_policy = \"never\""));
+    assert!(final_text.contains("sk-real-secret"));
+    assert!(!final_text.contains("••••••••"));
+
+    // 2. 语法错误必须直接被拒绝
+    let bad = vec![super::super::source_edit::SourceOverride {
+        path: path.display().to_string(),
+        text: "model = \"unterminated\n".into(),
+    }];
+    assert!(super::super::source_edit::apply_overrides(def, &path, &mut p, &bad).is_err());
+
+    // 3. 计划外文件路径必须直接被拒绝
+    let outside = vec![super::super::source_edit::SourceOverride {
+        path: dir.path().join("evil.toml").display().to_string(),
+        text: "model = \"x\"\n".into(),
+    }];
+    assert!(super::super::source_edit::apply_overrides(def, &path, &mut p, &outside).is_err());
+}
+
+#[test]
+fn classify_warnings_filters_boilerplate_and_detects_codex_conflicts() {
+    let def = registry::find("codex").unwrap();
+    let warnings = vec![
+        def.note.to_string(),
+        "模型能力来自网关目录；此客户端没有对应配置项的能力不会写入，其余字段按模型分别保存。".into(),
+        "Codex 的模型目录在启动时加载；重启后可切换全部已选模型，原有外部目录文件不会被覆盖。".into(),
+        "请确认启动 Codex 的环境中已设置 OPENAI_API_KEY；本页不会修改系统环境变量。".into(),
+        "模型 ID gpt-5 已存在，确认后将用当前配置覆盖该条目；如需保留，请返回编辑并改用其他模型 ID。".into(),
+    ];
+    let (confirm, notices) = super::super::source_edit::classify_warnings(&warnings, def.note);
+    assert_eq!(confirm.len(), 1);
+    assert!(confirm[0].contains("覆盖该条目"));
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("OPENAI_API_KEY"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let codex_cfg = dir.path().join("config.toml");
+    std::fs::write(&codex_cfg, "model = \"gpt-5\"\nmodel_context_window = 128000\n").unwrap();
+    let conflicts = super::super::source_edit::detect_conflicts(def, &codex_cfg);
+    assert_eq!(conflicts.len(), 1);
+    assert!(conflicts[0].contains("全局上下文"));
+}

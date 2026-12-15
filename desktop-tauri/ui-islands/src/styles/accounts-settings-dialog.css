@@ -124,6 +124,8 @@
 /* 紧跟在分组后面单独出现的名称（如「高级兼容」）也要有段间距 */
 .acct-dlg-group-wrap + .acct-dlg-group-label { margin-top: 15px; }
 .acct-dlg-group-label .acct-dlg-label-action { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.acct-dlg-group-label .acct-dlg-label-action .acct-dlg-label-btn { height: 20px; padding: 0 4px; color: var(--text-3); font-size: 11px; font-weight: 400; }
+.acct-dlg-group-label .acct-dlg-label-action .acct-dlg-label-btn:hover { color: var(--text); }
 
 .acct-dlg-group {
   display: block;
@@ -138,6 +140,7 @@
 .acct-dlg-group > [data-slot='field'],
 .acct-dlg-group > [data-slot='field-group'],
 .acct-dlg-group > .acct-dlg-readonly,
+.acct-dlg-group > .acct-dlg-row,
 .acct-dlg-group > .acct-dlg-inline-note,
 .acct-dlg-group > .acct-dlg-block,
 .acct-dlg-group > .acct-dlg-endpoint,
@@ -168,6 +171,12 @@
 
 .acct-dlg-readonly { display: flex; align-items: flex-start; gap: 12px; font-size: 11.5px; color: var(--text-3); }
 .acct-dlg-readonly code { margin-left: auto; font-family: var(--font-mono); overflow-wrap: anywhere; text-align: right; color: var(--text-2); }
+
+.acct-dlg-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 44px; }
+.acct-dlg-row > button { flex: none; }
+.acct-dlg-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.acct-dlg-row-title { font-size: 12.5px; font-weight: 400; line-height: 1.4; color: var(--text); }
+.acct-dlg-row-desc { font-size: 11.5px; line-height: 1.5; color: var(--text-3); }
 
 .acct-dlg-toggle-field { flex-direction: row; align-items: center; justify-content: space-between; gap: 18px; }
 .acct-dlg-toggle-field > [data-slot='switch'],
@@ -343,7 +352,8 @@
   .acct-dlg-pane-head,
   .acct-dlg-scroll { padding-left: 14px; padding-right: 14px; }
   .acct-dlg-danger,
-  .acct-dlg-model-link { flex-wrap: wrap; }
+  .acct-dlg-model-link,
+  .acct-dlg-row { flex-wrap: wrap; }
   .acct-dlg-save-state > .acct-dlg-icon { display: none; }
   .acct-dlg-footer-actions button { min-width: 0; padding-left: 12px; padding-right: 12px; }
 }

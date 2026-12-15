@@ -506,9 +506,14 @@ async fn messages_endpoint_inner(
 ) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
     let started_at = logging::now_ms();
-    // 请求来源客户端（UA 识别，见 `core::client`）：早失败路径与收尾记账共用
-    let source = pipeline::request_source(&headers, key_identity, client_ip);
+    // 请求来源客户端（专用入口 / UA 识别，见 `core::client`）：早失败路径与收尾记账共用
     let path = if desktop_mode { "/claude-desktop/v1/messages" } else { "/v1/messages" };
+    let source = pipeline::request_source_at(
+        &headers,
+        if desktop_mode { path } else { "" },
+        key_identity,
+        client_ip,
+    );
     let mut raw = match parse_object(&state, started_at, path, "anthropic", &body, &source) {
         Ok(value) => value,
         Err(response) => return response,

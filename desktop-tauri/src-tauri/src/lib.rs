@@ -28,6 +28,7 @@ mod bridge;
 mod client_update;
 mod commands;
 mod crash_marker;
+mod deep_link;
 mod desktop_client;
 mod deepseek_login;
 mod doubaowork_login;
@@ -61,6 +62,7 @@ use agent2api_server::server;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use server::config_migration::MigrationOutcome;
@@ -644,12 +646,17 @@ pub fn run() {
                 graphics::confirm_compatibility_restart(app);
                 return;
             }
+            // 兜底消费命令行里的 agent2api:// 深链接（与 deep-link 插件同走去重队列，不会重复弹窗）
+            if deep_link::ingest_urls(app, &_args, true) {
+                return;
+            }
             // 第二个实例已被插件结束进程，这里只负责把已有窗口叫到前台
             tray::show_main_window(app);
         }));
     }
 
     builder
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             // 自启动登记带 --autostart，启动时据此判断要不要静默（不显示窗口）。
@@ -710,6 +717,7 @@ pub fn run() {
             commands::cloud_sync_import_key,
             commands::check_update,
             tray::take_update_check_request,
+            deep_link::take_deep_link_imports,
             commands::system_info,
             commands::download_update,
             commands::update_progress,
@@ -914,10 +922,39 @@ pub fn run() {
             // 建窗参数（无装饰标题栏、WebView2 保活、桥注入等）只在
             // create_main_window 一处声明：轻量模式下托盘重建也走它，
             // 两边必须长得一模一样。
-            let autostarted = launched_by_autostart() && !switching_server;
+            // ── 外部网页深链接（agent2api://）接收与冷启动检测 ──────────
+            // 先挂运行期监听、再读冷启动初始 URL，确保在任何窗口创建之前就接住
+            // macOS Apple Event 与 Windows/Linux 命令行传入的导入链接。
+            // Windows 正式版由 NSIS 安装器写入 HKLM，macOS 由 Info.plist 声明；
+            // Linux 免安装（如 AppImage）在非开发态按需向当前用户目录补登记一次。
+            {
+                let dl_handle = handle.clone();
+                app.deep_link().on_open_url(move |event| {
+                    let urls: Vec<String> = event.urls().into_iter().map(|u| u.to_string()).collect();
+                    deep_link::ingest_urls(&dl_handle, &urls, true);
+                });
+                if let Ok(Some(initial_urls)) = app.deep_link().get_current() {
+                    let urls: Vec<String> = initial_urls.into_iter().map(|u| u.to_string()).collect();
+                    deep_link::ingest_urls(&handle, &urls, false);
+                }
+                let cli_urls = deep_link::collect_cli_deep_links();
+                if !cli_urls.is_empty() {
+                    deep_link::ingest_urls(&handle, &cli_urls, false);
+                }
+                #[cfg(all(target_os = "linux", not(debug_assertions)))]
+                {
+                    if let Err(error) = app.deep_link().register_all() {
+                        eprintln!("[DeepLink] Linux 运行期登记协议失败（若已通过 deb 安装可忽略）: {error}");
+                    }
+                }
+            }
+
+            let launched_by_deep_link = app.state::<AppState>().deep_links.has_pending();
+            let autostarted = launched_by_autostart() && !switching_server && !launched_by_deep_link;
             let launch_island_only = app_settings.float_island_enabled
                 && app_settings.float_island_launch_only
-                && !switching_server;
+                && !switching_server
+                && !launched_by_deep_link;
             let effective_lightweight = app_settings.lightweight_mode
                 && (!cfg!(target_os = "macos") || app_settings.show_tray_icon);
             let show_main_on_launch = !autostarted && !launch_island_only;

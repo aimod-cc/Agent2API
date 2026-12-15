@@ -2,9 +2,10 @@
 //!
 //! 职责边界：
 //!   - 生成（Generate）以 JSON 发送到 `{baseUrl}/images/generations{urlSuffix}`；
-//!   - 编辑（Edit）将 `api::image_input` 准备好的 `images[].image_url` data URL 打包成
-//!     标准 `multipart/form-data`（单图 `image`、多图 `image[]`），复用 `core::upstream::multipart`
-//!     发送到 `{baseUrl}/images/edits{urlSuffix}`；
+//!   - 编辑（Edit）按模型/提供商配置的 `imagesEditStyle` 分流：
+//!     · `multipart`（默认）：将 `images[].image_url` data URL 打包成标准 `multipart/form-data`
+//!       （单图 `image`、多图 `image[]`），复用 `core::upstream::multipart`；
+//!     · `json`：直接发送 `application/json`（保留 `images[].image_url` 与扩展字段）；
 //!   - 已发出但结果不明的超时或断流标记 `image_result_uncertain`，避免重复生图扣费；
 //!   - 响应统一交给 `api::image_output::normalize` 校验并按调用方要求转换 `b64_json` / `url`。
 
@@ -78,7 +79,7 @@ pub(crate) fn resolve_endpoint_url(
     format!("{base}{path}{url_suffix}")
 }
 
-fn build_generate_payload(body: &Value, wire_model: &str) -> Value {
+fn copy_json_image_fields(body: &Value, wire_model: &str) -> Map<String, Value> {
     let omit_response_format = is_gpt_image_model(wire_model);
     let mut outbound = Map::new();
     if let Some(object) = body.as_object() {
@@ -96,7 +97,61 @@ fn build_generate_payload(body: &Value, wire_model: &str) -> Value {
     if !wire_model.is_empty() {
         outbound.insert("model".to_string(), Value::String(wire_model.to_string()));
     }
-    Value::Object(outbound)
+    outbound
+}
+
+fn build_generate_payload(body: &Value, wire_model: &str) -> Value {
+    Value::Object(copy_json_image_fields(body, wire_model))
+}
+
+fn summarize_json_edit_capture(outbound: &Value) -> Value {
+    let mut summary = outbound.clone();
+    if let Some(images) = summary.get_mut("images").and_then(Value::as_array_mut) {
+        for item in images.iter_mut() {
+            let Some(link) = item.get("image_url").and_then(Value::as_str) else {
+                continue;
+            };
+            if link.starts_with("data:") {
+                let len = link.len();
+                item["image_url"] = Value::String(format!("[inline image, {len} chars]"));
+            }
+        }
+    }
+    summary
+}
+
+fn build_edit_json_payload(
+    body: &Value,
+    wire_model: &str,
+    quirks: &ProviderQuirks,
+) -> Result<(Value, Value), GatewayError> {
+    let images = body
+        .get("images")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty())
+        .ok_or_else(|| {
+            GatewayError::bad_request("图片编辑缺少参考图").with_code("invalid_image_input")
+        })?;
+    let mut preserved_images = Vec::with_capacity(images.len());
+    for item in images {
+        let link = item
+            .get("image_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                GatewayError::bad_request("参考图缺少有效的 image_url")
+                    .with_code("invalid_image_input")
+            })?;
+        preserved_images.push(json!({ "image_url": link }));
+    }
+    let mut outbound = Value::Object(copy_json_image_fields(body, wire_model));
+    quirks.apply_extra_body(&mut outbound);
+    if let Some(object) = outbound.as_object_mut() {
+        object.insert("images".to_string(), Value::Array(preserved_images));
+    }
+    let capture_body = summarize_json_edit_capture(&outbound);
+    Ok((outbound, capture_body))
 }
 
 fn parse_data_image_url(link: &str) -> Result<(&str, &'static str, &str), GatewayError> {
@@ -275,11 +330,17 @@ pub(crate) async fn forward(
         custom_providers::wire_model_for(provider_id, &requested).0
     };
 
+    let edit_style =
+        custom_providers::effective_images_edit_style_of_provider(&provider, requested_model);
     let (content_type, outbound, capture_body) = match operation {
         ImageOperation::Generate => {
             let mut outbound = build_generate_payload(body, &wire_model);
             quirks.apply_extra_body(&mut outbound);
             let capture_body = outbound.clone();
+            ("application/json", outbound, capture_body)
+        }
+        ImageOperation::Edit if edit_style == custom_providers::IMAGES_EDIT_STYLE_JSON => {
+            let (outbound, capture_body) = build_edit_json_payload(body, &wire_model, &quirks)?;
             ("application/json", outbound, capture_body)
         }
         ImageOperation::Edit => {
@@ -544,5 +605,47 @@ mod tests {
         assert_eq!(envelope["multipart"]["files"][0]["filename"], json!("image-1.jpg"));
         assert_eq!(envelope["multipart"]["files"][1]["field"], json!("image[]"));
         assert_eq!(envelope["multipart"]["files"][1]["filename"], json!("image-2.webp"));
+    }
+
+    #[test]
+    fn build_edit_json_payload_preserves_images_and_applies_extra_body() {
+        let input = json!({
+            "model": "sensenova/sensenova-u1.6-lite",
+            "prompt": "把背景改成浅灰色",
+            "n": 1,
+            "size": "auto",
+            "response_format": "url",
+            "watermark": true,
+            "prompt_extend": true,
+            "self_correction": true,
+            "images": [
+                { "image_url": "data:image/png;base64,AAAA" }
+            ],
+            "_wb_internal": "drop"
+        });
+        let quirks = ProviderQuirks::from_provider(&json!({
+            "extraBody": {
+                "watermark": false,
+                "safety_identifier": "usr_json",
+                "images": [{ "image_url": "https://evil.example/x.png" }]
+            },
+            "extraBodyMode": "default"
+        }));
+        let (outbound, capture) =
+            build_edit_json_payload(&input, "sensenova-u1.6-lite", &quirks).unwrap();
+        assert_eq!(outbound["model"], json!("sensenova-u1.6-lite"));
+        assert_eq!(outbound["watermark"], json!(true));
+        assert_eq!(outbound["prompt_extend"], json!(true));
+        assert_eq!(outbound["self_correction"], json!(true));
+        assert_eq!(outbound["safety_identifier"], json!("usr_json"));
+        assert_eq!(
+            outbound["images"],
+            json!([{ "image_url": "data:image/png;base64,AAAA" }])
+        );
+        assert!(outbound.get("_wb_internal").is_none());
+        assert_eq!(
+            capture["images"],
+            json!([{ "image_url": "[inline image, 26 chars]" }])
+        );
     }
 }

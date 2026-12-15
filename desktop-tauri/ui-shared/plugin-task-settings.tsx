@@ -195,20 +195,26 @@ function PluginTaskItemRow({
   subtitle,
   running,
   blocked,
+  busyKey,
+  actionsLocked,
   t,
   onToggle,
   onSaveTimes,
   onRunNow,
+  onRunAccount,
 }: {
   row: PluginTaskRow
   title: string
   subtitle: string
   running: boolean
   blocked: boolean
+  busyKey: string
+  actionsLocked: boolean
   t: Translator
   onToggle: (enabled: boolean) => void
   onSaveTimes: (times: string[]) => void
   onRunNow: () => void
+  onRunAccount: (account: string) => void
 }) {
   const [expanded, setExpanded] = React.useState(false)
   const last = row.runs.reduce((at, run) => Math.max(at, run.lastRunAt || 0), row.operation?.at || 0)
@@ -300,20 +306,39 @@ function PluginTaskItemRow({
       {hasDetails ? (
         <CollapsibleContent>
           <div className='ck-ptask-runs'>
-            {row.runs.map(run => (
-              <div key={run.account} className='ck-ptask-run-row'>
-                <StatusDot variant={run.running ? 'success' : run.error ? 'destructive' : run.result || run.lastRunAt ? 'success' : 'muted'} pulse={run.running} />
-                <span className='w-[140px] shrink-0 truncate font-medium text-foreground' title={run.name || run.account}>
-                  {run.name || run.account}
-                </span>
-                <span className={cn('min-w-0 flex-1 break-words', run.error ? 'text-destructive' : 'text-muted-foreground')}>
-                  {run.running ? t('执行中…') : run.error || run.result || t('尚未执行')}
-                </span>
-                {run.lastRunAt > 0 ? (
-                  <span className='shrink-0 text-[11px] tabular-nums text-muted-foreground'>{formatShortStamp(run.lastRunAt)}</span>
-                ) : null}
-              </div>
-            ))}
+            {row.runs.map(run => {
+              const accountKey = `${row.provider}:${row.task.id}:${run.account}`
+              const accountRunning = run.running || busyKey === accountKey
+              const isIssue = Boolean(run.error || run.interrupted)
+              return (
+                <div key={run.account} className='ck-ptask-run-row'>
+                  <StatusDot variant={run.running ? 'success' : run.error ? 'destructive' : run.result || run.lastRunAt ? 'success' : 'muted'} pulse={run.running} />
+                  <span className='w-[140px] shrink-0 truncate font-medium text-foreground' title={run.name || run.account}>
+                    {run.name || run.account}
+                  </span>
+                  <span className={cn('min-w-0 flex-1 break-words', run.error ? 'text-destructive' : 'text-muted-foreground')}>
+                    {run.running ? t('执行中…') : run.error || run.result || t('尚未执行')}
+                  </span>
+                  {run.lastRunAt > 0 ? (
+                    <span className='shrink-0 text-[11px] tabular-nums text-muted-foreground'>{formatShortStamp(run.lastRunAt)}</span>
+                  ) : null}
+                  <Button
+                    size='xs'
+                    variant={isIssue || accountRunning ? 'outline' : 'ghost'}
+                    className={cn('h-6 shrink-0 px-2 text-[11px]', !isIssue && !accountRunning && 'ck-ptask-run-retry-hover')}
+                    disabled={actionsLocked || accountRunning}
+                    onClick={() => onRunAccount(run.account)}
+                  >
+                    {accountRunning ? (
+                      <>
+                        <Spinner className='size-2.5' />
+                        <span>{t('运行中')}</span>
+                      </>
+                    ) : t('重试')}
+                  </Button>
+                </div>
+              )
+            })}
           </div>
         </CollapsibleContent>
       ) : null}
@@ -358,9 +383,13 @@ export function PluginTaskSettings({
     return () => { alive.current = false }
   }, [])
 
-  async function change(row: PluginTaskRow, settings?: { enabled?: boolean; times?: string[] }) {
-    if (disabled || row.unavailable || locked.current || (!settings && pluginTaskRunning(row))) return
-    const key = `${row.provider}:${row.task.id}`
+  async function change(row: PluginTaskRow, settings?: { enabled?: boolean; times?: string[] }, account?: string) {
+    const taskKey = `${row.provider}:${row.task.id}`
+    const key = account ? `${taskKey}:${account}` : taskKey
+    const alreadyRunning = account
+      ? row.runs.some(item => item.account === account && item.running)
+      : pluginTaskRunning(row)
+    if (disabled || row.unavailable || locked.current || (!settings && alreadyRunning)) return
     locked.current = true
     setBusy(key)
     setError('')
@@ -369,7 +398,11 @@ export function PluginTaskSettings({
       const result = await latest.current.request<{ accepted?: boolean }>(
         settings ? 'PATCH' : 'POST',
         settings ? '/api/plugins/tasks' : '/api/plugins/tasks/run',
-        { provider: row.provider, task: row.task.id, ...(settings ? { settings } : { background: true }) },
+        {
+          provider: row.provider,
+          task: row.task.id,
+          ...(settings ? { settings } : account ? { account, background: true } : { background: true }),
+        },
       )
       if (!alive.current) return
       if (result?.accepted === true) setNotice(t('任务已交给网关，结果会自动更新；请勿重复执行。'))
@@ -443,10 +476,13 @@ export function PluginTaskSettings({
                       subtitle={parsed.subtitle}
                       running={running}
                       blocked={blocked}
+                      busyKey={busy}
+                      actionsLocked={blocked}
                       t={t}
                       onToggle={enabled => void change(row, { enabled })}
                       onSaveTimes={times => void change(row, { times })}
                       onRunNow={() => void change(row)}
+                      onRunAccount={account => void change(row, undefined, account)}
                     />
                   )
                 })}

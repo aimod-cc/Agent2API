@@ -158,6 +158,9 @@ impl UpdateManager {
         path: &PathBuf,
         cancel: &Arc<AtomicBool>,
     ) -> Result<u64, UpdateError> {
+        if integrity::cached_for_url(target.as_str()).is_none() {
+            self.restore_cached_digests(super::CURRENT_VERSION);
+        }
         let expected = integrity::trusted_digest(target.as_str()).await
             .ok_or_else(|| UpdateError::new("未取得官网安装包校验值，已拒绝下载，请重新检查更新"))?;
         let headers = vec![

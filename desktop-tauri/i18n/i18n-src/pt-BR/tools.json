@@ -398,5 +398,8 @@
   "重新上传包": "Reenviar pacote",
   "额度已用完": "Cota esgotada",
   "默认 {count}": "Padrão {count}",
-  "默认只生成一张。空间不足时先拒绝请求，不消耗生图额度；只清理过期结果，已保存到本机目录的文件不受影响。": "Uma imagem é gerada por padrão. Espaço insuficiente bloqueia a solicitação antes de consumir créditos. Apenas resultados expirados são limpos; arquivos locais não são afetados."
+  "默认只生成一张。空间不足时先拒绝请求，不消耗生图额度；只清理过期结果，已保存到本机目录的文件不受影响。": "Uma imagem é gerada por padrão. Espaço insuficiente bloqueia a solicitação antes de consumir créditos. Apenas resultados expirados são limpos; arquivos locais não são afetados.",
+  "Claude Desktop 仅支持本地命令（stdio）MCP，远程 HTTP 服务会自动通过本机 Node.js 桥接转发；写入后需完全退出并重启 Claude Desktop 生效。": "O Claude Desktop suporta apenas MCP por comando local (stdio); serviços HTTP remotos são encaminhados automaticamente por uma ponte Node.js local. Encerre completamente e reinicie o Claude Desktop para aplicar.",
+  "Claude Desktop 配置文件仅支持本地命令与远程 HTTP 桥接，不支持旧版 SSE": "A configuração do Claude Desktop suporta apenas comandos locais e ponte HTTP remota, não SSE legado",
+  "发现优先级更高的 crushrc；本页只管理 JSON，请在 Crush 中编辑实际配置。": "Um arquivo crushrc de maior prioridade foi encontrado; esta página gerencia apenas JSON, edite a configuração diretamente no Crush."
 }

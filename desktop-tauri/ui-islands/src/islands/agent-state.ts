@@ -1,7 +1,7 @@
 import { target } from './desktop-connection'
 import { t } from '../i18n'
-import type { AgentClient, AgentGatewayKey, AgentOperation, AgentPayload, AgentPreview, AgentProfile } from './agent-types'
-export type { AgentClient, AgentOperation, AgentPayload, AgentPreview, AgentProfile } from './agent-types'
+import type { AgentClient, AgentGatewayKey, AgentOperation, AgentPayload, AgentPreview, AgentProfile, AgentSourceOverride } from './agent-types'
+export type { AgentClient, AgentOperation, AgentPayload, AgentPreview, AgentProfile, AgentSourceOverride } from './agent-types'
 
 export type AgentScope = 'client' | 'server'
 
@@ -313,26 +313,69 @@ export async function importFromClient(client: AgentClient): Promise<void> {
   } catch (error) { toast(errorMessage(error), 'err') }
 }
 
-export async function requestPreview(client: AgentClient, profile: AgentProfile | undefined, operation: AgentOperation, creating = false): Promise<AgentPreview> {
-  const call = activeBridge().previewAgentProfile
-  if (!call) throw new Error(t('当前环境不支持预览'))
-  return call({ clientId: client.id, profileId: creating ? '' : (profile?.id || ''), ...(profile ? { profile } : {}), operation,
-    ...(operation.startsWith('native-') || operation.startsWith('config-') ? { nativeRevision: client.nativeRevision } : {}),
-    ...(operation.startsWith('config-') ? { revision: client.revision, liveId: profile?.liveId || '', configPath: client.configPath } : {}) })
+export type PreviewOptions = {
+  includeUnchanged?: boolean
+  parseProfile?: boolean
+  sourceOverrides?: AgentSourceOverride[]
 }
 
-export async function applyProfile(client: AgentClient, profile: AgentProfile, operation: AgentOperation, preview: AgentPreview, creating = false): Promise<void> {
+export async function requestPreview(
+  client: AgentClient,
+  profile: AgentProfile | undefined,
+  operation: AgentOperation,
+  creating = false,
+  options?: PreviewOptions
+): Promise<AgentPreview> {
+  const call = activeBridge().previewAgentProfile
+  if (!call) throw new Error(t('当前环境不支持预览'))
+  return call({
+    clientId: client.id,
+    profileId: creating ? '' : (profile?.id || ''),
+    ...(profile ? { profile } : {}),
+    operation,
+    ...(operation.startsWith('native-') || operation.startsWith('config-') ? { nativeRevision: client.nativeRevision } : {}),
+    ...(operation.startsWith('config-') ? { revision: client.revision, liveId: profile?.liveId || '', configPath: client.configPath } : {}),
+    ...(options?.includeUnchanged ? { includeUnchanged: true } : {}),
+    ...(options?.parseProfile ? { parseProfile: true } : {}),
+    ...(options?.sourceOverrides?.length ? { sourceOverrides: options.sourceOverrides } : {}),
+  })
+}
+
+export async function applyProfile(
+  client: AgentClient,
+  profile: AgentProfile,
+  operation: AgentOperation,
+  preview: AgentPreview,
+  creating = false,
+  sourceOverrides?: AgentSourceOverride[]
+): Promise<void> {
   const call = activeBridge().applyAgentProfile
   if (!call) throw new Error(t('当前环境不支持应用'))
   const direct = operation.startsWith('native-') || operation.startsWith('config-')
-  const result = await mutation(client.id, () => call({ clientId: client.id, profileId: creating ? '' : profile.id, operation, token: preview.token,
+  const result = await mutation(client.id, () => call({
+    clientId: client.id,
+    profileId: creating ? '' : profile.id,
+    operation,
+    token: preview.token,
     ...(direct ? { profile, nativeRevision: client.nativeRevision } : {}),
-    ...(operation.startsWith('config-') ? { revision: client.revision, liveId: profile.liveId || '', configPath: client.configPath } : {}) }))
+    ...(operation.startsWith('config-') ? { revision: client.revision, liveId: profile.liveId || '', configPath: client.configPath } : {}),
+    ...(sourceOverrides?.length ? { sourceOverrides } : {}),
+  }))
   if (!result.applied?.verified) throw new Error(t('客户端配置写入后未通过校验'))
   if (operation === 'config-delete') { toast(t('配置已删除，客户端文件已同步更新')); return }
-  toast(result.applied.changed ? client.id === 'dsh'
-    ? t('配置文件已写入并校验；尚未验证 DSH 是否加载，请在所选客户端新建会话确认。')
-    : t('配置已应用并读回校验；请重开客户端或会话') : t('客户端配置已经一致，无需写入'))
+  const notices = result.applied.notices?.filter(Boolean) || []
+  if (!result.applied.changed) {
+    toast(t('配置已保存，客户端文件已经一致'))
+    return
+  }
+  const baseMessage = client.id === 'dsh'
+    ? t('配置已写入并自动备份；请在所选客户端新建会话确认')
+    : operation === 'config-disable'
+      ? t('配置已停用并自动备份')
+      : client.needsRestart
+        ? t('已应用到 {name} 并自动备份，请重开客户端或会话', { name: client.name })
+        : t('已应用到 {name} 并自动备份', { name: client.name })
+  toast(notices.length ? `${baseMessage}（${notices[0]}）` : baseMessage)
 }
 
 export async function restoreClient(client: AgentClient, operation: AgentOperation, preview: AgentPreview): Promise<void> {

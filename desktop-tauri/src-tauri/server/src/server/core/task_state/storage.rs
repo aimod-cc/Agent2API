@@ -242,3 +242,27 @@ pub(super) fn change(
     log_recovery(recovered);
     Ok(result)
 }
+
+pub(super) fn mutate_all(mutate: impl FnOnce(&mut States) -> bool) -> Result<bool, String> {
+    let db = database()?;
+    let file = db.file().to_path_buf();
+    let (changed, recovered) = db
+        .with_mut(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| format!("锁定任务状态失败: {error}"))?;
+            let mut stored = read_states(&tx)?;
+            let recovered = preserve_damage(&tx, &stored)?;
+            let changed = mutate(&mut stored.states);
+            if recovered.is_some() || stored.migrated || changed {
+                write_states(&tx, &stored.states)?;
+                tx.commit().map_err(|error| format!("提交任务状态失败: {error}"))?;
+                let version = query_data_version(conn);
+                update_cache(file.clone(), version, Arc::new(stored.states));
+            }
+            Ok::<_, String>((changed, recovered))
+        })
+        .ok_or_else(|| "任务状态数据库不可用".to_string())??;
+    log_recovery(recovered);
+    Ok(changed)
+}

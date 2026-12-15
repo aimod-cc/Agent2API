@@ -173,6 +173,7 @@ export function ModelsView() {
           enabled: boolean
           reasoning: string
           protocol?: string
+          imagesEditStyle?: string
           capabilities?: Record<string, unknown>
         } = {
           id: itemId,
@@ -180,6 +181,7 @@ export function ModelsView() {
           reasoning: typeof item.reasoning === 'string' ? item.reasoning : '',
         }
         if (item.protocol) row.protocol = item.protocol
+        if (item.imagesEditStyle) row.imagesEditStyle = item.imagesEditStyle
         if (item.capabilities && Object.keys(item.capabilities).length > 0) {
           row.capabilities = item.capabilities
         }

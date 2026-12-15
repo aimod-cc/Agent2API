@@ -76,16 +76,20 @@ pub(super) async fn parse(request: Request, state: &ServerState) -> Result<Value
         .map_err(|_| invalid("无法解析 multipart/form-data，请检查 boundary"))?;
     let mut payload = Map::new();
     let mut images = Vec::new();
+    let mut field_count = 0usize;
     while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|_| invalid("图片上传表单不完整"))?
     {
         let name = field.name().unwrap_or("").to_string();
-        if matches!(name.as_str(), "mask" | "input_fidelity") {
-            return Err(invalid(format!(
-                "当前参考图编辑通道不支持 {name}，请在 prompt 中描述修改范围"
-            )));
+        if name.is_empty() || name.starts_with("_wb_") {
+            return Err(invalid("图片编辑表单字段名无效"));
+        }
+        if name == "mask" {
+            return Err(invalid(
+                "当前参考图编辑通道不支持 mask，请在 prompt 中描述修改范围",
+            ));
         }
         if image_field(&name) {
             if images.len() >= MAX_IMAGES {
@@ -102,8 +106,9 @@ pub(super) async fn parse(request: Request, state: &ServerState) -> Result<Value
             let mime = mime_of(&data)?;
             images.push(json!({ "image_url": format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data)) }));
         } else {
-            if !super::images::parameter_supported(&name) {
-                return Err(invalid(format!("图片编辑不支持参数 {name}")));
+            field_count += 1;
+            if field_count > 64 {
+                return Err(invalid("图片编辑表单字段数量过多"));
             }
             if payload.contains_key(&name) {
                 return Err(invalid(format!("参数 {name} 不能重复提交")));
@@ -117,14 +122,38 @@ pub(super) async fn parse(request: Request, state: &ServerState) -> Result<Value
                 "n" | "output_compression" | "partial_images" | "stream"
             ) {
                 serde_json::from_str(&text).map_err(|_| invalid(format!("参数 {name} 格式无效")))?
-            } else {
+            } else if super::images::parameter_supported(&name) {
                 Value::String(text)
+            } else {
+                parse_extra_multipart_field(&text)
             };
             payload.insert(name, value);
         }
     }
     payload.insert("images".to_string(), Value::Array(images));
     Ok(Value::Object(payload))
+}
+
+fn parse_extra_multipart_field(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed == "true" {
+        return Value::Bool(true);
+    }
+    if trimmed == "false" {
+        return Value::Bool(false);
+    }
+    if trimmed == "null" {
+        return Value::Null;
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+            return parsed;
+        }
+    }
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Number>(trimmed) {
+        return Value::Number(parsed);
+    }
+    Value::String(raw.to_string())
 }
 
 pub(super) async fn prepare(payload: &mut Value) -> Result<(), GatewayError> {
@@ -252,4 +281,19 @@ pub(super) fn inspect_bytes(bytes: &[u8]) -> Result<(u32, u32), GatewayError> {
         .decode()
         .map_err(|_| invalid("图片解码失败或边长超过 8192"))?;
     Ok((decoded.width(), decoded.height()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_extra_multipart_field_parses_scalars_and_preserves_strings() {
+        assert_eq!(parse_extra_multipart_field("true"), Value::Bool(true));
+        assert_eq!(parse_extra_multipart_field("false"), Value::Bool(false));
+        assert_eq!(parse_extra_multipart_field("42"), json!(42));
+        assert_eq!(parse_extra_multipart_field("007"), json!("007"));
+        assert_eq!(parse_extra_multipart_field("16:9"), json!("16:9"));
+        assert_eq!(parse_extra_multipart_field(r#"{"a":1}"#), json!({"a": 1}));
+    }
 }

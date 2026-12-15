@@ -150,6 +150,8 @@ fn record_rejection(
         total_bytes: resources.total_bytes,
         used_bytes: resources.container_bytes.unwrap_or(resources.process_bytes),
         os_pressure_level: resources.os_pressure_level,
+        commit_available_bytes: resources.commit_available_bytes,
+        commit_limit_bytes: resources.commit_limit_bytes,
     }
 }
 

@@ -553,13 +553,22 @@ pub fn request_source(
     identity: Option<axum::extract::Extension<crate::server::request_stats::ApiKeyIdentity>>,
     client_ip: Option<axum::extract::Extension<crate::server::request_stats::RequestClientIp>>,
 ) -> crate::server::request_stats::RequestSource {
+    request_source_at(headers, "", identity, client_ip)
+}
+
+pub fn request_source_at(
+    headers: &axum::http::HeaderMap,
+    endpoint: &str,
+    identity: Option<axum::extract::Extension<crate::server::request_stats::ApiKeyIdentity>>,
+    client_ip: Option<axum::extract::Extension<crate::server::request_stats::RequestClientIp>>,
+) -> crate::server::request_stats::RequestSource {
     let behavior_client = crate::server::core::client::classify(
         headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok()).unwrap_or(""),
     );
     let snapshot = crate::server::config::client_identification::current();
     let defaults = crate::server::core::client::ClientSettings::default();
     let (client, evidence) = crate::server::core::client::identify(
-        crate::server::core::client::ClientEvidence::capture(headers),
+        crate::server::core::client::ClientEvidence::capture(headers).with_endpoint(endpoint),
         snapshot.settings.as_ref().unwrap_or(&defaults),
     );
     crate::server::request_stats::RequestSource {

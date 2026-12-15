@@ -1170,6 +1170,12 @@ const BRIDGE_JS: &str = r#"
       label: window.__TAURI_INTERNALS__.metadata.currentWebview.label,
     }, callback),
     takeTrayUpdateCheck: () => invoke('take_update_check_request'),
+    // 网页深链接导入（agent2api://）：先订阅通知，订阅就绪后自动拉取冷启动或重建前的待确认队列。
+    onDeepLinkImport: callback => on('deep-link:import', callback, {
+      kind: 'WebviewWindow',
+      label: window.__TAURI_INTERNALS__.metadata.currentWebview.label,
+    }, callback),
+    takeDeepLinkImports: () => invoke('take_deep_link_imports'),
     onFloatIslandNavigate: callback => on('float-island-navigate', callback, {
       kind: 'WebviewWindow',
       label: window.__TAURI_INTERNALS__.metadata.currentWebview.label,

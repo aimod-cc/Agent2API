@@ -14,6 +14,8 @@ pub struct ClientEvidence {
     pub user_agent: String,
     #[serde(default)]
     pub user_agent_truncated: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub endpoint: String,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
@@ -70,6 +72,18 @@ impl ClientEvidence {
         evidence
     }
 
+    /// 绑定网关入口路径（仅专用入口如 `/claude-desktop/v1/messages` 传入，普通入口留空以兼容旧数据）。
+    pub fn with_endpoint(mut self, endpoint: &str) -> Self {
+        let trimmed = endpoint.trim();
+        if trimmed.starts_with('/') {
+            let (bounded_path, _) = bounded(trimmed, MAX_HEADER_BYTES);
+            self.endpoint = bounded_path;
+        } else {
+            self.endpoint.clear();
+        }
+        self
+    }
+
     pub fn value(&self, header: &str) -> &str {
         if header == "user-agent" { &self.user_agent }
         else { self.headers.get(header).map(String::as_str).unwrap_or("") }
@@ -84,6 +98,12 @@ impl ClientEvidence {
         let (ua, truncated) = bounded(&self.user_agent, MAX_UA_BYTES);
         self.user_agent = ua;
         self.user_agent_truncated |= truncated;
+        let endpoint = self.endpoint.trim().to_string();
+        if endpoint.starts_with('/') {
+            self.endpoint = bounded(&endpoint, MAX_HEADER_BYTES).0;
+        } else {
+            self.endpoint.clear();
+        }
         self.headers.retain(|name, _| IDENTITY_HEADERS.contains(&name.as_str()));
         for (name, text) in &mut self.headers {
             let (value, truncated) = bounded(text, MAX_HEADER_BYTES);

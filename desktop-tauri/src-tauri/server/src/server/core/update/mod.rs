@@ -38,7 +38,9 @@ pub use version::{
     server_bundle_name, set_desktop_shell, UpdateError, DEFAULT_REPO, MAX_INSTALLER_BYTES,
     SOURCE_REPO,
 };
-pub use integrity::{download_plan, parse_digest};
+pub use integrity::{
+    cached_for_url, download_plan, parse_digest, DigestStore, DIGEST_FETCH_TIMEOUT_MS,
+};
 
 /// 桌面端连接本服务端时要求的最低客户端版本；留空表示仅做版本差异提示不强制拦截。
 /// 出现不兼容的管理协议或接口变更时提高该常量，旧桌面端连接时会被引导先更新或改用浏览器。

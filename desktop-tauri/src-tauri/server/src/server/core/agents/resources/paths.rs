@@ -30,12 +30,16 @@ pub fn for_detection(def: &ClientDef, detection: &paths::Detection) -> ResourceP
             ResourcePaths { prompt: Some(root.join("CLAUDE.md")), skills: vec![root.join("skills")], mcp: json_mcp(mcp, vec!["mcpServers"]),
                 note: "管理用户级 CLAUDE.md、Skill 与 MCP；项目级和托管设置仍可覆盖它们。" }
         }
-        "claude-desktop" => ResourcePaths {
-            prompt: None,
-            skills: Vec::new(),
-            mcp: None,
-            note: "Claude Desktop 3P 模式的本地配置与官方目录隔离，暂不在此页自动修改 MCP / Skill；内置 Code 模式的提示词、Skill 与 MCP 与 Claude Code 共用，请在「Claude Code」中管理。",
-        },
+        "claude-desktop" => {
+            let mcp_path = super::super::claude_desktop_paths::active_mcp_config_path(&config);
+            let skills_root = dir("CLAUDE_CONFIG_DIR", home.join(".claude")).join("skills");
+            ResourcePaths {
+                prompt: None,
+                skills: vec![skills_root],
+                mcp: json_mcp(mcp_path, vec!["mcpServers"]),
+                note: "MCP 写入当前生效模式对应的 claude_desktop_config.json（3P 模式写入 Claude-3p，官方模式写入 Claude），仅支持 stdio 命令（远程 HTTP 服务自动经本地 Node 桥接）；本地 Skill 与 Claude Code 共用 ~/.claude/skills。",
+            }
+        }
         "codex" => ResourcePaths { prompt: Some(parent.join("AGENTS.md")), skills: vec![home.join(".agents/skills"), parent.join("skills")],
             mcp: Some((config, ConfigFormat::Toml, vec!["mcp_servers"])), note: "Skill 同时列出共享 .agents/skills 与旧 .codex/skills；MCP 保留 TOML 注释与其它设置。" },
         "gemini-cli" => ResourcePaths { prompt: Some(parent.join("GEMINI.md")), skills: vec![parent.join("skills")], mcp: json_mcp(config, vec!["mcpServers"]),
@@ -68,6 +72,41 @@ pub fn for_detection(def: &ClientDef, detection: &paths::Detection) -> ResourceP
         "kimi-code" => ResourcePaths { prompt: None, skills: vec![home.join(".kimi/skills"), home.join(".config/agents/skills")],
             mcp: json_mcp(dir("KIMI_SHARE_DIR", home.join(".kimi")).join("mcp.json"), vec!["mcpServers"]),
             note: "支持 Kimi 用户级 Skill 与 MCP；Skill 路径独立于 KIMI_SHARE_DIR，项目 AGENTS.md 不在此页修改。" },
+        "cline" => {
+            let cline_dir = dir("CLINE_DIR", home.join(".cline"));
+            let mcp_path = std::env::var_os("CLINE_MCP_SETTINGS_PATH")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| parent.join("cline_mcp_settings.json"));
+            ResourcePaths {
+                prompt: None,
+                skills: vec![cline_dir.join("skills"), home.join(".agents/skills")],
+                mcp: json_mcp(mcp_path, vec!["mcpServers"]),
+                note: "支持 Cline CLI 用户级 Skill（~/.cline/skills 与 ~/.agents/skills）与 cline_mcp_settings.json 中的 MCP；远程 HTTP 服务使用 streamableHttp 类型。",
+            }
+        }
+        "zed" => ResourcePaths {
+            prompt: None,
+            skills: vec![home.join(".agents/skills")],
+            mcp: Some((config, ConfigFormat::Jsonc, vec!["context_servers"])),
+            note: "支持 Zed 全局 Skill（~/.agents/skills）与 settings.json 中的 context_servers（MCP），保留 JSONC 注释与其它编辑器设置。",
+        },
+        "crush" => {
+            let skills_root = dir("CRUSH_SKILLS_DIR", parent.join("skills"));
+            let mcp = (!detection.unsupported).then(|| (config, ConfigFormat::Json, vec!["mcp"]));
+            ResourcePaths {
+                prompt: None,
+                skills: vec![skills_root, home.join(".agents/skills")],
+                mcp,
+                note: "支持 Crush 用户级 Skill 与 crush.json 中的 mcp 配置；若同目录存在优先级更高的 crushrc，将禁止写入 JSON MCP 配置。",
+            }
+        }
+        "qoder" => ResourcePaths {
+            prompt: None,
+            skills: vec![parent.join("skills")],
+            mcp: json_mcp(config, vec!["mcpServers"]),
+            note: "支持 Qoder CLI 用户级 Skill 与 settings.json 中的 mcpServers（兼容国际版 .qoder 与国内版 .qoder-cn 目录）。",
+        },
         "vscode-copilot" => ResourcePaths {
             prompt: None,
             skills: vec![home.join(".copilot").join("skills"), home.join(".agents").join("skills")],
@@ -114,5 +153,39 @@ pub fn for_detection(def: &ClientDef, detection: &paths::Detection) -> ResourceP
         }
         _ => ResourcePaths { prompt: None, skills: Vec::new(), mcp: None,
             note: "这个客户端的用户级资源路径与写入格式尚未完成核实，暂不修改；模型配置仍可正常管理。" },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::agents::registry;
+
+    #[test]
+    fn every_registered_agent_has_skills_and_mcp_mapping() {
+        for def in registry::CLIENTS {
+            let detection = paths::Detection {
+                path: PathBuf::from(match def.id {
+                    "claude-desktop" => "/tmp/Claude/claude_desktop_config.json",
+                    "cline" => "/tmp/.cline/data/settings/providers.json",
+                    "zed" => "/tmp/zed/settings.json",
+                    "crush" => "/tmp/crush/crush.json",
+                    "qoder" => "/tmp/.qoder/settings.json",
+                    "dsh" => "/tmp/.dsh/cordis.patch.yml",
+                    _ => "/tmp/agent/config.json",
+                }),
+                override_path: String::new(),
+                detected: true,
+                evidence: Vec::new(),
+                version: String::new(),
+                unsupported: false,
+                note: None,
+                config_targets: Vec::new(),
+                resource_path: (def.id == "dsh").then(|| PathBuf::from("/tmp/.dsh/cordis.patch.yml")),
+            };
+            let res = for_detection(def, &detection);
+            assert!(!res.skills.is_empty(), "client {} missing skills root", def.id);
+            assert!(res.mcp.is_some(), "client {} missing mcp config path", def.id);
+        }
     }
 }

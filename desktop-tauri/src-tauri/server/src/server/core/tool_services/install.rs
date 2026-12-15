@@ -12,6 +12,7 @@
 //! 所有写入都走既有的预览 + 确认令牌（MCP）或原子写（Skill），失败不会留下
 //! 半套配置。
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -109,6 +110,7 @@ pub fn install_skill_files(
     client_ids: &[String],
 ) -> Vec<InstallOutcome> {
     let mut outcomes = Vec::new();
+    let mut written_paths = HashSet::new();
     for client_id in client_ids {
         let Some(def) = agents::find(client_id) else {
             outcomes.push(InstallOutcome::failed(client_id, client_id, "未知客户端"));
@@ -125,9 +127,16 @@ pub fn install_skill_files(
             .map(|root| skill_dir(root, pkg))
             .find(|path| path.exists())
             .unwrap_or_else(|| skill_dir(&roots[0], pkg));
+        if written_paths.contains(&target) {
+            outcomes.push(InstallOutcome::ok(client_id, def.name, target.display().to_string()));
+            continue;
+        }
         let clean_managed = is_custom && target.exists() && marker_is_ours_for(&target, service, pkg);
         match write_skill_pack(&target, contents, clean_managed) {
-            Ok(()) => outcomes.push(InstallOutcome::ok(client_id, def.name, target.display().to_string())),
+            Ok(()) => {
+                written_paths.insert(target.clone());
+                outcomes.push(InstallOutcome::ok(client_id, def.name, target.display().to_string()));
+            }
             Err(error) => outcomes.push(InstallOutcome::failed(client_id, def.name, error)),
         }
     }
@@ -235,6 +244,7 @@ pub fn uninstall_skill(service: &str, client_ids: &[String]) -> Vec<InstallOutco
 
 pub fn uninstall_skill_by_package(service: &str, pkg: &str, client_ids: &[String]) -> Vec<InstallOutcome> {
     let mut outcomes = Vec::new();
+    let mut removed_paths = HashSet::new();
     for client_id in client_ids {
         let Some(def) = agents::find(client_id) else {
             outcomes.push(InstallOutcome::failed(client_id, client_id, "未知客户端"));
@@ -243,6 +253,10 @@ pub fn uninstall_skill_by_package(service: &str, pkg: &str, client_ids: &[String
         let mut removed = Vec::new();
         for root in resources::skill_roots(def) {
             let target = skill_dir(&root, pkg);
+            if removed_paths.contains(&target) {
+                removed.push(target.display().to_string());
+                continue;
+            }
             if !target.exists() || !marker_is_ours_for(&target, service, pkg) {
                 continue;
             }
@@ -251,7 +265,10 @@ pub fn uninstall_skill_by_package(service: &str, pkg: &str, client_ids: &[String
                 continue;
             }
             match std::fs::remove_dir_all(&target) {
-                Ok(()) => removed.push(target.display().to_string()),
+                Ok(()) => {
+                    removed_paths.insert(target.clone());
+                    removed.push(target.display().to_string());
+                }
                 Err(error) => outcomes.push(InstallOutcome::failed(client_id, def.name, format!("删除失败：{error}"))),
             }
         }
@@ -290,6 +307,13 @@ pub fn mcp_targets_for(
             rows.push(json!({ "key": def.id, "label": def.name, "path": detection.path,
                 "detected": detection.detected, "installed": false, "supported": false,
                 "note": detection.note.unwrap_or_else(|| "请先在 Agent 页选择 DSH 配置目标并启动一次客户端。".into()) }));
+            continue;
+        }
+        if def.id == "crush" && resources::mcp_config_path(def).is_none() {
+            let detection = agents::paths::detect(def);
+            rows.push(json!({ "key": def.id, "label": def.name, "path": detection.path,
+                "detected": detection.detected, "installed": false, "supported": false,
+                "note": detection.note.unwrap_or_else(|| "发现优先级更高的 crushrc；本页只管理 JSON，请在 Crush 中编辑实际配置。".into()) }));
             continue;
         }
         let Some(path) = resources::mcp_config_path(def) else {
@@ -343,6 +367,7 @@ fn timeout_entry(def: &agents::ClientDef, timeout: u64) -> Value {
         "zcode" => json!({ "timeoutMs": millis }),
         "claude-code" => json!({ "timeout": millis }),
         "codex" => json!({ "tool_timeout_sec": timeout }),
+        "cline" | "crush" => json!({ "timeout": timeout }),
         "dsh" => json!({ "toolCallTimeoutMs": millis }),
         _ => Value::Null,
     }
@@ -364,7 +389,7 @@ fn mcp_entry(
     api_key: &str,
     bridge: Option<&Path>,
     timeout: u64,
-) -> Value {
+) -> Result<Value, String> {
     let authorization = format!("Bearer {api_key}");
     let extra = timeout_entry(def, timeout);
     let base = match bridge {
@@ -378,13 +403,27 @@ fn mcp_entry(
                 env["AGENT2API_VISION_TIMEOUT_MS"] =
                     json!(timeout.saturating_mul(1000).saturating_add(60_000).to_string());
             }
+            let node_cmd = if def.id == "claude-desktop" {
+                super::image_bridge::node_binary()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|_| "node".into())
+            } else {
+                "node".into()
+            };
             match def.id {
-                "opencode" => json!({ "type": "local", "command": ["node", bridge_path], "environment": env }),
-                "zcode" => json!({ "type": "stdio", "command": "node", "args": [bridge_path], "env": env }),
-                _ => json!({ "command": "node", "args": [bridge_path], "env": env }),
+                "opencode" => json!({ "type": "local", "command": [node_cmd, bridge_path], "environment": env }),
+                "zcode" | "crush" => json!({ "type": "stdio", "command": node_cmd, "args": [bridge_path], "env": env }),
+                "cline" => json!({ "type": "stdio", "command": node_cmd, "args": [bridge_path], "env": env, "disabled": false, "autoApprove": [] }),
+                "zed" => json!({ "command": node_cmd, "args": [bridge_path], "env": env, "enabled": true }),
+                _ => json!({ "command": node_cmd, "args": [bridge_path], "env": env }),
             }
         }
         None => match def.id {
+            "claude-desktop" => {
+                let mut headers = BTreeMap::new();
+                headers.insert("Authorization".into(), authorization);
+                return super::http_bridge::entry(url, &headers, timeout);
+            }
             "opencode" => json!({
                 "type": "remote",
                 "url": url,
@@ -402,6 +441,18 @@ fn mcp_entry(
                 "url": url,
                 "http_headers": { "Authorization": authorization },
             }),
+            "cline" => json!({
+                "type": "streamableHttp",
+                "url": url,
+                "headers": { "Authorization": authorization },
+                "disabled": false,
+                "autoApprove": [],
+            }),
+            "zed" => json!({
+                "url": url,
+                "headers": { "Authorization": authorization },
+                "enabled": true,
+            }),
             _ => json!({
                 "type": "http",
                 "url": url,
@@ -410,7 +461,7 @@ fn mcp_entry(
         },
     };
     let _ = service;
-    merge_entry(base, extra)
+    Ok(merge_entry(base, extra))
 }
 
 fn write_mcp_entry(def: &agents::ClientDef, name: &str, config: Value) -> Result<String, String> {
@@ -540,7 +591,15 @@ pub fn install_builtin_mcp(
         }
         let mut config = if let Some(bridge) = &image_bridge {
             merge_entry(super::image_bridge::entry(def, &url, api_key, bridge), timeout_entry(def, timeout))
-        } else { mcp_entry(def, service, &url, api_key, bridge.as_deref(), timeout) };
+        } else {
+            match mcp_entry(def, service, &url, api_key, bridge.as_deref(), timeout) {
+                Ok(entry) => entry,
+                Err(error) => {
+                    outcomes.push(InstallOutcome::failed(client_id, def.name, error));
+                    continue;
+                }
+            }
+        };
         if def.id == "dsh" {
             config["serverName"] = json!(name);
             config["transport"] = json!(if mode == "bridge" { "stdio" } else { "streamable-http" });

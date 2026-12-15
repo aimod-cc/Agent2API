@@ -1,13 +1,16 @@
 import * as React from 'react'
 import {
+  Alert,
   Badge,
   Button,
-  Checkbox,
   Empty,
   Field,
   FieldLabel,
   Input,
   Label,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   RadioGroup,
   RadioGroupItem,
   SearchInput,
@@ -18,11 +21,24 @@ import { t } from '../i18n'
 import { newId } from '../../../ui-shared/ids'
 import { AgentIcon, AgentSelect } from './agent-actions'
 import { catalogModel, type CatalogModel } from './agent-catalog'
-import { AGENT_MODEL_LIMIT, blankModel, selectProfileModels } from './agent-model'
+import {
+  AGENT_MODEL_LIMIT,
+  blankModel,
+  recommendedModelLimit,
+  selectProfileModels,
+} from './agent-model'
 import { defaultModelLevels, modelFieldNote, modelFields, modelLevels } from './agent-model-config'
+import {
+  CatalogEntryText,
+  CatalogGroupText,
+  GatewayCatalogPicker,
+  catalogSearchTokens,
+  filterCatalogItems,
+  matchesCatalogTokens,
+  type CatalogTab,
+} from './agent-model-picker'
+import { toast } from './agent-state'
 import type { AgentClient, AgentModel, AgentProfile } from './agent-types'
-
-type CatalogTab = 'group' | 'model'
 
 function formatTokenCount(n?: number | null): string {
   if (n == null) return '—'
@@ -38,49 +54,6 @@ function capLabel(key: string): string {
     supportsVideo: t('视频输入'),
     supportsReasoning: t('思考能力'),
   }[key] || key
-}
-
-function filterByTab(catalog: CatalogModel[], tab: CatalogTab, keyword: string): CatalogModel[] {
-  const q = keyword.trim().toLowerCase()
-  return catalog.filter(item => {
-    const isGroup = Boolean(item.routingGroup)
-    if (tab === 'group' ? !isGroup : isGroup) return false
-    if (!q) return true
-    return `${item.name} ${item.id} ${item.groupSummary || ''}`.toLowerCase().includes(q)
-  })
-}
-
-/**
- * 目录条目的「ID 在左、展示名在右」。路由只认模型 ID，所以 ID 是主文字；
- * 展示名只在与之不同时作为补充，空间不够时先让展示名让位、保住 ID。
- */
-export function CatalogEntryText({ id, name, idClass }: { id: string; name?: string; idClass?: string }) {
-  return (
-    <span className='grid min-w-0 flex-1 grid-cols-[minmax(0,max-content)_minmax(0,1fr)] items-center gap-2 text-left'>
-      <code className={cn('truncate text-[12.5px] font-medium text-foreground', idClass)}>{id}</code>
-      {name && name !== id ? <span className='min-w-0 truncate text-[11.5px] text-muted-foreground'>{name}</span> : null}
-    </span>
-  )
-}
-
-/** 路由组条目，同上：组 ID 在左，展示名在右，第二行是成员模型。 */
-export function CatalogGroupText({ item }: { item: CatalogModel }) {
-  return (
-    <div className='flex min-w-0 flex-1 items-center gap-2 text-left'>
-      <div className='min-w-0 flex-1'>
-        <div className='flex min-w-0 items-center gap-1.5'>
-          <code className='truncate text-[12.5px] font-medium text-foreground'>{item.id}</code>
-          {item.memberCount != null ? (
-            <span className='shrink-0 text-[11px] text-muted-foreground'>· {t('{n} 个模型', { n: item.memberCount })}</span>
-          ) : null}
-        </div>
-        {item.groupSummary ? <div className='truncate text-[11px] text-muted-foreground'>{item.groupSummary}</div> : null}
-      </div>
-      {item.name !== item.id ? (
-        <span className='max-w-[34%] shrink-0 truncate text-[11px] text-muted-foreground'>{item.name}</span>
-      ) : null}
-    </div>
-  )
 }
 
 /**
@@ -116,9 +89,10 @@ export function SplitModelsWorkspace({
   }
 
   const groupCount = React.useMemo(() => catalog.filter(item => item.routingGroup).length, [catalog])
-  const modelCount = catalog.length - groupCount
   const [tab, setTab] = React.useState<CatalogTab>(groupCount > 0 ? 'group' : 'model')
   const [search, setSearch] = React.useState('')
+  const [selectedSearch, setSelectedSearch] = React.useState('')
+  const [trimOpen, setTrimOpen] = React.useState(false)
   const [expandedKey, setExpandedKey] = React.useState<string | null>(null)
   const [manualId, setManualId] = React.useState('')
   const [manualName, setManualName] = React.useState('')
@@ -129,8 +103,19 @@ export function SplitModelsWorkspace({
 
   const selectedIds = React.useMemo(() => new Set(draft.models.map(m => m.id).filter(Boolean)), [draft.models])
   const catalogById = React.useMemo(() => new Map(catalog.map(m => [m.id, m])), [catalog])
-  const matches = React.useMemo(() => filterByTab(catalog, tab, search), [catalog, tab, search])
   const remaining = Math.max(0, AGENT_MODEL_LIMIT - draft.models.length)
+  const recLimit = recommendedModelLimit(client.id)
+  const selectedCount = draft.models.filter(m => m.id).length
+  const overRecommended = recLimit !== null && selectedCount > recLimit
+  const nonToolCount = React.useMemo(() => draft.models.filter(m => m.supportsTools === false).length, [draft.models])
+  const nonReasoningCount = React.useMemo(() => draft.models.filter(m => m.supportsReasoning === false).length, [draft.models])
+  const hasTrimOptions = isGateway && (nonToolCount > 0 || nonReasoningCount > 0 || overRecommended)
+  const filteredSelected = React.useMemo(() => {
+    const tokens = catalogSearchTokens(selectedSearch)
+    return draft.models
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => matchesCatalogTokens(`${item.id} ${item.name}`, tokens))
+  }, [draft.models, selectedSearch])
   const fields = modelFields(client, draft)
   const visibleCapabilities = fields.filter(key => key.startsWith('supports'))
   const legacyKimi = client.id === 'kimi-code' && /(?:^|[/\\])\.kimi[/\\]config\.toml$/.test(client.resolvedPath)
@@ -149,13 +134,43 @@ export function SplitModelsWorkspace({
     }
   }
 
-  const selectAllVisible = () => {
-    const additions = matches
-      .filter(m => !selectedIds.has(m.id))
-      .slice(0, remaining)
-      .map(m => catalogModel(client, m))
-    if (!additions.length) return
+  const batchAdd = (items: CatalogModel[]) => {
+    if (disabled || remaining <= 0) return
+    const seen = new Set(selectedIds)
+    const missing: CatalogModel[] = []
+    for (const item of items) {
+      if (!item.id || seen.has(item.id)) continue
+      seen.add(item.id)
+      missing.push(item)
+    }
+    if (!missing.length) return
+    const additions = missing.slice(0, remaining).map(item => catalogModel(client, item))
     replaceModels([...draft.models, ...additions])
+    if (missing.length > remaining) {
+      toast(t('已达最多 {limit} 个模型上限，已补充前 {added} 个', { limit: AGENT_MODEL_LIMIT, added: additions.length }), 'err')
+    }
+  }
+
+  const batchRemove = (ids: string[]) => {
+    if (disabled || !ids.length) return
+    const removeSet = new Set(ids)
+    replaceModels(draft.models.filter(m => !removeSet.has(m.id)))
+  }
+
+  const trimToLimit = (limit: number) => {
+    if (disabled || draft.models.length <= limit) return
+    const defaultItem = draft.model ? draft.models.find(m => m.id === draft.model) : undefined
+    const rest = defaultItem ? draft.models.filter(m => m.id !== defaultItem.id) : draft.models
+    const next = defaultItem ? [defaultItem, ...rest.slice(0, Math.max(0, limit - 1))] : rest.slice(0, limit)
+    replaceModels(next)
+    setTrimOpen(false)
+  }
+
+  const removeFilteredSelected = () => {
+    if (disabled || !filteredSelected.length) return
+    const dropIndices = new Set(filteredSelected.map(entry => entry.index))
+    replaceModels(draft.models.filter((_, index) => !dropIndices.has(index)))
+    setSelectedSearch('')
   }
 
   const addManual = () => {
@@ -198,80 +213,19 @@ export function SplitModelsWorkspace({
       <div className='agent-split-board'>
         <div className='agent-split-col'>
           {isGateway ? (
-            <>
-              <div className='agent-split-col-head'>
-                <SegmentedControl<CatalogTab>
-                  value={tab}
-                  aria-label={t('选择类型')}
-                  options={[
-                    { value: 'group', label: t('路由组'), count: groupCount },
-                    { value: 'model', label: t('模型'), count: modelCount },
-                  ]}
-                  onValueChange={next => {
-                    setTab(next)
-                    setSearch('')
-                  }}
-                />
-                <Button
-                  type='button'
-                  variant='link'
-                  size='xs'
-                  className='ml-auto'
-                  disabled={disabled || remaining <= 0 || !matches.some(m => !selectedIds.has(m.id))}
-                  onClick={selectAllVisible}
-                >
-                  {t('全选当前')}
-                </Button>
-              </div>
-
-              <div className='agent-split-search'>
-                <SearchInput
-                  value={search}
-                  disabled={disabled}
-                  placeholder={tab === 'group' ? t('搜索路由组名称或 ID…') : t('搜索模型名称或 ID…')}
-                  clearLabel={t('清空')}
-                  onValueChange={setSearch}
-                />
-              </div>
-
-              <div className='agent-split-list'>
-                {tab === 'group' ? (
-                  matches.length > 0 ? (
-                    matches.map(item => {
-                      const checked = selectedIds.has(item.id)
-                      return (
-                        <label key={item.id} className='agent-picker-row' data-checked={checked ? '' : undefined} title={item.label}>
-                          <Checkbox
-                            checked={checked}
-                            disabled={disabled || (!checked && remaining <= 0)}
-                            onCheckedChange={v => toggleItem(item, Boolean(v))}
-                          />
-                        <CatalogGroupText item={item} />
-                      </label>
-                      )
-                    })
-                  ) : (
-                    <Empty className='py-10'>{search ? t('没有匹配的路由组') : t('暂无可用路由组')}</Empty>
-                  )
-                ) : matches.length > 0 ? (
-                  matches.map(item => {
-                    const checked = selectedIds.has(item.id)
-                    return (
-                      <label key={item.id} className='agent-picker-row' data-checked={checked ? '' : undefined} title={item.label}>
-                        <Checkbox
-                          checked={checked}
-                          disabled={disabled || (!checked && remaining <= 0)}
-                          onCheckedChange={v => toggleItem(item, Boolean(v))}
-                        />
-                        <CatalogEntryText id={item.id} name={item.name} />
-                      </label>
-                    )
-                  })
-                ) : (
-                  <Empty className='py-10'>{t('没有匹配的模型')}</Empty>
-                )}
-              </div>
-            </>
+            <GatewayCatalogPicker
+              catalog={catalog}
+              tab={tab}
+              onTabChange={setTab}
+              search={search}
+              onSearchChange={setSearch}
+              selectedIds={selectedIds}
+              remaining={remaining}
+              disabled={disabled}
+              onToggleItem={toggleItem}
+              onBatchAdd={batchAdd}
+              onBatchRemove={batchRemove}
+            />
           ) : (
             <div className='flex flex-1 flex-col gap-3 p-3.5'>
               <div className='text-[13px] font-semibold text-foreground'>{t('添加自定义模型')}</div>
@@ -312,13 +266,60 @@ export function SplitModelsWorkspace({
         <div className='agent-split-col'>
           <div className='agent-split-col-head'>
             <span className='text-[13px] font-semibold text-foreground'>{t('已选模型')}</span>
-            <Badge variant='outline' shape='tag'>{draft.models.filter(m => m.id).length}</Badge>
+            <Badge
+              variant={draft.models.length >= AGENT_MODEL_LIMIT ? 'destructive' : overRecommended ? 'warning' : 'outline'}
+              shape='tag'
+            >
+              {overRecommended && recLimit ? `${selectedCount} / ≤${recLimit}` : selectedCount}
+            </Badge>
             <div className='ml-auto flex items-center gap-1'>
               {isGateway && catalogStale && onSyncCatalog ? (
                 <Button type='button' variant='ghost' size='xs' disabled={disabled} onClick={onSyncCatalog}>
                   <AgentIcon name='refresh' size={12} />
                   {t('同步目录能力')}
                 </Button>
+              ) : null}
+              {hasTrimOptions ? (
+                <Popover open={trimOpen} onOpenChange={setTrimOpen}>
+                  <PopoverTrigger
+                    disabled={disabled}
+                    render={<Button type='button' variant='ghost' size='xs' />}
+                  >
+                    <AgentIcon name='sliders' size={12} />
+                    {t('精简')}
+                  </PopoverTrigger>
+                  <PopoverContent align='end' className='agent-action-menu'>
+                    {overRecommended && recLimit ? (
+                      <Button type='button' variant='ghost' onClick={() => trimToLimit(recLimit)}>
+                        {t('保留前 {n} 个', { n: recLimit })}
+                      </Button>
+                    ) : null}
+                    {nonToolCount > 0 ? (
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        onClick={() => {
+                          replaceModels(draft.models.filter(m => m.supportsTools !== false))
+                          setTrimOpen(false)
+                        }}
+                      >
+                        {t('移除不支持工具 ({n})', { n: nonToolCount })}
+                      </Button>
+                    ) : null}
+                    {nonReasoningCount > 0 ? (
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        onClick={() => {
+                          replaceModels(draft.models.filter(m => m.supportsReasoning !== false))
+                          setTrimOpen(false)
+                        }}
+                      >
+                        {t('移除不支持思考 ({n})', { n: nonReasoningCount })}
+                      </Button>
+                    ) : null}
+                  </PopoverContent>
+                </Popover>
               ) : null}
               {isGateway ? (
                 <Button type='button' variant='ghost' size='xs' disabled={disabled || remaining <= 0} onClick={addManual}>
@@ -333,7 +334,10 @@ export function SplitModelsWorkspace({
                   size='xs'
                   disabled={disabled}
                   className='text-subtle hover:text-destructive'
-                  onClick={() => replaceModels([])}
+                  onClick={() => {
+                    setSelectedSearch('')
+                    replaceModels([])
+                  }}
                 >
                   {t('清空')}
                 </Button>
@@ -341,13 +345,56 @@ export function SplitModelsWorkspace({
             </div>
           </div>
 
+          {overRecommended && recLimit ? (
+            <Alert variant='warning' className='agent-codex-limit-alert'>
+              <span className='min-w-0 flex-1 text-[11.5px] leading-snug'>
+                {t('Codex 单目录建议不超过 {n} 个模型，超出可能导致客户端列表截断或卡顿。', { n: recLimit })}
+              </span>
+              <Button type='button' variant='outline' size='xs' className='shrink-0' disabled={disabled} onClick={() => trimToLimit(recLimit)}>
+                {t('保留前 {n} 个', { n: recLimit })}
+              </Button>
+            </Alert>
+          ) : null}
+
+          {draft.models.length > 6 || selectedSearch.trim() ? (
+            <div className='agent-split-search agent-selected-search'>
+              <SearchInput
+                className='min-w-0 flex-1'
+                value={selectedSearch}
+                disabled={disabled}
+                placeholder={t('搜索已选模型…')}
+                clearLabel={t('清空')}
+                onValueChange={setSelectedSearch}
+              />
+              {selectedSearch.trim() && filteredSelected.length > 0 && filteredSelected.length < draft.models.length ? (
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='xs'
+                  disabled={disabled}
+                  className='shrink-0 text-subtle hover:text-destructive'
+                  onClick={removeFilteredSelected}
+                >
+                  {t('移除匹配 ({n})', { n: filteredSelected.length })}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className='agent-split-list p-2.5'>
             {draft.models.length === 0 ? (
               <Empty className='my-auto py-12'>
                 <span>{isGateway ? t('从左侧勾选路由组或模型') : client.id === 'claude-desktop' ? t('留空由 Claude Desktop 自动读取 /v1/models，也可在左侧手动添加 claude-* 模型') : t('在左侧输入模型 ID 并添加')}</span>
               </Empty>
+            ) : filteredSelected.length === 0 ? (
+              <Empty className='my-auto py-10'>
+                <span>{t('没有匹配的已选模型')}</span>
+                <Button type='button' variant='outline' size='xs' onClick={() => setSelectedSearch('')}>
+                  {t('清空搜索')}
+                </Button>
+              </Empty>
             ) : (
-              draft.models.map((item, index) => {
+              filteredSelected.map(({ item, index }) => {
                 const key = rowKey(item)
                 const known = catalogById.get(item.id)
                 const isGroup = Boolean(known?.routingGroup)
@@ -581,7 +628,7 @@ export function SingleModelWorkspace({
     if (groupCount === 0 && tab === 'group') setTab('model')
   }, [groupCount, tab])
 
-  const matches = React.useMemo(() => filterByTab(catalog, tab, search), [catalog, tab, search])
+  const matches = React.useMemo(() => filterCatalogItems(catalog, tab, search), [catalog, tab, search])
   const allowed = client.id === 'claude-code' ? ['low', 'medium', 'high', 'xhigh', 'max', 'auto'] : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']
   const levels = current?.reasoningLevels.filter(level => allowed.includes(level)) || []
 

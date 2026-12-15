@@ -129,6 +129,7 @@ export function ModelFingerprintResult({
   const analysis = slot.analysis
   const meta = fingerprintVerdictMeta(analysis.verdict)
   const hasCalibrated = analysis.probability !== null && Number.isFinite(analysis.probability)
+  const invalidCount = Math.max(0, analysis.total_outputs - analysis.used_outputs)
 
   // 仅展示 Top 3；若指定了对照模型且不在 Top 3 中，把对照模型附在下方一行方便对比
   const topCandidates = analysis.results.slice(0, 3)
@@ -222,6 +223,13 @@ export function ModelFingerprintResult({
                   <span className='font-mono text-[13px] font-semibold tabular-nums text-foreground'>
                     {(analysis.probability! * 100).toFixed(1)}%
                   </span>
+                ) : invalidCount > 0 ? (
+                  <Badge shape='tag' variant='warning' className='text-[10.5px]'>
+                    {t('仅排序 · {invalid} 轮无效（有效 {used}/3）', {
+                      invalid: invalidCount,
+                      used: analysis.used_outputs,
+                    })}
+                  </Badge>
                 ) : (
                   <Badge shape='tag' variant='outline' className='text-[10.5px]'>
                     {t('仅排序 · 补齐 3 轮算置信度')}
@@ -236,7 +244,7 @@ export function ModelFingerprintResult({
             </p>
           </div>
 
-          {analysis.can_supplement && slot.rounds.length < 3 ? (
+          {analysis.can_supplement ? (
             <Button
               variant='outline'
               size='xs'
@@ -355,6 +363,11 @@ export function ModelFingerprintResult({
                             req: r.challenge.expected_count,
                           })}
                         </span>
+                        {diag && !diag.accepted ? (
+                          <span className='text-warning'>
+                            · {t('有效数字不足（需至少 {min} 个，未计入）', { min: diag.minimum_numbers })}
+                          </span>
+                        ) : null}
                         {diag?.round_top_name ? (
                           <>
                             <span className='text-subtle'>·</span>

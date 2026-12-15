@@ -1,12 +1,22 @@
 import * as React from 'react'
-import { Alert, Button, Empty, EmptyDescription, EmptyTitle, StatusDot, cn } from '@ui'
+import { Alert, Button, Empty, EmptyDescription, EmptyTitle, Spinner, StatusDot, cn } from '@ui'
 import { t } from '../i18n'
-import { confirm, errorMessage, getAgentStore, loadPanel, removeConfiguration, subscribeAgentStore, toast } from './agent-state'
+import {
+  applyProfile,
+  confirm,
+  errorMessage,
+  getAgentStore,
+  loadPanel,
+  removeConfiguration,
+  requestPreview,
+  subscribeAgentStore,
+  toast,
+} from './agent-state'
 import { kindLabel, protocolLabel } from './agent-model'
 import { ProfileDialog } from './agent-profile-dialog'
-import { ApplyDialog } from './agent-preview'
+import { ApplyDialog, RiskConfirmDialog } from './agent-preview'
 import { AgentActions, AgentIcon } from './agent-actions'
-import type { AgentClient, AgentOperation, AgentProfile } from './agent-types'
+import type { AgentClient, AgentOperation, AgentPreview, AgentProfile } from './agent-types'
 
 export function ProfileEditor({
   client,
@@ -19,16 +29,63 @@ export function ProfileEditor({
 }) {
   const store = React.useSyncExternalStore(subscribeAgentStore, getAgentStore, getAgentStore)
   const [editor, setEditor] = React.useState<AgentProfile | null>(null)
-  const [applying, setApplying] = React.useState<{ profile: AgentProfile; operation: AgentOperation; mode?: 'sync' } | null>(null)
-  const busy = Boolean(store.busy)
+  const [deletingTarget, setDeletingTarget] = React.useState<AgentProfile | null>(null)
+  const [rowBusy, setRowBusy] = React.useState<{ key: string; operation: AgentOperation; mode?: 'sync' } | null>(null)
+  const [pendingConfirm, setPendingConfirm] = React.useState<{
+    profile: AgentProfile
+    operation: AgentOperation
+    preview: AgentPreview
+  } | null>(null)
+  const [confirmBusy, setConfirmBusy] = React.useState(false)
+  const [confirmError, setConfirmError] = React.useState('')
+
+  const busy = Boolean(store.busy) || Boolean(rowBusy)
   const disabled = busy || Boolean(client.storeError)
   const profiles = client.configurations
+
+  const rowKeyOf = (profile: AgentProfile) => `${profile.liveId || 'saved'}:${profile.id}`
+
+  const runDirectAction = async (profile: AgentProfile, operation: AgentOperation, mode?: 'sync') => {
+    if (disabled) return
+    const key = rowKeyOf(profile)
+    setRowBusy({ key, operation, mode })
+    try {
+      const preview = await requestPreview(client, profile, operation)
+      if (preview.confirmWarnings?.length) {
+        setRowBusy(null)
+        setConfirmError('')
+        setPendingConfirm({ profile, operation, preview })
+        return
+      }
+      await applyProfile(client, profile, operation, preview)
+    } catch (error) {
+      toast(errorMessage(error), 'err')
+    } finally {
+      setRowBusy(null)
+    }
+  }
+
+  const confirmOverwrite = async () => {
+    if (!pendingConfirm || confirmBusy) return
+    setConfirmBusy(true)
+    setConfirmError('')
+    try {
+      await applyProfile(client, pendingConfirm.profile, pendingConfirm.operation, pendingConfirm.preview)
+      setPendingConfirm(null)
+    } catch (error) {
+      setConfirmError(errorMessage(error))
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
+
   const remove = async (profile: AgentProfile) => {
-    if (profile.liveId) { setApplying({ profile, operation: 'config-delete' }); return }
+    if (profile.liveId) { setDeletingTarget(profile); return }
     if (!await confirm(t('删除配置？'), t('此配置未在客户端中使用，删除不会改变当前使用的配置。'), t('删除'))) return
     try { await removeConfiguration(client, profile); toast(t('配置已删除')) }
     catch (error) { toast(errorMessage(error), 'err') }
   }
+
   return <>
     <div className='agent-configurations' aria-label={t('配置列表')}>
       {client.readError && <Alert variant='destructive' className='flex flex-wrap items-center justify-between gap-3'>
@@ -46,7 +103,7 @@ export function ProfileEditor({
         <EmptyTitle>{t('还没有配置')}</EmptyTitle>
         <EmptyDescription>
           {client.writable
-            ? t('新增一套配置后即可应用到客户端')
+            ? t('新增一套配置后即可直接应用到客户端')
             : t('未读取到可识别的客户端配置')}
         </EmptyDescription>
         {client.writable && <div className='mt-2 flex flex-wrap items-center justify-center gap-2'>
@@ -56,7 +113,9 @@ export function ProfileEditor({
         </div>}
       </Empty>}
       {profiles.map(profile => {
+        const key = rowKeyOf(profile)
         const active = profile.status === 'active' || profile.status === 'enabled'
+        const isRowWorking = rowBusy?.key === key
         const status = profile.status === 'active' ? t('使用中') : profile.status === 'enabled' ? t('已启用')
           : profile.status === 'disabled' ? t('已停用') : ''
         const name = profile.name || profile.id
@@ -80,7 +139,7 @@ export function ProfileEditor({
               ? [profile.model]
               : claudeTierSummary
         const actionLabel = profile.status === 'disabled' ? t('启用') : client.supportsDefault ? t('使用此配置') : t('添加到客户端')
-        return <div key={`${profile.liveId || 'saved'}:${profile.id}`} className={cn('agent-configuration-row', active && 'is-current')}>
+        return <div key={key} className={cn('agent-configuration-row', active && 'is-current')}>
           <span className='agent-configuration-mark' aria-hidden='true'>{profile.kind === 'gateway' ? 'A2' : name.slice(0, 2).toUpperCase()}</span>
           <div className='agent-configuration-main'>
             <div className='agent-configuration-title'><span title={name}>{name}</span>
@@ -93,16 +152,25 @@ export function ProfileEditor({
           </div>
           <div className='agent-configuration-actions'>
             {status && <span className={cn('agent-configuration-status', active && 'is-current')} title={active ? t('状态来自配置文件，已打开的会话可能需要重新加载') : undefined}>
-              <StatusDot variant={active ? 'success' : 'muted'} />{status}</span>}
+              {isRowWorking ? <Spinner className='size-3.5' /> : <StatusDot variant={active ? 'success' : 'muted'} />}
+              {isRowWorking
+                ? (rowBusy?.mode === 'sync' ? t('同步中…') : rowBusy?.operation === 'config-disable' ? t('停用中…') : t('处理中…'))
+                : status}
+            </span>}
             {!active && profile.editable && <Button variant='outline' size='sm' disabled={disabled || Boolean(profile.validationError)}
-              onClick={() => setApplying({ profile, operation: 'config-use' })}>{actionLabel}</Button>}
+              onClick={() => void runDirectAction(profile, 'config-use')}>
+              {isRowWorking ? <Spinner className='size-3.5' /> : null}
+              {isRowWorking ? t('应用中…') : actionLabel}
+            </Button>}
             {profile.editable && <Button variant='ghost' size='icon-sm' disabled={disabled} title={t('编辑')} aria-label={t('编辑：{name}', { name })}
               onClick={() => setEditor(profile)}><AgentIcon name='edit' /></Button>}
             {profile.deletable && <AgentActions label={t('配置操作')} disabled={disabled || Boolean(client.readError)} actions={[
               ...(active && profile.editable && profile.kind === 'gateway' && client.supportsModels
-                ? [{ label: t('同步模型目录'), onClick: () => setApplying({ profile, operation: 'config-use', mode: 'sync' }) }]
+                ? [{ label: t('同步模型目录'), onClick: () => void runDirectAction(profile, 'config-use', 'sync') }]
                 : []),
-              ...(client.supportsToggle && profile.status === 'enabled' ? [{ label: t('停用'), onClick: () => setApplying({ profile, operation: 'config-disable' }) }] : []),
+              ...(client.supportsToggle && profile.status === 'enabled'
+                ? [{ label: t('停用'), onClick: () => void runDirectAction(profile, 'config-disable') }]
+                : []),
               { label: t('删除'), destructive: true, onClick: () => void remove(profile) },
             ]} />}
           </div>
@@ -110,6 +178,18 @@ export function ProfileEditor({
       })}
     </div>
     {editor && <ProfileDialog key={`${client.id}:${editor.id}`} client={client} profile={editor} creating={false} onClose={() => setEditor(null)} />}
-    {applying && <ApplyDialog client={client} profile={applying.profile} operation={applying.operation} mode={applying.mode} onClose={() => setApplying(null)} />}
+    {deletingTarget && <ApplyDialog client={client} profile={deletingTarget} operation='config-delete' onClose={() => setDeletingTarget(null)} />}
+    <RiskConfirmDialog
+      open={Boolean(pendingConfirm)}
+      title={t('确认覆盖 {name} 中的已有条目？', { name: client.name })}
+      description={t('继续应用会更新对应条目，原有配置文件会自动备份。')}
+      warnings={pendingConfirm?.preview.confirmWarnings || []}
+      preview={pendingConfirm?.preview || null}
+      confirmLabel={t('覆盖并应用')}
+      busy={confirmBusy}
+      error={confirmError}
+      onConfirm={() => void confirmOverwrite()}
+      onClose={() => setPendingConfirm(null)}
+    />
   </>
 }

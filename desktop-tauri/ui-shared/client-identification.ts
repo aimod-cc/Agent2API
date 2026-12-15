@@ -3,6 +3,7 @@ import type { Translate } from './assistant-read-types'
 export type ClientEvidence = {
   userAgent: string
   userAgentTruncated: boolean
+  endpoint?: string
   headers: Record<string, string>
   truncatedHeaders: string[]
   invalidHeaders: string[]
@@ -68,6 +69,7 @@ export function clientMethodLabel(method: string | undefined, t: Translate): str
   switch (method) {
     case 'builtin_ua': return t('内置软件标识规则')
     case 'builtin_header': return t('客户端专用请求头')
+    case 'builtin_endpoint': return t('专用接入入口')
     case 'custom_rule': return t('自定义识别规则')
     case 'declared': return t('调用方声明')
     case 'unknown': return t('未匹配已知客户端')
@@ -80,7 +82,8 @@ export function clientMethodLabel(method: string | undefined, t: Translate): str
 
 export function blankRule(evidence?: ClientEvidence): ClientRule {
   const header = evidence?.matchedHeader || 'user-agent'
-  const product = evidence?.matchedPattern || evidence?.candidate
+  const product = (evidence?.matchedHeader ? evidence.matchedPattern : '')
+    || evidence?.candidate
     || evidence?.userAgent.trim().split('/')[0] || ''
   return {
     id: `rule-${randomId()}`, enabled: true, header,

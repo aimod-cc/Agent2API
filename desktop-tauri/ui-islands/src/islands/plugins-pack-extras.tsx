@@ -4,7 +4,7 @@
  */
 
 import * as React from 'react'
-import { Alert, Button, Card, Collapsible, CollapsibleContent, CollapsibleTrigger, Input, Label, Switch } from '@ui'
+import { Alert, Button, Card, Collapsible, CollapsibleContent, CollapsibleTrigger, Input, Label, Spinner, Switch } from '@ui'
 import { t } from '../i18n'
 import { api } from './plugins-shared'
 import type { PackSummary } from './plugins-types'
@@ -75,9 +75,13 @@ function PluginPackTasksSection({
     return () => { alive.current = false }
   }, [])
 
-  async function execute(row: PluginTaskRow, settings?: { enabled?: boolean; times?: string[] }) {
-    if (disabled || row.unavailable || locked.current || (!settings && pluginTaskRunning(row))) return
-    const key = `${row.provider}:${row.task.id}`
+  async function execute(row: PluginTaskRow, settings?: { enabled?: boolean; times?: string[] }, account?: string) {
+    const taskKey = `${row.provider}:${row.task.id}`
+    const key = account ? `${taskKey}:${account}` : taskKey
+    const alreadyRunning = account
+      ? row.runs.some(item => item.account === account && item.running)
+      : pluginTaskRunning(row)
+    if (disabled || row.unavailable || locked.current || (!settings && alreadyRunning)) return
     locked.current = true
     setBusyKey(key)
     setError('')
@@ -89,7 +93,7 @@ function PluginPackTasksSection({
         {
           provider: row.provider,
           task: row.task.id,
-          ...(settings ? { settings } : { background: true }),
+          ...(settings ? { settings } : account ? { account, background: true } : { background: true }),
         },
       )
       if (!alive.current) return
@@ -243,11 +247,33 @@ function PluginPackTasksSection({
                         {t('查看最近执行结果')}{last > 0 ? ` · ${new Date(last).toLocaleString()}` : ''}
                       </CollapsibleTrigger>
                       <CollapsibleContent className='mt-1 flex max-h-48 flex-col gap-1.5 overflow-y-auto'>
-                        {row.runs.map(run => (
-                          <p key={run.account} className='m-0 break-words text-xs text-muted-foreground'>
-                            <span>{run.name || run.account}</span> · {run.running ? t('执行中…') : run.error || run.result || t('尚未执行')}
-                          </p>
-                        ))}
+                        {row.runs.map(run => {
+                          const accountKey = `${row.provider}:${row.task.id}:${run.account}`
+                          const accountRunning = run.running || busyKey === accountKey
+                          const isIssue = Boolean(run.error || run.interrupted)
+                          return (
+                            <div key={run.account} className='flex items-center justify-between gap-2 text-xs text-muted-foreground'>
+                              <p className='m-0 min-w-0 flex-1 break-words'>
+                                <span className='font-medium text-foreground'>{run.name || run.account}</span> · {run.running ? t('执行中…') : run.error || run.result || t('尚未执行')}
+                              </p>
+                              <Button
+                                type='button'
+                                size='xs'
+                                variant={isIssue || accountRunning ? 'outline' : 'ghost'}
+                                className='h-6 shrink-0 px-2 text-[11px]'
+                                disabled={blocked || accountRunning}
+                                onClick={() => void execute(row, undefined, run.account)}
+                              >
+                                {accountRunning ? (
+                                  <>
+                                    <Spinner className='size-2.5' />
+                                    <span>{t('运行中')}</span>
+                                  </>
+                                ) : t('重试')}
+                              </Button>
+                            </div>
+                          )
+                        })}
                       </CollapsibleContent>
                     </Collapsible>
                   ) : (

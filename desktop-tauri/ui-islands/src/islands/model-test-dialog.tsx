@@ -678,6 +678,15 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       if (analyzed?.status) setBankStatus(analyzed.status)
       if (!analyzed?.analysis) throw new Error(t('指纹评分返回为空'))
 
+      if (analyzed.analysis.used_outputs < analyzed.analysis.total_outputs) {
+        setFolds(previous => {
+          const foldKey = `fp-${slot.accountId}`
+          if (previous.has(foldKey)) return previous
+          const next = new Set(previous)
+          next.add(foldKey)
+          return next
+        })
+      }
       setFpSlots(prev => {
         const next = prev.map(item =>
           item.accountId === slot.accountId
@@ -704,10 +713,16 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     }
   }
 
-  /** 单账号原地补测 1 轮（补齐至 3 轮后解锁闭集校准置信度） */
+  /** 单账号原地补测 1 轮（补齐至 3 轮有效样本后解锁闭集校准置信度，含失效轮次上限保护） */
   async function supplementAccount(accountId: string): Promise<void> {
+    const MAX_FINGERPRINT_ATTEMPTS = 6
     const targetSlot = fpSlotsRef.current.find(s => s.accountId === accountId)
-    if (!targetSlot || targetSlot.rounds.length >= 3 || targetSlot.supplementing) return
+    if (
+      !targetSlot
+      || !targetSlot.analysis?.can_supplement
+      || targetSlot.rounds.length >= MAX_FINGERPRINT_ATTEMPTS
+      || targetSlot.supplementing
+    ) return
     const key = selectedKeyRef.current
     const api = bridge().workbuddyDesktop
     if (!key || !api?.generateFingerprintChallenges || !api?.analyzeFingerprint) {
@@ -744,6 +759,17 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       if (analyzed?.status) setBankStatus(analyzed.status)
       if (!analyzed?.analysis) throw new Error(t('补测评分返回为空'))
 
+      const newDiag = analyzed.analysis.diagnostics[mergedRounds.length - 1]
+      const newRoundAccepted = !probeRes.record.error && Boolean(newDiag?.accepted)
+      if (!newRoundAccepted) {
+        setFolds(previous => {
+          const foldKey = `fp-${accountId}`
+          if (previous.has(foldKey)) return previous
+          const next = new Set(previous)
+          next.add(foldKey)
+          return next
+        })
+      }
       setFpSlots(prev => {
         const next = prev.map(item =>
           item.accountId === accountId
@@ -769,7 +795,22 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
         }
         return next
       })
-      toast(t('已完成第 {n} 轮补测，指纹结论已更新', { n: nextRoundNo }))
+      if (probeRes.record.error) {
+        toast(
+          t('第 {n} 轮补测失败：{error}', { n: nextRoundNo, error: probeRes.record.error }),
+          'err',
+        )
+      } else if (!newDiag?.accepted) {
+        toast(
+          t('第 {n} 轮补测有效数字不足，未计入（当前有效 {used}/3 轮）', {
+            n: nextRoundNo,
+            used: analyzed.analysis.used_outputs,
+          }),
+          'err',
+        )
+      } else {
+        toast(t('已完成第 {n} 轮补测，指纹结论已更新', { n: nextRoundNo }))
+      }
     } catch (error) {
       if (seq.current !== runId) return
       setFpSlots(prev =>

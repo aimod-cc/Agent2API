@@ -552,6 +552,7 @@ impl AccountStore {
         // 两者不必（也不该）嵌套（见 `invalidate_catpaw_sessions` 的说明）
         drop(_guard);
         self.invalidate_catpaw_sessions(id, &provider);
+        self.cleanup_deleted_accounts(&[id.to_string()]);
         Ok(())
     }
 

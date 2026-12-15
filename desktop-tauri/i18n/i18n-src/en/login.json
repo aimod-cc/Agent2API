@@ -4,6 +4,8 @@
   "Turnstile 加载或验证失败，请检查网络、浏览器拦截和域名配置后重试。": "Turnstile could not load or verify. Check your connection, browser blocking and hostname settings, then try again.",
   "Turnstile 验证超时，请重试。": "Turnstile verification timed out. Please try again.",
   "使用 GitHub 账号登录": "Sign in with GitHub",
+  "使用 OIDC 账号登录": "",
+  "使用 {name} 登录": "",
   "关闭": "Close",
   "切回本地模式": "Switch back to local mode",
   "创建账号并进入面板": "Create account and enter panel",

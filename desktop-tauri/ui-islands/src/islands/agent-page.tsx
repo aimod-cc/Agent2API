@@ -198,6 +198,7 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
   const [restore,setRestore] = React.useState<AgentOperation|null>(null)
   const [creating, setCreating] = React.useState<AgentProfile | null>(null)
   const [detailsOpen, setDetailsOpen] = React.useState(false)
+  const [dismissedConflicts, setDismissedConflicts] = React.useState<string[]>([])
   const dshTarget = client.configTargets?.find(target => target.path === (client.pathOverride || client.configPath)) || client.configTargets?.[0]
   const busy = Boolean(store.busy)
   const localTarget = isLocalTarget(store.scope)
@@ -231,6 +232,14 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
     </> : <>
       {!client.detected && <p className='agent-detection-hint'>{t('未找到客户端程序或配置文件')}{client.writable ? ` · ${t('可先新增配置，安装后再使用')}` : ''}</p>}
       {!client.writable && !client.readError && <Alert variant='warning' className='mt-4'>{client.supportNote}</Alert>}
+      {(client.conflicts || []).filter(msg => !dismissedConflicts.includes(msg)).map((msg, index) => (
+        <Alert key={index} variant='warning' className='mt-4 flex flex-wrap items-center justify-between gap-3'>
+          <span className='min-w-0 flex-1 text-xs leading-relaxed'>{msg}</span>
+          <Button variant='ghost' size='xs' className='shrink-0' onClick={() => setDismissedConflicts(prev => [...prev, msg])}>
+            {t('知道了')}
+          </Button>
+        </Alert>
+      ))}
       <ProfileEditor client={client} onAdd={add} onOpenPath={() => setPathOpen(true)} />
       {client.applied.error && <Alert variant='warning' className='mt-4'>{client.applied.error}</Alert>}
       {client.applied.pendingRecovery && <Alert variant='warning' className='mt-4 flex flex-wrap items-center justify-between gap-3'><span>{t('上次应用未完整结束，请先查看恢复预览。')}</span>

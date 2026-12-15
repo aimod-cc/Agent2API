@@ -2,6 +2,7 @@ import { hasServerSettings, target } from './desktop-connection'
 import { DesktopServers } from './desktop-servers'
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import {
@@ -1938,7 +1939,13 @@ function mount(): void {
   if (!section) return
   section.replaceChildren()
   pageRoot = createRoot(section)
-  flushSync(() => { pageRoot?.render(<SettingsPage />) })
+  flushSync(() => {
+    pageRoot?.render(
+      <IslandErrorBoundary mode='page' scope='SettingsPage'>
+        <SettingsPage />
+      </IslandErrorBoundary>,
+    )
+  })
 }
 
 // 首屏就按上次的选择展开（旧实现在模块加载期做同一件事），不必等 load() 回来；

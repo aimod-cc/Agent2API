@@ -30,6 +30,11 @@
 
 import { activeModelBindings, disableOtherModelBindings, normalizeModelBindingStates } from '../../../ui-shared/models-bindings'
 import {
+  normalizeImagesEditStyle,
+  normalizeOptionalImagesEditStyle,
+  type ImagesEditStyle,
+} from '../../../ui-shared/custom-provider-payload'
+import {
   CAPABILITY_KEYS, REASONING_LEVELS_KEY, normalizeCapabilities, normalizeReasoningLevels,
   type CapabilityPatchValue,
 } from './model-capability'
@@ -106,6 +111,12 @@ export type ManageModel = {
   effectiveProtocol?: string
   /** 所属自定义提供商的默认协议 */
   providerProtocol?: string
+  /** 自定义提供商模型显式指定的图片编辑格式（空串 / undefined = 跟随提供商默认） */
+  imagesEditStyle?: ImagesEditStyle | ''
+  /** 自定义提供商模型实际生效的图片编辑格式（multipart / json） */
+  effectiveImagesEditStyle?: ImagesEditStyle
+  /** 所属自定义提供商的默认图片编辑格式 */
+  providerImagesEditStyle?: ImagesEditStyle
   pricing?: import('./model-pricing').ModelPricingInfo | null
 }
 
@@ -147,6 +158,7 @@ export type CustomProviderModelRecord = {
   enabled?: unknown
   reasoning?: unknown
   protocol?: unknown
+  imagesEditStyle?: unknown
   /** 用户手动保存的能力位覆盖（稀疏表；整表写回时原样保留） */
   capabilities?: unknown
   /** 后端补齐的生效能力位（models.dev + 用户覆盖，只读，不写回存储） */
@@ -170,9 +182,42 @@ export type CustomProviderRecord = {
   baseUrl?: string
   urlSuffix?: string
   presetKey?: string
+  imagesEditStyle?: unknown
   createdAt?: unknown
   models?: CustomProviderModelRecord[]
   mappings?: Array<{ alias?: unknown; target?: unknown; enabled?: unknown; reasoning?: unknown }>
+}
+
+export const CUSTOM_IMAGES_EDIT_STYLE_OPTIONS = [
+  { value: 'multipart', label: '表单上传（multipart/form-data）', shortLabel: '表单上传' },
+  { value: 'json', label: '纯 JSON（images[].image_url）', shortLabel: '纯 JSON' },
+] as const
+
+export function customImagesEditStyleLabel(value: unknown, short = false): string {
+  const normalized = normalizeImagesEditStyle(value)
+  const hit = CUSTOM_IMAGES_EDIT_STYLE_OPTIONS.find(item => item.value === normalized)
+  if (!hit) return normalized
+  return short ? hit.shortLabel : hit.label
+}
+
+export function defaultProviderImagesEditStyle(
+  provider: CustomProviderRecord | null | undefined,
+): ImagesEditStyle {
+  const explicit = normalizeOptionalImagesEditStyle(provider?.imagesEditStyle)
+  if (explicit) return explicit
+  const preset = String(provider?.presetKey ?? '').trim().toLowerCase()
+  const base = String(provider?.baseUrl ?? '').trim().toLowerCase()
+  if (preset === 'sensenova' || /^https?:\/\/token\.sensenova\.cn(?:[/:]|$)/.test(base)) {
+    return 'json'
+  }
+  return 'multipart'
+}
+
+export function effectiveModelImagesEditStyle(
+  provider: CustomProviderRecord | null | undefined,
+  explicitStyle?: unknown,
+): ImagesEditStyle {
+  return normalizeOptionalImagesEditStyle(explicitStyle) || defaultProviderImagesEditStyle(provider)
 }
 
 export const CUSTOM_PROTOCOL_OPTIONS = [
@@ -431,6 +476,7 @@ type DraftModel = {
   enabled: boolean
   reasoning: string
   protocol?: CustomProtocolValue
+  imagesEditStyle?: ImagesEditStyle
   capabilities?: Record<string, number | boolean | string[]>
 }
 type DraftMapping = { alias: string; target: string; enabled: boolean; reasoning: string }
@@ -464,6 +510,8 @@ function draftOf(provider: CustomProviderRecord | null): { models: DraftModel[];
       }
       const protocol = normalizeCustomProtocol(model?.protocol)
       if (protocol) draft.protocol = protocol
+      const editStyle = normalizeOptionalImagesEditStyle(model?.imagesEditStyle)
+      if (editStyle) draft.imagesEditStyle = editStyle
       // 能力位覆盖**必须原样带回**：整表替换的语义下，草稿漏了它，用户填过的
       // 能力就会被一次「切开关」的提交顺手清掉
       draft.capabilities = sparseCapabilities(model?.capabilities)
@@ -509,6 +557,7 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
   const draft = draftOf(provider)
   const name = provider.name || id
   const providerProtocol = normalizeCustomProtocol(provider.protocol) || 'chat_completions'
+  const providerImagesEditStyle = defaultProviderImagesEditStyle(provider)
   const rawById = new Map<string, CustomProviderModelRecord>()
   for (const item of Array.isArray(provider.models) ? provider.models : []) {
     const key = norm(item?.id)
@@ -546,6 +595,9 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
       protocol: model.protocol || '',
       effectiveProtocol,
       providerProtocol,
+      imagesEditStyle: model.imagesEditStyle || '',
+      effectiveImagesEditStyle: effectiveModelImagesEditStyle(provider, model.imagesEditStyle),
+      providerImagesEditStyle,
       // 优先使用后端叠加 models.dev 与用户覆盖后的只读字段；兼容旧版后端时回落到用户填写的稀疏表
       capabilities: raw?.effectiveCapabilities ?? (model.capabilities || {}),
       capOverrides: Array.isArray(raw?.capOverrides) ? raw.capOverrides : fallbackOverrides,
@@ -690,7 +742,12 @@ export async function removeMapping(id: string, alias: string, target: string): 
 }
 
 /** 登记一个模型（手动添加走它，判重口径与内置家一致） */
-export async function addModel(id: string, modelId: string, protocol?: string): Promise<void> {
+export async function addModel(
+  id: string,
+  modelId: string,
+  protocol?: string,
+  imagesEditStyle?: string,
+): Promise<void> {
   const value = String(modelId ?? '').trim()
   if (!value) throw new Error(t('请填写模型 ID'))
   await submit(id, draft => {
@@ -702,11 +759,13 @@ export async function addModel(id: string, modelId: string, protocol?: string): 
     }
     const provider = record(id)
     const resolvedProtocol = normalizeCustomProtocol(protocol) || inferOpencodeGoProtocol(provider, value)
+    const resolvedEditStyle = normalizeOptionalImagesEditStyle(imagesEditStyle)
     draft.models.push({
       id: value,
       enabled: true,
       reasoning: '',
       ...(resolvedProtocol ? { protocol: resolvedProtocol } : {}),
+      ...(resolvedEditStyle ? { imagesEditStyle: resolvedEditStyle } : {}),
     })
     return null
   })
@@ -751,6 +810,22 @@ export async function setModelProtocol(id: string, modelId: string, protocol: st
     const normalized = normalizeCustomProtocol(protocol)
     if (normalized) model.protocol = normalized
     else delete model.protocol
+    return null
+  })
+}
+
+/** 设置或清除单个自定义提供商模型的图片编辑格式（空串 / null = 跟随提供商默认） */
+export async function setModelImagesEditStyle(
+  id: string,
+  modelId: string,
+  imagesEditStyle: string | null,
+): Promise<void> {
+  await submit(id, draft => {
+    const model = draft.models.find(item => same(item.id, modelId))
+    if (!model) throw new Error(t('该提供商的清单里没有模型「{name}」', { name: modelId }))
+    const normalized = normalizeOptionalImagesEditStyle(imagesEditStyle)
+    if (normalized) model.imagesEditStyle = normalized
+    else delete model.imagesEditStyle
     return null
   })
 }
@@ -865,6 +940,7 @@ export type CustomSourceApi = {
   addModel: typeof addModel
   addModels: typeof addModels
   setModelProtocol: typeof setModelProtocol
+  setModelImagesEditStyle: typeof setModelImagesEditStyle
   removeModel: typeof removeModel
   removeModels: typeof removeModels
   setCapabilities: typeof setCapabilities
@@ -891,6 +967,7 @@ shared().wbModelsCustom = {
   addModel,
   addModels,
   setModelProtocol,
+  setModelImagesEditStyle,
   removeModel,
   removeModels,
   setCapabilities,

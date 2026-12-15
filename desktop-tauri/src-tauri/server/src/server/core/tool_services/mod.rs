@@ -32,6 +32,7 @@ pub mod custom_skill;
 mod custom_skill_archive;
 mod account_search;
 mod bridge;
+pub(crate) mod http_bridge;
 mod image_bridge;
 pub use image_bridge::ImageBridgeOptions;
 pub const IMAGE_BRIDGE_SCRIPT: &str = image_bridge::SCRIPT;

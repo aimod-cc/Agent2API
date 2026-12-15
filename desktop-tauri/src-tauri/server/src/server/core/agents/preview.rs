@@ -45,6 +45,15 @@ pub fn create(
 }
 
 pub fn create_restore(client: &str, plan: &Plan) -> Result<Value, String> {
+    create_restore_with(client, plan, false, None)
+}
+
+pub fn create_restore_with(
+    client: &str,
+    plan: &Plan,
+    include_unchanged: bool,
+    primary_path: Option<&Path>,
+) -> Result<Value, String> {
     let confirmation = Confirmation {
         client_id: client.into(),
         profile_id: plan.profile.id.clone(),
@@ -56,9 +65,15 @@ pub fn create_restore(client: &str, plan: &Plan) -> Result<Value, String> {
         &serde_json::to_vec(&confirmation).map_err(|e| format!("生成恢复确认失败: {e}"))?,
         crate::server::core::crypto::SecretScope::Accounts,
     )?;
-    let mut view = plan_view(plan)?;
+    let mut view = plan_view_with(plan, include_unchanged, primary_path)?;
+    let client_note = super::find(client).map(|def| def.note).unwrap_or("");
+    let (confirm_warnings, notices) =
+        super::source_edit::classify_warnings(&plan.warnings, client_note);
     if let Some(object) = view.as_object_mut() {
         object.insert("token".into(), json!(token));
+        object.insert("clientId".into(), json!(client));
+        object.insert("confirmWarnings".into(), json!(confirm_warnings));
+        object.insert("notices".into(), json!(notices));
     }
     Ok(view)
 }
@@ -101,9 +116,22 @@ fn fingerprint(plan: &Plan) -> Result<String, String> {
 }
 
 pub fn plan_view(plan: &Plan) -> Result<Value, String> {
+    plan_view_with(plan, false, None)
+}
+
+pub fn plan_view_with(
+    plan: &Plan,
+    include_unchanged: bool,
+    primary_path: Option<&Path>,
+) -> Result<Value, String> {
     let mut files = Vec::new();
     for change in &plan.changes {
-        if change.unchanged() { continue; }
+        let is_dsh_guard = super::dsh_paths::is_patch(&change.path)
+            && primary_path.is_some_and(|primary| primary != change.path.as_path())
+            && change.unchanged();
+        if is_dsh_guard || (!include_unchanged && change.unchanged()) {
+            continue;
+        }
         let resource = plan.profile.kind == "resource" && !super::dsh_paths::is_patch(&change.path);
         let before = if resource { files::text(change.before.as_deref())? } else { redact(&files::text(change.before.as_deref())?, &change.path)? };
         let after = if resource { files::text(change.after.as_deref())? } else { redact(&files::text(change.after.as_deref())?, &change.path)? };
@@ -168,6 +196,10 @@ fn redact_value(value: &mut Value) {
         }
         _ => {}
     }
+}
+
+pub(super) fn redact_for_edit(text: &str, path: &Path) -> Result<String, String> {
+    redact(text, path)
 }
 
 fn redact(text: &str, path: &Path) -> Result<String, String> {

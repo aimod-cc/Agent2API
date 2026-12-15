@@ -12,6 +12,13 @@ use crate::server::{
     },
 };
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogProvider {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogModel {
@@ -23,6 +30,8 @@ pub struct CatalogModel {
     pub member_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<CatalogProvider>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -66,11 +75,35 @@ fn group_meta(id: &str) -> (Option<usize>, Option<String>) {
     (Some(active_count), summary)
 }
 
+fn build_catalog_providers(provider: &str, owner_ids: &[String]) -> Vec<CatalogProvider> {
+    let mut seen = HashSet::new();
+    let mut list = Vec::new();
+    let source = if owner_ids.is_empty() {
+        std::slice::from_ref(&provider.to_string()).to_vec()
+    } else {
+        owner_ids.to_vec()
+    };
+    for owner in source {
+        let id = owner.trim();
+        if id.is_empty() || !seen.insert(id.to_ascii_lowercase()) {
+            continue;
+        }
+        let label = providers::label_of(id);
+        let label = if label.trim().is_empty() { id.to_string() } else { label };
+        list.push(CatalogProvider {
+            id: id.to_string(),
+            label,
+        });
+    }
+    list.sort_by_cached_key(|item| (item.label.to_lowercase(), item.id.to_lowercase()));
+    list
+}
+
 fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogModel> {
-    let rows = providers::catalog::models_with_provider(store, scope);
+    let rows = providers::catalog::models_with_providers(store, scope);
     let mut manifests = HashMap::<String, Vec<Value>>::new();
     let mut result = Vec::new();
-    for (provider, item) in &rows {
+    for (provider, item, owner_ids) in &rows {
         let id = model_id(item);
         let kind = item.get("kind").and_then(Value::as_str);
         if id.is_empty() || matches!(kind, Some("image") | Some("embedding") | Some("rerank") | Some("decision")) {
@@ -138,6 +171,11 @@ fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogM
                     .then_some(true)
             });
         let (member_count, group_summary) = if grouped { group_meta(&id) } else { (None, None) };
+        let catalog_providers = if grouped {
+            Vec::new()
+        } else {
+            build_catalog_providers(provider, owner_ids)
+        };
         result.push(CatalogModel {
             model: Model {
                 name: item.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()).unwrap_or(&id).to_string(),
@@ -158,6 +196,7 @@ fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogM
             routing_group: grouped,
             member_count,
             group_summary,
+            providers: catalog_providers,
         });
     }
     result.sort_by_cached_key(|entry| (!entry.routing_group, entry.model.id.to_lowercase()));

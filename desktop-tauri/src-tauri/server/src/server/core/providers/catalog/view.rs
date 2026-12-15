@@ -172,35 +172,44 @@ pub fn models_response(store: &AccountStore, scope: Option<&KeyScope>) -> Value 
     models_response_with_active(store, scope, active_manifests(store))
 }
 
+fn allowed_account_providers_for(store: &AccountStore, scope: Option<&KeyScope>) -> Option<HashSet<String>> {
+    scope.filter(|scope| scope.restricts_accounts()).map(|scope| {
+        store
+            .routing_snapshot()
+            .accounts
+            .iter()
+            .filter(|account| account.get("enabled") != Some(&Value::Bool(false)))
+            .filter(|account| {
+                crate::server::core::routing::account_id(account)
+                    .is_some_and(|id| scope.allows_account(id))
+            })
+            .map(|account| crate::server::core::routing::provider_of(account).to_ascii_lowercase())
+            .collect()
+    })
+}
+
+fn filter_active_manifests(
+    active: Vec<(String, Vec<Value>)>,
+    scope: Option<&KeyScope>,
+    allowed_account_providers: Option<&HashSet<String>>,
+) -> Vec<(String, Vec<Value>)> {
+    active
+        .into_iter()
+        .filter(|(provider, _)| {
+            key_scope::allows_provider(scope, provider)
+                && allowed_account_providers
+                    .is_none_or(|allowed| allowed.contains(&provider.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
 pub(super) fn models_response_with_active(
     store: &AccountStore,
     scope: Option<&KeyScope>,
     active: Vec<(String, Vec<Value>)>,
 ) -> Value {
-    let allowed_account_providers: Option<HashSet<String>> =
-        scope.filter(|scope| scope.restricts_accounts()).map(|scope| {
-            store
-                .routing_snapshot()
-                .accounts
-                .iter()
-                .filter(|account| account.get("enabled") != Some(&Value::Bool(false)))
-                .filter(|account| {
-                    crate::server::core::routing::account_id(account)
-                        .is_some_and(|id| scope.allows_account(id))
-                })
-                .map(|account| {
-                    crate::server::core::routing::provider_of(account).to_ascii_lowercase()
-                })
-                .collect()
-        });
-    let active: Vec<_> = active.into_iter()
-        .filter(|(provider, _)| {
-            key_scope::allows_provider(scope, provider)
-                && allowed_account_providers
-                    .as_ref()
-                    .is_none_or(|allowed| allowed.contains(&provider.to_ascii_lowercase()))
-        })
-        .collect();
+    let allowed_account_providers = allowed_account_providers_for(store, scope);
+    let active = filter_active_manifests(active, scope, allowed_account_providers.as_ref());
     let (source, refreshed_at) = aggregate_source(&active);
     let mut data: Vec<_> = public_builtin_items(&active).into_iter()
         .map(|(_, item)| item)
@@ -300,51 +309,113 @@ pub fn suggest_advertised(store: &AccountStore, model: &str, limit: usize) -> Ve
     suggest_from(advertised_model_ids(store), model, limit)
 }
 
+fn is_chat_catalog_item(item: &Value) -> bool {
+    !matches!(
+        item.get("kind").and_then(Value::as_str),
+        Some("image" | "embedding" | "rerank" | "decision")
+    )
+}
+
+fn push_bare_owner(owners: &mut HashMap<String, Vec<String>>, id: &str, provider: &str) {
+    let entry = owners.entry(id.to_lowercase()).or_default();
+    if !entry.iter().any(|existing| existing.eq_ignore_ascii_case(provider)) {
+        entry.push(provider.to_string());
+    }
+}
+
 pub fn models_with_provider(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<(String, Value)> {
-    let active = active_manifests(store);
-    let allowed_account_providers: Option<HashSet<String>> =
-        scope.filter(|scope| scope.restricts_accounts()).map(|scope| {
-            store
-                .routing_snapshot()
-                .accounts
-                .iter()
-                .filter(|account| account.get("enabled") != Some(&Value::Bool(false)))
-                .filter(|account| {
-                    crate::server::core::routing::account_id(account)
-                        .is_some_and(|id| scope.allows_account(id))
-                })
-                .map(|account| {
-                    crate::server::core::routing::provider_of(account).to_ascii_lowercase()
-                })
-                .collect()
-        });
-    let active: Vec<_> = active.into_iter()
-        .filter(|(provider, _)| {
-            key_scope::allows_provider(scope, provider)
-                && allowed_account_providers
+    collect_models_with_providers(store, scope, false)
+        .into_iter()
+        .map(|(provider, item, _)| (provider, item))
+        .collect()
+}
+
+pub fn models_with_providers(
+    store: &AccountStore,
+    scope: Option<&KeyScope>,
+) -> Vec<(String, Value, Vec<String>)> {
+    collect_models_with_providers(store, scope, true)
+}
+
+fn collect_models_with_providers(
+    store: &AccountStore,
+    scope: Option<&KeyScope>,
+    collect_all_owners: bool,
+) -> Vec<(String, Value, Vec<String>)> {
+    let allowed_account_providers = allowed_account_providers_for(store, scope);
+    let active = filter_active_manifests(active_manifests(store), scope, allowed_account_providers.as_ref());
+    let mut bare_owners = HashMap::<String, Vec<String>>::new();
+    if collect_all_owners {
+        for (provider, manifest) in &active {
+            for (_, item) in public_builtin_items(&[(provider.clone(), manifest.clone())]) {
+                let id = model_id(&item);
+                if !id.is_empty() && key_scope::allows_model(scope, &id) && is_chat_catalog_item(&item) {
+                    push_bare_owner(&mut bare_owners, &id, provider);
+                }
+            }
+        }
+        for (provider, models) in super::super::custom::catalog_providers(store) {
+            if !key_scope::allows_provider(scope, &provider)
+                || allowed_account_providers
                     .as_ref()
-                    .is_none_or(|allowed| allowed.contains(&provider.to_ascii_lowercase()))
+                    .is_some_and(|allowed| !allowed.contains(&provider.to_ascii_lowercase()))
+            {
+                continue;
+            }
+            for model in models {
+                let item = crate::server::core::models::list_item(&model, &provider);
+                let id = model_id(&item);
+                if !id.is_empty() && key_scope::allows_model(scope, &id) && is_chat_catalog_item(&item) {
+                    push_bare_owner(&mut bare_owners, &id, &provider);
+                }
+            }
+        }
+    }
+    let mut rows: Vec<(String, Value, Vec<String>)> = public_builtin_items(&active)
+        .into_iter()
+        .filter(|(_, item)| key_scope::allows_model(scope, &model_id(item)))
+        .map(|(provider, item)| {
+            let owners = if collect_all_owners {
+                bare_owners
+                    .get(&model_id(&item).to_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| vec![provider.clone()])
+            } else {
+                Vec::new()
+            };
+            (provider, item, owners)
         })
         .collect();
-    let mut rows: Vec<(String, Value)> = public_builtin_items(&active).into_iter()
-        .filter(|(_, item)| key_scope::allows_model(scope, &model_id(item)))
+    let mut claimed: HashSet<String> = rows
+        .iter()
+        .map(|(_, item, _)| model_id(item).to_lowercase())
         .collect();
-    let mut claimed: HashSet<String> = rows.iter()
-        .map(|(_, item)| model_id(item).to_lowercase())
-        .collect();
-    rows.extend(super::super::custom::models_response_with_provider(store, scope, &mut claimed));
-    rows.extend(provider_prefixed_items(
+    for (provider, item) in super::super::custom::models_response_with_provider(store, scope, &mut claimed) {
+        let owners = if collect_all_owners {
+            bare_owners
+                .get(&model_id(&item).to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| vec![provider.clone()])
+        } else {
+            Vec::new()
+        };
+        rows.push((provider, item, owners));
+    }
+    for (provider, item) in provider_prefixed_items(
         store,
         scope,
         &active,
         allowed_account_providers.as_ref(),
         &mut claimed,
-    ));
-    let mut group_items: Vec<Value> = rows.iter().map(|(_, item)| item.clone()).collect();
+    ) {
+        let owners = if collect_all_owners { vec![provider.clone()] } else { Vec::new() };
+        rows.push((provider, item, owners));
+    }
+    let mut group_items: Vec<Value> = rows.iter().map(|(_, item, _)| item.clone()).collect();
     let before = group_items.len();
     crate::server::core::routing_groups::append_public(store, scope, &mut group_items);
     for item in group_items.into_iter().skip(before) {
-        rows.push(("routing-group".to_string(), item));
+        rows.push(("routing-group".to_string(), item, Vec::new()));
     }
     rows
 }

@@ -174,6 +174,10 @@ const FORBIDDEN_HEADER_NAMES: &[&str] = &[
 pub const EXTRA_BODY_MODE_DEFAULT: &str = "default";
 /// 自定义请求体注入模式：强制覆盖（始终覆盖请求体顶层同名字段）
 pub const EXTRA_BODY_MODE_OVERRIDE: &str = "override";
+/// 图片编辑出站请求格式：传统 OpenAI multipart/form-data 表单上传（默认）
+pub const IMAGES_EDIT_STYLE_MULTIPART: &str = "multipart";
+/// 图片编辑出站请求格式：OpenAI 新版 / 商汤等纯 JSON（images[].image_url）
+pub const IMAGES_EDIT_STYLE_JSON: &str = "json";
 /// 自定义请求体顶层字段条数 / 键长 / 序列化体量 / 嵌套深度上限
 const MAX_EXTRA_BODY_ENTRIES: usize = 32;
 const MAX_EXTRA_BODY_KEY_CHARS: usize = 64;
@@ -371,6 +375,7 @@ fn item_of(object: &Map<String, Value>) -> Value {
         "headers": headers_of(object.get("headers")),
         "extraBody": extra_body_of(object.get("extraBody")),
         "extraBodyMode": extra_body_mode_of(object.get("extraBodyMode")),
+        "imagesEditStyle": images_edit_style_of_record(object),
         "anthropicToolType": tool_type_of(object.get("anthropicToolType")),
         "clientEmulation": client_emulation,
         "stripAssistantReasoning": object.get("stripAssistantReasoning").and_then(Value::as_bool).unwrap_or(false),
@@ -467,8 +472,8 @@ pub fn resolve_balance_scheme<'a>(scheme: &'a str, base_url: &str) -> &'a str {
 /// （`/v1` 有没有、coding 套餐与通用端点两条路），拿整串比会漏掉一半。
 /// 自建上游（sub2api / NewAPI）刻意不在表内 —— 域名无从判断，猜错会把
 /// 别的上游的余额接口当成它的打。
-fn infer_balance_scheme(base_url: &str) -> Option<&'static str> {
-    let host = base_url
+fn url_host_lower(base_url: &str) -> String {
+    base_url
         .split("://")
         .nth(1)
         .unwrap_or("")
@@ -481,7 +486,11 @@ fn infer_balance_scheme(base_url: &str) -> Option<&'static str> {
         .split(':')
         .next()
         .unwrap_or("")
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
+
+fn infer_balance_scheme(base_url: &str) -> Option<&'static str> {
+    let host = url_host_lower(base_url);
     if host.is_empty() {
         return None;
     }
@@ -515,6 +524,45 @@ fn infer_balance_scheme(base_url: &str) -> Option<&'static str> {
         return Some(BALANCE_SCHEME_SENSENOVA);
     }
     None
+}
+
+fn is_sensenova_image_json_provider(preset_key: &str, base_url: &str) -> bool {
+    preset_key.trim().eq_ignore_ascii_case("sensenova")
+        || url_host_lower(base_url) == "token.sensenova.cn"
+}
+
+fn default_images_edit_style_for(preset_key: &str, base_url: &str) -> &'static str {
+    if is_sensenova_image_json_provider(preset_key, base_url) {
+        IMAGES_EDIT_STYLE_JSON
+    } else {
+        IMAGES_EDIT_STYLE_MULTIPART
+    }
+}
+
+fn normalize_images_edit_style_str(text: &str) -> Option<&'static str> {
+    let trimmed = text.trim();
+    if trimmed.eq_ignore_ascii_case(IMAGES_EDIT_STYLE_JSON) {
+        Some(IMAGES_EDIT_STYLE_JSON)
+    } else if trimmed.eq_ignore_ascii_case(IMAGES_EDIT_STYLE_MULTIPART) {
+        Some(IMAGES_EDIT_STYLE_MULTIPART)
+    } else {
+        None
+    }
+}
+
+fn images_edit_style_of_record(object: &Map<String, Value>) -> String {
+    if let Some(raw) = object.get("imagesEditStyle").filter(|value| !value.is_null()) {
+        if let Some(style) = raw.as_str().and_then(normalize_images_edit_style_str) {
+            return style.to_string();
+        }
+        return IMAGES_EDIT_STYLE_MULTIPART.to_string();
+    }
+    let preset_key = presets::key_of_record(object);
+    let base_url = object
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    default_images_edit_style_for(&preset_key, base_url).to_string()
 }
 
 /// 某自定义提供商的余额查询方案（`None` = 这一家没接余额查询）。
@@ -731,6 +779,15 @@ fn model_entries_of(value: Option<&Value>) -> Vec<Value> {
         {
             if let Some(map) = entry.as_object_mut() {
                 map.insert("protocol".to_string(), Value::String(protocol.to_string()));
+            }
+        }
+        if let Some(edit_style) = object
+            .get("imagesEditStyle")
+            .and_then(Value::as_str)
+            .and_then(normalize_images_edit_style_str)
+        {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("imagesEditStyle".to_string(), Value::String(edit_style.to_string()));
             }
         }
         // 能力位覆盖（可选的稀疏表，键名与归一规则见 `core::capability`：
@@ -1004,6 +1061,49 @@ pub fn effective_protocol_of_provider(provider: &Value, requested_model: Option<
     default_protocol.to_string()
 }
 
+/// 解析某个自定义提供商在指定请求模型下的**实际生效图片编辑格式**（`"multipart"` 或 `"json"`）：
+/// 优先级：单模型显式配置的 `imagesEditStyle` > 提供商 `imagesEditStyle`（或商汤默认推导）。
+pub fn effective_images_edit_style_of_provider(
+    provider: &Value,
+    requested_model: Option<&str>,
+) -> &'static str {
+    if let Some(requested) = requested_model.map(str::trim).filter(|text| !text.is_empty()) {
+        let target = bindings::resolve(provider, requested)
+            .map(|(wire, _)| wire)
+            .unwrap_or_else(|| requested.to_string());
+        if let Some(models) = provider.get("models").and_then(Value::as_array) {
+            if let Some(entry) = models
+                .iter()
+                .find(|item| model_id(item).eq_ignore_ascii_case(&target))
+            {
+                if let Some(explicit) = entry
+                    .get("imagesEditStyle")
+                    .and_then(Value::as_str)
+                    .and_then(normalize_images_edit_style_str)
+                {
+                    return explicit;
+                }
+            }
+        }
+    }
+    if let Some(style) = provider
+        .get("imagesEditStyle")
+        .and_then(Value::as_str)
+        .and_then(normalize_images_edit_style_str)
+    {
+        return style;
+    }
+    let preset_key = provider
+        .get("presetKey")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let base_url = provider
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    default_images_edit_style_for(preset_key, base_url)
+}
+
 /// 按提供商 ID 与请求模型解析实际生效协议；提供商不存在返回 None。
 pub fn effective_protocol_for(id: &str, requested_model: Option<&str>) -> Option<String> {
     let id = id.trim();
@@ -1057,6 +1157,7 @@ pub fn create(payload: &Value) -> Result<Value, String> {
         "headers": validate_headers(object.get("headers"))?,
         "extraBody": validate_extra_body(object.get("extraBody"))?,
         "extraBodyMode": validate_extra_body_mode(object.get("extraBodyMode"))?,
+        "imagesEditStyle": validate_images_edit_style(object.get("imagesEditStyle"), Some((&preset_key, &base_url)))?,
         "anthropicToolType": validate_tool_type(object.get("anthropicToolType"))?,
         "clientEmulation": validate_client_emulation(object.get("clientEmulation"))?,
         "stripAssistantReasoning": validate_strip_assistant_reasoning(object.get("stripAssistantReasoning"))?,
@@ -1137,6 +1238,12 @@ pub fn update(id: &str, payload: &Value) -> Result<Value, String> {
         merged.insert(
             "extraBodyMode".to_string(),
             Value::String(validate_extra_body_mode(Some(value))?),
+        );
+    }
+    if let Some(value) = object.get("imagesEditStyle") {
+        merged.insert(
+            "imagesEditStyle".to_string(),
+            Value::String(validate_images_edit_style(Some(value), None)?),
         );
     }
     if let Some(value) = object.get("anthropicToolType") {
@@ -1564,6 +1671,7 @@ fn validate_model_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
             Some(Value::String(text)) if text.trim().is_empty() => None,
             Some(value) => Some(normalize_protocol(Some(value))?),
         };
+        let model_edit_style = validate_optional_images_edit_style(object.get("imagesEditStyle"))?;
         // 能力位覆盖（可选；校验见 validate_capabilities）—— 它是整表替换里
         // **必须原样带回**的字段：前端草稿漏了它，用户填过的能力就会被一次
         // 「切开关」的提交顺手清掉。
@@ -1590,6 +1698,11 @@ fn validate_model_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
         if let Some(protocol) = model_protocol {
             if let Some(map) = entry.as_object_mut() {
                 map.insert("protocol".to_string(), Value::String(protocol));
+            }
+        }
+        if let Some(edit_style) = model_edit_style {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("imagesEditStyle".to_string(), Value::String(edit_style));
             }
         }
         if let Some(capabilities) = capabilities {
@@ -2034,6 +2147,50 @@ fn validate_tool_type(value: Option<&Value>) -> Result<String, String> {
     Err("anthropicToolType 只支持 \"custom\"（留空表示不补 type）".to_string())
 }
 
+fn validate_images_edit_style(
+    value: Option<&Value>,
+    create_context: Option<(&str, &str)>,
+) -> Result<String, String> {
+    let default_style = create_context
+        .map(|(preset_key, base_url)| default_images_edit_style_for(preset_key, base_url))
+        .unwrap_or(IMAGES_EDIT_STYLE_MULTIPART);
+    let Some(value) = value else {
+        return Ok(default_style.to_string());
+    };
+    if value.is_null() {
+        return Ok(default_style.to_string());
+    }
+    let text = value
+        .as_str()
+        .ok_or_else(|| "imagesEditStyle 必须是字符串（\"multipart\" 或 \"json\"）".to_string())?
+        .trim();
+    if text.is_empty() {
+        return Ok(IMAGES_EDIT_STYLE_MULTIPART.to_string());
+    }
+    normalize_images_edit_style_str(text)
+        .map(str::to_string)
+        .ok_or_else(|| "imagesEditStyle 只支持 \"multipart\"（表单上传）或 \"json\"（纯 JSON）".to_string())
+}
+
+fn validate_optional_images_edit_style(value: Option<&Value>) -> Result<Option<String>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let text = value
+        .as_str()
+        .ok_or_else(|| "模型的 imagesEditStyle 必须是字符串或 null".to_string())?
+        .trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    normalize_images_edit_style_str(text)
+        .map(|style| Some(style.to_string()))
+        .ok_or_else(|| "模型的 imagesEditStyle 只支持 \"multipart\" 或 \"json\"".to_string())
+}
+
 fn validate_strip_assistant_reasoning(value: Option<&Value>) -> Result<bool, String> {
     value.map(|value| value.as_bool().ok_or_else(|| "stripAssistantReasoning 必须是布尔值".to_string())).unwrap_or(Ok(false))
 }
@@ -2233,5 +2390,43 @@ mod reasoning_compat_tests {
         let normalized = item_of(record.as_object().unwrap());
         assert_eq!(normalized["extraBody"], json!({"safety_identifier": "usr_9f81c2a0"}));
         assert_eq!(normalized["extraBodyMode"], json!("override"));
+    }
+
+    #[test]
+    fn images_edit_style_defaults_override_and_sensenova_inference() {
+        let generic = item_of(json!({ "id": "custom-1", "baseUrl": "https://relay.example.com/v1" }).as_object().unwrap());
+        assert_eq!(generic["imagesEditStyle"], json!("multipart"));
+        assert_eq!(effective_images_edit_style_of_provider(&generic, Some("img-1")), "multipart");
+
+        let sensenova_legacy = item_of(json!({
+            "id": "custom-2",
+            "presetKey": "sensenova",
+            "baseUrl": "https://token.sensenova.cn/v1",
+            "models": [
+                { "id": "sensenova-u1.6-lite", "enabled": true, "protocol": "images" },
+                { "id": "legacy-img", "enabled": true, "protocol": "images", "imagesEditStyle": "multipart" }
+            ]
+        }).as_object().unwrap());
+        assert_eq!(sensenova_legacy["imagesEditStyle"], json!("json"));
+        assert_eq!(effective_images_edit_style_of_provider(&sensenova_legacy, Some("sensenova-u1.6-lite")), "json");
+        assert_eq!(effective_images_edit_style_of_provider(&sensenova_legacy, Some("legacy-img")), "multipart");
+
+        let sensenova_explicit_multipart = item_of(json!({
+            "id": "custom-3",
+            "baseUrl": "https://token.sensenova.cn/v1",
+            "imagesEditStyle": "multipart",
+            "models": [
+                { "id": "sensenova-u1.6-lite", "enabled": true, "protocol": "images", "imagesEditStyle": "json" }
+            ]
+        }).as_object().unwrap());
+        assert_eq!(sensenova_explicit_multipart["imagesEditStyle"], json!("multipart"));
+        assert_eq!(effective_images_edit_style_of_provider(&sensenova_explicit_multipart, Some("sensenova-u1.6-lite")), "json");
+
+        assert_eq!(validate_images_edit_style(None, Some(("sensenova", "https://token.sensenova.cn/v1"))).unwrap(), "json");
+        assert_eq!(validate_images_edit_style(None, Some(("", "https://api.example.com/v1"))).unwrap(), "multipart");
+        assert!(validate_images_edit_style(Some(&json!("xml")), None).is_err());
+        assert!(validate_optional_images_edit_style(Some(&json!("xml"))).is_err());
+        assert_eq!(validate_optional_images_edit_style(Some(&json!(""))).unwrap(), None);
+        assert_eq!(validate_optional_images_edit_style(Some(&json!("JSON"))).unwrap(), Some("json".to_string()));
     }
 }

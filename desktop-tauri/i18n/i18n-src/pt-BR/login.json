@@ -4,6 +4,8 @@
   "Turnstile 加载或验证失败，请检查网络、浏览器拦截和域名配置后重试。": "Falha ao carregar ou verificar com o Turnstile. Confira a conexão, os bloqueios do navegador e a configuração dos hostnames e tente novamente.",
   "Turnstile 验证超时，请重试。": "A verificação do Turnstile expirou. Tente novamente.",
   "使用 GitHub 账号登录": "Entrar com GitHub",
+  "使用 OIDC 账号登录": "",
+  "使用 {name} 登录": "",
   "关闭": "Fechar",
   "切回本地模式": "Voltar ao modo local",
   "创建账号并进入面板": "Criar conta e entrar no painel",

@@ -64,9 +64,11 @@ import {
   toast,
   visibilityOf,
   writeCapabilities,
+  writeModelImagesEditStyle,
   writeModelProtocol,
   writeRemoveModel,
 } from '../models-panel-state'
+import { normalizeOptionalImagesEditStyle } from '../../../../ui-shared/custom-provider-payload'
 
 /* ─── Tab 2：能力与规格 ───────────────────────────── */
 
@@ -144,6 +146,12 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
   const endpointUrl = custom
     ? customSource.previewCustomEndpointUrl(providerRecord?.baseUrl, effectiveProtocol, providerRecord?.urlSuffix)
     : ''
+  const providerEditStyle = custom ? customSource.defaultProviderImagesEditStyle(providerRecord) : 'multipart'
+  const explicitEditStyle = normalizeOptionalImagesEditStyle(model.imagesEditStyle)
+  const editStyleSelectValue = explicitEditStyle || '__default__'
+  const defaultEditStyleLabel = t('跟随提供商默认（{style}）', {
+    style: customSource.customImagesEditStyleLabel(providerEditStyle, true),
+  })
 
   async function saveCaps(): Promise<void> {
     if (saving) return
@@ -209,6 +217,44 @@ export function DrawerCapabilitiesTab({ model }: { model: ManageModel }) {
           {endpointUrl ? (
             <div className='break-all rounded-md border border-hairline bg-surface-inset px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground'>
               {endpointUrl}
+            </div>
+          ) : null}
+          {effectiveProtocol === 'images' ? (
+            <div className='mt-2.5 flex flex-col gap-1.5'>
+              <Label htmlFor='drawer-model-edit-style' className='text-xs'>
+                {t('图片编辑格式（/images/edits）')}
+              </Label>
+              <Select
+                value={editStyleSelectValue}
+                onValueChange={next => {
+                  const val = String(next)
+                  const nextStyle = val === '__default__' ? null : val
+                  void runRowAction(
+                    rowKeyOf(model),
+                    () => writeModelImagesEditStyle(providerId, model.id, nextStyle),
+                    nextStyle
+                      ? t('已将 {model} 的图片编辑格式设为 {style}', {
+                        model: model.id,
+                        style: customSource.customImagesEditStyleLabel(nextStyle, true),
+                      })
+                      : t('已将 {model} 的图片编辑格式恢复为跟随提供商默认', { model: model.id }),
+                  )
+                }}
+              >
+                <SelectTrigger id='drawer-model-edit-style' className='w-full'>
+                  <SelectValue>
+                    {explicitEditStyle
+                      ? customSource.customImagesEditStyleLabel(explicitEditStyle)
+                      : defaultEditStyleLabel}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='__default__'>{defaultEditStyleLabel}</SelectItem>
+                  {customSource.CUSTOM_IMAGES_EDIT_STYLE_OPTIONS.map(option => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           ) : null}
         </section>

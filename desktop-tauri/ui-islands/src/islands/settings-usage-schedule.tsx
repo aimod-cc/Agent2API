@@ -46,6 +46,7 @@ import {
   cn,
 } from '@ui'
 import { displayName, openAboutSettings, target } from './desktop-connection'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { ChevronDownIcon } from './settings-account-ui'
 import { errorMessage, shared, toast } from './settings-model'
 import { t } from '../i18n'
@@ -142,8 +143,11 @@ export async function loadUsageSchedule(force = false): Promise<UsageScheduleSet
     .then(raw => {
       if (epoch !== loadEpoch) return null
       const normalized = normalizeUsageSchedule(raw)
-      publish({ targetKey: key, status: 'ready', saved: normalized, error: '' })
-      return normalized
+      const nextSaved = store.saved && usageScheduleEquals(store.saved, normalized)
+        ? store.saved
+        : normalized
+      publish({ targetKey: key, status: 'ready', saved: nextSaved, error: '' })
+      return nextSaved
     })
     .catch(failure => {
       if (epoch !== loadEpoch) return null
@@ -458,6 +462,11 @@ function UsageScheduleSimplifiedEditor({
       : saved.sharedEgressIdleMinMinutes
   }, [numbers.idleMinIntervalMinutes, saved.sharedEgressIdleMinMinutes])
 
+  function updateNumericField(key: AdvancedNumericKey, value: string): void {
+    setNumbers(prev => ({ ...prev, [key]: value }))
+    setValidationError('')
+  }
+
   function handleSelectPreset(presetId: UsageSchedulePresetId, title: string): void {
     if (saving) return
     const next = applyUsageSchedulePreset(saved, presetId)
@@ -491,6 +500,12 @@ function UsageScheduleSimplifiedEditor({
 
   function handleResetDefault(): void {
     if (saving) return
+    setToggles({
+      activeRecheckEnabled: DEFAULT_USAGE_SCHEDULE.activeRecheckEnabled,
+      idleThrottleEnabled: DEFAULT_USAGE_SCHEDULE.idleThrottleEnabled,
+      sharedEgressStaggerEnabled: DEFAULT_USAGE_SCHEDULE.sharedEgressStaggerEnabled,
+    })
+    setNumbers(numericDraftFrom(DEFAULT_USAGE_SCHEDULE))
     setValidationError('')
     void persistUsageSchedule(DEFAULT_USAGE_SCHEDULE, t('已恢复默认调度策略'))
   }
@@ -614,10 +629,7 @@ function UsageScheduleSimplifiedEditor({
                         step={1}
                         disabled={saving}
                         value={numbers.activeRecheckSeconds}
-                        onChange={event => {
-                          setNumbers(prev => ({ ...prev, activeRecheckSeconds: event.currentTarget.value }))
-                          setValidationError('')
-                        }}
+                        onChange={event => updateNumericField('activeRecheckSeconds', event.currentTarget.value)}
                         className='h-7 w-[74px] text-center tabular-nums'
                       />
                       <span className='text-[11.5px] text-subtle'>{t('秒')}</span>
@@ -634,10 +646,7 @@ function UsageScheduleSimplifiedEditor({
                         step={1}
                         disabled={saving}
                         value={numbers.activeWindowMinutes}
-                        onChange={event => {
-                          setNumbers(prev => ({ ...prev, activeWindowMinutes: event.currentTarget.value }))
-                          setValidationError('')
-                        }}
+                        onChange={event => updateNumericField('activeWindowMinutes', event.currentTarget.value)}
                         className='h-7 w-[74px] text-center tabular-nums'
                       />
                       <span className='text-[11.5px] text-subtle'>{t('分钟')}</span>
@@ -679,10 +688,7 @@ function UsageScheduleSimplifiedEditor({
                       step={1}
                       disabled={saving}
                       value={numbers.idleMinIntervalMinutes}
-                      onChange={event => {
-                        setNumbers(prev => ({ ...prev, idleMinIntervalMinutes: event.currentTarget.value }))
-                        setValidationError('')
-                      }}
+                      onChange={event => updateNumericField('idleMinIntervalMinutes', event.currentTarget.value)}
                       className='h-7 w-[74px] text-center tabular-nums'
                     />
                     <span className='text-[11.5px] text-subtle'>{t('分钟')}</span>
@@ -723,10 +729,7 @@ function UsageScheduleSimplifiedEditor({
                       step={1}
                       disabled={saving}
                       value={numbers.sharedEgressStaggerSeconds}
-                      onChange={event => {
-                        setNumbers(prev => ({ ...prev, sharedEgressStaggerSeconds: event.currentTarget.value }))
-                        setValidationError('')
-                      }}
+                      onChange={event => updateNumericField('sharedEgressStaggerSeconds', event.currentTarget.value)}
                       className='h-7 w-[74px] text-center tabular-nums'
                     />
                     <span className='text-[11.5px] text-subtle'>{t('秒')}</span>
@@ -757,10 +760,7 @@ function UsageScheduleSimplifiedEditor({
                     step={1}
                     disabled={saving}
                     value={numbers.disabledMinIntervalMinutes}
-                    onChange={event => {
-                      setNumbers(prev => ({ ...prev, disabledMinIntervalMinutes: event.currentTarget.value }))
-                      setValidationError('')
-                    }}
+                    onChange={event => updateNumericField('disabledMinIntervalMinutes', event.currentTarget.value)}
                     className='h-7 w-[74px] text-center tabular-nums'
                   />
                   <span className='text-[11.5px] text-subtle'>{t('分钟')}</span>
@@ -855,13 +855,15 @@ export function UsageSchedulePanel({ active }: { active: boolean }) {
             onRetry={() => void loadUsageSchedule(true)}
           />
         ) : (
-          <UsageScheduleSimplifiedEditor
-            saved={snap.saved}
-            saving={snap.saving}
-            error={snap.error}
-            idPrefix='settings-usage-schedule'
-            onDirtyChange={setAdvDirty}
-          />
+          <IslandErrorBoundary mode='inline' scope='UsageSchedulePanel'>
+            <UsageScheduleSimplifiedEditor
+              saved={snap.saved}
+              saving={snap.saving}
+              error={snap.error}
+              idPrefix='settings-usage-schedule'
+              onDirtyChange={setAdvDirty}
+            />
+          </IslandErrorBoundary>
         )}
       </CardContent>
     </Card>
@@ -917,13 +919,19 @@ export function UsageScheduleDialog({
               onRetry={() => void loadUsageSchedule(true)}
             />
           ) : (
-            <UsageScheduleSimplifiedEditor
-              saved={snap.saved}
-              saving={snap.saving}
-              error={snap.error}
-              idPrefix='dialog-usage-schedule'
-              compact
-            />
+            <IslandErrorBoundary
+              mode='inline'
+              scope='UsageScheduleDialog'
+              onDismiss={() => onOpenChange(false)}
+            >
+              <UsageScheduleSimplifiedEditor
+                saved={snap.saved}
+                saving={snap.saving}
+                error={snap.error}
+                idPrefix='dialog-usage-schedule'
+                compact
+              />
+            </IslandErrorBoundary>
           )}
         </DialogBody>
         <DialogFooter>

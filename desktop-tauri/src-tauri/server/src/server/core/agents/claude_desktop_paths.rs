@@ -138,6 +138,59 @@ pub fn resolve_from_config_path(path: &Path) -> ClaudeDesktopPaths {
     ClaudeDesktopPaths::from_dirs(parent.join("Claude"), parent.join("Claude-3p"))
 }
 
+/// 读取配置文件中的 `deploymentMode` 字段（忽略非法 JSON 或非字符串）。
+fn read_deployment_mode_file(path: &Path) -> Option<String> {
+    let bytes = super::files::read(path).ok().flatten()?;
+    let text = super::files::text(Some(&bytes)).ok()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("deploymentMode")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .map(str::to_string)
+}
+
+/// 解析当前生效模式对应的 Claude Desktop `claude_desktop_config.json`（用于 MCP 读写）。
+///
+/// - 若用户显式覆盖了 `Claude-3p` / `configLibrary` 路径，或当前 `deploymentMode == "3p"`，
+///   使用 `<threep_dir>/claude_desktop_config.json`；
+/// - 否则使用官方 1P 目录下的 `<normal_dir>/claude_desktop_config.json`（Windows 下若常规目录
+///   尚无文件而旧版 `%APPDATA%\Claude\claude_desktop_config.json` 已存在，优先沿用旧版路径）。
+pub fn active_mcp_config_path(config_path: &Path) -> PathBuf {
+    let paths = resolve_from_config_path(config_path);
+    let parent_name = config_path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if parent_name == CONFIG_LIBRARY_DIR || parent_name.ends_with("-3p") {
+        return paths.threep_config_path;
+    }
+    let normal_mode = read_deployment_mode_file(&paths.normal_config_path);
+    let threep_mode = read_deployment_mode_file(&paths.threep_config_path);
+    let is_3p = matches!(normal_mode.as_deref(), Some("3p"))
+        || (normal_mode.is_none() && matches!(threep_mode.as_deref(), Some("3p")));
+    if is_3p {
+        return paths.threep_config_path;
+    }
+    #[cfg(windows)]
+    {
+        if !paths.normal_config_path.is_file() {
+            if let Some(roaming) = env_dir("APPDATA") {
+                let legacy = roaming.join("Claude").join(CONFIG_FILE);
+                if legacy.is_file() {
+                    return legacy;
+                }
+            }
+        }
+    }
+    paths.normal_config_path
+}
+
 /// 校验用户手动指定的配置路径是否合法。
 pub fn validate_override_path(path: &Path) -> bool {
     let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -328,5 +381,28 @@ mod tests {
             exact.normal_config_path,
             dir.path().join("Claude").join(CONFIG_FILE)
         );
+    }
+
+    #[test]
+    fn active_mcp_config_path_switches_between_1p_and_3p() {
+        let dir = tempfile::tempdir().unwrap();
+        let normal_dir = dir.path().join("Claude");
+        let threep_dir = dir.path().join("Claude-3p");
+        std::fs::create_dir_all(&normal_dir).unwrap();
+        std::fs::create_dir_all(&threep_dir).unwrap();
+        let normal = normal_dir.join(CONFIG_FILE);
+        let threep = threep_dir.join(CONFIG_FILE);
+
+        // 1P 模式下落在 normal_dir
+        std::fs::write(&normal, r#"{"deploymentMode":"1p"}"#).unwrap();
+        assert_eq!(active_mcp_config_path(&normal), normal);
+
+        // 3P 模式下落在 threep_dir
+        std::fs::write(&normal, r#"{"deploymentMode":"3p"}"#).unwrap();
+        assert_eq!(active_mcp_config_path(&normal), threep);
+
+        // 直接传入 configLibrary 覆盖路径时也落在 threep_dir
+        let meta = threep_dir.join(CONFIG_LIBRARY_DIR).join(META_FILE);
+        assert_eq!(active_mcp_config_path(&meta), threep);
     }
 }

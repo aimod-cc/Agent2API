@@ -43,6 +43,7 @@ pub struct Limits {
     pub queue_wait_seconds: u64,
     pub cpu_pressure: bool,
     pub memory_pressure: bool,
+    pub virtual_memory_pressure: bool,
     #[serde(skip)]
     pub(super) memory_ceiling: bool,
 }
@@ -72,7 +73,82 @@ pub fn limits() -> Limits {
 
 pub(super) fn snapshot_inputs() -> (Limits, monitor::Resources) {
     let resources = monitor::sample();
-    (effective(&runtime_capacity::current().settings, resources), resources)
+    let limits = effective(&runtime_capacity::current().settings, resources);
+    if let Some(reason) = low_memory_block_reason_for(&limits, resources) {
+        maybe_warn_low_memory(&reason);
+    }
+    (limits, resources)
+}
+
+const MIB_U64: u64 = MIB as u64;
+const COMMIT_LOW_MIN_BYTES: u64 = 256 * MIB_U64;
+const COMMIT_LOW_MAX_BYTES: u64 = 2048 * MIB_U64;
+const LOW_MEMORY_WARN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
+static LAST_LOW_MEMORY_WARN_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+fn virtual_memory_threshold(limit: u64) -> u64 {
+    if limit < COMMIT_LOW_MIN_BYTES {
+        return (limit / 10).max(1);
+    }
+    (limit / 10).clamp(COMMIT_LOW_MIN_BYTES, COMMIT_LOW_MAX_BYTES)
+}
+
+fn virtual_memory_pressure(resources: monitor::Resources) -> bool {
+    let (Some(limit), Some(avail)) = (resources.commit_limit_bytes, resources.commit_available_bytes) else {
+        return false;
+    };
+    limit > 0 && avail < virtual_memory_threshold(limit)
+}
+
+fn maybe_warn_low_memory(reason: &str) {
+    let now = std::time::Instant::now();
+    let should_log = {
+        let mut guard = LAST_LOW_MEMORY_WARN_AT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let due = guard
+            .is_none_or(|prev| now.saturating_duration_since(prev) >= LOW_MEMORY_WARN_INTERVAL);
+        if due {
+            *guard = Some(now);
+        }
+        due
+    };
+    if should_log {
+        crate::server::logging::log_with_level("[Capacity]", reason, "warn");
+    }
+}
+
+pub(crate) fn low_memory_block_reason_for(
+    limits: &Limits,
+    resources: monitor::Resources,
+) -> Option<String> {
+    if limits.virtual_memory_pressure {
+        if let (Some(avail), Some(limit)) = (resources.commit_available_bytes, resources.commit_limit_bytes) {
+            return Some(format!(
+                "系统虚拟内存（提交内存）不足（剩余 {} MiB / 上限 {} MiB），已暂停新启动脚本插件；请关闭部分高内存程序或调大 Windows 页面文件后再试",
+                bytes_to_mib(avail),
+                bytes_to_mib(limit),
+            ));
+        }
+    }
+    if limits.memory_ceiling {
+        let used = resources.container_bytes.unwrap_or(resources.process_bytes);
+        return Some(format!(
+            "当前进程内存占用过高（{} MiB / {} MiB），已暂停新启动脚本插件以防崩溃",
+            bytes_to_mib(used),
+            bytes_to_mib(resources.total_bytes),
+        ));
+    }
+    if limits.memory_pressure {
+        return Some("系统内存压力过高，已暂停新启动脚本插件以防崩溃".to_string());
+    }
+    None
+}
+
+/// 当系统虚拟内存逼近耗尽或进程自身内存达到高压上限时，返回明确原因并阻止继续拉起子进程/自动任务。
+pub(crate) fn low_memory_block_reason() -> Option<String> {
+    let (limits, resources) = snapshot_inputs();
+    low_memory_block_reason_for(&limits, resources)
 }
 
 fn effective(settings: &CapacitySettings, resources: monitor::Resources) -> Limits {
@@ -81,9 +157,12 @@ fn effective(settings: &CapacitySettings, resources: monitor::Resources) -> Limi
         else { settings.memory_mib.saturating_mul(MIB).min((resources.total_bytes * 3 / 4) as usize).max(16 * MIB) };
     let process_ceiling = resources.total_bytes.saturating_mul(9) / 10;
     let memory_ceiling = resources.container_bytes.unwrap_or(resources.process_bytes) >= process_ceiling;
-    // 仅在 macOS 内核压力达到 4 级（critical）或本进程/容器占用 ≥ 总内存 9/10 时判为内存紧张；
-    // 不再看「系统可用内存 < 总内存 10%」，避免其它程序吃内存或文件缓存误伤网关。
-    let host_memory_pressure = resources.os_pressure_level.is_some_and(|level| level >= 4);
+    let virtual_memory_pressure = virtual_memory_pressure(resources);
+    // 仅在 macOS 内核压力达到 4 级（critical）、Windows 虚拟内存提交余量过低，
+    // 或本进程/容器占用 ≥ 总内存 9/10 时判为内存紧张；
+    // 不再看「系统可用物理内存 < 总内存 10%」，避免其它程序吃内存或文件缓存误伤网关。
+    let host_memory_pressure =
+        resources.os_pressure_level.is_some_and(|level| level >= 4) || virtual_memory_pressure;
     let memory_pressure = host_memory_pressure || memory_ceiling;
     let cpu_pressure = resources.cpu_percent >= 90.0;
     let automatic = settings.mode == CapacityMode::Auto;
@@ -102,7 +181,8 @@ fn effective(settings: &CapacitySettings, resources: monitor::Resources) -> Limi
         connections: settings.max_connections.min(resources.connection_ceiling),
         memory_bytes, queue_requests: settings.queue_requests,
         queue_bytes: settings.queue_memory_mib.saturating_mul(MIB).min(memory_bytes / 4).max(8 * MIB),
-        queue_wait_seconds: settings.queue_wait_seconds, cpu_pressure, memory_pressure, memory_ceiling,
+        queue_wait_seconds: settings.queue_wait_seconds, cpu_pressure, memory_pressure,
+        virtual_memory_pressure, memory_ceiling,
     }
 }
 
@@ -286,6 +366,8 @@ pub struct CapacityRejection {
     pub total_bytes: u64,
     pub used_bytes: u64,
     pub os_pressure_level: Option<u8>,
+    pub commit_available_bytes: Option<u64>,
+    pub commit_limit_bytes: Option<u64>,
 }
 
 impl CapacityRejection {
@@ -299,8 +381,12 @@ impl CapacityRejection {
 
     pub fn describe(&self) -> String {
         let pressure = self.os_pressure_level.map_or_else(String::new, |level| format!(" 内核压力={level}"));
+        let commit = match (self.commit_available_bytes, self.commit_limit_bytes) {
+            (Some(avail), Some(limit)) => format!(" 虚拟内存可用={}/{}MiB", bytes_to_mib(avail), bytes_to_mib(limit)),
+            _ => String::new(),
+        };
         format!(
-            "原因={}({}) 等待={}ms 并发={}/{} 排队={}/{} 排队内存={}/{}MiB 内存占用={}/{}MiB 可用={}MiB{}",
+            "原因={}({}) 等待={}ms 并发={}/{} 排队={}/{} 排队内存={}/{}MiB 内存占用={}/{}MiB 可用={}MiB{}{}",
             self.reason.label(),
             self.reason.code(),
             self.waited_ms,
@@ -314,6 +400,7 @@ impl CapacityRejection {
             bytes_to_mib(self.total_bytes),
             bytes_to_mib(self.available_bytes),
             pressure,
+            commit,
         )
     }
 }
@@ -366,5 +453,63 @@ pub fn value_bytes(value: &Value) -> usize {
             total.saturating_add(key.len()).saturating_add(64).saturating_add(value_bytes(item))
         }),
         _ => 32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_resources() -> monitor::Resources {
+        monitor::Resources {
+            total_bytes: 32 * 1024 * MIB_U64,
+            available_bytes: 8 * 1024 * MIB_U64,
+            process_bytes: 512 * MIB_U64,
+            container_bytes: None,
+            cpu_percent: 10.0,
+            cores: 8,
+            connection_ceiling: 32768,
+            os_pressure_level: None,
+            commit_total_bytes: None,
+            commit_limit_bytes: None,
+            commit_available_bytes: None,
+        }
+    }
+
+    #[test]
+    fn windows_virtual_memory_pressure_triggers_at_low_commit_headroom() {
+        let settings = CapacitySettings::default();
+        let mut healthy = base_resources();
+        healthy.commit_limit_bytes = Some(40 * 1024 * MIB_U64);
+        healthy.commit_available_bytes = Some(4 * 1024 * MIB_U64);
+        healthy.commit_total_bytes = Some(36 * 1024 * MIB_U64);
+        let healthy_limits = effective(&settings, healthy);
+        assert!(!healthy_limits.virtual_memory_pressure);
+        assert!(!healthy_limits.memory_pressure);
+        assert!(healthy_limits.background > 0);
+        assert!(low_memory_block_reason_for(&healthy_limits, healthy).is_none());
+
+        let mut exhausted = healthy;
+        exhausted.commit_available_bytes = Some(1024 * MIB_U64);
+        exhausted.commit_total_bytes = Some(39 * 1024 * MIB_U64);
+        let exhausted_limits = effective(&settings, exhausted);
+        assert!(exhausted_limits.virtual_memory_pressure);
+        assert!(exhausted_limits.memory_pressure);
+        assert_eq!(exhausted_limits.background, 0);
+        assert_eq!(exhausted_limits.images, 0);
+        let reason = low_memory_block_reason_for(&exhausted_limits, exhausted).expect("low commit reason");
+        assert!(reason.contains("1024 MiB"));
+        assert!(reason.contains("40960 MiB"));
+    }
+
+    #[test]
+    fn small_commit_limit_uses_proportional_floor() {
+        let mut small = base_resources();
+        small.commit_limit_bytes = Some(4 * 1024 * MIB_U64);
+        small.commit_available_bytes = Some(600 * MIB_U64);
+        assert!(!virtual_memory_pressure(small));
+
+        small.commit_available_bytes = Some(350 * MIB_U64);
+        assert!(virtual_memory_pressure(small));
     }
 }

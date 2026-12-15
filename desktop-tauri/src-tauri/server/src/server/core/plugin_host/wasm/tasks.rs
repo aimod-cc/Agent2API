@@ -1,9 +1,11 @@
 mod category;
+mod cleanup;
 mod execution;
 mod settings;
 mod travel;
 
 pub(crate) use category::Category;
+pub(crate) use cleanup::{prune_accounts, retain_accounts};
 pub(crate) use travel::{
     configure as configure_travel,
     run as run_travel,
@@ -106,7 +108,69 @@ pub(crate) fn has_task(provider: &str, id: &str) -> bool {
 
 fn current(provider: &str, task: &Definition) -> Definition { settings::current(provider, task) }
 
+fn filter_operation_snapshot(
+    mut operation: Value,
+    public_by_id: &HashMap<String, std::sync::Arc<Value>>,
+    provider: &str,
+    runs: &[Value],
+) -> Value {
+    let active = operation.get("active").and_then(Value::as_bool) == Some(true);
+    let interrupted = operation.get("interrupted").and_then(Value::as_bool) == Some(true);
+    if active || interrupted {
+        return operation;
+    }
+    let Some(object) = operation.as_object_mut() else {
+        return operation;
+    };
+    let mut had_rows = false;
+    let mut removed_any = false;
+    for key in ["results", "actions"] {
+        if let Some(Value::Array(items)) = object.get_mut(key) {
+            if !items.is_empty() {
+                had_rows = true;
+            }
+            let before = items.len();
+            items.retain(|row| {
+                row.get("account")
+                    .and_then(Value::as_str)
+                    .or_else(|| row.get("accountId").and_then(Value::as_str))
+                    .and_then(|id| public_by_id.get(id))
+                    .is_some_and(|account| account.get("provider").and_then(Value::as_str) == Some(provider))
+            });
+            if items.len() != before {
+                removed_any = true;
+            }
+        }
+    }
+    let first_run_error = runs
+        .iter()
+        .find_map(|run| run.get("error").and_then(Value::as_str).map(str::to_string));
+    let any_run_issue = first_run_error.is_some()
+        || runs.iter().any(|run| run.get("interrupted") == Some(&Value::Bool(true)));
+    if removed_any || (had_rows && !any_run_issue && object.get("error").is_some_and(|value| !value.is_null())) {
+        if let Some(rows) = object
+            .get("results")
+            .and_then(Value::as_array)
+            .or_else(|| object.get("actions").and_then(Value::as_array))
+            .cloned()
+        {
+            let failed = rows.iter().filter(|row| row.get("success") == Some(&Value::Bool(false))).count();
+            object.insert("accounts".into(), json!(rows.len()));
+            object.insert("failed".into(), json!(failed));
+            let success = (!rows.is_empty()).then_some(failed == 0);
+            object.insert("success".into(), success.map(Value::from).unwrap_or(Value::Null));
+            if !any_run_issue {
+                object.remove("error");
+            } else if let Some(message) = first_run_error {
+                object.insert("error".into(), json!(message));
+            }
+        }
+    }
+    operation
+}
+
 fn build_snapshot(
+    store: &AccountStore,
     checkin_only: bool,
     records: &Result<HashMap<String, task_state::TaskState>, String>,
 ) -> Value {
@@ -118,8 +182,10 @@ fn build_snapshot(
     } else { None };
     let empty_states = HashMap::new();
     let states = records.as_ref().unwrap_or(&empty_states);
+    let account_snapshot = store.routing_snapshot();
     let mut rows: Vec<_> = table.into_iter().filter(|(provider, _)| registry::serves(provider)).flat_map(|(provider, tasks)| {
         let mut provider_label: Option<String> = None;
+        let account_snapshot = &account_snapshot;
         tasks.into_iter().filter(|task| !task.checkin && (!checkin_only || task.category.belongs_to_checkin())).map(move |task| {
             let label = provider_label
                 .get_or_insert_with(|| crate::server::core::providers::label_of(&provider))
@@ -127,19 +193,35 @@ fn build_snapshot(
             let task = current(&provider, &task);
             let prefix = format!("pluginTask:{provider}:{}:", task.id);
             let mut runs: Vec<_> = states.iter().filter(|(key, _)| key.starts_with(&prefix))
-                .map(|(key, state)| {
+                .filter_map(|(key, state)| {
+                    let account_id = key.strip_prefix(&prefix)?;
+                    let account = account_snapshot.public_by_id.get(account_id)?;
+                    if account.get("provider").and_then(Value::as_str) != Some(provider.as_str()) {
+                        return None;
+                    }
+                    let name = account.get("displayName").and_then(Value::as_str).filter(|s| !s.is_empty())
+                        .or_else(|| account.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()))
+                        .map(|s| json!(s))
+                        .or_else(|| state.value.as_ref().and_then(|value| value.get("name")).cloned());
                     let running = state.running();
                     let interrupted = !running && state.last_attempt_at > state.last_run_at;
-                    json!({ "account": key.strip_prefix(&prefix),
-                        "name": state.value.as_ref().and_then(|value| value.get("name")), "running": running,
+                    Some(json!({ "account": account_id,
+                        "name": name, "running": running,
                         "interrupted": interrupted, "lastRunAt": state.last_run_at, "nextRunAt": state.next_run_at,
+                        "retryAt": state.retry_at,
                         "error": if interrupted { Some("上次执行中断，结果未确认；不会自动重发任务") } else { state.last_error.as_deref() },
-                        "result": if interrupted { None } else { state.last_result.as_deref() } })
+                        "result": if interrupted { None } else { state.last_result.as_deref() } }))
                 }).collect();
             runs.sort_by(|left, right| left["account"].as_str().cmp(&right["account"].as_str()));
+            let operation = filter_operation_snapshot(
+                execution::snapshot(states.get(&execution::key(&provider, &task.id))),
+                &account_snapshot.public_by_id,
+                &provider,
+                &runs,
+            );
             json!({ "provider": provider, "providerLabel": label,
                 "category": task.category, "unavailable": unavailable,
-                "operation": execution::snapshot(states.get(&execution::key(&provider, &task.id))),
+                "operation": operation,
                 "task": task, "runs": runs })
         }).collect::<Vec<_>>()
     }).collect();
@@ -147,15 +229,16 @@ fn build_snapshot(
     json!(rows)
 }
 
-pub(crate) fn snapshot() -> Value {
+pub(crate) fn snapshot(store: &AccountStore) -> Value {
     let records = task_state::read_all();
-    build_snapshot(false, &records)
+    build_snapshot(store, false, &records)
 }
 
 pub(crate) fn checkin_snapshot_with(
+    store: &AccountStore,
     records: &Result<HashMap<String, task_state::TaskState>, String>,
 ) -> Value {
-    build_snapshot(true, records)
+    build_snapshot(store, true, records)
 }
 
 pub(crate) fn configure(provider: &str, id: &str, patch: &Value) -> Result<(), String> {
@@ -191,6 +274,14 @@ pub(crate) async fn launch(store: AccountStore, provider: &str, id: &str) -> Res
     execution::launch(store, provider, id).await
 }
 
+pub(crate) async fn retry_account(store: &AccountStore, provider: &str, id: &str, account_id: &str) -> Result<Value, String> {
+    execution::retry_account(store, provider, id, account_id).await
+}
+
+pub(crate) async fn launch_account(store: AccountStore, provider: &str, id: &str, account_id: &str) -> Result<Value, String> {
+    execution::launch_account(store, provider, id, account_id).await
+}
+
 struct RunningProvider {
     provider: String,
     running: std::sync::Arc<Mutex<std::collections::HashSet<String>>>,
@@ -221,4 +312,40 @@ pub(crate) fn spawn(store: AccountStore) {
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn filters_deleted_account_errors_out_of_operation_snapshot() {
+        let mut public_by_id = HashMap::new();
+        public_by_id.insert("acc-alive".to_string(), Arc::new(json!({ "id": "acc-alive", "provider": "workbuddy" })));
+        let operation = json!({
+            "active": false,
+            "accounts": 2,
+            "failed": 1,
+            "success": false,
+            "error": "WorkBuddy未返回合法JSON",
+            "results": [
+                { "account": "acc-deleted", "success": false, "message": "WorkBuddy未返回合法JSON" },
+                { "account": "acc-alive", "success": true, "message": "ok" }
+            ],
+            "actions": [
+                { "account": "acc-deleted", "success": false, "message": "WorkBuddy未返回合法JSON" },
+                { "account": "acc-alive", "success": true, "message": "ok" }
+            ]
+        });
+        let runs = vec![json!({ "account": "acc-alive", "running": false, "interrupted": false })];
+
+        let filtered = filter_operation_snapshot(operation, &public_by_id, "workbuddy", &runs);
+        assert_eq!(filtered["accounts"], json!(1));
+        assert_eq!(filtered["failed"], json!(0));
+        assert_eq!(filtered["success"], json!(true));
+        assert!(filtered.get("error").is_none());
+        assert_eq!(filtered["results"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["results"][0]["account"], json!("acc-alive"));
+    }
 }

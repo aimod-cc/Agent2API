@@ -225,6 +225,8 @@
   "账号导入": "Importação de conta",
   "账号待验证": "Conta aguardando verificação",
   "账号管理操作": "Ação de gerenciamento de conta",
+  "账号资格受限": "",
+  "账号需重新登录": "",
   "运行日志已清空": "Logs de execução limpos",
   "部分插件暂不可用。请在插件页查看异常插件的加载诊断。": "Alguns plugins estão indisponíveis. Abra a página Plugins para consultar os diagnósticos de carregamento.",
   "重要事件": "Eventos importantes",

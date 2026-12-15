@@ -168,6 +168,7 @@ export function ToolInstallDialog({ service, mode, scope = 'server', onClose, on
           </div>
           <TargetList targets={targets} selected={selected} onToggle={toggle} />
           {mode === 'mcp' && selected.includes('dsh') && <Alert>{t('DSH 使用 Agent 页当前选择的配置目标。写入后请在 DSH 中确认工具是否出现，必要时重启对应客户端。')}</Alert>}
+          {mode === 'mcp' && selected.includes('claude-desktop') && <Alert>{t('Claude Desktop 仅支持本地命令（stdio）MCP，远程 HTTP 服务会自动通过本机 Node.js 桥接转发；写入后需完全退出并重启 Claude Desktop 生效。')}</Alert>}
           {mode === 'skill' && !standaloneSkill && <Field>
             <FieldLabel>{t('运行时')}</FieldLabel>
             <SegmentedControl value={variant} onValueChange={value => { if (typeof value === 'string') setVariant(value) }} aria-label={t('运行时')} options={[

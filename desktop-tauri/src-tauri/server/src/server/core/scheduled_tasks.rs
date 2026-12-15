@@ -466,6 +466,11 @@ pub fn spawn(store: AccountStore, update: UpdateManager) {
                 if state.is_some_and(|state| state.running() || logging::now_ms() < state.due_at()) {
                     continue;
                 }
+                // 到点：若系统处于严重内存压力（如 Windows 虚拟内存逼近耗尽），本轮先跳过自动后台任务，
+                // 避免继续拉起子进程或扩大内存压力；手动立即执行不受此限制。
+                if crate::server::core::runtime_capacity::low_memory_block_reason().is_some() {
+                    continue;
+                }
                 // 到点：跑一次（`run_backend` 内部按当前间隔重新排期）。
                 // 被跳过（另一进程抢到、或在最短间隔内）不算错误，只留 verbose。
                 if let Err(error) = run_backend(&store, &update, task, false).await {

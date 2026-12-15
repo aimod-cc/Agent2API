@@ -391,14 +391,16 @@ impl AccountStore {
         let provider_id = provider_id.trim();
         let _guard = self.guard();
         let records = self.with_conn(&_guard, |conn| sql::load_by_provider(conn, provider_id))?;
-        let mut removed = 0usize;
+        let mut removed_ids = Vec::new();
         for record in &records {
             let deleted = self.with_conn(&_guard, |conn| sql::delete(conn, record.id()))?;
             if deleted {
-                removed += 1;
+                removed_ids.push(record.id().to_string());
             }
         }
-        Ok(removed)
+        drop(_guard);
+        self.cleanup_deleted_accounts(&removed_ids);
+        Ok(removed_ids.len())
     }
 
     /// 把该提供商名下**等于给定地址**的账号级覆盖项清掉，返回被清理的账号名。

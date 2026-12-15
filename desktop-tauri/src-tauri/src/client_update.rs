@@ -4,7 +4,6 @@
 //! 安装包挑选与 SHA-256 核验规则；下载落入受控的 `{config_dir}/updates`，
 //! 安装执行交给既有 `crate::exit::run_installer`。
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -19,8 +18,9 @@ use agent2api_server::server::core::proxies::{
 };
 use agent2api_server::server::core::update::{
     api_base, asset_suffixes, assert_downloadable, compare_versions, installer_kind,
-    installer_suffixes, is_prerelease_version, parse_digest, pick_installer, pick_listed_release,
-    safe_file_name, set_desktop_shell, website, DEFAULT_REPO, MAX_INSTALLER_BYTES, SOURCE_REPO,
+    installer_suffixes, is_prerelease_version, pick_installer, pick_listed_release,
+    safe_file_name, set_desktop_shell, website, DigestStore, DEFAULT_REPO, DIGEST_FETCH_TIMEOUT_MS,
+    MAX_INSTALLER_BYTES, SOURCE_REPO,
 };
 use futures::StreamExt;
 use serde::Deserialize;
@@ -32,8 +32,7 @@ use tokio::sync::Notify;
 
 const USER_AGENT: &str = "agent2api-desktop-client";
 const INDEX_TTL_MS: i64 = 60 * 60 * 1000;
-const DIGEST_TTL_MS: i64 = 30 * 60 * 1000;
-const REQUEST_TIMEOUT_MS: u64 = 25_000;
+const REQUEST_TIMEOUT_MS: u64 = 30_000;
 const MAX_JSON_BYTES: usize = 4 * 1024 * 1024;
 const RELEASE_LIST_PER_PAGE: u32 = 30;
 
@@ -143,12 +142,6 @@ impl DownloadTask {
     }
 }
 
-struct TrustedDigest {
-    sha256: String,
-    size: u64,
-    until: i64,
-}
-
 #[derive(Default)]
 struct State {
     app_index: AppIndex,
@@ -161,7 +154,7 @@ struct State {
     checking: bool,
     task: Option<DownloadTask>,
     cancel_flag: Option<Arc<AtomicBool>>,
-    digests: HashMap<String, TrustedDigest>,
+    digests: DigestStore,
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
@@ -454,77 +447,26 @@ async fn resolve_app_index() -> AppIndex {
 }
 
 fn remember_release_digests(payload: &Value, repository: &str) {
-    let Some(tag) = payload.get("tag_name").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(assets) = payload.get("assets").and_then(Value::as_array) else {
-        return;
-    };
-    let now = now_ms();
-    let mut guard = lock();
-    guard.digests.retain(|_, digest| digest.until > now);
-    for asset in assets {
-        let Some(url) = asset.get("browser_download_url").and_then(Value::as_str) else {
-            continue;
-        };
-        let name = asset.get("name").and_then(Value::as_str).unwrap_or("");
-        if !website::installer_url(url, repository, tag, name) {
-            continue;
-        }
-        let size = asset.get("size").and_then(Value::as_u64).unwrap_or(0);
-        if size == 0 || size > MAX_INSTALLER_BYTES {
-            continue;
-        }
-        let Some(hash) = asset
-            .get("digest")
-            .and_then(Value::as_str)
-            .and_then(parse_digest)
-        else {
-            continue;
-        };
-        guard.digests.insert(
-            url.to_string(),
-            TrustedDigest {
-                sha256: hash,
-                size,
-                until: now + DIGEST_TTL_MS,
-            },
-        );
-    }
+    lock().digests.remember_release(payload, repository, now_ms());
 }
 
 fn cached_digest(url: &str) -> Option<(String, u64)> {
-    let now = now_ms();
-    lock()
-        .digests
-        .get(url)
-        .filter(|d| d.until > now)
-        .map(|d| (d.sha256.clone(), d.size))
+    lock().digests.get_for_url(url, now_ms())
 }
 
 async fn resolve_trusted_digest(url: &str) -> Option<(String, u64)> {
-    if !website::download_url(url) {
-        return None;
-    }
+    let target = website::parse_installer_url(url)?;
     if let Some(found) = cached_digest(url) {
         return Some(found);
     }
-    let parsed = url::Url::parse(url).ok()?;
-    let parts: Vec<_> = parsed.path_segments()?.collect();
-    let (repository, tag) = match parts.as_slice() {
-        ["downloads", owner, repo, tag, _name] => (format!("{owner}/{repo}"), *tag),
-        ["agent2api", "installers", owner, repo, tag, _hash, _name] => {
-            (format!("{owner}/{repo}"), *tag)
-        }
-        _ => return None,
-    };
-    if let Ok((status, feed)) = fetch_json(website::CDN_RELEASES_URL, 15_000).await {
+    if let Ok((status, feed)) = fetch_json(website::CDN_RELEASES_URL, DIGEST_FETCH_TIMEOUT_MS).await
+    {
         if status.is_success()
-            && feed.get("repository").and_then(Value::as_str) == Some(repository.as_str())
+            && feed.get("repository").and_then(Value::as_str) == Some(target.repository.as_str())
         {
             if let Some(list) = feed.get("releases").and_then(Value::as_array) {
                 for release in list {
-                    remember_release_digests(release, &repository);
+                    remember_release_digests(release, &target.repository);
                 }
                 if let Some(found) = cached_digest(url) {
                     return Some(found);
@@ -532,12 +474,12 @@ async fn resolve_trusted_digest(url: &str) -> Option<(String, u64)> {
             }
         }
     }
-    let endpoint = format!("{}/repos/{repository}/releases/tags/{tag}", api_base());
-    let (status, payload) = fetch_json(&endpoint, 15_000).await.ok()?;
+    let endpoint = website::release_tag_api_url(&target.repository, &target.tag);
+    let (status, payload) = fetch_json(&endpoint, DIGEST_FETCH_TIMEOUT_MS).await.ok()?;
     if !status.is_success() {
         return None;
     }
-    remember_release_digests(&payload, &repository);
+    remember_release_digests(&payload, &target.repository);
     cached_digest(url)
 }
 
@@ -1247,4 +1189,35 @@ pub async fn client_run_installer(
     force: Option<bool>,
 ) -> Result<Value, String> {
     crate::exit::run_installer_with_options(app, path, restart, force.unwrap_or(false)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remember_release_digests_matches_cdn_and_website_urls() {
+        let repository = "Agent2Builder/agent2api-releases";
+        let tag = "v3.6.99-client-test";
+        let name = "Agent2API_3.6.99-client-test_x64-setup.exe";
+        let hash = "284303e9fb5679f5da090ab22972e043d25f3d9ff4a31d8a6de524002424f1f3";
+        let cdn_url = format!(
+            "https://cdn.agent2api.dev/agent2api/installers/{repository}/{tag}/{hash}/{name}"
+        );
+        let site_url = format!("https://agent2api.dev/downloads/{repository}/{tag}/{name}");
+
+        let payload = json!({
+            "tag_name": tag,
+            "assets": [{
+                "name": name,
+                "browser_download_url": site_url,
+                "size": 25_205_898_u64,
+                "digest": format!("sha256:{hash}"),
+            }],
+        });
+
+        remember_release_digests(&payload, repository);
+        assert_eq!(cached_digest(&cdn_url), Some((hash.to_string(), 25_205_898)));
+        assert_eq!(cached_digest(&site_url), Some((hash.to_string(), 25_205_898)));
+    }
 }

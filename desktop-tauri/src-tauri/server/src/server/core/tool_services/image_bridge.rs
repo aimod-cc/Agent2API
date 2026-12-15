@@ -18,7 +18,7 @@ fn directory(raw: &str) -> Result<PathBuf, String> {
     path.canonicalize().map_err(|error| format!("目录不可用：{error}"))
 }
 
-fn node_binary() -> Result<PathBuf, String> {
+pub(super) fn node_binary() -> Result<PathBuf, String> {
     let executable = if cfg!(windows) { "node.exe" } else { "node" };
     let mut candidates: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .filter(|dir| dir.is_absolute()).map(|dir| dir.join(executable)).collect();
@@ -89,6 +89,9 @@ pub fn entry(def: &agents::ClientDef, url: &str, key: &str, bridge: &PreparedBri
         "AGENT2API_IMAGE_REFERENCE_DIRS": serde_json::to_string(&references).unwrap_or_else(|_| "[]".into()) });
     match def.id {
         "opencode" => json!({ "type": "local", "command": [node, script], "environment": env }),
+        "zcode" | "crush" => json!({ "type": "stdio", "command": node, "args": [script], "env": env }),
+        "cline" => json!({ "type": "stdio", "command": node, "args": [script], "env": env, "disabled": false, "autoApprove": [] }),
+        "zed" => json!({ "command": node, "args": [script], "env": env, "enabled": true }),
         _ => json!({ "command": node, "args": [script], "env": env }),
     }
 }

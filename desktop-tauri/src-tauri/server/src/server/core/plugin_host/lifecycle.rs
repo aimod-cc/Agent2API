@@ -1,8 +1,9 @@
 pub(super) mod shutdown;
 
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use agent2api_provider_protocol as proto;
 use serde_json::json;
@@ -10,6 +11,45 @@ use tokio::sync::Mutex;
 
 use super::process::{self, ExitReport, ProcessRun};
 use super::{Host, Inner, StreamEvent};
+
+const CRASH_BREAKER_THRESHOLD: u32 = 5;
+const CRASH_BREAKER_WINDOW: Duration = Duration::from_secs(300);
+const LOW_MEMORY_COOLDOWN: Duration = Duration::from_secs(15);
+
+#[derive(Default)]
+pub(super) struct CrashHistory {
+    timestamps: VecDeque<Instant>,
+}
+
+impl CrashHistory {
+    pub(super) fn record(&mut self, now: Instant) -> u32 {
+        self.prune(now);
+        self.timestamps.push_back(now);
+        u32::try_from(self.timestamps.len()).unwrap_or(u32::MAX)
+    }
+
+    pub(super) fn recent_count(&mut self, now: Instant) -> u32 {
+        self.prune(now);
+        u32::try_from(self.timestamps.len()).unwrap_or(u32::MAX)
+    }
+
+    fn prune(&mut self, now: Instant) {
+        while self
+            .timestamps
+            .front()
+            .is_some_and(|ts| now.saturating_duration_since(*ts) > CRASH_BREAKER_WINDOW)
+        {
+            self.timestamps.pop_front();
+        }
+    }
+}
+
+struct FailureSnapshot {
+    consecutive: u32,
+    recent: u32,
+    disabled: bool,
+    summary: String,
+}
 
 impl Host {
     fn scoped_runtime_package(&self) -> bool {
@@ -86,17 +126,14 @@ impl Host {
             return Ok(self.providers.lock().map(|providers| providers.clone()).unwrap_or_default());
         }
         if self.disabled.load(Ordering::Acquire) { return Err(self.failure_message()); }
-        if let Ok(retry) = self.retry_after.lock() {
-            if let Some(deadline) = *retry {
-                if std::time::Instant::now() < deadline {
-                    return Err(format!("插件暂不可用，{:.1} 秒后重试", deadline.saturating_duration_since(std::time::Instant::now()).as_secs_f32()));
-                }
-            }
-        }
+        if let Some(message) = self.cooldown_error() { return Err(message); }
 
         if let Some(attempt) = &self.options.startup { attempt.phase(super::startup::Phase::Starting); }
         if self.options.wasm.is_some() { return self.start_wasm().await; }
         if !self.options.script { return Err(super::support::LEGACY_REASON.to_string()); }
+        if let Some(reason) = crate::server::core::runtime_capacity::low_memory_block_reason() {
+            return Err(self.pause_start_for_low_memory(&reason));
+        }
         if let Some(old) = self.current_run() {
             {
                 let _state = self.lifecycle.lock().unwrap_or_else(|error| error.into_inner());
@@ -303,26 +340,70 @@ impl Host {
             .unwrap_or_else(|| "插件进程不可用".to_string())
     }
 
+    fn cooldown_error(&self) -> Option<String> {
+        let deadline = self.retry_after.lock().ok().and_then(|retry| *retry)?;
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let wait_secs = deadline.saturating_duration_since(now).as_secs_f32();
+        Some(format!("{}（{wait_secs:.1} 秒后重试）", self.failure_message()))
+    }
+
+    fn pause_start_for_low_memory(&self, reason: &str) -> String {
+        let _state = self.lifecycle.lock().unwrap_or_else(|error| error.into_inner());
+        let message = process::redact(reason);
+        if let Some(attempt) = &self.options.startup { attempt.fail(&message, false); }
+        if let Ok(mut last) = self.last_error.lock() { *last = Some(message.clone()); }
+        if let Ok(mut retry) = self.retry_after.lock() {
+            let deadline = Instant::now() + LOW_MEMORY_COOLDOWN;
+            *retry = Some(retry.map_or(deadline, |existing| existing.max(deadline)));
+        }
+        process::event("warn", &format!("插件「{}」暂缓启动：{message}", self.executable()), json!({
+            "source": "plugin",
+            "component": self.executable(),
+            "action": "plugin.low_memory_skip",
+        }));
+        message
+    }
+
     pub(super) fn note_failure(&self, message: &str) {
         let _state = self.lifecycle.lock().unwrap_or_else(|error| error.into_inner());
         let message = process::redact(message);
-        let crashes = self.note_failure_state(&message);
-        process::event("error", &format!("插件「{}」不可用（连续失败 {crashes} 次）：{message}", self.executable()), json!({
+        let failure = self.note_failure_state(&message);
+        process::event("error", &format!("插件「{}」不可用（{}）：{message}", self.executable(), failure.summary), json!({
             "source": "plugin", "component": self.executable(), "action": "plugin.failure",
-            "consecutiveFailures": crashes, "disabled": crashes >= 5,
+            "consecutiveFailures": failure.consecutive,
+            "recentFailures": failure.recent,
+            "disabled": failure.disabled,
         }));
     }
 
-    fn note_failure_state(&self, message: &str) -> u32 {
-        if let Some(attempt) = &self.options.startup { attempt.fail(message, false); }
-        if let Ok(mut last) = self.last_error.lock() { *last = Some(message.to_string()); }
-        let crashes = self.crashes.lock().map(|mut count| { *count = count.saturating_add(1); *count }).unwrap_or(1);
-        let seconds = (1u64 << crashes.saturating_sub(1).min(6)).min(60);
+    fn note_failure_state(&self, message: &str) -> FailureSnapshot {
+        let consecutive = self.crashes.lock().map(|mut count| { *count = count.saturating_add(1); *count }).unwrap_or(1);
+        let now = Instant::now();
+        let recent = self.crash_history.lock().map(|mut history| history.record(now)).unwrap_or(consecutive);
+        let effective = consecutive.max(recent);
+        let disabled = effective >= CRASH_BREAKER_THRESHOLD;
+        let seconds = (1u64 << effective.saturating_sub(1).min(6)).min(60);
         if let Ok(mut retry) = self.retry_after.lock() {
-            *retry = Some(std::time::Instant::now() + Duration::from_secs(seconds));
+            let deadline = now + Duration::from_secs(seconds);
+            *retry = Some(retry.map_or(deadline, |existing| existing.max(deadline)));
         }
-        if crashes >= 5 { self.disabled.store(true, Ordering::Release); }
-        crashes
+        if disabled { self.disabled.store(true, Ordering::Release); }
+        let stored_message = if disabled && !message.contains("已暂停自动拉起") {
+            format!("{message}；短时间内累计崩溃 {effective} 次已达保护阈值，已暂停自动拉起，请先排查系统内存或手动重载脚本插件")
+        } else {
+            message.to_string()
+        };
+        if let Some(attempt) = &self.options.startup { attempt.fail(&stored_message, false); }
+        if let Ok(mut last) = self.last_error.lock() { *last = Some(stored_message); }
+        let summary = if recent > consecutive {
+            format!("连续失败 {consecutive} 次，5 分钟内累计失败 {recent} 次")
+        } else {
+            format!("连续失败 {consecutive} 次")
+        };
+        FailureSnapshot { consecutive, recent, disabled, summary }
     }
 
     fn mark_run_failure(&self, run: &ProcessRun, reason: &str) {
@@ -334,22 +415,43 @@ impl Host {
         let message = process::redact(reason);
         if !run.record_failure(&message) { return; }
         self.fail_pending(&message);
-        let crashes = self.note_failure_state(&message);
+        let failure = self.note_failure_state(&message);
         let mut data = run.event_data("plugin.failure", self.executable(), None);
-        data["consecutiveFailures"] = json!(crashes);
-        data["disabled"] = json!(crashes >= 5);
-        process::event("error", &format!("插件「{}」不可用（连续失败 {crashes} 次）：{message}", self.executable()), data);
+        data["consecutiveFailures"] = json!(failure.consecutive);
+        data["recentFailures"] = json!(failure.recent);
+        data["disabled"] = json!(failure.disabled);
+        process::event("error", &format!("插件「{}」不可用（{}）：{message}", self.executable(), failure.summary), data);
     }
 
     fn record_exit(&self, run: &ProcessRun, reason: &str, report: &ExitReport) {
         let failure = run.failure();
         if failure.is_none() && run.is_expected_exit() { return; }
-        let message = format!("{}；{}", failure.as_deref().unwrap_or(reason), report.description());
+        let base_message = format!("{}；{}", failure.as_deref().unwrap_or(reason), report.description());
+        let fatal_crash = self.options.script && report.is_fatal_memory_or_runtime_crash();
+        let message = if fatal_crash {
+            match crate::server::core::runtime_capacity::low_memory_block_reason() {
+                Some(low_mem) => format!("{base_message}（{low_mem}）"),
+                None => format!("{base_message}（脚本运行时发生致命异常崩溃；若反复发生，请检查系统虚拟内存与页面文件余量）"),
+            }
+        } else {
+            base_message
+        };
         {
             let _state = self.lifecycle.lock().unwrap_or_else(|error| error.into_inner());
             if self.is_current_run(run) && run.failed.load(Ordering::Acquire) {
-                if let Ok(mut last) = self.last_error.lock() { *last = Some(message.clone()); }
-                run.replace_failure(&message);
+                let final_message = if self.disabled.load(Ordering::Acquire) && !message.contains("已暂停自动拉起") {
+                    format!("{message}；短时间内累计崩溃已达保护阈值，已暂停自动拉起，请先排查系统内存或手动重载脚本插件")
+                } else {
+                    message.clone()
+                };
+                if let Ok(mut last) = self.last_error.lock() { *last = Some(final_message.clone()); }
+                if fatal_crash {
+                    if let Ok(mut retry) = self.retry_after.lock() {
+                        let deadline = Instant::now() + LOW_MEMORY_COOLDOWN;
+                        *retry = Some(retry.map_or(deadline, |existing| existing.max(deadline)));
+                    }
+                }
+                run.replace_failure(&final_message);
             }
         }
         process::event("error", &format!("插件「{}」退出诊断：{message}", self.executable()),
@@ -367,5 +469,64 @@ impl Host {
                 let _ = stream.tx.send(StreamEvent::Failed(message.to_string()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::plugin_host::rpc::HostOptions;
+    use crate::server::core::plugin_host::tests::TestCallbacks;
+
+    #[test]
+    fn crash_history_trips_circuit_breaker_across_transient_init_resets() {
+        let mut options = HostOptions::new(std::path::PathBuf::from("bun.exe"));
+        options.script = true;
+        let host = Host::new(options, Arc::new(TestCallbacks));
+
+        for step in 1..=4 {
+            // 模拟每次重启前 `init` 曾成功（将 `crashes` 清零），但随后运行期又崩了。
+            if let Ok(mut count) = host.crashes.lock() {
+                *count = 0;
+            }
+            host.note_failure(&format!("脚本运行异常第 {step} 次"));
+            assert!(!host.disabled.load(Ordering::Acquire), "第 {step} 次崩溃不应提前停用");
+        }
+
+        if let Ok(mut count) = host.crashes.lock() {
+            *count = 0;
+        }
+        host.note_failure("脚本运行异常第 5 次");
+        assert!(host.disabled.load(Ordering::Acquire), "5 分钟内累计崩溃 5 次应触发熔断停用");
+        let status = host.status();
+        assert!(status.disabled);
+        assert_eq!(status.crashes, 5);
+        assert!(status.last_error.as_deref().unwrap_or("").contains("已暂停自动拉起"));
+    }
+
+    #[test]
+    fn crash_history_prunes_entries_older_than_window() {
+        let mut history = CrashHistory::default();
+        let base = Instant::now();
+        for offset in 0..4 {
+            assert_eq!(history.record(base + Duration::from_secs(offset * 10)), offset as u32 + 1);
+        }
+        // 超过 5 分钟窗口后，旧记录应过期，计数从 1 重新累计。
+        let later = base + CRASH_BREAKER_WINDOW + Duration::from_secs(60);
+        assert_eq!(history.record(later), 1);
+    }
+
+    #[test]
+    fn low_memory_pause_sets_cooldown_without_disabling_host() {
+        let mut options = HostOptions::new(std::path::PathBuf::from("bun.exe"));
+        options.script = true;
+        let host = Host::new(options, Arc::new(TestCallbacks));
+        let reason = "系统虚拟内存（提交内存）不足（剩余 512 MiB / 上限 40960 MiB）";
+        let returned = host.pause_start_for_low_memory(reason);
+        assert_eq!(returned, reason);
+        assert!(!host.disabled.load(Ordering::Acquire), "临时低内存不应永久停用宿主");
+        let cooldown = host.cooldown_error().expect("低内存暂缓应进入冷却等待");
+        assert!(cooldown.contains("系统虚拟内存"));
+        assert!(cooldown.contains("秒后重试"));
     }
 }

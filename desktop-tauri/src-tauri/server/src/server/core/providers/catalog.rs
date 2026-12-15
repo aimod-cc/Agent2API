@@ -27,7 +27,7 @@ pub use routing::{
 };
 pub use view::{
     advertised_manifest_contains, advertised_model_ids, has_available_providers, manage_view,
-    models_by_provider, models_response, models_with_provider, session_models, suggest_advertised,
+    models_by_provider, models_response, models_with_provider, models_with_providers, session_models, suggest_advertised,
     upstream_model_ids,
 };
 /// 「这条映射是不是当前仍在清单里的默认绑定」——删除映射时的保护判据（见函数说明）。

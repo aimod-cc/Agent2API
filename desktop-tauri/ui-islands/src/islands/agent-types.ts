@@ -83,6 +83,7 @@ export type AgentClient = {
   live: AgentProfile[]
   readError: string | null
   storeError: string | null
+  conflicts?: string[]
   viaGateway: boolean
   activeId: string | null
   revision: string
@@ -90,20 +91,30 @@ export type AgentClient = {
   applied: { canUndo?: boolean; canDisconnect?: boolean; modifiedExternally?: boolean; pendingRecovery?: boolean; appliedAt?: number; backupId?: string; error?: string }
 }
 
+export type AgentSourceOverride = {
+  path: string
+  text: string
+}
+
+export type AgentPreviewFile = {
+  path: string
+  before: string
+  text: string
+  changed: boolean
+  created: boolean
+  deleted: boolean
+  diff: Array<{ kind: 'same' | 'added' | 'removed'; text: string; oldLine?: number; newLine?: number }>
+}
+
 export type AgentPreview = {
   token: string
   hasChanges: boolean
   profileId: string
   warnings: string[]
-  files: Array<{
-    path: string
-    before: string
-    text: string
-    changed: boolean
-    created: boolean
-    deleted: boolean
-    diff: Array<{ kind: 'same' | 'added' | 'removed'; text: string; oldLine?: number; newLine?: number }>
-  }>
+  confirmWarnings?: string[]
+  notices?: string[]
+  parsedProfile?: AgentProfile
+  files: AgentPreviewFile[]
 }
 
 export type AgentGatewayKey = { id: string; name: string; allowedModels: string[]; allowedProviders?: string[] }
@@ -112,7 +123,7 @@ export type AgentPayload = {
   gateway: { baseUrl: string; requiresKey: boolean; keys: AgentGatewayKey[]; defaultModel?: string }
   detectedAt: number
   host: { name: string }
-  applied?: { changed?: boolean; verified?: boolean; needsRestart?: boolean }
+  applied?: { changed?: boolean; verified?: boolean; needsRestart?: boolean; notices?: string[] }
   imported?: { count: number }
 }
 export type AgentOperation = 'apply' | 'default' | 'restore' | 'disconnect' | 'native-edit' | 'native-delete'

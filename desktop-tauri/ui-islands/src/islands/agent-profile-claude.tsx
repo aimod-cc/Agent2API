@@ -14,21 +14,16 @@ import {
 import { t } from '../i18n'
 import { AgentIcon } from './agent-actions'
 import type { CatalogModel } from './agent-catalog'
-import { CatalogEntryText, CatalogGroupText, SplitModelsWorkspace } from './agent-profile-models'
+import {
+  CatalogEntryText,
+  CatalogGroupText,
+  filterCatalogItems,
+  type CatalogTab,
+} from './agent-model-picker'
+import { SplitModelsWorkspace } from './agent-profile-models'
 import type { AgentClient, AgentProfile } from './agent-types'
 
-type CatalogTab = 'group' | 'model'
 export type ClaudeTierKey = 'opus' | 'sonnet' | 'haiku' | 'subagent'
-
-function filterByTab(catalog: CatalogModel[], tab: CatalogTab, keyword: string): CatalogModel[] {
-  const q = keyword.trim().toLowerCase()
-  return catalog.filter(item => {
-    const isGroup = Boolean(item.routingGroup)
-    if (tab === 'group' ? !isGroup : isGroup) return false
-    if (!q) return true
-    return `${item.name} ${item.id} ${item.groupSummary || ''}`.toLowerCase().includes(q)
-  })
-}
 
 export function detectClaudeDefaultTier(draft: AgentProfile): ClaudeTierKey {
   const current = draft.model.trim()
@@ -78,7 +73,7 @@ export function TargetModelCombobox({
     }
   }, [open, current?.id, current?.routingGroup, groupCount])
 
-  const matches = React.useMemo(() => filterByTab(catalog, tab, search), [catalog, tab, search])
+  const matches = React.useMemo(() => filterCatalogItems(catalog, tab, search), [catalog, tab, search])
 
   const pick = (id: string) => {
     onChange(id)

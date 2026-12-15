@@ -654,6 +654,9 @@ pub fn client_support_note_for(
     if def.id == "antigravity" && transport == CustomMcpTransport::Sse {
         return Some("Antigravity 仅支持本地命令与远程 Streamable HTTP，不支持旧版 SSE".into());
     }
+    if def.id == "claude-desktop" && transport == CustomMcpTransport::Sse {
+        return Some("Claude Desktop 配置文件仅支持本地命令与远程 HTTP 桥接，不支持旧版 SSE".into());
+    }
     None
 }
 
@@ -723,6 +726,9 @@ pub fn build_client_entry_from_spec(
                     obj.insert("environment".into(), json!(env));
                 }
             } else {
+                if matches!(def.id, "cline" | "crush") {
+                    obj.insert("type".into(), json!("stdio"));
+                }
                 obj.insert("command".into(), json!(spec.command));
                 if !spec.args.is_empty() {
                     obj.insert("args".into(), json!(spec.args));
@@ -733,7 +739,12 @@ pub fn build_client_entry_from_spec(
                 if !spec.cwd.is_empty() {
                     obj.insert("cwd".into(), json!(spec.cwd));
                 }
-                if def.id == "dsh" {
+                if def.id == "cline" {
+                    obj.insert("disabled".into(), json!(false));
+                    obj.insert("autoApprove".into(), json!([]));
+                } else if def.id == "zed" {
+                    obj.insert("enabled".into(), json!(true));
+                } else if def.id == "dsh" {
                     obj.insert("serverName".into(), json!(spec.server_name));
                     obj.insert("transport".into(), json!("stdio"));
                     obj.insert("failOnStartupError".into(), json!(false));
@@ -743,6 +754,9 @@ pub fn build_client_entry_from_spec(
         CustomMcpTransport::Http | CustomMcpTransport::Sse => {
             let headers = &spec.headers;
             match def.id {
+                "claude-desktop" => {
+                    return super::http_bridge::entry(&spec.url, headers, spec.timeout_seconds);
+                }
                 "opencode" => {
                     obj.insert("type".into(), json!("remote"));
                     obj.insert("url".into(), json!(spec.url));
@@ -771,6 +785,29 @@ pub fn build_client_entry_from_spec(
                     if !headers.is_empty() {
                         obj.insert("http_headers".into(), json!(headers));
                     }
+                }
+                "cline" => {
+                    obj.insert(
+                        "type".into(),
+                        json!(if spec.transport == CustomMcpTransport::Http {
+                            "streamableHttp"
+                        } else {
+                            "sse"
+                        }),
+                    );
+                    obj.insert("url".into(), json!(spec.url));
+                    if !headers.is_empty() {
+                        obj.insert("headers".into(), json!(headers));
+                    }
+                    obj.insert("disabled".into(), json!(false));
+                    obj.insert("autoApprove".into(), json!([]));
+                }
+                "zed" => {
+                    obj.insert("url".into(), json!(spec.url));
+                    if !headers.is_empty() {
+                        obj.insert("headers".into(), json!(headers));
+                    }
+                    obj.insert("enabled".into(), json!(true));
                 }
                 "dsh" => {
                     obj.insert("serverName".into(), json!(spec.server_name));
@@ -803,6 +840,9 @@ pub fn build_client_entry_from_spec(
             }
             "codex" => {
                 obj.insert("tool_timeout_sec".into(), json!(spec.timeout_seconds));
+            }
+            "cline" | "crush" => {
+                obj.insert("timeout".into(), json!(spec.timeout_seconds));
             }
             "dsh" => {
                 obj.insert("toolCallTimeoutMs".into(), json!(millis));
@@ -900,6 +940,51 @@ mod tests {
         assert_eq!(agy_entry["headers"]["Authorization"], "Bearer tok-999999999");
         assert!(agy_entry.get("type").is_none());
         assert!(client_support_note_for("docs", CustomMcpTransport::Sse, agy).is_some());
+
+        let cline = agents::find("cline").expect("cline");
+        let cline_http = build_client_entry(&http, cline).expect("cline http entry");
+        assert_eq!(cline_http["type"], "streamableHttp");
+        assert_eq!(cline_http["timeout"], 30);
+        assert_eq!(cline_http["disabled"], false);
+        assert_eq!(cline_http["autoApprove"], json!([]));
+        let cline_stdio = build_client_entry(&stdio, cline).expect("cline stdio entry");
+        assert_eq!(cline_stdio["type"], "stdio");
+        assert_eq!(cline_stdio["command"], "npx");
+
+        let zed = agents::find("zed").expect("zed");
+        let zed_http = build_client_entry(&http, zed).expect("zed http entry");
+        assert_eq!(zed_http["url"], "https://mcp.example.com/mcp");
+        assert_eq!(zed_http["enabled"], true);
+        assert!(zed_http.get("type").is_none());
+        let zed_stdio = build_client_entry(&stdio, zed).expect("zed stdio entry");
+        assert_eq!(zed_stdio["command"], "npx");
+        assert_eq!(zed_stdio["enabled"], true);
+        assert!(zed_stdio.get("type").is_none());
+
+        let crush = agents::find("crush").expect("crush");
+        let crush_http = build_client_entry(&http, crush).expect("crush http entry");
+        assert_eq!(crush_http["type"], "http");
+        assert_eq!(crush_http["timeout"], 30);
+        let crush_stdio = build_client_entry(&stdio, crush).expect("crush stdio entry");
+        assert_eq!(crush_stdio["type"], "stdio");
+
+        let qoder = agents::find("qoder").expect("qoder");
+        let qoder_http = build_client_entry(&http, qoder).expect("qoder http entry");
+        assert_eq!(qoder_http["type"], "http");
+        assert_eq!(qoder_http["url"], "https://mcp.example.com/mcp");
+
+        let desktop = agents::find("claude-desktop").expect("claude-desktop");
+        let desktop_stdio = build_client_entry(&stdio, desktop).expect("claude-desktop stdio entry");
+        assert_eq!(desktop_stdio["command"], "npx");
+        assert!(desktop_stdio.get("timeout").is_none());
+        assert!(client_support_note_for("docs", CustomMcpTransport::Sse, desktop).is_some());
+        let mut hdrs = BTreeMap::new();
+        hdrs.insert("Authorization".into(), "Bearer tok-999999999".into());
+        let bridged = super::super::http_bridge::build_entry("node", "/tools/mcp-http-bridge.cjs", "https://mcp.example.com/mcp", &hdrs, 30).unwrap();
+        assert_eq!(bridged["command"], "node");
+        assert_eq!(bridged["args"], json!(["/tools/mcp-http-bridge.cjs"]));
+        assert_eq!(bridged["env"]["AGENT2API_MCP_ENDPOINT"], "https://mcp.example.com/mcp");
+        assert_eq!(bridged["env"]["AGENT2API_MCP_TIMEOUT_MS"], "60000");
     }
 
     #[test]

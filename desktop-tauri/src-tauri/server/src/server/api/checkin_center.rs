@@ -404,7 +404,7 @@ fn build_center(state: &ServerState, summary_only: bool) -> Value {
 
     let task_records = crate::server::core::task_state::read_all();
     let travel = crate::server::core::growth_scheduler::state_with_task_records(&task_records);
-    let plugin_tasks = crate::server::core::plugin_host::wasm::tasks::checkin_snapshot_with(&task_records);
+    let plugin_tasks = crate::server::core::plugin_host::wasm::tasks::checkin_snapshot_with(state.store(), &task_records);
 
     json!({
         "daily": {

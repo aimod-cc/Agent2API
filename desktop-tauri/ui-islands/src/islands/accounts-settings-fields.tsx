@@ -10,7 +10,7 @@ import { t } from '../i18n'
 import { shared } from './accounts-shared'
 import { previewCustomEndpointUrl } from './models-custom-source'
 import { CustomProviderPayloadFields } from './custom-provider-advanced-fields'
-import type { CustomHeaderRow, ExtraBodyMode } from '../../../ui-shared/custom-provider-payload'
+import type { CustomHeaderRow, ExtraBodyMode, ImagesEditStyle } from '../../../ui-shared/custom-provider-payload'
 
 export type ProviderSettings = {
   id: string
@@ -21,6 +21,7 @@ export type ProviderSettings = {
   headers?: Record<string, string>
   extraBody?: Record<string, unknown>
   extraBodyMode?: ExtraBodyMode | string
+  imagesEditStyle?: ImagesEditStyle | string
 }
 
 export function AccountSettingsIcon({ name, size = 16 }: { name: string; size?: number }) {
@@ -134,8 +135,8 @@ export function CustomCredentialFields({ hasApiKey, noAuth, value, onValue, onTo
 const MAX_PROVIDER_NAME_CHARS = 64
 
 export function ProviderSection({ provider, name, protocol, baseUrl, accountBaseUrl, count, emulation,
-  headers, extraBodyText, extraBodyMode,
-  onName, onProtocol, onBaseUrl, onEmulation, onHeaders, onExtraBodyText, onExtraBodyMode,
+  headers, extraBodyText, extraBodyMode, imagesEditStyle,
+  onName, onProtocol, onBaseUrl, onEmulation, onHeaders, onExtraBodyText, onExtraBodyMode, onImagesEditStyle,
   onRemove, onModels, onClearAccountBaseUrl, disabled }: {
   provider: ProviderSettings
   name: string
@@ -148,6 +149,7 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
   headers: CustomHeaderRow[]
   extraBodyText: string
   extraBodyMode: ExtraBodyMode
+  imagesEditStyle: ImagesEditStyle
   onName: (next: string) => void
   onProtocol: (next: string) => void
   onBaseUrl: (next: string) => void
@@ -155,6 +157,7 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
   onHeaders: (next: CustomHeaderRow[]) => void
   onExtraBodyText: (next: string) => void
   onExtraBodyMode: (next: ExtraBodyMode) => void
+  onImagesEditStyle: (next: ImagesEditStyle) => void
   onRemove: () => void
   onModels: () => void
   onClearAccountBaseUrl: () => void
@@ -163,6 +166,7 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
   const hasAdvancedConfig = emulation === 'opencode'
     || headers.some(row => row.key.trim() || row.value.trim())
     || Boolean(extraBodyText.trim())
+    || imagesEditStyle === 'json'
   const [advanced, setAdvanced] = React.useState(hasAdvancedConfig)
   const protocols = shared().wbProviders?.PROTOCOL_OPTIONS || [
     { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
@@ -263,6 +267,8 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
           onExtraBodyTextChange={onExtraBodyText}
           extraBodyMode={extraBodyMode}
           onExtraBodyModeChange={onExtraBodyMode}
+          imagesEditStyle={imagesEditStyle}
+          onImagesEditStyleChange={onImagesEditStyle}
           disabled={disabled}
         />
         <div className='acct-dlg-advanced-divider' />

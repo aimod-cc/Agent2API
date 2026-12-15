@@ -55,10 +55,22 @@ export function ClientIdentificationDetail({ entry, api, t }: { entry: RequestId
                   {evidence.ruleId ? <span className='ml-1.5 text-muted-foreground'>({evidence.ruleId})</span> : null}
                 </span>
               </div>
+            ) : evidence.matchedPattern ? (
+              <div className='req-detail-id-kv'>
+                <span className='req-detail-id-k'>{t('命中依据')}</span>
+                <span className='req-detail-id-v text-foreground'>{evidence.matchedPattern}</span>
+              </div>
             ) : evidence.ruleId ? (
               <div className='req-detail-id-kv'>
                 <span className='req-detail-id-k'>{t('规则编号')}</span>
                 <span className='req-detail-id-v'>{evidence.ruleId}</span>
+              </div>
+            ) : null}
+
+            {evidence.endpoint ? (
+              <div className='req-detail-id-kv'>
+                <span className='req-detail-id-k'>{t('请求路径')}</span>
+                <span className='req-detail-id-v'>{evidence.endpoint}</span>
               </div>
             ) : null}
 

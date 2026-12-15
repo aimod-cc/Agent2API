@@ -23,7 +23,7 @@ export const clientLabel = (client: string): string => {
     default: return client
   }
 }
-export const clientIcon = (client: string) => ({ 'Claude Code': 'claude-code.svg', Codex: 'codex.png', ZCode: 'zcode.png' } as Record<string, string>)[client]
+export const clientIcon = (client: string) => ({ 'Claude Code': 'claude-code.svg', 'Claude Desktop': 'claude-desktop.svg', Codex: 'codex.png', ZCode: 'zcode.png' } as Record<string, string>)[client]
 export const sessionId = (row: ReplayRow) => row.route?.sessionId || row.route?.stickyId || ''
 export const requestModelId = (row: ReplayRow) => row.clientModel || row.model || ''
 export const selectedRequest = (selection: FlowSelection) => selection?.kind === 'request' ? selection.row : selection?.kind === 'session' ? selection.session.latest : null

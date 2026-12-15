@@ -3,17 +3,24 @@ import { t } from '../i18n'
 import type { AgentClient, AgentModel, AgentProfile } from './agent-types'
 import { modelFields, modelLevels } from './agent-model-config'
 
+export type CatalogProvider = {
+  id: string
+  label: string
+}
+
 export type CatalogModel = AgentModel & {
   label: string
   routingGroup?: boolean
   memberCount?: number
   groupSummary?: string
+  providers?: CatalogProvider[]
 }
 
 type RawCatalogModel = AgentModel & {
   routingGroup?: boolean
   memberCount?: number
   groupSummary?: string
+  providers?: CatalogProvider[]
 }
 
 type CatalogWindow = { workbuddyDesktop?: { getAgentModels?: (gatewayKeyId?: string) => Promise<{ models: RawCatalogModel[] }> } }
@@ -21,6 +28,20 @@ const EMPTY_CATALOG: CatalogModel[] = []
 
 function validTokenLimit(value?: number | null): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 100_000_000 ? value : null
+}
+
+function normalizeCatalogProviders(providers?: CatalogProvider[]): CatalogProvider[] {
+  if (!Array.isArray(providers)) return []
+  const seen = new Set<string>()
+  const result: CatalogProvider[] = []
+  for (const provider of providers) {
+    const id = provider?.id?.trim()
+    if (!id || seen.has(id.toLowerCase())) continue
+    seen.add(id.toLowerCase())
+    const label = provider?.label?.trim() || id
+    result.push({ id, label })
+  }
+  return result
 }
 
 export async function loadCatalog(gatewayKeyId?: string): Promise<CatalogModel[]> {
@@ -39,12 +60,13 @@ export async function loadCatalog(gatewayKeyId?: string): Promise<CatalogModel[]
     contextWindow: validTokenLimit(model.contextWindow),
     maxOutputTokens: validTokenLimit(model.maxOutputTokens),
     routingGroup: Boolean(model.routingGroup),
+    providers: model.routingGroup ? [] : normalizeCatalogProviders(model.providers),
     label: model.name && model.name !== model.id ? `${model.id} · ${model.name}` : model.id,
   }))
 }
 
 export function catalogModel(client: AgentClient, model: CatalogModel): AgentModel {
-  const { label: _l, routingGroup: _rg, memberCount: _mc, groupSummary: _gs, ...configured } = model
+  const { label: _l, routingGroup: _rg, memberCount: _mc, groupSummary: _gs, providers: _p, ...configured } = model
   return {
     ...configured,
     contextWindow: validTokenLimit(configured.contextWindow),

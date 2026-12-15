@@ -130,7 +130,7 @@ export function AccountsCredentialReveal({ accountId, disabled }: {
     <SettingGroup
       title={t('查看 / 复制凭证')}
       action={fields !== null ? (
-        <Button variant='ghost' size='xs' onClick={clearRevealed}>{t('隐藏并清空')}</Button>
+        <Button type='button' variant='ghost' size='xs' className='acct-dlg-label-btn' onClick={clearRevealed}>{t('隐藏并清空')}</Button>
       ) : null}
     >
       {fields === null ? (
@@ -139,7 +139,7 @@ export function AccountsCredentialReveal({ accountId, disabled }: {
             <span className='acct-dlg-row-title'>{t('已存储的账号凭证')}</span>
             <span className='acct-dlg-row-desc'>{t('查看或复制明文凭证前需要二次确认，关闭弹窗后自动清空。')}</span>
           </div>
-          <Button variant='outline' size='sm' disabled={disabled || busy} onClick={() => void openConfirm()}>
+          <Button type='button' variant='outline' size='sm' disabled={disabled || busy} onClick={() => void openConfirm()}>
             {busy ? t('正在检查…') : t('查看 / 复制凭证')}
           </Button>
         </div>
@@ -155,6 +155,7 @@ export function AccountsCredentialReveal({ accountId, disabled }: {
               <FieldLabel>{t(field.label)}</FieldLabel>
               <InputGroup>
                 <InputGroupInput
+                  className='mono'
                   type={shown ? 'text' : 'password'}
                   value={field.value}
                   readOnly
@@ -162,10 +163,10 @@ export function AccountsCredentialReveal({ accountId, disabled }: {
                   autoComplete='off'
                 />
                 <InputGroupAddon align='inline-end'>
-                  <InputGroupButton onClick={() => toggleVisible(field.key)}>
+                  <InputGroupButton className='text-[11.5px]' onClick={() => toggleVisible(field.key)}>
                     {shown ? t('隐藏') : t('显示')}
                   </InputGroupButton>
-                  <InputGroupButton onClick={() => void handleCopy(field)}>
+                  <InputGroupButton className='text-[11.5px]' onClick={() => void handleCopy(field)}>
                     {t('复制')}
                   </InputGroupButton>
                 </InputGroupAddon>
@@ -177,11 +178,11 @@ export function AccountsCredentialReveal({ accountId, disabled }: {
     </SettingGroup>
 
     <Dialog open={confirmOpen} onOpenChange={open => { if (!open && !busy) { setConfirmOpen(false); setPassword(''); setErrorText('') } }}>
-      <DialogContent className='max-w-[420px]'>
+      <DialogContent overlayForceRender className='max-w-[420px]'>
         <DialogHeader>
           <DialogTitle>{t('确认查看账号凭证')}</DialogTitle>
         </DialogHeader>
-        <form onSubmit={e => void submitReveal(e)}>
+        <form className='flex min-h-0 flex-1 flex-col' onSubmit={e => void submitReveal(e)}>
           <DialogBody>
             {requiresPassword ? (
               <Field className='acct-dlg-field'>
@@ -196,12 +197,12 @@ export function AccountsCredentialReveal({ accountId, disabled }: {
                   onChange={e => { setPassword(e.currentTarget.value); if (errorText) setErrorText('') }}
                   disabled={busy}
                 />
-                {errorText ? <p className='detail text-destructive'>{errorText}</p> : null}
+                {errorText ? <p className='detail m-0 text-destructive'>{errorText}</p> : null}
               </Field>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <p className='detail'>{t('即将解密并临时展示该账号的明文凭证，请确认周围环境安全。关闭窗口后会自动清空。')}</p>
-                {errorText ? <p className='detail text-destructive'>{errorText}</p> : null}
+              <div className='flex flex-col gap-2'>
+                <p className='detail m-0'>{t('即将解密并临时展示该账号的明文凭证，请确认周围环境安全。关闭窗口后会自动清空。')}</p>
+                {errorText ? <p className='detail m-0 text-destructive'>{errorText}</p> : null}
               </div>
             )}
           </DialogBody>

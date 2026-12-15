@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::server::{core::account_store::AccountStore, db::Db};
-use super::{apply, catalog, clients, configurations, discover, model_config, native, paths, preview, store, validate, ClientDef, Model, Profile};
+use super::{apply, catalog, clients, configurations, discover, model_config, native, paths, preview, source_edit, store, validate, ClientDef, Model, Profile};
 
 #[derive(Clone, Copy)]
 pub enum ModelValidator<'a> {
@@ -275,7 +275,7 @@ pub fn create_preview_with(
     port: u16,
 ) -> Result<Value, String> {
     let context = context(def, payload, backend, port)?;
-    let plan = if text(payload, "operation") == "config-save-use" {
+    let mut plan = if text(payload, "operation") == "config-save-use" {
         let old = if text(payload, "profileId").is_empty() {
             None
         } else {
@@ -286,7 +286,31 @@ pub fn create_preview_with(
         let selected = entry(def, &context, payload)?;
         plan(def, &context, &selected, payload, validator, port)?
     };
-    preview::create_restore(def.id, &plan)
+    let overrides = source_edit::parse_overrides(payload)?;
+    if !overrides.is_empty() {
+        source_edit::apply_overrides(def, &context.path, &mut plan, &overrides)?;
+    }
+    let include_unchanged = payload
+        .get("includeUnchanged")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut view =
+        preview::create_restore_with(def.id, &plan, include_unchanged, Some(&context.path))?;
+    let parse_profile = payload
+        .get("parseProfile")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if parse_profile && !overrides.is_empty() {
+        let gateway = validate::gateway_base_or(port);
+        if let Some(parsed) =
+            source_edit::parse_profile_from_plan(def, &context.path, &plan, &gateway)
+        {
+            if let Some(object) = view.as_object_mut() {
+                object.insert("parsedProfile".into(), parsed);
+            }
+        }
+    }
+    Ok(view)
 }
 
 pub fn apply(def: &ClientDef, payload: &Value, accounts: &AccountStore, db: Option<&Db>, port: u16) -> Result<Value, String> {
@@ -302,7 +326,7 @@ pub fn apply_with(
 ) -> Result<Value, String> {
     let mut context = context(def, payload, backend, port)?;
     let action = text(payload, "operation");
-    let (selected, plan) = if action == "config-save-use" {
+    let (selected, mut plan) = if action == "config-save-use" {
         let old = if text(payload, "profileId").is_empty() {
             None
         } else {
@@ -315,6 +339,10 @@ pub fn apply_with(
         let plan = plan(def, &context, &selected, payload, validator, port)?;
         (Some(selected), plan)
     };
+    let overrides = source_edit::parse_overrides(payload)?;
+    if !overrides.is_empty() {
+        source_edit::apply_overrides(def, &context.path, &mut plan, &overrides)?;
+    }
     let deleting = action == "config-delete";
     let creating = action == "config-save-use" && selected.is_none();
     let skip_live = selected.as_ref().and_then(|entry| entry.live_id.as_deref());
@@ -324,6 +352,10 @@ pub fn apply_with(
     }
     if !deleting {
         let mut profile = plan.profile.clone();
+        if !overrides.is_empty() {
+            let gateway = validate::gateway_base_or(port);
+            source_edit::sync_profile_in_place(def, &context.path, &plan, &gateway, &mut profile);
+        }
         if context.profiles.iter().any(|item| item.id == profile.id) {
             return Err("配置标识发生冲突，请重新检测后再操作".into());
         }
@@ -337,8 +369,9 @@ pub fn apply_with(
         return Err("客户端配置已变化，请重新检测后再操作".into());
     }
     let changed = plan.changes.iter().any(|change| !change.unchanged());
+    let (_, notices) = source_edit::classify_warnings(&plan.warnings, def.note);
     apply::apply_plan_with(def, &context.path, &plan, text(payload, "token"), |write| {
         store::save_client_into_with(backend, def.id, &context.profiles, &context.revision, write)
     })?;
-    Ok(json!({ "clientId": def.id, "changed": changed, "verified": true, "needsRestart": def.needs_restart }))
+    Ok(json!({ "clientId": def.id, "changed": changed, "verified": true, "needsRestart": def.needs_restart, "notices": notices }))
 }

@@ -145,6 +145,11 @@ async fn dispatch(
         let Some(url) = payload.get("url").and_then(Value::as_str) else {
             return GatewayError::bad_request("下载方案缺少 url").into_response();
         };
+        if crate::server::core::update::cached_for_url(url).is_none() {
+            state
+                .update()
+                .restore_cached_digests(crate::server::core::update::CURRENT_VERSION);
+        }
         return match crate::server::core::update::download_plan(url).await {
             Ok(value) => ok_json(value),
             Err(error) => update_error(error),

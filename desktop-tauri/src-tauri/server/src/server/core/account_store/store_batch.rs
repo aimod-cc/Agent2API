@@ -485,6 +485,7 @@ impl AccountStore {
         for (id, provider) in removed_owners {
             self.invalidate_catpaw_sessions(&id, &provider);
         }
+        self.cleanup_deleted_accounts(&targets);
         Ok(json!({ "removed": removed, "failed": failed, "list": snapshot }))
     }
 
