@@ -93,6 +93,8 @@ export function SplitModelsWorkspace({
   catalog,
   disabled,
   native,
+  catalogStale = false,
+  onSyncCatalog,
   update,
 }: {
   client: AgentClient
@@ -100,6 +102,8 @@ export function SplitModelsWorkspace({
   catalog: CatalogModel[]
   disabled: boolean
   native: boolean
+  catalogStale?: boolean
+  onSyncCatalog?: () => void
   update: (patch: Partial<AgentProfile>) => void
 }) {
   const isGateway = draft.kind === 'gateway'
@@ -278,7 +282,7 @@ export function SplitModelsWorkspace({
                   disabled={disabled}
                   autoComplete='off'
                   spellCheck={false}
-                  placeholder={t('例如：gpt-5.3-codex')}
+                  placeholder={client.id === 'claude-desktop' ? t('例如：claude-sonnet-4-6') : t('例如：gpt-5.3-codex')}
                   className='font-mono text-[12.5px]'
                   onChange={e => setManualId(e.currentTarget.value)}
                   onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addManual() } }}
@@ -310,6 +314,12 @@ export function SplitModelsWorkspace({
             <span className='text-[13px] font-semibold text-foreground'>{t('已选模型')}</span>
             <Badge variant='outline' shape='tag'>{draft.models.filter(m => m.id).length}</Badge>
             <div className='ml-auto flex items-center gap-1'>
+              {isGateway && catalogStale && onSyncCatalog ? (
+                <Button type='button' variant='ghost' size='xs' disabled={disabled} onClick={onSyncCatalog}>
+                  <AgentIcon name='refresh' size={12} />
+                  {t('同步目录能力')}
+                </Button>
+              ) : null}
               {isGateway ? (
                 <Button type='button' variant='ghost' size='xs' disabled={disabled || remaining <= 0} onClick={addManual}>
                   <AgentIcon name='plus' size={12} />
@@ -334,7 +344,7 @@ export function SplitModelsWorkspace({
           <div className='agent-split-list p-2.5'>
             {draft.models.length === 0 ? (
               <Empty className='my-auto py-12'>
-                <span>{isGateway ? t('从左侧勾选路由组或模型') : t('在左侧输入模型 ID 并添加')}</span>
+                <span>{isGateway ? t('从左侧勾选路由组或模型') : client.id === 'claude-desktop' ? t('留空由 Claude Desktop 自动读取 /v1/models，也可在左侧手动添加 claude-* 模型') : t('在左侧输入模型 ID 并添加')}</span>
               </Empty>
             ) : (
               draft.models.map((item, index) => {

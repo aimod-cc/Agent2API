@@ -100,6 +100,10 @@ fn definition(provider: &str, id: &str) -> Option<Definition> {
     definitions().lock().ok()?.get(provider)?.iter().find(|task| task.id == id && !task.checkin).cloned()
 }
 
+pub(crate) fn has_task(provider: &str, id: &str) -> bool {
+    definition(provider, id).is_some()
+}
+
 fn current(provider: &str, task: &Definition) -> Definition { settings::current(provider, task) }
 
 fn build_snapshot(
@@ -177,6 +181,10 @@ fn interval(task: &Definition, now: i64) -> (bool, i64, i64) {
 
 pub(crate) async fn run(store: &AccountStore, provider: &str, id: &str, manual: bool) -> Result<Value, String> {
     execution::run(store, provider, id, manual).await
+}
+
+pub(crate) async fn run_account(store: &AccountStore, provider: &str, id: &str, account_id: &str) -> Result<Value, String> {
+    execution::run_account(store, provider, id, account_id).await
 }
 
 pub(crate) async fn launch(store: AccountStore, provider: &str, id: &str) -> Result<Value, String> {

@@ -10,6 +10,7 @@ pub fn read_live(def: &ClientDef, path: &Path) -> (Vec<Profile>, Option<String>)
 
 pub fn read(def: &ClientDef, path: &Path) -> Result<Vec<Profile>, String> {
     if def.id == "dsh" && super::dsh_paths::is_patch(path) { return clients::read_dsh(path); }
+    if def.id == "claude-desktop" { return clients::read_claude_desktop(path); }
     let bytes = files::read(path)?;
     let has_env = def.format == ConfigFormat::JsonEnv && path.with_file_name(".env").is_file();
     if bytes.is_none() && !has_env {

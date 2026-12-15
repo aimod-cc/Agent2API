@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use agent2api_server::server::core::agents::{
     self, configuration_actions::ModelValidator, store::Backend, validate, GatewayContext,
-    GatewayKeyRecord, Profile,
+    GatewayKeyRecord, Model, Profile,
 };
 use agent2api_server::server::core::crypto;
 use agent2api_server::server::logging;
@@ -155,32 +155,39 @@ pub(super) async fn fetch_gateway_context(
     Ok((profile, conn, ctx))
 }
 
-async fn fetch_remote_allowed_models(
+async fn fetch_remote_catalog_models(
     conn: &str,
     gateway_key_id: Option<&str>,
-) -> Result<HashSet<String>, String> {
-    let path = match gateway_key_id {
+) -> Result<Vec<Model>, String> {
+    let path = match gateway_key_id.map(str::trim).filter(|id| !id.is_empty()) {
         Some(id) => {
             let encoded: String =
-                url::form_urlencoded::byte_serialize(id.trim().as_bytes()).collect();
+                url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
             format!("/api/agents/models?gatewayKeyId={encoded}")
         }
         None => "/api/agents/models".to_string(),
     };
     let data = transport::request(conn, "GET", &path, None, None, false).await?;
-    let ids = data
+    let models = data
         .get("models")
         .and_then(Value::as_array)
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| item.get("id").and_then(Value::as_str))
-                .map(|id| id.trim().to_lowercase())
-                .filter(|id| !id.is_empty())
-                .collect::<HashSet<_>>()
+                .filter_map(|item| serde_json::from_value::<Model>(item.clone()).ok())
+                .filter(|model| !model.id.trim().is_empty())
+                .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    Ok(ids)
+    Ok(models)
+}
+
+fn catalog_ids(models: &[Model]) -> HashSet<String> {
+    models
+        .iter()
+        .map(|model| model.id.trim().to_lowercase())
+        .filter(|id| !id.is_empty())
+        .collect()
 }
 
 fn same_profile(a: &Profile, b: &Profile) -> bool {
@@ -247,12 +254,13 @@ fn selected_profile(
     Ok(profile)
 }
 
-/// 预判本次 preview / apply 是否需要按某个网关 Key 拉取远端模型清单进行校验。
-fn validation_gateway_key_id(
+/// 预判本次 preview / apply 是否需要从远端服务器拉取模型目录（用于能力同步与权限校验）。
+/// 返回 `Some(Some(key_id))` 按指定网关 Key 过滤；`Some(None)` 拉取全量目录；`None` 跳过。
+fn remote_catalog_request(
     def: &agents::ClientDef,
     payload: &Value,
     server_id: &str,
-) -> Option<String> {
+) -> Option<Option<String>> {
     let action = text(payload, "operation");
     if matches!(
         action,
@@ -261,12 +269,14 @@ fn validation_gateway_key_id(
         return None;
     }
     if let Some(profile_val) = payload.get("profile") {
-        let kind = text(profile_val, "kind");
-        let auth_mode = text(profile_val, "authMode");
-        if kind == "gateway" && (auth_mode.is_empty() || auth_mode == "gateway") {
-            return Some(text(profile_val, "gatewayKeyId").to_string());
+        if text(profile_val, "kind") != "gateway" {
+            return None;
         }
-        return None;
+        let auth_mode = text(profile_val, "authMode");
+        return Some(
+            (auth_mode.is_empty() || auth_mode == "gateway")
+                .then(|| text(profile_val, "gatewayKeyId").to_string()),
+        );
     }
     let wanted = text(payload, "profileId");
     if wanted.is_empty() {
@@ -277,12 +287,14 @@ fn validation_gateway_key_id(
         path: &path,
         namespace: server_id,
     };
-    let saved = agents::store::load_client_from(backend, def.id).ok()?;
-    let target = saved.into_iter().find(|p| p.id == wanted)?;
-    if target.kind == "gateway" && target.auth_mode == "gateway" {
-        return Some(target.gateway_key_id);
+    let saved = agents::store::load_client_from(backend, def.id).ok();
+    if let Some(target) = saved.and_then(|list| list.into_iter().find(|p| p.id == wanted)) {
+        if target.kind != "gateway" {
+            return None;
+        }
+        return Some((target.auth_mode == "gateway").then_some(target.gateway_key_id));
     }
-    None
+    (action == "config-use").then_some(None)
 }
 
 async fn run_blocking<T>(action: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String>
@@ -446,11 +458,11 @@ pub async fn handle(
         ("POST", "/api/client-agents/preview") => {
             let (profile, conn, ctx) = fetch_gateway_context(connection).await?;
             let def = definition(&payload)?;
-            let allowed_models =
-                if let Some(key_id) = validation_gateway_key_id(def, &payload, &profile.id) {
-                    fetch_remote_allowed_models(&conn, Some(&key_id)).await?
+            let remote_models =
+                if let Some(key_id) = remote_catalog_request(def, &payload, &profile.id) {
+                    fetch_remote_catalog_models(&conn, key_id.as_deref()).await?
                 } else {
-                    HashSet::new()
+                    Vec::new()
                 };
             let server_id = profile.id;
             run_blocking(move || {
@@ -467,7 +479,7 @@ pub async fn handle(
                             def,
                             &payload,
                             backend,
-                            ModelValidator::RemoteAllowed(&allowed_models),
+                            ModelValidator::RemoteCatalog(&remote_models),
                             0,
                         );
                     }
@@ -477,8 +489,10 @@ pub async fn handle(
                     if action == "restore" || action == "disconnect" {
                         return agents::apply::restore_preview(def, &path, action == "disconnect");
                     }
-                    let selected = selected_profile(backend, def, &payload, true)?;
-                    agents::catalog::validate_profile_against_ids(&selected, &allowed_models)?;
+                    let mut selected = selected_profile(backend, def, &payload, true)?;
+                    agents::catalog::sync_profile_models(def, Some(&path), &mut selected, None, true, &remote_models);
+                    let allowed_ids = catalog_ids(&remote_models);
+                    agents::catalog::validate_profile_against_ids(&selected, &allowed_ids)?;
                     agents::preview::create(
                         def,
                         &path,
@@ -493,11 +507,11 @@ pub async fn handle(
         ("POST", "/api/client-agents/apply") => {
             let (profile, conn, ctx) = fetch_gateway_context(connection).await?;
             let def = definition(&payload)?;
-            let allowed_models =
-                if let Some(key_id) = validation_gateway_key_id(def, &payload, &profile.id) {
-                    fetch_remote_allowed_models(&conn, Some(&key_id)).await?
+            let remote_models =
+                if let Some(key_id) = remote_catalog_request(def, &payload, &profile.id) {
+                    fetch_remote_catalog_models(&conn, key_id.as_deref()).await?
                 } else {
-                    HashSet::new()
+                    Vec::new()
                 };
             let server_id = profile.id;
             run_blocking(move || {
@@ -514,14 +528,16 @@ pub async fn handle(
                             def,
                             &payload,
                             backend,
-                            ModelValidator::RemoteAllowed(&allowed_models),
+                            ModelValidator::RemoteCatalog(&remote_models),
                             0,
                         )
                     } else if action == "native-edit" || action == "native-delete" {
                         agents::native::apply(def, &path, &payload, 0)
                     } else {
-                        let selected = selected_profile(backend, def, &payload, false)?;
-                        agents::catalog::validate_profile_against_ids(&selected, &allowed_models)?;
+                        let mut selected = selected_profile(backend, def, &payload, false)?;
+                        agents::catalog::sync_profile_models(def, Some(&path), &mut selected, None, true, &remote_models);
+                        let allowed_ids = catalog_ids(&remote_models);
+                        agents::catalog::validate_profile_against_ids(&selected, &allowed_ids)?;
                         agents::apply::apply(
                             def,
                             &path,

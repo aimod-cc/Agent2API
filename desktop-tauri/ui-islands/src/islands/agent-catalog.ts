@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { t } from '../i18n'
-import type { AgentClient, AgentModel } from './agent-types'
-import { modelLevels } from './agent-model-config'
+import type { AgentClient, AgentModel, AgentProfile } from './agent-types'
+import { modelFields, modelLevels } from './agent-model-config'
 
 export type CatalogModel = AgentModel & {
   label: string
@@ -72,6 +72,55 @@ export function refreshCatalogModels(client: AgentClient, models: AgentModel[], 
     if (JSON.stringify(model.reasoningLevels) === JSON.stringify(old.reasoningLevels)) updated.reasoningLevels = next.reasoningLevels
     if (updated.effort && !updated.reasoningLevels.includes(updated.effort)) updated.effort = ''
     return updated
+  })
+}
+
+function findCatalogEntry(catalog: CatalogModel[], id: string): CatalogModel | undefined {
+  return catalog.find(item => item.id === id)
+    || catalog.find(item => item.id.toLowerCase() === id.toLowerCase())
+}
+
+export function hasCatalogUpdates(client: AgentClient, profile: AgentProfile, catalog: CatalogModel[]): boolean {
+  if (profile.kind !== 'gateway' || !client.supportsModels || !profile.models.length || !catalog.length) return false
+  const fields = modelFields(client, profile)
+  const checksLevels = client.supportsEffort || client.id === 'zcode'
+  return profile.models.some(model => {
+    const known = findCatalogEntry(catalog, model.id)
+    if (!known) return false
+    const fresh = catalogModel(client, known)
+    for (const key of ['contextWindow', 'maxOutputTokens', 'supportsTools', 'supportsImages', 'supportsVideo', 'supportsReasoning'] as const) {
+      if (fields.includes(key) && fresh[key] != null && model[key] !== fresh[key]) return true
+    }
+    if (checksLevels) {
+      const currentLevels = modelLevels(client, model.reasoningLevels, profile.protocol)
+      const freshLevels = modelLevels(client, fresh.reasoningLevels, profile.protocol)
+      if ((freshLevels.length > 0 || fresh.supportsReasoning === false) && JSON.stringify(currentLevels) !== JSON.stringify(freshLevels)) {
+        return true
+      }
+    }
+    return false
+  })
+}
+
+export function syncCatalogModels(client: AgentClient, models: AgentModel[], catalog: CatalogModel[]): AgentModel[] {
+  return models.map(model => {
+    const known = findCatalogEntry(catalog, model.id)
+    if (!known) return model
+    const fresh = catalogModel(client, known)
+    const nextLevels = fresh.reasoningLevels
+    const nextEffort = model.effort && nextLevels.includes(model.effort) ? model.effort : ''
+    return {
+      ...model,
+      name: model.name && model.name !== model.id ? model.name : fresh.name,
+      contextWindow: fresh.contextWindow ?? model.contextWindow,
+      maxOutputTokens: fresh.maxOutputTokens ?? model.maxOutputTokens,
+      supportsTools: fresh.supportsTools ?? model.supportsTools,
+      supportsImages: fresh.supportsImages ?? model.supportsImages,
+      supportsVideo: fresh.supportsVideo ?? model.supportsVideo,
+      supportsReasoning: fresh.supportsReasoning ?? model.supportsReasoning,
+      reasoningLevels: nextLevels.length > 0 || fresh.supportsReasoning === false ? nextLevels : model.reasoningLevels,
+      effort: nextEffort,
+    }
   })
 }
 

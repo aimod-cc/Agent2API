@@ -24,7 +24,7 @@ import {
 import { t } from '../i18n'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { AgentIcon, AgentSelect } from './agent-actions'
-import { catalogModel, refreshCatalogModels, useAgentCatalog, type CatalogModel } from './agent-catalog'
+import { catalogModel, hasCatalogUpdates, refreshCatalogModels, syncCatalogModels, useAgentCatalog, type CatalogModel } from './agent-catalog'
 import { cloneProfile, fillDefaultProfile, gatewayUrlFor, profileSignature, protocolLabel, validateDraft } from './agent-model'
 import { WritePreview } from './agent-preview'
 import {
@@ -41,6 +41,7 @@ import type { AgentClient, AgentPreview, AgentProfile } from './agent-types'
 
 function urlPlaceholder(clientId: string, protocol: string): string {
   if (clientId === 'workbuddy') return t('https://api.example.com/v1（保存时自动补全完整路径）')
+  if (clientId === 'claude-desktop') return t('https://api.example.com（不要附加 /v1/messages）')
   if (protocol === 'anthropic') return t('https://api.anthropic.com（不要附加 /v1/messages）')
   if (protocol === 'gemini') {
     return clientId === 'zcode'
@@ -214,6 +215,10 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     () => collectUnavailable(draft),
     [draft, isClaude, validationClient.supportsModels, catalogLoading, catalogError, catalog]
   )
+  const catalogStale = React.useMemo(
+    () => isGateway && !catalogLoading && !catalogError && validationClient.supportsModels && hasCatalogUpdates(validationClient, draft, catalog),
+    [isGateway, catalogLoading, catalogError, validationClient, draft, catalog]
+  )
 
   const close = async () => {
     if (saving) return
@@ -293,6 +298,9 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     }
     if (validationClient.supportsModels) {
       const count = draft.models.filter(m => m.id).length
+      if (client.id === 'claude-desktop' && !isGateway && count === 0) {
+        return t('留空将由 Claude Desktop 自动读取 /v1/models')
+      }
       return draft.model
         ? t('已选 {n} 项 · 默认 {model}', { n: count, model: resolveLabel(draft.model) })
         : t('已选 {n} 项', { n: count })
@@ -549,6 +557,8 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
                     catalog={catalog}
                     disabled={busy}
                     native={native}
+                    catalogStale={catalogStale}
+                    onSyncCatalog={() => update({ models: syncCatalogModels(validationClient, draft.models, catalog) })}
                     update={update}
                   />
                 ) : (
@@ -603,7 +613,7 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
               </Button>
             </>
           ) : native ? (
-            <Button disabled={busy || !dirty} onClick={() => void saveAndApply()}>
+            <Button disabled={busy || (!dirty && !catalogStale)} onClick={() => void saveAndApply()}>
               {previewing ? t('处理中…') : t('预览并保存')}
             </Button>
           ) : (

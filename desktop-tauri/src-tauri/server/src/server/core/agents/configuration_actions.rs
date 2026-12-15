@@ -3,19 +3,45 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::server::{core::account_store::AccountStore, db::Db};
-use super::{apply, catalog, clients, configurations, discover, model_config, native, paths, preview, store, validate, ClientDef, Profile};
+use super::{apply, catalog, clients, configurations, discover, model_config, native, paths, preview, store, validate, ClientDef, Model, Profile};
 
 #[derive(Clone, Copy)]
 pub enum ModelValidator<'a> {
     Local(&'a AccountStore),
-    RemoteAllowed(&'a HashSet<String>),
+    RemoteCatalog(&'a [Model]),
 }
 
 impl ModelValidator<'_> {
+    fn sync(
+        &self,
+        def: &ClientDef,
+        path: Option<&Path>,
+        profile: &mut Profile,
+        previous: Option<&Profile>,
+        sync_all_fields: bool,
+    ) -> Result<(), String> {
+        match self {
+            Self::Local(accounts) => {
+                catalog::sync_profile(accounts, def, path, profile, previous, sync_all_fields)
+            }
+            Self::RemoteCatalog(models) => {
+                catalog::sync_profile_models(def, path, profile, previous, sync_all_fields, models);
+                Ok(())
+            }
+        }
+    }
+
     fn validate(&self, profile: &Profile) -> Result<(), String> {
         match self {
             Self::Local(accounts) => catalog::validate_profile(accounts, profile),
-            Self::RemoteAllowed(ids) => catalog::validate_profile_against_ids(profile, ids),
+            Self::RemoteCatalog(models) => {
+                let ids = models
+                    .iter()
+                    .map(|model| model.id.trim().to_lowercase())
+                    .filter(|id| !id.is_empty())
+                    .collect::<HashSet<_>>();
+                catalog::validate_profile_against_ids(profile, &ids)
+            }
         }
     }
 }
@@ -127,11 +153,12 @@ fn plan(def: &ClientDef, context: &Context, selected: &configurations::Configura
         "config-edit" => {
             let live = live.ok_or("配置已不在客户端中，请重新检测")?;
             if !native::editable(def, live) { return Err("此配置暂不支持编辑，请在客户端中管理".into()); }
-            let profile = draft(def, &context.path, payload, Some(&selected.profile))?;
+            let mut profile = draft(def, &context.path, payload, Some(&selected.profile))?;
             if profile.protocol != live.protocol && def.id == "zed" && context.profiles.iter().any(|saved| !selected.saved_ids.contains(&saved.id)
                 && saved.native.source_id == live.native.source_id && saved.protocol == profile.protocol) {
                 return Err("目标协议已有独立配置，请编辑该配置，避免合并覆盖".into());
             }
+            validator.sync(def, Some(&context.path), &mut profile, Some(&selected.profile), false)?;
             validator.validate(&profile)?;
             validate_save(def, &context.path, &profile, Some(live), port)?;
             native::edit_plan(def, &context.path, live, &profile, port)?
@@ -141,8 +168,11 @@ fn plan(def: &ClientDef, context: &Context, selected: &configurations::Configura
             let mut profile = selected.profile.clone();
             if action == "config-disable" && !def.toggle { return Err("此客户端不支持停用配置".into()); }
             profile.enabled = action != "config-disable";
+            if action == "config-use" {
+                validator.sync(def, Some(&context.path), &mut profile, None, true)?;
+            }
             validator.validate(&profile)?;
-            if live.is_none() && profile.native.source_id.is_empty() && !matches!(def.id, "claude-code" | "gemini-cli" | "cline" | "workbuddy") {
+            if live.is_none() && profile.native.source_id.is_empty() && !matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli" | "cline" | "workbuddy") {
                 if let Some(existing) = context.live.iter().find(|current| current.native.source_id == clients::native_id(&profile)) {
                     if profile.protocol != existing.protocol || profile.base_url.trim_end_matches('/') != existing.base_url.trim_end_matches('/') {
                         return Err("目标配置标识已被客户端占用，请重新检测后编辑已有配置".into());
@@ -157,7 +187,7 @@ fn plan(def: &ClientDef, context: &Context, selected: &configurations::Configura
                 if live.is_none() {
                     let wanted = profile.models.iter().map(|model| model.id.as_str()).collect();
                     for old in &context.live {
-                        let replaces = matches!(def.id, "claude-code" | "gemini-cli")
+                        let replaces = matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli")
                             || (def.id == "cline" && old.native.source_id == "openai-compatible")
                             || (!profile.native.source_id.is_empty() && profile.native.source_id == old.native.source_id && profile.protocol == old.protocol);
                         if replaces { clients::remove_models(def, &mut planned, old, &wanted)?; }
@@ -197,10 +227,11 @@ fn plan_save_use(
         return Err("配置标识已存在，请重新新增".into());
     }
     profile.enabled = true;
+    validator.sync(def, Some(&context.path), &mut profile, old.map(|entry| &entry.profile), false)?;
     validate_save(def, &context.path, &profile, None, port)?;
     validator.validate(&profile)?;
     if profile.native.source_id.is_empty()
-        && !matches!(def.id, "claude-code" | "gemini-cli" | "cline" | "workbuddy")
+        && !matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli" | "cline" | "workbuddy")
     {
         if let Some(existing) = context
             .live
@@ -219,7 +250,7 @@ fn plan_save_use(
     let mut planned = clients::plan(def, &context.path, &profile, operation, port)?;
     let wanted = profile.models.iter().map(|model| model.id.as_str()).collect();
     for existing in &context.live {
-        let replaces = matches!(def.id, "claude-code" | "gemini-cli")
+        let replaces = matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli")
             || (def.id == "cline" && existing.native.source_id == "openai-compatible")
             || (!profile.native.source_id.is_empty()
                 && profile.native.source_id == existing.native.source_id

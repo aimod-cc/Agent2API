@@ -1,4 +1,5 @@
 mod claude;
+mod claude_desktop;
 mod claude_models;
 mod cline;
 mod codex;
@@ -82,6 +83,9 @@ pub fn plan(
     }
     if def.id == "dsh" && super::dsh_paths::is_patch(path) {
         return dsh_config::plan(path, profile, operation);
+    }
+    if def.id == "claude-desktop" {
+        return claude_desktop::plan(path, profile, operation);
     }
     let mut change = Change::load(path.to_path_buf())?;
     let original = files::text(change.before.as_deref())?;
@@ -234,9 +238,11 @@ pub fn equivalent(def: &ClientDef, path: &Path, saved: &Profile, live: &Profile)
 pub use edit::{preserve_selection, remove_models};
 
 pub fn read_dsh(path: &Path) -> Result<Vec<Profile>, String> { dsh_config::read(path) }
+pub fn read_claude_desktop(path: &Path) -> Result<Vec<Profile>, String> { claude_desktop::read(path) }
 
 pub fn delete_plan(def: &ClientDef, path: &Path, profile: &Profile) -> Result<Plan, String> {
     if def.id == "dsh" && super::dsh_paths::is_patch(path) { return dsh_config::plan(path, profile, "native-delete"); }
+    if def.id == "claude-desktop" { return claude_desktop::delete_plan(path, profile); }
     delete::plan(def, path, profile)
 }
 

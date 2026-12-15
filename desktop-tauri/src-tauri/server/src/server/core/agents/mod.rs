@@ -3,6 +3,7 @@
 pub mod apply;
 mod backups;
 pub mod catalog;
+pub mod claude_desktop_paths;
 mod clients;
 pub mod configurations;
 pub mod configuration_actions;

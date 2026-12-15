@@ -63,6 +63,88 @@ pub fn interval(task_id: &str) -> i64 {
     minutes.max(1) * 60_000
 }
 
+const SUMMARY_FAILURE_PREVIEW_LIMIT: usize = 3;
+const SUMMARY_FAILURE_REASON_MAX_CHARS: usize = 120;
+
+fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
+fn compact_text(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn compact_failure_reason(message: Option<&str>) -> String {
+    let safe = message
+        .map(types::safe_message)
+        .map(|text| compact_text(&text))
+        .unwrap_or_default();
+    if safe.is_empty() {
+        return "未知原因".to_string();
+    }
+    if safe.chars().count() <= SUMMARY_FAILURE_REASON_MAX_CHARS {
+        return safe;
+    }
+    let truncated: String = safe
+        .chars()
+        .take(SUMMARY_FAILURE_REASON_MAX_CHARS.saturating_sub(1))
+        .collect();
+    format!("{truncated}…")
+}
+
+fn failure_target(task_id: &str, item: &Item) -> String {
+    let provider = non_empty_trimmed(Some(item.provider_label.as_str()))
+        .or_else(|| non_empty_trimmed(Some(item.provider.as_str())))
+        .map(types::safe_message)
+        .map(|text| compact_text(&text))
+        .filter(|text| !text.is_empty());
+    let account = non_empty_trimmed(item.account_name.as_deref())
+        .or_else(|| non_empty_trimmed(item.account_id.as_deref()))
+        .map(types::safe_message)
+        .map(|text| compact_text(&text))
+        .filter(|text| !text.is_empty());
+
+    if task_id == CREDENTIAL {
+        return match (provider, account) {
+            (Some(provider), Some(account)) => format!("{provider}（{account}）"),
+            (Some(provider), None) => provider,
+            (None, Some(account)) => account,
+            (None, None) => "未知账号".to_string(),
+        };
+    }
+
+    provider
+        .or(account)
+        .unwrap_or_else(|| "未知项".to_string())
+}
+
+fn append_failure_details(text: &mut String, detail: &Detail) {
+    let run = &detail.run;
+    if run.failed == 0 {
+        return;
+    }
+    // 仅计数时只看系统日志无法定位故障对象与原因，因此补充前 3 个失败项的简要说明
+    // （单行化并限制单条长度，避免多行报错或超长 HTML 把其余失败项及日志截断）。
+    let parts: Vec<String> = detail
+        .results
+        .iter()
+        .filter(|item| item.status == "failed")
+        .take(SUMMARY_FAILURE_PREVIEW_LIMIT)
+        .map(|item| {
+            let who = failure_target(&run.task_id, item);
+            let why = compact_failure_reason(item.message.as_deref());
+            format!("{who}: {why}")
+        })
+        .collect();
+    if parts.is_empty() {
+        return;
+    }
+    text.push_str(&format!("；失败详情：{}", parts.join("；")));
+    if run.failed > parts.len() {
+        text.push_str(&format!(" 等共 {} 项", run.failed));
+    }
+}
+
 pub fn summary(detail: &Detail) -> String {
     let run = &detail.run;
     if run.task_id == UPDATE_CHECK {
@@ -93,12 +175,13 @@ pub fn summary(detail: &Detail) -> String {
                 )),
                 "failed" => text.push_str(&format!(
                     "；models.dev 更新失败：{}",
-                    metadata.message.as_deref().unwrap_or("未知原因")
+                    compact_failure_reason(metadata.message.as_deref())
                 )),
                 _ => (),
             }
         }
     }
+    append_failure_details(&mut text, detail);
     text
 }
 
@@ -520,5 +603,163 @@ mod tests {
 
         let desktop_sync = json!({ "needsRelogin": true, "canRefresh": false, "canSyncCredentials": true });
         assert!(!blocks_manual_refresh_when_relogin_flagged("codearts", &desktop_sync));
+    }
+
+    fn make_item(
+        provider: &str,
+        provider_label: &str,
+        account_id: Option<&str>,
+        account_name: Option<&str>,
+        status: &str,
+        message: Option<&str>,
+    ) -> Item {
+        Item {
+            id: "0".to_string(),
+            provider: provider.to_string(),
+            provider_label: provider_label.to_string(),
+            account_id: account_id.map(str::to_string),
+            account_name: account_name.map(str::to_string),
+            status: status.to_string(),
+            message: message.map(str::to_string),
+            count: None,
+            refreshed_at: None,
+            expires_before: None,
+            expires_after: None,
+            credential_changed: None,
+            duration_ms: None,
+            fixed: None,
+            retry_at: None,
+            forced: false,
+            current_version: None,
+            latest_version: None,
+            change_label: None,
+            warmup_group: None,
+            warmup_model: None,
+            warmup_prompt: None,
+        }
+    }
+
+    fn make_detail(task_id: &str, results: Vec<Item>) -> Detail {
+        let (refreshed, skipped, failed) = types::summary(&results);
+        Detail {
+            run: types::Run {
+                id: "run-1".to_string(),
+                task_id: task_id.to_string(),
+                source: "automatic".to_string(),
+                retry_of: None,
+                started_at: 0,
+                finished_at: Some(10),
+                duration_ms: Some(10),
+                status: types::status(refreshed, failed, None).to_string(),
+                refreshed,
+                skipped,
+                failed,
+                total: results.len(),
+                error: None,
+                metadata: None,
+            },
+            results,
+        }
+    }
+
+    #[test]
+    fn summary_omits_failure_details_when_none_failed() {
+        let detail = make_detail(
+            MODEL,
+            vec![
+                make_item("openai", "OpenAI", None, None, "refreshed", None),
+                make_item("claude", "Claude", None, None, "skipped", Some("沿用缓存")),
+            ],
+        );
+        assert_eq!(summary(&detail), "成功 1 家提供商，跳过 1，失败 0");
+    }
+
+    #[test]
+    fn summary_lists_up_to_three_failures_and_total_count() {
+        let detail = make_detail(
+            MODEL,
+            vec![
+                make_item("p1", "OpenAI", None, None, "refreshed", None),
+                make_item("p2", "", None, None, "failed", Some("HTTP 502")),
+                make_item("p3", "Gemini", None, None, "failed", Some("   ")),
+                make_item("p4", "Kiro", None, None, "failed", None),
+                make_item("p5", "Qwen", None, None, "failed", Some("请求超时")),
+            ],
+        );
+        assert_eq!(
+            summary(&detail),
+            "成功 1 家提供商，跳过 0，失败 4；失败详情：p2: HTTP 502；Gemini: 未知原因；Kiro: 未知原因 等共 4 项"
+        );
+    }
+
+    #[test]
+    fn summary_compacts_multiline_and_overlong_reasons() {
+        let long_reason = format!("第一行报错\n   {}\n末尾", "上游网关返回异常状态码；".repeat(12));
+        let detail = make_detail(
+            MODEL,
+            vec![
+                make_item("p1", "ProviderA", None, None, "failed", Some(&long_reason)),
+                make_item(
+                    "p2",
+                    "ProviderB",
+                    None,
+                    None,
+                    "failed",
+                    Some("Bearer secret-token-value\n连接重置"),
+                ),
+            ],
+        );
+        let text = summary(&detail);
+        assert!(!text.contains('\n'));
+        assert!(!text.contains("secret-token-value"));
+        assert!(!text.contains("末尾"));
+        assert!(text.contains("ProviderA: 第一行报错 上游网关返回异常状态码"));
+        assert!(text.contains("…；ProviderB: [已隐藏凭证] 连接重置"));
+    }
+
+    #[test]
+    fn summary_compacts_models_dev_metadata_failure() {
+        let mut detail = make_detail(MODEL, Vec::new());
+        detail.run.metadata = Some(make_item(
+            "models.dev",
+            "models.dev",
+            None,
+            None,
+            "failed",
+            Some(&format!("第一行\n{}", "元数据同步超时 ".repeat(20))),
+        ));
+        let text = summary(&detail);
+        assert!(!text.contains('\n'));
+        assert!(text.starts_with("成功 0 家提供商，跳过 0，失败 0；models.dev 更新失败：第一行 "));
+        assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn summary_includes_account_for_credential_failures() {
+        let detail = make_detail(
+            CREDENTIAL,
+            vec![
+                make_item(
+                    "antigravity",
+                    "Antigravity",
+                    Some("acc-1"),
+                    Some("主号"),
+                    "failed",
+                    Some("refresh_token 已失效"),
+                ),
+                make_item(
+                    "antigravity",
+                    "Antigravity",
+                    Some("acc-2"),
+                    None,
+                    "failed",
+                    Some("网络超时"),
+                ),
+            ],
+        );
+        assert_eq!(
+            summary(&detail),
+            "成功 0 个账号，跳过 0，失败 2；失败详情：Antigravity（主号）: refresh_token 已失效；Antigravity（acc-2）: 网络超时"
+        );
     }
 }

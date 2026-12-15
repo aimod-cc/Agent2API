@@ -243,7 +243,8 @@ pub async fn preview_profile(State(state): State<ServerState>, body: Bytes) -> R
         if action == "restore" || action == "disconnect" {
             return agents::apply::restore_preview(def, &path, action == "disconnect");
         }
-        let profile = selected_profile(def, &payload, true)?;
+        let mut profile = selected_profile(def, &payload, true)?;
+        agents::catalog::sync_profile(state.store(), def, Some(&path), &mut profile, None, true)?;
         agents::catalog::validate_profile(state.store(), &profile)?;
         agents::preview::create(def, &path, &profile, &operation(def, &payload)?, state.port)
     })
@@ -261,7 +262,8 @@ pub async fn apply_profile(State(state): State<ServerState>, body: Bytes) -> Res
         } else if action == "native-edit" || action == "native-delete" {
             agents::native::apply(def, &path, &payload, state.port)?
         } else {
-            let profile = selected_profile(def, &payload, false)?;
+            let mut profile = selected_profile(def, &payload, false)?;
+            agents::catalog::sync_profile(state.store(), def, Some(&path), &mut profile, None, true)?;
             agents::catalog::validate_profile(state.store(), &profile)?;
             agents::apply::apply(def, &path, &profile, &operation(def, &payload)?, text(&payload, "token"), state.port)?
         };

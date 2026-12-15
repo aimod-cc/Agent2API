@@ -763,7 +763,8 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
                         url,
                         manifest::MAX_COLLECTOR_ZIP_BYTES,
                     )
-                    .await?
+                    .await
+                    .map_err(|err| err.message)?
                 } else {
                     third_party::net::fetch_public_bytes(
                         url,

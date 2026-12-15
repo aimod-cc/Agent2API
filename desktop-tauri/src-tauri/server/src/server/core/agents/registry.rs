@@ -54,6 +54,14 @@ pub const CLIENTS: &[ClientDef] = &[
         docs: "https://code.claude.com/docs/en/settings",
     },
     ClientDef {
+        id: "claude-desktop", name: "Claude Desktop", vendor: "Anthropic", hue: 28, letter: "CD",
+        icon: "claude-desktop.svg", icon_full: false, format: ConfigFormat::Json, binaries: &[],
+        behavior: "single", protocols: &["anthropic"], writable: true, gateway: true,
+        models: true, effort: false, default_model: true, toggle: false, env_key: false,
+        needs_restart: true, note: "写入 Claude Desktop 第三方配置（3P profile），与官方登录隔离；接入本网关支持任意模型与路由组（含 1M 上下文），删除配置可恢复官方登录，切换后需完全重启 Claude Desktop。",
+        docs: "https://claude.ai/download",
+    },
+    ClientDef {
         id: "codex", name: "Codex", vendor: "OpenAI", hue: 160, letter: "CX",
         icon: "codex.png", icon_full: true, format: ConfigFormat::Toml, binaries: &["codex"],
         behavior: "single", protocols: &["responses"], writable: true, gateway: true,

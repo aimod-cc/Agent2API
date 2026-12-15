@@ -7,8 +7,12 @@
 //! 下次启动也能明确感知上次非正常退出，并写入日志、提示用户排查。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
+
+/// 只有本进程实际登记过运行标记后，退出时才允许清理，避免重复实例或启动早期退出误删正在运行实例的标记。
+static SESSION_OWNED: AtomicBool = AtomicBool::new(false);
 
 /// 标记文件名，落在配置目录根下（与 `desktop-settings.json` 同级）。
 const MARKER_FILENAME: &str = "desktop-running.json";
@@ -113,18 +117,23 @@ fn current_timestamp_utc() -> String {
 /// 读写失败一律静默降级，绝不阻断启动或 panic。
 pub(crate) fn begin_session(version: &str) -> Option<PreviousUncleanExit> {
     let stamp = install_stamp_path();
-    begin_session_at(
+    let previous = begin_session_at(
         &marker_path(),
         stamp.as_deref(),
         std::process::id(),
         version,
         &current_timestamp_utc(),
-    )
+    );
+    SESSION_OWNED.store(true, Ordering::SeqCst);
+    previous
 }
 
 /// 正常退出或正常重启前清理本次运行标记。
+/// 幂等且仅清理本进程持有的标记，不会误删其他运行中实例的标记文件。
 pub(crate) fn clear_session() {
-    clear_session_at(&marker_path());
+    if SESSION_OWNED.swap(false, Ordering::SeqCst) {
+        clear_session_for_pid_at(&marker_path(), std::process::id());
+    }
 }
 
 fn begin_session_at(
@@ -162,6 +171,17 @@ fn begin_session_at(
 
 fn clear_session_at(path: &Path) {
     let _ = std::fs::remove_file(path);
+}
+
+fn clear_session_for_pid_at(path: &Path, pid: u32) {
+    if let Ok(content) = std::fs::read_to_string(path) {
+        if let Ok(marker) = serde_json::from_str::<SessionMarker>(&content) {
+            if marker.pid != pid {
+                return;
+            }
+        }
+    }
+    clear_session_at(path);
 }
 
 fn read_existing_marker(path: &Path) -> (Option<PreviousUncleanExit>, Option<String>) {
@@ -293,5 +313,20 @@ mod tests {
 
         clear_session_at(&path);
         let _ = std::fs::remove_file(&stamp);
+    }
+
+    #[test]
+    fn clear_session_for_pid_only_removes_matching_process_marker() {
+        let path = temp_marker("pid-guard");
+        clear_session_at(&path);
+
+        assert!(begin_session_at(&path, None, 5001, "3.6.10", "2026-12-14 10:00:00 UTC").is_none());
+        // 不同 PID 退出时不得误删当前运行中实例的标记
+        clear_session_for_pid_at(&path, 5002);
+        assert!(path.exists());
+
+        // 匹配本进程 PID 时正常删除
+        clear_session_for_pid_at(&path, 5001);
+        assert!(!path.exists());
     }
 }

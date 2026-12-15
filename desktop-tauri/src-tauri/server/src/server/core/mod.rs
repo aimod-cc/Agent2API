@@ -87,6 +87,7 @@ pub mod checkin_history;
 pub mod checkin_records;
 pub mod checkin_schedules;
 pub mod clash;
+pub mod claude_desktop_models;
 pub mod client;
 pub(crate) mod compact_routing;
 // 客户端标题生成请求的识别与模型改写（配置在 `config::title_routes`）

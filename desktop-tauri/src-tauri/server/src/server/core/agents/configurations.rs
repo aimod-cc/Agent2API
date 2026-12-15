@@ -27,7 +27,7 @@ impl Configuration {
 }
 
 fn same_target(def: &ClientDef, saved: &Profile, live: &Profile) -> bool {
-    if matches!(def.id, "claude-code" | "gemini-cli" | "cline" | "workbuddy") { return false; }
+    if matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli" | "cline" | "workbuddy") { return false; }
     if def.id == "zed" && saved.protocol != live.protocol { return false; }
     if saved.native.source_id.is_empty() && (saved.protocol != live.protocol
         || saved.base_url.trim_end_matches('/') != live.base_url.trim_end_matches('/')) { return false; }
@@ -44,7 +44,7 @@ fn same_content(def: &ClientDef, path: &Path, saved: &Profile, live: &Profile) -
     if def.default_model && live.enabled && saved.model != live.model { return false; }
     if !saved.native.source_id.is_empty() && saved.native.source_id != live.native.source_id
         && def.id != "workbuddy" { return false; }
-    if !matches!(def.id, "claude-code" | "gemini-cli" | "cline" | "workbuddy")
+    if !matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli" | "cline" | "workbuddy")
         && !same_target(def, saved, live) { return false; }
     if clients::equivalent(def, path, saved, live) { return true; }
     if def.id != "workbuddy" { return false; }

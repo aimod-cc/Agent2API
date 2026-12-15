@@ -19,7 +19,7 @@ export function ProfileEditor({
 }) {
   const store = React.useSyncExternalStore(subscribeAgentStore, getAgentStore, getAgentStore)
   const [editor, setEditor] = React.useState<AgentProfile | null>(null)
-  const [applying, setApplying] = React.useState<{ profile: AgentProfile; operation: AgentOperation } | null>(null)
+  const [applying, setApplying] = React.useState<{ profile: AgentProfile; operation: AgentOperation; mode?: 'sync' } | null>(null)
   const busy = Boolean(store.busy)
   const disabled = busy || Boolean(client.storeError)
   const profiles = client.configurations
@@ -99,6 +99,9 @@ export function ProfileEditor({
             {profile.editable && <Button variant='ghost' size='icon-sm' disabled={disabled} title={t('编辑')} aria-label={t('编辑：{name}', { name })}
               onClick={() => setEditor(profile)}><AgentIcon name='edit' /></Button>}
             {profile.deletable && <AgentActions label={t('配置操作')} disabled={disabled || Boolean(client.readError)} actions={[
+              ...(active && profile.editable && profile.kind === 'gateway' && client.supportsModels
+                ? [{ label: t('同步模型目录'), onClick: () => setApplying({ profile, operation: 'config-use', mode: 'sync' }) }]
+                : []),
               ...(client.supportsToggle && profile.status === 'enabled' ? [{ label: t('停用'), onClick: () => setApplying({ profile, operation: 'config-disable' }) }] : []),
               { label: t('删除'), destructive: true, onClick: () => void remove(profile) },
             ]} />}
@@ -107,6 +110,6 @@ export function ProfileEditor({
       })}
     </div>
     {editor && <ProfileDialog key={`${client.id}:${editor.id}`} client={client} profile={editor} creating={false} onClose={() => setEditor(null)} />}
-    {applying && <ApplyDialog client={client} profile={applying.profile} operation={applying.operation} onClose={() => setApplying(null)} />}
+    {applying && <ApplyDialog client={client} profile={applying.profile} operation={applying.operation} mode={applying.mode} onClose={() => setApplying(null)} />}
   </>
 }

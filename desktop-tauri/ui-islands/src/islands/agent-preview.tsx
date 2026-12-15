@@ -23,8 +23,8 @@ export function WritePreview({ preview, showWarnings = true }: { preview: AgentP
   </div>
 }
 
-export function ApplyDialog({ client, profile, operation, onClose }: {
-  client: AgentClient; profile?: AgentProfile; operation: AgentOperation; onClose: () => void
+export function ApplyDialog({ client, profile, operation, mode, onClose }: {
+  client: AgentClient; profile?: AgentProfile; operation: AgentOperation; mode?: 'sync'; onClose: () => void
 }) {
   const [preview, setPreview] = React.useState<AgentPreview | null>(null)
   const [error, setError] = React.useState('')
@@ -36,9 +36,10 @@ export function ApplyDialog({ client, profile, operation, onClose }: {
   const configPath = React.useRef(client.configPath)
   const unified = operation.startsWith('config-')
   const deleting = operation === 'native-delete' || operation === 'config-delete'
+  const syncing = mode === 'sync' && operation === 'config-use'
   const [detailsOpen, setDetailsOpen] = React.useState(false)
   const previewClient = operation.startsWith('native-') || unified ? { ...client, nativeRevision: nativeRevision.current, revision: revision.current, configPath: configPath.current } : client
-  const title = deleting ? t('删除配置') : operation === 'config-disable' ? t('停用配置') : operation === 'config-use' ? client.supportsDefault ? t('使用此配置') : t('启用配置')
+  const title = deleting ? t('删除配置') : operation === 'config-disable' ? t('停用配置') : syncing ? t('同步模型目录') : operation === 'config-use' ? client.supportsDefault ? t('使用此配置') : t('启用配置')
     : operation === 'disconnect' ? t('解除接入本网关') : operation === 'restore' ? t('撤销上次应用') : operation === 'default' ? t('应用并设为默认') : t('应用到客户端')
   React.useEffect(() => {
     let alive = true
@@ -65,7 +66,8 @@ export function ApplyDialog({ client, profile, operation, onClose }: {
         {loading ? <Empty>{t('正在生成准确预览…')}</Empty> : preview ? unified ? <>
           <p className='text-sm leading-relaxed'>{deleting ? t('将删除此配置及客户端中的对应条目，其他配置不受影响。')
             : operation === 'config-disable' ? t('停用后将从客户端可选项中关闭此配置，其他配置不受影响。')
-              : client.supportsDefault ? t('确认后将切换到此配置，原配置会保留在列表中。') : t('确认后将此配置加入客户端，已有配置会保留。')}</p>
+              : syncing ? t('确认后将按当前网关模型目录刷新此配置的模型能力与思考档位，原有文件会自动备份。')
+                : client.supportsDefault ? t('确认后将切换到此配置，原配置会保留在列表中。') : t('确认后将此配置加入客户端，已有配置会保留。')}</p>
           {preview.warnings.map((warning, index) => <p key={index} className='text-xs leading-relaxed text-subtle'>{warning}</p>)}
           <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
             <CollapsibleTrigger render={<Button variant='ghost' size='sm' />}><span className={detailsOpen ? 'agent-chevron is-open' : 'agent-chevron'}><AgentIcon name='chevron' /></span>{t('查看文件改动')}</CollapsibleTrigger>
@@ -78,7 +80,7 @@ export function ApplyDialog({ client, profile, operation, onClose }: {
         <Button variant='ghost' size='sm' disabled={saving || loading} onClick={() => setGeneration(value => value+1)}>{t('重新生成预览')}</Button>
         <span className='mr-auto' />
         <Button variant='outline' disabled={saving} onClick={onClose}>{t('取消')}</Button>
-        <Button variant={deleting ? 'destructive' : 'default'} disabled={!preview || loading || saving || (!preview.hasChanges && !unified && !['restore','disconnect'].includes(operation))} onClick={() => void apply()}>{saving ? t('处理中…') : deleting ? t('确认删除') : operation === 'config-disable' ? t('确认停用') : operation === 'config-use' ? t('确认使用') : t('确认应用')}</Button>
+        <Button variant={deleting ? 'destructive' : 'default'} disabled={!preview || loading || saving || (!preview.hasChanges && !unified && !['restore','disconnect'].includes(operation))} onClick={() => void apply()}>{saving ? t('处理中…') : deleting ? t('确认删除') : operation === 'config-disable' ? t('确认停用') : syncing ? t('确认同步') : operation === 'config-use' ? t('确认使用') : t('确认应用')}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>
