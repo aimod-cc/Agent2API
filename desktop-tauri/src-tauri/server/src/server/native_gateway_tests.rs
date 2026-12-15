@@ -672,6 +672,9 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
         concat!(module_path!(), "::fake_provider_public_video_http_lifecycle_acceptance"),
         || {
             crate::test_support::runtime().block_on(async {
+                // Test-only fake provider descriptor: the production router
+                // resolves every provider through declared model capabilities.
+                crate::server::core::video_task_contract::test_support::install("muse", "muse-video");
                 let harness = Harness::new();
                 harness.key("fake-video-key", &["muse"], &["muse-video"]);
                 harness.key("other-video-key", &["muse"], &["muse-video"]);
@@ -847,6 +850,7 @@ fn fake_provider_public_video_http_lifecycle_acceptance() {
                     crate::server::db::provider_media_tasks::Status::Completed,
                     None, None, None, None, 310,
                 ).is_err());
+                crate::server::core::video_task_contract::test_support::clear();
             });
         },
     );

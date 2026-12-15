@@ -26,8 +26,6 @@ use crate::server::{
     ServerState,
 };
 
-const VIDEO_MODEL: &str = "muse-video";
-const VIDEO_PROVIDER: &str = "muse";
 const MAX_PROMPT_BYTES: usize = 32 * 1024 - 256;
 pub const MAX_MULTIPART_BYTES: usize = 40 * 1024;
 /// Keep public video traffic fail-closed until fake-provider lifecycle acceptance passes.
@@ -195,8 +193,10 @@ pub async fn create(
                 adapter.supports_video_generation(&wire_model)
             })
     });
-    if provider.is_none() && fake_acceptance && model == VIDEO_MODEL {
-        provider = Some(VIDEO_PROVIDER.to_string());
+    // Test-only fake providers are capability descriptors, not a hard-coded
+    // provider identity. Production builds compile this lookup out entirely.
+    if provider.is_none() && fake_acceptance {
+        provider = crate::server::core::video_task_contract::test_support::provider_for_model(&model);
     }
     let Some(provider) = provider else {
         return public_error(StatusCode::BAD_REQUEST, "model_not_supported", "没有已安装的提供商声明支持该视频模型");
@@ -312,6 +312,25 @@ pub async fn cancel(
     let store = match task_store(&state) { Ok(value) => value, Err(response) => return response };
     match store.request_cancel_by_api_key(&owner, &task_id, now_ms()) {
         Ok(task) => {
+            // A queued task can be canceled locally. Once upstream work exists,
+            // cancellation is only legal when the selected provider explicitly
+            // declared the cancel capability for that model.
+            if !fake_acceptance && matches!(task.status, Status::Processing | Status::CancelPending) {
+                let adapter = match adapter_by_id(&task.provider_id) {
+                    Some(adapter) => adapter,
+                    None => return public_error(
+                        StatusCode::SERVICE_UNAVAILABLE, "provider_unavailable", "视频提供商暂不可用",
+                    ),
+                };
+                let model = serde_json::from_str::<Value>(&task.request_json).ok()
+                    .and_then(|request| request.get("model")?.as_str()?.trim().to_owned());
+                if !model.as_deref().is_some_and(|model| adapter.supports_video_task_cancel(model)) {
+                    return public_error(
+                        StatusCode::NOT_IMPLEMENTED, "video_cancel_capability_missing",
+                        "当前提供商未声明视频任务取消能力",
+                    );
+                }
+            }
             if task.status == Status::CancelPending {
                 let stopped = if fake_acceptance {
                     Ok(json!({"cancel_recorded":true}))
@@ -528,7 +547,7 @@ pub async fn content_head(
 /// Maps host lifecycle states to the stable public video-task vocabulary.
 pub fn public_status(status: &Status) -> &'static str {
     match status {
-        Status::Queued => "queued",
+        Status::Queued | Status::Submitting => "queued",
         Status::Processing => "in_progress",
         Status::CancelPending => "canceling",
         Status::Completed => "completed",
@@ -541,7 +560,7 @@ pub fn public_status(status: &Status) -> &'static str {
 /// identifiers are intentionally omitted from the response.
 pub fn public_task(task: &Task) -> Value {
     let request = serde_json::from_str::<Value>(&task.request_json).unwrap_or(Value::Null);
-    let model = request.get("model").and_then(Value::as_str).unwrap_or(VIDEO_MODEL);
+    let model = request.get("model").and_then(Value::as_str).unwrap_or("unknown");
     let mut result = json!({
         "id": task.task_id,
         "object": "video",

@@ -1,6 +1,29 @@
 # Provider Media Tasks v1 (RFC)
 
-Status: partial implementation on the Muse integration branch. Durable task/resource schema, host-owned persistent media storage, provider-facing media asset bridge, protected management endpoints, API-key-owned task persistence, provider-neutral video model capability lookup, provider-neutral public task ownership/content routing, and adapter-based cancellation dispatch are implemented. Public video handlers are deliberately fail-closed (HTTP 503) until the fake-provider lifecycle acceptance suite passes. Provider-specific scheduled workers still own upstream submission/polling and must obey the shared host task state machine; restart polling orchestration and live Muse acceptance remain separate gates.
+Status: provider-neutral contract implemented; public routes still fail-closed. Durable task/resource schema, host-owned persistent media storage, provider-facing media asset bridge, protected management endpoints, API-key-owned task persistence, provider-neutral video model capability lookup, provider-neutral public task ownership/content routing, and adapter-based cancellation dispatch are implemented. Public video handlers are deliberately fail-closed (HTTP 503) until the fake-provider lifecycle acceptance suite passes. Provider-specific scheduled workers still own upstream submission/polling and must obey the shared host task state machine; restart polling orchestration and live Muse acceptance remain separate gates.
+
+## Generic Provider contract (implemented)
+
+The host contract now lives in `core/video_task_contract.rs` and mirrors the
+shared definitions in Agent2Providers `provider-protocol/src/video.rs`. Every
+provider is selected by declared model capability (`supports_video_generation`
+plus the independent submission/polling/cancel flags); no provider id is
+hard-coded in routing, submission, polling, cancellation or content handling.
+Errors are classified as capability/retryable/permanent/protocol before the
+host decides whether to re-queue, fail or report an unsupported operation.
+
+The durable lifecycle adds `submitting`: the host claims a queued task with a
+CAS before calling provider create, binds the returned upstream ID with another
+CAS, and releases the claim only for retryable errors. A restart with
+`submitting` and no upstream ID fails the task instead of replaying create.
+Cancellation is legal locally for `queued` work but requires the explicit
+cancel capability once upstream work exists.
+
+Fake-provider acceptance lives in `core/video_task_fake_tests.rs`: two distinct
+fake adapters drive the production worker through submit/poll/seal, capability
+rejection, idempotent upstream binding, retryable/permanent errors, cancel-vs-
+completion races and restart recovery. These tests do not start Muse, a browser
+or a real network service. `PUBLIC_VIDEO_API_ENABLED` stays false.
 
 ## Why this contract is needed
 
