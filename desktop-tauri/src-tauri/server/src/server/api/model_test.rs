@@ -1202,20 +1202,38 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
     // 与真实流量同一道闸：仅调试模式开启时采集（见 `capture_raw_json`）
     let raw_request = pipeline::capture_raw_json(&protocol_request);
 
-    let outcome = run_forward(
-        &state,
-        &telemetry,
-        &account_id,
-        protocol,
-        &model,
-        &protocol_request,
-        request_body,
-        stream,
-        proxy_override,
-        test_scope,
-        timeout,
-    )
-    .await;
+    // 有些适配器在收到上游响应头之前还不监听取消令牌。
+    // 在测试入口覆盖整段转发和响应处理，并继续走下方统一的终态记账。
+    let cancelled = async {
+        match telemetry.cancel_token() {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let outcome = tokio::select! {
+        biased;
+        _ = cancelled => TestOutcome {
+            status: cancellation::MANUAL_TERMINATED_STATUS,
+            error: Some(cancellation::MANUAL_TERMINATED.to_string()),
+            reply: String::new(),
+            reasoning_text: String::new(),
+            raw_response: None,
+            images: Vec::new(),
+        },
+        outcome = run_forward(
+            &state,
+            &telemetry,
+            &account_id,
+            protocol,
+            &model,
+            &protocol_request,
+            request_body,
+            stream,
+            proxy_override,
+            test_scope,
+            timeout,
+        ) => outcome,
+    };
     let finished_at = logging::now_ms();
     let snapshot = telemetry.snapshot();
     // 手动模型测试通过即证明该账号当前可用，直接清除运行期熔断（不动限流/冷却）。

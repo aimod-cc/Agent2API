@@ -898,5 +898,21 @@
   "：": ": ",
   "：这里的模型不会出现在其他家，别名也只在这一家内生效。改名称 / 协议 / Base URL 在账号页该家账号的「设置」→ 提供商一栏；整家不要了，鼠标移到左栏这家上点 × 删除（连同名下账号）。": ": the models here won't appear under other providers, and aliases take effect only within this provider. To change the name / protocol / Base URL, use the “Settings” → Provider section of this provider's account on the Accounts page; to remove the whole provider, hover over it in the left rail and click × to delete it (along with its accounts).",
   "；其中 {keys} 由 models.dev 补齐": "; {keys} filled in by models.dev",
-  "；首个失败：{error}": "; first failure: {error}"
+  "；首个失败：{error}": "; first failure: {error}",
+  "鉴权失败": "Authentication failed",
+  "模型不可用": "Model unavailable",
+  "网关或上游错误": "Gateway or upstream error",
+  "此模型需要参考图片或未启用图片生成，请单独测试": "This model requires a reference image or has image generation disabled. Test it individually.",
+  "批量检测": "Batch test",
+  "检测已选的 {n} 个模型": "Test {n} selected models",
+  "检测当前筛选出的 {n} 个模型": "Test {n} models matching the current filters",
+  "检测会发送真实请求并消耗额度。已发送的检测可在请求日志中查看。": "Tests send real requests and consume quota. Sent tests are recorded in Request Logs.",
+  "当前环境不支持批量检测": "Batch testing is unavailable in this environment",
+  "检测进度 {done}/{total}": "Progress {done}/{total}",
+  "检测结果": "Test result",
+  "等待检测": "Waiting",
+  "正在取消": "Cancelling",
+  "检测中": "Testing",
+  "取消检测": "Cancel test",
+  "开始检测": "Start test"
 }

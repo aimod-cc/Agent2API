@@ -191,7 +191,7 @@ function pickSummaryForTable(slots: ModelFingerprintSlot[]): FingerprintAnalysis
     || analyses[0]
 }
 
-function imageCapabilitiesOf(model?: ManageModel | null): {
+export function imageCapabilitiesOf(model?: ManageModel | null): {
   isImage: boolean
   supportsGen: boolean
   supportsEdit: boolean

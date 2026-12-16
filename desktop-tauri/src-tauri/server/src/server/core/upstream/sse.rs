@@ -476,79 +476,60 @@ impl ReasoningCoalescer {
             self.acc.clear();
         }
         if !self.native_tools.enabled() {
-            out.push(self.rewritten_frame(line, &chunk));
+            out.push(self.rewritten_frame(line, chunk));
             return;
         }
         for chunk in self.native_tools.transform(&chunk) {
             let serialized = serde_json::to_string(&chunk).ok().map(|text| format!("data: {text}"));
-            out.push(self.rewritten_frame(serialized.as_deref().unwrap_or(line), &chunk));
+            out.push(self.rewritten_frame(serialized.as_deref().unwrap_or(line), chunk));
         }
     }
 
-    /// 透传一帧，必要时把 `model` 改写成客户端请求的名字，并把非法的
-    /// `choices[].finish_reason == ""` 归一为 OpenAI 规范要求的 `null`。
+    /// 透传一帧，必要时回写请求模型名、归一空结束原因或移除空工具调用占位对象。
     ///
-    /// ── 为什么做这两项改写、不做别的 ─────────────────────────────
     /// - `model` 回写是客户端可见语义的修正（客户端按自己给的名字识别响应）；
     /// - `finish_reason` 在 OpenAI 协议里是 nullable enum，`""` 是非法值，
     ///   严格校验的客户端（如 Qoder）会直接整轮报错中断，且网关自身读取时
     ///   也把 `""` 等价于 `null`。
-    /// 其余字段一律原样透传；两项都不需要改写时返回**原行的字节**，零开销逐字节不变。
+    /// - 空 `function_call` 对象会被部分客户端识别为真实工具调用（#913）。
+    /// 无需改写时直接返回原行。
     ///
     /// 序列化用 `serde_json::to_string`（紧凑、无空格），与源实现
     /// `JSON.stringify(parsed)` 同形；失败时退回原行（宁可少一次改写，
     /// 也不要下发一条拼坏的帧）。
-    fn rewritten_frame(&self, line: &str, chunk: &Value) -> Frame {
-        let Some(object) = chunk.as_object() else {
+    fn rewritten_frame(&self, line: &str, mut chunk: Value) -> Frame {
+        let Some(object) = chunk.as_object_mut() else {
             return plain_frame(line);
         };
         // 上游没带 model 时**不补**：源实现同样只在 `'model' in parsed` 时才改写
         // （补一个客户端自己会填的字段没有意义，反而给「上游到底回了什么」加噪音）
-        let need_model_rewrite = self.rewrite.as_ref().is_some_and(|rewrite| {
-            object.contains_key("model")
-                && object.get("model").and_then(Value::as_str).unwrap_or("") != rewrite.requested
-        });
-        let need_finish_reason_fix = object
-            .get("choices")
-            .and_then(Value::as_array)
-            .is_some_and(|choices| {
-                choices.iter().any(|choice| {
-                    choice
-                        .get("finish_reason")
-                        .and_then(Value::as_str)
-                        .is_some_and(str::is_empty)
-                })
-            });
-        if !need_model_rewrite && !need_finish_reason_fix {
-            return plain_frame(line);
-        }
-        let mut next = chunk.clone();
-        if let Some(map) = next.as_object_mut() {
-            if need_model_rewrite {
-                if let Some(rewrite) = &self.rewrite {
-                    map.insert(
-                        "model".to_string(),
-                        Value::String(rewrite.requested.clone()),
-                    );
-                }
+        let mut changed = false;
+        if let (Some(rewrite), Some(model)) = (&self.rewrite, object.get_mut("model")) {
+            if model.as_str().unwrap_or("") != rewrite.requested {
+                *model = Value::String(rewrite.requested.clone());
+                changed = true;
             }
-            if need_finish_reason_fix {
-                if let Some(choices) = map.get_mut("choices").and_then(Value::as_array_mut) {
-                    for choice in choices {
-                        if let Some(choice_map) = choice.as_object_mut() {
-                            if choice_map
-                                .get("finish_reason")
-                                .and_then(Value::as_str)
-                                .is_some_and(str::is_empty)
-                            {
-                                choice_map.insert("finish_reason".to_string(), Value::Null);
-                            }
-                        }
+        }
+        if let Some(choices) = object.get_mut("choices").and_then(Value::as_array_mut) {
+            for choice in choices.iter_mut().filter_map(Value::as_object_mut) {
+                if let Some(reason) = choice.get_mut("finish_reason") {
+                    if reason.as_str().is_some_and(str::is_empty) {
+                        *reason = Value::Null;
+                        changed = true;
+                    }
+                }
+                if let Some(delta) = choice.get_mut("delta").and_then(Value::as_object_mut) {
+                    if delta.get("function_call").is_some_and(is_empty_function_call) {
+                        delta.remove("function_call");
+                        changed = true;
                     }
                 }
             }
         }
-        match serde_json::to_string(&next) {
+        if !changed {
+            return plain_frame(line);
+        }
+        match serde_json::to_string(&chunk) {
             Ok(text) => Bytes::from(format!("data: {text}\n\n")),
             Err(_) => plain_frame(line),
         }
@@ -610,6 +591,15 @@ pub fn sse_frame(value: &Value) -> Frame {
 /// 非 `data:` 行的透传形态：原样 + `\n\n`（Node: `line + '\n\n'`）
 fn plain_frame(line: &str) -> Frame {
     Bytes::from(format!("{line}\n\n"))
+}
+
+/// 仅匹配空对象或只含空 name / arguments 的占位对象。
+fn is_empty_function_call(value: &Value) -> bool {
+    value.as_object().is_some_and(|call| {
+        call.iter().all(|(key, value)| {
+            matches!(key.as_str(), "name" | "arguments") && value.as_str() == Some("")
+        })
+    })
 }
 
 /// 真值判定（Node 里这一串 `if (chunkObj.id)` 都是真值判定）
@@ -879,6 +869,47 @@ mod tests {
             .map(|frame| String::from_utf8_lossy(frame).to_string())
             .collect();
         assert_eq!(out, expected, "开关关着时七帧全部保留，仅将非法空 finish_reason 归一为 null");
+    }
+
+    #[test]
+    fn workbuddy_empty_function_call_is_omitted_without_losing_the_stop() {
+        let sample = r#"data: {"choices":[{"delta":{"content":"OK","extra_fields":null,"function_call":{"arguments":"","name":""},"reasoning_content":"","refusal":"","role":"assistant","tool_calls":[]},"finish_reason":"stop","index":0,"logprobs":null}],"created":1797375485,"id":"01a27bed64e07fb8bca865147f7604e7","model":"deepseek-v4.1-flash","object":"chat.completion.chunk","usage":null}"#;
+        let mut expected: Value = serde_json::from_str(&sample[6..]).unwrap();
+        expected["choices"][0]["delta"]
+            .as_object_mut()
+            .unwrap()
+            .remove("function_call");
+        let usage = raw(json!({"choices": [], "usage": {"total_tokens": 2}}));
+        let done = "data: [DONE]\n\n";
+        let input = format!("{sample}\n\n{usage}{done}");
+        let output = feed(&mut ReasoningCoalescer::new(), &input);
+        let (first, rest) = output.split_once("\n\n").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&first[6..]).unwrap(), expected);
+        assert_eq!(rest, format!("{usage}{done}"));
+
+        let body = frame(json!({"content": "OK", "function_call": {}}));
+        let expected_body = frame(json!({"content": "OK"}));
+        assert_eq!(feed(&mut ReasoningCoalescer::new(), &body), expected_body);
+    }
+
+    #[test]
+    fn real_function_and_tool_call_deltas_pass_through_byte_for_byte() {
+        let mut coalescer = ReasoningCoalescer::new();
+        for delta in [
+            json!({"function_call": {"name": "get_weather", "arguments": ""}}),
+            json!({"function_call": {"arguments": "{\"city\":"}}),
+            json!({"function_call": {"arguments": "\"Tokyo\"}"}}),
+            json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                "function": {"name": "get_weather", "arguments": ""}}]}),
+            json!({"tool_calls": [{"index": 0, "function": {"arguments": "{}"}}]}),
+        ] {
+            let input = frame(delta);
+            assert_eq!(feed(&mut coalescer, &input), input);
+        }
+        for reason in ["function_call", "tool_calls"] {
+            let input = raw(json!({"choices": [{"delta": {}, "finish_reason": reason}]}));
+            assert_eq!(feed(&mut coalescer, &input), input);
+        }
     }
 
     #[test]

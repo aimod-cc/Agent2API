@@ -16,6 +16,7 @@ import {
 } from './model-pricing'
 import { ModelTestDialog, type ModelTestTarget } from './model-test-dialog'
 import { ModelBatchDialog } from './models-batch-dialog'
+import { ModelBatchTestDialog } from './models/model-batch-test-dialog'
 import { ModelCell } from './models-cells'
 import { MappingDialog, CustomModelDialog } from './models-dialogs'
 import { DanglingMappings } from './models-dangling'
@@ -160,6 +161,7 @@ function ModelsPage() {
   const [pricingSettings, setPricingSettings] = React.useState<ModelPricingSettings | null>(null)
   const [drawer, setDrawer] = React.useState<ModelDrawerContext | null>(null)
   const [batchOpen, setBatchOpen] = React.useState(false)
+  const [batchTest, setBatchTest] = React.useState<{ models: ManageModel[]; selected: boolean } | null>(null)
   const [selection, setSelection] = React.useState<ReadonlySet<string>>(new Set())
   const [filterOpen, setFilterOpen] = React.useState(false)
   const customMissing = custom && !isAllCustomView() && directoryReady() && !customSource.record(provider)
@@ -555,6 +557,11 @@ function ModelsPage() {
                       {t('插件设置')}
                     </Button>
                   ) : null}
+                  <Button variant='outline' size='sm' disabled={!selectedModels.length && !shown.length}
+                    onClick={() => setBatchTest({
+                      models: selectedModels.length ? selectedModels : shown,
+                      selected: selectedModels.length > 0,
+                    })}>{t('批量检测')}</Button>
                   <Button id='btn-refresh-models'
                     title={customSource.isCustom(provider)
                       ? t('从这一家的上游拉一份模型清单，勾选要哪些再导入（已添加的不会重复导入）')
@@ -742,6 +749,7 @@ function ModelsPage() {
       {state.customModel ? <CustomModelDialog initial={state.customModel} onClose={closeCustomModel} /> : null}
       {state.capability ? <CapabilityDialog context={state.capability} onClose={closeCapability} /> : null}
       {testTarget ? <ModelTestDialog target={testTarget} onClose={() => setTestTarget(null)} /> : null}
+      {batchTest ? <ModelBatchTestDialog {...batchTest} onClose={() => setBatchTest(null)} /> : null}
       {batchOpen ? (
         <ModelBatchDialog models={selectedModels} onClose={() => setBatchOpen(false)}
           onDone={() => { setSelection(new Set()); setBatchOpen(false) }} />
