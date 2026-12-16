@@ -1,0 +1,1 @@
+function f(n){let r=null,e=0;return(i=!1)=>(i&&(e+=1),r||(r=Promise.resolve().then(async()=>{try{for(;;){const t=e;try{await n(()=>t===e)}catch(l){if(t===e)throw l}if(t===e)return}}finally{r=null}}),r))}export{f as c};

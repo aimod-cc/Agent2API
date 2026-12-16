@@ -1323,7 +1323,6 @@
   "留空按映射自动解析": "Deixe vazio para resolver automaticamente pelo mapeamento",
   "留空表示删除匹配内容；替换内容按原文写入，$ 不作为捕获组引用。": "Deixe vazio para excluir o texto correspondente. A substituição é inserida literalmente; $ não referencia grupos de captura.",
   "登录 / 注册需要通过 ALTCHA 人机验证（工作量证明）": "Login / registro exigem a verificação humana ALTCHA (proof of work)",
-  "登录 / 账号切换 / 429 切换等系统事件，可填 1–3650 天。": "Eventos do sistema como login / troca de conta / troca por 429; intervalo de 1–3650 dias.",
   "登录 / 账号切换 / 429 切换等系统事件，可填 1–99999 天。": "Eventos de sistema como login, troca de conta e switch 429. Aceita de 1 a 99999 dias.",
   "登录 Agent2API": "Entrar no Agent2API",
   "登录 {name}": "Entrar em {name}",
@@ -1612,7 +1611,6 @@
   "账号路由": "Roteamento de contas",
   "账号页表格的两项显示偏好，只存在本机（localStorage），不影响账号数据与转发。「积分合计只统计当前筛选出来的账号」：账号页每一家的分组带右侧有一枚「可用合计」，默认按整组求和 —— 不受筛选、搜索影响，被筛掉的账号也计入（余额是资产，禁用也只表示不参与转发，额度仍在账上）。打开这一项后改为只累加当前可见的行：例如筛出 1 个 100 积分的账号，合计就是 100，而不是同组两个账号之和 1,000。分页不参与这个口径 —— 翻页看的是同一份结果的不同屏，合计不随页码变化。「隐藏账号名」与表头「账号」旁边那颗眼睛是同一个开关：打开后账号列的名字整体显示成星号，适合截图分享时遮挡账号。": "Duas preferências de exibição da tabela de contas. Ficam apenas nesta máquina (localStorage) e não afetam dados de conta nem o encaminhamento. \"Somar apenas as contas visíveis no filtro atual\": cada faixa de provedor na página de contas mostra um selo \"Total disponível\" e, por padrão, ele soma o grupo inteiro — filtros e busca não o alteram, e contas filtradas ainda contam (saldo é ativo; desativar apenas mantém a conta fora do encaminhamento, o crédito permanece). Ative para somar apenas as linhas visíveis: filtre até uma conta com 100 créditos e o total mostra 100, não 1.000 (a soma das duas contas do grupo). A paginação não participa desta regra — páginas são apenas telas diferentes do mesmo resultado, então o total não muda ao virar páginas. \"Ocultar nomes das contas\" é o mesmo botão do olho ao lado do cabeçalho \"Conta\": quando ativado, os nomes na coluna de contas aparecem como asteriscos, útil para capturas de tela.",
   "账户": "Conta",
-  "超出保留天数的部分会被删除：事件日志是登录、账号切换、429 切换这类系统事件。把天数改小（例如 30 天改成 7 天）保存后会立即删除超出的历史数据，此操作不可恢复；改大或保持不变不会删除任何数据。可填范围为 1–3650 天。请求日志 / 按天聚合 / 签到记录已全量保留、不再自动删除，要清历史请到对应页面手动清空。": "Qualquer coisa além do período de retenção é excluída: os logs de eventos são eventos do sistema, como login, troca de conta e switch 429. Diminuir o valor (por exemplo, de 30 para 7 dias) e salvar exclui imediatamente os dados históricos excedentes, e isso não pode ser desfeito; aumentar ou manter o valor não exclui nada. O intervalo permitido é de 1–3650 dias. Logs de requisições, agregados diários e registros de check-in agora são mantidos integralmente e nunca excluídos automaticamente; para limpar o histórico, use a página correspondente.",
   "超出的历史数据会被立即删除，且不可恢复。": "Os dados históricos excedentes serão excluídos imediatamente, sem possibilidade de recuperação.",
   "超时": "Timeout",
   "超时设置已刷新": "Configurações de timeout atualizadas",
@@ -1880,5 +1878,10 @@
   "，替换前的数据已备份为 {name}": ", os dados pré-substituição foram backupados como {name}",
   "，自定义提供商新增 {added} 个、更新 {updated} 个": ", provedores personalizados: {added} adicionados, {updated} atualizados",
   "；开关关闭时词表不执行": "; as regras não são executadas quando o mascaramento está desativado",
-  "；网页管理面板已一并开放（浏览器打开同一地址）": "; o painel de administração web também está aberto (acesse pelo mesmo endereço no navegador)"
+  "；网页管理面板已一并开放（浏览器打开同一地址）": "; o painel de administração web também está aberto (acesse pelo mesmo endereço no navegador)",
+  "设置显示模式": "Modo de exibição das configurações",
+  "常用": "Básico",
+  "专家": "Avançado",
+  "已收纳 {count} 项专家设置": "{count} configurações avançadas ocultas",
+  "切到专家模式": "Ir para modo avançado"
 }

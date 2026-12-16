@@ -6,7 +6,6 @@ import {
   Card,
   Field,
   FieldDescription,
-  FieldError,
   FieldLabel,
   Input,
   SegmentedControl,
@@ -379,7 +378,11 @@ export function RemoteLoginPage({
                   : t('登录')}
             </Button>
 
-            {error && <FieldError role='alert' className='text-center whitespace-pre-wrap'>{error}</FieldError>}
+            {error && (
+              <div role='alert' className='text-center text-[13px] whitespace-pre-wrap text-destructive'>
+                {error}
+              </div>
+            )}
           </form>
 
           {mode === 'admin' && oauthProviders.length > 0 && (

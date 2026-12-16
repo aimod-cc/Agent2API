@@ -1,26 +1,19 @@
 /**
- * 页面岛按需挂载。
+ * 页面岛按需加载与按需挂载调度器。
  *
- * ── 为什么需要它 ────────────────────────────────────────────
- * 主面板的页面岛由 `island-registry` 一次性 eager 引入，每个模块在自己的
- * 求值末尾直接 `mount()`。结果是**首屏就把十几个页面全部渲染出来**：报表的
- * 图表、账号表、助手、设置、签到……哪怕用户只停在其中一个页面。页面越多，
- * 首屏 CPU、内存和隐藏页面顺手发出的接口请求就越多。
+ * ── 两级懒加载 ──────────────────────────────────────────────
+ * 1. **代码分片按需下载（Code Splitting）**：每个业务页面通过 `registerPageLoader`
+ *    登记动态 `import()`；只有当用户第一次切到该页面（收到 `wb:page` 事件）时，
+ *    才触发下载对应页面的独立 chunk，重复切换直接复用已加载模块。
+ * 2. **DOM 按需挂载**：页面模块求值时通过 `mountOnPage` 登记挂载函数；若此时页面
+ *    已处于激活态则立即挂载，子面板节点尚未出现时挂 MutationObserver 等待出现后挂载，
+ *    离开页面时自动停掉旧页面的观察器。
  *
- * 这个模块把「模块加载」和「挂到 DOM」拆开：模块仍然在同一个 bundle 里
- * （IIFE 产物做不了真正的代码分包），但 React root 只在页面第一次被切到时
- * 才创建。页面骨架（`.page[data-page=...]`）由桌面外壳统一渲染，所以选择器
- * 现在就能查到；真正要等的是 `app.js::showPage` 派发的 `wb:page` 事件。
- *
- * ── 为什么不用「当前 section 有 active 类就立即挂」 ────────────
- * 模块求值时 `showPage` 还没跑，外壳默认把 overview 标成 active。若按这个
- * 标记立即挂载，用户上次停在别的页面时 overview 仍会白挂一次。统一等
- * `wb:page` 事件，首屏页和多页切换走同一条路。
- *
- * ── 子面板（设置页里的「版本信息」「更新」）──────────────────
- * 这类挂载点由设置页组件在 React 提交后才创建，事件派发那一刻可能还不存在。
- * 因此 `tryMount` 找不到节点时挂一个 MutationObserver，等节点出现再挂；
- * 切到别的页面时停掉上一个页面的观察器，避免长期挂着。
+ * ── 首次入页回调 ────────────────────────────────────────────
+ * `app.js::showPage` 在派发 `wb:page` 后同一 tick 会立刻调用 `window.wbXxxPanel?.load?.()`。
+ * 在页面 chunk 尚未下载完毕时，这类调用会由 `island-registry.ts` 中的轻量入页代理暂存，
+ * 等本模块完成该页 chunk 加载与 `mountReady` 后统一触发 `onPageReady` 回调重放，
+ * 确保首次切页（含带参数如 `{ checkUpdate: true }` 切入设置页）零丢失。
  */
 
 type PendingMount = {
@@ -29,9 +22,75 @@ type PendingMount = {
   done: boolean
 }
 
+type PageLoader = () => Promise<unknown>
+type PageReadyHook = (page: string) => void
+
 const pending = new Map<string, PendingMount[]>()
 const observers = new Map<string, MutationObserver>()
+const pageLoaders = new Map<string, PageLoader>()
+const loadedPages = new Set<string>()
+const loadingPages = new Map<string, Promise<void>>()
+const pageReadyHooks = new Set<PageReadyHook>()
 let activePage: string | null = null
+
+/** 查询当前激活的页面标识（尚未收到首屏 `wb:page` 时为 `null`）。 */
+export function getActivePage(): string | null {
+  return activePage
+}
+
+/** 登记某页模块首次加载完成后的统一回调（供入页指令重放使用）。 */
+export function onPageChunkReady(hook: PageReadyHook): () => void {
+  pageReadyHooks.add(hook)
+  return () => { pageReadyHooks.delete(hook) }
+}
+
+/**
+ * 登记某个页面的动态分片加载器。
+ * 只有该页首次被激活（或显式调用 `ensurePageLoaded`）时才会触发 `import()`。
+ */
+export function registerPageLoader(page: string, load: PageLoader): void {
+  pageLoaders.set(page, load)
+  if (activePage === page) {
+    void ensurePageLoaded(page)
+  }
+}
+
+/** 确保指定页面的分片已加载（幂等；加载失败时释放锁以允许下次切页重试）。 */
+export function ensurePageLoaded(page: string): Promise<void> {
+  if (loadedPages.has(page)) return Promise.resolve()
+  const inflight = loadingPages.get(page)
+  if (inflight) return inflight
+
+  const loader = pageLoaders.get(page)
+  if (!loader) {
+    loadedPages.add(page)
+    return Promise.resolve()
+  }
+
+  const task = Promise.resolve()
+    .then(() => loader())
+    .then(() => {
+      loadedPages.add(page)
+      loadingPages.delete(page)
+      if (activePage === page) {
+        mountReady(page)
+        for (const hook of pageReadyHooks) {
+          try {
+            hook(page)
+          } catch (error) {
+            console.error('[islands] 页面就绪回调失败:', page, error)
+          }
+        }
+      }
+    })
+    .catch(error => {
+      loadingPages.delete(page)
+      console.error('[islands] 页面分片加载失败:', page, error)
+    })
+
+  loadingPages.set(page, task)
+  return task
+}
 
 /**
  * 登记一个页面岛：`page` 第一次被激活时才执行 `mount`。
@@ -45,8 +104,7 @@ export function mountOnPage(page: string, selector: string, mount: () => void): 
   if (list) list.push(entry)
   else pending.set(page, [entry])
 
-  // 兼容「模块在页面已经激活之后才求值」的路径（正常加载顺序不会走到，
-  // 但热重载与插件页动态注册时可能发生）。
+  // 动态 import 的页面模块通常在页面激活之后才求值，立即尝试挂载。
   if (activePage === page) mountReady(page)
 }
 
@@ -90,7 +148,7 @@ function mountReady(page: string): void {
   observers.set(page, observer)
 }
 
-/** 页面切换：停掉上一页的观察器，再挂当前页已就绪的岛。 */
+/** 页面切换：停掉上一页的观察器，按需加载并挂载当前页的岛。 */
 function activate(page: string): void {
   if (page !== activePage) {
     for (const [key, observer] of observers) {
@@ -101,6 +159,7 @@ function activate(page: string): void {
   }
   activePage = page
   mountReady(page)
+  void ensurePageLoaded(page)
 }
 
 // `app.js::showPage` 在切换页面时派发；首屏页由 index.tsx 在模块求值末尾

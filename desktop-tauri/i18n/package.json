@@ -6,7 +6,8 @@
   "description": "Agent2API 前端多语言词典工具链 —— 扫描源码里的中文键（scan.mjs）并编译成运行时词典（build.mjs）",
   "scripts": {
     "scan": "node scan.mjs",
-    "check": "node scan.mjs --check",
+    "scan:check": "node scan.mjs --check",
+    "check": "node check.mjs",
     "build": "node build.mjs"
   },
   "devDependencies": {

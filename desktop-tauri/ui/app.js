@@ -1618,7 +1618,8 @@ async function restoreInitialPage() {
   window.dispatchEvent(new Event('wb:app-ready'));
   notifyWindowReady();
 }
-if (document.readyState === 'loading') {
+// defer 脚本执行时 readyState 已进入 interactive，但 DOMContentLoaded 仍在所有 defer 脚本执行完毕后触发。
+if (document.readyState !== 'complete') {
   document.addEventListener('DOMContentLoaded', () => { void restoreInitialPage(); }, { once: true });
 } else {
   void restoreInitialPage();

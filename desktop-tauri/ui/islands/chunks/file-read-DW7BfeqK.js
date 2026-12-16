@@ -1,0 +1,1 @@
+function t(o,e){return new Promise((a,n)=>{const r=new FileReader;r.onload=()=>a(String(r.result||"")),r.onerror=()=>n(new Error(e)),r.onabort=()=>n(new DOMException(e,"AbortError")),r.readAsDataURL(o)})}export{t as r};

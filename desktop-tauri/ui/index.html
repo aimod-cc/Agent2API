@@ -122,23 +122,26 @@
   <script src="units.js"></script>
   <script src="sidebar-layout.js"></script>
   <script src="filter-memory.js"></script>
-  <script src="islands/ui.js"></script>
-  <script src="app.js"></script>
-  <script src="clipboard.js"></script>
-  <script src="web-login.js"></script>
-  <script src="aliyun-captcha.js"></script>
-  <script src="autoclaw-oauth.js"></script>
-  <script src="zcode-claim.js"></script>
-  <script src="zcode-claim-verification.js"></script>
-  <script src="codearts-welfare.js"></script>
-  <script src="zcode-captcha-pool.js"></script>
-  <script src="providers.js"></script>
-  <script src="preset-providers.js"></script>
-  <script src="table-columns.js"></script>
-  <script src="mobile-columns.js"></script>
-  <script src="conversation-preview.js"></script>
-  <script src="custom-provider-ui.js"></script>
-  <script src="markdown.js"></script>
-  <script src="upgrade-panel.js"></script>
+  <!-- 主面板岛入口已升级为 ESM 按页面拆包：type="module" 与后续 defer 经典脚本
+       按 HTML 规范严格依文档顺序在解析后、DOMContentLoaded 前依次执行，确保
+       desktop-shell / wbShell / wbSegmented / wbInput 先于 app.js 同步就绪。 -->
+  <script type="module" src="islands/ui.js"></script>
+  <script defer src="app.js"></script>
+  <script defer src="clipboard.js"></script>
+  <script defer src="web-login.js"></script>
+  <script defer src="aliyun-captcha.js"></script>
+  <script defer src="autoclaw-oauth.js"></script>
+  <script defer src="zcode-claim.js"></script>
+  <script defer src="zcode-claim-verification.js"></script>
+  <script defer src="codearts-welfare.js"></script>
+  <script defer src="zcode-captcha-pool.js"></script>
+  <script defer src="providers.js"></script>
+  <script defer src="preset-providers.js"></script>
+  <script defer src="table-columns.js"></script>
+  <script defer src="mobile-columns.js"></script>
+  <script defer src="conversation-preview.js"></script>
+  <script defer src="custom-provider-ui.js"></script>
+  <script defer src="markdown.js"></script>
+  <script defer src="upgrade-panel.js"></script>
 </body>
 </html>

@@ -66,6 +66,12 @@ jobs:
           npm --prefix desktop-tauri/mobile ci
           npm --prefix desktop-tauri/i18n ci
 
+      - name: 多语言缺词与占位符校验
+        run: npm --prefix desktop-tauri/i18n run check
+
+      - name: 前端核心链路单元测试
+        run: npm --prefix desktop-tauri/ui-islands test
+
       - name: 重建产物
         run: |
           # 岛产物：build 脚本是 `tsc --noEmit && vite build && vite build --config
