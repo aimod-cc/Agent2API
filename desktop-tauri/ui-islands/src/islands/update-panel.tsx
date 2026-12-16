@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import { Button, SegmentedControl, type SegmentedControlOption } from '@ui'
 import {
@@ -1455,7 +1456,11 @@ function mountPanel(): void {
   if (!pane) return
   pane.replaceChildren()
   paneRoot = createRoot(pane)
-  paneRoot.render(<UpdatePanel />)
+  paneRoot.render(
+    <IslandErrorBoundary mode='inline' scope='UpdatePanel'>
+      <UpdatePanel />
+    </IslandErrorBoundary>,
+  )
 }
 
 // 首次切到本页时才挂载（见 island-lazy）：隐藏页不在首屏渲染，也不拉数据。

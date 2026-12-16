@@ -1878,10 +1878,5 @@
   "，替换前的数据已备份为 {name}": ", the pre-replace data was backed up as {name}",
   "，自定义提供商新增 {added} 个、更新 {updated} 个": ", custom providers: {added} added, {updated} updated",
   "；开关关闭时词表不执行": "; rules do not run while masking is disabled",
-  "；网页管理面板已一并开放（浏览器打开同一地址）": "; the web admin panel is also open (open the same address in a browser)",
-  "设置显示模式": "Settings display mode",
-  "常用": "Basic",
-  "专家": "Expert",
-  "已收纳 {count} 项专家设置": "{count} expert settings hidden",
-  "切到专家模式": "Switch to Expert"
+  "；网页管理面板已一并开放（浏览器打开同一地址）": "; the web admin panel is also open (open the same address in a browser)"
 }

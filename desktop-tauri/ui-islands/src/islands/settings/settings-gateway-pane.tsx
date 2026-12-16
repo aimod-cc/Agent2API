@@ -41,14 +41,12 @@ import { NetworkAccessPanel } from '../settings-network-access'
 import { UsageSchedulePanel } from '../settings-usage-schedule'
 import { WebToolsPanel } from '../settings-web-tools'
 import {
-  ExpertHiddenBanner,
   NumberRow,
   PanelHead,
   RefreshButton,
   StatusBadge,
   SwitchRow,
   numericBadge,
-  type SettingsMode,
 } from './settings-primitives'
 
 /* ─── 网关分类 ─────────────────────────────── */
@@ -155,24 +153,13 @@ function StreamKeepalivePanel({ snap }: { snap: SettingsSnapshot }) {
 }
 
 
-export function GatewayPane({
-  snap,
-  mode,
-  onSwitchExpert,
-}: {
-  snap: SettingsSnapshot
-  mode: SettingsMode
-  onSwitchExpert: () => void
-}) {
-  const isExpert = mode === 'expert'
+export function GatewayPane({ snap }: { snap: SettingsSnapshot }) {
   return (
     <>
       {!target() && <NetworkAccessPanel snap={snap} />}
       {/* 图片兼容已搬到「路由 → 特殊请求路由 → 图片兼容」 */}
-      {isExpert ? <ClientIdentificationPanel api={clientIdentificationApi} t={t} active={snap.category === 'gateway'} /> : null}
+      <ClientIdentificationPanel api={clientIdentificationApi} t={t} active={snap.category === 'gateway'} />
       <UsageSchedulePanel active={snap.category === 'gateway'} />
-      {isExpert ? (
-        <>
       <Card render={<section />} className='panel'>
         <PanelHead
           title={t('排队等待')}
@@ -199,8 +186,6 @@ export function GatewayPane({
       <TimeoutPane snap={snap} />
 
       <StreamKeepalivePanel snap={snap} />
-        </>
-      ) : null}
       <Card render={<section />} className='panel'>
         <PanelHead
           title={t('图片压缩')}
@@ -265,8 +250,6 @@ export function GatewayPane({
       </Card>
 
       <WebToolsPanel />
-      {isExpert ? (
-        <>
       <Card render={<section />} className='panel'>
         <PanelHead
           title={t('开发者角色兼容')}
@@ -364,10 +347,6 @@ export function GatewayPane({
           <div className='hint retention-note'>{NOTES.debug}</div>
         </CardContent>
       </Card>
-        </>
-      ) : (
-        <ExpertHiddenBanner count={8} onSwitchExpert={onSwitchExpert} />
-      )}
     </>
   )
 }

@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { Button, NavItem, NavList, SegmentedControl, cn } from '@ui'
+import { Button, NavItem, NavList, cn } from '@ui'
 import { mountOnPage } from '../island-lazy'
 import { IslandErrorBoundary } from '../island-error-boundary'
 import { t } from '../i18n'
@@ -34,38 +34,8 @@ import {
 import { PasswordDialog, RetentionConfirmDialog } from './settings/settings-dialogs'
 import { GatewayPane } from './settings/settings-gateway-pane'
 import { DisplayPane, GeneralPane } from './settings/settings-general-display-panes'
-import {
-  iconHtml,
-  readSettingsMode,
-  writeSettingsMode,
-  type SettingsMode,
-} from './settings/settings-primitives'
+import { iconHtml } from './settings/settings-primitives'
 import { AccountPane, DataPane, SecurityPane } from './settings/settings-security-account-data-panes'
-
-/**
- * 常用模式下被收纳的专家设置搜索项 ID。
- *
- * 搜索框始终跨常用/专家全部搜出；当用户选中其中任意一项时，自动切换至专家模式，
- * 确保目标卡片已渲染并可立即滚动高亮。
- */
-const EXPERT_SEARCH_ENTRY_IDS = new Set([
-  'account-captcha',
-  'account-oauth',
-  'display-graphics',
-  'display-branding',
-  'gateway-client-id',
-  'gateway-queue',
-  'gateway-timeout',
-  'gateway-stream-keepalive',
-  'gateway-role-compat',
-  'gateway-reasoning-collapse',
-  'gateway-prompt',
-  'gateway-debug',
-  'security-sanitize',
-  'security-cors',
-  'data-retention',
-  'data-storage',
-])
 
 let cachedAdminPanels: Set<string> | null = null
 let cachedAdminPanelsRev = ''
@@ -115,29 +85,11 @@ function SettingsPage() {
   const snap = useSettings()
   const adminPanels = useAdminPanels(snap.category)
   const panesRef = React.useRef<HTMLDivElement | null>(null)
-  const [mode, setMode] = React.useState<SettingsMode>(readSettingsMode)
   const [mobileDetail, setMobileDetail] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState('')
   const [searchActiveIndex, setSearchActiveIndex] = React.useState(0)
   const [pendingTarget, setPendingTarget] = React.useState<{ entry: SettingsSearchEntry; seq: number } | null>(null)
   const searching = searchQuery.trim().length > 0
-
-  const applyMode = React.useCallback((next: SettingsMode) => {
-    setMode(next)
-    writeSettingsMode(next)
-  }, [])
-
-  const switchToExpert = React.useCallback(() => {
-    applyMode('expert')
-  }, [applyMode])
-
-  const modeOptions = React.useMemo(
-    () => [
-      { value: 'basic' as const, label: t('常用') },
-      { value: 'expert' as const, label: t('专家') },
-    ],
-    [],
-  )
 
   const searchGroups = React.useMemo(
     () => (searching ? searchSettings(searchQuery, { snap, adminPanels }, panesRef.current) : []),
@@ -162,7 +114,7 @@ function SettingsPage() {
     if (panes) panes.scrollTop = 0
   }, [snap.scrollReset, pendingTarget])
 
-  // 搜索选中后切到对应分类并滚动高亮目标卡片；若目标被常用模式收纳，自动切到专家模式
+  // 搜索选中后切到对应分类并滚动高亮目标卡片
   React.useEffect(() => {
     if (!pendingTarget || searching || snap.category !== pendingTarget.entry.category) return
     let cancelled = false
@@ -176,9 +128,6 @@ function SettingsPage() {
         setPendingTarget(null)
         return
       }
-      if (attempts === 2 && mode === 'basic') {
-        applyMode('expert')
-      }
       if (allowFallback) {
         setPendingTarget(null)
         return
@@ -191,7 +140,7 @@ function SettingsPage() {
       cancelAnimationFrame(raf)
       if (timer !== null) window.clearTimeout(timer)
     }
-  }, [pendingTarget, searching, snap.category, mode, applyMode])
+  }, [pendingTarget, searching, snap.category])
 
   function handleSelectSearch(entry: SettingsSearchEntry): void {
     setSearchQuery('')
@@ -199,9 +148,6 @@ function SettingsPage() {
       setPendingTarget(null)
       openPluginDetailsForProvider(entry.pluginProvider)
       return
-    }
-    if (mode === 'basic' && EXPERT_SEARCH_ENTRY_IDS.has(entry.id)) {
-      applyMode('expert')
     }
     if (entry.aboutTab) setAboutTab(entry.aboutTab)
     setPendingTarget(prev => ({ entry, seq: (prev?.seq ?? 0) + 1 }))
@@ -231,15 +177,6 @@ function SettingsPage() {
           }}
           onClear={() => setSearchQuery('')}
         />
-        <div className='settings-mode-switch shrink-0'>
-          <SegmentedControl<SettingsMode>
-            className='w-full'
-            aria-label={t('设置显示模式')}
-            value={mode}
-            options={modeOptions}
-            onValueChange={applyMode}
-          />
-        </div>
         <NavList render={<nav />} className='settings-nav' id='settings-nav'>
           {CATEGORIES.map(item => (
             <NavItem
@@ -279,22 +216,22 @@ function SettingsPage() {
           <GeneralPane snap={snap} />
         </div>
         <div className={paneClass('display')} data-cat='display'>
-          <DisplayPane snap={snap} mode={mode} onSwitchExpert={switchToExpert} />
+          <DisplayPane snap={snap} />
         </div>
         <div className={paneClass('gateway')} data-cat='gateway'>
-          <GatewayPane snap={snap} mode={mode} onSwitchExpert={switchToExpert} />
+          <GatewayPane snap={snap} />
         </div>
         <div className={paneClass('security')} data-cat='security'>
-          <SecurityPane snap={snap} mode={mode} onSwitchExpert={switchToExpert} />
+          <SecurityPane snap={snap} />
         </div>
         <div className={paneClass('account')} data-cat='account'>
-          <AccountPane snap={snap} mode={mode} onSwitchExpert={switchToExpert} />
+          <AccountPane snap={snap} />
         </div>
         <div className={paneClass('notifications')} data-cat='notifications'>
           <NotificationSettingsPanel />
         </div>
         <div className={paneClass('data')} data-cat='data'>
-          <DataPane snap={snap} mode={mode} onSwitchExpert={switchToExpert} />
+          <DataPane snap={snap} />
         </div>
         {/* 独立岛挂载点（system-info-pane.tsx 与 update-panel.tsx）：保持空宿主元素不变 */}
         <div className={paneClass('system')} data-cat='system' />

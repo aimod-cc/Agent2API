@@ -108,25 +108,37 @@ export function mountOnPage(page: string, selector: string, mount: () => void): 
   if (activePage === page) mountReady(page)
 }
 
-function tryMount(entry: PendingMount): void {
-  if (entry.done) return
+function tryMount(entry: PendingMount): boolean {
+  if (entry.done) return false
   const node = document.querySelector<HTMLElement>(entry.selector)
-  if (!node) return
+  if (!node) return false
   entry.done = true
   try {
     entry.mount()
   } catch (error) {
     console.error('[islands] 页面挂载失败:', entry.selector, error)
   }
+  return true
 }
 
 /** 把某一页已登记、且挂载点已出现的岛挂上；还没出现的交给观察器。 */
 function mountReady(page: string): void {
-  const list = pending.get(page)
-  if (!list || list.length === 0) return
+  // 父页面（如设置页）同步挂载后会立即创建子面板容器（版本信息 / 关于与更新）；
+  // 若子面板分片比父页面更早求值并排在队列前面，单轮遍历会先错过子面板，因此
+  // 只要本轮有新岛挂载就继续扫描，确保父子链路一次挂齐。
+  let mountedAny = false
+  do {
+    mountedAny = false
+    const list = pending.get(page)
+    if (!list || list.length === 0) break
+    for (const entry of [...list]) {
+      if (entry.done) continue
+      if (tryMount(entry)) mountedAny = true
+    }
+  } while (mountedAny)
 
-  for (const entry of list) tryMount(entry)
-  const waiting = list.filter(entry => !entry.done)
+  const list = pending.get(page)
+  const waiting = list ? list.filter(entry => !entry.done) : []
   if (waiting.length === 0) {
     pending.delete(page)
     observers.get(page)?.disconnect()
@@ -134,15 +146,18 @@ function mountReady(page: string): void {
     return
   }
 
-  // 同一页已经有一个观察器在等，不重复创建。
+  pending.set(page, waiting)
+
+  // 同一页已经有一个观察器在等，不重复创建；观察器回调统一走 mountReady(page)
+  // 读取实时 pending 队列，避免闭包捕获旧 waiting 快照导致后登记的子面板被漏挂或误删。
   if (observers.has(page)) return
   const observer = new MutationObserver(() => {
-    for (const entry of waiting) tryMount(entry)
-    if (waiting.every(entry => entry.done)) {
+    if (activePage !== page) {
       observer.disconnect()
       observers.delete(page)
-      pending.delete(page)
+      return
     }
+    mountReady(page)
   })
   observer.observe(document.body, { childList: true, subtree: true })
   observers.set(page, observer)

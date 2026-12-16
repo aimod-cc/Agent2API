@@ -15,45 +15,6 @@ import { t } from '../../i18n'
 import { shared, type NumberField } from '../settings-model'
 import type { NumericState } from '../settings-state'
 
-export type SettingsMode = 'basic' | 'expert'
-
-export const SETTINGS_MODE_KEY = 'workbuddy-desktop-settings-mode'
-
-export function readSettingsMode(): SettingsMode {
-  try {
-    return localStorage.getItem(SETTINGS_MODE_KEY) === 'expert' ? 'expert' : 'basic'
-  } catch {
-    return 'basic'
-  }
-}
-
-export function writeSettingsMode(mode: SettingsMode): void {
-  try {
-    localStorage.setItem(SETTINGS_MODE_KEY, mode)
-  } catch {
-    // 忽略隐私模式或配额异常
-  }
-}
-
-/** 常用模式下：提示当前分类还有若干进阶设置被收纳，提供一键切到专家模式的入口。 */
-export function ExpertHiddenBanner({
-  count,
-  onSwitchExpert,
-}: {
-  count: number
-  onSwitchExpert: () => void
-}) {
-  if (count <= 0) return null
-  return (
-    <div className='mt-1 flex items-center justify-between gap-3 rounded-lg border border-dashed border-border bg-surface-2/40 px-4 py-2.5 text-[12.5px] text-muted-foreground'>
-      <span>{t('已收纳 {count} 项专家设置', { count })}</span>
-      <Button type='button' variant='outline' size='sm' onClick={onSwitchExpert}>
-        {t('切到专家模式')}
-      </Button>
-    </div>
-  )
-}
-
 /* ─── 小组件 ───────────────────────────────── */
 
 /**

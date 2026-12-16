@@ -96,7 +96,7 @@ registerLazyGlobal('wbZcodePlans', loadZcodePlansModal, ['open'])
 registerLazyGlobal(
   'wbUpdatePanel',
   loadUpdatePanel,
-  ['load', 'check', 'syncFromCache', 'applyStatus', 'showUpdateModal', 'openAndDownload'],
+  ['load', 'check', 'syncFromCache', 'applyStatus', 'showUpdateModal', 'openAndDownload', 'selectTab'],
 )
 
 // ─── 页面面板首次入页指令缓冲 ────────────────────────────────
@@ -166,7 +166,7 @@ registerPagePanelBridge('logs', 'wbLogsPanel', ['load'])
 registerPagePanelBridge('requests', 'wbRequestsPanel', ['load'])
 registerPagePanelBridge('scheduled', 'wbScheduledPage', ['load'])
 registerPagePanelBridge('tasks', 'wbTasksPanel', ['load'])
-registerPagePanelBridge('settings', 'wbSettingsPanel', ['load'])
+registerPagePanelBridge('settings', 'wbSettingsPanel', ['load', 'showCategory'])
 registerPagePanelBridge('checkin', 'wbCheckin', ['enter', 'load'])
 registerPagePanelBridge('plugins', 'wbPluginsPage', ['load'])
 registerPagePanelBridge('routing', 'wbRoutingPanel', ['load'])

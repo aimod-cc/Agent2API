@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import { Badge, Button, Switch , Card, CardHeader, CardContent } from '@ui'
 import {
@@ -651,7 +652,11 @@ function mountPanel(): void {
   if (!pane) return
   pane.replaceChildren()
   paneRoot = createRoot(pane)
-  paneRoot.render(<SystemInfoPanel />)
+  paneRoot.render(
+    <IslandErrorBoundary mode='inline' scope='SystemInfoPanel'>
+      <SystemInfoPanel />
+    </IslandErrorBoundary>,
+  )
 }
 
 mountOnPage('settings', PANE_SELECTOR, mountPanel)

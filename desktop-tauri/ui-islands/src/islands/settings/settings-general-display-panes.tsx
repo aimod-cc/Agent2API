@@ -45,11 +45,9 @@ import { GraphicsSettingsPanel } from '../settings-graphics'
 import { OnboardingSettingsCard } from '../../onboarding/onboarding-wizard'
 import { SidebarPane } from '../sidebar-pane'
 import {
-  ExpertHiddenBanner,
   PanelHead,
   StatusBadge,
   SwitchRow,
-  type SettingsMode,
 } from './settings-primitives'
 
 /* ─── 通用分类 ─────────────────────────────── */
@@ -325,7 +323,7 @@ function themeStateText(mode: ThemeMode): string {
  * 网页端：主题照常可用（data-theme 是纯 CSS 生效，窗口主题在 shim 里是空实现）；
  * 界面缩放禁用 —— 浏览器里的缩放归浏览器自己的 Ctrl +/- 管。
  */
-export function DisplayPane({ snap, mode, onSwitchExpert }: { snap: SettingsSnapshot; mode: SettingsMode; onSwitchExpert: () => void }) {
+export function DisplayPane({ snap }: { snap: SettingsSnapshot }) {
   const [theme, setTheme] = React.useState<ThemeMode>(readThemeMode)
   const [zoom, setZoom] = React.useState<number>(readZoomPercent)
   // 账号列表的两项「怎么看这张表」偏好：合计口径与账号名掩码。
@@ -441,7 +439,7 @@ export function DisplayPane({ snap, mode, onSwitchExpert }: { snap: SettingsSnap
         </Card>
       ) : null}
 
-      {mode === 'expert' && !target() && <GraphicsSettingsPanel />}
+      {!target() && <GraphicsSettingsPanel />}
 
       <Card render={<section />} className='panel'>
         <PanelHead title={t('语言设置')} tip={TIPS.displayLanguage} />
@@ -453,7 +451,7 @@ export function DisplayPane({ snap, mode, onSwitchExpert }: { snap: SettingsSnap
 
       <UnitsPanel snap={snap} />
 
-      {mode === 'expert' ? <BrandingSettingsPanel disabled={snap.busy !== null} /> : null}
+      <BrandingSettingsPanel disabled={snap.busy !== null} />
 
       {/* 账号列表：合计口径 / 账号名掩码。与上面三项同属「怎么看这张表」的纯前端
           偏好（localStorage，见 accounts-store 的 GROUP_TOTAL_FILTERED_KEY 与
@@ -489,9 +487,6 @@ export function DisplayPane({ snap, mode, onSwitchExpert }: { snap: SettingsSnap
           布局的唯一真相在 ui/sidebar-layout.js 那个经典脚本里 ——
           app.js 渲染主侧边栏时读的是同一份。 */}
       <SidebarPane />
-      {mode === 'basic' ? (
-        <ExpertHiddenBanner count={(target() ? 0 : 1) + 1} onSwitchExpert={onSwitchExpert} />
-      ) : null}
     </>
   )
 }
