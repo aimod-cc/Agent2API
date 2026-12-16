@@ -18,21 +18,45 @@ pub(super) fn code(body: &Value) -> String {
     if let Some(raw) = raw.filter(|raw| safe_code(raw)) {
         return raw.to_string();
     }
-    // Magpie 也接收 detail 字符串内的 SIWC 业务码，只取固定词法，不透出整段错误。
-    let detail = body.get("detail").and_then(Value::as_str).unwrap_or("");
-    for prefix in ["subscription_sharing_", "chatpass_v2_"] {
-        if let Some(start) = detail.find(prefix) {
-            let value: String = detail[start..]
-                .chars()
-                .take_while(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || *ch == '_')
-                .take(128)
-                .collect();
-            if safe_code(&value) {
-                return value;
+    // Magpie 也接收 detail / message 字符串内的 SIWC 业务码，只取固定词法，不透出整段错误。
+    for text in [
+        body.get("detail").and_then(Value::as_str),
+        body.pointer("/error/message").and_then(Value::as_str),
+        body.get("message").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for prefix in ["subscription_sharing_", "chatpass_v2_"] {
+            if let Some(start) = text.find(prefix) {
+                let value: String = text[start..]
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || *ch == '_')
+                    .take(128)
+                    .collect();
+                if safe_code(&value) {
+                    return value;
+                }
             }
         }
     }
     String::new()
+}
+
+pub(crate) fn is_subscription_sharing_usage_limit(body: &Value) -> bool {
+    [
+        body.pointer("/error/message").and_then(Value::as_str),
+        body.get("message").and_then(Value::as_str),
+        body.pointer("/detail/message").and_then(Value::as_str),
+        body.get("detail").and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|text| {
+        let lower = text.to_ascii_lowercase();
+        lower.contains("subscription sharing usage limit")
+            || (lower.contains("subscription sharing") && lower.contains("usage limit"))
+    })
 }
 
 fn safe_code(value: &str) -> bool {
@@ -107,8 +131,15 @@ pub(super) fn upstream(status: u16, body: &Value) -> GatewayError {
 }
 
 pub(super) fn classify(status: u16, body: &Value) -> UpstreamErrorClass {
-    let code = code(body);
-    let status = if (200..300).contains(&status) {
+    let mut code = code(body);
+    if is_subscription_sharing_usage_limit(body)
+        && code != "subscription_sharing_usage_limit_exceeded"
+    {
+        code = "subscription_sharing_usage_limit_exceeded".to_string();
+    }
+    let status = if code == "subscription_sharing_usage_limit_exceeded" {
+        429
+    } else if (200..300).contains(&status) {
         502
     } else {
         status

@@ -1,1 +1,0 @@
-import{r as c}from"./vendor-react-UcnvQTOy.js";function l(...o){const r=[...new Set(o.filter(s=>typeof s=="string"&&s.length>0))],e=JSON.stringify(r),[n,a]=c.useState({key:e,sources:[]}),i=n.key===e?n.sources:[],t=r.find(s=>!i.includes(s))||"",u=c.useCallback(()=>{t&&a(s=>({key:e,sources:[...s.key===e?s.sources:[],t]}))},[e,t]);return{src:t,onError:u}}export{l as u};

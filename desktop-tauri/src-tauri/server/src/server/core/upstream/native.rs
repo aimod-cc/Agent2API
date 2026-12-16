@@ -5,6 +5,7 @@ mod plugin;
 mod responses_start;
 mod sniff;
 pub(crate) use plugin::receive_plugin;
+pub(crate) use responses_start::AdapterCheckFailure;
 #[cfg(test)]
 mod tests;
 
@@ -64,6 +65,107 @@ pub(super) const UNCONFIRMED_START: &str = "responses_start_unconfirmed";
 pub(crate) enum StreamStart {
     Immediate,
     CheckResponses,
+}
+
+pub(crate) fn is_event_stream_response(headers: &HeaderMap) -> bool {
+    header_is_event_stream(headers)
+}
+
+pub(crate) struct CheckedResponsesStream {
+    pub(crate) status: u16,
+    pub(crate) headers: HeaderMap,
+    pub(crate) source: futures::stream::BoxStream<'static, Result<Bytes, io::Error>>,
+}
+
+pub(crate) async fn check_responses_start(
+    response: reqwest::Response,
+    adapter: &dyn crate::server::core::providers::adapter::ProviderAdapter,
+    telemetry: &Arc<RequestTelemetry>,
+) -> Result<CheckedResponsesStream, AdapterCheckFailure> {
+    let status = response.status().as_u16();
+    let headers = response_headers(response.headers());
+    let header_reset = super::retry_after::reset_at(response.headers());
+    let capture = telemetry.capture();
+    let timeouts = crate::server::config::timeout_settings();
+    let source = response.bytes_stream().map(|item| {
+        item.map_err(|error| {
+            io::Error::other(crate::server::core::egress::describe_error_detail(&error))
+        })
+    });
+    let source = stall::idle_guard(
+        Box::pin(source),
+        Duration::from_millis(timeouts.stream_idle_ms()),
+    );
+    let source = cancellation::cancellable(source, telemetry.cancel_token());
+    let source = responses_start::check_for_adapter(
+        source,
+        status,
+        header_reset,
+        Duration::from_millis(timeouts.headers_ms()),
+        adapter,
+        capture.as_deref(),
+    )
+    .await?;
+    Ok(CheckedResponsesStream {
+        status,
+        headers,
+        source,
+    })
+}
+
+pub(crate) async fn receive_checked(
+    checked: CheckedResponsesStream,
+    protocol: WireProtocol,
+    requested: &str,
+    stream: bool,
+    telemetry: Arc<RequestTelemetry>,
+    slot: &mut Option<InFlightGuard>,
+    connections: &mut ConnectionGuard,
+) -> Result<NativeResponse, GatewayError> {
+    let capture = telemetry.capture();
+    if stream {
+        let body = NativeBody::Stream(Box::new(NativeStream {
+            source: checked.source,
+            protocol,
+            requested: requested.to_string(),
+            telemetry,
+            capture,
+            observer: Observer::default(),
+            buffer: Vec::new(),
+            scan_from: 0,
+            line_start: 0,
+            pending: VecDeque::new(),
+            ended: false,
+            terminal: false,
+            sequence: 0,
+            saw_message: false,
+            _slot: slot.take(),
+            _connection: connections.handoff(),
+        }));
+        return Ok(NativeResponse {
+            protocol,
+            status: checked.status,
+            headers: checked.headers,
+            body,
+        });
+    }
+    let body_budget = Duration::from_millis(crate::server::config::timeout_settings().body_ms());
+    let body_deadline = tokio::time::Instant::now() + body_budget;
+    let mut body = tokio::time::timeout_at(
+        body_deadline,
+        collect_native(checked.source, protocol, &telemetry, capture.as_deref()),
+    )
+    .await
+    .map_err(|_| {
+        GatewayError::with_status(502, format!("非流式响应超时({}秒)", body_budget.as_secs()))
+    })??;
+    rewrite_response_model(protocol, &mut body, requested);
+    Ok(NativeResponse {
+        protocol,
+        status: checked.status,
+        headers: checked.headers,
+        body: NativeBody::Json(body),
+    })
 }
 
 fn header_is_event_stream(headers: &HeaderMap) -> bool {

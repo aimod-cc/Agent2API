@@ -140,6 +140,48 @@ pub(super) async fn deliver_response(
             return Err(error);
         }
         Gate::Held(head)
+    } else if response_protocol == crate::server::core::providers::adapter::UpstreamResponse::Responses
+        && response.status().is_success()
+        && upstream::native::is_event_stream_response(response.headers())
+    {
+        match upstream::native::check_responses_start(response, adapter, ctx.telemetry).await {
+            Ok(checked) => Gate::ResponsesChecked(checked),
+            Err(failure) => {
+                let status = u16::try_from(failure.error.status_code).unwrap_or(502);
+                let decision = upstream::error_policy::decide_with(
+                    &budget.policy,
+                    provider_id,
+                    &wire_model,
+                    &failure.class,
+                    status,
+                    &failure.body,
+                    false,
+                    false,
+                );
+                let mut error = failure.error;
+                upstream::error_policy::attach(&mut error, &decision);
+                ctx.telemetry.finish_last_attempt(
+                    Some(i64::from(error.status_code)),
+                    Some(&error.message),
+                );
+                if upstream::error_policy_finish::finish_failure(
+                    service,
+                    ctx,
+                    provider_ids,
+                    &cooldown_keys,
+                    target,
+                    &mut error,
+                    tried_ids,
+                    switches_left,
+                    switch_total,
+                    sticky,
+                ) {
+                    *last_error = Some(error);
+                    return Ok(None);
+                }
+                return Err(error);
+            }
+        }
     } else {
         Gate::Live(response)
     };
@@ -187,34 +229,68 @@ async fn deliver_gate(
     // 走到翻译分支时 `gate` 必是 `Live`、`response` 仍是未消费的活体。
     if subscription_native
         && response_protocol == crate::server::core::providers::adapter::UpstreamResponse::Responses {
-        let Gate::Live(response) = gate else {
-            return Err(GatewayError::with_status(500, "原生 Responses 响应进入了错误的处理通道"));
+        return match gate {
+            Gate::ResponsesChecked(checked) => upstream::native::receive_checked(
+                checked,
+                crate::server::core::protocol::native::WireProtocol::Responses,
+                &model,
+                ctx.stream,
+                ctx.telemetry.clone(),
+                slot,
+                connections,
+            )
+            .await
+            .map(ForwardOutcome::Native),
+            Gate::Live(response) => upstream::native::receive(
+                response,
+                crate::server::core::protocol::native::WireProtocol::Responses,
+                &model,
+                ctx.stream,
+                upstream::native::StreamStart::Immediate,
+                ctx.telemetry.clone(),
+                slot,
+                connections,
+            )
+            .await
+            .map(ForwardOutcome::Native),
+            Gate::Held(_) => Err(GatewayError::with_status(
+                500,
+                "原生 Responses 响应进入了错误的处理通道",
+            )),
         };
-        return upstream::native::receive(response,
-            crate::server::core::protocol::native::WireProtocol::Responses,
-            &model, ctx.stream, upstream::native::StreamStart::Immediate, ctx.telemetry.clone(), slot, connections,
-        ).await.map(ForwardOutcome::Native);
     }
     if response_protocol
         != crate::server::core::providers::adapter::UpstreamResponse::Chat
     {
         use crate::server::core::providers::adapter::UpstreamResponse;
-        let Gate::Live(response) = gate else {
-            // 不可达：门控只在 Chat 协议上开启（上面的条件里已限定）。
-            return Err(GatewayError::with_status(
-                500,
-                "内部错误：非 Chat 通道不应进入拒绝门控",
-            ));
-        };
-        // 状态码要在 consume response 之前取（与 chat 路径同一时机）
-        let status = response.status().as_u16();
-        let translated: futures::stream::BoxStream<
-            'static,
-            Result<bytes::Bytes, std::io::Error>,
-        > = match response_protocol {
-            UpstreamResponse::Responses => Box::pin(
-                upstream::responses_translate::ResponsesToChatStream::new(response, &wire_model, ctx.telemetry),
+        let (status, translated): (
+            u16,
+            futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
+        ) = match (response_protocol, gate) {
+            (UpstreamResponse::Responses, Gate::ResponsesChecked(checked)) => (
+                checked.status,
+                Box::pin(
+                    upstream::responses_translate::ResponsesToChatStream::from_stream(
+                        checked.source,
+                        &wire_model,
+                        ctx.telemetry,
+                    ),
+                ),
             ),
+            (protocol, Gate::Live(response)) => {
+                // 状态码要在 consume response 之前取（与 chat 路径同一时机）
+                let status = response.status().as_u16();
+                let stream: futures::stream::BoxStream<
+                    'static,
+                    Result<bytes::Bytes, std::io::Error>,
+                > = match protocol {
+                    UpstreamResponse::Responses => Box::pin(
+                        upstream::responses_translate::ResponsesToChatStream::new(
+                            response,
+                            &wire_model,
+                            ctx.telemetry,
+                        ),
+                    ),
             UpstreamResponse::Anthropic => Box::pin(
                 upstream::translate::AnthropicToChatStream::new(
                     response,
@@ -249,11 +325,20 @@ async fn deliver_gate(
             // 外层 `if` 已排除它，这一支只为 match 的穷尽性存在，**不可能
             // 走到**。真走到说明分派被改坏了：报内部错误而不是 panic
             // （release 是 `panic=abort`，一处 panic 带走整个网关）。
-            UpstreamResponse::Chat | UpstreamResponse::Images(_) => {
+                    UpstreamResponse::Chat | UpstreamResponse::Images(_) => {
+                        return Err(GatewayError::with_status(
+                            500,
+                            "内部错误：Chat 协议不该进入上游响应翻译分派",
+                        ))
+                    }
+                };
+                (status, stream)
+            }
+            _ => {
                 return Err(GatewayError::with_status(
                     500,
-                    "内部错误：Chat 协议不该进入上游响应翻译分派",
-                ))
+                    "内部错误：非 Chat 通道不应进入拒绝门控",
+                ));
             }
         };
         if ctx.stream {
@@ -332,14 +417,21 @@ async fn deliver_gate(
             log_aggregated(&aggregated);
             return Ok(ForwardOutcome::Completion { body: aggregated.body });
         }
+        Gate::ResponsesChecked(_) => {
+            return Err(GatewayError::with_status(
+                500,
+                "内部错误：Chat 通道不应进入 Responses 预读门控",
+            ));
+        }
     }
 }
 
-/// 门控后的 Chat 响应形态：`Live` = 未消费的 `Response`（原样直通）；
-/// `Held` = 预读产物（用预读字节 + 剩余流重建，见 `upstream::refusal`）。
+/// 门控后的响应形态：`Live` = 未消费的 `Response`（原样直通）；
+/// `Held` = Chat 拒绝预读产物；`ResponsesChecked` = Responses 首段限流预读产物。
 enum Gate {
     Live(reqwest::Response),
     Held(refusal::HeldHead),
+    ResponsesChecked(upstream::native::CheckedResponsesStream),
 }
 
 /// 聚合完成的日志（门控两分支共用，措辞只有一处）。

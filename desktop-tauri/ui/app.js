@@ -1317,12 +1317,17 @@ function applyAccounts(next, redraw = true) {
     return JSON.stringify({ ...fields, sorting: order });
   };
   const accountsUnchanged = compare(previous) === compare(cleanNext);
-  if (accountsUnchanged && !sidecarChanged) return false;
+  if (accountsUnchanged && !sidecarChanged) {
+    if (redraw && refreshStatus.error) publishRefreshStatus({ error: '' });
+    return false;
+  }
   if (accountsUnchanged) {
     state = { ...state, ...nextSidecars };
     if (iconsChanged) {
       window.wbCheckin?.invalidate?.();
-      publishRefreshStatus({});
+      publishRefreshStatus({ error: '' });
+    } else if (redraw && refreshStatus.error) {
+      publishRefreshStatus({ error: '' });
     }
     return true;
   }

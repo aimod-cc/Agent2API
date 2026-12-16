@@ -32,6 +32,7 @@ export async function refreshList(options: { feedback?: boolean } = {}): Promise
     const applied = await refresh()
     if (options.feedback) await Promise.allSettled([refreshProxyPool(), syncBalancesSnapshot()])
     if (applied) {
+      if (getStore().listError) patch({ listError: '' })
       void shared().wbProviders?.refreshCustom?.()
       if (options.feedback) invalidateAccountDetails(getStore().visibleUsageIds)
       requestDetailRecovery()

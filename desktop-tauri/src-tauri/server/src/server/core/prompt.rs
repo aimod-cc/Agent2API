@@ -47,7 +47,7 @@ pub mod rules;
 ///
 /// 刻意极简：降级期间要的是「尽量不含任何会被逐字匹配的模板句」，同时不改变
 /// 用户指令的合法性语义 —— 它不是对抗审核的手段，只是绕开**误报**。
-pub const DEGRADED_PROMPT: &str = "You are a helpful assistant. Answer in the user's language, \
+pub const DEGRADED_PROMPT: &str = "You are a helpful AI assistant. Answer in the user's language, \
 follow the user's instructions, and keep replies direct and concise.";
 
 /// 内置默认提示词：`custom` / `append` 模式**未指定文件**时用它。

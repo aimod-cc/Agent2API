@@ -536,6 +536,7 @@ pub async fn inspect_github_repo(input: &str) -> Result<Value, String> {
         "page": page,
         "homepage": format!("https://github.com/{repo}"),
         "notes": release.get("body").and_then(Value::as_str).unwrap_or("").chars().take(4000).collect::<String>(),
+        "publishedAt": release.get("published_at").and_then(Value::as_str).unwrap_or(""),
         "prerelease": release.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
     }))
 }

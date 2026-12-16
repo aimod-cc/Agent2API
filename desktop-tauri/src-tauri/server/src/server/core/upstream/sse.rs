@@ -178,7 +178,7 @@ pub fn is_newline_keepalive(chunk: &Value) -> bool {
         .and_then(Value::as_array)
         .map(|items| !items.is_empty())
         .unwrap_or(false);
-    let carries_function_call = delta.get("function_call").map(is_truthy).unwrap_or(false);
+    let carries_function_call = delta.get("function_call").is_some_and(has_function_call);
     !(carries_reasoning || carries_tool_calls || carries_function_call)
 }
 
@@ -442,8 +442,8 @@ impl ReasoningCoalescer {
                     .and_then(Value::as_array)
                     .map(|items| !items.is_empty())
                     .unwrap_or(false);
-                // `delta.function_call` 只判存在性（Node 是真值判定）
-                let function_call = delta.get("function_call").map(is_truthy).unwrap_or(false);
+                // `delta.function_call` 需排除 WorkBuddy 等上游返回的空对象 `{"name":"","arguments":""}`
+                let function_call = delta.get("function_call").is_some_and(has_function_call);
                 content || tool_calls || function_call
             })
             .unwrap_or(false);
@@ -519,7 +519,20 @@ impl ReasoningCoalescer {
                         .is_some_and(str::is_empty)
                 })
             });
-        if !need_model_rewrite && !need_finish_reason_fix {
+        let need_delta_cleanup = object
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(|choices| {
+                choices.iter().any(|choice| {
+                    choice
+                        .get("delta")
+                        .and_then(Value::as_object)
+                        .is_some_and(|delta| {
+                            delta.iter().any(|(key, value)| is_empty_delta_noise(key, value))
+                        })
+                })
+            });
+        if !need_model_rewrite && !need_finish_reason_fix && !need_delta_cleanup {
             return plain_frame(line);
         }
         let mut next = chunk.clone();
@@ -532,16 +545,24 @@ impl ReasoningCoalescer {
                     );
                 }
             }
-            if need_finish_reason_fix {
+            if need_finish_reason_fix || need_delta_cleanup {
                 if let Some(choices) = map.get_mut("choices").and_then(Value::as_array_mut) {
                     for choice in choices {
                         if let Some(choice_map) = choice.as_object_mut() {
-                            if choice_map
-                                .get("finish_reason")
-                                .and_then(Value::as_str)
-                                .is_some_and(str::is_empty)
+                            if need_finish_reason_fix
+                                && choice_map
+                                    .get("finish_reason")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(str::is_empty)
                             {
                                 choice_map.insert("finish_reason".to_string(), Value::Null);
+                            }
+                            if need_delta_cleanup {
+                                if let Some(delta_map) =
+                                    choice_map.get_mut("delta").and_then(Value::as_object_mut)
+                                {
+                                    delta_map.retain(|key, value| !is_empty_delta_noise(key, value));
+                                }
                             }
                         }
                     }
@@ -610,6 +631,31 @@ pub fn sse_frame(value: &Value) -> Frame {
 /// 非 `data:` 行的透传形态：原样 + `\n\n`（Node: `line + '\n\n'`）
 fn plain_frame(line: &str) -> Frame {
     Bytes::from(format!("{line}\n\n"))
+}
+
+/// `delta.function_call` 是否携带有效调用信息。
+///
+/// WorkBuddy 等上游在无工具调用的流式帧里会下发空对象
+/// `{"arguments":"","name":""}` 而非 `null`，下游严格客户端会把非空对象
+/// 误判为工具调用；`is_truthy` 对任意 `Value::Object` 恒为真，也会导致
+/// reasoning 攒批和保活换行丢弃全部失效。
+fn has_function_call(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Object(map) => map.values().any(is_truthy),
+        other => is_truthy(other),
+    }
+}
+
+/// `delta` 中应省略的空噪音字段（避免污染严格遵循 OpenAI 流式语义的客户端）
+fn is_empty_delta_noise(key: &str, value: &Value) -> bool {
+    match key {
+        "function_call" => !has_function_call(value),
+        "tool_calls" => value.is_null() || value.as_array().is_some_and(Vec::is_empty),
+        "refusal" => value.is_null() || value.as_str().is_some_and(str::is_empty),
+        "extra_fields" => value.is_null(),
+        _ => false,
+    }
 }
 
 /// 真值判定（Node 里这一串 `if (chunkObj.id)` 都是真值判定）
@@ -771,6 +817,9 @@ mod tests {
                         .is_some_and(str::is_empty)
                     {
                         map.insert("finish_reason".to_string(), Value::Null);
+                    }
+                    if let Some(delta_map) = map.get_mut("delta").and_then(Value::as_object_mut) {
+                        delta_map.retain(|key, value| !is_empty_delta_noise(key, value));
                     }
                 }
             }

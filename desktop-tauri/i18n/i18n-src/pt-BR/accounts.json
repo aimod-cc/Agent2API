@@ -1467,5 +1467,9 @@
   "，只对 OpenCode Zen 这类上游有意义，别的家请关掉。": ", o que só faz sentido para upstreams como o OpenCode Zen; desligue esta opção para os outros.",
   "，已达到上限": ", limite atingido",
   "：到「网络代理」页的「订阅管理」里点「同步 Clash Verge」把出口导进池后即可选 —— 那样能集中测试、也能被多个账号共用。": ": acesse a página 「Proxy de rede」, abra 「Gerenciar assinaturas」 e clique em 「Sincronizar Clash Verge」 para importar as saídas para o pool; assim elas poderão ser selecionadas — desse jeito é possível testar de forma centralizada e compartilhar entre várias contas.",
-  "；": "; "
+  "；": "; ",
+  "上次刷新失败 · 重试": "Última atualização falhou · Tentar novamente",
+  "刷新账号列表失败，仍显示上次数据：{message}": "Falha ao atualizar contas, exibindo dados anteriores: {message}",
+  "账号列表加载失败": "Falha ao carregar a lista de contas",
+  "重试加载": "Tentar novamente"
 }

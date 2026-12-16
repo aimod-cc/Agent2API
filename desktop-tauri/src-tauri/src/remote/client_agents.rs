@@ -483,6 +483,9 @@ pub async fn handle(
                             0,
                         );
                     }
+                    if action == "codex-context" {
+                        return agents::codex_context::create_preview(def, &path, &payload);
+                    }
                     if action == "native-edit" || action == "native-delete" {
                         return agents::native::create_preview(def, &path, &payload, 0);
                     }
@@ -531,6 +534,8 @@ pub async fn handle(
                             ModelValidator::RemoteCatalog(&remote_models),
                             0,
                         )
+                    } else if action == "codex-context" {
+                        agents::codex_context::apply(def, &path, &payload)
                     } else if action == "native-edit" || action == "native-delete" {
                         agents::native::apply(def, &path, &payload, 0)
                     } else {

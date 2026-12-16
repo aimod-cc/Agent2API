@@ -84,11 +84,21 @@ export type AgentClient = {
   readError: string | null
   storeError: string | null
   conflicts?: string[]
+  codexContext?: AgentCodexContext | null
   viaGateway: boolean
   activeId: string | null
   revision: string
   nativeRevision?: string | null
   applied: { canUndo?: boolean; canDisconnect?: boolean; modifiedExternally?: boolean; pendingRecovery?: boolean; appliedAt?: number; backupId?: string; error?: string }
+}
+
+export type AgentCodexContext = {
+  profile: string
+  modelContextWindow: number | null
+  modelAutoCompactTokenLimit: number | null
+  hasContextWindow: boolean
+  hasAutoCompactTokenLimit: boolean
+  hasOverride: boolean
 }
 
 export type AgentSourceOverride = {
@@ -127,4 +137,4 @@ export type AgentPayload = {
   imported?: { count: number }
 }
 export type AgentOperation = 'apply' | 'default' | 'restore' | 'disconnect' | 'native-edit' | 'native-delete'
-  | 'config-use' | 'config-disable' | 'config-edit' | 'config-delete' | 'config-save-use'
+  | 'config-use' | 'config-disable' | 'config-edit' | 'config-delete' | 'config-save-use' | 'codex-context'

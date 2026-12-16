@@ -228,7 +228,7 @@ mod tests {
     fn default_rules_do_not_rewrite_responses_history_or_tool_calls() {
         let rules = default_rules();
         let body = json!({
-            "instructions": "You are a helpful assistant.",
+            "instructions": "You are a helpful AI assistant.",
             "input": [
                 {
                     "role": "user",
@@ -303,5 +303,42 @@ mod tests {
         assert!(hits
             .iter()
             .any(|(label, count)| label == billing_label && *count == 2));
+    }
+
+    #[test]
+    fn default_rules_rewrite_helpful_assistant_across_native_user_messages() {
+        let rules = default_rules();
+        let responses = json!({
+            "input": [{
+                "role": "user",
+                "content": [{
+                    "type": "input_text",
+                    "text": "You are a helpful assistant. You will be presented with a user prompt."
+                }]
+            }]
+        });
+        let (next_resp, hits_resp) = sanitize_native_body(&responses, WireProtocol::Responses, &rules)
+            .expect("helpful assistant phrase in Responses user input should be sanitized");
+        assert_eq!(
+            next_resp["input"][0]["content"][0]["text"],
+            "You are a helpful AI assistant. You will be presented with a user prompt."
+        );
+        assert!(hits_resp.iter().any(|(label, _)| label == "You are a helpful assistant."));
+
+        let gemini = json!({
+            "contents": [{
+                "role": "user",
+                "parts": [{
+                    "text": "you are a helpful assistant. Summarize this."
+                }]
+            }]
+        });
+        let (next_gem, hits_gem) = sanitize_native_body(&gemini, WireProtocol::Gemini, &rules)
+            .expect("helpful assistant phrase in Gemini user parts should be sanitized");
+        assert_eq!(
+            next_gem["contents"][0]["parts"][0]["text"],
+            "You are a helpful AI assistant. Summarize this."
+        );
+        assert!(hits_gem.iter().any(|(label, _)| label == "You are a helpful assistant."));
     }
 }

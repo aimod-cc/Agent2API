@@ -108,45 +108,56 @@
 }
 .nav-item.active #nav-count-requests.is-running { background: var(--surface); }
 
-/* ─── 已选筛选条件的胶囊条 ─── */
-.req-filter-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  flex: none;
+/* ─── 筛选项激活高亮（工具栏下拉 / 筛选按钮 / 弹窗字段统一品牌浅底） ─── */
+.req-filter-active {
+  border-color: var(--primary-bd) !important;
+  background-color: var(--primary-soft) !important;
+  color: var(--primary-fg) !important;
+  font-weight: 500;
 }
-.req-filter-chip {
+.req-filter-active:hover {
+  background-color: var(--primary-tint) !important;
+}
+.req-filter-active svg {
+  color: var(--primary-fg);
+}
+
+.req-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.req-field-label {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
-  border-radius: var(--r-pill);
-  border: 1px solid var(--primary-bd);
-  background: var(--primary-soft);
+  font-size: 11px;
+  color: var(--text-3);
+  transition: color .12s ease;
+}
+.req-field-label.is-active {
   color: var(--primary-fg);
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-weight: 600;
 }
-.req-filter-chip > button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  padding: 0;
-  border: 0;
+.req-field-dot {
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
-  background: transparent;
-  color: inherit;
-  font-size: 13px;
-  line-height: 1;
-  opacity: .72;
-  transition: opacity .12s ease, background .12s ease;
+  background: var(--primary);
+  flex: none;
 }
-.req-filter-chip > button:hover {
-  opacity: 1;
-  background: color-mix(in srgb, var(--primary) 16%, transparent);
+.req-field-clear {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 11px;
+  color: var(--text-3);
+  cursor: pointer;
+  transition: color .12s ease;
+}
+.req-field-clear:hover {
+  color: var(--primary-fg);
 }
 
 /* ─── 单行合并工具栏（省去独立标题行与重复快筛） ─── */
@@ -162,27 +173,25 @@
   margin: 0 2px;
   flex: none;
 }
-.req-running-pill {
+.req-running-cnt {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
   border-radius: var(--r-pill);
-  border: 1px solid var(--info-bd);
   background: var(--info-soft);
   color: var(--info);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: opacity .12s ease, background .12s ease, color .12s ease;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
-.req-running-pill:hover { opacity: .9; }
-.req-running-pill.is-active {
-  background: var(--info);
-  color: #fff;
-  border-color: var(--info);
+[data-slot="toggle"][data-pressed] .req-running-cnt {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+  color: var(--primary-fg);
 }
 .req-count-badge {
   font-family: var(--font-mono);

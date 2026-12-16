@@ -236,6 +236,9 @@ pub async fn preview_profile(State(state): State<ServerState>, body: Bytes) -> R
         if action.starts_with("config-") {
             return agents::configuration_actions::create_preview(def, &payload, state.store(), state.port);
         }
+        if action == "codex-context" {
+            return agents::codex_context::create_preview(def, &path, &payload);
+        }
         if action == "native-edit" || action == "native-delete" {
             return agents::native::create_preview(def, &path, &payload, state.port);
         }
@@ -258,6 +261,8 @@ pub async fn apply_profile(State(state): State<ServerState>, body: Bytes) -> Res
         let action = text(&payload, "operation");
         let applied = if action.starts_with("config-") {
             agents::configuration_actions::apply(def, &payload, state.store(), state.db(), state.port)?
+        } else if action == "codex-context" {
+            agents::codex_context::apply(def, &path, &payload)?
         } else if action == "native-edit" || action == "native-delete" {
             agents::native::apply(def, &path, &payload, state.port)?
         } else {

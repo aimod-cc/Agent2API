@@ -698,7 +698,27 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
         .unwrap_or("")
         .trim();
 
-    let (bytes, expected_id, expected_version, expected_sha256, install_source, repository, source_label) =
+    let non_empty = |value: Option<&Value>| -> Option<String> {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let (
+        bytes,
+        expected_id,
+        expected_version,
+        expected_sha256,
+        install_source,
+        repository,
+        source_label,
+        release_notes,
+        release_page,
+        published_at,
+        prerelease,
+    ) =
         match source_kind {
             "community_wasm" | "custom_source" => {
                 let id = payload
@@ -783,6 +803,10 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
                     source,
                     repo,
                     label,
+                    non_empty(entry.get("notes")),
+                    non_empty(entry.get("page")),
+                    non_empty(entry.get("publishedAt")),
+                    entry.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
                 )
             }
             "github_repo" => {
@@ -816,6 +840,10 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
                     source,
                     Some(repo.clone()),
                     format!("GitHub 仓库 · {repo}"),
+                    non_empty(inspected.get("notes")),
+                    non_empty(inspected.get("page")),
+                    non_empty(inspected.get("publishedAt")),
+                    inspected.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
                 )
             }
             _ => return Err("不支持的第三方插件来源类型".to_string()),
@@ -894,6 +922,10 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
         "permissionsExpanded": permissions_expanded,
         "repository": repository,
         "homepage": prepared.homepage().map(str::to_string).or_else(|| repository.as_ref().map(|r| format!("https://github.com/{r}"))),
+        "releaseNotes": release_notes,
+        "releasePage": release_page,
+        "publishedAt": published_at,
+        "prerelease": prerelease,
     });
 
     let token = random_hex(16);

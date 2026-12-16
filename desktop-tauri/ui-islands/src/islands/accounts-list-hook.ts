@@ -3,7 +3,7 @@ import type { AccountListPage, AccountListQuery } from '../../../ui-shared/accou
 import { accountDetailsCurrent, cachedAccount, queryAccountPage } from './accounts-list-api'
 import { adoptAccountSorting } from './accounts-sort'
 import { shared, type AccountRecord } from './accounts-shared'
-import { patch } from './accounts-store'
+import { getStore, patch } from './accounts-store'
 import { mergeAccountPages, previewAccountPage, reflowAccountPage, type AccountListView } from './accounts-list-view'
 
 type ListState = {
@@ -84,6 +84,7 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
       adoptAccountSorting(first.sorting)
       const snapshot = current.current.view.snapshot
       if (snapshot) shared().wbApp?.applyAccounts?.({ ...snapshot, summary: first.summary })
+      if (getStore().listError) patch({ listError: '' })
       if (first.accounts.length) clearDetailErrors(first.accounts.map(account => account.id))
       setState(previous => {
         const data = background && visible.current
@@ -211,6 +212,7 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
     try {
       const next = await queryAccountPage({ ...query, offset: page.offset })
       if (run !== generation.current || current.current.key !== key) return
+      if (getStore().listError) patch({ listError: '' })
       if (next.accounts.length) clearDetailErrors(next.accounts.map(account => account.id))
       setState(previous => {
         if (!previous.data || previous.key !== key) return previous

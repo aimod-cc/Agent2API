@@ -192,6 +192,18 @@ struct CatalogDownloadSpec {
     url: String,
     sha256: Option<String>,
     max_bytes: usize,
+    release_notes: Option<String>,
+    release_page: Option<String>,
+    published_at: Option<String>,
+    prerelease: bool,
+}
+
+fn non_empty_trimmed(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 fn resolve_catalog_download_spec(
@@ -233,6 +245,10 @@ fn resolve_catalog_download_spec(
         .ok_or_else(|| "缺少下载地址".to_string())?
         .to_string();
     let sha256 = platform["sha256"].as_str().map(str::to_string);
+    let release_notes = non_empty_trimmed(entry.get("notes"));
+    let release_page = non_empty_trimmed(entry.get("page"));
+    let published_at = non_empty_trimmed(entry.get("publishedAt"));
+    let prerelease = entry.get("prerelease").and_then(Value::as_bool).unwrap_or(false);
     Ok(CatalogDownloadSpec {
         category,
         version,
@@ -240,6 +256,10 @@ fn resolve_catalog_download_spec(
         url,
         sha256,
         max_bytes,
+        release_notes,
+        release_page,
+        published_at,
+        prerelease,
     })
 }
 
@@ -264,6 +284,10 @@ pub async fn prepare(payload: &Value) -> Result<Value, String> {
         install_source,
         repository,
         source_label,
+        release_notes,
+        release_page,
+        published_at,
+        prerelease,
     ) = match source_kind {
         "community_wasm" => {
             let id = payload
@@ -335,6 +359,10 @@ pub async fn prepare(payload: &Value) -> Result<Value, String> {
                 source,
                 spec.repository,
                 "Agent2API 社区".to_string(),
+                spec.release_notes,
+                spec.release_page,
+                spec.published_at,
+                spec.prerelease,
             )
         }
         "custom_source" => {
@@ -424,6 +452,10 @@ pub async fn prepare(payload: &Value) -> Result<Value, String> {
                 source,
                 spec.repository,
                 format!("自定义源 · {}", cfg.name),
+                spec.release_notes,
+                spec.release_page,
+                spec.published_at,
+                spec.prerelease,
             )
         }
         "github_repo" => {
@@ -462,6 +494,10 @@ pub async fn prepare(payload: &Value) -> Result<Value, String> {
                 source,
                 Some(repo.clone()),
                 format!("GitHub 仓库 · {repo}"),
+                non_empty_trimmed(inspected.get("notes")),
+                non_empty_trimmed(inspected.get("page")),
+                non_empty_trimmed(inspected.get("publishedAt")),
+                inspected.get("prerelease").and_then(Value::as_bool).unwrap_or(false),
             )
         }
         _ => return Err("不支持的第三方插件来源类型".to_string()),
@@ -554,6 +590,10 @@ pub async fn prepare(payload: &Value) -> Result<Value, String> {
             "permissionsExpanded": permissions_expanded,
             "repository": repo_clone,
             "homepage": prepared.homepage().map(str::to_string).or_else(|| repo_clone.as_ref().map(|repo| format!("https://github.com/{repo}"))),
+            "releaseNotes": release_notes,
+            "releasePage": release_page,
+            "publishedAt": published_at,
+            "prerelease": prerelease,
         });
         (PreparedThirdPartyPack::Collector(prepared), preview)
     } else if is_task {
@@ -613,6 +653,10 @@ pub async fn prepare(payload: &Value) -> Result<Value, String> {
             "verified": false,
             "repository": repo_clone,
             "homepage": prepared.homepage().map(str::to_string).or_else(|| repo_clone.as_ref().map(|repo| format!("https://github.com/{repo}"))),
+            "releaseNotes": release_notes,
+            "releasePage": release_page,
+            "publishedAt": published_at,
+            "prerelease": prerelease,
         });
         (PreparedThirdPartyPack::TaskScript(prepared), preview)
     } else {
@@ -668,6 +712,10 @@ pub async fn prepare(payload: &Value) -> Result<Value, String> {
             "permissionsExpanded": permissions_expanded,
             "repository": repo_clone,
             "homepage": prepared.homepage().or_else(|| repo_clone.as_ref().map(|repo| format!("https://github.com/{repo}"))),
+            "releaseNotes": release_notes,
+            "releasePage": release_page,
+            "publishedAt": published_at,
+            "prerelease": prerelease,
         });
         (PreparedThirdPartyPack::Provider(prepared), preview)
     };

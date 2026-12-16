@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   CardHeader,
+  Checkbox,
   Popover,
   PopoverContent,
   PopoverHeader,
@@ -25,6 +26,7 @@ import {
 import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
 import { KeyModal } from './keys/keys-modal'
+import { KeyBatchModal } from './keys/keys-batch-modal'
 import { CcSwitchModal } from './keys/keys-cc-switch-modal'
 import { ConcurrencyCell, UsageCell } from './keys/keys-usage-limit'
 import {
@@ -255,6 +257,9 @@ function KeysPage() {
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState<ReadonlySet<string>>(() => new Set())
   const [modal, setModal] = React.useState<{ key: KeyEntry | null } | null>(null)
+  const [batchModalOpen, setBatchModalOpen] = React.useState(false)
+  const [batchBusy, setBatchBusy] = React.useState(false)
+  const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(() => new Set())
   const [ccSwitchKey, setCcSwitchKey] = React.useState<KeyEntry | null>(null)
   const [, setVersion] = React.useState(0)
 
@@ -421,8 +426,97 @@ function KeysPage() {
     })
   }, [keys, accountsList, routingGroupsList, filter, query])
 
+  React.useEffect(() => {
+    setSelectedIds(prev => {
+      if (prev.size === 0) return prev
+      const validIds = new Set(keys.map(item => item.id))
+      let changed = false
+      const next = new Set<string>()
+      prev.forEach(id => {
+        if (validIds.has(id)) next.add(id)
+        else changed = true
+      })
+      return changed ? next : prev
+    })
+  }, [keys])
+
   const paging = useClientPaging(filtered.length, 'keys')
   const list = paging.paged ? paging.slice(filtered) : filtered
+  const visibleIds = React.useMemo(() => list.map(item => item.id), [list])
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every(id => selectedIds.has(id))
+  const someVisibleSelected = visibleIds.some(id => selectedIds.has(id))
+  const selectedEntries = React.useMemo(
+    () => keys.filter(item => selectedIds.has(item.id)),
+    [keys, selectedIds],
+  )
+  const hiddenSelectedCount = React.useMemo(() => {
+    const visibleSet = new Set(visibleIds)
+    let count = 0
+    selectedIds.forEach(id => { if (!visibleSet.has(id)) count += 1 })
+    return count
+  }, [selectedIds, visibleIds])
+
+  function toggleSelectAllVisible(checked: boolean): void {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      for (const id of visibleIds) {
+        if (checked) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  }
+
+  function toggleSelectRow(id: string, checked: boolean): void {
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  async function batchToggleEnabled(enable: boolean): Promise<void> {
+    const api = shared().workbuddyDesktop
+    if (!api || batchBusy || selectedEntries.length === 0) return
+    setBatchBusy(true)
+    let latest: KeysPayload | null | undefined = null
+    let ok = 0
+    let fail = 0
+    let firstErr = ''
+    try {
+      for (const entry of selectedEntries) {
+        try {
+          latest = await api.updateKey(entry.id, { enabled: enable })
+          ok += 1
+        } catch (err) {
+          fail += 1
+          if (!firstErr) firstErr = errorMessage(err)
+        }
+      }
+      if (latest) accept(latest)
+      else if (ok > 0) await loadPanel()
+      if (fail > 0) {
+        toast(
+          t('已{act} {ok} 把 Key，{fail} 把失败：{reason}', {
+            act: enable ? t('启用') : t('停用'),
+            ok,
+            fail,
+            reason: firstErr,
+          }),
+          'err',
+        )
+      } else if (ok > 0) {
+        toast(
+          enable
+            ? t('已批量启用 {n} 把 Key', { n: ok })
+            : t('已批量停用 {n} 把 Key', { n: ok }),
+        )
+      }
+    } finally {
+      setBatchBusy(false)
+    }
+  }
   const columns = visibleColumns()
   const hasUsableKey = enabledCount > 0
   const badgeText = hasUsableKey
@@ -638,11 +732,65 @@ function KeysPage() {
               }}
             />
           </div>
+
+          {selectedEntries.length > 0 ? (
+            <div className='keys-batch-bar'>
+              <div className='keys-batch-left'>
+                <span className='keys-batch-count'>
+                  {t('已选')} <b>{selectedEntries.length}</b> {t('把 Key')}
+                </span>
+                {hiddenSelectedCount > 0 ? (
+                  <Badge shape='tag' variant='outline'>
+                    {t('另有 {n} 把不在当前页或已筛选隐藏，仍参与操作', { n: hiddenSelectedCount })}
+                  </Badge>
+                ) : (
+                  <span className='keys-batch-hint'>
+                    {t('仅覆盖改动项，未改动配置保留各 Key 原值')}
+                  </span>
+                )}
+              </div>
+              <div className='keys-batch-actions'>
+                <Button
+                  size='sm'
+                  variant='default'
+                  disabled={batchBusy}
+                  onClick={() => setBatchModalOpen(true)}
+                >
+                  {t('批量编辑 ({n})', { n: selectedEntries.length })}
+                </Button>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={batchBusy}
+                  onClick={() => void batchToggleEnabled(true)}
+                >
+                  {t('批量启用')}
+                </Button>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  disabled={batchBusy}
+                  onClick={() => void batchToggleEnabled(false)}
+                >
+                  {t('批量停用')}
+                </Button>
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  disabled={batchBusy}
+                  onClick={() => setSelectedIds(new Set())}
+                >
+                  {t('取消选择')}
+                </Button>
+              </div>
+            </div>
+          ) : null}
         </CardHeader>
 
         <div className='models-table-wrap'>
           <Table container={false} className='models-table keys-table'>
             <colgroup>
+              <col className='k-check' />
               <col className='k-name' data-col='name' />
               <col className='k-key' data-col='key' />
               <col className='k-concurrency' data-col='concurrency' />
@@ -653,6 +801,15 @@ function KeysPage() {
             </colgroup>
             <TableHeader>
               <TableRow>
+                <TableHead className='cell-check ta-center'>
+                  <Checkbox
+                    checked={allVisibleSelected}
+                    indeterminate={!allVisibleSelected && someVisibleSelected}
+                    disabled={visibleIds.length === 0 || batchBusy}
+                    aria-label={t('全选当前页 Key')}
+                    onCheckedChange={next => toggleSelectAllVisible(Boolean(next))}
+                  />
+                </TableHead>
                 <TableHead data-col='name'>{t('名称与范围')}</TableHead>
                 <TableHead data-col='key'>Key</TableHead>
                 <TableHead data-col='concurrency'>{t('并发上限')}</TableHead>
@@ -664,10 +821,23 @@ function KeysPage() {
             </TableHeader>
             <TableBody>
               {list.length ? list.map(k => {
-                const busyRow = pending.has(k.id)
+                const busyRow = pending.has(k.id) || batchBusy
                 const enabled = k.enabled !== false
+                const selected = selectedIds.has(k.id)
                 return (
-                  <TableRow key={k.id} className={enabled ? '' : 'off'} data-id={k.id}>
+                  <TableRow
+                    key={k.id}
+                    className={(enabled ? '' : 'off ') + (selected ? 'is-selected' : '')}
+                    data-id={k.id}
+                  >
+                    <TableCell className='cell-check ta-center'>
+                      <Checkbox
+                        checked={selected}
+                        disabled={batchBusy}
+                        aria-label={t('选择「{name}」', { name: k.name || k.masked || t('未命名') })}
+                        onCheckedChange={next => toggleSelectRow(k.id, Boolean(next))}
+                      />
+                    </TableCell>
                     {columns.map(column => (
                       <TableCell key={column.key} className={`${CELL_CLASS[column.key] ?? ''} ta-${column.align}`}>
                         {cell(column.key, k, busyRow)}
@@ -677,7 +847,7 @@ function KeysPage() {
                 )
               }) : (
                 <TableRow>
-                  <TableCell colSpan={columns.length} className='empty'>
+                  <TableCell colSpan={columns.length + 1} className='empty'>
                     {!data
                       ? t('加载中…')
                       : keys.length === 0
@@ -754,6 +924,28 @@ function KeysPage() {
             onSaved={(next, revealId) => {
               if (revealId) setRevealed(prev => new Set(prev).add(revealId))
               accept(next)
+            }}
+          />
+        ) : null}
+
+        {batchModalOpen && selectedEntries.length > 0 ? (
+          <KeyBatchModal
+            targets={selectedEntries}
+            providers={providersOf(data)}
+            accounts={accountsList}
+            routingGroups={routingGroupsList}
+            modelsByProvider={modelsByProviderOf(data)}
+            onClose={() => setBatchModalOpen(false)}
+            onSaved={(next, summary) => {
+              accept(next)
+              if (summary.failed === 0) {
+                toast(
+                  t('已批量更新 {n} 把 Key 的「{fields}」，其余配置保持原值', {
+                    n: summary.updated,
+                    fields: summary.fields.join(t('、')),
+                  }),
+                )
+              }
             }}
           />
         ) : null}

@@ -378,6 +378,47 @@ export async function applyProfile(
   toast(notices.length ? `${baseMessage}（${notices[0]}）` : baseMessage)
 }
 
+export type CodexContextPayload = {
+  modelContextWindow: number | null
+  modelAutoCompactTokenLimit: number | null
+}
+
+export async function previewCodexContext(client: AgentClient, settings: CodexContextPayload): Promise<AgentPreview> {
+  const call = activeBridge().previewAgentProfile
+  if (!call) throw new Error(t('当前环境不支持预览'))
+  return call({
+    clientId: client.id,
+    operation: 'codex-context',
+    modelContextWindow: settings.modelContextWindow,
+    modelAutoCompactTokenLimit: settings.modelAutoCompactTokenLimit,
+  })
+}
+
+export async function applyCodexContext(
+  client: AgentClient,
+  settings: CodexContextPayload,
+  preview: AgentPreview,
+): Promise<void> {
+  const call = activeBridge().applyAgentProfile
+  if (!call) throw new Error(t('当前环境不支持应用'))
+  const result = await mutation(client.id, () => call({
+    clientId: client.id,
+    operation: 'codex-context',
+    token: preview.token,
+    modelContextWindow: settings.modelContextWindow,
+    modelAutoCompactTokenLimit: settings.modelAutoCompactTokenLimit,
+  }))
+  if (!result.applied?.verified) throw new Error(t('客户端配置写入后未通过校验'))
+  if (!result.applied.changed) {
+    toast(t('Codex 全局上下文配置已经一致'))
+    return
+  }
+  const removed = settings.modelContextWindow === null && settings.modelAutoCompactTokenLimit === null
+  toast(removed
+    ? t('已移除 Codex 全局上下文覆盖并自动备份，重启 Codex 后生效')
+    : t('已更新 Codex 全局上下文设置并自动备份，重启 Codex 后生效'))
+}
+
 export async function restoreClient(client: AgentClient, operation: AgentOperation, preview: AgentPreview): Promise<void> {
   const call = activeBridge().restoreAgentClient
   if (!call) throw new Error(t('当前环境不支持恢复'))

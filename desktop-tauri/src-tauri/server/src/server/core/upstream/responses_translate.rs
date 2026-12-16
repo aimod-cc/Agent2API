@@ -31,11 +31,23 @@ impl ResponsesToChatStream {
                 std::io::Error::other(crate::server::core::egress::describe_error_detail(&error))
             })
         });
-        Self {
-            inner: super::stall::idle_guard(
+        Self::from_stream(
+            super::stall::idle_guard(
                 Box::pin(source),
                 Duration::from_millis(crate::server::config::timeout_settings().stream_idle_ms()),
             ),
+            model,
+            telemetry,
+        )
+    }
+
+    pub fn from_stream(
+        source: futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>>,
+        model: &str,
+        telemetry: &Arc<RequestTelemetry>,
+    ) -> Self {
+        Self {
+            inner: source,
             machine: ChatFromResponsesStream::new_strict(model),
             pending: VecDeque::new(),
             ended: false,

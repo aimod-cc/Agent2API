@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, Label, SearchInput, Spinner, Switch, confirmDialog } from '@ui'
+import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, Label, SearchInput, Spinner, Switch, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import { displayNameOf, providerOf } from './accounts-domain'
 import { RoutingDragOverlay, reorderRoute, useRoutingDrag, type RoutingDrop } from './routing-drag'
@@ -26,14 +26,14 @@ import {
 
 export type RoutingConfigProps = {
   editor: RoutingEditorState; scope: string; now: number; accountControl: ReturnType<typeof useRoutingAccounts>
-  onAccount(id: string): void; onSort(provider: string): void; onProtection(workspace: RoutingWorkspace): void
+  onAccount(id: string): void; onSort(provider: string): void
   parallelSettings?: ParallelSettings | null; onOpenParallel?(): void
   onSaveParallel?(targetId: string, enabled: boolean, override: ParallelOverride | null): Promise<void>
   refreshToken: number; onWorkspace(workspace: RoutingWorkspace): void
 }
 
 /** 账号启停即时保存；独立路由的参与名单、策略与顺序保留草稿。 */
-export function RoutingConfigPanel({ editor, scope, now, accountControl, refreshToken, onWorkspace, onAccount, onSort, onProtection, parallelSettings, onOpenParallel, onSaveParallel }: RoutingConfigProps) {
+export function RoutingConfigPanel({ editor, scope, now, accountControl, refreshToken, onWorkspace, onAccount, onSort, parallelSettings, onOpenParallel, onSaveParallel }: RoutingConfigProps) {
   const { setOpened, sectionOpen, setSectionOpen, search, setSearch, query, isOpen } = useRoutingExpansion()
   const [legacyDialog, setLegacyDialog] = React.useState<RoutingWorkspace['legacyGlobalParticipation']>(null)
   const [priorityOpen, setPriorityOpen] = React.useState(false)
@@ -209,10 +209,10 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
       <div className='routing-config-card' data-route-source data-route-running={activity.running > 0 ? '' : undefined}>
         <div className='routing-config-card-scroll'>
           <header className='routing-config-head'><div><span className='routing-config-eyebrow'>{inherited ? t('继承全局') : scope ? t('独立配置') : t('默认规则')}</span><h2>{scope || t('全局默认')}</h2></div>
-            <RoutingActions label={t('路由配置操作')} actions={[
-              { label: t('全局保护设置'), icon: 'shield', disabled: editor.busy, onClick: () => onProtection(workspace) },
-              ...(scope && workspace.customized ? [{ label: t('删除独立配置'), destructive: true, disabled, onClick: () => void removeIndependent() }] : []),
-            ]} />
+            {scope && workspace.customized ? <Button variant='ghost' size='sm' className='routing-delete-action' disabled={disabled}
+              title={t('删除独立配置')} onClick={() => void removeIndependent()}>
+              <RouteIcon name='trash' size={14} />{t('删除')}
+            </Button> : null}
           </header>
           {globalAccounts && !workspace.globalAccountControl ? <div className='routing-inherited-note' role='alert'>{t('当前网关尚不支持全局账号启停，请更新网关后重新读取。')}</div> : null}
           {globalAccounts && legacy ? <div className='routing-inherited-note'><p>{t('检测到旧版全局参与设置，请先确认转换，再管理账号启停。')}</p>
@@ -241,17 +241,23 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
             disabled={locked}
             onOpen={() => setPriorityOpen(true)}
           />
-          <div className='routing-protection-summary'><RouteIcon name='shield' size={14} /><span>{t('全局保护设置')}</span>
-            <Badge variant='ghost' shape='tag'>{[workspace.settings.routingFailoverBackoff && t('失败退避'), workspace.settings.routingSink && t('限流垫底'), workspace.settings.routingBreakerEnabled && t('熔断保护')].filter(Boolean).join(' · ') || t('已停用')}</Badge>
-            <Button variant='link' size='sm' disabled={editor.busy} onClick={() => onProtection(workspace)}>{t('设置')}</Button>
-          </div>
-          {globalAccounts ? <div className='routing-protection-summary'>
+          {globalAccounts ? <TooltipProvider delay={180}><div className='routing-protection-summary routing-prefix-row'>
             <RouteIcon name='plugins' size={14} />
-            <div className='min-w-0 flex-1'>
-              <div className='text-xs font-medium'>{t('供应商前缀模型名')}</div>
-              <p className='text-xs text-muted-foreground'>{t('开启后，模型列表会额外输出「供应商名/模型名」格式，用于按供应商定向调用（原有不带前缀的模型名仍保留）。')}</p>
-            </div>
+            <span className='routing-prefix-label'>{t('供应商前缀模型名')}</span>
+            <Tooltip>
+              <TooltipTrigger render={<button type='button' className='routing-help-trigger' aria-label={t('供应商前缀模型名')} />}>
+                <svg width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='1.9' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+                  <circle cx='12' cy='12' r='9' />
+                  <path d='M9.5 9.2a2.5 2.5 0 0 1 4.8.8c0 1.6-2.3 2-2.3 3.2' />
+                  <path d='M12 16.7h.01' />
+                </svg>
+              </TooltipTrigger>
+              <TooltipContent variant='plain' side='top' sideOffset={6}>
+                <p className='routing-prefix-tip'>{t('开启后，模型列表会额外输出「供应商名/模型名」格式，用于按供应商定向调用（原有不带前缀的模型名仍保留）。')}</p>
+              </TooltipContent>
+            </Tooltip>
             <Switch
+              className='routing-prefix-switch'
               checked={Boolean(workspace.settings.providerPrefixedModels)}
               disabled={editor.busy || prefixBusy}
               aria-label={t('供应商前缀模型名')}
@@ -272,7 +278,7 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
                 }
               }}
             />
-          </div> : null}
+          </div></TooltipProvider> : null}
           {parallelSettings ? (() => {
             const targetId = scope ? modelTargetId(scope) : ''
             const eff = targetId ? effectiveParallelFor(parallelSettings, targetId) : null

@@ -11,6 +11,7 @@ import { LocalDirectDockItem, LocalDirectPanel, useLocalDirect, type LocalDirect
 import { PathDialog } from './agent-path-dialog'
 import { ApplyDialog } from './agent-preview'
 import { ProfileDialog } from './agent-profile-dialog'
+import { CodexContextDialog } from './agent-codex-context-dialog'
 import { AgentActions, AgentIcon } from './agent-actions'
 import { dshTargetLabel } from './agent-dsh'
 import type { AgentClient, AgentOperation, AgentProfile } from './agent-types'
@@ -199,6 +200,12 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
   const [creating, setCreating] = React.useState<AgentProfile | null>(null)
   const [detailsOpen, setDetailsOpen] = React.useState(false)
   const [dismissedConflicts, setDismissedConflicts] = React.useState<string[]>([])
+  const [dismissedCodexContext, setDismissedCodexContext] = React.useState(false)
+  const [codexContextDialog, setCodexContextDialog] = React.useState<'edit' | 'remove' | null>(null)
+  React.useEffect(() => {
+    setCodexContextDialog(null)
+    setDismissedCodexContext(false)
+  }, [client.id, store.scope])
   const dshTarget = client.configTargets?.find(target => target.path === (client.pathOverride || client.configPath)) || client.configTargets?.[0]
   const busy = Boolean(store.busy)
   const localTarget = isLocalTarget(store.scope)
@@ -219,6 +226,7 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
         <AgentActions label={t('客户端选项')} disabled={busy} actions={[
           { label: t('重新检测'), onClick: () => void loadPanel({ force: true }) },
           { label: client.id === 'dsh' ? t('选择配置目标') : t('指定配置路径'), onClick: () => setPathOpen(true) },
+          ...(client.id === 'codex' && client.writable ? [{ label: t('全局上下文与压缩设置'), onClick: () => setCodexContextDialog('edit') }] : []),
           ...(client.applied.canUndo ? [{ label: t('撤销上次应用'), onClick: () => setRestore('restore') }] : []),
           ...(client.applied.canDisconnect ? [{ label: t('解除接入本网关'), onClick: () => setRestore('disconnect') }] : []),
         ]} /></div></div>
@@ -232,14 +240,58 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
     </> : <>
       {!client.detected && <p className='agent-detection-hint'>{t('未找到客户端程序或配置文件')}{client.writable ? ` · ${t('可先新增配置，安装后再使用')}` : ''}</p>}
       {!client.writable && !client.readError && <Alert variant='warning' className='mt-4'>{client.supportNote}</Alert>}
-      {(client.conflicts || []).filter(msg => !dismissedConflicts.includes(msg)).map((msg, index) => (
-        <Alert key={index} variant='warning' className='mt-4 flex flex-wrap items-center justify-between gap-3'>
-          <span className='min-w-0 flex-1 text-xs leading-relaxed'>{msg}</span>
-          <Button variant='ghost' size='xs' className='shrink-0' onClick={() => setDismissedConflicts(prev => [...prev, msg])}>
-            {t('知道了')}
-          </Button>
+      {client.id === 'codex' && client.codexContext?.hasOverride && !dismissedCodexContext ? (
+        <Alert variant='warning' className='mt-4'>
+          <div className='agent-codex-ctx-alert'>
+            <div className='min-w-0 flex-1'>
+              <div className='text-xs font-medium leading-relaxed'>
+                {t('检测到 Codex 存在全局上下文或压缩上限设置，会覆盖下方多模型目录的逐模型配置。')}
+              </div>
+              <div className='agent-codex-ctx-tags'>
+                {client.codexContext.hasContextWindow ? (
+                  <span className='agent-codex-ctx-pill'>
+                    model_context_window = {client.codexContext.modelContextWindow !== null ? client.codexContext.modelContextWindow.toLocaleString('en-US') : t('已设置')}
+                  </span>
+                ) : null}
+                {client.codexContext.hasAutoCompactTokenLimit ? (
+                  <span className='agent-codex-ctx-pill'>
+                    model_auto_compact_token_limit = {client.codexContext.modelAutoCompactTokenLimit !== null ? client.codexContext.modelAutoCompactTokenLimit.toLocaleString('en-US') : t('已设置')}
+                  </span>
+                ) : null}
+                {client.codexContext.profile ? (
+                  <span className='agent-codex-ctx-pill'>profile: {client.codexContext.profile}</span>
+                ) : null}
+              </div>
+            </div>
+            <div className='agent-codex-ctx-actions'>
+              {client.writable ? (
+                <>
+                  <Button variant='default' size='xs' disabled={busy} onClick={() => setCodexContextDialog('remove')}>
+                    {t('一键移除全局覆盖')}
+                  </Button>
+                  <Button variant='outline' size='xs' disabled={busy} onClick={() => setCodexContextDialog('edit')}>
+                    {t('调整设置')}
+                  </Button>
+                </>
+              ) : null}
+              <Button variant='ghost' size='xs' onClick={() => setDismissedCodexContext(true)}>
+                {t('知道了')}
+              </Button>
+            </div>
+          </div>
         </Alert>
-      ))}
+      ) : null}
+      {(client.conflicts || [])
+        .filter(msg => !dismissedConflicts.includes(msg))
+        .filter(msg => !(client.id === 'codex' && client.codexContext?.hasOverride && msg.includes('全局上下文')))
+        .map((msg, index) => (
+          <Alert key={index} variant='warning' className='mt-4 flex flex-wrap items-center justify-between gap-3'>
+            <span className='min-w-0 flex-1 text-xs leading-relaxed'>{msg}</span>
+            <Button variant='ghost' size='xs' className='shrink-0' onClick={() => setDismissedConflicts(prev => [...prev, msg])}>
+              {t('知道了')}
+            </Button>
+          </Alert>
+        ))}
       <ProfileEditor client={client} onAdd={add} onOpenPath={() => setPathOpen(true)} />
       {client.applied.error && <Alert variant='warning' className='mt-4'>{client.applied.error}</Alert>}
       {client.applied.pendingRecovery && <Alert variant='warning' className='mt-4 flex flex-wrap items-center justify-between gap-3'><span>{t('上次应用未完整结束，请先查看恢复预览。')}</span>
@@ -260,6 +312,7 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
     {pathOpen&&<PathDialog client={client} onClose={()=>setPathOpen(false)}/>}
     {creating&&<ProfileDialog client={client} profile={creating} creating onClose={()=>setCreating(null)}/>}
     {restore&&<ApplyDialog client={client} operation={restore} onClose={()=>setRestore(null)}/>}
+    {codexContextDialog&&<CodexContextDialog client={client} initialAction={codexContextDialog} onClose={()=>setCodexContextDialog(null)}/>}
   </>
 }
 

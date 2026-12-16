@@ -335,8 +335,7 @@ export function RoutingPage() {
                 <RoutingConfigPanel key={editor.scope} editor={pageEditor} scope={editor.scope} now={replay.now} accountControl={accountControl}
                   refreshToken={replay.refreshToken} onWorkspace={replay.acceptWorkspace}
                   onAccount={accountSettings} onSort={groupSettings}
-                  parallelSettings={parallelView?.settings || null} onOpenParallel={openParallel} onSaveParallel={saveQuickParallel}
-                  onProtection={() => openErrors('protection')} />}
+                  parallelSettings={parallelView?.settings || null} onOpenParallel={openParallel} onSaveParallel={saveQuickParallel} />}
         {/* 右栏：选中特殊路由时并排显示这条路由最近命中的请求（原型的「配置在左、记录在右」） */}
         {specialKey ? <RoutingSpecialHits kind={specialKey} refreshToken={refreshToken}
           onOpenReplay={() => setMode('replay')} /> : null}

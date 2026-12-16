@@ -753,6 +753,109 @@
 .key-usage-reset-meta { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-2); }
 .key-usage-reset-nums { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 11.5px; color: var(--text-3); }
 
+/* 网关 Key 多选与批量局部编辑（Issue #915） */
+.keys-table col.k-check { width: 40px; }
+.keys-table .cell-check { width: 40px; padding-left: 10px; padding-right: 6px; text-align: center; }
+.keys-table tbody tr.is-selected td { background: color-mix(in srgb, var(--primary-soft) 45%, transparent); }
+.keys-table tbody tr.is-selected:hover td { background: color-mix(in srgb, var(--primary-soft) 68%, transparent); }
+
+.keys-batch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--primary-bd);
+  background: color-mix(in srgb, var(--primary-soft) 72%, var(--card));
+}
+.keys-batch-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.keys-batch-count { font-size: 12.5px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.keys-batch-count b { color: var(--primary-fg); font-weight: 650; }
+.keys-batch-hint { font-size: 11.5px; color: var(--text-3); }
+.keys-batch-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.keys-batch-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.keys-batch-banner-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-2); }
+.keys-batch-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.keys-batch-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.keys-batch-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.keys-batch-field-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline);
+  background: transparent;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.keys-batch-field-box.is-dirty {
+  border-color: var(--primary-bd);
+  background: color-mix(in srgb, var(--primary-soft) 45%, transparent);
+}
+.keys-batch-state-group { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.keys-batch-state-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.keys-batch-state-tag.is-keep { border: 1px dashed var(--border-strong); color: var(--text-3); background: transparent; }
+.keys-batch-state-tag.is-dirty { border: 1px solid var(--primary-bd); background: var(--primary-soft); color: var(--primary-fg); font-weight: 600; }
+.keys-batch-inline-link {
+  border: 0;
+  padding: 0 3px;
+  background: transparent;
+  font-size: 11px;
+  color: var(--text-3);
+  cursor: pointer;
+  border-radius: 3px;
+  white-space: nowrap;
+  transition: color .14s ease, background-color .14s ease;
+}
+.keys-batch-inline-link:hover:not(:disabled) { color: var(--primary-fg); background: var(--primary-soft); }
+.keys-batch-keep-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--r-md);
+  border: 1px dashed var(--border);
+  background: var(--surface);
+  font-size: 12px;
+  color: var(--text-3);
+}
+.keys-mode-toggle.is-untouched { opacity: .65; }
+.keys-mode-toggle.is-untouched:hover { opacity: 1; }
+
 /* ─────────────────────────────────────────────
    模型管理与网络代理页：占满剩余高度，滚动只发生在列表内部
 

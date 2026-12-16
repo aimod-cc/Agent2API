@@ -9,7 +9,7 @@
 mod account;
 mod credentials;
 mod diagnostic;
-mod error;
+pub(crate) mod error;
 mod host;
 mod http;
 mod import;
