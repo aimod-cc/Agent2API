@@ -34,6 +34,7 @@ import {
   type RequestEntry,
   type VisibleColumn,
 } from './requests/request-cells'
+import { CreditEstimate } from './requests/credit-estimate-panel'
 import { type RequestSummary } from './requests/request-summary-bar'
 import {
   ALL_STATUS_LABEL,
@@ -601,6 +602,7 @@ function RequestsPage() {
           </Alert>
         ) : null}
 
+        {!namesHidden && !data.error && data.requestLogEnabled && <CreditEstimate key={filterParams().toString()} filters={filterParams().toString()} />}
         <div className='log-list' id='req-list' ref={listRef}>
           {data.error
             ? <Empty className='log-empty'>{data.error}</Empty>
