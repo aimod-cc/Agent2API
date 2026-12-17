@@ -466,6 +466,21 @@ pub(super) async fn send_body<'a>(
         wire.reasoning.as_deref(),
     )
     .await;
+    // ── ④.6 思考开关与档位冲突归一（issue #928）─────────────────────────
+    // 未注入映射覆盖时（包括未绑定或适配器跳过），清理客户端同时传入的冲突参数
+    // （如 thinking=disabled + reasoning_effort=high），避免小浣熊等插件直接返回 400
+    // 并触发无意义的换号降级。无冲突时零拷贝。
+    if injected.is_none() {
+        if let Some((normalized, reason)) =
+            crate::server::core::model_rules::normalize_conflicting_thinking_effort(body.as_ref())
+        {
+            logging::verbose(
+                "[Upstream]",
+                &format!("provider={provider_id} model={} {reason}", wire.model),
+            );
+            body = Cow::Owned(normalized);
+        }
+    }
     // 未注入时读取原有客户端参数；绑定成功时以覆盖后的等级为准。
     let upstream_reasoning = injected.or_else(|| outbound_reasoning_of(provider_id, &body));
     ctx.telemetry.note_upstream_reasoning(upstream_reasoning.clone());
