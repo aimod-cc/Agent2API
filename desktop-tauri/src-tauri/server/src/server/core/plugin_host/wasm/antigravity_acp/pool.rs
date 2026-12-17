@@ -22,9 +22,63 @@ use super::prompt::PreparedRequest;
 use super::step_usage::UsageCursor;
 use super::tool_gate;
 
-const MAX_POOLED_PROCS: usize = 16;
-const IDLE_TTL: Duration = Duration::from_secs(10 * 60);
+const DEFAULT_MAX_POOLED_PROCS: usize = 4;
+const MAX_POOLED_PROCS_CEILING: usize = 64;
+const MAX_PENDING_TOOL_PROCS_WHEN_ZERO_IDLE: usize = 4;
+const DEFAULT_IDLE_TTL_SECS: u64 = 3 * 60;
+const MIN_IDLE_TTL_SECS: u64 = 10;
+const MAX_IDLE_TTL_SECS: u64 = 60 * 60;
+const REAP_INTERVAL: Duration = Duration::from_secs(30);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn parse_max_pooled_procs(raw: Option<&str>) -> usize {
+    raw.and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|v| v.min(MAX_POOLED_PROCS_CEILING))
+        .unwrap_or(DEFAULT_MAX_POOLED_PROCS)
+}
+
+fn max_pooled_procs() -> usize {
+    parse_max_pooled_procs(
+        std::env::var("AGENT2API_AGY_MAX_POOLED_PROCS")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn parse_idle_ttl(raw: Option<&str>) -> Duration {
+    let secs = raw
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|v| v.clamp(MIN_IDLE_TTL_SECS, MAX_IDLE_TTL_SECS))
+        .unwrap_or(DEFAULT_IDLE_TTL_SECS);
+    Duration::from_secs(secs)
+}
+
+fn idle_ttl() -> Duration {
+    parse_idle_ttl(
+        std::env::var("AGENT2API_AGY_IDLE_TTL_SECS")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn short_id(s: &str) -> String {
+    s.chars().take(8).collect()
+}
+
+pub(super) fn log_proc_reuse(proc: &PooledProc, mode: &str) {
+    crate::server::logging::log_with_level(
+        "[AntigravityACP]",
+        &format!(
+            "复用 agy acp 进程（mode={}, pid={}, account={}, session={}, idle={}s）",
+            mode,
+            proc.pid(),
+            short_id(&proc.account_id),
+            short_id(&proc.session_id),
+            proc.last_used.elapsed().as_secs(),
+        ),
+        "info",
+    );
+}
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
 const TOOL_LIST_TIMEOUT: Duration = Duration::from_secs(8);
 const SEED_MIN_AGY_VERSION: (u32, u32, u32) = (1, 5, 17);
@@ -126,6 +180,10 @@ pub(super) struct PooledProc {
 }
 
 impl PooledProc {
+    pub(super) fn pid(&self) -> u32 {
+        self.child.id().unwrap_or(0)
+    }
+
     pub(super) fn is_alive(&self) -> bool {
         !self.conn.is_closed()
     }
@@ -174,7 +232,30 @@ impl PooledProc {
         prep.message_hashes[..self.history_hashes.len()] == self.history_hashes[..]
     }
 
-    pub(super) fn shutdown(mut self, hub: &McpHub) {
+    fn matches_reusable_idle(&self, account_id: &str, proxy: &ProxyEnv) -> bool {
+        self.account_id == account_id
+            && self.proxy == *proxy
+            && self.live_turn.is_none()
+            && self.is_alive()
+    }
+
+    pub(super) fn shutdown(self, hub: &McpHub) {
+        self.shutdown_with_reason(hub, "shutdown");
+    }
+
+    pub(super) fn shutdown_with_reason(mut self, hub: &McpHub, reason: &str) {
+        crate::server::logging::log_with_level(
+            "[AntigravityACP]",
+            &format!(
+                "关闭 agy acp 进程（pid={}, account={}, session={}, idle={}s, reason={}）",
+                self.pid(),
+                short_id(&self.account_id),
+                short_id(&self.session_id),
+                self.last_used.elapsed().as_secs(),
+                reason,
+            ),
+            "info",
+        );
         hub.unregister(&self.mcp_token);
         self.mcp_state.bind_call_channel(None);
         self.conn.set_event_sink(None);
@@ -187,9 +268,29 @@ impl PooledProc {
     }
 }
 
+fn reap_expired_in(procs: &Mutex<Vec<PooledProc>>, hub: &McpHub) {
+    let ttl = idle_ttl();
+    let mut removed: Vec<(PooledProc, &'static str)> = Vec::new();
+    if let Ok(mut list) = procs.lock() {
+        let mut i = 0;
+        while i < list.len() {
+            if !list[i].is_alive() {
+                removed.push((list.remove(i), "exited"));
+            } else if list[i].last_used.elapsed() > ttl {
+                removed.push((list.remove(i), "idle_timeout"));
+            } else {
+                i += 1;
+            }
+        }
+    }
+    for (proc, reason) in removed {
+        proc.shutdown_with_reason(hub, reason);
+    }
+}
+
 pub(crate) struct AgyPool {
     hub: AsyncMutex<Option<Arc<McpHub>>>,
-    procs: Mutex<Vec<PooledProc>>,
+    procs: Arc<Mutex<Vec<PooledProc>>>,
     cancel: CancellationToken,
 }
 
@@ -197,7 +298,7 @@ impl Default for AgyPool {
     fn default() -> Self {
         Self {
             hub: AsyncMutex::new(None),
-            procs: Mutex::new(Vec::new()),
+            procs: Arc::new(Mutex::new(Vec::new())),
             cancel: CancellationToken::new(),
         }
     }
@@ -211,7 +312,30 @@ impl AgyPool {
         }
         let hub = McpHub::start(self.cancel.clone()).await?;
         *guard = Some(hub.clone());
+
+        let procs = self.procs.clone();
+        let reaper_hub = hub.clone();
+        let reaper_cancel = self.cancel.clone();
+        crate::spawn_task(async move {
+            let mut ticker = tokio::time::interval(REAP_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = reaper_cancel.cancelled() => break,
+                    _ = ticker.tick() => {
+                        reap_expired_in(&procs, &reaper_hub);
+                    }
+                }
+            }
+        });
+
         Ok(hub)
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.procs.lock().map(|list| list.len()).unwrap_or(0)
     }
 
     pub(super) fn held_session_ids(&self) -> HashSet<String> {
@@ -222,21 +346,7 @@ impl AgyPool {
     }
 
     pub(super) fn reap_expired(&self, hub: &McpHub) {
-        let mut removed = Vec::new();
-        if let Ok(mut list) = self.procs.lock() {
-            let mut i = 0;
-            while i < list.len() {
-                let expired = list[i].last_used.elapsed() > IDLE_TTL || !list[i].is_alive();
-                if expired {
-                    removed.push(list.remove(i));
-                } else {
-                    i += 1;
-                }
-            }
-        }
-        for proc in removed {
-            proc.shutdown(hub);
-        }
+        reap_expired_in(&self.procs, hub);
     }
 
     pub(super) fn take_matching_pending(
@@ -265,15 +375,79 @@ impl AgyPool {
         Some(list.remove(idx))
     }
 
+    /// 优先取同账号同代理下最久未使用的空闲进程，供 `session/new` 复用，避免每条独立请求都新起进程。
+    pub(super) fn take_reusable_idle(
+        &self,
+        account_id: &str,
+        proxy: &ProxyEnv,
+    ) -> Option<PooledProc> {
+        let mut list = self.procs.lock().ok()?;
+        let idx = list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.matches_reusable_idle(account_id, proxy))
+            .min_by_key(|(_, p)| p.last_used)
+            .map(|(idx, _)| idx)?;
+        Some(list.remove(idx))
+    }
+
+    /// 启动新进程前若池中已达上限，提前淘汰最老的空闲进程，避免峰值进程数超出上限。
+    pub(super) fn evict_before_spawn(&self, hub: &McpHub) {
+        let max_procs = max_pooled_procs();
+        let mut evicted = Vec::new();
+        if let Ok(mut list) = self.procs.lock() {
+            if max_procs == 0 {
+                let mut i = 0;
+                while i < list.len() {
+                    if list[i].live_turn.is_none() {
+                        evicted.push(list.remove(i));
+                    } else {
+                        i += 1;
+                    }
+                }
+            } else {
+                while list.len() >= max_procs {
+                    let victim = list
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.live_turn.is_none())
+                        .min_by_key(|(_, p)| p.last_used)
+                        .map(|(idx, _)| idx);
+                    match victim {
+                        Some(idx) => evicted.push(list.remove(idx)),
+                        None => break,
+                    }
+                }
+            }
+        }
+        for old in evicted {
+            old.shutdown_with_reason(hub, "evict_before_spawn");
+        }
+    }
+
     pub(super) fn put_back(&self, mut proc: PooledProc, hub: &McpHub) {
-        if self.cancel.is_cancelled() || !proc.is_alive() {
-            proc.shutdown(hub);
+        if self.cancel.is_cancelled() {
+            proc.shutdown_with_reason(hub, "pool_cancelled");
             return;
         }
+        if !proc.is_alive() {
+            proc.shutdown_with_reason(hub, "exited");
+            return;
+        }
+        let max_procs = max_pooled_procs();
+        if max_procs == 0 && proc.live_turn.is_none() {
+            proc.shutdown_with_reason(hub, "pool_disabled");
+            return;
+        }
+        let cap = if max_procs == 0 {
+            MAX_PENDING_TOOL_PROCS_WHEN_ZERO_IDLE
+        } else {
+            max_procs
+        };
         proc.last_used = Instant::now();
         let mut evicted = Vec::new();
         if let Ok(mut list) = self.procs.lock() {
-            while list.len() >= MAX_POOLED_PROCS {
+            while list.len() >= cap {
                 let victim = list
                     .iter()
                     .enumerate()
@@ -293,10 +467,10 @@ impl AgyPool {
             }
             list.push(proc);
         } else {
-            proc.shutdown(hub);
+            proc.shutdown_with_reason(hub, "pool_lock_error");
         }
         for old in evicted {
-            old.shutdown(hub);
+            old.shutdown_with_reason(hub, "pool_evicted");
         }
     }
 
@@ -315,7 +489,7 @@ impl AgyPool {
         if let Ok(guard) = self.hub.try_lock() {
             if let Some(hub) = guard.as_ref() {
                 for proc in removed {
-                    proc.shutdown(hub);
+                    proc.shutdown_with_reason(hub, "account_evicted");
                 }
                 return;
             }
@@ -337,7 +511,7 @@ impl AgyPool {
         if let Ok(mut guard) = self.hub.try_lock() {
             if let Some(hub) = guard.take() {
                 for proc in drained {
-                    proc.shutdown(&hub);
+                    proc.shutdown_with_reason(&hub, "pool_shutdown");
                 }
                 hub.shutdown();
                 return;
@@ -351,6 +525,68 @@ impl AgyPool {
     }
 }
 
+pub(super) async fn reset_proc_for_new_session(
+    proc: &mut PooledProc,
+    gemini_dir: &Path,
+    prep: &PreparedRequest,
+    pool: &AgyPool,
+    cancel: &CancellationToken,
+) -> Result<(), proto::WireError> {
+    let log_file = output_guard::log_file_path(&proc.workspace);
+    let req = proc.conn.request(
+        "session/new",
+        json!({
+            "cwd": proc.workspace.to_string_lossy(),
+            "mcpServers": [],
+        }),
+        Some(STARTUP_TIMEOUT),
+    );
+    let session = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            return Err(proto::WireError::with_code("Antigravity 会话初始化已取消", "aborted"));
+        }
+        res = req => res.map_err(|e| {
+            let log_tail = acp_proto::read_log_tail(&log_file, 64 * 1024);
+            acp_proto::classify_agy_error_with_log(&e.message, log_tail.as_deref())
+        })?,
+    };
+    let session_id = session["sessionId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            proto::WireError::with_code("agy session/new 未返回会话编号", "antigravity_upstream")
+        })?
+        .to_string();
+    let current_model = session
+        .pointer("/models/currentModelId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let config_options = session["configOptions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    proc.instructions_hash = prep.instructions_hash.clone();
+    proc.session_id = session_id;
+    proc.current_model = current_model;
+    proc.current_effort.clear();
+    proc.config_options = config_options;
+    proc.slash_commands.clear();
+    proc.history_hashes.clear();
+    proc.live_turn = None;
+    if let Ok(mut tail) = proc.stderr_tail.lock() {
+        tail.clear();
+    }
+
+    history_gc::record_session(gemini_dir, &proc.session_id);
+    let mut held = pool.held_session_ids();
+    held.insert(proc.session_id.clone());
+    history_gc::maybe_prune_in_background(held);
+    Ok(())
+}
+
 pub(super) async fn spawn_acp_proc(
     agy_path: &Path,
     account_id: &str,
@@ -362,6 +598,8 @@ pub(super) async fn spawn_acp_proc(
     pool: &AgyPool,
     cancel: &CancellationToken,
 ) -> Result<PooledProc, proto::WireError> {
+    pool.evict_before_spawn(hub);
+
     let ws_root = profile::runtime_root().join("workspaces");
     profile::ensure_private_dir(&ws_root)?;
     let workspace = ws_root.join(format!("ws-{}", binary::random_hex(12)));
@@ -576,6 +814,18 @@ pub(super) async fn spawn_acp_proc(
     held.insert(session_id.clone());
     history_gc::maybe_prune_in_background(held);
 
+    crate::server::logging::log_with_level(
+        "[AntigravityACP]",
+        &format!(
+            "启动 agy acp 进程（pid={}, account={}, session={}, pooled={}）",
+            child.id().unwrap_or(0),
+            short_id(account_id),
+            short_id(&session_id),
+            pool.len(),
+        ),
+        "info",
+    );
+
     Ok(PooledProc {
         account_id: account_id.to_string(),
         proxy: proxy.clone(),
@@ -691,4 +941,28 @@ pub(super) async fn configure_proc_for_turn(
         proc.mcp_state.wait_listed(target_ver, TOOL_LIST_TIMEOUT).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_max_pooled_procs_with_bounds() {
+        assert_eq!(parse_max_pooled_procs(None), DEFAULT_MAX_POOLED_PROCS);
+        assert_eq!(parse_max_pooled_procs(Some("")), DEFAULT_MAX_POOLED_PROCS);
+        assert_eq!(parse_max_pooled_procs(Some("abc")), DEFAULT_MAX_POOLED_PROCS);
+        assert_eq!(parse_max_pooled_procs(Some("0")), 0);
+        assert_eq!(parse_max_pooled_procs(Some(" 6 ")), 6);
+        assert_eq!(parse_max_pooled_procs(Some("999")), MAX_POOLED_PROCS_CEILING);
+    }
+
+    #[test]
+    fn parses_idle_ttl_with_bounds() {
+        assert_eq!(parse_idle_ttl(None), Duration::from_secs(DEFAULT_IDLE_TTL_SECS));
+        assert_eq!(parse_idle_ttl(Some("bad")), Duration::from_secs(DEFAULT_IDLE_TTL_SECS));
+        assert_eq!(parse_idle_ttl(Some("1")), Duration::from_secs(MIN_IDLE_TTL_SECS));
+        assert_eq!(parse_idle_ttl(Some("90")), Duration::from_secs(90));
+        assert_eq!(parse_idle_ttl(Some("99999")), Duration::from_secs(MAX_IDLE_TTL_SECS));
+    }
 }
