@@ -212,11 +212,53 @@ async fn run_single_attempt(
     force_fresh_proc: bool,
     allow_auth_retry: bool,
 ) -> Result<(), AttemptError> {
-    let (mut proc, is_tool_resume, is_idle_continuation) = if !force_fresh_proc {
+    let (mut proc, is_tool_resume, is_idle_continuation, reused_proc) = if !force_fresh_proc {
         if let Some(p) = pool.take_matching_pending(account_id, proxy, prep) {
-            (p, true, false)
+            pool::log_proc_reuse(&p, "pending_tool");
+            (p, true, false, true)
         } else if let Some(p) = pool.take_matching_idle(account_id, proxy, prep) {
-            (p, false, true)
+            pool::log_proc_reuse(&p, "continuation");
+            (p, false, true, true)
+        } else if let Some(mut p) = pool.take_reusable_idle(account_id, proxy) {
+            match pool::reset_proc_for_new_session(&mut p, gemini_dir, prep, pool, call_cancel)
+                .await
+            {
+                Ok(()) => {
+                    pool::log_proc_reuse(&p, "new_session");
+                    p.last_used = std::time::Instant::now();
+                    (p, false, false, true)
+                }
+                Err(err) if err.code.as_deref() == Some("aborted") => {
+                    p.shutdown_with_reason(hub, "aborted");
+                    return Err(AttemptError::Fatal(err));
+                }
+                Err(err) => {
+                    crate::server::logging::log_with_level(
+                        "[AntigravityACP]",
+                        &format!(
+                            "复用空闲 agy acp 进程新建会话未成功，改为重建进程（pid={}, reason={}）",
+                            p.pid(),
+                            err.message,
+                        ),
+                        "info",
+                    );
+                    p.shutdown_with_reason(hub, "reuse_failed");
+                    let fresh = pool::spawn_acp_proc(
+                        agy_path,
+                        account_id,
+                        gemini_dir,
+                        proxy,
+                        prep,
+                        mcp_tools.to_vec(),
+                        hub,
+                        pool,
+                        call_cancel,
+                    )
+                    .await
+                    .map_err(AttemptError::Fatal)?;
+                    (fresh, false, false, false)
+                }
+            }
         } else {
             let p = pool::spawn_acp_proc(
                 agy_path,
@@ -231,7 +273,7 @@ async fn run_single_attempt(
             )
             .await
             .map_err(AttemptError::Fatal)?;
-            (p, false, false)
+            (p, false, false, false)
         }
     } else {
         let p = pool::spawn_acp_proc(
@@ -247,9 +289,8 @@ async fn run_single_attempt(
         )
         .await
         .map_err(AttemptError::Fatal)?;
-        (p, false, false)
+        (p, false, false, false)
     };
-    let reused_proc = is_tool_resume || is_idle_continuation;
     history_gc::record_session(gemini_dir, &proc.session_id);
 
     if !is_tool_resume {
