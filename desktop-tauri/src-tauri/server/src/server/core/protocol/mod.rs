@@ -44,6 +44,7 @@ pub mod responses;
 pub mod responses_outbound;
 mod responses_phase;
 pub mod tool_plan;
+pub mod tool_schema;
 pub mod usage;
 
 use std::borrow::Cow;

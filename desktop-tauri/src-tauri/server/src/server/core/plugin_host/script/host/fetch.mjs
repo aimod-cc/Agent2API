@@ -6,6 +6,17 @@ import { observeLoginRequest, loginNetworkError } from "./login-network.mjs"
 import { cachedCatalogResponse } from "./catalog.mjs"
 
 export const scope = new AsyncLocalStorage()
+const BACKGROUND_CLEANUP_GRACE_MS = 30_000
+
+function hasOpenResources(context) {
+  return (context?.resources?.size ?? 0) > 0
+    || (context?.localCleanups?.size ?? 0) > 0
+    || (context?.sockets?.size ?? 0) > 0
+}
+
+function notifyDrained(context) {
+  if (!hasOpenResources(context)) context?.onDrain?.()
+}
 
 function headersOf(input, init) {
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -80,11 +91,13 @@ async function perform(input, init = {}) {
   } catch (error) {
     cancelOpening()
     context.resources?.delete(id)
+    notifyDrained(context)
     void opening.then(() => rpc("script.http.close", { id })).catch(() => {})
     if (context.network) context.network.tried = true
     if (loginExchange) loginNetworkError(context)
     throw error
   } finally { signal.removeEventListener("abort", cancelOpening) }
+  if (head.id !== id) context.resources?.delete(id)
   context.resources?.add(head.id)
   if (context.network) {
     context.network.tried = true
@@ -99,6 +112,7 @@ async function perform(input, init = {}) {
     context.localCleanups?.delete(dispose)
     signal.removeEventListener("abort", abort)
     void rpc("script.http.close", { id: head.id }).catch(() => {})
+    notifyDrained(context)
   }
   const abort = () => {
     close()
@@ -157,4 +171,44 @@ export async function cleanup(context) {
   context.sockets?.clear()
   await Promise.allSettled([...context.resources ?? []].map(id => rpc("script.http.close", { id })))
   context.resources?.clear()
+  notifyDrained(context)
+}
+
+export function deferCleanup(context, graceMs = BACKGROUND_CLEANUP_GRACE_MS) {
+  if (!context) return Promise.resolve()
+  if (context.signal?.aborted || !hasOpenResources(context) || !(graceMs > 0)) {
+    return cleanup(context)
+  }
+  context.closed = true
+  let settled = false
+  let timer
+  const finish = () => {
+    if (settled) return
+    settled = true
+    if (timer) clearTimeout(timer)
+    context.lifetime?.removeEventListener("abort", onLifetimeAbort)
+    if (context.onDrain === checkDrain) context.onDrain = undefined
+  }
+  const checkDrain = () => {
+    if (!hasOpenResources(context)) finish()
+  }
+  const onLifetimeAbort = () => {
+    finish()
+    context.controller?.abort(context.lifetime?.reason)
+    void cleanup(context)
+  }
+  context.onDrain = checkDrain
+  if (context.lifetime) {
+    if (context.lifetime.aborted) {
+      finish()
+      return cleanup(context)
+    }
+    context.lifetime.addEventListener("abort", onLifetimeAbort, { once: true })
+  }
+  timer = setTimeout(() => {
+    finish()
+    void cleanup(context)
+  }, graceMs)
+  timer.unref?.()
+  return Promise.resolve()
 }

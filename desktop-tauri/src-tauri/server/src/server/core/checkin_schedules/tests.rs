@@ -342,3 +342,186 @@ fn patch_entry_updates_runtime_fields_without_overwriting_saved_providers() {
         },
     );
 }
+
+#[test]
+fn rolling_until_within_or_before_window_is_randomized_and_stable() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:00:30+08:00")
+        .unwrap()
+        .with_timezone(&crate::server::core::beijing::offset());
+    let midnight_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:00:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    let window_start = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:01:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    let window_end = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:10:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    let mid_window_until = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:04:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    let afternoon_until = chrono::DateTime::parse_from_rfc3339("2026-12-18T16:30:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+
+    let mut schedule = Schedule {
+        id: "default".to_string(),
+        label: "默认".to_string(),
+        enabled: true,
+        time: "00:01".to_string(),
+        time_end: "00:10".to_string(),
+        providers: vec!["lobsterai".to_string()],
+        provider_times: Default::default(),
+        retry_time: "00:10".to_string(),
+        retry_gap_minutes: 10,
+        retry_limit: 2,
+        last_fired_date: None,
+        last_fired_providers: Default::default(),
+        last_retried_providers: Default::default(),
+        last_result: None,
+        account_plan: Default::default(),
+    };
+
+    let mut targets = Vec::new();
+    for idx in 0..8 {
+        targets.push((
+            "lobsterai".to_string(),
+            json!({
+                "id": format!("acc-{idx}"),
+                "dailyCheckin": {
+                    "kind": "rolling",
+                    "at": midnight_ms - 3_600_000,
+                    "until": midnight_ms,
+                    "completed": true,
+                    "completedCount": 1,
+                    "totalCount": 1,
+                    "sourcesComplete": true,
+                }
+            }),
+        ));
+    }
+    targets.push((
+        "lobsterai".to_string(),
+        json!({
+            "id": "acc-mid",
+            "dailyCheckin": {
+                "kind": "rolling",
+                "at": mid_window_until - 86_400_000,
+                "until": mid_window_until,
+                "completed": true,
+                "completedCount": 1,
+                "totalCount": 1,
+                "sourcesComplete": true,
+            }
+        }),
+    ));
+    targets.push((
+        "lobsterai".to_string(),
+        json!({
+            "id": "acc-afternoon",
+            "dailyCheckin": {
+                "kind": "rolling",
+                "at": afternoon_until - 86_400_000,
+                "until": afternoon_until,
+                "completed": true,
+                "completedCount": 1,
+                "totalCount": 1,
+                "sourcesComplete": true,
+            }
+        }),
+    ));
+
+    let plan = account_plan::prepare(&schedule, &targets, now).unwrap();
+
+    let mut midnight_times = std::collections::BTreeSet::new();
+    for idx in 0..8 {
+        let planned = plan.accounts.get(&format!("acc-{idx}")).unwrap();
+        assert!(
+            (window_start..=window_end).contains(&planned.at),
+            "acc-{idx} planned at {} outside [{window_start}, {window_end}]",
+            planned.at
+        );
+        midnight_times.insert(planned.at);
+    }
+    assert!(
+        midnight_times.len() > 1,
+        "expected midnight rolling accounts to be staggered across the window"
+    );
+
+    let mid_planned = plan.accounts.get("acc-mid").unwrap();
+    assert!(
+        (mid_window_until..=window_end).contains(&mid_planned.at),
+        "acc-mid planned at {} outside [{mid_window_until}, {window_end}]",
+        mid_planned.at
+    );
+
+    let afternoon_planned = plan.accounts.get("acc-afternoon").unwrap();
+    assert_eq!(afternoon_planned.at, afternoon_until);
+
+    // 重复 prepare 且窗口未变时，已分配的随机时间应保持稳定不重抽。
+    schedule.account_plan = plan.clone();
+    let second = account_plan::prepare(&schedule, &targets, now).unwrap();
+    assert_eq!(second, plan);
+}
+
+#[test]
+fn extend_providers_once_restores_missing_workbuddy_intl_once_and_respects_uncheck() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::extend_providers_once_restores_missing_workbuddy_intl_once_and_respects_uncheck"
+        ),
+        || {
+            let (_dir, _db) = init_isolated_db();
+            auto_checkin::write_state(json!({
+                "enabled": true,
+                "providersVersion": 6,
+                "schedules": [{
+                    "id": "default",
+                    "enabled": true,
+                    "time": "00:01",
+                    "timeEnd": "00:10",
+                    "retryTime": "00:10",
+                    "providers": ["workbuddy", "raccoon", "intern-inkstone"],
+                    "providerTimes": {
+                        "intern-inkstone": "08:30"
+                    }
+                }]
+            }));
+
+            assert!(extend_providers_once());
+            let entries = list();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(
+                entries[0].providers,
+                vec!["workbuddy", "workbuddy-intl", "raccoon", "intern-inkstone"]
+            );
+            assert_eq!(
+                entries[0].provider_times.get("intern-inkstone").map(String::as_str),
+                Some("08:30")
+            );
+            assert_eq!(
+                auto_checkin::raw_object()
+                    .get("providersVersion")
+                    .and_then(Value::as_i64),
+                Some(auto_checkin::PROVIDERS_VERSION)
+            );
+
+            // 幂等：版本号到位后再次调用不再改动
+            assert!(!extend_providers_once());
+
+            // 用户之后显式取消勾选 workbuddy-intl 应生效且不再被补回
+            let updated = upsert(&json!({
+                "id": "default",
+                "time": "00:01",
+                "timeEnd": "00:10",
+                "retryTime": "00:10",
+                "providers": ["workbuddy", "raccoon", "intern-inkstone"]
+            }))
+            .expect("取消勾选 workbuddy-intl 应成功");
+            assert!(!updated.providers.iter().any(|id| id == "workbuddy-intl"));
+            assert!(!extend_providers_once());
+            assert!(!list()[0].providers.iter().any(|id| id == "workbuddy-intl"));
+        },
+    );
+}

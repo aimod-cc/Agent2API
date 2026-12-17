@@ -27,6 +27,17 @@ fn unavailable() -> GatewayError {
     GatewayError::with_status(409, "托管登录执行体已关闭、停用或换代，请重新发起")
 }
 
+pub(super) fn unavailable_because(guard: &'static str, detail: &'static str) -> GatewayError {
+    crate::server::logging::log(
+        "[Login][WasmManaged]",
+        &format!("托管登录执行体守卫拦截: guard={guard} ({detail})"),
+    );
+    GatewayError::with_status(
+        409,
+        format!("托管登录执行体已关闭、停用或换代，请重新发起（{detail}）"),
+    )
+}
+
 pub(super) fn guard_ordinary(options: &Options, method: &str, params: &Value) -> Result<(), proto::WireError> {
     let managed_flow = params["flow"].as_str().is_some_and(|flow| flow.starts_with("managed_"))
         || params["payload"]["flow"].as_str().is_some_and(|flow| flow.starts_with("managed_"));

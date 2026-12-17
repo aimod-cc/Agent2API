@@ -427,11 +427,15 @@ fn queue_from(
 
 pub(super) fn manual_callback(task: &super::LoginTaskHandle, interaction: &str, raw: &str) -> Result<QueuedCallback, GatewayError> {
     let session = super::session(task)?;
+    if session.local_source.as_ref().is_none_or(|source| !source.is_current()) {
+        return Err(super::unavailable_because("trae.manual_source_revoked", "原面板会话已失效或过期"));
+    }
     let (receiver, callback) = {
-        let state = session.state.lock().map_err(|_| unavailable())?;
-        if state.step.as_ref().is_none_or(|step| step.id != interaction || step.status != "ready")
-            || session.local_source.as_ref().is_none_or(|source| !source.is_current()) { return Err(unavailable()); }
-        let context = state.trae.context.as_ref().ok_or_else(unavailable)?;
+        let state = session.state.lock().map_err(|_| super::unavailable_because("trae.manual_state_poisoned", "托管会话状态锁异常"))?;
+        if state.step.as_ref().is_none_or(|step| step.id != interaction || step.status != "ready") {
+            return Err(super::unavailable_because("trae.manual_step_not_ready", "当前登录步骤已变化或未就绪"));
+        }
+        let context = state.trae.context.as_ref().ok_or_else(|| super::unavailable_because("trae.manual_context_missing", "Trae 托管登录上下文尚未就绪"))?;
         (context.receiver.clone(), context.protocol.callback.clone())
     };
     let input = callback::parse_manual_url(raw, &callback)?;
@@ -440,11 +444,14 @@ pub(super) fn manual_callback(task: &super::LoginTaskHandle, interaction: &str, 
 
 pub(super) fn claim(call: &Call, queued: QueuedCallback) -> Result<AuthCodeReceipt, GatewayError> {
     call.validate(call.provider())?;
-    let owner = queued.receiver.upgrade().ok_or_else(unavailable)?;
-    let mut state = call.session.state.lock().map_err(|_| unavailable())?;
+    if matches!(queued.source, CallbackSource::Authenticated)
+        && call.session.local_source.as_ref().is_none_or(|source| !source.is_current())
+    {
+        return Err(super::unavailable_because("trae.claim_source_revoked", "原面板会话已失效或过期"));
+    }
+    let owner = queued.receiver.upgrade().ok_or_else(|| super::unavailable_because("trae.claim_receiver_dropped", "本地回调监听器已关闭"))?;
+    let mut state = call.session.state.lock().map_err(|_| super::unavailable_because("trae.claim_state_poisoned", "托管会话状态锁异常"))?;
     if !call.session.valid()
-        || matches!(queued.source, CallbackSource::Authenticated)
-            && call.session.local_source.as_ref().is_none_or(|source| !source.is_current())
         || !applies(call.provider(), call.method_index())
         || !call.is_callback()
         || state.active.as_deref() != Some(call.id())

@@ -119,16 +119,32 @@ pub fn prepare(
                 .get("dailyCheckin")
                 .and_then(crate::server::core::account_store::checkin_state::rolling_until)
             {
-                let existing = plan.accounts.get(&entry_key);
-                let at = until.max(start);
+                let existing = plan
+                    .accounts
+                    .get(&entry_key)
+                    .filter(|existing| existing.provider == *target_key);
                 let attempted_at = existing
-                    .filter(|existing| existing.provider == *target_key)
                     .and_then(|existing| existing.attempted_at)
                     .filter(|attempted| *attempted >= until);
                 let completed_at = existing
-                    .filter(|existing| existing.provider == *target_key)
                     .and_then(|existing| existing.completed_at)
                     .filter(|completed| *completed >= until);
+                let at = if until <= end {
+                    let window_start = until.max(start);
+                    if attempted_at.is_some() {
+                        existing.map(|existing| existing.at).unwrap_or(window_start)
+                    } else if let Some(existing) = existing.filter(|existing| {
+                        !changed.contains(target_key)
+                            && (window_start..=end).contains(&existing.at)
+                    }) {
+                        existing.at
+                    } else {
+                        let lower = window_start.max(now.timestamp_millis().min(end));
+                        random_time(lower, end)?
+                    }
+                } else {
+                    until
+                };
                 plan.accounts.insert(
                     entry_key,
                     PlannedAccount {
