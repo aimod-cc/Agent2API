@@ -115,7 +115,7 @@ const LEGACY_CLINE_ID: &str = "cline";
 ///
 /// 没有任何改动时返回 None，**不落盘**（与各家的种子同一纪律：启动路径上
 /// 只读不写的成本必须为零）。
-pub fn migrate_cline_split() -> Option<String> {
+pub fn migrate_cline_split() -> (super::SplitMigrationOutcome, Option<String>) {
     let mut rules = current();
     let mut touched = false;
     let mut summary: Vec<String> = Vec::new();
@@ -179,13 +179,24 @@ pub fn migrate_cline_split() -> Option<String> {
     }
 
     if !touched {
-        return None;
+        return (super::SplitMigrationOutcome::Nothing, None);
     }
-    save(&rules);
-    Some(format!(
-        "🔀 Cline 已拆为 Cline Free / Cline Pass 两家，存量规则已迁移（{}）",
-        summary.join("；")
-    ))
+    if !save(&rules) {
+        return (
+            super::SplitMigrationOutcome::Failed,
+            Some(format!(
+                "⚠️  Cline 拆池的模型规则迁移未能落盘（{}）：下次启动会重试",
+                summary.join("；")
+            )),
+        );
+    }
+    (
+        super::SplitMigrationOutcome::Done,
+        Some(format!(
+            "🔀 Cline 已拆为 Cline Free / Cline Pass 两家，存量规则已迁移（{}）",
+            summary.join("；")
+        )),
+    )
 }
 
 /// 模型 id → 它属于哪个池（**迁移专用**的薄封装）。

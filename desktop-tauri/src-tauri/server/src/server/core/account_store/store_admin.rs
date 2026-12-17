@@ -770,8 +770,14 @@ impl AccountStore {
         }
 
         // ④ Cline 拆池改名（见 `migrate_cline_accounts`）。放在最后：
-        // 它改的是 id，而 ②③ 的整队要按**旧** id 分组看
-        let cline_renamed = Self::migrate_cline_accounts(&mut state);
+        // 它改的是 id，而 ②③ 的整队要按**旧** id 分组看。
+        // 仅在尚未写下 `clineSplitMigrated` 一次性标记时执行，避免插件复用 `"cline"`
+        // 后在每次重启被误迁到 `cline-pass`（issue #942）。
+        let cline_renamed = if crate::server::config::cline_split_migrated() {
+            0
+        } else {
+            Self::migrate_cline_accounts(&mut state)
+        };
 
         // ⑤ WorkBuddy 国际版拆家（见 `migrate_workbuddy_intl_accounts`）。
         // 只改 `provider`、**不改 id**，因此放在 ②③ 之后没有顺序约束；
@@ -1029,12 +1035,43 @@ impl AccountStore {
     /// 就多了一处可能与 provider 不一致的事实（而读它的代码已经删光了）。
     ///
     /// 幂等：改完 provider 就不再命中第一条判据，再跑一遍无事发生。
+    fn is_plugin_record(record: &StoredAccount) -> bool {
+        record.get("pluginSecret").is_some_and(|value| !value.is_null())
+            || record.get("pluginPublic").is_some_and(|value| !value.is_null())
+    }
+
+    /// 库里是否存在指定 provider 的插件账号（带非空 `pluginSecret` / `pluginPublic`）。
+    pub(crate) fn has_plugin_provider_accounts(&self, provider: &str) -> bool {
+        let _guard = self.guard();
+        let state = self.load(&_guard);
+        state
+            .accounts
+            .iter()
+            .any(|record| record.provider() == provider && Self::is_plugin_record(record))
+    }
+
+    /// 库里是否仍残留旧版内置 Cline 账号（`provider == "cline"` 且非插件形态）。
+    pub(crate) fn has_legacy_cline_accounts(&self) -> bool {
+        let _guard = self.guard();
+        let state = self.load(&_guard);
+        state
+            .accounts
+            .iter()
+            .any(|record| record.provider() == "cline" && !Self::is_plugin_record(record))
+    }
+
     fn migrate_cline_accounts(state: &mut AccountState) -> usize {
         /// 拆分前的 Cline provider id（只出现在这里）
         const LEGACY_CLINE_ID: &str = "cline";
         let mut renamed = 0usize;
         for record in state.accounts.iter_mut() {
             if record.provider() != LEGACY_CLINE_ID {
+                continue;
+            }
+            // 插件落库的账号带 `pluginSecret` / `pluginPublic`，绝非旧内置 Cline 记录；
+            // 即使在首次升级尚未写入 `clineSplitMigrated` 标记时也必须跳过，防止把
+            // Cline 插件账号误归到已下线模板 `cline-pass` 而被隐藏（issue #942）。
+            if Self::is_plugin_record(record) {
                 continue;
             }
             let pool = crate::server::core::providers::cline::models::Pool::parse(
@@ -1277,5 +1314,54 @@ fn rewrite_models_arrays(value: &mut Value, mapping: &HashMap<String, String>) -
             changed
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod cline_split_tests {
+    use super::*;
+
+    fn account_from(value: Value) -> StoredAccount {
+        StoredAccount::from_value(value).expect("valid account json")
+    }
+
+    #[test]
+    fn migrate_cline_accounts_skips_plugin_records_and_migrates_legacy_ones() {
+        let mut state = AccountState {
+            priority_scope: Some(PRIORITY_SCOPE_GLOBAL.to_string()),
+            accounts: vec![
+                account_from(json!({
+                    "id": "cline-plugin-1",
+                    "provider": "cline",
+                    "pluginSecret": { "refreshToken": "tok" },
+                    "pluginPublic": { "email": "plugin@example.com" }
+                })),
+                account_from(json!({
+                    "id": "cline-usr-free",
+                    "provider": "cline",
+                    "pool": "free",
+                    "refreshToken": "legacy-free"
+                })),
+                account_from(json!({
+                    "id": "cline-usr-pass",
+                    "provider": "cline",
+                    "refreshToken": "legacy-pass"
+                })),
+            ],
+        };
+
+        let renamed = AccountStore::migrate_cline_accounts(&mut state);
+        assert_eq!(renamed, 2);
+
+        assert_eq!(state.accounts[0].provider(), "cline");
+        assert_eq!(state.accounts[0].id(), "cline-plugin-1");
+        assert!(AccountStore::is_plugin_record(&state.accounts[0]));
+
+        assert_eq!(state.accounts[1].provider(), "cline-free");
+        assert_eq!(state.accounts[1].id(), "cline-free-usr-free");
+        assert!(state.accounts[1].get("pool").is_none());
+
+        assert_eq!(state.accounts[2].provider(), "cline-pass");
+        assert_eq!(state.accounts[2].id(), "cline-pass-usr-pass");
     }
 }
