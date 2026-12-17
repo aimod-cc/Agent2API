@@ -129,7 +129,7 @@ pub(super) fn unavailable_because(guard: &'static str, detail: &'static str) -> 
     );
     GatewayError::with_status(
         409,
-        format!("托管登录已结束、过期或执行体已变化，请重新发起（{detail}，guard={guard}）"),
+        format!("托管登录已结束、过期或执行体已变化，请重新发起（{detail}）"),
     )
 }
 
