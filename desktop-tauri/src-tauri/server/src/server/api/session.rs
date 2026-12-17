@@ -2000,6 +2000,26 @@ fn callback_preserves_forwarded_scheme_and_raw_query() {
     assert_eq!(original_callback_url(&absolute, &headers).unwrap(), absolute.to_string());
 }
 
+#[test]
+fn session_revision_changes_when_provider_groups_change() {
+    let base = json!({
+        "accounts": {
+            "accounts": [],
+            "providerGroups": { "groups": [], "assignments": {} }
+        }
+    });
+    let updated = json!({
+        "accounts": {
+            "accounts": [],
+            "providerGroups": {
+                "groups": [{ "id": "pg-1", "name": "订阅组", "color": "blue" }],
+                "assignments": { "workbuddy": "pg-1" }
+            }
+        }
+    });
+    assert_ne!(session_revision(&base, true), session_revision(&updated, true));
+}
+
 // ─── POST /api/session/refresh ──────────────────────────────
 
 /// POST /api/session/refresh
