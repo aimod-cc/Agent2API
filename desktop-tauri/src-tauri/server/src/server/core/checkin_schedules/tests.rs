@@ -463,3 +463,65 @@ fn rolling_until_within_or_before_window_is_randomized_and_stable() {
     let second = account_plan::prepare(&schedule, &targets, now).unwrap();
     assert_eq!(second, plan);
 }
+
+#[test]
+fn extend_providers_once_restores_missing_workbuddy_intl_once_and_respects_uncheck() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::extend_providers_once_restores_missing_workbuddy_intl_once_and_respects_uncheck"
+        ),
+        || {
+            let (_dir, _db) = init_isolated_db();
+            auto_checkin::write_state(json!({
+                "enabled": true,
+                "providersVersion": 6,
+                "schedules": [{
+                    "id": "default",
+                    "enabled": true,
+                    "time": "00:01",
+                    "timeEnd": "00:10",
+                    "retryTime": "00:10",
+                    "providers": ["workbuddy", "raccoon", "intern-inkstone"],
+                    "providerTimes": {
+                        "intern-inkstone": "08:30"
+                    }
+                }]
+            }));
+
+            assert!(extend_providers_once());
+            let entries = list();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(
+                entries[0].providers,
+                vec!["workbuddy", "workbuddy-intl", "raccoon", "intern-inkstone"]
+            );
+            assert_eq!(
+                entries[0].provider_times.get("intern-inkstone").map(String::as_str),
+                Some("08:30")
+            );
+            assert_eq!(
+                auto_checkin::raw_object()
+                    .get("providersVersion")
+                    .and_then(Value::as_i64),
+                Some(auto_checkin::PROVIDERS_VERSION)
+            );
+
+            // 幂等：版本号到位后再次调用不再改动
+            assert!(!extend_providers_once());
+
+            // 用户之后显式取消勾选 workbuddy-intl 应生效且不再被补回
+            let updated = upsert(&json!({
+                "id": "default",
+                "time": "00:01",
+                "timeEnd": "00:10",
+                "retryTime": "00:10",
+                "providers": ["workbuddy", "raccoon", "intern-inkstone"]
+            }))
+            .expect("取消勾选 workbuddy-intl 应成功");
+            assert!(!updated.providers.iter().any(|id| id == "workbuddy-intl"));
+            assert!(!extend_providers_once());
+            assert!(!list()[0].providers.iter().any(|id| id == "workbuddy-intl"));
+        },
+    );
+}
