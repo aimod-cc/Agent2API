@@ -29,7 +29,7 @@ struct ChallengesRequest {
 }
 
 fn default_challenge_count() -> usize {
-    2
+    3
 }
 
 #[derive(Deserialize)]
