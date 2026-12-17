@@ -228,6 +228,53 @@ fn shell_path(path: &Path) -> String {
     }
 }
 
+/// 构造 Windows NSIS 安装包启动参数。
+///
+/// 静默升级时传入 `/S /R /UPDATE`，并在命令行**末尾**追加不带引号的
+/// `/D=<当前运行目录>`（NSIS 规范要求 `/D=` 必须放在最后且不能加引号，即使路径含空格）。
+/// 这样即使注册表记录缺失、来自旧 `HKCU` 用户级安装，或曾被此前一次回落到 C 盘的
+/// 更新改写，本次升级仍会原地覆盖当前正在运行的旧版本并同步刷新注册表。
+#[cfg(any(windows, test))]
+fn format_windows_installer_args(silent: bool, install_dir: Option<&str>) -> String {
+    if !silent {
+        return String::new();
+    }
+    let mut args = "/S /R /UPDATE".to_string();
+    if let Some(dir) = install_dir.and_then(sanitize_nsis_install_dir) {
+        args.push_str(" /D=");
+        args.push_str(&dir);
+    }
+    args
+}
+
+/// 规范化用于 NSIS `/D=` 的安装目录字符串：去除 Windows `\\?\` / `\\?\UNC\` 前缀、
+/// 首尾空白及末尾多余分隔符，并拒绝空值、包含引号/控制字符或裸盘符根（如 `C:\`）的路径。
+#[cfg(any(windows, test))]
+fn sanitize_nsis_install_dir(raw: &str) -> Option<String> {
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        raw.strip_prefix(r"\\?\").unwrap_or(raw).to_string()
+    };
+    let trimmed = stripped.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch == '"' || ch == '\0' || ch == '\r' || ch == '\n')
+    {
+        return None;
+    }
+    let normalized = trimmed.trim_end_matches(['\\', '/']);
+    if normalized.is_empty() {
+        return None;
+    }
+    let bytes = normalized.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
+    Some(normalized.to_string())
+}
+
 /// Windows 上的安装包启动：必须走 `ShellExecuteW` + `runas` 提权。
 ///
 /// ── 为什么不能用 `Command::spawn`（提权后必然踩到）────────────────
@@ -267,8 +314,14 @@ fn launch_installer_elevated(path: &Path, silent: bool) -> Result<(), String> {
     // runas = 提权启动；安装包自身带 requireAdministrator 清单
     let operation = to_wide("runas");
     let file = to_wide(&shell_path(path));
-    // /S 静默，/R 装完自动重启（与改动前的行为一致）
-    let parameters = if silent { to_wide("/S /R") } else { to_wide("") };
+    // /S 静默，/R 装完自动重启，/UPDATE 标记为升级，末尾 /D=<当前目录> 强制原地覆盖
+    let current_install_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.to_string_lossy().into_owned()));
+    let parameters = to_wide(&format_windows_installer_args(
+        silent,
+        current_install_dir.as_deref(),
+    ));
     let directory = path
         .parent()
         .map(|dir| to_wide(&shell_path(dir)))
@@ -385,4 +438,55 @@ pub fn open_download_dir(selected: Option<&str>) -> Result<PathBuf, String> {
     }
 
     Ok(verified.unwrap_or(dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_installer_args_non_silent_is_empty() {
+        assert_eq!(
+            format_windows_installer_args(false, Some(r"D:\Apps\Agent2API")),
+            ""
+        );
+    }
+
+    #[test]
+    fn windows_installer_args_appends_unquoted_install_dir_last() {
+        assert_eq!(
+            format_windows_installer_args(true, Some(r"D:\My Apps\Agent2API")),
+            r"/S /R /UPDATE /D=D:\My Apps\Agent2API"
+        );
+    }
+
+    #[test]
+    fn windows_installer_args_strips_verbatim_prefix_and_trailing_slash() {
+        assert_eq!(
+            format_windows_installer_args(true, Some(r"\\?\D:\Apps\Agent2API\")),
+            r"/S /R /UPDATE /D=D:\Apps\Agent2API"
+        );
+        assert_eq!(
+            format_windows_installer_args(true, Some(r"\\?\UNC\server\share\Agent2API\")),
+            r"/S /R /UPDATE /D=\\server\share\Agent2API"
+        );
+    }
+
+    #[test]
+    fn windows_installer_args_omits_invalid_or_root_install_dir() {
+        assert_eq!(format_windows_installer_args(true, None), "/S /R /UPDATE");
+        assert_eq!(format_windows_installer_args(true, Some("")), "/S /R /UPDATE");
+        assert_eq!(
+            format_windows_installer_args(true, Some(r"C:\")),
+            "/S /R /UPDATE"
+        );
+        assert_eq!(
+            format_windows_installer_args(true, Some(r#"D:\Apps\"Agent2API""#)),
+            "/S /R /UPDATE"
+        );
+        assert_eq!(
+            format_windows_installer_args(true, Some("D:\\Apps\nAgent2API")),
+            "/S /R /UPDATE"
+        );
+    }
 }
