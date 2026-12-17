@@ -12,8 +12,9 @@ fn hermes_gateway_apply_default_read_coexist_delete_and_restore() {
             assert!(def.gateway);
             assert_eq!(def.behavior, "providers");
 
-            let dir = crate::paths::config_dir().join(".hermes");
-            std::fs::create_dir_all(&dir).unwrap();
+            let raw_dir = crate::paths::config_dir().join(".hermes");
+            std::fs::create_dir_all(&raw_dir).unwrap();
+            let dir = std::fs::canonicalize(&raw_dir).unwrap_or(raw_dir);
             let config_path = dir.join("config.yaml");
             let env_path = dir.join(".env");
             let original_yaml = "\
