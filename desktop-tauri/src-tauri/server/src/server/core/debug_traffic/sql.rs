@@ -180,14 +180,10 @@ pub(super) fn upsert_entry(conn: &Connection, entry: &TrafficEntry) -> rusqlite:
     Ok(())
 }
 
-/// 存储概况：条数与已保存文本字节合计。
-pub(super) fn count_and_bytes(conn: &Connection) -> rusqlite::Result<(usize, i64)> {
-    let (count, bytes): (i64, i64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM debug_traffic",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    Ok((count.max(0) as usize, bytes.max(0)))
+/// 表内记录数（走时间索引仅统计行数，不触发正文/size 列读取）。
+pub(super) fn count_rows(conn: &Connection) -> rusqlite::Result<usize> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM debug_traffic", [], |row| row.get(0))?;
+    Ok(count.max(0) as usize)
 }
 
 /// 按 id 取一条（同 id 多行时取 ts 最大的，再以 rowid 兜底 —— 与改造前

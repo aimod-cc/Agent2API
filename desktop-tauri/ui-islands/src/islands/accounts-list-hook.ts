@@ -75,9 +75,10 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
     if (shared().wbApp?.currentPage !== 'accounts' || document.hidden) return
     const run = ++generation.current
     const search = query.q?.trim() || ''
-    const delay = search && requestedSearch.current !== search ? 200 : 0
-    requestedSearch.current = search
     const background = current.current.state.key === key && Boolean(current.current.state.data)
+    // 切回页面时列表索引与余额快照常先后触发两次 revision 变更，短窗合并为一次查询。
+    const delay = search && requestedSearch.current !== search ? 200 : background ? 120 : 0
+    requestedSearch.current = search
     setState({ key, contentKey, revision, data: visible.current, loading: true, error: '' })
     const timer = window.setTimeout(() => { void queryAccountPage({ ...query, metadataOnly: background }).then(first => {
       if (run !== generation.current) return
@@ -179,7 +180,7 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
       if (detailErrorIds.size > 0) return
       pendingRecoveryClear.current = false
     }
-    if (state.loading || shared().wbApp?.currentPage !== 'accounts' || document.hidden) return
+    if (state.loading || state.key !== key || shared().wbApp?.currentPage !== 'accounts' || document.hidden) return
     const scope = `${generation.current}:${recoveryRevision}`
     if (staleReadScope.current !== scope) {
       staleReadScope.current = scope

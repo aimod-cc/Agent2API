@@ -60,8 +60,11 @@ body {
   .shell { height: 100dvh; }
 }
 
-/* 放到 @layer base 里并对齐 globals.css 的层序，避免未分层的重置压过组件库 @layer utilities 的间距类（mb-2、mt-1 等）。 */
-@layer theme, base, components, utilities;
+/* 放到 @layer base 里并对齐组件库编译产物（islands/ui.css）的层序，避免未分层的重置压过 @layer utilities 的间距类。
+   注意：必须把 Tailwind v4 的 properties 层排在最前面；tokens.css 早于 ui.css 加载，若此处漏写 properties，
+   浏览器会把 ui.css 里的 @layer properties 追加到 utilities 之后，导致 WebKit/旧版浏览器触发的 --tw-* 兜底归零规则
+   反过来压过 -translate-x-1/2 等工具类，引发弹窗等居中元素偏移到屏幕右下象限（issue #924）。 */
+@layer properties, theme, base, components, utilities;
 
 @layer base {
   h1, h2, h3, h4, p { margin: 0; }

@@ -10,7 +10,7 @@ use super::*;
 /// 立刻用新值（转发层逐请求读快照），后者保证写盘时不吃掉 config.json 里的
 /// 其它字段。返回是否落盘成功（失败时内存仍已更新，见调用点）。
 pub fn set_debug_mode(enabled: bool) -> bool {
-    update(|config| {
+    update_single_key(KEY_DEBUG_MODE, false, |config| {
         config
             .raw
             .insert(KEY_DEBUG_MODE.to_string(), Value::Bool(enabled));

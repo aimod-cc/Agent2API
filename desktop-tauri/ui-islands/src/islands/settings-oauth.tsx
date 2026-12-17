@@ -1,5 +1,6 @@
 import { target } from './desktop-connection'
 import * as React from 'react'
+import { consumeBootstrapSection } from './settings-state/settings-bootstrap'
 import {
   Alert,
   Badge,
@@ -189,7 +190,7 @@ export function OauthSettingsPanel() {
     setBusy(true)
     setError('')
     try {
-      const data = await shared().workbuddyDesktop?.getOauthSettings?.() as PanelOauthSettingsData | undefined
+      const data = await consumeBootstrapSection('oauthSettings', () => shared().workbuddyDesktop?.getOauthSettings?.() ?? Promise.resolve(undefined)) as PanelOauthSettingsData | undefined
       accept(data)
     } catch (failure) {
       setError(errorMessage(failure))

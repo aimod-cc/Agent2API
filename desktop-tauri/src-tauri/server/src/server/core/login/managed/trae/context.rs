@@ -79,7 +79,7 @@ impl ProtocolContext {
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let (public, private) = device_keys()?;
         let device_id = digits()?;
-        let machine_id = uuid()?;
+        let machine_id = random_hex(32)?;
         let trace = uuid()?;
         let platform = match std::env::consts::OS {
             "windows" => "windows",
@@ -186,14 +186,29 @@ fn digits() -> Result<String, GatewayError> {
     for _ in 0..16 {
         let mut bytes = Zeroizing::new([0u8; 32]);
         getrandom::getrandom(&mut *bytes).map_err(|_| invalid())?;
-        for &byte in bytes.iter().filter(|byte| **byte < 250) {
-            result.push(char::from(b'0' + byte % 10));
-            if result.len() == 16 {
+        for &byte in bytes.iter() {
+            if result.is_empty() {
+                if byte < 252 {
+                    result.push(char::from(b'1' + byte % 9));
+                }
+            } else if byte < 250 {
+                result.push(char::from(b'0' + byte % 10));
+            }
+            if result.len() == 15 {
                 return Ok(result);
             }
         }
     }
     Err(invalid())
+}
+
+fn random_hex(count: usize) -> Result<String, GatewayError> {
+    let mut bytes = vec![0u8; count];
+    getrandom::getrandom(&mut bytes).map_err(|_| invalid())?;
+    Ok(bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>())
 }
 
 fn uuid() -> Result<String, GatewayError> {

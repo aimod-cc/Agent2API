@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { consumeBootstrapSection } from './settings-state/settings-bootstrap'
 import { t } from '../i18n'
 
 export type ModelPriceTier = {
@@ -73,11 +74,13 @@ type BridgeWithPricing = {
 const STORAGE_KEY = 'workbuddy-pricing-display-v1'
 const PRICING_EVENT = 'wb-pricing-changed'
 
-type DisplayState = {
+export type PricingDisplay = {
   currency: 'usd' | 'cny'
   exchangeRate: number
   fx: FxSnapshot
 }
+
+type DisplayState = PricingDisplay
 
 let cachedDisplay: DisplayState = readStoredDisplay()
 
@@ -160,7 +163,8 @@ export async function refreshExchangeRate(): Promise<FxSnapshot | null> {
 export async function loadPricingSettings(): Promise<ModelPricingSettings | null> {
   const bridge = (window as unknown as BridgeWithPricing).workbuddyDesktop
   if (!bridge?.getModelPricing) return null
-  const view = await bridge.getModelPricing()
+  const view = await consumeBootstrapSection('modelPricing', () => bridge.getModelPricing!())
+  if (!view) return null
   updateCachedDisplay({
     currency: view.currency,
     exchangeRate: view.fx?.rate,

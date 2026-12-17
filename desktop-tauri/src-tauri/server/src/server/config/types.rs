@@ -527,7 +527,8 @@ pub const DEFAULT_MODEL_REFRESH_MINUTES: i64 = 60;
 /// 日志与请求日志页优先由增量事件驱动按需刷新，空闲期不再每秒轮询数据库。
 pub const DEFAULT_LOGS_AUTO_REFRESH_SECONDS: i64 = 5;
 pub const DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS: i64 = 5;
-pub const DEFAULT_REPORT_AUTO_REFRESH_SECONDS: i64 = 1;
+/// 报表聚合默认间隔（秒）：避免在大体量请求表上每秒重算全量 7 天汇总与热力图。
+pub const DEFAULT_REPORT_AUTO_REFRESH_SECONDS: i64 = 15;
 /// 软件版本检查默认间隔（分钟）：每 20 分钟查一次 GitHub 最新发布。
 ///
 /// 默认软件更新自动检查间隔（分钟）：4 小时。

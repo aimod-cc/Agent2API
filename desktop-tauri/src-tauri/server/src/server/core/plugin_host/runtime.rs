@@ -152,7 +152,7 @@ pub(super) fn provider_infos() -> Vec<proto::ProviderInfo> {
             .collect::<Vec<_>>(),
         Err(_) => return Vec::new(),
     };
-    hosts
+    let mut list: Vec<proto::ProviderInfo> = hosts
         .into_iter()
         .flat_map(|(host, providers)| {
             let infos = host
@@ -171,19 +171,28 @@ pub(super) fn provider_infos() -> Vec<proto::ProviderInfo> {
                 .unwrap_or_default();
             infos
         })
-        .collect()
+        .collect();
+    // 热更新切换窗口内旧宿主已从 runtime 移除，但 registry 仍保留只读元数据；补齐以避免能力位断档。
+    for info in super::registry::provider_infos() {
+        if !list.iter().any(|existing| existing.id.as_str() == info.id.as_str()) {
+            list.push(info);
+        }
+    }
+    list
 }
 
 pub(super) fn provider_info(provider: &str) -> Option<proto::ProviderInfo> {
     if !super::serves_provider(provider) {
         return None;
     }
-    let host = host_for_provider(provider)?;
-    let infos = host.providers.lock().ok()?;
-    infos
-        .iter()
-        .find(|info| info.id.as_str() == provider)
-        .cloned()
+    if let Some(host) = host_for_provider(provider) {
+        if let Ok(infos) = host.providers.lock() {
+            if let Some(info) = infos.iter().find(|info| info.id.as_str() == provider) {
+                return Some(info.clone());
+            }
+        }
+    }
+    super::registry::provider_info(provider)
 }
 
 pub fn current() -> Option<Arc<Host>> {

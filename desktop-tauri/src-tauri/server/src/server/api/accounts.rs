@@ -433,6 +433,7 @@ pub async fn dispatch(
         ("POST", "current") => return set_current(&state, body).await,
         ("POST", "batch") => return batch_accounts(&state, body).await,
         ("POST", "retired/remove") => return remove_retired_accounts(&state, body),
+        ("POST", "missing-plugin/remove") => return remove_missing_plugin_accounts(&state),
         // 整队重排（账号页分组模式：拖组 / 拖行之后把新顺序整条交上来）
         ("POST", "reorder") => return reorder_accounts(&state, body).await,
         ("POST", "refresh") => return refresh_account(&state, body).await,
@@ -2029,6 +2030,13 @@ pub fn remove_retired_accounts(state: &ServerState, body: &Bytes) -> Response {
         return management_error(400, "该提供商不支持作为已下线旧账号批量清理");
     }
     match state.store().remove_retired_provider(provider) {
+        Ok(result) => ok_json(result),
+        Err(error) => store_error(error),
+    }
+}
+
+pub fn remove_missing_plugin_accounts(state: &ServerState) -> Response {
+    match state.store().remove_missing_plugin_accounts() {
         Ok(result) => ok_json(result),
         Err(error) => store_error(error),
     }

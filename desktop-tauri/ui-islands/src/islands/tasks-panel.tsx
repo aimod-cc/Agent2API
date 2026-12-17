@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { t } from '../i18n'
 import { MaintenancePanel } from '../../../ui-shared/maintenance-panel'
 import type { MaintenanceApi, MaintenanceDetail, MaintenanceOverview, MaintenanceQuery, MaintenanceTask, MaintenanceTaskId, MaintenanceTaskPatch, WarmupConfig, WarmupConfigPayload } from '../../../ui-shared/maintenance-types'
@@ -72,7 +73,11 @@ mountOnPage('tasks', selector, () => {
   if (!section) return
   mounted = true
   section.replaceChildren()
-  createRoot(section).render(<AutoMaintenancePage />)
+  createRoot(section).render(
+    <IslandErrorBoundary mode='page' scope='AutoMaintenancePage'>
+      <AutoMaintenancePage />
+    </IslandErrorBoundary>,
+  )
 })
 
 declare global {

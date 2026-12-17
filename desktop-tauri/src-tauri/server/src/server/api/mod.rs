@@ -216,6 +216,7 @@ pub mod task_jobs;
 pub mod task_plugins;
 pub mod local_collectors;
 pub mod session;
+pub mod settings_bootstrap;
 // 侧边栏布局（GET/PUT /api/sidebar-layout）：桌面壳与网页端两个 origin
 // 共享同一份菜单布局，见该文件模块头
 pub mod sidebar_layout;

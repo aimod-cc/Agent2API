@@ -11,15 +11,17 @@ const COUNTS = [5, 10, 20, 0] as const
 const VIEWS = [{ value: 'daily', label: t('按天查看') }, { value: 'rank', label: t('账号排行') }] as const
 const TIP = t('按账号统计的实测积分消耗，来自定时记录的余额快照。上游按批结算，读数是采样下限而非精确值：跨零点的变化可能未计入任何一天，已用额度回落（套餐到期或重置）时的消耗也算不出来，标「偏低」的账号有这类情况。它记的是账号在上游的总消耗，不只是本网关用掉的部分。')
 
-function CreditRow({ row, index, max, total, selected, onSelect }: {
-  row: CreditAccount; index: number; max: number; total: number; selected: boolean; onSelect?: () => void
+function CreditRow({ row, index, max, total, selected, displayLabel, badge, onSelect }: {
+  row: CreditAccount; index: number; max: number; total: number; selected: boolean
+  displayLabel: string; badge?: (row: CreditAccount) => React.ReactNode; onSelect?: () => void
 }) {
   const Row = onSelect ? 'button' : 'div'
   return <Row className='report-rank-row report-credit-row' type={onSelect ? 'button' : undefined}
     aria-pressed={onSelect ? selected : undefined} aria-controls={onSelect ? 'report-credit-daily' : undefined} onClick={onSelect}>
     <span className='report-rank-order'>{String(index + 1).padStart(2, '0')}</span>
     <span className='report-rank-name'>
-      <span title={row.label}>{creditAccountShortLabel(row.label, row.id)}</span>
+      <span title={displayLabel}>{displayLabel}</span>
+      {badge?.(row)}
       {row.resets > 0 && <Badge variant='warning' shape='tag' className='report-credit-flag'
         title={t('期间有 {n} 次已用额度回落（套餐到期或额度被重置），读数比实际略低', { n: row.resets })}>{t('偏低')}</Badge>}
       {row.partial && <Badge variant='outline' shape='tag' className='report-credit-flag'
@@ -32,11 +34,16 @@ function CreditRow({ row, index, max, total, selected, onSelect }: {
   </Row>
 }
 
-function CreditReadings({ report, count, daily }: { report: CreditReport; count: string; daily: boolean }) {
+function CreditReadings({ report, count, daily, badge, resolveLabel }: {
+  report: CreditReport; count: string; daily: boolean
+  badge?: (row: CreditAccount) => React.ReactNode
+  resolveLabel?: (row: CreditAccount) => string
+}) {
   const { accounts, totalCreditUsed: total } = report
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const shown = count === '0' ? accounts : accounts.slice(0, Number(count))
   const selected = shown.find(row => row.id === selectedId)
+  const labelOf = (row: CreditAccount) => resolveLabel ? resolveLabel(row) : creditAccountShortLabel(row.label, row.id)
   const allDays = React.useMemo(() => creditByDay(daily ? accounts : []), [accounts, daily])
   const stats = React.useMemo(() => creditDayStats(allDays), [allDays])
   const points = React.useMemo(() => daily && selected ? creditByDay([selected]) : allDays, [daily, selected, allDays])
@@ -59,10 +66,11 @@ function CreditReadings({ report, count, daily }: { report: CreditReport; count:
       <div className='report-rank-list report-credit-list' id='report-credits'>
         <div className='report-credit-columns'><span>{t('排名')}</span><span>{t('账号')}</span><span>{t('相对第一名')}</span><span>{t('实测积分')}</span><span>{t('占比')}</span></div>
         {shown.map((row, index) => <CreditRow key={row.id} row={row} index={index} max={max} total={total} selected={selected?.id === row.id}
+          displayLabel={labelOf(row)} badge={badge}
           onSelect={daily ? () => setSelectedId(selected?.id === row.id ? null : row.id) : undefined} />)}
       </div>
       {daily && <CreditDailyChart key={`${report.startDate}:${report.endDate}`} start={report.startDate} end={report.endDate} points={points}
-        accountLabel={selected?.label} onClear={() => setSelectedId(null)} />}
+        accountLabel={selected ? labelOf(selected) : undefined} onClear={() => setSelectedId(null)} />}
     </div>
     <div className='report-rank-footer'>
       <span>{t('前 {n} 名占全部消耗 {pct}', { n: shown.length, pct: `${Math.min(100, share).toFixed(1)}%` })}</span>
@@ -71,7 +79,11 @@ function CreditReadings({ report, count, daily }: { report: CreditReport; count:
   </>
 }
 
-export const CreditPanel = React.memo(function CreditPanel({ report, loading, error }: { report: CreditReport | null; loading: React.ReactNode; error: string | null }) {
+export const CreditPanel = React.memo(function CreditPanel({ report, loading, error, badge, resolveLabel }: {
+  report: CreditReport | null; loading: React.ReactNode; error: string | null
+  badge?: (row: CreditAccount) => React.ReactNode
+  resolveLabel?: (row: CreditAccount) => string
+}) {
   const [count, setCount] = React.useState('10')
   const [view, setView] = React.useState<'rank' | 'daily'>('daily')
   const hasDaily = report?.accounts.some(row => Array.isArray(row.daily)) ?? false
@@ -89,7 +101,7 @@ export const CreditPanel = React.memo(function CreditPanel({ report, loading, er
     </CardHeader>
     <CardContent className='report-card-content'>
       {error ? <Empty className='report-error'>{t('读取积分报表失败：{error}', { error })}</Empty> : loading || (report && (
-        report.accounts.length ? <CreditReadings report={report} count={count} daily={view === 'daily' && hasDaily} />
+        report.accounts.length ? <CreditReadings report={report} count={count} daily={view === 'daily' && hasDaily} badge={badge} resolveLabel={resolveLabel} />
           : <Empty>{report.firstSnapshotAt != null ? t('所选范围内未测得积分消耗（快照不足时无法计算）') : t('还没有积分快照：余额查询成功后开始记录')}</Empty>
       ))}
     </CardContent>

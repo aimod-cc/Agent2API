@@ -195,8 +195,8 @@ registerPageLoader('requests', () => Promise.all([
 ]))
 registerPageLoader('scheduled', () => import('./islands/scheduled-jobs-page'))
 registerPageLoader('tasks', () => import('./islands/tasks-panel'))
-registerPageLoader('settings', () => Promise.all([
-  import('./islands/settings-page'),
-  import('./islands/system-info-pane'),
-  loadUpdatePanel(),
-]))
+registerPageLoader('settings', () => {
+  void import('./islands/system-info-pane')
+  void loadUpdatePanel()
+  return import('./islands/settings-page')
+})

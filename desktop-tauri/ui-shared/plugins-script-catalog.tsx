@@ -73,7 +73,8 @@ export function ScriptCatalogStatus({ catalog, request, refresh, disabled, t }: 
   const now = Date.now()
   const retryAt = [catalog.marketRetryAt, catalog.githubRetryAt].filter((value): value is number => Boolean(value && value > now))
   const problems = [
-    catalog.marketError ? { prefix: t('Magpie 官方名单'), ...summarizeNetworkError(catalog.marketError, t) } : null,
+    catalog.catalogWarning ? { prefix: '', ...summarizeNetworkError(catalog.catalogWarning, t) } : null,
+    catalog.marketError ? { prefix: t('Magpie 插件'), ...summarizeNetworkError(catalog.marketError, t) } : null,
     catalog.githubError ? { prefix: 'GitHub', ...summarizeNetworkError(catalog.githubError, t) } : null,
     error ? { prefix: '', ...summarizeNetworkError(error, t) } : null,
   ].filter((item): item is { prefix: string; summary: string; detail: string } => Boolean(item && item.summary))

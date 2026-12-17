@@ -7,6 +7,32 @@ use crate::server::core::plugin_host::{startup, PackRegistry};
 use crate::server::core::providers;
 
 impl super::AccountStore {
+    pub(crate) fn missing_plugin_account_ids(&self) -> Vec<String> {
+        let snapshot = self.routing_snapshot();
+        let booting = startup::booting();
+        let registry = PackRegistry::load();
+        snapshot
+            .public_accounts
+            .iter()
+            .filter_map(|account| {
+                let provider = crate::server::core::routing::provider_of(account);
+                if super::store_view::account_list_visible(provider, booting) {
+                    return None;
+                }
+                if !matches!(
+                    reason_of(provider, &registry),
+                    HiddenReason::NotInstalled | HiddenReason::LegacyUnsupported
+                ) {
+                    return None;
+                }
+                account
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
     pub(crate) fn plugin_account_summary(&self) -> Value {
         let snapshot = self.routing_snapshot();
         let booting = startup::booting();

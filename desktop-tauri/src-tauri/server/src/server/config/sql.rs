@@ -258,3 +258,11 @@ pub(super) fn write_all(db: &Db, raw: &Map<String, Value>) -> Result<(), String>
         Some(result) => result,
     }
 }
+
+/// 仅写单个配置键：高频开关无需整表重刷与扫描删键。
+pub(super) fn write_key(db: &Db, key: &str, value: &Value) -> Result<(), String> {
+    match db.with(|conn| upsert(conn, key, value)) {
+        None => Err("数据库不可用".to_string()),
+        Some(result) => result,
+    }
+}

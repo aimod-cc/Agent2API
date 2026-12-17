@@ -185,3 +185,160 @@ fn rejects_non_checkin_builtins_and_keeps_explicit_uncheck() {
         },
     );
 }
+
+#[test]
+fn switching_daily_activity_plugin_keeps_metadata_and_schedule_providers() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::switching_daily_activity_plugin_keeps_metadata_and_schedule_providers"
+        ),
+        || {
+            use std::sync::Arc;
+            use agent2api_provider_protocol as proto;
+            use crate::server::core::plugin_host::{self, Host, HostOptions, RpcAdapter, StoreCallbacks};
+            use crate::server::core::providers::ProviderKind;
+
+            struct Cleanup(&'static [&'static str]);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    for id in self.0 {
+                        plugin_host::remove(id);
+                    }
+                }
+            }
+
+            let (_dir, db) = init_isolated_db();
+            let store = AccountStore::with_db(Some(db));
+            let _cleanup = Cleanup(&["workbuddy-intl", "partner-daily-activity"]);
+
+            for (id, kind, label) in [
+                ("workbuddy-intl", ProviderKind::WorkBuddyIntl, "WorkBuddy 国际版"),
+                ("partner-daily-activity", ProviderKind::WorkBuddy, "第三方日活平台"),
+            ] {
+                let mut info = proto::ProviderInfo {
+                    id: proto::ProviderId(id.to_string()),
+                    label: label.to_string(),
+                    order: 16,
+                    capabilities: proto::Capabilities {
+                        checkin: false,
+                        claims: true,
+                        ..Default::default()
+                    },
+                    login_methods: Vec::new(),
+                    default_models: Vec::new(),
+                    needs_proxy: false,
+                    refusal_finishes: Vec::new(),
+                    refusal_markers: Vec::new(),
+                    admin_panels: vec![proto::AdminPanel::DailyKeepalive],
+                    account_features: None,
+                    checkin: Some(proto::CheckinInfo {
+                        daily: true,
+                        modes: vec![
+                            proto::CheckinMode::Keepalive,
+                            proto::CheckinMode::Claim,
+                            proto::CheckinMode::Full,
+                        ],
+                        ..Default::default()
+                    }),
+                };
+                info.capabilities.checkin = false;
+                let host = Arc::new(Host::new(
+                    HostOptions::new("dummy-plugin"),
+                    Arc::new(StoreCallbacks::new(store.clone())),
+                ));
+                let adapter = Arc::new(RpcAdapter::new(id.to_string(), kind, host, info));
+                // 仅登记在 registry（不放入 runtime.hosts），精确复现热更新停旧宿主后的切换空窗期。
+                plugin_host::install_provider(id.to_string(), adapter);
+            }
+
+            assert!(plugin_host::serves_provider("workbuddy-intl"));
+            assert!(plugin_host::checkin_of("workbuddy-intl").is_some_and(|c| c.daily));
+            assert!(plugin_host::supports_daily_activity("workbuddy-intl"));
+            assert!(plugin_host::supports_daily_activity("partner-daily-activity"));
+            assert!(!plugin_host::has_campaign_rewards("workbuddy-intl"));
+            assert!(!plugin_host::has_campaign_rewards("partner-daily-activity"));
+
+            let daily_providers = plugin_host::daily_activity_providers();
+            assert!(daily_providers.iter().any(|id| id == "workbuddy-intl"));
+            assert!(daily_providers.iter().any(|id| id == "partner-daily-activity"));
+
+            let known = auto_checkin::checkin_providers();
+            assert!(known.iter().any(|id| id == "workbuddy-intl"));
+            assert!(known.iter().any(|id| id == "partner-daily-activity"));
+
+            auto_checkin::write_state(json!({
+                "enabled": true,
+                "schedules": [{
+                    "id": "default",
+                    "enabled": true,
+                    "time": "00:01",
+                    "timeEnd": "00:10",
+                    "providers": ["workbuddy", "workbuddy-intl", "partner-daily-activity"],
+                    "providerTimes": {
+                        "workbuddy-intl": "00:05"
+                    }
+                }]
+            }));
+
+            mark_fired_providers("default", &["workbuddy".to_string()], "2026-12-17");
+
+            let entries = list();
+            assert_eq!(entries.len(), 1);
+            assert!(entries[0].providers.iter().any(|id| id == "workbuddy-intl"));
+            assert!(entries[0].providers.iter().any(|id| id == "partner-daily-activity"));
+            assert_eq!(
+                entries[0].provider_times.get("workbuddy-intl").map(String::as_str),
+                Some("00:05")
+            );
+        },
+    );
+}
+
+#[test]
+fn patch_entry_updates_runtime_fields_without_overwriting_saved_providers() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::patch_entry_updates_runtime_fields_without_overwriting_saved_providers"
+        ),
+        || {
+            let (_dir, _db) = init_isolated_db();
+            auto_checkin::write_state(json!({
+                "enabled": true,
+                "schedules": [{
+                    "id": "default",
+                    "enabled": true,
+                    "time": "00:01",
+                    "timeEnd": "00:10",
+                    "providers": ["workbuddy", "workbuddy-intl", "legacy-unloaded-provider"],
+                    "providerTimes": {
+                        "workbuddy-intl": "00:05",
+                        "legacy-unloaded-provider": "09:00"
+                    }
+                }]
+            }));
+
+            mark_fired_providers("default", &["workbuddy".to_string()], "2026-12-17");
+            mark_retried_providers("default", &["workbuddy".to_string()], "2026-12-17");
+            mark_result("default", Some(json!({ "date": "2026-12-17", "succeeded": 1 })));
+
+            let raw = auto_checkin::raw_object();
+            let entry = &raw["schedules"][0];
+            assert_eq!(
+                entry["providers"],
+                json!(["workbuddy", "workbuddy-intl", "legacy-unloaded-provider"])
+            );
+            assert_eq!(
+                entry["providerTimes"],
+                json!({
+                    "workbuddy-intl": "00:05",
+                    "legacy-unloaded-provider": "09:00"
+                })
+            );
+            assert_eq!(entry["lastFiredProviders"]["workbuddy"], json!("2026-12-17"));
+            assert_eq!(entry["lastRetriedProviders"]["workbuddy"], json!("2026-12-17"));
+            assert_eq!(entry["lastResult"]["succeeded"], json!(1));
+        },
+    );
+}

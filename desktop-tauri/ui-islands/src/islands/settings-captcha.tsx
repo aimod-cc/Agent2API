@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { consumeBootstrapSection } from './settings-state/settings-bootstrap'
 import {
   Alert,
   Badge,
@@ -204,7 +205,7 @@ export function CaptchaSettingsPanel({ disabled = false }: { disabled?: boolean 
     setBusy(true)
     setError('')
     try {
-      accept(await shared().workbuddyDesktop?.getCaptchaSetting())
+      accept(await consumeBootstrapSection('captcha', () => shared().workbuddyDesktop?.getCaptchaSetting() ?? Promise.resolve(null)))
     } catch (failure) {
       setError(errorMessage(failure))
     } finally {

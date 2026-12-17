@@ -89,7 +89,12 @@ function SettingsPage() {
   const [searchQuery, setSearchQuery] = React.useState('')
   const [searchActiveIndex, setSearchActiveIndex] = React.useState(0)
   const [pendingTarget, setPendingTarget] = React.useState<{ entry: SettingsSearchEntry; seq: number } | null>(null)
+  const [mountedCategories, setMountedCategories] = React.useState<ReadonlySet<string>>(() => new Set([snap.category]))
   const searching = searchQuery.trim().length > 0
+
+  React.useEffect(() => {
+    setMountedCategories(prev => (prev.has(snap.category) ? prev : new Set([...prev, snap.category])))
+  }, [snap.category])
 
   const searchGroups = React.useMemo(
     () => (searching ? searchSettings(searchQuery, { snap, adminPanels }, panesRef.current) : []),
@@ -99,6 +104,10 @@ function SettingsPage() {
     () => searchGroups.flatMap(group => group.items.map(item => item.entry)),
     [searchGroups],
   )
+
+  React.useEffect(() => {
+    if (snap.category === 'system') void shared().wbSystemInfoPane?.load?.()
+  }, [snap.category])
 
   React.useEffect(() => {
     setSearchActiveIndex(0)
@@ -213,25 +222,25 @@ function SettingsPage() {
           </div>
         )}
         <div className={paneClass('general')} data-cat='general'>
-          <GeneralPane snap={snap} />
+          {mountedCategories.has('general') ? <GeneralPane snap={snap} /> : null}
         </div>
         <div className={paneClass('display')} data-cat='display'>
-          <DisplayPane snap={snap} />
+          {mountedCategories.has('display') ? <DisplayPane snap={snap} /> : null}
         </div>
         <div className={paneClass('gateway')} data-cat='gateway'>
-          <GatewayPane snap={snap} />
+          {mountedCategories.has('gateway') ? <GatewayPane snap={snap} /> : null}
         </div>
         <div className={paneClass('security')} data-cat='security'>
-          <SecurityPane snap={snap} />
+          {mountedCategories.has('security') ? <SecurityPane snap={snap} /> : null}
         </div>
         <div className={paneClass('account')} data-cat='account'>
-          <AccountPane snap={snap} />
+          {mountedCategories.has('account') ? <AccountPane snap={snap} /> : null}
         </div>
         <div className={paneClass('notifications')} data-cat='notifications'>
-          <NotificationSettingsPanel />
+          {mountedCategories.has('notifications') ? <NotificationSettingsPanel /> : null}
         </div>
         <div className={paneClass('data')} data-cat='data'>
-          <DataPane snap={snap} />
+          {mountedCategories.has('data') ? <DataPane snap={snap} /> : null}
         </div>
         {/* 独立岛挂载点（system-info-pane.tsx 与 update-panel.tsx）：保持空宿主元素不变 */}
         <div className={paneClass('system')} data-cat='system' />

@@ -96,6 +96,7 @@ impl RequestStats {
         });
         if let Some(result) = outcome {
             if options.clear_requests || clear_reports {
+                self.counts.invalidate();
                 self.filters_cache.invalidate();
                 self.origin_daily_cache.invalidate();
             }

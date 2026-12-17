@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { consumeBootstrapSection, markBootstrapSectionConsumed } from './settings-state/settings-bootstrap'
 import {
   Badge,
   Button,
@@ -115,7 +116,8 @@ export function CloudSyncPanel() {
       try {
         const api = shared().workbuddyDesktop
         if (!api?.getCloudSync) throw new Error(t('后端桥不可用'))
-        const data = (await api.getCloudSync()) as CloudSyncView | null | undefined
+        if (!silent) markBootstrapSectionConsumed('cloudSync')
+        const data = (await consumeBootstrapSection('cloudSync', () => api.getCloudSync!())) as CloudSyncView | null | undefined
         if (!data || !data.webdav || !data.s3) throw new Error(t('配置响应不完整'))
         setLoadError('')
         setView(data)

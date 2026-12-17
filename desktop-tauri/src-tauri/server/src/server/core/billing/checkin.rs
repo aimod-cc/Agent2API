@@ -324,6 +324,11 @@ pub async fn checkin_for(
                 return row;
             }
         }
+        // 分档每日活跃插件（按现有协议申报 daily + keepalive/claim/full，无普通 checkin.claim）：
+        // 经主程序授权模型保活链执行，不再按具体 provider id 硬编码。
+        if crate::server::core::plugin_host::supports_daily_activity(provider_id) {
+            return run_daily_activity_checkin(billing, provider_id, id, name, &display).await;
+        }
     }
     match provider_id {
         // 小浣熊的桌面登录积分链路已随实现搬到插件（`checkin` 能力位），走上面
@@ -334,52 +339,7 @@ pub async fn checkin_for(
         // （`plugin_checkin_capability`）。
         // Trae 的每日签到已随实现搬到插件，走上面那条插件分支
         // （`plugin_checkin_capability`）。
-        "workbuddy-intl" => {
-            // WorkBuddy 国际版：没有国内版的普通签到接口，走「每日活跃」链路 ——
-            // 探测活动 → 条件领取 → 免费模型保活 + 网页会话（`billing::activity`
-            // 的 `workbuddy_daily_activity`，模型链配置见 `billing::keepalive`）。
-            // 落 `checkinAt` 的判据是 [`day_completed`]：领取成功 / 上报成功 /
-            // 网页会话建成任一即算「今日已完成」（活动模块下线时领取恒为
-            // 「活动未开启」，但日活实际完成、积分异步到账，见 day_completed
-            // 的说明）；读数细节在行的 `activity` 格。
-            let Some(entry) = store.get_session_by_id(&id) else {
-                return json!({
-                    "id": id,
-                    "name": name,
-                    "claim": Value::Null,
-                    "error": "没有可用凭证",
-                });
-            };
-            let activity = billing
-                .workbuddy_daily_activity(&entry.session, WorkbuddyActivity::Full)
-                .await;
-            let claim = activity
-                .get("claim")
-                .cloned()
-                .unwrap_or_else(|| json!({ "success": false, "code": -1, "msg": "活跃任务未返回领取结果" }));
-            let claim_success = claim.get("success").and_then(Value::as_bool).unwrap_or(false);
-            let message = claim.get("msg").and_then(Value::as_str).unwrap_or("");
-            let activity_node = activity.get("activity").cloned().unwrap_or(Value::Null);
-            let detail = crate::server::core::billing::keepalive::activity_failure_detail(&activity_node);
-            if claim_success {
-                match detail.as_deref() {
-                    Some(detail) => logging::log("[Accounts]", &format!("账号 {display}: 签到成功（保活未全过：{detail}）")),
-                    None => logging::log("[Accounts]", &format!("账号 {display}: 签到成功")),
-                }
-            } else {
-                match detail.as_deref() {
-                    Some(detail) if !message.contains(detail) => logging::log("[Accounts]", &format!("账号 {display}: WorkBuddy 国际版 {message}（{detail}）")),
-                    _ => logging::log("[Accounts]", &format!("账号 {display}: WorkBuddy 国际版 {message}")),
-                }
-            }
-            json!({
-                "id": id,
-                "name": name,
-                "claim": claim,
-                "activity": activity_node,
-                "error": Value::Null,
-            })
-        }
+        // WorkBuddy 国际版等分档每日活跃插件已按协议声明分流到上方 `supports_daily_activity` 分支。
         // CodeArts 的每日 ops 福利已随实现搬到插件（`welfare.claim`，能力位
         // `checkin`），走上面那条插件分支。
         // 智谱清言的签到（每日登录积分 + 活动领取 + 每日任务）已随实现搬到插件，
@@ -433,6 +393,46 @@ pub async fn checkin_for(
             })
         }
     }
+}
+
+/// 分档每日活跃插件的通用签到执行（探测活动 → 条件领取 → 授权模型保活 → 网页会话）。
+async fn run_daily_activity_checkin(
+    billing: &BillingService,
+    provider_id: &str,
+    id: String,
+    name: Value,
+    display: &str,
+) -> Value {
+    let activity = billing
+        .daily_activity_for(provider_id, &id, WorkbuddyActivity::Full)
+        .await;
+    let claim = activity
+        .get("claim")
+        .cloned()
+        .unwrap_or_else(|| json!({ "success": false, "code": -1, "msg": "活跃任务未返回领取结果" }));
+    let claim_success = claim.get("success").and_then(Value::as_bool).unwrap_or(false);
+    let message = claim.get("msg").and_then(Value::as_str).unwrap_or("");
+    let activity_node = activity.get("activity").cloned().unwrap_or(Value::Null);
+    let detail = crate::server::core::billing::keepalive::activity_failure_detail(&activity_node);
+    let label = crate::server::core::providers::label_of(provider_id);
+    if claim_success {
+        match detail.as_deref() {
+            Some(detail) => logging::log("[Accounts]", &format!("账号 {display}: 签到成功（保活未全过：{detail}）")),
+            None => logging::log("[Accounts]", &format!("账号 {display}: 签到成功")),
+        }
+    } else {
+        match detail.as_deref() {
+            Some(detail) if !message.contains(detail) => logging::log("[Accounts]", &format!("账号 {display}: {label} {message}（{detail}）")),
+            _ => logging::log("[Accounts]", &format!("账号 {display}: {label} {message}")),
+        }
+    }
+    json!({
+        "id": id,
+        "name": name,
+        "claim": claim,
+        "activity": activity_node,
+        "error": Value::Null,
+    })
 }
 
 /// CodeArts 的福利结论 → 签到结果行的 claim 形状。

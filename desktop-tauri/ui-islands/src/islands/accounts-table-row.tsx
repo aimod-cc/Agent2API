@@ -47,7 +47,7 @@ export const AccountTableRow = React.memo(function AccountTableRow({ account, ra
   React.useSyncExternalStore(subscribe, () => JSON.stringify(tokenUsageOf(account)))
   React.useSyncExternalStore(subscribe, () => dailyBurnOf(account.id))
   React.useSyncExternalStore(subscribe, () => JSON.stringify(groupSortRules(providerOf(account))))
-  React.useSyncExternalStore(subscribe, () => JSON.stringify(snapshot()?.accountFeatures?.[providerOf(account)]))
+  React.useSyncExternalStore(subscribe, () => snapshot()?.accountFeatures?.[providerOf(account)])
 
   const detailsPending = account.detailsLoaded === false
   const wasPendingRef = React.useRef(detailsPending)

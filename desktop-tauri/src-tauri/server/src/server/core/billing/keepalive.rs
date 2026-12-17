@@ -183,19 +183,21 @@ fn access_for_id(id: &str) -> Result<(crate::server::core::key_scope::KeyScope, 
     Ok(access_for_entry(entry))
 }
 
-fn validate_scope(
+fn validate_scope_for(
+    provider: &str,
     models: &[String],
     scope: &crate::server::core::key_scope::KeyScope,
 ) -> Result<(), crate::server::errors::GatewayError> {
     use crate::server::errors::GatewayError;
-    if !scope.allows_provider("workbuddy-intl") {
-        return Err(GatewayError::with_status(403, "保活 API Key 不允许 WorkBuddy 国际版"));
+    let label = crate::server::core::providers::label_of(provider);
+    if !scope.allows_provider(provider) {
+        return Err(GatewayError::with_status(403, format!("保活 API Key 不允许 {label}")));
     }
     if models.is_empty() {
         let message = if scope.restricts_models() {
-            "受限 API Key 的保活模型链不能为空，请明确填写获准使用的模型"
+            "受限 API Key 的保活模型链不能为空，请明确填写获准使用的模型".to_string()
         } else {
-            "尚未配置保活模型链：WorkBuddy 国际版不设默认模型，请在签到中心「保活模型链」中添加至少一个可用对话模型"
+            format!("尚未配置保活模型链：{label}不设默认模型，请在签到中心「保活模型链」中添加至少一个可用对话模型")
         };
         return Err(GatewayError::with_status(403, message));
     }
@@ -205,13 +207,33 @@ fn validate_scope(
     Ok(())
 }
 
-pub fn authorized_models() -> Result<(Vec<String>, crate::server::request_stats::ApiKeyIdentity), crate::server::errors::GatewayError> {
+fn validate_scope_targets(
+    providers: &[String],
+    models: &[String],
+    scope: &crate::server::core::key_scope::KeyScope,
+) -> Result<(), crate::server::errors::GatewayError> {
+    if providers.is_empty() {
+        return validate_scope_for(
+            crate::server::core::providers::workbuddy::Region::Intl.provider_id(),
+            models,
+            scope,
+        );
+    }
+    for provider in providers {
+        validate_scope_for(provider, models, scope)?;
+    }
+    Ok(())
+}
+
+pub fn authorized_models_for(
+    provider: &str,
+) -> Result<(Vec<String>, crate::server::request_stats::ApiKeyIdentity), crate::server::errors::GatewayError> {
     use crate::server::errors::GatewayError;
     let (models, bound_id) = config::with_raw(|raw| (models_from_raw(raw), binding_id_from_raw(raw)))
         .unwrap_or_else(|| (default_models(), None));
     let id = bound_id.or_else(first_key_id).ok_or_else(|| GatewayError::with_status(401, "日活保活会调用模型，请先在「网关 Key」页创建一把 Key（或设置环境变量 Key）"))?;
     let (scope, identity) = access_for_id(&id)?;
-    validate_scope(&models, &scope)?;
+    validate_scope_for(provider, &models, &scope)?;
     if let Some(key_id) = scope.key_id() {
         if scope.usage_limit().is_some() || scope.max_concurrent().is_some() {
             let _lease = crate::server::core::key_usage::check_and_reserve(
@@ -231,9 +253,9 @@ pub fn install_stats(stats: std::sync::Arc<crate::server::request_stats::Request
     let _ = REQUEST_STATS.set(stats);
 }
 
-pub(crate) fn account_name(store: &AccountStore, account_id: &str) -> String {
+pub(crate) fn account_name_for(store: &AccountStore, provider: &str, account_id: &str) -> String {
     store.route_account(account_id)
-        .filter(|account| account.get("provider").and_then(Value::as_str) == Some("workbuddy-intl"))
+        .filter(|account| account.get("provider").and_then(Value::as_str) == Some(provider))
         .and_then(|account| account.get("displayName").and_then(Value::as_str)
             .map(str::trim).filter(|name| !name.is_empty()).map(str::to_string))
         .unwrap_or_else(|| account_id.to_string())
@@ -246,8 +268,8 @@ pub(crate) fn normalize_request_display(store: &AccountStore, value: &mut Value)
         }
         return;
     }
-    if value.get("client").and_then(Value::as_str) != Some("checkin_keepalive")
-        || value.get("provider").and_then(Value::as_str) != Some("workbuddy-intl") {
+    let provider = value.get("provider").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if value.get("client").and_then(Value::as_str) != Some("checkin_keepalive") || provider.is_empty() {
         return;
     }
     let Some(entry) = value.as_object_mut() else { return };
@@ -261,7 +283,7 @@ pub(crate) fn normalize_request_display(store: &AccountStore, value: &mut Value)
     if entry.get("accountName").and_then(Value::as_str).is_none_or(|name| name.trim().is_empty()) {
         let id = entry.get("accountId").and_then(Value::as_str).unwrap_or("").trim();
         if !id.is_empty() {
-            let name = account_name(store, id);
+            let name = account_name_for(store, &provider, id);
             entry.insert("accountName".to_string(), json!(name));
         }
     }
@@ -329,7 +351,8 @@ pub(crate) fn activity_failure_detail(activity: &Value) -> Option<String> {
     }
 }
 
-pub fn record_activity(
+pub fn record_activity_for(
+    provider: &str,
     account_id: &str,
     account_name: &str,
     started_at: i64,
@@ -338,6 +361,7 @@ pub fn record_activity(
 ) {
     use crate::server::request_stats::{NewRequestEntry, RequestSource};
     let Some(stats) = REQUEST_STATS.get() else { return };
+    let label = crate::server::core::providers::label_of(provider);
     let body = result.as_ref().ok();
     let model = body.and_then(|value| value.pointer("/activity/pokeModel")).and_then(Value::as_str)
         .map(str::trim).filter(|model| !model.is_empty())
@@ -352,7 +376,7 @@ pub fn record_activity(
     entry.id = format!("keepalive-{account_id}-{started_at}");
     entry.account_id = account_id.to_string();
     entry.account_name = if account_name.trim().is_empty() { account_id } else { account_name.trim() }.to_string();
-    entry.provider = Some("workbuddy-intl".to_string());
+    entry.provider = Some(provider.to_string());
     entry.client_model = model.to_string();
     entry.upstream_model = model.to_string();
     entry.client_protocol = "chat_completions".to_string();
@@ -372,10 +396,10 @@ pub fn record_activity(
             .or_else(|| body.and_then(|value| value.pointer("/claim/msg").and_then(Value::as_str))
                 .map(str::trim).filter(|text| !text.is_empty()).map(str::to_string))
             .unwrap_or_else(|| "日活模型保活未成功".to_string());
-        logging::log("[Checkin]", &format!("WorkBuddy 国际版保活（{}）未成功: {reason}", entry.account_name));
+        logging::log("[Checkin]", &format!("{label}保活（{}）未成功: {reason}", entry.account_name));
         entry.error = Some(reason);
     } else if let Some(detail) = detail {
-        logging::log("[Checkin]", &format!("WorkBuddy 国际版保活（{}）部分未完成: {detail}", entry.account_name));
+        logging::log("[Checkin]", &format!("{label}保活（{}）部分未完成: {detail}", entry.account_name));
     }
     stats.record(entry);
 }
@@ -386,19 +410,20 @@ pub fn state() -> Value {
     use crate::server::core::{api_keys, key_scope::KeyScope};
     let (models, bound_id) = config::with_raw(|raw| (models_from_raw(raw), binding_id_from_raw(raw)))
         .unwrap_or_else(|| (default_models(), None));
+    let providers = crate::server::core::plugin_host::daily_activity_providers();
     let (api_key_id, api_key_defaulted, auth_error) = if let Some(id) = bound_id {
         let err = access_for_id(&id)
-            .and_then(|(scope, _)| validate_scope(&models, &scope))
+            .and_then(|(scope, _)| validate_scope_targets(&providers, &models, &scope))
             .err()
             .map(|error| error.message);
         (Some(id), false, err)
     } else if let Some(entry) = api_keys::first_usable() {
         let id = entry.id.clone();
         let (scope, _) = access_for_entry(entry);
-        let err = validate_scope(&models, &scope).err().map(|error| error.message);
+        let err = validate_scope_targets(&providers, &models, &scope).err().map(|error| error.message);
         (Some(id), true, err)
     } else if config::parse::env_api_key_value().is_some() {
-        let err = validate_scope(&models, &KeyScope::default())
+        let err = validate_scope_targets(&providers, &models, &KeyScope::default())
             .err()
             .map(|error| error.message);
         (Some("env".to_string()), true, err)

@@ -27,7 +27,17 @@ import {
   recommendedModelLimit,
   selectProfileModels,
 } from './agent-model'
-import { defaultModelLevels, modelFieldNote, modelFields, modelLevels } from './agent-model-config'
+import {
+  commonReasoningLevels,
+  defaultModelLevels,
+  highestReasoningLevel,
+  isLegacyKimiClient,
+  modelFieldNote,
+  modelFields,
+  modelLevels,
+  supportsModelDefaultEffort,
+  supportsModelReasoningLevels,
+} from './agent-model-config'
 import {
   CatalogEntryText,
   CatalogGroupText,
@@ -37,6 +47,7 @@ import {
   matchesCatalogTokens,
   type CatalogTab,
 } from './agent-model-picker'
+import { ReasoningLevelsEditor, ReasoningLevelsSummary } from './agent-reasoning-levels'
 import { toast } from './agent-state'
 import type { AgentClient, AgentModel, AgentProfile } from './agent-types'
 
@@ -57,8 +68,8 @@ function capLabel(key: string): string {
 }
 
 /**
- * 场景 B：多模型客户端（Codex / OpenCode / WorkBuddy 等）等高左右双栏工作台
- * 左栏纯「路由组 | 模型」两档切换，右栏固定高度展示已选模型与参数调整，互不挤压。
+ * 场景 B：多模型客户端（Codex / OpenCode / WorkBuddy 等）左右双栏工作台
+ * 在二级页面中自然纵向展开，左栏目录吸顶跟随，右栏支持同时展开多个模型调整参数与思考档位。
  */
 export function SplitModelsWorkspace({
   client,
@@ -93,7 +104,7 @@ export function SplitModelsWorkspace({
   const [search, setSearch] = React.useState('')
   const [selectedSearch, setSelectedSearch] = React.useState('')
   const [trimOpen, setTrimOpen] = React.useState(false)
-  const [expandedKey, setExpandedKey] = React.useState<string | null>(null)
+  const [expandedKeys, setExpandedKeys] = React.useState<Set<string>>(() => new Set())
   const [manualId, setManualId] = React.useState('')
   const [manualName, setManualName] = React.useState('')
 
@@ -117,9 +128,30 @@ export function SplitModelsWorkspace({
       .filter(({ item }) => matchesCatalogTokens(`${item.id} ${item.name}`, tokens))
   }, [draft.models, selectedSearch])
   const fields = modelFields(client, draft)
-  const visibleCapabilities = fields.filter(key => key.startsWith('supports'))
-  const legacyKimi = client.id === 'kimi-code' && /(?:^|[/\\])\.kimi[/\\]config\.toml$/.test(client.resolvedPath)
+  const supportsLevelsEditor = supportsModelReasoningLevels(client)
+  const visibleCapabilities = fields.filter(
+    key => key.startsWith('supports') && !(supportsLevelsEditor && key === 'supportsReasoning'),
+  )
+  const legacyKimi = isLegacyKimiClient(client)
   const fieldNote = modelFieldNote(client)
+  const allFilteredExpanded = filteredSelected.length > 0 && filteredSelected.every(({ item }) => expandedKeys.has(rowKey(item)))
+
+  const toggleExpandKey = (key: string) => {
+    setExpandedKeys(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  const toggleAllExpanded = () => {
+    if (allFilteredExpanded) {
+      setExpandedKeys(new Set())
+    } else {
+      setExpandedKeys(new Set(filteredSelected.map(({ item }) => rowKey(item))))
+    }
+  }
 
   const replaceModels = (models: AgentModel[]) => {
     update(selectProfileModels(draft, models))
@@ -128,7 +160,7 @@ export function SplitModelsWorkspace({
   const toggleItem = (item: CatalogModel, checked: boolean) => {
     if (checked) {
       if (selectedIds.has(item.id) || remaining <= 0) return
-      replaceModels([...draft.models, catalogModel(client, item)])
+      replaceModels([...draft.models, catalogModel(client, item, draft.protocol)])
     } else {
       replaceModels(draft.models.filter(m => m.id !== item.id))
     }
@@ -144,7 +176,7 @@ export function SplitModelsWorkspace({
       missing.push(item)
     }
     if (!missing.length) return
-    const additions = missing.slice(0, remaining).map(item => catalogModel(client, item))
+    const additions = missing.slice(0, remaining).map(item => catalogModel(client, item, draft.protocol))
     replaceModels([...draft.models, ...additions])
     if (missing.length > remaining) {
       toast(t('已达最多 {limit} 个模型上限，已补充前 {added} 个', { limit: AGENT_MODEL_LIMIT, added: additions.length }), 'err')
@@ -177,9 +209,16 @@ export function SplitModelsWorkspace({
     if (disabled || draft.models.length >= AGENT_MODEL_LIMIT) return
     const cleanId = manualId.trim()
     if (cleanId && selectedIds.has(cleanId)) return
-    const nextModel: AgentModel = { ...blankModel(), id: cleanId, name: manualName.trim() }
+    const initialLevels = supportsLevelsEditor ? commonReasoningLevels(client, draft.protocol) : []
+    const initialEffort = highestReasoningLevel(client, initialLevels, draft.protocol)
+    const nextModel: AgentModel = {
+      ...blankModel(),
+      id: cleanId,
+      name: manualName.trim(),
+      ...(initialLevels.length > 0 ? { reasoningLevels: initialLevels, supportsReasoning: true, effort: initialEffort } : {}),
+    }
     const key = rowKey(nextModel)
-    setExpandedKey(key)
+    setExpandedKeys(prev => new Set([...prev, key]))
     setManualId('')
     setManualName('')
     update({
@@ -192,11 +231,29 @@ export function SplitModelsWorkspace({
     const target = draft.models[index]
     if (!target) return
     const key = rowKey(target)
-    const next = { ...target, ...patch }
+    const next: AgentModel = { ...target, ...patch }
+    if (patch.reasoningLevels !== undefined) {
+      const normalized = modelLevels(client, patch.reasoningLevels, draft.protocol)
+      next.reasoningLevels = normalized
+      const hasThinking = normalized.some(level => level !== 'none' && level !== 'off')
+      if (patch.supportsReasoning === undefined) {
+        if (client.id === 'kimi-code') {
+          next.supportsReasoning = hasThinking ? true : null
+        } else {
+          next.supportsReasoning = hasThinking
+        }
+      }
+      if (next.effort && !normalized.includes(next.effort)) {
+        next.effort = ''
+      } else if (!next.effort && target.reasoningLevels.length === 0 && normalized.length > 0) {
+        next.effort = highestReasoningLevel(client, normalized, draft.protocol)
+      }
+    }
     keys.current.set(next, key)
     const nextModels = draft.models.map((item, i) => (i === index ? next : item))
     const resetEffort = (patch.effort !== undefined && ['claude-code', 'codex'].includes(client.id))
-      || (patch.supportsReasoning === false && target.id === draft.model)
+      || (next.supportsReasoning === false && target.id === draft.model)
+      || (patch.reasoningLevels !== undefined && target.id === draft.model && draft.effort !== '' && !next.reasoningLevels.includes(draft.effort))
     update({
       models: nextModels,
       ...(patch.id !== undefined && draft.model === target.id ? { model: patch.id } : {}),
@@ -211,7 +268,7 @@ export function SplitModelsWorkspace({
   return (
     <div className='agent-split-wrap'>
       <div className='agent-split-board'>
-        <div className='agent-split-col'>
+        <div className='agent-split-col agent-split-col-picker'>
           {isGateway ? (
             <GatewayCatalogPicker
               catalog={catalog}
@@ -263,7 +320,7 @@ export function SplitModelsWorkspace({
           )}
         </div>
 
-        <div className='agent-split-col'>
+        <div className='agent-split-col agent-split-col-selected'>
           <div className='agent-split-col-head'>
             <span className='text-[13px] font-semibold text-foreground'>{t('已选模型')}</span>
             <Badge
@@ -272,7 +329,7 @@ export function SplitModelsWorkspace({
             >
               {overRecommended && recLimit ? `${selectedCount} / ≤${recLimit}` : selectedCount}
             </Badge>
-            <div className='ml-auto flex items-center gap-1'>
+            <div className='ml-auto flex flex-wrap items-center gap-1'>
               {isGateway && catalogStale && onSyncCatalog ? (
                 <Button type='button' variant='ghost' size='xs' disabled={disabled} onClick={onSyncCatalog}>
                   <AgentIcon name='refresh' size={12} />
@@ -327,6 +384,11 @@ export function SplitModelsWorkspace({
                   {t('手动补充')}
                 </Button>
               ) : null}
+              {filteredSelected.length > 0 ? (
+                <Button type='button' variant='ghost' size='xs' onClick={toggleAllExpanded}>
+                  {allFilteredExpanded ? t('全部收起') : t('全部展开')}
+                </Button>
+              ) : null}
               {draft.models.length > 0 ? (
                 <Button
                   type='button'
@@ -336,6 +398,7 @@ export function SplitModelsWorkspace({
                   className='text-subtle hover:text-destructive'
                   onClick={() => {
                     setSelectedSearch('')
+                    setExpandedKeys(new Set())
                     replaceModels([])
                   }}
                 >
@@ -381,7 +444,7 @@ export function SplitModelsWorkspace({
             </div>
           ) : null}
 
-          <div className='agent-split-list p-2.5'>
+          <div className='agent-split-list agent-selected-list p-2.5'>
             {draft.models.length === 0 ? (
               <Empty className='my-auto py-12'>
                 <span>{isGateway ? t('从左侧勾选路由组或模型') : client.id === 'claude-desktop' ? t('留空由 Claude Desktop 自动读取 /v1/models，也可在左侧手动添加 claude-* 模型') : t('在左侧输入模型 ID 并添加')}</span>
@@ -399,7 +462,7 @@ export function SplitModelsWorkspace({
                 const known = catalogById.get(item.id)
                 const isGroup = Boolean(known?.routingGroup)
                 const isDefault = client.supportsDefault && Boolean(item.id) && item.id === draft.model
-                const expanded = expandedKey === key
+                const expanded = expandedKeys.has(key)
                 const declaredLevels = modelLevels(client, item.reasoningLevels, draft.protocol)
                 const levels = declaredLevels.length > 0
                   ? declaredLevels
@@ -408,7 +471,8 @@ export function SplitModelsWorkspace({
                 const showOutput = fields.includes('maxOutputTokens')
                 const showTools = visibleCapabilities.includes('supportsTools')
                 const showImages = visibleCapabilities.includes('supportsImages')
-                const showReasoning = visibleCapabilities.includes('supportsReasoning')
+                const showReasoning = supportsLevelsEditor
+                  || visibleCapabilities.includes('supportsReasoning')
                   || (client.supportsEffort && (item.supportsReasoning != null || levels.length > 0))
                 const showSummary = (isGroup && known?.memberCount != null)
                   || showContext || showOutput || showTools || showImages || showReasoning
@@ -419,7 +483,7 @@ export function SplitModelsWorkspace({
                       <button
                         type='button'
                         className='agent-selected-card-toggle'
-                        onClick={() => setExpandedKey(expanded ? null : key)}
+                        onClick={() => toggleExpandKey(key)}
                       >
                         <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5'>
                           {isGroup ? <Badge variant='brand' shape='tag'>{t('路由组')}</Badge> : null}
@@ -432,19 +496,40 @@ export function SplitModelsWorkspace({
                           ) : null}
                         </div>
                         {showSummary ? (
-                          <div className='mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground'>
+                          <div className='mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-muted-foreground'>
                             {isGroup && known?.memberCount != null ? (
-                              <span>
-                                {t('{n} 个成员模型', { n: known.memberCount })}
-                                {showContext && item.contextWindow != null ? ` · ${t('上下文')} ${formatTokenCount(item.contextWindow)}` : ''}
-                              </span>
+                              <>
+                                <span>
+                                  {t('{n} 个成员模型', { n: known.memberCount })}
+                                  {showContext && item.contextWindow != null ? ` · ${t('上下文')} ${formatTokenCount(item.contextWindow)}` : ''}
+                                </span>
+                                {supportsLevelsEditor ? (
+                                  <ReasoningLevelsSummary
+                                    client={client}
+                                    protocol={draft.protocol}
+                                    levels={item.reasoningLevels}
+                                    effort={item.effort}
+                                    supportsReasoning={item.supportsReasoning}
+                                  />
+                                ) : null}
+                              </>
                             ) : (
                               <>
                                 {showContext ? <span>{t('上下文')} <strong className='font-medium text-foreground'>{formatTokenCount(item.contextWindow)}</strong></span> : null}
                                 {showOutput ? <span>{t('输出')} <strong className='font-medium text-foreground'>{formatTokenCount(item.maxOutputTokens)}</strong></span> : null}
                                 {showTools ? <span>{t('工具')} <strong className={item.supportsTools ? 'text-success' : 'text-subtle'}>{item.supportsTools ? '✓' : item.supportsTools === false ? '✕' : '—'}</strong></span> : null}
                                 {showImages ? <span>{t('图片')} <strong className={item.supportsImages ? 'text-success' : 'text-subtle'}>{item.supportsImages ? '✓' : item.supportsImages === false ? '✕' : '—'}</strong></span> : null}
-                                {showReasoning ? <span>{t('思考')} <strong className={item.supportsReasoning ? 'text-success' : 'text-subtle'}>{item.supportsReasoning ? '✓' : item.supportsReasoning === false ? '✕' : '—'}</strong></span> : null}
+                                {supportsLevelsEditor ? (
+                                  <ReasoningLevelsSummary
+                                    client={client}
+                                    protocol={draft.protocol}
+                                    levels={item.reasoningLevels}
+                                    effort={item.effort}
+                                    supportsReasoning={item.supportsReasoning}
+                                  />
+                                ) : showReasoning ? (
+                                  <span>{t('思考')} <strong className={item.supportsReasoning ? 'text-success' : 'text-subtle'}>{item.supportsReasoning ? '✓' : item.supportsReasoning === false ? '✕' : '—'}</strong></span>
+                                ) : null}
                               </>
                             )}
                           </div>
@@ -461,8 +546,8 @@ export function SplitModelsWorkspace({
                           type='button'
                           variant='ghost'
                           size='icon-xs'
-                          aria-label={t('展开参数')}
-                          onClick={() => setExpandedKey(expanded ? null : key)}
+                          aria-label={expanded ? t('收起参数') : t('展开参数')}
+                          onClick={() => toggleExpandKey(key)}
                         >
                           <span className={cn('agent-chevron', expanded && 'is-open')}><AgentIcon name='chevron' size={13} /></span>
                         </Button>
@@ -489,12 +574,25 @@ export function SplitModelsWorkspace({
                               variant='outline'
                               size='xs'
                               disabled={disabled}
-                              onClick={() => patchModel(index, catalogModel(client, known))}
+                              onClick={() => patchModel(index, catalogModel(client, known, draft.protocol))}
                             >
                               {t('重新填入目录能力')}
                             </Button>
                           </div>
                         ) : null}
+
+                        {supportsLevelsEditor ? (
+                          <ReasoningLevelsEditor
+                            client={client}
+                            protocol={draft.protocol}
+                            model={item}
+                            known={isGateway ? known : undefined}
+                            disabled={disabled}
+                            onChangeLevels={nextLevels => patchModel(index, { reasoningLevels: nextLevels })}
+                            onChangeEffort={effort => patchModel(index, { effort })}
+                          />
+                        ) : null}
+
                         <Field className='gap-1'>
                           <FieldLabel className='text-[11px] text-subtle'>{t('模型 ID')}</FieldLabel>
                           <Input
@@ -570,7 +668,7 @@ export function SplitModelsWorkspace({
                             />
                           </Field>
                         ))}
-                        {client.supportsEffort && item.supportsReasoning !== false && !['cline', 'dsh'].includes(client.id) && !(client.id === 'kimi-code' && legacyKimi) && (levels.length > 0 || item.effort) ? (
+                        {!supportsLevelsEditor && supportsModelDefaultEffort(client) && item.supportsReasoning !== false && !(client.id === 'kimi-code' && legacyKimi) && (levels.length > 0 || item.effort) ? (
                           <Field className='gap-1 sm:col-span-2'>
                             <FieldLabel className='text-[11px] text-subtle'>{t('模型思考等级')}</FieldLabel>
                             <AgentSelect
@@ -711,10 +809,10 @@ export function SingleModelWorkspace({
           )
         ) : matches.length > 0 ? (
           matches.map(item => (
-              <Label key={item.id} className='agent-picker-row' data-checked={draft.model === item.id ? '' : undefined}>
-                <RadioGroupItem value={item.id} disabled={disabled} />
-                <CatalogEntryText id={item.id} name={item.name} idClass='text-[13px]' />
-              </Label>
+            <Label key={item.id} className='agent-picker-row' data-checked={draft.model === item.id ? '' : undefined}>
+              <RadioGroupItem value={item.id} disabled={disabled} />
+              <CatalogEntryText id={item.id} name={item.name} idClass='text-[13px]' />
+            </Label>
           ))
         ) : (
           <Empty className='py-10'>{t('没有匹配的模型')}</Empty>

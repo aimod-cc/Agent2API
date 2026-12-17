@@ -1,5 +1,7 @@
 import * as React from 'react'
+import { createRoot } from 'react-dom/client'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import {
   Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle, Empty, SegmentedControl, Spinner,
   Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -286,7 +288,11 @@ function mount(): void {
   if (!section) return
   mounted = true
   section.replaceChildren()
-  void import('react-dom/client').then(({ createRoot }) => createRoot(section).render(<ToolsPage />))
+  createRoot(section).render(
+    <IslandErrorBoundary mode='page' scope='ToolsPage'>
+      <ToolsPage />
+    </IslandErrorBoundary>,
+  )
 }
 
 mountOnPage('tools', PAGE_SELECTOR, mount)

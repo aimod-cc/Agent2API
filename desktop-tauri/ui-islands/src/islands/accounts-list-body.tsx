@@ -3,7 +3,7 @@ import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import { TableBody, TableCell, TableRow } from '@ui'
 import { providerOf, type AccountGroup } from './accounts-domain'
 import { GroupBandRow } from './accounts-panels'
-import type { AccountRecord } from './accounts-shared'
+import { shared, type AccountRecord } from './accounts-shared'
 import { getStore, patch } from './accounts-store'
 import { syncBalancesSnapshot } from './accounts-usage'
 import { AccountsLoadMoreSkeleton, type SkeletonColumn } from './accounts-loading-skeleton'
@@ -55,12 +55,17 @@ export function AccountsListBody(props: AccountsBodyProps) {
       key: account.id, group, account, rank: ranks.get(account.id) || 1,
     })))]
   }), [groups, byProvider, collapsed, ranks])
-  const virtual = continuous && total > 50
+  // 常规 50 条分页直接原生渲染（避免合并边框表格在虚拟滚动下出现高度漂移与空白）；
+  // 连续滚动模式或超大分页（>80 项）再启用虚拟滚动。
+  const virtual = continuous ? items.length > 50 : items.length > 80
   const [headerHeight, setHeaderHeight] = React.useState(32)
   React.useLayoutEffect(() => {
     const header = scrollRef.current?.querySelector('thead')
     if (!header) return
-    const resize = () => setHeaderHeight(header.getBoundingClientRect().height)
+    const resize = () => {
+      const next = header.getBoundingClientRect().height
+      if (next > 0) setHeaderHeight(next)
+    }
     resize()
     const observer = new ResizeObserver(resize)
     observer.observe(header)
@@ -115,7 +120,8 @@ export function AccountsListBody(props: AccountsBodyProps) {
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
     count: items.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: index => items[index]?.account ? 96 : 52,
+    // 使用接近真实单行高度的保守估值（避免高估导致可视区下方提前露出空白占位）。
+    estimateSize: index => items[index]?.account ? 48 : 40,
     getItemKey: index => items[index]?.key || index,
     rangeExtractor: range => {
       const focused = focusedKey ? items.findIndex(item => item.key === focusedKey) : -1
@@ -125,15 +131,42 @@ export function AccountsListBody(props: AccountsBodyProps) {
       const dragged = draggedKey ? items.findIndex(item => item.key === draggedKey) : -1
       return [...new Set([...indexes, heading, ...(focused < 0 ? [] : [focused]), ...(dragged < 0 ? [] : [dragged])])].sort((left, right) => left - right)
     },
-    measureElement: element => element.getBoundingClientRect().height,
-    overscan: 6,
+    measureElement: element => {
+      const height = element.getBoundingClientRect().height
+      if (height > 0) return height
+      const raw = element.getAttribute('data-index')
+      const idx = raw !== null ? Number(raw) : -1
+      return items[idx]?.account ? 48 : 40
+    },
+    overscan: 12,
     scrollMargin: headerHeight,
     scrollPaddingStart: headerHeight,
     enabled: virtual,
   })
   const visible: VisibleItem[] = virtual ? virtualizer.getVirtualItems() : items.map((item, index) => ({ key: item.key, index, start: 0, end: 0, size: 0 }))
+  const visibleKey = visible.map(item => item.key).join('|')
   const headings = React.useMemo(() => new Map(items.flatMap((item, index) => !item.account ? [[item.group.provider, index] as const] : [])), [items])
   const last = visible.at(-1)
+  React.useLayoutEffect(() => {
+    // @tanstack/virtual-core 在滚动中会跳过 measureElement，且 Chromium 对 border-collapse
+    // 表格的 <tr> ResizeObserver 不可靠；这里在可视项变化及滚动停止时主动同步实测行高。
+    if (!virtual) return
+    const host = scrollRef.current
+    if (!host) return
+    const rows = host.querySelectorAll<HTMLTableRowElement>('tr[data-index]')
+    for (const row of rows) {
+      const raw = row.getAttribute('data-index')
+      if (raw === null) continue
+      const index = Number(raw)
+      if (!Number.isInteger(index) || index < 0 || index >= items.length) continue
+      const height = row.getBoundingClientRect().height
+      if (height <= 0) continue
+      const cached = virtualizer.measurementsCache[index]?.size
+      if (cached === undefined || Math.abs(cached - height) > 0.5) {
+        virtualizer.resizeItem(index, height)
+      }
+    }
+  }, [virtual, visibleKey, virtualizer.isScrolling, items.length, scrollRef, virtualizer])
   React.useEffect(() => {
     if (!virtual) return
     virtualizer.measure()
@@ -142,17 +175,25 @@ export function AccountsListBody(props: AccountsBodyProps) {
     if (!loading && continuous && accounts.length < total && (!virtual || !last || last.index >= items.length - 12)) void loadMore()
   }, [loading, continuous, accounts.length, total, virtual, last?.index, items.length, loadMore])
   React.useLayoutEffect(() => {
+    const page = shared().wbApp?.currentPage
+    if (document.hidden || (page && page !== 'accounts')) return
     const ids: string[] = []
     for (const item of visible) {
       const row = items[item.index]
       if (row?.account) ids.push(row.account.id)
     }
-    if (JSON.stringify(ids) !== JSON.stringify(getStore().visibleUsageIds)) {
+    const previous = getStore().visibleUsageIds
+    const sameIds = previous.length === ids.length && previous.every((id, idx) => id === ids[idx])
+    if (!sameIds) {
       patch({ visibleUsageIds: ids })
-      const timer = window.setTimeout(() => { void syncBalancesSnapshot() }, 150)
+      const timer = window.setTimeout(() => {
+        const activePage = shared().wbApp?.currentPage
+        if (document.hidden || (activePage && activePage !== 'accounts')) return
+        void syncBalancesSnapshot()
+      }, 250)
       return () => window.clearTimeout(timer)
     }
-  }, [visible.map(item => item.key).join('|')])
+  }, [visibleKey])
   const top = virtual ? Math.max(0, (visible[0]?.start || headerHeight) - headerHeight) : 0
   const bottom = virtual ? Math.max(0, virtualizer.getTotalSize() + headerHeight - (last?.end || headerHeight)) : 0
   const sections: Array<{ group: AccountGroup; rows: typeof visible; gap: number }> = []

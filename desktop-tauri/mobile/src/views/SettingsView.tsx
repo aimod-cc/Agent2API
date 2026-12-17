@@ -189,19 +189,38 @@ export function SettingsView() {
 
   const handleCheckAppUpdate = async () => {
     if (updatePhase === 'checking' || updatePhase === 'downloading') return
+    const prevPhase = updatePhase
+    const prevVersion = updateInfo?.latestVersion ?? null
     setUpdatePhase('checking')
     setUpdateErr('')
     try {
       const res = await checkMobileUpdate()
       setUpdateInfo(res)
       store.setMobileUpdate(res)
-      const hasNew = res.hasUpdate === true
-      setUpdatePhase(hasNew ? 'available' : res.hasUpdate === false ? 'latest' : 'idle')
-      if (res.hasUpdate === false) store.toast('当前已是最新版本', 'success')
-      else if (res.hasUpdate === null) store.toast('暂未发现适配当前设备的安装包', 'info')
+      if (res.hasUpdate === true) {
+        const keepDownloaded =
+          prevPhase === 'downloaded' &&
+          Boolean(prevVersion && res.latestVersion && res.latestVersion === prevVersion)
+        setUpdatePhase(keepDownloaded ? 'downloaded' : 'available')
+        if (prevVersion && res.latestVersion && res.latestVersion !== prevVersion) {
+          store.toast(`已发现更新版本 ${res.latestVersion}`, 'success')
+        } else if (
+          (prevPhase === 'available' || prevPhase === 'downloaded') &&
+          res.latestVersion &&
+          res.latestVersion === prevVersion
+        ) {
+          store.toast('已是当前最新可更新版本', 'info')
+        }
+      } else if (res.hasUpdate === false) {
+        setUpdatePhase('latest')
+        store.toast('当前已是最新版本', 'success')
+      } else {
+        setUpdatePhase('idle')
+        store.toast('暂未发现适配当前设备的安装包', 'info')
+      }
     } catch (err) {
       setUpdateErr(err instanceof Error ? err.message : '检查更新失败')
-      setUpdatePhase('idle')
+      setUpdatePhase(prevPhase)
     }
   }
 
@@ -495,7 +514,7 @@ export function SettingsView() {
 
       <SectionHeader title='应用更新与数据安全' />
       <CommonCard>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             <span className='fc-icon-badge'>
               <GlyphIcon name='bolt' size={18} />
@@ -535,21 +554,39 @@ export function SettingsView() {
               取消
             </button>
           ) : updatePhase === 'downloaded' ? (
-            <button
-              type='button'
-              className='fc-btn is-primary is-sm is-pill'
-              onClick={handleInstallApk}
-            >
-              安装
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <button
+                type='button'
+                className='fc-btn is-tonal is-sm is-pill'
+                onClick={handleCheckAppUpdate}
+              >
+                重新检查
+              </button>
+              <button
+                type='button'
+                className='fc-btn is-primary is-sm is-pill'
+                onClick={handleInstallApk}
+              >
+                安装
+              </button>
+            </div>
           ) : updatePhase === 'available' ? (
-            <button
-              type='button'
-              className='fc-btn is-primary is-sm is-pill'
-              onClick={selfUpdate ? handleDownloadApk : handleOpenExternalUpdate}
-            >
-              {selfUpdate ? '立即更新' : hasDirectIpa ? '下载 IPA' : '官网下载'}
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <button
+                type='button'
+                className='fc-btn is-tonal is-sm is-pill'
+                onClick={handleCheckAppUpdate}
+              >
+                重新检查
+              </button>
+              <button
+                type='button'
+                className='fc-btn is-primary is-sm is-pill'
+                onClick={selfUpdate ? handleDownloadApk : handleOpenExternalUpdate}
+              >
+                {selfUpdate ? '立即更新' : hasDirectIpa ? '下载 IPA' : '官网下载'}
+              </button>
+            </div>
           ) : (
             <button
               type='button'

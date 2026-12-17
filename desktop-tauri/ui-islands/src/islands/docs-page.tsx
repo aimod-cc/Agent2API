@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import { Button, Card, CardHeader, CardFooter } from '@ui'
 import { apiEndpoints } from '../../../ui-shared/docs-api-endpoints'
@@ -110,7 +111,11 @@ function mount(): void {
   if (!section) return
   mounted = true
   section.replaceChildren()
-  createRoot(section).render(<DocsPage />)
+  createRoot(section).render(
+    <IslandErrorBoundary mode='page' scope='DocsPage'>
+      <DocsPage />
+    </IslandErrorBoundary>,
+  )
 }
 
 mountOnPage('docs', PAGE_SELECTOR, mount)

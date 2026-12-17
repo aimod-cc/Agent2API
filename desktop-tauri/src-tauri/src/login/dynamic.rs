@@ -153,6 +153,15 @@ impl DynamicNavigation {
     }
 }
 
+fn is_officeace_cloud_callback(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port_or_known_default() == Some(443)
+        && url.host_str().is_some_and(|host| host.eq_ignore_ascii_case("agentarts.cn-southwest-2.myhuaweicloud.com"))
+        && url.path() == "/v1/claw/auth/callback"
+}
+
 pub(super) fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "[::1]")
 }
@@ -255,6 +264,9 @@ pub(super) async fn run_dynamic_login(
 ) -> Result<Value, String> {
     let mut profile = None;
     let mut window = None;
+    // 果办云端回调页（/v1/claw/auth/callback）授权成功后会倒计时自动 window.close()，
+    // 一旦已到达该回调页，关窗不代表用户放弃登录，继续等待后端轮询落库。
+    let officeace_callback_reached = Arc::new(AtomicBool::new(false));
     // 库库只读取本次独立的官方主站窗口，不接受插件自报 Cookie 捕获配置。
     let capture_kuku = provider == "kuku";
     let capture_dumate = provider == "dumate";
@@ -322,6 +334,9 @@ pub(super) async fn run_dynamic_login(
             let codearts_login_page = provider == "codearts";
             let officeace_login_page = provider == "officeace";
             let capture_doubao = provider == "doubaowork";
+            let nav_officeace_reached = officeace_callback_reached.clone();
+            let popup_officeace_reached = officeace_callback_reached.clone();
+            let close_officeace_reached = officeace_callback_reached.clone();
             let app_for_nav = app.clone();
             let app_for_popup = app.clone();
             let window_label = login_window_label(flow);
@@ -333,6 +348,9 @@ pub(super) async fn run_dynamic_login(
                 .title(format!("登录 {} 账号", crate::server::core::providers::label_of(provider)))
                 .inner_size(1100.0, 820.0).min_inner_size(760.0, 560.0).center()
                 .on_navigation(move |url| {
+                    if officeace_login_page && is_officeace_cloud_callback(url) {
+                        nav_officeace_reached.store(true, Ordering::SeqCst);
+                    }
                     if nav_policy.is_callback(url) {
                         if direct_callback { return true; }
                         if !nav_seen.swap(true, Ordering::SeqCst) {
@@ -367,6 +385,9 @@ pub(super) async fn run_dynamic_login(
                         return tauri::webview::NewWindowResponse::Deny;
                     }
                     if officeace_login_page && url.scheme() == "https" && !policy.is_callback(&url) && policy.allows(&url) {
+                        if is_officeace_cloud_callback(&url) {
+                            popup_officeace_reached.store(true, Ordering::SeqCst);
+                        }
                         return tauri::webview::NewWindowResponse::Allow;
                     }
                     if capture_doubao && crate::doubaowork_login::allowed(&url) && policy.allows(&url) {
@@ -404,7 +425,10 @@ pub(super) async fn run_dynamic_login(
             let state = flow.to_string();
             let close_target = target.clone();
             built.on_window_event(move |event| {
-                if matches!(event, tauri::WindowEvent::CloseRequested { .. }) && login_is_current(&handle, &state) {
+                if matches!(event, tauri::WindowEvent::CloseRequested { .. })
+                    && !close_officeace_reached.load(Ordering::SeqCst)
+                    && login_is_current(&handle, &state)
+                {
                     clear_active_login(&handle, &state);
                     let payload = json!({ "state": state });
                     let target = close_target.clone();
@@ -455,7 +479,10 @@ pub(super) async fn run_dynamic_login(
     let result = loop {
         if !login_is_current_for(app, flow, target) { break Ok(json!({ "ok": false, "canceled": true })); }
         if tokio::time::Instant::now() >= deadline { break Err(format!("登录等待超时（{} 分钟），请重试", timeout.as_secs() / 60)); }
-        if window.is_some() && app.get_webview_window(&window_label_for_loop).is_none() {
+        if window.is_some()
+            && !officeace_callback_reached.load(Ordering::SeqCst)
+            && app.get_webview_window(&window_label_for_loop).is_none()
+        {
             break Ok(json!({ "ok": false, "canceled": true }));
         }
         if capture_cookie && !cookie_submitted {

@@ -8,6 +8,7 @@
 
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import { Button, TooltipProvider } from '@ui'
 import { t } from '../i18n'
@@ -543,7 +544,11 @@ function mount(): void {
   if (!section) return
   section.replaceChildren()
   root = createRoot(section)
-  root.render(<AssistantPage />)
+  root.render(
+    <IslandErrorBoundary mode='page' scope='AssistantPage'>
+      <AssistantPage />
+    </IslandErrorBoundary>,
+  )
   void gatewayBase().catch(() => {})
 }
 

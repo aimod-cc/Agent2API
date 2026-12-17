@@ -1412,3 +1412,114 @@ fn local_direct_rescan_repairs_placeholder_model_and_daily_stats() {
         assert!(!models.contains(&"antigravity"), "origin={origin_filter:?} models={models:?}");
     }
 }
+
+#[test]
+fn filter_options_skip_scan_matches_active_rows_and_excludes_cleared() {
+    let (_dir, stats, now) = seed();
+    // 额外写入一条高频 provider/client 及一条仅测试请求，再追加一条随后被 log_cleared 隐藏的记录
+    let mut extra = entry("ok-2", now + 10);
+    extra.provider = Some("other-provider".into());
+    extra.source = RequestSource {
+        client: "zcode".into(),
+        api_key: ApiKeyIdentity {
+            id: "a".into(),
+            name: "主力密钥".into(),
+            source: "key".into(),
+        },
+        ..Default::default()
+    };
+    stats.record(extra);
+    let mut extra3 = entry("ok-3", now + 20);
+    extra3.provider = Some("other-provider".into());
+    extra3.source = source("zcode", "env");
+    stats.record(extra3);
+
+    let mut test_only = entry("test-only", now + 30);
+    test_only.is_test = true;
+    test_only.provider = Some("probe-only".into());
+    test_only.model = "probe-model".into();
+    test_only.upstream_model = "probe-upstream".into();
+    test_only.source = source("zcode", "env");
+    stats.record(test_only);
+
+    let mut cleared = entry("cleared-row", now + 40);
+    cleared.provider = Some("cleared-provider".into());
+    cleared.model = "cleared-model".into();
+    cleared.upstream_model = "cleared-upstream".into();
+    cleared.source = source("cleared-client", "key:cleared");
+    stats.record(cleared);
+    stats.db.as_ref().unwrap().with(|conn| {
+        conn.execute("UPDATE requests SET log_cleared = 1 WHERE id = 'cleared-row'", [])
+    });
+    stats.filters_cache.invalidate();
+
+    let opts = stats.filter_options();
+    let models: Vec<&str> = opts["models"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(models.contains(&"public-model"));
+    assert!(models.contains(&"wire-model"));
+    assert!(models.contains(&"probe-model"));
+    assert!(models.contains(&"probe-upstream"));
+    assert!(!models.contains(&"cleared-model"));
+    assert!(!models.contains(&"cleared-upstream"));
+
+    let providers: Vec<&str> = opts["providers"].as_array().unwrap().iter().filter_map(|v| v["id"].as_str()).collect();
+    // other-provider 在 request_daily 中累计 3 次，应排在 test-provider 之前，且不含 cleared-provider
+    assert_eq!(providers.first().copied(), Some("other-provider"));
+    assert!(providers.contains(&"test-provider"));
+    assert!(providers.contains(&"probe-only"));
+    assert!(!providers.contains(&"cleared-provider"));
+
+    let clients: Vec<&str> = opts["clients"].as_array().unwrap().iter().filter_map(|v| v["value"].as_str()).collect();
+    assert!(clients.contains(&"zcode"));
+    assert!(clients.contains(&"codex"));
+    assert!(clients.contains(&""));
+    assert!(!clients.contains(&"cleared-client"));
+
+    let keys = opts["apiKeys"].as_array().unwrap();
+    let key_vals: Vec<&str> = keys.iter().filter_map(|v| v["value"].as_str()).collect();
+    assert!(key_vals.contains(&"key:a"));
+    assert!(key_vals.contains(&"env"));
+    assert!(key_vals.contains(&"unknown"));
+    assert!(!key_vals.contains(&"key:cleared"));
+    let key_a = keys.iter().find(|v| v["value"] == "key:a").unwrap();
+    assert_eq!(key_a["label"], "主力密钥");
+}
+
+#[test]
+fn usage_summary_embeds_default_top_client_detail_and_bounded_source_detail_filters_days() {
+    let (_dir, stats) = temp_stats();
+    let now = crate::server::logging::now_ms();
+    let old = now - 20 * 24 * 60 * 60 * 1000;
+
+    let mut top = entry("top-now", now);
+    top.source = source("Antigravity", "key:a");
+    top.total_tokens = 500;
+    stats.record(top);
+
+    let mut second = entry("sec-now", now + 1);
+    second.source = source("Codex", "env");
+    second.total_tokens = 100;
+    stats.record(second);
+
+    let mut ancient = entry("old-row", old);
+    ancient.source = source("Antigravity", "key:a");
+    ancient.total_tokens = 9_000;
+    stats.record(ancient);
+
+    let summary = stats.usage_summary("7", None, None, None, None);
+    assert_eq!(summary["clientDetail"]["id"], "Antigravity");
+    assert_eq!(summary["clientDetail"]["totalTokens"], 500);
+    assert_eq!(summary["clientDetail"]["requests"], 1);
+    assert_eq!(summary["clientDetail"]["models"][0]["model"], "wire-model");
+
+    let detail_7d = stats.usage_source_detail("7", None, None, Some("Antigravity"), None);
+    assert_eq!(detail_7d["clientDetail"]["totalTokens"], 500);
+
+    let detail_all = stats.usage_source_detail("all", None, None, Some("Antigravity"), None);
+    assert_eq!(detail_all["clientDetail"]["totalTokens"], 9_500);
+
+    // 显式只查 apiKey 时不误塞默认 clientDetail
+    let by_key = stats.usage_summary("7", None, Some("env"), None, None);
+    assert!(by_key["clientDetail"].is_null());
+    assert_eq!(by_key["apiKeyDetail"]["filterValue"], "env");
+}

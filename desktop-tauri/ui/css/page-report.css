@@ -111,13 +111,13 @@
 .report-credit-metric small { color: var(--text-3); font-size: 11px; font-weight: 400; }
 .report-credit-dates { margin-inline-start: auto; text-align: end; }
 .report-credit-body { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: start; gap: 20px; }
-.report-credit-card .report-credit-list { grid-template-columns: minmax(28px, max-content) minmax(0, 1.25fr) minmax(56px, 1fr) minmax(64px, max-content) minmax(44px, max-content); align-content: start; max-height: 368px; min-width: 0; padding-inline-end: 12px; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.report-credit-card .report-credit-list { grid-template-columns: minmax(28px, max-content) minmax(0, 1.55fr) minmax(56px, .85fr) minmax(64px, max-content) minmax(44px, max-content); align-content: start; max-height: 368px; min-width: 0; padding-inline-end: 12px; scrollbar-gutter: stable; overscroll-behavior: contain; }
 .report-credit-columns { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; min-height: 28px; position: sticky; top: 0; z-index: 1; background: var(--ui-card); border-block: 1px solid var(--hairline); color: var(--text-3); font-size: 11px; }
 .report-credit-columns > :first-child { text-align: center; }
 .report-credit-columns > :nth-last-child(-n+2) { text-align: end; }
 button.report-credit-row { border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
 .report-credit-row[aria-pressed='true'] { background: var(--ui-primary-soft); box-shadow: inset 2px 0 var(--primary); }
-.report-credit-flag { min-height: 16px; padding: 0 4px; font-size: 10px; font-weight: 400; line-height: 16px; }
+.report-credit-flag { flex: none; min-height: 16px; padding: 0 4px; font-size: 10px; font-weight: 400; line-height: 16px; }
 .report-credit-daily { min-width: 0; border-inline-start: 1px solid var(--hairline); padding-inline-start: 20px; }
 .report-credit-daily-head, .report-credit-pager { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .report-credit-daily-head strong { flex: none; font-size: 12px; font-weight: 500; }
@@ -132,6 +132,9 @@ button.report-credit-row { border: 0; background: transparent; color: inherit; f
   .report-credit-card .report-credit-list { grid-template-columns: minmax(24px, max-content) minmax(0, 1fr) minmax(58px, max-content) minmax(40px, max-content); }
   .report-credit-columns > :nth-child(3), .report-credit-row .report-rank-meter { display: none; }
   .report-credit-dates { width: 100%; text-align: start; }
+}
+@container (max-width: 420px) {
+  .report-credit-card .report-rank-name .pbadge { display: none; }
 }
 .report-section-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 28px; margin-bottom: 8px; }
 .report-section-heading > div { display: flex; align-items: baseline; gap: 12px; }

@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import {
   Alert,
   Badge,
@@ -812,7 +813,11 @@ function mount(): void {
   if (!section) return
   mountedFlag = true
   section.replaceChildren()
-  createRoot(section).render(<ScheduledJobsPage />)
+  createRoot(section).render(
+    <IslandErrorBoundary mode='page' scope='ScheduledJobsPage'>
+      <ScheduledJobsPage />
+    </IslandErrorBoundary>,
+  )
 }
 
 mountOnPage('scheduled', PAGE_SELECTOR, mount)

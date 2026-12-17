@@ -81,7 +81,7 @@ export type AssistantTool = {
 type Bridge = {
   platform?: string
   getModelManage?: () => Promise<unknown>
-  getState?: () => Promise<unknown>
+  getState?: (query?: Record<string, unknown>) => Promise<unknown>
   setModelState?: (payload: Record<string, unknown>) => Promise<unknown>
   addModelMapping?: (
     alias: string,
@@ -693,7 +693,7 @@ export async function loadModelNames(): Promise<string[]> {
 export async function loadModelOptions(): Promise<ModelOption[]> {
   const readState = bridge().getState
   if (!readState) throw new Error(t('读取模型清单失败'))
-  const state = await readState() as { models?: unknown } | null | undefined
+  const state = await readState({ models: '1' }) as { models?: unknown } | null | undefined
   if (!Array.isArray(state?.models)) throw new Error(t('读取模型清单失败'))
   return modelOptionsFrom(state.models)
 }

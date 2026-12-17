@@ -215,13 +215,22 @@
   /** 拉一次 /api/session，只取 providers 摘要存进兜底副本（并发合并成一次） */
   function fetchProviders() {
     if (!inflight) {
-      inflight = api.getState()
-        .then(data => {
-          const list = normalize(data?.accounts?.providers);
-          if (Array.isArray(data?.accounts?.providers)) fallback = list;
-          return list;
-        })
-        .finally(() => { inflight = null; });
+      const task = window.wbApp?.refresh
+        ? window.wbApp.refresh({ force: false }).then(() => {
+            const live = fromAppState();
+            if (live !== null) return live;
+            return api.getState({ models: '0' }).then(data => {
+              const list = normalize(data?.accounts?.providers);
+              if (Array.isArray(data?.accounts?.providers)) fallback = list;
+              return list;
+            });
+          })
+        : api.getState({ models: '0' }).then(data => {
+            const list = normalize(data?.accounts?.providers);
+            if (Array.isArray(data?.accounts?.providers)) fallback = list;
+            return list;
+          });
+      inflight = task.finally(() => { inflight = null; });
     }
     return inflight;
   }

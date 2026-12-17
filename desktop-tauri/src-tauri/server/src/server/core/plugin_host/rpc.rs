@@ -165,6 +165,8 @@ pub struct RpcAdapter {
     binding: Option<Arc<tokio::sync::OnceCell<RpcAdapter>>>,
     /// 握手时取回的能力位（本地缓存）。
     capabilities: proto::Capabilities,
+    /// 握手时取回的完整只读元数据（热更新切换期间仍供注册表读取，避免能力位断档）。
+    provider_info: Arc<proto::ProviderInfo>,
     web_tool_emulation: bool,
     web_tool_fallback: Option<crate::server::core::upstream::web_tools::Profile>,
     image_generation: bool,
@@ -210,15 +212,25 @@ impl RpcAdapter {
             binding: None,
             web_tool_emulation: web_tool_fallback.is_some(),
             web_tool_fallback,
-            capabilities: info.capabilities,
+            capabilities: info.capabilities.clone(),
             image_generation: false,
             image_editing: false,
-            image_models: info.default_models.into_iter()
-                .filter(crate::server::core::providers::images::model_is_image).collect(),
+            image_models: info.default_models.iter()
+                .filter(|model| crate::server::core::providers::images::model_is_image(model))
+                .cloned().collect(),
             web_search: None,
-            refusal_finishes: leak_slice(info.refusal_finishes),
-            refusal_markers: leak_slice(info.refusal_markers),
+            refusal_finishes: leak_slice(info.refusal_finishes.clone()),
+            refusal_markers: leak_slice(info.refusal_markers.clone()),
+            provider_info: Arc::new(info),
         }
+    }
+
+    pub(super) fn provider_info(&self) -> proto::ProviderInfo {
+        (*self.metadata().provider_info).clone()
+    }
+
+    pub(super) fn supports_daily_activity(&self) -> bool {
+        super::is_daily_activity_provider(&self.metadata().provider_info)
     }
 
     pub(super) fn configure_script_execution(&mut self, account_user_agent: bool, stop_on_error: bool) {
@@ -319,7 +331,7 @@ impl RpcAdapter {
         // 脚本签到可包含多步领取与对话任务，不能套用单次网络请求的两分钟预算。
         let timeout = if self.host.options.script && method == proto::methods::gateway::CHECKIN_CLAIM {
             Duration::from_secs(600)
-        } else if self.host.options.wasm.is_some() && self.id == "workbuddy-intl"
+        } else if self.host.options.wasm.is_some() && self.metadata().supports_daily_activity()
             && method == proto::methods::gateway::ADMIN_ACTION && params["action"] == "activity.run" {
             Duration::from_secs(60)
         } else { NETWORK_TIMEOUT };
@@ -1154,13 +1166,13 @@ impl ProviderAdapter for RpcAdapter {
                 params["provider"] = Value::String(self.id.into());
                 return self.network(action, params).await;
             }
-            let activity = self.id == "workbuddy-intl" && action == "activity.run"
+            let activity = self.metadata().supports_daily_activity() && action == "activity.run"
                 && payload.get("mode").and_then(Value::as_str) != Some("claim");
             let mut activity_payload = payload.clone();
             let access = if activity {
-                let (models, identity) = crate::server::core::billing::keepalive::authorized_models()?;
+                let (models, identity) = crate::server::core::billing::keepalive::authorized_models_for(self.id)?;
                 activity_payload["models"] = serde_json::json!(models);
-                let name = crate::server::core::billing::keepalive::account_name(store, account_id);
+                let name = crate::server::core::billing::keepalive::account_name_for(store, self.id, account_id);
                 Some((identity, name))
             } else { None };
             let mut params = self.with_account(account_id);
@@ -1196,7 +1208,7 @@ impl ProviderAdapter for RpcAdapter {
                 error
             });
             if let Some((identity, name)) = access {
-                crate::server::core::billing::keepalive::record_activity(account_id, &name, started_at, &result, identity);
+                crate::server::core::billing::keepalive::record_activity_for(self.id, account_id, &name, started_at, &result, identity);
             }
             result
         })

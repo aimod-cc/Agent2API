@@ -179,9 +179,9 @@ export function AccountsLoadingRail({
     if (!host) return
     const sync = () => {
       const head = host.querySelector('thead')
-      if (!head) { setHeadHeight(0); return }
+      if (!head) return
       const rect = head.getBoundingClientRect()
-      setHeadHeight(rect.height > 0 ? Math.round(rect.height) : 0)
+      if (rect.height > 0) setHeadHeight(Math.round(rect.height))
     }
     sync()
     const head = host.querySelector('thead')

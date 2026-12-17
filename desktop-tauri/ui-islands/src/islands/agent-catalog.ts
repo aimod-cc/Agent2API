@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { t } from '../i18n'
 import type { AgentClient, AgentModel, AgentProfile } from './agent-types'
-import { modelFields, modelLevels } from './agent-model-config'
+import { highestReasoningLevel, modelFields, modelLevels } from './agent-model-config'
 
 export type CatalogProvider = {
   id: string
@@ -65,14 +65,20 @@ export async function loadCatalog(gatewayKeyId?: string): Promise<CatalogModel[]
   }))
 }
 
-export function catalogModel(client: AgentClient, model: CatalogModel): AgentModel {
+export function catalogModel(client: AgentClient, model: CatalogModel, protocol?: string): AgentModel {
   const { label: _l, routingGroup: _rg, memberCount: _mc, groupSummary: _gs, providers: _p, ...configured } = model
+  const reasoningLevels = client.supportsEffort || client.id === 'zcode'
+    ? modelLevels(client, configured.reasoningLevels, protocol)
+    : []
+  const effort = configured.supportsReasoning === false
+    ? ''
+    : highestReasoningLevel(client, reasoningLevels, protocol)
   return {
     ...configured,
     contextWindow: validTokenLimit(configured.contextWindow),
     maxOutputTokens: validTokenLimit(configured.maxOutputTokens),
-    effort: '',
-    reasoningLevels: client.supportsEffort || client.id === 'zcode' ? modelLevels(client, configured.reasoningLevels) : [],
+    effort,
+    reasoningLevels,
   }
 }
 

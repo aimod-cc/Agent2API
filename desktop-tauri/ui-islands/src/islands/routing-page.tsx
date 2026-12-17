@@ -331,9 +331,9 @@ export function RoutingPage() {
                 globalPriority={workspace?.globalSettings?.routingPriority || workspace?.settings.routingPriority || 'sticky'}
                 onAccount={accountSettings} sorting={sorting} now={replay.now} onSort={groupSettings} lastUsed={modelLastUsed}
                 parallelSettings={parallelView?.settings || null} onOpenParallel={openParallel} onSaveParallel={saveQuickParallel}
-                refreshToken={replay.refreshToken} paused={pageEditor.busy} onWorkspace={replay.acceptWorkspace} /> :
+                refreshToken={replay.refreshToken} paused={pageEditor.busy || mode !== 'config' || errorsOpen || parallelOpen || Boolean(specialKey)} onWorkspace={replay.acceptWorkspace} /> :
                 <RoutingConfigPanel key={editor.scope} editor={pageEditor} scope={editor.scope} now={replay.now} accountControl={accountControl}
-                  refreshToken={replay.refreshToken} onWorkspace={replay.acceptWorkspace}
+                  refreshToken={replay.refreshToken} paused={mode !== 'config' || errorsOpen || parallelOpen || Boolean(specialKey)} onWorkspace={replay.acceptWorkspace}
                   onAccount={accountSettings} onSort={groupSettings}
                   parallelSettings={parallelView?.settings || null} onOpenParallel={openParallel} onSaveParallel={saveQuickParallel} />}
         {/* 右栏：选中特殊路由时并排显示这条路由最近命中的请求（原型的「配置在左、记录在右」） */}

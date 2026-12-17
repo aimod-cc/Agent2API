@@ -742,6 +742,9 @@ impl RequestStats {
             };
 
             let (rep, upd, repaired_models, inserted_entries, inserted_filters) = step?;
+            if rep.inserted > 0 || repaired_models > 0 {
+                self.counts.invalidate();
+            }
             if repaired_models > 0 {
                 self.origin_daily_cache.invalidate();
                 self.filters_cache.invalidate();

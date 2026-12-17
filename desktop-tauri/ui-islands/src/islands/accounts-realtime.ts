@@ -6,6 +6,7 @@ import { refreshAccountIndex } from './accounts-index-refresh'
 import { setAccountEventsConnected } from './accounts-live-state'
 import { invalidateAccountDetails } from './accounts-list-api'
 import { syncBalancesSnapshot } from './accounts-usage'
+import { refreshUsageTaskPolling } from './accounts-usage-tasks'
 import { syncConnections } from './accounts-data'
 import { refreshProxyPool } from './proxy-pool-cache'
 import { shared, type AccountRecord } from './accounts-shared'
@@ -86,9 +87,14 @@ export function startAccountEvents(): void {
       stop?.()
       stop = undefined
       setAccountEventsConnected(false)
+      refreshUsageTaskPolling(false)
       return
     }
-    if (stop) return
+    if (stop) {
+      refreshUsageTaskPolling(false)
+      return
+    }
+    refreshUsageTaskPolling(true)
     stop = subscribePanelEvents({
       open: signal => requestDirect(PANEL_EVENTS_PATH, { method: 'GET', signal }),
       changed: enqueue,

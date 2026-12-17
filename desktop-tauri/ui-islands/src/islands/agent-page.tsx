@@ -1,5 +1,7 @@
 import * as React from 'react'
+import { createRoot } from 'react-dom/client'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import '../styles/agent-redesign.css'
 import { Alert, Button, Card, Collapsible, CollapsibleContent, CollapsibleTrigger, Empty, EmptyDescription, EmptyTitle, NavItem, NavList, SearchInput, SegmentedControl, Sidebar, Skeleton, Spinner, StatusDot, cn } from '@ui'
 import { t } from '../i18n'
@@ -41,6 +43,10 @@ export function AgentPage() {
   const store = React.useSyncExternalStore(subscribeAgentStore,getAgentStore,getAgentStore)
   const [tab, setTab] = React.useState<string>('config')
   const [directSelected, setDirectSelected] = React.useState(false)
+  const [editorTarget, setEditorTarget] = React.useState<{ clientId: string; profile: AgentProfile; creating: boolean } | null>(null)
+  React.useEffect(() => {
+    setEditorTarget(null)
+  }, [store.scope])
   const localDirect = useLocalDirect()
   React.useEffect(() => {
     currentOpenLocalDirect = (scope?: LocalDirectScope) => {
@@ -78,6 +84,21 @@ export function AgentPage() {
   const isClientScope = remoteMode && store.scope === 'client'
   const remoteScopeLabel = remoteServerName ? t('远程 · {name}', { name: remoteServerName }) : t('远程服务器')
   const showDirectPanel = directSelected && Boolean(localDirect.status)
+  const editingClient = editorTarget
+    ? store.clients.find(item => item.id === editorTarget.clientId) ?? null
+    : null
+
+  if (editorTarget && editingClient) {
+    return (
+      <ProfileDialog
+        key={`${store.scope}:${editingClient.id}:${editorTarget.creating ? 'new' : editorTarget.profile.id}`}
+        client={editingClient}
+        profile={editorTarget.profile}
+        creating={editorTarget.creating}
+        onClose={() => setEditorTarget(null)}
+      />
+    )
+  }
 
   return <>
     {remoteMode ? <div className='mb-3 flex shrink-0 flex-wrap items-center gap-3'>
@@ -158,7 +179,7 @@ export function AgentPage() {
           <EmptyTitle>{t('没有找到匹配的客户端')}</EmptyTitle>
           <EmptyDescription>{t('试试调整搜索关键词，或切换到其他筛选分类')}</EmptyDescription>
           <Button variant='outline' size='sm' onClick={clearFilters}>{t('清除筛选')}</Button>
-        </Empty> : client ? <ClientDetail key={`${store.scope}:${client.id}`} client={client} tab={tab} onTabChange={setTab} /> : <Empty className='agent-detail-center'>
+        </Empty> : client ? <ClientDetail key={`${store.scope}:${client.id}`} client={client} tab={tab} onTabChange={setTab} onOpenEditor={(profile, creating) => setEditorTarget({ clientId: client.id, profile, creating })} /> : <Empty className='agent-detail-center'>
           <EmptyTitle>{t('暂无客户端数据')}</EmptyTitle>
           <Button variant='outline' size='sm' disabled={isDetecting || Boolean(store.busy)} onClick={() => void loadPanel({ force: true })}>{t('重新检测')}</Button>
         </Empty>}
@@ -193,11 +214,10 @@ function ClientRow({client,active,onPick}:{client:AgentClient;active:boolean;onP
   </NavItem>
 }
 
-function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string; onTabChange:(next:string)=>void}) {
+function ClientDetail({client, tab, onTabChange, onOpenEditor}:{client:AgentClient; tab:string; onTabChange:(next:string)=>void; onOpenEditor:(profile:AgentProfile, creating:boolean)=>void}) {
   const store = React.useSyncExternalStore(subscribeAgentStore,getAgentStore,getAgentStore)
   const [pathOpen,setPathOpen] = React.useState(false)
   const [restore,setRestore] = React.useState<AgentOperation|null>(null)
-  const [creating, setCreating] = React.useState<AgentProfile | null>(null)
   const [detailsOpen, setDetailsOpen] = React.useState(false)
   const [dismissedConflicts, setDismissedConflicts] = React.useState<string[]>([])
   const [dismissedCodexContext, setDismissedCodexContext] = React.useState(false)
@@ -214,7 +234,7 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
   const addReason = client.readError || client.storeError || (!client.writable ? client.supportNote : '')
   const add = () => {
     onTabChange('config')
-    setCreating({ ...blankProfile(client, store.gateway), name: client.supportsGateway ? 'Agent2API' : '', gatewayKeyId: store.gatewayKeys[0]?.id || '' })
+    onOpenEditor({ ...blankProfile(client, store.gateway), name: client.supportsGateway ? 'Agent2API' : '', gatewayKeyId: store.gatewayKeys[0]?.id || '' }, true)
   }
   return <>
     <div className='agent-dhead'><ClientAvatar client={client} size='lg'/><div className='agent-dtitle'><h3>{client.name}</h3>
@@ -292,7 +312,7 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
             </Button>
           </Alert>
         ))}
-      <ProfileEditor client={client} onAdd={add} onOpenPath={() => setPathOpen(true)} />
+      <ProfileEditor client={client} onAdd={add} onEdit={profile => onOpenEditor(profile, false)} onOpenPath={() => setPathOpen(true)} />
       {client.applied.error && <Alert variant='warning' className='mt-4'>{client.applied.error}</Alert>}
       {client.applied.pendingRecovery && <Alert variant='warning' className='mt-4 flex flex-wrap items-center justify-between gap-3'><span>{t('上次应用未完整结束，请先查看恢复预览。')}</span>
         <Button variant='outline' size='sm' disabled={busy} onClick={() => setRestore('restore')}>{t('撤销上次应用')}</Button></Alert>}
@@ -310,7 +330,6 @@ function ClientDetail({client, tab, onTabChange}:{client:AgentClient; tab:string
       </Collapsible>
     </>}
     {pathOpen&&<PathDialog client={client} onClose={()=>setPathOpen(false)}/>}
-    {creating&&<ProfileDialog client={client} profile={creating} creating onClose={()=>setCreating(null)}/>}
     {restore&&<ApplyDialog client={client} operation={restore} onClose={()=>setRestore(null)}/>}
     {codexContextDialog&&<CodexContextDialog client={client} initialAction={codexContextDialog} onClose={()=>setCodexContextDialog(null)}/>}
   </>
@@ -328,7 +347,11 @@ function mount(): void {
   const section = document.querySelector<HTMLElement>(PAGE_SELECTOR)
   if (!section) return
   mounted = true; section.replaceChildren()
-  void import('react-dom/client').then(({createRoot})=>createRoot(section).render(<AgentPage/>))
+  createRoot(section).render(
+    <IslandErrorBoundary mode='page' scope='AgentPage'>
+      <AgentPage />
+    </IslandErrorBoundary>,
+  )
 }
 mountOnPage('agent', PAGE_SELECTOR, mount)
 declare global {

@@ -3,6 +3,7 @@ import {
   Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, Label, Switch, Textarea,
 } from '@ui'
 import { errorMessage, shared, toast } from './settings-model'
+import { consumeBootstrapSection } from './settings-state/settings-bootstrap'
 import { t } from '../i18n'
 
 export type NotificationSettingsData = {
@@ -91,7 +92,7 @@ export function NotificationSettingsPanel() {
     setBusy(true)
     setError('')
     try {
-      const data = await shared().workbuddyDesktop?.getNotifications?.() as NotificationSettingsData | undefined
+      const data = await consumeBootstrapSection('notifications', () => shared().workbuddyDesktop?.getNotifications?.() ?? Promise.resolve(undefined)) as NotificationSettingsData | undefined
       accept(data, true)
     } catch (failure) {
       setError(errorMessage(failure))

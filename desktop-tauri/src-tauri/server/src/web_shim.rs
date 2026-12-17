@@ -948,8 +948,12 @@ pub fn shim_js() -> &'static str {
     stateEmitTimer = setTimeout(async function () {
       stateEmitTimer = null;
       if (window.wbApp && window.wbApp.currentPage === 'accounts') return;
+      if (window.wbApp && typeof window.wbApp.refresh === 'function') {
+        stateListeners.forEach(function (cb) { try { cb({ refreshNeeded: true }); } catch (e) { console.warn(e); } });
+        return;
+      }
       try {
-        var next = await call('GET', '/api/session?accounts=index');
+        var next = await call('GET', '/api/session?accounts=index&models=0');
         stateListeners.forEach(function (cb) { try { cb(next); } catch (e) { console.warn(e); } });
       } catch (e) { /* 面板关闭中的正常失败 */ }
     }, 300);
@@ -2178,7 +2182,11 @@ pub fn shim_js() -> &'static str {
     getRoutingParallel: function () { return call('GET', '/api/routing/parallel'); },
     saveRoutingParallel: function (payload) { return call('PUT', '/api/routing/parallel', payload); },
     getRoutingConfig: function () { return call('GET', '/api/routing'); },
-    getRoutingWorkspace: function (model) { return call('GET', '/api/routing/workspace' + toQuery({ model: model })); },
+    getRoutingWorkspace: function (model, options) {
+      var query = { model: model };
+      if (options && options.rev) query.rev = options.rev;
+      return call('GET', '/api/routing/workspace' + toQuery(query));
+    },
     saveRoutingProfile: function (payload) { return call('PUT', '/api/routing/profile', payload || {}); },
     getRoutingGroups: function () { return call('GET', '/api/routing/groups'); },
     saveRoutingGroup: function (payload) { return call('PUT', '/api/routing/groups', payload); },
@@ -2760,7 +2768,10 @@ pub fn shim_js() -> &'static str {
     saveCaptchaPool: function (patch) { return call('PUT', '/api/zcode/captcha-pool', patch); },
 
     // ── 调试模式 ──
-    getDebug: function () { return call('GET', '/api/debug'); },
+    getDebug: function (options) {
+      var path = options && options.lightweight ? '/api/debug?view=switch' : '/api/debug';
+      return call('GET', path);
+    },
     saveDebug: function (enabled) { return call('PUT', '/api/debug', { debugMode: enabled }); },
     getDebugTraffic: function (id) {
       return call('GET', '/api/debug/traffic?id=' + encodeURIComponent(id));
@@ -2851,6 +2862,9 @@ pub fn shim_js() -> &'static str {
     getModelPricing: function () { return call('GET', '/api/model-pricing'); },
     saveModelPricing: function (payload) { return call('PUT', '/api/model-pricing', payload || {}); },
     refreshFxRate: function () { return call('POST', '/api/model-pricing/fx/refresh', {}); },
+
+    // ── 设置页一次取齐配置 ──
+    getSettingsBootstrap: function () { return call('GET', '/api/settings/bootstrap'); },
   };
 
   if (desktop) {

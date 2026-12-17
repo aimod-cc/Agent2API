@@ -15,6 +15,7 @@
  */
 
 import * as React from 'react'
+import { consumeBootstrapSection } from './settings-state/settings-bootstrap'
 import {
   Alert,
   Badge,
@@ -139,7 +140,7 @@ export async function loadUsageSchedule(force = false): Promise<UsageScheduleSet
   }
   const epoch = ++loadEpoch
   publish({ targetKey: key, status: store.saved ? 'ready' : 'loading', error: '' })
-  inflightLoad = Promise.resolve(getter())
+  inflightLoad = Promise.resolve(consumeBootstrapSection('usageSchedule', () => getter()))
     .then(raw => {
       if (epoch !== loadEpoch) return null
       const normalized = normalizeUsageSchedule(raw)

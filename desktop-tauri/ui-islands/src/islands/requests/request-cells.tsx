@@ -8,7 +8,7 @@ import { apiKeyRequestLabel, clientRequestLabel } from './source-filters'
 import { ClientBrand, ProviderBrand } from './request-brand'
 import { visionDetail } from '../../../../ui-shared/request-vision-detail'
 import { describeRequestProtocol } from '../../../../ui-shared/request-protocol'
-import { formatCost, pricingSourceLabel, usePricingDisplay, type ModelPricingInfo } from '../model-pricing'
+import { formatCost, pricingSourceLabel, type PricingDisplay, type ModelPricingInfo } from '../model-pricing'
 import {
   SPEED_HEADER_TIP,
   measureRequestSpeed,
@@ -24,7 +24,7 @@ import {
   phaseTitleOf,
 } from './request-phase'
 import { ProcessSignalIcon, UpwardMapArrowIcon, type SignalIconKind } from './request-signal-icons'
-import { describeLocalDirectSource, useClientDeviceIdentity } from './local-direct-device'
+import { describeLocalDirectSource, type ClientDeviceIdentity } from './local-direct-device'
 
 export type RequestEntry = {
   rowId?: number
@@ -423,21 +423,23 @@ function RunningStatusInline({ entry }: { entry: RequestEntry }) {
 
 /* ─── 单元格渲染 ───────────────────────────── */
 
-export function RequestCell({
+export const RequestCell = React.memo(function RequestCell({
   entry,
   column,
   namesHidden,
   statusHidden,
+  pricing,
+  currentDevice,
   onOpenDetail,
 }: {
   entry: RequestEntry
   column: VisibleColumn
   namesHidden: boolean
   statusHidden: boolean
+  pricing: PricingDisplay
+  currentDevice: ClientDeviceIdentity | null
   onOpenDetail: (entry: RequestEntry) => void
 }): React.ReactNode {
-  const pricing = usePricingDisplay()
-  const currentDevice = useClientDeviceIdentity()
   const { align, key } = column
   const base = column.sel.slice(1) + (key === 'dur' || key === 'speed' || key === 'billing' ? ' req-num' : '')
   const className = `${base} ta-${align}`
@@ -833,7 +835,7 @@ export function RequestCell({
     default:
       return null
   }
-}
+})
 
 export function headRow(columns: VisibleColumn[], namesHidden: boolean, headerAlign: 'left' | 'center' | 'right' = 'center'): React.ReactNode {
   return (

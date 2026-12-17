@@ -12,6 +12,7 @@ import {
 import { retentionSavedMessage, retentionShrinkHead, type RetentionField } from '../settings-retention-model'
 import { t } from '../../i18n'
 import type { DbRestoreProgress } from './settings-types'
+import { consumeBootstrapSection, markBootstrapSectionConsumed } from './settings-bootstrap'
 import { beginBusy, endBusy, getBusyScope, getSnapshot, publish, reloadAllSettings, repaint } from './settings-store'
 
 /* ─── 账号导入 / 导出 ──────────────────────── */
@@ -449,7 +450,7 @@ function watchRestoreProgress(attemptStartedAt: number): () => void {
 export async function reconnectDbRestore(): Promise<void> {
   if (getBusyScope() || getSnapshot().dbRestore) return
   try {
-    const progress = await shared().workbuddyDesktop?.getBackupProgress?.()
+    const progress = await consumeBootstrapSection('backupProgress', () => shared().workbuddyDesktop?.getBackupProgress?.())
     if (progress?.active) watchRestoreProgress(Number(progress.startedAt) || Date.now())
   } catch {
     /* 恢复进度不可用不影响其他设置加载。 */
@@ -485,7 +486,7 @@ export function renderRetention(data?: unknown): void {
 
 export async function loadRetention(): Promise<void> {
   try {
-    renderRetention(await shared().workbuddyDesktop?.getRetention())
+    renderRetention(await consumeBootstrapSection('retention', () => shared().workbuddyDesktop?.getRetention()))
   } catch (error) {
     console.warn('读取数据保留设置失败:', errorMessage(error))
     renderRetention(null)
@@ -640,7 +641,7 @@ export function renderStorage(data?: unknown): void {
 
 export async function loadStorage(): Promise<void> {
   try {
-    renderStorage(await shared().workbuddyDesktop?.getStorage())
+    renderStorage(await consumeBootstrapSection('storage', () => shared().workbuddyDesktop?.getStorage()))
   } catch (error) {
     console.warn('读取数据存储概况失败:', errorMessage(error))
     renderStorage(null)
@@ -649,11 +650,13 @@ export async function loadStorage(): Promise<void> {
 
 
 export async function refreshRetention(): Promise<void> {
+  markBootstrapSectionConsumed('retention')
   await loadRetention()
   toast(t('数据保留设置已刷新'))
 }
 
 export async function refreshStorage(): Promise<void> {
+  markBootstrapSectionConsumed('storage')
   await loadStorage()
   toast(t('存储概况已刷新'))
 }

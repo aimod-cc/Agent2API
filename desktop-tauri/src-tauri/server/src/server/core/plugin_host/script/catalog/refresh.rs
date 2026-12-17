@@ -129,7 +129,7 @@ async fn refresh_inner(force: bool) -> Result<(usize, usize, Option<String>), St
             && previous.market_at > 0
             && now.saturating_sub(previous.market_at) < catalog_ttl_ms()
         {
-            return Ok((previous.market.len(), previous.github.len(), previous.market_error));
+            return Ok((previous.market.len(), previous.github.len(), previous.catalog_warning.or(previous.market_error)));
         }
     }
 
@@ -222,8 +222,9 @@ async fn refresh_inner(force: bool) -> Result<(usize, usize, Option<String>), St
         cache.github_at = now;
         cache.market_retry = 0;
         cache.github_retry = 0;
-        cache.market_error = warning.clone();
+        cache.market_error = None;
         cache.github_error = None;
+        cache.catalog_warning = warning.clone();
         cache.github_missing = 0;
     });
     cache::persist();

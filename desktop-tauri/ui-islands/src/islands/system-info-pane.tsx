@@ -214,32 +214,41 @@ function getSnapshot(): State {
  * 失败不清空已有的 `info`：与更新面板同一个取向 —— 环境信息不会因为一次
  * 网络抖动就变成未知，留着上一次的值 + 一句失败原因比整页「—」有用。
  */
-async function load(): Promise<void> {
-  const api = shared().workbuddyDesktop
-  if (!api?.getSystemInfo) {
+let inflightLoad: Promise<void> | null = null
+
+async function load(force = false): Promise<void> {
+  if (inflightLoad && !force) return inflightLoad
+  const fetchSystemInfo = shared().workbuddyDesktop?.getSystemInfo
+  if (!fetchSystemInfo) {
     publish({ status: 'unavailable', error: t('当前环境不支持读取版本信息（桥接方法缺失）') })
     return
   }
   if (snapshot.status !== 'ready') publish({ status: 'loading' })
-  try {
-    const info = await api.getSystemInfo({ hideUsername: snapshot.hideUsername })
-    if (!info) {
-      publish({ status: 'unavailable', error: t('后端没有返回版本信息') })
-      return
+  const task = (async () => {
+    try {
+      const info = await fetchSystemInfo({ hideUsername: snapshot.hideUsername })
+      if (!info) {
+        publish({ status: 'unavailable', error: t('后端没有返回版本信息') })
+        return
+      }
+      publish({ status: 'ready', info, error: '' })
+    } catch (error) {
+      publish({
+        status: 'unavailable',
+        error: error instanceof Error ? error.message : String(error),
+      })
     }
-    publish({ status: 'ready', info, error: '' })
-  } catch (error) {
-    publish({
-      status: 'unavailable',
-      error: error instanceof Error ? error.message : String(error),
-    })
-  }
+  })().finally(() => {
+    if (inflightLoad === task) inflightLoad = null
+  })
+  inflightLoad = task
+  return task
 }
 
 /** 拨「隐藏用户名」：先更新开关再重拉（让用户看到路径立刻变化） */
 function toggleHideUsername(next: boolean): void {
   publish({ hideUsername: next })
-  void load()
+  void load(true)
 }
 
 /* ─── 复制成纯文本 ─────────────────────────── */
@@ -406,8 +415,11 @@ function GroupCard({ title, rows }: { title: string; rows: Array<[string, React.
 function SystemInfoPanel() {
   const state = React.useSyncExternalStore(subscribe, getSnapshot)
 
-  // 面板常驻（root 随应用生命周期），进设置页时由 wbSystemInfoPane.load() 重拉
-  React.useEffect(() => { void load() }, [])
+  // 面板常驻（root 随应用生命周期），仅在「版本信息」分类激活时拉取
+  React.useEffect(() => {
+    const pane = document.querySelector<HTMLElement>('.settings-pane[data-cat="system"]')
+    if (pane?.classList.contains('active')) void load()
+  }, [])
 
   const info = state.info
   const app = info?.app || {}

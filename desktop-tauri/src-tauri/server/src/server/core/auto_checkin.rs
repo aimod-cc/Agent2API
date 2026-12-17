@@ -176,6 +176,7 @@ pub fn checkin_providers() -> Vec<String> {
         .iter()
         .filter(|id| {
             !crate::server::core::plugin_host::serves_provider(id)
+                || crate::server::core::plugin_host::is_switching(id)
                 || plugin_supports_daily_checkin(id)
         })
         .map(|id| id.to_string())
@@ -206,8 +207,9 @@ pub fn checkin_providers() -> Vec<String> {
             continue;
         }
         // 已运行且明确关闭每日签到的插件不再沿用历史缓存（避免下架后仍留空条目），
-        // 仅在插件未加载/停用时保留范围设置。
+        // 仅在插件未加载/停用或正在热更新切换时保留范围设置。
         if crate::server::core::plugin_host::serves_provider(&id)
+            && !crate::server::core::plugin_host::is_switching(&id)
             && !plugin_supports_daily_checkin(&id)
         {
             continue;
@@ -290,6 +292,7 @@ pub fn known_schedule_targets() -> Vec<String> {
             continue;
         }
         if crate::server::core::plugin_host::serves_provider(provider)
+            && !crate::server::core::plugin_host::is_switching(provider)
             && !crate::server::core::plugin_host::has_campaign_rewards(provider)
         {
             continue;

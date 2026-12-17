@@ -32,6 +32,7 @@ import {
   usePricingDisplay,
 } from '../model-pricing'
 import { applyUnits, saveToggle, type SettingsSnapshot } from '../settings-state'
+import { consumeBootstrapSection } from '../settings-state/settings-bootstrap'
 import {
   readGroupTotalFiltered,
   readNamesHidden,
@@ -63,7 +64,7 @@ export function GeneralPane({ snap }: { snap: SettingsSnapshot }) {
     let active = true
     const loadConfig = async () => {
       try {
-        const res = await shared().workbuddyDesktop?.getConfig?.()
+        const res = await consumeBootstrapSection('config', () => shared().workbuddyDesktop?.getConfig?.() ?? Promise.resolve(null))
         if (!active) return
         const data = (res && typeof res === 'object' && 'data' in res && res.data && typeof res.data === 'object')
           ? (res.data as Record<string, unknown>)

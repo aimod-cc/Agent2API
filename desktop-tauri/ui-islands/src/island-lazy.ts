@@ -16,6 +16,8 @@
  * 确保首次切页（含带参数如 `{ checkUpdate: true }` 切入设置页）零丢失。
  */
 
+import { t } from './i18n'
+
 type PendingMount = {
   selector: string
   mount: () => void
@@ -25,13 +27,121 @@ type PendingMount = {
 type PageLoader = () => Promise<unknown>
 type PageReadyHook = (page: string) => void
 
+const PLACEHOLDER_ATTR = 'data-island-placeholder'
 const pending = new Map<string, PendingMount[]>()
 const observers = new Map<string, MutationObserver>()
 const pageLoaders = new Map<string, PageLoader>()
 const loadedPages = new Set<string>()
 const loadingPages = new Map<string, Promise<void>>()
 const pageReadyHooks = new Set<PageReadyHook>()
+const unnotifiedReadyPages = new Set<string>()
 let activePage: string | null = null
+
+function pageSection(page: string): HTMLElement | null {
+  if (typeof document === 'undefined' || !page) return null
+  const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(page) : page
+  return document.querySelector<HTMLElement>(`.page[data-page="${escaped}"]`)
+}
+
+function clearPlaceholder(page: string): void {
+  const section = pageSection(page)
+  const placeholder = section?.querySelector<HTMLElement>(`[${PLACEHOLDER_ATTR}]`)
+  if (placeholder) placeholder.remove()
+}
+
+function renderLoadingPlaceholder(page: string): void {
+  const section = pageSection(page)
+  if (!section) return
+  const existing = section.querySelector<HTMLElement>(`[${PLACEHOLDER_ATTR}]`)
+  if (existing?.getAttribute(PLACEHOLDER_ATTR) === 'loading') return
+  if (!existing && section.childElementCount > 0) return
+  if (existing) existing.remove()
+
+  const host = document.createElement('div')
+  host.className = 'island-page-placeholder'
+  host.setAttribute(PLACEHOLDER_ATTR, 'loading')
+  host.setAttribute('role', 'status')
+  host.setAttribute('aria-live', 'polite')
+
+  const head = document.createElement('div')
+  head.className = 'island-page-loading-head'
+  const spinner = document.createElement('span')
+  spinner.className = 'island-page-spinner'
+  spinner.setAttribute('aria-hidden', 'true')
+  const label = document.createElement('span')
+  label.textContent = t('正在加载页面…')
+  head.append(spinner, label)
+
+  const skeleton = document.createElement('div')
+  skeleton.className = 'island-page-skeleton'
+  skeleton.setAttribute('aria-hidden', 'true')
+  for (const width of ['36%', '100%', '84%', '62%']) {
+    const bar = document.createElement('div')
+    bar.className = 'island-page-skeleton-bar'
+    bar.style.width = width
+    skeleton.append(bar)
+  }
+
+  host.append(head, skeleton)
+  section.append(host)
+}
+
+function renderErrorPlaceholder(page: string): void {
+  const section = pageSection(page)
+  if (!section) return
+  const existing = section.querySelector<HTMLElement>(`[${PLACEHOLDER_ATTR}]`)
+  if (!existing && section.childElementCount > 0) return
+  if (existing) existing.remove()
+
+  const host = document.createElement('div')
+  host.className = 'island-page-placeholder is-error'
+  host.setAttribute(PLACEHOLDER_ATTR, 'error')
+  host.setAttribute('role', 'alert')
+
+  const title = document.createElement('div')
+  title.className = 'island-page-error-title'
+  title.textContent = t('页面资源加载失败')
+
+  const desc = document.createElement('div')
+  desc.className = 'island-page-error-desc'
+  desc.textContent = t('网络较慢或连接短暂中断，未能完成加载，请重试。')
+
+  const retry = document.createElement('button')
+  retry.type = 'button'
+  retry.className = 'island-page-retry-btn'
+  retry.textContent = t('重新加载')
+  retry.addEventListener('click', () => {
+    void ensurePageLoaded(page)
+  })
+
+  const reloadPage = document.createElement('button')
+  reloadPage.type = 'button'
+  reloadPage.className = 'island-page-retry-btn'
+  reloadPage.textContent = t('刷新整页')
+  reloadPage.addEventListener('click', () => {
+    window.location.reload()
+  })
+
+  const actions = document.createElement('div')
+  actions.className = 'island-page-error-actions'
+  actions.append(retry, reloadPage)
+
+  host.append(title, desc, actions)
+  section.append(host)
+}
+
+function notifyPageReady(page: string): void {
+  unnotifiedReadyPages.delete(page)
+  clearPlaceholder(page)
+  mountReady(page)
+  for (const hook of pageReadyHooks) {
+    try {
+      hook(page)
+    } catch (error) {
+      console.error('[islands] 页面就绪回调失败:', page, error)
+    }
+  }
+}
 
 /** 查询当前激活的页面标识（尚未收到首屏 `wb:page` 时为 `null`）。 */
 export function getActivePage(): string | null {
@@ -67,24 +177,22 @@ export function ensurePageLoaded(page: string): Promise<void> {
     return Promise.resolve()
   }
 
+  renderLoadingPlaceholder(page)
+
   const task = Promise.resolve()
     .then(() => loader())
     .then(() => {
       loadedPages.add(page)
       loadingPages.delete(page)
       if (activePage === page) {
-        mountReady(page)
-        for (const hook of pageReadyHooks) {
-          try {
-            hook(page)
-          } catch (error) {
-            console.error('[islands] 页面就绪回调失败:', page, error)
-          }
-        }
+        notifyPageReady(page)
+      } else {
+        unnotifiedReadyPages.add(page)
       }
     })
     .catch(error => {
       loadingPages.delete(page)
+      if (activePage === page) renderErrorPlaceholder(page)
       console.error('[islands] 页面分片加载失败:', page, error)
     })
 
@@ -113,6 +221,7 @@ function tryMount(entry: PendingMount): boolean {
   const node = document.querySelector<HTMLElement>(entry.selector)
   if (!node) return false
   entry.done = true
+  node.querySelector<HTMLElement>(`[${PLACEHOLDER_ATTR}]`)?.remove()
   try {
     entry.mount()
   } catch (error) {
@@ -173,7 +282,12 @@ function activate(page: string): void {
     }
   }
   activePage = page
-  mountReady(page)
+  if (unnotifiedReadyPages.has(page)) {
+    notifyPageReady(page)
+  } else {
+    if (loadedPages.has(page)) clearPlaceholder(page)
+    mountReady(page)
+  }
   void ensurePageLoaded(page)
 }
 

@@ -26,17 +26,75 @@ type ShellApi = {
   closeNavigation(): void
   toast(message: string, kind?: string): void
 }
+type SidebarLayoutApi = {
+  readLayout(): unknown
+  renderGroups(layout: unknown): Group[]
+  groupLabel(label: string): string
+  isVisible?(layout: unknown, key: string): boolean
+  firstVisibleKey?(layout: unknown): string | null
+  menuOf?(key: string): { label?: string } | undefined
+}
 type HostWindow = {
-  wbApp?: { showPage(page: string): void; applyTheme(mode: string): void; renderTopbarStatus(): void; syncNavBadges(): void; readonly currentPage?: string }
+  wbApp?: { showPage(page: string, options?: { persist?: boolean; checkUpdate?: boolean }): void; applyTheme(mode: string): void; renderTopbarStatus(): void; syncNavBadges(): void; readonly currentPage?: string }
   wbIcons?: { icon(name: string, size?: number): string }
-  wbSidebarLayout?: { readLayout(): unknown; renderGroups(layout: unknown): Group[]; groupLabel(label: string): string }
+  wbSidebarLayout?: SidebarLayoutApi
   wbShell?: ShellApi
 }
 
+const PAGE_STORAGE_KEY = 'workbuddy-desktop-page'
+const DEFAULT_PAGE = 'overview'
+const FALLBACK_PAGE_LABELS: Record<string, string> = {
+  assistant: t('对话'),
+  overview: t('报表'),
+  accounts: t('账号'),
+  checkin: t('签到中心'),
+  routing: t('路由'),
+  gateway: t('模型管理'),
+  agent: t('Agent 配置'),
+  tools: t('MCP & Skills'),
+  proxies: t('网络代理'),
+  keys: t('网关 Key'),
+  docs: t('文档'),
+  logs: t('日志'),
+  scheduled: t('定时任务'),
+  tasks: t('自动维护'),
+  requests: t('请求日志'),
+  plugins: t('插件'),
+  settings: t('设置'),
+}
+
 const host = () => window as unknown as HostWindow
+
+/**
+ * 与 app.js::restoredPage 保持一致的初始页解析：避免首屏外壳硬编码落在「报表」
+ * 而业务按 localStorage 去挂载另一个隐藏页面，导致首屏或刷新停在纯黑空容器。
+ */
+export function resolveInitialPage(): string {
+  const live = host().wbApp?.currentPage
+  if (live && live in FALLBACK_PAGE_LABELS) return live
+  let saved = DEFAULT_PAGE
+  try {
+    saved = localStorage.getItem(PAGE_STORAGE_KEY) || DEFAULT_PAGE
+  } catch {
+    saved = DEFAULT_PAGE
+  }
+  const sidebar = host().wbSidebarLayout
+  const layout = sidebar?.readLayout?.()
+  let resolved = saved
+  if (layout && sidebar?.isVisible && !sidebar.isVisible(layout, saved)) {
+    resolved = sidebar.firstVisibleKey?.(layout) || DEFAULT_PAGE
+  }
+  return resolved in FALLBACK_PAGE_LABELS ? resolved : DEFAULT_PAGE
+}
+
+function initialLabelFor(key: string): string {
+  const menuLabel = host().wbSidebarLayout?.menuOf?.(key)?.label
+  return menuLabel || FALLBACK_PAGE_LABELS[key] || t('报表')
+}
+
 let groups: Group[] = []
-let page = 'overview'
-let label = t('报表')
+let page = resolveInitialPage()
+let label = initialLabelFor(page)
 let status: Status[] = []
 let title = ''
 const listeners = new Set<() => void>()
@@ -206,6 +264,11 @@ function install() {
   setConnectionRecoveredHandler((message) => {
     toastManager.add({ id: 'desktop-connection-recovered', title: message, type: 'success', timeout: 3000 })
   })
+  const livePage = host().wbApp?.currentPage
+  if (livePage && livePage in FALLBACK_PAGE_LABELS) {
+    page = livePage
+    label = initialLabelFor(livePage)
+  }
   const layout = host().wbSidebarLayout
   if (layout) groups = layout.renderGroups(layout.readLayout())
   host().wbShell = {

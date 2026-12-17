@@ -915,6 +915,29 @@ fn usage_by_day(
     Ok(out)
 }
 
+/// 积分报表所需的账号展示身份：展示名与归属提供商 id。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountIdentity {
+    pub label: String,
+    pub provider: String,
+}
+
+#[cfg(test)]
+fn names_to_identities(names: &BTreeMap<String, String>) -> BTreeMap<String, AccountIdentity> {
+    names
+        .iter()
+        .map(|(id, label)| {
+            (
+                id.clone(),
+                AccountIdentity {
+                    label: label.clone(),
+                    provider: String::new(),
+                },
+            )
+        })
+        .collect()
+}
+
 /// `GET /api/stats/credits` 的响应正文：
 ///
 /// ```text
@@ -922,18 +945,19 @@ fn usage_by_day(
 ///   totalCreditUsed,                      // 区间内全部账号的消耗合计
 ///   firstSnapshotAt,                      // 库里最早一条快照（毫秒）；为 null 表示还没有数据
 ///   accounts: [{
-///     id, label, creditUsed, resets, partial,
+///     id, label, [provider, providerLabel,] creditUsed, resets, partial,
 ///     daily: [{ date, creditUsed, resets, partial }]   // 只列有读数的日子
 ///   }] }
 /// ```
 ///
 /// `accounts` 只列区间内**有消耗或有重置**的账号，按 `creditUsed` 降序。
-/// `label` 取自 `names`（请求报表聚合时留下的账号名快照），没有就用 id。
+/// `label` 优先取账号名快照或账号库展示名，没有就用 id；`provider` / `providerLabel`
+/// 在能识别归属提供商时一并给出，便于前端展示提供商徽章。
 /// `first_snapshot_at` 由调用方给：读库时是全库最早的一条（与区间无关，前端用它区分
 /// 「还没开始记」和「这段区间没有消耗」）。
-fn build_report(
+fn build_report_with_identities(
     per_account: &BTreeMap<String, AccountDays>,
-    names: &BTreeMap<String, String>,
+    identities: &BTreeMap<String, AccountIdentity>,
     range: &str,
     start_date: NaiveDate,
     end_date: NaiveDate,
@@ -948,8 +972,23 @@ fn build_report(
             continue;
         }
         total_credit_used += credit_used;
-        let label = names.get(account_id).filter(|name| !name.is_empty()).unwrap_or(account_id);
-        accounts.push(json!({
+        let identity = identities.get(account_id);
+        let label = identity
+            .map(|item| item.label.trim())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(account_id);
+        let provider = identity
+            .map(|item| item.provider.trim())
+            .filter(|provider| !provider.is_empty())
+            .or_else(|| {
+                account_id
+                    .strip_prefix("local-direct:")
+                    .and_then(|rest| rest.split(':').next())
+                    .map(str::trim)
+                    .filter(|provider| !provider.is_empty() && !provider.eq_ignore_ascii_case("unknown"))
+            })
+            .unwrap_or("");
+        let mut row = json!({
             "id": account_id,
             "label": label,
             "creditUsed": credit_used,
@@ -962,7 +1001,17 @@ fn build_report(
                     "resets": usage.resets,
                     "partial": usage.partial,
                 })).collect::<Vec<_>>(),
-        }));
+        });
+        if !provider.is_empty() {
+            if let Some(object) = row.as_object_mut() {
+                object.insert("provider".to_string(), json!(provider));
+                object.insert(
+                    "providerLabel".to_string(),
+                    json!(crate::server::core::providers::label_of(provider)),
+                );
+            }
+        }
+        accounts.push(row);
     }
     accounts.sort_by(|left, right| {
         right["creditUsed"].as_f64().unwrap_or(0.0)
@@ -981,7 +1030,7 @@ fn build_report(
     })
 }
 
-/// [`build_report`] 的纯内存入口：样本 `(账号 id, 时间戳, 已用积分)`，只取
+/// [`build_report_with_identities`] 的纯内存入口：样本 `(账号 id, 时间戳, 已用积分)`，只取
 /// `[start_ts, end_ts)` 内的，`firstSnapshotAt` 取其中最早的一条。
 /// 读库的那条路不走它（见 [`report_from_db`]），留着给算法的单元测试。
 #[cfg(test)]
@@ -1005,11 +1054,34 @@ fn report(
     }
     let per_account: BTreeMap<String, AccountDays> =
         series.iter().map(|(account_id, samples)| (account_id.clone(), daily_usage(samples, day_of_local))).collect();
-    build_report(&per_account, names, range, start_date, end_date, first_snapshot_at)
+    let identities = names_to_identities(names);
+    build_report_with_identities(&per_account, &identities, range, start_date, end_date, first_snapshot_at)
 }
 
-/// 在一条连接上读出积分报表。表还不存在时 [`refresh_daily_rollup`] 会把它们建出来，
-/// 返回一份空报表（不是错误）。
+/// 在一条连接上读出积分报表（带账号展示名与归属提供商）。表还不存在时
+/// [`refresh_daily_rollup`] 会把它们建出来，返回一份空报表（不是错误）。
+pub fn report_from_db_with_identities(
+    conn: &rusqlite::Connection,
+    identities: &BTreeMap<String, AccountIdentity>,
+    range: &str,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    now_ms: i64,
+) -> rusqlite::Result<serde_json::Value> {
+    conn.execute_batch(CREATE_TABLE_SQL)?;
+    let per_account = usage_by_day(conn, start_date, end_date, now_ms)?;
+    Ok(build_report_with_identities(
+        &per_account,
+        identities,
+        range,
+        start_date,
+        end_date,
+        first_snapshot_ts(conn)?,
+    ))
+}
+
+/// 兼容旧签名（仅传展示名映射）。
+#[cfg(test)]
 pub fn report_from_db(
     conn: &rusqlite::Connection,
     names: &BTreeMap<String, String>,
@@ -1018,26 +1090,27 @@ pub fn report_from_db(
     end_date: NaiveDate,
     now_ms: i64,
 ) -> rusqlite::Result<serde_json::Value> {
-    conn.execute_batch(CREATE_TABLE_SQL)?;
-    let per_account = usage_by_day(conn, start_date, end_date, now_ms)?;
-    Ok(build_report(&per_account, names, range, start_date, end_date, first_snapshot_ts(conn)?))
+    let identities = names_to_identities(names);
+    report_from_db_with_identities(conn, &identities, range, start_date, end_date, now_ms)
 }
 
-/// 读出积分报表。库不可用或读失败时返回 `None`（调用方给 500，不给一份
-/// 看着像「没消耗」的空报表）。
-pub fn load_report(
-    names: &BTreeMap<String, String>,
+/// 读出积分报表（带账号展示名与归属提供商）。库不可用或读失败时返回 `None`
+/// （调用方给 500，不给一份看着像「没消耗」的空报表）。
+pub fn load_report_with_identities(
+    identities: &BTreeMap<String, AccountIdentity>,
     range: &str,
     start_date: NaiveDate,
     end_date: NaiveDate,
 ) -> Option<serde_json::Value> {
     let db = database()?;
     let now_ms = Local::now().timestamp_millis();
-    db.with(|conn| match report_from_db(conn, names, range, start_date, end_date, now_ms) {
-        Ok(report) => Some(report),
-        Err(error) => {
-            logging::verbose("[Credits]", &format!("积分报表读取失败：{error}"));
-            None
+    db.with(|conn| {
+        match report_from_db_with_identities(conn, identities, range, start_date, end_date, now_ms) {
+            Ok(report) => Some(report),
+            Err(error) => {
+                logging::verbose("[Credits]", &format!("积分报表读取失败：{error}"));
+                None
+            }
         }
     })?
 }
@@ -1809,6 +1882,44 @@ mod tests {
             assert_eq!((accounts[1]["id"].as_str(), accounts[1]["creditUsed"].as_f64()), (Some("ca-1"), Some(30.0)));
             assert_eq!((accounts[2]["id"].as_str(), accounts[2]["creditUsed"].as_f64()), (Some("rc-1"), Some(20.0)));
             assert_eq!(rolled_days(conn), vec!["2026-11-26".to_string()]);
+        })
+        .expect("库不可用");
+    }
+
+    #[test]
+    fn report_includes_provider_and_label_when_available() {
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("credit-snapshots-provider");
+        let now = at("2026-11-27", 12, 0);
+        db.with(|conn| {
+            write_total(conn, "acc-1", 10.0, at("2026-11-27", 9, 0));
+            write_total(conn, "acc-1", 25.0, at("2026-11-27", 10, 0));
+            write_total(conn, "local-direct:workbuddy:me", 5.0, at("2026-11-27", 9, 0));
+            write_total(conn, "local-direct:workbuddy:me", 12.0, at("2026-11-27", 10, 0));
+
+            let mut identities = BTreeMap::new();
+            identities.insert(
+                "acc-1".to_string(),
+                AccountIdentity {
+                    label: "主账号".to_string(),
+                    provider: "workbuddy-intl".to_string(),
+                },
+            );
+            let out = report_from_db_with_identities(
+                conn,
+                &identities,
+                "custom",
+                day("2026-11-27"),
+                day("2026-11-27"),
+                now,
+            )
+            .unwrap();
+            let accounts = out["accounts"].as_array().unwrap();
+            assert_eq!(accounts.len(), 2);
+            assert_eq!(accounts[0]["label"], "主账号");
+            assert_eq!(accounts[0]["provider"], "workbuddy-intl");
+            assert!(accounts[0]["providerLabel"].as_str().is_some_and(|s| !s.is_empty()));
+            assert_eq!(accounts[1]["provider"], "workbuddy");
+            assert!(accounts[1]["providerLabel"].as_str().is_some_and(|s| !s.is_empty()));
         })
         .expect("库不可用");
     }

@@ -27,16 +27,24 @@ use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
 use crate::server::ServerState;
 
-/// GET /api/debug —— 当前开关状态与存储概况
-pub async fn get_debug(State(_state): State<ServerState>) -> Response {
-    ok_json(debug_json())
+/// GET /api/debug —— 当前开关状态（`?view=switch` 仅读内存，全量默认附带条数概况）
+pub async fn get_debug(State(_state): State<ServerState>, Query(params): Query<DebugQuery>) -> Response {
+    if params.view.trim().eq_ignore_ascii_case("switch") {
+        return ok_json(debug_switch_json());
+    }
+    ok_json(bootstrap_snapshot().await)
+}
+
+/// 供设置页首屏聚合接口复用，避免再构造并解析一次 HTTP 响应。
+pub(super) async fn bootstrap_snapshot() -> Value {
+    tokio::task::spawn_blocking(debug_json)
+        .await
+        .unwrap_or_else(|_| debug_switch_json())
 }
 
 /// PUT /api/debug —— body `{debugMode: true|false}`
 ///
-/// 写 config.json（键 `debugMode`），下一个请求立即生效（转发层逐请求读快照，
-/// 不重启进程）。开启时顺带在事件日志里留一条记录 —— 它会让凭据类头被脱敏后
-/// 落盘，用户该在日志里看得到这件事发生过。
+/// 只持久化单个 `debugMode` 键并切到阻塞线程池执行；切换开关不再顺带扫调试报文表。
 pub async fn put_debug(State(_state): State<ServerState>, body: Bytes) -> Response {
     let payload = match parse_body(&body) {
         Ok(value) => value,
@@ -54,18 +62,23 @@ pub async fn put_debug(State(_state): State<ServerState>, body: Bytes) -> Respon
             format!("{} 必须是 true 或 false", config::KEY_DEBUG_MODE),
         );
     };
-    if !config::set_debug_mode(enabled) {
-        logging::log("[Config]", "⚠️  调试模式设置写入 config.json 失败，本次运行内仍生效");
-    }
-    logging::log(
-        "[Config]",
-        if enabled {
-            "调试模式已开启：转发时会把上游原始报文（凭据类头已脱敏）保存到本地"
-        } else {
-            "调试模式已关闭"
-        },
-    );
-    ok_json(debug_json())
+    let payload = tokio::task::spawn_blocking(move || {
+        if !config::set_debug_mode(enabled) {
+            logging::log("[Config]", "⚠️  调试模式设置写入失败，本次运行内仍生效");
+        }
+        logging::log(
+            "[Config]",
+            if enabled {
+                "调试模式已开启：转发时会把上游原始报文（凭据类头已脱敏）保存到本地"
+            } else {
+                "调试模式已关闭"
+            },
+        );
+        debug_switch_json()
+    })
+    .await
+    .unwrap_or_else(|_| debug_switch_json());
+    ok_json(payload)
 }
 
 /// GET /api/debug/traffic?id=... —— 一条请求的原始报文
@@ -86,13 +99,25 @@ pub async fn get_traffic(State(_state): State<ServerState>, Query(params): Query
     }
 }
 
+#[derive(Deserialize, Default)]
+pub struct DebugQuery {
+    #[serde(default)]
+    view: String,
+}
+
 #[derive(Deserialize)]
 pub struct Params {
     #[serde(default)]
     id: String,
 }
 
-/// 开关状态 + 存储概况（GET 与 PUT 共用，前端直接用响应刷新界面）
+fn debug_switch_json() -> Value {
+    json!({
+        config::KEY_DEBUG_MODE: config::current().debug_mode(),
+    })
+}
+
+/// 开关状态 + 存储概况（仅全量 GET 与设置首屏快照使用）
 fn debug_json() -> Value {
     json!({
         config::KEY_DEBUG_MODE: config::current().debug_mode(),

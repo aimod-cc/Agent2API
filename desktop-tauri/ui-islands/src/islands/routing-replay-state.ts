@@ -30,19 +30,31 @@ export function useRoutingReplay(active: boolean, workspaceModel?: string, pollW
     if (!active || !pollWorkspace) return
     let alive = true
     let pending = false
+    let lastWorkspaceRev = ''
     const load = async (silent: boolean) => {
       if (pending || suspended.current) return
       pending = true
       const id = ++sequence.current
       if (!silent) setLoading(true)
+      const options = silent && lastWorkspaceRev ? { rev: lastWorkspaceRev } : undefined
       try {
         const [nextWorkspace, nextSticky] = await Promise.all([
-          bridge().getRoutingWorkspace(currentModel || undefined),
+          options
+            ? bridge().getRoutingWorkspace(currentModel || undefined, options)
+            : bridge().getRoutingWorkspace(currentModel || undefined),
           bridge().getRoutingSticky(currentModel || undefined),
         ])
         if (!alive || id !== sequence.current) return
-        if (!nextWorkspace?.profile || !Array.isArray(nextWorkspace.accounts)) throw new Error(t('路由接口返回了不完整的数据'))
-        setWorkspace(nextWorkspace)
+        if ('unchanged' in nextWorkspace && nextWorkspace.unchanged === true) {
+          if (typeof nextWorkspace.snapshotRev === 'string' && nextWorkspace.snapshotRev) {
+            lastWorkspaceRev = nextWorkspace.snapshotRev
+          }
+        } else {
+          const full = nextWorkspace as RoutingWorkspace
+          if (!full?.profile || !Array.isArray(full.accounts)) throw new Error(t('路由接口返回了不完整的数据'))
+          lastWorkspaceRev = typeof full.snapshotRev === 'string' ? full.snapshotRev : ''
+          setWorkspace(full)
+        }
         setSticky(nextSticky.entries || [])
         setError('')
       } catch (failure) {

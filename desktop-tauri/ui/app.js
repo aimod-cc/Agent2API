@@ -299,7 +299,22 @@ function adoptPluginPages(data) {
   for (const [key, page] of next) pluginPages.set(key, page);
   // 交给侧边栏模型（它负责「新菜单补进哪一组」与落盘校验）
   window.wbSidebarLayout?.setDynamicMenus?.([...pluginPages.values()]);
-  renderSidebar();
+  /**
+ * 初始页解析（与 desktop-shell::resolveInitialPage 同源规则）：在 renderSidebar 前
+ * 先定好 currentPage，避免首帧同步绘制把刚按记忆激活的页面重新冲回「报表」。
+ */
+function restoredPage() {
+  const saved = localStorage.getItem(PAGE_KEY) || 'overview';
+  const sidebar = sidebarApi();
+  const layout = sidebar?.readLayout?.();
+  if (!layout || !sidebar) return saved;
+  if (sidebar.isVisible(layout, saved)) return saved;
+  return sidebar.firstVisibleKey(layout) || saved;
+}
+const initialPage = restoredPage();
+currentPage = PAGES.includes(initialPage) ? initialPage : 'overview';
+
+renderSidebar();
   window.wbCheckin?.invalidate?.();
   // 当前正停在某个插件页、而它刚被卸载：退回默认页，别让用户对着一块空白
   if (currentPage.startsWith(PLUGIN_PAGE_PREFIX) && !pluginPages.has(currentPage)) {
@@ -1247,6 +1262,7 @@ function renderAccountsView() {
 
 let refreshRequested = 0;
 let refreshTask = null;
+let lastSessionRev = '';
 let refreshStatus = { pending: false, error: '' };
 const refreshListeners = new Set();
 
@@ -1347,6 +1363,56 @@ function applyAccounts(next, redraw = true) {
   return true;
 }
 
+function applySessionSnapshot(rawNext) {
+  if (!rawNext || typeof rawNext !== 'object') {
+    throw new Error(wbI18n.t('账号列表响应异常'));
+  }
+  if (rawNext.unchanged === true && state && Array.isArray(state.accounts?.accounts)) {
+    if (typeof rawNext.rev === 'string' && rawNext.rev) lastSessionRev = rawNext.rev;
+    stateError = '';
+    publishRefreshStatus({ error: '' });
+    markInitialLoadSettled();
+    return true;
+  }
+  if (!Array.isArray(rawNext.accounts?.accounts)) {
+    throw new Error(wbI18n.t('账号列表响应异常'));
+  }
+  if (typeof rawNext.rev === 'string' && rawNext.rev) lastSessionRev = rawNext.rev;
+  const iconSource = state?.providerIcons && typeof state?.providerIconsRev === 'string' && state.providerIconsRev
+    ? { rev: state.providerIconsRev, icons: state.providerIcons }
+    : persistedProviderIcons;
+  const previousState = state;
+  const next = rawNext.providerIconsUnchanged === true && iconSource?.icons
+    ? { ...rawNext, providerIcons: iconSource.icons }
+    : rawNext;
+  if (next.providerIconsUnchanged !== true && typeof next.providerIconsRev === 'string' && next.providerIconsRev
+    && next.providerIcons && typeof next.providerIcons === 'object' && !Array.isArray(next.providerIcons)) {
+    persistedProviderIcons = { rev: next.providerIconsRev, icons: next.providerIcons };
+    writeCachedProviderIcons(next.providerIconsRev, next.providerIcons);
+  }
+  const previousAccounts = state?.accounts;
+  applyAccounts(next.accounts, false);
+  const accounts = state.accounts;
+  state = { ...next, accounts };
+  if (previousState && (previousState.pluginStartup !== next.pluginStartup
+    && JSON.stringify(previousState.pluginStartup) !== JSON.stringify(next.pluginStartup)
+    || previousState.providerIcons !== next.providerIcons
+    && JSON.stringify(previousState.providerIcons) !== JSON.stringify(next.providerIcons))) {
+    window.wbCheckin?.invalidate?.();
+  }
+  stateError = '';
+  const validIds = new Set(accounts.accounts.map(account => account.id));
+  window.wbAccountsView?.refreshCaches(validIds);
+  renderGateway();
+  renderModels();
+  renderProxyStatus();
+  renderTopbarStatus();
+  if (accounts !== previousAccounts) renderAccountsView();
+  publishRefreshStatus({ error: '' });
+  markInitialLoadSettled();
+  return true;
+}
+
 // 在途请求可能早于插件操作；后来的刷新必须补读，不能复用那份旧响应。
 function refresh({ force = true } = {}) {
   if (refreshTask && !force) return refreshTask;
@@ -1365,41 +1431,14 @@ function refresh({ force = true } = {}) {
         const cachedIconsRev = iconSource?.icons && typeof iconSource.rev === 'string' && iconSource.rev
           ? iconSource.rev
           : '';
-        const rawNext = await api.getState(cachedIconsRev ? { iconsRev: cachedIconsRev } : undefined);
-        if (!rawNext || typeof rawNext !== 'object' || !Array.isArray(rawNext.accounts?.accounts)) {
-          throw new Error(wbI18n.t('账号列表响应异常'));
+        const query = { models: '0' };
+        if (cachedIconsRev) query.iconsRev = cachedIconsRev;
+        if (lastSessionRev && cachedIconsRev && state && Array.isArray(state.accounts?.accounts)) {
+          query.rev = lastSessionRev;
         }
+        const rawNext = await api.getState(query);
         if (completed !== refreshRequested) continue;
-        const previousState = state;
-        const next = rawNext.providerIconsUnchanged === true && iconSource?.icons
-          ? { ...rawNext, providerIcons: iconSource.icons }
-          : rawNext;
-        if (next.providerIconsUnchanged !== true && typeof next.providerIconsRev === 'string' && next.providerIconsRev
-          && next.providerIcons && typeof next.providerIcons === 'object' && !Array.isArray(next.providerIcons)) {
-          persistedProviderIcons = { rev: next.providerIconsRev, icons: next.providerIcons };
-          writeCachedProviderIcons(next.providerIconsRev, next.providerIcons);
-        }
-        const previousAccounts = state?.accounts;
-        applyAccounts(next.accounts, false);
-        const accounts = state.accounts;
-        state = { ...next, accounts };
-        if (previousState && (previousState.pluginStartup !== next.pluginStartup
-          && JSON.stringify(previousState.pluginStartup) !== JSON.stringify(next.pluginStartup)
-          || previousState.providerIcons !== next.providerIcons
-          && JSON.stringify(previousState.providerIcons) !== JSON.stringify(next.providerIcons))) {
-          window.wbCheckin?.invalidate?.();
-        }
-        stateError = '';
-        const validIds = new Set(accounts.accounts.map(account => account.id));
-        window.wbAccountsView?.refreshCaches(validIds);
-        renderGateway();
-        renderModels();
-        renderProxyStatus();
-        renderTopbarStatus();
-        if (accounts !== previousAccounts) renderAccountsView();
-        publishRefreshStatus({ error: '' });
-        applied = true;
-        markInitialLoadSettled();
+        applied = applySessionSnapshot(rawNext);
       } catch (error) {
         if (completed !== refreshRequested) continue;
         applied = false;
@@ -1497,6 +1536,21 @@ applyZoom(storedZoom());
  *
  * 也不能挪进 DOMContentLoaded：那会让首帧闪一下空侧边栏。
  */
+/**
+ * 初始页解析（与 desktop-shell::resolveInitialPage 同源规则）：在 renderSidebar 前
+ * 先定好 currentPage，避免首帧同步绘制把刚按记忆激活的页面重新冲回「报表」。
+ */
+function restoredPage() {
+  const saved = localStorage.getItem(PAGE_KEY) || 'overview';
+  const sidebar = sidebarApi();
+  const layout = sidebar?.readLayout?.();
+  if (!layout || !sidebar) return saved;
+  if (sidebar.isVisible(layout, saved)) return saved;
+  return sidebar.firstVisibleKey(layout) || saved;
+}
+const initialPage = restoredPage();
+currentPage = PAGES.includes(initialPage) ? initialPage : 'overview';
+
 renderSidebar();
 
 /**
@@ -1515,7 +1569,22 @@ renderSidebar();
  * 没有它的入口了，但页面还开着 —— 看起来像卡住。这时落到第一个可见页。
  */
 window.addEventListener('wb:sidebar-layout', () => {
-  renderSidebar();
+  /**
+ * 初始页解析（与 desktop-shell::resolveInitialPage 同源规则）：在 renderSidebar 前
+ * 先定好 currentPage，避免首帧同步绘制把刚按记忆激活的页面重新冲回「报表」。
+ */
+function restoredPage() {
+  const saved = localStorage.getItem(PAGE_KEY) || 'overview';
+  const sidebar = sidebarApi();
+  const layout = sidebar?.readLayout?.();
+  if (!layout || !sidebar) return saved;
+  if (sidebar.isVisible(layout, saved)) return saved;
+  return sidebar.firstVisibleKey(layout) || saved;
+}
+const initialPage = restoredPage();
+currentPage = PAGES.includes(initialPage) ? initialPage : 'overview';
+
+renderSidebar();
   const api = sidebarApi();
   const layout = api?.readLayout?.();
   if (!layout || !api) return;
@@ -1525,9 +1594,19 @@ window.addEventListener('wb:sidebar-layout', () => {
 });
 
 api.onStateChanged(next => {
-  if (!next?.accounts && !next?.session && !next?.health) return;
-  // 账号页由实时通知负责补读；其他页面仍使用共享状态刷新。
-  if (currentPage !== 'accounts') void refresh();
+  if (!next) return;
+  // 账号页由实时通知负责补读；其他页面复用推送快照或触发轻量刷新。
+  if (currentPage === 'accounts') return;
+  if (next.refreshNeeded) {
+    void refresh({ force: true });
+    return;
+  }
+  if (!next.accounts && !next.session && !next.health) return;
+  if (Array.isArray(next.accounts?.accounts)) {
+    applySessionSnapshot(next);
+    return;
+  }
+  void refresh({ force: false });
 });
 
 // ─── 共享给子模块（账号视图 / 词表面板 / 日志面板 / 账号设置面板）───
@@ -1588,15 +1667,7 @@ window.wbApp = {
 // 隐藏了。停在一个侧边栏里找不到入口的页面上，看起来就像页面丢了 —— 这时落到
 // 第一个可见页。一个菜单都不剩时保持原值（那种情况下用户会看到侧边栏的提示语，
 // 页面本身仍是可用的，没必要再猜一个）。
-function restoredPage() {
-  const saved = localStorage.getItem(PAGE_KEY) || 'overview';
-  const sidebar = sidebarApi();
-  const layout = sidebar?.readLayout?.();
-  if (!layout || !sidebar) return saved;
-  if (sidebar.isVisible(layout, saved)) return saved;
-  return sidebar.firstVisibleKey(layout) || saved;
-}
-const initialPage = restoredPage();
+// restoredPage 已在首帧 renderSidebar 前执行（见上文）。
 function notifyWindowReady() {
   if (!api?.windowReady) return;
   let sent = false;
@@ -1623,14 +1694,25 @@ async function restoreInitialPage() {
   window.dispatchEvent(new Event('wb:app-ready'));
   notifyWindowReady();
 }
-// defer 脚本执行时 readyState 已进入 interactive，但 DOMContentLoaded 仍在所有 defer 脚本执行完毕后触发。
-if (document.readyState !== 'complete') {
-  document.addEventListener('DOMContentLoaded', () => { void restoreInitialPage(); }, { once: true });
-} else {
-  void restoreInitialPage();
+// defer 脚本执行时 readyState 通常为 interactive：同时挂 DOMContentLoaded 与 0ms 宏任务兜底，
+// 防止特定浏览器/模块加载时序下 DOMContentLoaded 已过但 readyState 仍为 interactive 导致永久漏跑。
+function whenDomReady(fn) {
+  let done = false;
+  const run = () => {
+    if (done) return;
+    done = true;
+    fn();
+  };
+  if (document.readyState === 'complete') {
+    run();
+    return;
+  }
+  document.addEventListener('DOMContentLoaded', run, { once: true });
+  window.setTimeout(run, 0);
 }
+whenDomReady(() => { void restoreInitialPage(); });
 
-refresh();
+refresh({ force: false });
 
 /**
  * 启动即与库对齐一次侧边栏布局。
@@ -1671,7 +1753,7 @@ function restorePortPanel() {
  *
  * 面板的 load() 同样只读缓存，所以这里这一下不会和它重复请求。
  */
-document.addEventListener('DOMContentLoaded', () => {
+function runUpgradeAndPostInit() {
   // 数据结构升级：这次更新把数据存储换成了单个 SQLite 库，启动时后端只探测
   // 「还有没有旧文件没搬进库」，有待迁移就直接导入（**不弹窗** —— 升级没有
   // 选项也不能取消，弹窗只是多余的一道坎）。它关系到账号是否为空，保持尽早跑。
@@ -1685,7 +1767,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // 拿到清单后再补上插件页（多一次重画）。
     void refreshPluginPages();
   });
-}, { once: true });
+}
+whenDomReady(runUpgradeAndPostInit);
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;

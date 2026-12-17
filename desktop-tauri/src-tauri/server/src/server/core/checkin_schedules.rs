@@ -575,16 +575,24 @@ pub fn mark_result(id: &str, result: Option<Value>) {
     });
 }
 
-/// 改一条条目的去重状态（只动 `apply` 碰的字段）。
-/// 条目键不存在（老配置）且删的是默认条目时落到旧字段，不引入结构变更。
+/// 改一条条目的运行态去重与排程进度（只更新运行时状态字段，绝不覆写用户已保存的
+/// `providers` / `providerTimes` / 时刻等配置字段，避免插件切换期或瞬时异常洗掉范围）。
+/// 条目键不存在（老配置）且改的是默认条目时落到旧字段，不引入结构变更。
 fn patch_entry<F: FnOnce(&mut Schedule)>(id: &str, apply: F) {
+    const RUNTIME_KEYS: [&str; 5] = [
+        "accountPlan",
+        "lastFiredDate",
+        "lastFiredProviders",
+        "lastRetriedProviders",
+        "lastResult",
+    ];
     auto_checkin::update_state(|state| {
         if !state.contains_key("schedules") {
             if id != DEFAULT_SCHEDULE_ID { return; }
             let mut schedule = legacy_schedule_of(state);
             apply(&mut schedule);
             let value = to_value(&schedule);
-            for key in ["accountPlan", "lastFiredDate", "lastFiredProviders", "lastRetriedProviders", "lastResult"] {
+            for key in RUNTIME_KEYS {
                 state.insert(key.to_string(), value[key].clone());
             }
             return;
@@ -593,7 +601,15 @@ fn patch_entry<F: FnOnce(&mut Schedule)>(id: &str, apply: F) {
         let Some(index) = entries.iter().position(|raw| raw.get("id").and_then(Value::as_str) == Some(id)) else { return; };
         let mut schedule = normalize_schedule(&entries[index]);
         apply(&mut schedule);
-        entries[index] = to_value(&schedule);
+        let value = to_value(&schedule);
+        match entries[index].as_object_mut() {
+            Some(object) => {
+                for key in RUNTIME_KEYS {
+                    object.insert(key.to_string(), value[key].clone());
+                }
+            }
+            None => entries[index] = value,
+        }
         state.insert("schedules".to_string(), Value::Array(entries));
     });
 }
@@ -706,6 +722,7 @@ pub fn extend_plugin_providers_once() -> bool {
         .iter()
         .filter(|id| {
             !crate::server::core::plugin_host::serves_provider(id)
+                || crate::server::core::plugin_host::is_switching(id)
                 || auto_checkin::plugin_supports_daily_checkin(id)
         })
         .cloned()

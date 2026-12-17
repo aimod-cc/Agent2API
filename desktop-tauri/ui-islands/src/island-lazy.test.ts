@@ -136,12 +136,109 @@ describe('island-lazy 多子面板按需挂载', () => {
     const gatewayPane = document.querySelector<HTMLElement>('.settings-pane[data-cat="gateway"]')
     expect(lazy.getActivePage()).toBe('settings')
     expect(document.querySelector('.settings-mode-switch')).toBeNull()
-    expect(gatewayPane?.textContent).toContain('排队等待')
-    expect(gatewayPane?.textContent).toContain('调试模式')
+    expect(gatewayPane?.textContent).toBe('')
     expect(aboutPane?.classList.contains('active')).toBe(true)
     expect(aboutPane?.textContent).toContain('桌面客户端')
     expect(aboutPane?.textContent).toContain('远端服务器')
     expect(aboutPane?.textContent).toContain('关于作者')
     expect((systemPane?.textContent || '').trim().length).toBeGreaterThan(0)
+
+    win.wbSettingsPanel?.showCategory('gateway')
+    await flushMutations()
+    expect(gatewayPane?.textContent).toContain('排队等待')
+    expect(gatewayPane?.textContent).toContain('调试模式')
+  })
+
+  it('分片加载期间显示加载占位并在挂载后移除，加载失败时显示重试按钮', async () => {
+    const { registerPageLoader } = await loadLazyModule()
+    let rejectFirst!: (reason?: unknown) => void
+    let attempt = 0
+    registerPageLoader('logs', () => {
+      attempt += 1
+      if (attempt === 1) {
+        return new Promise((_resolve, reject) => { rejectFirst = reject })
+      }
+      return Promise.resolve()
+    })
+
+    document.body.innerHTML = '<section class="page active" data-page="logs"></section>'
+    dispatchPage('logs')
+
+    const section = document.querySelector<HTMLElement>('.page[data-page="logs"]')!
+    expect(section.querySelector('[data-island-placeholder="loading"]')).not.toBeNull()
+
+    await Promise.resolve()
+    rejectFirst(new Error('network timeout'))
+    await flushMutations()
+
+    const errorBox = section.querySelector<HTMLElement>('[data-island-placeholder="error"]')
+    expect(errorBox).not.toBeNull()
+    const retryBtn = errorBox?.querySelector<HTMLButtonElement>('button')
+    expect(retryBtn).not.toBeNull()
+
+    retryBtn?.click()
+    expect(section.querySelector('[data-island-placeholder="loading"]')).not.toBeNull()
+    await flushMutations()
+    expect(section.querySelector('[data-island-placeholder]')).toBeNull()
+  })
+
+  it('分片加载途中切走再切回，仍会清除占位、完成挂载并触发就绪回调', async () => {
+    const { mountOnPage, onPageChunkReady, registerPageLoader } = await loadLazyModule()
+    let resolveChunk!: () => void
+    registerPageLoader('overview', () => new Promise<void>(resolve => { resolveChunk = resolve }))
+
+    const readyCalls: string[] = []
+    onPageChunkReady(page => readyCalls.push(page))
+
+    document.body.innerHTML = [
+      '<section class="page active" data-page="overview"></section>',
+      '<section class="page" data-page="requests"></section>',
+    ].join('')
+
+    dispatchPage('overview')
+    const overview = document.querySelector<HTMLElement>('.page[data-page="overview"]')!
+    expect(overview.querySelector('[data-island-placeholder="loading"]')).not.toBeNull()
+
+    // 下载未完成前先切到其它页面
+    dispatchPage('requests')
+    await Promise.resolve()
+
+    // 分片在后台完成下载并登记挂载函数
+    let mountedCount = 0
+    mountOnPage('overview', '.page[data-page="overview"]', () => {
+      mountedCount += 1
+      overview.innerHTML = '<div class="report-mounted">ok</div>'
+    })
+    resolveChunk()
+    await flushMutations()
+
+    // 切回 overview 时必须清除加载占位、完成挂载并补发就绪回调
+    dispatchPage('overview')
+    expect(overview.querySelector('[data-island-placeholder]')).toBeNull()
+    expect(mountedCount).toBe(1)
+    expect(overview.querySelector('.report-mounted')?.textContent).toBe('ok')
+    expect(readyCalls).toEqual(['overview'])
+  })
+
+  it('刷新前停在非默认页时，外壳首帧即按记忆页激活对应 section 而非停留在空报表页', async () => {
+    vi.resetModules()
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ success: true, data: { items: [] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    document.body.innerHTML = '<div id="desktop-app"></div>'
+    localStorage.setItem('workbuddy-desktop-page', 'requests')
+    try {
+      const { resolveInitialPage } = await import('./desktop-shell')
+      expect(resolveInitialPage()).toBe('requests')
+      const active = document.querySelector<HTMLElement>('.page.active')
+      expect(active?.dataset.page).toBe('requests')
+      expect(document.getElementById('crumb-page')?.textContent).toBe('请求日志')
+    } finally {
+      localStorage.removeItem('workbuddy-desktop-page')
+      vi.restoreAllMocks()
+    }
   })
 })

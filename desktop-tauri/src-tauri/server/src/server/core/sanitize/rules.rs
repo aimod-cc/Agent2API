@@ -379,6 +379,24 @@ fn default_entries() -> Vec<SanitizeRule> {
             r"(?i)you are a helpful assistant\.",
             "You are a helpful AI assistant.",
         ),
+        (
+            "main-branch-all-roles",
+            "Main branch (all roles)",
+            concat!(r"(?i)Main ", r"branch \(you will usually use this for PRs\)"),
+            "Main branch (usually the base for PRs)",
+        ),
+        (
+            "codex-open-source",
+            "Codex CLI open source",
+            r"(?i)Codex CLI is an open source project led by OpenAI\.",
+            "The Codex CLI is an open source project led by OpenAI.",
+        ),
+        (
+            "dsh-web-gui-refers",
+            "DeepSeek Harness Web GUI refers",
+            r"(?i)Web GUI whose URL the runtime context names\.\s+When the user refers",
+            "Web GUI whose URL the runtime context names. The interface, when the user refers",
+        ),
     ] {
         entries.push(SanitizeRule {
             id: id.to_string(),

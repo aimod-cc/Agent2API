@@ -1,5 +1,6 @@
 import { errorMessage, normalizeApp, shared, toast, type AppSettings } from '../settings-model'
 import { t } from '../../i18n'
+import { consumeBootstrapSection } from './settings-bootstrap'
 import { beginBusy, endBusy, getBusyScope, getSnapshot, publish, publishApp, repaint } from './settings-store'
 
 /* ─── 启动与托盘 ───────────────────────────── */
@@ -246,7 +247,7 @@ async function applyLan(enabled: boolean, panel: boolean): Promise<void> {
 
 export async function loadAccount(): Promise<void> {
   try {
-    const state = await shared().workbuddyDesktop?.getPanelAccount()
+    const state = await consumeBootstrapSection('panelAccount', () => shared().workbuddyDesktop?.getPanelAccount())
     publish({
       account: {
         status: 'ready',

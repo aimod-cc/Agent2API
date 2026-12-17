@@ -189,7 +189,22 @@ pub(super) fn update<F>(mutate: F) -> bool
 where
     F: FnOnce(&mut RuntimeConfig),
 {
-    let _usage_guard = crate::server::core::usage_query::config::lock();
+    apply_update(None, true, mutate)
+}
+
+/// 仅改动单个配置键并直写该键，避免为简单开关重写整张 `kv` 表或抢占无关锁。
+pub(super) fn update_single_key<F>(key: &str, require_usage_lock: bool, mutate: F) -> bool
+where
+    F: FnOnce(&mut RuntimeConfig),
+{
+    apply_update(Some(key), require_usage_lock, mutate)
+}
+
+fn apply_update<F>(single_key: Option<&str>, require_usage_lock: bool, mutate: F) -> bool
+where
+    F: FnOnce(&mut RuntimeConfig),
+{
+    let _usage_guard = require_usage_lock.then(crate::server::core::usage_query::config::lock);
     // 读改写必须串行，否则两个模型的独立配置会互相覆盖。
     let _update_guard = plugin_task_grants::update_lock();
     let Some(mut next) = write_snapshot_or_recover() else {
@@ -211,7 +226,10 @@ where
             crate::server::core::custom_providers::parse_items_from_raw(&next.raw),
         );
     }
-    let saved = save_raw(&next.raw);
+    let saved = match single_key {
+        Some(key) => save_single_key(key, next.raw.get(key).unwrap_or(&Value::Null)),
+        None => save_raw(&next.raw),
+    };
     // 先算改动后的指纹再交出所有权：`next` 要移进内存快照
     let changed = before != synced_fingerprint(&next.raw);
     let catalog_changed = crate::server::core::providers::catalog::config_changed(&previous, &next);
@@ -288,6 +306,16 @@ pub(super) fn synced_fingerprint(raw: &Map<String, Value>) -> String {
 /// `config::init` 早于 `logging::init_store`）：那时 `logging::log` 的入库
 /// 那一路会静默丢弃，只剩控制台 —— 这也正是它该用的通道（`console_line`
 /// 与 `log` 的控制台部分是同一个输出）。
+fn persist_write(result: Result<(), String>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            crate::server::logging::log("[Config]", &format!("❌ 保存失败: {error}"));
+            false
+        }
+    }
+}
+
 pub fn save_raw(raw: &Map<String, Value>) -> bool {
     let Some(db) = db() else {
         crate::server::logging::log(
@@ -296,13 +324,18 @@ pub fn save_raw(raw: &Map<String, Value>) -> bool {
         );
         return false;
     };
-    match sql::write_all(&db, raw) {
-        Ok(()) => true,
-        Err(error) => {
-            crate::server::logging::log("[Config]", &format!("❌ 保存失败: {error}"));
-            false
-        }
-    }
+    persist_write(sql::write_all(&db, raw))
+}
+
+fn save_single_key(key: &str, value: &Value) -> bool {
+    let Some(db) = db() else {
+        crate::server::logging::log(
+            "[Config]",
+            "❌ 保存失败: 数据库不可用（本次改动仅内存生效）",
+        );
+        return false;
+    };
+    persist_write(sql::write_key(&db, key, value))
 }
 
 /// 设置 API Key：`None` 表示删除（对应 Node 版 `body.apiKey === null` 分支）。

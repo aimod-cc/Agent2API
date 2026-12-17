@@ -79,3 +79,21 @@ fn migration_data_and_completion_marker_commit_together() {
             .clone()
     );
 }
+
+#[test]
+fn single_key_upsert_updates_target_without_touching_other_or_reserved_keys() {
+    let conn = database();
+    conn.execute_batch(
+        "INSERT INTO kv(key,value) VALUES ('panelAdmin','\"keep\"'), ('port','3065'), ('debugMode','false');",
+    )
+    .unwrap();
+    upsert(&conn, "debugMode", &json!(true)).unwrap();
+    assert_eq!(
+        read_conn(&conn).unwrap(),
+        json!({"port": 3065, "debugMode": true}).as_object().unwrap().clone()
+    );
+    let reserved: String = conn
+        .query_row("SELECT value FROM kv WHERE key='panelAdmin'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(reserved, "\"keep\"");
+}

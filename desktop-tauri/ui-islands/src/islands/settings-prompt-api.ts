@@ -1,4 +1,5 @@
 import { t } from '../i18n'
+import { consumeBootstrapSection } from './settings-state/settings-bootstrap'
 import type { PromptApi, PromptView, PromptPreview } from '../../../ui-shared/settings-prompt-types'
 
 type Bridge = {
@@ -17,7 +18,7 @@ function bridge(): Bridge {
 }
 
 export const promptRulesApi: PromptApi = {
-  load: () => bridge().getPromptRules(),
+  load: () => consumeBootstrapSection('promptRules', () => bridge().getPromptRules()),
   save: payload => bridge().savePromptRules(payload),
   preview: (payload): Promise<PromptPreview> => bridge().previewPromptRules(payload),
   saveGateway: payload => bridge().savePrompt(payload),

@@ -277,8 +277,27 @@ pub async fn stats_credits(State(state): State<ServerState>, Query(params): Quer
         None
     };
     let stats = state.request_stats();
+    let store = state.store().clone();
     // 同步读库，放进 `spawn_blocking`（理由见 `stats_summary`）
-    let result = tokio::task::spawn_blocking(move || stats.credit_report(&requested, custom)).await;
+    let result = tokio::task::spawn_blocking(move || {
+        let hints: Vec<crate::server::request_stats::CreditAccountHint> = store
+            .routing_snapshot()
+            .public_accounts
+            .iter()
+            .filter_map(|account| {
+                let id = account.get("id")?.as_str()?.trim();
+                if id.is_empty() {
+                    return None;
+                }
+                Some(crate::server::request_stats::CreditAccountHint {
+                    id: id.to_string(),
+                    label: account.get("displayName").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+                    provider: account.get("provider").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+                })
+            })
+            .collect();
+        stats.credit_report_with_hints(&requested, custom, Some(&hints))
+    }).await;
     match result {
         Ok(Some(value)) => ok_json(value),
         Ok(None) => errors::management_error(500, "积分快照库不可用"),

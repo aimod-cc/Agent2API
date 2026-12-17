@@ -2,6 +2,7 @@
 .plugins-selection-summary { font-size: 11.5px; color: var(--text-3); }
 .plugins-selection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
 .plugins-missing-banner { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid var(--ui-warning-bd); border-radius: var(--r-md); background: var(--surface); }
+.plugins-missing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; }
 .plugins-task { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border: 1px solid var(--hairline); border-radius: var(--r-md); background: var(--surface); }
 .plugins-task-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .plugins-task-current { flex: 1; min-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--text-3); }
@@ -23,7 +24,7 @@
   .plugins-task { padding: 12px; }
   .plugins-task-current { display: none; }
   .plugins-missing-banner { flex-wrap: wrap; padding: 12px; }
-  .plugins-missing-banner > button { margin-left: auto; }
+  .plugins-missing-actions { margin-left: auto; }
   .plugins-repair-row { flex-wrap: wrap; padding: 12px; }
   .plugins-file-row { flex-wrap: wrap; padding: 12px; }
   .plugins-file-state { margin-left: auto; }

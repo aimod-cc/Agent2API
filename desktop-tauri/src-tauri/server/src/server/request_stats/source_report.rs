@@ -442,9 +442,17 @@ pub(super) fn source_summary(
     client: Option<&str>,
 ) -> Value {
     let (clients, client_ips, keys) = source_totals(daily, start, end);
-    let (detail, client_detail) = build_source_details(&clients, &keys, key, client);
+    let built_clients = build_clients(&clients);
+    // 默认首屏「调用来源透视」会选中排行第一的客户端；未指定筛选时直接内嵌该客户端的
+    // 约 0.6 KB 明细，免去前端收到主报表后再串行补发一次 `view=sourceDetail` 往返。
+    let default_client = if key.is_none() && client.is_none() {
+        built_clients.first().and_then(|row| row.get("id").and_then(Value::as_str))
+    } else {
+        client
+    };
+    let (detail, client_detail) = build_source_details(&clients, &keys, key, default_client);
     json!({
-        "clients": build_clients(&clients),
+        "clients": built_clients,
         "clientIps": build_client_ips(&client_ips),
         "apiKeys": build_keys(&keys),
         "apiKeyDetail": detail,

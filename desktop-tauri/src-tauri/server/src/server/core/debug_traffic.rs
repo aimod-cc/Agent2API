@@ -176,9 +176,8 @@ pub fn file() -> Option<PathBuf> {
 pub fn count() -> usize {
     match db() {
         Some(db) => db
-            .with(sql::count_and_bytes)
+            .with(sql::count_rows)
             .and_then(Result::ok)
-            .map(|(count, _)| count)
             .unwrap_or(0),
         None => 0,
     }

@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import { Badge, Empty, SegmentedControl, type SegmentedControlOption, PageHeader, PageTitle, PageDescription } from '@ui'
 import { updateCachedDisplay } from './model-pricing'
@@ -40,7 +41,16 @@ type StatsBridge = {
 }
 
 /** 账号行徽章要读的那点账号信息（wbApp 状态里的一条） */
-type AccountLike = { id?: string; provider?: string; edition?: string; editionLabel?: string }
+type AccountLike = {
+  id?: string
+  displayName?: string
+  nickname?: string
+  name?: string
+  email?: string
+  provider?: string
+  edition?: string
+  editionLabel?: string
+}
 
 /**
  * window 上由其它脚本 / 其它岛挂载的共享桥。
@@ -504,6 +514,19 @@ function ReportPage() {
     [],
   )
 
+  const resolveCreditLabel = React.useCallback((row: { id: string; label: string }) => {
+    const label = row.label.trim()
+    if (label && label !== row.id) return label
+    const account = (shared().wbApp?.getState?.()?.accounts?.accounts || []).find(item => item?.id === row.id)
+    if (account) {
+      for (const key of ['displayName', 'nickname', 'name', 'email'] as const) {
+        const text = typeof account[key] === 'string' ? account[key].trim() : ''
+        if (text) return text
+      }
+    }
+    return label || row.id
+  }, [])
+
   const modelColors = React.useMemo(() => modelColorMap(modelList || (summary?.cacheTrend24h || []).flatMap(hour =>
     (hour.models || []).map(row => ({ model: row.model, label: row.label, tokens: row.tokens })))), [modelList, summary?.cacheTrend24h])
 
@@ -542,7 +565,8 @@ function ReportPage() {
 
       {/* ── 积分消耗（按账号 × 天的实测积分，紧跟账号排行；老版本后端没有这个接口时整卡不显示）── */}
       {credit.report || credit.error ? (
-        <CreditPanel report={credit.report} error={credit.error} loading={creditLoading ? loadingBlock : null} />
+        <CreditPanel report={credit.report} error={credit.error} loading={creditLoading ? loadingBlock : null}
+          badge={renderAccountBadge} resolveLabel={resolveCreditLabel} />
       ) : null}
 
       <ReportUsageDonuts
@@ -633,7 +657,11 @@ function mount(): void {
   if (!section) return
   mounted = true
   section.replaceChildren()
-  createRoot(section).render(<ReportPage />)
+  createRoot(section).render(
+    <IslandErrorBoundary mode='page' scope='ReportPage'>
+      <ReportPage />
+    </IslandErrorBoundary>,
+  )
 }
 
 // 首次切到本页时才挂载（见 island-lazy）：隐藏页不在首屏渲染，也不拉数据。

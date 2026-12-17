@@ -143,6 +143,30 @@ export function SourceDetailPane({
     error: '',
   })
 
+  const summaryAligned = !(summary.range && summary.range !== range)
+    && !(originParam && summary.origin && summary.origin !== originParam)
+    && !(range === 'custom' && dates && (summary.startDate !== dates.start || summary.endDate !== dates.end))
+  const embedded = React.useMemo<DetailState | null>(() => {
+    if (!summaryAligned || isIp) return null
+    if (isKey) {
+      const expected = selected.filterValue || 'unknown'
+      if (!summary.apiKeyDetail || summary.apiKeyDetail.filterValue !== expected) return null
+      return {
+        clients: summary.apiKeyDetail.clients || [],
+        models: summary.apiKeyDetail.models || [],
+        detailsComplete: summary.apiKeyDetail.detailsComplete,
+      }
+    }
+    const expected = selected.id || ''
+    if (!summary.clientDetail || (summary.clientDetail.id ?? '') !== expected) return null
+    return {
+      apiKeys: summary.clientDetail.apiKeys || [],
+      models: summary.clientDetail.models || [],
+      modelsComplete: summary.clientDetail.modelsComplete,
+      apiKeysComplete: summary.clientDetail.apiKeysComplete,
+    }
+  }, [summaryAligned, isIp, isKey, selected.filterValue, selected.id, summary.apiKeyDetail, summary.clientDetail])
+
   React.useEffect(() => {
     if (isIp) {
       setDetailState({ key: cacheKey, detail: null, error: '' })
@@ -150,14 +174,23 @@ export function SourceDetailPane({
     }
     // 切换时间范围或来源通道时，主报表返回前 summary 仍属于旧区间；等主报表同步后再发一次详情请求，
     // 避免点击瞬间发一次错位请求、主报表回来后再发第二次。
-    if (summary.range && summary.range !== range) return
-    if (originParam && summary.origin && summary.origin !== originParam) return
-    if (range === 'custom' && dates && (summary.startDate !== dates.start || summary.endDate !== dates.end)) return
+    if (!summaryAligned) return
+
+    // 主报表已内嵌当前选中项的明细（例如默认排第一的客户端）时直接复用，省去一次串行往返。
+    if (embedded) {
+      cacheRef.current.set(cacheKey, { sig: liveSignature, detail: embedded })
+      setDetailState(prev => (prev.key === cacheKey && prev.detail === embedded && !prev.error
+        ? prev
+        : { key: cacheKey, detail: embedded, error: '' }))
+      return
+    }
 
     const cached = cacheRef.current.get(cacheKey)
     if (cached) {
       setDetailState({ key: cacheKey, detail: cached.detail, error: '' })
       if (cached.sig === liveSignature) return
+      const currentPage = (window as unknown as { wbApp?: { currentPage?: string } }).wbApp?.currentPage
+      if (document.hidden || (currentPage && currentPage !== 'overview')) return
     } else {
       setDetailState({ key: cacheKey, detail: null, error: '' })
     }
@@ -168,40 +201,51 @@ export function SourceDetailPane({
       return
     }
 
-    const token = ++seqRef.current
-    const options = {
-      ...(isKey ? { apiKey: selected.filterValue || 'unknown' } : { client: selected.id ? selected.id : '__unknown__' }),
-      ...(originParam ? { origin: originParam } : {}),
-      view: 'sourceDetail',
+    let cancelled = false
+    const run = () => {
+      if (cancelled) return
+      const token = ++seqRef.current
+      const options = {
+        ...(isKey ? { apiKey: selected.filterValue || 'unknown' } : { client: selected.id ? selected.id : '__unknown__' }),
+        ...(originParam ? { origin: originParam } : {}),
+        view: 'sourceDetail',
+      }
+      void api.getStatsSummary(range, dates, options).then(payload => {
+        if (cancelled || token !== seqRef.current) return
+        const next: DetailState = isKey
+          ? {
+            clients: payload?.apiKeyDetail?.clients || [],
+            models: payload?.apiKeyDetail?.models || [],
+            detailsComplete: payload?.apiKeyDetail?.detailsComplete,
+          }
+          : {
+            apiKeys: payload?.clientDetail?.apiKeys || [],
+            models: payload?.clientDetail?.models || [],
+            modelsComplete: payload?.clientDetail?.modelsComplete,
+            apiKeysComplete: payload?.clientDetail?.apiKeysComplete,
+          }
+        cacheRef.current.set(cacheKey, { sig: liveSignature, detail: next })
+        setDetailState({ key: cacheKey, detail: next, error: '' })
+      }).catch(failure => {
+        if (cancelled || token !== seqRef.current) return
+        const message = failure instanceof Error ? failure.message : String(failure)
+        if (!cached) setDetailState({ key: cacheKey, detail: null, error: message || t('读取明细失败') })
+      })
     }
 
-    let cancelled = false
-    void api.getStatsSummary(range, dates, options).then(payload => {
-      if (cancelled || token !== seqRef.current) return
-      const next: DetailState = isKey
-        ? {
-          clients: payload?.apiKeyDetail?.clients || [],
-          models: payload?.apiKeyDetail?.models || [],
-          detailsComplete: payload?.apiKeyDetail?.detailsComplete,
-        }
-        : {
-          apiKeys: payload?.clientDetail?.apiKeys || [],
-          models: payload?.clientDetail?.models || [],
-          modelsComplete: payload?.clientDetail?.modelsComplete,
-          apiKeysComplete: payload?.clientDetail?.apiKeysComplete,
-        }
-      cacheRef.current.set(cacheKey, { sig: liveSignature, detail: next })
-      setDetailState({ key: cacheKey, detail: next, error: '' })
-    }).catch(failure => {
-      if (cancelled || token !== seqRef.current) return
-      const message = failure instanceof Error ? failure.message : String(failure)
-      if (!cached) setDetailState({ key: cacheKey, detail: null, error: message || t('读取明细失败') })
-    })
+    // 首次点击或切换选中项立即拉取；已有缓存仅因自动刷新计数变化时短暂防抖，避免高频轮询反复打明细接口。
+    if (!cached) {
+      run()
+      return () => { cancelled = true }
+    }
+    const timer = window.setTimeout(run, 1500)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [cacheKey, liveSignature, summaryAligned, embedded, isKey, isIp, range, dates?.start, dates?.end, originParam, selected.filterValue, selected.id])
 
-    return () => { cancelled = true }
-  }, [cacheKey, liveSignature, isKey, isIp, range, dates?.start, dates?.end, originParam, selected.filterValue, selected.id, summary.range, summary.origin, summary.startDate, summary.endDate])
-
-  const detail = detailState.key === cacheKey ? detailState.detail : cacheRef.current.get(cacheKey)?.detail || null
+  const detail = embedded || (detailState.key === cacheKey ? detailState.detail : cacheRef.current.get(cacheKey)?.detail || null)
   const loading = detail === null && !detailState.error
   const name = sourceName(selected, kind)
   const share = totalTokensSum > 0 ? (Number(selected.totalTokens) || 0) / totalTokensSum : 0

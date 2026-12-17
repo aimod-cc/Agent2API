@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle, Label, Switch } from '@ui'
 import { errorMessage, shared, toast } from './settings-model'
+import { consumeBootstrapSection, markBootstrapSectionConsumed } from './settings-state/settings-bootstrap'
 import { t } from '../i18n'
 
 type ToolSettings = { enabled: boolean; providers: Array<{ id: string; label: string; models: unknown[] }> }
@@ -18,17 +19,21 @@ export function WebToolsPanel() {
   const pending = React.useRef(false)
   const id = React.useId()
 
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (force = false) => {
     if (pending.current) return
     pending.current = true
     setBusy(true)
     setError('')
-    try { setSaved(parse(await shared().workbuddyDesktop?.getWebToolEmulation?.())) }
+    try {
+      if (force) markBootstrapSectionConsumed('webToolEmulation')
+      const res = await consumeBootstrapSection('webToolEmulation', () => shared().workbuddyDesktop?.getWebToolEmulation?.() ?? Promise.resolve(null))
+      setSaved(parse(res))
+    }
     catch (failure) { setError(errorMessage(failure)) }
     finally { pending.current = false; setBusy(false) }
   }, [])
 
-  React.useEffect(() => { void load() }, [load])
+  React.useEffect(() => { void load(false) }, [load])
 
   async function save(enabled: boolean) {
     if (pending.current) return
@@ -45,7 +50,7 @@ export function WebToolsPanel() {
   return <Card render={<section />} className='panel'>
     <CardHeader className='flex-row items-center justify-between gap-3'>
       <CardTitle>{t('网页工具调用')}</CardTitle>
-      <Button variant='ghost' size='sm' disabled={busy} onClick={() => void load()}>{t('刷新')}</Button>
+      <Button variant='ghost' size='sm' disabled={busy} onClick={() => void load(true)}>{t('刷新')}</Button>
     </CardHeader>
     <CardContent className='panel-body flex flex-col gap-3'>
       <Label htmlFor={id} className='flex items-center justify-between gap-3'>

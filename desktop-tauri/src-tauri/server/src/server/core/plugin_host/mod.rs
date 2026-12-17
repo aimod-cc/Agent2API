@@ -94,6 +94,7 @@ pub use install::{
 pub use pack_view::{provider_icons, provider_icons_with_rev};
 pub use registry::{install as install_provider, installed_ids, lookup, lookup_ready, remove, clear};
 pub use registry::{serves as serves_provider};
+pub(crate) use registry::is_switching;
 pub use rpc::{HostOptions, RpcAdapter};
 pub(crate) use rpc_cache::meta as model_catalog_meta;
 pub use management::{
@@ -282,6 +283,43 @@ pub fn checkin_of(provider: &str) -> Option<proto::CheckinInfo> {
     provider_info(provider)?.checkin
 }
 
+/// 该提供商是否走「分档每日活跃」链路（保活 / 领取 / 保活+领取），而非普通 `checkin.claim`。
+/// 直接复用现有协议字段（`checkin.daily` + 分档 `modes` + `!capabilities.checkin`），不引入新契约。
+pub(super) fn is_daily_activity_provider(info: &proto::ProviderInfo) -> bool {
+    !info.capabilities.checkin
+        && info.checkin.as_ref().is_some_and(|checkin| {
+            checkin.daily
+                && checkin.modes.iter().any(|mode| {
+                    matches!(
+                        mode,
+                        proto::CheckinMode::Keepalive
+                            | proto::CheckinMode::Claim
+                            | proto::CheckinMode::Full
+                    )
+                })
+        })
+}
+
+/// 已加载插件是否声明采用「分档每日活跃」链路。
+pub fn supports_daily_activity(provider: &str) -> bool {
+    provider_info(provider).is_some_and(|info| is_daily_activity_provider(&info))
+}
+
+/// 当前已加载且申报了分档每日活跃（或每日保活面板）的提供商清单。
+pub fn daily_activity_providers() -> Vec<String> {
+    let mut ids: Vec<String> = runtime::provider_infos()
+        .into_iter()
+        .filter(|info| {
+            is_daily_activity_provider(info)
+                || info.admin_panels.contains(&proto::AdminPanel::DailyKeepalive)
+        })
+        .map(|info| info.id.0)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 /// 领取能力未归入新手福利或套餐时，作为独立的手动活动福利展示。
 ///
 /// 排除仅支持分档日活保活（`keepalive`/`claim`/`full`，无普通签到）或仅支持按需领套餐
@@ -293,16 +331,7 @@ fn is_campaign_provider(info: &proto::ProviderInfo) -> bool {
             if checkin.onboarding || checkin.plans || checkin.growth {
                 return false;
             }
-            let daily_activity_only = checkin.daily
-                && !info.capabilities.checkin
-                && checkin.modes.iter().any(|mode| {
-                    matches!(
-                        mode,
-                        proto::CheckinMode::Keepalive
-                            | proto::CheckinMode::Claim
-                            | proto::CheckinMode::Full
-                    )
-                });
+            let daily_activity_only = is_daily_activity_provider(info);
             let on_demand_checkin_only = !checkin.daily
                 && info.capabilities.checkin
                 && checkin.modes.contains(&proto::CheckinMode::Checkin);

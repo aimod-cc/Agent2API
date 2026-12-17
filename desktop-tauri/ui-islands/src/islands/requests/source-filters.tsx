@@ -104,6 +104,7 @@ export function AdvancedFiltersPopover({
   apiKeys,
   onChange,
   onClearAll,
+  onOpen,
 }: {
   filters: AdvancedFiltersState
   providers: ProviderOption[]
@@ -112,6 +113,7 @@ export function AdvancedFiltersPopover({
   apiKeys: SourceOption[]
   onChange: (patch: Partial<AdvancedFiltersState>) => void
   onClearAll: () => void
+  onOpen?: () => void
 }) {
   const clientOptions = React.useMemo(() => [
     { value: ALL_CLIENTS, label: t('全部来源') },
@@ -176,10 +178,13 @@ export function AdvancedFiltersPopover({
     summaries.push({ key: 'event', label: t('网关处理'), valueText: eventLabel })
   }
 
+  const [open, setOpen] = React.useState(false)
+  const [triggerEl, setTriggerEl] = React.useState<HTMLElement | null>(null)
   const activeCount = summaries.length
 
   const triggerButton = (
     <Button
+      ref={setTriggerEl}
       variant='outline'
       size='default'
       type='button'
@@ -196,11 +201,15 @@ export function AdvancedFiltersPopover({
 
   return (
     <TooltipProvider delay={150}>
-      <Popover>
-        {activeCount > 0 ? (
-          <Tooltip>
-            <TooltipTrigger render={<PopoverTrigger render={triggerButton} />} />
-            <TooltipContent side='bottom' className='max-w-[280px]'>
+      <Popover open={open} onOpenChange={next => {
+        setOpen(next)
+        if (next) onOpen?.()
+      }}>
+        {/* 保持 PopoverTrigger 始终挂载在稳定的 Tooltip 结构中，避免筛选数量在 0 与 1 之间切换时重建触发器并丢失弹窗锚点 */}
+        <Tooltip disabled={open || activeCount === 0}>
+          <TooltipTrigger render={<PopoverTrigger render={triggerButton} />} />
+          <TooltipContent side='bottom' className='max-w-[280px]'>
+            {activeCount > 0 ? (
               <div className='flex flex-col gap-1 text-[11.5px]'>
                 <div className='font-medium opacity-80'>{t('已激活 {n} 项筛选', { n: activeCount })}</div>
                 {summaries.map(item => (
@@ -210,12 +219,10 @@ export function AdvancedFiltersPopover({
                   </div>
                 ))}
               </div>
-            </TooltipContent>
-          </Tooltip>
-        ) : (
-          <PopoverTrigger render={triggerButton} />
-        )}
-        <PopoverContent align='start' side='bottom' className='w-[316px] p-3'>
+            ) : null}
+          </TooltipContent>
+        </Tooltip>
+        <PopoverContent align='start' side='bottom' anchor={triggerEl} className='w-[316px] p-3'>
           <div className='mb-2.5 flex items-center justify-between'>
             <div className='flex items-center gap-1.5'>
               <span className='text-xs font-semibold text-foreground'>{t('筛选条件')}</span>

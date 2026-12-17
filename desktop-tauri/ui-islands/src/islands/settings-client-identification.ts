@@ -1,4 +1,5 @@
 import { t } from '../i18n'
+import { consumeBootstrapSection } from './settings-state/settings-bootstrap'
 import type { ClientIdentificationApi, ClientIdentificationView, IdentificationPreview } from '../../../ui-shared/client-identification'
 
 type Bridge = {
@@ -14,7 +15,7 @@ function bridge(): Bridge {
   return value
 }
 export const clientIdentificationApi: ClientIdentificationApi = {
-  load: () => bridge().getClientIdentification(),
+  load: () => consumeBootstrapSection('clientIdentification', () => bridge().getClientIdentification()),
   save: payload => bridge().saveClientIdentification(payload),
   preview: (payload): Promise<IdentificationPreview> => bridge().previewClientIdentification(payload),
 }

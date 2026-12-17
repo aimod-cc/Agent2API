@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import { Button, Card, CardContent, TooltipProvider } from '@ui'
 import { SERVER_PAGE_SIZES, TableFooter, readPageSize, writePageSize, type PageSizeChoice } from './table-shell'
@@ -304,11 +305,19 @@ async function showCategory(category: string): Promise<void> {
   await handle.showCategory(category)
 }
 
+let logsRoot: ReturnType<typeof createRoot> | null = null
+
 function mount(): void {
+  if (logsRoot) return
   const section = document.querySelector<HTMLElement>('.page[data-page="logs"]')
   if (!section) return
   section.replaceChildren()
-  createRoot(section).render(<LogsPanel />)
+  logsRoot = createRoot(section)
+  logsRoot.render(
+    <IslandErrorBoundary mode='page' scope='LogsPanel'>
+      <LogsPanel />
+    </IslandErrorBoundary>,
+  )
 }
 mountOnPage('logs', '.page[data-page="logs"]', mount)
 

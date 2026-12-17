@@ -169,7 +169,7 @@ export function fillDefaultProfile(client: AgentClient, profile: AgentProfile, c
       models: profile.models.map(model => {
         const known = catalog.find(item => item.id === model.id)
         if (!known) return model
-        const inferred = catalogModel(client, known)
+        const inferred = catalogModel(client, known, profile.protocol)
         return {
           ...model,
           name: model.name === model.id ? inferred.name : model.name,
@@ -190,7 +190,7 @@ export function fillDefaultProfile(client: AgentClient, profile: AgentProfile, c
   return {
     ...profile,
     model: selected.id,
-    ...(client.supportsModels ? { models: [catalogModel(client, selected)] } : {}),
+    ...(client.supportsModels ? { models: [catalogModel(client, selected, profile.protocol)] } : {}),
     ...(client.id === 'claude-code' ? { claudeModels: syncClaudeTiers(profile.claudeModels, profile.model, selected.id) } : {}),
   }
 }

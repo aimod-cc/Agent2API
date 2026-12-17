@@ -13,7 +13,6 @@ import {
   toast,
 } from './agent-state'
 import { kindLabel, protocolLabel } from './agent-model'
-import { ProfileDialog } from './agent-profile-dialog'
 import { ApplyDialog, RiskConfirmDialog } from './agent-preview'
 import { AgentActions, AgentIcon } from './agent-actions'
 import type { AgentClient, AgentOperation, AgentPreview, AgentProfile } from './agent-types'
@@ -21,14 +20,15 @@ import type { AgentClient, AgentOperation, AgentPreview, AgentProfile } from './
 export function ProfileEditor({
   client,
   onAdd,
+  onEdit,
   onOpenPath,
 }: {
   client: AgentClient
   onAdd: () => void
+  onEdit: (profile: AgentProfile) => void
   onOpenPath: () => void
 }) {
   const store = React.useSyncExternalStore(subscribeAgentStore, getAgentStore, getAgentStore)
-  const [editor, setEditor] = React.useState<AgentProfile | null>(null)
   const [deletingTarget, setDeletingTarget] = React.useState<AgentProfile | null>(null)
   const [rowBusy, setRowBusy] = React.useState<{ key: string; operation: AgentOperation; mode?: 'sync' } | null>(null)
   const [pendingConfirm, setPendingConfirm] = React.useState<{
@@ -163,7 +163,7 @@ export function ProfileEditor({
               {isRowWorking ? t('应用中…') : actionLabel}
             </Button>}
             {profile.editable && <Button variant='ghost' size='icon-sm' disabled={disabled} title={t('编辑')} aria-label={t('编辑：{name}', { name })}
-              onClick={() => setEditor(profile)}><AgentIcon name='edit' /></Button>}
+              onClick={() => onEdit(profile)}><AgentIcon name='edit' /></Button>}
             {profile.deletable && <AgentActions label={t('配置操作')} disabled={disabled || Boolean(client.readError)} actions={[
               ...(active && profile.editable && profile.kind === 'gateway' && client.supportsModels
                 ? [{ label: t('同步模型目录'), onClick: () => void runDirectAction(profile, 'config-use', 'sync') }]
@@ -177,7 +177,6 @@ export function ProfileEditor({
         </div>
       })}
     </div>
-    {editor && <ProfileDialog key={`${client.id}:${editor.id}`} client={client} profile={editor} creating={false} onClose={() => setEditor(null)} />}
     {deletingTarget && <ApplyDialog client={client} profile={deletingTarget} operation='config-delete' onClose={() => setDeletingTarget(null)} />}
     <RiskConfirmDialog
       open={Boolean(pendingConfirm)}

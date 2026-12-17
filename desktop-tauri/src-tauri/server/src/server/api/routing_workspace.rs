@@ -6,6 +6,7 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::server::{config, errors, ServerState};
 use crate::server::core::{providers, routing, routing_scope};
@@ -23,11 +24,50 @@ use crate::server::core::routing_scope::available_providers;
 
 pub async fn get_workspace(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
     let model = model_of(&params);
+    let requested_rev = params.get("rev").map(|value| value.trim()).filter(|value| !value.is_empty()).map(str::to_string);
     let state_copy = state.clone();
-    match tokio::task::spawn_blocking(move || workspace_json(&state_copy, model)).await {
+    match tokio::task::spawn_blocking(move || workspace_response(&state_copy, model, requested_rev.as_deref())).await {
         Ok(value) => ok_json(value),
         Err(error) => errors::management_error(500, format!("读取路由工作台失败: {error}")),
     }
+}
+
+fn workspace_response(state: &ServerState, model: Option<String>, requested_rev: Option<&str>) -> Value {
+    let mut value = workspace_json(state, model);
+    let updated_at = value
+        .as_object_mut()
+        .and_then(|map| map.remove("updatedAt"))
+        .unwrap_or_else(|| json!(crate::server::logging::now_ms()));
+    // `sorting.updatedAt` 每次构造快照都会写入当前时间戳，仅在计算哈希时临时摘除。
+    let sorting_updated_at = value
+        .as_object_mut()
+        .and_then(|map| map.get_mut("sorting"))
+        .and_then(Value::as_object_mut)
+        .and_then(|sorting| sorting.remove("updatedAt"));
+    let bytes = serde_json::to_vec(&value).unwrap_or_default();
+    let digest = Sha256::digest(&bytes);
+    let snapshot_rev = format!("{digest:x}");
+    if requested_rev.is_some_and(|rev| rev == snapshot_rev) {
+        return json!({
+            "unchanged": true,
+            "snapshotRev": snapshot_rev,
+            "updatedAt": updated_at,
+        });
+    }
+    if let Some(ts) = sorting_updated_at {
+        if let Some(sorting) = value
+            .as_object_mut()
+            .and_then(|map| map.get_mut("sorting"))
+            .and_then(Value::as_object_mut)
+        {
+            sorting.insert("updatedAt".to_string(), ts);
+        }
+    }
+    if let Some(map) = value.as_object_mut() {
+        map.insert("snapshotRev".to_string(), Value::String(snapshot_rev));
+        map.insert("updatedAt".to_string(), updated_at);
+    }
+    value
 }
 
 fn workspace_json(state: &ServerState, model: Option<String>) -> Value {

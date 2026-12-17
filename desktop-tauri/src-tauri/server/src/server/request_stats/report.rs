@@ -561,7 +561,7 @@ pub(super) fn infer_provider_from_account_id(account_id: &str) -> Option<&str> {
     Some(provider)
 }
 
-fn effective_account_provider<'a>(account_id: &'a str, stored: &'a str) -> &'a str {
+pub(super) fn effective_account_provider<'a>(account_id: &'a str, stored: &'a str) -> &'a str {
     let trimmed = stored.trim();
     if !trimmed.is_empty() && trimmed != "local-direct" {
         return trimmed;

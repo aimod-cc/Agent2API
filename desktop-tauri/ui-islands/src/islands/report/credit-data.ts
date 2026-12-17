@@ -1,7 +1,8 @@
 /** /api/stats/credits：按账号列出实测增量。daily 没返回的自然日不能当作 0。 */
 export type CreditDay = { date: string; creditUsed: number; resets: number; partial: boolean }
 export type CreditAccount = {
-  id: string; label: string; creditUsed: number; resets: number; partial: boolean; daily?: CreditDay[]
+  id: string; label: string; provider?: string; providerLabel?: string
+  creditUsed: number; resets: number; partial: boolean; daily?: CreditDay[]
 }
 export type CreditReport = {
   range: string; startDate: string; endDate: string; currency: string; totalCreditUsed: number
@@ -13,7 +14,8 @@ const creditFormat = new Intl.NumberFormat(typeof window === 'undefined' ? 'zh-C
 export function formatCredit(value: number): string { return creditFormat.format(value) }
 
 export function creditAccountShortLabel(label: string, id: string): string {
-  return label === id && label.length > 16 ? `…${label.slice(-6)}` : label
+  const trimmed = label.trim()
+  return trimmed || id
 }
 
 function emptyPoint(date: string): CreditPoint { return { date, value: null, resets: 0, partial: false } }

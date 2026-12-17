@@ -110,7 +110,8 @@ function AccountsPage() {
   const loaded = Boolean(snapshotData)
   const usageRevision = accountUsageRevision()
   const all = allAccounts()
-  const listRevision = `${accountDetailsRevision()}:${accountListSignature(all)}`
+  const listSignature = React.useMemo(() => accountListSignature(all), [all])
+  const listRevision = `${accountDetailsRevision()}:${listSignature}`
   const balanceRevision = accountBalanceRevision() + accountBalanceEventsRevision()
   const hidden = React.useMemo(() => hiddenAccounts(), [snapshotData])
   const hiddenDrawerRef = React.useRef<HiddenAccountsDrawerHandle>(null)

@@ -8,6 +8,10 @@ use super::record::SummaryMode;
 use super::sql::{self, FilterPlan};
 
 const MAX_QUERIES: usize = 16;
+const CACHE_TTL: Duration = Duration::from_secs(30);
+/// 超过该行数后，全表总条数在 30 秒窗内跨普通请求写入复用（清理/裁剪/外部改库仍立即失效），
+/// 避免高流量下每来一条请求都在全局库锁内重扫全表；小库（含单测）始终保持逐条精确。
+const LARGE_TOTAL_CACHE_THRESHOLD: usize = 1_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Version {
@@ -16,11 +20,20 @@ pub(super) struct Version {
     pub external: i64,
 }
 
+#[derive(Clone, Copy)]
+struct CachedTotal {
+    value: usize,
+    database: u64,
+    external: i64,
+    requests: u64,
+    checked_at: Instant,
+}
+
 #[derive(Default)]
 struct Cached {
     version: Option<Version>,
     checked_at: Option<Instant>,
-    total: Option<usize>,
+    total: Option<CachedTotal>,
     queries: VecDeque<(FilterPlan, (usize, usize))>,
     summaries: VecDeque<(FilterPlan, SummaryMode, sql::FilteredSummary)>,
 }
@@ -30,45 +43,67 @@ pub(super) struct CountsCache(Mutex<Cached>);
 
 fn refresh_if_stale(cache: &mut Cached, version: Version) {
     if cache.version != Some(version)
-        || cache.checked_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+        || cache.checked_at.is_none_or(|at| at.elapsed() >= CACHE_TTL)
     {
+        let retained_total = cache.total.filter(|saved| {
+            saved.value >= LARGE_TOTAL_CACHE_THRESHOLD
+                && saved.database == version.database
+                && saved.external == version.external
+                && saved.checked_at.elapsed() < CACHE_TTL
+        });
         *cache = Cached {
             version: Some(version),
             checked_at: Some(Instant::now()),
+            total: retained_total,
             ..Default::default()
         };
     }
 }
 
-fn ensure_total(conn: &Connection, cache: &mut Cached) -> rusqlite::Result<usize> {
-    match cache.total {
-        Some(total) => Ok(total),
-        None => {
-            let total = sql::count_all(conn)?;
-            cache.total = Some(total);
-            Ok(total)
+fn ensure_total(conn: &Connection, cache: &mut Cached, version: Version) -> rusqlite::Result<usize> {
+    if let Some(saved) = cache.total {
+        let same_store = saved.database == version.database && saved.external == version.external;
+        if same_store
+            && saved.checked_at.elapsed() < CACHE_TTL
+            && (saved.requests == version.requests || saved.value >= LARGE_TOTAL_CACHE_THRESHOLD)
+        {
+            return Ok(saved.value);
         }
     }
+    let value = sql::count_all(conn)?;
+    cache.total = Some(CachedTotal {
+        value,
+        database: version.database,
+        external: version.external,
+        requests: version.requests,
+        checked_at: Instant::now(),
+    });
+    Ok(value)
 }
 
 impl CountsCache {
+    pub fn invalidate(&self) {
+        let mut cache = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        *cache = Cached::default();
+    }
+
     pub fn read_total(&self, conn: &Connection, version: Version) -> rusqlite::Result<usize> {
         let mut cache = self.0.lock().unwrap_or_else(|error| error.into_inner());
         refresh_if_stale(&mut cache, version);
-        ensure_total(conn, &mut cache)
+        ensure_total(conn, &mut cache, version)
     }
 
     pub fn read(&self, conn: &Connection, version: Version, plan: &FilterPlan) -> rusqlite::Result<(usize, usize, usize)> {
         let mut cache = self.0.lock().unwrap_or_else(|error| error.into_inner());
         refresh_if_stale(&mut cache, version);
-        let total = ensure_total(conn, &mut cache)?;
+        let total = ensure_total(conn, &mut cache, version)?;
         if let Some((_, (matched, running))) = cache.queries.iter().find(|(query, _)| query == plan) {
-            return Ok((total, *matched, *running));
+            return Ok((total.max(*matched), *matched, *running));
         }
         let (matched, running) = sql::filtered_counts(conn, plan, total)?;
         if cache.queries.len() >= MAX_QUERIES { cache.queries.pop_front(); }
         cache.queries.push_back((plan.clone(), (matched, running)));
-        Ok((total, matched, running))
+        Ok((total.max(matched), matched, running))
     }
 
     pub fn read_matching(&self, conn: &Connection, version: Version, plan: &FilterPlan) -> rusqlite::Result<(usize, usize)> {
@@ -77,13 +112,19 @@ impl CountsCache {
         if let Some((_, (matched, running))) = cache.queries.iter().find(|(query, _)| query == plan) {
             return Ok((*matched, *running));
         }
-        let (matched, running) = if let Some(total) = cache.total.filter(|_| plan.is_empty()) {
-            sql::filtered_counts(conn, plan, total)?
+        let (matched, running) = if let Some(saved) = cache.total.filter(|saved| plan.is_empty() && saved.requests == version.requests) {
+            sql::filtered_counts(conn, plan, saved.value)?
         } else {
             sql::filtered_matching_counts(conn, plan)?
         };
         if plan.is_empty() && cache.total.is_none() {
-            cache.total = Some(matched);
+            cache.total = Some(CachedTotal {
+                value: matched,
+                database: version.database,
+                external: version.external,
+                requests: version.requests,
+                checked_at: Instant::now(),
+            });
         }
         if cache.queries.len() >= MAX_QUERIES { cache.queries.pop_front(); }
         cache.queries.push_back((plan.clone(), (matched, running)));

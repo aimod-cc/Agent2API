@@ -6,11 +6,16 @@ import type { PluginAliasBinding, PluginBatchItem } from './plugins-batch-items'
 import type { PluginTranslate } from './plugins-store'
 import { ScriptTrustConfirmDialog } from './plugins-task-dialog'
 
-export function PluginMissingBanner({ count, accounts, onOpen, t }: { count: number; accounts: number; onOpen(): void; t: PluginTranslate }) {
+export function PluginMissingBanner({ count, accounts, onOpen, onRemoveAccounts, removingAccounts = false, removeDisabled = false, t }: {
+  count: number; accounts: number; onOpen(): void; onRemoveAccounts?(): void; removingAccounts?: boolean; removeDisabled?: boolean; t: PluginTranslate
+}) {
   return <div className='plugins-missing-banner'>
     <svg viewBox='0 0 24 24' className='size-5 shrink-0 text-warning' fill='none' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' aria-hidden='true'><path d='M9 3v5M15 3v5M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0V8ZM12 17v4' /></svg>
     <p className='m-0 min-w-0 flex-1 text-xs'>{accounts ? t('{count} 个插件缺失，{accounts} 个账号暂不可用', { count, accounts }) : t('{count} 个插件文件缺失', { count })}</p>
-    <Button size='sm' onClick={onOpen}>{t('补全缺失插件')}</Button>
+    <div className='plugins-missing-actions'>
+      {accounts > 0 && onRemoveAccounts ? <Button size='sm' variant='outline' disabled={removeDisabled || removingAccounts} onClick={onRemoveAccounts}>{removingAccounts ? t('移除中…') : t('移除账号')}</Button> : null}
+      <Button size='sm' onClick={onOpen}>{t('补全缺失插件')}</Button>
+    </div>
   </div>
 }
 

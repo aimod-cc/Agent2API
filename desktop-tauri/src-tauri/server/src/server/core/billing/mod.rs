@@ -187,6 +187,30 @@ impl BillingService {
             .map(|id| (provider.to_string(), id))
     }
 
+    /// 按显式提供商与账号 id 转发一次管理动作到插件（`admin.action`）。
+    async fn admin_for(
+        &self,
+        provider: &str,
+        account_id: &str,
+        action: &str,
+        payload: &Value,
+    ) -> Result<Value, BillingError> {
+        let Some(adapter) = adapter_by_id(provider) else {
+            return Err(BillingError::new(
+                format!(
+                    "{} 的计费接口需要安装提供商插件：本版本不再内置反向代理实现",
+                    crate::server::core::providers::label_of(provider)
+                ),
+                503,
+            ));
+        };
+        let store: AccountStore = self.auth.store();
+        adapter
+            .admin_action(&store, account_id, action, payload)
+            .await
+            .map_err(BillingError::from_gateway)
+    }
+
     /// 转发一次管理动作到插件（`admin.action`）。
     async fn admin(
         &self,
@@ -200,20 +224,7 @@ impl BillingService {
                 400,
             ));
         };
-        let Some(adapter) = adapter_by_id(&provider) else {
-            return Err(BillingError::new(
-                format!(
-                    "{} 的计费接口需要安装提供商插件：本版本不再内置反向代理实现",
-                    crate::server::core::providers::label_of(&provider)
-                ),
-                503,
-            ));
-        };
-        let store: AccountStore = self.auth.store();
-        adapter
-            .admin_action(&store, &account_id, action, payload)
-            .await
-            .map_err(BillingError::from_gateway)
+        self.admin_for(&provider, &account_id, action, payload).await
     }
 
     // ─── 签到 ───────────────────────────────────────────────
@@ -469,23 +480,34 @@ impl BillingService {
     /// **用户的**配置，留在网关的 config.json 里，插件不持有影子副本。
     /// 用户没配时是空数组 —— 缺省链在插件里（「上游此刻有哪些免费模型」是
     /// 上游知识，不该在网关留一份会过时的名单）。
-    pub async fn workbuddy_daily_activity(&self, session: &Value, mode: WorkbuddyActivity) -> Value {
+    /// 通用分档每日活跃任务：活动探测 → 条件领取 → 授权模型保活 → 网页会话。
+    /// 按提供商与账号 id 直接调用插件 `activity.run`，不再依赖 WorkBuddy 专属 session 形态。
+    pub async fn daily_activity_for(
+        &self,
+        provider: &str,
+        account_id: &str,
+        mode: WorkbuddyActivity,
+    ) -> Value {
         let mut blocked = None;
         let mode = if mode != WorkbuddyActivity::Claim {
-            match keepalive::authorized_models() {
+            match keepalive::authorized_models_for(provider) {
                 Ok(_) => mode,
-                Err(error) if mode == WorkbuddyActivity::Keepalive => return activity_failure(&error.message),
+                Err(error) if mode == WorkbuddyActivity::Keepalive => {
+                    return activity_failure(provider, &error.message)
+                }
                 Err(error) => {
                     blocked = Some(error.message);
                     WorkbuddyActivity::Claim
                 }
             }
-        } else { mode };
+        } else {
+            mode
+        };
         let payload = json!({
             "mode": mode.as_str(),
             "models": keepalive::models(),
         });
-        match self.admin(session, "activity.run", &payload).await {
+        match self.admin_for(provider, account_id, "activity.run", &payload).await {
             Ok(mut result) => {
                 if let Some(reason) = blocked {
                     if let Some(activity) = result.get_mut("activity").and_then(Value::as_object_mut) {
@@ -496,22 +518,41 @@ impl BillingService {
                 }
                 result
             }
-            Err(error) => activity_failure(&error.message),
+            Err(error) => activity_failure(provider, &error.message),
         }
     }
 
-    /// 读取最近一次国际版每日活跃运行状态与步骤台账。
-    pub async fn workbuddy_activity_status(&self, session: &Value) -> Result<Value, BillingError> {
-        self.admin(session, "activity.run-status", &Value::Null).await
+    /// 读取最近一次每日活跃运行状态与步骤台账。
+    pub async fn activity_status_for(
+        &self,
+        provider: &str,
+        account_id: &str,
+    ) -> Result<Value, BillingError> {
+        self.admin_for(provider, account_id, "activity.run-status", &Value::Null).await
     }
 
-    /// 解除国际版每日活跃尚未完成的待确认锁定，允许立即重试。
-    pub async fn workbuddy_activity_reset(&self, session: &Value) -> Result<Value, BillingError> {
-        self.admin(session, "activity.reset", &Value::Null).await
+    /// 解除每日活跃尚未完成的待确认锁定，允许立即重试。
+    pub async fn activity_reset_for(
+        &self,
+        provider: &str,
+        account_id: &str,
+    ) -> Result<Value, BillingError> {
+        self.admin_for(provider, account_id, "activity.reset", &Value::Null).await
+    }
+
+    /// 兼容旧默认会话路由的每日活跃入口（`claim_daily_checkin` / `checkin_and_report_default`）。
+    pub async fn workbuddy_daily_activity(&self, session: &Value, mode: WorkbuddyActivity) -> Value {
+        let Some((provider, account_id)) = self.account_of(session) else {
+            return activity_failure(
+                Region::Intl.provider_id(),
+                "找不到该会话对应的账号记录，无法执行该操作",
+            );
+        };
+        self.daily_activity_for(&provider, &account_id, mode).await
     }
 }
 
-/// 一次国际版每日活跃任务**没跑起来**时的结果（形状与插件的成功返回一致）。
+/// 一次每日活跃任务**没跑起来**时的结果（形状与插件的成功返回一致）。
 ///
 /// ── 为什么不是 `Err` ────────────────────────────────────────
 /// 调用方（签到链、`claim_daily_checkin`、手动三颗按钮）都按「`activity` 段
@@ -519,8 +560,9 @@ impl BillingService {
 /// 「活动未开放属正常状态、失败收敛为结果字段」是同一口径 —— 差别只在
 /// 这次连请求都没发出去（没装插件 / 会话对不上账号），原因写进 `claim.msg`
 /// 与 `activity.report.msg`，用户看得见。
-fn activity_failure(reason: &str) -> Value {
-    logging::verbose("[Checkin]", &format!("WorkBuddy 国际版每日活跃未执行: {reason}"));
+fn activity_failure(provider: &str, reason: &str) -> Value {
+    let label = crate::server::core::providers::label_of(provider);
+    logging::verbose("[Checkin]", &format!("{label}每日活跃未执行: {reason}"));
     json!({
         "status": Value::Null,
         "claim": {

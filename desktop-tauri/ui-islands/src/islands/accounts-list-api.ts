@@ -4,6 +4,7 @@ import type { AccountListPage, AccountListQuery } from '../../../ui-shared/accou
 
 const details = new Map<string, { account: AccountRecord; signature: string }>()
 const pending = new Map<string, Promise<AccountRecord>>()
+const inflightQueries = new Map<string, Promise<AccountListPage<AccountRecord>>>()
 let detailsRevision = 0
 export const accountDetailsRevision = (): number => detailsRevision
 
@@ -83,11 +84,21 @@ export async function ensureAccountDetails(id: string): Promise<AccountRecord> {
 export async function queryAccountPage(query: AccountListQuery): Promise<AccountListPage<AccountRecord>> {
   const api = shared().workbuddyDesktop
   if (!api?.queryAccounts) throw new Error(t('账号分页接口不可用，请更新网关后重试'))
-  const page = await api.queryAccounts({ ...query, utcOffsetMinutes: -new Date().getTimezoneOffset() })
-  if (!Array.isArray(page?.accounts) || !Array.isArray(page.groups) || !Number.isFinite(page.total)) {
-    throw new Error(t('账号分页响应异常，请刷新后重试'))
-  }
-  return { ...page, accounts: cacheAccountDetails(page.accounts) }
+  const payload = { ...query, utcOffsetMinutes: -new Date().getTimezoneOffset() }
+  const cacheKey = JSON.stringify(payload)
+  const existing = inflightQueries.get(cacheKey)
+  if (existing) return existing
+  const task = (async () => {
+    const page = await api.queryAccounts(payload)
+    if (!Array.isArray(page?.accounts) || !Array.isArray(page.groups) || !Number.isFinite(page.total)) {
+      throw new Error(t('账号分页响应异常，请刷新后重试'))
+    }
+    return { ...page, accounts: cacheAccountDetails(page.accounts) }
+  })().finally(() => {
+    if (inflightQueries.get(cacheKey) === task) inflightQueries.delete(cacheKey)
+  })
+  inflightQueries.set(cacheKey, task)
+  return task
 }
 
 export async function ensureAccountsDetails(ids: string[]): Promise<void> {

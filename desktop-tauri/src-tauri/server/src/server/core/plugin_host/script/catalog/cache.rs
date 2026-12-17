@@ -20,6 +20,7 @@ pub(super) struct Cache {
     pub stars_retry: i64,
     pub market_error: Option<String>,
     pub github_error: Option<String>,
+    pub catalog_warning: Option<String>,
     pub github_missing: usize,
     pub ignored: BTreeMap<String, (String, i64)>,
 }
@@ -100,6 +101,7 @@ pub(super) fn status() -> Value {
         "refreshing": state.refreshing, "completed": state.completed, "total": state.total,
         "marketCheckedAt": state.cache.market_at, "githubCheckedAt": state.cache.github_at,
         "marketError": state.cache.market_error, "githubError": state.cache.github_error,
+        "catalogWarning": state.cache.catalog_warning,
         "marketRetryAt": state.cache.market_retry, "githubRetryAt": state.cache.github_retry,
         "githubMissing": state.cache.github_missing, "topic": "magpie-plugin",
     })

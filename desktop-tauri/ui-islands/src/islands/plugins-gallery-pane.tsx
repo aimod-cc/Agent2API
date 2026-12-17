@@ -138,6 +138,8 @@ export function PluginsGalleryPane({
   onTaskCreate,
   onOpenInstall,
   onOpenMissing,
+  onRemoveMissingAccounts,
+  removingMissingAccounts,
   onRefreshStore,
   onForceLoad,
   onCheck,
@@ -242,6 +244,8 @@ export function PluginsGalleryPane({
   onTaskCreate: () => void
   onOpenInstall: () => void
   onOpenMissing: () => void
+  onRemoveMissingAccounts: () => void
+  removingMissingAccounts: boolean
   onRefreshStore: () => void
   onForceLoad: () => Promise<void>
   onCheck: () => void
@@ -442,6 +446,9 @@ export function PluginsGalleryPane({
             count={missingCount}
             accounts={missingAccounts}
             onOpen={onOpenMissing}
+            onRemoveAccounts={onRemoveMissingAccounts}
+            removingAccounts={removingMissingAccounts}
+            removeDisabled={locked}
             t={t}
           />
         ) : null}

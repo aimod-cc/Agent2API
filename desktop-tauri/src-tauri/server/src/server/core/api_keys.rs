@@ -507,6 +507,54 @@ pub fn stored_plaintext(stored: &str) -> String {
     decode_key(stored.trim(), LEGACY_ID).0
 }
 
+/// 仅含展示与状态字段的轻量 Key 元数据（不克隆整条 JSON，也不执行密文解密），
+/// 供报表与筛选选项高频回填名称和启用状态使用。
+#[derive(Clone, Debug)]
+pub struct ApiKeyMeta {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// 读取全部 API Key 的轻量元数据（跳过密文解密）。
+pub fn list_meta() -> Vec<ApiKeyMeta> {
+    config::with_raw(|raw| {
+        if let Some(Value::Array(items)) = raw.get(KEY_API_KEYS) {
+            return items
+                .iter()
+                .filter_map(|value| {
+                    let raw_key = value.get("key")?.as_str()?.trim();
+                    if raw_key.is_empty() {
+                        return None;
+                    }
+                    let id = value
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())?;
+                    Some(ApiKeyMeta {
+                        id: id.to_string(),
+                        name: value
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        enabled: !matches!(value.get("enabled"), Some(Value::Bool(false))),
+                    })
+                })
+                .collect();
+        }
+        match raw.get(KEY_API_KEY).and_then(Value::as_str).map(str::trim) {
+            Some(key) if !key.is_empty() => vec![ApiKeyMeta {
+                id: LEGACY_ID.to_string(),
+                name: LEGACY_NAME.to_string(),
+                enabled: true,
+            }],
+            _ => Vec::new(),
+        }
+    })
+    .unwrap_or_default()
+}
+
 /// 当前全部记录
 pub fn list() -> Vec<ApiKeyEntry> {
     enum Stored {

@@ -20,6 +20,7 @@ import {
 } from '../settings-model'
 import { t } from '../../i18n'
 import type { BusyScope, NumericState, RoutingState, SettingsSnapshot, StreamKeepaliveState } from './settings-types'
+import { consumeBootstrapSection, markBootstrapSectionConsumed } from './settings-bootstrap'
 import { beginBusy, endBusy, getBusyScope, getSnapshot, publish, repaint } from './settings-store'
 
 /* ─── 数字型设置面板的通用壳（请求重试 / 请求超时共用）── */
@@ -111,7 +112,12 @@ export function renderQueue(data?: unknown): void {
 }
 
 export async function loadQueue(): Promise<void> {
-  await loadNumericPanel(queuePanel)
+  try {
+    renderNumericPanel(queuePanel, await consumeBootstrapSection('queue', () => queuePanel.get()))
+  } catch (error) {
+    console.warn(`${queuePanel.consoleLabel}失败:`, errorMessage(error))
+    renderNumericPanel(queuePanel, null)
+  }
 }
 
 export async function saveQueueField(field: NumberField, raw: string): Promise<void> {
@@ -152,7 +158,12 @@ export function renderImageCompress(data?: unknown): void {
 }
 
 export async function loadImageCompress(): Promise<void> {
-  await loadNumericPanel(imageCompressPanel)
+  try {
+    renderNumericPanel(imageCompressPanel, await consumeBootstrapSection('imageCompress', () => imageCompressPanel.get()))
+  } catch (error) {
+    console.warn(`${imageCompressPanel.consoleLabel}失败:`, errorMessage(error))
+    renderNumericPanel(imageCompressPanel, null)
+  }
 }
 
 export async function saveImageCompressField(field: NumberField, raw: string): Promise<void> {
@@ -393,7 +404,12 @@ const timeoutsPanel: NumericPanel = {
 }
 
 export async function loadTimeouts(): Promise<void> {
-  await loadNumericPanel(timeoutsPanel)
+  try {
+    renderNumericPanel(timeoutsPanel, await consumeBootstrapSection('timeouts', () => timeoutsPanel.get()))
+  } catch (error) {
+    console.warn(`${timeoutsPanel.consoleLabel}失败:`, errorMessage(error))
+    renderNumericPanel(timeoutsPanel, null)
+  }
 }
 
 export async function saveTimeoutField(field: NumberField, raw: string): Promise<void> {
@@ -433,7 +449,7 @@ export function clearStreamKeepaliveError(): void {
 export async function loadStreamKeepalive(): Promise<void> {
   const seq = ++streamKeepaliveSeq
   try {
-    const data = await shared().workbuddyDesktop?.getStreamKeepalive()
+    const data = await consumeBootstrapSection('streamKeepalive', () => shared().workbuddyDesktop?.getStreamKeepalive())
     if (seq === streamKeepaliveSeq) applyStreamKeepalive(data, true)
   } catch (error) {
     console.warn('读取流式心跳保活设置失败:', errorMessage(error))
@@ -445,6 +461,7 @@ export async function loadStreamKeepalive(): Promise<void> {
 
 export async function reloadStreamKeepalive(): Promise<void> {
   if (getBusyScope()) { repaint(); return }
+  markBootstrapSectionConsumed('streamKeepalive')
   const seq = ++streamKeepaliveSeq
   beginBusy('streamKeepalive')
   try {
@@ -498,16 +515,19 @@ export async function refreshRetry(): Promise<void> {
 }
 
 export async function refreshTimeouts(): Promise<void> {
+  markBootstrapSectionConsumed('timeouts')
   await loadTimeouts()
   toast(t('超时设置已刷新'))
 }
 
 export async function refreshQueue(): Promise<void> {
+  markBootstrapSectionConsumed('queue')
   await loadQueue()
   toast(t('排队等待设置已刷新'))
 }
 
 export async function refreshImageCompress(): Promise<void> {
+  markBootstrapSectionConsumed('imageCompress')
   await loadImageCompress()
   toast(t('会话图片压缩设置已刷新'))
 }

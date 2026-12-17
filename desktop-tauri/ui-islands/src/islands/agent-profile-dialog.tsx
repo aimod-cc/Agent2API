@@ -3,15 +3,10 @@ import {
   Alert,
   Badge,
   Button,
+  Card,
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Empty,
   Field,
   FieldLabel,
@@ -19,6 +14,7 @@ import {
   SegmentedControl,
   Spinner,
   Switch,
+  TooltipProvider,
   cn,
 } from '@ui'
 import { t } from '../i18n'
@@ -503,36 +499,63 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
   const changedLineCount = totalSourceDiff.added + totalSourceDiff.removed
   const clientConflicts = client.conflicts || []
 
-  return (
-    <>
-      <Dialog open onOpenChange={(open, details) => { if (!open) { details.cancel(); void close() } }}>
-        <DialogContent
-          className={cn('agent-config-dialog agent-redesign-dialog', canEditSource && 'agent-dual-dialog')}
-          showCloseButton={!saving}
-        >
-          <DialogHeader className='agent-redesign-head'>
-            <DialogClientAvatar client={client} />
-            <DialogTitle className='truncate'>{creating ? t('新增配置') : t('编辑配置')} · {client.name}</DialogTitle>
-            {native ? <Badge variant='success' shape='tag' className='shrink-0'>{t('使用中')}</Badge> : null}
-            {canEditSource ? (
-              <div className='ml-auto flex shrink-0 items-center'>
-                <SegmentedControl<EditorViewMode>
-                  value={viewMode}
-                  disabled={busy}
-                  aria-label={t('编辑模式切换')}
-                  options={[
-                    { value: 'visual', label: t('图形化') },
-                    { value: 'source', label: t('源文件'), count: changedLineCount > 0 ? changedLineCount : undefined },
-                  ]}
-                  onValueChange={next => { void handleViewModeSwitch(next) }}
-                />
-              </div>
-            ) : null}
-          </DialogHeader>
+  const closeRef = React.useRef(close)
+  closeRef.current = close
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || pendingConfirm || saving) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      event.preventDefault()
+      void closeRef.current()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [pendingConfirm, saving])
 
-          <DialogBody className='agent-redesign-body'>
-            {viewMode === 'visual' ? (
-              <>
+  return (
+    <TooltipProvider>
+      <Card render={<section />} className='panel agent-panel agent-subpage'>
+        <header className='agent-subpage-head'>
+          <div className='flex min-w-0 items-center gap-2.5'>
+            <Button
+              type='button'
+              variant='ghost'
+              size='sm'
+              disabled={saving}
+              className='shrink-0 px-2'
+              onClick={() => void close()}
+            >
+              <span aria-hidden='true'>←</span>
+              {t('返回')}
+            </Button>
+            <span className='text-border-strong' aria-hidden='true'>/</span>
+            <DialogClientAvatar client={client} />
+            <h2 className='m-0 truncate text-[15px] font-semibold text-foreground'>
+              {creating ? t('新增配置') : t('编辑配置')} · {client.name}
+            </h2>
+            {native ? <Badge variant='success' shape='tag' className='shrink-0'>{t('使用中')}</Badge> : null}
+          </div>
+          {canEditSource ? (
+            <div className='ml-auto flex shrink-0 items-center'>
+              <SegmentedControl<EditorViewMode>
+                value={viewMode}
+                disabled={busy}
+                aria-label={t('编辑模式切换')}
+                options={[
+                  { value: 'visual', label: t('图形化') },
+                  { value: 'source', label: t('源文件'), count: changedLineCount > 0 ? changedLineCount : undefined },
+                ]}
+                onValueChange={next => { void handleViewModeSwitch(next) }}
+              />
+            </div>
+          ) : null}
+        </header>
+
+        <div className={cn('agent-subpage-body', viewMode === 'source' && 'is-source')}>
+          {viewMode === 'visual' ? (
+            <div className='agent-subpage-scroll'>
+              <div className='agent-subpage-inner'>
                 <section className='agent-conn-bar'>
                   <div className='agent-conn-row'>
                     {client.supportsGateway ? (
@@ -789,8 +812,11 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
                     />
                   )}
                 </section>
-              </>
-            ) : (
+                {error ? <Alert variant='destructive' className='shrink-0'>{error}</Alert> : null}
+              </div>
+            </div>
+          ) : (
+            <div className='agent-subpage-source'>
               <AgentSourceEditor
                 files={sourceFiles}
                 activePath={activeSourcePath}
@@ -804,12 +830,12 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
                 onResetFromForm={handleResetSourceFromForm}
                 onRetry={() => { void loadSourceFiles(prepareForSubmit(draft), retainedOverrides) }}
               />
-            )}
+              {error ? <Alert variant='destructive' className='mt-3 shrink-0'>{error}</Alert> : null}
+            </div>
+          )}
+        </div>
 
-            {error ? <Alert variant='destructive' className='shrink-0'>{error}</Alert> : null}
-          </DialogBody>
-
-          <DialogFooter className='agent-config-footer'>
+        <footer className='agent-subpage-footer'>
             <span className='mr-auto truncate text-xs text-muted-foreground'>{summaryText}</span>
             <Button variant='outline' disabled={saving} onClick={() => void close()}>{t('取消')}</Button>
             {canApplyDirectly ? (
@@ -838,9 +864,8 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
                 {saving ? t('保存中…') : t('保存')}
               </Button>
             )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        </footer>
+      </Card>
 
       <RiskConfirmDialog
         open={Boolean(pendingConfirm)}
@@ -857,6 +882,6 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
         }}
         onClose={() => setPendingConfirm(null)}
       />
-    </>
+    </TooltipProvider>
   )
 }

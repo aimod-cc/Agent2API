@@ -916,3 +916,191 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ─── 二级配置页面（CC-Switch 式整页自然滚动，覆盖全部 Agent） ─── */
+.agent-subpage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.agent-subpage-head {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+.agent-subpage-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--surface-inset) 45%, var(--surface));
+}
+
+.agent-subpage-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 20px 28px;
+}
+
+.agent-subpage-inner {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.agent-subpage-source {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 20px;
+  overflow: hidden;
+}
+
+.agent-subpage-footer {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 20px;
+  border-top: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+/* 二级页内的多模型双栏：左栏吸顶跟随、右栏自然伸展无矮框挤压 */
+.agent-subpage .agent-ws-stage,
+.agent-subpage .agent-split-wrap,
+.agent-subpage .agent-claude-workspace {
+  flex: none;
+  min-height: auto;
+}
+
+.agent-subpage .agent-claude-slots {
+  flex: none;
+  overflow: visible;
+  padding-right: 0;
+}
+
+.agent-subpage .agent-split-board {
+  flex: none;
+  grid-template-columns: minmax(280px, 0.88fr) minmax(0, 1.32fr);
+  align-items: start;
+}
+
+.agent-subpage .agent-split-col-picker {
+  position: sticky;
+  top: 0;
+  max-height: calc(100dvh - 230px);
+}
+
+.agent-subpage .agent-split-col-selected {
+  overflow: visible;
+}
+
+.agent-subpage .agent-selected-list {
+  flex: none;
+  overflow: visible;
+}
+
+.agent-subpage .agent-single-board {
+  max-height: calc(100dvh - 280px);
+}
+
+/* ─── 逐模型「支持的思考等级」多选控件与摘要标签 ─── */
+.agent-reasoning-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline);
+  background: color-mix(in srgb, var(--surface-inset) 70%, var(--surface));
+}
+
+.agent-reasoning-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.agent-reasoning-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.agent-reasoning-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-reasoning-chip {
+  font-family: var(--font-mono);
+  min-width: 56px;
+}
+
+.agent-reasoning-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+
+.agent-reasoning-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.agent-reasoning-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  height: 17px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+.agent-reasoning-pill.is-default {
+  border-color: var(--primary-bd);
+  background: var(--primary-soft);
+  color: var(--ui-primary-fg);
+  font-weight: 600;
+}
+
+@media (max-width: 860px) {
+  .agent-subpage .agent-split-board {
+    grid-template-columns: 1fr;
+  }
+  .agent-subpage .agent-split-col-picker {
+    position: static;
+    max-height: 360px;
+  }
+}

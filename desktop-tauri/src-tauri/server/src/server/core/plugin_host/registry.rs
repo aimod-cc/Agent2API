@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+use agent2api_provider_protocol as proto;
+
 use super::activity::{AvailabilityError, PauseGuard};
 use super::rpc::RpcAdapter;
 use super::Host;
@@ -92,8 +94,25 @@ pub async fn lookup_ready(id: &str) -> Result<Option<Arc<dyn ProviderAdapter>>, 
     Ok(acquire(id).await?.map(|adapter| Arc::new(adapter) as Arc<dyn ProviderAdapter>))
 }
 
-pub(super) fn is_switching(id: &str) -> bool {
+pub(crate) fn is_switching(id: &str) -> bool {
     table().lock().unwrap_or_else(|error| error.into_inner()).switching.contains(id)
+}
+
+pub(super) fn provider_info(id: &str) -> Option<proto::ProviderInfo> {
+    if crate::server::core::providers::availability::is_suspended(id) { return None; }
+    table().lock().unwrap_or_else(|error| error.into_inner())
+        .adapters.get(id).map(|adapter| adapter.provider_info())
+}
+
+pub(super) fn provider_infos() -> Vec<proto::ProviderInfo> {
+    let table = table().lock().unwrap_or_else(|error| error.into_inner());
+    let mut ids: Vec<&String> = table.adapters.keys()
+        .filter(|id| !crate::server::core::providers::availability::is_suspended(id))
+        .collect();
+    ids.sort();
+    ids.into_iter()
+        .filter_map(|id| table.adapters.get(id).map(|adapter| adapter.provider_info()))
+        .collect()
 }
 
 pub fn serves(id: &str) -> bool {

@@ -48,14 +48,52 @@ function batchHasPending(tracker: UsageBatchTracker | null, tasks: ReadonlyMap<s
   return false
 }
 
+function isAccountsPageVisible(): boolean {
+  return !document.hidden && shared().wbApp?.currentPage === 'accounts'
+}
+
+function clearPollTimer(): void {
+  if (!timer) return
+  clearTimeout(timer)
+  timer = undefined
+}
+
+export function refreshUsageTaskPolling(syncIfInflight = false): void {
+  if (!isAccountsPageVisible()) {
+    clearPollTimer()
+    return
+  }
+  if (!getStore().usageInflight.size) return
+  if (syncIfInflight && sync && !pollBusy) {
+    pollBusy = true
+    void usageQueryDeadline(sync(), 20_000)
+      .catch(() => { /* 保留已知查询状态。 */ })
+      .finally(() => {
+        pollBusy = false
+        schedule()
+      })
+    return
+  }
+  schedule()
+}
+
 function schedule(): void {
+  if (!isAccountsPageVisible()) {
+    clearPollTimer()
+    return
+  }
   if (timer || pollBusy || !sync || !getStore().usageInflight.size) return
   timer = setTimeout(async () => {
     timer = undefined
+    if (!isAccountsPageVisible()) return
     pollBusy = true
     try {
-      if (!document.hidden && !accountEventsConnected()) await usageQueryDeadline(sync!(), 20_000)
+      if (isAccountsPageVisible() && !accountEventsConnected()) await usageQueryDeadline(sync!(), 20_000)
     } catch { /* 保留已知查询状态。 */ }
+    if (!isAccountsPageVisible()) {
+      pollBusy = false
+      return
+    }
     const tasks = new Map(getStore().usageTasks)
     let changed = false
     const now = Date.now()
@@ -165,7 +203,7 @@ export async function startUsageTasks(
     }
     applyUsageTasks(data.queries)
     if (trackAsBatch) publish(new Map(getStore().usageTasks))
-    if (sync) void sync()
+    if (sync && isAccountsPageVisible()) void sync()
     return data
   } finally {
     if (starts.get(key) === start) starts.delete(key)

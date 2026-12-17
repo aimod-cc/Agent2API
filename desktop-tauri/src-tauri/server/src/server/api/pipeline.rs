@@ -950,6 +950,15 @@ impl Drop for RecordingStream {
     }
 }
 
+/// 传递给 [`transformed_stream`] 转换闭包的输入事件。
+///
+/// - [`Chunk`](Self::Chunk)：上游到达一段原始字节分片；
+/// - [`Eof`](Self::Eof)：上游流**正常结束**（未报错），通知转换状态机冲刷残留缓冲并补发终态帧。
+pub enum TransformInput<'a> {
+    Chunk(&'a [u8]),
+    Eof,
+}
+
 /// 把一条响应流包进「协议转换 + 记账」两层的通用装配。
 ///
 /// ── 为什么顺序是「先转换、后记账」────────────────────────────
@@ -970,20 +979,38 @@ impl Drop for RecordingStream {
 /// 而调用点手里本来就是 `ForwardOutcome::Stream` 给的装箱流 —— 直接收装箱
 /// 少一层泛型参数，也不必在调用点写 `Unpin` 约束。
 pub fn transformed_stream(
-    source: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
+    mut source: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
     context: RecordContext,
     terminals: TerminalFrames,
-    mut transform: impl FnMut(&[u8]) -> Vec<Bytes> + Send + 'static,
+    mut transform: impl FnMut(TransformInput<'_>) -> Vec<Bytes> + Send + 'static,
 ) -> Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin> {
     use futures::StreamExt;
-    // 上游字节流 → 转换后的帧流
-    let converted = source.flat_map(move |item| {
-        let frames = match item {
-            Ok(chunk) => transform(&chunk),
+    use std::collections::VecDeque;
+    use std::task::Poll;
+
+    // 上游字节流 → 转换后的帧流；源流正常 EOF 时调用一次 Eof 兜底收尾，
+    // 避免上游漏发或粘连 [DONE] 导致下游收不到 response.completed / message_stop。
+    let mut pending: VecDeque<Result<Bytes, std::io::Error>> = VecDeque::new();
+    let mut eof_sent = false;
+    let converted = futures::stream::poll_fn(move |cx| loop {
+        if let Some(item) = pending.pop_front() {
+            return Poll::Ready(Some(item));
+        }
+        if eof_sent {
+            return Poll::Ready(None);
+        }
+        match source.poll_next_unpin(cx) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                pending.extend(transform(TransformInput::Chunk(&chunk)).into_iter().map(Ok));
+            }
             // 上游断流：把错误原样透出（由 axum 结束连接）
-            Err(error) => return futures::stream::iter(vec![Err(error)]).boxed(),
-        };
-        futures::stream::iter(frames.into_iter().map(Ok)).boxed()
+            Poll::Ready(Some(Err(error))) => return Poll::Ready(Some(Err(error))),
+            Poll::Ready(None) => {
+                eof_sent = true;
+                pending.extend(transform(TransformInput::Eof).into_iter().map(Ok));
+            }
+            Poll::Pending => return Poll::Pending,
+        }
     });
     Box::new(RecordingStream::with_terminals(Box::new(converted), context, terminals))
 }

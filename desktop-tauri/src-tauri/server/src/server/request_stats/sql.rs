@@ -645,53 +645,50 @@ pub(super) fn filtered_summary(
 /// `fillFilterSelect`），所以「筛了某值 → 清单里没有它」不会发生。
 pub(super) fn select_filter_options(
     conn: &Connection,
+    counts: &super::daily::DailyFilterCounts,
     max: usize,
 ) -> rusqlite::Result<(Vec<String>, Vec<String>)> {
-    Ok((
-        select_model_options(conn, max)?,
-        select_distinct_ordered(conn, "provider", max)?,
-    ))
-}
-
-/// 模型筛选候选：`model` 与 `upstream_model` 两列非空值的并集。
-///
-/// 先各自沿 `idx_requests_model_ts` / `idx_requests_upstream_model_ts` 覆盖索引
-/// 流式分组计数，再合并少量去重后的模型名求总频次，避免在几十万行 `UNION ALL`
-/// 明细上建立大体积临时 B-tree。
-fn select_model_options(conn: &Connection, max: usize) -> rusqlite::Result<Vec<String>> {
-    let sql = "SELECT name FROM (
-         SELECT model AS name, COUNT(*) AS n FROM requests WHERE log_cleared = 0 AND model <> '' GROUP BY model
-         UNION ALL
-         SELECT upstream_model AS name, COUNT(*) AS n FROM requests WHERE log_cleared = 0 AND upstream_model <> '' GROUP BY upstream_model
-       ) GROUP BY name ORDER BY SUM(n) DESC, name ASC LIMIT ?1";
-    let mut stmt = conn.prepare(sql)?;
-    let mut rows = stmt.query(params![max as i64])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        out.push(row.get(0)?);
+    let mut model_set = std::collections::BTreeSet::new();
+    for name in select_distinct_skip(conn, "model")? {
+        model_set.insert(name);
     }
-    Ok(out)
+    for name in select_distinct_skip(conn, "upstream_model")? {
+        model_set.insert(name);
+    }
+    let mut models: Vec<String> = model_set.into_iter().collect();
+    models.sort_by(|left, right| {
+        let lc = counts.models.get(left).copied().unwrap_or(0);
+        let rc = counts.models.get(right).copied().unwrap_or(0);
+        rc.cmp(&lc).then_with(|| left.cmp(right))
+    });
+    models.truncate(max);
+
+    let mut providers = select_distinct_skip(conn, "provider")?;
+    providers.sort_by(|left, right| {
+        let lc = counts.providers.get(left).copied().unwrap_or(0);
+        let rc = counts.providers.get(right).copied().unwrap_or(0);
+        rc.cmp(&lc).then_with(|| left.cmp(right))
+    });
+    providers.truncate(max);
+
+    Ok((models, providers))
 }
 
-/// 取某一列的非空值，按出现次数降序、同次数按值升序（最多 `max` 个）。
-///
-/// 同次数时**必须**有第二个排序键：只按 `COUNT(*)` 排序时同次数的值顺序由
-/// SQLite 的扫描顺序决定，两次调用可能给出不同的顺序 —— 下拉里的项会无理由地
-/// 换位置（用户刚要点的那一项可能正好跳走）。
-///
-/// 列名由调用方以字面量给出（不接收任何用户输入），所以直接拼进 SQL 是安全的；
-/// 上限值仍走绑定参数，与其它查询保持同一种写法。
-fn select_distinct_ordered(
-    conn: &Connection,
-    column: &str,
-    max: usize,
-) -> rusqlite::Result<Vec<String>> {
+/// 沿覆盖索引做松散跳读（loose index scan），按 `O(distinct × log N)` 枚举仍留在日志中的
+/// 非空唯一值，避免为几十到几百个下拉选项把几十万行覆盖索引全量扫一遍。
+/// 排序频次由调用方结合 `request_daily` 的轻量汇总回填；列名仅接受字面量，不接用户输入。
+fn select_distinct_skip(conn: &Connection, column: &str) -> rusqlite::Result<Vec<String>> {
     let sql = format!(
-        "SELECT {column} FROM requests WHERE log_cleared = 0 AND {column} <> '' \
-         GROUP BY {column} ORDER BY COUNT(*) DESC, {column} ASC LIMIT ?1"
+        "WITH RECURSIVE t(v) AS ( \
+           SELECT MIN({column}) FROM requests WHERE {column} > '' AND log_cleared = 0 \
+           UNION ALL \
+           SELECT (SELECT MIN({column}) FROM requests WHERE {column} > t.v AND log_cleared = 0) \
+           FROM t WHERE t.v IS NOT NULL \
+         ) \
+         SELECT v FROM t WHERE v IS NOT NULL"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt.query(params![max as i64])?;
+    let mut rows = stmt.query([])?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         out.push(row.get(0)?);
@@ -706,41 +703,81 @@ pub(super) struct RawSourceFilterOptions {
 
 pub(super) fn source_filter_options(
     conn: &Connection,
+    counts: &super::daily::DailyFilterCounts,
     max: usize,
 ) -> rusqlite::Result<RawSourceFilterOptions> {
+    // 同样通过松散索引跳读先拿到不重复的非空客户端（空值由上层固定追加为「未记录客户端」），
+    // 再沿 `idx_requests_client_ts (client, ts DESC, row_id DESC, log_cleared)` 各取最新 1 条补展示名。
     let mut client_stmt = conn.prepare(
-        "SELECT grouped.client, CASE WHEN json_valid(r.client_evidence) \
-         THEN COALESCE(json_extract(r.client_evidence, '$.clientName'), '') ELSE '' END \
-         FROM (SELECT client, MAX(row_id) AS latest, COUNT(*) AS n FROM requests \
-         WHERE log_cleared = 0 \
-         GROUP BY client ORDER BY n DESC, client LIMIT ?1) grouped \
-         JOIN requests r ON r.row_id = grouped.latest ORDER BY grouped.n DESC, grouped.client",
+        "WITH RECURSIVE c(client) AS ( \
+           SELECT MIN(client) FROM requests WHERE client > '' AND log_cleared = 0 \
+           UNION ALL \
+           SELECT (SELECT MIN(client) FROM requests WHERE client > c.client AND log_cleared = 0) \
+           FROM c WHERE c.client IS NOT NULL \
+         ) \
+         SELECT c.client, \
+           COALESCE(( \
+             SELECT CASE WHEN json_valid(r.client_evidence) \
+               THEN COALESCE(json_extract(r.client_evidence, '$.clientName'), '') ELSE '' END \
+             FROM requests r \
+             WHERE r.client = c.client AND r.log_cleared = 0 \
+             ORDER BY r.ts DESC, r.row_id DESC LIMIT 1 \
+           ), '') \
+         FROM c WHERE c.client IS NOT NULL",
     )?;
-    let clients = client_stmt.query_map(params![max as i64], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?.collect::<rusqlite::Result<Vec<_>>>()?;
-    // 只有 `api_key_source = 'key'` 才会展示 api_key_name；其余来源（空值 / local_direct / env / none）
-    // 固定按来源映射中文标签，直接跳过子查询。并且子查询按 (api_key_source, api_key_id, ts DESC, row_id DESC)
-    // 只取最新 1 条，避免带 `api_key_name <> ''` 在无名称分组上把几十万行全量回表扫穿。
+    let mut clients = client_stmt
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    clients.sort_by(|left, right| {
+        let lc = counts.clients.get(&left.0).copied().unwrap_or(0);
+        let rc = counts.clients.get(&right.0).copied().unwrap_or(0);
+        rc.cmp(&lc).then_with(|| left.0.cmp(&right.0))
+    });
+    clients.truncate(max);
+
+    // 只有 `api_key_source = 'key'` 才会展示 api_key_name；其余来源固定按来源映射中文标签，跳过子查询。
+    // 两级松散索引跳读先枚举 `(api_key_source, api_key_id)` 唯一对，再各取最新 1 条补名称。
     let mut stmt = conn.prepare(
-        "SELECT api_key_id, api_key_source, \
-         CASE WHEN api_key_source = 'key' AND api_key_id <> '' THEN \
-           (SELECT r.api_key_name FROM requests r \
-            WHERE r.log_cleared = 0 \
-              AND r.api_key_source = requests.api_key_source \
-              AND r.api_key_id = requests.api_key_id \
-            ORDER BY r.ts DESC, r.row_id DESC LIMIT 1) \
-         ELSE '' END \
-         FROM requests WHERE log_cleared = 0 GROUP BY api_key_source, api_key_id \
-         ORDER BY COUNT(*) DESC, api_key_source, api_key_id LIMIT ?1",
+        "WITH RECURSIVE \
+         sources(src) AS ( \
+           SELECT MIN(api_key_source) FROM requests WHERE log_cleared = 0 \
+           UNION ALL \
+           SELECT (SELECT MIN(api_key_source) FROM requests WHERE api_key_source > sources.src AND log_cleared = 0) \
+           FROM sources WHERE sources.src IS NOT NULL \
+         ), \
+         pairs(src, id) AS ( \
+           SELECT s.src, (SELECT MIN(r.api_key_id) FROM requests r WHERE r.api_key_source = s.src AND r.log_cleared = 0) \
+           FROM sources s WHERE s.src IS NOT NULL \
+           UNION ALL \
+           SELECT p.src, (SELECT MIN(r.api_key_id) FROM requests r WHERE r.api_key_source = p.src AND r.api_key_id > p.id AND r.log_cleared = 0) \
+           FROM pairs p WHERE p.id IS NOT NULL \
+         ) \
+         SELECT p.id, p.src, \
+           CASE WHEN p.src = 'key' AND p.id <> '' THEN \
+             (SELECT r.api_key_name FROM requests r \
+              WHERE r.log_cleared = 0 AND r.api_key_source = p.src AND r.api_key_id = p.id \
+              ORDER BY r.ts DESC, r.row_id DESC LIMIT 1) \
+           ELSE '' END \
+         FROM pairs p WHERE p.id IS NOT NULL",
     )?;
-    let keys = stmt.query_map(params![max as i64], |row| {
-        Ok(super::ApiKeyIdentity {
-            id: row.get(0)?,
-            source: row.get(1)?,
-            name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-        })
-    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut keys = stmt
+        .query_map([], |row| {
+            Ok(super::ApiKeyIdentity {
+                id: row.get(0)?,
+                source: row.get(1)?,
+                name: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    keys.sort_by(|left, right| {
+        let lc = counts.api_keys.get(&(left.source.clone(), left.id.clone())).copied().unwrap_or(0);
+        let rc = counts.api_keys.get(&(right.source.clone(), right.id.clone())).copied().unwrap_or(0);
+        rc.cmp(&lc)
+            .then_with(|| left.source.cmp(&right.source))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    keys.truncate(max);
+
     Ok(RawSourceFilterOptions { clients, keys })
 }
 

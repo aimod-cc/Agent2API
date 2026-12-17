@@ -235,6 +235,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 昵称、各家健康状态、路由中的账号等部署信息（字段清单见 session.rs），
         // 桌面壳的请求由壳带第一把 Key（gateway::request_builder）不受影响。
         .route("/api/session", get(api::session::get_session))
+        .route("/api/settings/bootstrap", get(api::settings_bootstrap::get_bootstrap))
         .route("/api/panel/events", get(api::panel_events::events))
         .route(
             "/api/config",

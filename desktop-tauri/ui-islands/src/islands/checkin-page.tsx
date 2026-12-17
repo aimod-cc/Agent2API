@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import { Badge, Button, SegmentedControl, Spinner } from '@ui'
 import {
@@ -246,7 +247,11 @@ function mount(): void {
   if (!section) return
   mounted = true
   section.replaceChildren()
-  createRoot(section).render(<CheckinPage />)
+  createRoot(section).render(
+    <IslandErrorBoundary mode='page' scope='CheckinPage'>
+      <CheckinPage />
+    </IslandErrorBoundary>,
+  )
 }
 
 mountOnPage('checkin', PAGE_SELECTOR, mount)

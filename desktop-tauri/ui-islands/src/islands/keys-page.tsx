@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
+import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
 import {
   Badge,
@@ -973,7 +974,11 @@ function mount(): void {
   if (!section) return
   mounted = true
   section.replaceChildren()
-  createRoot(section).render(<KeysPage />)
+  createRoot(section).render(
+    <IslandErrorBoundary mode='page' scope='KeysPage'>
+      <KeysPage />
+    </IslandErrorBoundary>,
+  )
 }
 
 mountOnPage('keys', SECTION, mount)

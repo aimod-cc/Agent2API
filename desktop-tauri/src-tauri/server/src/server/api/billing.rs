@@ -26,7 +26,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 use crate::server::core::billing::{WorkbuddyActivity, BillingError};
-use crate::server::core::providers::workbuddy::Region;
 use crate::server::errors::GatewayError;
 use crate::server::http::ok_json;
 use crate::server::logging;
@@ -113,7 +112,7 @@ pub async fn get_keepalive() -> Response {
     ok_json(crate::server::core::billing::keepalive::state())
 }
 
-fn resolve_workbuddy_intl(state: &ServerState, raw_id: &str) -> Result<(String, Value, Value, String), Response> {
+fn resolve_daily_activity_account(state: &ServerState, raw_id: &str) -> Result<(String, Value, String), Response> {
     let id = raw_id.trim().to_string();
     if id.is_empty() {
         return Err(GatewayError::with_status(400, "缺少账号 id").into_response());
@@ -133,25 +132,25 @@ fn resolve_workbuddy_intl(state: &ServerState, raw_id: &str) -> Result<(String, 
         return Err(GatewayError::with_status(404, "账号不存在").into_response());
     };
     let provider = account.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
-    if provider != Region::Intl.provider_id() {
-        return Err(GatewayError::with_status(400, "该账号不是 WorkBuddy 国际版账号").into_response());
+    if !crate::server::core::plugin_host::supports_daily_activity(&provider) {
+        return Err(GatewayError::with_status(400, "该账号所属提供商不支持每日活跃任务").into_response());
     }
-    let Some(entry) = state.store().get_session_by_id(&id) else {
+    if state.store().plugin_account(&id).is_none() && state.store().get_session_by_id(&id).is_none() {
         return Err(GatewayError::with_status(400, "没有可用凭证").into_response());
-    };
+    }
     let name = account
         .get("displayName")
         .filter(|value| value.as_str().is_some_and(|text| !text.is_empty()))
         .cloned()
         .or_else(|| account.get("name").cloned())
         .unwrap_or(Value::Null);
-    Ok((id, name, entry.session, provider))
+    Ok((id, name, provider))
 }
 
-/// POST /api/checkin-activity —— WorkBuddy 国际版日活任务的**手动粒度入口**。
+/// POST /api/checkin-activity —— 分档每日活跃任务的**手动粒度入口**。
 ///
 /// body：`{id, mode}`，`mode ∈ full | claim | keepalive`（缺省 full）。
-/// 与单账号签到（/api/accounts/checkin）分开端点的理由：那条入口对国际版恒走
+/// 与单账号签到（/api/accounts/checkin）分开端点的理由：那条入口对分档日活插件恒走
 /// 完整组合（定时与批量也走它），粒度细分只属于手动按钮 —— 三颗按钮各打各的
 /// 粒度，结果行与签到同形（`{id, name, claim, activity}`），前端 toast 分流共用。
 pub async fn run_activity(State(state): State<ServerState>, body: Bytes) -> Response {
@@ -162,14 +161,14 @@ pub async fn run_activity(State(state): State<ServerState>, body: Bytes) -> Resp
         }
     };
     let raw_id = payload.get("id").and_then(Value::as_str).unwrap_or("");
-    let (id, name, session, provider) = match resolve_workbuddy_intl(&state, raw_id) {
+    let (id, name, provider) = match resolve_daily_activity_account(&state, raw_id) {
         Ok(resolved) => resolved,
         Err(response) => return response,
     };
     let mode = WorkbuddyActivity::parse(payload.get("mode").and_then(Value::as_str));
     let activity = state
         .billing()
-        .workbuddy_daily_activity(&session, mode)
+        .daily_activity_for(&provider, &id, mode)
         .await;
     let row = json!({
         "id": id,
@@ -204,23 +203,23 @@ pub async fn run_activity(State(state): State<ServerState>, body: Bytes) -> Resp
     ok_json(row)
 }
 
-/// GET /api/checkin-activity/status?id= —— 读取国际版最近一次保活执行详情与步骤锁定状态。
+/// GET /api/checkin-activity/status?id= —— 读取最近一次保活执行详情与步骤锁定状态。
 pub async fn activity_status(
     State(state): State<ServerState>,
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Response {
     let raw_id = params.get("id").map(String::as_str).unwrap_or("");
-    let (_, _, session, _) = match resolve_workbuddy_intl(&state, raw_id) {
+    let (id, _, provider) = match resolve_daily_activity_account(&state, raw_id) {
         Ok(resolved) => resolved,
         Err(response) => return response,
     };
-    match state.billing().workbuddy_activity_status(&session).await {
+    match state.billing().activity_status_for(&provider, &id).await {
         Ok(data) => ok_json(data),
         Err(error) => billing_error(error),
     }
 }
 
-/// POST /api/checkin-activity/reset —— 解除国际版保活待确认锁定，允许立即重试。
+/// POST /api/checkin-activity/reset —— 解除保活待确认锁定，允许立即重试。
 pub async fn reset_activity(State(state): State<ServerState>, body: Bytes) -> Response {
     let payload = match serde_json::from_slice::<Value>(&body) {
         Ok(value) => value,
@@ -229,11 +228,11 @@ pub async fn reset_activity(State(state): State<ServerState>, body: Bytes) -> Re
         }
     };
     let raw_id = payload.get("id").and_then(Value::as_str).unwrap_or("");
-    let (_, _, session, _) = match resolve_workbuddy_intl(&state, raw_id) {
+    let (id, _, provider) = match resolve_daily_activity_account(&state, raw_id) {
         Ok(resolved) => resolved,
         Err(response) => return response,
     };
-    match state.billing().workbuddy_activity_reset(&session).await {
+    match state.billing().activity_reset_for(&provider, &id).await {
         Ok(data) => ok_json(data),
         Err(error) => billing_error(error),
     }

@@ -29,11 +29,11 @@ export type RoutingConfigProps = {
   onAccount(id: string): void; onSort(provider: string): void
   parallelSettings?: ParallelSettings | null; onOpenParallel?(): void
   onSaveParallel?(targetId: string, enabled: boolean, override: ParallelOverride | null): Promise<void>
-  refreshToken: number; onWorkspace(workspace: RoutingWorkspace): void
+  refreshToken: number; paused?: boolean; onWorkspace(workspace: RoutingWorkspace): void
 }
 
 /** 账号启停即时保存；独立路由的参与名单、策略与顺序保留草稿。 */
-export function RoutingConfigPanel({ editor, scope, now, accountControl, refreshToken, onWorkspace, onAccount, onSort, parallelSettings, onOpenParallel, onSaveParallel }: RoutingConfigProps) {
+export function RoutingConfigPanel({ editor, scope, now, accountControl, refreshToken, paused = false, onWorkspace, onAccount, onSort, parallelSettings, onOpenParallel, onSaveParallel }: RoutingConfigProps) {
   const { setOpened, sectionOpen, setSectionOpen, search, setSearch, query, isOpen } = useRoutingExpansion()
   const [legacyDialog, setLegacyDialog] = React.useState<RoutingWorkspace['legacyGlobalParticipation']>(null)
   const [priorityOpen, setPriorityOpen] = React.useState(false)
@@ -46,8 +46,9 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
   const legacy = draft?.workspace.legacyGlobalParticipation
   const globalBlocked = globalAccounts && (!draft?.workspace.globalAccountControl || Boolean(legacy))
   const modelFilter = useRoutingModelFilter(draft?.workspace, scope)
+  const freshWorkspace = Boolean(draft?.workspace?.updatedAt && Date.now() - draft.workspace.updatedAt < 3000)
   const live = useRoutingCanvasActivity(Boolean(draft), modelFilter.model, {
-    workspaceModel: scope, paused: editor.busy || editor.loading, refreshToken, onWorkspace,
+    workspaceModel: scope, paused: paused || editor.busy || editor.loading, refreshToken, skipInitialWorkspace: freshWorkspace, onWorkspace,
   })
   const { activity } = live
   const disabled = editor.busy || editor.loading

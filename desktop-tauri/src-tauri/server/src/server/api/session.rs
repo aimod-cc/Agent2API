@@ -34,6 +34,7 @@ use axum::extract::{Json, OriginalUri, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::server::api::health::UNCONFIGURED_REASON;
 use crate::server::config;
@@ -67,6 +68,14 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         .get("configured")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let include_models = !query
+        .get("models")
+        .is_some_and(|value| matches!(value.trim(), "0" | "false" | "none" | "off"));
+    let expected_rev = query
+        .get("rev")
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     let expected_icons_rev = query
         .get("iconsRev")
         .map(|value| value.trim())
@@ -76,6 +85,13 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         crate::server::core::plugin_host::provider_icons_with_rev,
     );
     let icons_unchanged = expected_icons_rev.as_deref() == Some(provider_icons_rev.as_str());
+    let models = if include_models {
+        crate::server::core::blocking::in_place(|| {
+            crate::server::core::providers::catalog::session_models(state.store())
+        })
+    } else {
+        Vec::new()
+    };
     let mut payload = json!({
         "health": {
             "upstreamConfigured": configured,
@@ -108,9 +124,7 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         // 同一份合并结果：界面上的模型清单必须等于客户端能拿到的清单，否则用户会照着一个
         // 路由不到的模型名去调（改造前这里只读 workbuddy 单家，另三家在界面上不可见）。
         // 每条另带 provider / providerLabel，供网关页按家分组。
-        "models": crate::server::core::blocking::in_place(|| {
-            crate::server::core::providers::catalog::session_models(state.store())
-        }),
+        "models": models,
         // 启动期的历史统计整理是否还在后台跑（模型维度回填 / 来源维度回填 /
         // 保留期裁剪）。界面可据此显示一条轻提示；它不影响账号与转发。
         "maintenance": { "running": state.startup_maintenance_running() },
@@ -133,12 +147,36 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         "providerIconsRev": provider_icons_rev,
         "pluginStartup": plugin_startup,
     });
+    let rev = session_revision(&payload, include_models);
+    if icons_unchanged && expected_rev.as_deref() == Some(rev.as_str()) {
+        return ok_json(json!({ "unchanged": true, "rev": rev }));
+    }
+    payload["rev"] = Value::String(rev);
     if icons_unchanged {
         payload["providerIconsUnchanged"] = Value::Bool(true);
     } else {
         payload["providerIcons"] = provider_icons;
     }
     ok_json(payload)
+}
+
+fn session_revision(payload: &Value, include_models: bool) -> String {
+    let mut canonical = payload.clone();
+    if let Some(startup) = canonical.get_mut("pluginStartup").and_then(Value::as_object_mut) {
+        startup.remove("now");
+    }
+    if let Some(sorting) = canonical
+        .get_mut("accounts")
+        .and_then(|accounts| accounts.get_mut("sorting"))
+        .and_then(Value::as_object_mut)
+    {
+        sorting.remove("updatedAt");
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(if include_models { b"m1" } else { b"m0" });
+    hasher.update(canonical.to_string().as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    digest[..16].to_string()
 }
 
 /// 插件与内置订阅共用的公开账号能力表。

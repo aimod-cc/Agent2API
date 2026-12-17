@@ -923,6 +923,34 @@ fn low_balance_public(provider: &str, value: Option<&Value>) -> Value {
 /// **消费方只读公开形态**（选路快照 / 签到台账 / telemetry），所以入参就是
 /// 公开形态字段本身（`name` / `nickname` / `email` / `nameCustom` / `provider`），
 /// 不再回读记录。
+fn display_name_from(
+    id: &str,
+    provider: &str,
+    name_custom: bool,
+    get: impl Fn(&str) -> String,
+) -> String {
+    let name = get("name");
+    // 用户显式设置过备注名（update_account 真正改到 name 时打的标）→ 备注名恒为主名
+    if name_custom && !name.is_empty() {
+        return name;
+    }
+    let email = get("email");
+    // 「以邮箱报名字」的三家：与前端 emailAsName 列一致 ——
+    // Qoder 两个地区 / AutoClaw 国际版 / Accio 两个地区
+    let email_as_name = super::is_qoder_family(provider)
+        || provider == super::AUTOCLAW_INTL_PROVIDER_ID
+        || super::is_accio_family(provider);
+    if email_as_name && !email.is_empty() {
+        return email;
+    }
+    let nickname = get("nickname");
+    let identifier = identifier_key_of(provider).map(&get).unwrap_or_default();
+    [nickname, name, identifier]
+        .into_iter()
+        .find(|value| !value.is_empty())
+        .unwrap_or_else(|| id.to_string())
+}
+
 fn display_name_of(public: &Map<String, Value>, id: &str) -> String {
     let text = |key: &str| -> String {
         public
@@ -932,28 +960,25 @@ fn display_name_of(public: &Map<String, Value>, id: &str) -> String {
             .trim()
             .to_string()
     };
-    let name = text("name");
-    // 用户显式设置过备注名（update_account 真正改到 name 时打的标）→ 备注名恒为主名
-    if public.get("nameCustom").map(js_truthy).unwrap_or(false) && !name.is_empty() {
-        return name;
-    }
-    let email = text("email");
+    let name_custom = public.get("nameCustom").map(js_truthy).unwrap_or(false);
     let provider = text("provider");
-    // 「以邮箱报名字」的三家：与前端 emailAsName 列一致 ——
-    // Qoder 两个地区 / AutoClaw 国际版 / Accio 两个地区
-    let email_as_name = super::is_qoder_family(&provider)
-        || provider == super::AUTOCLAW_INTL_PROVIDER_ID
-        || super::is_accio_family(&provider);
-    if email_as_name && !email.is_empty() {
-        return email;
-    }
-    let nickname = text("nickname");
-    let identifier = identifier_key_of(&provider).map(text).unwrap_or_default();
-    let fallback = [nickname, name, identifier]
-        .into_iter()
-        .find(|value| !value.is_empty())
-        .unwrap_or_else(|| id.to_string());
-    fallback
+    display_name_from(id, &provider, name_custom, text)
+}
+
+/// 原始账号记录 → 账号展示名（与 [`display_name_of`] 同口径）。
+///
+/// 供仅持有 `StoredAccount`（如积分报表兜底读取加密账号表）时直接算出与
+/// 账号页一致的 `displayName`，兼容顶层字段及 `pluginPublic` / `pluginSecret`。
+pub(crate) fn display_name_of_record(record: &StoredAccount) -> String {
+    let provider = record.provider();
+    let name_custom = record.get("nameCustom").map(js_truthy).unwrap_or(false);
+    display_name_from(record.id(), &provider, name_custom, |key| {
+        match record.identity_field(key) {
+            Some(Value::String(text)) => text.trim().to_string(),
+            Some(Value::Number(num)) => num.to_string(),
+            _ => String::new(),
+        }
+    })
 }
 
 /// 各家公开形态上的「账号标识」字段键（与前端能力表 `identifier` 列同一份口径；
