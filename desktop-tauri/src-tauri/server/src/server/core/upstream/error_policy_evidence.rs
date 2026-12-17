@@ -369,6 +369,30 @@ mod tests {
         assert_eq!(prompt_decision.kind, ErrorKind::BadRequest);
         assert!(prompt_decision.hard_stop);
 
+        // 多个候选错误码并存且请求形状错误码排在后面时，仍应命中排除，不被误归为 Balance
+        let secondary_shape_class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "context_length_exceeded: 积分余额不足".into(),
+            upstream_code: None,
+        };
+        let secondary_shape_body = json!({
+            "providerCode": "400",
+            "error": { "code": "context_length_exceeded" },
+            "message": "context_length_exceeded: 积分余额不足"
+        });
+        let secondary_shape_decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "raccoon-plugin",
+            "m",
+            &secondary_shape_class,
+            400,
+            &secondary_shape_body,
+            false,
+            false,
+        );
+        assert_eq!(secondary_shape_decision.kind, ErrorKind::BadRequest);
+
         let local_class = UpstreamErrorClass::Fatal {
             status: 400,
             message: "积分余额不足".into(),
