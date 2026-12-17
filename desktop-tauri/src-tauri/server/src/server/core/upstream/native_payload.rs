@@ -79,18 +79,25 @@ pub(super) fn prepare(
     if ctx.compact_routed || ctx.title_routed {
         crate::server::core::compact_routing::parameters::clear_source_reasoning(&mut body);
     }
-    let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("").trim();
-    let direct_or_group = ctx
-        .direct_model
-        .as_deref()
-        .or_else(|| account.and_then(crate::server::core::routing_groups::candidate_model));
-    let prompt_upstream_model = direct_or_group
-        .map(str::to_string)
-        .unwrap_or_else(|| {
+    let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("");
+    let candidate = account.and_then(crate::server::core::routing_groups::candidate_model);
+    let wire_model = resolve_wire_model(
+        requested,
+        ctx.direct_model.as_deref(),
+        candidate,
+        |model| {
             crate::server::core::providers::catalog::effective_upstream_model(
-                requested, provider, account,
+                model, provider, account,
             )
-        });
+        },
+        |model| {
+            crate::server::core::providers::catalog::direct_wire_target_for_provider(
+                model, provider,
+            )
+            .model
+        },
+    );
+    let prompt_upstream_model = &wire_model;
     let preserve_content = native.protocol == WireProtocol::Anthropic;
     if preserve_content || native.requires_native() {
         // 第一轮的内容同样会被后续签名绑定，不能等出现签名才停止改写。
@@ -182,16 +189,6 @@ pub(super) fn prepare(
             }
         }
     }
-    let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("");
-    let wire_model = ctx
-        .direct_model
-        .clone()
-        .or_else(|| {
-            account
-                .and_then(crate::server::core::routing_groups::candidate_model)
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| requested.to_string());
     if !wire_model.is_empty() {
         body["model"] = wire_model.clone().into();
     }
@@ -236,6 +233,64 @@ pub(super) fn prepare(
         wire_model,
         wire_reasoning: None,
     })
+}
+
+fn resolve_wire_model(
+    requested: &str,
+    direct: Option<&str>,
+    candidate: Option<&str>,
+    resolve_alias: impl FnOnce(&str) -> String,
+    resolve_candidate: impl FnOnce(&str) -> String,
+) -> String {
+    if let Some(model) = direct {
+        return model.to_string();
+    }
+    if let Some(model) = candidate {
+        return resolve_candidate(model);
+    }
+    resolve_alias(requested)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_wire_model;
+
+    #[test]
+    fn native_requests_resolve_model_alias_before_forwarding() {
+        let model = resolve_wire_model(
+            "boer-deepseek-v4.1-flash-1214",
+            None,
+            None,
+            |alias| {
+                assert_eq!(alias, "boer-deepseek-v4.1-flash-1214");
+                "deepseek-v4.1-flash".to_string()
+            },
+            |_| panic!("unexpected routed candidate"),
+        );
+
+        assert_eq!(model, "deepseek-v4.1-flash");
+    }
+
+    #[test]
+    fn native_requests_keep_direct_model_and_resolve_routed_candidates() {
+        let direct = resolve_wire_model(
+            "alias",
+            Some("direct-model"),
+            None,
+            |_| panic!("direct model should bypass alias resolution"),
+            |_| panic!("direct model should bypass candidate resolution"),
+        );
+        assert_eq!(direct, "direct-model");
+
+        let candidate = resolve_wire_model(
+            "alias",
+            None,
+            Some("routed-model"),
+            |_| panic!("routed candidate should bypass alias resolution"),
+            |model| format!("{model}-catalog-id"),
+        );
+        assert_eq!(candidate, "routed-model-catalog-id");
+    }
 }
 
 fn apply_prompt(
