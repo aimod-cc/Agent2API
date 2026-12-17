@@ -23,6 +23,7 @@
 import * as React from 'react'
 import {
   Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger,
+  Combobox, ComboboxContent, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxList, ComboboxTrigger, ComboboxValue,
   Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
   Input, Label, MultiSelect, SegmentedControl, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Switch, Textarea, Tooltip, TooltipContent, TooltipTrigger,
@@ -124,6 +125,36 @@ const DEFAULT_TIMEOUT_SECS = 180
 const MIN_TIMEOUT_SECS = 10
 const MAX_TIMEOUT_SECS = 600
 const REF_UNSET = '__unset__'
+
+export type FingerprintRefOption = {
+  value: string
+  label: string
+  searchText?: string
+}
+
+const COMPACT_SEPARATORS = /[\s\-_./:]+/g
+
+export function matchesFingerprintRefModel(
+  item: FingerprintRefOption,
+  query: string,
+): boolean {
+  const trimmed = query.trim().toLowerCase()
+  if (!trimmed) return true
+
+  const haystack = `${item.label} ${item.value} ${item.searchText || ''}`.toLowerCase()
+  if (haystack.includes(trimmed)) return true
+
+  const compactHaystack = haystack.replace(COMPACT_SEPARATORS, '')
+  const compactQuery = trimmed.replace(COMPACT_SEPARATORS, '')
+  if (compactQuery && compactHaystack.includes(compactQuery)) return true
+
+  const tokens = trimmed.split(/\s+/).filter(Boolean)
+  return tokens.length > 1 && tokens.every(token => {
+    if (haystack.includes(token)) return true
+    const compactToken = token.replace(COMPACT_SEPARATORS, '')
+    return Boolean(compactToken) && compactHaystack.includes(compactToken)
+  })
+}
 export const DEFAULT_FINGERPRINT_PROBE_ROUNDS = '3'
 
 /** 从可用思考档位中选出最高档；无可用档位时回落空串（跟随映射）。 */
@@ -359,6 +390,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
 
   // 指纹检测参数（对照模型默认不指定，探测轮数默认 3 轮）
   const [refModel, setRefModel] = React.useState<string>(REF_UNSET)
+  const [refModelSearch, setRefModelSearch] = React.useState('')
   const [probeRoundsKey, setProbeRoundsKey] = React.useState<string>(DEFAULT_FINGERPRINT_PROBE_ROUNDS)
   const [bankStatus, setBankStatus] = React.useState<FingerprintBankStatus | null>(null)
   const [sampleProbe, setSampleProbe] = React.useState<string>('')
@@ -384,6 +416,11 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     reasoningTouchedRef.current = false
     setReasoning(defaultReasoningForRef.current(nextMode))
   }, [target.provider, target.id, target.initialMode, defaultProtocol, isNonChat])
+
+  React.useEffect(() => {
+    setRefModel(REF_UNSET)
+    setRefModelSearch('')
+  }, [target.provider, target.id])
 
   function handleModeChange(next: ModelTestMode): void {
     setMode(next)
@@ -1063,6 +1100,15 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   const refModelLabel = refModel === REF_UNSET
     ? t('暂不指定（盲测）')
     : (bankModels.find(m => m.id === refModel)?.display_name || refModel)
+  const refModelOptions: FingerprintRefOption[] = [
+    { value: REF_UNSET, label: t('暂不指定（盲测）'), searchText: 'blind unset none' },
+    ...bankModels.map(item => ({
+      value: item.id,
+      label: item.display_name || item.id,
+      searchText: [item.id, item.display_name, item.family, item.family_name].filter(Boolean).join(' '),
+    })),
+  ]
+  const selectedRefOption = refModelOptions.find(option => option.value === refModel) ?? null
 
   const accountOptions = usable.map(account => ({
     value: account.id,
@@ -1242,19 +1288,30 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                       <TooltipContent>{t('默认不指定（盲测），仅用于核对最匹配结果是否与标称一致，不影响候选排名。')}</TooltipContent>
                     </Tooltip>
                   </div>
-                  <Select value={refModel} onValueChange={next => setRefModel(String(next))}>
-                    <SelectTrigger id='model-test-fp-ref' className='w-full'>
-                      <SelectValue className='min-w-0 truncate'>{refModelLabel}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={REF_UNSET}>{t('暂不指定（盲测）')}</SelectItem>
-                      {bankModels.map(item => (
-                        <SelectItem key={item.id} value={item.id}>
-                          {item.display_name || item.id}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <Combobox items={refModelOptions} value={selectedRefOption}
+                    inputValue={refModelSearch} onInputValueChange={setRefModelSearch}
+                    onOpenChange={() => setRefModelSearch('')}
+                    itemToStringLabel={item => item.label} itemToStringValue={item => item.value}
+                    isItemEqualToValue={(item, current) => item.value === current.value}
+                    filter={(item, query) => matchesFingerprintRefModel(item, query)}
+                    onValueChange={item => { if (item) setRefModel(item.value) }}>
+                    <ComboboxTrigger id='model-test-fp-ref' className='w-full' title={refModelLabel}>
+                      <ComboboxValue>
+                        <span className='min-w-0 truncate'>{refModelLabel}</span>
+                      </ComboboxValue>
+                    </ComboboxTrigger>
+                    <ComboboxContent>
+                      <ComboboxInput placeholder={t('搜索模型…')} aria-label={t('搜索模型…')} autoComplete='off' />
+                      <ComboboxEmpty>{t('没有匹配的选项')}</ComboboxEmpty>
+                      <ComboboxList>
+                        {(item: FingerprintRefOption) => (
+                          <ComboboxItem key={item.value} value={item} title={item.label}>
+                            {item.label}
+                          </ComboboxItem>
+                        )}
+                      </ComboboxList>
+                    </ComboboxContent>
+                  </Combobox>
                 </div>
 
                 <div className='flex flex-col gap-1.5'>

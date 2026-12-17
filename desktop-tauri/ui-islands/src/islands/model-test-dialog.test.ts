@@ -3,6 +3,7 @@ import {
   DEFAULT_FINGERPRINT_PROBE_ROUNDS,
   defaultTestReasoning,
   highestReasoningLevel,
+  matchesFingerprintRefModel,
 } from './model-test-dialog'
 import type { ManageModel } from './models-custom-source'
 
@@ -62,5 +63,44 @@ describe('model-test-dialog defaults', () => {
     const bindingDisabled = makeModel({ reasoningLevels: ['low', 'high'], reasoningBindingSupported: false })
     expect(defaultTestReasoning({ mode: 'connectivity', isNonChat: false, model: bindingDisabled })).toBe('')
     expect(defaultTestReasoning({ mode: 'connectivity', isNonChat: true, model: declared })).toBe('')
+  })
+})
+
+describe('matchesFingerprintRefModel fuzzy matching', () => {
+  const claudeSonnet = {
+    value: 'claude-sonnet-4-5-20250929',
+    label: 'Claude Sonnet 4.5',
+    searchText: 'claude-sonnet-4-5-20250929 Claude Sonnet 4.5 claude Claude (Anthropic)',
+  }
+  const gpt5Mini = {
+    value: 'gpt-5-mini',
+    label: 'GPT-5 Mini',
+    searchText: 'gpt-5-mini GPT-5 Mini openai OpenAI',
+  }
+
+  it('matches empty query, direct substring, and case-insensitive text', () => {
+    expect(matchesFingerprintRefModel(claudeSonnet, '')).toBe(true)
+    expect(matchesFingerprintRefModel(claudeSonnet, '   ')).toBe(true)
+    expect(matchesFingerprintRefModel(claudeSonnet, 'sonnet')).toBe(true)
+    expect(matchesFingerprintRefModel(claudeSonnet, 'ANTHROPIC')).toBe(true)
+  })
+
+  it('matches across punctuation/separator differences', () => {
+    expect(matchesFingerprintRefModel(gpt5Mini, 'gpt5')).toBe(true)
+    expect(matchesFingerprintRefModel(gpt5Mini, 'gpt5mini')).toBe(true)
+    expect(matchesFingerprintRefModel(claudeSonnet, 'sonnet45')).toBe(true)
+  })
+
+  it('matches multiple space-separated tokens in any order', () => {
+    expect(matchesFingerprintRefModel(claudeSonnet, 'claude 4.5')).toBe(true)
+    expect(matchesFingerprintRefModel(claudeSonnet, '4.5 anthropic')).toBe(true)
+    expect(matchesFingerprintRefModel(claudeSonnet, 'claude 45')).toBe(true)
+    expect(matchesFingerprintRefModel(gpt5Mini, 'openai mini')).toBe(true)
+  })
+
+  it('rejects non-matching queries', () => {
+    expect(matchesFingerprintRefModel(claudeSonnet, 'opus')).toBe(false)
+    expect(matchesFingerprintRefModel(claudeSonnet, 'claude 3.5')).toBe(false)
+    expect(matchesFingerprintRefModel(gpt5Mini, 'gpt-4')).toBe(false)
   })
 })
