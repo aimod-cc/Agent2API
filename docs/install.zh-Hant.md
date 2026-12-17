@@ -168,6 +168,8 @@ http://<伺服器IP>:3065/
 | `AGENT2API_LOG_FILE` | 日誌檔路徑，預設 `{資料目錄}/logs/server.log` |
 | `AGENT2API_VERBOSE` | 設 `1` 開啟 debug 日誌 |
 | `AGENT2API_BUN_PATH` | 指定本機 Bun 執行檔絕對路徑（需 1.2.0+），用於執行第三方相容腳本外掛，優先級高於介面設定 |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 閒置行程池上限（預設 `4`，範圍 0~64；設為 `0` 時閒置行程用完即關） |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 閒置行程逾時回收時間（秒，預設 `180`，範圍 10~3600） |
 
 **HTTPS**
 
@@ -227,6 +229,8 @@ services:
 | `AGENT2API_SELF_UPDATE` | 容器內的更新入口：預設 `1` 開啟（面板可「下載並更新」）；設 `0` 關閉，只走手動升級 |
 | `AGENT2API_IMAGE_CACHE_MB` | 生成圖片的下載記憶體快取上限（MiB，預設 `128`，範圍 8~4096）。寫壞 / 越界回落預設值 |
 | `AGENT2API_IMAGE_COMPRESS_CACHE_MB` | 工作階段圖片壓縮結果的記憶體快取上限（MiB，預設 `128`，範圍 8~4096，口徑同上） |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 閒置行程池上限（預設 `4`，範圍 0~64；設為 `0` 時閒置行程用完即關） |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 閒置行程逾時回收時間（秒，預設 `180`，範圍 10~3600） |
 
 軟體與外掛更新只透過 [Agent2API 官網](https://agent2api.dev/downloads) 檢查版本和下載安裝套件，不再支援自訂更新來源或 GitHub 加速來源，也不需要 GitHub 權杖。連線官網的對外代理仍可在「更新設定」中選擇。
 

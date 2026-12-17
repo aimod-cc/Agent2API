@@ -302,7 +302,14 @@ async fn run_single_attempt(
         )
         .await
         {
-            proc.shutdown(hub);
+            let auth_stale = err
+                .code
+                .as_deref()
+                .is_some_and(|c| c.contains("antigravity_credentials"));
+            proc.shutdown_with_reason(hub, "configure_failed");
+            if allow_auth_retry && reused_proc && auth_stale {
+                return Err(AttemptError::RetryFreshAuth);
+            }
             return Err(AttemptError::Fatal(err));
         }
     }

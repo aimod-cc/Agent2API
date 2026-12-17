@@ -166,6 +166,8 @@ http://<服务器IP>:3065/
 | `AGENT2API_LOG_FILE` | 日志文件路径，默认 `{数据目录}/logs/server.log` |
 | `AGENT2API_VERBOSE` | 置 `1` 打开 debug 日志 |
 | `AGENT2API_BUN_PATH` | 指定本机 Bun 可执行文件绝对路径（需 1.2.0+），用于运行第三方兼容脚本插件，优先级高于界面配置 |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 空闲进程池上限（默认 `4`，范围 0~64；设为 `0` 时空闲进程用完即关） |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 空闲进程超时回收时间（秒，默认 `180`，范围 10~3600） |
 
 **HTTPS**
 
@@ -225,6 +227,8 @@ services:
 | `AGENT2API_SELF_UPDATE` | 容器内的更新入口：默认 `1` 开启（面板可「下载并更新」）；置 `0` 关闭，只走手动升级 |
 | `AGENT2API_IMAGE_CACHE_MB` | 生成图片的内存下载缓存上限（MiB，默认 `128`，范围 8~4096）。写坏 / 越界回落默认值 |
 | `AGENT2API_IMAGE_COMPRESS_CACHE_MB` | 会话图片压缩结果的内存缓存上限（MiB，默认 `128`，范围 8~4096，口径同上） |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 空闲进程池上限（默认 `4`，范围 0~64；设为 `0` 时空闲进程用完即关） |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 空闲进程超时回收时间（秒，默认 `180`，范围 10~3600） |
 
 软件与插件更新只通过 [Agent2API 官网](https://agent2api.dev/downloads) 检查版本和下载安装包，不再支持自定义更新源或 GitHub 加速源，也不需要 GitHub 令牌。连接官网的出网代理仍可在「更新设置」中选择。
 

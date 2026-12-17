@@ -76,7 +76,7 @@ pub(super) fn log_proc_reuse(proc: &PooledProc, mode: &str) {
             short_id(&proc.session_id),
             proc.last_used.elapsed().as_secs(),
         ),
-        "info",
+        "debug",
     );
 }
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(30);
@@ -317,7 +317,8 @@ impl AgyPool {
         let reaper_hub = hub.clone();
         let reaper_cancel = self.cancel.clone();
         crate::spawn_task(async move {
-            let mut ticker = tokio::time::interval(REAP_INTERVAL);
+            let interval = (idle_ttl() / 2).clamp(Duration::from_secs(5), REAP_INTERVAL);
+            let mut ticker = tokio::time::interval(interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             ticker.tick().await;
             loop {

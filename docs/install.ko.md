@@ -158,6 +158,8 @@ http://<서버IP>:3065/
 | `AGENT2API_LOG_FILE` | 로그 파일 경로, 기본 `{데이터 디렉터리}/logs/server.log` |
 | `AGENT2API_VERBOSE` | `1`이면 debug 로그 활성화 |
 | `AGENT2API_BUN_PATH` | 서드파티 호환 스크립트 플러그인용 로컬 Bun 실행 파일 절대 경로(1.2.0 이상). UI 설정보다 우선 |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 유휴 프로세스 풀 상한(기본 `4`, 범위 0~64; `0`이면 사용 후 즉시 종료) |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 유휴 프로세스 타임아웃 회수 시간(초, 기본 `180`, 범위 10~3600) |
 
 **HTTPS**
 
@@ -213,6 +215,8 @@ services:
 | `AGENT2API_SELF_UPDATE` | 컨테이너 안의 업데이트 창구: 기본 `1`(켜짐. 패널에서 "다운로드 후 업데이트" 가능). `0`이면 꺼지고 수동 업그레이드만 가능 |
 | `AGENT2API_IMAGE_CACHE_MB` | 생성 이미지의 다운로드 메모리 캐시 상한(MiB, 기본 `128`, 범위 8~4096). 잘못된 값 / 범위 밖은 기본값으로 폴백 |
 | `AGENT2API_IMAGE_COMPRESS_CACHE_MB` | 세션 이미지 압축 결과의 메모리 캐시 상한(MiB, 기본 `128`, 범위 8~4096, 기준 동일) |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 유휴 프로세스 풀 상한(기본 `4`, 범위 0~64; `0`이면 사용 후 즉시 종료) |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 유휴 프로세스 타임아웃 회수 시간(초, 기본 `180`, 범위 10~3600) |
 
 소프트웨어와 플러그인의 버전 확인 및 설치 파일 다운로드는 [Agent2API 공식 웹사이트](https://agent2api.dev/downloads)만 사용합니다. 사용자 지정 업데이트 소스와 GitHub 가속 소스는 더 이상 지원하지 않으며 GitHub 토큰도 필요하지 않습니다. 공식 웹사이트 연결에 사용할 프록시는 업데이트 설정에서 선택할 수 있습니다.
 

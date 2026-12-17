@@ -158,6 +158,8 @@ http://<サーバーIP>:3065/
 | `AGENT2API_LOG_FILE` | ログファイルのパス。既定は `{データディレクトリ}/logs/server.log` |
 | `AGENT2API_VERBOSE` | `1` で debug ログを有効化 |
 | `AGENT2API_BUN_PATH` | サードパーティ互換スクリプトプラグイン用のローカル Bun 実行ファイル絶対パス（1.2.0 以上）。UI 設定より優先 |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` アイドルプロセスプールの上限（既定 `4`、範囲 0〜64；`0` で使用後に即終了） |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` アイドルプロセスのタイムアウト回収時間（秒、既定 `180`、範囲 10〜3600） |
 
 **HTTPS**
 
@@ -213,6 +215,8 @@ services:
 | `AGENT2API_SELF_UPDATE` | コンテナ内の更新入口: 既定 `1`（有効。パネルから「ダウンロードして更新」可能）。`0` で無効化し手動更新のみに |
 | `AGENT2API_IMAGE_CACHE_MB` | 生成画像のダウンロード用メモリキャッシュ上限（MiB、既定 `128`、範囲 8〜4096）。不正 / 範囲外は既定値にフォールバック |
 | `AGENT2API_IMAGE_COMPRESS_CACHE_MB` | セッション画像の圧縮結果メモリキャッシュ上限（MiB、既定 `128`、範囲 8〜4096、扱いは同じ） |
+| `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` アイドルプロセスプールの上限（既定 `4`、範囲 0〜64；`0` で使用後に即終了） |
+| `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` アイドルプロセスのタイムアウト回収時間（秒、既定 `180`、範囲 10〜3600） |
 
 ソフトウェアとプラグインの更新確認・パッケージ取得は、[Agent2API 公式サイト](https://agent2api.dev/downloads) のみを使用します。独自の更新元や GitHub 高速化サービスは使用できず、GitHub トークンも不要です。公式サイトへの接続用プロキシは「更新設定」で選択できます。
 
