@@ -118,10 +118,30 @@ pub(crate) fn run(store: &AccountStore) {
     // 它**只换值**：字段名留在 `apiKey`、不搬进数组 —— 搬了会破坏「写侧一旦动过
     // 列表才落成 `apiKeys` 并删掉 `apiKey`」这条既有语义（完整论证在新模块的模块头）。
     crate::server::core::legacy_api_key::encrypt_legacy_api_key();
-    // 模型规则的同一轮迁移（见模块头的顺序说明）：它改的是 `kv` 里的
-    // `modelRules`，所以必须读**已经导入过配置**的那份快照。
-    if let Some(summary) = model_rules::migrate_cline_split() {
-        logging::log("[Models]", &summary);
+    // Cline 拆池（旧内置 `cline` → `cline-free` / `cline-pass`）的一次性收尾：
+    // 挂在 `clineSplitMigrated` 标记下，与 WorkBuddy 拆家同模式。
+    // 若本机已安装 `cline` 插件或已有插件形态的 `cline` 账号，则跳过旧规则改写，
+    // 避免在首次升级尚未写入标记时把插件名下的模型启停/映射误迁走（issue #942）。
+    if !crate::server::config::cline_split_migrated() {
+        let cline_plugin_present =
+            store.has_plugin_provider_accounts("cline") || cline_plugin_pack_installed();
+        let outcome = if cline_plugin_present {
+            model_rules::SplitMigrationOutcome::Nothing
+        } else {
+            let (outcome, summary) = model_rules::migrate_cline_split();
+            if let Some(summary) = summary {
+                logging::log("[Models]", &summary);
+            }
+            outcome
+        };
+        if outcome.allows_marking_done() && !store.has_legacy_cline_accounts() {
+            if !crate::server::config::mark_cline_split_migrated() {
+                logging::log(
+                    "[Models]",
+                    "⚠️  Cline 拆池迁移标记未能落盘：下次启动会再核对一遍",
+                );
+            }
+        }
     }
     // WorkBuddy 拆家（2026-10）的三条存量迁移：统一挂在一次性标记下。
     // 模型规则 / 网关 Key 白名单 / 按家提示词覆盖拆家前都由 `workbuddy` 一个 id
@@ -256,4 +276,17 @@ fn read_legacy_session() -> Option<serde_json::Value> {
         return None;
     }
     Some(value)
+}
+
+fn cline_plugin_pack_installed() -> bool {
+    let native_or_wasm = crate::server::core::plugin_host::PackRegistry::load()
+        .packs
+        .iter()
+        .any(|pack| {
+            pack.manifest_providers
+                .iter()
+                .any(|provider| provider.id.as_str() == "cline")
+                || pack.providers.contains_key("cline")
+        });
+    native_or_wasm || crate::server::core::plugin_host::script::installed_provider("cline")
 }

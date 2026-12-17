@@ -425,6 +425,29 @@ pub fn mark_workbuddy_split_migrated() -> bool {
     update_raw_field(WORKBUDDY_SPLIT_FLAG, Value::Bool(true))
 }
 
+/// Cline 拆池迁移的一次性标记（config 顶层键）。
+///
+/// 历史版内置 Cline 拆成 `cline-free` / `cline-pass` 后，旧 id `"cline"` 被插件生态
+/// 重新使用。如果每次启动都无条件把 `provider == "cline"` 迁走，Cline 插件的账号与
+/// 模型规则会在每次重启/升级时反复被改写到 `cline-pass` 并隐藏（issue #942）。
+/// 与 [`WORKBUDDY_SPLIT_FLAG`] 同模式：由 `account_bootstrap` 统一编排，处理一次后
+/// 写下标记，后续启动不再触发。
+const CLINE_SPLIT_FLAG: &str = "clineSplitMigrated";
+
+/// 本机是否已经处理过 Cline 拆池的存量迁移
+pub fn cline_split_migrated() -> bool {
+    current()
+        .raw()
+        .get(CLINE_SPLIT_FLAG)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// 写下「Cline 拆池迁移已处理」的一次性标记。
+pub fn mark_cline_split_migrated() -> bool {
+    update_raw_field(CLINE_SPLIT_FLAG, Value::Bool(true))
+}
+
 /// WorkBuddy 拆家（2026-10）的提示词覆盖同步：把 `promptProviders.workbuddy`
 /// **原样复制**一份给 `workbuddy-intl`。
 ///

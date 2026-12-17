@@ -130,6 +130,8 @@ mod snapshot;
 pub mod state;
 pub mod store;
 pub mod store_admin;
+#[cfg(test)]
+mod cline_split_tests;
 pub mod store_batch;
 pub mod store_crud;
 pub mod store_order;
