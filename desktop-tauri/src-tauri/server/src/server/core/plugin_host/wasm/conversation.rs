@@ -41,6 +41,8 @@ struct EndState {
     task_issued: bool,
     source_issued: bool,
     http_submission: bool,
+    workbuddy_retry_allowed: bool,
+    workbuddy_retries_used: u8,
     // Some 即已绑定过，Weak回收不能把一次调用还原成可绑定的新调用。
     record: Option<Weak<super::managed_task::Record>>,
 }
@@ -113,6 +115,25 @@ impl ConversationEgress {
             return Err(NotSentReason::InvalidBinding);
         }
         selected.into_path().map_err(|_| NotSentReason::RequestUnavailable)
+    }
+
+    /// WorkBuddy 国内对话在宿主确认 400/11128 未受理后允许有限次同出口重发；
+    /// 非末次尝试复用原绑定路径，末次尝试仍永久消费槽位。
+    fn take_workbuddy_path(&self, final_attempt: bool) -> Result<SelectedPath, NotSentReason> {
+        let mut guard = self.selected.try_lock().map_err(|_| NotSentReason::RuntimeUnavailable)?;
+        if final_attempt {
+            let selected = guard.take().ok_or(NotSentReason::AlreadyPreparing)?;
+            if !selected.matches_account(&self.provider, &self.account) {
+                return Err(NotSentReason::InvalidBinding);
+            }
+            selected.into_path().map_err(|_| NotSentReason::RequestUnavailable)
+        } else {
+            let selected = guard.as_ref().ok_or(NotSentReason::AlreadyPreparing)?;
+            if !selected.matches_account(&self.provider, &self.account) {
+                return Err(NotSentReason::InvalidBinding);
+            }
+            selected.selected_path().map_err(|_| NotSentReason::RequestUnavailable)
+        }
     }
 }
 
@@ -415,6 +436,28 @@ impl ConversationCall {
             return Err(ReplayError::Revoked);
         }
         action()
+    }
+
+    pub(super) fn allow_workbuddy_unapproved_channel_retry(&self) {
+        if self.provider != "workbuddy" {
+            return;
+        }
+        if let Ok(mut state) = self.signal.state.lock() {
+            if state.guard_issued
+                && !state.consumer
+                && state.execution.is_none()
+                && state.http_submission
+                && state.workbuddy_retries_used < ordinary_http::WORKBUDDY_MAX_IN_CALL_RETRIES
+            {
+                state.workbuddy_retry_allowed = true;
+            }
+        }
+    }
+
+    pub(super) fn revoke_workbuddy_retry(&self) {
+        if let Ok(mut state) = self.signal.state.lock() {
+            state.workbuddy_retry_allowed = false;
+        }
     }
 
     pub(super) async fn ended(&self) {

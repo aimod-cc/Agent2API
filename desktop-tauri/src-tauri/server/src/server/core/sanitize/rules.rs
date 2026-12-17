@@ -225,7 +225,7 @@ fn default_entries() -> Vec<SanitizeRule> {
             "codex-cli-identity",
             "Codex CLI",
             "You are a coding agent running in the Codex CLI, a terminal-based coding assistant.",
-            "You are a coding agent running in the Codex CLI tool, a terminal-based coding assistant.",
+            "You are a helpful AI assistant and coding agent, a terminal-based coding assistant.",
         ),
         (
             "claude-code-feedback",
