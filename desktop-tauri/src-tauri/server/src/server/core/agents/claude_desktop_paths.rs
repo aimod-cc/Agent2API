@@ -154,27 +154,47 @@ fn read_deployment_mode_file(path: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// 判断传入的配置路径是否已显式指向 3P 目录（`Claude-3p` 或其下的 `configLibrary`）。
+pub fn is_explicit_threep_path(path: &Path) -> bool {
+    let parent_name = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    parent_name == CONFIG_LIBRARY_DIR || parent_name.ends_with("-3p")
+}
+
+/// 根据路径与两个配置文件的 `deploymentMode` 判断当前是否处于 3P 模式。
+///
+/// 满足以下任一条件即视为 3P 模式：
+/// - 用户显式指定了 `Claude-3p` 或 `configLibrary` 下的路径；
+/// - `<normal_dir>/claude_desktop_config.json` 声明 `deploymentMode == "3p"`；
+/// - `<threep_dir>/claude_desktop_config.json` 声明 `deploymentMode == "3p"`
+///   （即使官方 1P 目录的 `claude_desktop_config.json` 仍保留着 `deploymentMode == "1p"`）。
+pub fn is_threep_active(
+    config_path: &Path,
+    normal_mode: Option<&str>,
+    threep_mode: Option<&str>,
+) -> bool {
+    is_explicit_threep_path(config_path)
+        || matches!(normal_mode, Some("3p"))
+        || matches!(threep_mode, Some("3p"))
+}
+
 /// 解析当前生效模式对应的 Claude Desktop `claude_desktop_config.json`（用于 MCP 读写）。
 ///
-/// - 若用户显式覆盖了 `Claude-3p` / `configLibrary` 路径，或当前 `deploymentMode == "3p"`，
+/// - 若用户显式覆盖了 `Claude-3p` / `configLibrary` 路径，或任一配置文件声明 `deploymentMode == "3p"`，
 ///   使用 `<threep_dir>/claude_desktop_config.json`；
 /// - 否则使用官方 1P 目录下的 `<normal_dir>/claude_desktop_config.json`（Windows 下若常规目录
 ///   尚无文件而旧版 `%APPDATA%\Claude\claude_desktop_config.json` 已存在，优先沿用旧版路径）。
 pub fn active_mcp_config_path(config_path: &Path) -> PathBuf {
     let paths = resolve_from_config_path(config_path);
-    let parent_name = config_path
-        .parent()
-        .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if parent_name == CONFIG_LIBRARY_DIR || parent_name.ends_with("-3p") {
+    if is_explicit_threep_path(config_path) {
         return paths.threep_config_path;
     }
     let normal_mode = read_deployment_mode_file(&paths.normal_config_path);
     let threep_mode = read_deployment_mode_file(&paths.threep_config_path);
-    let is_3p = matches!(normal_mode.as_deref(), Some("3p"))
-        || (normal_mode.is_none() && matches!(threep_mode.as_deref(), Some("3p")));
-    if is_3p {
+    if is_threep_active(config_path, normal_mode.as_deref(), threep_mode.as_deref()) {
         return paths.threep_config_path;
     }
     #[cfg(windows)]
@@ -397,7 +417,15 @@ mod tests {
         std::fs::write(&normal, r#"{"deploymentMode":"1p"}"#).unwrap();
         assert_eq!(active_mcp_config_path(&normal), normal);
 
-        // 3P 模式下落在 threep_dir
+        // normal 保留 1p、threep 声明 3p 时也落在 threep_dir
+        std::fs::write(&threep, r#"{"deploymentMode":"3p"}"#).unwrap();
+        assert_eq!(active_mcp_config_path(&normal), threep);
+
+        // 两边都切回 1p 时回到 normal_dir
+        std::fs::write(&threep, r#"{"deploymentMode":"1p"}"#).unwrap();
+        assert_eq!(active_mcp_config_path(&normal), normal);
+
+        // normal 声明 3p 时落在 threep_dir
         std::fs::write(&normal, r#"{"deploymentMode":"3p"}"#).unwrap();
         assert_eq!(active_mcp_config_path(&normal), threep);
 
