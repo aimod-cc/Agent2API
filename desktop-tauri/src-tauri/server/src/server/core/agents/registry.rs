@@ -142,6 +142,14 @@ pub const CLIENTS: &[ClientDef] = &[
         docs: "https://github.com/deepseek-ai/deepseek-harness",
     },
     ClientDef {
+        id: "hermes", name: "Hermes Agent", vendor: "Nous Research", hue: 38, letter: "HM",
+        icon: "hermes.svg", icon_full: true, format: ConfigFormat::Yaml, binaries: &["hermes"],
+        behavior: "providers", protocols: &["openai_chat", "responses", "anthropic"], writable: true, gateway: true,
+        models: true, effort: false, default_model: true, toggle: false, env_key: true,
+        needs_restart: false, note: "管理 Hermes Agent 的 config.yaml（model 与 providers）及同目录 .env 密钥；支持多提供商并存与多 Profile 切换，保留 YAML 注释与其它设置。",
+        docs: "https://github.com/NousResearch/hermes-agent",
+    },
+    ClientDef {
         id: "qoder", name: "Qoder CLI", vendor: "Alibaba", hue: 195, letter: "QD",
         icon: "qoder.png", icon_full: true, format: ConfigFormat::Json, binaries: &["qodercli", "qoderclicn"],
         behavior: "readonly", protocols: &[], writable: false, gateway: false,
