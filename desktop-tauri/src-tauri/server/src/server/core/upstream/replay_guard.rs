@@ -195,6 +195,18 @@ impl PreparationRef {
         }
     }
 
+    /// 仅供宿主 HTTP 层调用：在同一次对话调用内获准发起下一次受限重发前，
+    /// 撤销上一轮的「安全拒收」确认标记，避免重发在准备/发送中途失败时仍沿用旧确认放行外层重放。
+    pub(crate) fn revoke_unsubmitted_http_rejection(&self) {
+        if let Ok(mut state) = self.request.lock() {
+            if state.active_generation == Some(self.generation)
+                && state.rejection_verified_generation == Some(self.generation)
+            {
+                state.rejection_verified_generation = None;
+            }
+        }
+    }
+
     /// 永久锁死当前请求的重放资格（收到 2xx、流已开始、或发生结果未确认的网络异常）。
     pub(crate) fn lock_permanent_replay_block(&self) {
         if let Ok(mut state) = self.request.lock() {
@@ -235,5 +247,20 @@ mod tests {
         prep.lock_permanent_replay_block();
         assert_eq!(prep.freeze(), Err(ReplayError::Revoked));
         lease.close();
+    }
+
+    #[test]
+    fn revoking_unsubmitted_rejection_locks_outer_replay_until_reconfirmed() {
+        let guard = Arc::new(ReplayGuard::new());
+        let lease = guard.open_call().expect("首次开启调用应成功");
+        let prep = lease.preparation();
+
+        assert_eq!(prep.freeze(), Ok(()));
+        prep.confirm_unsubmitted_http_rejection();
+        // 同一次调用准备发起受限重发时先撤回旧确认；若后续中途失败未再确认，外层必须保持锁死
+        prep.revoke_unsubmitted_http_rejection();
+        lease.close();
+        assert!(guard.blocked());
+        assert_eq!(guard.open_call().err(), Some(ReplayError::Blocked));
     }
 }

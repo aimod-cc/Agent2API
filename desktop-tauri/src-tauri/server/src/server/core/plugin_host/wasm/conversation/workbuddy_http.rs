@@ -220,6 +220,11 @@ fn prepare(context: &Context, params: &Value, deadline: script::HttpDeadline) ->
         }
         // 与close共用原Signal门；永久freeze成功后，任何take/冻结/传输失败均不恢复机会。
         binding.preparation.freeze().map_err(|_| unavailable())?;
+        if is_retry {
+            // 新一轮调用内重发开始前撤销上一轮 400 留下的外层放行确认，
+            // 防止重发在 preflight / 发送前取消或超时失败后仍误判为安全拒收。
+            binding.preparation.revoke_unsubmitted_http_rejection();
+        }
         let next_retries = if is_retry { state.workbuddy_retries_used + 1 } else { 0 };
         let final_attempt = next_retries >= MAX_IN_CALL_RETRIES;
         state.http_submission = true;

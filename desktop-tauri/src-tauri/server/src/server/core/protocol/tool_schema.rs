@@ -73,18 +73,35 @@ pub fn deref_json_schema(schema: &Value) -> Value {
         out.insert(key.clone(), ctx.resolve(value, 0));
     }
 
-    // 若存在因循环引用或超出深度/预算而保留的本地 $ref，仅保留对应的定义容器，
+    // 若存在因循环引用或超出深度/预算而保留的本地 $ref，按传递闭包补全其依赖的定义，
     // 否则彻底移除 $defs / definitions。
+    let mut expanded_refs = ctx.preserved_refs.clone();
+    let mut queue: Vec<String> = ctx.preserved_refs.iter().cloned().collect();
+    while let Some(ref_path) = queue.pop() {
+        let Some((container_key, name)) = parse_local_def_key(&ref_path) else {
+            continue;
+        };
+        let Some(def_val) = root_obj
+            .get(container_key)
+            .and_then(Value::as_object)
+            .and_then(|defs| defs.get(&name))
+        else {
+            continue;
+        };
+        let mut nested = BTreeSet::new();
+        collect_local_refs(def_val, &mut nested);
+        for next_ref in nested {
+            if expanded_refs.insert(next_ref.clone()) {
+                queue.push(next_ref);
+            }
+        }
+    }
     for container_key in ["$defs", "definitions"] {
-        let prefix = format!("#/{container_key}/");
-        let needed_names: BTreeSet<String> = ctx
-            .preserved_refs
+        let needed_names: BTreeSet<String> = expanded_refs
             .iter()
             .filter_map(|ref_path| {
-                ref_path
-                    .strip_prefix(&prefix)
-                    .and_then(|rest| rest.split('/').next())
-                    .map(unescape_pointer_token)
+                let (key, name) = parse_local_def_key(ref_path)?;
+                (key == container_key).then_some(name)
             })
             .collect();
         if needed_names.is_empty() {
@@ -182,17 +199,23 @@ fn tool_parameters(tool: &Value) -> Option<&Value> {
     tool.get("function")
         .and_then(|f| f.get("parameters"))
         .or_else(|| tool.get("parameters"))
+        .or_else(|| tool.get("input_schema"))
+        .or_else(|| tool.get("schema"))
 }
 
 fn deref_tool_in_place(tool: &mut Value) -> bool {
-    let target = if let Some(params) = tool
-        .get_mut("function")
-        .and_then(|f| f.get_mut("parameters"))
-    {
-        params
-    } else if let Some(params) = tool.get_mut("parameters") {
-        params
+    let target = if tool.get("function").and_then(|f| f.get("parameters")).is_some() {
+        tool.get_mut("function").and_then(|f| f.get_mut("parameters"))
+    } else if tool.get("parameters").is_some() {
+        tool.get_mut("parameters")
+    } else if tool.get("input_schema").is_some() {
+        tool.get_mut("input_schema")
+    } else if tool.get("schema").is_some() {
+        tool.get_mut("schema")
     } else {
+        None
+    };
+    let Some(target) = target else {
         return false;
     };
     if !contains_ref_or_defs(target) {
@@ -249,6 +272,18 @@ fn collect_local_refs(value: &Value, out: &mut BTreeSet<String>) {
         }
         _ => {}
     }
+}
+
+fn parse_local_def_key(ref_path: &str) -> Option<(&'static str, String)> {
+    for container_key in ["$defs", "definitions"] {
+        let prefix = format!("#/{container_key}/");
+        if let Some(rest) = ref_path.strip_prefix(&prefix) {
+            if let Some(first) = rest.split('/').next().filter(|part| !part.is_empty()) {
+                return Some((container_key, unescape_pointer_token(first)));
+            }
+        }
+    }
+    None
 }
 
 fn unescape_pointer_token(token: &str) -> String {
@@ -414,8 +449,52 @@ mod tests {
         });
 
         let out = deref_json_schema(&schema);
-        // 深度上限后停止展开并保留剩余 $ref
+        // 深度上限后停止展开并保留剩余 $ref 及其传递依赖定义
         let serialized = out.to_string();
         assert!(serialized.contains("\"$ref\":\"#/$defs/L16\""));
+        assert!(out["$defs"]["L16"].is_object());
+        assert!(out["$defs"]["L17"].is_object());
+        assert!(out["$defs"]["L20"].is_object());
+    }
+
+    #[test]
+    fn keeps_transitive_defs_for_preserved_circular_ref_and_supports_input_schema() {
+        let body = json!({
+            "tools": [{
+                "name": "tree_tool",
+                "input_schema": {
+                    "type": "object",
+                    "$defs": {
+                        "Node": {
+                            "type": "object",
+                            "properties": {
+                                "meta": { "$ref": "#/$defs/Meta" },
+                                "children": {
+                                    "type": "array",
+                                    "items": { "$ref": "#/$defs/Node" }
+                                }
+                            }
+                        },
+                        "Meta": {
+                            "type": "object",
+                            "properties": {
+                                "tag": { "type": "string" }
+                            }
+                        },
+                        "Unused": { "type": "string" }
+                    },
+                    "properties": {
+                        "root": { "$ref": "#/$defs/Node" }
+                    }
+                }
+            }]
+        });
+
+        let (next, changed) = deref_tools_in_body(&body).expect("should deref input_schema");
+        assert_eq!(changed, 1);
+        let schema = &next["tools"][0]["input_schema"];
+        assert!(schema["$defs"]["Node"].is_object());
+        assert!(schema["$defs"]["Meta"].is_object(), "保留的循环定义依赖的二级定义必须一起保留");
+        assert!(schema["$defs"].get("Unused").is_none());
     }
 }
