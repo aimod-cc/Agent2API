@@ -269,7 +269,7 @@
 .models-table .c-source { width: 6%; }
 .models-table .c-spec { width: 13.5%; }
 .models-table .c-alias { width: 39%; }
-.models-table .c-act { width: 168px; }
+.page[data-page="gateway"] .models-table .c-act { width: 168px; }
 .keys-table .k-name { width: 17.5%; }
 .keys-table .k-key { width: 17.5%; }
 .keys-table .k-concurrency { width: 12%; }
@@ -341,7 +341,8 @@
    悬浮才显形的 ⧉ 按钮（.mid .cp），已去掉：点名字更省事，也少一个控件。
    可点样式只给带 data-copy 的名字：`.mid .t` 是模型管理 / 网关 Key 两页
    共用的，Key 页的名字不可复制，别把指针样式串过去。 */
-.mid { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
+.mid { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.page[data-page="gateway"] .models-table .cell-model .mid { flex-wrap: wrap; gap: 3px 6px; }
 .mid .t { font-family: var(--font-mono); font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .keys-table .mid .t { font-family: var(--font-sans); }
 .models-table .mid .t[data-copy],
@@ -549,7 +550,8 @@
 }
 .alias .x:hover:not(:disabled) { opacity: 1; background: color-mix(in srgb, var(--text) 10%, transparent); color: inherit; border-color: transparent; }
 /* 行内操作：默认略淡，悬浮行时恢复 */
-.row-actions { display: flex; align-items: center; gap: 2px; justify-content: flex-end; flex-wrap: nowrap; white-space: nowrap; }
+.row-actions { display: flex; gap: 4px; justify-content: flex-end; }
+.page[data-page="gateway"] .models-table .row-actions { align-items: center; gap: 2px; flex-wrap: nowrap; white-space: nowrap; }
 .row-actions button { opacity: .75; }
 .models-table tr:hover .row-actions button { opacity: 1; }
 

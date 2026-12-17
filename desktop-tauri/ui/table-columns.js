@@ -111,7 +111,7 @@
         { key: 'source', minWidth: 62 },
         { key: 'spec', minWidth: 126 },
         { key: 'alias', minWidth: 260 },
-        { key: 'act', minWidth: 96 },
+        { key: 'act', minWidth: 168 },
       ],
       columnsOf: visibleColumnsOf(() => window.wbModelsPanel?.visibleColumns?.()),
     },
@@ -309,8 +309,9 @@
         for (const [key, value] of Object.entries(raw || {})) {
           if (key === '_v') continue;
           const width = Number(value);
-          if (table.columns.some(column => column.key === key) && Number.isFinite(width) && width >= MIN_WIDTH) {
-            overrides[key] = Math.round(width);
+          const column = table.columns.find(item => item.key === key);
+          if (column && Number.isFinite(width) && width >= Math.min(MIN_WIDTH, column.minWidth ?? MIN_WIDTH)) {
+            overrides[key] = Math.max(Math.round(width), column.minWidth ?? MIN_WIDTH);
           }
         }
       }
@@ -594,7 +595,8 @@
       const move = moveEvent => {
         // 兜底一：没按住任何键就不是拖动（捕获失效时事件会漏到这里）
         if (moveEvent.buttons === 0) { up(); return; }
-        applyWidth(table, column.key, clamp(startWidth + moveEvent.clientX - startX, MIN_WIDTH, limit));
+        const minWidth = column.minWidth ?? MIN_WIDTH;
+        applyWidth(table, column.key, clamp(startWidth + moveEvent.clientX - startX, minWidth, limit));
       };
       const up = () => {
         grip.classList.remove('active');

@@ -21,12 +21,16 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
   const contentKey = JSON.stringify({ ...query, collapsed: undefined, offset: undefined, continuous })
   const [state, setState] = React.useState<ListState>({ key: '', contentKey: '', revision: null, data: null, loading: false, error: '' })
   const [listRetryTick, setListRetryTick] = React.useState(0)
+  const [listResumeTick, setListResumeTick] = React.useState(0)
+  const [detailResumeTick, setDetailResumeTick] = React.useState(0)
   const mounted = React.useRef(true)
   React.useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
   const generation = React.useRef(0)
+  const settledKeyRef = React.useRef('')
+  const interruptedRef = React.useRef(false)
   const loadingMore = React.useRef(false)
   const pages = React.useRef(new Map<string, { revision: unknown; data: AccountListPage<AccountRecord> }>())
   const requestedSearch = React.useRef(query.q?.trim() || '')
@@ -71,17 +75,74 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
     })
   }, [])
 
+  const markMissingAsErrors = React.useCallback((targetIds: readonly string[]) => {
+    if (!targetIds.length) return
+    const indexes = new Map((current.current.view.snapshot?.accounts || []).map(account => [account.id, account]))
+    const stillMissing = new Set((visible.current?.accounts || [])
+      .filter(account => !accountDetailsCurrent(indexes.get(account.id) || account))
+      .map(account => account.id))
+    setDetailErrorIds(previous => {
+      let changed = false
+      const next = new Set(previous)
+      for (const id of targetIds) {
+        if (stillMissing.has(id) && !next.has(id)) {
+          next.add(id)
+          changed = true
+        }
+      }
+      return changed ? next : previous
+    })
+  }, [])
+
   React.useEffect(() => {
-    if (shared().wbApp?.currentPage !== 'accounts' || document.hidden) return
+    const resumeIfVisible = () => {
+      if (document.hidden || shared().wbApp?.currentPage !== 'accounts') return
+      if (interruptedRef.current || current.current.state.key !== current.current.key) {
+        interruptedRef.current = false
+        setListResumeTick(tick => tick + 1)
+        return
+      }
+      if (current.current.state.loading) return
+      const indexes = new Map((current.current.view.snapshot?.accounts || []).map(account => [account.id, account]))
+      const hasPending = (visible.current?.accounts || []).some(account =>
+        !accountDetailsCurrent(indexes.get(account.id) || account)
+        && !detailErrorIdsRef.current.has(account.id)
+        && !inflightDetailIds.current.has(account.id)
+        && !staleReadIds.current.has(account.id))
+      if (hasPending) setDetailResumeTick(tick => tick + 1)
+    }
+    document.addEventListener('visibilitychange', resumeIfVisible)
+    window.addEventListener('wb:page', resumeIfVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', resumeIfVisible)
+      window.removeEventListener('wb:page', resumeIfVisible)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (shared().wbApp?.currentPage !== 'accounts' || document.hidden) {
+      if (current.current.state.key !== key || current.current.state.loading) {
+        interruptedRef.current = true
+      }
+      if (current.current.state.loading) {
+        setState(previous => previous.loading ? { ...previous, loading: false } : previous)
+      }
+      return
+    }
+    interruptedRef.current = false
     const run = ++generation.current
     const search = query.q?.trim() || ''
-    const background = current.current.state.key === key && Boolean(current.current.state.data)
+    // 只有当前 key 已经完整拉取并落过服务端页时，才允许后续增量同步走 metadataOnly，避免首屏预览的未就绪行被当成已加载。
+    const background = settledKeyRef.current === key && current.current.state.key === key && Boolean(current.current.state.data)
     // 切回页面时列表索引与余额快照常先后触发两次 revision 变更，短窗合并为一次查询。
     const delay = search && requestedSearch.current !== search ? 200 : background ? 120 : 0
     requestedSearch.current = search
+    let runSettled = false
     setState({ key, contentKey, revision, data: visible.current, loading: true, error: '' })
     const timer = window.setTimeout(() => { void queryAccountPage({ ...query, metadataOnly: background }).then(first => {
       if (run !== generation.current) return
+      runSettled = true
+      settledKeyRef.current = key
       adoptAccountSorting(first.sorting)
       const snapshot = current.current.view.snapshot
       if (snapshot) shared().wbApp?.applyAccounts?.({ ...snapshot, summary: first.summary })
@@ -100,10 +161,17 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
         return { key, contentKey, revision, data: { ...data, accounts: stableAccounts }, loading: false, error: '' }
       })
     }).catch(error => {
-      if (run === generation.current) setState(previous => ({ ...previous, key, loading: false, error: error instanceof Error ? error.message : String(error) }))
+      if (run === generation.current) {
+        runSettled = true
+        setState(previous => ({ ...previous, key, loading: false, error: error instanceof Error ? error.message : String(error) }))
+      }
     }) }, delay)
-    return () => { generation.current++; window.clearTimeout(timer) }
-  }, [key, revision, balanceRevision, listRetryTick, clearDetailErrors, remember])
+    return () => {
+      generation.current++
+      window.clearTimeout(timer)
+      if (!runSettled) interruptedRef.current = true
+    }
+  }, [key, revision, balanceRevision, listRetryTick, listResumeTick, clearDetailErrors, remember])
 
   const fetchMissingDetails = React.useCallback((targetIds: string[]) => {
     const batch = targetIds.filter(id => !inflightDetailIds.current.has(id)).slice(0, 200)
@@ -115,51 +183,52 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
     }
     clearDetailErrors(batch)
     void queryAccountPage({ ids: batch, pageSize: 200 }).then(page => {
-      if (!mounted.current) return
+      if (!mounted.current || epoch !== detailEpoch.current) return
       const byId = new Map(page.accounts.map(account => [account.id, account]))
-      if (!byId.size) return
-      clearDetailErrors(byId.keys())
-      const indexes = new Map((current.current.view.snapshot?.accounts || []).map(account => [account.id, account]))
-      patch({})
-      setState(previous => {
-        if (!previous.data) return previous
-        const source = previous.contentKey === current.current.contentKey && visible.current
-          ? visible.current.accounts
-          : previous.data.accounts
-        let changed = false
-        const accounts = source.map(account => {
-          if (!byId.has(account.id)) return account
-          changed = true
-          const index = indexes.get(account.id)
-          return index ? cachedAccount(index) : byId.get(account.id)!
+      if (byId.size) {
+        clearDetailErrors(byId.keys())
+        const indexes = new Map((current.current.view.snapshot?.accounts || []).map(account => [account.id, account]))
+        patch({})
+        setState(previous => {
+          const nextContentKey = previous.data ? previous.contentKey : current.current.contentKey
+          const base = previous.data || visible.current
+          if (!base) return previous
+          const source = nextContentKey === current.current.contentKey && visible.current
+            ? visible.current.accounts
+            : base.accounts
+          let changed = false
+          const accounts = source.map(account => {
+            if (!byId.has(account.id)) return account
+            changed = true
+            const index = indexes.get(account.id)
+            return index ? cachedAccount(index) : byId.get(account.id)!
+          })
+          if (!changed) return previous
+          const data = { ...base, accounts }
+          remember(nextContentKey, data)
+          return {
+            ...previous,
+            key: previous.data ? previous.key : current.current.key,
+            contentKey: nextContentKey,
+            revision: previous.data ? previous.revision : current.current.revision,
+            data,
+          }
         })
-        if (!changed) return previous
-        const data = { ...previous.data, accounts }
-        remember(previous.contentKey, data)
-        return { ...previous, data }
+      }
+      // 未被本次返回覆盖或仍处于未就绪状态的账号，显式落入失败/超时态，避免停留在 staleReadIds 黑洞中永远挂起。
+      const unresolved = batch.filter(id => {
+        const got = byId.get(id)
+        return !got || !accountDetailsCurrent(got)
       })
+      if (unresolved.length) markMissingAsErrors(unresolved)
     }).catch(() => {
       if (!mounted.current || epoch !== detailEpoch.current) return
-      const indexes = new Map((current.current.view.snapshot?.accounts || []).map(account => [account.id, account]))
-      const stillMissing = new Set((visible.current?.accounts || [])
-        .filter(account => !accountDetailsCurrent(indexes.get(account.id) || account))
-        .map(account => account.id))
-      setDetailErrorIds(previous => {
-        let changed = false
-        const next = new Set(previous)
-        for (const id of batch) {
-          if (stillMissing.has(id) && !next.has(id)) {
-            next.add(id)
-            changed = true
-          }
-        }
-        return changed ? next : previous
-      })
+      markMissingAsErrors(batch)
     }).finally(() => {
       if (epoch !== detailEpoch.current) return
       for (const id of batch) inflightDetailIds.current.delete(id)
     })
-  }, [clearDetailErrors, remember])
+  }, [clearDetailErrors, markMissingAsErrors, remember])
 
   // 手动「刷新」或实时连接断线重连后，清除此前的失败态并作废旧在途错误，统一重拉缺失详情。
   React.useEffect(() => {
@@ -168,7 +237,10 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
     detailEpoch.current++
     inflightDetailIds.current.clear()
     staleReadIds.current.clear()
-    if (current.current.state.error) setListRetryTick(tick => tick + 1)
+    if (current.current.state.error) {
+      settledKeyRef.current = ''
+      setListRetryTick(tick => tick + 1)
+    }
     if (detailErrorIdsRef.current.size > 0) {
       pendingRecoveryClear.current = true
       setDetailErrorIds(new Set())
@@ -194,8 +266,12 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
         && !staleReadIds.current.has(account.id))
       .map(account => account.id) || []
     if (!ids.length) return
+    if (state.error) {
+      markMissingAsErrors(ids)
+      return
+    }
     fetchMissingDetails(ids)
-  }, [data?.accounts, state.loading, revision, detailErrorIds, recoveryRevision, fetchMissingDetails])
+  }, [data?.accounts, state.loading, state.error, revision, detailErrorIds, recoveryRevision, detailResumeTick, fetchMissingDetails, markMissingAsErrors])
 
   const retryDetails = React.useCallback((ids?: readonly string[]) => {
     const target = ids?.length ? [...ids] : [...detailErrorIdsRef.current]

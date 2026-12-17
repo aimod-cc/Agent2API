@@ -141,6 +141,7 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         // 没申报的家不在表里 —— 界面走自己的兜底表，旧插件照常工作。
         "accountFeatures": account_features(),
         "claimVerificationProviders": crate::server::core::plugin_host::wasm::claim_verification_providers(),
+        "claimVerificationPending": crate::server::core::plugin_host::wasm::verification::waiting_targets(),
         "accountVerificationProviders": crate::server::core::plugin_host::wasm::account_verification_providers(),
         "desktopLaunch": crate::server::core::plugin_host::wasm::desktop_launch::summaries(),
         "desktopLaunchHost": crate::server::core::plugin_host::wasm::desktop_launch::host_status(),
@@ -1997,6 +1998,26 @@ fn callback_preserves_forwarded_scheme_and_raw_query() {
     assert_eq!(original_callback_url(&uri, &headers).unwrap(), format!("http://login.example:8443{path}"));
     let absolute: Uri = format!("https://example.org{path}").parse().unwrap();
     assert_eq!(original_callback_url(&absolute, &headers).unwrap(), absolute.to_string());
+}
+
+#[test]
+fn session_revision_changes_when_provider_groups_change() {
+    let base = json!({
+        "accounts": {
+            "accounts": [],
+            "providerGroups": { "groups": [], "assignments": {} }
+        }
+    });
+    let updated = json!({
+        "accounts": {
+            "accounts": [],
+            "providerGroups": {
+                "groups": [{ "id": "pg-1", "name": "订阅组", "color": "blue" }],
+                "assignments": { "workbuddy": "pg-1" }
+            }
+        }
+    });
+    assert_ne!(session_revision(&base, true), session_revision(&updated, true));
 }
 
 // ─── POST /api/session/refresh ──────────────────────────────

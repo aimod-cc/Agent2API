@@ -21,9 +21,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Spinner,
   Switch,
-  cn,
 } from '@ui'
 import { t } from '../i18n'
 import { ModelApiKeyField } from '../../../ui-shared/model-api-key-field'
@@ -32,27 +30,52 @@ import { useModelApiKeys } from '../../../ui-shared/use-model-api-keys'
 import { useRememberedModelApiKey } from '../../../ui-shared/model-api-key-memory'
 import type { ManageModel } from './models-custom-source'
 import { gatewayBase } from './assistant-state'
-import { errorMessage, providerLabelOf, rowKeyOf, toast } from './models-panel-state'
-import { type TestModelResponse } from './model-test-result'
-import { setLastConnectivityTest } from './model-test-store'
+import { errorMessage, rowKeyOf, toast } from './models-panel-state'
 import {
-  fingerprintVerdictMeta,
+  DEFAULT_FINGERPRINT_PROBE_ROUNDS,
+  DEFAULT_PROMPT,
+  DEFAULT_TIMEOUT_SECS,
+  MAX_TIMEOUT_SECS,
+  MIN_TIMEOUT_SECS,
+  testBlockReason,
+} from './model-test-dialog'
+import { type TestModelResponse } from './model-test-result'
+import {
+  beginConnectivityTest,
+  cancelConnectivityRun,
+  finishConnectivityTest,
+} from './model-test-store'
+import {
   setLastFingerprint,
   type FingerprintAnalysis,
   type FingerprintBankStatus,
   type FingerprintChallenge,
   type FingerprintRefreshResponse,
   type FingerprintStatusResponse,
-  type FingerprintVerdict,
 } from './model-fingerprint-store'
+import {
+  batchConnectivityBlockReason,
+  batchTestReasoningFor,
+  computeConnStats,
+  computeFpStats,
+  isNonChatModel,
+  resetAbortedConnMap,
+  resetAbortedFpMap,
+  resolvedModelProtocol,
+  type BatchTestMode,
+  type ConnItemState,
+  type FpItemState,
+} from './models/models-batch-test-helpers'
+import { ConnectivityBatchRow, FingerprintBatchRow } from './models/models-batch-test-row'
 
-export type BatchTestMode = 'connectivity' | 'fingerprint'
+export { isNonChatModel, type BatchTestMode } from './models/models-batch-test-helpers'
 
 type TestModelRequest = {
   provider: string
   model: string
   prompt?: string
   system_prompt?: string
+  reasoning?: string
   stream?: boolean
   protocol?: string
   timeout_secs?: number
@@ -83,95 +106,6 @@ function newTestId(): string {
   return `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`
 }
 
-export function isNonChatModel(model: ManageModel): boolean {
-  return model.kind === 'image'
-    || model.supports_image_generation === true
-    || model.supports_image_editing === true
-    || model.effectiveProtocol === 'images'
-    || model.kind === 'embedding'
-    || model.supports_embeddings === true
-    || model.effectiveProtocol === 'embeddings'
-    || model.kind === 'rerank'
-    || model.supports_rerank === true
-    || model.effectiveProtocol === 'rerank'
-    || model.kind === 'decision'
-    || model.supports_decisions === true
-    || model.effectiveProtocol === 'decisions'
-    || model.effectiveProtocol === 'systemone'
-}
-
-function defaultProtocolForModel(model: ManageModel): string {
-  if (model.kind === 'image' || model.effectiveProtocol === 'images') {
-    return model.supports_image_generation === false && model.supports_image_editing === true
-      ? 'images_edits'
-      : 'images_generations'
-  }
-  if (model.kind === 'embedding' || model.supports_embeddings === true || model.effectiveProtocol === 'embeddings') {
-    return 'embeddings'
-  }
-  if (model.kind === 'rerank' || model.supports_rerank === true || model.effectiveProtocol === 'rerank') {
-    return 'rerank'
-  }
-  if (model.kind === 'decision' || model.supports_decisions === true || model.effectiveProtocol === 'decisions') {
-    return 'decisions'
-  }
-  if (model.effectiveProtocol === 'systemone') return 'systemone'
-  return 'chat_completions'
-}
-
-type ConnItemState = {
-  status: 'idle' | 'queued' | 'running' | 'ok' | 'fail'
-  ttftMs?: number | null
-  totalMs?: number | null
-  httpStatus?: number | null
-  detail?: string
-}
-
-type FpItemState = {
-  status: 'idle' | 'queued' | 'running' | 'done' | 'skipped' | 'fail'
-  round?: number
-  totalRounds?: number
-  verdict?: FingerprintVerdict
-  topModel?: string
-  probability?: number | null
-  summary?: string
-  candidates?: Array<{ model: string; share: number }>
-  skipReason?: string
-}
-
-function CheckCircleIcon() {
-  return (
-    <svg width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2.3' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
-      <path d='M20 6 9 17l-5-5' />
-    </svg>
-  )
-}
-
-function AlertCircleIcon() {
-  return (
-    <svg width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='2.2' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
-      <circle cx='12' cy='12' r='10' />
-      <path d='M12 8v4M12 16h.01' />
-    </svg>
-  )
-}
-
-function FingerprintIcon({ size = 14 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='1.9' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
-      <path d='M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4' />
-      <path d='M14 13.12c0 2.38 0 6.38-1 8.88' />
-      <path d='M17.29 21.02c.12-.6.43-2.3.5-3.02' />
-      <path d='M2 12a10 10 0 0 1 18-6' />
-      <path d='M2 16h.01' />
-      <path d='M21.8 16c.2-2 .131-5.354 0-6' />
-      <path d='M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2' />
-      <path d='M8.65 22c.21-.66.45-1.32.57-2' />
-      <path d='M9 6.8a6 6 0 0 1 9 5.2v2' />
-    </svg>
-  )
-}
-
 export function ModelsBatchTestDialog({
   mode,
   models,
@@ -194,11 +128,10 @@ export function ModelsBatchTestDialog({
     [apiKeys, apiKeyId],
   )
 
-  // 共用运行参数
   const [concurrency, setConcurrency] = React.useState(mode === 'connectivity' ? '3' : '2')
-  const [timeoutInput, setTimeoutInput] = React.useState('60')
+  const [timeoutInput, setTimeoutInput] = React.useState(String(DEFAULT_TIMEOUT_SECS))
   const [stream, setStream] = React.useState(true)
-  const [fpRounds, setFpRounds] = React.useState('3')
+  const [fpRounds, setFpRounds] = React.useState(DEFAULT_FINGERPRINT_PROBE_ROUNDS)
   const [skipNonChat, setSkipNonChat] = React.useState(true)
 
   const [running, setRunning] = React.useState(false)
@@ -209,6 +142,8 @@ export function ModelsBatchTestDialog({
   const [bankBusy, setBankBusy] = React.useState(false)
 
   const abortRef = React.useRef(false)
+  const runSeqRef = React.useRef(0)
+  const activeRunTokenRef = React.useRef('')
   const activeTestIdsRef = React.useRef<Set<string>>(new Set())
 
   React.useEffect(() => {
@@ -239,15 +174,33 @@ export function ModelsBatchTestDialog({
 
   const abortAll = React.useCallback((quiet = false) => {
     abortRef.current = true
+    runSeqRef.current += 1
+    if (activeRunTokenRef.current) {
+      cancelConnectivityRun(activeRunTokenRef.current)
+      activeRunTokenRef.current = ''
+    }
     const ids = [...activeTestIdsRef.current]
     activeTestIdsRef.current.clear()
     for (const id of ids) {
       void bridge().workbuddyDesktop?.terminateStatsRequest?.(id)?.catch(() => {})
     }
+    setConnMap(resetAbortedConnMap)
+    setFpMap(resetAbortedFpMap)
+    setRunning(false)
     if (!quiet && ids.length) toast(t('已中止在途测试（{n} 个请求）', { n: ids.length }))
   }, [])
 
   React.useEffect(() => () => { abortAll(true) }, [abortAll])
+
+  function parseTimeoutSecs(): number | null {
+    const trimmed = timeoutInput.trim()
+    if (!trimmed) return DEFAULT_TIMEOUT_SECS
+    const value = Number(trimmed)
+    if (!Number.isInteger(value) || value < MIN_TIMEOUT_SECS || value > MAX_TIMEOUT_SECS) {
+      return null
+    }
+    return value
+  }
 
   async function runConnectivity(targets: ManageModel[]): Promise<void> {
     if (!targets.length || running) return
@@ -255,53 +208,75 @@ export function ModelsBatchTestDialog({
       toast(t('请先选择一把可用的 API Key'), 'err')
       return
     }
-    const timeoutSecs = Math.min(600, Math.max(10, Number(timeoutInput) || 60))
+    const timeoutSecs = parseTimeoutSecs()
+    if (timeoutSecs === null) {
+      toast(t('超时时间需填写 {min}～{max} 之间的整数（秒）', { min: MIN_TIMEOUT_SECS, max: MAX_TIMEOUT_SECS }), 'err')
+      return
+    }
+
     const conc = Math.max(1, Math.min(5, Number(concurrency) || 3))
+    const runId = runSeqRef.current + 1
+    runSeqRef.current = runId
+    const runToken = `batch-conn-${runId}-${newTestId()}`
+    activeRunTokenRef.current = runToken
     abortRef.current = false
     setRunning(true)
 
+    const runnable: ManageModel[] = []
+    let preSkipped = 0
     setConnMap(prev => {
       const next = { ...prev }
-      for (const m of targets) next[rowKeyOf(m)] = { status: 'queued' }
+      for (const model of targets) {
+        const key = rowKeyOf(model)
+        const blockReason = batchConnectivityBlockReason(model, selectedKey)
+        if (blockReason) {
+          next[key] = { status: 'skipped', detail: blockReason }
+          preSkipped += 1
+        } else {
+          next[key] = { status: 'queued' }
+          runnable.push(model)
+        }
+      }
       return next
     })
 
-    const queue = [...targets]
+    if (!runnable.length) {
+      activeRunTokenRef.current = ''
+      setRunning(false)
+      toast(t('所选模型均已跳过（{n} 个不可测，请查看每行说明）', { n: preSkipped }), 'err')
+      return
+    }
+
+    const queue = [...runnable]
     let okCount = 0
     let failCount = 0
+    const isStale = () => abortRef.current || runSeqRef.current !== runId
 
     const worker = async () => {
-      while (queue.length && !abortRef.current) {
+      while (queue.length && !isStale()) {
         const model = queue.shift()
         if (!model) break
         const key = rowKeyOf(model)
         const provider = model.provider || ''
-        if (!modelApiKeyAllows(selectedKey, model.id, provider)) {
-          failCount += 1
-          const detail = t('当前所选 API Key 无权访问该模型')
-          setConnMap(prev => ({ ...prev, [key]: { status: 'fail', detail } }))
-          setLastConnectivityTest(provider, model.id, { status: 'fail', summary: detail })
-          continue
-        }
-
         const testId = newTestId()
         activeTestIdsRef.current.add(testId)
         setConnMap(prev => ({ ...prev, [key]: { status: 'running' } }))
-        setLastConnectivityTest(provider, model.id, { status: 'running', summary: t('正在执行连通性测试…') })
+        beginConnectivityTest(provider, model.id, runToken, t('正在执行连通性测试…'))
 
         try {
           const nonChat = isNonChatModel(model)
           const res = await bridge().workbuddyDesktop?.testModel({
             provider,
             model: model.id,
-            prompt: nonChat ? undefined : '你好',
+            prompt: nonChat ? undefined : DEFAULT_PROMPT,
+            reasoning: nonChat ? '' : batchTestReasoningFor(model),
             stream: nonChat ? false : stream,
-            protocol: defaultProtocolForModel(model),
+            protocol: resolvedModelProtocol(model),
             timeout_secs: timeoutSecs,
             test_id: testId,
           }, selectedKey.key)
 
-          if (abortRef.current) break
+          if (isStale()) break
 
           const status = Number(res?.status) || 0
           const ok = Boolean(res && !res.error && status >= 200 && status < 300)
@@ -311,26 +286,28 @@ export function ModelsBatchTestDialog({
             const totalMs = typeof res?.duration_ms === 'number' ? Math.round(res.duration_ms) : null
             const detail = `HTTP ${status}${ttftMs ? ` · TTFT ${ttftMs}ms` : ''}${totalMs ? ` · ${totalMs}ms` : ''}`
             setConnMap(prev => ({ ...prev, [key]: { status: 'ok', ttftMs, totalMs, httpStatus: status, detail } }))
-            setLastConnectivityTest(provider, model.id, { status: 'ok', ttftMs, totalMs, httpStatus: status, summary: detail })
+            finishConnectivityTest(provider, model.id, runToken, { status: 'ok', ttftMs, totalMs, httpStatus: status, summary: detail })
           } else {
             failCount += 1
             const detail = String(res?.error || (status ? `HTTP ${status}` : t('本机网关未返回有效响应')))
             setConnMap(prev => ({ ...prev, [key]: { status: 'fail', httpStatus: status || null, detail } }))
-            setLastConnectivityTest(provider, model.id, { status: 'fail', httpStatus: status || null, summary: detail })
+            finishConnectivityTest(provider, model.id, runToken, { status: 'fail', httpStatus: status || null, summary: detail })
           }
         } catch (error) {
-          if (abortRef.current) break
+          if (isStale()) break
           failCount += 1
           const detail = errorMessage(error)
           setConnMap(prev => ({ ...prev, [key]: { status: 'fail', detail } }))
-          setLastConnectivityTest(provider, model.id, { status: 'fail', summary: detail })
+          finishConnectivityTest(provider, model.id, runToken, { status: 'fail', summary: detail })
         } finally {
           activeTestIdsRef.current.delete(testId)
         }
       }
     }
 
-    await Promise.all(Array.from({ length: Math.min(conc, targets.length) }, () => worker()))
+    await Promise.all(Array.from({ length: Math.min(conc, runnable.length) }, () => worker()))
+    if (runSeqRef.current !== runId) return
+    activeRunTokenRef.current = ''
     setRunning(false)
     if (!abortRef.current) {
       toast(t('批量测试完成：通过 {ok} 个，失败 {fail} 个', { ok: okCount, fail: failCount }), failCount ? 'err' : undefined)
@@ -343,6 +320,11 @@ export function ModelsBatchTestDialog({
       toast(t('请先选择一把可用的 API Key'), 'err')
       return
     }
+    const timeoutSecs = parseTimeoutSecs()
+    if (timeoutSecs === null) {
+      toast(t('超时时间需填写 {min}～{max} 之间的整数（秒）', { min: MIN_TIMEOUT_SECS, max: MAX_TIMEOUT_SECS }), 'err')
+      return
+    }
     const api = bridge().workbuddyDesktop
     if (!api?.generateFingerprintChallenges || !api?.analyzeFingerprint || !api?.testModel) {
       toast(t('当前环境不支持模型指纹检测接口'), 'err')
@@ -351,46 +333,63 @@ export function ModelsBatchTestDialog({
 
     const rounds = Math.max(1, Math.min(3, Number(fpRounds) || 3))
     const conc = Math.max(1, Math.min(3, Number(concurrency) || 2))
-    const timeoutSecs = Math.min(600, Math.max(10, Number(timeoutInput) || 60))
+    const runId = runSeqRef.current + 1
+    runSeqRef.current = runId
     abortRef.current = false
     setRunning(true)
 
+    const runnable: ManageModel[] = []
     setFpMap(prev => {
       const next = { ...prev }
-      for (const m of targets) {
-        const key = rowKeyOf(m)
-        if (skipNonChat && isNonChatModel(m)) {
+      for (const model of targets) {
+        const key = rowKeyOf(model)
+        const provider = model.provider || ''
+        if (skipNonChat && isNonChatModel(model)) {
           next[key] = { status: 'skipped', skipReason: t('非对话模型不支持指纹检测，已自动跳过') }
         } else {
-          next[key] = { status: 'queued', round: 0, totalRounds: rounds }
+          const blockReason = testBlockReason(provider, model)
+          if (blockReason) {
+            next[key] = { status: 'skipped', skipReason: blockReason }
+          } else if (!modelApiKeyAllows(selectedKey, model.id, provider)) {
+            next[key] = { status: 'fail', verdict: 'error', summary: t('当前所选 API Key 无权访问该模型') }
+          } else {
+            next[key] = { status: 'queued', round: 0, totalRounds: rounds }
+            runnable.push(model)
+          }
         }
       }
       return next
     })
 
-    const runnable = targets.filter(m => !skipNonChat || !isNonChatModel(m))
+    if (!runnable.length) {
+      setRunning(false)
+      return
+    }
+
     const queue = [...runnable]
+    const isStale = () => abortRef.current || runSeqRef.current !== runId
 
     const worker = async () => {
-      while (queue.length && !abortRef.current) {
+      while (queue.length && !isStale()) {
         const model = queue.shift()
         if (!model) break
         const key = rowKeyOf(model)
         const provider = model.provider || ''
-
-        if (!modelApiKeyAllows(selectedKey, model.id, provider)) {
-          setFpMap(prev => ({ ...prev, [key]: { status: 'fail', verdict: 'error', summary: t('当前所选 API Key 无权访问该模型') } }))
-          continue
-        }
+        const protocol = isNonChatModel(model) ? 'chat_completions' : resolvedModelProtocol(model)
 
         try {
           const chRes = await api.generateFingerprintChallenges!({ count: rounds })
+          if (isStale()) break
           const challenges = chRes?.challenges || []
           if (!challenges.length) throw new Error(t('未能生成指纹探针题目'))
 
           const outputs: Array<{ text: string; expected_count: number }> = []
+          let succeededCount = 0
+          let firstErr = ''
+          let shortCircuit = false
+
           for (let i = 0; i < challenges.length; i += 1) {
-            if (abortRef.current) break
+            if (isStale()) break
             const challenge = challenges[i]
             setFpMap(prev => ({ ...prev, [key]: { status: 'running', round: i + 1, totalRounds: challenges.length } }))
             const testId = newTestId()
@@ -400,27 +399,43 @@ export function ModelsBatchTestDialog({
                 provider,
                 model: model.id,
                 prompt: challenge.prompt,
-                stream: false,
-                protocol: 'chat_completions',
+                stream,
+                protocol,
                 timeout_secs: timeoutSecs,
                 test_id: testId,
               }, selectedKey.key)
               const status = Number(res?.status) || 0
-              if (!res || res.error || status < 200 || status >= 300) {
-                throw new Error(String(res?.error || `HTTP ${status || 'ERR'}`))
+              const ok = Boolean(res && !res.error && status >= 200 && status < 300)
+              const text = ok ? String(res?.reply || '') : ''
+              if (ok && text.trim().length > 0) {
+                succeededCount += 1
+              } else if (!firstErr) {
+                firstErr = String(res?.error || t('上游返回 HTTP {status}', { status: status || 0 }))
               }
-              outputs.push({ text: String(res.reply || ''), expected_count: challenge.expected_count })
+              outputs.push({ text, expected_count: challenge.expected_count })
+              if (!ok && i === 0 && (status === 429 || status === 401 || status === 403 || status === 404)) {
+                shortCircuit = true
+                break
+              }
+            } catch (error) {
+              if (!firstErr) firstErr = errorMessage(error)
+              outputs.push({ text: '', expected_count: challenge.expected_count })
             } finally {
               activeTestIdsRef.current.delete(testId)
             }
           }
 
-          if (abortRef.current) break
+          if (isStale()) break
+          if (shortCircuit || succeededCount === 0) {
+            throw new Error(firstErr || t('所有探针轮次均未返回有效正文'))
+          }
 
+          // 与单模型测试默认口径一致：不指定对照模型，走本地指纹库盲测识别
           const analyzeRes = await api.analyzeFingerprint!({
             outputs,
-            reference_model: model.id,
+            reference_model: null,
           })
+          if (isStale()) break
           if (analyzeRes?.status) setBankStatus(analyzeRes.status)
           const analysis = analyzeRes?.analysis
           if (!analysis) throw new Error(t('本地指纹分析返回为空'))
@@ -435,7 +450,7 @@ export function ModelsBatchTestDialog({
             ...prev,
             [key]: {
               status: 'done',
-              round: challenges.length,
+              round: outputs.length,
               totalRounds: challenges.length,
               verdict: analysis.verdict,
               topModel,
@@ -452,7 +467,7 @@ export function ModelsBatchTestDialog({
             summary: analysis.summary,
           })
         } catch (error) {
-          if (abortRef.current) break
+          if (isStale()) break
           const msg = errorMessage(error)
           setFpMap(prev => ({
             ...prev,
@@ -469,60 +484,54 @@ export function ModelsBatchTestDialog({
     }
 
     await Promise.all(Array.from({ length: Math.min(conc, runnable.length) }, () => worker()))
+    if (runSeqRef.current !== runId) return
     setRunning(false)
     if (!abortRef.current) toast(t('批量指纹检测完成，结果已回写至模型列表'))
   }
 
-  const connStats = React.useMemo(() => {
-    let ok = 0, fail = 0, active = 0, queued = 0
-    for (const m of models) {
-      const s = connMap[rowKeyOf(m)]?.status
-      if (s === 'ok') ok += 1
-      else if (s === 'fail') fail += 1
-      else if (s === 'running') active += 1
-      else if (s === 'queued') queued += 1
-    }
-    const finished = ok + fail
-    return { ok, fail, active, queued, finished, pct: models.length ? Math.round((finished / models.length) * 100) : 0 }
-  }, [models, connMap])
-
-  const fpStats = React.useMemo(() => {
-    let match = 0, mismatch = 0, drift = 0, skipped = 0, fail = 0
-    for (const m of models) {
-      const r = fpMap[rowKeyOf(m)]
-      if (!r) continue
-      if (r.status === 'skipped') skipped += 1
-      else if (r.status === 'fail') fail += 1
-      else if (r.status === 'done') {
-        if (r.verdict === 'match') match += 1
-        else if (r.verdict === 'mismatch') mismatch += 1
-        else if (r.verdict === 'drift') drift += 1
-      }
-    }
-    const finished = match + mismatch + drift + skipped + fail
-    return { match, mismatch, drift, skipped, fail, finished, pct: models.length ? Math.round((finished / models.length) * 100) : 0 }
-  }, [models, fpMap])
+  const connStats = React.useMemo(() => computeConnStats(models, connMap), [models, connMap])
+  const fpStats = React.useMemo(() => computeFpStats(models, fpMap), [models, fpMap])
 
   const isConn = mode === 'connectivity'
   const progressPct = isConn ? connStats.pct : fpStats.pct
   const finishedCount = isConn ? connStats.finished : fpStats.finished
   const failCount = isConn ? connStats.fail : fpStats.fail
 
+  const fpRoundOptions = [
+    { value: '1', label: t('1 轮探针（快速）') },
+    { value: '2', label: t('2 轮探针（均衡）') },
+    { value: '3', label: t('3 轮探针（推荐）') },
+  ]
+  const fpRoundLabel = fpRoundOptions.find(item => item.value === fpRounds)?.label || t('{n} 轮探针', { n: fpRounds })
+
+  const concurrencyOptions = [
+    { value: '1', label: t('1 并发（串行）') },
+    { value: '2', label: t('2 并发') },
+    { value: '3', label: t('3 并发') },
+    ...(isConn ? [{ value: '5', label: t('5 并发') }] : []),
+  ]
+  const concurrencyLabel = concurrencyOptions.find(item => item.value === concurrency)?.label || t('{n} 并发', { n: concurrency })
+
+  function handleClose(): void {
+    abortAll(true)
+    onClose()
+  }
+
   return (
-    <Dialog open onOpenChange={open => { if (!open && !running) onClose() }}>
-      <DialogContent className='max-w-[700px]'>
-        <DialogHeader>
+    <Dialog open onOpenChange={open => { if (!open) handleClose() }}>
+      <DialogContent className='w-[min(700px,calc(100vw-48px))]'>
+        <DialogHeader className='shrink-0'>
           <DialogTitle>{isConn ? t('批量模型测试（连通性）') : t('批量模型指纹检测')}</DialogTitle>
           <DialogDescription>
             {isConn
               ? t('对已选 {n} 个模型按并发队列发起真实转发链路探测，结果会实时回写到模型列表中。', { n: models.length })
-              : t('对已选 {n} 个模型发起跨语言随机探针并在本地比对参考指纹库，识别模型漂移与渠道替换。', { n: models.length })}
+              : t('对已选 {n} 个模型发起跨语言随机探针并在本地比对参考指纹库，识别模型漂移与实际底层模型。', { n: models.length })}
           </DialogDescription>
         </DialogHeader>
 
-        <DialogBody className='flex flex-col gap-3'>
+        <DialogBody className='min-h-0 flex-1 gap-3 overflow-hidden'>
           {!isConn ? (
-            <div className='flex items-center justify-between rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs'>
+            <div className='flex shrink-0 items-center justify-between rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs'>
               <span className='flex items-center gap-2'>
                 <Badge variant={bankStatus?.ready ? 'success' : 'outline'} shape='tag'>
                   <BadgeDot />
@@ -538,29 +547,31 @@ export function ModelsBatchTestDialog({
             </div>
           ) : null}
 
-          <ModelApiKeyField
-            {...keyState}
-            value={apiKeyId}
-            onChange={setApiKeyId}
-            id='models-batch-test-api-key'
-            disabled={!keySelectionReady}
-            rememberSelection
-            onRefresh={() => { void keyState.refresh().catch(() => {}) }}
-            t={t}
-          />
+          <div className='shrink-0'>
+            <ModelApiKeyField
+              {...keyState}
+              value={apiKeyId}
+              onChange={setApiKeyId}
+              id='models-batch-test-api-key'
+              disabled={!keySelectionReady}
+              rememberSelection
+              onRefresh={() => { void keyState.refresh().catch(() => {}) }}
+              t={t}
+            />
+          </div>
 
-          <div className='grid grid-cols-1 gap-2.5 rounded-lg border border-border bg-surface-2 p-3 sm:grid-cols-3'>
+          <div className='grid shrink-0 grid-cols-1 gap-2.5 rounded-lg border border-border bg-surface-2 p-3 sm:grid-cols-3'>
             {!isConn ? (
               <Field>
                 <FieldLabel>{t('探测轮数')}</FieldLabel>
-                <Select value={fpRounds} onValueChange={v => setFpRounds(String(v))}>
+                <Select value={fpRounds} disabled={running} onValueChange={v => setFpRounds(String(v))}>
                   <SelectTrigger className='w-full'>
-                    <SelectValue>{t('{n} 轮探针', { n: fpRounds })}</SelectValue>
+                    <SelectValue>{fpRoundLabel}</SelectValue>
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value='1'>{t('1 轮探针（快速）')}</SelectItem>
-                    <SelectItem value='2'>{t('2 轮探针（均衡）')}</SelectItem>
-                    <SelectItem value='3'>{t('3 轮探针（推荐）')}</SelectItem>
+                    {fpRoundOptions.map(option => (
+                      <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </Field>
@@ -568,35 +579,41 @@ export function ModelsBatchTestDialog({
 
             <Field>
               <FieldLabel>{t('并发数')}</FieldLabel>
-              <Select value={concurrency} onValueChange={v => setConcurrency(String(v))}>
+              <Select value={concurrency} disabled={running} onValueChange={v => setConcurrency(String(v))}>
                 <SelectTrigger className='w-full'>
-                  <SelectValue>{t('{n} 并发', { n: concurrency })}</SelectValue>
+                  <SelectValue>{concurrencyLabel}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value='1'>{t('1 并发（串行）')}</SelectItem>
-                  <SelectItem value='2'>{t('2 并发')}</SelectItem>
-                  <SelectItem value='3'>{t('3 并发')}</SelectItem>
-                  {isConn ? <SelectItem value='5'>{t('5 并发')}</SelectItem> : null}
+                  {concurrencyOptions.map(option => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </Field>
 
-            {isConn ? (
-              <Field>
-                <FieldLabel>{t('单模型超时（秒）')}</FieldLabel>
-                <Input value={timeoutInput} onChange={e => setTimeoutInput(e.target.value)} disabled={running} />
-              </Field>
-            ) : null}
+            <Field>
+              <FieldLabel>{isConn ? t('单模型超时（秒）') : t('单轮超时（秒）')}</FieldLabel>
+              <Input
+                type='number'
+                min={MIN_TIMEOUT_SECS}
+                max={MAX_TIMEOUT_SECS}
+                step={1}
+                placeholder={String(DEFAULT_TIMEOUT_SECS)}
+                value={timeoutInput}
+                onChange={e => setTimeoutInput(e.target.value)}
+                disabled={running}
+              />
+            </Field>
 
-            {isConn ? (
-              <Field>
-                <FieldLabel>{t('流式响应')}</FieldLabel>
-                <div className='flex h-9 items-center gap-2'>
-                  <Switch checked={stream} disabled={running} onCheckedChange={setStream} />
-                  <span className='text-xs text-subtle'>{stream ? t('开启（测 TTFT）') : t('关闭')}</span>
-                </div>
-              </Field>
-            ) : (
+            <Field>
+              <FieldLabel>{t('流式响应')}</FieldLabel>
+              <div className='flex h-9 items-center gap-2'>
+                <Switch checked={stream} disabled={running} onCheckedChange={setStream} />
+                <span className='text-xs text-subtle'>{stream ? (isConn ? t('开启（测 TTFT）') : t('开启（推荐）')) : t('关闭')}</span>
+              </div>
+            </Field>
+
+            {!isConn ? (
               <Field>
                 <FieldLabel>{t('非对话模型')}</FieldLabel>
                 <div className='flex h-9 items-center gap-2'>
@@ -604,10 +621,10 @@ export function ModelsBatchTestDialog({
                   <span className='text-xs text-subtle'>{t('自动跳过')}</span>
                 </div>
               </Field>
-            )}
+            ) : null}
           </div>
 
-          <div className='flex flex-col gap-1.5'>
+          <div className='flex shrink-0 flex-col gap-1.5'>
             <div className='flex flex-wrap items-center justify-between gap-2'>
               <div className='flex flex-wrap items-center gap-1.5'>
                 {isConn ? (
@@ -615,16 +632,21 @@ export function ModelsBatchTestDialog({
                     <Badge variant='outline' shape='tag'>{t('总计 {n}', { n: models.length })}</Badge>
                     <Badge variant='success' shape='tag'>{t('通过 {n}', { n: connStats.ok })}</Badge>
                     <Badge variant='destructive' shape='tag'>{t('失败 {n}', { n: connStats.fail })}</Badge>
+                    {connStats.skipped > 0 ? <Badge variant='outline' shape='tag'>{t('已跳过 {n}', { n: connStats.skipped })}</Badge> : null}
                     {connStats.active > 0 ? <Badge variant='brand' shape='tag'>{t('测试中 {n}', { n: connStats.active })}</Badge> : null}
                     {connStats.queued > 0 ? <Badge variant='outline' shape='tag'>{t('排队 {n}', { n: connStats.queued })}</Badge> : null}
                   </>
                 ) : (
                   <>
-                    <Badge variant='success' shape='tag'>{t('一致 {n}', { n: fpStats.match })}</Badge>
-                    <Badge variant='destructive' shape='tag'>{t('疑似替换 {n}', { n: fpStats.mismatch })}</Badge>
-                    <Badge variant='warning' shape='tag'>{t('漂移 {n}', { n: fpStats.drift })}</Badge>
+                    {fpStats.match > 0 ? <Badge variant='success' shape='tag'>{t('一致 {n}', { n: fpStats.match })}</Badge> : null}
+                    {fpStats.mismatch > 0 ? <Badge variant='destructive' shape='tag'>{t('疑似替换 {n}', { n: fpStats.mismatch })}</Badge> : null}
+                    {fpStats.drift > 0 ? <Badge variant='warning' shape='tag'>{t('漂移 {n}', { n: fpStats.drift })}</Badge> : null}
+                    {fpStats.blind > 0 ? <Badge variant='brand' shape='tag'>{t('盲测完成 {n}', { n: fpStats.blind })}</Badge> : null}
+                    {fpStats.notModel > 0 ? <Badge variant='warning' shape='tag'>{t('疑似非模型 {n}', { n: fpStats.notModel })}</Badge> : null}
+                    {fpStats.unscorable > 0 ? <Badge variant='outline' shape='tag'>{t('暂不可评分 {n}', { n: fpStats.unscorable })}</Badge> : null}
                     {fpStats.skipped > 0 ? <Badge variant='outline' shape='tag'>{t('已跳过 {n}', { n: fpStats.skipped })}</Badge> : null}
                     {fpStats.fail > 0 ? <Badge variant='destructive' shape='tag'>{t('失败 {n}', { n: fpStats.fail })}</Badge> : null}
+                    {finishedCount === 0 ? <Badge variant='outline' shape='tag'>{t('待检测 {n}', { n: models.length })}</Badge> : null}
                   </>
                 )}
               </div>
@@ -639,135 +661,38 @@ export function ModelsBatchTestDialog({
             </Progress>
           </div>
 
-          <div className='flex max-h-[300px] flex-col gap-1.5 overflow-y-auto pr-0.5'>
+          <div className='flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5'>
             {models.map(model => {
               const key = rowKeyOf(model)
-              const provLabel = model.providerLabel || providerLabelOf(model.provider || '')
+              const provider = model.provider || ''
               if (isConn) {
-                const res = connMap[key]
                 return (
-                  <div key={key} className='flex flex-col gap-1 rounded-lg border border-border bg-surface px-3 py-2'>
-                    <div className='flex items-center justify-between gap-2'>
-                      <div className='flex min-w-0 items-center gap-2'>
-                        {res?.status === 'running' ? (
-                          <Spinner className='size-3.5 flex-none text-[var(--primary)]' />
-                        ) : res?.status === 'ok' ? (
-                          <span className='flex-none text-[var(--ok,#16a34a)]'><CheckCircleIcon /></span>
-                        ) : res?.status === 'fail' ? (
-                          <span className='flex-none text-[var(--err,#dc2626)]'><AlertCircleIcon /></span>
-                        ) : (
-                          <BadgeDot className='flex-none bg-[var(--text-3)]' />
-                        )}
-                        <span className='truncate font-mono text-xs font-semibold'>{model.id}</span>
-                        <span className='flex-none text-[11px] text-subtle'>{provLabel}</span>
-                      </div>
-                      <div className='flex flex-none items-center gap-2'>
-                        {res?.status === 'ok' ? (
-                          <Badge variant='success' shape='tag'>{res.ttftMs ? `${res.ttftMs}ms` : t('通过')}</Badge>
-                        ) : res?.status === 'fail' ? (
-                          <Badge variant='destructive' shape='tag'>{t('失败')}</Badge>
-                        ) : res?.status === 'running' ? (
-                          <Badge variant='brand' shape='tag'>{t('测试中…')}</Badge>
-                        ) : res?.status === 'queued' ? (
-                          <Badge variant='outline' shape='tag'>{t('排队中')}</Badge>
-                        ) : (
-                          <Badge variant='outline' shape='tag'>{t('待测试')}</Badge>
-                        )}
-                      </div>
-                    </div>
-                    {res?.detail ? (
-                      <div className={cn('pl-5 text-[11.5px]', res.status === 'fail' ? 'text-[var(--err,#dc2626)]' : 'text-subtle')}>
-                        {res.detail}
-                      </div>
-                    ) : null}
-                  </div>
+                  <ConnectivityBatchRow
+                    key={key}
+                    model={model}
+                    state={connMap[key]}
+                    preflightHint={batchConnectivityBlockReason(model, selectedKey)}
+                  />
                 )
               }
-
-              const res = fpMap[key]
-              const hasCandidates = Boolean(res?.candidates && res.candidates.length > 0)
-              const expanded = expandedKey === key
+              const fpPreflight = skipNonChat && isNonChatModel(model)
+                ? ''
+                : testBlockReason(provider, model)
               return (
-                <div
+                <FingerprintBatchRow
                   key={key}
-                  className={cn(
-                    'flex flex-col gap-1.5 rounded-lg border border-border bg-surface px-3 py-2',
-                    hasCandidates && 'cursor-pointer hover:border-[var(--primary)]',
-                  )}
-                  onClick={() => {
-                    if (!hasCandidates) return
-                    setExpandedKey(prev => (prev === key ? null : key))
-                  }}
-                >
-                  <div className='flex items-center justify-between gap-2'>
-                    <div className='flex min-w-0 items-center gap-2'>
-                      {res?.status === 'running' ? (
-                        <Spinner className='size-3.5 flex-none text-[var(--primary)]' />
-                      ) : (
-                        <FingerprintIcon size={14} />
-                      )}
-                      <span className='truncate font-mono text-xs font-semibold'>{model.id}</span>
-                      <span className='flex-none text-[11px] text-subtle'>{provLabel}</span>
-                    </div>
-                    <div className='flex flex-none items-center gap-2'>
-                      {res?.status === 'running' ? (
-                        <Badge variant='brand' shape='tag'>{t('第 {r}/{t} 轮…', { r: res.round || 1, t: res.totalRounds || 3 })}</Badge>
-                      ) : res?.status === 'skipped' ? (
-                        <Badge variant='outline' shape='tag'>{t('已跳过')}</Badge>
-                      ) : res?.status === 'done' || res?.status === 'fail' ? (() => {
-                        const meta = fingerprintVerdictMeta(res.verdict || 'error')
-                        const label = res.verdict === 'mismatch' && res.topModel
-                          ? `${meta.label} → ${res.topModel}`
-                          : meta.label
-                        return (
-                          <>
-                            {typeof res.probability === 'number' ? (
-                              <span className='font-mono text-[11px] text-subtle'>
-                                {Math.round(res.probability * 100)}%
-                              </span>
-                            ) : null}
-                            <Badge variant={meta.variant} shape='tag'>{label}</Badge>
-                          </>
-                        )
-                      })() : res?.status === 'queued' ? (
-                        <Badge variant='outline' shape='tag'>{t('排队中')}</Badge>
-                      ) : isNonChatModel(model) ? (
-                        <Badge variant='outline' shape='tag'>{t('非对话模型')}</Badge>
-                      ) : (
-                        <Badge variant='outline' shape='tag'>{t('待检测')}</Badge>
-                      )}
-                    </div>
-                  </div>
-                  {res?.skipReason || res?.summary ? (
-                    <div className='pl-5 text-[11.5px] text-subtle'>
-                      {res.skipReason || res.summary}
-                      {hasCandidates ? (
-                        <span className='ml-2 text-[var(--primary)]'>
-                          {expanded ? t('收起分布 ▴') : t('查看候选分布 ▾')}
-                        </span>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {expanded && res?.candidates?.length ? (
-                    <div className='ml-5 flex flex-col gap-1.5 rounded-md border border-hairline bg-surface-2 p-2'>
-                      {res.candidates.map(c => (
-                        <div key={c.model} className='grid grid-cols-[140px_minmax(0,1fr)_40px] items-center gap-2 text-[11px]'>
-                          <span className='truncate font-mono'>{c.model}</span>
-                          <div className='h-1.5 overflow-hidden rounded-full bg-border'>
-                            <div className='h-full rounded-full bg-[var(--primary)]' style={{ width: `${Math.min(100, Math.max(0, c.share))}%` }} />
-                          </div>
-                          <span className='text-right font-mono text-subtle'>{c.share}%</span>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
+                  model={model}
+                  state={fpMap[key]}
+                  preflightHint={fpPreflight}
+                  expanded={expandedKey === key}
+                  onToggleExpand={() => setExpandedKey(prev => (prev === key ? null : key))}
+                />
               )
             })}
           </div>
         </DialogBody>
 
-        <DialogFooter>
+        <DialogFooter className='shrink-0'>
           {running ? (
             <Button variant='destructive' size='sm' onClick={() => abortAll(false)}>
               {isConn ? t('中止测试') : t('中止检测')}
@@ -805,8 +730,8 @@ export function ModelsBatchTestDialog({
               </Button>
             </>
           )}
-          <Button variant='ghost' size='sm' disabled={running} onClick={onClose}>
-            {t('关闭')}
+          <Button variant='ghost' size='sm' onClick={handleClose}>
+            {running ? t('关闭并中止') : t('关闭')}
           </Button>
         </DialogFooter>
       </DialogContent>

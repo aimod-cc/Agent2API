@@ -1409,6 +1409,9 @@ function applySessionSnapshot(rawNext) {
   renderTopbarStatus();
   if (accounts !== previousAccounts) renderAccountsView();
   publishRefreshStatus({ error: '' });
+  if (Array.isArray(next.claimVerificationPending) && next.claimVerificationPending.length > 0) {
+    window.wbZcodeClaimVerification?.wake?.(next.claimVerificationPending);
+  }
   markInitialLoadSettled();
   return true;
 }
@@ -1806,11 +1809,10 @@ setInterval(() => {
   }
 }, 20_000);
 
-// 「软件版本检查」结果的轮询：读**后端缓存**，不自己打 GitHub。
+// 「软件版本检查」结果的轮询：读**后端缓存**，不直接发公网检查请求。
 //
-// 真正的检查在后端定时任务里跑（定时任务页的「软件版本检查」，默认每 20 分钟一次，
-// 排期与结果都持久化在库里）；这里只是读一次缓存来亮/灭侧栏徽标与弹更新弹窗 ——
-// 匿名限额 60 次/小时且**按出口 IP 计**，前端再自己查一遍就是白白多花一份额度。
+// 真正的检查在后端定时任务里跑（定时任务页的「软件检查更新」，默认每 60 分钟一次，
+// 排期与结果都持久化在库里）；这里只是读一次缓存来亮/灭侧栏徽标与弹更新弹窗。
 //
 // ── 为什么是自适应节奏而不是固定 1 分钟 ──────────────────────
 // 首屏可能正好落在「后端刚起、定时任务那一轮还在跑」的窗口里：这时缓存还没有

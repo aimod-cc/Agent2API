@@ -4,9 +4,21 @@ export type PanelRevisions = {
   usage: number
   connections: number
   proxies: number
+  claimVerification?: number
 }
 
-export type PanelChanges = { [K in keyof PanelRevisions]: boolean }
+export type PanelReadyPayload = PanelRevisions & {
+  claimVerificationActive?: boolean
+}
+
+export type PanelChanges = {
+  accounts: boolean
+  balances: boolean
+  usage: boolean
+  connections: boolean
+  proxies: boolean
+  claimVerification: boolean
+}
 export type PanelConnection = 'connecting' | 'connected' | 'disconnected' | 'paused'
 
 export const PANEL_EVENTS_PATH = '/api/panel/events'
@@ -19,11 +31,27 @@ export type PanelEventOptions = {
   connection?: (status: PanelConnection) => void
   baseline?: PanelRevisions | null
   onRevisions?: (revisions: PanelRevisions) => void
-  onInitialReady?: (revisions: PanelRevisions) => void
+  onInitialReady?: (revisions: PanelReadyPayload) => void
 }
 
-const allChanges = (): PanelChanges => ({ accounts: true, balances: true, usage: true, connections: true, proxies: true })
-const fields: Array<keyof PanelRevisions> = ['accounts', 'balances', 'usage', 'connections', 'proxies']
+const emptyChanges = (): PanelChanges => ({
+  accounts: false,
+  balances: false,
+  usage: false,
+  connections: false,
+  proxies: false,
+  claimVerification: false,
+})
+const allChanges = (): PanelChanges => ({
+  accounts: true,
+  balances: true,
+  usage: true,
+  connections: true,
+  proxies: true,
+  claimVerification: true,
+})
+const requiredFields = ['accounts', 'balances', 'usage', 'connections', 'proxies'] as const
+const changeFields: Array<keyof PanelChanges> = ['accounts', 'balances', 'usage', 'connections', 'proxies', 'claimVerification']
 
 export async function readSseEvents(response: Response, signal: AbortSignal, receive: (event: string, data: string) => void) {
   const reader = response.body?.getReader()
@@ -78,9 +106,12 @@ export async function readSseEvents(response: Response, signal: AbortSignal, rec
   }
 }
 
-function revisionsOf(text: string): PanelRevisions {
-  const value = JSON.parse(text) as PanelRevisions
-  if (!value || fields.some(field => !Number.isSafeInteger(value[field]) || value[field] < 0)) {
+function revisionsOf(text: string): PanelReadyPayload {
+  const value = JSON.parse(text) as PanelReadyPayload
+  if (!value || requiredFields.some(field => !Number.isSafeInteger(value[field]) || (value[field] as number) < 0)) {
+    throw new Error('实时通知版本无效')
+  }
+  if (value.claimVerification !== undefined && (!Number.isSafeInteger(value.claimVerification) || value.claimVerification < 0)) {
     throw new Error('实时通知版本无效')
   }
   return value
@@ -98,7 +129,7 @@ export function subscribePanelEvents(options: PanelEventOptions): () => void {
   let fallbackBusy = false
   let revisions: PanelRevisions | null = options.baseline ?? null
   let status: PanelConnection = 'paused'
-  let pending: PanelChanges = { accounts: false, balances: false, usage: false, connections: false, proxies: false }
+  let pending: PanelChanges = emptyChanges()
 
   const setStatus = (next: PanelConnection) => {
     if (status === next) return
@@ -106,12 +137,12 @@ export function subscribePanelEvents(options: PanelEventOptions): () => void {
     options.connection?.(next)
   }
   const queue = (changes: PanelChanges) => {
-    for (const field of fields) pending[field] ||= changes[field]
-    if (batchTimer || !fields.some(field => pending[field])) return
+    for (const field of changeFields) pending[field] ||= changes[field]
+    if (batchTimer || !changeFields.some(field => pending[field])) return
     batchTimer = setTimeout(() => {
       batchTimer = undefined
       const changes = pending
-      pending = { accounts: false, balances: false, usage: false, connections: false, proxies: false }
+      pending = emptyChanges()
       if (!disposed && !document.hidden) options.changed(changes)
     }, 100)
   }
@@ -137,7 +168,7 @@ export function subscribePanelEvents(options: PanelEventOptions): () => void {
       return
     }
     const changes = !previous ? allChanges()
-      : Object.fromEntries(fields.map(field => [field, previous[field] !== next[field]])) as PanelChanges
+      : Object.fromEntries(changeFields.map(field => [field, (previous[field] ?? 0) !== (next[field] ?? 0)])) as PanelChanges
     queue(changes)
   }
   const connect = async () => {

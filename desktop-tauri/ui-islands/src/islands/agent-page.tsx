@@ -240,12 +240,12 @@ function ClientDetail({client, tab, onTabChange, onOpenEditor}:{client:AgentClie
     <div className='agent-dhead'><ClientAvatar client={client} size='lg'/><div className='agent-dtitle'><h3>{client.name}</h3>
       <div className='agent-meta'><span>{client.vendor}</span>{client.version ? <span>{client.version}</span> : client.id === 'dsh' ? <span>{t('版本未识别')}</span> : null}
         {!client.writable && <span>{detectionLabel(client)}</span>}
-        {client.id === 'dsh' && dshTarget && <span>{dshTargetLabel(dshTarget.profile, dshTarget.label)}</span>}</div></div>
+        {dshTarget && <span>{client.id === 'dsh' ? dshTargetLabel(dshTarget.profile, dshTarget.label) : dshTarget.label}</span>}</div></div>
       <div className='agent-dhead-actions'>
         <Button size='sm' variant='default' disabled={busy || Boolean(addReason)} title={addReason || undefined} onClick={add}><AgentIcon name='plus' />{t('新增配置')}</Button>
         <AgentActions label={t('客户端选项')} disabled={busy} actions={[
           { label: t('重新检测'), onClick: () => void loadPanel({ force: true }) },
-          { label: client.id === 'dsh' ? t('选择配置目标') : t('指定配置路径'), onClick: () => setPathOpen(true) },
+          { label: (client.id === 'dsh' || Boolean(client.configTargets?.length)) ? t('选择配置目标') : t('指定配置路径'), onClick: () => setPathOpen(true) },
           ...(client.id === 'codex' && client.writable ? [{ label: t('全局上下文与压缩设置'), onClick: () => setCodexContextDialog('edit') }] : []),
           ...(client.applied.canUndo ? [{ label: t('撤销上次应用'), onClick: () => setRestore('restore') }] : []),
           ...(client.applied.canDisconnect ? [{ label: t('解除接入本网关'), onClick: () => setRestore('disconnect') }] : []),

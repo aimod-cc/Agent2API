@@ -66,13 +66,19 @@ export function ZcodeCaptchaStatus({ accountId, disabled = false, onBusy }: {
     generation.current++
     setView({ accountId, pool: null, mint: null, phase: '' })
     void refresh()
-    const timer = window.setInterval(() => void refresh(), 15000)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refresh()
+    }, 15000)
+    const onVisibility = () => {
+      if (!document.hidden) void refresh()
+    }
     const onStatus = (event: Event) => {
       if (!mounted.current || latest.current.accountId !== accountId
         || (event as CustomEvent<MintStatus>).detail?.accountId !== accountId) return
       setView(previous => ({ ...previous, mint: mintForAccount(accountId) }))
       void refresh()
     }
+    document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('zcode-captcha-status', onStatus)
     return () => {
       mounted.current = false
@@ -82,6 +88,7 @@ export function ZcodeCaptchaStatus({ accountId, disabled = false, onBusy }: {
       controller.current = null
       latest.current.onBusy?.(false)
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('zcode-captcha-status', onStatus)
     }
   }, [accountId, refresh])

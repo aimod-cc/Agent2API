@@ -330,19 +330,47 @@ impl Call {
 
     pub(crate) fn validate(&self, provider: &str) -> Result<(), GatewayError> {
         if let Some(source) = &self.session.local_source {
-            if !source.is_current() { return Err(unavailable()); }
+            if !source.is_current() {
+                return Err(super::unavailable_because("call.local_source_revoked", "原面板会话已失效或过期"));
+            }
         }
-        let task = self.task.upgrade().ok_or_else(unavailable)?;
+        let task = self
+            .task
+            .upgrade()
+            .ok_or_else(|| super::unavailable_because("call.task_dropped", "登录任务句柄已释放"))?;
         let current = session(&task)?;
-        let owner = self.owner.upgrade().ok_or_else(unavailable)?;
-        if !Arc::ptr_eq(&current, &self.session) || provider != self.session.provider
+        let owner = self
+            .owner
+            .upgrade()
+            .ok_or_else(|| super::unavailable_because("call.owner_dropped", "登录适配器已释放"))?;
+        if !Arc::ptr_eq(&current, &self.session)
+            || provider != self.session.provider
             || owner.provider_id() != provider
-            || !task.adapter().is_some_and(|adapter| Arc::ptr_eq(&adapter, &owner)) { return Err(unavailable()); }
-        let state = self.session.state.lock().map_err(|_| unavailable())?;
-        if !self.session.valid() || state.active.as_deref() != Some(self.id.as_str()) { return Err(unavailable()); }
+            || !task.adapter().is_some_and(|adapter| Arc::ptr_eq(&adapter, &owner))
+        {
+            return Err(super::unavailable_because("call.session_or_adapter_mismatch", "托管会话或插件适配器已切换"));
+        }
+        let state = self
+            .session
+            .state
+            .lock()
+            .map_err(|_| super::unavailable_because("call.state_lock_poisoned", "托管会话状态锁异常"))?;
+        if !self.session.valid() {
+            return Err(super::unavailable_because("call.session_invalid", "托管会话已取消或过期"));
+        }
+        if state.active.as_deref() != Some(self.id.as_str()) {
+            return Err(super::unavailable_because("call.active_mismatch", "当前托管步骤已被替换或结束"));
+        }
         if let Some(runtime) = &state.runtime {
-            if runtime.stopped.is_cancelled() || !(runtime.alive)() { return Err(unavailable()); }
-        } else if self.action != Action::Start { return Err(unavailable()); }
+            if runtime.stopped.is_cancelled() {
+                return Err(super::unavailable_because("call.runtime_stopped", "插件运行体已停止"));
+            }
+            if !(runtime.alive)() {
+                return Err(super::unavailable_because("call.runtime_not_alive", "插件宿主已停用或换代"));
+            }
+        } else if self.action != Action::Start {
+            return Err(super::unavailable_because("call.runtime_missing", "插件运行体尚未绑定"));
+        }
         Ok(())
     }
 
@@ -371,16 +399,28 @@ impl Call {
     pub(crate) fn with_trae_login_source<R>(&self,
         action: impl FnOnce() -> Result<R, GatewayError>,
     ) -> Result<R, GatewayError> {
-        if !super::trae::applies(self.provider(), self.method_index()) { return Err(unavailable()); }
-        let source = self.session.local_source.as_ref().ok_or_else(unavailable)?;
-        source.with_current(action).ok_or_else(unavailable)?
+        if !super::trae::applies(self.provider(), self.method_index()) {
+            return Err(super::unavailable_because("call.trae_not_applicable", "非 Trae 托管网页登录"));
+        }
+        let source = self
+            .session
+            .local_source
+            .as_ref()
+            .ok_or_else(|| super::unavailable_because("call.trae_source_missing", "缺少面板会话来源"))?;
+        source
+            .with_current(action)
+            .ok_or_else(|| super::unavailable_because("call.trae_source_revoked", "原面板会话已失效或过期"))?
     }
 
     pub(crate) fn runtime_matches(&self, identity: usize, generation: u64) -> Result<(), GatewayError> {
         self.validate(&self.session.provider)?;
-        let state = self.session.state.lock().map_err(|_| unavailable())?;
+        let state = self
+            .session
+            .state
+            .lock()
+            .map_err(|_| super::unavailable_because("call.runtime_state_poisoned", "托管会话状态锁异常"))?;
         if !state.runtime.as_ref().is_some_and(|runtime| runtime.identity == identity && runtime.generation == generation) {
-            return Err(unavailable());
+            return Err(super::unavailable_because("call.runtime_generation_mismatch", "插件运行体实例或代数已变化"));
         }
         Ok(())
     }

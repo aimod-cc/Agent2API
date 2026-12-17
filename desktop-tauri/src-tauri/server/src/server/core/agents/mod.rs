@@ -16,6 +16,7 @@ mod dsh_document;
 #[cfg(windows)]
 mod dsh_windows;
 pub mod files;
+pub mod hermes_paths;
 mod json_edit;
 pub mod model_config;
 pub mod native;
