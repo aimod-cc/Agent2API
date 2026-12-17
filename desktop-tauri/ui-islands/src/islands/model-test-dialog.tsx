@@ -35,7 +35,7 @@ import {
 } from './accounts-shared'
 import * as customSource from './models-custom-source'
 import type { ManageModel } from './models-custom-source'
-import { POSITIVE_REASONING_LEVELS, levels as reasoningLevels } from './models-reasoning'
+import { POSITIVE_REASONING_LEVELS, levels as reasoningLevels, modelReasoning } from './models-reasoning'
 import {
   bindingsOf, errorMessage, getSnapshot, levelOf, modelRowOf, providerLabelOf, toast,
 } from './models-panel-state'
@@ -144,6 +144,27 @@ export function highestReasoningLevel(levels: readonly string[]): string {
   }
   if (best) return best
   return levels[levels.length - 1]?.trim() || ''
+}
+
+/**
+ * 计算测试弹窗的默认思考等级（空串 = 跟随映射）：
+ * - 非对话模型或指纹检测模式：保持跟随映射，避免高思考档导致探针慢/截断/得分漂移；
+ * - 该行已启用且映射已绑定思考等级：保持跟随映射，避免界面显示与实际映射覆盖冲突；
+ * - 仅当模型明确声明了支持的思考档位且未禁用绑定时，自动选中其支持的最高正向档位，
+ *   未声明思考能力的模型不回落注入通用最高档（避免向不识别参数的自定义/普通上游发送 max）。
+ */
+export function defaultTestReasoning(options: {
+  mode: ModelTestMode
+  isNonChat: boolean
+  model?: ManageModel | null
+  hasActiveBoundLevel?: boolean
+}): string {
+  const { mode, isNonChat, model, hasActiveBoundLevel = false } = options
+  if (isNonChat || mode !== 'connectivity' || !model || hasActiveBoundLevel) return ''
+  const info = modelReasoning(model)
+  if (!info.declared || info.bindingSupported === false) return ''
+  const declaredPositive = info.levels.filter(level => !['off', 'none'].includes(level.toLowerCase()))
+  return highestReasoningLevel(declaredPositive)
 }
 
 const FALLBACK_PROTOCOLS: Array<{ value: string; label: string }> = [
@@ -325,7 +346,16 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     ? reasoningLevels(getSnapshot().data, model)
         .filter(level => !['off', 'none'].includes(level.toLowerCase()))
     : []
-  const defaultReasoning = highestReasoningLevel(levelOptions)
+  const defaultClosed = Boolean(model && bindingsOf(model).find(binding => binding.isDefault)?.enabled === false)
+  const boundLevel = model ? levelOf(model.id, model.id, provider) : ''
+  const hasActiveBoundLevel = !defaultClosed && Boolean(boundLevel)
+  const defaultReasoningFor = (nextMode: ModelTestMode): string => defaultTestReasoning({
+    mode: nextMode,
+    isNonChat,
+    model,
+    hasActiveBoundLevel,
+  })
+  const initialReasoning = defaultReasoningFor(mode)
 
   // 指纹检测参数（对照模型默认不指定，探测轮数默认 3 轮）
   const [refModel, setRefModel] = React.useState<string>(REF_UNSET)
@@ -336,14 +366,31 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   const [bankBusy, setBankBusy] = React.useState(false)
   const bankAutoFetchedRef = React.useRef(false)
 
+  const [proxy, setProxy] = React.useState('')
+  const [pool, setPool] = React.useState<PoolItem[] | null>(null)
+  const [poolError, setPoolError] = React.useState('')
+  const [reasoning, setReasoning] = React.useState(() => initialReasoning)
+  const reasoningTouchedRef = React.useRef(false)
+  const defaultReasoningForRef = React.useRef(defaultReasoningFor)
+  defaultReasoningForRef.current = defaultReasoningFor
+
   React.useEffect(() => {
+    const nextMode: ModelTestMode = !isNonChat && target.initialMode === 'fingerprint' ? 'fingerprint' : 'connectivity'
+    setMode(nextMode)
     setProtocol(defaultProtocol)
     setPrompt(defaultPromptFor(defaultProtocol))
     setImageSize('')
     setRefImages([])
-    setReasoning(defaultReasoning)
-    if (isNonChat) setMode('connectivity')
-  }, [target.provider, target.id, defaultProtocol, isNonChat, defaultReasoning])
+    reasoningTouchedRef.current = false
+    setReasoning(defaultReasoningForRef.current(nextMode))
+  }, [target.provider, target.id, target.initialMode, defaultProtocol, isNonChat])
+
+  function handleModeChange(next: ModelTestMode): void {
+    setMode(next)
+    if (!reasoningTouchedRef.current) {
+      setReasoning(defaultReasoningFor(next))
+    }
+  }
 
   function handleProtocolChange(next: string): void {
     const prevDefault = defaultPromptFor(protocol)
@@ -352,11 +399,6 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       setPrompt(defaultPromptFor(next))
     }
   }
-
-  const [proxy, setProxy] = React.useState('')
-  const [pool, setPool] = React.useState<PoolItem[] | null>(null)
-  const [poolError, setPoolError] = React.useState('')
-  const [reasoning, setReasoning] = React.useState(() => defaultReasoning)
   const [stream, setStream] = React.useState(true)
   const [timeoutInput, setTimeoutInput] = React.useState(String(DEFAULT_TIMEOUT_SECS))
   const keyState = useModelApiKeys(async () => {
@@ -946,8 +988,6 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     )
   }
 
-  const defaultClosed = bindingsOf(model).find(binding => binding.isDefault)?.enabled === false
-  const boundLevel = levelOf(model.id, model.id, provider)
   const aliases = bindingsOf(model)
     .filter(binding => !binding.isDefault)
     .map(binding => binding.alias)
@@ -1158,7 +1198,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
               <SegmentedControl
                 aria-label={t('测试模式')}
                 value={mode}
-                onValueChange={val => setMode(val as ModelTestMode)}
+                onValueChange={val => handleModeChange(val as ModelTestMode)}
                 options={[
                   { value: 'connectivity', label: t('连通性测试') },
                   { value: 'fingerprint', label: t('指纹检测') },
@@ -1386,7 +1426,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
             <div className='grid grid-cols-1 gap-4 sm:grid-cols-3'>
               <div className='flex flex-col gap-1.5'>
                 <Label htmlFor='model-test-reasoning'>{t('思考等级')}</Label>
-                <Select value={reasoning} onValueChange={next => setReasoning(String(next))}>
+                <Select value={reasoning} onValueChange={next => { reasoningTouchedRef.current = true; setReasoning(String(next)) }}>
                   <SelectTrigger id='model-test-reasoning' className='w-full'>
                     <SelectValue className='min-w-0 truncate'>
                       {reasoning ? t('{level}（本次指定）', { level: reasoning }) : followLabel}
