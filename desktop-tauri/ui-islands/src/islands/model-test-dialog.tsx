@@ -48,6 +48,12 @@ import { useRememberedModelApiKey } from '../../../ui-shared/model-api-key-memor
 import { gatewayBase } from './assistant-state'
 import { ModelTestResult, modelTestOk as isOk, type ModelTestSlot as Slot, type TestModelResponse } from './model-test-result'
 import {
+  beginConnectivityTest,
+  cancelConnectivityRun,
+  finishConnectivityTest,
+  updateConnectivityRunning,
+} from './model-test-store'
+import {
   DEFAULT_IMAGE_EDIT_PROMPT,
   DEFAULT_IMAGE_GENERATE_PROMPT,
   ModelTestImageControls,
@@ -119,11 +125,11 @@ function bridge(): WindowBridge {
 
 /* ─── 常量 ─────────────────────────────────── */
 
-const DEFAULT_PROMPT = '你好'
+export const DEFAULT_PROMPT = '你好'
 const MAX_PROMPT_CHARS = 4000
-const DEFAULT_TIMEOUT_SECS = 180
-const MIN_TIMEOUT_SECS = 10
-const MAX_TIMEOUT_SECS = 600
+export const DEFAULT_TIMEOUT_SECS = 180
+export const MIN_TIMEOUT_SECS = 10
+export const MAX_TIMEOUT_SECS = 600
 const REF_UNSET = '__unset__'
 
 export type FingerprintRefOption = {
@@ -264,7 +270,7 @@ function pickSummaryForTable(slots: ModelFingerprintSlot[]): FingerprintAnalysis
     || analyses[0]
 }
 
-function imageCapabilitiesOf(model?: ManageModel | null): {
+export function imageCapabilitiesOf(model?: ManageModel | null): {
   isImage: boolean
   supportsGen: boolean
   supportsEdit: boolean
@@ -459,6 +465,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   const [folds, setFolds] = React.useState<ReadonlySet<string>>(() => new Set())
 
   const seq = React.useRef(0)
+  const connRunTokenRef = React.useRef('')
   const slotsRef = React.useRef<Slot[]>([])
   slotsRef.current = slots
   const fpSlotsRef = React.useRef<ModelFingerprintSlot[]>([])
@@ -544,11 +551,15 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     }
   }, [bankBusy])
 
-  /** 中止在途请求：seq 自增 + 逐个置位取消令牌 */
+  /** 中止在途请求：seq 自增 + 逐个置位取消令牌 + 复位列表行测试胶囊 */
   const abort = React.useCallback((quiet = false) => {
     const inflightConn = slotsRef.current.filter(slot => slot.state === 'running')
     const inflightFp = fpSlotsRef.current.filter(slot => slot.state === 'running' || slot.supplementing)
     seq.current += 1
+    if (connRunTokenRef.current) {
+      cancelConnectivityRun(connRunTokenRef.current)
+      connRunTokenRef.current = ''
+    }
     for (const slot of inflightConn) {
       void bridge().workbuddyDesktop?.terminateStatsRequest?.(slot.testId)?.catch(() => {})
     }
@@ -575,8 +586,43 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     return value
   }
 
+  function publishConnectivityOutcome(runToken: string, finalSlots: Slot[]): void {
+    const okSlots = finalSlots.filter(isOk)
+    if (okSlots.length > 0) {
+      const best = [...okSlots].sort((a, b) => {
+        const left = a.result?.ttfb_ms ?? a.result?.duration_ms ?? Number.MAX_SAFE_INTEGER
+        const right = b.result?.ttfb_ms ?? b.result?.duration_ms ?? Number.MAX_SAFE_INTEGER
+        return left - right
+      })[0]
+      const status = typeof best.result?.status === 'number' ? best.result.status : null
+      finishConnectivityTest(provider, target.id, runToken, {
+        status: 'ok',
+        ttftMs: typeof best.result?.ttfb_ms === 'number' ? best.result.ttfb_ms : null,
+        totalMs: typeof best.result?.duration_ms === 'number' ? best.result.duration_ms : null,
+        httpStatus: status,
+        summary: finalSlots.length > 1
+          ? t('{ok}/{total} 个账号连通正常（HTTP {status}）', {
+            ok: okSlots.length,
+            total: finalSlots.length,
+            status: status || 200,
+          })
+          : t('连通正常（HTTP {status}）', { status: status || 200 }),
+      })
+      return
+    }
+    const firstFail = finalSlots[0]
+    const status = typeof firstFail?.result?.status === 'number' ? firstFail.result.status : null
+    const summary = firstFail?.transport
+      || String(firstFail?.result?.error || t('上游返回 HTTP {status}', { status: status || 0 }))
+    finishConnectivityTest(provider, target.id, runToken, {
+      status: 'fail',
+      httpStatus: status,
+      summary,
+    })
+  }
+
   /** 连通性测试：单账号发送 */
-  async function sendConnectivity(slot: Slot, timeoutSecs: number, runId: number): Promise<void> {
+  async function sendConnectivity(slot: Slot, timeoutSecs: number, runId: number, runToken: string): Promise<void> {
     const effectiveProtocol = isImage
       ? (protocol === 'images_edits' && imageCaps.supportsEdit ? 'images_edits' : (imageCaps.supportsGen ? 'images_generations' : 'images_edits'))
       : isEmbedding
@@ -603,7 +649,22 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     }
     const settle = (patch: Partial<Slot>): void => {
       if (seq.current !== runId) return
-      setSlots(previous => previous.map(item => (item.testId === slot.testId ? { ...item, ...patch } : item)))
+      setSlots(previous => {
+        const next = previous.map(item => (item.testId === slot.testId ? { ...item, ...patch } : item))
+        const doneCount = next.filter(item => item.state === 'done').length
+        if (doneCount < next.length) {
+          updateConnectivityRunning(
+            provider,
+            target.id,
+            runToken,
+            t('测试中（{done}/{total}）…', { done: doneCount, total: next.length }),
+          )
+        } else if (next.length > 0) {
+          publishConnectivityOutcome(runToken, next)
+          if (connRunTokenRef.current === runToken) connRunTokenRef.current = ''
+        }
+        return next
+      })
     }
     try {
       const key = selectedKeyRef.current
@@ -953,6 +1014,10 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       toast(t('超时时间需填写 {min}～{max} 之间的整数（秒）', { min: MIN_TIMEOUT_SECS, max: MAX_TIMEOUT_SECS }), 'err')
       return
     }
+    if (connRunTokenRef.current) {
+      cancelConnectivityRun(connRunTokenRef.current)
+      connRunTokenRef.current = ''
+    }
     const runId = seq.current + 1
     seq.current = runId
     const startedAt = Date.now()
@@ -961,6 +1026,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     if (mode === 'connectivity' || isNonChat) {
       setResultMode('connectivity')
       setFpSlots([])
+      const runToken = `single-${runId}-${newTestId()}`
+      connRunTokenRef.current = runToken
+      beginConnectivityTest(provider, target.id, runToken, t('测试中…'))
       const next: Slot[] = chosen.map(account => ({
         accountId: account.id,
         label: accountLabel(account),
@@ -970,7 +1038,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
         state: 'running',
       }))
       setSlots(next)
-      for (const slot of next) void sendConnectivity(slot, timeoutSecs, runId)
+      for (const slot of next) void sendConnectivity(slot, timeoutSecs, runId, runToken)
       return
     }
 

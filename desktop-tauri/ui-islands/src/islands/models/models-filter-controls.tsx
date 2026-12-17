@@ -206,10 +206,12 @@ export function ModelsFilterChips({
 
 export function ModelsBatchBar({
   models,
+  onOpenBatchTest,
   onOpenAdvanced,
   onClear,
 }: {
   models: ManageModel[]
+  onOpenBatchTest?: (mode: 'connectivity' | 'fingerprint') => void
   onOpenAdvanced: () => void
   onClear: () => void
 }) {
@@ -263,6 +265,17 @@ export function ModelsBatchBar({
   return (
     <div className='mm-batch-bar' role='region' aria-label={t('批量操作栏')}>
       <span className='mm-batch-count'>{t('已选 {n} 个模型', { n: models.length })}</span>
+      {onOpenBatchTest ? (
+        <>
+          <Button id='btn-batch-test' variant='outline' size='xs' disabled={busy} onClick={() => onOpenBatchTest('connectivity')}>
+            {t('批量测试')}
+          </Button>
+          <Button id='btn-batch-fingerprint' variant='outline' size='xs' disabled={busy} onClick={() => onOpenBatchTest('fingerprint')}>
+            {t('批量指纹')}
+          </Button>
+          <span className='mm-batch-divider' aria-hidden='true' />
+        </>
+      ) : null}
       <Button variant='outline' size='xs' disabled={busy} onClick={() => void batchToggle(true)}>
         {t('批量启用')}
       </Button>
