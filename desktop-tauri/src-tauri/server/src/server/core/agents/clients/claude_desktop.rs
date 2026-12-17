@@ -16,7 +16,7 @@ use crate::server::core::claude_desktop_models::{
 
 use super::super::{
     claude_desktop_paths::{
-        is_valid_profile_id, resolve_from_config_path, AGENT2API_PROFILE_ID,
+        is_threep_active, is_valid_profile_id, resolve_from_config_path, AGENT2API_PROFILE_ID,
         AGENT2API_PROFILE_NAME,
     },
     files::{self, Change},
@@ -128,9 +128,7 @@ pub fn read(path: &Path) -> Result<Vec<Profile>, String> {
 
     let normal_mode = read_deployment_mode(normal.as_ref());
     let threep_mode = read_deployment_mode(threep.as_ref());
-    let is_3p = matches!(normal_mode, Some("3p"))
-        || (normal_mode.is_none() && matches!(threep_mode, Some("3p")));
-    if !is_3p {
+    if !is_threep_active(path, normal_mode, threep_mode) {
         return Ok(Vec::new());
     }
 
@@ -716,5 +714,86 @@ mod tests {
         }];
         let err = plan(&normal_cfg, &direct, "default").err().expect("must reject");
         assert!(err.contains("直连模式"));
+    }
+
+    #[test]
+    fn reads_3p_profile_when_normal_is_1p_and_threep_is_3p_or_path_overridden() {
+        let dir = tempfile::tempdir().unwrap();
+        let normal_cfg = dir.path().join("Claude").join(CONFIG_FILE);
+        let paths = resolve_from_config_path(&normal_cfg);
+        std::fs::create_dir_all(normal_cfg.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&paths.config_library_path).unwrap();
+
+        let profile_id = "e4b009d1-85ed-4fec-840d-ac88de326754";
+        std::fs::write(
+            &paths.normal_config_path,
+            serde_json::to_vec_pretty(&json!({
+                "deploymentMode": "1p",
+                "mcpServers": { "rea": { "command": "node" } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &paths.threep_config_path,
+            serde_json::to_vec_pretty(&json!({
+                "deploymentMode": "3p",
+                "mcpServers": {}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &paths.meta_path,
+            serde_json::to_vec_pretty(&json!({
+                "appliedId": profile_id,
+                "entries": [{
+                    "id": profile_id,
+                    "name": "a2a gateway",
+                    "provider": "gateway"
+                }],
+                "isManaged": false
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            paths.profile_path(profile_id),
+            serde_json::to_vec_pretty(&json!({
+                "inferenceProvider": "gateway",
+                "inferenceGatewayBaseUrl": "http://127.0.0.1:3065",
+                "inferenceGatewayApiKey": "__sealed__:opaque-secret",
+                "inferenceModels": [
+                    "claude-sonnet-4-6",
+                    "claude-sonnet-5",
+                    "claude-opus-5",
+                    "claude-haiku-5-5"
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 1P 主配置仍为 "1p"、但 3P 配置声明 "3p" 时，按默认入口也能读出 3P 网关配置
+        let live = read(&normal_cfg).unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].name, "a2a gateway");
+        assert_eq!(live[0].base_url, "http://127.0.0.1:3065");
+        assert_eq!(live[0].api_key, "__sealed__:opaque-secret");
+        assert_eq!(live[0].native.source_id, profile_id);
+        assert_eq!(live[0].model, "claude-sonnet-4-6");
+        assert_eq!(live[0].models.len(), 4);
+
+        // 两边都切回 "1p" 时，默认入口不误报残留 3P 配置
+        std::fs::write(&paths.threep_config_path, r#"{"deploymentMode":"1p"}"#).unwrap();
+        assert!(read(&normal_cfg).unwrap().is_empty());
+
+        // 用户显式覆盖路径指向 Claude-3p 或 configLibrary/_meta.json 时仍可直接读取
+        let from_threep = read(&paths.threep_config_path).unwrap();
+        assert_eq!(from_threep.len(), 1);
+        assert_eq!(from_threep[0].name, "a2a gateway");
+        let from_meta = read(&paths.meta_path).unwrap();
+        assert_eq!(from_meta.len(), 1);
+        assert_eq!(from_meta[0].name, "a2a gateway");
     }
 }
