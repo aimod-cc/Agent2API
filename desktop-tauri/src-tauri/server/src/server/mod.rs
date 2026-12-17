@@ -416,7 +416,7 @@ impl ServerState {
         if core::checkin_schedules::extend_providers_once() {
             logging::console_line(
                 "[Checkin]",
-                "已把新加入的签到提供商补进定时条目的签到范围（OfficeAce 果办 / CodeArts）",
+                "已把新加入的签到提供商补进定时条目的签到范围",
             );
         }
         // 每账号的「限制器」（余额 / Token 规则列表）：Token 周期消耗的窗口
