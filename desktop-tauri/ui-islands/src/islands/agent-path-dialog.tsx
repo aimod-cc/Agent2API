@@ -41,13 +41,13 @@ export function PathDialog({client,onClose}: {client:AgentClient;onClose:()=>voi
         {!canBrowse && <Alert>{remoteServerScope
           ? t('当前正在查看远程服务器上的客户端路径；如需配置当前电脑，请先切换回「当前电脑」视角。')
           : t('路径属于网关所在机器，不是浏览器所在设备。只改变检测目标，不修改客户端文件。')}</Alert>}
-        {client.id === 'dsh' && Boolean(client.configTargets?.length) && <Field>
-          <FieldLabel>{t('DSH 配置目标')}</FieldLabel>
+        {Boolean(client.configTargets?.length) && <Field>
+          <FieldLabel>{client.id === 'dsh' ? t('DSH 配置目标') : t('配置目标 / Profile')}</FieldLabel>
           <Select value={path} disabled={saving || picking} onValueChange={value => { if (typeof value === 'string') setPath(value) }}>
-            <SelectTrigger><SelectValue>{selectedTarget ? dshTargetLabel(selectedTarget.profile, selectedTarget.label) : t('自定义路径')}</SelectValue></SelectTrigger>
-            <SelectContent>{client.configTargets?.map(target => <SelectItem key={target.path} value={target.path}>{dshTargetLabel(target.profile, target.label)}{target.version ? ` · ${target.version}` : ''}</SelectItem>)}</SelectContent>
+            <SelectTrigger><SelectValue>{selectedTarget ? (client.id === 'dsh' ? dshTargetLabel(selectedTarget.profile, selectedTarget.label) : selectedTarget.label) : t('自定义路径')}</SelectValue></SelectTrigger>
+            <SelectContent>{client.configTargets?.map(target => <SelectItem key={target.path} value={target.path}>{client.id === 'dsh' ? dshTargetLabel(target.profile, target.label) : target.label}{target.version ? ` · ${target.version}` : ''}</SelectItem>)}</SelectContent>
           </Select>
-          <FieldDescription>{t('新版网页版和桌面版分别保存模型配置；旧版模型设置共享，MCP 始终只写入所选运行方式。')}</FieldDescription>
+          <FieldDescription>{client.id === 'dsh' ? t('新版网页版和桌面版分别保存模型配置；旧版模型设置共享，MCP 始终只写入所选运行方式。') : t('不同 Profile 各自保存独立的模型配置、提示词、Skill 与 MCP，仅读写当前所选目标。')}</FieldDescription>
         </Field>}
         <Field>
           <FieldLabel htmlFor={pathInputId}>{t('完整配置文件路径')}</FieldLabel>
