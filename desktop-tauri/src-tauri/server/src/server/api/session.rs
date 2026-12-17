@@ -141,6 +141,7 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         // 没申报的家不在表里 —— 界面走自己的兜底表，旧插件照常工作。
         "accountFeatures": account_features(),
         "claimVerificationProviders": crate::server::core::plugin_host::wasm::claim_verification_providers(),
+        "claimVerificationPending": crate::server::core::plugin_host::wasm::verification::waiting_targets(),
         "accountVerificationProviders": crate::server::core::plugin_host::wasm::account_verification_providers(),
         "desktopLaunch": crate::server::core::plugin_host::wasm::desktop_launch::summaries(),
         "desktopLaunchHost": crate::server::core::plugin_host::wasm::desktop_launch::host_status(),

@@ -1409,6 +1409,9 @@ function applySessionSnapshot(rawNext) {
   renderTopbarStatus();
   if (accounts !== previousAccounts) renderAccountsView();
   publishRefreshStatus({ error: '' });
+  if (Array.isArray(next.claimVerificationPending) && next.claimVerificationPending.length > 0) {
+    window.wbZcodeClaimVerification?.wake?.(next.claimVerificationPending);
+  }
   markInitialLoadSettled();
   return true;
 }

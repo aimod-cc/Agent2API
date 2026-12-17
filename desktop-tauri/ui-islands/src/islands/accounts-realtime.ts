@@ -20,7 +20,20 @@ let lastRevisions: PanelRevisions | null = null
 let lastSyncDoneAt = 0
 let needsDetailRecovery = false
 let throttleTimer: ReturnType<typeof setTimeout> | undefined
-let pending: PanelChanges = { accounts: false, balances: false, usage: false, connections: false, proxies: false }
+const syncFields = ['accounts', 'balances', 'usage', 'connections', 'proxies'] as const
+const emptyPending = (): PanelChanges => ({
+  accounts: false,
+  balances: false,
+  usage: false,
+  connections: false,
+  proxies: false,
+  claimVerification: false,
+})
+let pending: PanelChanges = emptyPending()
+
+function wakeClaimVerification(): void {
+  ;(window as unknown as { wbZcodeClaimVerification?: { wake?: () => void } }).wbZcodeClaimVerification?.wake?.()
+}
 
 /** 后台高频转发时给 SSE 驱动的列表同步做合并节流，避免在低带宽远端连接上形成刷新风暴。 */
 const IDLE_SYNC_GAP_MS = 4_000
@@ -63,7 +76,7 @@ function scheduleDrain(): void {
   const run = generation
   syncing = true
   const changes = pending
-  pending = { accounts: false, balances: false, usage: false, connections: false, proxies: false }
+  pending = emptyPending()
   void sync(changes).finally(() => {
     if (run === generation) lastSyncDoneAt = Date.now()
     syncing = false
@@ -72,7 +85,8 @@ function scheduleDrain(): void {
 }
 
 function enqueue(changes: PanelChanges): void {
-  for (const key of Object.keys(pending) as Array<keyof PanelChanges>) pending[key] ||= changes[key]
+  if (changes.claimVerification) wakeClaimVerification()
+  for (const key of syncFields) pending[key] ||= changes[key]
   scheduleDrain()
 }
 
@@ -99,7 +113,14 @@ export function startAccountEvents(): void {
       open: signal => requestDirect(PANEL_EVENTS_PATH, { method: 'GET', signal }),
       changed: enqueue,
       fallback: async () => {
-        await sync({ accounts: true, balances: true, usage: true, connections: true, proxies: true })
+        await sync({
+          accounts: true,
+          balances: true,
+          usage: true,
+          connections: true,
+          proxies: true,
+          claimVerification: false,
+        })
         if (needsDetailRecovery && !getStore().listError) {
           needsDetailRecovery = false
           requestDetailRecovery()
@@ -118,6 +139,7 @@ export function startAccountEvents(): void {
       onRevisions: next => { lastRevisions = next },
       onInitialReady: next => {
         if (next.connections > 0) void syncConnections()
+        if (next.claimVerificationActive) wakeClaimVerification()
       },
     })
   }
