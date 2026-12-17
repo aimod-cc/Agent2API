@@ -237,15 +237,17 @@
     top: 0;
     right: 0;
     z-index: 5;
+    min-width: 168px;
     background: var(--table-head-bg);
-    box-shadow: -1px 0 0 var(--hairline);
+    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 16%);
   }
   .page[data-page="gateway"] .models-table tbody td.cell-act {
     position: sticky;
     right: 0;
     z-index: 1;
+    min-width: 168px;
     background: var(--surface);
-    box-shadow: -1px 0 0 var(--hairline);
+    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 14%);
   }
   .page[data-page="gateway"] .models-table tbody tr:hover td.cell-act {
     background: color-mix(in srgb, var(--row-hover) 100%, var(--surface));
@@ -267,7 +269,7 @@
 .models-table .c-source { width: 6%; }
 .models-table .c-spec { width: 13.5%; }
 .models-table .c-alias { width: 39%; }
-.models-table .c-act { width: 9.5%; }
+.models-table .c-act { width: 168px; }
 .keys-table .k-name { width: 17.5%; }
 .keys-table .k-key { width: 17.5%; }
 .keys-table .k-concurrency { width: 12%; }
@@ -339,7 +341,7 @@
    悬浮才显形的 ⧉ 按钮（.mid .cp），已去掉：点名字更省事，也少一个控件。
    可点样式只给带 data-copy 的名字：`.mid .t` 是模型管理 / 网关 Key 两页
    共用的，Key 页的名字不可复制，别把指针样式串过去。 */
-.mid { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mid { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; min-width: 0; }
 .mid .t { font-family: var(--font-mono); font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .keys-table .mid .t { font-family: var(--font-sans); }
 .models-table .mid .t[data-copy],
@@ -547,7 +549,7 @@
 }
 .alias .x:hover:not(:disabled) { opacity: 1; background: color-mix(in srgb, var(--text) 10%, transparent); color: inherit; border-color: transparent; }
 /* 行内操作：默认略淡，悬浮行时恢复 */
-.row-actions { display: flex; gap: 4px; justify-content: flex-end; }
+.row-actions { display: flex; align-items: center; gap: 2px; justify-content: flex-end; flex-wrap: nowrap; white-space: nowrap; }
 .row-actions button { opacity: .75; }
 .models-table tr:hover .row-actions button { opacity: 1; }
 
@@ -1193,6 +1195,41 @@
   font-size: 12px;
 }
 .mm-batch-count { font-weight: 600; color: var(--primary-fg); font-variant-numeric: tabular-nums; }
+.mm-batch-divider { width: 1px; height: 14px; background: var(--primary-bd); opacity: 0.7; }
+.mm-test-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 17px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mm-test-pill:hover { filter: brightness(0.97); }
+.mm-test-dot { width: 5px; height: 5px; border-radius: 999px; background: currentColor; opacity: 0.85; }
+.mm-test-pill.is-ok {
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  background: var(--success-soft);
+  color: var(--success);
+}
+.mm-test-pill.is-fail {
+  border-color: color-mix(in srgb, var(--danger, var(--destructive)) 35%, transparent);
+  background: color-mix(in srgb, var(--danger, var(--destructive)) 12%, transparent);
+  color: var(--danger, var(--destructive));
+}
+.mm-test-pill.is-running {
+  border-color: var(--primary-bd);
+  background: var(--primary-soft);
+  color: var(--primary-fg);
+}
 
 .mm-drawer-section { display: flex; flex-direction: column; gap: 8px; }
 .mm-drawer-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

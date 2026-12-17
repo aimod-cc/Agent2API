@@ -46,6 +46,7 @@ import { useModelApiKeys } from '../../../ui-shared/use-model-api-keys'
 import { useRememberedModelApiKey } from '../../../ui-shared/model-api-key-memory'
 import { gatewayBase } from './assistant-state'
 import { ModelTestResult, modelTestOk as isOk, type ModelTestSlot as Slot, type TestModelResponse } from './model-test-result'
+import { setLastConnectivityTest } from './model-test-store'
 import {
   DEFAULT_IMAGE_EDIT_PROMPT,
   DEFAULT_IMAGE_GENERATE_PROMPT,
@@ -571,14 +572,38 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     try {
       const key = selectedKeyRef.current
       if (!key) throw new Error(t('请先选择一把 API Key'))
+      setLastConnectivityTest(provider, target.id, {
+        status: 'running',
+        summary: t('测试中…'),
+      })
       const result = await bridge().workbuddyDesktop?.testModel(body, key.key)
       if (!result) {
-        settle({ state: 'done', transport: t('桥接调用返回空（本机网关没有响应这次测试）') })
+        const msg = t('桥接调用返回空（本机网关没有响应这次测试）')
+        setLastConnectivityTest(provider, target.id, {
+          status: 'fail',
+          summary: msg,
+        })
+        settle({ state: 'done', transport: msg })
         return
       }
+      const ok = isOk({ ...slot, state: 'done', result })
+      setLastConnectivityTest(provider, target.id, {
+        status: ok ? 'ok' : 'fail',
+        ttftMs: typeof result.ttfb_ms === 'number' ? result.ttfb_ms : null,
+        totalMs: typeof result.duration_ms === 'number' ? result.duration_ms : null,
+        httpStatus: typeof result.status === 'number' ? result.status : null,
+        summary: ok
+          ? t('连通正常（HTTP {status}）', { status: result.status || 200 })
+          : String(result.error || t('上游返回 HTTP {status}', { status: result.status || 0 })),
+      })
       settle({ state: 'done', result })
     } catch (error) {
-      settle({ state: 'done', transport: errorMessage(error) })
+      const msg = errorMessage(error)
+      setLastConnectivityTest(provider, target.id, {
+        status: 'fail',
+        summary: msg,
+      })
+      settle({ state: 'done', transport: msg })
     }
   }
 

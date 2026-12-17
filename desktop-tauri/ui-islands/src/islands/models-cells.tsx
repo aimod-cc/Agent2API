@@ -8,6 +8,8 @@ import type { ManageModel } from './models-custom-source'
 import { bindingReasoningLevel, modelReasoning } from './models-reasoning'
 import { testBlockReason, type ModelTestTarget } from './model-test-dialog'
 import { fingerprintVerdictMeta, useLastFingerprint } from './model-fingerprint-store'
+import { useLastConnectivityTest } from './model-test-store'
+import { isNonChatModel } from './models-batch-test-dialog'
 import {
   BOOLEAN_KEYS, CAPABILITY_LABELS, capabilitiesOf, capabilityState, capabilityTip, capSourceOf,
   exactTokens, formatTokens, hasReasoningLevelsOverride, normalizeOverrides, reasoningLevelsMetaOf,
@@ -91,6 +93,7 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
   const pending = pendingProp ?? getSnapshot().pending
   const busyRow = pending.has(rowKeyOf(model))
   const lastFingerprint = useLastFingerprint(model.provider || '', model.id)
+  const lastConnectivity = useLastConnectivityTest(model.provider || '', model.id)
   const showRateCol = columns.some(col => col.key === 'rate')
   const showVisibilityCol = columns.some(col => col.key === 'visibility')
   const showSourceCol = columns.some(col => col.key === 'source')
@@ -385,6 +388,33 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
                   {t('内置')}
                 </Badge>
               ) : null}
+              {lastConnectivity ? (() => {
+                const isRunning = lastConnectivity.status === 'running' || lastConnectivity.status === 'queued'
+                const isOk = lastConnectivity.status === 'ok'
+                const ms = lastConnectivity.ttftMs ?? lastConnectivity.totalMs
+                const text = isRunning
+                  ? t('测试中')
+                  : isOk
+                    ? (typeof ms === 'number' && ms > 0 ? `✓ ${Math.round(ms)}ms` : `✓ ${t('可用')}`)
+                    : (lastConnectivity.httpStatus ? `${t('失败')} ${lastConnectivity.httpStatus}` : t('失败'))
+                return (
+                  <button
+                    type='button'
+                    className={cn(
+                      'mm-test-pill',
+                      isRunning ? 'is-running' : isOk ? 'is-ok' : 'is-fail',
+                    )}
+                    title={t('上次连通性测试（{at}）：{summary}', { at: lastConnectivity.at, summary: lastConnectivity.summary })}
+                    onClick={e => {
+                      e.stopPropagation()
+                      setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'connectivity' })
+                    }}
+                  >
+                    <i className='mm-test-dot' aria-hidden='true' />
+                    <span>{text}</span>
+                  </button>
+                )
+              })() : null}
               {lastFingerprint ? (() => {
                 const fpMeta = fingerprintVerdictMeta(lastFingerprint.verdict)
                 const label = lastFingerprint.verdict === 'mismatch' && lastFingerprint.topModel
@@ -499,16 +529,23 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
         return <TableCell className={cellClass('cell-alias', column.align)}>{aliasCell(row)}</TableCell>
       case 'act': {
         const blocked = testBlockReason(row.provider || '', row)
+        const nonChat = isNonChatModel(row)
+        const fpBlocked = blocked || (nonChat ? t('非对话模型暂不支持指纹检测') : '')
         return (
           <TableCell className={cellClass('cell-act r', column.align)} onClick={e => e.stopPropagation()}>
             <div className='row-actions'>
               <Button variant='ghost' size='sm' disabled={Boolean(blocked)}
                 title={blocked || t('以这个上游模型发一次最小请求，走真实转发链路')}
-                onClick={() => setTestTarget({ provider: row.provider || '', id: row.id })}>
+                onClick={() => setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'connectivity' })}>
                 {t('测试')}
               </Button>
+              <Button variant='ghost' size='sm' disabled={Boolean(fpBlocked)}
+                title={fpBlocked || t('发送跨语言随机整数探针，检测模型指纹一致性')}
+                onClick={() => setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'fingerprint' })}>
+                {t('指纹')}
+              </Button>
               <Button variant='ghost' size='icon-sm' disabled={busyRow}
-                aria-label={t('打开配置抽屉')}
+                aria-label={t('设置')}
                 title={t('配置映射、能力与计价')}
                 onClick={() => onOpenDrawer(row, 'mapping')}>
                 <SlidersIcon />
