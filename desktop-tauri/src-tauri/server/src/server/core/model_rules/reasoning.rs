@@ -243,63 +243,126 @@ pub fn read_client_level(body: &Value) -> Option<String> {
     None
 }
 
-/// 归一化客户端同时传入的冲突「思考开关 (`thinking.type`)」与「思考档位 (`reasoning_effort` / `reasoningEffort`)」。
+fn parse_thinking_switch_object(obj: &serde_json::Map<String, Value>) -> Option<bool> {
+    if let Some(kind) = obj
+        .get("thinking")
+        .filter(|value| !value.is_null())
+        .and_then(|value| value.get("type"))
+        .and_then(Value::as_str)
+    {
+        let trimmed = kind.trim();
+        if trimmed.eq_ignore_ascii_case("enabled") {
+            return Some(true);
+        }
+        if trimmed.eq_ignore_ascii_case("disabled") {
+            return Some(false);
+        }
+    }
+    obj.get("enable_thinking").and_then(Value::as_bool)
+}
+
+fn read_conflict_switch(root: &serde_json::Map<String, Value>) -> Option<bool> {
+    root.get("extra_body")
+        .and_then(Value::as_object)
+        .and_then(parse_thinking_switch_object)
+        .or_else(|| parse_thinking_switch_object(root))
+}
+
+fn is_conflicting_effort_str(raw: &Value, thinking_enabled: bool) -> bool {
+    let Some(level) = raw.as_str() else {
+        return false;
+    };
+    let off = is_thinking_off(level);
+    (!thinking_enabled && !off) || (thinking_enabled && off)
+}
+
+fn scope_has_conflicting_effort(
+    scope: &serde_json::Map<String, Value>,
+    thinking_enabled: bool,
+) -> bool {
+    if ["reasoning_effort", "reasoningEffort"]
+        .iter()
+        .any(|key| scope.get(*key).is_some_and(|v| is_conflicting_effort_str(v, thinking_enabled)))
+    {
+        return true;
+    }
+    match scope.get("reasoning") {
+        Some(value @ Value::String(_)) => is_conflicting_effort_str(value, thinking_enabled),
+        Some(Value::Object(obj)) => obj
+            .get("effort")
+            .is_some_and(|v| is_conflicting_effort_str(v, thinking_enabled)),
+        _ => false,
+    }
+}
+
+fn clean_scope_conflicting_effort(
+    scope: &mut serde_json::Map<String, Value>,
+    thinking_enabled: bool,
+) {
+    for key in ["reasoning_effort", "reasoningEffort"] {
+        if scope
+            .get(key)
+            .is_some_and(|v| is_conflicting_effort_str(v, thinking_enabled))
+        {
+            scope.remove(key);
+        }
+    }
+    let remove_reasoning = match scope.get_mut("reasoning") {
+        Some(value @ Value::String(_)) => is_conflicting_effort_str(value, thinking_enabled),
+        Some(Value::Object(obj)) => {
+            if obj
+                .get("effort")
+                .is_some_and(|v| is_conflicting_effort_str(v, thinking_enabled))
+            {
+                obj.remove("effort");
+            }
+            obj.is_empty()
+        }
+        _ => false,
+    };
+    if remove_reasoning {
+        scope.remove("reasoning");
+    }
+}
+
+/// 归一化客户端同时传入的冲突「思考开关 (`thinking.type` / `enable_thinking`)」与「思考档位 (`reasoning_effort` / `reasoningEffort` / `reasoning` / `reasoning.effort`)」。
 ///
-/// 部分客户端（如 WorkBuddy）切换思考开关时会保留默认的 `reasoning_effort` 字段，
-/// 导致同时发出 `thinking: { type: "disabled" }` + `reasoning_effort: "high"`（或
-/// `thinking: { type: "enabled" }` + `reasoning_effort: "off"`）。小浣熊等插件会对这类
-/// 冲突组合直接返回 400 并触发网关换号降级（issue #928）。
+/// 部分客户端（如 WorkBuddy）切换思考开关时会保留默认的 `reasoning_effort` 等字段，
+/// 导致同时发出关闭开关（`thinking: { type: "disabled" }` / `enable_thinking: false`）与正向档位（`high`），
+/// 或开启开关（`thinking: { type: "enabled" }` / `enable_thinking: true`）与关闭档位（`off` / `none`）。
+/// 小浣熊等插件会对这类冲突组合直接返回 400 并触发网关换号降级（issue #928）。
 ///
-/// 策略：以显式开关 `thinking.type`（`extra_body.thinking` 优先，其次顶层 `thinking`）为准，
-/// 移除与之语义冲突的 `reasoning_effort` / `reasoningEffort`（顶层与 `extra_body`）。
-/// 无冲突时返回 `None`（零拷贝）。
+/// 策略：以显式开关（`extra_body` 优先，其次顶层；先 `thinking.type` 再 `enable_thinking`）为准，
+/// 忽略大小写并移除顶层与 `extra_body` 中与之语义冲突的思考档位；清理后若 `reasoning` 或 `extra_body`
+/// 变成空对象则一并移除。无冲突时返回 `None`（零拷贝）。
 pub fn normalize_conflicting_thinking_effort(body: &Value) -> Option<(Value, &'static str)> {
     let object = body.as_object()?;
-    let mode = object
-        .get("extra_body")
-        .and_then(|extra| extra.get("thinking"))
-        .filter(|value| !value.is_null())
-        .or_else(|| object.get("thinking").filter(|value| !value.is_null()))
-        .and_then(|value| value.get("type"))
-        .and_then(Value::as_str)?;
-    let reason = match mode {
-        "disabled" => "thinking=disabled 与非关闭档位冲突，已移除冲突的 reasoning_effort",
-        "enabled" => "thinking=enabled 与关闭档位冲突，已移除冲突的 reasoning_effort",
-        _ => return None,
-    };
-    let conflicts = |raw: &Value| -> bool {
-        let Some(level) = raw.as_str() else {
-            return false;
-        };
-        let off = is_thinking_off(level);
-        (mode == "disabled" && !off) || (mode == "enabled" && off)
-    };
-    let keys = ["reasoning_effort", "reasoningEffort"];
-    let has_conflict = keys.iter().any(|key| {
-        object.get(*key).is_some_and(conflicts)
-            || object
-                .get("extra_body")
-                .and_then(|extra| extra.get(*key))
-                .is_some_and(conflicts)
-    });
+    let thinking_enabled = read_conflict_switch(object)?;
+    let has_conflict = scope_has_conflicting_effort(object, thinking_enabled)
+        || object
+            .get("extra_body")
+            .and_then(Value::as_object)
+            .is_some_and(|extra| scope_has_conflicting_effort(extra, thinking_enabled));
     if !has_conflict {
         return None;
     }
-    let mut next = body.clone();
-    let Some(next_obj) = next.as_object_mut() else {
-        return None;
+    let reason = if thinking_enabled {
+        "开启思考与关闭档位冲突，已移除冲突的思考档位"
+    } else {
+        "关闭思考与非关闭档位冲突，已移除冲突的思考档位"
     };
-    for key in keys {
-        if next_obj.get(key).is_some_and(conflicts) {
-            next_obj.remove(key);
-        }
-    }
-    if let Some(extra) = next_obj.get_mut("extra_body").and_then(Value::as_object_mut) {
-        for key in keys {
-            if extra.get(key).is_some_and(conflicts) {
-                extra.remove(key);
-            }
-        }
+    let mut next = body.clone();
+    let next_obj = next.as_object_mut()?;
+    clean_scope_conflicting_effort(next_obj, thinking_enabled);
+    let remove_extra = next_obj
+        .get_mut("extra_body")
+        .and_then(Value::as_object_mut)
+        .is_some_and(|extra| {
+            clean_scope_conflicting_effort(extra, thinking_enabled);
+            extra.is_empty()
+        });
+    if remove_extra {
+        next_obj.remove("extra_body");
     }
     Some((next, reason))
 }
@@ -361,11 +424,69 @@ mod conflict_tests {
     }
 
     #[test]
+    fn enable_thinking_bool_and_case_variants_conflict_are_cleaned() {
+        let disabled_bool = json!({
+            "enable_thinking": false,
+            "reasoning_effort": "HIGH",
+            "reasoning": { "effort": "medium" }
+        });
+        let (normalized, _) =
+            normalize_conflicting_thinking_effort(&disabled_bool).expect("should normalize");
+        assert_eq!(normalized, json!({ "enable_thinking": false }));
+
+        let enabled_bool = json!({
+            "extra_body": { "enable_thinking": true },
+            "reasoning": { "effort": "None", "summary": "concise" }
+        });
+        let (normalized, _) =
+            normalize_conflicting_thinking_effort(&enabled_bool).expect("should normalize");
+        assert_eq!(
+            normalized,
+            json!({
+                "extra_body": { "enable_thinking": true },
+                "reasoning": { "summary": "concise" }
+            })
+        );
+
+        let mixed_case = json!({
+            "thinking": { "type": " Disabled " },
+            "reasoning": "High"
+        });
+        let (normalized, _) =
+            normalize_conflicting_thinking_effort(&mixed_case).expect("should normalize");
+        assert_eq!(normalized, json!({ "thinking": { "type": " Disabled " } }));
+
+        let enabled_case = json!({
+            "thinking": { "type": "ENABLED" },
+            "reasoning": { "effort": "off" }
+        });
+        let (normalized, _) =
+            normalize_conflicting_thinking_effort(&enabled_case).expect("should normalize");
+        assert_eq!(normalized, json!({ "thinking": { "type": "ENABLED" } }));
+    }
+
+    #[test]
+    fn empty_extra_body_and_reasoning_shells_are_removed_after_cleanup() {
+        let body = json!({
+            "enable_thinking": false,
+            "extra_body": {
+                "reasoning_effort": "high",
+                "reasoning": { "effort": "low" }
+            }
+        });
+        let (normalized, _) = normalize_conflicting_thinking_effort(&body).expect("should normalize");
+        assert_eq!(normalized, json!({ "enable_thinking": false }));
+    }
+
+    #[test]
     fn consistent_or_single_sided_params_are_untouched() {
         for body in [
             json!({ "thinking": { "type": "disabled" }, "reasoning_effort": "off" }),
             json!({ "thinking": { "type": "enabled" }, "reasoning_effort": "max" }),
+            json!({ "enable_thinking": false, "reasoning": { "effort": "off" } }),
+            json!({ "enable_thinking": true, "reasoning": { "effort": "high" } }),
             json!({ "thinking": { "type": "disabled" } }),
+            json!({ "enable_thinking": false }),
             json!({ "reasoning_effort": "high" }),
             json!({ "model": "deepseek-v4.1-flash" }),
         ] {

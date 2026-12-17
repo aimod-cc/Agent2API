@@ -458,7 +458,7 @@ pub(super) async fn send_body<'a>(
     if ctx.compact_routed {
         crate::server::core::compact_routing::parameters::cap_output(&mut body, provider_id, &wire.model);
     }
-    let injected = apply_reasoning(
+    let reasoning = apply_reasoning_outcome(
         &mut body,
         provider_id,
         &requested,
@@ -467,22 +467,15 @@ pub(super) async fn send_body<'a>(
     )
     .await;
     // ── ④.6 思考开关与档位冲突归一（issue #928）─────────────────────────
-    // 未注入映射覆盖时（包括未绑定或适配器跳过），清理客户端同时传入的冲突参数
-    // （如 thinking=disabled + reasoning_effort=high），避免小浣熊等插件直接返回 400
-    // 并触发无意义的换号降级。无冲突时零拷贝。
-    if injected.is_none() {
-        if let Some((normalized, reason)) =
-            crate::server::core::model_rules::normalize_conflicting_thinking_effort(body.as_ref())
-        {
-            logging::verbose(
-                "[Upstream]",
-                &format!("provider={provider_id} model={} {reason}", wire.model),
-            );
-            body = Cow::Owned(normalized);
-        }
-    }
+    // 仅在映射未注入覆盖时（包括未绑定或适配器跳过），清理客户端同时传入的冲突参数
+    // （如 thinking=disabled / enable_thinking=false + reasoning_effort=high），避免小浣熊
+    // 等插件直接返回 400 并触发无意义的换号降级。使用显式 `injected` 标记，防止对象形态
+    // 的注入值被误判为未覆盖。无冲突时零拷贝。
+    normalize_uninjected_reasoning(&mut body, provider_id, &wire.model, &reasoning);
     // 未注入时读取原有客户端参数；绑定成功时以覆盖后的等级为准。
-    let upstream_reasoning = injected.or_else(|| outbound_reasoning_of(provider_id, &body));
+    let upstream_reasoning = reasoning
+        .telemetry_level
+        .or_else(|| outbound_reasoning_of(provider_id, &body));
     ctx.telemetry.note_upstream_reasoning(upstream_reasoning.clone());
     Ok(SendBody { body, wire_model: wire.model, wire_reasoning: upstream_reasoning })
 }
@@ -586,6 +579,32 @@ fn rewrite_model(body: &mut Cow<'_, Value>, requested: &str, wire: &str, provide
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ReasoningOutcome {
+    injected: bool,
+    telemetry_level: Option<String>,
+}
+
+fn normalize_uninjected_reasoning(
+    body: &mut Cow<'_, Value>,
+    provider_id: &str,
+    wire_model: &str,
+    outcome: &ReasoningOutcome,
+) {
+    if outcome.injected {
+        return;
+    }
+    if let Some((normalized, reason)) =
+        crate::server::core::model_rules::normalize_conflicting_thinking_effort(body.as_ref())
+    {
+        logging::verbose(
+            "[Upstream]",
+            &format!("provider={provider_id} model={wire_model} {reason}"),
+        );
+        *body = Cow::Owned(normalized);
+    }
+}
+
 /// 把映射上绑的思考等级交给**承载这家**的适配器翻译，并按结果改写发送体。
 ///
 /// ── 为什么整段注入都在这里（而不是各家适配器内部）─────────────
@@ -637,8 +656,20 @@ pub(super) async fn apply_reasoning(
     wire_model: &str,
     level: Option<&str>,
 ) -> Option<String> {
+    apply_reasoning_outcome(body, provider_id, requested, wire_model, level)
+        .await
+        .telemetry_level
+}
+
+async fn apply_reasoning_outcome(
+    body: &mut Cow<'_, Value>,
+    provider_id: &str,
+    requested: &str,
+    wire_model: &str,
+    level: Option<&str>,
+) -> ReasoningOutcome {
     let Some(level) = level.map(str::trim).filter(|text| !text.is_empty()) else {
-        return None;
+        return ReasoningOutcome::default();
     };
     if crate::server::core::model_rules::reasoning_is_off(level) {
         logging::verbose(
@@ -648,7 +679,7 @@ pub(super) async fn apply_reasoning(
                  「{level}」（关闭思考），本网关不向任何上游发「关闭思考」字段，跳过注入"
             ),
         );
-        return None;
+        return ReasoningOutcome::default();
     }
     // 未知 provider id 直接返回：选路早已按注册表校验过（`provider_loop` 对未知
     // id 直接 503），走到这里说明调用链坏了 —— 什么都不做比 panic 安全
@@ -658,7 +689,7 @@ pub(super) async fn apply_reasoning(
     // 伴生方法（内置家转调同步实现，零成本），所以统一走 `adapter_by_id`
     // —— 它先查内置枚举、再查插件表，两者都能拿到。
     let Some(adapter) = crate::server::core::providers::adapter::adapter_by_id(provider_id) else {
-        return None;
+        return ReasoningOutcome::default();
     };
     // 旧插件会在客户端已指定时跳过绑定；翻译只看清理后的副本，失败不改发送体。
     let mut patched_body = body.as_ref().clone();
@@ -673,7 +704,7 @@ pub(super) async fn apply_reasoning(
                          绑定的思考等级 {level} 未注入：请求体不是 JSON 对象"
                     ),
                 );
-                return None;
+                return ReasoningOutcome::default();
             };
             logging::verbose(
                 "[Upstream]",
@@ -684,10 +715,13 @@ pub(super) async fn apply_reasoning(
             );
             // 采集用值在 move 前取出：字符串形态才是「档位」，其它形态（将来
             // 某家的开关 / 对象）交给调用方那侧的 outbound_reasoning 再读
-            let injected = value.as_str().map(str::to_string);
+            let telemetry_level = value.as_str().map(str::to_string);
             object.insert(field.to_string(), value);
             *body = Cow::Owned(patched_body);
-            injected
+            ReasoningOutcome {
+                injected: true,
+                telemetry_level,
+            }
         }
         crate::server::core::providers::adapter::ReasoningPatch::Skip { reason } => {
             logging::verbose(
@@ -697,7 +731,39 @@ pub(super) async fn apply_reasoning(
                      绑定的思考等级 {level} 未注入：{reason}"
                 ),
             );
-            None
+            ReasoningOutcome::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn object_injected_reasoning_is_marked_injected_and_not_renormalized() {
+        let original = json!({
+            "enable_thinking": false,
+            "reasoning": { "effort": "high" }
+        });
+        let mut body = Cow::Owned(original.clone());
+        let outcome = ReasoningOutcome {
+            injected: true,
+            telemetry_level: None,
+        };
+        normalize_uninjected_reasoning(&mut body, "plugin-demo", "demo-model", &outcome);
+        assert_eq!(body.as_ref(), &original);
+    }
+
+    #[test]
+    fn uninjected_reasoning_normalizes_conflicting_switch_and_effort() {
+        let mut body = Cow::Owned(json!({
+            "enable_thinking": false,
+            "reasoning": { "effort": "high" }
+        }));
+        let outcome = ReasoningOutcome::default();
+        normalize_uninjected_reasoning(&mut body, "raccoon", "sn-deepseek-v4-1-flash-1017", &outcome);
+        assert_eq!(body.as_ref(), &json!({ "enable_thinking": false }));
     }
 }
