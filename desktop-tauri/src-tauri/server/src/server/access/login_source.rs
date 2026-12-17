@@ -15,7 +15,9 @@ impl Source {
         for token in &candidates {
             if let Some(source) = local_session::capture(token) { return Some(Self::Local(source)); }
         }
-        let table = super::access_tokens().try_lock().ok()?;
+        // 面板并发请求与会话持久化也会短暂持有 access_tokens 锁；这里阻塞等待而非 try_lock，
+        // 避免瞬时锁竞争被误判为「面板会话不存在或已失效」。
+        let table = super::access_tokens().lock().ok()?;
         for token in candidates {
             let digest = super::sha256_hex(&token);
             if let Some((session, expires_at)) = table.get(&digest).filter(|(_, at)| *at > super::now_ms()) {
@@ -57,7 +59,9 @@ impl Source {
             Self::Local(source) => source.with_current(action),
             Self::Panel { digest, session, expires_at, revoked } => {
                 if revoked.is_cancelled() { return None; }
-                let table = super::access_tokens().try_lock().ok()?;
+                // 托管登录轮询与前端 HTTP 鉴权会并发访问 access_tokens；阻塞取锁可避免
+                // 瞬时 WouldBlock 被误判成会话撤销导致登录中途报错（#940）。
+                let table = super::access_tokens().lock().ok()?;
                 if *expires_at <= super::now_ms() || table.get(digest).is_none_or(|(id, at)| id != session || at != expires_at) {
                     revoked.cancel();
                     return None;
@@ -65,5 +69,38 @@ impl Source {
                 Some(action())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn panel_source_waits_for_transient_access_tokens_lock() {
+        let token = format!("test-panel-token-{}", super::super::now_ms());
+        let digest = super::super::sha256_hex(&token);
+        let session = "sess-1".to_string();
+        let expires_at = super::super::now_ms() + 60_000;
+        {
+            let mut table = super::super::access_tokens().lock().unwrap();
+            table.insert(digest.clone(), (session.clone(), expires_at));
+        }
+        let source = Source::Panel {
+            digest: digest.clone(),
+            session,
+            expires_at,
+            revoked: CancellationToken::new(),
+        };
+
+        let guard = super::super::access_tokens().lock().unwrap();
+        let cloned = source.clone();
+        let handle = std::thread::spawn(move || cloned.is_current());
+        std::thread::sleep(Duration::from_millis(20));
+        drop(guard);
+
+        assert!(handle.join().unwrap());
+        super::super::access_tokens().lock().unwrap().remove(&digest);
     }
 }
