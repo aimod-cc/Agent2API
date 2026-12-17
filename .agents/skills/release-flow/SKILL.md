@@ -16,6 +16,16 @@ description: Agent2API（workbuddy）仓库的协作与发版规范 —— 分�
 
 一次发版里两条同时适用：既要有版本号的确认，也要有日志的确认；用户说「继续」之后才动手。**若本次同时涉及主程序与多个独立单包 WASM 插件联动发版**，不必逐个包反复打断询问：先把「主程序目标版本号 + 有改动需要发布的单包插件清单及各自版本号」连同各自的更新日志草稿合并整理成一张总览表交由用户一次性过目；有修改则改后合并再确认，全部拍板后再按仓库依赖顺序推进。
 
+### 发版全程持续盯守（必须跟到完全结束）
+
+一旦用户确认并推送 tag 触发发版（正式版、beta 预发布版或独立插件均适用），**代理不得在推完 tag 或看到流水线刚起跑时就中途结束任务**，必须全程持续盯守直到本次发版彻底完成并通过验收：
+
+- **跟进方式**：使用定时复查（如 `schedule` 定时器，切勿用 `sleep` 阻塞或高频空轮询）分阶段持续跟踪，直到所有相关任务全部结束：
+  1. 源码仓库的派发工作流与质量门禁（`build.yml` 门禁等待 `frontend-artifacts` + `rust-tests`，以及插件仓库的 `wasm-build.yml` / `task-build.yml` / `collector-build.yml`）；
+  2. 构建仓库的全部构建与发布任务（主程序 `Agent2Builder/agent2api-releases` 的 `Release`、`docker` 与自动触发的 `publish-installers`；插件 `Agent2Builder/agent2api-providers-releases` 的各单包/批量构建任务）；
+  3. 终态验收：构建仓库 Release、源码仓库镜像 Release、Docker Hub / GHCR 镜像以及官网与 CDN 更新清单（`updates/app.json`、`updates/releases.json`、`plugins/catalog.json`）均已刷出本次目标版本且附件齐全。
+- **异常处理**：盯守过程中若发现任一环节失败、超时或卡住，第一时间拉取失败日志定位原因，按第 5 / 8 节规程补跑或向用户明确汇报排查结论，不把半成品或未验证的发版留给用户自己查。
+
 ## 0.5 源码 / 构建 / 官网 CDN 分工
 
 构建与公开分发不在源码仓库直接产出，独立索引仓库 `Agent2plugin/Agent2plugin` 也已退役。当前发版涉及三段架构，各管一段，弄混了就会出现「tag 推上去了，但官网 / 客户端收不到更新」这类静默故障：
@@ -26,7 +36,7 @@ description: Agent2API（workbuddy）仓库的协作与发版规范 —— 分�
 | **独立插件源码** | `Agent2Providers` / `Agent2WebProviders` / `Agent2TaskPlugins` / `Agent2LocalCollectors`（子目录 `plugin/`） | 单提供商独立 WASM 包与 SDK、定时任务插件与本机用量采集插件；分别通过 `wasm-build.yml`（`wasm-<id>-v*`）、`task-build.yml`（`task-<id>-v*`）、`collector-build.yml`（`collector-<id>-v*`）及批量 `build.yml`（`v*`）派发构建 |
 | **主程序构建仓库** | `Agent2Builder/agent2api-releases` | `release.yml` 构建全平台包，`publish-installers.yml` 校验安装包、镜像源码仓库并向官网后台上报发布，`docker.yml` 发布双架构镜像。**主程序签名密钥只在这里** |
 | **插件构建仓库** | `Agent2Builder/agent2api-providers-releases` | `wasm-release.yml` / `wasm-batch-release.yml` / `task-release.yml` / `collector-release.yml` / `publish-wasm-artifacts.yml` 构建并签名各类型插件包、同步发布到官网后台 |
-| **官网、后台与 R2 / CDN** | `Agent2API-Website`（`agent2api.dev`）、`Agent2API-Admin`（`oyl.agent2api.dev`）、`cdn.agent2api.dev` | 接收 CI 带签名上报（`/api/ci/releases`、`/api/ci/plugins`），托管安装包与插件包，并生成 CDN feed（`cdn.agent2api.dev/agent2api/feeds/...`）供客户端优先读取，兜底走 `agent2api.dev/api/...` |
+| **官网、后台与 R2 / CDN** | `Agent2API-Website`（`agent2api.dev`）、`Agent2API-Admin`（`oyl.agent2api.dev`）、`cdn.agent2api.dev` | 均部署于 Cloudflare Workers 并接入 GitHub 自动构建（推送到对应仓库 `main` 即可自动构建上线，可用 Cloudflare CLI `wrangler` 查看部署记录与实时日志）；接收 CI 带签名上报（`/api/ci/releases`、`/api/ci/plugins`），托管安装包与插件包，并生成 CDN feed（`cdn.agent2api.dev/agent2api/feeds/...`）供客户端优先读取，兜底走 `agent2api.dev/api/...` |
 
 ### 为什么这么分
 
@@ -190,7 +200,7 @@ gh run list --repo Agent2Builder/agent2api-releases --limit 4
 
 **源码仓库的 `build.yml` 只做派发，`docker.yml` 已整体删除** —— 镜像构建现在只在构建仓库里跑（源码仓库保留那份只会让人误以为它还在工作）。
 
-跟踪进度：
+跟踪进度（**必须持续盯守至 `Release`、`docker`、`publish-installers` 全部绿灯并完成第 7 节验收，不得中途撤退**）：
 
 ```bash
 gh run list --repo Agent2Builder/agent2api-releases --limit 4
