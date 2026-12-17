@@ -100,9 +100,9 @@ ${StrLoc}
 ;      过渡期兼容，等用户都升过一次（或仓库确认不再需要）后可整段撤掉。
 !macro ReadPreviousInstallDir
   ClearErrors
-  ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
+  ReadRegStr $4 SHCTX "${UNINSTKEY}" "InstallLocation"
   ${If} $4 == ""
-    ReadRegStr $4 SHCTX "${UNINSTKEY}" "InstallLocation"
+    ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
   ${EndIf}
   ${If} $4 == ""
     ReadRegStr $4 SHCTX "Software\aimod-cc\${PRODUCTNAME}" ""
