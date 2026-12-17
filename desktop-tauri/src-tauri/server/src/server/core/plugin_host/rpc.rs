@@ -47,6 +47,35 @@ use super::errors::strict;
 #[path = "rpc_images.rs"]
 mod images;
 
+/// 过滤插件返回的 `until`：若恰好是当前北京自然日的次日零点（`00:00:00`），
+/// 说明平台按自然日重置而非真正的滚动冷却窗口，按普通每日签到处理以避免零点扎堆。
+fn effective_rolling_until(now_ms: i64, raw_until: Option<i64>, is_wasm: bool) -> Option<i64> {
+    let max_span_ms = if is_wasm { 366 } else { 7 } * 86_400_000;
+    let until = raw_until.filter(|until| *until > now_ms && *until <= now_ms + max_span_ms)?;
+    if crate::server::core::beijing::is_next_day_midnight(now_ms, until) {
+        return None;
+    }
+    Some(until)
+}
+
+/// 归一化插件 `details.dailyCheckin`：若把次日北京时间零点标成了 `kind: "rolling"`，
+/// 去掉 `kind`/`until` 使其回到普通自然日签到口径。
+fn normalize_daily_checkin_state(now_ms: i64, state: &Value) -> Value {
+    let mut normalized = state.clone();
+    let Some(obj) = normalized.as_object_mut() else {
+        return normalized;
+    };
+    let anchor_ms = obj.get("at").and_then(Value::as_i64).filter(|at| *at > 0).unwrap_or(now_ms);
+    let is_midnight_rolling = obj.get("kind").and_then(Value::as_str) == Some("rolling")
+        && obj.get("until").and_then(Value::as_i64)
+            .is_some_and(|until| crate::server::core::beijing::is_next_day_midnight(anchor_ms, until));
+    if is_midnight_rolling {
+        obj.remove("kind");
+        obj.remove("until");
+    }
+    normalized
+}
+
 #[cfg(test)]
 #[path = "rpc_tests.rs"]
 mod tests;
@@ -1986,10 +2015,10 @@ impl ProviderAdapter for RpcAdapter {
                 self.call(proto::methods::gateway::CHECKIN_CLAIM, params, timeout).await?
             };
             let retry_at = value.get("retryAt").cloned();
-            let checkin_until = (self.host.options.script || self.host.options.wasm.is_some()).then(|| value.get("until").and_then(Value::as_i64))
-                .flatten().filter(|until| *until > crate::server::logging::now_ms()
-                    && *until <= crate::server::logging::now_ms()
-                        + if self.host.options.wasm.is_some() { 366 } else { 7 } * 86_400_000);
+            let checkin_now = crate::server::logging::now_ms();
+            let checkin_until = (self.host.options.script || self.host.options.wasm.is_some())
+                .then(|| effective_rolling_until(checkin_now, value.get("until").and_then(Value::as_i64), self.host.options.wasm.is_some()))
+                .flatten();
             let details = value.get("details").cloned();
             let catalog = value.get("catalog").cloned();
             let refresh_catalog = value.get("catalogRefreshRequired").and_then(Value::as_bool) == Some(true);
@@ -2063,8 +2092,9 @@ impl ProviderAdapter for RpcAdapter {
                         }
                     }
                     if let Some(state) = details.get("dailyCheckin").filter(|state| state.is_object()) {
-                        claim["dailyCheckin"] = state.clone();
-                        if let Err(message) = store.plugin_set_ledger(account_id, "dailyCheckin", state) {
+                        let normalized = normalize_daily_checkin_state(checkin_now, state);
+                        claim["dailyCheckin"] = normalized.clone();
+                        if let Err(message) = store.plugin_set_ledger(account_id, "dailyCheckin", &normalized) {
                             crate::server::logging::verbose("[Checkin]", &message);
                         }
                     }
@@ -2710,4 +2740,72 @@ fn headers_json(headers: &HeaderMap) -> Value {
         }
     }
     Value::Object(map)
+}
+
+#[cfg(test)]
+mod rolling_until_tests {
+    use super::*;
+
+    #[test]
+    fn effective_rolling_until_ignores_next_beijing_midnight() {
+        let now_ms = chrono::DateTime::parse_from_rfc3339("2026-12-17T16:56:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+        let next_midnight_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:00:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+        let rolling_24h_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T16:56:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+
+        assert_eq!(effective_rolling_until(now_ms, Some(next_midnight_ms), false), None);
+        assert_eq!(effective_rolling_until(now_ms, Some(next_midnight_ms), true), None);
+        assert_eq!(
+            effective_rolling_until(now_ms, Some(rolling_24h_ms), false),
+            Some(rolling_24h_ms)
+        );
+        assert_eq!(
+            effective_rolling_until(now_ms, Some(rolling_24h_ms), true),
+            Some(rolling_24h_ms)
+        );
+    }
+
+    #[test]
+    fn normalize_daily_checkin_state_strips_midnight_rolling_marker() {
+        let at_ms = chrono::DateTime::parse_from_rfc3339("2026-12-17T08:30:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+        let next_midnight_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T00:00:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+        let rolling_24h_ms = chrono::DateTime::parse_from_rfc3339("2026-12-18T08:30:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+
+        let midnight_state = serde_json::json!({
+            "at": at_ms,
+            "kind": "rolling",
+            "until": next_midnight_ms,
+            "completed": true,
+            "completedCount": 1,
+            "totalCount": 1,
+            "sourcesComplete": true,
+        });
+        let normalized = normalize_daily_checkin_state(at_ms, &midnight_state);
+        assert!(normalized.get("kind").is_none());
+        assert!(normalized.get("until").is_none());
+
+        let rolling_state = serde_json::json!({
+            "at": at_ms,
+            "kind": "rolling",
+            "until": rolling_24h_ms,
+            "completed": true,
+            "completedCount": 1,
+            "totalCount": 1,
+            "sourcesComplete": true,
+        });
+        let kept = normalize_daily_checkin_state(at_ms, &rolling_state);
+        assert_eq!(kept.get("kind").and_then(Value::as_str), Some("rolling"));
+        assert_eq!(kept.get("until").and_then(Value::as_i64), Some(rolling_24h_ms));
+    }
 }

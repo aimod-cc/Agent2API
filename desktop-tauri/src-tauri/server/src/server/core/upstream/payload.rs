@@ -418,7 +418,7 @@ pub(super) async fn send_body<'a>(
         || crate::server::core::providers::subscriptions::native_protocol(provider_id).is_some() {
         body
     } else {
-        match crate::server::core::protocol::native_tool::downgrade(body.as_ref()) {
+        let after_native = match crate::server::core::protocol::native_tool::downgrade(body.as_ref()) {
             Some((next, dropped)) => {
                 logging::log(
                     "[Upstream]",
@@ -430,6 +430,21 @@ pub(super) async fn send_body<'a>(
                 Cow::Owned(next)
             }
             None => body,
+        };
+        // ── ④.5 工具 JSON Schema 本地 $ref / $defs 解引用 ───────────────
+        // 部分内置上游（如 WorkBuddy 国内版）不会解析 tools[].function.parameters 中的
+        // 本地 $ref/$defs，遇到即整单拒收（400/11133）。无引用时零拷贝直通。
+        match crate::server::core::protocol::tool_schema::deref_tools_in_body(after_native.as_ref()) {
+            Some((next, changed)) => {
+                logging::verbose(
+                    "[Upstream]",
+                    &format!(
+                        "工具 schema 解引用：展开本地 $ref/$defs × {changed} 个工具 provider={provider_id}"
+                    ),
+                );
+                Cow::Owned(next)
+            }
+            None => after_native,
         }
     };
     let Some(wire) = wire else {

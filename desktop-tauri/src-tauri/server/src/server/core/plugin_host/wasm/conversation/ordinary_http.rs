@@ -7,6 +7,7 @@ mod workbuddy_http;
 #[path = "http_rejection.rs"]
 mod http_rejection;
 pub(in crate::server::core::plugin_host) use workbuddy_http::{WorkBuddyExecution, MAX_BODY as WORKBUDDY_MAX_BODY};
+pub(super) use workbuddy_http::MAX_IN_CALL_RETRIES as WORKBUDDY_MAX_IN_CALL_RETRIES;
 pub(in crate::server::core::plugin_host::wasm) use http_rejection::{
     supports_http_200_rejection_inspection, HttpRejectionObserver,
 };
@@ -70,15 +71,26 @@ impl Context {
         handle_id: &str,
         result: &Result<Value, proto::WireError>,
     ) {
-        if let Some(observer) = self.http_rejection.as_mut().filter(|observer| observer.matches(handle_id)) {
-            observer.observe(result);
+        let granted = self
+            .http_rejection
+            .as_mut()
+            .filter(|observer| observer.matches(handle_id))
+            .is_some_and(|observer| observer.observe(result));
+        if granted {
+            if let Some(call) = self.conversation.as_ref() {
+                call.allow_workbuddy_unapproved_channel_retry();
+            }
         }
     }
 
     pub(in crate::server::core::plugin_host::wasm) fn close_http_rejection(&mut self, handle_id: &str) {
         if self.http_rejection.as_ref().is_some_and(|observer| observer.matches(handle_id)) {
             if let Some(mut observer) = self.http_rejection.take() {
-                observer.finish_on_close();
+                if observer.finish_on_close() {
+                    if let Some(call) = self.conversation.as_ref() {
+                        call.allow_workbuddy_unapproved_channel_retry();
+                    }
+                }
             }
         }
     }
@@ -96,6 +108,7 @@ impl Context {
             observer.lock();
         }
         if let Some(call) = self.conversation.as_ref() {
+            call.revoke_workbuddy_retry();
             call.preparation.lock_permanent_replay_block();
         }
     }

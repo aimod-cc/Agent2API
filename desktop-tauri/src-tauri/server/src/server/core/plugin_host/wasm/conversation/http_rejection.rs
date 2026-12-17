@@ -33,9 +33,20 @@ enum State {
     Locked,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ObserverKind {
+    /// HTTP 200 响应体拒单观察：确认拒单才释放外层防重放，否则永久锁定。
+    Http200Rejection,
+    /// WorkBuddy HTTP 400 响应体观察：外层已由 400 状态码确认安全拒收，
+    /// 仅在宿主亲眼观察到 11128（unapproved channel）时授予一次调用内重发资格；
+    /// 非 11128 时不锁定外层防重放，保持外层正常换号/换家能力。
+    WorkBuddy400Retry,
+}
+
 pub(in crate::server::core::plugin_host::wasm) struct HttpRejectionObserver {
     handle_id: String,
     provider: Provider,
+    kind: ObserverKind,
     mode: BodyMode,
     state: State,
     buffer: Vec<u8>,
@@ -93,10 +104,22 @@ impl HttpRejectionObserver {
         result: &Value,
         preparation: PreparationRef,
     ) -> Option<Self> {
+        if provider == "workbuddy" && result["status"].as_u64() == Some(400) {
+            return Some(Self {
+                handle_id: handle_id.to_string(),
+                provider: Provider::WorkBuddy,
+                kind: ObserverKind::WorkBuddy400Retry,
+                mode: BodyMode::Json,
+                state: State::Pending,
+                buffer: Vec::new(),
+                preparation,
+            });
+        }
         let (provider, mode) = resolve_mode(provider, result)?;
         Some(Self {
             handle_id: handle_id.to_string(),
             provider,
+            kind: ObserverKind::Http200Rejection,
             mode,
             state: State::Pending,
             buffer: Vec::new(),
@@ -111,7 +134,9 @@ impl HttpRejectionObserver {
     pub(super) fn lock(&mut self) {
         self.state = State::Locked;
         self.buffer.clear();
-        self.preparation.lock_permanent_replay_block();
+        if self.kind == ObserverKind::Http200Rejection {
+            self.preparation.lock_permanent_replay_block();
+        }
     }
 
     fn confirm(&mut self) {
@@ -119,34 +144,69 @@ impl HttpRejectionObserver {
         self.preparation.confirm_unsubmitted_http_rejection();
     }
 
-    pub(super) fn finish_on_close(&mut self) {
-        if self.state == State::Pending {
-            self.lock();
+    /// 返回 `true` 仅当本次关闭触发了 WorkBuddy 400/11128 调用内重发授权。
+    pub(super) fn finish_on_close(&mut self) -> bool {
+        if self.state != State::Pending {
+            return false;
         }
+        if self.kind == ObserverKind::WorkBuddy400Retry {
+            let matched = !self.buffer.is_empty()
+                && serde_json::from_slice::<Value>(&self.buffer)
+                    .ok()
+                    .is_some_and(|json| is_workbuddy_unapproved_channel_rejection(&json));
+            self.buffer.clear();
+            if matched {
+                self.state = State::Confirmed;
+                return true;
+            }
+            self.state = State::Locked;
+            return false;
+        }
+        self.lock();
+        false
     }
 
-    pub(super) fn observe(&mut self, result: &Result<Value, proto::WireError>) {
+    /// 返回 `true` 仅当宿主亲眼观察到 WorkBuddy 400/11128 未受理拒单，允许调用内有界重发。
+    pub(super) fn observe(&mut self, result: &Result<Value, proto::WireError>) -> bool {
         if self.state == State::Locked {
-            return;
+            return false;
         }
         let Ok(value) = result else {
             self.lock();
-            return;
+            return false;
         };
         if value["done"] == true {
             match self.mode {
                 BodyMode::Json => {
+                    let mut granted_workbuddy_retry = false;
                     if self.state == State::Pending {
-                        let matched = serde_json::from_slice::<Value>(&self.buffer)
-                            .ok()
-                            .is_some_and(|json| self.is_json_rejection(&json));
-                        if matched {
-                            self.confirm();
-                        } else {
-                            self.lock();
+                        let parsed = serde_json::from_slice::<Value>(&self.buffer).ok();
+                        match self.kind {
+                            ObserverKind::WorkBuddy400Retry => {
+                                if parsed
+                                    .as_ref()
+                                    .is_some_and(is_workbuddy_unapproved_channel_rejection)
+                                {
+                                    self.state = State::Confirmed;
+                                    granted_workbuddy_retry = true;
+                                } else {
+                                    self.lock();
+                                }
+                            }
+                            ObserverKind::Http200Rejection => {
+                                if parsed
+                                    .as_ref()
+                                    .is_some_and(|json| self.is_json_rejection(json))
+                                {
+                                    self.confirm();
+                                } else {
+                                    self.lock();
+                                }
+                            }
                         }
                     }
                     self.buffer.clear();
+                    return granted_workbuddy_retry;
                 }
                 BodyMode::Sse => {
                     let tail = std::mem::take(&mut self.buffer);
@@ -158,28 +218,29 @@ impl HttpRejectionObserver {
                     }
                 }
             }
-            return;
+            return false;
         }
         let Some(encoded) = value["data"].as_str() else {
             self.lock();
-            return;
+            return false;
         };
         let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
             self.lock();
-            return;
+            return false;
         };
         if self.mode == BodyMode::Json && self.state == State::Confirmed {
             self.lock();
-            return;
+            return false;
         }
         if self.buffer.len().saturating_add(bytes.len()) > MAX_INSPECT_BYTES {
             self.lock();
-            return;
+            return false;
         }
         self.buffer.extend_from_slice(&bytes);
         if self.mode == BodyMode::Sse {
             self.drain_sse();
         }
+        false
     }
 
     fn drain_sse(&mut self) {
@@ -447,6 +508,36 @@ fn workbuddy_node_message(value: &Value) -> Option<&str> {
         .iter()
         .find_map(|key| value[*key].as_str().filter(|s| !s.trim().is_empty()))
         .or_else(|| value.pointer("/error/message").and_then(Value::as_str))
+}
+
+pub(super) fn is_workbuddy_unapproved_channel_rejection(value: &Value) -> bool {
+    if value["choices"]
+        .as_array()
+        .is_some_and(|choices| !choices.is_empty())
+        || value["usage"].is_object()
+    {
+        return false;
+    }
+    let business = workbuddy_business(value, 6);
+    let code = business
+        .and_then(|node| scalar_i64(&node["code"]))
+        .or_else(|| scalar_i64(&value["code"]));
+    if code == Some(11128) {
+        return true;
+    }
+    let has_error = value
+        .get("error")
+        .is_some_and(|error| !error.is_null() && error != false);
+    if !code.is_some_and(|c| c != 0) && !has_error {
+        return false;
+    }
+    let msg = business
+        .and_then(workbuddy_node_message)
+        .or_else(|| workbuddy_node_message(value))
+        .or_else(|| value.as_str())
+        .unwrap_or("");
+    let msg_lower = msg.to_ascii_lowercase();
+    msg_lower.contains("unapproved channel") || msg_lower.contains("illegal api invocation")
 }
 
 fn is_workbuddy_rejection(value: &Value) -> bool {
@@ -740,5 +831,60 @@ mod tests {
         let head = json!({ "status": 200, "headers": { "content-type": "application/json" } });
         assert!(!supports_http_200_rejection_inspection("tabbit", &head));
         assert!(!supports_http_200_rejection_inspection("tabbit-intl", &head));
+    }
+
+    #[test]
+    fn workbuddy_400_11128_grants_in_call_retry_while_other_400_does_not_lock_outer_replay() {
+        let head = json!({ "status": 400, "headers": { "content-type": "application/json" } });
+        // 400 / 11128 应在读完后授予调用内重发资格
+        {
+            let telemetry = RequestTelemetry::new();
+            let guard = telemetry.replay_guard().clone();
+            let lease = guard.open_call().unwrap();
+            let prep = lease.preparation();
+            prep.freeze().unwrap();
+            prep.confirm_unsubmitted_http_rejection();
+            let mut observer = HttpRejectionObserver::for_response("workbuddy", "wasm-1", &head, prep).unwrap();
+            assert!(!observer.observe(&encode_chunk(
+                br#"{"code":11128,"msg":"Illegal API invocation from an unapproved channel"}"#
+            )));
+            assert!(observer.observe(&done_chunk()), "400/11128 应授予一次调用内重发资格");
+            assert!(!observer.finish_on_close(), "已确认后关闭不应重复授权");
+            lease.close();
+            assert!(!guard.blocked(), "外层防重放仍应保持放行");
+        }
+        // 400 / 11128 若在 done 之前直接 close，同样应识别完整 JSON 并授权
+        {
+            let telemetry = RequestTelemetry::new();
+            let guard = telemetry.replay_guard().clone();
+            let lease = guard.open_call().unwrap();
+            let prep = lease.preparation();
+            prep.freeze().unwrap();
+            prep.confirm_unsubmitted_http_rejection();
+            let mut observer = HttpRejectionObserver::for_response("workbuddy", "wasm-1", &head, prep).unwrap();
+            assert!(!observer.observe(&encode_chunk(
+                br#"{"code":11128,"msg":"Illegal API invocation from an unapproved channel"}"#
+            )));
+            assert!(observer.finish_on_close(), "关闭时已有完整 11128 JSON 也应授权");
+            lease.close();
+            assert!(!guard.blocked());
+        }
+        // 非 11128 的 400（如 11133）不授予调用内重发，也不得锁死外层防重放（外层仍可换提供商）
+        {
+            let telemetry = RequestTelemetry::new();
+            let guard = telemetry.replay_guard().clone();
+            let lease = guard.open_call().unwrap();
+            let prep = lease.preparation();
+            prep.freeze().unwrap();
+            prep.confirm_unsubmitted_http_rejection();
+            let mut observer = HttpRejectionObserver::for_response("workbuddy", "wasm-1", &head, prep).unwrap();
+            assert!(!observer.observe(&encode_chunk(
+                br#"{"code":11133,"message":"the request parameters were rejected by the model provider"}"#
+            )));
+            assert!(!observer.observe(&done_chunk()), "400/11133 不应授予调用内重发");
+            assert!(!observer.finish_on_close());
+            lease.close();
+            assert!(!guard.blocked(), "400/11133 不得锁死外层防重放，确保可切提供商");
+        }
     }
 }

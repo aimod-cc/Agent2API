@@ -22,7 +22,7 @@
 //! ── 硬约束 ──────────────────────────────────────────────────
 //! release 是 `panic=abort`：零 unwrap/expect/panic，取值一律走 Option 链。
 
-use chrono::{DateTime, FixedOffset, Offset};
+use chrono::{DateTime, FixedOffset, Offset, TimeZone};
 
 /// UTC+8 的固定偏移（秒）。
 pub const OFFSET_SECONDS: i32 = 8 * 3600;
@@ -60,4 +60,43 @@ pub fn date_key_of_ms(ms: i64) -> Option<String> {
 /// 北京时间的今天（`YYYY-MM-DD`）。
 pub fn today_key() -> String {
     date_key(now())
+}
+
+/// `now_ms` 所在北京自然日的次日零点（`00:00:00.000` UTC+8）毫秒时间戳。
+pub fn next_day_start_ms(now_ms: i64) -> Option<i64> {
+    let dt = date_time_of_ms(now_ms)?;
+    let next_date = dt.date_naive().succ_opt()?;
+    let naive = next_date.and_hms_opt(0, 0, 0)?;
+    offset()
+        .from_local_datetime(&naive)
+        .single()
+        .map(|at| at.timestamp_millis())
+}
+
+/// 判断 `until_ms` 是否恰好是 `now_ms` 所在北京自然日的次日零点。
+pub fn is_next_day_midnight(now_ms: i64, until_ms: i64) -> bool {
+    next_day_start_ms(now_ms) == Some(until_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_day_midnight_matches_exact_beijing_zero_hour() {
+        // 2026-12-17 08:30:00 +08:00 -> 2026-12-18 00:00:00 +08:00
+        let now_ms = DateTime::parse_from_rfc3339("2026-12-17T08:30:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+        let midnight_ms = DateTime::parse_from_rfc3339("2026-12-18T00:00:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+        let rolling_ms = DateTime::parse_from_rfc3339("2026-12-18T08:30:00+08:00")
+            .unwrap()
+            .timestamp_millis();
+        assert_eq!(next_day_start_ms(now_ms), Some(midnight_ms));
+        assert!(is_next_day_midnight(now_ms, midnight_ms));
+        assert!(!is_next_day_midnight(now_ms, midnight_ms + 1_000));
+        assert!(!is_next_day_midnight(now_ms, rolling_ms));
+    }
 }

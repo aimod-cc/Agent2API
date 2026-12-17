@@ -35,7 +35,7 @@ import {
 } from './accounts-shared'
 import * as customSource from './models-custom-source'
 import type { ManageModel } from './models-custom-source'
-import { levels as reasoningLevels } from './models-reasoning'
+import { POSITIVE_REASONING_LEVELS, levels as reasoningLevels, modelReasoning } from './models-reasoning'
 import {
   bindingsOf, errorMessage, getSnapshot, levelOf, modelRowOf, providerLabelOf, toast,
 } from './models-panel-state'
@@ -124,6 +124,48 @@ const DEFAULT_TIMEOUT_SECS = 180
 const MIN_TIMEOUT_SECS = 10
 const MAX_TIMEOUT_SECS = 600
 const REF_UNSET = '__unset__'
+export const DEFAULT_FINGERPRINT_PROBE_ROUNDS = '3'
+
+/** 从可用思考档位中选出最高档；无可用档位时回落空串（跟随映射）。 */
+export function highestReasoningLevel(levels: readonly string[]): string {
+  if (!levels.length) return ''
+  let best = ''
+  let bestRank = -1
+  for (const raw of levels) {
+    const level = raw.trim()
+    if (!level) continue
+    const rank = POSITIVE_REASONING_LEVELS.indexOf(
+      level.toLowerCase() as (typeof POSITIVE_REASONING_LEVELS)[number],
+    )
+    if (rank > bestRank) {
+      bestRank = rank
+      best = level
+    }
+  }
+  if (best) return best
+  return levels[levels.length - 1]?.trim() || ''
+}
+
+/**
+ * 计算测试弹窗的默认思考等级（空串 = 跟随映射）：
+ * - 非对话模型或指纹检测模式：保持跟随映射，避免高思考档导致探针慢/截断/得分漂移；
+ * - 该行已启用且映射已绑定思考等级：保持跟随映射，避免界面显示与实际映射覆盖冲突；
+ * - 仅当模型明确声明了支持的思考档位且未禁用绑定时，自动选中其支持的最高正向档位，
+ *   未声明思考能力的模型不回落注入通用最高档（避免向不识别参数的自定义/普通上游发送 max）。
+ */
+export function defaultTestReasoning(options: {
+  mode: ModelTestMode
+  isNonChat: boolean
+  model?: ManageModel | null
+  hasActiveBoundLevel?: boolean
+}): string {
+  const { mode, isNonChat, model, hasActiveBoundLevel = false } = options
+  if (isNonChat || mode !== 'connectivity' || !model || hasActiveBoundLevel) return ''
+  const info = modelReasoning(model)
+  if (!info.declared || info.bindingSupported === false) return ''
+  const declaredPositive = info.levels.filter(level => !['off', 'none'].includes(level.toLowerCase()))
+  return highestReasoningLevel(declaredPositive)
+}
 
 const FALLBACK_PROTOCOLS: Array<{ value: string; label: string }> = [
   { value: 'chat_completions', label: 'OpenAI - Chat Completions' },
@@ -300,22 +342,55 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   const [refImages, setRefImages] = React.useState<string[]>([])
   const isImageEdit = isImage && protocol === 'images_edits'
 
-  // 指纹检测参数（对照模型默认不指定）
+  const levelOptions = model && !isNonChat
+    ? reasoningLevels(getSnapshot().data, model)
+        .filter(level => !['off', 'none'].includes(level.toLowerCase()))
+    : []
+  const defaultClosed = Boolean(model && bindingsOf(model).find(binding => binding.isDefault)?.enabled === false)
+  const boundLevel = model ? levelOf(model.id, model.id, provider) : ''
+  const hasActiveBoundLevel = !defaultClosed && Boolean(boundLevel)
+  const defaultReasoningFor = (nextMode: ModelTestMode): string => defaultTestReasoning({
+    mode: nextMode,
+    isNonChat,
+    model,
+    hasActiveBoundLevel,
+  })
+  const initialReasoning = defaultReasoningFor(mode)
+
+  // 指纹检测参数（对照模型默认不指定，探测轮数默认 3 轮）
   const [refModel, setRefModel] = React.useState<string>(REF_UNSET)
-  const [probeRoundsKey, setProbeRoundsKey] = React.useState<string>('2')
+  const [probeRoundsKey, setProbeRoundsKey] = React.useState<string>(DEFAULT_FINGERPRINT_PROBE_ROUNDS)
   const [bankStatus, setBankStatus] = React.useState<FingerprintBankStatus | null>(null)
   const [sampleProbe, setSampleProbe] = React.useState<string>('')
   const [probePreviewOpen, setProbePreviewOpen] = React.useState(false)
   const [bankBusy, setBankBusy] = React.useState(false)
   const bankAutoFetchedRef = React.useRef(false)
 
+  const [proxy, setProxy] = React.useState('')
+  const [pool, setPool] = React.useState<PoolItem[] | null>(null)
+  const [poolError, setPoolError] = React.useState('')
+  const [reasoning, setReasoning] = React.useState(() => initialReasoning)
+  const reasoningTouchedRef = React.useRef(false)
+  const defaultReasoningForRef = React.useRef(defaultReasoningFor)
+  defaultReasoningForRef.current = defaultReasoningFor
+
   React.useEffect(() => {
+    const nextMode: ModelTestMode = !isNonChat && target.initialMode === 'fingerprint' ? 'fingerprint' : 'connectivity'
+    setMode(nextMode)
     setProtocol(defaultProtocol)
     setPrompt(defaultPromptFor(defaultProtocol))
     setImageSize('')
     setRefImages([])
-    if (isNonChat) setMode('connectivity')
-  }, [target.provider, target.id, defaultProtocol, isNonChat])
+    reasoningTouchedRef.current = false
+    setReasoning(defaultReasoningForRef.current(nextMode))
+  }, [target.provider, target.id, target.initialMode, defaultProtocol, isNonChat])
+
+  function handleModeChange(next: ModelTestMode): void {
+    setMode(next)
+    if (!reasoningTouchedRef.current) {
+      setReasoning(defaultReasoningFor(next))
+    }
+  }
 
   function handleProtocolChange(next: string): void {
     const prevDefault = defaultPromptFor(protocol)
@@ -324,11 +399,6 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       setPrompt(defaultPromptFor(next))
     }
   }
-
-  const [proxy, setProxy] = React.useState('')
-  const [pool, setPool] = React.useState<PoolItem[] | null>(null)
-  const [poolError, setPoolError] = React.useState('')
-  const [reasoning, setReasoning] = React.useState('')
   const [stream, setStream] = React.useState(true)
   const [timeoutInput, setTimeoutInput] = React.useState(String(DEFAULT_TIMEOUT_SECS))
   const keyState = useModelApiKeys(async () => {
@@ -867,7 +937,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       return
     }
 
-    const totalRounds = Math.min(3, Math.max(1, Number(probeRoundsKey) || 2))
+    const totalRounds = Math.min(3, Math.max(1, Number(probeRoundsKey) || Number(DEFAULT_FINGERPRINT_PROBE_ROUNDS)))
     const referenceModel = refModel === REF_UNSET ? null : refModel
     setResultMode('fingerprint')
     setSlots([])
@@ -918,13 +988,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     )
   }
 
-  const defaultClosed = bindingsOf(model).find(binding => binding.isDefault)?.enabled === false
-  const boundLevel = levelOf(model.id, model.id, provider)
   const aliases = bindingsOf(model)
     .filter(binding => !binding.isDefault)
     .map(binding => binding.alias)
-  const levelOptions = reasoningLevels(getSnapshot().data, model)
-    .filter(level => level !== 'off' && level !== 'none')
   const followLabel = defaultClosed
     ? t('跟随映射（该行未启用，本次不注入）')
     : boundLevel ? t('跟随映射（当前 {level}）', { level: boundLevel }) : t('跟随映射（未绑定等级）')
@@ -987,8 +1053,8 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   const proxyLabel = proxyItems.find(item => item.value === proxy)?.label || t('跟随账号配置')
 
   const probeRoundOptions = [
-    { value: '2', label: t('标准（2 轮 · 推荐，约 1.8k–3k Token）') },
-    { value: '3', label: t('精准（3 轮 · 计算闭集置信度，约 3k–4.5k Token）') },
+    { value: '3', label: t('精准（3 轮 · 推荐，计算闭集置信度，约 3k–4.5k Token）') },
+    { value: '2', label: t('标准（2 轮 · 约 1.8k–3k Token）') },
     { value: '1', label: t('快速（1 轮 · 仅初筛排序，约 900 Token）') },
   ]
   const probeRoundLabel = probeRoundOptions.find(o => o.value === probeRoundsKey)?.label || probeRoundOptions[0].label
@@ -1132,7 +1198,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
               <SegmentedControl
                 aria-label={t('测试模式')}
                 value={mode}
-                onValueChange={val => setMode(val as ModelTestMode)}
+                onValueChange={val => handleModeChange(val as ModelTestMode)}
                 options={[
                   { value: 'connectivity', label: t('连通性测试') },
                   { value: 'fingerprint', label: t('指纹检测') },
@@ -1196,7 +1262,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                     <Label htmlFor='model-test-fp-rounds'>{t('探测轮数')}</Label>
                     <Tooltip>
                       <TooltipTrigger render={<span className='tip-q' tabIndex={0} aria-label={t('探测轮数说明')} />}>?</TooltipTrigger>
-                      <TooltipContent>{t('每轮开独立新会话发 1 条随机整数探针。默认 2 轮兼顾速度与排序；选 3 轮或在结果页点「补测 1 轮」补齐至 3 轮可计算闭集校准置信度。')}</TooltipContent>
+                      <TooltipContent>{t('每轮开独立新会话发 1 条随机整数探针。默认 3 轮可直接计算闭集校准置信度；选 1～2 轮可加快速度，也可在结果页点「补测 1 轮」补齐至 3 轮。')}</TooltipContent>
                     </Tooltip>
                   </div>
                   <Select value={probeRoundsKey} onValueChange={next => setProbeRoundsKey(String(next))}>
@@ -1360,7 +1426,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
             <div className='grid grid-cols-1 gap-4 sm:grid-cols-3'>
               <div className='flex flex-col gap-1.5'>
                 <Label htmlFor='model-test-reasoning'>{t('思考等级')}</Label>
-                <Select value={reasoning} onValueChange={next => setReasoning(String(next))}>
+                <Select value={reasoning} onValueChange={next => { reasoningTouchedRef.current = true; setReasoning(String(next)) }}>
                   <SelectTrigger id='model-test-reasoning' className='w-full'>
                     <SelectValue className='min-w-0 truncate'>
                       {reasoning ? t('{level}（本次指定）', { level: reasoning }) : followLabel}
