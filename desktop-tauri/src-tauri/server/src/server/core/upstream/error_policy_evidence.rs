@@ -315,6 +315,124 @@ mod tests {
     }
 
     #[test]
+    fn http_400_insufficient_balance_message_is_classified_as_account_balance() {
+        let snapshot = ErrorPolicySnapshot::default();
+        let class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "积分余额不足，请充值后重试（upstream_code 1000007）".into(),
+            upstream_code: Some(1000007),
+        };
+        let body = json!({
+            "upstream_code": 1000007,
+            "message": "积分余额不足，请充值后重试（upstream_code 1000007）"
+        });
+        let decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "raccoon-plugin",
+            "DeepSeek-V4.1-Flash-1214",
+            &class,
+            400,
+            &body,
+            false,
+            false,
+        );
+        assert_eq!(decision.kind, ErrorKind::Balance);
+        assert_eq!(decision.scope, CooldownScope::Account);
+        assert!(decision.rule.exponential);
+        assert_eq!(decision.rule.fallback_cap_seconds, 21_600);
+    }
+
+    #[test]
+    fn http_400_request_shape_or_local_errors_are_not_reclassified_as_balance() {
+        let snapshot = ErrorPolicySnapshot::default();
+        let prompt_class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "invalid_prompt: 积分余额不足".into(),
+            upstream_code: None,
+        };
+        let prompt_body = json!({
+            "code": "invalid_prompt",
+            "message": "invalid_prompt: 积分余额不足"
+        });
+        let prompt_decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "raccoon-plugin",
+            "m",
+            &prompt_class,
+            400,
+            &prompt_body,
+            false,
+            false,
+        );
+        assert_eq!(prompt_decision.kind, ErrorKind::BadRequest);
+        assert!(prompt_decision.hard_stop);
+
+        // 多个候选错误码并存且请求形状错误码排在后面时，仍应命中排除，不被误归为 Balance
+        let secondary_shape_class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "context_length_exceeded: 积分余额不足".into(),
+            upstream_code: None,
+        };
+        let secondary_shape_body = json!({
+            "providerCode": "400",
+            "error": { "code": "context_length_exceeded" },
+            "message": "context_length_exceeded: 积分余额不足"
+        });
+        let secondary_shape_decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "raccoon-plugin",
+            "m",
+            &secondary_shape_class,
+            400,
+            &secondary_shape_body,
+            false,
+            false,
+        );
+        assert_eq!(secondary_shape_decision.kind, ErrorKind::BadRequest);
+
+        let local_class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "积分余额不足".into(),
+            upstream_code: None,
+        };
+        let local_body = json!({ "message": "积分余额不足" });
+        let local_decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "raccoon-plugin",
+            "m",
+            &local_class,
+            400,
+            &local_body,
+            true,
+            false,
+        );
+        assert_eq!(local_decision.kind, ErrorKind::BadRequest);
+
+        let negated_class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "请求参数错误，不是积分余额不足".into(),
+            upstream_code: None,
+        };
+        let negated_body = json!({ "message": "请求参数错误，不是积分余额不足" });
+        let negated_decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "raccoon-plugin",
+            "m",
+            &negated_class,
+            400,
+            &negated_body,
+            false,
+            false,
+        );
+        assert_eq!(negated_decision.kind, ErrorKind::BadRequest);
+    }
+
+    #[test]
     fn negated_and_rate_limit_messages_are_not_misclassified_as_balance() {
         let snapshot = ErrorPolicySnapshot::default();
         let declared = DeclaredErrorPolicy {
