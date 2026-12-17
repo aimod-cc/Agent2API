@@ -529,15 +529,14 @@ pub const DEFAULT_LOGS_AUTO_REFRESH_SECONDS: i64 = 5;
 pub const DEFAULT_REQUESTS_AUTO_REFRESH_SECONDS: i64 = 5;
 /// 报表聚合默认间隔（秒）：避免在大体量请求表上每秒重算全量 7 天汇总与热力图。
 pub const DEFAULT_REPORT_AUTO_REFRESH_SECONDS: i64 = 15;
-/// 软件版本检查默认间隔（分钟）：每 20 分钟查一次 GitHub 最新发布。
+/// 默认软件更新自动检查间隔（分钟）：60 分钟（1 小时）。
 ///
-/// 默认软件更新自动检查间隔（分钟）：4 小时。
-///
-/// 更新策略与发布列表改为优先走静态 CDN 后仍保留 4 小时默认轮询（可通过设置界面调整），
-/// 在兼顾版本提示及时性的同时避免频繁后台唤醒与流量消耗。**这个默认值只影响「没配过间隔」的情形**：已经保存过
+/// 更新策略与发布列表优先走静态 CDN，默认每 60 分钟检查一次（可通过设置界面调整），
+/// 兼顾软件更新与跟随其间隔的社区插件热修复时效，同时避免过于频繁的后台唤醒与空跑记录。
+/// **这个默认值只影响「没配过间隔」的情形**：已经保存过
 /// `scheduledTasks.updateCheck.interval` 的配置按原值跑（`interval_field`
 /// 只在键缺失或越界时才回落到默认），所以调整它不会改写老用户的设置。
-pub const DEFAULT_UPDATE_CHECK_MINUTES: i64 = 240;
+pub const DEFAULT_UPDATE_CHECK_MINUTES: i64 = 60;
 /// Magpie 插件清单与更新检查默认间隔（分钟）：10 分钟。
 pub const DEFAULT_MAGPIE_PLUGIN_CHECK_MINUTES: i64 = 10;
 

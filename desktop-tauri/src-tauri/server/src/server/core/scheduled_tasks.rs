@@ -108,7 +108,7 @@ pub const TASKS: [TaskDef; 8] = [
     TaskDef {
         id: TASK_UPDATE_CHECK,
         label: "软件检查更新",
-        description: "定期检查最新发布版本，默认每 4 小时一次。检查结果、排期和冷却跨重启保留；与「设置 → 软件更新」共用设置与检查结果。",
+        description: "定期检查最新发布版本，默认每 60 分钟一次。检查结果、排期和冷却跨重启保留；与「设置 → 软件更新」共用设置与检查结果。",
         unit: "minutes",
         runner: Runner::Backend,
         min: config::INTERVAL_MIN_MINUTES,
