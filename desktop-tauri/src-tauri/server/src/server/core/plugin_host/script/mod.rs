@@ -36,8 +36,8 @@ pub use operations::{bind_alias, change, dismiss_error, install, operation, reco
 pub(super) use protocol::{close as close_stream, open as open_stream, push as push_stream};
 pub(super) use runtime::{host, observe_concurrency, package_for_provider, registered_label};
 pub use runtime::{
-    badge_snapshot, concurrency_default, known_provider, provider_icons, provider_state, snapshot,
-    snapshot_installed, snapshot_store, start, store_counts,
+    badge_snapshot, concurrency_default, installed_provider, known_provider, provider_icons,
+    provider_state, snapshot, snapshot_installed, snapshot_store, start, store_counts,
 };
 pub use updates::check as check_updates;
 pub(crate) use updates::{refresh_outcomes as refresh_update_outcomes, snapshot as updates_snapshot};

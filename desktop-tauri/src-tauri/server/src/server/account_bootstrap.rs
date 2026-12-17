@@ -279,7 +279,7 @@ fn read_legacy_session() -> Option<serde_json::Value> {
 }
 
 fn cline_plugin_pack_installed() -> bool {
-    crate::server::core::plugin_host::PackRegistry::load()
+    let native_or_wasm = crate::server::core::plugin_host::PackRegistry::load()
         .packs
         .iter()
         .any(|pack| {
@@ -287,5 +287,6 @@ fn cline_plugin_pack_installed() -> bool {
                 .iter()
                 .any(|provider| provider.id.as_str() == "cline")
                 || pack.providers.contains_key("cline")
-        })
+        });
+    native_or_wasm || crate::server::core::plugin_host::script::installed_provider("cline")
 }
