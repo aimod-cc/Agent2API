@@ -68,19 +68,18 @@
    里那版之后不再要它 —— 一整栏读起来是一块，分组名自己就分得开 */
 .rail-label::after { display: none; }
 
-/* 侧边栏手动收起态：彻底隐藏 flex-1 文字容器保证图标正居中，角标缩成右上角红点 */
-.shell[data-sidebar-collapsed='true'] [data-slot='sidebar'] [data-slot='nav-item'],
-.shell[data-sidebar-collapsed='true'] [data-slot='nav-list'] [data-slot='nav-item'] {
+/* 侧边栏手动收起态：仅作用于 .shell 直属主侧栏，避免泄露到各页次级导航栏 */
+.shell[data-sidebar-collapsed='true'] > [data-slot='sidebar'] [data-slot='nav-item'] {
   justify-content: center;
   padding: 7px 0;
   gap: 0;
 }
 
-.shell[data-sidebar-collapsed='true'] [data-slot='sidebar'] [data-slot='nav-item-label'] {
+.shell[data-sidebar-collapsed='true'] > [data-slot='sidebar'] [data-slot='nav-item-label'] {
   display: none;
 }
 
-.shell[data-sidebar-collapsed='true'] [data-slot='sidebar'] [data-slot='nav-item'] .count {
+.shell[data-sidebar-collapsed='true'] > [data-slot='sidebar'] [data-slot='nav-item'] .count {
   position: absolute;
   top: 4px;
   right: 8px;
