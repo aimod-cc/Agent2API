@@ -48,7 +48,7 @@ impl Source {
 
     /// 撤销与本次同步准入共用同一会话锁；闭包不得等待、联网或重新进入会话表。
     pub(crate) fn with_current<R>(&self, action: impl FnOnce() -> R) -> Option<R> {
-        let table = tokens().try_lock().ok()?;
+        let table = tokens().lock().ok()?;
         let current = table.get(&self.digest)?;
         if !Arc::ptr_eq(current, &self.entry) || current.expires_at <= now_ms() {
             return None;
@@ -62,7 +62,7 @@ pub(crate) fn capture(token: &str) -> Option<Source> {
         return None;
     }
     let digest = sha256_hex(token);
-    let table = tokens().try_lock().ok()?;
+    let table = tokens().lock().ok()?;
     let entry = table.get(&digest).filter(|entry| entry.expires_at > now_ms())?.clone();
     Some(Source { digest, entry })
 }
@@ -118,4 +118,25 @@ pub(super) fn revoke_any(candidates: &[String]) {
     let removed = candidates.iter().filter_map(|token| table.remove(&sha256_hex(token))).collect();
     drop(table);
     notify_revoked(removed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn local_source_waits_for_transient_tokens_lock() {
+        let session = issue().unwrap();
+        let source = capture(&session.access_token).unwrap();
+
+        let guard = tokens().lock().unwrap();
+        let cloned = source.clone();
+        let handle = std::thread::spawn(move || cloned.is_current());
+        std::thread::sleep(Duration::from_millis(20));
+        drop(guard);
+
+        assert!(handle.join().unwrap());
+        revoke(&session.access_token);
+    }
 }
