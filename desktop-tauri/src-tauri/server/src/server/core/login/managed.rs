@@ -122,6 +122,17 @@ pub(super) fn unavailable() -> GatewayError {
     GatewayError::with_status(409, "托管登录已结束、过期或执行体已变化，请重新发起")
 }
 
+pub(super) fn unavailable_because(guard: &'static str, detail: &'static str) -> GatewayError {
+    logging::log(
+        "[Login][Managed]",
+        &format!("托管登录守卫拦截: guard={guard} ({detail})"),
+    );
+    GatewayError::with_status(
+        409,
+        format!("托管登录已结束、过期或执行体已变化，请重新发起（{detail}）"),
+    )
+}
+
 fn expired_error() -> GatewayError {
     GatewayError::with_status(409, "托管登录已过期，请重新发起")
 }
@@ -133,20 +144,46 @@ fn nonce() -> Result<String, GatewayError> {
 }
 
 fn session(task: &LoginTaskHandle) -> Result<Arc<Session>, GatewayError> {
-    let context = task.context.as_ref().ok_or_else(unavailable)?;
-    let session = context.managed.lock().map_err(|_| unavailable())?.clone().ok_or_else(unavailable)?;
+    let context = task.context.as_ref().ok_or_else(|| unavailable_because("session.context_missing", "登录任务缺少托管上下文"))?;
+    let session = context
+        .managed
+        .lock()
+        .map_err(|_| unavailable_because("session.lock_poisoned", "托管会话锁异常"))?
+        .clone()
+        .ok_or_else(|| unavailable_because("session.missing", "托管登录会话不存在"))?;
     let snapshot = task.snapshot();
-    if !snapshot.managed || snapshot.done || snapshot.canceled || !session.valid()
-        || snapshot.provider != session.provider || snapshot.state.as_deref() != Some(session.flow.as_str())
-        || snapshot.method_index != Some(session.method_index) { return Err(unavailable()); }
+    if !snapshot.managed {
+        return Err(unavailable_because("session.not_managed", "当前任务不是托管登录"));
+    }
+    if snapshot.done {
+        return Err(unavailable_because("session.task_done", "登录任务已结束"));
+    }
+    if snapshot.canceled {
+        return Err(unavailable_because("session.task_canceled", "登录任务已取消"));
+    }
+    if !session.valid() {
+        return Err(unavailable_because("session.invalid_or_expired", "托管会话已取消或已过期"));
+    }
+    if snapshot.provider != session.provider
+        || snapshot.state.as_deref() != Some(session.flow.as_str())
+        || snapshot.method_index != Some(session.method_index)
+    {
+        return Err(unavailable_because("session.snapshot_mismatch", "登录任务快照与托管会话不一致"));
+    }
     Ok(session)
 }
 
 pub(crate) fn check_source(task: &LoginTaskHandle, headers: &axum::http::HeaderMap) -> Result<(), GatewayError> {
     let session = session(task)?;
     if let Some(original) = &session.local_source {
-        let source = crate::server::access::login_source::Source::capture(headers).ok_or_else(unavailable)?;
-        if !original.same(&source) || !original.is_current() { return Err(unavailable()); }
+        let source = crate::server::access::login_source::Source::capture(headers)
+            .ok_or_else(|| unavailable_because("check_source.capture_missing", "当前请求缺少有效面板会话"))?;
+        if !original.same(&source) {
+            return Err(unavailable_because("check_source.source_mismatch", "面板会话与发起登录时不一致"));
+        }
+        if !original.is_current() {
+            return Err(unavailable_because("check_source.source_revoked", "原面板会话已失效或过期"));
+        }
     }
     Ok(())
 }
@@ -163,7 +200,10 @@ pub(super) fn admit_persist(task: &LoginTaskHandle, snapshot: &mut LoginTaskStat
     let session = task.context.as_ref().ok_or_else(unavailable)?.managed.lock()
         .map_err(|_| unavailable())?.clone().ok_or_else(unavailable)?;
     let mut admit = || {
-        let state = session.state.try_lock().map_err(|_| unavailable())?;
+        let state = session
+            .state
+            .try_lock()
+            .map_err(|_| unavailable_because("admit_persist.state_busy", "托管会话状态锁正忙"))?;
         if !session.valid() || snapshot.done || snapshot.canceled || snapshot.provider != session.provider
             || snapshot.state.as_deref() != Some(session.flow.as_str()) || snapshot.method_index != Some(session.method_index)
             || state.active.is_none() || state.runtime.as_ref().is_none_or(|runtime| runtime.stopped.is_cancelled() || !(runtime.alive)())
@@ -171,13 +211,15 @@ pub(super) fn admit_persist(task: &LoginTaskHandle, snapshot: &mut LoginTaskStat
             || kiro::applies(&session.provider, session.method_index) && !kiro::persistable(&session, &state)
             || trae::applies(&session.provider, session.method_index) && !trae::persistable(&state)
             || snapshot.persistence != super::persistence::SaveState::NotEntered {
-            return Err(unavailable());
+            return Err(unavailable_because("admit_persist.state_guard", "落库准入守卫校验未通过"));
         }
         snapshot.persistence = super::persistence::SaveState::Unconfirmed;
         Ok(())
     };
     if let Some(source) = &session.local_source {
-        source.with_current(admit).ok_or_else(unavailable)?
+        source
+            .with_current(admit)
+            .ok_or_else(|| unavailable_because("admit_persist.source_revoked", "原面板会话已失效"))?
     } else { admit() }
 }
 
@@ -253,19 +295,28 @@ fn monitor(task: &LoginTaskHandle, session: &Arc<Session>, runtime: Arc<RuntimeB
             let Some(session) = session.upgrade() else { return; };
             let revoked = session.local_source.as_ref().map(|source| source.revocation());
             let revocation = async { match revoked { Some(token) => token.cancelled().await, None => std::future::pending().await } };
+            let trigger: &'static str;
             tokio::select! {
                 biased;
                 _ = session.cancel.cancelled() => return,
-                _ = revocation => {},
-                _ = runtime.stopped.cancelled() => {},
-                _ = tokio::time::sleep_until(session.deadline) => {},
+                _ = revocation => { trigger = "monitor.local_source_revoked"; },
+                _ = runtime.stopped.cancelled() => { trigger = "monitor.runtime_stopped"; },
+                _ = tokio::time::sleep_until(session.deadline) => { trigger = "monitor.deadline_expired"; },
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {
                     if let Some(source) = &session.local_source { source.refresh_revocation(); }
                     if session.valid() && (runtime.alive)() { continue; }
+                    trigger = if !session.valid() { "monitor.session_invalid" } else { "monitor.runtime_not_alive" };
                 }
             }
             let Some(task) = weak.upgrade() else { session.close(); return; };
             let message = if session.valid() { "登录插件已停用或切换，请重新发起" } else { "托管登录已过期，请重新发起" };
+            logging::log(
+                "[Login][Managed]",
+                &format!(
+                    "托管登录监控终止任务: provider={} flow={} trigger={} message={}",
+                    session.provider, session.flow, trigger, message
+                ),
+            );
             // 先撤销输入与监听器，再等待长网络操作的串行锁。
             fail(&task, message);
             let _operation = task.operation.lock().await;
@@ -306,6 +357,17 @@ async fn invoke(task: &LoginTaskHandle, call: &Call) -> Result<Value, GatewayErr
             } else {
                 error
             };
+            logging::log(
+                "[Login][Managed]",
+                &format!(
+                    "托管登录调用失败: provider={} flow={} method={} status={} error={}",
+                    call.provider(),
+                    call.flow(),
+                    call.method(),
+                    resolved.status_code,
+                    resolved.message
+                ),
+            );
             fail(task, &resolved.message);
             Err(resolved)
         }

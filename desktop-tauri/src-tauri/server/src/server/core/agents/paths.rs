@@ -53,6 +53,7 @@ pub fn save_override(def: &ClientDef, raw: &str) -> Result<(), String> {
                 .is_some_and(|name| name == "provider_config.json"),
             "crush" => path.file_name().is_some_and(|name| name == "crush.json"),
             "dsh" => super::dsh_paths::validate_path(&path),
+            "hermes" => super::hermes_paths::validate_path(&path),
             "cursor-cli" => path
                 .file_name()
                 .is_some_and(|name| name == "cli-config.json"),
@@ -133,6 +134,7 @@ pub fn candidates(def: &ClientDef) -> Vec<PathBuf> {
             .join(".gemini/settings.json")],
         "zcode" => vec![home.join(".zcode/v2/provider_config.json")],
         "dsh" => vec![dir("DSH_HOME", ".dsh").join("settings.yaml")],
+        "hermes" => vec![super::hermes_paths::default_config_path()],
         "workbuddy" => vec![
             dir("WORKBUDDY_CONFIG_DIR", ".workbuddy").join("models.json"),
             home.join(".codebuddy/models.json"),
@@ -427,6 +429,24 @@ pub fn detect_with_context(
             evidence,
             config_targets: found.targets,
             resource_path: found.resource_path,
+        };
+    }
+    if def.id == "hermes" {
+        let found = super::hermes_paths::detect(
+            binary.as_deref(),
+            override_path.as_deref().map(Path::new),
+        );
+        let note = preference_error;
+        return Detection {
+            path: found.path,
+            override_path: override_str,
+            detected: found.detected,
+            version: String::new(),
+            unsupported: note.is_some(),
+            note,
+            evidence: found.evidence,
+            config_targets: found.targets,
+            resource_path: None,
         };
     }
     let paths = candidates(def);

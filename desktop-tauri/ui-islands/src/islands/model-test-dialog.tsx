@@ -417,6 +417,11 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     setReasoning(defaultReasoningForRef.current(nextMode))
   }, [target.provider, target.id, target.initialMode, defaultProtocol, isNonChat])
 
+  React.useEffect(() => {
+    setRefModel(REF_UNSET)
+    setRefModelSearch('')
+  }, [target.provider, target.id])
+
   function handleModeChange(next: ModelTestMode): void {
     setMode(next)
     if (!reasoningTouchedRef.current) {

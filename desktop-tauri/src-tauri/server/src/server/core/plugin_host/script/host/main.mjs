@@ -1,5 +1,5 @@
 import { listen, makeCall, forgetCall, cancelAll, send } from "./wire.mjs"
-import { scope, installFetch, cleanup } from "./fetch.mjs"
+import { scope, installFetch, cleanup, deferCleanup } from "./fetch.mjs"
 import { load, reloadCatalog, provider, packages, packageList } from "./loader.mjs"
 import { updateSettings } from "./environment.mjs"
 import { dispatch, safeMessage } from "./provider.mjs"
@@ -35,6 +35,7 @@ async function handle(frame) {
     Object.assign(call, { provider: params.provider, account: params.account || "", proxy: params.proxy, action: frame.method })
     await scope.run(call, async () => {
       let reply
+      let failed = false
       try {
         let result
         if (frame.method === "init") {
@@ -62,12 +63,14 @@ async function handle(frame) {
         }
         reply = { id: frame.id, result: result ?? null }
       } catch (error) {
+        failed = true
         const code = error?.signIn === "expired" ? "provider_http:" + JSON.stringify({ status: 401, signIn: "expired" })
           : typeof error?.code === "string" && error.code.startsWith("provider_http:") ? error.code
             : ["unsupported", "account_model_unavailable", "account_model_permissions_unknown", "local_precondition"].includes(error?.code) ? error.code : "internal"
         reply = { id: frame.id, error: { code, message: safeMessage(error, call) } }
       } finally {
-        await cleanup(call)
+        if (frame.method === "usage.query" && !failed) await deferCleanup(call)
+        else await cleanup(call)
       }
       await send(reply)
     })

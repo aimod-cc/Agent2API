@@ -11,6 +11,7 @@ mod dsh;
 mod dsh_config;
 mod edit;
 mod gemini;
+mod hermes;
 mod kimi;
 mod opencode;
 mod readonly;
@@ -48,6 +49,7 @@ pub fn read(def: &ClientDef, path: &Path, value: &Value) -> Result<Vec<Profile>,
         "zed" => zed::read(value),
         "crush" => crush::read_effective(path, value),
         "dsh" => dsh::read(path, value),
+        "hermes" => hermes::read(path, value),
         "vscode-copilot" => vscode::read(value),
         "qoder" | "cursor-cli" | "antigravity" => readonly::read(def, value),
         _ => Err("没有经过验证的客户端适配器".into()),
@@ -109,6 +111,7 @@ pub fn plan(
         "zed" => zed::write(&mut value, profile, operation, &mut warnings)?,
         "crush" => extra = crush::write(path, &mut value, profile, operation)?,
         "dsh" => extra = dsh::write(path, &mut value, profile, operation, &mut warnings)?,
+        "hermes" => extra = hermes::write(path, &mut value, profile, operation, &mut warnings)?,
         "vscode-copilot" => {
             resolved_source_id = Some(vscode::write(&mut value, profile)?);
         }
@@ -178,7 +181,7 @@ pub fn equivalent(def: &ClientDef, path: &Path, saved: &Profile, live: &Profile)
     if def.behavior == "single" && saved.model != live.model {
         return false;
     }
-    if matches!(def.id, "zcode" | "opencode" | "kimi-code" | "zed" | "crush" | "dsh" | "vscode-copilot") {
+    if matches!(def.id, "zcode" | "opencode" | "kimi-code" | "zed" | "crush" | "dsh" | "vscode-copilot" | "hermes") {
         let target = if def.id == "vscode-copilot" && saved.native.source_id.is_empty() {
             saved.name.trim().to_string()
         } else {

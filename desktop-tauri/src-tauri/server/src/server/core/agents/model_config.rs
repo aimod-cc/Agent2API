@@ -70,6 +70,7 @@ pub fn declared_field_list(def: &ClientDef, path: Option<&Path>, protocol: Optio
         "workbuddy" | "cline" | "vscode-copilot" => fields.extend(["supportsTools", "supportsReasoning"]),
         "zed" => fields.push("supportsTools"),
         "crush" | "dsh" => fields.push("supportsReasoning"),
+        "hermes" => { fields.retain(|field| *field == "contextWindow"); }
         _ => fields.clear(),
     }
     fields

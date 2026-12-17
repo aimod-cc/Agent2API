@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import * as React from 'react'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { subscribePanelEvents, type PanelChanges, type PanelReadyPayload } from '../../../ui-shared/panel-events'
+import { ensureAccountDetails } from './accounts-list-api'
+import { useAccountsList } from './accounts-list-hook'
+import type { AccountListView } from './accounts-list-view'
 import {
   DEFAULT_PROVIDER_ID,
   accountGroups,
@@ -331,5 +340,294 @@ describe('账号管理：accounts-store 状态与持久化', () => {
     localStorage.setItem('workbuddy-desktop-accounts-group-total-filtered', '1')
     syncGroupTotalPreference()
     expect(getStore().groupTotalFiltered).toBe(true)
+  })
+})
+
+describe('Issue #930：实时通知、列表详情超时收敛与空闲零轮询', () => {
+  let container: HTMLDivElement | null = null
+  let root: Root | null = null
+
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+  function installBaseGlobals(accounts: AccountRecord[], queryImpl?: (query: unknown) => Promise<unknown>, getImpl?: (id: string) => Promise<unknown>) {
+    window.wbI18n = {
+      t(key: string, params?: Record<string, string | number>) {
+        if (!params) return key
+        return key.replace(/\{(\w+)\}/g, (_, k: string) =>
+          Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : `{${k}}`,
+        )
+      },
+      locale: () => 'zh-CN',
+      rawLocale: () => 'zh-CN',
+      setLocale: () => {},
+      sweep: () => {},
+      LOCALES: [],
+    }
+    ;(window as unknown as { wbApp?: unknown }).wbApp = {
+      currentPage: 'accounts',
+      getState: () => ({
+        accounts: {
+          accounts,
+          summary: { total: accounts.length, enabled: accounts.length, disabled: 0, limited: 0 },
+        },
+        claimVerificationProviders: ['zcode', 'zcode-intl'],
+        accountVerificationProviders: ['zcode', 'zcode-intl'],
+      }),
+      applyAccounts: () => {},
+      subscribeRefresh: () => () => {},
+      toast: () => {},
+    }
+    ;(window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop = {
+      platform: 'web',
+      queryAccounts: queryImpl || (async () => ({ accounts: [], total: 0, displayTotal: 0, offset: 0, hasMore: false, nextOffset: 0 })),
+      getAccount: getImpl || (async () => null),
+      zcodeClaimVerification: vi.fn(async () => ({ supported: true, task: null })),
+      zcodeCaptchaStats: vi.fn(async () => ({ required: false })),
+    }
+  }
+
+  function makeView(accounts: AccountRecord[]): AccountListView {
+    const counts = filterCounts(accounts, ALL_FILTER)
+    const groups = accountGroups(accounts, acc => isEnabled(acc))
+    return {
+      snapshot: {
+        accounts,
+        summary: { total: accounts.length, enabled: accounts.length, disabled: 0, available: accounts.length, limited: 0 },
+      },
+      groups,
+      counts,
+      sorting: null,
+    }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+    window.dispatchEvent(new Event('pagehide'))
+    if (root) {
+      act(() => { root?.unmount() })
+      root = null
+    }
+    if (container) {
+      container.remove()
+      container = null
+    }
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    delete (window as unknown as { wbZcodeClaimVerification?: unknown }).wbZcodeClaimVerification
+    delete (window as unknown as { wbZcodeCaptchaPool?: unknown }).wbZcodeCaptchaPool
+    delete (window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop
+    delete (window as unknown as { wbApp?: unknown }).wbApp
+    delete window.wbI18n
+  })
+
+  it('subscribePanelEvents 解析可选的 claimVerification 与 claimVerificationActive 字段并兼容旧后端', async () => {
+    vi.useFakeTimers()
+    const encoder = new TextEncoder()
+    let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null
+    const readyPayloads: PanelReadyPayload[] = []
+    const changeEvents: PanelChanges[] = []
+
+    const stop = subscribePanelEvents({
+      open: async () => new Response(new ReadableStream<Uint8Array>({
+        start(ctrl) { controllerRef = ctrl },
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      changed: changes => { changeEvents.push(changes) },
+      fallback: () => {},
+      onInitialReady: payload => { readyPayloads.push(payload) },
+    })
+
+    await vi.advanceTimersByTimeAsync(10)
+    controllerRef!.enqueue(encoder.encode(
+      'event: ready\ndata: {"accounts":1,"balances":1,"usage":1,"connections":0,"proxies":1,"claimVerification":2,"claimVerificationActive":true}\n\n',
+    ))
+    await vi.advanceTimersByTimeAsync(150)
+
+    expect(readyPayloads).toHaveLength(1)
+    expect(readyPayloads[0]?.claimVerificationActive).toBe(true)
+    expect(changeEvents).toHaveLength(0)
+
+    controllerRef!.enqueue(encoder.encode(
+      'event: change\ndata: {"accounts":1,"balances":1,"usage":1,"connections":0,"proxies":1,"claimVerification":3}\n\n',
+    ))
+    await vi.advanceTimersByTimeAsync(150)
+
+    expect(changeEvents).toEqual([
+      { accounts: false, balances: false, usage: false, connections: false, proxies: false, claimVerification: true },
+    ])
+
+    // 兼容未携带 claimVerification 字段的旧版服务端推送（与 0 比较不报错）
+    controllerRef!.enqueue(encoder.encode(
+      'event: change\ndata: {"accounts":2,"balances":1,"usage":1,"connections":0,"proxies":1}\n\n',
+    ))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(changeEvents[1]?.accounts).toBe(true)
+
+    controllerRef!.enqueue(encoder.encode(
+      'event: change\ndata: {"accounts":3,"balances":1,"usage":1,"connections":0,"proxies":1}\n\n',
+    ))
+    await vi.advanceTimersByTimeAsync(150)
+    expect(changeEvents[2]?.accounts).toBe(true)
+    expect(changeEvents[2]?.claimVerification).toBe(false)
+
+    stop()
+  })
+
+  it('ensureAccountDetails 与 useAccountsList 遇到接口卡死/缺详情/后台挂起时能超时收敛并恢复', async () => {
+    vi.useFakeTimers()
+    const hangingGet = vi.fn(() => new Promise(() => {}))
+    const accMissing = makeAccount({ id: 'a-missing', detailsLoaded: false })
+    installBaseGlobals([accMissing], undefined, hangingGet)
+
+    const timeoutPromise = ensureAccountDetails('a-missing').catch(err => err as Error)
+    await vi.advanceTimersByTimeAsync(25_100)
+    const err = await timeoutPromise
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toBe('详情读取超时')
+
+    // useAccountsList：挂载时处于隐藏标签页不挂起 loading，切回前台后首次拉取不降级为 metadataOnly；增量更新出现缺详情行后，拉取失败会收敛到 detailErrorIds 且可重试恢复
+    let allowDetailResolve = false
+    const accReady = makeAccount({ id: 'a-ready', detailsLoaded: true })
+    const queryCalls: Array<Record<string, unknown>> = []
+    const queryImpl = vi.fn(async (raw: unknown) => {
+      const payload = (raw || {}) as Record<string, unknown>
+      queryCalls.push(payload)
+      if (Array.isArray(payload.ids)) {
+        if (!allowDetailResolve) {
+          return {
+            accounts: [],
+            groups: [],
+            total: 2,
+            displayTotal: 2,
+            offset: 0,
+            hasMore: false,
+            nextOffset: 0,
+          }
+        }
+        return {
+          accounts: [makeAccount({ id: 'a-missing', detailsLoaded: true, balance: '99' })],
+          groups: [],
+          total: 2,
+          displayTotal: 2,
+          offset: 0,
+          hasMore: false,
+          nextOffset: 0,
+        }
+      }
+      if (payload.metadataOnly) {
+        return {
+          accounts: [],
+          groups: [],
+          total: 2,
+          displayTotal: 2,
+          displayIds: ['a-ready', 'a-missing'],
+          offset: 0,
+          hasMore: false,
+          nextOffset: 0,
+          summary: { total: 2, enabled: 2, disabled: 0, available: 2, limited: 0 },
+        }
+      }
+      return {
+        accounts: [accReady],
+        groups: [],
+        total: 1,
+        displayTotal: 1,
+        offset: 0,
+        hasMore: false,
+        nextOffset: 0,
+        summary: { total: 1, enabled: 1, disabled: 0, available: 1, limited: 0 },
+      }
+    })
+    installBaseGlobals([accReady], queryImpl)
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+
+    let latestHook: ReturnType<typeof useAccountsList> | null = null
+    function Harness(props: { revision: number; view: AccountListView }) {
+      latestHook = useAccountsList({
+        q: '',
+        providers: [],
+        enabled: 'all',
+        limit: 'all',
+        collapsed: [],
+        groupTotalFiltered: false,
+        offset: 0,
+        pageSize: 50,
+      }, false, props.revision, props.view)
+      return null
+    }
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    const view1 = makeView([accReady])
+    await act(async () => {
+      root!.render(React.createElement(Harness, { revision: 1, view: view1 }))
+    })
+    expect(queryCalls).toHaveLength(0)
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false })
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+
+    expect(queryCalls).toHaveLength(1)
+    expect(queryCalls[0]?.metadataOnly).toBe(false)
+    expect(latestHook!.loading).toBe(false)
+
+    // 后续索引刷新引入尚未拉取详情的账号 a-missing，但详情批查空回 -> 应立即收敛到 detailErrorIds
+    const view2 = makeView([accReady, accMissing])
+    await act(async () => {
+      root!.render(React.createElement(Harness, { revision: 2, view: view2 }))
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+
+    expect(queryCalls.some(call => Array.isArray(call.ids) && call.ids.includes('a-missing'))).toBe(true)
+    expect(latestHook!.loading).toBe(false)
+    expect(latestHook!.detailErrorIds.has('a-missing')).toBe(true)
+
+    allowDetailResolve = true
+    await act(async () => {
+      latestHook!.retryDetails(['a-missing'])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50)
+    })
+    expect(latestHook!.detailErrorIds.has('a-missing')).toBe(false)
+  })
+
+  it('空闲时 zcode-claim-verification 与 zcode-captcha-pool 保持 0 轮询，仅在 wake 时按需轮询一次', async () => {
+    vi.useFakeTimers()
+    const zcodeAccount = makeAccount({ id: 'z1', provider: 'zcode' })
+    installBaseGlobals([zcodeAccount])
+    const desktop = (window as unknown as {
+      workbuddyDesktop: {
+        zcodeClaimVerification: ReturnType<typeof vi.fn>
+        zcodeCaptchaStats: ReturnType<typeof vi.fn>
+      }
+    }).workbuddyDesktop
+
+    const claimSrc = fs.readFileSync(path.resolve(__dirname, '../../../ui/zcode-claim-verification.js'), 'utf8')
+    const poolSrc = fs.readFileSync(path.resolve(__dirname, '../../../ui/zcode-captcha-pool.js'), 'utf8')
+    new Function(claimSrc)()
+    new Function(poolSrc)()
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(0)
+    expect(desktop.zcodeCaptchaStats).toHaveBeenCalledTimes(0)
+
+    const api = (window as unknown as {
+      wbZcodeClaimVerification?: { wake?: (targets?: Array<{ provider: string; accountId: string }>) => void }
+    }).wbZcodeClaimVerification
+    api?.wake?.([{ provider: 'zcode', accountId: 'z1' }])
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(desktop.zcodeClaimVerification).toHaveBeenCalledTimes(1)
+    expect(desktop.zcodeCaptchaStats).toHaveBeenCalledTimes(0)
   })
 })

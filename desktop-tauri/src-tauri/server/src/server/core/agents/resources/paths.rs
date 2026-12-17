@@ -69,6 +69,12 @@ pub fn for_detection(def: &ClientDef, detection: &paths::Detection) -> ResourceP
                 mcp,
                 note: "DSH 的 Skill 使用共享用户目录；MCP 写入所选运行方式的插件配置，保留其他内容。多套配置请先在 Agent 页选择目标。" }
         }
+        "hermes" => ResourcePaths {
+            prompt: Some(parent.join("SOUL.md")),
+            skills: vec![parent.join("skills")],
+            mcp: Some((config, ConfigFormat::Yaml, vec!["mcp_servers"])),
+            note: "按当前所选 Hermes Profile 目录管理 SOUL.md、skills 与 config.yaml 中的 mcp_servers，保留 YAML 注释与其它设置。",
+        },
         "kimi-code" => ResourcePaths { prompt: None, skills: vec![home.join(".kimi/skills"), home.join(".config/agents/skills")],
             mcp: json_mcp(dir("KIMI_SHARE_DIR", home.join(".kimi")).join("mcp.json"), vec!["mcpServers"]),
             note: "支持 Kimi 用户级 Skill 与 MCP；Skill 路径独立于 KIMI_SHARE_DIR，项目 AGENTS.md 不在此页修改。" },
@@ -172,6 +178,7 @@ mod tests {
                     "crush" => "/tmp/crush/crush.json",
                     "qoder" => "/tmp/.qoder/settings.json",
                     "dsh" => "/tmp/.dsh/cordis.patch.yml",
+                    "hermes" => "/tmp/.hermes/config.yaml",
                     _ => "/tmp/agent/config.json",
                 }),
                 override_path: String::new(),
