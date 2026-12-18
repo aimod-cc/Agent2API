@@ -15,6 +15,8 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  /* 顶部插入新日志或整表重绘时不做滚动锚定补偿，避免浏览器自动往下滚把最新请求顶出视口 */
+  overflow-anchor: none;
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   background: var(--table-bg);
