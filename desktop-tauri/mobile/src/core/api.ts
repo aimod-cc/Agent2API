@@ -1067,6 +1067,7 @@ export type AccountQueryFilters = {
   q?: string
   status?: AccountStatusFilter
   providers?: string[]
+  collapsed?: string[]
   expiry?: AccountExpiryFilter
   usage?: AccountUsageFilter
   offset?: number

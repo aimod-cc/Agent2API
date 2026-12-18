@@ -480,6 +480,27 @@ textarea {
   letter-spacing: 0.01em;
 }
 
+.fc-group-header-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: none;
+  border-radius: var(--fc-r-lg);
+  background: var(--fc-card);
+  color: var(--fc-text);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 140ms ease, background 140ms ease;
+}
+
+.fc-group-header-btn:active {
+  transform: scale(0.99);
+  background: var(--fc-block);
+}
+
 .fc-list-group {
   background: var(--fc-card);
   border-radius: var(--fc-r-xl);
