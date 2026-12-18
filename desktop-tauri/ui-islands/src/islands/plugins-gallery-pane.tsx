@@ -371,7 +371,7 @@ export function PluginsGalleryPane({
     if (row.kind === 'native-installed') {
       const pack = row.pack
       const operation = operationById.get(pack.id)
-      return <InstalledPluginCard key={row.key} viewMode={viewMode} pack={pack} store={row.store}
+      return <InstalledPluginCard key={row.key} viewMode={viewMode} emphasizeUpdated={sortBy === 'updated'} pack={pack} store={row.store}
         host={host || null} update={updatesById.get(pack.id)} operation={operation} disabled={locked || operation?.active === true}
         checking={checking} selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
         selectionKey={row.selectionKey} onToggleSelect={onToggleSelect} resolveIcon={resolveIcon}
@@ -380,7 +380,7 @@ export function PluginsGalleryPane({
     if (row.kind === 'native-store') {
       const item = row.item
       const operation = operationById.get(item.id)
-      return <StorePluginCard key={row.key} viewMode={viewMode} item={item} target={target}
+      return <StorePluginCard key={row.key} viewMode={viewMode} emphasizeUpdated={sortBy === 'updated'} item={item} target={target}
         operation={operation} disabled={locked}
         selecting={selecting} selected={rowSelected} selectionDisabled={selectionDisabled}
         selectionKey={row.selectionKey} onToggleSelect={onToggleSelect} resolveIcon={resolveIcon}

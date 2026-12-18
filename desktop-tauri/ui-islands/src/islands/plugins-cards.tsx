@@ -122,7 +122,7 @@ function BetaBadge() {
 
 export const StorePluginCard = React.memo(function StorePluginCard({
   item, target: _target, operation, disabled, selection, selecting, selected, selectionDisabled, selectionKey,
-  onToggleSelect, viewMode = 'cards', resolveIcon, onInstall, onNotes, onDetails,
+  onToggleSelect, viewMode = 'cards', emphasizeUpdated = false, resolveIcon, onInstall, onNotes, onDetails,
 }: {
   item: StorePlugin
   target: string
@@ -135,6 +135,7 @@ export const StorePluginCard = React.memo(function StorePluginCard({
   selectionKey?: string
   onToggleSelect?: (key: string, checked: boolean) => void
   viewMode?: PluginViewMode
+  emphasizeUpdated?: boolean
   resolveIcon: (path: string) => string
   onInstall: (item: StorePlugin) => void
   onNotes: (item: StorePlugin) => void
@@ -158,6 +159,7 @@ export const StorePluginCard = React.memo(function StorePluginCard({
   return <PluginStoreItem viewMode={viewMode} t={t} name={pluginName(item.id, item.name)} description={pluginDescription(item.id, item.description)}
     version={item.version} icon={resolvePluginIconSrc(item.icon, resolveIcon)} artwork={item.id === 'agent2api-web-providers' ? 'web' : 'providers'}
     sourceLabel={storeSourceLabel(item)} sourceVariant={storeSourceVariant(item)} highlightedSource={isOfficial}
+    publishedAt={item.publishedAt} emphasizeUpdated={emphasizeUpdated}
     downloads={item.downloads}
     status='missing' selection={resolvedSelection} onDetails={handleDetails}
     metadata={!isOfficial && item.repository ? <ScriptRepository item={{ repository: item.repository, stars: item.stars }} onOpenExternal={openExternal} t={t} /> : undefined}
@@ -174,7 +176,7 @@ export const StorePluginCard = React.memo(function StorePluginCard({
 
 export const InstalledPluginCard = React.memo(function InstalledPluginCard({
   pack, store, host, update, operation, disabled, checking = false, selection, selecting, selected, selectionDisabled, selectionKey,
-  onToggleSelect, viewMode = 'cards', resolveIcon, onEnabled, onUpdate, onCheck, onSettings, onDetails,
+  onToggleSelect, viewMode = 'cards', emphasizeUpdated = false, resolveIcon, onEnabled, onUpdate, onCheck, onSettings, onDetails,
 }: {
   pack: PackSummary
   store?: StorePlugin
@@ -190,6 +192,7 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
   selectionKey?: string
   onToggleSelect?: (key: string, checked: boolean) => void
   viewMode?: PluginViewMode
+  emphasizeUpdated?: boolean
   resolveIcon: (path: string) => string
   onEnabled: (id: string, enabled: boolean) => void
   onUpdate?: (id: string) => void
@@ -233,6 +236,7 @@ export const InstalledPluginCard = React.memo(function InstalledPluginCard({
     sourceLabel={packSourceLabel(pack.source, pack.signed)}
     sourceVariant={packSourceVariant(pack.source, pack.signed)}
     highlightedSource={pack.source?.kind === 'official' || (!pack.source && pack.signed)}
+    publishedAt={store?.publishedAt} emphasizeUpdated={emphasizeUpdated}
     downloads={store?.downloads}
     status={!pack.enabled ? 'disabled' : running ? 'running' : 'unavailable'} startup={startup} selection={resolvedSelection}
     metadata={sourceRepo ? <ScriptRepository item={{ repository: sourceRepo, stars: store?.stars }} onOpenExternal={openExternal} t={t} /> : undefined}
