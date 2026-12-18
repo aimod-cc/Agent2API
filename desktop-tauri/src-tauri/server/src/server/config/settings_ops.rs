@@ -104,6 +104,16 @@ pub fn set_cors_enabled(enabled: bool) -> bool {
     })
 }
 
+/// 写入配额查询 API 开关；内存立即生效，写盘失败时本次运行内仍生效。
+pub fn set_quota_api_enabled(enabled: bool) -> bool {
+    update(|config| {
+        config
+            .raw
+            .insert(KEY_QUOTA_API_ENABLED.to_string(), Value::Bool(enabled));
+        config.quota_api_enabled = enabled;
+    })
+}
+
 /// 写入 AI 助手配置（整块替换）。
 ///
 /// 与其它 setter 同一模式：内存快照立即生效（下一个对话请求就用新值），raw 底稿

@@ -21,6 +21,16 @@ pub fn cors_enabled() -> bool {
     false
 }
 
+/// 只取配额查询 API 开关的轻量读取，未初始化时默认关闭。
+pub fn quota_api_enabled() -> bool {
+    if let Ok(guard) = CONFIG.read() {
+        if let Some(config) = guard.as_ref() {
+            return config.quota_api_enabled;
+        }
+    }
+    false
+}
+
 pub fn debug_mode_enabled() -> bool {
     if let Ok(guard) = CONFIG.read() {
         if let Some(config) = guard.as_ref() {
