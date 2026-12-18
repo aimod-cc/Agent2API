@@ -512,10 +512,7 @@ pub(in super::super) async fn attempt_stateful(
             // 插件路径返回的 Chat SSE 统一经由 `ForwardStream` 做 reasoning 合并、保活换行剥除
             // 与 model 回写（包括 DeepSeek 网页等有状态插件，避免逐词分片在客户端碎成多段），
             // 与无状态路径及非流式聚合同口径；`Native` 透传流仍落到下方的 `attach_slot`。
-            let mut response_policy = frame_policy_of(adapter, &model);
-            if ctx.routing.group.is_some() {
-                response_policy.rewrite = Some(upstream::sse::ModelRewrite { requested: model.clone() });
-            }
+            let response_policy = frame_policy_of(adapter, &model, wire_model, ctx.routing.group.is_some());
             let outcome = match outcome {
                 ForwardOutcome::Stream { status, stream } => {
                     return Ok(ForwardOutcome::Stream {
