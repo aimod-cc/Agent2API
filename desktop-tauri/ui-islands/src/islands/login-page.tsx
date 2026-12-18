@@ -108,7 +108,7 @@ function LoginBrand() {
   </div>
 }
 
-function LoginPage() {
+export function LoginPage() {
   return (
     <Card className='w-[min(400px,100%)] p-[36px_34px_30px] shadow-3'>
       <LoginBrand />
@@ -119,11 +119,11 @@ function LoginPage() {
         <Label htmlFor='username' className='mt-3.5 mb-[5px] text-[12.5px]'>
           {t('账号')}
         </Label>
-        <Input id='username' autoComplete='username' placeholder={t('管理员账号')} />
+        <Input id='username' name='username' autoComplete='username' placeholder={t('管理员账号')} />
         <Label htmlFor='password' className='mt-3.5 mb-[5px] text-[12.5px]'>
           {t('密码')}
         </Label>
-        <Input id='password' type='password' autoComplete='new-password' placeholder={t('至少 8 位')} />
+        <Input id='password' name='password' type='password' autoComplete='current-password' placeholder={t('至少 8 位')} />
         {/* 领题求解放后台跑 → 绿勾已验证（组件见 ui/panel-captcha.js） */}
         <CaptchaControl />
         {/* type='submit' 必须显式给：Base UI 的 useButton 会给原生 button 补一个
