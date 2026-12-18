@@ -257,6 +257,7 @@ function RequestsPage() {
   const [, setColumnsVersion] = React.useState(0)
 
   const listRef = React.useRef<HTMLDivElement | null>(null)
+  const virtualizerRef = React.useRef<{ scrollToOffset(toOffset: number): void } | null>(null)
   const pendingScrollRef = React.useRef<number | null>(null)
   const afterRedrawRef = React.useRef(false)
   const loadingRef = React.useRef(0)
@@ -298,6 +299,11 @@ function RequestsPage() {
     const { silent = false, resetPage = false } = options
     if (!loadedOnceRef.current && loadingRef.current > 0 && !resetPage) return
     if (resetPage) applyOffset(0)
+    if (resetPage || !silent) {
+      pendingScrollRef.current = 0
+      if (listRef.current) listRef.current.scrollTop = 0
+      virtualizerRef.current?.scrollToOffset(0)
+    }
     restoreSavedFilters()
     liveRef.current?.markLoaded()
     const token = ++seq
@@ -328,7 +334,7 @@ function RequestsPage() {
         applyOffset(lastOffset)
         return loadPanel({ silent })
       }
-      if (resetPage) pendingScrollRef.current = 0
+      if (resetPage || !silent) pendingScrollRef.current = 0
       setLiveNow(now)
       paint(next, next.entries)
       if (!silent && (filterOptionsAt > 0 || hasLabeledAdvancedFilter(current.filters))) void refreshFilterOptions()
@@ -444,6 +450,7 @@ function RequestsPage() {
     pendingScrollRef.current = null
     const list = listRef.current
     if (list) list.scrollTop = top
+    if (top === 0) virtualizerRef.current?.scrollToOffset(0)
   }, [data.entries, columns])
 
   function gotoPage(target: number): void {
@@ -552,6 +559,7 @@ function RequestsPage() {
     scrollPaddingStart: 34,
     enabled: virtual,
   })
+  virtualizerRef.current = virtual ? virtualizer : null
   const renderEntryRow = (index: number, measure?: (el: HTMLDivElement | null) => void) => {
     const entry = data.entries[index]
     const runningRow = isRunning(entry)
