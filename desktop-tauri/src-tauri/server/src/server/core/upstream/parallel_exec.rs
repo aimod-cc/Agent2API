@@ -954,6 +954,8 @@ pub(super) async fn apply_parallel_winner_hooks(
                 sticky.model,
                 &attempt_key,
                 sticky_source,
+                ctx.routing.api_key_id.as_deref(),
+                ctx.routing.api_key_name.as_deref(),
                 logging::now_ms(),
                 ttl,
                 sticky.generation,

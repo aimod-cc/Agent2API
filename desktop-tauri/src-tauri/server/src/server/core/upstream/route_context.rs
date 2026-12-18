@@ -16,6 +16,8 @@ pub(crate) struct RequestRouting {
     require_account: bool,
     pub strict_vision: bool,
     vision_model: Option<String>,
+    pub api_key_id: Option<String>,
+    pub api_key_name: Option<String>,
 }
 
 impl RequestRouting {
@@ -47,6 +49,7 @@ impl RequestRouting {
         Self { settings: profiles.settings_without_group(model, base), profile: profiles.effective(model).cloned(),
             scope: profiles.scope(model).to_string(), captured_at: now, group: None,
             account_id: None, allowed_accounts: None, require_account: false, strict_vision: false, vision_model: None,
+            api_key_id: None, api_key_name: None,
             group_projection: Default::default(), positions }
     }
 
@@ -70,6 +73,8 @@ impl RequestRouting {
             .filter(|ids| !ids.is_empty())
             .map(|ids| ids.into_iter().collect());
         routing.require_account = scope.is_some_and(|scope| scope.requires_account());
+        routing.api_key_id = scope.and_then(|scope| scope.key_id()).map(str::to_string);
+        routing.api_key_name = scope.and_then(|scope| scope.key_name()).map(str::to_string);
         if let Some(id) = &routing.account_id {
             routing.positions.retain(|account, _| account == id);
         }

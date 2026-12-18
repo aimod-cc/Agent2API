@@ -504,6 +504,7 @@ pub(super) async fn send_for_account<'a, 'b>(
                 ) {
                     service.route.sticky_bind(
                         &conv_key, &model, &attempt_key, sticky_source,
+                        ctx.routing.api_key_id.as_deref(), ctx.routing.api_key_name.as_deref(),
                         logging::now_ms(), route_settings.sticky.ttl_ms().unwrap_or(0),
                         sticky_generation,
                     );
