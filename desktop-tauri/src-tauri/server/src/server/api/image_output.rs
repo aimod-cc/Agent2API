@@ -18,6 +18,10 @@ use crate::server::ServerState;
 use super::image_assets;
 
 const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+const DOWNLOAD_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
+const DOWNLOAD_MAX_ATTEMPTS: usize = 3;
+const DOWNLOAD_RETRY_BACKOFF_MS: [u64; 2] = [1_000, 2_000];
 
 fn failure(message: impl Into<String>) -> GatewayError {
     GatewayError::with_status(502, message).with_code("image_generation_error")
@@ -123,22 +127,56 @@ fn public_address(address: IpAddr) -> bool {
     }
 }
 
+enum DownloadError {
+    Retryable(GatewayError),
+    Fatal(GatewayError),
+}
+
+fn download_retryable_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 429 | 500..=599)
+}
+
 pub(super) async fn download(
     link: &str,
     proxy: Option<&crate::server::core::proxies::ResolvedProxy>,
     system_proxy: bool,
 ) -> Result<Vec<u8>, GatewayError> {
-    let mut url = url::Url::parse(link).map_err(|_| failure("上游返回了无效图片链接"))?;
+    let mut last_error = None;
+    for attempt in 0..DOWNLOAD_MAX_ATTEMPTS {
+        match download_once(link, proxy, system_proxy).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(DownloadError::Fatal(err)) => return Err(err),
+            Err(DownloadError::Retryable(err)) => {
+                last_error = Some(err);
+                if attempt + 1 < DOWNLOAD_MAX_ATTEMPTS {
+                    let backoff = DOWNLOAD_RETRY_BACKOFF_MS[attempt.min(DOWNLOAD_RETRY_BACKOFF_MS.len() - 1)];
+                    tokio::time::sleep(Duration::from_millis(backoff)).await;
+                }
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| failure("下载上游生成图片失败（未携带账号凭证）")))
+}
+
+async fn download_once(
+    link: &str,
+    proxy: Option<&crate::server::core::proxies::ResolvedProxy>,
+    system_proxy: bool,
+) -> Result<Vec<u8>, DownloadError> {
+    let mut url =
+        url::Url::parse(link).map_err(|_| DownloadError::Fatal(failure("上游返回了无效图片链接")))?;
     for _ in 0..=4 {
         if !matches!(url.scheme(), "https" | "http")
             || !url.username().is_empty()
             || url.password().is_some()
         {
-            return Err(failure("上游图片链接的协议或凭证不符合安全要求"));
+            return Err(DownloadError::Fatal(failure(
+                "上游图片链接的协议或凭证不符合安全要求",
+            )));
         }
         let host = url
             .host_str()
-            .ok_or_else(|| failure("上游图片链接缺少主机"))?;
+            .ok_or_else(|| DownloadError::Fatal(failure("上游图片链接缺少主机")))?;
         let port = url.port_or_known_default().unwrap_or(443);
         let mut addresses: Vec<SocketAddr> =
             if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
@@ -146,7 +184,7 @@ pub(super) async fn download(
             } else {
                 tokio::net::lookup_host((host, port))
                     .await
-                    .map_err(|_| failure("无法解析上游图片下载主机"))?
+                    .map_err(|_| DownloadError::Retryable(failure("无法解析上游图片下载主机")))?
                     .collect()
             };
         addresses.sort();
@@ -156,7 +194,9 @@ pub(super) async fn download(
                 .iter()
                 .any(|address| !public_address(address.ip()))
         {
-            return Err(failure("拒绝从本机或内网地址下载上游图片"));
+            return Err(DownloadError::Fatal(failure(
+                "拒绝从本机或内网地址下载上游图片",
+            )));
         }
         let client = crate::server::core::egress::image_download_client(
             proxy,
@@ -164,47 +204,65 @@ pub(super) async fn download(
             host,
             &addresses,
         )
-        .map_err(failure)?;
-        let response = client
-            .get(url.clone())
-            .send()
+        .map_err(|err| DownloadError::Retryable(failure(err)))?;
+        let response = tokio::time::timeout(DOWNLOAD_HEADER_TIMEOUT, client.get(url.clone()).send())
             .await
-            .map_err(|_| failure("下载上游生成图片失败（未携带账号凭证）"))?;
+            .map_err(|_| {
+                DownloadError::Retryable(
+                    GatewayError::with_status(504, "下载上游生成图片超时（未携带账号凭证）")
+                        .with_code("image_download_failed"),
+                )
+            })?
+            .map_err(|_| DownloadError::Retryable(failure("下载上游生成图片失败（未携带账号凭证）")))?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
                 .get("location")
                 .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| failure("图片下载跳转缺少 Location"))?;
+                .ok_or_else(|| DownloadError::Fatal(failure("图片下载跳转缺少 Location")))?;
             url = url
                 .join(location)
-                .map_err(|_| failure("图片下载跳转地址无效"))?;
+                .map_err(|_| DownloadError::Fatal(failure("图片下载跳转地址无效")))?;
             continue;
         }
         if !response.status().is_success() {
-            return Err(failure(format!(
+            let err = failure(format!(
                 "下载生成图片失败（HTTP {}）",
                 response.status().as_u16()
-            )));
+            ));
+            return Err(if download_retryable_status(response.status()) {
+                DownloadError::Retryable(err)
+            } else {
+                DownloadError::Fatal(err)
+            });
         }
         if response
             .content_length()
             .is_some_and(|length| length > MAX_IMAGE_BYTES as u64)
         {
-            return Err(failure("生成图片超过 32 MiB 下载上限"));
+            return Err(DownloadError::Fatal(failure("生成图片超过 32 MiB 下载上限")));
         }
         let mut stream = response.bytes_stream();
         let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| failure("生成图片下载中断"))?;
+        loop {
+            let next = tokio::time::timeout(DOWNLOAD_CHUNK_IDLE_TIMEOUT, stream.next())
+                .await
+                .map_err(|_| {
+                    DownloadError::Retryable(
+                        GatewayError::with_status(504, "生成图片下载超时（未携带账号凭证）")
+                            .with_code("image_download_failed"),
+                    )
+                })?;
+            let Some(chunk) = next else { break };
+            let chunk = chunk.map_err(|_| DownloadError::Retryable(failure("生成图片下载中断")))?;
             if bytes.len().saturating_add(chunk.len()) > MAX_IMAGE_BYTES {
-                return Err(failure("生成图片超过 32 MiB 下载上限"));
+                return Err(DownloadError::Fatal(failure("生成图片超过 32 MiB 下载上限")));
             }
             bytes.extend_from_slice(&chunk);
         }
         return Ok(bytes);
     }
-    Err(failure("生成图片下载跳转次数超限"))
+    Err(DownloadError::Fatal(failure("生成图片下载跳转次数超限")))
 }
 
 fn base_url(headers: &HeaderMap, port: u16) -> Result<url::Url, GatewayError> {
