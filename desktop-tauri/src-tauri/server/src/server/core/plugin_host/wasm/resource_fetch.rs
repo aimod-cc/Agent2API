@@ -20,11 +20,14 @@ const MAX_URL_BYTES: usize = 8192;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 /// 接收图片正文时相邻两片数据的最大空闲间隔：只要持续有字节到达就不半路掐断
 const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
-/// 单一出口的整图下载兜底上限
-const SINGLE_ROUTE_TIMEOUT: Duration = Duration::from_secs(90);
+/// 单一出口的整图下载兜底上限（含同出口重试）
+const SINGLE_ROUTE_TIMEOUT: Duration = Duration::from_secs(120);
 /// 含备用出口回退时的整次下载总上限
-const TOTAL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+const TOTAL_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(150);
 const DIRECT_PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+/// 同一出口遇到超时、连接中断或 5xx/429 时的最大尝试次数（仅重试 GET 拉图，不会重复提交生图）
+const MAX_ATTEMPTS_PER_ROUTE: usize = 3;
+const RETRY_BACKOFF_MS: [u64; 2] = [1_000, 2_000];
 
 pub(super) struct Image {
     pub bytes: Vec<u8>,
@@ -41,6 +44,23 @@ pub(super) struct Egress {
 enum AttemptError {
     Retryable(proto::WireError),
     Fatal(proto::WireError),
+}
+
+fn route_attempt_limit(proxy: Option<&ResolvedProxy>, has_more: bool) -> usize {
+    if proxy.is_none() && has_more {
+        1
+    } else {
+        MAX_ATTEMPTS_PER_ROUTE
+    }
+}
+
+fn retry_backoff(attempt: usize) -> Duration {
+    let index = attempt.min(RETRY_BACKOFF_MS.len().saturating_sub(1));
+    Duration::from_millis(RETRY_BACKOFF_MS[index])
+}
+
+fn is_retryable_http_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 429 | 500..=599)
 }
 
 fn invalid(message: &str) -> proto::WireError {
@@ -283,10 +303,11 @@ pub(super) async fn download(
         for (index, proxy) in candidates.iter().enumerate() {
             let has_more = index + 1 < candidates.len();
             let has_proxy_fallback = candidates[index + 1..].iter().any(Option::is_some);
-            let route_result = if has_more {
-                tokio::time::timeout(
-                    SINGLE_ROUTE_TIMEOUT,
-                    request_via_candidate(
+            let max_attempts = route_attempt_limit(proxy.as_ref(), has_more);
+            let run_route = async {
+                let mut route_error = None;
+                for attempt in 0..max_attempts {
+                    match request_via_candidate(
                         parsed.clone(),
                         proxy.as_ref(),
                         has_more,
@@ -294,26 +315,34 @@ pub(super) async fn download(
                         remaining,
                         downloaded,
                         ordinary,
-                    ),
-                )
-                .await
-                .unwrap_or_else(|_| {
-                    Err(AttemptError::Retryable(proto::WireError::with_code(
-                        "公共图片下载超时",
-                        "timeout",
-                    )))
-                })
+                    )
+                    .await
+                    {
+                        Ok(image) => return Ok(image),
+                        Err(AttemptError::Fatal(err)) => return Err(AttemptError::Fatal(err)),
+                        Err(AttemptError::Retryable(err)) => {
+                            route_error = Some(err);
+                            if attempt + 1 < max_attempts {
+                                tokio::time::sleep(retry_backoff(attempt)).await;
+                            }
+                        }
+                    }
+                }
+                Err(AttemptError::Retryable(
+                    route_error.unwrap_or_else(|| super::error("公共图片下载连接失败")),
+                ))
+            };
+            let route_result = if has_more {
+                tokio::time::timeout(SINGLE_ROUTE_TIMEOUT, run_route)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(AttemptError::Retryable(proto::WireError::with_code(
+                            "公共图片下载超时",
+                            "timeout",
+                        )))
+                    })
             } else {
-                request_via_candidate(
-                    parsed.clone(),
-                    proxy.as_ref(),
-                    has_more,
-                    has_proxy_fallback,
-                    remaining,
-                    downloaded,
-                    ordinary,
-                )
-                .await
+                run_route.await
             };
             match route_result {
                 Ok(image) => return Ok(image),
@@ -396,10 +425,15 @@ async fn request_via_candidate(
         }
         // 无 Range 请求只接受完整 200 响应，不把 206 或空响应当成完整图片。
         if response.status() != reqwest::StatusCode::OK {
-            return Err(AttemptError::Fatal(super::error(format!(
+            let err = super::error(format!(
                 "公共图片下载返回 HTTP {}",
                 response.status().as_u16()
-            ))));
+            ));
+            return Err(if is_retryable_http_status(response.status()) {
+                AttemptError::Retryable(err)
+            } else {
+                AttemptError::Fatal(err)
+            });
         }
         validate_header_mime(response.headers()).map_err(AttemptError::Fatal)?;
         if response.headers().get_all(CONTENT_ENCODING).iter().any(|value|
@@ -511,5 +545,27 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert!(list[0].is_none());
         assert_eq!(list[1].as_ref().unwrap().port, Some(7891));
+    }
+
+    #[test]
+    fn route_retry_policy_retries_single_proxy_but_keeps_direct_probe_fast() {
+        let proxy = test_proxy(7890);
+        // 账号专属代理或最终出口允许同出口重试，避免单次网络抖动直接丢失已扣费图片
+        assert_eq!(route_attempt_limit(Some(&proxy), false), MAX_ATTEMPTS_PER_ROUTE);
+        assert_eq!(route_attempt_limit(Some(&proxy), true), MAX_ATTEMPTS_PER_ROUTE);
+        assert_eq!(route_attempt_limit(None, false), MAX_ATTEMPTS_PER_ROUTE);
+        // 存在备用代理时，直连快探仍保持单次快速失败并切换代理
+        assert_eq!(route_attempt_limit(None, true), 1);
+
+        assert_eq!(retry_backoff(0), Duration::from_secs(1));
+        assert_eq!(retry_backoff(1), Duration::from_secs(2));
+        assert_eq!(retry_backoff(5), Duration::from_secs(2));
+
+        assert!(is_retryable_http_status(reqwest::StatusCode::REQUEST_TIMEOUT));
+        assert!(is_retryable_http_status(reqwest::StatusCode::TOO_MANY_REQUESTS));
+        assert!(is_retryable_http_status(reqwest::StatusCode::BAD_GATEWAY));
+        assert!(is_retryable_http_status(reqwest::StatusCode::GATEWAY_TIMEOUT));
+        assert!(!is_retryable_http_status(reqwest::StatusCode::FORBIDDEN));
+        assert!(!is_retryable_http_status(reqwest::StatusCode::NOT_FOUND));
     }
 }
