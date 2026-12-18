@@ -5,7 +5,7 @@ import { scriptPublisher, type PluginStatusFilter } from '../../../ui-shared/plu
 import {
   isRecommendationInstalled, recommendedDescription, scriptPluginDescription, scriptPluginName, scriptSourceLabel,
 } from '../../../ui-shared/plugins-script-display'
-import type { PluginTranslate } from '../../../ui-shared/plugins-store'
+import { parsePluginPublishedAtMs, type PluginTranslate } from '../../../ui-shared/plugins-store'
 import type { PluginRailKey } from './plugins-rail'
 import { packLoadFailed, pluginDescription, pluginName } from './plugins-shared'
 import type { PluginSortKey } from './plugins-toolbar'
@@ -61,6 +61,8 @@ export type UnifiedPluginRow = (
   name: string
   stars: number
   downloads: number
+  publishedAt: string | null
+  publishedAtMs: number
   searchText: string
 }
 
@@ -101,6 +103,14 @@ function allSummaryTexts(summary?: Record<string, string> | null): string[] {
 
 export function sortRows(rows: UnifiedPluginRow[], sortBy: PluginSortKey): UnifiedPluginRow[] {
   const list = [...rows]
+  if (sortBy === 'updated') {
+    return list.sort((a, b) =>
+      b.publishedAtMs - a.publishedAtMs
+      || b.downloads - a.downloads
+      || b.stars - a.stars
+      || Number(b.installed) - Number(a.installed)
+      || zhCollator.compare(a.name, b.name))
+  }
   if (sortBy === 'name') {
     return list.sort((a, b) => zhCollator.compare(a.name, b.name))
   }
@@ -214,6 +224,8 @@ export function buildUnifiedRows({
       name,
       stars: typeof entry?.stars === 'number' && Number.isFinite(entry.stars) ? entry.stars : 0,
       downloads: typeof entry?.downloads === 'number' && Number.isFinite(entry.downloads) ? entry.downloads : 0,
+      publishedAt: entry?.publishedAt ?? null,
+      publishedAtMs: parsePluginPublishedAtMs(entry?.publishedAt),
       searchText,
     })
   }
@@ -244,6 +256,8 @@ export function buildUnifiedRows({
       name,
       stars: typeof item.stars === 'number' && Number.isFinite(item.stars) ? item.stars : 0,
       downloads: typeof item.downloads === 'number' && Number.isFinite(item.downloads) ? item.downloads : 0,
+      publishedAt: item.publishedAt ?? null,
+      publishedAtMs: parsePluginPublishedAtMs(item.publishedAt),
       searchText,
     })
   }
@@ -280,6 +294,8 @@ export function buildUnifiedRows({
       downloads: typeof pack.downloads === 'number' && Number.isFinite(pack.downloads)
         ? pack.downloads
         : (typeof matched?.downloads === 'number' && Number.isFinite(matched.downloads) ? matched.downloads : 0),
+      publishedAt: null,
+      publishedAtMs: 0,
       searchText,
     })
   }
@@ -308,6 +324,8 @@ export function buildUnifiedRows({
       name: item.label,
       stars: typeof item.stars === 'number' && Number.isFinite(item.stars) ? item.stars : 0,
       downloads: typeof item.downloads === 'number' && Number.isFinite(item.downloads) ? item.downloads : 0,
+      publishedAt: null,
+      publishedAtMs: 0,
       searchText,
     })
   }

@@ -46,6 +46,7 @@ import {
   PluginSectionHeading,
   PluginSettingsButton,
   PluginSourceFilterSelect,
+  parsePluginPublishedAtMs,
   PluginStoreItem,
   resolveInstalledSourceMeta,
   resolveStoreSourceMeta,
@@ -68,7 +69,7 @@ import {
 } from './task-plugins-types'
 import { TaskPluginEditorDialog } from './task-plugin-editor'
 
-export type TaskPluginSortKey = 'default' | 'installed-first' | 'downloads' | 'stars' | 'name'
+export type TaskPluginSortKey = 'updated' | 'default' | 'installed-first' | 'downloads' | 'stars' | 'name'
 
 export type TaskPluginNotesPayload = {
   name: string
@@ -254,23 +255,33 @@ export function TaskPluginsSection({
   const inspectingStore = inspecting ? storeById.get(inspecting.id) : undefined
   const totalCount = visibleInstalled.length + visibleStore.length
   const taskRows = [
-    ...visibleInstalled.map(plugin => ({
-      kind: 'installed' as const,
-      plugin,
-      downloads: storeDownloadsById.get(plugin.id) ?? 0,
-      stars: storeById.get(plugin.id)?.stars ?? 0,
-      official: getInstalledSource(plugin).bucket === 'official',
-      name: plugin.name,
-    })),
+    ...visibleInstalled.map(plugin => {
+      const publishedAt = storeById.get(plugin.id)?.publishedAt ?? null
+      return {
+        kind: 'installed' as const,
+        plugin,
+        downloads: storeDownloadsById.get(plugin.id) ?? 0,
+        stars: storeById.get(plugin.id)?.stars ?? 0,
+        publishedAt,
+        publishedAtMs: parsePluginPublishedAtMs(publishedAt),
+        official: getInstalledSource(plugin).bucket === 'official',
+        name: plugin.name,
+      }
+    }),
     ...visibleStore.map(item => ({
       kind: 'store' as const,
       item,
       downloads: item.downloads ?? 0,
       stars: item.stars ?? 0,
+      publishedAt: item.publishedAt ?? null,
+      publishedAtMs: parsePluginPublishedAtMs(item.publishedAt),
       official: !item.sourceKind || item.sourceKind === 'official',
       name: item.name,
     })),
   ].sort((a, b) => {
+    if (sortBy === 'updated') {
+      return (b.publishedAtMs - a.publishedAtMs) || (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    }
     if (sortBy === 'downloads') return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
     if (sortBy === 'stars') return (b.stars - a.stars) || (b.downloads - a.downloads) || a.name.localeCompare(b.name)
     if (sortBy === 'installed-first') {
@@ -509,6 +520,8 @@ export function TaskPluginsSection({
                       return repo ? <ScriptRepository item={{ repository: repo, stars: storeInfo?.stars }} onOpenExternal={onOpenExternal} t={t} /> : undefined
                     })() : undefined}
                     footerMeta={usedJobs > 0 ? t('{count} 个任务', { count: usedJobs }) : undefined}
+                    publishedAt={row.publishedAt}
+                    emphasizeUpdated={sortBy === 'updated'}
                     downloads={row.downloads}
                     badges={update ? (
                       <Badge variant='warning' shape='tag' className='font-normal'>{t('可更新')}</Badge>
@@ -562,6 +575,8 @@ export function TaskPluginsSection({
                   sourceVariant={sourceVariant}
                   highlightedSource={sourceMeta.bucket === 'official'}
                   status='missing'
+                  publishedAt={row.publishedAt}
+                  emphasizeUpdated={sortBy === 'updated'}
                   downloads={item.downloads}
                   metadata={sourceMeta.bucket !== 'official' && item.repository ? <ScriptRepository item={{ repository: item.repository, stars: item.stars }} onOpenExternal={onOpenExternal} t={t} /> : undefined}
                   badges={
