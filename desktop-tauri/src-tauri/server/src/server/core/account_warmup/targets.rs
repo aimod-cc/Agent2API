@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::models::model_id;
-use crate::server::core::{providers, routing, usage_records};
+use crate::server::core::{custom_providers, providers, routing, usage_records};
 
 use super::config::WarmupWindowTarget;
 
@@ -87,10 +87,18 @@ pub fn pick_lightest_model(models: &[String]) -> String {
         .unwrap_or_default()
 }
 
-fn provider_chat_models(provider: &str) -> Vec<String> {
+fn enabled_custom_models(models: Vec<Value>) -> Vec<Value> {
+    models
+        .into_iter()
+        .filter(|model| model.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+        .map(|model| custom_providers::enrich_model(&model).0)
+        .collect()
+}
+
+fn collect_chat_models(provider: &str, manifest: Vec<Value>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for item in providers::catalog::manifest_for_provider(provider) {
+    for item in manifest {
         let id = model_id(&item);
         let key = id.to_ascii_lowercase();
         if is_chat_model(provider, &id) && seen.insert(key) {
@@ -99,6 +107,15 @@ fn provider_chat_models(provider: &str) -> Vec<String> {
     }
     out.sort_by(|a, b| light_model_rank(a).cmp(&light_model_rank(b)).then_with(|| a.cmp(b)));
     out
+}
+
+fn provider_chat_models(provider: &str) -> Vec<String> {
+    let manifest = if custom_providers::is_custom_provider_id(provider) {
+        enabled_custom_models(custom_providers::models_of(provider))
+    } else {
+        providers::catalog::manifest_for_provider(provider)
+    };
+    collect_chat_models(provider, manifest)
 }
 
 fn group_matches_model_heuristic(group_name: &str, model: &str) -> bool {
@@ -385,4 +402,25 @@ pub fn list_provider_options(store: &AccountStore) -> Vec<WarmupProviderOption> 
         });
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn custom_provider_models_filter_disabled_dedup_and_sort_lightest_first() {
+        let raw = vec![
+            json!({ "id": "glm-4.6", "enabled": true }),
+            json!({ "id": "glm-4.5-flash", "enabled": true }),
+            json!({ "id": "GLM-4.6", "enabled": true }),
+            json!({ "id": "glm-disabled", "enabled": false }),
+            json!({ "id": "glm-4.5" }),
+            json!({ "id": "cogview-image", "enabled": true }),
+        ];
+        let manifest = enabled_custom_models(raw);
+        let chat = collect_chat_models("custom-glm-cn-test", manifest);
+        assert_eq!(chat, vec!["glm-4.5-flash", "glm-4.5", "glm-4.6"]);
+    }
 }
