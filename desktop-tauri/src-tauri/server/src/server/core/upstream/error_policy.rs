@@ -82,8 +82,20 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
     let classified_specific = classified.is_some_and(|item| {
         !item.codes.is_empty() && !matches!(item.kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Unknown)
     });
+    let is_request_shape_code = codes.iter().any(|cand| {
+        matches!(
+            cand.as_str(),
+            "context_length_exceeded"
+                | "payload_too_large"
+                | "invalid_prompt"
+                | "context_window_exceeded"
+                | "model_context_window_exceeded"
+        )
+    });
+    let balance_fallback_candidate = matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Unknown)
+        || (kind == ErrorKind::BadRequest && status == 400 && !is_request_shape_code);
     if !local && !classified_specific
-        && matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota | ErrorKind::Unknown)
+        && balance_fallback_candidate
         && evidence::balance_message_signal(body, class)
     {
         kind = ErrorKind::Balance;

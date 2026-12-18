@@ -146,6 +146,7 @@ mod reasoning;
 
 pub use reasoning::{
     clear_reasoning_controls, effort_rank as reasoning_rank, is_thinking_off as reasoning_is_off,
+    normalize_conflicting_thinking_effort,
     normalize as normalize_reasoning, read_client_level, REASONING_LEVELS,
 };
 

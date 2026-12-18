@@ -4,6 +4,7 @@ pub mod counter;
 pub mod evaluate;
 pub mod groups;
 mod legacy;
+pub mod schedule;
 pub mod sources;
 pub mod types;
 

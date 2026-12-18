@@ -20,6 +20,12 @@ pub(super) fn next_change(store: &AccountStore) -> Option<i64> {
         }
         for group in limiter::groups::effective_groups(account) {
             for condition in group.conditions {
+                if condition.metric == limiter::types::Metric::TimeWindow {
+                    if let Some(at) = condition.schedule.as_ref().and_then(|s| limiter::schedule::next_transition_ms(s, now)) {
+                        include(at);
+                    }
+                    continue;
+                }
                 if let Some(window) = limiter::counter::window_for(&condition) {
                     include(window.starts_at);
                     include(window.ends_at);

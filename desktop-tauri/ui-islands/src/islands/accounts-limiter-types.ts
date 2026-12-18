@@ -1,6 +1,17 @@
 export type LimiterJoin = 'and' | 'or'
-export type LimiterMetric = 'remaining' | 'remaining_percent' | 'used' | 'used_percent' | 'tokens' | 'requests'
+export type LimiterMetric = 'remaining' | 'remaining_percent' | 'used' | 'used_percent' | 'tokens' | 'requests' | 'time_window'
 export type LimiterComparison = 'lt' | 'lte' | 'gte'
+export type LimiterTimeScheduleMode = 'exclude' | 'allow'
+export type LimiterTimeRange = {
+  start: string
+  end: string
+}
+export type LimiterTimeSchedule = {
+  mode: LimiterTimeScheduleMode
+  days: number[]
+  ranges: LimiterTimeRange[]
+  utcOffsetMinutes?: number | null
+}
 export type LimiterWindow = {
   reset: 'fixed' | 'rolling' | 'daily' | 'weekly' | 'monthly' | 'total'
   seconds?: number
@@ -38,10 +49,11 @@ export type LimiterCondition = {
   comparison: LimiterComparison
   threshold: number
   window?: LimiterWindow | null
+  schedule?: LimiterTimeSchedule | null
 }
 export type LimiterGroup = {
   enabled: boolean
-  action: 'skip' | 'disable'
+  action: 'skip' | 'deprioritize' | 'disable'
   target: 'models' | 'account'
   conditions: LimiterCondition[]
 }

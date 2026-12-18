@@ -247,13 +247,14 @@ export function visibilityOf(model: ManageModel): 'visible' | 'hidden' | 'undecl
  * 列的 key 用表格里既有的 `data-col`（table-columns.js 的列宽登记与表头 th 同名）。
  * 方案 A 精简 6 列默认视图（选择 / 上游模型 / 成本 / 规格与能力 / 模型映射 / 操作），
  * 倍率 / 可见性 / 来源默认折叠进成本列与名称异常微标，用户可在列设置里随时单独展开。
- * schemaVersion 升至 2，自动把老用户的 10 列缓存迁移到精简默认配置。
+ * schemaVersion 升至 3，新增「行为指纹」列并自动迁移老用户的列缓存。
  */
-const COLUMNS_SCHEMA_VERSION = 2
+const COLUMNS_SCHEMA_VERSION = 3
 
 const COLUMNS: ColumnDecl[] = [
   { key: 'check', label: t('选择'), align: 'center' },
   { key: 'model', label: t('上游模型'), locked: true },
+  { key: 'fingerprint', label: t('行为指纹'), align: 'center', legacyAlign: 'left' },
   { key: 'rate', label: t('倍率'), align: 'center', legacyAlign: 'left', visible: false },
   { key: 'pricing', label: t('成本'), align: 'center', legacyAlign: 'left' },
   { key: 'visibility', label: t('可见性'), align: 'center', legacyAlign: 'left', visible: false },

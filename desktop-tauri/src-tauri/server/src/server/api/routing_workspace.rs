@@ -271,6 +271,11 @@ pub async fn get_sticky(State(state): State<ServerState>, Query(params): Query<P
             .iter()
             .filter_map(|account| routing::account_id(account).map(|id| (id, account.as_ref())))
             .collect();
+        let key_names: HashMap<String, String> = crate::server::core::api_keys::list()
+            .into_iter()
+            .filter(|entry| !entry.id.is_empty() && !entry.name.is_empty())
+            .map(|entry| (entry.id, entry.name))
+            .collect();
         let mut entries = state.upstream().route_sticky_sessions(model.as_deref(), now);
         for entry in &mut entries {
             let id = entry.get("accountId").and_then(Value::as_str).unwrap_or("").to_string();
@@ -280,12 +285,406 @@ pub async fn get_sticky(State(state): State<ServerState>, Query(params): Query<P
                 let provider = account.map(routing::provider_of).unwrap_or("");
                 object.insert("provider".to_string(), Value::String(provider.to_string()));
                 object.insert("providerLabel".to_string(), Value::String(providers::label_of(provider)));
+                if let Some(key_id) = object.get("apiKeyId").and_then(Value::as_str) {
+                    if let Some(live_name) = key_names.get(key_id) {
+                        object.insert("apiKeyName".to_string(), Value::String(live_name.clone()));
+                    }
+                }
             }
         }
         json!({ "entries": entries, "now": now, "sticky": config::routing_settings_for_model(model.as_deref().unwrap_or("")).sticky.as_str() })
     }).await {
         Ok(value) => ok_json(value),
         Err(error) => errors::management_error(500, format!("读取会话粘滞失败: {error}")),
+    }
+}
+
+struct StickyCandidateItem {
+    candidate_id: String,
+    account_id: String,
+    member_id: Option<String>,
+    account_name: String,
+    provider: String,
+    provider_label: String,
+    target_model: String,
+    via_mapping: bool,
+    current: bool,
+    selectable: bool,
+    state: &'static str,
+    reason: String,
+}
+
+struct StickyCandidatesResult {
+    api_key_id: Option<String>,
+    api_key_name: Option<String>,
+    key_status: &'static str,
+    group_name: Option<String>,
+    notice: Option<String>,
+    candidates: Vec<StickyCandidateItem>,
+}
+
+fn evaluate_candidate_usability(
+    account: &Value,
+    has_credentials: bool,
+    cooldown_keys: &routing::CooldownKeys<'_>,
+    now: i64,
+    limiter_facts: &crate::server::core::limiter::sources::Facts,
+    limiter_counts: &crate::server::core::limiter::counter::Facts,
+    free_cache: &mut crate::server::core::limiter::evaluate::FreeModelCache,
+) -> (bool, &'static str, String) {
+    if !has_credentials {
+        return (false, "no-credentials", "无凭证".to_string());
+    }
+    let usability = routing::account_usability(account, cooldown_keys, now);
+    match usability.reason {
+        Some("disabled") => return (false, "disabled", "账号已禁用".to_string()),
+        Some("account-model-unavailable") => return (false, "model-unavailable", "该账号不可用此模型".to_string()),
+        _ => {}
+    }
+    let target_model = cooldown_keys.for_account(account);
+    if let Some((reason, _)) = crate::server::core::limiter::evaluate::block_info_cached(
+        account, &target_model, limiter_facts, limiter_counts, now, free_cache,
+    ) {
+        let text = if reason.is_empty() {
+            "已被账号限制器拦截".to_string()
+        } else {
+            reason
+        };
+        return (false, "limiter-blocked", text);
+    }
+    if usability.reason == Some("rate-limited") {
+        return (true, "cooldown", "限流冷却中".to_string());
+    }
+    if let Some((reason, _)) = crate::server::core::limiter::evaluate::deprioritized_info_cached(
+        account, &target_model, limiter_facts, limiter_counts, now, free_cache,
+    ) {
+        let text = if reason.is_empty() {
+            "限制器降级兜底中（正常账号不可用时才启用）".to_string()
+        } else {
+            reason
+        };
+        return (true, "limiter-deprioritized", text);
+    }
+    (true, "usable", String::new())
+}
+
+fn resolve_sticky_candidates(
+    state: &ServerState,
+    entry: &crate::server::core::upstream::StickyEntryInfo,
+    now: i64,
+) -> StickyCandidatesResult {
+    use crate::server::core::key_scope::{self, KeyScope};
+
+    let mut api_key_name = entry.api_key_name.clone();
+    let scope: Option<KeyScope> = if let Some(ref kid) = entry.api_key_id {
+        let matched = crate::server::core::api_keys::list().into_iter().find(|k| k.id == *kid);
+        match matched {
+            Some(key_entry) => {
+                if !key_entry.name.is_empty() {
+                    api_key_name = Some(key_entry.name.clone());
+                }
+                if !key_entry.is_usable() {
+                    return StickyCandidatesResult {
+                        api_key_id: entry.api_key_id.clone(),
+                        api_key_name,
+                        key_status: "disabled",
+                        group_name: None,
+                        notice: Some("该会话使用的网关 Key 已停用或过期，无法改绑。".to_string()),
+                        candidates: Vec::new(),
+                    };
+                }
+                Some(KeyScope::from_entry(&key_entry))
+            }
+            None => {
+                return StickyCandidatesResult {
+                    api_key_id: entry.api_key_id.clone(),
+                    api_key_name,
+                    key_status: "missing",
+                    group_name: None,
+                    notice: Some("该会话使用的网关 Key 已删除，无法改绑。".to_string()),
+                    candidates: Vec::new(),
+                };
+            }
+        }
+    } else {
+        None
+    };
+
+    let key_status = if entry.api_key_id.is_some() { "active" } else { "default" };
+    let store = state.store();
+    let snapshot = store.routing_snapshot();
+    let cooldowns = store.policy_cooldown_snapshot();
+    let limiter_facts = crate::server::core::limiter::sources::facts();
+    let limiter_counts = crate::server::core::limiter::counter::facts();
+    let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
+    let public_by_id: HashMap<&str, &Value> = snapshot
+        .public_accounts
+        .iter()
+        .filter_map(|account| routing::account_id(account).map(|id| (id, account.as_ref())))
+        .collect();
+    let cooldown_keys = routing::CooldownKeys::new(&entry.model);
+
+    if let Some(group) = config::routing_profiles().group_for_model(&entry.model).cloned() {
+        if !key_scope::allows_routing_group(scope.as_ref(), &group.id, &group.model) {
+            return StickyCandidatesResult {
+                api_key_id: entry.api_key_id.clone(),
+                api_key_name,
+                key_status,
+                group_name: Some(group.name),
+                notice: Some("该网关 Key 当前无权访问此路由组。".to_string()),
+                candidates: Vec::new(),
+            };
+        }
+        let raw_accounts: Vec<Value> = snapshot.accounts.iter().map(|a| a.as_ref().clone()).collect();
+        let projection = crate::server::core::routing_groups::project(
+            &group,
+            &raw_accounts,
+            &crate::server::core::routing_groups::RequestNeeds::default(),
+            scope.as_ref(),
+        );
+        let mut candidates = Vec::new();
+        for account in projection.accounts {
+            let candidate_id = crate::server::core::routing_groups::attempt_key(&account);
+            let Some(account_id) = routing::account_id(&account).map(str::to_string) else { continue };
+            let provider = routing::provider_of(&account).to_string();
+            if providers::readiness::gated(&provider) {
+                continue;
+            }
+            let member_id = account.get("routingMemberId").and_then(Value::as_str).map(str::to_string);
+            let target_model = crate::server::core::routing_groups::candidate_model(&account)
+                .unwrap_or(&entry.model)
+                .to_string();
+            let via_mapping = !target_model.eq_ignore_ascii_case(&entry.model);
+            let has_credentials = public_by_id
+                .get(account_id.as_str())
+                .and_then(|pub_acc| pub_acc.get("hasCredentials"))
+                .and_then(Value::as_bool)
+                != Some(false);
+            let decorated = crate::server::core::account_store::policy_cooldown_view::decorate_with_cooldowns(
+                account.clone(), &cooldowns, "", now,
+            );
+            let (selectable, st, reason) = evaluate_candidate_usability(
+                &decorated, has_credentials, &cooldown_keys, now,
+                &limiter_facts, &limiter_counts, &mut free_cache,
+            );
+            let account_name = public_by_id
+                .get(account_id.as_str())
+                .map(|pub_acc| routing::account_name(pub_acc, &account_id))
+                .unwrap_or_else(|| routing::account_name(&account, &account_id));
+            candidates.push(StickyCandidateItem {
+                current: candidate_id == entry.account_id,
+                candidate_id,
+                account_id,
+                member_id,
+                account_name,
+                provider_label: providers::label_of(&provider),
+                provider,
+                target_model,
+                via_mapping,
+                selectable,
+                state: st,
+                reason,
+            });
+        }
+        return StickyCandidatesResult {
+            api_key_id: entry.api_key_id.clone(),
+            api_key_name,
+            key_status,
+            group_name: Some(group.name),
+            notice: None,
+            candidates,
+        };
+    }
+
+    if scope.as_ref().is_some_and(|s| !s.allows_model(&entry.model)) {
+        return StickyCandidatesResult {
+            api_key_id: entry.api_key_id.clone(),
+            api_key_name,
+            key_status,
+            group_name: None,
+            notice: Some("该网关 Key 当前无权访问此模型。".to_string()),
+            candidates: Vec::new(),
+        };
+    }
+
+    let providers_list: Vec<String> = providers::router::route_for_forward(&entry.model)
+        .into_iter()
+        .filter(|provider| scope.as_ref().is_none_or(|s| s.allows_provider(provider)))
+        .filter(|provider| !providers::readiness::gated(provider))
+        .collect();
+    let provider_set: HashSet<&str> = providers_list.iter().map(String::as_str).collect();
+    let scoped: Vec<Value> = snapshot
+        .public_accounts
+        .iter()
+        .filter(|account| provider_set.contains(routing::provider_of(account)))
+        .filter(|account| {
+            routing::account_id(account)
+                .is_some_and(|id| scope.as_ref().is_none_or(|s| s.allows_account(id)))
+        })
+        .map(|account| account.as_ref().clone())
+        .collect();
+    let scoped = routing_scope::apply_accounts(&scoped, &entry.model);
+    let mut candidates = Vec::new();
+    for account in scoped {
+        let Some(account_id) = routing::account_id(&account).map(str::to_string) else { continue };
+        let provider = routing::provider_of(&account).to_string();
+        let target_model = cooldown_keys.for_provider(&provider);
+        let via_mapping = !target_model.eq_ignore_ascii_case(&entry.model);
+        let has_credentials = account.get("hasCredentials").and_then(Value::as_bool) != Some(false);
+        let decorated = crate::server::core::account_store::policy_cooldown_view::decorate_with_cooldowns(
+            account.clone(), &cooldowns, "", now,
+        );
+        let (selectable, st, reason) = evaluate_candidate_usability(
+            &decorated, has_credentials, &cooldown_keys, now,
+            &limiter_facts, &limiter_counts, &mut free_cache,
+        );
+        let account_name = routing::account_name(&account, &account_id);
+        candidates.push(StickyCandidateItem {
+            current: account_id == entry.account_id,
+            candidate_id: account_id.clone(),
+            account_id,
+            member_id: None,
+            account_name,
+            provider_label: providers::label_of(&provider),
+            provider,
+            target_model,
+            via_mapping,
+            selectable,
+            state: st,
+            reason,
+        });
+    }
+    StickyCandidatesResult {
+        api_key_id: entry.api_key_id.clone(),
+        api_key_name,
+        key_status,
+        group_name: None,
+        notice: None,
+        candidates,
+    }
+}
+
+pub async fn get_sticky_candidates(State(state): State<ServerState>, Query(params): Query<Params>) -> Response {
+    let Some(id) = params.get("id").map(|s| s.trim()).filter(|s| s.len() == 64 && s.chars().all(|ch| ch.is_ascii_hexdigit())).map(str::to_string) else {
+        return errors::management_error(400, "id 必须是会话列表返回的完整标识");
+    };
+    match tokio::task::spawn_blocking(move || {
+        let now = crate::server::logging::now_ms();
+        let Some(entry) = state.upstream().route_sticky_entry(&id, now) else {
+            return Err((404i32, "该会话粘滞已过期或已解除".to_string()));
+        };
+        let resolved = resolve_sticky_candidates(&state, &entry, now);
+        let candidates: Vec<Value> = resolved
+            .candidates
+            .into_iter()
+            .map(|item| {
+                json!({
+                    "candidateId": item.candidate_id,
+                    "accountId": item.account_id,
+                    "memberId": item.member_id,
+                    "accountName": item.account_name,
+                    "provider": item.provider,
+                    "providerLabel": item.provider_label,
+                    "targetModel": item.target_model,
+                    "viaMapping": item.via_mapping,
+                    "current": item.current,
+                    "selectable": item.selectable,
+                    "state": item.state,
+                    "reason": item.reason,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "id": entry.id,
+            "model": entry.model,
+            "currentCandidateId": entry.account_id,
+            "apiKeyId": resolved.api_key_id,
+            "apiKeyName": resolved.api_key_name,
+            "keyStatus": resolved.key_status,
+            "groupName": resolved.group_name,
+            "notice": resolved.notice,
+            "candidates": candidates,
+        }))
+    }).await {
+        Ok(Ok(value)) => ok_json(value),
+        Ok(Err((status, message))) => errors::management_error(status, message),
+        Err(error) => errors::management_error(500, format!("读取可改绑候选失败: {error}")),
+    }
+}
+
+pub async fn rebind_sticky(State(state): State<ServerState>, body: Bytes) -> Response {
+    let payload = match parse_body(&body) {
+        Ok(value) => value,
+        Err(error) => return errors::management_error(400, error.message),
+    };
+    let Some(object) = payload.as_object() else {
+        return errors::management_error(400, "请求体必须是 JSON 对象");
+    };
+    let Some(id) = object
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| id.len() == 64 && id.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .map(str::to_string)
+    else {
+        return errors::management_error(400, "id 必须是会话列表返回的完整标识");
+    };
+    let Some(candidate_id) = object
+        .get("candidateId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+    else {
+        return errors::management_error(400, "candidateId 不能为空");
+    };
+    match tokio::task::spawn_blocking(move || {
+        let now = crate::server::logging::now_ms();
+        let Some(entry) = state.upstream().route_sticky_entry(&id, now) else {
+            return Err((404i32, "该会话粘滞已过期或已解除".to_string()));
+        };
+        let resolved = resolve_sticky_candidates(&state, &entry, now);
+        if let Some(notice) = resolved.notice {
+            return Err((400i32, notice));
+        }
+        let Some(target) = resolved.candidates.into_iter().find(|item| item.candidate_id == candidate_id) else {
+            return Err((400i32, "目标账号不在该会话 Key 的可用权限或模型兼容范围内".to_string()));
+        };
+        if !target.selectable {
+            return Err((400i32, format!("目标账号当前不可选择：{}", target.reason)));
+        }
+        if target.current {
+            return Ok(json!({
+                "success": true,
+                "id": entry.id,
+                "model": entry.model,
+                "candidateId": target.candidate_id,
+                "accountId": target.account_id,
+                "accountName": target.account_name,
+                "provider": target.provider,
+                "providerLabel": target.provider_label,
+                "targetModel": target.target_model,
+                "viaMapping": target.via_mapping,
+            }));
+        }
+        let Some(updated) = state.upstream().rebind_route_sticky(&id, &candidate_id, now) else {
+            return Err((404i32, "该会话粘滞已过期或已解除".to_string()));
+        };
+        Ok(json!({
+            "success": true,
+            "id": updated.id,
+            "model": updated.model,
+            "candidateId": target.candidate_id,
+            "accountId": target.account_id,
+            "accountName": target.account_name,
+            "provider": target.provider,
+            "providerLabel": target.provider_label,
+            "targetModel": target.target_model,
+            "viaMapping": target.via_mapping,
+        }))
+    }).await {
+        Ok(Ok(value)) => ok_json(value),
+        Ok(Err((status, message))) => errors::management_error(status, message),
+        Err(error) => errors::management_error(500, format!("改绑会话粘滞失败: {error}")),
     }
 }
 
@@ -325,5 +724,98 @@ pub async fn get_replays(State(state): State<ServerState>, Query(params): Query<
     match tokio::task::spawn_blocking(move || stats.routing_replays(model.as_deref(), offset, limit, &status, include_count)).await {
         Ok(value) => ok_json(value),
         Err(error) => errors::management_error(500, format!("读取路由回放失败: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::limiter::{counter, sources};
+    use crate::server::core::limiter::types::{Action, Condition, Group, Metric, Target, TimeRange, TimeSchedule, TimeScheduleMode};
+
+    #[test]
+    fn sticky_candidate_usability_distinguishes_cooldown_and_limiter_states() {
+        let now = 1_797_215_400_000i64; // 2026-12-14 10:30 UTC+8 (Monday)
+        let cooldown_keys = routing::CooldownKeys::new("claude-sonnet-4");
+        let facts = sources::Facts::default();
+        let counts = counter::Facts::default();
+        let mut cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
+
+        // 1. 正常可用
+        let normal = json!({ "id": "acc-1", "provider": "anthropic", "enabled": true });
+        let (sel, st, _) = evaluate_candidate_usability(&normal, true, &cooldown_keys, now, &facts, &counts, &mut cache);
+        assert!(sel);
+        assert_eq!(st, "usable");
+
+        // 2. 无凭证
+        let (sel, st, _) = evaluate_candidate_usability(&normal, false, &cooldown_keys, now, &facts, &counts, &mut cache);
+        assert!(!sel);
+        assert_eq!(st, "no-credentials");
+
+        // 3. 限制器时段拦截（Skip）
+        let blocked_group = Group {
+            enabled: true,
+            target: Target::Account,
+            action: Action::Skip,
+            conditions: vec![Condition {
+                join: crate::server::core::limiter::types::Join::Or,
+                source_id: "schedule".into(),
+                source: None,
+                models: vec![],
+                metric: Metric::TimeWindow,
+                comparison: crate::server::core::limiter::types::Comparison::Gte,
+                threshold: 0.0,
+                window: None,
+                schedule: Some(TimeSchedule {
+                    mode: TimeScheduleMode::Exclude,
+                    days: vec![1, 2, 3, 4, 5],
+                    ranges: vec![TimeRange { start: "09:00".into(), end: "12:00".into() }],
+                    utc_offset_minutes: Some(480),
+                }),
+            }],
+        };
+        let blocked_acc = json!({
+            "id": "acc-2",
+            "provider": "anthropic",
+            "enabled": true,
+            "limiterGroups": [blocked_group],
+        });
+        let (sel, st, reason) = evaluate_candidate_usability(&blocked_acc, true, &cooldown_keys, now, &facts, &counts, &mut cache);
+        assert!(!sel);
+        assert_eq!(st, "limiter-blocked");
+        assert!(reason.contains("限制时段"));
+
+        // 4. 限制器时段降级兜底（Deprioritize）
+        let deprio_group = Group {
+            enabled: true,
+            target: Target::Account,
+            action: Action::Deprioritize,
+            conditions: vec![Condition {
+                join: crate::server::core::limiter::types::Join::Or,
+                source_id: "schedule".into(),
+                source: None,
+                models: vec![],
+                metric: Metric::TimeWindow,
+                comparison: crate::server::core::limiter::types::Comparison::Gte,
+                threshold: 0.0,
+                window: None,
+                schedule: Some(TimeSchedule {
+                    mode: TimeScheduleMode::Exclude,
+                    days: vec![1, 2, 3, 4, 5],
+                    ranges: vec![TimeRange { start: "09:00".into(), end: "12:00".into() }],
+                    utc_offset_minutes: Some(480),
+                }),
+            }],
+        };
+        let deprio_acc = json!({
+            "id": "acc-3",
+            "provider": "anthropic",
+            "enabled": true,
+            "limiterGroups": [deprio_group],
+        });
+        let (sel, st, reason) = evaluate_candidate_usability(&deprio_acc, true, &cooldown_keys, now, &facts, &counts, &mut cache);
+        assert!(sel);
+        assert_eq!(st, "limiter-deprioritized");
+        assert!(reason.contains("限制时段"));
     }
 }

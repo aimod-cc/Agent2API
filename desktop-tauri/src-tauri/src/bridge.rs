@@ -438,6 +438,9 @@ const BRIDGE_JS: &str = r#"
     refreshFingerprintBank: () => call('POST', '/api/models/fingerprint/refresh', {}),
     generateFingerprintChallenges: payload => call('POST', '/api/models/fingerprint/challenges', payload || {}),
     analyzeFingerprint: payload => call('POST', '/api/models/fingerprint/analyze', payload || {}),
+    getFingerprintRecords: () => call('GET', '/api/models/fingerprint/records'),
+    saveFingerprintRecord: payload => call('POST', '/api/models/fingerprint/records', payload || {}),
+    deleteFingerprintRecord: payload => call('POST', '/api/models/fingerprint/records/delete', payload || {}),
 
     // ── 网关 API Key（多把）──
     getKeys: () => call('GET', '/api/keys'),
@@ -492,6 +495,8 @@ const BRIDGE_JS: &str = r#"
     previewRouting: payload => call('POST', '/api/routing/preview', payload),
     getRoutingSticky: model => call('GET', '/api/routing/sticky' + toQuery({ model })),
     clearRoutingSticky: payload => call('POST', '/api/routing/sticky/clear', payload || {}),
+    getRoutingStickyCandidates: id => call('GET', '/api/routing/sticky/candidates' + toQuery({ id })),
+    rebindRoutingSticky: payload => call('POST', '/api/routing/sticky/rebind', payload || {}),
     getRoutingReplays: query => call('GET', '/api/routing/replays' + toQuery(query)),
     getRoutingFlow: query => call('GET', '/api/routing/flow' + toQuery(query)),
     getRoutingTrace: query => call('GET', '/api/routing/trace' + toQuery(query)),

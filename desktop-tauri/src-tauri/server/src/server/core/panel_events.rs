@@ -11,6 +11,7 @@ pub(crate) struct Revisions {
     pub usage: u64,
     pub connections: u64,
     pub proxies: u64,
+    pub claim_verification: u64,
 }
 
 pub(crate) enum Change {
@@ -19,6 +20,7 @@ pub(crate) enum Change {
     Usage,
     Connections,
     Proxies,
+    ClaimVerification,
 }
 
 fn channel() -> &'static watch::Sender<Revisions> {
@@ -34,6 +36,7 @@ pub(crate) fn notify(change: Change) {
             Change::Usage => &mut revisions.usage,
             Change::Connections => &mut revisions.connections,
             Change::Proxies => &mut revisions.proxies,
+            Change::ClaimVerification => &mut revisions.claim_verification,
         };
         *revision = revision.wrapping_add(1);
     });

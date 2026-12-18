@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::models::model_id;
-use crate::server::core::{providers, routing, usage_records};
+use crate::server::core::{custom_providers, providers, routing, usage_records};
 
 use super::config::WarmupWindowTarget;
 
@@ -87,10 +87,23 @@ pub fn pick_lightest_model(models: &[String]) -> String {
         .unwrap_or_default()
 }
 
+/// 该家可用于预热的对话模型 id，按「最轻量」排序。
+///
+/// 自定义 / API 模板提供商没有 adapter，`manifest_for_provider` 对其恒为空，
+/// 需与 `limiter::sources::account_models` 同口径直接读提供商记录里登记的模型。
 fn provider_chat_models(provider: &str) -> Vec<String> {
+    let manifest: Vec<Value> = if custom_providers::is_custom_provider_id(provider) {
+        custom_providers::models_of(provider)
+            .into_iter()
+            .filter(|model| model.get("enabled").and_then(Value::as_bool).unwrap_or(true))
+            .map(|model| custom_providers::enrich_model(&model).0)
+            .collect()
+    } else {
+        providers::catalog::manifest_for_provider(provider)
+    };
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    for item in providers::catalog::manifest_for_provider(provider) {
+    for item in manifest {
         let id = model_id(&item);
         let key = id.to_ascii_lowercase();
         if is_chat_model(provider, &id) && seen.insert(key) {

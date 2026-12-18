@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
@@ -7,6 +8,8 @@ use zeroize::Zeroizing;
 use super::super::declaration::{Resource, Storage};
 use super::super::{paths, windows};
 use crate::server::core::agents::files;
+
+const MAX_PRESENCE_FILE_BYTES: u64 = 4096;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -20,6 +23,7 @@ pub enum Target {
     },
     Sqlite { path: PathBuf, table: String, key_column: String, value_column: String, keys: Vec<String> },
     Keyring { target: String, username: String },
+    PresenceFile { path: PathBuf },
 }
 
 fn json_managed(fields: &[String], prefixes: &[String], key: &str) -> bool {
@@ -48,20 +52,24 @@ impl Target {
                 Self::Sqlite { path: selected.remove(0), table: table.clone(), key_column: key_column.clone(), value_column: value_column.clone(), keys: keys.clone() }
             },
             Storage::Keyring { target, username } => Self::Keyring { target: target.clone(), username: username.clone() },
+            Storage::PresenceFile { location } => Self::PresenceFile { path: paths::location(location, Some(executable))? },
         })
     }
 
     pub fn same_resource(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Keyring { target: a, .. }, Self::Keyring { target: b, .. }) => a.eq_ignore_ascii_case(b),
-            (Self::JsonFile { path: a, .. } | Self::Sqlite { path: a, .. },
-             Self::JsonFile { path: b, .. } | Self::Sqlite { path: b, .. }) => paths::same(a, b),
+            (Self::JsonFile { path: a, .. } | Self::Sqlite { path: a, .. } | Self::PresenceFile { path: a },
+             Self::JsonFile { path: b, .. } | Self::Sqlite { path: b, .. } | Self::PresenceFile { path: b }) => paths::same(a, b),
             _ => false,
         }
     }
 
     pub fn display(&self) -> String {
-        match self { Self::JsonFile { path, .. } | Self::Sqlite { path, .. } => path.display().to_string(), Self::Keyring { target, .. } => format!("Windows 凭据库 · {target}") }
+        match self {
+            Self::JsonFile { path, .. } | Self::Sqlite { path, .. } | Self::PresenceFile { path } => path.display().to_string(),
+            Self::Keyring { target, .. } => format!("Windows 凭据库 · {target}"),
+        }
     }
 
     pub fn probe(&self) -> Result<(), String> {
@@ -74,6 +82,15 @@ impl Target {
             }
             Self::Sqlite { .. } => self.connection(false).map(|_| ()),
             Self::Keyring { .. } => Ok(()),
+            Self::PresenceFile { path } => {
+                paths::checked(path, true)?;
+                if path.exists() {
+                    let meta = std::fs::metadata(path).map_err(|_| "客户端会话标记文件不可读")?;
+                    if !meta.is_file() { return Err("客户端会话标记不是普通文件".into()); }
+                    if meta.len() > MAX_PRESENCE_FILE_BYTES { return Err("客户端会话标记文件过大，拒绝操作".into()); }
+                }
+                Ok(())
+            }
         }
     }
 
@@ -146,6 +163,17 @@ impl Target {
             }
             Self::Keyring { target, .. } => Ok(windows::read_credential(target)?.map(|credential|
                 serde_json::to_value(&credential).map_err(|_| "系统凭证备份格式无效".to_string())).transpose()?.unwrap_or(Value::Null)),
+            Self::PresenceFile { path } => {
+                paths::checked(path, true)?;
+                let bytes = files::read_limited(path, MAX_PRESENCE_FILE_BYTES)?.map(Zeroizing::new);
+                Ok(match bytes {
+                    Some(bytes) => serde_json::json!({
+                        "exists": true,
+                        "contentBase64": STANDARD.encode(bytes.as_slice()),
+                    }),
+                    None => serde_json::json!({ "exists": false, "contentBase64": Value::Null }),
+                })
+            }
         }
     }
 
@@ -185,6 +213,7 @@ impl Target {
                 }
                 Value::Object(map)
             }
+            Self::PresenceFile { .. } => Value::Bool(snapshot["exists"] == true),
             _ => snapshot.clone(),
         }
     }
@@ -215,10 +244,21 @@ impl Target {
                 Ok(value.clone())
             }
             Self::Keyring { username, .. } => {
-                if !value.is_object() { return Err("系统凭证必须是对象".into()); }
+                if value.is_null() {
+                    return Ok(Value::Null);
+                }
+                if !value.is_object() { return Err("系统凭证必须是对象或 null".into()); }
                 let bytes = serde_json::to_vec(value).map_err(|_| "系统凭证无法编码")?;
                 if bytes.is_empty() || bytes.len() > 2560 { return Err("客户端凭证超出 Windows 凭据库大小限制，未写入".into()); }
                 serde_json::to_value(&windows::Credential { username: username.clone(), bytes, persist: 2 }).map_err(|_| "系统凭证无法编码".into())
+            }
+            Self::PresenceFile { .. } => {
+                let present = value.as_bool().ok_or("会话标记修改必须是布尔值")?;
+                if present {
+                    Ok(serde_json::json!({ "exists": true, "contentBase64": "" }))
+                } else {
+                    Ok(serde_json::json!({ "exists": false, "contentBase64": Value::Null }))
+                }
             }
         }
     }
@@ -290,9 +330,94 @@ impl Target {
                 let value = if desired.is_null() { None } else { Some(serde_json::from_value::<windows::Credential>(desired.clone()).map_err(|_| "系统凭证恢复数据无效")?) };
                 windows::write_credential(target, value.as_ref())?;
             }
+            Self::PresenceFile { path } => {
+                let desired_exists = desired["exists"].as_bool().ok_or("会话标记恢复数据无效")?;
+                if !desired_exists {
+                    if path.exists() {
+                        paths::checked(path, false)?;
+                        let meta = std::fs::metadata(path).map_err(|_| "客户端会话标记文件不可读")?;
+                        if !meta.is_file() { return Err("客户端会话标记不是普通文件".into()); }
+                        if meta.len() > MAX_PRESENCE_FILE_BYTES { return Err("客户端会话标记文件过大，拒绝删除".into()); }
+                        match std::fs::remove_file(path) {
+                            Ok(()) => {}
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(_) => return Err("客户端会话标记文件清理失败".into()),
+                        }
+                    }
+                } else {
+                    let encoded = desired["contentBase64"].as_str().ok_or("会话标记恢复数据无效")?;
+                    let bytes = Zeroizing::new(STANDARD.decode(encoded).map_err(|_| "会话标记恢复内容格式无效")?);
+                    if bytes.len() as u64 > MAX_PRESENCE_FILE_BYTES {
+                        return Err("会话标记恢复内容过大".into());
+                    }
+                    paths::checked(path, true)?;
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|_| "客户端会话标记目录无法创建")?;
+                    }
+                    files::write_atomic(path, &bytes)?;
+                }
+            }
         }
         let verified = super::super::Secret(self.snapshot()?);
         if &verified.0 != desired { return Err("客户端凭证写入后的校验未通过".into()); }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn presence_file_supports_delete_rollback_create_and_cas_conflict() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        // macOS 的默认临时目录位于 /var/folders（/var 为指向 /private/var 的软链接），先规范化为真实路径。
+        let root = std::fs::canonicalize(dir.path()).expect("canonical temp dir");
+        let flag = root.join(".gemini").join("antigravity-unified-session");
+        std::fs::create_dir_all(flag.parent().unwrap()).expect("mkdir");
+        std::fs::write(&flag, b"v1").expect("seed flag");
+
+        let target = Target::PresenceFile { path: flag.clone() };
+        target.probe().expect("probe existing");
+
+        let before = target.snapshot().expect("snapshot existing");
+        assert_eq!(target.exposed(&before), Value::Bool(true));
+
+        let remove_desired = target.desired(&Value::Bool(false)).expect("desired false");
+        target.write(&before, &remove_desired).expect("delete flag");
+        assert!(!flag.exists());
+
+        // 再次删除（本就不存在时）应保持幂等
+        let empty_before = target.snapshot().expect("snapshot missing");
+        assert_eq!(target.exposed(&empty_before), Value::Bool(false));
+        target.write(&empty_before, &remove_desired).expect("idempotent delete");
+        assert!(!flag.exists());
+
+        // 回滚恢复原文件及原内容
+        target.write(&remove_desired, &before).expect("rollback flag");
+        assert_eq!(std::fs::read(&flag).expect("read restored"), b"v1");
+
+        // 外部修改后 CAS 应拒绝覆盖
+        std::fs::write(&flag, b"changed").expect("external write");
+        assert!(target.write(&before, &remove_desired).is_err());
+
+        // 创建新空标记文件
+        std::fs::remove_file(&flag).expect("remove");
+        let missing = target.snapshot().expect("missing");
+        let create_desired = target.desired(&Value::Bool(true)).expect("desired true");
+        target.write(&missing, &create_desired).expect("create flag");
+        assert!(flag.exists());
+        assert_eq!(std::fs::read(&flag).expect("read empty"), b"");
+    }
+
+    #[test]
+    fn keyring_desired_accepts_null_for_deletion() {
+        let target = Target::Keyring {
+            target: "gemini:antigravity-unified".into(),
+            username: "antigravity-unified".into(),
+        };
+        assert_eq!(target.desired(&Value::Null).expect("null desired"), Value::Null);
+        assert!(target.desired(&json!("not-an-object")).is_err());
     }
 }

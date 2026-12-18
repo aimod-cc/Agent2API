@@ -353,6 +353,7 @@ impl AccountStore {
             "hiddenAccounts": hidden,
         });
         crate::server::core::account_order::enrich_snapshot(&mut snapshot);
+        snapshot["providerGroups"] = json!(*crate::server::config::provider_groups_settings());
         snapshot
     }
 

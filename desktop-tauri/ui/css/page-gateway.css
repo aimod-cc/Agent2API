@@ -229,6 +229,9 @@
 
 /* 模型管理表：单元格防内容撑溢 + 最后一列「操作」固定在右侧（桌面端） */
 @media (min-width: 768px) {
+  .page[data-page="gateway"] .models-table {
+    min-width: 1080px;
+  }
   .page[data-page="gateway"] .models-table td {
     overflow: hidden;
   }
@@ -237,15 +240,17 @@
     top: 0;
     right: 0;
     z-index: 5;
+    min-width: 168px;
     background: var(--table-head-bg);
-    box-shadow: -1px 0 0 var(--hairline);
+    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 16%);
   }
   .page[data-page="gateway"] .models-table tbody td.cell-act {
     position: sticky;
     right: 0;
     z-index: 1;
+    min-width: 168px;
     background: var(--surface);
-    box-shadow: -1px 0 0 var(--hairline);
+    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 14%);
   }
   .page[data-page="gateway"] .models-table tbody tr:hover td.cell-act {
     background: color-mix(in srgb, var(--row-hover) 100%, var(--surface));
@@ -260,14 +265,15 @@
 
 /* 列宽（方案 A 默认 6 列合计 100%，展开独立列后由 table-layout + min-width 自动配合横向滚动） */
 .models-table .c-check { width: 3.5%; }
-.models-table .c-model { width: 22%; }
+.models-table .c-model { width: 20%; }
+.models-table .c-fingerprint { width: 13.5%; }
 .models-table .c-rate { width: 6.5%; }
-.models-table .c-pricing { width: 12.5%; }
+.models-table .c-pricing { width: 12%; }
 .models-table .c-visibility { width: 6.5%; }
 .models-table .c-source { width: 6%; }
-.models-table .c-spec { width: 13.5%; }
-.models-table .c-alias { width: 39%; }
-.models-table .c-act { width: 9.5%; }
+.models-table .c-spec { width: 13%; }
+.models-table .c-alias { width: 38%; }
+.page[data-page="gateway"] .models-table .c-act { width: 168px; }
 .keys-table .k-name { width: 17.5%; }
 .keys-table .k-key { width: 17.5%; }
 .keys-table .k-concurrency { width: 12%; }
@@ -340,6 +346,7 @@
    可点样式只给带 data-copy 的名字：`.mid .t` 是模型管理 / 网关 Key 两页
    共用的，Key 页的名字不可复制，别把指针样式串过去。 */
 .mid { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.page[data-page="gateway"] .models-table .cell-model .mid { flex-wrap: wrap; gap: 3px 6px; }
 .mid .t { font-family: var(--font-mono); font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .keys-table .mid .t { font-family: var(--font-sans); }
 .models-table .mid .t[data-copy],
@@ -396,6 +403,68 @@
   padding: 3px 5px;
   white-space: normal;
   line-height: 1.3;
+}
+/* 行为指纹单元格交互入口：沿用 .caps-open.pricing-open 两行排布（结论徽标 + 候选模型名） */
+.caps-open.fp-open {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  height: auto;
+  min-width: 0;
+  max-width: calc(100% + 10px);
+  margin: -3px -5px;
+  padding: 3px 5px;
+  white-space: normal;
+  line-height: 1.3;
+}
+.cell-fingerprint.ta-center .caps-open.fp-open {
+  align-items: center;
+  margin-left: auto;
+  margin-right: auto;
+}
+.mm-fp-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+}
+.mm-fp-prob {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.mm-fp-sub {
+  display: block;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mm-fp-empty-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px dashed var(--line-2, var(--line));
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+  transition: border-color .12s, color .12s;
+}
+.caps-open.fp-open.is-empty:hover .mm-fp-empty-badge {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.mm-fp-na {
+  color: var(--text-3);
+  font-size: 12px;
+  opacity: .6;
 }
 
 /* 数值格：上下文 / 最大输出（等宽、按位数对齐，两行的两个数能上下比） */
@@ -548,6 +617,7 @@
 .alias .x:hover:not(:disabled) { opacity: 1; background: color-mix(in srgb, var(--text) 10%, transparent); color: inherit; border-color: transparent; }
 /* 行内操作：默认略淡，悬浮行时恢复 */
 .row-actions { display: flex; gap: 4px; justify-content: flex-end; }
+.page[data-page="gateway"] .models-table .row-actions { align-items: center; gap: 2px; flex-wrap: nowrap; white-space: nowrap; }
 .row-actions button { opacity: .75; }
 .models-table tr:hover .row-actions button { opacity: 1; }
 
@@ -1193,6 +1263,41 @@
   font-size: 12px;
 }
 .mm-batch-count { font-weight: 600; color: var(--primary-fg); font-variant-numeric: tabular-nums; }
+.mm-batch-divider { width: 1px; height: 14px; background: var(--primary-bd); opacity: 0.7; }
+.mm-test-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 17px;
+  padding: 0 6px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mm-test-pill:hover { filter: brightness(0.97); }
+.mm-test-dot { width: 5px; height: 5px; border-radius: 999px; background: currentColor; opacity: 0.85; }
+.mm-test-pill.is-ok {
+  border-color: color-mix(in srgb, var(--success) 35%, transparent);
+  background: var(--success-soft);
+  color: var(--success);
+}
+.mm-test-pill.is-fail {
+  border-color: color-mix(in srgb, var(--danger, var(--destructive)) 35%, transparent);
+  background: color-mix(in srgb, var(--danger, var(--destructive)) 12%, transparent);
+  color: var(--danger, var(--destructive));
+}
+.mm-test-pill.is-running {
+  border-color: var(--primary-bd);
+  background: var(--primary-soft);
+  color: var(--primary-fg);
+}
 
 .mm-drawer-section { display: flex; flex-direction: column; gap: 8px; }
 .mm-drawer-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

@@ -2107,6 +2107,9 @@ pub fn shim_js() -> &'static str {
     refreshFingerprintBank: function () { return call('POST', '/api/models/fingerprint/refresh', {}); },
     generateFingerprintChallenges: function (payload) { return call('POST', '/api/models/fingerprint/challenges', payload || {}); },
     analyzeFingerprint: function (payload) { return call('POST', '/api/models/fingerprint/analyze', payload || {}); },
+    getFingerprintRecords: function () { return call('GET', '/api/models/fingerprint/records'); },
+    saveFingerprintRecord: function (payload) { return call('POST', '/api/models/fingerprint/records', payload || {}); },
+    deleteFingerprintRecord: function (payload) { return call('POST', '/api/models/fingerprint/records/delete', payload || {}); },
 
     // ── 网关 API Key（多把）──
     getKeys: function () { return call('GET', '/api/keys'); },
@@ -2193,6 +2196,8 @@ pub fn shim_js() -> &'static str {
     previewRouting: function (payload) { return call('POST', '/api/routing/preview', payload); },
     getRoutingSticky: function (model) { return call('GET', '/api/routing/sticky' + toQuery({ model: model })); },
     clearRoutingSticky: function (payload) { return call('POST', '/api/routing/sticky/clear', payload || {}); },
+    getRoutingStickyCandidates: function (id) { return call('GET', '/api/routing/sticky/candidates' + toQuery({ id: id })); },
+    rebindRoutingSticky: function (payload) { return call('POST', '/api/routing/sticky/rebind', payload || {}); },
     getRoutingReplays: function (query) { return call('GET', '/api/routing/replays' + toQuery(query)); },
     getRoutingFlow: function (query) { return call('GET', '/api/routing/flow' + toQuery(query)); },
     getRoutingTrace: function (query) { return call('GET', '/api/routing/trace' + toQuery(query)); },

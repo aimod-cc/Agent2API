@@ -171,6 +171,79 @@ export function PluginDownloadCount({ downloads, t, className }: {
   </span>
 }
 
+export function parsePluginPublishedAtMs(iso?: string | null): number {
+  if (typeof iso !== 'string') return 0
+  const trimmed = iso.trim()
+  if (!trimmed) return 0
+  const ms = Date.parse(trimmed)
+  return Number.isFinite(ms) ? ms : 0
+}
+
+export function formatPluginUpdatedFull(iso?: string | null): string | null {
+  const ms = parsePluginPublishedAtMs(iso)
+  if (!ms) return null
+  const date = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+export function formatPluginUpdatedShort(
+  iso?: string | null,
+  t?: PluginTranslate,
+  nowMs: number = Date.now(),
+): string | null {
+  const ms = parsePluginPublishedAtMs(iso)
+  if (!ms) return null
+  const translate: PluginTranslate = t ?? ((key, params) => {
+    if (!params) return key
+    return key.replace(/\{(\w+)\}/g, (_, k) => String(params[k] ?? ''))
+  })
+  const diffMs = nowMs - ms
+  if (diffMs >= 0) {
+    if (diffMs < 3_600_000) return translate('刚刚更新')
+    const hours = Math.floor(diffMs / 3_600_000)
+    if (hours < 24) return translate('{n} 小时前更新', { n: hours })
+    const days = Math.floor(diffMs / 86_400_000)
+    if (days < 30) return translate('{n} 天前更新', { n: days })
+  }
+  const date = new Date(ms)
+  const now = new Date(nowMs)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const md = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  if (diffMs >= 0 && date.getFullYear() === now.getFullYear()) {
+    return translate('{date} 更新', { date: md })
+  }
+  return translate('{date} 更新', { date: `${date.getFullYear()}-${md}` })
+}
+
+export function PluginUpdatedTime({ publishedAt, emphasized = false, t, className }: {
+  publishedAt?: string | null
+  emphasized?: boolean
+  t: PluginTranslate
+  className?: string
+}) {
+  const shortLabel = formatPluginUpdatedShort(publishedAt, t)
+  const fullLabel = formatPluginUpdatedFull(publishedAt)
+  if (!shortLabel || !fullLabel) return null
+  const title = t('更新于 {time}', { time: fullLabel })
+  return <span
+    className={cn(
+      'inline-flex shrink-0 items-center gap-1 tabular-nums',
+      emphasized && 'font-medium text-foreground',
+      className,
+    )}
+    title={title}
+    aria-label={title}
+  >
+    <svg viewBox='0 0 16 16' className='size-3 shrink-0 opacity-75' fill='none' stroke='currentColor' strokeWidth='1.5'
+      strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+      <circle cx='8' cy='8' r='5.8' />
+      <path d='M8 4.8V8l2.2 1.4' />
+    </svg>
+    {shortLabel}
+  </span>
+}
+
 export function PluginSettingsButton({ name, onClick, t }: { name: string; onClick: () => void; t: PluginTranslate }) {
   const label = `${name} · ${t('设置')}`
   return <Button variant='ghost' size='icon-sm' aria-label={label} title={label} aria-haspopup='dialog' onClick={onClick}>
@@ -231,6 +304,8 @@ export type PluginStoreCardProps = {
   providerCount?: number
   enabledCount?: number
   footerMeta?: React.ReactNode
+  publishedAt?: string | null
+  emphasizeUpdated?: boolean
   downloads?: number | null
   actions: React.ReactNode
   feedback?: React.ReactNode
@@ -255,7 +330,7 @@ function isInteractiveTarget(target: EventTarget | null): boolean {
 }
 
 export const PluginStoreCard = React.memo(function PluginStoreCard({ name, description, version, icon, artwork, highlightedSource = false, sourceVariant, sourceLabel, badges, status,
-  providerCount, enabledCount, footerMeta, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
+  providerCount, enabledCount, footerMeta, publishedAt, emphasizeUpdated = false, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
   const { pending, failed, running, statusText } = resolveStatusInfo(status, startup, t)
   const resolvedSourceVariant = sourceVariant ?? (highlightedSource ? 'brand' : 'outline')
   return <Card render={<article />} data-plugin-card='' aria-label={name}
@@ -306,6 +381,10 @@ export const PluginStoreCard = React.memo(function PluginStoreCard({ name, descr
         <span className='opacity-40' aria-hidden='true'>·</span>
         <span className='truncate tabular-nums'>{footerMeta}</span>
       </> : null}
+      {parsePluginPublishedAtMs(publishedAt) > 0 ? <>
+        <span className='opacity-40' aria-hidden='true'>·</span>
+        <PluginUpdatedTime publishedAt={publishedAt} emphasized={emphasizeUpdated} t={t} />
+      </> : null}
       {downloads && downloads > 0 ? <>
         <span className='opacity-40' aria-hidden='true'>·</span>
         <PluginDownloadCount downloads={downloads} t={t} />
@@ -318,7 +397,7 @@ export const PluginStoreCard = React.memo(function PluginStoreCard({ name, descr
 })
 
 export const PluginStoreListRow = React.memo(function PluginStoreListRow({ name, description, version, icon, artwork, highlightedSource = false, sourceVariant, sourceLabel, badges, status,
-  providerCount, enabledCount, footerMeta, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
+  providerCount, enabledCount, footerMeta, publishedAt, emphasizeUpdated = false, downloads, actions, feedback, footerAction, metadata, startup, selection, onDetails, t }: PluginStoreCardProps) {
   const { pending, failed, running, statusText } = resolveStatusInfo(status, startup, t)
   const resolvedSourceVariant = sourceVariant ?? (highlightedSource ? 'brand' : 'outline')
   return <article data-plugin-row='' data-selected={selection?.checked ? 'true' : undefined} aria-label={name}
@@ -360,11 +439,20 @@ export const PluginStoreListRow = React.memo(function PluginStoreListRow({ name,
           {footerMeta ? (
             <span className='truncate text-[11px] tabular-nums text-muted-foreground'>· {footerMeta}</span>
           ) : null}
+          {parsePluginPublishedAtMs(publishedAt) > 0 ? (
+            <span className='inline-flex items-center gap-1 text-[11px] text-muted-foreground sm:hidden'>
+              <span className='opacity-40' aria-hidden='true'>·</span>
+              <PluginUpdatedTime publishedAt={publishedAt} emphasized={emphasizeUpdated} t={t} />
+            </span>
+          ) : null}
         </div>
         <p className='m-0 mt-0.5 truncate text-[11.5px] leading-4 text-subtle'>{description}</p>
       </div>
       {metadata ? <div className='hidden shrink-0 items-center lg:flex'>{metadata}</div> : null}
       <div className='hidden shrink-0 items-center gap-3 text-[11px] text-muted-foreground sm:flex'>
+        {parsePluginPublishedAtMs(publishedAt) > 0
+          ? <span className='inline-flex w-[96px] justify-end'><PluginUpdatedTime publishedAt={publishedAt} emphasized={emphasizeUpdated} t={t} /></span>
+          : <span className='w-[96px]' />}
         <PluginDownloadCount downloads={downloads} t={t} />
         {version ? <span className='w-14 text-right tabular-nums'>v{version}</span> : <span className='w-14' />}
         <span className={cn('inline-flex w-16 items-center gap-1.5', running && 'text-success', failed && 'text-warning')}>

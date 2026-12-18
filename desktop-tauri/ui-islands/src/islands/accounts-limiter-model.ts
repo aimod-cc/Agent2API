@@ -1,7 +1,10 @@
 import { t } from '../i18n'
 import type { AccountRecord, LimiterRule } from './accounts-shared'
 import { isCreditUnit, usageUnitLabel } from '../../../ui-shared/usage-readings'
-import type { LimiterCondition, LimiterGroup, LimiterGroupState, LimiterReading, LimiterSnapshot, LimiterWindow, QuotaSource } from './accounts-limiter-types'
+import type {
+  LimiterCondition, LimiterGroup, LimiterGroupState, LimiterReading, LimiterSnapshot,
+  LimiterTimeSchedule, LimiterWindow, QuotaSource,
+} from './accounts-limiter-types'
 
 let snapshot: LimiterSnapshot = {}
 
@@ -33,10 +36,14 @@ export function groupsOf(account: AccountRecord | null | undefined, legacy: Limi
 export function sourcesOf(account: AccountRecord | null | undefined, provider?: string): QuotaSource[] {
   const providerId = String(account?.provider || provider || '')
   const sources = account ? snapshot.quotaSources?.[account.id] : undefined
-  return Array.isArray(sources) ? sources.slice() : [
+  const base = Array.isArray(sources) ? sources.slice() : [
     { id: 'account', label: t('账号主额度'), provider: providerId },
     { id: 'local', label: t('本地用量保护'), provider: providerId, localOnly: true },
   ]
+  if (!base.some(source => source.id === 'schedule')) {
+    base.push({ id: 'schedule', label: t('周期时段'), provider: providerId })
+  }
+  return base
 }
 
 export function modelsOf(account: AccountRecord | null | undefined, provider?: string): Array<{ value: string; label: string }> {
@@ -53,17 +60,26 @@ export function statesOf(account: AccountRecord | null | undefined): LimiterGrou
   return limiterStatesOf(account) || []
 }
 
-export function limiterHit(account: AccountRecord | null | undefined, metric?: 'balance' | 'token', action = 'skip'): boolean {
+export function limiterHit(
+  account: AccountRecord | null | undefined,
+  metric?: 'balance' | 'token' | 'time',
+  action: 'skip' | 'deprioritize' | 'disable' | 'any' = 'skip',
+): boolean {
   if (!account) return false
   const groups = groupsOf(account)
   const states = statesOf(account)
-  return groups.some((group, index) => group.enabled && group.action === action && states[index]?.hit
+  return groups.some((group, index) => group.enabled
+    && (action === 'any' ? group.action === 'skip' || group.action === 'deprioritize' : group.action === action)
+    && states[index]?.hit
     && (!metric || group.conditions.some(condition => metric === 'token'
       ? condition.metric === 'tokens' || condition.metric === 'requests'
-      : condition.metric !== 'tokens' && condition.metric !== 'requests')))
+      : metric === 'time'
+        ? condition.metric === 'time_window'
+        : condition.metric !== 'tokens' && condition.metric !== 'requests' && condition.metric !== 'time_window')))
 }
 
 export function sourceLabel(source: QuotaSource | null | undefined, id = source?.id || 'account'): string {
+  if (id === 'schedule') return t('周期时段')
   if (id === 'local') return t('本地用量保护')
   if (id === 'account' || !id) return isCreditUnit(source?.unit || '') ? t('总积分') : t('账号主额度')
   return source?.label ? t(source.label) : t('账号主额度')
@@ -84,7 +100,38 @@ export function groupHit(conditions: LimiterCondition[], readings: Array<{ hit: 
   return conditions.length > 0 && (any || term)
 }
 
+const WEEKDAY_LABELS: Record<number, () => string> = {
+  1: () => t('周一'),
+  2: () => t('周二'),
+  3: () => t('周三'),
+  4: () => t('周四'),
+  5: () => t('周五'),
+  6: () => t('周六'),
+  7: () => t('周日'),
+}
+
+export function scheduleDaysText(days: number[] | undefined): string {
+  const unique = [...new Set((days || []).filter(day => day >= 1 && day <= 7))].sort((a, b) => a - b)
+  if (!unique.length || unique.length === 7) return t('每天')
+  if (unique.length === 5 && unique.join(',') === '1,2,3,4,5') return t('工作日')
+  if (unique.length === 2 && unique.join(',') === '6,7') return t('周末')
+  return unique.map(day => WEEKDAY_LABELS[day]?.() || String(day)).join('、')
+}
+
+export function scheduleText(schedule: LimiterTimeSchedule | null | undefined): string {
+  if (!schedule) return t('周期时段')
+  const mode = schedule.mode === 'allow' ? t('仅以下时段可用') : t('以下时段内限制')
+  const days = scheduleDaysText(schedule.days)
+  const ranges = (schedule.ranges || []).map(range => `${range.start}–${range.end}`).join('、') || t('未设置时段')
+  const zone = schedule.utcOffsetMinutes === 480 ? 'UTC+8' : schedule.utcOffsetMinutes === 0 ? 'UTC' : ''
+  return `${mode}：${days} ${ranges}${zone ? `（${zone}）` : ''}`
+}
+
 export function conditionText(condition: LimiterCondition, account?: AccountRecord, provider?: string): string {
+  if (condition.metric === 'time_window') {
+    const models = condition.models.length ? condition.models.join('、') : t('全部模型')
+    return `${t('周期时段')} · ${models} · ${scheduleText(condition.schedule)}`
+  }
   const id = condition.sourceId || (condition.metric === 'tokens' || condition.metric === 'requests' ? 'local' : 'account')
   const current = sourcesOf(account, provider).find(source => source.id === id)
   const source = sourceLabel(current || condition.source, id)
@@ -105,6 +152,7 @@ export function metricLabel(metric: LimiterCondition['metric']): string {
     case 'used_percent': return t('已用比例')
     case 'tokens': return t('本地 Token 消耗')
     case 'requests': return t('本地请求次数')
+    case 'time_window': return t('周期时段')
   }
 }
 
@@ -114,6 +162,11 @@ export function tokenCount(value: number): string {
 }
 
 export function readingText(reading: LimiterReading | undefined, condition: LimiterCondition, account?: AccountRecord): string {
+  if (condition.metric === 'time_window') {
+    if (!reading?.known) return reading?.reason ? reading.reason : t('暂无读数')
+    if (reading.reason) return reading.reason
+    return reading.hit ? t('当前处于限制时段') : t('当前在可用时段内')
+  }
   if (!reading?.known || reading.value === null) return readingReason(reading?.reason)
   const source = sourcesOf(account).find(source => source.id === (condition.sourceId || 'account'))
   const unit = usageUnitLabel(source?.unit || condition.source?.unit || '', t)

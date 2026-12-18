@@ -19,7 +19,14 @@ impl Transition {
     pub fn commit(self, leases: &mut Registry, state: &mut Transient, context: &Context) {
         match self.change {
             Change::None => {}
-            Change::Publish(id, meta) => { if let Some(entry) = leases.entries.get_mut(&id) { entry.meta = Some(meta); } }
+            Change::Publish(id, meta) => {
+                if let Some(entry) = leases.entries.get_mut(&id) {
+                    entry.meta = Some(meta);
+                }
+                crate::server::core::panel_events::notify(
+                    crate::server::core::panel_events::Change::ClaimVerification,
+                );
+            }
             Change::Assign(id, client) => { if let Some(entry) = leases.entries.get_mut(&id) { entry.client = Some(client); } }
             Change::Submit(id, terminal) => {
                 if terminal { leases.remove(&id, state); }

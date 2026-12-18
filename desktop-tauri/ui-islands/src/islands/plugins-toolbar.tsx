@@ -7,10 +7,11 @@ import { PluginPageTools } from './plugins-page-tools'
 import { t } from '../i18n'
 import type { PluginViewMode } from '../../../ui-shared/plugins-store'
 
-export type PluginSortKey = 'default' | 'installed-first' | 'downloads' | 'stars' | 'name'
+export type PluginSortKey = 'updated' | 'default' | 'installed-first' | 'downloads' | 'stars' | 'name'
 
 function sortLabel(sort: PluginSortKey): string {
   switch (sort) {
+    case 'updated': return t('最近更新')
     case 'default': return t('默认排序')
     case 'installed-first': return t('已安装优先')
     case 'downloads': return t('按下载量')
@@ -96,10 +97,11 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
         />
 
         <Select value={sort} onValueChange={next => { if (next) onSort(next as PluginSortKey) }}>
-          <SelectTrigger className='h-[28px] w-[108px] px-2 text-xs' aria-label={t('排序方式')}>
+          <SelectTrigger className='h-[28px] w-auto min-w-[108px] max-w-[196px] px-2 text-xs' aria-label={t('排序方式')} title={sortLabel(sort)}>
             <SelectValue>{sortLabel(sort)}</SelectValue>
           </SelectTrigger>
           <SelectContent>
+            <SelectItem value='updated'>{t('最近更新')}</SelectItem>
             <SelectItem value='downloads'>{t('按下载量')}</SelectItem>
             <SelectItem value='default'>{t('默认排序')}</SelectItem>
             <SelectItem value='installed-first'>{t('已安装优先')}</SelectItem>

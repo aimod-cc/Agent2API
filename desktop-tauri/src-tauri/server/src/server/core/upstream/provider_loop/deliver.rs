@@ -208,8 +208,7 @@ async fn deliver_gate(
     connections: &mut ConnectionGuard,
 ) -> Result<ForwardOutcome, GatewayError> {
     let adapter = adapter_handle.as_ref();
-    let mut response_policy = frame_policy_of(adapter, &model);
-    if ctx.routing.group.is_some() { response_policy.rewrite = Some(upstream::sse::ModelRewrite { requested: model.clone() }); }
+    let mut response_policy = frame_policy_of(adapter, &model, &wire_model, ctx.routing.group.is_some());
     response_policy.native_tools = native_tools;
     // ── 上游响应协议（适配器在构造请求时一并给出）──────────────────
     // 绝大多数上游说 chat SSE（`ForwardStream` / 聚合器的默认输入）；

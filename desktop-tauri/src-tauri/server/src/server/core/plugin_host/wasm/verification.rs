@@ -1,5 +1,6 @@
 //! 主程序签发的账号验证调用；仅固定模型提交与领取轮询/回传可进入短通道。
 pub(super) mod lease;
+pub(crate) use lease::{has_waiting_tasks, waiting_targets};
 mod native;
 pub(in crate::server::core::plugin_host) use native::call as native_claim;
 

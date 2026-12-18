@@ -177,6 +177,42 @@ impl Entry {
     }
 }
 
+fn waiting_entries(leases: &Registry) -> impl Iterator<Item = &Entry> {
+    leases
+        .entries
+        .values()
+        .filter(|entry| entry.alive() && entry.phase == Phase::Waiting && entry.meta.is_some())
+}
+
+pub(crate) fn waiting_targets() -> Vec<Value> {
+    let Ok(mut all) = state::conversations().lock() else {
+        return Vec::new();
+    };
+    let ConversationState { state, leases } = &mut *all;
+    leases.prune(state);
+    let mut seen = std::collections::HashSet::new();
+    let mut targets = Vec::new();
+    for entry in waiting_entries(leases) {
+        if seen.insert((entry.binding.provider.as_str(), entry.binding.account.as_str())) {
+            targets.push(json!({
+                "provider": entry.binding.provider,
+                "accountId": entry.binding.account,
+            }));
+        }
+    }
+    targets
+}
+
+pub(crate) fn has_waiting_tasks() -> bool {
+    let Ok(mut all) = state::conversations().lock() else {
+        return false;
+    };
+    let ConversationState { state, leases } = &mut *all;
+    leases.prune(state);
+    let active = waiting_entries(leases).next().is_some();
+    active
+}
+
 #[derive(Default)]
 pub(crate) struct Registry { entries: HashMap<String, Entry> }
 

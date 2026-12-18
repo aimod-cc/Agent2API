@@ -11,6 +11,7 @@ import {
   type DesktopTarget,
   type Probe,
 } from './desktop-connection'
+import { LoginPage } from './login-page'
 import { RemoteLoginPage } from './remote-login-page'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -430,5 +431,44 @@ describe('登录与鉴权：RemoteLoginPage 交互流程', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('登录与鉴权：LoginPage 表单自动填充属性', () => {
+  let container: HTMLDivElement
+  let root: Root
+
+  beforeEach(() => {
+    installI18nStub()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+    delete window.wbI18n
+  })
+
+  it('用户名与密码框带标准 name 属性，且密码框默认使用 current-password 以支持浏览器自动填充', async () => {
+    await act(async () => {
+      root.render(<LoginPage />)
+    })
+
+    const form = container.querySelector<HTMLFormElement>('#form')!
+    const usernameInput = container.querySelector<HTMLInputElement>('#username')!
+    const passwordInput = container.querySelector<HTMLInputElement>('#password')!
+
+    expect(form).toBeTruthy()
+    expect(form.getAttribute('method')).toBe('post')
+    expect(usernameInput).toBeTruthy()
+    expect(passwordInput).toBeTruthy()
+    expect(usernameInput.getAttribute('name')).toBe('username')
+    expect(usernameInput.getAttribute('autocomplete')).toBe('username')
+    expect(passwordInput.getAttribute('name')).toBe('password')
+    expect(passwordInput.getAttribute('autocomplete')).toBe('current-password')
   })
 })

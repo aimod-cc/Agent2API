@@ -667,12 +667,7 @@ pub(super) async fn execute_single_target_for_parallel(
         ParallelGate::Live(response)
     };
 
-    let mut response_policy = frame_policy_of(adapter, &model);
-    if ctx.routing.group.is_some() {
-        response_policy.rewrite = Some(super::sse::ModelRewrite {
-            requested: model.clone(),
-        });
-    }
+    let mut response_policy = frame_policy_of(adapter, &model, &wire_model, ctx.routing.group.is_some());
     response_policy.native_tools = native_tools;
 
     let adapter_supports_refresh = adapter.supports_refresh();
@@ -959,6 +954,8 @@ pub(super) async fn apply_parallel_winner_hooks(
                 sticky.model,
                 &attempt_key,
                 sticky_source,
+                ctx.routing.api_key_id.as_deref(),
+                ctx.routing.api_key_name.as_deref(),
                 logging::now_ms(),
                 ttl,
                 sticky.generation,

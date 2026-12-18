@@ -191,15 +191,64 @@ export type StickyEntry = {
   keyPreview: string
   model: string
   source: string
+  candidateId?: string
+  memberId?: string | null
   accountId: string
   accountName: string
   provider: string
   providerLabel: string
+  apiKeyId?: string | null
+  apiKeyName?: string | null
   createdAt: number
   lastSeen: number
   expiresAt: number
   remainingMs: number
   hits: number
+}
+export type StickyCandidateState =
+  | 'usable'
+  | 'cooldown'
+  | 'limiter-deprioritized'
+  | 'limiter-blocked'
+  | 'disabled'
+  | 'no-credentials'
+  | 'model-unavailable'
+export type StickyCandidate = {
+  candidateId: string
+  accountId: string
+  memberId?: string | null
+  accountName: string
+  provider: string
+  providerLabel: string
+  targetModel: string
+  viaMapping: boolean
+  current: boolean
+  selectable: boolean
+  state: StickyCandidateState
+  reason: string
+}
+export type StickyCandidatesResponse = {
+  id: string
+  model: string
+  currentCandidateId: string
+  apiKeyId?: string | null
+  apiKeyName?: string | null
+  keyStatus: 'active' | 'default' | 'disabled' | 'missing'
+  groupName?: string | null
+  notice?: string | null
+  candidates: StickyCandidate[]
+}
+export type StickyRebindResult = {
+  success: boolean
+  id: string
+  model: string
+  candidateId: string
+  accountId: string
+  accountName: string
+  provider: string
+  providerLabel: string
+  targetModel: string
+  viaMapping: boolean
 }
 export type RoutingBridge = {
   getRoutingGroups(): Promise<RouteGroups>
@@ -216,6 +265,8 @@ export type RoutingBridge = {
   getRoutingTraceRequest(query: { id: string; ts?: number }): Promise<ReplayRow>
   getStatsRequestFilters(): Promise<{ models?: string[] }>
   getRoutingSticky(model?: string): Promise<{ entries: StickyEntry[]; now: number; sticky: string }>
+  getRoutingStickyCandidates(id: string): Promise<StickyCandidatesResponse>
+  rebindRoutingSticky(payload: { id: string; candidateId: string }): Promise<StickyRebindResult>
   clearRoutingSticky(payload: { id?: string; model?: string; all?: boolean }): Promise<{ cleared: number }>
   updateAccount(id: string, patch: Record<string, unknown>): Promise<unknown>
 }

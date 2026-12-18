@@ -337,11 +337,25 @@ impl RouteState {
         self.sticky.generation()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sticky_bind(
         &self, key: &str, model: &str, account_id: &str, source: &str,
+        api_key_id: Option<&str>, api_key_name: Option<&str>,
         now: i64, ttl_ms: i64, generation: u64,
     ) {
-        self.sticky.bind(key, model, account_id, source, now, ttl_ms, generation);
+        self.sticky.bind(key, model, account_id, source, api_key_id, api_key_name, now, ttl_ms, generation);
+    }
+
+    pub(super) fn sticky_get(&self, id: &str, now: i64) -> Option<super::route_sticky::StickyEntryInfo> {
+        let (profiles, base) = crate::server::config::routing_snapshot();
+        self.sticky.get(id, now, |name| profiles.settings_for(name, base).sticky.ttl_ms().unwrap_or(0))
+    }
+
+    pub(super) fn sticky_rebind(
+        &self, id: &str, candidate_id: &str, now: i64,
+    ) -> Option<super::route_sticky::StickyEntryInfo> {
+        let (profiles, base) = crate::server::config::routing_snapshot();
+        self.sticky.rebind(id, candidate_id, now, |name| profiles.settings_for(name, base).sticky.ttl_ms().unwrap_or(0))
     }
 
     pub(super) fn sticky_forget(&self, key: &str, model: &str, candidate: &str, generation: u64) {

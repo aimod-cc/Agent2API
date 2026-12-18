@@ -328,7 +328,7 @@ function RequestsPage() {
         applyOffset(lastOffset)
         return loadPanel({ silent })
       }
-      if (resetPage) pendingScrollRef.current = 0
+      if (resetPage || !silent) pendingScrollRef.current = 0
       setLiveNow(now)
       paint(next, next.entries)
       if (!silent && (filterOptionsAt > 0 || hasLabeledAdvancedFilter(current.filters))) void refreshFilterOptions()
@@ -433,18 +433,6 @@ function RequestsPage() {
     }, 1000)
     return () => window.clearInterval(timer)
   }, [hasRunning])
-
-  React.useLayoutEffect(() => {
-    if (afterRedrawRef.current) {
-      afterRedrawRef.current = false
-      shared().wbRequestHover?.afterListRedraw?.()
-    }
-    const top = pendingScrollRef.current
-    if (top === null) return
-    pendingScrollRef.current = null
-    const list = listRef.current
-    if (list) list.scrollTop = top
-  }, [data.entries, columns])
 
   function gotoPage(target: number): void {
     const pageCount = Math.max(1, Math.ceil(data.matched / current.size))
@@ -552,6 +540,40 @@ function RequestsPage() {
     scrollPaddingStart: 34,
     enabled: virtual,
   })
+
+  React.useLayoutEffect(() => {
+    if (afterRedrawRef.current) {
+      afterRedrawRef.current = false
+      shared().wbRequestHover?.afterListRedraw?.()
+    }
+    const top = pendingScrollRef.current
+    if (top === null) return
+    pendingScrollRef.current = null
+    if (virtual) {
+      virtualizer.scrollToOffset(top)
+      virtualizer.measure()
+    }
+    const list = listRef.current
+    if (list) list.scrollTop = top
+  }, [data.entries, columns, virtual, virtualizer])
+
+  React.useEffect(() => {
+    let frame = 0
+    const onPage = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== 'requests') return
+      if (frame) window.cancelAnimationFrame(frame)
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        if (virtual) virtualizer.measure()
+      })
+    }
+    window.addEventListener('wb:page', onPage)
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame)
+      window.removeEventListener('wb:page', onPage)
+    }
+  }, [virtual, virtualizer])
+
   const renderEntryRow = (index: number, measure?: (el: HTMLDivElement | null) => void) => {
     const entry = data.entries[index]
     const runningRow = isRunning(entry)

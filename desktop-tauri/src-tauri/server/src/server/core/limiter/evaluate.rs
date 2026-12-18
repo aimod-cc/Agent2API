@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use super::{counter, groups, sources, types::*};
+use super::{counter, groups, schedule, sources, types::*};
 use crate::server::core::{custom_providers, providers};
 
 #[cfg(test)]
@@ -18,6 +18,21 @@ pub fn compare(value: f64, condition: &Condition) -> bool {
 }
 
 pub fn read(account: &Value, condition: &Condition, facts: &sources::Facts, counts: &counter::Facts, now: i64) -> Reading {
+    if condition.metric == Metric::TimeWindow {
+        let mut reading = Reading::default();
+        if let Some(eval) = condition.schedule.as_ref().and_then(|s| schedule::evaluate(s, now)) {
+            reading.known = true;
+            reading.hit = eval.hit;
+            reading.resets_at = eval.next_transition_ms;
+            reading.reason = eval.reason;
+            if reading.hit {
+                reading.models = counter::models_for(condition).to_vec();
+            }
+        } else {
+            reading.reason = "时段配置无效".to_string();
+        }
+        return reading;
+    }
     let id = account.get("id").and_then(Value::as_str).unwrap_or("");
     let record = facts.get(id).filter(|facts| sources::current_for(account, facts));
     let source = record.and_then(|record| record.sources.iter().find(|source| source.id == condition.source_id));
@@ -98,6 +113,7 @@ struct MatchedBranch {
     account_scope: bool,
     models: Vec<String>,
     balance_only: bool,
+    time_reason: Option<(String, i64)>,
 }
 
 impl MatchedBranch {
@@ -131,9 +147,17 @@ fn evaluate_group(
             hit = true;
             let mut branch_models = Vec::new();
             let mut balance_only = true;
+            let mut time_reason: Option<(String, i64)> = None;
             for index in branch {
                 if !exemptable_balance_condition(account, &group.conditions[index], facts, &readings[index]) {
                     balance_only = false;
+                }
+                if group.conditions[index].metric == Metric::TimeWindow && !readings[index].reason.is_empty() {
+                    let candidate = (readings[index].reason.clone(), readings[index].resets_at);
+                    time_reason = Some(match time_reason {
+                        Some((prev_r, prev_t)) if prev_t > 0 && (candidate.1 <= 0 || prev_t <= candidate.1) => (prev_r, prev_t),
+                        _ => candidate,
+                    });
                 }
                 for model in &readings[index].models {
                     if !branch_models.iter().any(|existing: &String| existing.eq_ignore_ascii_case(model)) {
@@ -148,7 +172,7 @@ fn evaluate_group(
                     models.push(model.clone());
                 }
             }
-            matched_branches.push(MatchedBranch { account_scope, models: branch_models, balance_only });
+            matched_branches.push(MatchedBranch { account_scope, models: branch_models, balance_only, time_reason });
         }
     }
     let group_state = GroupState {
@@ -297,7 +321,7 @@ fn exemptable_balance_condition(
     facts: &sources::Facts,
     reading: &Reading,
 ) -> bool {
-    if reading.local || !counter::models_for(condition).is_empty() {
+    if reading.local || condition.metric == Metric::TimeWindow || !counter::models_for(condition).is_empty() {
         return false;
     }
     let id = account.get("id").and_then(Value::as_str).unwrap_or("");
@@ -367,40 +391,105 @@ impl FreeModelCache {
     }
 }
 
+fn merge_or_time_reason(slot: &mut Option<(String, i64)>, candidate: &(String, i64)) {
+    let replace = match slot.as_ref() {
+        None => true,
+        Some((_, prev_t)) => {
+            if *prev_t <= 0 {
+                false
+            } else if candidate.1 <= 0 {
+                true
+            } else {
+                candidate.1 > *prev_t
+            }
+        }
+    };
+    if replace {
+        *slot = Some(candidate.clone());
+    }
+}
+
+fn action_info_with_lookup(
+    account: &Value,
+    model: &str,
+    target_action: Action,
+    facts: &sources::Facts,
+    counts: &counter::Facts,
+    now: i64,
+    mut lookup_free: impl FnMut(&str, &str) -> bool,
+) -> Option<(String, i64)> {
+    let model = model.trim();
+    let mut free: Option<bool> = None;
+    let mut matched = false;
+    let mut best_reason: Option<(String, i64)> = None;
+    for group in groups::effective_groups(account) {
+        if group.action != target_action || !group.enabled { continue; }
+        let (_, branches) = evaluate_group(account, &group, facts, counts, now);
+        let mut covered = false;
+        let mut all_balance_only = true;
+        let mut group_time_reason: Option<(String, i64)> = None;
+        for branch in &branches {
+            if !branch.covers(model) { continue; }
+            covered = true;
+            if !branch.balance_only {
+                all_balance_only = false;
+            }
+            if let Some(ref tr) = branch.time_reason {
+                merge_or_time_reason(&mut group_time_reason, tr);
+            }
+        }
+        if !covered { continue; }
+        // 倍率严格为 0 的限时免费模型不消耗账号积分：仅当覆盖当前模型的全部成立分支
+        // 均为通用积分/余额条件时才豁免；任意本地保护、非积分额度、周期时段或模型限定条件命中仍照常拦截。
+        if all_balance_only && !model.is_empty() {
+            let is_free = *free.get_or_insert_with(|| {
+                let provider = crate::server::core::routing::provider_of(account);
+                lookup_free(provider, model)
+            });
+            if is_free { continue; }
+        }
+        matched = true;
+        if let Some(tr) = group_time_reason {
+            merge_or_time_reason(&mut best_reason, &tr);
+        }
+    }
+    matched.then(|| best_reason.unwrap_or_else(|| (String::new(), 0)))
+}
+
 fn blocked_with_lookup(
     account: &Value,
     model: &str,
     facts: &sources::Facts,
     counts: &counter::Facts,
     now: i64,
-    mut lookup_free: impl FnMut(&str, &str) -> bool,
+    lookup_free: impl FnMut(&str, &str) -> bool,
 ) -> bool {
-    let model = model.trim();
-    let mut free: Option<bool> = None;
-    groups::effective_groups(account).iter().any(|group| {
-        if group.action != Action::Skip || !group.enabled { return false; }
-        let (_, branches) = evaluate_group(account, group, facts, counts, now);
-        let mut covered = false;
-        let mut all_balance_only = true;
-        for branch in &branches {
-            if !branch.covers(model) { continue; }
-            covered = true;
-            if !branch.balance_only {
-                all_balance_only = false;
-                break;
-            }
-        }
-        if !covered { return false; }
-        // 倍率严格为 0 的限时免费模型不消耗账号积分：仅当覆盖当前模型的全部成立分支
-        // 均为通用积分/余额条件时才豁免；任意本地保护、非积分额度或模型限定条件命中仍照常拦截。
-        if all_balance_only && !model.is_empty() {
-            let is_free = *free.get_or_insert_with(|| {
-                let provider = crate::server::core::routing::provider_of(account);
-                lookup_free(provider, model)
-            });
-            if is_free { return false; }
-        }
-        true
+    action_info_with_lookup(account, model, Action::Skip, facts, counts, now, lookup_free).is_some()
+}
+
+pub fn block_info_cached(
+    account: &Value,
+    model: &str,
+    facts: &sources::Facts,
+    counts: &counter::Facts,
+    now: i64,
+    cache: &mut FreeModelCache,
+) -> Option<(String, i64)> {
+    action_info_with_lookup(account, model, Action::Skip, facts, counts, now, |provider, model| {
+        cache.is_free(provider, model)
+    })
+}
+
+pub fn deprioritized_info_cached(
+    account: &Value,
+    model: &str,
+    facts: &sources::Facts,
+    counts: &counter::Facts,
+    now: i64,
+    cache: &mut FreeModelCache,
+) -> Option<(String, i64)> {
+    action_info_with_lookup(account, model, Action::Deprioritize, facts, counts, now, |provider, model| {
+        cache.is_free(provider, model)
     })
 }
 
@@ -412,9 +501,7 @@ pub fn blocked_cached(
     now: i64,
     cache: &mut FreeModelCache,
 ) -> bool {
-    blocked_with_lookup(account, model, facts, counts, now, |provider, model| {
-        cache.is_free(provider, model)
-    })
+    block_info_cached(account, model, facts, counts, now, cache).is_some()
 }
 
 pub fn blocked(account: &Value, model: &str, facts: &sources::Facts, counts: &counter::Facts, now: i64) -> bool {
@@ -430,4 +517,23 @@ pub fn disable_hit(account: &Value, facts: &sources::Facts, counts: &counter::Fa
 
 pub fn states(account: &Value, facts: &sources::Facts, counts: &counter::Facts, now: i64) -> Vec<GroupState> {
     groups::effective_groups(account).iter().map(|group| state(account, group, facts, counts, now)).collect()
+}
+
+#[cfg(test)]
+mod merge_reason_tests {
+    use super::*;
+
+    #[test]
+    fn or_time_reason_picks_latest_recovery_and_keeps_permanent_window() {
+        let mut slot: Option<(String, i64)> = None;
+        merge_or_time_reason(&mut slot, &("12:00 恢复".into(), 100));
+        merge_or_time_reason(&mut slot, &("18:00 恢复".into(), 300));
+        merge_or_time_reason(&mut slot, &("14:00 恢复".into(), 200));
+        assert_eq!(slot, Some(("18:00 恢复".into(), 300)));
+
+        // 全时段限制（resets_at = 0）优先于有期限窗口，且不被后续较短窗口覆盖
+        merge_or_time_reason(&mut slot, &("全时段限制".into(), 0));
+        merge_or_time_reason(&mut slot, &("20:00 恢复".into(), 500));
+        assert_eq!(slot, Some(("全时段限制".into(), 0)));
+    }
 }

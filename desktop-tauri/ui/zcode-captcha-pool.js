@@ -1,10 +1,6 @@
-/* 套餐池守卫只读概览；实际模型验证始终绑定用户点选的账号和配置。 */
+/* 仅按需读取与验证用户点选账号的验证码池状态；空闲时不后台轮询。 */
 (() => {
-  const POLL_MS = 2500;
-  const IDLE_POLL_MS = 15000;
-  let timer = 0;
   let stopped = false;
-  let running = false;
   let generation = 0;
   let active = null;
   let stats = null;
@@ -56,11 +52,6 @@
     return value.captchaAccountId === undefined || value.captchaAccountId === null || value.captchaAccountId === accountId;
   }
 
-  function schedule(delay) {
-    window.clearTimeout(timer);
-    if (!stopped) timer = window.setTimeout(() => void check(), delay);
-  }
-
   async function readStats(accountId = '', provider, signal) {
     const bridge = window.workbuddyDesktop;
     const epoch = generation;
@@ -93,30 +84,6 @@
     if (value.required === false) return publish('disabled', '', accountId, provider);
     if (Number(value.startPlanAccounts) > 0 && value.needsTokens === true) return publish('needs_verification', '', accountId, provider);
     publish('idle', '', accountId, provider);
-  }
-
-  async function check() {
-    if (running || stopped) return;
-    if ((window.wbApp?.currentPage || '') !== 'accounts') {
-      schedule(IDLE_POLL_MS);
-      return;
-    }
-    running = true;
-    const epoch = generation;
-    try {
-      const value = await readStats();
-      if (epoch !== generation || stopped) return;
-      stateOf(value);
-      const poll = Number(value.pollMs) || POLL_MS;
-      schedule(value.demandActive === true ? Math.min(30000, Math.max(1000, poll)) : IDLE_POLL_MS);
-    } catch {
-      if (epoch === generation && !stopped) {
-        publish('error', wbI18n.t('验证码状态读取失败，请刷新后重试'));
-        schedule(IDLE_POLL_MS);
-      }
-    } finally {
-      running = false;
-    }
   }
 
   async function verify(accountId, signal, onPhase) {
@@ -191,7 +158,6 @@
 
   function start() {
     stopped = false;
-    schedule(1500);
   }
 
   function stop() {
@@ -203,7 +169,6 @@
     accountReads.clear();
     stats = null;
     status = idle('');
-    window.clearTimeout(timer);
   }
 
   window.wbZcodeCaptchaPool = {
@@ -211,9 +176,6 @@
     status: accountId => ({ ...(accountId ? accountStatuses.get(accountId) || idle(accountId) : status) }),
     stats: accountId => accountId ? accountStats.get(accountId) || null : stats,
   };
-  window.addEventListener('wb:page', event => {
-    if (event.detail === 'accounts' && !stopped) schedule(0);
-  });
   window.addEventListener('pagehide', stop);
   window.addEventListener('pageshow', start);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
