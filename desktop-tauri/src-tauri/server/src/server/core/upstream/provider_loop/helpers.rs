@@ -200,16 +200,34 @@ pub(in super::super) fn limit_model_label(requested: &str, wire: &str) -> String
 ///     `config::KEY_STRIP_NEWLINE_KEEPALIVE`）—— 装配规则与两位的先后关系
 ///     写在 [`upstream::sse::FramePolicy::assembled`]。
 ///
-/// 其余 provider（以及没开开关的本两家）得到全关的 `FramePolicy`，下发帧
-/// 逐字节不变（workbuddy 那条「透传逐字节不变」的硬要求只在开关打开时让路一次）。
-pub(in super::super) fn frame_policy_of(adapter: &dyn ProviderAdapter, model: &str) -> upstream::sse::FramePolicy {
+/// 其余 provider（以及没开开关的本两家）在未发生模型映射且未走路由分组时
+/// 得到全关的 `FramePolicy`，下发帧逐字节不变（workbuddy 那条「透传逐字节不变」
+/// 的硬要求只在开关打开或实际发生映射/分组改名时让路）；一旦走了路由分组或
+/// 映射改名（`model != wire_model`），则统一将响应中的 `model` 回写为客户端
+/// 请求名，与自定义渠道及原生协议转发保持同口径。
+pub(in super::super) fn frame_policy_of(
+    adapter: &dyn ProviderAdapter,
+    model: &str,
+    wire_model: &str,
+    is_routing_group: bool,
+) -> upstream::sse::FramePolicy {
     upstream::sse::FramePolicy::assembled(
-        adapter
-            .sse_model_rewrite()
-            .then(|| upstream::sse::ModelRewrite { requested: model.to_string() }),
+        resolve_model_rewrite(adapter.sse_model_rewrite(), model, wire_model, is_routing_group),
         adapter.sse_strip_newline_chunks(),
         crate::server::config::strip_newline_keepalive(),
     )
+}
+
+fn resolve_model_rewrite(
+    adapter_rewrite: bool,
+    model: &str,
+    wire_model: &str,
+    is_routing_group: bool,
+) -> Option<upstream::sse::ModelRewrite> {
+    let mapped = !model.is_empty() && !wire_model.is_empty() && model != wire_model;
+    let grouped = !model.is_empty() && is_routing_group;
+    (adapter_rewrite || grouped || mapped)
+        .then(|| upstream::sse::ModelRewrite { requested: model.to_string() })
 }
 
 #[cfg(test)]
@@ -354,5 +372,43 @@ pub(super) mod local_failure {
         let error = super::quota_refusal_error("内容拒答".to_string(), now + 90_000, false);
         assert_eq!(502, error.status_code);
         assert_eq!(None, error.retry_after_secs, "内容型不该带 Retry-After");
+    }
+
+    #[test]
+    fn model_rewrite_matches_mapping_and_group_rules() {
+        // 未映射、非分组、适配器未声明回写：保持 None（逐字节透传）
+        assert!(super::resolve_model_rewrite(false, "GLM-5.3-Flash", "GLM-5.3-Flash", false).is_none());
+        // 普通模型映射（请求名 != 上游真名）：回写为客户端请求名
+        assert_eq!(
+            super::resolve_model_rewrite(false, "deepseek-v4.1-flash-1017", "GLM-5.3-Flash", false)
+                .map(|r| r.requested)
+                .as_deref(),
+            Some("deepseek-v4.1-flash-1017"),
+        );
+        // 仅大小写不同的别名映射：同样回写为客户端请求名
+        assert_eq!(
+            super::resolve_model_rewrite(false, "glm-5.3-flash", "GLM-5.3-Flash", false)
+                .map(|r| r.requested)
+                .as_deref(),
+            Some("glm-5.3-flash"),
+        );
+        // 路由分组：即使上游同名也回写为请求名
+        assert_eq!(
+            super::resolve_model_rewrite(false, "my-group", "my-group", true)
+                .map(|r| r.requested)
+                .as_deref(),
+            Some("my-group"),
+        );
+        // 适配器显式声明回写（如小浣熊/AutoClaw/Cline）：即使未映射也回写
+        assert_eq!(
+            super::resolve_model_rewrite(true, "glm-5", "glm-5", false)
+                .map(|r| r.requested)
+                .as_deref(),
+            Some("glm-5"),
+        );
+        // 边界防护：请求模型名或上游模型名为空时不误触发映射回写
+        assert!(super::resolve_model_rewrite(false, "", "GLM-5.3-Flash", false).is_none());
+        assert!(super::resolve_model_rewrite(false, "deepseek-v4.1-flash-1017", "", false).is_none());
+        assert!(super::resolve_model_rewrite(false, "", "GLM-5.3-Flash", true).is_none());
     }
 }
