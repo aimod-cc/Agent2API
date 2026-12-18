@@ -518,7 +518,7 @@ export function LimitsCell({ account, onClear }: {
     return <Badge variant='destructive' shape='tag' title={suspendedReason}>{t('上游限制 · 已禁用')}</Badge>
   }
   if (!entries.length && !cooldown) {
-    if (Array.isArray(account.limiterGroups) && limiterHit(account)) {
+    if (Array.isArray(account.limiterGroups) && limiterHit(account, undefined, 'any')) {
       return <LimiterStatus account={account} onOpen={() => openSettingsDialog(account.id)} />
     }
     if (balanceBlockedOf(account, usageEntryOf(account))) {

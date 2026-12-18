@@ -42,6 +42,17 @@ function normalizedSource(value: QuotaSource | null | undefined): unknown {
   } : null
 }
 
+function normalizedSchedule(schedule: LimiterGroup['conditions'][number]['schedule']): unknown {
+  if (!schedule) return null
+  const days = [...new Set((schedule.days || []).filter(day => day >= 1 && day <= 7))].sort((a, b) => a - b)
+  return {
+    mode: schedule.mode || 'exclude',
+    days: days.length === 7 ? [] : days,
+    ranges: (schedule.ranges || []).map(range => ({ start: range.start.trim(), end: range.end.trim() })),
+    utcOffsetMinutes: schedule.utcOffsetMinutes ?? null,
+  }
+}
+
 function normalizedGroups(groups: LimiterGroup[]): unknown[] {
   return groups.map(group => ({
     enabled: group.enabled !== false, action: group.action || 'skip', target: group.target || 'models',
@@ -50,6 +61,7 @@ function normalizedGroups(groups: LimiterGroup[]): unknown[] {
       source: normalizedSource(condition.source), models: [...new Set(condition.models.map(model => model.trim()).filter(Boolean))].sort(),
       metric: condition.metric, comparison: condition.comparison, threshold: condition.threshold,
       window: normalizedWindow(condition.window),
+      schedule: normalizedSchedule(condition.schedule),
     })),
   }))
 }

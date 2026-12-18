@@ -190,7 +190,7 @@ impl AccountStore {
         }
 
         let group_needs_usage = incoming_groups.as_ref().is_some_and(|groups| groups.iter().any(|group|
-            group.conditions.iter().any(|condition| !matches!(condition.metric, limiter::types::Metric::Tokens | limiter::types::Metric::Requests))));
+            group.conditions.iter().any(|condition| !matches!(condition.metric, limiter::types::Metric::Tokens | limiter::types::Metric::Requests | limiter::types::Metric::TimeWindow))));
         let needs_usage = allowed.contains_key("usageQuery")
             || (limiter_mode.is_some_and(BatchLimiterMode::needs_rules)
                 && (group_needs_usage || incoming_rules.iter().any(|rule| rule.kind == limiter::LimiterKind::Balance)));

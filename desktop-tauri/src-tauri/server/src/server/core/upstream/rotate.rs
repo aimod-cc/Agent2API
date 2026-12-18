@@ -234,7 +234,7 @@ fn select_target_account_sync(
 
     // 限制器软跳过的候选先剔除（余额不足 / Token 限额，见 `filter_limiter_blocked`），
     // 三级选择共用
-    let (candidates, balance_blocked_ids) = filter_limiter_blocked(&accounts, keys, pinned);
+    let LimiterRouteFilter { candidates, blocked_ids: balance_blocked_ids, blocked_reasons: limiter_reasons, deprioritized: limiter_deprioritized } = filter_limiter_blocked(&accounts, keys, pinned);
 
     // 在途计数快照取一次（锁是纳秒级的内存操作，见 connections.rs）：
     // 第一级与第二级共用同一份，两级看到的「谁在忙」是同一时刻的事实。
@@ -305,6 +305,8 @@ fn select_target_account_sync(
             resting: &snap.resting,
             open: &snap.open,
             limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
             cursor,
             provider_cursors: provider_cursors.as_ref(),
             sticky_account: snap.sticky_hit.as_deref(),
@@ -327,6 +329,8 @@ fn select_target_account_sync(
                 resting: &snap.resting,
                 open: &snap.open,
                 limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
                 cursor,
                 provider_cursors: provider_cursors.as_ref(),
                 sticky_account: snap.sticky_hit.as_deref(),
@@ -574,7 +578,7 @@ fn plan_parallel_candidates_sync(
             decision: json!({}),
         };
     }
-    let (candidates_pool, balance_blocked_ids) = filter_limiter_blocked(&accounts, keys, None);
+    let LimiterRouteFilter { candidates: candidates_pool, blocked_ids: balance_blocked_ids, blocked_reasons: limiter_reasons, deprioritized: limiter_deprioritized } = filter_limiter_blocked(&accounts, keys, None);
     let counts = request_connection_counts(service, excluded_ids, request_routing.group.is_some());
     let rpm_used = service.rate_limiter().used_snapshot();
     let now = logging::now_ms();
@@ -612,6 +616,8 @@ fn plan_parallel_candidates_sync(
             resting: &snap.resting,
             open: &snap.open,
             limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
             cursor,
             provider_cursors: provider_cursors.as_ref(),
             sticky_account: snap.sticky_hit.as_deref(),
@@ -638,6 +644,8 @@ fn plan_parallel_candidates_sync(
                 resting: &snap.resting,
                 open: &snap.open,
                 limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
                 cursor,
                 provider_cursors: provider_cursors.as_ref(),
                 sticky_account: snap.sticky_hit.as_deref(),
@@ -989,7 +997,7 @@ pub(super) fn pick_next_account(
     let accounts = scoped_accounts(service, providers, keys.request_model(), pinned, Some(request_routing));
     // 换号顺延与第一级选路同一份候选剔除：被限制器拦下的账号不会在 429 之后
     // 被当作「下一个」重新塞进来
-    let (candidates, balance_blocked_ids) = filter_limiter_blocked(&accounts, keys, pinned);
+    let LimiterRouteFilter { candidates, blocked_ids: balance_blocked_ids, blocked_reasons: limiter_reasons, deprioritized: limiter_deprioritized } = filter_limiter_blocked(&accounts, keys, pinned);
     let counts = request_connection_counts(service, tried_ids, request_routing.group.is_some());
     let rpm_used = service.rate_limiter().used_snapshot();
     let now = logging::now_ms();
@@ -1005,6 +1013,8 @@ pub(super) fn pick_next_account(
         resting: &snap.resting,
         open: &snap.open,
         limiter_blocked: &balance_blocked_ids,
+        limiter_reasons: Some(&limiter_reasons),
+        limiter_deprioritized: Some(&limiter_deprioritized),
         cursor: None,
         provider_cursors: None,
         sticky_account: None,
@@ -1086,36 +1096,59 @@ fn summarize_blocked(plan: &routing::RoutePlan) -> Vec<String> {
 /// 把上游的拒绝原样带回来，与「限流中的账号仍会被钉住测试」同一取舍。
 /// 返回 `(剔除后的候选, 被剔除的账号 id 集合)`：调用方在「一个可试的都没有」时
 /// 用后者分辨 503 的原因（限制器拦截 vs 全禁用）。
+struct LimiterRouteFilter {
+    candidates: Vec<Value>,
+    blocked_ids: std::collections::HashSet<String>,
+    blocked_reasons: HashMap<String, (String, i64)>,
+    deprioritized: HashMap<String, (String, i64)>,
+}
+
 fn filter_limiter_blocked(
     accounts: &[Value],
     keys: &routing::CooldownKeys<'_>,
     pinned: Option<&str>,
-) -> (Vec<Value>, std::collections::HashSet<String>) {
+) -> LimiterRouteFilter {
     if pinned.is_some() {
-        return (accounts.to_vec(), Default::default());
+        return LimiterRouteFilter {
+            candidates: accounts.to_vec(),
+            blocked_ids: Default::default(),
+            blocked_reasons: Default::default(),
+            deprioritized: Default::default(),
+        };
     }
     let facts = crate::server::core::limiter::sources::facts();
     let counts = crate::server::core::limiter::counter::facts();
     let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let now = logging::now_ms();
-    let blocked_ids: std::collections::HashSet<String> = accounts
-        .iter()
-        .filter(|account| crate::server::core::limiter::evaluate::blocked_cached(
-            account, &keys.for_account(account), &facts, &counts, now, &mut free_cache,
-        ))
-        .map(crate::server::core::routing_groups::attempt_key)
-        .collect();
-    if blocked_ids.is_empty() {
-        return (accounts.to_vec(), blocked_ids);
+    let mut blocked_ids = std::collections::HashSet::new();
+    let mut blocked_reasons = HashMap::new();
+    let mut deprioritized = HashMap::new();
+    let mut candidates = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        let key = crate::server::core::routing_groups::attempt_key(account);
+        let model = keys.for_account(account);
+        if let Some(info) = crate::server::core::limiter::evaluate::block_info_cached(
+            account, &model, &facts, &counts, now, &mut free_cache,
+        ) {
+            blocked_ids.insert(key.clone());
+            if !info.0.is_empty() || info.1 > 0 {
+                blocked_reasons.insert(key, info);
+            }
+            continue;
+        }
+        if let Some(info) = crate::server::core::limiter::evaluate::deprioritized_info_cached(
+            account, &model, &facts, &counts, now, &mut free_cache,
+        ) {
+            deprioritized.insert(key, info);
+        }
+        candidates.push(account.clone());
     }
-    let candidates = accounts
-        .iter()
-        .filter(|account| {
-            !blocked_ids.contains(&crate::server::core::routing_groups::attempt_key(account))
-        })
-        .cloned()
-        .collect();
-    (candidates, blocked_ids)
+    LimiterRouteFilter {
+        candidates,
+        blocked_ids,
+        blocked_reasons,
+        deprioritized,
+    }
 }
 
 /// 429 限额事件上报到运行日志（对照 Node 的 reportLimitEvent）。
