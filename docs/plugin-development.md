@@ -149,6 +149,17 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 
 ## 五、协议与分发变更记录
 
+### 2026-12（3.7.3 之后）：`desktop.launch.v1` 新增开关标记文件存储（`presence_file`）与清空系统凭据支持
+
+- **变更内容**：
+  - `wasm.json` 的 `desktop_launch.clients[].resources[].storage` 新增 `"kind": "presence_file"`（仅需声明受安全路径白名单约束的 `location`，单文件上限 4 KiB，支持 Windows 与 Linux），用于按布尔值创建空标记文件（`true`）或清理标记文件（`false`），`desktop.launch.read` 返回布尔值，且完整纳入加密备份与 CAS 回滚。
+  - `"kind": "keyring"` 在 `desktop.launch.prepare` 的变更值中除 JSON 对象外新增支持 `null`，用于切号时清空备用 Windows 凭据槽位并保留加密备份以便一键恢复。
+  - 官方 `agent2api-wasm-antigravity` 同步适配 Antigravity 2.41+ 双槽位统一登录机制，切号时同步清理 `~/.gemini/antigravity-unified-session` 与 `gemini:antigravity-unified`。
+- **生效版本**：主程序 `3.7.3` 之后的发布版本、更新后的 `agent2api-wasm-antigravity` 与内置「Agent2API 插件制作」Skill（`1.0.11`）。
+- **兼容性与迁移**：
+  - 既有插件 **100% 向后兼容**（`protocol: 1`、`abi: 1` 不变）；
+  - 使用 `presence_file` 或向 `keyring` 传入 `null` 的新版插件在 `<= 3.7.3` 的旧版主程序上会被清单校验或凭证方案校验拒绝，安装/更新插件前请先升级主程序。
+
 ### 2026-12（3.6.11 之后）：提供商插件 `wasm.json` 支持静态声明专属关键词替换规则（`sanitize_rules`）
 
 - **变更内容**：

@@ -17,7 +17,9 @@ pub fn client_lock(executable: &Path, targets: &std::collections::BTreeMap<Strin
     let mut keys = vec![format!("exe:{}", normalize_key(&executable))];
     for target in targets.values() {
         keys.push(match target {
-            super::storage::Target::JsonFile { path, .. } | super::storage::Target::Sqlite { path, .. } => {
+            super::storage::Target::JsonFile { path, .. }
+            | super::storage::Target::Sqlite { path, .. }
+            | super::storage::Target::PresenceFile { path } => {
                 format!("file:{}", normalize_key(&super::paths::checked(path, true)?))
             }
             super::storage::Target::Keyring { target, .. } => format!("keyring:{}", target.to_ascii_lowercase()),

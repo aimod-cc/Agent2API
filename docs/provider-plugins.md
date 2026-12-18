@@ -325,6 +325,17 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 
 每次调整插件协议、宿主能力或体积 / 资源上限，都在这里记录「变了什么、从哪个版本起生效、旧插件怎么办」。
 
+### 2026-12（3.7.3 之后）：`desktop.launch.v1` 新增 `presence_file` 标记文件存储与 `keyring` 清空支持
+
+- **变更内容**
+  - `wasm.json` 的 `desktop_launch.clients[].resources[].storage` 新增 `"kind": "presence_file"`（字段 `location: { root, path }`，遵循既有安全路径校验与 Linux `home`/`installation` 限制，文件上限 4 KiB）：`desktop.launch.read` 暴露布尔存在态；`desktop.launch.prepare` 仅接受布尔值（`true` 原子创建空文件，`false` 删除文件），并与 `json_file`/`sqlite`/`keyring` 一致纳入文件锁、CAS 冲突检测、加密备份和一键原样回滚。
+  - `"kind": "keyring"` 在 `desktop.launch.prepare` 中新增接受 `null` 作为删除该 Windows 凭据库条目的指令（同时保留加密备份，支持「恢复原凭证」还原）。
+  - 宿主切号契约 `storage` 列表更新为 `["json_file", "sqlite", "keyring", "presence_file"]`，官方 `agent2api-wasm-antigravity` 同步适配 Antigravity 2.41+ 统一登录双槽位切号。
+- **生效版本**：主程序 `3.7.3` 之后的发布版本、更新后的 `agent2api-wasm-antigravity` 与内置「Agent2API 插件制作」Skill（`1.0.11`）。
+- **兼容性与迁移**
+  - **既有插件 100% 向后兼容**：`pack.json`（`protocol: 1`）与 `wasm.json`（`abi: 1`）无破坏性变更，未声明 `presence_file` 且仅向 `keyring` 传入对象的既有插件无需任何改动。
+  - **使用 `presence_file` 或 `keyring: null` 的新版插件 + 旧版主程序（`<= 3.7.3`）**：旧版主程序加载时会因不识别 `presence_file` 而拦截清单，或写入阶段拒绝 `keyring` 的 `null` 值；请先升级主程序再升级插件。
+
 ### 2026-12（3.6.11 之后）：提供商插件 `wasm.json` 新增静态关键词替换声明（`sanitize_rules`）
 
 - **变更内容**

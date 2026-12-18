@@ -194,7 +194,7 @@ pub(crate) fn host_status() -> Value {
 
 pub(crate) fn contract() -> Value {
     json!({ "capability": declaration::CAPABILITY, "entry": "local_desktop_confirmation",
-        "methods": [declaration::CHECK, declaration::PREPARE], "storage": ["json_file", "sqlite", "keyring"],
+        "methods": [declaration::CHECK, declaration::PREPARE], "storage": ["json_file", "sqlite", "keyring", "presence_file"],
         "platforms": ["windows", "linux"], "implicitExecution": false, "credentialsReturnedToUi": false })
 }
 
