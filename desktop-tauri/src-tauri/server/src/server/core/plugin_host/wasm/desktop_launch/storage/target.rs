@@ -372,7 +372,9 @@ mod tests {
     #[test]
     fn presence_file_supports_delete_rollback_create_and_cas_conflict() {
         let dir = tempfile::TempDir::new().expect("temp dir");
-        let flag = dir.path().join(".gemini").join("antigravity-unified-session");
+        // macOS 的默认临时目录位于 /var/folders（/var 为指向 /private/var 的软链接），先规范化为真实路径。
+        let root = std::fs::canonicalize(dir.path()).expect("canonical temp dir");
+        let flag = root.join(".gemini").join("antigravity-unified-session");
         std::fs::create_dir_all(flag.parent().unwrap()).expect("mkdir");
         std::fs::write(&flag, b"v1").expect("seed flag");
 
