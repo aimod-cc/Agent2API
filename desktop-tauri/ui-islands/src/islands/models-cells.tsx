@@ -8,7 +8,6 @@ import type { ManageModel } from './models-custom-source'
 import { bindingReasoningLevel, modelReasoning } from './models-reasoning'
 import { testBlockReason, type ModelTestTarget } from './model-test-dialog'
 import { fingerprintVerdictMeta, useLastFingerprint } from './model-fingerprint-store'
-import { useLastConnectivityTest } from './model-test-store'
 import { isNonChatModel } from './models-batch-test-dialog'
 import {
   BOOLEAN_KEYS, CAPABILITY_LABELS, capabilitiesOf, capabilityState, capabilityTip, capSourceOf,
@@ -93,7 +92,6 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
   const pending = pendingProp ?? getSnapshot().pending
   const busyRow = pending.has(rowKeyOf(model))
   const lastFingerprint = useLastFingerprint(model.provider || '', model.id)
-  const lastConnectivity = useLastConnectivityTest(model.provider || '', model.id)
   const showRateCol = columns.some(col => col.key === 'rate')
   const showVisibilityCol = columns.some(col => col.key === 'visibility')
   const showSourceCol = columns.some(col => col.key === 'source')
@@ -388,56 +386,7 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
                   {t('内置')}
                 </Badge>
               ) : null}
-              {lastConnectivity ? (() => {
-                const isRunning = lastConnectivity.status === 'running' || lastConnectivity.status === 'queued'
-                const isOk = lastConnectivity.status === 'ok'
-                const ms = lastConnectivity.ttftMs ?? lastConnectivity.totalMs
-                const text = isRunning
-                  ? t('测试中')
-                  : isOk
-                    ? (typeof ms === 'number' && ms > 0 ? `✓ ${Math.round(ms)}ms` : `✓ ${t('可用')}`)
-                    : (lastConnectivity.httpStatus ? `${t('失败')} ${lastConnectivity.httpStatus}` : t('失败'))
-                return (
-                  <button
-                    type='button'
-                    className={cn(
-                      'mm-test-pill',
-                      isRunning ? 'is-running' : isOk ? 'is-ok' : 'is-fail',
-                    )}
-                    title={t('上次连通性测试（{at}）：{summary}', { at: lastConnectivity.at, summary: lastConnectivity.summary })}
-                    onClick={e => {
-                      e.stopPropagation()
-                      setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'connectivity' })
-                    }}
-                  >
-                    <i className='mm-test-dot' aria-hidden='true' />
-                    <span>{text}</span>
-                  </button>
-                )
-              })() : null}
-              {lastFingerprint ? (() => {
-                const fpMeta = fingerprintVerdictMeta(lastFingerprint.verdict)
-                const label = lastFingerprint.verdict === 'mismatch' && lastFingerprint.topModel
-                  ? `${fpMeta.label} → ${lastFingerprint.topModel}`
-                  : lastFingerprint.verdict === 'blind' && lastFingerprint.topModel
-                    ? `${t('指纹')} ${lastFingerprint.topModel}`
-                    : fpMeta.label
-                return (
-                  <button
-                    type='button'
-                    className='inline-flex cursor-pointer border-0 bg-transparent p-0'
-                    title={t('上次指纹检测（{at}）：{summary}', { at: lastFingerprint.at, summary: lastFingerprint.summary })}
-                    onClick={e => {
-                      e.stopPropagation()
-                      setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'fingerprint' })
-                    }}
-                  >
-                    <Badge variant={fpMeta.variant} shape='tag' className='mm-inline-badge'>
-                      {label}
-                    </Badge>
-                  </button>
-                )
-              })() : null}
+
             </div>
             {(row.name && row.name !== row.id) || isCustomModel ? (
               <div className='mm-model-subrow'>
@@ -458,6 +407,61 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
                 ) : null}
               </div>
             ) : null}
+          </TableCell>
+        )
+      }
+      case 'fingerprint': {
+        if (isNonChatModel(row)) {
+          return (
+            <TableCell className={cellClass('cell-fingerprint', column.align)}>
+              <span className='mm-fp-na' title={t('非对话模型暂不支持行为指纹检测')}>—</span>
+            </TableCell>
+          )
+        }
+        if (lastFingerprint) {
+          const fpMeta = fingerprintVerdictMeta(lastFingerprint.verdict)
+          const probText = typeof lastFingerprint.probability === 'number'
+            ? `${Math.round(lastFingerprint.probability * 100)}%`
+            : ''
+          const subText = lastFingerprint.topModel || lastFingerprint.summary || ''
+          return (
+            <TableCell className={cellClass('cell-fingerprint', column.align)}>
+              <Button
+                variant='ghost'
+                size='default'
+                type='button'
+                className='caps-open fp-open'
+                title={t('上次指纹检测（{at}）：{summary}', { at: lastFingerprint.at, summary: lastFingerprint.summary || fpMeta.label })}
+                onClick={e => {
+                  e.stopPropagation()
+                  setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'fingerprint' })
+                }}
+              >
+                <span className='mm-fp-top'>
+                  <Badge variant={fpMeta.variant} shape='tag'>{fpMeta.label}</Badge>
+                  {probText ? <span className='mm-fp-prob'>{probText}</span> : null}
+                </span>
+                {subText ? <span className='mm-fp-sub'>{subText}</span> : null}
+              </Button>
+            </TableCell>
+          )
+        }
+        return (
+          <TableCell className={cellClass('cell-fingerprint', column.align)}>
+            <Button
+              variant='ghost'
+              size='default'
+              type='button'
+              className='caps-open fp-open is-empty'
+              title={t('尚未进行行为指纹探测，点击发起探测')}
+              onClick={e => {
+                e.stopPropagation()
+                setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'fingerprint' })
+              }}
+            >
+              <span className='mm-fp-empty-badge'>{t('未探测')}</span>
+              <span className='mm-fp-sub'>{t('点击探测')}</span>
+            </Button>
           </TableCell>
         )
       }

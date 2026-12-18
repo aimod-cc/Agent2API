@@ -46,6 +46,7 @@ import {
   finishConnectivityTest,
 } from './model-test-store'
 import {
+  setFingerprintBankBuiltAt,
   setLastFingerprint,
   type FingerprintAnalysis,
   type FingerprintBankStatus,
@@ -156,11 +157,15 @@ export function ModelsBatchTestDialog({
         const res = await api.getFingerprintStatus()
         if (!alive || !res?.status) return
         setBankStatus(res.status)
+        setFingerprintBankBuiltAt(res.status.built_at)
         if (!res.status.ready && api.refreshFingerprintBank) {
           setBankBusy(true)
           try {
             const refreshed = await api.refreshFingerprintBank()
-            if (alive && refreshed?.status) setBankStatus(refreshed.status)
+            if (alive && refreshed?.status) {
+              setBankStatus(refreshed.status)
+              setFingerprintBankBuiltAt(refreshed.status.built_at)
+            }
           } finally {
             if (alive) setBankBusy(false)
           }
@@ -436,7 +441,10 @@ export function ModelsBatchTestDialog({
             reference_model: null,
           })
           if (isStale()) break
-          if (analyzeRes?.status) setBankStatus(analyzeRes.status)
+          if (analyzeRes?.status) {
+            setBankStatus(analyzeRes.status)
+            setFingerprintBankBuiltAt(analyzeRes.status.built_at)
+          }
           const analysis = analyzeRes?.analysis
           if (!analysis) throw new Error(t('本地指纹分析返回为空'))
 
@@ -465,6 +473,8 @@ export function ModelsBatchTestDialog({
             topModel,
             probability: analysis.probability,
             summary: analysis.summary,
+            referenceModel: analysis.reference_model ?? null,
+            bankBuiltAt: analysis.bank_built_at || bankStatus?.built_at || '',
           })
         } catch (error) {
           if (isStale()) break
@@ -473,12 +483,6 @@ export function ModelsBatchTestDialog({
             ...prev,
             [key]: { status: 'fail', verdict: 'error', summary: msg },
           }))
-          setLastFingerprint(provider, model.id, {
-            verdict: 'error',
-            topModel: '',
-            probability: null,
-            summary: msg,
-          })
         }
       }
     }

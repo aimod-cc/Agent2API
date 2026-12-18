@@ -262,13 +262,14 @@
 
 /* 列宽（方案 A 默认 6 列合计 100%，展开独立列后由 table-layout + min-width 自动配合横向滚动） */
 .models-table .c-check { width: 3.5%; }
-.models-table .c-model { width: 22%; }
+.models-table .c-model { width: 20%; }
+.models-table .c-fingerprint { width: 13.5%; }
 .models-table .c-rate { width: 6.5%; }
-.models-table .c-pricing { width: 12.5%; }
+.models-table .c-pricing { width: 12%; }
 .models-table .c-visibility { width: 6.5%; }
 .models-table .c-source { width: 6%; }
-.models-table .c-spec { width: 13.5%; }
-.models-table .c-alias { width: 39%; }
+.models-table .c-spec { width: 13%; }
+.models-table .c-alias { width: 38%; }
 .page[data-page="gateway"] .models-table .c-act { width: 168px; }
 .keys-table .k-name { width: 17.5%; }
 .keys-table .k-key { width: 17.5%; }
@@ -399,6 +400,68 @@
   padding: 3px 5px;
   white-space: normal;
   line-height: 1.3;
+}
+/* 行为指纹单元格交互入口：沿用 .caps-open.pricing-open 两行排布（结论徽标 + 候选模型名） */
+.caps-open.fp-open {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 3px;
+  height: auto;
+  min-width: 0;
+  max-width: calc(100% + 10px);
+  margin: -3px -5px;
+  padding: 3px 5px;
+  white-space: normal;
+  line-height: 1.3;
+}
+.cell-fingerprint.ta-center .caps-open.fp-open {
+  align-items: center;
+  margin-left: auto;
+  margin-right: auto;
+}
+.mm-fp-top {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  min-width: 0;
+}
+.mm-fp-prob {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+.mm-fp-sub {
+  display: block;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mm-fp-empty-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px dashed var(--line-2, var(--line));
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-3);
+  transition: border-color .12s, color .12s;
+}
+.caps-open.fp-open.is-empty:hover .mm-fp-empty-badge {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.mm-fp-na {
+  color: var(--text-3);
+  font-size: 12px;
+  opacity: .6;
 }
 
 /* 数值格：上下文 / 最大输出（等宽、按位数对齐，两行的两个数能上下比） */

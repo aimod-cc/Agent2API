@@ -64,7 +64,12 @@ import {
   type ModelFingerprintSlot,
 } from './model-fingerprint-result'
 import {
+  clearLastFingerprint,
+  fingerprintVerdictMeta,
+  isFingerprintStale,
+  setFingerprintBankBuiltAt,
   setLastFingerprint,
+  useLastFingerprint,
   type FingerprintAnalysis,
   type FingerprintBankStatus,
   type FingerprintChallenge,
@@ -330,6 +335,7 @@ function useClock(active: boolean): number {
 export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; onClose: () => void }) {
   const provider = target.provider
   const model = modelRowOf(provider, target.id)
+  const savedFingerprint = useLastFingerprint(provider, target.id)
   const imageCaps = imageCapabilitiesOf(model)
   const isImage = imageCaps.isImage
   const isEmbedding = Boolean(model && (
@@ -510,7 +516,10 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       try {
         const res = await api.getFingerprintStatus()
         if (!alive || !res) return
-        if (res.status) setBankStatus(res.status)
+        if (res.status) {
+          setBankStatus(res.status)
+          setFingerprintBankBuiltAt(res.status.built_at)
+        }
         if (res.sample_probe) setSampleProbe(res.sample_probe)
         if (res.status && !res.status.ready && !bankAutoFetchedRef.current && api.refreshFingerprintBank) {
           bankAutoFetchedRef.current = true
@@ -518,7 +527,10 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
           try {
             const refreshed = await api.refreshFingerprintBank()
             if (!alive || !refreshed) return
-            if (refreshed.status) setBankStatus(refreshed.status)
+            if (refreshed.status) {
+              setBankStatus(refreshed.status)
+              setFingerprintBankBuiltAt(refreshed.status.built_at)
+            }
             if (refreshed.sample_probe) setSampleProbe(refreshed.sample_probe)
           } finally {
             if (alive) setBankBusy(false)
@@ -537,7 +549,10 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     setBankBusy(true)
     try {
       const res = await api.refreshFingerprintBank()
-      if (res?.status) setBankStatus(res.status)
+      if (res?.status) {
+        setBankStatus(res.status)
+        setFingerprintBankBuiltAt(res.status.built_at)
+      }
       if (res?.sample_probe) setSampleProbe(res.sample_probe)
       if (res?.status?.ready) {
         toast(res.message || t('本地指纹库已就绪'))
@@ -843,7 +858,10 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
         reference_model: referenceModel,
       })
       if (seq.current !== runId) return
-      if (analyzed?.status) setBankStatus(analyzed.status)
+      if (analyzed?.status) {
+        setBankStatus(analyzed.status)
+        setFingerprintBankBuiltAt(analyzed.status.built_at)
+      }
       if (!analyzed?.analysis) throw new Error(t('指纹评分返回为空'))
 
       if (analyzed.analysis.used_outputs < analyzed.analysis.total_outputs) {
@@ -868,6 +886,8 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
             topModel: summary.prediction_name || summary.prediction,
             probability: summary.probability,
             summary: summary.summary,
+            referenceModel: summary.reference_model ?? referenceModel,
+            bankBuiltAt: summary.bank_built_at || analyzed.status?.built_at || bankStatus?.built_at || '',
           })
         }
         return next
@@ -924,7 +944,10 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
         reference_model: referenceModel,
       })
       if (seq.current !== runId) return
-      if (analyzed?.status) setBankStatus(analyzed.status)
+      if (analyzed?.status) {
+        setBankStatus(analyzed.status)
+        setFingerprintBankBuiltAt(analyzed.status.built_at)
+      }
       if (!analyzed?.analysis) throw new Error(t('补测评分返回为空'))
 
       const newDiag = analyzed.analysis.diagnostics[mergedRounds.length - 1]
@@ -959,6 +982,8 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
             topModel: summary.prediction_name || summary.prediction,
             probability: summary.probability,
             summary: summary.summary,
+            referenceModel: summary.reference_model ?? referenceModel,
+            bankBuiltAt: summary.bank_built_at || analyzed.status?.built_at || bankStatus?.built_at || '',
           })
         }
         return next
@@ -1347,6 +1372,46 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
 
           {mode === 'fingerprint' && !isNonChat ? (
             <div className='flex flex-col gap-3'>
+              {savedFingerprint ? (() => {
+                const savedMeta = fingerprintVerdictMeta(savedFingerprint.verdict)
+                const savedProb = typeof savedFingerprint.probability === 'number'
+                  ? `${Math.round(savedFingerprint.probability * 100)}%`
+                  : ''
+                const stale = isFingerprintStale(savedFingerprint, bankStatus?.built_at)
+                return (
+                  <div className='flex flex-col gap-1.5 rounded-md border border-border bg-surface-2 px-3 py-2.5 text-xs'>
+                    <div className='flex flex-wrap items-center gap-2'>
+                      <span className='font-medium text-foreground'>{t('已固化指纹')}</span>
+                      <Badge variant={savedMeta.variant} shape='tag'>{savedMeta.label}</Badge>
+                      {savedProb ? <span className='font-mono text-[11px] text-subtle'>{savedProb}</span> : null}
+                      {savedFingerprint.topModel ? (
+                        <span className='min-w-0 truncate text-subtle'>{savedFingerprint.topModel}</span>
+                      ) : null}
+                      <span className='ml-auto font-mono text-[11px] text-subtle'>{savedFingerprint.at}</span>
+                      <Button
+                        variant='ghost'
+                        size='2xs'
+                        type='button'
+                        onClick={() => {
+                          void clearLastFingerprint(provider, target.id).then(() => {
+                            toast(t('已清除该模型的指纹标记'))
+                          })
+                        }}
+                      >
+                        {t('清除标记')}
+                      </Button>
+                    </div>
+                    {savedFingerprint.summary ? (
+                      <p className='text-[11.5px] leading-[1.55] text-subtle'>{savedFingerprint.summary}</p>
+                    ) : null}
+                    {stale ? (
+                      <p className='text-[11.5px] leading-[1.55] text-warning'>
+                        {t('指纹参考库已更新，当前仍保留旧标记，可按需重新探测以刷新。')}
+                      </p>
+                    ) : null}
+                  </div>
+                )
+              })() : null}
               <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
                 <div className='flex flex-col gap-1.5'>
                   <div className='flex items-center gap-1.5'>

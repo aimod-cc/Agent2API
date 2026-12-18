@@ -663,6 +663,8 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/models/fingerprint/refresh", post(api::model_fingerprint::refresh_bank))
         .route("/api/models/fingerprint/challenges", post(api::model_fingerprint::generate_challenges))
         .route("/api/models/fingerprint/analyze", post(api::model_fingerprint::analyze))
+        .route("/api/models/fingerprint/records", get(api::model_fingerprint::list_records).post(api::model_fingerprint::save_record))
+        .route("/api/models/fingerprint/records/delete", post(api::model_fingerprint::delete_record))
         // ── AI 助手（侧边栏「AI 助手」页：对话 + 会话 + 页面内设置抽屉）──
         // 对话那条会**真打上游、消耗额度**（与 /v1/chat/completions、
         // /api/models/test 同一量级），设置那条写配置，三条一起挂 protected。
