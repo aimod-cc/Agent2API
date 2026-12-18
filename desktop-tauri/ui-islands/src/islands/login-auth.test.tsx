@@ -458,9 +458,12 @@ describe('登录与鉴权：LoginPage 表单自动填充属性', () => {
       root.render(<LoginPage />)
     })
 
+    const form = container.querySelector<HTMLFormElement>('#form')!
     const usernameInput = container.querySelector<HTMLInputElement>('#username')!
     const passwordInput = container.querySelector<HTMLInputElement>('#password')!
 
+    expect(form).toBeTruthy()
+    expect(form.getAttribute('method')).toBe('post')
     expect(usernameInput).toBeTruthy()
     expect(passwordInput).toBeTruthy()
     expect(usernameInput.getAttribute('name')).toBe('username')

@@ -115,7 +115,7 @@ export function LoginPage() {
 
       <div id='mode-tip' className='mb-[18px] text-center text-[13px] text-muted-foreground' />
 
-      <form id='form' autoComplete='on'>
+      <form id='form' method='post' autoComplete='on'>
         <Label htmlFor='username' className='mt-3.5 mb-[5px] text-[12.5px]'>
           {t('账号')}
         </Label>
