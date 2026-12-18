@@ -1,6 +1,7 @@
 use serde_json::{Map, Value};
 
 use super::legacy::{self, LimiterAction, LimiterKind, LimiterReset};
+use super::schedule;
 use super::types::*;
 
 pub fn effective_groups_in(fields: &Map<String, Value>) -> Vec<Group> {
@@ -30,6 +31,7 @@ pub fn groups_from_rules(rules: &[legacy::LimiterRule]) -> Vec<Group> {
                     seconds: rule.period,
                     ..Window::default()
                 }),
+                schedule: None,
             }],
         }
     }).collect()
@@ -48,6 +50,29 @@ pub fn normalize_groups(value: &Value) -> Result<Vec<Group>, String> {
             return Err("每个条件组必须有 1~32 条条件".to_string());
         }
         for (index, condition) in group.conditions.iter_mut().enumerate() {
+            if condition.metric == Metric::TimeWindow {
+                let schedule = condition.schedule.as_mut()
+                    .ok_or_else(|| "周期时段条件必须配置时间窗口".to_string())?;
+                schedule::validate_schedule(schedule)?;
+                condition.source_id = "schedule".to_string();
+                condition.source = None;
+                condition.window = None;
+                condition.threshold = 0.0;
+                condition.comparison = Comparison::Gte;
+                if condition.models.len() > 128 {
+                    return Err("额度来源或模型范围过大".to_string());
+                }
+                condition.models = condition.models.iter().map(|model| model.trim().to_string())
+                    .filter(|model| !model.is_empty()).collect();
+                if condition.models.iter().any(|model| model.len() > 256) {
+                    return Err("模型标识过长".to_string());
+                }
+                condition.models.sort();
+                condition.models.dedup();
+                if index == 0 { condition.join = Join::Or; }
+                continue;
+            }
+            condition.schedule = None;
             if !condition.threshold.is_finite() || condition.threshold < 0.0 {
                 return Err("限制阈值必须是非负有限数字".to_string());
             }
@@ -116,7 +141,7 @@ fn validate_window(window: &Window) -> Result<(), String> {
 
 pub fn legacy_rules(groups: &[Group]) -> Vec<legacy::LimiterRule> {
     groups.iter().filter_map(|group| {
-        if group.target != Target::Account || group.conditions.len() != 1 { return None; }
+        if group.target != Target::Account || group.action == Action::Deprioritize || group.conditions.len() != 1 { return None; }
         let c = group.conditions.first()?;
         if !c.source_id.is_empty() || !c.models.is_empty() || c.threshold <= 0.0 { return None; }
         let (kind, reset, period) = match c.metric {

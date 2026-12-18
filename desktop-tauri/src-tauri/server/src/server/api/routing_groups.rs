@@ -127,11 +127,22 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
     let facts = crate::server::core::limiter::sources::facts();
     let counters = crate::server::core::limiter::counter::facts();
     let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
-    let limiter = candidates.iter().filter(|account| crate::server::core::limiter::evaluate::blocked_cached(account, &keys.for_account(account), &facts, &counters, now, &mut free_cache))
-        .map(routing_groups::attempt_key).collect();
+    let mut limiter = std::collections::HashSet::new();
+    let mut limiter_reasons = std::collections::HashMap::new();
+    let mut limiter_deprioritized = std::collections::HashMap::new();
+    for account in &candidates {
+        let key = routing_groups::attempt_key(account);
+        let model_key = keys.for_account(account);
+        if let Some(info) = crate::server::core::limiter::evaluate::block_info_cached(account, &model_key, &facts, &counters, now, &mut free_cache) {
+            limiter.insert(key.clone());
+            if !info.0.is_empty() || info.1 > 0 { limiter_reasons.insert(key, info); }
+        } else if let Some(info) = crate::server::core::limiter::evaluate::deprioritized_info_cached(account, &model_key, &facts, &counters, now, &mut free_cache) {
+            limiter_deprioritized.insert(key, info);
+        }
+    }
     let rpm_used = state.upstream().rate_limiter().used_snapshot();
     let meta = routing::PlanMeta { strategy: settings.strategy, sunk: &sunk, resting: &resting, open: &open,
-        limiter_blocked: &limiter, cursor: None, provider_cursors: None, sticky_account: None,
+        limiter_blocked: &limiter, limiter_reasons: Some(&limiter_reasons), limiter_deprioritized: Some(&limiter_deprioritized), cursor: None, provider_cursors: None, sticky_account: None,
         sticky_beats_order: settings.priority.sticky_beats_order(), rpm_used: Some(&rpm_used) };
     let mut plan = routing::plan_route(&candidates, &keys, &counts, &[], now, &meta);
     if payload.fail_first {

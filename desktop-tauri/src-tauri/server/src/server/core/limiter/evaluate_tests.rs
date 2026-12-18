@@ -19,6 +19,7 @@ fn condition(id: &str, models: &[&str]) -> Condition {
         comparison: Comparison::Lte,
         threshold: 10.0,
         window: None,
+        schedule: None,
     }
 }
 
@@ -182,6 +183,7 @@ fn local_condition(metric: Metric, threshold: f64, models: &[&str], join: Join) 
         comparison: Comparison::Gte,
         threshold,
         window: Some(Window { reset: Reset::Fixed, seconds: 60, ..Default::default() }),
+        schedule: None,
     }
 }
 
@@ -195,6 +197,7 @@ fn balance_condition(source_id: &str, models: &[&str], join: Join) -> Condition 
         comparison: Comparison::Lte,
         threshold: 0.0,
         window: None,
+        schedule: None,
     }
 }
 
@@ -487,7 +490,7 @@ fn fallback_remaining_covers_dumate_legacy_shape_without_affecting_explicit_null
     let account = json!({"id": "dumate-1", "provider": "dumate"});
     let default_cond = Condition {
         join: Join::Or, source_id: "account".into(), source: None, models: vec![],
-        metric: Metric::Remaining, comparison: Comparison::Lt, threshold: 6000.0, window: None,
+        metric: Metric::Remaining, comparison: Comparison::Lt, threshold: 6000.0, window: None, schedule: None,
     };
     let reading = read(&account, &default_cond, &facts_map, &counter::Facts::new(), 1000);
     assert!(reading.known);
@@ -511,4 +514,128 @@ fn fallback_remaining_covers_dumate_legacy_shape_without_affecting_explicit_null
         }]
     });
     assert_eq!(usage_records::extract_remaining(&rolling_window), (None, false));
+}
+
+#[test]
+fn time_window_skip_and_deprioritize_work_and_are_not_exempt_on_free_models() {
+    // 2026-06-08 is Monday. 10:00 UTC+8 = 02:00 UTC
+    let mon_10_00_bj = chrono::DateTime::parse_from_rfc3339("2026-06-08T10:00:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    let mon_12_00_bj = chrono::DateTime::parse_from_rfc3339("2026-06-08T12:00:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+    let mon_15_00_bj = chrono::DateTime::parse_from_rfc3339("2026-06-08T15:00:00+08:00")
+        .unwrap()
+        .timestamp_millis();
+
+    let cond = Condition {
+        join: Join::Or,
+        source_id: "schedule".into(),
+        source: None,
+        models: vec![],
+        metric: Metric::TimeWindow,
+        comparison: Comparison::Gte,
+        threshold: 0.0,
+        window: None,
+        schedule: Some(TimeSchedule {
+            mode: TimeScheduleMode::Exclude,
+            days: vec![1, 2, 3, 4, 5],
+            ranges: vec![TimeRange {
+                start: "09:00".into(),
+                end: "12:00".into(),
+            }],
+            utc_offset_minutes: Some(480),
+        }),
+    };
+
+    // Skip action
+    let skip_account = account_with_groups(vec![group(vec![cond.clone()])]);
+    let is_free = |_: &str, model: &str| model.eq_ignore_ascii_case("free-a");
+
+    // 10:00 hits (even for free models) and returns custom reason + exact 12:00 reset_at
+    let info = action_info_with_lookup(
+        &skip_account,
+        "free-a",
+        Action::Skip,
+        &sources::Facts::new(),
+        &counter::Facts::new(),
+        mon_10_00_bj,
+        is_free,
+    );
+    assert!(info.is_some());
+    let (reason, reset_at) = info.unwrap();
+    assert!(reason.contains("限制时段"), "reason={reason}");
+    assert_eq!(reset_at, mon_12_00_bj);
+
+    // 15:00 does not hit
+    assert!(action_info_with_lookup(
+        &skip_account,
+        "paid-b",
+        Action::Skip,
+        &sources::Facts::new(),
+        &counter::Facts::new(),
+        mon_15_00_bj,
+        is_free,
+    )
+    .is_none());
+
+    // Deprioritize action does NOT block Skip, only hits Deprioritize
+    let mut dep_group = group(vec![cond]);
+    dep_group.action = Action::Deprioritize;
+    let dep_account = account_with_groups(vec![dep_group]);
+    assert!(action_info_with_lookup(
+        &dep_account,
+        "paid-b",
+        Action::Skip,
+        &sources::Facts::new(),
+        &counter::Facts::new(),
+        mon_10_00_bj,
+        is_free,
+    )
+    .is_none());
+    let dep_info = action_info_with_lookup(
+        &dep_account,
+        "paid-b",
+        Action::Deprioritize,
+        &sources::Facts::new(),
+        &counter::Facts::new(),
+        mon_10_00_bj,
+        is_free,
+    );
+    assert!(dep_info.is_some());
+    assert_eq!(dep_info.unwrap().1, mon_12_00_bj);
+}
+
+#[test]
+fn time_window_group_normalization_validates_schedule() {
+    let valid = json!([{
+        "enabled": true,
+        "action": "deprioritize",
+        "target": "models",
+        "conditions": [{
+            "sourceId": "schedule",
+            "metric": "time_window",
+            "schedule": {
+                "mode": "exclude",
+                "days": [1, 2, 3, 4, 5],
+                "ranges": [{"start": "09:00", "end": "18:00"}],
+                "utcOffsetMinutes": 480
+            }
+        }]
+    }]);
+    let normalized = groups::normalize_groups(&valid).unwrap();
+    assert_eq!(normalized.len(), 1);
+    assert_eq!(normalized[0].action, Action::Deprioritize);
+    assert_eq!(normalized[0].conditions[0].metric, Metric::TimeWindow);
+
+    // Empty ranges must be rejected
+    let mut bad = valid.clone();
+    bad[0]["conditions"][0]["schedule"]["ranges"] = json!([]);
+    assert!(groups::normalize_groups(&bad).is_err());
+
+    // Equal start and end must be rejected
+    let mut bad2 = valid;
+    bad2[0]["conditions"][0]["schedule"]["ranges"] = json!([{"start": "09:00", "end": "09:00"}]);
+    assert!(groups::normalize_groups(&bad2).is_err());
 }
