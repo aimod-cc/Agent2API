@@ -111,6 +111,7 @@ pub enum Storage {
     },
     Sqlite { location: Location, #[serde(default)] variants: Vec<Location>, table: String, key_column: String, value_column: String, keys: Vec<String> },
     Keyring { target: String, username: String },
+    PresenceFile { location: Location },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -240,6 +241,7 @@ impl Declaration {
                         && variants.len() <= 8 && variants.iter().all(|loc| resource_location(loc) && (!is_linux || linux_root_allowed(loc.root, true)))
                         && [table, key_column, value_column].iter().all(|value| identifier(value)) && names(keys, 32) => {},
                     Storage::Keyring { target, username } if is_windows && text(target, 256) && target.contains(':') && text(username, 128) => {},
+                    Storage::PresenceFile { location } if resource_location(location) && (!is_linux || linux_root_allowed(location.root, true)) => {},
                     _ => return Err("本机凭证写入范围无效".into()),
                 }
             }
@@ -383,5 +385,61 @@ mod tests {
             }]
         })).expect("keyring on linux");
         assert!(keyring_linux.validate().is_err());
+    }
+
+    #[test]
+    fn validates_presence_file_on_windows_and_linux_and_rejects_unsafe_paths() {
+        let win_decl: Declaration = serde_json::from_value(json!({
+            "version": 1,
+            "clients": [{
+                "id": "classic",
+                "label": "Antigravity",
+                "platform": "windows",
+                "executables": ["Antigravity.exe"],
+                "locations": [{"root": "local_app_data", "path": "Programs/Antigravity/Antigravity.exe"}],
+                "identity": {"kind": "pe_product", "values": ["Antigravity"], "minimum_version": [2, 0, 0], "absent": ["resources/app/product.json"]},
+                "resources": [
+                    {"id": "oauth", "label": "Antigravity 登录凭证", "storage": {"kind": "keyring", "target": "gemini:antigravity", "username": "antigravity"}},
+                    {"id": "unified_session", "label": "统一登录标记", "storage": {"kind": "presence_file", "location": {"root": "home", "path": ".gemini/antigravity-unified-session"}}},
+                    {"id": "unified_oauth", "label": "统一登录凭证", "storage": {"kind": "keyring", "target": "gemini:antigravity-unified", "username": "antigravity-unified"}}
+                ]
+            }]
+        })).expect("windows presence_file");
+        win_decl.validate().expect("windows presence_file should validate");
+
+        let linux_decl: Declaration = serde_json::from_value(json!({
+            "version": 1,
+            "clients": [{
+                "id": "cli-linux",
+                "label": "Antigravity CLI (agy)",
+                "platform": "linux",
+                "switch_only": true,
+                "executables": ["agy"],
+                "locations": [{"root": "home", "path": ".local/bin/agy"}],
+                "identity": {"kind": "elf_executable"},
+                "resources": [
+                    {"id": "oauth", "label": "Antigravity CLI 登录凭证", "storage": {"kind": "json_file", "location": {"root": "home", "path": ".gemini/antigravity-cli/antigravity-oauth-token"}, "create": true, "fields": ["token", "auth_method"]}},
+                    {"id": "unified_session", "label": "统一登录标记", "storage": {"kind": "presence_file", "location": {"root": "home", "path": ".gemini/antigravity-unified-session"}}}
+                ]
+            }]
+        })).expect("linux presence_file");
+        linux_decl.validate().expect("linux presence_file should validate");
+
+        let unsafe_decl: Declaration = serde_json::from_value(json!({
+            "version": 1,
+            "clients": [{
+                "id": "cli-linux",
+                "label": "Antigravity CLI (agy)",
+                "platform": "linux",
+                "switch_only": true,
+                "executables": ["agy"],
+                "locations": [{"root": "home", "path": ".local/bin/agy"}],
+                "identity": {"kind": "elf_executable"},
+                "resources": [
+                    {"id": "bad", "label": "bad", "storage": {"kind": "presence_file", "location": {"root": "home", "path": ".ssh/authorized_keys"}}}
+                ]
+            }]
+        })).expect("unsafe presence_file");
+        assert!(unsafe_decl.validate().is_err());
     }
 }

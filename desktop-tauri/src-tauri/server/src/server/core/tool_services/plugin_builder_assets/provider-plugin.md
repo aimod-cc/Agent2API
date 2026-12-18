@@ -174,6 +174,17 @@ Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.
 
 ## 7. Protocol Change Log
 
+### After `3.7.3` — `desktop.launch.v1` `presence_file` Storage & Keyring Deletion
+
+- **What changed**:
+  - Extended `wasm.json` `desktop_launch.clients[].resources[].storage` with a new `"kind": "presence_file"` resource type (`{ "kind": "presence_file", "location": { "root", "path" } }`, allowed on both Windows and Linux under the same safe path allowlist, max 4 KiB). `desktop.launch.read` exposes a boolean (`true` if the marker file exists, `false` otherwise); `desktop.launch.prepare` accepts `true` (atomically create an empty marker file) or `false` (remove the marker file), with full encrypted backup and CAS rollback of original presence/bytes.
+  - Extended `"kind": "keyring"` `desktop.launch.prepare` changes to accept `null` in addition to a JSON object, enabling plugins to clear an alternate Windows Credential Manager slot during account switching while preserving encrypted backup and rollback.
+  - Updated `desktop_launch` contract metadata (`storage` now lists `["json_file", "sqlite", "keyring", "presence_file"]`) and paired `agent2api-wasm-antigravity` to clear Antigravity v2.41+ unified login session markers (`~/.gemini/antigravity-unified-session` and `gemini:antigravity-unified`) when switching accounts.
+- **Effective from**: First Agent2API host release after `3.7.3` (paired with updated `agent2api-wasm-antigravity` and built-in Skill `1.0.11`).
+- **Compatibility & migration**:
+  - **Existing plugins**: 100% backward-compatible (`pack.json` `protocol: 1`, `wasm.json` `abi: 1` unchanged); existing `json_file`, `sqlite`, and object-valued `keyring` declarations continue working with no changes.
+  - **Plugins declaring `"kind": "presence_file"` or passing `null` to `"kind": "keyring"` on an older host (`<= 3.7.3`)**: Rejected at manifest load time (`presence_file` unknown variant) or at credential-plan validation (`keyring` requires object) — upgrade the Agent2API host before installing or updating such plugins.
+
 ### After `3.6.11` — Static Outbound Keyword Replacement Rules in `wasm.json` (`sanitize_rules`)
 
 - **What changed**:

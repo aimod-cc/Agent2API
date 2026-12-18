@@ -15,9 +15,16 @@ use super::profile;
 use crate::server::core::account_store::antigravity_accounts::AntigravityMatchCandidate;
 use crate::server::core::account_store::AccountStore;
 
-const KEYRING_TARGET: &str = "gemini:antigravity";
+const LEGACY_KEYRING_TARGET: &str = "gemini:antigravity";
+const UNIFIED_KEYRING_TARGET: &str = "gemini:antigravity-unified";
+const UNIFIED_SESSION_FLAG: &str = "antigravity-unified-session";
+const LEGACY_CLI_TOKEN_REL: &str = "antigravity-cli/antigravity-oauth-token";
+const UNIFIED_CLI_TOKEN_REL: &str = "antigravity-cli/antigravity-oauth-token-unified";
+const LEGACY_STANDALONE_TOKEN_FILE: &str = "jetski-standalone-oauth-token";
+const UNIFIED_STANDALONE_TOKEN_FILE: &str = "jetski-standalone-oauth-token-unified";
 const MAX_STATE_DB_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_STATE_VALUE_BYTES: usize = 256 * 1024;
+const MAX_TOKEN_FILE_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct LocalIdentity {
@@ -126,20 +133,55 @@ fn find_matching_account<'a>(
     None
 }
 
-fn read_classic_or_cli_identity() -> Option<LocalIdentity> {
-    if let Ok(Some(cred)) = super::super::desktop_launch::windows::read_credential(KEYRING_TARGET) {
-        if let Some(identity) = parse_keyring_bytes(&cred.bytes) {
-            return Some(identity);
-        }
+fn is_unified_session_active(gemini_dir: &Path) -> bool {
+    std::fs::metadata(gemini_dir.join(UNIFIED_SESSION_FLAG)).is_ok()
+}
+
+fn read_token_file_identity(path: &Path) -> Option<LocalIdentity> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_TOKEN_FILE_BYTES {
+        return None;
     }
-    let home = home_dir()?;
-    let gemini_dir = home.join(".gemini");
-    let snap = profile::read_token_file(&gemini_dir).ok().flatten()?;
+    let mut raw = std::fs::read_to_string(path).ok()?;
+    let snap = profile::parse_native_token_text(&raw);
+    raw.zeroize();
+    let snap = snap?;
     let identity = LocalIdentity {
         refresh_token: snap.refresh_token,
         email: snap.email.to_ascii_lowercase(),
     };
     (!identity.is_empty()).then_some(identity)
+}
+
+fn read_file_slot_identity(gemini_dir: &Path, unified: bool) -> Option<LocalIdentity> {
+    let candidates = if unified {
+        [UNIFIED_CLI_TOKEN_REL, UNIFIED_STANDALONE_TOKEN_FILE]
+    } else {
+        [LEGACY_CLI_TOKEN_REL, LEGACY_STANDALONE_TOKEN_FILE]
+    };
+    for rel in candidates {
+        if let Some(identity) = read_token_file_identity(&gemini_dir.join(rel)) {
+            return Some(identity);
+        }
+    }
+    None
+}
+
+fn read_classic_or_cli_identity() -> Option<LocalIdentity> {
+    let gemini_dir = home_dir().map(|home| home.join(".gemini"));
+    let unified = gemini_dir.as_deref().is_some_and(is_unified_session_active);
+    let keyring_target = if unified {
+        UNIFIED_KEYRING_TARGET
+    } else {
+        LEGACY_KEYRING_TARGET
+    };
+    if let Ok(Some(cred)) = super::super::desktop_launch::windows::read_credential(keyring_target) {
+        if let Some(identity) = parse_keyring_bytes(&cred.bytes) {
+            return Some(identity);
+        }
+    }
+    let gemini_dir = gemini_dir?;
+    read_file_slot_identity(&gemini_dir, unified)
 }
 
 fn parse_keyring_bytes(bytes: &[u8]) -> Option<LocalIdentity> {
@@ -573,5 +615,48 @@ mod tests {
             matched.get("acc-2"),
             Some(&vec!["Antigravity IDE".to_string()])
         );
+    }
+
+    #[test]
+    fn selects_unified_or_legacy_file_slot_by_session_flag() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let gemini = dir.path();
+        let cli_dir = gemini.join("antigravity-cli");
+        std::fs::create_dir_all(&cli_dir).expect("mkdir cli");
+        std::fs::write(
+            cli_dir.join("antigravity-oauth-token"),
+            json!({
+                "token": { "access_token": "ya29.old", "refresh_token": "1//legacy-rt" },
+                "id_token_email": "legacy@example.com"
+            })
+            .to_string(),
+        )
+        .expect("write legacy");
+
+        // 无统一会话标记时走旧槽
+        assert!(!is_unified_session_active(gemini));
+        let legacy = read_file_slot_identity(gemini, false).expect("legacy slot");
+        assert_eq!(legacy.email, "legacy@example.com");
+        assert_eq!(legacy.refresh_token, "1//legacy-rt");
+
+        // 存在统一会话标记但统一槽为空时，不得回退到旧槽
+        std::fs::write(gemini.join(UNIFIED_SESSION_FLAG), b"").expect("write flag");
+        assert!(is_unified_session_active(gemini));
+        assert!(read_file_slot_identity(gemini, true).is_none());
+
+        // 统一槽有凭据时，精确读取统一槽
+        std::fs::write(
+            cli_dir.join("antigravity-oauth-token-unified"),
+            json!({
+                "token": { "access_token": "ya29.uni", "refresh_token": "1//unified-rt" },
+                "unified": true,
+                "id_token_email": "unified@example.com"
+            })
+            .to_string(),
+        )
+        .expect("write unified");
+        let unified = read_file_slot_identity(gemini, true).expect("unified slot");
+        assert_eq!(unified.email, "unified@example.com");
+        assert_eq!(unified.refresh_token, "1//unified-rt");
     }
 }
