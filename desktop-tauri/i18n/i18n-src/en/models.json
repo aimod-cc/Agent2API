@@ -968,5 +968,15 @@
   "：": ": ",
   "：这里的模型不会出现在其他家，别名也只在这一家内生效。改名称 / 协议 / Base URL 在账号页该家账号的「设置」→ 提供商一栏；整家不要了，鼠标移到左栏这家上点 × 删除（连同名下账号）。": ": the models here won't appear under other providers, and aliases take effect only within this provider. To change the name / protocol / Base URL, use the “Settings” → Provider section of this provider's account on the Accounts page; to remove the whole provider, hover over it in the left rail and click × to delete it (along with its accounts).",
   "；其中 {keys} 由 models.dev 补齐": "; {keys} filled in by models.dev",
-  "；首个失败：{error}": "; first failure: {error}"
+  "；首个失败：{error}": "; first failure: {error}",
+  "行为指纹": "Fingerprint",
+  "模型行为指纹探测结论，结果持久化保存在本地，点击单元格可查看详情或重新探测": "Behavioral fingerprint probe result persisted locally. Click a cell to view details or re-probe.",
+  "非对话模型暂不支持行为指纹检测": "Behavioral fingerprinting is not supported for non-chat models",
+  "尚未进行行为指纹探测，点击发起探测": "Not probed yet. Click to start behavioral fingerprint probing.",
+  "未探测": "Not probed",
+  "已固化指纹": "Saved fingerprint",
+  "已清除该模型的指纹标记": "Cleared saved fingerprint for this model",
+  "清除指纹标记失败，请稍后重试": "Failed to clear fingerprint record, please try again later",
+  "指纹参考库已更新，当前仍保留旧标记，可按需重新探测以刷新。": "The reference bank has been updated. The previous result is kept; re-probe whenever you want to refresh it.",
+  "清除标记": "Clear badge"
 }

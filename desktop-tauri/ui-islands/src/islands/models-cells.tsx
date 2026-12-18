@@ -8,6 +8,7 @@ import type { ManageModel } from './models-custom-source'
 import { bindingReasoningLevel, modelReasoning } from './models-reasoning'
 import { testBlockReason, type ModelTestTarget } from './model-test-dialog'
 import { fingerprintVerdictMeta, useLastFingerprint } from './model-fingerprint-store'
+import { useLastConnectivityTest } from './model-test-store'
 import { isNonChatModel } from './models-batch-test-dialog'
 import {
   BOOLEAN_KEYS, CAPABILITY_LABELS, capabilitiesOf, capabilityState, capabilityTip, capSourceOf,
@@ -92,6 +93,7 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
   const pending = pendingProp ?? getSnapshot().pending
   const busyRow = pending.has(rowKeyOf(model))
   const lastFingerprint = useLastFingerprint(model.provider || '', model.id)
+  const lastConnectivity = useLastConnectivityTest(model.provider || '', model.id)
   const showRateCol = columns.some(col => col.key === 'rate')
   const showVisibilityCol = columns.some(col => col.key === 'visibility')
   const showSourceCol = columns.some(col => col.key === 'source')
@@ -387,6 +389,33 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
                 </Badge>
               ) : null}
 
+              {lastConnectivity ? (() => {
+                const isRunning = lastConnectivity.status === 'running' || lastConnectivity.status === 'queued'
+                const isOk = lastConnectivity.status === 'ok'
+                const ms = lastConnectivity.ttftMs ?? lastConnectivity.totalMs
+                const text = isRunning
+                  ? t('测试中')
+                  : isOk
+                    ? (typeof ms === 'number' && ms > 0 ? `✓ ${Math.round(ms)}ms` : `✓ ${t('可用')}`)
+                    : (lastConnectivity.httpStatus ? `${t('失败')} ${lastConnectivity.httpStatus}` : t('失败'))
+                return (
+                  <button
+                    type='button'
+                    className={cn(
+                      'mm-test-pill',
+                      isRunning ? 'is-running' : isOk ? 'is-ok' : 'is-fail',
+                    )}
+                    title={t('上次连通性测试（{at}）：{summary}', { at: lastConnectivity.at, summary: lastConnectivity.summary })}
+                    onClick={e => {
+                      e.stopPropagation()
+                      setTestTarget({ provider: row.provider || '', id: row.id, initialMode: 'connectivity' })
+                    }}
+                  >
+                    <i className='mm-test-dot' aria-hidden='true' />
+                    <span>{text}</span>
+                  </button>
+                )
+              })() : null}
             </div>
             {(row.name && row.name !== row.id) || isCustomModel ? (
               <div className='mm-model-subrow'>
@@ -405,7 +434,7 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
                     {explicitProtocol ? ` · ${t('独立')}` : (inferredProtocol && inferredProtocol !== defaultProtocol ? ` · ${t('自动')}` : '')}
                   </button>
                 ) : null}
-              </div>
+            </div>
             ) : null}
           </TableCell>
         )
@@ -460,7 +489,6 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
               }}
             >
               <span className='mm-fp-empty-badge'>{t('未探测')}</span>
-              <span className='mm-fp-sub'>{t('点击探测')}</span>
             </Button>
           </TableCell>
         )

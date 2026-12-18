@@ -229,6 +229,9 @@
 
 /* 模型管理表：单元格防内容撑溢 + 最后一列「操作」固定在右侧（桌面端） */
 @media (min-width: 768px) {
+  .page[data-page="gateway"] .models-table {
+    min-width: 1080px;
+  }
   .page[data-page="gateway"] .models-table td {
     overflow: hidden;
   }

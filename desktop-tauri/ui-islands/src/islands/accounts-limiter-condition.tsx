@@ -33,7 +33,40 @@ const WEEKDAYS: Array<{ day: number; label: () => string }> = [
   { day: 7, label: () => t('周日') },
 ]
 
-const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
+const START_HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/
+const END_HHMM_RE = /^(([01]\d|2[0-3]):([0-5]\d)|24:00)$/
+
+function offsetZoneValue(offset: number | null | undefined): string {
+  if (offset === 480) return 'beijing'
+  if (offset === 0) return 'utc'
+  if (typeof offset === 'number' && Number.isFinite(offset)) return `offset:${offset}`
+  return 'local'
+}
+
+function formatOffsetLabel(offset: number): string {
+  const sign = offset >= 0 ? '+' : '-'
+  const abs = Math.abs(offset)
+  const h = Math.floor(abs / 60)
+  const m = abs % 60
+  return m ? `UTC${sign}${h}:${String(m).padStart(2, '0')}` : `UTC${sign}${h}`
+}
+
+function offsetZoneLabel(offset: number | null | undefined): string {
+  if (offset === 480) return t('北京时间（UTC+8）')
+  if (offset === 0) return 'UTC'
+  if (typeof offset === 'number' && Number.isFinite(offset)) return formatOffsetLabel(offset)
+  return t('服务器本地时区')
+}
+
+function parseOffsetZone(zone: string | null): number | null {
+  if (zone === 'beijing') return 480
+  if (zone === 'utc') return 0
+  if (zone && zone.startsWith('offset:')) {
+    const parsed = Number(zone.slice(7))
+    if (Number.isInteger(parsed) && parsed >= -720 && parsed <= 840) return parsed
+  }
+  return null
+}
 
 type Draft = {
   condition: LimiterCondition
@@ -211,8 +244,8 @@ export function LimiterConditionDialog({ account, provider, value, allowBalance 
         setError(t('周期时段最多支持 12 个时间段')); return
       }
       for (const range of ranges) {
-        if (!HHMM_RE.test(range.start) || !HHMM_RE.test(range.end)) {
-          setError(t('时间格式必须为 HH:MM（例如 09:00）')); return
+        if (!START_HHMM_RE.test(range.start) || !END_HHMM_RE.test(range.end)) {
+          setError(t('时间格式必须为 HH:MM（结束时间支持 24:00）')); return
         }
         if (range.start === range.end) {
           setError(t('时间段的开始时间与结束时间不能相同')); return
@@ -356,7 +389,7 @@ export function LimiterConditionDialog({ account, provider, value, allowBalance 
                 <Input type='time' value={range.start} className='w-[125px]' aria-label={t('开始时间')}
                   onChange={event => updateRange(index, { start: event.currentTarget.value })} />
                 <span className='text-xs text-muted-foreground'>–</span>
-                <Input type='time' value={range.end} className='w-[125px]' aria-label={t('结束时间')}
+                <Input type={range.end === '24:00' ? 'text' : 'time'} value={range.end} className='w-[125px]' aria-label={t('结束时间')}
                   onChange={event => updateRange(index, { end: event.currentTarget.value })} />
                 <Button type='button' variant='ghost' size='xs' disabled={schedule.ranges.length <= 1}
                   onClick={() => removeRange(index)}>{t('删除')}</Button>
@@ -368,15 +401,18 @@ export function LimiterConditionDialog({ account, provider, value, allowBalance 
           </Field>
           <Field orientation='horizontal' className='field-row'>
             <FieldLabel>{t('生效时区')}</FieldLabel>
-            <Select value={schedule.utcOffsetMinutes === 480 ? 'beijing' : schedule.utcOffsetMinutes === 0 ? 'utc' : 'local'}
-              onValueChange={zone => updateSchedule({ utcOffsetMinutes: zone === 'beijing' ? 480 : zone === 'utc' ? 0 : null })}>
+            <Select value={offsetZoneValue(schedule.utcOffsetMinutes)}
+              onValueChange={zone => updateSchedule({ utcOffsetMinutes: parseOffsetZone(zone) })}>
               <SelectTrigger className='min-w-[190px]'><SelectValue>
-                {schedule.utcOffsetMinutes === 480 ? t('北京时间（UTC+8）') : schedule.utcOffsetMinutes === 0 ? 'UTC' : t('服务器本地时区')}
+                {offsetZoneLabel(schedule.utcOffsetMinutes)}
               </SelectValue></SelectTrigger>
               <SelectContent>
                 <SelectItem value='local'>{t('服务器本地时区')}</SelectItem>
                 <SelectItem value='beijing'>{t('北京时间（UTC+8）')}</SelectItem>
                 <SelectItem value='utc'>UTC</SelectItem>
+                {typeof schedule.utcOffsetMinutes === 'number' && schedule.utcOffsetMinutes !== 480 && schedule.utcOffsetMinutes !== 0
+                  ? <SelectItem value={`offset:${schedule.utcOffsetMinutes}`}>{formatOffsetLabel(schedule.utcOffsetMinutes)}</SelectItem>
+                  : null}
               </SelectContent>
             </Select>
           </Field>

@@ -440,8 +440,8 @@ export const PluginStoreListRow = React.memo(function PluginStoreListRow({ name,
             <span className='truncate text-[11px] tabular-nums text-muted-foreground'>· {footerMeta}</span>
           ) : null}
           {parsePluginPublishedAtMs(publishedAt) > 0 ? (
-            <span className='inline-flex items-center gap-1 text-[11px] text-muted-foreground'>
-              <span aria-hidden='true'>·</span>
+            <span className='inline-flex items-center gap-1 text-[11px] text-muted-foreground sm:hidden'>
+              <span className='opacity-40' aria-hidden='true'>·</span>
               <PluginUpdatedTime publishedAt={publishedAt} emphasized={emphasizeUpdated} t={t} />
             </span>
           ) : null}
@@ -450,6 +450,9 @@ export const PluginStoreListRow = React.memo(function PluginStoreListRow({ name,
       </div>
       {metadata ? <div className='hidden shrink-0 items-center lg:flex'>{metadata}</div> : null}
       <div className='hidden shrink-0 items-center gap-3 text-[11px] text-muted-foreground sm:flex'>
+        {parsePluginPublishedAtMs(publishedAt) > 0
+          ? <span className='inline-flex w-[96px] justify-end'><PluginUpdatedTime publishedAt={publishedAt} emphasized={emphasizeUpdated} t={t} /></span>
+          : <span className='w-[96px]' />}
         <PluginDownloadCount downloads={downloads} t={t} />
         {version ? <span className='w-14 text-right tabular-nums'>v{version}</span> : <span className='w-14' />}
         <span className={cn('inline-flex w-16 items-center gap-1.5', running && 'text-success', failed && 'text-warning')}>

@@ -223,6 +223,8 @@ pub const RESERVED_KV_KEYS: &[&str] = &[
     "accountWarmupState",
     // Codex 重置卡未决兑换记录（防网络超时重试重复扣卡，core::providers::codex_subscription::reset_credits）。
     "codexResetCreditPending",
+    // 模型行为指纹持久化探测结果（core::fingerprint::records）：本地探测记录，不进云同步，也不能在保存网关配置时被清空。
+    "modelFingerprintRecords",
 ];
 
 /// 这个键是否属于「其它零散状态」（即不归网关配置管）。

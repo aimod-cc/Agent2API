@@ -101,6 +101,56 @@ describe('RequestsPage 切页回顶与静默刷新滚动行为', () => {
     expect(new URLSearchParams(queries[queries.length - 1]).get('offset')).toBe(page2Offset)
   })
 
+  it('超过 30 条启用虚拟滚动时，切回请求日志仍能回顶并保持静默刷新位置', async () => {
+    const origRect = HTMLElement.prototype.getBoundingClientRect
+    const origRO = globalThis.ResizeObserver
+    class StubRO { observe() {} unobserve() {} disconnect() {} }
+    globalThis.ResizeObserver = StubRO as unknown as typeof ResizeObserver
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.id === 'req-list') {
+        return { width: 1000, height: 480, top: 0, left: 0, bottom: 480, right: 1000, x: 0, y: 0, toJSON() {} }
+      }
+      return { width: 1000, height: 48, top: 0, left: 0, bottom: 48, right: 1000, x: 0, y: 0, toJSON() {} }
+    }
+    try {
+      const desk = (window as unknown as { workbuddyDesktop: { getStatsRequests: unknown } }).workbuddyDesktop
+      desk.getStatsRequests = vi.fn(async () => ({
+        entries: makeEntries(40, 'virt'),
+        total: 40,
+        matched: 40,
+        running: 0,
+        requestLogEnabled: true,
+      }))
+      vi.resetModules()
+      await import('./requests-page')
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('wb:page', { detail: 'requests' }))
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      const list = document.getElementById('req-list') as HTMLDivElement | null
+      expect(list).not.toBeNull()
+      list!.scrollTop = 480
+      const app = window.wbApp as { currentPage: string }
+      app.currentPage = 'overview'
+      act(() => { window.dispatchEvent(new CustomEvent('wb:page', { detail: 'overview' })) })
+      app.currentPage = 'requests'
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent('wb:page', { detail: 'requests' }))
+        await window.wbRequestsPanel?.load()
+      })
+      expect(list!.scrollTop).toBe(0)
+      list!.scrollTop = 360
+      await act(async () => {
+        await window.wbRequestsPanel?.load({ silent: true })
+      })
+      expect(list!.scrollTop).toBe(360)
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = origRect
+      globalThis.ResizeObserver = origRO
+    }
+  })
+
   it('page-logs.css 的 .log-list 禁用浏览器的滚动锚定以防顶部插入新请求时自动下滚', () => {
     const css = readFileSync(resolve(process.cwd(), '../ui/css/page-logs.css'), 'utf-8')
     const match = css.match(/\.log-list\s*\{[\s\S]*?\}/)

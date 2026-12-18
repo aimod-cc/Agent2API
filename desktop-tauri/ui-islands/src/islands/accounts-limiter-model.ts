@@ -163,7 +163,7 @@ export function tokenCount(value: number): string {
 
 export function readingText(reading: LimiterReading | undefined, condition: LimiterCondition, account?: AccountRecord): string {
   if (condition.metric === 'time_window') {
-    if (!reading?.known) return t('暂无读数')
+    if (!reading?.known) return reading?.reason ? reading.reason : t('暂无读数')
     if (reading.reason) return reading.reason
     return reading.hit ? t('当前处于限制时段') : t('当前在可用时段内')
   }

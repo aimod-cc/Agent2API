@@ -126,7 +126,7 @@
   "{scope}余额查询完成（有 {n} 个失败）": "Consulta de {scope} concluída ({n} falharam)",
   "{scope}余额查询已取消": "Consulta de {scope} cancelada",
   "{sec} 秒": "{sec} s",
-  "{shown} / {total} 个": "",
+  "{shown} / {total} 个": "{shown} / {total}",
   "{text}过期": "Expira {text}",
   "{text}过期（{full}）": "Expira {text} ({full})",
   "{time} 到期": "expira em {time}",
@@ -1502,5 +1502,7 @@
   "，只对 OpenCode Zen 这类上游有意义，别的家请关掉。": ", o que só faz sentido para upstreams como o OpenCode Zen; desligue esta opção para os outros.",
   "，已达到上限": ", limite atingido",
   "：到「网络代理」页的「订阅管理」里点「同步 Clash Verge」把出口导进池后即可选 —— 那样能集中测试、也能被多个账号共用。": ": acesse a página 「Proxy de rede」, abra 「Gerenciar assinaturas」 e clique em 「Sincronizar Clash Verge」 para importar as saídas para o pool; assim elas poderão ser selecionadas — desse jeito é possível testar de forma centralizada e compartilhar entre várias contas.",
-  "；": "; "
+  "；": "; ",
+  "时间格式必须为 HH:MM（结束时间支持 24:00）": "O horário deve estar no formato HH:MM (término aceita 24:00)",
+  "{n} 个": "{n}"
 }

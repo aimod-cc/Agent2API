@@ -20,6 +20,8 @@ const MAX_URL_BYTES: usize = 8192;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 /// 接收图片正文时相邻两片数据的最大空闲间隔：只要持续有字节到达就不半路掐断
 const CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(25);
+/// 非最后一条备用出口的兜底上限（防止首条代理吃光 150s 总预算，饿死后续备用出口）
+const NON_FINAL_ROUTE_TIMEOUT: Duration = Duration::from_secs(45);
 /// 单一出口的整图下载兜底上限（含同出口重试）
 const SINGLE_ROUTE_TIMEOUT: Duration = Duration::from_secs(120);
 /// 含备用出口回退时的整次下载总上限
@@ -49,6 +51,8 @@ enum AttemptError {
 fn route_attempt_limit(proxy: Option<&ResolvedProxy>, has_more: bool) -> usize {
     if proxy.is_none() && has_more {
         1
+    } else if has_more {
+        2
     } else {
         MAX_ATTEMPTS_PER_ROUTE
     }
@@ -61,6 +65,7 @@ fn retry_backoff(attempt: usize) -> Duration {
 
 fn is_retryable_http_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 429 | 500..=599)
+        && !matches!(status.as_u16(), 501 | 505)
 }
 
 fn invalid(message: &str) -> proto::WireError {
@@ -333,7 +338,7 @@ pub(super) async fn download(
                 ))
             };
             let route_result = if has_more {
-                tokio::time::timeout(SINGLE_ROUTE_TIMEOUT, run_route)
+                tokio::time::timeout(NON_FINAL_ROUTE_TIMEOUT, run_route)
                     .await
                     .unwrap_or_else(|_| {
                         Err(AttemptError::Retryable(proto::WireError::with_code(
@@ -376,13 +381,13 @@ async fn request_via_candidate(
         checked_url(&url).map_err(AttemptError::Fatal)?;
         let client = if let Some(proxy) = proxy {
             crate::server::core::egress::image_download_client(Some(proxy), false, "", &[])
-                .map_err(|_| AttemptError::Retryable(super::error("无法创建公共图片下载连接")))?
+                .map_err(|_| AttemptError::Fatal(super::error("无法创建公共图片下载连接")))?
         } else {
             let (host, addresses) = addresses(&url, has_proxy_fallback).await?;
             // 复用宿主现有 no_proxy + no_redirect + resolve_to_addrs 客户端；
             // TLS 仍验证 URL 的原始域名，不使用插件请求头或任何凭据头。
             crate::server::core::egress::image_download_client(None, false, &host, &addresses)
-                .map_err(|_| AttemptError::Retryable(super::error("无法创建公共图片下载连接")))?
+                .map_err(|_| AttemptError::Fatal(super::error("无法创建公共图片下载连接")))?
         };
         // 不在 reqwest 请求上绑死整包超时，改由下方分别守护响应头超时与逐分片空闲超时，
         // 避免高清大图正在稳定传输时被整包短超时半路掐断。
@@ -458,9 +463,9 @@ async fn request_via_candidate(
                     }
                 })?;
             let Some(chunk) = chunk else { break; };
-            // 即使这片越界、之后图片无效或下载失败，也不返还已经读取的累计预算。
-            *downloaded = (*downloaded).saturating_add(chunk.len());
-            if *downloaded > MAX_TOTAL_BYTES || bytes.len().saturating_add(chunk.len()) > budget {
+            // 仅暂存单次尝试的字节，成功落盘后再计入累计预算，避免大图半途断流重试时误报超限。
+            if bytes.len().saturating_add(chunk.len()) > budget {
+                *downloaded = (*downloaded).saturating_add(bytes.len()).saturating_add(chunk.len()).min(MAX_TOTAL_BYTES + 1);
                 return Err(AttemptError::Fatal(limit("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 128 MiB 限制")));
             }
             memory.grow(chunk.len()).map_err(AttemptError::Fatal)?;
@@ -470,6 +475,7 @@ async fn request_via_candidate(
             return Err(AttemptError::Fatal(super::error("公共图片内容为空")));
         }
         let mime = detect_image_mime(&bytes).map_err(AttemptError::Fatal)?;
+        *downloaded = (*downloaded).saturating_add(bytes.len());
         return Ok(Image { bytes, mime });
     }
     Err(AttemptError::Fatal(super::error("公共图片跳转超过 3 次限制")))
@@ -552,7 +558,8 @@ mod tests {
         let proxy = test_proxy(7890);
         // 账号专属代理或最终出口允许同出口重试，避免单次网络抖动直接丢失已扣费图片
         assert_eq!(route_attempt_limit(Some(&proxy), false), MAX_ATTEMPTS_PER_ROUTE);
-        assert_eq!(route_attempt_limit(Some(&proxy), true), MAX_ATTEMPTS_PER_ROUTE);
+        // 存在备用出口时，非最后一条代理收紧重试次数，防止吃光总超时预算
+        assert_eq!(route_attempt_limit(Some(&proxy), true), 2);
         assert_eq!(route_attempt_limit(None, false), MAX_ATTEMPTS_PER_ROUTE);
         // 存在备用代理时，直连快探仍保持单次快速失败并切换代理
         assert_eq!(route_attempt_limit(None, true), 1);
@@ -565,6 +572,8 @@ mod tests {
         assert!(is_retryable_http_status(reqwest::StatusCode::TOO_MANY_REQUESTS));
         assert!(is_retryable_http_status(reqwest::StatusCode::BAD_GATEWAY));
         assert!(is_retryable_http_status(reqwest::StatusCode::GATEWAY_TIMEOUT));
+        assert!(!is_retryable_http_status(reqwest::StatusCode::NOT_IMPLEMENTED));
+        assert!(!is_retryable_http_status(reqwest::StatusCode::HTTP_VERSION_NOT_SUPPORTED));
         assert!(!is_retryable_http_status(reqwest::StatusCode::FORBIDDEN));
         assert!(!is_retryable_http_status(reqwest::StatusCode::NOT_FOUND));
     }

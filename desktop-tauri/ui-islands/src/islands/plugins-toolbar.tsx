@@ -97,7 +97,7 @@ export const PluginPageToolbar = React.memo(function PluginPageToolbar({
         />
 
         <Select value={sort} onValueChange={next => { if (next) onSort(next as PluginSortKey) }}>
-          <SelectTrigger className='h-[28px] w-[108px] px-2 text-xs' aria-label={t('排序方式')}>
+          <SelectTrigger className='h-[28px] w-auto min-w-[108px] max-w-[196px] px-2 text-xs' aria-label={t('排序方式')} title={sortLabel(sort)}>
             <SelectValue>{sortLabel(sort)}</SelectValue>
           </SelectTrigger>
           <SelectContent>

@@ -80,7 +80,7 @@
 .routing-rebind-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
 .routing-rebind-meta > span { color: var(--text-3); min-width: 68px; flex: none; }
 .routing-rebind-meta > b { font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
-.routing-rebind-list { display: flex; flex-direction: column; gap: 12px; max-height: 360px; overflow-y: auto; padding-right: 2px; }
+.routing-rebind-list { display: flex; flex-direction: column; gap: 12px; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 2px; }
 .routing-rebind-loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 28px 0; color: var(--text-3); font-size: 13px; }
 .routing-rebind-group { display: flex; flex-direction: column; gap: 6px; }
 .routing-rebind-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 2px; }

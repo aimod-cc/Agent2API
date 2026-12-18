@@ -205,7 +205,14 @@ export type StickyEntry = {
   remainingMs: number
   hits: number
 }
-export type StickyCandidateState = 'usable' | 'cooldown' | 'disabled' | 'no-credentials' | 'model-unavailable'
+export type StickyCandidateState =
+  | 'usable'
+  | 'cooldown'
+  | 'limiter-deprioritized'
+  | 'limiter-blocked'
+  | 'disabled'
+  | 'no-credentials'
+  | 'model-unavailable'
 export type StickyCandidate = {
   candidateId: string
   accountId: string

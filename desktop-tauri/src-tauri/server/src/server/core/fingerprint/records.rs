@@ -55,16 +55,16 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn read_map(conn: &Connection) -> BTreeMap<String, SavedFingerprintRecord> {
+fn read_map(conn: &Connection) -> Result<BTreeMap<String, SavedFingerprintRecord>, String> {
     let raw: Option<String> = conn
         .query_row("SELECT value FROM kv WHERE key = ?1", params![KV_KEY], |row| row.get(0))
         .optional()
-        .ok()
-        .flatten();
+        .map_err(|err| format!("读取指纹记录失败：{err}"))?;
     let Some(text) = raw else {
-        return BTreeMap::new();
+        return Ok(BTreeMap::new());
     };
-    serde_json::from_str::<BTreeMap<String, SavedFingerprintRecord>>(&text).unwrap_or_default()
+    serde_json::from_str::<BTreeMap<String, SavedFingerprintRecord>>(&text)
+        .map_err(|err| format!("解析已保存的指纹记录失败：{err}"))
 }
 
 fn write_map(conn: &Connection, map: &BTreeMap<String, SavedFingerprintRecord>) -> Result<(), String> {
@@ -81,7 +81,13 @@ fn write_map(conn: &Connection, map: &BTreeMap<String, SavedFingerprintRecord>) 
 /// 读取全部已固化的指纹标记（按更新时间倒序）。
 pub fn list(db: &Db) -> Vec<SavedFingerprintRecord> {
     let mut items: Vec<SavedFingerprintRecord> = db
-        .with(|conn| read_map(conn).into_values().collect())
+        .with(|conn| match read_map(conn) {
+            Ok(map) => map.into_values().collect(),
+            Err(err) => {
+                eprintln!("[fingerprint] {err}");
+                Vec::new()
+            }
+        })
         .unwrap_or_default();
     items.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
     items
@@ -125,7 +131,7 @@ pub fn upsert(db: &Db, mut record: SavedFingerprintRecord) -> Result<SavedFinger
         let tx = conn
             .unchecked_transaction()
             .map_err(|err| format!("开启事务失败：{err}"))?;
-        let mut map = read_map(&tx);
+        let mut map = read_map(&tx)?;
         map.insert(key, saved.clone());
         write_map(&tx, &map)?;
         tx.commit().map_err(|err| format!("提交指纹记录失败：{err}"))?;
@@ -151,7 +157,7 @@ pub fn delete(db: &Db, provider: &str, model: &str) -> Result<bool, String> {
         let tx = conn
             .unchecked_transaction()
             .map_err(|err| format!("开启事务失败：{err}"))?;
-        let mut map = read_map(&tx);
+        let mut map = read_map(&tx)?;
         let removed = map.remove(&key).is_some();
         if removed {
             write_map(&tx, &map)?;
@@ -246,5 +252,23 @@ mod tests {
         let items = list(&db);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].model, "m2");
+    }
+
+    #[test]
+    fn kv_key_is_reserved_and_survives_gateway_config_save() {
+        assert!(
+            crate::server::db::schema::is_reserved(KV_KEY),
+            "modelFingerprintRecords must be in RESERVED_KV_KEYS"
+        );
+        let (db, _temp) = TempDb::open("fp-reserved");
+        upsert(&db, sample("anthropic", "claude-opus-4-6", "match", "2026-12-18")).unwrap();
+        let mut cfg = serde_json::Map::new();
+        cfg.insert("logRetentionDays".to_string(), serde_json::json!(14));
+        db.with_mut(|conn| crate::server::config::sql::write_conn(conn, &cfg))
+            .expect("db available")
+            .expect("config save should succeed");
+        let items = list(&db);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].model, "claude-opus-4-6");
     }
 }

@@ -118,7 +118,7 @@ export type LastFingerprintBadge = {
 
 type FingerprintPersistenceBridge = {
   workbuddyDesktop?: {
-    getFingerprintRecords?(): Promise<{ records?: SavedFingerprintRecord[] } | null | undefined>
+    getFingerprintRecords?(): Promise<{ records?: SavedFingerprintRecord[]; bank_built_at?: string | null } | null | undefined>
     saveFingerprintRecord?(payload: SavedFingerprintRecord): Promise<{ ok?: boolean; record?: SavedFingerprintRecord } | null | undefined>
     deleteFingerprintRecord?(payload: { provider: string; model: string }): Promise<{ ok?: boolean; deleted?: boolean } | null | undefined>
   }
@@ -157,6 +157,9 @@ export function fingerprintVerdictMeta(verdict: FingerprintVerdict): {
 
 const store = new Map<string, LastFingerprintBadge>()
 const listeners = new Set<() => void>()
+const mutationVersions = new Map<string, number>()
+let mutationSeq = 0
+let loadSeq = 0
 let revision = 0
 let currentBankBuiltAt: string | null = null
 let hasLoaded = false
@@ -223,21 +226,37 @@ export async function loadPersistedFingerprints(force = false): Promise<void> {
     hasLoaded = true
     return
   }
+  const ticket = ++loadSeq
+  const startMutationSeq = mutationSeq
   const run = (async () => {
     try {
       const res = await api.getFingerprintRecords!()
+      if (ticket !== loadSeq) return
+      if (typeof res?.bank_built_at === 'string' && res.bank_built_at.trim()) {
+        currentBankBuiltAt = res.bank_built_at.trim()
+      }
       const records = Array.isArray(res?.records) ? res.records : []
-      if (force) store.clear()
+      const seenKeys = new Set<string>()
       for (const record of records) {
         if (!record?.provider || !record?.model) continue
         const badge = toBadge(record)
         if (!badge) continue
         const key = makeKey(record.provider, record.model)
+        seenKeys.add(key)
+        // 请求期间发生过本地写入或删除的条目，不被旧快照覆盖或复活
+        if ((mutationVersions.get(key) ?? 0) > startMutationSeq) continue
         const existing = store.get(key)
         if (!force && existing?.updatedAtMs && badge.updatedAtMs && existing.updatedAtMs > badge.updatedAtMs) {
           continue
         }
         store.set(key, badge)
+      }
+      if (force) {
+        for (const key of Array.from(store.keys())) {
+          if (seenKeys.has(key)) continue
+          if ((mutationVersions.get(key) ?? 0) > startMutationSeq) continue
+          store.delete(key)
+        }
       }
       hasLoaded = true
       notify()
@@ -273,7 +292,9 @@ export function setLastFingerprint(
     updatedAtMs,
     at: formatFingerprintTime(updatedAtMs),
   }
-  store.set(makeKey(provider, modelId), next)
+  const key = makeKey(provider, modelId)
+  mutationVersions.set(key, ++mutationSeq)
+  store.set(key, next)
   notify()
 
   const api = persistenceBridge()
@@ -298,17 +319,23 @@ export function setLastFingerprint(
 export async function clearLastFingerprint(provider: string, modelId: string): Promise<boolean> {
   if (!provider || !modelId) return false
   const key = makeKey(provider, modelId)
-  const existed = store.delete(key)
-  if (existed) notify()
+  const prev = store.get(key)
   const api = persistenceBridge()
   if (api?.deleteFingerprintRecord) {
     try {
       const res = await api.deleteFingerprintRecord({ provider, model: modelId })
-      return Boolean(res?.deleted ?? existed)
+      if (!res || res.ok === false) return false
+      mutationVersions.set(key, ++mutationSeq)
+      const deleted = Boolean(res.deleted ?? prev)
+      if (store.delete(key)) notify()
+      return deleted || Boolean(prev)
     } catch {
-      return existed
+      return false
     }
   }
+  mutationVersions.set(key, ++mutationSeq)
+  const existed = store.delete(key)
+  if (existed) notify()
   return existed
 }
 
@@ -344,6 +371,9 @@ export function useLastFingerprint(provider: string, modelId: string): LastFinge
 /** 仅用于单元测试重置模块状态 */
 export function __resetFingerprintStoreForTest(): void {
   store.clear()
+  mutationVersions.clear()
+  mutationSeq = 0
+  loadSeq = 0
   currentBankBuiltAt = null
   hasLoaded = false
   inflightLoad = null

@@ -134,6 +134,29 @@ enum DownloadError {
 
 fn download_retryable_status(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 429 | 500..=599)
+        && !matches!(status.as_u16(), 501 | 505)
+}
+
+async fn retry_download<F, Fut>(mut op: F, backoff_ms: &[u64]) -> Result<Vec<u8>, GatewayError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<u8>, DownloadError>>,
+{
+    let mut last_error = None;
+    for attempt in 0..DOWNLOAD_MAX_ATTEMPTS {
+        match op().await {
+            Ok(bytes) => return Ok(bytes),
+            Err(DownloadError::Fatal(err)) => return Err(err),
+            Err(DownloadError::Retryable(err)) => {
+                last_error = Some(err);
+                if attempt + 1 < DOWNLOAD_MAX_ATTEMPTS && !backoff_ms.is_empty() {
+                    let backoff = backoff_ms[attempt.min(backoff_ms.len() - 1)];
+                    tokio::time::sleep(Duration::from_millis(backoff)).await;
+                }
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| failure("下载上游生成图片失败（未携带账号凭证）")))
 }
 
 pub(super) async fn download(
@@ -141,21 +164,7 @@ pub(super) async fn download(
     proxy: Option<&crate::server::core::proxies::ResolvedProxy>,
     system_proxy: bool,
 ) -> Result<Vec<u8>, GatewayError> {
-    let mut last_error = None;
-    for attempt in 0..DOWNLOAD_MAX_ATTEMPTS {
-        match download_once(link, proxy, system_proxy).await {
-            Ok(bytes) => return Ok(bytes),
-            Err(DownloadError::Fatal(err)) => return Err(err),
-            Err(DownloadError::Retryable(err)) => {
-                last_error = Some(err);
-                if attempt + 1 < DOWNLOAD_MAX_ATTEMPTS {
-                    let backoff = DOWNLOAD_RETRY_BACKOFF_MS[attempt.min(DOWNLOAD_RETRY_BACKOFF_MS.len() - 1)];
-                    tokio::time::sleep(Duration::from_millis(backoff)).await;
-                }
-            }
-        }
-    }
-    Err(last_error.unwrap_or_else(|| failure("下载上游生成图片失败（未携带账号凭证）")))
+    retry_download(|| download_once(link, proxy, system_proxy), &DOWNLOAD_RETRY_BACKOFF_MS).await
 }
 
 async fn download_once(
@@ -204,7 +213,7 @@ async fn download_once(
             host,
             &addresses,
         )
-        .map_err(|err| DownloadError::Retryable(failure(err)))?;
+        .map_err(|err| DownloadError::Fatal(failure(err)))?;
         let response = tokio::time::timeout(DOWNLOAD_HEADER_TIMEOUT, client.get(url.clone()).send())
             .await
             .map_err(|_| {
@@ -468,4 +477,64 @@ async fn normalize_inner(
         result["output_format"] = json!(format);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn retryable_status_excludes_deterministic_errors() {
+        assert!(download_retryable_status(reqwest::StatusCode::REQUEST_TIMEOUT));
+        assert!(download_retryable_status(reqwest::StatusCode::TOO_MANY_REQUESTS));
+        assert!(download_retryable_status(reqwest::StatusCode::BAD_GATEWAY));
+        assert!(download_retryable_status(reqwest::StatusCode::SERVICE_UNAVAILABLE));
+        assert!(download_retryable_status(reqwest::StatusCode::GATEWAY_TIMEOUT));
+        assert!(!download_retryable_status(reqwest::StatusCode::NOT_IMPLEMENTED));
+        assert!(!download_retryable_status(reqwest::StatusCode::HTTP_VERSION_NOT_SUPPORTED));
+        assert!(!download_retryable_status(reqwest::StatusCode::FORBIDDEN));
+        assert!(!download_retryable_status(reqwest::StatusCode::NOT_FOUND));
+    }
+
+    #[tokio::test]
+    async fn retry_download_recovers_after_transient_error_and_stops_on_fatal() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counter = attempts.clone();
+        let ok = retry_download(
+            || {
+                let c = counter.clone();
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        Err(DownloadError::Retryable(failure("transient")))
+                    } else {
+                        Ok(vec![1, 2, 3])
+                    }
+                }
+            },
+            &[1, 1],
+        )
+        .await
+        .expect("should recover on second attempt");
+        assert_eq!(ok, vec![1, 2, 3]);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+
+        let fatal_attempts = Arc::new(AtomicUsize::new(0));
+        let fatal_counter = fatal_attempts.clone();
+        let err = retry_download(
+            || {
+                let c = fatal_counter.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Err(DownloadError::Fatal(failure("forbidden")))
+                }
+            },
+            &[1, 1],
+        )
+        .await;
+        assert!(err.is_err());
+        assert_eq!(fatal_attempts.load(Ordering::SeqCst), 1);
+    }
 }

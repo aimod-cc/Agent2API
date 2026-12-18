@@ -1393,8 +1393,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                         size='2xs'
                         type='button'
                         onClick={() => {
-                          void clearLastFingerprint(provider, target.id).then(() => {
-                            toast(t('已清除该模型的指纹标记'))
+                          void clearLastFingerprint(provider, target.id).then(ok => {
+                            if (ok) toast(t('已清除该模型的指纹标记'))
+                            else toast(t('清除指纹标记失败，请稍后重试'), 'err')
                           })
                         }}
                       >

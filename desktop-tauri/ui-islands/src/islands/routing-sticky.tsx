@@ -21,6 +21,8 @@ function candidateStateBadge(item: StickyCandidate): { variant: 'brand' | 'succe
   if (item.current) return { variant: 'brand', label: t('当前绑定') }
   if (item.state === 'usable') return { variant: 'success', label: t('可用') }
   if (item.state === 'cooldown') return { variant: 'warning', label: t('限流冷却中') }
+  if (item.state === 'limiter-deprioritized') return { variant: 'warning', label: t('降级兜底中') }
+  if (item.state === 'limiter-blocked') return { variant: 'secondary', label: t('限制器拦截') }
   if (item.state === 'disabled') return { variant: 'secondary', label: t('已禁用') }
   if (item.state === 'no-credentials') return { variant: 'secondary', label: t('无凭证') }
   return { variant: 'destructive', label: t('模型不可用') }
@@ -121,40 +123,42 @@ function StickyRebindDialog({
   const keyLabel = stickyKeyLabel(data?.apiKeyName ?? entry.apiKeyName, data?.apiKeyId ?? entry.apiKeyId)
 
   return <Dialog open onOpenChange={open => { if (!open && !submitting) onClose() }}>
-    <DialogContent className='w-[min(680px,calc(100vw-48px))]'>
+    <DialogContent className='w-[min(680px,calc(100vw-48px))] max-h-[min(86vh,760px)]'>
       <DialogHeader>
         <RouteIcon name='route' />
         <DialogTitle>{t('强制改绑会话粘滞')}</DialogTitle>
         <Button variant='ghost' size='sm' disabled={loading || submitting} onClick={() => void loadCandidates()}>{t('刷新')}</Button>
       </DialogHeader>
-      <DialogBody>
-        <div className='routing-rebind-summary'>
-          <div className='routing-rebind-meta'>
-            <span>{t('原请求模型')}</span>
-            <b>{entry.model}</b>
-            {data?.groupName ? <Badge variant='info' shape='tag'>{t('路由组：{name}', { name: data.groupName })}</Badge> : null}
+      <DialogBody className='flex min-h-0 flex-col gap-3 overflow-hidden'>
+        <div className='shrink-0 space-y-2.5'>
+          <div className='routing-rebind-summary'>
+            <div className='routing-rebind-meta'>
+              <span>{t('原请求模型')}</span>
+              <b>{entry.model}</b>
+              {data?.groupName ? <Badge variant='info' shape='tag'>{t('路由组：{name}', { name: data.groupName })}</Badge> : null}
+            </div>
+            <div className='routing-rebind-meta'>
+              <span>{t('当前绑定')}</span>
+              <b>{entry.providerLabel} · {entry.accountName}</b>
+            </div>
+            <div className='routing-rebind-meta'>
+              <span>{t('网关 Key')}</span>
+              <Badge variant='outline' shape='tag'>{keyLabel}</Badge>
+              {data?.keyStatus === 'disabled' ? <Badge variant='warning' shape='tag'>{t('已禁用')}</Badge> : null}
+              {data?.keyStatus === 'missing' ? <Badge variant='destructive' shape='tag'>{t('已删除')}</Badge> : null}
+            </div>
           </div>
-          <div className='routing-rebind-meta'>
-            <span>{t('当前绑定')}</span>
-            <b>{entry.providerLabel} · {entry.accountName}</b>
-          </div>
-          <div className='routing-rebind-meta'>
-            <span>{t('网关 Key')}</span>
-            <Badge variant='outline' shape='tag'>{keyLabel}</Badge>
-            {data?.keyStatus === 'disabled' ? <Badge variant='warning' shape='tag'>{t('已禁用')}</Badge> : null}
-            {data?.keyStatus === 'missing' ? <Badge variant='destructive' shape='tag'>{t('已删除')}</Badge> : null}
-          </div>
+          <p className='text-xs text-muted-foreground'>
+            {t('仅展示该会话网关 Key 权限内且支持原请求模型（原生或模型映射）的提供商与账号。改绑后新账号侧上下文缓存将重新建立。')}
+          </p>
+          {data?.notice ? <p role='alert' className='rounded-md bg-warning-soft p-3 text-xs text-warning'>{data.notice}</p> : null}
+          <SearchInput
+            placeholder={t('搜索提供商、账号或映射目标模型')}
+            aria-label={t('搜索提供商、账号或映射目标模型')}
+            value={search}
+            onValueChange={setSearch}
+          />
         </div>
-        <p className='text-xs text-muted-foreground'>
-          {t('仅展示该会话网关 Key 权限内且支持原请求模型（原生或模型映射）的提供商与账号。改绑后下游返回模型名保持不变，新账号侧上下文缓存将重新建立。')}
-        </p>
-        {data?.notice ? <p role='alert' className='rounded-md bg-warning-soft p-3 text-xs text-warning'>{data.notice}</p> : null}
-        <SearchInput
-          placeholder={t('搜索提供商、账号或映射目标模型')}
-          aria-label={t('搜索提供商、账号或映射目标模型')}
-          value={search}
-          onValueChange={setSearch}
-        />
         <div className='routing-rebind-list'>
           {loading ? <div className='routing-rebind-loading'><Spinner /><span>{t('正在加载可改绑账号…')}</span></div> : null}
           {!loading && groups.map(group => {
@@ -184,7 +188,7 @@ function StickyRebindDialog({
                         {item.viaMapping ? <Badge variant='info' shape='tag'>{t('映射 → {model}', { model: item.targetModel })}</Badge>
                           : item.targetModel !== entry.model ? <Badge variant='secondary' shape='tag'>{item.targetModel}</Badge> : null}
                       </div>
-                      {item.reason && (!item.selectable || item.state === 'cooldown') ? <span className='routing-rebind-item-reason'>{item.reason}</span> : null}
+                      {item.reason && (!item.selectable || item.state === 'cooldown' || item.state === 'limiter-deprioritized') ? <span className='routing-rebind-item-reason'>{item.reason}</span> : null}
                     </div>
                     <Badge variant={badge.variant} shape='tag'>{badge.label}</Badge>
                   </button>
@@ -194,7 +198,7 @@ function StickyRebindDialog({
           })}
           {!loading && !groups.length ? <Empty>{search ? t('没有匹配的候选账号') : t('当前没有可供改绑的兼容账号')}</Empty> : null}
         </div>
-        {error ? <p role='alert' className='text-xs text-destructive'>{error}</p> : null}
+        {error ? <p role='alert' className='shrink-0 text-xs text-destructive'>{error}</p> : null}
       </DialogBody>
       <DialogFooter>
         <Button variant='outline' disabled={submitting} onClick={onClose}>{t('取消')}</Button>
@@ -280,7 +284,7 @@ export function RoutingStickyDialog({ model, onClose }: { model: string; onClose
           </div> : null}
           {!visible.length ? <Empty>{search ? t('没有匹配的会话') : t('当前视图没有活跃会话粘滞')}</Empty> : null}
         </div>
-        {error ? <p role='alert' className='text-xs text-destructive'>{error}</p> : null}
+        {error ? <p role='alert' className='shrink-0 text-xs text-destructive'>{error}</p> : null}
       </DialogBody><DialogFooter><Button variant='destructive' className='mr-auto' disabled={busy || !active.length} onClick={() => void clear()}>{model ? t('解除当前模型全部粘滞') : t('解除全部粘滞')}</Button><Button disabled={busy} onClick={onClose}>{t('完成')}</Button></DialogFooter>
     </DialogContent></Dialog>
     {rebindTarget ? <StickyRebindDialog

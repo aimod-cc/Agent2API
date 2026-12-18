@@ -257,7 +257,6 @@ function RequestsPage() {
   const [, setColumnsVersion] = React.useState(0)
 
   const listRef = React.useRef<HTMLDivElement | null>(null)
-  const virtualizerRef = React.useRef<{ scrollToOffset(toOffset: number): void } | null>(null)
   const pendingScrollRef = React.useRef<number | null>(null)
   const afterRedrawRef = React.useRef(false)
   const loadingRef = React.useRef(0)
@@ -299,11 +298,6 @@ function RequestsPage() {
     const { silent = false, resetPage = false } = options
     if (!loadedOnceRef.current && loadingRef.current > 0 && !resetPage) return
     if (resetPage) applyOffset(0)
-    if (resetPage || !silent) {
-      pendingScrollRef.current = 0
-      if (listRef.current) listRef.current.scrollTop = 0
-      virtualizerRef.current?.scrollToOffset(0)
-    }
     restoreSavedFilters()
     liveRef.current?.markLoaded()
     const token = ++seq
@@ -440,19 +434,6 @@ function RequestsPage() {
     return () => window.clearInterval(timer)
   }, [hasRunning])
 
-  React.useLayoutEffect(() => {
-    if (afterRedrawRef.current) {
-      afterRedrawRef.current = false
-      shared().wbRequestHover?.afterListRedraw?.()
-    }
-    const top = pendingScrollRef.current
-    if (top === null) return
-    pendingScrollRef.current = null
-    const list = listRef.current
-    if (list) list.scrollTop = top
-    if (top === 0) virtualizerRef.current?.scrollToOffset(0)
-  }, [data.entries, columns])
-
   function gotoPage(target: number): void {
     const pageCount = Math.max(1, Math.ceil(data.matched / current.size))
     const next = Math.min(Math.max(1, target), pageCount)
@@ -559,7 +540,40 @@ function RequestsPage() {
     scrollPaddingStart: 34,
     enabled: virtual,
   })
-  virtualizerRef.current = virtual ? virtualizer : null
+
+  React.useLayoutEffect(() => {
+    if (afterRedrawRef.current) {
+      afterRedrawRef.current = false
+      shared().wbRequestHover?.afterListRedraw?.()
+    }
+    const top = pendingScrollRef.current
+    if (top === null) return
+    pendingScrollRef.current = null
+    if (virtual) {
+      virtualizer.scrollToOffset(top)
+      virtualizer.measure()
+    }
+    const list = listRef.current
+    if (list) list.scrollTop = top
+  }, [data.entries, columns, virtual, virtualizer])
+
+  React.useEffect(() => {
+    let frame = 0
+    const onPage = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== 'requests') return
+      if (frame) window.cancelAnimationFrame(frame)
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        if (virtual) virtualizer.measure()
+      })
+    }
+    window.addEventListener('wb:page', onPage)
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame)
+      window.removeEventListener('wb:page', onPage)
+    }
+  }, [virtual, virtualizer])
+
   const renderEntryRow = (index: number, measure?: (el: HTMLDivElement | null) => void) => {
     const entry = data.entries[index]
     const runningRow = isRunning(entry)

@@ -968,5 +968,15 @@
   "：": ":",
   "：这里的模型不会出现在其他家，别名也只在这一家内生效。改名称 / 协议 / Base URL 在账号页该家账号的「设置」→ 提供商一栏；整家不要了，鼠标移到左栏这家上点 × 删除（连同名下账号）。": ": os modelos daqui não aparecem em outros provedores e os aliases só valem dentro deste. Para alterar nome / protocolo / Base URL, use “Configurações” → campo do provedor nas contas desta família, na página de contas; se não quiser mais o provedor inteiro, passe o mouse sobre ele na barra lateral esquerda e clique em × para excluir (junto com as contas dele).",
   "；其中 {keys} 由 models.dev 补齐": "; {keys} preenchido(s) pelo models.dev",
-  "；首个失败：{error}": "; primeira falha: {error}"
+  "；首个失败：{error}": "; primeira falha: {error}",
+  "行为指纹": "Impressão digital",
+  "模型行为指纹探测结论，结果持久化保存在本地，点击单元格可查看详情或重新探测": "Resultado da sondagem de impressão digital comportamental salvo localmente. Clique na célula para ver detalhes ou sondar novamente.",
+  "非对话模型暂不支持行为指纹检测": "A impressão digital comportamental não é suportada para modelos que não são de chat",
+  "尚未进行行为指纹探测，点击发起探测": "Ainda não sondado. Clique para iniciar a sondagem de impressão digital.",
+  "未探测": "Não sondado",
+  "已固化指纹": "Impressão digital salva",
+  "已清除该模型的指纹标记": "Marcação de impressão digital deste modelo removida",
+  "清除指纹标记失败，请稍后重试": "Falha ao remover a impressão digital. Tente novamente mais tarde",
+  "指纹参考库已更新，当前仍保留旧标记，可按需重新探测以刷新。": "A base de referência foi atualizada. O resultado anterior foi mantido; sonde novamente quando quiser atualizar.",
+  "清除标记": "Limpar marcação"
 }

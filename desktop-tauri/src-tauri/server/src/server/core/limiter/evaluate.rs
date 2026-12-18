@@ -391,6 +391,24 @@ impl FreeModelCache {
     }
 }
 
+fn merge_or_time_reason(slot: &mut Option<(String, i64)>, candidate: &(String, i64)) {
+    let replace = match slot.as_ref() {
+        None => true,
+        Some((_, prev_t)) => {
+            if *prev_t <= 0 {
+                false
+            } else if candidate.1 <= 0 {
+                true
+            } else {
+                candidate.1 > *prev_t
+            }
+        }
+    };
+    if replace {
+        *slot = Some(candidate.clone());
+    }
+}
+
 fn action_info_with_lookup(
     account: &Value,
     model: &str,
@@ -417,9 +435,7 @@ fn action_info_with_lookup(
                 all_balance_only = false;
             }
             if let Some(ref tr) = branch.time_reason {
-                if group_time_reason.as_ref().is_none_or(|(_, prev_t)| tr.1 > 0 && (*prev_t <= 0 || tr.1 < *prev_t)) {
-                    group_time_reason = Some(tr.clone());
-                }
+                merge_or_time_reason(&mut group_time_reason, tr);
             }
         }
         if !covered { continue; }
@@ -434,9 +450,7 @@ fn action_info_with_lookup(
         }
         matched = true;
         if let Some(tr) = group_time_reason {
-            if best_reason.as_ref().is_none_or(|(_, prev_t)| tr.1 > 0 && (*prev_t <= 0 || tr.1 < *prev_t)) {
-                best_reason = Some(tr);
-            }
+            merge_or_time_reason(&mut best_reason, &tr);
         }
     }
     matched.then(|| best_reason.unwrap_or_else(|| (String::new(), 0)))
@@ -503,4 +517,23 @@ pub fn disable_hit(account: &Value, facts: &sources::Facts, counts: &counter::Fa
 
 pub fn states(account: &Value, facts: &sources::Facts, counts: &counter::Facts, now: i64) -> Vec<GroupState> {
     groups::effective_groups(account).iter().map(|group| state(account, group, facts, counts, now)).collect()
+}
+
+#[cfg(test)]
+mod merge_reason_tests {
+    use super::*;
+
+    #[test]
+    fn or_time_reason_picks_latest_recovery_and_keeps_permanent_window() {
+        let mut slot: Option<(String, i64)> = None;
+        merge_or_time_reason(&mut slot, &("12:00 恢复".into(), 100));
+        merge_or_time_reason(&mut slot, &("18:00 恢复".into(), 300));
+        merge_or_time_reason(&mut slot, &("14:00 恢复".into(), 200));
+        assert_eq!(slot, Some(("18:00 恢复".into(), 300)));
+
+        // 全时段限制（resets_at = 0）优先于有期限窗口，且不被后续较短窗口覆盖
+        merge_or_time_reason(&mut slot, &("全时段限制".into(), 0));
+        merge_or_time_reason(&mut slot, &("20:00 恢复".into(), 500));
+        assert_eq!(slot, Some(("全时段限制".into(), 0)));
+    }
 }

@@ -130,18 +130,26 @@ fn restricted_bitmap(schedule: &TimeSchedule) -> Option<[bool; MINUTES_PER_WEEK]
     }
 }
 
+fn local_week_minute(dt: chrono::DateTime<impl TimeZone>) -> usize {
+    let day = dt.weekday().num_days_from_monday() as usize;
+    day * MINUTES_PER_DAY + (dt.hour() as usize) * 60 + (dt.minute() as usize)
+}
+
 fn week_minute_at(now_ms: i64, utc_offset_minutes: Option<i32>) -> Option<usize> {
     let secs = now_ms.div_euclid(1000);
     let nanos = (now_ms.rem_euclid(1000) * 1_000_000) as u32;
     if let Some(offset_min) = utc_offset_minutes {
         let offset = FixedOffset::east_opt(offset_min * 60)?;
         let dt = offset.timestamp_opt(secs, nanos).single()?;
-        let day = dt.weekday().num_days_from_monday() as usize;
-        Some(day * MINUTES_PER_DAY + (dt.hour() as usize) * 60 + (dt.minute() as usize))
+        Some(local_week_minute(dt))
     } else {
-        let dt = Local.timestamp_opt(secs, nanos).single()?;
-        let day = dt.weekday().num_days_from_monday() as usize;
-        Some(day * MINUTES_PER_DAY + (dt.hour() as usize) * 60 + (dt.minute() as usize))
+        // 秋季夏令时回拨重影小时内 `single()` 会返回 None；取首个命中时刻避免规则静默失效。
+        let dt = match Local.timestamp_opt(secs, nanos) {
+            chrono::LocalResult::Single(dt) => dt,
+            chrono::LocalResult::Ambiguous(earliest, _) => earliest,
+            chrono::LocalResult::None => return None,
+        };
+        Some(local_week_minute(dt))
     }
 }
 
@@ -173,10 +181,12 @@ pub fn format_transition_clock(target_ms: i64, now_ms: i64, utc_offset_minutes: 
         };
         (t_dt.date_naive(), n_dt.date_naive(), t_dt.weekday().num_days_from_monday(), t_dt.hour(), t_dt.minute())
     } else {
-        let (Some(t_dt), Some(n_dt)) = (
-            Local.timestamp_opt(target_secs, 0).single(),
-            Local.timestamp_opt(now_secs, 0).single(),
-        ) else {
+        let resolve = |secs: i64| match Local.timestamp_opt(secs, 0) {
+            chrono::LocalResult::Single(dt) => Some(dt),
+            chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest),
+            chrono::LocalResult::None => None,
+        };
+        let (Some(t_dt), Some(n_dt)) = (resolve(target_secs), resolve(now_secs)) else {
             return String::new();
         };
         (t_dt.date_naive(), n_dt.date_naive(), t_dt.weekday().num_days_from_monday(), t_dt.hour(), t_dt.minute())
@@ -190,18 +200,45 @@ pub fn format_transition_clock(target_ms: i64, now_ms: i64, utc_offset_minutes: 
     }
 }
 
+fn find_next_transition_ms(
+    bitmap: &[bool; MINUTES_PER_WEEK],
+    now_ms: i64,
+    hit: bool,
+    utc_offset_minutes: Option<i32>,
+) -> Option<i64> {
+    let floor_min_ms = now_ms - now_ms.rem_euclid(60_000);
+    if utc_offset_minutes.is_some() {
+        let cur = week_minute_at(now_ms, utc_offset_minutes)?;
+        return (1..=MINUTES_PER_WEEK)
+            .find(|&delta| bitmap[(cur + delta) % MINUTES_PER_WEEK] != hit)
+            .map(|delta| floor_min_ms + (delta as i64) * 60_000);
+    }
+    // 服务器本地时区可能存在夏令时跳变/回拨：按真实 UTC 分钟步进查找，最多覆盖 8 天以容忍回拨。
+    let max_minutes = (MINUTES_PER_WEEK + MINUTES_PER_DAY) as i64;
+    let mut step = 1i64;
+    while step <= max_minutes {
+        let probe_end = (step + 59).min(max_minutes);
+        let probe_ms = floor_min_ms + probe_end * 60_000;
+        let changed = week_minute_at(probe_ms, None).is_some_and(|idx| bitmap[idx] != hit);
+        if changed {
+            for delta in step..=probe_end {
+                let ts = floor_min_ms + delta * 60_000;
+                if week_minute_at(ts, None).is_some_and(|idx| bitmap[idx] != hit) {
+                    return Some(ts);
+                }
+            }
+        }
+        step = probe_end + 1;
+    }
+    None
+}
+
 /// 仅计算下一次状态切换时间戳（毫秒）；若全周恒定则返回 `None`。
 pub fn next_transition_ms(schedule: &TimeSchedule, now_ms: i64) -> Option<i64> {
     let bitmap = restricted_bitmap(schedule)?;
     let cur = week_minute_at(now_ms, schedule.utc_offset_minutes)?;
     let hit = bitmap[cur];
-    for delta in 1..=MINUTES_PER_WEEK {
-        if bitmap[(cur + delta) % MINUTES_PER_WEEK] != hit {
-            let floor_min_ms = now_ms - now_ms.rem_euclid(60_000);
-            return Some(floor_min_ms + (delta as i64) * 60_000);
-        }
-    }
-    None
+    find_next_transition_ms(&bitmap, now_ms, hit, schedule.utc_offset_minutes)
 }
 
 /// 评估周期时段在 `now_ms` 时刻是否命中限制，并给出下次切换时间与可读说明。
@@ -209,13 +246,7 @@ pub fn evaluate(schedule: &TimeSchedule, now_ms: i64) -> Option<ScheduleEval> {
     let bitmap = restricted_bitmap(schedule)?;
     let cur = week_minute_at(now_ms, schedule.utc_offset_minutes)?;
     let hit = bitmap[cur];
-    let next_ms = (1..=MINUTES_PER_WEEK)
-        .find(|&delta| bitmap[(cur + delta) % MINUTES_PER_WEEK] != hit)
-        .map(|delta| {
-            let floor_min_ms = now_ms - now_ms.rem_euclid(60_000);
-            floor_min_ms + (delta as i64) * 60_000
-        })
-        .unwrap_or(0);
+    let next_ms = find_next_transition_ms(&bitmap, now_ms, hit, schedule.utc_offset_minutes).unwrap_or(0);
     let clock = format_transition_clock(next_ms, now_ms, schedule.utc_offset_minutes);
     let reason = if hit {
         if !clock.is_empty() {

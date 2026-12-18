@@ -861,13 +861,22 @@
   .models-table tr:not(.tr-group) > td.cell-source { grid-column: 1; }
   .models-table tr:not(.tr-group) > td.cell-budget { grid-column: 2 / -1; }
   .models-table tr:not(.tr-group) > td.cell-caps,
+  .models-table tr:not(.tr-group) > td.cell-fingerprint,
   .models-table tr:not(.tr-group) > td.cell-alias,
   .models-table tr:not(.tr-group) > td.cell-act {
     grid-column: 1 / -1;
   }
   .models-table tr:not(.tr-group) > td.cell-caps { grid-row: 5; }
-  .models-table tr:not(.tr-group) > td.cell-alias { grid-row: 6; }
-  .models-table tr:not(.tr-group) > td.cell-act { grid-row: 7; }
+  .models-table tr:not(.tr-group) > td.cell-fingerprint {
+    grid-row: 6;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 26px;
+  }
+  .models-table tr:not(.tr-group) > td.cell-alias { grid-row: 7; }
+  .models-table tr:not(.tr-group) > td.cell-act { grid-row: 8; }
   .models-table tr:not(.tr-group) > td.cell-caps {
     flex-direction: row;
     align-items: center;

@@ -328,17 +328,44 @@ fn evaluate_candidate_usability(
     has_credentials: bool,
     cooldown_keys: &routing::CooldownKeys<'_>,
     now: i64,
+    limiter_facts: &crate::server::core::limiter::sources::Facts,
+    limiter_counts: &crate::server::core::limiter::counter::Facts,
+    free_cache: &mut crate::server::core::limiter::evaluate::FreeModelCache,
 ) -> (bool, &'static str, String) {
     if !has_credentials {
         return (false, "no-credentials", "无凭证".to_string());
     }
     let usability = routing::account_usability(account, cooldown_keys, now);
     match usability.reason {
-        Some("disabled") => (false, "disabled", "账号已禁用".to_string()),
-        Some("account-model-unavailable") => (false, "model-unavailable", "该账号不可用此模型".to_string()),
-        Some("rate-limited") => (true, "cooldown", "限流冷却中".to_string()),
-        _ => (true, "usable", String::new()),
+        Some("disabled") => return (false, "disabled", "账号已禁用".to_string()),
+        Some("account-model-unavailable") => return (false, "model-unavailable", "该账号不可用此模型".to_string()),
+        _ => {}
     }
+    let target_model = cooldown_keys.for_account(account);
+    if let Some((reason, _)) = crate::server::core::limiter::evaluate::block_info_cached(
+        account, &target_model, limiter_facts, limiter_counts, now, free_cache,
+    ) {
+        let text = if reason.is_empty() {
+            "已被账号限制器拦截".to_string()
+        } else {
+            reason
+        };
+        return (false, "limiter-blocked", text);
+    }
+    if usability.reason == Some("rate-limited") {
+        return (true, "cooldown", "限流冷却中".to_string());
+    }
+    if let Some((reason, _)) = crate::server::core::limiter::evaluate::deprioritized_info_cached(
+        account, &target_model, limiter_facts, limiter_counts, now, free_cache,
+    ) {
+        let text = if reason.is_empty() {
+            "限制器降级兜底中（正常账号不可用时才启用）".to_string()
+        } else {
+            reason
+        };
+        return (true, "limiter-deprioritized", text);
+    }
+    (true, "usable", String::new())
 }
 
 fn resolve_sticky_candidates(
@@ -384,7 +411,12 @@ fn resolve_sticky_candidates(
     };
 
     let key_status = if entry.api_key_id.is_some() { "active" } else { "default" };
-    let snapshot = state.store().routing_snapshot();
+    let store = state.store();
+    let snapshot = store.routing_snapshot();
+    let cooldowns = store.policy_cooldown_snapshot();
+    let limiter_facts = crate::server::core::limiter::sources::facts();
+    let limiter_counts = crate::server::core::limiter::counter::facts();
+    let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let public_by_id: HashMap<&str, &Value> = snapshot
         .public_accounts
         .iter()
@@ -428,7 +460,13 @@ fn resolve_sticky_candidates(
                 .and_then(|pub_acc| pub_acc.get("hasCredentials"))
                 .and_then(Value::as_bool)
                 != Some(false);
-            let (selectable, st, reason) = evaluate_candidate_usability(&account, has_credentials, &cooldown_keys, now);
+            let decorated = crate::server::core::account_store::policy_cooldown_view::decorate_with_cooldowns(
+                account.clone(), &cooldowns, "", now,
+            );
+            let (selectable, st, reason) = evaluate_candidate_usability(
+                &decorated, has_credentials, &cooldown_keys, now,
+                &limiter_facts, &limiter_counts, &mut free_cache,
+            );
             let account_name = public_by_id
                 .get(account_id.as_str())
                 .map(|pub_acc| routing::account_name(pub_acc, &account_id))
@@ -493,7 +531,13 @@ fn resolve_sticky_candidates(
         let target_model = cooldown_keys.for_provider(&provider);
         let via_mapping = !target_model.eq_ignore_ascii_case(&entry.model);
         let has_credentials = account.get("hasCredentials").and_then(Value::as_bool) != Some(false);
-        let (selectable, st, reason) = evaluate_candidate_usability(&account, has_credentials, &cooldown_keys, now);
+        let decorated = crate::server::core::account_store::policy_cooldown_view::decorate_with_cooldowns(
+            account.clone(), &cooldowns, "", now,
+        );
+        let (selectable, st, reason) = evaluate_candidate_usability(
+            &decorated, has_credentials, &cooldown_keys, now,
+            &limiter_facts, &limiter_counts, &mut free_cache,
+        );
         let account_name = routing::account_name(&account, &account_id);
         candidates.push(StickyCandidateItem {
             current: account_id == entry.account_id,
@@ -608,6 +652,20 @@ pub async fn rebind_sticky(State(state): State<ServerState>, body: Bytes) -> Res
         if !target.selectable {
             return Err((400i32, format!("目标账号当前不可选择：{}", target.reason)));
         }
+        if target.current {
+            return Ok(json!({
+                "success": true,
+                "id": entry.id,
+                "model": entry.model,
+                "candidateId": target.candidate_id,
+                "accountId": target.account_id,
+                "accountName": target.account_name,
+                "provider": target.provider,
+                "providerLabel": target.provider_label,
+                "targetModel": target.target_model,
+                "viaMapping": target.via_mapping,
+            }));
+        }
         let Some(updated) = state.upstream().rebind_route_sticky(&id, &candidate_id, now) else {
             return Err((404i32, "该会话粘滞已过期或已解除".to_string()));
         };
@@ -666,5 +724,98 @@ pub async fn get_replays(State(state): State<ServerState>, Query(params): Query<
     match tokio::task::spawn_blocking(move || stats.routing_replays(model.as_deref(), offset, limit, &status, include_count)).await {
         Ok(value) => ok_json(value),
         Err(error) => errors::management_error(500, format!("读取路由回放失败: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::limiter::{counter, sources};
+    use crate::server::core::limiter::types::{Action, Condition, Group, Metric, Target, TimeRange, TimeSchedule, TimeScheduleMode};
+
+    #[test]
+    fn sticky_candidate_usability_distinguishes_cooldown_and_limiter_states() {
+        let now = 1_797_215_400_000i64; // 2026-12-14 10:30 UTC+8 (Monday)
+        let cooldown_keys = routing::CooldownKeys::new("claude-sonnet-4");
+        let facts = sources::Facts::default();
+        let counts = counter::Facts::default();
+        let mut cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
+
+        // 1. 正常可用
+        let normal = json!({ "id": "acc-1", "provider": "anthropic", "enabled": true });
+        let (sel, st, _) = evaluate_candidate_usability(&normal, true, &cooldown_keys, now, &facts, &counts, &mut cache);
+        assert!(sel);
+        assert_eq!(st, "usable");
+
+        // 2. 无凭证
+        let (sel, st, _) = evaluate_candidate_usability(&normal, false, &cooldown_keys, now, &facts, &counts, &mut cache);
+        assert!(!sel);
+        assert_eq!(st, "no-credentials");
+
+        // 3. 限制器时段拦截（Skip）
+        let blocked_group = Group {
+            enabled: true,
+            target: Target::Account,
+            action: Action::Skip,
+            conditions: vec![Condition {
+                join: crate::server::core::limiter::types::Join::Or,
+                source_id: "schedule".into(),
+                source: None,
+                models: vec![],
+                metric: Metric::TimeWindow,
+                comparison: crate::server::core::limiter::types::Comparison::Gte,
+                threshold: 0.0,
+                window: None,
+                schedule: Some(TimeSchedule {
+                    mode: TimeScheduleMode::Exclude,
+                    days: vec![1, 2, 3, 4, 5],
+                    ranges: vec![TimeRange { start: "09:00".into(), end: "12:00".into() }],
+                    utc_offset_minutes: Some(480),
+                }),
+            }],
+        };
+        let blocked_acc = json!({
+            "id": "acc-2",
+            "provider": "anthropic",
+            "enabled": true,
+            "limiterGroups": [blocked_group],
+        });
+        let (sel, st, reason) = evaluate_candidate_usability(&blocked_acc, true, &cooldown_keys, now, &facts, &counts, &mut cache);
+        assert!(!sel);
+        assert_eq!(st, "limiter-blocked");
+        assert!(reason.contains("限制时段"));
+
+        // 4. 限制器时段降级兜底（Deprioritize）
+        let deprio_group = Group {
+            enabled: true,
+            target: Target::Account,
+            action: Action::Deprioritize,
+            conditions: vec![Condition {
+                join: crate::server::core::limiter::types::Join::Or,
+                source_id: "schedule".into(),
+                source: None,
+                models: vec![],
+                metric: Metric::TimeWindow,
+                comparison: crate::server::core::limiter::types::Comparison::Gte,
+                threshold: 0.0,
+                window: None,
+                schedule: Some(TimeSchedule {
+                    mode: TimeScheduleMode::Exclude,
+                    days: vec![1, 2, 3, 4, 5],
+                    ranges: vec![TimeRange { start: "09:00".into(), end: "12:00".into() }],
+                    utc_offset_minutes: Some(480),
+                }),
+            }],
+        };
+        let deprio_acc = json!({
+            "id": "acc-3",
+            "provider": "anthropic",
+            "enabled": true,
+            "limiterGroups": [deprio_group],
+        });
+        let (sel, st, reason) = evaluate_candidate_usability(&deprio_acc, true, &cooldown_keys, now, &facts, &counts, &mut cache);
+        assert!(sel);
+        assert_eq!(st, "limiter-deprioritized");
+        assert!(reason.contains("限制时段"));
     }
 }

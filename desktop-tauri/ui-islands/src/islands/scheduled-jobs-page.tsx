@@ -763,6 +763,7 @@ function ScheduledJobsPage(): React.ReactElement {
         payload={taskPayload}
         status={pluginStatus}
         query={pluginQuery}
+        sortBy='updated'
         request={api}
         refresh={load}
         jobCounts={jobCounts}

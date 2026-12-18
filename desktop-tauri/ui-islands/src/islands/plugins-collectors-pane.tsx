@@ -483,18 +483,23 @@ export function LocalCollectorsSection({
   }
 
   rows.sort((a, b) => {
+    const compareName = (left: string, right: string) => left.localeCompare(right, 'zh-CN')
     if (sortBy === 'updated') {
-      return (b.publishedAtMs - a.publishedAtMs) || (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+      return (b.publishedAtMs - a.publishedAtMs)
+        || (b.downloads - a.downloads)
+        || (b.stars - a.stars)
+        || (Number(b.kind === 'installed') - Number(a.kind === 'installed'))
+        || compareName(a.name, b.name)
     }
-    if (sortBy === 'downloads') return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
-    if (sortBy === 'stars') return (b.stars - a.stars) || (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    if (sortBy === 'downloads') return (b.downloads - a.downloads) || compareName(a.name, b.name)
+    if (sortBy === 'stars') return (b.stars - a.stars) || (b.downloads - a.downloads) || compareName(a.name, b.name)
     if (sortBy === 'installed-first') {
       if (a.kind !== b.kind) return a.kind === 'installed' ? -1 : 1
-      return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+      return (b.downloads - a.downloads) || compareName(a.name, b.name)
     }
-    if (sortBy === 'name') return a.name.localeCompare(b.name)
+    if (sortBy === 'name') return compareName(a.name, b.name)
     if (a.official !== b.official) return a.official ? -1 : 1
-    return (b.downloads - a.downloads) || a.name.localeCompare(b.name)
+    return (b.downloads - a.downloads) || compareName(a.name, b.name)
   })
 
   async function toggleEnabled(slice: CollectorSourceSlice, pack: InstalledCollectorCard, enabled: boolean) {
