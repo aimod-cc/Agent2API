@@ -12,6 +12,7 @@ pub mod challenge;
 mod codec;
 pub mod features;
 pub mod ranker;
+pub mod records;
 pub mod store;
 
 use serde::{Deserialize, Serialize};

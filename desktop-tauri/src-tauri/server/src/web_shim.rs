@@ -2107,6 +2107,9 @@ pub fn shim_js() -> &'static str {
     refreshFingerprintBank: function () { return call('POST', '/api/models/fingerprint/refresh', {}); },
     generateFingerprintChallenges: function (payload) { return call('POST', '/api/models/fingerprint/challenges', payload || {}); },
     analyzeFingerprint: function (payload) { return call('POST', '/api/models/fingerprint/analyze', payload || {}); },
+    getFingerprintRecords: function () { return call('GET', '/api/models/fingerprint/records'); },
+    saveFingerprintRecord: function (payload) { return call('POST', '/api/models/fingerprint/records', payload || {}); },
+    deleteFingerprintRecord: function (payload) { return call('POST', '/api/models/fingerprint/records/delete', payload || {}); },
 
     // ── 网关 API Key（多把）──
     getKeys: function () { return call('GET', '/api/keys'); },

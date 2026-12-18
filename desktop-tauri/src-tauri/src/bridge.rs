@@ -438,6 +438,9 @@ const BRIDGE_JS: &str = r#"
     refreshFingerprintBank: () => call('POST', '/api/models/fingerprint/refresh', {}),
     generateFingerprintChallenges: payload => call('POST', '/api/models/fingerprint/challenges', payload || {}),
     analyzeFingerprint: payload => call('POST', '/api/models/fingerprint/analyze', payload || {}),
+    getFingerprintRecords: () => call('GET', '/api/models/fingerprint/records'),
+    saveFingerprintRecord: payload => call('POST', '/api/models/fingerprint/records', payload || {}),
+    deleteFingerprintRecord: payload => call('POST', '/api/models/fingerprint/records/delete', payload || {}),
 
     // ── 网关 API Key（多把）──
     getKeys: () => call('GET', '/api/keys'),

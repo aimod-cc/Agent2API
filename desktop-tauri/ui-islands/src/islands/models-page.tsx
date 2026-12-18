@@ -16,6 +16,7 @@ import {
   loadPricingSettings, updateCachedDisplay, usePricingDisplay,
   type ModelPricingSettings,
 } from './model-pricing'
+import { loadPersistedFingerprints } from './model-fingerprint-store'
 import { ModelTestDialog, type ModelTestTarget } from './model-test-dialog'
 import { ModelBatchDialog } from './models-batch-dialog'
 import { ModelsBatchTestDialog, type BatchTestMode } from './models-batch-test-dialog'
@@ -209,6 +210,10 @@ function ModelsPage() {
     }
   }, [state.data?.pricingSettings, state.manageSettled])
 
+  React.useEffect(() => {
+    void loadPersistedFingerprints()
+  }, [])
+
   async function reloadPricingAndManage(): Promise<void> {
     const modelsPanel = (window as unknown as {
       wbModelsPanel?: {
@@ -218,6 +223,7 @@ function ModelsPage() {
     }).wbModelsPanel
     const [latest] = await Promise.all([
       loadPricingSettings().catch(() => null),
+      loadPersistedFingerprints(true).catch(() => undefined),
       modelsPanel?.refreshAll?.() ?? modelsPanel?.load?.({ force: true }) ?? Promise.resolve(),
     ])
     if (latest) setPricingSettings(latest)
@@ -723,6 +729,7 @@ function ModelsPage() {
                 <colgroup>
                   <col className='c-check' data-col='check' />
                   <col className='c-model' data-col='model' />
+                  <col className='c-fingerprint' data-col='fingerprint' />
                   <col className='c-rate' data-col='rate' />
                   <col className='c-pricing' data-col='pricing' />
                   <col className='c-visibility' data-col='visibility' />
@@ -734,6 +741,7 @@ function ModelsPage() {
                 <TableHeader><TableRow>
                   <TableHead data-col='check'>{allPickNode}</TableHead>
                   <TableHead data-col='model'>{t('上游模型')}</TableHead>
+                  <TableHead data-col='fingerprint' title={t('模型行为指纹探测结论，结果持久化保存在本地，点击单元格可查看详情或重新探测')}>{t('行为指纹')}</TableHead>
                   <TableHead data-col='rate'
                     sortDirection={sort === 'rate-asc' ? 'asc' : sort === 'rate-desc' ? 'desc' : false}
                     sortLabel={sort === 'rate-asc'
