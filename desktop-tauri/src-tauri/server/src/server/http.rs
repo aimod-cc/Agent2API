@@ -361,6 +361,8 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/routing/profile", axum::routing::put(api::routing_workspace::put_profile))
         .route("/api/routing/sticky", get(api::routing_workspace::get_sticky))
         .route("/api/routing/sticky/clear", post(api::routing_workspace::clear_sticky))
+        .route("/api/routing/sticky/candidates", get(api::routing_workspace::get_sticky_candidates))
+        .route("/api/routing/sticky/rebind", post(api::routing_workspace::rebind_sticky))
         .route("/api/routing/replays", get(api::routing_workspace::get_replays))
         .route("/api/routing/flow", get(api::routing_flow::get_flow))
         .route("/api/routing/trace", get(api::routing_trace::get_trace))

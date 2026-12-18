@@ -75,6 +75,7 @@ mod route_state;
 mod route_context;
 mod conversation_ids;
 mod route_sticky;
+pub use route_sticky::StickyEntryInfo;
 pub mod sse;
 pub mod stall;
 pub mod translate;
@@ -425,6 +426,14 @@ impl UpstreamService {
 
     pub fn clear_route_sticky(&self, id: Option<&str>, model: Option<&str>) -> usize {
         self.route.sticky_clear(id, model)
+    }
+
+    pub fn route_sticky_entry(&self, id: &str, now: i64) -> Option<route_sticky::StickyEntryInfo> {
+        self.route.sticky_get(id, now)
+    }
+
+    pub fn rebind_route_sticky(&self, id: &str, candidate_id: &str, now: i64) -> Option<route_sticky::StickyEntryInfo> {
+        self.route.sticky_rebind(id, candidate_id, now)
     }
 
     /// 账号级活跃连接计数句柄（`api::accounts` 的 `/api/accounts/connections` 读它）。
