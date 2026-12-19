@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 use super::{
     beijing, checkin, checkin_schedules, default_providers, master_enabled, retry, times,
-    today_key, write_state, AutoCheckin, RunningGuard,
+    today_key, write_state, AutoCheckin,
 };
 use crate::server::logging;
 
@@ -47,18 +47,10 @@ impl AutoCheckin {
         only: Option<&[String]>,
         retry_round: Option<&str>,
     ) -> Option<Value> {
-        // 先抢「执行中」标记；抢不到说明上一次还在跑
-        let guard = {
-            let mut inner = self.lock();
-            if inner.running {
-                drop(inner);
-                logging::verbose("[Checkin]", "上一次签到仍在执行，本次跳过");
-                return None;
-            }
-            inner.running = true;
-            RunningGuard {
-                inner: self.inner.clone(),
-            }
+        // 先抢「执行中」标记；抢不到说明上一次还在跑（定时那一轮，或面板上的手动批量）
+        let Some(guard) = self.try_claim() else {
+            logging::verbose("[Checkin]", "上一次签到仍在执行，本次跳过");
+            return None;
         };
 
         let today = today_key();

@@ -26,7 +26,9 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
-use crate::server::core::auto_checkin::AutoCheckinConfigError;
+use crate::server::core::auto_checkin::{
+    AutoCheckinConfigError, CHECKIN_BUSY_MESSAGE, CHECKIN_BUSY_STATUS,
+};
 use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
 use crate::server::ServerState;
@@ -76,8 +78,8 @@ pub async fn configure(State(state): State<ServerState>, body: Bytes) -> Respons
 pub async fn run_now(State(state): State<ServerState>) -> Response {
     let Some(summary) = state.auto_checkin().run_now().await else {
         return config_error(AutoCheckinConfigError {
-            message: "签到正在执行中，请稍候".to_string(),
-            status_code: crate::server::core::auto_checkin::CHECKIN_BUSY_STATUS,
+            message: CHECKIN_BUSY_MESSAGE.to_string(),
+            status_code: CHECKIN_BUSY_STATUS,
         });
     };
     // `{...summary, state}`：summary 先、state 后
