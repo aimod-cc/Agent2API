@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  checkinStoppedNote,
   fetchHomeCheckinSummary,
   fetchStatsSummary,
   runCheckin,
@@ -140,7 +141,7 @@ export function DashboardView() {
     try {
       const res = await runCheckin()
       const ok = (res.succeeded ?? 0) + (res.alreadyDone ?? 0)
-      store.toast(`签到完成：成功 ${ok} 个`, 'success')
+      store.toast(`签到完成：成功 ${ok} 个${checkinStoppedNote(res)}`, 'success')
       const fresh = await fetchHomeCheckinSummary().catch(() => null)
       if (fresh) setCheckin(fresh)
     } catch (err) {

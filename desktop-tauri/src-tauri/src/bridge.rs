@@ -658,6 +658,11 @@ const BRIDGE_JS: &str = r#"
       '/api/accounts/checkin',
       typeof arg === 'string' ? { id: arg } : (arg && typeof arg === 'object' ? arg : {}),
     ),
+    // 叫停正在跑的手动批量签到；回 `{ cancelled }`。
+    stopCheckinAll: () => call('POST', '/api/accounts/checkin/cancel', {}),
+    // 起一轮后台的手动批量签到（立刻回状态，不等跑完）与它的状态（进度 / 结果）。
+    startCheckinAll: arg => call('POST', '/api/accounts/checkin/start', arg && typeof arg === 'object' ? arg : {}),
+    getCheckinStatus: () => call('GET', '/api/accounts/checkin/status'),
     getCampaignRewards: id =>
       call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/campaigns'),
     claimCampaignReward: (id, campaignId) =>

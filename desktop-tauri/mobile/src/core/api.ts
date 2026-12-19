@@ -524,6 +524,10 @@ export type CheckinRunResult = {
   succeeded?: number
   alreadyDone?: number
   failed?: number
+  /** 批量没签完时的原因：时间预算用完（`deadline`）或被叫停（`cancelled`）；签完了没有这个键 */
+  stopped?: 'deadline' | 'cancelled'
+  /** 批量没签完时，还有多少个账号没轮到 */
+  remaining?: number
   results?: Array<{
     id?: string
     name?: string
@@ -532,6 +536,15 @@ export type CheckinRunResult = {
     message?: string
     credit?: number | null
   }>
+}
+
+/** 批量没签完时的说明，拼在完成提示后面；签完了是空串 */
+export function checkinStoppedNote(result?: CheckinRunResult | null): string {
+  if (!result?.stopped) return ''
+  const left = result.remaining ?? 0
+  return result.stopped === 'cancelled'
+    ? `，已停止，还有 ${left} 个没轮到`
+    : `，这一轮先停下，还有 ${left} 个没轮到，再点一次接着签`
 }
 
 export function fetchHomeCheckinSummary(signal?: AbortSignal): Promise<CheckinCenterPayload> {
