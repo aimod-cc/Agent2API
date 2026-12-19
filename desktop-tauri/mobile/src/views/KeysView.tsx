@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { cloneKey, deleteKey, fetchKeys, updateKey, type GatewayKey } from '../core/api'
 import { copyText, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
@@ -32,37 +32,62 @@ export function KeysView() {
   const [busyKeyId, setBusyKeyId] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<'toggle' | 'clone' | 'delete' | null>(null)
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
+  const loadSeqRef = useRef(0)
+  const loadAbortRef = useRef<AbortController | null>(null)
 
-  const loadKeys = async (signal?: AbortSignal) => {
+  const abortPendingLoad = (resetLoading = false) => {
+    loadSeqRef.current += 1
+    loadAbortRef.current?.abort()
+    loadAbortRef.current = null
+    if (resetLoading) setLoading(false)
+  }
+
+  const loadKeys = async () => {
+    loadAbortRef.current?.abort()
+    const ac = new AbortController()
+    loadAbortRef.current = ac
+    const seq = ++loadSeqRef.current
+    const mutationSeq = store.getKeysMutationSeq()
     const id = serverIdentity()
     if (!server?.base) {
+      loadAbortRef.current = null
       setLoading(false)
       return
     }
     setLoading(true)
     setLoadError('')
     try {
-      const res = await fetchKeys(signal)
-      if (signal?.aborted || serverIdentity() !== id) return
-      store.setKeysData(res)
+      const res = await fetchKeys(ac.signal)
+      if (
+        ac.signal.aborted
+        || seq !== loadSeqRef.current
+        || mutationSeq !== store.getKeysMutationSeq()
+        || serverIdentity() !== id
+      ) return
+      store.setKeysData(res, { expectedSeq: mutationSeq })
     } catch (err) {
-      if (signal?.aborted || serverIdentity() !== id) return
+      if (
+        ac.signal.aborted
+        || seq !== loadSeqRef.current
+        || mutationSeq !== store.getKeysMutationSeq()
+        || serverIdentity() !== id
+      ) return
       const msg = err instanceof Error ? err.message : t('加载 API Key 失败')
       setLoadError(msg)
       if (store.getState().keysData) {
         store.toast(msg, 'danger')
       }
     } finally {
-      if (!signal?.aborted && serverIdentity() === id) {
+      if (seq === loadSeqRef.current && serverIdentity() === id) {
+        if (loadAbortRef.current === ac) loadAbortRef.current = null
         setLoading(false)
       }
     }
   }
 
   useEffect(() => {
-    const ac = new AbortController()
-    void loadKeys(ac.signal)
-    return () => ac.abort()
+    void loadKeys()
+    return () => abortPendingLoad(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revision, server?.base])
 
@@ -79,11 +104,14 @@ export function KeysView() {
 
   const handleToggleKey = async (item: GatewayKey, next: boolean) => {
     if (!item.id || busyKeyId) return
+    const id = serverIdentity()
+    abortPendingLoad(true)
     setBusyKeyId(item.id)
     setBusyAction('toggle')
     try {
       const updated = await updateKey(item.id, { enabled: next })
-      store.setKeysData(updated)
+      if (serverIdentity() !== id) return
+      store.setKeysData(updated, { mutation: true })
       store.toast(next ? t('已启用 Key') : t('已停用 Key'), 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('更新 Key 失败'), 'danger')
@@ -97,16 +125,20 @@ export function KeysView() {
     const targetId = confirmAction?.item.id
     if (!confirmAction || !targetId || busyKeyId) return
     const { kind } = confirmAction
+    const id = serverIdentity()
+    abortPendingLoad(true)
     setBusyKeyId(targetId)
     setBusyAction(kind)
     try {
       if (kind === 'delete') {
         const updated = await deleteKey(targetId)
-        store.setKeysData(updated)
+        if (serverIdentity() !== id) return
+        store.setKeysData(updated, { mutation: true })
         store.toast(t('已删除 Key'), 'success')
       } else {
         const updated = await cloneKey(targetId)
-        store.setKeysData(updated)
+        if (serverIdentity() !== id) return
+        store.setKeysData(updated, { mutation: true })
         const createdName = updated.created?.name?.trim()
         store.toast(
           createdName ? t('已克隆为「{name}」', { name: createdName }) : t('Key 已克隆'),
@@ -151,7 +183,7 @@ export function KeysView() {
           <TonalIconButton
             icon='refresh'
             title={t('刷新')}
-            disabled={loading}
+            disabled={loading || Boolean(busyKeyId)}
             onClick={() => void loadKeys()}
           />
           <TonalIconButton

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   createKey,
   fetchKeys,
@@ -22,6 +22,7 @@ import {
   ModelTestImageResults,
 } from './ModelTestImageView'
 import { formatDuration, providerDisplayName } from '../core/format'
+import { serverIdentity } from '../core/servers'
 import { store } from '../core/store'
 import {
   BottomSheet,
@@ -527,6 +528,54 @@ function toMobileDateTimeInput(ms?: number | null): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+type KeyAccountOption = {
+  id: string
+  name?: string
+  provider: string
+  providerLabel?: string
+  enabled?: boolean
+}
+
+function filterAccountsByProviders(
+  list: KeyAccountOption[],
+  allowedProviders: string[],
+  allowedAccounts: string[],
+  providerListMode: 'allow' | 'deny',
+): KeyAccountOption[] {
+  return list.filter(a => {
+    if (allowedProviders.length === 0 || allowedAccounts.includes(a.id)) return true
+    return providerListMode === 'deny'
+      ? !allowedProviders.includes(a.provider)
+      : allowedProviders.includes(a.provider)
+  })
+}
+
+function computeInitialExpandedProviders(
+  list: KeyAccountOption[],
+  allowedProviders: string[],
+  allowedAccounts: string[],
+  providerListMode: 'allow' | 'deny',
+): Set<string> {
+  const initial = new Set<string>()
+  const selectedSet = new Set(allowedAccounts)
+  const filtered = filterAccountsByProviders(
+    list,
+    allowedProviders,
+    allowedAccounts,
+    providerListMode,
+  )
+  const distinctProviders = new Set<string>()
+  for (const acc of filtered) {
+    const providerKey = acc.provider || 'unknown'
+    distinctProviders.add(providerKey)
+    if (selectedSet.has(acc.id)) initial.add(providerKey)
+  }
+  if (distinctProviders.size === 1 || filtered.length <= 6) {
+    for (const providerKey of distinctProviders) initial.add(providerKey)
+  }
+  return initial
+}
+
 export function KeyEditorSheet({
   item,
   onClose,
@@ -563,7 +612,7 @@ export function KeyEditorSheet({
   const [usageDraft, setUsageDraft] = useState(() => mobileDraftFromLimit(item?.usageLimit))
   const cachedKeys = store.getState().keysData
   const [providers, setProviders] = useState<ProviderSummary[]>(() => cachedKeys?.providers || [])
-  const [accounts, setAccounts] = useState<Array<{ id: string; name?: string; provider: string; providerLabel?: string; enabled?: boolean }>>(
+  const [accounts, setAccounts] = useState<KeyAccountOption[]>(
     () => cachedKeys?.accounts || [],
   )
   const [routingGroups, setRoutingGroups] = useState<Array<{ id: string; name: string; model: string }>>(
@@ -571,53 +620,98 @@ export function KeyEditorSheet({
   )
   const [optionsLoading, setOptionsLoading] = useState(() => !cachedKeys)
   const [accountKeyword, setAccountKeyword] = useState('')
-  const [expandedProviders, setExpandedProviders] = useState<Set<string>>(() => {
-    const initial = new Set<string>()
-    const selectedSet = new Set(item?.allowedAccounts || [])
-    for (const acc of cachedKeys?.accounts || []) {
-      if (selectedSet.has(acc.id) && acc.provider) initial.add(acc.provider)
-    }
-    return initial
-  })
+  const [expandedProviders, setExpandedProviders] = useState<Set<string>>(() =>
+    computeInitialExpandedProviders(
+      cachedKeys?.accounts || [],
+      item?.allowedProviders || [],
+      item?.allowedAccounts || [],
+      item?.providerListMode === 'deny' ? 'deny' : 'allow',
+    ),
+  )
   const [busy, setBusy] = useState(false)
   const [resetting, setResetting] = useState(false)
+  const mountAbortRef = useRef<AbortController | null>(null)
+  const mountSeqRef = useRef(0)
+  const expandedInitializedRef = useRef(Boolean(cachedKeys?.accounts?.length))
+  const userToggledExpandedRef = useRef(false)
+
+  const invalidateMountFetch = () => {
+    mountSeqRef.current += 1
+    mountAbortRef.current?.abort()
+    mountAbortRef.current = null
+    setOptionsLoading(false)
+  }
 
   useEffect(() => {
     const ac = new AbortController()
+    mountAbortRef.current = ac
+    const seq = ++mountSeqRef.current
+    const startMutationSeq = store.getKeysMutationSeq()
+    const identity = serverIdentity()
     fetchKeys(ac.signal)
       .then(res => {
-        if (ac.signal.aborted) return
+        if (
+          ac.signal.aborted
+          || seq !== mountSeqRef.current
+          || startMutationSeq !== store.getKeysMutationSeq()
+          || serverIdentity() !== identity
+        ) return
+        const nextAccounts = res.accounts || []
         setProviders(res.providers || [])
-        setAccounts(res.accounts || [])
+        setAccounts(nextAccounts)
         setRoutingGroups(res.routingGroups || [])
-        store.setKeysData(res)
-        if (item?.allowedAccounts?.length) {
-          const selectedSet = new Set(item.allowedAccounts)
-          setExpandedProviders(prev => {
-            const next = new Set(prev)
-            for (const acc of res.accounts || []) {
-              if (selectedSet.has(acc.id) && acc.provider) next.add(acc.provider)
-            }
-            return next
-          })
+        store.setKeysData(res, { expectedSeq: startMutationSeq })
+        if (!userToggledExpandedRef.current) {
+          if (!expandedInitializedRef.current) {
+            setExpandedProviders(
+              computeInitialExpandedProviders(
+                nextAccounts,
+                item?.allowedProviders || [],
+                item?.allowedAccounts || [],
+                item?.providerListMode === 'deny' ? 'deny' : 'allow',
+              ),
+            )
+            if (nextAccounts.length > 0) expandedInitializedRef.current = true
+          } else if (item?.allowedAccounts?.length) {
+            const selectedSet = new Set(item.allowedAccounts)
+            setExpandedProviders(prev => {
+              let changed = false
+              const next = new Set(prev)
+              for (const acc of nextAccounts) {
+                const providerKey = acc.provider || 'unknown'
+                if (selectedSet.has(acc.id) && !next.has(providerKey)) {
+                  next.add(providerKey)
+                  changed = true
+                }
+              }
+              return changed ? next : prev
+            })
+          }
         }
       })
       .catch(() => {})
       .finally(() => {
-        if (!ac.signal.aborted) setOptionsLoading(false)
+        if (mountAbortRef.current === ac) mountAbortRef.current = null
+        if (seq === mountSeqRef.current && !ac.signal.aborted && serverIdentity() === identity) {
+          setOptionsLoading(false)
+        }
       })
-    return () => ac.abort()
+    return () => {
+      mountSeqRef.current += 1
+      ac.abort()
+      if (mountAbortRef.current === ac) mountAbortRef.current = null
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const providerFilteredAccounts = useMemo(
     () =>
-      accounts.filter(a => {
-        if (allowedProviders.length === 0 || allowedAccounts.includes(a.id)) return true
-        return providerListMode === 'deny'
-          ? !allowedProviders.includes(a.provider)
-          : allowedProviders.includes(a.provider)
-      }),
+      filterAccountsByProviders(
+        accounts,
+        allowedProviders,
+        allowedAccounts,
+        providerListMode,
+      ),
     [accounts, allowedAccounts, allowedProviders, providerListMode],
   )
 
@@ -628,7 +722,7 @@ export function KeyEditorSheet({
       {
         provider: string
         label: string
-        items: Array<{ id: string; name?: string; provider: string; providerLabel?: string; enabled?: boolean }>
+        items: KeyAccountOption[]
       }
     >()
     for (const acc of providerFilteredAccounts) {
@@ -652,6 +746,7 @@ export function KeyEditorSheet({
     accountGroups.length > 0 && accountGroups.every(g => expandedProviders.has(g.provider))
 
   const toggleAccountGroup = (provider: string) => {
+    userToggledExpandedRef.current = true
     setExpandedProviders(prev => {
       const next = new Set(prev)
       if (next.has(provider)) next.delete(provider)
@@ -693,10 +788,29 @@ export function KeyEditorSheet({
 
   const handleResetUsage = async () => {
     if (!item?.id || busy || resetting) return
+    const identity = serverIdentity()
     setResetting(true)
     try {
       const updated = await resetKeyUsage(item.id)
-      store.setKeysData(updated)
+      if (serverIdentity() !== identity) return
+      invalidateMountFetch()
+      if (updated.providers) setProviders(updated.providers)
+      if (updated.accounts) {
+        setAccounts(updated.accounts)
+        if (!userToggledExpandedRef.current && !expandedInitializedRef.current && updated.accounts.length > 0) {
+          setExpandedProviders(
+            computeInitialExpandedProviders(
+              updated.accounts,
+              item.allowedProviders || [],
+              item.allowedAccounts || [],
+              item.providerListMode === 'deny' ? 'deny' : 'allow',
+            ),
+          )
+          expandedInitializedRef.current = true
+        }
+      }
+      if (updated.routingGroups) setRoutingGroups(updated.routingGroups)
+      store.setKeysData(updated, { mutation: true })
       const latest = updated.keys?.find(k => k.id === item.id)
       if (latest) setCurrentItem(latest)
       store.toast('已清零 API Key 用量', 'success')
@@ -737,6 +851,7 @@ export function KeyEditorSheet({
       store.toast(parsedUsage.error, 'danger')
       return
     }
+    const identity = serverIdentity()
     setBusy(true)
     try {
       if (isEdit && item?.id) {
@@ -752,7 +867,9 @@ export function KeyEditorSheet({
           maxConcurrent: parsedConcurrent,
           usageLimit: parsedUsage.value,
         })
-        store.setKeysData(updated)
+        if (serverIdentity() !== identity) return
+        invalidateMountFetch()
+        store.setKeysData(updated, { mutation: true })
         store.toast('已更新 API Key', 'success')
       } else {
         const created = await createKey({
@@ -769,7 +886,9 @@ export function KeyEditorSheet({
           maxConcurrent: parsedConcurrent,
           usageLimit: parsedUsage.value,
         })
-        store.setKeysData(created)
+        if (serverIdentity() !== identity) return
+        invalidateMountFetch()
+        store.setKeysData(created, { mutation: true })
         store.toast('已创建 API Key', 'success')
       }
       onClose()
@@ -988,11 +1107,12 @@ export function KeyEditorSheet({
               <button
                 type='button'
                 className='fc-btn is-sm is-pill'
-                onClick={() =>
+                onClick={() => {
+                  userToggledExpandedRef.current = true
                   setExpandedProviders(
                     allGroupsExpanded ? new Set() : new Set(accountGroups.map(g => g.provider)),
                   )
-                }
+                }}
               >
                 {allGroupsExpanded ? '全部折叠' : '全部展开'}
               </button>
@@ -1013,11 +1133,10 @@ export function KeyEditorSheet({
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {accountGroups.map(group => {
-                const isSingleAutoExpand =
-                  accountGroups.length === 1 || providerFilteredAccounts.length <= 6
+                const isSingleGroup = accountGroups.length === 1
                 const isExpanded =
                   Boolean(accountKeyword.trim()) ||
-                  isSingleAutoExpand ||
+                  isSingleGroup ||
                   expandedProviders.has(group.provider)
                 const groupIds = group.items.map(a => a.id)
                 const selectedInGroup = groupIds.filter(id => allowedAccounts.includes(id)).length
@@ -1041,7 +1160,9 @@ export function KeyEditorSheet({
                       className='fc-group-header-btn'
                       style={{ background: 'transparent', padding: '4px 4px' }}
                       aria-expanded={isExpanded}
-                      onClick={() => toggleAccountGroup(group.provider)}
+                      onClick={() => {
+                        if (!isSingleGroup) toggleAccountGroup(group.provider)
+                      }}
                     >
                       <span
                         style={{

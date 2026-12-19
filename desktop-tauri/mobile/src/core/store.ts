@@ -206,6 +206,7 @@ function patchState(partial: Partial<AppState>): void {
 
 let toastSeq = 1
 let refreshAbort: AbortController | null = null
+let keysMutationSeq = 0
 
 export const store = {
   getState(): AppState {
@@ -271,7 +272,24 @@ export const store = {
     patchState({ mobileUpdate })
   },
 
-  setKeysData(keysData: KeysPayload | null): void {
+  getKeysMutationSeq(): number {
+    return keysMutationSeq
+  },
+
+  setKeysData(
+    keysData: KeysPayload | null,
+    options?: { mutation?: boolean; expectedSeq?: number },
+  ): void {
+    if (
+      !options?.mutation
+      && options?.expectedSeq !== undefined
+      && options.expectedSeq !== keysMutationSeq
+    ) {
+      return
+    }
+    if (options?.mutation) {
+      keysMutationSeq += 1
+    }
     if (keysData?.providers) syncProviderLabels(keysData.providers)
     patchState({ keysData })
   },
@@ -293,6 +311,7 @@ export const store = {
 
   selectServer(id: string): void {
     setActiveServer(id)
+    keysMutationSeq += 1
     syncNetworkTarget(serverIdentity(), Boolean(activeServer()?.base))
     patchState({
       server: activeServer(),
@@ -307,19 +326,39 @@ export const store = {
   },
 
   upsertServer(input: { id?: string; name?: string; base: string }, makeActive = true): ServerEntry {
+    const prevIdentity = serverIdentity()
     const entry = saveServer(input)
     if (makeActive) {
       setActiveServer(entry.id)
-      syncNetworkTarget(serverIdentity(), Boolean(activeServer()?.base))
+    }
+    const nextServer = activeServer()
+    const nextIdentity = serverIdentity()
+    const targetChanged = nextIdentity !== prevIdentity
+    if (makeActive || targetChanged) {
+      syncNetworkTarget(nextIdentity, Boolean(nextServer?.base))
+    }
+    if (targetChanged) {
+      keysMutationSeq += 1
     }
     patchState({
-      server: activeServer(),
+      server: nextServer,
       servers: listServers(),
-      sessionError: '',
-      authLost: null,
-      ...(makeActive ? { mobileUpdate: null } : {}),
+      ...(makeActive || targetChanged
+        ? {
+            sessionError: '',
+            authLost: null,
+            mobileUpdate: null,
+          }
+        : {}),
+      ...(targetChanged
+        ? {
+            session: null,
+            keysData: null,
+            revision: state.revision + 1,
+          }
+        : {}),
     })
-    if (makeActive) {
+    if (makeActive || targetChanged) {
       void store.refresh(true)
     }
     return entry
@@ -327,6 +366,7 @@ export const store = {
 
   deleteServer(id: string): void {
     removeServer(id)
+    keysMutationSeq += 1
     syncNetworkTarget(serverIdentity(), Boolean(activeServer()?.base))
     patchState({
       server: activeServer(),
@@ -345,6 +385,7 @@ export const store = {
   clearCredentials(): void {
     clearPanelAuth()
     storeApiKey('')
+    keysMutationSeq += 1
     patchState({
       authLost: 'login',
       session: null,
@@ -442,7 +483,7 @@ export const store = {
       patchState({
         loading: false,
         sessionError: message,
-        revision: state.revision + 1,
+        ...(hadSession || hadError ? { revision: state.revision + 1 } : {}),
       })
     } finally {
       if (refreshAbort === controller) {
