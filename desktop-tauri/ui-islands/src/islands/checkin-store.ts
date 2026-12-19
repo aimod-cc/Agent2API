@@ -88,6 +88,9 @@ type CheckinBridge = {
   checkinAllAccounts?: (arg?: string | { id?: string; provider?: string; providers?: string[] }) => Promise<CheckinRunResult | null | undefined>
   /** 叫停正在跑的「全部签到」；回 `{ cancelled }`（这次叫停算不算数） */
   stopCheckinAll?: () => Promise<{ cancelled?: boolean } | null | undefined>
+  /** 起一轮后台的手动批量（有这个接口的网关用它，不受单请求超时约束）；立刻回这一轮的状态 */
+  startCheckinAll?: (arg?: { provider?: string; providers?: string[]; ids?: string[] }) => Promise<CheckinJobStatus | null | undefined>
+  getCheckinStatus?: () => Promise<CheckinJobStatus | null | undefined>
   updateAccount?: (id: string, patch: Record<string, unknown>) => Promise<unknown>
   runCheckinActivity?: (id: string, mode: string) => Promise<CheckinRunResult | null | undefined>
   getCheckinActivityStatus?: (id: string) => Promise<ActivityRunStatus | undefined>
@@ -164,6 +167,19 @@ type CheckinRunResult = CheckinResultRow & {
   remaining?: number
 }
 
+/** 后台一轮的状态（`GET /api/accounts/checkin/status`）：进度与跑完后的汇总 */
+export type CheckinJobStatus = {
+  running?: boolean
+  startedAt?: number
+  done?: number
+  total?: number
+  failed?: number
+  result?: CheckinRunResult | null
+}
+
+/** 轮询后台一轮进度的间隔 */
+export const CHECKIN_JOB_POLL_MS = 1000
+
 type SharedWindow = {
   workbuddyDesktop?: CheckinBridge
   wbZcodeClaimVerification?: { watch?: (accountId?: string) => () => void }
@@ -229,6 +245,8 @@ export type Store = {
   signing: Set<string>
   /** 正在跑的整批签到 */
   runningAll: boolean
+  /** 后台那一轮的进度与结果（没起过或退回同步接口时是 null） */
+  checkinJob: CheckinJobStatus | null
   /** 保活模型链草稿（null = 跟随快照） */
   keepaliveDraft: string[] | null
   /** 猫猫旅行时刻草稿（null = 跟随快照） */
@@ -272,6 +290,7 @@ export const store: Store = {
   editingId: null,
   signing: new Set(),
   runningAll: false,
+  checkinJob: null,
   keepaliveDraft: null,
   travelTimesDraft: null,
   records: [],
@@ -442,13 +461,21 @@ async function run<T>(
   }
 }
 
-/** 全部签到（`accountId` 为空且 `provider` 为空 = 签全部可签账号；给了 `provider` 则只签该分类） */
+/**
+ * 全部签到（`accountId` 为空且 `provider` 为空 = 签全部可签账号；给了 `provider` 则只签该分类）。
+ * 有后台接口的网关（`startCheckinAll`）走后台一轮：不受单请求超时约束、能看进度、能停；
+ * 没有的旧网关照旧走同步接口。
+ */
 export async function runAllCheckin(accountId?: string, provider?: string): Promise<void> {
   if (store.runningAll) return
   patch({ runningAll: true })
   const stopWatch = (window as unknown as SharedWindow).wbZcodeClaimVerification?.watch?.(accountId)
   try {
     const arg = accountId ? accountId : provider ? { provider } : undefined
+    if (!accountId && bridge().startCheckinAll) {
+      reportRunResult(await watchCheckinJob(provider ? { provider } : undefined))
+      return
+    }
     const result = await bridge().checkinAllAccounts?.(arg)
     reportRunResult(result)
   } catch (error) {
@@ -458,6 +485,24 @@ export async function runAllCheckin(accountId?: string, provider?: string): Prom
     patch({ runningAll: false, recordsStale: true })
     await loadCenter(true)
   }
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
+
+/** 起一轮后台批量并轮询到它跑完：进度一路写进 store，交回这一轮的汇总（出错则抛） */
+async function watchCheckinJob(
+  arg: { provider?: string } | undefined,
+): Promise<CheckinRunResult | null | undefined> {
+  let status = await bridge().startCheckinAll?.(arg)
+  while (status?.running) {
+    patch({ checkinJob: status })
+    await sleep(CHECKIN_JOB_POLL_MS)
+    status = await bridge().getCheckinStatus?.()
+  }
+  patch({ checkinJob: status ?? null })
+  const result = status?.result
+  if (typeof result?.error === 'string') throw new Error(result.error)
+  return result
 }
 
 /** 叫停正在跑的「全部签到」：后端在两个账号之间看一眼叫停标志，带着已有的结果照常应答 */

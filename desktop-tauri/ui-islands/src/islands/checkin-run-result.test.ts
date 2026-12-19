@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cancelAllCheckin, reportRunResult, runAllCheckin, store } from './checkin-store'
+import {
+  CHECKIN_JOB_POLL_MS, cancelAllCheckin, reportRunResult, runAllCheckin, store, subscribe,
+} from './checkin-store'
 
 type Toasted = { message: string; tone?: string }
 
@@ -25,6 +27,7 @@ describe('批量签到的结果提示', () => {
   beforeEach(() => {
     toasts.length = 0
     store.runningAll = false
+    store.checkinJob = null
     installHost({})
   })
 
@@ -75,5 +78,66 @@ describe('批量签到的结果提示', () => {
     expect(toasts).toEqual([
       { message: '已停止签到：2/6 个成功，还有 4 个没轮到', tone: 'warn' },
     ])
+  })
+
+  it('有后台接口的网关：起一轮后台批量，轮询到跑完，进度写进 store，按结果提示', async () => {
+    vi.useFakeTimers()
+    try {
+      const statuses: Array<Record<string, unknown>> = [
+        { running: true, done: 1, total: 3, failed: 0, result: null },
+        { running: true, done: 3, total: 3, failed: 1, result: null },
+        {
+          running: false, done: 3, total: 3, failed: 1,
+          result: { results: [], succeeded: 2, total: 3, failedCount: 1, failed: ['a2（boom）'] },
+        },
+      ]
+      const getCheckinStatus = vi.fn(async () => statuses.shift())
+      const startCheckinAll = vi.fn(async () => ({ running: true, done: 0, total: 0, failed: 0, result: null }))
+      const checkinAllAccounts = vi.fn()
+      installHost({ startCheckinAll, getCheckinStatus, checkinAllAccounts, getCheckinCenter: async () => null })
+      const progress: number[] = []
+      const unsubscribe = subscribe(() => progress.push(store.checkinJob?.done ?? -1))
+
+      const running = runAllCheckin()
+      await vi.advanceTimersByTimeAsync(10 * CHECKIN_JOB_POLL_MS)
+      await running
+      unsubscribe()
+
+      expect(startCheckinAll).toHaveBeenCalledTimes(1)
+      expect(checkinAllAccounts).not.toHaveBeenCalled()
+      expect(getCheckinStatus).toHaveBeenCalledTimes(3)
+      expect(progress).toContain(3)
+      expect(store.runningAll).toBe(false)
+      expect(toasts).toEqual([{ message: '签到完成：2/3 成功，1 个失败（a2（boom））', tone: 'err' }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('后台那一轮出错时提示错误', async () => {
+    vi.useFakeTimers()
+    try {
+      installHost({
+        startCheckinAll: async () => ({ running: true, done: 0, total: 0, failed: 0, result: null }),
+        getCheckinStatus: async () => ({
+          running: false, done: 0, total: 0, failed: 0, result: { error: '上游连不上', status: 502 },
+        }),
+        getCheckinCenter: async () => null,
+      })
+      const running = runAllCheckin()
+      await vi.advanceTimersByTimeAsync(10 * CHECKIN_JOB_POLL_MS)
+      await running
+      expect(toasts).toEqual([{ message: '签到失败：上游连不上', tone: 'err' }])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('旧网关没有后台接口：照旧走同步接口', async () => {
+    const checkinAllAccounts = vi.fn(async () => ({ results: [], succeeded: 1, total: 1 }))
+    installHost({ checkinAllAccounts, getCheckinCenter: async () => null })
+    await runAllCheckin()
+    expect(checkinAllAccounts).toHaveBeenCalledTimes(1)
+    expect(toasts).toEqual([{ message: '✅ 签到完成：1/1 个账号成功领取', tone: 'ok' }])
   })
 })

@@ -45,7 +45,7 @@ mod batch;
 mod campaign;
 mod summary;
 mod workbuddy;
-pub use batch::{BatchControl, CancelFlag, MANUAL_BATCH_BUDGET, StopReason};
+pub use batch::{BatchControl, CancelFlag, MANUAL_BATCH_BUDGET, Progress, StopReason};
 pub(crate) use batch::{step_through, with_stop_fields};
 pub use campaign::resolve_schedule_targets;
 pub(crate) use campaign::run_schedule_targets;

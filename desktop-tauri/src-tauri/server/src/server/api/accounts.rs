@@ -17,6 +17,8 @@
 //!   GET    /api/accounts/usage/snapshot 最近一次**定时查询**的结果快照（形状同 usage）
 //!   GET    /api/accounts/connections     逐账号活跃连接数（账号页「连接数」列，2 秒轮询）
 //!   POST   /api/accounts/checkin        签到（串行，跳过国际版与范围外的提供商）{ id? }
+//!   POST   /api/accounts/checkin/start  起一轮后台的手动批量签到（立刻回状态）{ provider? / ids? }
+//!   GET    /api/accounts/checkin/status 后台那一轮的状态（进度、跑完后的汇总）
 //!   POST   /api/accounts/checkin/cancel 叫停正在跑的手动批量签到（{ cancelled }）
 //!   PATCH  /api/accounts/{id}           修改账号属性 { name?, priority?, enabled?, proxy? }
 //!   POST   /api/accounts/{id}/move      与相邻账号交换优先级 { direction: 'up' | 'down' }
@@ -458,6 +460,8 @@ pub async fn dispatch(
         ("GET", "connections") => return account_connections(&state),
         ("GET", "codex-switch/status") => return codex_switch_status(&state, query).await,
         ("POST", "checkin") => return accounts_checkin(&state, body).await,
+        ("POST", "checkin/start") => return accounts_checkin_start(&state, body),
+        ("GET", "checkin/status") => return accounts_checkin_status(&state),
         ("POST", "checkin/cancel") => return accounts_checkin_cancel(&state),
         _ => {}
     }
@@ -1393,6 +1397,60 @@ pub async fn refresh_expiring_accounts(state: &ServerState) -> Response {
 /// 本文件只剩 `accounts_checkin` 一个转发壳。
 
 
+/// 手动批量的提供商范围：默认**全部提供商**；调用方指定了 `provider` / `providers`
+/// （如签到中心左侧选中了某个提供商分类）时只取交集内的。同步接口与后台一轮共用。
+fn batch_providers_for(state: &ServerState, payload: &Value) -> Vec<String> {
+    let mut wanted: Vec<String> = Vec::new();
+    if let Some(provider) = payload
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        wanted.push(provider.to_string());
+    }
+    for item in payload
+        .get("providers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(provider) = item.as_str().map(str::trim).filter(|value| !value.is_empty()) {
+            if !wanted.iter().any(|existing| existing == provider) {
+                wanted.push(provider.to_string());
+            }
+        }
+    }
+    let mut providers = state.auto_checkin().batch_providers();
+    if !wanted.is_empty() {
+        providers.retain(|item| wanted.iter().any(|wanted| wanted == item));
+    }
+    providers
+}
+
+/// `ids`：把这一轮收到这几条账号。缺省 / `null` = 不限；给了就必须是不超过 3000 个
+/// 非空字符串（与 `/api/accounts/usage/start` 同一口径）。不合格回错误文案，由调用处包成应答。
+fn checkin_job_ids(payload: &Value) -> Result<Option<Vec<String>>, &'static str> {
+    match payload.get("ids") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) if items.len() <= 3000 => {
+            let mut ids = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(id) = item
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty() && value.len() <= 512)
+                else {
+                    return Err("签到参数无效");
+                };
+                ids.push(id.to_string());
+            }
+            Ok(Some(ids))
+        }
+        Some(_) => Err("签到参数无效"),
+    }
+}
+
 /// POST /api/accounts/checkin
 ///
 /// 串行签到：避免多账号同时打上游触发 11-128 风控。
@@ -1419,35 +1477,14 @@ pub async fn accounts_checkin(state: &ServerState, body: &Bytes) -> Response {
         .and_then(Value::as_str)
         .map(str::to_string)
         .filter(|value| !value.is_empty());
-    let mut filter_providers: Vec<String> = Vec::new();
-    if let Some(provider) = payload
-        .get("provider")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        filter_providers.push(provider.to_string());
-    }
-    if let Some(items) = payload.get("providers").and_then(Value::as_array) {
-        for item in items {
-            if let Some(provider) = item
-                .as_str()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                if !filter_providers.iter().any(|existing| existing == provider) {
-                    filter_providers.push(provider.to_string());
-                }
-            }
-        }
-    }
     // 批量路径默认签**全部提供商**；若调用方指定了 provider / providers
     // （如签到中心左侧选中了某个提供商分类），则只签交集内的提供商。
     // 指定 id 的单签不受范围限制（见 resolve_checkin_targets 的说明）。
-    let mut providers = state.auto_checkin().batch_providers();
-    if id.is_none() && !filter_providers.is_empty() {
-        providers.retain(|item| filter_providers.iter().any(|wanted| wanted == item));
-    }
+    let providers = if id.is_some() {
+        state.auto_checkin().batch_providers()
+    } else {
+        batch_providers_for(state, &payload)
+    };
     // reason 进签到历史台账（仅批量轮次记账，见 checkin_history 的说明）：
     // 账号页「全部签到」与签到中心的批量动作都从这条路由走，与定时触发的
     // 「到点触发 / 启动补签」在时间线上区分开。
@@ -1476,6 +1513,49 @@ pub async fn accounts_checkin(state: &ServerState, body: &Bytes) -> Response {
 /// 停下来之后带着已有的结果照常应答，见 `run_manual_checkin`。
 pub fn accounts_checkin_cancel(state: &ServerState) -> Response {
     ok_json(json!({ "cancelled": state.auto_checkin().cancel_manual_batch() }))
+}
+
+/// POST /api/accounts/checkin/start —— 起一轮**后台**的手动批量签到
+///
+/// 与同步的 `/api/accounts/checkin` 同一个执行体、同一套互斥与叫停，只是不等它跑完：
+/// 立刻回这一轮的状态 `{running, startedAt, done, total, failed, result}`，进度与结果
+/// 轮询 `GET /api/accounts/checkin/status`，中途停用 `/api/accounts/checkin/cancel`。
+/// 已经有一轮在跑回 400「签到正在执行中，请稍候」。`ids`（可选）把范围收到这几条账号。
+pub fn accounts_checkin_start(state: &ServerState, body: &Bytes) -> Response {
+    let payload = match parse_body(body) {
+        Ok(payload) => payload,
+        Err(_) => return management_error(400, "请求内容不是有效 JSON"),
+    };
+    let ids = match checkin_job_ids(&payload) {
+        Ok(ids) => ids,
+        Err(message) => return management_error(400, message),
+    };
+    let providers = batch_providers_for(state, &payload);
+    let store = state.store().clone();
+    let billing = state.billing().clone();
+    match state.auto_checkin().start_manual_job(move |control| {
+        Box::pin(async move {
+            checkin::run_checkin_selected(
+                &store,
+                &billing,
+                &providers,
+                None,
+                "手动签到",
+                "manual",
+                ids.as_deref(),
+                control,
+            )
+            .await
+        })
+    }) {
+        Ok(status) => ok_json(status),
+        Err(message) => management_error(CHECKIN_BUSY_STATUS, message),
+    }
+}
+
+/// GET /api/accounts/checkin/status —— 后台那一轮的状态（进度、跑完后的汇总）
+pub fn accounts_checkin_status(state: &ServerState) -> Response {
+    ok_json(state.auto_checkin().manual_job_status())
 }
 
 /// 手动签到的落点。
@@ -2111,6 +2191,7 @@ mod manual_checkin_tests {
     //! 服务状态只能在 `test_support::isolated` 给出的隔离进程里建（配置快照是进程级状态）。
 
     use std::future::Future;
+    use std::pin::Pin;
     use std::sync::Mutex;
     use std::sync::{atomic::AtomicBool, Arc};
 
@@ -2118,14 +2199,17 @@ mod manual_checkin_tests {
     use axum::response::Response;
     use serde_json::{json, Value};
 
-    use super::{accounts_checkin, accounts_checkin_cancel, run_manual_checkin};
+    use super::{
+        accounts_checkin, accounts_checkin_cancel, accounts_checkin_start, accounts_checkin_status,
+        run_manual_checkin,
+    };
     use crate::server::ServerState;
     use crate::server::config;
     use crate::server::core::account_store::AccountStore;
     use crate::server::core::auth::AuthService;
     use crate::server::core::auto_checkin::AutoCheckin;
     use crate::server::core::billing::{
-        checkin::{BatchControl, CheckinError, StopReason},
+        checkin::{step_through, BatchControl, CheckinError, StopReason},
         BillingService,
     };
     use crate::server::core::login::LoginService;
@@ -2535,6 +2619,192 @@ mod manual_checkin_tests {
                     })
                     .await;
                     assert_eq!(status_and_error(response).await, (200, None));
+                });
+            },
+        );
+    }
+
+    /// 后台一轮用的假执行体：签 `count` 个假账号，最后一个失败；返回与同步接口同形的汇总。
+    fn fake_job(
+        count: usize,
+    ) -> impl FnOnce(BatchControl) -> Pin<Box<dyn Future<Output = Result<Value, CheckinError>> + Send>> {
+        move |control| {
+            Box::pin(async move {
+                let run = step_through(
+                    (0..count)
+                        .map(|index| json!({ "id": format!("a{index}") }))
+                        .collect(),
+                    &control,
+                    |account| async move {
+                        if account["id"] == format!("a{}", count - 1) {
+                            json!({ "id": account["id"], "error": "boom" })
+                        } else {
+                            json!({ "id": account["id"], "claim": { "success": true } })
+                        }
+                    },
+                )
+                .await;
+                Ok(json!({ "succeeded": count.saturating_sub(1), "total": run.rows.len() }))
+            })
+        }
+    }
+
+    /// `GET /api/accounts/checkin/status` 的 `data`
+    async fn status_of(state: &ServerState) -> Value {
+        body_of(accounts_checkin_status(state)).await["data"].clone()
+    }
+
+    /// 等后台那一轮跑完，交回它最后的状态
+    async fn wait_for_job(state: &ServerState) -> Value {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let status = status_of(state).await;
+            if status["running"] == false {
+                return status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "后台那一轮 5 秒内没有结束：{status}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// 后台一轮：start 立刻回来（在跑、进度从 0 起）；跑完之后 status 留着进度与汇总，
+    /// 「执行中」标记放开，叫停接口如实回「没有可叫停的」。没起过之前是「没在跑、没有结果」。
+    #[test]
+    fn a_background_batch_reports_progress_and_keeps_its_result() {
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_background_batch_reports_progress_and_keeps_its_result"
+            ),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+                    let idle = status_of(&state).await;
+                    assert_eq!(idle["running"], false);
+                    assert!(idle["result"].is_null(), "没起过就没有结果");
+
+                    let started = state
+                        .auto_checkin()
+                        .start_manual_job(fake_job(3))
+                        .expect("此刻没有签到在跑");
+                    assert_eq!(started["running"], true, "start 立刻回来，这一轮还在跑");
+                    assert_eq!(
+                        (started["done"].as_u64(), started["total"].as_u64()),
+                        (Some(0), Some(0)),
+                        "还没开始签"
+                    );
+
+                    let finished = wait_for_job(&state).await;
+                    assert_eq!(
+                        (
+                            finished["done"].as_u64(),
+                            finished["total"].as_u64(),
+                            finished["failed"].as_u64(),
+                        ),
+                        (Some(3), Some(3), Some(1))
+                    );
+                    assert_eq!(finished["result"]["succeeded"], 2, "跑完之后汇总留在状态里");
+                    assert_eq!(finished["result"]["total"], 3);
+                    assert!(
+                        state.auto_checkin().run_now().await.is_some(),
+                        "跑完之后「执行中」标记放开"
+                    );
+                    assert!(!cancel_of(&state).await, "跑完之后没有可叫停的");
+                });
+            },
+        );
+    }
+
+    /// 后台一轮可以被叫停：叫停接口置位之后，执行体手里的控制项报告「被叫停」，
+    /// 这一轮带着已有的结果收尾。
+    #[test]
+    fn a_background_batch_can_be_cancelled() {
+        isolated(
+            concat!(module_path!(), "::a_background_batch_can_be_cancelled"),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+                    let (started_tx, mut started_rx) = tokio::sync::watch::channel(false);
+                    let started = state
+                        .auto_checkin()
+                        .start_manual_job(move |control| {
+                            Box::pin(async move {
+                                let _ = started_tx.send(true);
+                                while control.stop_reason().is_none() {
+                                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                                }
+                                Ok(json!({ "stopped": control.stop_reason(), "total": 0 }))
+                            })
+                        })
+                        .expect("此刻没有签到在跑");
+                    assert_eq!(started["running"], true);
+
+                    started_rx.changed().await.expect("后台任务应当已经开跑");
+                    assert!(cancel_of(&state).await, "后台一轮在跑，叫停算数");
+                    let finished = wait_for_job(&state).await;
+                    assert_eq!(
+                        finished["result"]["stopped"], "cancelled",
+                        "叫停之后这一轮按「被叫停」收尾"
+                    );
+                    assert!(state.auto_checkin().run_now().await.is_some());
+                });
+            },
+        );
+    }
+
+    /// 已经有一轮在跑（这里是定时那一轮）时，start 不再叠一轮上去。
+    #[test]
+    fn a_background_batch_is_refused_while_another_round_is_running() {
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_background_batch_is_refused_while_another_round_is_running"
+            ),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+                    let scheduled = state
+                        .auto_checkin()
+                        .try_claim()
+                        .expect("此刻没有签到在跑");
+                    let refused = accounts_checkin_start(&state, &Bytes::from("{}"));
+                    drop(scheduled);
+                    assert_eq!(
+                        status_and_error(refused).await,
+                        (400, Some(BUSY.to_string())),
+                        "定时签到正在跑的时候，不该再起一轮后台手动批量"
+                    );
+                });
+            },
+        );
+    }
+
+    /// start 的 `ids` 给得不对回 400；不给 ids、空库上也照常起一轮并跑完。
+    #[test]
+    fn the_start_endpoint_validates_ids_and_runs_to_completion() {
+        isolated(
+            concat!(
+                module_path!(),
+                "::the_start_endpoint_validates_ids_and_runs_to_completion"
+            ),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+                    let bad = accounts_checkin_start(&state, &Bytes::from(r#"{"ids":["a",1]}"#));
+                    assert_eq!(
+                        status_and_error(bad).await,
+                        (400, Some("签到参数无效".to_string()))
+                    );
+
+                    let (status, error) =
+                        status_and_error(accounts_checkin_start(&state, &Bytes::from("{}"))).await;
+                    assert_eq!((status, error), (200, None));
+                    let finished = wait_for_job(&state).await;
+                    assert_eq!(finished["result"]["total"], 0, "空库上一轮照常跑完，什么都没签");
+                    assert!(state.auto_checkin().run_now().await.is_some());
                 });
             },
         );

@@ -8,12 +8,13 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
 
+use super::failure_of;
 use crate::server::core::account_store::checkin_state::checked_in_today;
 
 /// 手动批量一轮的时间预算。
@@ -55,11 +56,42 @@ impl CancelFlag {
     }
 }
 
-/// 一轮批量的「什么时候停」。两个条件都可选；都不给 = 一路签到底。
+/// 一轮批量的进度，给界面看「走到哪了」：`step_through` 开头记下总数，每签完一个账号走一格。
+#[derive(Debug, Default)]
+pub struct Progress {
+    total: AtomicUsize,
+    done: AtomicUsize,
+    failed: AtomicUsize,
+}
+
+impl Progress {
+    fn begin(&self, total: usize) {
+        self.total.store(total, Ordering::SeqCst);
+    }
+
+    fn advance(&self, row: &Value) {
+        self.done.fetch_add(1, Ordering::SeqCst);
+        if failure_of(row).is_some() {
+            self.failed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// `(这一轮的账号总数, 已处理的, 其中失败的)`
+    pub fn snapshot(&self) -> (usize, usize, usize) {
+        (
+            self.total.load(Ordering::SeqCst),
+            self.done.load(Ordering::SeqCst),
+            self.failed.load(Ordering::SeqCst),
+        )
+    }
+}
+
+/// 一轮批量的「什么时候停」与「走到哪了」。停的条件与进度都可选；停的条件都不给 = 一路签到底。
 #[derive(Clone, Default)]
 pub struct BatchControl {
     deadline: Option<Instant>,
     cancel: Option<CancelFlag>,
+    progress: Option<Arc<Progress>>,
 }
 
 impl BatchControl {
@@ -68,12 +100,19 @@ impl BatchControl {
         Self {
             deadline: Some(Instant::now() + budget),
             cancel: None,
+            progress: None,
         }
     }
 
     /// 可被叫停：`flag` 置位之后不再开新账号。
     pub fn cancellable(mut self, flag: CancelFlag) -> Self {
         self.cancel = Some(flag);
+        self
+    }
+
+    /// 报进度：`step_through` 把总数与每个账号的结果记到 `progress` 上。
+    pub fn reporting(mut self, progress: Arc<Progress>) -> Self {
+        self.progress = Some(progress);
         self
     }
 
@@ -149,6 +188,9 @@ where
         rows: Vec::with_capacity(targets.len()),
         ..BatchRun::default()
     };
+    if let Some(progress) = &control.progress {
+        progress.begin(targets.len());
+    }
     let mut pending = targets.into_iter();
     for account in pending.by_ref() {
         if let Some(reason) = control.stop_reason() {
@@ -157,6 +199,9 @@ where
             break;
         }
         let row = step(account.clone()).await;
+        if let Some(progress) = &control.progress {
+            progress.advance(&row);
+        }
         run.done.push(account);
         run.rows.push(row);
     }
@@ -318,5 +363,33 @@ mod tests {
             ids(&targets),
             ["never", "done-yesterday", "never-2", "done-today", "done-today-2"]
         );
+    }
+
+    fn success(account: Value) -> Value {
+        json!({ "id": account["id"], "claim": { "success": true } })
+    }
+
+    /// 带进度的控制项：开头记下总数，每签完一个账号走一格，失败的单独计；
+    /// 停下来的时候只算真签过的。
+    #[test]
+    fn progress_advances_after_each_account() {
+        crate::test_support::runtime().block_on(async {
+            let progress = Arc::new(Progress::default());
+            let control = BatchControl::default().reporting(progress.clone());
+            step_through(targets(3), &control, |account| async move {
+                if account["id"] == "a1" {
+                    json!({ "id": account["id"], "error": "boom" })
+                } else {
+                    success(account)
+                }
+            })
+            .await;
+            assert_eq!(progress.snapshot(), (3, 3, 1));
+
+            let stopped = Arc::new(Progress::default());
+            let control = BatchControl::within(Duration::ZERO).reporting(stopped.clone());
+            step_through(targets(3), &control, |account| async move { success(account) }).await;
+            assert_eq!(stopped.snapshot(), (3, 0, 0), "预算已经用完，一个都没签");
+        });
     }
 }

@@ -731,6 +731,7 @@ pub fn shim_js() -> &'static str {
       || requestPath.indexOf('/api/plugins/enrollment/') === 0
       || requestMethod === 'POST' && (requestPath === '/api/accounts/refresh' || requestPath === '/api/accounts/refresh-expiring'
         || requestPath === '/api/accounts/checkin' || requestPath === '/api/accounts/checkin/cancel'
+        || requestPath === '/api/accounts/checkin/start'
         || requestPath === '/api/checkin-activity'
         || requestPath === '/api/checkin-activity/reset'
         || requestPath === '/api/plugins/tasks/run' || requestPath === '/api/travel-schedule/run'
@@ -2278,6 +2279,11 @@ pub fn shim_js() -> &'static str {
       return call('POST', '/api/accounts/checkin', body);
     },
     stopCheckinAll: function () { return call('POST', '/api/accounts/checkin/cancel', {}); },
+    // 起一轮后台的手动批量签到（立刻回状态，不等跑完）与它的状态（进度 / 结果）。
+    startCheckinAll: function (arg) {
+      return call('POST', '/api/accounts/checkin/start', arg && typeof arg === 'object' ? arg : {});
+    },
+    getCheckinStatus: function () { return call('GET', '/api/accounts/checkin/status'); },
     getCampaignRewards: function (id) {
       return call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/campaigns');
     },

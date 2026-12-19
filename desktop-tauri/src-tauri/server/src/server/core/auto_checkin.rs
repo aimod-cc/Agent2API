@@ -5,6 +5,8 @@
 //! 尚未执行的账号，不提前执行未来安排。执行前落账号尝试标记，避免中途退出后重复主轮。
 //! 各提供商的专属窗口、补签点与活动重试分别计算，配置与 CRUD 在 `core::checkin_schedules`。
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -677,6 +679,8 @@ struct Inner {
     stopped: Arc<AtomicBool>,
     /// 正在跑的手动批量那一轮的叫停标志；没有手动批量在跑时是 `None`
     manual_cancel: Option<checkin::CancelFlag>,
+    /// 最近一轮后台手动批量的状态（跑完后留着汇总，直到下一轮开始）
+    manual_job: Option<Arc<ManualJobState>>,
 }
 
 /// 定时签到服务句柄：内部一把锁 + Clone，与 update / models 同构。
@@ -720,6 +724,38 @@ impl ManualBatch {
     pub(crate) fn control(&self) -> checkin::BatchControl {
         checkin::BatchControl::within(checkin::MANUAL_BATCH_BUDGET).cancellable(self.cancel.clone())
     }
+
+    /// 这一轮的叫停标志：自己拼控制项的调用方用（后台一轮不设 45 秒预算，另报进度）。
+    pub(crate) fn cancel_flag(&self) -> checkin::CancelFlag {
+        self.cancel.clone()
+    }
+}
+
+/// 后台一轮的总时长上限：后台任务不受管理请求超时约束，但也不能让一轮卡死的签到
+/// 永远占着「执行中」标记。
+const MANUAL_JOB_TIME_CAP: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// 后台一轮的状态：进度与跑完后的汇总。留在句柄上直到下一轮开始 —— 界面晚一步来取也取得到。
+pub(crate) struct ManualJobState {
+    progress: Arc<checkin::Progress>,
+    started_at: i64,
+    /// 跑完后的汇总（与同步接口的应答同形）；还在跑时是 `None`
+    result: Mutex<Option<Value>>,
+}
+
+impl ManualJobState {
+    fn status(&self) -> Value {
+        let result = self.result.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        let (total, done, failed) = self.progress.snapshot();
+        json!({
+            "running": result.is_none(),
+            "startedAt": self.started_at,
+            "done": done,
+            "total": total,
+            "failed": failed,
+            "result": result,
+        })
+    }
 }
 
 impl Drop for ManualBatch {
@@ -740,6 +776,19 @@ impl Drop for ManualBatch {
     }
 }
 
+/// 后台任务的收尾保险：执行体万一 panic，也留下一句「异常结束」，
+/// 免得界面对着一个永远「在跑」的状态轮询。
+struct FinishJob(Arc<ManualJobState>);
+
+impl Drop for FinishJob {
+    fn drop(&mut self) {
+        let mut result = self.0.result.lock().unwrap_or_else(|error| error.into_inner());
+        if result.is_none() {
+            *result = Some(json!({ "error": "签到任务异常结束" }));
+        }
+    }
+}
+
 impl AutoCheckin {
     pub fn new(store: AccountStore, billing: BillingService) -> Self {
         Self {
@@ -750,8 +799,65 @@ impl AutoCheckin {
                 task: None,
                 stopped: Arc::new(AtomicBool::new(false)),
                 manual_cancel: None,
+                manual_job: None,
             })),
         }
+    }
+
+    /// 起一轮后台手动批量：立刻返回这一轮的状态，执行体在后台任务里跑。
+    ///
+    /// `run` 收到这一轮的控制项（可叫停、报进度、不设 45 秒预算）、交出执行体；
+    /// 放进箱子是因为它要进后台任务。已经有一轮在跑回 `Err`。
+    pub(crate) fn start_manual_job<F>(&self, run: F) -> Result<Value, &'static str>
+    where
+        F: FnOnce(
+                checkin::BatchControl,
+            ) -> Pin<Box<dyn Future<Output = Result<Value, checkin::CheckinError>> + Send>>
+            + Send
+            + 'static,
+    {
+        let Some(batch) = self.try_start_manual_batch() else {
+            return Err(CHECKIN_BUSY_MESSAGE);
+        };
+        let progress = Arc::new(checkin::Progress::default());
+        let control = checkin::BatchControl::within(MANUAL_JOB_TIME_CAP)
+            .cancellable(batch.cancel_flag())
+            .reporting(progress.clone());
+        let state = Arc::new(ManualJobState {
+            progress,
+            started_at: logging::now_ms(),
+            result: Mutex::new(None),
+        });
+        self.lock().manual_job = Some(state.clone());
+        let status = state.status();
+        let task = run(control);
+        crate::spawn_task(async move {
+            let finish = FinishJob(state.clone());
+            let summary = match task.await {
+                Ok(summary) => summary,
+                Err(error) => json!({ "error": error.message, "status": error.status_code }),
+            };
+            // 先放开「执行中」标记、注销叫停标志，再落结果：状态说「没在跑」的时候，
+            // 下一轮一定起得来
+            drop(batch);
+            *state.result.lock().unwrap_or_else(|error| error.into_inner()) = Some(summary);
+            drop(finish);
+        });
+        Ok(status)
+    }
+
+    /// 后台一轮的状态；没起过时是「没在跑、也没有结果」。
+    pub fn manual_job_status(&self) -> Value {
+        self.lock()
+            .manual_job
+            .as_deref()
+            .map(ManualJobState::status)
+            .unwrap_or_else(|| {
+                json!({
+                    "running": false, "startedAt": 0, "done": 0, "total": 0, "failed": 0,
+                    "result": Value::Null,
+                })
+            })
     }
 
     /// 取锁；锁中毒（持锁 panic）不致命，接管内部数据继续用
