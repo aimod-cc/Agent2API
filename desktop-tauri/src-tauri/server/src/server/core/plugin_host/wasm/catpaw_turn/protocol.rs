@@ -134,7 +134,7 @@ impl State {
         if let Some(message) = message {
             inspect(message, &self.conversation, 0)?;
             if !message.is_object() || message["type"] != "assistant" || !message["content"].is_array() { return Err(error::protocol()); }
-            let finished = match message.get("finished") { None => false, Some(Value::Bool(value)) => *value, _ => return Err(error::protocol()) };
+            let finished = match message.get("finished") { None | Some(Value::Null) => false, Some(Value::Bool(value)) => *value, _ => return Err(error::protocol()) };
             // 合法tool_use只生成原观察材料，未知/缺字段/工具冲突永久锁死原协议。
             if let Err(failure) = self.tools.observe(&ReadAssistant { message }) {
                 self.unknown_message = true;
@@ -157,18 +157,12 @@ impl State {
 fn no_tool_message(message: &Value) -> Result<(), proto::WireError> {
     let invalid = super::settlement::invalid_evidence;
     super::message::fields(message).map_err(|_| invalid())?;
-    if message["type"] != "assistant" || message.get("finished").is_some_and(|value| !value.is_boolean()) { return Err(invalid()); }
-    if message.get("messageId").is_some_and(|value| value.as_str().is_none_or(|id| !json_text::identifier(id, 256))) { return Err(invalid()); }
+    if message["type"] != "assistant" || message.get("finished").filter(|value| !value.is_null()).is_some_and(|value| !value.is_boolean()) { return Err(invalid()); }
+    if message.get("messageId").filter(|value| !value.is_null()).is_some_and(|value| value.as_str().is_none_or(|id| !json_text::identifier(id, 256))) { return Err(invalid()); }
     let blocks = message["content"].as_array().filter(|v| v.len() <= 1024).ok_or_else(invalid)?;
     for block in blocks {
-        // 只允许已有原生text/reasoningContent，tool_use和未知内容/字段不静默过滤。
-        json_text::fields(block, &["type", "text", "reasoningContent"], &["type"]).map_err(|_| invalid())?;
-        if block["type"] != "text" { return Err(invalid()); }
-        let mut present = false;
-        for name in ["text", "reasoningContent"] {
-            if let Some(value) = block.get(name) { present = true; if !value.is_string() { return Err(invalid()); } }
-        }
-        if !present { return Err(invalid()); }
+        // 只允许已有原生text/reasoningContent，tool_use和未知内容块不静默过滤。
+        super::message::text_block(block).map_err(|_| invalid())?;
     }
     Ok(())
 }

@@ -144,8 +144,8 @@ impl Snapshot {
         json_text::shape(message, MAX_MESSAGE).map_err(|_| invalid())?;
         super::message::fields(message).map_err(|_| invalid())?;
         if message["type"] != "assistant" { return Err(invalid()); }
-        let message_id = message.get("messageId").map(|value| value.as_str().filter(|id| json_text::identifier(id, 256)).map(str::to_string).ok_or_else(invalid)).transpose()?;
-        let finished = match message.get("finished") { None => false, Some(Value::Bool(value)) => *value, _ => return Err(invalid()) };
+        let message_id = message.get("messageId").filter(|value| !value.is_null()).map(|value| value.as_str().filter(|id| json_text::identifier(id, 256)).map(str::to_string).ok_or_else(invalid)).transpose()?;
+        let finished = match message.get("finished") { None | Some(Value::Null) => false, Some(Value::Bool(value)) => *value, _ => return Err(invalid()) };
         let blocks = message["content"].as_array().filter(|blocks| blocks.len() <= MAX_BLOCKS).ok_or_else(invalid)?;
         let mut text = String::new();
         let mut reasoning = String::new();
@@ -155,18 +155,15 @@ impl Snapshot {
         for block in blocks {
             match block["type"].as_str() {
                 Some("text") => {
-                    json_text::fields(block, &["type", "text", "reasoningContent"], &["type"]).map_err(|_| invalid())?;
-                    let mut present = false;
-                    for (name, target) in [("text", &mut text), ("reasoningContent", &mut reasoning)] {
-                        if let Some(value) = block.get(name) { present = true; target.push_str(value.as_str().ok_or_else(invalid)?); }
-                    }
-                    if !present { return Err(invalid()); }
+                    let (block_text, block_reasoning) = super::message::text_block(block).map_err(|_| invalid())?;
+                    if let Some(value) = block_text { text.push_str(value); }
+                    if let Some(value) = block_reasoning { reasoning.push_str(value); }
                 }
                 Some("tool_use") => {
-                    json_text::fields(block, &["type", "toolCallId", "toolName", "toolParams"], &["type", "toolCallId", "toolName", "toolParams"]).map_err(|_| invalid())?;
-                    let id = block["toolCallId"].as_str().filter(|id| json_text::identifier(id, 256)).ok_or_else(invalid)?;
-                    let name = block["toolName"].as_str().filter(|name| valid_name(name)).ok_or_else(invalid)?;
-                    let arguments = block["toolParams"].as_str().filter(|arguments| arguments.len() <= MAX_ARGUMENTS).ok_or_else(invalid)?;
+                    let (raw_id, raw_name, raw_arguments) = super::message::tool_use_block(block).map_err(|_| invalid())?;
+                    let id = Some(raw_id).filter(|id| json_text::identifier(id, 256)).ok_or_else(invalid)?;
+                    let name = Some(raw_name).filter(|name| valid_name(name)).ok_or_else(invalid)?;
+                    let arguments = Some(raw_arguments).filter(|arguments| arguments.len() <= MAX_ARGUMENTS).ok_or_else(invalid)?;
                     if !ids.insert(id) || calls.len() >= MAX_CALLS || message_id.is_none() { return Err(invalid()); }
                     if finished {
                         let parameters = json_text::parse(arguments, MAX_ARGUMENTS).map_err(|_| invalid())?;
