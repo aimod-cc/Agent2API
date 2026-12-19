@@ -1,6 +1,6 @@
 import * as customSource from '../models-custom-source'
 import type { ManageModel } from '../models-custom-source'
-import { bindingsOf, levelOf, rowKeyOf } from '../models-panel-state'
+import { bindingsOf, levelOf, rowEnabled, rowKeyOf } from '../models-panel-state'
 import {
   defaultTestReasoning,
   imageCapabilitiesOf,
@@ -229,4 +229,20 @@ export function resetAbortedFpMap(
     next[key] = item.status === 'running' || item.status === 'queued' ? { status: 'idle' } : item
   }
   return next
+}
+
+/** 返回测试失败且当前仍处于启用状态的模型，供「禁用失败模型」按钮使用。 */
+export function failedDisableTargets(
+  models: readonly ManageModel[],
+  mode: BatchTestMode,
+  connMap: Readonly<Record<string, ConnItemState>>,
+  fpMap: Readonly<Record<string, FpItemState>>,
+): ManageModel[] {
+  return models.filter(model => {
+    const key = rowKeyOf(model)
+    const isFailed = mode === 'connectivity'
+      ? connMap[key]?.status === 'fail'
+      : fpMap[key]?.status === 'fail'
+    return isFailed && rowEnabled(model)
+  })
 }

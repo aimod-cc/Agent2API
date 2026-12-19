@@ -15,6 +15,7 @@ import {
   batchTestReasoningFor,
   computeConnStats,
   computeFpStats,
+  failedDisableTargets,
   isNonChatModel,
   resetAbortedConnMap,
   resetAbortedFpMap,
@@ -174,5 +175,38 @@ describe('models-batch-test helpers', () => {
     })
     const modelA = makeModel({ id: 'a' })
     expect(computeConnStats([modelA], { [rowKeyOf(modelA)]: { status: 'skipped' } }).pct).toBe(100)
+  })
+
+  it('selects only currently enabled failed models for batch disable', () => {
+    const mOk = makeModel({ id: 'm-ok', enabled: true })
+    const mFailEnabled = makeModel({ id: 'm-fail-on', enabled: true })
+    const mFailDisabled = makeModel({ id: 'm-fail-off', enabled: false })
+    const mSkipped = makeModel({ id: 'm-skip', enabled: true })
+    const models = [mOk, mFailEnabled, mFailDisabled, mSkipped]
+
+    const connTargets = failedDisableTargets(
+      models,
+      'connectivity',
+      {
+        [rowKeyOf(mOk)]: { status: 'ok' },
+        [rowKeyOf(mFailEnabled)]: { status: 'fail', detail: 'HTTP 502' },
+        [rowKeyOf(mFailDisabled)]: { status: 'fail', detail: 'HTTP 404' },
+        [rowKeyOf(mSkipped)]: { status: 'skipped' },
+      },
+      {},
+    )
+    expect(connTargets.map(m => m.id)).toEqual(['m-fail-on'])
+
+    const fpTargets = failedDisableTargets(
+      models,
+      'fingerprint',
+      {},
+      {
+        [rowKeyOf(mOk)]: { status: 'done', verdict: 'mismatch' },
+        [rowKeyOf(mFailEnabled)]: { status: 'fail', verdict: 'error' },
+        [rowKeyOf(mFailDisabled)]: { status: 'fail', verdict: 'error' },
+      },
+    )
+    expect(fpTargets.map(m => m.id)).toEqual(['m-fail-on'])
   })
 })
