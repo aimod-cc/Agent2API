@@ -212,7 +212,7 @@ export function usageReport(value, providerId = "") {
   const seenKeys = new Set()
   let windows = []
   const modelQuotas = []
-  for (const [index, row] of rawWindows.entries()) {
+  for (const row of rawWindows) {
     const model = text(row.model)
     const pool = text(row.pool)
     const family = text(row.family)
@@ -237,8 +237,16 @@ export function usageReport(value, providerId = "") {
     const code = windowCode(text(row.window) || rawName, metrics.span) || "Allowance"
     const displayName = WINDOW_DISPLAY[code] || rawName || "Allowance"
     const label = group ? `${group} · ${displayName}` : (rawName || "Allowance")
-    let key = group ? `${group}:${code}` : `script-${index}`
-    if (seenKeys.has(key)) key = `${key}-${index}`
+    // 无 group 的窗口用窗口名派生稳定 key：数组下标会随可选窗口（如每日池只在
+    // daily_points > 0 时输出）出现 / 消失而漂移，引用 window:script-<下标> 的
+    // 限制器条件随之读不到额度（#1027）。同名窗口按出现次序加后缀，也不依赖下标。
+    const keyName = rawName || code || "Allowance"
+    let key = group ? `${group}:${code}` : `script:${keyName}`
+    if (seenKeys.has(key)) {
+      let seq = 2
+      while (seenKeys.has(`${key}-${seq}`)) seq += 1
+      key = `${key}-${seq}`
+    }
     seenKeys.add(key)
     windows.push({
       key,
