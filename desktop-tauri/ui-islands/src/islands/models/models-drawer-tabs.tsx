@@ -43,11 +43,16 @@ import {
   type ReasoningLevelsDraft,
 } from '../model-reasoning-levels-field'
 import {
+  costModeOf,
+  creditSourceLabel,
+  effectiveCreditRateOf,
   formatUnitPrice,
   isExplicitFreePrice,
   pricingSourceLabel,
   updateCachedDisplay,
   usePricingDisplay,
+  validateCreditRateInput,
+  type CostMode,
   type ModelPrice,
   type ModelPriceTier,
   type ModelPricingSettings,
@@ -386,13 +391,25 @@ export function DrawerPricingTab({
   const initialKey = React.useMemo(() => {
     const prices = pricingSettings?.modelPrices || {}
     const same = pricingSettings?.modelSameAs || {}
-    if (prices[providerWildKey] && !prices[exactKey]) return providerWildKey
-    if (prices[modelWildKey] && !prices[exactKey]) return modelWildKey
-    if (same[modelWildKey] && !same[exactKey]) return modelWildKey
+    const creditRates = pricingSettings?.modelCreditRates || {}
+    const costModes = pricingSettings?.modelCostModes || {}
+    const hasExact = Boolean(
+      prices[exactKey] || same[exactKey] || creditRates[exactKey] !== undefined || costModes[exactKey],
+    )
+    if (!hasExact) {
+      if (prices[providerWildKey] || creditRates[providerWildKey] !== undefined || costModes[providerWildKey]) {
+        return providerWildKey
+      }
+      if (prices[modelWildKey] || same[modelWildKey] || creditRates[modelWildKey] !== undefined || costModes[modelWildKey]) {
+        return modelWildKey
+      }
+    }
     return exactKey
   }, [pricingSettings, exactKey, providerWildKey, modelWildKey])
 
   const [targetKey, setTargetKey] = React.useState(initialKey)
+  const [costMode, setCostMode] = React.useState<CostMode>('auto')
+  const [creditRateInput, setCreditRateInput] = React.useState('')
   const [mode, setMode] = React.useState<PricingMode>('default')
   const [priceCurrency, setPriceCurrency] = React.useState<'usd' | 'cny'>('usd')
   const [inputPrice, setInputPrice] = React.useState('')
@@ -412,6 +429,11 @@ export function DrawerPricingTab({
   React.useEffect(() => {
     const prices = pricingSettings?.modelPrices || {}
     const same = pricingSettings?.modelSameAs || {}
+    const creditRates = pricingSettings?.modelCreditRates || {}
+    const costModes = pricingSettings?.modelCostModes || {}
+    const existingMode = costModes[targetKey]
+    setCostMode(existingMode === 'price' || existingMode === 'credit' ? existingMode : 'auto')
+    setCreditRateInput(numToStr(creditRates[targetKey]))
     const existingPrice = prices[targetKey]
     const existingSame = same[targetKey]
     const fillFrom = (src: ModelPrice | null | undefined) => {
@@ -466,40 +488,54 @@ export function DrawerPricingTab({
     if (!bridge?.saveModelPricing || busy) return
     setError('')
     try {
-      const payload: Record<string, unknown> = { action: 'setModelPrice', key: targetKey }
-      if (mode === 'default') {
-        payload.price = null
-        payload.sameAs = null
-      } else if (mode === 'same_as') {
-        if (!sameAs.trim()) { setError(t('请输入要参考的模型名称，例如 claude-sonnet-4-5')); return }
-        payload.price = null
-        payload.sameAs = sameAs.trim()
-      } else {
-        const parsedTiers: ModelPriceTier[] = tiers.map(tier => {
-          const above = Math.trunc(Number(tier.above.trim()))
-          if (!Number.isFinite(above) || above <= 0) throw new Error(t('阶梯阈值 token 数必须大于 0'))
-          const cr = parseNum(tier.cacheRead, t('阶梯缓存读取单价'))
-          const cw = parseNum(tier.cacheWrite, t('阶梯缓存写入单价'))
-          const cw1h = parseNum(tier.cacheWrite1h, t('阶梯 1h 缓存写入单价'))
-          return {
-            above,
-            input: parseNum(tier.input, t('阶梯输入单价')),
-            output: parseNum(tier.output, t('阶梯输出单价')),
-            ...(cr > 0 ? { cacheRead: cr } : {}),
-            ...(cw > 0 ? { cacheWrite: cw } : {}),
-            ...(cw1h > 0 ? { cacheWrite1h: cw1h } : {}),
-          }
-        })
-        payload.price = {
-          input: parseNum(inputPrice, t('输入单价')),
-          output: parseNum(outputPrice, t('输出单价')),
-          cacheRead: parseNum(cacheReadPrice, t('缓存读取单价')),
-          cacheWrite: parseNum(cacheWritePrice, t('缓存写入单价')),
-          cacheWrite1h: parseNum(cacheWrite1hPrice, t('1小时缓存写入单价')),
-          currency: priceCurrency,
-          ...(parsedTiers.length > 0 ? { tiers: parsedTiers } : {}),
-        } satisfies ModelPrice
-        payload.sameAs = null
+      const payload: Record<string, unknown> = {
+        action: 'setModelPrice',
+        key: targetKey,
+        costMode: costMode === 'auto' ? null : costMode,
+      }
+      if (costMode !== 'price') {
+        const creditCheck = validateCreditRateInput(creditRateInput)
+        if (!creditCheck.ok) {
+          setError(creditCheck.error)
+          return
+        }
+        payload.creditRate = creditCheck.value
+      }
+      if (costMode !== 'credit') {
+        if (mode === 'default') {
+          payload.price = null
+          payload.sameAs = null
+        } else if (mode === 'same_as') {
+          if (!sameAs.trim()) { setError(t('请输入要参考的模型名称，例如 claude-sonnet-4-5')); return }
+          payload.price = null
+          payload.sameAs = sameAs.trim()
+        } else {
+          const parsedTiers: ModelPriceTier[] = tiers.map(tier => {
+            const above = Math.trunc(Number(tier.above.trim()))
+            if (!Number.isFinite(above) || above <= 0) throw new Error(t('阶梯阈值 token 数必须大于 0'))
+            const cr = parseNum(tier.cacheRead, t('阶梯缓存读取单价'))
+            const cw = parseNum(tier.cacheWrite, t('阶梯缓存写入单价'))
+            const cw1h = parseNum(tier.cacheWrite1h, t('阶梯 1h 缓存写入单价'))
+            return {
+              above,
+              input: parseNum(tier.input, t('阶梯输入单价')),
+              output: parseNum(tier.output, t('阶梯输出单价')),
+              ...(cr > 0 ? { cacheRead: cr } : {}),
+              ...(cw > 0 ? { cacheWrite: cw } : {}),
+              ...(cw1h > 0 ? { cacheWrite1h: cw1h } : {}),
+            }
+          })
+          payload.price = {
+            input: parseNum(inputPrice, t('输入单价')),
+            output: parseNum(outputPrice, t('输出单价')),
+            cacheRead: parseNum(cacheReadPrice, t('缓存读取单价')),
+            cacheWrite: parseNum(cacheWritePrice, t('缓存写入单价')),
+            cacheWrite1h: parseNum(cacheWrite1hPrice, t('1小时缓存写入单价')),
+            currency: priceCurrency,
+            ...(parsedTiers.length > 0 ? { tiers: parsedTiers } : {}),
+          } satisfies ModelPrice
+          payload.sameAs = null
+        }
       }
       setBusy(true)
       const view = await bridge.saveModelPricing(payload)
@@ -531,6 +567,9 @@ export function DrawerPricingTab({
 
   const eff = model.pricing?.effective
   const srcCur = eff?.currency || model.pricing?.currency || 'usd'
+  const effectiveCostMode = costModeOf(model.pricing)
+  const effectiveCredit = effectiveCreditRateOf(model.pricing, model.credits)
+  const upstreamCredit = effectiveCreditRateOf(null, model.credits)
   const vis = visibilityOf(model)
   const visText = vis === 'hidden'
     ? t('官方不展示（默认关闭）')
@@ -557,11 +596,13 @@ export function DrawerPricingTab({
         <div className='mm-drawer-section-head'>
           <h3>{t('单价与计价方式')}</h3>
           <Badge variant='outline' shape='tag'>
-            {model.pricing?.priced && eff
-              ? (isExplicitFreePrice(model.pricing)
-                ? t('免费')
-                : `${formatUnitPrice(eff.input, display.currency, display.exchangeRate, srcCur)} / ${formatUnitPrice(eff.output, display.currency, display.exchangeRate, srcCur)}`)
-              : t('未定价')}
+            {effectiveCostMode === 'credit'
+              ? (effectiveCredit.text || t('未设积分'))
+              : (model.pricing?.priced && eff
+                ? (isExplicitFreePrice(model.pricing)
+                  ? t('免费')
+                  : `${formatUnitPrice(eff.input, display.currency, display.exchangeRate, srcCur)} / ${formatUnitPrice(eff.output, display.currency, display.exchangeRate, srcCur)}`)
+                : t('未定价'))}
           </Badge>
         </div>
 
@@ -578,19 +619,56 @@ export function DrawerPricingTab({
             </Select>
           </Field>
 
-          <SegmentedControl<PricingMode>
-            className='w-full [&_[data-slot=segmented-item]]:flex-1 [&_[data-slot=segmented-item]]:justify-center'
-            value={mode}
-            onValueChange={setMode}
-            aria-label={t('计价方式')}
-            options={[
-              { value: 'default', label: t('恢复默认') },
-              { value: 'custom', label: t('自定义单价') },
-              { value: 'same_as', label: t('参考同款') },
-            ]}
-          />
+          <Field>
+            <FieldLabel>{t('成本模式')}</FieldLabel>
+            <SegmentedControl<CostMode>
+              className='w-full [&_[data-slot=segmented-item]]:flex-1 [&_[data-slot=segmented-item]]:justify-center'
+              value={costMode}
+              onValueChange={setCostMode}
+              aria-label={t('成本模式')}
+              options={[
+                { value: 'auto', label: t('自动') },
+                { value: 'price', label: t('按价格') },
+                { value: 'credit', label: t('按积分') },
+              ]}
+            />
+          </Field>
 
-          {mode === 'custom' ? (
+          {costMode !== 'price' ? (
+            <Field>
+              <FieldLabel>{t('自定义积分倍率')}</FieldLabel>
+              <Input
+                type='number'
+                min='0'
+                max='1000'
+                step='any'
+                value={creditRateInput}
+                placeholder={upstreamCredit.text
+                  ? t('留空沿用上游（{rate}）', { rate: upstreamCredit.text })
+                  : t('例如：1、0.5、2（0 表示限免）')}
+                onChange={e => setCreditRateInput(e.currentTarget.value)}
+              />
+              <span className='text-[11px] text-muted-foreground'>
+                {t('填 0 表示限免（0×）；留空沿用上游倍率（如有）')}
+              </span>
+            </Field>
+          ) : null}
+
+          {costMode !== 'credit' ? (
+            <SegmentedControl<PricingMode>
+              className='w-full [&_[data-slot=segmented-item]]:flex-1 [&_[data-slot=segmented-item]]:justify-center'
+              value={mode}
+              onValueChange={setMode}
+              aria-label={t('计价方式')}
+              options={[
+                { value: 'default', label: t('恢复默认') },
+                { value: 'custom', label: t('自定义单价') },
+                { value: 'same_as', label: t('参考同款') },
+              ]}
+            />
+          ) : null}
+
+          {costMode !== 'credit' && mode === 'custom' ? (
             <div className='flex flex-col gap-2.5'>
               <SegmentedControl<'usd' | 'cny'>
                 value={priceCurrency}
@@ -660,7 +738,7 @@ export function DrawerPricingTab({
             </div>
           ) : null}
 
-          {mode === 'same_as' ? (
+          {costMode !== 'credit' && mode === 'same_as' ? (
             <Field>
               <FieldLabel>{t('参考的官方模型 ID')}</FieldLabel>
               <Input list='wb-drawer-pricing-refs' value={sameAs}
@@ -689,7 +767,7 @@ export function DrawerPricingTab({
           <div><dt>{t('计价来源')}</dt><dd>{model.pricing?.priced ? pricingSourceLabel(model.pricing.source) : t('未定价')}</dd></div>
           <div><dt>{t('官方可见性')}</dt><dd>{visText}</dd></div>
           <div><dt>{t('清单来源')}</dt><dd>{sourceText}</dd></div>
-          <div><dt>{t('积分倍率')}</dt><dd className='font-mono'>{model.credits ? String(model.credits) : '—'}</dd></div>
+          <div><dt>{t('积分倍率')}</dt><dd className='font-mono'>{effectiveCredit.text ? `${effectiveCredit.text}${effectiveCredit.isCustom ? ` (${creditSourceLabel(effectiveCredit.source)})` : ''}` : '—'}</dd></div>
           {refreshed ? <div><dt>{t('最近同步')}</dt><dd>{refreshed}</dd></div> : null}
           {model.upstreamStatus === 'undeployed' ? (
             <div><dt>{t('上游状态')}</dt><dd className='text-warning'>{t('上游未部署')}</dd></div>

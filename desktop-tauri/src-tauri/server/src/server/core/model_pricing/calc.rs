@@ -70,6 +70,73 @@ fn provider_rule_for(settings: &ModelPricingSettings, provider_id: &str) -> Prov
         .unwrap_or_default()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedCreditRate {
+    pub rate: f64,
+    /// 来源标签：`"custom"` / `"provider_wildcard"` / `"model_wildcard"`
+    pub source: &'static str,
+}
+
+fn scope_keys_for(pid: &str, mid: &str) -> Vec<(String, &'static str)> {
+    let bare_mid = bare_id(mid);
+    let mut keys: Vec<(String, &'static str)> = Vec::new();
+    if !pid.is_empty() {
+        keys.push((format!("{pid}/{mid}"), "custom"));
+        if bare_mid != mid.to_ascii_lowercase() {
+            keys.push((format!("{pid}/{bare_mid}"), "custom"));
+        }
+        keys.push((format!("{pid}/*"), "provider_wildcard"));
+    }
+    keys.push((format!("*/{mid}"), "model_wildcard"));
+    if bare_mid != mid.to_ascii_lowercase() {
+        keys.push((format!("*/{bare_mid}"), "model_wildcard"));
+    }
+    keys
+}
+
+/// 按相同 3 级优先级解析用户自定义的积分倍率（`<provider>/<model>` > `<provider>/*` > `*/<model>`）。
+pub fn resolve_credit_rate(
+    settings: &ModelPricingSettings,
+    provider_id: &str,
+    model_id: &str,
+) -> Option<ResolvedCreditRate> {
+    let pid = provider_id.trim();
+    let mid = model_id.trim();
+    if mid.is_empty() || settings.model_credit_rates.is_empty() {
+        return None;
+    }
+    for (key, source) in scope_keys_for(pid, mid) {
+        if let Some(&rate) = find_map_entry(&settings.model_credit_rates, &key) {
+            return Some(ResolvedCreditRate { rate, source });
+        }
+    }
+    None
+}
+
+/// 按相同 3 级优先级解析用户配置的成本展示模式：`"price"` / `"credit"` / `"auto"`（默认）。
+pub fn resolve_cost_mode(
+    settings: &ModelPricingSettings,
+    provider_id: &str,
+    model_id: &str,
+) -> &'static str {
+    let pid = provider_id.trim();
+    let mid = model_id.trim();
+    if mid.is_empty() || settings.model_cost_modes.is_empty() {
+        return "auto";
+    }
+    for (key, _) in scope_keys_for(pid, mid) {
+        if let Some(mode) = find_map_entry(&settings.model_cost_modes, &key) {
+            if mode.eq_ignore_ascii_case("price") {
+                return "price";
+            }
+            if mode.eq_ignore_ascii_case("credit") {
+                return "credit";
+            }
+        }
+    }
+    "auto"
+}
+
 /// 按 magpie 优先级解析某提供商下某模型的基础定价：
 /// 1. `<provider>/<model>`（自定义精确覆盖，不乘 `priceRate`，受峰谷/分时窗口缩放）
 /// 2. `<provider>/*`（提供商全模型覆盖，同上）
@@ -91,18 +158,7 @@ pub fn resolve_tariff(
     let peak_hint = (!pid.is_empty()).then_some(pid);
 
     let bare_mid = bare_id(mid);
-    let mut keys_custom: Vec<(String, &'static str)> = Vec::new();
-    if !pid.is_empty() {
-        keys_custom.push((format!("{pid}/{mid}"), "custom"));
-        if bare_mid != mid.to_ascii_lowercase() {
-            keys_custom.push((format!("{pid}/{bare_mid}"), "custom"));
-        }
-        keys_custom.push((format!("{pid}/*"), "provider_wildcard"));
-    }
-    keys_custom.push((format!("*/{mid}"), "model_wildcard"));
-    if bare_mid != mid.to_ascii_lowercase() {
-        keys_custom.push((format!("*/{bare_mid}"), "model_wildcard"));
-    }
+    let keys_custom = scope_keys_for(pid, mid);
 
     for (key, source) in keys_custom {
         if let Some(custom) = find_map_entry(&settings.model_prices, &key) {
@@ -409,5 +465,80 @@ mod tests {
 
         let same_intl = resolve_tariff(&settings, "workbuddy-intl", "alias-glm").expect("same_as intl");
         assert_eq!(same_intl.price.currency_code(), "usd");
+    }
+
+    #[test]
+    fn custom_credit_rate_and_cost_mode_follow_three_tier_priority() {
+        let mut model_credit_rates = BTreeMap::new();
+        model_credit_rates.insert("*/claude-sonnet-4-5".to_string(), 1.5);
+        model_credit_rates.insert("cursor/*".to_string(), 2.0);
+        model_credit_rates.insert("cursor/claude-sonnet-4-5".to_string(), 0.0);
+
+        let mut model_cost_modes = BTreeMap::new();
+        model_cost_modes.insert("*/claude-sonnet-4-5".to_string(), "price".to_string());
+        model_cost_modes.insert("cursor/*".to_string(), "credit".to_string());
+        model_cost_modes.insert("cursor/gpt-5".to_string(), "price".to_string());
+
+        let settings = ModelPricingSettings {
+            model_credit_rates,
+            model_cost_modes,
+            ..Default::default()
+        }
+        .normalized()
+        .expect("normalized settings");
+
+        // Exact provider/model beats provider/* and */model, and 0.0 (free) is preserved
+        let exact = resolve_credit_rate(&settings, "cursor", "claude-sonnet-4-5").expect("exact");
+        assert_eq!(exact.rate, 0.0);
+        assert_eq!(exact.source, "custom");
+
+        // provider/* beats */model
+        let prov_wild = resolve_credit_rate(&settings, "cursor", "gpt-5").expect("provider wildcard");
+        assert_eq!(prov_wild.rate, 2.0);
+        assert_eq!(prov_wild.source, "provider_wildcard");
+
+        // */model applies to other providers
+        let model_wild = resolve_credit_rate(&settings, "windsurf", "claude-sonnet-4-5").expect("model wildcard");
+        assert_eq!(model_wild.rate, 1.5);
+        assert_eq!(model_wild.source, "model_wildcard");
+
+        // Unmatched returns None
+        assert!(resolve_credit_rate(&settings, "windsurf", "gpt-5").is_none());
+
+        // Cost mode priority
+        assert_eq!(resolve_cost_mode(&settings, "cursor", "gpt-5"), "price");
+        assert_eq!(resolve_cost_mode(&settings, "cursor", "claude-sonnet-4-5"), "credit");
+        assert_eq!(resolve_cost_mode(&settings, "windsurf", "claude-sonnet-4-5"), "price");
+        assert_eq!(resolve_cost_mode(&settings, "windsurf", "gpt-5"), "auto");
+
+        // model_manage_pricing_json surfaces costMode, creditRate, creditSource
+        let view = super::super::model_manage_pricing_json(&settings, "cursor", "claude-sonnet-4-5", 0);
+        assert_eq!(view["costMode"], "credit");
+        assert_eq!(view["creditRate"], 0.0);
+        assert_eq!(view["creditSource"], "custom");
+    }
+
+    #[test]
+    fn credit_rate_and_cost_mode_validation_rejects_invalid_values() {
+        let mut bad_rate = ModelPricingSettings::default();
+        bad_rate.model_credit_rates.insert("cursor/gpt-5".to_string(), -1.0);
+        assert!(bad_rate.normalized().is_err());
+
+        let mut bad_precision = ModelPricingSettings::default();
+        bad_precision.model_credit_rates.insert("cursor/gpt-5".to_string(), 1.2345);
+        assert!(bad_precision.normalized().is_err());
+
+        let mut bad_key = ModelPricingSettings::default();
+        bad_key.model_credit_rates.insert("no-slash".to_string(), 1.0);
+        assert!(bad_key.normalized().is_err());
+
+        let mut bad_mode = ModelPricingSettings::default();
+        bad_mode.model_cost_modes.insert("cursor/gpt-5".to_string(), "tokens".to_string());
+        assert!(bad_mode.normalized().is_err());
+
+        let mut auto_mode = ModelPricingSettings::default();
+        auto_mode.model_cost_modes.insert("cursor/gpt-5".to_string(), "auto".to_string());
+        let norm = auto_mode.normalized().expect("auto normalized");
+        assert!(norm.model_cost_modes.is_empty());
     }
 }

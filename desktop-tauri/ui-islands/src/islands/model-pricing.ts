@@ -41,11 +41,17 @@ export type FxSnapshot = {
   fallback: boolean
 }
 
+export type CostMode = 'auto' | 'price' | 'credit'
+
+export type CreditRateSource = 'custom' | 'provider_wildcard' | 'model_wildcard'
+
 export type ModelPricingSettings = {
   currency: 'usd' | 'cny'
   modelPrices: Record<string, ModelPrice>
   modelSameAs: Record<string, string>
   providerPricing: Record<string, ProviderPricingRule>
+  modelCreditRates?: Record<string, number>
+  modelCostModes?: Record<string, 'price' | 'credit'>
   fx: FxSnapshot
   referenceModels: string[]
 }
@@ -61,6 +67,9 @@ export type ModelPricingInfo = {
   currency?: 'usd' | 'cny'
   base?: ModelPrice | null
   effective?: ModelPrice | null
+  costMode?: CostMode
+  creditRate?: number | null
+  creditSource?: CreditRateSource | null
 }
 
 type BridgeWithPricing = {
@@ -230,4 +239,92 @@ export function pricingSourceLabel(source: ModelPricingInfo['source']): string {
     case 'same_as': return t('同款参考')
     default: return t('未定价')
   }
+}
+
+export function costModeOf(pricing: ModelPricingInfo | null | undefined): CostMode {
+  if (pricing?.costMode === 'price' || pricing?.costMode === 'credit') {
+    return pricing.costMode
+  }
+  return 'auto'
+}
+
+export function parseUpstreamCreditRate(credits: unknown): number | null {
+  const match = /x\s*([\d.]+)/i.exec(String(credits || ''))
+  if (!match) return null
+  const value = Number(match[1])
+  return Number.isFinite(value) && value >= 0 ? value : null
+}
+
+export function formatCreditMultiplier(rate: number): string {
+  if (!Number.isFinite(rate) || rate < 0) return '—'
+  if (rate === 0) return t('限免')
+  return `${Number(rate.toFixed(3))}×`
+}
+
+export type EffectiveCreditInfo = {
+  rate: number | null
+  text: string | null
+  isFree: boolean
+  isCustom: boolean
+  source: CreditRateSource | 'upstream' | null
+}
+
+export function effectiveCreditRateOf(
+  pricing: ModelPricingInfo | null | undefined,
+  upstreamCredits: unknown,
+): EffectiveCreditInfo {
+  if (typeof pricing?.creditRate === 'number' && Number.isFinite(pricing.creditRate) && pricing.creditRate >= 0) {
+    const rate = pricing.creditRate
+    return {
+      rate,
+      text: formatCreditMultiplier(rate),
+      isFree: rate === 0,
+      isCustom: true,
+      source: pricing.creditSource || 'custom',
+    }
+  }
+  const rawUpstream = String(upstreamCredits || '').trim()
+  if (rawUpstream) {
+    const parsed = parseUpstreamCreditRate(rawUpstream)
+    if (parsed !== null) {
+      return {
+        rate: parsed,
+        text: formatCreditMultiplier(parsed),
+        isFree: parsed === 0,
+        isCustom: false,
+        source: 'upstream',
+      }
+    }
+    return {
+      rate: null,
+      text: rawUpstream,
+      isFree: false,
+      isCustom: false,
+      source: 'upstream',
+    }
+  }
+  return { rate: null, text: null, isFree: false, isCustom: false, source: null }
+}
+
+export function creditSourceLabel(source: CreditRateSource | 'upstream' | null | undefined): string {
+  switch (source) {
+    case 'custom': return t('自定义积分')
+    case 'provider_wildcard': return t('提供商默认积分')
+    case 'model_wildcard': return t('全局积分覆盖')
+    case 'upstream': return t('上游积分')
+    default: return t('未设积分')
+  }
+}
+
+export function validateCreditRateInput(raw: string): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: true, value: null }
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1000) {
+    return { ok: false, error: t('积分倍率必须在 0 到 1000 之间') }
+  }
+  if (Math.abs(parsed * 1000 - Math.round(parsed * 1000)) > 1e-6) {
+    return { ok: false, error: t('积分倍率最多支持三位小数') }
+  }
+  return { ok: true, value: Math.round(parsed * 1000) / 1000 }
 }
