@@ -1,4 +1,5 @@
 import { t } from '../i18n'
+import { runBounded } from './bounded-run'
 import { bridgeApi, errorMessage, loadCenter, patch, store, toast, type OnboardingCache } from './checkin-store'
 import { currentOnboardingCache, normalizeOnboardingTasks } from './checkin-onboarding-cache'
 
@@ -38,12 +39,17 @@ export async function queryOnboarding(id: string, refresh = false, reload = true
   }
 }
 
+/** 「全部查询」同一时刻在途的条数上限。 */
+export const ONBOARDING_QUERY_CONCURRENCY = 3
+
 export async function queryOnboardingBatch(accountIds: string[]): Promise<void> {
   if (store.onboardingBatch) return
   const ids = [...new Set(accountIds)]
   patch({ onboardingBatch: ids })
   try {
-    await Promise.all(ids.map(id => queryOnboarding(id, false, false)))
+    // 一次全发出去，后端就要同时处理这一组里每一条「按账号」的请求；
+    // 账号多的部署上十几条并发就把内存顶穿过。分批走，界面上仍是「一批」。
+    await runBounded(ids, ONBOARDING_QUERY_CONCURRENCY, id => queryOnboarding(id, false, false))
   } finally {
     await loadCenter(true)
     patch({ onboardingBatch: null })

@@ -512,6 +512,47 @@ pub(crate) mod test_temp {
             &self.path
         }
     }
+
+    /// 临时库 + 账号库 + 一条 workbuddy 账号：返回 (库守卫, 账号库, 账号 id)。
+    /// 守卫照旧要持有到用例结束。
+    pub fn store_with_account(label: &str) -> (TempDb, crate::server::core::account_store::AccountStore, String) {
+        let (db, guard) = TempDb::open(label);
+        let store = crate::server::core::account_store::AccountStore::with_db(Some(db));
+        let id = store
+            .add_account(
+                &serde_json::json!({ "auth": { "accessToken": "at" }, "account": { "uid": label } }),
+                None,
+                None,
+            )
+            .expect("临时账号应当能建起来")["id"]
+            .as_str()
+            .expect("公开形态应带 id")
+            .to_string();
+        (guard, store, id)
+    }
+
+    /// 模拟「别的请求正拿着账号库的锁」：锁在另一个线程上，直到 `release` 收到消息或 10 秒到点才放
+    /// （到点自动放，是为了被测的老做法不至于把用例挂死）。返回 (已持锁的信号, 放行的发送端,
+    /// 结束后回传「是不是被放行才放锁」的接收端)。
+    ///
+    /// 被测的调用要留在**本线程**：测试构建里账号的加密密钥是线程局部的
+    /// （`test_support::KEYS`），换到别的线程去查，记录解不开，分不清「在等锁」和「解密失败」。
+    pub fn hold_store_lock(
+        store: &crate::server::core::account_store::AccountStore,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<bool>) {
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let holder = store.clone();
+        std::thread::spawn(move || {
+            let held = holder.guard();
+            let _ = locked_tx.send(());
+            let released = release_rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+            drop(held);
+            let _ = done_tx.send(released);
+        });
+        (locked_rx, release_tx, done_rx)
+    }
 }
 
 #[cfg(test)]
