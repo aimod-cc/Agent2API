@@ -311,9 +311,7 @@ impl Host {
             params["flow"] = json!(call.flow());
             params["proxy"] = call.proxy();
             params["proxy_override"] = json!(call.proxy_overridden());
-            if let Some(payload) = params["payload"].as_object_mut() {
-                for key in ["flow", "device"] { payload.remove(key); }
-            }
+            strip_sms_payload_reserved(&mut params["payload"]);
             if let Some(fields) = params.as_object_mut() { fields.remove("device"); }
             if runtime.shared.options.allows("login.device.v1") {
                 params["device"] = crate::server::core::login::sms::device();
@@ -541,5 +539,44 @@ impl Host {
         if let Some(sink) = streams.get(&id) {
             sink.credit.add_permits(count.min(512 * 1024 - sink.credit.available_permits().min(512 * 1024)));
         }
+    }
+}
+
+fn strip_sms_payload_reserved(payload: &mut Value) {
+    if let Some(fields) = payload.as_object_mut() {
+        for key in ["flow", "device", "proxy", "proxy_override"] {
+            fields.remove(key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sms_payload_strips_proxy_and_host_reserved_fields() {
+        let mut payload = json!({
+            "methodIndex": 0,
+            "phone": "13800138000",
+            "countryCode": "",
+            "ticket": null,
+            "captcha": null,
+            "flow": "sms_injected",
+            "device": { "name": "spoofed" },
+            "proxy": "http://127.0.0.1:7890",
+            "proxy_override": true
+        });
+        strip_sms_payload_reserved(&mut payload);
+        let fields = payload.as_object().expect("payload should remain an object");
+        assert!(!fields.contains_key("flow"));
+        assert!(!fields.contains_key("device"));
+        assert!(!fields.contains_key("proxy"));
+        assert!(!fields.contains_key("proxy_override"));
+        assert_eq!(fields.get("methodIndex"), Some(&json!(0)));
+        assert_eq!(fields.get("phone"), Some(&json!("13800138000")));
+        assert_eq!(fields.get("countryCode"), Some(&json!("")));
+        assert!(fields.contains_key("ticket"));
+        assert!(fields.contains_key("captcha"));
     }
 }
