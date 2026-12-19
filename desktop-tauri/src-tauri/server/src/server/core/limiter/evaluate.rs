@@ -9,6 +9,31 @@ use crate::server::core::{custom_providers, providers};
 #[path = "evaluate_tests.rs"]
 mod tests;
 
+fn is_legacy_script_window_source_id(id: &str) -> bool {
+    id.strip_prefix("window:script-")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn find_quota_source<'a>(record: &'a sources::SourceFacts, condition: &Condition) -> Option<&'a QuotaSource> {
+    if let Some(exact) = record.sources.iter().find(|source| source.id == condition.source_id) {
+        return Some(exact);
+    }
+    if !is_legacy_script_window_source_id(&condition.source_id) {
+        return None;
+    }
+    let expected_label = condition
+        .source
+        .as_ref()
+        .map(|source| source.label.trim())
+        .filter(|label| !label.is_empty())?;
+    let mut matches = record
+        .sources
+        .iter()
+        .filter(|source| source.id.starts_with("window:script:") && source.label.trim().eq_ignore_ascii_case(expected_label));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 pub fn compare(value: f64, condition: &Condition) -> bool {
     match condition.comparison {
         Comparison::Lt => value < condition.threshold,
@@ -35,7 +60,7 @@ pub fn read(account: &Value, condition: &Condition, facts: &sources::Facts, coun
     }
     let id = account.get("id").and_then(Value::as_str).unwrap_or("");
     let record = facts.get(id).filter(|facts| sources::current_for(account, facts));
-    let source = record.and_then(|record| record.sources.iter().find(|source| source.id == condition.source_id));
+    let source = record.and_then(|record| find_quota_source(record, condition));
     let metadata = source.or(condition.source.as_ref());
     let mut reading = Reading::default();
     if let Some(source) = metadata {
@@ -350,7 +375,7 @@ fn exemptable_balance_condition(
         }
         return is_credit_balance_unit(unit);
     }
-    let source = record.and_then(|record| record.sources.iter().find(|source| source.id == condition.source_id));
+    let source = record.and_then(|record| find_quota_source(record, condition));
     let unit = source
         .map(|source| source.unit.trim())
         .filter(|unit| !unit.is_empty())
