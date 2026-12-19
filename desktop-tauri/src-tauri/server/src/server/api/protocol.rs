@@ -691,7 +691,7 @@ async fn messages_endpoint_inner(
                 if is_ok && response.protocol == WireProtocol::Anthropic {
                     match &mut response.body {
                         crate::server::core::upstream::native::NativeBody::Json(body) => {
-                            plan.inject_non_streaming(body).await;
+                            Box::pin(plan.inject_non_streaming(body)).await;
                         }
                         crate::server::core::upstream::native::NativeBody::Stream(_) => {
                             if let crate::server::core::upstream::native::NativeBody::Stream(source) = std::mem::replace(
@@ -737,7 +737,7 @@ async fn messages_endpoint_inner(
             let mut body = collector.into_response(&model);
             if let Some(plan) = safeguard_plan {
                 if status.is_success() {
-                    plan.inject_non_streaming(&mut body).await;
+                    Box::pin(plan.inject_non_streaming(&mut body)).await;
                 }
             }
             // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
@@ -754,7 +754,7 @@ async fn messages_endpoint_inner(
         Ok(ForwardOutcome::Completion { body: chat }) => {
             let mut response = anthropic::anthropic_from_chat(&chat, &requested_model);
             if let Some(plan) = safeguard_plan {
-                plan.inject_non_streaming(&mut response).await;
+                Box::pin(plan.inject_non_streaming(&mut response)).await;
             }
             let context = RecordContext {
                 raw_response: pipeline::capture_raw_json(&response),

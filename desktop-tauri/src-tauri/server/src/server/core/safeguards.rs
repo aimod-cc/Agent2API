@@ -465,7 +465,7 @@ impl SafeguardPlan {
         };
 
         let timeout = Duration::from_secs(self.settings.timeout_secs);
-        let outcome = match tokio::time::timeout(timeout, self.upstream.forward(request)).await {
+        let outcome = match tokio::time::timeout(timeout, Box::pin(self.upstream.forward(request))).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(err)) => {
                 logging::verbose(
