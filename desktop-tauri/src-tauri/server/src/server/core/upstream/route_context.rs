@@ -224,9 +224,19 @@ impl RequestRouting {
             "providerCount": self.profile.as_ref().map(|profile| profile.providers.len()),
             "accountCount": if self.group.is_some() { self.group_projection.accounts.len() } else { self.positions.len() },
             "groupId": self.group.as_ref().map(|group| &group.id), "groupName": self.group.as_ref().map(|group| &group.name),
-            "members": self.group.as_ref().map(|group| group.members.iter().map(|member| json!({
-                "id": member.id, "provider": member.provider, "model": member.model, "included": member.included,
-                "accountCount": member.accounts.len(),
-            })).collect::<Vec<_>>()) })
+            "members": self.group.as_ref().map(|group| group.members.iter().map(|member| {
+                let account_count = if member.account_scope() == config::MemberAccountScope::All {
+                    self.group_projection.accounts.iter()
+                        .filter(|account| account.get("routingMemberId").and_then(Value::as_str) == Some(member.id.as_str()))
+                        .count()
+                } else {
+                    member.accounts.len()
+                };
+                json!({
+                    "id": member.id, "provider": member.provider, "model": member.model, "included": member.included,
+                    "accountScope": member.account_scope(),
+                    "accountCount": account_count,
+                })
+            }).collect::<Vec<_>>()) })
     }
 }

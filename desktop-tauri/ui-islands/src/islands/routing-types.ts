@@ -4,6 +4,7 @@ import type { AccountRecord, AccountSorting, BatchAccountsPayload, BatchAccounts
 export type RouteOrderChange = { kind: 'provider' } | { kind: 'account'; provider: string }
 
 export type RouteProviderScope = 'all' | 'selected'
+export type RouteMemberAccountScope = 'all' | 'selected'
 export type RouteAccountOrderMode = 'followGroup' | 'manual'
 export type RoutePriority = 'sticky' | 'consumption'
 
@@ -18,7 +19,7 @@ export type RouteProfile = {
   sticky?: string
   priority?: string
 }
-export type RouteMember = { id: string; provider: string; model: string; included: boolean; accounts: string[]; accountOrderMode?: RouteAccountOrderMode }
+export type RouteMember = { id: string; provider: string; model: string; included: boolean; accountScope?: RouteMemberAccountScope; accounts: string[]; excludedAccounts?: string[]; accountOrderMode?: RouteAccountOrderMode }
 export type RouteModelMatcher = { mode: 'exact' | 'prefix' | 'suffix' | 'contains'; pattern: string }
 export type RouteGroup = { id: string; name: string; model: string; description: string; ownedBy?: string; matchers?: RouteModelMatcher[]; strategy: string; sticky: string; priority?: string; members: RouteMember[] }
 export type RouteModelChoice = { provider: string; providerLabel: string; model: string; name: string; accountCount: number; enabled?: boolean;

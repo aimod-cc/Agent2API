@@ -6,6 +6,7 @@ import type { AccountRecord, AccountSorting } from './accounts-shared'
 import { RoutingConsumptionOrder } from './routing-account-order'
 import type { RoutingCanvasActivity } from './routing-canvas-activity'
 import type { RouteAccountOrderMode, RouteMember } from './routing-types'
+import { effectiveMemberAccountIds, memberAccountScope } from './routing-group-form'
 import type { useRoutingDrag } from './routing-drag'
 import { RoutingAccountRow, RoutingActions, RoutingProviderMark, routingOrderKey } from './routing-canvas-controls'
 import { RouteIcon } from './routing-ui'
@@ -38,16 +39,16 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
     () => new Map(available.map(account => [account.id, account])),
     [available],
   )
-  const memberAccountSet = React.useMemo(() => new Set(member.accounts), [member.accounts])
+  const isAllScope = memberAccountScope(member) === 'all'
   const runningAccounts = activity.members[member.id] || {}
   const orderMode: RouteAccountOrderMode = member.accountOrderMode === 'manual' ? 'manual' : 'followGroup'
   const followGroup = orderMode === 'followGroup'
   const liveOrder = followGroup ? sorting?.accountOrder?.[member.provider] : undefined
-  const joinedOrder = React.useMemo(() => {
-    if (!liveOrder?.length) return member.accounts
-    const rank = new Map(liveOrder.map((id, i) => [id, i]))
-    return [...member.accounts].sort((a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER))
-  }, [liveOrder, member.accounts])
+  const joinedOrder = React.useMemo(
+    () => effectiveMemberAccountIds(member, available, liveOrder),
+    [member, available, liveOrder],
+  )
+  const memberAccountSet = React.useMemo(() => new Set(joinedOrder), [joinedOrder])
   const joinedRank = React.useMemo(() => new Map(joinedOrder.map((id, idx) => [id, idx])), [joinedOrder])
   const order = React.useMemo(
     () => [...new Set([...joinedOrder, ...(liveOrder || []), ...available.map(account => account.id), ...Object.keys(runningAccounts)])],
@@ -87,7 +88,7 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
     <RoutingConsumptionOrder provider={member.provider} sorting={sorting} independent disabled={locked}
       orderMode={orderMode} onOrderModeChange={onOrderMode} onSettings={onSort} />
     <CollapsibleContent className='routing-config-accounts'>
-      <div className='routing-member-summary'><span>{t('{selected} / {total} 个账号参与', { selected: member.accounts.length, total: available.length })}</span>
+      <div className='routing-member-summary'><span>{t('{selected} / {total} 个账号参与', { selected: joinedOrder.length, total: available.length })}{isAllScope ? ` · ${t('自动跟随新增')}` : ''}</span>
         <Button variant='link' size='sm' disabled={locked} onClick={onAccounts}>{t('选择账号')}</Button></div>
       {open ? [true, false].map(joined => {
         const bucket = joined ? 'joined' : 'excluded'

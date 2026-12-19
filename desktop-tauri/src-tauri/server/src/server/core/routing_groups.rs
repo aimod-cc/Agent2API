@@ -174,6 +174,64 @@ fn order_member_accounts(member: &config::RoutingMember, sorting: &super::accoun
     ordered
 }
 
+fn resolve_member_account_ids(
+    member: &config::RoutingMember,
+    accounts: &[Value],
+    sorting: &super::account_order::AccountSorting,
+) -> Vec<String> {
+    if member.account_scope() == config::MemberAccountScope::Selected {
+        return order_member_accounts(member, sorting);
+    }
+    let excluded: HashSet<&str> = member.excluded_accounts.iter().map(String::as_str).collect();
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for account in accounts {
+        if routing::provider_of(account) != member.provider {
+            continue;
+        }
+        let Some(id) = routing::account_id(account) else {
+            continue;
+        };
+        if excluded.contains(id) || !seen.insert(id) {
+            continue;
+        }
+        ids.push(id.to_string());
+    }
+    let group_positions: HashMap<&str, usize> = sorting
+        .account_order
+        .get(&member.provider)
+        .map(|order| order.iter().enumerate().map(|(index, id)| (id.as_str(), index)).collect())
+        .unwrap_or_default();
+    let original: HashMap<String, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id.clone(), index))
+        .collect();
+    if member.order_mode() == config::AccountOrderMode::Manual {
+        let manual_positions: HashMap<&str, usize> = member
+            .accounts
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
+            .collect();
+        ids.sort_by_key(|id| {
+            (
+                manual_positions.get(id.as_str()).copied().unwrap_or(usize::MAX),
+                group_positions.get(id.as_str()).copied().unwrap_or(usize::MAX),
+                original.get(id.as_str()).copied().unwrap_or(usize::MAX),
+            )
+        });
+    } else {
+        ids.sort_by_key(|id| {
+            (
+                group_positions.get(id.as_str()).copied().unwrap_or(usize::MAX),
+                original.get(id.as_str()).copied().unwrap_or(usize::MAX),
+            )
+        });
+    }
+    ids
+}
+
 fn custom_model_enabled(owner: &Value, model: &str) -> bool {
     owner
         .get("models")
@@ -264,11 +322,11 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
                 "providerLabel": providers::label_of(&member.provider), "model": actual, "name": actual, "state": "unavailable", "reason": reason }));
             continue;
         }
-        if member.accounts.is_empty() {
+        let ordered_ids = resolve_member_account_ids(member, accounts, &sorting);
+        if ordered_ids.is_empty() {
             result.blocked.push(json!({ "id": member.id, "memberId": member.id, "provider": member.provider, "model": actual,
                 "name": actual, "state": "excluded", "reason": "该成员没有参与账号" }));
         }
-        let ordered_ids = order_member_accounts(member, &sorting);
         for id in &ordered_ids {
             if !key_scope::allows_account(scope, id) {
                 let name = by_id
@@ -311,6 +369,11 @@ pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accoun
                 if routing::provider_of(account) != member.provider { return Err("参与账号不属于所选提供商".into()); }
             } else if !previous.is_some_and(|item| item.accounts.contains(id)) { return Err("参与账号不存在，请刷新后重试".into()); }
         }
+        for id in &member.excluded_accounts {
+            if let Some(account) = accounts.iter().find(|account| routing::account_id(account) == Some(id)) {
+                if routing::provider_of(account) != member.provider { return Err("排除账号不属于所选提供商".into()); }
+            } else if !previous.is_some_and(|item| item.excluded_accounts.contains(id)) { return Err("排除账号不存在，请刷新后重试".into()); }
+        }
     }
     Ok(())
 }
@@ -325,9 +388,7 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
         let members: Vec<_> = group.members.iter().filter(|member| member.included && key_scope::allows_provider(scope, &member.provider)
             && provider_active(&member.provider)
             && model_enabled_with(&rules, custom_providers::get(&member.provider).as_ref(), &member.provider, &member.model)
-            && accounts.available_providers.contains(&member.provider) && member.accounts.iter().any(|id|
-                key_scope::allows_account(scope, id)
-                    && accounts.accounts.iter().any(|account| routing::account_id(account) == Some(id) && routing::provider_of(account) == member.provider && account.get("enabled") != Some(&Value::Bool(false)))))
+            && accounts.available_providers.contains(&member.provider) && member_has_enabled_account(member, &accounts.accounts, scope))
             .filter_map(|member| catalog_model(&member.provider, &member.model))
             .filter(is_chat_model)
             .collect();
@@ -392,6 +453,33 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
     }
 }
 
+fn member_has_enabled_account<A: std::borrow::Borrow<Value>>(
+    member: &config::RoutingMember,
+    accounts: &[A],
+    scope: Option<&KeyScope>,
+) -> bool {
+    if member.account_scope() == config::MemberAccountScope::All {
+        return accounts.iter().any(|entry| {
+            let account = entry.borrow();
+            routing::provider_of(account) == member.provider
+                && account.get("enabled") != Some(&Value::Bool(false))
+                && routing::account_id(account).is_some_and(|id| {
+                    !member.excluded_accounts.iter().any(|excluded| excluded == id)
+                        && key_scope::allows_account(scope, id)
+                })
+        });
+    }
+    member.accounts.iter().any(|id| {
+        key_scope::allows_account(scope, id)
+            && accounts.iter().any(|entry| {
+                let account = entry.borrow();
+                routing::account_id(account) == Some(id)
+                    && routing::provider_of(account) == member.provider
+                    && account.get("enabled") != Some(&Value::Bool(false))
+            })
+    })
+}
+
 fn is_chat_model(item: &Value) -> bool {
     !providers::images::model_is_image(item)
         && !providers::embeddings::model_is_embedding(item)
@@ -417,6 +505,8 @@ mod tests {
             model: "demo-model".into(),
             included: true,
             accounts: vec!["a1".into(), "a2".into(), "missing".into()],
+            account_scope: None,
+            excluded_accounts: Vec::new(),
             account_order_mode: None,
         };
         assert_eq!(order_member_accounts(&follow, &sorting), vec!["a2", "a1", "missing"]);
@@ -459,6 +549,8 @@ mod tests {
             model: "m-off".into(),
             included: true,
             accounts: vec!["a1".into()],
+            account_scope: None,
+            excluded_accounts: Vec::new(),
             account_order_mode: None,
         };
         let item = json!({ "id": "m-off" });
@@ -495,5 +587,75 @@ mod tests {
         assert!(!scope_acct.allows_account("acct-2"));
         assert!(!scope_acct.allows_account(""));
         assert!(scope_acct.allows_model("gpt-4o"));
+    }
+
+    #[test]
+    fn member_all_scope_auto_includes_new_accounts_and_respects_exclusions_and_order() {
+        let accounts = vec![
+            json!({ "id": "a2", "provider": "demo", "priority": 100, "enabled": true }),
+            json!({ "id": "a3", "provider": "demo", "priority": 200, "enabled": true }),
+            json!({ "id": "a1", "provider": "demo", "priority": 300, "enabled": true }),
+            json!({ "id": "a4", "provider": "demo", "priority": 400, "enabled": true }),
+            json!({ "id": "other-1", "provider": "other", "priority": 50, "enabled": true }),
+        ];
+        let sorting = super::super::account_order::sorting(&accounts, 1_700_000_000_000);
+        let all_follow = config::RoutingMember {
+            id: "m-all".into(),
+            provider: "demo".into(),
+            model: "demo-model".into(),
+            included: true,
+            accounts: Vec::new(),
+            account_scope: Some(config::MemberAccountScope::All),
+            excluded_accounts: vec!["a3".into()],
+            account_order_mode: None,
+        };
+        assert_eq!(
+            resolve_member_account_ids(&all_follow, &accounts, &sorting),
+            vec!["a2", "a1", "a4"]
+        );
+
+        let all_manual = config::RoutingMember {
+            accounts: vec!["a1".into(), "a2".into()],
+            account_order_mode: Some(config::AccountOrderMode::Manual),
+            ..all_follow.clone()
+        };
+        assert_eq!(
+            resolve_member_account_ids(&all_manual, &accounts, &sorting),
+            vec!["a1", "a2", "a4"]
+        );
+
+        // Enabled check for public catalog respects excluded_accounts and enabled flag
+        let disabled_only = vec![
+            json!({ "id": "a1", "provider": "demo", "enabled": false }),
+            json!({ "id": "a3", "provider": "demo", "enabled": true }),
+        ];
+        assert!(!member_has_enabled_account(&all_follow, &disabled_only, None));
+        let with_new_enabled = vec![
+            json!({ "id": "a1", "provider": "demo", "enabled": false }),
+            json!({ "id": "a3", "provider": "demo", "enabled": true }),
+            json!({ "id": "a5", "provider": "demo", "enabled": true }),
+        ];
+        assert!(member_has_enabled_account(&all_follow, &with_new_enabled, None));
+    }
+
+    #[test]
+    fn member_legacy_none_scope_defaults_to_selected_list() {
+        let accounts = vec![
+            json!({ "id": "a1", "provider": "demo", "priority": 100, "enabled": true }),
+            json!({ "id": "a2", "provider": "demo", "priority": 200, "enabled": true }),
+        ];
+        let sorting = super::super::account_order::sorting(&accounts, 1_700_000_000_000);
+        let legacy = config::RoutingMember {
+            id: "m-legacy".into(),
+            provider: "demo".into(),
+            model: "demo-model".into(),
+            included: true,
+            accounts: vec!["a1".into()],
+            account_scope: None,
+            excluded_accounts: Vec::new(),
+            account_order_mode: None,
+        };
+        assert_eq!(legacy.account_scope(), config::MemberAccountScope::Selected);
+        assert_eq!(resolve_member_account_ids(&legacy, &accounts, &sorting), vec!["a1"]);
     }
 }
