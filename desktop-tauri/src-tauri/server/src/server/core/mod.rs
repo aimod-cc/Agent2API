@@ -78,6 +78,7 @@ pub mod auth_http;
 pub mod assistant_sessions;
 pub mod assistant_images;
 pub mod auto_checkin;
+pub mod safeguards;
 pub mod beijing;
 pub mod billing;
 pub mod branding;

@@ -64,6 +64,7 @@ pub struct RuntimeConfig {
     pub(super) routing: RoutingSettings,
     pub(super) routing_profiles: std::sync::Arc<RoutingProfiles>,
     pub(super) compact_routes: std::sync::Arc<compact_routes::CompactRoutesSnapshot>,
+    pub(super) safeguards: std::sync::Arc<safeguards::SafeguardsSettings>,
     pub(super) runtime_capacity: std::sync::Arc<runtime_capacity::CapacitySnapshot>,
     pub(super) title_routes: std::sync::Arc<title_routes::TitleRoutesSnapshot>,
     pub(super) client_identification: std::sync::Arc<client_identification::ClientIdentificationSnapshot>,

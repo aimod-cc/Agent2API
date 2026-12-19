@@ -175,6 +175,7 @@ pub(super) fn build(raw: Map<String, Value>) -> RuntimeConfig {
         routing,
         routing_profiles: routing_profiles::from_raw(&raw),
         compact_routes: compact_routes::from_raw(&raw),
+        safeguards: safeguards::from_raw(&raw),
         runtime_capacity: runtime_capacity::from_raw(&raw),
         title_routes: title_routes::from_raw(&raw),
         client_identification: client_identification::from_raw(&raw),
