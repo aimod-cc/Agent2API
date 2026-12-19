@@ -27,6 +27,15 @@ pub enum LaunchMode {
     RestartOnly,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchWarning {
+    pub code: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Selection {
@@ -74,6 +83,7 @@ pub(super) struct Operation {
     pub hot_switch: bool,
     pub initial_running: bool,
     pub proxy: proxy::LaunchProxyState,
+    pub warnings: Vec<LaunchWarning>,
     pub pending_backup: Option<String>,
     pub cancel: CancellationToken,
     pub deadline: Instant,
@@ -126,6 +136,7 @@ impl Operation {
             "running": state.client_running, "requiresRestart": self.restart, "hotSwitch": self.hot_switch,
             "switchOnly": self.binding.client.switch_only,
             "proxy": self.proxy.to_json(),
+            "warnings": self.warnings,
             "executable": self.executable.display().to_string(), "package": self.binding.package,
             "resources": resources,
             "backup": state.backup, "pendingBackup": self.pending_backup,
@@ -187,6 +198,18 @@ pub async fn prepare(manager: Caller, store: AccountStore, db: Db, selection: Pr
         origin.check(origin.initial())?;
     }
     origin.check_proxy()?;
+    let warnings = if mode != LaunchMode::RestartOnly {
+        super::super::antigravity_acp::check_launch_warnings(
+            &binding.provider,
+            &binding.client.id,
+            &binding.account,
+            &origin.initial()["secret"],
+            origin.initial_proxy(),
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     let proxy_supported = mode != LaunchMode::SwitchOnly && binding.client.proxy_launch.is_some();
     let raw_proxy = origin.initial_proxy().clone();
     let requested_use_proxy = if mode == LaunchMode::SwitchOnly { None } else { selection.use_proxy };
@@ -236,7 +259,7 @@ pub async fn prepare(manager: Caller, store: AccountStore, db: Db, selection: Pr
     };
     let id = random_id()?;
     let operation = Arc::new(Operation { id: id.clone(), manager, binding, db, executable, targets: Arc::new(targets), setting, launch_args,
-        mode, restart, hot_switch, initial_running: running, proxy: proxy_state, pending_backup: pending, cancel: CancellationToken::new(), deadline: Instant::now() + Duration::from_secs(180),
+        mode, restart, hot_switch, initial_running: running, proxy: proxy_state, warnings, pending_backup: pending, cancel: CancellationToken::new(), deadline: Instant::now() + Duration::from_secs(180),
         state: Mutex::new(State { phase: "awaiting_confirmation", message: String::new(), confirmed: false, worker: false,
             committed: false, started: false, restored: false, client_running: running, backup: None, error: false }), changed: Notify::new(),
         expected: Mutex::new(None), recovery_only: false });

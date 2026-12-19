@@ -118,6 +118,7 @@ pub(super) struct RemoteOperation {
     pub proxy_id: Option<String>,
     pub proxy_explicit: bool,
     pub proxy: local::LaunchProxyState,
+    pub warnings: Vec<local::LaunchWarning>,
     pub pending_backup: Option<String>,
     pub cancel: local::CancellationToken,
     pub deadline: Instant,
@@ -204,6 +205,7 @@ impl RemoteOperation {
             "hotSwitch": self.hot_switch,
             "switchOnly": self.client.switch_only,
             "proxy": proxy_json,
+            "warnings": self.warnings,
             "executable": self.executable.display().to_string(),
             "package": self.package,
             "resources": resources,
@@ -375,6 +377,33 @@ fn validate_client_decl(raw: &Value) -> Result<local::Client, String> {
     }
     .validate()?;
     Ok(client)
+}
+
+fn parse_remote_warnings(raw: Option<&Value>) -> Vec<local::LaunchWarning> {
+    let Some(items) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut warnings = Vec::new();
+    for item in items.iter().take(8) {
+        let Ok(warning) = serde_json::from_value::<local::LaunchWarning>(item.clone()) else {
+            continue;
+        };
+        let code_ok = !warning.code.is_empty()
+            && warning.code.len() <= 64
+            && warning
+                .code
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
+        let message_ok = local::text(&warning.message, 512);
+        let action_ok = warning
+            .action
+            .as_deref()
+            .is_none_or(|action| action == "relogin");
+        if code_ok && message_ok && action_ok {
+            warnings.push(warning);
+        }
+    }
+    warnings
 }
 
 fn valid_parts(provider: &str, client: &str, account: &str) -> Result<(), String> {
@@ -585,8 +614,10 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
         .chars()
         .take(128)
         .collect();
-    let (client_decl, package) = if selection.mode == local::LaunchMode::RestartOnly {
-        fetch_remote_spec(conn, &selection.provider, &selection.client).await?
+    let (client_decl, package, warnings) = if selection.mode == local::LaunchMode::RestartOnly {
+        let (client_decl, package) =
+            fetch_remote_spec(conn, &selection.provider, &selection.client).await?;
+        (client_decl, package, Vec::new())
     } else {
         let checked = transport::desktop_launch_call(
             conn,
@@ -613,7 +644,8 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
                 .unwrap_or("该账号没有可切换的完整凭证");
             return Err(reason.into());
         }
-        (client_decl, checked["package"].clone())
+        let warnings = parse_remote_warnings(checked.get("warnings"));
+        (client_decl, checked["package"].clone(), warnings)
     };
 
     let mode = if client_decl.switch_only {
@@ -760,6 +792,7 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
         proxy_id: selected_proxy_id,
         proxy_explicit: selection.save_local_proxy,
         proxy: proxy_state,
+        warnings,
         pending_backup: pending,
         cancel: local::CancellationToken::new(),
         deadline: Instant::now() + Duration::from_secs(180),
@@ -988,6 +1021,7 @@ async fn recovery_prepare(conn: &str, backup_id: String) -> Result<Value, String
         proxy_id: None,
         proxy_explicit: false,
         proxy: local::LaunchProxyState::disabled(),
+        warnings: Vec::new(),
         pending_backup: Some(id),
         cancel: local::CancellationToken::new(),
         deadline: Instant::now() + Duration::from_secs(180),

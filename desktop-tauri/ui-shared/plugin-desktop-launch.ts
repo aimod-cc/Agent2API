@@ -28,6 +28,12 @@ export type LaunchLocalProxyOption = {
   resolved: { protocol?: string; host?: string; port?: number | null; label?: string } | null
   resolveError: string | null
 }
+export type LaunchWarningAction = 'relogin'
+export type LaunchWarning = {
+  code: string
+  message: string
+  action?: LaunchWarningAction
+}
 export type LaunchResult = {
   intent: string
   provider: string
@@ -45,6 +51,7 @@ export type LaunchResult = {
   hotSwitch: boolean
   switchOnly: boolean
   proxy: LaunchProxy
+  warnings: LaunchWarning[]
   executable: string
   resources: Array<{ id: string; label: string; location: string }>
   backup: string | null
@@ -104,7 +111,18 @@ export function readLaunchResult(raw: unknown): LaunchResult {
   const mode: LaunchMode = raw.mode === undefined
     ? 'switch_and_restart'
     : (modes.includes(raw.mode as LaunchMode) ? raw.mode as LaunchMode : (() => { throw new Error('本机启动状态返回格式无效') })())
-  return { ...(raw as unknown as LaunchResult), mode }
+  let warnings: LaunchWarning[] = []
+  if (raw.warnings !== undefined) {
+    if (!Array.isArray(raw.warnings) || raw.warnings.length > 8) throw new Error('本机启动状态返回格式无效')
+    warnings = raw.warnings.map(item => {
+      if (!object(item) || !string(item.code, 64) || !string(item.message, 512)) throw new Error('本机启动状态返回格式无效')
+      if (item.action !== undefined && item.action !== null && item.action !== 'relogin') throw new Error('本机启动状态返回格式无效')
+      return item.action === 'relogin'
+        ? { code: item.code, message: item.message, action: 'relogin' as const }
+        : { code: item.code, message: item.message }
+    })
+  }
+  return { ...(raw as unknown as LaunchResult), mode, warnings }
 }
 
 export function readLaunchSettings(raw: unknown, selection: LaunchSelection): LaunchSettings {

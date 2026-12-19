@@ -59,6 +59,18 @@ pub async fn check(
     let origin = binding.origin()?;
     origin.check(origin.initial())?;
     let available = check["available"] == true;
+    let warnings = if available {
+        super::super::antigravity_acp::check_launch_warnings(
+            &binding.provider,
+            &binding.client.id,
+            &binding.account,
+            &origin.initial()["secret"],
+            origin.initial_proxy(),
+        )
+        .await
+    } else {
+        Vec::new()
+    };
     let reason = if available {
         String::new()
     } else {
@@ -73,6 +85,7 @@ pub async fn check(
     Ok(json!({
         "available": available,
         "reason": reason,
+        "warnings": warnings,
         "client": binding.client,
         "package": binding.package,
     }))

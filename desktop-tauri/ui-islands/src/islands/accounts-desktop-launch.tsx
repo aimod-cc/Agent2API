@@ -158,6 +158,10 @@ export function DesktopLaunchButton({ account }: { account: AccountRecord }) {
         return pick(path)
       }}
       onClose={() => { activeLaunch = null; publish(); setOpen(false) }}
+      onRelogin={() => {
+        activeLaunch = null; publish(); setOpen(false)
+        shared().wbAddAccountModal?.openProvider?.(provider)
+      }}
       onChanged={() => shared().wbApp?.refresh?.()}
       t={t}
     /> : null}

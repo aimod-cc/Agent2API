@@ -15,6 +15,7 @@ mod pool;
 mod profile;
 mod prompt;
 mod prompt_guard;
+mod scope_check;
 mod step_usage;
 mod tool_gate;
 mod turn;
@@ -30,6 +31,7 @@ pub(crate) use local_active::detect_active_accounts as detect_local_active_accou
 pub use local_active::detect_active_emails as detect_local_active_emails;
 pub use mcp::{run_mcp_stdio_bridge, INTERNAL_BRIDGE_ARG};
 pub(crate) use pool::AgyPool;
+pub(crate) use scope_check::check_launch_warnings;
 pub use tool_gate::{run_tool_gate, INTERNAL_TOOL_GATE_ARG};
 
 pub const CAPABILITY: &str = "antigravity.acp.v1";

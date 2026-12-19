@@ -76,7 +76,7 @@ function launchModeLabel(mode: LaunchMode, t: LaunchTranslate): string {
 }
 
 export function PluginDesktopLaunchDialog({
-  provider, account, name, clients, request, pickProgram, onClose, onChanged, recoveryBackup, t,
+  provider, account, name, clients, request, pickProgram, onClose, onChanged, onRelogin, recoveryBackup, t,
   remoteMode = false, target: initialTargetProp, localClients: localClientsProp, remoteClients: remoteClientsProp, remoteHost = null,
   loadLocalProxies, openLocalProxies,
 }: {
@@ -88,6 +88,7 @@ export function PluginDesktopLaunchDialog({
   pickProgram(path?: string): Promise<{ canceled: boolean; path?: string }>
   onClose(): void
   onChanged(): Promise<unknown> | void
+  onRelogin?: () => void
   recoveryBackup?: string
   t: LaunchTranslate
   remoteMode?: boolean
@@ -165,6 +166,8 @@ export function PluginDesktopLaunchDialog({
         ? `${launchMessage(result.proxy.label, t)}${result.proxy.address && !result.proxy.label.includes(result.proxy.address) ? ` (${result.proxy.address})` : ''}`
         : `${selectedLocalProxyId} · ${t('已删除')}`
   const activeClient = result?.client.label || selected?.label
+  const launchWarnings = result && !recoveryBackup && !isRestartOnlyMode ? result.warnings : []
+  const hasReloginWarning = result?.phase === 'awaiting_confirmation' && launchWarnings.some(item => item.action === 'relogin')
   const argsDirty = !!settings && !settings.switchOnly && !isSwitchOnlyMode && args.trim() !== settings.args
   const pathInput = React.useId()
   const argsInput = React.useId()
@@ -684,6 +687,9 @@ export function PluginDesktopLaunchDialog({
                     : result.switchOnly
                       ? t('确认后将备份并替换上述登录凭证，不会自动启动客户端；不会改变反代优先级')
                       : t('确认后将备份并替换上述登录凭证；不会改变反代优先级')}</p>
+            {launchWarnings.map(warning => (
+              <Alert key={warning.code} variant='warning'>{launchMessage(warning.message, t)}</Alert>
+            ))}
             {result.proxy.enabled && !result.proxy.available && result.proxy.error && !recoveryBackup && !isSwitchOnlyMode
               ? <Alert variant='warning'>{launchMessage(result.proxy.error, t)}</Alert> : null}
             {result.requiresRestart && !result.hotSwitch && !recoveryBackup ? <Alert variant='warning'>{result.switchOnly
@@ -717,19 +723,31 @@ export function PluginDesktopLaunchDialog({
         ) : null}
         {restartConfirm && !locked && !unknown ? <Button onClick={() => { setRestartConfirm(false); void execute('retry-start') }}>
           {t('确认关闭并重启')}</Button> : null}
-        {result?.phase === 'awaiting_confirmation' && !result.pendingBackup && !showPath && !restoreConfirm && !restartConfirm ? <Button
-          disabled={locked || unknown || sent.current.has(`confirm:${result.intent}`) || result.remainingMs === 0 || (result.proxy.enabled && !result.proxy.available)}
-          onClick={() => void execute('confirm')}>{isRestartOnlyMode
-            ? (result.requiresRestart ? t('重启客户端') : t('启动客户端'))
-            : effectiveMode === 'switch_only' && !result.switchOnly
-              ? t('仅更换凭证')
-              : result.hotSwitch
-                ? t('立即切换')
-                : result.switchOnly
-                  ? (result.requiresRestart ? t('关闭并切换') : t('立即切换'))
-                  : result.requiresRestart
-                    ? t('切换并重启')
-                    : t('切换并启动')}</Button> : null}
+        {result?.phase === 'awaiting_confirmation' && !result.pendingBackup && !showPath && !restoreConfirm && !restartConfirm ? <>
+          <Button
+            variant={hasReloginWarning && onRelogin ? 'outline' : 'default'}
+            disabled={locked || unknown || sent.current.has(`confirm:${result.intent}`) || result.remainingMs === 0 || (result.proxy.enabled && !result.proxy.available)}
+            onClick={() => void execute('confirm')}>{isRestartOnlyMode
+              ? (result.requiresRestart ? t('重启客户端') : t('启动客户端'))
+              : hasReloginWarning && onRelogin
+                ? (effectiveMode === 'switch_only' && !result.switchOnly
+                    ? t('仍要仅更换凭证')
+                    : result.hotSwitch || result.switchOnly
+                      ? t('仍要切换')
+                      : result.requiresRestart
+                        ? t('仍要切换并重启')
+                        : t('仍要切换并启动'))
+                : effectiveMode === 'switch_only' && !result.switchOnly
+                  ? t('仅更换凭证')
+                  : result.hotSwitch
+                    ? t('立即切换')
+                    : result.switchOnly
+                      ? (result.requiresRestart ? t('关闭并切换') : t('立即切换'))
+                      : result.requiresRestart
+                        ? t('切换并重启')
+                        : t('切换并启动')}</Button>
+          {hasReloginWarning && onRelogin ? <Button disabled={locked} onClick={onRelogin}>{t('重新登录')}</Button> : null}
+        </> : null}
       </DialogFooter>
     </DialogContent>
   </Dialog>

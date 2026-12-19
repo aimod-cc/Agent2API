@@ -19,7 +19,7 @@ pub mod local {
     pub use super::lock::client_lock;
     pub use super::operations::{
         settings::{parse_args, revision, Setting},
-        LaunchMode, PrepareSelection, Selection,
+        LaunchMode, LaunchWarning, PrepareSelection, Selection,
     };
     pub use super::paths::{detect, identity, resolve_override, same};
     pub use super::proxy::{
@@ -35,7 +35,7 @@ pub mod local {
 }
 
 pub(crate) use binding::{Caller, RemoteCaller};
-pub(crate) use operations::{cancel, confirm, prepare, retry_start, status, restore, settings, configure};
+pub(crate) use operations::{cancel, confirm, prepare, retry_start, status, restore, settings, configure, LaunchWarning};
 
 use serde_json::{json, Value};
 use super::manifest::Options;
