@@ -88,6 +88,43 @@ fn rolling_window_expires_out_of_order_events_without_losing_boundary_event() {
     assert!(count.events.is_empty());
 }
 
+/// 滚动窗口按 `ts` 升序灌入大量事件必须是线性时间。
+///
+/// `refresh()` 的 SQL 本来就按 `ORDER BY ts` 升序返回，`add()` 却每条都从头
+/// `position()` 扫一遍到末尾 —— 单账号 N 条事件退化成 O(N²)，事件一多，
+/// 一次刷新就要付出秒级的纯用户态 CPU，期间整个运行时都被拖住。
+///
+/// 阈值取 1 秒：N=20 万时 O(N²) 约 2×10^10 次比较（实测两分钟上下），O(N) 约 1 ms，
+/// 中间有三个数量级的余量，不是会偶发误报的计时断言。
+#[test]
+fn rolling_window_accepts_ascending_events_in_linear_time() {
+    const EVENTS: i64 = 200_000;
+    let mut count = Count {
+        window: Window {
+            reset: Reset::Rolling,
+            seconds: 60 * 60 * 24 * 365,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    for index in 0..EVENTS {
+        count.add(Event {
+            ts: 1_000 + index,
+            model: "model-a".into(),
+            tokens: 1,
+            requests: 1,
+        });
+    }
+    let elapsed = started.elapsed();
+    assert_eq!(count.events.len() as i64, EVENTS);
+    assert_eq!(count.tokens, EVENTS);
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "升序灌入 {EVENTS} 条事件用了 {elapsed:?}，应远小于 1 秒（退化回 O(N²)）"
+    );
+}
+
 #[test]
 fn fixed_window_reset_clears_model_totals() {
     let mut count = Count {

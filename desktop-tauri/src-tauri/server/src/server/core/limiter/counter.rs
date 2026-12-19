@@ -67,9 +67,17 @@ impl Count {
         model.tokens = model.tokens.saturating_add(event.tokens);
         model.requests = model.requests.saturating_add(event.requests);
         if self.window.reset == Reset::Rolling {
-            let index = self.events.iter().position(|existing| existing.ts > event.ts)
-                .unwrap_or(self.events.len());
-            self.events.insert(index, event);
+            // 升序事件（`refresh()` 的 SQL 就是 `ORDER BY ts`）直接追加到队尾：
+            // 原先每条都从头 `position()` 扫到末尾，单账号 N 条事件退化成 O(N²)，
+            // 事件一多，一次刷新就要付出秒级的纯用户态 CPU。
+            // 乱序（只有 `update_facts` 的零星增量）仍走查找插入，语义不变。
+            if self.events.back().is_none_or(|last| last.ts <= event.ts) {
+                self.events.push_back(event);
+            } else {
+                let index = self.events.iter().position(|existing| existing.ts > event.ts)
+                    .unwrap_or(self.events.len());
+                self.events.insert(index, event);
+            }
         }
     }
 
