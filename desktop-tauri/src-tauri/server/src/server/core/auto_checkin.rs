@@ -675,6 +675,8 @@ struct Inner {
     task: Option<tokio::task::JoinHandle<()>>,
     /// 停机标志：stop() 置位后循环退出（幂等；再次 start 会重置）
     stopped: Arc<AtomicBool>,
+    /// 正在跑的手动批量那一轮的叫停标志；没有手动批量在跑时是 `None`
+    manual_cancel: Option<checkin::CancelFlag>,
 }
 
 /// 定时签到服务句柄：内部一把锁 + Clone，与 update / models 同构。
@@ -705,6 +707,39 @@ impl Drop for RunningGuard {
     }
 }
 
+/// 手动批量那一轮的凭据：占着「执行中」标记，并带着这一轮的叫停标志。
+///
+/// 活到执行体结束为止 —— 跑完、出错、或者请求被取消执行体半路被丢，都算。
+pub(crate) struct ManualBatch {
+    claim: RunningGuard,
+    cancel: checkin::CancelFlag,
+}
+
+impl ManualBatch {
+    /// 交给执行体的控制项：带时间预算，可被叫停。
+    pub(crate) fn control(&self) -> checkin::BatchControl {
+        checkin::BatchControl::within(checkin::MANUAL_BATCH_BUDGET).cancellable(self.cancel.clone())
+    }
+}
+
+impl Drop for ManualBatch {
+    /// 先注销叫停标志，再放开「执行中」标记（字段在 Drop 之后按声明顺序释放）——
+    /// 注销之后叫停接口如实回「没有可叫停的」。
+    fn drop(&mut self) {
+        let mut inner = match self.claim.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if inner
+            .manual_cancel
+            .as_ref()
+            .is_some_and(|flag| flag.is_same(&self.cancel))
+        {
+            inner.manual_cancel = None;
+        }
+    }
+}
+
 impl AutoCheckin {
     pub fn new(store: AccountStore, billing: BillingService) -> Self {
         Self {
@@ -714,6 +749,7 @@ impl AutoCheckin {
                 running: false,
                 task: None,
                 stopped: Arc::new(AtomicBool::new(false)),
+                manual_cancel: None,
             })),
         }
     }
@@ -746,6 +782,27 @@ impl AutoCheckin {
         Some(RunningGuard {
             inner: self.inner.clone(),
         })
+    }
+
+    /// 开一轮手动批量：抢「执行中」标记，并把这一轮的叫停标志登记到句柄上
+    /// （`cancel_manual_batch` 找得到它）。已经有一轮在跑返回 `None`。
+    pub(crate) fn try_start_manual_batch(&self) -> Option<ManualBatch> {
+        let claim = self.try_claim()?;
+        let cancel = checkin::CancelFlag::new();
+        self.lock().manual_cancel = Some(cancel.clone());
+        Some(ManualBatch { claim, cancel })
+    }
+
+    /// 叫停正在跑的手动批量。没有手动批量在跑时什么都不做，返回 `false` ——
+    /// 定时签到那一轮不归这里管（它跑到自己的计划为止）。
+    pub fn cancel_manual_batch(&self) -> bool {
+        match self.lock().manual_cancel.clone() {
+            Some(cancel) => {
+                cancel.cancel();
+                true
+            }
+            None => false,
+        }
     }
 
     // ─── 设置 ───────────────────────────────────────────────
