@@ -978,5 +978,21 @@
   "已清除该模型的指纹标记": "Cleared saved fingerprint for this model",
   "清除指纹标记失败，请稍后重试": "Failed to clear fingerprint record, please try again later",
   "指纹参考库已更新，当前仍保留旧标记，可按需重新探测以刷新。": "The reference bank has been updated. The previous result is kept; re-probe whenever you want to refresh it.",
-  "清除标记": "Clear badge"
+  "清除标记": "Clear badge",
+  "成本模式": "Cost mode",
+  "按价格": "By price",
+  "按积分": "By credits",
+  "自定义积分倍率": "Custom credit multiplier",
+  "自定义积分": "Custom credits",
+  "提供商默认积分": "Provider default credits",
+  "全局积分覆盖": "Global credit override",
+  "上游积分": "Upstream credits",
+  "未设积分": "No credits set",
+  "点击配置积分倍率": "Click to configure credit multiplier",
+  "留空沿用上游（{rate}）": "Leave blank to use upstream ({rate})",
+  "例如：1、0.5、2（0 表示限免）": "e.g. 1, 0.5, 2 (0 = free)",
+  "填 0 表示限免（0×）；留空沿用上游倍率（如有）": "Enter 0 for free (0×); leave blank to inherit upstream multiplier (if any)",
+  "积分倍率必须在 0 到 1000 之间": "Credit multiplier must be between 0 and 1000",
+  "积分倍率最多支持三位小数": "Credit multiplier supports up to 3 decimal places",
+  "尚未设置自定义积分倍率": "No custom credit multiplier set"
 }

@@ -978,5 +978,21 @@
   "已清除该模型的指纹标记": "Marcação de impressão digital deste modelo removida",
   "清除指纹标记失败，请稍后重试": "Falha ao remover a impressão digital. Tente novamente mais tarde",
   "指纹参考库已更新，当前仍保留旧标记，可按需重新探测以刷新。": "A base de referência foi atualizada. O resultado anterior foi mantido; sonde novamente quando quiser atualizar.",
-  "清除标记": "Limpar marcação"
+  "清除标记": "Limpar marcação",
+  "成本模式": "Modo de custo",
+  "按价格": "Por preço",
+  "按积分": "Por créditos",
+  "自定义积分倍率": "Multiplicador de créditos personalizado",
+  "自定义积分": "Créditos personalizados",
+  "提供商默认积分": "Créditos padrão do provedor",
+  "全局积分覆盖": "Substituição global de créditos",
+  "上游积分": "Créditos upstream",
+  "未设积分": "Sem créditos definidos",
+  "点击配置积分倍率": "Clique para configurar o multiplicador de créditos",
+  "留空沿用上游（{rate}）": "Deixe vazio para usar o upstream ({rate})",
+  "例如：1、0.5、2（0 表示限免）": "Ex.: 1, 0.5, 2 (0 = grátis)",
+  "填 0 表示限免（0×）；留空沿用上游倍率（如有）": "Digite 0 para grátis (0×); deixe vazio para herdar o multiplicador upstream (se houver)",
+  "积分倍率必须在 0 到 1000 之间": "O multiplicador de créditos deve estar entre 0 e 1000",
+  "积分倍率最多支持三位小数": "O multiplicador de créditos suporta até 3 casas decimais",
+  "尚未设置自定义积分倍率": "Nenhum multiplicador de créditos personalizado definido"
 }

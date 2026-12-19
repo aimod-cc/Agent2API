@@ -6,8 +6,9 @@ import {
 } from '@ui'
 import { t } from '../i18n'
 import {
-  formatUnitPrice, pricingSourceLabel, updateCachedDisplay, usePricingDisplay,
-  type ModelPrice, type ModelPriceTier, type ModelPricingInfo, type ModelPricingSettings,
+  costModeOf, creditSourceLabel, effectiveCreditRateOf, formatUnitPrice, pricingSourceLabel,
+  updateCachedDisplay, usePricingDisplay, validateCreditRateInput,
+  type CostMode, type ModelPrice, type ModelPriceTier, type ModelPricingInfo, type ModelPricingSettings,
 } from './model-pricing'
 
 export type ModelPricingContext = {
@@ -46,13 +47,30 @@ export function ModelPricingDialog({ context, onClose, onSaved }: {
   const initialKey = React.useMemo(() => {
     const prices = context.settings?.modelPrices || {}
     const same = context.settings?.modelSameAs || {}
-    if (prices[providerWildKey] && !prices[exactKey]) return providerWildKey
-    if (prices[modelWildKey] && !prices[exactKey]) return modelWildKey
-    if (same[modelWildKey] && !same[exactKey]) return modelWildKey
+    const creditRates = context.settings?.modelCreditRates || {}
+    const costModes = context.settings?.modelCostModes || {}
+    const hasExact = Boolean(
+      prices[exactKey] || same[exactKey] || creditRates[exactKey] !== undefined || costModes[exactKey],
+    )
+    if (!hasExact) {
+      if (prices[providerWildKey] || creditRates[providerWildKey] !== undefined || costModes[providerWildKey]) {
+        return providerWildKey
+      }
+      if (prices[modelWildKey] || same[modelWildKey] || creditRates[modelWildKey] !== undefined || costModes[modelWildKey]) {
+        return modelWildKey
+      }
+    }
     return exactKey
   }, [context.settings, exactKey, providerWildKey, modelWildKey])
 
   const [targetKey, setTargetKey] = React.useState(initialKey)
+  const [costMode, setCostMode] = React.useState<CostMode>(() => {
+    const m = context.settings?.modelCostModes?.[initialKey]
+    return m === 'price' || m === 'credit' ? m : 'auto'
+  })
+  const [creditRateInput, setCreditRateInput] = React.useState(() =>
+    numToStr(context.settings?.modelCreditRates?.[initialKey]),
+  )
   const [mode, setMode] = React.useState<Mode>(() => {
     const prices = context.settings?.modelPrices || {}
     const same = context.settings?.modelSameAs || {}
@@ -93,6 +111,11 @@ export function ModelPricingDialog({ context, onClose, onSaved }: {
   React.useEffect(() => {
     const prices = context.settings?.modelPrices || {}
     const same = context.settings?.modelSameAs || {}
+    const creditRates = context.settings?.modelCreditRates || {}
+    const costModes = context.settings?.modelCostModes || {}
+    const existingMode = costModes[targetKey]
+    setCostMode(existingMode === 'price' || existingMode === 'credit' ? existingMode : 'auto')
+    setCreditRateInput(numToStr(creditRates[targetKey]))
     const existingPrice = prices[targetKey]
     const existingSame = same[targetKey]
     if (existingPrice) {
@@ -158,50 +181,64 @@ export function ModelPricingDialog({ context, onClose, onSaved }: {
     if (!bridge?.saveModelPricing) return
     setError('')
     try {
-      const payload: Record<string, unknown> = { action: 'setModelPrice', key: targetKey }
-      if (mode === 'default') {
-        payload.price = null
-        payload.sameAs = null
-      } else if (mode === 'same_as') {
-        const refModel = sameAs.trim()
-        if (!refModel) {
-          setError(t('请输入要参考的模型名称，例如 claude-sonnet-4-5'))
+      const payload: Record<string, unknown> = {
+        action: 'setModelPrice',
+        key: targetKey,
+        costMode: costMode === 'auto' ? null : costMode,
+      }
+      if (costMode !== 'price') {
+        const creditCheck = validateCreditRateInput(creditRateInput)
+        if (!creditCheck.ok) {
+          setError(creditCheck.error)
           return
         }
-        payload.price = null
-        payload.sameAs = refModel
-      } else {
-        const parsedTiers: ModelPriceTier[] = []
-        for (const tier of tiers) {
-          const above = Math.trunc(Number(tier.above.trim()))
-          if (!Number.isFinite(above) || above <= 0) {
-            throw new Error(t('阶梯阈值 token 数必须大于 0'))
+        payload.creditRate = creditCheck.value
+      }
+      if (costMode !== 'credit') {
+        if (mode === 'default') {
+          payload.price = null
+          payload.sameAs = null
+        } else if (mode === 'same_as') {
+          const refModel = sameAs.trim()
+          if (!refModel) {
+            setError(t('请输入要参考的模型名称，例如 claude-sonnet-4-5'))
+            return
           }
-          const inP = parseNum(tier.input, t('阶梯输入单价'))
-          const outP = parseNum(tier.output, t('阶梯输出单价'))
-          const cr = parseNum(tier.cacheRead, t('阶梯缓存读取单价'))
-          const cw = parseNum(tier.cacheWrite, t('阶梯缓存写入单价'))
-          const cw1h = parseNum(tier.cacheWrite1h, t('阶梯 1h 缓存写入单价'))
-          parsedTiers.push({
-            above,
-            input: inP,
-            output: outP,
-            ...(cr > 0 ? { cacheRead: cr } : {}),
-            ...(cw > 0 ? { cacheWrite: cw } : {}),
-            ...(cw1h > 0 ? { cacheWrite1h: cw1h } : {}),
-          })
+          payload.price = null
+          payload.sameAs = refModel
+        } else {
+          const parsedTiers: ModelPriceTier[] = []
+          for (const tier of tiers) {
+            const above = Math.trunc(Number(tier.above.trim()))
+            if (!Number.isFinite(above) || above <= 0) {
+              throw new Error(t('阶梯阈值 token 数必须大于 0'))
+            }
+            const inP = parseNum(tier.input, t('阶梯输入单价'))
+            const outP = parseNum(tier.output, t('阶梯输出单价'))
+            const cr = parseNum(tier.cacheRead, t('阶梯缓存读取单价'))
+            const cw = parseNum(tier.cacheWrite, t('阶梯缓存写入单价'))
+            const cw1h = parseNum(tier.cacheWrite1h, t('阶梯 1h 缓存写入单价'))
+            parsedTiers.push({
+              above,
+              input: inP,
+              output: outP,
+              ...(cr > 0 ? { cacheRead: cr } : {}),
+              ...(cw > 0 ? { cacheWrite: cw } : {}),
+              ...(cw1h > 0 ? { cacheWrite1h: cw1h } : {}),
+            })
+          }
+          const price: ModelPrice = {
+            input: parseNum(inputPrice, t('输入单价')),
+            output: parseNum(outputPrice, t('输出单价')),
+            cacheRead: parseNum(cacheReadPrice, t('缓存读取单价')),
+            cacheWrite: parseNum(cacheWritePrice, t('缓存写入单价')),
+            cacheWrite1h: parseNum(cacheWrite1hPrice, t('1小时缓存写入单价')),
+            currency: priceCurrency,
+            ...(parsedTiers.length > 0 ? { tiers: parsedTiers } : {}),
+          }
+          payload.price = price
+          payload.sameAs = null
         }
-        const price: ModelPrice = {
-          input: parseNum(inputPrice, t('输入单价')),
-          output: parseNum(outputPrice, t('输出单价')),
-          cacheRead: parseNum(cacheReadPrice, t('缓存读取单价')),
-          cacheWrite: parseNum(cacheWritePrice, t('缓存写入单价')),
-          cacheWrite1h: parseNum(cacheWrite1hPrice, t('1小时缓存写入单价')),
-          currency: priceCurrency,
-          ...(parsedTiers.length > 0 ? { tiers: parsedTiers } : {}),
-        }
-        payload.price = price
-        payload.sameAs = null
       }
       setBusy(true)
       const view = await bridge.saveModelPricing(payload)
@@ -224,28 +261,43 @@ export function ModelPricingDialog({ context, onClose, onSaved }: {
         <DialogBody className='flex flex-col gap-3'>
           <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-[var(--surface-2)] px-3 py-2 text-xs'>
             <div className='flex items-center gap-2'>
-              <Badge variant='outline' shape='tag'>
-                {context.pricing?.priced ? pricingSourceLabel(context.pricing.source) : t('未定价')}
-              </Badge>
-              {context.pricing?.effective ? (
-                <span>
-                  {t('当前生效：输入 {input}/M · 输出 {output}/M', {
-                    input: formatUnitPrice(
-                      context.pricing.effective.input,
-                      display.currency,
-                      display.exchangeRate,
-                      context.pricing.effective.currency || context.pricing.currency || 'usd',
-                    ),
-                    output: formatUnitPrice(
-                      context.pricing.effective.output,
-                      display.currency,
-                      display.exchangeRate,
-                      context.pricing.effective.currency || context.pricing.currency || 'usd',
-                    ),
-                  })}
-                </span>
+              {costModeOf(context.pricing) === 'credit' ? (
+                <>
+                  <Badge variant='outline' shape='tag'>
+                    {creditSourceLabel(effectiveCreditRateOf(context.pricing, null).source)}
+                  </Badge>
+                  <span>
+                    {effectiveCreditRateOf(context.pricing, null).text
+                      ? `${t('积分倍率')}：${effectiveCreditRateOf(context.pricing, null).text}`
+                      : t('尚未设置自定义积分倍率')}
+                  </span>
+                </>
               ) : (
-                <span className='text-[var(--text-3)]'>{t('尚未匹配到官网基准价')}</span>
+                <>
+                  <Badge variant='outline' shape='tag'>
+                    {context.pricing?.priced ? pricingSourceLabel(context.pricing.source) : t('未定价')}
+                  </Badge>
+                  {context.pricing?.effective ? (
+                    <span>
+                      {t('当前生效：输入 {input}/M · 输出 {output}/M', {
+                        input: formatUnitPrice(
+                          context.pricing.effective.input,
+                          display.currency,
+                          display.exchangeRate,
+                          context.pricing.effective.currency || context.pricing.currency || 'usd',
+                        ),
+                        output: formatUnitPrice(
+                          context.pricing.effective.output,
+                          display.currency,
+                          display.exchangeRate,
+                          context.pricing.effective.currency || context.pricing.currency || 'usd',
+                        ),
+                      })}
+                    </span>
+                  ) : (
+                    <span className='text-[var(--text-3)]'>{t('尚未匹配到官网基准价')}</span>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -265,20 +317,54 @@ export function ModelPricingDialog({ context, onClose, onSaved }: {
           </Field>
 
           <Field>
-            <FieldLabel>{t('计价方式')}</FieldLabel>
-            <SegmentedControl
-              value={mode}
-              onValueChange={v => setMode(v as Mode)}
-              aria-label={t('计价方式')}
+            <FieldLabel>{t('成本模式')}</FieldLabel>
+            <SegmentedControl<CostMode>
+              value={costMode}
+              onValueChange={v => setCostMode(v)}
+              aria-label={t('成本模式')}
               options={[
-                { value: 'default', label: t('恢复默认 / 官网价') },
-                { value: 'custom', label: t('自定义单价') },
-                { value: 'same_as', label: t('参考同款模型') },
+                { value: 'auto', label: t('自动') },
+                { value: 'price', label: t('按价格') },
+                { value: 'credit', label: t('按积分') },
               ]}
             />
           </Field>
 
-          {mode === 'custom' ? (
+          {costMode !== 'price' ? (
+            <Field>
+              <FieldLabel>{t('自定义积分倍率')}</FieldLabel>
+              <Input
+                type='number'
+                min='0'
+                max='1000'
+                step='any'
+                value={creditRateInput}
+                placeholder={t('例如：1、0.5、2（0 表示限免）')}
+                onChange={e => setCreditRateInput(e.currentTarget.value)}
+              />
+              <span className='text-[11px] text-[var(--text-3)]'>
+                {t('填 0 表示限免（0×）；留空沿用上游倍率（如有）')}
+              </span>
+            </Field>
+          ) : null}
+
+          {costMode !== 'credit' ? (
+            <Field>
+              <FieldLabel>{t('计价方式')}</FieldLabel>
+              <SegmentedControl
+                value={mode}
+                onValueChange={v => setMode(v as Mode)}
+                aria-label={t('计价方式')}
+                options={[
+                  { value: 'default', label: t('恢复默认 / 官网价') },
+                  { value: 'custom', label: t('自定义单价') },
+                  { value: 'same_as', label: t('参考同款模型') },
+                ]}
+              />
+            </Field>
+          ) : null}
+
+          {costMode !== 'credit' && mode === 'custom' ? (
             <div className='flex flex-col gap-3'>
               <Field>
                 <FieldLabel>{t('计价币种')}</FieldLabel>
@@ -366,7 +452,7 @@ export function ModelPricingDialog({ context, onClose, onSaved }: {
             </div>
           ) : null}
 
-          {mode === 'same_as' ? (
+          {costMode !== 'credit' && mode === 'same_as' ? (
             <Field>
               <FieldLabel>{t('参考的官方模型 ID')}</FieldLabel>
               <Input

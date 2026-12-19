@@ -74,7 +74,42 @@ pub async fn put_model_pricing(State(state): State<ServerState>, body: Bytes) ->
                     current.model_same_as.insert(key.to_string(), same_as.to_string());
                 }
             }
-            should_reprice = true;
+            if obj.contains_key("creditRate") {
+                match obj.get("creditRate") {
+                    Some(Value::Null) | None => {
+                        current.model_credit_rates.remove(key);
+                    }
+                    Some(val) => match val.as_f64() {
+                        Some(num) => {
+                            current.model_credit_rates.insert(key.to_string(), num);
+                        }
+                        None => return errors::management_error(400, "creditRate 必须是数字或 null"),
+                    },
+                }
+            }
+            if obj.contains_key("costMode") {
+                match obj.get("costMode") {
+                    Some(Value::Null) | None => {
+                        current.model_cost_modes.remove(key);
+                    }
+                    Some(val) => match val.as_str() {
+                        Some(mode) => {
+                            let trimmed = mode.trim();
+                            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                                current.model_cost_modes.remove(key);
+                            } else {
+                                current
+                                    .model_cost_modes
+                                    .insert(key.to_string(), trimmed.to_ascii_lowercase());
+                            }
+                        }
+                        None => return errors::management_error(400, "costMode 必须是字符串或 null"),
+                    },
+                }
+            }
+            if obj.contains_key("price") || obj.contains_key("sameAs") {
+                should_reprice = true;
+            }
         }
         "setProviderPricing" => {
             let provider = obj.get("provider").and_then(Value::as_str).unwrap_or("").trim();
@@ -145,6 +180,22 @@ pub async fn put_model_pricing(State(state): State<ServerState>, body: Bytes) ->
                 };
                 should_reprice = true;
             }
+            if let Some(rates_val) = obj.get("modelCreditRates") {
+                current.model_credit_rates = match serde_json::from_value(rates_val.clone()) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        return errors::management_error(400, format!("自定义积分倍率表无效: {err}"))
+                    }
+                };
+            }
+            if let Some(modes_val) = obj.get("modelCostModes") {
+                current.model_cost_modes = match serde_json::from_value(modes_val.clone()) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        return errors::management_error(400, format!("成本模式表无效: {err}"))
+                    }
+                };
+            }
         }
     }
 
@@ -153,6 +204,8 @@ pub async fn put_model_pricing(State(state): State<ServerState>, body: Bytes) ->
         model_prices: current.model_prices,
         model_same_as: current.model_same_as,
         provider_pricing: current.provider_pricing,
+        model_credit_rates: current.model_credit_rates,
+        model_cost_modes: current.model_cost_modes,
     }) {
         Ok(view) => view,
         Err(err) => return errors::management_error(err.status_code, err.message),

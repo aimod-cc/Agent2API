@@ -378,6 +378,10 @@ pub struct ModelPricingSettings {
     pub model_same_as: BTreeMap<String, String>,
     #[serde(rename = "providerPricing", default)]
     pub provider_pricing: BTreeMap<String, ProviderPricingRule>,
+    #[serde(rename = "modelCreditRates", default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_credit_rates: BTreeMap<String, f64>,
+    #[serde(rename = "modelCostModes", default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_cost_modes: BTreeMap<String, String>,
 }
 
 fn default_currency() -> String {
@@ -391,7 +395,18 @@ impl Default for ModelPricingSettings {
             model_prices: BTreeMap::new(),
             model_same_as: BTreeMap::new(),
             provider_pricing: BTreeMap::new(),
+            model_credit_rates: BTreeMap::new(),
+            model_cost_modes: BTreeMap::new(),
         }
+    }
+}
+
+pub fn normalize_cost_mode(raw: &str) -> Result<Option<String>, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => Ok(None),
+        "price" => Ok(Some("price".to_string())),
+        "credit" => Ok(Some("credit".to_string())),
+        other => Err(format!("无效的成本模式: {other}")),
     }
 }
 
@@ -508,11 +523,31 @@ impl ModelPricingSettings {
                 provider_pricing.insert(pid.to_string(), normalized);
             }
         }
+        let mut model_credit_rates = BTreeMap::new();
+        for (key, rate) in &self.model_credit_rates {
+            let trimmed = key.trim();
+            if trimmed.is_empty() || !trimmed.contains('/') {
+                return Err(format!("自定义积分倍率键格式无效: {trimmed}"));
+            }
+            model_credit_rates.insert(trimmed.to_string(), validate_rate_value(*rate, true)?);
+        }
+        let mut model_cost_modes = BTreeMap::new();
+        for (key, mode) in &self.model_cost_modes {
+            let trimmed = key.trim();
+            if trimmed.is_empty() || !trimmed.contains('/') {
+                return Err(format!("成本模式键格式无效: {trimmed}"));
+            }
+            if let Some(normalized_mode) = normalize_cost_mode(mode)? {
+                model_cost_modes.insert(trimmed.to_string(), normalized_mode);
+            }
+        }
         Ok(Self {
             currency,
             model_prices,
             model_same_as,
             provider_pricing,
+            model_credit_rates,
+            model_cost_modes,
         })
     }
 }
