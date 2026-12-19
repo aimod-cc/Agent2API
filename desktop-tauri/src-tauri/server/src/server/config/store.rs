@@ -499,6 +499,9 @@ pub(crate) fn update_raw_field_with(key: &str, mutate: impl FnOnce(&mut Value)) 
         if key == compact_routes::KEY_COMPACT_ROUTES {
             config.compact_routes = compact_routes::from_raw(&config.raw);
         }
+        if key == safeguards::KEY_SAFEGUARDS {
+            config.safeguards = safeguards::from_raw(&config.raw);
+        }
         if key == title_routes::KEY_TITLE_ROUTES {
             config.title_routes = title_routes::from_raw(&config.raw);
         }

@@ -64,6 +64,7 @@ mod provider_groups;
 mod assistant_config;
 pub(crate) mod captcha;
 pub(crate) mod compact_routes;
+pub(crate) mod safeguards;
 pub(crate) mod error_policy;
 mod error_policy_types;
 mod load;
