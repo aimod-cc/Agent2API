@@ -13,8 +13,8 @@
 //! ── 为什么放 core 而不是 api ────────────────────────────────
 //! 记账点是 `billing::checkin::run_checkin`（定时签到与手动批量共用那一段执行体），
 //! 它在 core 里；`core::auto_checkin` 直接读写 config 已是先例（见它的模块头
-//! 「配置读写」），本模块沿用同一模式：`config::update_raw_field` 合并写回，
-//! config.json 里的其它字段原样保留。
+//! 「配置读写」），本模块沿用同一模式：`config::update_raw_field_with` 合并写回
+//! （读 → 改 → 写在同一次变换里），config.json 里的其它字段原样保留。
 //!
 //! ── 容量 ────────────────────────────────────────────────────
 //! 保留最近 [`MAX_ENTRIES`]（20）条：一天最多定时 1 轮 + 手动若干轮，20 条
@@ -77,14 +77,73 @@ pub fn record(summary: &Value, reason: &str) {
         "failed": failures.iter().take(5).cloned().collect::<Vec<_>>(),
         "failedCount": failures.len(),
     });
-    let mut entries = list();
-    entries.insert(0, entry);
-    entries.truncate(MAX_ENTRIES);
-    write(entries);
+    // 读 → 追加 → 裁剪在同一次变换里完成。分成「先读出来、再整份写回」两步的话，
+    // 两轮签到同时收尾（定时签到撞上手动批量、普通签到撞上活动签到）时，后写的
+    // 会把先写的那一行盖掉。
+    config::update_raw_field_with(CONFIG_KEY, |current| {
+        // 旧配置 / 手改坏的值不是数组：从空表开始
+        if !current.is_array() {
+            *current = Value::Array(Vec::new());
+        }
+        if let Some(entries) = current.as_array_mut() {
+            entries.insert(0, entry);
+            entries.truncate(MAX_ENTRIES);
+        }
+    });
 }
 
-/// 合并写回 `checkinHistory`（与 auto_checkin::write_state 同一模式：
-/// `update_raw_field` 按键直写，config.json 里的其它字段原样保留）
-fn write(entries: Vec<Value>) {
-    config::update_raw_field(CONFIG_KEY, Value::Array(entries));
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// 隔离进程里起一份空配置：签到历史落在配置里（`checkinHistory`）
+    fn isolated(name: &str, run: impl FnOnce()) {
+        crate::test_support::isolated(&format!("{}::{name}", module_path!()), || {
+            let dir = tempfile::tempdir().expect("创建临时目录失败");
+            let db = crate::server::db::Db::open(&dir.path().join("agent2api.db")).expect("打开测试库失败");
+            config::init(Some(db));
+            run();
+        });
+    }
+
+    fn round(succeeded: u64) -> Value {
+        json!({ "succeeded": succeeded, "active": 0, "total": succeeded, "skipped": 0, "results": [] })
+    }
+
+    /// 两轮签到同时收尾（定时签到撞上手动批量、普通签到撞上活动签到）时各往台账里
+    /// 追加一行，一行都不许被别的盖掉。
+    #[test]
+    fn rounds_that_land_together_are_all_kept() {
+        isolated("rounds_that_land_together_are_all_kept", || {
+            std::thread::scope(|scope| {
+                for lane in 0..4 {
+                    scope.spawn(move || {
+                        for index in 0..4 {
+                            record(&round(1), &format!("第{lane}轮-{index}"));
+                        }
+                    });
+                }
+            });
+            let entries = list();
+            let reasons: Vec<&str> = entries.iter().filter_map(|entry| entry["reason"].as_str()).collect();
+            assert_eq!(reasons.len(), 16, "16 轮各留一行，实际留下：{reasons:?}");
+            assert_eq!(reasons.iter().collect::<std::collections::HashSet<_>>().len(), 16);
+        });
+    }
+
+    /// 只保留最近 [`MAX_ENTRIES`] 轮，新条目在前
+    #[test]
+    fn only_the_latest_rounds_are_kept() {
+        isolated("only_the_latest_rounds_are_kept", || {
+            for index in 0..(MAX_ENTRIES + 5) {
+                record(&round(1), &format!("第{index}轮"));
+            }
+            let entries = list();
+            assert_eq!(entries.len(), MAX_ENTRIES);
+            assert_eq!(entries[0]["reason"], json!(format!("第{}轮", MAX_ENTRIES + 4)), "新条目在前");
+            assert_eq!(entries[MAX_ENTRIES - 1]["reason"], json!("第5轮"), "最老的几条被裁掉");
+        });
+    }
 }
