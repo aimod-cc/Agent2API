@@ -81,7 +81,7 @@ export function useRouteGroups(onSaved: () => void, onRemoved: () => void) {
   const save = async () => {
     const draft = refs.current.drafts[refs.current.selected]
     if (!draft || refs.current.busy || refs.current.loading || !groupDirty(draft)) return
-    if (!draft.group.members.some(member => member.included && member.accounts.length)
+    if (!draft.group.members.some(member => member.included && (member.accountScope === 'all' || member.accounts.length))
       && !await confirmDialog(t('此入口没有参与路由的账号。保存后请求将明确失败，不会回退全局或自动恢复参与名单。'), {
         title: t('保存空路由'), confirmText: t('仍然保存'), destructive: true,
       })) return
