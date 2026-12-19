@@ -57,7 +57,7 @@ use serde_json::{json, Map, Value};
 
 pub use super::accounts_batch::batch_accounts;
 
-use crate::server::core::account_store::AccountStoreError;
+use crate::server::core::account_store::{AccountStore, AccountStoreError};
 use crate::server::core::billing::checkin;
 use crate::server::core::proxies::ProxyConfigError;
 use crate::server::core::providers::adapter::adapter_for;
@@ -1486,6 +1486,13 @@ pub fn account_connections(state: &ServerState) -> Response {
 }
 
 // ─── PATCH /api/accounts/{id} ───────────────────────────────
+/// 这条 id 对应的账号在不在 —— 只回答存在性，用来把「账号不存在」与「账号存在但这一项不属于这家」分开报。
+///
+/// 走选路缓存里按 id 取（见 `AccountStore::cached_public_account`），不整表读、不进账号库的锁；
+/// 以前四处都是在 `list_accounts()` 里逐条找，一次请求最多读四遍全表。
+fn account_is_known(store: &AccountStore, account_id: &str) -> bool {
+    store.cached_public_account(account_id).is_some()
+}
 
 pub async fn patch_account(state: &ServerState, id: &str, body: &Bytes) -> Response {
     if id.is_empty() {
@@ -1508,17 +1515,7 @@ pub async fn patch_account(state: &ServerState, id: &str, body: &Bytes) -> Respo
         if state.store().catpaw_account_record(&id).is_none() {
             // 「账号不存在」与「账号存在但不是 CatPaw」要分开说：前者让用户刷新页面，
             // 后者告诉他这个字段不属于这家（静默忽略会让用户以为存进去了）。
-            let known = state
-                .store()
-                .list_accounts()
-                .get("accounts")
-                .and_then(Value::as_array)
-                .map(|accounts| {
-                    accounts
-                        .iter()
-                        .any(|item| item.get("id").and_then(Value::as_str) == Some(id))
-                })
-                .unwrap_or(false);
+            let known = account_is_known(state.store(), id);
             return if known {
                 management_error(400, "只有 CatPaw 账号有余额查询凭证（balanceToken）")
             } else {
@@ -1536,17 +1533,7 @@ pub async fn patch_account(state: &ServerState, id: &str, body: &Bytes) -> Respo
     // 静默退回默认通道）。
     if let Some(value) = patch.get(zcode::PLAN_FIELD) {
         if state.store().zcode_account_record(&id).is_none() {
-            let known = state
-                .store()
-                .list_accounts()
-                .get("accounts")
-                .and_then(Value::as_array)
-                .map(|accounts| {
-                    accounts
-                        .iter()
-                        .any(|item| item.get("id").and_then(Value::as_str) == Some(id))
-                })
-                .unwrap_or(false);
+            let known = account_is_known(state.store(), id);
             return if known {
                 management_error(400, "只有 ZCode 账号可以选「使用哪个套餐」（zcodePlan）")
             } else {
@@ -1571,17 +1558,7 @@ pub async fn patch_account(state: &ServerState, id: &str, body: &Bytes) -> Respo
         // （判据是记录里的 `provider` 前缀，不要求提供商本身还在配置里，
         // 见那个函数的说明）—— 与 balanceToken / zcodePlan 的两次查询同口径
         if state.store().custom_account_provider(&id).is_none() {
-            let known = state
-                .store()
-                .list_accounts()
-                .get("accounts")
-                .and_then(Value::as_array)
-                .map(|accounts| {
-                    accounts
-                        .iter()
-                        .any(|item| item.get("id").and_then(Value::as_str) == Some(id))
-                })
-                .unwrap_or(false);
+            let known = account_is_known(state.store(), id);
             return if known {
                 management_error(400, "只有自定义提供商的账号有 API Key / 无需鉴权 / 上游地址这几项")
             } else {
@@ -1621,17 +1598,7 @@ pub async fn patch_account(state: &ServerState, id: &str, body: &Bytes) -> Respo
     // 永远只有 `has*` 标记（见 `store_view::balance_query_public`）。
     if let Some(value) = patch.get("balanceQuery") {
         if state.store().custom_account_provider(&id).is_none() {
-            let known = state
-                .store()
-                .list_accounts()
-                .get("accounts")
-                .and_then(Value::as_array)
-                .map(|accounts| {
-                    accounts
-                        .iter()
-                        .any(|item| item.get("id").and_then(Value::as_str) == Some(id))
-                })
-                .unwrap_or(false);
+            let known = account_is_known(state.store(), id);
             return if known {
                 management_error(400, "只有自定义提供商的账号有余额查询配置（balanceQuery）")
             } else {
@@ -2039,5 +2006,29 @@ pub fn remove_missing_plugin_accounts(state: &ServerState) -> Response {
     match state.store().remove_missing_plugin_accounts() {
         Ok(result) => ok_json(result),
         Err(error) => store_error(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::account_is_known;
+    use crate::server::db::test_temp;
+
+    /// 「账号在不在」的判定不该等账号库的锁，也不该把整张账号表读出来。
+    ///
+    /// 以前这里在 `list_accounts()` 里逐条找：每来一条请求就把全部账号读出来解码一遍，而且要抢账号库的锁。
+    /// 面板逐字段保存会连着打这个接口，账号多的部署上开销跟着账号数走。
+    #[test]
+    fn account_existence_answers_while_the_store_lock_is_held() {
+        let (_db, store, id) = test_temp::store_with_account("patch-account-known");
+        let (locked, release, done) = test_temp::hold_store_lock(&store);
+        locked.recv_timeout(Duration::from_secs(5)).expect("另一个线程应当拿到锁");
+        let (known, unknown) = (account_is_known(&store, &id), account_is_known(&store, "no-such-account"));
+        let _ = release.send(());
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true), "判断账号在不在不该等账号库的写锁");
+        assert!(known);
+        assert!(!unknown);
     }
 }

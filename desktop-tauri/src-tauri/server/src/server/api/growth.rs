@@ -38,6 +38,7 @@ use serde_json::Value;
 use axum::body::Bytes;
 use axum::response::Response;
 
+use crate::server::core::account_store::AccountStore;
 use crate::server::errors::management_error;
 use crate::server::http::ok_json;
 use crate::server::ServerState;
@@ -48,17 +49,12 @@ fn parse_body(body: &Bytes) -> Value {
 }
 
 /// 取账号记录（找不到报 404）。
-fn account_of(state: &ServerState, account_id: &str) -> Result<Value, Response> {
-    let accounts = state
-        .store()
-        .list_accounts()
-        .get("accounts")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    accounts
-        .into_iter()
-        .find(|account| account.get("id").and_then(Value::as_str) == Some(account_id))
+///
+/// 按 id 从选路缓存里取，不整表读、不进账号库的锁：成长页与签到中心会同时发
+/// 一批「按账号」的请求，以前每条都把整张账号表加载一遍。
+fn account_of(store: &AccountStore, account_id: &str) -> Result<Value, Response> {
+    store
+        .cached_public_account(account_id)
         .ok_or_else(|| management_error(404, "账号不存在"))
 }
 
@@ -73,7 +69,7 @@ async fn call_action(
     action: &str,
     payload: &Value,
 ) -> Result<Value, Response> {
-    let account = account_of(state, account_id)?;
+    let account = account_of(state.store(), account_id)?;
     let provider = account
         .get("provider")
         .and_then(Value::as_str)
@@ -151,4 +147,29 @@ pub fn supports_growth(account: &Value) -> bool {
             .get("enterpriseId")
             .and_then(Value::as_str)
             .is_some_and(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::account_of;
+    use crate::server::db::test_temp;
+
+    /// 按 id 取一条账号不该等账号库的写锁，也不该把整张账号表读出来。
+    ///
+    /// 以前这里调 `list_accounts()`：每来一条请求就把全部账号读出来解码一遍，而且要抢账号库的锁。
+    /// 签到中心这类页面会同时发一批「按账号」的请求，后端就在同时做同样多份的全量加载 ——
+    /// 账号多的部署上内存被顶穿。
+    #[test]
+    fn account_lookup_answers_while_the_store_lock_is_held() {
+        let (_db, store, id) = test_temp::store_with_account("growth-account");
+        let (locked, release, done) = test_temp::hold_store_lock(&store);
+        locked.recv_timeout(Duration::from_secs(5)).expect("另一个线程应当拿到锁");
+        let found = account_of(&store, &id).ok().and_then(|account| account["id"].as_str().map(str::to_string));
+        let _ = release.send(());
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true), "取账号不该等账号库的写锁");
+        assert_eq!(found.as_deref(), Some(id.as_str()));
+    }
+
 }

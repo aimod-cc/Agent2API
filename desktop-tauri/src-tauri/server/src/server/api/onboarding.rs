@@ -58,20 +58,11 @@ use crate::server::ServerState;
 
 /// 从账号存储里查一条账号的 provider id（查不到账号给空串 —— 分派会落到
 /// Loomy 分支，由 `loomy_account_record` 报 404，与既有兜底行为一致）。
-fn provider_of_account(state: &ServerState, account_id: &str) -> String {
-    state
-        .store()
-        .list_accounts()
-        .get("accounts")
-        .and_then(Value::as_array)
-        .and_then(|accounts| {
-            accounts
-                .iter()
-                .find(|account| account.get("id").and_then(Value::as_str) == Some(account_id))
-                .and_then(|account| account.get("provider").and_then(Value::as_str))
-        })
-        .unwrap_or("")
-        .to_string()
+///
+/// 走 `account_provider_of`（选路缓存里按 id 取），不整表读、不进账号库的锁：
+/// 这条请求是一条「按账号」的轻请求，签到中心一页会同时发十几条。
+fn provider_of_account(store: &AccountStore, account_id: &str) -> String {
+    store.account_provider_of(account_id).unwrap_or_default()
 }
 
 /// 插件家的任务状态查询。
@@ -126,7 +117,7 @@ pub fn settled_view(store: &AccountStore, account_id: &str) -> Option<Value> {
 /// `refresh`（`?refresh=1`）强制实查上游：只在用户手点「查询任务」时置位，
 /// 其余（进页面、签到后自动补领）都吃结算记忆。
 pub async fn status(state: &ServerState, account_id: &str, refresh: bool) -> Response {
-    let provider = provider_of_account(state, account_id);
+    let provider = provider_of_account(state.store(), account_id);
     let result = plugin_status(state, &provider, account_id, refresh).await;
     match result {
         Ok(data) => ok_json(data),
@@ -137,10 +128,40 @@ pub async fn status(state: &ServerState, account_id: &str, refresh: bool) -> Res
 /// `POST /api/accounts/{id}/onboarding/claim` —— 领取全部未完成任务。
 /// 三家执行体自身都幂等，重复调用不会重复加分。
 pub async fn claim(state: &ServerState, account_id: &str) -> Response {
-    let provider = provider_of_account(state, account_id);
+    let provider = provider_of_account(state.store(), account_id);
     let result = plugin_claim(state, &provider, account_id).await;
     match result {
         Ok(data) => ok_json(data),
         Err(error) => management_error(error.status_code, error.message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::provider_of_account;
+    use crate::server::db::test_temp;
+
+    /// 查一条账号的归属不该等账号库的写锁，也不该把整张账号表读出来。
+    ///
+    /// 以前这里调 `list_accounts()`：每来一条请求就把全部账号读出来解码一遍，而且要抢账号库的锁。
+    /// 签到中心这类页面会同时发一批「按账号」的请求，后端就在同时做同样多份的全量加载 ——
+    /// 账号多的部署上内存被顶穿。
+    #[test]
+    fn account_lookup_answers_while_the_store_lock_is_held() {
+        let (_db, store, id) = test_temp::store_with_account("onboarding-provider");
+        let (locked, release, done) = test_temp::hold_store_lock(&store);
+        locked.recv_timeout(Duration::from_secs(5)).expect("另一个线程应当拿到锁");
+        let provider = provider_of_account(&store, &id);
+        let _ = release.send(());
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true), "查归属不该等账号库的写锁");
+        assert_eq!(provider, "workbuddy");
+    }
+
+    #[test]
+    fn provider_of_a_missing_account_is_empty() {
+        let (_db, store, _id) = test_temp::store_with_account("onboarding-missing");
+        assert_eq!(provider_of_account(&store, "no-such-account"), "");
     }
 }

@@ -29,24 +29,18 @@ use axum::body::Bytes;
 use axum::response::Response;
 use serde_json::{json, Value};
 
+use crate::server::core::account_store::AccountStore;
 use crate::server::errors::management_error;
 use crate::server::http::{ok_json, parse_body};
 use crate::server::ServerState;
 
 /// 取账号记录（不属于 CodeArts 一律 404）。
-fn codearts_account_of(state: &ServerState, account_id: &str) -> Result<Value, Response> {
-    state
-        .store()
-        .list_accounts()
-        .get("accounts")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items.iter().find(|account| {
-                account.get("id").and_then(Value::as_str) == Some(account_id)
-                    && account.get("provider").and_then(Value::as_str) == Some("codearts")
-            })
-        })
-        .cloned()
+///
+/// 按 id 从选路缓存里取，不整表读、不进账号库的锁。
+fn codearts_account_of(store: &AccountStore, account_id: &str) -> Result<Value, Response> {
+    store
+        .cached_public_account(account_id)
+        .filter(|account| account.get("provider").and_then(Value::as_str) == Some("codearts"))
         .ok_or_else(|| management_error(404, "未找到 CodeArts 账号"))
 }
 
@@ -57,7 +51,7 @@ async fn call_action(
     action: &str,
     payload: &Value,
 ) -> Result<Value, Response> {
-    codearts_account_of(state, account_id)?;
+    codearts_account_of(state.store(), account_id)?;
     let Some(adapter) = crate::server::core::providers::adapter::adapter_by_id("codearts") else {
         return Err(management_error(
             400,
@@ -135,7 +129,10 @@ fn auto_requested(body: &Value) -> bool {
 mod tests {
     //! 只钉一条：**限流的默认值是「手动」**。这条判据反了不会有任何测试红，
     //! 而后果是面板每次点击都被 6 次/10 分钟挡住（或反过来说好调度绕过限流）。
-    use super::auto_requested;
+    use std::time::Duration;
+
+    use super::{auto_requested, codearts_account_of};
+    use crate::server::db::test_temp;
     use serde_json::json;
 
     #[test]
@@ -147,5 +144,21 @@ mod tests {
         // 非布尔不认：认了会让手滑的调用方绕过限流
         assert!(!auto_requested(&json!({"auto": "true"})));
         assert!(!auto_requested(&json!({"auto": 1})));
+    }
+
+    /// 按 id 取一条账号不该等账号库的写锁，也不该把整张账号表读出来。
+    ///
+    /// 以前这里调 `list_accounts()`：每来一条请求就把全部账号读出来解码一遍，而且要抢账号库的锁。
+    /// 签到中心这类页面会同时发一批「按账号」的请求，后端就在同时做同样多份的全量加载 ——
+    /// 账号多的部署上内存被顶穿。
+    #[test]
+    fn account_lookup_answers_while_the_store_lock_is_held() {
+        let (_db, store, id) = test_temp::store_with_account("codearts-welfare-account");
+        let (locked, release, done) = test_temp::hold_store_lock(&store);
+        locked.recv_timeout(Duration::from_secs(5)).expect("另一个线程应当拿到锁");
+        let refused = codearts_account_of(&store, &id).err().map(|response| response.status().as_u16());
+        let _ = release.send(());
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true), "取账号不该等账号库的写锁");
+        assert_eq!(refused, Some(404)); // workbuddy 账号：不是 CodeArts，照旧 404
     }
 }

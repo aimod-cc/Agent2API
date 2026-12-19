@@ -54,26 +54,20 @@ use axum::body::Bytes;
 use axum::response::Response;
 use serde_json::Value;
 
+use crate::server::core::account_store::AccountStore;
 use crate::server::errors::management_error;
 use crate::server::http::{ok_json, parse_body};
 use crate::server::ServerState;
 
 /// 取账号记录（不是 ZCode 系一律报错）。
+///
+/// 按 id 从选路缓存里取，不整表读、不进账号库的锁。
 fn zcode_account_of(
-    state: &ServerState,
+    store: &AccountStore,
     account_id: &str,
 ) -> Result<Value, (i32, String)> {
-    let record = state
-        .store()
-        .list_accounts()
-        .get("accounts")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|account| account.get("id").and_then(Value::as_str) == Some(account_id))
-        })
-        .cloned()
+    let record = store
+        .cached_public_account(account_id)
         .ok_or_else(|| (404, "找不到该 ZCode 账号".to_string()))?;
     let provider = record
         .get("provider")
@@ -128,7 +122,7 @@ async fn call_action(
 ///     账号没有 `userId`：报不出去）。**也没出错**；
 ///   · `true` / `false` —— 报了 / 报失败（原因在第二个字段里）。
 pub async fn preview(state: &ServerState, account_id: &str) -> Response {
-    if let Err((status, message)) = zcode_account_of(state, account_id) {
+    if let Err((status, message)) = zcode_account_of(state.store(), account_id) {
         return management_error(status, message);
     }
     match call_action(state, account_id, "claim.preview", &Value::Null).await {
@@ -194,7 +188,7 @@ pub async fn captcha_config(state: &ServerState, account_id: &str) -> Response {
 /// `failure` 字段给不同提示。只有「请求本身没打成」（账号不存在、缺 jwt、
 /// 网络故障）才用非 2xx。
 pub async fn claim_plan(state: &ServerState, account_id: &str, body: &Bytes) -> Response {
-    let record = match zcode_account_of(state, account_id) {
+    let record = match zcode_account_of(state.store(), account_id) {
         Ok(record) => record,
         Err((status, message)) => return management_error(status, message),
     };
@@ -267,4 +261,29 @@ fn record_claim(state: &ServerState, account_id: &str, plan_id: &str, claimed_at
         );
         0
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::zcode_account_of;
+    use crate::server::db::test_temp;
+
+    /// 按 id 取一条账号不该等账号库的写锁，也不该把整张账号表读出来。
+    ///
+    /// 以前这里调 `list_accounts()`：每来一条请求就把全部账号读出来解码一遍，而且要抢账号库的锁。
+    /// 签到中心这类页面会同时发一批「按账号」的请求，后端就在同时做同样多份的全量加载 ——
+    /// 账号多的部署上内存被顶穿。
+    #[test]
+    fn account_lookup_answers_while_the_store_lock_is_held() {
+        let (_db, store, id) = test_temp::store_with_account("zcode-claim-account");
+        let (locked, release, done) = test_temp::hold_store_lock(&store);
+        locked.recv_timeout(Duration::from_secs(5)).expect("另一个线程应当拿到锁");
+        let refused = zcode_account_of(&store, &id).err();
+        let _ = release.send(());
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true), "取账号不该等账号库的写锁");
+        assert_eq!(refused.map(|(status, _)| status), Some(400)); // workbuddy 账号：不是 ZCode，照旧 400
+    }
+
 }

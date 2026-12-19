@@ -183,7 +183,21 @@ impl AccountStore {
     pub(crate) fn route_account(&self, id: &str) -> Option<Arc<Value>> {
         self.routing_snapshot().by_id.get(id).cloned()
     }
+
+    /// 按 id 取一条账号的完整公开投影（与 `list_accounts()` 里每一条同一形态）；不存在时 `None`。
+    ///
+    /// 读的是选路缓存：不进账号库的锁，也不把整张账号表读出来解码。「手里只有一个 id、
+    /// 要的只是这一条」的管理动作（成长、套餐领取、每日活跃、新手福利）都该走这里 ——
+    /// 以前它们各自在 `list_accounts()` 里逐条找，一次来一批就是同样多份的全量加载。
+    /// 缓存按账号行的改动增量更新，增删改之后下一次调用就能看到。
+    pub(crate) fn cached_public_account(&self, id: &str) -> Option<Value> {
+        self.routing_snapshot()
+            .public_by_id
+            .get(id)
+            .map(|account| account.as_ref().clone())
+    }
 }
+
 
 fn fresh(cache: &SnapshotCache, revision: u64, metadata: u64, beijing_day: &str) -> Option<Arc<RoutingSnapshot>> {
     let state = cache.state.read().ok()?;
@@ -213,4 +227,42 @@ fn route_account(account: &Value) -> Value {
     let source = account.pointer("/proxy/config/source").and_then(Value::as_str).unwrap_or("");
     public.insert("proxy".to_string(), json!({ "config": { "source": source } }));
     Value::Object(public)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::Value;
+
+    use crate::server::db::test_temp;
+
+    /// 按 id 取到的公开投影就是列表里那一条：字段集合与 id / provider 一致；不存在的 id 给 `None`。
+    #[test]
+    fn cached_public_account_matches_the_listed_projection() {
+        let (_db, store, id) = test_temp::store_with_account("cached-public-account");
+        let listed = store.list_accounts()["accounts"]
+            .as_array()
+            .and_then(|accounts| accounts.iter().find(|account| account["id"] == id.as_str()))
+            .cloned()
+            .expect("刚建的账号应当在列表里");
+        let cached = store.cached_public_account(&id).expect("按 id 应当取得到");
+        assert_eq!(cached["id"], listed["id"]);
+        assert_eq!(cached["provider"], listed["provider"]);
+        let keys = |account: &Value| account.as_object().map(|fields| fields.keys().cloned().collect::<Vec<_>>());
+        assert_eq!(keys(&cached), keys(&listed));
+        assert!(store.cached_public_account("no-such-account").is_none());
+    }
+
+    /// 这条取法不进账号库的锁：锁被别的请求拿着的时候也照样答得出来。
+    #[test]
+    fn cached_public_account_answers_while_the_store_lock_is_held() {
+        let (_db, store, id) = test_temp::store_with_account("cached-public-account-lock");
+        let (locked, release, done) = test_temp::hold_store_lock(&store);
+        locked.recv_timeout(Duration::from_secs(5)).expect("另一个线程应当拿到锁");
+        let found = store.cached_public_account(&id).map(|account| account["id"].clone());
+        let _ = release.send(());
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true), "按 id 取账号不该等账号库的写锁");
+        assert_eq!(found, Some(Value::String(id)));
+    }
 }
