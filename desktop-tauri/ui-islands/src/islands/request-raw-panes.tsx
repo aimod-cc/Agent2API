@@ -9,6 +9,12 @@ import {
   formatByteSize,
   utf8ByteLength,
 } from './requests/request-detail-guard'
+import type { RequestRow } from './requests/request-detail-pane'
+import {
+  buildRawTrafficExport,
+  buildRawTrafficExportFilename,
+  downloadRawTrafficJson,
+} from './requests/request-raw-export'
 
 export { PreviewPane } from './requests/request-preview-pane'
 
@@ -16,11 +22,26 @@ const SINGLE_COLLAPSE_BYTES = 512 * 1024
 const TOTAL_COLLAPSE_BYTES = 1024 * 1024
 const LARGE_TOTAL_SEG_BYTES = 64 * 1024
 
+function toast(message: string, kind?: 'ok' | 'err'): void {
+  const wbApp = (window as unknown as { wbApp?: { toast?: (msg: string, tone?: 'ok' | 'err') => void } }).wbApp
+  wbApp?.toast?.(message, kind)
+}
+
 function DebugInfoIcon() {
   return (
     <svg width='13' height='13' viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='1.5' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
       <circle cx='8' cy='8' r='6' />
       <path d='M8 7.2v3.6M8 4.8h.01' />
+    </svg>
+  )
+}
+
+function DownloadIcon() {
+  return (
+    <svg width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='currentColor' strokeWidth='1.5' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+      <path d='M8 2.5v7.5' />
+      <path d='m5 7.5 3 3 3-3' />
+      <path d='M3 13h10' />
     </svg>
   )
 }
@@ -145,6 +166,41 @@ export function RequestEmpty({ text, loading = false }: { text: string; loading?
   )
 }
 
+export function RawExportButton({
+  data,
+  row = null,
+  raw,
+}: {
+  data: DebugTraffic
+  row?: RequestRow | null
+  raw?: RawState
+}) {
+  const handleExportJson = React.useCallback(() => {
+    try {
+      const payload = buildRawTrafficExport({ traffic: data, row, raw })
+      const filename = buildRawTrafficExportFilename(payload.request_id, data.ts ?? row?.ts)
+      downloadRawTrafficJson(payload, filename)
+      toast(t('已导出 {filename}（外发前请核查下游正文）', { filename }), 'ok')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      toast(t('导出失败：{error}', { error: message }), 'err')
+    }
+  }, [data, row, raw])
+
+  return (
+    <Button
+      type='button'
+      variant='outline'
+      className='shrink-0 gap-1.5'
+      onClick={handleExportJson}
+      title={t('合并导出上游报文与下游正文为 JSON；外发前请核查下游正文')}
+    >
+      <DownloadIcon />
+      <span>{t('导出 JSON')}</span>
+    </Button>
+  )
+}
+
 export function RawPane({
   state,
   running = false,
@@ -210,11 +266,11 @@ export function RawPane({
 
   return (
     <div className='flex flex-col gap-4'>
-      {meta.length > 0 && (
+      {meta.length > 0 ? (
         <div className='border-b border-hairline pb-2.5 text-xs leading-[1.7] break-all text-subtle'>
           {meta.map((line, index) => <div key={index}>{line}</div>)}
         </div>
-      )}
+      ) : null}
       {computed.segments.map(seg => {
         const defaultCollapsed = seg.bytes > SINGLE_COLLAPSE_BYTES
           || (computed.totalBytes > TOTAL_COLLAPSE_BYTES && seg.bytes > LARGE_TOTAL_SEG_BYTES)
