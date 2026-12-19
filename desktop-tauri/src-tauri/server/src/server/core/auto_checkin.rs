@@ -510,6 +510,9 @@ pub struct AutoCheckinConfigError {
 /// run 路由「正在执行中」的状态码：与 Node 的 AutoCheckinConfigError 一致为 400
 pub const CHECKIN_BUSY_STATUS: i32 = 400;
 
+/// 「正在执行中」的文案：`/api/auto-checkin/run`、条目的「立即执行」与手动批量签到三处同一句
+pub const CHECKIN_BUSY_MESSAGE: &str = "签到正在执行中，请稍候";
+
 impl AutoCheckinConfigError {
     fn new(message: impl Into<String>) -> Self {
         Self {
@@ -686,10 +689,10 @@ pub struct AutoCheckin {
     inner: Arc<Mutex<Inner>>,
 }
 
-/// 抢到「执行中」标记的守卫：无论正常返回还是中途被取消（任务 abort），
-/// Drop 时都会把 running 复位 —— 对应 Node 的 `finally { running = false }`，
-/// 同时避免 abort 把 running 永久卡在 true。
-struct RunningGuard {
+/// 抢到「执行中」标记的守卫：无论正常返回还是中途被取消（任务 abort、
+/// 请求被断开），Drop 时都会把 running 复位 —— 对应 Node 的
+/// `finally { running = false }`，同时避免 abort 把 running 永久卡在 true。
+pub(crate) struct RunningGuard {
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -727,6 +730,22 @@ impl AutoCheckin {
     /// 是否正在执行签到（getState().running）
     fn is_running(&self) -> bool {
         self.lock().running
+    }
+
+    /// 抢「执行中」标记：抢到返回守卫（Drop 时复位），已经有签到在跑返回 `None`。
+    ///
+    /// 定时那一侧（`fire_scoped` / `fire_planned`）与面板上的手动批量签到
+    /// （`api::accounts`）共用这一把：谁先抢到谁跑，另一边按「上一次仍在执行」
+    /// 跳过本轮。
+    pub(crate) fn try_claim(&self) -> Option<RunningGuard> {
+        let mut inner = self.lock();
+        if inner.running {
+            return None;
+        }
+        inner.running = true;
+        Some(RunningGuard {
+            inner: self.inner.clone(),
+        })
     }
 
     // ─── 设置 ───────────────────────────────────────────────
