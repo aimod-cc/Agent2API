@@ -6,7 +6,7 @@ export function timestamp(value) {
   const time = typeof value === "number" && raw > 0 && raw < 1e11 ? raw * 1000 : raw
   return Number.isFinite(time) && time > 0 && time <= 8.64e15 ? Math.round(time) : null
 }
-const text = value => typeof value === "string" ? safeMessage(value).slice(0, 2000) : ""
+const text = value => typeof value === "string" && value ? safeMessage(value).slice(0, 2000) : ""
 
 const BALANCE_STRING_RE = /^([+-])?\s*(?:(US\$|HK\$|NT\$|CN¥|[$¥￥€£])\s*)?([+-])?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)(?:\s*([^\d/\-+~·:|,;()（）\s][^\d/\-+~·:|,;()（）]*))?$/
 const PERCENT_UNIT_RE = /^(?:%|percent(?:age)?)$/i
@@ -212,7 +212,7 @@ export function usageReport(value, providerId = "") {
   const seenKeys = new Set()
   let windows = []
   const modelQuotas = []
-  for (const [index, row] of rawWindows.entries()) {
+  for (const row of rawWindows) {
     const model = text(row.model)
     const pool = text(row.pool)
     const family = text(row.family)
@@ -237,8 +237,15 @@ export function usageReport(value, providerId = "") {
     const code = windowCode(text(row.window) || rawName, metrics.span) || "Allowance"
     const displayName = WINDOW_DISPLAY[code] || rawName || "Allowance"
     const label = group ? `${group} · ${displayName}` : (rawName || "Allowance")
-    let key = group ? `${group}:${code}` : `script-${index}`
-    if (seenKeys.has(key)) key = `${key}-${index}`
+    // 无 group 的窗口改用稳定窗口名派生 key，避免可选窗口出现/消失导致源 id 按下标漂移（#1027）。
+    const stableWindow = rawName.trim() || code || "Allowance"
+    const baseKey = group ? `${group}:${code}` : `script:${stableWindow}`
+    let key = baseKey
+    if (seenKeys.has(key)) {
+      let seq = 2
+      while (seenKeys.has(`${baseKey}-${seq}`)) seq += 1
+      key = `${baseKey}-${seq}`
+    }
     seenKeys.add(key)
     windows.push({
       key,

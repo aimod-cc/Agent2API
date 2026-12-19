@@ -639,3 +639,59 @@ fn time_window_group_normalization_validates_schedule() {
     bad2[0]["conditions"][0]["schedule"]["ranges"] = json!([{"start": "09:00", "end": "09:00"}]);
     assert!(groups::normalize_groups(&bad2).is_err());
 }
+
+#[test]
+fn legacy_script_window_source_id_falls_back_by_unique_label() {
+    let mut saved = unit_source("window:script-0", "积分", 147.0, &[]);
+    saved.label = "Credits".into();
+    saved.provider = "raccoon".into();
+    let mut cond = balance_condition("window:script-0", &[], Join::Or);
+    cond.threshold = 200.0;
+    cond.source = Some(saved);
+
+    let mut daily_pool = unit_source("window:script:Daily pool", "积分", 500.0, &[]);
+    daily_pool.label = "Daily pool".into();
+    let mut credits = unit_source("window:script:Credits", "积分", 147.0, &[]);
+    credits.label = "Credits".into();
+
+    let account = account_with_groups(vec![group(vec![cond.clone()])]);
+    let facts_with_daily = account_facts(147.0, "积分", vec![daily_pool, credits.clone()]);
+    let facts_without_daily = account_facts(147.0, "积分", vec![credits]);
+
+    for facts in [&facts_with_daily, &facts_without_daily] {
+        let reading = read(&account, &cond, facts, &counter::Facts::new(), 1_000);
+        assert!(reading.known, "legacy script-0 should resolve to window:script:Credits");
+        assert_eq!(reading.value, Some(147.0));
+        assert!(reading.hit);
+        assert!(exemptable_balance_condition(&account, &cond, facts, &reading));
+    }
+}
+
+#[test]
+fn legacy_script_window_fallback_rejects_missing_or_ambiguous_labels_and_non_legacy_ids() {
+    let mut credits_a = unit_source("window:script:Credits", "积分", 100.0, &[]);
+    credits_a.label = "Credits".into();
+    let mut credits_b = unit_source("window:script:Credits-2", "积分", 200.0, &[]);
+    credits_b.label = "Credits".into();
+
+    // Missing source snapshot label: must not guess
+    let no_label = balance_condition("window:script-0", &[], Join::Or);
+    let account = account_with_groups(vec![group(vec![no_label.clone()])]);
+    let single_facts = account_facts(100.0, "积分", vec![credits_a.clone()]);
+    assert!(!read(&account, &no_label, &single_facts, &counter::Facts::new(), 1_000).known);
+
+    // Ambiguous duplicate label: must not guess
+    let mut ambiguous_saved = unit_source("window:script-0", "积分", 100.0, &[]);
+    ambiguous_saved.label = "Credits".into();
+    let mut ambiguous = balance_condition("window:script-0", &[], Join::Or);
+    ambiguous.source = Some(ambiguous_saved);
+    let dup_facts = account_facts(100.0, "积分", vec![credits_a.clone(), credits_b]);
+    assert!(!read(&account, &ambiguous, &dup_facts, &counter::Facts::new(), 1_000).known);
+
+    // Non-legacy source_id must require exact ID match
+    let mut non_legacy_saved = unit_source("window:other:Credits", "积分", 100.0, &[]);
+    non_legacy_saved.label = "Credits".into();
+    let mut non_legacy = balance_condition("window:other:Credits", &[], Join::Or);
+    non_legacy.source = Some(non_legacy_saved);
+    assert!(!read(&account, &non_legacy, &single_facts, &counter::Facts::new(), 1_000).known);
+}
