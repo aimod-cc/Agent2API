@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   cancelDynamicLogin,
+  checkinStoppedNote,
   createAccountDirect,
   fetchCheckinCenter,
   fetchLoginMethods,
@@ -85,7 +86,7 @@ export function CheckinSheet({ onClose }: { onClose: () => void }) {
     try {
       const res = await runCheckin()
       const ok = (res.succeeded ?? 0) + (res.alreadyDone ?? 0)
-      store.toast(`一键签到完成：成功 ${ok} 个`, 'success')
+      store.toast(`一键签到完成：成功 ${ok} 个${checkinStoppedNote(res)}`, 'success')
       await reload()
     } catch (err) {
       store.toast(err instanceof Error ? err.message : '签到失败', 'danger')

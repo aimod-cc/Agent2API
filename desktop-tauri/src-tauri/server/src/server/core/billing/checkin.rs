@@ -41,9 +41,12 @@ use crate::server::core::billing::BillingService;
 use crate::server::core::billing::WorkbuddyActivity;
 use crate::server::logging;
 
+mod batch;
 mod campaign;
 mod summary;
 mod workbuddy;
+pub use batch::{BatchControl, CancelFlag, MANUAL_BATCH_BUDGET, Progress, StopReason};
+pub(crate) use batch::{step_through, with_stop_fields};
 pub use campaign::resolve_schedule_targets;
 pub(crate) use campaign::run_schedule_targets;
 pub(crate) use summary::failure_of;
@@ -607,9 +610,21 @@ pub async fn run_checkin(
     reason: &str,
     source: &str,
 ) -> Result<Value, CheckinError> {
-    run_checkin_selected(store, billing, providers, id, reason, source, None).await
+    run_checkin_selected(
+        store,
+        billing,
+        providers,
+        id,
+        reason,
+        source,
+        None,
+        BatchControl::default(),
+    )
+    .await
 }
 
+/// [`run_checkin`] 的完整形态：`selected` 把范围收到这批账号；`control` 决定这一轮
+/// 「什么时候不再开新账号」（时间预算 / 叫停）。定时签到那一侧给默认值：一路签到底。
 pub(crate) async fn run_checkin_selected(
     store: &AccountStore,
     billing: &BillingService,
@@ -618,6 +633,7 @@ pub(crate) async fn run_checkin_selected(
     reason: &str,
     source: &str,
     selected: Option<&[String]>,
+    control: BatchControl,
 ) -> Result<Value, CheckinError> {
     let (mut targets, mut skipped) = resolve_checkin_targets(store, providers, id)?;
     if let Some(selected) = selected {
@@ -625,49 +641,61 @@ pub(crate) async fn run_checkin_selected(
             .is_some_and(|id| selected.iter().any(|selected| selected == id)));
         skipped = selected.len().saturating_sub(targets.len());
     }
+    // 今天还没签的先签：这一轮可能被时间预算或叫停截断，再点一次要先轮到剩下的
+    batch::unfinished_first(&mut targets);
     // 「这次是用户在面板上点的吗」——只有 CodeArts 用得上（它的福利是写请求，
     // 有两道本地限流闸）。单账号 single 与批量 manual 都是点击触发；
     // schedule / startup 是无人值守，必须受闸。见 `checkin_for` 的说明。
     let manual = matches!(source, "single" | "manual");
-    let mut results = Vec::with_capacity(targets.len());
-    let mut executed_targets = Vec::with_capacity(targets.len());
-    for account in &targets {
-        if !manual && crate::server::core::plugin_host::operations::active_for_provider(provider_of(account)) {
-            results.push(json!({ "id": account["id"], "name": account["name"], "claim": {
-                "success": false, "outcome": "inactive", "code": "plugin_installing",
-                "msg": "插件正在安装或更新，本次自动签到暂缓，等待重试", "retryAt": logging::now_ms() + 120_000,
-            }, "error": Value::Null, "deferred": true }));
-            continue;
-        }
-        executed_targets.push(account.clone());
-        let row = checkin_for(store, billing, account, manual).await;
-        // 落签到时间：手动单签与定时签到走的是**这一段**（两条链都调本函数），
-        // 所以账号页的「已签到」在两种路径下都会亮起来，不需要各自记一次。
-        // 写盘失败只记日志、不改签到结果 —— 上游那边积分已经领到了，
-        // 因为一次落盘失败就把成功的签到报成失败是本末倒置。
-        if let Some(account_id) = row.get("id").and_then(Value::as_str) {
-            // 判据是 [`day_completed`]（claim 说完成，或国际版活跃链路完成）——
-            // 与台账的 outcome 判定同源；判据只此一份，别在这里再写一份。
-            if day_completed(&row) && row.get("claim").and_then(|claim| claim.get("cached")).and_then(Value::as_bool) != Some(true)
-                && !store.mark_checkin(account_id, logging::now_ms()) {
-                logging::verbose(
-                    "[Accounts]",
-                    &format!("账号 {account_id} 的签到时间未能落盘（账号可能已被删除）"),
-                );
+    // 「签一个账号」= 执行 + 落签到时间 + 落签到记录台账。两个账号之间由
+    // [`step_through`] 看一眼 `control`：到时间预算或被叫停就不再开新账号，
+    // 没轮到的原样交回（`stopped` / `remaining` 进应答与签到历史）。
+    let run = step_through(targets, &control, move |account| {
+        let (store, billing) = (store.clone(), billing.clone());
+        async move {
+            if !manual
+                && crate::server::core::plugin_host::operations::active_for_provider(provider_of(&account))
+            {
+                return json!({ "id": account["id"], "name": account["name"], "claim": {
+                    "success": false, "outcome": "inactive", "code": "plugin_installing",
+                    "msg": "插件正在安装或更新，本次自动签到暂缓，等待重试", "retryAt": logging::now_ms() + 120_000,
+                }, "error": Value::Null, "deferred": true });
             }
+            let row = checkin_for(&store, &billing, &account, manual).await;
+            // 落签到时间：手动单签与定时签到走的是**这一段**（两条链都调本函数），
+            // 所以账号页的「已签到」在两种路径下都会亮起来，不需要各自记一次。
+            // 写盘失败只记日志、不改签到结果 —— 上游那边积分已经领到了，
+            // 因为一次落盘失败就把成功的签到报成失败是本末倒置。
+            if let Some(account_id) = row.get("id").and_then(Value::as_str) {
+                // 判据是 [`day_completed`]（claim 说完成，或国际版活跃链路完成）——
+                // 与台账的 outcome 判定同源；判据只此一份，别在这里再写一份。
+                if day_completed(&row)
+                    && row.get("claim").and_then(|claim| claim.get("cached")).and_then(Value::as_bool) != Some(true)
+                    && !store.mark_checkin(account_id, logging::now_ms())
+                {
+                    logging::verbose(
+                        "[Accounts]",
+                        &format!("账号 {account_id} 的签到时间未能落盘（账号可能已被删除）"),
+                    );
+                }
+            }
+            // 签到记录台账（schema v11）：每个账号行落一条明细（成败 / 错误原文 /
+            // 收益文案都在结果行里）。写盘失败只记日志：台账缺一条不该让这次
+            // 签到的响应报错 —— 与上面 mark_checkin 的取舍同构。provider 由账号
+            // 记录带上（结果行里没有这个字段，记录页的提供商筛选列要用）。
+            crate::server::core::checkin_records::record_row(
+                &row,
+                account.get("provider").and_then(Value::as_str).unwrap_or(""),
+                source,
+                reason,
+            );
+            row
         }
-        // 签到记录台账（schema v11）：每个账号行落一条明细（成败 / 错误原文 /
-        // 收益文案都在结果行里）。写盘失败只记日志：台账缺一条不该让这次
-        // 签到的响应报错 —— 与上面 mark_checkin 的取舍同构。provider 由账号
-        // 记录带上（结果行里没有这个字段，记录页的提供商筛选列要用）。
-        crate::server::core::checkin_records::record_row(
-            &row,
-            account.get("provider").and_then(Value::as_str).unwrap_or(""),
-            source,
-            reason,
-        );
-        results.push(row);
-    }
+    })
+    .await;
+    let stop_fields = run.stop_fields();
+    let executed_targets = run.executed();
+    let results = run.rows;
     // 「真实领取」与「今日已领取」都表示本日成功领到分，计入 succeeded；
     // 活跃链路（保活对话 / 活跃上报 / 网页会话）单独统计在 `active` ——
     // 它不产生「领取」，不并入 succeeded，免得把两类事混成一个数。
@@ -697,7 +725,8 @@ pub(crate) async fn run_checkin_selected(
         .count();
     let failures: Vec<String> = results.iter().filter_map(failure_of).collect();
     if !manual {
-        let detailed_failures: Vec<String> = targets
+        let detailed_failures: Vec<String> = run
+            .done
             .iter()
             .zip(results.iter())
             .filter_map(|(account, item)| {
@@ -727,17 +756,30 @@ pub(crate) async fn run_checkin_selected(
             results.len()
         ),
     );
+    if let Some(reason) = run.stopped {
+        let why = match reason {
+            StopReason::Deadline => "时间预算用完",
+            StopReason::Cancelled => "被叫停",
+        };
+        logging::log(
+            "[Accounts]",
+            &format!("这一轮没有签完（{why}），还有 {} 个账号没轮到", run.remaining.len()),
+        );
+    }
     // 批量轮次进台账（签到中心时间线）。写盘失败只记日志：上游那边积分已经
     // 领到，台账缺一条不该让这次签到的响应报错。
     if id.is_none() {
         crate::server::core::checkin_history::record(
-            &json!({
-                "succeeded": succeeded,
-                "active": active,
-                "total": results.len(),
-                "skipped": skipped,
-                "results": results,
-            }),
+            &with_stop_fields(
+                json!({
+                    "succeeded": succeeded,
+                    "active": active,
+                    "total": results.len(),
+                    "skipped": skipped,
+                    "results": results,
+                }),
+                &stop_fields,
+            ),
             reason,
         );
     }
@@ -767,13 +809,16 @@ pub(crate) async fn run_checkin_selected(
     if id.is_none() {
         spawn_streak_bonus(store.clone(), executed_targets);
     }
-    Ok(json!({
-        "results": results,
-        "succeeded": succeeded,
-        "active": active,
-        "total": results.len(),
-        "skipped": skipped,
-        "failed": failures.iter().take(5).cloned().collect::<Vec<_>>(),
-        "failedCount": failures.len(),
-    }))
+    Ok(with_stop_fields(
+        json!({
+            "results": results,
+            "succeeded": succeeded,
+            "active": active,
+            "total": results.len(),
+            "skipped": skipped,
+            "failed": failures.iter().take(5).cloned().collect::<Vec<_>>(),
+            "failedCount": failures.len(),
+        }),
+        &stop_fields,
+    ))
 }
