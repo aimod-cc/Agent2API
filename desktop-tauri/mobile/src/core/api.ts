@@ -104,6 +104,8 @@ export type SessionPayload = {
     providers?: ProviderSummary[]
   }
   providerIcons?: Record<string, string>
+  providerIconsRev?: string
+  providerIconsUnchanged?: boolean
   claimVerificationProviders?: string[]
   accountVerificationProviders?: string[]
   lastRequestModel?: string | null
@@ -113,8 +115,15 @@ export type SessionPayload = {
   models?: Array<{ id?: string; name?: string; provider?: string; providerLabel?: string }>
 }
 
-export function fetchSession(signal?: AbortSignal): Promise<SessionPayload> {
-  return apiCall<SessionPayload>('/api/session', { signal })
+export function fetchSession(
+  signal?: AbortSignal,
+  options?: { accountsIndex?: boolean; iconsRev?: string },
+): Promise<SessionPayload> {
+  const params = new URLSearchParams()
+  if (options?.accountsIndex !== false) params.set('accounts', 'index')
+  if (options?.iconsRev) params.set('iconsRev', options.iconsRev)
+  const qs = params.toString()
+  return apiCall<SessionPayload>(qs ? `/api/session?${qs}` : '/api/session', { signal })
 }
 
 export function fetchAccounts(signal?: AbortSignal): Promise<{

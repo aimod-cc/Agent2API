@@ -5,6 +5,7 @@ import {
   fetchSession,
   type Account,
   type GatewayKey,
+  type KeysPayload,
   type ManageModel,
   type SessionPayload,
 } from './api'
@@ -91,6 +92,7 @@ export type AppState = {
   server: ServerEntry | null
   servers: ServerEntry[]
   session: SessionPayload | null
+  keysData: KeysPayload | null
   loading: boolean
   sessionError: string
   authLost: 'login' | 'key' | null
@@ -182,6 +184,7 @@ let state: AppState = {
   server: activeServer(),
   servers: listServers(),
   session: null,
+  keysData: null,
   loading: false,
   sessionError: '',
   authLost: null,
@@ -203,6 +206,7 @@ function patchState(partial: Partial<AppState>): void {
 
 let toastSeq = 1
 let refreshAbort: AbortController | null = null
+let keysMutationSeq = 0
 
 export const store = {
   getState(): AppState {
@@ -268,6 +272,28 @@ export const store = {
     patchState({ mobileUpdate })
   },
 
+  getKeysMutationSeq(): number {
+    return keysMutationSeq
+  },
+
+  setKeysData(
+    keysData: KeysPayload | null,
+    options?: { mutation?: boolean; expectedSeq?: number },
+  ): void {
+    if (
+      !options?.mutation
+      && options?.expectedSeq !== undefined
+      && options.expectedSeq !== keysMutationSeq
+    ) {
+      return
+    }
+    if (options?.mutation) {
+      keysMutationSeq += 1
+    }
+    if (keysData?.providers) syncProviderLabels(keysData.providers)
+    patchState({ keysData })
+  },
+
   toast(text: string, tone: ToastItem['tone'] = 'info'): void {
     const id = toastSeq++
     patchState({ toasts: [...state.toasts.slice(-2), { id, text, tone }] })
@@ -285,11 +311,13 @@ export const store = {
 
   selectServer(id: string): void {
     setActiveServer(id)
+    keysMutationSeq += 1
     syncNetworkTarget(serverIdentity(), Boolean(activeServer()?.base))
     patchState({
       server: activeServer(),
       servers: listServers(),
       session: null,
+      keysData: null,
       sessionError: '',
       authLost: null,
       mobileUpdate: null,
@@ -298,19 +326,39 @@ export const store = {
   },
 
   upsertServer(input: { id?: string; name?: string; base: string }, makeActive = true): ServerEntry {
+    const prevIdentity = serverIdentity()
     const entry = saveServer(input)
     if (makeActive) {
       setActiveServer(entry.id)
-      syncNetworkTarget(serverIdentity(), Boolean(activeServer()?.base))
+    }
+    const nextServer = activeServer()
+    const nextIdentity = serverIdentity()
+    const targetChanged = nextIdentity !== prevIdentity
+    if (makeActive || targetChanged) {
+      syncNetworkTarget(nextIdentity, Boolean(nextServer?.base))
+    }
+    if (targetChanged) {
+      keysMutationSeq += 1
     }
     patchState({
-      server: activeServer(),
+      server: nextServer,
       servers: listServers(),
-      sessionError: '',
-      authLost: null,
-      ...(makeActive ? { mobileUpdate: null } : {}),
+      ...(makeActive || targetChanged
+        ? {
+            sessionError: '',
+            authLost: null,
+            mobileUpdate: null,
+          }
+        : {}),
+      ...(targetChanged
+        ? {
+            session: null,
+            keysData: null,
+            revision: state.revision + 1,
+          }
+        : {}),
     })
-    if (makeActive) {
+    if (makeActive || targetChanged) {
       void store.refresh(true)
     }
     return entry
@@ -318,11 +366,13 @@ export const store = {
 
   deleteServer(id: string): void {
     removeServer(id)
+    keysMutationSeq += 1
     syncNetworkTarget(serverIdentity(), Boolean(activeServer()?.base))
     patchState({
       server: activeServer(),
       servers: listServers(),
       session: null,
+      keysData: null,
       sessionError: '',
       authLost: null,
       mobileUpdate: null,
@@ -335,9 +385,11 @@ export const store = {
   clearCredentials(): void {
     clearPanelAuth()
     storeApiKey('')
+    keysMutationSeq += 1
     patchState({
       authLost: 'login',
       session: null,
+      keysData: null,
     })
   },
 
@@ -367,21 +419,37 @@ export const store = {
       beginInitialConnecting(identity)
     }
 
+    const hadSession = Boolean(state.session)
+    const hadError = Boolean(state.sessionError)
+    const cachedIcons = state.session?.providerIcons
+    const iconsRev = cachedIcons ? state.session?.providerIconsRev : undefined
+
     patchState({
       loading: true,
       ...(force ? { sessionError: '' } : {}),
     })
 
     try {
-      const payload = await fetchSession(controller.signal)
+      const payload = await fetchSession(controller.signal, {
+        accountsIndex: true,
+        iconsRev,
+      })
       if (serverIdentity() !== identity) return
-      syncProviderLabels(payload.accounts?.providers)
+      const mergedPayload: SessionPayload =
+        payload.providerIconsUnchanged && cachedIcons
+          ? {
+              ...payload,
+              providerIcons: cachedIcons,
+              providerIconsRev: payload.providerIconsRev || iconsRev,
+            }
+          : payload
+      syncProviderLabels(mergedPayload.accounts?.providers)
       patchState({
-        session: payload,
+        session: mergedPayload,
         loading: false,
         sessionError: '',
         authLost: null,
-        revision: state.revision + 1,
+        ...(hadSession || hadError ? { revision: state.revision + 1 } : {}),
       })
       void fetchGatewayConfig(controller.signal)
         .then(cfg => {
@@ -389,7 +457,6 @@ export const store = {
           if (syncGatewayLocale(cfg?.locale)) {
             patchState({
               gatewayLocale: getGatewayLocale(),
-              revision: state.revision + 1,
             })
           }
         })
@@ -398,7 +465,7 @@ export const store = {
         .then(res => {
           if (serverIdentity() !== identity || controller.signal.aborted) return
           if (syncProviderLabels(res?.providers)) {
-            patchState({ revision: state.revision + 1 })
+            patchState({})
           }
         })
         .catch(() => {})
@@ -416,7 +483,7 @@ export const store = {
       patchState({
         loading: false,
         sessionError: message,
-        revision: state.revision + 1,
+        ...(hadSession || hadError ? { revision: state.revision + 1 } : {}),
       })
     } finally {
       if (refreshAbort === controller) {

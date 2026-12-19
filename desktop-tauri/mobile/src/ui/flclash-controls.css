@@ -570,6 +570,28 @@
   flex: none;
 }
 
+.fc-inline-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: 2px solid var(--fc-inset);
+  border-top-color: var(--fc-primary);
+  animation: fcSpin 0.75s linear infinite;
+  display: inline-block;
+  flex: none;
+}
+
+.fc-inline-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 20px 14px;
+  color: var(--fc-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
 .fc-conn-text {
   font-size: 12.5px;
   font-weight: 600;

@@ -47,29 +47,51 @@ export function DashboardView() {
   const [range, setRange] = useState<StatsRange>('today')
   const [rankTab, setRankTab] = useState<RankTab>('models')
   const [stats, setStats] = useState<StatsSummary | null>(null)
+  const [statsLoading, setStatsLoading] = useState(true)
+  const [statsError, setStatsError] = useState('')
+  const [statsRetryTick, setStatsRetryTick] = useState(0)
   const [checkin, setCheckin] = useState<CheckinCenterPayload | null>(null)
   const [checkinBusy, setCheckinBusy] = useState(false)
 
   useEffect(() => {
+    setStats(null)
+    setStatsError('')
+    setCheckin(null)
+  }, [server?.base])
+
+  useEffect(() => {
     const controller = new AbortController()
     const id = serverIdentity()
-    if (!server?.base) return
+    if (!server?.base) {
+      setStatsLoading(false)
+      setStatsError('')
+      return
+    }
+    setStatsLoading(true)
+    setStatsError('')
     fetchStatsSummary(range, controller.signal)
       .then(data => {
-        if (serverIdentity() === id) {
-          setStats(data)
-          if (data && (data.currency || data.exchangeRate || data.fx)) {
-            syncPricingDisplay({
-              currency: data.currency,
-              exchangeRate: data.exchangeRate,
-              fx: data.fx,
-            })
-          }
+        if (controller.signal.aborted || serverIdentity() !== id) return
+        setStats(data)
+        if (data && (data.currency || data.exchangeRate || data.fx)) {
+          syncPricingDisplay({
+            currency: data.currency,
+            exchangeRate: data.exchangeRate,
+            fx: data.fx,
+          })
         }
       })
-      .catch(() => {})
+      .catch(err => {
+        if (controller.signal.aborted || serverIdentity() !== id) return
+        setStatsError(err instanceof Error ? err.message : '加载统计数据失败')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && serverIdentity() === id) {
+          setStatsLoading(false)
+        }
+      })
     return () => controller.abort()
-  }, [range, revision, server?.base])
+  }, [range, revision, server?.base, statsRetryTick])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -103,6 +125,11 @@ export function DashboardView() {
   const successRate =
     totalRequests > 0 ? (successfulRequests / totalRequests) * 100 : 100
   const totalTokens = overview?.tokens ?? 0
+
+  const sessionLoading = !session && loading && !sessionError
+  const kpiLoading = !stats && statsLoading && !sessionError
+  const statsFailed = Boolean(statsError) && !statsLoading
+  const kpiUnavailable = !stats && statsFailed
 
   const todayDone = checkin?.daily?.todayDone ?? 0
   const todayEligible = checkin?.daily?.todayEligible ?? 0
@@ -215,13 +242,15 @@ export function DashboardView() {
         icon='bolt'
         title={server?.name || '网关服务'}
         subtitle={
-          session?.lastRequestModel
-            ? `最近转发 · ${session.lastRequestModel}`
-            : `${availableAccounts} 个可用账号 · ${(session?.models || []).length} 个可用模型`
+          sessionLoading
+            ? '正在加载网关状态…'
+            : session?.lastRequestModel
+              ? `最近转发 · ${session.lastRequestModel}`
+              : `${availableAccounts} 个可用账号 · ${(session?.models || []).length} 个可用模型`
         }
         trailing={
-          <TonalChip tone={sessionError ? 'danger' : 'success'}>
-            {sessionError ? '连接异常' : '运行中'}
+          <TonalChip tone={sessionError ? 'danger' : sessionLoading ? 'neutral' : 'success'}>
+            {sessionError ? '连接异常' : sessionLoading ? '加载中…' : '运行中'}
           </TonalChip>
         }
       >
@@ -333,6 +362,39 @@ export function DashboardView() {
         onChange={setRange}
       />
 
+      {statsFailed && !sessionError ? (
+        <div
+          className='fc-inner-block'
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            padding: '10px 12px',
+          }}
+        >
+          <span
+            style={{
+              fontSize: 12.5,
+              color: 'var(--fc-danger)',
+              minWidth: 0,
+              wordBreak: 'break-word',
+            }}
+          >
+            统计加载失败：{statsError}
+          </span>
+          <button
+            type='button'
+            className='fc-btn is-sm is-pill'
+            style={{ flexShrink: 0 }}
+            onClick={() => setStatsRetryTick(n => n + 1)}
+          >
+            <GlyphIcon name='refresh' size={14} />
+            <span>重试</span>
+          </button>
+        </div>
+      ) : null}
+
       {/* 4 项核心指标卡片 */}
       <div className='fc-kpi-grid'>
         <div
@@ -344,8 +406,12 @@ export function DashboardView() {
             <span className='fc-kpi-label'>请求总数</span>
             <GlyphIcon name='activity' size={16} />
           </div>
-          <div className='fc-kpi-value'>{formatCompact(totalRequests)}</div>
-          <div className='fc-kpi-sub'>成功 {formatNumber(successfulRequests)} 次</div>
+          <div className='fc-kpi-value'>
+            {kpiLoading ? '…' : kpiUnavailable ? '—' : formatCompact(totalRequests)}
+          </div>
+          <div className='fc-kpi-sub'>
+            {kpiLoading ? '加载中…' : kpiUnavailable ? '加载失败' : `成功 ${formatNumber(successfulRequests)} 次`}
+          </div>
         </div>
 
         <div
@@ -357,20 +423,22 @@ export function DashboardView() {
             <span className='fc-kpi-label'>成功率</span>
             <TonalChip
               tone={
-                totalRequests === 0
-                  ? 'neutral'
-                  : successRate >= 95
-                    ? 'success'
-                    : successRate >= 80
-                      ? 'warning'
-                      : 'danger'
+                kpiUnavailable
+                  ? 'danger'
+                  : kpiLoading || totalRequests === 0
+                    ? 'neutral'
+                    : successRate >= 95
+                      ? 'success'
+                      : successRate >= 80
+                        ? 'warning'
+                        : 'danger'
               }
             >
-              {totalRequests === 0 ? '无请求' : successRate >= 95 ? '稳定' : '留意'}
+              {kpiLoading ? '加载中' : kpiUnavailable ? '异常' : totalRequests === 0 ? '无请求' : successRate >= 95 ? '稳定' : '留意'}
             </TonalChip>
           </div>
           <div className='fc-kpi-value'>
-            {totalRequests === 0 ? '—' : formatPercent(successRate)}
+            {kpiLoading ? '…' : kpiUnavailable || totalRequests === 0 ? '—' : formatPercent(successRate)}
           </div>
           <div className='fc-kpi-sub'>点此查看请求明细</div>
         </div>
@@ -380,9 +448,17 @@ export function DashboardView() {
             <span className='fc-kpi-label'>总 Token</span>
             <GlyphIcon name='spark' size={16} />
           </div>
-          <div className='fc-kpi-value'>{formatCompact(totalTokens)}</div>
+          <div className='fc-kpi-value'>
+            {kpiLoading ? '…' : kpiUnavailable ? '—' : formatCompact(totalTokens)}
+          </div>
           <div className='fc-kpi-sub'>
-            {overview?.topModel?.model ? `主力 ${overview.topModel.model}` : '含输入与输出'}
+            {kpiLoading
+              ? '加载中…'
+              : kpiUnavailable
+                ? '加载失败'
+                : overview?.topModel?.model
+                  ? `主力 ${overview.topModel.model}`
+                  : '含输入与输出'}
           </div>
         </div>
 
@@ -396,16 +472,24 @@ export function DashboardView() {
             <GlyphIcon name='accounts' size={16} />
           </div>
           <div className='fc-kpi-value'>
-            {availableAccounts}
-            <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--fc-text-tertiary)' }}>
-              {' '}
-              / {totalAccounts}
-            </span>
+            {sessionLoading ? (
+              '…'
+            ) : (
+              <>
+                {availableAccounts}
+                <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--fc-text-tertiary)' }}>
+                  {' '}
+                  / {totalAccounts}
+                </span>
+              </>
+            )}
           </div>
           <div className='fc-kpi-sub'>
-            {needReloginCount > 0
-              ? `${needReloginCount} 个账号需重新登录`
-              : `已启用 ${enabledAccounts} 个`}
+            {sessionLoading
+              ? '加载中…'
+              : needReloginCount > 0
+                ? `${needReloginCount} 个账号需重新登录`
+                : `已启用 ${enabledAccounts} 个`}
           </div>
         </div>
 
@@ -459,20 +543,26 @@ export function DashboardView() {
             }}
           >
             <div className='fc-kpi-value'>
-              {totalRequests === 0
-                ? '—'
-                : formatCost(overview?.costUsd ?? 0, pricing.currency, pricing.exchangeRate)}
+              {kpiLoading
+                ? '…'
+                : kpiUnavailable || totalRequests === 0
+                  ? '—'
+                  : formatCost(overview?.costUsd ?? 0, pricing.currency, pricing.exchangeRate)}
             </div>
             <span style={{ fontSize: 12, color: 'var(--fc-primary)', fontWeight: 600 }}>
               计价设置 →
             </span>
           </div>
           <div className='fc-kpi-sub'>
-            {(overview?.unpricedRequests ?? 0) > 0
-              ? `另有 ${overview?.unpricedRequests} 条未匹配到定价`
-              : pricing.currency === 'cny'
-                ? `约合 $${(overview?.costUsd ?? 0).toFixed(2)} · 汇率 ${pricing.exchangeRate.toFixed(2)}`
-                : '点此调整模型计价与汇率'}
+            {kpiLoading
+              ? '加载中…'
+              : kpiUnavailable
+                ? '加载失败'
+                : (overview?.unpricedRequests ?? 0) > 0
+                  ? `另有 ${overview?.unpricedRequests} 条未匹配到定价`
+                  : pricing.currency === 'cny'
+                    ? `约合 $${(overview?.costUsd ?? 0).toFixed(2)} · 汇率 ${pricing.exchangeRate.toFixed(2)}`
+                    : '点此调整模型计价与汇率'}
           </div>
         </div>
       </div>
@@ -490,7 +580,24 @@ export function DashboardView() {
           onChange={setRankTab}
         />
 
-        {topRankItems.length === 0 ? (
+        {statsLoading && topRankItems.length === 0 && !sessionError ? (
+          <div className='fc-inner-block fc-inline-loading'>
+            <span className='fc-inline-spinner' aria-hidden='true' />
+            <span>正在加载用量统计…</span>
+          </div>
+        ) : statsFailed && topRankItems.length === 0 ? (
+          <div
+            className='fc-inner-block'
+            style={{
+              textAlign: 'center',
+              padding: '22px 14px',
+              color: 'var(--fc-danger)',
+              fontSize: 13,
+            }}
+          >
+            统计加载失败
+          </div>
+        ) : topRankItems.length === 0 ? (
           <div
             className='fc-inner-block'
             style={{

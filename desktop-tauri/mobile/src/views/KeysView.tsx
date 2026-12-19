@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
-import { cloneKey, deleteKey, fetchKeys, updateKey, type GatewayKey, type KeysPayload } from '../core/api'
-import { copyText, providerDisplayName, syncProviderLabels } from '../core/format'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { cloneKey, deleteKey, fetchKeys, updateKey, type GatewayKey } from '../core/api'
+import { copyText, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
 import { serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
+  BottomSheet,
   CommonCard,
   CommonScaffold,
   CommonSwitch,
@@ -17,29 +18,76 @@ import {
 import { GlyphIcon } from '../ui/icons'
 import { PERIOD_KEYS, formatMetricShort, periodShort } from './KeyUsageLimitCard'
 
+type ConfirmAction = {
+  kind: 'delete' | 'clone'
+  item: GatewayKey
+}
+
 export function KeysView() {
-  const { server, revision, navTabs } = useStore()
-  const [keysData, setKeysData] = useState<KeysPayload | null>(null)
+  const { server, revision, navTabs, keysData } = useStore()
+  const [loading, setLoading] = useState(() => !keysData && Boolean(server?.base))
+  const [loadError, setLoadError] = useState('')
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({})
   const [keyword, setKeyword] = useState('')
+  const [busyKeyId, setBusyKeyId] = useState<string | null>(null)
+  const [busyAction, setBusyAction] = useState<'toggle' | 'clone' | 'delete' | null>(null)
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
+  const loadSeqRef = useRef(0)
+  const loadAbortRef = useRef<AbortController | null>(null)
 
-  const loadKeys = async (signal?: AbortSignal) => {
+  const abortPendingLoad = (resetLoading = false) => {
+    loadSeqRef.current += 1
+    loadAbortRef.current?.abort()
+    loadAbortRef.current = null
+    if (resetLoading) setLoading(false)
+  }
+
+  const loadKeys = async () => {
+    loadAbortRef.current?.abort()
+    const ac = new AbortController()
+    loadAbortRef.current = ac
+    const seq = ++loadSeqRef.current
+    const mutationSeq = store.getKeysMutationSeq()
     const id = serverIdentity()
-    if (!server?.base) return
+    if (!server?.base) {
+      loadAbortRef.current = null
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    setLoadError('')
     try {
-      const res = await fetchKeys(signal)
-      if (serverIdentity() !== id) return
-      syncProviderLabels(res.providers)
-      setKeysData(res)
-    } catch {
-      /* ignore */
+      const res = await fetchKeys(ac.signal)
+      if (
+        ac.signal.aborted
+        || seq !== loadSeqRef.current
+        || mutationSeq !== store.getKeysMutationSeq()
+        || serverIdentity() !== id
+      ) return
+      store.setKeysData(res, { expectedSeq: mutationSeq })
+    } catch (err) {
+      if (
+        ac.signal.aborted
+        || seq !== loadSeqRef.current
+        || mutationSeq !== store.getKeysMutationSeq()
+        || serverIdentity() !== id
+      ) return
+      const msg = err instanceof Error ? err.message : t('加载 API Key 失败')
+      setLoadError(msg)
+      if (store.getState().keysData) {
+        store.toast(msg, 'danger')
+      }
+    } finally {
+      if (seq === loadSeqRef.current && serverIdentity() === id) {
+        if (loadAbortRef.current === ac) loadAbortRef.current = null
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
-    const ac = new AbortController()
-    void loadKeys(ac.signal)
-    return () => ac.abort()
+    void loadKeys()
+    return () => abortPendingLoad(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revision, server?.base])
 
@@ -55,39 +103,61 @@ export function KeysView() {
   }, [allKeys, keyword])
 
   const handleToggleKey = async (item: GatewayKey, next: boolean) => {
-    if (!item.id) return
+    if (!item.id || busyKeyId) return
+    const id = serverIdentity()
+    abortPendingLoad(true)
+    setBusyKeyId(item.id)
+    setBusyAction('toggle')
     try {
       const updated = await updateKey(item.id, { enabled: next })
-      setKeysData(updated)
+      if (serverIdentity() !== id) return
+      store.setKeysData(updated, { mutation: true })
       store.toast(next ? t('已启用 Key') : t('已停用 Key'), 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('更新 Key 失败'), 'danger')
+    } finally {
+      setBusyKeyId(null)
+      setBusyAction(null)
     }
   }
 
-  const handleDeleteKey = async (item: GatewayKey) => {
-    if (!item.id) return
+  const handleConfirmAction = async () => {
+    const targetId = confirmAction?.item.id
+    if (!confirmAction || !targetId || busyKeyId) return
+    const { kind } = confirmAction
+    const id = serverIdentity()
+    abortPendingLoad(true)
+    setBusyKeyId(targetId)
+    setBusyAction(kind)
     try {
-      const updated = await deleteKey(item.id)
-      setKeysData(updated)
-      store.toast(t('已删除 Key'), 'success')
+      if (kind === 'delete') {
+        const updated = await deleteKey(targetId)
+        if (serverIdentity() !== id) return
+        store.setKeysData(updated, { mutation: true })
+        store.toast(t('已删除 Key'), 'success')
+      } else {
+        const updated = await cloneKey(targetId)
+        if (serverIdentity() !== id) return
+        store.setKeysData(updated, { mutation: true })
+        const createdName = updated.created?.name?.trim()
+        store.toast(
+          createdName ? t('已克隆为「{name}」', { name: createdName }) : t('Key 已克隆'),
+          'success',
+        )
+      }
+      setConfirmAction(null)
     } catch (err) {
-      store.toast(err instanceof Error ? err.message : t('删除 Key 失败'), 'danger')
-    }
-  }
-
-  const handleCloneKey = async (item: GatewayKey) => {
-    if (!item.id) return
-    try {
-      const updated = await cloneKey(item.id)
-      setKeysData(updated)
-      const createdName = updated.created?.name?.trim()
       store.toast(
-        createdName ? t('已克隆为「{name}」', { name: createdName }) : t('Key 已克隆'),
-        'success',
+        err instanceof Error
+          ? err.message
+          : kind === 'delete'
+            ? t('删除 Key 失败')
+            : t('克隆 Key 失败'),
+        'danger',
       )
-    } catch (err) {
-      store.toast(err instanceof Error ? err.message : t('克隆 Key 失败'), 'danger')
+    } finally {
+      setBusyKeyId(null)
+      setBusyAction(null)
     }
   }
 
@@ -100,10 +170,12 @@ export function KeysView() {
       />
     ) : undefined
 
+  const initialLoading = !keysData && loading
+
   return (
     <CommonScaffold
       title={t('Key')}
-      badge={<TonalChip tone='primary'>{allKeys.length}</TonalChip>}
+      badge={<TonalChip tone='primary'>{initialLoading ? '…' : allKeys.length}</TonalChip>}
       onBack={navTabs.includes('keys') ? undefined : () => store.returnFromSubPage()}
       stickyHeader={stickyHeader}
       actions={
@@ -111,6 +183,7 @@ export function KeysView() {
           <TonalIconButton
             icon='refresh'
             title={t('刷新')}
+            disabled={loading || Boolean(busyKeyId)}
             onClick={() => void loadKeys()}
           />
           <TonalIconButton
@@ -127,18 +200,43 @@ export function KeysView() {
           <div>
             <div style={{ fontSize: 14, fontWeight: 700 }}>{t('网关接口鉴权')}</div>
             <div style={{ fontSize: 12, color: 'var(--fc-text-secondary)', marginTop: 2 }}>
-              {keysData?.authRequired
-                ? t('已开启鉴权，调用接口须携带已启用的 Key')
-                : t('当前未强制校验密钥，创建并启用后可分发给客户端')}
+              {initialLoading
+                ? t('正在读取鉴权配置…')
+                : keysData?.authRequired
+                  ? t('已开启鉴权，调用接口须携带已启用的 Key')
+                  : t('当前未强制校验密钥，创建并启用后可分发给客户端')}
             </div>
           </div>
-          <TonalChip tone={keysData?.authRequired ? 'success' : 'neutral'}>
-            {keysData?.authRequired ? t('需 Key') : t('开放')}
+          <TonalChip tone={initialLoading ? 'neutral' : keysData?.authRequired ? 'success' : 'neutral'}>
+            {initialLoading ? t('加载中…') : keysData?.authRequired ? t('需 Key') : t('开放')}
           </TonalChip>
         </div>
       </CommonCard>
 
-      {filteredKeys.length === 0 ? (
+      {initialLoading ? (
+        <CommonCard>
+          <div className='fc-inline-loading'>
+            <span className='fc-inline-spinner' aria-hidden='true' />
+            <span>{t('正在加载 API Key 列表…')}</span>
+          </div>
+        </CommonCard>
+      ) : !keysData && loadError ? (
+        <EmptyBlock
+          icon='alert'
+          title={t('加载 API Key 失败')}
+          description={loadError}
+          action={
+            <button
+              type='button'
+              className='fc-btn is-primary is-pill'
+              onClick={() => void loadKeys()}
+            >
+              <GlyphIcon name='refresh' size={16} />
+              <span>{t('重试')}</span>
+            </button>
+          }
+        />
+      ) : filteredKeys.length === 0 ? (
         <EmptyBlock
           icon='key'
           title={allKeys.length === 0 ? t('还没有创建网关 API Key') : t('没有匹配的 Key')}
@@ -160,6 +258,9 @@ export function KeysView() {
         filteredKeys.map((item, idx) => {
           const id = item.id || `key-${idx}`
           const revealed = Boolean(revealedIds[id])
+          const isBusy = Boolean(item.id && busyKeyId === item.id)
+          const isCloning = isBusy && busyAction === 'clone'
+          const isDeleting = isBusy && busyAction === 'delete'
           const secret = item.key || item.masked || ''
           const displaySecret = revealed
             ? secret
@@ -185,7 +286,11 @@ export function KeysView() {
                     {displaySecret}
                   </div>
                 </div>
-                <CommonSwitch checked={item.enabled !== false} onChange={next => void handleToggleKey(item, next)} />
+                <CommonSwitch
+                  checked={item.enabled !== false}
+                  disabled={Boolean(busyKeyId)}
+                  onChange={next => void handleToggleKey(item, next)}
+                />
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -269,60 +374,138 @@ export function KeysView() {
                   ) : null}
                 </div>
 
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {item.key ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                    width: '100%',
+                    paddingTop: 4,
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {item.key ? (
+                      <button
+                        type='button'
+                        className='fc-btn is-sm is-pill'
+                        onClick={() => setRevealedIds(prev => ({ ...prev, [id]: !revealed }))}
+                        aria-label={revealed ? t('隐藏密钥') : t('显示密钥')}
+                      >
+                        <GlyphIcon name={revealed ? 'eye-off' : 'eye'} size={14} />
+                      </button>
+                    ) : null}
+                    {item.key ? (
+                      <button
+                        type='button'
+                        className='fc-btn is-tonal is-sm is-pill'
+                        onClick={async () => {
+                          const ok = await copyText(item.key || '')
+                          store.toast(ok ? t('已复制 API Key') : t('复制失败'), ok ? 'success' : 'danger')
+                        }}
+                      >
+                        <GlyphIcon name='copy' size={13} />
+                        <span>{t('复制')}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button
                       type='button'
                       className='fc-btn is-sm is-pill'
-                      onClick={() => setRevealedIds(prev => ({ ...prev, [id]: !revealed }))}
-                      aria-label={revealed ? t('隐藏密钥') : t('显示密钥')}
+                      disabled={Boolean(busyKeyId)}
+                      onClick={() => setConfirmAction({ kind: 'clone', item })}
+                      aria-label={t('克隆')}
                     >
-                      <GlyphIcon name={revealed ? 'eye-off' : 'eye'} size={14} />
+                      <span>{isCloning ? t('克隆中…') : t('克隆')}</span>
                     </button>
-                  ) : null}
-                  {item.key ? (
                     <button
                       type='button'
-                      className='fc-btn is-tonal is-sm is-pill'
-                      onClick={async () => {
-                        const ok = await copyText(item.key || '')
-                        store.toast(ok ? t('已复制 API Key') : t('复制失败'), ok ? 'success' : 'danger')
-                      }}
+                      className='fc-btn is-sm is-pill'
+                      disabled={Boolean(busyKeyId)}
+                      onClick={() => store.openSheet({ kind: 'key-editor', item })}
+                      aria-label={t('编辑')}
                     >
-                      <GlyphIcon name='copy' size={13} />
-                      <span>{t('复制')}</span>
+                      <GlyphIcon name='edit' size={14} />
                     </button>
-                  ) : null}
-                  <button
-                    type='button'
-                    className='fc-btn is-sm is-pill'
-                    onClick={() => void handleCloneKey(item)}
-                    aria-label={t('克隆')}
-                  >
-                    <span>{t('克隆')}</span>
-                  </button>
-                  <button
-                    type='button'
-                    className='fc-btn is-sm is-pill'
-                    onClick={() => store.openSheet({ kind: 'key-editor', item })}
-                    aria-label={t('编辑')}
-                  >
-                    <GlyphIcon name='edit' size={14} />
-                  </button>
-                  <button
-                    type='button'
-                    className='fc-btn is-danger is-sm is-pill'
-                    onClick={() => void handleDeleteKey(item)}
-                    aria-label={t('删除')}
-                  >
-                    <GlyphIcon name='trash' size={14} />
-                  </button>
+                    <button
+                      type='button'
+                      className='fc-btn is-danger is-sm is-pill'
+                      disabled={Boolean(busyKeyId)}
+                      onClick={() => setConfirmAction({ kind: 'delete', item })}
+                      aria-label={t('删除')}
+                    >
+                      {isDeleting ? (
+                        <span className='fc-conn-spinner' aria-hidden='true' />
+                      ) : (
+                        <GlyphIcon name='trash' size={14} />
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
             </RecordCard>
           )
         })
       )}
+
+      <BottomSheet
+        open={Boolean(confirmAction)}
+        title={confirmAction?.kind === 'delete' ? t('删除 API Key') : t('克隆 API Key')}
+        onClose={() => {
+          if (!busyAction) setConfirmAction(null)
+        }}
+        footer={
+          <div style={{ display: 'flex', gap: 10 }}>
+            <button
+              type='button'
+              className='fc-btn'
+              style={{ flex: 1 }}
+              disabled={Boolean(busyAction)}
+              onClick={() => setConfirmAction(null)}
+            >
+              {t('取消')}
+            </button>
+            <button
+              type='button'
+              className={`fc-btn ${confirmAction?.kind === 'delete' ? 'is-danger' : 'is-primary'}`}
+              style={{ flex: 1 }}
+              disabled={Boolean(busyAction)}
+              onClick={() => void handleConfirmAction()}
+            >
+              {confirmAction?.kind === 'delete'
+                ? busyAction === 'delete'
+                  ? t('删除中…')
+                  : t('确认删除')
+                : busyAction === 'clone'
+                  ? t('克隆中…')
+                  : t('确认克隆')}
+            </button>
+          </div>
+        }
+      >
+        {confirmAction ? (
+          <CommonCard>
+            <div
+              style={{
+                fontSize: 14,
+                fontWeight: 700,
+                color: confirmAction.kind === 'delete' ? 'var(--fc-danger)' : 'var(--fc-text)',
+              }}
+            >
+              {confirmAction.kind === 'delete'
+                ? t('确定要删除「{name}」吗？', { name: confirmAction.item.name || t('未命名 Key') })
+                : t('确定要克隆「{name}」吗？', { name: confirmAction.item.name || t('未命名 Key') })}
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)', lineHeight: 1.55 }}>
+              {confirmAction.kind === 'delete'
+                ? t('删除后无法恢复，使用该密钥的客户端将立即失去访问权限。')
+                : t('将复制当前 Key 的权限、限额与范围配置，并生成一把新的密钥。')}
+            </div>
+          </CommonCard>
+        ) : null}
+      </BottomSheet>
     </CommonScaffold>
   )
 }
