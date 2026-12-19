@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 
 use super::context::Context;
 use crate::server::core::egress::managed::FrozenHttpClient;
+use crate::server::core::proxies::chain::SelectedPath;
 
 const ORIGIN: &str = "https://snap-access.cn-north-4.myhuaweicloud.com";
 const HEARTBEAT: &str = "/snap-manager/v1/chat-session/heartbeat";
@@ -116,7 +117,8 @@ struct Heartbeat {
     original_secret: Value,
     agent: String,
     id: String,
-    client: FrozenHttpClient,
+    /// 心跳保温客户端（可能带一条空闲连接）；推理 POST 不用它。
+    client: reqwest::Client,
     _slot: OwnedSemaphorePermit,
 }
 
@@ -144,8 +146,13 @@ impl Context {
         let call = self.conversation.as_ref().ok_or_else(invalid)?;
         let path = call.selected_path(&self.shared,&self.account)?;
         let deadline = self.call_deadline.min(Instant::now() + Duration::from_secs(30));
-        let client = tokio::time::timeout_at(deadline,FrozenHttpClient::from_path(path)).await
+        let client = tokio::time::timeout_at(deadline,FrozenHttpClient::from_path(path.clone())).await
             .map_err(|_| invalid())?.map_err(|_| invalid())?;
+        // 心跳客户端按账号保温（保留一条空闲连接）：首个请求仍是新连接，
+        // 之后同一账号只付 1 个 RTT，省掉 2 个 RTT 的 TCP+TLS 握手。
+        // 推理 POST 仍用上面的零池客户端 —— 那条路必须防重放。
+        let heat_client = heartbeat_client(&self.account, path, &client).await
+            .map_err(|_| invalid())?;
         let record = self.shared.callbacks.store_get("codearts".into(),self.account.clone()).await?;
         if record["provider"] != "codearts" || record["public"]["enabled"] == false || needs_relogin(&record) { return Err(invalid()); }
         let secret = &record["secret"];
@@ -175,7 +182,7 @@ impl Context {
         let heartbeat = Heartbeat { shared:Arc::downgrade(&self.shared), account:self.account.clone(), original_secret:secret.clone(),
             id:id.clone(),agent:crate::server::core::user_agent::override_value(
                 "codearts", record["public"]["userAgent"].as_str().unwrap_or(""),
-            ).to_string(),client:client.clone(),_slot:slot };
+            ).to_string(),client:heat_client,_slot:slot };
         let stop = CancellationToken::new();
         let ended = Arc::new(Notify::new());
         let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -240,7 +247,7 @@ impl Heartbeat {
         let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|_| invalid())?;
         mac.update(to_sign.as_bytes());
         let auth = format!("SDK-HMAC-SHA256 Access={}, SignedHeaders={names}, Signature={:x}",access.as_str(),mac.finalize().into_bytes());
-        let client = self.client.client().map_err(|_| invalid())?;
+        let client = self.client.clone();
         let mut request = client.put(format!("{ORIGIN}{HEARTBEAT}?status={status}")).body("{}").header("authorization",auth);
         for (name,value) in headers { request = request.header(name,value); }
         if !self.agent.is_empty() { request = request.header("user-agent",&self.agent); }
@@ -260,3 +267,119 @@ impl Heartbeat {
     }
 }
 fn invalid() -> proto::WireError { proto::WireError::with_code("CodeArts 本次会话准备或心跳未完成，未使用其他账号或旧会话","codearts_session_unavailable") }
+
+/// 每个账号一条心跳保活连接。只缓存 `reqwest::Client`（内部持有连接池），
+/// 不缓存会话 id、不缓存账号凭据 —— 每次心跳仍然重新签名、重新读取账号。
+/// 直连路径才启用；代理路径退回零池客户端（本机桥租约不适合长期持有）。
+static HEARTBEAT_CLIENTS: OnceLock<Mutex<HashMap<String, reqwest::Client>>> = OnceLock::new();
+
+/// 缓存条数上限。每个客户端只留一条空闲连接，到上限就整表清空（不做 LRU）。
+const HEARTBEAT_CLIENT_CAP: usize = 256;
+
+async fn heartbeat_client(
+    account: &str,
+    path: SelectedPath,
+    fallback: &FrozenHttpClient,
+) -> Result<reqwest::Client, String> {
+    if !path.is_direct() {
+        return fallback.client().cloned();
+    }
+    let items = HEARTBEAT_CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    cached_client(items, account, crate::server::core::egress::managed::build_heartbeat_client(path)).await
+}
+
+/// 同一个账号复用缓存里的客户端，没有才等 `build` 造一个。`build` 在锁外跑（它要 await），
+/// 锁只覆盖「查一下」和「放回去」两小段，不跨 await。
+async fn cached_client<F>(
+    items: &Mutex<HashMap<String, reqwest::Client>>,
+    account: &str,
+    build: F,
+) -> Result<reqwest::Client, String>
+where
+    F: std::future::Future<Output = Result<reqwest::Client, String>>,
+{
+    if let Ok(items) = items.lock() {
+        if let Some(client) = items.get(account) {
+            return Ok(client.clone());
+        }
+    }
+    let client = build.await?;
+    if let Ok(mut items) = items.lock() {
+        if items.len() >= HEARTBEAT_CLIENT_CAP {
+            items.clear();
+        }
+        items.insert(account.to_string(), client.clone());
+    }
+    Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::ready;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// 同一个账号第二次起直接复用缓存里的客户端，不再新建
+    #[tokio::test]
+    async fn the_same_account_reuses_its_cached_client() {
+        let items = Mutex::new(HashMap::new());
+        let built = AtomicUsize::new(0);
+        // 计数放在 async 块里：只在 `build` 真被执行时加一，命中缓存时不会加
+        let build = || {
+            let built = &built;
+            async move {
+                built.fetch_add(1, Ordering::SeqCst);
+                Ok::<reqwest::Client, String>(reqwest::Client::new())
+            }
+        };
+        let _first = cached_client(&items, "account-a", build()).await.expect("应造出客户端");
+        let _second = cached_client(&items, "account-a", build()).await.expect("应复用客户端");
+        assert_eq!(built.load(Ordering::SeqCst), 1, "同一账号只该造一次");
+        assert_eq!(items.lock().unwrap().len(), 1);
+    }
+
+    /// 不同账号各用各的客户端，互不串
+    #[tokio::test]
+    async fn different_accounts_do_not_share_a_client() {
+        let items = Mutex::new(HashMap::new());
+        let built = AtomicUsize::new(0);
+        let build = || {
+            let built = &built;
+            async move {
+                built.fetch_add(1, Ordering::SeqCst);
+                Ok::<reqwest::Client, String>(reqwest::Client::new())
+            }
+        };
+        cached_client(&items, "account-a", build()).await.expect("应造出客户端");
+        cached_client(&items, "account-b", build()).await.expect("应造出客户端");
+        assert_eq!(built.load(Ordering::SeqCst), 2);
+        assert_eq!(items.lock().unwrap().len(), 2);
+    }
+
+    /// 到了上限整表清空：缓存不随账号数无限长大
+    #[tokio::test]
+    async fn the_cache_is_cleared_once_it_reaches_its_cap() {
+        let items = Mutex::new(HashMap::new());
+        let build = || ready(Ok(reqwest::Client::new()));
+        for index in 0..HEARTBEAT_CLIENT_CAP {
+            cached_client(&items, &format!("account-{index}"), build())
+                .await
+                .expect("应造出客户端");
+        }
+        assert_eq!(items.lock().unwrap().len(), HEARTBEAT_CLIENT_CAP);
+        cached_client(&items, "one-more", build()).await.expect("应造出客户端");
+        let items = items.lock().unwrap();
+        assert_eq!(items.len(), 1, "满了之后只留最新的这一条");
+        assert!(items.contains_key("one-more"));
+    }
+
+    /// 造客户端失败时什么都不进缓存，下次还会重试
+    #[tokio::test]
+    async fn a_failed_build_leaves_the_cache_untouched() {
+        let items = Mutex::new(HashMap::new());
+        let build = || ready(Err("build failed".to_string()));
+        assert!(cached_client(&items, "account-a", build()).await.is_err());
+        assert!(items.lock().unwrap().is_empty());
+    }
+}
