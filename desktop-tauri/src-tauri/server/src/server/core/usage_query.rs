@@ -111,6 +111,20 @@ pub fn resolve_batch_targets(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    resolve_batch_targets_from(&accounts, provider, id)
+}
+
+/// 与 [`resolve_batch_targets`] 同一份口径，只是账号集合由调用方给（**不读库**）。
+///
+/// `sweep_due` 每 10 秒已经为了 Token 事实表读过一次全量账号（`list_accounts()`
+/// 要整表读 `accounts.data`、逐个解密 + 解析），原来 `resolve_batch_targets` 又整表
+/// 读一遍 —— 同一轮里把这份数据读盘解密两遍，账号多、数据大时这不是小开销。
+/// 走快照入口后只剩一次，判定逻辑仍是同一份实现，两条路径不会漂。
+pub fn resolve_batch_targets_from(
+    accounts: &[Value],
+    provider: Option<&str>,
+    id: Option<&str>,
+) -> Result<(Vec<Value>, usize), TargetError> {
     // provider 缺失的账号按默认 provider 归属（与 store 的兜底口径一致：
     // 旧记录没有这个字段），否则它们会在两种过滤下都被漏掉
     let in_scope = |account: &Value| match provider {
@@ -140,9 +154,9 @@ pub fn resolve_batch_targets(
     // 目标集合 = 范围内全部**可用**账号（不看 enabled，见函数头）；
     // skipped 记的是范围内不可用的数量，供界面说清「为什么少了几行」
     let (mut targets, mut skipped) = (Vec::new(), 0usize);
-    for account in accounts.into_iter().filter(in_scope) {
-        if is_available(&account) {
-            targets.push(account);
+    for account in accounts.iter().filter(|account| in_scope(account)) {
+        if is_available(account) {
+            targets.push(account.clone());
         } else {
             skipped += 1;
         }
@@ -559,51 +573,64 @@ pub fn spawn_sweeper(store: AccountStore) {
 ///   ② **Token 自动禁用判定**（`enforce_token_disable`）：disable 档命中
 ///      （当前窗口消耗 ≥ 阈值）就把账号禁用 —— 与余额禁用同一条硬动作语义。
 async fn sweep_due(store: &AccountStore) {
-    usage_records::prune_orphans();
-    let now = logging::now_ms();
-    // 全量账号快照（不看启用 / 可用）：Token 事实表要覆盖所有配了规则的账号，
-    // 包括禁用的 —— 用户重新启用时读数已经在，不用等下一轮刷新才生效
-    let all_accounts: Vec<Value> = store
-        .list_accounts()
-        .get("accounts")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    limiter::refresh(&all_accounts);
-    limiter::enforce_disable(store, &all_accounts);
-    let kinds = limiter::enabled_token_kinds(&all_accounts);
-    if !kinds.is_empty() {
-        limiter::refresh_token_facts(&kinds);
-        enforce_token_disable(store, &all_accounts, now);
-    }
-    // 系统高负载或虚拟内存紧张时暂停自动用量轮询，防止继续触发脚本插件或网络请求。
-    if crate::server::core::runtime_capacity::limits().background == 0 {
-        return;
-    }
-    let records = usage_records::cached_snapshot();
-    let candidates: Vec<(Value, i64, i64)> = match resolve_batch_targets(store, None, None) {
-        Ok((targets, _skipped)) => targets,
-        Err(_) => return, // 目标集合解析失败（库不可用等）：这一轮什么都不做
-    }
-    .into_iter()
-    .filter(supports_usage)
-    .filter(|account| !crate::server::core::plugin_host::operations::active_for_provider(
-        account.get("provider").and_then(Value::as_str).unwrap_or("")))
-    .filter(|account| account.get("needsRelogin").and_then(Value::as_bool) != Some(true))
-    .filter_map(|account| {
-        let interval = usage_records::query_interval_of(&account)?;
-        let id = account.get("id").and_then(Value::as_str)?;
-        if recovery::waiting_for_change(store, id) { return None; }
-        let last_attempt_at = records.get(id).map(|record| record.last_attempt_at).unwrap_or(0);
-        Some((account, interval, last_attempt_at))
+    // 这一整块是同步重活（整表读账号并解密解析、限流事实重算、Token 事实聚合），
+    // 原来直接跑在 Tokio 的异步 worker 上：账号多、数据大时一轮就能把这个 worker
+    // 占住上秒，在跑的流式转发跟着卡住。放进 blocking 池，异步 worker 不再被占。
+    let store = store.clone();
+    let blocking_store = store.clone();
+    let candidates = tokio::task::spawn_blocking(move || {
+        usage_records::prune_orphans();
+        let now = logging::now_ms();
+        // 全量账号快照（不看启用 / 可用）：Token 事实表要覆盖所有配了规则的账号，
+        // 包括禁用的 —— 用户重新启用时读数已经在，不用等下一轮刷新才生效
+        let all_accounts: Vec<Value> = blocking_store
+            .list_accounts()
+            .get("accounts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        limiter::refresh(&all_accounts);
+        limiter::enforce_disable(&blocking_store, &all_accounts);
+        let kinds = limiter::enabled_token_kinds(&all_accounts);
+        if !kinds.is_empty() {
+            limiter::refresh_token_facts(&kinds);
+            enforce_token_disable(&blocking_store, &all_accounts, now);
+        }
+        // 系统高负载或虚拟内存紧张时暂停自动用量轮询，防止继续触发脚本插件或网络请求。
+        if crate::server::core::runtime_capacity::limits().background == 0 {
+            return None;
+        }
+        let records = usage_records::cached_snapshot();
+        // 复用上面那份快照，不再整表读一遍账号
+        let candidates: Vec<(Value, i64, i64)> = match resolve_batch_targets_from(&all_accounts, None, None) {
+            Ok((targets, _skipped)) => targets,
+            Err(_) => return None, // 目标集合解析失败（库不可用等）：这一轮什么都不做
+        }
+        .into_iter()
+        .filter(supports_usage)
+        .filter(|account| !crate::server::core::plugin_host::operations::active_for_provider(
+            account.get("provider").and_then(Value::as_str).unwrap_or("")))
+        .filter(|account| account.get("needsRelogin").and_then(Value::as_bool) != Some(true))
+        .filter_map(|account| {
+            let interval = usage_records::query_interval_of(&account)?;
+            let id = account.get("id").and_then(Value::as_str)?;
+            if recovery::waiting_for_change(&blocking_store, id) { return None; }
+            let last_attempt_at = records.get(id).map(|record| record.last_attempt_at).unwrap_or(0);
+            Some((account, interval, last_attempt_at))
+        })
+        .collect();
+        Some((candidates, now))
     })
-    .collect();
+    .await
+    .ok()
+    .flatten();
+    let Some((candidates, now)) = candidates else { return };
     let due = schedule::select_due(candidates, now);
     if due.is_empty() {
         return;
     }
     for account in &due {
-        run::start(store, account, false, false);
+        run::start(&store, account, false, false);
     }
 }
 
@@ -743,6 +770,68 @@ mod tests {
     use crate::server::db::Db;
     use crate::server::errors::GatewayError;
     use tempfile::TempDir;
+
+    /// `sweep_due` 已经拿了一份全量账号快照，`resolve_batch_targets` 却又整表读一遍
+    /// —— 每 10 秒把全量 `accounts.data` 读盘 + 解密 + 解析两遍。
+    /// `resolve_batch_targets_from` 必须与走 store 的那条**逐项等价**，
+    /// 否则两条路径口径漂移，「跳过了几个账号」这类读数就对不上了。
+    #[test]
+    fn resolve_from_snapshot_matches_the_store_reading_path() {
+        let directory = TempDir::new().expect("临时目录");
+        let db = Db::open(&directory.path().join("agent2api.db")).expect("打开库失败");
+        let store = AccountStore::with_db(Some(db.clone()));
+        for (id, provider) in [("a1", "codearts"), ("a2", "trae"), ("a3", "workbuddy")] {
+            seed_account(&db, id, provider);
+        }
+        // 一个不可用账号：应计入 skipped 而不是目标集合
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO accounts(id, provider, priority, enabled, added_at, data)
+                 VALUES('a4', 'trae', 1, 1, 1, ?1)",
+                rusqlite::params![json!({
+                    "id": "a4", "provider": "trae", "name": "broken",
+                    "refreshToken": "", "enabled": true, "available": false, "priority": 1
+                }).to_string()],
+            )
+        })
+        .expect("db open")
+        .expect("insert account");
+
+        let snapshot = store
+            .list_accounts()
+            .get("accounts")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+
+        for provider in [None, Some("trae")] {
+            let (from_store, skipped_store) =
+                resolve_batch_targets(&store, provider, None).expect("store 路径应成功");
+            let (from_snapshot, skipped_snapshot) =
+                resolve_batch_targets_from(&snapshot, provider, None).expect("快照路径应成功");
+            assert_eq!(skipped_store, skipped_snapshot, "provider={provider:?} 的 skipped 应一致");
+            let ids = |accounts: &[Value]| {
+                let mut ids: Vec<String> = accounts
+                    .iter()
+                    .filter_map(|account| account.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect();
+                ids.sort();
+                ids
+            };
+            assert_eq!(ids(&from_store), ids(&from_snapshot), "provider={provider:?} 的目标集合应一致");
+        }
+
+        // 指定 id 的路径同样要等价
+        let (from_store, _) = resolve_batch_targets(&store, None, Some("a2")).expect("store 路径应成功");
+        let (from_snapshot, _) = resolve_batch_targets_from(&snapshot, None, Some("a2")).expect("快照路径应成功");
+        assert_eq!(from_store.len(), 1);
+        assert_eq!(from_snapshot.len(), 1);
+        assert_eq!(from_snapshot[0].get("id").and_then(Value::as_str), Some("a2"));
+
+        // 不存在的 id 两条路径都要报 404
+        assert_eq!(resolve_batch_targets(&store, None, Some("nope")).unwrap_err().status_code, 404);
+        assert_eq!(resolve_batch_targets_from(&snapshot, None, Some("nope")).unwrap_err().status_code, 404);
+    }
 
     fn seed_account(db: &Db, id: &str, provider: &str) {
         let data = json!({
