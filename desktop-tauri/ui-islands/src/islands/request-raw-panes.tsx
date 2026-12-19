@@ -166,17 +166,48 @@ export function RequestEmpty({ text, loading = false }: { text: string; loading?
   )
 }
 
-export function RawPane({
-  state,
+export function RawExportButton({
+  data,
   row = null,
   raw,
+}: {
+  data: DebugTraffic
+  row?: RequestRow | null
+  raw?: RawState
+}) {
+  const handleExportJson = React.useCallback(() => {
+    try {
+      const payload = buildRawTrafficExport({ traffic: data, row, raw })
+      const filename = buildRawTrafficExportFilename(payload.request_id, data.ts ?? row?.ts)
+      downloadRawTrafficJson(payload, filename)
+      toast(t('已导出 {filename}（外发前请核查下游正文）', { filename }), 'ok')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      toast(t('导出失败：{error}', { error: message }), 'err')
+    }
+  }, [data, row, raw])
+
+  return (
+    <Button
+      type='button'
+      variant='outline'
+      className='shrink-0 gap-1.5'
+      onClick={handleExportJson}
+      title={t('合并导出上游报文与下游正文为 JSON；外发前请核查下游正文')}
+    >
+      <DownloadIcon />
+      <span>{t('导出 JSON')}</span>
+    </Button>
+  )
+}
+
+export function RawPane({
+  state,
   running = false,
   debugOn = null,
   onRetry,
 }: {
   state: DebugState
-  row?: RequestRow | null
-  raw?: RawState
   running?: boolean
   debugOn?: boolean | null
   onRetry?: () => void
@@ -194,19 +225,6 @@ export function RawPane({
     })
     return { segments, totalBytes }
   }, [data])
-
-  const handleExportJson = React.useCallback(() => {
-    if (!data) return
-    try {
-      const payload = buildRawTrafficExport({ traffic: data, row, raw })
-      const filename = buildRawTrafficExportFilename(payload.request_id, data.ts ?? row?.ts)
-      downloadRawTrafficJson(payload, filename)
-      toast(t('已导出 {filename}', { filename }), 'ok')
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      toast(t('导出失败：{error}', { error: message }), 'err')
-    }
-  }, [data, row, raw])
 
   if (state === 'idle' || state === 'loading') {
     return <RequestEmpty text={t('正在读取…')} loading />
@@ -248,24 +266,11 @@ export function RawPane({
 
   return (
     <div className='flex flex-col gap-4'>
-      <div className='flex flex-wrap items-start justify-between gap-2 border-b border-hairline pb-2.5'>
-        {meta.length > 0 ? (
-          <div className='min-w-0 flex-1 text-xs leading-[1.7] break-all text-subtle'>
-            {meta.map((line, index) => <div key={index}>{line}</div>)}
-          </div>
-        ) : <div className='flex-1' />}
-        <Button
-          type='button'
-          variant='outline'
-          size='xs'
-          className='shrink-0 gap-1'
-          onClick={handleExportJson}
-          title={t('将请求头、请求体、响应头、响应体与元信息合并导出为单个 JSON 文件')}
-        >
-          <DownloadIcon />
-          <span>{t('导出 JSON')}</span>
-        </Button>
-      </div>
+      {meta.length > 0 ? (
+        <div className='border-b border-hairline pb-2.5 text-xs leading-[1.7] break-all text-subtle'>
+          {meta.map((line, index) => <div key={index}>{line}</div>)}
+        </div>
+      ) : null}
       {computed.segments.map(seg => {
         const defaultCollapsed = seg.bytes > SINGLE_COLLAPSE_BYTES
           || (computed.totalBytes > TOTAL_COLLAPSE_BYTES && seg.bytes > LARGE_TOTAL_SEG_BYTES)

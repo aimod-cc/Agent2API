@@ -7,7 +7,7 @@ import {
 } from '@ui'
 import { t } from '../i18n'
 import {
-  PreviewPane, RawPane, RequestDebugSwitch, hasDebugTraffic, extractFallbackPayloadText,
+  PreviewPane, RawExportButton, RawPane, RequestDebugSwitch, hasDebugTraffic, extractFallbackPayloadText,
   type RawState, type DebugState, type DebugTraffic,
 } from './request-raw-panes'
 import { useSettings } from './settings-state'
@@ -456,6 +456,7 @@ function RequestDetail({
   )
 
   const canNav = navEntries.length > 1 && target.index >= 0
+  const debugData = typeof debug === 'object' && debug !== null && 'data' in debug ? debug.data : null
   const footerHint = actionHint || (active === 'raw' ? rawHint : '')
   const requestKey = `${target.token}:${target.id || rowIdentity(detailRow)}`
 
@@ -541,7 +542,7 @@ function RequestDetail({
             {showRawTab && visitedTabs.has('raw') ? (
               <section hidden={active !== 'raw'} className='min-w-0 shrink-0'>
                 <DetailErrorBoundary key={`raw:${requestKey}`} scope='pane' getCopyText={getFallbackCopyText}>
-                  <RawPane state={debug} row={detailRow} raw={raw} running={running} debugOn={debugOn} onRetry={refreshDebug} />
+                  <RawPane state={debug} running={running} debugOn={debugOn} onRetry={refreshDebug} />
                 </DetailErrorBoundary>
               </section>
             ) : null}
@@ -552,6 +553,9 @@ function RequestDetail({
               <span className='min-w-0 text-[11.5px] leading-snug text-muted-foreground'>{footerHint}</span>
             ) : null}
             <div className='mr-auto' />
+            {active === 'raw' && debugData ? (
+              <RawExportButton data={debugData} row={detailRow} raw={raw} />
+            ) : null}
             {running ? (
               <Button variant='destructive' disabled={terminate !== 'idle'}
                 onClick={() => { void handleTerminate() }} title={t('断开上游连接，明细记为「请求已被手动终止」')}>
