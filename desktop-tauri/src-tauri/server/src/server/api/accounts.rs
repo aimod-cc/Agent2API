@@ -17,6 +17,7 @@
 //!   GET    /api/accounts/usage/snapshot 最近一次**定时查询**的结果快照（形状同 usage）
 //!   GET    /api/accounts/connections     逐账号活跃连接数（账号页「连接数」列，2 秒轮询）
 //!   POST   /api/accounts/checkin        签到（串行，跳过国际版与范围外的提供商）{ id? }
+//!   POST   /api/accounts/checkin/cancel 叫停正在跑的手动批量签到（{ cancelled }）
 //!   PATCH  /api/accounts/{id}           修改账号属性 { name?, priority?, enabled?, proxy? }
 //!   POST   /api/accounts/{id}/move      与相邻账号交换优先级 { direction: 'up' | 'down' }
 //!   DELETE /api/accounts/{id}           删除账号
@@ -49,6 +50,8 @@
 //!   ② `usage` 的「没有可用凭证」分支**不带 name 键**（Node 那条早退 return
 //!      就没带），别顺手补齐，详见 `query_usage_for`。
 
+use std::future::Future;
+
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::Method;
@@ -58,7 +61,8 @@ use serde_json::{json, Map, Value};
 pub use super::accounts_batch::batch_accounts;
 
 use crate::server::core::account_store::AccountStoreError;
-use crate::server::core::billing::checkin;
+use crate::server::core::auto_checkin::{CHECKIN_BUSY_MESSAGE, CHECKIN_BUSY_STATUS, ManualBatch};
+use crate::server::core::billing::checkin::{self, BatchControl, CheckinError};
 use crate::server::core::proxies::ProxyConfigError;
 use crate::server::core::providers::adapter::adapter_for;
 use crate::server::core::providers::zcode;
@@ -454,6 +458,7 @@ pub async fn dispatch(
         ("GET", "connections") => return account_connections(&state),
         ("GET", "codex-switch/status") => return codex_switch_status(&state, query).await,
         ("POST", "checkin") => return accounts_checkin(&state, body).await,
+        ("POST", "checkin/cancel") => return accounts_checkin_cancel(&state),
         _ => {}
     }
 
@@ -1395,6 +1400,9 @@ pub async fn refresh_expiring_accounts(state: &ServerState) -> Response {
 /// 返回 `{results, succeeded, active, total, skipped}`；`active` 是 WorkBuddy
 /// 国际版完成免费模型保活的数量，不等同于普通签到领取成功数。
 ///
+/// id 为空的批量与定时签到互斥：已经有一轮在跑时不再叠一轮上去，回
+/// 400「签到正在执行中，请稍候」（见 `run_manual_checkin`）。
+///
 /// 执行体是 `core::billing::checkin::run_checkin` —— 与定时签到共用同一段逻辑
 /// （Node 版也是 `createAutoCheckin({ runCheckin: accountRoutes.runCheckin })`）。
 /// 差异只有一处：Node 的整个 handler 在 try 里，抛出的 AccountStoreError
@@ -1445,16 +1453,67 @@ pub async fn accounts_checkin(state: &ServerState, body: &Bytes) -> Response {
     // 「到点触发 / 启动补签」在时间线上区分开。
     // source 是签到记录台账的触发来源（单签 single / 批量 manual）。
     let source = if id.is_some() { "single" } else { "manual" };
-    match checkin::run_checkin(
-        state.store(),
-        state.billing(),
-        providers.as_slice(),
-        id.as_deref(),
-        "手动签到",
-        source,
-    )
+    let (providers, id) = (providers.as_slice(), id.as_deref());
+    run_manual_checkin(state, id.is_none(), move |control| {
+        checkin::run_checkin_selected(
+            state.store(),
+            state.billing(),
+            providers,
+            id,
+            "手动签到",
+            source,
+            None,
+            control.unwrap_or_default(),
+        )
+    })
     .await
-    {
+}
+
+/// POST /api/accounts/checkin/cancel —— 叫停正在跑的手动批量签到
+///
+/// 回 `{ cancelled }`：有手动批量在跑、这次叫停算数是 `true`；没有是 `false`
+/// （重复点、或者定时签到那一轮在跑）。执行体在两个账号之间看一眼叫停标志，
+/// 停下来之后带着已有的结果照常应答，见 `run_manual_checkin`。
+pub fn accounts_checkin_cancel(state: &ServerState) -> Response {
+    ok_json(json!({ "cancelled": state.auto_checkin().cancel_manual_batch() }))
+}
+
+/// 手动签到的落点。
+///
+/// `batch`（账号页「全部签到」与签到中心的批量动作）：整轮占着「执行中」标记
+/// （`AutoCheckin::try_claim`）。定时签到那一侧看到标记被占就跳过本轮，到点的账号
+/// 下一拍再签；并发的第二次手动批量也不再开跑，按「正在执行中」应答 —— 状态码与
+/// 文案和 `/api/auto-checkin/run`、条目的「立即执行」是同一套。
+/// 批量还带一份「什么时候停」的控制项交给执行体：到时间预算、或者被
+/// `/api/accounts/checkin/cancel` 叫停，就不再开新账号，把已有的结果带回去。
+///
+/// 单账号定点签到（`id` 非空）不占标记：只签一个账号很快，用户点某一个账号的
+/// 「签到」时不该因为别处有一轮在跑被挡回来。也就没有控制项（`None`）。
+///
+/// `run` 收到控制项、交出执行体；执行体的结果 → 应答（成功原样，失败走管理信封）。
+async fn run_manual_checkin<F, Fut>(state: &ServerState, batch: bool, run: F) -> Response
+where
+    F: FnOnce(Option<BatchControl>) -> Fut,
+    Fut: Future<Output = Result<Value, CheckinError>>,
+{
+    if batch {
+        // 抢不到：已经有一轮在跑（定时的那一轮，或另一次手动批量）
+        let Some(batch) = state.auto_checkin().try_start_manual_batch() else {
+            return management_error(CHECKIN_BUSY_STATUS, CHECKIN_BUSY_MESSAGE);
+        };
+        let control = batch.control();
+        return checkin_response(Some(batch), run(Some(control))).await;
+    }
+    checkin_response(None, run(None)).await
+}
+
+/// `_batch` 是这一轮占着的「执行中」标记与叫停标志的登记，作为参数跟着 `run`
+/// 活到函数结束：执行体跑完，或者请求被取消、执行体半路被丢，才放开与注销。
+async fn checkin_response(
+    _batch: Option<ManualBatch>,
+    run: impl Future<Output = Result<Value, CheckinError>>,
+) -> Response {
+    match run.await {
         Ok(result) => ok_json(result),
         Err(error) => management_error(error.status_code, error.message),
     }
@@ -2039,5 +2098,445 @@ pub fn remove_missing_plugin_accounts(state: &ServerState) -> Response {
     match state.store().remove_missing_plugin_accounts() {
         Ok(result) => ok_json(result),
         Err(error) => store_error(error),
+    }
+}
+
+#[cfg(test)]
+mod manual_checkin_tests {
+    //! 手动签到这条路由的三个约定（[`super::run_manual_checkin`]）：
+    //! 与定时签到互斥（占「执行中」标记）、带时间预算、可以被叫停。
+    //!
+    //! 用例里的「签到」是一个自己可控的执行体：拿到控制项之后报告开跑，然后停在半路
+    //! 等人放行 —— 这样才能在它「正在跑」的那段时间里看标记、叫停、发第二次请求。
+    //! 服务状态只能在 `test_support::isolated` 给出的隔离进程里建（配置快照是进程级状态）。
+
+    use std::future::Future;
+    use std::sync::Mutex;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    use axum::body::Bytes;
+    use axum::response::Response;
+    use serde_json::{json, Value};
+
+    use super::{accounts_checkin, accounts_checkin_cancel, run_manual_checkin};
+    use crate::server::ServerState;
+    use crate::server::config;
+    use crate::server::core::account_store::AccountStore;
+    use crate::server::core::auth::AuthService;
+    use crate::server::core::auto_checkin::AutoCheckin;
+    use crate::server::core::billing::{
+        checkin::{BatchControl, CheckinError, StopReason},
+        BillingService,
+    };
+    use crate::server::core::login::LoginService;
+    use crate::server::core::update::UpdateManager;
+    use crate::server::core::upstream::UpstreamService;
+    use crate::server::db::Db;
+    use crate::server::request_stats::{RequestStats, Retention};
+    use crate::test_support::{isolated, runtime};
+
+    const BUSY: &str = "签到正在执行中，请稍候";
+
+    /// 执行体收到的控制项。用例的假执行体把它存进来，观察的一方再取出来核对。
+    type ControlSlot = Arc<Mutex<Option<BatchControl>>>;
+
+    fn slot() -> ControlSlot {
+        Arc::new(Mutex::new(None))
+    }
+
+    fn control_of(slot: &ControlSlot) -> Option<BatchControl> {
+        slot.lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    /// 一个只带临时库的服务状态：没有账号，真的签到执行体一行都不会跑。
+    fn isolated_state() -> (tempfile::TempDir, ServerState) {
+        crate::server::logging::process_started_at();
+        let dir = tempfile::tempdir().expect("创建临时目录失败");
+        let db = Db::open(&dir.path().join("agent2api.db")).expect("打开库失败");
+        config::init(Some(db.clone()));
+        let store = AccountStore::with_db(Some(db.clone()));
+        let auth = AuthService::new(store.clone());
+        let billing = BillingService::new(auth.clone());
+        let state = ServerState {
+            port: 0,
+            panel_port: None,
+            host: "127.0.0.1".parse().unwrap(),
+            local_panel: false,
+            config_dir: dir.path().to_path_buf(),
+            ui_dir: None,
+            ui_assets: None,
+            login: LoginService::new(store.clone()),
+            upstream: UpstreamService::new(store.clone(), auth.clone()),
+            auto_checkin: AutoCheckin::new(store.clone(), billing.clone()),
+            update: UpdateManager::new(dir.path().join("updates")),
+            store,
+            auth,
+            billing,
+            request_stats: Arc::new(RequestStats::with_db(Some(db.clone()), Retention::default)),
+            advertisements: crate::server::core::advertisements::AdvertisementCache::new(Some(
+                db.clone(),
+            )),
+            docs: crate::server::core::docs::DocsCache::new(Some(db.clone())),
+            panel_events_stop: tokio_util::sync::CancellationToken::new(),
+            drain_cutoff: tokio_util::sync::CancellationToken::new(),
+            db: Some(db),
+            upgrade_pending: Arc::new(AtomicBool::new(false)),
+            startup_maintenance: Arc::new(AtomicBool::new(false)),
+        };
+        (dir, state)
+    }
+
+    async fn body_of(response: Response) -> Value {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("读取响应体");
+        serde_json::from_slice(&bytes).expect("响应体是 JSON")
+    }
+
+    /// 叫停接口的应答（管理信封里的 `data.cancelled`）
+    async fn cancel_of(state: &ServerState) -> bool {
+        body_of(accounts_checkin_cancel(state)).await["data"]["cancelled"]
+            .as_bool()
+            .expect("叫停接口应当回 { cancelled }")
+    }
+
+    /// 状态码与管理信封里的 `error` 文案（成功应答里没有这个键 → `None`）
+    async fn status_and_error(response: Response) -> (u16, Option<String>) {
+        let status = response.status().as_u16();
+        let body = body_of(response).await;
+        (
+            status,
+            body.get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        )
+    }
+
+    /// 一轮「卡在半路」的签到：记下控制项、报告自己开跑了，然后停在半路等 `release` ——
+    /// 像账号多、上游慢的时候那样。它自己不碰任何账号。
+    async fn hanging_checkin(
+        control: Option<BatchControl>,
+        slot: ControlSlot,
+        started: tokio::sync::watch::Sender<bool>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<Value, CheckinError> {
+        *slot.lock().unwrap_or_else(|error| error.into_inner()) = control;
+        let _ = started.send(true);
+        let _ = release.await;
+        Ok(json!({
+            "results": [],
+            "succeeded": 0,
+            "active": 0,
+            "total": 0,
+            "skipped": 0,
+        }))
+    }
+
+    /// 起一轮卡在半路的签到，等它报告「已经开跑」之后做 `while_running` 里的事，
+    /// 最后放它跑完，交回它自己的应答。
+    async fn checkin_with_observer(
+        state: &ServerState,
+        batch: bool,
+        slot: ControlSlot,
+        while_running: impl Future<Output = ()>,
+    ) -> Response {
+        let (started, mut in_flight) = tokio::sync::watch::channel(false);
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let executor_slot = slot.clone();
+        let (response, ()) = tokio::join!(
+            run_manual_checkin(state, batch, move |control| {
+                hanging_checkin(control, executor_slot, started, released)
+            }),
+            async {
+                in_flight.changed().await.expect("签到应当已经开跑");
+                while_running.await;
+                let _ = release.send(());
+            },
+        );
+        response
+    }
+
+    /// 定时签到那一轮正在跑的时候，手动批量不再叠一轮上去 —— 否则同一批账号
+    /// 被两边同时签。那一轮结束后手动批量照常。
+    #[test]
+    fn a_manual_batch_is_refused_while_a_round_is_running() {
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_manual_batch_is_refused_while_a_round_is_running"
+            ),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+
+                    // 定时签到那一轮正占着「执行中」标记
+                    let scheduled = state
+                        .auto_checkin()
+                        .try_claim()
+                        .expect("此刻没有签到在跑");
+                    let refused = accounts_checkin(&state, &Bytes::from("{}")).await;
+                    drop(scheduled);
+                    assert_eq!(
+                        status_and_error(refused).await,
+                        (400, Some(BUSY.to_string())),
+                        "定时签到正在跑的时候，手动批量不该再叠一轮上去"
+                    );
+
+                    let after = accounts_checkin(&state, &Bytes::from("{}")).await;
+                    assert_eq!(
+                        status_and_error(after).await,
+                        (200, None),
+                        "那一轮结束后手动批量照常"
+                    );
+                });
+            },
+        );
+    }
+
+    /// 手动批量在跑的整段时间里都占着「执行中」标记：定时那一侧不再开跑，
+    /// 第二次手动批量也不再开跑；跑完之后放开。
+    #[test]
+    fn a_manual_batch_holds_the_claim_while_it_runs() {
+        isolated(
+            concat!(module_path!(), "::a_manual_batch_holds_the_claim_while_it_runs"),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+
+                    let response = checkin_with_observer(&state, true, slot(), async {
+                        let service = state.auto_checkin();
+                        assert_eq!(
+                            service.state()["running"],
+                            true,
+                            "批量在跑的整段时间里都该占着「执行中」标记"
+                        );
+                        assert!(
+                            service.run_now().await.is_none(),
+                            "手动批量在跑的时候，定时那一侧不该再开一轮"
+                        );
+                        let second = run_manual_checkin(&state, true, |_| async { Ok(json!({})) }).await;
+                        assert_eq!(
+                            status_and_error(second).await,
+                            (400, Some(BUSY.to_string())),
+                            "第二次手动批量不该叠上去"
+                        );
+                    })
+                    .await;
+                    assert_eq!(
+                        status_and_error(response).await,
+                        (200, None),
+                        "先开跑的那一轮自己应当正常跑完"
+                    );
+
+                    let service = state.auto_checkin();
+                    assert_eq!(
+                        service.state()["running"],
+                        false,
+                        "跑完之后标记要放开"
+                    );
+                    assert!(
+                        service.run_now().await.is_some(),
+                        "跑完之后定时那一侧照常开跑"
+                    );
+                    let again = run_manual_checkin(&state, true, |_| async { Ok(json!({})) }).await;
+                    assert_eq!(status_and_error(again).await, (200, None), "之后的手动批量照常");
+                });
+            },
+        );
+    }
+
+    /// 请求被取消时（客户端断开、面板超时）签到半路被丢，标记必须跟着放开 ——
+    /// 否则此后定时与手动签到一直回「正在执行中」，直到重启。
+    #[test]
+    fn a_manual_batch_dropped_midway_releases_the_claim() {
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_manual_batch_dropped_midway_releases_the_claim"
+            ),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+                    let (started, mut in_flight) = tokio::sync::watch::channel(false);
+                    // 一直不放行：这一轮停在半路
+                    let (_never_released, released) = tokio::sync::oneshot::channel::<()>();
+                    let executor_slot = slot();
+
+                    tokio::select! {
+                        _ = run_manual_checkin(&state, true, move |control| {
+                            hanging_checkin(control, executor_slot, started, released)
+                        }) => {
+                            panic!("签到停在半路，不该自己结束")
+                        }
+                        () = async {
+                            in_flight.changed().await.expect("签到应当已经开跑");
+                            assert_eq!(
+                                state.auto_checkin().state()["running"],
+                                true,
+                                "签到在跑的时候占着标记"
+                            );
+                        } => {}
+                    }
+                    // select 结束时，没跑完的那一支被整个丢掉 —— 相当于请求被取消
+
+                    let service = state.auto_checkin();
+                    assert_eq!(
+                        service.state()["running"],
+                        false,
+                        "签到被丢掉之后标记要放开"
+                    );
+                    assert!(
+                        service.run_now().await.is_some(),
+                        "之后定时那一侧照常开跑"
+                    );
+                    assert!(!cancel_of(&state).await, "请求都没了，没有可叫停的东西");
+                    let again = run_manual_checkin(&state, true, |_| async { Ok(json!({})) }).await;
+                    assert_eq!(status_and_error(again).await, (200, None), "之后的手动批量照常");
+                });
+            },
+        );
+    }
+
+    /// 单账号定点签到不占标记：别处有一轮在跑，用户点某一个账号的「签到」照常执行，
+    /// 单签在跑的时候定时那一侧也照常开跑，叫停接口也不管它。
+    #[test]
+    fn a_single_account_checkin_does_not_take_the_claim() {
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_single_account_checkin_does_not_take_the_claim"
+            ),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+
+                    // 别处有一轮在跑。单签不该在入口被「正在执行中」挡回来，
+                    // 而是照常走到执行体 —— 空库里没有这个账号，执行体给 404
+                    let scheduled = state
+                        .auto_checkin()
+                        .try_claim()
+                        .expect("此刻没有签到在跑");
+                    let single = accounts_checkin(
+                        &state,
+                        &Bytes::from(r#"{"id":"no-such-account"}"#),
+                    )
+                    .await;
+                    drop(scheduled);
+                    assert_eq!(
+                        status_and_error(single).await,
+                        (404, Some("账号不存在".to_string())),
+                        "单签不该被「正在执行中」挡回来"
+                    );
+
+                    let slot = slot();
+                    let response = checkin_with_observer(&state, false, slot.clone(), async {
+                        let service = state.auto_checkin();
+                        assert_eq!(
+                            service.state()["running"],
+                            false,
+                            "单签在跑的时候不占标记"
+                        );
+                        assert!(
+                            service.run_now().await.is_some(),
+                            "单签在跑的时候定时那一侧照常开跑"
+                        );
+                        assert!(
+                            control_of(&slot).is_none(),
+                            "单签不占标记，也就没有控制项"
+                        );
+                        assert!(!cancel_of(&state).await, "叫停接口不管单签");
+                    })
+                    .await;
+                    assert_eq!(status_and_error(response).await, (200, None));
+                });
+            },
+        );
+    }
+
+    /// 叫停接口只认正在跑的手动批量：叫停之后，执行体手里的控制项在下一个账号之前
+    /// 就会停下来；跑完之后再叫停无事可做。
+    #[test]
+    fn the_cancel_endpoint_stops_the_running_manual_batch() {
+        isolated(
+            concat!(
+                module_path!(),
+                "::the_cancel_endpoint_stops_the_running_manual_batch"
+            ),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+                    assert!(!cancel_of(&state).await, "没有手动批量在跑的时候，叫停无事可做");
+
+                    let slot = slot();
+                    let response = checkin_with_observer(&state, true, slot.clone(), async {
+                        let control = control_of(&slot).expect("执行体应当拿到这一轮的控制项");
+                        assert_eq!(control.stop_reason(), None, "还没叫停的时候不该停");
+                        assert!(cancel_of(&state).await);
+                        assert_eq!(
+                            control.stop_reason(),
+                            Some(StopReason::Cancelled),
+                            "叫停之后，执行体在下一个账号之前就会停"
+                        );
+                        assert!(cancel_of(&state).await, "重复叫停还是算数");
+                    })
+                    .await;
+                    assert_eq!(
+                        status_and_error(response).await,
+                        (200, None),
+                        "叫停不改变这一轮自己的应答"
+                    );
+                    assert!(!cancel_of(&state).await, "跑完之后没有可叫停的");
+                });
+            },
+        );
+    }
+
+    /// 定时签到那一轮不归叫停接口管：接口如实回 `false`，那一轮照常跑到结束。
+    #[test]
+    fn a_scheduled_round_is_not_affected_by_the_cancel_endpoint() {
+        isolated(
+            concat!(
+                module_path!(),
+                "::a_scheduled_round_is_not_affected_by_the_cancel_endpoint"
+            ),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+                    let scheduled = state
+                        .auto_checkin()
+                        .try_claim()
+                        .expect("此刻没有签到在跑");
+                    assert!(!cancel_of(&state).await);
+                    drop(scheduled);
+                });
+            },
+        );
+    }
+
+    /// 手动批量拿到的控制项带时间预算：桌面壳的请求上限是 60 秒，一整轮要能在那之前
+    /// 停下来把已有的结果带回去。
+    #[test]
+    fn a_manual_batch_gets_a_budgeted_control() {
+        isolated(
+            concat!(module_path!(), "::a_manual_batch_gets_a_budgeted_control"),
+            || {
+                runtime().block_on(async {
+                    let (_dir, state) = isolated_state();
+                    let slot = slot();
+                    let response = checkin_with_observer(&state, true, slot.clone(), async {
+                        assert!(
+                            control_of(&slot)
+                                .expect("执行体应当拿到这一轮的控制项")
+                                .has_deadline(),
+                            "手动批量的控制项应当带时间预算"
+                        );
+                    })
+                    .await;
+                    assert_eq!(status_and_error(response).await, (200, None));
+                });
+            },
+        );
     }
 }

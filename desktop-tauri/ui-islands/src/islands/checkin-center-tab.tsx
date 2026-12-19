@@ -3,7 +3,7 @@ import {
   Button, Card, CardAction, CardFooter, CardHeader, CardTitle, Empty, SegmentedControl,
 } from '@ui'
 import {
-  growthOf, loadCenter, runAllCheckin, store,
+  cancelAllCheckin, growthOf, loadCenter, runAllCheckin, store,
 } from './checkin-store'
 import {
   formatTime,
@@ -481,6 +481,11 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
                     >
                       {runningAll ? t('签到中…') : t('全部签到')}
                     </Button>
+                    {runningAll && (
+                      <Button size="sm" variant="outline" onClick={() => void cancelAllCheckin()}>
+                        {t('停止')}
+                      </Button>
+                    )}
                     <SegmentedControl
                       aria-label={t('按签到状态筛选')}
                       options={filterOptions(['全部', '已签到', '未签到'], dailyScopedTotal, dailyScopedDone)}

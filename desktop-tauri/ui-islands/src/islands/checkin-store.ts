@@ -86,6 +86,8 @@ export type GrowthTask = {
 type CheckinBridge = {
   getCheckinCenter?: () => Promise<CheckinCenter | null | undefined>
   checkinAllAccounts?: (arg?: string | { id?: string; provider?: string; providers?: string[] }) => Promise<CheckinRunResult | null | undefined>
+  /** 叫停正在跑的「全部签到」；回 `{ cancelled }`（这次叫停算不算数） */
+  stopCheckinAll?: () => Promise<{ cancelled?: boolean } | null | undefined>
   updateAccount?: (id: string, patch: Record<string, unknown>) => Promise<unknown>
   runCheckinActivity?: (id: string, mode: string) => Promise<CheckinRunResult | null | undefined>
   getCheckinActivityStatus?: (id: string) => Promise<ActivityRunStatus | undefined>
@@ -156,6 +158,10 @@ type CheckinRunResult = CheckinResultRow & {
   results?: CheckinResultRow[]
   reason?: string
   state?: AutoState
+  /** 批量没签完时的原因：时间预算用完（`deadline`）或被叫停（`cancelled`）；签完了没有这个键 */
+  stopped?: 'deadline' | 'cancelled'
+  /** 批量没签完时，还有多少个账号没轮到 */
+  remaining?: number
 }
 
 type SharedWindow = {
@@ -454,6 +460,15 @@ export async function runAllCheckin(accountId?: string, provider?: string): Prom
   }
 }
 
+/** 叫停正在跑的「全部签到」：后端在两个账号之间看一眼叫停标志，带着已有的结果照常应答 */
+export async function cancelAllCheckin(): Promise<void> {
+  try {
+    await bridge().stopCheckinAll?.()
+  } catch (error) {
+    toast(`停止失败：${errorMessage(error)}`, 'err')
+  }
+}
+
 /** 切换单账号「参与签到」开关（关闭后跳过定时与全部签到，不影响手动单签） */
 export async function toggleAccountCheckinEnabled(accountId: string, enabled: boolean): Promise<void> {
   if (store.saving) return
@@ -500,7 +515,7 @@ function rowMessage(row: CheckinResultRow): string {
 }
 
 /** 提示以逐账号执行结果为准，HTTP 成功仅表示整轮执行完毕。 */
-function reportRunResult(result: CheckinRunResult | null | undefined, single = false): void {
+export function reportRunResult(result: CheckinRunResult | null | undefined, single = false): void {
   if (!result) return
   const rows = Array.isArray(result.results) ? result.results
     : result.claim || result.activity || result.error ? [result] : []
@@ -517,6 +532,17 @@ function reportRunResult(result: CheckinRunResult | null | undefined, single = f
   const failedRows = rows.filter(row => !rowCompleted(row) && !rowPending(row))
   const failed = result.failedCount ?? result.failed?.length ?? failedRows.length
   const activeText = active > 0 ? `，日活保活 ${active} 个` : ''
+  if (result.stopped) {
+    // 没签完：时间预算用完先停下，或者用户点了「停止」。说清签到了哪、还剩多少；
+    // 再点一次会从剩下的接着签（后端把今天还没签的排在前面）
+    const failedText = failed > 0 ? `，${failed} 个失败` : ''
+    const progress = `${succeeded}/${total} 个成功${activeText}${failedText}，还有 ${Number(result.remaining) || 0} 个没轮到`
+    toast(
+      result.stopped === 'cancelled' ? `已停止签到：${progress}` : `签到没跑完：${progress}。再点一次接着签`,
+      'warn',
+    )
+    return
+  }
   if (failed > 0) {
     const failures = result.failed?.length ? result.failed : failedRows.map(rowMessage)
     const names = failures.length ? `（${failures.slice(0, 5).join('、')}）` : ''

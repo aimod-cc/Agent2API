@@ -510,6 +510,9 @@ pub struct AutoCheckinConfigError {
 /// run 路由「正在执行中」的状态码：与 Node 的 AutoCheckinConfigError 一致为 400
 pub const CHECKIN_BUSY_STATUS: i32 = 400;
 
+/// 「正在执行中」的文案：`/api/auto-checkin/run`、条目的「立即执行」与手动批量签到三处同一句
+pub const CHECKIN_BUSY_MESSAGE: &str = "签到正在执行中，请稍候";
+
 impl AutoCheckinConfigError {
     fn new(message: impl Into<String>) -> Self {
         Self {
@@ -672,6 +675,8 @@ struct Inner {
     task: Option<tokio::task::JoinHandle<()>>,
     /// 停机标志：stop() 置位后循环退出（幂等；再次 start 会重置）
     stopped: Arc<AtomicBool>,
+    /// 正在跑的手动批量那一轮的叫停标志；没有手动批量在跑时是 `None`
+    manual_cancel: Option<checkin::CancelFlag>,
 }
 
 /// 定时签到服务句柄：内部一把锁 + Clone，与 update / models 同构。
@@ -686,10 +691,10 @@ pub struct AutoCheckin {
     inner: Arc<Mutex<Inner>>,
 }
 
-/// 抢到「执行中」标记的守卫：无论正常返回还是中途被取消（任务 abort），
-/// Drop 时都会把 running 复位 —— 对应 Node 的 `finally { running = false }`，
-/// 同时避免 abort 把 running 永久卡在 true。
-struct RunningGuard {
+/// 抢到「执行中」标记的守卫：无论正常返回还是中途被取消（任务 abort、
+/// 请求被断开），Drop 时都会把 running 复位 —— 对应 Node 的
+/// `finally { running = false }`，同时避免 abort 把 running 永久卡在 true。
+pub(crate) struct RunningGuard {
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -698,6 +703,39 @@ impl Drop for RunningGuard {
         match self.inner.lock() {
             Ok(mut guard) => guard.running = false,
             Err(poisoned) => poisoned.into_inner().running = false,
+        }
+    }
+}
+
+/// 手动批量那一轮的凭据：占着「执行中」标记，并带着这一轮的叫停标志。
+///
+/// 活到执行体结束为止 —— 跑完、出错、或者请求被取消执行体半路被丢，都算。
+pub(crate) struct ManualBatch {
+    claim: RunningGuard,
+    cancel: checkin::CancelFlag,
+}
+
+impl ManualBatch {
+    /// 交给执行体的控制项：带时间预算，可被叫停。
+    pub(crate) fn control(&self) -> checkin::BatchControl {
+        checkin::BatchControl::within(checkin::MANUAL_BATCH_BUDGET).cancellable(self.cancel.clone())
+    }
+}
+
+impl Drop for ManualBatch {
+    /// 先注销叫停标志，再放开「执行中」标记（字段在 Drop 之后按声明顺序释放）——
+    /// 注销之后叫停接口如实回「没有可叫停的」。
+    fn drop(&mut self) {
+        let mut inner = match self.claim.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if inner
+            .manual_cancel
+            .as_ref()
+            .is_some_and(|flag| flag.is_same(&self.cancel))
+        {
+            inner.manual_cancel = None;
         }
     }
 }
@@ -711,6 +749,7 @@ impl AutoCheckin {
                 running: false,
                 task: None,
                 stopped: Arc::new(AtomicBool::new(false)),
+                manual_cancel: None,
             })),
         }
     }
@@ -727,6 +766,43 @@ impl AutoCheckin {
     /// 是否正在执行签到（getState().running）
     fn is_running(&self) -> bool {
         self.lock().running
+    }
+
+    /// 抢「执行中」标记：抢到返回守卫（Drop 时复位），已经有签到在跑返回 `None`。
+    ///
+    /// 定时那一侧（`fire_scoped` / `fire_planned`）与面板上的手动批量签到
+    /// （`api::accounts`）共用这一把：谁先抢到谁跑，另一边按「上一次仍在执行」
+    /// 跳过本轮。
+    pub(crate) fn try_claim(&self) -> Option<RunningGuard> {
+        let mut inner = self.lock();
+        if inner.running {
+            return None;
+        }
+        inner.running = true;
+        Some(RunningGuard {
+            inner: self.inner.clone(),
+        })
+    }
+
+    /// 开一轮手动批量：抢「执行中」标记，并把这一轮的叫停标志登记到句柄上
+    /// （`cancel_manual_batch` 找得到它）。已经有一轮在跑返回 `None`。
+    pub(crate) fn try_start_manual_batch(&self) -> Option<ManualBatch> {
+        let claim = self.try_claim()?;
+        let cancel = checkin::CancelFlag::new();
+        self.lock().manual_cancel = Some(cancel.clone());
+        Some(ManualBatch { claim, cancel })
+    }
+
+    /// 叫停正在跑的手动批量。没有手动批量在跑时什么都不做，返回 `false` ——
+    /// 定时签到那一轮不归这里管（它跑到自己的计划为止）。
+    pub fn cancel_manual_batch(&self) -> bool {
+        match self.lock().manual_cancel.clone() {
+            Some(cancel) => {
+                cancel.cancel();
+                true
+            }
+            None => false,
+        }
     }
 
     // ─── 设置 ───────────────────────────────────────────────

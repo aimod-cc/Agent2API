@@ -730,7 +730,8 @@ pub fn shim_js() -> &'static str {
     noAuthReplay = noAuthReplay || sensitiveLogin || requestPath.indexOf('/api/plugins/desktop-import/chatglm/') === 0
       || requestPath.indexOf('/api/plugins/enrollment/') === 0
       || requestMethod === 'POST' && (requestPath === '/api/accounts/refresh' || requestPath === '/api/accounts/refresh-expiring'
-        || requestPath === '/api/accounts/checkin' || requestPath === '/api/checkin-activity'
+        || requestPath === '/api/accounts/checkin' || requestPath === '/api/accounts/checkin/cancel'
+        || requestPath === '/api/checkin-activity'
         || requestPath === '/api/checkin-activity/reset'
         || requestPath === '/api/plugins/tasks/run' || requestPath === '/api/travel-schedule/run'
         || requestPath.endsWith('/growth/travel') || requestPath.endsWith('/growth/task') || requestPath.endsWith('/growth/school')
@@ -2276,6 +2277,7 @@ pub fn shim_js() -> &'static str {
       var body = typeof arg === 'string' ? { id: arg } : (arg && typeof arg === 'object' ? arg : {});
       return call('POST', '/api/accounts/checkin', body);
     },
+    stopCheckinAll: function () { return call('POST', '/api/accounts/checkin/cancel', {}); },
     getCampaignRewards: function (id) {
       return call('GET', '/api/accounts/' + encodeURIComponent(String(id || '')) + '/campaigns');
     },
