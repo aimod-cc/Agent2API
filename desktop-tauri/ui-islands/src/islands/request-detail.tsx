@@ -541,7 +541,7 @@ function RequestDetail({
             {showRawTab && visitedTabs.has('raw') ? (
               <section hidden={active !== 'raw'} className='min-w-0 shrink-0'>
                 <DetailErrorBoundary key={`raw:${requestKey}`} scope='pane' getCopyText={getFallbackCopyText}>
-                  <RawPane state={debug} running={running} debugOn={debugOn} onRetry={refreshDebug} />
+                  <RawPane state={debug} row={detailRow} raw={raw} running={running} debugOn={debugOn} onRetry={refreshDebug} />
                 </DetailErrorBoundary>
               </section>
             ) : null}
