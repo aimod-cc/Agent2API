@@ -239,6 +239,38 @@ pub async fn read(params: &Value) -> Result<Value, proto::WireError> {
     read_download(id, &download).await
 }
 
+/// io 错误 → 读失败的种类。只有固定的几个名字，不带错误原文（错误码里就用它）。
+fn io_read_failure_kind(error: &std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::UnexpectedEof => "unexpected_eof",
+        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted => "connection_reset",
+        std::io::ErrorKind::BrokenPipe => "broken_pipe",
+        std::io::ErrorKind::TimedOut => "timeout",
+        _ => "read_error",
+    }
+}
+
+/// reqwest 的错误是一条链：外层是它自己的分类（超时 / 建连 / 读响应体），往里才是
+/// hyper 与 io 的原因，越靠里越具体。所以先沿链找认识的 io 错误，找不到再退回外层分类。
+fn read_failure_kind(failure: &reqwest::Error) -> &'static str {
+    if failure.is_timeout() { return "timeout"; }
+    if failure.is_connect() { return "connect"; }
+    let mut source = std::error::Error::source(failure);
+    while let Some(cause) = source {
+        if let Some(error) = cause.downcast_ref::<std::io::Error>() {
+            let kind = io_read_failure_kind(error);
+            if kind != "read_error" { return kind; }
+        }
+        source = cause.source();
+    }
+    if failure.is_body() { "body_read" } else { "read_error" }
+}
+
+/// 与 `provider_http:` 同一种形态：前缀 + 一段 JSON，只放机器可读的分类。
+fn read_failure_code(failure: &reqwest::Error) -> String {
+    format!("stream_read:{}", json!({ "kind": read_failure_kind(failure) }))
+}
+
 async fn read_download(id: &str, download: &Arc<Download>) -> Result<Value, proto::WireError> {
     let result = read_inner(download).await;
     let done = result.as_ref().is_ok_and(|value| value["done"] == true);
@@ -304,8 +336,10 @@ async fn read_inner(download: &Download) -> Result<Value, proto::WireError> {
                 crate::server::core::usage_query::network::classify(&failure, true)) {
                 trace.failed(kind, &egress::describe_error_detail(&failure));
             }
-            Err(if download.sensitive { error("受控账号服务器响应中断") }
-                else { error(egress::describe_error_detail(&failure)) })
+            // 描述照旧（敏感的请求不透出细节），只在错误码里带上是哪一种读失败
+            let code = read_failure_code(&failure);
+            Err(if download.sensitive { proto::WireError::with_code("受控账号服务器响应中断", code) }
+                else { proto::WireError::with_code(egress::describe_error_detail(&failure), code) })
         }
         Err(_) => {
             if let Some(trace) = &download.usage_trace {
@@ -366,7 +400,7 @@ pub fn convert(params: &Value) -> Result<Value, proto::WireError> {
 
 #[cfg(test)]
 mod tests {
-    use super::convert;
+    use super::{convert, io_read_failure_kind, open_body_with_policy, HttpDeadline};
     use serde_json::json;
 
     /// 回归：chat 协议的 `body` 不是对象时回 `bad_params`，而不是按 key 写入。
@@ -393,5 +427,69 @@ mod tests {
         }))
         .expect("对象请求体必须转换成功");
         assert_eq!(converted, json!({ "model": "m", "messages": [] }));
+    }
+
+    /// 读上游响应体中途失败时，错误码要带上是哪一种失败。
+    ///
+    /// 此前读失败一律回 `internal`：插件分不清是上游提前关了连接、连接被重置，
+    /// 还是超时。用本机回环服务造一个「声明 100 字节、只发 7 字节就关连接」的
+    /// 截断响应来验证，不依赖外网。
+    #[tokio::test]
+    async fn truncated_upstream_body_reports_why_the_read_failed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            // 先把请求头读完再回：带着没读的数据关连接，内核发的是 RST 而不是 FIN，
+            // 客户端那边看到的就成了「连接被重置」，这里要造的「响应体被截断」不复现。
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let read = socket.read(&mut buf).await.unwrap();
+                assert!(read > 0, "客户端没发完请求头就断了");
+                request.extend_from_slice(&buf[..read]);
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+                .await
+                .unwrap();
+            drop(socket);
+        });
+        let params = json!({
+            "id": "read-failure-truncated",
+            "method": "GET",
+            "url": format!("http://{address}/test"),
+            "provider": "test",
+        });
+        let (head, handle) =
+            open_body_with_policy(&params, None, false, HttpDeadline::default()).await.unwrap();
+        assert_eq!(head["status"], 200);
+        let first = handle.read().await.unwrap();
+        assert!(first["data"].as_str().is_some());
+        let error = handle.read().await.unwrap_err();
+        assert_eq!(error.code.as_deref(), Some(r#"stream_read:{"kind":"unexpected_eof"}"#));
+        server.await.unwrap();
+    }
+
+    /// 错误码只放固定的种类名：认识的几种 io 错误各有固定名字，其余一律 `read_error`；
+    /// 错误描述（哪怕带着敏感文本）不参与。
+    #[test]
+    fn io_error_kinds_map_to_fixed_read_failure_names() {
+        use std::io::ErrorKind;
+        let cases = [
+            (ErrorKind::UnexpectedEof, "unexpected_eof"),
+            (ErrorKind::ConnectionReset, "connection_reset"),
+            (ErrorKind::ConnectionAborted, "connection_reset"),
+            (ErrorKind::BrokenPipe, "broken_pipe"),
+            (ErrorKind::TimedOut, "timeout"),
+            (ErrorKind::NotFound, "read_error"),
+            (ErrorKind::InvalidData, "read_error"),
+            (ErrorKind::Other, "read_error"),
+        ];
+        for (kind, expected) in cases {
+            let error = std::io::Error::new(kind, "Authorization: secret");
+            assert_eq!(io_read_failure_kind(&error), expected, "{kind:?}");
+        }
     }
 }
